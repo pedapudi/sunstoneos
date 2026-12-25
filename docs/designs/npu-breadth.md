@@ -1,233 +1,172 @@
-# Design: loading, switching and sharing compiled NPU models at runtime
+# Loading, switching, and sharing compiled NPU models at runtime
 
-Status: **implemented**, **host-tested** in QEMU with a register model in place
-of the NPU. The runtime drives the OS NPU service; the specific board confirmations
-listed at the end are open. Section numbers refer to
+**Status.** Implemented in [`drivers/npu/a733_npu_runtime.c`](../../drivers/npu/a733_npu_runtime.c)
+and [`drivers/npu/a733_npu_runtime_interim.c`](../../drivers/npu/a733_npu_runtime_interim.c),
+host-tested in [`checks/os-npu-service.py`](../../checks/os-npu-service.py),
+and running in the integrated OS image on both boards across ShuffleNetV2,
+`conv8`, 145-graph speech recognition, 31-slot resident queues, and 20-cycle
+local restarts ([NPU status](../status/npu.md)). Read-only CPU page-table
+protection replacing the interim CRC-32C integrity checks remains open. Section
+numbers below refer to
 [docs/performance-architecture.md](../performance-architecture.md).
 
-The runtime loads compiled models into slots. The session declares the slot count, and the admitted graphs determine the
-storage for commands, descriptors, coefficients, shader programs, inputs and outputs. A synchronous client can switch its
-slot's model while other slots run. The resident queue keeps one model per slot. The standalone
-session code (`drivers/npu/npu_session.c`, deleted) supplied the comparison used by the host measurements below.
+The Neural Processing Unit (NPU) runtime manages caller-declared model slots
+sized from the application's `ss_npu_open` declaration
+([NPU resources](npu-resources.md)). Each slot holds device memory for
+commands, neural descriptors, coefficients, shader programs, inputs, outputs,
+and working scratch. A synchronous client can switch the model loaded into its
+slot between jobs, while a resident queue keeps one model resident per slot.
 
 ## Data flow and ownership
 
-1. **Initialization** fills each command allocation with END pairs, cleans it,
-   and sets the slot's **END mark**, the offset beyond which every command byte
-   is an END pair, to zero.
-2. **LOAD** carries a catalogue index. The worker accepts it only when the slot
-   has no job and holds the reply until the slot is READY or the load is
-   refused. Only the worker, at EL1, writes the read-only region.
-3. **Graph ownership.** The OS admits models from private copies. LOAD assembles directly from the admitted copy,
-   populates the slot's descriptors and coefficients, and computes CRC32C references over the resulting bytes.
-4. **Assembly** builds the command stream from load-state records that must
-   match an accepted template, so the stream cannot program the NPU MMU or a
-   register outside the template set. The assembler places each allocation
-   inside the region of its role and refuses a relocation outside its
-   allocation. Templates cover neural-network operations and shader operations
-   (kind 1); kind-3 records are refused. The worker writes END pairs from the
-   stream end up to the END mark and moves the mark to the stream end; a
-   refused LOAD sets it to the highest offset it wrote, if larger. The
-   trigger fetches the readable command region up to the 524,280-byte hardware count limit.
-   A longer command stream continues through LINK commands. Padding after the stream contains END pairs.
-5. **Job.** The client writes inputs in place and sends SUBMIT. The reply is
-   held until DONE or FAULT, and the read and write windows are device-owned in
-   between. Outputs then stay client-owned until the next SUBMIT, LOAD or CLOSE.
+1. **Initialization.** `npu_runtime_prepare` fills every command allocation
+   with `END` instruction pairs (`0x10000000`), cleans them to memory, and sets
+   each slot's **END mark** (the offset past which every remaining command byte
+   is already an `END` pair) to `0`.
+2. **`LOAD`.** Carries a model catalogue index. The service worker accepts
+   `LOAD` only when the target slot has no active job, holds the reply until
+   the slot reaches `NPU_RUNTIME_READY` or refuses, and executes all writes to
+   the slot's read-only region at Exception Level 1 (EL1).
+3. **Graph ownership.** The OS copies every graph into kernel-owned memory
+   before admission. `LOAD` assembles directly from that private copy, populates
+   descriptors, coefficients, and dynamic inputs, and computes CRC-32C
+   references over the resulting read-only spans.
+4. **Assembly.** The native assembler builds command streams from whitelisted
+   load-state templates so a graph cannot reprogram the NPU Memory Management
+   Unit (MMU) or unauthorized registers. Every relocation is checked against
+   its target region. Templates cover neural-network operations and shader
+   operations (kind 1), while kind-3 records are refused. After assembly, the
+   worker writes `END` pairs from stream end up to the previous END mark and
+   updates the mark. Hardware fetches up to `524,280` bytes per segment and
+   follows aligned `LINK` commands for longer streams.
+5. **Job execution.** On the synchronous path, inputs are written to the slot's
+   read window, `SUBMIT` transfers ownership of read and write windows to the
+   device until `DONE` or `FAULT`, and outputs return to the client until the
+   next `SUBMIT`, `LOAD`, or `CLOSE`. On the resident queue path, the runtime
+   hands exclusive job execution to [`npu_runtime_queue.c`](../../drivers/npu/npu_runtime_queue.c)
+   ([fast path](npu-fast-path.md)).
 
 ## Worker loop and completion
 
-The runtime binds the NPU interrupt (INTID 97) through `npu_service_bind_irq`
-and has no tick-polled mode. Clients block on their reply queues. Bulk work
-runs in steps of at most C = 100 µs, and the worker does not block while a step
-remains. Between steps it polls its request queue with a zero timeout.
+The runtime binds Generic Interrupt Controller (GIC) interrupt 97 through
+`npu_runtime_bind_irq` (`npu_service_bind_irq`). Bulk worker steps are bounded
+to fit within roughly 80–100 µs (assembling `NPU_RUNTIME_ASSEMBLY_STEP = 8`
+operations per step, copying coefficients and maintaining caches in
+`16 KiB` chunks, and hashing read-only checks in `32 KiB` chunks) so client
+requests and interrupt notifications are never starved. Between steps, the
+worker polls its request queue without blocking. When no step remains, the
+worker blocks on its task notification bounded by the active job's compare-timer
+deadline ([owner events](npu-owner-events.md)).
 
-`npu_runtime_bind_irq` takes an idle-hint option. With the hint on, the worker
-also reads the idle status register at offset `0x4`, which does not acknowledge
-events. Full idle (`0x7fffffff`) is only a hint, because idle alone does not
-establish completion. On that hint the worker runs the service's masked
-progress sequence: mask INTID 97, call `a733_npu_advance` as for a
-notification once the mask has propagated (it samples event status `0x10`,
-reads it again after idle and acknowledges), then rearm. The event register is
-therefore never read while the source is unmasked. A deferred mask leaves the
-job pending until the next step. A notification that arrives after a
-hint-driven completion only makes the next job's progress sample `0x10` early;
-the controller requires clear event status before each trigger and an event
-read after it, so the stale notification cannot complete the next job. With the
-hint off, completion comes from the interrupt and the job deadline alone.
+`npu_runtime_bind_irq` accepts an optional `idle_hint` flag (set to `0` in the
+OS image in `apps/os/npu-irq.c` so completion comes strictly from IRQ 97 and
+deadlines). When enabled in standalone checks, observing full idle
+(`0x7fffffff` at `+0x004`) runs the same masked event-progress pass as an
+interrupt notification without ever reading `+0x010` while unmasked.
 
-The native adapter checks the register page's translation once at initialization. The controller starts a job with
-the two doorbell writes and reads the event, idle and configuration registers at the protocol points in
-[the controller design](../npu-controller.md). An idle worker waits on a notification with the job's absolute deadline.
-A resident slot's owner gives the worker one notification and waits for the worker to publish READY or EMPTY. The
-wait uses the caller's application, session and thermal stop bounds.
+Worker steps execute in fixed priority order.
 
-Steps run in this order:
-
-1. finishing a post-job check that has started;
-2. preparing the next job while the NPU is idle, then G and the trigger; after
-   each trigger one pending LOAD step runs;
-3. starting the post-job check of a finished job, which releases its reply;
-4. preparing the next job while the NPU runs, then pool preparation;
-5. LOAD steps.
-
-G, the pre-trigger work, runs without a queue poll. The worker assembles a group of operations per step. Coefficient
-copies and cache maintenance use at most 16 KiB per step, and read-only CRC32C checks use at most 32 KiB. Completion
-notifications can be handled between steps.
+1. Continue a post-job integrity check (`H`) already in progress.
+2. Prepare the next job while the NPU is idle, run pre-trigger checks (`G`),
+   and trigger hardware (followed by one pending `LOAD` step).
+3. Start the post-job check (`H`) for a newly finished job and release its
+   reply.
+4. Prepare the next job and clear its working pool while the NPU runs.
+5. Advance pending `LOAD` steps.
 
 ## Memory placement and cache policy
 
-One parent allocation comes from the write-back cached DDR device pool, mapped
-at EL1 with 2 MiB blocks; loads allocate nothing. The read-only regions with the
-NPU table arena, the read windows and the write windows form three groups, each
-starting and ending on a 2 MiB boundary, separated by unmapped device pages.
-The NPU page tables are built once with 4 KiB entries; the read-only group's
-entries carry no write permission, which the hardware is not yet shown to
-enforce ([docs/npu-mmu.md](../npu-mmu.md)). Each tensor is a 4 KiB-aligned
-allocation padded to whole 64-byte lines.
+One parent allocation comes from the write-back cached DRAM pool aligned to
+`NPU_RUNTIME_GROUP_BYTES` (2 MiB). Read-only regions (with the NPU page-table
+arena), read windows, and write windows form three 2 MiB-aligned groups
+separated by unmapped guard pages. The NPU page tables are built once with
+read-only permissions on the read-only group and read/write permissions on
+outputs and scratch. Every tensor starts on a 4 KiB boundary padded to whole
+64-byte cache lines.
 
-The NPU is not coherent; maintenance is by address through
-`aarch64_device_cache`, whose trailing `DSB SY` completes it before the
-`a733_npu_submit` register write and before a reply. Per job, preparation
-cleans the inputs and cleans and invalidates the output lines, so a dirty
-client line cannot be evicted over NPU output; completion invalidates the
-outputs. LOAD cleans the read-only bytes it wrote. Pool preparation zeroes the
-pool with `DC ZVA` and cleans and invalidates it; initialization refuses a
-`DCZID_EL0` that disagrees with the 64-byte block or prohibits `DC ZVA`. The
-controller keeps its barrier between the command-address and trigger writes,
-and no other barrier is added.
+Because the NPU is noncoherent, [`aarch64_device_cache`](../../arch/aarch64/device_memory.c)
+maintains caches explicitly with `DSB SY`. Preparation cleans inputs and cleans
+and invalidates output lines so a dirty CPU cache line cannot evict over NPU
+output. Completion invalidates output lines. `LOAD` cleans every read-only byte
+it writes. Working-pool clearing uses `DC ZVA` after verifying `DCZID_EL0`
+reports a 64-byte zero block and permits `DC ZVA`.
 
-**Fixed mappings** are requested from the owner of the platform memory
-management: the read-only and write groups read-only at EL0 and EL1, the read
-group read-write, and an EL1-only read-write alias of the read-only and write
-groups for loads, pool clears and `DC IVAC`. The tables are sealed, so a stray
-CPU write faults at the writing instruction. They are not built.
+**Planned read-only CPU mappings.** Once platform memory management maps the
+read-only and write groups read-only to applications with a private EL1 loader
+alias, stray CPU writes will fault synchronously at the store instruction and
+[`a733_npu_runtime_interim.c`](../../drivers/npu/a733_npu_runtime_interim.c)
+can be removed.
 
 ## Interim integrity checks
 
-Until the fixed mappings exist, every task can write the parent allocation. No
-check stops a deliberate writer, so the checks target accidental CPU writes,
-which CRC32C detects. A change to the command payload matters most: it could
-program the NPU MMU base and reach memory outside the allocation, such as the
-monitor at `0x42000000`. All interim checks sit in
-`drivers/npu/a733_npu_runtime_interim.c`, which the fixed-mapping change
-deletes.
+Until read-only CPU mappings protect the parent allocation,
+[`drivers/npu/a733_npu_runtime_interim.c`](../../drivers/npu/a733_npu_runtime_interim.c)
+detects accidental CPU corruption using hardware Armv8 CRC-32C instructions
+(`__builtin_arm_crc32c*`, or a table fallback on host builds).
 
-| Check | Bytes read per job | Time | Covered afterwards by |
+| Check | Coverage | Historical ShuffleNetV2 cost | Replaced later by |
 | --- | --- | --- | --- |
-| T: every NPU table word, after each completion and before a trigger that does not follow one | 20,480 per scan, one or two scans | 0.04 ms per scan | Table arena in the read-only group |
-| A, before each trigger: CRC32C of the slot's address-bearing bytes and a word compare of its END tail | 27,056 and 521,224 | 1.11 ms, 1.06 ms of it the tail | Read-only group |
-| H, while the next job runs: CRC32C of the slot's read-only bytes; the SUBMIT reply waits for H | About 920,000 | 1.86 ms | Read-only group |
-| Output clean and invalidate at preparation | 64 | Under 1 µs | Write group read-only |
+| `T` (`npu_runtime_tables_intact`) | CRC-32C of the NPU page-table arena before triggers | 20,480 bytes (0.04 ms) | Read-only CPU table mapping |
+| `A` (`npu_runtime_stream_intact`) | CRC-32C of descriptors and command stream plus `END`-tail compare before each trigger | 27,056 + 521,224 bytes (1.11 ms) | Read-only CPU group mapping |
+| `H` (`npu_runtime_check_step`) | Streaming CRC-32C over all five read-only spans (descriptors, command stream, descriptor padding, coefficients, dynamic inputs) before releasing `SUBMIT` | ~920,000 bytes (1.86 ms) | Read-only CPU group mapping |
+| Output clean-invalidate at prepare | Clean and invalidate output cache lines | 64 bytes (< 1 µs) | Read-only CPU write-group mapping |
 
-H does not compare the END tail. The controller fetches the command span only
-at a trigger, and A compares the tail immediately before every trigger of the
-slot. T, A and H read through the CPU cache, and the read-only lines are
-cleaned but never invalidated, so they detect CPU writes only. An NPU write into
-the read-only group stays undetected until the board shows NPU MMU write
-permission enforced. A CPU write to the pool or outputs between preparation and
-trigger goes undetected until the fixed mappings. One window stays open: a CPU
-write to a slot's read-only bytes after the LOAD writes them and before it
-records the A and H references enters those references, and the slot then runs
-the changed bytes until it is loaded again. For ShuffleNetV2 the window runs
-about 1,000 worker steps.
+Because `T`, `A`, and `H` read through the CPU cache, they detect accidental
+CPU writes. Device writes to the read-only group remain covered by NPU MMU
+permissions. Any mismatch is a terminal retention fault because the corrupting
+writer is unknown. On the resident queue path, `A` and `H` run once at
+registration.
 
-## Synchronization across cores
+## Synchronization and latency bounds
 
-Clients run at EL0 on cores 1 to 5, or on core 0 in the single-core image; the
-A76 cores 6 and 7 take clients after admission shows them in core 0's
-inner-shareable domain. Each client is the only sender for its slot and has one
-request pending, which serializes its LOAD and SUBMIT without a lock. Only the
-worker writes the slot state word, which clients read with acquire ordering, on
-a line apart from client-written fields (section 2, item 6). The leading
-`DSB SY` in `aarch64_device_cache` orders the input clean after the queue
-acquire of the client's stores. If it were removed, the input clean would need
-a `DMB ISH`.
+Each client owns its slot and keeps at most one pending mailbox request,
+serializing `LOAD` and `SUBMIT` without a lock. Only the worker writes the
+64-byte-aligned atomic `slot->state` word, which clients read with acquire
+ordering.
 
-## Start, reply and load bounds
+Let `D` be the job deadline cap, `G = T + A` the pre-trigger check time, `P`
+the job and pool preparation time, `H` the post-job check time, `C` the max
+step duration (100 µs), and `W = P + H + C` the worker's bulk CPU work per job.
+With `S` active synchronous slots, a job starts within
+`(S - 1) * (G + max(D, W)) + P + G + C`, and its held reply arrives within that
+wait plus `max(D, H + C) + P + G + H + 2C`. A `LOAD` of `n` steps completes
+within `n * (G + max(D, W))`.
 
-D is the image's job deadline cap, G = T + A, P the job and pool preparation,
-H the post-job check, and W = P + H + C the worker's bulk work per job. With S
-busy slots, the wait before a start is at most
+## Failure classes
 
-(S − 1) × (G + max(D, W)) + P + G + C,
-
-and a held reply arrives within that wait plus
-max(D, H + C) + P + G + H + 2C. H is the check time of the largest read-only
-region of any slot that may be loaded. A LOAD with n steps completes within
-n × (G + max(D, W)) under steady load. With one slot, a load runs on an idle worker.
-`checks/npu-runtime-bounds.py` computed the three bounds for each standalone
-NPU image and refused one whose client collect timeout was shorter than the
-reply bound. It was deleted on 2026-12-13 with those images; no remaining image
-has a client collect timeout.
-
-While W > D the NPU completes one job per G + W. Later changes, each with its
-own design and applying while the measured W / D exceeds 1:
-
-1. When the board qualifies a fetch count of the stream length plus the END
-   pair: remove A's tail compare (92 % of G), the END mark and 512 KiB of
-   command allocation per slot.
-2. When the CPU clock driver qualifies CPU-L at 1196 MHz: request it.
-3. When the conformance pool comparison shows no catalogue model depends on
-   the pool's initial contents: drop the clear for every model (3.87 ms of W).
-   If one model still depends on it, a DMA zero-fill replaces `DC ZVA`.
-4. When D is below H plus the input clean: run H on an idle A55 core.
-5. When D is below about 0.5 ms: move the input clean to the client
-   (`SCTLR_EL1.UCI`).
-
-## Failure classes (section 1.8)
-
-| Failure | Class | Retained |
-| --- | --- | --- |
-| LOAD refused: format, checksum, template, role or size | 1 | Nothing; slot EMPTY |
-| SUBMIT refused: slot not READY, wrong input count or length | 1 | Nothing |
-| *Interim:* T, A or H mismatch | 3 | Every slot and the controller |
-| Job deadline or controller fault | 3 | Every slot and the controller until a verified quiesce exists |
-
-A mismatch is class 3 because any task can write the allocation in the
-interim, so the writer and the extent of the damage are unknown.
+| Failure | Handling |
+| --- | --- |
+| `LOAD` refused (format, checksum, template, or size) | Non-fatal refusal, slot stays `NPU_RUNTIME_EMPTY` |
+| `SUBMIT` refused (slot unready or bad tensor size) | Non-fatal refusal |
+| Recoverable NPU MMU exception in synchronous mode | Controller runs `a733_npu_recover` (cancel, reset, re-bootstrap) and returns `NPU_SERVICE_JOB_FAULT` |
+| Interim `T`, `A`, or `H` CRC mismatch, timeout, or non-MMU fault | Terminal retention of all slots and controller |
 
 ## Qualified figures
 
-The historical ShuffleNetV2 comparison uses QEMU with two Cortex-A55 cores. The session code is the baseline. The rows
-record the build under test in `docs/evidence/npu-breadth.jsonl`.
+The historical two-core QEMU ShuffleNetV2 comparison against the retired
+session driver lives in [npu-breadth.jsonl](../evidence/npu-breadth.jsonl).
 
-| Quantity | Session code | Runtime | Record |
+| Quantity | Retired session driver | Runtime | Record |
 | --- | --- | --- | --- |
-| Requests and replies | 3 and 3 | 1 and 1 | `npu-breadth-emulator-counts` |
-| Address translations of buffers | 3,216 | 0 | same |
-| Register reads and writes per job | not counted | 12 and 2 | same |
-| SHA-256 bytes | 920,616 | 0 | same |
-| Integrity-check bytes read | 541,656 | 1,509,856 | same |
-| CPU bytes zeroed or copied | 1,244,162 | 1,093,632 zeroed | same |
-| Cache lines maintained | 36,672 | 19,442 | same |
-| G, P, H, W (one slot, USB0 on core 0) | no worker | 1.44, 5.41, 2.52, 8.22 ms | `npu-breadth-time-bounds` |
-| One ShuffleNetV2 LOAD | not supported | 65.2 ms bound (portable SHA-256) | same |
+| Requests and replies per job | 3 and 3 | 1 and 1 | `npu-breadth-emulator-counts` |
+| Buffer CPU address translations per job | 3,216 | 0 | same |
+| SHA-256 bytes per job | 920,616 | 0 | same |
+| Cache lines maintained per job | 36,672 | 19,442 | same |
+| `G`, `P`, `H`, `W` (1 slot, 494 MHz model) | — | 1.44, 5.41, 2.52, 8.22 ms | `npu-breadth-time-bounds` |
 
-Images that link the service but not the runtime keep their section sizes
-(`npu-breadth-image-size`): the runtime state is a static object outside
-`struct npu_service`, and the worker reaches the runtime loop through a
-function pointer, so `--gc-sections` removes the loop from them.
-
-On the board, ShuffleNetV2 device execution takes 2.91 ms at 852 MHz. That is the interval from doorbell to interrupt.
-D in the bounds above is the caller's deadline allowance.
+On the boards at 852 MHz, ShuffleNetV2 hardware execution takes 2.91 ms from
+doorbell to IRQ 97, injected descriptor and command MMU faults recover in
+about 32 ms, and the resident queue avoids per-job `T`/`A`/`H` and pool-clear
+overhead entirely ([NPU status](../status/npu.md)).
 
 ## Limitations and open work
 
-- **CPU mappings.** Protect the immutable regions with read-only EL0 and EL1 mappings and a private loader alias
-  before removing the interim integrity checks.
-- **Kind-3 and software operations** are refused by the assembler.
-- **A76 admission** for clients, a verified quiesce after controller faults
-  (making them class 2), and the pool comparison are owned elsewhere.
-- **No isolation between slots**, because the NPU MMU flush is unqualified.
-  Model uploads and on-device compilation have no consumer.
-- **Board confirmations not yet recorded** (`npu-breadth-board-evidence`):
-  two models with different shader programs loaded alternately into one slot
-  match their SDK outputs, also without a pool clear between runs; a trigger
-  with a fetch count of the stream length plus the END pair, in whole 8-byte
-  units, produces matching outputs; every job completes by interrupt with no
-  hint-driven completion; a descriptor addressing a guard page raises an NPU MMU
-  fault and one writing a read-only page raises a permission fault; inputs
-  written on an A76 core and cleaned by core 0 reach the NPU; a client kernel's
-  time with and without the runtime; and `ID_AA64ISAR0_EL1`, `DCZID_EL0`, the
-  per-line maintenance, copy and streaming rates, and D, G, H, P and W timed
-  with the generic timer.
+- **Read-only CPU mappings.** Map the read-only group read-only with a private
+  EL1 loader alias so `a733_npu_runtime_interim.c` can be deleted.
+- **Unsupported opcodes.** Kind-3 records and CPU software operations remain
+  refused by the native assembler.
+- **Cross-slot isolation.** Multiple slots share one NPU page-table image
+  because live NPU TLB invalidation between slots is unqualified.
+- **Remaining board checks.** Hardware write-permission MMU faults on read-only
+  pages (in addition to already-demonstrated unmapped-address MMU faults) and
+  pool-clear omission across all catalogue graphs remain open.

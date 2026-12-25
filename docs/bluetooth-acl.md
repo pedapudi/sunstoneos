@@ -1,193 +1,186 @@
 # Bluetooth ACL credits and BR/EDR links
 
-The native Bluetooth link worker implements outbound BR/EDR connection requests,
-[incoming peer admission](bluetooth-incoming.md), disconnection and ACL packet
-transmission through the [HCI worker](bluetooth-hci.md).
-ACL is the controller's asynchronous data transport. Applications supply complete
-HCI ACL fragments; a later L2CAP layer must construct and reassemble its packets.
-This component does not establish authenticated links or headset audio.
+The Asynchronous Connection-Less (ACL) link worker in
+[drivers/bluetooth/bt_acl.c](../drivers/bluetooth/bt_acl.c) (public interface in
+[include/bt_acl.h](../include/bt_acl.h)) manages Bluetooth Classic (Basic Rate
+and Enhanced Data Rate, BR/EDR) baseband connections, [incoming peer
+admission](bluetooth-incoming.md), disconnection, controller transmit credits,
+and raw ACL fragment transmission over the [Host Controller Interface (HCI)
+worker](bluetooth-hci.md). ACL carries asynchronous packets between the host
+and the Bluetooth controller. Callers pass already-fragmented HCI ACL payloads,
+while the [Logical Link Control and Adaptation Protocol (L2CAP)
+worker](bluetooth-l2cap.md) handles packet framing, segmentation, and
+reassembly on top of ACL.
 
-The implementation is in [bt_acl.c](../drivers/bluetooth/bt_acl.c), with its
-caller contract in [bt_acl.h](../include/bt_acl.h). One serialized task owns the
-link worker, HCI worker and UART. Calls from other tasks or interrupt handlers
-require an external scheduling boundary. The UART interrupt remains masked;
-the platform must schedule bounded task polls and maintain RTS/CTS flow control.
+One serialized task owns the ACL, HCI, and Universal Asynchronous
+Receiver-Transmitter (UART) workers. In the integrated OS, the radio owner task
+drives ACL using deferred UART1 interrupts
+([bluetooth-uart-events.md](designs/bluetooth-uart-events.md)). Host unit
+models also exercise ACL in task-polled mode with UART interrupts masked.
 
 ## A controller generation owns its links and buffers
 
-Initialization requires successful Reset and identity queries, with no earlier
-external command or ACL owner. Ordinary initialization requires empty receive
-storage. [Completed controller configuration](bluetooth-config.md) permits retained
-receive records and partial frames to pass intact into the ACL owner. The queried capabilities
-must permit BR/EDR, Create Connection and Disconnect. Read Buffer Size supplies
-the ACL fragment limit and controller packet capacity. Packet-based flow control
-must remain selected. LE, SCO and other transmitters cannot independently consume
-this controller's buffers.
+`bt_acl_init` requires an identified HCI worker (`BT_HCI_IDENTIFIED`) with no
+earlier external command or ACL owner. Ordinary initialization requires empty
+H4 receive storage, while [completed incoming controller
+configuration](bluetooth-config.md) allows retained receive records and partial
+frames to pass intact into the ACL owner. The controller's reported features
+and command bitmap must include BR/EDR, `Create Connection`, and `Disconnect`.
+`Read Buffer Size` sets the maximum ACL fragment length (`mtu`) and total
+host-to-controller packet credits (`capacity`) under packet-based flow control.
 
-The existing H4 binding must attest completed firmware bootstrap, the configured
-UART baud and unchanged firmware/UART generations. Reinitializing these structures
-cannot establish a new generation. Recovery must externally prove that the old
-controller and UART lifetime has ended before any backing storage is reused.
+Other protocol owners on the same controller integrate through explicit
+registration callbacks so buffer and event ownership stay unified.
 
-The caller supplies the link table and declares its size. ACL and synchronous
-link reservations together fit the 3,840 usable connection handles in
-Bluetooth Core 5.4, Volume 4, Part E, §5.4.2. An attempt keeps its slot after
-it fails, so its address and status remain inspectable. A peer whose attempt closed before the
-controller assigned a handle can be reserved again: the caller's next connect
-or listen call for that address takes the same slot under a new generation.
-Such an attempt never carried a handle, data packet or upper-layer channel, so
-nothing else can refer to it. A refused Create Connection command and a failed
-Connection Complete, for example a page timeout, both close an attempt this way.
+- **Security owner (`bt_acl_security_register`).** Receives pairing and
+  encryption HCI events before general classification.
+- **Synchronous audio owner (`bt_acl_synchronous_register`).** Shares
+  unmaskable events (`Number Of Completed Packets` and `Disconnection Complete`)
+  using the controller's separate Synchronous Connection-Oriented (SCO) and
+  Enhanced SCO (eSCO) buffer pool.
+- **Bluetooth Low Energy (LE) host (`bt_acl_le_register`).** Inspects each
+  incoming record first when the controller supplies dedicated LE ACL buffers.
 
-Once a peer has held a handle, its address and handle stay quarantined for the
-controller lifetime, including after disconnection. A repeated address is
-refused, and a repeated handle faults the worker before it becomes usable. This
-quarantine keeps late credit events from being assigned to another connection.
-Explicit reservation exhaustion returns busy without changing the caller's output.
-[Incoming connection handling](bluetooth-incoming.md) describes how rejected
-peers free their slots. Reconnecting a peer after it disconnected requires a
-separate change.
+The underlying H4 binding validates firmware bootstrap completion, UART baud
+rate, and unchanged firmware and UART generations on every step. After a fault,
+external teardown must close UART1 and restart the controller before reusing
+backing storage.
 
-Sixteen packet descriptors hold immutable borrowed payloads. Terminal descriptors
-remain owned until the caller releases their serial. All payloads, receive slots,
-worker objects and output arguments must occupy disjoint memory. The public
-structures support inspection; callers must not modify their fields.
+The caller provides `struct bt_acl_link` storage and its `link_count`. Combined
+ACL and synchronous link reservations fit within the 3,840 usable HCI handles
+(`BT_CLASSIC_HANDLES = 0x0f00`, Bluetooth Core 5.4 Vol 4 Part E §5.4.2). A
+failed attempt keeps its slot so callers can inspect its address and status.
+If an attempt closed before the controller assigned a handle (for example after
+a refused `Create Connection` or page timeout), the same peer may reclaim that
+slot under a fresh generation on the next `bt_acl_connect` or `bt_acl_listen`.
+
+Once a link receives a controller handle, its slot, address, and handle stay
+quarantined until the link closes and the caller explicitly calls
+`bt_acl_retire(acl, link_generation)` after retiring upper owners
+(`bt_sco_retire`, `bt_security_detach`, and `bt_l2cap_retire_link`) and
+releasing all packet results for that link. Quarantine prevents late credit
+events from attaching to a reused handle. If a duplicate handle arrives before
+retirement, ACL faults immediately.
+
+`BT_ACL_TX_SLOTS` (16) packet descriptors hold immutable borrowed payloads until
+the caller releases each terminal descriptor serial via `bt_acl_release`. All
+payloads, link arrays, H4 buffers, and output pointers must reside in disjoint
+memory. Callers may inspect public fields and must treat them as read-only.
 
 ## Command acceptance and link completion are separate
 
-Create Connection emits the peer address, caller-supplied page-scan mode and
-clock offset, and a packet mask derived from Read Local Supported Features.
-Basic Rate enables DH1 and adds DM3/DH3 or DM5/DH5 when the controller reports
-three-slot or five-slot support. DM1 is always available. The command disables
-each Enhanced Data Rate format unless the controller supports its modulation
-and slot count. The Link Manager selects formats usable on the peer's link.
-[Core HCI §7.1.5][hci-packet-types], [Link Manager feature definitions][lmp-features]
+`bt_acl_connect` sends `Create Connection` (`0x0405`) with the peer address,
+page-scan mode, clock offset, and a packet-type mask computed from `Read Local
+Supported Features`. Basic Rate enables `DM1` and `DH1`, adding `DM3`/`DH3` and
+`DM5`/`DH5` when supported, and enables 2M/3M Enhanced Data Rate 3-slot and
+5-slot packet types whenever the controller advertises them (Core 5.4 Vol 4
+Part E §7.1.5, [HCI specification][hci-packet-types], [LMP
+features][lmp-features]).
 
 [hci-packet-types]: https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-54/out/en/host-controller-interface/host-controller-interface-functional-specification.html
 [lmp-features]: https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-54/out/en/br-edr-controller/link-manager-protocol-specification.html
 
-The HCI worker reserves a command credit before transmission. Matching Command
-Status records return the command slot, while the link remains pending. Only a
-successful Connection Complete with the requested address, an ACL link type and
-an unused handle makes the link usable. Encryption indicators remain observations;
-they do not establish authenticated peer identity or application authorization.
+HCI reserves one command credit before transmission. A matching `Command
+Status` frees the command slot while the link remains `BT_ACL_CONNECTING`.
+Only a successful `Connection Complete` (`0x03`) with the expected peer
+address, ACL link type, and unused handle transitions the link to
+`BT_ACL_CONNECTED`. The event's `encryption` field is recorded as an
+observation and does not establish authentication or service authorization.
 
-Disconnect emits reason `0x13`, local user termination. A successful Command
-Status leaves the link disconnecting until Disconnection Complete. Refused
-commands preserve the reported status. An unknown-command error may arrive as
-Command Complete instead of Status; a successful Complete cannot substitute for
-the required terminal link event.
+`bt_acl_disconnect` sends `Disconnect` (`0x0406`) with reason `0x13` (remote
+user terminated connection). `bt_acl_cancel` cancels an open outbound attempt
+with `Create Connection Cancel` (`0x0408`). A successful `Command Status` holds
+the link in `BT_ACL_DISCONNECTING` or `BT_ACL_CANCELLING` until the matching
+terminal event arrives. `bt_acl_close_admission` and `bt_acl_stop` drive
+orderly shutdown across all links, and `bt_acl_quiescent` reports `1` once
+every link and transmit descriptor is terminal.
 
-Explicit outbound and disconnect requests serialize terminal link operations.
-Incoming requests may coexist with those operations and each other; HCI commands
-remain serialized. Existing connections may continue transmitting while another
-connection is being established. A local
-disconnect waits for an admitted ACL frame to finish entering the UART before
-its command can be transmitted. After a remote disconnect during partial frame output,
-the frame is finished, so that the controller's framing holds, and then retired
-as flushed. After a remote disconnect before a local Disconnect acknowledgement,
-the link keeps its command and closes when that acknowledgement arrives.
-
-H4 observes an empty receive FIFO before transmitting, after draining staged and
-partial records. Eligibility tags record when bytes were acquired from UART.
-Serials and generations are host bookkeeping; HCI events carry neither.
-Tags do not timestamp physical arrival or distinguish arbitrary delayed duplicate
-responses to a reused opcode. Fresh ownership, ordered HCI events and the absence
-of prior outstanding commands remain admission requirements.
+Outbound attempts, cancellations, and disconnects share the serialized HCI
+command slot while existing connected links keep transmitting ACL frames. A
+local disconnect waits until any partially emitted ACL frame finishes entering
+the UART so H4 framing stays intact. If a remote disconnect arrives mid-frame,
+the remaining frame bytes finish entering the UART and the descriptor retires
+as `BT_ACL_FLUSHED`.
 
 ## Credits release controller capacity without claiming remote delivery
 
-Each admitted ACL fragment reserves one controller packet credit. The H4 sender
-writes its five-byte header and borrowed payload in bounded, separate exchanges.
-The packet becomes SENT only when every byte has entered the UART FIFO. That
-state does not assert that the UART shift register is empty.
+Each accepted `bt_acl_submit` fragment (boundary flag `PB = 1` continuation or
+`PB = 2` start, unicast only) reserves one controller ACL credit and borrows
+the caller's buffer. The descriptor reaches `BT_ACL_SENT` once its five-byte H4
+and ACL header plus payload enter the UART transmit FIFO.
 
-Number Of Completed Packets returns counts for individual handles. The worker
-validates the entire event before changing any packet or credit. Every handle
-must identify a live retained connection, appear once, and report no more packets
-than that connection owns as fully submitted. Counts retire the oldest submitted
-packets for each handle. Their result is CREDIT_RETIRED; remote application
-delivery still requires a higher-layer acknowledgement.
+When `Number Of Completed Packets` (`0x13`) arrives, `bt_acl` validates the
+entire event before changing state. Every listed handle must belong to a live
+ACL or registered synchronous link, appear at most once per event, and report
+no more completions than that link has in `BT_ACL_SENT`. Valid counts retire
+the oldest `BT_ACL_SENT` descriptors as `BT_ACL_CREDIT_RETIRED` and return
+credits. Credit retirement indicates controller buffer release, while remote
+application delivery requires an upper-layer acknowledgement.
 
-Successful Disconnection Complete frees the controller capacity of fully
-submitted packets for that handle, according to the HCI flow-control rule.
-Their descriptors become FLUSHED and retain their payloads for caller inspection.
-Queued fragments become NOT_SENT. A partially emitted H4 frame remains owned
-until its last byte has entered the UART, and then becomes FLUSHED.
-Late completion counts for closed or unknown handles fault without returning
-credits. No handle can be rebound to another generation in this worker.
+On a matched `Disconnection Complete` (`0x05`), controller capacity held by
+`BT_ACL_SENT` packets for that handle returns to `credits` (Core 5.4 Vol 4 Part
+E §4.1), marking those descriptors `BT_ACL_FLUSHED` and any unsent queued
+fragments `BT_ACL_NOT_SENT`. Late credit counts for closed or unknown handles
+fault the worker.
 
-Flush Occurred contains no packet count. It therefore returns no credits.
-Submitted packets become uncertain, queued fragments become NOT_SENT, and further
-ACL submission on that link is refused. Number Of Completed Packets may still
-retire the submitted credits. Disconnect or external recovery must end the
-flushed link before a new data stream can begin. An explicit HCI Flush command
-and L2CAP recovery from automatic flush remain unimplemented.
+Because `Flush Occurred` (`0x11`) carries no packet count, it returns zero
+credits. In-flight packets are marked `uncertain`, queued fragments become
+`BT_ACL_NOT_SENT`, and further `bt_acl_submit` calls on that link are refused.
+Later `Number Of Completed Packets` events may still retire credits, while
+closing the link ends the flushed state.
 
 ## Faults preserve every unresolved owner
 
-The caller supplies absolute microsecond deadlines for link operations and
-packets. Packet deadlines include the wait for controller credit retirement.
-Each step uses the earliest outstanding deadline, performs one bounded HCI step,
-processes at most one newly retained record and admits at most one transmission.
-The byte budget is 1–64 for each UART direction and parser pass.
+Callers provide absolute microsecond deadlines for link operations and packet
+submissions (including credit retirement). Each `bt_acl_step` selects the
+earliest active deadline, runs one bounded HCI step (byte budget 1 through 64),
+classifies at most one retained record, and admits at most one command or
+frame.
 
-Malformed counts, unexpected successful connections, exhausted serial identity,
-UART framing loss, clock reversal, generation loss and expired deadlines fault
-the lifetime. A fault retains link state, packet descriptors, receive records,
-borrowed payload pointers and partial transmit position. Releases are refused
-until external recovery resolves their ownership. No reset or retry is implicit.
+Malformed credit counts, unexpected successful connections, serial exhaustion,
+framing loss, backward clocks, lost bindings, or expired deadlines transition
+`bt_acl` to `BT_ACL_FAULT` and record `fault_stage` and `fault_record`. All
+link records, packet descriptors, borrowed pointers, and receive slots stay
+pinned until external recovery closes the port.
 
-The link worker releases events that no owner consumes after checking their
-exact parameter length. These are Role Change, Mode Change, Max Slots Change,
-Packet Type Changed, Page Scan Repetition Mode Change, Read Remote Version and
-Extended Features Complete, Sniff Subrating, Link Supervision Timeout Changed,
-Remote Host Supported Features and vendor events. It also releases unmatched
-Command Complete or Status events, Read Remote Supported Features Complete
-without an audio query, failed Connection Complete without an attempt, failed
-Synchronous Connection Complete without an audio owner, and Connection Requests
-that no worker answers. An unanswered request is refused on air by the
-controller when its connection accept timeout expires. A malformed known event
-faults the worker. An unexpected successful synchronous connection also faults.
+`bt_acl` validates and releases unconsumed informational events (Role Change,
+Mode Change, Max Slots Change, Packet Type Changed, Page Scan Repetition Mode
+Change, Read Remote Version and Extended Features Complete, Sniff Subrating,
+Link Supervision Timeout Changed, Remote Host Supported Features, and vendor
+events), unmatched command events, unclaimed remote features, failed
+completions without an attempt, and unanswered connection requests. In
+measurement builds (`SUNSTONE_A733_BLUETOOTH_MEASURE`), `bt_acl_diag_poll` also
+collects non-fatal read-only link quality, Received Signal Strength Indicator
+(RSSI), and packet-type diagnostics into `bt_acl.diag`. Malformed known events
+and unexpected successful synchronous connections fault the worker.
 
-Other ACL, SCO, ISO and unknown events retain their original bytes in H4
-receive slots. The public receive operation exposes records only after the link
-worker has classified them. A caller can map a raw ACL handle to the immutable
-link generation. Full slots apply transport backpressure; the platform must poll
-and drain them fast enough to avoid controller or UART overflow.
+Classified ACL data, SCO, Isochronous (ISO), and unknown events remain in H4
+receive slots and are exposed through `bt_acl_receive` and freed with
+`bt_acl_receive_release`. Full slots apply hardware Request to Send and Clear
+to Send (RTS/CTS) backpressure.
 
 ## Source and validation boundaries
 
-The wire definitions follow Bluetooth Core, Volume 4, Part E: Create Connection
-(section 7.1.5), Disconnect (7.1.6), the corresponding completion events (7.7.3
-and 7.7.5), Flush Occurred (7.7.17), Number Of Completed Packets (7.7.19), and
-packet-based flow control (section 4.1). The
-[Core HCI specification](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-54/out/en/host-controller-interface/host-controller-interface-functional-specification.html)
-and [UART transport specification](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-54/out/en/host-controller-interface/uart-transport-layer.html)
-provide the protocol contract. The disconnection buffer-release rule also appears
-in [Core 5.2, Volume 4, Part E, page 1882](https://community.renesas.com/cfs-file/__key/communityserver-discussions-components-files/297/Core_5F00_v5.2.pdf).
+Wire layouts follow Bluetooth Core 5.4 Vol 4 Part E sections 4.1, 7.1.5, 7.1.6,
+7.7.3, 7.7.5, 7.7.17, and 7.7.19 ([HCI
+specification](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-54/out/en/host-controller-interface/host-controller-interface-functional-specification.html),
+[UART transport
+specification](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-54/out/en/host-controller-interface/uart-transport-layer.html),
+and [Core 5.2 Vol 4 Part E page 1882](https://community.renesas.com/cfs-file/__key/communityserver-discussions-components-files/297/Core_5F00_v5.2.pdf)).
 
-The published kernel reference is revision
-`2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f` of
-[linux-orangepi](https://github.com/orangepi-xunlong/linux-orangepi).
-Its `include/net/bluetooth/hci.h` defines the packed command/event structures.
-Its `net/bluetooth/hci_event.c` separates command Status from terminal events and
-accounts for completed ACL packets. Original runtime code implements the protocol;
-it contains no copied kernel implementation. The external reference fixture
-preserves the kernel header and its original license notice.
+Linux revision `2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f` of
+[linux-orangepi](https://github.com/orangepi-xunlong/linux-orangepi) provides
+reference structures (`include/net/bluetooth/hci.h`) and event-handling
+comparisons (`net/bluetooth/hci_event.c`) for host checks, while runtime code
+is original Apache-2.0 C.
 
-The focused [model](../checks/bt-acl.c) composes the real UART, H4, HCI and link
-workers. It compares complete command and ACL frame bytes against the pinned
-structures. It covers two-handle credit scheduling, retained receive data,
-command acceptance, disconnection flush, partial-frame refusal, atomic malformed
-counts, uncertain flush, deadlines, handle quarantine and lifetime exhaustion.
-The model passed with address and undefined-behavior sanitizers. The changed
-H4, HCI and ACL runtime objects also compiled for AArch64. The
-[runner](../checks/bt-acl.py) archived executed inputs and artifacts under
-`~/.cache/sunstoneos/evidence/bluetooth-acl-20261016/model/`. Existing bootstrap and UART qualification evidence remains separate.
-
-Physical operation still requires firmware bootstrap, native power/pin/clock
-ownership, task scheduling and board recovery qualification. Incoming connections,
-inquiry, link authentication, encryption/key management, LE, L2CAP, SDP, HFP and
-SCO/eSCO headset audio remain required follow-on work. No RF activity or headset
-operation is established by the model.
+The host model in [checks/bt-acl.c](../checks/bt-acl.c) and
+[checks/bt-acl.py](../checks/bt-acl.py) tests the production UART, H4, HCI, and
+ACL code under AddressSanitizer and UndefinedBehaviorSanitizer across
+multi-handle credit scheduling, disconnection flush, partial-frame completion,
+atomic malformed counts, flush uncertainty, deadlines, handle quarantine, and
+AArch64 compilation, archiving outputs under
+`~/.cache/sunstoneos/evidence/bluetooth-acl-20261016/model/`. On the board,
+`bt_acl.c` runs inside the integrated OS for Classic HID, SPP, A2DP, AVRCP, and
+emulated HFP fixtures ([radio status](status/radio.md)), while physical Classic
+peripherals and headsets remain open for hardware interoperability qualification.

@@ -1,135 +1,103 @@
 # Native NPU CPU operations
 
-The native NPU adapter is **implemented** and passes a FreeRTOS emulator check.
-It supplies CPU translation, cache maintenance, ordered register access,
-microsecond timing, and memory-publication callbacks for the
-[controller core](npu-controller.md). Physical NPU access remains untested.
-The default build does not link it. It is linked into
-the NPU board images, all since removed: `a733-npu-convolution`, its supervised and
-single-core profiles, and the combined `sunstone-a733-accelerators` image.
+The native Neural Processing Unit (NPU) adapter is implemented, passes its
+FreeRTOS QEMU check (`npu-native-model`), and is linked into the integrated OS
+image ([`cmake/sunstone-os-core.cmake`](../cmake/sunstone-os-core.cmake))
+running on both boards ([NPU status](status/npu.md)). It supplies AArch64
+address translation, cache maintenance, ordered Memory-Mapped I/O (MMIO),
+microsecond timekeeping, and memory-publication callbacks for the
+[controller core](npu-controller.md).
 
-The [interface](../include/a733_npu_native.h) contains the private
-[memory policy](npu-memory.md), timer-conversion state, register mapping, and
-failure state. The [implementation](../platform/a733/npu_native.c) uses shared
-[AArch64 memory operations](../arch/aarch64/device_memory.c), also used by the
-[DMA adapter](dma-memory.md).
+The [interface](../include/a733_npu_native.h) embeds the
+[memory policy](npu-memory.md), the register page base and physical address,
+and a fatal-error handler. The [implementation](../platform/a733/npu_native.c)
+uses the shared [AArch64 device memory operations](../arch/aarch64/device_memory.c)
+also used by the [DMA adapter](dma-memory.md).
 
 ## Initialization checks resources without peripheral access
 
-The caller supplies a dedicated table arena, pinned buffers, one 4 KiB register
-mapping, and a fatal handler. Initialization rejects overlaps between registers,
-RAM allocations, the arena, and driver state. It checks CPU read/write translation
-of the register page against the supplied physical address and Device-nGnRnE or
-Device-nGnRE attributes.
+`a733_npu_native_init` accepts the adapter structure, one 4 KiB-aligned
+register mapping (CPU and physical bases), a page-table arena, a buffer array,
+a fatal callback, and the caller-owned backing table (`tables`, `table_bytes`)
+forwarded to `a733_npu_memory_init`. Initialization verifies that the register
+page, RAM buffers, table arena, and adapter state are mutually disjoint, checks
+cache geometry (`aarch64_device_cache_stride`), verifies stage-1 CPU read and
+write translation of the 4 KiB register page against `Device-nGnRnE` or
+`Device-nGnRE` attributes, and initializes the NPU memory policy and page
+tables. It performs no NPU register access, and refusal leaves the adapter and
+table arena unchanged.
 
-The memory policy checks the RAM mappings and constructs private NPU page tables.
-Initialization also samples the physical counter and its frequency. It performs
-no peripheral register access. Refusal leaves the adapter and table arena
-unchanged. These checks do not establish that platform RAM is available or
-exclusively reserved; the platform allocator must supply that guarantee.
-
-All calls require EL1, enabled CPU translation and data caches, stable stage-1
-mappings, and exclusive ownership of the resources. Stage-2 translation and
-physical-to-device bus remapping are unsupported. The production service must
-serialize every call and preserve session resources until controller close or
-independently established fault recovery.
+All calls require Exception Level 1 (EL1), enabled CPU translation and data
+caches, stable stage-1 mappings, and exclusive ownership of the reserved
+buffers. Stage-2 translation and bus address remapping are unsupported. The
+[FreeRTOS service](npu-service.md) serializes all operations and retains
+buffers through controller close or external fault recovery.
 
 ## Shared CPU operations preserve cache ownership
 
-The shared translation routine executes `AT S1E1R` or `AT S1E1W`. It masks
-asynchronous exceptions around the operation and restores both `PAR_EL1` and
-the caller's interrupt masks. Translation results contain the physical address,
-memory attributes, and shareability. The routine requires enabled MMU/data cache
-and supported cache geometry before issuing the translation instruction.
+The shared translation routine executes `AT S1E1R` or `AT S1E1W` with
+asynchronous exceptions masked and restores both `PAR_EL1` and interrupt masks.
+It requires enabled MMU and data caches and a supported cache writeback granule
+of at most 64 bytes so that 64-byte-aligned buffers own complete cache lines.
+Cache maintenance issues `DC CVAC`, `DC CIVAC`, or `DC IVAC` to the Point of
+Coherency (PoC), bracketed by `DSB SY`. See the [DMA record](dma-memory.md) for
+architectural details.
 
-Cache geometry must justify exclusive ownership in 64-byte units. Unknown
-writeback granules, granules larger than 64 bytes, and a maintenance stride
-larger than the granule are rejected. Maintenance uses `DC CVAC`, `DC CIVAC`, or
-`DC IVAC`, with `DSB SY` before and after the range. The
-[DMA record](dma-memory.md) contains the architectural references and ownership
-requirements for these shared operations.
+Publication and completion delegate validation and per-role cache maintenance
+to [`a733_npu_memory.c`](../drivers/npu/a733_npu_memory.c).
 
-Publication delegates reservation, command-token, table-content, and live-mapping
-checks to the memory policy. It then performs native cache maintenance.
-Completion invalidates device-written buffers after the controller confirms full
-idle. The adapter does not validate command semantics or independently prove
-device completion.
+Because the OS stage-1 register mapping is checked once at initialization and
+does not change afterward, each register access verifies `ready(n)`, 4-byte
+alignment, and `offset < 4096`. `read32` uses `a733_mmio_read32_dmb_oshld_after`,
+and `write32` uses `a733_mmio_write32_dmb_oshst_before` followed by
+`a733_mmio_dsb_sy()`. Any invalid register, cache, or memory call sets
+`n->failed = 1`, latches `A733_NPU_MEMORY_FAULT`, and refuses all further
+accesses. Failures in `barrier`, `microseconds`, or `delay` (which have no
+error return value) invoke the caller's fatal handler and trap if it returns.
 
-Each register operation checks alignment, page bounds, and the live CPU
-translation before a volatile 32-bit access. Barriers order register writes and
-complete accesses. A validation or memory-operation failure latches failure,
-marks the memory policy faulted, and prevents further register accesses.
-Time and barrier callbacks cannot return an error value, so invalid use invokes
-the required fatal handler. Returning from that handler traps.
+Note that `npu_native.c` does not check the startup register window
+(`a733_npu_startup_window_open`). In the OS image,
+[`drivers/npu/a733_npu_runtime.c`](../drivers/npu/a733_npu_runtime.c) wraps
+these operations with the window check and startup sequencing.
 
 ## Counter conversion provides bounded software deadlines
 
-The adapter reads `CNTPCT_EL0` and converts it with the
-[conversion the OS's deadlines use](../include/a733_counter_time.h), so a wait
-to a deadline and the time read after it agree. The conversion keeps no state
-between reads: the NPU's worker and its client tasks may read the time at once.
+`microseconds` reads the physical counter `CNTPCT_EL0` after an `ISB` and
+converts ticks using the stateless helper in
+[`include/a733_counter_time.h`](../include/a733_counter_time.h), matching the
+OS deadline clock. Because the conversion stores no mutable state, the NPU
+worker and client tasks can read timestamps concurrently on any core sharing
+the 24 MHz counter domain.
 
-Calling CPUs must share one fixed-frequency counter domain.
+`delay` accepts durations up to 1,000 µs and calls the fatal handler for larger
+values. In OS builds (`SUNSTONE_A733_OS`), it waits until `start + us + 1`
+using `sunstone_deadline_wait_until`, sleeping cleanly on the compare timer. In
+standalone and QEMU builds, it yields in a loop bounded by 1,048,576 counter
+samples so a stopped counter triggers the fatal handler instead of hanging.
+Because a synchronous bus stall can still freeze CPU execution, board runs
+remain protected by the hardware watchdog.
 
-Delay requests are limited to 1,000 microseconds. Each delay returns when its
-elapsed time is sufficient or invokes the fatal handler after 1,048,576 samples.
-That sample bound prevents a stopped counter from creating an infinite loop.
-Frequency changes and invalid counter progression also invoke the fatal handler.
-Interrupt preemption can extend a delay beyond its requested duration.
+## Focused evidence and QEMU reproduction
 
-A synchronous interconnect stall can prevent instructions from completing.
-Software deadlines therefore do not replace independent watchdog recovery.
-Power, clocks, reset ownership, masked NPU interrupts, and watchdog recovery must
-be established before physical register access. Their board integration remains
-outstanding. The [FreeRTOS service](npu-service.md) now serializes requests from
-EL0 tasks through a preemptible EL1 worker and passes an SMP emulator check.
+[`checks/npu-native.c`](../checks/npu-native.c) runs under FreeRTOS in QEMU as
+target `npu-native-model`. Two EL1 tasks execute four serialized rounds each,
+exercising native publication, completion invalidation, counter delays,
+translation faults, guard pages, and preservation of interrupt masks and
+`PAR_EL1`. Initialization checks refuse ordinary RAM as registers, mismatched
+physical backing, and read-only destinations without mutating the adapter or
+arena. Register reads and writes target the emulated PL011 UART Device page
+(without sending NPU commands to it), and an out-of-range offset verifies fault
+latching and fatal-handler invocation.
 
-## Focused evidence and physical limits
+QEMU emulates no A733 NPU hardware, so physical noncoherent DMA visibility,
+multicore cache coherence, cancellation, and MMU recovery are validated on the
+boards ([NPU status](status/npu.md)) and in the separate host memory model
+([npu-memory.md](npu-memory.md)).
 
-One host counter check (since removed) passed with AddressSanitizer
-and UndefinedBehaviorSanitizer. It compares the converter against 128-bit
-arithmetic across six frequencies, fractional accumulation, large increments,
-counter wrap, and microsecond wrap. It also checks atomic refusal of backward
-or ambiguous samples and supported/unsupported cache geometry.
-
-One [FreeRTOS emulator check](../checks/npu-native.c) passed within a ten-second
-limit. Two EL1 tasks perform four serialized rounds each. They exercise native
-publication, completion maintenance, counter-based delays, translation permission
-faults, neighboring guards, and preservation of interrupt masks and `PAR_EL1`.
-Initialization refuses ordinary RAM as registers, substituted physical backing,
-and a read-only destination without changing the adapter or arena.
-
-The register check uses the emulated PL011 UART's Device mapping. It reads UART
-status and writes one character. It never sends the NPU initialization sequence
-to that UART. An invalid register offset latches failure, preserves the output
-argument, and causes later register and publication calls to refuse. A subsequent
-time callback reaches the expected fatal handler.
-
-The existing DMA emulator check also passed once because its native operations
-now use the shared implementation. The host counter check covers the extracted
-cache-geometry calculation. Other DMA admission logic and the standalone NPU
-controller/memory implementations are unchanged; their broader checks were not
-repeated. No mimus test or physical device request occurred.
-
-QEMU has no A733 NPU and does not establish physical noncoherent visibility,
-counter accuracy, multicore cache coherence, cancellation, or bus recovery.
-The stopped-counter and changed-frequency fatal branches are implemented but
-remain unexercised by the native emulator fixture. The separate host memory
-model remains the evidence for CPU/device visibility ordering.
-
-Local evidence is under `~/.cache/sunstoneos/evidence/npu-native-20261016/`.
-The NPU emulator image has SHA-256
-`a0c997421c46f1d6e9198797d85db23230e1b956bf50dda04a050a6eb86eaec9`.
-It contains 30,800 bytes of code/constants, 8 bytes of initialized data, and
-1,173,072 bytes of BSS and reserved stacks. Most reserved memory belongs to the
-fixture's command buffers and tables. These are fixture-image measurements;
-the service's separate measurements are in its implementation record. Physical
-stack usage and latency remain unmeasured.
-
-Reproduce after relevant inputs change:
+Reproduce the QEMU emulator check after configuring the build as described in
+[build.md](build.md).
 
 ```sh
-cmake -S . -B ~/.cache/sunstoneos/build/qemu-virt
 cmake --build ~/.cache/sunstoneos/build/qemu-virt --target npu-native-model
 timeout 10s ~/.cache/sunstoneos/host/usr/bin/qemu-system-aarch64 \
   -machine virt,gic-version=3,secure=off,virtualization=off \
@@ -138,5 +106,6 @@ timeout 10s ~/.cache/sunstoneos/host/usr/bin/qemu-system-aarch64 \
   -kernel ~/.cache/sunstoneos/build/qemu-virt/npu-native-model.elf
 ```
 
-The emulator must exit with status zero and print `PASS NPU native:`.
-Fresh toolchain configuration follows [build.md](build.md).
+The emulator exits with status 0 and prints `PASS NPU native:`. Historical
+fixture measurements are archived under
+`~/.cache/sunstoneos/evidence/npu-native-20261016/`.

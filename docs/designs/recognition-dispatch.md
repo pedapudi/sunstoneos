@@ -1,46 +1,23 @@
 # Choosing the GPU share of an integer linear layer
 
-[Application dispatch](../recognition-dispatch.md) owns the split. The OS
-owns the [queue and buffer lifetime](../gpu-mimus-service.md). Timing on
-the [512-frame recording](../status/mimus.md) favors the CPU over the checked
-GPU path. The NPU-assisted build uses a separate quantized encoder.
+[Application dispatch](../recognition-dispatch.md) chooses how many output channels of each integer linear layer run on the graphics processing unit (GPU). SunstoneOS owns the [GPU compute queue and buffer lifetime](../gpu-mimus-service.md). Board timing on the [512-frame recording](../status/mimus.md) favors central processing unit (CPU) execution over the checked GPU path, and the neural processing unit (NPU) build uses a separate quantized encoder.
 
 ## The placement table
 
-For a layer with input depth K and N output channels, the GPU takes the
-first n channels. The CPU handles the remaining N − n in groups of 16.
-The pinned generator evaluates legal splits with its model of CPU work,
-GPU work, cache maintenance, dispatch and readout. It chooses the shortest
-modeled call, preferring fewer GPU channels on a tie. It skips unsupported
-tensors and calls the recording model never reaches.
+Consider a linear layer with input depth `K` (inner dot-product length) and `N` output channels. For a split parameter `n` (`0 <= n <= N`), the GPU computes the first `n` output channels and the CPU computes the remaining `N - n` channels in groups of 16. At build time, the pinned generator (`sunstoneos/apps/os/placement.py` in Mimus) evaluates every legal split using a time model covering CPU compute, GPU compute, cache maintenance, submission dispatch, and CPU readout. It selects the split with the shortest modeled duration and breaks ties toward fewer GPU channels. Unsupported tensor shapes and layers that the recording workload never invokes receive `n = 0`.
 
-The row limit comes from three independent capacities. A workgroup covers
-32 rows by 16 channels. Its 32 lanes each write a four-byte tag, so 64 KiB
-holds 512 workgroups. The rest of the 2 MiB output block stores sums with
-width w of four bytes for K ≤ 512, eight otherwise. The shader also limits
-each job to 2²⁶ multiply-accumulates. For n greater than zero the limit is
-the smallest of
+For any positive `n`, the maximum activation rows per GPU job (`job_rows`) is bounded by three fixed hardware and buffer limits. One PowerVR compute workgroup covers 32 activation rows by 16 output channels using 32 lanes. Each lane writes one four-byte sequence tag into a dedicated 64 KiB tag area, which fits at most 512 workgroups (`65,536 / (32 × 4)`). The remaining `2 MiB - 64 KiB` of the 2 MiB output block stores integer sums of width `w` bytes, where `w = 4` when `K <= 512` (so int16 × int8 sums fit in signed 32-bit integers) and `w = 8` otherwise. The shader also caps each job at 2²⁶ multiply-accumulate operations to bound per-job execution time. The row limit is therefore the smallest of these three counts.
 
-- ⌊2²⁶ / (K × n)⌋ rows of arithmetic
-- ⌊(2 MiB − 64 KiB) / (w × n)⌋ rows of output
-- 32 × ⌊512 / ⌈n / 16⌉⌋ rows of workgroups
+- `⌊2²⁶ / (K × n)⌋` rows from the per-job arithmetic limit.
+- `⌊(2 MiB - 64 KiB) / (w × n)⌋` rows from the output sum buffer capacity.
+- `32 × ⌊512 / ⌈n / 16⌉⌋` rows from the 512-workgroup tag buffer capacity.
 
-The generator rounds down to a multiple of 32. Zero rules out that split.
-The hook can issue a shorter final job. The application checks the same
-limits in `sunstoneos/apps/mimus/gpu_linear_job.h`.
+The generator rounds the minimum down to a multiple of 32 (one workgroup height). A result of zero rules out that split. At runtime, the hook may issue a shorter final job for the remaining rows of a layer, and `sunstoneos/apps/mimus/gpu_linear_job.h` enforces the same three bounds before submission.
 
 ## What the model can predict
 
-The build selects the A76 pair and the generator's default 222-frame
-workload. The model overlaps two CPU workers with a single GPU job and
-accounts for readout. An eight-worker run on 512 frames changes the calls
-and CPU scheduling. The real hook also recomputes every offered sum for
-verification. Use the model to size work, and use the application result
-for latency. [Model records](../evidence/recognition-dispatch.jsonl)
+The current build configures the generator for the two-core Cortex-A76 pair and its default 222-frame bench workload. That host model assumes two CPU workers overlapping one GPU job plus CPU readout. Running eight CPU workers on a 512-frame recording changes both the layer call sizes and CPU concurrency, and the board hook also recomputes every GPU sum on the CPU for verification. Use the generator to size legal jobs, and rely on board measurements for actual latency. See [model records](../evidence/recognition-dispatch.jsonl).
 
 ## Open work
 
-Measure the time spent checking sums separately from queue waits and
-engine work. Include CPU-only execution as a candidate when selecting a
-split, and check the decision on held-out recordings. Compare how many
-rows were accepted, refused or recomputed before adjusting placement.
+Measure GPU sum verification separately from queue waits and device execution across shapes. Add CPU-only execution as an explicit candidate when choosing each layer's split, and evaluate placement choices on held-out recordings. Compare accepted, refused, and recomputed row counts before tuning the table further.

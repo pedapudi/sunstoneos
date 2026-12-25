@@ -1,181 +1,163 @@
 # Native NPU controller core
 
-The native controller core is **implemented** and passes a host register and
-buffer-ownership model. It compiles for AArch64. Physical initialization,
-translation, command execution, cancellation, and recovery remain untested.
-The default build compiles it only as an object target. It is linked into
-the NPU board images, all since removed: `a733-npu-convolution`, its supervised and
-single-core profiles, and the combined `sunstone-a733-accelerators` image.
+The Neural Processing Unit (NPU) controller core is implemented, host-checked
+inside [`checks/npu-memory.py`](../checks/npu-memory.py), and linked into the
+integrated OS image ([`cmake/sunstone-os-core.cmake`](../cmake/sunstone-os-core.cmake))
+that runs on both boards ([NPU status](status/npu.md)). Startup, command
+submission, interrupt-driven completion, injected Memory Management Unit (MMU)
+fault recovery, local close, and restart are demonstrated on hardware.
 
-The [interface](../include/a733_npu_controller.h) provides open, submit, poll,
-cancel, reap, and close operations. The
-[implementation](../drivers/npu/a733_npu_controller.c) adapts the pinned driver
-sequences recorded in [npu.md](npu.md) and retains their MIT notice. The native
-state machine controls deadlines and resource ownership.
+The [interface](../include/a733_npu_controller.h) exposes `a733_npu_open`,
+`a733_npu_submit`, `a733_npu_submit_bounded`, `a733_npu_poll`,
+`a733_npu_advance`, `a733_npu_check_timeout`, `a733_npu_recover`,
+`a733_npu_cancel`, `a733_npu_reap`, `a733_npu_close`, and `a733_npu_bootstrap`.
+The [implementation](../drivers/npu/a733_npu_controller.c) adapts the pinned
+VIPLite 2 register sequences recorded in [npu.md](npu.md), preserves their MIT
+license notice, and wraps them in a native single-owner state machine that
+enforces deadlines and resource retention.
 
-Startup and cancellation follow `vip_drv_hardware.c`; bootstrap commands follow
-`vipdrv_device_prepare_initcmd` in `vip_drv_device.c`. Event acknowledgment follows
-the status read in `os/linux/vip_drv_device_driver.c`. The source manifest records
-the hashes of these files and the inspected feature database.
+Startup and cancellation follow `vip_drv_hardware.c`, bootstrap command
+encoding follows `vipdrv_device_prepare_initcmd` in `vip_drv_device.c`, and
+event acknowledgment follows `os/linux/vip_drv_device_driver.c`.
 
 ## Platform and memory requirements
 
-The [privileged FreeRTOS service](npu-service.md) serializes every call. The
-[native adapter](npu-native.md) supplies register, clock, delay, barrier, and
-memory-publication callbacks and passes an emulator check. The service
-must establish power, clocks, reset ownership, and independent watchdog recovery
-before opening the controller. The [platform controller](npu-platform.md) and
-[startup adapter](npu-startup.md) implement resource acquisition and deferred
-service activation with model evidence. Physical platform qualification remains
-outstanding.
-A synchronous bus stall can prevent a software deadline from running; the
-independent watchdog requirement still applies.
+The [FreeRTOS service](npu-service.md) serializes every controller call on one
+privileged Exception Level 1 (EL1) worker task. The
+[native adapter](npu-native.md) and OS runtime provide register, monotonic
+time, delay, barrier, and memory-publication callbacks. Before calling
+`a733_npu_open`, the [startup sequencer](npu-startup.md) powers domain 4, locks
+`PLL_NPU`, routes shared Static RAM (SRAM) to the NPU, releases local resets,
+and opens the register window. Because a synchronous bus stall can block any
+software timeout, the board runs under an independent hardware watchdog.
 
-The polling core reads event status at register offset `0x10`. The platform
-must mask the corresponding GIC interrupt and prevent concurrent status reads.
-The optional interrupt service keeps event acknowledgment in the same worker;
-its ISR only masks the source and notifies that worker.
+Reading event register `+0x10` acknowledges and clears hardware events, so only
+the serialized controller worker reads `+0x10`. Under interrupt-driven operation,
+the GIC interrupt handler masks IRQ 97 and notifies the worker without touching
+`+0x10`.
 
-The memory-publication callback receives the selected
-[MMU image](npu-mmu.md), command descriptor, and bootstrap indicator. It must
-validate the image against reserved, pinned memory and the actual CPU mappings.
-It must also validate the trusted command stream, clean device-read buffers,
-and clean and invalidate device-written buffers. Publication must finish before
-command submission. The [memory policy](npu-memory.md) implements private buffer
-admission, table validation, and cache-operation ordering through callbacks.
-The native adapter binds those callbacks to CPU operations. Command-semantic
-validation remains outstanding.
+The `publish` callback validates the selected [MMU image](npu-mmu.md) and
+command buffer and performs cache maintenance before the controller triggers
+hardware. The `finish` callback invalidates device-written buffers after full
+bus idle. Both callbacks return `1` on success, `0` for a memory fault
+(`A733_NPU_MEMORY`), or `-1` if a job cycle-counter read fails
+(`A733_NPU_COUNTER`).
 
-The controller borrows the MMU image, bootstrap allocation, and associated
-resource bundle until successful close. Each application job remains borrowed
-until successful reap. A fault retains all borrowed resources. Pointer tokens
-identify privileged resource bundles; they are not application pointers or
-proof that a command is valid.
+`a733_npu_open` borrows the MMU image, bootstrap buffer, and resource bundle
+until `a733_npu_close` succeeds. `a733_npu_submit` and
+`a733_npu_submit_bounded` borrow the submitted command's buffers until
+`a733_npu_reap` succeeds. Any fault retains all borrowed resources.
 
-## Startup and command completion
+## Startup, submission, and completion
 
-Open checks for product ID `0x1000003b` and revision `0x9202`. It publishes the
-bootstrap resources and performs the reference driver's two reset passes.
-A failed pass ends the attempt. The core then configures memory counters,
-clock-gating controls, page-directory MMU mode, reorder behavior, and event
-reporting. Board power and clock configuration must already be valid.
+`a733_npu_open` accepts a controller in `A733_NPU_COLD` or `A733_NPU_CLOSED`
+(enabling local close and reopen). It checks chip product ID `0x1000003b`
+(`+0x30`) and revision `0x9202` (`+0x24`), publishes the bootstrap allocation
+and page tables, executes the reference driver's two soft-reset passes, and
+programs memory counters, clock-gating controls, page-directory MMU mode
+(`+0x3b4` = `pd_entry`, `+0x388` = `0x21`), reorder controls, and event mask
+(`+0x14` = `0xc0000001`). After draining reset-era event status and waiting
+10 µs, `ready_to_start` verifies the programmed MMU and interrupt registers,
+full idle (`0x7fffffff` at `+0x04`), and clear event status (`+0x10` = `0`),
+then triggers the bootstrap command stream.
 
-The bootstrap encoder writes 208 bytes containing a translation-cache flush,
-reference initialization commands, internal-SRAM base configuration, zero AXI
-SRAM base and end states (`0x0e4f` and `0x0e50`), completion event zero, END,
-and one further END pair as padding. The convolution session submits these
-bytes unchanged. The internal SRAM base is `0x400000`.
-The platform must reserve the SRAM virtual window from ordinary allocations;
-its complete translation and access behavior still needs implementation and
-physical qualification.
+`a733_npu_bootstrap` writes 208 bytes (`A733_NPU_BOOTSTRAP_BYTES`) containing
+an MMU TLB flush, reference initialization states, internal SRAM base
+`0x400000` (state `0x0e4e`), zero AXI SRAM base and end (`0x0e4f`, `0x0e50`),
+pixel-engine completion event 0, `END`, and a second `END` padding pair.
 
-The reference trigger writes a command address at `0x654`, orders memory, and
-writes `0x1ffff` to `0x3a4`. That trigger includes a fixed fetch count of 65,535
-eight-byte units. The native core preserves this count and requires a readable
-mapping covering at least 524,280 bytes from each command address.
-Smaller fetch counts remain unqualified. Command addresses must be 64-byte
-aligned, fit the 32-bit device address space with their readable span, and
-avoid the reserved SRAM window.
+To start a command, `trigger` writes the 64-byte-aligned device command address
+to `+0x654`, issues a full barrier, and writes
+`a733_npu_fetch_word(readable_bytes)` to `+0x3a4`. The fetch word encodes
+`0x10000 | (min(readable_bytes, 524280) >> 3)`, where `524,280` bytes
+(`A733_NPU_FETCH_BYTES`) is the 16-bit hardware fetch-count ceiling and
+`4,096` bytes (`A733_NPU_MIN_COMMAND_BYTES`) is the minimum command allocation
+size. Command streams must be 8-byte-aligned in length, fit within 32-bit
+device virtual memory, avoid the `0x400000`–`0x47ffff` SRAM window, and end
+with pixel-engine event 0 followed by `END`.
 
-Commands must end with event zero from the pixel engine followed by END.
-The core does not validate arbitrary commands. The model loader and privileged
-service must enforce register permissions, relocation bounds, tensor ownership,
-and termination before publication.
+`a733_npu_submit_bounded` additionally accepts a reference timestamp
+`sampled_us` and an optional `cutoff_us`. If the cutoff has already elapsed, it
+returns `-1` before borrowing the command. Otherwise it clamps the job timeout
+to the remaining cutoff window.
 
-Before each trigger, the core verifies the selected directory, MMU enable mode,
-event mask, full idle status, and clear event status. Polling then accumulates
-events. Completion requires event zero and idle status `0x7fffffff`, covering
-all processing units. A second event read after idle detects faults that became
-visible during the idle check.
+During execution, `a733_npu_advance` checks the active deadline, optionally
+reads `+0x10`, and accumulates observed event bits into `c->irq_seen`. Event
+bit 30 (`EVENT_MMU`, `0x40000000`) triggers `mmu_capture` to read MMU status
+(`+0x384`) and the faulting device address (`+0x380`), updating volatile
+`mmu_stage` (`1` event seen, `2` reading status, `4` reading address, `5` both
+read) so a stalled register read stays diagnosable, then enters
+`A733_NPU_FAULT` with `A733_NPU_MMU`. Any other nonzero event bit besides
+completion bit 0 faults with `A733_NPU_IRQ`.
 
-Any event bit other than completion causes a retained fault, including AXI and
-MMU errors. An idle device without a completion event remains pending until the
-deadline. This prevents an ignored trigger from appearing successful.
+Normal completion requires event bit 0 and full idle (`0x7fffffff` at `+0x04`).
+The controller reads `+0x10` once per completion, matching the vendor handler,
+then runs a barrier and invokes `ops.finish`. For bootstrap, it waits 10 µs and
+enters `A733_NPU_READY`. For an application job, it enters `A733_NPU_DONE`
+until `a733_npu_reap` returns the token and restores `A733_NPU_READY`.
 
-After confirmed completion, a memory callback invalidates device-written buffers
-and orders CPU visibility. Callback failure retains ownership. Successful
-bootstrap completion enters READY; successful application completion enters
-DONE until the caller reaps the result.
+## Cancellation, MMU recovery, and close
 
-The [pinned VIPLite source](npu.md#hardware-and-available-driver-source) uses a
-command tail containing semaphore/stall and state commands, a pixel-engine event,
-and END. The trusted native command encoders preserve that sequence. Native
-completion requires event zero, full idle, and a final event read that rejects
-late faults. Output invalidation and a CPU visibility barrier precede DONE and
-caller output access. The inspected Linux successful-completion path waits for
-idle and optionally suspends clocks; it does not require reset before output
-reads. Physical completion and output visibility remain unqualified. The local
-source audit and file hashes are recorded in
-`~/.cache/sunstoneos/evidence/npu-normal-completion-20261020/audit.json`.
+`a733_npu_cancel` requires `A733_NPU_RUNNING` or `A733_NPU_BOOTING` and a
+timeout greater than 100 µs. It sets bit 3 at `+0x3a8`, records
+`cancel_asserted_us`, and enters `A733_NPU_CANCEL_ASSERTED`. Once more than
+100 µs have elapsed, `a733_npu_advance` clears bit 3 and enters
+`A733_NPU_CANCEL_WAIT`, polling `+0x3a8` bit 4 (cancellation acknowledgment)
+and full idle (`0x7fffffff`). After full idle, it drains `+0x10` once to catch
+any late MMU or IRQ error, runs `ops.finish`, and enters `A733_NPU_CANCELED`.
+`a733_npu_reap` moves a canceled controller to `A733_NPU_DRAINED`, which
+permits `a733_npu_close` and refuses new submissions until reopen.
 
-## Cancellation and shutdown preserve ownership
+`a733_npu_recover` implements vendor recovery after an application-job
+`A733_NPU_MMU` fault. It executes the `vipdrv_hw_cancel` handshake (assert bit
+3 at `+0x3a8` for 100 µs, clear it, and poll bit 4 up to 200 times at 100 µs
+intervals, reporting whether acknowledgment arrived in `*cancel_seen`), then
+re-runs `a733_npu_open` to perform the two reset passes, reprogram the MMU, and
+trigger a fresh bootstrap stream. On board tests, injected descriptor and
+command MMU faults recover in about 32 ms and leave the controller usable for
+subsequent jobs ([NPU status](status/npu.md)).
 
-Cancellation asserts the request bit at `0x3a8`, keeps it asserted for at least
-100 microseconds, then clears it. Subsequent polls require the cancellation
-acknowledgment bit and full idle status. Acknowledgment alone cannot release
-buffers. A separate bounded stop deadline applies during cancellation.
+`a733_npu_close` requires `A733_NPU_READY` or `A733_NPU_DRAINED`. It verifies
+the MMU and interrupt registers (`+0x3b4`, `+0x388`, `+0x14`), full idle, and
+clear `+0x10`, disables interrupt mask `+0x14` and MMU control `+0x388` with
+readback, issues a barrier, checks full idle again, and enters
+`A733_NPU_CLOSED`.
 
-Successful cancellation enters CANCELED. Reaping returns the job token and
-enters DRAINED, which permits close but refuses further submissions. The
-controller must close and reopen before executing another job. Canceling the
-bootstrap does not shorten the bootstrap allocation's lifetime; close is still
-required before releasing session resources.
-
-Close requires READY or DRAINED, unchanged MMU configuration, full idle status,
-and clear event status. It disables event reporting and the MMU, checks their
-readback, orders memory, and verifies idle again. Only successful close releases
-the session's ownership requirement.
-
-A register-access failure ends all register callbacks for that instance.
-Unexpected register state, deadline expiry, failed memory synchronization, or
-an accelerator fault enters FAULT. Poll, cancel, close, reopen, and reap cannot
-clear that state. External recovery must establish that device accesses have
-stopped before software discards the instance or releases its resources.
-Automatic fault-reset recovery is not implemented.
-
-Timeouts use a monotonic microsecond counter modulo 2^64 and durations from one
-through `INT64_MAX`. Cancellation needs more than 100 microseconds. The platform
-must provide a consistent counter across callers and bounded callback execution.
-
-## Focused validation
-
-No host check covers the controller. An earlier run with a stateful register model with read-to-acknowledge events, delayed completion and idle transitions, and separate CPU/device buffer copies exercised bootstrap decoding, initialization state, buffer publication and command trigger. It also exercised event arrival before memory idle, output visibility, single result consumption and shutdown. It further exercised counter wrap, ignored starts, stale events, directory changes, AXI/MMU faults and a fault during the final idle read. It also exercised cancellation pulse timing, acknowledgment without idle, failed cancellation and refusal to submit after cancellation until close. Last, it exercised register, publication and completion failures, retained ownership, identity mismatch, startup expiry and insufficient command mappings. The publication callback receives the selected native MMU image.
-
-Evidence is under
-`~/.cache/sunstoneos/evidence/npu-controller-20261016/final/`.
-The AArch64 object has SHA-256
-`0667e3f2255966cfb30441445550602d689c43bb15262d308391670b82a48cae`.
-It contains 5,508 bytes of code and constants, no static data, and an unresolved
-`memcpy` reference supplied by the runtime. These are object measurements;
-service storage is measured in its separate implementation record. Physical
-stack usage and timing remain unmeasured.
-
-To compile only the controller, configure the AArch64 build as described in [build.md](build.md) and run:
-
-```sh
-cmake -S . -B "$HOME/.cache/sunstoneos/build/qemu-virt"
-cmake --build "$HOME/.cache/sunstoneos/build/qemu-virt" --target a733-npu-controller
-```
-
-The [native assembler](nbg-assembly.md) supplies relocation and command
-construction for the recorded model profiles. Complete command-memory admission,
-physical platform startup, numerical inference and error recovery remain
-outstanding. No hardware request occurred during these controller checks.
+All non-MMU faults (`A733_NPU_IO`, `A733_NPU_IDENTITY`, `A733_NPU_NOT_IDLE`,
+`A733_NPU_REGISTER`, `A733_NPU_IRQ`, `A733_NPU_TIMEOUT`, `A733_NPU_MEMORY`,
+`A733_NPU_COUNTER`) are terminal for the controller instance and retain all
+borrowed resources. Timeouts use unsigned modulo-`2^64` microsecond arithmetic
+with durations from `1` through `INT64_MAX`.
 
 ## Optional notified progress
 
-`a733_npu_advance` separates event sampling from deadline, cancellation and
-previously latched completion progress. The interrupt service samples `0x10`
-only after its notification and a propagated mask with no active handler. The
-worker holds that mask after event zero while waiting for full idle, then reads
-events again before acquiring output visibility. Cancellation still requires
-its request pulse, acknowledgment and full idle even when no event interrupt
-arrives. `a733_npu_check_timeout` checks only time while masking is deferred.
-It cannot acknowledge events or touch NPU registers.
+`a733_npu_advance(c, sample_events)` separates destructive event reads from
+deadline and state progress. In the interrupt-driven service, the worker passes
+`sample_events = 1` only after IRQ 97 is masked and its notification arrives,
+and passes `sample_events = 0` when checking deadlines or waiting for full idle
+after event 0 is latched. If `sample_events = 1` observes a nonzero `+0x10`
+while the controller is idle between jobs, it faults with `A733_NPU_IRQ` so an
+unexpected event is never credited to a later job.
 
-The original `a733_npu_poll` preserves its inactive-state no-op behavior and
-continues sampling events for the default polled profile. An event observed
-between jobs by the optional notified path cannot be attributed to a later job.
-Neither a notification nor an idle observation alone establishes completion.
+`a733_npu_check_timeout` checks only elapsed time without touching MMIO or
+cache callbacks, allowing deadline enforcement while interrupt masking is
+deferred. `a733_npu_poll` preserves simple polled behavior by returning
+immediately when inactive and calling `a733_npu_advance(c, 1)` when active.
 
-Results of host checks that no longer exist are kept in the evidence record [npu-controller.jsonl](evidence/npu-controller.jsonl).
+## Focused validation
+
+[`checks/npu-memory.py`](../checks/npu-memory.py) tests `a733_npu_controller.c`
+together with `a733_npu_memory.c` and `a733_npu_mmu.c` under AddressSanitizer
+and UndefinedBehaviorSanitizer. Service-level tests in
+[`checks/os-npu-service.py`](../checks/os-npu-service.py) and
+[`checks/event-npu.py`](../checks/event-npu.py) exercise interrupt completion,
+cancellation, MMU fault recovery, and timeout retention. Earlier standalone
+controller evidence is recorded in
+[npu-controller.jsonl](evidence/npu-controller.jsonl).
+
+Compile the standalone AArch64 object target after configuring a build as
+described in [build.md](build.md).
+
+```sh
+cmake --build "$HOME/.cache/sunstoneos/build/qemu-virt" --target a733-npu-controller
+```

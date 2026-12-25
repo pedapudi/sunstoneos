@@ -1,112 +1,123 @@
 # Registered owners govern halt and reboot
 
-The [stop supervisor](../../apps/os/cpu-return.c) drives the
-[registry](../../apps/os/quiesce.c) in six classes. It publishes each class's
-deadline before releasing its requests. The same request publication
-covers the entire class, including radio and Bluetooth, which share a task.
-Only the authorized owner task performs hardware operations.
+The [stop supervisor](../../apps/os/cpu-return.c) drives the quiesce
+[registry](../../apps/os/quiesce.c) through six ordered classes (`OS_QUIESCE_WORK`
+through `OS_QUIESCE_PMIC`). Before releasing stop requests for a class, the
+supervisor publishes the class's absolute deadline (`stop_deadline`). One class
+publication arms every peer in that class simultaneously, including Wi-Fi radio
+and Bluetooth which share one task. Each owner's `step()` callback runs on the
+supervisor without waiting, and only the authorized owner task performs
+hardware operations.
 
-- **PENDING** holds the next class. Each owner has its own bound, defaulting
-  to three seconds. The shared deadline for the class is the largest of
-  those bounds and can grow once an owner counts its outstanding work.
-- **DONE** records the owner's stopped proof. Subsequent passes may check
-  the proof again and an owner can replace it with FAULT after a late
-  failure. Completion cannot overwrite FAULT.
-- **FAULT** retains the first failure and permits later classes to run. At
-  an overrun the supervisor records an expired owner's progress, marks it
-  FAULT and advances. An owner that proves local containment can also
-  satisfy the earlier-class drain check that authorizes thermal shutdown.
+- **`PENDING` (`OS_QUIESCE_PENDING`).** Holds later classes from starting. Each
+  owner may declare its own `bound_us` or default to 3 s
+  (`OS_FAILURE_RETURN_US`). The class deadline equals the largest bound in the
+  class and can grow once an owner counts its accepted work.
+- **`DONE` (`OS_QUIESCE_DONE`).** Records the owner's stopped proof. Later
+  passes can re-check that proof, and a late failure can replace `DONE` with
+  `FAULT`. Completion never overwrites `FAULT`.
+- **`FAULT` (`OS_QUIESCE_FAULT`).** Retains the first failure and allows later
+  classes to proceed. On an overrun, the supervisor invokes the owner's
+  `expired()` callback to capture progress, marks the owner `FAULT`, and moves
+  on. A faulted owner that previously called `os_quiesce_contained()` (proving
+  its hardware block is in reset with gates off, or was never opened) satisfies
+  `os_quiesce_drained_before()` for later classes such as thermal shutdown.
 
-The [stop ending](failure-return.md#the-ending) explains what the supervisor
-keeps alive at a halt and how a subsequent reboot resumes the stop.
+The [stop ending](failure-return.md#the-ending) explains what stays live during
+a halt and how a subsequent reboot finishes the stop.
 
 ## Every started owner has a verdict
 
 | Class | Owners and retirement |
 | --- | --- |
-| Application work | The scheduler suspends application-tagged tasks, including tasks created by the application after its main task starts. Tasks holding an OS mutex or counted OS lock remain runnable until they can release it. DONE requires the scheduler's stop pass to find no outstanding task. An overrun records the latest application progress. |
-| Queues | The GPU closes admission, retires outstanding work and parks its worker. The NPU requests terminal STOP under a deadline and checks its report and native retirement. The storage service closes admission and drains accepted requests. Its pending writes determine its stop bound. |
-| Devices | The USB host drains and halts xHCI, retires its interrupt and waits for Type-C source stop. The Bluetooth controller closes UART1 before radio powers down the shared module. Radio retires SDIO and its power requests. I2S capture and DMA retire transfers and interrupts. The SD owner closes the card interface once the storage transaction state permits it. I2C, serial, RTC, ADC, SPI, high-speed I/O, G2D, the video engines, PCIe/NVMe, camera, display and the cryptographic engine use device-owner stop paths for their resources. Unopened services complete without starting hardware. |
-| CPU clock | The thermal task finishes its active transition and lowers CPU-B through the boot operating point before publishing DONE. |
-| Thermal | The supervisor authorizes converter shutdown after the earlier classes are drained or physically contained. If they are not, the thermal owner records a fault and the reset can still proceed. |
-| PMIC | The PMIC task checks for held or failed state, retained platform locks, busy request slots, borrowed IDs and held mutexes. It publishes DONE or FAULT and parks in either case. |
+| Application work (`OS_QUIESCE_WORK`) | The scheduler suspends all application-tagged tasks, including worker tasks created after `main`. Any task holding an OS mutex or counted lock stays runnable until it releases that lock. `DONE` requires the scheduler's stop pass to find no remaining runnable application task. An overrun records the latest application progress. |
+| Queues (`OS_QUIESCE_QUEUES`) | The Graphics Processing Unit (GPU) closes admission, retires outstanding work, and parks its worker. The Neural Processing Unit (NPU) requests terminal `STOP` under a deadline and verifies its report and hardware retirement. The storage service closes admission and drains accepted requests, setting its stop bound from pending writes. |
+| Devices (`OS_QUIESCE_DEVICES`) | The USB host drains and halts the eXtensible Host Controller Interface (xHCI), retires its interrupt, and waits for Type-C source shutdown. Bluetooth closes UART1 before radio powers down the shared module. Radio retires SDIO and its power requests. I2S capture and Direct Memory Access (DMA) retire transfers and interrupts. The SD owner closes the card interface once transaction state permits. I2C, serial, Real-Time Clock (RTC), ADC, SPI, high-speed I/O, G2D, video codecs, PCIe/NVMe, camera, display, and the Crypto Engine use device-owner stop paths. Unopened services report `DONE` without touching hardware. |
+| CPU clock (`OS_QUIESCE_CLOCK`) | The thermal task completes any active clock transition and lowers CPU-B to its boot operating point before publishing `DONE`. |
+| Thermal (`OS_QUIESCE_THERMAL`) | The supervisor authorizes sensor shutdown once all earlier classes are drained or physically contained. Otherwise the thermal owner records `FAULT` while allowing the reset to continue. |
+| PMIC (`OS_QUIESCE_PMIC`) | The Power Management Integrated Circuit (PMIC) task verifies no held or failed state, no retained platform locks, no busy request slots, no borrowed IDs, and no held mutexes, then publishes `DONE` or `FAULT` and suspends. |
 
-USB0 serves the console and carries the final reply throughout the stop.
-The supervisor excludes it from device retirement. EL3 attempts the
-electrical disconnect at the end of the boot.
+USB0 stays excluded (`os_quiesce_exclude(1u << OS_QUIESCE_USB0)`) so it can
+carry the console reply and accept a follow-up reboot command during halt.
+Exception Level 3 (EL3) performs the electrical USB0 disconnect right before
+reset.
 
-A halt still serves the console after an owner overruns or a fault leaves
-retirement unproved. USB0 refuses memory readback in either case. The
-runner records the refusal and requests a reset.
+During a halt, an overrun or an uncontained fault still leaves the USB0 console
+active so the runner can read status and send `reboot usb`, while USB0 refuses
+`SS_HOST_MEMORY_OP` memory readback because unretired DMA masters could still
+modify RAM.
 
 ## A faulted device service closes before it reports
 
-An operation fault is recorded in the device service's own diagnostics.
-The owner refuses new work and performs the service's close sequence from
-the observed hardware state. A hardware master must stop before its
-mappings, DMA buffers or leases can be released. The device owner's
-completion result gives the supervisor one publication for the close,
-so it cannot combine a new phase with an old close status.
+When an operation fails during normal execution, the device owner records the
+fault in its diagnostics, refuses new work, and runs its close sequence from
+the observed hardware state. Any DMA master must stop before its mappings, DMA
+buffers, or clock/rail leases are released. Because the owner publishes one
+completion state for the close, it never mixes a new request phase with an old
+close status.
 
-If the close succeeds, the owner can report DONE and preserve the operation
-fault. A close that cannot establish the required state retains resources
-and records FAULT. An interrupted SD write, a held buffer or an uncertain
-DMA drain can leave ownership unproved. The reset is bounded even then.
-A stop fault records the uncertainty and supplies no proof of filesystem
-consistency or safe retirement of external devices.
+If the close succeeds, the owner reports `DONE` while keeping the original
+operation fault recorded. If closing cannot establish safe retirement (such as
+an interrupted SD write, a held buffer, or an uncertain DMA drain), the owner
+retains its resources and reports `FAULT`. The overall stop still finishes
+within its bounded reset window, and the recorded `FAULT` marks that filesystem
+consistency or external-device retirement was unproved.
 
 ## Physical qualification
 
-The December 20 [USB records](../evidence/usb.jsonl) demonstrate returned
-bench captures with a webcam unplug and replug during streaming
+The December 20 [USB records](../evidence/usb.jsonl) confirm returned bench
+captures across a webcam unplug and replug during streaming
 (`1797789738527875870-cdafeb12`) and with USB keyboard input
-(`1797791610197313000-702ae108`). The December 9 [serial loopback
-record](../evidence/buses-rtc.jsonl) (`1796806127183691550-b6749b07`)
-demonstrates UART2 and S_UART0 and normal return under its older image.
-The [failure-return records](../evidence/failure-return.jsonl) cover
-three older application failures after GPU compute, with an open NPU
-queue, and after a 512 MiB storage read. Those images retired and returned
-through the DRAM-preserving warm path. These records do not exercise the
-current stop's application-fatal path, forced overruns or every EL3 reset
-fallback.
+(`1797791610197313000-702ae108`). The December 9
+[serial loopback record](../evidence/buses-rtc.jsonl)
+(`1796806127183691550-b6749b07`) confirmed UART2 and `S_UART0` with normal
+return on an older image. The
+[failure-return records](../evidence/failure-return.jsonl) cover three older
+application failures (after GPU compute, with an open NPU queue, and after a
+512 MiB storage read) that returned through the retired DRAM-preserving warm
+path. Those runs do not yet exercise the current stop's application-fatal path,
+forced overruns, or every EL3 reset fallback.
 
-Unattended operation needs physical fault and recovery coverage beyond
-normal bench completion. A useful next run would isolate an owner overrun
-and verify its recorded verdict, reset cause and next boot before
-repeating with a retained PMIC request or a failed software reset. The
-same run can verify that USB0 refuses memory readback after an overrun.
-Before qualifying the PMIC restart fallback, EL3 needs an explicit ownership transfer from the OS and
-a check that other cores cannot access S_TWI0. The current fallback tests
-the controller's idle register state only.
+Unattended operation requires physical fault and recovery evidence beyond
+nominal bench completion. A focused next test should inject an owner overrun to
+verify the recorded verdict, USB0 refusal of memory readback after overrun,
+reset cause, and subsequent boot, then repeat with a retained PMIC request or a
+failed software reset. Before qualifying the EL3 PMIC restart fallback over
+`S_TWI0`, EL3 needs an explicit ownership transfer from the OS and verification
+that no other core can access `S_TWI0`, because the current fallback checks
+only `S_TWI0`'s idle register state.
 
 ## Other actors preserve the failure window
 
-A device fault while the OS is serving can make its own service
-unavailable while other services continue. Application and fatal paths
-close board admission and stop watchdog renewal. Thermal monitoring
-remains live during halt and can escalate to a FEL reset. A hang that
-prevents supervisor execution relies on the watchdog armed at boot.
+A contained device fault during normal operation marks that device service
+unavailable while other services keep running. Application failures and fatal
+core faults close board admission and stop watchdog renewal. Thermal monitoring
+stays active during a halt and can escalate to a critical-temperature FEL
+reset. A hang that stops the supervisor relies on the hardware watchdogs.
 
 ## Fault records identify owners without losing their original diagnostics
 
-Each descriptor records its first site, value and caller in RAM. The
-registry notes recorded faults in fault-number order so a consequence can
-wait for its cause, and flushes available notes at the end of the stop.
-RTC retains the first note. For a fault held by the stop, the note's
-`QUIESCE` group identifies the owner and the original group and detail.
-[The breadcrumb decoder](../../tools/a733-crumbs.py) prints these fields.
+Each `struct os_quiesce` descriptor stores its first fault `site`, `value`,
+`caller`, and monotonic `fault_order` in RAM. The registry tracks fault numbers
+1 through 64 so knock-on faults wait for lower-numbered root causes before
+claiming the single RTC first-fault slot, and flushes all remaining notes at
+the end of a stop. For faults held by a stop, `os_quiesce_note_recorded()`
+wraps the note in breadcrumb group `QUIESCE` (`0xc`), preserving the owner ID,
+original group, and detail so
+[the breadcrumb decoder](../../tools/a733-crumbs.py) prints both.
 
-The EL3 stop record carries its target and overrun, owner fault and
-unparked-core flags. When the RTC words are available, EL3 also stores the
-owner fault mask and the radio state. The per-owner RAM records disappear
-with DRAM at reset.
+The EL3 stop record encodes the stop target plus overrun, owner-fault, and
+unparked-core flags in `LAST`. When neither `FAULT` nor an application `RSLT`
+occupies `ESR`/`ELR`/`FAR`, EL3 stores the `os_quiesce_faulted()` owner mask in
+`ESR`, the radio state in `FAR`, and `'STOP'` (`0x53544f50`) in `ELR`. Per-owner
+RAM records are lost with DRAM on reset.
 
 ## Checks cover every registration
 
-[The registry check](../../checks/os-failure-step.py) exercises ordered
-requests, completion races and fault retention. It checks that the
-registered callbacks do not directly call the platform exit. [The stop
-check](../../checks/os-stop-supervise.py) runs the supervisor and application
-stop step against the production registry with modeled hardware. The
-individual owner checks exercise their drains and failure paths. Physical
-quiescence and reset remain properties of the board and its attachments.
+[The registry check](../../checks/os-failure-step.py) verifies ordered class
+requests, completion races, fault retention, and that registered callbacks
+never call `platform_exit` directly.
+[The stop check](../../checks/os-stop-supervise.py) runs the supervisor and
+application stop step against the production registry with modeled hardware.
+Per-owner host checks test individual drains and failure paths. Physical
+quiescence and reset behavior remain properties to qualify on hardware.

@@ -1,183 +1,40 @@
 # One native task owns radio startup and the network
 
-The radio driver ([a733_radio.h](../include/a733_radio.h), `struct a733_radio`)
-runs the AIC8800 station over SDIO: the [radio platform](radio-platform.md)
-(power, pins, SDC1), SDIO setup, silicon identity, firmware loading, runtime
-messages, Wi-Fi management, packet service and the network task
-([network-task.md](network-task.md)). One owner task makes every platform,
-protocol and network polling call. One native FreeRTOS composition passed with
-modeled MMIO and explicit firmware/association checkpoints. Physical radio
-operation remains unqualified.
+The radio station driver (`include/a733_radio.h`, `drivers/net/a733_radio.c`) composes the entire AIC8800D80 stack under one serialized FreeRTOS owner task, spanning [platform](radio-platform.md), [SDIO transport](radio-transport.md), [firmware loader](radio-firmware.md), [runtime](radio-runtime.md), [passive dispatcher](radio-dispatch.md), [Wi-Fi management](radio-wifi.md), [packet worker](radio-data.md), [RSN security](radio-security.md), and the embedded [network task](network-task.md) (`aic8800_netdev`).
 
-This document is for platform and driver developers. The driver supplies
-coordination and ownership. The existing controller, firmware and protocol
-workers implement their respective hardware and wire formats.
+Board runs execute this driver on every OS Wi-Fi and Bluetooth boot ([status/radio.md](status/radio.md)). Host composition is checked by [checks/a733-radio.c](../checks/a733-radio.c).
 
-## Startup builds one resource and protocol graph
+## Startup state graph and deadlines
 
-`a733_radio_init` requires an initialized radio platform that has not started
-acquiring resources. It copies the immutable configuration and keeps its owner
-task, expected silicon identity, firmware spans and runtime callback context.
-Firmware bytes remain immutable through verification, use and fault.
+`a733_radio_init()` initializes a zeroed `struct a733_radio` over an unstarted `a733_radio_platform`, verifying disjoint storage for the station, platform, shared providers, and all four firmware blobs. `a733_radio_init_bootstrap()` builds the same firmware/runtime/dispatcher graph without Wi-Fi management, security, or networking.
 
-The owner task advances every startup stage:
+Calling `a733_radio_poll()` from the owner task advances the internal startup stages in order.
 
-1. Poll the actual platform until it has acquired clocks, rails and pins,
-   observed its supplies, enabled the module and enumerated its SDIO card.
-2. Borrow that card once and initialize the existing transport.
-3. Perform function setup and the bootstrap write, then read silicon identity
-   through the real transport. The firmware engine checks that observed
-   identity against the configured expectation before accepting ownership.
-4. Verify the pinned firmware artifacts and perform the existing bounded upload.
-   A start confirmation permits runtime attachment; it does not establish
-   association, Bluetooth readiness or a secure network.
-5. Attach the actual runtime and exclusive receive dispatcher, initialize Wi-Fi
-   management and attach packet service.
+1. `PLATFORM` advances `a733_radio_platform_poll()` through rail checks, PM1 power-on, SDIO enumeration, and SDR104 speed selection. When `four_bit` was requested, the station refuses any card that settles below 4 bits and 25 MHz before borrowing it. If `config.enumeration_only` is set (without `identity_only` or `firmware_only`), polling stops at `A733_STATION_ENUMERATED`.
+2. `ADOPT` and `SETUP` initialize the SDIO transport and configure function 1.
+3. `IDENTITY` executes the fixed bootstrap write and chip-ID reads (stopping at `ENUMERATED` when `identity_only` is set).
+4. `FIRMWARE` verifies SHA-256 digests, uploads Bluetooth and Wi-Fi images, and awaits `START_CONFIRMED` (stopping at `ENUMERATED` when `firmware_only` is set so a UART Bluetooth client can hold the module).
+5. `START_RUNTIME` and `DISPATCH` attach the runtime binding worker and passive dispatcher.
+6. `WIFI` and `DATA` (skipped in bootstrap-only mode) run Wi-Fi management startup and attach the packet worker, reaching `A733_STATION_MANAGEMENT`.
 
-Startup through the firmware's start confirmation is bounded by
-`bootstrap_deadline`. Once the firmware has started, the station has no
-deadline of its own (`A733_RADIO_NO_DEADLINE`): each operation (scan, connect,
-security, disconnect, stop) is bounded by the deadline its caller passes. The
-OS sets the bootstrap bound at 120 s from the radio's construction
-(`apps/os/radio_profile.c`).
+Bring-up through `START_CONFIRMED` is bounded by `config.bootstrap_deadline` (120 s in the OS image). Once firmware starts, `s->deadline` becomes `A733_RADIO_NO_DEADLINE`, and every later operation (scan, connect, disconnect, security, stop) uses the deadline supplied by its caller.
 
-Every constructor consumes fresh private storage. A failed partial construction
-cannot be retried over existing workers. The station, platform, managers and
-firmware spans must be independent, and callbacks are bounded and
-non-reentrant.
+## Embedded network task, recovery, and pre-network frames
 
-## The network task runs in the same owner
+`a733_radio_start_network()` activates `aic8800_netdev` on the same owner task (available only in builds with `SUNSTONE_A733_RADIO_IRQ`). Each `a733_radio_poll()` in `NETWORK` runs one `aic8800_netdev_poll_at()` pass and records `net_calls` and `net_us` for profiling.
 
-`a733_radio_start_network` activates the network task
-(`aic8800_netdev_activate`) on the station's owner task, and each later station
-poll runs one network step (`aic8800_netdev_poll`) on that task. It creates no
-second radio worker. The network task exists only in the event-driven owner,
-which builds with `SUNSTONE_A733_RADIO_IRQ`; without it, `start_network`
-refuses.
+- **Parking and link-loss recovery.** `a733_radio_park_network()` stops network passes and returns the station to `MANAGEMENT` once the last transfer leaves. The owner uses `a733_radio_link_down()`, `a733_radio_retire_security()`, `a733_radio_finish_security()`, `a733_radio_rearm_security()`, and `a733_radio_resume_network()` to tear down IPv4 and keys, reassociate, and resume networking after a wireless link loss ([board-radio.md](board-radio.md)).
+- **Pre-network data discard.** Between controlled-port authorization and `a733_radio_start_network()` (or while parked), an access point can deliver broadcast frames such as ARP. In `MANAGEMENT` and `BOOTSTRAP`, the transport counts and discards ordinary data frames (`discarded_data`) so they cannot stall receive parsing before network activation. EAPOL remains routed to the supplicant.
 
-The configuration must name its actual transport, dispatcher and owner task.
-Packet authorization and usable entropy providers remain prerequisites. A
-station reporting NETWORK means the network task is active; whether it holds an
-address is a separate query (`net_address`). `a733_radio_park_network` returns
-the network to the management layer: the first call stops the task's passes and
-a later call parks it once its last transfer has left. The link-loss recovery
-primitives (`a733_radio_link_down`, `retire_security`, `rearm_security`,
-`resume_network`) let the board owner reassociate after a link loss
-([board-radio.md](board-radio.md)).
+<a id="a-bluetooth-client-shares-the-firmware-generation"></a>
 
-## Association and security require explicit authorization
+## Shared Bluetooth generation, faults, and orderly stop
 
-Management readiness permits scan, association and disconnection requests. The
-driver preserves the lower workers' channel, beacon, connection and open-port
-authority requirements. These owner APIs do not give application tasks direct
-radio access.
+Because the firmware upload loads the Bluetooth patches first, a full Wi-Fi station also boots the Bluetooth controller. `a733_radio_bootstrap()` reports the borrowed firmware `generation` once the runtime is ready (`BOOTSTRAP`, `MANAGEMENT`, or `NETWORK`) so a Bluetooth owner can run UART1 HCI across Wi-Fi associations and recoveries without polling the station.
 
-WPA2 attachment uses the actual RSN implementation and requires an initialized
-security profile with its observed AP information, key material and production
-entropy callback. The runtime binding challenge likewise requires a successful
-real platform-ID callback. The driver supplies neither an identity stub nor an
-entropy fallback.
+- **Fault isolation.** Any platform, transport, protocol, or external (`a733_radio_fail()`) failure records `fail_line`, `fail_stage`, and `fail_detail`, stops `sunxi_sdio` and `netdev`, calls `a733_radio_platform_retain()` (running failure shutdown and SDC1 containment), and stays `A733_STATION_FAILED` until the next boot. Other OS services keep running.
+- **Orderly stop and Bluetooth release.** `a733_radio_stop()` closes admission under one absolute deadline and advances `a733_radio_platform_poll()` until `A733_STATION_DOWN` (all shutdown readbacks matched) or fault. When Bluetooth shares the module, `a733_radio_stop_held()` holds power while Bluetooth closes HCI connections, `a733_radio_stop_release()` permits physical shutdown, and `a733_radio_peer_stopped()` confirms PM2 reset when a Bluetooth stop contract was supplied ([radio-platform.md](radio-platform.md#shutdown-reads-back-every-step)).
 
-Port authorization can admit ordinary data frames before
-`a733_radio_start_network` attaches the network; an access point may send a
-broadcast immediately after the port opens. While the station is in its
-management or bootstrap stage, each poll discards one such frame after
-dispatcher polling and counts it in `discarded_data`. A held frame would
-otherwise stop the transport receive parser. The supplicant could then never
-reach its authorized state, and network attachment would never become ready.
-EAPOL frames remain owned by the supplicant. A parked network discards ordinary
-frames in the same way.
+## Host validation
 
-The hardware entropy source has not completed production security qualification.
-Deterministic fixture entropy establishes only software control flow. It does
-not qualify WPA2, TCP sequence unpredictability or a secure physical network.
-
-## A Bluetooth client shares the firmware generation
-
-The firmware upload applies the Bluetooth patch before it loads the Wi-Fi
-image, so a full station also brings up the module's Bluetooth controller.
-`a733_radio_bootstrap` reports the completed firmware generation of a full
-station as it does for a bootstrap-only one, in the management and online
-stages. Those Wi-Fi stages leave the firmware, runtime and dispatcher
-unchanged, so a Bluetooth client keeps its H4 binding through them. The call
-requires the station's owner task, so the client runs on that task after the
-station poll.
-The client never polls or fails the station; a station fault ends the client.
-
-## A fault is the radio's alone; a stop drains the accepted operation
-
-A failure (a platform guard, a transport or protocol fault, or
-`a733_radio_fail` for a prerequisite that failed outside the driver) stops the
-host and protocol workers, closes network admission and runs the platform's
-failure shutdown: PM1 low, the SDC1 clocks off with its reset asserted, then
-BLDO5 off where the hardware still answers. The radio keeps only its own clock
-token and rail token; other services' clocks, rails and the PMIC go on. The
-station stays FAILED, and `fail_line`/`fail_stage` name where the failure was
-decided. The OS service reports the radio unavailable until the next boot.
-
-`a733_radio_stop` closes admission and advances shutdown through the owner
-task. It takes one absolute deadline; a later request can shorten it but never
-extend it. Each poll completes only the accepted SDIO operation; no later
-firmware, card, scan or network command is submitted. The physical result
-stays in the platform's stop record. `A733_STATION_DOWN` requires the
-platform's positive shutdown readbacks; an expired operation or failed readback
-is a fault. The board owner copies the terminal report without resuming
-ordinary polling, and erases its credential copies on either terminal result.
-
-When Bluetooth shares the module, SDIO drains while its protocol owner closes
-the HCI connections. `a733_radio_stop_held` validates the existing firmware
-generation and live resources without reopening admission, and
-`a733_radio_stop_release` authorizes the later physical shutdown. Before
-release, the module remains available to that HCI close. WLAN shutdown alone
-does not establish a quiet Bluetooth UART peer; `a733_radio_peer_stopped`
-requires the PM2 reset described in [the platform contract](radio-platform.md).
-Physical module shutdown and PM2 reset behavior remain unqualified.
-
-## The focused composition reuses existing protocol evidence
-
-The [native fixture](../checks/a733-radio.c) runs actual platform,
-PMIC, rail, pin, clock, SDIO and card workers against modeled registers. It uses
-real FreeRTOS tasks. It has no event-driven owner, so it attaches no network; the
-network task has its own host checks ([network-task.md](network-task.md)).
-
-The fixture executes station startup through transport setup, identity and
-firmware claim. It then supplies the existing completed-upload checkpoint to
-those lower workers. Their current card, transport owner and borrowed platform
-generation remain unchanged. Existing firmware authentication and upload cases
-are not replayed.
-
-After actual runtime, dispatcher and Wi-Fi attachment, the fixture supplies the
-existing management and association checkpoint to the Wi-Fi worker. It does
-not write station readiness or replace dispatcher ownership. Network start must
-refuse without the event-driven owner and leave the station whole. A platform
-guard failure while a received frame is in flight must fail the station and name
-the deciding line. Provider-backing alias admission and wrong-task polling are also refused.
-
-After open-port authorization and before network start, the fixture delivers
-one broadcast ARP frame. The station must discard it, and network start must
-then succeed with the transport ready. The driver without this discard fails
-the station in the same case. Both runs are preserved under
-`~/.cache/sunstoneos/evidence/audit-radio-20261020/`, in `checks-final/session/`
-and `checks-negative4/session/`.
-
-The fixture's 2026-10-16 version, which also exchanged one TCP payload through
-FreeRTOS+TCP, passed once. Its preserved executable has SHA-256
-`9d3b52249a9a102697aca8c344530d53b087d876b24f484e220582ea6bf3165b`.
-Inputs, build configuration, copied executable and output are retained under
-`~/.cache/sunstoneos/evidence/radio-session-20261016/initial/`.
-The input manifest includes the compile dependency closure. The evidence runner
-also preserves firmware, source references, linker and emulator identities.
-
-Prior component evidence remains in these directories beneath
-`~/.cache/sunstoneos/evidence/`:
-
-- `radio-platform-20261016/initial/`: actual shared-resource and card composition.
-- `radio-firmware-20261016/`: artifact authentication and upload protocol.
-- `radio-association-20261016/`: management/association transitions and retention.
-- `radio-network-20261016/`: socket behavior and packet ownership of the removed
-  FreeRTOS+TCP service.
-- `radio-dispatch-20261016/`: exclusive receive ownership and copied events.
-
-The new composition cannot establish physical RF operation or complete
-uninterrupted boot-to-network execution on the board. Its checkpoint assumptions,
-modeled entropy and physical admission requirements remain explicit.
+[checks/a733-radio.c](../checks/a733-radio.c) composes the real platform, PMIC, rail, pin, clock, SDIO, card, and station workers under FreeRTOS against modeled MMIO registers. It verifies startup handoffs, refusal of `start_network` without `SUNSTONE_A733_RADIO_IRQ`, guard failure while a frame is in flight, alias and wrong-task refusal, and discarding a pre-network broadcast ARP frame before network activation. Earlier session recovery host records are preserved under `docs/evidence/radio-session.jsonl` (`tools/evidence.py table radio-session`).

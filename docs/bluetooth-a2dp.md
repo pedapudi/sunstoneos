@@ -1,214 +1,176 @@
 # A2DP signaling and SBC media transport
 
-The Bluetooth audio worker sends or receives SBC audio over the Advanced Audio
-Distribution Profile (A2DP). It uses the Audio/Video Distribution Transport
-Protocol (AVDTP) to negotiate the stream over L2CAP. A native recorder uses
-the sink to provide bounded PCM capture. Host checks exercise that recorder,
-both streaming roles and the source's media transmission. Physical peer
-interoperability and audio output remain unqualified.
-[Worker interface](../include/bt_avdtp.h)
+The Audio/Video Distribution Transport Protocol (AVDTP) worker in
+[drivers/bluetooth/bt_avdtp.c](../drivers/bluetooth/bt_avdtp.c) (interface in
+[include/bt_avdtp.h](../include/bt_avdtp.h)) sends or receives Subband Codec
+(SBC) audio for the Advanced Audio Distribution Profile (A2DP) over Logical
+Link Control and Adaptation Protocol (L2CAP) channels. In the integrated OS,
+[apps/os/bluetooth-classic-audio.c](../apps/os/bluetooth-classic-audio.c) runs
+both source and sink roles on the radio owner task with a 6 s AVDTP response
+timeout. Board runs qualify both source and sink transfers against emulated
+BlueZ peers, while physical A2DP speaker and phone interoperability remain
+open ([radio status](status/radio.md)).
 
 ## The source negotiates SBC and sends frames
 
-The source connects to a paired Classic peer and discovers its stream
-endpoints. It considers unoccupied audio sinks and reads their codec
-capabilities until one supports the declared SBC formats. The application can
-restrict the format to match its PCM input. The source selects the lowest
-set bit in each compatible field. With all standard values available, the
-selection is 48 kHz, joint stereo, 16 blocks, eight subbands and loudness
-allocation. The bitpool range is the intersection of both endpoints' ranges.
+Call `bt_avdtp_init_source` with a four-byte SBC capability mask describing
+formats the application can encode, then call `bt_avdtp_connect` on an
+authenticated Classic Asynchronous Connection-Less (ACL) link (optionally fixing
+a four-byte target endpoint validated by `bt_avdtp_sbc_endpoint_valid`). The source discovers remote stream
+endpoints, inspects unoccupied audio sinks, and reads capabilities until one
+matches. For each SBC field, the source picks the lowest set compatible bit
+(with all standard formats offered, selecting 48 kHz, joint stereo, 16 blocks,
+8 subbands, and loudness allocation) and intersects both endpoints' bitpool
+ranges.
 
-The source configures and opens the stream, connects a second L2CAP channel
-for media and starts transmission after the peer accepts START. Each control
-response must match the active signal and transaction label. Application
-buffers include thirteen bytes for the RTP and SBC headers followed by whole
-SBC frames. The worker checks the format, frame count and negotiated media
-MTU before copying the packet to the L2CAP transmit queue. It advances the
-RTP timestamp by the decoded sample count per channel. The source sends
-CLOSE and waits for the peer's response before releasing the channels.
+The source configures and opens the stream, opens a second L2CAP channel on
+Protocol/Service Multiplexer (PSM) `0x0019` for media, and begins streaming
+after the peer accepts `START`. Every control reply must match the active
+signal and transaction label. Callers supply packets prefixed by
+`BT_AVDTP_SBC_HEADER` (13 bytes reserved for the 12-byte Real-Time Transport
+Protocol, RTP, header and 1-byte SBC media payload header) followed by 1 to 15
+whole SBC frames. `bt_avdtp_send` validates format, frame count, and the peer's
+negotiated media Maximum Transmission Unit (`bt_avdtp_media_mtu`), populates
+the RTP and SBC headers,
+advances the RTP timestamp by decoded samples per channel, and hands the packet
+to L2CAP. Calling `bt_avdtp_close` on a streaming source sends `CLOSE` and
+waits for the peer's reply before disconnecting channels.
 
-A shared owner calls `bt_avdtp_pump` after advancing L2CAP. The standalone
-recorder uses `bt_avdtp_step`, which also advances L2CAP. Both report the
-next AVDTP deadline for an owner that waits on interrupts and timers. The
-source request handling adapts Zephyr v4.2.1 AVDTP under Apache-2.0.
-[Implementation](../drivers/bluetooth/bt_avdtp.c), [source pins](../sources.lock.json)
+Shared owners call `bt_avdtp_pump` after stepping L2CAP, standalone callers use
+`bt_avdtp_step`, and `bt_avdtp_deadline` reports the next active timer. Source
+signalling adapts Zephyr v4.2.1 AVDTP under Apache-2.0
+([source pins](../sources.lock.json)).
 
 ## One SBC sink endpoint accepts a source's commands
 
-The sink exposes one stream endpoint, SEID 1, with media type audio and the
-SBC codec. It is an AVDTP acceptor only: the source sends every command and the
-sink replies. The sink sends no AVDTP commands, so it cannot start, suspend or
-reconfigure a stream itself.
+The sink exposes one Stream Endpoint Identifier (`BT_AVDTP_SEID = 1`) for audio
+SBC and acts strictly as an AVDTP acceptor, replying to peer commands without
+initiating stream control commands. Initialize it either with caller-owned
+`struct bt_avdtp_media` slots (`bt_avdtp_init`) or with a direct receive
+callback (`bt_avdtp_init_receiver`, used by
+[apps/os/bluetooth-classic-audio.c](../apps/os/bluetooth-classic-audio.c) to
+copy verified SBC frames directly into the Classic event ring).
 
-The caller supplies the SBC capability element at initialization. It must
-include every value that A2DP 1.3 makes mandatory for a sink: 44.1 and 48 kHz,
-all four channel modes, all four block lengths, 4 and 8 subbands, both
-allocation methods, and a bitpool range with 2 ≤ minimum ≤ maximum ≤ 250. The
-16 and 32 kHz rates are optional.
+The supplied four-byte SBC capability element must include every A2DP 1.3
+mandatory sink value, namely 44.1 and 48 kHz, all four channel modes, all four
+block lengths, 4 and 8 subbands, both allocation methods, and a bitpool range
+satisfying `2 <= min <= max <= 250` (16 and 32 kHz are optional).
 
-The sink answers these signals:
+The sink handles the following AVDTP signals.
 
-- `DISCOVER` returns the endpoint and whether it is in use.
-- `GET_CAPABILITIES` and `GET_ALL_CAPABILITIES` return media transport and the
-  SBC capability element. No delay reporting is advertised.
-- `SET_CONFIGURATION` accepts exactly media transport and one SBC
-  configuration. Each SBC field must select one supported value, and the bitpool
-  range must lie inside the advertised range. Refusals name the offending
-  service category and the AVDTP or A2DP error code, for example
-  `INVALID_SAMPLING_FREQUENCY` for two selected rates. Content protection,
-  delay reporting and the other optional categories are refused as
+- **`DISCOVER`.** Reports SEID 1 and whether it is currently in use.
+- **`GET_CAPABILITIES` and `GET_ALL_CAPABILITIES`.** Return media transport and
+  the SBC capability element without advertising delay reporting.
+- **`SET_CONFIGURATION`.** Accepts media transport plus one SBC configuration
+  where every field chooses one supported bit and the bitpool fits the
+  advertised range. Refusals name the failing service category and AVDTP or
+  A2DP error code (such as `INVALID_SAMPLING_FREQUENCY` for multiple rates).
+  Content protection, delay reporting, and other optional categories return
   `UNSUPPORTED_CONFIGURATION`.
-- `GET_CONFIGURATION` returns the accepted configuration.
-- `OPEN`, `START`, `SUSPEND`, `CLOSE` and `ABORT` follow the AVDTP stream states
-  idle, configured, open, streaming, closing and aborting. A command in the
-  wrong state receives `BAD_STATE`. `START` and `SUSPEND` rejects name the first
-  failing endpoint. An `ABORT` for another endpoint receives no reply.
-- `RECONFIGURE` and `SECURITY_CONTROL` are always refused. Any other signal,
-  including `DELAYREPORT`, receives a general reject.
+- **`GET_CONFIGURATION`.** Returns the active configuration.
+- **`OPEN`, `START`, `SUSPEND`, `CLOSE`, and `ABORT`.** Follow the AVDTP stream
+  state machine (idle, configured, open, streaming, closing, aborting),
+  returning `BAD_STATE` for out-of-state commands, naming the first failing
+  endpoint on `START` or `SUSPEND` refusal, and sending no reply to `ABORT` for
+  an unknown endpoint.
+- **`RECONFIGURE`, `SECURITY_CONTROL`, and unknown signals.** Always refused
+  (with general reject for unsupported signals such as `DELAYREPORT`).
 
-Signaling messages must be single packets. Every supported message fits the
-L2CAP minimum MTU, so a source fragments only messages the sink does not
-support. A fragmented packet faults the sink and retains its receive record.
-Responses from the source are discarded because the sink never sends a command.
+Signalling messages must arrive in single L2CAP packets. Because every
+supported message fits the mandatory minimum L2CAP MTU, a fragmented signalling
+packet faults the sink and retains its receive record. Responses arriving from
+a peer are discarded because the sink sends no commands.
 
 ## Two L2CAP channels carry signaling and media
 
-The application installs `bt_avdtp_admit` beneath its L2CAP authorization
-callback, in the same way as the SDP server's admission callback. PSM `0x0019`
-is admitted only for incoming channels, and only after the application's
-security policy returns success for that link. The first channel becomes the
-signaling channel and fixes the peer link. A second channel on the same link
-becomes the media transport channel, but only after the sink has accepted
-`OPEN`. Every other PSM 25 request is refused, as is any request after a local
-close. Admission reserves the exact next L2CAP channel generation, so the sink
-never adopts a channel by a reused wire CID.
+Install `bt_avdtp_admit` beneath the L2CAP authorization callback (chained like
+`bt_sdp_server_admit`). For a sink, incoming PSM `0x0019` requires the security
+policy to return `1` on that link. The first channel becomes the signalling
+channel and pins the link, and a second channel on the same link becomes the
+media channel only after `OPEN` has been accepted. For a source, outgoing PSM
+`0x0019` is admitted for the registered source. Admission reserves the exact
+next L2CAP channel generation so channels are never matched by reusable wire
+Channel Identifiers (CIDs).
 
-Security is checked again on every step while the sink holds either channel.
-Before it handles a signaling command, sends a response or publishes a media
-slot, the step calls the security policy for PSM 25 on the admitted link. Any
-result other than success, for example after a key replacement, a loss of
-encryption or a revoked link, faults the sink with `BT_AVDTP_SECURITY`. The
-faulted sink handles no further commands, sends no response and publishes no
-media. It retains both channels and their unread receive records. During a
-local close the sink accepts no input and publishes nothing, so the step skips
-this check and the close can complete.
+On every step while holding a channel outside local close, the worker rechecks
+the security policy for PSM `0x0019` on that link. Any non-success result (for
+example encryption loss or key revocation) faults the worker with
+`BT_AVDTP_SECURITY`, halts commands and media publication, and retains channels
+and unread records. A sink fault refuses only PSM `0x0019` and keeps delegating
+other PSMs (such as Service Discovery Protocol, SDP, and Radio Frequency
+Communication, RFCOMM) to the underlying policy.
 
-A sink fault refuses only PSM 25. The admission callback still passes requests
-for other PSMs, such as SDP and RFCOMM, to the application's policy, so a fault
-caused by a malformed AVDTP packet does not deny the other services on the link.
-
-One serialized task owns the sink and the lower workers. Each step advances the
-lower stack once, maintains both channels, handles at most one signaling command
-and copies at most one media packet. One response is outstanding at a time.
-Its deadline is the caller's response interval, from 1 microsecond to 60
-seconds. The L2CAP transmission keeps the independent ERTX transport bound, so
-an expired response faults the sink while the lower stack keeps ownership of
-any accepted bytes.
+One serialized task owns AVDTP and all lower workers. Each step handles at most
+one signalling command and one media packet. Only one response may be in flight
+at a time, bounded by `response_us` (1 µs to 60 s), while L2CAP keeps its
+independent Extended Response Timeout (`ERTX`) bound for accepted bytes.
 
 ## Media is copied only when every SBC frame matches
 
-While streaming, each media packet is parsed as an RTP packet. The parser skips
-CSRC entries and a header extension, removes RTP padding, and reads the A2DP
-media payload header. Fragmented SBC frames are not supported. Every SBC frame
-header must carry the sync word and the configured rate, block length, channel
-mode, allocation method and subband count, with a bitpool inside the configured
-range. The frame lengths computed from A2DP 1.3 section 12.9 must exactly cover
-the payload.
+While streaming, the sink parses each media packet as RTP, skipping
+contributing source (CSRC) entries and header extensions, stripping RTP
+padding, and reading the A2DP media payload header. Fragmented SBC frames are rejected. Every SBC frame
+header must match the sync byte and the negotiated rate, block length, channel
+mode, allocation method, subband count, and bitpool bounds, and computed frame
+lengths (A2DP 1.3 §12.9) must cover the exact payload length.
 
-A valid packet is copied into a caller-provided slot with its RTP sequence
-number, timestamp, frame count and L2CAP receive serial. Each slot holds up to
-the supported L2CAP MTU. The `gap`
-field counts the packets the application never received before this one,
-whether they were lost on the link, invalid or dropped. When all declared
-slots are published, the packet is dropped and counted. Invalid packets are also
-counted and never published. Packets that arrive while the stream is not
-streaming are discarded. The L2CAP receive record is released as soon as the
-packet is copied or discarded, so media cannot exhaust the shared L2CAP pool.
-
-The application reads the oldest slot with `bt_avdtp_media` and frees it with
-`bt_avdtp_release_media`. The copied bytes are whole SBC frames, ready for a
-decoder such as the pinned BlueZ libsbc already used for mSBC.
+Valid packets either pass directly to the `receive` callback
+(`bt_avdtp_init_receiver`) or copy into a caller-provided `bt_avdtp_media` slot
+with RTP sequence number, timestamp, frame count, L2CAP serial, and `gap`
+(counting lost, invalid, or dropped packets since the previous published
+packet). Read slots with `bt_avdtp_media` and release them with
+`bt_avdtp_release_media`. Invalid packets, packets arriving outside streaming,
+and packets arriving when slots are full are counted and discarded while
+releasing the L2CAP receive buffer promptly so media cannot starve the shared
+L2CAP pool.
 
 ## Closure releases channels only after confirmation
 
-A source normally sends `CLOSE` or `ABORT` and then disconnects the media
-channel. When the media channel's disconnection is confirmed, the sink releases
-it and returns to idle with no configuration. If the source disconnects the
-signaling channel, the sink closes any media channel, releases both channels
-and can then admit a new source. A media channel that disappears while
-streaming also ends the stream.
-
-`bt_avdtp_close` performs a local shutdown with an absolute deadline. The sink
-stops replying, disconnects the media channel, waits for that confirmation, and
-then disconnects the signaling channel after any outstanding response retires.
-After both channels are released, the step returns 0 and no new stream is
-admitted. A quarantined channel, an identity mismatch or an expired deadline
-retains all resources as a fault.
+When a source sends `CLOSE` or `ABORT` and disconnects the media channel,
+confirmed media closure returns the sink to idle while keeping signalling open
+for a subsequent stream (in the OS owner, `SS_CLASSIC_AUDIO_CONFIG` is
+published again before the next stream's data). If the source closes the
+signalling channel, the sink closes any media channel, releases both, and
+becomes ready for a new peer. `bt_avdtp_close` performs a bounded local
+shutdown, closing media then signalling and retaining faults on expiry or
+quarantined channels.
 
 ## Validation composes the actual lower stack and pinned SBC codec
 
-[bt-avdtp.py](../checks/bt-avdtp.py) builds the sink with the actual UART, H4,
-HCI, ACL, L2CAP and SDP server workers under address and undefined-behavior
-sanitizers. The source side of each exchange is encoded independently in
-[bt-avdtp.c](../checks/bt-avdtp.c). The cases cover:
+[checks/bt-avdtp.py](../checks/bt-avdtp.py) and
+[checks/bt-avdtp.c](../checks/bt-avdtp.c) run `bt_avdtp.c` with the real
+Universal Asynchronous Receiver-Transmitter (UART), H4, Host Controller
+Interface (HCI), ACL, L2CAP, and SDP server workers under AddressSanitizer and
+UndefinedBehaviorSanitizer.
 
-- SDP discovery of the sink record through the same composed stack.
-- Source selection of a compatible SBC endpoint, negotiated MTU checks,
-  two decodable media packets and confirmed stream closure.
-- Discovery, capabilities, 21 configuration refusals and the in-use endpoint.
-- The complete open, start, suspend, close and abort sequence, including
-  refused extra channels and commands in the wrong state.
-- SBC media encoded by the pinned libsbc: copied frames, RTP sequence gaps,
-  decoding of the copied frames back to the input sine with more than 25 dB
-  signal-to-noise ratio, invalid packets and slot exhaustion.
-- Frame-length agreement with libsbc for 128 combinations of rate, channel mode,
-  block length and subband count.
-- Peer signaling closure, ordered local closure, denied security, fragmented
-  signaling and response expiry.
-- Security revoked while streaming: a pending `SUSPEND` receives no response,
-  a pending media packet fills no slot, and both channels and both receive
-  records are retained.
-- After a fragmented-signaling fault, PSM 25 is refused while SDP admission
-  still reaches the policy.
+- SDP discovery of the A2DP sink record through the composed stack.
+- Source endpoint selection, MTU enforcement, two decodable media packets, and
+  confirmed stream closure.
+- `DISCOVER`, capabilities, 21 configuration refusals, in-use endpoint, and the
+  full open, start, suspend, close, and abort state machine.
+- SBC media encoded with the pinned BlueZ `libsbc` (`drivers/bluetooth/msbc-source.json`),
+  covering copied frames, RTP sequence gaps, decoded sine recovery above 25 dB
+  signal-to-noise ratio, invalid packets, slot exhaustion, and frame-length
+  agreement across 128 parameter combinations.
+- Peer signalling closure, local closure, security revocation during streaming
+  (retaining both channels and records), fragmented signalling fault isolation
+  (keeping SDP usable), response expiry, and freestanding AArch64 compilation.
 
-The runner verifies the libsbc sources against `drivers/bluetooth/msbc-source.json`
-and compares the SBC configuration bit layout with libsbc's A2DP definitions.
-It also compiles the sink for freestanding AArch64. The AVDTP and A2DP signal
-identifiers and error codes come from the AVDTP 1.3 and A2DP 1.3
-specifications; those specification documents are not yet pinned in the source
-cache, so the check encodes them independently but has no pinned copy to
-compare against.
+AVDTP 1.3 and A2DP 1.3 signal codes are encoded from the specifications (which
+are not yet pinned as cached files in the external source cache).
 
 ## The BlueZ peer exercises both streaming roles
 
-The native audio qualification app selects a Classic peer by a generated
-inquiry UUID. Its A2DP input contains a four-byte SBC configuration followed
-by four complete frames from the pinned codec. The source sends those frames.
-The sink compares its input with the same bytes. Each role reports encryption,
-bond creation, media and a confirmed disconnect.
-[Native app](../apps/bluetooth-check/)
-
-The host tool registers a temporary BlueZ MediaEndpoint1 and acquires the
-negotiated MediaTransport1 socket. Its source sends the fixture's SBC frames.
-Its sink checks frame geometry, successive RTP counters and the compressed
-data digest. Receipts contain media counts and timings. The fake D-Bus check
-exercises endpoint registration, transport transfer and cleanup with local
-packet sockets. The physical exchange remains unqualified.
-[Host tool](../tools/bluetooth_audio_peer.py), [fake D-Bus check](../tools/test-bluetooth-audio-peer.py),
-[BlueZ Media API](https://github.com/bluez/bluez/blob/5.85/doc/org.bluez.Media.rst)
+Case 5 of [apps/bluetooth-check](../apps/bluetooth-check/) runs A2DP source and
+sink on the board against [tools/bluetooth_audio_peer.py](../tools/bluetooth_audio_peer.py)
+using the [BlueZ Media API](https://github.com/bluez/bluez/blob/5.85/doc/org.bluez.Media.rst)
+(checked locally by [tools/test-bluetooth-audio-peer.py](../tools/test-bluetooth-audio-peer.py)).
+Both directions transferred and verified four 48 kHz joint-stereo SBC frames
+(332 compressed bytes) over encrypted AVDTP in board runs
+([docs/evidence/radio.jsonl](evidence/radio.jsonl)).
 
 ## Remaining work
 
-- Content protection, delay reporting and fragmented signaling.
-- Pinned copies of the AVDTP 1.3 and A2DP 1.3 specifications.
-- Physical qualification with a real source device.
-
-## Finite capture in the deleted standalone image
-
-The standalone Bluetooth image recorded a finite SBC capture (profile version
-2, mode 6) through the pinned BlueZ libsbc decoder
-(`drivers/bluetooth/msbc-source.json`) and returned the PCM over USB. That image
-was deleted on 2026-12-13 with the board session. The OS Bluetooth
-controller service runs the A2DP sink in every image
-(`apps/os/bluetooth-classic-audio.c`).
-
+- Content protection, delay reporting, and fragmented signalling.
+- Cached reference copies of the AVDTP 1.3 and A2DP 1.3 specifications.
+- Physical interoperability testing with real A2DP sources and sinks.

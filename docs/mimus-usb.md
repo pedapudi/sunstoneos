@@ -1,61 +1,30 @@
 # Recorded-audio transcription through native USB
 
-The `a733-mimus-usb` image combines FreeRTOS, the A733 USB device driver, and the
-mimus recognition engine. The host uploads model and WAV files, starts recognition,
-polls its state, and retrieves formatted results while the OS remains running.
-The models stay in RAM between recordings. This provides a development interface;
-persistent boot, live audio capture, host cancellation, and full OS
-qualification remain outstanding.
-[Paced utterance replay](mimus-replay.md) is implemented and passes the FreeRTOS
-emulator comparison. Its native USB path still needs physical validation.
+**Historical pre-split image.** This document records the standalone `a733-mimus-usb` image, wire protocol, host launcher (`tools/usb-mimus.py`), and October 2026 physical 32-recording parity evidence from before application-kit separation. Those standalone targets and host scripts no longer live in the SunstoneOS repository. Current recognition builds run Mimus as an [external application](mimus.md) on the unified [OS image](os-image.md), where eight-worker CPU and NPU configurations meet the 0.05× warm performance target ([application acceptance](status/mimus.md)).
 
-The [USB driver](usb.md) defines the controller, descriptors, and transport
-framing. The [mimus application](mimus.md) defines the model, arithmetic, input
-format, and performance target. Linux is not a runtime dependency.
+The standalone `a733-mimus-usb` image combined FreeRTOS, the A733 USB0 device driver ([usb.md](usb.md)), and the Mimus engine without Linux. The host uploaded model and Waveform Audio File Format (WAV) files into fixed RAM slots, started recognition, polled status, and retrieved formatted transcripts while keeping both models resident in RAM across clips. [Paced utterance replay](mimus-replay.md) extended the same command set with command `0x16` and passed FreeRTOS emulator parity while leaving USB-command replay untested on hardware.
 
 ## Task ownership and recovery
 
-The runtime uses a recognition task at priority 3, a USB task at priority 4, and
-a recovery task at priority 5. The paced capture task also runs at priority 4
-and blocks between replay requests. A static queue transfers one recognition request
-from USB to the recognition task. Atomic state publication releases ownership
-only after recognition finishes and its temporary objects are destroyed.
+The standalone runtime ran three active tasks plus one idle replay task.
 
-USB refuses asset writes, commits, and another start while recognition owns the
-buffers. The first start loads the model from the committed model files,
-verifying tensor checksums, and creates the recognizer. The recognition task
-keeps both for later starts of either command, so those starts skip loading.
-An accepted `0x11` for slot 0 or slot 1 marks the retained model stale before
-any `0x12` can rewrite its buffer. The next start destroys the stale objects
-and loads the newly committed files. A failed request also marks them stale.
-Each request releases its result and other temporary heap objects before the
-next recording is accepted, and the arena is reset for each invocation.
-Each recording starts a separate formatting sequence and flushes it at the end.
-Cross-recording sentence continuity is not implemented.
+- **Recognition task (priority 3).** Owns the committed model and WAV buffers during inference and runs the recognizer.
+- **USB task (priority 4).** Serves TinyUSB requests and transfers one recognition request at a time through a static queue.
+- **Paced capture task (priority 4).** Blocks between `0x16` replay requests.
+- **Recovery task (priority 5).** Renews the EL3 secure timer and enforces liveness deadlines.
 
-A start that loads the model logs `LOAD load_us=<time> verify_crc=1`. A
-whole-recording result adds `TIMING total_us=<time> compute_us=<time>`.
-`total_us` runs from WAV parsing through the final formatting flush, so it is the
-PCM-to-formatted-text time without model loading. `compute_us` covers recognition
-alone. Its `MEMORY` record also reports `yields`, the number of times the yield
-hook gave up the processor during that recording.
+Atomic state publication returned asset ownership to USB only after recognition finished and destroyed all temporary heap objects. While recognition owned the buffers, USB rejected asset writes, commits, and new start commands.
 
-The recovery paths have separate deadlines:
+The first start loaded the models from committed RAM slots, verified per-tensor cyclic redundancy checks (CRCs), and retained both the model and recognizer across subsequent starts. Accepting command `0x11` for slot 0 or slot 1 marked the retained engine stale before any `0x12` write could modify model bytes, forcing the next start to destroy the old objects and reload. A failed request also marked the retained engine stale. Each recording reset the 16 MiB recognition arena and ran an independent formatting sequence with a final flush.
 
-- The secure EL3 timer returns to ROM if renewal stops for two seconds.
-- The recovery task enforces a 180-second recognition deadline, including model
-  loading and result construction.
-- The recovery task also checks that the USB task completes an iteration within
-  five seconds. This prevents a stalled USB task from surviving indefinitely
-  while the recovery task continues renewing the secure timer.
-- Boot mode 4 returns to ROM after 30 seconds without a completed host request
-  reaching dispatch. Valid polling keeps a recognition session active.
-- The existing recovery command acknowledges the host, disconnects, and returns
-  to ROM. It can end a session without waiting for the host lease.
+A start that loaded the model logged `LOAD load_us=<time> verify_crc=1`. Whole-recording outputs added `TIMING total_us=<time> compute_us=<time>`, where `total_us` covered WAV parsing through final formatting without model load and `compute_us` covered recognition compute alone, plus `yields` in the `MEMORY` line.
 
-The five-second USB progress check is implemented; a forced USB-task stall has
-not yet been physically injected. Recovery from arbitrary faults remains outside
-this integration evidence.
+Four independent bounds governed recovery.
+
+- **Secure EL3 timer (2 seconds).** Returns to boot ROM if renewal stops.
+- **Recognition deadline (180 seconds).** Enforced by the recovery task across loading, inference, and result formatting.
+- **USB progress watchdog (5 seconds).** Verifies that the USB task completes an iteration every 5 seconds so a wedged USB task cannot live forever while the recovery task renews EL3. This check was implemented in code without physical fault injection.
+- **Host lease (30 seconds, boot mode 4).** Returns to ROM after 30 seconds without a dispatched host request. Valid status polling kept a session alive, and the explicit recovery command disconnected and returned to ROM immediately.
 
 ## RAM and input integrity
 
@@ -68,27 +37,13 @@ this integration evidence.
 | `0x44000000` | 2 MiB | WAV recording, asset 2 |
 | `0x46000000` | 16 MiB | Recognition arena |
 
-The native asset layout replaces the one-shot application's combined RAM bundle.
-After native uploads, an earlier bundle is no longer present at `0x43000000`.
-Load it again before using the one-shot application; its loader verifies existing
-RAM and refuses a mismatching `--ram-input-present` request.
+Uploading into these separate slots overwrote any one-shot combined bundle previously staged at `0x43000000`. Each upload declared its exact byte length and CRC-32. Write chunks had to arrive sequentially at the next expected offset within the declared length, and commit required every byte plus a matching CRC-32. Recognition required all three slots to be committed. Beginning an upload (`0x11`) invalidated only the targeted slot so successive recordings replaced slot 2 while keeping both models in RAM.
 
-Each upload declares its length and CRC-32. Chunks must arrive at the next
-expected offset, and the receiver bounds every write by the declared slot length.
-Commit requires all bytes and a matching CRC. Recognition requires all three
-assets to be committed. A failed or incomplete upload remains unusable until a
-successful commit. Begin invalidates only its selected slot, allowing WAV
-replacement while retaining both models.
-
-The host verifies prepared model hashes against `inputs.json` before connecting.
-It also matches the models and WAV to each saved host reference. Their logical
-bundle hash uses the same serialization as `prepare-mimus.py`, even though native
-USB uploads the three files separately.
+Before connecting over USB, the host checked prepared model hashes against `inputs.json` and matched each model and WAV combination against its saved host reference using the same logical bundle hash as `prepare-mimus.py`.
 
 ## Application commands
 
-Requests and responses use the [USB message header](usb.md#application-protocol).
-Every application response starts with a little-endian uint32 status:
+Requests and responses used the [USB0 message header](usb.md#application-protocol). Every numeric field was little-endian `uint32`, only one request could be in flight at a time, and every application reply began with a 4-byte status word.
 
 | Status | Meaning |
 | --- | --- |
@@ -99,8 +54,7 @@ Every application response starts with a little-endian uint32 status:
 | 4 | CRC mismatch |
 | 5 | Incomplete assets or unavailable result |
 
-The payload columns below exclude that response status word. All numeric fields
-are little-endian uint32 values. Only one USB request may be outstanding.
+The payload descriptions below omit that leading status word.
 
 | Command | Value | Request body | Successful response body |
 | --- | --- | --- | --- |
@@ -112,17 +66,11 @@ are little-endian uint32 values. Only one USB request may be outstanding.
 | Read result | `0x15` | Log offset | Up to 2,044 log bytes |
 | Start paced replay | `0x16` | Empty | Empty |
 
-States are 0 for idle, 1 for busy, 2 for successful completion, and 3 for failed
-recognition. A successful start increments the generation. Status reports a
-result length only after completion. Retrieve that result before beginning the
-next upload; each start clears the retained log. An input parsing or model error
-produces a failed result that the host can read. Internal assertions still return
-to ROM through the recovery monitor.
+State codes were `0` (idle), `1` (busy), `2` (completed), and `3` (failed). Each accepted start incremented the generation counter and cleared the retained log, so the host read results before starting the next upload. Input-parsing and model-load errors produced readable failed results, while internal assertions returned to ROM through the recovery monitor.
 
 ## Build and run
 
-Use the [runtime build prerequisites](runtime.md), the pinned mimus worktree,
-and the pinned TinyUSB source. With the configured cache build:
+These archived commands show how the pre-split `a733-mimus-usb` target was built and launched against the [C++ runtime prerequisites](runtime.md), pinned Mimus worktree, and pinned TinyUSB source.
 
 ```sh
 set -e
@@ -137,15 +85,9 @@ cmake --build "$cache/build/qemu-virt" --target a733-mimus-usb -j 16
   --reference "$cache/evidence/mimus-host.json"
 ```
 
-The default recording comes from the prepared input manifest. To run several
-recordings in one boot, repeat `--wav PATH --reference HOST_JSON` in matching
-order. The tool requires successful host references with matching input hashes.
-The [parity checker](https://github.com/pedapudi/mimus/blob/port/sunstoneos-split/sunstoneos/checks/mimus-parity.py) compares feature and log-probability
-CRCs, frame counts, text, punctuation, capitalization, and formatted output.
+Repeating `--wav PATH --reference HOST_JSON` processed multiple clips in one boot, checking feature and log-probability CRCs, frame counts, text, punctuation, capitalization, and formatted output through the [parity checker](https://github.com/pedapudi/mimus/blob/port/sunstoneos-split/sunstoneos/checks/mimus-parity.py).
 
-For a preserved DDR lifetime, supply the cold DDR record, a returning platform
-survey for the current ROM instance, and every intervening successful return in
-execution order:
+For a preserved DDR lifetime, the launcher accepted the cold DDR record (`D`), current returning platform survey (`S`), and intervening returning runs (`R`).
 
 ```sh
 SUNSTONE_USB_PORT=3-3 "$cache/venv/bin/python" tools/usb-mimus.py \
@@ -157,149 +99,26 @@ SUNSTONE_USB_PORT=3-3 "$cache/venv/bin/python" tools/usb-mimus.py \
   --warm-return "$R/session.json"
 ```
 
-Here `D` is the selected board's successful cold DDR directory, `S` is its
-current returning launcher survey, and `R` is an intervening returning run.
-Repeat `--warm-return` for additional runs; omit it when DDR and the survey
-identify the same USB instance. The loader uses the kernel runner's
-`validate_platform_admission` to bind the records to the locked physical port,
-USB node identity, launcher gates, and reviewed FEL executable before any FEL
-request. This admits initialized RAM; peripheral ownership still requires the
-selected image's own reviewed procedure. Without the paired DDR and survey
-options, the legacy prior-kernel marker requirement remains active.
-
-The loader copies the image, FEL executable, host references, and admission
-records into its evidence directory before connecting. It uploads and invokes
-those copies, so changes to the original paths cannot change the admitted run.
-The models and WAV bytes are read and verified before connecting.
-
-USB Mimus records use `mode=mimus-usb`. The shared continuity validator does
-not accept them as `--warm-return` links, including explicit successful returns.
-Place Mimus last in a planned chain of launches. Reusing its returned instance
-requires a separate review of that producer's continuity contract; a new survey
-alone cannot supply the missing return link.
-
-The loader identifies ROM, verifies the image upload, requires the session access
-rule, and holds the shared board lock. It then identifies the native runtime by
-its descriptor before sending application commands. Any transport or unexpected
-protocol failure ends communication without a reset retry. The runtime's host
-lease provides the independent return path. A failed transfer or unresolved
-launch quarantines the current instance and retains the port lock for coordinator
-recovery. A returned failure with a copied result releases the lock only after
-quarantining the returned instance.
-
-`--finish recover` sends the recovery command after all recordings.
-`--finish lease` stops requests and verifies a return caused by the 30-second lease. That
-case requires the recorded lease-expiry message and its expected nonzero return
-status. The tool journals every native exchange and saves each recording's log,
-input identities, and reference comparison.
+`validate_platform_admission` bound those records to the locked port, USB node identity, launcher gates, and reviewed FEL binary before any FEL transfer, and copied the image, FEL binary, references, and admission files into the evidence directory before connecting so later edits could not alter the admitted run. Because `mode=mimus-usb` records were excluded from `--warm-return` continuity chains, Mimus always ran last in a multi-launch sequence. Any transport or protocol error stopped communication immediately and quarantined the USB instance without automatic retry. `--finish recover` issued the explicit recovery command after the last clip, while `--finish lease` let the 30-second host lease expire and verified the recorded lease-expiry return.
 
 ## Validation scope
 
-The host fixture `checks/mimus-service.cc` executes the actual asset service with
-queue stubs and fixed RAM mappings. It checks length and offset rejection, CRC
-failure, ownership during recognition, two generations, and readable success and
-error results. It also requires an accepted model-slot replacement to mark the
-retained engine stale, and a refused or WAV-slot replacement to leave it.
-`checks/mimus-warm.py` runs the actual recorded engine on the bench bundle. Two
-retained-engine requests load once and both match the host reference. Marking
-the engine stale, other model buffers, a failed request and a cold request each
-cause a new load. The physical session covers actual USB transfers, scheduler
-preemption, recognition, and reconnect access. Arithmetic-kernel evidence from
-the NEON port remains applicable; this integration does not change those kernels.
+The pre-split host fixture `checks/mimus-service.cc` ran the asset service against queue stubs and fixed RAM mappings, testing length/offset rejection, CRC failure, ownership locking during recognition, two generations, success and error logs, and staleness marking on model-slot replacement versus WAV replacement. `checks/mimus-warm.py` exercised warm model reuse and reload triggers on the bench bundle.
 
-Host-reported request latency starts after the WAV upload and ends after result
-retrieval. It includes model loading when the request loads the model,
-recognition, polling, and USB result transfer. It excludes WAV transfer, capture, and host reference comparison, so it
-does not measure live speech-to-text latency.
+Host-measured request latency ran from start request (after WAV upload) through result retrieval, including model load when cold, recognition compute, status polling, and USB result readback while excluding WAV upload, audio capture, and host reference comparison.
 
 ## Host admission evidence
 
-`checks/mimus-usb-session.py` models the FEL and native transports while running
-the actual launcher and shared admission/failure helpers. Saved DDR, returning
-kernel, and platform-survey records supply the nominal admission. Model responses
-stand in for native execution and parity comparison; this check establishes host
-behavior only.
-
-The 2026-10-28 evidence is in
-`~/.cache/sunstoneos/evidence/sol-mimus-session-1028`. Its `checks` directory
-records ten cases: legacy and warm admission, wrong port, missing continuity,
-changed FEL executable, legacy marker refusal, FEL loss, native loss, launch
-interruption, and a returned failure. The separate `frozen-source` case replaces
-the original image, executable, references, and admission files after preparation;
-the launcher consumes its preserved copies.
-
-For two modeled recordings, both the baseline launcher and the changed launcher
-perform 7,199 native exchanges, seven FEL requests, two model uploads, and one
-launch attempt. Admission adds no exchanges and runs once before connecting.
-The six-line upload function and 41-line transcription function are byte-identical
-to the baseline. `baseline.json` and `final-metrics.json` record their identities;
-the check directories record input hashes and modeled outcomes.
-
-The physical evidence below applies to its frozen 2026-10-16 image and host
-inputs. A new physical check must establish launch, recognition parity, and
-normal return after admission through a preserved DDR lifetime. Host models do
-not establish that operation or recovery from an arbitrary hardware fault.
+The pre-split check `checks/mimus-usb-session.py` modeled FEL and native USB transports around the real launcher and admission helpers. Its 2026-10-28 archive (`~/.cache/sunstoneos/evidence/sol-mimus-session-1028`) recorded ten cases (legacy and warm admission, wrong port, missing continuity, changed FEL binary, legacy marker refusal, FEL loss, native loss, launch interruption, and returned failure) plus a `frozen-source` case proving the launcher consumed its copied artifacts after originals were replaced. On two modeled recordings, both baseline and updated launchers executed 7,199 native exchanges, 7 FEL requests, 2 model uploads, and 1 launch with byte-identical upload and transcription helpers (`baseline.json` and `final-metrics.json`).
 
 ## Physical integration evidence
 
-On 2026-10-16, one boot processed 32 distinct development recordings through
-native USB. Every recording matched its host reference on feature CRC,
-log-probability CRC, frames, words, punctuation, capitals, and formatted text.
-The batch included the bench recording, a separate integration recording, and
-30 duration quantiles from the remaining 598 `replay_devother` recordings.
-It used no held-out test-clean or test-other recordings.
+On 2026-10-16, one boot of the single-core 494 MHz NEON USB image transcribed 32 distinct development recordings (the bench clip, one integration clip, and 30 duration quantiles from 598 `replay_devother` clips, excluding held-out `test-clean` and `test-other` sets). Every clip matched its host reference on feature CRC, log-probability CRC, frames, words, punctuation, capitals, and formatted text.
 
-The recordings total 260.504 seconds and range from 2.675 to 29.84 seconds each.
-Compute times range from 5.497 to 84.048 seconds across these different inputs;
-this is not a timing repeatability range. The bench took 19.588 seconds of
-compute and 20.259 seconds from start request through result retrieval. The
-required compute target remains unmet.
+- **Audio and compute range.** Total audio was 260.504 s (clips ranging from 2.675 s to 29.84 s), with single-core 494 MHz compute times from 5.497 s to 84.048 s. The bench clip took 19.588 s of compute and 20.259 s end-to-end from start request to result readback.
+- **Memory peaks.** Inference arena peak reached 4,152,832 bytes inside its 16 MiB slot, and the C allocator reservation peak stayed at 106,880 bytes across all 32 clips (including free blocks and metadata).
+- **Transport and negative tests.** The boot completed 13,690 framed native exchanges without transport errors, verified negative responses for incomplete start, bad offset, bad upload CRC, and busy-state writes or starts, polled status during recognition, uploaded both models once, and replaced only slot 2 per clip.
+- **Lease recovery.** Closing the host interface after the 32nd clip returned the board to ROM with automatic access after 31.733 s (including re-enumeration), reporting stage 5, status 1, and `USB host lease expired`. A prior two-clip run verified the explicit recovery command.
+- **Image identity.** Raw binary 421,344 bytes, SHA-256 `a9608fb8e46583f6e61703453161a9fb38e5d2f5d331b90c2b7764cef33593f8`, Executable and Linkable Format (ELF) SHA-256 `cf5d2c7822db97ffaae0922d0ca6eb8b292762362330dc885ec33c4655110043` (417,520 B text/read-only data, 3,808 B initialized data, and 4,521,600 B reserved RAM including the 4 MiB heap).
 
-Peak arena use reached 4,152,832 bytes within its 16 MiB reservation. The
-allocator reservation peak remained 106,880 bytes across every recording.
-That peak includes allocator overhead and free blocks; it is not live object
-size or a proof against leaks over arbitrary workloads.
-
-The session completed 13,690 framed native exchanges without a transport error.
-Expected negative responses rejected an incomplete start, an incorrect offset,
-a bad upload CRC, and asset replacement or another start during recognition.
-Status remained available while recognition ran. Both models were uploaded once;
-each recording then replaced only the WAV slot.
-
-After the final result, the host closed its interface and issued no recovery
-command. The board returned to ROM with automatic access after 31.733 seconds,
-including re-enumeration. Retained state reported stage 5, status 1, and
-`USB host lease expired`, identifying the intended recovery path. A preceding
-two-recording integration session tested the explicit recovery command.
-
-The final raw image contains 421,344 bytes and has SHA-256
-`a9608fb8e46583f6e61703453161a9fb38e5d2f5d331b90c2b7764cef33593f8`.
-Its ELF SHA-256 is
-`cf5d2c7822db97ffaae0922d0ca6eb8b292762362330dc885ec33c4655110043`.
-ELF sections contain 417,520 bytes of text/read-only data, 3,808 bytes of
-initialized data, and 4,521,600 bytes of reserved RAM, including the heap.
-The fixed input, arena, and diagnostic regions are additional reservations.
-
-Evidence resides under `~/.cache/sunstoneos/evidence/`:
-
-- `mimus-usb-parity32-20261016/`: final session, native-exchange journal,
-  per-recording results and comparisons, input identities, recovery log, and
-  aggregate measurements.
-- `mimus-usb-20261016/`: initial two-recording integration and explicit ROM return.
-- `mimus-host-native-qualification/`: the 30 additional host references.
-
-The selected inputs and complete host command are retained under
-`~/.cache/sunstoneos/inputs/mimus-native-qualification*.json`.
-A review moved one-shot input verification inside its application deadline;
-the native image and ELF remained byte-identical. `review-artifacts.json` records
-that comparison, so another physical run was unnecessary.
-
-This establishes recorded-audio parity for the physical image identified above.
-The current image also includes the unqualified native paced-replay path.
-That evidence covers the single-core runtime, native transfers, and recovery.
-That image loaded the model at every start. The retained engine, the `LOAD` and
-`TIMING` records and the rate-limited yield have passed only host and emulator
-checks.
-Other models, multicore
-execution, physical paced/live input, accelerated backends, power transitions, forced
-USB-task stalls, and long-duration or arbitrary-fault qualification remain open.
+Raw archives live under `~/.cache/sunstoneos/evidence/` (`mimus-usb-parity32-20261016/`, `mimus-usb-20261016/`, `mimus-host-native-qualification/`) with input manifests in `~/.cache/sunstoneos/inputs/mimus-native-qualification*.json`. A subsequent review moved one-shot input verification inside the application deadline while leaving the USB image byte-identical (`review-artifacts.json`). That 2026-10-16 image loaded the model on every start, so warm reuse, `LOAD`/`TIMING` records, and rate-limited yielding were checked only in host and emulator fixtures for that standalone image.

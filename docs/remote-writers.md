@@ -1,62 +1,66 @@
 # Remote bus masters must be excluded before a cold boot grants memory
 
-A remote writer is any bus master other than the Arm cores that can write DRAM:
-the E902 RISC-V core, DMA controllers, and peripherals with their own DMA engine.
-Before the [stage-2 loader](cold-entry.md#the-stage-2-build-continues-into-the-slot-loader)
-gives an application exclusive memory, it must show that none of these masters
-can still write. Otherwise a master started earlier in the boot chain could
-overwrite a verified image or the application's memory pools.
+A remote writer is any bus master outside the Arm CPU cores that can write
+DRAM, including the E902 RISC-V management core, Direct Memory Access (DMA)
+controllers, and peripherals with built-in DMA engines. Before the
+[stage-2 loader](cold-entry.md#the-stage-2-build-continues-into-the-slot-loader)
+copies a verified OS image into memory or grants memory to an application, it
+must verify that none of those masters can write DRAM concurrently.
 
 [`a733_remote_writers_excluded()`](../platform/a733/remote_writers.c) reads the
-reset, clock and DMA-enable registers through a caller-supplied read function
-and returns a bitmask of the masters whose exclusion it cannot prove. Zero means
-every listed master is excluded. The function never writes a register. The
-interface is in [`a733_remote_writers.h`](../include/a733_remote_writers.h).
+documented reset, clock, and DMA-enable registers through a caller-supplied
+read callback and returns a 32-bit bitmask of masters whose exclusion could not
+be proved. A return value of zero means every applicable master is excluded.
+The checker never writes any register. Its interface is declared in
+[`a733_remote_writers.h`](../include/a733_remote_writers.h).
 
-Status: implemented and checked against modeled register states. The stage-2
-loader checks the mask before card access; the memory qualification image
-records it under its separate residual-risk contract. The generic provider leaves
-CE unproven when the ROM has released its resets. The cold monitor additionally
-accepts the fixed nonsecure SD predecessor contract described below. OR100 is not
-part of the A733 device processor
-inventory, so its historical mask bit 1 is reserved and never emitted.
+**Status: implemented and host-checked against modeled register states, and
+executed in stage 2 during card boots on ports 3-1 and 3-3.** Stage 2 checks
+the mask before accessing the microSD card, while the memory qualification
+image records the mask under its separate residual-risk contract. The generic
+checker marks the Crypto Engine (CE) unproven whenever the boot ROM has
+released its resets, while the cold stage-2 monitor additionally accepts the
+audited nonsecure SD0 predecessor contract described below. Because OR100 is
+absent from the A733 processor inventory, its historical bit 1 stays reserved
+and is never set.
 
 ## The cold boot chain releases CE reset and may leave DMA0 and storage controllers out of reset
 
-The cold boot chain is the board ROM, then boot0, then the SunstoneOS cold-entry
-monitor and its stage-2 loader. The TOC1 package contains only the monitor; it
-omits U-Boot, the shipped ARM Trusted Firmware monitor and the SCP firmware.
+The cold boot chain runs the board Read-Only Memory (ROM), Allwinner's `boot0`,
+and then the SunstoneOS cold-entry monitor with its stage-2 loader. The Table
+of Contents 1 (TOC1) boot package contains only the SunstoneOS monitor and
+omits U-Boot, the shipped Arm Trusted Firmware monitor, and the System Control
+Processor (SCP) firmware.
 
-- **E902.** The SCP firmware runs on the E902. In the published firmware the
-  shipped monitor starts it; [the cold-entry record](cold-entry.md#remote-processor-exclusion-needs-the-effective-a733-register-map)
-  lists its four start writes. The boot0 package parser copies an item named
-  `scp` to DRAM at `0x48100000` but does not start a core. boot0's code contains
-  no literal address of the E902 configuration block, the CPUIDLE block or the
-  RISC-V clock and reset registers. Its messages about the "arisc" reset have
-  no pointer anywhere in the image, so the code that printed them is absent.
-- **Board ROM.** The captured board ROM does not reference E902 registers. Its
-  clock setup at `0x2444` (called from `0xba8`) always continues into `0x21cc`,
-  and every exit from that routine reaches `0x218c`. That sequence de-asserts
-  both CE resets, opens the CE MBUS gate (bit 2 of `MBUS_GATE_EN_REG`) and opens
-  both CE bus gates. The ROM's SPI and raw-NAND boot routines de-assert the DMA0
-  reset at `0x10d0`, and a routine at `0xc91c` asserts it again. The ROM also
-  writes the NAND0, SMHC0, SMHC2 and UFS reset registers. The literal scan does
-  not show whether those writes leave the resets de-asserted.
-- **boot0.** Among the masters below, boot0 references only the SMHC0 reset
-  register. It reads the card through the SMHC0 internal DMA controller (IDMAC).
-  Whether boot0 leaves the IDMAC disabled at hand-off is not established from
-  its instructions.
+- **E902.** The SCP firmware executes on the E902 RISC-V core, which the
+  shipped vendor monitor starts using the four writes listed in
+  [the cold-entry record](cold-entry.md#remote-processor-exclusion-needs-the-effective-a733-register-map).
+  Although `boot0`'s package parser copies an `scp` item to `0x48100000`, it
+  never starts the core. `boot0` contains no literal address for the E902
+  configuration block, the CPUIDLE block, or the RISC-V clock and reset
+  registers, and its `"arisc"` log strings have no referencing code in the
+  binary.
+- **Board ROM.** The captured board ROM contains no reference to E902
+  registers. Its clock setup at `0x2444` (called from `0xba8`) always flows
+  into `0x21cc` and `0x218c`, releasing both CE resets, opening the CE Memory
+  Bus (MBUS) gate (bit 2 of `MBUS_GATE_EN_REG`), and opening both CE bus gates.
+  The ROM's SPI and raw-NAND routines release DMA0 reset at `0x10d0` and assert
+  it again at `0xc91c`. The ROM also touches NAND0, SMHC0, SMHC2, and UFS reset
+  registers without proving their final state via literal scan alone.
+- **`boot0`.** Among the masters below, `boot0` references only the SMHC0 reset
+  register and reads the microSD card through SMHC0's Internal DMA Controller
+  (IDMAC). Its instructions alone do not prove that IDMAC stays disabled at
+  handoff.
 
-These results come from literal-pool scans. An address that code computes
-from an unrelated base is invisible to such a scan, so the survey narrows the
-candidates without proving hardware state. For that reason the runtime check
-reads every master's state instead of trusting the survey.
+Because literal-pool scans miss addresses computed from unrelated bases, the
+runtime checker inspects every master's live hardware registers directly.
 
 ## Each master is excluded by documented reset, clock or DMA state
 
-Register sections refer to the pinned A733 User Manual V1.00. Every CCU bus
-gating reset (BGR) register is at `0x02002000` plus the listed offset; a reset
-bit reads 0 when asserted and bit 0 is the bus clock gate.
+Section numbers refer to the pinned A733 User Manual V1.00. Every Clock Control
+Unit (CCU) Bus Gating Reset (`BGR`) register sits at `0x02002000` plus the
+offset below, where a reset bit reads `0` when asserted and bit `0` is the bus
+clock gate.
 
 | Master | Excluded when | Manual section |
 | --- | --- | --- |
@@ -77,171 +81,126 @@ bit reads 0 when asserted and bit 0 is the bus clock gate.
 | CSI | Reset asserted (`0x1844` bit 16) | 4.1.6.245 |
 | ISP | Module clock off (`0x1860` bit 31) and ISP MBUS clock masked (`0x5e4` bit 9) | 4.1.6.246, 4.1.6.84 |
 
-Every entry above is the manual's reset default, except that the DMA and SD
-controller rules also accept an engine that is out of reset but disabled.
+Every entry matches the manual's reset default, with DMA0/DMA1 and SMHC0–SMHC3
+additionally accepting an out-of-reset engine whose DMA channels or IDMAC read
+disabled and idle.
 
-The E902 rule relies on the bus clock gate. The manual documents no E902 core
-reset; `RISCV_BGR_REG` bit 0 gates the bus clock of the RISC-V subsystem, which
-reaches DRAM through the standby AHB matrix. The E902 maps DRAM `0x40034000` to
-`0x7fffffff` in its own address space, so an unexcluded E902 can write the
-application area at `0x41000000`. The CPUIDLE bit is undocumented; the shipped
-monitor sets it as part of its start sequence, so a set bit counts as a sign
-that the core was started. The function never reads the E902 configuration
-block at `0x07032000`, because a read of a gated block may not complete.
+Because the manual documents no dedicated E902 core reset, the E902 rule relies
+on `RISCV_BGR_REG` bit 0 gating the RISC-V subsystem bus clock across the
+standby Advanced High-performance Bus (AHB) matrix. E902 maps DRAM
+`0x40034000`–`0x7fffffff`, which overlaps the application area at `0x41000000`.
+CPUIDLE `0x07050008` bit 0 is undocumented and set by the shipped vendor
+monitor, so any set bit marks E902 unproven. The checker never reads the gated
+E902 configuration block at `0x07032000` because reading a gated peripheral can
+stall the bus.
 
-Device registers are read only when the CCU shows the master out of reset with
-its bus gate open. A master that is out of reset with its gate closed stays
-unproven, because its state cannot be read.
+Device registers are read only when CCU shows the block out of reset with its
+bus gate open. A block out of reset with a closed bus gate stays unproven
+because its internal registers cannot be read safely.
 
-The CE has no documented idle indication. `CE_TSR` reports which channel runs
-a task type, and the value 0 also names channel 0. The generic provider therefore
-leaves a CE out of reset unproven; the cold-monitor exception below relies on
-its predecessor contract. The ISP shares the `VIDEO_IN` reset, which defaults to
-de-asserted, so its rule uses its module clock and MBUS clock instead.
+Because `CE_TSR` uses value `0` for channel 0 as well as idle, the CE has no
+documented idle register. The generic checker therefore marks an out-of-reset
+CE unproven, leaving the cold monitor to apply its predecessor contract. The
+Image Signal Processor (ISP) shares the `VIDEO_IN` reset (de-asserted by
+default), so its rule checks its module clock and MBUS gate.
 
-One sample is valid only while nothing can restart a stopped master. Apart
-from the Arm cores, the E902 is the programmable control processor in the
-A733 device inventory that could do so. A caller therefore refuses on any set bit.
+A single snapshot is valid only when no programmable agent can restart a
+stopped master afterward. Outside the Arm cores, E902 is the only programmable
+control processor in the A733 inventory, so callers refuse any nonzero mask.
 
 ## Device applicability excludes OR100; CE requires predecessor accounting
 
-The manual's broad block diagram on printed page 2 shows both E902 and OR100.
-Page 3 explicitly says that some depicted modules are not offered on every
-device and directs the reader to the A733 datasheet. That datasheet's device
-diagram (figure 1-1), ordering table covering all three A733 variants (table 2-1)
-and processor list (section 3.1) specify six A55 cores, two A76 cores and one
-E902, with no OR100. The device inventory therefore takes precedence over the
-manual's broad diagram.
+Although printed page 2 of the manual depicts both E902 and OR100, page 3 notes
+that not every module is present on every SoC and defers to the A733 datasheet.
+The A733 datasheet (figure 1-1, ordering table 2-1 covering all three A733
+variants, and section 3.1) specifies six Cortex-A55 cores, two Cortex-A76
+cores, and one E902 with no OR100.
 
-The manual's interrupt diagram also names OR100, and the generated sun60iw2
-U-Boot map at revision `b791be842935b27268ae3d00e943a9075495f30a` names
-`SUNXI_CPUS_OR100_CFG_BASE` at `0x07031000`. These family-level definitions do
-not establish a second implemented A733 processor. The manual's actual memory
-map omits that address and documents E902 configuration at `0x07032000`.
-No probe or guessed control write to `0x07031000` is justified. This conclusion
-uses device applicability; it does not identify OR100 as an alias for E902.
-The native enum keeps bit 1 reserved so historical evidence masks retain their
-meaning. The applicable-writer mask and all new samples exclude that bit.
+The manual's interrupt diagram and generated `sun60iw2` U-Boot headers
+(revision `b791be842935b27268ae3d00e943a9075495f30a`) define
+`SUNXI_CPUS_OR100_CFG_BASE` at `0x07031000`, which is absent from the A733
+memory map (where E902 sits at `0x07032000`). Software therefore never probes
+or writes `0x07031000`. Enum bit 1 stays reserved so older evidence masks keep
+their numbering, and `A733_REMOTE_WRITERS_ALL` omits bit 1.
 
-The actual package contains only the native monitor and omits the vendor
-monitor, U-Boot and SCP. The vendor ARISC startup service reaches the documented
-E902 start sequence; this package does not execute that service. The E902
-runtime checks remain necessary and unchanged.
+Because the SunstoneOS TOC1 package omits the vendor monitor, U-Boot, and SCP
+firmware, the vendor ARISC startup service never runs, while the E902 runtime
+checks still verify its registers.
 
-CE remains a real ownership requirement. The ROM releases both CE resets.
-At captured-ROM address `0xb88`, the helper at `0x2a0c` reads SID word
-`0x030060a0`; a nonzero result reaches uncaptured secure ROM at `0x11000`
-through `0xb98`. Absence of CE literals in the captured normal ROM and boot0
-cannot establish what that predecessor submitted. A runtime SID check could
-exclude the secure branch, but would not alone establish no prior submissions
-on the remaining path or reset coverage.
+CE ownership remains required because the ROM releases both CE resets. At
+captured ROM address `0xb88`, helper `0x2a0c` reads Security ID (SID) word
+`0x030060a0` and branches to uncaptured secure ROM at `0x11000` when nonzero.
+The Linux A733 CE v5 driver (revision
+`2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f`) has no safe stop operation, its
+removal helper checks only the low byte of task status, and writing zero to
+task-load does not cancel work. Any valid initializer must therefore either see
+both CE resets asserted or establish that no CE task was submitted since a
+clean system reset. Because `boot0` loads stage 2 into DRAM before stage 2
+runs, protecting stage 2's own bytes relies on the predecessor contract below.
 
-The effective A733 Linux CE v5 implementation at revision
-`2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f` has no supported stop operation.
-Its removal helper checks only the low byte of task status; the manual does
-not define that as a complete both-world idle indication. CE task-load zero
-has no effect. Completion bits must be tied to known submissions, including
-chained tasks, before they can transfer memory ownership.
-
-A valid initializer must exclude competing control writers, account for every
-predecessor task or establish no submissions since a reset with known coverage,
-and finish that proof before reusing protected memory. Unknown or active work
-must refuse admission without an unproven reset, gate change or pool reuse.
-The monitor is already in DRAM when stage2 runs, so a late check cannot protect
-its earlier load from arbitrary inherited DMA. That interval needs a boot0 or
-predecessor contract as well as the check before slot copying.
-
-The cached follow-up at
-`~/.cache/sunstoneos/evidence/cold-remote-followup-1026/` preserves source hashes,
-numbered excerpts and exact ROM instructions, including the contrary generated
-map. No new hardware observation or CE quiesce sequence is claimed.
+The cached audit under `~/.cache/sunstoneos/evidence/cold-remote-followup-1026/`
+preserves source hashes, excerpts, and ROM instructions.
 
 ## Ordinary nonsecure SD boot has a caller-owned entry contract
 
-A fixed cold firmware entry does not need a hardware-attested reset-cause latch.
-Its caller must establish a fresh CE and fabric lifetime before ROM or boot0
-reuses memory. Power-on and a qualified whole-system reset can supply that
-condition. Arbitrary CPU-only resets, warm jumps and preserved FEL sessions do
-not satisfy it. The documented watchdog whole-system reset remains a candidate
-route awaiting physical qualification; this contract adds no reset automation.
+A cold firmware entry relies on its caller establishing a fresh CE and fabric
+lifetime (via power-on or a whole-system reset) before the ROM and `boot0` use
+DRAM. CPU-only resets, warm jumps, and preserved FEL sessions do not establish
+that fresh lifetime.
 
-The captured ROM first attempts SD0 through `0x2f4` and `0xafe4` with arguments
-`r0=0, r1=5`. The supported route requires normal CPU0 entry without redirect,
-SID security word zero, storage BOOT selection and a successful first SD0
-attempt. It loads the pinned eGON image into SRAM at `0x47000`; checksum routine
-`0x3244` uses CPU word sums. Secure-ROM dispatch and alternate media/package
-paths remain outside this contract.
+The captured ROM attempts SD0 first through `0x2f4` and `0xafe4` (`r0 = 0`,
+`r1 = 5`), requiring normal CPU0 entry without redirect, SID security word
+`0x030060a0 == 0`, storage BOOT pin high, and a valid `eGON.BT0` header loaded
+into SRAM at `0x47000` (checksummed by CPU word sums at `0x3244`). Secure-ROM
+dispatch and alternate media lie outside this contract.
 
-boot0's local AArch64 handoff at `0x48ee0` preserves that established lifetime;
-it does not reset the peripherals into a new one. The loader's failure return
-publishes RVBAR `0x20` for forced FEL. That recovery exit is not a cold SD entry.
-Media history in boot0 byte `+0x28` and RTC `0x07090120` can detect mismatches,
-but cannot attest history. Helper `0x49a5c` polls UART commands, not reset cause.
-The required CE boundary precedes `init_DRAM`, translation-table writes and the
-monitor copy. A late stage2 reset or poll cannot protect those earlier accesses.
+`boot0`'s AArch64 handoff at `0x48ee0` preserves that lifetime without
+resetting peripherals, and its failure path enters forced FEL at `0x20`. Media
+history bytes (`0x47028` and RTC `0x07090120`) detect profile mismatches
+without attesting reset history, and `0x49a5c` polls UART commands. The source
+audit of the pinned nonsecure ROM and `boot0` path closes control-flow targets
+(Thumb IT blocks, callbacks, and jump tables) and confirms that DRAM pattern
+tests, training-sequencer writes (at most 83 entries), and peripheral writes
+submit zero CE tasks on this trusted route, conditional on caller-owned initial
+quiescence.
 
-The source audit closes selected control targets, including Thumb IT conditions,
-fixed libc/cache/SD callbacks and bounded jump tables. Its store inventory and
-pointer-family analysis are separate from that control-flow result. The DRAM
-pattern-test address arithmetic excludes CE, and the training-sequencer
-constructor resets its cursor before emitting at most 83 entries. The reviewed
-source-origin argument confines the remaining stack, SRAM, heap, descriptor,
-monitor-copy and peripheral destinations. It establishes no CE submission for
-this trusted fixed-firmware route, conditional on the caller-owned initial
-quiescence. This is source assurance, not formal verification or physical evidence.
+Only the cold stage-2 monitor (`boot/a733/stage2/admission.c`) applies this CE
+exception. Before reading the card, it clears only the CE bit when SID
+`0x030060a0` reads zero, BOOT input `0x03000024` bit 8 reads high, SRAM
+`0x47004..0x4700b` holds `"eGON.BT0"`, and the low nibble of `0x47028` reads
+zero. All other writer bits remain mandatory, and neither path writes CE
+registers.
 
-Only the cold monitor applies this predecessor exception. Before slot copying,
-it may clear the residual CE bit when SID `0x030060a0` is zero, BOOT input
-`0x03000024` bit 8 is high, the SRAM header at `0x47004` contains `eGON.BT0`,
-and the low nibble of boot0 media byte `0x47028` is zero. These observations
-reject profile mismatches; a warm caller that reproduces them still violates
-the entry contract. All other writer bits remain required. The generic provider
-continues to refuse a CE with released resets for unknown predecessors. Neither
-path writes CE registers or treats task-load zero as completion.
+`tools/prepare-microsd-boot.py` pins stock `boot0` and validates the sole
+monitor in TOC1 (and any allowed DRAM restore derivative). Before `init_DRAM`,
+`boot0` routine `0x49ab4` also reads 2 KiB of vendor DRAM parameters at Logical
+Block Address (LBA) `0x5fb0` (byte offset `0xbf6000`), which can replace the
+32 header parameter words if its magic, checksums, and SID match. The optional
+card restore hook checks the resulting live parameters at `0x831f8` after
+board setup and returns `STRAP = 6` to trigger full-training fallback if a
+differing record is present (verified across four instruction-model cases).
 
-`tools/prepare-microsd-boot.py` pins the complete stock boot0 identity and
-validates the sole-monitor TOC1 package. Its optional restore path accepts only
-the existing validated derivative, including allowed patches and helper identity.
-The package and trusted medium supply the image identity; the SRAM magic is
-not a replacement for those host checks or a secure-boot claim.
-
-The preserved vendor DRAM record is another input to the boot path. Before
-`init_DRAM`, `0x49ab4` reads 2 KiB at LBA `0x5fb0`, byte offset `0xbf6000`.
-The current installer preserves this range. An accepted record can replace the
-selected header's 32 parameter words after magic, checksum, boot0 checksum and
-SID checks. A boot0 hash alone therefore does not identify the live parameters.
-
-The optional restore hook already checks those live parameters at `0x831f8`.
-Board setup selects the header timing set before the vendor record is processed;
-restore admission runs afterward. Four focused instruction cases cover blank,
-stock-checksum and derivative-checksum records. A valid differing derivative
-record returns `STRAP=6` before edits, allowing full-training fallback. No sector
-correction is needed. The cases model storage transport and the selector decision;
-they do not qualify physical DRAM operation.
-
-The audit and focused evidence are preserved at
-`~/.cache/sunstoneos/evidence/cold-ce-lineage-1026/`. Source applicability and
-a supported entry ABI do not establish that
-a current board has followed that route. Physical cold boot, reset coverage and
-memory operation remain unqualified.
+Audit artifacts live under `~/.cache/sunstoneos/evidence/cold-ce-lineage-1026/`.
+Stage 2 has executed this remote-writer check during runner-requested card
+boots on ports 3-1 and 3-3 and an earlier-format power-on boot on port 3-3,
+while autonomous cold-boot qualification with the current sparse-slot loader
+remains open.
 
 ## No source defines a safe stop procedure
 
-The function stops nothing. The manual describes resets for the SD controller
-DMA (`SMHC_CTRL` bit 2 and `SMHC_DMAC` bit 0) and a pause bit for each DMA
-channel (`DMA_PAU_REG`), but it does not state that these drain outstanding
-memory writes. The ROM's DMA0 stop routine at `0x1090` and its reset assertion
-at `0xc91c` show what the vendor code does, not that the transactions complete.
-Reversing the shipped monitor's E902 start writes is equally unproven. A stop
-procedure therefore needs a source that defines completion of outstanding
-writes before it can replace a refusal.
+`a733_remote_writers_excluded()` stops nothing. Although the manual describes
+DMA resets (`SMHC_CTRL` bit 2, `SMHC_DMAC` bit 0) and channel pause bits
+(`DMA_PAU_REG`), it does not guarantee that those bits drain in-flight DRAM
+writes. The ROM's DMA0 stop routine (`0x1090`) and reset assertion (`0xc91c`)
+and reversing the vendor monitor's E902 writes similarly lack proof of memory
+drain, so callers refuse rather than attempting an unproven stop.
 
 ## The stage-2 loader checks before reading the card
 
-The stage-2 loader calls the function at EL3 before card access, using one
-aligned 32-bit load per callback. It records a nonzero mask and refuses before
-slot copies. After admission, the existing SD provider establishes its own
-controller ownership and completion contract before enabling IDMAC.
+Stage 2 invokes the checker at Exception Level 3 (EL3) before touching SD0,
+performing one aligned 32-bit Memory-Mapped I/O (MMIO) load per callback, and
+refuses any nonzero mask before copying slot data. After admission, the SD
+driver establishes controller ownership before enabling IDMAC.
 
 ```c
 static int mmio_read(void *context, uint64_t address, uint32_t *value)
@@ -256,34 +215,27 @@ uint32_t unproven = a733_remote_writers_excluded(&ops);
 
 ## Memory qualification retains its separate residual-risk contract
 
-The memory qualification monitor samples the mask once at EL3, before EL1
-entry, and stores it in the result record. Its historical exception mask accepts
-bits 1, 4 and 12: the former OR100 bit, CE and USB0. Bit 1 remains numerically
-reserved, and new samples leave it clear. Historical records are unchanged.
-
-CE remains unproven when its resets are released. USB0 is out of reset because
-the ROM's FEL stack uploaded the image; the captured stack uses programmed I/O
-and does not execute concurrently with the image. These facts do not give a
-cold loader general predecessor ownership. A CE or USB0 write during memory
-qualification could appear as a DRAM fault, so preparation still requires the
-existing explicit acceptance of that residual
+The memory qualification monitor samples the mask once at EL3 before EL1 entry
+and stores it in its result record. Its historical exception mask allows bits
+1, 4, and 12 (reserved OR100, CE, and USB0), with bit 1 always clear in new
+samples. USB0 is out of reset because the ROM's FEL loader uploaded the image
+using programmed I/O and stops running before the image executes. Because an
+unexcluded CE or USB0 write could masquerade as a DRAM fault, memory
+qualification still requires explicit acceptance of that residual risk
 ([memory-qualification.md](memory-qualification.md#host-side)).
 
 ## Checks
 
 [checks/remote-writers-model.py](../checks/remote-writers-model.py) compiles
-the function with the standalone-boot compiler flags and runs it in Unicorn.
-All register values are modeled, and the E902 configuration block is unmapped.
-Its 113 cases cover reset defaults, the shipped monitor's start writes together
-and one at a time, the SD controller state that boot0 may leave, each DMA
-channel and status bit, every listed reset bit, read failures and missing
-callbacks. Each case also checks that the function writes no register and reads
-no unexpected address.
+`platform/a733/remote_writers.c` with the standalone-boot flags and runs it in
+Unicorn against modeled register values with the E902 configuration block
+unmapped. Its 113 cases cover reset defaults, the vendor monitor's E902 start
+writes (combined and individually), `boot0`'s SD controller state, every DMA
+channel and status bit, every listed reset bit, read failures, and missing
+callbacks, verifying zero register writes and no out-of-set reads.
 
-The survey that pins boot0, the captured board ROM, the manual text and the
-datasheet text by SHA-256, repeats the literal-pool survey and decodes the ROM's
-CE and DMA0 sequences has no retained check. The statements cited above rest on
-that survey and on the manual and datasheet text.
+The separate literal-pool survey pinning `boot0`, the captured board ROM, the
+manual text, and the datasheet text by SHA-256 has no retained check script.
 
 ```sh
 ~/.cache/sunstoneos/venv/bin/python checks/remote-writers-model.py --output /new/directory/model

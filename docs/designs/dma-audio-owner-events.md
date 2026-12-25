@@ -1,77 +1,82 @@
 # Device owners block on notifications and absolute deadlines
 
-Status: implemented and host-tested for native DMA, I2S and headset-segment
-owner waits. The Bluetooth transport still polls at a precise cadence.
-Physical interrupt and idle-core qualification remains open.
+Implemented and host-tested for native Direct Memory Access 0 (DMA0), Inter-IC
+Sound (I2S), and CPU/thermal readiness waits. Physical DMA0 interrupt transfers
+and idle-second checks have board evidence in
+[docs/evidence/memory-dma.jsonl](../evidence/memory-dma.jsonl), while hardware
+idle-core residency and external audio timing remain open.
 
 ## DMA0 and I2S0 share one core-0 event-driven owner
 
-DMA0 (`0x04601000`, GIC INTID 143) and I2S0 (`0x02532000`, DMA0 channel 0) share
-one straight-line core-0 device owner task (`os-dma` in [apps/os/dma.c](../../apps/os/dma.c)
-and [apps/os/audio.c](../../apps/os/audio.c)). Channel 1 serves the RAM-copy
-service (`ss_dma_*`). Channel 0 serves I2S0 capture or finite playback.
-The [internal loopback image](../i2s.md#internal-playback-check) also
-uses channel 2 to receive the transmitted samples.
+DMA0 (`0x04601000`, Generic Interrupt Controller interrupt `INTID 143`), I2S0
+(`0x02532000`, DMA0 request 3), and HDMI I2S3 (`0x02535000`, DMA0 request 6)
+share one straight-line device owner task (`os-dma`) pinned to core 0 in
+[apps/os/dma.c](../../apps/os/dma.c) and
+[apps/os/audio.c](../../apps/os/audio.c). DMA0 channel 0 serves I2S0 capture,
+finite or continuous I2S0 playback, and HDMI I2S3 playback. DMA0 channel 1
+serves the 4 KiB RAM-to-RAM copy service (`ss_dma_*` in
+[include/sunstone_dma.h](../../include/sunstone_dma.h)). The
+[internal loopback image](../i2s.md#internal-playback-check) also uses DMA0
+channel 2 to capture transmitted samples inside I2S0.
 
-The owner blocks in `sunstone_deadline_wait_until()` with `OS_NO_DEADLINE_US`
-while idle (zero idle timer wakes) and with the earliest active channel transfer
-deadline while channel 0 or channel 1 is running. `os_dma0_irq` masks INTID 143
-and wakes `os-dma`; active channels do not poll before an interrupt or deadline
-expiry. When retiring DMA0, `dma_irq_retire` masks INTID 143 and polls
-`GICD_CTLR.RWP` through bounded `os_owner_settle` waits because the GIC
-architecture (IHI 0069G, indexed in [the reference index](../reference-index.md#cached-primary-sources))
-provides no completion interrupt for distributor propagation.
+The owner runs an event loop with zero polling while idle. When neither
+channel is active, `dma_task_once` calls `sunstone_deadline_wait_until()` with
+`OS_NO_DEADLINE_US` so the task sleeps indefinitely without timer wakeups. When
+channel 0 or channel 1 has an active transfer, `os-dma` unmasks `INTID 143` and
+sleeps until the earliest active channel deadline (500 ms for a RAM copy, or
+the computed audio period budget). The interrupt service routine `os_dma0_irq`
+touches no DMA0 registers. Inside a critical section, it masks `INTID 143` at
+the Generic Interrupt Controller Distributor (GICD) via `gicv3_spi_mask`,
+latches `dma.irq_pending`, increments `dma.stats.irqs`, and notifies `os-dma`
+from the interrupt handler. `os-dma` then inspects channel pending registers,
+handles completions or faults, and rearms `INTID 143` only if at least one
+channel stays active.
 
-[The real-owner host check](../../checks/dma-audio-owner.py) runs `apps/os/dma.c`,
-`apps/os/audio.c` and `apps/os/capture.c` under ASan/UBSan covering idle wait,
-IRQ-driven channel 1 RAM copies, finite and cyclic I2S0 capture, concurrent
-channel 0 + channel 1 transfers, fault containment and OS stop quiesce.
-[The DMA diagnostic check](../../checks/dma-events.py) verifies the native
-`apps/dma-events` consumer, host decoder and public `ss_dma_owner_stats` ABI.
+When retiring DMA0 during shutdown or fault containment, `dma_irq_retire`
+disarms `INTID 143` and polls `gicv3_spi_masked(&dma_line)` up to 100 times
+with 10 µs sleeps (`os_owner_sleep_us(10)`). This bounded poll is required
+because the GICv3 architecture (IHI 0069G, indexed in
+[the reference index](../reference-index.md#cached-primary-sources)) provides
+no completion interrupt for distributor register write propagation
+(`GICD_CTLR.RWP`). After masking propagates, `dma_irq_retire` clears pending
+state in `GICD_ICPENDR` (`+0x280`) and verifies that both pending (`+0x200`)
+and active (`+0x300`) bits for `INTID 143` are clear.
 
-The application can wait for CPU readiness and valid thermal admission through
-precise runtime waits. The first CPU-ready publication wakes it. Thermal level
-or freshness-cause changes wake it after publication; ordinary freshness
-renewals supply no hint. An expired thermal reader rechecks the publication
-once to close a refresh racing its counter read. The
-[readiness check](../../checks/event-owner-readiness.py) covers both expiry
-interleavings and rejects missing or periodic hints.
+The [real-owner host check](../../checks/dma-audio-owner.py) compiles and runs
+`apps/os/dma.c`, `apps/os/audio.c`, and `apps/os/capture.c` under
+AddressSanitizer and UndefinedBehaviorSanitizer. It verifies indefinite idle
+waits, interrupt-driven channel 1 RAM copies, finite and cyclic I2S0 capture,
+finite and continuous playback, HDMI output, concurrent channel 0 and channel 1
+transfers, fault containment, and OS stop quiesce. The
+[DMA diagnostic check](../../checks/dma-events.py) verifies the native
+`apps/dma-events` application, its host decoder, and the public
+`ss_dma_owner_stats` application binary interface (ABI) layout.
 
-Secure EL3 opens DMA0 before EL1 starts ([apps/os/dma-open.c](../../apps/os/dma-open.c)),
-setting every channel Non-secure and routed to the CPU. The returning
-[`dma-events` image](../../apps/dma-events/README.md) exercises physical
-DMA0 copies and interrupt delivery without a card boot.
+An application can also wait on CPU readiness and thermal admission without
+polling. The CPU clock owner wakes the application task once on its first
+readiness publication. The thermal owner wakes it when the thermal level or
+freshness cause changes, while ordinary periodic freshness renewals emit no
+wake hint. If an application reads an expired thermal state,
+`os_thermal_throttled` rechecks the atomic publication once to close the race
+against a concurrent refresh. The
+[readiness check](../../checks/event-owner-readiness.py) tests both expiry
+interleavings and rejects missing or periodic wake hints.
 
-## The headset segment client blocks on publication
+Secure Exception Level 3 (EL3) opens DMA0 before EL1 starts
+([apps/os/dma-open.c](../../apps/os/dma-open.c)), resetting the controller,
+marking all 16 channels Non-secure, routing all channels to the CPU, and
+configuring auto-gating. The returning
+[`dma-events` image](../../apps/dma-events/README.md) exercises physical DMA0
+copies, one quiet idle second with zero wakes or interrupts, and clean channel
+retirement in RAM without touching storage.
 
-The OS headset library and its segment client were retired on 2026-12-13; this section and the next record what they did. A headset is now a Hands-Free peer of the Bluetooth controller service ([HFP](../bluetooth-hfp.md)), which runs on the radio owner and wakes on the UART1 interrupt.
+## Bluetooth headset audio wakes on UART1 interrupts
 
-The headset segment client waits on its notification until the admitted session
-deadline. A new recognition generation, segment publication and quiesce request
-wake it. Its registered deadline certificate covers the idle service window.
-The source-counted idle timer rate falls from four wakes per second to zero
-before session expiry.
-
-The UART polling profile observes H4 every 1 ms using absolute compares. A
-notification ends the wait early without moving the next cadence boundary.
-See [the H4 service budget](../uart.md).
-
-The OS headset build requires a UART1 profile with deferred delivery and an
-admitted interrupt route. The ISR masks the SPI and wakes the Bluetooth owner.
-The owner classifies the UART state, services H4 and rearms the SPI. When the
-radio owns the same module, the IRQ wakes its owner and the Bluetooth companion
-services the UART in that task. The service budget reserves the time for UART
-FIFO fill or receive timeout before the interrupt. See [the UART event design](bluetooth-uart-events.md).
-
-`os_headset_wake_record` contains two consecutive six-counter records in the
-DMA format: the segment client, then the standalone Bluetooth owner. The client
-counts blocked microseconds and incoming notifications. The transport owner
-counts its total waits, wakes and timer expiries. Physical wake rates remain
-unmeasured. Physical headset qualification remains open.
-
-The headset check (`checks/os-quiesce-audio-headset.py`, retired with the library; the audio half is now `checks/os-quiesce-audio.py`) retained startup,
-segment, shared-module and failure-return cases. It also runs the client and
-standalone owner loops with modeled RTOS boundaries. The event cases cover
-idle publication, the cadence boundary after an early notification and session
-expiry. Scheduler-tick mutations fail. This model supplies Bluetooth segments
-and protocol outcomes; it establishes no UART interrupt or radio behavior.
+Bluetooth headset audio runs as a Hands-Free Profile (HFP) Audio Gateway inside
+the shared radio owner ([apps/os/bluetooth.c](../../apps/os/bluetooth.c) and
+[apps/os/bluetooth-classic-hfp.c](../../apps/os/bluetooth-classic-hfp.c)). The radio owner blocks on Universal
+Asynchronous Receiver-Transmitter 1 (UART1) interrupts (`INTID 35`), software
+work notifications, and the earliest active protocol deadline. See
+[bluetooth-uart-events.md](bluetooth-uart-events.md) for the UART1 deferred
+interrupt design and [bluetooth-hfp.md](../bluetooth-hfp.md) for the HFP
+gateway interface.

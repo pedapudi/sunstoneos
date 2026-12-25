@@ -1,3 +1,3 @@
-# Retired: the radio session
+# Retired radio session document
 
-This page described the radio driver's session, renamed the radio station on 2026-12-14; the current design is [radio-station.md](radio-station.md). The records in [radio-session.jsonl](evidence/radio-session.jsonl) cite it by this path.
+This path formerly described the radio driver's session, which was renamed the radio station on 2026-12-14. The current specification is [radio-station.md](radio-station.md). Historical host records in [radio-session.jsonl](evidence/radio-session.jsonl) still reference this path.

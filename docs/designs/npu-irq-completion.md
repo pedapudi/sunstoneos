@@ -1,75 +1,110 @@
-# NPU job completion on interrupt 97, with cycle-counter job timing
+# NPU job completion on interrupt 97
 
-Status: **implemented** in the interrupt-driven finite profile and **qualified on the board** for the finite interrupt diagnostic at 852 MHz and 800 mV (startup 4.0 ms, inference 2.91 ms from doorbell to interrupt; [record](../evidence/npu-irq-completion.jsonl), id `npu-irq-completion-board-prediction`). The interrupt host (`apps/npu-interrupt/host.py`) is not root reviewed. The design extends rank 11 of the [vendor action plan](../vendor-firmware/action-plan.md) and follows section 4 of the [performance architecture](../performance-architecture.md).
-
-The finite NPU image runs one convolution twice and compares both outputs with the reference. Three mechanisms govern completion and timing:
-
-- **Completion record.** The convolution backend (`drivers/npu/npu_convolution.c`) records a job's completion when the controller finishes it. It recognizes the job by its command's content (`same_command`), because the controller passes its own copy of the command.
-- **Interrupt completion without client polling.** In the interrupt profile (`apps/npu-finite/build.py --interrupt`) interrupt 97 ends each job. The client waits on the service's held `WAIT` reply and does not poll `STATUS` once per tick. Both profiles use `WAIT` (`apps/npu-convolution/main.c`), as default 1 of the performance architecture requires.
-- **Job timing.** Each job is timed with the NPU's cycle counters and with the system counter, and the image logs both.
+**Status.** Implemented in the integrated OS image (`platform/a733/npu_irq.c`,
+`apps/os/npu-irq.c`, `drivers/npu/npu_service.c`, and
+`drivers/npu/npu_runtime_queue.c`) and demonstrated on both boards at 852 MHz
+and 800 mV (startup 4.0 ms, ShuffleNetV2 doorbell to interrupt 2.91 ms, recorded
+in [npu-irq-completion.jsonl](../evidence/npu-irq-completion.jsonl) under ID
+`npu-irq-completion-board-prediction` and in [NPU status](../status/npu.md)).
+This design extends rank 11 of the
+[vendor action plan](../vendor-firmware/action-plan.md) and follows section 4 of
+the [performance architecture](../performance-architecture.md).
 
 ## Acknowledge and clear order
 
-The vendor driver and SunstoneOS acknowledge the device event and clear the interrupt in different places. Both treat SPI 65 as level high: the NPU holds the line while its event word `+0x010` is nonzero, and a read of `+0x010` returns the events and clears them.
+The A733 Neural Processing Unit (NPU) signals completion and error events on
+Shared Peripheral Interrupt (SPI) 65, Generic Interrupt Controller (GIC)
+interrupt ID (INTID) 97. SPI 65 is level-high. The NPU holds the line high
+while its event register `+0x010` is nonzero, and reading `+0x010` returns the
+pending bits and clears them.
 
-| Step | Vendor driver | SunstoneOS interrupt profile |
-| --- | --- | --- |
-| Enable | `+0x014` = `0xffffffff`, every event | `+0x014` = `0xc0000001`: completion and the two error events (`drivers/npu/a733_npu_controller.c`) |
-| Delivery | `request_irq` with `drv_irq_handler` | The SRE port's dispatch acknowledges the GIC and calls `npu_application_irq` (`platform/a733/npu_irq.c`) |
-| In the handler | Reads `+0x010`, which acknowledges the device events, records the bits, counts them and wakes the waiter | Records the system counter, masks SPI 65 at the distributor and notifies the service worker; no device access |
-| End of interrupt | The GIC end of interrupt after the handler returns; the line is already low | The combined end of interrupt; the line stays high but masked |
-| Event read | In the handler | The worker reads `+0x010`, which acknowledges the events, then requires full idle at `+0x004` and reads `+0x010` once more for a late event |
-| Waiter | Returns from the wait, clears its software flag, decrements the count and checks the AXI and MMU error bits | The controller rejects any event other than completion as an interrupt fault, then finishes the job; the worker answers the held `WAIT` (`drivers/npu/npu_service.c`) |
-| Rearm | The line is unmasked throughout | Unmasked only before the next bootstrap or job wait, and only when no notification is pending |
-| Clear at close | No pending clear | CLOSE disables `+0x014` and the MMU with readback and requires full idle; the stop callback then masks SPI 65, clears its pending bit at `GICD+0x28c` and requires it not enabled, pending or active |
+SunstoneOS handles INTID 97 differently in its two operating modes.
 
-The worker alone reads `+0x010`, so the device events have one reader, and the masked line cannot interrupt the worker between the event read and the finish.
+- **Synchronous service mode (`npu_service.c`).** The Interrupt Service Routine
+  (ISR) masks SPI 65 at the GIC distributor and wakes the service worker
+  without touching any NPU register. The worker reads `+0x010` once, checks
+  full idle (`0x7fffffff` at `+0x004`), performs output cache maintenance, and
+  replies to the client. Rearming unmasks SPI 65 inside a kernel critical
+  section only when no notification is pending.
+- **Resident queue direct mode (`npu_runtime_queue.c`).** Once a resident queue
+  claims the NPU, the ISR invokes `binding.service->direct->irq` directly while
+  leaving SPI 65 unmasked. The direct handler reads `+0x010` and full idle
+  before End of Interrupt (EOI), starts the next queued job if ready, and
+  notifies the producer directly. Only an error or unexpected event masks SPI 65
+  (latching `irq_mask_lost` if the GIC refuses the mask).
 
-## Fallback and deadline
+| Step | Vendor Linux driver | SunstoneOS synchronous service | SunstoneOS resident queue |
+| --- | --- | --- | --- |
+| Event enable (`+0x014`) | `0xffffffff` (all events) | `0xc0000001` (completion bit 0 and AXI/MMU errors) | `0xc0000001` |
+| ISR action | Reads `+0x010` and wakes waiter | Masks SPI 65 at GICD and notifies worker, reading no NPU register | Calls `direct->irq`, acknowledges `+0x010`, chains next job, notifies producer |
+| End of interrupt | Line already low | Line stays high while masked | Line lowered by `+0x010` read before EOI |
+| Event read and idle check | Event read in ISR, idle check in task | Worker reads `+0x010`, verifies full idle at `+0x004`, invalidates outputs | Direct ISR verifies `+0x010 == 1` and full idle at `+0x004` |
+| Error handling | Checks AXI and MMU error bits | Event bit 30 captures MMU status/address for recovery, other errors retain | Any error masks SPI 65 and retains the queue |
+| Close and stop | No pending clear | `CLOSE` disables `+0x014` and MMU with readback, then `stop` masks SPI 65, clears pending (`GICD+0x28c`), and verifies disabled, inactive, and pending-clear | Returns ownership to service, then executes the same `CLOSE` and `stop` checks |
 
-The integrated OS worker sleeps on its task notification until an interrupt,
-a client request or the precise controller deadline. It has no idle tick
-timeout. A missing interrupt ends at the job deadline and retains the NPU.
-The [owner wait contract](npu-owner-events.md) defines publication ordering,
-register states without interrupts, vendor holds and host checks.
+Keeping one exclusive reader of `+0x010` in each mode prevents event loss and
+prevents a level interrupt from firing again before completion maintenance
+finishes.
 
-The standalone finite diagnostic retains its one-tick deadline fallback
-because it does not link the OS timer backend. Its tick cannot complete a job:
-the worker samples `+0x010` only after a notification. A job whose interrupt
-never arrives ends at its deadline, one second for each job and bootstrap,
-as a timeout fault that retains the NPU. The held `WAIT` answers with the fault.
+## Deadlines and interrupt routing
 
-## Interrupt routing
+The integrated OS disables the idle-register completion hint
+(`NPU_IRQ_IDLE_HINT = 0` in [`apps/os/npu-irq.c`](../../apps/os/npu-irq.c)).
+The service worker sleeps on its task notification until an interrupt, a client
+request, or the job's precise compare-timer deadline arrives
+([owner events](npu-owner-events.md)). A missing interrupt expires at the job
+deadline and retains the NPU without falling back to polling.
 
-- At EL3, before the scheduler, the monitor captures INTID 97's group, modifier, configuration, priority and route (`apps/npu-interrupt/irq-route.c`), then installs it as a Nonsecure group 1, level-sensitive interrupt at Secure priority `0xd8`, read as Nonsecure `0xb0`, routed to CPU 0.
-- At EL1, `npu_application_irq_bind` requires the source disabled, inactive and not pending, level-sensitive, at priority `0xb0` and routed to CPU 0 before it binds the service, whose worker is pinned to CPU 0.
-- Before the ROM return, the monitor writes the saved route back before it restores any SPI enable (`apps/npu-finite/monitor.c`).
+Interrupt setup spans Exception Level 3 (EL3) and Exception Level 1 (EL1).
 
-## Job timing
+- **EL3 boot table.** Marks INTID 97 as Nonsecure Group 1 and sets the initial
+  Secure-view priority (`0xd8`, which Nonsecure EL1 reads as `0xb0`, satisfying
+  `configMAX_API_CALL_INTERRUPT_PRIORITY` for FreeRTOS `FromISR` calls) and
+  target core (`OS_NPU_CORE`, core 1 by default or core 0 in
+  `SUNSTONE_LATENCY_NPU` builds).
+- **EL1 binding (`platform/a733/npu_irq.c`).** On first open inside
+  `npu_constructing()`, `bind_refusal` disables INTID 97 (`GICD_ICENABLER3`),
+  waits for `GICD_CTLR.RWP` to clear (up to 100,000 reads), clears pending
+  (`GICD_ICPENDR3`) and active (`GICD_ICACTIVER3`) state, configures
+  level-sensitive triggering (`GICD_ICFGR6`), writes Nonsecure priority and
+  route (`GICD+0x400+97` and `GICD+0x6308`), and verifies readback.
+- **Additional hooks.** `npu_application_irq_quiet` queries `GICD_CTLR.RWP` and
+  pending/active bits for [idle clock gating](npu-idle-power-owner.md).
+  `os_npu_irq_restart` verifies stopped, masked, disabled, inactive, and
+  pending-clear state before reopening the synchronous service after local stop.
 
-The backend records, for the latest job, at publication just before the trigger and at the worker's completion observation:
+## Optional timing and cycle-counter capture
 
-- the NPU's total cycle counter `+0x078` and idle cycle counter `+0x07C`, read in the vendor profiling build's order: total then idle at the start, idle then total at the end. The differences, modulo 2^32, are the job's total and idle NPU clock cycles; their difference is the active cycles, as the vendor computes. At 852 MHz the counters wrap after 5.0 s, longer than a job's 1 s deadline. The vendor clears the counters before each job; SunstoneOS takes differences and writes nothing;
-- the system counter `CNTPCT_EL0`, 24 MHz on the A733;
-- a failed counter read faults the job with `A733_NPU_COUNTER`, which the callbacks report by returning -1, distinct from a memory failure (`A733_NPU_MEMORY`, a return of 0; `include/a733_npu_controller.h`). The convolution model's `counter-fault` mode checks both codes;
-- the NPU adapter's counter microseconds.
+When diagnostic observation is enabled (`SUNSTONE_NPU_WAKE_TIMING` or
+`ss_npu_observe`), the interrupt handler captures the 24 MHz system counter at
+ISR entry (`npu_irq_entry_counter` or `delivered_ticks`) before masking or
+waking the worker. Comparing the trigger timestamp, ISR timestamp, and
+completion timestamp separates hardware execution latency from task-wake
+latency.
 
-The interrupt handler also records the system counter at each delivery. After each job the client copies these values. Before CLOSE the image logs `NPU_TIME_US` (startup entry and READY, then each job's publication and completion in adapter microseconds) and `NPU_JOB_COUNTERS` (the counter frequency, then per job the system counter at publication, at delivery and at completion observation, and the total and idle cycles). The polled profile logs 0 for the delivery. The host reports both blocks in `npu_result.timing` (`apps/npu-finite/host.py`): `job_us`, and per job `start_to_irq_us`, `start_to_done_us` and `active_cycles`.
-
-The delivery time measures the job from publication to the interrupt, excluding the worker's wake. The active cycles measure the NPU's own busy time and exclude the time between completion and the worker's reading, during which the NPU is idle.
+The NPU also exposes 32-bit total (`+0x078`) and idle (`+0x07C`) cycle
+counters, read in the vendor profiling order (total then idle before trigger,
+idle then total after completion) so modulo-`2^32` differences give active NPU
+cycles without resetting hardware counters. At 852 MHz the counters wrap every
+5.0 s, exceeding the 1 s resident-queue job timeout. A failed cycle-counter
+read reports `A733_NPU_COUNTER` (`-1` from `publish` or `finish`), distinct
+from `A733_NPU_MEMORY` (`0`).
 
 ## Qualified figures
 
 | Figure | Value | Record |
 | --- | --- | --- |
 | Startup entry to READY, 852 MHz, 800 mV | 4.0 ms | [npu-irq-completion.jsonl](../evidence/npu-irq-completion.jsonl), `npu-irq-completion-board-prediction` |
-| Doorbell to interrupt, 852 MHz | 2.91 ms | same |
-| Host model: held `WAIT` from modelled event delivery to DONE reply | median 159 µs (emulation time) | `npu-irq-completion-model-timing` |
+| ShuffleNetV2 doorbell to INTID 97, 852 MHz | 2.91 ms | same |
+| Host model held `WAIT` from modeled event delivery to `DONE` reply | median 159 µs (emulation time) | `npu-irq-completion-model-timing` |
+| Live 492 MHz vs 852 MHz ShuffleNetV2 load-and-run median (port 3-1) | 5.287 ms vs 4.514 ms | [status/npu.md](../status/npu.md), `1797969411794069859-7a1f7c57` |
 
 ## Limits and open work
 
-- The interrupt host is not root reviewed.
-- The standalone finite diagnostic wakes once per tick to check its deadline.
-  The integrated OS uses precise deadline waits; its physical wake count is unqualified.
-- The cycle counters are those the vendor's profiling build reads; whether they count while the clock is gated between jobs does not affect a job's differences.
-- The two-start set of the interrupt runbook (since removed with the finite image) (492 MHz then 852 MHz, two jobs per start) has no recorded per-rate result for the 492 MHz start; the prediction is in the record above.
+- Missing-IRQ expiry, active-job cancellation, and GIC callback timeout are
+  host-tested in [`checks/event-npu.py`](../../checks/event-npu.py) and
+  [`checks/npu-idle-queue.py`](../../checks/npu-idle-queue.py), and still need
+  injected physical board qualification under concurrent load
+  ([NPU status](../status/npu.md)).
+- Physical outer-loop wake counts in an idle OS image without work remain
+  unmeasured ([owner events](npu-owner-events.md)).

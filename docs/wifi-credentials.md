@@ -1,117 +1,48 @@
-# Give the board a Wi-Fi network's credentials
+# Wi-Fi credentials and remembered joins
 
-The user stores a network's SSID and password with `tools/wifi-credential.py`, in their own terminal. A board run
-that names the network receives the credential from the runner. The password reaches no agent, no repository file,
-no build-cache file and no board-queue record.
+Users store a Wi-Fi network's SSID and passphrase locally with [tools/wifi-credential.py](../tools/wifi-credential.py) in their own terminal. When a board run names a credential, the runner stages the 260-byte binary record directly into the board's bench volume in RAM and zeroes it on exit. Passwords and Pairwise Master Keys (PMKs) never enter Git, the build cache, or board-queue logs.
 
+On a running board, the shell command `wifi join` writes the same 260-byte card format, deriving the PMK on the CPU with the pinned BSD-licensed `sha1-pbkdf2.c` from `wpa_supplicant 2.12` ([board-setup.md](designs/board-setup.md#shell-settings)).
 
-The writable shell's `wifi join` also creates records in this format. It uses
-the same pinned wpa_supplicant SHA-1 implementation as the native supplicant,
-with the BSD-licensed `src/crypto/sha1-pbkdf2.c` from that source archive
-running on the CPU. The [shell settings](designs/board-setup.md#shell-settings)
-describe how to enter the passphrase.
-
-## Store a network
+## Managing local host credentials
 
 ```sh
-tools/wifi-credential.py add home       # prompts for the SSID, the password twice, and whether to keep the password
-tools/wifi-credential.py list           # names and SSIDs only
+tools/wifi-credential.py add home       # prompts for SSID, passphrase twice, and optional WPA3 storage
+tools/wifi-credential.py list           # prints stored names and SSIDs only
 tools/wifi-credential.py fingerprint home
 tools/wifi-credential.py remove home
-tools/wifi-credential.py selftest       # PBKDF2 against the IEEE 802.11i test vectors
+tools/wifi-credential.py selftest       # checks PBKDF2-HMAC-SHA1 against IEEE 802.11i vectors
 ```
 
-- `add` reads the SSID with `input` and the password with `getpass`. It never echoes or prints either, and it
-  refuses to run when its input or output is not a terminal, so an agent's script cannot drive it.
-- It derives the WPA2 pairwise master key (PMK): PBKDF2-HMAC-SHA1, 4096 rounds, the SSID as salt, 32 bytes. Every run
-  of `add` first checks that derivation against the three IEEE 802.11i test vectors.
-- The answer to "Store the password for WPA3?" decides whether the password is kept. WPA2 needs only the PMK. WPA3
-  SAE needs the password, because it derives its own key from it.
-- The credential lives in `~/.config/sunstoneos/wifi/NAME.json`. The directory has mode 0700 and the file mode 0600;
-  the tool writes the file atomically. The file holds the SSID, the PMK and, on request, the password.
-- The fingerprint is the first 8 bytes of HMAC-SHA256 of the PMK under the label
-  `sunstoneos wifi credential fingerprint v1`. It identifies the credential without revealing it.
-- A name is 1 to 40 characters of letters, digits, `_`, `.` and `-`. A WPA2 passphrase is 8 to 63 printable ASCII
-  characters.
+- **Interactive terminal only.** `add` reads the SSID with `input` and the passphrase with `getpass` without echoing, refusing to run unless stdin and stdout are a terminal.
+- **Key derivation and validation.** `add` verifies PBKDF2-HMAC-SHA1 (4,096 rounds, SSID as salt, 32-byte PMK) against the three IEEE 802.11i Annex H.4 test vectors before writing. Names are 1 to 40 characters (`[A-Za-z0-9][A-Za-z0-9_.-]{0,39}`), and WPA2 passphrases are 8 to 63 printable ASCII characters.
+- **Storage and permissions.** Credentials live in `~/.config/sunstoneos/wifi/NAME.json` (directory mode `0700`, file mode `0600`, written atomically). Keeping the raw passphrase is optional and required only for WPA3 SAE.
+- **Fingerprint.** The 8-byte fingerprint is `HMAC-SHA256("sunstoneos wifi credential fingerprint v1", PMK)[:8]`, identifying the credential in queue records without exposing secret bytes.
 
-## Use a network in a run
+## Delivery to a board run and OS handling
 
-An agent submits with `--wifi NAME` ([board runner](board-runner.md#deliver-a-wi-fi-credential)). The run's
-evidence records the fingerprint only, so the name stays out of results, ledgers and anything committed from them. The daemon reads the file when the run starts, so changing the password with `add` after a
-submission refuses that run; the submitter then resubmits.
+Submit a board run with `--wifi NAME` ([board-runner.md](board-runner.md#deliver-a-wi-fi-credential)). The queue entry records only the fingerprint. Because the daemon reloads the file at launch, editing a credential after submission invalidates that entry until resubmitted.
 
-## What the OS does with it
+- **Bench volume and card format.** The runner writes the 260-byte file `/sunstone/wifi/NAME` (magic `"SSWIFIC1"`, version 1, flags, lengths, 32-byte SSID, 32-byte PMK, optional 64-byte password, zero-padded to 256 bytes, plus a 4-byte little-endian signed priority) into a reserved zeroed cluster of the bench volume. Booted cards read the same directory on FAT32.
+- **EL1 receiver.** The storage service loads `/sunstone/wifi/` into EL1-only memory during boot. The radio owner selects the highest-priority visible network with compatible security (breaking ties by byte order of filename) and exposes pointers to the supplicant through `ss_wifi_credential()` ([apps/os/wifi-card.h](../apps/os/wifi-card.h)), returning `-ENOENT` when no profile is selected.
+- **OS erasure.** On `ss_finish()`, `board_fail()`, profile switch, forget, or radio quiesce, the OS wipes credential memory with volatile stores and cleans the cache lines to DRAM. No credential byte enters any result word, failure note, or log.
 
-- The runner writes the network as the file `/sunstone/wifi/NAME` of the bench volume, the same 260 bytes (the 256-byte
-  record and its priority) that a card holds, from memory, into a cluster that the volume reserves as zeros
-  ([The bench volume](board-runner.md#the-bench-volume)). The OS reads its networks from that directory as it does from
-  a card.
-- The radio's supplicant calls `ss_wifi_credential` (`include/sunstone_wifi_credential.h`) at EL1. It receives pointers
-  to the SSID, the 32-byte PMK and the password (NULL when only the PMK was stored). The loader reads `/sunstone/wifi/` of the volume the OS booted from. The radio selects the highest-priority configured network heard with compatible security and copies
-  its record here. Equal priorities use the first filename in byte order. Within one network the existing access-point
-  rate and signal comparison applies. Without an uploaded or selected credential the call returns `-ENOENT`.
-- The OS wipes the record with stores the compiler cannot remove, and cleans the cache lines, when the run ends
-  (`ss_finish`) and when the board fails (`board_fail`). Later calls return `-ENOENT`.
-- The value appears in no result word, failure note or diagnostic.
+## Runner erasure after abnormal exits
 
-## What the runner does when the OS cannot wipe
+If a run hangs or resets via watchdog before the OS wipes memory, the runner reads the credential region back while holding the port lock (reinitializing DRAM first after a watchdog return). If already zero, it records `wiped-by-os`. Otherwise it writes 260 zero bytes over FEL, verifies a zero readback into an anonymous memory file, and records `zeroed-by-runner`.
 
-A run that ends in a watchdog reset or a hang never reaches `board_fail` or the radio owner's wipe, so the runner zeroes the
-record itself. On every exit of a run that began the upload (a normal return, a failure return, a host error, a
-watchdog return to FEL), while it still holds the board lock, it reads the region back. If the OS wiped it, the region reads
-zero and the runner writes nothing. Otherwise it writes 260 zero bytes over the file's cluster by FEL and reads them back as zero.
-After a watchdog return the fresh instance's DRAM is brought up again first, as at the start of any run. The result records
-`credential_wipe`: the address, the size, `wiped-by-os` or `zeroed-by-runner`, and that the readback was zero. No
-credential byte is read into a file or a log: the readback goes to an anonymous memory file.
-
-If the board does not return to FEL, or the zero write or its readback fails, the entry records `credential_may_remain`. A
-marker file for the port, `~/.cache/sunstoneos/board-queue/credential-residue/PORT.json`, is written before the upload and
-removed only after a zero readback; it holds the port, the address and the size. The next run on the port zeroes the region
-before anything else, and a credential run is refused (`refused-before-launch`) until that zero write succeeds.
+If the board fails to return to FEL or readback fails, the runner records `credential_may_remain` and keeps `~/.cache/sunstoneos/board-queue/credential-residue/PORT.json`. The next run on that port zeroes that region before any other step, and credential submissions are refused (`refused-before-launch`) until a verified zero readback clears the marker.
 
 ## What the board remembers of its last join
 
-`/sunstone/lastjoin` is one 140-byte file the radio owner queues to the storage service (`os_storage_file_replace_detached`)
-when the lease is known and the join differs from what is held, so a stable network costs one write, not one per boot. It
-holds the configured network's file name, the leased address and the set of channels (their frequencies) on which the last
-full scan saw that network with a usable RSN element (`apps/os/wifi-card.h`). The file has room for every channel of the
-profile's catalogue, so the set is never cut. It is radio data: it stays on the card, it holds no access point's address,
-and no log or commit carries its values. A file of an earlier version is ignored, and that boot scans every channel.
+`/sunstone/lastjoin` is a 140-byte file (`OS_LAST_JOIN_BYTES`, magic `"SSLJOIN3"`, [apps/os/wifi-card.h](../apps/os/wifi-card.h)) that the radio owner writes via `os_storage_file_replace_detached()` once a DHCP lease arrives and the network name, IPv4 address, or observed channel set differs from the saved copy. Stable networks therefore cost one write overall. The file stores the profile name, the leased IPv4 address (network order), and up to 42 ascending channel frequencies in MHz where the last full scan heard that network with a usable RSN element. It stores no BSSID, and earlier format versions (`SSLJOIN1`, `SSLJOIN2`) are ignored.
 
-**The first scan of a boot covers those channels and no others**, in one scan request (`aic8800_transport_scan_channels`).
-It chooses with the full scan's rule (the network of highest priority, then the highest expected rate, then the stronger
-signal), so with an unchanged channel plan its choice is the full scan's. This holds for a network of one access point and
-for a network of several under one name (a mesh): a node that has moved to another channel since the last full scan is
-found there, and a closer node on a second channel is found because that channel is in the set. The cost is about 0.11 s
-for each remembered channel on a passive scan (one beacon interval), against about 4 s for all of them, and less with a
-locale territory set (`locale en_US`, which must be where the board is), where the channels that may initiate are probed.
+- **Narrow boot scan.** On boot, if no higher-priority configured profile outranks the remembered network and every saved frequency belongs to the current channel catalogue, the first scan covers only those channels in one request (`aic8800_transport_scan_channels()`). Each passive channel costs about 0.11 s (one beacon interval), cutting full-scan boot delay from about 4 s to 115 ms for a single channel (measured on port 3-3 in [status/radio.md](status/radio.md)).
+- **Missing-channel retry and full fallback.** If the network is absent on some remembered channels, the owner re-scans only the missing channels once (distinguishing a dropped beacon from a moved node). If any channel is still missing, the network is unseen, or the catalogue changed, the owner immediately runs a full scan and refreshes `/sunstone/lastjoin` after joining. A narrow scan never overwrites the saved set.
+- **DHCP `INIT-REBOOT`.** After the handshake, lwIP requests the remembered IPv4 address directly (`net_dhcp_start_reboot`, RFC 2131 sections 3.2 and 4.3.2), falling back to standard DHCP discovery on NAK or timeout.
 
-When the network is not seen on one of the remembered channels, the first scan looks once more at the missing channels
-alone (one more dwell on each, about 0.11 s per channel): one miss is ambiguous between a lost beacon and a node that moved,
-and a second dwell tells them apart for a fraction of a full scan's cost. The full scan follows at once, and refreshes the
-set, when the network is still missing on a channel after that (a missing network on a channel is evidence that the channel
-plan changed), when it was seen on none, when it is no longer configured, or when a remembered frequency is not in the
-profile's catalogue. A narrow scan never changes the set. The known limit: a node added on a channel that is not in the set is
-seen only at the next full scan, such as the recovery after a loss of the link or a boot where the network was missing on a
-channel. After the handshake the DHCP client asks for the remembered address (INIT-REBOOT, RFC 2131 3.2 and 4.3.2;
-`net_dhcp_start_reboot`), which needs no server identifier and no discovery. The address is kept per network, since a mesh
-has one DHCP server; a different subnet is answered by a NAK and discovery. A NAK, or no answer on the retransmission
-schedule, sends it to discovery.
+## Validation
 
-The shortcut covers the remembered network only, so it is used only while no other configured network outranks it: a
-profile added since, or of higher priority that was out of range last time, sends the boot to the full scan, which can
-choose it. The choice of the full scan is the choice of the narrow one otherwise. The set is refreshed by every full scan,
-including the one after a loss of the link.
-
-The width and band follow from the frequency and the access point's beacon, so neither is kept.
-
-## What is checked
-
-`checks/wifi-credential.py` uses a fake credential in a temporary directory, never `~/.config`. It checks the PMK
-against the test vectors, the prompts and file modes under a pseudo-terminal, the refusals (missing file, changed
-fingerprint, bad file mode, bad directory mode, link), a scan of every queue file for the password and the PMK in raw,
-hex and base64 form after a dry-run launch, the scan's failure when the PMK is written into the entry, and the OS
-receiver on the host and as an AArch64 object. `checks/credential-zero.py` models the board's memory and plans the zero write for
-each exit kind (OS wiped, normal return, failure return, host error, watchdog return, no return, failed transport, a
-zero write that does not read back), scans every file for the credential, and fails when the final step, the zero write, the
-DRAM bring-up, the marker or the start-of-run clearing is removed. No board run has exercised the receiver.
+- [checks/wifi-credential.py](../checks/wifi-credential.py) tests PBKDF2 vectors, pseudo-terminal prompting, `0700`/`0600` mode enforcement, fingerprint matching, dry-run bench-volume writes, leak scanning (raw, hex, and base64) with mutation checks, and `apps/os/wifi_card.c` priority and wipe rules.
+- [checks/credential-zero.py](../checks/credential-zero.py) models FEL memory across every exit path (OS wiped, normal/failure/host-error return, watchdog DRAM restore, lost board, failed readback, residue marker) with mutation checks.
+- Board runs on ports 3-1 and 3-3 exercise `/sunstone/wifi/` credential loading, OS/runner wipe, and single-channel `/sunstone/lastjoin` boot (`docs/evidence/radio.jsonl`, `tools/evidence.py table radio`). Multi-channel shortcut fallback with a channel move remains an open board test ([status/radio.md](status/radio.md#open-work)).

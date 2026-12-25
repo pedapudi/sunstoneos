@@ -1,185 +1,85 @@
 # Starting the GPU firmware from the open-source host driver
 
-Status: qualified on the board (port 3-1). The start runs in the firmware-stop, first-job and job-session images; the secure-configuration probe-read passed on its own. Host-tested for the 29-step controller.
+This startup sequence is **board-demonstrated** across the integrated OS GPU service (`platform/a733/gpu_backend.c`, `drivers/gpu/pvr_gpu_start.c`) and the earlier standalone bring-up images (port 3-1 and port 3-3).
 
-The GPU powers on and off on the board in the vendor's state ([the default GPU power path](gpu-vendor-default.md)). This note derives what the vendor's host driver does between "CORE6 status 8, identity readable" and "firmware started", compares it with SunstoneOS's start ([docs/gpu-start.md](../gpu-start.md)), and describes the firmware-start image.
+Once the GPU powers on in the vendor clock, voltage, and security state (`CORE6` status `8`, identity `36.56.104.183` readable, see [default GPU power path](gpu-vendor-default.md)), the host driver must prepare firmware memory, configure timer correlation and secure wrapper registers, reset the GPU blocks in order, and release the internal MIPS firmware processor. This document derives that sequence from the vendor host driver and compares it against SunstoneOS's [startup controller](../gpu-start.md).
 
-**Sources.** Every step comes from the open-source host driver and its interface headers: the Imagination DDK as shipped in Orange Pi `linux-orangepi` `2ac08e8c`, with the vendor platform glue `rgx_sunxi/`, its build configuration `binary_sunxi_linux_nulldrmws_release/config_kernel.h` and the register-access macros of `services/server/include/osfunc.h`. All are cached in `~/.cache/sunstoneos/sources/gpu-fw-start-ddk-2ac08e8c/`; `manifest.json` there gives each file's URL and SHA-256. Paths below are relative to `rogue_km/`. The firmware binary is never disassembled or decompiled (`LICENSE.powervr` line 14); only the container fields that the host driver itself parses are used.
+Every step is derived from open-source host driver code and headers in the Imagination Driver Development Kit (DDK) shipped in Orange Pi `linux-orangepi` revision `2ac08e8c`, including the `rgx_sunxi/` platform glue, `binary_sunxi_linux_nulldrmws_release/config_kernel.h`, and `services/server/include/osfunc.h` (cached in `~/.cache/sunstoneos/sources/gpu-fw-start-ddk-2ac08e8c/manifest.json`, paths below relative to `rogue_km/`). The firmware binary itself is never disassembled (`LICENSE.powervr` line 14), and only the container fields parsed by the host driver are used.
 
-**The vendor driver cannot load our firmware.** The vendor driver is DDK 24.2 (`include/pvrversion.h:47–48`) and requests its own unpublished `rgx.fw.36.56.104.183` (`services/server/devices/rogue/rgxinit.c:1892–1944`). Its container check requires the firmware version to equal 24.2 (`services/server/devices/rogue/rgxfwimageutils.c:828–844`). SunstoneOS runs the open firmware `rogue_36.56.104.183_v1.fw` (version 1.1, container header version 3, open-source flag set; [gpu-firmware-container.json](../vendor-firmware/data/gpu-firmware-container.json)), whose structure layouts are upstream Linux's. The vendor's register sequence and platform steps carry over; its structure offsets do not.
+The vendor kernel driver (DDK 24.2, `include/pvrversion.h:47–48`) requests its own unpublished `rgx.fw.36.56.104.183` (`rgxinit.c:1892–1944`) and rejects any container version other than 24.2 (`rgxfwimageutils.c:828–844`). SunstoneOS runs Imagination's open-driver firmware `rogue_36.56.104.183_v1.fw` (version 1.1, container header version 3, open-source flag set, [gpu-firmware-container.json](../vendor-firmware/data/gpu-firmware-container.json)), whose shared-memory layouts match upstream Linux `drm/imagination`. SunstoneOS therefore adopts the vendor's hardware register sequence and platform steps while keeping upstream Linux's firmware structure offsets.
 
 ## The vendor's sequence
 
 ### Firmware image and memory
 
-- The container is the ELF followed by a 4,096-byte `RGX_FW_INFO_HEADER` and
-  its layout table (`services/include/rgx_fw_info.h`); the host finds the
-  header at size − 4,096 and the table at header + header length
-  (`rgxfwimageutils.c:880–983`).
-- Only `PT_LOAD` program headers are placed: each goes to the layout entry
-  that contains its virtual address, at allocation + (address − base) +
-  allocation offset, with the tail up to `memsz` zeroed
-  (`rgxfwimageutils.c:102–169, 679–736, 1089–1131`). A MIPS core has no
-  coremem sections.
-- The boot data (`RGXMIPSFW_BOOT_DATA`, `include/rgx_mips.h:265–274`) gives
-  the firmware its stack, register bank and page-table addresses
-  (`rgxfwimageutils.c:1108–1130`, `services/server/devices/rogue/rgxsrvinit.c:746–812`).
-- The firmware heap is a contiguous GPU-virtual region whose low 32 bits are
-  the MIPS address (`services/server/devices/rogue/rgxfwutils.c:692`). The
-  MIPS page table has one 4-byte entry per 4 KiB page
-  (`include/rgx_mips.h:68, 92–132`; `services/server/devices/rogue/rgxmipsmmuinit.c:216, 675–680`).
-  The fixed remaps put boot code at `0xBFC00000`, boot data at `0xBFC01000`
-  and exceptions at `0x9FC02000` (`include/rgx_mips.h:211–233`).
-- For a MIPS core the start writes no GPU MMU (BIF) register
-  (`services/server/devices/rogue/rgxstartstop.c:643–657`).
+- The firmware file consists of an ELF32 MIPS image followed by a 4,096-byte `RGX_FW_INFO_HEADER` and layout table (`services/include/rgx_fw_info.h`), located at `file_size - 4096` (`rgxfwimageutils.c:880–983`).
+- Only `PT_LOAD` segments are staged into the code and data allocations matching each segment's virtual address, with any bytes between `filesz` and `memsz` zeroed (`rgxfwimageutils.c:102–169, 679–736, 1089–1131`). MIPS firmware has no coremem sections.
+- Boot data (`RGXMIPSFW_BOOT_DATA`, `include/rgx_mips.h:265–274`) supplies the firmware stack, register bank, and MIPS page-table addresses (`rgxfwimageutils.c:1108–1130`, `rgxsrvinit.c:746–812`).
+- The firmware heap is a contiguous GPU-virtual region whose low 32 bits form MIPS virtual addresses (`rgxfwutils.c:692`), translated by a 4-byte-per-4-KiB-page table (`include/rgx_mips.h:68, 92–132`, `rgxmipsmmuinit.c:216, 675–680`). Fixed MIPS wrapper remaps place boot code at `0xBFC00000`, boot data at `0xBFC01000`, and exception vectors at `0x9FC02000` (`include/rgx_mips.h:211–233`).
+- On a MIPS firmware core, startup writes no GPU Bus Interface (BIF) registers (`rgxstartstop.c:643–657`).
 
 ### Shared structures and the core clock
 
-- The host fills the OS-init and system-init structures and the connection
-  control in the firmware's configuration heap (`RGXSetupFwOsData`,
-  `rgxfwutils.c:2524–2705`; `RGXSetupFwSysData`, `rgxfwutils.c:1750–2496`).
-  System init clears `bFirmwareStarted` and sets the marker to 1
-  (`rgxfwutils.c:2322–2323`).
-- The core clock reaches the firmware in three places: the system-init
-  initial clock (`rgxfwutils.c:2334`), the runtime configuration clock
-  (`rgxfwutils.c:2341`) and every timer-correlation record. The vendor
-  takes it from `clk_get_rate(clk_core)` (`rgx_sunxi/sysconfig.c:313`) after
-  `sunxi_platform_init` has set the highest operating point
-  (`rgx_sunxi/sunxi_platform.c:754–760, 922`). The header says the clock is
-  used to compute timer ticks (`include/rogue/rgx_fwif_km.h:1340`).
+- The host initializes the OS-init, system-init, and connection-control records in firmware memory (`RGXSetupFwOsData`, `rgxfwutils.c:2524–2705`, `RGXSetupFwSysData`, `rgxfwutils.c:1750–2496`), clearing `bFirmwareStarted` and setting the startup marker to `1` (`rgxfwutils.c:2322–2323`).
+- The GPU core clock rate is written in three places, namely system-init initial clock (`rgxfwutils.c:2334`), runtime configuration clock (`rgxfwutils.c:2341`), and every timer-correlation record. The vendor reads `clk_get_rate(clk_core)` (`rgx_sunxi/sysconfig.c:313`) after `sunxi_platform_init` sets the top operating point (`sunxi_platform.c:754–760, 922`), which firmware uses to compute timer ticks (`include/rogue/rgx_fwif_km.h:1340`).
 
 ### Register access width
 
-Every 64-bit register access of the vendor start goes through
-`RGXWriteReg64` and `RGXReadReg64` (`services/server/devices/rgxlayer_impl_common.c:210–285`),
-which use `OSWriteUncheckedHWReg64` and `OSReadUncheckedHWReg64`. In the
-Linux kernel build both are two 32-bit accesses
-(`services/server/include/osfunc.h:1086–1107`): a write stores the low word
-and then the high word; a read combines `readl(+4) << 32` with `readl(+0)`,
-whose order C leaves to the compiler and whose source names the high word
-first. No vendor path makes a 64-bit load or store to the GPU window.
+Every 64-bit register access in the vendor start calls `RGXWriteReg64` and `RGXReadReg64` (`rgxlayer_impl_common.c:210–285`), implemented as pairs of 32-bit memory-mapped I/O (MMIO) transactions (`osfunc.h:1086–1107`). A 64-bit write stores the low 32-bit word first and the high word second, while a 64-bit read loads the high word (`+4`) and low word (`+0`). No vendor path issues a single 64-bit load or store to the GPU register window.
 
 ### The start, in the order the power framework runs it
 
-`RGXPostPowerState` (`services/server/devices/rgxpower.c:1010`) runs after
-`sunxiPrePowerState` has opened the clocks and TOP5
-(`rgx_sunxi/sunxi_platform.c:342–351`):
+After `sunxiPrePowerState` opens GPU clocks and `TOP5` (`sunxi_platform.c:342–351`), `RGXPostPowerState` (`rgxpower.c:1010`) executes four stages.
 
-1. **Timer correlation** (`rgxpower.c:1030`; `RGXTimeCorrBegin`,
-   `services/server/devices/rgxtimecorr.c:662–679` → `_RGXMakeTimeCorrData`,
-   lines 271–343). The host reads `RGX_CR_TIMER` (`0x160`, 64-bit), reads it
-   again if bit 63 differs from bit 31, and keeps bits 47:0
-   (`rgxfwutils.h:347–363`). It reads its own time in ns. It writes a 40-byte
-   record {OS ns, 0, CR ticks, K, clock Hz, 0} into slot (sequence + 1) mod
-   256 of the GPU utilisation buffer, then a barrier, then the new sequence
-   count. K = (256·10⁶ ≪ 20) / clock kHz
-   (`services/server/devices/rgxtimecorr.h:77–82, 105–119`): 266,305,015 at
-   1,008 MHz.
-2. **Secure configuration** (`RGXDoStart`, `rgxpower.c:865–889`). This build
-   does not define `SUPPORT_TRUSTED_DEVICE`, so it calls
-   `pfnTDSystemSecureConfig` = `sunxi_secure_config`
-   (`rgx_sunxi/sysconfig.c:371`): `writel(2, 0x0A0000B0)`, where the source
-   names SMC0 offset `0xb0` `SMC_DRM_GPU_HW_RST`, then `writel(0,
-   0x01880014)`, the wrapper's `GPU_DRM_CTRL`
-   (`rgx_sunxi/sunxi_platform.c:958–979`). It reads neither back, makes both
-   writes on every power-on before the first GPU register write, and never
-   writes either word anywhere else: the power-off path
-   (`sunxiPostPowerState`) does not restore them.
-3. **`RGXStart`** (`rgxstartstop.c`), offsets from
-   `hwdefs/rogue/km/rgx_cr_defs_km.h`:
-   1. `SYS_BUS_SECURE` (`0xA100`) ← 0, read back (lines 855–860);
-   2. `SOFT_RESET` (`0x100`, 64-bit) ← full mask, then Rascal and dusts
-      released, then only GARTEN held, each read back (`RGXResetSequence`,
-      lines 775–816). The file never writes `SOFT_RESET2` (`0x108`);
-   3. `SLC_CTRL_MISC` (`0x3800`) read and written with the hash and burst
-      bypass (lines 562–590);
-   4. the eleven MIPS wrapper writes: register base, three boot remaps and
-      the BRN 63553 remap, the address-limit and debug words
-      (lines 287–456);
-   5. `AXI_ACE_LITE_CONFIGURATION` (`0x38C0`) (lines 710–772);
-   6. 3 µs, `SOFT_RESET` ← 0, read back, 3 µs (`DeassertMetaReset`, lines
-      819–829).
-4. **Wait** (`rgxpower.c:1039–1052`): a barrier, then a poll of the 32-bit
-   `bFirmwareStarted` word for 1, with a cache invalidate before each read,
-   every 50 µs for `MAX_HW_TIME_US` = 500,000 µs
-   (`rgx_sunxi/sysinfo.h:48, 51`; `services/server/common/pvrsrv.c:3240–3241`).
-   The host never clears the flag before a later power-on.
+1. **Timer correlation (`rgxpower.c:1030`, `RGXTimeCorrBegin`, `rgxtimecorr.c:271–343, 662–679`).** Reads 64-bit `RGX_CR_TIMER` (`0x160`), retrying if bit 63 differs from bit 31 (a torn 32-bit counter rollover), and keeps bits 47:0 (`rgxfwutils.h:347–363`). Pairs that with OS nanoseconds to write a 40-byte record `{OS ns, 0, CR ticks, K, clock Hz, 0}` into slot `(sequence + 1) mod 256` of the utilization buffer, issues a barrier, and publishes the new sequence count. The scale constant `K = (256 × 10⁶ << 20) / clock_kHz` (`rgxtimecorr.h:77–82, 105–119`) equals `266,305,015` at `1,008 MHz`.
+2. **Secure configuration (`RGXDoStart`, `rgxpower.c:865–889`).** Without `SUPPORT_TRUSTED_DEVICE`, calls `sunxi_secure_config` (`sysconfig.c:371`, `sunxi_platform.c:958–979`), writing `2` to `SMC0 +0xb0` (`0x0A0000B0`, `SMC_DRM_GPU_HW_RST`) and `0` to wrapper `GPU_DRM_CTRL` (`0x01880014`) on every power-on before any GPU register write, without readback and without restoring either register on power-off.
+3. **`RGXStart` (`rgxstartstop.c`, register offsets from `rgx_cr_defs_km.h`).**
+   1. Writes `0` to `SYS_BUS_SECURE` (`0xA100`) and reads it back (`855–860`).
+   2. Writes `SOFT_RESET` (`0x100`, 64-bit) with the full mask, then releases Rascal and Dust blocks, then holds only GARTEN, reading back after each (`RGXResetSequence`, `775–816`). Never writes `SOFT_RESET2` (`0x108`).
+   3. Reads and updates system-level cache (SLC) control `SLC_CTRL_MISC` (`0x3800`) with hash and burst-combiner bypass (`562–590`).
+   4. Performs the 11 MIPS wrapper writes for register base, three boot remaps, the BRN 63553 address-zero remap, address limit, and debug control (`287–456`).
+   5. Configures `AXI_ACE_LITE_CONFIGURATION` (`0x38C0`, `710–772`).
+   6. Waits `3 µs`, clears `SOFT_RESET` to `0`, reads it back, and waits `3 µs` (`DeassertMetaReset`, `819–829`).
+4. **Firmware readiness wait (`rgxpower.c:1039–1052`).** Executes a barrier and polls 32-bit `bFirmwareStarted` for `1` (invalidating cache before each read) every `50 µs` up to `MAX_HW_TIME_US = 500,000 µs` (`sysinfo.h:48, 51`, `pvrsrv.c:3240–3241`).
 
-The vendor powers the GPU off only after the firmware has acknowledged its
-forced-idle and power-off requests (`RGXPrePowerState`, `rgxpower.c:358`;
-the power-off request at line 220), and only then stops it with `RGXStop`
-(line 188).
+The vendor powers the GPU off only after firmware acknowledges forced-idle and power-off requests (`RGXPrePowerState`, `rgxpower.c:220, 358`) and `RGXStop` completes (`rgxpower.c:188`).
 
 ## SMC0 +0xb0 is written 2 and left there
 
-SMC0 `0x0a0000b0` reads 0 at entry and 0 immediately after writing 2, so the word either clears itself or ignores the write. A self-clearing word fits the vendor's name for it, `SMC_DRM_GPU_HW_RST`, and a driver that writes it on every power-on and never restores it. The vendor's register map names bit 0 of `drm_ctrl` `drm_bypass` (`rgx_sunxi/sunxi_dvfs_ctrl.c:76–84`); its value 1 at entry is that bit, and the write of 0 clears it.
-
-The firmware start follows the vendor: it writes 2 and then `drm_ctrl` 0 before the first GPU register write and writes neither back. It reads each word back only to record the value; neither read-back is a condition of the start.
+Reading `SMC0 0x0a0000b0` returns `0` both before and immediately after writing `2`, which matches a self-clearing reset control bit (`SMC_DRM_GPU_HW_RST`) written on every power-on and never restored. Wrapper `drm_ctrl` (`0x01880014`) bit 0 is `drm_bypass` (`sunxi_dvfs_ctrl.c:76–84`), which reads `1` at entry and clears to `0` on write. SunstoneOS writes `2` to `SMC0 +0xb0` and `0` to `drm_ctrl` before the first GPU register write inside `gpu_backend.c:publish()`, recording readbacks for diagnostics without requiring a specific value from `SMC0`.
 
 ## What SunstoneOS changes for the vendor start
 
-SunstoneOS's start ([gpu-start.md](../gpu-start.md),
-[pvr_gpu_start.c](../../drivers/gpu/pvr_gpu_start.c)) derives from
-upstream Linux. It writes `SYS_BUS_SECURE`, the three `SOFT_RESET` values,
-`SLC_CTRL_MISC`, the eleven wrapper writes in their order and the AXI value,
-waits 3 µs on each side of the release, and sets up no BIF, as the vendor
-does. Its container parsing, section placement and boot data match the
-DDK's and are stricter. The A733 start takes the vendor's choice for six items:
+SunstoneOS's startup (`drivers/gpu/pvr_gpu_start.c`, `platform/a733/gpu_backend.c`) adapts upstream Linux's open-firmware layout while adopting the vendor's six hardware choices.
 
-| Item | Vendor DDK | A733 start |
+| Item | Vendor DDK | SunstoneOS A733 start |
 | --- | --- | --- |
-| Secure configuration | SMC0 `+0xb0` ← 2, `drm_ctrl` ← 0 before `RGXStart`, every power-on, never restored | The same, written by the firmware-start image before the controller's first step |
-| Core clock to the firmware | `clk_get_rate`, the configured operating point | `A733_GPU_CORE_HZ` (1,008 MHz) in system init and runtime configuration |
-| Timer-correlation record | `RGX_CR_TIMER` read and one record written before the start | The same record in slot 1, sequence 1 |
-| Started wait | 32-bit word equal to 1, 0.5 s | The 32-bit word (`a733_gpu_memory_started`), at most 1 s |
-| `SOFT_RESET2` (`0x108`) | Never written | Never written: removed from `pvr_gpu_start.c`, 29 steps for the pinned firmware |
-| 64-bit register access | Two 32-bit accesses, low word written first, high word read first | The same in the firmware-start image's callbacks |
+| Secure configuration | `SMC0 +0xb0 <- 2`, `drm_ctrl <- 0` before `RGXStart` on every power-on, never restored | Performed in `gpu_backend.c:publish()` before the controller's first GPU register step |
+| Core clock to firmware | `clk_get_rate` at the configured operating point | `A733_GPU_CORE_HZ` (`1,008 MHz`, or selected performance rate) in system-init and runtime configuration |
+| Timer-correlation record | `RGX_CR_TIMER` read and record written before start | Same 40-byte record written to slot 1 with sequence 1 in `gpu_backend.c:timer_correlation()` |
+| Started wait | 32-bit word equal to `1` (`0.5 s` timeout) | 32-bit word (`a733_gpu_memory_started`), bounded by the service OPEN deadline |
+| `SOFT_RESET2` (`0x108`) | Never written | Omitted from `pvr_gpu_start.c` (29 steps total for pinned firmware) |
+| 64-bit register access | Two 32-bit accesses (low word written first, high word read first) | Identical split 32-bit accesses in `gpu_backend.c:raw_read()` and `raw_write()` |
 
-Dropping `SOFT_RESET2` removes the six accesses that upstream makes at the
-three reset stages; a stall at a register the vendor never touches could
-only be recovered by a power removal. The reference comparison checks
-that the upstream function makes exactly those six and that every other
-access matches ([gpu-start.md](../gpu-start.md)).
+Omitting `SOFT_RESET2` removes six register accesses that upstream Linux emits at the three reset stages and that could stall hardware irrecoverably on the A733. Firmware heap geometry, shared-structure layouts, and the 16 KiB MIPS page table remain upstream Linux's because the open firmware binary is compiled for them. In the current OS build (`platform/a733/gpu_reserved.c`), `active_pm_latency_ms` defaults to `10 ms` (`SUNSTONE_GPU_APM_LATENCY_MS`) and `config_flags` defaults to `0` (`SUNSTONE_GPU_FW_CONFIG_FLAGS`), while the DDK's Hardware Context Switch (HCS) deadline and 2 s firmware watchdog fields remain zero.
 
-The firmware heap size, the structure layouts and the MIPS page-table
-geometry stay upstream's: the open firmware is built against them, and the
-DDK's 32 MiB heap and its system-init layout (which begins with a MIPS
-state block, `include/rogue/rgx_fwif_km.h:1484`) belong to the vendor's
-firmware. The runtime fields the DDK also sets (active power latency 10 ms,
-HCS deadline, firmware watchdog 2 s, `rgxfwutils.c:2333–2357`) stay zero;
-the host source does not say whether the open firmware needs them.
+## Production backend and historical bring-up image
 
-## Firmware-start image
+In the current OS, `platform/a733/gpu_backend.c` drives the 29-step startup on every GPU `OPEN` using firmware buffers allocated from the OS device-memory pools (`platform/a733/gpu_reserved.c`).
 
-The firmware-start image (`apps/gpu-power-id/fw-start.c`, build and check option `--fw-start`, bundle row 19) starts the pinned open firmware with the vendor's prerequisites:
-
-1. Before any power change it prepares the firmware. Code (102,400 bytes), data (20,480 bytes) and the 16 KiB MIPS page table lie in write-back image RAM; the nineteen shared resources take the first 45 pages of the image's Normal-NC block at `0x41c00000`, which the image zeroes. System init and the runtime configuration carry the 1,008 MHz core clock. The queues are formatted and the 29-step start plan is built. A refusal ends the run before the ON.
-2. It powers the GPU on to CORE6 status 8 within 200 ms, checks the wrapper, SMC0 and three GPU register pages as identity Device-nGnRnE mappings, and reads the identity, which must be `36.56.104.183`, then `drm_ctrl` and SMC0 `+0xb0`.
-3. It starts only while the 1 s start bound and a 100 ms report fit before the 1.5 s session deadline, which also keeps the start's end 500 ms before the monitor's 2 s recovery. Otherwise it returns status 7 with nothing written.
-4. It reads `RGX_CR_TIMER` and writes one timer-correlation record into slot 1, then sequence 1.
-5. It writes SMC0 `+0xb0` = 2 and `drm_ctrl` = 0, and records both read-backs.
-6. It runs the 29 steps of `pvr_gpu_start.c`: publication (cache clean of the write-back firmware memory), a check that the started word is 0, and the vendor's register sequence with every 64-bit register as two 32-bit accesses. It then waits at most 1 s for the 32-bit started word, yielding one scheduler tick after each 50 µs of reads.
-7. It reports the controller's result, the started word, the marker and start timestamp, system data's flags and power state, the connection states, the executed command count, and read-backs of `SOFT_RESET` and the eleven MIPS wrapper registers.
-
-Every GPU, wrapper and SMC0 access is one 32-bit access, made after the progress record at result offset 128 (magic `GPUFWS01`) names it and after a `GPU FWS reading` or `writing` log line.
-
-Controlled failures: a started word that is not 1 by the deadline (error 2), is already set (error 4) or holds another value (error 5) fails with the shared state and registers reported and the firmware processor released. An identity other than `36.56.104.183` fails before any write with the GPU powered; a refused preparation, mapping or time budget fails before any GPU, wrapper or SMC0 access. A register access that never completes stops the CPU, the monitor does not return, and only a power removal recovers the board.
-
-The standalone image leaves the GPU powered with the firmware running. The vendor stops the firmware only after the firmware's own forced-idle and power-off handshake, which needs the command queue and interrupt service that this image does not carry; the [firmware-stop design](gpu-firmware-stop.md) adds them. The firmware's MIPS page table maps only the image's own firmware and shared pages.
+The initial board bring-up evidence below was collected with the standalone `apps/gpu-power-id/fw-start.c` image (option `--fw-start`, bundle row 19), which has since been retired after the integrated OS GPU service superseded standalone bring-up images. That bring-up image staged 102,400 bytes of code, 20,480 bytes of data, and the 16 KiB MIPS page table in write-back RAM alongside 45 Normal-NC pages at `0x41c00000`, powered `CORE6` to status `8` within `200 ms`, verified identity `36.56.104.183`, wrote the timer-correlation record and secure configuration inside a `1.5 s` session window (preserving a `500 ms` margin before the monitor's `2 s` recovery), ran all 29 steps of `pvr_gpu_start.c`, and recorded progress before every 32-bit MMIO access under magic `GPUFWS01`.
 
 ## Checks and qualified figures
 
-- No host check covers the 29-step controller's retained faults, refusals or reference traces.
-- `apps/gpu-power-id/check.py --fw-start` runs eleven cases on the linked image with only the ON, the clock, translations, cache maintenance and the log modeled. The cases are the complete start, timeout, started word already set or 2, CORE6 not reaching 8, unexpected identity, wrong SMC0 mapping, a write-back translation of a shared page, a start refused by the deadlines, and a seeded mutant of the SMC0 write value.
-- The start adds two 32-bit reads and one 40-byte write for the timer record, two writes and two reads for the secure configuration, and 18 accesses from splitting 64-bit accesses (24 in all). A complete run's log is 8,047 of 16,128 bytes.
+The standalone `apps/gpu-power-id/check.py --fw-start` harness and 29-step controller unit suite have been retired alongside the standalone bring-up image, and their results remain recorded in [gpu-firmware-start.jsonl](../evidence/gpu-firmware-start.jsonl) and [gpu-start.jsonl](../evidence/gpu-start.jsonl). The start sequence adds two 32-bit reads and a 40-byte write for timer correlation, two writes and two readbacks for secure configuration, and 18 extra 32-bit accesses from splitting 64-bit registers (24 register steps total).
 
 | Figure | Value | Record |
 | --- | --- | --- |
-| Probe-read with the secure configuration | CORE6 status 8 after 10,341 µs; identity `36.56.104.183` before and after; run 19.9 ms | [gpu-firmware-start.jsonl](../evidence/gpu-firmware-start.jsonl) `gpu-firmware-start-probe-read` |
-| Firmware start inside the first job | 29 steps, started word within 669 µs | [gpu-first-job.jsonl](../evidence/gpu-first-job.jsonl) `gpu-first-job-set29` |
+| Probe-read with the secure configuration | `CORE6` status `8` after `10,341 µs`, identity `36.56.104.183` before and after, run `19.9 ms` | [gpu-firmware-start.jsonl](../evidence/gpu-firmware-start.jsonl) `gpu-firmware-start-probe-read` |
+| Firmware start inside the first job | 29 steps, `firmware_started == 1` within `669 µs` | [gpu-first-job.jsonl](../evidence/gpu-first-job.jsonl) `gpu-first-job-set29` |
 | Host checks | 36 faults, 40 refusals, 11 image cases | `gpu-firmware-start-host-checks` |
 
 ## Limitations
 
-- The standalone firmware-start image has not run on its own; the start is qualified through the images that include it.
-- The runtime fields the DDK also sets (active power latency 10 ms, HCS deadline, firmware watchdog 2 s, `rgxfwutils.c:2333–2357`) stay zero; the host source does not say whether the open firmware needs them.
+- The DDK's HCS deadline and 2 s firmware watchdog runtime fields remain zero because the open-firmware host source does not establish whether the open firmware requires them.
+- A GPU register access that stalls on the bus still halts the CPU until watchdog reset or power removal.

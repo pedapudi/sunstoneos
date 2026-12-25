@@ -1,238 +1,185 @@
-# Design: NPU cold boot, recovery and power management
+# NPU cold boot, recovery, and power management
 
-Status: **implemented** (startup, local stop, restart, retune, admission;
-host-tested, with the finite startup and inference qualified on the board).
-**Open**: the service-worker changes (interrupt-driven completion in the
-multicore image, deadlines and cancel, client waits, per-job work removal,
-idle gating of the local clocks, model loading from the card).
+**Status.** Startup, local stop, synchronous restart, stopped-PLL retuning,
+interrupt-driven completion, per-job cancellation, and resident-queue internal
+clock gating are implemented and host-tested, with board qualification for the
+current OS image scopes tracked in [NPU status](../status/npu.md). Physical
+power-domain shutdown remains unsupported by board policy, and active-timeout
+recovery under concurrent load, cold master-gate qualification, and card-booted
+graph packs remain open.
 
-Section numbers refer to
-[docs/performance-architecture.md](../performance-architecture.md). The design
-covers NPU startup ([a733_npu_startup.c](../../drivers/npu/a733_npu_startup.c)),
-the local clock tables and fabric rules
-([a733_npu_platform.c](../../drivers/npu/a733_npu_platform.c)), the engine
-controller ([a733_npu_controller.c](../../drivers/npu/a733_npu_controller.c))
-and the service worker ([npu_service.c](../../drivers/npu/npu_service.c)).
-Register-level detail is in [npu-startup.md](../npu-startup.md) and
-[npu-pll.md](../npu-pll.md). The text, tables and figures that derived this
-design, and the unrun budgets, are in
-[the evidence records](../evidence/npu-platform.jsonl).
+This design covers the Neural Processing Unit (NPU) startup sequencer
+([`a733_npu_startup.c`](../../drivers/npu/a733_npu_startup.c)), the fabric
+clock validator ([`a733_npu_platform.c`](../../drivers/npu/a733_npu_platform.c)),
+the native register allowlist
+([`a733_npu_platform_native.c`](../../drivers/npu/a733_npu_platform_native.c)),
+the engine controller
+([`a733_npu_controller.c`](../../drivers/npu/a733_npu_controller.c)), and the
+service worker ([`npu_service.c`](../../drivers/npu/npu_service.c)). It follows
+the performance rules in
+[docs/performance-architecture.md](../performance-architecture.md). Register
+offsets and bitfields live in [npu-startup.md](../npu-startup.md) and
+[npu-pll.md](../npu-pll.md). Earlier host-model budget records live in
+[the NPU platform evidence](../evidence/npu-platform.jsonl).
 
-## Admission copies the session page once and validates the copy
+## The OS image configures the NPU on first open
 
-This section applies to the standalone NPU images that call `npu_session_copy`
-(`apps/npu-finite`, `apps/npu-runtime`, `apps/npu-sdk`). The OS image has no
-session page: the application's `ss_npu_open` call supplies the configuration,
-and the NPU's memory comes from the ledger (`apps/os/npu.c`).
+At OS boot, `os_npu_start` in [`apps/os/npu.c`](../../apps/os/npu.c) calls
+`a733_npu_startup_register` to claim the NPU's domain-4 row in the
+[power-domain owner](../power-domains.md) before the power service begins
+running. It then creates the bootstrap and client tasks and leaves them blocked.
+No NPU clock, reset, register mapping, or device memory is active until an
+application calls `ss_npu_open` with a `struct ss_npu_config` declaration
+([`include/sunstone_app.h`](../../include/sunstone_app.h)).
 
-The host launcher places a session page at `0x41f00000`; the EL3 contract
-carries its SHA-256. The EL3 contract step (`a733_smp_contract_valid`) checks
-only contract fields (magic, version, build ID, epoch, generation, lease,
-window, deadlines, watchdog and redirect flags) and records the page digest
-and supervisor identity in the retained receipt. It reads nothing from the
-live page. The copy step (`npu_single_core_seal` at EL3, `npu_session_copy` at
-EL1 in the multicore build) copies the page into retained private memory,
-hashes the copy once and compares the hash with the receipt. A second compare
-requires the copy's image digest, epoch, generation, lease and supervisor to
-match the contract. Startup reads only the copy, so a writer that changes the
-live page after the copy cannot affect startup.
+On first open, the bootstrap task allocates the runtime structure and the NPU
+device-memory pool from the OS memory ledger below the 4 GiB physical boundary,
+constructs the runtime and service while holding the single-constructor guard
+(`npu_constructing()`), initializes the startup sequencer, and runs the startup
+stages. A failed open before any hardware write leaves the rest of the OS
+running and marks the NPU absent for the boot.
 
-The page carries identities and evidence digests: magic, version and size; the
-image digest; epoch, generation and lease; the whole-platform reservation; four
-reviewed-evidence digests (admission, clock, power, supervision); the
-supervisor identity; the owner identities that have a consumer; and one fabric
-copy that startup reads and the USB platform configuration also reads.
+## Startup is the only hardware sequencer
 
-**Supervision is required on every session.** The contract requires the
-watchdog off, so the only recovery is supervised whole-board power removal. The
-host preparer (`apps/npu-convolution/prepare-supervised.py`) requires the
-conditions `manual-whole-board-power-removal`,
-`retain-all-resources-until-power-removal` and `stop-after-first-failure`, and
-the clock condition `supervised-cross-pll-disturbance-risk`, because startup
-always enables or adopts PLL_NPU and the reference manual warns that enabling a
-PLL can disturb other PLLs.
+`a733_npu_startup_step` advances one stage machine on the bound Exception Level
+1 (EL1) bootstrap task. Each call runs stages until one must wait on a shared
+provider, a hardware event, or a deadline, and returns
+`A733_NPU_PLATFORM_PENDING` only when blocked.
 
-## Startup is the only sequencer
+1. **Tokens.** Check that thermal admission allows raising clocks
+   (`a733_clock_rise`), then acquire the exclusive `PLL_NPU` and NPU-local
+   clock scopes along with shared fabric ancestry, a shared DCDC2 rail token,
+   and one stable GPU/PCK resource lease covering the oscillator, PCK-600
+   clock, NPU fabric master gates (AHB master bit 6 and MBUS master bit 18),
+   and `PERI0` parent if selected.
+2. **Supply.** Wait for the power-authority word to report that DCDC2 is
+   verified at 800 mV. Startup issues no Power Management Integrated Circuit
+   (PMIC) transfer of its own.
+3. **Register pass.** Under one acquisition of the shared platform register
+   lock, with read-only access, verify the 24 MHz reference clock, shared
+   Static RAM (SRAM) routed to the CPU, the AHB, NSI, and MBUS words against
+   the fabric record with no Dynamic Frequency Scaling (DFS) update pending,
+   `PERI0` outputs when selected, closed video encode and decode gates with
+   asserted bus resets, closed NPU module and bus gates with core, AXI, and AHB
+   resets asserted and SRAM reset released, DRAM0 clocked from `DDRPLL` with
+   the DRAM bus on its PHY PLL, autonomous clock modes off, `PLL_NPU` either
+   disabled or already locked with its output gate open at one of the two
+   supported rates, and the four `PLL_NPU` tuning words at reset values. Any
+   mismatch refuses startup before any local NPU or PLL write.
+4. **Domain 4.** Request power domain 4 ON from the power-domain owner through
+   the registered row. When domain 4 is OFF, startup waits for the owner's ON
+   answer before touching `PLL_NPU`. When domain 4 is already ON, the owner
+   adopts it without a PCK-600 write while startup proceeds to `PLL_NPU`.
+5. **`PLL_NPU`.** Under the register lock, apply the method-2 enable table with
+   readback, verify an adopted PLL word unchanged, or run the vendor retune
+   table if the PLL is locked at the other supported rate. Release the register
+   lock and wait for three consecutive `LOCK` observations spaced at least 3 µs
+   apart (at most 100 reads) followed by a 20 µs settle. In OS builds
+   (`SUNSTONE_A733_OS`), the wait blocks on compare-timer deadlines
+   (`sunstone_deadline_wait_until`). Failure to lock
+   retains resources with the output gate closed.
+6. **Open.** Under the register lock, verify `PLL_NPU` locked and its gate
+   controls set, open the PLL output gate, clear SYSCTRL `0x03000008` bit 1 to
+   route shared SRAM to the NPU while resets remain asserted, and apply the
+   local open table (release AHB, AXI, and core resets, select `PLL_NPU` at
+   divider 1, open bus gate, open module gate) with readback. Then wait 2 ms
+   for hardware settle using the OS deadline timer (or tick blocking plus raw
+   counter spin in standalone models).
+7. **Final check.** Under the register lock, verify domain 4 ON, shared SRAM
+   routed to the NPU, NPU gates open, resets released, and `PLL_NPU` locked
+   with output open. Publish the atomic `window_open` flag with release
+   ordering and return `A733_NPU_PLATFORM_READY`.
 
-`a733_npu_startup_step` runs one stage machine on the bootstrap task and
-returns PENDING only when it waits on hardware, a provider or a deadline. A
-call runs stages until one waits.
+Every register sequence is a `const` table applied by one read-modify-write
+helper that preserves bits outside each entry's mask and verifies every write
+by readback. Task ownership, EL1 privilege, and scheduler state are checked at
+every entry point, and the counter deadline is checked between stages and after
+every lock release.
 
-1. **Tokens.** Acquire the exclusive PLL_NPU and NPU-local clock scopes with
-   the shared fabric ancestry, the DCDC2 rail token and one GPU/PCK resource
-   lease covering the NPU master gates and the fabric parent.
-2. **Supply.** Wait for the power authority to report DCDC2 verified. Startup
-   makes no PMIC transfer of its own.
-3. **Register pass.** Under one register-lock acquisition, with no write,
-   check: the 24 MHz reference; the shared SRAM routed to the CPU; the AHB, NSI
-   and MBUS words against the record, with no DFS update pending on the last two. It also checks: PERI0 when a fabric clock selects it; the video encode and decode
-   gates closed and their bus word's gates closed and resets asserted. It then checks: the NPU module and bus gates closed, core, AXI and AHB resets asserted and SRAM
-   reset released. It then checks: DRAM0 gated on from DDRPLL with the DRAM bus clocked by the
-   PHY PLL. Finally, the pass checks: the autonomous clock modes off; PLL_NPU either disabled (with only
-   the inherited reserved bit set outside documented fields) or already locked
-   with its output open at the selected or the other supported rate; and the
-   four PLL_NPU tuning words at reset. Any mismatch is a refusal before the
-   first write.
-4. **Domain.** Request domain 4 from the power-domain owner. An OFF domain is
-   powered first; an ON domain is adopted without a PCK600 write and PLL_NPU
-   starts while the owner answers.
-5. **PLL_NPU.** Apply the method-2 enable table with readback, or read the
-   adopted word, or retune an adopted PLL of the other rate, then wait for LOCK
-   without the register lock: three observations 3 µs apart, then 20 µs apart,
-   at most 100. A spin without LOCK retains with the output gate closed.
-6. **Open.** Under the lock: open the PLL output, route the shared SRAM to the
-   NPU, release the AHB, AXI and core resets, select PLL_NPU at divider 1, open
-   the bus and module gates, each with readback. Then wait the 2 ms settle,
-   blocking to the last tick and spinning the remainder on the raw counter.
-7. **Final check** of the opened state, then READY.
+**Operating points.** The default operating point is the highest rate the
+vendor table lists at 800 mV for the chip's Security ID (SID) speed bin at
+`0x0300624c`. For speed-bin codes `0x04`, `0x05`, and `0x12` (both current
+boards read code 4, column `vf0400`), that point is 852 MHz (multiplier 71,
+output divider 2, module divider 1, 1,704 MHz oscillator). Unlisted codes and
+bins requiring higher voltages are refused before any write because DCDC2 also
+supplies SoC logic, DRAM, and display blocks. Before task binding,
+`a733_npu_startup_rate` can select the optional 492 MHz mode (multiplier 82,
+output divider 4) or require 852 MHz explicitly.
 
-The local clock open and stop tables, the PLL enable and retune tables and the
-fabric parent table are `const` step tables applied by one
-apply-with-readback helper; they follow the pinned Allwinner and VIPLite
-sequences cited in the source. Fields outside a step's mask keep their read
-value. Ownership is checked once per call (owning task, scheduler running, EL1
-privilege), and a deadline is checked at call entry, after each lock release
-and between steps.
+**Local stop, restart, and retune.** `a733_npu_startup_stop` closes
+`window_open`, closes the module and bus gates, asserts the AHB, AXI, and core
+resets in one locked pass, and restores shared SRAM routing to the CPU. Power
+domain 4 stays ON and `PLL_NPU` stays locked with its output gate open.
+`a733_npu_startup_restart` verifies the retained tokens and stopped hardware
+state and re-enters the adopted-PLL open path. `a733_npu_startup_retune` and
+`a733_npu_startup_retune_until` move `PLL_NPU` between 492 MHz and 852 MHz
+while stopped using the vendor sequence (output gate off, factor write, lock
+enable clear and set, `LOCK` wait, output gate on). Physical domain-4 power-off
+(`a733_npu_startup_power_off`) and power-restart are always refused because
+shared SRAM and DCDC2 have other active users.
 
-**Operating point.** The default is the vendor point for the board's speed
-bin, read from SID word `0x0300624c`: 852 MHz at 800 mV for bin codes `0x04`,
-`0x05` and `0x12` (a 1,704 MHz oscillator, multiplier 71, P0 = 2, divider 1). Every other code is refused, because points above 800 mV need DCDC2
-changes and DCDC2 also supplies eDP and HDMI. The 492 MHz point (multiplier 82, P0 = 4) is selectable before the scheduler starts with `a733_npu_startup_rate`.
-
-**Local stop** closes the module and bus gates and asserts the three resets in
-one call and one locked pass, routes the shared SRAM back to the CPU, and
-leaves domain 4 on and PLL_NPU locked with its output open. **Restart** and
-**retune** accept only that stopped state: restart re-runs the PLL and open
-stages through the adoption path. `a733_npu_startup_retune` changes the
-rate with the vendor order (output gate off, factors, lock enable cleared and
-set, LOCK, output gate on) only while the NPU is stopped and the speed bin
-allows it. A failed readback retains the clock, rail and lease tokens. Power-off
-and power-restart requests are refused, because the shared SRAM and the DCDC2
-supply have other users.
-
-**Failure classes.** An ordinary refusal before the first write releases the
-tokens. A fault after any write retains them, keeps the register lock if a CCU
-sequence stopped midway, closes the NPU register window and records the first
-failure in the crumb record.
+**Failure handling and containment.** An ordinary refusal before the domain-4
+request releases the clock, rail, and PCK software tokens (already-enabled
+shared master gates stay enabled). Any fault after the domain-4 request or
+during a resource gate write closes `window_open`, records the first failure in
+the board fault order and RTC breadcrumb log, runs one bounded containment pass
+(`local_stop` plus SRAM restore to CPU if the NPU clock token is held), and
+returns `A733_NPU_PLATFORM_RETAINED`.
 
 ## Interfaces and invariants
 
-- `a733_npu_startup_init` runs before the scheduler, validates the
-  configuration and providers, and builds the domain-4 row. `bind_task` binds
-  the bootstrap task and the row's wake notification.
-- `a733_npu_startup_prepared` returns 1 once READY with no failed counter
-  clock, no failed clock registry and no retained register lock.
-- The engine controller, local clock fields and startup state live in kernel
-  `.bss` (Normal Write-Back, Inner Shareable), written only by the owning task
-  and read by no DMA master. The worker owns the engine after activation and
-  the bootstrap task blocks.
-- The service keeps the only copy of the activation metadata (operations,
-  backend cookie, MMU image, command table), fixed before the scheduler starts
-  and checked once at `npu_service_init_deferred`.
-- Domain 4 is never powered off: the shared SRAM aliases (`0x74000` to
-  `0xf3fff`) are the NPU's internal SRAM and the ROM contract needs them.
+- `a733_npu_startup_register` claims the domain-4 row at OS boot before the
+  power service starts and marks the DCDC2 supply settled.
+- `a733_npu_startup_init` validates the fabric record and borrowed providers
+  and binds the registered row. `a733_npu_startup_bind_task` binds the sole
+  bootstrap task and attaches the power-domain wake notification.
+- `a733_npu_startup_prepared` returns 1 once the sequencer reaches `READY` with
+  healthy counter, clock-lease, and register-lock providers.
+- `a733_npu_startup_window_open` is an atomic acquire check performed by
+  [`a733_npu_runtime.c`](../../drivers/npu/a733_npu_runtime.c) before every NPU
+  MMIO read or write. When 0, the runtime refuses the access without touching
+  the bus and faults the controller.
+- Controller, clock, and startup state reside in EL1 kernel memory (Normal
+  Write-Back, Inner Shareable) inaccessible to EL0 and unmapped from the NPU
+  Memory Management Unit (MMU).
+- Power domain 4 stays ON throughout the OS lifetime because CPU addresses
+  `0x00074000`–`0x000f3fff` alias the NPU's 512 KiB SRAM used by the boot ROM
+  stack and FEL scratchpad.
 
 ## Qualified figures
 
 | Figure | Value | Evidence |
 | --- | --- | --- |
-| Session-page hashes at admission | 1 | `npu-platform-host-model-comparison` in [npu-platform.jsonl](../evidence/npu-platform.jsonl) |
-| Local stop | 1 call, 10 reads, 5 writes, 4 clock samples, 1 lock (register model) | same record |
-| Startup with separate platform and PLL controllers (host model, before the single sequencer) | 3 and 6 polls, 51 and 43 reads, 9 or 10 two-core calls over 13 or 14 ticks | same record |
-| Finite startup and inference on the board | startup 4.0 ms; inference 2.91 ms doorbell to interrupt at 852 MHz and 800 mV | [status/npu.md](../status/npu.md) |
+| Local stop (register model) | 1 call, 10 reads, 5 writes, 4 clock samples, 1 lock | `npu-platform-host-model-comparison` in [npu-platform.jsonl](../evidence/npu-platform.jsonl) |
+| Startup and ShuffleNetV2 inference on board | 4.0 ms startup, 2.91 ms doorbell to IRQ 97 at 852 MHz and 800 mV | [status/npu.md](../status/npu.md) |
+| Synchronous restart and clock switch on board (port 3-1) | 20 stop/restart cycles with 40 matching outputs across 852 MHz and 492 MHz | [status/npu.md](../status/npu.md), `1797969411794069859-7a1f7c57` |
+| Resident queue idle internal clock gating on board | 34 gates and resumes at 10 ms threshold, longest resume 7 µs | [status/npu.md](../status/npu.md), `1796895505999593045-3607f364` |
 
-The single sequencer in `a733_npu_startup.c` has not been re-counted in the
-register models. Physical behavior of the cold master-gate path, the adoption
-of an inherited ON domain and repeated transitions is unqualified.
+## Implemented OS capabilities and remaining limits
 
-## Limitations
+The OS image now implements interrupt-driven completion on GIC IRQ 97
+([npu-irq-completion.md](npu-irq-completion.md)), caller-bounded job deadlines
+and hardware cancellation with MMU-fault reset recovery
+([npu-lifecycle.md](npu-lifecycle.md)), notification-driven client and owner
+waits ([npu-owner-events.md](npu-owner-events.md)), shared-buffer resident
+queue submission without per-job tensor copies
+([npu-resources.md](npu-resources.md)), and internal NPU clock gating after
+10 ms of idle ([npu-idle-power-owner.md](npu-idle-power-owner.md)).
 
-- The DCDC2 settle (5,160 µs) accounted for about six two-core fixture calls
-  in the model; startup waits only for the power authority's verified
-  DCDC2 word, and the register-model counts of the single sequencer remain to be
-  taken (open work 9).
-- About 20.7 MB are hashed before activation (11 startup calls of 1,881,936
-  bytes) because `npu_convolution.c` and `npu_session.c` hash on every startup
-  poll; the target is one hash at the first bootstrap publication.
-- A second session after a return needs whole-board power removal, because the
-  return receipt cannot show which SRAM the next FEL load uses.
-- Excluded on purpose: domain-4 power-off (the shared SRAM loses its contents),
-  DCDC2 writes and points above 800 mV (the rail also supplies the display),
-  disabling PLL_NPU at idle (each wake adds a lock wait and another cross-PLL
-  enable), load-driven frequency changes (only the thermal level needs a lower
-  point), and a CCU reset of an engine that is not idle (no evidence shows its
-  bus transactions have drained, so that case retains).
+Several design boundaries remain excluded or unqualified.
 
-## Open work
-
-The figures, per-job tables and the nine board checks for each item are in the
-evidence records `npu-platform-budget-targets`,
-`npu-platform-per-job-work-and-digest`, `npu-platform-worker-gating-recovery`
-and `npu-platform-board-evidence-plan`.
-
-1. **Interrupt-driven completion in the multicore image.** The multicore
-   worker polls once per 1 ms tick while the engine is active
-   (1,000 wakes per second) because the image defines no `a733_irq_routes`
-   table; SPI 65 stays disabled. Single-core profiles route SPI 65 (GIC
-   interrupt 97) to CPU0 and bind it in `npu_service.c`. The step adds an
-   `a733_irq_routes` table in `apps/npu-convolution` that routes SPI 65 to core
-   1, as `apps/os/irq.c` does. No reserved code changes; the multicore image
-   never returns, so it needs no GIC restore.
-2. **Completion fallback and deadlines.** With the interrupt bound, the worker
-   waits on its notification for at most 10 ms or the job deadline, then makes
-   one `a733_npu_poll` pass: DONE with full idle (`0x7fffffff`) finishes and
-   counts a missed interrupt; DONE without full idle stays latched. Replace
-   `a733_npu_check_timeout` and the elapsed test in `a733_npu_advance` with
-   three worker deadlines: job (1 s for the convolution application),
-   bootstrap (10 ms for the 208-byte stream) and cancel. The worker still
-   wakes every 1000 ms when idle.
-3. **Cancel and restart.** On a missed deadline the worker masks interrupt 97,
-   polls once, then calls `a733_npu_cancel`: a 100 µs assertion, then up to 1 ms
-   for the acknowledgement (`0x3a8` bit 4) and full idle. After that, one poll per tick
-   up to 20 ms (the vendor 200 × 100 µs bound). On success the job reports
-   CANCELED, then `a733_npu_reap`, `a733_npu_close` and `a733_npu_open` with the
-   soft reset and bootstrap stream run, and interrupt 97 is unmasked. Four
-   recoveries per session, counting bootstrap and job deadlines, bound hangs;
-   the fifth retains.
-4. **Client waits.** The convolution client blocks on the bootstrap
-   notification, holds `NPU_SERVICE_WAIT` after OPEN and SUBMIT, sends no
-   STATUS request, and reads the output in place; REAP folds into the next
-   SUBMIT or CLOSE. A job then costs two round trips.
-5. **Per-job work.** Remove the per-job constant-buffer digest (917,504 bytes),
-   `AT` translations, MMU table scan and output copy after the primary agent
-   maps the admitted regions and the EL1 translation-table pages read-only with no writable alias. Use SHA2 instructions for the remaining digests where
-   `ID_AA64ISAR0_EL1` reports them. Move cache maintenance to the writers: the
-   client cleans its input (`DC CVAC`, then `DSB SY` before SUBMIT), the worker
-   clean-invalidates the 4,096 output bytes before a job and invalidates them
-   after the full-idle read. Remove the pool clear once a board run shows
-   identical outputs from a pool prefilled with zeros and with `0xa5`.
-6. **Idle gating of the local clocks.** After 100 ms without a job the worker
-   closes the controller and masks interrupt 97, then gates the module and bus
-   clocks and asserts the AHB, AXI and core resets in one locked pass. Domain 4, the PLL and the rail stay on. The next submit opens the gates and the
-   controller (soft reset, 208-byte bootstrap stream) with submits queued
-   during the wake. Gating is off until the read-only mappings exist and a
-   board current measurement shows a saving. This design is separate from the
-   internal clock gating in [npu_idle.c](../../drivers/npu/npu_idle.c), which
-   gates the engine's own clock and is measured in
-   [status/npu.md](../status/npu.md).
-7. **Page tables.** `a733_npu_mmu_build` can use 1 MiB or 64 KiB pages per
-   16 MiB root entry; `a733_npu_memory.c` requests 4 KiB for every buffer.
-   Larger pages shrink the table the per-job scan reads and widen NPU TLB reach.
-8. **Model loading from the card.** The first model larger than an image's
-   linked budget chooses one load path: a cache-line-aligned slot shared with no
-   other owner, unmapped from the NPU during the write and handed to the session
-   by a release store; cache maintenance by address over the bytes written; and
-   a SHA-256 over the slot after the last write.
-9. **Counts for the single sequencer.** The register-model budget
-   harnesses of the earlier controllers are no longer in the tree. Add a
-   counting harness for `a733_npu_startup.c` and compare with the targets (at most 60 register reads outside LOCK
-   samples, 12 writes, 16 clock samples plus one per LOCK sample, 3 lock
-   acquisitions, 4 bootstrap ticks without PENDING).
-10. **Board evidence**, in one session each because a second session needs
-    power removal: the register-pass words against the constants; the SID
-    speed bin and `ID_AA64ISAR0_EL1` per core type; startup to READY and
-    conformance outputs at 492 and 852 MHz; one interrupt per job over a
-    gate-and-wake run; a cancelled and recovered job followed by a correct
-    inference; the pool-prefill and reset-release equivalence runs; board
-    current with the NPU gated and ungated; and one hundred gate-and-wake
-    cycles with unchanged outputs.
+- **Excluded by board policy.** Domain-4 power-off loses shared SRAM contents
+  needed by the boot ROM, DCDC2 voltage changes above 800 mV affect shared SoC
+  and display rails, disabling `PLL_NPU` at idle adds lock latency and
+  cross-PLL disturbance risk, and resetting a non-idle engine without bus-drain
+  proof retains resources.
+- **Open physical qualification.** Cold master-gate acquisition from an OFF
+  state, active-job timeout and missing-IRQ recovery under concurrent load,
+  thermal STOP during active work, electrical current savings of idle gating,
+  and card-booted NPU graph packs still need board evidence
+  ([status/npu.md](../status/npu.md)).
+- **Deferred optimizations.** `a733_npu_memory.c` maps 4 KiB pages even though
+  `a733_npu_mmu_build` supports 64 KiB and 1 MiB pages. Local CCU clock gating
+  during long resident-queue idle (separate from internal engine clock gating
+  in [`npu_idle.c`](../../drivers/npu/npu_idle.c)) remains deferred until board
+  current measurements justify the added wake latency.

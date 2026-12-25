@@ -1,314 +1,263 @@
 # Bluetooth H4 and its native owner use deferred UART interrupts
 
-The OS headset library (`apps/os/headset.c`) that parts of this describe was retired on 2026-12-13. A Bluetooth headset is now a Hands-Free peer of the Bluetooth controller service's HFP gateway on the radio owner (`apps/os/bluetooth.c`, `apps/os/bluetooth-classic-hfp.c`, [HFP](../bluetooth-hfp.md)), whose stop is the radio quiesce (`apps/os/radio.c`), and the application frames its own segments. The standalone Bluetooth image keeps `apps/bluetooth`.
+The shared radio owner task drives the AIC8800D80 Bluetooth controller over
+Universal Asynchronous Receiver-Transmitter 1 (UART1) using H4 packet framing
+at 3.125 Mbaud by default (overridable via `SUNSTONE_A733_BLUETOOTH_UART_BAUD`
+to any exact rate from 1.5 to 3.25 Mbaud). Bluetooth headsets connect as
+Hands-Free Profile (HFP) peers on the same radio owner
+([apps/os/bluetooth.c](../../apps/os/bluetooth.c),
+[apps/os/bluetooth-classic-hfp.c](../../apps/os/bluetooth-classic-hfp.c),
+[bluetooth-hfp.md](../bluetooth-hfp.md)).
 
-The shared radio owner runs UART1 H4 at 3.125 Mbaud by default on the board
-(overridable via `SUNSTONE_A733_BLUETOOTH_UART_BAUD` for exact rates from 1.5 to
-3.25 Mbaud). Bluetooth fixture runs measure the path from H4 framing through
-application delivery. The standalone owner's headset path is host-tested at its
-1.5 Mbaud profile. Its SDIO bootstrap uses precise observation deadlines while
-it has no SDIO event provider.
-
-The [Bluetooth service](../../apps/os/bluetooth.c) enables deferred
-interrupts with `bt_h4_irq_enable` immediately after HCI initialization,
-before sending the first command or enabling UART1 interrupts at the GIC.
+Immediately after Host Controller Interface (HCI) initialization and before
+sending the first command or unmasking Generic Interrupt Controller (GIC)
+interrupt 35, the [Bluetooth service](../../apps/os/bluetooth.c) switches H4
+into deferred interrupt mode by calling `bt_h4_irq_enable`.
 
 ## The radio owner rearms UART1 after taking its interrupt
 
-UART1 uses interrupt 35 and pins PG6–PG9. The
-[OS interrupt table](../../apps/os/image-tables.c) routes the interrupt to
-core 0 in the default build. The handler masks the line, records the time,
-marks the interrupt pending and notifies the radio owner. It performs no
-UART access.
+UART1 uses GIC `INTID 35` and pins PG6 through PG9. The
+[OS interrupt table](../../apps/os/image-tables.c) routes `INTID 35` to core 0
+in the default build. The interrupt service routine `os_bluetooth_irq` touches
+no UART registers. Inside a critical section, it masks `INTID 35` at the GIC
+distributor, records the timestamp, sets `IRQ_PENDING` in `bt.pending`, and
+notifies the radio owner task.
 
-Application requests and UART interrupts set separate bits in the same
-pending word. The owner takes both at the start of a pass. Only the interrupt
-bit contributes to the wait histogram. If an interrupt arrives during a
-software request, the line stays masked until the next pass takes that
-interrupt. On restart the owner discards any unserved interrupt from the
-closed port and preserves pending software work. The application samples
-each histogram counter and maximum independently. An interrupt served
-during the read can contribute to only part of that sample.
+Application posts and UART1 interrupts set separate bits (`TASK_PENDING` and
+`IRQ_PENDING`) in `bt.pending`. `serve()` consumes both at the start of a pass
+and records a wait-histogram sample only when `IRQ_PENDING` was set. If a new
+interrupt arrives while the owner is servicing a software request, the line
+stays masked until the next pass consumes that interrupt. On controller
+restart, `forget_controller` clears `IRQ_PENDING` from the closed port while
+preserving pending software work. `ss_bluetooth_irq_wait` samples each
+histogram bin and maximum independently with relaxed atomic loads, so an
+interrupt serviced concurrently with the read can appear in part of the
+snapshot.
 
-The owner synchronizes with the handler at open and close. During service
-it serializes rearm with the handler and waits outside the critical section
-for distributor writes to propagate. The synchronous audio deadline runs
-from the interrupt through rearm.
+The owner synchronizes with `os_bluetooth_irq` at open and close. During
+normal service, it serializes GIC rearm against the interrupt handler inside a
+short critical section and waits outside the critical section for distributor
+register writes to propagate (up to 100 attempts with 10 µs sleeps). When HFP
+synchronous audio is configured, the owner enforces the radio service window
+bound from interrupt arrival through GIC rearm.
 
-A bounded H4 pass classifies one IIR cause through
-`a733_uart_interrupt_rx_first`. Receive data, line status and receive-timeout
-causes preserve existing byte budgets and per-byte error flags. The owner
-rearms only when `bt_h4_irq_ready` is true. A full record pool keeps the
-source masked until the transport can accept another record.
+Each H4 step in deferred mode calls `a733_uart_interrupt_rx_first` to classify
+one Interrupt Identification Register (IIR) cause. Receive data, line status,
+and receive-timeout causes keep existing byte budgets and per-byte error flags.
+The owner rearms `INTID 35` only when `bt_h4_irq_ready` returns `1`. If every
+receive record slot is occupied, the line stays masked until upper consumers
+release a slot.
 
-`bt_h4_irq_ready` describes receive capacity and staging only. Received bytes
-below the FIFO trigger do not prohibit rearm: the receive timeout must remain
-able to notify the owner. The predicate does not establish GIC synchronization,
-a stopped peer, completed transmit data or retirement.
+`bt_h4_irq_ready` checks receive staging and free record slots only. Bytes
+sitting in the hardware first-in, first-out (FIFO) buffer below its 128-byte
+trigger do not block rearm because the four-character receive-timeout interrupt
+must remain able to wake the owner. `bt_h4_irq_ready` does not establish GIC
+synchronization, a stopped peer, completed transmit data, or port retirement.
 
 ## The LE service sizes H4 storage after controller identification
 
-HCI identification uses two 257-byte event records. One holds the reply to the
-outstanding command and the other can hold an unsolicited event. The LE service
-allocates its run-time records from the unified allocator before reporting
-ready. It installs them at an idle H4 boundary and preserves UART ownership and
-record sequence numbers.
+During HCI identification, `bt_hci_init` uses two 257-byte event records
+(`BT_HCI_BOOT_RX_RECORDS = 2`) so one holds the reply to the active command
+while the second can hold an unsolicited event. After identification finishes,
+the Bluetooth service allocates 22 run-time receive records from the unified
+memory ledger (`RECEIVE_RECORDS = 1 + (BT_H4_BUDGET - 1) / 3`) and installs
+them at an idle H4 boundary with `bt_hci_use_receive`, keeping UART ownership
+and record serial numbers intact.
 
-Record capacity covers the largest event, the controller's reported Classic,
-LE and synchronous packet lengths with their HCI headers, and the largest
-incoming L2CAP PDU the application admits. The controller's reports describe
-host-to-controller traffic, so the admitted incoming PDU is included
-independently. A 1,021-byte Classic ACL payload requires 1,025 bytes with its
-four-byte HCI header. The H4 type byte is parsed separately.
-[Bluetooth Core 5.4, Vol 4 Part E §§5.4, 7.4.5 and 7.8.2](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-54/out/en/host-controller-interface/host-controller-interface-functional-specification.html)
+Each record's capacity comes from `bt_hci_receive_capacity`, which covers the
+largest HCI event (257 bytes), the controller's reported Classic Asynchronous
+Connection-Less (ACL), Low Energy (LE) ACL, and Synchronous Connection-Oriented
+(SCO) buffer sizes plus their HCI headers, and the largest incoming Logical
+Link Control and Adaptation Protocol (L2CAP) Protocol Data Unit (PDU) admitted
+by the declared application. Because controller buffer reports describe
+host-to-controller traffic, the admitted incoming PDU size is evaluated
+separately. A 1,021-byte Classic ACL payload requires 1,025 bytes with its
+four-byte HCI header, while the one-byte H4 type prefix is parsed separately
+([Bluetooth Core 5.4, Vol 4 Part E §§5.4, 7.4.5, and 7.8.2](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-54/out/en/host-controller-interface/host-controller-interface-functional-specification.html)).
 
-A 64-byte receive batch takes about 205 µs on UART1 at the 3.125 Mbaud default
-(427 µs at 1.5 Mbaud) with ten wire bits per byte. Its first byte can complete
-a record carried over from the preceding batch. Each further record takes at
-least three wire bytes, so one batch can complete at most 22 records. The owner
-releases records as it classifies the batch. Automatic RTS bounds the hardware
-FIFO during a receive pause. The host-to-controller HCI credits do not limit
-incoming traffic.
+A 64-byte receive batch takes about 205 µs on UART1 at 3.125 Mbaud (427 µs at
+1.5 Mbaud) with ten wire bits per byte. Its first byte can finish a partial
+record from the previous batch, and each subsequent record needs at least three
+wire bytes, so one 64-byte batch can complete at most 22 records. The owner
+processes and releases completed records during the pass. Automatic Request to
+Send and Clear to Send (RTS/CTS) flow control prevents hardware FIFO overflow
+during service pauses because host-to-controller HCI credits do not throttle
+incoming packets.
 
 ## Short receive bursts precede command transmission
 
-UART1 has a 256-byte receive FIFO with a half-full interrupt trigger. An IIR
-value of no interrupt or transmitter empty therefore does not prove that RX
-is empty. The controller classifies IIR before observing USR.RFNE, bit 3.
-The USR observation preserves RBR bytes and LSR error indications, but also
-acknowledges BUSY. Reading it before IIR could hide the existing BUSY fault.
+UART1 has a 256-byte receive FIFO configured with a half-full (128-byte)
+interrupt trigger. Seeing no interrupt or Transmitter Holding Register Empty
+(THRE) in IIR therefore does not guarantee an empty receive FIFO. The UART
+driver classifies IIR before inspecting the UART Status Register Receive FIFO
+Not Empty bit (`USR.RFNE`, bit 3). Reading `USR` leaves received bytes and Line
+Status Register (`LSR`) error bits intact, while acknowledging `USR.BUSY`, so
+reading `USR` before `IIR` could hide a pending `BUSY` fault.
 
-The owner's separate FIFO-empty query reads the receive level register,
-UART_RFL at offset `0x84`, bits 8:0. It requires an enabled FIFO and preserves
-IIR, BUSY, LSR and received bytes. An upper configuration or deferred provider
-step can return without an H4 IIR pass, so this query must preserve BUSY until
-the actual interrupt classifier observes it. Both native address filters
-permit reads of RFL and refuse writes.
+To test for an empty receive FIFO without touching `USR`, `a733_uart_rx_empty`
+reads the Receive FIFO Level register (`UART_RFL` at offset `0x84`, bits 8
+through 0). That query requires an enabled FIFO and leaves `IIR`, `BUSY`,
+`LSR`, and queued bytes untouched so a later interrupt classifier still
+observes any `BUSY` condition.
 
-On transmitter-empty service for an HCI command, pending RX withholds TX and
-disables its interrupt. A receive-timeout interrupt ends a short burst. After
-the owner drains RX, completes framing and releases records, the transport
-rearms command TX when its eligibility predicates permit it.
+When a THRE interrupt fires for a pending HCI command, any unread RX byte
+withholds command transmission and disables the TX interrupt until a
+receive-timeout interrupt drains RX, framing finishes, and command transmission
+becomes eligible again.
 
 ACL and SCO data packets use UART1's independent 256-byte transmit FIFO
-without waiting for an idle RX line. After each step drains and parses ready RX bytes, so any already-arrived
-frame keeps its earlier record serial, deferred service writes up to 256
-bytes of a new ACL or SCO frame into the TX FIFO on the first pass even
-while an incoming packet is mid-assembly or bytes wait in the RX FIFO. It
-keeps THRE armed until the packet finishes entering the FIFO, and once bytes
-from that frame have entered the FIFO with THRE armed, subsequent passes wait
-for a THRE interrupt (IIR cause 2) before refilling the next 256-byte chunk
-instead of polling a few drained bytes per owner loop. A 251-byte LE ACL packet or a 14-byte RFCOMM credit grant therefore
-enters the TX FIFO in one wake without stalling on concurrent receive traffic,
-and a 1,026-byte Classic ACL packet fills the FIFO in full-FIFO THRE bursts.
-Counts advance only the accepted suffix; uncertain writes retain the frame
-and prohibit retransmission.
+without waiting for an idle RX line. After each step drains and parses ready RX
+bytes so already-arrived packets retain earlier serial numbers, deferred
+service writes up to 256 bytes of a new ACL or SCO frame into the TX FIFO on
+the first pass even while an incoming packet is mid-assembly or bytes remain in
+RX. Once bytes enter the TX FIFO with THRE armed, later passes wait for a THRE
+interrupt (IIR cause 2) before refilling the next 256-byte chunk so the owner
+does not trickle a few bytes per loop. A 251-byte LE ACL packet or a 14-byte Radio Frequency Communication (RFCOMM)
+credit grant enters the TX FIFO in one wake, and a 1,026-byte Classic ACL
+packet fills the FIFO in full-FIFO THRE bursts. Transmit offsets advance
+only by accepted bytes, while uncertain writes retain the frame and forbid
+retransmission.
 
-UART1's single register page (`0x02501000`) is mapped `Device-nGnRnE`, so
-register accesses to UART1 stay in program order without per-byte barriers.
-The shared radio owner uses plain `a733_mmio_read32` and `a733_mmio_write32`
-inside its UART1 register callbacks and issues `a733_mmio_dsb_sy()` at setup,
-teardown, and `serve()` / GIC boundaries.
+Because UART1's register page (`0x02501000`) is mapped `Device-nGnRnE`,
+accesses stay in program order without per-byte barriers. The radio owner uses
+plain `a733_mmio_read32` and `a733_mmio_write32` inside its UART callbacks and
+issues `a733_mmio_dsb_sy()` at setup, teardown, `serve()`, and GIC boundaries.
 
 ### UART1 FIFO CPU floor under polled MMIO
 
-The `a733_uart.c` FIFO loop checks line status before every received byte
-(`LSR` at `0x02501014`, then `RBR` at `0x02501000`) and FIFO space before
-every transmitted byte (`USR` at `0x0250107c`, then `THR` at `0x02501000`),
-matching the Linux `sunxi-uart-ng` receive sequence. Each byte therefore
-executes two synchronous `Device-nGnRnE` APB accesses across the A733
-interconnect to `APB_UART` (50 MHz, 20 ns bus cycle at 3.125 Mbaud). Each
-synchronous APB round trip takes about 165–170 ns (8 to 8.5 APB cycles),
-setting a hardware MMIO floor of about 330–340 ns/byte for two accesses per
-byte.
+The FIFO loop in [drivers/uart/a733_uart.c](../../drivers/uart/a733_uart.c)
+checks `LSR` (`0x02501014`) before reading each byte from `RBR` (`0x02501000`),
+and checks `USR` (`0x0250107c`) before writing each byte to `THR`
+(`0x02501000`), matching Linux `sunxi-uart-ng`. Each byte performs two
+synchronous `Device-nGnRnE` Advanced Peripheral Bus (APB) transactions to
+`APB_UART` (50 MHz, 20 ns cycle at 3.125 Mbaud). Each synchronous APB round
+trip takes roughly 165 to 170 ns (8 to 8.5 APB cycles), establishing a hardware
+memory-mapped I/O (MMIO) floor of 330 to 340 ns per byte.
 
-The inner loop caches callback pointers, register addresses, mode flags and
-running counts in registers across calls, leaving roughly 15–25 ns/byte of
-indirect-call and loop instructions plus 5–7 ns/byte of amortized per-burst
-setup (`IIR` read, deadline checks and the trailing empty `LSR` read). Total
-FIFO CPU time therefore sits near 345–370 ns/byte (about 9% of Core 0 at
-252 kB/s Classic SPP and about 5% at 135 kB/s LE). Going below the
-330–340 ns/byte synchronous APB floor requires UART1 DMA (DMA request 15)
-rather than CPU loop tuning.
+Caching callback pointers, register addresses, flags, and running counts across
+the inner loop leaves roughly 15 to 25 ns per byte for loop and indirect-call
+instructions plus 5 to 7 ns per byte of amortized per-burst overhead (`IIR`
+read, deadline checks, and trailing empty `LSR` read). Total FIFO CPU cost sits
+near 345 to 370 ns per byte (about 9% of core 0 at 252 kB/s Classic Serial Port
+Profile and about 5% at 135 kB/s LE). Going below the 330 to 340 ns per byte
+APB floor requires UART1 Direct Memory Access (DMA request 15).
 
-Command, ACL and SCO publication arms transmitter-empty interrupts directly.
-A command created after the transport pass can therefore produce its next
-owner event. No scheduler tick is needed to discover it.
+Queuing a command, ACL frame, or SCO frame arms the THRE interrupt directly, so
+work published after a transport pass wakes the owner without waiting for any
+scheduler tick.
 
-## Protocol metadata determines additional software work
+## Protocol progress and absolute wake deadlines
 
-The native owner compares exact metadata before and after one bounded pass
-using `bluetooth_application_work_state`. The snapshot contains protocol
-phases, queue ownership and publication serials, cursors and credits.
-It excludes payloads, keys, historical replay tables, statistics,
-clock observations and the owner heartbeat.
+During `serve()`, [apps/os/bluetooth.c](../../apps/os/bluetooth.c) computes a
+compact state hash (`progress()`) across H4 cursors, HCI state, Classic state,
+LE scan/advertising/link/security queues, and the event ring head. `serve()`
+loops until one pass leaves that hash unchanged, then sets `ble.blocked` if any
+link or response is waiting on event-ring space and checks once more before
+sleeping so an application read between the two checks cannot miss a wake.
 
-The owner ledger holds two snapshots. Their sizes follow the UART batch record
-count and the declared Classic link and channel tables. The native binding’s
-largest individual compiled stack frame is 256 bytes, excluding callees. The
-owner retains its 32 KiB stack.
-
-Changed metadata gives the owner a software notification for another bounded
-pass. Unchanged blocked metadata causes no repeated notification. Pending TX
-suppresses that software notification only when THRE is enabled and the GIC
-source is actually unmasked. Receive capacity alone cannot establish that TX
-has an interrupt: unclassified RX records can still keep THRE disabled.
-
-Accepted segment requests, consumer acknowledgments and the first stop request
-notify the deferred owner after publication. Repeated or refused requests do
-not. This permits an idle owner to block while a consumer holds a record.
-
-## Active protocol timers supply absolute wake deadlines
-
-`bluetooth_application_next_deadline` reads owner-private state and returns the
-minimum of the caller's fixed bound and active timers. It performs no device
-or time-source access. Identification and headset modes 1–3 are supported;
-playback and A2DP require separate producer cadences and are refused.
-
-The query covers application and HCI startup/stop, HCI commands, H4 partial
-frames and TX, security lifetime and commands, ACL attempts and packets,
-L2CAP channel/RTX/ERTX/reassembly/packet bounds, SDP query/response/close,
-RFCOMM setup/control/data/close, HFP setup/line/codec/response, SCO setup/data/
-refusal/stop, capture windows and silence cadence. Terminal states exclude
-retained stale deadlines. A full SCO transmit pool resumes on credit events;
-a past silence slot alone cannot make it runnable repeatedly.
-
-The standalone owner waits on the minimum protocol, receive, control and
-session deadline through `sunstone_deadline_wait_until`. A due result requires
-the ordinary protocol pass to classify expiry. In shared mode the pure
-`os_module_next_deadline(caller_limit)` supplies the same minimum to
-`board_radio_owner_wait(r, caller_limit)`. The radio owner supplies its own SDIO
-and network event sources. The deadline query cannot publish a service-health
-certificate or prove that hardware drained.
-
-Before H4 is active, the standalone module bootstrap observes its existing
-bounded SDIO interface at exact 1,000 µs deadlines. That intermediate path is
-not covered by UART interrupts. The steady UART path has no periodic fallback.
+`os_bluetooth_next_deadline(until)` returns the minimum of `until` and every
+active Bluetooth timer without performing hardware I/O. It covers the PM3 wake
+gap, controller restart delay, close timeout, H4 partial-frame and transmit
+deadlines, HCI command deadlines, LE scan expiry, LE link/GATT/security/update
+timers, and Classic profile/audio/reconnection deadlines (`os_classic_deadline`).
+The shared radio owner feeds this minimum to `sunstone_deadline_wait_until` so
+idle Bluetooth causes zero periodic timer wakeups.
 
 ## The receive guard preserves the authenticated total bound
 
-The HCI scheduling contract starts at controller event emission and ends at
-actual ACL request classification. Its authenticated scheduling authority
-covers pre-wire queuing, wire time, receive triggering, interrupt dispatch,
-framing and COMPLETE/OWNED backlog. The profile scalar alone is not physical
-evidence of this bound.
+For HFP synchronous audio, the HCI scheduling contract spans from controller
+event emission to actual ACL Connection Request classification. UART1 is 8N1
+with a 128-byte FIFO trigger and a four-character receive timeout. If bytes
+arrive spaced just under four character times apart, the trigger can wait
+nearly four character times per byte across 128 bytes. `configure_synchronous`
+in [apps/os/bluetooth.c](../../apps/os/bluetooth.c) therefore computes the
+hardware trigger reserve as
+`4 × ceil(128 × 10 × 1,000,000 / actual_baud)` microseconds (1,639 µs at 3.125
+Mbaud, 3,414 µs at 1.5 Mbaud).
 
-The local guard reserves a source-derived interval before the first interrupt.
-UART1 is 8N1 with a 128-byte trigger. If successive characters arrive just
-under the four-character timeout, the trigger can be delayed by nearly four
-character times per byte. The guard therefore reserves
-`ceil(4 × 128 × 10 × 1,000,000 / actual_baud)` microseconds. At 1,500,000 baud
-that reserve is 3,414 µs. A 132-character, 880 µs allowance covers continuous
-bursts and short-burst timeout, but does not cover that arrival spacing.
-
-Admission refuses a receive-latency bound less than or equal to the reserve.
-The remaining positive interval bounds the earliest pending interrupt through
-classification. Repeated interrupts and software wakes cannot refresh its
-start. The owner clears that timestamp only when the UART FIFO is empty and
-`bluetooth_application_rx_unclassified` reports no staged, partial, complete or
-unclassified owned record. Remaining wire bytes, framing passes and backlog
-remain within the measured post-interrupt age.
-
-The local guard supplements the existing authenticated total-budget authority.
-It does not independently establish the controller's pre-wire queue delay or
-physical scheduling behavior. The legacy elapsed-owner check applies to
-polling mode. Deferred mode permits idle time without traffic and uses this
-interrupt-to-classification guard. Backward time remains a fault in both modes.
+`configure_synchronous` adds that trigger reserve to the radio task's 1 s
+supervision window (`os_task_rows[OS_TASK_RADIO].window_us`) to form
+`bt.hfp_latency_us` and passes `synchronous_current` as the HCI authority
+callback. On every UART1 interrupt while HFP is configured, `os_bluetooth_irq`
+stamps `bt.hfp_irq_at`, and both `synchronous_current` and the GIC rearm path
+fault the service if an interrupt waits longer than the 1 s service window.
+Because UART1 uses automatic RTS/CTS, a Wi-Fi pass longer than one half-FIFO
+wire time (410 µs at 3.125 Mbaud) holds the controller with zero byte loss.
+Incoming ACL admission requires the 2 s response timeout plus `bt.hfp_latency_us`
+(about 1 s) to stay below the controller's read-back Connection Accept Timeout
+(5 s by default).
 
 ## Stop preserves the existing retirement proof
 
-The registered quiesce callback closes upper admission and notifies the
-original owner. The owner masks and synchronizes the source, completes the
-accepted protocol shutdown and supplies the existing authenticated peer-stop
-proof before UART close. The platform drains both FIFOs, the shift register
-and controller activity before reset, gate removal, pin restoration and clock
-release.
-
-UART TEMT observations and local reset holds lack completion interrupts. Their
-existing bounded close operation advances through precise deadlines under the
-fixed return deadline. A timeout or empty software queue cannot replace its
-retirement proof. Faults mask the source and retain every unreleased resource;
-subsequent owner wakes perform no further device service.
-
-The generated image table allocates one Secure Device return snapshot for each
-selected interrupt route. The snapshot array and its capacity derive from the
-route array itself, including UART1 and optional GPU or USB routes. Save refusal
-invalidates the saved count before any later restore can use it. This preserves
-the final return barrier's prohibition on writes to Normal memory.
+The quiesce callback (`quiesce_step` in `apps/os/bluetooth.c`) stops admission
+and wakes the radio owner without performing device I/O. The owner disconnects
+LE links, stops Classic and sends `HCI Reset` (`bt_hci_stop`), masks and
+synchronizes `INTID 35`, de-asserts RTS (`a733_uart_hold_rx`) until RX stops,
+flushes and drains UART1 until `LSR_TEMT`, asserts reset for 10 µs, clears the
+gate, drives PM3 low, restores `APB_UART` if changed, and releases pin and
+clock leases before the radio owner powers off the module
+([bluetooth-return.md](bluetooth-return.md)). Faults retain unreleased
+resources and halt further device service.
 
 ## A measurement build times the Bluetooth owner on core 0
 
-`SUNSTONE_A733_BLUETOOTH_MEASURE` routes the radio owner, UART1 and SDIO
-interrupts to core 0. The measurement snapshot records UART interrupts, bytes
-moved through the FIFO, and received HCI events and ACL packets. It times the
-FIFO calls, HCI dispatch, and the radio owner's handling of each retained
-record. All timings use the 24 MHz system counter. The system CPU accounting generation detects interrupts and scheduler
-updates during a sample. Interrupted
-samples contribute to the counts, while only uninterrupted samples contribute
-to the CPU time totals. For a Classic session the owner timings cover ACL
-record dispatch. The LE fixture also measures application delivery.
+Configuring `SUNSTONE_A733_BLUETOOTH_MEASURE=ON` pins the radio owner, UART1,
+and SDIO interrupts to core 0. `ss_bluetooth_measurement` snapshots UART
+interrupts, FIFO byte counts, HCI events, ACL packets, and 24 MHz counter CPU
+time for FIFO transfers, HCI dispatch, and owner dispatch. The CPU accounting
+generation detects interrupts or context switches during a sample, excluding
+interrupted samples from CPU time totals while keeping them in total counts.
 
-In the measurement build the central Bluetooth fixture requests a 7.5 ms
-connection interval (or an explicit minimum/maximum interval override) and
-reads notifications as they arrive. The scan and
-notification latency starts when H4 finishes framing the last packet that
-caused the application event. The application samples the counter when it
-takes that event. This measures timestamped events from framing through
-application receipt. Radio airtime and waiting for the UART to deliver the
-packet occur before the timestamp. The ATT receive store appends a timestamp
-to the completed PDU and reserves timestamp memory beside its ordinary
-payload budget.
+In central measurement runs, scan-report and notification latency start when H4
+finishes framing the last packet that produced the event and end when the
+application reads the event, measuring framing through application delivery
+(excluding radio airtime and UART wire time). The ATT receive store reserves
+8-byte timestamp slots beside its payload budget when measurement is enabled.
 
 In stream-exact mode (`SS_BLE_MEASURE_STREAM_EXACT`), the central fixture also
-records LE pacing telemetry: receive connection-event count (splitting
-consecutive packets separated by at least 2.5 ms), maximum packets per event,
-mean and maximum inter-packet spacing within and across events, and transmit
-pacing from `ss_ble_tx_pacing` (`Number Of Completed Packets` event count,
-completed packet count, zero-credit stalls in `bt_le`, and busy client-slot
-stalls in the Bluetooth owner).
+records LE pacing telemetry, including receive connection-event count
+(splitting consecutive packets separated by at least 2.5 ms), peak packets per
+event, mean and maximum inter-packet spacing within and across events, and
+transmit pacing from `ss_ble_tx_pacing` (`Number Of Completed Packets` event
+count, completed packet count, zero-credit stalls in `bt_le`, and busy
+client-slot stalls in `apps/os/bluetooth.c`).
 
-The linker maps quantify the native Bluetooth code and static writable
-memory. Instruction bytes sum the Bluetooth owner, its protocol objects
-and TinyCrypt. Writable bytes sum their `.data` and `.bss` sections.
-Applications declare separate storage for links, events, payloads and bonds.
+Linker maps quantify Bluetooth code and static writable memory (summing the
+Bluetooth owner, protocol objects, and TinyCrypt while excluding alignment,
+shared runtime code, task stacks, and ledger allocations).
 
 | Image | Bluetooth instructions | Static writable bytes | Application Bluetooth declarations | Shared UART instructions |
 | --- | ---: | ---: | ---: | ---: |
 | LE HID and SD storage, ELF `8b3dede6c5e1a6ed` | 85,700 B | 4,248 B | 19,545 B | 8,196 B |
 | Classic HID and serial measurement, ELF `bc7cbd1672c81e1c` | 230,788 B | 38,048 B | 1,444 B | 8,212 B |
 
-These sums exclude alignment, shared runtime code, task stacks and owner
-allocations. On the tested module, the 22-record H4 receive store for LE
-descriptors holds 22 × (1,025 payload bytes + 64 metadata bytes). The
-allocator reserves 24,576 bytes after rounding the 23,958-byte request.
-The Classic measurement fixture reserves 65,536 bytes for its one ACL,
-one L2CAP link, three dynamic channels, one RFCOMM registry entry, one
-security connection and one link key. This includes the allocator's
-4 KiB rounding of each request. The L2CAP link state accounts for 42,896
-bytes before rounding. The Classic measurement image also reserves 24,576
-bytes for the H4 receive store, whose records include timestamps. [H4 allocation](#the-le-service-sizes-h4-storage-after-controller-identification)
-[Classic declaration](bluetooth-classic-api.md#connecting-and-reading-input)
+On the AIC8800D80, the 22-record H4 receive store for LE holds
+22 × (1,025 payload bytes + 64 metadata bytes), rounding the 23,958-byte
+request to 24,576 bytes in the ledger. The Classic measurement fixture reserves
+65,536 bytes (including 4 KiB ledger rounding per allocation) for one ACL link,
+one L2CAP link (42,896 bytes before rounding), three dynamic channels, one
+RFCOMM registry entry, one security connection, and one link key, plus 24,576
+bytes for the timestamped H4 receive store
+([H4 allocation](#the-le-service-sizes-h4-storage-after-controller-identification),
+[Classic declaration](bluetooth-classic-api.md#connecting-and-reading-input)).
 
-The vendor Bluetooth driver lists 115,200, 921,600, 1,500,000 and 3,250,000
-baud. The fastest listed rate is 3,250,000 baud. The D80 loader defaults
-to 1,500,000 baud and writes the configured value into the Bluetooth mode
-patch before starting the controller. [Vendor rate enumeration and default][aic-uart-rates]
-[Vendor D80 configuration][aic-d80-config] [Vendor mode patch][aic-mode-patch]
+The vendor Bluetooth driver lists 115,200, 921,600, 1,500,000, and 3,250,000
+baud, defaulting the D80 loader to 1,500,000 baud in the mode patch
+([vendor rate enumeration][aic-uart-rates], [D80 config][aic-d80-config],
+[mode patch][aic-mode-patch]).
 
 ### APB_UART selects the wire rate from its existing parents
 
-UART1 takes APB_UART. A733 User Manual v1.00 §4.1.6.69 gives five mux
-selections: SYS_CLK24M, RTC_32K, RC16M, PERI0_600M_BUS and PERI0_480M_BUS.
-A five-bit field divides the selected input by 1 through 32. Section
-4.1.6.6 derives 600 MHz from the 1.2 GHz PLL_PERI0 2X output and the 480
-MHz branch from its own integer output divider. Sections 18.10.6.2 and
-18.10.9.3–4 give the UART rate as APB_UART divided by 16 times the
-16-bit integer in DLL and DLH. The register list in §18.10.8 assigns
-offset `0xc0` to RS-485 control. The list supplies no fractional baud
-divider. The BSP's UART driver also programs DLL and DLH.
-[Pinned CCU driver](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/clk/sunxi-ng/ccu-sun60iw2.c#L95-L122)
-[APB_UART mux](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/clk/sunxi-ng/ccu-sun60iw2.c#L465-L468)
-[UART divisor](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/uart/sunxi-uart-ng-core.c#L1077-L1087)
+UART1 is clocked by `APB_UART`. A733 User Manual v1.00 §4.1.6.69 lists five
+mux parents (`SYS_CLK24M`, `RTC_32K`, `RC16M`, `PERI0_600M_BUS`, and
+`PERI0_480M_BUS`) followed by a five-bit integer divider (1 through 32).
+Section 4.1.6.6 derives 600 MHz from `PLL_PERI0` 2X (1.2 GHz) and 480 MHz from
+its own integer divider. Sections 18.10.6.2 and 18.10.9.3 through 4 define the
+UART baud rate as `APB_UART / (16 × divisor)` using the 16-bit integer in `DLL`
+and `DLH`, with no fractional divider
+([pinned CCU driver](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/clk/sunxi-ng/ccu-sun60iw2.c#L95-L122),
+[APB_UART mux](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/clk/sunxi-ng/ccu-sun60iw2.c#L465-L468),
+[UART divisor](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/uart/sunxi-uart-ng-core.c#L1077-L1087)).
 
 | Requested Mbaud | Parent MHz | APB divider | UART divisor | Generated Mbaud | Signed error |
 | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -320,169 +269,144 @@ divider. The BSP's UART driver also programs DLL and DLH.
 | 3.250 | 480 | 9 | 1 | 3.333333 | +25,641 ppm |
 | 4.000 | 600 | 9 | 1 | 4.166667 | +41,667 ppm |
 
-The last two rows are the nearest settings from the installed PLL leaves.
-Both exceed the UART driver's 5,000 ppm allowance. For each leaf, the
-baud target determines the product of the APB and UART divisors. The
-smallest products at or below the vendor's 3.25 Mbaud maximum are 10
-for 480 MHz and 12 for 600 MHz. That makes 3.125 Mbaud the highest exact
-host setting within that maximum. This calculation holds the PLL and
-its output dividers at their admitted settings. [Board clock audit](../clock-audit.md#memory-and-buses)
+The bottom two rows exceed the UART driver's 5,000 parts per million (ppm)
+error bound. Holding
+`PLL_PERI0` at its admitted operating point makes 3.125 Mbaud (600 MHz divided
+by 12 divided by 16) the highest exact host rate within the vendor's 3.25 Mbaud
+ceiling ([board clock audit](../clock-audit.md#memory-and-buses)).
 
 The firmware loader and Bluetooth service share the 3,125,000 baud default
-from `AIC8800_BT_UART_DEFAULT_BAUD`. A measurement build can set
-`SUNSTONE_A733_BLUETOOTH_UART_BAUD` to any exact rate from 1,500,000 to
-3,250,000 baud. The standalone and attached headset profiles
-keep their authenticated 1,500,000 baud setting explicitly. For any rate above
-1,500,000 baud, the radio owner takes a shared PLL_PERI0 lease and exclusive
-APB_UART and UART1 leases. It proves the selected leaf is active in integer
-mode. It changes the mux only after checking that the seven main UARTs are
-gated and in reset and UART1's interrupt is masked. After draining, resetting
-and gating UART1, it restores the inherited mux and releases the leases. The
-image passes the same rate to word 5 of the D80 startup mode patch record. If
-the controller does not answer at the configured rate or APB_UART cannot be
-leased, startup fails without a silent fallback, restores APB_UART, and records
-the H4 fault reason and HCI state in `fault_detail`. The AIC8800D80 completed
-HCI identification, a GATT exchange and 100 ordered notifications at
-3.125 Mbaud in board entry `1796981362451654746-ee590f71`, then returned
-normally after restoring APB_UART. [Vendor configuration parser][aic-baud-override]
-[Radio evidence](../evidence/radio.jsonl)
+(`AIC8800_BT_UART_DEFAULT_BAUD`), overridable via
+`SUNSTONE_A733_BLUETOOTH_UART_BAUD` for exact rates from 1,500,000 to 3,250,000
+baud. For rates above 1,500,000 baud, `open_port` leases `PLL_PERI0` shared and
+`APB_UART` and `UART1` exclusive, confirms integer PLL operation and checks
+that all seven main UARTs are gated and in reset before switching the mux, and
+restores the inherited mux after closing UART1. If `APB_UART` cannot be leased
+or the controller does not respond, startup fails without silently lowering the
+baud rate and records the fault in `fault_detail`. Board run
+`1796981362451654746-ee590f71` completed HCI identification, a GATT exchange,
+and 100 ordered notifications at 3.125 Mbaud and returned cleanly after
+restoring `APB_UART` ([vendor baud override][aic-baud-override],
+[radio evidence](../evidence/radio.jsonl)).
 
-A continuous 8N1 stream carries up to 312,500 wire bytes per second at the
-3.125 Mbaud default and 150,000 at the 1.5 Mbaud vendor rate. The 128-byte
-FIFO trigger corresponds to about 2,441 and 1,172 threshold-sized bursts per
-second, respectively. A shorter burst can interrupt when the
-FIFO's character timeout expires. The owner drains up to one 256-byte FIFO
-on that wake and preserves each byte's line status. It parses staged data
-in 64-byte slices, with the interrupt masked until staging drains. Keeping
-the interrupt masked allows the owner to consume bytes already below the
-trigger without waiting for a second interrupt. The measurement build
-records the interrupt count and FIFO processing time.
+An 8N1 link carries up to 312,500 wire bytes per second at 3.125 Mbaud (150,000
+at 1.5 Mbaud), giving about 2,441 (or 1,172) 128-byte trigger bursts per
+second. Shorter bursts interrupt on the four-character receive timeout. The
+owner drains up to 256 bytes per wake with per-byte line status and parses in
+64-byte slices while keeping `INTID 35` masked until staging empties.
 
 ## Throughput ceilings and binding limits
 
-Each Bluetooth direction passes through two serial bottlenecks: the UART1 H4
-link between the A733 and the AIC8800D80, and the radio air interface between
-the AIC8800D80 and its peer. At 3.125 Mbaud the air interface binds every
-streaming direction in both Classic BR/EDR and Bluetooth LE. At the vendor
-1.5 Mbaud rate, UART1 binds both.
+Every Bluetooth stream traverses two serial links in series, namely UART1 H4
+between the A733 and the AIC8800D80, and the radio air interface between the
+AIC8800D80 and its peer. At 3.125 Mbaud, the air interface limits every
+streaming direction in both Classic BR/EDR and Bluetooth LE. At 1.5 Mbaud,
+UART1 limits both.
 
 ### Controller parameters reported on the board
 
-The board evidence in [docs/evidence/radio.jsonl](../evidence/radio.jsonl)
-establishes the controller limits that enter the ceiling arithmetic:
+Board runs in [docs/evidence/radio.jsonl](../evidence/radio.jsonl) establish
+the AIC8800D80 limits used in the ceiling calculations.
 
-- **Controller identity and Classic buffers** (`1796889884602105660-0be27cca`):
-  HCI and LMP version 13 (Bluetooth Core 5.4), manufacturer ID 2875, Classic
-  ACL buffer size 1,021 bytes with 9 controller buffers, and SCO buffer size
-  255 bytes with 4 controller buffers.
-- **LE buffers** (`1796968521972344817-dd7470ae`): LE ACL buffer size 251
-  bytes with 14 controller buffers.
-- **LE transport** (`1796970287571737987-c8282741`,
-  `1796982443528697982-34595b42`, `1796982983692025351-2701c6f9`): LE 2M PHY
-  and 251-octet, 2,120 µs Data Length Extension in both directions.
-- **LE minimum connection interval** (`1796982037729993630-85ac353a`,
-  `1796982443528697982-34595b42`, `1796982983692025351-2701c6f9`): when the
-  host requests 7.5 ms in either the central or peripheral role, the
-  AIC8800D80 firmware reports success and applies 13.75 ms (11 units of
-  1.25 ms).
-- **Controller-to-host flow control** (`1796918557860911347-7d253014`): the
-  controller refuses `HCI Host Buffer Size` with status `0x11`. Receive flow
-  control is hardware RTS/CTS on UART1 alone.
+- **Controller identity and Classic buffers (`1796889884602105660-0be27cca`).**
+  HCI and Link Manager Protocol (LMP) version 13 (Core 5.4), manufacturer ID
+  2875, Classic ACL buffer size 1,021 bytes with 9 buffers, and SCO buffer size
+  255 bytes with 4 buffers.
+- **LE buffers (`1796968521972344817-dd7470ae`).** LE ACL buffer size 251 bytes
+  with 14 buffers.
+- **LE transport (`1796970287571737987-c8282741`,
+  `1796982443528697982-34595b42`, `1796982983692025351-2701c6f9`).** LE 2M
+  physical layer (PHY) and 251-octet, 2,120 µs Data Length Extension in both
+  directions.
+- **LE minimum connection interval (`1796982037729993630-85ac353a`,
+  `1796982443528697982-34595b42`, `1796982983692025351-2701c6f9`).** When the
+  host requests 7.5 ms in either role, the AIC8800D80 reports success and
+  applies 13.75 ms (11 units of 1.25 ms).
+- **Controller-to-host flow control (`1796918557860911347-7d253014`).** The
+  controller refuses `HCI Host Buffer Size` with status `0x11`, so receive flow
+  control relies on UART1 hardware RTS/CTS.
 
 ### UART1 H4 wire ceiling
 
-UART1 runs full duplex at 3,125,000 baud in 8N1 framing (10 wire bits per
-byte) with independent 256-byte transmit and receive FIFOs and hardware
-RTS/CTS. Each direction carries at most `3,125,000 / 10 = 312,500` wire bytes
-per second (`150,000` wire bytes per second at 1.5 Mbaud). Hardware RTS/CTS
-adds no in-band bytes when the host keeps pace with the link.
+At 3.125 Mbaud in 8N1 framing (10 bits per byte), UART1 carries at most
+`3,125,000 / 10 = 312,500` wire bytes per second per direction (150,000 at 1.5
+Mbaud).
 
-- **Classic SPP (`N1 = 1,012` bytes):** each RFCOMM UIH data frame without a
-  credit byte carries 5 bytes of RFCOMM header and FCS (address, control,
-  2-byte length for `N1 >= 128`, and FCS; RFCOMM 1.2 §5.4), 4 bytes of L2CAP
-  Basic header (Core 5.4, Vol 3 Part A §3.1), and 5 bytes of H4/HCI ACL header
-  (1-byte H4 type `0x02` plus 4-byte ACL header; Vol 4 Part A §2, Vol 4
-  Part E §5.4.2). That totals `1,012 + 5 + 4 + 5 = 1,026` wire bytes per frame
-  and `1,021` ACL payload bytes, matching the controller's exact ACL buffer
-  size.
-  - Transmit wire ceiling: `312,500 × 1,012 / 1,026 = 308,236 B/s` (at
-    1.5 Mbaud: `147,953 B/s`).
-  - Receive wire ceiling: each coalesced RFCOMM credit grant is a zero-length
-    UIH frame with a 1-byte length field and 1-byte credit field, totaling 5
-    RFCOMM bytes, 4 L2CAP bytes and 5 H4/HCI bytes (`14` wire bytes on UART
-    TX). The controller returns one 8-byte HCI `Number Of Completed Packets`
-    event (Vol 4 Part E §7.7.19) on UART RX for each grant. With a 32-slot
-    window coalescing 8 credits per grant, reverse completion traffic adds
-    `8 / 8 = 1` wire byte per received data frame (`1,027` wire bytes per
-    frame), giving `312,500 × 1,012 / 1,027 = 307,936 B/s`.
-  - At `N1 = 667` bytes (`681` wire bytes per frame), the UART TX ceiling is
+- **Classic Serial Port Profile (`N1 = 1,012` bytes).** Each RFCOMM Unnumbered
+  Information with Header check (UIH) frame without a credit byte adds 5 bytes
+  of RFCOMM header and frame check sequence (RFCOMM 1.2 §5.4), 4 bytes of L2CAP
+  Basic header (Core 5.4 Vol 3 Part A §3.1), and 5 bytes of H4/HCI ACL header
+  (Vol 4 Part A §2, Vol 4 Part E §5.4.2), totaling `1,026` wire bytes and
+  `1,021` ACL payload bytes (matching the controller's ACL buffer size).
+  - Transmit wire ceiling is `312,500 × 1,012 / 1,026 = 308,236 B/s` (147,953
+    B/s at 1.5 Mbaud).
+  - Receive wire ceiling includes reverse 8-byte HCI `Number Of Completed
+    Packets` events (Vol 4 Part E §7.7.19) returned on UART RX for each
+    coalesced 14-byte RFCOMM credit grant sent on UART TX. Coalescing 8 credits
+    per grant in a 32-slot window adds 1 byte per received frame (`1,027` wire
+    bytes), giving `312,500 × 1,012 / 1,027 = 307,936 B/s`.
+  - At `N1 = 667` bytes (`681` wire bytes), the transmit ceiling is
     `312,500 × 667 / 681 = 306,076 B/s`.
-- **Bluetooth LE (244-byte ATT payload, `ATT_MTU = 247`):** each ATT Write
-  Command or Notification carries 3 ATT header bytes (1-byte opcode plus
-  2-byte handle; Vol 3 Part F §§3.4.5.3 and 3.4.7.1), 4 L2CAP bytes and 5
-  H4/HCI bytes, totaling `244 + 3 + 4 + 5 = 256` wire bytes, which equals
-  one UART1 FIFO.
-  - Receive and transmit wire ceiling: `312,500 × 244 / 256 = 297,852 B/s`
-    (at 1.5 Mbaud: `142,969 B/s`). On TX, HCI `Number Of Completed Packets`
-    events travel in the opposite (RX) direction and do not consume TX wire
-    time.
-  - For 200-byte ATT notifications (`212` wire bytes per packet), the wire
-    ceiling is `312,500 × 200 / 212 = 294,811 B/s`.
+- **Bluetooth LE (244-byte ATT payload, `ATT_MTU = 247`).** Each Attribute
+  Protocol (ATT) Write Command or Notification adds 3 ATT header bytes (Vol 3
+  Part F §§3.4.5.3 and 3.4.7.1), 4 L2CAP bytes, and 5 H4/HCI bytes, totaling
+  `256` wire bytes (one full UART1 FIFO).
+  - Wire ceiling is `312,500 × 244 / 256 = 297,852 B/s` (142,969 B/s at 1.5
+    Mbaud). On TX, `Number Of Completed Packets` events travel on RX and
+    consume no TX airtime.
+  - For 200-byte ATT notifications (`212` wire bytes), the wire ceiling is
+    `312,500 × 200 / 212 = 294,811 B/s`.
 
 ### Classic BR/EDR air-interface ceiling
 
-BR/EDR uses `625 µs` time-division duplex slots (Core 5.4, Vol 2 Part B
-§2.2.1). A maximum-length 5-slot ACL packet followed by the mandatory 1-slot
-reverse reply occupies 6 slots, or `3,750 µs` (`266.67` cycles per second).
-Packet payload limits follow Core 5.4, Vol 2 Part B §6.5, Table 6.8;
-`bt_acl.c` enables every 3-slot and 5-slot 2M/3M EDR packet type reported by
-`Read Local Supported Features` (Vol 4 Part E §7.1.5):
+Classic BR/EDR divides time into 625 µs time-division duplex slots (Core 5.4
+Vol 2 Part B §2.2.1). A five-slot ACL packet followed by the mandatory one-slot
+reply takes 6 slots (`3,750 µs`, or `266.67` cycles per second). Packet payload
+limits follow Core 5.4 Vol 2 Part B §6.5 Table 6.8, and `bt_acl.c` enables all
+3-slot and 5-slot 2M/3M EDR packet types supported by `Read Local Supported
+Features` (Vol 4 Part E §7.1.5).
 
-- **3-DH5 (1,021-byte max ACL payload):** raw ACL ceiling is
+- **3-DH5 (1,021-byte max ACL payload).** Raw ACL ceiling is
   `1,021 / 0.00375 = 272,267 B/s` (`2,178.1 kbit/s`). One 1,012-byte RFCOMM
-  UIH frame uses `1,012 + 5 + 4 = 1,021` ACL payload bytes and fits in one
-  3-DH5 packet with zero fragmentation. Reverse 9-byte ACL credit grants fit
-  inside the mandatory 1-slot reverse reply (DH1 carries up to 27 bytes,
-  2-DH1 up to 54 bytes, 3-DH1 up to 83 bytes) and consume no extra slots. The
-  unidirectional 3-DH5 SPP payload ceiling is therefore
-  `1,012 / 0.00375 = 269,867 B/s` in each direction.
-- **2-DH5 (679-byte max ACL payload):** raw ACL ceiling is
+  frame uses `1,021` ACL bytes with zero fragmentation, and 9-byte reverse
+  credit grants fit inside the mandatory one-slot reply (`DH1` carries 27
+  bytes, `2-DH1` carries 54, `3-DH1` carries 83). The unidirectional 3-DH5 SPP
+  payload ceiling is `1,012 / 0.00375 = 269,867 B/s`.
+- **2-DH5 (679-byte max ACL payload).** Raw ACL ceiling is
   `679 / 0.00375 = 181,067 B/s`. A 667-byte RFCOMM frame (`676` ACL bytes)
-  fits in one 2-DH5 packet, giving a 2-DH5 SPP ceiling of
-  `667 / 0.00375 = 177,867 B/s`. If a link drops to 2-DH5 while carrying
-  1,012-byte RFCOMM frames, each 1,021-byte ACL packet fragments into one
-  2-DH5 (679 bytes, 6 slots) and one 2-DH3 (342 bytes, 4 slots), taking 10
-  slots (`6,250 µs`) and capping throughput at `1,012 / 0.00625 = 161,920 B/s`.
+  yields `667 / 0.00375 = 177,867 B/s`. Sending 1,012-byte frames over 2-DH5
+  fragments each 1,021-byte packet into one 2-DH5 (6 slots) and one 2-DH3 (4
+  slots), taking 10 slots (`6,250 µs`) and capping throughput at
+  `1,012 / 0.00625 = 161,920 B/s`.
 
-Board run `1796983320498800501-e7b44724` sustained `201,021 B/s` over 524 KiB,
-which exceeds the 181,067 B/s raw 2-DH5 ceiling and proves the link negotiates
-3-DH5. At 3.125 Mbaud, **3-DH5 air time (`269,867 B/s`) binds Classic SPP in
-both directions**, well below the 307.9–308.2 kB/s UART1 ceiling.
+Board run `1796983320498800501-e7b44724` sustained `201,021 B/s` across 524
+KiB, exceeding the 181,067 B/s raw 2-DH5 limit and proving 3-DH5 negotiation.
+At 3.125 Mbaud, 3-DH5 airtime (`269,867 B/s`) binds Classic SPP in both
+directions below the 307.9 to 308.2 kB/s UART1 ceiling.
 
 ### Bluetooth LE air-interface ceiling
 
-On the LE 2M PHY (`2 Msym/s`, `4 µs` per octet), every Data Channel PDU adds
-2 preamble octets, 4 access-address octets, 2 header octets and 3 CRC octets
-to its payload (Core 5.4, Vol 6 Part B §§2.1 and 2.4.1), separated by
-`T_IFS = 150 µs` (§4.1.1):
+On the LE 2M PHY (`2 Msym/s`, 4 µs per octet), each Data Channel PDU adds 2
+preamble octets, 4 access-address octets, 2 header octets, and 3 Cyclic
+Redundancy Check (CRC) octets (Core 5.4 Vol 6 Part B §§2.1 and 2.4.1), spaced
+by Inter-Frame Space `T_IFS = 150 µs` (§4.1.1).
 
-- A full 251-octet unencrypted LL Data PDU is `262` octets on air (`1,048 µs`;
-  with a 4-octet encryption MIC, `266` octets or `1,064 µs`).
-- A reverse empty ACK PDU (0-octet payload) is `11` octets (`44 µs`).
+- A 251-octet unencrypted Link Layer (LL) Data PDU occupies `262` octets on air
+  (`1,048 µs`), or `266` octets (`1,064 µs`) with a 4-octet encryption Message
+  Integrity Check (MIC).
+- A reverse empty acknowledgement PDU occupies `11` octets (`44 µs`).
 - One unidirectional data-plus-ACK cycle takes
   `1,048 + 150 + 44 + 150 = 1,392 µs` unencrypted (`1,408 µs` encrypted) and
   delivers `244` ATT payload bytes (`251 - 4` L2CAP `- 3` ATT).
-- The continuous 2M PHY ATT payload ceiling (zero inter-event guard) is
+- The continuous 2M PHY ATT payload ceiling with zero inter-event guard is
   `244 / 0.001392 = 175,288 B/s` unencrypted (`173,295 B/s` encrypted). For
-  200-byte ATT notifications (`207` LL octets = `872 µs`; `1,216 µs` per
+  200-byte ATT notifications (`207` LL octets = `872 µs`, `1,216 µs` per
   cycle), the continuous ceiling is `200 / 0.001216 = 164,474 B/s`.
 
-Inside a connection interval `T_CI` (Core 5.4, Vol 6 Part B §§4.5.1 and
-4.5.10), `N` unidirectional packets occupy `N × 1,392 - 150 µs` on air, leaving
-`T_CI - (N × 1,392 - 150) µs` for the controller's event-closing and radio
-scheduling guard. Shorter intervals lose a larger fraction of airtime to both
-that fixed per-event guard (about 2–3 ms on single-antenna combo controllers)
-and integer-packet truncation:
+Inside a connection interval `T_CI` (Core 5.4 Vol 6 Part B §§4.5.1 and 4.5.10),
+`N` unidirectional packets use `N × 1,392 - 150 µs` on air, leaving
+`T_CI - (N × 1,392 - 150) µs` for the controller's event-closing and antenna
+scheduling guard (typically 2 to 3 ms on single-antenna combo controllers).
 
 | Connection interval | Theoretical max `N` (`guard`) | Theoretical max rate | Rate with ≥2 ms guard (`N`, `guard`) |
 | --- | --- | ---: | --- |
@@ -491,34 +415,28 @@ and integer-packet truncation:
 | 30.00 ms (`30,000 µs`) | 21 (`918 µs`) | 170,800 B/s | 162,667 B/s (20 pkts, `2,310 µs`) |
 | 50.00 ms (`50,000 µs`) | 36 (`38 µs`) | 175,680 B/s | 165,920 B/s (34 pkts, `2,822 µs`) |
 
-At the AIC8800D80's enforced 13.75 ms interval, 10 packets require `13,770 µs`
-and cannot fit; 9 packets (`159,709 B/s`) is the hard physical limit and 8
-packets (`141,964 B/s`) is the ceiling with a 2.76 ms fixed guard.
-Board run `1796982443528697982-34595b42` at 13.75 ms delivered `135,213 B/s`
-RX (7.62 packets/event) and `131,877 B/s` TX (7.43 packets/event).
+At the AIC8800D80's 13.75 ms floor, 10 packets need `13,770 µs` and do not fit,
+making 9 packets (`159,709 B/s`) the hard physical limit and 8 packets
+(`141,964 B/s`) the limit with a 2.76 ms guard. Board run
+`1796982443528697982-34595b42` at 13.75 ms achieved `135,213 B/s` RX (7.62
+packets per event) and `131,877 B/s` TX (7.43 packets per event).
 
-The fixed-guard column in the table above assumes the controller and peer fill
-each connection event up to a constant 2–3 ms guard independent of `T_CI`.
-When a controller enforces a proportional air-time duty cycle or per-packet
-scheduling overhead, or when the peer paces writes/notifications through a
-high-level host stack (such as BlueZ D-Bus per-packet signals and method
-calls), sustained throughput stays near 74–80% of the continuous 2M ceiling
-(about 130–140 kB/s, or 1.75–1.88 ms/packet) even at 50 ms instead of climbing
-to 165 kB/s. Entry `1796981362451654746-ee590f71` (`157,222 B/s` for 100
-200-byte notifications) predates `interval_summary` recording, so its active
-connection interval is unknown, and its short 100-packet first-to-last window
-omits the trailing inter-event idle gap while dividing all 100 packets by 99
-inter-packet intervals. The `pacing` telemetry in `apps/bluetooth-check`
-distinguishes these mechanisms on the board by reporting within-event packet
-spacing, inter-event idle gaps, packets per event, and TX controller credit
-stalls directly.
+The fixed-guard column assumes a constant 2 to 3 ms per-event guard independent
+of `T_CI`. Proportional air-time duty cycles, per-packet scheduling overhead,
+or high-level host-stack pacing (such as BlueZ D-Bus per-packet calls) hold
+sustained throughput near 74 to 80% of the continuous 2M ceiling (130 to 140
+kB/s, or 1.75 to 1.88 ms per packet) even at 50 ms. Run
+`1796981362451654746-ee590f71` (`157,222 B/s` over 100 200-byte notifications)
+predates `interval_summary` logging and measured across 99 inter-packet
+intervals without the trailing inter-event idle gap. `pacing` telemetry in
+`apps/bluetooth-check` separates within-event spacing, inter-event gaps,
+packets per event, and TX controller credit stalls directly.
 
-At 3.125 Mbaud, **the LE 2M air interface and link-layer/peer pacing bind both
-directions** (below the `159,709 B/s` 13.75 ms physical limit and `175,288 B/s`
-continuous 2M limit, versus `297,852 B/s` on UART1). The controller's 14 LE
-ACL buffers hold 19.5 ms of 2M air time (`14 × 1,392 µs`), while UART1 refills
-each 256-byte packet in `819 µs`, so TX buffers do not starve when the host
-feeds UART1 without half-duplex RX stalls.
+At 3.125 Mbaud, the LE 2M air interface and controller or peer pacing bind both
+directions below the 297,852 B/s UART1 ceiling. The controller's 14 LE ACL
+buffers hold `14 × 1,392 µs = 19.5 ms` of 2M airtime, while UART1 refills each
+256-byte packet in `819 µs`, preventing TX starvation under full-duplex UART
+service.
 
 ### Summary of binding limits at 3.125 Mbaud
 
@@ -527,64 +445,35 @@ feeds UART1 without half-duplex RX stalls.
 | Classic SPP RX (`N1 = 1,012`, 3-DH5) | 307,936 B/s | 269,867 B/s | BR/EDR 3-DH5 air |
 | Classic SPP TX (`N1 = 1,012`, 3-DH5) | 308,236 B/s | 269,867 B/s | BR/EDR 3-DH5 air |
 | Classic SPP RX (`N1 = 667`, 2-DH5) | 302,522 B/s | 177,867 B/s | BR/EDR 2-DH5 air |
-| LE 2M RX / TX, 244 B ATT, 13.75 ms | 297,852 B/s | 159,709 B/s (9 pkts) / 141,964 B/s (8 pkts) | LE 2M air / controller & peer pacing |
-| LE 2M RX / TX, 244 B ATT, 50.00 ms | 297,852 B/s | 175,288 B/s (continuous) / 165,920 B/s (fixed 2 ms guard) | LE 2M controller / peer pacing (~130–140 kB/s observed) |
+| LE 2M RX / TX, 244 B ATT, 13.75 ms | 297,852 B/s | 159,709 B/s (9 pkts) / 141,964 B/s (8 pkts) | LE 2M air and controller or peer pacing |
+| LE 2M RX / TX, 244 B ATT, 50.00 ms | 297,852 B/s | 175,288 B/s (continuous) / 165,920 B/s (fixed 2 ms guard) | LE 2M controller or peer pacing (~130 to 140 kB/s observed) |
 | LE 2M RX, 200 B ATT, continuous | 294,811 B/s | 164,474 B/s | LE 2M air |
 
 ## Host checks cover idle waits and retained failure
 
-The [controller check](../../checks/bt-restart.py) exercises task requests,
-interrupts in either order with a request, an interrupt during service,
-delayed rearm and a restart with an unserved interrupt. It verifies the
-wait bins and maxima for UART1 and the synchronous audio subset.
+The [controller restart check](../../checks/bt-restart.py) exercises task
+requests, interrupts arriving before or after a request, an interrupt during
+service, delayed GIC rearm, withheld scan credits, and controller restart with
+an unserved interrupt. It checks wait bins and maxima for UART1 and the
+synchronous audio subset.
 
-The [transport check](../../checks/event-uart-h4.py) executes the actual
-UART/H4, FreeRTOS kernel and precise timer with modeled UART and interrupt
-effects. It records zero wakes during one idle second and services both a
-short burst and a half-full FIFO in one wake each. The checks cover burst
-ordering, suffixes, full-duplex ACL TX during active RX, backpressure,
-deadlines, faults and a FIFO query with pending BUSY. Forty-one active/retired
-timer pairs exercise the application query. Six negative controls include the
-shorter FIFO read that leaves the half-full burst incomplete after one wake.
+The [transport check](../../checks/event-uart-h4.py) runs the production
+`a733_uart.c`, `bt_h4.c`, FreeRTOS kernel, and deadline timer against modeled
+UART and GIC hardware. It verifies zero wakes during one idle second, single-wake
+handling of both short bursts and half-full FIFOs, burst ordering, TX suffixes,
+full-duplex ACL TX during active RX, backpressure, deadlines, faults, and
+non-destructive `RFL` queries with pending `BUSY`, plus four negative mutations
+that confirm failures when polling returns, `RFNE` gating is removed, FIFO RX
+is capped to one parser slice, or `RFL` is replaced by destructive `USR` reads.
 
-The native binding check (`checks/os-headset-uart-events.py`, retired with the headset library) executed the
-actual OS owner, FreeRTOS kernel, deadline backend and quiesce registry. Its
-UART/GIC and application boundaries are modeled. It covers idle, short receive
-timeout, copied upper work, software RX backlog before TX, blocked credit,
-synchronization/rearm delay and failure, arm races, earliest timestamp,
-classification expiry, upper deadlines, stop and the shared radio owner.
-Its software-only upper-pass case executes the actual FIFO query and UART
-interrupt classifier, preserving BUSY until the following interrupt faults.
-Targeted negative controls restore the corresponding defects. Its admitted
-5,000 µs test profile leaves 1,586 µs after the receive-trigger reserve.
-The standalone active-H4 owner records zero idle wakes per second; the precise
-polling profile wakes 1,000 times per second. These host figures do not measure
-physical WFI residency or receive latency.
-
-The wire admission check (`checks/os-headset-uart-profile.py`, retired with the headset library) started with
-a modeled immutable external profile. It validates the frozen bytes through
-the Bluetooth preparation checks and the OS asset adapter, then loads the
-adapter's exact upload plan into the native image emulator. The actual native
-identity copy, profile validators, SHA-256 implementation and UART plan execute;
-only coherence publication is modeled inside that entry. Board EL3 startup and
-whole-session admission do not execute. Native `offsetof` and `sizeof` supply
-the input layout, including the deferred-mode field.
-
-The wire cases cover deferred mode one, a valid field change with stale and
-updated identities, deferred mode zero with a new identity, and the 3,414 µs
-budget boundary. Deferred mode one reaches publication with either matching
-identity; each invalid input leaves the native copy unavailable.
-
-The [UART reference](../uart.md) pins A733 manual V1.00, section 18.10, and
-Linux BSP revision `2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f`.
-`sunxi-uart-ng.h` has SHA-256
-`20d584972c8d32a2f48f19af15a182f371571be16dc497cbd6a12cd88747c84a`.
-The manual's IIR table defines receive timeout after four character times
-without received data or an RBR read, with data still in the FIFO; sections
-18.10.9.13 and 18.10.9.15 define USR and the read-only receive FIFO level.
-These cached references establish modeled register
-effects. Board timing, physical interrupt routing, headset interoperability
-and fault recovery remain unqualified.
+The [UART reference](../uart.md) pins A733 User Manual v1.00 §18.10 and Linux
+Board Support Package (BSP) revision `2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f` (`sunxi-uart-ng.h`
+SHA-256 `20d584972c8d32a2f48f19af15a182f371571be16dc497cbd6a12cd88747c84a`).
+Section 18.10 defines the four-character receive timeout in IIR, `USR` in
+§18.10.9.13, and `UART_RFL` in §18.10.9.15. Host checks prove software behavior
+against modeled registers, while physical interrupt timings with concurrent
+loads, physical headset interoperability, and silent-controller fault recovery
+require board qualification.
 
 [aic-uart-rates]: https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/net/wireless/aic8800/aic8800_bsp/aic_bsp_driver.h#L380-L415
 [aic-d80-config]: https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/net/wireless/aic8800/aic8800_bsp/aic_bsp_8800d80.c#L324-L339

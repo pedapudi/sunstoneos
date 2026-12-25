@@ -1,79 +1,36 @@
 # Paced utterance replay
 
-The native mimus service can replay a committed 16 kHz mono WAV on the sample
-clock while recognizing completed utterances. The AArch64 FreeRTOS emulator
-passes segmentation and recognition parity with the host reference. Physical
-board scheduling, USB integration with replay, and live capture remain untested.
+Paced utterance replay feeds a 16 kHz mono Waveform Audio File Format (WAV) recording on the sample clock into Mimus's speech segmenter while recognizing completed utterances concurrently. The AArch64 FreeRTOS emulator passes segmentation and recognition parity with the host reference, and six physical paced-replay sessions passed on port 3-1 through the OS application ([application acceptance](status/mimus.md)). Physical USB-command replay (`0x16`) and live microphone or Bluetooth headset capture remain untested.
 
-Mimus uses full-utterance normalization and attention. Its existing energy-based
-speech segmenter determines the utterances; the recognition model is unchanged.
-A segmented recording can produce different words and punctuation from recognition
-of the entire recording. Parity therefore compares the same segments, including
-their boundaries, on the host and target.
+Because Mimus performs full-utterance feature normalization and self-attention, its energy-based speech segmenter defines the boundaries of each utterance without modifying the recognition model. Segmenting a recording can yield different words and punctuation from transcribing the entire clip as one utterance, so parity always compares identical segmented boundaries between host and target.
 
 ## Capture and recognition run independently
 
-The replay task runs at priority 4 and releases one analysis frame after its
-320 samples have arrived, every 20 ms. Deadlines derive from absolute sample
-indices, so late scheduling does not shift subsequent capture deadlines.
-The task records its maximum lateness and processes at most one frame per call.
-It yields for at least one tick between frames when recovering from lateness.
+Two tasks decouple audio arrival from inference so slow recognition cannot drift the sample clock.
 
-The segmenter uses its pinned default configuration, including noise-floor
-adaptation, pre-roll, silence detection, trailing audio, and maximum-length
-splits. A final partial frame is zero-padded for analysis only. Recognition
-receives original samples through the recording's actual end.
+- **Replay capture task (priority 4).** Releases one 20 ms analysis frame (320 samples at 16 kHz) at deadlines derived from absolute sample indices so scheduler jitter never shifts later deadlines. The task tracks maximum frame lateness, processes at most one frame per wake, and yields for at least one tick between frames when catching up.
+- **Speech segmenter.** Uses its pinned defaults for noise-floor adaptation, pre-roll, silence detection, trailing audio, and maximum-length splits. A final partial frame is zero-padded for energy analysis only, while recognition receives original samples up to the recording's exact end.
+- **Utterance queue and recognition task (priority 3).** A four-entry single-producer, single-consumer (SPSC) queue passes sample offsets into the immutable WAV buffer, which stays owned until both tasks finish. Queue overflow fails the session immediately without overwriting an unread utterance because this recorded fixture does not model a circular microphone ring.
 
-A single-producer, single-consumer queue holds four pending utterances. The
-recognition task takes one at a time at priority 3. Queue entries contain offsets
-into the immutable WAV, which remains owned until capture and recognition finish.
-Queue exhaustion fails the session without replacing a pending utterance.
-This recorded source does not model a microphone ring overwriting unread samples.
+Capture acknowledges completion before replay state or the WAV buffer can be released, and a recognition failure cancels capture and waits for that acknowledgement. A capacity check prevents a partial segment record from being written into the bounded diagnostic log. In the standalone USB image, the 180-second recognition deadline and USB host lease also apply.
 
-The capture task acknowledges completion before the recording and replay state
-can be released. Recognition failure cancels capture and waits for that
-acknowledgement. The existing 180-second application deadline and USB host lease
-also apply. A result-capacity check prevents a segment from being partially
-written into the bounded diagnostic log.
-
-The formatter carries punctuation context between utterances, uses their speech
-sample indices for pauses, and runs the existing boundary head when applicable.
-It releases the final held mark at end of replay. Formatted output remains text
-in the response log; no keyboard events are sent.
+The text formatter carries punctuation context across utterances, uses speech sample indices to measure inter-utterance pauses, runs the boundary head when applicable, and flushes the final held punctuation mark after the last utterance. Output stays in the response log and emits no keyboard events.
 
 ## Protocol and measurements
 
-Command `0x16`, with an empty body, starts paced replay of committed assets.
-It has the same ownership, generation, status, and result retrieval rules as
-whole-recording command `0x14`. [The USB protocol](mimus-usb.md) defines framing.
+In the pre-split [standalone USB protocol](mimus-usb.md), command `0x16` with an empty body starts paced replay of committed assets using the same ownership, generation, polling, and result-read rules as whole-recording command `0x14`.
 
-Each `SEGMENT` record contains its sample interval, speech interval, publication
-time, completion time, and completion latency from speech end. Times use the
-replay start as their origin; model loading finishes before this origin. A
-request that loads the model logs `LOAD load_us=<time> verify_crc=1` before the
-first segment. A later USB request that reuses the retained model and recognizer
-has no `LOAD` record; [the USB application](mimus-usb.md#task-ownership-and-recovery)
-defines when they are reloaded.
-`RESULT`, `TEXT`, and `FORMATTED` describe that utterance. `MARKS` and `CAPS`
-appear only when the punctuation head ran, matching whole-recording recognition
-and the host CLI. Without punctuation scores, the formatter applies its rules
-to the plain words. A result with punctuation scores but mismatched word
-alignment fails before formatting or publishing that segment.
-`FLUSH` contains the held punctuation released after the final utterance.
+Each `SEGMENT` record reports its sample interval, speech interval, publication time, completion time, and completion latency measured from speech end. Timestamps use replay start as zero, after model loading completes. A request that loads the model logs `LOAD load_us=<time> verify_crc=1` before the first segment, while a warm request reuses the retained model and omits `LOAD` ([task ownership and recovery](mimus-usb.md#task-ownership-and-recovery)).
 
-The final `REPLAY` record reports processed samples, published and consumed
-utterances, maximum frame lateness, total elapsed time, and terminal state.
-States are 0 for running, 1 for complete, 2 for queue overflow, 3 for cancellation,
-and 4 for invalid input or a backwards clock. A failed session may contain
-earlier completed utterances; it must not be treated as a complete transcript.
+Each utterance prints `RESULT`, `TEXT`, and `FORMATTED`, adding `MARKS` and `CAPS` only when the punctuation head ran (matching whole-recording output and the host CLI). Without punctuation scores, the formatter applies its rules to plain words. Any utterance whose punctuation scores mismatch word alignment fails before formatting or publishing. `FLUSH` carries the held punctuation released after the final utterance.
+
+The closing `REPLAY` record reports processed samples, published and consumed utterances, maximum frame lateness, elapsed time, and a terminal state code (`0` running, `1` complete, `2` queue overflow, `3` cancelled, `4` invalid input or backwards clock). A failed session may include earlier completed utterances and must never be treated as a complete transcript.
 
 ## Prepare a reference and run
 
-Build the host reference against the portable host libraries from the pinned
-mimus worktree. It uses the same application and segmentation code, advances a
-logical capture clock without waiting, and drains each utterance immediately.
-It provides arithmetic and formatting expectations. Its timing and heap values
-do not represent the target, and it does not test scheduling or overload.
+The standalone source files and tools below (`apps/mimus/replay.cc`, `apps/mimus/paced.cc`, `tools/mimus-replay-reference.cc`, `tools/prepare-replay.py`, `tools/usb-mimus.py`) were moved into the external Mimus repository or retired when Mimus became an [external application](mimus.md). These commands preserve the exact pre-split reference and standalone USB workflow.
+
+The host reference links the same segmentation and replay code against Mimus's portable host libraries, advances a logical sample clock without sleeping, and drains every utterance immediately. It supplies deterministic arithmetic and formatting expectations and does not test target timing, heap use, or overload.
 
 ```sh
 set -e
@@ -92,9 +49,7 @@ python3 tools/prepare-replay.py --inputs "$cache/inputs/mimus-bench" \
   --output "$cache/evidence/replay-reference.json"
 ```
 
-After independent board recovery and the required recovery qualification, build
-the native image using [the USB build instructions](mimus-usb.md#build-and-run).
-Run the recording with its paced reference:
+In the pre-split [standalone USB workflow](mimus-usb.md#build-and-run), running with `--paced` required a paced reference (rejecting whole-recording references) and compared every segment's boundaries, feature and log-probability cyclic redundancy checks (CRCs), frame count, words, punctuation marks, capitalization, formatted fragment, final flush, and completion counts while excluding timing fields from deterministic parity.
 
 ```sh
 "$cache/venv/bin/python" tools/usb-mimus.py \
@@ -103,45 +58,11 @@ Run the recording with its paced reference:
   --wav /path/to/recording.wav --reference "$cache/evidence/replay-reference.json"
 ```
 
-The host rejects a whole-recording reference for paced replay. The parity checker
-compares every segment's boundaries, feature and log-probability CRCs, frame
-count, words, marks, capitals, formatted fragment, final flush, and completion
-counts. Timing fields are measured but excluded from deterministic parity.
-
 ## Validation evidence
 
-The focused source check passes sample-deadline enforcement, known speech
-boundaries, a partial final frame, late capture, queue exhaustion, cancellation,
-and backwards-clock refusal. The service fixture passes request selection and
-asset ownership for both whole-recording recognition and paced replay.
+- **Host unit and service checks.** Focused source tests verified sample-deadline enforcement, known speech boundaries, partial final frames, late capture recovery, queue overflow, cancellation, and backwards-clock rejection. The service fixture verified request dispatch and asset ownership for both whole-recording (`0x14`) and paced (`0x16`) commands.
+- **QEMU emulator parity (2026-10-16).** The pre-split `a733-mimus-replay-model` target ran both capture and recognition tasks under secure AArch64 QEMU on a 347,957-sample fixture (the bench recording repeated twice with intervening silence and a partial final frame). All four utterances matched the host reference while capture published an utterance concurrently with recognition of the preceding one. Mutating the final segment CRC caused parity rejection, and the checker continued to accept whole-recording records. Raw evidence lives under `~/.cache/sunstoneos/evidence/mimus-paced-20261016/` (`model.json` and `parity.json`).
+- **Optional punctuation check (2026-10-24).** [mimus-paced-optional.py](https://github.com/pedapudi/mimus/blob/port/sunstoneos-split/sunstoneos/checks/mimus-paced-optional.py) exercised the pinned engine's loader and formatter across eight modeled cases covering absent and conflicting scores, scored and unscored words, empty text, short and long pauses, final flush, malformed alignment, and parity-checker rejection of altered score records (`~/.cache/sunstoneos/evidence/mimus-paced-optional-20261024/after/result.json`). Unscored segments skip the score-copy loop and score records without allocation or extra synchronization.
+- **Physical board paced replay.** Six fresh OS sessions on port 3-1 passed paced replay of the 3.59 s clip with exact segmented output and normal return, measuring 92.585–92.719 ms of compute (`mimus-acceptance-summary` in [status/mimus.md](status/mimus.md)).
 
-The `a733-mimus-replay-model` target runs the actual capture and recognition tasks
-under the secure AArch64 QEMU platform. Its development fixture contains the
-bench recording twice with intervening silence and a partial final frame.
-The fixture has 347,957 samples and produces four utterances. All four match
-the host reference. Capture publishes an utterance while recognition is still
-processing the preceding one. A changed final-segment CRC is rejected by the
-parity checker; the checker also accepts existing whole-recording evidence.
-
-Raw evidence, commands, fixture provenance, source hashes, and image hashes are
-under `~/.cache/sunstoneos/evidence/mimus-paced-20261016/`. The final emulator
-record is `model.json`; `parity.json` records its reference comparison.
-The optional-punctuation adapter check
-([mimus-paced-optional.py](https://github.com/pedapudi/mimus/blob/port/sunstoneos-split/sunstoneos/checks/mimus-paced-optional.py)) uses the pinned
-engine's types, model loader and formatter with deterministic recognition
-results. It covers absent and conflicting scores, scored and unscored words,
-empty text, short and long pauses, final flush, and malformed alignment.
-It also checks that the native parity checker refuses added or missing score
-records and changed formatting. Recognition arithmetic and scheduling are
-modeled in this check; the arithmetic evidence is separate. The adapter
-passes all eight cases, including the no-punctuation alignment case; the
-result is
-`~/.cache/sunstoneos/evidence/mimus-paced-optional-20261024/after/result.json`.
-Each segment makes one recognition call. A no-punctuation segment skips the
-score-copy loop and score records, with no synchronization or allocation.
-
-The native image compiles but has not run on the board. [Watchdog recovery](watchdog.md) remains the hardware prerequisite.
-
-This work does not qualify I2S, Bluetooth audio, DMA, microphone buffering,
-physical capture timing, or sustained real-time throughput. Those requirements
-remain in the [hardware matrix](hardware.md).
+Paced replay does not qualify Inter-IC Sound (I2S) microphones, Bluetooth audio, direct memory access (DMA), circular microphone buffering, or live capture timing. Those requirements remain tracked in the [hardware inventory](hardware.md).

@@ -1,96 +1,37 @@
 # GPU firmware initialization records and resource mappings
 
-Native preparation of firmware initialization records is **implemented**;
-no host check remains. It connects the command queues to system, OS, power, recovery,
-trace, and timing resources. The prepared records have not been used by a
-physical GPU. Firmware startup, platform integration, and qualification remain
-outstanding.
+The firmware state preparation module (`drivers/gpu/pvr_fw_state.c`, `include/pvr_fw_state.h`) builds the 19 shared-memory structures that connect the PowerVR firmware processor to the host command queues, power and memory management unit (MMU) synchronization words, recovery records, trace buffers, runtime configuration, and timer correlation. It is **implemented and board-demonstrated** on every OS GPU boot ([GPU status](status/gpu.md)).
 
-This document assumes familiarity with page tables and firmware interfaces.
-The [resource layout and preparation API](../include/pvr_fw_state.h) supports
-the pinned A733 firmware profile: revision 36.56.104.183, one GPU cluster,
-16 KiB system-level cache, and firmware ABI major 1. Callers must validate
-the firmware identity and hardware separately. They must supply the configured
-GPU clock in hertz; a CPU clock or advertised peak rate is not a substitute.
+Readers should be familiar with page tables and shared-memory device interfaces. `pvr_fw_state_prepare()` targets the pinned A733 profile, namely Build, Version, Number of scalable units, Configuration (BVNC) `36.56.104.183`, one GPU cluster, `16 KiB` system-level cache (SLC), and firmware Application Binary Interface (ABI) major version 1. Callers supply the configured GPU core clock in hertz (alongside optional `active_pm_latency_ms`, defaulting to `10 ms` up to `1000 ms`, and `config_flags` such as `PVR_FW_CONFIG_DISABLE_CLKGATING` bit 8) and validate the firmware digest and physical hardware identity separately.
 
 ## Fixed initialization records point to backed resources
 
-The firmware configuration area occupies the top 192 KiB of its 16 MiB heap.
-The native layout reserves these required addresses:
+The firmware configuration region sits in the top 192 KiB of the 16 MiB MIPS virtual heap (`0xc0000000..0xc0ffffff`), reserving three fixed-address control records.
 
 | Record | MIPS address | Record bytes | Allocated bytes |
 | --- | --- | ---: | ---: |
-| Connection control | `0xc0fd0000` | 16 | 4,096 |
-| OS initialization | `0xc0fe0000` | 104 | 4,096 |
-| System initialization | `0xc0ff0000` | 544 | 4,096 |
+| Connection control (`PVR_FW_CONNECTION`) | `0xc0fd0000` | 16 | 4,096 |
+| OS initialization (`PVR_FW_OS_INIT`) | `0xc0fe0000` | 104 | 4,096 |
+| System initialization (`PVR_FW_SYSTEM_INIT`) | `0xc0ff0000` | 544 | 4,096 |
 
-Other resources occupy `0xc0100000..0xc0129fff`. The allocator must reserve
-that range, firmware code/data, and the remaining configuration and reserved
-heap areas. The resource getter reports every object's address, logical size,
-and page-rounded allocation size.
+The other 16 firmware resources occupy `0xc0100000..0xc0129fff`. `pvr_fw_state_layout()` returns each resource's MIPS virtual address, logical byte size, and page-rounded allocation size (`NULL` for invalid enum IDs). Any dynamic firmware heap allocator (`drivers/gpu/pvr_fw_heap.c`) must keep code, data, `0xc0100000..0xc0129fff`, and the top configuration area reserved.
 
-The nineteen resources comprise five queue regions, two synchronization words,
-three recovery/system/OS data records, a fault page, utilization and runtime
-records, three trace resources, and the three fixed initialization records.
-They occupy 45 pages, or 184,320 bytes. With the pinned firmware code/data
-and four MIPS page-table pages, the currently prepared allocation totals
-323,584 bytes. GPU application memory contexts and workload resources are additional.
+All 19 resources (five queue regions matching `enum pvr_ccb_region`, power-sync and MMU-sync words, recovery/system/OS data records, a fault page, utilization and runtime configuration records, three trace buffers/control records, and the three fixed initialization records) occupy 45 pages (`184,320` bytes). Combined with the pinned firmware's `25` code pages (`102,400` bytes), `5` data pages (`20,480` bytes), and `4` MIPS page-table pages (`16,384` bytes), the fixed boot footprint totals `79` pages (`323,584` bytes, mapping `75` pages inside the MIPS page table). Workload page tables and dynamic firmware contexts allocate additional memory separately.
 
-The [builder](../drivers/gpu/pvr_fw_state.c) accepts CPU buffers and explicit
-physical-page lists. It checks exact sizes, CPU overlap, physical overlap,
-alignment, address width, and wrapper-intercepted physical addresses before
-changing any buffer. It returns uncached mappings for the complete allocations.
-Discontiguous physical backing and addresses above 4 GiB are supported.
-
-The platform must still prove RAM ownership, CPU/physical correspondence,
-physical aliases with input storage, and device addressability. Passing the
-returned mappings to [MIPS preparation](gpu-mips.md) checks their placement
-against firmware code/data and the page-table backing.
+`pvr_fw_state_prepare()` validates exact buffer sizes, CPU-buffer disjointness, physical-page uniqueness, alignment, 36-bit address width, and exclusion of wrapper-intercepted physical addresses (`0x1fc00000..0x1fc03fff`) before writing any byte. It outputs 19 uncached `struct pvr_mips_object` descriptors for [MIPS preparation](gpu-mips.md), supporting discontiguous physical pages and addresses above 4 GiB. Proving RAM ownership, CPU-to-physical correspondence, and absence of aliases remains the platform's responsibility (`platform/a733/gpu_reserved.c`).
 
 ## Initialization preserves queue ownership and reference defaults
 
-Queue contents remain unchanged. The [command transport](gpu-queues.md) owns
-their formatting through `pvr_ccb_init()`. The builder zeroes the complete
-allocations for the other fourteen resources, including padding, before
-writing initialization fields.
+The five queue regions (`PVR_FW_HOST_CONTROL` through `PVR_FW_EVENTS`, indices 0..4) remain byte-for-byte untouched by `pvr_fw_state_prepare()` because `pvr_ccb_init()` ([command transport](gpu-queues.md)) owns formatting them. Resources 5..18 are completely zeroed, including page tail padding, before fields are populated.
 
-The OS record points to the queue controls, commands, return statuses, recovery
-data, and OS data. Its compatibility records start with layout version 3 and
-zero hardware/firmware identities, which firmware must populate.
+- **OS initialization (`0xc0fe0000`).** Links queue controls, commands, return slots, recovery info, and OS data, and initializes the 64-byte compatibility record at offset `40` with layout version `3` and zero hardware/firmware identities for firmware to fill in at boot.
+- **System initialization (`0xc0ff0000`).** Links runtime config, trace control, system data, and the utilization buffer, writes the fault page's physical address, sets the Programmable Data Sequencer (PDS) and Unified Shader Core (USC) execution-heap base GPU virtual addresses (which configure hardware bases without creating workload mappings by themselves), writes the GPU core clock and `config_flags`, sets the startup marker, and leaves `firmware_started` (`+352`) clear until firmware writes `1`.
+- **Fault page, runtime config, and trace control.** Writes the diagnostic pattern `0xdeadbee0` to the fault page, writes the clock rate, cluster count, and `active_pm_latency_ms` to runtime config, and configures two 12,000-word trace buffers (whose host-only CPU pointers must be updated if buffers ever move). Logging, firmware performance counters, and the firmware watchdog start disabled, while board watchdog protection lives separately in the OS.
 
-The system record points to runtime, trace, system-data, and utilization
-resources. It contains the fault page's physical address, the reference PDS
-and USC execution-heap bases, the supplied GPU clock, and the startup marker.
-The PDS and USC are GPU program execution units; their heap bases describe GPU
-virtual addresses and do not create application mappings by themselves.
-The firmware-started flag remains clear until firmware writes it.
+Preparation performs no allocation, cache maintenance, memory-mapped I/O (MMIO), or queue activation, and must run only while the GPU is stopped. Refusal leaves every buffer and output mapping untouched.
 
-The fault page contains the reference diagnostic word `0xdeadbee0`. Runtime
-configuration records the supplied clock and one-cluster profile. Trace
-control describes two buffers of 12,000 words each. Their host-only pointer
-fields refer to the supplied CPU buffers and must be updated if those buffers
-move. Logging, firmware performance counters, and the firmware watchdog start
-disabled, matching the reference initializer. Independent board watchdog
-protection remains a separate prerequisite for physical access.
+## Footprint and retained host evidence
 
-Preparation performs no allocation, cache publication, MMIO, or queue activation.
-It is valid only while the device cannot access these records. A failed call
-preserves every resource and the mapping output. Live reset and restoration
-need a separate protocol that preserves firmware diagnostics until collected.
+The standalone host state-preparation test suite (verifying 75 mapped pages over discontiguous RAM above 4 GiB, byte-for-byte comparison of all 19 allocations against upstream Linux initializers, queue preservation, and 36 atomic refusal cases) was retired from the active suite, and its recorded outputs remain in [gpu-fw-state.jsonl](evidence/gpu-fw-state.jsonl). In the integrated OS, `pvr_fw_state_prepare()` runs on every GPU boot across host models (`gpu-service-model`, `gpu-memory-model`) and physical board runs ([GPU status](status/gpu.md)).
 
-## No host check covers the complete prepared state
-
-No host check combines state preparation, queue formatting, firmware staging
-and MIPS page-table construction over discontiguous physical pages above 4 GiB,
-walks all resource mappings back to their physical pages, or compares the 19
-complete allocations byte for byte with the original initialization functions.
-The combined table holds 75 mapped pages: 25 code, five data and 45 resource
-pages. By design record preparation leaves queue contents unchanged, and 36
-atomic refusals cover invalid profiles, missing backing, sizes and overlaps.
-
-The native component compiles for AArch64 with strict alignment and
-freestanding options. It contains 2,400 bytes of code/read-only data, no
-writable static data, and a 96-byte preparation frame. No device access or
-performance measurement has occurred.
-
-The recorded results of the removed host checks are in [the evidence record](evidence/gpu-fw-state.jsonl).
+In the standalone Clang 21 AArch64 build (`-mstrict-align -ffreestanding`), `pvr_fw_state.c` compiled to `2,400` bytes of text and read-only data, zero writable static data, and a `96`-byte stack frame.

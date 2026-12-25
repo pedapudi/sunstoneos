@@ -1,159 +1,65 @@
 # SDIO radio identity codec
 
-The native AIC8800D80 codec serializes fixed bootstrap-write and identity-read
-commands and validates control responses from an SDIO receive buffer. It is
-implemented and checked on the host. The [SDIO transport](radio-transport.md)
-uses the codec with native card enumeration and controller transfers. Physical
-radio identification, firmware loading, and interrupt delivery remain unqualified.
-The [radio dependency report](radio.md) describes the board wiring and
-bootstrap requirements.
+The AIC8800D80 SDIO codec (`include/aic8800_sdio_codec.h`, `drivers/net/aic8800_sdio_codec.c`) serializes the fixed bootstrap setup write and chip-identity read requests, exports the shared D80 command header and CRC-8 helpers, and decodes control responses from a receive buffer. It allocates no memory, performs no I/O, and holds no global state. The [SDIO transport](radio-transport.md) uses it during bootstrap and runtime, which are exercised on the board and verified on the host by `checks/aic8800-sdio-codec.py`.
 
-The two encoded requests target radio addresses `0x40500000` and `0x00000004`.
-Encoding only writes a caller-owned byte buffer. The full board identification
-sequence starts with the reference's write of `0x40` to `0x40500058` and SDIO
-setup operations. The native transport performs that sequence under explicit
-admission; the complete hardware sequence includes writes.
+## Command and response wire layouts
 
-## Commands and responses have different layouts
+All multi-byte fields use little-endian byte order, and buffers need no word alignment.
 
-[The command serializer][commands] emits a four-byte transport header, a
-four-byte dummy word, an eight-byte message header, and request parameters.
-The [receive path][receive] uses a four-byte transport header followed by a
-12-byte message header that includes a pattern word. All integer fields below
-use little-endian byte order; input and output buffers need no word alignment.
+Host commands ([vendor command serializer][commands]) consist of a 4-byte SDIO transport header, a 4-byte zero dummy word, an 8-byte firmware message header, and the request parameters. `aic8800_sdio_header_crc()` computes the D80 CRC-8 over bytes 0 to 2 (polynomial `0x107`, initial value 0, no bit reflection, no final XOR). `aic8800_sdio_command_header()` writes the 16-byte command header for any message ID and parameter length, deriving the destination task as `id >> 10` and setting the source task to 100 (`DRV_TASK_ID`). The firmware, runtime, Wi-Fi, and security workers all share this helper.
 
-| Identity read request offset | Field |
+| Identity read offset | Field |
 | --- | --- |
-| 0–1 | Length 16, excluding the four-byte outer header |
+| 0–1 | Outer payload length `16` (bytes after the 4-byte header) |
 | 2 | Command type `0x11` |
 | 3 | CRC-8 of bytes 0–2 |
 | 4–7 | Zero dummy word |
-| 8–9 | `DBG_MEM_READ_REQ`, `0x0400` |
-| 10–11 | Debug task destination, `1` |
-| 12–13 | Host task source, `100` |
-| 14–15 | Parameter length, `4` |
-| 16–19 | Requested radio address |
+| 8–9 | Message ID `0x0400` (`DBG_MEM_READ_REQ`) |
+| 10–11 | Destination task `1` (`TASK_DBG`) |
+| 12–13 | Source task `100` (`DRV_TASK_ID`) |
+| 14–15 | Parameter length `4` |
+| 16–19 | Target radio address (`0x40500000` for chip ID, `0x00000004` for subrevision) |
 
-The [D80 header CRC][sdio] uses polynomial `0x107`, initial value zero,
-no bit reflection, and no final XOR. The encoder produces exactly 20 bytes
-and preserves the remainder of the destination buffer. The codec exports this
-CRC as `aic8800_sdio_header_crc`, which the data worker uses for its type-1
-transmit header. It also exports `aic8800_sdio_command_header`, which writes
-the 16-byte command header above for any message ID and parameter length; the
-destination task is the message ID shifted right by ten bits. The firmware,
-runtime, Wi-Fi and security workers build their requests with it. CMD53 block padding,
-FIFO credit accounting, and transfer submission belong to the native transport.
+Control responses ([vendor receive path][receive]) use a 4-byte outer header followed by a 12-byte message header and parameters.
 
 | Control response offset | Field |
 | --- | --- |
-| 0–1 | Message bytes after the four-byte outer header |
-| 2 | Control subtype; the reference ignores bit 7 |
-| 3 | Source-unspecified receive header byte |
-| 4–5 | Message ID; read confirmation is `0x0401` |
-| 6–9 | Dummy destination/source identifiers |
-| 10–11 | Parameter length |
-| 12–15 | IPC pattern word |
-| 16 onward | Parameters; read confirmation contains address then value |
+| 0–1 | Outer payload length (bytes after the 4-byte header) |
+| 2 | Control subtype (bit 7 is ignored, matching the vendor driver) |
+| 3 | Unspecified receive byte (left uninterpreted) |
+| 4–5 | Message ID (`0x0401` for read confirmation, `0x0403` for write confirmation) |
+| 6–9 | Dummy destination and source identifiers (left uninterpreted) |
+| 10–11 | Parameter length (at most `1024`, `AIC8800_SDIO_MAX_PARAMETERS`) |
+| 12–15 | IPC pattern word (left uninterpreted) |
+| 16 onward | Parameters (for read/write confirmations, 4-byte address then 4-byte value) |
 
-The decoder checks the complete aligned record before publishing output.
-Its consumed length is four bytes plus the outer payload length rounded up
-to four bytes. Message parameters must fit the declared payload and the
-reference's 1,024-byte parameter limit. A read confirmation requires at least
-the eight parameter bytes it reads, address then value; the reference's command
-manager copies a longer confirmation as sent and reads the same fields. Trailing payload bytes and alignment padding remain
-uninterpreted because the source supplies no invariant for them.
+Each decoded record consumes `4 + ((payload + 3) & ~3)` bytes. Both read and write confirmations require at least 8 parameter bytes, allowing longer confirmations as the vendor command manager does. Trailing bytes, alignment padding, receive byte 3, dummy routing IDs, and the IPC pattern word have no checked invariant in the vendor source and are never rejected by invented rules.
 
-Receive byte 3, dummy routing fields, and the pattern word are also
-uninterpreted. Applying the transmit CRC rule to receive packets would impose
-an unsupported constraint. Physical qualification must establish any stronger
-receive-integrity rule before it becomes a rejection condition.
+## Fixed bootstrap setup write
 
-## The bootstrap encoder permits one fixed write
+`aic8800_sdio_encode_bootstrap_setup()` encodes a single 24-byte `DBG_MEM_WRITE_REQ` (`0x0402`) writing `0x40` to radio address `0x40500058` (outer length 20, parameter length 8). It takes no address or value arguments, preventing arbitrary memory writes through the bootstrap API.
 
-`aic8800_sdio_encode_bootstrap_setup` emits a 24-byte request for
-`0x40500058=0x40`. It accepts no address or value arguments. The layout matches
-the read request except for outer length 20, message ID `0x0402`, parameter
-length eight, and two little-endian parameters: the fixed address followed by
-the fixed value. The header uses the same CRC rule. Failure leaves output
-unchanged, and successful encoding leaves the destination tail untouched.
+`aic8800_sdio_decode_bootstrap_setup_response()` matches write confirmation `0x0403` with at least 8 parameter bytes and copies the address and value fields into `struct aic8800_sdio_response`. Because the vendor driver discards those fields without verifying echo semantics, the decoder accepts any values and relies on the transport's exclusive single-command ownership for correlation.
 
-`aic8800_sdio_decode_bootstrap_setup_response` shares the bounded control-record
-parser. It recognizes write confirmation ID `0x0403` with at least the eight
-parameter bytes declared in the pinned message header. It retains those
-bytes as address/data fields and marks the result as a write confirmation.
-The source sender discards the fields; their names do not establish echo
-semantics. The decoder therefore accepts non-echo values and does not claim
-that a successful confirmation is independently verified register readback.
+## Buffer ownership, return codes, and identity decoding
 
-All other valid control records remain unrelated, including read confirmations.
-The transport correlates a write confirmation by ID under its explicit exclusive
-bootstrap admission, with one outstanding operation and no stale confirmations.
-The identity-read decoder retains its original behavior; a write confirmation
-received through that API remains an unrelated control message.
+Every encoder and decoder rejects NULL pointers, overlapping input/output buffers, and overflowing spans without modifying caller output. Borrowed pointers in `struct aic8800_sdio_response` (`record` and `parameters`) stay valid only while the caller's receive buffer remains unchanged, so callers must copy bytes before reusing the buffer.
 
-## The caller owns buffers and decides what to do with unrelated responses
-
-[include/aic8800_sdio_codec.h](../include/aic8800_sdio_codec.h) defines the API.
-The codec allocates no memory, invokes no callbacks, performs no I/O, and holds
-no global state. Each call performs fixed-size parsing or serialization.
-
-| Decoder result | Output and caller responsibility |
+| `enum aic8800_codec_result` | Meaning and output behavior |
 | --- | --- |
-| `OK` | Complete read confirmation matches the requested identity address |
-| `UNRELATED` | Complete control record is retained as a borrowed view for later dispatch |
-| `END` | Zero outer length marks the aggregate's end; output is unchanged |
-| `UNSUPPORTED` | A data record uses a different framing rule; output is unchanged |
-| `TRUNCATED` | Declared or required bytes are missing; output is unchanged |
-| `MALFORMED` | Message header or confirmation payload violates the checked format; output is unchanged |
-| `INVALID` | Invalid selector, NULL pointer, overflowing span, or input/output alias; output is unchanged |
+| `AIC8800_CODEC_OK` | Complete confirmation matches the expected identity address or setup write ID |
+| `AIC8800_CODEC_UNRELATED` | Valid control record for another message or address, returned as a borrowed view for dispatch |
+| `AIC8800_CODEC_END` | Zero outer length marks the end of the SDIO aggregate, output unchanged |
+| `AIC8800_CODEC_UNSUPPORTED` | Data record (bit `0x10` clear in byte 2) uses data framing, output unchanged |
+| `AIC8800_CODEC_TRUNCATED` | Input buffer lacks the declared record bytes, output unchanged |
+| `AIC8800_CODEC_MALFORMED` | Message header or parameter length violates the checked format, output unchanged |
+| `AIC8800_CODEC_INVALID` | Invalid selector, NULL pointer, overflowing span, or aliased input/output, output unchanged |
 
-For `OK` and `UNRELATED`, the output includes the raw record, unpadded length,
-and consumed length. A recognized message also exposes its ID and parameter
-view. A read confirmation for a different address remains `UNRELATED`, with
-its scalar address and value available. An unknown control subtype is retained
-without interpreting its bytes as a message header.
+`aic8800_sdio_identity()` combines two confirmed read responses (`0x40500000` and `0x00000004`) using scalar fields only, producing `struct aic8800_radio_identity` per [vendor identity definitions][identity-definitions] and [bootstrap logic][bootstrap]. Revision is `(chip_word >> 16) & 0x3f`, the H-variant flag requires bits 22 and 23 both set (`((chip_word >> 16) & 0xc0) == 0xc0`), subrevision is `(uint8_t)(subrevision_word >> 4)`, and `known_revision` is set only for vendor revision codes `1`, `3`, `7`, or `15`.
 
-All record and parameter pointers borrow the caller's receive storage. Copy
-bytes into owned storage before deferring dispatch or reusing that buffer.
-The native transport retains unrelated records until the consumer accepts them.
-Advancing by `consumed` and dropping them would lose events. The codec itself
-never advances a queue.
-Input and output objects must not overlap.
+## Host validation and pinned references
 
-The identity helper combines two address-correlated confirmations. It retains
-both raw words and derives revision, subrevision, and H-variant status using
-[the pinned definitions][identity-definitions] and [bootstrap logic][bootstrap].
-Revision is bits 16–21 of the chip word. H status requires both bits 22 and 23;
-subrevision is the low byte after shifting the second word right by four.
-The accepted source revision codes are `1`, `3`, `7`, and `15`.
-Other values remain visible with `known_revision=0`.
-
-The helper only reads scalar fields from the response objects, so owned scalar
-copies remain usable after the receive buffer expires. The caller must first
-confirm SDIO identity `c8a1:0182` and correlate the two completed requests.
-The helper does not establish physical identity, choose firmware, or infer
-that a controller is safe to start.
-
-## A focused host check covers serialization, bounds, and ownership
-
-[checks/aic8800-sdio-codec.py](../checks/aic8800-sdio-codec.py) verifies the
-pinned reference hashes, extracts its CRC function into an external evidence
-directory with the original source notice, and compiles one host fixture.
-The fixture checks both requests, unaligned input, two consecutive responses,
-identity fields, unknown revisions, unrelated response retention, truncated
-records, malformed payload sizes, padding, and alias rejection.
-Sentinel comparisons verify that rejected calls preserve output.
-
-The fixture passed with address and undefined-behavior sanitizers. Evidence is
-in `~/.cache/sunstoneos/evidence/radio-codec-20261016/`; `results.json` records
-the compiler, command, input hashes, executable hash, and result. No board
-operation, emulator run, performance measurement, or existing suite rerun was
-needed for the read codec. The write extension is covered by the focused
-[bootstrap integration check](radio-transport.md), including non-echo confirmation
-fields, malformed/truncated write confirmations, and unchanged rejected output.
-Existing read-path evidence is reused; the complete read-codec suite was not
-rerun. There is no board executable until the shared radio lifecycle has concrete
-bindings.
+[checks/aic8800-sdio-codec.py](../checks/aic8800-sdio-codec.py) verifies the pinned vendor source hashes, extracts the vendor CRC function outside Git, and runs an AddressSanitizer and UndefinedBehaviorSanitizer host test covering both identity requests, unaligned buffers, consecutive responses, identity bit decoding, unknown revisions, unrelated retention, truncation, malformed sizes, padding, and alias rejection.
 
 ```sh
 python3 checks/aic8800-sdio-codec.py \
@@ -161,9 +67,7 @@ python3 checks/aic8800-sdio-codec.py \
   --evidence /path/outside/repository/radio-codec-evidence
 ```
 
-All source references use kernel revision
-`2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f` under
-`bsp/drivers/net/wireless/aic8800/aic8800_bsp/`.
+All references below come from `linux-orangepi` revision `2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f` under `bsp/drivers/net/wireless/aic8800/aic8800_bsp/`.
 
 | Reference | SHA-256 |
 | --- | --- |
@@ -176,6 +80,5 @@ All source references use kernel revision
 
 [commands]: https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/net/wireless/aic8800/aic8800_bsp/aic_bsp_driver.c
 [receive]: https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/net/wireless/aic8800/aic8800_bsp/aic_bsp_txrxif.c
-[sdio]: https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/net/wireless/aic8800/aic8800_bsp/aicsdio.c
 [identity-definitions]: https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/net/wireless/aic8800/aic8800_bsp/aic_bsp_export.h
 [bootstrap]: https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/net/wireless/aic8800/aic8800_bsp/aic_bsp_8800d80.c

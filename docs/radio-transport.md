@@ -1,263 +1,70 @@
-# Bounded SDIO bootstrap transport
+# Bounded SDIO radio transport
 
-SunstoneOS implements function setup and an asynchronous bootstrap identification
-transaction for the published AIC8800D80 SDIO bootstrap protocol. The transport
-uses the native [controller and card APIs](sdio.md) and the existing
-[identity codec](radio-codec.md). An integrated host register model passes;
-physical radio communication, firmware startup, Wi-Fi, and Bluetooth remain
-unqualified.
+The AIC8800D80 SDIO transport (`include/aic8800_sdio_transport.h`, `drivers/net/aic8800_sdio_transport.c`) sits between the enumerated [SDIO card and controller](sdio.md) and the higher radio workers (firmware loader, runtime binding, Wi-Fi management, packet data, security, and passive dispatcher). It owns the 64-byte-aligned DMA command (`1,536` bytes) and receive (`57,344` bytes) buffers, executes one serialized step per poll, enforces deadlines, manages chip buffer credits and host-awake power control, and routes incoming records directly from its single receive loop.
 
-The implementation is a worker component with owned buffers. It has no Linux,
-filesystem, network stack, or allocator dependency. After identity, it can hand
-off to the [native firmware engine](radio-firmware.md) under the same owner.
-[include/aic8800_sdio_transport.h](../include/aic8800_sdio_transport.h) defines
-its admission, polling, and message-consumption API.
+Board runs on ports 3-1 and 3-3 exercise this transport through bootstrap, 200 MHz SDR104 operation, WPA2 association, 253.2 Mbit/s HTTP downloads, and SSH ([status/radio.md](status/radio.md)). Card-interrupt delivery after an empty status read remains an open board qualification item (`checks/event-misc-sdio.py --transport-only`).
 
-## Protocol selection and the fixed setup write require explicit admission
+## Initialization and function setup
 
-The caller selects the AIC8800D80 bootstrap variant explicitly. Completed SDIO
-enumeration must report function 2 as `c8a1:0182` (the vendor driver matches that identity on function 2, aicsdio.c:213, and then runs all I/O on function 1, aicsdio.c:218; the board's function 1 reads `c8a1:0082`), at least two functions,
-512-byte block capability, and multi-block support. These checks establish
-compatibility with the selected source protocol. They do not establish the
-installed silicon revision or choose a firmware image.
+`aic8800_transport_init()` requires zeroed private storage, a ready `sdio_card`, `AIC8800_TRANSPORT_D80_BOOTSTRAP`, at least two SDIO functions with function 2 matching `c8a1:0182` (the board's function 1 reports `c8a1:0082`, and all SDIO I/O runs on function 1 per [aicsdio.c][sdio]), 512-byte block capability, and multi-block support. `aic8800_transport_init_refusals()` returns a bitmask naming any failing prerequisite.
 
-The identification admission authorizes exactly one radio-memory write:
-`0x40` to address `0x40500058`, as required by the [published sequence][bootstrap].
-A nonzero admission-record identifier tracks that authorization. The address and
-value must match the allowlist; the encoder itself accepts no arbitrary address
-or value. Admission also requires an awake bootstrap processor, no outstanding
-debug operations or stale confirmations, and continuous exclusive ownership.
+`aic8800_transport_setup()` configures function 1 via CMD52 while preserving unrelated bits in shared CCCR registers. Original values are retained for diagnostics.
 
-Polling sends the setup write and waits for its confirmation before advancing.
-The [published message definitions][messages] declare write request `0x0402`
-and confirmation `0x0403`, each with eight parameter bytes. The confirmation
-contains fields named `memaddr` and `memdata`. The [source sender][sender] waits
-for the confirmation ID and discards its fields; it does not establish an echo
-rule or read the register back. The native decoder therefore requires the
-exact eight-byte layout and retains both fields without comparing their values.
+| Step | Register | Behavior |
+| --- | --- | --- |
+| Function-1 block size | FBR `0x110`–`0x111` | Read prior size, write 512, and read back both bytes |
+| Enable function 1 | CCCR `0x02` (`IOEx`), `0x03` (`IORx`) | Set bit 1, preserving other bits, and poll `IORx` bit 1 within the enable timeout |
+| Chip setup registers | Function 0 `0xf2`, `0xf1` | Write `0x7f` to `0xf2`. Either keep `0xf1` (`AIC8800_PAD_KEEP`) or write `0x80` (`AIC8800_PAD_WRITE_80`) |
+| Pad settling | Timer wait | Wait at least 1 ms |
+| Disable byte mode | Function 1 `0x07` | Write `1` |
+| Interrupt enables | CCCR `0x04` (`IEN`), Function 1 `0x00` | Read-modify-write mask `0x07` on both |
+| Initial wake | Function 1 `0x02`, `0x01` | Write `0x11` to reg 2 and poll reg 1 bit 4 (up to 10 reads 200 µs apart across 20 writes 100 µs apart, about 42 ms) |
 
-One outstanding operation and exclusive bootstrap ownership establish response
-correlation. The returned fields are diagnostic data, not independently verified
-register readback. Message ID or address matching cannot distinguish a stale
-confirmation from an earlier operation. A reset, power change, or ownership loss
-invalidates admission; external recovery must quiesce and dispose of the complete
-transport/card lifetime before reuse.
+Setup performs no rollback on error. Any failed register write retains card and transport ownership until external shutdown or reset.
 
-After the write confirmation and any remaining aggregate records are consumed,
-the explicit pad-write path restores function-0 `0xf1` to zero and waits at
-least one millisecond. The preservation path does not modify that register.
-The transport then reads `0x40500000` and `0x00000004` in order. It implements
-the published identification sequence within its documented protocol limits.
+## Bootstrap identity exchange
 
-## Setup retains card ownership and preserves unrelated enable bits
+`aic8800_transport_read_identity()` requires `READY` state and an explicit `struct aic8800_identity_admission` naming the fixed write (`0x40500058 = 0x40`) with a nonzero record ID, awake attestation, and no outstanding debug commands. Polling runs four ordered steps using [the identity codec](radio-codec.md).
 
-The caller must own the entire card and prepared controller exclusively.
-Shared clock, pin, power, voltage, and recovery prerequisites remain those of
-the [SDIO controller](sdio.md). The transport retains its card, controller,
-callback context, and buffers through completion or fault. Initialization needs
-zero storage and succeeds once; there is no reinitialization or disposal API.
+1. Send the padded 512-byte CMD53 setup write (`0x0402`) to fixed function-1 FIFO address `0x10` and await write confirmation `0x0403`.
+2. If `AIC8800_PAD_WRITE_80` was selected, restore function-0 `0xf1` to `0` and wait 1 ms.
+3. Read chip word `0x40500000` and subrevision word `0x00000004` via confirmed CMD53 requests.
+4. Decode revision, subrevision, and H-variant flags into `transport.identity` and enter `AIC8800_TRANSPORT_COMPLETE`.
 
-The [published function setup][sdio] and [standard SDIO operations][io] establish
-the following sequence. Every register access uses CMD52 through the card API.
-The original block size and enable-register bytes remain available for diagnosis.
+## FIFO transfers, aggregates, and soft interrupts
 
-| Operation | Native behavior |
-| --- | --- |
-| Function-1 block size, FBR `0x110`/`0x111` | Read the prior size, write 512, then read both bytes to verify it |
-| Common IOEx/IORx, `0x02`/`0x03` | Preserve existing IOEx bits, enable function 1, and poll its ready bit |
-| Function-0 `0xf2` | Write the source value `0x7f` |
-| Function-0 `0xf1` | Caller explicitly selects either preservation or the source write `0x80` |
-| Pad settling | Wait at least one millisecond in admitted clock units |
-| Function-1 `0x07` | Write `1`, matching the source's byte-mode disable setting |
-| Common IEN, `0x04` | Preserve existing bits and enable the source's master/function-1/function-2 bits with mask `0x07` |
-| Function-1 interrupt enable, `0x00` | Preserve existing bits and enable the source mask `0x07` |
+Every command write polls function-1 credit register `0x03` (each unit represents 1,536 bytes, strict less-than check) before issuing a fixed-address CMD53 write to FIFO `0x10`.
 
-The source makes the `0xf1` write conditional on a build option and a recovery
-flag. The native configuration exposes the choice instead of inferring that
-condition from card IDs. It does not raise the controller clock or change bus
-width. The one-bit initialization clock remains in use.
+Receive polling reads function-1 status register `0x04`. If bit `0x80` (soft interrupt) is set, the transport reads function-1 register `0x01`, writes it back with bit 0 cleared, and still decodes the low seven bits of the saved status. The low seven bits encode either a block count up to 112 blocks (`112 × 512 = 57,344` bytes, `AIC8800_TRANSPORT_RX_BYTES`), a short function-2 count when bit 3 is set above the byte-mode code, or byte mode (`120`, reading word count from register `0x05`, at most 512 bytes).
 
-Function-ready polling has both an overall setup deadline and the function's
-advertised enable timeout. The caller supplies ticks per millisecond, command
-timeout, and polling interval. Overflowing time calculations fail without
-continuing the operation. The pad writes and interrupt settings intentionally
-change device configuration; successful CMD52 completion is the evidence retained
-for those source-defined writes.
+One CMD53 from fixed FIFO address `0x0f` reads the entire reported aggregate into `rx[]`, matching the vendor's single `sdio_readsb` call ([sdio_io.c][io]). The configured command timeout scales by one timeout per started 4,096 bytes of transfer.
 
-The transport does not roll back setup. A register write can take effect even
-when the controller callback reports failure. Such a failure retains the request,
-prior settings, and card ownership for external recovery. Clearing the object
-would erase that ownership and is forbidden.
+## Host-awake power control and data flow control
 
-## Bootstrap requests use bounded FIFO transfers
+The transport implements the vendor's `CONFIG_SDIO_PWRCTRL` state machine for the AIC8800D80.
 
-The setup-write request contains 24 bytes; each identity-read request contains
-20 bytes. The transport zeros the 512-byte transmit block used for each
-bootstrap request before encoding it, leaving the source's required zero tail
-and block padding. It reads the function-1 credit
-register at `0x03` and waits until one 512-byte request fits within the available
-credits. The source defines each credit as 1,536 bytes and uses a strict less-than
-comparison for command submission.
+- **Runtime handoff.** Once the runtime receives and any early binding confirms, the transport executes the vendor transition (`4` to F1 reg 2, `1` to F1 reg 7, `0x11` to F1 reg 2, 5 ms wait, read F1 reg 1) before permitting Wi-Fi management startup.
+- **Sleep and wake.** After 30 ms (`POWER_IDLE_MS`) with no pending bus transfer, no outstanding command or EAPOL confirmation, and no unread receive data, the transport writes `0x02` to F1 reg 2 so the chip interface can sleep. Before the next transmit or after handling received frames, it wakes the chip by writing `0x11` to F1 reg 2 and polling reg 2 until bit 0 clears (up to 50 reads 200 µs apart, counting misses in `power.missed`).
+- **Data credit reserve and cap.** Before each data aggregate write, the transport reads F1 reg 3 directly without caching counts across transfers. It reserves 2 buffers (`DATA_RESERVE`) for commands and holds ordinary data when `credit_pool - credit_read >= AIC8800_FRAME_CAP` (64 buffers in use, one A-MPDU window). Urgent frames (ARP, ICMP, TCP ACKs marked `ahead`) bypass the 64-frame cap while still honoring the 2-buffer reserve. At the reserve, retries follow the vendor backoff (200 µs for 29 reads, 2 ms through 39, then 10 ms), interrupted immediately by a received frame or urgent frame.
+- **Stall probe and recoverable link loss.** If a data frame waits at the reserve or frame cap for `AIC8800_PROBE_AFTER_MS` (100 ms), the transport runs a one-time probe reading F1 regs 1–4, issuing a wake (`0x11`), rereading regs 1–4, and sending `MM_GET_STA_INFO_REQ`. If the frame later hits its deadline after the firmware answered that liveness probe, the transport sets `data_link_lost` so the owner can disconnect and reassociate cleanly while keeping the transport alive. If the firmware did not answer, the transport faults.
 
-CMD53 sends the block to the fixed function-1 FIFO address `0x10`. It never
-increments the FIFO address. Receive polling reads function-1 status at `0x04`;
-status values select a block count or byte-length register `0x05`. The latter
-reports words of four bytes. The source's function-2 status encoding still reads
-the function-1 FIFO, and the implementation follows that published route.
+## Single receive loop, callbacks, and event planning
 
-Receive requests use fixed FIFO address `0x0f` and whole-word lengths. Byte
-mode carries up to 512 bytes and a finite block-mode CMD53 carries up to 511
-blocks (SDIO Simplified Specification 3.00, section 5.3). The D80 status
-encoding in the vendor's `aicwf_sdio_hal_irqhandler` reports up to 112
-function-1 blocks. Setting bit 3 of a larger count either selects the short
-function-2 encoding or identifies the function-2 byte-mode marker. The
-function-1 byte-mode marker is 120. The buffer holds the largest chip report,
-112 × 512 = 57,344 bytes.
+The transport advances all attached workers inside `aic8800_transport_poll()` (or `aic8800_transport_poll_at(t, now)` when the owner already read the clock). Every poll that changes state, completes a bus step, or advances the receive cursor increments `progress`, so owners can repeat advancing polls within a bounded budget and block when idle.
 
-One CMD53 reads the complete reported aggregate. The [source receive
-path][sdio] reads the reported length with a single `sdio_readsb` call, and
-the [Linux SDIO helper][io] splits a transfer only above 511 blocks or the host's
-block-count limit, 8,192 for the Allwinner controller. Firmware acceptance of an
-aggregate drained by several separate CMD53 reads is not established, so the
-transport does not split one. The configured command timeout applies to each
-started 4,096 bytes of a receive transfer: a 10-block read gets two timeouts.
-At one bit and 400 kHz, 4,096 bytes need about 82 ms of bus time. The runtime
-lease deadline still bounds every transfer. The controller itself moves at most
-16 FIFO words per poll at one bit, or one 512-byte block at four bits, and
-requires its completion events in addition to FIFO progress.
+Incoming records in `rx[]` are dispatched directly in order without extra intermediate copies.
 
-Bit `0x80` reports a separate soft interrupt. The transport reads function 1
-register 1 and writes it back with bit 0 cleared. It then decodes the low seven
-bits of the saved status to preserve the receive count or byte-mode marker
-when both events occur together. A byte-mode length over 512 bytes or a length
-beyond the receive buffer fails before a FIFO read.
+- **Protocol confirmations.** Directed to the firmware loader, runtime binding, Wi-Fi management, security worker, or data TX confirmation handler (`aic8800_data_tx_cfm`) according to each worker's active state.
+- **Ethernet frames.** Decoded in place by `aic8800_data_rx()` and handed directly to the callback registered with `aic8800_transport_set_rx()` (or to the RSN supplicant for EAPOL). If the access point's first EAPOL message arrives between the connect indication and supplicant attachment, the transport stores it in `early_eapol[]` and replays it when security attaches.
+- **Events and diagnostics.** When a [passive dispatcher](radio-dispatch.md) is attached, scan results, station indications, and unclaimed EAPOL frames go to `dispatch_event`, while firmware prints, unsupported data, and unclaimed control messages go to `dispatch_record`. A full 4-slot event queue sets `rx_paused`, halting aggregate advancement until `aic8800_dispatch_take_event()` frees a slot. Without a dispatcher, unmatched records go to `aic8800_transport_set_unclaimed()`.
 
-Card-level interrupt generation is enabled during setup, but controller/GIC
-delivery remains disabled. The transport polls status and never acknowledges the
-controller's persistent SDIO interrupt latch. A later interrupt binding must
-coordinate acknowledgement after servicing device causes; this component does
-not install an ISR or acquire interrupt ownership from another worker.
+For event-driven owners, `aic8800_transport_card_interrupt()` marks an interrupt wake, `aic8800_transport_event_work()` reports immediate pending work, and `aic8800_transport_event_deadline()` returns the earliest credit, power-sleep, or protocol timer deadline. `aic8800_transport_attachment_ready()` reports a drained idle boundary safe for attaching security or network state.
 
-## The host wakes the chip and lets it sleep after 30 ms idle
+## Fault retention, evidence, and pinned references
 
-The transport follows the source's power control for the D80
-(`CONFIG_SDIO_PWRCTRL`). Setup ends as the firmware loader's first wake does
-(`aicsdio.c` `aicwf_sdio_wakeup`): it writes `0x11` to function 1 register 2
-and reads register 1 until bit 4 (awake) is set, at most 10 reads 200 µs apart
-per write and 20 writes 100 µs apart, about 42 ms in all, and then carries on
-either way. Once the runtime receives and any binding the firmware asked for
-during its start is confirmed, the transport writes 4 to register 2, as the
-loader does after its binding check (`aic_bsp_8800d80.c` `aicwifi_init`), and
-then repeats the Wi-Fi driver's probe (`aicwf_sdiov3_func_init`): 1 to register
-7, `0x11` to register 2, a 5 ms wait, and a read of register 1. The Wi-Fi worker
-cannot start before that sequence ends, as the vendor's Wi-Fi driver runs only
-after its loader. The record's flow section keeps whether the chip reported
-itself awake at each point.
+Any deadline expiry, backwards clock, malformed active confirmation, or unrecovered bus error transitions to `AIC8800_TRANSPORT_FAULT`, records `fail_site`, stops every attached worker and `sunxi_sdio`, and refuses all further backend access. Host sanitizer evidence lives in `docs/evidence/radio-transport.jsonl` (`tools/evidence.py table radio-transport`), and board results live in `docs/evidence/radio.jsonl`.
 
-Once the runtime runs (`aicwf_sdio_pwr_stctl`, `aicwf_sdio_wakeup` and
-`aicwf_sdio_sleep_allow` in the Wi-Fi driver), the chip counts as allowed to
-sleep.
-Before a transfer to the chip, and after a received record is handled, a host
-that let the chip sleep writes `0x11` to function 1 register 2 and reads
-register 2 until bit 0 clears: at most 50 reads 200 µs apart, 10 ms. Like the
-source, it counts as awake afterwards either way, and counts the wakes the
-chip did not clear in `power.missed`. Each bus transfer restarts a 30 ms
-timer. When it runs out with nothing to send, no command or EAPOL frame
-awaiting confirmation and no received record unread, the transport writes
-`0x02` to register 2. The timer is an owner deadline, so an idle owner sleeps
-until it rather than polling. Under steady traffic the timer never runs out
-and register 2 is not touched.
-
-## Owners repeat calls only while they advance
-
-Each poll still performs at most one host step, one next admission or one
-record parse, with clock and deadline observations before and after it. The
-transport's `progress` counter increases on a poll that changes its state or
-phase, admits or completes a host request, moves the receive cursor or held
-record, or makes controller progress such as moving FIFO words. Consuming or
-retiring a record also increases it. A poll that only waits leaves it
-unchanged: a pending host request without progress, a poll interval or
-settling delay, or a held record awaiting its consumer. An owner may therefore
-repeat polls while the counter increases and yield when it does not, without
-changing the step semantics or deadlines.
-
-In a host model whose controller completes bus work instantly, repeating polls
-while `progress` increases cuts the owner's setup and bootstrap identity sequence
-from 172 ticks to 42 and keeps every call within the controller's FIFO budget.
-This shows the removed per-step tick waits, not physical bus time. No retained
-check repeats it; see [the evidence file](evidence/radio-transport.jsonl).
-
-## Unrelated messages apply backpressure without disappearing
-
-A poll parses at most one control record from the receive aggregate. The first
-matching confirmation for the setup-write message ID or requested read address
-is copied into owned scalar storage. Both reads complete before the codec derives
-revision, H-variant status, and subrevision. Unknown revision codes remain visible, with no firmware choice.
-
-A valid unrelated response, including a duplicate confirmation, remains in the
-receive buffer. `aic8800_transport_peek` returns a borrowed view of its record and
-parameters. The consumer must copy any asynchronous work into its own storage
-before calling `aic8800_transport_consume`. Until consumption, polling does not
-advance that record, overwrite the aggregate, or submit another transfer.
-
-The remaining aggregate is parsed before the next bootstrap operation. A zero outer
-length marks the source-defined end of the aggregate. Malformed or unsupported
-records retain the aggregate and cursor in a terminal fault. No unimplemented
-message is silently acknowledged or dropped.
-
-The operation deadline continues during backpressure. On expiry, the held view
-remains available through `peek`; `consume` is refused. Partial FIFO reads retain
-the received bytes, transfer count, and controller request. Terminal polls make
-no further backend calls. After successful completion, the owned identity,
-write-confirmation fields, and read-confirmation scalars remain available in
-the transport object.
-
-## Integrated evidence and remaining work
-
-The transport has no retained integrated host check. A sanitizer run with the
-real controller, enumeration and codec implementations covered delayed function
-readiness, credit backpressure, retained unrelated responses, a 10-block
-aggregate with three 1,500-byte records read by one CMD53, an 18-block aggregate
-with a 4,604-byte print record retired by the native dispatcher, malformed and
-partial transfers, and deadline expiry with no backend access after fault. The
-changed codec and transport compile for freestanding AArch64; their only runtime
-dependency beyond the native SDIO and codec APIs is `memset`. No board
-operation, firmware selection or performance run has been done. The cases and
-figures are in [the evidence file](evidence/radio-transport.jsonl).
-
-The public record consumer observes the monotonic counter before and after
-retirement under the reentry guard, as the dispatcher-owned consumer does.
-An expired deadline, backwards clock or counter failure at admission preserves
-the held reply. Expiry on the final observation retains the retired state and
-faults the transport. Every later fault poll makes no backend calls.
-The public path adds two counter observations per retirement; it adds no
-peripheral command, receive-buffer copy or tick wait. The dispatcher-owned
-path keeps its existing observation count and A-MSDU ownership behavior.
-
-Five composed register-model cases cover valid retirement, admission expiry,
-clock regression, counter failure and late completion. Each case checks
-callback reentry refusal. The regression fails against the original consumer;
-the full transport suite passes with Clang 21 and address/undefined-behavior
-sanitizers under `~/.cache/sunstoneos/build/radio-1031/consume-after/`.
-The runner's `--case consume` selects the focused cases. Independent review
-passed; native QEMU dispatcher traffic and deadline cases also pass with RSN
-enabled. These results do not establish physical radio operation.
-
-The runner verifies its pinned reference files, including the message header
-and sender. The [firmware engine](radio-firmware.md) extends the same transport with
-1,536-byte uploads after completed identity. Physical execution still needs
-shared-resource admission, qualified recovery, controller bindings, and verified
-current bootstrap ownership. The [runtime worker](radio-runtime.md) supplies
-binding exchange and continuous receive with retained raw data/control records.
-Soft-interrupt handling, normal data traffic, sleep/wake management,
-physical binding verification and network/HCI integration remain
-outstanding. There is no board executable to submit to the physical test queue.
-
-## Pinned references
-
-All references use kernel revision
-`2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f` from the published Orange Pi source.
-Downloaded files and raw artifacts remain outside Git.
+All vendor references below come from `linux-orangepi` revision `2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f`.
 
 | Reference | SHA-256 |
 | --- | --- |
@@ -265,12 +72,8 @@ Downloaded files and raw artifacts remain outside Git.
 | `bsp/drivers/net/wireless/aic8800/aic8800_bsp/aicsdio.h` | `af520385376df1843a6e24c01cc7128a151b148fea18d73c0d20f1a345bc6571` |
 | `bsp/drivers/net/wireless/aic8800/aic8800_bsp/aic_bsp_driver.c` | `43439d69cd1c3f537ee90f50d4bc52d2a54379f41092f625ded080daacf7de6e` |
 | `bsp/drivers/net/wireless/aic8800/aic8800_bsp/aic_bsp_driver.h` | `9f72ebdd743ac0af134df50ebc36ea25876b9a361a89b82e17a4a8c2e4d918b3` |
-| `drivers/mmc/core/sdio_io.c` | `2f9db1b81f01d359faa689fb7609c04d6a9fdd7d833d16e201f74d7201e51e44` |
 | `bsp/drivers/net/wireless/aic8800/aic8800_bsp/aic_bsp_8800d80.c` | `fcf647395a7f007f22cd19f4e15dcc821e924da55b72528395a9972e5c6290e8` |
+| `drivers/mmc/core/sdio_io.c` | `2f9db1b81f01d359faa689fb7609c04d6a9fdd7d833d16e201f74d7201e51e44` |
 
 [sdio]: https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/net/wireless/aic8800/aic8800_bsp/aicsdio.c
 [io]: https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/drivers/mmc/core/sdio_io.c
-[bootstrap]: https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/net/wireless/aic8800/aic8800_bsp/aic_bsp_8800d80.c
-
-[messages]: https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/net/wireless/aic8800/aic8800_bsp/aic_bsp_driver.h
-[sender]: https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/net/wireless/aic8800/aic8800_bsp/aic_bsp_driver.c

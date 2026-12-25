@@ -1,433 +1,337 @@
 # Bluetooth LE application interface
 
-Applications can connect as a central or advertise as a peripheral. Both roles
-support LE Secure Connections. The [board checks](../bluetooth-check.md)
-demonstrate central GATT client operations
-(`1796919001405714410-6eddf6f0`) and peripheral GATT server operations
-(`1796933909321172563-ef1228c2`). The SDK also includes application-managed
-bonds and a HID-over-GATT client.
-[Radio evidence](../evidence/radio.jsonl)
+SunstoneOS applications can connect as a Bluetooth Low Energy (LE) central or
+advertise as an LE peripheral, with LE Secure Connections encryption in both
+roles. Board checks in [docs/bluetooth-check.md](../bluetooth-check.md) and
+[docs/evidence/radio.jsonl](../evidence/radio.jsonl) qualify central Generic
+Attribute Profile (GATT) client operations (`1796919001405714410-6eddf6f0`),
+peripheral GATT server operations (`1796933909321172563-ef1228c2`), encrypted
+Human Interface Device over GATT Profile (HOGP) input, and persistent bond
+storage.
 
-The declarations and calls are in [sunstone_ble.h](../../include/sunstone_ble.h).
-Classic inquiry with profile selection uses
-[`ss_classic_connect_discovered`](bluetooth-classic-api.md).
-
-Line references are to Zephyr v4.2.1 (`include/zephyr/bluetooth/`) and NimBLE
-1.8.0 (`nimble/host/include/host/`); section references are to the Bluetooth
-Core Specification 5.4.
+All public LE declarations and functions live in
+[include/sunstone_ble.h](../../include/sunstone_ble.h). Classic inquiry and
+profiles use [include/sunstone_classic.h](../../include/sunstone_classic.h)
+([bluetooth-classic-api.md](bluetooth-classic-api.md)). Reference line numbers
+below cite Zephyr v4.2.1 (`include/zephyr/bluetooth/`) and NimBLE 1.8.0
+(`nimble/host/include/host/`), and section numbers cite Bluetooth Core
+Specification 5.4.
 
 ## Requests in, events out
 
-The Bluetooth controller service performs HCI, L2CAP, ATT and Security
-Manager procedures on the radio owner task. One application task posts
-requests and consumes events. The owner uses declared buffers and stored
-values without running application callbacks.
-[Controller service](../../apps/os/bluetooth.c)
+The Bluetooth controller service runs all Host Controller Interface (HCI),
+Logical Link Control and Adaptation Protocol (L2CAP), Attribute Protocol (ATT),
+and Security Manager Protocol (SMP) state machines on the shared radio owner
+task ([apps/os/bluetooth.c](../../apps/os/bluetooth.c)). No application
+callbacks execute on the radio owner, keeping its stack usage and timing
+independent of application code.
 
-- **Requests.** Each queued call checks its arguments and posts one request. Queued operations return 1
-  once posted, 0 if busy and -1 if invalid. Read the returned event for the
-  procedure result. Bond removal waits for the owner to update the table.
-- **Events.** The service queues fixed-size records (`struct ss_ble_event`, a
-  type, a link number and a payload of at most one ATT_MTU) in a ring of the
-  size the application declares. The first task to wait or read after LE
-  declaration owns the queue across controller restarts. Main or a worker
-  can call `ss_ble_event_wait_until(until_us)` with an absolute microsecond
-  deadline. It returns 1 for a queued event, 0 on timeout or −1 on error
-  or observed shutdown. The wait reports terminal controller failure once
-  the reader has drained the queue. `ss_ble_event(&event)` takes the oldest
-  record and returns 0 if the queue is empty or another task owns it.
-  The radio owner keeps reading the controller when the ring is full.
-  Use the wait call for LE events. Notification index 0 belongs to the
-  application.
+One application task posts nonblocking requests and consumes events from a
+fixed-size ring buffer.
 
-Zephyr and NimBLE run the application's code on the host's own thread: Zephyr
-through per-object callbacks (`bt_conn_cb`, `bt_gatt_discover_func_t`), NimBLE
-through one event function per GAP procedure (`ble_gap_event_fn`,
-`ble_gap.h:1315`) whose `struct ble_gap_event` carries a type
-(`BLE_GAP_EVENT_CONNECT`, `_DISC`, `_NOTIFY_RX`, `_ENC_CHANGE`;
-`ble_gap.h:169-220`).
-This interface takes NimBLE's single tagged event stream and delivers it through
-the queue, so the radio owner's stack depth and timing never depend on the
-application.
+- **Requests.** Each request validates its arguments and queues one operation,
+  returning `1` when accepted, `0` when busy (retry after the next event), or
+  `-1` on invalid arguments or controller failure. Procedure outcomes arrive in
+  events. `ss_ble_bond_remove` is the sole blocking call because it waits for
+  the owner to erase the cached key between passes.
+- **Events.** The owner pushes `struct ss_ble_event` records (carrying an event
+  type, link index, status, and up to `SS_BLE_DATA_MAX` bytes of payload) into
+  the ring declared by the application. The first task to call
+  `ss_ble_event_wait_until` or `ss_ble_event` owns the ring across controller
+  restarts. Both the main task and worker tasks can sleep on
+  `ss_ble_event_wait_until(until_us)` using an absolute microsecond deadline.
+  It returns `1` while an event is queued, `0` on timeout, and `-1` on wrong
+  reader, observed shutdown, or terminal controller failure after the queue
+  drains. `ss_ble_event(&event)` copies and removes the oldest record,
+  returning `1` on success or `0` when empty or called by another task.
+  Notification index 0 remains reserved for the application.
+
+Zephyr dispatches per-object callbacks (`bt_conn_cb`, `bt_gatt_discover_func_t`)
+on its host thread, and NimBLE dispatches one tagged `struct ble_gap_event`
+callback per Generic Access Profile (GAP) procedure (`ble_gap.h:169-220,1315`).
+SunstoneOS adopts NimBLE's single tagged event stream and moves it across a
+ring queue so application work stays on application tasks.
+
+Declare the profile at file scope. Start from the application task once
+the radio is ready. A return of `0` means busy. Wait for readiness and
+retry within the application deadline. Stop on a negative result.
+See the [working example](../../apps/bluetooth-check/le.c) for request and event handling.
 
 ## A full ring
 
-Stopping the UART would hold every HCI event behind the one that found no room,
-including Command Complete and Disconnection Complete for every link: one slow
-reader would stall the other links, and the service's own commands would time
-out. The service therefore reads every record at once and applies the mechanism
-the specification gives each kind of event.
+Halting UART1 reads when the application event ring fills would stall every HCI
+event behind the blocked packet, including `Command Complete` and
+`Disconnection Complete` for other links, causing commands to time out. The
+radio owner therefore drains UART1 continuously and applies per-class
+backpressure rules.
 
-- **ACL data** (notifications, indications, read and discovery results)
-  waits in each link's receive store until the reader has room for its
-  events. The specification's mechanism for holding the controller is HCI
-  controller-to-host flow control (Vol 4 Part E 4.2; Host Buffer Size, Set
-  Controller To Host Flow Control and Host Number Of Completed Packets,
-  7.3.38 to 7.3.40). The controller lists all three in its supported commands
-  (octet 10, bits 5 to 7) but refuses Host Buffer Size with status 0x11
-  (Unsupported Feature or Parameter Value) for every value tried, so the
-  service does not use it. No vendor source for this controller sends the
-  command (the vendor's `aic8800_btlpm` handles sleep only, and Linux's host
-  does not use controller-to-host flow control), so the refusal has likely
-  never met a vendor host. Run `1796918557860911347-7d253014` sent three sets
-  in one session, each answered by its own Command Complete, each refused with
-  0x11:
-  - 251, 255, 1, 4: the synchronous fields as the controller's own SCO
-    buffers; refutes that a zero synchronous buffer is what it refuses;
-  - 251, 0, 2, 0: two ACL packets; refutes that a total of one is what it
-    refuses;
-  - 69, 0, 10, 0: Zephyr v4.2.1's values for a host-only build with SMP and one
-    connection (`subsys/bluetooth/host/hci_core.c`, `set_flow_control`).
-- **Without flow control** the controller sends each packet as it has it, and
-  the service copies it into the link's store at once. The store keeps room for
-  one PDU of each kind that the protocol limits to one outstanding at a time:
-  the response to this host's ATT request, an indication, the peer's ATT
-  request, the confirmation of this host's indication, a Security Manager PDU
-  and an LE signalling PDU (Vol 3 Part F 3.3.2, Part H 3.2, Part A 4). These
-  are never lost. Notifications and ATT commands, which the protocol lets the
-  peer send without limit, enter only beside that room. When it is full they
-  are dropped with all their packets, counted in the session's status, and the
-  link's next `NOTIFICATION` event carries the number dropped. That event can be
-  one already waiting when the drops began, so the count says how many were
-  lost, not exactly where. The store holds
-  seven PDUs of the largest size the link accepts: ATT_MTU, or 65 bytes for
-  the Security Manager if that is larger, plus the 4-byte L2CAP header. A
-  reader that needs every notification declares enough data entries for the
-  peer's bursts, or uses indications, which the peer sends one at a time.
-- **Advertising reports** are lossy by nature: one that finds no free entry is
-  dropped, and the next `SCAN_REPORT` or `SCAN_DONE` event carries the number
-  dropped.
-- **Link and procedure events** have reserved entries. Each link reserves
-  one entry per kind for connection, disconnection, parameter change,
-  parameter request, parameter update completion and transport change.
-  The service queues one event of each kind until the reader takes it.
-  The link releases its number after the reader takes its terminal event,
-  either `DISCONNECTED` or a failed `CONNECTED`. The ring also reserves
-  one entry for scan completion and, for peripheral declarations, two
-  entries for advertising start and completion. A secure declaration
-  adds one entry per link for each of pairing prompt, encryption result
-  and bond update.
+- **Asynchronous Connection-Less (ACL) data.** Bluetooth Core 5.4 Vol 4 Part E
+  §§4.2 and 7.3.38 through 7.3.40 define controller-to-host flow control via
+  `HCI Host Buffer Size`. Although the AIC8800D80 lists those commands in its
+  supported-commands bitmap (octet 10, bits 5 through 7), board run
+  `1796918557860911347-7d253014` confirmed that the controller refuses `HCI
+  Host Buffer Size` with status `0x11` (Unsupported Feature or Parameter Value)
+  for three distinct parameter sets (matching its own SCO buffers `251, 255, 1,
+  4`, two ACL packets `251, 0, 2, 0`, and Zephyr's `69, 0, 10, 0`). The service
+  therefore relies on per-link receive stores without HCI receive credits.
+- **Per-link receive store without HCI flow control.** Each link allocates
+  room for seven Protocol Data Units (PDUs) of size `max(att_mtu, 65) + 4`
+  bytes. Six slots guarantee space for the six protocol classes that allow at
+  most one outstanding PDU at a time (ATT response, peer indication, peer ATT
+  request, indication confirmation, SMP PDU, and LE signalling PDU, per Core
+  5.4 Vol 3 Part F §3.3.2, Part H §3.2, and Part A §4), so those are never
+  dropped. Unbounded peer streams (notifications and ATT Write Commands) share
+  remaining space and are dropped when full, incrementing the link overflow
+  count and reporting lost notifications in `event.dropped` on the next
+  `SS_BLE_EVENT_NOTIFICATION`. Because that event may already have been waiting
+  when overflow began, `dropped` gives the count lost without pinpointing exact
+  sequence positions. Applications that require lossless delivery size `events`
+  for peer bursts or use confirmed indications.
+- **Advertising reports.** Reports arriving when data ring entries are full are
+  dropped and counted in `event.dropped` on the next `SS_BLE_EVENT_SCAN_REPORT`
+  or `SS_BLE_EVENT_SCAN_DONE`.
+- **Reserved link and procedure entries.** Beyond the declared `events` data
+  slots, the ring automatically adds `SS_BLE_LINK_EVENTS` (6) reserved slots
+  per link (connection, disconnection, parameter update, parameter request,
+  parameter update completion, and transport change), 1 slot for `SCAN_DONE`,
+  2 slots for `ADV_STARTED` and `ADV_DONE` when `SS_BLE_PERIPHERAL` is set, and
+  `SS_BLE_SECURITY_EVENTS` (3) slots per link (prompt, encrypted, bonded) when
+  security is enabled. A link index becomes reusable only after the application
+  reads its terminal `DISCONNECTED` or failed `CONNECTED` event.
 
 ## Declaration
 
-The OS starts Bluetooth during initialization when the image links `ss_ble`.
-The declaration macro defines that constant and allocates storage for its
-links, events and unique scan table.
-
-An application configured for a runtime declaration calls
-`ss_bluetooth_declare` from its main task before controller configuration.
-The controller waits for the declared LE and Classic requirements before
-opening UART1.
+Linking `ss_ble` starts Bluetooth automatically at boot. The declaration macros
+in [include/sunstone_ble.h](../../include/sunstone_ble.h) define `ss_ble` and
+its static backing arrays. Applications that choose declarations at run time
+define `const unsigned ss_bluetooth_runtime_declaration = 1;` and call
+`ss_bluetooth_declare(le, classic)` from the main task before the controller
+opens UART1.
 
 ```c
-/* roles, links, event entries, advertisers a unique scan tells apart, ATT_MTU */
+/* roles, links, data event entries, unique scan table entries, ATT_MTU */
 SS_BLE_DECLARE(SS_BLE_CENTRAL, 2, 64, 256, 247);
 ```
 
-- **links:** connections at once; each has its own state, receive store and
-  transmit frames in the declared storage. Each link holds four ATT transmit
-  frames: one reserved for ATT server responses and indication confirmations,
-  and three pipelined for ATT client requests and server notifications so UART
-  TX stays continuously fed while controller LE ACL credits are available.
-- **events:** ring entries for data events and scan reports. The ring adds the
-  entries that link events need (previous section).
-- **scan_unique:** the table of the unique-report filter.
-- **att_mtu:** offered in Exchange MTU, 23 to 517. 517 carries the largest
-  attribute value, 512 bytes (Vol 3 Part F 3.2.9), in any ATT PDU; Linux uses
-  the same limit (`BT_ATT_MAX_LE_MTU`).
+- **`links`.** Maximum concurrent LE connections. Each link gets its own state,
+  receive store, and four ATT transmit slots (slot 1 reserved for server
+  responses and indication confirmations, and slots 0, 2, and 3 pipelined for
+  client requests and server notifications so UART1 TX stays fed while LE ACL
+  credits remain).
+- **`events`.** Ring slots for data events and scan reports, on top of the
+  automatically reserved link and procedure slots.
+- **`scan_unique`.** Capacity of the host-side duplicate-advertiser filter
+  table.
+- **`att_mtu`.** Maximum Transmission Unit offered in `Exchange MTU`, from 23
+  to `SS_BLE_ATT_MTU_MAX` (517, matching Linux `BT_ATT_MAX_LE_MTU` and carrying
+  the 512-byte maximum attribute value from Core 5.4 Vol 3 Part F §3.2.9).
 
-`SS_BLE_DECLARE_SERVER` adds the server table to the same declaration. A
-connection beyond the controller's own limit fails with status 0x09
-(Connection Limit Exceeded). LE Read Buffer Size reports packet storage and
-credits, which the links share. The application declaration sizes the link
-records. The controller decides each connection's admission. The `SS_BLE_DECLARE_SECURE` and
-`SS_BLE_DECLARE_SECURE_SERVER` variants add an IO capability and the number
-of bonds the application can store. Declare zero bonds for unbonded pairing.
+`SS_BLE_DECLARE_SERVER` attaches a GATT server attribute table and per-link
+Client Characteristic Configuration (CCC) array. `SS_BLE_DECLARE_SECURE` and
+`SS_BLE_DECLARE_SECURE_SERVER` add an input/output (IO) capability and bond
+table capacity (0 permits unbonded pairing). Opening more connections than the
+controller firmware supports fails with HCI status `0x09` (Connection Limit
+Exceeded).
 
 <a id="order-of-work"></a>
 
 ## Central
 
-- **Scan:** `ss_ble_scan(const struct ss_ble_scan *)`: passive or active,
-  interval, window and duration, and filters applied before a report is queued:
-  advertised service UUID, address, minimum RSSI, and unique reports. Unique
-  reports use the host filter keyed on address and address type, as Core 5.4
-  Vol 6 Part B 4.4.3.5 defines a duplicate; this controller's own filter forgets
-  advertisers. The filter's table comes from the declaration's `scan_unique`
-  entry count. Zephyr and NimBLE expose duplicate filtering as one flag
-  (`BT_LE_SCAN_OPT_FILTER_DUPLICATE`, `bluetooth.h:2522`; `filter_duplicates` in
-  `struct ble_gap_disc_params`, `ble_gap.h:437`), which sets the controller's
-  filter; neither header describes a host table.
-- **Connect.** `ss_ble_connect(address_type, address, params, timeout_ms, &link)`
-  assigns a link number on a successful post. `CONNECTED` reports connection
-  success and parameters or the reason for failure. `DISCONNECTED` reports the
-  reason an open link ended. `PARAMS_UPDATED` reports a change and the
-  application answers `PARAM_REQUEST` with `ss_ble_param_reply`. The service
-  unmasks the HCI LE Remote Connection Parameter Request event. In measurement
-  builds, `CONNECTED.initial_interval` and `initial_latency` come from the
-  controller's LE Connection Complete event. The `params` field contains the
-  current parameters when the service publishes `CONNECTED`, after the
-  ATT MTU exchange. A parameter update can occur between those events.
-  An application can post `ss_ble_update_params(link, parameters, timeout_ms)`
-  on an open link. A peripheral uses the Link Layer procedure when available
-  and falls back to LE signalling if the controllers lack support. See
-  Core 5.4 Vol 6 Part B §5.1.1 and Vol 3 Part A §4.20.
-  `PARAM_UPDATE_DONE` names the method and reports its result separately from the
-  connection update result and supplies the parameters the controller
-  reports after the procedure. A result the owner observes at or after the
-  caller's deadline yields a timeout. The owner disconnects if it sent the request. The
-  disconnection prevents a late response from completing another update on
-  the same handle. Incoming parameter requests retain their separate reply path.
-- **GATT client:** `ss_ble_gatt(link, const struct ss_ble_gatt_op *)` with one
-  of: discover primary services (all or by UUID), characteristics, descriptors;
-  read by handle, by UUID, or long; write with or without response; subscribe
-  and unsubscribe (a write of the Client Characteristic Configuration
-  descriptor). ATT allows one outstanding request per bearer (Vol 3 Part F
-  3.3.2), so a second request on the link returns busy. Results arrive as
-  `GATT_SERVICE`, `GATT_CHARACTERISTIC`, `GATT_DESCRIPTOR` and `GATT_VALUE`
-  events, one per entry, and `GATT_DONE` ends the operation. The service sends
-  the next request of a discovery only once the previous response's events are
-  queued, so a long discovery waits for the reader instead of filling the ring.
-  `DISCONNECTED` ends any operation on the link. Incoming
-  `NOTIFICATION` and `INDICATION` events carry the handle and value, and the
-  service confirms an indication once its event is queued. The operations follow
-  Zephyr's `bt_gatt_discover`, `bt_gatt_read`, `bt_gatt_write` and
-  `bt_gatt_subscribe` (`gatt.h:1889-2286`) and NimBLE's `ble_gattc_*`
-  (`ble_gatt.h:356-579`).
+- **Scan.** `ss_ble_scan(const struct ss_ble_scan *)` configures passive or
+  active scanning, interval and window in 0.625 ms units, duration in
+  milliseconds, and pre-queue filters for advertised service universally unique
+  identifier (UUID), peer address, minimum Received Signal Strength Indicator
+  (RSSI), and unique reporting. Setting `unique = 1` runs the host filter
+  (`drivers/bluetooth/bt_unique.c`) keyed on address and address type (plus bit
+  2 for scan responses) because the AIC8800D80's internal duplicate filter
+  evicts addresses once nearby advertisers exceed its small table. Once the
+  `scan_unique` table fills, additional advertisers pass through unfiltered and
+  increment `reports_unfiltered`.
+- **Connect and parameters.** `ss_ble_connect(address_type, address, params,
+  timeout_ms, &link)` reserves a link slot and queues connection setup.
+  `SS_BLE_EVENT_CONNECTED` reports success, agreed `ATT_MTU`, role, and current
+  parameters (plus raw `initial_interval` and `initial_latency` in measurement
+  builds), or a nonzero failure status. `SS_BLE_EVENT_DISCONNECTED` reports
+  closure. `SS_BLE_EVENT_PARAMS_UPDATED` reports applied parameter changes, and
+  `SS_BLE_EVENT_PARAM_REQUEST` lets the application reply with
+  `ss_ble_param_reply`. On an open link, `ss_ble_update_params(link, params,
+  timeout_ms)` updates parameters via the Link Layer procedure (Core 5.4 Vol 6
+  Part B §5.1.1) or LE L2CAP signalling fallback (Vol 3 Part A §4.20),
+  reporting the method and outcome in `SS_BLE_EVENT_PARAM_UPDATE_DONE`. If a
+  sent update times out, the owner disconnects the link so a late response
+  cannot collide with a future update.
+- **GATT client.** `ss_ble_gatt(link, const struct ss_ble_gatt_op *)` executes
+  primary service discovery, characteristic discovery, descriptor discovery,
+  read (including automatic `Read Blob` up to 512 bytes), read by UUID, write
+  with response, and write without response. Subscriptions write `0x0001`
+  (notify) or `0x0002` (indicate) to the characteristic's CCC descriptor (`0x2902`).
+  Because ATT permits one outstanding request per bearer (Vol 3 Part F §3.3.2),
+  a second concurrent request returns `0` (busy). Results arrive as
+  `GATT_SERVICE`, `GATT_CHARACTERISTIC`, `GATT_DESCRIPTOR`, and `GATT_VALUE`
+  events followed by `GATT_DONE`. Discovery paces the next ATT request until
+  the previous response's events fit in the ring. Incoming `INDICATION` events
+  are automatically confirmed once queued. A 30 s ATT transaction timeout
+  disconnects the link.
 
 ### Link-layer data length and PHY
 
-The radio owner reads the controller's supported commands and LE features.
-If the controller supports Data Length Extension, its LE Read Maximum Data
-Length response supplies the local transmit and receive limits. LE Read
-Buffer Size remains the independent HCI packet credit limit.
+At setup, the radio owner checks local supported commands and LE features,
+reading maximum transmit and receive octets when Data Length Extension (DLE) is
+present. On each new link, it reads remote LE features, requests the 2M
+physical layer (PHY) when both sides support it, and requests the controller's
+maximum transmit length and duration (Core 5.4 Vol 4 Part E §§7.8.3, 7.8.21,
+7.8.33, 7.8.46, 7.8.49 and Vol 6 Part B §5.2). These procedures run
+asynchronously without blocking GATT traffic, and 1M-only peers remain usable
+on 1M PHY.
 
-For a supported connection, the radio owner reads the peer's LE features,
-requests 2M only when both ends support it, and then requests the
-controller's reported transmit length and airtime. The asynchronous PHY
-procedure does not block application data. A 1M-only peer keeps the 1M PHY,
-and a refusal or timeout leaves the current connection usable. The source
-for the procedure is Core 5.4 Vol 4 Part E §§7.8.3, 7.8.21, 7.8.33, 7.8.46
-and 7.8.49 and Vol 6 Part B §5.2. The HCI command and event layout tests use
-Zephyr v4.2.1.
+`SS_BLE_EVENT_TRANSPORT` delivers `struct ss_ble_transport` with per-direction
+limits and active PHYs. A zero `length_status` indicates command acceptance,
+while the subsequent `Data Length Change` event updates effective octets and
+times.
 
-`SS_BLE_EVENT_TRANSPORT` reports the limits and PHY supplied by the
-controller, including each direction separately. Acceptance of the LE Set
-Data Length command records command status. The later Data Length Change
-event reports the effective packet lengths and times. The result can
-therefore show an accepted request with the previous effective values.
+Board run `1796982443528697982-34595b42` sustained 13.75 ms connection
+intervals with zero peripheral latency, 2M PHY, and 251-octet Data Length
+Extension in both directions while exchanging and verifying 64 KiB each way
+between the board and BlueZ (244-byte ATT payloads plus a final 144-byte
+payload). Exact 7.5 ms operation remains open because the AIC8800D80 enforces a
+13.75 ms floor.
 
-A central `bluetooth-check` run held a 13.75 ms connection interval, zero
-peripheral latency, 2M PHY and 251 link-layer octets in both directions.
-The board and BlueZ verified 64 KiB each way
-(`1796982443528697982-34595b42`). Requests for an exact 7.5 ms interval
-still need board qualification. BlueZ sends notifications and the board
-sends Write Commands. [Radio evidence](../evidence/radio.jsonl)
-The bursts use 244-byte ATT values and a final 144-byte value. Each side
-verifies the other side's data using the run's seed and sequence numbers.
-
-The host fixture's `--stream --hold-interval-ms` mode requires the specified
-interval with zero peripheral latency, 2M PHY and 251 link-layer octets in
-both directions. `--exact-7p5` selects the 7.5 ms minimum. The fixture
-declines peer proposals that change the interval or permit skipped events.
-It requests a central connection update if the interval or latency differs
-and starts both bursts after observing the required conditions. A link
-generation in the SDK events counts changes to interval, peripheral latency,
-PHY and data length. The decoder requires the start and disconnection
-generations to match even if a later update restored the initial values.
-
-The reverse-role fixture connects from BlueZ to the board's GATT service.
-The board requests 7.5 ms as a peripheral and indicates readiness after
-observing the exact interval, zero latency, 2M PHY and 251 octets in both
-directions. BlueZ acquires a Write Command socket and a notification socket
-for the two 64 KiB streams. The controller's initial and applied
-parameters, the update method and the stable stream witness are captured
-without changing adapter-wide settings. [BlueZ GATT API](https://bluez.readthedocs.io/en/latest/gatt-api/)
+In the measurement fixture, `--stream --hold-interval-ms` (or `--exact-7p5` for
+7.5 ms) declines peer updates that alter interval or latency, waits for exact
+transport criteria before starting bursts, and verifies that the link
+`timing_generation` token matches from stream start through disconnection. The
+reverse-role fixture connects BlueZ to the board's GATT server, where the board
+requests 7.5 ms as peripheral and BlueZ opens Write Command and notification
+sockets via the [BlueZ GATT API](https://bluez.readthedocs.io/en/latest/gatt-api/).
 
 ### Concurrent link fixture
 
-See the [Bluetooth board checks](../bluetooth-check.md) for the run's inputs.
-
-The concurrent LE case of `bluetooth-check` connects to a native GATT peripheral
-and an emulated BlueZ peripheral. The native `bluetooth-check` peer publishes
-a per-run nonce in its scan response. The BlueZ peer advertises a per-run
-service UUID. Both links stay open while the application posts discovery,
-read and write requests to both. Each peer supplies a separately seeded
-300-byte value. The result records overlap time, disconnection reasons,
-shared controller packet credits, and each link's initial, current and
-requested intervals. In the board run the links overlapped for 324.785 ms
-through all three operation rounds. Both started at 13.75 ms after 7.5 ms
-requests. The native peer retained that interval and the BlueZ link later
-moved to 50 ms (`1796968521972344817-dd7470ae`).
-[Radio evidence](../evidence/radio.jsonl)
+See [docs/bluetooth-check.md](../bluetooth-check.md) for inputs. Case 3 of
+`bluetooth-check` opens two simultaneous central links, one to a second native
+`bluetooth-check` peripheral (identified by a per-run scan-response nonce) and
+one to an emulated BlueZ peripheral (identified by a per-run service UUID).
+Both links overlap across three rounds of discovery, 300-byte read, and write
+operations sharing the controller's LE ACL credits. In board run
+`1796968521972344817-dd7470ae`, the two links overlapped for 324.785 ms with
+zero dropped frames. Both started at 13.75 ms after 7.5 ms requests, and the
+BlueZ link later moved to 50 ms on peer request
+([radio evidence](../evidence/radio.jsonl)).
 
 ## Peripheral
 
-**Sharing the radio with headset audio.** One radio carries LE links and the
-synchronous audio of a Classic headset. A peripheral can request latency with
-`ss_ble_update_params` to skip connection events while idle. Qualify the applied interval and latency with
-concurrent HID input and headset audio, measuring input delay and audio loss.
+**Sharing the radio with headset audio.** One radio carries both LE links and
+Classic HFP synchronous voice. An LE peripheral can request nonzero peripheral
+latency with `ss_ble_update_params` to skip idle connection events. Concurrent
+physical HID input and headset audio remain open for board qualification.
 
-**Advertising.** `ss_ble_advertise` copies the interval range and up to 31
-bytes each of advertising and scan response data. The radio owner sends
-parameters, advertising data, scan response data and enable, in that order
-(Core 5.4, Vol 4 Part E §§7.8.5–7.8.9). It reports enable or refusal in
-`ADV_STARTED` and termination in `ADV_DONE`. A connectable advertisement
-reserves a link until it stops or an incoming connection consumes it.
-Connection Complete identifies the peripheral role and implicitly disables
-legacy advertising (§7.7.65.1 and §7.8.9). The owner also issues an idempotent
-disable before releasing the procedure. A late event from an earlier procedure
-carries no advertising set identifier. If no link is reserved, the owner
-disconnects that handle. The application can advertise again after
-`ADV_DONE`. Zephyr v4.2.1 uses the same commands in
-[`le_adv_start_legacy`](https://github.com/zephyrproject-rtos/zephyr/blob/v4.2.1/subsys/bluetooth/host/adv.c)
-and supports automatic resumption. SunstoneOS exposes one explicit procedure
-at a time and serializes advertising, scanning and initiation.
+**Advertising.** `ss_ble_advertise` copies interval bounds (0.625 ms units,
+`0x0020` to `0x4000`) and up to 31 bytes each of advertising and scan-response
+data, then sends parameters, advertising data, scan response data, and enable
+(Core 5.4 Vol 4 Part E §§7.8.5 through 7.8.9). `ADV_STARTED` reports enable
+status and `ADV_DONE` reports completion. Connectable advertising reserves one
+link slot until stopped or consumed by a connection, after which the owner
+issues an idempotent disable before releasing the procedure. SunstoneOS
+serializes advertising, scanning, and connection initiation as one active GAP
+procedure at a time.
 
-**With Bluetooth Classic.** An application may declare LE and Classic services
-together, such as a keyboard (LE) and a headset (Classic). The controller has
-one command slot, one transmit slot and one event stream for both, and the
-Classic host steps them. Each received record goes to the LE host first, which
-takes its own events, acknowledgements and data; the rest are the Classic
-host's. Packet credits stay apart because the controller gives LE buffers of
-its own: LE Read Buffer Size returns a nonzero count (Core 5.4 Vol 4 Part E
-7.8.2). With a count of zero the pool would be shared, and the LE host then
-faults, because each host would count the same buffers as its own. One Number Of
-Completed Packets event can list links of both hosts, so each reads its own
-entries. At a stop the LE links end first, then the Classic host closes its
-links and resets the controller.
+**Coexistence with Bluetooth Classic.** An application can declare both LE and
+Classic services (such as an LE keyboard and a Classic headset). Both share one
+HCI command slot and H4 stream, with the Classic host stepping the transport
+and offering each record to LE first. Credits stay separate because the
+AIC8800D80 reports dedicated LE ACL buffers in `LE Read Buffer Size` (Core 5.4
+Vol 4 Part E §7.8.2). If a controller reported zero LE buffers (a shared pool),
+the LE host would fault to prevent double-counting Classic credits.
+`Number Of Completed Packets` events can list handles from both hosts, and each
+host credits only its own handles. Shutdown closes LE links before Classic
+closes its links and resets the controller.
 
-**Server table.** `SS_BLE_DECLARE_SERVER` adds the attribute table and
-per-link Client Characteristic Configuration (CCC) storage to `ss_ble`.
-Table order assigns 16-bit handles starting at one. Services declare group
-ranges, characteristic declarations point to the next value handle, and
-notify or indicate characteristics have a CCC descriptor. Other descriptors
-follow the value they describe and hold a stored value that peers only read,
-as the Report Reference of a HID report does (HID over GATT Profile 1.1
-§3.1). A peripheral
-declares a Generic Access service with its device name and appearance
-(Vol 3 Part C §12, Part F §3.2, Part G §§3.1–3.3). The radio owner responds
-to discovery, reads and writes on the fixed ATT bearer, using the negotiated
-MTU for response packing and offsets for Read Blob (Vol 3 Part F §3.4).
-The server does not support prepared writes. A protected attribute
-returns an ATT security error if the request arrived below its required
-security level. The security procedure is independent of the GATT server.
+**Server attribute table.** `SS_BLE_DECLARE_SERVER` binds a static
+`struct ss_ble_attribute` table whose 1-based handles match array positions.
+Each characteristic declaration precedes its value entry, notify or indicate
+values precede their CCC descriptor, and static read-only descriptors (such as
+HID Report Reference `0x2908`, HOGP 1.1 §3.1) follow the CCC. Peripherals
+declare a Generic Access service with device name and appearance (Core 5.4 Vol
+3 Part C §12, Part F §3.2, Part G §§3.1 through 3.3). The radio owner answers
+discovery, reads, Read Blob offsets, and writes on the ATT bearer using the
+negotiated MTU, returning ATT security errors when link security is below an
+attribute's requirement. Prepared writes are unsupported.
 
-**Application access.** NimBLE 1.8.0
-[`ble_gatts_register_chr`](https://github.com/apache/mynewt-nimble/blob/nimble_1_8_0_tag/nimble/host/src/ble_gatts.c#L759)
-registers the same on-wire attribute types and dispatches values through an
-access callback. The radio owner serves SunstoneOS stored values directly.
-`ss_ble_gatt_set` posts a replacement and `VALUE_SET` confirms publication.
-A peer write queues `WRITTEN`.
-Deferred values send `READ_REQUEST` or `WRITE_REQUEST` with a reply token
-and offset. `ss_ble_gatt_reply` completes the request within the 30 s ATT
-transaction timeout (Vol 3 Part F §3.3.3). `REPLIED` marks the queued
-response. Deferred writes use Write Request.
-The link retains a request when the event ring is full. Write Commands can
-be dropped and counted under the receive-store policy above.
-
-**Server updates.** Client Characteristic Configuration (CCC) bits belong to
-the connection. They start at zero and are restored after the peer proves a
-stored long-term key (Vol 3 Part G §3.3.3.3). The owner checks the matching bit before sending
-`ss_ble_notify` or `ss_ble_indicate` and reports a refused operation in its
-completion event. Only one indication may await confirmation per link
-(Vol 3 Part F §§3.3.2, 3.4.7). Its `INDICATED` event marks confirmation.
+**Application access and server updates.** The radio owner serves stored
+attribute values directly. `ss_ble_gatt_set` updates a stored value and reports
+publication with `VALUE_SET`, while peer writes queue `WRITTEN`. Deferred
+attributes queue `READ_REQUEST` or `WRITE_REQUEST` with a unique `token` and
+`offset`, answered by `ss_ble_gatt_reply` within the 30 s ATT timeout (ending
+with `REPLIED`). CCC bits belong to each connection, start at zero, and restore
+automatically after encrypted reconnect using a stored Long-Term Key (LTK, Core
+5.4 Vol 3 Part G §3.3.3.3). `ss_ble_notify` and `ss_ble_indicate` verify the
+matching CCC bit and link security, allowing at most one unconfirmed indication
+per link until `INDICATED` arrives.
 
 ## Security
 
-The radio owner runs the Security Manager Protocol (SMP) on its fixed L2CAP
-channel. It takes complete SMP packets even while an ATT request waits for
-application queue space. The controller generates a P-256 key pair, the shared
-Diffie-Hellman key, and nonces with HCI. The host uses NimBLE's AES-CMAC
-message layouts for f4, f5, f6 and g2 (Core 5.4 Vol 3 Part H
-§§2.2.6–2.2.9 and 2.3.5.6). Bluetooth uses TinyCrypt from the Zephyr v4.2.1
-manifest, with AES schedules on the radio owner's stack. One pairing holds the
-controller's private key until it obtains the shared key. Each pairing reads
-a fresh local public key.
+The radio owner runs the Security Manager Protocol (SMP) on fixed L2CAP channel
+6, processing SMP packets even when ATT events wait on ring space. The
+controller generates P-256 key pairs, Diffie-Hellman shared keys, and nonces over
+HCI, while the host computes `f4`, `f5`, `f6`, and `g2` (Core 5.4 Vol 3 Part H
+§§2.2.6 through 2.2.9 and §2.3.5.6) using TinyCrypt AES-CMAC from Zephyr
+v4.2.1. Only LE Secure Connections with 16-byte keys are accepted.
 
-`ss_ble_secure(link, level)` requests encryption or authenticated encryption.
-The central starts pairing or uses a sufficient stored long-term key (LTK).
-The peripheral sends a Security Request so the central can make that choice.
-Secure declarations also accept peer-initiated pairing. A peripheral stops
-accepting it with `ss_ble_pairable(0)`: a Pairing Request is then answered
-with Pairing Not Supported before any key is made, while a peer with a stored
-key still encrypts. A device without a display uses it to pair only while its
-user has opened a pairing window. The declared IO
-capability and the pairing exchange select Just Works, Numeric Comparison or
-Passkey Entry. The application gets the six-digit value in `PASSKEY_DISPLAY`
-or `NUMERIC_COMPARE`. It responds to `PASSKEY_REQUEST` and `NUMERIC_COMPARE`
-with the event token in `ss_ble_security_reply`. The `ENCRYPTED` event gives
-the security level and indicates whether the link reused an LTK; if it did, the
-event carries the saved identity address, which tells the application which
-peer returned when that peer connects with a rotating private address. Pairing
-requires LE Secure Connections with a 16-byte key.
+Call `ss_ble_secure(link, level)` to request `SS_BLE_ENCRYPTED` or
+`SS_BLE_AUTHENTICATED`. Centrals start pairing or re-encrypt with a matching
+stored LTK, while peripherals send an SMP Security Request. Peripherals can
+disable incoming pairing outside user pairing windows with `ss_ble_pairable(0)`,
+answering new Pairing Requests with Pairing Not Supported (`0x05`) while still
+allowing bonded peers to re-encrypt. Declared IO capability selects Just
+Works, Numeric Comparison, or Passkey Entry. The application handles
+`PASSKEY_DISPLAY`, `PASSKEY_REQUEST`, and `NUMERIC_COMPARE` via
+`ss_ble_security_reply(link, token, accept, passkey)`. `SS_BLE_EVENT_ENCRYPTED`
+reports the achieved security level, whether a stored key was reused, and the
+peer's identity address (identifying bonded peers that connect with rotating
+Resolvable Private Addresses, RPAs).
 
-The radio owner tags each received ATT PDU with the security level at its
-first ACL fragment. A request received before encryption cannot gain the
-permissions of a request received after encryption by waiting in the queue.
+Each incoming ATT PDU is tagged with the link's security level at its first ACL
+fragment so a plaintext request queued before encryption cannot gain encrypted
+permissions later.
 
 ### The application stores bonds and CCC updates
 
-A successful `BONDED` event carries an identity address, optional Identity
-Resolving Key (IRK), LTK and security level. Later `BONDED` events carry CCC
-changes for the same bond. The application writes each record with
-`ss_ble_bond_save(fs, path, record)` in its own task. Save appends a
-versioned record and synchronizes the file. The radio owner has no file
-descriptor and issues no storage requests. The bond file contains key
-material and belongs in application-controlled storage. On the OS's volume,
-which the storage service owns, the application encodes the record with
-`ss_ble_bond_encode` and writes it through the file calls
-(`include/sunstone_storage.h`); it restores with `ss_ble_bond_decode`,
-`ss_ble_bonds_clear` and `ss_ble_bond_import`, as
-`apps/bluetooth-check/bond_store.c` does.
+A successful `SS_BLE_EVENT_BONDED` carries a `struct ss_ble_bond_record` with
+identity address, optional Identity Resolving Key (IRK), LTK, security level,
+and (on follow-up events) updated CCC bits. The application persists records
+from its own task using `ss_ble_bond_save(fs, path, record)`, which appends a
+52-byte version-1 record and syncs the file. Because the radio owner holds no
+storage handles, images using the OS storage service encode and decode records
+with `ss_ble_bond_encode` and `ss_ble_bond_decode` and read or write through
+[include/sunstone_storage.h](../../include/sunstone_storage.h), as demonstrated
+in [apps/bluetooth-check/bond_store.c](../../apps/bluetooth-check/bond_store.c).
 
-`ss_ble_bond_remove(type, address)` forgets one peer's key while other links stay up, which `ss_ble_bonds_clear` and
-`ss_ble_bond_load` cannot. The radio owner reads the table whenever a link connects or pairs, so the call posts the identity
-to the owner and waits while the owner erases the key and its CCC values between its passes over the links. The controller
-holds no key (the host answers each LTK request), so nothing there forbids it. The key of a peer whose link is open is
-refused, because that link may be restoring or saving with it. The cached table changes; a file the application keeps is the
-application's to rewrite.
-
-`ss_ble_bond_load(fs, path)` replaces the runtime table while the application
-has no active links, initiations or advertisements. The loader applies the
-last key and the later CCC records for each identity. The radio owner resolves
-a peer's resolvable private address using the cached IRKs when it connects.
-SMP still uses the addresses from the connection exchange. A matching
-identity selects the candidate LTK. Successful link encryption establishes
-that the peer also has the key. The service restores saved CCC values after
-that proof.
+`ss_ble_bond_load(fs, path)`, `ss_ble_bonds_clear()`, and
+`ss_ble_bond_import(record)` manage the cached bond table while no links,
+connection attempts, or advertisements are active. To delete one peer's cached
+key while other links remain open, call `ss_ble_bond_remove(type, address)`.
+The radio owner erases that identity and its CCC values between passes and
+refuses removal (`-1`) if a link to that peer is currently open. Callers update
+their own bond file separately. When a peer connects using a Resolvable Private
+Address, the owner resolves it against cached IRKs, selects the candidate LTK,
+and restores saved CCC values once link encryption succeeds.
 
 ## HID input through the SDK
 
-The HID-over-GATT client in `include/sunstone_hogp.h` runs in the application
-task. After the link encrypts, call `ss_hogp_start` with arrays sized for the
-HID services and input reports the application supports. Forward the link's
-Bluetooth events to `ss_hogp_event`. The client discovers HID services,
-reads each Report Map and reads Report Reference descriptors to identify
-input reports. It writes the matching CCC descriptors to subscribe in Report
-Protocol. Each input event gives the service handle, Report ID, report bytes
-and notification drop count. The application interprets the bytes against the
-Report Map. The client also runs discovery and subscription after reconnect.
+The HID-over-GATT client in [include/sunstone_hogp.h](../../include/sunstone_hogp.h)
+runs in the application task. After `SS_BLE_EVENT_ENCRYPTED` succeeds, call
+`ss_hogp_start` with caller-owned `struct ss_hogp_service` and
+`struct ss_hogp_report` arrays and forward every BLE event for that link to
+`ss_hogp_event`. The client discovers HID services, reads each Report Map
+(`SS_HOGP_MAP`), reads Report Reference descriptors to locate input reports,
+subscribes to their CCC descriptors in Report Protocol (`SS_HOGP_READY`), and
+delivers notifications as `SS_HOGP_INPUT` with service handle, Report ID,
+payload bytes, and drop count.
 
-The LE HID case of `bluetooth-check` exercises both pairing roles and HID Report
-Protocol. It saves and reloads a bond through the SDK file API on a
-RAM-backed FAT32 volume for the read-only returning session. A board run
-qualified Just Works in both roles and encrypted reconnect with the reloaded
-bond. BlueZ emulated the keyboard and mouse.
-
-The SD-write build of the fixture uses the FAT32 data partition of a scratch
-card. The pair phase creates a fresh bond file through the SDK, then
-syncs the file and unmounts and closes the card before the runner retires the
-session. The restore phase starts from FEL with a fresh runtime. It opens
-the card with writes disabled, clears the live bond table, and loads the
-same file before connecting. It requires the stored-key encryption event
-and both protected HID reports. It fails on a new bond event or any card
-write. One BlueZ fixture process retains its bond across both sessions. The
-fixture requests the 7.5 ms minimum interval in Core 5.4 Vol 6 Part B 4.5.1.
-The SD result records the negotiated interval, including peer updates.
-
-The pair and restore phases passed on port 3-3
-(`1796967804437487012-3c5ce9a9` and `1796967858319896069-d6161329`).
-The restore verified stored-key encryption, both reports and zero card
-writes. Qualify pairing, reconnect and Report Protocol on physical keyboards
-and mice. [Radio evidence](../evidence/radio.jsonl)
+Case 2 of `bluetooth-check` tests both pairing roles, in-memory bond reload,
+and HID Report Protocol against an emulated BlueZ keyboard and mouse. On a
+microSD card boot, the pairing run (`1796967804437487012-3c5ce9a9`) saved a
+52-byte bond file to the scratch card's FAT32 partition, and a fresh Allwinner boot ROM USB mode (FEL) boot
+(`1796967858319896069-d6161329`) opened the card read-only, restored encryption
+from that file, verified both protected HID reports, and performed zero card
+writes. Physical LE keyboards and mice remain open for hardware qualification
+([radio evidence](../evidence/radio.jsonl)).

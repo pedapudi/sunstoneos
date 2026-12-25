@@ -1,35 +1,21 @@
-# Radio and SSH entropy draw from the CE owner reservoir
+# Radio and SSH entropy from the Crypto Engine reservoir
 
-The CE device owner ([apps/os/ce.c](../apps/os/ce.c)) keeps a 256-byte TRNG
-reservoir and refills it from the engine. Its consumers are the Wi-Fi supplicant
-(`os_ce_entropy_bytes` is the supplicant's byte callback), the network task's
-secret and TCP words, which [apps/os/board-radio.c](../apps/os/board-radio.c)
-draws four bytes at a time into a 16-word queue, and the SSH service. The
-interface is declared in [apps/os/os.h](../apps/os/os.h):
+The Crypto Engine (CE) device owner ([apps/os/ce.c](../apps/os/ce.c)) runs on core 0, drives the A733 non-secure CE bank (`0x04603000`) at 400 MHz (`PLL_PERI0_400M`) using GIC INTID 200, and maintains a 256-byte TRNG (True Random Number Generator) reservoir refilled in 32-byte blocks (about 4 ms per block on hardware). It never touches the secure bank (`0x04603800`) or INTID 201. Its consumers are the Wi-Fi supplicant (`os_ce_entropy_bytes` supplies the supplicant callback), the network task's 16-word secret ring in [apps/os/board-radio.c](../apps/os/board-radio.c), and the SSH service.
 
-| Call | Meaning |
+The interface is declared in [apps/os/os.h](../apps/os/os.h).
+
+| Call | Behavior |
 | --- | --- |
-| `os_ce_entropy_want(task)` | Registers a consumer task, once per task (two slots). The first call starts the CE owner; the owner notifies each registered task after every refill and on a failure. |
-| `os_ce_entropy_ready()` | The engine is up, has not failed and the reservoir holds at least 128 bytes. |
-| `os_ce_entropy_failed()` | The engine failed, or its owner could not be served. |
-| `os_ce_entropy_bytes(ctx, out, n)` | All or nothing, from any task: copies `n` bytes, shifts the rest down, erases the vacated positions and wakes the owner for a refill. A refusal leaves `out` unchanged. |
-| `os_ce_entropy_stats(...)` | The owner's block, interrupt and wake counters. |
+| `os_ce_entropy_want(task)` | Registers a consumer task (up to two slots, idempotent per task). The first call starts CE bring-up. The owner notifies every registered task after each refill and on failure |
+| `os_ce_entropy_ready()` | Returns `1` when CE is up, has not failed, and the reservoir holds at least 128 bytes |
+| `os_ce_entropy_failed()` | Returns `1` when CE faulted or its owner could not be served |
+| `os_ce_entropy_bytes(ctx, out, n)` | Atomic draw callable from any task. Copies `n` bytes, shifts remaining bytes down, wipes vacated storage, and wakes the owner to refill. Returns `0` with `out` unchanged on refusal |
+| `os_ce_entropy_stats(...)` | Reads completed block, interrupt, and wait-wake counters |
 
-A draw runs in a short critical section and never touches the engine. A fault
-erases the reservoir and closes admission; later calls refuse. Reservoir capacity does not establish a sustainable
-network rate; that depends on the consumers and on the engine's service time.
+Draws run inside a short kernel critical section without touching CE hardware. On fault, the owner resets and gates CE, wipes and cleans the reservoir to DRAM, closes admission, and wakes all waiters. Sustainable draw rate depends on consumer demand and hardware block time.
 
-In images built with SAE, OpenSSL's random generator requests bytes through
-the supplicant byte callback only while a supplicant is entered: for its seed
-and nonces when it first runs, and again after a fixed number of requests
-([details](radio-security.md#openssl-supplies-the-elliptic-curve-arithmetic)).
+In builds with WPA3 SAE, OpenSSL's random generator calls the supplicant's byte callback strictly during an entered supplicant call for its initial seed, nonces, and periodic reseeds ([radio-security.md](radio-security.md#openssl-supplies-the-elliptic-curve-arithmetic)).
 
-## Bring-up source scope
+## Unqualified bring-up scope
 
-The source is for bring-up only, never for production. The engine's health
-tests run at the hardware defaults, the TRNG exposes no raw samples and no
-startup-completion counter, and no raw-source characterization has been done.
-The consumers cannot make the board's entropy physically qualified; a production
-source needs the assessment described in [security engines](security-engines.md).
-No PRNG or fallback seed exists: when the reservoir is empty a draw is refused
-and the caller fails or waits for the owner's notification.
+This entropy source is for bring-up only and is unqualified for production security. CE runs with `CE_LPC` bit 1 (double-entropy source) and hardware-default health tests, exposes neither raw noise samples nor a startup-completion counter, and lacks raw-source characterization. Production qualification requires the assessment in [security engines](security-engines.md). No PRNG or deterministic fallback exists. When the reservoir is empty, draws fail cleanly so callers wait for refill or abort.

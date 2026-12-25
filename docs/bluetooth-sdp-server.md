@@ -1,153 +1,133 @@
-# Local Bluetooth service discovery for the Audio Gateway
+# Local Bluetooth service discovery for Classic profiles
 
-The native SDP server publishes the configured Hands-Free Audio Gateway (AG)
-service, and optionally an Advanced Audio Distribution Profile (A2DP) sink, to
-an established Bluetooth peer. SDP is the Service Discovery Protocol;
-it describes services and their connection parameters. The server handles Service
-Search, Service Attribute, and combined Service Search Attribute requests over
-actual L2CAP PSM 1 channels. This document assumes familiarity with the
-[native L2CAP worker](bluetooth-l2cap.md) and Bluetooth link ownership.
-
-The implementation is [bt_sdp_server.c](../drivers/bluetooth/bt_sdp_server.c),
-with its interface in [bt_sdp_server.h](../include/bt_sdp_server.h).
-It supplies service discovery only. An advertisement does not establish pairing,
-profile compliance, hands-free control, or a voice connection.
+The native Service Discovery Protocol (SDP) server in
+[drivers/bluetooth/bt_sdp_server.c](../drivers/bluetooth/bt_sdp_server.c)
+(interface in [include/bt_sdp_server.h](../include/bt_sdp_server.h)) publishes
+immutable Classic Bluetooth service records to connected peers over incoming
+Logical Link Control and Adaptation Protocol (L2CAP) Protocol/Service
+Multiplexer (PSM) 1 channels. It answers `ServiceSearch`, `ServiceAttribute`,
+and `ServiceSearchAttribute` requests for a configured Hands-Free Profile (HFP)
+Audio Gateway (AG) plus optional Advanced Audio Distribution Profile (A2DP)
+sink (`bt_sdp_server_init`), or for a standalone Classic audio profile set
+covering A2DP sink, A2DP source, Audio/Video Remote Control Profile (AVRCP)
+target, and AVRCP controller (`bt_sdp_server_init_audio`). Publishing an SDP
+record advertises parameters only and grants no pairing, profile compliance, or
+audio authorization.
 
 ## Records describe an explicitly admitted profile
 
-The database contains the SDP server record at handle zero, one immutable AG
-record at a caller-selected handle of at least `0x10000`, and an optional A2DP
-sink record at a second, distinct handle. The server record
-contains its service class and SDP version 1.0. The AG record contains:
+Every server database includes the SDP server record at handle `0x00000000`
+(advertising SDP version 1.0) plus caller-selected immutable service records at
+distinct handles of at least `0x10000` (handle `0` omits a record).
 
-- Service classes Hands-Free Audio Gateway (`0x111f`) and Generic Audio (`0x1203`).
-- L2CAP and RFCOMM protocol descriptors, including the selected server channel.
-- Public Browse Group membership and Hands-Free profile UUID `0x111e`.
-- The caller-approved HFP version, Network value and supported-feature bitmap.
-
-The current record encoder supports HFP 1.9 syntax. The caller must establish
-that the actual AG service implements the advertised profile and owns the
-RFCOMM channel. The version is an explicit configuration input; the implementation
-does not supply a default compliance claim.
-
-Network indicates incoming-call rejection capability and equals BRSF feature
-bit 5. SDP feature bits 0–4 equal the corresponding BRSF bits, and SDP bit 5
-(wide band speech) equals BRSF bit 9 (codec negotiation). Admission rejects
-higher SDP feature bits and BRSF bits beyond 9. Super-wide speech and enhanced
-voice-recognition advertisements remain unsupported. The
-[AG engine](bluetooth-hfp.md) states which BRSF value each of its modes uses;
-with call control, Network must be 1.
-
-The sink record exists only when the caller sets `sink_handle`. It contains:
-
-- Service class Audio Sink (`0x110b`).
-- An L2CAP descriptor with PSM `0x0019` and an AVDTP descriptor with version 1.3.
-- Public Browse Group membership and the A2DP profile UUID `0x110d`, version 1.3.
-- SupportedFeatures with one or more of headphone (1), speaker (2), recorder (4)
-  and amplifier (8).
-
-The caller must run an [AVDTP sink](bluetooth-a2dp.md) that accepts PSM
-`0x0019` on every link the policy admits. The record makes no claim about
-audio rendering.
+- **HFP Audio Gateway record (`bt_sdp_server_init`, `struct bt_sdp_ag_profile`).**
+  Publishes service classes Hands-Free Audio Gateway (`0x111f`) and Generic
+  Audio (`0x1203`), L2CAP and Radio Frequency Communication (RFCOMM) protocol
+  descriptors with the chosen RFCOMM server channel, Public Browse Group
+  membership, Hands-Free profile universally unique identifier (UUID) `0x111e`
+  with caller-supplied HFP 1.9 version, `Network` capability
+  (equal to `AT+BRSF` feature bit 5), and `SupportedFeatures` (bits 0 through 4
+  matching `AT+BRSF` bits 0 through 4, and bit 5 wideband speech matching
+  `AT+BRSF` bit 9 codec negotiation). Admission rejects unsupported higher
+  feature bits, super-wideband speech, and enhanced voice recognition. The
+  caller must own the advertised RFCOMM channel and implement the advertised
+  AG capabilities ([bluetooth-hfp.md](bluetooth-hfp.md)).
+- **Optional A2DP sink record (`sink_handle` in `struct bt_sdp_ag_profile`).**
+  Publishes service class Audio Sink (`0x110b`), L2CAP PSM `0x0019` with
+  Audio/Video Distribution Transport Protocol (AVDTP) 1.3, Public Browse Group,
+  A2DP 1.3 (`0x110d`), and nonzero `SupportedFeatures` bits (headphone `1`,
+  speaker `2`, recorder `4`, amplifier `8`). The caller must run an
+  [AVDTP sink](bluetooth-a2dp.md) on PSM `0x0019` for every admitted link.
+- **Audio-only profile database (`bt_sdp_server_init_audio`, `struct
+  bt_sdp_audio_profile`).** Publishes any subset of A2DP sink (`sink_handle`),
+  A2DP source (`source_handle`), AVRCP target (`target_handle`), and AVRCP
+  controller (`controller_handle`) records at distinct handles of at least
+  `0x10000`.
 
 ## Admission reserves only incoming SDP channel generations
 
-Initialize the zero-filled server before L2CAP. Its policy callback can be chained
-beneath the RFCOMM registry's PSM callback. Because that registry shares a callback
-context with service authorization, an application can use an aggregate context
-and a small routing wrapper. No RFCOMM implementation change is required.
+Initialize a zero-filled `struct bt_sdp_server` with caller-supplied
+`struct bt_sdp_server_session` storage (`sessions`, `session_count`) before
+L2CAP starts, or on an active L2CAP worker holding no channel before incoming
+links are admitted. Install `bt_sdp_server_admit` beneath the RFCOMM registry's
+`authorize_psm` callback (using an aggregate context wrapper when chaining both
+callbacks).
 
-Other PSMs and outbound SDP delegate unchanged to the actual policy. Incoming
-PSM 1 requires exact policy success, a connected ACL generation without a flush,
-free channel capacity, and no existing server reservation for that link. Admission
-reserves L2CAP's next channel generation. The worker processes only that generation,
-link and PSM; it never adopts a channel by matching a reusable wire CID alone.
+Unrelated PSMs and outbound SDP calls delegate unchanged to the caller's
+`policy` callback. Incoming PSM 1 requires `policy` returning `1`, an active
+non-flushed Asynchronous Connection-Less (ACL) generation, free session
+capacity, and no existing server session on that link. Admission records the
+exact next L2CAP channel generation and adopts only that matching generation,
+link, and PSM.
 
-One serialized task owns the server and lower workers. Each server step advances
-the actual UART, H4, HCI, ACL and L2CAP workers, maintains bounded session state,
-and performs at most one new request or response action. Other L2CAP channels and
-unrelated HCI records remain owned by their callers. All objects, callbacks,
-contexts and lower buffers must stay alive while any ownership is retained.
+One serialized task owns the server and lower workers. Call `bt_sdp_server_step`
+to step the full lower stack or `bt_sdp_server_pump` when the shared Classic
+owner ([apps/os/bluetooth-classic.c](../apps/os/bluetooth-classic.c)) already
+stepped L2CAP. `bt_sdp_server_deadline` returns the earliest active session
+timeout for event-driven waits.
 
 ## Requests and continuations have fixed bounds
 
-Request headers and values use big-endian SDP encoding. Search patterns accept
-up to twelve UUIDs in their 16-bit, 32-bit or Bluetooth-base 128-bit forms.
-Every UUID must occur in a matching record. Attribute selectors accept up to
-64 ordered, nonoverlapping IDs or ranges. Responses contain only selected
-attributes, in ascending attribute-ID order.
+Request headers and data elements use big-endian SDP encoding. Search patterns
+accept up to 12 UUIDs in 16-bit, 32-bit, or Bluetooth-base 128-bit form,
+requiring every UUID in the pattern to appear in a matching record. Attribute
+ID lists accept up to 64 ordered, nonoverlapping IDs or ranges and return
+selected attributes in ascending ID order.
 
-Malformed requests with a complete header receive the defined error response.
-A header too short to establish its transaction identity faults that server
-session and retains the raw request. Unknown record handles, invalid syntax,
-inconsistent PDU sizes and invalid continuations have distinct error codes.
-A failed session does not discard records belonging to another session.
+Malformed requests with a complete header receive standard SDP `ErrorResponse`
+Protocol Data Units (PDUs) distinguishing unknown handles, invalid syntax,
+inconsistent PDU lengths, and invalid continuation states. A request too short
+to supply a transaction ID marks that session with `BT_SDP_SERVER_SHORT` and
+retains the raw bytes without disrupting other sessions.
 
-Attribute replies obey the negotiated remote MTU and the requested maximum byte
-count. Encoded attribute data may split across any byte boundary. Sequence lengths
-refer to the complete result. The three fixed records fit within 256 assembled bytes;
-no heap or dynamically registered record exists.
+Replies obey the smaller of the peer's negotiated L2CAP Maximum Transmission
+Unit (MTU) and the requested maximum byte count, splitting encoded attribute
+bytes at any offset while keeping complete sequence headers accurate. All configured records assemble
+within `BT_SDP_SERVER_RECORD_BYTES` (366 bytes) inside static session buffers
+with zero heap allocation.
 
-A continuation contains an opaque query identity and byte offset. Its twelve
-bytes expose no pointers or secrets. The server retains the original request
-parameters and compares every byte, excluding transaction ID and continuation.
-A continuation is valid only for that query on the admitted channel generation,
-at the expected offset, before the original query deadline. Each fresh query
-receives a new identity. Identity exhaustion refuses further queries.
-
-The server retains one pending response per session and waits for controller
-retirement before accepting its next request. Up to four sessions share the
-existing finite L2CAP pools. Further input remains under lower-layer backpressure;
-a remote peer cannot force unbounded allocations.
+A 12-byte continuation token encodes an opaque query ID and byte offset without
+exposing pointers. The server retains the original request parameters and
+verifies an exact match (ignoring transaction ID and continuation) on the same
+channel generation, at the expected offset, before `query_deadline`. Each new
+query allocates a fresh query ID, and identity exhaustion refuses further
+queries. At most one response per session awaits controller credit retirement
+at a time so remote peers cannot force unbounded memory growth.
 
 ## Deadlines preserve lower ownership
 
-The caller supplies response and complete-query intervals in microseconds.
-Each request has a bounded response interval, including controller retirement.
-Continuations share the original query bound. Accepted lower transmissions use
-the existing independent ERTX transport interval so partial UART framing can
-finish after a caller deadline. Timeout never grants permission to reuse an
-unresolved buffer or channel.
+Callers supply `response_us` (per-request bound including controller credit
+retirement) and `query_us` (total bound across continuations, with
+`query_us >= response_us`). Accepted L2CAP transmissions keep their independent
+Extended Response Timeout (`ERTX`) transport bound so partial Universal
+Asynchronous Receiver-Transmitter (UART) frames finish cleanly after caller
+expiry.
 
-Close has a separate absolute deadline. It stops new responses and waits for
-accepted response transmission to retire before issuing L2CAP disconnect.
-Only confirmed closure and retired lower leases permit channel release. Owned
-receive records can then be discarded explicitly. An uncertain lower fault keeps
-all unresolved resources pinned for external recovery.
+`bt_sdp_server_close` halts new responses under an independent close deadline,
+waits for any accepted response to retire its credits, and then disconnects the
+L2CAP channel. `bt_sdp_server_release_channel` frees the session only after
+confirmed L2CAP closure and release of all lower receive and transmit leases.
+Lower faults pin uncertain resources for external teardown.
 
 ## Validation uses the actual lower software stack
 
-The focused fixture drives incoming PSM 1 admission through the real RFCOMM
-registry and SDP callback, then sends requests through the actual UART/H4/HCI/ACL/
-L2CAP workers. Register values, peer packets and controller completions are model
-inputs. The model supplies an explicit policy for its synthetic peer; it does
-not create or qualify a pairing implementation.
+The host model drives incoming PSM 1 admission through the real RFCOMM registry
+and UART, H4, Host Controller Interface (HCI), ACL, and L2CAP workers under
+AddressSanitizer and UndefinedBehaviorSanitizer, verifying encoded AG and audio records, UUID forms,
+attribute ranges, MTU segmentation, malformed requests, continuation replay,
+query expiry, credit backpressure, short-request retention, channel release,
+and freestanding AArch64 compilation. Archived outputs live under
+`~/.cache/sunstoneos/evidence/bluetooth-sdp-server-20261016/model2/`.
 
-The composed check passes with address and undefined-behavior sanitizers. It
-compares the records with independent encoded bytes, including the sink record
-and its absence when unconfigured, and exercises UUID forms,
-attribute selection, MTU segmentation, malformed requests, continuation replay,
-query expiry and channel replacement. Controller-credit backpressure retains
-pending work; close waits for actual credit retirement. A short request remains
-retained until confirmed channel closure. The new server also compiles for
-freestanding AArch64.
-
-Executed inputs, source references, model binary and native object are retained
-under `~/.cache/sunstoneos/evidence/bluetooth-sdp-server-20261016/model2/`.
-Prior SDP client, RFCOMM, HCI and controller workloads are reused; no physical
-radio operation or performance measurement is included.
-
-The primary references are
-[Bluetooth Core 5.4, Volume 3, Part B](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-54/out/en/host/service-discovery-protocol--sdp--specification.html),
-sections 3–5, and
-[Hands-Free Profile 1.9](https://www.bluetooth.org/DocMan/handlers/DownloadDoc.ashx?doc_id=574215),
-section 6.3 and Tables 6.5–6.6. The latter PDF has SHA-256
-`56f5fcce59cc4342c38d13ed44cc87b28ce73d1f2214dc909d121c378575fa41`.
-The fixture extracts wire constants from the already pinned
-[BlueZ SDP header](https://github.com/bluez/bluez/blob/0845b8f6ef2ac004b1c953cf4fe4ca3458cd8e36/lib/sdp.h),
-retaining its license notice outside the repository. Runtime code is original;
-no BlueZ implementation is linked.
-
-Incoming ACL establishment, actual security policy, AG control, voice transport,
-audio codecs, resource bindings and physical qualification remain separate
-requirements for headset microphone capture.
+Primary specifications are
+[Bluetooth Core 5.4, Volume 3, Part B](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-54/out/en/host/service-discovery-protocol--sdp--specification.html)
+sections 3 through 5 and
+[Hands-Free Profile 1.9](https://www.bluetooth.org/DocMan/handlers/DownloadDoc.ashx?doc_id=574215)
+section 6.3 and Tables 6.5 through 6.6 (SHA-256
+`56f5fcce59cc4342c38d13ed44cc87b28ce73d1f2214dc909d121c378575fa41`), with wire
+constants checked against
+[BlueZ `lib/sdp.h`](https://github.com/bluez/bluez/blob/0845b8f6ef2ac004b1c953cf4fe4ca3458cd8e36/lib/sdp.h).
+In the integrated OS, `bt_sdp_server.c` serves A2DP, AVRCP, and HFP Audio
+Gateway records on the board against emulated peers
+([radio status](status/radio.md)), while physical headset interoperability
+remains open.

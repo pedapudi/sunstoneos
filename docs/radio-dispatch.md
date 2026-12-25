@@ -1,163 +1,38 @@
-# Native radio receive ownership and record dispatch
+# Native radio receive dispatcher
 
-The native receive dispatcher routes AIC8800 runtime records without allowing
-firmware prints, unsupported frames, or unclaimed messages to block later
-network traffic. It runs under the privileged worker that owns the transport.
-It uses the existing Wi-Fi, security, data, and RSN implementations for protocol
-completion. This document assumes familiarity with the radio transport and
-FreeRTOS task ownership.
+The receive dispatcher (`include/aic8800_dispatch.h`, `drivers/net/aic8800_dispatch.c`) is a passive FIFO sink attached to an AIC8800D80 [SDIO transport](radio-transport.md) once the runtime starts. It decouples asynchronous firmware events (scan results, station link indications, and unclaimed EAPOL frames) and unsolicited diagnostics (firmware print records, unsupported data frames, and unclaimed control messages) from the transport's single receive loop so stray records cannot stall network traffic.
 
-Native AArch64 compilation and focused emulator composition pass. Physical
-radio operation, firmware behavior, entropy, and recovery remain unqualified.
-The dispatcher does not authorize transmission, install keys, complete an
-unsupported command, or establish an association.
+## Attachment and passive FIFO architecture
 
-## One worker owns receive advancement
+`aic8800_dispatch_init()` attaches a zeroed `struct aic8800_dispatch` to a `RUNTIME`-state transport with no pending host request and a `SUNXI_SDIO_READY` controller, verifying disjoint storage. Attachment installs three hooks on the transport (`dispatch_event`, `dispatch_record`, and `dispatch_event_full`) and remains pinned for the transport's lifetime. `aic8800_dispatch_poll()` advances the underlying transport and propagates any transport fault into `d->faulted`.
 
-`aic8800_dispatch_init` claims a runtime transport through a retained owner
-identity and storage extent. Admission requires no pending controller request
-and a ready host. The object remains pinned through failure; no detach or
-reinitialization operation exists. Existing direct poll and consume calls stop
-advancing the transport after that claim.
+Inside the transport's single receive loop, each decoded record follows a fixed priority order.
 
-The dispatcher uses owner-checked transport operations to poll, inspect the
-current record, consume a published record, and retire an unclaimed record.
-Retirement checks the owner, current pointer, aligned outer extent, and remaining
-aggregate size. It observes the shared clock before and after advancing the
-cursor. A stale pointer, different owner, or guessed extent cannot retire bytes.
-
-The network adapter always creates a real dispatcher or adopts an explicitly
-configured dispatcher already owned by the same transport. The same worker
-continues to own command admission and transmit results. The socket service
-adds `SUNSTONE_NET_EVENT`, which returns one copied event under the existing
-client identity and deadline rules. Event retrieval remains available after
-network revocation so a client can receive a retained disconnect indication.
-
-The transport's finite receive lease remains in force. Qualified platform code
-must renew that lease at an admitted idle boundary while preserving awake
-ownership. Dispatch does not infer continued power, reset, or radio authority.
-
-## Routing preserves existing protocol completion
-
-The published SDIO receiver distinguishes data using type bit `0x10` and ignores
-bit 7 when selecting control subtypes. Data records contain a 60-byte hardware
-header. Control records contain a four-byte outer header followed by the declared
-payload. Both record forms advance with the source-defined four-byte alignment.
-
-The existing runtime parser handles binding first, then Wi-Fi management,
-security commands, data confirmations and Ethernet validation, and RSN EAPOL.
-The dispatcher preserves that order and each consumer's confirmation predicates.
-A command confirmation belongs to its currently waiting request; its message ID
-alone cannot complete a future request.
-
-| Record | Owning behavior |
+| Record class | Handling |
 | --- | --- |
-| Current command confirmation | Existing worker validates and completes the actual operation |
-| EAPOL accepted by the supplicant | Actual RSN receive path owns processing and its bounded deferred queue |
-| Validated ordinary Ethernet | Network adapter copies into its fixed IP pool before owned consumption |
-| Scan or station event | Dispatcher copies validated metadata and payload into its event FIFO |
-| EAPOL without an accepting supplicant | Dispatcher retains a copied EAPOL event; it grants no security authority |
-| Firmware print, unsupported data, unclaimed control | Dispatcher retains a bounded diagnostic copy and retires the record |
+| Active command confirmation | Consumed by the waiting runtime, Wi-Fi, or security worker |
+| EAPOL accepted by active supplicant | Delivered directly to the RSN supplicant ([radio-security.md](radio-security.md)) |
+| Validated ordinary Ethernet frame | Delivered in place to the transport `rx_cb` callback ([radio-data.md](radio-data.md)) |
+| Scan result, station event, or unclaimed EAPOL | Copied into the 4-slot `events[]` FIFO via `aic8800_dispatch_push_event()` |
+| Firmware print, unsupported data, unclaimed or malformed-unclaimed control | Copied (up to 4,096 bytes) into the 4-slot `records[]` diagnostic FIFO via `aic8800_dispatch_push_record()` and retired |
 
-The event queue holds four records in receive order. Each event has a monotonically
-increasing sequence and the association generation observed during copying.
-Scan frames and station indications retain their complete validated payloads.
-Pointer members in copied metadata are null; payload bytes belong to the event.
+## Event backpressure and diagnostic retirement
 
-A full event queue keeps the next event in the transport and applies backpressure.
-Deadlines still advance. If the operation expires, its raw bytes and resource
-ownership remain retained. Event retrieval can release queued copies after fault;
-a validated terminal event is copied when space becomes available, without
-consuming the failed raw record. No event can reopen a revoked network generation.
+- **Event FIFO (`AIC8800_DISPATCH_EVENTS = 4`).** Each copied `struct aic8800_dispatch_event` carries a monotonic `sequence`, the active `association_generation`, validated metadata (with raw pointers nulled because payload bytes now live inside `payload[1514]`), and payload length. When all four slots are full, `dispatch_event_full()` returns true and the transport sets `rx_paused`, halting further receive reads while deadlines keep advancing. Calling `aic8800_dispatch_take_event()` copies out the oldest event, zeroes its slot, and clears `rx_paused`. Queued events remain readable after a fault so the owner can inspect a terminal disconnect indication.
+- **Diagnostic FIFO (`AIC8800_DISPATCH_RECORDS = 4`).** Each `struct aic8800_dispatch_record` stores up to `AIC8800_DISPATCH_RECORD_BYTES` (4,096 bytes) and sets `truncated` if the original record was longer. If all four diagnostic slots are occupied, new diagnostic records still retire and increment the saturating `discarded_diagnostics` counter so unsolicited firmware prints never block data traffic. The dispatcher also tracks the last eight unclaimed message IDs in `recent_ids[8]`, total `retired_records`, and `unclaimed_scan_results` (`0x1004` records retired without an event). Diagnostic payloads are never printed because raw radio frames can carry sensitive data.
 
-## Unclaimed records cannot complete an operation
+## Unambiguous claim checking
 
-The dispatcher distinguishes an unclaimed message from an ambiguous response.
-A complete command header supplies the message ID and declared parameter length.
-The dispatcher asks each worker whether it takes that message in its current
-state (`aic8800_runtime_takes`, `aic8800_security_takes`, `aic8800_wifi_takes`)
-before deciding whether retirement is permitted. Each worker's response handler
-applies the same function, so a message the dispatcher claims is one the worker
-consumes, holds as an event or stops on. A claimed message that is none of these
-still faults the dispatcher, and the record's transport trace names the line of
-that fault.
+Before retiring an unclaimed control message, the transport queries `aic8800_runtime_takes()`, `aic8800_security_takes()`, and `aic8800_wifi_takes()` so no message belonging to a waiting operation can be discarded. Each worker's response handler uses the exact same predicate. A malformed inner message retires as `AIC8800_DISPATCH_MALFORMED_UNCLAIMED` only when its outer boundary and header fields prove no active operation owns it. Truncated outer records, ambiguous headers, and malformed active confirmations fault the transport immediately without searching for a guessed next header.
 
-Valid foreign-VIF and duplicate scan or station indications follow the existing
-Wi-Fi consumer's ownership rules. A duplicate association indication cannot
-create another association. A repeated scan-complete indication cannot complete
-the still-pending scan request confirmation. Unsupported roaming remains
-unresolved and terminal when it cannot produce a supported event.
+## Host model and protocol references
 
-A malformed inner message may retire only when its complete outer boundary and
-sufficient identity fields prove that no active operation owns it. For example,
-a complete header with an unknown message ID and an oversized parameter length
-can retire without affecting a pending scan confirmation. A short header with
-no trustworthy identity cannot make that determination and remains terminal.
+[cmake/radio-dispatch.cmake](../cmake/radio-dispatch.cmake) builds the `radio-dispatch-model` QEMU target via [cmake/radio-model.cmake](../cmake/radio-model.cmake) and `checks/aic8800-dispatch.c` over the real FreeRTOS kernel, radio drivers, and modeled SDIO registers. It verifies retirement of foreign or duplicate scan and station indications ahead of a pending scan confirmation, ordered 5-event backpressure across the 4-slot queue, ownership checks, and terminal fault retention on malformed confirmations.
 
-Malformed active confirmations, truncated outer records, and ambiguous identities
-retain the transport fault and unresolved input. The dispatcher never searches
-for a guessed next header. Per-record validation does not assert that later
-records in the aggregate are valid before their own processing.
-
-The diagnostic queue retains copies of the first four unclaimed or unsupported
-records. A copy holds at most the first 4,096 bytes of its record and marks a
-longer record as truncated; the record itself still retires. Later diagnostic records retire with a
-saturating overflow count so diagnostic backpressure cannot stop valid traffic.
-This policy applies only after active protocol and event ownership are excluded.
-Unsupported records do not count as delivered Ethernet frames or successful
-operations. Diagnostics remain private because raw radio payloads may contain
-sensitive information; the implementation does not print them.
-
-## Focused composition exercises the changed paths
-
-The native model uses actual FreeRTOS tasks, the dispatcher, radio workers and
-the SDIO/controller register model, with no network. Its runtime, Wi-Fi and data
-workers start from a reconstructed checkpoint with the link down. The model does
-not claim physical firmware execution.
-
-The focused checks pass these behaviors:
-
-- Foreign scan results, foreign or duplicate scan completion, and stale station
-  indications retire before the actual pending scan confirmation completes.
-- Five scan results retain ordering across the four-entry event queue; finite
-  backpressure expiry preserves the fifth raw result and all copied events.
-- Different owners, stale pointers, incorrect extents, and legacy advancing APIs
-  cannot consume an adopted transport.
-- Malformed active confirmations and incomplete command identities retain a
-  terminal fault; subsequent dispatcher polls perform no backend access.
-
-No check now drives ordinary data frames through the dispatcher end to end. A
-traffic case did so with FreeRTOS+TCP: UDP exchange and RSN EAPOL receipt
-continued across firmware prints, unknown malformed messages, stale binding
-confirmations and diagnostic overflow, and a disconnect revoked network
-readiness. It was removed with that stack on 2026-12-09. The supplicant check
-still drives EAPOL through the dispatcher.
-
-Evidence for the event and fault cases lives under
-`~/.cache/sunstoneos/evidence/radio-dispatch-20261016/`, in `event-batch.json`.
-
-`cmake/radio-dispatch.cmake` builds `radio-dispatch-model` from the radio's
-driver stack through `sunstone_radio_model` (`cmake/radio-model.cmake`), which
-carries the upstream RSN sources' required per-file compile options. The runner accepts
-explicit source, compiler, emulator, and evidence paths; its emulator has no
-host network interface. The current central configure also requires the pinned
-TinyUSB source, although the dispatcher executable does not link USB code.
-
-## Published protocol references
-
-All protocol references use linux-orangepi revision
-`2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f`.
-The native dispatcher implements the byte protocol and copies no reference code.
-The referenced source remains outside Git with its existing notices.
+All protocol references come from `linux-orangepi` revision `2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f`.
 
 | Reference | SHA-256 | Relevant behavior |
 | --- | --- | --- |
-| [SDIO receive](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/net/wireless/aic8800/aic8800_fdrv/aicwf_txrxif.c) | `2c22a400aa25e38fa908d0f43313081811aa8b988641464555ed1643585e8ce4` | Record extents, subtype dispatch, and record advancement |
+| [SDIO receive](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/net/wireless/aic8800/aic8800_fdrv/aicwf_txrxif.c) | `2c22a400aa25e38fa908d0f43313081811aa8b988641464555ed1643585e8ce4` | Record extents, subtype dispatch, and advancement |
 | [Command manager](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/net/wireless/aic8800/aic8800_fdrv/rwnx_cmds.c) | `41e06e13c9ad59c244710c89abd9fd53d665739744f73323e8ed9297c11bc71a` | Waiting-command confirmation correlation |
 | [Message handlers](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/net/wireless/aic8800/aic8800_fdrv/rwnx_msg_rx.c) | `9eed44d33b2f6241171e47648ba67e5d193d0e54558fa9f878e8821afe8f9f2b` | Asynchronous handlers and firmware-print separation |
-
-Wider frame formats, additional management events, reconnection, IPv6 and
-power-mode transitions remain required work. Physical execution
-requires native radio resources, qualified entropy and firmware, RF admission,
-authorized network configuration, and independent recovery. No board operation
-or performance measurement forms part of this evidence.

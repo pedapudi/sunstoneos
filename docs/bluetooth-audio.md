@@ -1,71 +1,76 @@
 # Bluetooth headset audio over HCI
 
-The synchronous audio worker binds an established Hands-Free Profile (HFP)
-audio-gateway session to SCO or eSCO transport. It exchanges signed 16-bit
-8 kHz PCM for CVSD, or transparent H2-framed mSBC with copied 16 kHz PCM, through
-standard HCI commands and H4 UART packets. An Orange Pi Zero 3W captured
-both formats from a BlueZ Hands-Free emulator. Physical headset interoperability
-and audible playback still need qualification.
+The synchronous audio worker in [drivers/bluetooth/bt_sco.c](../drivers/bluetooth/bt_sco.c)
+(interface in [include/bt_sco.h](../include/bt_sco.h)) binds an established
+Hands-Free Profile (HFP) Audio Gateway (AG) session to a Synchronous
+Connection-Oriented (SCO) or Enhanced SCO (eSCO) audio link over standard Host
+Controller Interface (HCI) commands and H4 Universal Asynchronous
+Receiver-Transmitter (UART) packets. It transfers signed 16-bit 8 kHz
+pulse-code modulation (PCM) for Continuously Variable Slope Delta (CVSD) audio,
+or transparent H2-framed modified Sub-Band Codec (mSBC) bytes decoded to 16 kHz
+PCM. Board runs on the Orange Pi Zero 3W captured both CVSD and mSBC streams
+from an emulated BlueZ Hands-Free peer, while physical headset interoperability
+and uplink playback remain open.
 
-The Orange Pi is the audio gateway and the headset is the hands-free device.
-HFP 1.9 §4.11 permits an audio connection without an active call. Audio admission
-requires the actual AG service-level connection, retained RFCOMM/L2CAP/ACL
-identity and a current security provider. It does not change call or service
-indicators. The existing security owner must establish pairing, keys and encryption.
+The Orange Pi operates as the Audio Gateway and the headset as the Hands-Free
+unit. HFP 1.9 §4.11 permits opening an audio link without an active call, so
+audio admission requires a ready AG service-level connection, intact Radio
+Frequency Communication (RFCOMM), Logical Link Control and Adaptation Protocol
+(L2CAP), and Asynchronous Connection-Less (ACL) generations, and an active
+security proof without altering call or service indicators.
 
 ## Controller configuration precedes every connection
 
-The OS configures HFP before opening any link. It sets the HCI event mask,
-reads the connection accept timeout and enables and reads back synchronous
-flow control and erroneous-data reporting. Synchronous flow control can
-change only when the controller has no connections. A resident gateway
-enables page scan later, after the security owner configures Secure
-Connections host support. The [controller service](../apps/os/bluetooth.c)
-uses `bt_hci_configure_outgoing_audio` in
-[the HCI driver](../drivers/bluetooth/bt_hci.c).
+Before opening any link for HFP, the controller service
+([apps/os/bluetooth.c](../apps/os/bluetooth.c)) calls
+`bt_hci_configure_outgoing_audio` in
+[drivers/bluetooth/bt_hci.c](../drivers/bluetooth/bt_hci.c) to set the HCI
+event mask, read back the Connection Accept Timeout, and enable and read back
+synchronous flow control and erroneous-data reporting. Synchronous flow control
+can change only while zero connections exist. A resident HFP gateway enables
+page scan later, after the security worker configures Secure Connections host
+support.
 
-Audio admission requires reported HCI version 4.1 through 5.4, SCO and CVSD
-features, nonzero synchronous buffers, and the supported-command bits for every
-additional operation. Unsupported identity is refused before configuration
-mutation. A successful write without the matching readback cannot establish
-`synchronous_ready`.
+Admission (`bt_hci_synchronous_supported`) requires HCI version 4.1 through
+5.4, local SCO and CVSD features, nonzero synchronous buffers, and supported
+command bits for all required synchronous opcodes. Every writable setting must
+match its readback before `synchronous_ready` is set.
 
-| Operation | HCI opcode | Ownership/result |
+| Operation | HCI opcode | Ownership and result |
 | --- | --- | --- |
-| Write/read synchronous flow control | `0x0c2f` / `0x0c2e` | Complete and enabled readback before any ACL |
-| Write/read erroneous-data reporting | `0x0c5b` / `0x0c5a` | Complete and enabled readback before any ACL |
-| Read remote supported features | `0x041b` | Status followed by the matching ACL feature event |
-| Enhanced synchronous setup | `0x043d` | Status followed by synchronous Connection Complete |
-| Enhanced synchronous accept | `0x043e` | Actual incoming request, then Status and Connection Complete |
-| Reject synchronous request | `0x042a` | Actual incoming request, then Status and failed Connection Complete |
-| Disconnect | `0x0406` | Status followed by the matching synchronous disconnect event |
+| Write and read synchronous flow control | `0x0c2f` and `0x0c2e` | Command Complete with enabled readback before any ACL |
+| Write and read erroneous-data reporting | `0x0c5b` and `0x0c5a` | Command Complete with enabled readback before any ACL |
+| Read remote supported features | `0x041b` | Command Status followed by matching ACL feature event |
+| Enhanced synchronous setup | `0x043d` | Command Status followed by Synchronous Connection Complete |
+| Enhanced synchronous accept | `0x043e` | Incoming request, then Command Status and Synchronous Connection Complete |
+| Reject synchronous request | `0x042a` | Incoming request, then Command Status and failed Synchronous Connection Complete |
+| Disconnect | `0x0406` | Command Status followed by matching Disconnection Complete |
 
-Local feature bits do not establish remote capabilities. The audio worker
-queries the peer through the same HCI command owner before setup or acceptance.
-An incoming request during that query is copied and retains its response bound.
-A synchronous request that no link awaits, such as one from the headset while the
-AG sets up audio itself, is refused with Reject Synchronous Connection Request
-and reason `0x0d`, limited resources. The refusal uses no audio link identity.
-One refusal is outstanding at a time. Another unexpected request during that
-time, or a refusal that cannot be sent within the response bound, receives no
-host reply; the controller refuses it when its accept timeout expires. The
-matching failed Synchronous Connection Complete ends the refusal.
-The service admits incoming requests only when its UART classification bound
-and command response allowance fit the controller's read-back accept timeout.
-The receive budget includes FIFO trigger delay and the radio owner's
-supervision window. RTS/CTS protects the FIFO while the owner serves Wi-Fi.
-An interrupt that waits past the service bound invalidates the audio binding.
-See `configure_synchronous` in [the controller service](../apps/os/bluetooth.c).
+Because local controller features do not reveal remote headset capabilities,
+`bt_sco` queries the peer with `Read Remote Supported Features` before setup or
+acceptance. An unexpected synchronous request (for example from a peer while
+the AG is initiating setup) receives `Reject Synchronous Connection Request`
+with reason `0x0d` (limited resources), one refusal at a time, while any second
+concurrent unexpected request expires under the controller's accept timeout.
+
+Incoming synchronous requests are admitted only when UART1 classification
+latency plus the command response timeout fits under the controller's read-back
+Connection Accept Timeout (`configure_synchronous` in
+[apps/os/bluetooth.c](../apps/os/bluetooth.c)). That latency budget includes
+the four half-first-in, first-out (FIFO) buffer trigger intervals plus the 1 s
+radio task supervision window, while hardware Request to Send and Clear to Send
+(RTS/CTS) flow control protects UART1 during Wi-Fi passes. Any interrupt waiting past the service
+window faults `bt_sco` with `BT_SCO_IDENTITY` (`BT_SCO_SITE_BINDING`).
 
 ## Audio uses the standard HCI data path
 
-Enhanced setup and accept select input/output data path zero and transport-unit
-size zero, as Core 5.4 §7.1.45 requires for HCI. Both air coding formats are CVSD;
-both host coding formats are linear PCM with 16-bit two's-complement samples.
-Radio bandwidth is 8,000 octets/s in each direction; host PCM bandwidth is
-16,000 octets/s in each direction. The CVSD frame-size fields are 60 bytes.
+Enhanced setup and accept select input and output data path `0` and
+transport-unit size `0` for HCI transport (Core 5.4 Vol 4 Part E §7.1.45).
+For CVSD, both air coding formats are CVSD and both host coding formats are
+signed 16-bit two's-complement linear PCM, with 8,000 octets/s radio bandwidth,
+16,000 octets/s host PCM bandwidth, and 60-byte frame size.
 
-The fixed profiles follow HFP 1.9 §6.7:
+Fixed CVSD parameter sets follow HFP 1.9 §6.7.
 
 | Profile | Radio packets | Maximum latency | Retransmission effort |
 | --- | --- | --- | --- |
@@ -74,164 +79,128 @@ The fixed profiles follow HFP 1.9 §6.7:
 | D1 | HV3 | 5 ms | 0 |
 | D0 | HV1 | 4 ms | 0 |
 
-An ordinary CVSD link uses S1 when both controllers report eSCO. A confirmed
-terminal setup failure permits D1, then D0, when SCO is legal. A command refusal
-or uncertain timeout never enters that fallback. A security provider that
-reports AES-CCM Secure Connections requires S4 and forbids SCO fallback.
-Incoming SCO under that security mode is rejected with reason `0x0e`.
+Standard CVSD links select `S1` when both ends advertise eSCO, falling back to
+`D1` and then `D0` only after confirmed terminal setup failure when SCO is
+permitted. When the security provider reports AES-CCM Secure Connections,
+`bt_sco` requires `S4`, forbids SCO fallback, and rejects incoming SCO with
+reason `0x0e`. On `Synchronous Connection Complete`, SCO must report zero
+interval and packet lengths while eSCO must report nonzero values. Remote eSCO
+reconfiguration events update reported air-link parameters independently of HCI
+packet lengths.
 
-Successful Connection Complete must report the admitted transport and CVSD air
-format. SCO interval and radio packet lengths must be zero. An eSCO connection
-must report a nonzero interval and packet lengths. Successful remote eSCO
-reconfiguration updates the reported interval, retransmission window and packet
-lengths; these are separate from HCI packet lengths.
+Although the schematic wires the module's PCM pins to Inter-IC Sound 1 (I2S1,
+pins PG11 through PG14), vendor PCM routing commands and framing are
+unverified, so this worker uses HCI over UART1 only. Physical I2S1 PCM routing
+and Low Complexity Communication Codec super-wideband (LC3-SWB) remain
+unimplemented.
 
-The module also has wired PCM signals on I2S1 pins PG11–PG14. Board wiring and
-an enabled PCM build option do not identify the controller's routing command or
-framing. This worker therefore does not configure that physical path. Controller-specific physical PCM routing and LC3-SWB remain unimplemented.
-The Classic SDK enables mSBC with `SS_CLASSIC_HFP_WIDEBAND`. The gateway
-selects mSBC only if the Hands-Free peer offers it and negotiates the codec
-before opening audio. A confirmed eligible mSBC setup failure can fall back
-to CVSD. The radio owner decodes transparent H2-framed mSBC in 120-sample
-frames at 16 kHz. See [the SDK header](../include/sunstone_classic.h) and
-[the HFP worker](../apps/os/bluetooth-classic-hfp.c).
+Enabling `SS_CLASSIC_HFP_WIDEBAND` in [include/sunstone_classic.h](../include/sunstone_classic.h)
+negotiates transparent H2-framed mSBC (`T1`/`T2` eSCO) when both controller and
+headset support it, falling back to CVSD via `bt_sco_retry_cvsd` on confirmed
+mSBC setup refusal. [apps/os/bluetooth-classic-hfp.c](../apps/os/bluetooth-classic-hfp.c)
+decodes mSBC into 120-sample (240-byte) 16 kHz frames.
 
 ## The Classic SDK publishes microphone audio
 
-The gateway publishes `SS_CLASSIC_CONNECTED` when its service-level
-connection is ready. With `SS_CLASSIC_HFP_VOICE_RECOGNITION` enabled, the
-Hands-Free peer's `AT+BVRA` or a one-byte `ss_classic_send` activates or stops
-recognition. The owner reports the change in `SS_CLASSIC_HFP_VOICE` and
-opens or closes audio while retaining the service-level connection. Without
-that feature, the gateway opens audio when the service-level connection is
-ready.
+The HFP gateway emits `SS_CLASSIC_CONNECTED` once the service-level connection
+reaches `BT_HFP_AG_READY`. With `SS_CLASSIC_HFP_VOICE_RECOGNITION`, either the
+headset's `AT+BVRA` command or a one-byte `ss_classic_send` turns voice
+recognition on or off, emitting `SS_CLASSIC_HFP_VOICE` and opening or closing
+the synchronous audio link while keeping the RFCOMM control link alive. Without
+voice recognition, audio opens immediately with the service-level connection.
 
-Each audio connection publishes `SS_CLASSIC_AUDIO_CONFIG` with its sample
-rate before the first `SS_CLASSIC_HFP_PCM` payload. CVSD delivers the
-controller's PCM bytes and packet status. One sample may span two events.
-mSBC delivers decoded frames or a loss marker. The owner clears the mSBC
-decoder history at each audio open so the first frame cannot contain
-samples from a previous connection. When the event queue fills,
-the owner drops PCM and reports the drop count once space returns. It
-continues draining the HCI receive stream so other links can progress.
-
-The public HFP send operation controls voice activation. The gateway sends
-CVSD zero samples or valid mSBC silence while the synchronous link is open.
-The SDK provides no HFP application playback operation.
+Before the first `SS_CLASSIC_HFP_PCM` payload of each audio link, the owner
+publishes `SS_CLASSIC_AUDIO_CONFIG` with `status` equal to `8000` (CVSD) or
+`16000` (mSBC) and clears the mSBC decoder history (`bt_msbc_resync`) so no
+samples bleed across recordings. CVSD events carry raw PCM bytes and the HCI
+packet status (samples may span event boundaries), while mSBC events carry one
+decoded 7.5 ms frame or an empty loss marker. When the application event queue
+fills, the owner drops incoming PCM and emits a loss marker once space returns
+so HCI drains continuously for other links. While audio is open, the gateway
+transmits CVSD zero samples or valid 60-byte mSBC silence frames every 7.5 ms
+in the uplink direction, as the SDK exposes no HFP application playback path.
 
 ## Credits and retained records have separate owners
 
-ACL and synchronous packets use separate controller credit pools. The shared
-Number Of Completed Packets dispatcher validates every handle, duplicate and
-count in an entire event before mutating either pool. Synchronous packets
-retire only through their own handle and generation. UART acceptance does not
-return controller credits or prove peer playback.
+Synchronous packets use their own controller credit pool separate from ACL.
+The shared `Number Of Completed Packets` dispatcher validates every handle,
+duplicate, and count across the entire event before updating either pool.
+Synchronous credits retire only against their matching handle and generation.
+UART acceptance never returns controller credits or proves remote speaker
+playback.
 
-A successful disconnect returns credits for fully submitted synchronous
-packets and leaves their copied results marked `FLUSHED`. That result records
-uncertain delivery. Queued packets become `NOT_SENT`. A partially transmitted
-H4 frame makes disconnect uncertain and retains the complete stack lifetime.
-Unknown successful synchronous connections fault with their event retained.
-The link worker releases an unrelated failed completion without assigning a
-handle, and late records remain owned.
+A matched `Disconnection Complete` returns credits for `BT_SCO_SENT` packets on
+that handle (marking descriptors `BT_SCO_FLUSHED`) and marks queued packets
+`BT_SCO_NOT_SENT`. A disconnect during a partially emitted H4 frame leaves the
+controller state uncertain and retains the transport lifetime.
 
-The worker copies up to eight TX and eight RX records. TX accepts complete
-16-bit samples, with even length from 2 through the lesser of the reported
-controller capacity and 254 bytes. The caller supplies actual playback or
-silence samples. RX preserves HCI packet segmentation, including odd lengths,
-and packet status: good, possibly invalid, lost, or partly lost. The consumer
-must carry incomplete samples across packet boundaries and preserve loss
-metadata. Acquisition serials are host ordering information, not RF timestamps.
-
-When copied RX storage is full, the exact already-classified H4 record remains
-owned. Known held records acquired before a confirmed disconnect can still
-drain afterward; the disconnect serial excludes newly acquired late packets. The worker retries only those recorded serials, in order. An unrelated
-old packet cannot acquire a later audio handle merely because capacity returns.
-Generic lower record consumers must leave these synchronous records to the
-audio owner. RTS/CTS, UART service latency and buffer capacity need an actual platform
-scheduling proof; a scalar supplied by a caller does not establish it.
+`struct bt_sco` owns `BT_SCO_PACKETS` (8) transmit and 8 receive packet buffers
+of up to `BT_SCO_BYTES` (255) bytes. `bt_sco_send` accepts even lengths from 2
+to `min(mtu, 254)` bytes for CVSD, or 1 to `min(mtu, 255)` bytes for
+transparent mSBC. Incoming packets preserve HCI segmentation (including odd
+lengths) and the two-bit packet status (good, possibly invalid, lost, partly
+lost), with `acquired` recording the H4 receive serial, because the controller
+supplies no radio-frequency timestamp. When all 8 RX buffers are full, exact classified H4 record serials
+stay held in `held_rx` and drain in order as slots free, even across disconnect
+for records acquired before `Disconnection Complete`.
 
 ## The owner task retains the complete lifetime
 
-One task serializes all Bluetooth workers. Register one audio manager after
-optional configuration and ACL handoff. The manager, AG sessions, callbacks,
-security contexts and all lower backing remain alive through controller
-recovery. They must occupy disjoint storage. Public fields are read-only.
+One serialized task owns all Bluetooth workers. Register `bt_sco_init` once
+after HCI audio configuration and ACL handoff, keeping all structs, callbacks,
+and `held_rx` storage disjoint and alive through recovery. ACL invokes the
+synchronous `prepare` callback before and after HCI steps so UART transmission
+completion becomes visible before credit dispatch, and pending synchronous
+command acknowledgements block competing ACL commands.
 
-Each audio poll performs one lower step, bounded fixed-size scans and at most
-one new command or data submission. Other serialized upper workers may advance
-HCI. ACL invokes the audio preparation callback before and after HCI advancement
-so a completed synchronous UART submission becomes visible before credit
-processing. A pending synchronous acknowledgement prevents another ACL command
-from replacing its HCI ownership before classification.
+Close synchronous links before closing parent AG or ACL links. When a peer-wait
+phase (`BT_SCO_FEATURE_WAIT`, `BT_SCO_SETUP_WAIT`, `BT_SCO_DISCONNECT_QUEUED`,
+`BT_SCO_DISCONNECT_WAIT`) or sent audio packet exceeds its timeout (`BT_SCO_ANSWER_US`
+is 30 s matching the Link Manager Protocol, LMP, response timeout),
+`bt_sco_overdue` lets the Classic owner disconnect the peer's ACL link cleanly
+while leaving the HCI controller and other links running.
 
-Close the synchronous link before locally closing its parent AG or ACL.
-Security revocation, parent loss, deadline expiry and transport failure retain
-all unresolved ownership. A late observation cannot publish a usable audio
-link. Confirmed closure retains terminal TX results and received audio until
-explicit release.
+`bt_sco_reopen` reuses a closed synchronous slot on the same live AG, ACL, and
+security generation after matched local disconnection (or refused setup with no
+handle) once all copied packets are released and H4 is idle, assigning a fresh
+nonzero generation. After an ACL link closes, `bt_sco_retire` frees its closed
+synchronous slot so a subsequent ACL reconnection can open audio again. Core
+5.4 Vol 4 Part E §§4.3, 5.3, 7.7.5, and 7.7.19 guarantee that matched
+disconnection frees buffers and deletes the handle, while HFP 1.9 §§4.11.3 and
+4.12 permit closing and reopening audio under the retained codec selection.
 
-The audio worker has a bounded pool of synchronous link slots. An ordinary
-open cannot reuse a slot for the same peer. `bt_sco_reopen` can reuse a closed
-slot after a successful Disconnection Complete from either side, or after
-a refused setup that acquired no handle. When a local Disconnect waits for
-completion, that event must follow its command acknowledgment. A timeout
-with uncertain controller state cannot establish closure.
-
-Reopen requires the same live AG, ACL, security generation and controller
-binding. Every old copied TX result and RX packet must be acknowledged. Held
-H4 records, staged bytes, partial frames, active transmissions and outstanding
-commands defer admission. A successful call assigns a fresh nonzero audio
-generation without wrapping; refusal leaves the old link and output generation
-unchanged. Admission performs fixed scans and no UART access.
-
-This policy relies on the ordered H4 transport and a conforming controller.
-Core 5.4 Volume 4, Part E sections 4.3, 5.3, 7.7.5 and 7.7.19 free buffers and
-delete the handle after successful disconnect, permit handle reuse and exclude
-later completed-packet reports for that connection. Host generations cannot
-distinguish a faulty controller's stale packet after it reassigns the same
-numeric handle. HFP 1.9 section 4.12 permits releasing audio while retaining the
-service connection; section 4.11.3 permits retaining its selected codec.
-
-The focused `checks/bt-sco.py --reopen` check exercises five reopens in the
-same slot with controller handle zero. It checks old-generation refusal,
-held/copied data, partial and staged H4 data, pending commands, changed security,
-counter exhaustion, remote closure and rearm after setup refusal.
-These checks exercise controller ordering in the host model.
+`checks/bt-sco.py --reopen` exercises five consecutive reopens in one slot on
+handle 0, testing stale generation refusal, held packets, staged H4 bytes,
+pending commands, security change, counter exhaustion, remote close, and
+rearm after setup refusal.
 
 ## Source and validation scope
 
-The original Apache-2.0 runtime implements wire semantics from Bluetooth Core
-5.4, Volume 4, Part E §§5.4.3, 7.1.28, 7.1.45–46, 7.3.36–37 and 7.7.35–36,
-and HFP 1.9 §§4.11 and 6.7. Supported-command positions come from the Core HCI
-command table. It contains no copied Linux implementation code.
+`bt_sco.c` is original Apache-2.0 C implementing Bluetooth Core 5.4 Vol 4 Part
+E §§5.4.3, 7.1.28, 7.1.45 through 7.1.46, 7.3.36 through 7.3.37, and 7.7.35
+through 7.7.36 and HFP 1.9 §§4.11 and 6.7. Pinned Linux headers and
+`net/bluetooth/hci_conn.c` provide independent structure and codec reference
+checks in external host fixtures.
 
-The pinned Linux headers provide independent packed layout comparisons in the
-external fixture. Their original license notices remain with those extracts.
-The published `hci_conn.c` CVSD setup provides a second reference for codec
-fields and safe profiles. The fixture uses zero transport-unit sizes for the
-standard HCI path required by the primary specification.
+Host models compose `bt_sco.c` with the real UART, H4, configured HCI, incoming
+ACL, SDP, RFCOMM, and AG workers. On the Orange Pi Zero 3W against an emulated
+BlueZ Hands-Free peer, board runs established three milestones.
 
-The focused composition uses the actual UART, H4, configured HCI, incoming ACL,
-SDP, RFCOMM and AG workers. It covers audio configuration/readback, complete
-enhanced-command bytes, incoming and outgoing setup, security-dependent
-fallback, typed mixed credits, loss metadata, retained buffers and faults.
-The board fixture on port 3-3 received 512 contiguous 8 kHz samples of a
-500 Hz tone over CVSD, without loss in the capture window
-(`1797106130390980930-76974796`). On port 3-1, a BlueZ Hands-Free emulator
-sent two 1,024-sample 16 kHz mSBC captures. The gateway selected mSBC once,
-reopened audio for the second activation and reported no loss
-(`1797195349316149197-578dc75a`). The emulator also exercised CVSD service
-reconnect after a peer outage and peer-initiated release
-(`1797208031365862405-9ace08f4`).
-[Radio evidence](evidence/radio.jsonl) and
-[voice activation evidence](evidence/bluetooth-voice-recognition.jsonl)
+- **CVSD tone capture (`1797106130390980930-76974796`, port 3-3).** Captured
+  512 contiguous 8 kHz samples of a 500 Hz tone with zero loss in the capture
+  window.
+- **Repeated mSBC voice activations (`1797195349316149197-578dc75a`, port 3-1).**
+  Negotiated mSBC once, captured 1,024 samples at 16 kHz, closed and reopened
+  audio for a second 1,024-sample capture, and reported zero packet loss.
+- **Service reconnect (`1797208031365862405-9ace08f4`, port 3-1).** Exercised
+  CVSD reconnection after peer outage and peer-initiated release.
 
-Qualify a physical headset through pairing, activation, capture, audio close
-and reconnection on the native SDK path. Record capture loss and UART service
-delay with concurrent Wi-Fi traffic and HID input. The emulator runs establish
-neither audible playback nor the timing of a physical headset.
+See [docs/evidence/radio.jsonl](evidence/radio.jsonl) and
+[docs/evidence/bluetooth-voice-recognition.jsonl](evidence/bluetooth-voice-recognition.jsonl).
+Physical headset pairing, button activation, live microphone acoustics, uplink
+playback, and concurrent Wi-Fi plus HID timing remain open for qualification.
 
-Primary references: [Core 5.4 HCI specification](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-54/out/en/host-controller-interface/host-controller-interface-functional-specification.html),
+Primary references are the
+[Core 5.4 HCI specification](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-54/out/en/host-controller-interface/host-controller-interface-functional-specification.html),
 [HFP 1.9](https://www.bluetooth.org/DocMan/handlers/DownloadDoc.ashx?doc_id=574215),
-and the pinned [published CVSD setup](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/net/bluetooth/hci_conn.c).
+and the pinned [Linux CVSD setup](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/net/bluetooth/hci_conn.c).

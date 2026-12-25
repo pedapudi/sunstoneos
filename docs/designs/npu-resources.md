@@ -1,142 +1,248 @@
-# NPU resources: declared, admitted and reserved
+# NPU resources declared, admitted, and reserved
 
-Status: **qualified on the board** for declarations, admission, reservation, run-time graph registration, a declared number of slots (400 on the host) with a ring of depth 64 and backpressure, tensor links after the scheduler starts, and externally supplied models ([NPU status](../status/npu.md); records in [npu-resources.jsonl](../evidence/npu-resources.jsonl)). **Open:** service priority between applications, and a pool in upper memory.
+**Status.** Demonstrated on both boards for resource declarations, admission,
+pool reservation, runtime graph registration, resident queues (up to 400 slots
+on host, 31-slot ring depth 64 with backpressure on board), runtime tensor
+links, joined sequences across one and two hardware fetches, and externally
+supplied graph packs ([NPU status](../status/npu.md),
+[npu-resources.jsonl](../evidence/npu-resources.jsonl)). Multi-application
+priority scheduling and NPU pools above 4 GiB remain open.
 
-An application states what it will use of the NPU when it opens it (`ss_npu_open` with a `struct ss_npu_config`, `include/sunstone_app.h`). The operating system admits the declaration against what the NPU and the memory offer and reserves the resources at the open. An application loads graphs it hands over at run time, with no build-time list.
+An application declares its Neural Processing Unit (NPU) requirements once at
+open by calling `ss_npu_open` with a `struct ss_npu_config`
+([`include/sunstone_app.h`](../../include/sunstone_app.h)). The OS checks the
+declaration against hardware and Dynamic RAM (DRAM) limits and reserves all
+required memory upfront. Graphs are supplied at run time without rebuilding the
+OS image.
 
-## Principles
+## Design principles
 
-1. **No count of completed jobs.** A robot submits jobs for as long as it runs. An application never fails because it has run a certain number of jobs, and the declaration sets no job count. The job counters are statistics. The OS's NPU report gives the jobs an application ran in both of its count words, and the runner's check of the report (`apps/os/npu-report.py`) refuses more jobs than selected. Whether a run did all its work is a question for the application's own receipt, which checks the count against what the application set out to do:
-   - the combined CPU and NPU receipt requires 4 completed jobs, the close and overlap mask 15 (`apps/cpu-npu-concurrency/host.py`);
-   - the queue study's receipt requires each in-flight limit's job count and the link pair word for word (`queue_expectation` in `apps/npu-graphs/host.py`);
-   - the mimus encoder's receipt is exact only when `jobs_run` equals its 768 jobs and no job's output CRC is wrong (`sunstoneos/apps/npu-encoder/host.py` in mimus).
-2. **Declare, admit, reserve.** The application declares what it keeps resident and how deep its queue is. The operating system admits it only if the declaration fits the real capacity and reserves the resources at the open. A running application cannot fail on a resource it declared, and nothing is allocated on the job path, so job latency stays deterministic.
-3. **Limits come from a source.** Each fixed array or limit derives from a bound (memory, page-table entries, command space, a hardware field) or does not exist beyond memory. A compile-time array is sized from the declarations and the bound, not from a round number.
-4. **Backpressure on a full ring.** [Queue submission](../../include/sunstone_npu_queue.h) returns 0 when the producer must release a completed receipt or collect a pending sequence registration. Retry only after that step. A bad argument returns `SS_NPU_QUEUE_INVALID` even on a full ring.
+1. **No job-count quota.** An application may submit NPU jobs indefinitely
+   without declaring a job count. OS counters report completed jobs as
+   statistics. Individual test applications verify expected counts in their own
+   receipts (for example, 4 overlapped jobs in
+   `apps/cpu-npu-concurrency/host.py`, sweep totals in
+   `apps/npu-graphs/host.py`, or 768 encoder jobs in the Mimus encoder test).
+2. **Declare, admit, reserve.** The application declares resident slot count,
+   graph count, tensor bounds, links, joined sequences, and in-flight depth at
+   open. The OS verifies that the declaration fits DRAM and the 32-bit device
+   address space and reserves all tables and device pools upfront. No dynamic
+   allocation runs on the job submission path, keeping job latency predictable.
+3. **Bounds come from hardware or memory.** Every remaining limit comes from a
+   hardware field width, page-table geometry, or available memory.
+4. **Explicit backpressure on a full ring.** Calling `ss_npu_queue_submit`
+   ([`include/sunstone_npu_queue.h`](../../include/sunstone_npu_queue.h)) on a
+   full ring returns `0` so the producer releases a completed receipt or
+   collects a pending sequence registration before retrying. Invalid arguments
+   always return `SS_NPU_QUEUE_INVALID` (`-2`), even when the ring is full.
 
-## What bounds each number
+## Bounds and where they come from
 
-| Number | Where | Bound |
+| Resource | Where enforced | Governing bound |
 | --- | --- | --- |
-| Job timeout | 1 to 1,000,000 µs | The supervisor allows a one-second wait for a missing interrupt. All fetches of a joined job share that deadline. |
-| Slots, clients, queue handles | Declaration and ledger | The declared slots, graphs, tensors and links size the runtime tables. The device pool holds regions and queue storage. Kernel-owned metadata holds permissions, plans and bookkeeping outside the NPU mappings. |
-| Device addresses | 4 GiB NPU address space | Each slot needs four regions with guard pages. The address space can fill even when the ledger has free DRAM. |
-| Ring depth | the open's `in_flight` | The ring's entries are carved with its tables at the open, `in_flight` of them (`ss_npu_queue_service_tables`); no constant bounds it. A full ring is backpressure, not a limit on what can run: a blocking submit waits for a fence and a non-blocking one returns busy. The application chooses its depth, within `in_flight`, when it opens the ring. |
-| Tensors per graph | none fixed. The graph's header counts them | The header gives the input and output counts as 32-bit fields, which the decoder checks against the size of the tensor sections, so the model file bounds them. A layout's table has one entry for each tensor, the four fixed allocations and the dynamic-input allocation (`nbg_assembly_layout_entries`), is carved from the pool for the graph and the slot that holds it, and costs 12 bytes an entry, plus 24 bytes of target and about 160 of tensor record in the slot. A graph registered after prepare is bounded by the declaration: every tensor takes at least a page, so it has at most as many entries as the declared regions hold pages, and a graph with more is refused at registration. |
-| Model and operation sizes | `nbg_model_open`, `npu_runtime_register` | The decoder checks the section extents in the supplied span, using the container's field widths. The model's operation section and the slot's command allocation bound its operation count. Run-time copies also fit the declaration's `graph_bytes` and kernel memory. |
-| Command space | `A733_NPU_FETCH_BYTES` | The fetch field has 16 bits in units of eight bytes, for up to 524,280 bytes per fetch. Longer streams use aligned LINK commands between operations ([command formats](../hardware/npu-command-formats.md#command-segments)). For a resident graph, the slot holds the compiled stream and END padding rounded to a page. An application can declare a larger slot for run-time registration using `ss_npu_graph_command_bytes`. An absent or zero declaration keeps the legacy single-fetch reservation. |
-| Synchronous submit deadline | `ss_npu_run`, `npu_service_start` | The positive caller timeout bounds the hardware job. Once the OS stops, the stop's bound also limits the time available to start it. The service leaves time for controller cancellation and restart. Thermal STOP cancels a job whose deadline would consume the stop window. If the controller never acknowledges cancellation, the service retains its buffers. |
-| Pool | `construct` (`apps/os/npu.c`), at the first `ss_npu_open` | What the runtime's layout of the declaration needs (`npu_runtime_requirements_with`), taken from the ledger at the open below 4 GiB and trimmed to what the runtime places. |
-| NPU virtual address space | `a733_npu_runtime.c`, `place` | 32 bits. Regions start at `0x10000000`, each followed by a guard page. |
-| Page-table memory | `A733_NPU_MMU_MAX_BYTES` (4096 + 256 * 16384) | One 16 KiB leaf table per 16 MiB of device addresses a region touches, 256 at most. |
-| Mapped regions, registered buffers | none fixed. `A733_NPU_MMU_MAX_BYTES` bounds the tables | The builder takes the caller's list of regions, and the memory layer's tables (`a733_npu_memory_tables_bytes`) hold the sorted buffers, their groups and the builder's list for the buffers registered: 1 + 4 for each slot. The leaf tables are the one hardware bound, the 256 directory entries of 16 MiB that a 32-bit device address selects, 4 GiB. A region outside the range or an arena over `A733_NPU_MMU_MAX_BYTES` is refused. |
-| Patches | none per graph. At most the descriptor's pointer fields per operation | One NN descriptor has seven pointer fields (weights, input, output, their ends, a second input and its end: `POINTER_COUNT`, a property of the descriptor format) and one command state. The relocation writer takes any count up to the words of its destination buffer, because each destination is a distinct word. |
+| Resident job timeout | `ss_npu_queue_submit` | `1` to `1,000,000` µs (`SS_NPU_QUEUE_TIMEOUT_MAX_US`). All fetches of a joined sequence share this deadline |
+| Synchronous job timeout | `ss_npu_run`, `npu_service_start` | Any positive caller timeout in microseconds, bounded further by `os_stop_deadline_us` once an OS stop begins |
+| Slots, clients, queue handles | Declaration and memory ledger | Sized from `slots`, `graphs`, `links`, `sequences`, and `in_flight`. Device buffers come from the NPU pool while privileged bookkeeping comes from kernel-owned ledger chunks outside NPU mappings |
+| Device virtual addresses | `a733_npu_runtime.c` (`place`) | 32-bit NPU address space starting at `NPU_RUNTIME_DEVICE_BASE` (`0x10000000`). Each slot requires four regions with an unmapped 4 KiB guard page after each |
+| Ring depth | `ss_npu_queue_open` | Bounded by the declared `in_flight` count (`ss_npu_queue_service_tables`). A full ring returns backpressure |
+| Tensors per graph | `nbg_model_open`, `nbg_assembly` | 32-bit header counts verified against section byte lengths. Runtime-registered graphs must fit within the declared `tensor_bytes` page budget |
+| Model and operation sizes | `nbg_model_open`, `npu_runtime_register` | Bounded by container section extents, the declared `graph_bytes`, kernel metadata memory, and slot command capacity |
+| Command stream length | `A733_NPU_FETCH_BYTES` (`524,280` bytes) | Hardware fetch count holds 16 bits of 8-byte units per fetch. Longer streams chain segments with 64-byte-aligned forward `LINK` commands ([command formats](../hardware/npu-command-formats.md#command-segments)). Applications registering graphs at run time can override the default single-fetch slot size by defining `ss_npu_graph_command_bytes` |
+| NPU pool | `construct` in `apps/os/npu.c` | Computed by `npu_runtime_requirements_with` on first `ss_npu_open`, acquired from the memory ledger below 4 GiB |
+| NPU page-table arena | `A733_NPU_MMU_MAX_BYTES` (`4,198,400` bytes) | One 4 KiB directory plus up to 256 leaf tables of 16 KiB each (one per 16 MiB virtual block touched) |
+| Registered buffers | `a733_npu_memory_tables_bytes` | Unbounded array sized for `1 + 4 * slots` plus sequence buffers, bounded only by memory and `A733_NPU_MMU_MAX_BYTES` |
+| Descriptor relocations | `nbg_relocation.c` | Seven pointer fields per neural descriptor plus command state pointers, bounded by destination buffer length |
 
-The vendor driver has no event, semaphore or fence identifiers that limit the count of resident graphs or queued jobs; its asynchronous ring is sized by configuration (`vpmdTASK_PARALLEL_ASYNC`).
+The vendor Linux VIPLite 2 driver likewise imposes no fixed event or fence cap
+on resident graphs or queued jobs.
 
 ## Declarations
 
-The application's NPU bounds are the fields of the `struct ss_npu_config` that it passes to `ss_npu_open`:
+An application declares its NPU bounds in `struct ss_npu_config` and passes it
+to `ss_npu_open`.
 
 ```c
-static const struct ss_npu_config npu = { .slots = 2, .in_flight = 4, .graphs = 2, .links = 1,
-                                          .graph_bytes = 3145728, .tensor_bytes = 262144 };
+static const struct ss_npu_config npu = {
+    .slots = 2,
+    .in_flight = 4,
+    .graphs = 2,
+    .links = 1,
+    .graph_bytes = 3145728,
+    .tensor_bytes = 262144,
+};
 ```
 
-- **slots** is the number of graphs that run concurrently (one command buffer and one set of regions each).
-- **graphs** is the number of graphs kept resident, and `graph_bytes` bounds the size of each graph. `tensor_bytes` bounds the total of its inputs, and the total of its outputs and working memory, with each counted in whole 4 KiB pages. A graph handed over at run time is declared by its bound.
-- **links** is the number of tensors that one graph passes to another without a copy.
-- **in_flight** is the most jobs kept submitted and not yet completed.
-- **sequences** (0 for none) is the number of joined command sequences the application may register on its ring (see "Joined command sequences" below). It needs `in_flight` above 1, because only the ring runs them.
-- **pack** and **pack_bytes** (optional) name a graph pack in the application's memory (see "Graphs from the graph" below). With a pack, `graph_bytes` and `tensor_bytes` may be 0: the graphs state their own sizes.
-
-The memory the declaration needs is computed: for each slot, the command buffer, the largest constant region, the largest input and output regions among its graphs and the staging area for the largest graph, plus the page tables for the device range these use (`npu_runtime_requirements`).
+- **`slots`.** Number of graphs loaded at once (`1` for synchronous
+  `ss_npu_run`, or one per resident graph for the queue).
+- **`in_flight`.** Maximum queued jobs (`1` selects the synchronous service,
+  values greater than `1` select the resident queue).
+- **`graphs`.** Maximum number of graphs registered in the catalogue.
+- **`graph_bytes` and `tensor_bytes`.** Upper bounds on one compiled graph's
+  length and on its input or output-plus-working-pool page totals (each tensor
+  rounded up to 4 KiB pages). Both may be `0` when supplying a graph pack.
+- **`links`.** Number of zero-copy tensor edges between resident graphs
+  (resident queue only).
+- **`sequences`.** Number of joined command sequences registered via
+  `ss_npu_queue_register_sequence` (resident queue only).
+- **`pack` and `pack_bytes`.** Optional pointer and byte length of a graph pack
+  in application memory.
 
 ## Admission and reservation
 
-**Where the declaration lives.** `slots`, `in_flight` and `graphs` are required (`ss_npu_open` refuses a zero); `links` and `sequences` may be 0. The first complete open records a copy of the declaration in `apps/os/npu.c`. A later open with a different declaration is refused, because the NPU is one device with one reservation.
+`slots`, `in_flight`, and `graphs` must all be at least `1`. `links` and
+`sequences` may be `0`. The first successful `ss_npu_open` saves a copy of the
+declaration in `apps/os/npu.c`, and any subsequent open with a different
+declaration is refused because the NPU is one shared device.
 
-**Checks at the open** (`os_npu_declaration_admitted` in `apps/os/npu-declaration.c`). The first failure names the resource and is left in the first-failure record as the value of a record in group NPU:
+`os_npu_declaration_admitted` in
+[`apps/os/npu-declaration.c`](../../apps/os/npu-declaration.c) validates the
+declaration and records the first refusal code in the NPU failure note.
 
-1. a declaration with nothing in it is refused as missing; there is no default;
-2. slots: at least 1 (the pool and the device address space bound the rest, later in the open); an image without a queue has one client task and so exactly 1;
-3. in-flight depth and graphs: at least 1;
-4. the declaration against what the image links: at least the slots, graphs and links it uses.
+1. An all-zero declaration is refused (`NPU_DECLARATION_MISSING`).
+2. Synchronous mode (`in_flight == 1`) requires `slots == 1` and
+   `sequences == 0`.
+3. Resident queue mode (`in_flight > 1`) requires `links` to cover any constant
+   `ss_npu_queue_edges` linked into the image.
+4. Later in `construct` (`apps/os/npu.c`), the bootstrap task computes exact
+   requirements with `npu_runtime_requirements_with`, verifies every packed
+   graph, verifies that all regions fit the 32-bit device address space
+   (`NPU_DECLARATION_DEVICE_SPACE`), and acquires the device pool from the
+   memory ledger below 4 GiB. Any refusal returns `-1` from `ss_npu_open`.
 
-No table has a limit of its own. Two limits remain, both later in the open: the ledger must supply the reservation within
-the NPU's physical window (0x803), and the regions must fit the NPU's 32-bit device address space
-(`NPU_DECLARATION_DEVICE_SPACE`).
-
-**At the open** (`construct` in `apps/os/npu.c`, on the NPU's bootstrap task) the memory is computed from the declaration and the graphs of its pack, if any (`npu_runtime_requirements_with`). A graph that is not admissible, a device address space that the regions overflow, or a reservation that the ledger cannot supply is refused with the resource's code in the first-failure note, and the open returns -1. The pool is carved for the declared slots, the tables are built and the runtime is prepared; nothing is allocated afterwards. A queue opened deeper than the declared in-flight depth is refused at open.
-
-[The OS constructor](../../apps/os/npu.c) uses separate allocators for
-the device pool and for trusted metadata. `meta_init` connects the latter
-to the ledger. `meta_allocate` takes kernel-owned chunks as needed during
-construction. Both the application producer and the OS run at EL1.
-The NPU cannot address those chunks through its device mappings.
-[Memory model](../memory-protection.md) · [Service checks](../../checks/os-npu-service.py)
+Trusted metadata (service tables, edge tables, graph copies, and controller
+command records) comes from kernel-owned ledger chunks via `meta_allocate` in
+`apps/os/npu.c` and is never mapped into the NPU Memory Management Unit (MMU).
+Shared ring and tensor windows live in the NPU pool
+([memory protection](../memory-protection.md),
+[service checks](../../checks/os-npu-service.py)).
 
 ## The pool
 
-The pool is the DRAM that the NPU runtime reserves for its slots: per slot a command allocation, a read-only region (descriptors, coefficients, dynamic input), a read region and a write region, with an unmapped page after each. The pool also holds the page tables, the bootstrap stream and the staging area. Its size follows from the declaration.
+The NPU pool is the contiguous DRAM allocation holding all device-visible
+buffers. It contains the page-table arena, the bootstrap stream, the staging
+area, and for each slot a command allocation, read-only region (descriptors,
+coefficients, dynamic inputs), read region (inputs), and write region (outputs
+and scratch), with an unmapped 4 KiB guard page after each region.
 
-**Per-slot sizing.** When slot i holds one graph for the whole run (a queue image keeps graph i resident in slot i, `npu_runtime_bounds.per_graph`), the regions of slot i are sized from that graph alone. Otherwise every slot is sized for the largest graph, because any graph may be loaded into any slot. A graph with large scratch costs that scratch once, not in every slot. LOAD refuses a graph that does not fit the regions of its slot. A graph registered at run time needs the uniform layout, so `per_graph` and run-time capacity exclude each other. For 31 slots of add or relu the pool use is 6,291,456 bytes of 8 MiB (32,768 bytes per slot).
+**Per-slot sizing.** When a resident queue opens with a graph pack
+(`per_graph = 1`), slot `i` holds graph `i` for the entire boot and is sized
+strictly from graph `i`. A graph with a large working pool pays for that pool
+only in its own slot. When registering graphs at run time (`per_graph = 0`),
+every slot uses uniform sizing derived from `graph_bytes`, `tensor_bytes`, and
+`ss_npu_graph_command_bytes` (defaulting to one 524,288-byte fetch page span if
+unset). For 31 resident slots of `add` or `relu`, pool usage is 6,291,456 bytes
+inside an 8 MiB allocation (32,768 bytes per slot plus shared tables and
+alignment).
 
-**Placement.** On the first `ss_npu_open`, the bootstrap task sizes the pool
-with `npu_runtime_requirements_with`. Both the size and the base must be
-multiples of `NPU_RUNTIME_GROUP_BYTES` (2 MiB). The owner requests that
-alignment through `os_memory_device_acquire`. The ledger applies the NPU
-[physical limit](unified-memory.md) and keeps any stricter device alignment. A smaller pool can otherwise land on a 1 MiB boundary and fail
-`npu_runtime_prepare` even when enough space is available.
+**Placement and alignment.** Both the pool base and size must align to
+`NPU_RUNTIME_GROUP_BYTES` (2 MiB), requested through `os_memory_device_acquire`
+under the NPU's 4 GiB physical placement limit ([unified memory](unified-memory.md)).
+After placing all regions, `npu_runtime_trim_parent` records the exact used
+extent (`placed_bytes`). The page tables themselves use 40-bit physical
+addresses and must stay within one 4 GiB physical window.
 
-The application shares the pool read-write because it contains the tensor
-and ring windows. Preparation records the extent it used in `placed_bytes`.
-`npu_runtime_trim_parent` updates the recorded size without releasing memory.
-The OS publishes the range for return before the NPU can write to it.
+## Supplying graphs at open or run time
 
-- The 32-bit device address space starts at `NPU_RUNTIME_DEVICE_BASE`
-  (`0x10000000`). Each allocation includes an unmapped guard page.
-- Physical addresses have 40 bits. The page tables must fit within a
-  single 4 GiB window. This restriction applies only to the tables.
+The runtime reads every tensor dimension, data type, quantization parameter,
+and buffer requirement directly from each compiled Network Binary Graph (NBG).
+No graph is linked into the OS core and no build-time fixture list is required.
 
-## Graphs from the graph
+1. **Graph pack at open.** Setting `pack` and `pack_bytes` passes a packed
+   buffer built by `tools/npu-external-pack.py` (magic `"NMDL"`, version,
+   graph count, and per-graph offset and length table in
+   `apps/os/npu-graph-index.h`). `construct` validates the index, copies each
+   graph into kernel-owned memory, and prepares the runtime from those copies
+   so the application can reuse its buffer once `ss_npu_open` returns nonzero.
+   Because per-graph sizing matches each graph individually, the 80-graph
+   encoder pack fits in 32 MiB instead of the 118 MiB required by uniform
+   bounds. Deduplicated weight-sharing copy entries require `per_graph` queue
+   slots and are refused in synchronous mode (`0x816`).
+2. **Runtime graph registration.** Leaving `pack` null reserves capacity for
+   `graphs` runtime registrations bounded by `graph_bytes`, `tensor_bytes`, and
+   `ss_npu_graph_command_bytes` (sized from the largest `command` entry in
+   `tools/npu_graph_layout.py`). Calling
+   `ss_npu_register_graph(bytes, size, &index)` copies the graph into kernel
+   memory, validates structure, commands, and relocations, verifies fit against
+   the reserved slot bounds, and publishes the entry with release ordering. An
+   empty metadata chunk from a rejected registration is returned to the ledger.
 
-The runtime takes every fact about a graph from the graph itself: tensor counts, shapes, formats and quantization through `nbg_model_tensor`, operation counts and sizes through the loader's layout. A graph needs no entry in `tools/npu-fixtures.json`, no digest and no rebuild of the operating system. The OS image links no graph. An application hands its graphs to the OS in one of two ways, and nothing hashes them:
+Opening with a graph pack seals the catalogue. Calling `ss_npu_register_graph`
+afterward returns `-2` with `ss_npu_register_refusal() == SS_NPU_REGISTER_SEALED`,
+because adding new buffers would require rebuilding live NPU page tables
+without a qualified live Translation Lookaside Buffer (TLB) invalidation path
+([`include/a733_npu_mmu.h`](../../include/a733_npu_mmu.h)).
 
-1. **A graph pack, copied at the open.** The declaration's `pack` and `pack_bytes` name a buffer that holds the compiled graphs behind an index (`apps/os/npu-graph-index.h`, written by `tools/npu-external-pack.py`: "NMDL", a version, a count, then the offset and length of each graph), for example a file that the application read into memory with `ss_file_read`. The open (`construct` in `apps/os/npu.c`) checks the index against the declared graph count and the declared `graph_bytes`, copies each graph out of the buffer into kernel-owned memory, and prepares the runtime from the copies. Under the queue, `slots` equals `graphs` and slot `i` is sized by graph `i` alone; the synchronous service loads its one slot with each graph in turn, so that slot is sized by the largest graph of the pack. The pool is sized from the graphs: the encoder's 80 graphs lay out in 32 MiB, where the uniform bounds of a run-time registration needed 118 MiB. Nothing reads the application's buffer again after the copy; the runtime decodes and lays out only the copies, so the application may reuse its buffer once the open returns nonzero. `graph_bytes` and `tensor_bytes`, when not 0, are upper limits on what a graph may need, never sizes; a graph beyond them is refused at the open. Graph `g` of the index is model `g`, the queue's prepared entry `g`. A copy entry reads its original's coefficients from the original's slot, so it needs a slot of its own: the synchronous service refuses a pack with copies (0x816).
-2. **Graphs registered at run time.** Without a pack, the declaration states the graphs and the bounds they stay within, because the reservation is made at the open, before any graph exists. The sizing then lays out no graph and needs no work memory. The reservation covers `graphs` more entries. Each model fits `graph_bytes`, the tensor budget and the command region. The optional linked constant `ss_npu_graph_command_bytes` declares the assembled stream size including LINK commands. Use the largest `command` value from `tools/npu_graph_layout.py` for the graphs the application intends to load. Prepare adds END padding and rounds to a page. The kernel checks the declared model length before copying and returns an empty metadata chunk to the ledger after failed admission. The application calls `ss_npu_register_graph(bytes, size, &index)`; `npu_runtime_register` copies the graph into kernel-owned memory, admits the copy (structure, commands, addresses), checks that its regions fit what was reserved and publishes the entry with release order. The application may reuse its buffer as soon as the call returns 1.
+## Registration and preparation costs
 
-**A graph registered after an open with a pack.** The pool was sized exactly, so it has no room and keeps no reserve. `ss_npu_register_graph` returns -2 and `ss_npu_register_refusal()` says `SS_NPU_REGISTER_SEALED`. The alternative, a separate ledger allocation with its own NPU mapping, would add mappings to the NPU's live page tables. The NPU memory layer checks the tables against the buffer list before every job and the controller holds the image it booted with; no TLB invalidation for a table that changes while the NPU is up is qualified (`include/a733_npu_mmu.h`: "Never rebuild a live table"). Refusing by name needs no unqualified step. An application that needs graphs it cannot name at the open uses run-time registration, which reserves its capacity at the open from the declaration.
+`npu_register` records the registered graph count and byte total, and
+`npu_prepare` breaks preparation into decode, layout, carve, placement, buffer
+fill, and native setup. At the 494 MHz boot clock, the 96-graph encoder
+prepared in 57.0 ms including graph copies, and the 145-graph recognition pack
+prepared in 62.9 ms with 7.36 ms in native setup. At the 1,794 MHz A55 clock,
+the 96-graph encoder opened its queue in 33.72 ms ([NPU status](../status/npu.md)).
 
-## What registration costs
+## Chaining graphs with fixed-point rescaling
 
-The open records the number and byte size of the graphs in `npu_register`. The `npu_prepare` record measures decode, layout, metadata allocation, placement, initial buffer writes and native setup separately. At the 494 MHz boot clock, the 96-graph encoder prepared in 57.0 ms, including the graph copy. The 145-graph recognition image prepared in 62.9 ms, with 7.36 ms in native setup. The native setup checks CPU, physical and device address ranges with sorted sweeps. At queue open, the worker publishes each resident load's result and notifies the caller. The 96-graph encoder opened in 33.72 ms at a 1,794 MHz A55 clock. See the [NPU status measurements](../status/npu.md).
-
-## Chains of graphs
-
-A network compiled as several graphs runs as a chain: graph g takes the output of graph g - 1 as its first input. Each graph has its own fixed-point position for its input and output (16-bit dynamic fixed point), so the application rescales between two graphs: code o at position f_out becomes code round(o * 2^(f_in - f_out)) at position f_in, clamped to 16 bits. The rescale runs on the CPU (a shift per element). The chain application (`apps/npu-graphs`, `NPU_GRAPHS_CHAIN`; data region format in `chain.h`) registers a handle for every graph, submits graph after graph, rescales each output into the next input and takes one greedy token per frame of the last output. For 18 graphs of 92 frames a chain takes 24.63 ms, of which 23.19 ms is the 18 jobs with the SDK handshake and 1.10 ms the 17 rescales (`npu-resources-chain`).
+When a neural network spans multiple compiled graphs, graph `g` consumes graph
+`g - 1`'s output as its first input. Because each graph can carry its own
+16-bit dynamic fixed-point position, the CPU rescales between graphs when
+formats differ by converting code `o` at fractional position `f_out` to
+`round(o * 2^(f_in - f_out))` clamped to signed 16 bits. In the 18-graph
+92-frame chain test (`apps/npu-graphs`, `NPU_GRAPHS_CHAIN`), one pass took
+24.63 ms total, comprising 23.19 ms across 18 jobs and 1.10 ms across 17 CPU
+rescales (`npu-resources-chain`).
 
 ## Figures
 
 | Figure | Value | Record |
 | --- | --- | --- |
-| Quota-free run | 120,000 jobs in one run, whose declaration sets no job count (host) | `npu-resources-host-cases` |
-| Pool use, 31 slots of add or relu | 6,291,456 of 8,388,608 bytes | this document, runtime accounting |
+| Quota-free run without declared job count (host) | 120,000 jobs | `npu-resources-host-cases` |
+| Pool usage for 31 resident `add` or `relu` slots | 6,291,456 of 8,388,608 bytes | Runtime accounting |
 | 18 resident graphs, one pass | 22.75 ms | `npu-resources-external-models` |
-| 18-graph chain | 24.63 ms | `npu-resources-chain` |
+| 18-graph rescaled chain | 24.63 ms | `npu-resources-chain` |
 
 ## Joined command sequences
 
-A joined sequence runs several resident graphs as one NPU job with one completion. The application calls `ss_npu_queue_register_sequence(q, parts, count, &handle)` with the handles of distinct resident graphs, in execution order, before its first submit. The call returns 0 while the ring's owner task builds the sequence, then 1 with a new handle, or -1 when it is refused. A submit of that handle runs the parts in order; its fence completes once, after the last part.
+A joined sequence executes an ordered list of distinct resident graphs as a
+single NPU hardware job with one completion fence. Before the first submission,
+the producer calls `ss_npu_queue_register_sequence(q, parts, count, &handle)`,
+repeating while it returns `0` until it returns `1` (handle ready) or `-1`
+(refused).
 
-- **Commands.** Each declared sequence reserves the sum of the admitted slots' command allocations. Their existing trailing padding covers the link and alignment between parts. Prepare maps that allocation read-only for the NPU, fills it with END commands and places a guard page after it. Registration copies each part's stream, relocates its internal LINKs and adds LINKs as needed between parts. It keeps each part's cache flush and stall and keeps only the final completion event. The queue verifies the parts and the joined stream against their recorded CRC-32C.
-- **Tensors.** The sequence has no tensors of its own. Its jobs read and write the parts' buffers through the parts' existing mappings, so registration adds no NPU mapping. The parts' tensor groups merge into one group at registration: a submit of the sequence cleans every dirty range in the group, and none of the parts' tensors is the CPU's again until the group is acquired.
-- **When.** The direct queue accepts commands only before its first job, so the ring refuses a registration after the first submit and holds submits and close while a registration is pending.
-- **Limit.** The declared count bounds the sequences, and a sequence names each resident graph at most once, so it has at most `slots` parts.
+- **Command storage and multi-fetch linking.** Each declared sequence reserves
+  the sum of the admitted slots' command allocations, mapped read-only to the
+  NPU with `END` padding and a trailing guard page. Registration
+  ([`drivers/npu/a733_npu_sequence.c`](../../drivers/npu/a733_npu_sequence.c))
+  copies each part's stream, rebases internal forward `LINK` commands, inserts
+  64-byte-aligned forward `LINK` commands across `524,280`-byte hardware fetch
+  boundaries as needed, preserves each part's device cache flush and stall, and
+  emits only the final completion event and `END`. Both the parts and the
+  joined stream are checked against CRC-32C references.
+- **Tensors and lease merging.** A joined handle owns no tensors of its own.
+  Callers access tensors through the part handles. Registration merges the
+  parts' buffer-lease groups so submitting the sequence cleans all dirty ranges
+  in the merged group and prevents CPU access until the merged group is
+  acquired.
+- **Timing and limits.** Sequences must be registered before the first
+  submission, and submissions and `CLOSE` wait while a registration is pending.
+  At most `sequences` joined handles can be registered, each listing at most
+  `slots` distinct resident graphs.
 
-On the board (port 3-3, NPU at 852 MHz and 800 mV, A55 submitting core at 1,794 MHz), two graph-relu slots linked output to input and joined into one sequence matched the reference in both outputs. Its first job ran with the second graph's input and output zeroed, so a match requires both parts in order in one job. A joined job took 10.41 µs on average over 64 jobs, against 12.17 µs for the same pair submitted as two dependent jobs (`1796748664211591031-22b42392`). With the idle power owner, a joined job that starts after the owner has gated the NPU ungates at its doorbell and matches the reference in both outputs; it took 23.38 µs, against 12.54 µs for a first joined job that started with the clocks on (`1796896511913674791-f6838835`, `1796895325701133853-24a2792a`).
+On port 3-3 (852 MHz NPU, 800 mV, 1,794 MHz A55), two linked `relu` graphs
+joined into one single-fetch sequence averaged 10.41 µs per job versus
+12.17 µs as two dependent jobs (`1796748664211591031-22b42392`), and
+10.365 µs versus 12.184 µs in `1796954447746298538-647795e8`. With idle clock
+gating enabled, a joined job after a 20 ms idle gap ungated at the doorbell and
+completed in 23.38 µs versus 12.54 µs warm (`1796896511913674791-f6838835`). On
+port 3-1, both the two-fetch ReLU pair (`1797897496365777912-fafaa229`) and the
+two-fetch Swish-plus-multiply pair (`1797921040770381976-cdcac335`) verified
+exact outputs across the 524,280-byte fetch boundary under one fence after idle
+gating and replay.
 
 ## Open work
 
-1. Measure producer turnaround and device job time for the encoder. For equal-duration jobs, an initial depth is `ceil(producer turnaround / job time) + 1`. Check wake latency and input preparation in the measured turnaround before choosing a default.
-2. Order requests between applications by priority, with a bounded wait for lower priorities. Not built.
+1. Measure producer turnaround and per-job hardware time for the full speech
+   encoder to derive default queue depths (`ceil(producer turnaround / job time) + 1`).
+2. Add priority ordering across multiple client applications with bounded wait
+   for lower-priority callers, and evaluate NPU pool placement in upper memory
+   above 4 GiB.

@@ -1,160 +1,22 @@
 # SDIO bus qualification before radio firmware boot
 
-This procedure is for native-driver and board-test maintainers. The four-bit
-25 MHz path is implemented and software-tested. No image or physical result
-currently qualifies it. The [vendor operating-point audit](radio-sdio-reference.md)
-records the required UHS sequence and a guarded coordinator observation list;
-25 MHz remains an initial qualification mode. Normal firmware owners now request that mode. Firmware
-loading at one bit and 400 kHz needs at least 46.7 seconds of bus time, exceeding
-the supervised bootstrap bounds; see [the firmware budget](board-radio.md).
+Before uploading AIC8800D80 firmware on a new board revision or clock operating point, the SDIO data bus must pass both host admission checks and a bounded physical CMD53 data exchange. On the current Orange Pi Zero 3W boards (ports 3-1 and 3-3), one-bit 400 kHz enumeration, four-bit 25 MHz widening, and 200 MHz SDR104 operation with CMD19 tuning have already been demonstrated through the OS radio stages ([status/radio.md](status/radio.md), `tools/evidence.py table radio`).
 
-## The native adapter admits both implemented clock settings
+## Why widening precedes firmware upload
 
-The radio platform selects the PERI0 400 MHz branch divided by eight after
-enumeration, producing a 25 MHz card clock. Its native adapter accepts the
-module register's two implemented encodings, with the module gate either off
-or on. It requires the owner task to hold the shared register mutex and refuses
-changes to unowned bits. The platform verifies the parent clock and its lease
-before changing the module source.
+Each firmware upload moves about 2.04 MB over SDIO when writing the Bluetooth patch table one word per command (or about 509 commands with `table_bursts` enabled, [radio-firmware.md](radio-firmware.md)). At the 1-bit 400 kHz enumeration rate, per-pair upload requires at least 46.7 seconds of raw bus time, exceeding early bootstrap bounds. Normal firmware owners therefore call `a733_radio_platform_four_bit()` before the first poll, and [a733_radio.c](../drivers/net/a733_radio.c) refuses to borrow a card that settles below four bits and 25 MHz.
 
-The focused [instruction check](../checks/radio-native-clock.py) executes the
-actual native callback and task-context predicate. FreeRTOS observations and
-MMIO storage are modeled. The callback accepts both PERI0 encodings in the
-gate-off, source-change and gate-on sequence and preserves a nonzero unowned
-bit.
+## Host verification of the native SDC1 clock adapter
 
-The check covers unsupported selectors and divisors, changed unowned bits,
-parent-register writes, and refusal without the correct task, mutex or execution
-context. Every accepted module write makes one MMIO read, one write and three
-`DSB SY` barriers. The identification-clock case executes 106 instructions,
-including the fixture wrapper, and the faster-clock case executes 104. The
-comparison that permits the second source encoding runs only during clock
-configuration.
+The native SDC1 clock callback admits only the implemented module-clock register encodings (initial `SYS_CLK24M / 30` and `PERI0`-backed four-bit operating points), requires the owner task to hold the shared register mutex, and preserves every unowned register bit. Parent PLL and shared-gate writes are refused.
 
-All 24 cases pass. Inputs, compiler dependencies, the ELF file and results are
-preserved under `~/.cache/sunstoneos/evidence/radio-resume-20261024/corrected/`;
-the checked ELF SHA-256 is
-`9447e25eb021570cd697985c747886cfdd07ad035241ac10b8c022373e6da96a`. These
-results establish native admission behavior. Electrical operation and startup timing
-remain unqualified.
+[checks/radio-native-clock.py](../checks/radio-native-clock.py) runs the compiled AArch64 callback under Unicorn with modeled FreeRTOS state and MMIO across 24 cases. It verifies valid gate-off/source-change/gate-on transitions, preservation of nonzero unowned bits, and refusal of bad selectors, bad divisors, parent writes, and invalid task or mutex contexts. Each accepted module write performs one MMIO read, one MMIO write, and three `DSB SY` barriers (106 instructions at the identification clock, 104 instructions at the four-bit clock).
 
-## The returning constructor requires radio-specific authority
+## Board prerequisites and bounded CMD53 check
 
-The [single-core returning platform](designs/board-bundles-next.md) supplies
-FreeRTOS and a secure timer that returns to ROM after two seconds.
-`apps/board-bundles-power/power.c:bb_power_init` supplies an existing composition
-of the counter, mutexes, clock leases, pins, rail leases and shared PMIC service.
-That constructor authorizes PL0 and PL1 for PMIC access. It does not supply the
-radio's required pin or power authority.
+When qualifying a new board revision or a new SDIO clock point, verify these prerequisites before enabling full firmware startup.
 
-The returning SDIO identity application (since removed)
-now supplies the native constructor and bounded transport caller. Its producer
-requires reviewed board/lifetime evidence before supplying pin authority,
-the complete PM latch and a rail map. An explicit zero-authority image refuses
-before initializing providers. No physical authority record has been supplied.
-
-Before creating a runnable radio image, preparation must bind these inputs to
-the selected board and its current power lifetime:
-
-- **Pin ownership.** PG0–PG5 use function 2; PM0 is an input and PM1 controls
-  Wi-Fi enable. The shared pin manager needs authorization for those pins and
-  a complete authenticated PM output-latch record. A DATA read of input levels
-  cannot establish that record. PM2 and its inherited Bluetooth/reset/oscillator
-  behavior must remain stable. The constructor must preserve the PMIC's PL0/PL1
-  ownership in the same manager.
-- **Supply topology.** Bind VBAT, PG, PM and module VDDIO to the installed
-  board's actual rails. The schematic names DCDC8 for the I/O supply, while
-  the device tree names BLDO5 and CLDO1 for PG/PM. The admission record must
-  resolve that discrepancy. The PMIC service then observes enabled 3.3 V
-  VBAT and 1.8 V I/O profiles without voltage or enable writes.
-- **Clock prerequisites.** Bind AHB, NSI and MBUS selectors, dividers and rates.
-  Verify STORE AHB and MBUS gates, MSI_LITE1 gate/reset, and disabled automatic
-  SD-monitor gating. Four-bit operation additionally requires the inherited
-  PERI0 400 MHz branch, its request/status bits and a shared parent lease.
-  The radio driver observes these shared resources; it cannot enable them.
-- **Local startup state.** Admit SDC1 with its local gate off and reset
-  asserted. Require accessible Device-mapped PIO, SDC1 and GIC registers, and
-  the actual EL1 owner task with IRQs unmasked. The driver masks INTID 194
-  and verifies it disabled and inactive before changing radio pins or clocks.
-- **Exclusive lifetime and recovery.** Exclude other SDC1, module reset,
-  power and Bluetooth-control writers. Retain the platform, card, transport
-  and buffers through the result. The timer cannot recover a stalled MMIO
-  transaction; the supervised PIO admission requires whole-board power removal
-  as the terminal recovery action when needed.
-
-The [platform contract](radio-platform.md) identifies the pinned schematic,
-device tree, clock and power sources behind these predicates. Successful
-single-core or PMIC operation does not provide the missing radio-specific
-authority. No board bundle has been frozen because those board inputs remain
-missing.
-
-The source check against schematic V1.2 and the pinned board device tree leaves
-the supply discrepancy unresolved. The cached vendor early-boot configuration
-(`sources/board-boot/sys_config-sys_config.fex`) contains no radio rail map or
-PM output-latch record. Schematic sheet 14 also connects the PM2-derived net
-to both Bluetooth reset and low-power oscillator symbols through resistors.
-These source observations do not identify the fitted board revision, resistor
-population or current powered lifetime. The producer therefore has no default
-topology or inherited latch value.
-
-The complete-latch requirement above belongs to this returning diagnostic.
-The [normal OS ownership contract](radio-platform.md#published-startup-and-inherited-boot-state)
-can initialize inactive PM latches while preserving all live outputs. That
-contract does not resolve the fitted supply map or PM2 electrical behavior,
-and this producer retains its stricter requirement.
-
-## A bounded debug exchange must exercise CMD53 data transfers
-
-The platform's final CCCR read uses CMD52, which transfers its byte on the
-command line. It cannot prove four working data lines. The existing
-`aic8800_transport_read_identity` performs a useful bounded data test: a padded
-512-byte CMD53 bootstrap write and two padded CMD53 debug-read requests, with
-address-correlated confirmations. Its source-defined write is
-`0x40500058 = 0x40`; this is a bootstrap operation that requires explicit
-admission, rather than a passive register query.
-
-Use the existing transport setup and identity APIs. Admit an awake bootstrap
-state, no outstanding debug command or stale confirmation, and uninterrupted
-exclusive ownership. Apply the source's pad policy and settle interval. Preserve
-both decoded identity values, all successful CMD53 counts, elapsed time, the
-controller result and the selected clock/width. Do not attach firmware, runtime,
-Wi-Fi, entropy or the network stack for this test.
-
-The smallest procedure supported by the current APIs uses separate power
-lifetimes for the one-bit baseline and four-bit comparison:
-
-1. Supply the reviewed authority record to the single-core application producer.
-   Prepare an image that stops after transport identity completion.
-   Give platform setup and identity work one absolute deadline of 1.5 seconds
-   after monitor entry, below the existing two-second forced return. This is a
-   proposed test bound; no measurement establishes that startup fits it.
-2. In the first admitted lifetime, enumerate at one bit and 400 kHz, borrow the
-   card, set up the transport and execute the fixed identity exchange. Capture
-   the complete result through the returning platform's retained result memory.
-3. Remove all board power before the second lifetime. Establish its own DDR,
-   startup and radio prerequisites. Request `a733_radio_platform_four_bit`
-   before the platform's first poll, then execute the same transport exchange.
-   Require `host.wide == 1`, `host.card_hz == 25000000`, and matching identity
-   values from successful CMD53 transfers. A low-speed fallback is inconclusive.
-4. Stop at the first refusal, timeout, transport failure or mismatch. Preserve
-   the result and retain resources through the required recovery. Neither ROM
-   return nor a matching identity proves radio shutdown or permits reinitializing
-   the retained card in the same lifetime.
-
-The current width request precedes enumeration and borrowing; it cannot switch
-an already borrowed card after the baseline exchange. A comparison in one
-lifetime would require a reviewed transition API and ownership changes. The
-separate-lifetime procedure avoids that additional implementation, at the cost
-of a physical power cycle.
-
-Passing this procedure would establish only the tested CMD53 exchanges at the
-selected rate. The next test must load the pinned firmware within the original
-40-second bootstrap bound and record its start confirmation. Larger transfers,
-firmware startup, RF operation and sustained timing remain separate requirements.
-
-The native constructor links with the current provider, radio, card and
-transport units. Thirteen application instruction-model cases and nine producer
-refusal cases pass. They cover absence of authority before provider construction,
-the real shared-provider and radio constructors, mapping refusal, card binding, four-bit fallback,
-transport failure and one fixed absolute deadline. The fixture supplies device
-responses and cannot establish electrical operation or startup timing.
+- **Pin and supply authority.** Verify PG0–PG5 (function 2), PM0 (input), PM1 (output low before power-on), preserved PM2, and the AXP8191 rail map (DCDC1 3.3 V, CLDO1 1.8 V, BLDO5 1.8 V) using [the first-run guard](designs/radio-service-stages.md#the-first-run-guard-stops-before-any-write-unless-the-board-matches) and [normal OS PM ownership](radio-platform.md#published-startup-and-inherited-boot-state).
+- **Clock and fabric state.** Confirm inherited AHB, NSI, and MBUS dividers, enabled `STORE` and `MSI_LITE1` gates, disabled automatic SD-monitor gating, and an active `PERI0 400 MHz` branch. Confirm SDC1 starts with its local gate off, reset asserted, and INTID 194 masked and inactive.
+- **Data-line verification with CMD53.** Because CCCR reads use CMD52 on the command line alone, they do not exercise the four data lines. Use stage limit 2 (`BOARD_RADIO_STAGE_IDENTITY` in [radio-service-stages.md](designs/radio-service-stages.md)) or the platform's built-in 25 MHz-versus-target CMD53 reference check ([radio-platform.md](radio-platform.md)) to verify four-bit data integrity before moving to stage 3 (firmware upload). Stage limit 2 issues the fixed bootstrap write (`0x40500058 = 0x40`) and both chip-ID reads (`0x40500000` and `0x00000004`) over padded 512-byte CMD53 transfers, then shuts down with readbacks.
+- **Stop on first mismatch.** Stop at the first refusal, timeout, transport error, or identity mismatch and preserve the decoded `tools/radio_result.py` record before diagnosing the bus.

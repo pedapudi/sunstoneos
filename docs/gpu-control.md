@@ -1,137 +1,43 @@
 # GPU firmware compatibility, health, and event service
 
-The native firmware control component is **implemented**; no host check remains. It connects
-completed startup to queue activation, a bounded health command, interrupt
-acknowledgement, and limited event batches. It has not run on the GPU. Physical
-interrupt delivery, firmware publication, event-specific resource handlers, and
-shutdown qualification remain outstanding. The [FreeRTOS service](gpu-service.md)
-integrates this component and [shutdown](gpu-stop.md) under one privileged worker
-with emulator evidence.
+The firmware control module (`drivers/gpu/pvr_gpu_control.c`, `include/pvr_gpu_control.h`) bridges completed [firmware startup](gpu-start.md) to live queue operation. It validates the firmware's published compatibility record, activates the [command transport](gpu-queues.md), runs the startup health-check command, acknowledges MIPS firmware interrupts, and dispatches bounded batches of firmware events. It is **implemented and board-demonstrated** inside the [FreeRTOS GPU service](gpu-service.md) across all compute, replay, Vulkan, and lifecycle board runs ([GPU status](status/gpu.md)).
 
-This document assumes familiarity with interrupt handlers and shared firmware
-queues. The [API](../include/pvr_gpu_control.h) requires completed
-[startup](gpu-start.md) and a prepared [command transport](gpu-queues.md)
-that share the same firmware allocations. A privileged FreeRTOS worker must serialize
-all access. Application commands remain blocked until the controller reaches READY.
+Readers should be familiar with interrupt handlers and shared-memory queues. `pvr_gpu_control_init()` requires a `BOOTED` `pvr_gpu_start` instance and a `PREPARED` `pvr_ccb` queue built over the same firmware buffers. One privileged FreeRTOS worker serializes all calls, and no application work is admitted until the controller reaches `PVR_GPU_CONTROL_READY`.
 
 ## Published compatibility data precedes queue activation
 
-The firmware writes a 64-byte compatibility record at byte 40 of its OS
-initialization allocation. Byte 56 of that record marks its contents valid.
-The worker first acquires that byte. After it becomes one, it acquires the complete
-record and checks the flag again. Firmware must publish the record before setting
-the flag and keep it immutable for the boot instance.
+After booting, the firmware writes a 64-byte compatibility record at byte offset `40` of its OS initialization page (`0xc0fe0000`) and sets byte `56` (the `updated` flag) to `1`. The worker polls byte `56`, acquires all 64 bytes once it reads `1`, and verifies that byte `56` remains `1`. Firmware must publish the record before setting byte `56` and keep it immutable for that boot epoch.
 
-Both hardware and firmware revision records must use layout version 3 and encode
-BVNC 36.56.104.183. BVNC identifies the GPU branch, version, scalable-unit count,
-and configuration. The worker preserves all 64 bytes for diagnosis. Processor
-version, software version/build, build options, and supported OS count are recorded
-but are not acceptance conditions; their expected physical values are not yet
-established. Padding is ignored.
+Both the hardware and firmware revision blocks inside the record must declare layout version `3` and BVNC `36.56.104.183` (Branch, Version, Number of scalable units, Configuration). The controller saves all 64 bytes in `compatibility[]` for diagnosis, recording processor version, software build, build options, and OS count without gating admission on them, and ignoring padding. This runtime handshake runs in addition to build-time firmware SHA-256 verification and the backend's direct hardware identity read.
 
-This check supplements the firmware-image validation and the platform's direct
-hardware identity check. It does not establish firmware authenticity or replace
-image hashes. The pinned source defines the publication fields; actual publication
-by the pinned firmware remains a physical bring-up requirement.
+Once compatibility passes, the worker activates the Kernel Command Control Buffer (KCCB) and submits one 88-byte zero-filled health-check command (type `115`). Completion is checked in one of two ways.
 
-After compatibility passes, the worker activates the prepared command transport.
-It submits one zero-filled health command and retains its completion token.
-Readiness requires command-executed status without cleanup-busy or poll-failure
-bits, followed by completion of the observed event backlog. A collected health
-result remains recorded across subsequent bounded event batches.
+- **Executed-count mode (used on the A733).** Calling `pvr_gpu_control_count_executed()` before compatibility completes registers a callback reading `kccb_cmds_executed` at OS data `+568`, matching upstream Linux (`pvr_watchdog_kccb_stalled`). The health check completes when the executed count advances by `1` and the KCCB read offset passes the command, after which `pvr_ccb_settle()` frees the slot (requiring any nonzero return word to be `1`). This mode is required on the A733 because the pinned open firmware leaves the return word at `0` for health checks ([firmware-stop design](designs/gpu-firmware-stop.md)).
+- **Return-slot mode.** Without `pvr_gpu_control_count_executed()`, the controller waits for the return word to equal `1` (executed, with neither cleanup-busy nor poll-failure bits set).
 
-A caller may instead have the health command judged by the firmware's executed
-kernel-command count (OS data +568), as upstream Linux judges it
-(`pvr_watchdog_kccb_stalled`), through `pvr_gpu_control_count_executed` before
-the compatibility record is accepted. The command then completes when the count
-has advanced by exactly one and the firmware's read offset has passed the
-command; `pvr_ccb_settle` frees its slot. A return word, when written, must be 1.
-On the A733 the open firmware counted the health command executed and left its
-return word 0 ([firmware stop design](designs/gpu-firmware-stop.md)).
-
-The caller supplies one absolute deadline covering compatibility publication and
-health completion. Expiry and clock regression stop the controller. A clock check
-before readiness prevents a late result from passing the deadline. The initial
-health command runs once; the controller does not schedule recurring health probes.
+One absolute microsecond deadline covers compatibility publication and the startup health check, with a clock check before entering `READY` so a late completion is rejected. The startup health check executes once per GPU `OPEN`.
 
 ## Interrupt handling drains a bounded amount of work
 
-For the MIPS firmware processor, interrupt status is register `0x08a8`, bit zero.
-Writing one to `0x08b0` acknowledges the event. A worker poll reads status and,
-when pending, acknowledges before receiving firmware events. It then consumes at
-most the requested budget, from one to thirty-one events, scans command returns,
-and rechecks interrupt status.
+On the MIPS firmware processor, interrupt status sits at register `0x08a8` bit `0`, and writing `1` to `0x08b0` acknowledges the interrupt. Each call to `pvr_gpu_control_poll(control, event_budget)` (with `event_budget` from `1` through `31`) performs a fixed bound of work.
 
-The poll requests more service when the budget is exhausted or an interrupt remains
-pending. It also receives queued events when the interrupt bit is clear. This covers
-work that arrived during acknowledgement and avoids depending on an interrupt for
-every queue entry. Pending command deadlines still require scheduled polling.
+1. Read `0x08a8` and, if bit `0` is set, write `1` to `0x08b0` before draining events.
+2. Receive and dispatch up to `event_budget` copied 88-byte Firmware Command Control Buffer (FCCB) events.
+3. Run one KCCB command-return scan.
+4. Re-read `0x08a8`.
 
-The platform's interrupt top half should mask and notify the worker. GIC setup,
-interrupt priority, re-enabling, and physical delivery are not implemented here.
-Each worker invocation has a fixed bound of two status reads, one acknowledgement,
-the event budget, and one command-return scan. Existing queue operations impose
-their own bounds on shared-memory accesses. Callbacks must be bounded and must not
-call the worker or command queue recursively.
-During activation, a poll may also perform one bounded queue activation,
-health submission, or result collection.
+The poll returns `PVR_GPU_CONTROL_AGAIN` whenever the event budget is exhausted or `0x08a8` bit `0` is set again, and it still checks the FCCB even when `0x08a8` bit `0` starts clear so events that arrived during acknowledgement are never stranded. During startup activation, a poll also advances queue activation, health submission, or health collection.
 
-Known event types cover buffer backing/unbacking, freelist growth/reconstruction,
-context resets, diagnostic dumps, statistics, and clock changes. The worker passes
-a copied 88-byte event to a registered handler. That handler must validate the
-payload and apply or retain the requested action before reporting success.
-The controller does not implement those resource-specific actions itself.
-The [lifecycle service](gpu-service.md) applies statistics updates (type 107)
-to its own counters and forwards the other types to the platform handler.
-
-Restart requests and firmware page faults latch failure without dispatching a
-handler. Unknown commands, absent handlers, and failed handlers also latch failure.
-No event is silently discarded as successfully handled. The last copied event and
-the queue's retained payload remain available for diagnosis; a queue-read failure
-may leave only a partial payload in the queue record.
+The Generic Interrupt Controller (GIC) top-half handler (`pvr_gpu_service_interrupt` in [gpu-interrupts.md](gpu-interrupts.md)) runs outside this module, masking Shared Peripheral Interrupt (SPI) 95 and waking the worker whenever event servicing is needed. Event handlers must be bounded and non-reentrant. In `pvr_gpu_service.c`, statistics updates (type `107`) update per-session counters, free-list grow (type `103`) and context resets (type `105`) route to replay/Vulkan/compute handlers, and GPU restart requests (type `109`) trigger recovery. Unknown event IDs, firmware page faults (type `112`), missing handlers, or failed handlers latch `PVR_GPU_CONTROL_FAILED` while retaining `last_event[]` for diagnosis.
 
 ## A service fault stops subsequent queue access
 
-The [worker implementation](../drivers/gpu/pvr_gpu_control.c) checks queue state
-before any clock or device callback. A queue already failed by another serialized
-producer causes immediate controller failure. A controller failure calls
-`pvr_ccb_abort()`, which marks the transport failed without device access.
-Neither component performs further queue or interrupt I/O afterward.
+Before making any clock or device callback, `pvr_gpu_control_poll()` verifies that the underlying `pvr_ccb` queue is still healthy. If another producer failed the queue, control immediately latches `PVR_GPU_CONTROL_EXTERNAL`. Any control failure records `failed_phase` and `failed_line`, calls `pvr_ccb_abort()` without touching hardware, and blocks all further queue and interrupt I/O while preserving already-collected return tokens.
 
-The queue abort operation preserves already recorded command results for collection.
-It does not stop firmware, free backing memory, or authorize resource reuse.
-All device-visible allocations and diagnostics remain owned until a separately
-verified shutdown or recovery establishes that GPU access has stopped.
+`pvr_gpu_control_retire()` transitions a `READY` controller and its queue to `RETIRED` without I/O after the power-off handshakes in [GPU shutdown](gpu-stop.md). `pvr_gpu_control_abort()` can still latch a subsequent hardware-teardown or platform-OFF fault from `RETIRED` to `FAILED`. Neither retirement nor abort stops hardware or authorizes releasing device-visible memory on its own.
 
-READY establishes layout/revision agreement and one executed health command.
-It does not establish graphics/compute execution, application command admission,
-GPU job completion, or physical qualification. Those remain separate requirements.
+## Footprint and retained host evidence
 
-## No host check covers transitions and interrupt races
+The standalone control unit-test suite (81 fault cases, compatibility/revision checks, bounded event batches, interrupt races, and upstream reference comparison) was retired from the active suite, with recorded results preserved in [gpu-control.jsonl](evidence/gpu-control.jsonl) and [gpu-firmware-stop.jsonl](evidence/gpu-firmware-stop.jsonl). Active host models (`gpu-service-model`, `gpu-irq-model`, `checks/pvr-gpu-flush.py`, `checks/gpu-queue.py`) and physical board runs ([GPU status](status/gpu.md)) exercise `pvr_gpu_control.c` on every GPU open and close.
 
-No host check exercises the native worker with the command transport for
-compatibility publication, mismatched layouts and revisions, health success
-and error status, startup deadlines, bounded batches, work arriving during
-acknowledgement, handling without an interrupt, continued service after the
-initial boot deadline, or failure at each callback in the successful
-activation path. By design both components stop I/O after a fault, unknown,
-restart and page-fault events are retained, and an already recorded command
-result can still be collected after an unrelated service fault. No host check
-compares the 64-byte compatibility structure, layout assertions, revision
-initializer or MIPS interrupt functions with the pinned source. The
-processor and build fields of any fixture are synthetic and do not establish
-physical firmware identity.
-
-The worker and queue compile for AArch64 with strict alignment and freestanding
-options. The worker contains 1,868 bytes of code/read-only data, and its queue
-contains 3,372 bytes. Neither has writable static data. The worker's individual
-frames are 64 bytes for initialization, 144 for polling, and 32 for each
-clock/status helper. Total stack accounting must also include nested queue
-operations and platform callbacks. No device access has occurred.
-
-[Shutdown integration](gpu-stop.md) adds retirement and external-abort APIs.
-Retirement closes the READY control component and its transport without I/O;
-it does not establish device isolation. The control component compiles
-to 2,060 bytes of code/read-only data, with no writable static data.
-
-The recorded results of the removed host checks are in [the evidence record](evidence/gpu-control.jsonl).
+In the standalone Clang 21 AArch64 build (`-mstrict-align -ffreestanding`), `pvr_gpu_control.c` compiled to `2,060` bytes of text and read-only data (up from `1,868` bytes before retirement/abort hooks) with zero writable static data, and `pvr_ccb.c` compiled to `3,372` bytes. Individual stack frames measured `64` bytes for init, `144` bytes for poll, and `32` bytes per helper, excluding nested queue and callback frames.

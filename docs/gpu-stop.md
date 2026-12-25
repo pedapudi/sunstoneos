@@ -1,155 +1,58 @@
 # Bounded GPU shutdown and resource retention
 
-Native GPU shutdown is **implemented and host-tested**. It sends the reference
-forced-idle and power-off requests, waits for their firmware acknowledgements,
-checks hardware idle state as the vendor `RGXStop` does, and requires platform isolation.
-The sequence has not run on the GPU. Its callbacks, physical shutdown, and
-safe buffer reuse remain unqualified.
+The native GPU shutdown controller (`drivers/gpu/pvr_gpu_stop.c`, `include/pvr_gpu_stop.h`) executes both healthy firmware shutdown and unacknowledged recovery teardown. In normal shutdown, it sends forced-idle and forced power-off commands, waits for firmware acknowledgements, runs the 14-step vendor `RGXStop` hardware idle sequence, and invokes platform power-off. Both healthy shutdown and injected-timeout unacknowledged recovery run on the board in the integrated OS ([GPU status](status/gpu.md), [firmware-stop design](designs/gpu-firmware-stop.md), [recovery reset readback](designs/gpu-recovery-reset-readback.md)). Arbitrary stuck-device recovery with external memory traffic in flight remains open.
 
-This document assumes familiarity with device reset and shared command queues.
-The [API](../include/pvr_gpu_stop.h) starts from a READY
-[firmware control component](gpu-control.md) with an active transport. The owner
-must close application admission, hold power and every device-visible allocation,
-and serialize control/queue operations through one shutdown worker. Event handlers
-remain available until the firmware handshakes finish.
+Readers should be familiar with device reset sequences and shared ring queues. `pvr_gpu_stop_init` starts from a `READY` [firmware control component](gpu-control.md) with an `ACTIVE` command queue. Before calling it, the owner must close application admission, keep power and every device-visible buffer reserved, serialize all control and queue operations on the shutdown worker, and keep event handlers registered until both firmware handshakes finish.
 
-The integrated OS uses the [nonspinning owner waits](designs/gpu-owner-events.md),
-which have instruction-model evidence. Descriptions of in-call acknowledgement
-and register-read spins below apply to diagnostic profiles.
+In the integrated OS (`SUNSTONE_A733_OS`), the controller uses [nonspinning owner waits](designs/gpu-owner-events.md). Each unsatisfied power-sync read or register poll records a `50 µs` retry timer (`A733_GPU_OBSERVE_US`) and returns `PVR_GPU_STOP_AGAIN` so the service worker releases its transport lock before sleeping. Non-OS diagnostic builds retain bounded in-call spin loops (`A733_GPU_SPIN_US` = `50 µs`, yielding if the clock stalls for `1,024` consecutive samples).
 
 ## Separate firmware acknowledgements precede the hardware idle checks
 
-The [implementation](../drivers/gpu/pvr_gpu_stop.c) follows these steps:
+Normal shutdown (`pvr_gpu_stop_init` and `pvr_gpu_stop_poll`) advances through six stages.
 
-1. Clear and publish the shared power-sync word. Submit a forced-idle power command.
-2. Service bounded event/return batches and acquire the power-sync word until
-   firmware acknowledges with a nonzero value.
-3. Clear and publish the word again. Submit the forced power-off command and wait
-   for its separate acknowledgement.
-4. Retire the control component and command transport, preventing further queue
-   or interrupt access through those components.
-5. Acknowledge a pending firmware interrupt, check the hardware idle
-   conditions and clear the thread-0 associations, in the order of the vendor
-   DDK's `RGXStop` for a MIPS core.
-6. Complete platform power-off through one admission callback and optional
-   bounded polling. Report STOPPED only after completion before the deadline.
+1. Clear and publish the shared 32-bit power-sync word, then submit an 88-byte forced-idle power command (type 107, request 2, value 1).
+2. Service up to four firmware events and one command-return scan per poll while acquiring the power-sync word until firmware writes a nonzero acknowledgement.
+3. Clear and publish the power-sync word again, submit the forced power-off command (type 107, request 1, value 1), and wait for its separate acknowledgement.
+4. Call `pvr_gpu_control_retire` to retire both the control component and the kernel command queue, preventing any further queue or interrupt traffic through them.
+5. Run the 14-step MIPS hardware idle sequence matching the vendor DDK `RGXStop`.
+6. Start platform power-off through `ops.isolate` once, optionally polling `ops.isolate_poll` until it returns `1`, and enter `PVR_GPU_STOP_STOPPED` only after completion before the deadline.
 
-Both power commands are 88 bytes with unused bytes cleared. They select power
-command type 107, forced-idle request type 2 or power-off request type 1, and
-request value one. The shared power-sync word has its own firmware mapping in
-[initialization resources](gpu-fw-state.md).
+The power-sync word lives in its own firmware resource ([firmware state layout](gpu-fw-state.md)). A Kernel Command Control Buffer (KCCB) return slot is tracked independently from the power-sync acknowledgement. The controller collects a completed return when present and rejects any value other than `1`, without requiring the return slot to precede the power-sync acknowledgement.
 
-A queue return flag is separate from the power acknowledgement. The controller
-records a completed return when available and rejects its error bits. It does
-not require that return flag before accepting a power acknowledgement, matching
-the reference handshake. Unresolved return tokens remain recorded and cannot be
-reported as successful merely because shutdown completed.
-
-One absolute deadline covers both handshakes, hardware polls and isolation.
-During a firmware wait, one poll services at most four events and one
-command-return scan, then re-reads power-sync for up to 50 µs
-(`A733_GPU_SPIN_US`), counted from the first read, before returning. A full
-command queue also receives bounded service before another submission attempt.
-The owner must continue collecting unrelated command results so their slots can
-be reused during shutdown.
+One absolute deadline governs both handshakes, all hardware idle polls, and platform isolation. If the KCCB is full when submitting a power command, the controller services up to four events and one return scan before retrying on the next poll. The owner must keep collecting unrelated command completions so queue slots free up during shutdown.
 
 ## Idle checks and platform isolation have distinct roles
 
-The register sequence is the vendor DDK's `RGXStop` for a MIPS core
-(`rgxstartstop.c:992–1241`, ODM DDK `2ac08e8c`;
-[firmware stop design](designs/gpu-firmware-stop.md)). It reads the MIPS
-wrapper interrupt status (`0x8a8`) and, when the event bit is set, clears it
-(`0x8b0`), as `RGXAckIrqMIPS` does (`rgxinit.c:420–462`). It then waits for
-Sidekick and the system-level cache to report idle, clears the thread-0
-interrupt and background DM associations, and checks the memory-management
-interfaces, outstanding reads, system-level cache status, Sidekick and the
-firmware wrapper. The firmware feature bits select whether the external BIF
-read-status check is required. The pinned A733 profile uses fourteen register
-operations. Upstream Linux also clears the thread-1 associations, which the
-vendor clears only for a META core, and asserts the soft-reset mask; the vendor
-asserts no reset, and the platform OFF removes the power.
+The hardware register sequence follows the vendor Driver Development Kit (DDK) `RGXStop` for a MIPS core (`rgxstartstop.c:992–1241` at kernel revision `2ac08e8c`, detailed in [firmware-stop design](designs/gpu-firmware-stop.md)).
 
-Each hardware-stage poll performs one register step. An idle check re-reads its
-register for up to 50 µs; a value that stays mismatched leaves the controller at
-that step for the next poll, until the deadline. A re-read whose clock shows no
-advance for 1,024 consecutive samples (`A733_GPU_SPIN_STALLED_READS`) also
-returns, so a stopped clock cannot hold the worker inside one poll. Writes complete before
-their callbacks return.
+1. Read MIPS wrapper interrupt status (`0x8a8`) and, if bit 0 is set, write `1` to clear it (`0x8b0`), matching `RGXAckIrqMIPS` (`rgxinit.c:420–462`).
+2. Poll `SIDEKICK_IDLE` (`0x3c8`, mask `0x78` == `0x78`) and system-level cache `SLC_IDLE` (`0x3898`, mask `0xff` == `0xff`).
+3. Clear the thread-0 interrupt and background Data Master (DM) associations (`0xb40` and `0xb30` to `0`). Thread-1 associations apply only to META cores (Imagination's earlier firmware processor) and are omitted.
+4. Poll Bus Interface `BIF_STATUS_MMU` (`0x1358`), `BIFPM_STATUS_MMU` (`0x1350`), `BIF_READS_EXT_STATUS` (`0x1320`, included unless firmware feature bit 69 `XT_TOP_INFRASTRUCTURE` is set), `BIFPM_READS_EXT_STATUS` (`0x1338`), and `SLC_STATUS1` (`0x3870`, 64-bit) to `0`, then re-poll `SLC_IDLE` (`0x3898`), `SIDEKICK_IDLE` (`0x3c8`, mask `0x78`), and GARTEN idle (`0x3c8`, bit 2).
 
-The native backend independently checks firmware forced-idle/OFF state after
-each acknowledgement, then completes A733 platform power-off after these local
-checks. [The healthy shutdown contract](gpu-isolation.md) follows the pinned
-normal power sequence. A failed device cannot use this path as DMA recovery.
-The optional asynchronous completion callback yields while pending under the
-original deadline; admission occurs once and only result one completes it.
+For the pinned A733 firmware, this yields 14 steps. Unlike upstream Linux, the vendor healthy stop asserts no `SOFT_RESET` because platform OFF removes power immediately afterward. Each hardware-stage poll performs one register step per call, and writes complete before returning.
 
-The controller itself frees no memory. The owner separately handles interrupted
-jobs, result visibility, diagnostics, and resource release. Successful shutdown
-does not establish successful completion of cancelled work or CPU visibility of
-GPU output buffers.
+In the native backend (`platform/a733/gpu_backend.c`), `sync_read` independently checks the firmware's system-data power state after each acknowledgement (`2` for `FORCED_IDLE` and `0` for `POW_OFF`) before allowing teardown, and `isolate`/`isolate_poll` drive A733 platform power-off ([healthy GPU shutdown](gpu-isolation.md)). The stop controller frees no memory itself. Successful shutdown authorizes firmware-memory reclaim only after the full healthy contract, and does not guarantee completion of cancelled jobs or CPU cache visibility of application outputs.
 
 ## Retirement closes normal service without discarding diagnostics
 
-The command transport has a RETIRED state. It refuses new I/O while allowing
-collection of already recorded results. An unresolved token returns failure
-because retirement permits no further device polling. Retirement alone does not
-stop the GPU or authorize buffer reuse.
+`PVR_CCB_RETIRED` refuses new queue I/O while still letting callers read already-collected return results. Any unresolved token fails because retirement forbids further polling. `pvr_gpu_control_retire` retires the queue and stops control polling. If a later hardware idle check, register access, or platform isolation fails, `pvr_gpu_stop_poll` aborts control to `FAILED` so diagnostics reflect the fault.
 
-The control component retires its queue and then stops its own polling. An
-external fault can still move both retired components to FAILED. Shutdown uses
-that path if an idle check times out, register access fails, or platform isolation
-fails after normal firmware service has closed.
-
-A callback failure, clock regression, or deadline expiry latches shutdown failure
-and prevents further callbacks. An external control/queue failure is detected
-before another clock or device access. All backing and diagnostics remain owned.
-The controller retries nothing and replays no startup; the owner may start the
-stop without the acknowledgements, described next.
-
-The isolation callback may succeed after the deadline. In that case the controller
-records the observed success but remains FAILED and retains resources. It does
-not silently extend the deadline or turn a late acknowledgement into acceptance.
+Any callback error (`PVR_GPU_STOP_IO`), clock regression (`PVR_GPU_STOP_CLOCK`), deadline expiry (`PVR_GPU_STOP_TIMEOUT`), unexpected control state (`PVR_GPU_STOP_CONTROL`), or bad command status (`PVR_GPU_STOP_COMMAND`) latches `PVR_GPU_STOP_FAILED`, records the breadcrumb failure site and last read value (`s->last_read`), halts callbacks, and retains all backing memory. If `isolate` or `isolate_poll` succeeds after the deadline has already passed, the controller records `isolation_observed = 1`, latches `FAILED`, and retains resources because the deadline expired.
 
 ## The stop without the firmware's acknowledgements
 
-`pvr_gpu_stop_init_unacknowledged` is upstream's hard reset
-(`pvr_power_reset` with `hard_reset`, `pvr_power.c:496–531`, which calls
-`pvr_power_fw_disable` without the power requests and then powers the
-device down). It is admitted only while the control component and its queue
-are latched FAILED, so no command can follow it, and only from a new
-controller or from one that failed before the power-off acknowledgement,
-its first register step and isolation. It starts at the register sequence:
-the same interrupt acknowledgement, idle polls and DM-association clears.
-Because the firmware processor was never asked to park, the plan then ends
-as upstream's `pvr_fw_stop` does (`pvr_fw_startstop.c:315–320`): one
-64-bit write of `SOFT_RESET` with the full mask that the firmware's
-`pbe2_in_xe` feature selects (`0xffeffffffffffc3d` for the pinned
-firmware), which halts the processor and every unit before the isolation
-callback.
+`pvr_gpu_stop_init_unacknowledged` implements the hard-reset teardown used by GPU recovery (analogous to upstream `pvr_power_reset` with `hard_reset`, `pvr_power.c:496–531`). It is admitted only when both control and the KCCB are already latched `FAILED` (so no command can follow), starting from either `NEW` or a `FAILED` stop that failed before power-off acknowledgement, hardware steps, and isolation.
 
-Without the acknowledgements, the idle polls are the only evidence that no
-GPU memory access is in flight, and each shows that only at the moment of
-its read; the soft reset closes the window before the OFF. When a poll
-never matches, the stop fails at its deadline before the reset and
-isolation, and the GPU must stay powered until a power removal. The first-job image (`apps/gpu-power-id/fw-start.c`) takes this
-path when its control failed or the firmware acknowledged neither request,
-in the last 100 ms of the stop's 300 ms; set 27 on port 3-1 showed why it is
-needed ([first GPU job](designs/gpu-first-job.md)).
+This path enters `PVR_GPU_STOP_REGISTERS` directly, runs the same 14 interrupt-ack, idle-poll, and DM-association steps, and then appends two recovery steps matching upstream `pvr_fw_stop` (`pvr_fw_startstop.c:315–320`) and vendor `RGXResetSequence`.
 
-## Failure and retirement have no host check
+1. Write the 64-bit full soft-reset mask (`0xffeffffffffffc3d` for the pinned firmware) to `SOFT_RESET` (`0x100`) to halt the firmware processor and every GPU unit.
+2. Perform one completed 64-bit read of `SOFT_RESET` (`0x100`, mask `0`, value `0`) to fence the write through the System-on-Chip Interface (SOCIF) pipeline before platform OFF ([recovery reset readback](designs/gpu-recovery-reset-readback.md)).
 
-No host check covers the shutdown, control and queue-retirement failure cases or compares the idle plan with the upstream stop function. The stop sequence, the retained-failure behaviour and the difference from upstream (the interrupt acknowledgement first, the early system-level cache poll, no thread-1 association writes, and no soft reset in the upstream plan) are not verified by any host check.
+Without firmware acknowledgements, the idle polls provide the evidence that no GPU memory transaction is active at the moment of the read, and the soft reset closes the window before power-off. If any idle poll fails to match before the deadline, the stop fails before reset and isolation, and the GPU remains powered until board reset or power removal.
 
-Clang 21 compiled shutdown, control, and queue components for AArch64 with strict
-alignment and freestanding options. Shutdown's code and read-only data are
-2,876 bytes, with no writable static data. Its individual frames are 1,904
-bytes for initialization, 176 for polling, and 32 for the clock helper. Total stack accounting must include nested decoding, control, queue,
-and platform callbacks.
+## Verification, footprint, and retained evidence
 
-Commands, input snapshots, hashes, command bytes, register traces, regression
-output, reference comparison, and objects from the earlier host runs are under
-`~/.cache/sunstoneos/evidence/gpu-stop-20261025/` (the upstream sequence's run
-is under `gpu-stop-20261016/`). No device access or performance measurement
-occurred.
+The standalone host shutdown suite (118 retained failure cases and upstream sequence diffing) was retired from the active suite, and its recorded outputs live in `~/.cache/sunstoneos/evidence/gpu-stop-20261025/` (with the earlier upstream trace in `gpu-stop-20261016/`) and [gpu-stop.jsonl](evidence/gpu-stop.jsonl). Active native tests (`checks/gpu-queue.py`, `checks/event-gpu-nospin.py`, and `checks/os-gpu-quiesce.py`) and board runs (`gpu-firmware-stop-set23`, `gpu-lifecycle`, `gpu-owner-events.jsonl`, and `gpu.jsonl`) exercise both acknowledged healthy stop and unacknowledged recovery stop on hardware.
 
-Results of host checks that no longer exist are kept in the evidence record [gpu-stop.jsonl](evidence/gpu-stop.jsonl).
+In the earlier standalone AArch64 Clang 21 measurement (`-mstrict-align -ffreestanding`), `pvr_gpu_stop.c` occupied `2,876` bytes of text and read-only data with zero writable static data, and individual stack frames of `1,904` bytes for initialization, `176` bytes for polling, and `32` bytes for the clock helper. Total stack budgeting must include nested firmware decoding, control, queue, and platform callbacks.

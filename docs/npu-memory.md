@@ -1,181 +1,159 @@
 # Reserved NPU memory and cache publication
 
-The NPU memory policy is **implemented** and passes a host check with separate
-CPU and device memory. It compiles for AArch64. The [native adapter](npu-native.md)
-also passes a FreeRTOS emulator check. The [service](npu-service.md) supplies
-serialized task ownership. Board integration and physical memory transfers remain
-unimplemented or untested. The policy performs no MMIO and is excluded from
-default builds.
+The Neural Processing Unit (NPU) memory policy is implemented, host-checked
+with separate CPU and device memory copies, and linked into the integrated OS
+image ([`cmake/sunstone-os-core.cmake`](../cmake/sunstone-os-core.cmake)) that
+runs on both boards ([NPU status](status/npu.md)). The
+[native adapter](npu-native.md) binds its callbacks to AArch64 translation and
+cache instructions, and the [FreeRTOS service](npu-service.md) serializes task
+ownership. The memory layer itself performs no Memory-Mapped I/O (MMIO) and no
+dynamic heap allocation.
 
-The [interface](../include/a733_npu_memory.h) binds private device page tables to
-reserved command, input, output, weight, and scratch allocations. The
+The [interface](../include/a733_npu_memory.h) binds private NPU page tables to
+caller-reserved command, input, output, weight, and scratch buffers. The
 [implementation](../drivers/npu/a733_npu_memory.c) supplies memory publication
-and completion operations for the [controller core](npu-controller.md).
-Publication makes CPU-written data visible to the device before submission.
-Completion makes device-written data visible to the CPU after the controller
-confirms completion and bus idle.
+and completion maintenance for the [controller core](npu-controller.md).
+Publication validates mappings and tables and flushes CPU-written data to
+memory before the controller triggers hardware. Completion invalidates
+device-written buffers after the controller confirms hardware completion and
+full bus idle.
 
 ## Admission binds CPU, physical, and device addresses
 
-Initialization copies up to 64 buffer descriptions and sorts them by device
-address. Each description includes CPU and physical bases, a device virtual
-base, length, and role. Exactly one bootstrap command allocation is required.
-Other roles are application commands, device-readable data that may change
-between jobs (READ, such as a job input), constant device-readable data
-(CONSTANT, such as descriptors and weights), and device-readable/writable data
-(WRITE).
+`a733_npu_memory_init` accepts an arbitrary number of `struct a733_npu_buffer`
+entries. The caller supplies an 8-byte-aligned backing table sized by
+`a733_npu_memory_tables_bytes(count)` (which holds the sorted buffer array,
+per-buffer group tags, and the page-table builder's region list). On the OS
+path, that table lives in kernel-private metadata allocated from the memory
+ledger.
 
-Buffer bases and lengths must align to 4 KiB. Device addresses fit 32 bits;
-physical addresses fit 40 bits. CPU, physical, and device ranges must each be
-disjoint, including read-only aliases. Command allocations cover the fetch window the
-controller is told (the allocation size, at most 524,280 bytes; see `docs/reference-backsolve-npu.md`, "Command allocation
-sized by the graph"). Device address zero and the internal-SRAM
-window at `0x400000..0x47ffff` remain unmapped.
+Each buffer entry specifies a CPU virtual base, a 40-bit physical base, a
+byte length, a 32-bit device virtual base, a role, and an optional
+`page_shift` (0 or 12 for 4 KiB pages, 16 for 64 KiB pages, or 20 for 1 MiB
+pages). Six buffer roles control mapping permissions and cache maintenance.
 
-The caller supplies dedicated, pinned RAM with stable mappings and no aliases
-outside the registry. Initialization checks every covered CPU page against its
-declared physical address. The translation callback must verify read permission,
-Normal write-back memory attributes (`0xff`), and inner shareability (`3`).
-Tables and device-written buffers also require CPU write permission.
-These checks cannot establish that memory belongs exclusively to the caller;
-the platform must enforce allocation ownership.
+- **`A733_NPU_BUFFER_BOOTSTRAP`.** Exactly one bootstrap command stream is
+  required. Mapped read-only to the device, cleaned during the bootstrap
+  publication, and at least `A733_NPU_MIN_COMMAND_BYTES` (4,096 bytes) long.
+- **`A733_NPU_BUFFER_COMMAND`.** Application command stream. Mapped read-only
+  to the device, cleaned once during the bootstrap publication, and at least
+  4,096 bytes long.
+- **`A733_NPU_BUFFER_CONSTANT`.** Immutable device-read data such as neural
+  descriptors and weights. Mapped read-only to the device and cleaned once
+  during the bootstrap publication.
+- **`A733_NPU_BUFFER_READ`.** Per-job device-read data such as model inputs.
+  Mapped read-only to the device and cleaned before every job in its group.
+- **`A733_NPU_BUFFER_WRITE`.** Device-writable data such as model outputs.
+  Mapped read/write to the device, cleaned and invalidated before every job in
+  its group, and invalidated after completion.
+- **`A733_NPU_BUFFER_SCRATCH`.** Intermediate device-writable working pools
+  that the CPU never reads or writes after startup. Mapped read/write to the
+  device and cleaned and invalidated once during the bootstrap publication,
+  with no per-job cache maintenance.
 
-The private [MMU builder](npu-mmu.md) creates 4 KiB device mappings from the copied
-buffer descriptions. The table arena is excluded from payload mappings, including
-unused arena capacity. Initialization checks metadata overlap and all mappings
-before building tables. Refusal leaves the memory object and arena unchanged.
+Each buffer's CPU base, physical base, length, and device base must align to
+its selected page size, and all buffers inside any 16 MiB device block must use
+the same page size. Device virtual addresses below `A733_NPU_MMU_LOW_RESERVED`
+(`0x100000`) and inside the 512 KiB internal Static RAM (SRAM) window
+(`0x400000`–`0x47ffff`) are refused. Using an in-place heapsort
+(`order_buffers`), initialization verifies that all CPU ranges, physical
+ranges, and device ranges are mutually disjoint and exclude the memory object,
+table arena, and backing table.
 
-The broader MMU builder supports larger pages and read-only physical aliases.
-This publication policy currently accepts only disjoint buffers with 4 KiB pages.
-Internal SRAM uses a separate command-programmed address window in the reference
-driver. Its `mmu_map_vip_sram` function reserves device addresses but does not
-populate RAM page-table entries for SRAM. The device bootstrap writes that base
-through load-state register `0x0e4e`; the native bootstrap already supplies
-`0x400000`. This source evidence supports keeping the window absent from ordinary
-RAM tables. It does not establish physical routing, access permissions, retention,
-or isolation. Those properties still require qualification.
+Initialization verifies every CPU page of the table arena and all buffers using
+the caller's `translate` callback. Each page must map to the declared physical
+address with Normal Write-Back (`0xff`) and Inner Shareable (`3`) attributes,
+with CPU write permission required on the table arena, `WRITE` buffers, and
+`SCRATCH` buffers. Initialization then calls `a733_npu_mmu_build_disjoint` to
+populate the private [MMU tables](npu-mmu.md). Any refusal zeroes the memory
+object and leaves the table arena unchanged.
+
+Internal SRAM uses a separate command-programmed window (`0x400000`) written by
+the bootstrap command stream through load-state register `0x0e4e`, so it stays
+unmapped in the RAM page tables. Physical routing and ownership of that SRAM
+are enforced by the [startup sequencer](designs/npu-sram-route.md).
 
 ## Publication and completion retain ownership on failure
 
-Command lookup returns the registered allocation's device base, full readable
-length, and a token identifying its private description. Publication checks
-that token and the bootstrap or application-command role. It rejects substituted
-addresses, lengths, tokens, and MMU-image descriptions.
+`a733_npu_memory_command` looks up a registered bootstrap or application
+command buffer by its device address and returns a `struct a733_npu_command`
+carrying the device base, full buffer length, and an internal pointer token.
+`a733_npu_memory_publish` validates that token, role, device base, length, and
+MMU image descriptor before touching any cache line.
 
-Before cache maintenance, publication rechecks all CPU translations, including
-the entire reserved table capacity. It then walks the CPU table image and
-compares every used entry and padding byte against the private registry.
-The walk detects extra mappings, altered permissions or addresses, incorrect
-root pointers, and modified absent entries. It does not rely on a checksum.
+Before cache maintenance, publication performs two integrity checks.
 
-The bootstrap publication cleans the table image and every device-readable
-allocation, and cleans and invalidates every device-written allocation.
-An application-command publication requires an earlier successful bootstrap
-publication of the same memory object. It cleans only READ allocations and
-cleans and invalidates only WRITE allocations. The tables, command streams and
-CONSTANT allocations must not change after initialization and the bootstrap
-publication, so a job publication skips their maintenance; the table walk and
-translation checks above still run for every job. A CPU write to a CONSTANT
-allocation after the bootstrap publication is never made visible to the device.
-The cache callback
-must complete maintenance to the point of coherency, where CPU and device
-accesses observe the same memory, and use a supported maintenance stride.
-A final barrier orders publication before controller submission.
+1. **Live CPU translation check.** For the bootstrap publication,
+   `live_mappings` rechecks the table arena and every registered buffer. For an
+   ordinary job publication, it rechecks only `READ` and `WRITE` buffers.
+2. **Canonical page-table walk.** `canonical` walks every 16 MiB directory
+   entry, every active leaf table, and every padding byte in the table arena
+   against the private sorted buffer list. Any altered mapping, permission bit,
+   root pointer, or nonzero padding byte faults the memory object.
 
-After the controller proves an event or cancellation acknowledgment and full
-bus idle, completion rechecks the live CPU mappings. It invalidates every
-device-written allocation and orders CPU visibility.
+The bootstrap publication cleans the page-table image and all read-only
+buffers, and cleans and invalidates all `WRITE` and `SCRATCH` buffers. An
+application-command publication requires an earlier successful bootstrap
+publication and maintains only `READ` (clean) and `WRITE` (clean and
+invalidate) buffers in the submitted command's group and shared group 0. Tables,
+command streams, `CONSTANT` buffers, and `SCRATCH` buffers are skipped on
+ordinary jobs. Every cache operation must complete to the Point of Coherency
+(PoC), followed by a barrier before the controller triggers hardware.
 
-A service that runs several clients' models on one controller groups the
-allocations by session. `a733_npu_memory_group` assigns an allocation to group
-1–255 after initialization and before the bootstrap publication; allocations
-start in shared group 0 and the bootstrap stream must stay there. A job
-publication then maintains only READ and WRITE allocations of group 0 and of
-the submitted command's own group, and its completion invalidates only those
-WRITE allocations. Without this, one session's completion would invalidate
-another session's working pool while that session's client is clearing it,
-and the invalidation would discard the client's dirty lines. The bootstrap
-publication and its completion still maintain every allocation. Objects that
-never assign a group keep the behavior described above. The controller still
-requires result consumption before releasing a job; the memory policy's IDLE
-state alone does not authorize reuse.
+After the controller proves completion or cancellation and full bus idle,
+`a733_npu_memory_finish` rechecks live mappings (all buffers for bootstrap, or
+`READ` and `WRITE` buffers for an ordinary job), invalidates `WRITE` buffers in
+the active group and group 0, and issues a barrier.
 
-A validation or cache-operation failure latches a memory fault. Subsequent
-publication, completion, command lookup, and initialization calls refuse the
-instance without invoking callbacks. Partial cache maintenance retains the
-entire session. External recovery must prove device quiescence before disposal.
+### Session groups isolate per-job cache invalidation
 
-The memory object, tables, command streams, CONSTANT payloads and allocation
-descriptions remain private and immutable through successful controller close.
-All buffers remain reserved for that session. READ and WRITE payload bytes may
-change only when controller ownership permits CPU access. Callers must serialize operations and prevent
-other CPU or device access during publication and execution.
+When multiple models or sessions share one controller,
+`a733_npu_memory_group(m, device, group)` assigns a buffer to group `1`–`255`
+after initialization and before the bootstrap publication. Every buffer starts
+in shared group `0`, and the bootstrap stream must remain in group `0`. A job
+publication and its finish then maintain only `READ` and `WRITE` buffers in
+group `0` and in the submitted command's own group. Without grouping, finishing
+one session's job would invalidate another session's `WRITE` buffer while the
+CPU was actively writing to it.
 
-The policy validates memory relationships, not command semantics. A native model
-loader and privileged service must still validate commands, relocations,
-register permissions, and termination. The native adapter supplies CPU
-translation/cache callbacks and bounded timekeeping. The service supplies task
-ownership; board power/clocks and watchdog recovery remain integration requirements.
+### Fault retention
+
+Any validation or cache-maintenance failure latches `A733_NPU_MEMORY_FAULT`.
+Subsequent lookup, publication, completion, or initialization calls refuse
+immediately without invoking callbacks, retaining all buffers until external
+recovery proves hardware quiescence. All callers must serialize access to a
+memory object and prevent concurrent CPU writes to device-owned buffers.
 
 ## Focused evidence
 
-The [host check](../checks/npu-memory.c) connects the real controller core,
-MMU builder, and memory policy to a register model with separate CPU/device
-copies. An independent device table walker resolves the published mappings.
-The modeled operation copies and transforms bytes; it does not emulate NPU
-commands or establish numerical inference support.
+The host check [`checks/npu-memory.py`](../checks/npu-memory.py) compiles and
+runs [`checks/npu-memory.c`](../checks/npu-memory.c) with AddressSanitizer and
+UndefinedBehaviorSanitizer against the production memory policy, MMU builder,
+and controller core. It models separate CPU and device RAM copies and uses an
+independent device page-table walker.
 
-The check covers:
+The check verifies bootstrap and job publication, event arrival before full
+idle, output visibility after idle, result reap, clean shutdown, guard pages,
+physical addresses above 4 GiB, directory crossings, changed CPU mappings,
+corrupted table bytes and padding, per-role cache scope (`READ`, `WRITE`,
+`CONSTANT`, `SCRATCH`), session-group isolation, cache-callback failures, fault
+retention, and atomic admission refusals.
 
-- Bootstrap and application submission, event arrival before bus idle, output
-  visibility after idle, result consumption, shutdown, and neighboring guards.
-- Physical addresses above 4 GiB, directory crossings, the final virtual page,
-  read-only commands, unmapped pages, and disposal of caller metadata.
-- Changed CPU mappings, missing permissions, wrong memory attributes,
-  substituted commands or images, and corrupted table entries or padding.
-- Cache maintenance scope: the bootstrap publication covers the tables and all
-  four buffers; a later job publication covers only the READ input and WRITE
-  output, or only the output when the input is CONSTANT. A job publication
-  before any bootstrap publication is refused.
-- Session groups: a job publication and completion leave another group's WRITE
-  allocation and its CPU contents untouched, and maintain it once it joins the
-  command's group. Group zero, a group above 255, the bootstrap stream, an
-  unknown address, a faulted object and any assignment after the bootstrap
-  publication are refused.
-- Failure at each publication cache operation, failed completion maintenance,
-  retained faults, and refusal without further callbacks.
-- Atomic admission refusal for aliases, SRAM overlap, address overflow,
-  invalid roles, insufficient command/table capacity, and invalid alignment.
-
-The AddressSanitizer/UndefinedBehaviorSanitizer host run passes, followed by
-the AArch64 target compile. No physical device request occurred. The original
-evidence is under `~/.cache/sunstoneos/evidence/npu-memory-20261016/`; the
-session-group cases were added later and pass with the same command. The
-deleted shared-session QEMU checks exercised the groups with the
-native cache operations.
-
-The AArch64 object has SHA-256
-`28eaae0b88e5df8271b5396d382a3eb04e423e51116779448f3cc1a608b1124e`.
-It contains 3,880 bytes of code and constants and no static data. It references
-the MMU builder, `memcpy`, and `memset`. These are object measurements;
-the service's separate measurements are in its implementation record. Physical
-publication latency remains unmeasured.
-
-Reproduce the focused host check with:
+Run the host check from the repository root with the project Python helper or
+compile directly.
 
 ```sh
-clang-21 -std=c11 -O1 -g -Wall -Wextra -Werror \
-  -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -Iinclude \
-  checks/npu-memory.c drivers/npu/a733_npu_memory.c \
-  drivers/npu/a733_npu_mmu.c drivers/npu/a733_npu_controller.c \
-  -o /tmp/npu-memory-check
-/tmp/npu-memory-check
+python3 checks/npu-memory.py --output /tmp/npu-memory-out
 ```
 
-After configuring the AArch64 toolchain as described in [build.md](build.md),
-compile the isolated object with:
+Or compile the standalone AArch64 object target after configuring a build as
+described in [build.md](build.md).
 
 ```sh
-cmake -S . -B "$HOME/.cache/sunstoneos/build/qemu-virt"
 cmake --build "$HOME/.cache/sunstoneos/build/qemu-virt" --target a733-npu-memory
 ```
+
+Historical object-size evidence is archived under
+`~/.cache/sunstoneos/evidence/npu-memory-20261016/`. Physical cache publication
+and inference are exercised across the board runs recorded in
+[NPU status](status/npu.md).

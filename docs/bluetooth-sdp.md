@@ -1,154 +1,140 @@
 # Native Bluetooth SDP service discovery
 
-The Service Discovery Protocol (SDP) client retrieves advertised service records
-from an established Bluetooth peer. It opens a dedicated PSM 1 channel through
-the [native L2CAP worker](bluetooth-l2cap.md), negotiates that channel, and sends
-ServiceSearchAttribute requests. The caller selects a 16-bit service UUID; the
-client requests all attributes from each matching record.
-
-The implementation is [bt_sdp.c](../drivers/bluetooth/bt_sdp.c), with its public
-interface in [bt_sdp.h](../include/bt_sdp.h). It is a discovery component for the
-headset stack. Advertised services do not establish peer authentication, an
-RFCOMM connection, hands-free control or audio transport.
+The Service Discovery Protocol (SDP) client in
+[drivers/bluetooth/bt_sdp.c](../drivers/bluetooth/bt_sdp.c) (public interface in
+[include/bt_sdp.h](../include/bt_sdp.h)) queries advertised Classic service
+records on a connected peer. It opens a dedicated Protocol/Service Multiplexer
+(PSM) 1 channel through the [native L2CAP worker](bluetooth-l2cap.md) and sends
+`ServiceSearchAttribute` requests for a caller-selected 16-bit service
+universally unique identifier (UUID), retrieving all attributes of every
+matching record. Classic profile setups (Human Interface Device, HID, Serial Port Profile, SPP,
+Advanced Audio Distribution Profile, A2DP, Audio/Video Remote Control Profile,
+AVRCP, and Hands-Free Profile, HFP) use this client to learn remote channels
+and descriptors. Advertised SDP records describe capabilities only and never
+grant authentication or authorization.
 
 ## One task owns the query and its lower transport
 
-`bt_sdp_begin` binds a zero-initialized client to an active L2CAP worker and an
-established ACL link generation. The L2CAP admission callback must authorize
-PSM 1 on that link's actual security state. The client and every lower worker
-and H4 receive buffer must occupy disjoint storage.
+`bt_sdp_begin` binds a zero-initialized `struct bt_sdp` client to an active
+Logical Link Control and Adaptation Protocol (L2CAP) worker and an established
+Asynchronous Connection-Less (ACL) link generation. The L2CAP admission policy
+must authorize PSM 1 on that link's current security state, and the client must
+be disjoint from all lower worker structs and H4 receive buffers.
 
-The same task then calls `bt_sdp_step`, which advances the actual UART, H4, HCI,
-ACL and L2CAP workers. Each call processes at most one SDP response. Packets and
-results on other L2CAP channels remain owned by their callers; unrelated HCI
-records remain available through the lower interfaces. Those owners must share
-the task's scheduling and retain their own backing.
+The owning task drives progress through `bt_sdp_step` (which steps the full
+Universal Asynchronous Receiver-Transmitter, UART, H4, Host Controller
+Interface, HCI, ACL, and L2CAP stack) or `bt_sdp_pump` (used by
+[apps/os/bluetooth-classic.c](../apps/os/bluetooth-classic.c) after the shared
+Classic owner steps L2CAP once). Each pass handles at most one SDP response
+while leaving other L2CAP channels and unrelated HCI records untouched for
+their own consumers.
 
-A query owns one opaque L2CAP channel generation. Wire CIDs and HCI handles
-continue to follow the lower layers' identity and quarantine rules. The client
-never obtains controller credits from an SDP response. It releases its copied
-L2CAP transmit record only after the lower worker reports a terminal result.
+Each query owns one opaque L2CAP channel generation and releases its copied
+L2CAP transmit record only when L2CAP reports controller credit retirement.
 
 ## Continuations preserve the request and its transaction identity
 
-SDP fields use big-endian encoding. Every request has a distinct transaction ID,
-starting at 1 for the dedicated channel. Only one request is outstanding. The
-client accepts a response only on its owned channel, with the matching ID, after
-the complete request has entered UART.
+SDP uses big-endian byte order. Every request receives a fresh transaction ID
+starting at 1, with at most one request in flight. The client accepts a reply
+only on its owned channel, with the matching transaction ID, after the complete
+request entered UART and the reply's first ACL fragment was acquired afterward.
+Stale replies from earlier transactions cannot append bytes or complete the
+query.
 
-The response's first ACL record must have been acquired after that transmission.
-This is an acquisition ordering check. It does not supply physical arrival
-timestamps or a wire generation field. A response for an earlier transaction
-cannot append bytes or complete the current query.
+When a peer's response exceeds one L2CAP Maximum Transmission Unit (MTU), the
+peer returns an opaque continuation token of up to 16 bytes. The client copies that token into the
+next request (keeping the same search UUID and attribute range with a new
+transaction ID) up to `BT_SDP_SEGMENTS` (16) segments so a misbehaving server
+cannot loop forever.
 
-A partial response supplies an opaque continuation value of at most 16 bytes.
-The client copies it into the next request, which preserves the service and
-attribute selection and uses a new transaction ID. Repeated continuation bytes
-are permitted because their format belongs to the server. The segment limit
-bounds a server that continues indefinitely.
-
-Response fragments may split data-element headers or values at any byte boundary.
-The client first assembles attribute bytes, then validates the complete result.
-It advertises a per-response attribute limit that reserves room for the SDP
-header, byte count and largest continuation field within its actual receive MTU.
-The full SDP PDU length, byte count and continuation length must agree.
+Response fragments may split SDP data-element headers or values across segment
+boundaries. The client reassembles all attribute bytes into `bytes[BT_SDP_BYTES]`
+first, then validates the full structure. Its advertised `MaximumAttributeByteCount`
+reserves room for the SDP header, byte count, and 16-byte continuation state
+within the channel's negotiated receive MTU, and every response must have
+consistent Protocol Data Unit (PDU) length, byte count, and continuation length.
 
 ## Parsed records retain complete attribute values
 
-The parser checks data-element types, size encodings, nested lengths and fixed
-traversal bounds. Record lists must contain ascending, unique attribute IDs.
-Every returned record must include its required handle and service-class list;
-record handles must also be unique within the response.
+The parser validates data-element types, size encodings, nested lengths, and
+depth bounds. Attribute IDs within each record must appear in strictly
+ascending order, every record must contain a unique `ServiceRecordHandle` and a
+`ServiceClassIDList`, and traversal cannot exceed `BT_SDP_ELEMENTS` (512)
+elements.
 
-`bt_sdp_record` returns a view only when the complete query has validated.
-Each record identifies its advertised handle, attribute range and whether its
-service-class list contains the requested UUID. UUID comparison accepts 16-bit,
-32-bit and equivalent Bluetooth-base 128-bit representations. A matching search
-UUID can occur elsewhere in a record, so the service-class match is explicit.
+Once the query reaches `BT_SDP_COMPLETE`, `bt_sdp_record(client, index)` returns
+a read-only `struct bt_sdp_record` view with its handle, attribute slice,
+explicit `matches_class` flag (comparing 16-bit, 32-bit, and Bluetooth-base
+128-bit UUIDs), and parsed protocol endpoints. `bt_sdp_attribute(client,
+record, id)` returns the attribute's offset and length inside `client->bytes`,
+including its data-element header, preserving unknown binary or text attributes
+verbatim without adding NUL terminators.
 
-`bt_sdp_attribute` returns the retained value's offset and length within the
-client's `bytes` array. These include its data-element header. Unknown attributes
-keep their original encoded values, including binary and text bytes. The client
-does not interpret text as a terminated string.
-
-Protocol descriptors support a single protocol stack or alternatives. A stack
-beginning with L2CAP followed by RFCOMM exposes the advertised RFCOMM channel
-byte and optional L2CAP PSM. Zero PSM means the descriptor omitted that field.
-These are advertisements for a future RFCOMM owner to validate and admit.
-Profile-specific required attributes, version compatibility, security and server
-channel validity still belong to that owner and the hands-free profile layer.
+Protocol descriptor parsing handles both single protocol stacks and alternative
+lists. A stack starting with L2CAP followed by Radio Frequency Communication (RFCOMM)
+populates `struct bt_sdp_endpoint` with the advertised RFCOMM server channel
+byte and optional L2CAP PSM (`0` when omitted). Upper owners (`bt_rfcomm`, `bt_hid_host`,
+`bt_a2dp`, `bt_hfp`) then validate profile-specific attributes, versions,
+channel ranges, and link security before connecting.
 
 ## Query expiry does not release transport ownership
 
-The caller supplies one absolute query deadline, including channel setup and all
-continuations. Expiry produces `BT_SDP_EXPIRED`, prevents result publication and
-stops new requests. Remote ErrorResponse codes are retained separately from local
-storage limits and malformed responses. No automatic SDP retransmission occurs.
+The caller provides one absolute microsecond deadline covering L2CAP setup and
+all continuation exchanges. Expiry sets `status = BT_SDP_EXPIRED`, blocks
+result publication, and stops further requests without automatic retries.
+Remote `ErrorResponse` codes populate `remote_error` (`BT_SDP_REMOTE_ERROR`),
+distinct from storage overflow (`BT_SDP_LIMIT`) and malformed syntax
+(`BT_SDP_INVALID`).
 
-A copied transmit packet has an independent ERTX-duration lower transport bound.
-The worker may finish transmitting an already accepted packet after query expiry
-so that it can preserve UART framing and retire controller ownership. It cannot
-publish a late response or start another continuation after that expiry. The
-per-call worker deadline bounds lower progress and is separate from the query
-status; callers must continue scheduling required ownership retirement.
+Because an accepted L2CAP transmit packet carries an independent Extended
+Response Timeout (`ERTX`) lower transport bound, the worker may finish sending
+an in-flight packet after query expiry to preserve UART framing and retire
+controller credits without starting new continuations.
 
-`bt_sdp_close` cancels a pending query and requests channel teardown under a
-separate close deadline. It permits discarding this client's retained receive
-records, including a malformed response held for diagnosis. Closure reaches
-`BT_SDP_CLOSED` only after confirmed L2CAP closure and all associated backing has
-retired. A timed-out opening can remain quarantined until confirmed ACL closure
-or externally proven recovery. Close expiry or a lower fault retains ownership.
-
-Validated result views remain available through confirmed closure. Only
-`bt_sdp_release` ends their lifetime and allows the client storage to be reused.
-Caller timeout, a successful SDP response, and controller buffer retirement are
-distinct events; none alone permits reuse of the complete client.
+`bt_sdp_close` cancels an active query and requests L2CAP channel closure under
+a separate close deadline, allowing held receive records (including malformed
+replies retained for diagnosis) to be discarded. The client reaches
+`BT_SDP_CLOSED` only after confirmed L2CAP closure and release of all lower
+receive and transmit leases. Validated views from `BT_SDP_COMPLETE` stay
+readable through `BT_SDP_CLOSED` until `bt_sdp_release` frees the client for
+reuse.
 
 ## Fixed bounds make unsupported sizes explicit
 
 | Resource | Bound |
 | --- | --- |
 | Query selection | One 16-bit service UUID, all attributes |
-| Assembled attribute bytes | 4,096 |
-| Response segments | 16 |
-| Service records | Eight |
-| Attributes across all records | 64 |
-| Data elements traversed | 512 |
-| Parser traversal stack | Eight levels, including the outer buffer |
-| Advertised RFCOMM alternatives | Four per record |
-| Continuation value | Protocol maximum of 16 bytes |
+| Assembled attribute bytes | 4,096 (`BT_SDP_BYTES`) |
+| Response segments | 16 (`BT_SDP_SEGMENTS`) |
+| Service records | 8 (`BT_SDP_RECORDS`) |
+| Attributes across all records | 64 (`BT_SDP_ATTRIBUTES`) |
+| Data elements traversed | 512 (`BT_SDP_ELEMENTS`) |
+| Parser traversal depth | 8 levels including outer buffer (`BT_SDP_DEPTH`) |
+| Advertised RFCOMM alternatives | 4 per record (`BT_SDP_ENDPOINTS`) |
+| Continuation value | 16 bytes (protocol maximum) |
 
-These are implementation storage limits. They do not change the protocol's legal
-record sizes or establish support for every service representation. Exceeding a
-bound reports `BT_SDP_LIMIT` with retained diagnostic and transport ownership.
-Separate ServiceSearch and ServiceAttribute operations, arbitrary 128-bit query
-selection and a local SDP server remain unimplemented.
-
-The lower firmware, resource, UART, scheduling and recovery prerequisites remain
-required. No board discovery is qualified. Pairing, key storage, RFCOMM, the
-hands-free audio-gateway role and SCO/eSCO audio remain required headset work.
+Exceeding any storage bound transitions the query to `BT_SDP_LIMIT` while
+keeping diagnostic state and transport ownership intact. Separate client
+`ServiceSearch` and `ServiceAttribute` queries and arbitrary 128-bit client
+search UUIDs remain unimplemented in `bt_sdp.c`. Local service publication is
+handled by the separate [SDP server](bluetooth-sdp-server.md).
 
 ## Sources and focused validation
 
-The primary protocol reference is
-[Bluetooth Core 5.4, Volume 3, Part B](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-54/out/en/host/service-discovery-protocol--sdp--specification.html).
-Section 3 defines data elements. Sections 4.1–4.4 define byte order, transaction
-matching, continuation and errors. Section 4.7 defines the combined query, and
-section 5.1 defines universal service attributes and protocol descriptors.
+Protocol encoding follows
+[Bluetooth Core 5.4, Volume 3, Part B](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-54/out/en/host/service-discovery-protocol--sdp--specification.html)
+sections 3, 4.1 through 4.4, 4.7, and 5.1.
+[BlueZ revision `0845b8f6ef2ac004b1c953cf4fe4ca3458cd8e36`](https://github.com/bluez/bluez/tree/0845b8f6ef2ac004b1c953cf4fe4ca3458cd8e36)
+(`lib/sdp.h`) provides extracted wire constants for the host check with its
+original notices preserved externally, while runtime code is original C.
 
-The independent wire reference is
-[BlueZ revision `0845b8f6ef2ac004b1c953cf4fe4ca3458cd8e36`](https://github.com/bluez/bluez/tree/0845b8f6ef2ac004b1c953cf4fe4ca3458cd8e36).
-The external fixture extracts constants and the packed SDP header from
-`lib/sdp.h`, preserving its original license and copyright notices. Runtime code
-is original; no BlueZ implementation is linked into SunstoneOS.
-
-The [composed fixture](../checks/bt-sdp.c) exercises actual UART, H4, HCI, ACL and
-L2CAP workers. It compares emitted request bytes and covers continuation across
-split data elements, alternative protocol stacks, retained results during
-controller ownership, confirmed close, late replies, malformed data and limits.
-The composed check passed with address and undefined-behavior sanitizers, and
-the new SDP object compiled for AArch64. The [runner](../checks/bt-sdp.py)
-archived executed inputs and artifacts under
-`~/.cache/sunstoneos/evidence/bluetooth-sdp-20261016/model2/`.
-The lower runtime and earlier test suites were reused. These results establish
-software behavior without physical qualification or performance measurements.
+The host model in [checks/bt-sdp.c](../checks/bt-sdp.c) and
+[checks/bt-sdp.py](../checks/bt-sdp.py) tests the real UART, H4, HCI, ACL,
+L2CAP, and SDP workers under AddressSanitizer and UndefinedBehaviorSanitizer
+across split data elements, alternative stacks, retained results during credit
+retirement, confirmed close, late replies, malformed payloads, and storage
+bounds, archiving outputs and AArch64 objects under
+`~/.cache/sunstoneos/evidence/bluetooth-sdp-20261016/model2/`. On the board,
+`bt_sdp.c` runs inside the integrated OS for Classic HID, SPP, A2DP, AVRCP, and
+emulated HFP fixtures ([radio status](status/radio.md)), while physical Classic
+peripherals and headsets remain open for hardware qualification.

@@ -1,259 +1,213 @@
 # BR/EDR L2CAP basic-mode channels
 
-The native L2CAP worker opens and configures channels in both directions over
-established [Bluetooth ACL links](bluetooth-acl.md). It fragments outgoing packets,
-reassembles incoming packets, and retains data until its owner releases it.
-L2CAP supplies channel framing for protocols such as SDP and RFCOMM. It does not
-authenticate a peer or implement either protocol.
+The Logical Link Control and Adaptation Protocol (L2CAP) worker in
+[drivers/bluetooth/bt_l2cap.c](../drivers/bluetooth/bt_l2cap.c) (interface in
+[include/bt_l2cap.h](../include/bt_l2cap.h)) multiplexes multiple logical
+channels over a single Bluetooth Classic Asynchronous Connection-Less (ACL)
+link. It opens and configures Basic-mode channels in both directions,
+fragments outgoing service data units (SDUs) to the controller's ACL buffer
+limit, reassembles incoming ACL fragments, and holds completed packets until
+upper protocol layers (such as Service Discovery Protocol, SDP, Radio Frequency
+Communication, RFCOMM, Human Interface Device, HID, Audio/Video Distribution
+Transport Protocol, AVDTP, and Audio/Video Control Transport Protocol, AVCTP)
+release them.
 
-The worker is implemented in [bt_l2cap.c](../drivers/bluetooth/bt_l2cap.c), with
-its interface in [bt_l2cap.h](../include/bt_l2cap.h). One task exclusively owns
-L2CAP and the underlying ACL, HCI and UART workers. Existing ACL links must be
-established before initialization. Firmware, pin, power, clock, generation and
-polling prerequisites remain those of the lower workers.
+One serialized task exclusively owns L2CAP and the underlying ACL, Host
+Controller Interface (HCI), and Universal Asynchronous Receiver-Transmitter
+(UART) workers. All lower firmware, clock, pin, and UART generation prerequisites
+remain those of the lower workers.
 
 ## Channel admission includes an explicit security policy
 
-A caller opens a channel by link generation and protocol/service multiplexer
-(PSM), the number identifying its upper-layer protocol. Peer Connection Requests
-use the same admission callback. The callback must explicitly authorize the PSM
-on the link's actual security state. A callback can permit unsecured service
-discovery, refuse an unsupported service, or refuse access for security reasons.
+Callers open an outbound channel with `bt_l2cap_open` (or
+`bt_l2cap_open_with_mtu` to choose a per-channel receive Maximum Transmission
+Unit, MTU), specifying an ACL link generation and a Protocol/Service
+Multiplexer (PSM) number that identifies the upper protocol (for example PSM 1
+for SDP or PSM 3 for RFCOMM). Incoming peer Connection Requests invoke the same
+`authorize(context, link, psm, incoming)` callback supplied at `bt_l2cap_init`.
+The callback returns `1` to permit the PSM on the link's current security
+state, `0` for an unsupported PSM, or a negative value to refuse for
+insufficient security.
 
-Successful Connection Responses establish paired local and remote channel
-identifiers (CIDs). Both directions must then complete Configuration before the
-channel becomes OPEN. The local receive limit is advertised to the peer; the
-peer's receive limit bounds outgoing data. A positive peer configuration response
-must enter the UART before the worker considers that direction configured.
-The controller may still own its ACL credit at that point.
+Successful Connection Responses pair a local Channel Identifier (CID) with the
+peer's remote CID. Both directions then complete Configuration before the
+channel enters `BT_L2CAP_OPEN`. The local receive MTU advertises the largest
+payload this host will accept, and the peer's advertised receive MTU bounds
+outgoing sends. A positive peer Configuration Response must finish entering the
+UART before that direction counts as configured.
 
-The implementation supports basic-mode MTU negotiation, default infinite flush
-timeout, and explicit Basic Mode in the retransmission/flow-control option.
-Unknown mandatory options receive a negative response containing their bytes
-when that response fits. Unknown hints are ignored. Unsupported combinations or
-large negative option lists receive a generic Configuration rejection.
+`bt_l2cap` implements Basic Mode MTU negotiation, the default infinite flush
+timeout, and explicit Basic Mode inside the Retransmission and Flow Control
+option. Unknown mandatory options receive a negative Configuration Response
+echoing their bytes when they fit, unknown hint options are ignored, and
+unsupported combinations or oversized option lists receive a generic refusal.
+Continued Configuration Requests accumulate into a fixed 64-byte option buffer.
+At most two adjusted-MTU retries are permitted after unacceptable parameters
+before requesting channel disconnection.
 
-Configuration Requests may continue across several commands. Each command must
-contain complete options; their combined options have a fixed capacity. A
-continued Configuration Response prompts an empty Configuration Request with a
-new identifier. At most two adjusted-MTU retries are admitted after unacceptable
-parameters; unsuccessful negotiation then requests channel disconnection.
-
-Local and peer Disconnection Requests preserve the paired CIDs. Closing a channel
-prevents new application sends. An already-started outgoing L2CAP packet finishes
-its fragment sequence while the ACL link remains usable, then reports failure.
-This preserves framing for later packets on that link. Its backing remains owned
-through every outstanding ACL fragment.
+Closing a channel (`bt_l2cap_close`) stops new sends while letting any
+already-started outgoing L2CAP packet finish its remaining ACL fragments on a
+live link so framing stays intact for sibling channels. Its backing stays owned
+until every fragment retires.
 
 ## Protocol timers and caller deadlines preserve separate ownership
 
-The request timer (RTX) starts when the complete request has entered UART. Its
-configured interval is 1–60 seconds. The first matching Pending response replaces
-RTX with the extended response timer (ERTX), whose interval is 60–300 seconds.
-Repeated Pending responses preserve the first ERTX deadline. A valid final
-response stops the timer even when packet-pool pressure delays the next action.
+Two standard L2CAP signalling timers run per channel (Bluetooth Core 5.4 Vol 3
+Part A §§6.2.1 and 6.2.2).
 
-The admitted profile uses infinite flush timeout: the controller keeps transmitting
-an ACL packet until delivery or link failure. Core section 6.2 recommends zero
-L2CAP retransmissions for this profile, which is the implemented policy.
-Finite-flush retransmissions require an actual HCI flush-configuration and
-readback path before they can be admitted.
+- **Response Timeout (`RTX`, 1 to 60 s).** Starts once a signalling request
+  finishes entering the UART.
+- **Extended Response Timeout (`ERTX`, 60 to 300 s).** Replaces `RTX` on the
+  first matching Pending Connection Response, keeping the original `ERTX`
+  deadline across repeated Pending responses.
 
-A local open or close retains the caller's absolute deadline independently of
-RTX and ERTX. The caller can end its wait before the protocol timer expires.
-Incoming channel setup has an ERTX-duration operation bound. Caller expiry,
-RTX expiry and ERTX expiry have distinct completion reasons and put the channel
-in `BT_L2CAP_QUARANTINED`. They prevent further application use while preserving
-unresolved request identities and backing.
+Because the infinite-flush profile directs the controller to keep transmitting
+until delivery or link loss, `bt_l2cap` performs zero L2CAP-level
+retransmissions (matching Core §6.2).
 
-Each signaling packet has a separate ERTX-duration transport deadline. Partial
-receive reassembly uses the RTX duration. A protocol timeout cannot release a
-controller-owned fragment or return its credit. Later controller completion can
-release fragment backing, while the uncertain channel remains quarantined.
-Transport deadline expiry faults the worker and retains all remaining ownership.
+Local open and close calls carry an independent caller deadline alongside `RTX`
+and `ERTX`. Incoming channel setup uses an `ERTX`-duration bound. Caller
+expiry, `RTX` expiry, and `ERTX` expiry record distinct `enum
+bt_l2cap_channel_result` reasons and move the channel to
+`BT_L2CAP_QUARANTINED`, blocking further application traffic while keeping
+unresolved signalling identities and packet backing pinned.
 
-After a local ACL Disconnect, the peer can still send data until Disconnection
-Complete arrives. While the link waits to send Disconnect, waits for its status
-or waits for completion, the worker discards such frames, frees their receive
-slots and drops any partial reassembly on that link. The link's channels are
-already quarantined, and confirmed closure marks them `BT_L2CAP_CLOSED`. If the
-controller refuses the Disconnect, the link remains connected and a later
-continuation fragment of the dropped reassembly marks the link broken.
+Each signalling packet carries an `ERTX`-duration transport bound, and partial
+receive reassembly uses an `RTX`-duration bound. A protocol timer expiry never
+frees a controller-owned fragment or returns its ACL credit. Transport deadline
+expiry faults `bt_l2cap` and retains all ownership.
+
+While a local ACL `Disconnect` is pending, the worker discards incoming frames
+on that link, frees their H4 slots, and drops partial reassembly. Once
+`Disconnection Complete` arrives, quarantined channels transition to
+`BT_L2CAP_CLOSED`.
 
 ## A peer that breaks the protocol loses its own link
 
-Malformed signaling, an impossible fragment order or length, and a message that
-is not finished within the RTX duration are faults of one peer. They say nothing
-about the controller or the other links. The worker marks that link broken,
-quarantines its channels and discards what the link still sends.
-`bt_l2cap_link_broken` reports this to the owner, which disconnects the link.
-The mark goes when the link is retired.
-
-The link can also end while a signaling packet is with the controller. The
-packet is then retired with its link. Invalid packet flags, an unknown handle and
-faults in the worker's own accounting still fault the worker.
+Malformed signalling, impossible ACL fragment order or lengths, or unfinished
+reassembly past `RTX` represent faults of one remote peer. `bt_l2cap` marks
+that link broken (`bt_l2cap_link_broken`), quarantines its channels, and
+discards further traffic on that link while leaving other links unaffected so
+the owner can disconnect the offending peer. Invalid HCI flags, unknown
+handles, or internal accounting errors still fault the L2CAP worker itself.
 
 ## Confirmed closure permits host storage reuse with fresh wire identities
 
-Channel handles are opaque 64-bit generations returned by `bt_l2cap_open`.
-A received packet exposes the same generation in its `channel` field. Local and
-remote wire CIDs remain available in the channel record for protocol inspection.
-An old host handle cannot operate on a subsequently allocated channel.
+`bt_l2cap_open` returns an opaque 64-bit `channel` generation that appears on
+every received Protocol Data Unit (PDU) and prevents stale handles from
+touching reused channel slots. Local and remote wire CIDs remain inspectable on `struct
+bt_l2cap_channel`.
 
-A confirmed Connection refusal, matched Disconnection exchange or confirmed ACL
-link closure marks the channel `BT_L2CAP_CLOSED`. The owner may then call
-`bt_l2cap_release_channel`. Release requires every associated receive and
-transmit buffer to be released and no partial reassembly on that link.
-Timeout alone cannot satisfy those conditions or authorize release.
+Confirmed connection refusal, matched Disconnection exchange, or confirmed ACL
+closure transitions a channel to `BT_L2CAP_CLOSED`. Calling
+`bt_l2cap_release_channel` frees the host slot only after every receive and
+transmit buffer for that channel is released and no partial reassembly remains
+on the link. Reclaimed slots draw fresh monotonic wire CIDs from `0x0040`
+through `0xffff` (`BT_L2CAP_DYNAMIC_CIDS = 65,472`, Core 5.4 Vol 3 Part A §2.1)
+without reusing wire CIDs in the same lifetime.
 
-Released host slots receive fresh wire CIDs. The worker allocates CIDs
-monotonically from `0x0040` through `0xffff`, for at most 65,472 channel attempts
-(Bluetooth Core 5.4, Volume 3, Part A, §2.1).
-It does not reuse a wire CID within its lifetime. Host generation and packet
-serial overflow also cause explicit exhaustion. These finite bounds require
-normal recovery or reconnection; indefinite operation is not qualified.
-The declared ACL capacity separately bounds the peer table. The ACL layer
-quarantines successful handles and attempted peer addresses until controller
-recovery.
+Once every channel and PDU on a closed ACL link has been released, calling
+`bt_l2cap_retire_link(l2cap, link)` resets that link's L2CAP signalling state
+and invokes `bt_acl_retire` so the ACL slot can accept the peer's next
+connection.
 
 ## Identifier rotation separates valid reuse from ambiguous replies
 
-Local requests cycle through identifiers 1–255 in order. Reuse requires a complete
-rotation, no pending request or packet with that identifier, and a different wire
-CID. Canceling a request before lower submission leaves a hole in the observed
-wire rotation. Such cancellation permanently prevents identifier wrap for that
-link lifetime; an enqueue does not prove that the peer received an identifier.
-An already-started packet continues through its lower ownership and framing rules.
+Local signalling requests cycle through identifiers `1` through `255` in order.
+Reusing an identifier requires a full rotation, no active request or packet
+carrying that identifier, and a distinct wire CID. Cancelling a request before
+it reaches ACL leaves an unobserved hole and disables wraparound for that link
+lifetime.
 
-A request records when its last byte entered UART. A response is eligible only
-when the worker acquired its first ACL fragment afterward. Link generation,
-response type and valid endpoint fields must also match. This is an acquisition
-ordering rule; it does not supply physical arrival timestamps or a generation
-field absent from the wire protocol.
+Each request records the ACL acquisition boundary when its last byte entered
+the UART, and a reply is accepted only if its first ACL fragment was acquired
+afterward with matching link generation, reply code, and endpoints. Because
+Core §4.3 allows invalid CIDs on non-success Connection Responses, first-use
+identifiers accept Pending or refusal without checking CIDs, whereas reused
+identifiers treat such replies and CID-less Command Rejects as ambiguous and
+mark the link broken.
 
-Core section 4.3 permits invalid CIDs in non-success Connection Responses.
-First-use identifiers therefore accept Pending or refusal without checking those
-fields. On reused identifiers, such responses and CID-less Command Rejects are
-ambiguous and mark the link broken. Successful responses still check
-the fresh local CID, so an old endpoint cannot complete a new channel request.
-
-Each ACL link keeps the peer's eight latest requests with their responses. An
-exact duplicate receives the saved response without repeating channel creation
-or configuration. If the response is still owned, its existing copy remains
-scheduled. A peer repeats a request when it missed the response, before it sends
-many others, so eight entries hold every request that it can still repeat.
-
-Another request with a recent identifier is a new request. Core section 4 asks a
-peer to use every other identifier first; some devices use a smaller range, and
-their connections work all the same. Cache entries retain response bytes and host generations independently
-of reusable channel slots. Response copies still associated with a channel block
-its release until lower ownership ends.
+Each `struct bt_l2cap_link` caches the peer's latest `BT_L2CAP_RECENT_REQUESTS`
+(8) requests and their responses so an exact peer retry receives the saved
+response without duplicating channel creation or configuration. Cache entries
+live independently of reusable channel slots and keep associated channel slots
+pinned until lower transmit ownership ends.
 
 ## Bounds are part of the public contract
 
 | Resource | Implemented bound |
 | --- | --- |
 | Concurrent channel records | Application-declared, reusable after confirmed closure and backing release |
-| Wire CIDs | 65,472, taken in turn past those in use |
-| Data receive limit | Configurable 48–1,024 bytes; the protocol default is 672 |
-| Signaling receive limit | 64 bytes per signaling packet |
-| Outgoing signaling commands | At most 48 bytes, compatible with the mandatory peer minimum |
+| Wire CIDs | 65,472 (`0x0040` through `0xffff`), allocated monotonically |
+| Data receive MTU | Configurable 48 to 1,024 bytes (`BT_L2CAP_MTU`), default 672 |
+| Signalling receive MTU | 64 bytes (`BT_L2CAP_SIGNAL_MTU`) |
+| Outgoing signalling commands | At most 48 bytes, fitting every peer's mandatory minimum |
 | Configuration option accumulation | 64 bytes per channel |
-| Transmit and receive storage | Eight complete packet buffers in each direction |
-| Outstanding ACL fragments | Sixteen descriptors, matching the lower transmit pool |
-| Cached peer requests | The latest eight per declared ACL link |
-| Locally issued signaling identifiers | 1–255, with full-rotation and ambiguity restrictions |
-| RTX and ERTX | 1–60 seconds and 60–300 seconds, respectively |
-| Local retransmissions | Zero for the admitted infinite-flush profile |
+| Transmit and receive PDU pools | Built-in 8 buffers (`BT_L2CAP_PDUS`) each way, with optional caller-supplied TX pool via `bt_l2cap_init_with_tx` |
+| Outstanding ACL fragments | 16 descriptors (`BT_ACL_TX_SLOTS`) |
+| Cached peer requests | Latest 8 per declared ACL link |
+| Local signalling identifiers | 1 through 255 with full-rotation checks |
+| RTX and ERTX | 1 to 60 s and 60 to 300 s |
+| Local L2CAP retransmissions | Zero under the infinite-flush profile |
 
-The caller supplies one replay table per ACL entry, about 1.3 KiB on AArch64.
-Local channel or identity exhaustion returns
-`BT_L2CAP_EXHAUSTED` without admitting a new operation. Temporary packet-pool
-exhaustion applies backpressure. Faulted or uncertain owners require externally
-proven recovery before their storage is reused.
+Local channel or identifier exhaustion returns `BT_L2CAP_EXHAUSTED` (`-2`).
+Temporary PDU pool pressure applies backpressure. `bt_l2cap_init_bootstrap`
+supports configured incoming handoff where H4 already holds staged bytes from
+before L2CAP construction.
 
-The worker validates a signaling packet's entire command-length structure before
-processing its first command. Each poll then processes at most one command.
-Identifier zero is ignored. Echo and Information requests receive bounded
-responses. The advertised optional feature is fixed-channel discovery, whose
-bitmap contains only BR/EDR signaling. Echo payloads over 44 bytes receive an
-empty Echo Response, which the protocol permits.
+Signalling packets have their entire command-length structure validated before
+processing the first command, handling at most one command per step. Identifier
+`0` is ignored. Echo requests (empty reply when payload exceeds 44 bytes) and
+Information requests (reporting fixed-channel discovery for BR/EDR signalling
+only) receive bounded replies.
 
 ## ACL fragmentation keeps controller credits separate
 
-Application sends copy one complete basic-mode data unit into private storage.
-The worker prepends its L2CAP length and destination CID, then submits fragments
-no larger than the controller's ACL limit. A fragment ledger binds each lower
-packet serial to its complete L2CAP packet. Fragment order remains contiguous
-on the ACL link.
+`bt_l2cap_send` copies one complete Basic-mode SDU into a TX PDU buffer,
+prepends the four-byte length and destination CID header, and submits
+contiguous ACL fragments bounded by the controller's ACL MTU. A 16-entry
+fragment ledger maps each ACL packet serial back to its parent L2CAP PDU. Only
+`bt_acl` returns controller credits, and an L2CAP send reaches
+`BT_L2CAP_COMPLETED` only when all of its fragments retire their credits.
 
-Only the lower ACL worker returns controller credits. L2CAP Connection,
-Configuration and Disconnection responses cannot return them. Application
-completion requires every lower fragment to retire its credit. That result
-reports controller buffer release; upper-layer acknowledgement is still needed
-to establish remote application delivery.
-
-Incoming ACL records must have the exact retained handle/link generation,
-point-to-point broadcast flags, and either a start or continuation packet flag.
-The worker supports a basic header split across ACL fragments, including a
-one-byte first fragment. Unexpected starts, orphan continuations and length
-overflow mark the link broken. Invalid handle ownership faults the worker.
-Neither overwrites retained data.
-
-Complete application packets remain in receive storage. Their bytes include the
-four-byte L2CAP header; payload begins at `bytes + 4`. Unrelated HCI security,
-SCO and ISO records remain separately accessible and do not prevent classified
-ACL records from being processed. Full receive storage retains the next lower
-record and relies on the established UART backpressure and scheduling contract.
+Incoming ACL fragments require matching link generation, point-to-point flags,
+and valid start (`PB = 2`) or continuation (`PB = 1`) flags, supporting a
+four-byte L2CAP header split across fragments down to a one-byte first
+fragment. Completed application PDUs stay in receive slots (four-byte header
+followed by payload at `bytes + 4`) until `bt_l2cap_release_receive`. Non-ACL
+HCI records (security, Synchronous Connection-Oriented, SCO, and Isochronous,
+ISO) remain independently accessible via `bt_l2cap_other` and
+`bt_l2cap_release_other`.
 
 ## Faults preserve backing and physical prerequisites
 
-Every poll performs one bounded lower-stack step, processes at most one ACL
-record and one signaling command, and admits at most one ACL fragment. Copies
-and table walks have the fixed limits above. Malformed ownership, framing loss,
-transport deadline expiry and lower faults retain buffers, channel state, packet
-serials and fragment leases. Public releases are refused after fault. External recovery
-must resolve the lower controller/UART lifetime before backing is reused.
+Each `bt_l2cap_step` runs one bounded lower step, processes at most one ACL
+record and one signalling command, and admits at most one ACL fragment.
+Malformed ownership, framing loss, transport deadline expiry, or lower faults
+transition `bt_l2cap` to `BT_L2CAP_FAULT` and retain all buffers and serials
+until external teardown.
 
-The implementation remains unqualified on the board. It requires completed
-Bluetooth firmware loading, real resource ownership, UART generation binding,
-task polling and recoverable physical testing. Pairing, key management, SDP,
-RFCOMM, HFP and SCO/eSCO headset audio remain required work. Enhanced
-retransmission, streaming, connectionless and LE channels are also outside this
-basic-mode component's implemented scope.
+Enhanced Retransmission Mode (ERTM), streaming mode, connectionless L2CAP, and
+Bluetooth Low Energy (LE) credit-based channels remain outside this BR/EDR
+Basic-mode worker (LE fixed channels run in `drivers/bluetooth/bt_le.c`). In the integrated OS, `bt_l2cap.c`
+is board-tested beneath Classic HID, SPP, A2DP, AVRCP, and emulated HFP
+([radio status](status/radio.md)), while physical Classic device
+interoperability remains open.
 
 ## Sources and focused evidence
 
-The protocol reference is Bluetooth Core 5.4, Volume 3, Part A:
-[basic framing and signaling](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-54/out/en/host/logical-link-control-and-adaptation-protocol-specification.html).
-Section 4 defines identifier rotation and duplicate replies. Section 4.3 defines
-non-success endpoint validity; sections 4.4–4.7 define configuration and
-disconnection. Sections 6.2.1–6.2.2 define RTX and ERTX, including the
-infinite-flush recommendation. These primary rules take precedence where the
-inspected kernel path cycles a smaller identifier range or uses a different
-configuration continuation strategy.
+Protocol rules follow Bluetooth Core 5.4 Vol 3 Part A
+([L2CAP specification](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-54/out/en/host/logical-link-control-and-adaptation-protocol-specification.html))
+sections 2.1, 4, 4.3 through 4.7, and 6.2.1 through 6.2.2. Linux
+[orangepi revision `2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f`](https://github.com/orangepi-xunlong/linux-orangepi/tree/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f)
+(`include/net/bluetooth/l2cap.h` and `net/bluetooth/l2cap_core.c`) supplies
+independent wire layouts for host checks while runtime code is original C.
 
-The published kernel reference is
-[linux-orangepi revision `2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f`](https://github.com/orangepi-xunlong/linux-orangepi/tree/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f).
-Its `include/net/bluetooth/l2cap.h` supplies reference structures, while
-`net/bluetooth/l2cap_core.c` provides a behavior comparison. Source hashes and
-original notices remain in the external cache. Runtime code is original; the
-reference fixture preserves the copied header's license notice.
-
-The [timer and identity model](../checks/bt-l2cap-retry.c) passed with address and
-undefined-behavior sanitizers against the actual UART, H4, HCI and ACL workers.
-It covers timer transitions, caller expiry, retained credits, cancellation after
-confirmed close, host-slot reuse, stale endpoint refusal and full identifier
-rotations. The 255-command cases exercise the finite identifier boundary.
-A negative Configuration Response under a full transmit pool also stops its
-timer while its next action waits for capacity.
-
-The [runner](../checks/bt-l2cap-retry.py) archived executed inputs, executable and
-native AArch64 object under
-`~/.cache/sunstoneos/evidence/bluetooth-l2cap-retry-20261016/model/`.
-Existing channel, fragmentation and wire-byte evidence remains in
-`~/.cache/sunstoneos/evidence/bluetooth-l2cap-20261016/model2/`.
-The earlier fixture has mechanical API adaptations; its obsolete lifetime-bound
-case is replaced by the timer and identity model. It was compiled as a helper
-source, and its earlier suite was not executed again. No board qualification or
-performance measurements are claimed by these models.
+The host model in [checks/bt-l2cap-retry.c](../checks/bt-l2cap-retry.c) and
+[checks/bt-l2cap-retry.py](../checks/bt-l2cap-retry.py) tests timer
+transitions, caller expiry, credit retention, channel reuse, stale endpoint
+rejection, and 255-identifier rotations under AddressSanitizer and
+UndefinedBehaviorSanitizer, archiving outputs and AArch64 objects under
+`~/.cache/sunstoneos/evidence/bluetooth-l2cap-retry-20261016/model/` (earlier
+channel and fragmentation evidence sits in
+`~/.cache/sunstoneos/evidence/bluetooth-l2cap-20261016/model2/`).

@@ -70,4 +70,4 @@ Pass `--jpeg PATH`, `--yu12 PATH`, and `--luma PATH` together to inspect the las
 
 ## Evidence
 
-The table below indexes [board USB records](../evidence/usb.jsonl). [Type-C model records](../evidence/typec.jsonl) and [USB0 service models](../evidence/usb-service.jsonl) record host software evidence.
+See the [board USB records](../evidence/usb.jsonl). [Type-C model records](../evidence/typec.jsonl) and [USB0 service models](../evidence/usb-service.jsonl) record host software evidence.

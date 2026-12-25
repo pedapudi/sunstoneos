@@ -1,75 +1,78 @@
 # Board-test bundles for the single-core paths
 
-**Status** by part:
+Status by component.
 
-- **Retired:** `tools/prepare-board-bundles.py` (the Read and Returning recovery
-  classes, controlled outcomes, runbook generation and rows 1 to 34) was deleted.
-  The Read reader `tools/board-bundles-next-read.py` and the bundle applications
-  remain; this page describes the tool as it was.
-- **Host-tested:** `checks/board-bundles.py` (the reader), `checks/board-bundles-apps.py` and
-  the QEMU and host models of the returning images.
-- **Qualified on the board:** rows 1 to 4 and 6 to 8 on port 3-3, rows 20 to 24
-  on port 3-3 and row 28 on port 3-1 (records below).
-- **Open:** row 10, which stays refused until its runner declares completion
-  counts and its owner names admission values, and the work listed at the end.
+- **Retired.** `tools/prepare-board-bundles.py` (which generated Read and
+  Returning bundles, controlled outcomes, runbooks, and rows 1 to 34) was
+  deleted. The register reader `tools/board-bundles-next-read.py` and the
+  bundle applications under `apps/` remain in the repository. This page
+  documents those remaining components alongside the historical design of the
+  retired bundler.
+- **Host-tested.** `checks/board-bundles.py` (the register reader),
+  `checks/board-bundles-apps.py`, and the QEMU and host models of the returning
+  images.
+- **Qualified on the board.** Rows 1 to 4, 6 to 8, and 20 to 24 on port 3-3,
+  and row 28 on port 3-1 (records below).
+- **Open.** Row 10 (refused until its runner declares completion counts and its
+  owner names admission values) and the items listed under Open work.
 
-The design extends [the bundle tool design](board-bundles.md) and follows
-[performance-architecture.md](../performance-architecture.md). The tool
-prepares frozen, read-only bundles, runbooks and queue submissions for paths
-that one core can run. It never contacts the board. The board test
-plan orders ranks 1 to 9 that these rows follow.
-Rank 7 (eight-core execution) did not return on port 3-1 in two lifetimes, so
-eight-core execution is unqualified and rank 8 is blocked. Each row's frozen
-runner, expected result and procedure are in the row table of
-the retired `prepare-board-bundles.py`; the predictions and results of each run are
+This design extends [the bundle tool design](board-bundles.md) and follows
+[performance-architecture.md](../performance-architecture.md). The bundler
+prepared frozen, read-only bundles, runbooks, and queue submissions for
+single-core hardware tests without contacting the board. Rows followed ranks 1
+to 9 of the board test plan. Rank 7 (eight-core execution) did not return on
+port 3-1 in two lifetimes during that phase, leaving rank 8 blocked for the
+bundle plan. Predictions and board results for the executed rows are recorded
 in [the evidence records](../evidence/board-bundles-next.jsonl).
 
 ## Recovery classes
 
-Read and Returning are the classes added for single-core paths; row 10 uses
-the Terminal class.
+Read and Returning cover single-core tests, while row 10 uses the Terminal
+class from [board-bundles.md](board-bundles.md).
 
-- **Read.** One fixed reader, `tools/board-bundles-next-read.py`, was copied
-  unchanged into every Read bundle as `board-read.py` and hashed there. Each
-  bundle supplies only a data file `WORDS.json`. The reader saves the 128 FEL
-  scratch bytes at `0x71000` with `read`, then issues `readl`. Each
-  command-line `readl` reads one word: it writes a 48-byte A32 stub and the
-  word's slot, the same first 52 bytes of scratch whatever the word count. The command then runs the stub in the ROM's context (`fel.c` and `aw_fel_readl_n` in the
-  A733 build of sunxi-tools, revision `b92f4ed`, pull request 259 applied).
-  The 128-byte save therefore covers every `readl` command. The first FEL
-  write of a session also clears `SCTLR.I` in the ROM's context, because
-  `aw_fel_write` calls `aw_disable_icache` when `icache_fix` is set for the
-  A733 ([boot.md](../boot.md)). Each condition word is read in its own `readl`
-  command and compared with its mask and value; on a mismatch the reader skips
-  that word's dependents. The reader restores the scratch bytes with `write`,
-  reads them again and compares them. A stalled or aborted read leaves the ROM
-  unable to answer, and the board needs a power removal.
-- **Returning.** A single-core FreeRTOS image on the returning platform, run by
-  `tools/check-a733-kernel.py`. The EL3 monitor's secure timer forces a return
-  to the ROM 2 s after entry, which covers a hang but not a stalled bus access.
-  Each run re-enumerates the board twice. The tool's `nm` scan of the Monitor
-  class applies and also refuses any image that defines `monitor_sync`, the
-  uncapped renewal.
+- **Read.** One fixed host script, `tools/board-bundles-next-read.py`, was
+  copied unchanged into every Read bundle as `board-read.py` and hashed there.
+  Each bundle supplies only a JSON word list (`WORDS.json`). The reader saves
+  the 128 bytes of FEL scratch memory at `0x71000` with `read`, then executes
+  `readl` commands. Each `readl` writes a 48-byte AArch32 stub plus one 4-byte
+  word slot (always the first 52 bytes of scratch) and runs it in the boot
+  ROM's context (`fel.c` and `aw_fel_readl_n` in the A733 `sunxi-tools` build,
+  revision `b92f4ed` with pull request 259 applied). Saving 128 bytes therefore
+  covers every `readl`. The first FEL write of a session also clears `SCTLR.I`
+  in the ROM's context because `aw_fel_write` calls `aw_disable_icache` when
+  `icache_fix` is enabled for the A733 ([boot.md](../boot.md)). The reader
+  fetches each condition word in its own `readl`, compares it under its mask
+  and value, and skips dependent words on mismatch. Afterward it restores the
+  128 scratch bytes with `write`, reads them back, and compares them. A stalled
+  or aborted read hangs the ROM and requires power removal.
+- **Returning.** A single-core FreeRTOS image built on the returning platform
+  and launched by `tools/check-a733-kernel.py`. The Exception Level 3 (EL3)
+  monitor's secure timer forces a return to the boot ROM 2 s after entry,
+  recovering from a CPU hang while remaining exposed to a stalled bus access.
+  Each run re-enumerates the board twice. The Monitor class `nm` symbol check
+  applies and also refuses any image defining `monitor_sync` (the uncapped
+  renewal handler).
 
-**Gates.** Six blocks have no software gate: CCU, R_CCU, the SID block at
-`0x03006000`, the CPU PLL block at `0x08870000`, and the SPC (`0x02054000`) and
-S_TZMA (`0x07003000`) security controllers. The pinned device tree names no
-clock or reset for the SID or CPU PLL blocks, and the vendor BL31 writes both
-security controllers on every cold boot with no clock or reset setup
-(`sunxi_security.c`). A record of the same port and lifetime admits their words;
-in a lifetime without one, a word there is a first read and sits after every
-bundle that does not need it. Every other word needs a condition word. The
-oscillator word `0x07090160` is the DCXO register of the RTC clock driver and
-sits behind the bus gate and reset of R_CCU `0x20c` bits 0 and 16, so it is gated
-on that R_CCU word.
+**Gates.** Six hardware blocks have no software clock gate or reset. Those are
+the Clock Control Unit (CCU), the CPUS-domain Reset and Clock Control Unit
+(R_CCU), the Security ID (SID) eFuse block at `0x03006000`, the CPU
+Phase-Locked Loop (PLL) block at `0x08870000`, and the `SPC` (`0x02054000`) and
+`S_TZMA` (`0x07003000`) security controllers. The pinned device tree names no
+clock or reset for SID or CPU PLL, and vendor BL31 writes both security
+controllers on every cold boot without prior clock or reset setup
+(`sunxi_security.c`). A prior record from the same port and power lifetime
+admits words in those blocks. Without one, a read there is a first access and
+runs after bundles that do not require it. Every other register word requires a
+condition word. The oscillator register `0x07090160` (the Real-Time Clock
+(RTC) crystal oscillator register `DCXO`) sits behind the bus gate and reset of
+`R_CCU + 0x20c` bits 0 and 16, so reads of it are gated on that word.
 
-**Order.** Known results come first, and each first access to a register block
-follows every bundle that can run without it, so a stall loses only the bundles
-after it. Every Returning run repeats the cache-off helper and survey. No bundle writes DRAM
-outside the 128 MiB that every Returning image uses. The user can remove power
-every several hours, so a stall costs one reconnect and the bundles after it;
-the memory rows still wait for an independent watchdog record or the user's
-written acceptance of an uncovered bus stall.
+**Order.** Known results run first, and each first access to a new register
+block runs after every bundle that can execute without it, limiting the cost of
+a bus stall to later bundles. Every Returning run repeats the cache-off helper
+and SRAM survey. No bundle touches DRAM outside the 128 MiB mapped by every
+Returning image. Memory rows still wait for an independent watchdog record or
+written user acceptance of an uncovered bus stall.
 
 ## Rows
 
@@ -103,264 +106,252 @@ written acceptance of an uncovered bus stall.
 | 30-33 | Returning | CPU step 6: top points held across the ROM return, then rail and boot-word reads, then rails restored to 800 mV |
 | 34 | Returning | Two GPU integer matrix products with exact sums, cleanup and OFF |
 
-Rows 1 to 9 and 20 to 24 run on port 3-3; rows 11 to 13, 16, 17, 19, 25, 26, 28
-and 29 run on port 3-1 after row 11 in the same lifetime. A GPU firmware row
-is the last GPU image of its lifetime when its runbook says so. Row 10 runs at 492 MHz,
-and at 852 MHz only when row 9's speed bin qualifies and row 6 verified DCDC2 at
-800 mV. The approval rule in [docs/hardware.md](../hardware.md) belongs to the
-CPU clock driver's entry (CPU-L, CPU-B and their DCDC5 and DCDC3 voltages); the
-852 MHz NPU point changes neither, so that rule does not cover it.
+Rows 1 to 9 and 20 to 24 run on port 3-3. Rows 11 to 13, 16, 17, 19, 25, 26,
+28, and 29 run on port 3-1 after row 11 in the same power lifetime. A GPU
+firmware row is the final GPU image of its lifetime when its runbook states so.
+Row 10 runs at 492 MHz, and runs at 852 MHz only when row 9's speed bin
+qualifies and row 6 verified DCDC2 at 800 mV. The voltage-change approval rule
+in [docs/hardware.md](../hardware.md) covers CPU-L, CPU-B, DCDC5, and DCDC3,
+which the 852 MHz NPU point leaves unchanged.
 
 ## Controlled outcomes
 
-The kernel runner quarantines the instance on any nonzero status. Each
-Returning row lists its controlled outcomes, each matched on the full result
-record and log. A match passes without quarantine, the runner records the
-parsed EL1 values in `session.json`, and the admission patch accepts the
-session as a warm-return link carrying those values. Any other nonzero status
-still quarantines. A controlled outcome is not a pass for any gate; the
-operator applies the gates.
+The kernel runner quarantines an instance on any unexpected nonzero status.
+Each Returning row defines controlled outcomes matched against the complete
+result record and serial log. When an outcome matches, the run ends without
+quarantine, the runner stores the parsed Exception Level 1 (EL1) values in
+`session.json`, and the admission layer accepts the session as a warm-return
+link carrying those values. Any other nonzero status still quarantines the
+instance. A controlled outcome is a recognized diagnostic stop, and the
+operator still applies every gate decision explicitly.
 
-- **Bundle 1.** Status 1; exactly one `FAIL exception` line; `ESR_EL1` class
-  `0x25` with a level-1 translation fault in the ISS; `FAR_EL1` equal to
-  `0x4_0000_0000`; `ELR_EL1` inside the test function.
-- **Bundle 4.** Status 2, interrupt 29, the log markers of the completed counter
-  and walk stages and of the WFI stage's start. Its progress record at `0x42000080` holds magic `0x3130535342344242`, stage 3, a wake count below
-  1,000 and a last wake stamp more than 48,000 counter ticks (two ticks) older
-  than the monitor's `end_counter`. This outcome means the core stopped waking
-  from `WFI` on PPI 30. An outcome names such a record through its `progress`
-  key; the runner reads its four words from the result page.
-- **Bundle 6.** Status 1 after the full summary, with `BOUND permille=...` and
-  `FAILED board bundle 6: provisional step bound`: the steps missed the
-  provisional bound, or the measured byte was missing or above 110% of nine bit
-  times. The steps that need bundle 6 to pass do not run. A supply, snapshot or
-  record mismatch prints `FAIL` and is not controlled.
-- **Bundle 7.** Status 1 with the owner's FAILED record and its status trace,
-  bracketed by `FAILED board bundle 7: domain 1` and `TRACE END board bundle 7`.
-  No later bundle writes the PPU in that lifetime. When the owner refuses the
-  row before any PPU write (a closed CCU or PPU gate, an unverified DCDC2 or a
-  domain whose policy and status disagree), the image ends with status 0 and a
-  record that says so. The run is inconclusive, and bundle 8 then finds domain 1
-  not ON.
+- **Bundle 1.** Status 1, one `FAIL exception` line, `ESR_EL1` exception class
+  `0x25` with a level-1 translation fault in the Instruction Specific Syndrome
+  (ISS), `FAR_EL1` equal to `0x4_0000_0000`, and `ELR_EL1` inside the test
+  function.
+- **Bundle 4.** Status 2, interrupt 29, log markers for completed counter and
+  walk stages plus the Wait For Interrupt (`WFI`) stage start, and a progress
+  record at `0x42000080` holding magic `0x3130535342344242`, stage 3, wake
+  count below 1,000, and last wake timestamp more than 48,000 counter ticks
+  (two ticks) older than the monitor's `end_counter`. This indicates the core
+  stopped waking from `WFI` on Private Peripheral Interrupt (PPI) 30. The
+  runner reads those four words through the outcome's `progress` key.
+- **Bundle 6.** Status 1 after the summary with `BOUND permille=...` and
+  `FAILED board bundle 6: provisional step bound`, indicating that bus steps
+  exceeded the provisional timing bound or a measured byte exceeded 110% of
+  nine bit times. Dependent steps then skip execution. A supply, snapshot, or
+  record mismatch prints `FAIL` and is uncontrolled.
+- **Bundle 7.** Status 1 with the power-domain owner's `FAILED` record and
+  status trace bracketed by `FAILED board bundle 7: domain 1` and `TRACE END
+  board bundle 7`, blocking further Power Policy Unit (PPU) writes in that
+  lifetime. If the owner refuses before any PPU write (closed CCU or PPU gate,
+  unverified DCDC2, or disagreeing policy and status), the image exits with
+  status 0 and an inconclusive record, and bundle 8 then observes domain 1 off.
 - **Bundle 8.** Status 1 with one `FAIL exception` line whose ISS is a
-  synchronous external abort, whose `FAR_EL1` is one of the twelve field words
-  the image reads (ports 2, 13, 14 and 15) and whose `ELR_EL1` lies in its access
-  function, one outcome per word. The other outcome is status 1 with a readback mismatch and its
-  stopping field. An SError from a posted write matches no outcome. After an
-  abort, a Read bundle of the same fields gives the Secure view. When domain 1
-  status does not read ON or a gate is closed, the image skips every NSI access
-  and ends with status 0 and a record that names the skipped stage; the run is
-  inconclusive. A Secure-only NSI can return zeros to Non-secure reads, so
-  inherited fields that read zero on all three ports are recorded as possibly protected. The write readback then separates the two cases.
-- Rows 25 to 29 and 30 to 34 list their own controlled failures in the tool's
-  row table.
+  synchronous external abort, `FAR_EL1` matching one of the twelve read words
+  of ports 2, 13, 14, and 15, and `ELR_EL1` inside the access function (one
+  outcome per word), or status 1 with a readback mismatch naming its stopping
+  field. An `SError` from a posted write matches no controlled outcome. After
+  an abort, a Read bundle provides the Secure view of the same fields. If
+  domain 1 is not ON or a gate is closed, the image skips all NSI accesses and
+  exits with status 0 (inconclusive). Because a Secure-only NSI can return
+  zeros to Non-secure reads, all-zero inherited fields are marked as possibly
+  protected, and the subsequent write readback separates the two cases.
+- Rows 25 to 29 and 30 to 34 define their own controlled failures in the row
+  table.
 
 ## Bundle designs
 
-**Bundle 4** (`apps/board-bundles-cpu/main.c`) runs three stages in one task at
-priority 1. `a733_cpu_pmu_begin` masks IRQs only for its own register accesses,
-so the image masks IRQs around each counter and walk region itself. Each stage
-writes a log marker and the stage word of the progress record. The image starts
-the WFI stage only before 0.9 s after the monitor's entry, so it ends before the
-monitor's 2 s deadline; a later start ends the run with status 0 and an
-inconclusive record.
+**Bundle 4** (`apps/board-bundles-cpu/main.c`) runs three stages in one
+priority-1 task. Because `a733_cpu_pmu_begin` masks IRQs only around its own
+register accesses, the image masks IRQs across each counter and walk region.
+Each stage logs a marker and updates the progress record. The `WFI` stage
+starts only if elapsed time from monitor entry is under 0.9 s so it completes
+before the 2 s monitor deadline, exiting with status 0 (inconclusive)
+otherwise.
 
-- **Counters.** 64 empty regions (minimum, median, maximum of cycles and
-  `INST_RETIRED`); 2,000 ALU instructions, whose `INST_RETIRED` less the empty
-  median shows the event's accuracy; a loop of at least 1 ms, whose cycles per
-  `CNTPCT` tick give the measured CPU-L rate against bundle 3's configured rate;
-  `PMCR_EL0`, `PMCEID0_EL0`, `PMCEID1_EL0`; and one load per line of a 64 KiB
-  buffer cleaned and invalidated to the point of coherency, whose
-  `L2D_CACHE_REFILL` count shows whether the event counts.
-- **Walk A/B.** Blocks of 1,024 iterations of `TLBI VMALLE1`, `DSB ISH`, `ISB`
-  and one load. Iteration k loads line k of 2 MiB block k (`base + (k << 21) +
-  (k << 6)`), so consecutive loads target different blocks and different cache
-  sets and B's descriptor reads hit the caches. No load targets the
-  non-cacheable result block or the block that holds the image, its stacks and
-  the PMU state. One discarded warm-up block, then twelve blocks in ABBA order: A
-  installs `TCR_EL1` `0x200803019` (uncached walks), B `0x200803519` (cached
-  walks, the value `platform_init()` installs). Each block records `CNTPCT` and
-  all six events. `DTLB_WALK` and `ITLB_WALK` must each equal 1,024, and the
-  calibration region before the block (`TLBI VMALLE1`, `DSB ISH`, `ISB`, then end)
-  must count no data walk and one instruction walk, or the block is refused
-  (`apps/board-bundles-cpu/walk.h`). The switch is: write `TCR_EL1`, `ISB`, `TLBI
-  VMALLE1`, `DSB ISH`, `ISB`. No table write follows the final flush of both table
-  pages in `platform_init()`, so uncached walks read the same descriptors as
-  cached ones; `checks/board-bundles-apps.py` checks this in the source and in
-  the linked object's relocations. The image reads CCU `+0x588` and refuses the
-  stage when `MBUS_DFS_EN` is set. The run records the CPU-L rate only. The CPU-B and DSU rates that [cpu-table-walks.md](cpu-table-walks.md) asks for with each
-  walk run need a Read bundle of their words.
-- **WFI.** Over 1,000 ticks, the task runs `a733_cpu_idle()` (`DSB SY`, `WFI`)
-  with IRQs unmasked, so the tick handler runs on each wake. No other task is
-  ready, so the idle task does not run. The task reads `PMCCNTR_EL0`, the event
-  counters and `CNTPCT` after each wake, outside any masked region, and stores the
-  wake count and stamp in the progress record. The stage records the wake count,
-  `CPU_CYCLES` against `CNTPCT`, the shortest and longest `CNTPCT` gap between
-  wakes, the event totals and the scheduler ticks. The Cortex-A55 TRM (100442_0200_00,
-  section A4.4.1) states that `WFI` gates the clock at the top of the core's clock
-  tree but not what the cycle counter does; the stage measures it.
+- **Counters.** Measures 64 empty regions (minimum, median, maximum of cycles
+  and `INST_RETIRED`), 2,000 Arithmetic Logic Unit (ALU) instructions to check
+  `INST_RETIRED` accuracy, a loop of at least 1 ms comparing cycles against
+  `CNTPCT` to measure the actual CPU-L rate against bundle 3's configured rate,
+  Performance Monitoring Unit (PMU) identification registers (`PMCR_EL0`,
+  `PMCEID0_EL0`, `PMCEID1_EL0`), and one load per cache line across a cleaned
+  and invalidated 64 KiB buffer to verify `L2D_CACHE_REFILL`.
+- **Walk A/B.** Executes blocks of 1,024 iterations of `TLBI VMALLE1`,
+  `DSB ISH`, `ISB`, and one load. Iteration `k` loads line `k` of 2 MiB block
+  `k` (`base + (k << 21) + (k << 6)`), spreading accesses across distinct
+  blocks and cache sets so cached descriptor walks hit L1/L2/L3. No load
+  targets the non-cacheable result block or the block holding the image,
+  stacks, and PMU state. After one discarded warm-up block, twelve blocks run
+  in ABBA order switching `TCR_EL1` between `0x200803019` (A, uncached table
+  walks) and `0x200803519` (B, cached table walks as configured by
+  `platform_init()`). Each block records `CNTPCT` and six PMU events, requiring
+  `DTLB_WALK == 1024`, `ITLB_WALK == 1024`, and a calibration region counting 0
+  data walks and 1 instruction walk (`apps/board-bundles-cpu/walk.h`). The
+  switch sequence is `MSR TCR_EL1`, `ISB`, `TLBI VMALLE1`, `DSB ISH`, `ISB`.
+  Because no translation-table write follows the final flush in
+  `platform_init()`, uncached and cached walks see identical descriptors
+  (verified by `checks/board-bundles-apps.py`). The image reads `CCU + 0x588`
+  and refuses the stage if `MBUS_DFS_EN` is set. Recording CPU-B and DSU rates
+  for [cpu-table-walks.md](cpu-table-walks.md) requires a companion Read
+  bundle.
+- **WFI.** Over 1,000 scheduler ticks, the task calls `a733_cpu_idle()`
+  (`DSB SY`, `WFI`) with IRQs unmasked so the tick interrupt wakes it directly
+  without running the idle task. After each wake it reads `PMCCNTR_EL0`, event
+  counters, and `CNTPCT`, updating the progress record. The Cortex-A55
+  Technical Reference Manual (`100442_0200_00`, section A4.4.1) documents clock
+  gating at the top of the core tree during `WFI` without specifying
+  `PMCCNTR_EL0` behavior, so this stage measures it directly.
 
-**Bundles 6 and 7** (`apps/board-bundles-power/`) start the PMIC provider, the
-rail ledger and the power-domain owner as `rank-9-usb-v4/` started the provider,
-with S_TWI0 pins PL0 and PL1 at function 2, pull 1 and drive 1. The provider's
-startup and the service session end 1.5 s after the monitor's entry. One service
-task at priority 2 runs `a733_power_service_step()`; a client task runs at
-priority 1. A recording layer between each native adapter and its user passes
-every S_TWI0 access to an observer that classifies the reads of the control
-register (flag polls after a START or byte, STOP polls after a STOP). The observer also stores every owner access with its `CNTPCT` stamp. Each image prints its summary and
-outcome line first, then detail lines while 256 log bytes remain free, then a
-count of the omitted lines.
+**Bundles 6 and 7** (`apps/board-bundles-power/`) initialize the Power
+Management Integrated Circuit (PMIC) provider, rail ledger, and power-domain
+owner using `S_TWI0` pins PL0 and PL1 (function 2, pull 1, drive 1), ending
+1.5 s after monitor entry. A priority-2 service task calls
+`a733_power_service_step()` while a priority-1 client issues requests. A
+recording shim observes every `S_TWI0` access (classifying flag polls after
+START or byte transfers and STOP polls) and timestamps every owner access with
+`CNTPCT`. Output prints the summary and verdict first, then detail lines until
+256 bytes of log space remain, followed by an omitted-line count.
 
-- **Bundle 6** records the owner adapter's mapping result and the `PAR_EL1`
-  translation of the domain-1 block, which the adapter requires to be
-  Device-nGnRnE and outer-shareable. A detail line per completed bus phase gives
-  the `CNTPCT` span, the scheduler ticks inside it, the completed conditions,
-  bytes and STOPs, the flag at the first read of each byte phase and the most
-  polls of one phase. The wire time follows from the phases and the bit time (two
-  bit times per START, repeated START or STOP, nine per byte). The summary counts
-  steps at most 1,000, 1,050, 1,100 and 1,268 permille of their measured wire
-  time, then those above 1,268, with ratios rounded up from counter ticks. At the
-  park, the service task enters the I2C mutex through the adapter while the provider is idle. It times by `CNTPCT` 256 iterations each of control-register
-  reads with `DSB SY` before and after, plain reads with the value discarded,
-  dependent plain reads, the adapter's time and read operations, the task check
-  and the trace observer. The record names the service's core (`MPIDR_EL1`
-  Aff1). The pass bound is `BB_BOUND_PERMILLE` (1,268 of measured wire time) plus
-  40 µs for the first step. The byte time is nine bit times or the lower
-  stamp of a back-to-back flag spin when that is longer and at most 110% of nine
-  bit times ([pmic-access.md](pmic-access.md) gives why a larger byte fails). The
-  verdict requires both supplies verified, every snapshot `0xff9e`, 34 snapshots
-  counted and at least one recorded step. Re-spins (control-register polls beyond
-  the second of a phase) are reported and do not gate the run.
-- **Bundle 7** reads the domain-1 words before the request, then lets the owner
-  run its sequence. After the owner's ON command reaches the PPU, the layer reads
-  the status back to back until it reads ON or 10 ms pass, and records the first
-  value and each change with its stamp and the stamp of the read before it. The
-  owner starts its own 10 ms bound after that spin, so a domain that never reaches
-  ON fails up to 20 ms after the command. Domain 1 stays ON until power removal,
-  so the bundle gives one sample per board lifetime.
-- **Bundle 6 does not read the GIC pending bit of S_TWI0's interrupt** (SPI 203,
-  INTID 235). The monitor keeps `GICD_CTLR.DS` at 0 and assigns no shared
-  interrupt to Group 1 Non-secure, and a Non-secure read of a Group 0
-  interrupt's pending bit returns 0. The controller's interrupt flag alone shows
-  whether it raises its interrupt condition at each byte phase; GIC delivery is
-  qualified by the bundle that first binds the interrupt. The PMIC provider's
-  startup check reads the enable, pending and active bits of INTID 235 once and
-  requires each to be 0.
+- **Bundle 6** records the owner adapter's mapping result and `PAR_EL1`
+  translation of domain 1 (requiring `Device-nGnRnE` and outer-shareable
+  attributes). Per-phase detail lines report `CNTPCT` span, scheduler ticks,
+  bus conditions, bytes, STOPs, initial flag state, and maximum poll count.
+  Wire time is computed from 2 bit times per START, repeated START, or STOP and
+  9 bit times per byte. The summary buckets step ratios against wire time at
+  1,000, 1,050, 1,100, and 1,268 permille (rounded up from ticks). At park, the
+  service task times 256 iterations each of `DSB SY`-fenced control reads,
+  discarded plain reads, dependent plain reads, adapter time/read calls, task
+  checks, and trace calls, recording `MPIDR_EL1` `Aff1`. Passing requires steps
+  within `BB_BOUND_PERMILLE` (1,268 permille of measured wire time plus 40 µs
+  on the first step), byte times within 110% of nine bit times
+  ([pmic-access.md](pmic-access.md)), both supplies verified, all 34 snapshots
+  equal to `0xff9e`, and at least one recorded step. Re-spins (polls beyond the
+  second per phase) are reported without gating pass or fail.
+- **Bundle 7** reads domain 1 registers, issues the owner's ON command to the
+  PPU, and polls status back to back until ON or 10 ms elapse, recording every
+  state transition with adjacent `CNTPCT` timestamps. The owner's own 10 ms
+  bound follows that spin, so failure can take up to 20 ms. Because domain 1
+  stays ON until power removal, the bundle provides one sample per board
+  lifetime.
+- **Bundle 6 does not read the Generic Interrupt Controller (GIC) pending bit
+  of `S_TWI0`'s interrupt** (SPI 203, INTID 235). Because the monitor leaves
+  `GICD_CTLR.DS` at 0 and keeps shared interrupts out of Group 1 Non-secure, a
+  Non-secure read of a Group 0 pending bit always returns 0. The controller's
+  own flag shows interrupt assertion per byte, while GIC delivery is qualified
+  when an image first binds the interrupt. Provider startup reads the enable,
+  pending, and active bits of INTID 235 once and requires all three to be 0.
 
-**Bundle 8** (`apps/board-bundles-dram/`) keeps its sequence in `sequence.c`,
-free of FreeRTOS and hardware, so the host model runs it. The gates come first;
-the first NSI accesses are the nine field reads of ports 2, 14 and 15, then the
-three USB_PCIE fields of port 13 (the `CONFIG_ARCH_SUN60IW2` value of
-`MBUS_PMU_USB_PCIE` in the pinned `sunxi-nsi.h`), then `a733_dram_priority()` in
-table mode, then port 13 again. Every access is one `DSB SY`-fenced 32-bit access
-through one function, timed with `CNTPCT`. An access that the register pair
-refuses, as when its trace is full, ends the run as a refused access, never as a
-readback mismatch. Its NSI priority writes persist until power removal.
+**Bundle 8** (`apps/board-bundles-dram/`) isolates its register sequence in
+`sequence.c` without FreeRTOS or hardware dependencies so the host model runs
+it directly. It checks gates first, reads nine NSI fields across ports 2, 14,
+and 15 plus three `USB_PCIE` fields of port 13 (`MBUS_PMU_USB_PCIE` under
+`CONFIG_ARCH_SUN60IW2` in `sunxi-nsi.h`), runs `a733_dram_priority()` in table
+mode, and re-reads port 13. Every access is a single `DSB SY`-fenced 32-bit
+operation timed by `CNTPCT`. A refused access (such as a full trace buffer)
+terminates as a refused access rather than a readback mismatch. Written NSI
+priorities persist until power removal.
 
-**Bundles 20 to 24** (`apps/board-bundles-power/cpu-opp-step.c`, built with
-`-DOPP_BUNDLE=n`) run steps 1 and 3 to 5 of [the top operating-point design](cpu-top-opp.md). Bundle 20 raises CPU-B from 1,014 to 1,404 MHz and back
-at the 800 mV of bin vf0400 with cores 6 and 7 off, writing no PMIC register. Bundle 21 raises DCDC3 to 1,050 mV and back with CPU-B held at 1,014 MHz. Bundle 22 raises CPU-L to 1,196 MHz and the DSU to 780 MHz at 800 mV. Bundle 23
-raises CPU-B to 2,002 MHz at 1,050 mV with the DSU at 910 MHz, then back. Bundle 24 raises CPU-L to 1,794 MHz at 1,000 mV and the DSU to 1,274 MHz and ends its
-lifetime. Each reads a temperature set and the CPU-L, DSU and CPU-B words before
-the change and requires every PLL and mux word and both rails to read as before
-afterwards. Admission refuses, before any write and with a controlled warm
-return, a board that is not at the NORMAL thermal level, not on vf0400, not at
-800 mV on DCDC3 and DCDC5, not at 1,014 MHz on CPU-B or with a pattern or LFM
-enable set. Each adds a thermal stop at 70 °C: a sensor at or above it before
-any write refuses the step, and after a write it lowers what the step raised and
-returns STOPPED, a controlled outcome. The row requires an approval record of
-schema `cpu-operating-point-approval-v1`, carried as `approval.json`. Bundles 22
-and 24 measure CPU0's rate with the PMU code of bundle 4. Bundles 20 to 24 link
-the base row's monitor and platform objects, so the base runs first.
+**Bundles 20 to 24** (`apps/board-bundles-power/cpu-opp-step.c`, compiled with
+`-DOPP_BUNDLE=n`) execute steps 1 and 3 to 5 of
+[the top operating-point design](cpu-top-opp.md). Bundle 20 steps CPU-B from
+1,014 to 1,404 MHz and back at 800 mV (speed bin `vf0400`) with cores 6 and 7
+off and no PMIC writes. Bundle 21 steps DCDC3 to 1,050 mV and back with CPU-B
+at 1,014 MHz. Bundle 22 raises CPU-L to 1,196 MHz and the DSU to 780 MHz at
+800 mV. Bundle 23 raises CPU-B to 2,002 MHz at 1,050 mV with the DSU at
+910 MHz and steps back. Bundle 24 raises CPU-L to 1,794 MHz at 1,000 mV and the
+DSU to 1,274 MHz, ending its lifetime. Each bundle samples temperatures and all
+CPU-L, DSU, and CPU-B clock registers beforehand and verifies full restoration
+afterward. Admission refuses before any write (returning cleanly) if the board
+is outside the `NORMAL` thermal level, outside `vf0400`, away from 800 mV on
+DCDC3 or DCDC5, away from 1,014 MHz on CPU-B, or has a pattern or Low Frequency
+Mode (LFM) enable set. Each enforces a 70 °C thermal cutoff (refusing before
+writing, or stepping back down and returning `STOPPED` as a controlled outcome
+after writing) and requires an approval file (`approval.json`) of schema
+`cpu-operating-point-approval-v1`. Bundles 22 and 24 measure CPU0's rate with
+bundle 4's PMU code, and bundles 20 to 24 reuse the base row's monitor and
+platform objects.
 
 ## Lifetimes, runbooks and frozen sets
 
-With `--lifetime`, a JSON file names the port, the DDR record of the current
-lifetime, its warm-return chain and the order of the run's rows and of external
-bundles, each with its record directory. A row's gates are its base and `after`
-rows; an external entry names its own `after` rows; any entry may name
-controlled outcomes of earlier rows that stop it (`stop_if`). The tool refuses an
-order in which a gate row does not come before its dependent. Every runbook then
-gives its record directories and its complete `--warm-return` list, and the run
-directory receives `runbook.md` with the order, the gates and the chain.
-`--check-externals` confirms that an external entry's runbook writes record
-directories only under its own stem.
+With `--lifetime`, a JSON descriptor specified the port, the current lifetime's
+DDR record, its warm-return chain, and the ordered rows and external bundles
+with their record directories. A row's gates came from its base and `after`
+lists, external entries declared their own `after` lists, and `stop_if` named
+earlier controlled outcomes that halted dependent rows. The tool refused any
+order placing a dependent before its gate, populated every runbook's
+`--warm-return` list, and wrote a top-level `runbook.md`. `--check-externals`
+verified that external runbooks wrote record directories only under their own
+stem.
 
-For each prepared row the tool writes `runbook.md` in the format of
-`docs/board-runbooks/`: status, bundle files with SHA-256, host checks, numbered
-commands with success text, timeouts and admission records, stop conditions, the
-controlled outcomes named in the bundle's `controlled.json`, and the rows that
-must pass first.
+Each prepared row received a `runbook.md` matching `docs/board-runbooks/`
+(status, bundle files with SHA-256 hashes, host checks, numbered commands with
+success text, timeouts, admission records, stop conditions, controlled outcomes
+from `controlled.json`, and prerequisite rows).
 
-A pass or a listed controlled outcome is a warm return. Any other status,
-including the monitor's forced return after a hang (status 2) and a failed
-monitor cleanup (status 6), and a run that does not return, ends in the runner's
-recorded quarantine of the instance with the claim held until power removal. A
-runner refusal before launch makes no device access and quarantines nothing; the
-input is repaired and the step resumed. A host timeout of `bundle-run.py` kills
-the runner and writes no recovery file, so the operator treats it as a
+A pass or listed controlled outcome formed a warm return. Any other status
+(including the monitor's forced hang return status 2 and failed monitor cleanup
+status 6) or a missing return caused the runner to quarantine the instance and
+hold the port claim until power removal. A pre-launch refusal touched no device
+and triggered no quarantine. A host timeout in `bundle-run.py` killed the
+runner without writing a recovery file, which the operator treated as a
 quarantine.
 
 ## Data flow and ownership
 
-Owners build each image under `~/.cache/sunstoneos/build/<package>/`; the tool
-builds nothing. `checks/board-bundles-apps.py` builds the base image and the
-images of bundles 4, 6, 7 and 8 and writes the `build.json` that the tool reads.
-It runs from the source tree, outside `~/.cache/sunstoneos`, because the provider
-objects record the compile directory. Each object of an image is one of:
+Owners built each image under `~/.cache/sunstoneos/build/<package>/`, and the
+bundler built nothing. `checks/board-bundles-apps.py` builds the base image and
+bundles 4, 6, 7, and 8 and writes `build.json` from the source tree outside
+`~/.cache/sunstoneos` (because provider objects embed their compile directory).
+Every linked object falls into one of three origins.
 
-- an object of an image that passed: the kernel check of ranks 4 and 5, bundle 2
-  or `rank-9-usb-v4/`. A returning platform object of `rank-9-usb-v4/` is used
-  when this tree's object equals it. `monitor.c` is used when its instructions are equal. A provider object is used when the unit recompiles byte-identical;
-- an object of the base image of the same set (origin `set-base`): the central
-  kernel check with `monitor.c` compiled with the counter option. Bundle 4 links
-  every base object except `checks/kernel.c`, and bundles 6 to 8 link its
-  `platform.c`. The base runs first, and its pass makes those objects board-run;
-- a declared new unit: the bundle's own files and, in bundles 6 and 7, the PMIC
-  provider, its native adapter, its consumer and the GPU resource adapter.
+- An object from a previously passed board image (the rank 4/5 kernel check,
+  bundle 2, or `rank-9-usb-v4/`), reused when the returning platform object
+  matches, `monitor.c` instructions match, or a provider unit recompiles
+  byte-identical.
+- An object from the set's base image (`set-base`), namely the central kernel
+  check with `monitor.c` compiled with the counter option. Bundle 4 links every
+  base object except `checks/kernel.c`, and bundles 6 to 8 link its
+  `platform.c`. Running the base first qualifies those objects on the board.
+- A declared new unit (the bundle's own files, plus in bundles 6 and 7 the PMIC
+  provider, its native adapter, its consumer, and the GPU resource adapter).
 
-With `--usb`, the check also records the origin of every object of the native USB
-image that `apps/usb-returning/build.py --platform-build` built from the same
-tree, and refuses a platform or provider object that belongs to no passed image.
-In the retired `prepare-board-bundles.py`:
+With `--usb`, `checks/board-bundles-apps.py` also records every object origin
+for the native USB image built by `apps/usb-returning/build.py
+--platform-build` and refuses any platform or provider object absent from a
+passed image. In the retired `prepare-board-bundles.py`, four rules governed
+preparation.
 
-- **Read rows** carry their words in the row table, and the tool writes them to
-  `WORDS.json`: each entry is an address and either the ungated block that holds
-  it or a condition word (address, mask, value) listed earlier. The reader's
-  `plan()`, which the tool runs on every Read bundle, refuses a gate read after
-  its dependent, a word outside its named block and any key outside that schema.
-  The tool runs no capture script.
-- **Returning rows** are Monitor rows with per-row fields: prerequisite
-  `supervised-ram-recovery`, runner `tools/check-a733-kernel.py`, the queue
-  timeout, the equivalence base and the controlled-outcome file.
-  `validate_bundle()` returns a platform-equivalence record against the base, and
-  the tool refuses any differing object outside the row's declared overlay. A row
-  may name a base row; it is prepared only after that row in the same run, and
-  each `set-base` object must equal the base bundle's object of the same unit. A
-  row's `after` list orders its runbook only. The queue timeout is computed from
-  the bundle's own copy of the runner.
-- **Admission.** Rows 1 to 9 admit the value that their preparation step returns
-  when it names the row's schema and the row; row 10 keeps `admission` at `None`
-  until its owner names the admission values.
-- **Survey.** The returning SRAM survey before each returning run calls
-  `tools/run-launch-survey.py` through `common/bundle-run.py` with the survey
-  build in `bootstrap-retention-20261024/survey-build`. That runner refuses a
-  build whose manifest names another runner (`host_sha256`) or survey source
-  (`source_sha256`). The tool refuses inputs with a returning row before it
-  creates a run directory unless the survey build passes the runner's hash
-  checks.
+- **Read rows** wrote `WORDS.json` from the row table (each entry specifying an
+  address plus either an ungated block or an earlier condition word with mask
+  and value). Running `reader.plan()` refused a gate after its dependent, an
+  out-of-range address, or unknown schema keys.
+- **Returning rows** extended Monitor rows with prerequisite
+  `supervised-ram-recovery`, runner `tools/check-a733-kernel.py`, computed
+  queue timeout, equivalence base, and `controlled.json`. `validate_bundle()`
+  checked object equivalence against the base and refused unexpected
+  differences outside declared overlays. `set-base` objects had to match the
+  base bundle prepared earlier in the same run.
+- **Admission** accepted preparation return values matching the row's schema
+  and row name, while row 10 remained `None` until its owner declared admission
+  values.
+- **Survey** invoked `tools/run-launch-survey.py` through
+  `common/bundle-run.py` against `bootstrap-retention-20261024/survey-build`,
+  requiring matching `host_sha256` and `source_sha256` before creating a run
+  directory.
 
-The memory row's procedure requires ranks 1 to 6 and bundle 3, because memory
-runs use one core and rank 7 qualifies nothing they use.
+Because memory runs execute on one core and use nothing from rank 7, their
+procedure required only ranks 1 to 6 and bundle 3.
 
 ## Interrupts, memory and synchronization
 
-The tool polls nothing. Read bundles take no board interrupt. Returning images
-take PPI 30 as their tick and the monitor's secure timer as the deadline. Bundle
-6 spins within one service step on S_TWI0 byte phases, and bundle 7 reads PCK600
-status back to back up to 10 ms; section 1.3 of the performance architecture
-permits both for devices without qualified interrupt delivery. No image touches
-DRAM outside the 128 MiB that `platform_init()` maps. All bundles run one core.
+The bundler performed no polling, and Read bundles used no board interrupts.
+Returning images took PPI 30 as their tick and the EL3 monitor's secure timer
+as their deadline. Bundle 6 spun within a service step on `S_TWI0` byte phases
+and bundle 7 spun up to 10 ms on PCK-600 status, both permitted by section 1.3
+of the performance architecture before interrupt qualification. No image
+accessed DRAM outside the 128 MiB mapped by `platform_init()`, and all bundles
+ran on one core.
 
 ## Register sources and unproven sequences
 
@@ -391,39 +382,41 @@ DRAM outside the 128 MiB that `platform_init()` maps. All bundles run one core.
 
 ## Open work
 
-1. Rank 7 and rank 8 gating: counters and a deliberate fault on an A76; WFI on
-   eight cores with SGI 0 wake-ups and the EL0 `WFI` enable; the core-6 walk A/B
-   and the dirty-line experiment of the cached launch paths; tasks on cores 6 and
-   7 after a Read bundle of the CPU-B and DSU PLL and mux words; PMIC selectors
-   after PSCI CPU_ON; the DRAM latency window with eight cores and a display; the
-   three Terminal rows of the integrated OS image; the arbiter row.
-2. A Read bundle of the CPU-B and DSU PLL and mux words beside the CPU-L words of
-   bundle 3 on the next lifetime of port 3-3, so that each walk run carries all
-   three rates.
-3. The core-0 workload A/B of [cpu-table-walks.md](cpu-table-walks.md) with
-   `ITLB_WALK` during a GPU frame, an NPU inference and a recognizer inference;
-   domain 4 ON binds to row 10 once the NPU startup requests it through the owner.
-4. The A76 operating-point runs A1 to A3 and the DCDC3 selector write of
-   [cpu-a76-dvfs.md](cpu-a76-dvfs.md), on a board where ranks 7 and 8 have passed
-   and the per-board B1 record exists, with an approval record of schema
-   `a733-os-cpu-clock-approval-v1` that names that board, image, session and B1
-   record. The user approved the physical clock and voltage changes.
-5. User approval is needed for other CPU clock raises and DCDC5 voltage changes;
-   domain 5 ON and OFF repeated N times (needs DCDC4); WDT0 expiry with
-   fault-record retention (boots from microSD); intentional GPU and NPU hangs. The
-   memory rows run in their own lifetime after a cold DDR start, after bundle 3
-   alone, because domain 1 and the NSI table persist until power removal.
-6. The 12 GiB OS map: `a733_dram_decode_check()` returns 0 until a register
-   source exists. After a host trace of boot0's DRAM controller and firewall
-   writes, a Read bundle of those registers and the memory qualification chain,
-   the cached images test the map (`platform/a733-smp-cached/memory.c` gates it).
-7. Camera captures below and above 4 GiB, NVMe for the PCIe inbound width and a
-   display need accessories.
-8. Row 10 needs its runner to declare `COMPLETION_COUNTS` and its owner to name
-   admission values; the table-walk owner's acceptance of one interleaved image in
-   place of two images stays open.
+1. Rank 7 and rank 8 gating items include counters and a deliberate fault on an
+   A76 core, `WFI` across all eight cores with Software Generated Interrupt
+   (SGI) 0 wake-ups and EL0 `WFI` enable, core-6 walk A/B, the cached launch
+   dirty-line experiment, tasks on cores 6 and 7 after a Read bundle of CPU-B
+   and DSU PLL and mux words, PMIC selectors after `PSCI CPU_ON`, the DRAM
+   latency window with eight cores and a display, the three Terminal rows of
+   the integrated OS image, and the arbiter row.
+2. Run a Read bundle of CPU-B and DSU PLL and mux words alongside bundle 3's
+   CPU-L words on the next port 3-3 lifetime so walk runs carry all three
+   rates.
+3. Run the core-0 workload A/B from [cpu-table-walks.md](cpu-table-walks.md)
+   with `ITLB_WALK` during GPU, NPU, and recognizer inference. Domain 4 ON binds
+   to row 10 once NPU startup requests it through the owner.
+4. Run A76 operating-point steps A1 to A3 and the DCDC3 selector write from
+   [cpu-a76-dvfs.md](cpu-a76-dvfs.md) on a board with ranks 7 and 8 passed and
+   record B1 present, using an approval file of schema
+   `a733-os-cpu-clock-approval-v1` (the user approved the physical clock and
+   voltage changes).
+5. Obtain user approval for remaining CPU clock raises, DCDC5 voltage changes,
+   repeated domain 5 ON/OFF cycles (requiring DCDC4), WDT0 expiry with fault
+   retention from microSD, and intentional GPU and NPU hangs. Memory rows run
+   in their own lifetime after a cold DDR start and bundle 3 alone because
+   domain 1 and NSI writes persist until power removal.
+6. For the 12 GiB OS memory map, `a733_dram_decode_check()` returns 0 until a
+   register source is confirmed via a host trace of `boot0`'s DRAM controller
+   and firewall writes, a Read bundle, and the memory qualification chain
+   (`platform/a733-smp-cached/memory.c`).
+7. Camera captures below and above 4 GiB, NVMe for PCIe inbound width, and a
+   display require physical accessories.
+8. Row 10 needs `COMPLETION_COUNTS` in its runner and admission values from its
+   owner. Acceptance of one interleaved walk image by the table-walk owner
+   remains open.
 
 ## Left out
 
-- **The xHCI `HCCPARAMS1.AC64` read.** It touches a USB controller.
-- **Board contact.** The tool does not submit, claim or run a runner.
+- **The xHCI `HCCPARAMS1.AC64` read.** Accessing it touches a USB controller.
+- **Board contact.** The bundler never submitted, claimed, or executed a
+  runner.

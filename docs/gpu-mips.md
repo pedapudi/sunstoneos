@@ -1,95 +1,35 @@
 # GPU firmware memory and boot configuration
 
-The native MIPS preparation component is **implemented**; no host check remains.
-It prepares firmware memory and wrapper register values for the A733 GPU.
-It does not access the device. Firmware startup and physical qualification
-remain outstanding.
+The native MIPS preparation module (`drivers/gpu/pvr_mips.c`, `include/pvr_mips.h`) stages the pinned PowerVR firmware binary into caller-supplied buffers, builds the firmware processor's 16 KiB page table, writes the 64-byte boot-data block, and emits the ordered MIPS wrapper register plan. It is **implemented and board-demonstrated** as part of every OS GPU boot ([GPU status](status/gpu.md)).
 
-This document assumes familiarity with page tables and device drivers. The
-GPU's internal MIPS processor executes the [pinned firmware](gpu.md).
-Its address mappings are separate from application GPU memory contexts,
-which still need implementation.
+Readers should be familiar with page tables and device drivers. Inside the A733 PowerVR BXM-4-64 GPU, an embedded MIPS processor executes the [pinned firmware](gpu.md) and schedules hardware data masters. Its 32-bit MIPS virtual address space is separate from [GPU workload virtual memory](gpu-vm.md), which translates addresses for shaders, vertex/fragment data, and compute buffers.
 
 ## Preparation validates ownership before changing memory
 
-[pvr_mips_prepare()](../include/pvr_mips.h) accepts the firmware image, code/data
-buffers, a page-table buffer, and optional firmware objects such as command
-queues. Each buffer has a CPU address and an explicit list of physical pages.
-The CPU mapping can be contiguous while physical pages are discontiguous.
-Preparation requires no allocator or filesystem.
+`pvr_mips_prepare()` accepts the raw firmware image, three `struct pvr_mips_buffer` descriptors (ordered as code, data, and the four-page MIPS page table), an optional array of up to 64 `struct pvr_mips_object` descriptors for shared queues and firmware structures, and a `struct pvr_mips_boot` output plan. Each buffer supplies a CPU virtual address together with an explicit array of 4 KiB physical page addresses, allowing contiguous CPU mappings over discontiguous physical pages without requiring an allocator or filesystem.
 
-The [implementation](../drivers/gpu/pvr_mips.c) revalidates the image, decodes
-the ordered feature-parameter stream, and requires a 36-bit physical bus.
-It checks for the firmware flag identifying hardware erratum 63553, which
-requires a remap for accesses to physical address zero. It also checks the
-architectural addresses and sizes of boot, exception, and stack sections.
-Other feature values remain available in the image for later initialization.
+Before modifying any output byte, `drivers/gpu/pvr_mips.c` revalidates the firmware container, decodes its feature-parameter stream, requires a 36-bit physical bus, checks the hardware erratum BRN 63553 flag (which requires remapping physical address zero through the MIPS wrapper), and verifies the architectural addresses and sizes of the boot, exception, and stack sections. It also checks exact buffer sizes, CPU-buffer disjointness, virtual-address non-overlap, physical-page uniqueness, alignment, and address width, excluding page zero and the wrapper-intercepted physical range `0x1fc00000..0x1fc03fff`. Invalid input returns `0` with all output buffers untouched. Callers must keep inputs stable and outputs exclusively owned until return.
 
-The builder checks exact allocation sizes, CPU overlap, virtual overlap,
-physical-page uniqueness, alignment, and address width. It excludes page zero
-and the sensitive physical range `0x1fc00000..0x1fc03fff`, where wrapper remaps
-would redirect accesses. Invalid input leaves all output buffers unchanged.
-Inputs must remain stable and outputs exclusively owned until return.
-
-The platform remains responsible for proving RAM ownership, device
-addressability, and correspondence between CPU mappings and physical pages.
-It must enforce reserved firmware heap regions and exclude physical aliases
-with input storage. The offline builder cannot infer those facts from pointers.
+Because this offline builder inspects only pointers and page lists, the platform (`platform/a733/gpu_reserved.c`, `platform/a733/gpu_memory.c`) must separately verify RAM ownership, physical-to-CPU correspondence, reserved heap bounds, and absence of hidden aliases.
 
 ## The page table covers complete firmware allocations
 
-The MIPS heap occupies 16 MiB beginning at `0xc0000000`. Its 4,096 entries
-describe 4 KiB pages, requiring four page-table pages. Entries are written
-explicitly in little-endian order. Every unmapped entry is zero.
+The firmware MIPS heap spans 16 MiB starting at `0xc0000000`. Its 4,096 little-endian 32-bit entries map 4 KiB pages across four page-table pages (`PVR_MIPS_TABLE_BYTES = 16384`). Unmapped entries stay zero.
 
-The complete code allocation starts at the heap origin. The complete data
-allocation starts at the private-data address from the firmware layout.
-These mappings include allocation pages that also have special boot or stack
-aliases. Mapping only the main executable and private-data sections would
-omit part of the reference driver's firmware address space.
+- The complete `100 KiB` code allocation maps starting at `0xc0000000`.
+- The complete `20 KiB` data allocation maps starting at the firmware layout's private-data address (`0xc0032000`), covering pages that also carry boot or stack aliases so the full reference address space is present.
+- Code and data use uncached mappings (`PVR_MIPS_UNCACHED = 2`). Up to 64 additional firmware objects (`PVR_MIPS_MAX_OBJECTS`) may request uncached or write-through (`PVR_MIPS_WRITE_THROUGH = 1`) mappings.
 
-Code and data use uncached mappings. Up to 64 additional objects can request
-uncached or write-through mappings. All entries permit reads, writes, and
-execution, matching the reference firmware object policy. This policy does
-not establish isolation for application workloads. The caller must finish
-allocating firmware objects before preparation; live table updates need a
-separate cache and translation-invalidation protocol.
+All MIPS page-table entries grant read, write, and execute permissions matching the reference firmware object policy. Per-context GPU workload page tables isolate applications, while the MIPS table grants firmware access to its own objects. Live edits to the MIPS page table after boot are handled separately by the firmware object heap (`drivers/gpu/pvr_fw_heap.c`), which cleans modified table cache lines and runs a full GPU memory management unit (MMU) flush before use.
 
 ## Boot data and wrapper writes use the same physical allocations
 
-Preparation stages the ELF code/data, fills the page table, and writes a
-64-byte boot configuration into the boot-data page. That configuration contains
-the stack page, GPU register base, four page-table addresses, page size, page
-count, and zeroed reserved fields. Other staged bytes remain intact.
+Preparation stages the ELF `PT_LOAD` segments into the code and data buffers, populates all 4,096 page-table entries, and writes the 64-byte `RGXMIPSFW_BOOT_DATA` structure into the boot-data page. That structure records the stack physical page, GPU register base, four page-table physical page addresses, page size, page count, and zeroed reserved words while leaving all other staged bytes untouched.
 
-The returned plan contains eleven ordered register writes. They configure
-the microMIPS boot instruction mode, register window, boot-code/data/exception
-remaps, address-zero workaround, idle control, and debug control. The plan
-records each register's access width. The builder does not execute it.
+The returned `struct pvr_mips_boot` holds 11 ordered register writes (`PVR_MIPS_WRITES`) with their access widths, configuring microMIPS boot mode, the register window, the three boot/exception remaps (`0xBFC00000`, `0xBFC01000`, `0x9FC02000`), the BRN 63553 address-zero remap, idle control, and debug control. `pvr_mips_prepare()` performs no memory-mapped I/O (MMIO). In the OS, [gpu-reserved.md](gpu-reserved.md), [gpu-fw-state.md](gpu-fw-state.md), [gpu-start.md](gpu-start.md), and [gpu-service.md](gpu-service.md) publish these buffers and execute the 11 writes during GPU startup.
 
-Allocation, CPU cache publication, GPU memory contexts, platform power and
-clocks, reset sequencing, interrupts, and bounded startup remain necessary
-before this prepared image can run. Native [initialization records](gpu-fw-state.md)
-now connect firmware resources to the queues. The
-[command transport](gpu-queues.md) has host evidence. The
-[FreeRTOS service](gpu-service.md) integrates firmware preparation and the
-checked startup controller in an emulator; physical backend work remains.
+## Footprint and retained host evidence
 
-## No host check compares outputs with pinned source functions
+The standalone MIPS preparation host test suite (covering discontiguous physical pages above 4 GiB, the highest 36-bit page, both cache policies, unaligned CPU buffers, 61 atomic refusal cases, and byte-for-byte comparison of staged ELF data, 16 KiB page tables, and all 11 wrapper writes against the pinned driver) was retired from the active suite, and its recorded outputs remain in [gpu-mips.jsonl](evidence/gpu-mips.jsonl). The live OS image executes `pvr_mips_prepare()` on every GPU `OPEN` across host emulator models (`gpu-service-model`, `gpu-memory-model`) and physical board runs ([GPU status](status/gpu.md)).
 
-No host check covers discontiguous physical pages above 4 GiB, the highest
-36-bit page, both cache policies, unaligned CPU byte buffers, allocation guards,
-removal of optional mappings on reconstruction or the 61 refusal cases with
-every output unchanged. Nor does one compare the code and data bytes, the 16 KiB
-of page-table entries and the eleven ordered register writes with the
-page-mapping, boot-data and wrapper-initialization functions of the pinned
-board driver. A 33-page fixture would not prove physical translation, cache
-coherence or firmware execution.
-
-Clang 21 compiles the native component with strict alignment and freestanding
-options: 4,607 bytes of code/read-only data, no writable static data, and a
-1,488-byte preparation stack frame. Calls into firmware decoding and staging
-require additional stack space. No hardware access or performance measurement
-has occurred.
-
-The recorded results of the removed host checks are in [the evidence record](evidence/gpu-mips.jsonl).
+In the standalone Clang 21 AArch64 build (`-mstrict-align -ffreestanding`), `pvr_mips.c` compiled to `4,607` bytes of text and read-only data, zero writable static data, and a `1,488`-byte stack frame before nested firmware-staging calls.

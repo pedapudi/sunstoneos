@@ -1,43 +1,90 @@
-# Removing the fixed CPU cost of an NPU job, and the default NPU operating point
+# Removing the fixed CPU cost of an NPU job and setting the default operating point
 
-Status: **implemented and host-tested**; the per-phase job times have no board result of their own (open work 1). The default operating point is **qualified on the board** at 852 MHz and 800 mV on both boards.
+**Status.** Implemented in the Neural Processing Unit (NPU) memory, native
+adapter, controller, and startup drivers (`a733_npu_memory.c`, `npu_native.c`,
+`a733_npu_controller.c`, and `a733_npu_startup.c`), host-tested, and running in
+the integrated OS image on both boards at 852 MHz and 800 mV
+([NPU status](../status/npu.md)). Isolated board profiling of each CPU sub-phase
+and attribution of the clock-independent 1.85 ms hardware term remain open.
 
-The finite convolution adapter checks immutable graph data during OPEN and CLOSE. The NPU runs at the vendor's operating point for the chip's speed bin. The ShuffleNetV2 run in the [full-model design](npu-full-model.md) showed 56 ms of CPU time before each job's doorbell, 13-14 µs between counter start and doorbell, and about 17 µs between interrupt and recorded completion ([records](../evidence/npu-job-overhead.jsonl), `npu-job-overhead-cost-breakdown`).
+Earlier ShuffleNetV2 measurements ([full-model design](npu-full-model.md),
+[npu-job-overhead.jsonl](../evidence/npu-job-overhead.jsonl) record
+`npu-job-overhead-cost-breakdown`) showed 56 ms of CPU preparation before each
+job's doorbell, 13–14 µs between counter start and doorbell, and about 17 µs
+between interrupt and recorded completion. Four changes cut that per-job CPU
+overhead while establishing the chip's speed-bin operating point as the
+default.
 
 ## Mechanism
 
-1. **Prepared once, at open.** The vendor prepares a network once and, per run, flushes only the input and invalidates only the output (`examples/vpm_run/vpm_run.c`, `vip_lite.h`). A job publication hashes nothing: the model copy, descriptors, coefficients and both command streams are checked at the bootstrap publication and again at CLOSE, which refuses a changed byte and retains the session (`unchanged()` in `drivers/npu/npu_convolution.c`). Around a job, only the READ and WRITE buffers are translated and maintained. The buffer role SCRATCH is device-private memory that the bootstrap publication cleans and invalidates once; the finite image's pool takes it and is cleared once, at preparation. The retained runtime clears its pool for every job.
-2. **Plain register access.** The vendor reads and writes registers with `readl` and `writel`. The adapter checks the register page's mapping once, at initialization, and each access is a plain device access with `readl`/`writel` ordering: DMB OSHLD after a read, DMB OSHST before a write (`include/a733_mmio.h`). Each native register write also ends with DSB SY. The synchronous trigger adds the controller's barriers before publishing the job and before ringing the doorbell, for four DSB SY instructions in total.
-3. **Two-write trigger.** The vendor starts a job with `+0x654`, a barrier and `+0x3A4`. The configuration, idle and event checks run before the bootstrap, at every completion (idle) and at CLOSE, not before each trigger.
-4. **One event read at completion.** The vendor's handler reads `+0x010` once. Completion reads the event word once and the idle word once; the configuration check is at CLOSE. An event raised after that read stays pending: the interrupt profile samples it between jobs, the next completion attributes it to that job, and CLOSE refuses it. The command stream raises one event at its end, so a second completion event for one job is not expected.
-
-CLOSE hashes about 2 MB, about 110 M instructions or roughly 0.12 s at the board's rate, once per session.
+1. **Prepare immutable data once at open.** Following the vendor runner
+   (`examples/vpm_run/vpm_run.c`, `vip_lite.h`), `a733_npu_memory.c` cleans
+   page tables, command streams, and `A733_NPU_BUFFER_CONSTANT` buffers once
+   during the bootstrap publication. Per job, only `READ` and `WRITE` buffers
+   are translated and cache-maintained. The `A733_NPU_BUFFER_SCRATCH` role
+   marks device-private working pools that are cleaned and invalidated once at
+   bootstrap and skipped on subsequent jobs.
+2. **One-time register mapping check with ordered MMIO.** `npu_native.c` checks
+   the 4 KiB register page translation once at initialization. Each register read uses `DMB OSHLD` afterward, and each write
+   uses `DMB OSHST` before and `DSB SY` afterward (`include/a733_mmio.h`),
+   matching Linux `readl` and `writel` ordering while ensuring writes complete
+   before controller timing steps.
+3. **Two-write hardware trigger.** `a733_npu_controller.c` starts each job with
+   `+0x654` (command address), a memory barrier, and `+0x3a4` (fetch word).
+   Register configuration (`+0x3b4`, `+0x388`, `+0x14`) and clear-event checks
+   run at open and close.
+4. **Single event read per completion.** Matching the vendor interrupt handler,
+   completion reads destructive event register `+0x010` once and idle register
+   `+0x004` once (`0x7fffffff`). Any event raised afterward remains pending in
+   `+0x010`, where the interrupt path detects it between jobs and `CLOSE`
+   refuses it.
 
 ## Default operating point
 
-The standing policy runs each block by default at the highest operating point the vendor uses for the chip's speed bin. The vendor driver caps the NPU rate at 1,008 MHz (`npu-vfgear` 0), lists only the table rows that have the bin's column and keeps the highest such row at or below the cap. Port 3-3 reads speed-bin word `0x496` and port 3-1 reads `0x495`: both are code 4 (vf0400), whose column has no 1,008 MHz row. Both boards therefore run at 852 MHz with DCDC2 untouched at 800 mV. The full table of bins and points is in the [record](../evidence/npu-job-overhead.jsonl), `npu-job-overhead-speed-bin`.
+SunstoneOS runs each hardware block by default at the highest operating point
+that the vendor table supports for the chip's Security ID (SID) speed bin at
+the board's verified voltage. The vendor Linux driver caps the NPU at 1,008 MHz
+(`npu-vfgear 0`) and picks the highest row present in the chip's speed-bin
+column. Both boards (port 3-3 reading SID `0x0300624c` = `0x496` and port 3-1
+reading `0x495`) encode speed-bin code 4 (`vf0400`), whose column has no
+1,008 MHz entry and tops out at 852 MHz at 800 mV. The complete bin table lives
+in [npu-job-overhead.jsonl](../evidence/npu-job-overhead.jsonl) under
+`npu-job-overhead-speed-bin`.
 
-The register pass selects this point by default (`a733_npu_startup_rate`; `apps/npu-finite/build.py --rate-492`, `--rate-852` for the optional modes). For vf0201, vf0400 and vf0500 it runs 852 MHz at the 800 mV the power-domain owner verifies. It refuses every other bin before any write: their point needs a DCDC2 write, which no image performs, or the bin has no row.
+By default, the register pass in [`a733_npu_startup.c`](../../drivers/npu/a733_npu_startup.c)
+selects 852 MHz at 800 mV for codes `0x12` (`vf0201`), `0x04` (`vf0400`), and
+`0x05` (`vf0500`), leaving the shared AXP8191 DCDC2 supply unchanged. Every
+other bin is refused before any local NPU or PLL write because its top point
+needs a different DCDC2 voltage or has no row. Before task binding,
+`a733_npu_startup_rate` selects the optional 492 MHz mode or requires 852 MHz
+explicitly, and after local stop `a733_npu_startup_retune_until` switches
+between 852 MHz and 492 MHz ([clock comparison](npu-lifecycle.md#compare-npu-clocks-between-local-stops)).
 
 ## Figures
 
-| Quantity, per ShuffleNetV2 job | Host model before | Host model after | Record |
+Host counts below come from the Unicorn instruction-count model in
+`npu-job-overhead-cost-breakdown` for one ShuffleNetV2 job.
+
+| Quantity per ShuffleNetV2 job | Host model before | Host model after | Record |
 | --- | --- | --- | --- |
-| SUBMIT send instructions | 368,016 | 94,578 | `npu-job-overhead-model-after` |
+| `SUBMIT` send instructions | 368,016 | 94,578 | `npu-job-overhead-model-after` |
 | Job publication instructions | 49,620,091 | 105,809 | same |
 | Bytes hashed per job | 920,616 | 0 | same |
-| Cache lines, publication + finish | 19,520 + 17,152 | 2,432 + 64 | same |
-| Client SUBMIT to DONE, convolution QEMU model | 522-566 µs | 182-221 µs | same |
+| Cache lines maintained (publish + finish) | 19,520 + 17,152 | 2,432 + 64 | same |
+| Client `SUBMIT` to `DONE` (QEMU model) | 522–566 µs | 182–221 µs | same |
 
-The host figures come from the Unicorn instruction-count model in the record `npu-job-overhead-cost-breakdown`. It runs the image's constructor, SUBMIT and job callbacks. Doorbell to interrupt for ShuffleNetV2 is 2.91 ms at 852 MHz and 3.69 ms at 492 MHz.
+On hardware, ShuffleNetV2 doorbell-to-interrupt latency is 2.91 ms at 852 MHz
+and 3.69 ms at 492 MHz, and the resident queue reduces per-job CPU overhead
+further to 0.943 µs mean submit-to-doorbell ([fast path](npu-fast-path.md)).
 
 ## Limits and open work
 
-- A change to a device-read byte between OPEN and CLOSE runs in the jobs in between; CLOSE finds it after the fact.
-- No speed bin that needs a DCDC2 change can run; both boards are vf0400.
-- The OS NPU profile and the NPU board image share the startup, controller and adapter; neither has a board run of its own with plain register access, the two-write trigger and the single event read.
-
-Open work:
-
-1. Board run of the per-phase predictions (submit about 0.1 ms; publication to counter start 0.15-0.6 ms; counter start to doorbell 1.5-4.5 µs; interrupt to completion 7.5-10 µs), `npu-job-overhead-board-prediction`.
-2. Attribute the clock-independent 1.85 ms of a ShuffleNetV2 inference with bandwidth counters, larger NPU MMU pages and a changed MBUS clock, `npu-job-overhead-clock-independent-term`.
+- Speed bins requiring a DCDC2 voltage above 800 mV remain unsupported because
+  DCDC2 is shared with SoC, DRAM, and display rails. Both current boards are
+  `vf0400`.
+- Per-phase board timing of the synchronous submission breakdown
+  (`npu-job-overhead-board-prediction`) remains unmeasured in isolation.
+- Attributing the clock-independent 1.85 ms portion of a ShuffleNetV2 job
+  using memory bandwidth counters, 64 KiB or 1 MiB NPU MMU pages, and Memory
+  Bus (MBUS) clock comparisons (`npu-job-overhead-clock-independent-term`)
+  remains open.

@@ -1,334 +1,326 @@
 # NPU implementation and model format
 
-SunstoneOS runs compiled Network Binary Graphs (NBGs) on the A733 NPU through
-the native FreeRTOS device service. An NBG contains tensor descriptions,
-operations, weights and relocation records. Relocations identify addresses
-that the loader fills in after reserving device memory. The OS image links
-the loader and device driver. The application supplies its graphs.
-[Board results and qualification gaps](status/npu.md) are tracked separately.
+SunstoneOS executes compiled Network Binary Graphs (NBGs) on the Allwinner A733
+Neural Processing Unit (NPU) through a native FreeRTOS device service. An NBG
+file packages tensor shapes, quantization parameters, neural operations,
+weights, and relocation records (offsets that the loader patches with device
+virtual addresses after reserving memory). The OS image links the native loader
+and device driver, while each application supplies its own compiled graphs at
+open or run time. Board measurements and remaining qualification gaps live in
+[NPU status](status/npu.md).
 
 ## The application declares its memory and execution mode at open
 
-The [OS build](../cmake/sunstone-os-core.cmake) links the loader, runtime,
-controller, interrupt adapter and both application interfaces. At boot
-`os_npu_start` registers the NPU's power-domain owner and starts tasks that
-wait for the first open. The bootstrap task sizes and reserves memory after
-`ss_npu_open` receives the application's declaration. It uses the
-[platform providers](designs/npu-platform.md) for clocks, power and SRAM routing.
-It checks the supply and operating point, then starts the controller and
-installs private device page tables. Startup, synchronous restart and
-new queue dispatches require fresh readings from all five thermal channels.
-[Passive throttling](designs/thermal-owner-events.md) permits work while
-readings remain fresh. A stop ends admission for this boot.
+The [OS build](../cmake/sunstone-os-core.cmake) links the NBG loader, NPU
+runtime, controller core, interrupt adapter, and both application interfaces.
+At OS boot, `os_npu_start` claims the NPU's power-domain row and starts the
+bootstrap and client tasks, leaving the NPU unpowered and unmapped until an
+application calls `ss_npu_open`. On first open, the bootstrap task computes
+memory requirements from the declaration, acquires the device pool from the
+memory ledger below the 4 GiB physical boundary, runs the
+[platform startup sequence](designs/npu-platform.md) (clocks, power domain,
+and shared Static RAM routing), verifies the 800 mV supply and operating point,
+starts the controller, and installs private 32-bit NPU page tables.
 
-The [public configuration](../include/sunstone_app.h) specifies resident
-slots, graph count, tensor and graph bounds, in-flight jobs, links and joined
-sequences. The pool comes from the memory ledger below the 4 GiB physical
-boundary. The NPU uses a separate 32-bit device address space. The runtime
-reserves space for command, descriptor, coefficient and tensor regions and
-places guard pages between allocations. The loader checks graph structure,
-commands and relocations. It reads an OS-owned copy of the graph bytes.
-Applications can supply a graph pack at open for per-graph sizing, or declare
-bounds and register graphs individually after open. A pack seals the
-catalogue. See [declarations and allocation](designs/npu-resources.md) and
+Startup, synchronous restart, and new queue dispatches require fresh readings
+from all five on-die thermal channels. [Passive throttling](designs/thermal-owner-events.md)
+permits inference while readings remain fresh, whereas a terminal thermal stop
+ends NPU admission for the boot.
+
+The application passes a `struct ss_npu_config`
+([`include/sunstone_app.h`](../include/sunstone_app.h)) declaring resident slot
+count, graph count, tensor and graph byte bounds, maximum in-flight jobs,
+zero-copy tensor links, and joined command sequences. The runtime reserves
+regions for commands, descriptors, coefficients, inputs, outputs, and scratch
+with unmapped 4 KiB guard pages between allocations. The loader copies graph
+bytes into kernel-private memory before checking container structure, command
+templates, and relocations. Applications may pass a packed graph bundle at open
+for per-graph sizing (sealing the catalogue) or declare uniform bounds and
+register graphs individually at run time. See
+[declarations and allocation](designs/npu-resources.md) and
 [loader admission](designs/npu-loader-admission.md).
 
-- **Synchronous service.** At `in_flight = 1`, `ss_npu_run` loads the selected
-  model into one slot and copies logical tensors through a mailbox. Repeat
-  the call with the same buffers while it is pending. The positive timeout
-  in microseconds bounds the hardware job. OPEN, LOAD and CLOSE have
-  separate waits. IRQ 97 normally routes to core 1 (core 0 in the
-  NPU latency diagnostic) and delivers completion to the service, which
-  makes outputs coherent before copying them back. A handled NPU MMU
-  exception returns `-3` with invalid output and permits another job.
-  `ss_npu_close` stops the device locally. A subsequent run can restart it
-  and use the retained graph registration and loaded slot.
-  [Lifecycle](designs/npu-lifecycle.md)
-- **Resident queue.** At `in_flight > 1`, one trusted producer pinned to the
-  IRQ core opens the [public ring](../include/sunstone_npu_queue.h). The
-  init hook can call `ss_npu_core()` before selecting the main task's
-  affinity. A main task that submits jobs must request this core explicitly.
-  Opening the queue preserves the task's placement. The producer can
-  alias compatible producer outputs to consumer inputs at queue open.
-  The ring depth may be smaller than the declared in-flight limit. Submitting
-  to an idle queue issues `svc #120` to [kick the queue](../apps/os/npu-queue.c).
-  The producer runs at EL1 in the [shared address space](memory-protection.md). IRQ 97 retires the hardware job
-  and starts the next eligible entry. A submit declares a positive timeout
-  of at most one second for its hardware job. A full ring returns
-  backpressure until the producer releases completed receipts in order.
-  Before touching a tensor, the producer acquires its buffer group after
-  the group's last queued use. It marks CPU writes before resubmitting.
-  Releasing a receipt only returns ring capacity. CLOSE drains the ring
-  and stops the device locally. The resident queue can be claimed once per
-  OS lifetime. [Queue design](designs/npu-resources.md)
+Two execution modes are selected by `in_flight` in `struct ss_npu_config`.
+
+- **Synchronous service (`in_flight = 1`).** `ss_npu_run` loads the requested
+  model into the single slot, copies concatenated logical input tensors through
+  a mailbox, and copies outputs back after completion. Repeat the call with
+  identical arguments while it returns `0` (pending). The positive timeout in
+  microseconds bounds hardware execution, while `OPEN`, `LOAD`, and `CLOSE` use
+  separate owner waits. Generic Interrupt Controller (GIC) interrupt ID 97
+  routes to core 1 by default (or core 0 in `SUNSTONE_LATENCY_NPU` builds) and
+  wakes the service worker to invalidate output caches before copying results.
+  A recovered NPU Memory Management Unit (MMU) exception returns `-3` (with
+  fault details available from `ss_npu_last_fault`) and leaves the session
+  usable for subsequent jobs. `ss_npu_close` stops the NPU locally, and a later
+  `ss_npu_run` restarts it while preserving registered graphs and the loaded
+  slot ([lifecycle](designs/npu-lifecycle.md)).
+- **Resident queue (`in_flight > 1`).** One trusted producer task pinned to the
+  NPU interrupt core (`ss_npu_core()`) opens the
+  [public queue ring](../include/sunstone_npu_queue.h) with `ss_npu_queue_open`
+  or `ss_npu_queue_open_linked`. Call `ss_npu_core()` in the application's init
+  hook before choosing main-task affinity if the main task submits jobs. The
+  producer runs at Exception Level 1 (EL1) in the
+  [shared address space](memory-protection.md). Submitting to an idle queue
+  issues supervisor call `svc #120` to ring the hardware doorbell
+  ([`apps/os/npu-queue.c`](../apps/os/npu-queue.c)), and IRQ 97 retires each
+  completed job and chains the next eligible entry in First-In, First-Out
+  (FIFO) order. Each submission specifies a positive timeout up to 1,000,000 µs
+  (1 s). A full ring returns `0` (backpressure) until the producer releases
+  completed receipts in FIFO order (`ss_npu_queue_release`). Before reading or
+  writing a tensor, the producer acquires its buffer group after the group's
+  last queued use (`ss_npu_queue_acquire` or `ss_npu_queue_acquire_handle`) and
+  marks CPU writes with `ss_npu_queue_dirty` before resubmitting. Releasing a
+  receipt returns ring capacity only and never grants CPU access to buffers.
+  `ss_npu_queue_close` drains the ring and stops the NPU locally, and is final
+  for the OS lifetime ([queue design](designs/npu-resources.md)).
+
+The [lifecycle application](../apps/npu-lifecycle/main.c) shows the
+synchronous sequence. For open, graph registration, execution and close,
+retry a pending result (`0`) after waiting. Advance only on `1`. A negative
+result is a failure. Never consume the output of a failed submission.
 
 ## A joined sequence has one completion fence
 
-Before the first submission, the queue producer registers an ordered list
-of distinct resident handles with `ss_npu_queue_register_sequence`. The owner
-copies the parts' commands into reserved device-readable storage and rebases
-the LINK addresses. Each part keeps its device flush and stall. The last
-part emits the only completion event. A joined handle uses the parts' tensors,
-and registration combines their buffer leases. The part handles remain
-available for independent submission under that shared lease.
+Before its first submission, the resident queue producer can call
+`ss_npu_queue_register_sequence` with an ordered list of distinct resident
+handles. The owner copies each part's command stream into reserved read-only
+device memory and rebases internal `LINK` addresses. Each part keeps its device
+cache flush and stall, and only the final part emits a completion event and
+`END`. A joined handle operates on its parts' tensors and merges their buffer
+leases, while the individual part handles remain submittable under that merged
+lease.
 
-The hardware fetch field holds up to 65,535 eight-byte units, or 524,280
-bytes per fetch. The current builder supports larger streams with aligned
-forward LINK commands, subject to the reserved command space and device
-address range. Host checks exercise the LINKs across fetch boundaries.
-Board runs cover the [single-fetch join](https://github.com/pedapudi/sunstoneos/issues/15)
-and the [two-fetch ReLU pair](#prepare-the-two-fetch-relu-pair).
-Both resumed after idle with one completion fence per pair.
-[Sequence builder](../drivers/npu/a733_npu_sequence.c) ·
-[Host checks](../checks/npu-queue.c) · [Board evidence](evidence/npu.jsonl)
+Because the hardware fetch field holds 16 bits of 8-byte units, one fetch covers
+at most 524,280 bytes. The sequence builder
+([`drivers/npu/a733_npu_sequence.c`](../drivers/npu/a733_npu_sequence.c))
+supports longer streams using 64-byte-aligned forward `LINK` commands within
+the reserved command space and 32-bit device address range. Host checks
+([`checks/npu-queue.c`](../checks/npu-queue.c)) test `LINK` transitions across
+fetch boundaries, and board runs verify both the
+[single-fetch join](https://github.com/pedapudi/sunstoneos/issues/15) and the
+[two-fetch ReLU](#prepare-the-two-fetch-relu-pair) and
+[two-fetch Swish-plus-multiply](#prepare-swish-and-multiplication-across-two-fetches)
+pairs under one completion fence after idle gating
+([board evidence](evidence/npu.jsonl)).
 
 ## The supported NPU power boundary preserves shared SRAM
 
-The Orange Pi Zero 3W V1.2 schematic connects NPU VDD to the always-on
-800 mV DCDC2 rail shared with SoC-side DRAM and the system fabric. The driver
-verifies that supply and leaves its voltage unchanged. The PCK-600 domain 4
-switch is separate from the regulator. The A733 manual, section 2, requires
-NPU power for shared SRAM at `0x74000–0xf3fff`. The boot ROM uses that SRAM
-for its stack and FEL scratch. The domain provider refuses domain 4 OFF.
-The selected vendor VIP2 board configuration also leaves NPU domain cycling
-disabled. [Source and sequencing](designs/npu-platform.md) ·
-[ROM SRAM use](vendor-firmware/boot-rom-and-boot0.md)
+The Orange Pi Zero 3W V1.2 schematic connects NPU `VDD` to the always-on
+800 mV AXP8191 DCDC2 rail shared with SoC-side Dynamic RAM (DRAM) and the
+system fabric. The driver verifies that 800 mV supply without changing its
+voltage. Power Control Kit (PCK-600) domain 4 is an internal power switch
+separate from the external regulator. *A733 User Manual V1.00* section 2
+requires NPU domain 4 to remain powered while shared Static RAM (SRAM) at
+`0x00074000`–`0x000f3fff` is in use, and the boot Read-Only Memory (ROM) uses
+that SRAM for its stack and USB FEL scratchpad. The power-domain provider
+therefore refuses domain-4 power-off, matching the vendor board configuration
+([platform sequencing](designs/npu-platform.md),
+[ROM SRAM use](vendor-firmware/boot-rom-and-boot0.md)).
 
-The default high operating point for admitted board speed bins is 852 MHz
-at 800 mV. The performance service can select the optional 492 MHz point
-while the device is stopped, using the same supply. The resident queue's
-power owner can gate internal clocks after 10 ms of eligible idle, when
-the hardware queue is empty, the controller reports full idle and IRQ 97
-is quiescent. The next doorbell resumes the
-clocks before the fetch. A local stop is a different transition. It
-retires the controller and interrupt, asserts local resets and restores
-the CPU route to shared SRAM. Both transitions keep the domain and shared
-supply powered. [Idle gating](designs/npu-idle-power-owner.md) ·
-[Local stop](designs/npu-lifecycle.md)
+The default high operating point for admitted chip speed bins (`vf0201`,
+`vf0400`, `vf0500`, including both current boards at code 4) is 852 MHz at
+800 mV. The performance service can switch `PLL_NPU` to the optional 492 MHz
+point at 800 mV while the NPU is locally stopped. During resident queue
+operation, the idle power owner can gate the NPU's internal clocks after 10 ms
+of idle (empty queue, full hardware idle `0x7fffffff`, and quiescent IRQ 97),
+and the next doorbell ungates them in place within microseconds. Local stop is
+a deeper transition that retires the controller and interrupt, closes CCU
+module and bus gates, asserts AHB, AXI, and core resets, and restores CPU
+routing of shared SRAM. Both transitions keep domain 4 and DCDC2 powered
+([idle gating](designs/npu-idle-power-owner.md),
+[local stop](designs/npu-lifecycle.md)).
 
-A terminal thermal STOP closes admission. The synchronous service drains
-or cancels a job within the stop window. The resident queue stops accepting
-entries and waits for its active job to finish within the stop bound. The
-direct queue checks completion time at the IRQ. The power owner checks for
-a missing IRQ at the earlier of the job deadline and its next 10 ms alarm.
-The producer wakes the owner after resuming idle clocks, even if the first
-job never completes. Faults retain resources
-until quiescence is established. The watchdog is the board's
-last recovery mechanism for a hang, and reuse after a watchdog reset
-requires the normal board recovery checks. Gate and resume timing is
-measured on the board. Electrical savings, fault recovery while gated,
-and repeated thermal and active-timeout recovery still need board
-qualification. [Thermal and timeout design](designs/npu-owner-events.md) ·
-[Watchdog](watchdog.md)
+A terminal thermal `STOP` closes admission. The synchronous service drains or
+cancels its active job within the stop window, and the resident queue stops
+accepting entries and waits for its active job within that bound. The direct
+queue checks completion time on IRQ 97, while the power owner checks for a
+missing interrupt at the earlier of the job deadline and its next 10 ms alarm.
+After resuming from gated idle, the producer wakes the power owner so even a
+hung first job expires on time. Faults retain resources until quiescence is
+proven, with the hardware watchdog (`WDT0`) serving as last-resort board
+recovery ([owner events](designs/npu-owner-events.md),
+[watchdog](watchdog.md)). Gate and resume timing is measured on hardware, while
+electrical current savings, fault recovery while gated, and active-timeout
+recovery under concurrent load remain open.
 
 ## Hardware and available driver source
 
 | Resource | Reference value |
 | --- | --- |
 | Registers | Physical `0x03600000`, length `0x1000` |
-| Interrupt | SPI 65, GIC interrupt ID 97, level high |
-| Clocks | NPU core and parent PLL, bus, MBUS gate and AHB gate |
-| Resets | NPU core, AXI and AHB |
-| Power domain | PCK-600 domain 4 |
-| Product ID and feature database revision | `0x1000003b` and `0x9202` |
+| Interrupt | Shared Peripheral Interrupt (SPI) 65, GIC INTID 97, level high |
+| Clocks | NPU core and parent `PLL_NPU`, bus, MBUS gate, and AHB gate |
+| Resets | NPU core, AXI, and AHB |
+| Power domain | PCK-600 domain 4 (`0x07064000`) |
+| Product ID and revision | `0x1000003b` and `0x9202` |
 | Feature database entry | One VIP engine, eight neural processing units, 512 KiB internal SRAM, 32-bit device virtual addresses |
 
-The pinned board kernel supplies the Linux VIPLite 2 source under
-`bsp/drivers/npu/aw_nna_vip/vip2`. Its core hardware, memory and scheduling
-files offer dual MIT/GPL licensing. SunstoneOS uses native register,
-memory, scheduling and interrupt code. The inspected VIPLite 2 subtree
-contains no external firmware request. The platform still relies on the
-pinned DDR preparation firmware. [Board kernel](https://github.com/orangepi-xunlong/linux-orangepi/tree/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f) ·
-[Source record](sources.md)
+The pinned board kernel supplies Linux VIPLite 2 reference source under
+`bsp/drivers/npu/aw_nna_vip/vip2`, with dual MIT/GPL licensing on core
+hardware, memory, and scheduling files. SunstoneOS uses native FreeRTOS
+register, memory, scheduling, and interrupt code with no external NPU firmware
+blob, while DDR training still uses the pinned boot firmware
+([board kernel](https://github.com/orangepi-xunlong/linux-orangepi/tree/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f),
+[source record](sources.md)).
 
 ## Model compilation and loading remain separate dependencies
 
-Model compilation runs on the host using the pinned x86-64 Linux ACUITY
-6.30.22 and Vivante IDE 5.11.0 package. The A733 recipe selects hardware
-`v3` and runtime `v2.0`. The model packer assembles precompiled graphs and
-the application supplies their bytes at run time. Building the FreeRTOS
-image uses the pinned Clang/LLD toolchain. Inference runs on the NPU with
-native loader and device-service code on the CPU.
-[Compiler provenance, versions and licenses](npu-compiler.md)
+Model compilation runs on an x86-64 Linux host using the pinned ACUITY 6.30.22
+and Vivante IDE 5.11.0 package targeting hardware `v3` and runtime `v2.0`. The
+model packer bundles precompiled graphs that the application supplies at run
+time. Building FreeRTOS uses the pinned Clang/LLD toolchain, and inference runs
+natively on the A733 NPU ([compiler provenance and licenses](npu-compiler.md)).
 
-The pinned SDK's `nbinfo` inspector, `libNBGlinker.so`, `libVIPhal.so`
-and the compiler package's simulator supply host or Linux reference
-evidence for the container, loader, commands and numerical outputs. The
-Linux shared libraries stay outside the FreeRTOS image. The native
-loader admits the supported profiles of NBG versions `0x1001e` and
-`0x20000` and verifies their checksums. The older TIM-VX parser supplies
-format reference material through `0x10014`. The Python inspector below
-supports `0x1001e`. [SDK and reference provenance](sources.md) ·
-[Native checksum handling](nbg-checksum.md)
-
-A native compiler and development toolkit are deferred until hardware
-support and performance tuning are complete.
-[Issue 12](https://github.com/pedapudi/sunstoneos/issues/12)
+The pinned Vivante SDK's `nbinfo` inspector, `libNBGlinker.so`, `libVIPhal.so`,
+and host simulator serve as offline reference tools and stay outside FreeRTOS.
+The native loader admits supported profiles of NBG versions `0x1001e` and
+`0x20000` and verifies their checksums, while the older TIM-VX parser supplies
+format reference through `0x10014` and the Python inspector below covers
+`0x1001e` ([SDK provenance](sources.md),
+[native checksum handling](nbg-checksum.md)). Replacing the host compiler with
+a native toolkit waits until hardware support and performance tuning finish
+([issue 12](https://github.com/pedapudi/sunstoneos/issues/12)).
 
 ## Structural inspection is implemented
 
-Pass the downloaded model path to the host inspector.
+Inspect a compiled `0x1001e` NBG file on the host with `tools/inspect-nbg.py`.
 
 ```sh
 python3 tools/inspect-nbg.py /path/to/network_binary.nb
 ```
 
-It maps the file, checks section ranges against that span and emits JSON
-from the little-endian fields of format `0x1001e`. The 592-byte header
-contains 27 section descriptors after byte 376. Their serialized order differs
-from the inspection executable's in-memory structure order.
+The script memory-maps the file, validates section ranges, and prints JSON
+decoded from the 592-byte little-endian header (containing 27 section
+descriptors after byte 376 in serialized order distinct from `nbinfo`'s in-memory
+struct order). Output includes tensor dimensions and quantization, logical byte
+sizes, working-pool size, SRAM use, command sizes, section offsets, operation
+counts, and relocation-source inventories. Invalid UTF-8 names use replacement
+characters, and unsupported NBG versions fail explicitly.
 
-The output includes tensor dimensions and quantization, logical tensor bytes,
-working-pool requirements, SRAM use, command sizes, section locations,
-operation counts, and relocation-source counts. Names use replacement characters
-for invalid UTF-8. Other format versions fail explicitly.
-
-The inspector checks section bounds and overlap, table strides, header counts,
-relative payload ranges, tensor sizes, finite positive quantization scales,
-selected operation references, relocation tensor indices, and pool alignment.
-It accepts only disjoint nonempty sections. Other legitimate layouts may require
-an extension supported by a compiled fixture.
-
-The inspector reports unknown operation and relocation-source values in
-its inventory. Its output reports `checksum_verified: false`. Before
-hardware submission the native loader checks the checksum, resolves
-relocations and admits commands against the buffer and SRAM layout.
-[Checksum verifier](nbg-checksum.md)
+The inspector enforces disjoint nonempty sections, valid table strides, finite
+positive quantization scales, in-bounds relocation tensor indices, and pool
+alignment. It prints `checksum_verified: false` because full CRC verification,
+relocation patching, and command-template admission run inside the native C
+loader ([nbg-checksum.md](nbg-checksum.md)).
 
 ## Reference comparison and malformed-file checks
 
-The checked fixture is the SDK's
-`examples/vpm_run/operator/v3/network_binary.nb`. Its SHA-256 is
-`fc0d50bdc863e4dfc74eef6dad9d34655c560e759a2f426979a01c505fa9b95f`.
-The embedded network name is `ShuffleNetV2_uint8_NCHW`.
-This fixture serves as the reference for container interpretation.
+The primary format reference fixture is the SDK's
+`examples/vpm_run/operator/v3/network_binary.nb` (SHA-256
+`fc0d50bdc863e4dfc74eef6dad9d34655c560e759a2f426979a01c505fa9b95f`, embedded
+name `ShuffleNetV2_uint8_NCHW`).
 
 | Property | Observed value |
 | --- | --- |
 | File length | 964,224 bytes |
 | Target and format | `0x1000003b`, `0x1001e` |
-| Layers and operations | 87 layers, 125 neural-network operations and one initialization operation |
+| Layers and operations | 87 layers, 125 neural-network operations, and 1 initialization operation |
 | Neural command size | 192 bytes |
 | Relocations | 660 records, each 40 bytes |
 | Coefficient data | 892,608 bytes |
 | Working pool | 1,092,352 bytes, 64-byte alignment |
 | Internal SRAM use | 518,144 bytes |
-| Input | UINT8, dimensions `[224, 224, 3, 1]`, 150,528 logical bytes |
-| Output | UINT8, dimensions `[2, 1]`, two logical bytes |
+| Input tensor | `UINT8`, dimensions `[224, 224, 3, 1]`, 150,528 logical bytes |
+| Output tensor | `UINT8`, dimensions `[2, 1]`, 2 logical bytes |
 
-The published inspection tool reports a 64-byte output size despite the
-two-byte logical tensor. The [SDK loader trace](nbg-loader-trace.md) records a
-128-byte allocation request. The native assembler reproduces that reservation
-and rounds it to a 4 KiB allocation for the memory policy. Complete descriptor
-access extents remain unresolved. The host inspector reports logical sizes.
-
-The recorded host comparison checked this fixture against `nbinfo` and
-rejected malformed containers. The saved checks and reference reports are
-indexed in [the NPU design evidence](evidence/npu-design.jsonl).
+Although the logical output is 2 bytes, `nbinfo` reports 64 bytes and the
+[SDK loader trace](nbg-loader-trace.md) requests 128 bytes, which the native
+assembler reproduces and rounds up to a 4 KiB page. Host comparisons against
+`nbinfo` and malformed-file rejection checks are indexed in
+[npu-design.jsonl](evidence/npu-design.jsonl).
 
 ## Descriptor field compatibility is a research result
 
-Mesa's [neural-command implementation](https://gitlab.freedesktop.org/mesa/mesa/-/blob/45b86c99242b3dbf8bdaec7d5f90084106338a63/src/gallium/drivers/etnaviv/etnaviv_ml_nn.c)
-provides a candidate field layout at revision
-`45b86c99242b3dbf8bdaec7d5f90084106338a63`. Its MIT-licensed source is cached
-with the original notices, download URLs, Git blob identities, and SHA-256 values
-under `~/.cache/sunstoneos/sources/npu/mesa-45b86c99242b3dbf8bdaec7d5f90084106338a63/`.
-
-All 534 descriptor relocations in the pinned A733 fixture fall at candidate
-weight, tensor-address, or circular-buffer-end fields.
+Mesa's MIT-licensed
+[etnaviv neural-command implementation](https://gitlab.freedesktop.org/mesa/mesa/-/blob/45b86c99242b3dbf8bdaec7d5f90084106338a63/src/gallium/drivers/etnaviv/etnaviv_ml_nn.c)
+(commit `45b86c99242b3dbf8bdaec7d5f90084106338a63`, cached under
+`~/.cache/sunstoneos/sources/npu/mesa-45b86c99242b3dbf8bdaec7d5f90084106338a63/`)
+matches the relocation offsets of all 534 descriptor relocations in the pinned
+ShuffleNetV2 fixture.
 
 | Byte offset | Candidate meaning | Relocations |
 | ---: | --- | ---: |
-| 20 | Weight address, shifted by six | 77 |
+| 20 | Weight address, shifted right by 6 | 77 |
 | 24 | Input tensor address | 125 |
 | 28 | Output tensor address | 125 |
-| 76 | Output circular-buffer end plus one, shifted by six | 102 |
-| 84 | Input circular-buffer end plus one, shifted by six | 105 |
+| 76 | Output circular-buffer end plus 1, shifted right by 6 | 102 |
+| 84 | Input circular-buffer end plus 1, shifted right by 6 | 105 |
 
-This correspondence is an inference. Mesa's structure occupies 136 bytes.
-The A733 descriptors occupy 192 bytes. Word 35 is nonzero in 77 descriptors,
-beyond that structure. Mesa assigns image heights to its named Y-stride fields,
-while the A733 fixture contains values resembling per-channel image area.
-The first descriptor reports an input width and height of 224 but a Y-stride
-value of 50,176. These differences prevent direct adoption as an access validator.
-The [simulator investigation](nbg-strides.md) now identifies direct channel-stride
-packing in the target's revision-9.2 decoder. It explains this difference but
-does not establish complete access extents or prefetch behavior.
-
-The [isolated HAL comparison](nbg-rings.md) confirms circular-size/end packing
-and identifies a transpose selector in the 48 descriptors without coefficient
-relocations. Native assembly now checks complete encoded rings and requires the
-tensor address to lie within the ring. These checks do not establish actual
-access extents or prefetch behavior.
-
-The ring checks and the model loader's admission rules cover the supported
-operation profiles. Extending admission to other profiles requires evidence
-for every address and access extent, including prefetch. See
-[loader admission](designs/npu-loader-admission.md) and the
-[hardware command formats](hardware/npu-command-formats.md).
+Because Mesa's descriptor struct is 136 bytes whereas A733 descriptors are
+192 bytes (with nonzero word 35 in 77 descriptors) and A733 encodes direct
+channel strides in its revision-9.2 decoder ([nbg-strides.md](nbg-strides.md)),
+Mesa's struct cannot serve directly as an access-extent validator. An isolated
+HAL comparison ([nbg-rings.md](nbg-rings.md)) confirmed circular-ring packing
+and a transpose selector, and the native assembler checks complete encoded
+rings and verifies that tensor addresses lie within their rings. Extending
+admission to new operation profiles requires evidence for every address field
+and prefetch span ([loader admission](designs/npu-loader-admission.md),
+[command formats](hardware/npu-command-formats.md)).
 
 ## Implemented path and remaining qualification
 
-The [status and evidence](status/npu.md) distinguish current application
-execution from the fault, power, operator and workload coverage still
-needed. The [public queue check](../checks/os-npu-service.py) exercises the
-native loader and ring through two submissions of a 524,520-byte sequence
-with modeled completion interrupts. The [application check](../checks/npu-graphs-app.py)
-runs the init hook with both supported IRQ routes. It computes ReLU and
-fixed-point products on the host and uses the simulator reference for Swish.
-A fixed producer core would fail one of these cases.
+[NPU status](status/npu.md) separates board-demonstrated capabilities from open
+fault, power, operator, and workload qualification. On the host,
+[`checks/os-npu-service.py`](../checks/os-npu-service.py) exercises the native
+loader and public ring across a 524,520-byte two-fetch sequence with modeled
+completion interrupts, and [`checks/npu-graphs-app.py`](../checks/npu-graphs-app.py)
+tests `ss_npu_core()` placement across both supported IRQ routes.
 
 ### Prepare the two-fetch ReLU pair
 
-Pin the queue producer to `ss_npu_core()` during init. On port 3-1
-both outputs matched after gated idle and on replay. The first joined
-job after idle took 60.907 ms. Over two rounds, a joined pair averaged
-60.926 ms and two dependent jobs averaged 60.884 ms. This workload
-showed no speedup. [Board record](evidence/npu.jsonl)
-`1797897496365777912-fafaa229`.
+Pin the queue producer to `ss_npu_core()` during init. On port 3-1, both
+outputs matched after gated idle and on replay. The first joined job after idle
+took 60.907 ms, while over two rounds a joined pair averaged 60.926 ms versus
+60.884 ms for two dependent jobs, showing no speedup on this synthetic workload
+([board record](evidence/npu.jsonl) `1797897496365777912-fafaa229`).
 
-Run [queue-aliases.py](../apps/npu-graphs/queue-aliases.py) with
-`--long-join --artifacts PATH --output DIR` using the reviewed graph artifacts.
-Each slot repeats the same 32-byte activation state 8,192 times, reading the
-same input and writing the same output. The loader assembles 262,248 bytes
-per slot. Each graph fits in one fetch. Joining the two graphs requires a
-LINK between them. ReLU applied twice gives the same reference output.
+Run [`apps/npu-graphs/queue-aliases.py`](../apps/npu-graphs/queue-aliases.py)
+with `--long-join --artifacts PATH --output DIR` against the reviewed graph
+artifacts. Each slot repeats the same 32-byte activation state 8,192 times on
+the same input and output, assembling 262,248 bytes per slot so each graph fits
+in one fetch while joining both requires a forward `LINK` across the 524,280-byte
+fetch boundary. Applying ReLU twice yields the same reference output.
 
-Export `SUNSTONE_NPU_MODEL_DB=DIR/models.json` before configuring the
-image. From the source root, select `-DSUNSTONE_A733_OS=ON` and
-`-DSUNSTONE_APPLICATION=npu-graphs`
-and pass `"-DSUNSTONE_APPLICATION_npu-graphs_ROOT=$PWD/apps/npu-graphs"`
-to [configure.py](../tools/configure.py). Set `SUNSTONE_NPU_GRAPHS_ARTIFACTS`,
-`SUNSTONE_NPU_GRAPHS_MODELS` and `SUNSTONE_NPU_DECLARATION` to
-`DIR/artifacts.json`, `DIR/list.json` and `DIR/npu.json`, respectively.
-Enable `SUNSTONE_NPU_GRAPHS_QUEUE` and set `SUNSTONE_NPU_GRAPHS_QUEUE_DEFS`
-to `NPU_GRAPHS_JOINED=1;QUEUE_JOBS=1;QUEUE_KMAX=1;JOINED_ROUNDS=2`
-to keep the long run short. Use `queue_expectation([1], 1, joined=2)`
-from the [receipt decoder](../apps/npu-graphs/host.py). Build the
-`sunstone-a733-os` target.
+Export `SUNSTONE_NPU_MODEL_DB=DIR/models.json` before configuring the image.
+From the repository root, pass `-DSUNSTONE_A733_OS=ON`,
+`-DSUNSTONE_APPLICATION=npu-graphs`, and
+`"-DSUNSTONE_APPLICATION_npu-graphs_ROOT=$PWD/apps/npu-graphs"` to
+[`tools/configure.py`](../tools/configure.py). Set
+`SUNSTONE_NPU_GRAPHS_ARTIFACTS`, `SUNSTONE_NPU_GRAPHS_MODELS`, and
+`SUNSTONE_NPU_DECLARATION` to `DIR/artifacts.json`, `DIR/list.json`, and
+`DIR/npu.json`. Enable `SUNSTONE_NPU_GRAPHS_QUEUE`, set
+`SUNSTONE_NPU_GRAPHS_QUEUE_DEFS` to
+`NPU_GRAPHS_JOINED=1;QUEUE_JOBS=1;QUEUE_KMAX=1;JOINED_ROUNDS=2`, verify with
+`queue_expectation([1], 1, joined=2)` from
+[`apps/npu-graphs/host.py`](../apps/npu-graphs/host.py), and build
+`sunstone-a733-os`.
 
-The application clears both outputs before the first joined job after a
-20 ms gap and again before a final replay. It checks both against the
-original reference and requires one fence per joined submission. Confirm
-the actual gate and resume counts in the OS report. Output equality checks
-the inter-graph dependency and final writes. It cannot distinguish identical
-repeated writes within a graph.
+The application clears both outputs before the first joined job after a 20 ms
+idle gap and again before a final replay, compares both outputs against the
+reference, and requires one fence per joined submission. Confirm actual gate
+and resume counts in the OS report. Because every repeated operation writes
+identical bytes, output equality proves the inter-graph dependency across the
+`LINK` and final writes while leaving individual repeated writes inside a slot
+unobservable.
 
 ### Prepare Swish and multiplication across two fetches
 
 Add `--graph graph-swish` to the [two-fetch recipe](#prepare-the-two-fetch-relu-pair).
-The second slot multiplies the Swish output by −2. Both graphs repeat
-their operation on unchanged inputs. The CPU writes the factor and leaves
-the linked input for the NPU.
+The first slot runs repeated Swish and the second multiplies the linked Swish
+output by `-2`. The CPU writes the constant `-2` factor while leaving the
+linked tensor to the NPU.
 
-The [reviewed graphs](../tools/npu-fixtures.json) use signed 16-bit codes.
-Swish and the first multiplier input have 13 fractional bits. The factor
-and product have 12. For a Swish code `s`, the product code is
-`(s / 8192) × (−2) × 4096 = −s`. The preparation tool requires both signs
-and rejects −32768 because its negation would overflow.
+The [reviewed graphs](../tools/npu-fixtures.json) use signed 16-bit fixed-point
+codes (`INT16`), with 13 fractional bits (`Q13`) for Swish output and the first
+multiplier input, and 12 fractional bits (`Q12`) for the `-2` factor and
+product. For any Swish code `s`, the product code equals
+`(s / 8192) * (-2) * 4096 = -s`. `queue-aliases.py` verifies that both signs
+appear in the reference and rejects `-32768` because negating it would overflow
+`int16`.
 
-After idle and on replay, the application compares the intermediate tensor
-with the pinned Swish simulator output and the final tensor with its
-precomputed negation. The [host queue check](../checks/os-npu-service.py)
-loads both graphs and models completion. See [NPU status](status/npu.md)
-for the measured scope across the LINK.
+After idle gating and on replay, the application checks both the intermediate
+Swish tensor against the pinned simulator output and the final product tensor
+against its exact negation. [`checks/os-npu-service.py`](../checks/os-npu-service.py)
+verifies both graphs on the host, and board results live in
+[NPU status](status/npu.md).
