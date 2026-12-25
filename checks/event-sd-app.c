@@ -74,7 +74,7 @@ int ss_file_stat(const char *path,uint64_t *size,int *directory)
 {
     if (!strcmp(path, SD_READ_INPUT)) {
         if (!physical()) return -2;
-        *size = 8u << 20;
+        *size = 32 + (8u << 20);
         return 0;
     }
     assert(!strcmp(path,INPUT));
@@ -87,9 +87,11 @@ int ss_file_close(int fd){assert(fd==3&&open_files==1);--open_files;return 0;}
 long ss_file_read(int fd,uint64_t offset,void *data,size_t bytes)
 {
     if (physical()) {
-        assert(fd == 3 && offset == file_at && data == memory + offset && bytes == (8u << 20) - offset);
+        assert(fd == 3 && offset == file_at);
+        if (!offset) assert(bytes == 32);
+        else assert(data == memory + (offset - 32) && bytes == 32 + (8u << 20) - offset);
         if (bytes > (1u << 20)) bytes = 1u << 20;
-        memset(data, (int)(offset >> 20), bytes);
+        assert(fread(data, 1, bytes, stdin) == bytes);
         file_at += bytes;
         return (long)bytes;
     }
@@ -128,12 +130,13 @@ int ss_storage_diagnostic(uint64_t out[4]) {memset(out, 0, 32); return 1;}
 
 static int read_card(void *unused, uint64_t sector, uint32_t count, uint8_t *out)
 {
-    assert(!unused && sector == 90112 + position);
+    assert(!unused && sector == 2048 + position);
     unsigned limit = requests < 9 || requests >= 13 ? 2040 : 8192;
     assert(count == (limit < 16384 - position ? limit : 16384 - position));
     ++requests;
     if (scenario == 14) return 0;
-    memcpy(out, memory + position * 512, count * 512);
+    for (unsigned i = 0; i < count; ++i)
+        memset(out + i * 512, (position + i) & 255, 512);
     if (scenario == 12 && requests == 11) out[count * 512 - 1] ^= 1;
     clock_us += 100 + count * 6;
     position = (position + count) % 16384;
@@ -142,14 +145,15 @@ static int read_card(void *unused, uint64_t sector, uint32_t count, uint8_t *out
 
 int ss_card_open_read_only(struct fat32_device *card, uint32_t cid[4], uint32_t minimum, uint32_t *limit)
 {
-    assert(!open_files && file_at == 8u << 20);
+    assert(!open_files && file_at == 32 + (8u << 20));
     assert(minimum == 8192);
     *limit = scenario == 11 ? 2040 : 8192;
     if (*limit < minimum) return 0;
-    *card = (struct fat32_device){.sectors=122138624, .read=read_card};
-    const uint32_t actual[] = {0x27504853, 0x44363447, 0x606832ea, 0x2f01a61d};
+    *card = (struct fat32_device){.sectors=32768, .read=read_card};
+    const uint32_t actual[] = {0x01020304, 0x05060708, 0x090a0b0c, 0x0d0e0f10};
     memcpy(cid, actual, sizeof actual);
     if (scenario == 10) ++cid[0];
+    if (scenario == 15) ++card->sectors;
     return 1;
 }
 
@@ -169,7 +173,7 @@ int main(int argc,char **argv)
     if(scenario==5)assert(terminal==0x1e02);
     else assert(terminal==1);
     if (physical()) {
-        const unsigned expected[] = {22, 0, 0, 11, 1, 1};
+        const unsigned expected[] = {22, 0, 0, 11, 1, 1, 0, 0};
         assert(requests == expected[scenario - 9]);
         return 0;
     }

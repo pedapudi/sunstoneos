@@ -176,27 +176,33 @@ and cache handoff through 4 MiB. The [owner model](../checks/os-quiesce-storage-
 reads the same 8,193-sector contiguous file in five requests at the default
 limit and two at the maximum.
 
-For a read-only comparison on port 3-1, build `large-region-test` with the
-4 MiB limit above. Pass `--input sd-read=PATH` on a bench launch without
-write approval. Use [host.py](../apps/large-region-test/host.py)
-`sd_reference(install_bytes)` to extract the first 8 MiB of slot B from
-the retained `input-0/install` of run `1797510258933197280-94062a16`.
-The helper checks the extent and the digest of the full payload.
+For a read-only comparison, build `large-region-test` with the 4 MiB limit
+above. Use the [backup probe](../apps/sd-backup-probe/README.md) to capture
+one contiguous range of 16,384 sectors with varied data. Decode with the
+same `--ranges FIRST:16384` used for capture. The report omits the sector
+addresses, so use the range from the frozen input. Save the JSON summary
+and binary backup from that decode together.
+
+Pass the parsed summary and backup bytes to
+[`sd_reference(summary, backup)`](../apps/large-region-test/host.py).
+It checks the backup digest, continuity and card bounds. Save the returned
+bytes as the bench input and launch with `--input sd-read=PATH` without
+write approval.
 
 [The diagnostic](../apps/large-region-test/sd-read.c) calls
 [`ss_card_open_read_only`](../include/sunstone_storage.h). The call rejects
 write approval or an insufficient command limit before opening the card.
 The SD owner reads sector zero once outside the timed interval so the platform can
 close even if the card ID or capacity differs. On a match the diagnostic
-reads 16,384 sectors from LBA 90,112. It opens no write fence.
+reads the captured range. It opens no write fence.
 Each pair of passes compares the two command sizes, reversing the order
 for the second pair. The 2,040-sector
 passes end with a 64-sector command. Times include the owner wait and the
 copy into application memory. The controller deadline covers only the
 device operation. After each pass the application compares every byte
-with the bench input outside the timed interval. Use `decode` and
-`failures` in the same host module to check the result, including the
-clock, interrupts and recovery status.
+with the bench input outside the timed interval. Use
+`failures(decode(payload), reference)` with those same bench input bytes
+to check the card, range, clock, interrupts and recovery status.
 
 A stop during recovery closes admission to further reads. If the stop arrives
 while the owner re-identifies the card, the owner retires the media and

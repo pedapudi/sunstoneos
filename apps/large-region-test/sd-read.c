@@ -1,5 +1,4 @@
-/* Compare CMD18 sizes on the same card in both orders. The bench file
- * contains the first 8 MiB of slot B on port 3-1 (host.py). */
+/* Compare CMD18 sizes in both orders against a read-only backup (host.py). */
 #include "sd-read.h"
 #include "fat32_ro.h"
 #include "sunstone_app.h"
@@ -29,20 +28,24 @@ static _Noreturn void finish(unsigned step)
 
 _Noreturn void compare_sd_reads(uint64_t bytes)
 {
-    static const uint32_t cid[] = {0x27504853, 0x44363447, 0x606832ea, 0x2f01a61d};
+    struct { uint64_t capacity, first; uint32_t cid[4]; } expected;
     report.tag = UINT64_C(0x5344524541443031);
-    report.first = 90112;
     report.sectors = SECTORS;
-    if (bytes != BYTES) finish(INPUT);
+    if (bytes != sizeof expected + BYTES) finish(INPUT);
     void *memory = NULL;
     if (ss_memory_acquire(2 * BYTES, SS_MEMORY_READ | SS_MEMORY_WRITE | SS_MEMORY_CPU_ONLY, &memory) != SS_MEMORY_OK)
         finish(MEMORY);
     uint8_t *reference = memory, *output = reference + BYTES;
     int fd = ss_file_open(SD_READ_INPUT, SS_FILE_READ);
     if (fd < 0) finish(INPUT);
+    if (ss_file_read(fd, 0, &expected, sizeof expected) != sizeof expected) {
+        ss_file_close(fd);
+        finish(INPUT);
+    }
+    report.first = expected.first;
     unsigned offset = 0;
     while (offset < BYTES) {
-        long got = ss_file_read(fd, offset, reference + offset, BYTES - offset);
+        long got = ss_file_read(fd, sizeof expected + offset, reference + offset, BYTES - offset);
         if (got <= 0 || got > BYTES - offset) break;
         offset += (unsigned)got;
     }
@@ -53,7 +56,8 @@ _Noreturn void compare_sd_reads(uint64_t bytes)
     /* writer_read splits only above this limit. Require one command per timed request. */
     if (!ss_card_open_read_only(&card, report.cid, LARGE, &report.limit)) finish(report.limit < LARGE ? LIMIT : OPEN);
     report.capacity = card.sectors;
-    if (card.sectors != 122138624 || memcmp(cid, report.cid, sizeof cid)) finish(CARD);
+    if (card.sectors != expected.capacity || memcmp(expected.cid, report.cid, sizeof report.cid)) finish(CARD);
+    if (report.first > card.sectors || SECTORS > card.sectors - report.first) finish(INPUT);
     if (!ss_storage_owner_stats(&report.before)) finish(STATS);
     const unsigned limits[] = {SMALL, LARGE, LARGE, SMALL};
     for (unsigned pass = 0; pass < sizeof limits / sizeof *limits; ++pass) {

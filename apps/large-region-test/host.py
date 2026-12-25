@@ -40,19 +40,27 @@ def stats(payload, offset):
 
 SD_TAG = 0x5344524541443031
 SD_STEPS = ('ok', 'input', 'memory', 'open', 'card', 'limit', 'stats', 'read', 'data', 'recovery')
-SD_BYTES = 16384 * 512
+SD_SECTORS = 16384
+SD_BYTES = SD_SECTORS * 512
+SD_HEADER = struct.Struct("<2Q4I")
 
 
-def sd_reference(install):
-    """Validate the retained slot B record from run 1797510258933197280-94062a16."""
-    start = 392192
-    header = install[start - 512:start]
-    if struct.unpack_from('<8sIIQQQ', header) != (b'SSINST01', 1, 1, 20500 * 512, 90112, 20499):
-        raise ValueError('Unexpected slot B extent.')
-    digest = hashlib.sha256(install[start:start + 20499 * 512]).digest()
-    if digest != header[40:72] or digest.hex() != 'ef42c3a04a8ddfd68633186865ded96a7d66de12559d8ff4f981d174c6d8005c':
-        raise ValueError('Slot B differs from the retained installation.')
-    return install[start:start + SD_BYTES]
+def sd_reference(summary, backup):
+    """Build /input/sd-read from a trusted sd-backup-probe decode summary and its sector records."""
+    if (summary['reason'] or summary['captured'] != SD_SECTORS or len(backup) != SD_SECTORS * 520 or
+            hashlib.sha256(backup).hexdigest() != summary['backup_sha256']):
+        raise ValueError('Expected a verified 8 MiB SD capture.')
+    capacity = summary['card_sectors']
+    first, = struct.unpack_from('<Q', backup)
+    if first + SD_SECTORS > capacity:
+        raise ValueError('SD capture exceeds card capacity.')
+    cid = struct.unpack('>4I', bytes.fromhex(summary['cid']))
+    data = bytearray(SD_HEADER.pack(capacity, first, *cid))
+    for index, (sector, block) in enumerate(struct.iter_unpack('<Q512s', backup)):
+        if sector != first + index:
+            raise ValueError('SD capture must be contiguous.')
+        data.extend(block)
+    return bytes(data)
 
 
 def decode_sd(payload):
@@ -64,9 +72,9 @@ def decode_sd(payload):
     passes = []
     at = 0
     for index, size in enumerate((2040, 8192, 8192, 2040)):
-        lengths = [size] * (16384 // size)
-        if 16384 % size:
-            lengths.append(16384 % size)
+        lengths = [size] * (SD_SECTORS // size)
+        if SD_SECTORS % size:
+            lengths.append(SD_SECTORS % size)
         elapsed = ticks[22 + index] / 24
         # read_attempt_us at four-bit SDR104. Request times also include
         # scheduling and copying, outside the controller's deadline.
@@ -82,13 +90,14 @@ def decode_sd(payload):
                 before=stats(payload, 136), after=stats(payload, 136 + STATS.size), passes=passes)
 
 
-def sd_failures(d):
+def sd_failures(d, reference):
     errors = []
     if d['step'] != 'ok' or d['completed'] != 22:
         errors.append(f"SD comparison stopped at {d['step']} after {d['completed']} requests.")
-    if (d['cid'], d['capacity'], d['first'], d['sectors'], d['limit']) != (
-            '2750485344363447606832ea2f01a61d', 122138624, 90112, 16384, 8192):
-        errors.append('Card identity, extent or command limit differs.')
+    actual = SD_HEADER.pack(d['capacity'], d['first'], *struct.unpack('>4I', bytes.fromhex(d['cid'])))
+    if (not reference or actual != reference[:SD_HEADER.size] or
+            d['sectors'] != SD_SECTORS or d['limit'] != 8192):
+        errors.append('Missing SD reference or mismatched card, extent or command limit.')
     if d['mode'] & 0x1f1 != 0x131 or d['hz'] != 200000000 or d['restarts'] or d['faults'] or d['diagnostic'][0]:
         errors.append('The card did not sustain 200 MHz SDR104 without recovery.')
     before, after = d['before'], d['after']
@@ -134,9 +143,9 @@ def decode(payload):
                 retired_idle_wakes_per_second=wakes * 1e6 / idle_us)
 
 
-def failures(decoded):
+def failures(decoded, reference=None):
     if decoded['tag'] == SD_TAG:
-        return sd_failures(decoded)
+        return sd_failures(decoded, reference)
     errors = []
     if decoded['tag'] != TAG_DONE or decoded['state'] != 2 or decoded['error'] or not decoded['file_bytes']:
         return ['/input/read-test did not read (step %s, status %s).' % (decoded.get('step'), decoded['error'])]
