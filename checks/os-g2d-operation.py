@@ -206,6 +206,11 @@ YU12_FRAME = dict(region=1, format=0x2a, width=640, height=480, stride=640, offs
 YU12_OPS = [dict(op, source=YU12_FRAME, csc=2) for op in CONVERT_OPS[:2]]
 YU12_OPS.append(dict(CONVERT_OPS[2], source=dict(YU12_FRAME, height=512, stride=704, chroma_stride=352,
                                                chroma_offset=0x60000), sx=2, sy=38, w=319, h=239))
+# Packed HEVC output and a cropped NV12 frame whose last UV row ends at the region boundary.
+NV12_FRAME = dict(NV16_FRAME, format=0x28, chroma_offset=640 * 480)
+NV12_OPS = [dict(CONVERT_OPS[0], source=NV12_FRAME),
+            dict(CONVERT_OPS[2], source=dict(NV12_FRAME, chroma_offset=REGION_BYTES - 640 * 240),
+                 sx=2, sy=240, w=319, h=239)]
 RGB_FRAME = dict(region=1, format=0, width=256, height=160, stride=1024)
 
 
@@ -1023,8 +1028,9 @@ def check_converts(record, state, ops, words):
                 expected.append(rectangle(CACHE_CLEAN, start, s['chroma_stride'], op['sx'] // 2, op['sy'] // 2,
                                           (op['w'] + 1) // 2, (op['h'] + 1) // 2))
         elif bpp == 1:
+            rows = 2 if s['format'] == words.NV12 else 1
             expected.append(rectangle(CACHE_CLEAN, SOURCE + s['chroma_offset'], s['chroma_stride'],
-                                      op['sx'], op['sy'], (op['w'] + 1) & ~1, op['h']))
+                                      op['sx'], op['sy'] // rows, (op['w'] + 1) & ~1, (op['h'] + rows - 1) // rows))
         expected.append(out)
     check_cache(name, state, expected)
 
@@ -1182,7 +1188,14 @@ def main():
                                  ('short-cr', dict(chroma_offset=REGION_BYTES - 320 * 480 + 4)),
                                  ('wrap', dict(chroma_offset=(1 << 64) - 4))]:
         refusals['refuse-yu12-' + name] = (dict(planar, source=dict(YU12_FRAME, **fields_changed)), 49, SOURCE_REFUSED)
-    converts = {'convert-session': CONVERT_OPS, 'convert-packed-session': PACKED_OPS, 'convert-yu12-session': YU12_OPS}
+    nv12 = NV12_OPS[0]
+    refusals.update({
+        'refuse-nv12-y-uv': (dict(nv12, source=dict(NV12_FRAME, chroma_offset=640 * 480 - 4)), 49, SOURCE_REFUSED),
+        'refuse-nv12-short': (dict(nv12, source=dict(NV12_FRAME, chroma_offset=REGION_BYTES - 640 * 240 + 4)),
+                              49, SOURCE_REFUSED),
+        'refuse-nv12-overlap': (dict(nv12, output=dict(nv12['output'], region=1, offset=640 * 720 - 4)), 50, 2)})
+    converts = {'convert-session': CONVERT_OPS, 'convert-nv12-session': NV12_OPS,
+                'convert-packed-session': PACKED_OPS, 'convert-yu12-session': YU12_OPS}
     cases += [(n, rotate_shape, {'converts': o}) for n, o in converts.items()]
     cases += [(n, rotate_shape, {'converts': [o]}) for n, (o, _, _) in refusals.items() if 'source' in o]
     vendor, words = rotate_vendor(), convert_vendor()
@@ -1273,7 +1286,7 @@ def main():
           f'service open, timeout faults, {len(closes)} closes after a fault, both stage-3 copies in one session, two '
           f'fills with the update bit left set, and every copy and fill page equal to the qualified image\'s; '
           f'{len(rotations)} rotate sessions with the vendor\'s words, a rotator stray masked during a fill, a rotate '
-          f'timeout and its close; {len(YU12_OPS)} YU12, {len(converts["convert-session"])} NV16 and '
+          f'timeout and its close; {len(NV12_OPS)} NV12, {len(YU12_OPS)} YU12, {len(converts["convert-session"])} NV16 and '
           f'{len(converts["convert-packed-session"])} packed camera-frame converts, each set in one session, with the '
           f'vendor\'s command pages and plane maintenance; and {len(refusals)} refusals that touch nothing')
 

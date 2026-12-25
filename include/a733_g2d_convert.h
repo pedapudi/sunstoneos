@@ -23,6 +23,8 @@
  * Board stage 10 measures the order (docs/g2d-os.md#packed-conversion-stage). */
 #define A733_G2D_YUV422_PACKED_FIRST UINT32_C(0x20)
 #define A733_G2D_YUV422_PACKED_LAST UINT32_C(0x23)
+/* sunxi-g2d.h YUV420UVC_V1U1V0U0, with Cb then Cr in memory. */
+#define A733_G2D_NV12 UINT32_C(0x28)
 #define A733_G2D_YUV420_PLANAR UINT32_C(0x2a)
 /* The scaler's widest input after the coarse decimation (g2d_ovl_v_calc_coarse). */
 #define A733_G2D_VSU_MAX_INPUT 2048u
@@ -45,13 +47,13 @@ struct a733_g2d_convert {
 const int32_t *a733_g2d_csc_table(uint32_t csc);
 /* The command page into memory (capacity 4096, 32-byte aligned) for the page at device address rcq_iova (4096-byte
  * aligned). 1, or 0 with nothing written for a job the vendor refuses or the registers cannot hold:
- * - a format other than planar 4:2:0 or the semi-planar and packed 4:2:2 codes, an out_format above 7, an unknown csc;
+ * - a format other than NV12, planar 4:2:0 or the semi-planar and packed 4:2:2 codes, an out_format above 7, an unknown csc;
  * - sizes or ratios outside A733 Manual 14.5, or an odd sx (the chroma pair would split);
  * - a packed source with an odd w, a w above 2048 (the vendor decimates no packed source, and the scaler reads at most
  *   2048 columns), or a chroma address or stride;
- * - planar 4:2:0 with an odd sy;
+ * - 4:2:0 with an odd sy;
  * - a row that exceeds its stride including the horizontal offset (chroma bytes per row are ceil(w/2) for each planar channel,
- *   twice that for interleaved pairs), or cr set for 4:2:2;
+ *   twice that for interleaved pairs), or cr set outside planar 4:2:0;
  * - a misaligned plane base or stride (4 bytes required), or any rectangle byte at or above 2^32. */
 int a733_g2d_convert_commands(void *memory, size_t capacity, const struct a733_g2d_convert *c, uint32_t rcq_iova);
 #endif
