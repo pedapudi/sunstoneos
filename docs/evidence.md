@@ -48,7 +48,15 @@ tools/evidence.py table gpu   # inspect the runs in date order
 tools/evidence.py validate    # schema, queue agreement, claims
 ```
 
-`add` reads `entry.json` and `result.json` under `~/.cache/sunstoneos/board-queue/` for the entry ID, port, hash, revision, hypothesis, outcome, date and run duration, which it records as the `run_total` measurement and the run directory as evidence. Pass `--measure NAME=VALUE[UNIT]` for each other key number (a name already in the record is refused), `--condition NAME=VALUE`, `--evidence PATH`, `--design PATH`, `--prediction` and `--conclusion` text, and `--verdict` when the prediction needs a different verdict. `--replace` overwrites an existing record.
+Use `--measure NAME=VALUE[UNIT]` for each additional measurement and
+`--condition NAME=VALUE` for the setup. Use `--verdict` when the prediction
+requires a different verdict and `--replace` to correct an existing record.
+
+`add` reads the entry and its `run/result.json` from the local board queue.
+It includes the run duration as `run_total` in seconds. If the run folder
+is missing, `add` and `validate` use the completed result in `entry.json`.
+The archive can confirm the board, revision, image hash and outcome.
+Recomputing a statistic still requires its original samples.
 
 A normal return defaults to `passed`. A card left serving requires both
 `boot_once.passed` and `boot_once.usb0_run.passed` for that default.

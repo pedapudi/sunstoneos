@@ -292,15 +292,14 @@ touch the hook or its declared inputs, it also runs
 
 Cite an earlier result only when source inputs, toolchain, configuration, test
 fixtures and hardware state match. Comment-only edits need no rebuild when
-recorded with source hashes. To archive executables, sources and logs into a
-new directory before another build overwrites them, use
-[`tools/evidence-snapshot.py`](../tools/evidence-snapshot.py) (pass
-`--reuse DIR` to hard-link matching SHA-256 artifacts such as LLVM libraries,
-never editing linked snapshot files in place, tested by
-`checks/audit-build-harness-snapshot.py`).
+recorded with source hashes. Keep the command, input hashes and the
+[board result](evidence.md). Use a [snapshot](../tools/evidence-snapshot.py)
+when the next build would overwrite a unique input. Pass `--reuse` with an
+earlier snapshot to hard-link identical files. Omit it for the first capture.
+Editing a linked file changes every snapshot that shares it.
 
 ```sh
-python3 tools/evidence-snapshot.py --output /absolute/new/evidence-directory \
+python3 tools/evidence-snapshot.py --output "$new" --reuse "$previous" \
   --source path/to/runtime.c --artifact /absolute/path/to/image \
   --note 'Describe the check, result and remaining limitations.'
 ```

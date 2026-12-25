@@ -104,7 +104,7 @@ def validate_records(root, queue=None):
                 for need in ('port', 'image_sha256', 'git_revision'):
                     if not record.get(need):
                         problems.append(f'{where}: a queue record requires {need}')
-                if queue and (Path(queue) / 'entries' / record['entry_id'] / 'run/result.json').exists():
+                if queue:
                     problems += queue_disagreements(record, Path(queue), where)
     return problems
 
@@ -231,13 +231,26 @@ def extension_problems(root, where, record):
     return problems
 
 
+def queue_result(directory, entry=None):
+    path = directory / 'run/result.json'
+    if path.exists():
+        return json.loads(path.read_text()), path
+    # The runner also archives the result in entry.json. Older runs may have only this copy.
+    archive = directory / 'entry.json'
+    if entry is None and archive.exists():
+        entry = json.loads(archive.read_text())
+    if entry and entry.get('state') == 'done' and entry.get('result'):
+        return entry['result'], archive
+    return {}, path
+
+
 def queue_disagreements(record, queue, where):
-    result = json.loads((queue / 'entries' / record['entry_id'] / 'run/result.json').read_text())
+    result, source = queue_result(queue / 'entries' / record['entry_id'])
     problems = []
     for mine, theirs in (('image_sha256', 'image_sha256'), ('git_revision', 'git_revision'),
                          ('port', 'port'), ('outcome', 'outcome')):
         if result.get(theirs) is not None and record.get(mine) != result[theirs]:
-            problems.append(f'{where}: {mine} {record.get(mine)!r} differs from result.json {result[theirs]!r}')
+            problems.append(f'{where}: {mine} {record.get(mine)!r} differs from {source.name} {result[theirs]!r}')
     return problems
 
 
@@ -278,8 +291,8 @@ def default_verdict(outcome, result):
 def queue_record(queue, entry_id, subsystem):
     directory = Path(queue) / 'entries' / entry_id
     entry = json.loads((directory / 'entry.json').read_text())
-    result_path = directory / 'run/result.json'
-    result = json.loads(result_path.read_text()) if result_path.exists() else {}
+    result, source = queue_result(directory, entry)
+    evidence = source.parent if source.name == 'result.json' else source
     stamp = result.get('time') or entry.get('submitted')
     outcome = result.get('outcome', 'not-run')
     reference = entry.get('reference')
@@ -301,7 +314,7 @@ def queue_record(queue, entry_id, subsystem):
             **({'reference': reference} if reference else {}),
             'verdict': default_verdict(outcome, result), 'measurements': measurements,
             'conditions': conditions,
-            'evidence': [str(directory / 'run').replace(str(Path.home()), '~')], 'note': ''}
+            'evidence': [str(evidence).replace(str(Path.home()), '~')], 'note': ''}
 
 
 def ordered(record):

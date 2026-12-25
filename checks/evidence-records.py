@@ -42,6 +42,20 @@ class Check(unittest.TestCase):
         self.assertEqual(verdict('returned', normal_return=True, decode_error={'decoded': 'invalid'}), 'inconclusive')
         self.assertEqual(verdict('returned', normal_return=True), 'passed')
 
+    def test_archived_result(self):
+        entry = self.root / 'entries/fixture'
+        entry.mkdir(parents=True)
+        result = {'outcome': 'returned', 'normal_return': True, 'port': '3-1'}
+        (entry / 'entry.json').write_text(json.dumps({'state': 'done', 'result': result}))
+        record = evidence.queue_record(self.root, 'fixture', 'storage')
+        self.assertEqual(record['verdict'], 'passed')
+        self.assertTrue(record['evidence'][0].endswith('/fixture/entry.json'))
+        record['port'] = '3-3'
+        self.assertIn('entry.json', evidence.queue_disagreements(record, self.root, 'fixture')[0])
+        (entry / 'run').mkdir()
+        (entry / 'run/result.json').write_text(json.dumps(dict(result, port='3-3')))
+        self.assertEqual(evidence.queue_disagreements(record, self.root, 'fixture'), [])
+
     def test_evidence_records_and_claims(self):
         queue = evidence.DEFAULT_QUEUE if evidence.DEFAULT_QUEUE.exists() else None
         self.assertEqual(evidence.validate_records(ROOT, queue), [])

@@ -108,7 +108,9 @@ handoff alone requires no extra gate.
   fixtures in a temporary directory that closes and cleans up on exit.
 - Retire dated experiment outputs at handoff after preserving unique
   inputs, results and recovery files. Keep reusable build slots.
-  Link to the [evidence record](docs/evidence.md) instead of a scratch path.
+  Link to the [evidence record](docs/evidence.md). For a new frozen
+  snapshot, [reuse identical inputs](docs/validation.md#reuse-valid-evidence).
+  Keep build trees and installed toolchains outside the evidence directory.
 - Extend the maintained build, packaging and submission tools when an option
   is missing. Keep ad hoc scripts out of the build cache.
 - Trace unexpected rebuilds to their inputs. Fix generators that rewrite
