@@ -1,6 +1,6 @@
 # Retained DMA pages for USB class data
 
-The eXtensible Host Controller Interface (xHCI) core supplies non-cacheable Direct Memory Access (DMA) pages to native Universal Serial Bus (USB) serial and camera consumers. Because the memory is non-cacheable, CPU reads and writes bypass the processor data cache and remain coherent with controller DMA without per-packet cache maintenance. Application data stays in these pages after a transfer completes, and the application releases its lease when it finishes reading. Controller models and [physical camera runs](status/usb.md) cover this path. Device removal under active load still needs a board run.
+The eXtensible Host Controller Interface (xHCI) core supplies non-cacheable Direct Memory Access (DMA) pages to native Universal Serial Bus (USB) serial and camera consumers. Because the memory is non-cacheable, CPU reads and writes bypass the processor data cache and remain coherent with controller DMA without per-packet cache maintenance. Application data stays in these pages after a transfer completes, and the application releases its lease when it finishes reading. In six [camera runs](status/usb.md#capabilities), streaming resumed after unplug and reattachment. Each run delivered 60 more frames without a slice mismatch or a refused release.
 
 ## Arena allocation and controller geometry
 
@@ -56,7 +56,9 @@ The isochronous open call accepts the raw USB `wMaxPacketSize` field, including 
 
 When a device disconnects, the core immediately revokes legacy bounce-buffer caller pointers and blocks new submissions. Endpoint Stop, Endpoint Reset, and Disable Slot commands keep matched-command checks and 5 s hardware bounds (`DETACH_US`). A completed Disable Slot proves that the controller can no longer access that slot's contexts or rings, and any pages still queued to hardware are discarded at that point.
 
-Completed application leases survive Disable Slot. The detached device record and its leased data pages remain reserved until the application releases every token. Waiting for application release has no hardware timeout and never blocks transfers on other attached devices. The core clears and reclaims the detached record's pages only after its final lease returns. A lost attachment generation, stale event, failed command, or expired hardware deadline retains the entire parent pool permanently so uncertain hardware state never leads to DMA page reuse.
+Completed application leases survive Disable Slot. The detached device record and its leased data pages remain reserved until the application releases every token. There is no hardware timeout for returning a borrowed page. If one hub child detaches, its siblings can continue transferring data. If the root device detaches, the host waits for all detached records to be reclaimed before announcing the next connection.
+
+If the controller session loses its authority, a stale event arrives, or a teardown command fails or times out, the core keeps the entire pool reserved. This prevents page reuse while hardware may still have access.
 
 Descriptor lookup in the TinyUSB adapter selects the active core record when a USB bus address is reused. An older detached record still pinned by an application lease remains bound solely to its old lease tokens and cannot shadow the new attachment's descriptor state. The adapter regression tests both record orderings and refuses lookup when every matching record is detaching.
 

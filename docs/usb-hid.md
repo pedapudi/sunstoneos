@@ -8,26 +8,7 @@ Applications read discrete keyboard and pointer events through `include/sunstone
 
 `ss_input_event` copies the oldest queued `struct ss_input_event` and returns `1`. When no event is waiting, it returns `0` while any input device stays attached, `SS_USB_NO_DEVICE` if no input device has attached yet, `SS_USB_HOST_FAILED` if the USB host failed, or `-1` after the last input device disconnects or before `ss_input_open`. Track held keys and buttons by `event.attachment`. If an interface detaches, the queue discards its unread presses and motion while delivering queued release events under the old attachment number with cleared button and modifier masks. If the queue fills, incoming events (including releases) are dropped and counted by `ss_input_dropped`.
 
-```c
-#include "sunstone_app.h"
-
-void read_input_loop(void)
-{
-    if (ss_input_open(64) != 1) ss_fail(1);
-    for (;;) {
-        struct ss_input_event ev;
-        int r = ss_input_event(&ev);
-        if (r == 1) {
-            /* Handle SS_INPUT_KEY (ev.usage, ev.value, ev.modifiers)
-             * or SS_INPUT_POINTER (ev.x, ev.y, ev.wheel, ev.buttons). */
-        } else if (r == 0 || r == SS_USB_NO_DEVICE) {
-            ss_usb_wait(10000);
-        } else {
-            break;
-        }
-    }
-}
-```
+The [keyboard application](../apps/usb-keyboard-check/main.c) shows how to read key events and report dropped events.
 
 The legacy `ss_key_report` mailbox remains available for applications that consume raw eight-byte boot snapshots. It preserves the first unread snapshot while each keyboard interface retains its newest pending snapshot. As the reader consumes the mailbox, the USB owner publishes pending snapshots in sequence order. Detach invalidates unread snapshots for that attachment while letting a reader finish copying a snapshot it already claimed. Prefer `ss_input_event` for new code because it handles arbitrary report descriptors and mice alongside keyboards.
 

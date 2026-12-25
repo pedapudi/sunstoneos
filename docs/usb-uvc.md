@@ -4,7 +4,7 @@ The central processing unit (CPU) runs the Universal Serial Bus (USB) Video Clas
 
 ## Application API and example
 
-Applications open a retained frame depth, optionally choose a mode, acquire completed frames, and release each frame's lease token explicitly through `include/sunstone_app.h` and `include/sunstone_usb_camera.h`.
+The [webcam application](../apps/usb-webcam/main.c) selects a mode before its first acquire. If you need a specific mode, check that `ss_usb_camera_select` returns `1` before opening the stream or acquiring a frame. A selection made during streaming takes effect the next time the stream starts.
 
 - `ss_usb_camera_open(frames)` declares how many completed frames the operating system (OS) may publish while the application holds earlier frames. The driver adds one extra slot for the frame currently assembling. Calling `ss_usb_camera_acquire` without a prior open reserves one retained frame.
 - `ss_usb_camera_modes(modes, max)` lists MJPEG (`SS_USB_FRAME_MJPEG`) and YUYV (`SS_USB_FRAME_YUYV`) modes across all configured cameras, ordered by descending frame area and then descending peak frame rate, and returns the total mode count even when `max` is smaller.
@@ -12,29 +12,7 @@ Applications open a retained frame depth, optionally choose a mode, acquire comp
 - `ss_usb_camera_acquire(&frame)` returns `1` with a borrowed `struct ss_usb_camera_frame` containing read-only `slices`, `slice_count`, total `bytes`, dimensions, `format`, negotiated `max_bytes` (`dwMaxVideoFrameSize`), `completed_us` (system-counter microseconds at USB assembly completion), and `no_slot_drops` (frame starts dropped for lack of a free assembly slot). It returns `0` while waiting, `SS_USB_NO_DEVICE` if no camera is attached, `SS_USB_HOST_FAILED` if the USB host failed, or `-1` when no listed mode matches, the DMA page pool cannot hold the negotiated mode, or the stream failed. Selecting another mode on the same camera clears a mode or queue refusal immediately, whereas a stream failure or control stall requires reattachment.
 - `ss_usb_camera_release(frame.token)` returns the frame's non-cacheable Direct Memory Access (DMA) page leases to the shared USB pool. To feed a contiguous buffer to a decoder, call `ss_usb_camera_copy(&frame, dst, cap)` and release `frame.token` regardless of whether the copy succeeded.
 
-```c
-#include "sunstone_app.h"
-#include "sunstone_usb_camera.h"
-
-void capture_one_mjpeg_frame(void *dst, size_t dst_cap)
-{
-    if (ss_usb_camera_open(1) != 1) ss_fail(1);
-    const struct ss_usb_camera_mode want = {
-        .format = SS_USB_FRAME_MJPEG, .width = 1920, .height = 1080, .fps_max = 30
-    };
-    struct ss_usb_camera_mode chosen;
-    ss_usb_camera_select(&want, &chosen);
-
-    struct ss_usb_camera_frame frame;
-    int r;
-    while ((r = ss_usb_camera_acquire(&frame)) == 0 || r == SS_USB_NO_DEVICE)
-        ss_usb_wait(5000);
-    if (r != 1) ss_fail(2);
-    int copied = ss_usb_camera_copy(&frame, dst, dst_cap);
-    ss_usb_camera_release(frame.token);
-    if (!copied) ss_fail(3);
-}
-```
+Check the borrowed frame’s format and dimensions before decoding. The [copy helper](../include/sunstone_usb_camera.h) preserves the payload format. Discard a partial copy and check that release returns `1` before continuing.
 
 ## Camera catalog, mode selection, and negotiation
 

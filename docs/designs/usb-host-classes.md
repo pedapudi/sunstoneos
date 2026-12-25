@@ -32,14 +32,7 @@ An uncompressed 1920 by 1080 YUYV frame contains 4,147,200 bytes. At 30 frames p
 
 ## Choosing the camera mode
 
-An application lists attached camera modes and selects one through `include/sunstone_app.h`.
-
-```c
-struct ss_usb_camera_mode { uint32_t format, width, height, fps_max; };
-int ss_usb_camera_modes(struct ss_usb_camera_mode *modes, unsigned max);
-int ss_usb_camera_select(const struct ss_usb_camera_mode *want,
-                         struct ss_usb_camera_mode *chosen);
-```
+Use the [camera API](../usb-uvc.md#application-api-and-example) to select a mode before opening the stream. The [webcam application](../../apps/usb-webcam/main.c) uses the default queue depth of one frame.
 
 `ss_usb_camera_modes` merges MJPEG and YUYV modes across all configured cameras, ordered from largest frame area downward and then by frame rate. It writes up to `max` entries and returns the full mode count. `fps_max` reports the shortest frame interval rounded to whole frames per second. Passing zero for format, size, or rate in `want` matches any value for that field. Among matching modes, selection chooses the largest frame area, then the highest frame rate, then camera attachment order, and finally descriptor order. A nonzero requested rate selects the listed frame interval that rounds to it, or in a continuous range the nearest step that rounds to it.
 

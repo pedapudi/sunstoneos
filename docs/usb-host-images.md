@@ -62,4 +62,4 @@ Before launching a modified USB image on hardware, run the host sanitizer suites
 
 Host tests pin public device descriptors and traffic captures outside tracked source in [usb-hid-sources.json](usb-hid-sources.json), [usb-serial-sources.json](usb-serial-sources.json), [usb-serial-traffic-sources.json](usb-serial-traffic-sources.json), and [usb-uvc-sources.json](usb-uvc-sources.json).
 
-Physical runs preserve microSD cards unless explicitly released as scratch media. If a run faults with retained USB state and fails to return to FEL under watchdog recovery, remove all board power and any externally powered hub or accessory supply before restoring FEL access on TYPEC16.
+Physical runs preserve microSD cards unless explicitly released as scratch media. After a fault that leaves USB state retained, the coordinator supervises recovery. Remove all board power and disconnect every external hub and accessory supply. Then restore FEL access on TYPEC16 and verify the same board’s identity.

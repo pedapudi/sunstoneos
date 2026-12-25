@@ -32,11 +32,11 @@ The native register adapter restricts writes to the allowlisted addresses and ma
 
 ## Type-C power remains independently supervised
 
-The Type-C provider owns the FUSB302 controller on Secure Two-Wire Interface 1 (S_TWI1), source-role classification, and General-Purpose Input/Output (GPIO) pin PL8 controlling the SY6280 VBUS switch ([Type-C power](typec.md)). The first attachment starts the USB2 controller. Afterward, the controller stays running across unplugs and replugs because a removed cable is an ordinary root-port disconnect, and dropping VBUS never faults a controller register access. Only a Type-C provider failure terminates the host.
+The Type-C provider owns the FUSB302 controller on Secure Two-Wire Interface 1 (S_TWI1), source-role classification, and General-Purpose Input/Output (GPIO) pin PL8 controlling the SY6280 VBUS switch ([Type-C power](typec.md)). The first attachment starts the USB2 controller. Afterward, the controller stays running across unplugs and replugs because a removed cable is an ordinary root-port disconnect, and dropping VBUS never faults a controller register access. A Type-C provider fault shuts down the host.
 
 During platform startup phases, `observe()` checks provider health and attachment before the first register access of each `REGISTER_LOCK`-protected phase. A `BUSY` return represents momentary metadata contention on another core (such as the PMIC provider or a lease registry). `observe()` retries without touching hardware registers for up to 2 ms (`BUSY_US`) without exceeding the phase deadline. If contention lasts the full 2 ms, the platform releases `REGISTER_LOCK` and returns `PENDING` so a later poll retries the phase. Because the PMIC task releases its object while waiting for `REGISTER_LOCK` or the I2C mutex ([PMIC runtime](pmic-runtime.md)), a 2 ms PMIC `BUSY` indicates a stalled holder.
 
-Once the platform reaches `READY`, `a733_usb2_platform_live` checks liveness without taking any lock (`providers_live`). One atomic acquire load on the rail ledger's power-authority word reads clock, rail, and PMIC health together, paired with `a733_gpu_resources_live` and `a733_typec_live`. Inside `drivers/usb/a733_xhci.c`, `admitted()` caches that liveness result for 1,000 us (`PASS_US`) per owner pass, while DMA memory barriers (`barrier()`) check only that the DMA parent remains `DEVICE`-owned and within deadline.
+Once the platform reaches `READY`, `a733_usb2_platform_live` checks liveness without taking any lock (`providers_live`). One atomic acquire load on the rail ledger's power-authority word reads clock, rail, and PMIC health together, paired with `a733_gpu_resources_live` and `a733_typec_live`. For register access, [the xHCI driver](../drivers/usb/a733_xhci.c) can reuse a successful check for up to 1 ms (`PASS_US`). Before copying data to a caller or lending a DMA page, `checked()` verifies provider health again. DMA barriers check the deadline and the identity, extent and ownership of the parent allocation.
 
 Because xHCI transfer accesses never hold `REGISTER_LOCK`, a stalled USB transfer task does not block independent Type-C or GPIO VBUS shutdown. An uncertain platform register access that faults while holding `REGISTER_LOCK` retains the mutex and relies on the board watchdog for recovery.
 
@@ -61,7 +61,7 @@ The controller records each device's observed speed in the xHCI Slot Context. Lo
 
 An idle HID interrupt IN endpoint may receive Negative Acknowledgments (NAKs) indefinitely without timing out. When a transfer ends with a USB Transaction Error, babble, split-transaction error, or STALL on a generic bulk or interrupt endpoint, the core immediately executes `Reset Endpoint` and `Set TR Dequeue Pointer`, and the generic class path sends `CLEAR_FEATURE(ENDPOINT_HALT)` before rearming ([halted endpoint recovery](usb-serial.md#automatic-recovery-of-halted-endpoints)).
 
-## One external hub connects one downstream application device
+## USB2 hubs connect multiple devices
 
 The host links the pinned TinyUSB hub class (`hub.c`) patched by `drivers/usb/host/hub.patch`, which sets the hub descriptor request value to `0x2900` and inserts initial device and hub `GET_STATUS` power checks. Leaves and hubs share the 1-to-127 TinyUSB bus address range while xHCI `Enable Slot` binds hardware slot IDs independently.
 
@@ -83,6 +83,10 @@ After xHCI enters `P_ACTIVE`, `a733_xhci_interrupt_start` sets primary interrupt
 
 During service, non-isochronous events drain one per core poll while contiguous isochronous completions drain in a loop up to `isoch.depth` and trigger immediate ring refill. Intermediate Event Ring Dequeue Pointer (`ERDP`) writes advance after half the event ring when many events arrive. In `a733_xhci_interrupt_finish`, the driver drains any remaining isochronous completions written during the pass before publishing `ERDP` with Event Handler Busy (`EHB`) cleared, preventing immediate follow-up interrupts on unread stream events behind `ERDP` (xHCI 1.2 sections 4.17.2 and 5.5.2.3.3). Even if an interrupt assertion finds no unread event (which occurs legitimately when moderation expires on events already consumed by a re-entered service, or when a TRB becomes visible just after the interrupt), `a733_xhci_interrupt_finish` still publishes `ERDP` with `EHB` cleared so the controller never stalls with `EHB` stuck high. A final ring and `IMAN.IP` check re-enters service immediately if new events arrived before the owner rearms INTID 187 in the GIC.
 
+<a id="one-direct-gen1-storage-device-uses-comb0"></a>
+<a id="direct-gen1-keyboard-reports-use-an-explicit-workload"></a>
+<a id="one-gen1-hub-or-the-usb2-companion-root-serves-one-leaf"></a>
+
 ## SuperSpeed Gen1 and COMB0 support
 
 `drivers/usb/a733_usb3_phy.c` and the SuperSpeed options in `drivers/usb/a733_usb2_platform.c`, `drivers/usb/a733_xhci.c`, and `drivers/usb/a733_xhci_tinyusb.c` implement SuperSpeed Gen1 BOT mass storage, Gen1 boot keyboards, one self-powered Gen1 hub, and the USB2 companion root through COMB0. These paths are host-tested against ring-level models (`checks/a733-usb2-host.py` and `checks/usb-host-classes.py`) and remain unqualified on hardware because 900 mA Type-C sourcing and COMB0 electrical operation have no physical board runs yet.
@@ -101,8 +105,8 @@ During a mounted `READ10` on high-speed or Gen1 storage, the bounded storage con
 
 The xHCI core tears down a device only when controller state is certain, following xHCI 1.2 sections 4.4, 4.6.4, and 4.6.9. Two events start teardown.
 
-- **Root port disconnect.** The root port reports Current Connect Status (`CCS`) clear together with Connect Status Change (`CSC`). The core acknowledges the change bits, emits one `REMOVE` notice with result `0`, and tears down every bound device, tearing down hub children before their parent hub. A `CCS` loss without `CSC` is uncertain and retains the host.
-- **Hub child detach.** `a733_xhci_detach` starts teardown of one hub child after its hub port reports disconnect. It returns `1` when teardown starts, is already running, or nothing is bound at that address.
+- **Root port disconnect.** On an announced port, Connect Status Change (`CSC`) ends the old connection even if Current Connect Status (`CCS`) is high again after a rapid reconnect. The core also accepts a drop in `CCS` across the acknowledgment write, which can clear a simultaneous `CSC`. Any other unexplained loss of `CCS` stops the host and preserves its DMA memory. On an orderly disconnect the core emits one `REMOVE` notice with result `0` and tears down children before their parent hub.
+- **Hub child detach.** `a733_xhci_detach` starts teardown of the disconnected device and all its descendants. It returns `1` when teardown starts, is already running, or nothing is bound at that address.
 
 Teardown immediately revokes bounce-buffer caller pointers and blocks new setups, transfers, or endpoint opens for that device. Each poll issues at most one command and waits for its matched completion.
 
@@ -122,7 +126,7 @@ Under the OS host profile, the host accepts any attached device and abandons a d
 
 Hubs and leaf devices share the available xHCI slots, capped by the lower of `SUNSTONE_USB_HOST_DEVICES` (default 127) and the controller's `HCSPARAMS1.MaxSlots`. For example, two hubs and four CDC ACM devices occupy six device slots. With the default four endpoints per device record (`SUNSTONE_USB_HOST_ENDPOINTS = 4`), six records provide six control endpoints and 18 shared non-control endpoint pairs, enough for two hub interrupt endpoints plus up to three endpoints per serial device (14 total).
 
-Each child's xHCI route string encodes one four-bit port nibble per hub tier (xHCI 1.2 section 4.5.2), so port 3 of a hub on root-hub port 2 produces route string `0x32`. Because every hub between the root port and a low- or full-speed child is a high-speed hub, the child's immediate parent hub supplies its Slot Context TT Hub Slot ID, TT Port Number, and Multi-TT flag.
+Each child's xHCI route string encodes one four-bit port nibble per hub tier (xHCI 1.2 section 4.5.2), starting with the least significant nibble. A device on port 3 of a second hub connected to port 2 of the first hub has route `0x32`. The Slot Context stores the controller’s root port separately. Because every hub between the root port and a low- or full-speed child is a high-speed hub, the child's immediate parent hub supplies its Slot Context TT Hub Slot ID, TT Port Number, and Multi-TT flag.
 
 The TinyUSB adapter tracks each hub's identity, power state, powered ports, connected ports, and status transfer in `hubs[]`. Disconnecting a hub removes that hub and all descendants. Although TinyUSB closes a hub before its children, the xHCI core enforces teardown in bottom-up slot-ownership order (children before their parent hub) regardless of device record indices, retaining the host if a parent starts detaching while any child is still active.
 

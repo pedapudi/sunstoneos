@@ -16,38 +16,11 @@ Each serial port accepts one pending write and one pending configure or control 
 
 One application consumer calls `ss_usb_serial_acquire` to obtain the oldest ready receive view across all ports. `buffer.attachment` identifies the source port. The consumer can hold one view per port concurrently and release their tokens in any order, even after disconnect.
 
-```c
-#include "sunstone_app.h"
-
-void serial_configure_and_echo(void)
-{
-    if (ss_usb_serial_open(4) != 1) ss_fail(1);
-    struct ss_usb_serial_identity id;
-    while (ss_usb_serial_next(0, &id) != 1) ss_usb_wait(10000);
-
-    const struct ss_usb_serial_line line = {
-        .baud = 115200, .bits = 8, .parity = 0, .stop = 0, .rtscts = 0
-    };
-    uint64_t cfg_seq = 1, tx_seq = 1;
-    while (ss_usb_serial_configure_on(id.attachment, cfg_seq, &line) == 0)
-        ss_usb_wait(5000);
-    while (ss_usb_serial_config_result(cfg_seq) == 0)
-        ss_usb_wait(5000);
-
-    struct ss_usb_serial_buffer rx;
-    while (ss_usb_serial_acquire(&rx) != 1) ss_usb_wait(5000);
-    size_t sent = 0;
-    if (ss_usb_serial_write_to(rx.attachment, tx_seq, rx.data, rx.bytes) == 1) {
-        while (ss_usb_serial_write_result(tx_seq, &sent) == 0)
-            ss_usb_wait(5000);
-    }
-    ss_usb_serial_release(rx.token);
-}
-```
+The [serial probe](../apps/usbserial-probe/main.c) shows how to configure a port and write to it. A return of `1` from `ss_usb_serial_configure_on` means the request entered the queue. Wait for `ss_usb_serial_config_result` to return `1` before using the requested settings. If you echo a received buffer, check its attachment first and keep the buffer until the write finishes.
 
 ## Receive ownership prevents reuse during application access
 
-Only the USB owner task calls the internal serial adapter declared in `include/sunstone_usb_serial.h`. An application declares its desired receive backlog with `ss_usb_serial_open(retained)`. The adapter allocates slot records for `retained` completed pages plus one extra slot for the active USB bulk IN transfer. Without an explicit open call, the service retains one completed page alongside the active transfer. Each page holds up to 4,096 bytes from the shared non-cacheable eXtensible Host Controller Interface (xHCI) data pool. Reception continues behind an application's held view whenever both slot records and shared pool pages are available. If a port waits for a shared page, it retries on later owner wakes, including wakes triggered when another USB class releases a page. Controller DMA and application reads share the same bytes with zero copy.
+Only the USB owner task calls the internal serial adapter declared in `include/sunstone_usb_serial.h`. Call `ss_usb_serial_open(retained)` to set the receive backlog. While it returns `0`, wait with `ss_usb_wait` and retry with the same depth. A result of `1` confirms the allocation and `-1` means the request failed. The adapter allocates slot records for `retained` completed pages plus one extra slot for the active USB bulk IN transfer. Without an explicit open call, the service retains one completed page alongside the active transfer. Each page holds up to 4,096 bytes from the shared non-cacheable eXtensible Host Controller Interface (xHCI) data pool. Reception continues behind an application's held view whenever both slot records and shared pool pages are available. If a port waits for a shared page, it retries on later owner wakes, including wakes triggered when another USB class releases a page. Controller DMA and application reads share the same bytes with zero copy.
 
 When every receive slot on a port is full, the adapter stops rearming bulk IN and increments its `backpressure` counter. USB bulk flow control then paces the host side, though a bridge can still overflow its Universal Asynchronous Receiver-Transmitter (UART) FIFO if the serial peer ignores Request to Send and Clear to Send (RTS/CTS) or lacks those lines. Host checks cannot prove zero-drop reception at 1 Mbaud.
 
