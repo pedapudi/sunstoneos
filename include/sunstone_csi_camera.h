@@ -41,7 +41,9 @@ static inline int ss_csi_bggr_valid(const struct sunstone_camera_mode *mode,
 {
     if (!mode || mode->format != SUNSTONE_CAMERA_SBGGR10 || !frame || !frame->plane[0]) return 0;
     const size_t w = mode->width, h = mode->height, stride = frame->stride[0];
-    return w && h && !((w | h) & 1) && w <= stride / 2 && h <= frame->bytes[0] / stride;
+    /* A crop can end at the last pixel. Only preceding rows need a full stride. */
+    return w && h && !((w | h) & 1) && w <= stride / 2 &&
+           frame->bytes[0] >= 2 * w && h - 1 <= (frame->bytes[0] - 2 * w) / stride;
 }
 
 /* Mean of all Bayer samples in thousandths of a raw code, rounded to

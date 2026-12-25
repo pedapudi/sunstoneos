@@ -332,6 +332,13 @@ chosen black and white levels to 0 and 255 and clips values outside that
 range. The capture app uses the full 0–1023 range. The preview applies
 neither white balance nor gamma correction.
 
+To preview or meter a crop without copying pixels, use local copies of
+the mode and frame. Start at even column `x` and even row `y` to preserve
+BGGR order. Set the mode to the crop’s even width and height. Advance
+`plane[0]` by `y * stride[0] + 2 * x` bytes and subtract that offset from
+`bytes[0]`. Keep the original stride. The crop must fit inside the source
+image. Its last row needs only the visible pixels.
+
 The owner requests four slots (38.5 MiB at 2592 × 1944). If the allocator
 reports insufficient space, it requests two. With two slots, DMA drops
 frames while the application holds one. The owner maps the ring between

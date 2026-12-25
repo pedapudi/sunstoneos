@@ -954,14 +954,17 @@ int main(int argc,char **argv)
     if(!setjmp(app_done))camera_capture_main();
     capture_app=preview_requested=0;
     {
-        const uint16_t raw[]={12,110,0,211,601,0};
+        /* Right-hand BGGR cell of a four-column image, ending at the last pixel. */
+        const uint16_t raw[]={0,0,12,110,0,0,211,601};
         const struct sunstone_camera_mode mode={2,2,SUNSTONE_CAMERA_SBGGR10,0,0};
-        const struct sunstone_camera_frame f={.plane={(const uint8_t *)raw},.stride={6},.bytes={sizeof raw}};
+        struct sunstone_camera_frame f={.plane={(const uint8_t *)(raw+2)},.stride={8},.bytes={sizeof raw-4}};
         uint8_t dst[4]={0};
         assert(ss_csi_raw_mean_milli(&mode,&f)==233500);
         assert(ss_csi_preview(&mode,&f,100,600,dst,3)==-1&&!dst[3]);
         assert(ss_csi_preview(&mode,&f,100,600,dst,4)==1);
         assert(dst[0]==0&&dst[1]==31&&dst[2]==255&&dst[3]==255);
+        --f.bytes[0];
+        assert(ss_csi_raw_mean_milli(&mode,&f)==-1&&ss_csi_preview(&mode,&f,100,600,dst,4)==-1);
     }
     sensor_model=MODEL_OV5640;
     /* PLL_VIDEO0 off, or running at another rate as a fractional PLL with its 4X gate closed: open brings it to 324 MHz
