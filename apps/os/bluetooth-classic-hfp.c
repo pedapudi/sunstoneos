@@ -19,12 +19,12 @@ static struct hfp_worker {
     /* closing: the owner stops (final); ending: this connection ends and the
      * worker stays for the peer's next connection. */
     uint64_t deadline, stream, progress, closing, ending, next_silence;
-    /* voice: the state last reported; local_voice: the application's state
+    /* voice: capture is active; local_voice: the application's state
      * for a Hands-Free unit without voice recognition, whose audio the
      * application opens and closes itself (HFP section 4.11). */
     unsigned connected, retired, features, voice, local_voice, announced, fallback;
     /* A stop retires this stream even if the next start arrives during setup. */
-    unsigned discard_stream;
+    unsigned discard_stream, pending_off;
     unsigned broken; /* the gateway failed on this link: the link ends, the controller stays */
     /* Audio the application's full event queue could not take, as packets
      * (CVSD) or frames (mSBC); the next PCM event is then a loss marker. */
@@ -352,15 +352,16 @@ static int pump(struct bt_rfcomm *serial, unsigned *audio_end)
             if (queued < 0) return -1;
             if (queued) hfp->voice_request = 0;
         }
-        const unsigned active = remote ? ag->recognition : hfp->local_voice;
-        if (active != hfp->voice) {
+        /* Stop capture even when the queue is full. Report the stop before
+         * a new activation so the application can separate recordings. */
+        const unsigned active = !hfp->pending_off && (remote ? ag->recognition : hfp->local_voice);
+        if (active != hfp->voice || hfp->pending_off) {
             const int sent = publish(SS_CLASSIC_HFP_VOICE, active, NULL, 0);
             if (sent < 0) return -1;
-            /* No room: the received audio is still taken, as the controller's records serve every Bluetooth device. */
-            if (!sent) return release_sent() < 0 || receive(link) < 0 ? -1 : 0;
-            hfp->voice = active;
             if (!active && link) hfp->discard_stream = 1;
-            ++hfp->progress;
+            hfp->pending_off = !active && !sent;
+            hfp->voice = active && sent;
+            if (sent) ++hfp->progress;
         }
     }
     if (!link || link->phase == BT_SCO_CLOSED) {
@@ -515,7 +516,7 @@ int os_classic_hfp_recover(void)
     hfp->connected = hfp->voice = hfp->local_voice = hfp->announced = hfp->fallback = hfp->discard_stream = hfp->broken = 0;
     hfp->dropped = hfp->dropped_cvsd_bytes = 0;
     hfp->silence_offset = 0;
-    hfp->voice_request = 0;
+    hfp->pending_off = hfp->voice_request = 0;
     ++hfp->progress;
     return 1;
 }

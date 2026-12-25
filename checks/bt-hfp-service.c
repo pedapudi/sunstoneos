@@ -95,8 +95,10 @@ static int publish_event(enum ss_classic_event_type type, unsigned status, unsig
 {
     if (!room) return 0;
     --room;
-    if (type == SS_CLASSIC_HFP_VOICE) ++voices;
-    else if (type == SS_CLASSIC_AUDIO_CONFIG) ++configurations;
+    if (type == SS_CLASSIC_HFP_VOICE) {
+        assert(status == !(voices & 1u));
+        ++voices;
+    } else if (type == SS_CLASSIC_AUDIO_CONFIG) ++configurations;
     else if (type == SS_CLASSIC_HFP_PCM && count) {
         assert((status & 3u) == HFP_LOST && !bytes && !data);
         marker = (struct ss_classic_event){type, status, count, bytes, data};
@@ -212,17 +214,20 @@ int main(void)
     assert(marker.restored == 3 && marker.status == HFP_LOST && !ss_classic_hfp_dropped_cvsd_bytes(&marker));
     worker.ag.recognition = 0;
     packet(48, 0);
-    assert(voices == 1 && worker.dropped == 1 && !closes);
+    assert(voices == 1 && closes == 1);
+
+    /* A restart can arrive before the application makes room for VOICE off. */
+    assert(os_classic_hfp_voice(1) == 1);
+    wake();
 
     /* A packet waiting when VOICE off reaches the application must retire without publishing audio. */
     room = 3;
     packet(48, 0);
-    assert(voices == 2 && closes == 1 && losses == 2 && frames == 1);
+    assert(voices == 3 && closes == 1 && losses == 2 && frames == 1);
 
     /* The next activation starts a clean recording even though the previous one ended with a full queue. */
     audio_link.phase = BT_SCO_CLOSED;
     room = 4;
-    assert(os_classic_hfp_voice(1) == 1);
     wake();
     assert(voices == 3 && audio_link.phase == BT_SCO_FEATURE_QUEUED);
     audio_link.phase = BT_SCO_OPEN;
