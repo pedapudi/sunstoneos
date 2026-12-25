@@ -52,7 +52,7 @@ struct net_sock {
     uint16_t lport, rport;
     uint32_t raddr;
     struct {
-        uint32_t src, dst;
+        uint32_t dst;
         uint16_t offset, bytes, id;
         uint8_t mac[6], header[SS_UDP_HEADER_BYTES];
     } udp_tx;                  /* Published ring record stays owned by the sender across all its fragments. */

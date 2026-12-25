@@ -351,6 +351,13 @@ static void reap_sockets(struct net *n)
     }
 }
 
+static void udp_finish_fragments(struct net_sock *s)
+{
+    s->k.tx_cons += SS_RECORD_HEADER + s->udp_tx.bytes - UDP;
+    s->udp_tx.offset = 0;
+    mark_dirty(s);
+}
+
 /* TCP connections use a fixed local address. Listeners and UDP sockets bind only a port.
  * A completed handshake can still be in TCP's queue until the next network pass. */
 static void drop_connections(struct net *n, bool link_down)
@@ -366,7 +373,13 @@ static void drop_connections(struct net *n, bool link_down)
     n->accept_waiting = false;
     for (struct net_sock *s = n->all, *next; s; s = next) {
         next = s->all_next;
-        if (link_down && s->kind == SK_UDP) {
+        if (s->kind == SK_UDP) {
+            if (!link_down) {
+                /* The next lease can reuse our address before the device has room to send again. */
+                if (s->udp_tx.offset)
+                    udp_finish_fragments(s);
+                continue;
+            }
             s->faulted = true; /* A queued notification must not restart this flow after reassociation. */
             s->udp_tx.offset = 0;
         } else if (s->kind != SK_TCP) {
@@ -486,14 +499,12 @@ static long udp_fragment(struct net *n, struct net_sock *s, uint8_t *f)
     struct ss_kernel *k = &s->k;
     ss_ring_read(k->tx, k->tx_size, k->tx_cons + SS_RECORD_HEADER + offset + header - UDP,
                  data + header, bytes - header);
-    ip_header(n, f, s->udp_tx.mac, s->udp_tx.src, s->udp_tx.dst, 17, bytes, s->udp_tx.id, flags);
+    ip_header(n, f, s->udp_tx.mac, n->addr, s->udp_tx.dst, 17, bytes, s->udp_tx.id, flags);
     offset += (uint16_t)bytes;
-    if (offset == s->udp_tx.bytes) {
-        k->tx_cons += SS_RECORD_HEADER + s->udp_tx.bytes - UDP;
-        mark_dirty(s);
-        offset = 0;
-    }
-    s->udp_tx.offset = offset;
+    if (offset == s->udp_tx.bytes)
+        udp_finish_fragments(s);
+    else
+        s->udp_tx.offset = offset;
     return (long)(ETH + IP + bytes);
 }
 
@@ -502,14 +513,8 @@ static long udp_fragment(struct net *n, struct net_sock *s, uint8_t *f)
 static long udp_frame(struct net *n, struct net_sock *s, uint8_t *f)
 {
     struct ss_kernel *k = &s->k;
-    if (s->udp_tx.offset && s->udp_tx.src == n->addr)
+    if (s->udp_tx.offset)
         return udp_fragment(n, s, f);
-    if (s->udp_tx.offset) {
-        /* The old source address is no longer ours. Discard its partial datagram. */
-        k->tx_cons += SS_RECORD_HEADER + s->udp_tx.bytes - UDP;
-        s->udp_tx.offset = 0;
-        mark_dirty(s);
-    }
     while (k->tx_seen - k->tx_cons >= SS_RECORD_HEADER) {
         uint8_t h[SS_RECORD_HEADER];
         ss_ring_read(k->tx, k->tx_size, k->tx_cons, h, sizeof h);
@@ -552,7 +557,6 @@ static long udp_frame(struct net *n, struct net_sock *s, uint8_t *f)
         wr16(u + 6, c ? c : 0xffff); /* RFC 768: a computed zero is sent as all ones. */
         uint16_t id = n->ip_id++;
         if (fragmented) {
-            s->udp_tx.src = n->addr;
             s->udp_tx.dst = addr;
             s->udp_tx.bytes = bytes;
             s->udp_tx.id = id;

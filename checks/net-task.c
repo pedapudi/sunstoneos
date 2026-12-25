@@ -662,9 +662,24 @@ static void test_udp_fragments(void)
     uint32_t pseudo = (ADDR >> 16) + (ADDR & 0xffff) + (GW >> 16) + (GW & 0xffff) + 17 + sizeof dgram;
     CHECK(stcp_csum_fold(stcp_csum_add(pseudo, dgram, sizeof dgram)) == 0);
 
+    /* The device stalls after one fragment. The address returns before output resumes. */
+    nframes = 0;
+    room = 1;
+    CHECK(ss_sock_sendto(&a, GW, 5001, payload, 1500) == 1500);
+    net_pass(net, 1003);
+    CHECK(nframes == 1 && rd16(frames[0] + 20) == 0x2000);
+    net_set_address(net, 0, 0, 0);
+    net_set_address(net, ADDR, 0xffffff00u, GW);
+    CHECK(ss_sock_sendto(&a, 0xffffffffu, 5001, "new", 3) == 3);
+    nframes = 0;
+    room = 64;
+    net_pass(net, 1004);
+    CHECK(nframes == 2 && rd16(frames[0] + 12) == 0x0806 &&
+          frame_len[1] == 45 && !memcmp(frames[1] + 42, "new", 3));
+
     nframes = 0;
     net_sock_close(u);
-    net_pass(net, 1003);
+    net_pass(net, 1005);
     net_destroy(net);
 }
 
