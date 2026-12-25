@@ -205,7 +205,7 @@ elseif(SUNSTONE_APPLICATION STREQUAL "heap-test")
   # The heap beyond the linked 1 MiB grows from the memory ledger in upper memory (step 1 of
   # docs/designs/application-memory-layout.md); the table builder maps upper memory only after the address-test decode
   # check (drivers/dram/a733_dram_decode_probe.c).
-  set(SUNSTONE_HEAP_TEST_MODE "0" CACHE STRING "0: use the heap; 3: share it with a worker")
+  set(SUNSTONE_HEAP_TEST_MODE "0" CACHE STRING "0: use the heap; 3: share it with a worker; 4: stall a watched worker (bench reset)")
   add_sunstone_application(heap-test
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/heap-test/main.c")
   set(SUNSTONE_HEAP_TEST_NOTIFY_WAIT "0" CACHE STRING "1: mode 3 waits for the worker's task notification, not its flag")
