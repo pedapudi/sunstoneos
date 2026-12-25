@@ -1618,16 +1618,18 @@ static void test_link_loss_and_recovery(void)
     net_pass(net, 11000000);
     CHECK(ss_sock_status(&ct) & SS_ST_CONNECTED);
     nframes = 0;
+    /* A connect already waiting for .200 on the /24 must try the new router
+     * when renewal narrows the subnet to /25, even if .200 never answers ARP. */
+    const uint32_t peer = 0xc00002c8u;
+    struct net_sock *remote = net_tcp_connect(net, peer, 80, &so, 70800299);
+    CHECK(remote);
+    net_pass(net, 70800299);
+    CHECK(nframes == 1 && rd16(frames[0] + 12) == 0x0806 && rd32(frames[0] + 38) == peer);
     net_pass(net, 70800300);
     dhcp_answer_route(5, &dns_srv, 1, 70800301, 0xffffff80u, GW + 1);
     net_pass(net, 70800301);
     CHECK(net_address(net) == ADDR && !(ss_sock_status(&ct) & SS_ST_ERROR));
-    /* The renewal narrowed the subnet to /25. A new connection to .200 needs the new router. */
     CHECK(net_gateway(net) == GW + 1);
-    nframes = 0;
-    struct net_sock *remote = net_tcp_connect(net, 0xc00002c8u, 80, &so, 70800302);
-    CHECK(remote);
-    net_pass(net, 70800302);
     CHECK(nframes == 1 && rd16(frames[0] + 12) == 0x0806 && rd32(frames[0] + 38) == GW + 1);
     net_sock_close(remote);
     CHECK(ss_sock_wait_prepare(&ct, SS_WAIT_RX));
