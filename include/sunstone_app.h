@@ -101,11 +101,6 @@ uint32_t ss_npu_core(void);
 /* The most ss_finish may publish, when that is more than 48 bytes: an application that publishes a larger result
  * defines this constant, and the OS takes a record of that size before the application starts. */
 extern const uint32_t ss_result_bytes;
-/* Every task that the application creates, its main task and the tasks they create in turn, starts in the
- * application's address space with no call: a new task takes the space of the task that creates it. This call
- * puts a task in the space when other code created the task, for example a task of the OS; call it before the
- * task first runs. It changes nothing for a task already in the space. */
-void ss_large_attach(void *task);
 /* Memory while the application runs (docs/designs/application-memory-layout.md). The C library's heap starts as the
  * image's linked heap and grows from the memory ledger on demand, in 4 KiB pages (by at least a quarter of its size, so a
  * growing heap makes few calls), so malloc needs no declaration; an

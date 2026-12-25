@@ -963,10 +963,6 @@ const uint64_t *os_large_tag(void) { return &os_space_application_tag; }
 /* Every task of the application carries the tag: it tells the runtime that index 0 of the task is the application's, and
  * a stop suspends every tagged task (include/os_space.h). */
 const void *os_large_task_tag(void) { return &os_space_application_tag; }
-void ss_large_attach(void *task)
-{
-    if (task) vTaskSetApplicationTaskTag((TaskHandle_t)task, (TaskHookFunction_t)(uintptr_t)os_large_task_tag());
-}
 
 /* The application's extent that holds address, for a device class that is handed a buffer by address (a G2D surface, a
  * video frame): its base, size and SS_ACCESS_* bits. This includes application buffers, Newlib heap

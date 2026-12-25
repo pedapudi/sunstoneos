@@ -61,7 +61,6 @@ int ss_clock_ready(void){return 1;}
 void ss_progress(void){}
 uint64_t ss_counter_ticks(void){return clock_us*24;}
 unsigned ss_main_core(void){return 6;}
-void ss_large_attach(void *task){assert(task==peer_handle);}
 int ss_memory_acquire(uint64_t bytes,unsigned flags,void **base)
 {
     if (physical()) {

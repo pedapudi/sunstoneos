@@ -136,7 +136,6 @@ void large_region_main(void)
     /* The task switch between two tagged tasks and between a tagged and an untagged task. */
     main_handle = xTaskGetCurrentTaskHandle();
     peer_handle = xTaskCreateStaticAffinitySet(peer, "peer", 512, NULL, 3, peer_stack, &peer_state, (UBaseType_t)1 << ss_main_core());
-    ss_large_attach(peer_handle);
     (void)round_trips();
     r.switch_rounds = SWITCH_ROUNDS;
     r.switch_same_ticks = round_trips();
