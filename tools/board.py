@@ -15,6 +15,7 @@ import signal
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import traceback
 import types
@@ -308,6 +309,8 @@ class Live:
         self.fel = None               # gate_slots.BoardFel: held while this runner does FEL work, released while the board runs
         self.epoch = 0                # execution epochs: exe, reset64 and spl start one; a DRAM write syncs the journal once per epoch
         self.dram_synced_epoch = -1
+        self.transfer_dir = evidence
+        self.transfers = {}
         self.unsynced_readbacks = []  # evidence files whose sync is deferred to sync_evidence()
         self.recovery_deadline = None
         self.recovering = False
@@ -607,6 +610,7 @@ class Live:
         """Write SOURCE at ADDRESS. With readback, read the range back in the same transaction and compare; without it,
         return the bytes written so that the digest helper verifies them (verify_digests)."""
         data = Path(source).read_bytes()
+        self.remember_transfer(Path(source), address, data)
         require(expected_sha256 is None or hashlib.sha256(data).hexdigest() == expected_sha256,
                 'Saved DRAM changed before sealed restoration upload.')
         self.sequence += 1
@@ -616,13 +620,14 @@ class Live:
             with base.sealed_source(data) as (sealed, fd):
                 self.tx('write', hex(address), sealed, timeout=max(30, len(data)/100000+10), pass_fds=(fd,))
             return data
-        path = self.evidence/f'readback-{self.sequence}.bin'
+        path = self.transfer_dir/f'readback-{self.sequence}.bin'
         with base.sealed_source(data) as (sealed, fd):
             self.tx('write', hex(address), sealed, 'read', hex(address), len(data), path,
                     timeout=max(30, len(data)*2/100000+10), pass_fds=(fd,))
         returned = path.read_bytes()
         if returned != data:
             raise upload_fault('readback', address, data, source, observed=returned)
+        self.remember_transfer(path, address, data)
         self.unsynced_readbacks.append(path)
         return data
 
@@ -688,9 +693,11 @@ class Live:
         """Read written ranges back and compare: the digest path's fallback."""
         for address, data, source, offset in ranges:
             self.sequence += 1
-            returned = self.read(address, len(data), self.evidence/f'readback-{self.sequence}.bin')
+            path = self.transfer_dir/f'readback-{self.sequence}.bin'
+            returned = self.read(address, len(data), path)
             if returned != data:
                 raise upload_fault('readback', address, data, source, observed=returned, offset=offset)
+            self.remember_transfer(path, address, data)
         self.usb_source_off('upload-digest')
 
     def upload_credential(self, address, data):
@@ -1629,6 +1636,43 @@ class Live:
         self.journal()
         return proof['words']
 
+    def stage_transfers(self, info):
+        """Only disposable launch bytes use RAM. Keep recovery files and raw captures in the run directory."""
+        args = self.args
+        if (not getattr(args, 'image_store', None) or getattr(args, 'keep_transfers', False) or args.storage_write or
+                images.preserving(args) or info.get('card_fel_recovery')):
+            return
+        try:
+            if all(free >= floor for free, floor in zip(host_space.volume('/dev/shm'), host_space.TMP_MINIMUM)):
+                # If copying a failure back fails too, record where the private scratch remains.
+                self.scratch = tempfile.TemporaryDirectory(prefix='sunstone-uploads-', dir='/dev/shm', delete=False)
+                self.transfer_dir = Path(self.scratch.name)
+                (self.transfer_dir/'bundle').mkdir()
+        except OSError:
+            if self.transfer_dir != self.evidence:
+                self.scratch.cleanup()
+            self.transfer_dir = self.evidence  # Detailed mode on hosts without usable tmpfs.
+
+    def remember_transfer(self, path, address, data):
+        if self.transfer_dir != self.evidence and path.is_relative_to(self.transfer_dir):
+            name = str(path.relative_to(self.transfer_dir))
+            require(image_store.TRANSFER.fullmatch(name), 'Unrecognized staged transfer.')
+            self.transfers[name] = {'address': address, 'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest()}
+
+    def finish_transfers(self):
+        if self.transfer_dir == self.evidence:
+            return
+        if not self.journal_error and image_store.transfer_success(self.record):
+            save(self.evidence/'transfers.json', self.transfers)
+        else:
+            # A failed upload can leave a partial readback which never passed the comparison.
+            shutil.copytree(self.transfer_dir, self.evidence, dirs_exist_ok=True)
+            failure = self.record.get('first_failure') or {}
+            if isinstance(failure.get('source'), str):
+                failure['source'] = failure['source'].replace(str(self.transfer_dir) + '/', str(self.evidence) + '/')
+        self.scratch.cleanup()
+        self.transfer_dir = self.evidence
+
     def prepare(self, info):
         if 'usb_vbus_probe_profile' in info.get('symbols', {}):
             usb_power.admit_diagnostic(self)
@@ -1637,7 +1681,8 @@ class Live:
             self.record['live_words'] = dict(live['words'])
         if images.npu_on_required(info):
             live['words'].update(self.npu_on_state())
-        plan = images.prepare(self.args, info, live, self.evidence/'bundle')
+        plan = images.prepare(self.args, info, live, self.evidence/'bundle',
+                              staging=self.transfer_dir/'bundle')
         plan['failure_return'] = bool(info.get('failure_return'))
         return plan
 
@@ -2309,6 +2354,7 @@ def run_image(args, backend=Live, guard=None):
                     result['outcome'] = 'returned'
                     result['return_report'] = result['rails']
                     return finish_result(result, evidence, started, stage, owner)
+                owner.stage_transfers(info)
                 plan = timed('prepare', lambda: owner.prepare(info))
                 outcome = timed('launch', lambda: churned(owner, 'launch', 1, lambda: owner.launch(plan)))
                 if getattr(args, 'rearm_expiry', None) == 'gate':
@@ -2460,6 +2506,11 @@ def finish_result(result, evidence, started, stage, owner=None):
         owner.sync_evidence()     # the journal entries and readback files saved without sync during the run
         if owner.fel:
             owner.fel.release()
+        try:
+            owner.finish_transfers()
+        except OSError as error:
+            # Never replace the outcome of the device operation with an archival error.
+            summary['transfer_error'] = {'detail': str(error), 'scratch': str(owner.transfer_dir)}
     save(evidence/'result.json', summary)
     print(f"{summary['port']} {summary['kind']} {summary.get('image_sha256','unreadable')[:12]} {summary['outcome']} {evidence/'result.json'}", flush=True)
     return summary
@@ -3402,7 +3453,7 @@ class Queue:
 
 
 # The caller-controlled launch options a submission freezes in its queue entry.
-FROZEN_OPTIONS = ('kind','lifetime','approved_by','storage_write','host_tree','fel','rail_helper','ddr_build','ddr_restore','training_dir','preserve_dram','preserve_budget_s','decode_application','objcopy','volume_mib','run_seconds','radio_stage_limit','marker_clear_test','verify','boot_once_slot','rearm_expiry','boot_once_measure','usb0_run')
+FROZEN_OPTIONS = ('kind','lifetime','approved_by','storage_write','host_tree','fel','rail_helper','ddr_build','ddr_restore','training_dir','preserve_dram','preserve_budget_s','decode_application','objcopy','volume_mib','run_seconds','radio_stage_limit','marker_clear_test','verify','boot_once_slot','rearm_expiry','boot_once_measure','usb0_run','keep_transfers')
 
 
 def run_seconds(text):
@@ -3502,6 +3553,8 @@ def run_options(parser, submit=False):
     parser.add_argument('--descriptor', type=Path, help='Hash-bound image metadata; defaults to IMAGE.board.json.')
     parser.add_argument('--preserve-dram', action='store_true',
                         help='Qualification run: save the image DRAM before launch and restore it after retirement. Development runs skip both.')
+    parser.add_argument('--keep-transfers', action='store_true',
+                        help='Keep generated upload segments, bench volume and readbacks even after a successful queued run.')
     parser.add_argument('--verify', choices=images.VERIFY_MODES, default='digest',
                         help='How the runner verifies uploads before launch: digest (default) writes each DRAM upload once '
                         'and compares SHA-256 digests the board computes; readback reads every uploaded byte back '

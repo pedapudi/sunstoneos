@@ -489,7 +489,7 @@ def volume_place(size, taken):
     raise ValueError('No room below 4 GiB for a bench volume of %d MiB beside the image.' % (size >> 20))
 
 
-def bench_plan(args, info, out, tree=ROOT):
+def bench_plan(args, info, out, tree=ROOT, staging=None):
     """The upload plan of an OS image on the bench (docs/board-runner.md, "Launch an OS image on the bench").
 
     Uploads: the image's load segments; the bench volume from its base up to its last used cluster (tools/fat32_image.py);
@@ -515,8 +515,9 @@ def bench_plan(args, info, out, tree=ROOT):
     # The run's identity, which the image names on the network, for the host tools that look for this run's board
     # (tools/sunstone_ssh.py Entry.epoch, tools/lan_peer.py entry_epoch).
     write(out/'prepared.json', (json.dumps({'epoch': epoch}) + '\n').encode())
-    uploads = [(p['address'], write(out/f'segment-{i}.bin', p['data'])) for i, p in enumerate(parts) if p['data']]
-    uploads += [(volume_base, write(out/'volume.bin', volume.image)),
+    staging = staging or out
+    uploads = [(p['address'], write(staging/f'segment-{i}.bin', p['data'])) for i, p in enumerate(parts) if p['data']]
+    uploads += [(volume_base, write(staging/'volume.bin', volume.image)),
                 (memory_layout.record()['monitor']['result'][0], write(out/'result-zero.bin', bytes(16384))),
                 (CONTRACT_PAGE[0], write(out/'contract.bin', contract_bytes(identity, epoch, generation, lease,
                                                                            volume_base, size, info.get('bench_sd_write')))),
@@ -541,7 +542,7 @@ def bench_plan(args, info, out, tree=ROOT):
     return plan
 
 
-def prepare(args, info, live, out):
+def prepare(args, info, live, out, *, staging=None):
     pinned = bool(getattr(args, 'session_revision', None))
     tree = getattr(args, 'host_tree', None) or ROOT
     physical_tree = ROOT if pinned else tree
@@ -550,7 +551,7 @@ def prepare(args, info, live, out):
     if info.get('native_probe'):
         # The probe has no run length of its own: the runner waits its own limit (--run-seconds, tools/board.py run_limit).
         return dict(load('prepare_native_probe', ROOT/'tools/board_probe.py').prepare(
-            args.image,info['native_probe'],args.input,out,
+            args.image,info['native_probe'],args.input,out,staging=staging,
             boot_area='storage_boot_area' in (info.get('descriptor') or {})),
                     run_seconds=args.run_seconds)
     if info.get('card_fel_recovery'):
@@ -568,7 +569,7 @@ def prepare(args, info, live, out):
     require(info.get('generic'), 'The runner launches OS images that publish ss_result_record.')
     findings, _ = load('runner_dev', ROOT/'tools/board_state.py').state_check(live['words'])
     require(not findings, '; '.join(findings))
-    return bench_plan(args, info, out, physical_tree)
+    return bench_plan(args, info, out, physical_tree, staging)
 
 
 def boot_once_slot(args):

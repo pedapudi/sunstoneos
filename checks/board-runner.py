@@ -497,6 +497,8 @@ def lifecycle(root,variant,dirty=None,resident=False,recovery=False,entry=1,conf
                 self.record['cleanup_failure']='injected returned USB source cleanup failure'
         def prepare(self,info):
             if dirty:self.record[dirty]=True
+            if callable(uploads):
+                return uploads(self)
             plan={'epoch':1,'generation':2,'watchdog':{'mode':0xb1},'run_seconds':1,
                   'uploads':uploads or [(0x41000000,args.image)],'launch':['exe','0x52000']}
             if resident:
@@ -1722,17 +1724,55 @@ def upload_verify_cases(out):
     # submitted with --verify readback keeps it after the default changes.
     root=out/'verify-queue';root.mkdir()
     queue=board.Queue(root/'q')
-    for extra,mode in (((),'digest'),(('--verify','readback'),'readback')):
+    for extra,mode in (((),'digest'),(('--verify','readback','--keep-transfers'),'readback')):
         job=queue.submit(arguments(root,*extra,submit=True,development=True))
         assert job['options']['verify']==mode,(extra,job['options'])
         command=board.Queue.runner_command(job,'3-1')
         assert command[command.index('--verify')+1]==mode,command
+        assert ('--keep-transfers' in command)==('--keep-transfers' in extra)
     passed('upload-verify-default-digest-frozen-in-queue-entry')
     # A run without --verify takes the digest path on a plan that uploads into the launcher's reservation.
     result,model,owner=lifecycle(out/'digest-default','normal',uploads=plan_files(out/'digest-default-files'))
     assert result['outcome']=='returned' and result['upload_verify']['mode']=='digest',result['upload_verify']
     assert model.digest_calls>=1 and not reads(model,0x41000000,0x50000000),reads(model,0x41000000,0x50000000)
     passed('upload-verify-default-digest-run')
+
+    def queued(args):
+        args.image_store=root/'queue-images'
+        args.preserve_dram=False
+
+    def prepared(owner):
+        bundle=owner.transfer_dir/'bundle'
+        bundle.mkdir(exist_ok=True)
+        segment=images.write(bundle/'segment-0.bin',b'launch bytes')
+        return {'epoch':1,'watchdog':{'mode':0xb1},'run_seconds':1,
+                'uploads':[(0x41000000,segment)],'launch':['exe','0x52000']}
+
+    for variant in ('normal','upload-flip','decoder-failure'):
+        result,model,owner=lifecycle(out/('queued-'+variant),variant,configure=queued,uploads=prepared)
+        run=owner.evidence
+        assert not Path(owner.scratch.name).exists()
+        if variant=='normal':
+            assert result['outcome']=='returned' and (run/'output.bin').read_bytes()==b'complete'
+            receipt=json.loads((run/'transfers.json').read_text())
+            expected={'bytes':12,'sha256':images.hashlib.sha256(b'launch bytes').hexdigest(),'address':0x41000000}
+            assert receipt['bundle/segment-0.bin']==expected and len(receipt)==2
+            assert all(not (run/name).exists() and value==expected for name,value in receipt.items())
+        else:
+            assert not (run/'transfers.json').exists() and (run/'bundle/segment-0.bin').read_bytes()==b'launch bytes'
+            if variant=='upload-flip':
+                assert result['outcome']=='upload-fault' and Path(result['first_failure']['source']).exists()
+                assert any(p.read_bytes()==b'launcx bytes' for p in run.glob('readback-*.bin'))
+            else:
+                assert result['decoder_failures'] and any(run.glob('readback-*.bin'))
+    with patch.object(board.shutil,'copytree',side_effect=OSError('copy-back failed')):
+        result,_,owner=lifecycle(out/'copy-failure','upload-flip',configure=queued,uploads=prepared)
+    try:
+        assert result['outcome']=='upload-fault' and result['first_failure']['first_difference']==5
+        assert Path(result['transfer_error']['scratch'],'bundle/segment-0.bin').read_bytes()==b'launch bytes'
+    finally:
+        owner.scratch.cleanup()
+    passed('queued-transfer-receipt-and-failure-evidence')
 
 
 def development_dram_cases(out):
@@ -2885,6 +2925,7 @@ def model_branch_runs(runner):
     def backend(args, evidence, result):
         owner = Mock(spec=runner.Live)
         owner.args, owner.evidence, owner.record = args, evidence, result
+        owner.transfer_dir = evidence
         owner.journal_error, owner.armed = None, None
         owner.locked.return_value = contextlib.nullcontext()
         owner.prepare.side_effect = lambda info: runner.Live.prepare(owner, info)

@@ -129,7 +129,7 @@ BOOT_AREA_HEADER_BYTES=24
 BOOT_AREA_BOUNDS_CAPACITY=1000
 
 
-def prepare(image,info,inputs,out,*,boot_area=False):
+def prepare(image,info,inputs,out,*,boot_area=False,staging=None):
     m=info['marker']
     if boot_area:
         min_bytes=BOOT_AREA_HEADER_BYTES+BOOT_AREA_BOUNDS_CAPACITY+512
@@ -152,7 +152,7 @@ def prepare(image,info,inputs,out,*,boot_area=False):
     uploads=[]
     for i,p in enumerate(info['uploads']):
         if p['data']:
-            path=out/f'segment-{i}.bin';path.write_bytes(p['data']);uploads.append((p['address'],path))
+            path=(staging or out)/f'segment-{i}.bin';path.write_bytes(p['data']);uploads.append((p['address'],path))
     if value:
         path=out/'input.bin';path.write_bytes(value);uploads.append((m['input_address'],path))
     zero=[] if info.get('payload_zeroed_by_image') else [('payload-zero',m['payload_address'],bytes(m['payload_bytes']))]

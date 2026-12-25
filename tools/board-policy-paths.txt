@@ -6,6 +6,7 @@ tools/board-policy-paths.txt
 tools/board_revisions.py
 tools/board.py
 tools/board_images.py
+tools/board_image_store.py
 tools/board_state.py
 tools/board_usb_power.py
 tools/board_probe.py
