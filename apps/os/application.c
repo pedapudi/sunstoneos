@@ -283,9 +283,15 @@ uint64_t ss_counter_ticks(void)
 }
 void os_application_changed(enum wake_source source)
 {
+    unsigned main_waiting=0;
     taskENTER_CRITICAL();
-    for(struct os_waiter *w=waiters;w;w=w->next)
+    for(struct os_waiter *w=waiters;w;w=w->next){
+        if(w->task==main_task)main_waiting=1;
         if(w->source&source)os_notify_waiter(w);
+    }
+    /* Keep a USB hint between the main task's device check and registration. */
+    if(source==WAIT_USB&&main_task&&!main_waiting)
+        atomic_store_explicit(&main_wake_pending,1,memory_order_release);
     taskEXIT_CRITICAL();
 }
 void os_application_changed_from_isr(enum wake_source source,long *woken)
@@ -303,7 +309,6 @@ void os_application_usb_changed(void)
 {
     atomic_fetch_add_explicit(&usb_generation,1,memory_order_release);
     os_application_changed(WAIT_USB);
-    os_wake(main_task);
 }
 /* Register before reading the predicate so an event either changes the
  * predicate or reaches the task through its notification. */
@@ -314,8 +319,8 @@ static int application_wait_event(uint64_t until,int (*ready)(void *),void *cont
     else if(until>OS_NO_DEADLINE_US)return SUNSTONE_DEADLINE_ERROR;
     struct os_waiter self={.task=xTaskGetCurrentTaskHandle(),.source=source};
     const int is_main=self.task==main_task;
-    /* Main already receives every USB hint through os_wake. */
-    if(is_main)self.source&=~WAIT_USB;
+    /* Generic main waits include USB. Explicit device waits select their own sources. */
+    if(is_main&&source==WAIT_TASK)self.source=WAIT_USB;
     os_wait_begin(&self);
     int result=SUNSTONE_DEADLINE_NOTIFIED;
     const int kept=is_main&&atomic_exchange_explicit(&main_wake_pending,0,memory_order_acq_rel);

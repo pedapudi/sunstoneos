@@ -187,9 +187,16 @@ static void usb_worker(void *unused)
     assert(!waiters&&!main_wake_pending);
     set=ss_wait_snapshot(all);
     set.sources&=~SS_WAIT_USB;
+    const unsigned before=waits;
     host_run_at(now+4500,publish_usb,NULL);
     assert(ss_wait_set_until(set,now+5000)==0&&host_time_us()==now+5000);
+    assert(waits==before+1); /* A detached USB event must not interrupt the wait. */
     assert(!waiters&&!main_wake_pending&&!ulTaskNotifyTakeIndexed(SS_NOTIFY_DEADLINE,pdTRUE,0));
+
+    host_run_now(publish_usb,NULL);
+    assert(application_wait_until(now+6000)==SUNSTONE_DEADLINE_NOTIFIED&&waits==before+1);
+    host_run_at(now+5500,publish_usb,NULL);
+    assert(application_wait_until(now+6000)==SUNSTONE_DEADLINE_NOTIFIED&&host_time_us()==now+5500);
 }
 static void time_owner(void *unused)
 {
