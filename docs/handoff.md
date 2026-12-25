@@ -38,15 +38,21 @@ field means. Host checks cover that output. Reading `boot.txt` from a physical c
 
 ## Device integration
 
-Rebuild callers for the updated camera, CAN and wait records.
+Rebuild callers for the updated camera, CAN, microphone and wait interfaces.
+Select a [USB microphone](../include/sunstone_usb_mic.h) or a
+[CAN adapter](can.md) by attachment. CAN supports one channel on each of
+several adapters. A write deadline covers the host queue up to USB submission.
+[Worker supervision](designs/app-abi.md) can detect a stalled application
+task while main continues. A sampled watch cannot enforce a motor deadline.
 [NVMe](../include/sunstone_nvme.h) reads and writes now take a fourth argument
 for the confirmed block count, including on partial failure. The
 [application guide](application-guide.md) covers waiting on USB, UART and GPIO,
 [borrowed I2S periods](i2s.md), [CAN observations](can.md) and USB microphones.
 The [GPIO owner](designs/header-gpio-pwm.md) counts serviced edges without a
 ring and restores timed outputs without client polling. Measure actual pulse
-loss and expiry jitter with a peer. The [ADXL345 example](../sdk/adxl345/README.md)
-needs a physical data-ready interrupt.
+loss and expiry jitter with a peer. The [ADXL345](../sdk/adxl345/README.md)
+and [MPU-6050](../sdk/mpu6050/README.md) examples need physical data-ready
+interrupts. The [PPS helper](../sdk/pps/README.md) needs a reference clock.
 
 The [socket API](../include/sunstone_tcp.h) selects Wi-Fi by default.
 Define `const unsigned ss_usb_ethernet = 1;` in the application to put
@@ -59,6 +65,8 @@ recovery cases. The [inventory](hardware.md#subsystem-expansion) links the issue
 
 ## Host checks awaiting hardware
 
+Host checks preserve active HDMI scanout on an unsupported mode request
+and report playback failure if the sink refuses audio or disconnects.
 Run [display-test with PCM input](i2s.md#hdmi-output) on a 1080p60 HDMI
 sink advertising stereo 48 kHz PCM. Check both channels and the end of
 the recording at the receiver. The display service checks configured DSI
@@ -67,7 +75,9 @@ status. Both outputs still need board bindings and scanout.
 
 [USB](status/usb.md) models cover deeper hubs, camera selection above 64 fps,
 multi-block disk reads, CAN adapter selection and replacing one of six held
-keys while changing modifiers. When one interrupt covers several MJPEG
+keys while changing modifiers. The [USB file reader](../sdk/usb-file/usb_file.h)
+opens a bounded FAT32 partition on a selected 512-byte device. Test removal
+during a read and replacement on the same port. When one interrupt covers several MJPEG
 frames, the host model drops only the frame with a missing packet.
 It replaces a keyboard that reconnects before the next hub status read.
 Test rapid reattachment and disconnect with borrowed buffers on hardware.
@@ -88,8 +98,9 @@ handling either socket. Sensor color bars fill the ten-bit range.
 [Live controls](camera.md#live-ov5647-exposure-and-gain) changed manual
 exposure and gain and restored automatic mode during one VGA stream
 without dropping frames. The RAW10 mean stayed near black even when
-the product of exposure and gain doubled. Check a fixed, lit target
-after queued frames drain before attributing the result to metering.
+the product of exposure and gain doubled. Eight frames per setting
+let automatic gain reach 15.5×. Compare one fixed target at two known
+light levels before attributing the low signal to metering.
 [Live vision](../apps/vision-control/README.md#use-cam1)
 selects automatic exposure with `csi` and fixed exposure with `fix`.
 
@@ -300,7 +311,7 @@ reader and writer tasks.
 **Integration.** In host tests, a DHCP renewal that changes only the
 gateway wakes senders waiting for ARP once lwIP accepts the lease. After
 lease loss, the stack drops queued frames and partial IPv4 datagrams
-from the previous address and accepts a fresh TCP connection. Only the
+in both directions, even when the same address returns. Only the
 task that submitted HDMI or header playback can stop it. Headset capture
 stops even when its event queue is full and delivers the stop event before a new recording starts.
 The SD model refuses restart while DMA owns a read descriptor or the card

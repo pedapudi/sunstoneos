@@ -96,6 +96,9 @@ does not change the qualification requirements for onboard hardware.
 - [USB audio](https://github.com/pedapudi/sunstoneos/issues/26). Use the generic
   USB host to stream a microphone into the PCM service. Retire transfers safely
   when a user unplugs the microphone.
+- [Concurrent CAN](https://github.com/pedapudi/sunstoneos/issues/36).
+  Check [separate adapters](can.md) with physical peers. Measure queue delay
+  and distinguish a host expiry from a command already on the bus.
 - [Pulse counting and timed outputs](https://github.com/pedapudi/sunstoneos/issues/27).
   Count GPIO interrupts without storing every event. Let a caller specify the
   output level to apply when a command expires.
@@ -112,6 +115,9 @@ does not change the qualification requirements for onboard hardware.
 - [Application recovery](https://github.com/pedapudi/sunstoneos/issues/31).
   Validate typed settings, supervise application health and recover a working
   configuration and image after an interrupted update.
+- [Worker supervision](https://github.com/pedapudi/sunstoneos/issues/35).
+  A [worker watch](designs/app-abi.md) reports stalled application tasks.
+  Verify which diagnosis survives a restart.
 - [Touch and graphics](https://github.com/pedapudi/sunstoneos/issues/32).
   Combine display and input services in an optional drawing and touch library.
 - [Suspend and wake](https://github.com/pedapudi/sunstoneos/issues/33).

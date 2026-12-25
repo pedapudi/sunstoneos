@@ -50,7 +50,8 @@ results; neither by itself establishes device retirement.
 A visible FEL descriptor does not prove ROM commands work. Respect the
 failed-instance records in `tools/usb-access.py`, current permissions and the
 queue's paused state. Live node numbers belong in results, not reusable skills.
-Preserve both microSD cards under [goal section 4](../../../docs/goal.md).
+Apply [goal section 4](../../../docs/goal.md) to the identified microSD card.
+Permission to erase one card does not transfer to a replacement on that port.
 Neither current board has populated eMMC or UFS.
 
 ## Protect the transport and accessible register boundaries
