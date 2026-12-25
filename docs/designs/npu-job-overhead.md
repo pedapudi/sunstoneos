@@ -4,12 +4,12 @@
 adapter, controller, and startup drivers (`a733_npu_memory.c`, `npu_native.c`,
 `a733_npu_controller.c`, and `a733_npu_startup.c`), host-tested, and running in
 the integrated OS image on both boards at 852 MHz and 800 mV
-([NPU status](../status/npu.md)). Isolated board profiling of each CPU sub-phase
-and attribution of the clock-independent 1.85 ms hardware term remain open.
+([NPU status](../status/npu.md)). The board timings for individual phases
+come from a retired diagnostic on port 3-3.
 
 Earlier ShuffleNetV2 measurements ([full-model design](npu-full-model.md),
 [npu-job-overhead.jsonl](../evidence/npu-job-overhead.jsonl) record
-`npu-job-overhead-cost-breakdown`) showed 56 ms of CPU preparation before each
+`npu-job-baseline-852`) showed 56 ms of CPU preparation before each
 job's doorbell, 13–14 µs between counter start and doorbell, and about 17 µs
 between interrupt and recorded completion. Four changes cut that per-job CPU
 overhead while establishing the chip's speed-bin operating point as the
@@ -62,28 +62,31 @@ between 852 MHz and 492 MHz ([clock comparison](npu-lifecycle.md#compare-npu-clo
 
 ## Figures
 
-Host counts below come from the Unicorn instruction-count model in
-`npu-job-overhead-cost-breakdown` for one ShuffleNetV2 job.
+Unicorn counted instructions for one ShuffleNetV2 job. QEMU timed the
+second job of a separate convolution test. See `npu-job-overhead-cost-breakdown`
+and `npu-job-overhead-model-after` in the [records](../evidence/npu-job-overhead.jsonl).
 
-| Quantity per ShuffleNetV2 job | Host model before | Host model after | Record |
-| --- | --- | --- | --- |
-| `SUBMIT` send instructions | 368,016 | 94,578 | `npu-job-overhead-model-after` |
-| Job publication instructions | 49,620,091 | 105,809 | same |
-| Bytes hashed per job | 920,616 | 0 | same |
-| Cache lines maintained (publish + finish) | 19,520 + 17,152 | 2,432 + 64 | same |
-| Client `SUBMIT` to `DONE` (QEMU model) | 522–566 µs | 182–221 µs | same |
+| Quantity | Host model before | Host model after |
+| --- | --- | --- |
+| `SUBMIT` send instructions | 368,016 | 94,578 |
+| Job publication instructions | 49,620,091 | 105,809 |
+| Bytes hashed per job | 920,616 | 0 |
+| Cache lines maintained (publish + finish) | 19,520 + 17,152 | 2,432 + 64 |
+| Client `SUBMIT` to `DONE` (QEMU model) | 522–534 µs | 182–221 µs |
 
-On hardware, ShuffleNetV2 doorbell-to-interrupt latency is 2.91 ms at 852 MHz
-and 3.69 ms at 492 MHz, and the resident queue reduces per-job CPU overhead
-further to 0.943 µs mean submit-to-doorbell ([fast path](npu-fast-path.md)).
+The [finite ShuffleNetV2 diagnostic](../evidence/npu-job-overhead.jsonl)
+measured 231–239 µs from publication to counter start across four jobs.
+At 852 MHz both jobs exceeded the predicted upper bounds for the trigger
+and completion phases. Doorbell to interrupt took about 2.91 ms at 852 MHz
+and 3.69 ms at 492 MHz. The [resident queue](npu-fast-path.md) measured
+0.943 µs mean submit-to-doorbell on a separate workload.
 
 ## Limits and open work
 
 - Speed bins requiring a DCDC2 voltage above 800 mV remain unsupported because
   DCDC2 is shared with SoC, DRAM, and display rails. Both current boards are
   `vf0400`.
-- Per-phase board timing of the synchronous submission breakdown
-  (`npu-job-overhead-board-prediction`) remains unmeasured in isolation.
+- The finite diagnostic does not establish phase costs for current OS builds.
 - Attributing the clock-independent 1.85 ms portion of a ShuffleNetV2 job
   using memory bandwidth counters, 64 KiB or 1 MiB NPU MMU pages, and Memory
   Bus (MBUS) clock comparisons (`npu-job-overhead-clock-independent-term`)

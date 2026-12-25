@@ -3,9 +3,8 @@
 **Status.** Implemented in the integrated OS image (`platform/a733/npu_irq.c`,
 `apps/os/npu-irq.c`, `drivers/npu/npu_service.c`, and
 `drivers/npu/npu_runtime_queue.c`) and demonstrated on both boards at 852 MHz
-and 800 mV (startup 4.0 ms, ShuffleNetV2 doorbell to interrupt 2.91 ms, recorded
-in [npu-irq-completion.jsonl](../evidence/npu-irq-completion.jsonl) under ID
-`npu-irq-completion-board-prediction` and in [NPU status](../status/npu.md)).
+and 800 mV ([NPU status](../status/npu.md)). The finite diagnostic below
+used a separate image on port 3-3.
 This design extends rank 11 of the
 [vendor action plan](../vendor-firmware/action-plan.md) and follows section 4 of
 the [performance architecture](../performance-architecture.md).
@@ -94,8 +93,8 @@ from `A733_NPU_MEMORY` (`0`).
 
 | Figure | Value | Record |
 | --- | --- | --- |
-| Startup entry to READY, 852 MHz, 800 mV | 4.0 ms | [npu-irq-completion.jsonl](../evidence/npu-irq-completion.jsonl), `npu-irq-completion-board-prediction` |
-| ShuffleNetV2 doorbell to INTID 97, 852 MHz | 2.91 ms | same |
+| Finite convolution, 492 and 852 MHz | Startup 4.024 and 4.025 ms. Counter start to interrupt took 22.7–23.9 µs across four jobs. | [Both starts](../evidence/npu-irq-completion.jsonl) |
+| Finite ShuffleNetV2, doorbell to interrupt at 852 MHz | 2.91 ms | [Full graph](../evidence/npu-job-overhead.jsonl), `npu-job-overhead-board-prediction` |
 | Host model held `WAIT` from modeled event delivery to `DONE` reply | median 159 µs (emulation time) | `npu-irq-completion-model-timing` |
 | Live 492 MHz vs 852 MHz ShuffleNetV2 load-and-run median (port 3-1) | 5.287 ms vs 4.514 ms | [status/npu.md](../status/npu.md), `1797969411794069859-7a1f7c57` |
 

@@ -41,8 +41,8 @@ both failures retain the controller so a late interrupt emits no second reply.
 
 ## Capabilities
 
-The board results below come from finite returning OS images on ports 3-1 and
-3-3. In the [paired graphics workload](gpu.md), two speech tiles alternated on
+The board results cover returning images on ports 3-1 and 3-3.
+In the [paired graphics workload](gpu.md), two speech tiles alternated on
 CPU1 alongside Vulkan rendering, all 30 resident NPU jobs matched the full
 reference, and both Vulkan fences in each pair finished before its NPU
 interrupt. The [owner-event check](../designs/npu-owner-events.md) covers
@@ -57,7 +57,7 @@ The NPU boots at 852 MHz and 800 mV. Entry IDs refer to the
 
 | Capability | Board-demonstrated scope |
 | --- | --- |
-| Startup, IRQ completion, and local stop | 4.0 ms startup. ShuffleNetV2 matches the reference output with 2.91 ms from doorbell to IRQ 97. The image closes the service, stops locally, and returns to ROM. [Startup and IRQ measurements](../designs/npu-irq-completion.md) |
+| Startup, IRQ completion, and local stop | The retired [finite diagnostic](../designs/npu-irq-completion.md) started in 4.0 ms, stopped locally and returned to ROM. ShuffleNetV2 took 2.91 ms from doorbell to IRQ 97. Its saturated two-byte output gives limited evidence of accuracy. |
 | Model and operator admission | Published ShuffleNetV2 and selected neural-network (`NN`), scalar-processor (`SP`), activation, transpose, and shader graphs match reference outputs. Tests cover 15 single-operation graphs and two layer-normalization graphs. A separate run completes 200 jobs. The 184- and 276-frame attention layers run in blocks of 92 rows at 4.83 and 8.00 ms per job. The tested flat gather width fails at 65,536 elements. [Command format and limits](../hardware/npu-command-formats.md#shader-operations-kind-1) |
 | Synchronous recovery and restart | Injected descriptor and command address MMU faults recover in about 32 ms. Under eight-core CPU load, 20 local stop and restart cycles produce 40 exact ShuffleNetV2 and `conv8` outputs. The run declaring a 520 KiB command budget and 1.5 s caller timeout executes single-fetch jobs with a slowest call of 6.615 ms and a maximum `CLOSE` plus local stop of 101.125 µs. [Lifecycle](../designs/npu-lifecycle.md) · `1796954556489889631-9102f56e` |
 | [Clock changes after local stop](../designs/npu-lifecycle.md#compare-npu-clocks-between-local-stops) | On port 3-1, the synchronous service stopped locally and restarted at 492 MHz and then 852 MHz. Live readbacks confirmed both rates at 800 mV. Both the fixed-rate control and the switched run matched 40 outputs under eight-core CPU load. |
