@@ -196,8 +196,8 @@ static int sequence_copy(void *cookie,uint64_t token,unsigned picture,uint64_t d
     if(!aarch64_device_cache(AARCH64_CACHE_INVALIDATE,(uintptr_t)out,capacity)||
        !sequence_tail(out,layout->luma*3/2,capacity))return -1;
     uint8_t *dst=sequence.output+(size_t)picture*vd.seq_done.picture_bytes;
-    for(unsigned plane=0;plane<2;++plane)
-        dst=vd_copy_plane(dst,out+plane*layout->luma,layout->stride,plan->width,plan->height>>plane);
+    dst=vd_copy_plane(dst,out+layout->y_offset,layout->stride,layout->visible_width,layout->visible_height);
+    vd_copy_plane(dst,out+layout->uv_offset,layout->stride,layout->visible_width,layout->visible_height/2);
     const int published=sequence_publish(token,picture,sequence.run.status);
     if(published==1&&sequence.completed==sequence.pictures)hevc_reference=1;
     return published;
@@ -236,9 +236,9 @@ static int sequence_parse(sequence_job *job,const uint8_t *input,size_t bytes)
     job->input=input;
     job->input_bytes=bytes;
     sequence.pictures=job->plan.count;
-    vd.seq_done.width=job->plan.width;
-    vd.seq_done.height=job->plan.height;
-    vd.seq_done.picture_bytes=job->plan.width*job->plan.height*3/2;
+    vd.seq_done.width=layout.visible_width;
+    vd.seq_done.height=layout.visible_height;
+    vd.seq_done.picture_bytes=layout.visible_width*layout.visible_height*3/2;
     return 1;
 }
 static int sequence_start(sequence_job *job)

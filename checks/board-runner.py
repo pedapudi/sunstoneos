@@ -1405,10 +1405,9 @@ def boot_once_slot_cases(out):
         except ValueError as error:assert word in str(error),error
         else:raise AssertionError(('measuring admitted for',stage))
     args.boot_once_measure='os'
-    with patch.object(images,'load',lambda name,path:card_of(held)
-                      if name=='boot_once_runtime' else real_load(name,path)):
-        assert images.boot_once_slot(args)['slot']=='A'
-    args.boot_once_measure=args.approved_by=None
+    try:images.boot_once_slot(args)
+    except ValueError as error:assert 'boot0, stage2' in str(error),error
+    else:raise AssertionError('Unproven WDT0 start admitted')
     for measure in ('stage2','stage2-expiry'):
         args.boot_once_measure,args.approved_by=measure,'coordinator'
         with patch.object(images,'load',lambda name,path:card_of(held)

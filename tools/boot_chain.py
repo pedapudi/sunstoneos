@@ -15,13 +15,18 @@ differs from STAGES. tools/board_images.py boot_once_slot() refuses a boot-once 
 # before the reset (card-fel-recovery step E).
 FROM_ZERO, REARM = 'from-0', 'rearm'
 
-# Where the arming would expire. 'fel': in a session that FEL launched, with no boot0 in this power epoch.
-# 'after-boot0': after the vendor boot0 has trained DRAM and written the PMIC (DCDC2, DCDC4, DCDC6, DCDC7, ELDO1).
-FEL, AFTER_BOOT0 = 'fel', 'after-boot0'
+# Disarming WDT0 before the gate arms it does not erase the reset history.
+# A FEL-only expiry cannot establish recovery after boot0 has configured DRAM and the PMIC.
+FEL = 'fel'
+AFTER_POWER_UP = 'after boot0 on power-up'
+AFTER_SRST = 'after boot0 on software reset'
+AFTER_WDT0 = 'after boot0 on WDT0 expiry'
 
 # (arming, mode, where it expires) -> board records of an expiry that reset the board into FEL.
 MEASURED = {
-    (FROM_ZERO, 0xb1, AFTER_BOOT0): ('1794643114289036712-ab8b9952: after the 2026-11-13 23:48 replug of port 3-3, WDT0 '
+    (FROM_ZERO, 0xb1, AFTER_SRST): ('1796771435750716143-dc72d2c9: stage2-expiry on port 3-3 after WDT_SRST_REG. '
+                                    'LAST 0x0c030e00 and warm record 0x0c0240b1 exclude the software fallback.',),
+    (FROM_ZERO, 0xb1, AFTER_POWER_UP): ('1794643114289036712-ab8b9952: after the 2026-11-13 23:48 replug of port 3-3, WDT0 '
                                      'reset at power-up, the gate cold path armed 0xb1 from mode 0, boot0 trained DRAM '
                                      'and wrote the PMIC, stage 2 cleared the cold record without arming 0x41, and the '
                                      'expiry returned the board to FEL; the first contact read the warm record '
@@ -30,14 +35,6 @@ MEASURED = {
                              'through the card gate (warm record 0x0c024041); every later session reset repeats it',),
     (FROM_ZERO, 0xb1, FEL): ('1794503769456522126-00c48b8a: the rail-restore helper armed 0xb1 from mode 0 and its '
                              'reset came back through the card gate (warm record 0x0c0240b1)',),
-}
-
-# Expiry states that no FEL-only test can reach. An arming stays open in such a state until a board record of that
-# arming, mode and state is added to MEASURED or the coordinator records an acceptance in ACCEPTED; neither happens by
-# default.
-OPEN_RISKS = {
-    AFTER_BOOT0: 'no board run has let this arming expire after boot0 trained DRAM and wrote the PMIC; only the gate\'s '
-                 '0xb1 from mode 0 has (1794643114289036712-ab8b9952), and no FEL-only test can reach that state.',
 }
 
 # Re-arms over an enabled WDT0 that the board has shown to expire. Both ran from FEL, over a 0x41 that the runner had
@@ -65,12 +62,11 @@ ACCEPTED = {}
 # the code; 'source' names the code that arms.
 STAGES = (
     {'name': 'boot0', 'covers': 'boot0: DRAM training, PMIC writes, the TOC1 load and the monitor entry',
-     'source': 'boot/a733/card-fel-gate.S cold path', 'arming': FROM_ZERO, 'mode': 0xb1, 'expires': AFTER_BOOT0},
+     'source': 'boot/a733/card-fel-gate.S cold path', 'arming': FROM_ZERO, 'mode': 0xb1, 'expires': AFTER_SRST},
     {'name': 'stage2', 'covers': 'stage 2: card open, slot headers and slot load (restarted after each card read)',
-     'source': 'boot/a733/card-fel-gate.S cold path', 'arming': FROM_ZERO, 'mode': 0xb1, 'expires': AFTER_BOOT0},
-    {'name': 'os', 'covers': 'the OS from its entry to its stop, which leaves the reset to WDT0; stage 2 and the OS only '
-                             'restart the gate\'s arming (docs/designs/card-boot.md, rule 2)',
-     'source': 'boot/a733/card-fel-gate.S cold path', 'arming': FROM_ZERO, 'mode': 0xb1, 'expires': AFTER_BOOT0},
+     'source': 'boot/a733/card-fel-gate.S cold path', 'arming': FROM_ZERO, 'mode': 0xb1, 'expires': AFTER_SRST},
+    {'name': 'os', 'covers': 'OS entry until the first renewal arms the backup watchdog',
+     'source': 'boot/a733/card-fel-gate.S cold path', 'arming': FROM_ZERO, 'mode': 0xb1, 'expires': AFTER_SRST},
 )
 
 WDT_MODE = 0x02050014
@@ -104,7 +100,7 @@ def recovery(stage, measured=None, accepted=None):
     return None
 
 
-def measurable(name, stages=STAGES, measured=None, accepted=None):
+def measurable(name, stages=None, measured=None, accepted=None):
     """The reason a boot-once run that stops in stage `name` is refused, or None when it may run.
 
     The card's stopping build ends the boot in that stage, so the stages after it never run
@@ -112,6 +108,13 @@ def measurable(name, stages=STAGES, measured=None, accepted=None):
     when every earlier stage has a recovery, the stage is the one stage up to it without one or has one itself, and
     its arming has expired on the board in a FEL session. Every earlier stage is then covered, and the stage itself
     is either covered or the measurement."""
+    if stages is None:
+        stages = STAGES
+        if name == 'os':
+            # Only the historical OS stop starts by WDT0 expiry. It also replaces the gate's
+            # arming with 0x41 at OS entry (board.py BOOT_ONCE_MEASURES).
+            stages = [dict(s, expires=AFTER_WDT0, mode=0x41 if s['name'] == 'os' else s['mode'])
+                      for s in STAGES]
     names = [s['name'] for s in stages]
     if name not in names:
         return 'no stage %r in the chain (%s)' % (name, ', '.join(names) or 'none')
@@ -119,8 +122,8 @@ def measurable(name, stages=STAGES, measured=None, accepted=None):
     stage = stages[-1]
     open_stages = [p.split(' ')[0] for p in unproven(stages, measured, accepted)]
     if open_stages not in ([], [name]):
-        return 'stage %s can be measured only when every earlier stage has a recovery; open: %s' % (
-            name, ', '.join(open_stages))
+        return 'stage %s can be measured only when every earlier stage has a recovery; open: %s (%s)' % (
+            name, ', '.join(open_stages), stage['expires'])
     if stage['arming'] != FROM_ZERO or (FROM_ZERO, stage['mode'], FEL) not in (MEASURED if measured is None else measured):
         return 'stage %s arms 0x%x %s, which the board has not shown expire in a FEL session' % (
             name, stage['mode'], 'from mode 0' if stage['arming'] == FROM_ZERO else 'without a disarm')
@@ -133,10 +136,10 @@ def unproven(stages=STAGES, measured=None, accepted=None):
     for stage in stages:
         if recovery(stage, measured, accepted) is not None:
             continue
-        why = OPEN_RISKS.get(stage['expires'], 'no board record shows this arming expire')
+        why = ''
         if stage['arming'] == REARM and REARM_OPEN:
-            why += '; a re-arm is unmeasured for ' + ' and for '.join(REARM_OPEN)
-        problems.append('%s (%s): WDT0 %s to 0x%x, expiring %s, has no measured recovery; %s' % (
+            why = '; a re-arm is unmeasured for ' + ' and for '.join(REARM_OPEN)
+        problems.append('%s (%s): WDT0 %s to 0x%x, expiring %s, has no measured recovery%s' % (
             stage['name'], stage['covers'], 'armed from mode 0' if stage['arming'] == FROM_ZERO else 're-armed without a disarm',
             stage['mode'], stage['expires'], why))
     return problems

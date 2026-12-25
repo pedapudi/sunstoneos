@@ -25,6 +25,8 @@ struct a733_isp0 {
  uint64_t deadline,last_now;
  uint32_t width,height,plane_bytes,input_map;
  uint32_t isp_status,vipp_status,pattern_status;
+ /* On configuration failure report index with the last MMIO address and
+  * value. Several distinct steps check the same ISP control register. */
  unsigned initialized,configured,index,phase,armed,started,fault;
 };
 /* Init computes sizes without I/O. Map input_map bytes at INPUT_IOVA

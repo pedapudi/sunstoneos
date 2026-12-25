@@ -120,6 +120,11 @@ struct ss_g2d_surface {
  * chroma plane holds U0, V0, U1, V1 in memory, the NV16 order. Board stage 7 measures the order
  * (docs/g2d-os.md#camera-frame-conversion). */
 #define SS_G2D_FORMAT_NV16 UINT32_C(0x24)
+/* NV12 has even width and height. Its interleaved Cb, Cr plane uses the same
+ * byte order as NV16 with one row per two luma rows. Both planes must fit
+ * disjointly in one allocation. For packed HEVC output set both strides to
+ * width and chroma_offset to offset + width * height. */
+#define SS_G2D_FORMAT_NV12 UINT32_C(0x28)
 /* Planar 4:2:0 with even width and height. Y starts at offset. Cb starts at chroma_offset after Y.
  * Cr immediately follows Cb. Both chroma planes have height/2 rows of width/2 bytes at chroma_stride.
  * For packed active JPEG output set stride = width, chroma_offset = offset + width * height and
@@ -162,7 +167,7 @@ enum { SS_G2D_CSC_BT601_LIMITED = 1, SS_G2D_CSC_BT601_FULL = 2, SS_G2D_CSC_BT709
  *   (SS_G2D_CSC_*) to the output's RGB order, and scales it to the ow by oh rectangle at dx, dy of the output
  *   (docs/g2d-os.md#camera-frame-conversion). Each axis allows up to 7680 input and 2048 output pixels
  *   with an output/input ratio from 1/16 to 32. sx is even. A packed source's w is even and at most 2048,
- *   and its downscale ratio must be below 16 in both directions. YU12 also requires even sy.
+ *   and its downscale ratio must be below 16 in both directions. NV12 and YU12 also require even sy.
  *   The output must be disjoint from each source plane and from the full YU12 span.
  *   color, degrees and flip are zero.
  * degrees and flip are zero for a fill and a blit; ow, oh and csc are zero for every operation but a convert. */

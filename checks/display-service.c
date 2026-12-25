@@ -70,7 +70,7 @@ static unsigned domain10_seq,de_opened,vo1_asserts,seq,vo1_assert,vo1_release_se
 static uint64_t de_stop_us,detach_us;
 static uint32_t frame_period=16737;   /* 1650 x 750 / 73.9375 MHz */
 static uint64_t next_frame;
-static int rcq_pending,hold_rcq,fail_detach,fail_clean,hold_blank;
+static int rcq_pending,hold_rcq,unplug_on_load,fail_detach,fail_clean,hold_blank;
 static enum { STOP_OK, MUTE_STUCK, IRQ_STUCK, ROUTE_PARTIAL, PHY_STUCK } stop_fault;
 static unsigned stop_failures;
 static unsigned submissions,layer_disables,blank_frames,failed_clears;
@@ -246,6 +246,7 @@ static void frame_end(void)
         }
         for(unsigned i=0;i<5;++i)ovl_w[i]=h[8+i];
         if(wrong_address)ovl_w[4]^=4;
+        if(unplug_on_load){hpd_level=0;unplug_on_load=0;}
         if(!(h[8]&1)){++layer_disables;disabled_us=now_us;blank_frames=0;}
         de_top[0x144/4]|=DE_FINISH;de_top[0x150/4]&=~1u;rcq_pending=0;
     }
@@ -737,7 +738,7 @@ int main(void)
     }
     printf("Six flips took %llu modeled us, %u PHY status reads, %u DDC reads\n",
         (unsigned long long)(now_us-flips_start),hpd_reads-hpd_before,ddc_reads-ddc_before);
-    assert(hpd_reads-hpd_before==6&&ddc_reads==ddc_before);
+    assert(hpd_reads-hpd_before==12&&ddc_reads==ddc_before);
     assert(maps==1&&cleans==6&&atomic_load(&hd.vblanks)>before);
     assert(ss_display_info(0,&info)==1&&info.flips==6&&info.flip_us&&info.flip_us<=3u*frame_period&&!info.underflows);
     /* Holding a static picture keeps counting vertical blanks without notifying the display task. */
@@ -941,6 +942,17 @@ int main(void)
     assert(os_display_audio_stop()==1&&hdmi_b[0x4001]==0x68&&hdmi_b[0x1063]==0xf0);
     assert(hdmi_b[0x10e3]==6&&hdmi_b[0x10b7]==12);
     assert(!os_display_audio_start()&&ss_display_off(0)==1&&!buffer_holds);
+    check_down();
+    /* Unplug at RCQ completion. The new address latched, but playback
+     * blocks shutdown and both mapped frames must remain held. */
+    assert(ss_display_set_mode(0,&p720,SS_DISPLAY_RGB565)==1&&os_display_audio_start()==1);
+    assert(ss_display_show(0,frames[0],2560)==1);
+    unplug_on_load=1;
+    assert(ss_display_show(0,more_memory[0],2560)==-1&&!unplug_on_load&&!rcq_pending);
+    assert(ss_display_info(0,&info)==1&&info.flips==1&&info.fault==F_DISCONNECTED&&!info.edid_bytes);
+    hpd_level=1;
+    assert(!os_display_audio_healthy()&&ss_display_off(0)==-1&&buffer_holds==2);
+    assert(os_display_audio_stop()==1&&ss_display_off(0)==1&&!buffer_holds);
     check_down();
     /* A held sampler bounds shutdown. Its return wakes the display even without fields. */
     assert(ss_display_set_mode(0,&p1080,SS_DISPLAY_RGB565)==1);

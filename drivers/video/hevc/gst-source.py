@@ -45,7 +45,6 @@ def generate(source,reader,out):
     s='\n'.join(chunks)
     # Reject unsupported geometry/extensions before upstream arithmetic or heap use.
     changes={
-        'READ_UINT8 (&nr, sps->conformance_window_flag, 1);':'READ_UINT8 (&nr, sps->conformance_window_flag, 1);\n  if (sps->conformance_window_flag) goto error;',
         'READ_UE_MAX (&nr, sps->bit_depth_luma_minus8, 6);':'READ_UE_MAX (&nr, sps->bit_depth_luma_minus8, 0);',
         'READ_UE_MAX (&nr, sps->bit_depth_chroma_minus8, 6);':'READ_UE_MAX (&nr, sps->bit_depth_chroma_minus8, 0);',
         'READ_UINT8 (&nr, pps->tiles_enabled_flag, 1);':'READ_UINT8 (&nr, pps->tiles_enabled_flag, 1);\n  if (pps->tiles_enabled_flag) goto error;',

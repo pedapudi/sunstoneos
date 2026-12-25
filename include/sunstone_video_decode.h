@@ -88,13 +88,14 @@ int ss_video_decode_jpeg_until(const struct ss_video_decode_jpeg *job, struct ss
  * next power of two covering one coded YU12 frame with luma stride rounded
  * to 32 bytes (minimum 4096, maximum 4 MiB). Output is packed visible YU12.
  *
- * HEVC Main 8-bit accepts progressive 4:2:0, CTB64, width below 8192 and
- * height through 4352, without cropping. Supply VPS, SPS, PPS and IDR.
+ * HEVC Main 8-bit accepts progressive 4:2:0, CTB64, coded width below 8192
+ * and coded height through 4352. Supply VPS, SPS, PPS and IDR.
  * Set first_picture_bytes to input_bytes or the optional P start code offset.
  * To continue on this open, pass one P referencing its predecessor and set
  * first_picture_bytes to zero. A fresh IDR request replaces the parameter
  * sets even on rejection. Input slots grow after drain for larger slices.
- * Each packed NV12 picture takes width * height * 3/2 bytes.
+ * The SPS conformance window defines the visible width and height.
+ * Each packed NV12 picture takes visible width * visible height * 3/2 bytes.
  * All require one slice per picture and the parser's supported syntax. */
 enum { SS_VIDEO_DECODE_H264=264, SS_VIDEO_DECODE_HEVC=265 };
 #define SS_VIDEO_DECODE_MAX_PICTURES 16

@@ -389,6 +389,12 @@ static int inside_region(const struct os_large_hold *l,uint64_t offset,uint64_t 
 }
 /* Whether a format is one of the four packed 4:2:2 orders. */
 static int packed_format(uint32_t f){return f-SS_G2D_FORMAT_YUYV<=SS_G2D_FORMAT_VYUY-SS_G2D_FORMAT_YUYV;}
+static int yuv420_format(uint32_t f){return f==SS_G2D_FORMAT_YU12||f==SS_G2D_FORMAT_NV12;}
+/* YU12 stores two half-height planes. NV12 stores one. */
+static uint64_t chroma_span(const struct ss_g2d_surface *s)
+{
+    return (uint64_t)s->chroma_stride*(s->format==SS_G2D_FORMAT_NV12?s->height/2:s->height);
+}
 /* The large region holding a surface, or null: ready, writable for an output, and the surface's rows inside it. An
  * output is one of the RGB orders; all chroma planes must lie in the region too, and an RGB or packed
  * surface names no chroma plane. */
@@ -397,19 +403,20 @@ static const struct os_large_hold *surface_slot(const struct ss_g2d_surface *f,i
     const int found=f->base&&os_large_hold(f->base,SS_ACCESS_READ|(write?SS_ACCESS_WRITE:0),l)&&
         l->buffer.base==f->base;
     const int planar=f->format==SS_G2D_FORMAT_YU12;
-    const int yuv=(planar||f->format==SS_G2D_FORMAT_NV16)&&!write,packed=packed_format(f->format)&&!write;
+    const int yuv=(yuv420_format(f->format)||f->format==SS_G2D_FORMAT_NV16)&&!write,packed=packed_format(f->format)&&!write;
     if(!found||
        (f->format>7&&!yuv&&!packed)||f->reserved||f->reserved1||!f->width||!f->height||
        f->stride<(uint64_t)f->width*(yuv?1u:packed?2u:4u)||(f->stride&3)||(f->offset&3))return NULL;
     const uint64_t bytes=(uint64_t)f->stride*f->height;
     if(!inside_region(l,f->offset,bytes))return NULL;
     if(!yuv)return f->chroma_offset||f->chroma_stride?NULL:l;
-    /* Planar Cb and Cr each occupy height/2 rows. Their combined span has
-     * the same row count as NV16. The pinned driver halves even dimensions. */
-    if(planar&&(((f->width|f->height)&1)||f->chroma_offset<f->offset+bytes))return NULL;
+    if(yuv420_format(f->format)&&((f->width|f->height)&1))return NULL;
+    const uint64_t span=chroma_span(f);
     const uint64_t row=planar?f->width/2:((uint64_t)f->width+1)&~UINT64_C(1);
     if(f->chroma_stride<row||((f->chroma_stride|f->chroma_offset)&3)||
-       !inside_region(l,f->chroma_offset,(uint64_t)f->chroma_stride*f->height))return NULL;
+       !inside_region(l,f->chroma_offset,span))return NULL;
+    if(yuv420_format(f->format)&&f->chroma_offset<f->offset+bytes&&
+       (planar||f->offset<f->chroma_offset+span))return NULL;
     return l;
 }
 static uint64_t mapped_iova(uint64_t region)
@@ -681,16 +688,16 @@ static int mixer_run(struct ss_g2d_done *d,const struct cache_rect *output)
  * planes' cleaned, then the mixer's launch. */
 _Static_assert(SS_G2D_CSC_BT601_LIMITED==A733_G2D_CSC_BT601_LIMITED&&SS_G2D_CSC_BT601_FULL==A733_G2D_CSC_BT601_FULL&&
     SS_G2D_CSC_BT709_LIMITED==A733_G2D_CSC_BT709_LIMITED&&SS_G2D_CSC_BT709_FULL==A733_G2D_CSC_BT709_FULL&&
-    SS_G2D_FORMAT_YU12==A733_G2D_YUV420_PLANAR&&
+    SS_G2D_FORMAT_NV12==A733_G2D_NV12&&SS_G2D_FORMAT_YU12==A733_G2D_YUV420_PLANAR&&
     SS_G2D_FORMAT_NV16==A733_G2D_YUV422_SP_A&&SS_G2D_FORMAT_YUYV==A733_G2D_YUV422_PACKED_FIRST&&
     SS_G2D_FORMAT_VYUY==A733_G2D_YUV422_PACKED_LAST,"the job's codes are the builder's");
 /* The mixer can write RGB before it finishes reading the source. surface_slot
- * checked the extents. NV16 permits either plane order and a gap between them. */
+ * checked the extents. NV12 and NV16 permit either plane order and a gap between them. */
 static int convert_overlap(const struct ss_g2d_surface *s,const struct ss_g2d_surface *out)
 {
     if(s->base!=out->base)return 0;
     const uint64_t end=out->offset+(uint64_t)out->stride*out->height;
-    const uint64_t chroma_end=s->chroma_offset+(uint64_t)s->chroma_stride*s->height;
+    const uint64_t chroma_end=s->chroma_offset+chroma_span(s);
     if(s->format==SS_G2D_FORMAT_YU12)return out->offset<chroma_end&&s->offset<end;
     return (out->offset<s->offset+(uint64_t)s->stride*s->height&&s->offset<end)||
            (out->offset<chroma_end&&s->chroma_offset<end);
@@ -700,7 +707,7 @@ static int do_convert(const struct ss_g2d_job *j,struct ss_g2d_done *d,const str
 {
     const struct ss_g2d_surface *s=&j->source;
     const int planar=s->format==SS_G2D_FORMAT_YU12;
-    const uint64_t chroma_bytes=(uint64_t)s->chroma_stride*s->height;
+    const uint64_t chroma_bytes=chroma_span(s);
     if(convert_overlap(s,&j->output)||
        !a733_g2d_inside(j->sx,j->sy,j->w,j->h,s->width,s->height)||
        !a733_g2d_inside(j->dx,j->dy,j->ow,j->oh,j->output.width,j->output.height))
@@ -725,11 +732,12 @@ static int do_convert(const struct ss_g2d_job *j,struct ss_g2d_done *d,const str
     if(!cache_rect(AARCH64_CACHE_CLEAN_INVALIDATE,&output))return refuse(G2D_STEP_RUN_CACHE,0);
     if(!cache_rect(AARCH64_CACHE_CLEAN,&luma))return refuse(G2D_STEP_RUN_CACHE,2);
     if(!packed){
-        /* NV16 interleaves the two bytes per pair. YU12 splits them into
+        const int yuv420=yuv420_format(s->format);
+        /* NV12 and NV16 interleave the two bytes per pair. YU12 splits them into
          * two planes and shares each pair between two successive rows. */
         const unsigned pair_bytes=planar?1:2;
         struct cache_rect chroma=rect(src,s->chroma_offset,s->chroma_stride,
-            j->sx/2*pair_bytes,planar?j->sy/2:j->sy,(j->w+1)/2*pair_bytes,planar?(j->h+1)/2:j->h);
+            j->sx/2*pair_bytes,yuv420?j->sy/2:j->sy,(j->w+1)/2*pair_bytes,yuv420?(j->h+1)/2:j->h);
         if(!cache_rect(AARCH64_CACHE_CLEAN,&chroma))return refuse(G2D_STEP_RUN_CACHE,3);
         if(planar){
             chroma.first+=chroma_bytes/2;
@@ -751,12 +759,12 @@ static int do_run(const struct ss_g2d_job *j)
     const int blit=j->op==SS_G2D_BLIT,rotate=j->op==SS_G2D_ROTATE,convert=j->op==SS_G2D_CONVERT;
     const int reads=blit||rotate||convert;
     const uint32_t format=j->source.format;
-    const int packed=packed_format(format),planar=format==SS_G2D_FORMAT_YU12;
+    const int packed=packed_format(format),yuv420=yuv420_format(format);
     if(j->reserved||(j->op!=SS_G2D_FILL&&!reads)||(!rotate&&(j->degrees||j->flip))||(!convert&&(j->ow|j->oh|j->csc))||
        (!reads&&(j->sx||j->sy||!zero(&j->source,sizeof(j->source))||j->output.format))||
        (reads&&!convert&&format>7)||
-       (convert&&(j->color||(j->sx&1)||j->csc-1u>=4u||(!packed&&!planar&&format!=SS_G2D_FORMAT_NV16)||
-                  (planar&&(j->sy&1))||(packed&&((j->w&1)||j->w>A733_G2D_VSU_MAX_INPUT))))||
+       (convert&&(j->color||(j->sx&1)||j->csc-1u>=4u||(!packed&&!yuv420&&format!=SS_G2D_FORMAT_NV16)||
+                  (yuv420&&(j->sy&1))||(packed&&((j->w&1)||j->w>A733_G2D_VSU_MAX_INPUT))))||
        (blit&&j->color)||
        (rotate&&(j->color||format!=j->output.format||j->flip>(SS_G2D_FLIP_H|SS_G2D_FLIP_V)||
                  (j->degrees!=0&&j->degrees!=90&&j->degrees!=180&&j->degrees!=270))))

@@ -20,8 +20,16 @@ int a733_hevc_layout(const struct a733_hevc_plan *p,struct a733_hevc_layout *l)
   * gives at most 128 x 68 blocks and 8192 x 4352 padded luma bytes. */
  if(!p||!l||!p->width||p->width>=8192||!p->height||p->height>4352||
     ((p->width|p->height)&7u)||!p->count||p->count>2)return 0;
+ /* Check the raw SPS offsets before converting to luma pixels. Both
+  * NV12 planes skip two bytes per horizontal chroma sample. */
+ const uint64_t x=(uint64_t)p->left+p->right,y=(uint64_t)p->top+p->bottom;
+ if(x>=p->width/2||y>=p->height/2)return 0;
+ l->visible_width=p->width-2*(uint32_t)x;
+ l->visible_height=p->height-2*(uint32_t)y;
  l->stride=(p->width+31u)&~31u;
  l->luma=l->stride*((p->height+31u)&~31u);
+ l->y_offset=2*p->top*l->stride+2*p->left;
+ l->uv_offset=l->luma+p->top*l->stride+2*p->left;
  l->ctbs=((p->width+63)/64)*((p->height+63)/64);
  /* Retain the original 256 KiB input capacity for small access units and
   * grow for larger slices. Cedrus and CedarC both allocate 160 bytes

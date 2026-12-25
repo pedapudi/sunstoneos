@@ -32,7 +32,7 @@ static int sps_valid(const GstH265SPS *s)
  !s->max_sub_layers_minus1&&s->chroma_format_idc==1&&!s->separate_colour_plane_flag&&
  !((s->pic_width_in_luma_samples|s->pic_height_in_luma_samples)&
    ((8u<<s->log2_min_luma_coding_block_size_minus3)-1))&&
- !s->conformance_window_flag&&!s->bit_depth_luma_minus8&&!s->bit_depth_chroma_minus8&&
+ !s->bit_depth_luma_minus8&&!s->bit_depth_chroma_minus8&&
  s->log2_min_luma_coding_block_size_minus3+s->log2_diff_max_min_luma_coding_block_size==3&&
  !s->scaling_list_enabled_flag&&!s->pcm_enabled_flag&&!s->long_term_ref_pics_present_flag&&
  !s->sps_extension_flag&&!s->vui_params.field_seq_flag;}
@@ -128,6 +128,8 @@ int a733_hevc_parse(const uint8_t *b,size_t n,size_t first,void *memory,size_t b
     h->num_ref_idx_l1_active_minus1||h->num_long_term_sps||h->num_long_term_pics||h->collocated_ref_idx||
     h->num_entry_point_offsets||!!h->NumPocTotalCurr!=inter)return 0;
    w->plan.width=s->pic_width_in_luma_samples;w->plan.height=s->pic_height_in_luma_samples;
+   w->plan.left=s->conf_win_left_offset;w->plan.right=s->conf_win_right_offset;
+   w->plan.top=s->conf_win_top_offset;w->plan.bottom=s->conf_win_bottom_offset;
    if(previous&&(previous->width!=w->plan.width||previous->height!=w->plan.height))return 0;
    uint32_t poc=0;
    if(inter){

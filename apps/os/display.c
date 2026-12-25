@@ -878,6 +878,9 @@ static int show_op(void *p)
         if(hd.layer==LAYER_PENDING)unsafe(F_FLIP,rd(DE+0x8144));
         return -1;
     }
+    /* The DE can latch the layer after the sink disconnects. Check again
+     * before reporting success, including loss observed by the DMA task. */
+    if(probe(0)!=SS_DISPLAY_CONNECTED)return -1;
     hd.info.flip_us=(uint32_t)(os_owner_now_us()-started);++hd.info.flips;
     if(rd(TV+0xfc)&0x60000000)++hd.info.underflows;
     return 1;

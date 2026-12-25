@@ -3,7 +3,7 @@
 
 drivers/g2d/a733_g2d_convert.c builds the mixer's RCQ command page for one YUV-to-RGB conversion with scaling.
 vendor_blocks() below transcribes the vendor's g2d_bsp_bitblt with flag G2D_BLT_NONE (g2d_mixer.c 304-371 in
-linux-orangepi 2ac08e8c, bsp/drivers/g2d/g2d_rcq) for a planar 4:2:0, semi-planar or packed 4:2:2 source and a 32-bit RGB output,
+linux-orangepi 2ac08e8c, bsp/drivers/g2d/g2d_rcq) for an NV12, planar 4:2:0, semi-planar or packed 4:2:2 source and a 32-bit RGB output,
 with the functions it calls: g2d_vlayer_set (g2d_ovl_v.c 244-335), g2d_ovl_v_calc_coarse (76-158), g2d_vsu_para_set and
 g2d_vsu_calc_fir_coef (g2d_scal.c 248-475), bld_porter_duff, bld_set_rop_ctrl, bld_in_set, bld_cs_set,
 bld_csc_reg_set and bld_out_setting (g2d_bld.c 84-354), and g2d_wb_set (g2d_wb.c 100-170), with g2d_byte_cal and
@@ -22,7 +22,7 @@ first words as zero blocks, as a733_g2d_commands_at does.
 
 The check builds the builder on the host and runs it on the stage's three geometries, enlargements, the coarse
 decimation in both directions, the 2048-column scaler limit, odd widths, offsets, both 4:2:2 semi-planar codes, the
-four packed codes, planar YU12, the eight RGB orders and the four tables. Each accepted job must give the vendor's
+four packed codes, NV12 and YU12, the eight RGB orders and the four tables. Each accepted job must give the vendor's
 words in every block. Each job outside the builder's contract must be refused.
 It also checks that the builder's Lanczos bank is drivers/g2d/a733_g2d.c's, and
 that every phase of every bank sums to 64, so a flat field passes the scaler unchanged.
@@ -41,6 +41,7 @@ GATE_RUNS = [['--output', '{output}']]
 ROOT = Path(__file__).resolve().parents[1]
 M32 = 0xffffffff
 G2D_V0, G2D_UI0, G2D_UI1, G2D_UI2, G2D_VSU, G2D_BLD, G2D_WB = 0x800, 0x1000, 0x1800, 0x2000, 0x8000, 0x400, 0x3000
+NV12 = 0x28
 YU12 = 0x2a
 YUV422 = (0x24, 0x25, 0x26)
 PACKED = (0x20, 0x21, 0x22, 0x23)
@@ -113,14 +114,14 @@ def vendor_blocks(src, dst, table, lan2):
     v[0x2c] = size                                                      # 269-272 ovl_winsize
     v[0x08] = 0                                                         # 275 ovl_mem_coor
     packed = src['format'] in PACKED
-    planar = src['format'] == YU12
-    assert packed or planar or src['format'] in YUV422
+    yuv420 = src['format'] in (NV12, YU12)
+    assert packed or yuv420 or src['format'] in YUV422
     if packed:                                                          # 298-303: no chroma plane
         cw = cx = cy = 0
         ycnt, ucnt, vcnt = 2, 0, 0                                      # 306, g2d_byte_cal (g2d.c 368-370)
-    elif planar:                                                        # 284-290 and g2d.c 388-392
+    elif yuv420:                                                        # 284-290 and g2d.c 383-392
         cw, cx, cy = src['width'] // 2, src['clip_x'] // 2, src['clip_y'] // 2
-        ycnt, ucnt, vcnt = 1, 1, 1
+        ycnt, ucnt, vcnt = (1, 2, 0) if src['format'] == NV12 else (1, 1, 1)
     else:                                                               # 276-282: 4:2:2 semi-planar
         cw, cx, cy = src['width'] >> 1, src['clip_x'] >> 1, src['clip_y']
         ycnt, ucnt, vcnt = (1, 2, 0) if src['format'] != 0x26 else (1, 1, 1)  # 306, g2d_byte_cal (g2d.c 372-381)
@@ -155,7 +156,7 @@ def vendor_blocks(src, dst, table, lan2):
     elif inh >= (outh << 2):
         midh = outh << 2
         v[0x38] = v[0x3c] = (midh << 16 | inh) & M32
-        if planar:                                                      # g2d_ovl_v.c 149-154
+        if yuv420:                                                      # g2d_ovl_v.c 149-154
             v[0x3c] = (midh // 2 << 16) | ((inh + 1) // 2)
     else:
         midh = inh
@@ -174,7 +175,7 @@ def vendor_blocks(src, dst, table, lan2):
         vs[0x200 + 4 * i] = lan2[fir_coef(yhstep) + i]
     yvcoef = fir_coef(yvstep)                                           # 319
     incw, inch = (midw + 1) >> 1, midh                                  # 339-345, 361-366: 4:2:2, both kinds
-    if planar:                                                          # g2d_scal.c 384-403
+    if yuv420:                                                          # g2d_scal.c 384-403
         inch = (midh + 1) // 2
     vs[0xc0] = ((incw - 1) & 0x1fff) | ((inch - 1) & 0x1fff) << 16      # 367-368 c_ch_size
     vs[0xc8] = yhstep & M32                                             # 371 c_hor_step
@@ -183,7 +184,7 @@ def vendor_blocks(src, dst, table, lan2):
         vs[0x400 + 4 * i] = lan2[fir_coef(yhstep >> 1) + i]             # 373-377 c horizontal
         vs[0x300 + 4 * i] = LINEAR[i] if packed else lan2[yvcoef + i]   # 354-356 linear, 379-381 Lanczos
     vs[0x90] = vs[0x98] = vs[0xd0] = vs[0xd8] = 0                       # 464-469 phases
-    if planar:
+    if yuv420:
         vs[0xcc] = yvstep
         vs[0xd0] = vs[0xd8] = 0xfffc0000                               # g2d_scal.c 453-463
     # bld_porter_duff(G2D_BLD_SRCOVER) (g2d_mixer.c 332; g2d_bld.c 375-376)
@@ -308,6 +309,8 @@ def cases():
             ('upscale', 0, 0, 64, 64, 2048, 2048),
             ('downscale', 0, 0, 1920, 960, 120, 60)]:
         cb = y + 1920 * 1080
+        out_.append(('nv12-' + name, image(NV12, 1920, x, sy, w, h, (y, cb, 0)),
+                     image(1, ow, 0, 0, ow, oh, (out, 0, 0)), 1))
         out_.append(('yu12-' + name, image(YU12, 1920, x, sy, w, h, (y, cb, cb + 960 * 540)),
                      image(1, ow, 0, 0, ow, oh, (out, 0, 0)), 2))
     # A three-row crop reads two rows of each chroma plane. Cr ends at 4 GiB.
@@ -344,7 +347,9 @@ def refusals():
             ('nv16-cr', with_(cr=0x10100000)), ('nv16-out-limit', with_(oh=2049)),
             ('nv16-down-limit', with_(oh=29)),
             ('packed-in-limit', with_(format=0x20, chroma=0, chroma_stride=0, luma_stride=1280, h=7681, oh=1024)),
-            ('nv12', with_(format=0x28)), ('planar', with_(format=0x26)), ('rgb', with_(format=0)),
+            ('nv12-sy', with_(format=NV12, sy=1)), ('nv12-cr', with_(format=NV12, cr=0x10100000)),
+            ('nv12-last-row', with_(format=NV12, chroma=(1 << 32) - 1276, h=3, oh=3)),
+            ('nv21', with_(format=0x29)), ('planar', with_(format=0x26)), ('rgb', with_(format=0)),
             ('luma-stride', with_(luma_stride=636)), ('chroma-stride', with_(chroma_stride=636)),
             ('output-stride', with_(output_stride=1276)), ('luma-align', with_(luma=0x10000002)),
             ('chroma-align', with_(chroma=0x10050002)), ('output-align', with_(output=0x10400002)),

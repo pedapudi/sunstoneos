@@ -168,6 +168,14 @@ static void continue_hd(struct hevc_model *m,struct a733_hevc_platform *platform
     assert(!a733_hevc_parse(clip+first,second-first,0,workspace,sizeof(workspace),&pair,&j.plan));
     assert(a733_hevc_parse(j.input,j.input_bytes,0,workspace,sizeof(workspace),&pair,&j.plan));
     struct a733_hevc_layout layout;assert(a733_hevc_layout(&j.plan,&layout));
+    assert(layout.visible_width==2038&&layout.visible_height==1070);
+    assert(layout.y_offset==2*2048+6&&layout.uv_offset==2048*1088+2048+6);
+    struct a733_hevc_layout rejected;
+    struct a733_hevc_plan bad=j.plan;
+    bad.right=bad.width/2-bad.left;
+    assert(!a733_hevc_layout(&bad,&rejected));
+    bad=j.plan;bad.bottom=UINT32_MAX;
+    assert(!a733_hevc_layout(&bad,&rejected));
     assert(layout.luma==2048*1088&&layout.ctbs==544&&layout.bytes[HEVC_MV0]==90112);
     for(unsigned i=0;i<HEVC_BUFFERS;++i)
         j.buffers[i]=(struct a733_hevc_span){0x20000000+i*0x400000,layout.bytes[i]};
@@ -187,7 +195,7 @@ static void continue_hd(struct hevc_model *m,struct a733_hevc_platform *platform
     struct a733_hevc_plan last;
     assert(a733_hevc_parse(clip+third,n-third,0,workspace,sizeof(workspace),&run.job.plan,&last));
     assert(last.first_slot==1&&last.reference_poc==2&&last.pictures[0].poc==3);
-    free(clip);puts("PASS 2048x1080 P/P after IDR/P, preceding reference only, aligned NV12, bounded motion vectors");
+    free(clip);puts("PASS 2048x1080 cropped to 2038x1070 P/P after IDR/P, preceding reference only, aligned NV12, bounded motion vectors");
 }
 int main(int argc,char **argv)
 {

@@ -198,17 +198,18 @@ int a733_g2d_convert_commands(void *memory,size_t capacity,const struct a733_g2d
     const uint32_t w=c->w,h=c->h,ow=c->ow,oh=c->oh;
     const int32_t *table=a733_g2d_csc_table(c->csc);
     const int planar=c->format==A733_G2D_YUV420_PLANAR;
+    const int yuv420=planar||c->format==A733_G2D_NV12;
     const int packed=c->format-A733_G2D_YUV422_PACKED_FIRST<=A733_G2D_YUV422_PACKED_LAST-A733_G2D_YUV422_PACKED_FIRST;
-    if((!packed&&!planar&&c->format!=A733_G2D_YUV422_SP_A&&c->format!=A733_G2D_YUV422_SP_B)||c->out_format>7||!table||
+    if((!packed&&!yuv420&&c->format!=A733_G2D_YUV422_SP_A&&c->format!=A733_G2D_YUV422_SP_B)||c->out_format>7||!table||
        !a733_g2d_mixer_valid(w,h,ow,oh)||(c->sx&1)||
        (packed&&((w&1)||w>A733_G2D_VSU_MAX_INPUT||c->chroma||c->chroma_stride))||
        ((c->luma|c->chroma|c->cr|c->output|c->luma_stride|c->chroma_stride|c->output_stride)&3))return 0;
-    if(planar?(c->sy&1):c->cr)return 0;
-    /* g2d_vlayer_set (g2d_ovl_v.c 276-324) halves both coordinates for planar 4:2:0.
+    if((yuv420&&(c->sy&1))||(!planar&&c->cr))return 0;
+    /* g2d_vlayer_set (g2d_ovl_v.c 276-324) halves both coordinates for 4:2:0.
      * Explicit addresses go directly to the layer. The single-buffer adapter
      * in g2d.c 334-337 swaps offsets and does not describe our YU12 layout. */
     const uint64_t luma=origin(c->luma,c->luma_stride,c->sx,c->sy,w,h,packed?2:1);
-    const uint32_t cx=c->sx/2,cy=planar?c->sy/2:c->sy,crop_w=(w+1)/2,crop_h=planar?(h+1)/2:h;
+    const uint32_t cx=c->sx/2,cy=yuv420?c->sy/2:c->sy,crop_w=(w+1)/2,crop_h=yuv420?(h+1)/2:h;
     const uint64_t chroma=packed?0:origin(c->chroma,c->chroma_stride,cx,cy,crop_w,crop_h,planar?1:2);
     const uint64_t cr=planar?origin(c->cr,c->chroma_stride,cx,cy,crop_w,crop_h,1):0;
     const uint64_t out=origin(c->output,c->output_stride,c->dx,c->dy,ow,oh,4);
@@ -244,7 +245,7 @@ int a733_g2d_convert_commands(void *memory,size_t capacity,const struct a733_g2d
     v->ovl_mem_low_addr0=(uint32_t)luma;v->ovl_mem_low_addr1=(uint32_t)chroma;
     if(planar){v->ovl_mem_pitch2=c->chroma_stride;v->ovl_mem_low_addr2=(uint32_t)cr;}
     v->hor_down_sample0.dwval=hd0;v->hor_down_sample1.dwval=hd1;
-    v->ver_down_sample0.dwval=vd;v->ver_down_sample1.dwval=planar&&vd?(midh<<15)|((h+1)>>1):vd;
+    v->ver_down_sample0.dwval=vd;v->ver_down_sample1.dwval=yuv420&&vd?(midh<<15)|((h+1)>>1):vd;
     /* g2d_vsu_para_set, the 4:2:2 semi-planar case (g2d_scal.c 270-312, 361-383, 453-475): the scaler on with the
      * coefficient access and the YUV filter type, the luma steps at full rate, the chroma at half width with the
      * horizontal step register at half the luma's, Lanczos banks for both horizontal filters and the vertical one,
@@ -255,10 +256,10 @@ int a733_g2d_convert_commands(void *memory,size_t capacity,const struct a733_g2d
     vs->y_hor_step.dwval=hstep<<1;vs->y_ver_step.dwval=vstep<<1;
     /* For 4:2:0 g2d_scal.c 384-404 halves the vertical chroma step too.
      * Lines 453-463 write 0xfffc0000 despite the different phase in the comment. */
-    const uint32_t ch=planar?(midh+1)/2:midh;
+    const uint32_t ch=yuv420?(midh+1)/2:midh;
     vs->c_ch_size.dwval=(cw-1)|((ch-1)<<16);
-    vs->c_hor_step.dwval=hstep;vs->c_ver_step.dwval=planar?vstep:vstep<<1;
-    if(planar)vs->c_hor_phase.dwval=vs->c_ver_phase.dwval=UINT32_C(0xfffc0000);
+    vs->c_hor_step.dwval=hstep;vs->c_ver_step.dwval=yuv420?vstep:vstep<<1;
+    if(yuv420)vs->c_hor_phase.dwval=vs->c_ver_phase.dwval=UINT32_C(0xfffc0000);
     memcpy(vs->vs_y_ch_hor_filter_coef,lan2coefftab32_full+fir_coef(hstep),32*4);
     memcpy(vs->vs_c_ch_hor_filter_coef,lan2coefftab32_full+fir_coef(hstep>>1),32*4);
     memcpy(vs->vs_y_ch_ver_filter_coef,packed?linearcoefftab32:lan2coefftab32_full+fir_coef(vstep),32*4);
