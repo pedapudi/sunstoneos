@@ -34,7 +34,9 @@ returned to FEL. Port 3-1 verified `disable=display` on a RAM boot. QEMU verifie
 disabling the four boot-selectable groups removes four tasks. Use `lsdev`
 to check boot policy, service activation and instance admission separately.
 The [device model](os-device-services.md#device-model) explains what each
-field means. Host checks cover that output. Reading `boot.txt` from a physical card remains untested.
+field means. Host checks cover that output. Reading `boot.txt` from a physical card
+remains untested. Plan how to remove a temporary file first. The local
+USB console has no filesystem binding.
 
 ## Device integration
 
@@ -120,7 +122,10 @@ file across reset and booted slot B (`ssh-shell`) on request. USB was
 ready in 6.088 s. The console answered `info` and `net` and returned to FEL.
 Slot A holds `hello-compute`. The [8 MiB layout](boot-slots.md#card-layout)
 fits two 16 MiB slots inside the 68 MiB reservation. No Wi-Fi settings
-or login were provisioned.
+or login were provisioned. The installed image predates slot reporting.
+On a new build, `info diag/boot-timeline` can identify the running slot
+and generation when the loader supplies them. This does not confirm
+application health or roll back a failed deployment.
 On 3-1 the [USB hub](status/usb.md) `17ef:103a` draws power from the board.
 It has no external supply despite reporting self power. The [USB2 budget](usb2-host.md#bus-powered-hubs-stay-within-the-upstream-current-budget)
 covers its 100 mA controller and four external sockets. Port 3 admitted the
@@ -217,8 +222,9 @@ processed live VGA at 60 fps with automatic exposure selected. The
 [longest frame](status/latency.md) took 4.028 ms from the DMA completion
 interrupt. All 60,000 commands matched replay and reached RAM within
 80.292 µs. The GPU checked 540,984 jobs. In a
-[separate run](status/latency.md) on 3-1 all 1,800 results on saved
-1080p scenes matched the simulator. Check [USB input](../apps/vision-control/README.md#use-a-usb-webcam)
+[replay on 3-1](status/latency.md), a supervised worker committed all
+60,000 commands within 80.75 µs each. All 1,800 results on saved 1080p
+scenes matched the simulator. Physical stall detection remains open. Check [USB input](../apps/vision-control/README.md#use-a-usb-webcam)
 with a 1080p MJPEG webcam on TYPEC24. Measuring recognition accuracy
 requires a model with documented classes and labeled inputs.
 
