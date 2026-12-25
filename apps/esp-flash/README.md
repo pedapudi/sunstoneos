@@ -1,86 +1,50 @@
 # Flash an Espressif microcontroller over USB serial
 
-Status: implemented, host-tested against a model of the ESP32-S3 loader, and qualified on board 3-3 with an ESP32-S3
-on USB-Serial-JTAG (see "Board results"). Other Espressif chips are untested on a board.
+Status is implemented, host-tested against a model of the ESP32-S3 loader, and qualified on board 3-3 with an ESP32-S3 on USB-Serial-JTAG ([Board results](#board-results)). Other Espressif chips remain untested on hardware.
 
-This directory holds two things:
+This directory contains two layers.
 
-- **espflash**, a component that any SunstoneOS application can link. It writes a set of flash regions to an Espressif
-  chip attached to a USB host port, checks every region's MD5 on the chip and resets the chip into the new firmware. A
-  robot application uses it to update a peripheral microcontroller in the field.
-- **esp-flash**, an application built on the component. It reads a package of regions from its input file
-  `/input/package`, flashes it, captures the new firmware's console output and returns a report.
+- **espflash** is an application-linkable C component (`espflash.h`) that writes flash regions to an Espressif microcontroller attached over USB host serial, verifies every region's MD5 checksum on the chip, and resets into the new firmware.
+- **esp-flash** is a standalone application (`main.c`) that reads a packaged image from `/input/package`, flashes it through `espflash`, captures post-reset console output, and publishes a structured report.
 
-The component drives Espressif's
-[esp-serial-flasher](https://github.com/espressif/esp-serial-flasher) 2.1.0 (Apache-2.0), pinned in `sources.lock.json`
-and fetched with `tools/fetch-sources.py esp-serial-flasher`. `espflash_port.c` implements its port layer on the
-SunstoneOS USB serial class. The OS contains no flashing code.
+The component wraps Espressif's [esp-serial-flasher](https://github.com/espressif/esp-serial-flasher) 2.1.0 (Apache-2.0), pinned in `sources.lock.json` and fetched via `tools/fetch-sources.py esp-serial-flasher`. `espflash_port.c` implements its transport port on the SunstoneOS USB serial class. The OS core contains no flashing logic.
 
 ## What the component does
 
-`espflash_connect` performs these steps, in order, and stops at the first failure:
+`espflash_connect` runs eight steps in order and stops on the first error.
 
-1. Waits for a USB serial device whose vendor and product ID a part entry declares (0x303a:0x1001 is the ESP32-S3's
-   built-in USB-Serial-JTAG). When the caller names a MAC, the device's USB serial number must carry that MAC. A
-   mismatch is refused before the device is reset.
-2. Resets the chip into ROM download mode with the USB-Serial-JTAG line sequence (DTR, DTR+RTS, RTS, none), waits for
-   the device to enumerate again and synchronizes with the ROM loader.
-3. Reads the chip ID and refuses a chip that differs from the one the caller named, or one that no part entry
-   describes.
-4. Reads the security information and the eFuse words, and refuses secure download mode, secure boot and flash
-   encryption. These chips would not run a plaintext, unsigned image, and changing their state needs eFuse writes,
-   which the component cannot make: the eFuse module of esp-serial-flasher is not compiled.
-5. Reads the MAC from eFuse and compares it with the caller's.
-6. Disables the RTC and super watchdogs, which otherwise reset the chip in download mode over USB-Serial-JTAG (the same
-   register writes esptool makes), and loads the part's flasher stub.
-7. Reads the flash size from the SPI flash ID.
-8. Resets the flash chip with the JEDEC software reset (0x66, then 0x99), as esptool does when it attaches the flash. A
-   chip reset leaves the flash as the old firmware set it. ESP-IDF's high-performance mode with changed dummy cycles
-   (SPI_FLASH_HPM_DC, used by mimus) then makes the ROM misread a DIO-mode bootloader, and the new firmware does not
-   boot ("Invalid image block, can't boot").
+1. Wait for a USB serial device whose Vendor ID and Product ID match a known part entry (`0x303a:0x1001` for the ESP32-S3 built-in USB-Serial-JTAG). If the caller specifies a Media Access Control (MAC) address, verify that the USB serial string matches before resetting the device.
+2. Pulse Data Terminal Ready (DTR) and Request to Send (RTS) in the USB-Serial-JTAG download-mode sequence (DTR, DTR+RTS, RTS, none), wait for re-enumeration, and synchronize with the mask-ROM bootloader.
+3. Read the chip ID and refuse an unexpected or unsupported chip.
+4. Read security information and one-time programmable eFuse words, refusing secure download mode, secure boot, or flash encryption. Unsigned plaintext writes would fail to boot, and `component.cmake` omits the upstream eFuse module so no eFuse write can be linked.
+5. Read the MAC address from eFuse and compare it against the caller's target MAC if specified.
+6. Disable the Real-Time Clock (RTC) and super watchdogs (matching `esptool`) so download mode does not reset mid-transfer, then upload the chip's RAM flasher stub.
+7. Detect flash capacity from the Serial Peripheral Interface (SPI) flash ID.
+8. Issue a JEDEC software reset (`0x66`, then `0x99`) to the flash chip. A chip reset alone leaves external flash in whatever mode prior firmware configured, and ESP-IDF high-performance mode with custom dummy cycles (`SPI_FLASH_HPM_DC`, used by mimus) causes the ROM to misread a Dual I/O (DIO) bootloader (`Invalid image block, can't boot`).
 
-`espflash_write` then checks the regions as a set before it writes anything. Each region must be non-empty, start on a
-4 KiB sector and have a size that is a multiple of 4 bytes. Regions must not overlap once rounded out to whole sectors,
-since erasing one would erase part of another. Every region must end within the detected flash. It then writes each
-region and compares the chip's MD5 of the written range with the region's MD5.
+`espflash_write` validates all regions before erasing any sector. Each region must be non-empty, 4 KiB sector-aligned, 4-byte word-sized, non-overlapping after rounding up to full 4 KiB erase sectors, and within detected flash capacity. It then writes each region and compares the chip's on-device MD5 against the region's expected MD5.
 
-`espflash_run` resets the chip into its flash firmware. A chip whose USB serial port is part of the chip may keep its
-USB connection through the reset (the ESP32-S3's USB-Serial-JTAG does) or enumerate again; either attachment will do.
+`espflash_run` resets the chip into its flash firmware and accepts either a retained USB connection (as on ESP32-S3 USB-Serial-JTAG) or fresh enumeration.
 
-Each call returns an `enum espflash_status` (0 is success). Nothing prints. `struct espflash_report` records the chip,
-its revision, MAC, flash size, the USB identity, connection and reset times, and for each region its status, attempts,
-write time and verify time. A failure records the esp-serial-flasher error code behind it.
+Every API function returns an `enum espflash_status` (`ESPFLASH_OK` is 0) and prints nothing. `struct espflash_report` captures chip identity, revision, MAC, flash size, USB VID/PID, connection and reset durations, per-region status, attempts, write and verify times, and the underlying `esp-serial-flasher` error code on failure.
 
 ### Recovery
 
-- **Lost or corrupted packet.** esp-serial-flasher sends a block up to three times with the same sequence number.
-- **Device stops taking data.** The host sets no deadline on a transfer, because a device may NAK while it is busy,
-  for example while the stub erases flash. The port's deadline is the operation's own timeout (below). When it passes,
-  the port cancels its pending write or line-control request and the loader resends the block with the same sequence
-  number on the same connection. A region whose blocks keep failing starts again from its begin command.
-- **Device drops off the bus** (a power loss or an unplug; the identity reads no device or a new attachment number).
-  The port waits for the device to enumerate again, the
-  component re-synchronizes through ROM download mode, and the region is rewritten from its start. A region gets three
-  attempts.
-- **Device does not return** within 5.15 s, the USB 2.0 bound for attach debounce, port reset and one request. The
-  call fails with `ESPFLASH_NO_DEVICE`. Flash may hold a partial image, but the ROM loader is in mask ROM and is always
-  reachable over USB-Serial-JTAG, so a later run completes the write.
-- **MD5 mismatch with no drop.** The component reports `ESPFLASH_MD5` without retrying, since the same bytes would
-  produce the same result.
+- **Corrupted or lost packet.** `esp-serial-flasher` retries a block up to three times with the same sequence number.
+- **Stalled write.** The USB host sets no per-packet deadline because the chip may NAK while erasing flash. Instead, the port applies the operation timeout below, cancels the stalled write or line-control request on expiry, and lets the loader resend the block. Persistent block failures restart the region from its begin command.
+- **Bus disconnect.** If the device drops off the bus (power loss or unplug, indicated by no device or a new attachment number), the port waits for re-enumeration, re-synchronizes in ROM download mode, and rewrites the region from offset 0. Each region gets up to three attempts.
+- **Missing device.** If the device fails to return within 5.15 s (the USB 2.0 bound for attach debounce, port reset, and one request), the call fails with `ESPFLASH_NO_DEVICE`. Mask ROM remains reachable over USB-Serial-JTAG for a later retry.
+- **MD5 mismatch without disconnect.** Returns `ESPFLASH_MD5` immediately without retrying.
 
-Firmware that must survive a power loss during an update should use two OTA application slots, or keep its factory
-application intact and write it last, so that a cut-off update still leaves a bootable application and the ROM loader
-is never the only way back.
+Firmware requiring power-loss tolerance during field updates should use dual Over-the-Air (OTA) application slots or keep a factory slot intact and write it last.
 
 ### Timeouts
 
-Timeouts follow esptool 5.4, which sizes them from SPI NOR erase and program times: 40 s per MB erased and written,
-8 s per MB hashed, and never less than 3 s. A compressed block's timeout includes the sectors the stub may erase
-before writing it. `espflash_timeout_ms(ms_per_mb, bytes)` computes the rule.
+Timeouts match `esptool` 5.4 bounds for SPI NOR erase and program rates. Erase and write allow 40 s per MB, MD5 verification allows 8 s per MB, and the minimum timeout is 3 s. Compressed blocks account for the maximum sectors the stub may erase before writing. `espflash_timeout_ms(ms_per_mb, bytes)` implements this formula.
 
 ## Linking the component
 
-Include `component.cmake`, then add its sources, include directories and definitions to the application:
+Include `component.cmake` and add its variables to your application target. Every OS image links the USB serial service, which starts the USB host on the first serial call. `ESPFLASH_DEFINITIONS` disables upstream library logging and renames its MD5 symbols so they do not collide with the OS core's Wi-Fi MD5 implementation.
 
 ```cmake
 include("${SUNSTONE_SOURCE_ROOT}/apps/esp-flash/component.cmake")
@@ -90,17 +54,13 @@ add_sunstone_application(my-robot
 target_compile_definitions(my-robot PRIVATE ${ESPFLASH_DEFINITIONS})
 ```
 
-Every OS image links the USB serial service, which starts the USB host on the application's first USB serial call. The
-definitions compile out the library's logging and rename its MD5 functions, which
-would otherwise collide with the MD5 that the OS core links for Wi-Fi.
-
-A minimal use:
+Minimal application example (keep `struct espflash_port` static because its transmit buffers take about 9 KB).
 
 ```c
 #include "espflash.h"
 #include "espflash_port.h"
 
-static struct espflash_port port;          /* about 9 KB of transmit buffers: keep it off the stack */
+static struct espflash_port port;
 
 int update_mcu(const uint8_t *image, size_t bytes, const uint8_t md5[16])
 {
@@ -112,19 +72,17 @@ int update_mcu(const uint8_t *image, size_t bytes, const uint8_t md5[16])
     struct espflash_target target = {.chip = "esp32s3", .mac = NULL};
     espflash_port_init(&port);
     int status = espflash_connect(&flash, &port, &target, &report);
-    if(status == ESPFLASH_OK) status = espflash_write(&flash, &region, 1);
-    if(status == ESPFLASH_OK) status = espflash_run(&flash);
+    if (status == ESPFLASH_OK) status = espflash_write(&flash, &region, 1);
+    if (status == ESPFLASH_OK) status = espflash_run(&flash);
     return status;
 }
 ```
 
-Images must be padded to a multiple of 4 bytes, and the MD5 covers the padded bytes. `package.py` does both.
+Pad images with `0xFF` to a 4-byte boundary and compute MD5 over the padded bytes. `package.py` handles both.
 
 ### Region sources
 
-A region reads its stored bytes through `struct espflash_source`, a read callback with a context. Bytes in memory use
-`espflash_memory_source`; the esp-flash application reads its input file into memory first. A file on the volume can
-also be read in place through the storage service's file calls (`include/sunstone_storage.h`):
+Regions pull bytes through `struct espflash_source`, a read callback with an opaque context. In-memory buffers use `espflash_memory_source`. To stream directly from a microSD file via `include/sunstone_storage.h`, provide a callback like the one below.
 
 ```c
 static int volume_read(void *context, uint32_t pos, void *buffer, uint32_t bytes)
@@ -136,109 +94,54 @@ static int volume_read(void *context, uint32_t pos, void *buffer, uint32_t bytes
 
 ### Compressed regions
 
-A zlib region stores one zlib stream of the image. The stub inflates it on the chip, which cuts the transfer for
-firmware images by about a third. The region also carries the block size it is sent in and the largest output any one
-block inflates to. `package.py` computes both, and they bound the per-block timeout. For random data zlib adds about
-0.03% to the transfer, so compressed regions are the default for every image.
+A zlib region stores a single level-9 zlib stream that the flasher stub inflates on the microcontroller, reducing typical firmware transfer size by about one-third while adding only 0.03% overhead on random data. Compressed regions are therefore the default. `package.py` records the block size and maximum per-block inflated size (`inflate_max`) so the host can compute safe per-block timeouts.
 
 ### Adding a chip
 
-Per-part facts live in `espflash_parts.c`: the part name, the esp-serial-flasher chip ID, the flasher stub, the USB
-vendor and product ID, the register writes made after connecting, and the eFuse read registers and masks for secure
-boot and the flash-encryption count. A variant that esp-serial-flasher supports needs one more entry and its stub
-source in `component.cmake`. Only the ESP32-S3 entry exists.
+Per-part parameters live in `espflash_parts.c` (name, `esp-serial-flasher` chip ID, stub pointer, USB VID/PID, post-connect register writes, and eFuse secure-boot and encryption registers). Supporting another chip already handled by `esp-serial-flasher` requires adding one table entry and its stub source in `component.cmake`. Only ESP32-S3 is currently configured.
 
 ## The esp-flash application
 
-The application reads one input file, `/input/package`, into memory it takes for it. `package.py` builds it from images
-on the host, and the run passes it as `tools/board.py run IMAGE --input package=out.espf`:
+Build with `SUNSTONE_A733_OS=ON` and `SUNSTONE_APPLICATION=esp-flash` (target `sunstone-a733-os-esp-flash`). The application reads `/input/package` into ledger memory, flashes it, and optionally checks post-reset console output.
 
-```
+Build a package with `package.py` and submit it via `tools/board.py run IMAGE --input package=out.espf`.
+
+```sh
 python3 apps/esp-flash/package.py out.espf --flash-args BUILD/flash_args --chip esp32s3 \
     --console-ms 3000 --send VER --expect "OK VER"
 ```
 
-- `--flash-args` reads an ESP-IDF `flash_args` file; `--region OFFSET=FILE` adds a region.
-- `--mac` limits the package to one device. `--raw` stores regions uncompressed. `--identify` builds a package with no
-  regions, which identifies and resets the chip only.
-- `--interrupt-after BYTES` is fault injection for qualification. The application stops writing after reading BYTES
-  stored bytes, resets the chip into its partly written flash and reports the write stage as interrupted. A later run
-  of a normal package must complete.
-- After the reset into the new firmware, the application captures the console for `--console-ms` milliseconds,
-  sends each `--send` line (`~MS` waits instead; `!reset` resets the chip into its firmware again) and records which
-  `--expect` strings appeared. The console follows the device if it leaves the bus and enumerates again, as after a
-  watchdog reset. A second reset shows whether a firmware that went quiet still has a working USB link: the ROM's
-  boot log arrives if it does.
+- `--flash-args` imports `(offset, file)` pairs from an ESP-IDF build, and `--region OFFSET=FILE` adds individual regions.
+- `--mac` restricts flashing to one MAC address. `--raw` disables zlib compression. `--identify` builds a zero-region package that identifies and resets the chip only.
+- `--interrupt-after BYTES` injects a fault by aborting reads after `BYTES` stored bytes, resetting into partial flash, and reporting a write-stage failure so recovery can be verified on a subsequent normal run.
+- After resetting into firmware, the application captures console text for `--console-ms` milliseconds, sends each `--send` line (`~MS` pauses, `!reset` resets into firmware again), and matches `--expect` substrings against the full received stream. The console phase follows re-enumeration (such as after a watchdog reset).
 
-`package.py` refuses a package whose regions overlap or are not sector aligned. The component checks again on the
-device, against the flash size the chip reports.
+`package.py` rejects overlapping or unaligned regions on the host, and the component repeats all checks against live flash size on the device.
 
-The result record holds the stage reached, the status, the espflash report, the USB link as the console phase left it
-and up to 63 KiB of console text. Expectations are matched against everything received, kept or not. The link part tells
-a firmware that went quiet on the same connection from one that left the bus: the identity at the end (VID:PID, whether
-the serial number is unchanged), the attachments, drops and cancelled requests during the console phase, failed
-line-control and receive calls, the lines the device did not take, the class's record of endpoint halts it recovered
-(count, last completion code, endpoint and state), and when the first and last bytes arrived after the reset. The
-application releases any receive lease it holds before it finishes.
-
-`host.py` decodes it: `python3 apps/esp-flash/host.py result.bin`. Its `failures()` lists a stage short of the end, a
-region that failed and each unmet expectation.
-
-Build the image with `SUNSTONE_A733_OS=ON` and `SUNSTONE_APPLICATION=esp-flash`; the target is `sunstone-a733-os-esp-flash`.
+The binary result (`struct result` in `main.c`) holds the reached stage, status, `espflash_report`, post-console USB link telemetry (final VID/PID, serial-number continuity, attachments, drops, cancellations, failed transfers, recovered endpoint halts, and first/last byte timestamps), and up to 63 KiB of console text. The application releases any held receive lease before exit. Decode results with `python3 apps/esp-flash/host.py result.bin`.
 
 ## Board results
 
-Board 3-3, an Orange Pi with an A733, has a Seeed XIAO ESP32-S3 Sense (camera detached) on its USB-C host port. Each
-run below is a board-queue entry; its record holds the console text and the link record.
+Runs used Orange Pi Zero 3W board 3-3 connected over its USB-C host port to a Seeed XIAO ESP32-S3 Sense (camera detached). Each ID below is a board-queue entry.
 
-- **Two programs with different layouts.** Mimus's speech-recognition firmware (bootloader, partition table,
-  application and a 7.4 MB model at 0xd0000) wrote and passed its MD5 checks in about 41 s (entry
-  1796809093718794892-4f3b2ab2). An ESP-IDF counter program (application at 0x20000) wrote over it in 1.6 s and ran
-  (1796809952799172101-3d1b929f), once the component reset the flash chip after connecting.
-- **An interrupted write.** A write stopped 3,000,000 stored bytes into the model left the bootloader and application
-  intact (1796811835285410900-8181862b). Mimus booted, found the model's checksum wrong ("no model: kCrcMismatch")
-  and kept answering its console (1796811977423415128-b84640a6). A full rewrite through ROM download mode recovered
-  the chip (1796810266533320890-dc3698b6).
-- **USB link.** The host's bulk IN endpoint halts on transaction errors while mimus tunes its PSRAM timing at boot.
-  With halt recovery in the USB host, each mimus boot shows two recovered halts and the console continues
-  (1796811775041400189-41e5cab9).
-- **Microphone.** With mimus restored (model loaded, checksums correct), two STAT readings 4 s apart showed 179,200
-  and 243,200 samples at 15,986 Hz with no overruns (1796812250858247192-776ccf75). Two 0.5 s audio captures through
-  mimus's STREAM command decoded to 8,000 samples each with an RMS of 10 to 11 counts about the DC offset and peaks of
-  31 to 39 counts, about -70 dBFS (1796812307981604529-fe838f0c). The microphone delivers samples at its rate; no
-  sound was played to it, so these figures are the room's noise floor.
+- **Two firmware layouts.** Mimus firmware (bootloader, partition table, application, and 7.4 MB model at `0xd0000`) flashed and passed MD5 checks in about 41 s (`1796809093718794892-4f3b2ab2`). An ESP-IDF counter firmware (application at `0x20000`) overwrote it in 1.6 s and booted cleanly (`1796809952799172101-3d1b929f`) once the JEDEC flash reset was added.
+- **Interrupted write recovery.** Aborting 3,000,000 stored bytes into the model left bootloader and application intact (`1796811835285410900-8181862b`). Mimus booted, reported `no model: kCrcMismatch`, and answered console commands (`1796811977423415128-b84640a6`). A subsequent normal package recovered the chip through ROM download mode (`1796810266533320890-dc3698b6`).
+- **USB halt recovery.** Bulk-IN endpoint halts occur during mimus PSRAM timing calibration at boot. With USB host halt recovery enabled, each boot recovered two halts and preserved console output (`1796811775041400189-41e5cab9`).
+- **Microphone verification.** After restoring mimus, two `STAT` queries 4 s apart reported 179,200 and 243,200 samples at 15,986 Hz with zero overruns (`1796812250858247192-776ccf75`). Two 0.5 s `STREAM` captures decoded to 8,000 samples each at the room noise floor (RMS 10 to 11 counts around DC offset, peaks 31 to 39 counts, about -70 dBFS, `1796812307981604529-fe838f0c`).
 
-Two runs failed in the OS and returned no result: a USB shutdown wait at return (1796810436316088341-ab725f6e), and a
-thermal-owner clock failure during a console phase that carried STREAM audio (1796812119762570071-958c0ace).
+Two earlier OS-level failures returned no application result. One stalled in a USB shutdown wait (`1796810436316088341-ab725f6e`), and one hit a thermal-owner clock fault during a `STREAM` capture (`1796812119762570071-958c0ace`).
 
 ## What the USB serial class provides
 
-The port selects a single identified serial function and sends writes and DTR/RTS requests to its attachment number.
-It releases receive buffers from other ports without decoding them. After a disconnect it accepts a new attachment
-only if the vendor ID, product ID, nonempty serial number, hub path and interface number match the original device.
+The port binds to one identified serial function and addresses writes and DTR/RTS requests to its attachment number while releasing buffers from other ports unread. After a disconnect, it accepts a replacement attachment only if VID, PID, non-empty serial string, hub path, and interface number match the original device.
 
 ## Host check
 
-`checks/esp-flash.py` compiles the application, the component and esp-serial-flasher unmodified, with address and
-undefined-behaviour sanitizers, against `checks/esp-flash-model.c`. The model stands in for the USB serial class and,
-behind it, an ESP32-S3: the ROM loader, the stub, 8 MB of flash and a firmware that echoes console lines. Its header
-lists the references it follows and how sure it is of each.
-
-The check writes two layouts (an ESP-IDF layout with bootloader, partition table, application and data partition,
-compressed and raw; and a merged image with a data region at 2 MiB) and an identify-only package. It recovers from a
-packet corrupted in transit, from a power loss in the middle of a region, and from an unplug followed by a rerun on the
-half-written chip. It resets flash left in high-performance mode, so the new firmware boots. Its console follows a
-firmware whose watchdog resets the chip and enumerates it again. It requires the expected refusal for a block written
-wrongly (MD5), a region past the end of flash, overlapping regions, an unaligned region, the wrong chip, the wrong MAC,
-secure boot, flash encryption and secure download mode. No run may write an eFuse register.
+`checks/esp-flash.py` builds the application, component, and unmodified `esp-serial-flasher` with AddressSanitizer and UndefinedBehaviorSanitizer against `checks/esp-flash-model.c` (modeling the USB serial class, ESP32-S3 ROM loader, stub, 8 MB flash, and echoing firmware). It exercises ESP-IDF (compressed and raw), merged, and identify-only packages, recovers from corrupted packets, mid-region power loss, unplugs, high-performance flash mode, and firmware watchdog resets, and verifies refusal of MD5 errors, out-of-bounds, overlapping, or unaligned regions, wrong chip or MAC, secure boot, flash encryption, secure download mode, and any eFuse write.
 
 ## Findings in esp-serial-flasher 2.1.0
 
-- `esp_loader_get_security_info` derives `flash_encryption_enabled` from the key-purpose bits. Flash encryption is
-  enabled when SPI_BOOT_CRYPT_CNT has an odd number of bits set. The component reads that count from eFuse itself.
-- The library does not reset the flash chip after attaching it, as esptool does, and keeps its SPI flash command
-  function private. The component sends the reset through the same SPI1 user-command registers itself.
-- When flash-size detection fails, the library falls back to 2 MB without reporting it. The component detects the
-  size first and stores it, so the region checks use the size the chip reports.
-- `esp_loader.c` shifts 1 into the sign bit of an `int` when it builds the SPI command register. C leaves that
-  undefined; target compilers produce the intended value. The host check disables only that sanitizer check.
+- `esp_loader_get_security_info` derives `flash_encryption_enabled` from key-purpose bits instead of `SPI_BOOT_CRYPT_CNT` parity (odd bit count). `espflash` reads `SPI_BOOT_CRYPT_CNT` from eFuse directly.
+- Upstream does not issue a JEDEC flash reset after attaching and keeps its SPI command helper private. `espflash` drives the SPI1 user-command registers directly.
+- Upstream silently defaults to 2 MB when flash-size detection fails. `espflash` detects and stores flash size itself before checking region bounds.
+- `esp_loader.c` shifts `1` into the sign bit of a signed `int` when building the SPI command register (undefined behavior in C, though target compilers emit the expected bitmask). The host check suppresses only that sanitizer check.

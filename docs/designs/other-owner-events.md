@@ -1,116 +1,25 @@
 # Application completion waits for published events
 
-Status: implemented and host-tested. Physical validation remains open.
+Status is **implemented and host-tested**, with `apps/event-waits` board records in [`docs/evidence/other-owner-events.jsonl`](../evidence/other-owner-events.jsonl). Physical USB return, SDIO interrupt, and hardware idle-power qualification remain open.
 
-The application's main task waits for GPU peer completion, USB diagnostic
-readiness and USB application-buffer retirement with its registered precise
-deadline. The waiter rechecks the completion predicate
-after registering its notification slot, which closes the publication race.
+## Application waits and `ss_wait_until`
 
-GPU peer completion publishes its release flag before waking the main task.
-Each newly observed USB diagnostic checkpoint wakes the main task. The USB
-buffer broker publishes one retirement notification after its final lease
-release. A completed transfer, controller halt or application exit alone cannot
-retire a borrowed USB buffer.
+The main task waits for GPU peer completion, USB diagnostic checkpoints, and USB application-buffer retirement using registered precise deadlines (`runtime/deadline.c`). Each waiter rechecks its predicate after registering its notification slot to close publish-vs-sleep races. GPU peers publish their release flag before notifying main, USB diagnostics notify on each new checkpoint, and the USB buffer broker publishes one retirement notification only after the final lease releases (transfer completion, controller halt, or application exit alone never retires a borrowed buffer).
 
-The host check `checks/event-misc-application.py` executes the production wait
-functions, the FreeRTOS host port and the precise deadline runtime. Its idle
-observer finds the main task blocked throughout the first second without an
-event. A publication at two seconds completes the wait. Another case publishes
-during deadline certification. The serial and GPIO cases check that the
-main task and a worker wake together only for the source they selected.
-`checks/app-usb-service.py` checks the single retirement publication after the final lease release.
+`ss_wait_until(deadline_us)` accepts an absolute microsecond timestamp in the `ss_counter_ticks() / 24` epoch (`UINT64_MAX` waits indefinitely), so preemption before entering the wait cannot drift the deadline. Relative `ss_usb_wait` calls preserve their interval contract.
 
-These checks model event producers and the clock. They do not qualify
-physical USB interrupts, GPU completion timing or idle power.
+`checks/event-misc-application.py` runs production wait functions on the host FreeRTOS port, verifying zero spurious wakes during a 1-second idle window, wake on a 2-second event, mid-certification publication, and source-specific multi-task serial/GPIO wakes. `checks/app-usb-service.py` verifies single retirement publication after final lease release.
 
-The public `ss_wait_until` accepts an absolute microsecond deadline in the
-`ss_counter_ticks()/24` epoch; `UINT64_MAX` waits without a deadline.
-Preemption between a caller's clock observation and the wait cannot move the
-deadline. Relative `ss_usb_wait` calls retain their interval contract.
+<a id="background-measurement-sleeps-use-their-declared-time"></a>
 
-## Periodic invalidations use absolute deadlines
+## Periodic TLBI and background-load timers
 
-The optional translation lookaside buffer measurement task derives its period
-in microseconds from the configured period and waits on the precise deadline
-facility. A notification before the deadline cannot issue an invalidation early.
-The control form executes the same cadence with no invalidation instruction.
-The public measurement snapshot in `include/sunstone_tlbi.h` reports its form,
-declared period, wake count and instruction costs without exposing OS storage.
+- **Periodic TLBI (`include/sunstone_tlbi.h`).** The optional Translation Lookaside Buffer Invalidation measurement task wakes on absolute microsecond deadlines so early notifications cannot trigger premature invalidations. Its control form (`SUNSTONE_TLBI_ISSUER=0`) preserves the exact cadence with zero invalidations. `checks/event-misc-tlbi.py` verifies blocking at 5 ms, two 10 ms periods by 21 ms, phase retention after a delayed alarm, and failure under a tick-polling mutation.
+- **Background CPU load (`include/sunstone_bg_count.h`).** All 24 worker tasks register deadline slots for staggered starts and 1–6 ms sleeps (while retaining counter-bounded busy loops for synthetic CPU bursts). Stop publishes the stop flag before notifying each worker (using the runtime notification index on application-tagged tasks so application notifications stay intact), and the final worker publishes a stop acknowledgment before statistics are read. `checks/event-misc-background.py` verifies blocking, early stop cancellation, and failure under tick polling.
 
-`checks/event-misc-tlbi.py` runs that control form with a 10 ms period. It checks
-that the owner remains blocked at 5 ms, executes two periods by 21 ms and stops
-at the next deadline after application completion. A delayed first alarm keeps
-the second period at 20 ms. A tick-paced retry mutation
-fails the check. This periodic measurement task has a declared timer event for
-every wake; it has no device interrupt source.
+[`apps/event-waits`](../../apps/event-waits/README.md) runs both fixtures natively on hardware under the [vendor operating-point sequence](cpu-top-opp.md#the-driver-and-the-vendor-sequence), verifying clocks, two 600 ms phases, all 24 worker stops, and zero control invalidations ([evidence](../evidence/other-owner-events.jsonl)).
 
-## Background measurement sleeps use their declared time
+## USB return and radio/SDIO waits
 
-The optional scheduler background load registers a deadline slot for each of
-its 24 tasks. Initial staggering and the one-to-six millisecond sleep intervals
-use absolute microsecond deadlines. Stopping the load publishes its stop flag
-before notifying every task. A task tagged with an application address space
-receives the runtime notification index, preserving the application's own index.
-The worker count comes from `include/sunstone_bg_count.h`, shared with deadline
-reservation. The final worker publishes a stop acknowledgment after a chain of
-release operations. The public measurement caller waits for that publication
-and acquires the stopped count before reading statistics.
-
-`checks/event-misc-background.py` checks an idle interval and cancellation for
-both tagged and untagged tasks. The owner remains blocked at 5 ms, and a stop
-event at 10 ms cancels its 20 ms sleep. A tick-paced retry mutation fails.
-The check excludes the load's synthetic CPU bursts, which retain their
-counter-bounded busy loop. Those bursts are measurement work rather than a
-device-completion wait.
-
-`apps/event-waits` is a returning native workload that selects both measurements.
-It verifies the CPU clocks, runs two declared background phases, waits
-for every worker to stop and records counts through the public measurement APIs.
-Its phase and stop waits use their original absolute bounds. The selected native
-image links with the declared deadline storage and public measurement calls.
-Its CPU operating points follow the [vendor operating-point sequence](cpu-top-opp.md#the-driver-and-the-vendor-sequence).
-The workload requires every worker's stop acknowledgment before reading its
-statistics. Physical validation is recorded in [the owner evidence](../evidence/other-owner-events.jsonl).
-
-## USB return waits preserve each retirement proof
-
-The USB host owner registers its deadline slot before starting. A return claim
-that precedes publication of the shared return deadline sleeps until the
-supervisor's notification.
-Type-C provider and power stop completion notify the host after their local
-restoration proves complete.
-
-An unfinished xHCI halt or GIC interrupt retirement uses a 50 µs absolute retry,
-capped by the shared return deadline. These status transitions have no separate
-completion interrupt. This uses the same retry policy as
-`apps/os/host_irq.c`; [USB host interrupt ownership](../usb2-host.md) describes
-the mask, deactivation and rearm obligations. Expiry or a failed deadline wait
-retains the failure and parks the task. The host still requires controller halt,
-interrupt retirement, buffer release, local platform restoration and both
-Type-C stop proofs before reporting completion.
-
-`checks/event-misc-usb-return.py` checks a full second with no publication event,
-an explicit publication wake and the 50 µs retirement retry. Its tick-wait
-mutation fails. `checks/os-quiesce-usb-radio.py` checks the retirement ordering
-and retained faults. Physical return qualification remains open.
-
-The USB host configuration without interrupt binding retains a normal-operation
-polling reference at a precise 1 ms cadence in `apps/os/client.c`. It has no
-idle-wake reduction and remains unqualified. The legacy USB0
-runtime in `drivers/usb/a733_usb.c` has no linked precise-deadline backend.
-Replacing either path requires its selected interrupt and timer composition;
-the host return checks do not qualify those paths.
-
-## Network and SDIO completion use a retained event binding
-
-The radio owner, which runs the network task ([network-task.md](../network-task.md)),
-blocks on notifications and precise deadlines (`board_radio_owner_wait` in
-`apps/os/board-radio.c`). The native radio binding uses INTID 194 for command,
-FIFO and card-function events. The owner preserves platform admission and waits
-through the registered deadline facility. Normal and failed shutdown require
-interrupt retirement before controller clocks close. The unbound composition,
-which has no network, retains its polling reference. The network task's
-notifications from client tasks are implemented and host-tested. Physical SDIO interrupts and the 25 MHz FIFO service margin remain
-unqualified. OS images select the generated route and notification waits,
-including the shared Bluetooth owner's earliest deadline.
+- **USB host return.** The USB host owner registers its deadline slot at startup, blocks until the supervisor publishes the shared return deadline, and waits for Type-C provider and GPIO-power stop proofs. Unfinished xHCI halt or GIC interrupt retirement polls on a 50 µs absolute deadline capped by the return deadline (matching `apps/os/host_irq.c`, [USB2 host interrupts](../usb2-host.md)), parking with retained failure on expiry. `checks/event-misc-usb-return.py` and `checks/os-quiesce-usb-radio.py` verify idle silence, publication wakes, 50 µs retries, and retirement order. The un-routed polling host path (`apps/os/client.c`, 1 ms cadence) and legacy `drivers/usb/a733_usb.c` diagnostic retain separate polling loops.
+- **Radio and SDIO.** The radio owner (`apps/os/board-radio.c`, `board_radio_owner_wait`, [network task](../network-task.md)) blocks on task notifications, client posts, shared Bluetooth deadlines, and GIC interrupt ID 194 (command, FIFO, and card-function events), retiring interrupts before closing clocks on normal or faulted stop. Physical SDIO interrupt timing and 25 MHz FIFO margin remain open.

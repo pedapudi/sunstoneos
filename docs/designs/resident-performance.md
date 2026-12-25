@@ -1,47 +1,32 @@
 # Resident CPU and accelerator performance service
 
-Status: **implemented**; **host-tested** in the recorded resident OS with eight recognition workers, admitted Cortex-A76 cores, GPU and ShuffleNet model 3. The performance service defaults to HIGH. Physical cold boot, live operating-point transitions and recovery are **open**. Host results are in [the records](../evidence/resident-performance.jsonl).
+Status is **implemented and host-tested** in the resident OS profile (eight recognition workers, Cortex-A76 cores, GPU, ShuffleNet model 3, host record `resident-performance-host-validation` in [`docs/evidence/resident-performance.jsonl`](../evidence/resident-performance.jsonl)). Coordinated resident mode switching, cold-boot recovery, and live thermal transitions on hardware remain **open** (individual bench GPU and NPU clock switches are tracked in [GPU status](../status/gpu.md) and [NPU status](../status/npu.md)).
 
-## Reuse of the resident owners and command path
+## Architecture and command path
 
-The thermal task runs `os_cpu_clock_step` and `os_perf_step`; USB0 operation 8 publishes requests and copies the 192-byte report ([performance-modes.md](performance-modes.md)). `apps/os/cpu.c` selects the performance boot sequence instead of the startup-only CPU requests, and recognition waits for `os_cpu_clock_ready`. The service defaults to HIGH; an explicit LOW selects the vendor low points. No task or service queue is required.
+The thermal task executes `os_cpu_clock_step` and `os_perf_step`, and USB0 operation 8 accepts mode requests and returns the 192-byte status report ([performance modes](performance-modes.md)) without adding any task or queue. `apps/os/cpu.c` runs the performance boot path, defaulting to `HIGH` (top speed-bin operating points in `os_cpu_perf_modes`) and switching to vendor `LOW` points on explicit request while requiring the current boot epoch (`os_boot()`) so stale USB commands cannot act after reboot. Recognition waits for `os_cpu_clock_ready`.
 
-The performance service runs on a chip whose speed bin has an entry in the mode table (`os_cpu_perf_modes`). The NPU application bounds its finite work at 60 seconds; its stopped provider accepts fresh command deadlines after that work ends and retains the ownership needed to serve those commands until the OS stops.
+## Stopped NPU retuning
 
-## Finite work and stopped provider operations
+After the finite 60-second NPU workload finishes and enters local stop, it retains its NPU domain-4 row, clock, rail, PCK, and memory tokens until OS stop so the stopped provider can serve later frequency changes.
 
-The application keeps its work deadline, startup and normal-restart deadline, thermal stop bound and immutable completion report. Local stop retains the NPU row, clock, rail, PCK and memory ownership until the OS stops; those tokens do not expire when the application's work ends.
+`a733_npu_startup_retune_until(startup, mhz, deadline_us)` applies a per-command deadline across five PLL writes and bounded lock polling (the legacy retune wrapper uses the original startup deadline). The bound bootstrap task must call it in `STOPPED` with the register window closed. Even for a same-rate request, it verifies monotonic time (`last_now`), all retained tokens, the domain-4 row, and stopped hardware state before touching any register, keeping the module gated and reset asserted throughout. Expired or invalid requests fail cleanly before writes, whereas post-write uncertainty retains resources and faults the board.
 
-The startup provider exposes the stopped-retune entry `a733_npu_startup_retune_until(startup, mhz, deadline_us)`. The older retune entry is a wrapper that uses the original startup deadline. The `_until` entry uses a command-local deadline throughout its time, lock and completion checks; it never changes the original configuration or extends an in-flight command. The register sequence is five PLL writes and a bounded lock observation.
-
-The caller must be the bound bootstrap task in STOPPED with the register window closed. Before even a same-rate success, the provider verifies fresh monotonic time, retained clock, rail and PCK tokens, the registered domain-4 row and the stopped hardware state. It preserves `last_now` across operations. Expired or invalid commands refuse before writes. Lost ownership or uncertainty after a write retains the provider and fails the board. The entry permits no restart, new inference, resource release or fault recovery.
-
-The thermal owner passes the engine's absolute RATE deadline through `os_npu_perf_retune`. The deadline is published before the request's release store and consumed after its acquire load. The request stays occupied until the matching answer is published, so the producer cannot overwrite the deadline during execution; there is one producer and at most one outstanding command. The bootstrap checks board liveness, live stopped proof and the fixed deadline before invoking the provider. An engine timeout fails the board and cannot authorize another command.
+The thermal owner passes the absolute rate deadline through `os_npu_perf_retune` using release/acquire ordering on a single-slot request/response handshake. Thermal supervision detects a stalled bootstrap via fixed transition deadlines without requiring artificial idle heartbeats.
 
 ## Operating points and thermal precedence
 
-The CPU clock owner admits operating points (both clusters up to the speed bin's top points, `a733_cpu_clock_top`), not a number of transitions: a change costs a PLL relock and a rail ramp, not an approval. The OS switches modes and restores thermal lowerings for as long as it runs. Thermal lowering of owned CPU points is always available, and a restore returns the point the cooling lowered once the readings are NORMAL again.
+The CPU clock owner admits any valid operating point up to `a733_cpu_clock_top` with no transition-count cap, lowering points on thermal throttle and restoring them once all five sensors read fresh `NORMAL`. Mode switches require fresh `NORMAL` readings. `THROTTLE` cancels pending plans once the active bounded step completes, `CRITICAL` stops the OS, and GPU thermal policy stays inside the GPU owner. Uncertain transitions invoke `board_fail`, stop watchdog renewal, and retain resources for cold recovery without automatic rollback writes.
 
-The thermal owner admits switches only with fresh NORMAL readings. THROTTLE cancels the remaining plan after the outstanding bounded owner action resolves; CRITICAL stops the OS. GPU thermal handling stays with the GPU owner. No automatic rollback writes follow an uncertain failure. An NPU retune keeps its module gated and resets asserted throughout.
+## Host figures and open work
 
-USB switches require the current boot's epoch (`os_boot()`), so an old command cannot authorize writes after a reboot. The thermal service's heartbeat covers performance-owner progress; its fixed transition deadlines detect a stalled NPU bootstrap even after the finite client's normal completion exempts that client from heartbeat requirements. An uncertain transition publishes failure, calls `board_fail` through the thermal owner, stops watchdog renewal and retains resources for qualified cold recovery. Idle service operation needs no artificial NPU heartbeat.
+Host and modeled-native validation (`resident-performance-host-validation`) covers 13 provider, 21 producer-authority, and 6 native cases (the OS mailbox path has no host check).
 
-## Qualified figures
-
-All figures are host or modeled-native results (record `resident-performance-host-validation`).
-
-| Figure | Value |
+| Metric | Value |
 | --- | --- |
-| Resident image growth over the fixed-point CPU/GPU/NPU image | 28,512 CODE bytes, 1,536 BSS bytes |
-| CODE free within the 2 MiB mapping | 732,848 bytes |
-| Device pool headroom before the uncached pool | 888,832 bytes |
-| Reused monitor | 32,456 bytes of 32 KiB |
+| Image growth over fixed-point CPU/GPU/NPU build | +28,512 B code, +1,536 B BSS (732,848 B free in 2 MiB code map, 888,832 B device-pool headroom) |
+| Reused monitor | 32,456 B of 32 KiB |
 | Modeled 852-to-492 MHz retune after 70 s | 5 writes, 65 register reads, 11 clock reads, 236 µs |
-| Same-rate success | 0 writes, 7 register reads, 5 clock reads |
-| Cases | 13 provider, 21 producer authority/admission, 6 native |
+| Same-rate retune | 0 writes, 7 register reads, 5 clock reads |
 
-No task, stack, heap allocation or model copy is added, and inference and idle ticks incur no new retune work. No host check covers the OS mailbox path.
-
-## Open work
-
-1. Physical runtime switching, thermal recovery and cold retirement.
+Open board work is qualifying live coordinated mode switches, thermal recovery, and cold retirement on hardware.

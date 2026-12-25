@@ -2,92 +2,45 @@
 
 ## Decision
 
-One image supports the board's devices by default. A fixed installation
-can [omit independent device groups](../os-image.md#choosing-device-support)
-to save image space. A shared image can skip their tasks at boot. Services
-that supply other drivers stay in the core.
+One default OS image supports all onboard devices. Fixed installations can [omit up to eight independent device groups at build time](../os-image.md#choosing-device-support) (`SUNSTONE_OMIT_RADIO`, `BLUETOOTH`, `GPU`, `NPU`, `DISPLAY`, `CAMERA`, `PCIE`, `DEINTERLACE`), and shared images can skip the four boot-selectable groups (`display`, `camera`, `pcie`, `deinterlace`) via `boot.txt`. Core services required by other drivers always stay linked.
 
-- **Core services start at boot** and **optional services start on the
-  application's first open or call** (`OS_SERVICE_ROWS` in
-  [apps/os/os-services.h](../../apps/os/os-services.h);
-  [services](app-abi.md#services-start-at-boot-or-at-first-use)). An optional
-  service touches its hardware only after its open. The four selectable
-  groups register their providers before the scheduler starts. The storage
-  owner launches enabled tasks after reading `boot.txt`. Missing hardware
-  fails the open.
-- **Board facts are compile-time constants** of the board port
-  ([include/a733_board.h](../../include/a733_board.h)), each with its source.
-  Drivers configure the hardware from them.
-- **Parameters come with the open.** The NPU's slots and graph bounds
-  (`ss_npu_open`), the capture format and length (`ss_capture_open`) and the
-  USB input queue's depth (`ss_input_open`) size the memory the open takes from
-  the ledger.
-- **CPU operating points come from the chip's speed bin**
-  ([cpu-clock.md](../cpu-clock.md)).
+- **Core vs optional startup.** Core services initialize at boot and fail the boot on error, whereas optional services register their providers at boot and touch hardware only on the application's first open or call (`OS_SERVICE_ROWS` in [`apps/os/os-services.h`](../../apps/os/os-services.h), [service lifecycle](app-abi.md#services-start-at-boot-or-at-first-use)). Missing hardware fails only that open.
+- **Compile-time board constants.** Hardware routing and fabric parameters live as sourced constants in [`include/a733_board.h`](../../include/a733_board.h). CPU operating points derive from the chip's speed bin ([CPU clocks](../cpu-clock.md)).
+- **Open-time sizing.** Applications pass workload sizes at open (`ss_npu_open` slots/graphs, `ss_capture_open` format/frames, `ss_input_open` queue depth) so memory allocates from the unified ledger on demand.
 
-The removed options are listed, each with what replaced it, in
-`checks/removed-options.py`, which fails when a tracked file still tests one of
-them.
+Removed legacy build options and their replacements are enforced by `checks/removed-options.py`.
 
 ## Other build options
 
-| Option | Why it is a build option |
+| Option | Purpose |
 | --- | --- |
-| `SUNSTONE_A733_OS_VIDEO_DECODE`, `SUNSTONE_A733_OS_VIDEO_ENCODE`, `SUNSTONE_A733_OS_SSH` | Object libraries with large dependencies; an image links one when its application lists it in `LIBRARIES` (`OS_WITH_x` in `apps/os/os-services.h`). |
-| `SUNSTONE_MICROPYTHON` | Embeds MicroPython in the SSH service. |
-| `SUNSTONE_TLBI_ISSUER`, `SUNSTONE_BG_LOAD`, `SUNSTONE_LATENCY_PRECISE`, `SUNSTONE_A733_OS_STACK_WATERMARK`, `SUNSTONE_A733_OS_GPU_RECOVERY_TEST` | Measurement and test builds. |
-| `SUNSTONE_A733_OS_SD_SDR104_200` | The SD bus mode. |
+| `SUNSTONE_A733_OS_VIDEO_DECODE`, `SUNSTONE_A733_OS_VIDEO_ENCODE`, `SUNSTONE_A733_OS_SSH` | Object libraries linked when an application lists them in `LIBRARIES` (`OS_WITH_*` in `apps/os/os-services.h`). |
+| `SUNSTONE_MICROPYTHON` | Embeds MicroPython inside the SSH service. |
+| `SUNSTONE_TLBI_ISSUER`, `SUNSTONE_BG_LOAD`, `SUNSTONE_LATENCY_PRECISE`, `SUNSTONE_A733_OS_STACK_WATERMARK`, `SUNSTONE_A733_OS_GPU_RECOVERY_TEST` | Measurement and fault-injection builds. |
+| `SUNSTONE_A733_OS_SD_SDR104_200` | Selects 200 MHz SDR104 microSD mode. |
 
-The stage-2 loader, the storage probes and the probe and diagnostic images
-built by `cmake/a733-*.cmake` are separate programs with their own interrupt
-tables, not OS variants ([probe contract](../board-probe-contract.md)).
+Stage-2 loaders and standalone probes built by `cmake/a733-*.cmake` are separate binaries with their own vector tables ([probe contract](../board-probe-contract.md)).
 
 ## Shared hardware
 
-Two pairs of services share one hardware owner:
+Two hardware owners serve two services each.
 
-- **DMA0.** I2S capture and the RAM-copy service share DMA0's one owner and
-  INTID 143. The audio service's pool is built before the scheduler and carries
-  the copy channels too (`apps/os/dma.c`), so the line has one handler.
-- **The AIC8800 module.** The Wi-Fi station and the Bluetooth controller share
-  the radio owner. A Bluetooth-first open starts the module without the station,
-  and the station does not start later in that boot.
+- **DMA0.** I2S capture and RAM-to-RAM copy share one DMA0 owner and GIC interrupt ID 143 (`apps/os/dma.c`), sharing a single pre-scheduler pool and handler.
+- **AIC8800 radio module.** Wi-Fi and Bluetooth share the radio owner. Opening Bluetooth first starts the module without the Wi-Fi station, which then stays inactive for that boot.
 
-No other pair of services is refused. The NPU with the Bluetooth hands-free
-(HFP) gateway, the composition of the mimus speech recognizer, was measured
-before the refusals went: `apps/compose-measure` ran shufflenet jobs back to
-back on the NPU and served the HFP gateway from the same task for 600 s on port
-3-3, alone and together. The NPU's p50, p99 and maximum job latency were 3.780,
-3.788 and 4.806 ms alone and 3.780, 3.788 and 4.794 ms together (p99.9 rose
-from 3.788 to 3.844 ms); the HFP stream lost no frame in either run; no
-supervisor window was missed and the thermal level stayed NORMAL
-([one-os-image.jsonl](../evidence/one-os-image.jsonl)). The same composition
-as a card boot (1797211082533112603-f95f6426) gave NPU p50 3.780, p99 3.788,
-max 4.793 ms and HFP 0 lost, 0 dropped, 0 outages, once stage 2 closed boot0's
-console UART0 ([card boot](card-boot.md)).
+All other service pairs run concurrently. Board composition measurements on port 3-3 ([`one-os-image.jsonl`](../evidence/one-os-image.jsonl)) ran 600-second ShuffleNet NPU workloads with Bluetooth Hands-Free Profile (HFP) and Wi-Fi station downloads (`tools/lan_peer.py`).
 
-The NPU beside the Wi-Fi station was measured the same way, with the station
-carrying the radio's local exchange (`tools/lan_peer.py`: two uploads, a 540 s
-download, a frame stream), against the station alone. The station alone
-(1797211829511875722-182cb26f) downloaded at 35.3 Mbit/s (10 s rates p10 28.5,
-p50 35.2, p90 40.3) with 0 receive drops; the full composition
-(1797212516071871775-50e7bea9) at 34.3 Mbit/s (p10 31.0, p50 34.4, p90 38.6),
-0 receive drops and the link up; NPU p50 3.788, p99 3.796, max 4.805 ms, each
-within one histogram bin of the NPU alone; NORMAL throughout. The radio owner
-ran 10.3 % of core 0 during the download against 6.8 % alone. HFP lost no frame
-but saw 16 controller loss indications against 6 to 12 in the other runs
-(about 1.4 % odds at their mean): Wi-Fi air time costs eSCO a little on the
-module's one antenna. The arbitration of SCO slots against Wi-Fi is inside
-the module's firmware: `MM_SET_COEX_REQ` has no SCO or eSCO priority field
-([Bluetooth bring-up](bluetooth-bringup.md)). It is not a reason for a refusal. A card boot of the full composition (1797224032850886102-260338cc)
-ran its 600 s window: download 61.2 Mbit/s, NPU p50/p99/max
-3.788/3.796/4.798 ms, HFP 0 lost, 0 dropped, 0 outages, peak 51.8 C. The NPU
-beside I2S capture has not been measured; `apps/all-services` runs every
-service together.
+| Composition (600 s, port 3-3) | NPU latency p50 / p99 / max | HFP audio | Wi-Fi throughput |
+| --- | --- | --- | --- |
+| NPU alone | 3.780 / 3.788 / 4.806 ms | — | — |
+| NPU + HFP (bench) | 3.780 / 3.788 / 4.794 ms (p99.9 3.844 ms) | 0 lost | — |
+| NPU + HFP (card boot, `1797211082533112603-f95f6426`, after stage 2 closed UART0) | 3.780 / 3.788 / 4.793 ms | 0 lost, 0 dropped, 0 outages | — |
+| Wi-Fi alone (`1797211829511875722-182cb26f`) | — | — | 35.3 Mbit/s (p50 35.2), 0 RX drops, 6.8% core 0 |
+| NPU + HFP + Wi-Fi (bench, `1797212516071871775-50e7bea9`) | 3.788 / 3.796 / 4.805 ms | 0 lost (16 controller loss flags vs 6–12 alone) | 34.3 Mbit/s (p50 34.4), 0 RX drops, 10.3% core 0 |
+| NPU + HFP + Wi-Fi (card boot, `1797224032850886102-260338cc`) | 3.788 / 3.796 / 4.798 ms | 0 lost, 0 dropped, 0 outages | 61.2 Mbit/s, peak 51.8 °C |
+
+All runs stayed thermally `NORMAL` with zero missed supervision windows. The slight rise in controller eSCO loss indications under Wi-Fi reflects single-antenna arbitration inside AIC8800 firmware (`MM_SET_COEX_REQ` exposes no SCO priority field, [Bluetooth bring-up](bluetooth-bringup.md)). Concurrent NPU plus I2S capture remains unmeasured ([`apps/all-services`](../../apps/all-services/README.md)).
 
 ## Real-time cost
 
-Unopened device owners sleep. Skipping a task saves its stack and startup
-work. The image reserves scheduler and deadline capacity for all linked
-owners, so the same firmware can boot with any subset enabled. Fixed
-service IDs keep the supervisor and driver libraries in agreement.
+Unopened optional owners remain blocked without waking. Skipping a boot-selectable group saves its task stack and initialization work, while fixed service IDs and reserved scheduler/deadline slots let one binary boot any enabled subset.

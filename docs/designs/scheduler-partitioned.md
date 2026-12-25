@@ -315,6 +315,8 @@ a streaming core misses to DRAM at 1,139 to 1,217 cycles per refill. An
 already-pending SGI coalesces at the GIC for free, and an SGI is required both
 to wake a core in `WFI` and to preempt a compute loop immediately.
 
+<a id="reschedule-bands-the-gic-holds-publications-that-cannot-preempt"></a>
+
 ### Reschedule bands hold publications that cannot preempt in the GIC
 
 Both the A733 and QEMU enable per-band reschedule SGIs (`configSS_BAND_SGIS=1`,

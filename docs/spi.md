@@ -1,16 +1,10 @@
 # Native SPI master transfers
 
-The [controller](../drivers/spi/a733_spi.c) implements eight-bit master
-transfers on SPI0–4 and S_SPI. It supports clock modes 0–3, either bit order,
-either chip-select polarity, chip selects 0–3, full duplex, writes, reads and
-command-response transactions. Half-duplex transfers can move their data phase
-on two (dual) or four (quad) data lines, and any transfer can use DMA0 instead
-of CPU FIFO access. Host checks and native compilation pass. Physical SPI
-operation, including every dual, quad and DMA transfer, remains unqualified.
-The controllers have no internal loopback: the manual's SPI_GCR (soft reset, transmit pause, sample timing mode, master mode, enable) and
-SPI_TCR have no bit that connects MOSI to MISO, and the two FIFO test bits (SPI_FCR bits 30 and 14) only let the AHB bus read and write a
-FIFO's memory, which does not exercise the shift register, the clock or a pad. A byte-exact, throughput or DMA qualification of a transfer
-therefore needs the pad of MOSI wired to MISO (or a peer); the board has no such wiring and the owner cannot add it.
+The low-level controller driver ([`drivers/spi/a733_spi.c`](../drivers/spi/a733_spi.c), [`include/a733_spi.h`](../include/a733_spi.h)) implements 8-bit Serial Peripheral Interface (SPI) master transfers on SPI0–SPI4 and always-on S_SPI. It supports clock modes 0–3, MSB- or LSB-first bit order, active-low or active-high chip select (CS0–CS3), full-duplex and command-response transfers, half-duplex dual/quad data phases, and DMA0 transfers.
+
+The OS SPI service ([`apps/os/spi.c`](../apps/os/spi.c), [`include/sunstone_spi.h`](../include/sunstone_spi.h)) exposes board-routed controllers to applications using interrupt-driven FIFO transfers (half-full 32-byte triggers moving up to 64 bytes per interrupt). On the Orange Pi Zero 3W, the board description routes header SPI3, which passed unloaded FIFO completion and close on port 3-3 (`1797254642717007998-087979c9` in [buses and RTC status](status/buses-rtc.md#spi)).
+
+The A733 SPI controllers have no internal hardware loopback. `SPI_GCR` and `SPI_TCR` provide no MOSI-to-MISO loop bit, and the `SPI_FCR` test bits (30 and 14) only expose FIFO RAM to the AHB bus without clocking the shift register or pads. Byte-exact full-duplex, dual/quad, and DMA qualification therefore require wiring MOSI to MISO on the header or attaching a physical SPI peer.
 
 ## Controller resources and board routes
 
@@ -23,166 +17,36 @@ therefore needs the pad of MOSI wired to MISO (or a peer); the board has no such
 | SPI4 | `0x02544000` | 60 | Main CCU `0x0f28` / `0x0f2c` |
 | S_SPI | `0x07092000` | 242 | R_CCU `0x0150` / `0x015c` |
 
-Main CCU is at `0x02002000`; R_CCU is at `0x07010000`. Every listed bus word
-has gate bit 0 and reset-deassertion bit 16. The module word contains gate bit
-31, source bits 24–26, and linear divider fields at bits 0–4 and 8–12.
+Main Clock Control Unit (CCU) base is `0x02002000`, and always-on `R_CCU` base is `0x07010000`. Each bus-reset word uses gate bit 0 and reset-deassertion bit 16. Each module-clock word uses gate bit 31, source bits 26:24, and linear divider fields at bits 4:0 and 12:8.
 
-The board exposes SPI3 on PE0–4, function 5. PE0 is CS0, PE1 is clock, PE2 is
-MOSI, PE3 is MISO and PE4 is CS1. Acquire the data pins and selected CS only.
-UART6 shares these pins; PE4 also supports LEDC. The board describes SPI0 on
-PC12/2/4/3 for clock/MOSI/MISO/CS0. Its storage and boot ownership must be
-resolved before any transaction. Other controller routes require board-specific
-pin and electrical admission. A controller number does not establish an exposed
-or available bus.
+- **SPI3 (header).** Routed on PE0–PE4, mux 5 (PE0 CS0 pin 24, PE1 SCLK pin 23, PE2 MOSI pin 19, PE3 MISO pin 21, PE4 CS1 pin 26). Lease only the data pins and chosen CS line. UART6 shares PE0/PE1, TWI2/TWI3 share PE1–PE4, and PE4 also supports LEDC.
+- **SPI0.** Board tables list PC12/PC2/PC4/PC3 (SCLK/MOSI/MISO/CS0). Boot and storage ownership must be resolved before any transaction ([storage applicability](spi-storage-applicability.md)).
+- **SPI4 and S_SPI.** Published manual and schematic show no package pins for SPI4 (Linux assigns PI2–PI7 and PI9, mux 4). S_SPI has no OS service owner and routes on PL4–PL7 (mux 4) or PM0–PM3 (mux 3) as CS, SCLK, MOSI, MISO.
 
-## Clock and ownership admission
+## Clock planning and ownership
 
-The [clock planner](../include/a733_spi.h) selects the fastest realizable rate
-below a supplied maximum. It uses a stable 24 MHz source and two divisors in
-1–32. SPI0–4 select SYS_CLK24M; S_SPI selects DCXO. The exact wire rate is
-`24000000 / divisor`; `actual_hz` reports its integer floor.
+The clock planner in `include/a733_spi.h` selects the highest realizable rate not exceeding `max_hz` from a 24 MHz oscillator (`SYS_CLK24M` for SPI0–4, `DCXO` for S_SPI) using two divisors in 1–32 (`actual_hz = floor(24000000 / divisor)`). Accepted maxima span 24,194 Hz to 24 MHz (lowest selected rate about 24,193.548 Hz, refusing 24,000 Hz because the next divisor yields 23,437.5 Hz below the documented range). Standard sampling is used across this range.
 
-Accepted maxima range from 24194 Hz to 24 MHz. The lowest selected rate is
-approximately 24193.548 Hz. A maximum of 24000 Hz is refused because the next
-available divisor would produce 23437.5 Hz, below the documented operating range.
-Old normal sampling is used throughout this range.
-
-The [SPI service](../apps/os/spi.c) owns the ports SPI0 to SPI4 in the OS
-([interface](../include/sunstone_spi.h)). It checks the oscillator and the
-reference, leases the controller's clock and pins, holds reset for 10
-microseconds with the gate closed, and selects the pins only after the
-controller drives its idle levels.
-
-The published manual and the board schematic show no package pins for SPI4.
-Linux gives it PI2 to PI7 and PI9, mux 4. S_SPI, which no service owns, has two
-routes: PL4 to PL7 with mux 4 and PM0 to PM3 with mux 3 (chip select, clock,
-MOSI, MISO in this order).
-
-The caller programs the clock under the common register mutex before beginning.
-The driver soft-resets only an exclusively owned, disabled, idle controller.
-It changes no shared clock, pin, power or reset register. Native register accesses
-require Device-nGnRnE mappings. Independent watchdog recovery is required because
-a software deadline cannot interrupt a stalled bus access. Initial pin handoff
-must establish the peripheral's inactive CS level before controller ownership.
+At open, `apps/os/spi.c` leases the 24 MHz reference and exclusive controller clock, holds reset with the bus gate closed for 10 µs, configures the module clock under the common register mutex, resets and configures the controller, and leases header pins only once the controller drives idle levels. Register accesses require Device-nGnRnE mappings, and hardware-watchdog recovery remains mandatory because software deadlines cannot abort a stalled bus transaction.
 
 ## Transfer and buffer ownership
 
-A transaction borrows disjoint TX and RX buffers until explicit completion
-reaping. Command-response transfers hold CS across both parts. Software controls
-CS and observes minimum setup and hold times. Each poll moves at most 64 received
-bytes and 64 transmitted bytes; smaller budgets are accepted. The FIFO status
-read bounds each receive and transmit batch, and the deadline is checked before
-and after each batch rather than around every byte. FIFO starvation can stretch
-the clock.
+A CPU-FIFO transfer borrows disjoint TX and RX buffers until completion reaping and holds CS across command-response phases with configured setup and hold delays. Each `a733_spi_poll` call moves up to 64 bytes per direction (or a smaller caller budget), checking deadlines before and after each FIFO batch rather than per byte. FIFO starvation can stretch the SPI clock.
 
-The receive count includes both FIFO and internal buffer contents. The manual
-permits 192 bytes; Linux's 128-byte receive size controls its software thresholds
-and does not bound the observed hardware count. Completion requires the transfer
-interrupt, XCH clear, all requested bytes accounted for, empty FIFO/internal
-buffers and no error. TX FIFO acceptance alone does not establish completion or
-peripheral acknowledgement.
+The hardware RX counter counts both FIFO and internal buffer bytes (up to 192 bytes per manual, even though Linux sizes its software FIFO threshold to 128 bytes). Completion requires the transfer-complete interrupt, `XCH` cleared, all requested bytes transferred, empty FIFOs, and zero error flags. Timeout, uncertain register access, ownership loss, or hardware error moves the controller into a sticky fault state retaining leases and marking RX data invalid, with no automatic retry or reset. On timeout or partial open in `apps/os/spi.c`, the owner verifies interrupt masking and reset before releasing pins and clock, retaining both leases if cleanup fails.
 
-Timeout, access uncertainty, ownership loss and hardware errors retain the
-controller and borrowed buffers in a terminal fault state. Received bytes remain
-invalid after failure. The driver does not automatically retry, abort, reset or
-release resources. A successful close disables the idle controller; the platform
-still owns interrupt, pin and clock release.
+## Dual, quad, and DMA transfers
 
-## Dual, quad and DMA transfers
+`drivers/spi/a733_spi.c` supports half-duplex dual (2-lane, reusing MOSI/MISO) and quad (4-lane, requiring unrouted IO2/WP and IO3/HOLD pins) data phases when permitted at session open. Each transfer sets its lane count and single-lane prefix length in `BCC` bits 23:0 (with bit 28 for dual or bit 29 for quad, matching `spi-sunxi.c`), carrying command, address, and any dummy bytes without using the hardware dummy-burst counter. Full-duplex transfers remain single-lane.
 
-A session's format sets the widest data path (`lanes` 1, 2 or 4) and whether
-DMA transfers are permitted (`dma`). Each transfer then selects its own lane
-count and a single-lane prefix length. The prefix carries the command and any
-single-lane address or dummy bytes on MOSI; the remaining TX bytes and every RX
-byte use the selected lines. This matches the manual's dual-output, dual I/O
-and quad-output flash commands (section 18.8.5.4–18.8.5.5). The driver writes
-the prefix length to the single-mode transmit counter (BCC bits 0–23) and sets
-BCC bit 28 for dual or bit 29 for quad, as the pinned `spi-sunxi.c` does.
-Full-duplex transfers stay single-lane. Byte counts and FIFO handling are the
-same for every lane count. The automatic dummy-burst counter is unused; callers
-include dummy bytes in the prefix or the multi-lane TX bytes.
+For DMA transfers, the caller starts one DMA0 channel per direction (1-byte width, single-beat bursts) before submitting. Manual table 13-2 assigns DMA0 request lines 23–26 to SPI0–3 and 53 to S_SPI. The driver refuses DMA on SPI4 because manual table 13-2 lists no source at the device tree's request 54. Submission verifies handshake mode `0xe5` (offset `0x88`) and clean FIFO control, enables TX (trigger 32) and RX (trigger 1) DMA requests with readback, waits for transfer completion and empty FIFOs, disables both requests with readback during CS hold, rechecks error status and FIFO emptiness, and deasserts CS. Call `a733_spi_dma_stop` with a cleanup deadline to abandon a DMA transfer safely before canceling DMA channels. Faults during polling leave DMA requests armed and require external recovery.
 
-Quad transfers need IO2 (WP) and IO3 (HOLD) pins, and no route of the service
-leases those. Dual transfers reuse MOSI and MISO as the two data lines.
+`apps/os/spi.c` currently drives single-lane FIFO transfers only and does not wire dual, quad, or DMA transfers into the public OS service.
 
-A DMA transfer names no CPU buffer. The caller starts one DMA0 channel per
-direction, using the controller's request line, 1-byte width and single-beat
-bursts, before submitting. The request lines from manual table 13-2 are 23–26
-for SPI0–3 and 53 for S_SPI. SPI4 has no DMA request: the board device tree
-names 54, but the manual lists no source at that request, so the driver
-refuses DMA for SPI4.
+## Sources, evidence, and remaining work
 
-Submission requires the normal DMA handshake setting (`0xe5` at offset `0x88`)
-and a FIFO control word without requests. It enables the TX request (trigger
-level 32) and RX request (trigger level 1) that the transfer needs and checks
-the readback. Completion requires the transfer interrupt, XCH clear and empty
-FIFO and internal buffers, so the RX channel must have emptied the FIFO. The
-hold interval then disables both requests and checks the readback. Only
-after that does it check the error status and the empty FIFO and buffers again
-and deassert CS, so a DMA channel programmed longer than the transfer cannot
-leave a TX byte in the FIFO. The controller's byte counts stay zero for DMA transfers; the DMA service's
-completion and quiescence establish the moved data. Close refuses a FIFO
-control word that still enables a request.
+Register definitions follow A733 User Manual V1.00 §§18.8–18.9 and pinned Orange Pi Linux (`2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f`, `bsp/drivers/spi-ng/spi-sunxi.c`). Upstream Linux [`spi-sun6i.c`](https://kernel.googlesource.com/pub/scm/linux/kernel/git/torvalds/linux/+/70dd4ee72eb2d5793c62e71c14e3aba78e5a4e56/drivers/spi/spi-sun6i.c) uses an older divider register at `0x24` that is absent on A733.
 
-An abandoned DMA transfer calls `a733_spi_dma_stop` with a fresh cleanup
-deadline instead of polling. It disables both requests, checks the readback
-and enters the terminal fault state with CS, buffers and leases retained.
-`dma_requests` then reads zero, and the caller may cancel its DMA channels.
-Every fault during polling leaves the requests enabled, and those channels then
-need external recovery. This covers a poll after the transfer deadline, a failed
-register access, and a detected controller error such as an RX overflow from a
-slow channel or an invalid SS. After a detected error the register access
-itself succeeded, but the platform binding has already retained the register
-lock, so no further register write follows. No image runs the SPI driver now:
-the SPI3 command-response application was deleted on 2026-12-13, and no OS
-service owns SPI. [Storage applicability](spi-storage-applicability.md)
-requires an identified board connection before a media protocol is selected.
+Host evidence archived under `~/.cache/sunstoneos/evidence/spi-20261016/` (`batch1` and `ccu-base-correction`) covers register offsets, wire data, CS timing, 192-byte RX capacity, dual/quad `BCC` encoding, DMA request setup/teardown, delayed RX channels, abandonment, and retained fault ownership.
 
-## Sources and focused evidence
-
-Register semantics follow A733 manual sections 18.8 and 18.9. Controller versions,
-CCU fields, interrupts and board routes follow the pinned
-[board Linux source](https://github.com/orangepi-xunlong/linux-orangepi/tree/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f).
-The relevant controller is `bsp/drivers/spi-ng/spi-sunxi.c` and its header.
-The [upstream controller](https://kernel.googlesource.com/pub/scm/linux/kernel/git/torvalds/linux/+/70dd4ee72eb2d5793c62e71c14e3aba78e5a4e56/drivers/spi/spi-sun6i.c)
-uses an older internal divider at offset `0x24`; that register is absent from
-the A733 byte-transfer path.
-
-Evidence is stored under `~/.cache/sunstoneos/evidence/spi-20261016/`:
-
-- `batch1` preserves the passing register-offset comparison and sanitized host model.
-  Cases cover wire data, repeated transfers, CS timing, full receive capacity,
-  combined completion/error status, uncertain accesses and retained ownership.
-- `ccu-base-correction` verifies absolute clock/reset addresses against the
-  device tree and the corrected AArch64 core object. The main CCU base is
-  `0x02002000`.
-
-Dual, quad and DMA cases run in the same host model. The model checks the BCC value at
-each transfer start, dual command-response, quad read and quad write data,
-refused lane combinations, DMA transfers of every kind with the FIFO request
-words before and after, a delayed RX channel, handshake mismatch, abandonment
-with and without a successful request readback, a TX channel that would push a
-byte after the hold interval, a detected error that leaves the requests
-enabled, and close with an enabled request.
-
-The `native-correction` and `ccu-base-correction` directories also archive a
-standalone native binding that no image linked. That binding has been removed.
-
-## Remaining required support
-
-Native pin/clock/rail acquisition and recoverable shutdown precede physical
-transactions. Qualification needs a connected peer, all supported wire formats,
-error recovery, shared-pin conflicts and concurrent workloads. Boot storage must
-remain protected.
-
-Deferred interrupt completion for one FIFO-sized WRITE_READ request was
-implemented in the deleted SPI3 application; polling remains available. An application that uses DMA or dual transfers, a route with IO2/IO3
-pins for quad transfers, interrupt completion for DMA transfers, wider DMA
-bursts, broader interrupt-driven scheduling, calibrated high rates, slave
-operation, three-wire and bit-aligned transfers, SPI1 DBI operation, power
-transitions and applicable flash protocols remain required. The pinned BSP
-bit-aligned implementation is not in the source cache, and the manual leaves
-the bit-aligned clock source ambiguous. The separate SPIF controller is outside
-this driver's register aperture and remains in scope for its own
-implementation; its pins share PC with the unpopulated eMMC footprint and boot
-storage. No benchmark has run.
+Remaining work includes wiring a physical SPI3 loopback jumper or peer (pins 19 and 21) for byte-exact and CS-timing qualification, integrating DMA and cache synchronization into `apps/os/spi.c`, adding quad routes, high-rate calibration, slave/3-wire/bit-aligned modes, SPI1 DBI, flash protocols, and separate support for the distinct `SPIF` controller (whose PC pins overlap unpopulated eMMC and boot storage).

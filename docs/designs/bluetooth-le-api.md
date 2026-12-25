@@ -335,3 +335,5 @@ microSD card boot, the pairing run (`1796967804437487012-3c5ce9a9`) saved a
 from that file, verified both protected HID reports, and performed zero card
 writes. Physical LE keyboards and mice remain open for hardware qualification
 ([radio evidence](../evidence/radio.jsonl)).
+
+[ble_gatts.c](https://github.com/apache/mynewt-nimble/blob/nimble_1_8_0_tag/nimble/host/src/ble_gatts.c#L759) · [adv.c](https://github.com/zephyrproject-rtos/zephyr/blob/v4.2.1/subsys/bluetooth/host/adv.c)

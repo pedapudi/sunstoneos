@@ -62,7 +62,7 @@ For event-driven owners, `aic8800_transport_card_interrupt()` marks an interrupt
 
 ## Fault retention, evidence, and pinned references
 
-Any deadline expiry, backwards clock, malformed active confirmation, or unrecovered bus error transitions to `AIC8800_TRANSPORT_FAULT`, records `fail_site`, stops every attached worker and `sunxi_sdio`, and refuses all further backend access. Host sanitizer evidence lives in `docs/evidence/radio-transport.jsonl` (`tools/evidence.py table radio-transport`), and board results live in `docs/evidence/radio.jsonl`.
+An expired command or transfer deadline, backwards clock, malformed active confirmation, or unrecovered bus error transitions to `AIC8800_TRANSPORT_FAULT`, records `fail_site`, stops every attached worker and `sunxi_sdio`, and refuses all further backend access. A queued frame can expire on its own while waiting for chip buffers. The stall probe above distinguishes recoverable link loss from an unresponsive chip. Host sanitizer evidence lives in `docs/evidence/radio-transport.jsonl` (`tools/evidence.py table radio-transport`), and board results live in `docs/evidence/radio.jsonl`.
 
 All vendor references below come from `linux-orangepi` revision `2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f`.
 
@@ -74,6 +74,8 @@ All vendor references below come from `linux-orangepi` revision `2ac08e8c7cdc28a
 | `bsp/drivers/net/wireless/aic8800/aic8800_bsp/aic_bsp_driver.h` | `9f72ebdd743ac0af134df50ebc36ea25876b9a361a89b82e17a4a8c2e4d918b3` |
 | `bsp/drivers/net/wireless/aic8800/aic8800_bsp/aic_bsp_8800d80.c` | `fcf647395a7f007f22cd19f4e15dcc821e924da55b72528395a9972e5c6290e8` |
 | `drivers/mmc/core/sdio_io.c` | `2f9db1b81f01d359faa689fb7609c04d6a9fdd7d833d16e201f74d7201e51e44` |
+
+[aic_bsp_driver.h](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/net/wireless/aic8800/aic8800_bsp/aic_bsp_driver.h)
 
 [sdio]: https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/net/wireless/aic8800/aic8800_bsp/aicsdio.c
 [io]: https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/drivers/mmc/core/sdio_io.c

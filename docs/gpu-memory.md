@@ -1,127 +1,127 @@
 # Native GPU firmware memory operations
 
-The [A733 memory adapter](../platform/a733/gpu_memory.c) is **implemented** and
-passes a two-core FreeRTOS emulator check. It connects the GPU lifecycle service
-to native CPU address translation, cache maintenance, shared-memory accesses,
-and barriers. Physical cache/interconnect behavior remains unqualified.
+The [A733 firmware-memory adapter](../platform/a733/gpu_memory.c) connects the
+GPU lifecycle service to AArch64 address translation checks, cache maintenance,
+shared-memory accesses, and memory barriers. It is linked into the integrated
+OS image (`SUNSTONE_A733_OS` with `SUNSTONE_GPU=ON`), where board runs
+exercise firmware publication, runtime shared-memory exchanges, live clock
+updates, and reclamation across reopen cycles. The `gpu-memory-model` target
+also exercises the adapter in a two-core FreeRTOS QEMU model.
+[GPU status](status/gpu.md)
 
-The [interface](../include/a733_gpu_memory.h) requires reserved code, data, and
-firmware page-table buffers plus the nineteen firmware resources. Initialization
-copies their descriptors and verifies CPU/physical correspondence, read/write
-permissions, alignment, physical page uniqueness, and CPU overlap restrictions.
-It does not allocate memory or access GPU registers. The platform must reserve
-the RAM and prevent other users or aliases; translation alone cannot prove those
-conditions. Firmware and resource builders retain responsibility for image and
-ABI validation.
+The [interface](../include/a733_gpu_memory.h) manages three cached firmware
+allocations (code, private data, and the MIPS page table) plus the nineteen
+uncached firmware control resources. Initialization (`a733_gpu_memory_init`)
+copies those descriptors and validates CPU-to-physical translation, read and
+write permissions, 4 KiB alignment, physical page uniqueness, valid 36-bit
+physical addresses outside the reserved MIPS boot window (`0x1fc00000` to
+`0x1fc04000`), and CPU range disjointness. Initialization allocates no memory
+and touches no GPU registers. The platform reserves the underlying RAM (in the
+OS image, through `platform/a733/gpu_reserved.c` and the OS memory ledger) and
+prevents other users or mismatched aliases from mapping the same physical
+pages. Address translation checks alone cannot prove allocator ownership or
+the absence of another virtual alias.
 
 ## Shared records remain uncached throughout the firmware lifetime
 
-Code, private firmware data, and page tables use Normal write-back,
-inner-shareable CPU mappings with attribute byte `0xff`. All nineteen shared
-resources use Normal Non-cacheable mappings with byte `0x44` and inner or outer
-shareability. Arm defines each `0x4` half-byte as non-cacheable for the
-corresponding inner or outer memory attribute in its
-[architecture reference](https://documentation-service.arm.com/static/62c410c8b334256d9ea8dffb).
+The three firmware allocations (code, private data, and MIPS page tables) use
+Normal Write-Back, Inner-Shareable CPU mappings with Memory Attribute
+Indirection Register (MAIR) byte `0xff`. All nineteen shared control resources
+use Normal Non-Cacheable mappings with MAIR byte `0x44` and either inner or
+outer shareability. In the
+[Arm Architecture Reference Manual](https://documentation-service.arm.com/static/62c410c8b334256d9ea8dffb),
+each `0x4` nibble marks the corresponding inner or outer cacheability attribute
+as Non-Cacheable.
 
-Shared resources contain fields owned by the CPU and firmware within the same
-cache line. Cleaning a dirty CPU line could overwrite a firmware update;
-invalidating it could discard an unpublished CPU update. Uncached mappings
-avoid that ownership conflict. No cacheable CPU alias may exist for those pages.
-This policy applies to firmware control resources; application workload buffers
-remain separate work.
+Shared firmware control structures place CPU-written fields and
+firmware-written fields inside the same 64-byte cache line. If the CPU mapped
+those pages as write-back cached, cleaning a dirty line could overwrite an
+update the firmware just wrote, and invalidating the line could discard an
+unpublished CPU write. Using Normal Non-Cacheable mappings eliminates that
+false sharing. No cacheable CPU alias may exist for those nineteen resource
+pages. Application compute and graphics buffers follow separate cache rules
+described in [docs/designs/gpu-slc-coherence.md](designs/gpu-slc-coherence.md).
 
-The adapter verifies the affected pages before each shared access. A read
-checks each touched page's read translation; a write also checks its write
-translation. Initialization, publication and reclamation check both translations
-of every page. Every GPU Normal-memory owner applies the same policy through
-[one helper](../include/a733_gpu_mapping.h): the physical address and MAIR
-attribute must match, non-cacheable memory may be inner or outer shareable, and
-other memory must be inner shareable. Device-memory register checks keep their
-own policy. Changing a mapping after initialization violates the platform's
-pinning contract; the next write to an affected page is refused. Four-byte
-queue accesses use a single aligned word load or store. Other shared reads use
-volatile byte loads. Full-system barriers order publication, completion, and
-acquisition. The callbacks cover queues, the 32-bit firmware-started word, compatibility
-records, and the power synchronization word.
+Every GPU Normal-memory owner enforces the same mapping policy through
+[include/a733_gpu_mapping.h](../include/a733_gpu_mapping.h). The virtual page
+must translate to the expected physical page with the required MAIR attribute,
+Non-Cacheable pages may be inner or outer shareable, and cached pages must be
+inner shareable. Before each shared access, the adapter rechecks every touched
+page's read translation (and its write translation for writes). Initialization,
+publication, and reclamation check both read and write translations of every
+page. If a page mapping changes after initialization, the next affected access
+refuses and latches failure.
 
-Offline queue formatting may write every queue region. After publication, writes
-are restricted to the host producer cursor, complete host commands, zeroing a
-return slot, and updating the event consumer cursor. These checks do not admit
-application commands or validate their payload semantics.
+Four-byte queue and control accesses use a single aligned 32-bit load or store,
+while larger reads use volatile byte loads. Full-system Data Synchronization
+Barriers (`DSB SY`) order publication, completion, and acquisition. The
+callbacks cover the five queue regions plus the 32-bit firmware-started word
+(`PVR_FW_SYSTEM_INIT + 352`), the 64-byte compatibility record
+(`PVR_FW_OS_INIT + 40`), the power-sync word (`PVR_FW_POWER_SYNC + 0`), the
+firmware power-state word (`PVR_FW_SYSTEM_DATA + 8`), the executed kernel
+command count (`PVR_FW_OS_DATA + 568`), and live clock plus timer-correlation
+publication (`a733_gpu_memory_clock`, which updates `PVR_FW_RUNTIME_CONFIG + 12`
+and a 40-byte correlation entry in `PVR_FW_UTILIZATION` before advancing the
+sequence word at offset `10240`).
+
+While the adapter is in `OFFLINE`, queue formatting may write anywhere inside
+the five queue regions. Once `PUBLISHED`, writes through `a733_gpu_memory_write`
+are restricted to four legal host operations.
+
+- Advancing the 4-byte host producer cursor at `PVR_CCB_HOST_CONTROL + 0`.
+- Writing a complete 88-byte command aligned to an 88-byte slot in `PVR_CCB_HOST_COMMANDS`.
+- Clearing a 4-byte return word to zero in `PVR_CCB_RETURNS`.
+- Advancing the 4-byte event consumer cursor at `PVR_CCB_FIRMWARE_CONTROL + 128`.
+
+These bounds checks enforce transport write rules without validating command
+payload semantics.
 
 ## Publication and reclamation bracket device ownership
 
-Before publication, the service builds code/data, firmware mappings, initialization
-records, and queues. Publication rechecks every mapping, cleans and invalidates
-the cached firmware buffers to the point of coherency, and enters the published
-state. The CPU must not access those cached buffers while the device owns them.
-Shared resources remain accessible through their uncached callbacks.
+While `OFFLINE`, the service builds firmware code, private data, MIPS page
+tables, initialization records, and queue metadata. Calling
+`a733_gpu_memory_publish` rechecks every mapping, cleans and invalidates all
+three cached firmware allocations to the Point of Coherency (`DC CIVAC` via
+`aarch64_device_cache`), executes `DSB SY`, and enters `PUBLISHED`. The CPU
+must not access the three cached firmware buffers while the adapter is
+`PUBLISHED`. Shared control resources remain accessible through the uncached
+callbacks.
 
-After independent platform isolation blocks new GPU traffic and drains outstanding
-transactions, the platform may call reclamation. It rechecks mappings, invalidates
-the cached buffers, and returns to offline preparation. Reclamation does not
-establish device isolation itself. The production isolation implementation and
-its physical qualification remain outstanding.
+After platform shutdown establishes that the GPU is powered off and cannot
+issue new memory transactions (either through healthy firmware power-off or
+through the reviewed unacknowledged reset and power-off sequence), the backend
+calls `a733_gpu_memory_reclaim`. Reclamation rechecks all mappings, invalidates
+the three cached firmware buffers (`DC IVAC`), executes `DSB SY`, and returns
+the adapter to `OFFLINE` so a subsequent `OPEN` can re-prepare them.
+Reclamation itself does not prove hardware isolation.
 
-An invalid callback, changed mapping, or cache failure retains the buffers and
-latches failure. Later callbacks refuse before touching backing memory or issuing
-translation/cache operations. A failed adapter cannot be reclaimed through this
-API. The lifecycle service also retains its owner and stops backend callbacks
-when the adapter reports failure.
+Any invalid argument, changed page mapping, or cache-maintenance failure
+latches `A733_GPU_MEMORY_FAILED` and retains all backing buffers. Subsequent
+calls fail immediately without touching memory or running translation
+instructions, and a failed instance cannot be reclaimed through this API.
 
-## Focused emulator evidence
+## Verification scope
 
-The native variant of the [service fixture](../checks/pvr-gpu-service.c) uses the
-actual adapter, AArch64 translation/cache instructions, firmware builders, and
-FreeRTOS lifecycle service. A separate generated platform reserves uncached RAM
-before either emulator CPU enables its MMU. Register and firmware responses
-remain a software model; GPU firmware instructions do not execute.
+In the OS image, board runs on ports 3-1 and 3-3 exercise this adapter across
+ten consecutive open/close cycles, live operating-point clock updates, and
+timeout recovery restarts. See [GPU status](status/gpu.md).
 
-Two selected cases passed:
-
-- Preparation, publication, compatibility, health, event handling, shutdown,
-  reclamation, reopen, and ownership transfer across the privileged worker's
-  migration between cores. A later startup expiry retains published resources.
-- A deliberate change of shared pages to read-only permissions while a firmware
-  event is pending: reading the event succeeds, and the queue write that consumes
-  it is refused. The service retains its owner and stops callbacks; all
-  allocation guards remain intact.
-
-Initialization also refuses cached shared resources, a mismatched physical page,
-read-only uncached memory, and absent mappings without changing the adapter.
-The fixture retains guard pages around every allocation. QEMU evidence does not
-establish physical cache coherence, interconnect visibility, GPU bus transactions,
-or board recovery. No performance measurements or physical device requests ran.
-Existing component checks and unrelated service failure cases were reused.
-
-Evidence is under `~/.cache/sunstoneos/evidence/gpu-memory-20261016/`, including
-input snapshots, commands, logs, images, and stack reports. The executable hash is
-`8a742c9667643d1304595f9829af3aecffb066c219994fe846df9c776983b3df`.
-The build contains 207,272 code/constant bytes, including embedded firmware,
-four initialized data bytes, and 684,064 bytes of BSS/reserved stacks. The
-adapter's initialization frame is 832 bytes; other individual frames are at
-most 96 bytes. Called functions add their own frames.
-
-After [optional interrupt delivery](gpu-interrupts.md) changed the service,
-one native-memory lifecycle case passed with interrupt callbacks disabled.
-This checks the integrated service layout and polling fallback. Its evidence
-is in `gpu-memory-20261016/irq-service-integration/`; the mapping-failure case
-and the interrupt component's own cases retain their earlier evidence.
-
-After relevant inputs change, configure the pinned firmware as described in
-[the service record](gpu-service.md), then run:
+In addition, the `gpu-memory-model` CMake target (`cmake/gpu.cmake`) builds
+[checks/pvr-gpu-service.c](../checks/pvr-gpu-service.c) with
+`SUNSTONE_GPU_NATIVE_MEMORY=1`, linking the real `gpu_memory.c` adapter and
+AArch64 translation and cache instructions on a two-core QEMU model whose
+patched platform reserves uncached RAM before enabling the MMU. Register and
+firmware responses in that target remain software-modeled. Build the target
+with the pinned firmware configured.
 
 ```sh
-cmake -S . -B ~/.cache/sunstoneos/build/qemu-virt
 cmake --build ~/.cache/sunstoneos/build/qemu-virt --target gpu-memory-model -j 8
-python3 no host check \
-  --elf ~/.cache/sunstoneos/build/qemu-virt/gpu-memory-model.elf \
-  --qemu ~/.cache/sunstoneos/host/usr/bin/qemu-system-aarch64 \
-  --nm /usr/lib/llvm-21/bin/llvm-nm \
-  --output ~/.cache/sunstoneos/evidence/gpu-memory-local --cases 1 4
 ```
 
-Next, connect the reserved mappings to the board allocator and combine this
-adapter with power/reset control, physical interrupts, event-specific handlers,
-and qualified isolation. Independent watchdog recovery remains the prerequisite
-for new physical peripheral accesses.
+Historical QEMU logs, stack reports, and executable hashes from the initial
+native-memory qualification (including the read-only permission fault test and
+core-migration reopen test) are archived under
+`~/.cache/sunstoneos/evidence/gpu-memory-20261016/`. Physical fault containment
+when GPU DMA remains in flight during an unacknowledged hang remains open.
+
+[Earlier build fingerprints](https://github.com/pedapudi/sunstoneos/blob/7bd3ae1502b776485888e421ce587101cc46583e/docs/gpu-memory.md#L96-L101)

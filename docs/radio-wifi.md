@@ -102,14 +102,19 @@ Malformed or out-of-catalogue scan results from nearby stations never fault the 
 - [checks/aic8800-wifi.c](../checks/aic8800-wifi.c), [checks/card-wifi.c](../checks/card-wifi.c), and [checks/os-locale.c](../checks/os-locale.c) test masked scans, wildcard probe flags, remembered-channel fallback, and locale rules.
 
 ```sh
+python3 checks/aic8800-runtime.py \
+  --reference-dir /path/to/pinned \
+  --evidence /path/outside/repository/radio-runtime-evidence
 python3 checks/aic8800-wifi.py \
   --reference-dir /path/to/pinned/aic8800_fdrv \
   --userconfig /path/to/aic_userconfig_8800d80.txt \
-  --binding-vectors /path/to/binding-vectors.bin \
+  --binding-vectors /path/outside/repository/radio-runtime-evidence/binding-vectors.bin \
   --evidence /path/outside/repository/radio-wifi-evidence
 ```
 
 On port 3-3, a timed card boot completed a 115 ms single-channel remembered scan and reached an IPv4 network 2.97 s after reset (`docs/evidence/radio.jsonl`, `tools/evidence.py table radio`). Multi-channel shortcut fallback, territory-enabled RF probe verification, and external access-point link loss remain open board tests.
+
+[Scan and association trials](https://github.com/pedapudi/sunstoneos/blob/7bd3ae1502b776485888e421ce587101cc46583e/docs/radio-wifi.md#L115-L185)
 
 [rf]: https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/net/wireless/aic8800/aic8800_fdrv/aicwf_8800d80.c
 [main]: https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/net/wireless/aic8800/aic8800_fdrv/rwnx_main.c

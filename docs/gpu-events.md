@@ -1,131 +1,121 @@
 # GPU firmware events resolve owned resources before dispatch
 
-Native decoding and dispatch are implemented for the eight event types delegated
-by the GPU control worker, using the pinned firmware structures. No host check
-remains. Physical firmware events remain unqualified.
-This document assumes familiarity with firmware queues and GPU resource ownership.
+The firmware event decoder and dispatcher
+([include/pvr_gpu_events.h](../include/pvr_gpu_events.h),
+[drivers/gpu/pvr_gpu_events.c](../drivers/gpu/pvr_gpu_events.c)) parses the
+eight 88-byte event types delivered through the Firmware Command Control Buffer
+(FWCCB) and resolves their firmware resource IDs against an epoch-scoped
+ownership catalogue before calling a registered handler.
 
-The dispatcher does not implement depth/stencil allocation, free-list growth,
-reconstruction, or their firmware responses. Those operations require a resource
-manager. An absent handler fails the service; recognizing an event does not count
-as completing its requested operation.
-
-The [lifecycle service](gpu-service.md) owns one dispatcher for statistics
-updates (type 107). It registers a single process resource with ID zero, because
-no firmware context carries a process identity, and adds each signed adjustment
-to one of six per-session counters. An update naming another process, or one
-that would overflow its counter, fails the service.
+The dispatcher itself does not allocate depth/stencil buffers, grow free lists,
+or send firmware reply commands. Those actions belong to the service that
+registers the handlers. In the integrated OS image (`SUNSTONE_A733_OS`), the
+[GPU lifecycle service](gpu-service.md) runs `pvr_gpu_events` for statistics
+updates (`PVR_GPU_EVENT_STATS`, ID 107), registering one process resource with
+ID `0` (because firmware contexts carry no OS process ID) and applying each
+signed adjustment to one of six per-session counters in `s->statistics`. An
+update naming another process ID or overflowing a 64-bit signed counter fails
+the service. Separate handlers in `platform/a733/gpu_render.c` and
+`drivers/gpu/pvr_compute_queue.c` handle free-list growth (ID 103) and context
+resets (ID 105) directly when render or compute contexts are active.
 
 ## Decoding follows the fixed firmware ABI
 
-The [decoder](../drivers/gpu/pvr_gpu_events.c) requires one 88-byte command and
-accepts unaligned input. It uses explicit little-endian reads and changes its
-output only after successful validation. The first word contains the command
-magic and event ID; the next word contains compatibility flags. Payloads begin
-at byte eight.
+`pvr_gpu_event_decode` accepts an exact 88-byte buffer at any byte alignment,
+reads fields explicitly in little-endian order, and modifies its output struct
+only after full validation. Word 0 holds the command magic (`0x2abc0000`) ORed
+with the event ID (101 through 108), word 1 holds compatibility flags, and the
+type-specific payload begins at byte 8.
 
-| Event ID | Decoded request or notification | Resources resolved |
-| --- | --- | --- |
-| 101 | Back a depth/stencil buffer with physical memory | One depth/stencil buffer |
-| 102 | Remove a depth/stencil buffer's backing | One depth/stencil buffer |
-| 103 | Grow a GPU free list | One free list |
-| 104 | Reconstruct free lists after recovery | Every requested free list, in order |
-| 105 | Report a context reset, reason, engine, job, and fault information | One context, or every registered context when the all-contexts flag is set |
-| 106 | Request a debug dump | Device-wide handler |
-| 107 | Adjust a render statistic for an accounting ID | One registered accounting owner |
-| 108 | Notify the host of a core clock rate | Device-wide handler |
+| Event ID | Enum constant | Decoded request or notification | Resources resolved |
+| --- | --- | --- | --- |
+| 101 | `PVR_GPU_EVENT_BACK` | Back a depth/stencil buffer with physical memory | One depth/stencil buffer (`PVR_GPU_RESOURCE_ZS`) |
+| 102 | `PVR_GPU_EVENT_UNBACK` | Remove a depth/stencil buffer's backing | One depth/stencil buffer (`PVR_GPU_RESOURCE_ZS`) |
+| 103 | `PVR_GPU_EVENT_GROW` | Grow a GPU parameter free list | One free list (`PVR_GPU_RESOURCE_FREELIST`) |
+| 104 | `PVR_GPU_EVENT_RECONSTRUCT` | Reconstruct free lists after recovery | Every requested free list, in order |
+| 105 | `PVR_GPU_EVENT_RESET` | Report a context reset, reason, engine, job, and fault info | One context, or every registered context when `PVR_GPU_RESET_ALL_CONTEXTS` (flag bit 1) is set |
+| 106 | `PVR_GPU_EVENT_DEBUG` | Request a debug dump | None (device-wide) |
+| 107 | `PVR_GPU_EVENT_STATS` | Adjust one of six render/compute statistics for an accounting ID | One accounting owner (`PVR_GPU_RESOURCE_PROCESS`) |
+| 108 | `PVR_GPU_EVENT_CLOCK` | Notify the host of a core clock rate | None (device-wide) |
 
-Reset reasons, engine numbers, reset flags, and statistic selectors must belong
-to the pinned ABI. A reconstruction request may contain at most eighteen IDs.
-The decoder retains the recovery counter and signed statistic adjustment.
-Reset page-catalog and fault addresses are diagnostic values; it never dereferences
-them. The handler uses the page-fault flag to determine whether the fault address
-is meaningful.
+The decoder enforces the pinned Application Binary Interface (ABI) bounds.
+Reset reasons must fall in `0..5` or `12..16`, engine numbers must be at most
+`8`, reset flags may use only bits 0 and 1, statistic selectors must be in
+`1..6`, and a reconstruction request may list at most 18 IDs
+(`PVR_GPU_EVENTS_RECONSTRUCT`). Reset page-catalogue and fault addresses are
+copied as plain diagnostic integers and are never dereferenced. The handler
+checks bit 0 of the reset flags to decide whether the fault address is valid.
 
-Padding and inactive union members may contain stale data. The decoder ignores
-them. It preserves outer compatibility flags because the source defines no valid-bit
-mask for that field. Zero resource IDs, an empty reconstruction request, duplicate
-reconstruction IDs, and a zero clock notification remain representable. Their
-resource-specific effects belong to the handler.
+Padding bytes and inactive union members are ignored. Outer compatibility
+flags are preserved verbatim because the pinned ABI defines no valid-bit mask
+for that field. Zero resource IDs, empty or duplicate reconstruction lists,
+and a zero clock notification remain valid decoded payloads whose semantics
+are decided by the registered handler.
 
-The definitions come from the pinned board driver's
+The binary layouts match the pinned board driver's
 [firmware ABI](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/gpu/imagination/pvr_rogue_fwif.h)
-and related common/shared headers. The original license remains in
-[LICENSE.pvr](../drivers/gpu/LICENSE.pvr). The runner verifies source hashes
-against the existing downloaded-source manifest before compiling reference fixtures.
+and retain its [MIT license notice](../drivers/gpu/LICENSE.pvr).
 
 ## One epoch owns an immutable resource catalogue
 
-The [dispatcher interface](../include/pvr_gpu_events.h) copies up to 64 resource
-bindings at initialization. Each binding maps a resource kind and firmware ID to
-a nonzero platform owner and token. The same numeric ID may exist in different
-resource kinds. Duplicate keys within a kind are refused.
+`pvr_gpu_events_init` copies up to 64 resource bindings
+(`PVR_GPU_EVENTS_RESOURCES`) into `struct pvr_gpu_events` for one queue epoch.
+Each binding maps a `(kind, id)` pair to a nonzero platform `owner` and
+`token`. Different resource kinds may share the same numeric ID, while
+duplicate `(kind, id)` pairs are refused. On refusal, `init` leaves the
+destination struct untouched.
 
-The platform verifies each binding and pins its backing object for the firmware
-epoch. Tokens are platform identities, not firmware addresses. Catalogue entries
-cannot be replaced or reused during that epoch. Initialization performs no resource
-operation and preserves the destination on refusal.
+The platform must pin every backing object for the duration of the epoch.
+Catalogue entries cannot be replaced or reused within that epoch, and tokens
+are platform identities instead of firmware addresses.
 
-Every dispatch must supply the current queue epoch. The dispatcher resolves all
-requested resources before calling one handler. An unknown ID late in a
-reconstruction request therefore prevents actions on earlier IDs. An all-contexts
-reset resolves the registered contexts and ignores the individual context ID.
-Accounting IDs map to SunstoneOS application owners; they require no Linux or
-POSIX process implementation.
+Every call to `pvr_gpu_events_dispatch` supplies the active queue epoch. The
+dispatcher resolves every requested resource ID before invoking the handler.
+If the final ID in a multi-ID reconstruction request is unknown, no handler
+runs for the earlier IDs. When `PVR_GPU_RESET_ALL_CONTEXTS` is set on a reset
+event, the dispatcher resolves every registered `PVR_GPU_RESOURCE_CONTEXT`
+entry and ignores the individual `context` field.
 
-The single privileged worker serializes dispatch. Callback arguments are read-only
-and their temporary target-pointer array lasts only for the call. Resource records
-remain pinned in the dispatcher, but a later dispatch overwrites the decoded event.
-A handler must copy the event and resolved target identities into storage owned
-by an implemented resource service before returning a deferred action.
-It may return success only after performing or retaining the complete required
-action. Logging an unimplemented allocation request does not satisfy that contract.
-Callbacks must be bounded and cannot recursively enter the queue, control worker,
-or event dispatcher.
+The single privileged GPU service worker serializes dispatch. Inside a handler
+callback, the `targets` pointer array is valid only for that call, and a later
+dispatch overwrites `last_event`. Any handler that defers work must copy the
+event and resolved target identities into its own storage before returning. A
+handler may return `1` only after completing the requested action or safely
+retaining it in an implemented resource service. Handlers must stay bounded
+and must never call back into the queue, control worker, or event dispatcher.
 
-The original
+The reference driver's
 [free-list handlers](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/gpu/imagination/pvr_free_list.c)
-show the remaining resource work. Growth accounts for consumed reserve pages,
-adds backing, and returns page counts. Reconstruction rebuilds backing lists and
-updates associated render-target state. Their response commands must be retained
-and submitted by the worker after control polling; this dispatcher sends none.
+define the full allocation response protocol. On SunstoneOS, free-list growth
+and reset routing have host model coverage in the Vulkan service
+([docs/designs/gpu-vulkan-on-board.md](designs/gpu-vulkan-on-board.md)) and
+still need physical board verification under memory pressure.
 
 ## Failures preserve diagnostics and ownership
 
-Malformed payloads, stale epochs, missing ownership, unsupported handlers, failed
-actions, and recursive dispatch latch failure. Subsequent calls preserve the
-failure and invoke no handlers. A failed action may already have changed resources;
-there is no automatic rollback, retry, or reclamation.
+Invalid pointers, overlapping input storage, stale epochs, decode errors,
+missing resource ownership, `NULL` (unsupported) handlers, handler failures,
+and re-entrant dispatch all latch `PVR_GPU_EVENTS_FAILED` and record the error
+code in `s->error`. Subsequent calls return `0` without calling any handler.
+Because a failing handler may have modified external state, there is no
+automatic rollback or resource reclamation.
 
-The dispatcher retains valid disjoint input bytes, up to the command size, and
-records the supplied length. Invalid input pointers or overlapping storage cannot
-be copied. The raw event is authoritative after decode or epoch failure; the
-previous decoded event may remain in diagnostic storage. Verified device isolation
-is required before discarding the catalogue or initializing another epoch.
+When input memory is valid and disjoint from `struct pvr_gpu_events`, dispatch
+copies up to 88 bytes into `last_raw` and saves the original byte count in
+`last_bytes` before checking the epoch or decoding. After a decode or epoch
+error, `last_raw` is the authoritative diagnostic record while `last_event` may
+still hold an earlier event. Only after independently verified GPU isolation
+may the platform discard the catalogue and reinitialize for a new epoch.
 
-A platform control callback calls `pvr_gpu_events_dispatch` with the current queue
-epoch and copied 88-byte event, then returns its result unchanged. The existing
-control worker converts refusal into a retained control/queue failure. Its queue
-consumer has already acknowledged the event slot; retained diagnostic and resource
-state must therefore survive that failure.
+## Verification scope
 
-## No host check covers decoding and control integration
-
-No host check fills the firmware structures with nonzero padding and
-exercises all eight event types, or covers ownership resolution, signed values,
-unaligned input, catalogue copying, all-context resets, unsupported handlers,
-action side effects, recursive dispatch and nineteen rejected events. Nor does
-one cover a reconstruction request with an unknown final ID after an owned
-growth request: by design no reconstruction callback runs, the controller and
-queue retain failure, preserve the raw event, and perform no later device I/O.
-
-The AArch64 object occupies 3,112 code bytes with no static data or BSS.
-Compiler stack frames are 144 bytes for decoding, 1,920 for initialization, and
-592 for dispatch; callback frames are additional. Physical stack use remains
-unmeasured.
-
-No board-test request has been queued. A physical executable still needs
-qualified recovery, board power, memory and interrupt bindings, real resource
-handlers, response submission, and workloads that produce these events.
-
-The recorded results of the removed host checks are in [the evidence record](evidence/gpu-events.jsonl).
+In the integrated OS image, `pvr_gpu_events` is active in every GPU boot for
+`UPDATE_STATS` events and is exercised in the QEMU `gpu-service-model` fixture
+(seven statistics updates, including a negative adjustment). Historical
+standalone host checks covering all eight event types, nonzero padding,
+unaligned inputs, all-contexts resets, recursive dispatch refusal, and nineteen
+malformed events are recorded in
+[evidence/gpu-events.jsonl](evidence/gpu-events.jsonl). Those standalone checks
+were removed from the active host suite. Physical board coverage of free-list
+growth, reconstruction, depth/stencil backing, and reset events under live
+graphics load remains open. [GPU status](status/gpu.md)

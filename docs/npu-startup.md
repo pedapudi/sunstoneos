@@ -317,3 +317,5 @@ The OS image (`apps/os/npu.c`) integrates startup in three steps.
 - [`checks/npu-stop-native.py`](../checks/npu-stop-native.py) runs the linked
   native allowlist adapter in Unicorn to verify local stop writes, PLL rules,
   SRAM routing rules, and PCK-600 refusals.
+
+[pm_runtime.h](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/include/linux/pm_runtime.h#L454) · [Earlier build fingerprints](https://github.com/pedapudi/sunstoneos/blob/7bd3ae1502b776485888e421ce587101cc46583e/docs/npu-startup.md#L514-L521)

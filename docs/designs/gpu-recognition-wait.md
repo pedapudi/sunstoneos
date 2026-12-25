@@ -1,58 +1,138 @@
 # Bounded GPU replies in supervised recognition
 
-Status: **host-tested**. The caller bounds are implemented in `apps/os/gpu.c` and checked with modeled service replies and host admission. Physical execution, GPU drain after failure and reuse of a failed board lifetime are **open**.
+The bounded caller wait rules for GPU lifecycle operations are implemented in
+[apps/os/gpu.c](../../apps/os/gpu.c) and [apps/os/gpu-runtime.h](../../apps/os/gpu-runtime.h),
+and host-tested with modeled service replies and admission checks in
+[gpu-recognition-wait.jsonl](../evidence/gpu-recognition-wait.jsonl). Physical
+board execution of supervised fault-retention waits, GPU drain after failure,
+and reuse of a failed board lifetime remain open.
 
-Supervised recorded recognition uses the GPU service through the single job slot and completion queue of the [generic queue](../gpu-mimus-service.md). Every wait of the recognizer ends at a captured absolute deadline, so a missing reply reaches a terminal failure without depending on the resident service window or the watchdog.
+Supervised recorded recognition uses the GPU service through the generic
+compute queue ([gpu-mimus-service.md](../gpu-mimus-service.md)). Every GPU
+lifecycle and queue wait ends at a captured absolute deadline so a missing
+reply transitions cleanly to terminal failure without relying on an external
+watchdog or unbounded polling.
 
 ## Service and caller deadlines
 
-The service bounds ring admission by one second and starts another one-second deadline at the accepted kick. Only a timely completion, a matching timeline and completed output maintenance publish a successful record.
+The GPU service bounds command-ring admission by one second and starts a
+separate execution deadline when a job is kicked. Only a timely completion, a
+matching hardware timeline value, and completed output cache invalidation
+publish a successful job record.
 
-`apps/os/gpu.c` bounds the caller's observation separately from the service's device deadline (`runtime_window`, `runtime_live`, `runtime_observe`). OPEN and CLOSE use one-second absolute deadlines (`OS_GPU_OPEN_US`), and an accepted OPEN whose reply never arrives enters terminal retained failure. A refusal before the request enters the queue keeps the CPU-only startup.
+In `apps/os/gpu.c`, `runtime_window`, `runtime_live`, `runtime_observe`,
+`runtime_event`, `runtime_phase`, and `runtime_request` enforce caller-side
+deadlines independently of the service's device deadline. `OPEN`, `CLOSE`, and
+thermal park or reopen transitions each run under a one-second absolute
+deadline (`OS_GPU_OPEN_US = 1,000,000` µs in `apps/os/gpu-runtime.h`) using
+event-driven waits (`pvr_gpu_service_wait_event` on FreeRTOS task notification
+index 2, replacing older `OS_GPU_WAIT_TICKS = 10` polling loops in integrated
+OS builds). If an accepted `OPEN` never receives a reply, the runtime latches a
+terminal retained failure. A refusal before the request enters the service
+queue lets the application fall back to CPU-only execution.
 
-The supervised board supervisor closes admission on failure and retains the running lifetime. It does not return to FEL or reset the device. The recognizer's `failed()` sets its stopped state, fails the board and suspends forever, which preserves the borrowed inference context and all GPU-accessible storage.
+On terminal failure, the OS supervisor closes board admission and retains the
+running lifetime without returning to Boot ROM (FEL) or resetting the GPU. The
+recognizer marks itself stopped, invokes `board_fail`, and suspends forever so
+the borrowed inference buffers and all GPU-accessible mappings stay pinned.
 
 ## Request lifetime
 
-Before publishing each job, the recognizer captures one absolute deadline: the minimum of now plus two seconds (`OS_GPU_REPLY_US`) and the board live-until value minus the 10 ms guard. In the OS image the live-until value is `OS_NO_DEADLINE_US` (`apps/os/main.c`), so the two-second bound applies. Checked arithmetic rejects an invalid window. Queue polling, unrelated CPU progress and a later board renewal never extend the deadline.
+Before submitting a job in the supervised recognition protocol, the caller
+captures one absolute deadline equal to the minimum of current time plus two
+seconds (`OS_GPU_REPLY_US`) and the board live-until limit minus a 10 ms guard.
+In integrated OS images, the board live-until value is `OS_NO_DEADLINE_US`
+(`apps/os/main.c`), so the two-second bound governs. Checked arithmetic rejects
+an overflowing window, and queue polling, unrelated CPU progress, or later
+board renewals never extend a captured deadline.
 
-Two seconds covers the service's two one-second stages without a third unbounded queue interval. Because the deadline starts before publication, a sufficiently delayed service may lose caller admission before its own final deadline. Such a timeout does not establish device failure or completion, and no physical timing claim follows from it.
+Two seconds covers the service's two one-second stages without introducing an
+unbounded third interval. Because the deadline starts before submission, a
+heavily delayed service can lose caller admission before its own device
+deadline expires. Such a caller timeout establishes neither device failure nor
+completion and supports no hardware timing claim.
 
-- The caller records the pending job and deadline only for a successful submission. A refusal that reclaimed the slot permits CPU handling. A pending job prevents another submit, CLOSE, reopen or retirement.
-- The completion function returns a caller outcome separate from the PVR record and writes a record only when it received one. The hook treats a protocol timeout as a distinct dispatch failure, not a fabricated LOST completion.
-- Every receive blocks for at most `OS_GPU_WAIT_TICKS` (ten ticks). The caller checks board admission, monotonic counter progress and its captured deadline before and after the receive, including a successful one. Equality is late, and a late record cannot lend its sums to the engine.
-- A captured FreeRTOS tick budget bounds repeated empty receives if the architectural counter stops while FreeRTOS keeps scheduling. A finite observation count (at most 4,004 calls per job and 2,004 per lifecycle operation) covers a broken queue returning while both clocks stay frozen. Counter reversal is a terminal protocol failure. No wait loop reports recognition progress.
+- **Pending ownership.** The caller records a pending job and deadline only
+  after submission succeeds. A pre-submission refusal that reclaimed the slot
+  allows CPU fallback. While a job is pending, the caller cannot submit another
+  job, call `CLOSE`, reopen, or retire the GPU.
+- **Distinct protocol timeout.** Completion waiting returns a caller status
+  separate from the PowerVR job record and populates the record only on actual
+  receipt. The recognition hook treats a missing reply as a protocol failure
+  without fabricating a firmware `LOST` record.
+- **Monotonic deadline checks.** Every wait checks board admission, monotonic
+  AArch64 counter progress (`a733_smp_counter() / 24`), and its captured
+  deadline before and after blocking. Reaching or exceeding the deadline is
+  treated as late, and a late record cannot lend output sums to the engine.
+  Counter reversal is a terminal protocol failure. In non-event-driven
+  tick-polled harnesses (`OS_GPU_WAIT_TICKS = 10`), a captured FreeRTOS tick
+  budget and finite observation cap (4,004 receives per job and 2,004 per
+  lifecycle call) also guard against a frozen counter.
+- **Retained failure isolation.** On timeout, board revocation, or an invalid
+  reply, the caller latches failure and enters `os_dispatch_failed` without
+  sending `CLOSE`, asserting reset, clearing the service slot, or releasing any
+  memory mapping, buffer, clock, or power-rail lease. Once `board_fail` closes
+  admission, no later completion can resume the suspended caller, and manual
+  whole-board power removal is required to recover a potentially active GPU.
 
-On timeout, revocation or an invalid reply, the caller latches failure and the hook enters `os_dispatch_failed` before clearing its in-flight state or returning to the engine. It sends no CLOSE or reset, does not clear the service slot or accepted request identity, and releases no mapping, buffer, clock or rail ownership. The service collector clears its own pending ticket when it receives a reply, even if the caller finds it late. The backend's board-fatal admission gate prevents further normal device access once `board_fail` publishes failure, and a later completion cannot resume the suspended caller. The GPU may remain active; manual whole-board power removal is the recovery requirement.
-
-OPEN and CLOSE keep their one-second windows, and their finite receive budget spans the whole operation: OPEN reply and session-ready record, or CLOSE reply and every STATUS query. Successful thermal park and reopen and verified terminal retirement use the same bounded observation rules.
-
-These bounds assume the caller can be scheduled and bounded queue operations return. They cannot interrupt a stuck CPU, interconnect or MMIO instruction.
+`OPEN`, `CLOSE`, thermal park and reopen, and terminal shutdown retirement all
+share these bounded deadline rules. These bounds assume FreeRTOS scheduling and
+bounded queue primitives continue to run and cannot break out of a wedged CPU,
+interconnect, or memory-mapped I/O (MMIO) instruction.
 
 ## Supervised composition and admission
 
-The composition is recorded recognition with two inference workers and the GPU service. The A55 pair is cores 2 and 3, and admitted A76 is cores 6 and 7. The GPU worker runs at priority 4 on core 0, the service core, with INTID 95 routed to the same core. Eight-worker, NPU and performance-mode compositions are covered by their own designs ([gpu-eight-workers.md](gpu-eight-workers.md), [os-gpu-npu.md](os-gpu-npu.md), [gpu-performance.md](gpu-performance.md)). Supervised audio, radio and headset GPU combinations are unsupported.
+The baseline supervised composition pairs two inference workers with the GPU
+service (Cortex-A55 cores 2 and 3, or Cortex-A76 cores 6 and 7). In integrated
+OS builds (`include/a733_smp_placement.h`), the GPU service worker runs at
+priority 4 on core 0 (`A733_SMP_SERVICE_CORE`) with Interrupt ID (INTID) 95
+routed to the same core. Eight-worker, Neural Processing Unit (NPU), and
+performance-mode compositions are specified separately in
+[gpu-eight-workers.md](gpu-eight-workers.md), [os-gpu-npu.md](os-gpu-npu.md),
+and [gpu-performance.md](gpu-performance.md). Supervised GPU combinations with
+live audio, radio, or Bluetooth headset services are unsupported.
 
-- The linked image contains the exact-sum hook, the GPU worker and interrupt entry, firmware with the pinned digest and the placement table generated from the model assets. It keeps the writable arena at `0x46000000`–`0x46c00000` and the read-only CPU view at `0x46c00000`–`0x47000000`, and image, stack and heap extents stay disjoint.
-- GPU startup excludes the OS thermal owner (`A733_BOARD_THERMAL_OWNER`, `include/a733_board.h`) from its fixed firmware and session owner identities, alongside the board-owner exclusions, before constructing providers.
-- A retained configuration record uses the native deadline, priority and core constants. The link checker reads it with the embedded firmware and placement bytes, and preparation and frozen-entry validation compare it with the ELF and reviewed entry. An image without the bounded-wait capability cannot be admitted as a supervised GPU image.
-- The reviewed entry names the exact GPU configuration and provides evidence for exclusive GPU ownership, the initial GPU and IRQ state, shared clock and power availability, and the image, input and arena DDR reservations. Firmware identity and ranges are checked from the artifact. Whole-board power removal and no reuse before it remain mandatory, and missing physical facts refuse launch.
-- Reserved preparation records 400 MHz as the backend's admission check requires; successful native binding replaces it with `A733_GPU_CORE_HZ` before callbacks are published. OPEN reconstructs the firmware state from that configuration, so the system-init clock at byte offset 344 and the runtime clock at byte offset 12 both record 1008 MHz, matching PLL_GPU0 and the 960 mV supply.
+- **Linked image layout.** The image embeds the exact-sum hook, GPU worker,
+  interrupt handler, pinned firmware digest, and model placement table while
+  keeping the writable activation arena at `0x46000000`–`0x46c00000`, the CPU
+  read-only output view at `0x46c00000`–`0x47000000`, and all image, stack, and
+  heap extents disjoint.
+- **Owner token exclusion.** GPU startup verifies that firmware and queue owner
+  tokens are distinct from the thermal, USB, and NPU owner identities
+  (`include/a733_board.h`) before constructing providers.
+- **Configuration binding.** A retained configuration record embeds the native
+  deadline, priority, and core constants checked by the link validator and
+  frozen-entry admission, refusing any supervised GPU image that lacks bounded
+  wait support.
+- **Hardware entry requirements.** Reviewed entry bundles bind the exact GPU
+  configuration, exclusive GPU ownership, initial GPU and interrupt state,
+  shared clock and power readiness, DDR reservations, firmware digest, and
+  mandatory whole-board power removal after retained failure.
+- **Operating clock promotion.** Pre-binding reserved preparation records
+  400 MHz to satisfy backend admission, and native binding promotes the clock
+  to `A733_GPU_CORE_HZ` (1008 MHz) before publishing callbacks so both firmware
+  system-init (offset 344) and runtime (offset 12) clock fields match
+  `PLL_GPU0` at 960 mV.
 
 ## Qualified figures
 
-The figures come from modeled queues and scheduling; they do not execute the GPU. Records are in [gpu-recognition-wait.jsonl](../evidence/gpu-recognition-wait.jsonl).
+All values below come from host models with simulated queues and scheduling
+without executing the physical GPU
+([gpu-recognition-wait.jsonl](../evidence/gpu-recognition-wait.jsonl)).
 
 | Figure | Value | Record |
 | --- | --- | --- |
-| Image cases (timely, absent, late and invalid reply; accepted OPEN without reply) | 5 pass | `gpu-recognition-wait-software` |
-| Host admission cases; refusing CMake combinations | 17; 6 | `gpu-recognition-wait-software` |
-| Caller executable size | 3,196 to 4,484 B; static state 78,448 to 78,504 B | `gpu-recognition-wait-software` |
+| Image cases (timely, absent, late, and invalid reply, plus accepted OPEN without reply) | 5 pass | `gpu-recognition-wait-software` |
+| Host admission cases and refusing CMake combinations | 17 pass, 6 refused | `gpu-recognition-wait-software` |
+| Caller executable size and static state | 3,196 to 4,484 B code, 78,448 to 78,504 B static state | `gpu-recognition-wait-software` |
 | Added work for a timely job | 9 counter reads, 3 tick reads, 2 task queries, one 8-byte record copy | `gpu-recognition-wait-software` |
-| Missing-reply terminal suspension | after 200 ten-tick receives | `gpu-recognition-wait-software` |
+| Missing-reply terminal suspension (tick-polled harness) | After 200 ten-tick receives | `gpu-recognition-wait-software` |
 
 ## Limitations and open work
 
-- The normal job path keeps one slot publication, one wake and one completion receive, with no allocation, workload-buffer copy, device access or translation added.
-- Physical latency, GPU drain after a timeout and recovery are not established.
-- Open: qualify the bounds on a board in a supervised run with whole-board power removal available.
+- The timely job path preserves single-slot submission, direct interrupt wake,
+  and zero buffer copies, dynamic allocations, or extra address translations.
+- Physical wait latency, GPU drain after a caller timeout, and board recovery
+  remain unverified in supervised recognition runs.
+- Qualify the bounded-wait failure path on physical hardware in a supervised
+  run with whole-board power removal available.

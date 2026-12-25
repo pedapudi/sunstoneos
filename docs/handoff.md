@@ -1,6 +1,6 @@
 # SunstoneOS handoff
 
-**24 December 2026.** The Orange Pi Zero 3W runs a partitioned FreeRTOS
+**25 December 2026.** The Orange Pi Zero 3W runs a partitioned FreeRTOS
 kernel with one trusted application. Work can now start from a card-booted
 system, a USB development image or a host model. On 3-3, [live CAM1 inference](status/latency.md)
 processed 3,600 VGA frames in a minute alongside GPU work and 60,000
@@ -9,7 +9,10 @@ the model and CSI marker. A separate audio test
 reused the DMA channel on 3-3 from a 16 kHz mono capture for
 44.1 kHz stereo playback in internal loopback. On 3-1 the [video engine](status/video.md)
 returned exact pixels for 720p High and 1080p Baseline H.264, and for
-four 2048 × 1080 HEVC pictures across three calls on one open. The encoder
+four 2048 × 1080 HEVC pictures across three calls on one open. A second
+run cropped all four edges. Each 2038 × 1070 output matched the same
+crop applied to the FFmpeg reference. The decoder keeps the full coded
+frame for prediction. The encoder
 also closed a 36-frame VGA H.264 stream and reopened for JPEG on one boot.
 The JPEG matched the standalone output.
 [G2D](status/display-g2d.md) copied a 1080p rectangle from a 1440p source
@@ -77,6 +80,18 @@ to another visible network. Both paths have host coverage only for these
 recovery cases. The [inventory](hardware.md#subsystem-expansion) links the issues.
 
 ## Host checks awaiting hardware
+
+- GPU submissions now recheck expiry before the doorbell write. The NPU
+  uses a timer to detect a missing interrupt even when a higher
+  priority task prevents its owner from running. Verify both under contention.
+- HDMI checks for disconnect after a page flip latches. Keep both frames
+  alive until shutdown succeeds. G2D can convert NV12 with independent
+  strides. [ISP0](camera-isp0.md) checks reset and parameter readiness,
+  but a safe buffer release after replay remains open.
+- NVMe rejects stale queued requests after reopen. Test with an endpoint.
+  [Boot trials](designs/card-boot-chain.md) run on offline images only.
+  The installed loader still ignores pending trials. A software reset
+  does not establish recovery after watchdog expiry.
 
 Host checks preserve active HDMI scanout on an unsupported mode request
 and report playback failure if the sink refuses audio or disconnects.

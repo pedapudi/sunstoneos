@@ -1,111 +1,128 @@
 # GPU firmware command transport
 
-The native firmware queue transport is **implemented**; no host check remains.
-It formats shared queues, submits commands, collects firmware return statuses,
-and receives firmware events. It has not communicated with a physical GPU.
-The [firmware initialization records](gpu-fw-state.md) have native
-preparation. The [FreeRTOS service](gpu-service.md) integrates
-the queue into firmware preparation, startup, control, and shutdown in an
-emulator. Physical memory operations and application GPU job completion remain
-outstanding.
+The native firmware queue transport ([include/pvr_ccb.h](../include/pvr_ccb.h),
+[drivers/gpu/pvr_ccb.c](../drivers/gpu/pvr_ccb.c)) implements the two shared
+ring buffers that carry control commands and events between the ARM64 CPU and
+the PowerVR GPU's internal MIPS firmware processor. It formats both queues,
+submits commands, collects firmware return statuses, supports direct no-reply
+job submissions on the fast path, and receives firmware events. It runs in the
+integrated A733 OS image (`SUNSTONE_A733_OS` with `SUNSTONE_GPU=ON`), where
+board runs have executed tens of thousands of compute and graphics submissions,
+and in the QEMU and host service models. [GPU status](status/gpu.md),
+[firmware initialization records](gpu-fw-state.md),
+[FreeRTOS service](gpu-service.md)
 
-This document assumes familiarity with ring buffers and device drivers.
-The host-command queue is called KCCB in the reference driver. The reverse
-queue, through which firmware requests host actions, is called FWCCB.
+In the PowerVR reference driver, the host-to-firmware command ring is called
+the Kernel Command Control Buffer (KCCB), and the firmware-to-host event ring
+is called the Firmware Command Control Buffer (FWCCB).
 
 ## Shared regions match the pinned firmware ABI
 
-The interface is [pvr_ccb.h](../include/pvr_ccb.h), implemented in
-[pvr_ccb.c](../drivers/gpu/pvr_ccb.c). The protocol follows the pinned board
-driver's `pvr_ccb.c`, `pvr_fw.c`, and firmware interface headers, with their
-[MIT notice](../drivers/gpu/LICENSE.pvr) retained.
+The protocol matches the pinned board driver's `pvr_ccb.c`, `pvr_fw.c`, and
+firmware Application Binary Interface (ABI) headers, preserving their
+[MIT notice](../drivers/gpu/LICENSE.pvr). Five uncached shared-memory regions
+make up the transport.
 
 | Region | Bytes | Ownership |
 | --- | ---: | --- |
-| Host-command control | 144 | Host writes producer index; firmware writes consumer index |
-| Host commands | 11,264 | 128 slots of 88 bytes; host publishes commands |
-| Return statuses | 512 | Host clears each slot before publication; firmware writes its result |
-| Firmware-event control | 144 | Firmware writes producer index; host writes consumer index |
-| Firmware events | 2,816 | 32 slots of 88 bytes; firmware publishes events |
+| `PVR_CCB_HOST_CONTROL` | 144 | Host writes producer index; firmware writes consumer index |
+| `PVR_CCB_HOST_COMMANDS` | 11,264 | 128 slots of 88 bytes; host publishes commands |
+| `PVR_CCB_RETURNS` | 512 | 128 4-byte status words; host zeroes a slot before submit and firmware writes status |
+| `PVR_CCB_FIRMWARE_CONTROL` | 144 | Firmware writes producer index; host writes consumer index |
+| `PVR_CCB_FIRMWARE_COMMANDS` | 2,816 | 32 slots of 88 bytes; firmware publishes events |
 
-Control structures place the write index at byte 0 and the read index at byte
-128. The wrap mask and command size follow at bytes 132 and 136. One slot
-remains unused to distinguish full and empty queues. Control allocations need
-the firmware's 16-byte base alignment; word accesses must be aligned and atomic.
-The platform can map these objects through the [MIPS preparation interface](gpu-mips.md).
+Each control block places the 32-bit write offset at byte 0 and the 32-bit read
+offset at byte 128 (separate cache lines). The wrap mask (127 for KCCB, 31 for
+FWCCB) sits at byte 132, and the fixed command size (88 bytes) sits at byte 136.
+One slot always stays empty so the producer and consumer can distinguish a full
+ring from an empty ring. Control allocations require 16-byte base alignment,
+and all 4-byte cursor and return accesses must be aligned atomic words. The
+[MIPS preparation interface](gpu-mips.md) maps these five regions into the
+firmware address space.
 
-The transport accepts already admitted, trusted commands. It checks the command
-header's magic and type encoding, but does not validate payload semantics,
-firmware pointers, resource ownership, or application permissions. Those checks
-belong to command producers and the privileged service.
+The transport accepts already admitted, trusted 88-byte commands. It verifies
+that the first 32-bit word contains the `0x2abc0000` (`PVR_CCB_MAGIC`) header
+tag and a nonzero command ID, while payload semantics, firmware pointers,
+resource lifetimes, and caller permissions remain the responsibility of the
+command producer and the GPU service.
 
 ## Publication and result ownership are separate
 
-Submission copies the command and clears its old return word. It publishes
-those writes before advancing the shared producer index, publishes that index,
-and writes the GPU scheduler register. Completion of that register write is
-required before returning a submission token.
+`pvr_ccb_submit` copies the 88-byte command into the next KCCB slot, zeroes its
+4-byte return status word, executes a release barrier, advances the shared host
+write offset, executes another release barrier, and rings the Meta/MIPS Task
+Scheduler (MTS) doorbell register (`0x0b00`, value `0`) followed by a device
+completion barrier. Only after the doorbell write completes does it return a
+`struct pvr_ccb_token` containing the queue epoch, a monotonically increasing
+serial number, and the slot index.
 
-Tokens contain an epoch, a monotonically increasing serial number, and a slot.
-Each queue initialization requires a distinct nonzero epoch. A slot remains
-reserved until the caller collects its recorded return status, even after
-firmware advances the consumer index. This prevents a later submission from
-overwriting an uncollected result. Duplicate and stale tokens are refused.
+Each call to `pvr_ccb_init` requires a distinct nonzero epoch. A KCCB slot
+remains reserved until the caller frees it via `pvr_ccb_collect` or
+`pvr_ccb_settle`, even if firmware has already advanced its read offset past
+that slot. Holding the reservation prevents a new submission from overwriting
+an uncollected return word. Stale or duplicate tokens are refused.
 
-The firmware's command-executed bit acknowledges processing of a control
-command. It does not prove completion of the GPU workload requested by that
-command. Application resources still require separate job-completion evidence
-before release. Cleanup-busy and poll-failure status bits are returned intact.
+The firmware's command-executed bit (`bit 0` of the return word) confirms only
+that the MIPS firmware processed the control command. It does not confirm that
+a GPU shader or render job has finished executing. Cleanup-busy (`bit 1`) and
+poll-failure (`bit 2`) bits are returned to the caller intact. Because the open
+A733 firmware does not write a return word for the startup health-check command,
+`pvr_ccb_settle` allows a caller that verified execution through the firmware's
+executed-command counter to release a slot once `pvr_ccb_poll` sees the
+firmware read offset advance past it.
 
-Receiving an event copies its complete payload before acknowledging its slot.
-Each call consumes at most one event. Restart and firmware page-fault requests
-return the event and stop further queue traffic. Other valid event types are
-delivered to the service for dispatch; their handlers remain unimplemented.
+For high-rate compute job kicks, `pvr_ccb_submit_noreply` submits a command
+without holding a return-slot reservation. When the native backend has admitted
+a direct uncached view (`struct pvr_ccb_direct`) at `READY`, `submit_direct`
+copies the 8-byte-aligned command straight to the Normal Non-Cacheable ring,
+zeroes the return word, orders the write-offset store with `DMB OSHST`,
+completes it with `DSB SY`, and rings the direct MTS doorbell callback. The
+producer tracks job completion through its own GPU timeline fence and hang
+deadline.
+
+`pvr_ccb_receive` copies one 88-byte FWCCB event into `q->last_event` before
+advancing the firmware-event read offset, then copies it to the caller. Each
+call consumes at most one event. `REQUEST_GPU_RESTART` (ID 109) and firmware
+page-fault (ID 112) events latch `PVR_CCB_FAILED` and return `PVR_CCB_RESTART`
+with the event payload intact. Other valid events return `PVR_CCB_OK` for
+service dispatch.
 
 ## Deadlines and failures retain ownership for recovery
 
-The transport performs no internal waits or retries. Submission returns
-immediately when the ring or a return reservation prevents reuse. A passed
-submission deadline prevents publication. Polling performs one bounded scan
-of pending return slots and stops the queue when a pending deadline expires.
-The service must invoke polling on interrupts and before pending deadlines.
+The transport never sleeps or retries internally. If the ring is full or the
+next slot still holds an uncollected return reservation, submission returns
+`PVR_CCB_AGAIN` immediately. An expired submission deadline returns
+`PVR_CCB_EXPIRED` without publishing anything. `pvr_ccb_poll` scans at most
+128 pending return slots and latches `PVR_CCB_FAILED` if any pending slot's
+deadline expires.
 
-Corrupt control fields, impossible consumer movement, unsupported return bits,
-and failed memory/barrier/register callbacks also stop the queue. Subsequent
-operations perform no device access. Already recorded results remain available
-for collection without I/O. A write failure may have taken effect, so failure
-never authorizes replay or reuse of shared memory.
+Corrupt control metadata, impossible firmware cursor movement, unsupported
+return bits (any bit outside `0x7`), or any failed memory, barrier, or doorbell
+callback latches `PVR_CCB_FAILED` and clears the direct view. After failure,
+all further device I/O is refused, while return statuses already recorded in
+`q->slots` remain collectible without hardware access. Because a failed write
+may still have reached device-visible RAM, failure never authorizes replaying
+the command or freeing shared buffers.
 
-The platform must retain every shared allocation until it verifies that the
-GPU can no longer access it. Reinitialization of a prepared, active, or failed
-queue is refused. A verified device stop permits disposal of the state and
-initialization with a new epoch. This component cannot establish that stop.
+`pvr_ccb_abort` stops further I/O after an external service fault while
+preserving recorded results. `pvr_ccb_retire` closes a `PREPARED` or `ACTIVE`
+queue cleanly during shutdown after firmware handshakes finish. Reinitializing
+a queue that is not in `PVR_CCB_NEW` is refused. Only after an independently
+verified hardware stop may the platform zero the `struct pvr_ccb` state and
+initialize it again with a fresh epoch. All calls must be serialized by one
+privileged worker task or transport lock.
 
-All calls require serialization through one privileged worker or lock.
-Platform callbacks supply bounded shared-memory access, publication barriers,
-and the scheduler-register write. They must preserve firmware-owned data during
-cache maintenance. CPU/physical mappings, cache coherence, power, interrupts,
-and recovery remain platform responsibilities.
+## Verification scope
 
-## No host check covers ordering, wrap, deadlines or retained failures
+Board runs on ports 3-1 and 3-3 exercise both the callback-based control path
+(`pvr_ccb_submit`, `pvr_ccb_settle`, `pvr_ccb_receive`, `pvr_ccb_retire`) and
+the direct fast path (`pvr_ccb_submit_noreply`) across compute, graphics,
+timeout recovery (`pvr_ccb_abort`), and reopen cycles. See
+[GPU status](status/gpu.md).
 
-No host check separates CPU and device memory to verify that command bytes and
-the cleared return word are visible before producer-index publication and that
-event reads complete before consumer-index publication. Nor does one cover ring
-capacity, both queue wraps, delayed result collection, stale tokens, completion
-flags, restart and page-fault events, corrupt metadata, monotonic time,
-deadline expiry, failures injected at twelve submission callbacks, ten event
-callbacks, seven polling callbacks and one formatting callback, or the ABI sizes,
-offsets and byte-for-byte shared regions after a health command against the
-pinned source. By design each failure stops subsequent device access, including
-when the failed write changed device-visible memory. No physical device access
-or performance measurement has occurred.
-
-The [firmware control worker](gpu-control.md) uses the added `pvr_ccb_abort()`
-operation to stop queue I/O after external faults. Abort preserves recorded
-results and retains all device backing. The component also
-supports [retirement during shutdown](gpu-stop.md), which closes I/O while
-preserving recorded results. It compiles to 3,440 bytes of code/read-only data
-and no writable static data.
-
-The recorded results of the removed host checks are in [the evidence record](evidence/gpu-queues.jsonl).
+Host service and fast-path models (`checks/event-gpu.py`, `checks/gpu-fast.py`,
+and the QEMU `gpu-service-model` target) link and exercise `pvr_ccb.c`.
+Historical standalone unit-check results covering ring wrap, callback fault
+injection, and ABI byte comparison are recorded in
+[evidence/gpu-queues.jsonl](evidence/gpu-queues.jsonl). Those standalone checks
+were removed from the active suite.

@@ -1,132 +1,53 @@
 # Non-cacheable device memory from the unified ledger
 
-Status: **implemented, host-tested, and qualified on the board for conversion and
-mismatched-attribute aliases** (`apps/nc-qualify`, port 3-1, entry
-`1797183530912073036-38c97390`: eight buffers converted from chunks just filled with
-dirty write-back poison read zero, held their patterns after a 64 MiB eviction sweep and
-read back identically from an A76 and an A55 core). The linked instruction model checks
-conversion, cache maintenance, translation invalidation and USB payload aliases.
-The USB memory path has no board result. One empty-port run on port 3-1 remains
-pending physical recovery. [The records](../evidence/ledger-nc.jsonl) identify
-the tested images and the limits of the models.
+Status is **implemented, host-tested, and board-qualified for cache-policy conversion and mismatched-attribute aliases**. On board 3-1 (`apps/nc-qualify`, record `1797183530912073036-38c97390`), eight buffers converted from chunks filled with dirty write-back poison read zero, retained their patterns across a 64 MiB cache eviction sweep, and read back identically from Cortex-A76 and Cortex-A55 cores. Linked instruction models verify conversion, cache maintenance, Translation Lookaside Buffer (TLB) invalidation, and USB payload aliases. The USB ledger-backed memory path still awaits a board run ([records](../evidence/ledger-nc.jsonl)).
 
-Readers are assumed to know AArch64 stage-1 translation, cache maintenance and
-the [unified ledger](unified-memory.md).
+This design builds on AArch64 stage-1 page tables, cache maintenance, and the [unified memory ledger](unified-memory.md).
 
 ## Free chunks change policy before allocation
 
-`os_owner_memory(..., OS_MEMORY_DEVICE)` requests zeroed Normal non-cacheable
-(NC) memory. `os_owner_memory_below()` adds an exclusive physical limit for a device
-whose DMA reach is narrower than the CPU's. USB uses the current 4 GiB working
-limit. The ledger holds ownership until the OS stops; its child allocators retain
-their existing device-drain and loan-release contracts.
+`os_owner_memory(..., OS_MEMORY_DEVICE)` allocates zeroed Normal Non-Cacheable (NC) memory, and `os_owner_memory_below()` restricts physical addresses below a device's DMA limit (4 GiB for USB). The ledger retains ownership until OS stop, while child allocators keep their drain and loan-release rules.
 
-The ledger removes a wholly free 2 MiB chunk from its free lists under its
-critical section. `ledger_convert()` refuses a chunk outside the admitted map
-or one still covered by a private application level-1 block. The policy layer
-validates every registered descriptor's physical address and old attribute
-before performing maintenance. A live allocation anywhere in the chunk prevents
-conversion, including a request for a different free page in that chunk.
+`convert_range` in `kernel/umem/umem.c` claims wholly free 2 MiB chunks under the ledger lock, releases the lock during conversion, and refiles converted chunks under the lock. Releasing the lock avoids stalling wakes on other cores. Converting one chunk took up to 105 µs on core 0. Holding the kernel critical section raised worst-case cross-core wake latency to 175–184 µs across three `SUNSTONE_LATENCY_NC` runs, whereas releasing it kept wakes at 46–58 µs (matching zero allocation load). Callers must never hold the ledger lock or an enclosing critical section. `ledger_convert()` refuses chunks outside the admitted map, chunks containing any live allocation, or chunks covered by a private application level-1 block.
 
-The ledger claims the chunks of a request under its lock, converts them with the lock
-released, and files them again under the lock (`convert_range`, `kernel/umem/umem.c`). The
-conversion needs nothing of the ledger, because a claimed chunk is an allocated extent that no
-other request can reach, and it is too long to hold the kernel's critical section for: a
-chunk took at most about 105 us to convert and hand off on core 0, and with the section held
-a wake on another core waited up to 175 to 184 us at its worst (the latency diagnostic with
-`SUNSTONE_LATENCY_NC`, three runs; with the lock released 46 to 58 us, the same as with no
-allocation load). The caller must not hold the ledger's lock or an enclosing critical section.
+Each conversion executes five break-before-make steps.
 
-The conversion sequence is:
+1. Clean and invalidate every cache line through the old Write-Back (WB) mapping with `DC CIVAC` before changing any descriptor.
+2. Clear the valid bit in every kernel and private application descriptor covering the chunk.
+3. Execute `DSB ISH`, `TLBI VAAE1IS` (all Address Space Identifiers, ASIDs), `DSB ISH`, and `ISB`.
+4. Write the new NC descriptors and execute `DSB ISH` and `ISB` (plus descriptor cache cleans in uncached-walk builds).
+5. Publish the chunk's updated ledger policy and fulfill the allocation.
 
-1. Clean and invalidate every line through the old mapping with `DC CIVAC`,
-   completing the operation before any descriptor changes.
-2. Clear the valid bit in every kernel and private application descriptor.
-3. Complete `DSB ISH; TLBI VAAE1IS; DSB ISH; ISB` for all ASIDs at the chunk.
-4. Write the descriptors with the new attribute, then complete `DSB ISH; ISB`.
-5. Publish the chunk's new ledger policy and satisfy the allocation.
-
-A refused cache operation leaves the descriptors and ledger policy unchanged.
-No maintenance failure occurs after the make step. Cacheable walks consume the
-cacheable table stores after `DSB ISH`. The explicit uncached-walk build also
-cleans descriptor stores before completing their barrier.
+A refused cache operation leaves descriptors and policy untouched.
 
 ## Table access preserves the monitor boundary
 
-The OS maps only its EL1 root, slot-1 level-2 page and USB level-3 pages through
-a write-back (WB) alias at `0x79e00000`. The pages are EL1-only and execute-never.
-The monitor's identity block remains invalid at EL1. The alias's own immutable
-level-3 page participates in the cold Non-secure flush and checksum on every
-core. All cores complete entry before the OS starts editing these tables.
+The OS accesses its EL1 root table, slot-1 level-2 table, and USB level-3 pages through an EL1-only, execute-never WB alias at `0x79e00000`, keeping the monitor's identity block invalid at EL1. The alias's immutable level-3 page is hashed in the cold Non-secure flush on every core before the OS edits page tables.
 
-Lazy ledger initialization precedes USB construction and application admission.
-It reserves the application image area and, on a bench boot, the bench volume
-first (`apps/os/large.c`). Eleven level-2 pages, one per
-upper gigabyte, then come from the end of the largest free write-back extent.
-This takes 45,056 bytes without fragmenting the low aligned free range. Each
-mapped upper slot splits before any application root exists.
-
-Application admission reads the live kernel tables. `app_space_build_tables()`
-preserves each block's cache policy when it copies a level-2 table, and the OS
-registers every private copy for later conversion. A wholly owned, uniformly
-write-back gigabyte retains its level-1 application mapping. These regions stay
-allocated until the OS stops; the hook refuses conversion while such a mapping
-exists. Runtime splitting of an application level-1 block is not implemented.
+Lazy ledger startup (`apps/os/large.c`) reserves the application image area and bench volume first, then allocates 11 level-2 pages (45,056 bytes, one per upper gigabyte) from the top of the largest free WB extent so low aligned memory stays unfragmented. Upper slots split before any application address space exists. `app_space_build_tables()` preserves each block's cache attribute when copying level-2 tables and registers every private copy for future conversion. Wholly owned uniform WB gigabytes keep level-1 application blocks and stay allocated until OS stop (runtime splitting of an application level-1 block is unimplemented).
 
 ## USB DMA backing and slot admission
 
-The OS reserves DMA memory before the controller is enabled. The default
-reservation covers the 127 nonzero wire addresses defined in USB 2.0 section
-4.1.1. `SUNSTONE_USB_HOST_DEVICES` can declare a smaller DMA memory budget.
-Once the controller reports its slot capacity, the host limits device and hub
-admission to the slot count backed by that reservation.
+The OS reserves non-cacheable DMA memory below 4 GiB before enabling the
+host. It admits only as many slots as the allocation backs. The default
+limit of 127 comes from USB device addressing. A smaller build can set
+`SUNSTONE_USB_HOST_DEVICES`.
 
-The parent lease contains context pages, endpoint rings, copy buffers and the
-4 MiB payload window. Its geometry follows the device and endpoint counts in
-`a733_usb_memory.h`. The ledger allocation also includes the existing retained
-JPEG leases and rounds to complete 2 MiB chunks:
+[The layout](../../include/a733_usb_memory.h) separates controller data,
+transfer pages and retained JPEG buffers. Only the transfer pages get a
+read-only, non-executable EL0 alias. The OS reserves 12 MiB for them so
+a webcam can assemble a frame while the application holds the preceding
+one. Each isochronous payload occupies a 4 KiB page. Admission must also
+leave room for the transfer ring. Older fixed-layout diagnostics reserve
+4 MiB and cannot establish the OS limit.
 
-| Device records, four endpoints each | Parent bytes | Ledger backing |
-| --- | --- | --- |
-| 24 | `0x508000` | 10 MiB |
-| 127 | `0x90e000` | 14 MiB |
-
-The boot constructor obtains NC backing below 4 GiB and validates its identity
-translations. It then binds only the payload pages at
-`0x7a040000..0x7a440000`, read-only at EL0 and execute-never. Contexts, rings,
-guard pages and retained JPEG buffers have no EL0 alias. The alias update uses
-break-before-make and all-ASID invalidation before publication of the typed
-pool. A constructor refusal retains the allocation and prevents another attempt.
-
-HID parser state is CPU-only and comes from cached kernel ledger memory.
-Its size follows the admitted slot count and the HID-instance count. The
-owner initializes it before enabling the controller.
-Allocation failure prevents initialization; later failure retains the state.
-The linked symbol is one pointer, including in the 127-device image.
-
-OS images reserve no linked USB arena. Legacy diagnostic images retain their
-separate fixed profile. The application's packed ABI is unchanged.
+A failed mapping retains the allocation and blocks retry. HID parser state
+uses cached kernel memory sized for the admitted slots and HID instances.
 
 ## Validation and remaining qualification
 
-`checks/ledger-nc.py` executes the real ledger hook and CPU adapter, including
-all 32,768 maintenance operands per chunk, ordering, failure atomicity, private
-copies, pinned extents and refusal of a chunk in use. Omission controls remove
-cache maintenance or translation invalidation and must fail the model.
+- `checks/ledger-nc.py` exercises the real ledger hook and CPU adapter across all 32,768 maintenance operands per chunk, private copies, pinned extents, and negative controls omitting cache maintenance or TLB invalidation.
+- `checks/usb-ledger-memory.py` and `checks/usb-hid-ledger.py` verify 24- and 127-device layouts, typed parent leases, cached HID allocation, and failure paths.
+- `checks/usb-ledger-alias.py` and `checks/usb-memory-alias.py` verify cold table builds, payload-only EL0 permissions, break-before-make ordering, and early refusal before any table store or barrier.
 
-`checks/usb-ledger-memory.py` checks USB counts, shared CMake composition,
-typed parent leases and refusal paths at 24 and 127 records.
-`checks/usb-hid-ledger.py` checks cached parser allocation, callback readiness
-and failure paths at one and 127 enabled slots.
-`checks/usb-ledger-alias.py` executes the cold table builder, OS constructor,
-translation readbacks and alias update in a linked USB image. It verifies
-payload-only permissions and the absence of a linked NC arena.
-`checks/usb-memory-alias.py` compiles the alias binding with its ledger,
-application-space and translation results supplied. Each refusal must return
-before any table store, barrier or TLBI, and the binding must clear,
-invalidate and make the alias tables in break-before-make order.
-
-The models establish instruction execution and software ownership, not physical
-cache visibility or controller DMA. The required empty-port board run remains
-unexecuted. Attached-device traffic, repeated lifecycle and the separate
-declaration of the serial slot depth remain open.
+Models verify instruction sequences and ownership only. Empty-port USB ledger startup, attached-device traffic, repeated lifecycle, and serial slot-depth declaration remain open on hardware.

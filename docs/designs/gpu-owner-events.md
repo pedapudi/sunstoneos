@@ -1,159 +1,178 @@
 # GPU owners wait for publications and absolute deadlines
 
-Status: implemented and host-tested for the integrated OS build
-(`SUNSTONE_A733_OS`). One native session completes ten lifecycle cycles and a
-peer job with correct output and native retirement. The
-[owner evidence](../evidence/gpu-owner-events.jsonl) records the physical scope
-and cumulative wait counts. A no-work idle rate, sustained repeatability and
-WFI residency remain unmeasured.
+Event-driven GPU owner waits are implemented and host-tested in the integrated
+OS build (`SUNSTONE_A733_OS`). On port 3-3, one native session completed ten
+open, job, and close cycles plus a peer job with exact outputs and native
+retirement. The [owner evidence](../evidence/gpu-owner-events.jsonl) records
+the physical scope and cumulative wait counts. A dedicated quiet-phase wake
+rate, sustained repeatability, and hardware Wait-For-Interrupt (WFI) residency
+remain unmeasured on the board.
 
-The GPU service task owns lifecycle and recovery. A READY service with routed
-interrupts blocks on its task notification until a request, a device interrupt
-or the earliest outstanding job deadline. An idle direct queue arms no timer.
-A direct submission publishes its existing hardware kick in the caller, then
-notifies the service so that it can arm the new hang deadline. That notification
-adds no service dependency before the kick or between completion and collection.
-The completion interrupt still acquires the fence and wakes the caller directly.
+The GPU service worker task owns firmware lifecycle transitions and timeout
+recovery. When the service is `READY` with routed interrupts, the worker blocks
+on its FreeRTOS task notification until a control request, a device interrupt,
+or the earliest outstanding job deadline arrives. An idle direct compute queue
+arms no periodic timer. A direct submission writes the hardware doorbell in the
+calling task and notifies the worker so it can arm the hang deadline without
+putting the worker on the path before the doorbell or between completion and
+collection. The GPU completion interrupt acquires the hardware timeline fence
+and wakes the calling task directly.
 
-Firmware-started, compatibility, power-sync and register-readback predicates have
-no interrupt completion contract. The pinned vendor implementation polls these
-fields: the reference locations are in [GPU startup](../designs/gpu-firmware-start.md),
-[GPU shutdown](../gpu-stop.md) and [GPU power](../gpu-power.md).
-Native startup, shutdown and power controllers sample each pending hardware
-predicate once and return an absolute retry time. The service releases its
-transport lock before programming the scheduler timer. Each native MMIO callback
-releases its register mutex before returning. The introduced timer waits hold
-neither lock. Existing register-mutex acquisition can still block inside a
-callback while the transport lock is held (`platform/a733/shared_locks.c`);
-this separate limitation retains its existing ownership and failure checks.
+Hardware predicates such as firmware-started, compatibility readiness, power
+acknowledgements, and register readbacks have no completion interrupt. The
+pinned vendor driver polls them, as documented in
+[GPU startup](gpu-firmware-start.md), [GPU shutdown](../gpu-stop.md), and
+[GPU power](../gpu-power.md). In SunstoneOS, the startup, shutdown, and power
+controllers sample each pending hardware predicate once and record an absolute
+retry timestamp. The service releases its transport lock before arming its
+scheduler timer, and each native memory-mapped I/O (MMIO) callback releases its
+register mutex before returning, so timer waits hold neither lock. Acquiring
+the register mutex inside a callback can still block while the transport lock
+is held (`platform/a733/shared_locks.c`), retaining its existing ownership and
+failure checks.
 
-Unsatisfied controller predicates use a 50 us observation interval, capped by the
-operation deadline. The firmware-start reference uses that interval; the CORE,
-PLL and clock-update observations share it. A retry that matures while the worker
-plans its wait is refreshed after transport unlock. This keeps timer setup
-from turning a short retry into a CPU polling loop. An early notification cannot
-bypass the persisted observation time.
+Unsatisfied controller predicates wait 50 µs between observations, capped by
+the operation deadline. This interval matches the firmware-start reference and
+is shared by the GPU `CORE6`, Phase-Locked Loop (`PLL_GPU0`), and clock-update
+observations. If a retry timestamp passes while the worker is computing its
+next wait, the service refreshes it after releasing the transport lock so a
+short retry does not turn into a busy loop. An unrelated early notification
+cannot shorten a stored observation delay.
 
-The CCU reference (`ccu_common.c:47–61` at board kernel `2ac08e8c7`) requires at
-most 100 PLL reads, three consecutive stable samples and a 3 us hold after every
-sample, including the final one. The native controller retains those counts and
-a 4 us minimum under its whole-microsecond clock. The following 20 us output-gate
-hold retains 21 us. Firmware reset release likewise retains 4 us for each 3 us hold.
-Minimum holds advance once their stored time matures; notifications never restart
-or shorten them. Clock-update waits preserve their 100-read cap. Every path keeps
-its original absolute operation deadline and ownership on failure.
+The Clock Control Unit (CCU) reference (`ccu_common.c:47–61` at board kernel
+`2ac08e8c7`) caps PLL lock polling at 100 reads, requires three consecutive
+stable samples, and holds 3 µs after every sample including the last. Because
+the 24 MHz system counter truncates down to whole microseconds, the native
+controller keeps those counts and uses a 4 µs minimum hold (plus 21 µs for the
+20 µs output-gate hold and 4 µs for each 3 µs firmware reset-release hold).
+Minimum holds advance only after their stored timestamp expires and are never
+shortened by early notifications. Clock-update waits keep their 100-read cap,
+and every path preserves its original absolute deadline and retains resource
+ownership on failure.
 
-The declared intervals of a healthy PLL wait total 104 us: two 50 us observations
-and a final 4 us hold. Two such waits and their following holds total 250 us before
-MMIO and scheduler overhead. A missing LOCK reserves 100 intervals of 50 us observations, or 5 ms
-plus MMIO and dispatch overhead; a missing clock update reserves 99 intervals of 50 us, or 4.95 ms
-plus MMIO and dispatch overhead. These are calculated scheduling budgets, not board measurements.
-The runtime's OPEN/CLOSE wrappers keep their 1 s window; initial context
-creation keeps its 3 s request window. Startup and recognition timing require
-physical comparison before landing.
+A healthy PLL lock sequence budgets 104 µs across two 50 µs observations and a
+final 4 µs hold. Two such sequences plus their output-gate holds budget 250 µs
+before MMIO and scheduler overhead. A missing lock bit budgets 100 intervals of
+50 µs (5 ms plus overhead), and a missing clock update budgets 99 intervals of
+50 µs (4.95 ms plus overhead). These figures are calculated scheduling budgets and do not represent board
+measurements. The runtime `OPEN` and `CLOSE` wrappers keep a
+1 s window (`OS_GPU_OPEN_US`), and initial context creation keeps a 3 s window.
 
-The GPU binds its existing power-domain row wake before the scheduler starts.
-A row wait arms only its operation deadline; a published answer notifies the
-worker and permits an immediate software-predicate recheck. An answer before
-wait registration is observed by the first poll. Other provider, compatibility
-and firmware-control phases retain a precise 1 ms observation cadence where no
-completion notification is bound. An interrupt-free legacy service retains its
-existing polling profile.
+Before the scheduler starts, the GPU service binds its wake callback to the
+power-domain owner's row (`gpu.power.power.row.wake`). A power-domain wait
+therefore arms only its operation deadline and wakes immediately when the
+power-domain owner publishes an answer. If the answer arrives before wait
+registration, the first poll observes it. Other provider, compatibility, and
+firmware-control phases use a 1 ms retry cadence (`GPU_LIFECYCLE_RETRY_US`)
+where no completion notification exists. Standalone builds without
+`SUNSTONE_A733_OS` keep their tick-based polling waits.
 
 ## A publication sequence closes the client wake race
 
-Each service client captures a publication sequence before reading its completion
-predicate. Its wait publishes the selected notification index under the kernel
-lock, rechecks the sequence, and blocks through `sunstone_deadline_wait_until`.
-A publication before registration changes the sequence; a publication after
-registration leaves a notification pending. Disarming under the same lock clears
-late hints before the application can enter another wait.
+To prevent missed wakeups between checking a condition and blocking, every
+service client reads the atomic `event_sequence` counter before testing its
+completion predicate. Inside `pvr_gpu_service_wait_event`, the client records
+its notification index and sets `event_waiting` under the kernel critical
+section, rechecks `event_sequence`, and blocks in
+`sunstone_deadline_wait_until` only when the sequence has not changed. A
+publication before registration changes `event_sequence` so the caller does not
+sleep, while a publication after registration leaves a task notification
+pending. Disarming under the same critical section clears late notifications
+before the caller enters another wait.
 
-Service responses, lifecycle progress, queue completion and peer collection
-publish events. A caller waiting for READY, STOPPED, PARKED or recovery completion
-sends no repeated STATUS requests. It requests one final status record after the
-published phase reaches its target. CLOSE that returns BUSY waits for a subsequent
-ownership event within its original deadline. A missing event expires that
-deadline and retains the outstanding ownership.
+Service replies, lifecycle phase transitions, queue completions, and peer
+collections all advance `event_sequence`. A caller waiting for `READY`,
+`STOPPED`, `PARKED`, or recovery completion avoids repeated `STATUS` polling
+and sends one final `STATUS` request only after the published phase reaches
+its target. If `CLOSE` returns `BUSY`, the caller sets `lifecycle_waiting`,
+rechecks `pvr_gpu_service_close_ready`, and waits for the next publication
+within its original deadline. If no publication arrives before the deadline,
+the call fails and retains outstanding ownership.
 
-Native direct fence waits use runtime notification index 2, shared with their
-precise timeout. Context creation registers each caller once; joining registers
-the peer. The application retains index 0 and other service requests retain
-index 1. The fence and transport-lock predicates are checked after every wake,
-including timeout. Waiter removal and late-hint cleanup share the kernel lock
-with notification publication.
+Direct compute fence waits use FreeRTOS task notification index 2, shared with
+their precise timeout. Context creation registers the primary client once, and
+joining registers the peer task. The application retains index 0 for its own
+uses, and other OS service requests use index 1. Callers always recheck the
+fence and transport-lock predicates after waking, including after a timeout.
+Waiter removal and late-notification cleanup share the kernel critical section
+with publication.
 
-The OS-created trusted peer has no application address-space tag. Its explicit
-task identity selects runtime index 2, matching the GPU completion interrupt.
-Its startup-ready publication also gives index 2 after publishing the ready
-flag. A ready flag observed before registration needs no wake.
+An OS-created trusted peer task carries no application address-space tag. Its
+explicit task identity selects notification index 2 so it matches the GPU
+completion interrupt. Its startup-ready publication also signals index 2 after
+storing the ready flag, and a ready flag observed before registration requires
+no wait.
 
 ## Failure return preserves retirement proofs
 
-The registered GPU quiesce callback still seals admission, drains accepted
-fences, closes firmware, verifies native stop, parks the platform and suspends
-the service. The same absolute quiesce deadline bounds all phases. A deadline
-wake does not read a firmware timeline or turn a missing interrupt into successful
-completion. The service's existing recovery and retained-fault paths decide the
-outcome. An unretired queue cannot release the return terminals.
+The OS shutdown quiesce callback (`gpu_quiesce_step` in `apps/os/gpu.c`) seals
+admission, drains accepted fences, closes firmware, verifies native stop, parks
+the platform, and suspends the worker task under one absolute quiesce deadline
+(`OS_FAILURE_RETURN_US`). A deadline wake never reads a firmware timeline or
+converts a missing interrupt into a completion. Instead, the existing recovery
+and retained-fault paths decide the outcome, and an unretired queue prevents
+the shutdown receipt from reporting clean retirement.
 
-Versions 1 and 4 of the GPU retirement record contain the constant
-`960000` even when the GPU parks at the lower operating point. The decoder
-checks that marker and reports retirement of the PMIC sample. To determine
-the programmed DCDC4 voltage, read the [performance owner](../performance-modes.md)
-while the GPU is live.
+Versions 1 and 4 of the GPU retirement record store the constant `960000` in
+their voltage field even when the GPU parked at the 600 MHz / 800 mV operating
+point. The receipt decoder checks that marker to verify retirement of the
+Power Management Integrated Circuit (PMIC) snapshot. To read the live DCDC4
+operating voltage, query the [performance owner](../performance-modes.md) while
+the GPU is active.
 
-During shutdown a producer can stop while it owns the transport lock.
-The worker waits for unlock or the shutdown deadline. It cannot complete
-a pending clock request until it owns the lock, so an expired clock request
-cannot shorten this wait. If the deadline expires or the timer fails while
-the lock is held, the worker reports a fault and suspends. The producer
-retains the queue and outstanding fence. The [linked model](../../checks/event-gpu.py)
-covers this case and an intervening notification. Physical isolation of
-active DMA remains open.
+If a direct submitter task stops during shutdown while still holding the
+transport lock, the worker waits for either unlock or the quiesce deadline.
+Because the worker cannot retire a pending clock-change ticket until it holds
+the transport lock, an expired clock request cannot shorten this wait. If the
+quiesce deadline expires or the timer fails while the lock remains held, the
+worker reports a fault and suspends while the submitter retains its queue and
+outstanding fence. Physical isolation of active Direct Memory Access (DMA)
+under a stalled producer remains open.
 
-The service records notification wakes, deadline wakes and notifications that
-end an indefinite wait with no queued request in `event_wakes`, `deadline_wakes`
-and `idle_wakes`. It accumulates time spent in completed indefinite waits in
-`idle_wait_us`. A clock reversal or overflow saturates that duration, making the
-telemetry invalid without changing device or retirement behavior. The final
-wait interrupted by worker suspension contributes no duration.
+The service maintains four 64-bit telemetry counters in `struct pvr_gpu_service`.
+They are `event_wakes`, `deadline_wakes`, `idle_wakes` (notifications ending an
+indefinite wait with no queued request), and `idle_wait_us` (total microseconds
+spent in completed indefinite waits). Clock reversal or 64-bit overflow
+saturates `idle_wait_us` to `UINT64_MAX` so the telemetry is visibly invalid
+without altering device retirement. The final indefinite wait interrupted by
+worker suspension adds no duration.
 
-After worker suspension, the GPU return receipt copies those four counters as
-four little-endian 64-bit words after its unchanged eight-word retirement proof.
-The proof's size word remains 64. Image geometry admits report objects of exactly
-64 or 96 bytes; legacy images retain their 64-byte parsing. Telemetry is decoded
-after the proof, and malformed telemetry follows the runner's existing deferred
-error path through DRAM and rail restoration.
+After suspending the worker, `apps/os/gpu.c` writes those four 64-bit counters
+immediately after the unchanged eight-word (64-byte) retirement proof in
+`os_gpu_return_report[12]`. The proof's size word remains `64`. The runner
+accepts report objects of 64 bytes (legacy images) or 96 bytes (with
+telemetry) and checks malformed telemetry through its deferred error path after
+DRAM and rail restoration.
 
-The lifecycle application holds its initial context open without submissions
-for one second. It uses precise application waits and rechecks an absolute
-counter target after every notification. The receipt reports cumulative idle
-notification wakes per second of completed indefinite waits across the whole
-lifecycle, including this declared quiet phase. It measures owner notifications,
-not core WFI residency. The host fixture executes an admitted quiet owner and
-requires an indefinite notification wait with no unsolicited wake.
+The `gpu-lifecycle` application holds its initial context open for one quiet
+second without submitting jobs, using precise waits and rechecking an absolute
+counter target after each wake. The shutdown receipt reports cumulative
+`idle_wakes` per second of `idle_wait_us` across the whole run, which measures
+owner notifications instead of CPU core WFI residency.
 
-`checks/event-gpu.py` executes linked owner and client code with modeled device
-steps and task delivery. It checks quiet READY, completed fences, an exact job
-deadline, transport-lock contention, a publication before wait registration,
-a publication during registration, expiry, direct fence delivery, sub-tick close
-deadlines, accumulated idle duration and performance ownership that prevents
-CLOSE. `checks/event-gpu-receipt.py` checks both receipt lengths and rejection of
-malformed proofs and telemetry. `checks/board-runner.py --only gpu-capture`
-runs the runner's bench capture of a real GPU image's receipt over the modeled
-USB0, with valid and malformed records.
-`checks/os-gpu-quiesce.py` checks native shutdown with modeled service replies.
-These cases establish software
-wait behavior; they do not measure board interrupt latency, power or WFI.
+## Host checks
 
-`checks/event-gpu-nospin.py` executes the native controllers with modeled
-register values and time. It covers retained sample counts, early notifications,
-minimum holds, source-ordered ON/OFF, domain publication and deadline failures.
-`checks/event-gpu-peer.py` executes the real task-index selector, startup,
-runtime deadline wait and linked GPU IRQ and transport-unlock publishers.
-Modeled delivery takes its index from those linked producers. An untagged peer
-waits on the same index as its completion producer; the host cases reject
-independently mismatched startup and completion signals and a tag-only selector.
-Legacy diagnostic builds retain in-call spins and tick pacing because their
-platform ports do not provide the OS deadline backend.
+Five linked host models verify the wait and shutdown software logic without
+measuring board interrupt latency, electrical power, or WFI residency.
+
+- `checks/event-gpu.py` executes linked owner and client code with modeled
+  device steps, testing quiet `READY`, completed fences, exact job deadlines,
+  transport-lock contention, publications before and during wait registration,
+  expiry, direct fence delivery, sub-tick close deadlines, accumulated idle
+  duration, and performance ownership blocking `CLOSE`.
+- `checks/event-gpu-receipt.py` checks 64-byte and 96-byte retirement receipts
+  and rejection of malformed proofs and telemetry.
+- `checks/board-runner.py --only gpu-capture` exercises USB0 receipt capture on
+  a real GPU image for both valid and malformed records.
+- `checks/os-gpu-quiesce.py` tests native shutdown with modeled service replies.
+- `checks/event-gpu-nospin.py` exercises the startup, shutdown, and power
+  controllers with modeled registers and time, covering sample caps, early
+  notifications, minimum holds, power-domain wake publications, and deadline
+  failures.
+- `checks/event-gpu-peer.py` exercises the untagged peer task-index selector,
+  startup-ready publication, runtime deadline waits, and GPU interrupt and
+  transport-unlock publishers.
+
+Legacy diagnostic builds outside `SUNSTONE_A733_OS` keep in-call spins and
+tick-based waits because their standalone platform ports do not provide the OS
+deadline backend.

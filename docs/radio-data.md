@@ -23,6 +23,8 @@ Each frame record consists of a 4-byte D80 SDIO header (descriptor + payload len
 - **EAPOL confirmations.** EAPOL frames go alone with host ID `0x80000000 | sequence` (31-bit non-reused sequence). `aic8800_data_tx_cfm()` handles type `0x12` confirmations, rejects status `0`, and reports `tx_done`, `retry_required`, `software_retry_required`, and `acknowledged` separately in `struct aic8800_data_result`.
 - **Event timeline.** `include/radio_timeline.h` records 8-byte events in a 16,384-entry ring (about 450 ms of an upload) and preserves up to four `>= 100` ms receive/transmit silences plus core-0 load snapshots in the radio result record.
 
+<a id="receive-rate-and-order"></a>
+
 ## Receive decoding, A-MSDU security, and reordering
 
 Incoming data records carry a 60-byte hardware header (`rwnx_rx.h`) before the 802.11 frame. Because firmware already decrypts frames, checks packet numbers, filters addresses, and enforces `ME_SET_CONTROL_PORT_REQ`, `aic8800_data_rx()` matches `rwnx_rxdataind_aicwf` (`rwnx_rx.c`) by checking only upload flag, VIF, unfragmented FromDS data/QoS frame type, header length (24 + 2 QoS + 4 HT Order + security IV of 4 for WEP or 8 for TKIP/CCMP), and RFC 1042 LLC/SNAP prefix. Refused records are counted in `rx_drop[8]`, and historically interesting conditions are counted in `rx_seen[8]`. The last unicast frame's PHY rate is computed from its IEEE 802.11-2020 receive vector (`rx_rate`).
@@ -62,3 +64,5 @@ python3 checks/aic8800-data.py \
 | `ipc_shared.h`, `rwnx_tx.c`, `lmac_mac.h` | 28-byte TX descriptor, AC/TID mapping, EAPOL confirmation selection |
 | `aicwf_sdio.c`, `sdio_host.c`, `hal_desc.h` | D80 header CRC, aggregation, padding, reserve, confirmation status bits |
 | `aicwf_txrxif.c`, `rwnx_rx.h`, `rwnx_rx.c` | 60-byte RX header, 802.11 address mapping, QoS/CCMP/LLC stripping |
+
+[Wi-Fi driver](https://github.com/orangepi-xunlong/linux-orangepi/tree/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/net/wireless/aic8800/aic8800_fdrv) · [Traffic captures and run IDs](https://github.com/pedapudi/sunstoneos/blob/7bd3ae1502b776485888e421ce587101cc46583e/docs/radio-data.md#L24-L115)

@@ -1,42 +1,18 @@
 # Design: creating a file in an empty FAT32 volume
 
-Status: **historical.** The file-create module (`drivers/storage/fat32_create.c`, `include/fat32_create.h`) and its host check (`checks/fat32-create.py`) were linked by no image and are removed from the tree in December 2026; the text below describes them as they were, and the evidence file keeps their results. The board created the large-region test file with the general [storage write service](../sd-card.md) instead, which also creates the directory `sunstone-test`.
+Status is **historical**. The standalone `fat32_create` module (`drivers/storage/fat32_create.c`, `include/fat32_create.h`) and its host test (`checks/fat32-create.py`) were never linked into an image and were removed in December 2026. The board instead created `/sunstone-test/sunstone-region-test.bin` (512 MiB) using the general [storage write service](../sd-card.md). Evidence records `region-test-file-write-plan` and `region-test-file-write-host-checks` in [`docs/evidence/region-test-file-write.jsonl`](../evidence/region-test-file-write.jsonl) preserve the archived plan and host results.
 
-The large application region test loads `/sunstone-test/sunstone-region-test.bin` (512 MiB) from the card's FAT32 volume. A PC cannot put the file there, so the board creates it: it generates the content with the counter-mode SHA-256 stream of `tools/region_test_file.py`, so nothing is uploaded, and writes one file into the empty volume.
+## Archived write order and sector fence
 
-## What the module writes
+`fat32_create` generated 512 MiB (16,384 contiguous clusters) deterministically from the counter-mode SHA-256 stream in `tools/region_test_file.py` and planned writes into an empty root directory in four phases.
 
-`fat32_create` plans from reads only, then writes in this order:
+1. Contiguous data clusters starting at the first free run from cluster 3 (writable across multiple sessions while unlinked).
+2. Cluster chains in both FAT copies sequentially.
+3. Long and short (`SUNSTO~1BIN`) root-directory entries (dated 2026-11-02 00:00:00).
+4. `FSInfo` free-cluster count and next-free hint.
 
-1. the data clusters of one contiguous run (the first free run of the file's size, searching from cluster 3);
-2. the cluster chain in every FAT copy, one copy after the other;
-3. the directory entries in the root directory's first cluster: long-name entries and the short entry (`SUNSTO~1BIN`), with the size and the first cluster, in the first free run of slots;
-4. the FSInfo sector: the free-cluster count and the next-free hint.
+Every sector write passed `fat32_create_allowed()`, which recomputed permitted sectors from volume geometry without trusting cached plan sector numbers and re-verified free FAT entries and directory slots before writing. For the 62.5 GB card (FAT32 partition starting at sector 32,768, 64 sectors/cluster, 64 reserved sectors, two 14,912-sector FATs, `FSInfo` at 32,769, root cluster 2 at 62,656), allowed writes covered only data sectors 62,720–1,111,295 (clusters 3–16,386), FAT sectors 32,832–32,960 and 47,744–47,872 (129 sectors each), `FSInfo` (32,769), and root cluster 62,656 (64-sector guard), never touching boot sectors, backups, or sectors below 32,768.
 
-Every sector passes one guard, `fat32_create_allowed()`, which recomputes the allowed set from the volume's geometry and the plan's first cluster and cluster count, and refuses a write outside it before the device sees it. The plan fields that carry sector numbers are not trusted. Before the first write the module re-reads every chain entry and every directory slot it will use and refuses if any is no longer free. A call performs one phase, so the data may be written over several lifetimes (the data clusters are free space until the chain is written). The directory entry carries the fixed date 2026-11-02 and time 00:00:00.
+## Archived backup and host checks
 
-## The bounded sector set for the 62.5 GB card
-
-The card has one FAT32 partition from sector 32,768 (64 sectors per cluster, 64 reserved sectors, two FATs of 14,912 sectors, FSInfo at partition sector 1, root cluster 2). For a 536,870,912-byte file (16,384 clusters) the module writes:
-
-- the data clusters 3 to 16,386 (1,048,576 sectors, 62,720 to 1,111,295);
-- FAT indexes 0 to 128 in each copy (129 sectors each, 32,832 to 32,960 and 47,744 to 47,872);
-- FSInfo (sector 32,769);
-- the first sector of the root directory cluster (62,656; the guard allows its 64 sectors).
-
-It writes nothing else: not the boot sector (32,768), its backup (32,774), the backup FSInfo (32,775), the rest of either FAT, any other cluster, or anything below sector 32,768.
-
-## Backup and restore
-
-A read-only lifetime returns the 326 sectors (166,912 bytes) the create may change or whose neighbour it may confuse: the boot sector, its backup, FSInfo and its backup (4), both FAT starts (129 each) and the root directory cluster (64). The host keeps them with their SHA-256. The data clusters need no backup, because they are free space on a volume with no file. A write lifetime carries the backup's SHA-256 in its input, reads the same sectors again before the first write and refuses to write unless the hash matches. Restore writes the backed-up FAT, FSInfo and root sectors back; afterwards every sector outside the data extent equals the backup, and the data clusters keep the generated bytes but are free space again.
-
-The plan and the full table are in the record `region-test-file-write-plan` of [the evidence file](../evidence/region-test-file-write.jsonl).
-
-## Host checks
-
-`checks/fat32-create.py` creates the file on `mkfs.fat` images and requires: `fsck.fat -n` clean before and after; every written sector inside the bounded set computed from the geometry, in order; the file read back with the right digest and the chain equal in both FATs; a consistent volume; the guard's allowed set equal to the geometry; restore returning every sector outside the data extent; the same image from six phased calls as from one. The module refuses, without a write, a first cluster in the root directory, past the volume, a cluster count of the whole volume, slots outside the root cluster, a chain entry or slot that changed after the plan, a volume without a contiguous free run, an existing name and a full root cluster. A write that fails part way before the chain leaves a clean volume. The details are in the record `region-test-file-write-host-checks`.
-
-## Limitations and open work
-
-1. The module has no board run.
-2. It creates the file in the root directory's first cluster only; directory creation and placement under `sunstone-test` belong to the write service.
+A read-only pass backed up the 326 metadata sectors (boot, backup boot, `FSInfo`, backup `FSInfo`, both 129-sector FAT prefixes, and the 64-sector root cluster) with a SHA-256 digest that write passes re-verified before mutating media. Host tests on `mkfs.fat` images passed `fsck.fat -n`, digest verification, restore verification, phased-write equivalence, and boundary refusals. The module never ran on a board and did not support subdirectories.

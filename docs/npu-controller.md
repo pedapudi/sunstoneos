@@ -161,3 +161,5 @@ described in [build.md](build.md).
 ```sh
 cmake --build "$HOME/.cache/sunstoneos/build/qemu-virt" --target a733-npu-controller
 ```
+
+[Earlier build fingerprints](https://github.com/pedapudi/sunstoneos/blob/7bd3ae1502b776485888e421ce587101cc46583e/docs/npu-controller.md#L144-L149)

@@ -1,53 +1,52 @@
 # A733 GPU firmware and NPU vendor binaries
 
-This reference describes the GPU firmware and the NPU vendor libraries that
-SunstoneOS depends on for the Allwinner A733: their container formats, the
-host interfaces their open drivers and headers define, and the behaviour a
-FreeRTOS driver must reproduce or match. The GPU firmware's own code is not
-analysed, because its license forbids it; see
-[the license note](#the-gpu-firmware-itself-is-not-analysed). The
-[vendor firmware overview](README.md) pins each binary.
+This reference describes the PowerVR GPU firmware container and the Vivante NPU
+vendor libraries relevant to the Allwinner A733. It documents container
+formats, host interfaces defined by open drivers and headers, and the hardware
+contracts that SunstoneOS's native FreeRTOS drivers satisfy. The GPU firmware's
+executable code is never analyzed because its license forbids disassembly (see
+[the license note](#the-gpu-firmware-itself-is-not-analysed)). The
+[vendor firmware overview](README.md) pins every binary by URL and SHA-256.
 
-Status: **reference analysis**. The facts come from the open driver sources,
-the firmware container headers, the NPU libraries and the SunstoneOS sources. No
-GPU firmware has executed under SunstoneOS. The NPU has executed jobs once,
-with wrong output ([NPU](../npu.md)).
-
-The reader is assumed to know device drivers, ring buffers, page tables and
-ELF files. Existing SunstoneOS documents describe each implemented component;
-this document links to them instead of repeating them.
+**Board execution status.** Both accelerators execute natively on A733 boards.
+SunstoneOS embeds and boots the pinned PowerVR MIPS firmware on the GPU for raw
+compute, recorded-frame replay, native Mesa Vulkan graphics, and live
+1008/600 MHz operating-point switching ([GPU status](../status/gpu.md)). On the
+NPU, SunstoneOS runs its own C driver, MMU builder, and model loader with zero
+vendor Linux libraries on the board, supporting synchronous and resident-queue
+inference at 852 MHz, IRQ completion, idle clock gating, and concurrent
+GPU+NPU workloads ([NPU status](../status/npu.md)).
 
 ## The GPU firmware itself is not analysed
 
-`LICENSE.powervr` line 14 states that no reverse engineering, decompilation
-or disassembly of the GPU firmware is permitted. This document therefore does
-not describe the firmware's code, its internal functions, the hardware
-registers it programs, or its power, recovery or performance-counter
-behaviour. The GPU facts here come only from:
+`LICENSE.powervr` line 14 forbids reverse engineering, decompilation, and
+disassembly of the GPU firmware. This document therefore omits the firmware's
+internal instructions, internal functions, and internal register accesses. All
+GPU facts here come from three permitted sources.
 
-- the open-source DDK host driver and its firmware-interface headers, cited
-  by file and line (the board kernel's `bsp/drivers/gpu/imagination/`, which
-  carries an MIT or GPL-2.0 notice per file);
-- parsing the firmware container as the open driver's loader does,
-  which reads the ELF program headers, the information footer and the
-  device-information counts (`pvr_fw.c:101-183`, `pvr_fw_info.h`);
-- SunstoneOS's own board evidence.
-
+- The open-source Driver Development Kit (DDK) host driver and firmware
+  interface headers in the board kernel (`bsp/drivers/gpu/imagination/`,
+  MIT or GPL-2.0 per file), cited by file and line.
+- Container metadata parsed the way the open driver's loader reads it, covering
+  the ELF32 program headers, information footer, and device-information counts
+  (`pvr_fw.c:101-183`, `pvr_fw_info.h`).
+- SunstoneOS's own board measurements and host conformance checks.
 
 ## Citations, labels and machine-readable inventories
 
 Citations and labels follow the
-[overview's conventions](README.md#evidence-labels-and-citations). Each fact
-carries a citation and one of these labels:
+[overview conventions](README.md#evidence-labels-and-citations). Each fact
+carries a citation and one of five labels.
 
-- **source**: matches a named published source file, cited as file and line
-  or symbol.
-- **container**: read from the firmware container as the open loader reads
-  it; the citation is the SHA-256 prefix and file offset (`1db1c399@0x1f000`).
-- **observed** (NPU only): read from an NPU binary, cited as `HASH@offset`.
-- **confirmed on a board**: a read on an A733 board matched, citing the
-  evidence directory.
-- **inferred**: a conclusion that the cited sources alone do not prove.
+- **source.** Matches a named published source file, cited by file and line or
+  symbol.
+- **container.** Parsed from the GPU firmware container header or footer as the
+  open loader reads it, cited as `HASH@offset` (for example `1db1c399@0x1f000`).
+- **observed** (NPU only). Read from an NPU binary, cited as `HASH@offset`.
+- **confirmed on a board.** Matched a physical read on an A733 board, naming
+  the evidence directory.
+- **inferred.** A conclusion supported by cited sources that the binary alone
+  does not prove.
 
 The complete inventories are JSON files outside Git, under
 `~/.cache/sunstoneos/evidence/vendor-firmware-20261025/accel/`.
@@ -113,7 +112,7 @@ container parse is in [gpu-firmware-container.json](data/gpu-firmware-container.
 | Device-information block | `0x1e000`–`0x1efff` | Four 64-bit counts (1, 1, 2, 29), then one errata word, one enhancement word, two feature words and 29 feature parameters | container `1db1c399@0x1e000`; layout `pvr_fw_info.h` `pvr_fw_device_info_header` |
 | Information footer | `0x1f000`–`0x1ffff` | 48-byte header and six 24-byte layout entries | container `1db1c399@0x1f000`; `pvr_fw_info.h` `pvr_fw_info_header` |
 
-The information header (container `1db1c399@0x1f000`):
+The information header fields are parsed at `1db1c399@0x1f000`.
 
 | Field | Value | Meaning |
 | --- | --- | --- |
@@ -145,32 +144,32 @@ layout field against the open driver's own staging
 
 ### The firmware processor is the GPU's internal MIPS core
 
-The device-information feature mask sets the MIPS feature and not META or
-RISC-V (container `1db1c399@0x1e030`, decoded through the open enumeration
+The device-information feature mask enables MIPS while omitting META and
+RISC-V (container `1db1c399@0x1e030`, decoded through
 `pvr_rogue_fwif_dev_info.h`). The DDK core header for this revision declares
 `RGX_FEATURE_MIPS` (`rgxcore_km_36.56.104.183.h`). The open MIPS support code
 targets a microAptiv core (`pvr_rogue_mips.h`, `pvr_fw_mips.c`,
 `pvr_vm_mips.c`). SunstoneOS builds the firmware's MIPS page tables and boot
-configuration from those sources; [gpu-mips.md](../gpu-mips.md) records the
-addresses, the page-table format and the wrapper register plan, all taken
-from the driver source and checked against it.
+configuration from those sources, and [gpu-mips.md](../gpu-mips.md) records the
+addresses, page-table format, and wrapper register plan checked against the
+driver source.
 
 ### The host-facing interface comes from the open driver headers
 
-The host and firmware share three fixed records and a set of queues. The open
-driver defines their layout and offsets; SunstoneOS prepares them and checks
-them byte for byte against the open initialisers.
+The host and firmware share three fixed records and a set of queues whose
+layout and offsets come from the open driver. SunstoneOS prepares them and
+checks them byte for byte against the open initializers.
 
 | Object | Defined in | SunstoneOS |
 | --- | --- | --- |
-| Connection control, OS initialisation, system initialisation records at the top of the firmware heap | `pvr_fw.c:29-42`, `pvr_rogue_fwif.h` | [gpu-fw-state.md](../gpu-fw-state.md), [pvr_fw_state.c](../../drivers/gpu/pvr_fw_state.c) |
+| Connection control, OS initialization, system initialization records at the top of the firmware heap | `pvr_fw.c:29-42`, `pvr_rogue_fwif.h` | [gpu-fw-state.md](../gpu-fw-state.md), [pvr_fw_state.c](../../drivers/gpu/pvr_fw_state.c) |
 | Host-command queue (KCCB), return statuses, firmware-event queue (FWCCB) | `pvr_ccb.c`, `pvr_rogue_fwif.h` | [gpu-queues.md](../gpu-queues.md), [pvr_ccb.c](../../drivers/gpu/pvr_ccb.c) |
 | Client command queues (CCCB) | `pvr_cccb.c` | [gpu-cccb.md](../gpu-cccb.md), [pvr_cccb.c](../../drivers/gpu/pvr_cccb.c) |
 | 64-byte firmware compatibility record in the OS record | `pvr_rogue_fwif.h` `rogue_fwif_osinit` | [gpu-control.md](../gpu-control.md) |
 
-Command and event identifiers are constants in `pvr_rogue_fwif.h`. The upper
-half of each command word carries the magic `0x2abc`. The identifiers that
-SunstoneOS emits, and the source that defines each, are:
+Command and event identifiers are constants in `pvr_rogue_fwif.h`, with magic
+`0x2abc` in the upper half of each command word. SunstoneOS emits the
+identifiers below.
 
 | ID | Name (`pvr_rogue_fwif.h`) | SunstoneOS |
 | ---: | --- | --- |
@@ -184,57 +183,51 @@ SunstoneOS emits, and the source that defines each, are:
 | 201, 203, 204, 205 (task bit `0x8000`) | client `GEOM`, `FRAG`, `FRAG_PR`, `CDM` | pvr_render_service.c, [pvr_compute_job.c](../../drivers/gpu/pvr_compute_job.c) |
 | 213 | client `UPDATE` | [pvr_compute_queue.c](../../drivers/gpu/pvr_compute_queue.c) |
 
-The firmware-to-host events that SunstoneOS decodes, 101 to 108 plus the
-restart and page-fault notifications 109 and 112, are defined in
-`pvr_rogue_fwif.h:1371-1398`; their handling is in
+The firmware-to-host events that SunstoneOS decodes (101 to 108 plus restart
+and page-fault notifications 109 and 112) are defined in
+`pvr_rogue_fwif.h:1371-1398` and handled in
 [pvr_gpu_events.c](../../drivers/gpu/pvr_gpu_events.c) and
 [gpu-recovery.md](../gpu-recovery.md). The power command's request subtypes
-(off, forced idle, number-of-units change, active-power-management latency)
-are `enum rogue_fwif_power_type`; the firmware power states that the stop
-sequence waits for are `enum rogue_fwif_pow_state` (`pvr_rogue_fwif.h:105-110`),
-which [gpu-isolation.md](../gpu-isolation.md) uses.
+(off, forced idle, number-of-units change, and active-power-management latency)
+come from `enum rogue_fwif_power_type`, and the firmware power states awaited
+during stop come from `enum rogue_fwif_pow_state` (`pvr_rogue_fwif.h:105-110`),
+used by [gpu-isolation.md](../gpu-isolation.md).
 
-Host-to-firmware signalling writes the GPU's scheduler register, and
-firmware-to-host signalling uses the MIPS wrapper interrupt registers. The
-open driver names these (`pvr_fw_mips.c:176-186`); SunstoneOS uses them in
-[gpu-interrupts.md](../gpu-interrupts.md) and
-[gpu-control.md](../gpu-control.md).
+Host-to-firmware signaling writes the GPU scheduler register, and
+firmware-to-host signaling uses the MIPS wrapper interrupt registers
+(`pvr_fw_mips.c:176-186`), implemented in [gpu-interrupts.md](../gpu-interrupts.md)
+and [gpu-control.md](../gpu-control.md).
 
 ### The host configures memory, wrapper and reset before start
 
-The open driver's start sequence is `pvr_fw_startstop.c` and `rgxstartstop.c`.
-SunstoneOS reproduces and checks it in [gpu-start.md](../gpu-start.md),
-[pvr_gpu_start.c](../../drivers/gpu/pvr_gpu_start.c) and
-[pvr_mips.c](../../drivers/gpu/pvr_mips.c). In summary, the host first
-publishes the firmware heap, the fixed records and the queues. It loads the
-five segments at their layout offsets and builds the firmware page table and
-boot configuration. It writes the MIPS wrapper registers (boot mode, remaps,
-address-zero workaround), configures the AXI-ACE interface and system-bus
-security, and holds then releases the reset. Every value is from the driver
-source or its headers.
+The open driver's start sequence lives in `pvr_fw_startstop.c` and
+`rgxstartstop.c`, reproduced and checked in [gpu-start.md](../gpu-start.md),
+[pvr_gpu_start.c](../../drivers/gpu/pvr_gpu_start.c), and
+[pvr_mips.c](../../drivers/gpu/pvr_mips.c). The host publishes the firmware
+heap, fixed records, and queues, copies the five ELF segments at their layout
+offsets, builds the firmware page table and boot configuration, writes the MIPS
+wrapper registers (boot mode, remaps, address-zero workaround), configures the
+AXI-ACE interface and system-bus security, and holds then releases reset.
 
 ### Power: the host owns the GPU core, the firmware runs on it
 
-The host owns the SoC-level power for the GPU: the PCK-600 power domains, the
-GPU PLL and clock gates, the reset and the DCDC4 supply. The vendor kernel's
-GPU platform layer writes the GPU-core domain policy itself and does not wait
-for its status; this is derived from the vendor kernel source and board
-evidence in the [GPU backsolve](../reference-backsolve-gpu.md) and
-[gpu-power.md](../gpu-power.md).
-SunstoneOS's power owner is [a733_gpu_power.c](../../drivers/gpu/a733_gpu_power.c).
-Idle and power-off requests pass to the firmware through power command 107 and
-are acknowledged in the shared power-sync word and the firmware power state,
-as the open stop sequence does ([gpu-stop.md](../gpu-stop.md),
-[pvr_gpu_stop.c](../../drivers/gpu/pvr_gpu_stop.c)). How the firmware carries
-out a power transition on the GPU is not analysed.
+The host owns SoC-level GPU power, covering the PCK-600 power domains, GPU PLL
+and clock gates, reset, and DCDC4 supply. The vendor kernel's GPU platform
+layer writes the GPU-core domain policy itself without waiting for status, as
+derived in [GPU backsolve](../reference-backsolve-gpu.md) and
+[gpu-power.md](../gpu-power.md). SunstoneOS's power owner is
+[a733_gpu_power.c](../../drivers/gpu/a733_gpu_power.c). Idle and power-off
+requests pass to firmware through power command 107 and are acknowledged in the
+shared power-sync word and firmware power state ([gpu-stop.md](../gpu-stop.md),
+[pvr_gpu_stop.c](../../drivers/gpu/pvr_gpu_stop.c)). Internal firmware power
+handling is not analyzed.
 
 ### Version and BVNC binding
 
-The information header binds the image to BVNC 36.56.104.183 (container
-`1db1c399@0x1f000`). The board's vendor DDK build selects the same BVNC
+The information header binds the image to BVNC `36.56.104.183` (container
+`1db1c399@0x1f000`), matching the board vendor DDK build
 (`bxm-2ac08e8c…/linux/rogue_km/build/linux/sunxi_linux/Makefile`). The
-device-information block's errata, enhancement and feature masks decode,
-through the open enumeration, to:
+device-information errata, enhancement, and feature masks decode as follows.
 
 | Kind | Firmware container | Vendor DDK core header for 36.56.104.183 | Label |
 | --- | --- | --- | --- |
@@ -242,8 +235,8 @@ through the open enumeration, to:
 | Enhancements (ERN) | 35421, 38748, 42290, 42606, 47025, 57596 | 42290, 42606, 47025, 57596 | container `@0x1e028`; source |
 | Features | 51 present, 20 absent | Every DDK feature with a container bit agrees in presence and value | container `@0x1e030`; source `rgxconfig_km_36.V.104.183.h` |
 
-Selected feature values (container `1db1c399@0x1e040`, decoded through the
-open driver's feature enumeration):
+Selected feature values come from container `1db1c399@0x1e040`, decoded through
+the open driver's feature enumeration.
 
 | Feature | Value |
 | --- | --- |
@@ -257,13 +250,13 @@ open driver's feature enumeration):
 | Tile size | 16 × 16 |
 | Firmware watchdog timer, dynamic dust power | absent, absent |
 
-The open firmware's errata list differs from the DDK core header's: the
-container omits BRN 71317 (for which the open enumeration has no bit) and adds
-BRN 44079. SunstoneOS acts only on BRN 63553, the address-zero remap
+The open firmware errata list differs from the DDK core header by omitting BRN
+71317 (which has no bit in the open enumeration) and adding BRN 44079.
+SunstoneOS acts only on BRN 63553, the address-zero remap
 ([gpu-mips.md](../gpu-mips.md)). The vendor Linux build loads a different,
-unpublished binary, the DDK's own `rgx.fw` (`config_kernel.h:2`); SunstoneOS
-uses this open firmware with the upstream-style driver ABI. No SunstoneOS
-evidence compares the two firmwares.
+unpublished binary (`rgx.fw` in `config_kernel.h:2`), while SunstoneOS uses
+this open firmware with the upstream-style driver ABI. No SunstoneOS evidence
+compares the two firmwares.
 
 ## NPU binaries
 
@@ -286,24 +279,23 @@ builds as the `vipcore` module. It never requests firmware (source).
 | `unified-tina` | OpenVX runtime (`libOpenVX`, `libovxlib`), the `galcore` user library `libGAL`, shader compilers (`libVSC`, `libCLC`, `libGLSLC`), performance models and prebuilt shader-kernel libraries of 5–65 MB | tree listing; roles inferred |
 | Models | Twelve `.nb` files for LeNet, ResNet-50, YOLOv5, YOLACT and the ShuffleNet operator sample, most in v2 and v3 variants | tree listing |
 
-Neither cached library embeds a firmware, microcode or shader blob. Their
-dense regions are code, unwind tables and debug data; `libNBGlinker.so`
-holds one 104-byte numeric table at `0x1fd48` (observed). The SDK's v2
-sample model targets another chip: its header names format `0x10014` and
-product `0x10000016`, whereas the v3 sample names `0x1001e` and the A733
-product `0x1000003b` (observed, header bytes 4–11 of each file).
+Neither cached library embeds a firmware, microcode, or shader blob. Their
+dense regions are code, unwind tables, and debug data, with one 104-byte
+numeric table in `libNBGlinker.so` at `0x1fd48` (observed). The SDK v2 sample
+model targets another chip (format `0x10014` and product `0x10000016`),
+whereas the v3 sample targets the A733 (format `0x1001e` and product
+`0x1000003b`, observed in header bytes 4–11).
 
 ### User libraries reach the hardware only through one ioctl
 
-`libVIPhal.so` opens `/dev/vipcore` (string at `3ed5357b@0x7120`) and makes
-one `ioctl` call, in `viphal_os_call_drv` at `0x5c7c`, and no other. The request
-number is the plain integer 30000 (source `vip2/os/linux/vip_drv_os.h:59`).
-Its argument is a 24-byte record: a driver command number at byte 0, an
-error code at 4, the payload size at 8 and a user pointer at 16. The library
-takes the payload size from a 30-entry table at `0x7358` (observed). The
-library imports no `mmap`; the driver has no mmap entry point and creates
-user mappings inside the allocation commands (source
-`vip_drv_device_driver.c:342-362`). The device node has mode 0666.
+`libVIPhal.so` opens `/dev/vipcore` (string at `3ed5357b@0x7120`) and issues a
+single `ioctl` call in `viphal_os_call_drv` at `0x5c7c` with request number
+30000 (source `vip2/os/linux/vip_drv_os.h:59`). Its argument is a 24-byte
+record holding a driver command number at byte 0, an error code at 4, the
+payload size at 8 (taken from a 30-entry table at `0x7358`, observed), and a
+user pointer at 16. The library imports no `mmap` because the driver creates
+user mappings inside allocation commands (source
+`vip_drv_device_driver.c:342-362`). The device node has mode `0666`.
 
 | Command | Name | Payload bytes | Sent by `libVIPhal` |
 | ---: | --- | ---: | --- |
@@ -339,12 +331,12 @@ writes a capture header (`82f049b0@0x1d644`–`0x1d680`). Its
 
 ### Models are command templates that the loader completes
 
-A network binary graph (NBG) holds per-operation command fragments, weights,
-tensor descriptions and relocation records. The loader allocates memory,
+A Network Binary Graph (NBG) holds per-operation command fragments, weights,
+tensor descriptions, and relocation records. The loader allocates memory,
 patches addresses into the fragments, and generates the surrounding commands
-itself. The fragments are not a ready command buffer (observed in
-`libNBGlinker.so`; source in the driver). The existing SunstoneOS documents
-describe each part:
+itself because the fragments are incomplete on their own (observed in
+`libNBGlinker.so` and driver source). Existing SunstoneOS documents describe
+each component.
 
 | Topic | Fact | Detail |
 | --- | --- | --- |
@@ -355,8 +347,8 @@ describe each part:
 | Neural-operation descriptors | 192 bytes; address, ring and stride fields | [nbg-rings.md](../nbg-rings.md), [nbg-strides.md](../nbg-strides.md) |
 | Loader output | Complete command buffers at two allocation bases | [nbg-loader-trace.md](../nbg-loader-trace.md), [nbg-assembly.md](../nbg-assembly.md) |
 
-The command stream uses the Vivante front-end encoding. The opcode is in
-bits 31–27 (source `vip_drv_hardware.c`; observed in both libraries):
+The command stream uses the Vivante front-end encoding with the opcode in bits
+31–27 (source `vip_drv_hardware.c` and observed in both libraries).
 
 | Command | Encoding | Use |
 | --- | --- | --- |
@@ -371,19 +363,18 @@ bits 31–27 (source `vip_drv_hardware.c`; observed in both libraries):
 | MMU flush | state `0x0061` = `0xffffff7f` | Prepended by the kernel when tables change |
 
 On one core the kernel only prepends the MMU flush. It rewrites the
-synchronisation and chip-enable words, and appends the tail again, only when
-a task moves to another core (source `task_schedule.c:680-766`).
-`libVIPhal.so` also generates 192-byte transpose descriptors and transpose
-load states `0x0e4c`, `0x0e5e`, `0x0e5a`, `0x0428` and `0x0429` at run time
-(`3ed5357b@0x4620`, `0x4d04`–`0x4d24`). The loader calls these generators
-from code that splits copies into 64 KiB and 128 KiB pieces
-(`82f049b0@0x12538`, `0x125ec`); the piece size suggests staging through the
-internal SRAM (inferred).
+synchronization and chip-enable words and appends the tail again only when a
+task moves to another core (source `task_schedule.c:680-766`). `libVIPhal.so`
+also generates 192-byte transpose descriptors and transpose load states
+`0x0e4c`, `0x0e5e`, `0x0e5a`, `0x0428`, and `0x0429` at run time
+(`3ed5357b@0x4620`, `0x4d04`–`0x4d24`). The loader calls these generators from
+code that splits copies into 64 KiB and 128 KiB pieces (`82f049b0@0x12538`,
+`0x125ec`), suggesting staging through the internal SRAM (inferred).
 
 ### The feature database describes an eight-core A733 NPU with 512 KiB SRAM
 
-The driver selects a row of its feature database by the product ID it reads
-from register `+0x030`; it never compares the revision (source
+The driver selects a row of its feature database by the product ID read from
+register `+0x030` without comparing the revision (source
 `vip_drv_context.c:385-397`). `libVIPhal.so` carries an identical copy of the
 four-row table at `3ed5357b@0x91b0` and makes the same selection (observed).
 
@@ -401,24 +392,21 @@ four-row table at `3ed5357b@0x91b0` and makes the same selection (observed).
 | Widths | SRAM 128 bytes, AXI 16 bytes, minimum burst 256 bytes |
 | Latency hiding at full AXI bandwidth | 1024, the highest of the four rows |
 
-The other rows are product `0xee` (three neural cores, one tensor processor,
-no MMU), `0x10000016` (six and two) and `0x10000021` (twelve and none). All
-values are source `vip2/inc/vip_feature_database.h:161-183` and observed in
-the library copy; their meanings follow the field names (inferred).
+The other rows are product `0xee` (three neural cores, one tensor processor, no
+MMU), `0x10000016` (six and two), and `0x10000021` (twelve and none). All
+values come from `vip2/inc/vip_feature_database.h:161-183` and the library
+copy, with meanings inferred from field names.
 [npu-feature-database.json](data/npu-feature-database.json) lists every field.
-The identity values `0x1000003b` and `0x9202` were read on a board (confirmed
-on a board,
-`~/.cache/sunstoneos/evidence/processor-completion-20261024/port-3-1/npu-numerical/runtime/session.json`).
+Identity values `0x1000003b` and `0x9202` were confirmed on a board
+(`~/.cache/sunstoneos/evidence/processor-completion-20261024/port-3-1/npu-numerical/runtime/session.json`).
 
 ### The kernel driver holds every NPU register sequence
 
-The user libraries contain no NPU register address: the window base
-`0x03600000` and the AXI SRAM states are absent from both (observed). Every
-register sequence is in the kernel driver source: the
-[NPU backsolve](../reference-backsolve-npu.md) derives power, clocks, reset,
-initialisation, MMU, trigger, interrupt, cancellation and clock suspension
-from it, with line citations. The driver's debug and profiling paths read
-further registers (source):
+The user libraries contain no NPU register address, omitting both the window
+base `0x03600000` and the AXI SRAM states (observed). Every register sequence
+lives in the kernel driver source and is derived in the
+[NPU backsolve](../reference-backsolve-npu.md). The driver's debug and
+profiling paths read additional registers (source).
 
 | Offset | Use |
 | --- | --- |
@@ -432,52 +420,55 @@ further registers (source):
 
 ### A bare-metal driver must replace the kernel driver and the loader
 
-A FreeRTOS NPU driver cannot use the libraries, which need Linux file, ioctl
-and thread services. It must reproduce:
+A FreeRTOS NPU driver cannot load the vendor Linux libraries because they
+depend on Linux file descriptors, `ioctl`, and POSIX threads. A native driver
+must implement six pieces directly.
 
-1. the platform sequence: shared-SRAM routing, power domain, PLL, gates and
+1. **Platform sequence.** Shared-SRAM routing, power domain, PLL, gates, and
    resets ([NPU backsolve](../reference-backsolve-npu.md)). After a FEL boot,
-   the boot ROM leaves the shared SRAM routed to the CPU: SYSCTRL
-   `0x03000008` read 2 on both boards (confirmed on a board,
+   the boot ROM leaves the shared SRAM routed to the CPU (`SYSCTRL 0x03000008`
+   read 2 on both boards in
    `~/.cache/sunstoneos/evidence/board-session-20261025-4/port-3-1/bb9-read/`
-   and `board-session-20261025-3/port-3-3/`). U-Boot normally routes it to
-   the NPU ([boot ROM](boot-rom-and-boot0.md#sram-stack-and-the-shared-sram-routing));
-2. the controller sequence: identity, software reset, initialisation stream,
-   MMU enable, trigger, completion and cancellation;
-3. the NPU page tables and memory ownership;
-4. the loader: model checks, checksum, relocation and command assembly,
-   including the generated prefix and tail;
-5. the runtime transpose generation, for models that need it;
-6. task scheduling, which the kernel provides for Linux.
+   and `board-session-20261025-3/port-3-3/`), so the native startup sequencer
+   clears bit 1 just as U-Boot does
+   ([boot ROM](boot-rom-and-boot0.md#sram-stack-and-the-shared-sram-routing)).
+2. **Controller sequence.** Identity checks, software reset, initialization
+   stream, MMU enable, job trigger, completion, and cancellation.
+3. **NPU page tables and memory ownership.**
+4. **Model loader.** Model checks, CRC-32 checksum, relocation, and command
+   assembly including the generated prefix and tail.
+5. **Runtime transpose generation** for models that require neural-core
+   transposes.
+6. **Task scheduling and queueing**, which the Linux kernel provides on Linux.
 
 ## SunstoneOS's use
 
 | Binary | SunstoneOS loads | SunstoneOS reimplements | Must match |
 | --- | --- | --- | --- |
-| GPU firmware | The pinned image, embedded at build time after a SHA-256 check ([cmake/a733-os.cmake](../../cmake/a733-os.cmake) lines 72–78 and 295) | Host side only, all from the open DDK driver: staging [pvr_firmware.c](../../drivers/gpu/pvr_firmware.c), MIPS tables and boot data [pvr_mips.c](../../drivers/gpu/pvr_mips.c), records [pvr_fw_state.c](../../drivers/gpu/pvr_fw_state.c), queues [pvr_ccb.c](../../drivers/gpu/pvr_ccb.c), start [pvr_gpu_start.c](../../drivers/gpu/pvr_gpu_start.c), control [pvr_gpu_control.c](../../drivers/gpu/pvr_gpu_control.c), stop [pvr_gpu_stop.c](../../drivers/gpu/pvr_gpu_stop.c), events [pvr_gpu_events.c](../../drivers/gpu/pvr_gpu_events.c) | The container layout and BVNC, the boot configuration and fixed-record layout from the open headers, the command and event identifiers the ABI defines, and client types and power subtypes |
-| `libVIPhal.so`, `libNBGlinker.so` | Nothing; they run only on the Linux host as format and loader references | Controller [a733_npu_controller.c](../../drivers/npu/a733_npu_controller.c), startup [a733_npu_startup.c](../../drivers/npu/a733_npu_startup.c), tables [a733_npu_mmu.c](../../drivers/npu/a733_npu_mmu.c), memory [a733_npu_memory.c](../../drivers/npu/a733_npu_memory.c), adapter [npu_native.c](../../platform/a733/npu_native.c), loader [nbg_model.c](../../drivers/npu/nbg_model.c), [nbg_checksum.c](../../drivers/npu/nbg_checksum.c), [nbg_relocation.c](../../drivers/npu/nbg_relocation.c), [nbg_assembly.c](../../drivers/npu/nbg_assembly.c), service [npu_service.c](../../drivers/npu/npu_service.c), npu_session.c | Model formats `0x1001e` and `0x20000`, CRC-32, relocations, the generated prefix and tail, the register sequences of the kernel driver, and the A733 feature row |
-| `nbinfo` | Nothing | [tools/inspect-nbg.py](../../tools/inspect-nbg.py) | Reports serve as the reference for the inspector's output; no retained check compares them |
+| GPU firmware | The pinned image, embedded at build time after a SHA-256 check ([cmake/gpu.cmake](../../cmake/gpu.cmake), [cmake/a733-os.cmake](../../cmake/a733-os.cmake)) | Host side from the open PowerVR driver: staging [pvr_firmware.c](../../drivers/gpu/pvr_firmware.c), MIPS tables and boot data [pvr_mips.c](../../drivers/gpu/pvr_mips.c), records [pvr_fw_state.c](../../drivers/gpu/pvr_fw_state.c), queues [pvr_ccb.c](../../drivers/gpu/pvr_ccb.c), start [pvr_gpu_start.c](../../drivers/gpu/pvr_gpu_start.c), control [pvr_gpu_control.c](../../drivers/gpu/pvr_gpu_control.c), stop [pvr_gpu_stop.c](../../drivers/gpu/pvr_gpu_stop.c), events [pvr_gpu_events.c](../../drivers/gpu/pvr_gpu_events.c), and A733 backend secure setup (`SMC0 +0xb0 = 2`, `drm_ctrl +0x14 = 0`) in [gpu_backend.c](../../platform/a733/gpu_backend.c) | Container layout and BVNC (`36.56.104.183`), boot configuration and fixed-record layout from the open headers, ABI command and event identifiers, client types, and power subtypes |
+| `libVIPhal.so`, `libNBGlinker.so` | Nothing on the board. They serve only on the Linux host as format and loader references | Controller [a733_npu_controller.c](../../drivers/npu/a733_npu_controller.c), startup and shared-SRAM routing [a733_npu_startup.c](../../drivers/npu/a733_npu_startup.c), tables [a733_npu_mmu.c](../../drivers/npu/a733_npu_mmu.c), memory [a733_npu_memory.c](../../drivers/npu/a733_npu_memory.c), adapter [npu_native.c](../../platform/a733/npu_native.c), loader [nbg_model.c](../../drivers/npu/nbg_model.c), [nbg_checksum.c](../../drivers/npu/nbg_checksum.c), [nbg_relocation.c](../../drivers/npu/nbg_relocation.c), [nbg_assembly.c](../../drivers/npu/nbg_assembly.c), and service [npu_service.c](../../drivers/npu/npu_service.c) | Model formats `0x1001e` and `0x20000`, CRC-32, relocations, generated prefix and tail, kernel driver register sequences, and the A733 feature row |
+| `nbinfo` | Nothing | [tools/inspect-nbg.py](../../tools/inspect-nbg.py) | Reports serve as the reference for the host inspector output |
 
 ## New insights
 
-Each item changes or extends a SunstoneOS assumption. None has been tested on
-a board.
+These findings from the binary and container analysis inform SunstoneOS driver
+design and remaining gaps.
 
 | Finding | Affects |
 | --- | --- |
-| The open firmware container's errata list (BRN 44079, 63553) differs from the vendor DDK core header's (63553, 71317): the container omits 71317 and adds 44079. A workaround taken from the DDK source for BRN 71317 has no counterpart in the open firmware. | [gpu-start.md](../gpu-start.md), [gpu-mips.md](../gpu-mips.md) |
-| The container's device-information block carries seven feature parameter values that the DDK KM configuration header does not state. The open loader's decode, rather than the DDK configuration header, gives this image's feature values. | [gpu-mips.md](../gpu-mips.md), [gpu-fw-state.md](../gpu-fw-state.md) |
-| `libNBGlinker.so` imports a register-read function and reads the NPU identity registers. The NPU backsolve states that it imports none; its conclusion, that the libraries add no register sequence, still holds. | [NPU backsolve](../reference-backsolve-npu.md) |
-| The vendor driver selects the feature row by product ID only; SunstoneOS also requires revision `0x9202`. The stricter check matches the board but would refuse another revision of the same product. | [a733_npu_controller.c](../../drivers/npu/a733_npu_controller.c) line 138 |
-| The vendor completion event is number 4 (`0x44`); SunstoneOS uses event 0 (`0x40`) and waits for interrupt bit 0. Both are self-consistent; the choice matters only if other events share the status register. | [nbg_command.h](../../drivers/npu/nbg_command.h), [a733_npu_controller.c](../../drivers/npu/a733_npu_controller.c) |
-| The A733 NPU has no tensor processor. Models that need transposes rely on neural-core transpose descriptors, which `libVIPhal.so` generates at run time; SunstoneOS's assembler has no such generator. | [nbg-assembly.md](../nbg-assembly.md), npu-session.md |
-| The SDK's v2 sample model is for a different chip (`0x10000016`). Only the v3 samples apply to the A733. | [npu.md](../npu.md), [npu-compiler.md](../npu-compiler.md) |
+| The open firmware container errata list (BRN 44079, 63553) differs from the vendor DDK core header (63553, 71317), omitting 71317 and adding 44079. A DDK workaround for BRN 71317 has no counterpart in the open firmware | [gpu-start.md](../gpu-start.md), [gpu-mips.md](../gpu-mips.md) |
+| The container device-information block carries seven feature parameter values absent from the DDK KM configuration header. Decoding the container gives the authoritative feature values for this image | [gpu-mips.md](../gpu-mips.md), [gpu-fw-state.md](../gpu-fw-state.md) |
+| `libNBGlinker.so` imports a register-read function and reads the four NPU identity registers for capture headers. The NPU backsolve's conclusion that the libraries add no hardware control sequence still holds | [NPU backsolve](../reference-backsolve-npu.md) |
+| The vendor driver selects the feature row by product ID alone, while SunstoneOS also requires revision `0x9202`. The stricter check matches both boards and refuses another silicon revision of the same product | [a733_npu_controller.c](../../drivers/npu/a733_npu_controller.c) |
+| The vendor completion event is number 4 (`0x44`), while SunstoneOS uses event 0 (`0x40`) and waits for interrupt bit 0. Both are internally self-consistent and board-verified | [nbg_command.h](../../drivers/npu/nbg_command.h), [a733_npu_controller.c](../../drivers/npu/a733_npu_controller.c) |
+| The A733 NPU has no tensor processor. Models requiring runtime transposes rely on neural-core transpose descriptors generated by `libVIPhal.so`, which SunstoneOS's assembler does not yet generate | [nbg-assembly.md](../nbg-assembly.md) |
+| The SDK v2 sample model targets a different chip (`0x10000016`). Only the v3 samples apply to the A733 (`0x1000003b`) | [npu.md](../npu.md), [npu-compiler.md](../npu-compiler.md) |
 
 ## Repository content that states GPU firmware facts
 
 Several SunstoneOS documents and checks state GPU firmware addresses, section
-sizes and register sequences. Each traces to the open DDK driver source or to
-a parse of the container headers as the open loader reads them:
+sizes, and register sequences. Each traces to the open DDK driver source or to
+parsing the container headers the way the open loader reads them.
 
 | Passage | Apparent source | Classification |
 | --- | --- | --- |
@@ -491,26 +482,24 @@ names an internal firmware function, or lists registers the firmware accesses.
 
 ## Open questions
 
-GPU firmware:
+GPU firmware open questions remain bounded by the license.
 
-- How the vendor DDK firmware `rgx.fw`, which the vendor Linux build loads,
-  differs from this open image. `rgx.fw` is not published, and
-  `LICENSE.powervr` forbids disassembling the open image.
-- Whether the open firmware behaves identically to the DDK firmware across
-  the shared ABI. Only board execution can answer it.
+- How the unpublished vendor DDK firmware (`rgx.fw`) differs from this open
+  PowerVR image. `LICENSE.powervr` forbids disassembling the open image, so
+  differences are observed only through board behavior across the shared ABI.
 
-NPU binaries:
+NPU binary open questions cover untested format and descriptor details.
 
 - What the transpose load states (`0x0e4c`, `0x0e5e`, `0x0e5a`, `0x0428`,
-  `0x0429`) and the loader-generated states (`0x0240`, `0x0e1c`, a four-state
-  load at `0xd800`) control, and which A733 models reach the runtime
-  transpose path.
+  `0x0429`) and loader-generated states (`0x0240`, `0x0e1c`, and a four-state
+  load at `0xd800`) control, and which A733 models reach the runtime transpose
+  path.
 - Which format fields the loader's roughly 60 comparisons against versions
   `0x10002`–`0x10020` select.
 - What the `VNPD` tag (`0x44504e56`, `82f049b0@0x1ebe8`) marks.
-- Which chip product `0x10000016` is.
-- Whether the completion event number affects any other bit of status
-  register `+0x010`.
+- Which chip product `0x10000016` identifies.
+- Whether the completion event number affects any other bit of status register
+  `+0x010`.
 
 ## Reproducing the inventories
 

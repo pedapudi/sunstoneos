@@ -1,29 +1,20 @@
 # Capture ADXL345 acceleration on the 40-pin header
 
-Add `sdk/adxl345/adxl345.c` to the application's `SOURCES` and its directory
-to `INCLUDE_DIRECTORIES`. The capture task claims TWI0 and pin 36 before
-writing sensor registers. It fails if either is already open. Keep other
-tasks off both resources until the call returns.
+Add `sdk/adxl345/adxl345.c` to your application's `SOURCES` and `sdk/adxl345` to `INCLUDE_DIRECTORIES`. One task calls `adxl345_capture`, which exclusively claims `TWI0` and header pin 36 before configuring the sensor and fails if either resource is already open. Keep other tasks off both resources until the call returns.
 
-## Connect a 3.3 V ADXL345 module with power disconnected
+## Wiring (3.3 V logic, power disconnected)
 
-Use a module with 3.3 V supplies and logic, a common ground and external
-pull-ups to 3.3 V on SDA and SCL. The [header banks](../../docs/board-wiring.md#the-40-pin-header-uses-33-v-logic)
-use 3.3 V. Check the module's pull-up supply before connecting it.
+Use a 3.3 V ADXL345 module with common ground and external 3.3 V pull-ups on SDA and SCL, matching the [3.3 V header banks](../../docs/board-wiring.md#the-40-pin-header-uses-33-v-logic). Inspect the package marking physically because the device ID register alone cannot distinguish an ADXL345 from an ADXL375.
 
-| ADXL345 | Orange Pi Zero 3W physical header position or connection |
+| ADXL345 pin | Orange Pi Zero 3W connection |
 | --- | --- |
-| SDA | 3 (PB3) |
-| SCL | 5 (PB2) |
-| INT1 | 36 (PD2), active high |
-| CS | Tie high to VDD I/O for I²C |
-| SDO/ALT ADDRESS | Tie low for seven-bit address `0x53`. High selects `0x1d`, which this example does not probe. |
+| SDA | Header pin 3 (PB3) |
+| SCL | Header pin 5 (PB2) |
+| INT1 (active high) | Header pin 36 (PD2) |
+| CS | Tie high to VDD I/O to select I2C |
+| SDO / ALT ADDRESS | Tie low for 7-bit address `0x53` (`0x1d` is not probed) |
 
-The [board description](../../drivers/board/orangepi_zero3w.c) defines the
-pin routes. Confirm the part marking. The ID check alone cannot distinguish
-an ADXL345 from an ADXL375.
-
-## Read one batch
+## Usage and timing behavior
 
 ```c
 #include "adxl345.h"
@@ -32,25 +23,13 @@ struct adxl345_sample samples[10];
 int ok = adxl345_capture(samples, 10);
 ```
 
-A return of 1 means all samples arrived and shutdown succeeded. The sensor
-runs at 100 Hz, ±2 g, full resolution. Each sample contains three signed
-counts and the GPIO handler's 24 MHz timestamp. The timestamp records the
-interrupt, with unknown delay from conversion. The task reports progress
-after each sample.
+A return value of `1` confirms that all samples arrived and shutdown succeeded. The driver configures 100 Hz, $\pm 2\text{ g}$, full resolution (nominally 4 mg per signed raw count in `xyz[3]`). Each sample stores the 24 MHz system-counter timestamp taken in the GPIO interrupt handler (`ticks`), which lags actual ADC conversion by an unmeasured delay. The driver calls `ss_progress()` after each sample.
 
-The example bypasses the sensor FIFO. Each sample requires one serviced
-rising edge within 30 ms. The driver rejects an overrun, another interrupt
-during the read or a read that takes a full nominal sample period from
-the interrupt. On −1 discard the batch. After a bus failure, check that
-the module has stopped before reusing it.
+The sensor FIFO is bypassed. Each sample requires one serviced rising edge within 30 ms, and the driver rejects sensor overrun, a second edge during the I2C read, or a read lasting a full nominal sample period from the interrupt. On `-1`, discard the batch and verify the module has stopped after a bus failure before reusing it.
 
-The [host model](check.c) covers interrupt delivery, unrelated wakes,
-missing edges, sensor overrun, identity and cleanup. Physical operation,
-calibration and sustained timing remain unverified. The
-[reference record](sources.json) identifies the register and wiring sources.
+## Host verification
 
-To run the model from the repository root, set `OUT` to an existing
-scratch directory and compile only the example and its model.
+The [host model](check.c) verifies interrupt delivery, unrelated wakes, missing edges, overrun detection, identity checks, and cleanup. Physical operation, calibration, and sustained timing remain untested on hardware. See [`sources.json`](sources.json) for register and wiring references. Run from the repository root with `OUT` set to an existing scratch directory.
 
 ```sh
 clang-21 -std=c11 -Iinclude -fsanitize=address,undefined -fno-sanitize-recover=all \

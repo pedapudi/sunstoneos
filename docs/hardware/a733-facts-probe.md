@@ -8,6 +8,8 @@ of what A733 hardware presents in each register view, read directly by host
 models and checks. For the resulting values, see
 [docs/hardware/a733-facts.md](a733-facts.md).
 
+<a id="what-the-probe-measures"></a>
+
 ## Each fact carries its view
 
 Each entry in `a733-facts.json` records one decoded register field.

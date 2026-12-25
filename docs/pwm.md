@@ -1,52 +1,17 @@
 # PWM0, the fan and the status LED
 
-The OS header GPIO and PWM service (`apps/os/hio.c`,
-[design](designs/header-gpio-pwm.md)) programs the controller's channels in cycle
-mode. It drives channels 0 to 4 on the header pads
-PD0 to PD4, and channel 5 on the fan's PD5. The board description lists PD5 at
-position 0, which applications name as `SS_PWM_FAN` (include/sunstone_pwm.h);
-`apps/fan-pwm` runs it at 40 kHz, the 600-tick period that the retired
-standalone fan image chose. The [halt supervisor](../apps/os/cpu-return.c) requests PL7 as an
-active-high GPIO and alternates its level once a second. It leaves the pin
-alone if the inherited state prevents a lease. No thermal policy drives the fan.
-Waveform, gate voltage, discharge time, off-current and visible LED behavior
-need physical qualification.
+The OS Pulse-Width Modulation (PWM) service in `apps/os/hio.c` ([header GPIO and PWM design](designs/header-gpio-pwm.md), [`include/sunstone_pwm.h`](../include/sunstone_pwm.h)) drives PWM0 channels 0–4 on header pads PD0–PD4 and channel 5 on the off-header fan pad PD5 (`SS_PWM_FAN`). `apps/fan-pwm` drives PD5 at 40 kHz (a 600-tick period at 24 MHz) and passed register-level open/close qualification on board 3-3 ([buses and RTC status](status/buses-rtc.md#pwm-and-adc)). No thermal policy controls the fan yet.
 
-The [board wiring audit](board-wiring.md) is the canonical routing and
-population record. It accounts for the fan switch, LED, exposed header routes,
-optional display waveform and ADC connections. Its source hashes and rendered
-sheets are preserved under
-`~/.cache/sunstoneos/evidence/pwm-adc-topology-20261018/`.
+The [halt supervisor](../apps/os/cpu-return.c) requests always-on pad PL7 as an active-high GPIO output and toggles it at 1 Hz, leaving the pin untouched if inherited state blocks the lease. Alternate `S_PWM0` output on PL7 is not implemented. The [board wiring audit](board-wiring.md) holds the canonical routing for the fan switch, status LED, header PWM, display PWM, and ADC nets, with archived source hashes and sheet renders under `~/.cache/sunstoneos/evidence/pwm-adc-topology-20261018/`.
 
 ## Electrical observations have limited meaning
 
-The schematic's sheet 6 connects SWOUT2, the PMIC's switched DCDC1 output, to
-VCC-PD, VCC-PL, VCC-IO and VCC-PE, and the SoC's bank detector reports the PD
-bank at 3.3 V ([header logic level](board-wiring.md#the-40-pin-header-uses-33-v-logic)).
-The fan's separate 5 V source reaches its connector through R88. Sheet 5
-places nominal R89 = 10 kilohms between PD5 and Q2's gate.
+Schematic sheet 6 ties PMIC switched output `SWOUT2` (from DCDC1) to `VCC-PD`, `VCC-PL`, `VCC-IO`, and `VCC-PE`, and the SoC bank detector confirms 3.3 V on bank PD ([header logic level](board-wiring.md#the-40-pin-header-uses-33-v-logic)). The fan connector receives 5 V through `R88`, and sheet 5 places nominal `R89 = 10 kΩ` between PD5 and N-channel MOSFET `Q2`'s gate.
 
-At the 3.3 V pad supply, the input-low limit is 0.99 V (0.3 × VCC, A733
-datasheet Table 5-3); Q2's minimum threshold is 0.45 V at 250 microamps. An
-input pull-down and digital-low sample therefore cannot establish Q2 off. The
-GPIO output-low limit is 0.2 V. Using
-nominal R89 and Q2's 5 microamp maximum gate leakage gives a 50 mV drop, or
-0.25 V including that output-low limit. This estimate excludes resistor
-tolerance and transient gate charge. Threshold voltage is not an off-current
-guarantee; physical capture must qualify discharge and actual fan behavior.
-
-PL7 feeds the LED through R86 while DCDC1 feeds the same LED through R85.
-A requested GPIO-low state therefore does not necessarily mean optical off.
-GPIO LED control does not implement the pin's alternate S_PWM0 mode.
+- **Input pull-down does not prove the fan is off.** At 3.3 V pad supply, the SoC input-low limit is 0.99 V ($0.3 \times V_{CC}$, A733 datasheet Table 5-3), while `Q2`'s minimum gate threshold is 0.45 V at 250 µA. Reading logic 0 on a pulled-down input therefore cannot guarantee `Q2` is turned off.
+- **Output low stays below threshold nominally.** The GPIO output-low limit is 0.2 V. Adding `Q2`'s 5 µA maximum gate leakage across nominal 10 kΩ (`50 mV`) gives 0.25 V, excluding resistor tolerance and transient gate charge. Physical waveform, discharge time, off-current, and fan behavior still require instrument capture.
+- **PL7 low does not guarantee LED off.** PL7 drives the status LED through `R86`, while DCDC1 also feeds the same LED through `R85`. Visible LED toggling remains unverified.
 
 ## Source adaptation
 
-The native driver preserves GPL terms for the register layout and ordering
-adapted from pinned Orange Pi U-Boot `sunxi_pwm.c` and `sunxi_pwm.h`.
-Its FDT/global synchronous lifecycle cannot enforce the required common
-FreeRTOS owner, deadlines or retained failure state. No U-Boot or Linux runtime
-is required. A733 manual sections 18.7.6.2 and 18.7.8.25 define cycle mode,
-period readiness and enable ordering; section 18.14 defines GPIO behavior.
-Electrical references are `A733_Datasheet_V0.93.pdf`, section 5.4/table 5-3,
-schematic sheets 5–6 and the
-[WNM2021-3/TR datasheet](https://www.lcsc.com/datasheet/C239556.pdf).
+The PWM register layout and enable sequence are adapted under GPL terms from pinned Orange Pi U-Boot `sunxi_pwm.c` and `sunxi_pwm.h`, rewritten to fit the shared FreeRTOS owner, deadlines, and retained failure state without U-Boot or Linux at runtime. Cycle mode, period readiness, and enable ordering follow A733 User Manual V1.00 §§18.7.6.2 and 18.7.8.25, and GPIO rules follow §18.14. Electrical limits come from `A733_Datasheet_V0.93.pdf` (§5.4, Table 5-3), schematic sheets 5–6, and the [WNM2021-3/TR datasheet](https://www.lcsc.com/datasheet/C239556.pdf).

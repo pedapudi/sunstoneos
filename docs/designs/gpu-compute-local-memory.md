@@ -1,78 +1,86 @@
 # Per-workgroup GPU local memory
 
-Status: qualified on the board (generic tiled GEMM with 384 bytes of local memory, four jobs) and host-tested.
+Per-workgroup on-chip local memory is implemented, host-tested, and
+board-qualified on port 3-1 for trusted compute programs with 32 work items per
+workgroup. The original tiled matrix multiplication (GEMM) board qualification
+(`1793566602125877874-e604614d` with 384 bytes of local memory against the
+global-memory control `1793566402339564949-f2aad6a6`) is recorded in
+[gpu.jsonl](../evidence/gpu.jsonl), alongside later cooperative local-memory
+GEMM and convolution runs in [gpu-compute-layout.md](gpu-compute-layout.md).
 
-The GPU queue implements bounded on-chip local memory for trusted compute
-programs with 32 work items per workgroup. Board results: the local GEMM entry
-`1793566602125877874-e604614d` and its global-memory control
-`1793566402339564949-f2aad6a6` in [gpu.jsonl](../evidence/gpu.jsonl).
-
-The reader is assumed to understand compute workgroups, GPU command streams,
-and C memory ownership. A coefficient is a word in the PowerVR Unified Shading
-Cluster's common store. The compiler uses one per-workgroup coefficient
-allocation for system values and mutable local memory. A separate hardware
-shared-register bank holds other pipeline data.
+This design assumes familiarity with GPU compute workgroups, command streams,
+and C memory ownership. In PowerVR hardware, a coefficient is a 32-bit word in
+the Unified Shading Cluster's (USC) on-chip common store. The compiler uses one
+per-workgroup coefficient allocation to hold both system values (such as
+workgroup IDs) and mutable OpenCL `__local` memory. A separate hardware
+shared-register bank holds pipeline-wide constants.
 
 ## Local memory occupies the per-workgroup coefficient allocation
 
-The pinned Mesa compiler has two implementations of shared-memory accesses:
+The pinned Mesa compiler implements OpenCL shared-memory accesses in two ways.
 
-- `pco_trans_nir.c` translates `load_shared` and `store_shared` into coefficient
-  reads and writes through `trans_load_common_store` and
-  `trans_store_common_store`. A variable offset uses indexed common-store
-  instructions; it does not introduce a device-memory address.
-- `pco_nir.c` can select global backing when its spill threshold is exceeded.
-  `pco_nir_io.c` then introduces a shared base pointer and ordinary global
-  loads and stores. The local-memory profile refuses this compiler result.
+- `pco_trans_nir.c` translates `load_shared` and `store_shared` intrinsics into
+  coefficient reads and writes through `trans_load_common_store` and
+  `trans_store_common_store`. Variable offsets use indexed common-store
+  instructions (`cfN[idx0]`) and never touch device DRAM.
+- `pco_nir.c` falls back to global DRAM backing when a shader exceeds the
+  common-store spill threshold, causing `pco_nir_io.c` to insert a shared base
+  pointer and ordinary global loads and stores. SunstoneOS's local-memory
+  compiler profile refuses any program that spills local memory to global DRAM.
 
-The compute allocator, `pvr_alloc_cs_shmem` in `pvr_arch_pipeline.c`, places
-local words after the system-value coefficient range. It adds their count to
-`common.coeffs`. It leaves `common.shareds` zero for the admitted profile.
-The local range is private to each workgroup and lasts until that group ends.
-The runtime creates no DRAM allocation for it.
+Mesa's compute allocator (`pvr_alloc_cs_shmem` in `pvr_arch_pipeline.c`) places
+local-memory words immediately after the system-value coefficient range, adds
+their count to `common.coeffs`, and leaves `common.shareds` at zero for the
+admitted profile. The allocation is private to each workgroup and disappears
+when the workgroup finishes. The runtime allocates no DRAM buffer for it.
 
-The CDM command processor reserves the common store using `KERNEL0`'s
-`usc_common_size` field. The field measures 64-byte units. The resource encoder
+The Compute Data Master (CDM) reserves common-store space through `KERNEL0`'s
+`usc_common_size` field in 64-byte (16-word) units. The resource encoder
 reserves `ceil((system_words + local_words) / 16)` units and leaves
-`KERNEL1.usc_common_shared` clear, selecting coefficients. For the example's
-three system words and 96 local words, it reserves seven units, or 448 bytes.
-384 bytes hold local data; the rest covers system values and alignment.
+`KERNEL1.usc_common_shared` clear to select coefficients. For example, three
+system words plus 96 local words reserve seven units (448 bytes), where 384
+bytes hold local variables and the remainder covers system values and 64-byte
+alignment.
 
-The A733 BXM row (36.56.104.183) has 19,456 common-store words, one
-phantom, and six pixel tiles in flight. Mesa's allocation model subtracts
-1,024 reserved words and 6,144 partition words. BRN44079 caps the resulting
-region at 11,264 words. The six pixel tiles reserve 1,024 words each, and
-vertex shared registers reserve another 1,024. ERN38748 clears the pending
-shared-register reserve. The row has compute overlap and neither BRN48492 nor
-ERN38020, leaving 4,096 coefficient words. This equals the CDM encoding ceiling
-of 256 64-byte units. The raw queue admits a total of 4,096 words and subtracts
-the program's actual system words to bound local memory.
+The Allwinner A733 BXM-4-64 MC1 row (BVNC `36.56.104.183`) has 19,456
+common-store words, one phantom, and six pixel tiles in flight. Mesa's
+allocation model subtracts 1,024 reserved words and 6,144 partition words, and
+silicon erratum BRN44079 caps the resulting region at 11,264 words. The six
+pixel tiles reserve 1,024 words each, and vertex shared registers reserve
+another 1,024 words, while enhancement ERN38748 clears the pending
+shared-register reserve. Because this chip row supports compute overlap and has
+neither BRN48492 nor ERN38020, 4,096 coefficient words remain available for
+compute. That limit matches the CDM hardware encoding ceiling of 256 64-byte
+units. The raw compute queue admits up to 4,096 total common-store words and
+subtracts each program's system-value words to bound local memory.
 
-Mesa's command-stream generator excludes coefficients from firmware shared
-register preservation. Its context-switch contract prevents a switch during
-execution of a workgroup. The existing context resources therefore suffice for
-this local-memory lifetime.
+Mesa's command-stream generator excludes coefficient storage from firmware
+shared-register context save and restore, because the hardware context-switch
+contract prevents preemption mid-workgroup. Existing firmware context objects
+therefore support local-memory lifetimes without additional backing pages.
 
 ## Compiler metadata defines the admitted resources
 
-`tools/gpu-program-compile.py compile --profile 4 --queue-program` produces a
-session program and its immutable `gpu_queue_program` descriptor. The package
-wire format continues to support its existing profiles only.
+Running `tools/gpu-program-compile.py compile --profile 4 --queue-program`
+produces a compiled compute program and its immutable `gpu_queue_program`
+descriptor. Older package wire formats continue to support only their existing
+profiles.
 
-The host adapter uses the pinned compute system-value and local-memory
-allocators. It retains OpenCL `__local` variables until PCO assigns their
-32-bit byte offsets. It removes the usclib frontend's earlier local layout
-pass, which would otherwise allocate the variables twice. Other address spaces
-retain the existing frontend lowering.
+The host compiler adapter uses Mesa's pinned compute system-value and
+local-memory allocators. It preserves OpenCL `__local` variables until PCO
+assigns their 32-bit byte offsets, omitting the usclib frontend's earlier local
+layout pass so variables are never allocated twice. All other address spaces
+keep the standard frontend lowering.
 
-The usclib tool normally supplies a zero runtime local-memory limit. The
-adapter supplies the 4,096-word hardware limit for compiler selection. The
-offline compiler profile bounds the total at 4,095 words because the PCO
-precompiled header stores the coefficient count in 12 bits. It also refuses
-compiler-selected global backing, zero initialization, spilling, scratch,
-atomics, library calls, samplers, and a nonzero entry offset.
+By default, the usclib tool passes a zero runtime local-memory limit. The
+adapter overrides that limit with the 4,096-word hardware ceiling during
+compiler selection. The offline compiler profile caps the total at 4,095 words
+because the PCO precompiled header stores the coefficient count in a 12-bit
+field. The profile also rejects compiler-selected global backing, implicit zero
+initialization, register spilling, private scratch memory, atomics, library
+calls, samplers, and nonzero entry offsets.
 
-The generated descriptor carries:
+The generated `gpu_queue_program` descriptor carries five local-memory fields.
 
 | Field | Contract |
 | --- | --- |
@@ -80,83 +88,96 @@ The generated descriptor carries:
 | `coefficients` | Three system words, or seven when group counts are read |
 | `local_words` | Compiler-derived local range, at most 4,095 words minus system words |
 | `barriers` | Zero, or `GPU_QUEUE_BARRIER_TASK` |
-| `local_size` | Two dimensions with product 32; third dimension one |
+| `local_size` | Two dimensions with product 32 and third dimension equal to 1 |
 
-The compiler export checks that the local range begins immediately after the
-system words. The compiler's total coefficient count must equal their sum.
-The instrumented compiler must emit identical bytes to an uninstrumented
-compiler using the same adapter. Both executable identities and the adapter
-source identities appear in the compiler manifest.
+The compiler export verifies that the local range begins immediately after the
+system words and that the compiler's total coefficient count equals their sum.
+An instrumented compiler build must emit identical shader bytes to an
+uninstrumented build using the same adapter. The compiler manifest records both
+executable hashes and the adapter source identities.
 
-At context creation, the runtime checks the descriptor and snapshots the total
-common-store allocation in `common_words`. Its existing code copy and retained
-context lifetime also apply to local-memory programs. Jobs reserve that saved
-allocation; they do not re-read mutable caller metadata. Existing grid programs
-require zero local words and zero barriers and retain their command bytes.
+At context creation, `pvr_compute_job_common_words`
+([pvr_compute_job.c](../../drivers/gpu/pvr_compute_job.c)) validates the
+descriptor and snapshots the total common-store allocation into `common_words`.
+The existing shader-code copy and immutable context lifetime apply unchanged.
+Subsequent jobs reserve that saved allocation without re-reading mutable caller
+metadata. Programs using `GPU_QUEUE_ABI_GRID` or `GPU_QUEUE_ABI_GRID_INLINE`
+must declare zero `local_words` and zero `barriers`, preserving their existing
+command bytes.
 
-Program code and resource metadata remain trusted image inputs. Shape validation
-and hashes cannot prove arbitrary machine code's accesses or barrier behavior.
-Source review must establish bounds, initialization before every local read,
-and uniform control flow at every barrier.
+Program machine code and resource metadata remain trusted image inputs. Shape
+checks and hashes cannot prove memory-access bounds or barrier uniformity of
+arbitrary USC instructions. Code review of each shader source must establish
+array bounds, initialization before every local read, and uniform control flow
+at every barrier.
 
 ## Every admitted workgroup occupies one hardware task
 
-The grid encoder flattens the local dimensions to 32 hardware instances. One
-hardware task contains one workgroup. Mesa's `pco_nir_sync.c` removes workgroup
-barriers when the workgroup has at most 32 instances. Its larger-workgroup
-implementation uses library routines, mutex operations, and extra counters;
-those requirements are refused here.
+The grid encoder flattens the local dimensions to 32 hardware instances, so one
+hardware task executes one complete workgroup. Mesa's `pco_nir_sync.c` removes
+workgroup barrier instructions automatically when a workgroup has at most 32
+instances. Larger workgroups require library routines, hardware mutexes, and
+extra synchronization counters, all of which this profile refuses.
 
-All work items must reach each source barrier. Padded rows and columns still
-participate in tile loading, zero filling, and both barriers. Only final output
-stores exclude padded work items. The barrier after tile consumption prevents
-a subsequent depth tile from overwriting values still needed by another lane.
+Every work item in the 32-lane workgroup must reach every source barrier.
+Padded rows and columns participate in tile loads, zero filling, and both
+barriers, with only the final global output stores masked off for out-of-bounds
+lanes. The barrier after tile consumption guarantees that the next depth tile
+cannot overwrite shared elements still needed by another lane.
 
-The PDS initializer writes group IDs and its existing group-count slots. When
-only three system coefficients are used, some count slots overlap the local
-range. Programs must initialize all local values they read; those initializer
-writes establish no supported initial local value.
+The Programmable Data Sequencer (PDS) initializer writes workgroup IDs and its
+existing group-count slots into coefficient words. When a program declares only
+three system coefficients, the unused count slots overlap the start of the
+local-memory range. Shaders must explicitly initialize every local-memory
+element they read and never assume zero or preserved initial contents.
 
 ## Scope of the tiled GEMM evidence
 
-The [GPU records](../evidence/gpu.jsonl) cover a 13 × 11 FP32 product with
-a depth of 19. Each workgroup covered eight rows and four columns in tiles
-of depth eight. All 32 work items participated in two barriers per tile.
-Out-of-range loads contributed zero. Four jobs with changing operands
-exercised partial tiles and checked every result and both guard regions.
-The local kernel used 384 bytes per workgroup. Its control loaded directly
-from global memory and used no local words or barriers.
+The original port 3-1 qualification records in [gpu.jsonl](../evidence/gpu.jsonl)
+exercise a 13 × 11 FP32 matrix product with inner depth 19. Each workgroup
+covered eight rows and four columns in depth tiles of eight. All 32 work items
+executed two barriers per tile, out-of-range loads contributed zero, and four
+jobs with changing inputs exercised partial tiles and verified every output and
+both guard regions. The local kernel used 384 bytes per workgroup, while its
+control loaded directly from global memory with zero local words and zero
+barriers.
 
-The recorded test sources are available in Git at
-`7729a3cb99e8:apps/queue-gemm/`. The current build has no such application.
-[Resource checks](../../checks/gpu-local/resources.c) cover allocation
-counts, command bytes and refusal without modifying the command stream.
-See the [compiler and descriptor records](../evidence/gpu-compute-local-memory.jsonl)
-for the scope of the host checks.
+Those historical qualification sources remain in Git at
+`7729a3cb99e8:apps/queue-gemm/`, while active builds exercise local memory
+through [gpu-layout-bench](../../apps/gpu-layout-bench/README.md) and
+[gpu-throughput](../../apps/gpu-throughput/README.md).
+[Resource checks](../../checks/gpu-local/resources.c) verify allocation counts,
+CDM command bytes, and refusal paths on the host. See
+[gpu-compute-local-memory.jsonl](../evidence/gpu-compute-local-memory.jsonl)
+for the host compiler and descriptor check records.
 
 ## Source provenance and execution boundaries
 
 Mesa revision `86c7176d2dd0065555521bf8c61f208bf53c75d6` supplies the compiler,
 local allocator, barrier lowering, instruction translation, and command model.
-The existing `gpu-compute-programs-mesa` record in `sources.lock.json` pins
-its archive SHA-256 to
+The `gpu-compute-programs-mesa` record in `sources.lock.json` pins its archive
+SHA-256 to
 `ca5e3ac4b61b8dc659cc489c7eb3c7bcc750f6820fbf39f0b831ac87fb00da58`.
-The relevant source files are:
 
 - `src/imagination/pco/pco_nir.c`, `pco_nir_io.c`, `pco_nir_sync.c`, and
-  `pco_trans_nir.c` for local accesses, spill selection, and barriers.
-- `src/imagination/vulkan/pvr_arch_pipeline.c` for system and local allocation.
-- `src/imagination/vulkan/pvr_arch_cmd_buffer.c` for allocation encoding and
-  the workgroup context-switch contract.
+  `pco_trans_nir.c` implement local-memory accesses, spill selection, and
+  barrier lowering.
+- `src/imagination/vulkan/pvr_arch_pipeline.c` implements system-value and
+  local-memory allocation.
+- `src/imagination/vulkan/pvr_arch_cmd_buffer.c` defines allocation encoding
+  and the workgroup context-switch contract.
 - `src/imagination/common/device_info/bxm-4-64.h:133–240` and
-  `src/imagination/drm-shim/pvr_noop.c:55–136` for the exact BVNC row and
-  common-store allocation model, also used by the SunstoneOS winsys.
-- `src/imagination/pco/pco_data.h:250–263` for the precompiled count field.
+  `src/imagination/drm-shim/pvr_noop.c:55–136` define the BVNC hardware row and
+  common-store allocation model shared with the SunstoneOS winsys.
+- `src/imagination/pco/pco_data.h:250–263` defines the 12-bit precompiled
+  coefficient count field.
 - `src/imagination/csbgen/rogue/cdm.xml` and
-  `src/imagination/include/hwdef/rogue_hw_defs.h` for units and encoding limits.
+  `src/imagination/include/hwdef/rogue_hw_defs.h` define CDM units and encoding
+  limits.
 
-These sources are available under their preserved MIT notices. Mesa and the
-adapter execute on the host. Generated USC instructions execute on the GPU;
-the native resource builder and queue execute under FreeRTOS. The existing
-PowerVR firmware remains an opaque dependency documented by the GPU firmware
-source record. This feature introduces no downloaded source or runtime compiler.
+All Mesa sources retain their MIT license notices. Mesa and the compiler
+adapter run offline on the build host. Generated USC binaries run on the GPU,
+while the native resource encoder and compute queue run under FreeRTOS on the
+A733 CPUs. The PowerVR firmware remains an opaque dependency tracked by the GPU
+firmware source record. Local-memory support introduces no additional
+downloaded source or runtime compiler.

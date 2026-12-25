@@ -178,9 +178,9 @@ in a design or status document.
   hypothesis before the run; the evidence record carries it with the result. Never guess one power cycle at a time.
 - Make every failure observable. A bench run, which the runner ends with
   `reboot usb` or at its own time limit, runs under the host-armed WDT0
-  watchdog, and the image records progress in RTC breadcrumbs that survive its reset
-  ([include/sunstone_crumb.h](include/sunstone_crumb.h), decoded by
-  `tools/a733-crumbs.py`). Run development images with `tools/dev-run.py`.
+  watchdog. In OS images, EL3 records entry and stop in RTC LAST and FAULT
+  records the first failure. Standalone probes can also record stage progress.
+  Decode [RTC breadcrumbs](include/sunstone_crumb.h) with `tools/a733-crumbs.py`.
   The [board runner and run queue](docs/board-runner.md) provide fresh-FEL
   preparation, bounded recovery and frozen submissions. Native diagnostics use
   the [probe contract](docs/board-probe-contract.md); `board.py check`
@@ -203,8 +203,9 @@ in a design or status document.
   Do not retry a failed run automatically, loop resets or reconnections, or
   release a live run's lock because an observation timeout elapsed.
 - For explicit host cancellation or shutdown, use `tools/board.py stop PORT
-  --reason TEXT`. It retires verified host workers while preserving pause and
-  quarantine; it does not establish hardware recovery.
+  --reason TEXT`. It pauses the port, retires verified host workers and can
+  send `reboot usb` to a serving OS. Check the recorded board result.
+  Cancellation alone leaves any quarantine in force.
 - A cached USB ROM descriptor does not prove ROM execution. Respect the
   failed-instance record that `tools/usb-access.py` enforces.
 - Request a reconnect once, at the top of [docs/handoff.md](docs/handoff.md),

@@ -1,13 +1,10 @@
 # Relate recorded samples to a pulse per second
 
-Include [pps.h](pps.h) from the application. Use one GPIO input configured
-for a single edge per pulse. With `events = 0`, the driver keeps a count and
-the latest interrupt timestamp without allocating an event ring.
+Include [`pps.h`](pps.h) to map 24 MHz system-counter sample timestamps onto whole seconds from an external Pulse-Per-Second (PPS) time source. Configure one GPIO input for a single edge per pulse with `events = 0`, which tracks edge counts and the latest interrupt-entry timestamp without allocating an event ring.
 
-For example, a recording task can read the tally after a pin wake. Match
-the snapshot to the second supplied by the external time source before
-calling `ss_pps_update`. The pulse alone carries no date or second number.
-Keep the same record across pulses.
+## Usage
+
+After a pin wake, read the edge tally with `ss_gpio_count`, pair it with the whole second supplied separately by the time source (a PPS pulse carries no date or second label), and call `ss_pps_update`. Keep one `struct ss_pps` per pulse source across consecutive pulses.
 
 ```c
 #include "pps.h"
@@ -28,26 +25,15 @@ int correlate(unsigned pin, uint64_t known_second, uint64_t sample_ticks,
 }
 ```
 
-The example assumes the latest pulse corresponds to `known_second`.
-Check that association in the source protocol, especially after a delayed
-wake. For multiple samples in the same interval, call `ss_pps_at` for each
-before updating the pair. On a pin reopen or source restart, clear the
-record with `source = (struct ss_pps){0};` and collect two new pulses.
+Verify through the external time protocol that the latest pulse matches `known_second`, especially after a delayed wake. Call `ss_pps_at` for all samples inside the latest interval before advancing `source` with the next pulse. Zero `source` (`source = (struct ss_pps){0};`) after reopening the pin or restarting the time source and collect two fresh pulses.
 
-The helper checks the count, the second labels and the measured period.
-A skipped count or second, or a period outside the supplied tolerance,
-starts a new interval at the latest pulse. An older or duplicate input
-leaves the pair unchanged. Age measures time since the latest interrupt
-in 24 MHz ticks. The helper leaves OS clocks and deadlines unchanged.
+## Validation rules and uncertainty
 
-The GPIO timestamp records interrupt entry. Allow for source error,
-interrupt delay, counter variation within the interval and the way the
-sample was timestamped. Supply their combined uncertainty in nanoseconds
-or `UINT64_MAX` if unknown. Fractional nanoseconds round down, adding 1 ns
-to the uncertainty when needed. Physical timing accuracy is unmeasured.
+`ss_pps_update` returns `SS_PPS_FIRST` on the initial anchor, `SS_PPS_PAIR` when consecutive counts and seconds advance by 1 within `tolerance_ticks` of 24,000,000 ticks, `SS_PPS_GAP` when a skipped pulse, skipped second, or out-of-tolerance span resets the anchor, and `SS_PPS_REJECTED` on stale or duplicate inputs without altering state. `ss_pps_at` interpolates only inside the most recent pair and checks `age_ticks` against `max_age_ticks` in 24 MHz ticks. The helper never alters OS clocks or deadlines.
 
-Run the [host check](check.c) from the repository root with an existing
-scratch directory in `OUT`.
+Because `ticks` captures GPIO interrupt entry, supply `uncertainty_ns` covering source error, interrupt latency, counter drift across the interval, and sample timestamp error (or `UINT64_MAX` if unknown). Fractional nanoseconds truncate downward and increment `uncertainty_ns` by 1 ns when nonzero. Physical timing accuracy remains unmeasured.
+
+Run the [host check](check.c) from the repository root with `OUT` set to an existing scratch directory.
 
 ```sh
 clang-21 -std=c11 -Iinclude -Wall -Wextra -Werror -fsanitize=address,undefined \

@@ -220,3 +220,5 @@ timeout 10s ~/.cache/sunstoneos/host/usr/bin/qemu-system-aarch64 \
 The emulator exits with status 0 and prints `PASS NPU service:`. Board
 qualification of interrupt completion, MMU recovery, and synchronous restart is
 recorded in [NPU status](status/npu.md).
+
+[Earlier build fingerprints](https://github.com/pedapudi/sunstoneos/blob/7bd3ae1502b776485888e421ce587101cc46583e/docs/npu-service.md#L269-L274)

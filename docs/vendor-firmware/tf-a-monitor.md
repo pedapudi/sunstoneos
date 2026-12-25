@@ -1,41 +1,37 @@
 # Vendor TF-A BL31 (`monitor.fex`) reference
 
-The Orange Pi board package for the A733 ships one EL3 firmware image,
-`monitor.fex`. It is Allwinner's build of Trusted Firmware-A (TF-A) BL31, the
-resident EL3 runtime that U-Boot and Linux call through SMC instructions. This
-document records the image's structure and behaviour, so that SunstoneOS work
-can use it without disassembling the image again. SunstoneOS does not run this
-image: it boots through FEL with its own EL3 monitor. The vendor image is a
-reference for the work that monitor must do.
+The Orange Pi board package for the Allwinner A733 ships one Exception Level 3
+(EL3) firmware image, `monitor.fex`. It is Allwinner's build of Trusted
+Firmware-A (TF-A) BL31, the resident EL3 runtime that U-Boot and Linux call
+through Secure Monitor Call (SMC) instructions. This reference records the
+image's layout and register behavior so SunstoneOS developers can rely on it
+without disassembling the image again. SunstoneOS does not execute `monitor.fex`
+because it runs its own EL3 monitor on both FEL and card boots. The vendor
+image serves as the hardware sequence reference for that monitor.
 
-The fetch reference and provenance record for every vendor binary is
-[the vendor firmware overview](README.md). Repository rules are in
-[`AGENTS.md`](../../AGENTS.md), and recurring references are listed in
-[the reference index](../reference-index.md). Architectural requirements on
-EL3 and GIC setup are in
-[the multicore reference audit](../a733-multicore-reference-audit.md). The
-step-by-step comparisons of CPU and GPU bring-up with this image are in
+The [vendor firmware overview](README.md) provides the fetch instructions and
+SHA-256 pin. Architectural requirements for EL3 and GIC-600 setup are in
+[the multicore reference audit](../a733-multicore-reference-audit.md), and
+step-by-step comparisons with SunstoneOS are in
 [the CPU backsolve](../reference-backsolve-cpu.md) and
-[the GPU backsolve](../reference-backsolve-gpu.md). The deleted SunstoneOS thermal and GPADC
-monitor image was unrelated; it shared only the word "monitor".
+[the GPU backsolve](../reference-backsolve-gpu.md).
 
 ## How facts are cited and labelled
 
 Citations and labels follow the
-[overview's conventions](README.md#evidence-labels-and-citations). A citation
+[overview conventions](README.md#evidence-labels-and-citations). A citation
 gives the first eight hexadecimal digits of the image's SHA-256 and a file
-offset, for example `8af16b86@0xc3b8`; a bare `@0xc3b8` cites the same image.
-The image loads at `0x48000000`, so an offset is the address minus
-`0x48000000`. Table columns headed "Offset" hold offsets in the same image.
+offset, such as `8af16b86@0xc3b8`, and a bare `@0xc3b8` cites the same image.
+Because the image loads at `0x48000000`, each offset equals the runtime address
+minus `0x48000000`.
 
-Each fact is labelled observed, confirmed on a board or inferred, or carries
-a fourth label:
+Each fact carries one of `observed`, `confirmed on a board`, `inferred`, or a
+fourth label.
 
-- **Upstream**: the code has the structure of the named function in TF-A
-  v2.5 (commit `c1588782`). The image's assertion messages quote file names
-  and line numbers identical to that release. The newer TF-A pin
-  `0892ad4d` and the experimental A733 port `5bc9605c` are cited where they
-  differ.
+- **Upstream.** The code matches the structure of the named function in TF-A
+  v2.5 (commit `c1588782`), whose assertion messages quote identical file names
+  and line numbers. The newer TF-A pin `0892ad4d` and experimental A733 port
+  `5bc9605c` are cited where they differ.
 
 Machine-readable inventories accompany this document:
 
@@ -140,33 +136,33 @@ SCTLR_EL3.I, A and SA, SCR_EL3 = `0x238`, MDCR_EL3 = `0x818000`, PMCR_EL0 =
 clears BSS, selects the core's stack and calls `bl31_setup` and `bl31_main`.
 The register values match upstream `el3_entrypoint_common` (upstream).
 
-The platform steps run in this order:
+The platform steps run in order.
 
-1. **Console** (`bl31_early_platform_setup2`, `@0x3f78`; console setup
+1. **Console** (`bl31_early_platform_setup2` `@0x3f78` and console setup
    `@0xc4c4`, vendor). Bits 15:0 of `UART0_BGR_REG` select the first enabled
-   UART. BL31 asserts and releases that UART's reset, re-opens its gate and
-   registers a 16550 console at `(0x9400 + n) << 10`. For UART0 this is
-   `0x02500000`. For any other UART the computed base does not match the
-   manual's 4 KiB spacing (inferred). On the A733 each UART has its own BGR
-   register, so only UART0 is handled correctly (inferred).
+   UART. BL31 asserts and releases that UART's reset, re-opens its gate, and
+   registers a 16550 console at `(0x9400 + n) << 10`, which equals `0x02500000`
+   for `UART0`. Because each A733 UART has its own BGR register and 4 KiB
+   spacing, only `UART0` works through this formula (inferred).
 2. **Next images** (`@0x3f78`, upstream with vendor sources). BL31 reads the
-   OP-TEE and U-Boot entry addresses from the boot0 header. From the first
-   instruction at each address it detects AArch64 or AArch32 and fills the
-   entry-point records.
-3. **EL3 translation** (`@0x41c8` calling `@0xb20c`): the mappings above.
-4. **Chip version** (`@0xc390`, vendor): sets bit 15 of SYSCTRL `0x03000024`,
-   reads bits 31:16, then clears bit 15.
-5. **Chip check** (`@0x4418`, vendor): compares SID-derived identity words
-   with fields of the image. A failure stops platform setup with a panic.
+   OP-TEE and U-Boot entry addresses from the `boot0` header, inspects the
+   first instruction at each address to detect AArch64 or AArch32, and fills
+   the entry-point records.
+3. **EL3 translation** (`@0x41c8` calling `@0xb20c`). Installs the flat
+   mappings listed above.
+4. **Chip version** (`@0xc390`, vendor). Sets bit 15 of `SYSCTRL 0x03000024`,
+   reads bits 31:16, and clears bit 15.
+5. **Chip check** (`@0x4418`, vendor). Compares SID-derived identity words with
+   fields of the image and panics on mismatch.
 6. **Device tree search** (`@0x4228`, upstream `sunxi_find_dtb` with a vendor
-   base): scans `0x04000000`–`0x040007f8` for the U-Boot base `0x4a000000`. On
+   base). Scans `0x04000000`–`0x040007f8` for the U-Boot base `0x4a000000`. On
    the A733 that window is device space below the NAND controller, so the
    search is not expected to find the U-Boot device tree (inferred).
-7. **GIC-600** (`@0x65ec`, `@0x602c`, `@0x683c`, `@0x5f38`, upstream): driver,
-   distributor, the boot core's redistributor and its CPU interface. The
-   result is in [GIC-600 setup](#gic-600-setup-leaves-every-interrupt-nonsecure).
-8. **Security setup and SMC0 report** (`@0xc3b8`, `@0xd53c`, vendor
-   values): the register writes in the table below.
+7. **GIC-600** (`@0x65ec`, `@0x602c`, `@0x683c`, `@0x5f38`, upstream).
+   Initializes the driver, distributor, boot-core redistributor, and CPU
+   interface (see [GIC-600 setup](#gic-600-setup-leaves-every-interrupt-nonsecure)).
+8. **Security setup and SMC0 report** (`@0xc3b8`, `@0xd53c`, vendor). Performs
+   the register writes tabulated below.
 
 PSCI setup then clears the CPUIDLE policy words and programs core 0's
 entry words (`@0x88cc`, `@0x4e88`). After the runtime services are
@@ -206,18 +202,18 @@ Order is program order within BL31. The basis is observed unless stated.
 | 25 | `0x08001000` | CPU_SUBSYS_CTRL core 0 | `\|= 1` | Core 0 resets in AArch64 | `0xc298` |
 | 26 | `0x08001004`, `0x08001008` | CPU_SUBSYS_CTRL core 0 | `0x48000228`, 0 | Core 0 warm-reset address | `0xc4ac` |
 
-Writes 9, 10, 14 and 17, the SPC ports and the CCU security switch, are
-confirmed on a board. A SunstoneOS image made BL31's cold-boot writes, set
-DCDC4 to 960 mV and ran the GPU PLL at 1008 MHz. The GPU core domain reached
-ON and the GPU identity read `36.56.104.183` (evidence in
-`~/.cache/sunstoneos/evidence/board-session-20261025-4/port-3-1/s10-gvs-run/`;
-analysis in [the GPU backsolve](../reference-backsolve-gpu.md)).
+Writes 9, 10, 14, and 17 (the SPC ports and CCU security switch) are confirmed
+on a board, where combining BL31's cold-boot writes with DCDC4 at 960 mV and
+the GPU PLL at 1008 MHz brought `CORE6` to ON and read GPU identity
+`36.56.104.183`
+(`~/.cache/sunstoneos/evidence/board-session-20261025-4/port-3-1/s10-gvs-run/`,
+analyzed in [the GPU backsolve](../reference-backsolve-gpu.md)).
 
-Register names come from the A733 user manual V1.00 (manual sections
-4.1.6.278 for `CCMU_SEC_SWITCH_REG` and 4.2.5.26 for `PRCM_SEC_SWITCH_REG`).
-The manual describes the SPC and TZMA blocks only as "always secure" and
-gives no register layout; their port meaning comes from this image and the
-A733 port's `sunxi_spc.h`.
+Register names come from the A733 User Manual V1.00 (sections 4.1.6.278 for
+`CCMU_SEC_SWITCH_REG` and 4.2.5.26 for `PRCM_SEC_SWITCH_REG`). The manual
+describes the SPC and TZMA blocks only as "always secure" with no register
+layout, so their port layout comes from this image and the A733 port's
+`sunxi_spc.h`.
 
 ### Boot0 header fields select the next images
 
@@ -253,9 +249,9 @@ two idle states, `0x0010000` and `0x1010000`, are in that set (inferred from
 
 ### CPU_ON
 
-The caller runs `plat_pwr_domain_on` (`@0x854c`); the target runs
-`plat_pwr_domain_on_finish` (`@0x85c8`). Polls have no timeout. Core `n` is
-MPIDR Aff1.
+The caller runs `plat_pwr_domain_on` (`@0x854c`) and the target runs
+`plat_pwr_domain_on_finish` (`@0x85c8`). Polls have no timeout, and core `n` is
+`MPIDR` Aff1.
 
 | Order | Side | Address or register | Operation | Purpose | Offset | Basis |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -285,87 +281,78 @@ and compares their writes with the native code (observed in emulation,
 ### CPU_OFF
 
 `psci_do_cpu_off` (`@0x9370`, upstream) calls `plat_pwr_domain_off`
-(`@0x84bc`, vendor):
+(`@0x84bc`, vendor), executing eight steps.
 
-1. CPUPWRCTLR_EL1 bit 0 set, then ISB, with no DSB (`@0x2aa0`, `@0x2bd8`).
-2. CLUSTERPWRDN_EL1 = 0 (`@0x81e0`).
-3. The core's SGI and PPI configuration is saved into one snapshot that all
-   cores share (`@0x3db4`): IGROUPR0, ISENABLER0, ICFGR0, ICFGR1, IGRPMODR0.
-4. The CPU interface is disabled and ProcessorSleep is set; ChildrenAsleep is
-   polled without timeout (`@0x5e68`, upstream `gicv3_cpuif_disable`).
-5. GICR_PWRR.RDPD = 1 (`@0x69d8`, upstream).
-6. CLUSTERPWRDN_EL1 = 0 again (`@0x8500`).
-7. `0x07050220 + 4n` bit 0 cleared (`@0xc308`), then `0x07050200 + 4n` bit 1
-   set to block GIC wake-up (`@0xb2c0`).
-8. DSB SY and WFI (`@0x3790`); a returning WFI panics.
+1. Sets `CPUPWRCTLR_EL1` bit 0 followed by `ISB` without `DSB` (`@0x2aa0`,
+   `@0x2bd8`).
+2. Writes `CLUSTERPWRDN_EL1 = 0` (`@0x81e0`).
+3. Saves the core's SGI and PPI configuration (`IGROUPR0`, `ISENABLER0`,
+   `ICFGR0`, `ICFGR1`, `IGRPMODR0`) into one shared snapshot (`@0x3db4`).
+4. Disables the CPU interface, sets `ProcessorSleep`, and polls
+   `ChildrenAsleep` without timeout (`@0x5e68`, upstream `gicv3_cpuif_disable`).
+5. Writes `GICR_PWRR.RDPD = 1` (`@0x69d8`, upstream).
+6. Writes `CLUSTERPWRDN_EL1 = 0` again (`@0x8500`).
+7. Clears bit 0 of `0x07050220 + 4n` (`@0xc308`) and sets bit 1 of
+   `0x07050200 + 4n` to block GIC wake-up (`@0xb2c0`).
+8. Executes `DSB SY` and `WFI` (`@0x3790`), panicking if `WFI` returns.
 
-No software cache maintenance runs (observed). Upstream TF-A relies on
+No software cache maintenance runs (observed) because upstream TF-A relies on
 hardware cache cleaning for these cores.
 
 ### CPU_SUSPEND and SYSTEM_SUSPEND
 
-- **Core standby `0x0`** (`@0x8284`): sets SCR_EL3.IRQ and FIQ, then DSB SY
-  and WFI, then restores SCR_EL3. No MMIO (observed).
-- **Core or cluster power-down** (`@0x864c`, `@0x81a4`): the CPU_OFF GIC
-  steps only. BL31 writes no CPUIDLE word and no cluster register, so the
-  core does not power off through the power controller (inferred). On the
-  Cortex-A76 the activity counters are saved and restored around the
-  suspend (`@0x1898`, `@0x1830`, observed).
-- **Cluster retention `0x1000000`**: runs the full GIC power-down as well,
-  although the core only retains state (observed; inferred to be
-  unintended).
-- **System suspend** (`@0x864c`, system branch, observed):
-  1. GIC power-down and wake-disable, as for CPU_OFF.
-  2. Distributor state and the pending SGIs of all eight redistributors are
-     saved.
-  3. When SID `0x030060a0` bit 0 is set, the SMC0 DRM words `0x0a000060` and
-     `0x0a000064` are saved.
-  4. GPIO `PB_CFG0` (`0x02000100`) and `PF_CFG0` (`0x02000300`) are saved.
-  5. SCP message type `0x22` carries the MPIDR, the warm entry and states 3,
-     3, 3 (`@0x1948`). The SCP then switches the CPU clocks and rails off
-     ([CPU backsolve](../reference-backsolve-cpu.md)).
-- **System resume** (`@0x8790`, system branch, observed):
-  1. The GIC is re-initialised and its saved state restored.
-  2. SCP message `0x11` is sent; its reply is stored as the wakeup source at
-     `0x48020798`.
-  3. The two GPIO words are restored and the console UART is reset again
-     (`@0xc4c4`).
-  4. SYSCTRL `0x03000008` is written 0.
-  5. The DRM words are written to SMC0 and to SMC1 (`0x0a010060`,
-     `0x0a010064`).
-  6. The security setup runs again (`@0xc3b8`), and wake-disable is cleared.
+- **Core standby `0x0`** (`@0x8284`). Sets `SCR_EL3.IRQ` and `FIQ`, executes
+  `DSB SY` and `WFI`, and restores `SCR_EL3` with no MMIO (observed).
+- **Core or cluster power-down** (`@0x864c`, `@0x81a4`). Runs only the
+  `CPU_OFF` GIC steps and writes no CPUIDLE or cluster register, so the core
+  does not power off through the power controller (inferred). On Cortex-A76,
+  activity counters are saved and restored around suspend (`@0x1898`, `@0x1830`,
+  observed).
+- **Cluster retention `0x1000000`.** Also runs full GIC power-down even though
+  the core retains state (observed, inferred unintended).
+- **System suspend** (`@0x864c`, system branch, observed). Powers down the GIC
+  and disables wake as in `CPU_OFF`, saves distributor state and pending SGIs
+  for all eight redistributors, saves `SMC0` DRM words `0x0a000060` and
+  `0x0a000064` when `SID 0x030060a0` bit 0 is set, saves `PB_CFG0`
+  (`0x02000100`) and `PF_CFG0` (`0x02000300`), and sends SCP message type
+  `0x22` carrying `MPIDR`, the warm entry, and states 3, 3, 3 (`@0x1948`).
+- **System resume** (`@0x8790`, system branch, observed). Re-initializes the
+  GIC and restores its saved state, sends SCP message `0x11` and stores the
+  returned wakeup source at `0x48020798`, restores the two GPIO words and
+  resets the console UART (`@0xc4c4`), writes `SYSCTRL 0x03000008 = 0`, writes
+  the DRM words to `SMC0` and `SMC1` (`0x0a010060`, `0x0a010064`), re-runs
+  security setup (`@0xc3b8`), and clears wake-disable.
 
 ### SYSTEM_OFF and SYSTEM_RESET
 
-Both send SCP message type `0x24`, with argument 0 for off and 1 for reset,
-then WFI; a returning WFI panics (`@0x80bc`, `@0x8110`, `@0x2158`,
-observed). BL31 writes no watchdog or reset register itself. The "SCP error"
-message is unreachable because the send function always returns 0
-(observed). Off and reset therefore require a running SCP (inferred).
+Both send SCP message type `0x24` (argument 0 for off, 1 for reset) and execute
+`WFI`, panicking if `WFI` returns (`@0x80bc`, `@0x8110`, `@0x2158`, observed).
+BL31 writes no watchdog or reset register itself, and the "SCP error" path is
+unreachable because the send helper always returns 0 (observed). Off and reset
+therefore require a running SCP (inferred).
 
 ## GIC-600 setup leaves every interrupt Nonsecure
 
-The driver data (`8af16b86@0xf010`) gives the distributor at `0x03400000`,
-redistributors from `0x03460000` and eight frames, with no interrupt
-properties (observed). After setup GICD_CTLR is `0x30`: ARE_S and ARE_NS,
-with no group enabled. Every SPI is Group 1 Nonsecure, priority `0x80`,
-level-triggered. The CPU interface enables Group 0 and Secure Group 1;
-Nonsecure Group 1 is left to the operating system. No Secure interrupt is
-configured (observed, upstream `gicv3_distif_init`, `gicv3_cpuif_enable`).
+The driver data (`8af16b86@0xf010`) configures the distributor at `0x03400000`
+and eight redistributor frames starting at `0x03460000` with no interrupt
+properties (observed). After setup, `GICD_CTLR` reads `0x30` (`ARE_S` and
+`ARE_NS` set, no group enabled), and every SPI is Group 1 Nonsecure at priority
+`0x80`, level-triggered. The CPU interface enables Group 0 and Secure Group 1,
+leaving Nonsecure Group 1 to the OS, with no Secure interrupt configured
+(observed, upstream `gicv3_distif_init` and `gicv3_cpuif_enable`).
 
-- The cold-boot SGI and PPI defaults reproduce the upstream v2.5 indexing
-  defect: only INTIDs 0 to 7 receive the default priority (`@0x6744`,
-  observed). The vendor warm path (`@0x3c54`) writes all eight priority words.
-- The shared snapshot (`0x48040c20`) gives a powering-up core the
-  configuration that the last core to power down saved, including its enable
-  bits (observed).
-- Every RWP, WAKER and PWRR poll is unbounded (observed).
-- No GIC-600 erratum workaround is present. GICR_CTLR.DPG is never written,
-  so erratum 2384374 is not worked around (observed); TF-A v2.5 predates that
-  workaround.
+- Cold-boot SGI and PPI defaults reproduce the upstream v2.5 indexing defect
+  that sets default priority only on INTIDs 0 to 7 (`@0x6744`, observed), while
+  the vendor warm path (`@0x3c54`) writes all eight priority words.
+- The shared snapshot (`0x48040c20`) applies the last powered-down core's SGI
+  and PPI configuration, including its enable bits, to each powering-up core
+  (observed).
+- Every `RWP`, `WAKER`, and `PWRR` poll is unbounded (observed).
+- No GIC-600 erratum workaround is present because `GICR_CTLR.DPG` is never
+  written, leaving erratum 2384374 unmitigated (observed, predated by TF-A v2.5).
 
-The distributor reports `GICD_IIDR = 0x0201643b`, GIC-600 r1p6, and each
-redistributor frame `n` reports `GICR_PWRR = n << 8` (confirmed on a board:
+The distributor reports `GICD_IIDR = 0x0201643b` (GIC-600 r1p6), and each
+redistributor frame `n` reports `GICR_PWRR = n << 8` (confirmed on a board via
 ROM interrupt-frame reads).
 
 ## CPU errata and implementation-defined registers
@@ -389,7 +376,7 @@ The A733 port `5bc9605c` selects no errata and disables the CVE workarounds.
 ## Four runtime-service descriptors dispatch every SMC
 
 The runtime-service descriptors (`8af16b86@0x127a0`) register three services
-(observed):
+(observed).
 
 | Owning entity | Call type | Name | Handler |
 | --- | --- | --- | --- |
@@ -436,11 +423,11 @@ GPU's secure setup itself ([GPU backsolve](../reference-backsolve-gpu.md)).
 ## The SCP is started on request and reached through two message boxes
 
 BL31 never starts the SCP during its own boot. The board U-Boot issues SMC
-`0x8000ff10` with the kernel device tree address just before it starts Linux,
-when built with `CONFIG_ARISC_DEASSERT_BEFORE_KERNEL` (Orange Pi U-Boot
-`b791be84`, `arch/arm/lib/bootm.c` lines 408–412; also traced in
-[the GPU backsolve](../reference-backsolve-gpu.md)). Then `sunxi_arisc_load`
-(`8af16b86@0xae88`) runs these steps (observed):
+`0x8000ff10` with the kernel device tree address immediately before starting
+Linux when built with `CONFIG_ARISC_DEASSERT_BEFORE_KERNEL` (Orange Pi U-Boot
+`b791be84`, `arch/arm/lib/bootm.c` lines 408–412, also traced in
+[the GPU backsolve](../reference-backsolve-gpu.md)). `sunxi_arisc_load`
+(`8af16b86@0xae88`) then runs nine steps (observed).
 
 | Order | Address | Operation | Purpose |
 | --- | --- | --- | --- |
@@ -457,31 +444,32 @@ when built with `CONFIG_ARISC_DEASSERT_BEFORE_KERNEL` (Orange Pi U-Boot
 Register names for steps 4 and 7 are from manual sections 4.2.5.23 and
 4.2.5.24, as cited in [the remote-writer exclusion](../remote-writers.md).
 
-BL31 sends through S_MBOX: it checks `0x0709406c` and writes `0x0709407c`.
-It receives through the CPUX message box: it polls `0x0300406c`, reads
-`0x0300407c` and acknowledges with `0x03004024 = 0x40` (`@0x1bf4`, `@0x1b18`,
+BL31 sends through `S_MBOX` by checking `0x0709406c` and writing `0x0709407c`,
+and receives through the CPUX message box by polling `0x0300406c`, reading
+`0x0300407c`, and acknowledging with `0x03004024 = 0x40` (`@0x1bf4`, `@0x1b18`,
 `@0x19f0`, observed). Each request carries an attribute word, a type,
-arguments and a timeout of 4000. The types BL31 uses are `0x11` (resume),
-`0x22` (system suspend), `0x24` (off or reset) and the SMC-forwarded types in
-the table above.
+arguments, and a timeout of 4000. BL31 uses types `0x11` (resume), `0x22`
+(system suspend), `0x24` (off or reset), and the SMC-forwarded types in the
+table above.
 
 ## eFuse, SID and the USB loop run only on request
 
 - **eFuse keys.** A table of key names at `8af16b86@0x130b8` includes
-  `chipid`, `customer_reserved`, `npu_status` and `hdcp_edp_l128`. Reads go
-  through the SID read control at `0x03006040`/`0x03006060` (`@0xac5c`); the
-  programming path uses `0x03006040`/`0x03006050` and RTC `0x07090204`
+  `chipid`, `customer_reserved`, `npu_status`, and `hdcp_edp_l128`. Reads go
+  through the SID read control at `0x03006040`/`0x03006060` (`@0xac5c`), and
+  the programming path uses `0x03006040`/`0x03006050` and RTC `0x07090204`
   (`@0xabe0`). Only the SMCs in the table above reach them (observed).
 - **USB loop.** SMC `0x80000095` registers a USB device and runs Allwinner's
-  efex protocol in EL3, polling GIC INTID 188 rather than taking interrupts.
-  It opens the USB0 clock and reset through CCU `0x020025a4`, `0x020025c0`,
-  `0x02003300` and `0x02003304` and configures the PHY word `0x04100410`
+  efex protocol in EL3, polling GIC INTID 188 instead of taking interrupts. It
+  opens the USB0 clock and reset through CCU `0x020025a4`, `0x020025c0`,
+  `0x02003300`, and `0x02003304` and configures PHY word `0x04100410`
   (`@0x1f90`, `@0xd274`, `@0xc8cc`, observed). No boot or PSCI path calls it.
 
 ## Hand-off to U-Boot and Linux
 
 `bl31_prepare_next_image_entry` (`8af16b86@0x4380`, upstream) and
-`cm_prepare_el3_exit` (`@0x47c4`, upstream) leave this state for U-Boot:
+`cm_prepare_el3_exit` (`@0x47c4`, upstream) leave the following state for
+U-Boot.
 
 | Item | Value | Basis |
 | --- | --- | --- |
@@ -496,150 +484,137 @@ the table above.
 | Security | The cold-boot writes 9 to 20 above | Observed |
 | Console | UART0 stays registered for boot output; runtime messages keep printing | Observed (`@0x4220` sets the boot state) |
 
-Linux therefore starts at EL1, with EL2 unused, and uses PSCI through `std_svc`
-for every core. U-Boot is responsible for starting the SCP and for routing
-the shared SRAM; BL31 does neither at cold boot.
+Linux therefore starts at EL1 with EL2 unused and calls PSCI through `std_svc`
+for every core. U-Boot starts the SCP and routes the shared SRAM, while BL31
+does neither at cold boot.
 
 ## Hardware access map
 
 [`data/tf-a-monitor-mmio.json`](data/tf-a-monitor-mmio.json) lists every
-access with its value, function and site. Base addresses held in data (the
-GIC, USB0 and UART0 bases) are listed separately in that file.
+constant MMIO access with its value, function, and site. Base addresses stored
+in data (GIC, USB0, and UART0) appear separately in that file.
 
 | Peripheral | Base | Accesses | SunstoneOS status |
 | --- | --- | --- | --- |
-| CCU | `0x02002000` | UART0 BGR, TIMER0 clock and BGR, security switch, USB0 clocks, A64/H5 bus clocks | Security switch, TIMER0 clock and the USB gates through this path not written |
-| GPIO | `0x02000000` | `PB_CFG0`, `PF_CFG0` saved and restored at system suspend | Not applicable |
-| SPC | `0x02054000` | Ports 0–14 and 16–23 | Not written; no layout documented |
-| SYSCTRL | `0x03000000` | Version `+0x24`; shared SRAM routing `+0x08` = 0 at resume | `+0x08` read only ([handoff](../handoff.md)) |
+| CCU | `0x02002000` | UART0 BGR, TIMER0 clock and BGR, security switch `+0x3f00`, USB0 clocks, A64/H5 bus clocks | Security switch `0x02003f00 = 7` written at EL3 (`include/a733_el3_security.h`). TIMER0 clock unused |
+| GPIO | `0x02000000` | `PB_CFG0`, `PF_CFG0` saved and restored at system suspend | System suspend unused |
+| SPC | `0x02054000` | Ports 0–14 and 16–23 | Written at EL3 in BL31 order (`include/a733_el3_security.h`). Port-to-peripheral map undocumented |
+| SYSCTRL | `0x03000000` | Version `+0x24`, shared SRAM routing `+0x08 = 0` at resume | `+0x08` bit 1 cleared by `drivers/npu/a733_npu_startup.c` for NPU ownership and restored on stop |
 | CPUX message box | `0x03004000` | SCP receive | Not used |
-| SID | `0x03006000` | Chip check, DRM flag `+0xa0`, eFuse | Not documented |
-| TIMER0 | `0x03009000` | `+0x08` = 0 | Not used; register undocumented |
+| SID | `0x03006000` | Chip check, DRM flag `+0xa0`, eFuse | Speed bin `+0x24c` read directly by CPU and NPU clock drivers |
+| TIMER0 | `0x03009000` | `+0x08 = 0` | Not used (register undocumented) |
 | GIC-600 | `0x03400000` | Full driver | Implemented ([multicore audit](../a733-multicore-reference-audit.md)) |
-| DMAC0, DMAC1 | `0x04601000`, `0x04024000` | Security register `+0x20` = `0xffff` | Not written ([DMA](../dma.md#dma1-request-routing-remains-unresolved)) |
-| USB0 | `0x04100000` | PHY word `+0x410`, controller through pointers | USB loop only |
-| S_SPC, S_TZMA | `0x07002000`, `0x07003000` | Security setup | Not written |
-| PRCM | `0x07010000` | Security switch `+0x290`, E902 clock and reset | Read by the remote-writer check only |
-| CPUS E902 configuration | `0x07032000` | Start address `+0x204` | Read by the remote-writer check only |
-| CPUIDLE | `0x07050000` | Core power requests, status, policy words, E902 word | Power requests and status written by `cpu_start.c`; policy words not written |
-| RTC | `0x07090000` | `+0x10c` SCP argument, `+0x204` eFuse | Not written |
+| DMAC0, DMAC1 | `0x04601000`, `0x04024000` | Security register `+0x20 = 0xffff` | Written at EL3 when bus gate and reset are open (`include/a733_el3_security.h`) |
+| USB0 | `0x04100000` | PHY word `+0x410`, controller through pointers | Handled at EL1 by TinyUSB MUSB driver |
+| S_SPC, S_TZMA | `0x07002000`, `0x07003000` | Security setup | Written at EL3 (`include/a733_el3_security.h`) |
+| PRCM | `0x07010000` | Security switch `+0x290`, E902 clock and reset | `+0x290 |= 7` written at EL3 (`include/a733_el3_security.h`). E902 registers read by remote-writer check |
+| CPUS E902 configuration | `0x07032000` | Start address `+0x204` | Read by remote-writer check only |
+| CPUIDLE | `0x07050000` | Core power requests, status, policy words, E902 word | Power requests and status written by `cpu_start.c`. Policy words not written |
+| RTC | `0x07090000` | `+0x10c` SCP argument, `+0x204` eFuse | `GP2` (`+0x108`) holds card-boot/FEL control, `GP3`–`GP7` hold breadcrumbs |
 | S_MBOX | `0x07094000` | SCP send | Not used |
 | CPU_SUBSYS_CTRL | `0x08000000` | Per-core AArch64 bit and reset address | Written by `cpu_start.c` |
-| SMC0, SMC1 | `0x0a000000`, `0x0a010000` | Secure-region read; DRM region read and resume restore | Not documented |
+| SMC0, SMC1 | `0x0a000000`, `0x0a010000` | Secure-region read, DRM region read and resume restore | `SMC0 +0xb0 = 2` written by `platform/a733/gpu_backend.c` before GPU firmware start |
 | Unlisted window | `0x04000000` | Device-tree search reads | Not used |
 
 ## Comparison with upstream TF-A and the A733 port
 
-- **Unchanged from upstream v2.5:** entry, context management, the PSCI
-  library, the GICv3 driver, translation tables, runtime-service dispatch,
-  the OP-TEE dispatcher, the console and crash code (upstream, every
-  assertion line matches).
-- **Changed upstream platform code:**
-  - `bl31_platform_setup` adds the chip check and the SMC0 report;
-  - the device-tree search base is device space;
-  - the soc-ID bus-clock writes of the A64 and H5 remain;
-  - `bl31_plat_runtime_setup` keeps the console in its boot state.
-- **Vendor platform code with no upstream counterpart:**
-  - power ops for CPU_SUSPEND and SYSTEM_SUSPEND;
-  - the shared SGI/PPI snapshot;
-  - CLUSTERPWRDN writes;
-  - the SCP loader and message box;
-  - the vendor SMC IDs, eFuse keys, the USB loop, the extra-core start and the
-    activity-monitor helpers.
-- **Compared with the A733 port `5bc9605c`:**
-  - Supported calls: the port implements only CPU_ON, CPU_OFF and system off,
-    and its idle-state table is empty.
-  - Entry words: the port programs every core's entry words once; the vendor
-    writes them on each CPU_ON.
-  - Security setup: both make the same S_TZMA and S_SPC writes and the same
-    CCU switch write. The port writes all 24 SPC ports with
-    `0xffffffff`, `PRCM_SEC_SWITCH_REG = 1` and one DMA security word. The
-    vendor leaves SPC port 14 bit 10 secure, never writes port 15, sets
-    PRCM bits 0 to 2 and writes both DMA controllers. The TIMER0 writes are
-    vendor only.
-- **Compared with upstream `0892ad4d`:** the newer release adds the GIC-600
-  2384374 workaround and A76 errata 2743102, 2356586 and 3888013. It also
-  adds the CVE-2022-23960 and CVE-2025-10263 mitigations. The vendor image
-  has none of these.
+- **Unchanged from upstream v2.5.** Entry, context management, PSCI library,
+  GICv3 driver, translation tables, runtime-service dispatch, OP-TEE
+  dispatcher, console, and crash code match upstream v2.5 line numbers.
+- **Changed upstream platform code.** `bl31_platform_setup` adds the chip check
+  and SMC0 report, uses device space as the device-tree search base, keeps
+  legacy A64 and H5 bus-clock writes, and leaves the console in boot state
+  during `bl31_plat_runtime_setup`.
+- **Vendor platform additions.** Power ops for `CPU_SUSPEND` and
+  `SYSTEM_SUSPEND`, the shared SGI/PPI snapshot, `CLUSTERPWRDN_EL1` writes, the
+  SCP loader and message box, vendor SMC IDs, eFuse keys, the EL3 USB loop,
+  extra-core startup, and Cortex-A76 activity-monitor helpers.
+- **Comparison with the A733 port `5bc9605c`.** The experimental port supports
+  only `CPU_ON`, `CPU_OFF`, and system off with an empty idle-state table,
+  programs entry words once instead of per `CPU_ON`, writes all 24 SPC ports
+  with `0xffffffff`, writes `PRCM_SEC_SWITCH_REG = 1`, and writes only one DMA
+  security word (omitting TIMER0). Vendor BL31 leaves SPC port 14 bit 10 Secure,
+  never writes port 15, sets PRCM bits 2:0, and writes both DMA controllers.
+- **Comparison with upstream `0892ad4d`.** The newer release adds the GIC-600
+  erratum 2384374 workaround, Cortex-A76 errata 2743102, 2356586, and 3888013,
+  and CVE-2022-23960 and CVE-2025-10263 mitigations, none of which appear in
+  `monitor.fex`.
 
 ## What the SunstoneOS EL3 monitor must reproduce
 
-SunstoneOS's EL3 code is [`monitor.c`](../../platform/a733/monitor.c) and
-[`monitor.S`](../../platform/a733/monitor.S) for the boot core, and
-[`continue.S`](../../apps/os/continue.S) with
-[`cpu_continue.c`](../../platform/a733/cpu_continue.c) for secondaries.
-Secondary power-on is [`cpu_start.c`](../../platform/a733/cpu_start.c).
+SunstoneOS's EL3 code lives in [`monitor.c`](../../platform/a733/monitor.c),
+[`monitor.S`](../../platform/a733/monitor.S), and
+[`apps/os/boot.c`](../../apps/os/boot.c) for the boot core, with
+[`continue.S`](../../apps/os/continue.S) and
+[`cpu_continue.c`](../../platform/a733/cpu_continue.c) for continuation and
+secondaries, and [`cpu_start.c`](../../platform/a733/cpu_start.c) for secondary
+power-on.
 
-| Vendor behaviour | SunstoneOS today | Required |
+| Vendor behaviour | SunstoneOS today | Status |
 | --- | --- | --- |
-| CPU_ON register sequence (steps 1 to 8) | Reproduced with deadlines | Done; confirmed on a board |
-| Wake-disable bit cleared on the target, set at power-down | Reproduced | Done; confirmed on a board |
-| Security setup writes 9 to 17 | Absent from the production monitor; applied in the GPU board image, confirmed on a board | Before any Nonsecure driver that needs a secure-default clock, bus or DMA register; the manual makes `PLL_GPU0_CTRL_REG` secure by default (section 4.1.6.16), and the GPU path needs these writes ([GPU backsolve](../reference-backsolve-gpu.md)) |
-| CNTFRQ, CNTHCTL, CNTVOFF, CPTR at EL3 and EL2 | Written | Done |
-| CNTHP_CTL_EL2 = 0, VPIDR_EL2 and VMPIDR_EL2 from MIDR and MPIDR | Absent | Add beside CNTHCTL_EL2 ([CPU backsolve](../reference-backsolve-cpu.md)) |
-| GIC distributor RWP wait instead of refusal | Refusal in several places | Poll until RWP clears, as upstream `gicd_wait_for_pending_write` does |
-| CPUIDLE policy clear at `0x07051000`–`0x07059000` | Not written | Record the inherited values first; write only on a difference |
-| CLUSTERPWRDN_EL1 | Not written | Only after its meaning is established |
-| SYSCTRL `0x03000008` routing | FEL boot leaves 2 | The NPU path requires the U-Boot value; BL31 itself writes 0 only at resume |
-| SCP start (SMC `0x8000ff10` sequence) | Not started | Only for system suspend, off and reset through the SCP |
-| Cortex-A76 erratum 1946160; A55 1530923 | Applied with more errata | Done |
-| GIC-600 2384374, A76 2743102 | 2743102 applied, 2384374 absent | Add 2384374 before any image routes SPIs |
+| `CPU_ON` register sequence (steps 1 to 8) | Reproduced with bounded deadlines in `cpu_start.c` | Done (board-verified) |
+| Wake-disable bit cleared on target, set at power-down | Reproduced in `cpu_continue.c` | Done (board-verified) |
+| Cold-boot security writes 9 to 17 | Executed at every EL3 entry via `include/a733_el3_security.h` (gating DMA0/DMA1 writes on open bus gate and reset) | Done (board-verified) |
+| MBUS 600 MHz clock after forced-FEL ROM return | Restored from SRAM at every EL3 entry via `include/a733_el3_mbus.h` | Done (board-verified) |
+| `CNTFRQ`, `CNTHCTL`, `CNTVOFF`, `CPTR` at EL3 and EL2 | Written in `monitor.c` and `apps/os/continue.S` | Done (board-verified) |
+| `CNTHP_CTL_EL2 = 0`, `VPIDR_EL2` and `VMPIDR_EL2` from `MIDR` and `MPIDR` | Written in `apps/os/continue.S` | Done (board-verified) |
+| GIC distributor `RWP` wait instead of refusal | `platform/a733/cpu_continue.c` polls `GICD_CTLR.RWP` until clear within the deadline | Done (board-verified) |
+| CPUIDLE policy clear at `0x07051000`–`0x07059000` | Not written | Open (read inherited values first, action 15) |
+| `CLUSTERPWRDN_EL1` | Not written | Open (depends on DSU manual) |
+| `SYSCTRL 0x03000008` shared-SRAM routing | Cleared by `drivers/npu/a733_npu_startup.c` before NPU open and restored on stop | Done (board-verified) |
+| SCP start (SMC `0x8000ff10` sequence) | Not started | Needed only if system suspend or SCP power-off is added |
+| Cortex-A76 erratum 1946160 and A55 erratum 1530923 | Applied alongside additional errata in `cpu_coherence.c` | Done (board-verified) |
+| GIC-600 erratum 2384374 and A76 erratum 2743102 | 2743102 applied, 2384374 absent | Open (add 2384374 remediation, action 7) |
 
 ## New insights for SunstoneOS
 
-1. **The nine policy words are in the CPUIDLE block.** `0x07051000` and
-   `0x07052000`–`0x07059000` lie inside CPUIDLE (`0x07050000`–`0x0705ffff`) in
-   the manual's memory map, while the PCK-600 is at `0x07060000`
-   (observed, `8af16b86@0x4e88`). [The CPU power-state design](../designs/cpu-power-states.md)
-   and [the CPU backsolve](../reference-backsolve-cpu.md) treat them as PPU
-   policy registers; that layout is an inference.
-2. **DMA security registers are set to Nonsecure for both controllers.**
-   BL31 writes `0xffff` to `0x04601020` and `0x04024020` (`@0xc458`,
-   `@0xc460`). A FEL-booted SunstoneOS image inherits their reset value. This
-   affects the DMA0 consumers in
-   [the DMA pool](../dma-pool.md) and the DMA1 analysis in
-   [the DMA document](../dma.md#dma1-request-routing-remains-unresolved).
-3. **The CCU and PRCM security switches gate Nonsecure clock writes.**
-   `CCMU_SEC_SWITCH_REG = 7` makes PLL, bus and MBUS registers Nonsecure;
-   `PRCM_SEC_SWITCH_REG |= 7` does the same for CPUS bus clocks, PRCM PLLs and
-   power registers (`@0xc448`, `@0xc438`). SunstoneOS writes neither, which
-   bears on [the DRAM bus priority design](../designs/dram-bus-priority.md)
-   and on every Nonsecure clock driver.
+1. **The nine policy words sit inside the CPUIDLE block.** Addresses
+   `0x07051000` and `0x07052000`–`0x07059000` lie inside `CPUIDLE`
+   (`0x07050000`–`0x0705ffff`) in the manual memory map rather than `PCK-600`
+   (`0x07060000`, observed `8af16b86@0x4e88`). Treating them as PPU policy
+   registers is inferred.
+2. **DMA security registers are set Nonsecure for both controllers.** BL31
+   writes `0xffff` to `0x04601020` and `0x04024020` (`@0xc458`, `@0xc460`).
+   SunstoneOS's `a733_el3_security_setup()` repeats these writes whenever each
+   DMA controller's bus gate and reset are open.
+3. **CCU and PRCM security switches open clock registers to Nonsecure EL1.**
+   `CCMU_SEC_SWITCH_REG = 7` opens PLL, bus, and MBUS registers, and
+   `PRCM_SEC_SWITCH_REG |= 7` opens CPUS bus clocks, PRCM PLLs, and power
+   registers (`@0xc448`, `@0xc438`). SunstoneOS executes both in
+   `a733_el3_security_setup()`.
 4. **SPC port 14 bit 10 stays Secure and port 15 is never written**
-   (`@0xc470`). A peripheral behind either stays Secure under the vendor
-   stack as well.
-5. **TIMER0 is clocked and its `+0x08` word cleared at cold boot**
-   (`@0xc484`–`0xc498`). No SunstoneOS code uses TIMER0.
-6. **BL31 writes SYSCTRL `0x03000008` = 0 on resume from system suspend**
-   (`@0x8834`), which gives the shared SRAM to the NPU again. At cold boot
-   U-Boot makes that write and BL31 does not. The
-   [NPU backsolve](../reference-backsolve-npu.md) reports no `0x03000008`
-   constant in this image; the resume write is the exception.
-7. **The vendor stack enters U-Boot and Linux at EL1.** EL2 is unused, and
-   SunstoneOS's EL2 settings in `continue.S` follow the same unused-EL2 model.
-8. **System off and reset depend on the SCP.** BL31 has no reset register
-   path of its own. A SunstoneOS reset must use the watchdog path in
-   [the watchdog document](../watchdog.md) or a started SCP.
-9. **No GIC-600 or A76 power-down workaround is present in the vendor
-   image.** The vendor image is therefore no evidence that 2384374 or 2743102
-   are unnecessary on the A733.
+   (`@0xc470`), so any peripheral behind either bit stays Secure under both
+   vendor BL31 and SunstoneOS.
+5. **TIMER0 is clocked and `+0x08` cleared at cold boot** (`@0xc484`–`0xc498`),
+   which SunstoneOS omits because no code uses `TIMER0`.
+6. **BL31 clears `SYSCTRL 0x03000008` on system resume** (`@0x8834`), returning
+   the shared SRAM to the NPU after suspend. At cold boot U-Boot makes that
+   write, and SunstoneOS makes it inside `drivers/npu/a733_npu_startup.c`.
+7. **The vendor stack runs U-Boot and Linux at EL1 with EL2 unused.**
+   SunstoneOS follows the same unused-EL2 model in `apps/os/continue.S`.
+8. **Vendor system off and reset depend on the SCP.** Because BL31 contains no
+   watchdog or reset register path, SunstoneOS relies on `WDT0` with `S_WDG`
+   and AXP8191 register `0x55` bit 6 fallbacks in `apps/os/boot.c`
+   ([watchdog.md](../watchdog.md)).
+9. **Vendor BL31 omits GIC-600 erratum 2384374 and A76 erratum 2743102.** Their
+   absence in `monitor.fex` reflects its TF-A v2.5 base rather than silicon
+   immunity on the A733.
 
 ## Open questions
 
 - What bits 3:0 of the nine CPUIDLE words at `0x07051000`–`0x07059000`
   control, and which unit the ninth word (`0x07051000`) belongs to.
-- What bit 0 of CLUSTERPWRDN_EL1 does on this DSU revision; the DSU
-  technical reference manual is not cached.
+- What bit 0 of `CLUSTERPWRDN_EL1` does on this DSU revision (the DSU technical
+  reference manual is not cached).
 - Which peripherals sit behind SPC port 14 bit 10 and port 15.
-- What TIMER0 `+0x08` controls, and why BL31 clocks TIMER0.
-- What SYSCTRL `0x03000024` returns while bit 15 is set; the board's
-  captured value `0x101` was read with bit 15 clear
-  ([board wiring](../board-wiring.md)).
+- What `TIMER0 +0x08` controls and why BL31 clocks `TIMER0`.
+- What `SYSCTRL 0x03000024` returns while bit 15 is set (the board value
+  `0x101` was read with bit 15 clear, [board wiring](../board-wiring.md)).
 - Whether the device-tree search reads at `0x04000000` decode to any slave on
   the A733.
-- The purpose of the 16 KiB Secure device mapping at `0x48200000` and of
-  the DRAM word `0x50005120` cleared during SCP start.
-- The meaning of SCP message types `0x25`, `0x26`, `0x60`–`0x64` and `0x96`;
-  the SCP source is not published.
-- Whether the chip check at `0x4418` accepts both SunstoneOS boards. No board
-  has run this image under SunstoneOS control.
+- The purpose of the 16 KiB Secure device mapping at `0x48200000` and of the
+  DRAM word `0x50005120` cleared during SCP start.
+- The meaning of SCP message types `0x25`, `0x26`, `0x60`–`0x64`, and `0x96`
+  (SCP source is unpublished).
+- Whether BL31's chip check at `0x4418` accepts both SunstoneOS boards (no
+  SunstoneOS test has booted `monitor.fex`).

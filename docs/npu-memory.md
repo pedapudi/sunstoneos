@@ -157,3 +157,5 @@ Historical object-size evidence is archived under
 `~/.cache/sunstoneos/evidence/npu-memory-20261016/`. Physical cache publication
 and inference are exercised across the board runs recorded in
 [NPU status](status/npu.md).
+
+[Earlier build fingerprints](https://github.com/pedapudi/sunstoneos/blob/7bd3ae1502b776485888e421ce587101cc46583e/docs/npu-memory.md#L155-L160)

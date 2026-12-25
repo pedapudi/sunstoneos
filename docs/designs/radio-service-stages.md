@@ -1,6 +1,6 @@
 # Radio service stages, result record, and recovery
 
-**Status.** Implemented and board-demonstrated across stages 0 through 8 (enumeration, identity, firmware, scan, WPA2-PSK association, DHCP/DNS, HTTP/LAN data transfers, and SSH serve) on ports 3-1 and 3-3 ([status/radio.md](../status/radio.md), `tools/evidence.py table radio`). External access-point link loss and physical failure-injection return remain open board checks.
+**Status.** Implemented and board-demonstrated across stages 0–3 and 5–8 (enumeration, identity, firmware, scan, WPA2-PSK association, DHCP/DNS, HTTP/LAN data transfers, and SSH serve) on ports 3-1 and 3-3 ([status/radio.md](../status/radio.md), `tools/evidence.py table radio`). External access-point link loss and physical failure-injection return remain open board checks.
 
 The OS radio owner (`apps/os/board-radio.c`) advances the AIC8800D80 through ordered stages selected by the submit-time `--radio-stage-limit N` option (`BOARD_RADIO_STAGE_*` in [apps/os/radio.h](../../apps/os/radio.h)) and publishes a binary diagnostic record decoded on the host by [tools/radio_result.py](../../tools/radio_result.py). Historical per-run measurements and experiments live in `docs/evidence/radio.jsonl`, viewed with `tools/evidence.py table radio`.
 
@@ -34,11 +34,13 @@ When enabled via `a733_radio_platform_first_run_guard()`, the platform checks fo
 
 Any failure stops cleanly without writing hardware and records `0x400 | (pg_bits << 4) | unmet_mask` (bit 0 PG, bit 1 DCDC1, bit 2 BLDO5, bit 3 CLDO1) in `fail_site`. DCDC8 is observed and recorded without being required.
 
+<a id="the-association-stage-joins-the-stored-network-and-stops-at-the-four-way-handshake"></a>
+
 ## Association stage (stage 5)
 
-`--radio-stage-limit 5` requires `--wifi NAME` (`board.py submit` refuses a missing credential before touching USB). Stages 0–3 need neither CE entropy nor credentials. After scanning, stage 5 runs four steps.
+For bench runs at stages 5–8, create a profile with `python3 tools/wifi-credential.py add NAME` and pass `--wifi NAME` to `board.py submit`. Card boots use profiles on the card. Stages 0–3 need neither CE entropy nor credentials. After scanning, stage 5 runs four steps.
 
-1. Pick the candidate with the highest expected PHY rate (`aic8800_wifi_expected_kbit`) whose SSID matches the stored credential and whose RSN element offers WPA2-PSK with CCMP-128 and no mandatory PMF.
+1. Match saved SSIDs offering WPA2-PSK with CCMP-128 and optional or disabled protected management frames (PMF). Choose by profile priority, then expected PHY rate (`aic8800_wifi_expected_kbit`), then signal strength.
 2. Wait for [the CE entropy reservoir](../radio-entropy.md) (`>= 128` bytes, declared unqualified in profile byte `network_reserved[1] = 1`).
 3. Copy the target and PMK from `ss_wifi_credential()`, connect, and zero the owner's temporary PMK copy immediately after supplicant init.
 4. On `SECURITY_PENDING`, run the four-way handshake, install pairwise and group keys, open the controlled port (`SECURED`), capture the transport trace, and shut down in order.
@@ -61,11 +63,19 @@ Any failure stops cleanly without writing hardware and records `0x400 | (pg_bits
 | Other firmware loader confirmations | 32-bit status | 4 |
 | Payload-ignored confirmations (`MM_RESET_CFM`, `MM_START_CFM`, `ME_CONFIG_CFM`, `ME_CHAN_CONFIG_CFM`, `SCANU_START_CFM_ADDTIONAL`, `SM_DISCONNECT_CFM`, `MM_KEY_DEL_CFM`, `ME_SET_CONTROL_PORT_CFM`) | None | 0 |
 
+<a id="the-address-stage-leases-an-ipv4-address-and-resolves-one-name"></a>
+
+<a id="the-data-stage-fetches-a-known-number-of-bytes-from-a-public-host-over-tcp"></a>
+
+<a id="the-serve-stage-keeps-the-network-up-for-the-os-services-sockets"></a>
+
 ## Address, data, and serve stages (stages 6, 7, and 8)
 
 - **Stage 6 (`BOARD_RADIO_STAGE_ADDRESS`).** After authorization, the owner ensures at least 4 words are pre-filled in its 16-word CE random ring, starts [the lwIP network task](../network-task.md) with DHCP enabled (no `DHCPRELEASE` on shutdown, no option 12 hostname), resolves `example.com` through the leased DNS server, zeroes the returned address, takes the network offline while polling the dispatcher until any in-flight SDIO request finishes, parks the network, and shuts down. Stage bounds are 17 s overall, 12 s DHCP acquisition, and 16 s resolve (`1796718877831321940-0dfae5ac`).
-- **Stage 7 (`BOARD_RADIO_STAGE_DATA`).** Before falling back to plain HTTP `GET /__down?bytes=4194304` on `speed.cloudflare.com` (or the 90 MB HTTP control reaching 253.2 Mbit/s in `1796974807383920394-e66335a3`), the client broadcasts UDP `sunstone-lan-peer?` plus the 8-byte little-endian boot `epoch` to port 41730 (or unicasts to build option `SUNSTONE_LAN_PEER` if set). If [tools/lan_peer.py](../../tools/lan_peer.py) answers with matching epoch, the client connects on TCP port 41730 and runs four timed phases (3 s idle RTT ping, two 6 s uploads using reference flow control then the 64-frame cap, a 6 s download, and a 150-frame 30 fps 100 KB camera-stream simulation). Building with `-DSUNSTONE_RADIO_TEST_REASSOCIATE=ON` injects a self-caused disconnect after 64 KiB of HTTP download and measures full recovery (`1797062392692812435-fb8305e1`, TCP reconnected in 2.506 s and received 90 MB with zero drops).
-- **Stage 8 (`BOARD_RADIO_STAGE_SERVE`).** Keeps the network online for OS services (SSH, SFTP, mDNS/DNS-SD) until 1 s before shutdown (reserving 3 s for radio cleanup), withdrawing DNS-SD records before parking the network ([ssh.md](ssh.md#2-layers-and-placement)). With no saved Wi-Fi profile, stage 8 idles without scanning until `wifi join` or USB setup adds one.
+- **Stage 7 (`BOARD_RADIO_STAGE_DATA`).** The board must resolve `speed.cloudflare.com` even for a LAN test. For a queued run, use the ID from `board.py submit --no-wait` to start [the peer](../../tools/lan_peer.py) on the same LAN with `python3 tools/lan_peer.py --entry QUEUE_ID --out results.json`. The board sends up to four UDP probes on port 41730, waiting 500 ms each. With `SUNSTONE_LAN_PEER` set, probes alternate between broadcast and unicast. A matching boot epoch starts TCP tests on the same port (idle latency, two uploads, download and simulated camera stream). Without a match the board requests **90 MB** over plain HTTP (`GET /__down?bytes=90000000`). Building with `-DSUNSTONE_RADIO_TEST_REASSOCIATE=ON` triggers a deliberate disconnect after 64 KiB of the HTTP download.
+- **Stage 8 (`BOARD_RADIO_STAGE_SERVE`).** Keeps the network online for OS services (SSH, SFTP, mDNS/DNS-SD) until stop or an explicit service deadline, withdrawing DNS-SD records before parking the network ([ssh.md](ssh.md#2-layers-and-placement)). With no saved Wi-Fi profile, the station waits for `wifi join`, `wifi scan` or USB setup.
+
+<a id="retention-breadcrumbs-and-owner-wake-invariants"></a>
 
 ## Registered return, progress trail, and breadcrumbs
 
@@ -78,7 +88,7 @@ Because a watchdog reset loses DRAM (and with it the full result record), two co
 
 ## Link loss and reassociation
 
-When an active link drops, the radio owner tears down IPv4 and keys, fails open sockets immediately, and rejoins without faulting the module.
+To check recovery with a controlled access point, run `wifi status` and `net` on the USB console during the outage and again after the access point returns. Run a fresh SSH command on the reacquired address. The SSH listener can stay bound while the board has no IPv4 lease.
 
 **Detection.** The firmware signals deauthentication, disassociation, or beacon loss (`reason_code == 0`) via `SM_DISCONNECT_IND` (`0x1805`), LMAC loss via `MM_CONNECTION_LOSS_IND` (`0x0043`), and continuous TX loss via `MM_PKTLOSS_IND` (`0x0060`). SunstoneOS adds two safeguards beyond the vendor handler. First, on clean `AIC8800_WIFI_LINK_DOWN`, `aic8800_data_observe()` discards unsent or unconfirmed frames (including EAPOL) so recovery can run, while unsupported roaming (`LINK_UNRESOLVED`) still faults. Second, when a stalled TX frame expires after the 100 ms probe while firmware answered `MM_GET_STA_INFO_REQ`, the transport raises recoverable `data_link_lost` while keeping the transport alive.
 
@@ -86,7 +96,7 @@ When an active link drops, the radio owner tears down IPv4 and keys, fails open 
 
 1. **Network teardown (`aic8800_netdev_link_down`, `net_link_down`).** Clears per-TID reorder buffers, stops DHCP without `DHCPRELEASE`, clears IPv4/gateway/DNS/ARP/reassembly/control queues, wakes open TCP and UDP sockets with `SUNSTONE_NET_LINK_LOST`, keeps TCP listeners bound (closing unaccepted peers), and publishes state on `net/wifi0`.
 2. **Disconnect and key retirement.** Parks the network to `MANAGEMENT`. If the firmware link is still up (such as a stall or `MM_PKTLOSS_IND`), sends `SM_DISCONNECT_REQ` (reason 3) and waits for `LINK_DOWN`. Retires security (`a733_radio_retire_security()`, deleting group keys via `MM_KEY_DEL_REQ`, wiping pairwise/PMK/supplicant memory) and calls `a733_radio_finish_security()`.
-3. **Backoff and rejoin.** Sleeps event-driven until `recover_backoff_until`. The first attempt after a lost link reconnects directly to the last BSSID and channel. If refused, timed out, or interrupted, subsequent attempts run a full scan to handle channel moves or alternate APs, rebuild target and security config from `ss_wifi_credential()`, rearm the supplicant, wipe the owner PMK copy, and call `a733_radio_resume_network()` to obtain a fresh DHCP lease (aligning lwIP DHCP timers cleanly to start time).
+3. **Backoff and rejoin.** The owner first tries the previous BSSID and channel. A refusal or failed handshake triggers a full scan after backoff. An expired connect command or an unresolved roam stops recovery and preserves the fault. On a successful rejoin the owner calls `a733_radio_resume_network()` to obtain a fresh DHCP lease.
 
 ### Retries
 
@@ -94,9 +104,11 @@ Absence of a configured network is a normal operating state. One state machine (
 
 | Condition | Retry wait | Reference |
 | --- | --- | --- |
-| Lost link | `102.4` ms (100 TU beacon interval), doubling up to `2^6 × 102.4` ms, capped at connect timeout | IEEE 802.11 beacon interval |
-| No saved network heard in scan | `5` s constant | `scan_interval` (`wpa_supplicant.c:6650`) |
+| Lost link or subsequent scan misses | `102.4` ms (100 TU beacon interval), doubling up to `2^6 × 102.4` ms, capped at connect timeout | IEEE 802.11 beacon interval |
+| No saved network heard during initial acquisition | `5` s constant | `scan_interval` (`wpa_supplicant.c:6650`) |
 | Refused connection | `100` ms, `500` ms, `1` s for first three attempts (fourth counts as auth failure) | `wpas_connection_failed` (`wpa_supplicant.c:9157-9175`) |
 | Failed handshake or drop during handshake | `10`, `20`, `30`, `60`, `90`, `120`, `300` s as count passes `1, 2, 3, 5, 10, 50` | `wpas_auth_failed` (`wpa_supplicant.c:9599-9611`) |
 
 A completed handshake resets both failure counters. With no saved network under `/sunstone/wifi/`, the station sleeps with no timer until `wifi join` or `wifi scan` wakes it. Every timed wait registers a supervision certificate (`board_service_blocked_wait`) extending to wait end plus the 1 s reporting window so the watchdog supervisor accepts idle waits cleanly.
+
+[Stage-by-stage measurements and run IDs](https://github.com/pedapudi/sunstoneos/blob/7bd3ae1502b776485888e421ce587101cc46583e/docs/designs/radio-service-stages.md#L506-L1346)

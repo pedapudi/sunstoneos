@@ -1,110 +1,100 @@
 # Offline GPU compute contexts
 
-The compute-context initializer is **implemented**; no host check remains. It constructs
-the firmware record that connects one compute queue to its register state,
-client command buffer and GPU virtual address space. Its output bytes follow
-the pinned driver initializers. Publication, firmware attachment, executable
-context-switch programs and physical compute execution remain outstanding.
+The compute-context builder
+([include/pvr_compute_context.h](../include/pvr_compute_context.h),
+[drivers/gpu/pvr_compute_context.c](../drivers/gpu/pvr_compute_context.c))
+constructs the firmware record that links one compute queue to its
+context-switch register state, Client Command Control Buffer (CCCB), and GPU
+virtual address space. Its binary layout matches the pinned PowerVR Linux
+driver. It runs in the integrated A733 OS compute queue
+(`drivers/gpu/pvr_compute_queue.c` and `platform/a733/gpu_queue.c`) on every
+compute context creation, reopen, and recovery restart on ports 3-1 and 3-3.
+[GPU status](status/gpu.md)
 
-The [interface](../include/pvr_compute_context.h) accepts an A733 configuration
-and five caller-owned spans. The [implementation](../drivers/gpu/pvr_compute_context.c)
-writes only the compute context and its firmware register-state record. It
-performs no allocation, callbacks, device access, queue submission or publication.
+`pvr_compute_context_build` accepts a `struct pvr_compute_config` and five
+caller-owned buffer descriptors (`struct pvr_compute_buffer[5]`). It writes
+only the 232-byte compute context and the 4-byte firmware register-state word.
+It performs no memory allocation, callbacks, hardware I/O, or queue submission.
 
 ## Validate the complete offline bundle before writing
 
-Each span supplies a CPU pointer, exact byte length and firmware address:
+Each descriptor supplies a CPU pointer, an exact byte length, and a firmware
+virtual address inside the 16 MiB MIPS heap starting at `0xc0000000`.
 
-| Object | Bytes | Initializer action |
+| Object | Bytes | Builder action |
 | --- | ---: | --- |
-| Compute context | 232 | Zero and fill the common fields and seven switch-register values |
-| Firmware register state | 4 | Zero the context-state flags |
-| Client command control | 32 | Reference its address; preserve its bytes |
-| Client command ring | Power of two, 256 through 32,768 | Reference its address; preserve its bytes |
-| Firmware VM record | 32 | Validate offline contents and reference its address |
+| `PVR_COMPUTE_CONTEXT` | 232 | Zero and fill the 152-byte common context, 56 bytes of seven switch registers, and 24-byte zero tail |
+| `PVR_COMPUTE_STATE` | 4 | Zero the firmware context-state flags |
+| `PVR_COMPUTE_CONTROL` | 32 | Reference its firmware address and leave its bytes untouched |
+| `PVR_COMPUTE_COMMANDS` | Power of two, 256 through 32,768 | Reference its firmware address and leave its bytes untouched |
+| `PVR_COMPUTE_VM` | 32 | Validate offline structure and reference its firmware address |
 
-The context contains a 152-byte common record, 56 bytes of static switch
-registers and a 24-byte zero tail. Common fields include the queue addresses,
-compute data-master number four, priority, context/owner identifiers and a
-30,000 ms firmware hardware-recovery limit. That source constant is separate
-from the OS operation deadlines used during publication and submission.
+The 152-byte common context (`pvr_fw_common_context_fill`) records the client
+ring control and command addresses, the firmware state address, compute data
+master number `4`, priority, context and owner identifiers, and the firmware's
+30,000 ms hardware-recovery timeout constant. That firmware constant is
+independent of the shorter OS job deadlines enforced by the compute queue.
 
-The accepted hardware identity is 36.56.104.183. Priority values zero, one and
-two represent low, normal and high. Privileged admission owns priority
-permission and unique context identities; zero is a valid source identifier.
-No alternate graphics or transfer context is constructed.
+The builder accepts only A733 BVNC `36.56.104.183` and priority values `0`
+(low), `1` (normal), or `2` (high). Privileged admission owns priority policy
+and unique context identifiers (zero is a valid identifier).
 
-Firmware addresses must fit the 16 MiB MIPS heap beginning at `0xc0000000`.
-They require eight-byte alignment, except the four-byte register state requires
-four-byte alignment. The initializer rejects overlap among every known CPU
-span or firmware span, and between CPU spans and the input records. CPU byte
-storage may be unaligned; typed input records require ordinary C alignment.
+Firmware addresses require 8-byte alignment, except the 4-byte register state
+requires 4-byte alignment. Every CPU span and firmware span must be disjoint
+from every other object, and CPU spans must also be disjoint from the `config`
+and descriptor-array inputs. CPU byte buffers may be unaligned while typed C
+input structs require standard C alignment.
 
-The VM record must contain a nonzero, 4 KiB aligned catalogue physical address
-below 2^36 and zeros after the catalogue-register field. A fresh record has
-an unallocated register marker. Once firmware owns the register, the
-initializer compares the address with the root held by the VM owner and
-leaves the register alone.
-It excludes physical pages `0x1fc00000` through `0x1fc03fff`, matching native
-workload-memory admission.
-The native [GPU VM builder](gpu-vm.md) produces that initial record. This check
-establishes its offline structure; admission must still own and publish its
-page tables and validate every workload mapping.
+The 32-byte firmware Virtual Memory (VM) record must hold a nonzero,
+4 KiB-aligned page-catalogue physical address below 2³⁶ and outside the
+reserved MIPS boot range (`0x1fc00000` through `0x1fc03fff`), with zero bytes
+after the catalogue-register field. For a fresh VM built by the
+[GPU VM builder](gpu-vm.md) (`live_root == 0`), the catalogue-register field
+must hold the `UINT32_MAX` unallocated marker. When attaching an additional
+context to a live VM (`live_root != 0`), the builder verifies that the VM
+record's catalogue physical address matches `live_root` and leaves the
+firmware-owned register field untouched.
 
-All checks precede writes. Refusal preserves the context, register state,
-borrowed buffers and input records. Successful construction writes 236 bytes
-and examines a fixed set of five descriptors. Callers must keep those inputs
-stable and the output storage private throughout the call.
+All validation runs before any byte is written. Refusal leaves every output
+buffer untouched.
 
 ## Context-switch programs remain a trusted producer requirement
 
-The static register values follow the published order: context PDS0/PDS1,
-terminate PDS/PDS1, resume PDS0, context PDS0 B and resume PDS0 B. PDS programs
-perform the device-side context store, termination and resume operations.
-The initializer receives their prepared register images, just as the published
-kernel receives a static context stream from userspace.
+The seven 64-bit switch registers in `config->switch_registers` follow the
+pinned firmware order: context PDS0, context PDS1, terminate PDS, terminate
+PDS1, resume PDS0, context PDS0 B, and resume PDS0 B. Programmable Data
+Sequencer (PDS) programs run on the GPU to store, terminate, and resume shared
+registers if hardware preempts a compute task.
 
-These images are not direct GPU addresses. Their encoded program/data references
-and feature-specific register semantics require a trusted producer. The
-published stream decoder copies these seven values without establishing program
-validity or resource ownership. This initializer preserves that separation.
-
-The four-byte firmware register-state object is only a flags record. It does
-not replace the GPU buffers and programs needed to save and restore compute
-execution. Generating those programs, sizing their data and state storage,
-validating register fields for the A733, and admitting every referenced GPU
-address remain required work. Zero-filled placeholder programs are not supplied.
+These seven words are encoded hardware register images produced by
+[pvr_compute_programs_build](gpu-compute-programs.md) instead of raw GPU
+virtual addresses. Copying them into the context record does not verify the
+referenced PDS or Unified Shading Cluster (USC) shader bytes. The caller and
+offline program builder remain responsible for allocating, mapping, and
+cleaning those GPU buffers.
 
 ## Publication and attachment require separate ownership protocols
 
-Before construction, the platform must reserve all backing, enforce reserved
-firmware heap/configuration ranges, establish CPU/physical/firmware mappings,
-and exclude conflicting physical aliases. The known logical ranges checked
-here cannot establish those physical ownership properties.
+Before calling `pvr_compute_context_build`, the platform must reserve all
+backing pages, enforce firmware heap layout, establish CPU-to-physical and
+MIPS mappings, and exclude conflicting physical aliases. The caller formats the
+client command control block separately through the
+[client command transport](gpu-cccb.md) using the compute context's firmware
+address, and keeps all five objects and all referenced page tables and PDS/USC
+buffers pinned until jobs finish and firmware context `CLEANUP` completes.
+Never overwrite a compute context or its 4-byte register-state word while
+firmware owns it.
 
-Format the referenced client control record through the existing
-[client command transport](gpu-cccb.md), using the compute-context address as
-its firmware context. Keep the context unattached until its control, state,
-VM tables and PDS resources are prepared and published under their respective
-cache-ownership rules. This component supplies no attachment operation.
+## Verification scope
 
-Retain all referenced backing through job completion and firmware context
-cleanup. A KICK return acknowledges notification acceptance; it does not prove
-GPU completion or permit buffer reuse. Never rebuild a device-visible context
-or overwrite register state that firmware owns.
-
-## No host check compares source bytes
-
-No host check compares every context and state byte with the pinned queue,
-register-state and compute-context initializers for all three priorities,
-including zero and maximum context identifiers. No host check verifies the source ABI sizes and offsets. No host check connects the native VM builder, compute initializer, kernel queue
-formatting and client control formatting, or covers the 42 refusal cases
-(profile, priority, size, alignment, range, overlap and VM-record errors) with
-output guards intact. The component compiles for freestanding AArch64 with
-strict alignment. The references are
-[pvr_queue.c](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/gpu/imagination/pvr_queue.c),
-[pvr_context.c](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/gpu/imagination/pvr_context.c),
-and their pinned stream/ABI dependencies. No physical request or performance
-measurement has been made.
-
-The recorded results of the removed host checks are in [the evidence record](evidence/gpu-compute-context.jsonl).
+`drivers/gpu/pvr_compute_context.c` is linked into `sunstone-a733-os-core`
+whenever `SUNSTONE_GPU=ON` and into the QEMU `gpu-service-model` targets
+(`cmake/gpu.cmake`). Board compute runs on ports 3-1 and 3-3 exercise it on
+every compute context creation, multi-context attach, reopen, and recovery
+restart. Historical standalone host check results comparing all 236 output
+bytes against the pinned Linux initializers
+([pvr_queue.c](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/gpu/imagination/pvr_queue.c),
+[pvr_context.c](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/gpu/imagination/pvr_context.c))
+and testing 42 refusal cases are archived in
+[evidence/gpu-compute-context.jsonl](evidence/gpu-compute-context.jsonl). Those
+standalone checks were removed from the active host suite.

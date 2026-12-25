@@ -39,6 +39,8 @@ constructs the runtime and service while holding the single-constructor guard
 stages. A failed open before any hardware write leaves the rest of the OS
 running and marks the NPU absent for the boot.
 
+<a id="startup-is-the-only-sequencer"></a>
+
 ## Startup is the only hardware sequencer
 
 `a733_npu_startup_step` advances one stage machine on the bound Exception Level

@@ -40,3 +40,5 @@ The embedded `wifi` configuration inside the profile also carries `power_save` (
 ## Host validation
 
 [checks/board-radio.py](../checks/board-radio.py) compiles `apps/os/board-radio.c` with `SUNSTONE_A733_RADIO_IRQ` against `checks/board-radio.c`, `checks/board-radio-status.c`, a modeled network task over the real socket rings (`network/sockring.c`), and the real SDIO codec, Wi-Fi scan parser, and dispatcher (feeding genuine `SCANU_RESULT_IND` wire frames so beacon payload parsing matches the board). It verifies staged execution, RSN candidate filtering, credential erasure vs retained active transfers, link-loss recovery, profile fallback, last-join updates, and fault containment. Earlier host records live in `docs/evidence/board-radio.jsonl` (`tools/evidence.py table board-radio`).
+
+[Earlier build fingerprints](https://github.com/pedapudi/sunstoneos/blob/7bd3ae1502b776485888e421ce587101cc46583e/docs/board-radio.md#L188-L222)

@@ -1,87 +1,70 @@
 # all-services
 
-An application that uses every service of the OS image at the same time, for as long as its configuration says or
-until the OS stops. It records what each service did in 10-second rows and in totals, and publishes them as one
-31,064-byte result. Its purpose is the resident proof: one card-booted OS that uses every service together for long
-enough to catch what only a long run catches, which is 2,000 s of window ([How long a run is](#how-long-a-run-is)).
+This application exercises every SunstoneOS service concurrently for a configured duration or until the OS stops it. It records activity in 10-second rows and cumulative totals, then publishes a 31,208-byte version-4 binary result (`struct result` in `result.h`). Its target use is a 2,000-second resident soak run from microSD to catch thermal drift, resource leaks, and rare hardware faults ([How long a run is](#how-long-a-run-is)).
 
-Status: the image builds and links, and the host check passes (`checks/all-services.py`). It has not run on a board.
+Current status is implemented and host-checked (`checks/all-services.py`). The image builds and links, and it has no board run yet.
 
 ## Workers
 
-The application uses a service by calling it, so every worker runs that has what it needs. A worker whose service does
-not open (no such hardware on this board, or its bring-up failed) is recorded as `not available`, and so is the USB
-host worker when no device attached in the whole run. A worker whose configuration gives it no input (the NPU graph, the HFP peer, the LAN peer
-or the capture frame count) is recorded as `no input`. A failing worker stops alone and records a detail code, and the
-other workers continue. Every worker except storage and Wi-Fi is a state machine that the main task polls; the main
-task runs on core 6, an A76.
+A worker runs whenever its OS service opens and its configuration supplies required input. If a service is absent or fails bring-up, or if no USB device attaches during the run, that worker is recorded as `not available`. If the configuration omits an optional input (Neural Processing Unit graph, Hands-Free Profile peer, Local Area Network peer, or capture frame count), the worker is recorded as `no input`. A failing worker stops alone with a detail code while the other workers continue.
 
-| Worker | What it does | What it records |
-|---|---|---|
-| NPU | Runs shufflenet jobs back to back and compares each output with the reference (copied from compose-measure). | Jobs, mismatches, a latency histogram with 0.27 % bins, and the largest latency per row. |
-| HFP | Runs the Bluetooth hands-free gateway for the host peer's repeated voice activations (copied from compose-measure). | Frames, lost frames (a slot that arrived empty or damaged), markers (the OS dropped frames because the application's queue was full), activations, segments, tone checks, and the largest frame gap per row. The decoded result adds `bluetooth_irq_wait`: the longest wait, and a count per octave of microseconds, from the UART1 interrupt to the radio owner beginning to serve it, over every interrupt and over those while HFP audio is configured. |
-| GPU | Runs vector-add jobs through the GPU queue one after another (the program from `apps/queue-add`) and checks every output element. | Jobs, failures, mismatches, PARKED and BUSY submits, and kick-to-done latency. |
-| DMA | Makes 4 KiB RAM-to-RAM copies through the DMA0 copy service one after another and verifies each copy. | Copies, bytes, mismatches, and the latency of each copy. |
-| Capture | Takes I2S captures of the configured frame count at `capture_hz` one after another; `ss_capture_open` sizes the buffer for that count. | Captures, frames, non-zero samples, failures, and each capture's time against the duration of its frames. Each capture starts and stops the stream (`apps/os/audio.c` `capture_step`), so the buffer cannot overrun and no overrun count exists. |
-| Storage | Writes a 28,160-byte rolling file every row, reads it back and compares it. It also writes the result file `/all-services.bin` every row and at the end. It runs as a task on an A55 core, because each file call waits for the card. | Writes, mismatches, failures, write and read times, and the mount state. |
-| Wi-Fi | Sends one 1,472-byte UDP datagram to the LAN peer every `wifi_period_us` and checks each echo's token and pattern. It runs on the radio's client task at EL1 (`station.c`), because the OS has no socket call for applications yet. After a lost link it opens a new socket, which the radio completes once the station has an address again. | Bytes sent and received, errors, bad echoes, round-trip time, and outages (links lost and recovered). |
-| SSH | The OS's SSH server (`include/sunstone_ssh.h`): the shell, and SFTP on the card's files, for the whole run. It is an OS service, so it has no state or counts in the result. It listens once the network is up; a board without one runs on without it. |
-| USB host | Uses each USB host class through its own call. The worker selects the first readable storage unit and cycles through up to 64 logical blocks starting at block zero. Repeated reads must match within one attachment. Input counts keyboard and mouse events. Serial reads the device identity once a second. Camera acquires and releases frames. The worker retries absent devices in the next row. A host that failed answers "host failed" (`SS_USB_HOST_FAILED`), and the worker fails with detail 6, `USB host failed`. | Sectors read, failures, re-read mismatches, input events and drops, serial attachments, and camera frames and bytes. |
+The main task runs on core 6 (a Cortex-A76 core) with a 64 KiB guarded stack (`ss_main_task`) and polls every worker state machine except storage and Wi-Fi. Storage runs on a Cortex-A55 task with a 32 KiB static stack because card operations block.
 
-The result also records the CPU clocks (`ss_clock_info`), the thermal policy sampled every second, the longest gap
-between two passes of the main task, and snapshots of the OS's pools for the leak check
-([How long a run is](#how-long-a-run-is)). The application needs nothing from the USB0 host channel.
+| Worker | Activity | Recorded metrics |
+| --- | --- | --- |
+| NPU | Runs ShuffleNet graphs back to back and compares each output against the reference vector. | Job counts, mismatches, latency histogram (0.27% bins), and per-row peak latency. |
+| HFP | Runs the Bluetooth Hands-Free Profile audio gateway for repeated host-peer voice activations. | Frames, empty or damaged slots (`lost`), OS queue drops (`markers`), activations, segments, tone checks, peak frame gap, and `bluetooth_irq_wait` (max and octave histogram from UART1 interrupt to radio-owner handling, overall and during HFP audio). |
+| GPU | Submits 65-element vector-add jobs from `apps/queue-add` serially and checks every output word. | Jobs, failures, mismatches, `PARKED` and `BUSY` returns, and kick-to-done latency. |
+| DMA | Runs 4 KiB RAM-to-RAM transfers through the DMA0 copy service serially and checks every byte. | Copies, bytes, mismatches, and per-copy latency. |
+| Capture | Captures `capture_frames` samples over I2S (Inter-IC Sound) at `capture_hz` repeatedly, starting and stopping each stream in `apps/os/audio.c` (`capture_step`) so buffers cannot overrun. | Captures, frames, non-zero samples, failures, and capture time against expected frame duration. |
+| Storage | Writes, reads back, and verifies a 28,160-byte rolling file every 10-second row, and writes `/all-services.bin` every row and at completion. | Writes, mismatches, failures, write and read durations, and mount state. |
+| Wi-Fi | Sends one 1,472-byte UDP (User Datagram Protocol) datagram to the LAN peer every `wifi_period_us` and checks the echoed token and byte pattern. Reopens the socket after link loss once DHCP assigns a new address. | Bytes sent and received, errors, bad echoes, round-trip time, and link outages. |
+| SSH | Runs the OS Secure Shell server (`include/sunstone_ssh.h`) for shell and SFTP (SSH File Transfer Protocol) access once networking is up. | OS service with no separate worker counters. |
+| USB host | Exercises each host class. Storage reads up to 64 logical blocks from block 0 repeatedly and verifies identical bytes within one attachment. Input counts keyboard and mouse events. Serial checks device identity once per second. Camera acquires and releases frames. Absent devices are retried each row. A failed host (`SS_USB_HOST_FAILED`) fails the worker with detail 6 (`USB host failed`). | Sectors read, failures, re-read mismatches, input events and drops, serial attachments and recovered halts, and camera frames and bytes. |
 
-The run ends at the configured window (`seconds`): the application closes HFP (6 s) and writes its result (2 s), and
-declares those 8 s as its progress window. The OS's stop (`reboot`, `reboot usb` or `halt`) parks the application where
-it is and closes its services for it ([application guide](../../docs/application-guide.md)), so a run that the OS
-stops, as with `seconds` 0, writes no final result.
+The result also records CPU clocks (`ss_clock_info`), one-second thermal policy samples, the longest interval between main-task polls, and OS pool snapshots for leak detection. The application needs no traffic on the USB0 host channel.
+
+When the configured `seconds` window expires, the application reserves an 8-second progress window to close HFP (6 s) and write the final result (2 s). An external OS stop (`reboot`, `reboot usb`, or `halt`) parks the application immediately and closes its services ([application guide](../../docs/application-guide.md)), so a run with `seconds` set to 0 writes no final result.
 
 ## Building
 
-```
-cfg.sh SRC BUILD -DPython3_EXECUTABLE=$HOME/.cache/sunstoneos/venv/bin/python3 -DSUNSTONE_EXTERNAL_APPLICATIONS= \
-  -DSUNSTONE_A733_OS=ON -DSUNSTONE_IRQ_FP_UNSAVED=ON -DSUNSTONE_APPLICATION=all-services \
+Configure with `tools/configure.py` under `~/.cache/sunstoneos/build/` and build the image. `SUNSTONE_COMPOSE_ARTIFACTS` supplies the NPU reference vectors used by `compose-measure`. The link wraps `board_radio_client_poll` and `board_radio_client_wait` so the Wi-Fi worker runs on the radio client task at Exception Level 1 (EL1, kernel privilege).
+
+```sh
+tools/configure.py SRC BUILD -DPython3_EXECUTABLE=$HOME/.cache/sunstoneos/venv/bin/python3 \
+  -DSUNSTONE_EXTERNAL_APPLICATIONS= -DSUNSTONE_A733_OS=ON -DSUNSTONE_IRQ_FP_UNSAVED=ON \
+  -DSUNSTONE_APPLICATION=all-services \
   -DSUNSTONE_COMPOSE_ARTIFACTS=$HOME/.cache/sunstoneos/build/npu-board/session-artifacts.json
 cmake --build BUILD --target sunstone-a733-os-all-services -j8
 checks/all-services.py
 ```
 
-`SUNSTONE_COMPOSE_ARTIFACTS` names the NPU reference vectors, as for compose-measure. The image wraps
-`board_radio_client_poll` so that the Wi-Fi worker runs on the radio's client task.
-
-The main task uses a 64 KiB guarded stack (`ss_main_task`), and the storage workload task uses a 32 KiB static stack.
-
 ## Inputs
 
-The inputs are files under `/input/` on the volume:
+Place input files under `/input/` on the target volume.
 
-| File | Contents | Made by |
-|---|---|---|
-| `config` | The 32-byte configuration | `host.py config OUT --inputs npu,hfp,lan --seconds 0 --segment-ms 6000 --capture-hz 16000 --capture-frames 16000 --wifi-period-us 10000`. `--seconds 0` runs until the OS stops the application; `--capture-frames 0` runs no capture. |
-| `models`, `vectors` | The NPU graph pack and its input vectors, when `--inputs` names `npu` | As for compose-measure, with `tools/npu-app-image.py` and `apps/cpu-npu-concurrency/vectors.py --region` |
-| `hfp-peer` | The HFP peer's 20-byte record, when `--inputs` names `hfp` | `tools/bluetooth_hfp_peer.py --input FILE` |
-| `lan-peer` | The LAN peer's 16-byte record, when `--inputs` names `lan` | `host.py prepare-peer OUT`, from the address in the environment variable `SUNSTONE_LAN_PEER`, with mode 0600. The address stays out of the repository and of any record. |
-| `authorized_keys` | The public keys that may log in over SSH, for a test. Without it the card's own `/sunstone/ssh/authorized_keys` decide | an OpenSSH `.pub` file; `tools/sunstone.py card init` writes the card's own |
+| File | Contents | Producer |
+| --- | --- | --- |
+| `config` | 32-byte run configuration. Setting `--seconds 0` runs until stopped, and `--capture-frames 0` disables capture. | `apps/all-services/host.py config OUT --inputs npu,hfp,lan --seconds 0 --segment-ms 6000 --capture-hz 16000 --capture-frames 16000 --wifi-period-us 10000` |
+| `models`, `vectors` | NPU graph pack and input vectors when `--inputs` includes `npu`. | `tools/npu-app-image.py` and `apps/cpu-npu-concurrency/vectors.py --region` |
+| `hfp-peer` | 20-byte HFP peer record when `--inputs` includes `hfp`. | `tools/bluetooth_hfp_peer.py --input FILE` |
+| `lan-peer` | 16-byte private peer record (mode `0600`) built from `SUNSTONE_LAN_PEER` when `--inputs` includes `lan`. Keep the address out of Git and committed records. | `apps/all-services/host.py prepare-peer OUT` |
+| `authorized_keys` | Optional OpenSSH `.pub` file overriding the card's `/sunstone/ssh/authorized_keys` for tests. | OpenSSH key file or `tools/sunstone.py card init` |
 
 ## Running
 
-On the bench, each input is an `--input NAME=FILE` of the runner, which places it at `/input/NAME`
-([board runner](../../docs/board-runner.md#the-bench-volume)). The Wi-Fi worker needs a network, which `--wifi NAME`
-delivers as `/sunstone/wifi/network`. The application links the USB host class calls, so the run needs
-`--approved-by coordinator`:
+On the bench, pass each file with `--input NAME=FILE` so the runner stages it at `/input/NAME` ([board runner](../../docs/board-runner.md#the-bench-volume)), and pass `--wifi NAME` for `/sunstone/wifi/network`. Because the image links USB host classes, submission requires `--approved-by coordinator`.
 
-```
+```sh
 tools/board.py submit BUILD/sunstone-a733-os-all-services.elf --kind cpu-return --port 3-3 \
   --input config=config.bin --input models=models.region --input vectors=vectors.region \
   --input hfp-peer=hfp.bin --input lan-peer=lan-peer.bin --wifi NAME --run-seconds S \
   --decode-application --approved-by coordinator --hypothesis TEXT --reference PATH#ANCHOR
 ```
 
-From a card, the slot holds the image and the card's FAT32 partition holds the files
-([boot slots](../../docs/boot-slots.md#the-cards-files)):
+For microSD boot, place the image in a boot slot and the input files on the card's FAT32 partition ([boot slots](../../docs/boot-slots.md#the-cards-files)). Write Wi-Fi credentials with `tools/sunstone.py card init`.
 
-```
+```sh
 tools/card-boot.py --image ELF --link-check BUILD/os-image/sunstone-a733-os-all-services/link-check.json \
   --stage2 ... --stage2-elf ... --boot0 ... --allocation ... --backup ... --card-image ... --card ... --output BUNDLE
 apps/os/card.py files TARGET --firmware-for ELF --radio-profile radio-profile.bin \
@@ -89,33 +72,16 @@ apps/os/card.py files TARGET --firmware-for ELF --radio-profile radio-profile.bi
   --file input/hfp-peer=hfp.bin --file input/lan-peer=lan-peer.bin
 ```
 
-`tools/sunstone.py card init` writes the card's Wi-Fi network files.
-
 ## How long a run is
 
-A run of `seconds` 2000. A run is long to catch four kinds of fault that a short one misses. The length follows from
-the two of them that need board time: the board must reach thermal steady state, and the run must then see enough
-events of each kind. The other two kinds, leaks and counter wraps, set no length of their own.
+The standard soak uses `seconds` set to 2,000. That length splits into a 1,000-second warmup to reach thermal steady state and a 1,000-second steady evaluation window.
 
-**Thermal steady state.** The six-core GEMM soak at the top operating points (board queue entry
-1797210438139215892-8153d0fa, 608 s, 125 ms thermal rows) rose from about 38.5 C. It reached its highest reading of
-65.2 C by 390 s, but it was still warming: its 30 s mean rose from 61.1 C at 180 s to 64.0 C at 600 s. Three 60 s means
-of each sensor, centred at 90, 330 and 570 s, fit one exponential with a time constant of 181 to 205 s (CPU-L 187 s,
-CPU-B 196 s, DDR 196 s, NPU 205 s, GPU 181 s). With the slowest, 205 s, and the soak's 25.7 C rise, a sensor is within
-0.5 C of its final value after 810 s and within 0.1 C after 1,140 s. The time constant belongs to the board's heat path,
-not to the load, so it carries over to this application, whose own rise is not measured. The soak cannot show a slower
-second time constant, such as that of the room or the fixture.
+**Thermal steady state.** In the six-core matrix-multiply soak at top operating points (queue entry `1797210438139215892-8153d0fa`, 608 s, 125 ms thermal rows), temperatures rose from 38.5 °C to a 65.2 °C peak by 390 s, while 30-second means climbed from 61.1 °C at 180 s to 64.0 °C at 600 s. Three 60-second means centered at 90, 330, and 570 s fit a single exponential time constant of 181 to 205 s across the five sensors (GPU 181 s, CPU-L 187 s, CPU-B 196 s, DDR 196 s, NPU 205 s). Using the slowest 205 s constant and the 25.7 °C rise, a sensor is within 0.5 °C of steady state at 810 s, within 0.2 °C at 1,000 s ($25.7 \times e^{-1000/205}$), and within 0.1 °C at 1,140 s. Slower ambient or enclosure time constants remain unmeasured.
 
-**Events.** The run is judged over its second half, the steady window. At 1,000 s into the run a sensor is within
-0.2 C of its final value (25.7 C × e^(-1000/205)). The window must also hold enough events of the slowest class that
-the board paces. That class is the storage write, one each 10 s row, so 1,000 s gives 100 writes. A class that
-completes n events with no failure bounds its failure rate per event below 3/n at 95 % confidence (the rule of
-three); 100 writes give 3 %. A fault rarer than that is better found by driving the class faster in a check than by a
-longer run: 1 in 10,000 would need 30,000 writes, which is 83 hours. The window's other classes, at the rates of the
-20 s run 1797234388447005838-2f22289e or of the configuration:
+**Event volume.** In the 1,000-second steady window, the slowest board-paced class is the 10-second storage write, yielding 100 writes. By the rule of three ($3/n$ at 95% confidence), 100 error-free writes bound the per-write failure rate below 3%. Finding a 1-in-10,000 defect requires targeted stress tests rather than an 83-hour soak. Projected counts in the 1,000-second window (from the 20-second run `1797234388447005838-2f22289e` and default configuration) are listed below.
 
-| Class | Rate | In the 1,000 s window |
-|---|---|---|
+| Class | Rate | Count in 1,000 s window |
+| --- | --- | --- |
 | GPU jobs | 3,443/s | 3.4 million |
 | DMA copies | 1,147/s | 1.1 million |
 | NPU jobs | 265/s | 265,000 |
@@ -123,71 +89,37 @@ longer run: 1 in 10,000 would need 30,000 writes, which is 83 hours. The window'
 | Wi-Fi datagrams (`wifi_period_us` 10,000) | 100/s | 100,000 |
 | Captures, thermal samples, USB serial identity reads | 1/s | 1,000 each |
 | HFP voice activations (6 s segments) | 1 per 6 to 7 s | about 150 |
-| Storage writes and result writes | 1 per 10 s | 100 each |
+| Storage rolling writes and result writes | 1 per 10 s | 100 each |
 
-So `seconds` is twice 1,000 s: 2,000 s. The runner's `--run-seconds` adds the boot and the application's 8 s close
-to it. The HFP connection's setup (up to 120 s) falls in the first half.
+Set `--run-seconds` to 2,000 plus boot time and the 8-second close window. HFP setup (up to 120 s) finishes in the warmup half. Network-paced events such as WPA group-key rekeys and DHCP lease renewals are verified in host checks or on networks configured with short timers.
 
-Events that the access point or the DHCP server paces, the group-key rekey and the lease renewal, cannot set the
-length: their periods are set by the network (rekeys are typically hourly, latent issues),
-and the record does not count them. They are tested by host checks, or by a run on a network configured with short
-periods.
+**Leak detection.** Starting every 10 s, the application calls `ss_pool_usage` ([sunstone_app.h](../../include/sunstone_app.h)) to record memory-ledger bytes and metadata (`apps/os/large.c`), kernel heap bytes (`apps/os/shared-heap.c`), C heap bytes (newlib `mallinfo`), task count, deadline owner slots (`runtime/deadline.c`, retained for each task's lifetime), and open files (`apps/os/storage.c`). When the 64-entry snapshot array fills, it keeps every second entry and doubles the sampling period, retaining 32 to 64 evenly spaced snapshots for any run duration (51 snapshots, 40 s apart, for 2,000 s). `host.py` flags a pool as climbing when every snapshot in the last third of the steady window exceeds every snapshot in the first third. For pure noise with $k = 8$ samples per third, the false-positive probability is $1 / \binom{16}{8} = 1 / 12{,}870$. A single step increase inside the steady window also triggers this check and needs manual inspection. Fixed-capacity driver rings (USB, Bluetooth, NPU, GPU) cannot grow, so leaks there surface as `BUSY` returns or worker failures.
 
-**Leaks.** Every 10 s row at first, the application records each OS-wide pool's in-use count (`ss_pool_usage`,
-[sunstone_app.h](../../include/sunstone_app.h)): the memory ledger's held bytes and its entry storage
-(`apps/os/large.c`), the kernel heap's allocated bytes (`apps/os/shared-heap.c`), the C heap's allocated bytes
-(newlib `mallinfo`), the task count, the deadline owner slots held (`runtime/deadline.c`, never given back while the
-task lives) and the open files (`apps/os/storage.c`). The record holds 64 snapshots; when it is full it keeps every
-other one and doubles the period, so a run of any length keeps 32 to 64 evenly spaced snapshots. A 2,000 s run ends
-with 51, 40 s apart. `host.py` calls a pool climbing when every snapshot in the last third of the steady window is above
-every snapshot in its first third. A pool that only fluctuates does that with odds of 1 in C(2k, k) for k snapshots a
-third: 8 in a 2,000 s run, 1 in 12,870. A leak is called for certain once it grows by more than its pool's fluctuation
-across the window's middle third, about 330 s of a 2,000 s run; a slower leak needs a longer run, in proportion. A pool
-that steps up once inside the window and then holds is also called climbing; that is a finding to look at, not
-necessarily a leak. Pools with a fixed number of entries inside drivers (USB rings, Bluetooth event slots, NPU and
-GPU job slots) are not snapshotted: they cannot grow, so a leak there exhausts them, and the worker records BUSY
-submits or fails.
+**Counter wraparound.** FreeRTOS ticks (`TickType_t`) and OS microsecond timestamps are 64-bit. The remaining 32-bit counters wrap well past a 2,000-second run.
 
-**Counter wraps.** No 32-bit count wraps within a run of a few days, so the length does not depend on them, and the
-check is the arithmetic below rather than a board run. Time is 64-bit: the FreeRTOS tick (`TickType_t`) and the OS's
-microsecond counts. The 32-bit counts and their wrap times at the rates above:
+| 32-bit counter | Location | Time to wrap at rates above |
+| --- | --- | --- |
+| GPU queue timeline serial | `drivers/gpu/pvr_compute_queue.c` (`timeline_serial`) | 14.4 days |
+| Application GPU job sequence | `main.c` (`struct gpu` `sequence`) | 14.4 days |
+| GPU latency histogram bin | `result.h` (`histogram`) | about 24 days |
+| DMA latency histogram bin | `result.h` (`histogram`) | about 43 days |
+| lwIP and TinyUSB millisecond clocks | `network/net_lwip.c` (`sys_now`), `drivers/usb/a733_usb.c` (`tusb_time_millis_api`) | 49.7 days |
+| NPU job count | `result.h` (`npu_totals.jobs`) | 187 days |
 
-| Count | Where | Wraps after |
-|---|---|---|
-| GPU queue timeline serial | `drivers/gpu/pvr_compute_queue.c` `timeline_serial`, the firmware's 32-bit fence value | 14.4 days |
-| This application's GPU job number | `main.c` `struct gpu` `sequence` | 14.4 days |
-| A GPU latency histogram bin | `result.h` `histogram` | about 24 days |
-| A DMA latency histogram bin | `result.h` `histogram` | about 43 days |
-| lwIP and TinyUSB milliseconds | `network/net_lwip.c` `sys_now`, `drivers/usb/a733_usb.c` `tusb_time_millis_api` | 49.7 days |
-| NPU jobs | `result.h` `npu_totals.jobs` | 187 days |
-
-The GPU queue does not wrap its serial: it refuses jobs once it is exhausted (`GPU_QUEUE_REFUSED`), so a GPU queue
-used at this rate stops after 14.4 days. That is beyond any run here and is listed in
-[What is missing](#what-is-missing). lwIP and TinyUSB compare their milliseconds by difference, which survives the wrap.
+`pvr_compute_queue.c` refuses submissions with `GPU_QUEUE_REFUSED` when its 32-bit timeline serial is exhausted instead of wrapping. lwIP and TinyUSB use modular difference comparisons that tolerate wraparound.
 
 ## What the host runs during the run
 
-- The HFP peer: `tools/bluetooth_hfp_peer.py --input hfp.bin --msbc TONE --voice --activations 0 --segment-seconds 6`.
-  It must hold the lock `~/.cache/sunstoneos/locks/bluetooth-peer.lock` for its whole run.
-- The LAN echo peer: `host.py serve-peer lan-peer.bin --seconds S --out peer.json`. It echoes only datagrams that carry
-  the run's token, and it records counts without any address.
-  It must hold an exclusive lock on `~/.cache/sunstoneos/locks/lan-peer.lock` for its whole run: a card boot's peer
-  pairs with the first board request in a time window, so two peers at once can pair with each other's board.
-- A USB mass-storage device on the USB host port, for the USB storage class. The application reads it and never
-  writes it.
+- **HFP peer.** Run `tools/bluetooth_hfp_peer.py --input hfp.bin --msbc TONE --voice --activations 0 --segment-seconds 6` while holding `~/.cache/sunstoneos/locks/bluetooth-peer.lock`.
+- **LAN echo peer.** Run `apps/all-services/host.py serve-peer lan-peer.bin --seconds S --out peer.json` while holding an exclusive lock on `~/.cache/sunstoneos/locks/lan-peer.lock` so concurrent card boots do not cross-pair. The peer echoes only datagrams matching the run token and omits IP addresses from `peer.json`.
+- **USB mass storage.** Attach a USB flash drive to the host port. The application reads sectors and never writes to it.
 
 ## Reading the result
 
-`host.py decode FILE` prints the result as JSON. Its `pools` part holds the snapshots and the leak judgement over
-the steady window, and a climbing pool is one of the run's failures. The OS keeps the result readable over the USB0 host channel after the
-application finishes. On a writable volume the application also leaves it in `/all-services.bin`. A later run whose
-configuration has `--read-back` and no other input returns that file and runs nothing.
+Run `apps/all-services/host.py decode FILE` to print JSON. The `pools` object reports snapshots and leak verdicts across the steady window, and any climbing pool fails the run. The OS exposes the result over USB0 after exit and writes `/all-services.bin` on writable media. To retrieve a saved file from a card without running workloads, boot a configuration created with `--read-back` and no other inputs.
 
 ## What is missing
 
-- The OS has no socket call for applications (network-stack.md, stage 4). For that reason the Wi-Fi worker runs at EL1
-  inside the radio's client task.
-- The GPU queue's 32-bit timeline serial ends the GPU worker after 14.4 days at 3,443 jobs a second
-  ([How long a run is](#how-long-a-run-is)).
-- The NPU beside the Wi-Fi station and beside I2S capture has not been measured
-  ([one OS image](../../docs/designs/one-os-image.md#shared-hardware)).
+- SunstoneOS provides an application TCP API (`include/sunstone_tcp.h`), whereas no public UDP socket API exists yet. The Wi-Fi worker therefore runs at EL1 inside the radio client task.
+- The GPU queue stops accepting jobs after its 32-bit timeline serial exhausts (14.4 days at 3,443 jobs/s).
+- Concurrent NPU execution alongside Wi-Fi station traffic and I2S capture remains unmeasured on hardware ([one OS image](../../docs/designs/one-os-image.md#shared-hardware)).

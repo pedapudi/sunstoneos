@@ -2,7 +2,7 @@
 
 Status: **implemented and host-tested**; no image links the code. The measured host figures are in [dram-bus-priority.jsonl](../evidence/dram-bus-priority.jsonl). Non-secure EL1 reads of NSI registers are **qualified on the board** by the [DRAM bandwidth](dram-bandwidth.md) study; the hook's writes, the window and the decode check are not run on a board. Section numbers refer to [performance architecture](../performance-architecture.md).
 
-The [DRAM controller design](dram-controller.md) is the specification for the port table, the window rules, the evidence block layout and the board run. This document covers how `drivers/dram/` implements it, and the `a733_dram_decode_check()` function that [CPU table walks](cpu-table-walks.md#stage-2-blocks-above-the-boot-image) requires.
+The [DRAM controller design](dram-controller.md) is the specification for the port table, the window rules, the evidence block layout and the board run. This document covers how `drivers/dram/` implements it, and the `a733_dram_decode_check()` function that [CPU table walks](cpu-table-walks.md#el1-stage-1-blocks-above-the-boot-image) requires.
 
 ## Files
 

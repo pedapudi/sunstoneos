@@ -1,74 +1,40 @@
 # Design: MBUS at boot0's 600 MHz in every image, and G2D at the vendor's 300 MHz
 
-Status: **implemented and host-modeled; MBUS at 600 MHz after EL3 entry qualified on the board** (both boards, checked DRAM pattern preserved, [memory-dma status](../status/memory-dma.md)). The dedicated frozen qualification set and the G2D clock are not run on a board. Evidence: [mbus-restore.jsonl](../evidence/mbus-restore.jsonl).
+Status is **implemented and host-modeled, with EL3 MBUS restoration to 600 MHz qualified on both boards** (verified DRAM pattern preserved, [memory and DMA status](../status/memory-dma.md), [records](../evidence/mbus-restore.jsonl)). Dedicated frozen-bundle comparisons and G2D 300 MHz vs 100 MHz digest comparisons remain open on hardware.
 
-Every image that starts after a return to the boot ROM would find MBUS at 400 MHz, against the 600 MHz that boot0 sets, the vendor keeps and the manual gives as the maximum. The performance policy ([AGENTS.md](../../AGENTS.md), "Implementation") makes the vendor's rate the default. This design covers the MBUS restore and the G2D clock, which change a clock only and no voltage. The video engine, the JPEG encoder and the SDIO Wi-Fi clock stay at their rates for the reasons under [Deferred changes](#deferred-changes).
+Every image launched after returning to the A733 boot ROM inherits Memory Bus (MBUS) at 400 MHz instead of boot0's vendor rate of 600 MHz (the manual's maximum). MBUS clocks the memory fabric between DRAM and DMA bus masters listed in `MBUS_MAT_CLK_GATING_REG` (manual §4.1.6.83), covering the three `MSI_LITE` bridges, `STORE`, `SERDES`, `VID_IN`, `NPU`, `GPU`, both video engines, `DE`, and both IOMMUs. CPU cores bypass MBUS through the interconnect (`NSI`). Both changes below modify clocks only and change no voltages.
 
-MBUS clocks the memory-bus fabric between the DRAM controller and the bus masters that the manual lists in `MBUS_MAT_CLK_GATING_REG` (4.1.6.83): the three MSI_LITE bridges, STORE, SERDES, VID_IN, NPU, GPU, both video engines, the display engine and both IOMMUs. The CPU is not among them.
+## Why the boot ROM leaves MBUS at 400 MHz
 
-## The boot ROM sets 400 MHz on every return
+- **boot0 (`829ea8e3`, `0x57a4c`–`0x57b28`).** Sets `MBUS_CLK_REG` (`0x02002588`) to `0x81000000` (gate on, source 1 `PERI0_600M`, divider 1, 600 MHz) after DRAM training.
+- **Boot ROM (`a8e31821`, `rom-copy-20261016-084055`).** Every forced-FEL return enters at `0x20`, passes 127 to the FEL dispatcher (`0x22c`), invokes clock setup `0x2444`, and runs MBUS routine `0x2084`–`0x2160` in six steps (gate off with update poll up to 10 ms / 240,000 ticks, assert `MSI_LITE0` MBUS reset bit 17 at `0x02002594`, wait 10 µs and clear divider, wait 10 µs and select source 4 `PERI0_400M`, release reset bit 17, enable gate), leaving `0x84000000` (400 MHz).
 
-- **boot0** (`829ea8e3`, routine at `0x57a4c`, part of the DRAM clock setup) gates MBUS off with the update bit, resets the NSI and the DRAM controller, reprograms PLL_DDR and the DRAM clock. It then writes `0x89000000` into the cleared source field of `MBUS_CLK_REG` (`0x57b1e`–`0x57b28`): gate on, update, source 1 (PERI0_600M), divider 1. MBUS reads `0x81000000`, 600 MHz.
-- **Boot ROM** (`a8e31821`, the capture `rom-copy-20261016-084055`). The forced-FEL entry at `0x20`, which every SunstoneOS image uses to return, sets r0 to 127 (`0x224`) and branches to the FEL dispatcher (`0x22c`). With 127 the dispatcher calls the secondary clock setup `0x2444` (`0x252c`–`0x2534`), which reaches the MBUS routine `0x2084` through `0x2160`. That routine:
-  1. clears the gate and sets the update bit, then polls the update bit for up to 240,000 counter ticks, 10 ms (literal at `0x2158`);
-  2. clears bit 17 of `MSI_LITE0_BGR_REG` (`0x02002594`), asserting MSI_LITE0's MBUS reset;
-  3. waits 10 µs, clears the divider with the update bit, waits 10 µs and polls;
-  4. sets source 4 (PERI0_400M) with the update bit, waits 10 µs and polls;
-  5. sets bit 17 again;
-  6. sets the gate with the update bit and polls.
+## Restoring 600 MHz from SRAM at EL3
 
-  MBUS then reads `0x84000000`, 400 MHz. The SRAM survey before each returning image returns with `bx lr` to the FEL loop and does not rerun the clock setup.
+`a733_el3_mbus_restore()` ([`include/a733_el3_mbus.h`](../../include/a733_el3_mbus.h)) runs at Exception Level 3 (EL3) in the monitors (`platform/a733/monitor.c`, `apps/storage-read-single-core/monitor.c`) and SMP boot (`apps/os/boot.c`) before security setup or secondary-core release.
 
-## The restore repeats the ROM's sequence with boot0's source, from SRAM
+- **Admission.** Acts only when `MBUS_CLK_REG` (masked by `0x9f00001f`) equals the ROM's `0x84000000` and `MSI_LITE0_BGR_REG` reads released (`0x00030001`). Already-restored `0x81000000` returns 0 immediately, and unexpected words are left untouched for downstream fabric checks.
+- **Idle-master guard.** Before touching MBUS, it verifies that masters an earlier image could leave active are quiet, skipping without writing (codes 8–10, logged by the monitor while continuing at 400 MHz) if any is busy. GPU (`+0xb20` bit 31, `+0xb24` bit 0) and NPU (`+0xb00` bit 31, `+0xb04` bit 0) must be clock-gated (code 8). DMA0 (`+0x704` bits 0 and 16 open) must have `DMA_STA_REG` (`0x04601030`) equal to 0 (code 9). Crypto Engine (`+0xac4` bits 0 and 16 open, left clocked by ROM) must have `CE_TLR_NS`/`CE_TLR_S` (`0x04603010`/`0x04603810`) clear under mask `0x8421` (code 10).
+- **SRAM execution window.** Because images execute from DRAM and MBUS is gated with `MSI_LITE0` reset during the switch, `a733_el3_mbus_restore()` copies the 340-byte stackless, position-independent routine [`boot/a733/mbus-window.S`](../../boot/a733/mbus-window.S) (`a733_mbus_window_code[]`) to SRAM A2 at `0x5f000`, invalidates the instruction cache, and executes the ROM's six steps with source 1 (`PERI0_600M`), writing divider before source (manual §4.1.4.3). `checks/sram-window-reservation.py` protects `0x5f000`–`0x5ffff` from colliding with launchers (`0x52000`–`0x55fff`), FEL scratch (`0x71000`), survey (`0x73000`), and ROM stacks (forced-FEL return clears it).
+- **Errors and logging.** Update-wait timeouts (steps 1, 3, 4, or 6) release `MSI_LITE0` reset and re-enable the gate from SRAM before returning codes 1–6. Readback mismatch returns 7. Codes 1–7 (`A733_MBUS_FAILED`) halt startup (status 4 in monitors, status 2 detail `0x200 | code` in SMP boot). Returning monitors log `MBUS <before> <after> <code>` on change, skip, or error. Post-return FEL dumps cannot confirm 600 MHz because returning to ROM re-runs the 400 MHz setup.
 
-`a733_el3_mbus_restore()` in [`include/a733_el3_mbus.h`](../../include/a733_el3_mbus.h) runs at EL3 in both EL3 monitors (`platform/a733/monitor.c`, `apps/storage-read-single-core/monitor.c`), before their security setup, and in the SMP boot (`apps/os/boot.c`) before any secondary core is released. No driver has started an MBUS master at that point.
-
-- **Admission.** It acts only when the masked word (gate, DFS enable, update, source and divider) is the ROM's `0x84000000` and MSI_LITE0's gate and both resets read released. At `0x81000000` it does nothing, and any other value is left alone for the drivers' fabric checks. The ROM's clock setup runs on every forced-FEL entry whether or not boot0 ran in the power cycle, so a lifetime without boot0 also starts at `0x84000000` and is restored. That is intended: 600 MHz is right whenever the bus starts at the ROM's 400 MHz, and PERI0_600M runs in both cases.
-- **Bus masters.** Before any write it requires the masters that an earlier image could have left running to be idle. Otherwise it skips the restore with no write and returns the code below: MBUS stays at 400 MHz, the monitor logs the code, and the image continues. An image that returned with the GPU still clocked therefore does not stop every later image of the lifetime. The drivers' fabric checks then see 400 MHz and refuse sessions that name 600 MHz.
-  - GPU (code 8): module clock gate (CCU `+0xb20` bit 31) and bus gate (`+0xb24` bit 0) off.
-  - NPU (8): module clock gate (`+0xb00` bit 31) and bus gate (`+0xb04` bit 0) off.
-  - DMA0 (9): with its bus gate and reset released (`+0x704` bits 0 and 16), `DMA_STA_REG` (`0x04601030`) zero, every channel idle and the MBUS FIFO empty (manual 13.1.7.3).
-  - CE (10), which reaches DRAM through MSI_LITE0: with its bus gate and reset released (`+0xac4` bits 0 and 16), no task load bit (mask `0x8421`) in `CE_TLR_NS` or `CE_TLR_S` (`0x04603010`, `0x04603810`; manual 19.1.7.5).
-
-  The ROM leaves CE clocked and out of reset, so CE is judged by its task registers. The GPU and NPU have no documented idle register that is cheap to read with their clocks off, so their clocks decide.
-- **Window in SRAM.** Every image executes from DRAM with the caches off, and during the window MBUS is gated and MSI_LITE0 held in reset. The window is [`boot/a733/mbus-window.S`](../../boot/a733/mbus-window.S): position-independent, register-only and without a stack. The restore copies its 340 bytes (`a733_mbus_window_code[]`) to SRAM at `0x5f000`, invalidates the instruction cache and calls it there; the window touches only `MBUS_CLK_REG` and `MSI_LITE0_BGR_REG`. `0x5f000`–`0x5ffff` lies in SRAM A2 outside every launcher (`0x52000`–`0x55fff`), the FEL scratch (`0x71000`), the SRAM survey (`0x73000`), the ROM's executed-call frame (below `0x70000`) and its FEL stack in the shared SRAM; the forced-FEL return clears it. `checks/sram-window-reservation.py` enforces the reservation.
-- **Sequence.** The ROM's six steps in the ROM's order, with source 1 in step 4. The divider is written before the source, as the manual's rule for raising a bus clock requires (4.1.4.3). Each update is polled for at most 10 ms; each 10 µs settle counts the 24 MHz system counter. MBUS must then read `0x81000000` and MSI_LITE0 its released state.
-- **Failure.** A wait that times out returns its step (1, 3, 4 or 6); the window first releases MSI_LITE0's reset and sets the gate, still from SRAM, so the bus runs before it returns to DRAM. A wrong read-back returns 7. Only the codes 1 to 7 (`A733_MBUS_FAILED`) stop the image: the monitors finish with status 4, the SMP boots stop with status 2 and detail `0x200` plus the code, and the identity probe returns before it starts any core.
-- **Record.** The returning monitor writes `MBUS <before> <after> <code>` as the first log line when the word changed or the restore skipped or failed; the code is one hex digit. A FEL read after the image returns cannot show the restored rate, because the return reruns the ROM's clock setup.
-
-**DRAM and interconnect ordering.** boot0 changes MBUS with the NSI and the DRAM controller in reset, as part of DRAM initialization; SunstoneOS cannot use that sequence with DRAM live. The ROM changes MBUS with DRAM contents live on every forced-FEL return, executing from ROM with its stack in SRAM. That shows the DRAM contents survive the change; it does not show that the CPU may fetch from DRAM during it, which is why the window runs from SRAM. MBUS_DFS_EN stays clear, the divider-before-source rule holds, and the NSI clock, the DRAM clock and PLL_DDR are not touched.
-
-## Fabric records name 600 MHz
-
-In the OS image the fabric is a compile-time constant: `A733_BOARD_FABRIC` in `include/a733_board.h` names MBUS `0x81000000` at 600,000,000 Hz, and the clock provider holds that word shared for every bus client. The standalone images that compared a session's fabric record with the live MBUS word were deleted with the session on 2026-12-13.
-
-`tools/vendor-mbus.py`, which rewrote such a record's ROM word and rate to boot0's, was deleted with the last of its callers.
-
-A frozen bundle keeps its own image, which runs at 400 MHz after a ROM return. The frozen sets that name `0x84000000` are listed in `mbus-restore-board-qualification`.
+In OS images, `A733_BOARD_FABRIC` (`include/a733_board.h`) declares `0x81000000` (600 MHz) as the shared fabric constant. Standalone fabric-rewriting helpers (`tools/vendor-mbus.py`) were deleted in December 2026.
 
 ## G2D runs at 300 MHz
 
-The vendor device tree assigns G2D 300 MHz (`sun60iw2p1.dtsi` lines 3383–3384), and the CCU's first G2D parent is PERI0_300M (`ccu-sun60iw2.c`, `g2d_parents`). `A733_G2D_MODULE` is source 0 undivided, 300 MHz, and the OS G2D service programs it (`G2D_MODULE_WORD` and `G2D_MODULE_HZ` in `apps/os/g2d.c`). The native parent check requires PERI0_2X ÷ 4 = 300 MHz and the software and auto gates of PERI0_2X, PERI0_600M and PERI0_300M (manual 4.1.6.249 bits 27, 25, 21, 20, 11, 9, 5 and 4; status 4.1.6.258), as the microSD driver's PERI0_300M check does. The supply stays DCDC2 at 800 mV.
+Following `sun60iw2p1.dtsi` (lines 3383–3384) and `ccu-sun60iw2.c`, `apps/os/g2d.c` programs `A733_G2D_MODULE` to source 0 (`PERI0_300M`, undivided 300 MHz) after verifying `PERI0_2X / 4 == 300 MHz` and software/auto gates for `PERI0_2X`, `PERI0_600M`, and `PERI0_300M` (manual §§4.1.6.249 and 4.1.6.258). Supply stays DCDC2 at 800 mV.
 
 ## Deferred changes
 
-- **Video engine and JPEG at 624 MHz.** Both video PLLs are disabled in the clock dump. The decoder's cold start programs PLL_VE0 ([video PLL design](video-pll.md)); the encoder needs a cold start first.
-- **SDIO Wi-Fi.** The vendor allows up to 208 MHz with SDR104 on SMHC1 (`sun60i-a733-orangepi-zero3w.dts` lines 1663 and 1670). Reaching it needs the module's UHS-I support from CCCR registers `0x13` and `0x14`, the CMD11 signalling handshake and CMD19 tuning. The radio platform implements none of them, and its four-bit 25 MHz profile has not run on a board ([radio platform](../radio-platform.md)). The next step is a CCCR read of those two registers in the existing enumeration, then a design.
+- **Video encoder at 624 MHz.** The video decoder cold-starts `PLL_VE0` ([video PLL design](video-pll.md)). The video encoder still needs cold-start PLL configuration to move up to 624 MHz.
+- **SDIO Wi-Fi.** Previously deferred here, 200 MHz SDR104 with CMD19 tuning on SMHC1 is now board-qualified ([radio status](../status/radio.md)).
 
-## Budgets and checks
+## Budgets, checks, and open work
 
-| Item | Budget | Result |
-| --- | --- | --- |
-| Restore, AArch64 `-O2` | 512 bytes of text and 512 of read-only data | 352 bytes of text; the window's 340 bytes of data |
-| Time at EL3 from the ROM's value | under 100 µs | 30 µs in the window's modeled run, plus the 340-byte copy |
-| Time at boot0's value | One register read | One read |
+At AArch64 `-O2`, the restore uses 352 bytes of text (512-byte budget) plus 340 bytes of window data (512-byte budget), taking 30 µs in the modeled 400-to-600 MHz switch (100 µs budget) and a single register read when already at 600 MHz.
 
-- `checks/el3-mbus.py OUTPUT` builds `checks/el3-mbus.c` with sanitizers and runs the admission, master-check and read-back cases. It also assembles `boot/a733/mbus-window.S`, requires it to be free of relocations and equal to the header's array, and runs it under Unicorn at `0x5f000` (including a stuck update bit at each of the four waits). It also pins the sixteen ROM and boot0 words that the header cites.
-- `checks/a733-monitor-are.py` runs the returning monitor's instructions: from the ROM's value it requires the six MBUS writes before the BL31 security writes and the log line `MBUS 0x84000000 0x81000000 0`. With the GPU clocked or DMA0 busy it requires the log line with code 8 or 9, no MBUS write and a normal start.
-- `checks/sram-window-reservation.py` fails when any linker script region, `ldr sp` stack, Python SRAM region table or hexadecimal literal outside the owning files overlaps `0x5f000`–`0x5ffff`. The DDR start (`tools/run-ddr.py`, `boot/a733/ddr-entry.S`) loads boot0 over the page before any image runs and is allowed with that reason.
+- `checks/el3-mbus.py OUTPUT` runs sanitizer checks on admission, master guards, and readback, verifies `mbus-window.S` assembly matches `a733_mbus_window_code[]` with zero relocations, runs the window at `0x5f000` under Unicorn (including timeout at each wait), and pins the 16 cited ROM/boot0 words.
+- `checks/a733-monitor-are.py` verifies the six MBUS writes precede BL31 security setup and checks codes 0, 8, and 9 in monitor logs.
+- `checks/sram-window-reservation.py` rejects any SRAM overlap with `0x5f000`–`0x5ffff`.
 
-## Open work
-
-1. Run the frozen qualification set on ports 3-3 and 3-1 in one lifetime each: cold DDR start, write the pattern, two kernel checks, verify the pattern, and on port 3-3 the clock dump and one SMP OS image. The plan, predictions and bundle locations are in `mbus-restore-board-qualification`. The SMP OS image needs the native-image refreeze procedure rerun.
-2. Measure the ShuffleNetV2 timing at 492 and 852 MHz with MBUS at 600 MHz, and compare the G2D application's output digests with those at 100 MHz.
-3. Move the video and SDIO clocks as described under Deferred changes.
+Open board work includes measuring ShuffleNetV2 at 492 and 852 MHz under 600 MHz MBUS, comparing G2D digests at 300 MHz against 100 MHz, and adding encoder PLL cold start.

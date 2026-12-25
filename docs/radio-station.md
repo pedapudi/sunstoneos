@@ -38,3 +38,5 @@ Because the firmware upload loads the Bluetooth patches first, a full Wi-Fi stat
 ## Host validation
 
 [checks/a733-radio.c](../checks/a733-radio.c) composes the real platform, PMIC, rail, pin, clock, SDIO, card, and station workers under FreeRTOS against modeled MMIO registers. It verifies startup handoffs, refusal of `start_network` without `SUNSTONE_A733_RADIO_IRQ`, guard failure while a frame is in flight, alias and wrong-task refusal, and discarding a pre-network broadcast ARP frame before network activation. Earlier session recovery host records are preserved under `docs/evidence/radio-session.jsonl` (`tools/evidence.py table radio-session`).
+
+[Earlier build fingerprints](https://github.com/pedapudi/sunstoneos/blob/7bd3ae1502b776485888e421ce587101cc46583e/docs/radio-station.md#L162-L167)

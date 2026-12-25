@@ -4,7 +4,7 @@ The coordinator uses `tools/land.py` to land a worker branch on `main`, the inte
 Workers commit in their own worktrees and hand off the branch without pushing.
 The tool merges `main` into the branch, runs the checks that the change earns,
 fast-forwards `main` and pushes it. [Documentation changes](#checks-by-risk)
-run three quick checks. For code, the landing reuses passing gates where it can. Add `--full-gate` to request the full
+run two quick checks. For code, the landing reuses passing gates where it can. Add `--full-gate` to request the full
 suite on the `main` tip after a code landing. `checks/land.py` checks the
 tool against a temporary origin.
 

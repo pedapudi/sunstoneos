@@ -109,3 +109,5 @@ timeout 10s ~/.cache/sunstoneos/host/usr/bin/qemu-system-aarch64 \
 The emulator exits with status 0 and prints `PASS NPU native:`. Historical
 fixture measurements are archived under
 `~/.cache/sunstoneos/evidence/npu-native-20261016/`.
+
+[Earlier build fingerprints](https://github.com/pedapudi/sunstoneos/blob/7bd3ae1502b776485888e421ce587101cc46583e/docs/npu-native.md#L119-L124)

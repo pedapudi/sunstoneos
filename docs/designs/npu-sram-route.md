@@ -177,3 +177,5 @@ been independently measured on hardware ([resident NPU](resident-npu.md)).
 | Second start, `PLL_NPU` and domain 4 adopted, host model | 4,414 µs, 6 writes, 3 `LOCK` samples | same |
 | Routing effect on hardware | Outputs match the reference only with NPU SRAM routing | `npu-sram-route-routing-effect` |
 | Images changed by the routing rollout | 22 of 68 ELF files | `npu-sram-route-image-comparison` |
+
+[Resident soak 1797184389530580263-b2e185c4](https://github.com/pedapudi/sunstoneos/blob/7bd3ae1502b776485888e421ce587101cc46583e/docs/designs/npu-sram-route.md#L61-L66)

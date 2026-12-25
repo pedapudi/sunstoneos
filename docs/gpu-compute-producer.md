@@ -1,136 +1,116 @@
 # A733 compute context program producer
 
-The [native context-program producer](gpu-compute-programs.md) implements the
-published A733 profile, 36.56.104.183. It emits the PDS programs and register
-images and embeds reproduced USC binaries. Native admission checks their
-allocations and execution profile. The compute queue (`drivers/gpu/pvr_compute_queue.c`) builds
-the complete context for the GPU lifecycle service. Physical execution remains unqualified.
+This reference document traces the upstream Mesa and Linux driver sources that
+govern SunstoneOS's [native context-program builder](gpu-compute-programs.md)
+for PowerVR BXM-4-64 revision `36.56.104.183`. The builder emits Programmable
+Data Sequencer (PDS) programs and context-switch register images and embeds
+reproduced Unified Shading Cluster (USC) store/load binaries. The OS
+[compute queue](designs/gpu-compute-queue.md) (`drivers/gpu/pvr_compute_queue.c`
+and `platform/a733/gpu_queue.c`) combines those programs with the GPU virtual
+memory and compute-context builders and runs them on physical A733 boards
+(ports 3-1 and 3-3). [GPU status](status/gpu.md)
 
-Mesa source is pinned to revision `86c7176d2dd0065555521bf8c61f208bf53c75d6`.
-The existing board driver reference remains pinned to
-`2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f`. Downloaded sources and SHA-256
-manifests are under `~/.cache/sunstoneos/sources/gpu-compute-producer/`.
+Upstream Mesa is pinned to revision `86c7176d2dd0065555521bf8c61f208bf53c75d6`,
+and the board Linux driver reference is pinned to
+`2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f`. Cached source archives and SHA-256
+manifests live under `~/.cache/sunstoneos/sources/gpu-compute-producer/`.
 
 ## The published profile matches the A733 identity
 
 Mesa's [BXM-4-64 profile](https://gitlab.freedesktop.org/mesa/mesa/-/blob/86c7176d2dd0065555521bf8c61f208bf53c75d6/src/imagination/common/device_info/bxm-4-64.h)
-explicitly contains 36.56.104.183. Relevant values are one cluster per core,
-512-bit cache lines and three maximum slave cores. The profile enables
-multicore capability and enhancement 35421, and lacks compute Morton capability.
-Enhancement 45493 is present. These settings select the ordinary shared-register
-load path; the software compute PDS barrier condition is false.
+explicitly lists `36.56.104.183` with one cluster per core, 512-bit (64-byte)
+cache lines, up to three architectural slave cores, multicore capability,
+enhancements 35421 and 45493, and no compute Morton capability. Those flags
+select the ordinary shared-register load path and disable the software compute
+PDS barrier workaround.
 
-The cached firmware metadata independently agrees on the common-store size,
-cluster count, cache-line width and maximum slave count. That comparison reuses
-`gpu-mips-20261016/comparison.json`; it does not establish the installed core
-count or confirm every feature and quirk on hardware.
+The pinned PowerVR firmware footer metadata agrees on the common-store size,
+cluster count, cache-line width, and maximum slave count. On physical silicon,
+the [native mode observer](gpu-compute-mode.md) reads hardware registers
+`0xf308` and `0xf300` after power-on and confirms that the A733 implements one
+primary compute core (`MC1`).
 
-PDS programs launch the small USC shader programs that save and restore shared
-registers. These are separate instruction streams, with separate code and data
-addresses. Both must exist before the
-[offline compute context](gpu-compute-context.md) can describe executable work.
+PDS programs launch the small USC shaders that save and restore shared
+registers on context switch. Both streams must be populated before the
+[offline compute context](gpu-compute-context.md) can execute compute work.
 
 ## State storage has concrete source-derived sizes
 
-The [hardware size definitions](https://gitlab.freedesktop.org/mesa/mesa/-/blob/86c7176d2dd0065555521bf8c61f208bf53c75d6/src/imagination/csbgen/rogue/lls.xml)
+Mesa's [hardware size definitions](https://gitlab.freedesktop.org/mesa/mesa/-/blob/86c7176d2dd0065555521bf8c61f208bf53c75d6/src/imagination/csbgen/rogue/lls.xml)
 and [allocation helpers](https://gitlab.freedesktop.org/mesa/mesa/-/blob/86c7176d2dd0065555521bf8c61f208bf53c75d6/src/imagination/include/hwdef/rogue_hw_utils.h)
-establish the following logical storage requirements:
+define the logical buffer sizes.
 
 | Storage | Required logical size | Alignment |
 | --- | ---: | ---: |
-| Compute data-master resume state | 512 bytes | 64 bytes |
+| Compute Data Master (CDM) resume state | 512 bytes | 64 bytes |
 | Shared-register state A | 16,432 bytes | 64 bytes |
 | Shared-register state B | 16,432 bytes | 64 bytes |
-| Store/load PDS code and data | Actual generated lengths for four programs | 16-byte code/data alignment; source upload also requests cache-line alignment |
-| Terminate PDS code and data | Actual generated lengths for one program | 16 bytes |
-| USC store/load programs | Actual generated binary lengths | Source upload requests cache-line alignment |
+| Store and load PDS code and data (4 programs) | Generated code and data lengths | 16 bytes (cache-line aligned on upload) |
+| Terminate PDS code and data (1 program) | Generated code and data lengths | 16 bytes |
+| USC store and load programs | 544 and 488 bytes plus 32-byte prefetch | 64 bytes |
 
-The resume-state calculation aligns the 72-byte hardware record to a 64-byte
-cache line, then reserves four maximum cores: `128 * 4 = 512` bytes. This helper
-uses maximum capacity even when runtime execution uses fewer cores.
+The CDM resume-state helper rounds the 72-byte per-core hardware record up to
+a 128-byte cache-line multiple and multiplies by the architectural maximum of
+four cores (`128 × 4 = 512` bytes), even on a single-core part.
 
-Each shared-register buffer contains 16,384 bytes plus 48 bytes reserved for
-management, including the stored allocation count. The reserve comes from
-[rogue_hw_defs.h](https://gitlab.freedesktop.org/mesa/mesa/-/blob/86c7176d2dd0065555521bf8c61f208bf53c75d6/src/imagination/include/hwdef/rogue_hw_defs.h).
-The two buffers therefore require 32,864 logical bytes before allocator rounding.
-These figures exclude page tables, firmware records and program allocations.
-
-Mesa uses a 256-byte staging bound for each context PDS program, then uploads
-its actual code/data lengths. A native producer must obtain those lengths from
-successful generation. The staging bound is not a substitute binary size.
+Each shared-register state buffer allocates 16,384 bytes of register storage
+plus a 48-byte management header (defined in
+[rogue_hw_defs.h](https://gitlab.freedesktop.org/mesa/mesa/-/blob/86c7176d2dd0065555521bf8c61f208bf53c75d6/src/imagination/include/hwdef/rogue_hw_defs.h))
+that stores the active allocation count. Together the two state buffers require
+32,864 logical bytes (32,896 bytes after 64-byte rounding), excluding GPU page
+tables, firmware objects, and code buffers.
 
 ## Existing source generates real store, load and termination programs
 
-The [context producer](https://gitlab.freedesktop.org/mesa/mesa/-/blob/86c7176d2dd0065555521bf8c61f208bf53c75d6/src/imagination/vulkan/pvr_arch_job_context.c)
-constructs store and load programs for both state buffers, plus a termination
-program. It emits two buffer addresses into PDS data: the management area and
-the shared-register area 48 bytes later. Store/load programs begin with the
-compute barrier conditional sequence.
+Mesa's [context producer](https://gitlab.freedesktop.org/mesa/mesa/-/blob/86c7176d2dd0065555521bf8c61f208bf53c75d6/src/imagination/vulkan/pvr_arch_job_context.c)
+builds store and load programs for both state buffers plus one termination
+program. Each store or load PDS data section holds two 64-bit GPU virtual
+addresses: the management header base and the register storage base 48 bytes
+higher. Both begin with the conditional compute-barrier prelude.
 
 The [PDS generators](https://gitlab.freedesktop.org/mesa/mesa/-/blob/86c7176d2dd0065555521bf8c61f208bf53c75d6/src/imagination/vulkan/pds/pvr_pds.c)
-provide the actual instruction/data encoders. The relevant operations are
-`pvr_pds_generate_shared_storing_program`,
-`pvr_pds_generate_compute_barrier_conditional` and
-`pvr_pds_generate_fence_terminate_program`. A733's selected feature branch uses
-the shared-storing generator for both store and load, with distinct USC targets.
+supply `pvr_pds_generate_shared_storing_program`,
+`pvr_pds_generate_compute_barrier_conditional`, and
+`pvr_pds_generate_fence_terminate_program`. For the A733 feature branch, both
+store and load use `pvr_pds_generate_shared_storing_program` with their
+respective USC shader entry points.
 
-The USC source is
-[common.cl](https://gitlab.freedesktop.org/mesa/mesa/-/blob/86c7176d2dd0065555521bf8c61f208bf53c75d6/src/imagination/pco/usclib/common.cl):
-`cs_store_sr_1024_common` saves shared registers and
-`cs_load_sr_256_common` restores them. Mesa builds those sources into SPIR-V
-through `mesa_clc`, then generates USC binaries and temporary-register metadata
-through `pco_clc`. The
-[USC generation target](https://gitlab.freedesktop.org/mesa/mesa/-/blob/86c7176d2dd0065555521bf8c61f208bf53c75d6/src/imagination/pco/uscgen/meson.build)
-records that chain and its required compiler setting. The common shaders use
-the producer's common target, rather than a guessed replacement instruction set.
+The USC kernels live in
+[common.cl](https://gitlab.freedesktop.org/mesa/mesa/-/blob/86c7176d2dd0065555521bf8c61f208bf53c75d6/src/imagination/pco/usclib/common.cl)
+(`cs_store_sr_1024_common` and `cs_load_sr_256_common`). Mesa compiles them to
+SPIR-V with `mesa_clc` and lowers them to USC instructions and temporary-register
+metadata with `pco_clc`, as defined in
+[uscgen/meson.build](https://gitlab.freedesktop.org/mesa/mesa/-/blob/86c7176d2dd0065555521bf8c61f208bf53c75d6/src/imagination/pco/uscgen/meson.build).
 
-The producer packs seven static register values using
-[cr.xml](https://gitlab.freedesktop.org/mesa/mesa/-/blob/86c7176d2dd0065555521bf8c61f208bf53c75d6/src/imagination/csbgen/rogue/cr.xml).
-The [Linux compute interface](https://gitlab.freedesktop.org/mesa/mesa/-/blob/86c7176d2dd0065555521bf8c61f208bf53c75d6/src/imagination/vulkan/winsys/powervr/pvr_drm_job_compute.c)
-serializes those values in the same order consumed by SunstoneOS's initializer.
-The images encode PDS heap offsets; they must not receive arbitrary full GPU
-virtual addresses.
+The seven static switch-register words are packed according to
+[cr.xml](https://gitlab.freedesktop.org/mesa/mesa/-/blob/86c7176d2dd0065555521bf8c61f208bf53c75d6/src/imagination/csbgen/rogue/cr.xml)
+and serialized in the order used by
+[pvr_drm_job_compute.c](https://gitlab.freedesktop.org/mesa/mesa/-/blob/86c7176d2dd0065555521bf8c61f208bf53c75d6/src/imagination/vulkan/winsys/powervr/pvr_drm_job_compute.c).
+Those words encode offsets from the PDS heap base, never full GPU virtual
+addresses.
 
 ## Multicore execution requires additional implementation
 
 Mesa's [Linux device initialization](https://gitlab.freedesktop.org/mesa/mesa/-/blob/86c7176d2dd0065555521bf8c61f208bf53c75d6/src/imagination/vulkan/winsys/powervr/pvr_drm.c)
-sets runtime core count to one and explicitly leaves actual core enumeration
-unfinished. The context PDS setup and USC shared-register source also identify
-unfinished multicore address handling. The published maximum of four cores
-does not prove that this one-core program layout safely runs on every core.
-
-The board's
+hardcodes a single runtime core, and its PDS setup and USC shared-register
+kernels omit per-core address offsets. The board kernel's
 [multicore driver](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/modules/gpu/img-bxm/linux/rogue_km/services/server/devices/rogue/rgxmulticore.c)
-provides a concrete enumeration reference. After power admission, it reads the
-32-bit core count and each core's 64-bit capability record. The pinned register
-header gives offsets `0xf308` and `0xf300`; core banks use the published
-register-bank-width feature. The cached firmware supplies width 19, giving a
-`0x80000`-byte stride. No registers were accessed during this investigation.
+enumerates physical cores via offsets `0xf308` (core count) and `0xf300`
+(capabilities) with a `0x80000`-byte per-core bank stride.
 
-Before physical use, the coordinator must establish the installed core
-capabilities and a supported execution mode. The implemented producer admits the single-core construction profile. The
-[native mode observer](gpu-compute-mode.md) requires actual powered core-count
-and capability observations before startup and submission. Unknown or
-multiple-core observations refuse that profile. Complete GPU support
-still requires per-core state addressing and qualification across every core.
+SunstoneOS's [native mode observer](gpu-compute-mode.md) performs those exact
+hardware reads after power-on and admits only single-core `MC1` hardware for
+this producer. Supporting a future multicore PowerVR SoC would require adding
+per-core shared-register addressing and per-core register-bank mappings.
 
-## Native generation and service integration are implemented
+## Native generation and OS integration
 
-The [program implementation](../drivers/gpu/pvr_compute_programs.c) contains
-reproduced USC store/load binaries, native PDS instruction and data generation,
-and complete register-image construction. Its public builder validates the
-selected profile, spans, heap offsets, exclusions and a required native
-admission callback before writing. Fixed allocation sizes are exposed by
-[pvr_compute_programs.h](../include/pvr_compute_programs.h).
-
-The existing source comparison checks complete programs and register images
-against the pinned Mesa generators. Its [evidence and reproduction procedure](gpu-compute-programs.md#compiler-reproduction-and-source-comparison)
-record source, compiler, artifact and refusal-case identities. Those checks
-establish offline generation, not physical execution.
-
-The compute queue (`platform/a733/gpu_queue.c`) supplies the actual retained
-parents and runs the program, VM and context builders, and publishes those resources
-and serializes submission. The fixed numerical workload and its service were removed.
-General shaders, wider workloads and any additional observed core modes remain
-required. Physical recovery, startup, numerical execution and complete external
-transaction drain still require qualification.
+[drivers/gpu/pvr_compute_programs.c](../drivers/gpu/pvr_compute_programs.c)
+implements the native PDS emitters, register packers, and embedded USC binaries
+verified against Mesa by `checks/pvr-compute-programs.py`
+([reproduction steps](gpu-compute-programs.md#compiler-reproduction-and-source-comparison)).
+In the integrated OS image, `platform/a733/gpu_queue.c` allocates the backing
+pages from the memory ledger, calls the program, VM, and compute-context
+builders, publishes the buffers, and runs compute workloads on the board.
+Recovery when external GPU Direct Memory Access (DMA) remains active during an
+unacknowledged hang remains open.

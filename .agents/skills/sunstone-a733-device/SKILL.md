@@ -5,7 +5,7 @@ description: Integrate A733 peripherals into native SunstoneOS applications and 
 
 # Deliver a complete native device path
 
-SunstoneOS provides device services through the application kit; applications
+SunstoneOS provides device services through the application kit. Applications
 live in their own repositories. Follow [the application ABI](../../../docs/designs/app-abi.md)
 and keep application-specific code out of the OS.
 
@@ -18,15 +18,14 @@ physical runs. Follow the [board operations skill](../sunstone-a733-board/SKILL.
 
 ## Reuse the right source and preserve its execution boundary
 
-The target is A733, not a similarly named H618/H616 Orange Pi. Confirm register
-maps, clock parents, supply rails, pin functions and routing from the pinned
+Confirm A733 register maps, clock parents, supply rails, pin functions and routing from the pinned
 A733 inputs. A device-tree node alone does not establish fitted-board wiring,
 peripheral presence or electrical state. Use the
 [wiring guide](../../../docs/board-wiring.md) for board routes and accessories.
 
 Resolve device applicability before treating a family diagram or generated
 register map as an implemented processor. The A733 manual explicitly defers
-module availability to the device datasheet; its OR100 labels do not add a
+module availability to the device datasheet. Its OR100 labels do not add a
 second A733 control processor. Preserve contrary family references and the
 separate CE ownership requirement in the [remote-writer audit](../../../docs/remote-writers.md#device-applicability-excludes-or100-ce-requires-predecessor-accounting).
 
@@ -34,49 +33,29 @@ Reuse suitable open-source implementations through FreeRTOS adapters. Pin new
 references in the existing component manifest or `sources.lock.json`, preserve
 licenses, and state whether code runs on the host, CPU, accelerator or other
 firmware processor. A source used for instruction comparison is not necessarily
-a runtime dependency. Document opaque dependencies; defer their replacement
+a runtime dependency. Document opaque dependencies. Defer their replacement
 until functionality and performance tuning are complete.
 
-When adapting upstream initialization, follow the effective implementation,
-including build options, weak-symbol overrides and SoC-specific callbacks.
-For example, the generic TF-A redistributor power hooks have GIC-600 overrides
-in the [implementation-specific driver](https://github.com/ARM-software/arm-trusted-firmware/blob/0892ad4db8f8f4c95775cc7d0505b6c12dda1f9e/drivers/arm/gic/v3/gic-x00.c).
-Copying only the generic call sequence can omit the hardware power protocol.
+Trace initialization, completion and stop through the selected build options,
+source-local definitions, weak overrides, interrupt handler and waiter.
+For example, the [GPU reference audit](../../../docs/gpu-power.md#audit-of-the-nonreturning-identity-probe)
+identifies a local definition that enables core-domain control. A build recipe
+alone cannot identify the installed image or prove which instructions ran.
 
-Resolve the board build recipe, external-module selection and source-local
-preprocessor definitions before treating a driver as the effective reference.
-The official Zero 3W current recipe selects BXM, whose local `USE_FPGA`
-definition enables GPU core-domain control despite `CONFIG_AW_FPGA` being off.
-Checking only that configuration or the separate open-PVR path misses the
-additional power sequence. Use the [GPU reference audit](../../../docs/gpu-power.md#audit-of-the-nonreturning-identity-probe)
-for the pinned selection chain; preserve its distinction between a default build
-recipe and an identified installed image. A source sequence does not establish
-that the corresponding instructions executed on a failed board.
-
-Keep firmware command numbers and payload layouts tied to the interface selected
-by the native build. A sequencing reference from another DDK can use different
-command numbers: its GPU clock-change command is 202, while the selected native
-interface uses 204. Compare new command bytes, offsets and shared-memory layouts
-with the pinned native header; a model that repeats implementation literals
-cannot detect this mismatch.
-
-Trace normal completion through the effective interrupt handler, waiter and
-caller before defining output ownership. Retained buffers do not by themselves
-justify omitting an upstream reset or stop: G2D pulses mixer reset before waking
-even a caller that retains its task. Separate successful completion from timeout
-recovery. An ordering difference needs a concrete behavioral explanation;
-acknowledgment timing in a single-job polled path need not match an interrupt
-service that accepts another job.
+Compare firmware commands and payloads with the native build's pinned headers.
+Command numbers can vary between driver releases. Trace normal completion
+separately from timeout recovery. A reset before waking a caller can still
+be necessary when that caller keeps the output buffer.
 
 ## Carry ownership through the native application
 
 Use the existing [clock leases](../../../docs/clock-leases.md),
 [power providers](../../../docs/power.md),
-[memory reservations](../../../docs/memory-reservations.md) and
-[DMA memory contract](../../../docs/dma-memory.md) where the device depends on
-them. A local enable bit does not establish a stable parent, settled voltage,
-exclusive register access or completed device writes. Shared parents must remain
-protected while another consumer uses them.
+[memory ledger](../../../docs/designs/application-memory-layout.md) and
+[DMA owner](../../../docs/dma.md) for the resources the device uses.
+A local enable bit cannot establish a stable parent, settled voltage,
+exclusive register access or completed device writes. Protect shared parents
+while any consumer uses them.
 
 Trace each mutex-entry callback's error contract before changing ownership
 handling. Media-clock and thermal callbacks can fail before acquisition or
@@ -86,8 +65,8 @@ known-held uncertainty, and establish normal task context before querying a
 FreeRTOS mutex holder. Unowned denial must not reach an asserting native retain.
 
 Decode clock rates from the selected parent and its documented divider fields.
-Distinguish the raw oscillator, PLL reference output and architectural counter;
-one declared frequency does not establish the others. A valid reference output
+Distinguish the raw oscillator, PLL reference output and architectural counter.
+One declared frequency does not establish the others. A valid reference output
 need not use equal multiplier and divider fields when the oscillator differs.
 Check the pinned A733 manual in `sources.lock.json` and the effective clock driver
 before rejecting an observed configuration or expanding admission. Carry the
@@ -96,19 +75,13 @@ Reuse [`a733_clock_reference.h`](../../../include/a733_clock_reference.h) for
 the shared raw-oscillator and normalized-reference decoding. Check which source
 the consumer actually selects before applying a frequency restriction. Reserved
 bits are not source selectors. Decoded register settings establish a configured
-rate; they do not measure frequency or establish clock ownership.
+rate. They do not measure frequency or establish clock ownership.
 
-Trace the actual native boot and application code. A single task in an application
-does not imply a single-core image: some device images inherit the eight-core
-cached boot barrier. Conversely, do not require multicore qualification for an
-independent image without a real dependency.
-
-Establish task privilege from the selected build and linked stack constructor.
-The single-core SRE port with `GUEST=1` starts tasks at EL1t (`SPSR=4`), using
-`SP_EL0` as its stack. Selecting that stack does not mean execution at EL0.
-The cached SMP port starts tasks at EL0 and uses a different privileged exit
-handler. Trace the linked exit and exception vectors before transferring a
-privilege finding or changing a device application's return path.
+The OS boots [all eight cores](../../../docs/a733-smp-cached.md) even for
+a single-task application. OS and application tasks share one
+[EL1 translation table](../../../docs/memory-protection.md) and trust domain.
+Selecting `SP_EL0` as the stack at EL1t does not lower privilege. For other
+images, trace the linked stack constructor, exit handler and exception vectors.
 
 For DMA, distinguish CPU addresses, device addresses, mapped extents, cache
 visibility and lifetime. A buffer reservation alone does not prove translation
@@ -119,15 +92,14 @@ uses the intended mapping.
 Use the allocator's returned physical address when constructing device mappings.
 If a fixed profile instead uses CPU addresses as physical addresses, explicitly
 require equality before transferring ownership to the device.
-Check the concrete DMA adapter's admitted memory attributes before choosing a
-pool. The shared `dma_memory_accept` policy admits inner-shareable write-back
-RAM (`0xff`). A retained non-cacheable pool (`0x44`) needs a reviewed concrete
-adapter with exact allocation/role checks, every-page translation validation,
-descriptor write permission and ordering appropriate to immutable NC memory.
-Keep that exception within its actual consumer; preserve the shared policy.
+Check each driver's mapping and cache rules before choosing a pool.
+For example, [DMA0](../../../apps/os/dma.c) checks the copy buffers and
+descriptors for writable, inner-shareable write-back mappings on first use.
+For non-cacheable memory, verify the allocation and its role, every page's
+translation, descriptor permissions and ordering in the consuming driver.
 
 Cache publication must target the writer's physical address space. EL3 with its
-MMU disabled uses Secure addresses, even when `SCR_EL3.NS=1`; maintenance by
+MMU disabled uses Secure addresses, even when `SCR_EL3.NS=1`. Maintenance by
 virtual address there does not publish dirty Nonsecure EL1 lines. Publish through
 the existing EL1 mapping before entering the monitor, or use an explicitly
 reviewed Nonsecure maintenance mapping. See the [publication audit](../../../docs/a733-multicore-reference-audit.md#publication-must-cover-the-executable-physical-address-space).
@@ -136,31 +108,31 @@ visibility. Keep monitor writes away from unpublished dirty application lines.
 
 Startup must retain and validate its boot inputs before provider initialization.
 The [bench launch](../../../docs/board-runner.md#launch-an-os-image-on-the-bench) binds identities and
-geometry; test fixtures that fabricate its authority cannot become launch evidence.
+geometry. Synthetic inputs alone cannot verify launch admission.
 Trace the contract (`platform/a733-smp-cached/boot.h`) through EL3 admission
 (`apps/os/admission.c`) and the boot record (`os_boot()`). Build with the feature
-flags that select those actual branches. Use the current runner's offline check;
-an isolated callback cannot establish that the complete native entry accepts its
+flags that select those actual branches. Use the current runner's offline check.
+An isolated callback cannot establish that the complete native entry accepts its
 contract.
 When adapting startup, trace where validated inputs live across exception-level
-transitions and BSS clearing. Preserve those inputs until their consumers finish;
-matching structure layouts alone do not establish their lifetime.
+transitions and BSS clearing. Preserve those inputs until their consumers finish.
+Matching structure layouts alone do not establish their lifetime.
 Separate physical prerequisites from assumptions and explain the concrete failure
 each prerequisite prevents. Do not demand hostile-task isolation merely to run a
 trusted initial workload, or claim whole-board RAM ownership protects MMIO and
 recovery code from unconstrained device addressing.
 
-Publication needs actual completion and owned copied output. Cancellation or a
+Publish output only after completion and transfer of buffer ownership. Cancellation or a
 software timeout does not prove hardware stopped. Resource release requires the
 device's demonstrated drain or recovery condition. Generation and client identity
 must remain bound through result copy and completion acknowledgment.
 
-For inherited USB hardware, distinguish cold initialization from taking ownership
-of the controller used by ROM. CPU startup does not imply peripheral reset.
-Use the [USB platform contract](../../../docs/usb-platform.md) and an explicit
-handoff that preserves shared clocks and other controllers. A clear DMA start
-bit may result from software cancellation; it does not establish completed bus
-writes. A USB disconnect delay lets the host observe disconnection but does not
+The [USB0 platform driver](../../../docs/usb-platform.md) resets the block
+before initialization on both card and FEL boots. Preserve shared clocks and
+other controllers during reset.
+
+Cancellation can clear the DMA start bit while writes are still in flight.
+A USB disconnect delay lets the host observe disconnection but does not
 prove DMA completion. Establish completion or source-backed absence of DMA for
 the relevant powered lifetime before releasing its memory or resetting resources.
 
@@ -169,18 +141,13 @@ USB transfers do not establish another task's completion when its summary fields
 remain pending. Match host success to the native producer's required status and
 count fields, and preserve partial results when those conditions disagree.
 
-After independently validated native quiescence and normal return, copy optional
-telemetry before restoring saved RAM. A telemetry decoding error or reference
-mismatch must not skip the established RAM and rail restoration. Record cleanup
-completion separately from functional qualification. When adding receipt fields,
-exercise the complete nominal producer, host and followup path; validate required
-device fields and optional reporting data separately.
+For [OS bench capture](../../../docs/designs/failure-return.md), read the
+result and telemetry over USB0 while halted, before `reboot usb` loses DRAM.
+Keep cleanup independent of telemetry decoding and reference comparisons.
+For probes that save RAM, preserve their restoration and rail checks.
 
-Before retaining a device after a constructor refusal, trace whether any device
-operation was possible. The [GPU untouched-return proof](../../../docs/designs/gpu-untouched-return.md)
-covers one pre-scheduler RAM-only construction path; it does not establish OFF
-or drain after accepted OPEN. When a shared launch callback changes, update each
-real caller and its dedicated nominal fixture before running a longer batch.
+On a constructor failure, establish whether the device could have started.
+Once it could issue work, require proof of drain or recovery before reuse.
 
 Trace each new register access through the complete native access policy.
 A controller adapter may allow an offset that the lower MMIO provider rejects.
@@ -202,76 +169,28 @@ fixture, refuse reattachment and confirm the hardware cannot start.
 [VE0 and G2D](../../../docs/g2d-os.md#reusing-both-surfaces-across-a-decoder-restart)
 exercise this with another master still using the directory.
 
-Prevent recurring fixture failures at setup:
+### Match fixtures to the running image
 
-- Select the real application feature flags before building. A headset-only
-  configuration does not cover transcription startup.
-  Restoring the patched TinyUSB MUSB source also requires
-  `SUNSTONE_A733_USB=1` on the consuming target. Without that definition, the
-  controller translation unit compiles without its `dcd_*` implementations.
-  Check definitions when a derived target restores sources it previously removed.
-  Derive composition link inputs from the current target or accepted compiled
-  closure. An inherited manual source list can omit a dependency added to a
-  sibling service, even when the selected case does not execute that service.
-- Construct provider configurations with their actual producers.
-  Read the actual frozen input's record count and lengths before writing its
-  parser; a newer fixture can expect records absent from an older accepted vector.
-  Resolve structure sizes, hashes, callback layouts, clock parents, rail ownership
-  and deadlines together before running cases. On a provider mismatch, audit the
-  remaining provider predicates together before retrying, preserving the failed
-  setup and completed work.
-  Derive modeled pin readbacks from the actual field helper. On A733 banked
-  PIO, mux and drive fields use four-bit spacing, while pull fields use two-bit
-  spacing. Two adjacent drive-code-1 pins therefore require `0x11`, not `0x5`.
-  Inspect all remaining provider readbacks together after a setup mismatch.
-  The launcher arms the contract (stage 2 on a card, `apps/os/bench-launch.c` on
-  the bench): it writes the timing and watchdog words. A fixture entering after
-  that launcher must consume the armed contract, or model arming once and share
-  that exact artifact with downstream checks. Stubbed contract validation does
-  not initialize deadlines used later by boot.
-- Retain the accepted timing budget for unchanged lifecycle phases. Account for
-  bounded work spread over scheduler ticks before adding a completion phase.
-  GPU shutdown, for example, performs one register operation per tick; a shorter
-  fixture CLOSE deadline can expire after valid cleanup. Do not relax production
-  deadlines to repair a model budget. Preserve the failed case and verify
-  that the corrected fixture observes cleanup through completion.
-- Place emulator stack, scratch and return-trampoline memory outside the entire
-  admitted device pools. An address outside the currently allocated pages may
-  still violate the allocator's exclusion of its own pool from output arguments.
-  The extended profile reserves `0x48000000..0x79000000`; inherited fixtures with
-  stack or scratch near `0x50000000` are unsuitable for allocator execution.
-- Resolve native hooks by defining compilation unit and verify the final ELF.
-  Local names can collide, and a function may be inlined. Cover the actual return
-  width and calling convention rather than a guessed symbol boundary. Filter
-  ELF symbols by object/function type when locating retained data. Match MMIO
-  access widths to the instructions; an eight-byte fixture read can combine
-  two independent four-byte hardware registers.
-  A noinline checkpoint marker can lose its argument setup when the callee
-  does not use that argument. Verify the linked call sites and bind checkpoint
-  classification to actual native state, or keep the marker input live.
-  Before modeling task execution, enumerate the selected port's actual yield,
-  delay and suspend sites; a yield may be an inline SVC rather than a function
-  call. Save CPU, RAM, task and scheduler state on every execution-budget or
-  failure stop so unfinished work can resume without repeating initialization.
-  Derive debugger addresses from the exact ELF symbols or type information,
-  never from manually copied addresses. Verify writes by reading them back.
-  Keep the debugger attached until assertion/exit stops preserve terminal RAM.
-  Publish fixture readiness once; do not overwrite a client's later completion
-  state on subsequent polls. Capture the native result before classifying a
-  reporting failure, and do not replay completed device work to repair reporting.
-- Snapshot mutable model registers and state by value. Restore each case from
-  the preserved checkpoint without sharing dictionaries, lists or buffers with
-  a running case. Check pristine case-entry state before injecting a fault.
-  Before accepting a fault case, require the intended injection count, expected
-  submission count and matching native terminal classification. Retained buffers
-  alone cannot distinguish a fault from successful retained operation.
 - Follow the [host build rules](../../../AGENTS.md#host-builds-and-ssd-writes).
-  Use the configured tool paths and Python environment. Resolving a linker
-  symlink can change its behavior. System Python can lack required packages.
-  Keep diagnostic flags separate from production settings.
-- After a shared layout changes, rebuild dependent objects through the build
-  graph. Mixing debug types from different revisions can invalidate a GPU
-  fixture. Bind type lookups to the current defining unit.
+  Derive sources and definitions from the selected target. Rebuild dependent
+  objects after shared layout changes. Verify symbols, calling conventions,
+  inlined calls and MMIO widths against the linked ELF.
+- Build provider inputs with their real producers. Check record lengths,
+  hashes, clock parents, rails and deadlines against the actual input.
+  Stage 2 on a card and `apps/os/bench-launch.c` on the bench arm the timing
+  and watchdog words. A fixture that starts later must consume that armed
+  contract or model arming once and pass the result to all consumers.
+- Allow for cleanup work spread across scheduler ticks. Keep production
+  deadlines intact when correcting a model's timing budget.
+- Keep emulator stacks, scratch and return trampolines outside entire
+  [allocator ranges](../../../docs/designs/application-memory-layout.md).
+  Even unallocated pages can overlap a pool that excludes output arguments.
+- Preserve CPU, RAM, task and scheduler state at a stop. Snapshot mutable
+  model state by value so each fault case starts from the same checkpoint.
+  Verify fault injection and submission counts and the native terminal state.
+- Publish readiness once so polling cannot overwrite completion. Capture
+  the native result before detaching a debugger. Use the captured data to
+  repair reporting without replaying completed work.
 
 If setup fails, preserve completed cases and check which results the repair
 affects. Label injected GPU outputs, simulated NPU results and emulated
@@ -282,8 +201,7 @@ writer. A fixture assembled from the parser's own constants cannot establish
 that the native writer and host parser agree.
 Before freezing inputs, exercise one complete nominal producer, host capture
 and cleanup path with the real entry policy. Then run the changed refusal cases.
-Use the existing runner and evidence format; no per-attempt finalizer or copied
-approval chain is needed. Keep generated logs and results outside frozen inputs.
+Use the existing runner and evidence format. Keep generated logs and results outside frozen inputs.
 
 Hand off the changed behavior, frozen artifacts, checks and their limits,
 physical prerequisites and remaining qualification work. Use the existing
@@ -295,7 +213,7 @@ for end-to-end recognition benchmarks.
 
 Before DRAM training, use the pinned boot0 single-sector PIO interface. Larger
 reads enter a DMA path whose descriptors are in untrained DRAM. Keep the first
-word of each unused DRAM parameter slot zero: the selector treats a nonzero word
+word of each unused DRAM parameter slot zero. The selector treats a nonzero word
 as a populated timing set. Use the source audit and bounded-read contract in
 [the DRAM restore design](../../../docs/designs/dram-training-restore.md#restore-reads-have-one-full-width-deadline)
 before changing either early boot hook.

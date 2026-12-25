@@ -88,6 +88,8 @@ const struct ss_npu_queue_edges ss_npu_queue_edges = {edges, 1};
   all receipts released and all used buffer groups acquired. Faults retain all
   buffers permanently.
 
+<a id="vendor-interfaces-define-command-ordering-and-completion"></a>
+
 ## Vendor ordering and joined sequences
 
 Command ordering follows Allwinner's pinned VIPLite 2 driver
@@ -122,6 +124,8 @@ Mean submit-to-doorbell time drops from 403.44 µs in the copy helper to
 in one minute alongside CPU and GPU load, and verified two-fetch joined pairs
 ([NPU status](../status/npu.md)).
 
+<a id="idle-gating-of-the-npu-clock"></a>
+
 ## Idle gating of internal NPU clocks
 
 The resident queue starts an internal clock-gating power owner
@@ -154,3 +158,5 @@ Host checks covering the fast path and idle gating live in
 3. Production multi-fetch graphs (beyond synthetic repeated-operation pairs)
    and active-job timeout recovery under concurrent load remain open
    ([NPU status](../status/npu.md)).
+
+[VIP driver](https://github.com/orangepi-xunlong/linux-orangepi/tree/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/npu/aw_nna_vip/vip2)

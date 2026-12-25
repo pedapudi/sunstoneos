@@ -118,6 +118,8 @@ underlying die warm-up drift. Relative to the CPU sensors, the NPU read 39 m°C
 higher in gated phases, well inside sensor noise. No power saving is claimed
 until measured with an external current meter.
 
+<a id="joined-sequences-in-flight-jobs-and-the-final-fence"></a>
+
 ## Joined sequences, timeouts, close, and failure return
 
 - **Joined sequences and dependent jobs.** Because a joined sequence runs as a

@@ -1,28 +1,19 @@
 # Scheduler wait fixture
 
-This application selects the background measurement and the periodic
-invalidation control form. It verifies the top CPU clocks, runs two
-600 ms background phases, stops all 24 load tasks and copies an 80-byte result.
-The final worker publishes a stop acknowledgment before statistics are read.
-Clock and thermal readiness publications wake the application; its waits have no
-deadline of their own (`ss_wait_until(UINT64_MAX)` or a phase's end).
+This application exercises event-driven task waits under background CPU load with the periodic Translation Lookaside Buffer Invalidation (TLBI) control configuration enabled. Its main task runs on core 6 (a Cortex-A76 core), verifies the top CPU operating points (`cpu_l_mhz=1794`, `cpu_b_mhz=2002`, `cpu_l_mv=1000`, `cpu_b_mv=1050`), runs two 600 ms background-load phases across 24 worker tasks, stops all 24 workers, and publishes an 80-byte binary result.
 
-The result records elapsed and stopping time, bursts and busy time in each
-phase, application waits, stopped tasks and invalidation-task wakes, issued
-instructions and CPU. The control form must issue no invalidation. This is a
-native workload definition with [finite timer and retirement evidence](../../docs/evidence/other-owner-events.jsonl).
-Absolute work limits and preemption interleavings have host cases. Physical
-WFI residency remains unmeasured.
+Clock and thermal readiness publications wake the initial wait (`ss_wait_until(UINT64_MAX)`), phase boundaries use timed waits (`ss_wait_until(until)`), and the final worker's stop acknowledgment wakes the shutdown wait before counters are read.
 
-Configure with `tools/configure.py`, selecting `SUNSTONE_A733_OS=ON`,
-`SUNSTONE_APPLICATION=event-waits`,
-`SUNSTONE_APPLICATION_event-waits_ROOT` set to this directory,
-`SUNSTONE_BG_LOAD=ON`, `SUNSTONE_TLBI_ISSUER=0` and
-`SUNSTONE_TLBI_PERIOD_TICKS=10` and `SUNSTONE_TLBI_CORE=5`. Build target `sunstone-a733-os`
-and run it with `tools/board.py`; it takes no input. The OS deadline capacity must
-include all 24 load tasks and the invalidation task, including control value
-zero. The background compile definition must propagate to the application.
-Pass `apps/event-waits/host.py` as the decoder (`--decoder`). It checks both phases,
-the 24 stop acknowledgments and the control form. The
-reported mean interval divides elapsed time by observed control wakes; sampling
-overhead and skipped periods prevent an exact wake-count prediction.
+The result records total elapsed and stopping microseconds, per-phase burst counts and busy microseconds, application wait count, stopped worker count (24), and TLBI task wakes, issued instructions, and target core. The control form (`SUNSTONE_TLBI_ISSUER=0`) must issue zero invalidations. Board runs are recorded in [finite timer and retirement evidence](../../docs/evidence/other-owner-events.jsonl). Host tests cover absolute work limits and preemption interleavings. Physical Wait-for-Interrupt (WFI) residency remains unmeasured.
+
+## Building and running
+
+Configure with `tools/configure.py` using these options, then build target `sunstone-a733-os`.
+
+- `SUNSTONE_A733_OS=ON`
+- `SUNSTONE_APPLICATION=event-waits`
+- `SUNSTONE_APPLICATION_event-waits_ROOT` set to `apps/event-waits`
+- `SUNSTONE_BG_LOAD=ON` (propagated as a compile definition to the application)
+- `SUNSTONE_TLBI_ISSUER=0`, `SUNSTONE_TLBI_PERIOD_TICKS=10`, and `SUNSTONE_TLBI_CORE=5`
+
+The OS deadline table must have capacity for all 24 background tasks plus the TLBI task even when `SUNSTONE_TLBI_ISSUER` is 0. Run the image with `tools/board.py` (no input files required) and pass `--decoder apps/event-waits/host.py`. The decoder checks both phases, all 24 stop acknowledgments, the 80-byte layout, and the zero-invalidation control form. Its reported `observed_interval_us` divides elapsed time by observed TLBI wakes, which includes sampling overhead and any skipped periods.

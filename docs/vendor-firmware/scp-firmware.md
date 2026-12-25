@@ -1,53 +1,56 @@
 # The A733 SCP firmware runs system suspend, resume and power-off on the E902
 
 The vendor's system control processor (SCP) firmware, `scp.fex`, runs on the
-A733's E902 RISC-V core. In the vendor boot chain, U-Boot has BL31 start it
-just before booting Linux, and it then waits for messages from the application
-processors. It
-performs four jobs: system suspend and resume, system power-off and reset
-through the PMIC, wakeup-source configuration, and DRAM self-refresh with PHY
-state retention. It has no frequency scaling, thermal or watchdog service.
+Allwinner A733's E902 RISC-V core. In the vendor boot chain, U-Boot asks BL31
+to start it just before booting Linux, and the E902 then polls a hardware
+message box for requests from the application processors. The firmware performs
+four jobs. It runs system suspend and resume, system power-off and reset
+through the AXP8191 power-management IC (PMIC), wakeup-source configuration,
+and DRAM self-refresh with physical-layer (PHY) state retention. It contains no
+frequency scaling, thermal management, or effective watchdog service.
 
-SunstoneOS never starts this firmware. This document describes it so that
-SunstoneOS can reimplement the parts it needs, avoid its register side effects,
-and resolve questions about vendor power sequences without disassembling the
-blob again. The [vendor firmware overview](README.md) records where the blob
-comes from and how to fetch it.
+SunstoneOS never starts this firmware. This reference records its behavior so
+SunstoneOS can reimplement needed parts, avoid register conflicts, and check
+vendor power sequences without disassembling the blob again. The
+[vendor firmware overview](README.md) records its download URL, hash, and fetch
+command.
 
 ## Citations and evidence labels
 
 Citations and labels follow the
-[overview's conventions](README.md#evidence-labels-and-citations). A citation
+[overview conventions](README.md#evidence-labels-and-citations). A citation
 such as `07e6b976@0x5e9a` names the blob by the first eight hexadecimal digits
-of its SHA-256 and a byte offset into the file; a bare `@0x5e9a` cites the same
-blob, and `8af16b86@…` cites BL31. The offset is the E902 address minus
-`0x40004000`. Each fact is labelled observed, inferred or confirmed on a board.
-Here, inferred facts come from strings, register names in the A733 User Manual
-V1.00 or vendor kernel sources, or data flow.
+of its SHA-256 and a byte offset into the file. A bare `@0x5e9a` cites the same
+blob, and `8af16b86@…` cites BL31. The file offset equals the E902 address
+minus `0x40004000`. Each fact is labeled `observed`, `inferred`, or
+`confirmed on a board`. Here, inferred facts come from strings, register names
+in the A733 User Manual V1.00 or vendor kernel sources, or data flow.
 
-No SCP behaviour is confirmed on a board, because no SunstoneOS image starts
-the E902. The section on SunstoneOS names the board readings that are
-consistent with the firmware never having run.
+No SCP behavior is confirmed on a board because no SunstoneOS image starts the
+E902. The [SunstoneOS's use](#sunstoneoss-use) section lists board readings
+consistent with the firmware never running.
 
-The register names below come from the A733 User Manual V1.00 (cached as
+Register names below come from the A733 User Manual V1.00 (cached as
 `~/.cache/sunstoneos/sources/camera-research/A733_User_Manual_V1.00.txt`).
-Names in quotation marks are the firmware's own log strings.
+Quoted strings are the firmware's own log strings.
 
 ## Definitions
 
-- **CPUS domain.** The always-on subsystem at `0x07000000`: E902, PRCM (S_PRCM
-  in the manual's memory map, R_CCU in the vendor clock driver), RTC, S_TIMER, S_UART, S_TWI, S_MBOX and the PCK-600 power
-  policy units (PPUs).
+- **CPUS domain.** The always-on subsystem at `0x07000000`, containing the
+  E902 core, PRCM (`S_PRCM` in the manual memory map, `R_CCU` in the vendor
+  clock driver), RTC, `S_TIMER`, `S_UART`, `S_TWI`, `S_MBOX`, and the PCK-600
+  Power Policy Units (PPUs).
 - **PPU row.** One PCK-600 power domain at `0x07060000 + 0x1000·n`. Offset 0
-  (`PPU_PWPR`) requests a power policy; offset 8 (`PPU_PWSR`) reports the
-  reached state, 8 meaning ON. Domain 4 is the NPU, 5 the GPU top (TOP5) and
-  6 the GPU core (CORE6).
-- **Message box.** The A733 MSGBOX hardware: a word FIFO per channel in each
-  direction, 8 words deep (inferred from the firmware's full test). The CPUX side is `0x03004000`, the CPUS side (S_MBOX) is
+  (`PPU_PWPR`) requests a power policy, and offset 8 (`PPU_PWSR`) reports the
+  reached state (8 means ON). Domain 4 is the NPU, domain 5 is GPU top
+  (`TOP5`), and domain 6 is GPU core (`CORE6`).
+- **Message box.** The A733 `MSGBOX` hardware, providing an 8-word-deep FIFO
+  per channel in each direction (depth inferred from the firmware full check).
+  The CPUX side sits at `0x03004000`, and the CPUS side (`S_MBOX`) sits at
   `0x07094000`.
-- **Progress code.** A value the firmware writes to the RTC general-purpose
-  register `GP_DATA_REG3` (`0x0709010c`) at each step, so that a crash leaves
-  its last step readable from the application processors.
+- **Progress code.** A value written to RTC general-purpose register
+  `GP_DATA_REG3` (`0x0709010c`) at each step so a crash leaves its last step
+  readable from the application processors.
 
 ## Machine-readable inventories
 
@@ -107,18 +110,19 @@ The global pointer is `0x4001e430` (`07e6b976@0x1e`).
 
 ### Vector table and traps
 
-The reset code writes the same address, `0x400040c0`, to `mtvec` and to the
-CLIC vector-table register `mtvt`, then sets `mstatus.MIE`
-(`07e6b976@0x40`–`0x52`, observed). The word at that address is a jump to the
-register-saving trap handler, so every interrupt and exception enters one
-routine (observed, `@0xc0`–`0xfe`). Hardware vectoring through `mtvt` would
-need a table of addresses there; there is none (inferred).
+The reset code writes `0x400040c0` to both `mtvec` and the Core-Local Interrupt
+Controller (CLIC) vector-table register `mtvt`, then sets `mstatus.MIE`
+(`07e6b976@0x40`–`0x52`, observed). Because that address holds a jump to the
+register-saving trap handler, every interrupt and exception enters one routine
+(observed, `@0xc0`–`0xfe`) without a hardware vector table at `mtvt`
+(inferred).
 
-The C dispatcher (`07e6b976@0x1330`, observed) routes interrupts to a 35-entry
-handler table at `0x4002aca0`. Exception cause 24 calls the NMI handler; any
-other exception returns to the faulting instruction. Interrupt enables are the
-CLIC `CLICINTIE` bytes at `0xe0801001 + 4·irq` (`07e6b976@0x1f54`, observed).
-The E902 interrupt numbers come from the manual's Table 12-2.
+The C dispatcher (`07e6b976@0x1330`, observed) routes interrupts through a
+35-entry handler table at `0x4002aca0`. Exception cause 24 calls the
+non-maskable interrupt (NMI) handler, and any other exception returns to the
+faulting instruction. Interrupt enables sit in the CLIC `CLICINTIE` bytes at
+`0xe0801001 + 4·irq` (`07e6b976@0x1f54`, observed), using interrupt numbers
+from manual Table 12-2.
 
 ## Startup
 
@@ -146,18 +150,18 @@ writes its progress code `0xb000`–`0xb00f` to `GP_DATA_REG3` (observed).
 | 15. DRAM parameters | Reads `dram_para00`… from the `/dram` node into the DRAM parameter block | observed `@0x72e6`, `@0x34bc` |
 | 16. Main loop | Polls S_MBOX for a message and dispatches it; every 500 ticks runs the daemon callbacks (stack usage report) | observed `@0x726a`–`0x72dc` |
 
-At cold start the firmware writes none of the following (observed: no
-instruction outside the suspend, resume, power-off and DRAM paths reaches them):
+At cold start, no instruction outside the suspend, resume, power-off, and DRAM
+paths writes any of the following blocks (observed).
 
-- the PPU rows, so no GPU, NPU or other power domain changes, and no PPU
-  `PWCR` or delay register at any time;
-- the GPU register window, the GPU clock words `0xb20`/`0xb24` and every CCU PLL;
-- the CPU PLLs, CPU core power controls and GIC;
-- any AXP8191 voltage register (`0x12`–`0x1a`) at any time;
-- PRCM `0x250`, the DRAM controller and the DRAM PHY.
+- The PPU rows, so no GPU, NPU, or other power domain changes, and no PPU
+  `PWCR` or delay register is ever written.
+- The GPU register window, GPU clock words `0xb20`/`0xb24`, or any CCU PLL.
+- The CPU PLLs, CPU core power controls, or GIC.
+- Any AXP8191 voltage register (`0x12`–`0x1a`) at any time.
+- `PRCM 0x250`, the DRAM controller, or the DRAM PHY.
 
-The main loop never executes `wfi`; the E902 spins while idle (observed). The
-only `wfi` is in the suspend wait loop.
+The main loop never executes `wfi`, so the E902 spins while idle (observed).
+The only `wfi` sits inside the suspend wait loop.
 
 ## Messages
 
@@ -254,70 +258,69 @@ the always-on and USB domains is inferred.
 | 15. Handshake | Waits for message `0x11`, ignoring others; replies with the wakeup event | observed `@0x6930`–`0x696e` |
 
 Step 5 powers on every PCK-600 domain, including the NPU (row 4, polled) and
-both GPU domains, whatever their state before suspend. It writes only the
-policy word: never `PPU_PWCR` or a delay register. The skipped poll is the only
-treatment specific to CORE6 (observed). Linux turns unused domains off again
-afterwards (inferred). The same loop is item 4 under "Boot firmware" in the
-[NPU backsolve](../reference-backsolve-npu.md#boot-firmware), which leaves its
-caller unidentified; the caller is this resume path.
+both GPU domains, regardless of pre-suspend state. It writes only the policy
+word and never touches `PPU_PWCR` or a delay register. Skipping the poll is the
+only treatment specific to `CORE6` (observed). Linux turns unused domains off
+again afterwards (inferred). This resume path is the caller of the domain-ON
+loop noted under "Boot firmware" in
+[NPU backsolve](../reference-backsolve-npu.md#boot-firmware).
 
-The resume path never writes the GPU register window, the GPU clock words or a
-DCDC voltage (observed). The
-[GPU backsolve](../reference-backsolve-gpu.md#3-the-scp-firmware-touches-gpu-state-only-on-resume-from-suspend)
-draws the GPU consequences.
+The resume path never writes the GPU register window, GPU clock words, or any
+DCDC voltage (observed, see
+[GPU backsolve](../reference-backsolve-gpu.md#3-the-scp-firmware-touches-gpu-state-only-on-resume-from-suspend)).
 
 ### PRCM 0x250 across the flows
 
 | Bit | Vendor driver name | Cold start | Suspend | Resume | DRAM path |
 | --- | --- | --- | --- | --- | --- |
-| 0 | `vdd-ddr` | unchanged | cleared at DRAM suspend `@0x994e` | unchanged at `@0x5e9a` | set during DRAM re-initialisation `@0x7644`, `@0x909c`, `@0x9176` |
+| 0 | `vdd-ddr` | unchanged | cleared at DRAM suspend `@0x994e` | unchanged at `@0x5e9a` | set during DRAM re-initialization `@0x7644`, `@0x909c`, `@0x9176` |
 | 2 | `vdd-sys2cpus` | unchanged | set `@0x5b70` | cleared `@0x5dee` | none |
 | 3 | `vdd-sys2usb` | unchanged | set `@0x5b2c` (also in the USB branch) | cleared `@0x5e9a` | none |
 | 8 | `vdd-usb2cpus` | unchanged | set `@0x5b2c` unless USB wake is enabled | cleared `@0x5e9a` | none |
 
-All entries are observed.
-[gpu-power.md](../gpu-power.md#what-the-vendor-code-does-around-the-core6-write)
-says the resume instruction clears bits 0, 3 and 8. It clears bits 3 and 8; bit 0 is cleared and
-set again only by the DRAM code.
+All entries are observed. Contrary to an earlier note in
+[gpu-power.md](../gpu-power.md#what-the-vendor-code-does-around-the-core6-write),
+the resume instruction clears bits 3 and 8 while bit 0 is cleared and set again
+only by the DRAM code.
 
 ### Power-off and reset
 
-Message `0x24` re-initialises S_TWI0, waits for the bus to become idle, and
-calls one of four PMIC operations from the table at `07e6b976@0xc86c`
-(observed):
+Message `0x24` re-initializes `S_TWI0`, waits for bus idle, and invokes one of
+four PMIC operations from the table at `07e6b976@0xc86c` (observed).
 
-- **Power-off.** AXP8191 at TWI address `0x36`, register `0x55` bit 7 set; the
-  firmware then spins (`@0x35ee`–`0x3658`, observed). Register `0x55` is
-  `AXP8191_POWER_DISABLE_POWER_DOWN_SEQUENCE` in the vendor `axp2101.h`; bit 7
+- **Power-off.** Sets bit 7 of AXP8191 register `0x55` at TWI address `0x36`
+  and then spins (`@0x35ee`–`0x3658`, observed). Register `0x55` is
+  `AXP8191_POWER_DISABLE_POWER_DOWN_SEQUENCE` in vendor `axp2101.h`, and bit 7
   meaning power-off is inferred from the log string.
-- **Reset.** The same register, bit 6 (observed; meaning inferred).
-- **VBUS check.** State 0 first asks the AXP515 charger whether VBUS is present;
-  if so, it writes `0x08` to AXP8191 register `0x04`, resets the charger and
-  restarts instead of powering off (`@0x366a`, observed; purpose inferred).
-- **Rail switch.** Sets or clears one AXP8191 enable bit by index: registers
-  `0x10` bits 0–7, `0x11` bits 0, 3, 4, and `0x20`–`0x23` (39 entries,
-  `@0xc774`, observed). These are `DCDC_CTL1/2` and `LDO_POWER_ON_OFF_CTL1-4`
-  in `axp2101.h`.
+- **Reset.** Sets bit 6 of register `0x55` (observed, meaning inferred).
+- **VBUS check.** State 0 queries the AXP515 charger for `VBUS` presence. When
+  present, it writes `0x08` to AXP8191 register `0x04`, resets the charger, and
+  restarts instead of powering off (`@0x366a`, observed, purpose inferred).
+- **Rail switch.** Sets or clears one AXP8191 enable bit by index across
+  registers `0x10` bits 0–7, `0x11` bits 0, 3, 4, and `0x20`–`0x23` (39
+  entries, `@0xc774`, observed), corresponding to `DCDC_CTL1/2` and
+  `LDO_POWER_ON_OFF_CTL1-4` in `axp2101.h`.
 
 ### Frequency scaling and thermal management are absent
 
-The firmware has no frequency-scaling or thermal code (observed): no message
-changes a clock rate or voltage, no access reaches the thermal sensor at
-`0x02522000`, and no PMIC voltage register is written. The CPU, DSU and PLL
-changes occur only inside suspend and resume. The DRAM driver has a frequency-scaling table ("DRAM DFS VERSION INFO: V0.5").
-It uses the table only while it re-initialises DRAM.
+The firmware contains no frequency-scaling or thermal code (observed). No
+message changes a clock rate or voltage, no access reaches the thermal sensor
+at `0x02522000`, and no PMIC voltage register is written. CPU, DSU, and PLL
+writes occur only inside suspend and resume. The DRAM driver carries a
+frequency-scaling table ("DRAM DFS VERSION INFO: V0.5") used only while
+re-initializing DRAM.
 
 ## Wakeup sources
 
-Message `0x26` takes one word (observed, `07e6b976@0x5248`):
+Message `0x26` accepts one word (observed, `07e6b976@0x5248`).
 
-- **Bits 31:30 = 3.** Bits 29:0 are a timeout in ms. The 10 ms tick decrements
-  it and records wakeup event `0xc0000000`.
-- **Otherwise.** Bits 9:0 are an application-processor interrupt number minus
+- **Bits 31:30 = 3.** Bits 29:0 hold a timeout in milliseconds, decremented by
+  the 10 ms tick to record wakeup event `0xc0000000`.
+- **Otherwise.** Bits 9:0 hold an application-processor interrupt number minus
   32. The firmware looks it up in the table below, installs its wakeup handler
-  on the E902 interrupt, enables it in the CLIC and sets its bit in
-  `E902_WAKEUP_MASK0` or `MASK1` (`0x07032064`/`68`). When it fires, the
-  handler disables it and records the interrupt number minus 32 as the event.
+  on the E902 interrupt, enables it in the CLIC, and sets its bit in
+  `E902_WAKEUP_MASK0` or `MASK1` (`0x07032064`/`68`). When fired, the handler
+  disables the interrupt and records the interrupt number minus 32 as the event.
 
 | E902 interrupt | Source (manual Table 12-2) | GIC INTIDs it represents |
 | --- | --- | --- |
@@ -329,66 +332,65 @@ Message `0x26` takes one word (observed, `07e6b976@0x5248`):
 | 28 | `GPIOM_NS` | 232 |
 | 34 | `S_IRRX` | 238 |
 
-The table is at `07e6b976@0xbc74` (observed). An NMI also ends the wait with
-event `0xbc` (observed, `@0x3afe`); its source pin is not identified. The
-firmware does not program the RTC alarm itself: the application processors
-set it, and the firmware only routes the alarm interrupt (observed: no write to
-the alarm registers `0x07090020`–`0x07090050`).
+The table lives at `07e6b976@0xbc74` (observed). An NMI also ends the wait with
+event `0xbc` (observed, `@0x3afe`, source pin unidentified). The firmware does
+not program the RTC alarm itself because the application processors set it and
+the firmware only routes the alarm interrupt (observed, zero writes to
+`0x07090020`–`0x07090050`).
 
 ## Timers, watchdog, debug output and interrupts
 
 ### Timers
 
-S_TIMER0 provides the 10 ms tick; S_TIMER1 provides millisecond delays by
-polling its pending bit (observed, `07e6b976@0x148e`, `@0x2676`). Microsecond
-delays use the system timestamp counter `0x08010000`, or a CPU loop scaled by
-the bus clock while the 24 MHz oscillator is off (observed, `@0x274a`).
+`S_TIMER0` drives the 10 ms tick, and `S_TIMER1` implements millisecond delays
+by polling its pending bit (observed, `07e6b976@0x148e`, `@0x2676`).
+Microsecond delays read the system timestamp counter `0x08010000`, or run a CPU
+loop scaled by the bus clock while the 24 MHz oscillator is off (observed,
+`@0x274a`).
 
 ### The watchdog setup has no effect
 
-The S_WDG initialisation writes `WDT_MODE` and `WDT_OCFG` without the `0x16aa`
-key that the manual (section 8.3.6) requires for these registers (observed,
-`07e6b976@0x3c18`–`0x3c50`). The feed and disable routines that follow it have
-no caller. The writes are therefore ignored and the CPUS watchdog stays
-disabled (inferred). The write pattern matches an older Allwinner layout in
-which these offsets needed no key (inferred).
+`S_WDG` initialization writes `WDT_MODE` and `WDT_OCFG` without the `0x16aa`
+key required by manual section 8.3.6 (observed, `07e6b976@0x3c18`–`0x3c50`),
+and the feed and disable routines have no caller. Those writes are ignored and
+the CPUS watchdog remains disabled (inferred, matching an older Allwinner
+layout without a write key).
 
 ### Debug output
 
-- **UART.** S_UART0 on PL2/PL3 at 57,600 baud; message `0x62` changes the rate
-  (observed).
-- **Log levels.** Each line carries a level bit; it prints when the bit is
-  within the debug mask, default 3, set by message `0x60` (observed,
-  `@0x6e0a`, mask at `@0xc8a4`). Lines start with a `[seconds.ms]` tick stamp.
-- **Progress codes.** `GP_DATA_REG3` holds the last step:
-  `0xb000`–`0xb00f` start-up, `0xf3f3xxxx` suspend and resume,
-  `0xa1xx`–`0xa5xx` power operations. The list is in
-  [scp-tables.json](data/scp-tables.json).
+- **UART.** `S_UART0` on `PL2`/`PL3` runs at 57,600 baud, changeable by message
+  `0x62` (observed).
+- **Log levels.** Each line carries a level bit and prints when enabled in the
+  debug mask (default 3, set by message `0x60`, observed at `@0x6e0a` and
+  `@0xc8a4`), prefixed with a `[seconds.ms]` tick stamp.
+- **Progress codes.** `GP_DATA_REG3` holds the last step (`0xb000`–`0xb00f`
+  startup, `0xf3f3xxxx` suspend and resume, `0xa1xx`–`0xa5xx` power operations,
+  listed in [scp-tables.json](data/scp-tables.json)).
 
 ### Interrupts in use
 
-The firmware enables only the S_TIMER interrupts and the wakeup interrupts it
-is asked for (observed). It never enables the message-box, UART or TWI
-interrupts. Its S_INTC write routine (`0x070240c0`) sits behind a test that
-compares a 10-bit field with −32 and therefore never runs (inferred).
+The firmware enables only `S_TIMER` interrupts and requested wakeup interrupts
+(observed), never enabling message-box, UART, or TWI interrupts. Its `S_INTC`
+write routine (`0x070240c0`) sits behind a check comparing a 10-bit field with
+−32 and never executes (inferred).
 
 ## DRAM self-refresh and PHY retention
 
-The firmware contains a complete DRAM controller driver, which reports itself
-as version V0.5 (observed, `07e6b976@0x945c`):
+The firmware includes a complete DRAM controller driver reporting version V0.5
+(observed, `07e6b976@0x945c`).
 
-- **Suspend** (`@0x9522`). Puts both DRAM channels (`0x0a100000`,
-  `0x0a500000`) into self-refresh. On the first suspend only, it saves PHY state to SRAM.
-  The state comprises one of two register lists (4,441 or 5,717 entries,
+- **Suspend** (`@0x9522`). Places both DRAM channels (`0x0a100000`,
+  `0x0a500000`) into self-refresh. On the first suspend only, it saves PHY
+  state to SRAM, covering one of two register lists (4,441 or 5,717 entries,
   selected by DRAM parameter bit 2), a third list of 3,374 entries, and the
-  32 KiB PHY memory at `0x0aa40000`. It then clears PRCM `0x250` bit 0 and
-  turns off `PLL_DDR`, `DRAM0_CLK`, `MBUS_CLK` and `NSI_CLK` and their resets
-  (observed; the list roles are inferred from the save/restore pairs).
-- **Resume.** Re-initialises the controllers from the device-tree parameters
+  32 KiB PHY memory at `0x0aa40000`. It then clears `PRCM 0x250` bit 0 and
+  turns off `PLL_DDR`, `DRAM0_CLK`, `MBUS_CLK`, and `NSI_CLK` along with their
+  resets (observed, list roles inferred from save/restore pairs).
+- **Resume.** Re-initializes the controllers from the device-tree parameters
   and restores the saved PHY state (observed, `@0x945c`, `@0xab7c`).
 
-These lists are why the blob is large: 13,532 register addresses fill
-54 KiB, and the save area takes most of the BSS.
+Those 13,532 register addresses occupy 54 KiB of the blob, and the saved values
+fill most of BSS.
 
 ## BL31 starts the firmware and sends every request
 
@@ -404,84 +406,74 @@ These lists are why the blob is large: 13,532 register addresses fill
 
 ### SunstoneOS relies on none of it
 
-SunstoneOS boots through FEL with its own EL3 monitor and never issues the SMC
-that starts the E902 ([boot.md](../boot.md), [cold-entry.md](../cold-entry.md)).
-The planned microSD boot package omits `scp.fex`
+SunstoneOS boots through FEL or its microSD card chain with its own EL3 monitor
+and never issues the SMC that starts the E902 ([boot.md](../boot.md),
+[cold-entry.md](../cold-entry.md)). The microSD boot package omits `scp.fex`
 ([microsd-boot-package.md](../microsd-boot-package.md)). No SunstoneOS code
-sends a message to the firmware.
+sends a message to the SCP firmware.
 
 ### SunstoneOS reimplements these functions
 
 | Firmware function | SunstoneOS implementation |
 | --- | --- |
-| Core power-on through CPUIDLE and the core PPUs (resume step 14) | [cpu-start.md](../cpu-start.md), [cpu_continue.c](../../platform/a733/cpu_continue.c) |
+| Core power-on through CPUIDLE and core PPUs (resume step 14) | [cpu-start.md](../cpu-start.md), [cpu_continue.c](../../platform/a733/cpu_continue.c) |
 | PCK-600 domain control (resume step 5) | [power-domains.md](../power-domains.md), [a733_power_domains_native.c](../../drivers/power/a733_power_domains_native.c) |
-| AXP8191 access over S_TWI0 | [pmic-runtime.md](../pmic-runtime.md), [a733_pmic.c](../../drivers/power/a733_pmic.c) |
+| AXP8191 access over `S_TWI0` | [pmic-runtime.md](../pmic-runtime.md), [a733_pmic.c](../../drivers/power/a733_pmic.c) |
+| PMIC restart fallback (AXP8191 register `0x55` bit 6) | `reset_outside_wdt0()` in [apps/os/boot.c](../../apps/os/boot.c) when `WDT0` and `S_WDG` fail to reset |
 | CPU PLL changes (the firmware changes them only for suspend) | [cpu-clock.md](../cpu-clock.md), [a733_cpu_clock.c](../../drivers/clock/a733_cpu_clock.c) |
-| Idle | [cpu-power.md](../cpu-power.md): cores wait in WFI; SunstoneOS has no system suspend |
-| RTC alarm | [RTC design](../designs/rtc-rc-alarm.md): read and a non-waking alarm |
-| Watchdog | [watchdog.md](../watchdog.md): SunstoneOS uses `WDT0` at `0x02050000`; the firmware's S_WDG setup has no effect |
+| Idle | [cpu-power.md](../cpu-power.md) waits in `WFI`, with no system suspend |
+| RTC alarm | [RTC design](../designs/rtc-rc-alarm.md) provides read and a non-waking alarm |
+| Watchdog | [watchdog.md](../watchdog.md) uses `WDT0` at `0x02050000`, while the SCP's `S_WDG` setup has no effect |
 
 ### SunstoneOS must avoid these conflicts if the firmware ever runs
 
-If a future boot chain keeps the vendor BL31 and starts the E902, the firmware
-owns resources that SunstoneOS also uses:
+If a future boot chain runs vendor BL31 and starts the E902, the SCP firmware
+claims resources that SunstoneOS drivers currently own.
 
-- **CPUS bus clocks.** Its cold start sets `APBS0_CLK` to source 3
-  (PERIPLL_DIV). The PMIC provider admits only source 0 or 4 and would refuse
-  ([pmic-runtime.md](../pmic-runtime.md), "Controller ownership precedes
-  transactions").
-- **S_TWI0, PL0/PL1, S_UART0 and PL2/PL3.** The firmware initialises them at
-  start and re-initialises S_TWI0 before power-off.
-- **S_TIMER0/1 and the message boxes.** It runs its tick and delays on the
-  timers and polls S_MBOX channel 3.
-- **RTC `GP_DATA_REG3`.** BL31 and the firmware use it; SunstoneOS's FEL flag
-  is `GP_DATA_REG2` (`0x07090108`), so the two do not overlap.
-- **Remote-writer exclusion.** The E902 can write DRAM. The
-  [remote-writer check](../remote-writers.md) and
+- **CPUS bus clocks.** Cold start sets `APBS0_CLK` to source 3
+  (`PERIPLL_DIV`). The SunstoneOS PMIC provider admits only source 0 or 4 and
+  would refuse ([pmic-runtime.md](../pmic-runtime.md)).
+- **`S_TWI0`, `PL0`/`PL1`, `S_UART0`, and `PL2`/`PL3`.** The firmware
+  initializes them at startup and re-initializes `S_TWI0` before power-off.
+- **`S_TIMER0`/`1` and the message boxes.** It runs its tick and delays on the
+  timers and polls `S_MBOX` channel 3.
+- **RTC `GP_DATA_REG3`.** BL31 and the firmware write it, whereas SunstoneOS's
+  FEL flag uses `GP_DATA_REG2` (`0x07090108`), so the two registers do not
+  overlap.
+- **Remote-writer exclusion.** Because the E902 can write DRAM,
+  [remote-writers.md](../remote-writers.md) and
   [remote_writers.c](../../platform/a733/remote_writers.c) accept the E902 only
   with its start bits clear.
 
 ## New insights
 
-Each item changes or extends a SunstoneOS record:
+These findings from the SCP binary bear on SunstoneOS design and status
+records.
 
-- **The 0x250 claim in [gpu-power.md](../gpu-power.md) needs correcting.** The
-  resume instruction clears bits 3 and 8; bit 0 belongs to the DRAM code (see
-  the table above).
-- **The NPU domain loop has an identified caller.** It is the system-resume
-  path for message `0x22` with system state 3, so it never runs at cold boot
-  (extends item 4 of the NPU backsolve's boot-firmware list).
-- **The vendor firmware never writes CORE6's `PWCR` or delay row.** It
-  requests ON for every row and does not wait for CORE6. This agrees with
-  [gpu-power.md](../gpu-power.md), which finds no vendor path that writes
-  CORE6's delay row.
-- **Board readings are consistent with the firmware never running.** On a
-  FEL-booted board PRCM `0x250` reads 1 (the GPU delay-row probe run, image
-  `ade71834…`, in [gpu-power.md](../gpu-power.md)). The PMIC
-  provider's board run admitted the inherited APBS0/APBS1 routes
-  (`pmic-provider-probe-20261018`). The firmware's cold start would have set
-  APBS0 to source 3 (inferred).
-- **A board run confirmed the vendor GPU state that the GPU backsolve
-  derived.** With that state applied, CORE6 reached ON and the GPU
-  core identity read `36.56.104.183` (confirmed on a board,
-  `~/.cache/sunstoneos/evidence/board-session-20261025-4/port-3-1/s10-gvs-run/`).
-  The firmware's cold start touches no GPU state, which is consistent with
-  that result: the state that produced the identity read needs no SCP action.
-- **The firmware gives the system counter continuity across suspend.** It
-  rewrites `CNT_CTRL` from the RTC. SunstoneOS images rely on a continuous
-  24 MHz counter ([a733-smp.md](../a733-smp.md)); a SunstoneOS suspend design
-  that removes VDD-SYS must restore it the same way.
-- **System suspend needs DRAM PHY retention code.** Self-refresh alone is not
-  enough when VDD-SYS is removed: the vendor saves 13,532 PHY registers and
-  32 KiB of PHY memory. The [hardware matrix](../hardware.md) entry for always-on
-  processors does not list this dependency.
-- **The vendor E902 firmware idles in a polling loop.** It never executes
-  `wfi` outside suspend, so it draws E902 power continuously while the system
-  runs (inferred). This matters if SunstoneOS ever runs its own E902 service.
-- **The CPUS watchdog is not armed by the vendor stack.** A SunstoneOS recovery
-  design cannot assume an armed S_WDG from the vendor boot chain
-  ([watchdog.md](../watchdog.md)).
+- **PRCM `0x250` bit-clear scope.** The resume instruction clears bits 3 and 8,
+  while bit 0 belongs exclusively to the DRAM suspend/resume path (correcting
+  an earlier note in [gpu-power.md](../gpu-power.md)).
+- **NPU domain-ON loop caller.** The loop powering all PCK-600 domains runs
+  only inside the system-resume path for message `0x22` (system state 3), never
+  at cold boot.
+- **No `CORE6` `PWCR` or delay-row writes.** The firmware requests ON for every
+  row and skips polling `CORE6`, matching [gpu-power.md](../gpu-power.md).
+- **Board readings match an inactive SCP.** On FEL-booted boards, `PRCM 0x250`
+  reads 1 and the PMIC provider admits inherited `APBS0`/`APBS1` routes,
+  consistent with the SCP never having run (inferred).
+- **GPU startup needs no SCP action.** Native GPU startup, compute, and Vulkan
+  graphics run on boards with the E902 stopped ([GPU status](../status/gpu.md)).
+- **System counter continuity across suspend.** The firmware rewrites
+  `CNT_CTRL` from the RTC on resume. Any future SunstoneOS suspend design that
+  removes `VDD-SYS` must restore the 24 MHz counter the same way.
+- **DRAM PHY retention dependency.** System suspend requires saving and
+  restoring 13,532 PHY registers and 32 KiB of PHY memory when `VDD-SYS` is
+  removed.
+- **Polling idle loop.** Outside suspend, the vendor E902 firmware spins
+  without `wfi`, drawing continuous E902 power (inferred).
+- **No vendor CPUS watchdog.** Because the SCP writes `S_WDG` without the
+  `0x16aa` key, recovery designs cannot assume an armed `S_WDG` from the vendor
+  boot chain ([watchdog.md](../watchdog.md)).
 
 ## Open questions
 

@@ -97,7 +97,7 @@ The table encoding follows the pinned board kernel (`linux-orangepi` commit
 
 | File | SHA-256 | Relevant implementation |
 | --- | --- | --- |
-| `memory/vip_drv_mmu.c` | `4f6cd9705c915682f353ba369cc7e3674cc20a886d650b64da29fdfbf04723` | Page encoding, same-upper-byte constraint, directory alignment |
+| `memory/vip_drv_mmu.c` | `4f6cd9705c915682f15653ba369cc7e3674cc20a886d650b64da29fdfbf04723` | Page encoding, same-upper-byte constraint, directory alignment |
 | `memory/vip_drv_mmu.h` | `970d1cc4f3f2a78224363d690b7b3e83c440267cbca299023c940304e749334d` | Table geometry, page sizes, entry flags |
 | `vip_drv_hardware.c` | `c02d81df77869f2b2b3c9b96cb8390723fee3bc03b1acf3740b3ce6ebec0983f` | Page-directory register encoding |
 
@@ -132,3 +132,5 @@ cmake --build "$HOME/.cache/sunstoneos/build/qemu-virt" --target a733-npu-mmu
 Historical object-size evidence is archived under
 `~/.cache/sunstoneos/evidence/npu-mmu-20261016/`. Hardware translation and
 MMU-exception recovery results are recorded in [NPU status](status/npu.md).
+
+[Earlier build fingerprints](https://github.com/pedapudi/sunstoneos/blob/7bd3ae1502b776485888e421ce587101cc46583e/docs/npu-mmu.md#L111-L116)

@@ -1,36 +1,43 @@
 # Recorded linear-layer grids reach 3.20 GMAC/s
 
-The `gpu-linear-replay` application submits the 148 job grids from the
-reference Mimus recognition recording over the raw GPU queue. The paired
-programs use the original model weights and deterministic synthetic
-activation codes with the original symmetric range. The reference work is
-565,289,472 useful integer MACs. The result measures kick to hardware
-completion for each job. The recognition pipeline's production of codes,
-CPU inference and readout run outside this replay. [Board evidence](../evidence/gpu-linear-replay.jsonl)
+The `gpu-linear-replay` benchmark submits all 148 matrix-multiplication job
+grids captured from a reference Mimus speech recognition recording over the raw
+GPU compute queue. Each paired program uses the original model weights alongside
+deterministic synthetic signed 16-bit (`int16`) activation codes matching the
+original symmetric range, executing 565,289,472 useful integer
+multiply-accumulate (MAC) operations. Timing measures firmware KICK to hardware
+interrupt completion per job, excluding audio feature production, CPU
+inference, and readout
+([gpu-linear-replay.jsonl](../evidence/gpu-linear-replay.jsonl)).
 
-The original integer control comes from Mimus revision `8f80cd030`.
-The compiled 8,128-byte shader is identical to the shader section of the
-historical production ELF. Host preparation checks the generated grid counts
-against each recorded `GPUTIME` grid. Every replay checks 1,737,312 integer
-sums and 230,848 lane completion tags per program using CPU arithmetic.
-Both model leases are sealed, read-only inputs. The activation and output
-use the existing cache publication and acquisition rules. [Replay recipe](../../apps/gpu-linear-replay/README.md)
+The baseline integer control comes from Mimus revision `8f80cd030`, whose
+compiled 8,128-byte Unified Shading Cluster (USC) shader matches the shader
+section of the historical production Executable and Linkable Format (ELF)
+binary byte for byte. Host preparation verifies generated grid dimensions
+against every recorded `GPUTIME` grid. Every board replay checks all 1,737,312
+output sums and 230,848 lane completion tags per program against CPU
+arithmetic. Both model weight leases are sealed read-only inputs, while
+activation inputs and result outputs follow the standard queue cache
+publication and acquisition rules
+([apps/gpu-linear-replay/README.md](../../apps/gpu-linear-replay/README.md)).
 
 ## Shared operands and index reuse
 
-The optimized program keeps the same 16-row, 16-channel workgroups and
-projection dimension. Every lane loads four signed weight bytes and four
-signed activation halfwords. The workgroup's 32 lanes publish these operands
-in 96 common-store words and reuse them to compute an eight-deep tile. The two
-global waits replace the control's six waits per 64 MACs. Each lane assigns
-one 32-bit sum to each of its eight outputs.
+The optimized kernel preserves the 16-row by 16-channel workgroup tile and
+projection dimension of the control. Each lane loads four signed weight bytes
+(`int8`) and four signed activation halfwords (`int16`). The 32 lanes in each
+workgroup publish those packed operands into 96 on-chip common-store words and
+reuse them across an eight-deep reduction tile, reducing global memory waits
+from six Wait-for-Data-Fence (`WDF`) instructions to two per 64 MACs. Each lane
+accumulates eight 32-bit partial sums for its eight assigned outputs.
 
-Full-range int16 × int8 products can be as large as 2²². The shader therefore
-limits an inner sum to 504 products, the largest safe multiple of eight.
-It reduces the signed partial sums to exact 64-bit output and uses that
-format from depth 512, where the positive sum first reaches 2³¹. Each tiled
-program also runs a separate job with 512 terms of −32768 × −128 and verifies
-the result as +2³¹. [Shader source](../../checks/pvr-compute-linear-tiled.cl)
+Because a full-range `int16 × int8` product reaches `−32768 × −128 = +2²²`, an
+inner 32-bit sum is capped at 504 products (the largest multiple of eight below
+the signed 32-bit overflow point at 512 products). The shader reduces those
+signed 32-bit partials into exact signed 64-bit outputs and switches to 64-bit
+accumulation from depth 512 onward. Each tiled program also runs a boundary
+verification job with 512 terms of `−32768 × −128` and confirms the exact
+`+2³¹` result ([pvr-compute-linear-tiled.cl](../../checks/pvr-compute-linear-tiled.cl)).
 
 | Program | Groups per 64 MACs | Temps per lane | Total kick-to-completion time | Useful GMAC/s |
 | --- | ---: | ---: | ---: | ---: |
@@ -40,26 +47,30 @@ the result as +2³¹. [Shader source](../../checks/pvr-compute-linear-tiled.cl)
 | Same program with PCO predication enabled | 250 | 75 | 193.857 ms | 2.9160 |
 | Same program with PCO common-store offset folding and index reuse | 231 | 75 | 180.822 ms | 3.1262 |
 
-The common store reduces repeated global loads, while scalar coefficient
-addressing consumes more instruction groups. PCO's extract simplification
-accounts for 48 fewer groups per 64 MACs between the tiled compiler
-variants. Both variants retain two WDFs in that tile, so overlapped data
-requests cannot explain the gain. Predication removes another three groups
-per tile. Folding byte offsets into coefficient offsets and reusing the
-same physical index adds a further 7.2% in the measured replay. The inner
-loop uses 14 IDX0 writes after these passes, down from 19. [Board evidence](../evidence/gpu-linear-replay.jsonl)
+Staging operands in the common store eliminates repeated global DRAM reads,
+while scalar indexed coefficient addressing adds instruction groups. PowerVR
+Compiler (PCO) bitfield-extract simplification eliminates 48 groups per 64 MACs
+between the first two tiled compiler variants. Because both variants still
+execute two `WDF` waits per tile, overlapped data requests do not explain that
+improvement. Predication removes three more groups per tile, and folding byte
+offsets into constant coefficient offsets while reusing a single physical index
+register (`IDX0` writes drop from 19 to 14 per inner loop) adds a further 7.2%
+gain in measured board replay time
+([gpu-linear-replay.jsonl](../evidence/gpu-linear-replay.jsonl)).
 
-The 16.128 GMAC/s architectural bound assumes every lane issues a MAC each
-clock. The packed indexed shader issues 231 groups for 64 MACs. After accounting for
-padding to 591,765,504 executed MACs, its ideal issue time is 132.43 ms,
-equivalent to 4.27 useful GMAC/s. The measured time leaves 48.39 ms above
-that floor for launch, data service and other stalls. The 75 temporaries
-round up to 76 per lane. The documented 1,792-word unified store allows
-11 resident two-instance-group tasks, subject to common-store and slot
-limits. These bounds reject the 7.5–9.5 GMAC/s estimate for the tested
-program. That range would require fewer groups as well as fewer stalls.
-The 148-job replay improves by 21.2% and reaches 19.4% of the hardware
-integer phase ceiling. [Board evidence](../evidence/gpu-linear-replay.jsonl)
+The 16.128 billion MACs per second (GMAC/s) hardware integer ceiling assumes
+every pipeline issues one integer MAC every clock at 1008 MHz. The packed
+indexed shader issues 231 groups per 64 MACs across 591,765,504 padded MACs,
+setting an ideal issue floor of 132.43 ms (4.27 useful GMAC/s). Measured
+execution leaves 48.39 ms above that floor for launch overhead, memory service,
+and pipeline stalls. Its 75 temporary registers round up to 76 per lane, so the
+1,792-word unified register store admits at most 11 resident 32-lane tasks
+before common-store and slot caps. Those bounds rule out earlier 7.5–9.5 GMAC/s
+estimates for this shader because reaching that rate requires both fewer
+instruction groups and fewer stalls. Across the 148-job replay, the optimized
+kernel gains 21.2% over the original shader and reaches 19.4% of the hardware
+Phase-0 integer ceiling
+([gpu-linear-replay.jsonl](../evidence/gpu-linear-replay.jsonl)).
 
 | Rows × depth × channels × projections | Jobs | Original GMAC/s | Optimized GMAC/s |
 | --- | ---: | ---: | ---: |
@@ -73,6 +84,8 @@ integer phase ceiling. [Board evidence](../evidence/gpu-linear-replay.jsonl)
 | 90 × 176 × 112 × 1 | 16 | 2.2455 | 2.7077 |
 | 90 × 176 × 368 × 1 | 1 | 2.5104 | 3.1663 |
 
-The packed program leads all nine shapes with the default SLC policy at
-3.199 useful GMAC/s. The [operand-layout analysis](gpu-operand-layout.md)
-explains the coefficient access counts and the CPU placement result.
+With the default System-Level Cache (SLC) policy, the packed cooperative shader
+leads all nine shapes at 3.199 useful GMAC/s. The
+[operand-layout analysis](gpu-operand-layout.md) compares expanded-operand
+variants, coefficient-store access counts, and the resulting CPU-versus-GPU
+placement bound.

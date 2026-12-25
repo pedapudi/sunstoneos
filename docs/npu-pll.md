@@ -193,3 +193,5 @@ the ownership authority.
 
 Earlier host check records remain archived in
 [npu-pll.jsonl](evidence/npu-pll.jsonl).
+
+[clk.c](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/drivers/clk/clk.c#L2278)

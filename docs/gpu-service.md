@@ -1,331 +1,187 @@
 # FreeRTOS GPU lifecycle ownership
 
-The GPU lifecycle service is **implemented** and passes a two-core FreeRTOS
-emulator check. One privileged task prepares firmware resources, starts the
-firmware protocol, checks compatibility and health, services events, and shuts
-down the device. The check uses a software model of firmware responses and GPU
-registers. GPU firmware instructions and graphics/compute workloads do not run.
-The [native memory adapter](gpu-memory.md) adds emulator evidence for translation
-and cache operations. Physical power, cache synchronization, interrupts, isolation, and recovery
-remain unqualified.
-The optional [interrupt integration](gpu-interrupts.md) masks delivery, queues a
-worker wakeup, and rearms only after event service drains its backlog. The
-polling fallback remains available when interrupt callbacks are omitted.
-The [event dispatcher](gpu-events.md) supplies typed decoding and resource
-resolution for the platform event callback.
+The GPU lifecycle service ([include/pvr_gpu_service.h](../include/pvr_gpu_service.h),
+[drivers/gpu/pvr_gpu_service.c](../drivers/gpu/pvr_gpu_service.c)) owns the
+PowerVR firmware lifecycle inside one privileged FreeRTOS worker task. That
+worker prepares firmware memory, powers the GPU on, boots the internal MIPS
+firmware processor, verifies compatibility and health, invalidates the GPU
+Memory Management Unit (MMU) cache, services firmware events, coordinates live
+clock changes and timeout recovery, and shuts the GPU down cleanly.
 
-The [interface](../include/pvr_gpu_service.h) and
-[implementation](../drivers/gpu/pvr_gpu_service.c) use static storage and copied
-FreeRTOS messages. This document assumes familiarity with driver ownership,
-task scheduling, and device memory. The service is excluded from default builds
-and is not linked into a physical board image.
+The service is linked by default into integrated A733 OS images
+(`SUNSTONE_A733_OS=ON` with `SUNSTONE_GPU=ON`), where board runs have
+demonstrated compute queues, offscreen graphics, live clock transitions,
+timeout recovery, and orderly retirement. Standalone QEMU targets
+(`gpu-service-model`, `gpu-memory-model`, `gpu-power-service-model`, and
+`gpu-irq-model` in `cmake/gpu.cmake` and `cmake/gpu-irq.cmake`) and linked host
+models (`checks/event-gpu.py`, `checks/event-gpu-nospin.py`,
+`checks/gpu-performance.py`) test the same service code with software-modeled
+hardware. [GPU status](status/gpu.md)
+
+The [native memory adapter](gpu-memory.md) supplies address translation checks
+and cache maintenance. The [interrupt integration](gpu-interrupts.md) handles
+GPU Shared Peripheral Interrupt (SPI) 63, dispatching job-only completions
+directly in the interrupt handler when the fast path is active and waking the
+worker task whenever firmware events or lifecycle work require service. The
+[event dispatcher](gpu-events.md) decodes and resolves firmware event payloads.
 
 ## Reserved resources belong to one worker
 
-Before starting the scheduler, the platform supplies an immutable firmware
-image, code/data/table buffers, nineteen firmware resources, and backend
-callbacks. Initialization copies the configuration and checks allocation sizes,
-CPU overlaps, physical page duplication, and reserved physical ranges. It makes
-no backend calls and writes no firmware buffers. The platform must establish
-CPU/physical correspondence, reserved RAM ownership, firmware identity, and
-stopped-device ownership separately.
+Before the FreeRTOS scheduler starts, the platform calls `pvr_gpu_service_init`
+with the pinned firmware image, three firmware allocations (code, private data,
+and MIPS page table), nineteen shared firmware resources, backend callbacks,
+worker priority and core affinity, and a caller-supplied client table sized
+with `PVR_GPU_SERVICE_TABLE_BYTES(clients)`. Initialization copies the
+configuration and validates buffer sizes, CPU range disjointness, physical page
+uniqueness, and 36-bit physical address bounds without touching hardware or
+writing firmware buffers. The platform independently guarantees reserved RAM
+ownership, CPU-to-physical mappings, firmware SHA-256 verification, and
+stopped initial hardware state.
 
-The platform creates and registers up to eight client tasks. Their handles must
-remain live and cannot be deleted or reused. Each caller has one pending request
-ticket and one reply slot. Request and reply messages contain values rather
-than caller-owned pointers. A collect timeout preserves the ticket and output
-argument; the caller must collect that reply before sending another request.
+Next, the platform binds each client task slot with `pvr_gpu_service_bind`
+before scheduling begins. In the OS image (`apps/os/gpu.c`), slot 0 is the
+application's main task, slot 1 is the thermal/performance owner task, and
+additional slots hold any admitted peer submitter tasks. Bound task handles
+must remain live for the boot. Each client holds at most one pending request
+ticket and one reply queue slot, and all request and reply messages are copied
+by value. If `pvr_gpu_service_collect` times out, the pending ticket remains
+active so the caller must collect that reply before sending another request.
 
-Only the internal worker receives EL1 privilege during task construction. It
-runs preemptibly using its task stack at EL1t; ordinary clients remain at EL0.
-The emulator uses a separate generated port copy with the existing privileged
-task extension. Current shared mappings enforce cooperative API ownership but
-do not isolate malicious tasks or memory corruption.
+Only the internal service worker receives Exception Level 1 (`EL1t`) privilege
+through `pvr_gpu_service_task_privileged`. Ordinary application clients run at
+`EL0`. In the integrated OS image (`SUNSTONE_A733_OS`), the worker stack is
+allocated as a guarded 4,096-word stack via `os_guarded_task_stack`, while
+standalone builds embed `worker_stack` directly inside `struct pvr_gpu_service`.
 
 ## Lifecycle transitions retain ownership until isolation
 
-| Operation | Required state and result |
+| Operation | Required state and behavior |
 | --- | --- |
-| STATUS | Any registered task obtains state, epoch, ownership, and component errors. |
-| OPEN | Claims an unowned cold or successfully stopped device and starts preparation. Acceptance does not mean firmware readiness. |
-| CLOSE | Only the owner of a ready device may begin bounded shutdown. Acceptance does not mean isolation has completed. |
+| `PVR_GPU_SERVICE_STATUS` | Any bound client reads current phase, epoch, ownership, and component error codes with zero timeout. |
+| `PVR_GPU_SERVICE_OPEN` | Claims an unowned `COLD` or `STOPPED` device, increments the epoch, prepares firmware memory, enables power, and starts firmware. Reopening a stopped compute queue requires the previous owner and matching closed epoch. |
+| `PVR_GPU_SERVICE_QUEUE_CREATE` | Creates the primary compute context on a `COLD` service and immediately starts the initial `OPEN` sequence. |
+| `PVR_GPU_SERVICE_RENDER_OPEN` | Opens a `COLD` service in render-only mode (client slot 0) when `SUNSTONE_GPU_RENDER=ON` and no raw compute context is pending. |
+| `PVR_GPU_SERVICE_QUEUE_ATTACH` / `DESTROY` | Attaches or destroys an additional independent raw compute context while the service is `READY` and idle. |
+| `PVR_GPU_SERVICE_RENDER_REPLAY` | Starts a recorded-frame or Vulkan render submission on a `READY` service when `SUNSTONE_GPU_RENDER=ON`. |
+| `PVR_GPU_SERVICE_PERFORMANCE` | Runs a live operating-point action (`HOLD`, `RATE`, `VOLTAGE`, `RELEASE`, or `READ`) from the pre-bound performance client slot when `PVR_GPU_PERFORMANCE` is compiled in. |
+| `PVR_GPU_SERVICE_CLOSE` | Only the session owner may close an idle `READY` device. Runs firmware idle and power-off handshakes, hardware idle checks, and platform isolation to reach `STOPPED`. |
+| `PVR_GPU_SERVICE_PARK` | Invokes the platform `park` callback after `STOPPED` to restore board rails and reach `PARKED` before OS shutdown. |
 
-OPEN assigns a fresh queue epoch and prepares initialization records, MIPS
-firmware mappings, code/data, boot parameters, and command queues. The worker
-then establishes platform power before starting the existing firmware startup
-controller. One absolute deadline covers preparation, power enable, startup,
-compatibility, and the health command. The platform enable operation must establish stopped
-power/reset ownership and the configured GPU clock, including after a reopen.
+An `OPEN` reply confirms that the worker accepted the request, not that the
+firmware is ready. The worker advances through `PUBLISHING` (when preparing a
+compute queue), `ENABLING` (asynchronous power-on and identity check),
+`STARTING` (MIPS boot), and `CHECKING` (compatibility, health check, and
+optional catalogue-level MMU cache flush) under one absolute deadline. When
+`config.executed` is set, as on the A733, the health check confirms execution
+by reading the firmware's executed-command counter because the open A733 firmware
+does not write a return word for the health command.
 
-Successful startup proceeds to compatibility and health checking. The service
-reports ready only after that controller completes its protocol. It continues
-polling with bounded event batches and retains the platform's event handler.
-The compute queue (`drivers/gpu/pvr_compute_queue.c`) provides its own job admission and completion
-protocol; the render replay of the compute queue has its own (`platform/a733/gpu_render.c`).
+Similarly, `CLOSE` begins bounded shutdown. The worker sends the firmware
+forced-idle and power-off handshakes, retires the command queue and control
+worker, polls local hardware idle registers, and calls platform isolation.
+Only after `STOPPED` is reached does the service release session ownership and
+allow a reopen with the next epoch. Calling `pvr_gpu_service_quiesce` from the
+OS shutdown supervisor seals new requests, drains or accounts for abandoned
+outputs, and drives `CLOSE` and `PARK` to completion before suspending the
+worker.
 
-CLOSE starts bounded shutdown. The worker performs both firmware power
-handshakes, retires normal queue/control access, checks idle/reset conditions,
-and calls platform isolation. Only successful completion releases the session
-owner. A stopped service can later OPEN the same reserved buffers with a new epoch.
-The isolation callback must block new GPU memory transactions and drain those
-already outstanding; requesting reset alone does not satisfy its contract.
+If a compute job misses its deadline, a Vulkan job hangs, or firmware delivers
+a restart request (`REQUEST_GPU_RESTART`, event 109) or context reset (event
+105), and `config.recovery_begin` is configured, the worker enters
+`RECOVERING`. It seals direct submission, masks SPI 63, runs an unacknowledged
+stop with full GPU soft-reset and platform power-off within
+`PVR_GPU_SERVICE_RECOVERY_STOP_US` (300 ms), posts `HANG` or `RESET` records to
+affected clients, increments the epoch, and restarts firmware within
+`PVR_GPU_SERVICE_RECOVERY_READY_US` (1 s). Any unrecoverable preparation,
+power, startup, control, clock, interrupt, or shutdown failure latches
+`PVR_GPU_SERVICE_FAILED`, masks SPI 63, aborts active controllers, and retains
+all ownership and backing memory with no further backend calls.
 
-Any preparation, enable, startup, control, clock, or shutdown failure retains
-the owner, buffers, and diagnostics. The service then answers requests without
-calling the backend again. It cannot automatically reopen a failed instance.
-Independent recovery must prove device quiescence before external reclamation.
-Task abandonment also retains resources.
+<a id="worker-pacing-measured-in-the-emulator"></a>
 
-The worker runs one bounded burst of controller steps before receiving each
-request. When a step makes progress without waiting for the device, the worker
-takes another step at once. A burst ends after 200 µs
-(`PVR_GPU_SERVICE_BURST_US`), when a step only waits for the device, or when a
-request or interrupt wake is queued. Progress means a change in the phase or step
-position of the startup, compatibility and health check, shutdown, queue,
-compute or render-replay state. The step position of a client ring
-includes its write cursor, so every command header and payload chunk written
-counts. OPEN preparation always counts as progress because it
-never wait for the GPU. When a burst ends with CPU work left, the worker takes
-a queued request without waiting or calls `taskYIELD()`, so tasks of its
-priority run and the work continues without a tick wait.
+## Worker bursts, waits, and statistics
 
-`taskYIELD()` does not run tasks below the worker's priority. Every GPU image
-runs the worker at priority 3 on core 0. The tasks below that priority that can
-run only on core 0 are:
+Before waiting for the next request, the worker executes a burst of controller
+steps as long as each step changes phase or progress state and no request or
+interrupt wake is queued. A burst stops after 200 µs
+(`PVR_GPU_SERVICE_BURST_US`). When CPU work remains after a burst, the worker
+checks the request queue without waiting and yields (`taskYIELD()`). After
+1 ms of consecutive CPU-only bursts (`PVR_GPU_SERVICE_CPU_RUN_US`), it pauses
+so lower-priority tasks on the same core can run. Only the fixed-size ring
+writes immediately preceding a queued-path compute kick
+(`pvr_compute_queue_submitting`) are exempt from that 1 ms pause.
 
-- Accelerator image (`apps/accelerators`): the GPU compute client and the NPU
-  runtime client, both at priority 2.
-- Display image (`apps/gpu-display`): none. Its render client (priority 2) has
-  no core affinity and can run on another core.
+Waiting behavior depends on whether the build uses the OS deadline backend
+(`SUNSTONE_A733_OS`) or the legacy tick-based standalone port.
 
-Once consecutive bursts with CPU work left have run for 1 ms
-(`PVR_GPU_SERVICE_CPU_RUN_US`), the worker blocks for one tick, so those tasks
-run for the rest of that tick. When none of them is ready, core 0 is idle for
-that tick. OPEN preparation, startup, the health check, cleanup and shutdown
-take these blocks.
+- **Integrated OS build (`SUNSTONE_A733_OS`).** The worker blocks on its
+  FreeRTOS task notification (`ulTaskNotifyTake` or
+  `sunstone_deadline_wait_until`) until a request, an interrupt, a power-domain
+  row wake, the earliest in-flight job or recovery deadline, or a persisted
+  hardware retry timestamp arrives. An idle `READY` service with routed
+  interrupts blocks indefinitely with no periodic timer and accumulates
+  `event_wakes`, `deadline_wakes`, `idle_wakes`, and `idle_wait_us` for the
+  shutdown receipt. [Owner waits](designs/gpu-owner-events.md)
+- **Standalone model builds.** Without `SUNSTONE_A733_OS`, the worker waits on
+  its request queue using tick timeouts. It waits 1 tick during transitional
+  phases or masked interrupts, up to 4 ms (`PVR_GPU_SERVICE_JOB_POLL_US`) or
+  the earliest job deadline while a job is in flight, 50 ms
+  (`PVR_GPU_SERVICE_IDLE_POLL_US`) when ready and idle without interrupt
+  callbacks, and `portMAX_DELAY` when idle with armed interrupts or in `COLD`,
+  `STOPPED`, `PARKED`, or `FAILED`.
 
-Only the ring writes before a kick are exempt from the 1 ms bound: a compute
-queue job between the end of its preparation and its kick
-(`pvr_compute_queue_submitting`). The queue's fixed command sizes bound that
-CPU work. While the exempt work runs, the
-tasks listed above do not run on core 0. Its board time is not measured; it is
-a board item in the [runtime design](designs/gpu-runtime.md).
-
-Hardware waits shorter than 50 µs (`A733_GPU_SPIN_US`) end inside a step.
-Startup waits on the clock for its two 3 µs delays and re-reads the firmware
-readiness word for up to 50 µs. Shutdown re-reads each idle register and each
-power acknowledgement for up to 50 µs. The power controller runs its register
-steps back to back, waits on the clock for its 1 µs settling delay and re-reads
-the power-domain acknowledgement for up to 50 µs. Each re-read budget starts at
-the first read of its step. Each delay waits until the clock passes its start
-by more than the delay, because the board clock rounds down to whole
-microseconds. A step returns to the worker for a longer wait. A wait whose
-clock shows no advance for 1,024 consecutive samples
-(`A733_GPU_SPIN_STALLED_READS`) also returns to the worker without advancing
-the step, instead of holding the worker inside that step. On the A733 the
-FreeRTOS tick comes from the same counter as this clock, so a stopped counter
-also stops the tick.
-
-When no step is ready, the worker has one wait:
-
-- Enabling power, preparing, starting, checking, cleaning or stopping: one tick.
-- Ready with a masked event batch: one tick.
-- Ready with a compute job in flight: until the earliest deadline of that
-  work or 4 ms (`PVR_GPU_SERVICE_JOB_POLL_US`), whichever is earlier. A
-  compute job contributes its own deadline, which a later refused request
-  cannot change. An interrupt or request wakes the
-  worker sooner. The 4 ms bound completes a job after a lost interrupt and in
-  an image without interrupt callbacks.
-- Ready and idle with armed interrupt delivery: until a request or interrupt.
-- Ready and idle without interrupt callbacks: 50 ms
-  (`PVR_GPU_SERVICE_IDLE_POLL_US`), so firmware events that arrive without a
-  job, such as statistics updates, are drained. When idle power-off is
-  implemented, this wait becomes its 50 ms delay before parking and the
-  constant is replaced.
-- Cold, stopped or failed: until a request.
-
-A missed job deadline therefore fails the service within
-one tick of the deadline. Completion and deadlines advance without client
-status polling. Scheduling delays and callback duration can extend the actual
-interval.
-
-All composed components sample time through one worker-owned monotonic clock
-(`pvr_gpu_service_now`). It records the latest sample of any component and
-refuses a backward sample before the caller performs I/O. The service therefore
-does not compare the private time records of its controllers, compute job or
-render rings. Each component still samples again after a bounded operation to
-detect a late completion against its own deadline.
-
-The control worker forwards firmware statistics updates (type 107) to a
-service-owned [event dispatcher](gpu-events.md). The service adds each signed
-adjustment to a per-session counter in `statistics`; the counters restart at
-zero on each OPEN. Other event types reach the platform handler as before.
+All composed controllers sample time through one worker-owned monotonic clock
+(`pvr_gpu_service_now`), which rejects any backward sample before hardware I/O.
+The worker also owns a single-entry [event dispatcher](gpu-events.md) for
+firmware statistics updates (`UPDATE_STATS`, event 107), applying signed
+adjustments for process ID 0 to six per-session counters in `s->statistics`
+that reset to zero on every `OPEN`. Other firmware events route to the render
+owner, compute queues, or the platform event callback.
 
 ## Power enable can advance without blocking service requests
 
-The platform selects either one bounded synchronous `enable` callback or the
-paired asynchronous `power.begin` and `power.poll` callbacks. Initialization
-refuses missing pairs or both interfaces together. Both use the common platform
-context and monotonic clock.
+A platform supplies either one synchronous `enable` callback or the paired
+asynchronous `power.begin` and `power.poll` callbacks (never both). With
+asynchronous power enabled, as on the A733, `OPEN` enters `ENABLING` after
+preparing firmware buffers. The worker calls `power.begin` once with the
+absolute `OPEN` deadline and then calls `power.poll` once per worker advance.
+`STATUS` requests continue to receive replies while power sequencing is in
+progress, while `CLOSE` returns `BUSY` until the device reaches `READY`.
+Interrupt delivery stays masked until firmware startup and health checks
+finish. Any power failure or deadline expiry latches `FAILED` and retains all
+partially acquired resource leases.
 
-After firmware-buffer preparation, asynchronous enable enters `ENABLING`.
-The begin callback receives the absolute OPEN deadline. Each worker advance
-then performs one power poll. A pending result leaves the worker available for
-STATUS requests; CLOSE remains busy until the device is ready. Interrupt
-delivery remains masked during power sequencing.
+## Verification scope
 
-The worker checks time before and after each poll. Firmware startup begins only
-after successful power completion within the deadline. A power callback failure
-or deadline violation retains session ownership and every partial resource
-acquisition. The service performs no later power callback. Independent recovery
-must reconcile the backend's retained state before it can be discarded.
+Board runs on ports 3-1 and 3-3 exercise the full integrated OS service across
+compute queues, Vulkan rendering, live operating-point changes, injected
+timeout recovery, and normal and failure retirement. See
+[GPU status](status/gpu.md) and [docs/evidence/gpu-owner-events.jsonl](evidence/gpu-owner-events.jsonl).
 
-The `gpu-power-service-model` target connects this interface to the actual
-[bounded A733 power controller](gpu-power.md). Its clocks, power-domain registers,
-and resource leases are modeled. The successful lifecycle case covers power-on,
-firmware startup, shutdown, release, and reopen under a new owner. Separate
-cases cover an unacknowledged power-domain request and failure after resource
-admission. STATUS remains available while power is pending, and expiry occurs
-without further client requests. Both failures retain the lease before any
-firmware startup or publication.
+Host models in `checks/event-gpu.py`, `checks/event-gpu-nospin.py`,
+`checks/event-gpu-peer.py`, `checks/os-gpu-quiesce.py`, and
+`checks/gpu-performance.py` verify notification ordering, deadline races,
+transport-lock contention, and quiesce behavior on linked service code.
 
-Three asynchronous cases passed. One lifecycle case with the
-[native memory adapter](gpu-memory.md) also passed through synchronous enable.
-Evidence is in `~/.cache/sunstoneos/evidence/gpu-power-service-20261016/`.
-These checks do not exercise the native PMIC backend, physical power, GPU
-firmware instructions, or device isolation.
-
-The [native platform binding](gpu-platform.md) now connects resource admission
-to the power controller and supplies shared FreeRTOS locks. Contention remains
-pending before the controller's acquisition callback. A board backend must
-forward these operations through the service's common context. Cold clock/regulator
-initialization and physical qualification remain required.
-
-## Emulator evidence covers integration and retained failure
-
-The [fixture](../checks/pvr-gpu-service.c) connects the actual firmware builders,
-queue transport, startup, control, shutdown, and service to a software device
-model. It embeds the pinned firmware as an immutable build input but does not
-execute its instructions. Its GPU clock value is synthetic.
-
-The focused check verifies:
-
-- EL0 clients, an EL1t worker, preemption during a backend callback, and worker
-  migration between the two emulator cores.
-- Copied requests, deterministic reply timeout, pending-ticket preservation,
-  duplicate-collection refusal, and rejection of an unregistered caller.
-- Session ownership, refusal of another client's close/open requests, successful
-  shutdown, fresh epochs, and transfer of ownership on reopen.
-- Preparation of all reserved firmware resources, health readiness, and one
-  synthetic known event serviced without a client request.
-- Seven statistics updates, including a negative adjustment, applied to the
-  service counters without reaching the platform handler while the session
-  stays ready.
-- Autonomous startup and shutdown expiry, a control callback failure after
-  readiness, retained owners, and no backend calls after each terminal failure.
-- Refusal of cross-component CPU and physical allocation aliases, and intact
-  guard pages around all twenty-two backing allocations.
-
-One compiled executable supports three distinct failure cases. The first also
-covers successful lifecycle transitions and ownership transfer; the other two
-reach shutdown and control failure independently. Each has a ten-second host
-limit. The no host check changes only the initialized
-fixture-selection word in derived ELF files and verifies the reported case.
-
-A freestanding implementation supplies the compiler-generated `memmove`
-operation; overlapping copies in both directions, self-copy, and a zero-length
-copy pass in the integration fixture. No performance measurement has occurred.
-The model does not
-qualify physical coherency, interconnect behavior, interrupt delivery, firmware
-publication, or isolation. The synthetic event handler does not implement
-resource-specific firmware requests.
-
-Evidence is retained under `~/.cache/sunstoneos/evidence/gpu-service-20261016/`,
-including source identities, commands, logs, derived images, and stack reports.
-The executable SHA-256 is
-`85d1deb7d67d89ac7c1f6ac9a524ae93a1fa20251c63713512523c74cbf229d2`.
-That recorded build's code/constants occupy 202,104 bytes, including the 131,072-byte firmware
-input. It has four initialized data bytes and 684,496 bytes of BSS/reserved
-stacks. The service object occupies 41,832 bytes, including its 32 KiB worker
-stack. The worker's compiler-reported frame is 224 bytes; called functions add
-their own frames. Physical stack use remains unmeasured.
-
-## Worker pacing measured in the emulator
-
-The service fixtures report two kinds of figures. Latency figures count 1 ms
-scheduler ticks, either between a reply and a phase or with at least one worker
-callback. Worker CPU time that crosses a tick boundary counts like a wait in
-them. Pacing figures come from the worker's own counters: the timed waits it
-begins and those that expire without a request or interrupt wake, each counted
-in READY and in the other phases, and the tick blocks of long CPU runs. The
-fixtures observe phases by reading the service state, without requests that
-would wake the worker. The device models answer every hardware wait at once,
-so the figures measure pacing overhead, not GPU time. Only the interrupt model
-delivers GPU interrupts.
-
-| Latency | One tick per poll | One wait |
-| --- | --- | --- |
-| Ticks from OPEN reply to READY, synchronous power | 5 | 2 |
-| Ticks from OPEN reply to READY, power controller | 34 | 2 |
-| Ticks from CLOSE reply to STOPPED, power controller | 10 | 1 |
-| Ticks with worker activity in 200, ready and idle | 200 | 4 |
-
-The first column is the service that polled every tick. The second column
-held in each of three runs of the service and power-controller fixtures
-(measured on 2026-10-22; a compute fixture of the removed fixed compute
-service added three more rows).
-
-The service fixtures assert these worker counters:
-
-- OPEN to READY: 0 timed waits, with synchronous power and with the power
-  controller. A step of the compatibility and health check counts as progress,
-  so the check needs no tick wait.
-- CLOSE to STOPPED: 0 timed waits.
-- Ready and idle without interrupt callbacks: 4 expired waits in 200 ticks,
-  about 20 per second.
-- Ready and idle with armed interrupt delivery, in the interrupt model: 0 timed
-  waits in 20 ticks.
-
-The idle assertions allow one wait either way, because the measuring
-window can split one wait period. Without interrupt delivery, a job completes
-up to 4 ms after its fence instead of within one tick; with interrupt delivery
-the interrupt wakes the worker at once.
-
-The longest run of CPU-only bursts outside the ring writes before a kick
-lasted 1.5 to 2.3 ms in the service fixtures. A run is checked against the 1 ms bound after each
-burst. A burst ends only between steps, and a run includes time that tasks of
-the worker's priority used after each yield, so a run can exceed the bound by
-one burst, its last step and that time. Service case 1, which opens the service three times, blocked for a tick
-four times.
-
-Logs and the hashes of the measured executables are under
-`~/.cache/sunstoneos/evidence/gpu-runtime-pacing-texture-20261022/`; the
-one-tick column comes from
-`~/.cache/sunstoneos/evidence/gpu-runtime-pacing-20261022/`.
-No board measurement exists; unpark wall-clock time, the length of CPU-only
-runs, the CPU time from admission to kick and
-interrupt-driven completion remain board items in the [runtime design](designs/gpu-runtime.md).
-
-Reproduce only after relevant inputs change, using the configured toolchain:
+The standalone QEMU fixtures in `cmake/gpu.cmake` and `cmake/gpu-irq.cmake`
+(`gpu-service-model`, `gpu-memory-model`, `gpu-power-service-model`, and
+`gpu-irq-model`, all built from [checks/pvr-gpu-service.c](../checks/pvr-gpu-service.c)
+or [checks/pvr-gpu-irq.c](../checks/pvr-gpu-irq.c)) remain buildable with the
+pinned firmware to test the tick-based standalone path, EL0/EL1 privilege
+separation, core migration, statistics updates, guard pages, and worker pacing
+counters.
 
 ```sh
 cmake -S . -B ~/.cache/sunstoneos/build/qemu-virt \
   -DSUNSTONE_GPU_FIRMWARE="$HOME/.cache/sunstoneos/sources/gpu/imagination-firmware/powervr/rogue_36.56.104.183_v1.fw"
 cmake --build ~/.cache/sunstoneos/build/qemu-virt --target gpu-service-model -j 8
-python3 no host check \
-  --elf ~/.cache/sunstoneos/build/qemu-virt/gpu-service-model.elf \
-  --qemu ~/.cache/sunstoneos/host/usr/bin/qemu-system-aarch64 \
-  --nm /usr/lib/llvm-21/bin/llvm-nm \
-  --output ~/.cache/sunstoneos/evidence/gpu-service-local
 ```
 
-Use `--cases` to select affected cases when existing evidence covers the others.
-For asynchronous power integration, build `gpu-power-service-model` and select
-cases `1 5 6` with that executable. Case 5 exercises power-domain timeout; case 6
-exercises partial acquisition failure.
-The next implementation work is the board backend: reserved allocations and
-native memory integration, power/reset/isolation services, resource-specific events, and
-physical interrupt delivery. Watchdog recovery remains a prerequisite for new
-peripheral access.
+Historical standalone QEMU pacing results (showing the reduction from 34 ticks
+to 2 ticks from `OPEN` reply to `READY` and from 200 to 4 active ticks per 200
+idle ticks when moving from per-tick polling to single-wait pacing) and removed
+host check outputs are recorded in [evidence/gpu-service.jsonl](evidence/gpu-service.jsonl)
+and `~/.cache/sunstoneos/evidence/gpu-service-20261016/`. Quiet-phase wake
+rates and hardware WFI residency on the board remain unmeasured.
 
-The recorded results of the removed host checks are in [the evidence record](evidence/gpu-service.jsonl).
+[Earlier build fingerprints](https://github.com/pedapudi/sunstoneos/blob/7bd3ae1502b776485888e421ce587101cc46583e/docs/gpu-service.md#L243-L248)

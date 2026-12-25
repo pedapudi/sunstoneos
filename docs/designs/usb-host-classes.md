@@ -10,6 +10,8 @@ The pinned vendor board device tree selects the USB2 controller's host role, its
 
 The host classes use the Type-C, clock, rail, and power-domain providers and change no supply voltage or clock operating point. USB2 runs on the vendor reference clocks, which are the 24 MHz reference, microframe, and suspend clocks alongside the 480 MHz PERI0 branch divided by four for replacement PIPE clocking. Routing evidence and source pins live in [USB host support](../usb2-host.md), [Type-C power](../typec.md), and [cold USB preparation](../usb-platform.md).
 
+<a id="class-code-uses-the-existing-host-stack"></a>
+
 ## Class code builds on TinyUSB and native adapters
 
 TinyUSB supplies USB host enumeration, multi-tier hub handling, HID, Mass Storage Class (MSC), and CDC serial control protocols. The pinned CDC driver supports ACM, CP210x, CH34x, FTDI, and PL2303 bridges. Its first-in, first-out (FIFO) receive path is adapted by `drivers/usb/host/serial-source.py` to expose controller-owned Direct Memory Access (DMA) buffers directly and strip two-byte FTDI status headers per USB packet. Because TinyUSB provides no video, audio, Ethernet, or CAN host classes in the pinned tree, SunstoneOS implements native host class drivers for UVC, USB Audio Class 1.0 (UAC1) microphones, CDC Ethernet Control Model (ECM), and `gs_usb` CAN adapters using the USB class specifications and Linux kernel drivers as development references.

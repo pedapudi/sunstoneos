@@ -5,7 +5,7 @@ This guide describes the current native Universal Serial Bus (USB) host operatin
 ## Bench wiring checklist
 
 - Keep TYPEC16 connected to the development host for board power, Allwinner FEL boot mode, and the USB0 console and result channel.
-- Attach USB host peripherals to TYPEC24 (the USB-C and DisplayPort connector). When testing multiple devices or a load above the default 500 mA USB 2.0 budget, use a separately powered high-speed USB2 hub with verified upstream backfeed protection so the hub supply covers the hub, webcam, and peripherals together.
+- Attach USB host peripherals to TYPEC24 (the USB-C and DisplayPort connector). If the peripheral loads exceed the [available bus power](usb2-host.md), use a separately powered high-speed USB2 hub with verified upstream backfeed protection so the hub supply covers the hub, webcam, and peripherals together.
 - For Human Interface Device (HID) tests, connect a boot keyboard or mouse (directly or through a hub) and press keys during the observation window.
 - For serial tests, connect a supported Communications Device Class Abstract Control Model (CDC ACM), CP210x, CH340/341, FT232/2232, or PL2303 device. For external Universal Asynchronous Receiver-Transmitter (UART) loopback or 1 Mbaud tests, match logic voltage levels and share ground. Never connect RS-232 voltages directly to TTL UART pins.
 - For camera tests, connect a USB Video Class (UVC) webcam supporting 640 by 480 YUYV (4:2:2 packed YUV) or 1920 by 1080 Motion JPEG (MJPEG). Leave header pin 36 (PD2) undriven when running the `usb-webcam` real-time control mode.
@@ -63,3 +63,5 @@ Before launching a modified USB image on hardware, run the host sanitizer suites
 Host tests pin public device descriptors and traffic captures outside tracked source in [usb-hid-sources.json](usb-hid-sources.json), [usb-serial-sources.json](usb-serial-sources.json), [usb-serial-traffic-sources.json](usb-serial-traffic-sources.json), and [usb-uvc-sources.json](usb-uvc-sources.json).
 
 Physical runs preserve microSD cards unless explicitly released as scratch media. After a fault that leaves USB state retained, the coordinator supervises recovery. Remove all board power and disconnect every external hub and accessory supply. Then restore FEL access on TYPEC16 and verify the same board’s identity.
+
+[Historical image hashes](https://github.com/pedapudi/sunstoneos/blob/7bd3ae1502b776485888e421ce587101cc46583e/docs/usb-host-images.md#L64-L162)

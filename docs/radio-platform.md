@@ -85,3 +85,5 @@ An optional 56-byte `struct a733_radio_bluetooth_stop` contract separately autho
 ## Host and board validation
 
 Host sanitizer composition (`docs/evidence/radio-platform.jsonl`) verifies resource acquisition, power/reset settling delays, single-borrower and forged-token refusal, wrong-voltage refusal, and register-mutex retention. [checks/radio-native-clock.py](../checks/radio-native-clock.py) verifies the native AArch64 clock-write callback across 24 instruction-level cases. Board results for enumeration, 200 MHz SDR104 tuning, and shutdown readbacks live in `docs/evidence/radio.jsonl` (`tools/evidence.py table radio`).
+
+[radio build rules](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/misc/sunxi-rf/Makefile) · [sunxi-bluetooth.c](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/misc/sunxi-rf/sunxi-bluetooth.c) · [sunxi-rfkill.c](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/misc/sunxi-rf/sunxi-rfkill.c)

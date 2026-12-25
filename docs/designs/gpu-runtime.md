@@ -1,306 +1,226 @@
 # Design: concurrent GPU sessions, recovery and power management
 
-Status: partly implemented. Worker pacing and explicit PARK are implemented and host-modeled; explicit healthy mimus CLOSE/reopen and its thermal caller are implemented and model-checked ([gpu-mimus-service.md](../gpu-mimus-service.md)); the shared compute clients, fault recovery and the retained-close lifecycle are in [the compute queue design](gpu-compute-queue.md). Concurrent render and compute sessions with range classes, display hand-off, automatic idle parking, firmware loading from the FAT volume and the budget rows below remain open. Firmware events and failure classes are in [gpu-recovery.md](../gpu-recovery.md); service measurements are in [gpu-service.md](../gpu-service.md).
+This architectural design covers multi-session GPU runtime goals, worker
+pacing, memory classes, recovery, and future power and firmware features.
+Several parts of this design are implemented and board-demonstrated today
+through newer dedicated subsystems.
 
-The design has two isolated sessions with jobs in flight together, interrupt completion, buffer hand-off by ownership state, a reset bounded by a job deadline, firmware loaded from the FAT volume and idle power-off. It depends on the memory architecture design (`docs/designs/memory-architecture.md`) for `device_memory_set_state()`, the holder rule and the 2 MiB-aligned `gpu` class.
+- **Implemented and board-demonstrated.** Worker pacing, event-driven owner
+  waits ([gpu-owner-events.md](gpu-owner-events.md)), explicit `PARK` and
+  healthy `CLOSE`/reopen ([gpu-mimus-service.md](../gpu-mimus-service.md)),
+  shared and independent compute contexts with direct submission and timeout
+  recovery ([gpu-compute-queue.md](gpu-compute-queue.md),
+  [gpu-fast-path.md](gpu-fast-path.md)), 1008 MHz / 960 mV default and
+  600 MHz / 800 mV live clock switching ([gpu-vendor-default.md](gpu-vendor-default.md),
+  [gpu-performance.md](gpu-performance.md)), and offscreen Mesa Vulkan graphics
+  ([gpu-vulkan-on-board.md](gpu-vulkan-on-board.md)).
+- **Still open future work.** Zero-copy display scanout hand-off with
+  vertical-blank (vblank) lease return, automatic idle power-off after a 50 ms
+  idle timeout, loading the PowerVR firmware binary from the FAT32 card volume
+  instead of embedding it in the OS image, and the remaining open budget rows
+  below.
+
+Firmware failure classes are documented in [gpu-recovery.md](../gpu-recovery.md),
+and current service mechanics are in [gpu-service.md](../gpu-service.md). The
+memory-class parts of this design depend on `device_memory_set_state()`, the
+single-holder rule, and the 2 MiB-aligned `gpu` memory class defined in
+[memory-architecture.md](memory-architecture.md).
 
 ## Data flow and ownership
 
-The service worker alone touches GPU registers, firmware queues and client
-rings, so no register sequence needs a cross-core lock. It is the only lease
-holder: it alone calls `device_memory_set_state()` and maintains cache lines.
+In the multi-session runtime model, the GPU service worker owns hardware
+registers, firmware queues, and per-session state transitions, while the
+integrated OS compute queue also admits a lock-guarded direct submission path
+for raw compute jobs ([gpu-fast-path.md](gpu-fast-path.md)). For future
+combined render-and-display sessions, the target ownership contract is
+described below.
 
-- **Sessions** are fixed by the image configuration. The display renderer's
-  session has one render job in flight; the mimus session has one compute
-  context and two job slots. A static assertion allows one render session,
-  because the free-list owner holds one set of lists. Each session has its
-  own GPU page catalogue, a firmware timeline word and a job deadline
-  `max_job_us` (100 ms for display; for mimus, set from its largest measured
-  layer) that applies to every job. Every buffer is a lease acquired at open.
-- **Slots** are CPU (lent to the client) or DEVICE. The submit message orders
-  the client's writes before the worker's clean; the completion message
-  orders the worker's invalidate before the client's reads.
-- **Submit** is a 32-byte message: session, slot, written input bytes, a flag
-  for an output range written while CPU, sequence. The worker checks it,
-  cleans, writes the ring, submits one KICK and replies ACCEPTED or a refusal.
-- **Completion** is one message per job: sequence, result, error. OK or RESET
-  returns the slot to CPU; LOST leaves it DEVICE for the boot. The reply
-  carries no output words; EL1 clients read output in place.
-- **EL0 clients** register buffers at open, because device pools have no EL0
-  mapping, and the worker copies each buffer with one `memcpy`. At an
-  assumed 1 GB/s, 256 KiB delays the render session by about 0.26 ms, 1.6% of
-  a 60 Hz frame.
-- **Display hand-off.** After completion, a device-only render target (class
-  (c) below) in a scanout format passes to the display owner as a physical
-  span, with no maintenance or copy, and its lease enters a DISPLAY state.
-  The display owner returns it after the next frame latches at vblank. While
-  it is DISPLAY, the worker refuses to render into it, close and reset leave
-  it out of PENDING_RELEASE, and release waits for both an acknowledged stop
-  and the return.
-- **Close** is refused while the session has jobs in flight. It cleans up the
-  session's firmware contexts (retrying CLEANUP_BUSY up to the close
-  deadline), invalidates its translations with the existing MMU cache command
-  and marks its leases PENDING_RELEASE. They are released when a later park
-  or reset reaches STOPPED through the acknowledged handshake.
+- **Sessions.** Each session owns its own GPU page catalogue, firmware timeline
+  word, and per-job deadline `max_job_us` (for example, 100 ms for display
+  rendering). Every buffer is a memory lease acquired at session open. A static
+  limit allows one render session when the free-list owner holds one set of
+  parameter free lists.
+- **Buffer slots.** Each slot alternates between `CPU` (accessible to the
+  client) and `DEVICE` (owned by the GPU). Submitting a job orders client CPU
+  writes before cache cleaning, and completing a job orders cache invalidation
+  before client reads.
+- **Submit and completion messages.** In the message-based design, a 32-byte
+  submit message carries session, slot, written input byte count, a flag
+  indicating whether the CPU wrote the output range, and a sequence number.
+  Completion returns sequence, result (`OK`, `RESET`, or `LOST`), and error
+  without copying output payload bytes, so `EL1` clients read outputs in place.
+  Unprivileged `EL0` clients either use mapped shared leases or register
+  buffers for single-copy transfer (at 1 GB/s, copying 256 KiB adds roughly
+  0.26 ms, or 1.6% of a 60 Hz frame).
+- **Display hand-off (open).** After rendering completes into a device-only
+  scanout target, the physical span passes to the display owner with no CPU
+  cache maintenance or byte copy and its lease enters `DISPLAY`. The display
+  owner returns the lease after the next frame latches at vblank. While a
+  target is in `DISPLAY`, the GPU worker refuses to render into it, and close
+  or reset waits for both an acknowledged GPU stop and display return before
+  releasing the backing pages.
+- **Close.** Closing a session is refused while jobs remain in flight. Close
+  cleans up firmware contexts (retrying `CLEANUP_BUSY` until the close
+  deadline), invalidates GPU translations with an MMU cache flush command, and
+  marks leases `PENDING_RELEASE` until a subsequent stop or reset reaches
+  `STOPPED`.
 
 ## Interrupts and worker pacing
 
-The GPU interrupt (SPI 63, INTID 95) is routed to the worker's core. The
-existing handler masks it and queues one coalesced wake. The worker drains
-the firmware-to-host queue (FWCCB), reads each busy session's timeline,
-completes advanced jobs and rearms.
+GPU Shared Peripheral Interrupt (SPI) 63 (`INTID 95`) is routed to the service
+worker's core (CPU0). When the fast path is active for compute jobs, the
+interrupt handler acknowledges the firmware event register, acquires completed
+timelines, and wakes waiting clients directly without waking the worker when
+the firmware event queue (FWCCB) is empty. Otherwise, it masks SPI 63 and wakes
+the worker to drain FWCCB, check timelines, and rearm the interrupt.
 
-The worker has one wait. It blocks until the earliest deadline of the work in
-flight, a request or interrupt wake, or a 4 ms bound while a job, render or
-free-list operation is in flight. The deadline of the latest client request
-counts only while its job or render is in flight; a free-list operation uses
-its own deadline. With nothing in flight it blocks 50 ms and then parks;
-parked, it blocks without a timeout. The 4 ms bound covers a lost interrupt
-until SPI 63 delivery is qualified, and completes jobs in an image without
-`platform/a733-smp-cached/irq_table.c`. `pvr_gpu_service.c` has no per-tick mode. An image without interrupt
-callbacks wakes every 50 ms when idle (`PVR_GPU_SERVICE_IDLE_POLL_US`) to
-drain unsolicited FWCCB events, and an image with armed delivery blocks without
-a timeout. Automatic idle parking would use that 50 ms as the park delay.
+In the integrated OS image (`SUNSTONE_A733_OS`), the worker blocks on its
+FreeRTOS task notification until a request, interrupt, power-domain wake,
+persisted hardware retry timestamp, or earliest in-flight job deadline arrives
+([gpu-owner-events.md](gpu-owner-events.md)). In standalone builds without the
+OS deadline backend, the worker waits up to 4 ms (`PVR_GPU_SERVICE_JOB_POLL_US`)
+or the earliest job deadline while work is in flight, 50 ms
+(`PVR_GPU_SERVICE_IDLE_POLL_US`) when idle without interrupts, and indefinitely
+when idle with armed interrupts. Future automatic idle parking would reuse that
+50 ms idle window as the park delay.
 
-Start, stop and job preparation are paced by the hardware:
+Controller waits and worker bursts are bounded so GPU preparation cannot starve
+other tasks on CPU0.
 
-- A 3 µs `DELAY` step in `pvr_gpu_start.c` waits on the counter inside the
-  step; register writes and fences run back to back. The board clock reports
-  whole microseconds rounded down, so a delay ends when the clock passes its
-  start by more than the delay.
-- A register `POLL` in `pvr_gpu_stop.c`, the readiness-byte read and a
-  firmware acknowledgement re-read for up to 50 µs from their first read, then
-  return AGAIN. The worker then waits one tick, as section 1.3 of
-  performance-architecture.md allows for a hardware wait of a tick or more.
-- The power controller in `a733_gpu_power.c` runs its register steps back to
-  back in one poll. It waits on the clock for the 1 µs settling delay and
-  re-reads the PCK acknowledgement for up to 50 µs from its first read. The
-  platform binding in `a733_gpu_platform.c` still runs the PMIC health check
-  before each power poll and before it reports the GPU on.
-- The three controllers share one in-step wait (`include/a733_gpu_spin.h`):
-  the 50 µs re-read bound and a stall rule. A wait whose clock shows no advance
-  for 1,024 consecutive samples returns AGAIN without advancing its step,
-  instead of holding the worker inside it. The FreeRTOS tick comes from the
-  same counter as this clock, so a stopped counter also stops the tick.
-- The worker repeats progressing steps for up to 200 µs per burst (the USB0
-  bound) in place of 16 steps. A step of the compatibility and health check
-  counts as progress, and so does each command header or payload chunk written
-  to a client ring. With CPU work left, it checks the request queue without
-  waiting and calls `taskYIELD()`. After 1 ms of such bursts it blocks for one
-  tick, so tasks below its priority on core 0 (the GPU, NPU, PMIC and USB
-  clients at priority 2) still run during long preparation or disposal. Core 0 is idle for that tick when none is ready.
-- Only the ring writes before a kick are exempt from the 1 ms bound: a compute
-  job from admission to its kick and a render from geometry formatting to its
-  kick. No tick wait lies between a request and its kick. The fixed submission
-  sizes bound that CPU work: at most 4,096 input bytes and 368 bytes of ring
-  commands per compute job; 200 bytes of geometry and 616 bytes of fragment
-  commands per render. Work that grows with the frame takes the block: texture
-  preparation before geometry formatting (about 8 MB of guard and poison
-  writes with cache cleaning at 1920x1080), and the cache invalidation and
-  output check after the kick. A TEXTURE submission can therefore see tick
-  blocks before its kick. The tasks below the worker's priority on core 0
-  wait for the exempt work. A
-  shorter wait for them, without a tick wait on the submit path, would lower
-  the worker to priority 2 around its yield; that needs `vTaskPrioritySet`,
-  which the shared FreeRTOS configuration does not enable.
+- **Hardware waits.** In the integrated OS build, `pvr_gpu_start.c`,
+  `pvr_gpu_stop.c`, and `a733_gpu_power.c` sample pending hardware predicates
+  once and yield back to the worker with a 50 µs retry timestamp
+  ([gpu-owner-events.md](gpu-owner-events.md)). Legacy standalone builds use
+  bounded in-step counter waits (`include/a733_gpu_spin.h`) capped at 50 µs
+  (`A733_GPU_SPIN_US`) and 1,024 stalled clock reads
+  (`A733_GPU_SPIN_STALLED_READS`).
+- **Burst and CPU-run bounds.** The worker repeats progressing steps for up to
+  200 µs per burst (`PVR_GPU_SERVICE_BURST_US`). When CPU work remains after a
+  burst, it checks the request queue without blocking and calls `taskYIELD()`.
+  After 1 ms of consecutive CPU-only bursts (`PVR_GPU_SERVICE_CPU_RUN_US`), the
+  worker pauses for 1 ms (or one tick in standalone builds) so lower-priority
+  tasks on CPU0 can run. Only the fixed-size ring writes before a queued
+  compute kick (`pvr_compute_queue_submitting`) are exempt from that 1 ms pause.
 
 ## Memory placement and cache policy
 
-Each session range is classed at open by CPU access:
+Ranges are classified by CPU access pattern to minimize cache maintenance.
 
-| Range | Placement | CPU maintenance |
+| Range class | Placement | CPU cache maintenance |
 | --- | --- | --- |
-| (a) CPU-written input: vertices, indices, texture uploads, compute input | `gpu` class, write-back | Clean the written bytes at submit |
-| (b) CPU-read output: compute results, evidence readback | `gpu` class, write-back | Invalidate the bytes the client reads at completion; clean and invalidate at submit only when the submit flag says the client wrote it |
-| (c) Device-only: depth and stencil, parameter buffers, a scanout render target | `gpu` class, write-back | Clean and invalidate once at session open |
-| Firmware queues, rings, timelines, runtime configuration, system-init page | `uncached` pool (attribute `0x44`) | None; barriers only |
-| Firmware code, data, MIPS page table (buffers 0–2, 139,264 bytes) | write-back (`0xff`) | Invalidate at each stop; clean and invalidate at start only after a CPU write |
-| GPU page tables | write-back | Cleaned once after construction |
+| (a) CPU-written input (vertices, indices, textures, compute input) | `gpu` class, write-back | Clean written bytes at submit |
+| (b) CPU-read output (compute results, readback) | `gpu` class, write-back | Invalidate read bytes at completion (and clean-invalidate at submit if CPU dirtied it) |
+| (c) Device-only (depth/stencil, parameter buffers, scanout render targets) | `gpu` class, write-back | Clean and invalidate once at session open |
+| Firmware queues, rings, timelines, runtime config, system-init page | `uncached` pool (MAIR `0x44`) | None, barriers only |
+| Firmware code, private data, MIPS page table (buffers 0–2, 139,264 bytes) | Write-back (MAIR `0xff`) | Invalidate at stop, clean and invalidate at start after CPU write |
+| GPU page tables | Write-back | Clean once after construction or edit |
 
-Class (b) assumes the firmware advances a timeline only after the job's
-writes, including system-level-cache contents, reach the point of coherency.
-The pinned board driver documents per-job device cache flushing and orders
-each task before its timeline UPDATE
-([gpu-compiled-programs.md](../gpu-compiled-programs.md) cites both).
+Class (b) relies on firmware advancing a timeline word only after GPU writes,
+including System-Level Cache (SLC) lines, reach the Point of Coherency (PoC).
+Board coherence runs in [gpu-slc-coherence.md](gpu-slc-coherence.md) confirm
+this visibility for cached compute and Vulkan buffers on the A733.
 
-**Compute output guard.** Each compute job fills its output region with
-guard and poison words, then cleans and invalidates the output page. Only the
-fixed evidence programs compare results with known values, so only they
-detect a job that wrote no output. The fill is to become a session option set by
-the evidence images (`apps/gpu-finite`, `apps/gpu-program`, the accelerator
-evidence mode), where the result check in `pvr_compute_job.c` still runs.
-Production sessions such as mimus skip it; their validation image compares
-output with a reference.
-
-**GPU MMU isolation.** Each session's catalogue maps only its own leases, with
-2 MiB GPU pages where the aligned page lies inside the lease
-([gpu-vm.md](../gpu-vm.md)). Admission checks each span once
-(`device_memory_describe`, `a733_extent_within`). The per-access `AT` in
-`mapped()`, `output_span()`, `device_page()` and `io_span()` is redundant
-because an admitted span's CPU mapping changes only through
-`device_memory_set_state()`, which only the worker calls and which reruns the
-mapping check for that lease; the platform pins every other mapping. That
-removal waits for the memory architecture design. Each free-list grow or
-reconstruction batch gets one `a733_extent_within` against the render
-session's pool. A planned host check, `checks/gpu-session-isolation.c`, asserts
-each catalogue entry, free-list entry and command address against its
-session.
-
-## Synchronization across cores
-
-- **Requests** use FreeRTOS queues. A client waits for each reply before its
-  next request and has at most two jobs in flight, so the worker owes it at
-  most two completions and one reply; each reply queue holds three. A post
-  that still fails makes that session LOST.
-- **Single writer.** A client writes only bytes of its CPU slots; the worker
-  writes everything else.
-- **Placement.** The worker runs on the A55 core named in the INTID 95 route,
-  so the handler wakes it without an inter-processor interrupt.
+Each GPU virtual address space maps only its own leases, using 2 MiB GPU pages
+where aligned extents allow ([gpu-vm.md](../gpu-vm.md)). Validating CPU
+mappings once at admission and lease state changes avoids repeating `AT`
+(Address Translate) instructions on every hot-path access.
 
 ## Hang detection and bounded reset
 
-A missed `max_job_us` detects a hang within `max_job_us` plus 4 ms. The pinned
-driver's periodic KCCB-progress watchdog is dropped; the start-up
-HEALTH_CHECK stays. Event 105 (CONTEXT_RESET) starts a full reset.
+A missed job deadline (`max_job_us`) or a firmware `REQUEST_GPU_RESTART` (ID
+109) or `CONTEXT_RESET` (ID 105) triggers bounded recovery
+(`PVR_GPU_SERVICE_RECOVERING`). In the current OS implementation, the service
+seals direct submission, masks SPI 63, runs `pvr_gpu_stop_init_unacknowledged`
+with idle polls, full GPU soft-reset write and readback, and platform power-off
+within 300 ms (`PVR_GPU_SERVICE_RECOVERY_STOP_US`), posts `HANG` or `RESET`
+completions, increments the epoch, and restarts firmware within 1 s
+(`PVR_GPU_SERVICE_RECOVERY_READY_US`).
 
-A full reset closes admission and runs `pvr_gpu_stop` from its first step:
-forced idle (state 2) and power off (state 0) through the firmware handshake,
-retire, the drain list of `pvr_gpu_stop_init`, reset with readback, reclaim
-and domain 5 off. These acknowledgements are the same evidence as a park, so
-a missed deadline followed by them is class 2 (section 1.8 of
-performance-architecture.md). The comments in `include/pvr_gpu_stop.h`,
-`include/a733_gpu_memory.h` and `docs/gpu-isolation.md` change to say so.
+If any step of shutdown or platform power-off fails or times out, the service
+latches `FAILED`, masks SPI 63, issues no further GPU or power I/O, and retains
+all leases, firmware buffers, clocks, and power domains. Board runs on port 3-1
+have verified injected timeout recovery with a pending peer job, while
+isolation under active unacknowledged GPU DMA remains open.
 
-- **STOPPED reached.** The worker invalidates the failed jobs' class (b)
-  ranges, posts RESET completions and releases PENDING_RELEASE leases. It
-  restages firmware data, rebuilds the render session's free-list, HWRT-data
-  and render-target objects, reformats the rings, recreates contexts and
-  starts.
-- **Handshake denied, a step timed out, or no firmware answer.**
-  `pvr_gpu_stop` latches FAILED. The worker masks SPI 63, makes no further GPU
-  or power I/O, posts LOST completions and keeps domain 5, the clock, the
-  DCDC4 token, every lease, firmware memory and page table (class 3).
+## Idle power-off (open)
 
-Three acknowledged resets are allowed per boot; after a fourth deadline miss
-the GPU stays off.
+Explicit `PARK` and healthy `CLOSE`/reopen are implemented and board-tested.
+Automatic idle parking after 50 ms of inactivity remains an open design item.
 
-## Idle power-off
+- **Automatic park.** After 50 ms with no work in flight (matching the vendor
+  driver's autosuspend delay), the worker would mask SPI 63 and run
+  `pvr_gpu_stop`, reclaiming firmware buffers 0–2 while preserving open
+  sessions, page tables, and buffer leases.
+- **Unpark.** On the next submission, the worker would power the GPU back on
+  and run startup. Clearing the firmware readiness word (system-init offset 352)
+  before `DSB SY` ensures every warm boot waits for fresh firmware startup.
+  Buffers 0–2 only require clean-and-invalidate when the CPU modified them
+  since the last reclaim. The target unpark latency from power-on to first kick
+  is 5 ms, and the park delay stays at least `max(50 ms, 10 × unpark time)` so
+  a 60 Hz display never parks between frames.
 
-**Park.** After 50 ms with nothing in flight (the pinned driver's autosuspend
-delay), the worker masks SPI 63 and runs `pvr_gpu_stop`; its isolate callback
-reclaims buffers 0–2. Sessions, page tables and leases stay.
+Operating points of 1008 MHz at 960 mV (default) and 600 MHz at 800 mV (low)
+are already implemented and board-verified, superseding this design's earlier
+400 MHz / 600 MHz proposal. [gpu-vendor-default.md](gpu-vendor-default.md),
+[gpu-performance.md](gpu-performance.md)
 
-**Unpark** powers domain 5 on, enables the clock and runs the existing start
-sequence. Its first step, `a733_gpu_memory_publish`, runs only in the OFFLINE
-phase before reset is released and ends with `DSB SY`. Before that barrier it
-clears the readiness byte (system-init offset 352, uncached), so every
-start waits for a fresh boot; the pinned driver never clears it after the
-first boot. The publish cleans and invalidates buffers 0–2 only when the CPU
-wrote them since the last reclaim (first start, restage, reset). Otherwise
-the CPU holds at most clean lines of them, and the next reclaim invalidates
-those before any CPU read. `CHECK_CLEAR` still checks that nothing set the
-byte before boot.
+## Firmware from the FAT volume (open)
 
-The unpark target, power-on to first kick, is 5 ms; the park delay is
-max(50 ms, 10 × measured unpark time). A 60 Hz display never parks.
+Today the OS build embeds the SHA-256-verified PowerVR firmware binary into
+`.rodata.gpu_firmware` at build time. A future alternative would load the
+131,072-byte firmware file from the FAT32 storage volume into a static buffer
+and check its digest with `storage_digest_bytes()`. If the buffer stays
+writable, it would be re-hashed at each reset (4,593,001 AArch64 instructions,
+roughly 2.6 ms at 1.8 GHz, or faster with Armv8 Crypto Engine SHA-256
+instructions). Mapping the verified buffer read-only after boot removes the
+need to re-hash it.
 
-**Rate.** `A733_GPU_INITIAL_HZ` (400 MHz) stays an image constant. The pinned
-table gives 800 mV for 400 and 600 MHz, both from fixed PERI0 outputs. 600 MHz
-becomes a configuration value, with a thermal fallback to 400 MHz, after its
-board item below.
+## Performance budgets (design targets)
 
-## Firmware from the FAT volume
+The table below preserves the original multi-session runtime budget baselines
+and targets (from `checks/pvr-gpu-service.c`, `checks/device-memory-capacity.c`,
+and disassembly). Worker pacing rows passed in host models
+([record](../evidence/gpu-runtime.jsonl) `gpu-runtime-pacing-host`), and direct
+compute submission has since superseded the old worker-queued submit baseline
+([gpu-fast-path.md](gpu-fast-path.md)).
 
-The storage owner loads the firmware through the OS FAT32 reader into a static
-131,072-byte buffer and compares `storage_digest_bytes()` with the pinned
-hash. On a match, service initialization decodes the plan once with
-`pvr_fw_requirements`; reservation, MIPS setup, start and stop take it. The
-writable buffer is re-hashed at each reset: 4,593,001 AArch64 instructions
-(Unicorn count with the image's flags), about 2.6 ms at 1.8 GHz. That hash is
-removed when the page-table owner maps the buffer read-only after admission;
-nothing else writes it and the GPU cannot reach it. `ID_AA64ISAR0_EL1` is not
-yet recorded ([handoff.md](../handoff.md)); if its SHA2 field is set, SHA-256
-instructions are a follow-up for the storage owner. A failed boot-time
-exclusion check refuses the GPU ([remote-writers.md](../remote-writers.md)).
-
-## Performance budgets (open rows)
-
-Counts come from `checks/pvr-gpu-service.{c,py}`, no host check, `checks/device-memory-capacity.c` and disassembly. The worker-pacing rows are met in the host models ([record](../evidence/gpu-runtime.jsonl) `gpu-runtime-pacing-host`). The rows below keep their baseline:
-
-| Metric | Baseline | Target |
+| Metric | Original baseline | Target |
 | --- | --- | --- |
 | Jobs in flight | 1 | Render 1 + compute 2 |
 | Client wake-ups per compute job | 1 per tick + 32 | 2 |
-| `DC` lines per park and unpark | 2,176 + 2,176 | 2,176 + 0 |
+| `DC` cache-maintenance lines per park and unpark | 2,176 + 2,176 | 2,176 + 0 |
 | Queue round trips, 3,968-byte result | 31 | 0 beyond completion |
-| Copies per input byte; per result byte | 2; at least 5 | 0 for EL1 clients, 1 for EL0 |
+| Copies per input byte and per result byte | 2 input, at least 5 result | 0 for EL1 clients, 1 for EL0 |
 | Copies per rendered frame byte | 2 (slot copy, RGB565) | 0 for scanout |
-| `DC` lines per display frame, 720p | 329,152 (profile 2); 591,552 (profile 4) | Written input bytes / 64 |
-| Compute job cache work | 132 lines (fixed program) or 192 (package); 256- or 4,096-byte fill; 2 extra `DSB SY` | Written input / 64 + read output / 64; no fill; no extra `DSB SY` |
-| `DSB SY` per submit, one input range | 16 transport + 2 per cache call | 5; 4 with the new cache entry point; 2 after qualification |
-| `DSB SY` per FWCCB drain, n events | 11n + 5 | 2, then 2 `DMB OSHLD` |
-| `AT` per register read | 5 | 0 |
+| `DC` lines per display frame, 720p | 329,152 (profile 2), 591,552 (profile 4) | Written input bytes / 64 |
+| Compute job cache work | 132 lines (fixed program) or 192 (package), 256- or 4,096-byte fill, 2 extra `DSB SY` | Written input / 64 + read output / 64, no fill, no extra `DSB SY` |
+| `DSB SY` per submit, one input range | 16 transport + 2 per cache call | 5, 4 with no-trailing-DSB cache helper, 2 after qualification |
+| `DSB SY` per FWCCB drain, `n` events | `11n + 5` | 2, then 2 `DMB OSHLD` |
+| `AT` instructions per register read | 5 | 0 |
 | GPU MMU leaf entries, 4 MiB buffer | 1,024 | 2 |
 | Free extents after both sessions open and close | Not modeled | Identical to before |
 | Hang detection | None | `max_job_us` + 4 ms |
 | Firmware header decodes | 1 per call at 5 sites | 1 per boot |
-| Firmware hashes | 0 (linked) | 1 per boot + 1 per reset; 1 per boot after read-only mapping |
+| Firmware hashes | 0 (embedded) | 1 per boot + 1 per reset, or 1 per boot after read-only mapping |
 | Unpark wall clock | Not measured | 5 ms (board) |
 
-The compute baseline is 64 lines for the input page, 64 for the filled output page and 4 or 64 for the output read. Submit barriers: 2 `DSB SY` in the cache call plus 3 on the transport (before the write-offset store, before and after the doorbell). A cache entry point without the trailing `DSB SY` lets the write-offset barrier complete the maintenance; its leading barrier stays, because the client wrote the bytes on another core. After the board qualification in [shared-helpers.md](../shared-helpers.md), a `DMB OSHST` replaces the doorbell barriers.
+## Remaining scope boundaries
 
-Host cases still to add: resubmission after RESET with correct output; refusal after LOST; PENDING_RELEASE until an acknowledged stop; close and reset while a target is DISPLAY; a full reply queue making only its session LOST; an injected cross-session span; completion through the 4 ms bound without interrupt callbacks.
+- **Containment after a latched failure.** Forcing domain power-off or reset
+  during an unacknowledged hang while AXI memory transactions are still in
+  flight risks hanging the SoC interconnect and remains unqualified on hardware.
+- **Drain-only recovery without firmware acknowledgement.** Isolating the GPU
+  memory-bus gate (CCU `0x5e0` bit 16) without firmware acknowledgement remains
+  open.
+- **Adopting a GPU found running at boot.** SunstoneOS refuses to adopt a live
+  GPU whose existing page tables are unknown.
 
-## Left out
+## Board evidence needed for the open items
 
-- **Containment after a latched failure.** Domain-off or reset during an
-  unacknowledged hang would run I/O on a latched controller, and nothing shows
-  the interconnect survives outstanding AXI transactions. It stays out until
-  board evidence shows it completes within a deadline, and then becomes a
-  separate operation that releases no lease.
-- **Drain-only recovery without a firmware acknowledgement.** It needs the
-  platform isolation that [gpu-power.md](../gpu-power.md) requires; the GPU
-  memory-bus gate (CCU `0x5e0[16]`) is a candidate.
-- **Per-session CONTEXT_RESET recovery and per-job deadlines.** The pinned
-  driver does not rely on the first; neither consumer needs the second.
-- **800 and 1,008 MHz.** Some speed bins need DCDC4 above 800 mV.
-- **Load-based rates, priorities, preemption, more than two sessions,
-  adopting a GPU found running at boot.** No consumer needs them, and a
-  running GPU's page tables are unknown.
-
-## Changes outside this package
-
-- Primary agent: an `aarch64_device_cache` entry point without the trailing
-  `DSB SY`, leaving the existing helper unchanged; `irq_table.c` linked into
-  every GPU image (`a733-accelerators`, `a733-gpu-application`, the
-  `gpu.cmake` images), so the 4 ms bound is only a fallback; a read-only
-  mapping for the verified firmware buffer.
-- Memory architecture design: `device_memory_set_state()` reruns the mapping
-  check for the lease it changes.
-- `drivers/gpu/pvr_mips.c` takes the decoded plan.
-- `apps/accelerators/gpu.c` and the render applications use completion
-  messages.
-
-## Board evidence that would confirm the design
-
-- SPI 63 delivered for every job over at least 1,000 jobs, with `DMB`
-  transport barriers and no lost or stale completion; this removes the 4 ms
-  bound.
-- Over that run, every output matching its reference when read right after
-  the timeline advances.
-- Both sessions completing together with correct output. A page fault in one
-  session leaves the other session's memory unchanged, and that session's
-  job completes with RESET and then succeeds on resubmission.
-- The readiness byte set after each warm boot, and unpark time and fallback
-  ticks over 100 park-unpark cycles.
-- The CPU time from the admission of a COMPUTE, COMPUTE_INPUT or RENDER
-  request to its kick, and the longest worker CPU run outside those ring
-  writes, including during a 1920x1080 TEXTURE draw. An exempt run above 1 ms
-  delays the PMIC and USB tasks of the render image by that long.
-- The CPU time of texture preparation per frame at 1920x1080 for profiles 3
-  and 4, and the number of tick blocks it takes.
-- An injected hang followed by an acknowledged stop, restart and correct job;
-  a denied handshake ending in FAILED with no further I/O.
-- Card-loaded firmware matching the pinned hash on a cold boot.
-- At 600 MHz: correct output on both sessions, temperature under sustained
-  load and the fallback to 400 MHz.
+- Display scanout hand-off with vblank lease return and zero frame copies.
+- Automatic 50 ms idle park and unpark across 100 cycles with measured unpark
+  wall-clock latency and verified fresh firmware readiness words.
+- Concurrent render and compute sessions where a page fault in one session
+  leaves the other session's memory intact and recovers cleanly.
+- Card-loaded firmware verified against the pinned SHA-256 digest on cold boot
+  (if FAT loading is adopted in place of embedded firmware).

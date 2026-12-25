@@ -1,47 +1,29 @@
 # CAN over USB or the 40-pin header
 
-Choose the driver by the adapter's firmware and connection. All three use
-[the same frame and bit-rate types](../include/sunstone_can.h). One task owns
-each session. Rebuild USB clients with the channel argument on read, write,
-write result and close.
+SunstoneOS supports Controller Area Network (CAN) buses through three external adapter paths that share common frame and bit-rate types ([`include/sunstone_can.h`](../include/sunstone_can.h)). Select the interface matching your adapter's connection and firmware. One task owns each open session. USB `gs_usb` callers pass the attachment and channel index to read, write, write-result, and close calls.
 
-`frame.ticks` uses the 24 MHz system counter. Check `source` to distinguish
-USB enqueue or gap detection, SPI read and serial line decode. These times
-can lag the bus. The per-open sequence counts records delivered to the
-caller. USB queue losses since the previous record appear in `dropped`.
-A controller overrun has a separate flag because its size is unknown.
+Received frames carry `frame.ticks` sampled from the 24 MHz system counter. Inspect `frame.source` to see whether the timestamp was taken at USB enqueue or gap detection (`SS_CAN_USB_RX`, `SS_CAN_USB_GAP`), SPI read (`SS_CAN_SPI_RX`), or serial line decode (`SS_CAN_SLCAN_RX`). Transport and queue delays separate these timestamps from wire arrival. `frame.sequence` counts delivered records per open modulo $2^{32}$, `frame.dropped` counts USB receive-queue drops since the preceding record, and `frame.controller_overflow` flags controller-side overruns whose exact loss count is unknown.
 
-| Connection | Application interface | Scope verified on the host |
+| Connection | Application interface | Host-verified scope |
 | --- | --- | --- |
-| candleLight or compatible USB firmware | [ss_usb_can](../include/sunstone_can.h) | Two simultaneous 64-byte CAN FD channels with bit rate switching and a classic CAN adapter on the same hub. Channel 2 continues after channel 1 closes and the classic adapter disconnects. |
-| USB serial adapter with streaming SLCAN firmware | [ss_slcan](../include/sunstone_slcan.h) | Classic CAN. Four CDC ACM adapters across two hubs, including hub removal and return. |
-| MCP2515 module on SPI3 with optional GPIO interrupt | [ss_mcp2515](../include/sunstone_mcp2515.h) | Classic CAN. The register model covers receive, transmit, errors, interrupts and shutdown. |
+| candleLight or compatible USB firmware (`gs_usb`) | [`ss_usb_can`](../include/sunstone_can.h) | Two simultaneous 64-byte CAN FD (Flexible Data-Rate) channels with Bit Rate Switching (BRS) plus a classic CAN adapter on the same hub, with channel 2 surviving channel 1 close and classic-adapter unplug. |
+| USB serial adapter running streaming SLCAN | [`ss_slcan`](../include/sunstone_slcan.h) | Classic CAN across four CDC ACM (Communications Device Class Abstract Control Model) adapters over two hubs, including hub removal and return. |
+| MCP2515 module on SPI3 with optional GPIO interrupt | [`ss_mcp2515`](../include/sunstone_mcp2515.h) | Classic CAN register model covering receive, transmit, error flags, interrupts, and shutdown. |
 
-All three need a physical adapter and a second CAN node for qualification.
-The [protocol checks](../checks/can.py) and [USB controller model](../checks/usb-host-classes.c)
-cannot establish electrical timing, sustained bus load or firmware compatibility.
+Physical qualification remains open for all three paths and requires a real adapter plus a second CAN node. The [protocol checks](../checks/can.py) and [USB controller model](../checks/usb-host-classes.c) verify software behavior only and cannot establish electrical timing, sustained bus load, or adapter firmware compatibility.
 
 ## Connect an MCP2515
 
-The header exposes SPI3 and GPIO. Use an external CAN controller and
-transceiver. Keep CANH and CANL on the transceiver side. The header uses
-[3.3 V logic](board-wiring.md#the-40-pin-header-uses-33-v-logic).
-Check the module's logic levels, including the interrupt pull-up.
+The 40-pin header exposes SPI3 and [3.3 V GPIO logic](board-wiring.md#the-40-pin-header-uses-33-v-logic). Connect an external MCP2515 controller and CAN transceiver, keeping `CANH` and `CANL` on the transceiver side, and verify that the module's logic levels and interrupt pull-up match 3.3 V.
 
-| Module | Header position |
+| MCP2515 signal | Header pin |
 | --- | --- |
-| SI, SO, SCK | 19, 21, 23 respectively |
-| CS | 24 for CS0 or 26 for CS1 |
-| INT, active low | 22 (PD0) in this example |
+| SI, SO, SCK | 19, 21, 23 |
+| CS | 24 (CS0) or 26 (CS1) |
+| INT (active low) | 22 (PD0) in the example below |
 | GND | 6 |
 
-Reserve [SPI3](status/buses-rtc.md#spi) and the interrupt pin for the
-session. Match the oscillator frequency printed on the module. The driver
-accepts exact bit rates up to 1 Mbit/s. For example, 800 kbit/s works with
-a 16 MHz oscillator in the register model. A 20 MHz oscillator would
-require a fractional divider at that rate.
-
-For a 16 MHz module listening at 500 kbit/s, use the following settings.
+Keep [SPI3](status/buses-rtc.md#spi) and the interrupt pin exclusive to the session. Pass the module's exact crystal frequency to `ss_mcp2515_open`. The bit-timing planner accepts exact bit rates up to 1 Mbit/s. For example, 800 kbit/s succeeds with a 16 MHz crystal in the model, whereas a 20 MHz crystal fails because it would require a fractional divider.
 
 ```c
 #include "sunstone_mcp2515.h"
@@ -50,81 +32,36 @@ const struct ss_can_config bus = {.bitrate = 500000, .listen_only = 1};
 int opened = ss_mcp2515_open(&bus, 16000000, 0, 22);
 ```
 
-After a successful open, drain reads and collect any pending write result
-before calling `ss_mcp2515_wait`. Pass zero for the interrupt pin if
-polling. A write makes one attempt. Inspect the result before sending again.
-Listen-only mode can report invalid traffic. Check the return from close
-before assuming the module has stopped transmitting.
+Pass `0` for the interrupt pin to poll instead of waiting on an interrupt. After opening, drain reads and collect any pending write result before calling `ss_mcp2515_wait`. Each write attempts one transmission, and the caller must inspect its result before submitting again. Listen-only mode can still report malformed traffic. Verify the return value of close before assuming transmission has stopped.
 
 ## Use a USB adapter
 
-For `gs_usb`, enumerate adapters with `ss_usb_can_next`. Pass zero first,
-then the previous attachment. Set the attachment and zero-based channel in
-`struct ss_usb_can_config`. One task can use several channels
-on each adapter. Pass the attachment and channel to each stream operation.
-After the first device configuration reply, `ss_usb_can_channels(attachment)`
-reports the number of channels even if open rejected the requested index.
+### gs_usb (candleLight)
 
-Each channel has its own bit rates, queues and write results. Channels
-share one USB endpoint in each direction. The driver takes turns sending
-from channels with pending writes. Closing a channel resets only that
-controller. A failure of the shared receive endpoint affects all listeners.
+Enumerate adapters with `ss_usb_can_next(after, &adapter)`, starting with `after = 0` and passing the previous `attachment` on each subsequent call. Fill `struct ss_usb_can_config` with the `attachment`, zero-based `channel`, bit rates, and power-of-two queue sizes (`rx_frames`, `tx_frames`). Repeat `ss_usb_can_open` with identical settings until it returns 1, using `ss_usb_generation()` and `ss_usb_wait_since()` with an application deadline between polls. Once the device answers configuration, `ss_usb_can_channels(attachment)` reports its channel count even if the requested index was out of range.
 
-Size each queue in frames, rounding up to a power of two. For example,
-at 10,000 frames/s a 3 ms pause between reads needs 30 slots, so set
-`rx_frames` to 32. Include bursts in the estimate. Set `tx_frames` to
-cover writes from submission until the application collects their results.
-The OS allocates both queues on open and releases them on close.
+Each channel maintains independent bit rates, queues, and write results while sharing one USB bulk IN and one bulk OUT endpoint across the adapter. The driver serves pending writes round-robin across channels. Closing one channel resets only that channel, whereas a shared receive-endpoint failure affects every channel on the adapter.
 
-Set the nominal bit rate and, for CAN FD, a nonzero data bit rate.
-Set `SS_CAN_FD` on each FD frame. Add `SS_CAN_BRS` to switch to
-the data bit rate during its data phase.
-The [driver](../drivers/usb/host/gs-usb.c) checks the USB IDs,
-bulk endpoints and reported controller features. Firmware
-that needs the LPC workaround or the old CANtact Pro command is unsupported.
-Repeat open with the same settings until it completes. Save
-`ss_usb_generation()` before checking for work and use `ss_usb_wait_since`
-with a deadline when idle. Check `SS_CAN_ERROR` and `SS_CAN_OVERFLOW`
-before interpreting payloads. If the receive queue fills and drops frames,
-the next frame it accepts carries `SS_CAN_OVERFLOW`. If the reader drains
-the queue first, it receives a zero-length frame with both flags set.
+Size `rx_frames` and `tx_frames` as powers of two covering burst traffic and pending echo results. For example, at 10,000 frames/s a 3 ms gap between reads needs 30 slots, so choose 32. The OS allocates both rings on open and frees them on close. Set `data_bitrate` nonzero for CAN FD, mark FD frames with `SS_CAN_FD`, and add `SS_CAN_BRS` for data-phase bit-rate switching. The [driver](../drivers/usb/host/gs-usb.c) validates USB IDs, bulk endpoints, and reported features, rejecting adapters requiring the legacy LPC workaround or old CANtact Pro command.
 
-Pass an absolute deadline in microseconds to
-`ss_usb_can_write(attachment, channel, &frame, deadline_us)`. Use
-`ss_counter_ticks() / 24` as the clock or `UINT64_MAX` to disable expiry.
-A write at or past its deadline returns `SS_CAN_EXPIRED` immediately.
-Collect one result in order for each write that returned 1. The USB owner
-checks again just before submission and discards stale frames, reporting
-`SS_CAN_EXPIRED` as their result. This deadline cannot stop a transfer
-after USB handoff or bound bus arbitration time.
+Inspect `SS_CAN_ERROR` and `SS_CAN_OVERFLOW` before reading frame payloads. If the receive queue drops frames, the next accepted frame carries `SS_CAN_OVERFLOW`. If the reader drains the queue before another frame arrives, it receives a zero-length frame with both flags set.
 
-Success requires both USB completion and a matching device echo.
-If the echo times out, close the session. The frame may already have reached
-the bus. A failed reset leaves controller state uncertain.
+Pass an absolute microsecond deadline (`ss_counter_ticks() / 24`, or `UINT64_MAX` for no expiry) to `ss_usb_can_write`. An already-expired write returns `SS_CAN_EXPIRED` immediately without queueing a result. For every write that returns 1, collect one result in order with `ss_usb_can_write_result`. The USB owner rechecks the deadline immediately before submission and discards overdue frames as `SS_CAN_EXPIRED`. Once handed to USB hardware, transfers cannot be bounded against USB or CAN arbitration delays. A result of 1 confirms both USB completion and a matching device echo. If an echo times out, close the session and treat controller state as uncertain because the frame may already have reached the bus.
 
-For SLCAN, [select each serial attachment](usb-serial.md#addressing-serial-functions)
-and configure its line first. Give each attachment its own zeroed
-`struct ss_slcan`. Use increasing write sequence numbers across all ports.
-Drain each borrowed serial buffer through `ss_slcan_read` before releasing it.
-Check adapter replies separately. A completed USB write only confirms
-delivery to the serial interface. Adapters must support the requested
-commands, including `L` for listen-only operation.
+### SLCAN
 
-After unplug, discard the old session. For SLCAN collect outstanding write
-results before clearing its slot. Open the replacement by its new attachment.
+[Select each serial attachment](usb-serial.md#addressing-serial-functions), configure its line parameters, and dedicate a zero-initialized `struct ss_slcan` per attachment. Use strictly increasing write sequence numbers across all ports, drain each borrowed serial buffer via `ss_slcan_read` before releasing it, and parse adapter replies separately because USB write completion confirms delivery only to the serial link. Adapters must support requested commands such as `L` for listen-only mode.
+
+After any USB unplug, discard the old session (collecting outstanding SLCAN write results before clearing its slot) and open the replacement using its new attachment number.
 
 ## Protocol sources
 
-The following open-source drivers supplied protocol references only. No
-code from these files is linked into the image.
+These upstream sources served as protocol references only. No code from them is linked into SunstoneOS.
 
-| Linux source | License | SHA-256 |
+| Reference | License | SHA-256 |
 | --- | --- | --- |
-| [gs_usb, v6.12](https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/net/can/usb/gs_usb.c) | GPL-2.0-only | `9f533256512c342fa74dc0bd54b43de9bfc55049ba23c6b7cb79d518b6c74b55` |
-| [slcan, v6.17](https://raw.githubusercontent.com/torvalds/linux/v6.17/drivers/net/can/slcan/slcan-core.c) | GPL-2.0-or-later | `c7922e1bd2952b4f8f1cac21355121ff5410701f04180302dd94518c17caf726` |
-| [mcp251x, v6.17](https://raw.githubusercontent.com/torvalds/linux/v6.17/drivers/net/can/spi/mcp251x.c) | GPL-2.0-only | `6e66343f0e44cdfb9bf06b44611afdf1ced118f6e89381806d61802c39094567` |
+| [Linux `gs_usb.c`, v6.12](https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/net/can/usb/gs_usb.c) | GPL-2.0-only | `9f533256512c342fa74dc0bd54b43de9bfc55049ba23c6b7cb79d518b6c74b55` |
+| [Linux `slcan-core.c`, v6.17](https://raw.githubusercontent.com/torvalds/linux/v6.17/drivers/net/can/slcan/slcan-core.c) | GPL-2.0-or-later | `c7922e1bd2952b4f8f1cac21355121ff5410701f04180302dd94518c17caf726` |
+| [Linux `mcp251x.c`, v6.17](https://raw.githubusercontent.com/torvalds/linux/v6.17/drivers/net/can/spi/mcp251x.c) | GPL-2.0-only | `6e66343f0e44cdfb9bf06b44611afdf1ced118f6e89381806d61802c39094567` |
 
-The [MCP2515 data sheet](https://ww1.microchip.com/downloads/aemDocuments/documents/APID/ProductDocuments/DataSheets/MCP2515-Family-Data-Sheet-DS20001801K.pdf)
-describes bit timing, interrupt flags and listen-only behavior. The
-[CANUSB manual](https://www.canusb.com/files/canusb_manual_10c.pdf)
-describes the serial commands and responses.
+Bit timing, interrupt flags, and listen-only behavior follow the [MCP2515 data sheet](https://ww1.microchip.com/downloads/aemDocuments/documents/APID/ProductDocuments/DataSheets/MCP2515-Family-Data-Sheet-DS20001801K.pdf). Serial command framing follows the [CANUSB manual](https://www.canusb.com/files/canusb_manual_10c.pdf).

@@ -1,102 +1,90 @@
 # Native core-count admission for A733 computation
 
-The A733 GPU is documented as **BXM-4-64 MC1**, a single-core GPU. The native
-backend observes its core count and capabilities after power admission.
-The service requires that observation before firmware startup and again before
-COMPUTE. No host check remains; physical
-observation and GPU execution remain unqualified.
+The Allwinner A733 contains a PowerVR **BXM-4-64 MC1**, a single-core graphics
+processing unit (GPU). The native GPU backend
+([platform/a733/gpu_backend.c](../platform/a733/gpu_backend.c)) reads the
+hardware core-count and capability registers through
+[drivers/gpu/pvr_compute_mode.c](../drivers/gpu/pvr_compute_mode.c)
+([include/pvr_compute_mode.h](../include/pvr_compute_mode.h)) immediately after
+power-on and before starting firmware. The GPU service requires that single-core
+(`MC1`) admission before booting firmware on every OS GPU open. Board runs on
+ports 3-1 and 3-3 exercise this check on every compute and graphics boot,
+confirming the single-core A733 profile on physical silicon.
+[GPU status](status/gpu.md)
 
-The primary A733 User Manual V1.00 names MC1 in its overview and block diagram.
-Its address table assigns GPU0 the range `0x01800000..0x0188ffff`.
-The pinned manual has SHA-256
-`cdd77e5779d3c69d41b5f237f3db3db51c67fdf0f3aca9a2eedc77d9420f248d`.
-The source-lock entry `a733-user-manual-1.00` identifies the download and revision.
-MC1 describes the GPU core count; it does not describe the board's eight CPU cores.
+The A733 User Manual V1.00 (pinned as `a733-user-manual-1.00`, SHA-256
+`cdd77e5779d3c69d41b5f237f3db3db51c67fdf0f3aca9a2eedc77d9420f248d`) names MC1
+in its overview and block diagram and assigns GPU0 to memory-mapped I/O (MMIO)
+range `0x01800000` through `0x0188ffff`. MC1 refers solely to the single GPU
+core and is unrelated to the SoC's eight ARM CPU cores.
 
 ## Hardware observations bind to retained power ownership
 
-The native backend retains its existing BVNC hardware-identity check.
-BVNC identifies the GPU revision; A733 requires `36.56.104.183`.
-The pinned board [core-discovery implementation](https://raw.githubusercontent.com/orangepi-xunlong/linux-orangepi/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/modules/gpu/img-bxm/linux/rogue_km/services/server/devices/rogue/rgxmulticore.c)
-provides the next observations:
+After the GPU power domain turns on with a held resource lease token, the
+native backend checks the Branch/Version/Number-of-cores/Configuration (BVNC)
+hardware identity register (`36.56.104.183`) and then performs two reads
+matching the pinned board
+[core-discovery implementation](https://raw.githubusercontent.com/orangepi-xunlong/linux-orangepi/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/modules/gpu/img-bxm/linux/rogue_km/services/server/devices/rogue/rgxmulticore.c).
 
 | Register offset | Access | Meaning |
 | --- | --- | --- |
-| `0xf308` | One 32-bit read | Physical GPU core count |
-| `0xf300` | One 64-bit read | First core's capabilities and identifier |
+| `0xf308` (`PVR_COMPUTE_MODE_SYSTEM`) | One 32-bit read | Physical GPU core count |
+| `0xf300` (`PVR_COMPUTE_MODE_CAPABILITIES`) | One 64-bit read | First core's capabilities and identifier |
 
-A count of one permits the capability read. Compute capability bit 4 and primary
-capability bit 3 must both be set. The capability identifier occupies bits 0–2.
-Reserved capability bits are retained for diagnosis and ignored during admission,
-as in the source driver. Zero or a count above 15 is malformed. A count from two
-to fifteen reports `PVR_COMPUTE_MODE_MULTICORE_REQUIRED` and performs no capability
-read or secondary-bank access.
+`pvr_compute_mode_count` accepts a count of `1` and advances the observation to
+`PVR_COMPUTE_MODE_COUNTED`. A count of `0` or greater than `15` latches
+`PVR_COMPUTE_MODE_COUNT`. A count from `2` through `15` latches
+`PVR_COMPUTE_MODE_MULTICORE_REQUIRED` without reading the capability register
+or touching any secondary core register bank.
 
-Each power poll performs at most one identity, count, or capability transaction.
-Every read follows power ON and retained resource admission. Clock checks before
-and after the transaction cover the OPEN deadline. The CPU must run at EL1 with
-MMU/cache enabled and pinned identity Device-nGnRnE mappings for all allowlisted
-pages, including `0x0180f000`. Initialization verifies those mappings without
-accessing the GPU. Native reads recheck the target mapping and use ordered MMIO.
+Once the count equals `1`, `pvr_compute_mode_capabilities` verifies that both
+compute capability (bit 4) and primary capability (bit 3) are set (`0x18`).
+Bits 0–2 hold the capability identifier, and reserved upper bits are retained
+for diagnostics without blocking admission, matching the reference driver.
 
-The observation records identity, raw count/capabilities, power token, and service
-epoch. Its admission callback checks the current backend lifecycle, platform ON
-state, delegated resource ownership, token, epoch, and healthy service state.
-The callback performs no additional GPU reads. Changed ownership, firmware reset,
-failed power admission, or failed observation prevents its reuse. Failure retains
-power and memory ownership for controlled recovery.
+Each backend power poll performs at most one identity, core-count, or
+capability read under the `OPEN` deadline. The CPU must execute at Exception
+Level 1 (EL1) with the Memory Management Unit (MMU) and data cache enabled and
+pinned identity `Device-nGnRnE` mappings for every allowlisted GPU page,
+including `0x0180f000`.
 
-The compute configuration requires `compute_mode(context)`, returning exactly one
-on success. Service initialization refuses a missing callback. The worker checks
-it after enable and before firmware startup, then again before COMPUTE formats
-its client ring. A failed or late callback faults the session and preserves its
-backing. The native backend installs this callback automatically. A separate
-platform implementation must enforce the same observation and ownership contract.
+The `struct pvr_compute_mode` record binds the observed BVNC, core count,
+capabilities, power resource token, and service epoch together. Calling
+`pvr_compute_mode_valid` checks that the current backend lifecycle, platform
+`ON` state, delegated lease token, and service epoch still match that
+observation without issuing additional GPU reads. Because `power_begin` resets
+`b->mode` on every new power-on, changing ownership, resetting firmware, or
+reopening forces a fresh physical check. Any failure retains power and memory
+ownership for controlled recovery.
 
-## MC1 uses the existing source-checked context and command bytes
+When a compute queue is attached, `pvr_gpu_service_init` requires a non-null
+`compute_mode` callback. The worker invokes it after power enable and before
+firmware startup. The native backend installs this callback automatically.
 
-Offline construction selects the single-core profile before powering hardware.
-The post-power observation admits execution of that prepared profile. Context
-programs retain their existing full GPU state addresses: the size field starts at
-the state allocation, and register data begins 48 bytes later. No per-core address
-offset is needed for MC1. The 512-byte resume allocation retains the architectural
-maximum-core layout already emitted by the producer.
+## MC1 uses the single-core context and command layout
 
-The fixed numerical job retains its source-checked single-core flag, zero extra
-execute count, and existing compute control stream. Shader instructions, context
-register images, buffers, and command bytes do not change. Completion still
-requires the firmware timeline, numerical output, and guards; KICK acceptance is
-only submission acknowledgement.
+Offline context construction ([gpu-compute-programs.md](gpu-compute-programs.md))
+builds the single-core (`MC1`) shared-register store and load programs before
+powering the GPU, and post-power admission confirms that the hardware matches
+that profile. Because there is only one GPU core, shared-register state buffers
+need no per-core address stride, while the 512-byte Compute Data Master (CDM)
+resume allocation retains the architecture's four-core maximum layout.
 
-The architecture supports multicore variants. The pinned feature table gives a
-register-bank stride of `1 << 19` bytes and a maximum of three slave cores.
-These architectural limits do not prove those cores exist on A733 or authorize
-additional MMIO mappings. Mesa advertises the architecture feature but hardcodes
-one runtime core. Its shared-register USC program explicitly lacks per-core
-address adjustment; its PDS setup and compute execute-count paths also contain
-unfinished multicore handling.
+The PowerVR architecture supports multicore BXM variants with a register-bank
+stride of `0x80000` bytes (`1 << 19`) and up to three slave cores. Mesa's
+shared-register Unified Shading Cluster (USC) store/load kernels and
+Programmable Data Sequencer (PDS) setup assume a single core and lack per-core
+address adjustments. Explicitly refusing any physical count above one ensures
+that a future multicore part fails visibly instead of running single-core
+context-switch programs against multiple cores.
 
-An unexpected physical count above one therefore requires a new supported profile:
-qualified register apertures and capabilities, per-core shared-state addresses,
-source-supported store/load programs, and compute distribution/execute-count
-semantics. The driver reports this requirement explicitly. MC1 admission does
-not silently reduce support for hardware that a future observation establishes.
+## Verification scope
 
-## Focused evidence and integration requirements
-
-No host check validates the pinned source offsets and widths, MC1
-capabilities, malformed and multicore counts, token and epoch replacement,
-Device-page refusal, deadlines expiring during either new read, failed
-admission after power, renewed refusal before client-ring writes, or
-successful fresh admission through submission. The service selects the
-behavior at build time.
-
-Link `drivers/gpu/pvr_compute_mode.c` wherever the native GPU backend is linked.
-The service callback and backend observation storage are appended to the existing
-layouts, so callers recompile against the current headers. The compute service remains optional.
-Physical qualification still requires independent recovery, a complete reserved
-memory/platform image, correct rail/clock ownership, and an independent proven
-block-and-drain implementation. Power OFF does not establish memory isolation.
-Only the board-test coordinator may perform that qualification.
-
-The recorded results of the removed host checks are in [the evidence record](evidence/gpu-compute-mode.jsonl).
+`drivers/gpu/pvr_compute_mode.c` is linked into `sunstone-a733-os-core`
+whenever `SUNSTONE_GPU=ON` and into the QEMU `gpu-service-model` targets
+(`cmake/gpu.cmake`). Every integrated OS GPU boot on ports 3-1 and 3-3 runs
+the live `0xf308` and `0xf300` hardware reads during `OPEN`. Historical
+standalone host unit-check results covering malformed counts, multicore
+refusal, token/epoch mismatch, and deadline expiry are archived in
+[evidence/gpu-compute-mode.jsonl](evidence/gpu-compute-mode.jsonl). Those
+standalone checks were removed from the active host suite.

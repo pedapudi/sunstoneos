@@ -9,10 +9,10 @@ Workers can diagnose, implement, review and submit approved jobs through
 the queue. The coordinator controls physical runs. Follow the
 [board operations skill](../sunstone-a733-board/SKILL.md).
 Use [current CPU status](../../../docs/status/cpu.md) and its evidence to establish
-what has run; a successful instruction model is not a physical checkpoint.
+what has run. A successful instruction model is not a physical checkpoint.
 Read the [Arm/Linux comparison](../../../docs/a733-multicore-reference-audit.md)
 before changing CPU power, publication or interrupt initialization. Linux delegates
-CPU power-on to PSCI firmware; its kernel driver alone is not the direct EL3
+CPU power-on to PSCI firmware. Its kernel driver alone is not the direct EL3
 startup contract. Distinguish required ordering from permitted reference choices.
 
 ## Follow the actual native control flow
@@ -30,25 +30,25 @@ Trace the observed transition through the relevant layers.
 | Entry address and CPU power request | `platform/a733/cpu_start.c`, `docs/cpu-start.md` |
 | ARMED, ARRIVED, RELEASE and RELEASED | `platform/a733/cpu_entry.S`, `docs/cpu-entry.md` |
 | Identity, revision controls and publication | `platform/a733/cpu_coherence.c`, `docs/cpu-coherence.md` |
-| Local interrupt initialization | `platform/a733/cpu_continue.c`, `docs/cpu-continue.md` |
+| Local GIC state machine only | `platform/a733/cpu_continue.c`, `docs/cpu-continue.md` |
 | Cached EL3/EL1 transition and barriers | `platform/a733-smp-cached/continue.c`, `apps/os/continue.S` and `docs/a733-smp-cached.md` |
-| Returning diagnostics, progress and copied reports | `tools/board.py`, `tools/board_probe.py`, `include/sunstone_crumb.h`, `docs/board-probe-contract.md` |
+| Timer and interrupt dispatch | `apps/os/platform.c`, `kernel/scheduler/freertos.c` |
 
 A power-state observation does not prove entry. ARRIVED does not prove RELEASED,
 and RELEASED does not prove interrupt readiness, cache coherence or scheduling.
 Capture the state needed to distinguish those boundaries, including the matching
 core and epoch. Raw ESR/FAR values outside an observed exception path may be
-reset or stale contents; do not interpret them as a captured fault.
+reset or stale contents. Do not interpret them as a captured fault.
 
 ## Hold cold secondary CPUs until their entry is published
 
 An OFF sample does not exclude an autonomous wake. The A733 CPU power pages
-use the PCK-600 PPU protocol: bind their identity and capabilities before using
+use the PCK-600 PPU protocol. Bind their identity and capabilities before using
 standard policy semantics. Wait for both static-policy acknowledgment and actual
 OFF before admitting memory ownership. Preserve that policy until the target's
 mailbox, architecture and entry address have been published. The existing
 mailbox protocol parks an immediately awakened target until primary power/request
-cleanup completes; only then may the continuation change its wake controls.
+cleanup completes. Only then may the continuation change its wake controls.
 See the [cold CPU owner](../../../docs/designs/cold-cpu-static-off.md) and its
 [pinned references](../../../boot/a733/stage2/cpu-sources.json).
 
@@ -61,187 +61,115 @@ contract and non-Arm exclusion separate from stage2's subsequent-load ownership.
 
 ## GIC-600 power and CPU power are separate protocols
 
-The pinned A733 map places the distributor at `0x03400000` and redistributor
-region at `0x03460000`. Discover core affinity through `GICR_TYPER`; the current
-controller checks eight ordinary `0x20000` frames. Validate its assumptions
-against the observed frame capabilities and last-frame bit. A model's shuffled
-frame order and one board's observed order are not interchangeable guarantees.
+Follow the [cached OS startup](../../../docs/a733-smp-cached.md). The OS
+uses the local interrupt state machine from the [continuation module](../../../docs/cpu-continue.md).
+Its non-cacheable table builder is separate from OS startup.
 
-CPU PPU ON does not establish redistributor readiness. Before SGI/PPI state
-access, the GIC-600 protocol waits for equal group transition bits in
-`GICR_PWRR`, writes zero to request power for the selected core (`RDAG=0`), and
-confirms `RDPD=0`. A rejected request returns to the group check within the
-original deadline. An uncertain access retains ownership.
-
-Use the pinned [Arm implementation](https://github.com/ARM-software/arm-trusted-firmware/blob/0892ad4db8f8f4c95775cc7d0505b6c12dda1f9e/drivers/arm/gic/v3/gic-x00.c)
-and [GIC-600 power specification](https://documentation-service.arm.com/static/5e7ddddacbfe76649ba53034),
-section 3.6.1. Identification/discovery accesses precede power-on in the reference
-driver; that does not permit arbitrary SGI/PPI access to a powered-down frame.
-Observed `RDPD=0` means access is permitted by that power state, not that ownership,
-pending interrupt state or cleanup has been established.
-
-Validate required implemented bits, not an assumed full register width.
-`GICR_IGROUPR0` bits for unimplemented PPIs are read-as-zero/write-ignored
-(Arm IHI 0069G 12.11.12). Core 1 returned `0xfff0ffff` after an all-ones write;
-requiring `0xffffffff` caused a verified startup refusal. The continuation checks
-all SGIs and its timer PPIs 29/30 while configuring all implemented sources.
-Models must include unimplemented-bit behavior and still reject missing required
-bits. A later consumer of another PPI needs its own required-bit validation.
-
-Preserve enabled GIC distributor affinity-routing bits during cleanup. Do not
-attempt to restore them from one to zero. The returning monitor's admission and
-the [kernel evidence](../../../docs/a733-kernel.md) explain the applicable
-security-state and interrupt-group requirements.
-
-Preserve enabled GIC system-register interfaces during cleanup. Arm IHI 0069G
-section 12.1.6, pages 12-193 and 12-194, makes a one-to-zero transition of
-`ICC_SRE_EL3.SRE`, `ICC_SRE_EL2.SRE` or Secure `ICC_SRE_EL1.SRE`
-unpredictable. Saving an earlier zero does not authorize restoring it after
-startup enables the interface. The Nonsecure EL1 exception does not apply to
-these other banks. Existing returning helpers record the earlier SRE value
-and keep the enables set; qualify permitted restoration fields separately.
-
-Treat CPU-interface access, interrupt delivery and redistributor wake as separate
-operations. Compare their ordering with the pinned
-[TF-A CPU-interface implementation](https://github.com/ARM-software/arm-trusted-firmware/blob/0892ad4db8f8f4c95775cc7d0505b6c12dda1f9e/drivers/arm/gic/v3/gicv3_main.c).
-Do not infer that waking before enabling system-register access explains a hang;
-the reference enable path uses that order. Inspect the executing exception level,
-security state, SRE controls and group enables at the actual checkpoint.
-
-Check the observed GIC revision and applicable erratum conditions when changing
-interrupt delivery or shutdown. The narrow returning diagnostic's exclusion of
-[erratum 2384374](https://documentation-service.arm.com/static/6287e27d41e28926d04306ec?token=)
-depends on its disabled interrupt groups, SPI enables and LPIs. Revisit that
-reasoning before enabling delivery; it does not qualify general shutdown.
-
-Initialize the Secure view of `ICC_PMR_EL1` at EL3 before entering Nonsecure EL1.
-With `SCR_EL3.FIQ=1`, a Secure mask below `0x80` makes Nonsecure reads return
-zero and Nonsecure writes ignored (IHI 0069G section 4.8.1). An EL1 write of
-`255` alone therefore does not establish interrupt admission. The pinned TF-A
-`gicv3_cpuif_enable` initializes the Secure mask. Verify the effective Nonsecure
-mask before delivery. Models must represent this restriction and the implemented
-priority bits, rather than treating PMR as an unrestricted shared variable.
-
-Nonsecure priority accesses expose half the Secure priority levels (IHI 0069G
-section 4.8.4). Five implemented Secure priority bits can leave only four in the
-Nonsecure view. A maximum mask can round down to `0xf0`; an interrupt at that
-same priority remains masked. Set a known admitted priority, preserve neighboring
-fields and restore the original value during returning diagnostics.
-
-Validate interrupt groups from the Secure monitor. With `GICD_CTLR.DS=0`,
-Nonsecure accesses to `GICD_IGROUPR` are read-as-zero/write-ignored (IHI 0069G
-section 12.9.13). A Nonsecure runtime check that requires its group bit to read
-as one will reject a correctly configured interrupt. Preserve the monitor's group
-validation and check the runtime-accessible priority, route and enable state.
+- Discover redistributor affinity through `GICR_TYPER`. Validate capabilities
+  and the last-frame bit across the eight `0x20000` frames. Do not assume
+  frame order from one board or a model.
+- CPU power alone cannot authorize SGI/PPI access. Wait for equal group
+  transition bits in `GICR_PWRR`, write zero to request power for the selected
+  core and confirm `RDPD=0`. A rejected request returns to the group check
+  within the original deadline. Retain ownership on uncertain access.
+- Configure all implemented sources. Check `GICR_IGROUPR0` with mask
+  `0x6000ffff` for the software-generated interrupts (SGIs) and private
+  peripheral interrupts (PPIs) 29 and 30. Unimplemented bits read as zero.
+  Extend the required mask when adding a PPI.
+- Keep distributor affinity routing enabled once set. Never clear an enabled
+  `ICC_SRE_EL3.SRE`, `ICC_SRE_EL2.SRE` or Secure `ICC_SRE_EL1.SRE` during
+  restoration. Arm IHI 0069G §12.1.6 defines those transitions as unpredictable.
+- Check interrupt groups from the Secure monitor. With `GICD_CTLR.DS=0`,
+  Nonsecure reads of `GICD_IGROUPR` return zero and writes have no effect.
+  At runtime check accessible priority, route and enable state.
+- Set Secure `ICC_PMR_EL1` to at least `0x80` before entering Nonsecure EL1.
+  With `SCR_EL3.FIQ=1`, a lower value blocks Nonsecure access. Verify the
+  effective Nonsecure mask and implemented priority bits. A mask of `0xff`
+  can round down to `0xf0`, leaving a source at `0xf0` masked.
+- Check redistributor wake, system-register access and delivery separately.
+  Review the [GIC revision and errata](../../../docs/a733-multicore-reference-audit.md)
+  for the interrupt types enabled during delivery and shutdown.
 
 ## Match diagnostics to the exact executable
 
-The startup overlay patches a particular frozen ELF. Its addresses, displaced
-instructions, structure offsets and hash checks are one binary's ABI. A rebuilt
-native image requires fresh symbol/disassembly verification and affected fixture
-updates; never transplant old patch addresses into a new build.
+Follow the [host build rules](../../../AGENTS.md#host-builds-and-ssd-writes).
+Match symbols and disassembly to the frozen ELF by hash. Verify generated
+sources and linked objects. The [cached build](../../../cmake/a733-smp-cached.cmake)
+applies [the continuation patch](../../../platform/a733-smp-cached/continuation-core.patch)
+to the portable controller.
 
-Tie each symbol map to the frozen ELF by hash. After a rebuild, verify the
-executable against the overlay before use. Follow the
-[host build rules](../../../AGENTS.md#host-builds-and-ssd-writes).
-
-When a fixture models a whole function, give that hook precedence over an
-instruction hook at the same address. A boundary function may begin with `MRS`.
-Inspect the executed interval for inlined `CNTPCT_EL0` reads: replacing only
-`a733_smp_counter` leaves those reads on the emulator's unrelated clock.
-
-Verify that the executed path contains the proposed correction. Editing the
-controller source does not change a frozen ELF called by an overlay. Trace the
-build's generated sources, patches and linked objects before claiming coverage.
-The cached image compiles the portable continuation controller through
-[`cmake/a733-smp-cached.cmake`](../../../cmake/a733-smp-cached.cmake) and
-[`continuation-core.patch`](../../../platform/a733-smp-cached/continuation-core.patch).
-Reuse that split when needed instead of maintaining a diagnostic copy of the driver.
+In a model, give whole-function hooks precedence over instruction hooks at
+the same address. Include inlined `CNTPCT_EL0` reads in the modeled clock.
 
 At a checkpoint inside C, reload core, epoch and mailbox identities from validated
 storage. Callee-saved registers may hold values assigned by that C function until
-it returns; they need not match the earlier assembly frame. Observe the target's
-actual SCTLR/TCR banks; a fixture
-that copies primary reset values into every secondary conceals that assumption.
+it returns. They need not match the earlier assembly frame. Observe the target's
+actual SCTLR/TCR banks. Copying primary reset values into every secondary can
+hide differences between cores.
 
 Trace counter setup through the executed startup before interpreting CNTFRQ or
-converting deadlines. The cached secondary entry writes CNTFRQ before calling C;
-a model must execute that write rather than reuse the ROM's initial declaration.
+converting deadlines. The cached secondary entry writes CNTFRQ before calling C.
+A model must execute that write rather than reuse the ROM's initial declaration.
 Keep raw ticks and microseconds distinct. Model read-only status bits separately
-from writable controls, including GICR_WAKER.ChildrenAsleep; a write value is not
+from writable controls, including GICR_WAKER.ChildrenAsleep. A write value is not
 the resulting hardware status. Native code likewise waits for write-pending bits
-(GICR_CTLR.RWP, GICD_CTLR.RWP) with a bound and never compares them: the board has
+(GICR_CTLR.RWP, GICD_CTLR.RWP) with a bound and excludes them from comparisons. The board has
 read GICR_CTLR.RWP set after a completed wait. Snapshot equalities apply the
 per-field status masks (GICR_CTLR, GICR_WAKER, GICR_ISPENDR0, GICR_PWRR).
 
-Before extending execution, list newly attempted writes and their restoration
-requirements. Capture original state before the first write. Restore a target's
-interrupt state while it is accessible, and complete the required sleep/power
-handshake before CPU shutdown. The primary needs both a matching shutdown
-acknowledgment and independently observed OFF before shared cleanup.
+For [OS shutdown](../../../apps/os/cpu-return.c), distinguish halting with
+secondary cores idle from parking them before reset. Parking does not prove
+power-off. If a probe powers down a CPU, capture original state before the
+first write and restore interrupt state while accessible. Complete the sleep
+and power handshake. Require a matching shutdown acknowledgment and an
+independent OFF observation before shared cleanup.
 
 A synchronous-exception handler cannot recover an MMIO load that never completes.
 If no report returns, mark the location unknown. Choose a narrower observation or
-a source-backed correction; do not declare a suspected instruction the cause.
+a source-backed correction. Do not declare a suspected instruction the cause.
 Preserve entry and return evidence. Check whether the new transition can
 also affect earlier startup stages or cleanup.
 
-## Keep the global scheduler tick separate from local timer delivery
+## Trace local deadlines through the partitioned scheduler
 
-The cached port routes CPU0 PPI30 to `FreeRTOS_Tick_Handler`, which advances
-FreeRTOS global time. Routing every secondary timer through that same callback
-would advance global time multiple times. Keep one global tick owner unless
-changing the scheduler's timekeeping contract with corresponding evidence.
-A secondary hardware timer may use a separate local callback.
+The [partitioned scheduler](../../../docs/designs/scheduler-partitioned.md)
+uses a one-shot PPI30 on each core by default. Each CPU programs its own
+compare for deadlines and time slices. The shared counter supplies elapsed
+time. A local interrupt must not add another tick to global time.
 
-The finite qualification now demonstrates one timer interrupt on each secondary
-through the actual IRQ entry, task frame restoration and EOI path. It publishes
-armed state while interrupts are masked, before the first-task `SVC 106`.
-The timer can become pending before that SVC restores task interrupt state.
-Check that ordering, integer and floating-point frame preservation, effective
-priority, status before disabling the timer, and final masked delivery counts.
-Missing or duplicate delivery must prevent successful cleanup. Restore the
-saved Secure PPI30 priority while the redistributor remains accessible.
-The current physical result is in the hardware matrix; it does not qualify
-periodic local preemption, idle wakeup or sustained scheduling by itself.
+Check the [scheduler build](../../../cmake/scheduler-partitioned.cmake) and
+[CPU0 timer selection](../../../cmake/sunstone-os-core.cmake) before diagnosing
+a missing interrupt. Control-interrupt builds reserve PPI30 on CPUs 1–7
+and keep CPU0 periodic. Some measurement builds also keep CPU0 periodic.
+See [scheduler status](../../../docs/status/scheduler.md) for tested cases.
+
+Trace secondary startup through `svc #106` in
+[the cached continuation](../../../platform/a733-smp-cached/continue.c).
+OS tasks start at [EL1](../../../docs/memory-protection.md). Check interrupt
+masking and pending state across the first task restore.
 
 ## Check warm-image visibility across security mappings
 
-A successful upload comparison proves the loader's data view, not a later cached
-instruction view. Before reusing code addresses, establish publication and
-invalidation for the physical address space selected by the executable mapping.
-EL3 maintenance with its MMU off targets Secure addresses; it cannot establish
+An upload comparison verifies only the loader's data view. Before reusing code
+addresses, establish publication and invalidation for the physical address space selected by the executable mapping.
+EL3 maintenance with its MMU off targets Secure addresses. It cannot establish
 coverage of an inherited Nonsecure alias merely because the numeric address
 matches. See the [reference audit](../../../docs/a733-multicore-reference-audit.md).
 
-Keep changed-interval observations explicit. A valid shutdown and ROM return can
-coexist with a missing new interval. Treat that interval as unobserved and review
-code visibility before repeating its launch. The instruction model's shared byte
-array does not model security-tagged cache lines or system-cache retention.
-
-A returning diagnostic once demonstrated a publication path physically: temporary
-Secure executable/Device data mappings plus a nonexecutable Nonsecure maintenance
-alias, followed by exact control restoration. Its source is removed and its
-accepted evidence remains in `docs/evidence`. Its `DC IVAC` scope assumed clean
-immutable code/table lines and excluded dirty runtime data. Do not generalize that
-assumption to a running OS or use broad cache discard to avoid proving ownership.
+If a new code path leaves no observation, check publication before repeating
+the launch. A shared byte array in a model cannot verify security-tagged
+cache visibility or system-cache retention. Never discard dirty runtime lines
+on the assumption that code and tables were clean.
 
 ## Separate interrupt delivery, context restoration and task selection
 
-A stackless IRQ diagnostic does not exercise the production FreeRTOS handler's
-cached stack or nesting-state writes. Trace its actual vector, saved general/FP
-state, per-core indexing and every callback before extending execution. The
-application dispatcher can depend on initialized scheduler and deadline state;
-calling it from an earlier checkpoint can fail before testing context restoration.
-A bounded diagnostic callback must not be described as the complete application.
-
-The returning production-handler interval requires no pending task switch and
-cleans all owned stack, callback and nesting-state pages through Nonsecure
-mappings before cache disable. Its success does not establish task selection or
-the full scheduler's larger write set. Derive that set from actual stores and
-complete synchronization before any CPU or ROM transition.
+Trace the production vector, saved general and floating-point registers,
+per-core stack and nesting state, callbacks and task selection. Check scheduler
+and deadline initialization before calling the dispatcher. Account for every
+written page and synchronize it through the correct mapping before disabling
+caches or transferring ownership.
 
 Mask interrupts before taking final delivery counts. A handler can complete
-between a timeout decision and masking; stale counts can falsely report an
+between a timeout decision and masking. Stale counts can falsely report an
 undrained interrupt. Reconcile the final counts with pending/active state before
 classifying the result or attempting cleanup.

@@ -221,3 +221,5 @@ emulated BlueZ peers ([docs/evidence/radio.jsonl](../evidence/radio.jsonl)).
 
 Physical Classic keyboards, gamepads, speakers, and headsets remain open for
 hardware interoperability qualification.
+
+[Bluetooth baseband](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-54/out/en/br-edr-controller/baseband-specification.html)

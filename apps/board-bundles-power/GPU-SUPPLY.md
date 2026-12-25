@@ -1,33 +1,17 @@
 # Returning DCDC4 observation
 
-Build `npu-supply.c` with the private `BB_SNAPSHOT_DCDC4` definition to observe
-DCDC4 through the same returning provider used by the
-[DCDC2 probe](NPU-SUPPLY.md). The definition changes only the selected rail,
-task name and log labels. The default build remains DCDC2.
+Define `BB_SNAPSHOT_DCDC4` when compiling `npu-supply.c` to read the Power Management Integrated Circuit (PMIC) DCDC4 rail through the returning provider documented in [Returning DCDC2 observation](NPU-SUPPLY.md). The macro changes only the rail identifier, task name (`dcdc4-read`), and log labels. The default build observes DCDC2.
 
-The DCDC4 variant acquires a shared rail token, waits for its one snapshot,
-reaps the request and parks the provider before reporting success. It keeps
-the 5,160-microsecond settle wait, 1.5-second session deadline and 2-second
-returning monitor bound. The rail token is a software ledger entry; it does
-not access GPU hardware. There is no domain row, PPU access, voltage write,
-clock write or automatic DCDC2 transaction.
+The DCDC4 build follows the same lifecycle, timing bounds, and failure rules as the DCDC2 probe (5,160 µs settle wait, 1.5 s session deadline, 2 s returning monitor bound, shared rail token, single snapshot, reap, and `bb_power_park()`). The rail token is a software ledger entry and accesses no GPU hardware, Power Policy Unit (PPU), voltage write, clock write, or DCDC2 register.
 
-Reuse the DCDC2 probe's physical gate, route, pin, interrupt and exclusive
-ownership prerequisites only through coordinator-confirmed continuity in the
-same powered lifetime. Bind the current returning DDR/cache/survey records
-and recovery policy separately. Earlier observations on another board do not
-establish these facts.
+Reuse the DCDC2 probe's physical gate, route, pin, interrupt, and exclusive-ownership prerequisites only when the coordinator confirms continuity within the same powered lifetime. Bind the current returning DDR, cache, survey, and recovery records separately for the target board.
 
-After a validated normal return, require the line
-`COMPLETE DCDC4 snapshot: reaped and provider parked` and preserve the raw
-snapshot. The GPU's 800 mV configuration requires page-before and page-after
-zero, chip 3, revision zero, enable register `0x10` bit3 set, and selector
-register `0x15` masked by `0x7f` equal to `0x1e`. The decoded fields must report
-enabled, decoded and 800,000 µV. Full enable and selector bytes may differ
-from another board's bytes.
+## Host classification
 
-Successfully captured unexpected values return normally for host classification.
-Provider, transfer, deadline and quiescence failures retain the existing failure
-handling. A supply snapshot qualifies neither GPU power transitions nor identity
-reads. It establishes programmed configuration; analogue voltage and settling
-remain unmeasured.
+After a validated normal return with status 0, require the line `COMPLETE DCDC4 snapshot: reaped and provider parked` and archive the raw and decoded snapshot lines. A GPU-compatible 800 mV programmed configuration satisfies these predicates.
+
+- `page_before == 0`, `chip == 3`, `revision == 0`, and `page_after == 0`.
+- Enable register `0x10` bit 3 is set, and selector register `0x15` satisfies `(selector & 0x7f) == 0x1e`.
+- Decoded fields report `enabled == 1`, `decoded == 1`, and `programmed_uv == 800000`.
+
+Unmasked bits in the enable and selector bytes may vary across boards. Unexpected register values still return normally for host classification and authorize no voltage write. This observation establishes only the programmed PMIC configuration. Physical rail voltage, analogue settling, GPU power transitions, and GPU identity remain unmeasured.
