@@ -327,13 +327,19 @@ static int edid_byte(unsigned position,uint8_t *out)
     os_owner_wr8(HDMI+0x105,2);
     return 1;
 }
+static struct sunstone_display_mode *sink_mode(const struct sunstone_display_mode *m)
+{
+    for(unsigned i=0;i<hd.mode_count;++i)
+        if(sunstone_display_mode_equal(&hd.modes[i],m))return &hd.modes[i];
+    return NULL;
+}
 static void visit(void *context,const struct sunstone_display_mode *m)
 {
     (void)context;
     if(!a733_tv_mode_valid(m))return;
-    for(unsigned i=0;i<hd.mode_count;++i)
-        if(sunstone_display_mode_equal(&hd.modes[i],m)){hd.modes[i].flags|=m->flags&SUNSTONE_MODE_PREFERRED;return;}
-    if(hd.mode_count<MODES)hd.modes[hd.mode_count++]=*m;
+    struct sunstone_display_mode *existing=sink_mode(m);
+    if(existing)existing->flags|=m->flags&SUNSTONE_MODE_PREFERRED;
+    else if(hd.mode_count<MODES)hd.modes[hd.mode_count++]=*m;
 }
 /* Later extensions can constrain earlier timings. Discard all candidates on
  * an incomplete read. HDMI framing and InfoFrames require an HDMI sink. */
@@ -774,16 +780,19 @@ static int set_mode_op(void *p)
     const struct port_args *a=p;
     if(!is_hdmi(a->output))return -1;
     if(a->format!=SS_DISPLAY_XRGB8888&&a->format!=SS_DISPLAY_RGB565)return -1;
+    /* Reject an unadvertised timing before blanking a live output.
+     * Only the fresh EDID below authorizes the new scanout. */
+    if(hd.on&&!sink_mode(a->mode)){
+        if(probe(0)==SS_DISPLAY_CONNECTED)note(F_MODE,hd.mode_count);
+        return -1;
+    }
     if(hd.on&&!off_all())return -1;
     hd.info.fault=hd.info.fault_detail=0;
     if(!hdmi_up())return -1;
     if(!connected()){hdmi_down();return note(F_DISCONNECTED,0)-1;}
     if(!read_edid()){hdmi_down();return -1;}
-    unsigned i=0;
-    while(i<hd.mode_count&&!sunstone_display_mode_equal(&hd.modes[i],a->mode))++i;
-    if(i==hd.mode_count){hdmi_down();return note(F_MODE,hd.mode_count)-1;}
-    /* Only an idle output rereads EDID, so the owner keeps the timing through shutdown. */
-    hd.active=&hd.modes[i];
+    hd.active=sink_mode(a->mode);
+    if(!hd.active){hdmi_down();return note(F_MODE,hd.mode_count)-1;}
     hd.bytes_per_pixel=a->format==SS_DISPLAY_XRGB8888?4u:2u;
     rates();
     hd.info.format=a->format;hd.info.flips=hd.info.flip_us=hd.info.vblanks=hd.info.underflows=0;

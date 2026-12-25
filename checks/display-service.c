@@ -708,6 +708,12 @@ int main(void)
     assert(hpd_reads-hpd_before==6&&ddc_reads==ddc_before);
     assert(maps==1&&cleans==6&&atomic_load(&hd.vblanks)>before);
     assert(ss_display_info(0,&info)==1&&info.flips==6&&info.flip_us&&info.flip_us<=3u*frame_period&&!info.underflows);
+    /* At 720p the controller supports 50 Hz, but this sink only offers 60 Hz.
+     * Keep the frame and its mapping live through a refused mode change. */
+    const struct sunstone_display_mode p720_50={74250000,1280,720,440,40,220,5,5,20,3};
+    assert(a733_tv_mode_valid(&p720_50)&&ss_display_set_mode(0,&p720_50,SS_DISPLAY_RGB565)==-1);
+    assert(ss_display_info(0,&info)==1&&info.fault==F_MODE&&info.flips==6);
+    assert(hd.on&&buffer_holds==1&&ddc_reads==ddc_before&&ovl_w[4]==APP_IOVA+1280u*720u*4u);
     /* Between frames the DE is idle: the submission waits for the blank to pass (two reads find it idle: the status
      * clear's and the first submission's). */
     while(os_owner_rd(DE+0x8144)&DE_BUSY)advance(now_us+50);

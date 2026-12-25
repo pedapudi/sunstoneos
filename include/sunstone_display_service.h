@@ -44,7 +44,9 @@ int ss_display_outputs(struct ss_display_output out[SS_DISPLAY_OUTPUTS]);
  * setting a mode. Copies up to capacity and returns the total count.
  * The preferred mode carries SUNSTONE_MODE_PREFERRED. Returns -1 if none can be read. */
 int ss_display_modes(unsigned output, struct sunstone_display_mode *modes, unsigned capacity);
-/* Set one of those modes with a pixel format and start the output, showing black until the first frame. */
+/* Set one of those modes with a pixel format and start the output, showing black until the first frame.
+ * While HDMI is active, a timing absent from its mode list is refused without blanking the connected
+ * output. If a monitor swap went undetected, call ss_display_off before reading the new modes. */
 int ss_display_set_mode(unsigned output, const struct sunstone_display_mode *mode, uint32_t format);
 /* Show the frame at pixels (in memory from ss_memory_acquire, readable; rows of stride bytes, a multiple of 4) from
  * the next vertical blank. The service can show frames from up to four distinct allocations per mode set. Repeated
