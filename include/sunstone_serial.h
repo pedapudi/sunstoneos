@@ -11,7 +11,7 @@
  *
  * Open, close, control and the start of a write are calls to the OS device owner: each returns when it is done, 1 done or
  * -1 refused or failed (a write returns 0 while the previous write's result is uncollected: repeat it after ss_serial_wait).
- * The other calls return at once. Nothing polls. The controller interrupt moves every byte: it reads the receive FIFO into the ring, writes the pending
+ * The RS-485 helper waits for the final stop bit. Other data calls return at once. The controller interrupt moves every byte: it reads the receive FIFO into the ring, writes the pending
  * transmit span into the TX FIFO, and wakes tasks in ss_serial_wait. The OS owner does the register work that is not a
  * byte transfer (open, close, control, starting a write), ends a write at its time, and sleeps on its notification and on the precise timer.
  * The receive FIFO trigger follows the baud rate (half full above 9600 baud, one character at or below), as the vendor
@@ -56,6 +56,13 @@ struct ss_serial_tx_result {
 int ss_serial_write(unsigned port, const void *data, uint32_t length, uint32_t timeout_us);
 /* 1 finished (result is filled and the port is free for the next write), 0 still running, -1 no write in flight. */
 int ss_serial_write_result(unsigned port, struct ss_serial_tx_result *result);
+/* Send one half-duplex frame with an active-high RS-485 driver enable. The caller must exclusively
+ * own a normal port and a GPIO output opened low with ss_gpio_claim. Keep the data valid until return.
+ * The GPIO owner schedules a return to low at timeout_us from entry. On success (1) the UART FIFO and
+ * shift register both emptied and the GPIO returned low before that deadline. On failure (-1) the peer
+ * may have received a partial or complete frame. Check the pin before reuse. A missed deadline can
+ * truncate transmission. Scheduling and cleanup can delay return. No transceiver setup delay is added. */
+int ss_serial_rs485_write(unsigned port, unsigned enable, const void *data, uint32_t length, uint32_t timeout_us);
 /* Move up to capacity bytes from the receive ring. Returns the count (0 when empty), -1 if the port is not open. */
 int ss_serial_read(unsigned port, void *buffer, uint32_t capacity);
 

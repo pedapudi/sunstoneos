@@ -38,6 +38,7 @@
 #include "sunstone_board.h"
 #include "sunstone_deadline.h"
 #include "sunstone_serial.h"
+#include "sunstone_gpio.h"
 #include "sunstone_crumb.h"
 #include <stdatomic.h>
 #include <string.h>
@@ -187,6 +188,8 @@ static void isr_fault(struct port *p,int state)
 {
     (void)gicv3_spi_mask(&p->gic);
     fail(p,F_ISR,(uint32_t)state&0xff);
+    /* A retained port no longer participates in write expiry. Return its borrowed buffer now. */
+    a733_uart_stream_write_end(&p->stream,SS_SERIAL_TX_FAULT);
     /* The owner reports the fault (report_faults). */
     os_owner_notify_from_isr(&owner);
     BaseType_t woken=pdFALSE;
@@ -253,13 +256,13 @@ static int configured(void *port)
     if(a733_uart_poll(&p->uart)<0||p->uart.state==A733_UART_FAULT)return 1;   /* stop waiting; the caller checks the state */
     return p->uart.state==A733_UART_READY;
 }
-static int line_idle(void *port)
+static int tx_idle(struct port *p)
 {
-    struct port *const p=port;
     uint32_t lsr=0;
-    if(a733_uart_line_status(&p->uart,counter_us()+CALL_US,&lsr)!=A733_UART_READY)return 1;
+    if(a733_uart_line_status(&p->uart,counter_us()+CALL_US,&lsr)!=A733_UART_READY)return -1;
     return (lsr&LSR_TEMT)!=0;
 }
+static int line_idle(void *port){return tx_idle(port)!=0;}
 static int drained(void *port)
 {
     struct port *const p=port;
@@ -399,12 +402,14 @@ static void finish_write(struct port *p,int32_t status)
     os_application_serial_changed();
 }
 /* Start a write: 1 started, 0 the port has a write or an uncollected result, -1 refused. */
-static int start_write(struct port *p,const void *data,uint32_t length,uint32_t timeout_us)
+static int start_write(struct port *p,const void *data,uint32_t length,uint32_t timeout_us,uint64_t until)
 {
     if(atomic_load_explicit(&p->stream.tx_state,memory_order_acquire)!=TX_FREE)return 0;
-    p->tx_deadline_us=os_owner_now_us()+timeout_us;
     taskENTER_CRITICAL();
-    const int s=a733_uart_stream_write(&p->stream,data,length,ss_counter_ticks());
+    const uint64_t ticks=ss_counter_ticks();
+    if(until&&ticks/24u>=until){taskEXIT_CRITICAL();return -1;}
+    p->tx_deadline_us=until?until:ticks/24u+timeout_us;
+    const int s=a733_uart_stream_write(&p->stream,data,length,ticks);
     taskEXIT_CRITICAL();
     if(s!=A733_UART_READY){
         note(p,F_TX,(uint32_t)s&0xff);
@@ -454,13 +459,14 @@ static int close_port(struct port *p)
 }
 
 /* --- the owner's calls ----------------------------------------------------------------------------------------------- */
-enum { CALL_OPEN, CALL_WRITE, CALL_CONTROL, CALL_CLOSE };
+enum { CALL_OPEN, CALL_WRITE, CALL_TX_IDLE, CALL_CONTROL, CALL_CLOSE };
 struct call {
     unsigned port;
     const struct ss_serial_format *format;
     struct a733_uart_format wire;
     const void *data;
     uint32_t length,timeout_us,arg;
+    uint64_t until;
     struct ss_serial_state *state;
 };
 static void observe(struct port *p)
@@ -483,7 +489,14 @@ static int run(unsigned op,const struct call *c)
         open_port(p,c->port);
         return atomic_load_explicit(&p->phase,memory_order_acquire)==OPEN?1:-1;
     case CALL_WRITE:
-        return phase==OPEN?start_write(p,c->data,c->length,c->timeout_us):-1;
+        return phase==OPEN?start_write(p,c->data,c->length,c->timeout_us,c->until):-1;
+    case CALL_TX_IDLE:{
+        if(phase!=OPEN||p->format.mode!=SS_SERIAL_NORMAL||
+           atomic_load_explicit(&p->stream.tx_state,memory_order_acquire)!=TX_FREE)return -1;
+        taskENTER_CRITICAL();
+        const int idle=tx_idle(p);
+        taskEXIT_CRITICAL();
+        return idle;}
     case CALL_CONTROL:
         return phase==OPEN&&p->format.mode==SS_SERIAL_LOOPBACK?run_control(p,c->arg>>16,c->arg&0xffff,c->state):-1;
     case CALL_CLOSE:
@@ -608,6 +621,35 @@ int ss_serial_write_result(unsigned n,struct ss_serial_tx_result *out)
         return 1;
     }
     return t==TX_FREE?-1:0;
+}
+int ss_serial_rs485_write(unsigned n,unsigned enable,const void *data,uint32_t length,uint32_t timeout_us)
+{
+    const uint64_t until=counter_us()+timeout_us;
+    const struct call c={.port=n,.data=data,.length=length,.until=until};
+    if(!port_of(n)||!data||!length||!timeout_us||call(CALL_TX_IDLE,c)!=1)return -1;
+    if(ss_gpio_write_until(enable,1,until)!=1)return -1;
+    int idle=-1;
+    if(call(CALL_WRITE,c)==1){
+        /* Only the owner or IRQ can end the buffer loan. Both wake us, even on timeout or fault. */
+        struct ss_serial_tx_result result;
+        for(;;){
+            const uint32_t seen=ss_serial_events();
+            const int done=ss_serial_write_result(n,&result);
+            if(done){
+                if(done==1&&result.status==SS_SERIAL_TX_OK)idle=0;
+                break;
+            }
+            ss_serial_wait(seen,timeout_us);
+        }
+        /* THRE can precede the last stop bit. TEMT has no interrupt. Use the same settle interval
+         * as close, sleeping in the caller to leave the owner free to serve other ports. */
+        while(!idle&&counter_us()<until){
+            idle=call(CALL_TX_IDLE,c);
+            const uint64_t next=counter_us()+20;
+            if(!idle&&!ss_sleep_until(next<until?next:until))break;
+        }
+    }
+    return ss_gpio_write(enable,0)==1&&idle==1&&counter_us()<until?1:-1;
 }
 int ss_serial_read(unsigned n,void *buffer,uint32_t capacity)
 {

@@ -1,5 +1,5 @@
 /* Real serial.c with its owner, RTOS, lease providers and MMIO modeled. The owner's queue and stop are apps/os/device-owner.c
- * (checks/device-owner.py); the calls run in line. No byte-transfer or scheduler model. */
+ * (checks/device-owner.py); the calls run in line. The half-duplex case injects TX interrupts and models a final shift-register delay. */
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -18,7 +18,8 @@
 
 #define pdFALSE 0
 #define portYIELD_FROM_ISR(x) ((void)(x))
-static uint64_t clock_us;
+static uint64_t clock_us,shift_until,enable_until;
+static int enabled,interrupt_fault;
 static int retained_clock,retained_pins,mask_failure,mode_failure;
 static unsigned clock_acquires,clock_releases,pin_acquires,pin_releases;
 #ifndef SERIAL_SERVICE_RX_BYTES
@@ -108,7 +109,7 @@ uint32_t os_owner_rd(uintptr_t a)
     if(a==CCU)return 0xf8000000|79u<<16|79u<<8;
     if(a>=0x02502000&&a<0x02503000){
         unsigned off=a-0x02502000;
-        if(off==0x14)return 0x60;
+        if(off==0x14)return clock_us<shift_until?0x20:0x60;
         if(off==0x7c)return 6;
         if(off==0x80||off==0x84)return 0;
         if(off==0xa4)return *reg(a)&~4u;
@@ -143,6 +144,29 @@ int os_owner_pins_release(struct a733_pin_lease_banked *l)
  retained_pins=0;++pin_releases;*l=(struct a733_pin_lease_banked){0};return 1;}
 int a733_pin_fields_banked(unsigned bank,unsigned pin,struct a733_pin_fields *f)
 {assert(bank==A733_PIN_B&&pin<2);*f=(struct a733_pin_fields){0};return 1;}
+void os_owner_notify_from_isr(const struct os_owner *o){assert(o==&owner);}
+uint32_t ss_serial_events(void){return wakes;}
+void ss_serial_wait(uint32_t seen,uint32_t wait_us)
+{
+ assert(enabled&&seen==wakes&&wait_us&&ports[2].tx_deadline_us==enable_until);
+ *reg(0x02502008)=interrupt_fault?7:2;
+ os_serial_irq_uart2();
+ if(atomic_load(&ports[2].stream.tx_state)==TX_DONE&&!interrupt_fault){
+  assert(*reg(0x02502000)=='x');
+  shift_until=clock_us+40;
+ }
+}
+int ss_sleep_until(uint64_t until){assert(enabled&&until>clock_us&&until<=enable_until);clock_us=until;return 1;}
+int ss_gpio_write_until(unsigned header,unsigned level,uint64_t until)
+{
+ assert(header==7&&level==1&&!enabled&&clock_us<until);
+ enabled=1;enable_until=until;return 1;
+}
+int ss_gpio_write(unsigned header,unsigned level)
+{
+ assert(header==7&&level==0&&enabled&&(clock_us>=shift_until||clock_us>=enable_until));
+ enabled=0;return 1;
+}
 static void reset_case(unsigned taken)
 {
  memset(ports,0,sizeof(ports));memset(registers,0,sizeof(registers));register_count=0;
@@ -210,6 +234,19 @@ int main(void)
   assert(ss_serial_write_result(2,&r)==-1);
   /* A write still running at the close ends with a timeout, and the close leaves the port free. */
   assert(ss_serial_write(2,"abc",3,500)==1&&ss_serial_close(2)==1&&atomic_load(&p->stream.tx_state)==TX_FREE);}
+ /* FIFO empty precedes shift-register empty. A timeout must drop enable even with a stop bit pending.
+  * A second request must not expose the tail. A faulted port must return the borrowed buffer. */
+ reset_case(0);
+ {const struct ss_serial_format f={115200,SS_SERIAL_NORMAL,8,0,2,SERIAL_SERVICE_RX_BYTES,0};
+  assert(ss_serial_open(2,&f)==1);
+  assert(ss_serial_rs485_write(2,7,"x",1,500)==1&&!enabled&&clock_us==shift_until);
+  assert(ss_serial_rs485_write(2,7,"x",1,30)==-1&&!enabled&&clock_us==enable_until);
+  assert(ss_serial_rs485_write(2,7,"x",1,500)==-1&&!enabled&&clock_us<shift_until);
+  clock_us=shift_until;interrupt_fault=1;
+  assert(ss_serial_rs485_write(2,7,"x",1,500)==-1&&!enabled&&atomic_load(&ports[2].phase)==FAULT);
+  assert(atomic_load(&ports[2].stream.tx_state)==TX_FREE);
+  interrupt_fault=0;
+  puts("PASS RS-485 direction through final shift, timeout, pending tail and interrupt fault");}
  /* A port whose header pins another lease holds fails its open at the pin manager, tells the caller (-1), and gives back
   * the clock and the memory it took. */
  reset_case(1);

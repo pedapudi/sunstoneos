@@ -11,6 +11,12 @@ An application opens a port with `ss_serial_open`, whose format names the mode, 
   pin 23). SPI3 also needs PE1 for its clock. The pin manager refuses any
   conflicting open until the current owner releases the pins. The other
   public ports support only loopback.
+- **RS-485 half-duplex** uses a normal port and an active-high driver enable
+  on a separate GPIO output. Claim the output low and reserve both resources
+  for one writer. `ss_serial_rs485_write` waits for the shift register to empty
+  before releasing the driver. Its timeout also schedules the GPIO to return
+  low if the caller stalls. The host check models the final stop bit and a
+  timeout. Transceiver timing and peer replies still need a physical test.
 - **Loopback mode** sets MCR.LOOP. It takes no pin lease and writes no pin mux, so the TX pad keeps the state it had. It is also the diagnostic mode: `ss_serial_control` can hold the transmitter, disarm the receive interrupts, flush the FIFOs and sample the level and line registers.
 - The calls that need a register (open, close, control and the start of a write) are calls to the shared device owner: each returns when the owner has done it, 1 done or -1 refused or failed. A write that has to wait for the previous write's uncollected result returns 0, and the caller repeats it after `ss_serial_wait`. The bytes are not calls: `ss_serial_read`, `ss_serial_event`, `ss_serial_write_result` and `ss_serial_info` read the ring, the trace and the stream's state, which the interrupt writes, and return at once (a result not yet there is 0).
 
