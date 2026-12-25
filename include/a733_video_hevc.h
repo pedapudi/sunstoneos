@@ -21,11 +21,13 @@ struct a733_hevc_picture {
 };
 struct a733_hevc_plan {
  uint32_t count,width,height,first_slot,reference_poc;
+ uint32_t left,right,top,bottom; /* SPS conformance offsets in 4:2:0 chroma samples */
  struct a733_hevc_picture pictures[2];
 };
-_Static_assert(sizeof(struct a733_hevc_plan)==31*sizeof(uint32_t),"HEVC plan holds only uint32_t words");
+_Static_assert(sizeof(struct a733_hevc_plan)==35*sizeof(uint32_t),"HEVC plan holds only uint32_t words");
 struct a733_hevc_layout {
  uint32_t stride,luma,ctbs,bytes[HEVC_BUFFERS];
+ uint32_t visible_width,visible_height,y_offset,uv_offset; /* offsets from the slot base */
 };
 int a733_hevc_layout(const struct a733_hevc_plan *,struct a733_hevc_layout *);
 /* Main 8-bit progressive 4:2:0, CTB64, one independent slice per picture.

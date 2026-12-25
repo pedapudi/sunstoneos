@@ -88,10 +88,16 @@ def main():
         '-frames:v','4','-c:v','libx265','-x265-params',
         'pools=none:frame-threads=1:bframes=0:ref=1:weightp=0:wpp=0:info=0:scenecut=0','-f','hevc',hd],out/'encode.log')
     data=hd.read_bytes()
-    offsets=[m.start() for m in re.finditer(b'\0\0\0?\1\x02\x01',data)]
+    p_start=re.compile(b'\0\0\0?\1\x02\x01')
+    offsets=[m.start() for m in p_start.finditer(data)]
     assert len(offsets)==3
     (out/'stream').write_bytes(struct.pack('<3I',*offsets)+data)
-    stdout=run([model,clip,first,trace_path,hd,*offsets],out/'model.log')
+    # Keep the board stream intact. Crop all four edges for the host continuation.
+    cropped=out/'cropped.hevc'
+    run([a.ffmpeg,'-nostdin','-v','error','-i',hd,'-c','copy','-bsf:v',
+        'hevc_metadata=crop_left=6:crop_right=4:crop_top=2:crop_bottom=8','-f','hevc',cropped],out/'crop.log')
+    starts=[m.start() for m in p_start.finditer(cropped.read_bytes())]
+    stdout=run([model,clip,first,trace_path,cropped,*starts],out/'model.log')
     trace=json.loads(trace_path.read_text());pictures=trace['pictures'];buffers=trace['buffers']
     slices,sps=slice_headers(a.ffmpeg,clip,out/'trace-headers.log')
     assert len(slices)==2 and len(pictures)==2
