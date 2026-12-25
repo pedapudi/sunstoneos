@@ -684,16 +684,24 @@ _Static_assert(SS_G2D_CSC_BT601_LIMITED==A733_G2D_CSC_BT601_LIMITED&&SS_G2D_CSC_
     SS_G2D_FORMAT_YU12==A733_G2D_YUV420_PLANAR&&
     SS_G2D_FORMAT_NV16==A733_G2D_YUV422_SP_A&&SS_G2D_FORMAT_YUYV==A733_G2D_YUV422_PACKED_FIRST&&
     SS_G2D_FORMAT_VYUY==A733_G2D_YUV422_PACKED_LAST,"the job's codes are the builder's");
+/* The mixer can write RGB before it finishes reading the source. surface_slot
+ * checked the extents. NV16 permits either plane order and a gap between them. */
+static int convert_overlap(const struct ss_g2d_surface *s,const struct ss_g2d_surface *out)
+{
+    if(s->base!=out->base)return 0;
+    const uint64_t end=out->offset+(uint64_t)out->stride*out->height;
+    const uint64_t chroma_end=s->chroma_offset+(uint64_t)s->chroma_stride*s->height;
+    if(s->format==SS_G2D_FORMAT_YU12)return out->offset<chroma_end&&s->offset<end;
+    return (out->offset<s->offset+(uint64_t)s->stride*s->height&&s->offset<end)||
+           (out->offset<chroma_end&&s->chroma_offset<end);
+}
 static int do_convert(const struct ss_g2d_job *j,struct ss_g2d_done *d,const struct os_large_hold *l,
                       const struct os_large_hold *src)
 {
     const struct ss_g2d_surface *s=&j->source;
     const int planar=s->format==SS_G2D_FORMAT_YU12;
-    const int same=s->base==j->output.base;
     const uint64_t chroma_bytes=(uint64_t)s->chroma_stride*s->height;
-    /* surface_slot checked both extents before these end offsets are added. */
-    if((planar&&same&&j->output.offset<s->chroma_offset+chroma_bytes&&
-        s->offset<j->output.offset+(uint64_t)j->output.stride*j->output.height)||
+    if(convert_overlap(s,&j->output)||
        !a733_g2d_inside(j->sx,j->sy,j->w,j->h,s->width,s->height)||
        !a733_g2d_inside(j->dx,j->dy,j->ow,j->oh,j->output.width,j->output.height))
         return refuse(G2D_STEP_RUN_GEOMETRY,2);

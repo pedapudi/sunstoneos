@@ -276,7 +276,7 @@ The service checks these conditions before mapping.
   the allocation and row size. It rejects odd YU12 surface dimensions,
   Cb overlapping Y and chroma fields on an RGB or packed surface.
 - **Step 50** checks that each rectangle fits its surface and the output
-  does not overlap the YU12 source span.
+  does not overlap any source plane or the gap between Y and Cb in YU12.
 
 The vendor's format code 0x24, G2D_FORMAT_YUV422UVC_V1U1V0U0, names the bytes of a chroma word from the most significant, as its NV24 code 0x31 (V1U1V0U0) does. In memory the pairs are then U0 V0 U1 V1, which is NV16; code 0x25 is NV61. The first conversion stage measured that order. Read the same way, the packed codes 0x20 to 0x23 (G2D_FORMAT_IYUV422_V0Y1U0Y0, \_Y1V0Y0U0, \_U0Y1V0Y0 and \_Y1U0Y0V0, sunxi-g2d.h) hold Y0 U0 Y1 V0 (YUYV), U0 Y0 V0 Y1 (UYVY), Y0 V0 Y1 U0 (YVYU) and V0 Y0 U0 Y1 (VYUY) in memory. Mainline Linux numbers the display engine's video-layer formats in the same order (sun8i_mixer.h: YUYV 0, UYVY 1, YVYU 2, VYUY 3, NV16 4, NV61 5). The vendor's newer display BSP names code 0 VYUY (de_channel.h, de_ovl.c 315-331), which agrees if its names also read from the most significant byte. The [packed conversion stage](#packed-conversion-stage) measures the order.
 

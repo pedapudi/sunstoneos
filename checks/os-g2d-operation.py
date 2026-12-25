@@ -1153,6 +1153,7 @@ def main():
         'refuse-blit-reserved': (dict(op='blit', source=RGB_FRAME, output=rgb_output, w=64, h=32, reserved=8), 48, 2),
         'refuse-blit-scale': (dict(op='blit', source=RGB_FRAME, output=rgb_output, w=64, h=32, ow=64), 48, 2),
         'refuse-rgb-chroma': (dict(convert, output=dict(convert['output'], chroma_stride=2624)), 49, OUTPUT_REFUSED),
+        'refuse-nv16-chroma-overlap': (dict(convert, output=dict(convert['output'], region=1, offset=0x50000)), 50, 2),
         'refuse-nv16-output': (dict(convert, output=dict(frame, region=0)), 49, OUTPUT_REFUSED),
         'refuse-chroma-outside': (dict(convert, source=dict(frame, chroma_offset=REGION_BYTES - 0x40000)), 49,
                                   SOURCE_REFUSED),
@@ -1169,6 +1170,7 @@ def main():
         'refuse-packed-chroma': (dict(packed, source=dict(YUYV_FRAME, chroma_offset=0x50000, chroma_stride=640)), 49,
                                  SOURCE_REFUSED),
         'refuse-packed-stride': (dict(packed, source=dict(YUYV_FRAME, stride=1276)), 49, SOURCE_REFUSED),
+        'refuse-packed-overlap': (dict(packed, output=dict(packed['output'], region=1, offset=1280 * 480 - 4)), 50, 2),
         'refuse-packed-output': (dict(packed, output=dict(YUYV_FRAME, region=0)), 49, OUTPUT_REFUSED)})
     planar = YU12_OPS[0]
     refusals.update({

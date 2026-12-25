@@ -162,7 +162,8 @@ enum { SS_G2D_CSC_BT601_LIMITED = 1, SS_G2D_CSC_BT601_FULL = 2, SS_G2D_CSC_BT709
  *   (SS_G2D_CSC_*) to the output's RGB order, and scales it to the ow by oh rectangle at dx, dy of the output
  *   (docs/g2d-os.md#camera-frame-conversion). Each axis allows up to 7680 input and 2048 output pixels
  *   with an output/input ratio from 1/16 to 32. sx is even. A packed source's w is even and at most 2048,
- *   and its downscale ratio must be below 16 in both directions. YU12 also requires even sy and disjoint surfaces.
+ *   and its downscale ratio must be below 16 in both directions. YU12 also requires even sy.
+ *   The output must be disjoint from each source plane and from the full YU12 span.
  *   color, degrees and flip are zero.
  * degrees and flip are zero for a fill and a blit; ow, oh and csc are zero for every operation but a convert. */
 struct ss_g2d_job {
