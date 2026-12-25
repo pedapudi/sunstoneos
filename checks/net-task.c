@@ -1655,6 +1655,10 @@ static void test_link_loss_and_recovery(void)
     /* The application queues a broadcast while the device is stalled. Only DHCP
      * can broadcast when transmission resumes without an address. */
     CHECK(ss_sock_sendto(&cu, 0xffffffffu, 5051, "old", 3) == 3);
+    /* The first fragment belongs to the lease that the NAK withdraws. */
+    udp_dgram(payload, GW, ADDR, 5051, 5050, "data", 4);
+    ip_frame(frag, &flen, GW, ADDR, 17, 0x2000, payload, 8);
+    net_rx(net, frag, flen, 130800302);
     dhcp_answer(6, NULL, 0, 130800303);
     net_query_cancel(net, &er);
     net_query_cancel(net, &dr);
@@ -1674,9 +1678,18 @@ static void test_link_loss_and_recovery(void)
     CHECK(!(ss_sock_status(&listener) & SS_ST_ERROR));
     CHECK(!net_tcp_accept(lis_s));
     net_sock_close(tcp2);
-    net_sock_close(udp_s);
-
     accept_after_discovery(lis_s, dns_srv, 130800304);
+
+    /* Reusing the address and IP ID must still require both fragments on the new lease. */
+    ip_frame(frag, &flen, GW, ADDR, 17, 1, payload + 8, 4);
+    net_rx(net, frag, flen, 130805000);
+    net_pass(net, 130805000);
+    CHECK(ss_sock_recvfrom(&cu, frag, sizeof frag, NULL, NULL) == -1);
+    ip_frame(frag, &flen, GW, ADDR, 17, 0x2000, payload, 8);
+    net_rx(net, frag, flen, 130805001);
+    net_pass(net, 130805001);
+    CHECK(ss_sock_recvfrom(&cu, frag, sizeof frag, NULL, NULL) == 4 && !memcmp(frag, "data", 4));
+    net_sock_close(udp_s);
 
     /* TCP has allocated its rings but cannot schedule the SYN-ACK. The failed open must
      * return the only listener slot before the next association. */

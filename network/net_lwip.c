@@ -856,6 +856,7 @@ static void status_changed(struct netif *netif)
     struct net *n = netif->state;
     const uint32_t address = lwip_ntohl(ip4_addr_get_u32(netif_ip4_addr(netif)));
     if (n->addr && n->addr != address) {
+        sunstone_reass_clear(); /* A later lease can reuse the same destination and fragment IDs. */
         /* Both ARP and the device control queue hold packets with the old source address. */
         clear_arp();
         n->control_head = n->control_tail;
