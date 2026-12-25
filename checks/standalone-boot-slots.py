@@ -143,6 +143,42 @@ def main():
              '--asset', '%s@0x44000000' % (out / ('asset%d' % number)), *extra, '--output', out / name)
         return out / name / 'plan.json'
 
+    # A released card may have unrelated data at both headers. Capture the
+    # previous bytes even when all zero, including the last payload sector.
+    from storage_bounds import scratch_mbr
+    capacity = 124735488
+    old = b'x' * 512
+    monitor = bytearray(3 * 512)
+    monitor[1288:1296] = b'SSAU0001'
+    records = {0: scratch_mbr(capacity), 16384: old, 49152: old,
+               **{32800 + i: monitor[i*512:(i+1)*512] for i in range(3)},
+               **{65536 + i: bytes(512) for i in range(18)}}
+
+    def capture(name, data):
+        path = out / name
+        path.write_bytes(b''.join(struct.pack('<Q', i) + data[i] for i in sorted(data)))
+        return path
+
+    model = out / 'scratch.img'
+    scratch = ('plan', '--scratch-sectors', capacity, '--allocation-unit-sectors', 16384,
+               '--image', '%s@0x41000000' % (out / 'image1'), '--entry', '0x41000100',
+               '--card-image', model, '--output', out / 'scratch')
+    last = records.pop(65553)
+    partial = capture('partial.bin', records)
+    refused(lambda: tool(*scratch, '--capture', partial))
+    assert not model.exists()
+    tool(*scratch, '--capture', partial, '--capture', capture('last.bin', {65553: last}))
+    planned = json.loads((out / 'scratch/plan.json').read_text())
+    assert [w['previous_sha256'] for w in planned['writes']] == [slots.sha(bytes(18*512)), slots.sha(old)]
+    with model.open('rb') as image:
+        image.seek(49152 * 512)
+        assert image.read(512) == old and model.stat().st_size == capacity * 512
+    # With a valid A header, missing A data cannot justify overwriting A.
+    records[49152] = (out / 'scratch/header.bin').read_bytes()
+    from harness import refused as expect_refusal
+    expect_refusal(lambda: slots.inspect(records, capacity, 16384), 'Missing captured sector 65553')
+    cases.append('scratch-planning-requires-captured-preimages')
+
     # A synthetic container exercises only the manifest extents, not boot0.
     container = bytearray(20 << 20)
     boot0, package = os.urandom(245760), os.urandom(16384 + 1024)

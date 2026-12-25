@@ -93,6 +93,12 @@ def open_image(path, writable=False):
 
 
 def read_at(fd, sector, count):
+    # A scratch plan must never interpret an uncaptured sector as a sparse zero.
+    if isinstance(fd, dict):
+        try:
+            return b''.join(fd[i] for i in range(sector, sector + count))
+        except KeyError as missing:
+            raise ValueError('Missing captured sector %d' % missing.args[0]) from None
     data = os.pread(fd, count * SECTOR, sector * SECTOR)
     if len(data) != count * SECTOR:
         raise ValueError('Short card image read')
@@ -409,10 +415,44 @@ def parse_build_id(text):
     return value
 
 
+def scratch_plan_inputs(args):
+    """Plan from decoded sd-backup-probe captures of an owner-released card."""
+    from storage_bounds import parse_backup, scratch_mbr
+    unit, capacity = args.allocation_unit_sectors, args.scratch_sectors
+    if unit is None or not args.capture:
+        raise ValueError('Scratch planning needs --allocation-unit-sectors and --capture')
+    headers = header_sectors(unit)
+    mbr = scratch_mbr(capacity)
+    captured, hashes = {}, []
+    for path in args.capture:
+        digest = sha(Path(path).read_bytes())
+        hashes.append(digest)
+        for sector, data in parse_backup(path, digest).items():
+            if sector >= capacity or captured.setdefault(sector, data) != data:
+                raise ValueError('Out-of-range or conflicting captured sector %d' % sector)
+    if read_at(captured, 0, 1) != mbr:
+        raise ValueError('Captured MBR differs from the scratch layout for this capacity')
+    # On the smaller layout leave the two DRAM training units unallocated.
+    bounds = WIDE_SLOTS if unit == WIDE_UNIT else {'A': (40960, 81920), 'B': (90112, 131072)}
+    allocation = {'schema': 2, 'kind': ALLOCATION_KIND, 'owner': 'SunstoneOS',
+                  'card_sectors': capacity, 'headers': headers, 'allocation_unit_sectors': unit,
+                  'slots': {name: {'first': low, 'blocks': high - low} for name, (low, high) in bounds.items()},
+                  'mbr_sha256': sha(mbr), 'capture_sha256': hashes}
+    return captured, allocation
+
+
 def plan(args):
-    allocation_raw = Path(args.allocation).read_bytes()
-    allocation = json.loads(allocation_raw)
-    fd, card_sectors = open_image(args.card_image)
+    scratch = getattr(args, 'scratch_sectors', None) is not None
+    if scratch:
+        fd, allocation = scratch_plan_inputs(args)
+        allocation_raw = json.dumps(allocation, indent=2).encode()
+        card_sectors = args.scratch_sectors
+    else:
+        if getattr(args, 'capture', None) or getattr(args, 'allocation_unit_sectors', None) is not None:
+            raise ValueError('Use --capture and --allocation-unit-sectors only with --scratch-sectors')
+        allocation_raw = Path(args.allocation).read_bytes()
+        allocation = json.loads(allocation_raw)
+        fd, card_sectors = open_image(args.card_image)
     try:
         sector0 = read_at(fd, 0, 1)
         slots = check_allocation(allocation, card_sectors, sector0, fd=fd)
@@ -490,12 +530,21 @@ def plan(args):
                             'sectors': len(data) // SECTOR, 'sha256': sha(data),
                             'previous_sha256': sha(previous), 'unchanged': previous == data})
     finally:
-        os.close(fd)
+        if not scratch:
+            os.close(fd)
     for i, a in enumerate(records):
         for b in records[i + 1:]:
             if overlaps(a['first_sector'], a['sectors'], b['first_sector'], b['sectors']):
                 raise ValueError('Planned writes overlap')
     output = new_directory(args.output)
+    if scratch:
+        # card.py install needs random access to the preimages checked above.
+        model_fd = os.open(args.card_image, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(model_fd, 'wb') as model:
+            model.truncate(card_sectors * SECTOR)
+            for sector in sorted(fd):
+                model.seek(sector * SECTOR)
+                model.write(fd[sector])
     for (name, _, data), record in zip(writes, records):
         write_new(output / record['file'], data)
     result = {'schema': 1, 'kind': PLAN_KIND, 'card_sectors': card_sectors,
@@ -505,6 +554,9 @@ def plan(args):
               'before': public(current),
               'writes': records,
               'output_directory': str(output)}
+    if scratch:
+        # Record provenance without issuing a reusable full-backup allocation.
+        result['scratch'] = allocation
     write_new(output / 'plan.json', (json.dumps(result, indent=2) + '\n').encode())
     return result
 
@@ -599,9 +651,13 @@ def main(argv=None):
     p.add_argument('--training-record-a', metavar='FIRST:BLOCKS', help='paired record copy A')
     p.add_argument('--training-record-b', metavar='FIRST:BLOCKS', help='paired record copy B')
     p.add_argument('--output', required=True)
-    p = sub.add_parser('plan', help='Prepare the standby slot without writing the image')
-    p.add_argument('--allocation', required=True)
-    p.add_argument('--card-image', required=True)
+    p = sub.add_parser('plan', help='Prepare the standby slot from an image or scratch captures')
+    source = p.add_mutually_exclusive_group(required=True)
+    source.add_argument('--allocation')
+    source.add_argument('--scratch-sectors', type=address, help='Capacity of a card released for erasure')
+    p.add_argument('--capture', action='append', help='Decoded scratch sector records from sd-backup-probe (repeatable)')
+    p.add_argument('--allocation-unit-sectors', type=address, help='Larger of AU_SIZE and UHS_AU_SIZE for scratch')
+    p.add_argument('--card-image', required=True, help='Existing image, or a NEW sparse install model for scratch')
     p.add_argument('--image', required=True, metavar='PATH@LOAD')
     p.add_argument('--entry', required=True, type=address)
     p.add_argument('--asset', action='append', default=[], metavar='PATH@LOAD')
