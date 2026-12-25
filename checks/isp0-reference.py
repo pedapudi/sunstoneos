@@ -26,9 +26,25 @@ typedef uint64_t vin_dma_addr_t;
 static uint32_t regs[0x1300/4],source_load[0x7700/4],source_save_load[0x3400/4];
 static uint8_t actual_load[0x7700],actual_save_load[0x3400],vipp[1024];
 static uint32_t mmio[0x111000/4];
+#define CTRL (0x100020/4)
+static unsigned ready,drop_feedback;
 static int test_now(void *c,uint64_t *t){*t=1;return 1;}
-static int test_read(void *c,uintptr_t a,uint32_t *v){*v=mmio[(a-0x05800000)/4];return 1;}
+static int test_read(void *c,uintptr_t a,uint32_t *v){
+ if(a>=0x05910000)assert((mmio[3]&0x10100)==0x10100);
+ else if(a>=0x05900000)assert(mmio[2]&1);
+ *v=mmio[(a-0x05800000)/4];return 1;}
 static int test_write(void *c,uintptr_t a,uint32_t v){
+ if(a==0x05900020){
+  if(v&2){
+   assert(!(v&1)&&mmio[0x100024/4]==A733_ISP0_LOAD_IOVA>>2);
+   ready=1;
+   v&=~2u;
+  }
+  if(v&1){
+   assert(ready);
+   if(drop_feedback)v&=~0x60000000u;
+  }
+ }
  mmio[(a-0x05800000)/4]=(a==0x0590002c||a==0x05910030)?0:v;
  return 1;
 }
@@ -54,9 +70,28 @@ static void compare(unsigned w,unsigned h){
  uint32_t size_word;
  memcpy(&size_word,vipp+0x208,sizeof(size_word));
  assert(size_word==(w|(h<<16)));
+ const struct a733_isp0 initial=s;
  int result;
  do result=a733_isp0_poll(&s);while(result==0);
  assert(result==1&&mmio[0x820/4]==2*w*h&&mmio[0x828/4]==size_word);
+ bsp_isp_update_table(0,GAMMA_UPDATE|CEM_UPDATE);
+ bsp_isp_capture_start(0);
+ assert(mmio[CTRL]==regs[0x20/4]);
+ /* The same observed word can come from inherited capture or a write
+  * that fails to latch feedback. Both must stop before the trigger. */
+ unsigned inherited=0;
+ for(drop_feedback=0;drop_feedback<=1;++drop_feedback){
+  s=initial;
+  ready=0;
+  memset(mmio,0,sizeof(mmio));
+  if(!drop_feedback)mmio[CTRL]=0x8201;
+  do result=a733_isp0_poll(&s);while(result==0);
+  assert(result==-1&&s.fault&&!s.armed&&mmio[CTRL]==0x8201);
+  assert(ready==drop_feedback&&a733_isp0_trigger(&s)==-1&&!mmio[0x804/4]);
+  if(!drop_feedback)inherited=s.index;
+  else assert(s.index>inherited);
+ }
+ ready=drop_feedback=0;
 }
 int main(void){
  compare(2592,1944);

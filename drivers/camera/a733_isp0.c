@@ -47,16 +47,20 @@ struct step {uintptr_t address;uint32_t mask,value;unsigned kind;};
  * address registers. The shared VIPP0 enable order follows this table. */
 static const struct step prepare[]={
  {CCU+4,UINT32_MAX,0,2},{TOP,0x000ff00d,0,2},
- {TOP+4,0x00ff0011,0,2},{ISP,UINT32_MAX,0,2},
+ {TOP+4,0x00ff0011,0,2},
+ /* VIN opens the local gates before accessing the subdevices. Refuse
+  * asserted MBUS resets without releasing them (manual sections 16.1.8.3-4). */
+ {CCU+8,0x300,0,2},{CCU+0xc,0x300000,0,2},
+ {CCU,0x80000003,3,0}, /* Existing CCU clock/post mode setters. */
+ {CCU+4,0x101,0x101,0}, /* Source pattern pipeline still clocks COMBO0/parser0. */
+ {CCU+8,0x00111011,0x00011011,0}, /* ISP0 + bridge, channel0 both ways. */
+ {CCU+0xc,0x00010101,0x00010101,0}, /* POST0,VIPP0,BK0 clocks. */
+ {ISP,UINT32_MAX,0,2},
  {ISP+0x20,UINT32_MAX,0,2},{ISP+0x50,UINT32_MAX,0,2},{ISP+0x80,UINT32_MAX,0,2},{ISP+0xb0,UINT32_MAX,0,2},
  {ISP+0x28,UINT32_MAX,0,2},{ISP+0x58,UINT32_MAX,0,2},
  {ISP+0x88,UINT32_MAX,0,2},{ISP+0xb8,UINT32_MAX,0,2},
  {VIPP,0x53,0,2},{VIPP+0x20,UINT32_MAX,0,2},{VIPP+0x24,UINT32_MAX,0,2},{VIPP+0x40,0x15,0,2},
  {VIPP+0x80,0x15,0,2},{VIPP+0xc0,0x15,0,2},{VIPP+0x100,0x15,0,2},
- {CCU,0x80000003,3,0}, /* Existing CCU clock/post mode setters. */
- {CCU+4,0x101,0x101,0}, /* Source pattern pipeline still clocks COMBO0/parser0. */
- {CCU+8,0x00111311,0x00011011,0}, /* ISP0 + bridge, channel0 both ways; resets deasserted. */
- {CCU+0xc,0x00010101,0x00010101,0}, /* POST0,VIPP0,BK0 clocks. */
  {TOP,0x0011110d,0x00011009,0}, /* TOP, ISP bridge and channel0; SRAM awake. */
  {TOP+0x30,15,0,0},{TOP+0xa0,15,0,0}, /* ISP0 CH0 -> VIPP0. */
  {TOP+8,0x073f00ff,0x062c0008,0}, /* COMBO, RAW12, ISPFE Bayer mode12, delay8. */
@@ -65,10 +69,14 @@ static const struct step prepare[]={
  {TOP+0x28,0x1fff1fff,0,0},
  {ISP,7,5,0}, /* enabled, online, top capture. */
  {ISP+0x2c,UINT32_MAX,UINT32_MAX,1},
- {ISP+0x24,UINT32_MAX,A733_ISP0_LOAD_IOVA>>2,0},
  {ISP+0x3c,UINT32_MAX,A733_ISP0_SAVE_IOVA>>2,0},
  {ISP+0x40,UINT32_MAX,A733_ISP0_SAVE_LOAD_IOVA>>2,0},
- {ISP+0x20,0x601fe703,0x60008203,0} /* gamma/CEM update, READY,CAP, feedback. */
+ /* sunxi_isp.c (ISP600) sets table flags, load address and READY before
+  * capture_start. READY may self-clear before CAP and feedback are set. */
+ {ISP+0x20,0x601fe703,0x8200,0},
+ {ISP+0x24,UINT32_MAX,A733_ISP0_LOAD_IOVA>>2,0},
+ {ISP+0x20,0x601fe703,0x8202,0},
+ {ISP+0x20,0x601fe701,0x60008201,0}
 };
 #define PREPARE (sizeof(prepare)/sizeof(*prepare))
 static struct step prepared(const struct a733_isp0 *s)
