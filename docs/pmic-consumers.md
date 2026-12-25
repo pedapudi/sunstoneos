@@ -1,111 +1,31 @@
 # Accelerator supplies use the shared PMIC task
 
-GPU startup can bind the [runtime PMIC provider](pmic-runtime.md). NPU startup
-takes no PMIC observation: it reads the power-domain owner's DCDC2
-verification from the power-authority word ([npu-startup.md](npu-startup.md)).
-Each consumer acquires an actual stable rail lease, submits an asynchronous
-observation, and retains the completed request for its platform lifetime.
-The provider's outstanding borrow prevents release of that parent lease.
-The observations establish programmed enable and voltage fields; electrical
-voltage, settling behavior, wiring and hardware operation remain unqualified.
+GPU startup binds the [runtime PMIC provider](pmic-runtime.md) through `drivers/power/a733_pmic_consumer.c` (`include/a733_pmic_consumer.h`) so every `DCDC4` observation goes through the single `S_TWI0` owner task. NPU startup submits no PMIC request of its own and reads the power-domain owner's boot `DCDC2` verification from the [power-authority](power.md) state word ([npu-startup.md](npu-startup.md)).
 
-The shared provider owns S_TWI0, PL0/PL1 and their clock authority. Consumers
-never poll its bus state machine. A separate designated provider task must
-continue polling while GPU startup waits for a result. Every writer of
-these supplies must participate in the common rail ledger, the only rail
-authority; the provider writes neither DCDC2 nor DCDC4.
+**Status.** Implemented, host-tested, and used in OS images that run the GPU. A snapshot proves programmed PMIC enable and selector bytes and does not prove board wiring, measured electrical voltage, or regulator settling.
+
+Consumers never poll the `S_TWI0` bus state machine. A separate provider worker task must keep polling while GPU startup waits for a snapshot result.
 
 ## Binding disables competing inherited-bus readers
 
-Construct one counter, common locks, clock registry and GPU resource manager.
-Construct the rail ledger against that same registry and manager, then construct
-the PMIC provider. Obtain its lifetime identity before binding consumers.
-An identity copy does not establish provider readiness.
+Before scheduling or acquiring GPU resources, startup constructs one counter, shared platform locks, clock registry, GPU resource manager, rail ledger, and PMIC provider, obtains a copy of the provider's lifetime identity with `a733_pmic_identity()`, and calls `a733_gpu_platform_bind_pmic()`.
 
-Before scheduling or acquiring any manager resources, call
-`a733_gpu_platform_bind_pmic()` for the GPU platform. The binding must name
-the provider and the global manager. The native adapter authenticates the
-manager's callback and context tuple.
-All configuration, adapters, consumers, managers and provider backing remain
-private, immutable and at their original addresses.
+- Calling `a733_gpu_platform_bind_pmic()` immediately disables the legacy native GPU inherited-bus reader. Until binding completes, the GPU resource manager's rail callback refuses acquisition, and a binding error leaves that refusal state installed.
+- All consumer, provider, manager, and adapter backing structures must remain private, immutable, and disjoint in memory (`a733_pmic_consumer_storage()`).
+- Isolated legacy I2C APIs remain compilable for standalone diagnostics but cannot coexist with an active shared provider. Privileged boot admission must exclude any separate legacy reader.
 
-Selecting the provider immediately disables the native GPU inherited-bus
-reader. Until a GPU view is bound, its rail callback refuses acquisition. Binding failure can leave this
-safe refusal state installed; it does not restore legacy access.
+## GPU supply lifecycle and manager-lock handoff
 
-The existing native initializer retains compatibility with isolated inherited
-I2C use. That mode is incompatible with an active shared provider. The
-provider's privileged admission must exclude every independently initialized
-legacy adapter and early reader; binding cannot discover such external users.
+`drivers/power/a733_pmic_consumer.c` manages a rail lease and live PMIC snapshot request for `DCDC4` (or `DCDC2` in standalone tests) across five stages (`NEW`, `RESERVED`, `STABLE`, `REQUESTED`, `SAMPLED`).
 
-## GPU admission copies an authenticated snapshot under the manager lock
+1. **Lease acquisition (`a733_pmic_consumer_reserve`).** Acquires a `DCDC4` lease in the rail ledger. By default it takes a shared lease. When GPU performance mode switching is enabled before first reserve (`a733_pmic_consumer_gpu_performance`), it takes an exclusive `DCDC4` lease so the GPU platform can adjust `DCDC4` between high (`A733_GPU_SUPPLY_UV`, 960 mV) and low (`A733_GPU_LOW_UV`, 800 mV) operating points ([performance-modes.md](performance-modes.md)).
+2. **Live PMIC snapshot (`a733_pmic_consumer_sample`).** Waits for `a733_pmic_live()` to report `READY`, submits an asynchronous `DCDC4` snapshot (`a733_pmic_submit`), and verifies page 0, chip ID 3, revision 0, enabled bit set, decoded voltage equal to the expected voltage (`A733_GPU_SUPPLY_UV` 960 mV by default, `expected_uv` 960 or 800 mV in GPU performance mode, or 800 mV for `DCDC2`), and matching selector code.
+3. **Health and arming outside the GPU lock (`a733_pmic_consumer_health`, `a733_pmic_consumer_arm`).** Before entering the GPU resource manager, the platform re-checks rail lease status, provider liveness, and unchanged snapshot bytes, then arms a single-use handoff bound to the manager recipient, destination struct, and deadline.
+4. **Lock-safe copy inside the GPU callback (`a733_pmic_consumer_take`).** While the GPU resource manager holds its own metadata lock, its synchronous rail callback calls `a733_pmic_consumer_take()`. That call performs no provider or rail-ledger lookup (avoiding lock reentry), verifies the armed authorization and snapshot fields, clears `armed`, and copies the six raw bytes into `struct a733_gpu_resource_rail`. If acquisition returns `BUSY`, any unused authorization is cleared immediately.
+5. **Refresh, mode change, and shutdown.** The consumer exposes `a733_pmic_consumer_refresh()` to reap and resample under the same deadline, `a733_pmic_consumer_gpu_begin()` to reap and update `expected_uv` (960 or 800 mV) during GPU performance-mode transitions, and `a733_pmic_consumer_gpu_end()` to reap a completed sample during final GPU shutdown while keeping the rail lease intact.
 
-The GPU platform acquires a stable DCDC4 lease and obtains a DCDC4 snapshot
-before calling the resource manager. It requires page zero, chip identity 3,
-revision zero, enabled DCDC4 and the source-defined 800 mV selector.
-
-When the provider is bound to a power-domain owner, which every image that
-runs the GPU does, the snapshot is the owner's boot reading
-([docs/power-domains.md](power-domains.md)). The consumer waits for the
-supply-verification done bit, requires `A733_POWER_DCDC4_VERIFIED` and no
-provider, clock or ledger fault bit, and copies the record: no bus
-transaction and no PMIC request slot per GPU start. Health is the rail token's
-status plus one acquire load of the state word. Without an owner, the consumer
-submits its own snapshot request, and
-health authenticates the provider lifetime, exact request, outstanding borrow
-and stable parent before arming the native callback.
-
-The resource manager holds its own lock when invoking that callback. The
-callback consumes a single authorization and copies only the prepared raw
-bytes into that manager's rail record. It requires the registered GPU client to
-hold the actual complete lease, including exclusive local authority, while the
-manager lock is held. It performs no provider or rail-ledger
-lookup while that lock is held. Any
-authorization unused because acquisition returned BUSY is cleared immediately.
-The platform checks health outside the lock before power progression and again
-before reporting ON. Contention after completed power-up preserves that progress
-and delays publication; it does not repeat the power sequence.
-
-The final request, when one exists, and the rail lease survive GPU OFF and
-subsequent starts. These
-platform-lifetime objects cannot be released through the consumer API. A new
-startup deadline governs each GPU operation; expiration of an earlier operation
-does not invalidate the still-held supply lease. Provider or authority failure
-permanently refuses later progress while preserving admitted resources.
-
-An expired or uncertain operation does not trigger a reset, retry, release or
-fallback to the early reader. Provider transfer failures retain the provider's
-bus ownership according to its existing recovery contract. Consumer faults
-retain their rail leases and outstanding requests.
+The parent rail lease survives GPU OFF and subsequent starts and cannot be released through the consumer API. An expired deadline, unexpected byte, or provider fault permanently sets `failed = 1`, clears `armed`, retains the consumer's rail lease and any outstanding request, and never retries or falls back to the legacy reader.
 
 ## Validation scope
 
-The focused native instruction fixture composes the actual PMIC transaction
-state machine, rail and clock registries, pin manager, consumer, GPU native
-adapter/platform and, in the preserved run below, the NPU startup's former
-DCDC2 consumer. The fixture is not retained as a host check. Its scheduler ownership, mutex dispatch,
-hardware responses and architectural counter input are modeled. Existing
-FreeRTOS mutex and scheduler evidence covers those unchanged implementations.
-The fixture contains no accelerator command execution or physical access.
-
-All six selected cases passed native instruction execution. They cover
-two-consumer admission, the minimum NPU observation
-interval, shared-unbound refusal, exact snapshot destinations, unused GPU
-authorization, retained parent/request ownership, post-startup health, late
-provider faults and deadline enforcement during metadata contention. Source,
-fixture, executable and result identities are retained outside Git before each
-execution. No physical supply or device qualification follows from this check.
-
-The preserved evidence is under
-`~/.cache/sunstoneos/evidence/pmic-consumers-20261016/batch-5/`.
-`inputs.json` records exact inputs, `build.json` records the native compilation
-and link, and `results.json` records each fresh-machine case and executable
-digest. Earlier directories retain build-only setup failures; the six cases
-passed on their first executable run. Runtime and fixture sources match the
-independently reviewed snapshot. No existing provider, scheduler or power
-lifecycle suite was repeated.
-
-Native targets using the modified GPU binding must link
-`drivers/power/a733_pmic_consumer.c` and the existing PMIC provider, rail ledger,
-clock registry and pin-manager dependencies. The isolated legacy APIs still
-compile against these bindings; dependency linkage is not shared-mode admission.
+Initial native instruction execution passed all six composition cases (two-consumer admission, minimum NPU observation interval, shared-unbound refusal, exact snapshot destinations, unused GPU authorization, retained ownership, post-startup health, late provider faults, and deadline enforcement under metadata contention), archived in `~/.cache/sunstoneos/evidence/pmic-consumers-20261016/batch-5/` (`inputs.json`, `build.json`, `results.json`). Subsequent GPU OPP (960 mV) and GPU performance-mode extensions are exercised by the GPU platform and performance-mode host checks (`checks/perf-mode-check.py`, `checks/a733-pmic.c`). None of these host checks qualifies physical supply wiring or electrical settling.

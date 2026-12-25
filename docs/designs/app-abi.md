@@ -435,7 +435,8 @@ attaches the SMP C++ runtime, headers, archives, and reentrancy settings)
 and `sunstone_device_cxx_inputs(out_inputs)` (returning the runtime files
 that must enter build identity). `NEWLIB_ROOT`, `NEWLIB_SMP_ROOT`,
 `SUNSTONE_BT_SECURITY_DIR`, and `SUNSTONE_BT_SBC_DIR` select pinned roots,
-and `SUNSTONE_BLUETOOTH_MSBC` selects the wideband speech codec provider.
+including the SBC library for wideband speech. The Bluetooth build includes
+the mSBC codec wrapper in `drivers/bluetooth/bt_msbc.c`.
 
 ## USB input, serial and camera classes
 

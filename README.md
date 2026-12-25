@@ -2,8 +2,8 @@
 
 SunstoneOS is a FreeRTOS-based embedded operating system for the Orange Pi
 Zero 3W, a single-board computer built around the Allwinner A733 system on a
-chip (SoC). Each build links one trusted C or C++ application together with
-the kernel and device drivers into a single Executable and Linkable Format
+chip (SoC). A build links the kernel, device drivers and at most one
+trusted C or C++ application into a single Executable and Linkable Format
 (ELF) image. The application and kernel share one virtual address space, so
 no hardware memory protection isolates them. Tasks can run across all eight
 64-bit Arm (AArch64) cores, six efficiency Cortex-A55 cores and two

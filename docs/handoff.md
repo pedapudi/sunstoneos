@@ -89,8 +89,8 @@ recovery cases. The [inventory](hardware.md#subsystem-expansion) links the issue
   strides. [ISP0](camera-isp0.md) checks reset and parameter readiness,
   but a safe buffer release after replay remains open.
 - NVMe rejects stale queued requests after reopen. Test with an endpoint.
-  [Boot trials](designs/card-boot-chain.md) run on offline images only.
-  The installed loader still ignores pending trials. A software reset
+  [Boot trials](boot-slots.md#try-a-candidate-on-a-working-image) run on offline images only.
+  The installed loader rejects pending headers. A software reset
   does not establish recovery after watchdog expiry.
 
 Host checks preserve active HDMI scanout on an unsupported mode request

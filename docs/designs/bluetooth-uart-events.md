@@ -214,7 +214,7 @@ application reads the event, measuring framing through application delivery
 (excluding radio airtime and UART wire time). The ATT receive store reserves
 8-byte timestamp slots beside its payload budget when measurement is enabled.
 
-In stream-exact mode (`SS_BLE_MEASURE_STREAM_EXACT`), the central fixture also
+In `STREAM_EXACT` mode, the [central fixture](../../apps/bluetooth-check/le.c) also
 records LE pacing telemetry, including receive connection-event count
 (splitting consecutive packets separated by at least 2.5 ms), peak packets per
 event, mean and maximum inter-packet spacing within and across events, and
@@ -273,7 +273,7 @@ The bottom two rows exceed the UART driver's 5,000 parts per million (ppm)
 error bound. Holding
 `PLL_PERI0` at its admitted operating point makes 3.125 Mbaud (600 MHz divided
 by 12 divided by 16) the highest exact host rate within the vendor's 3.25 Mbaud
-ceiling ([board clock audit](../clock-audit.md#memory-and-buses)).
+ceiling ([board clock audit](../clock-audit.md#current-sunstoneos-rates-against-vendor-top-and-hardware-limits)).
 
 The firmware loader and Bluetooth service share the 3,125,000 baud default
 (`AIC8800_BT_UART_DEFAULT_BAUD`), overridable via

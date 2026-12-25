@@ -3,7 +3,7 @@
 # Boot SunstoneOS on the A733
 
 On the Allwinner A733, the built-in Boot Read-Only Memory (ROM) starts core 0
-in AArch32 supervisor mode. Depending on the boot button, stored recovery flags,
+in AArch32 supervisor mode. Depending on the [BOOT pad](board-wiring.md), recovery flags,
 and microSD contents, the ROM either enters FEL (its USB recovery loader) or
 reads the first-stage loader (`boot0`) from microSD controller 0 (SD0). Every
 SunstoneOS boot reaches the same unified OS image at AArch64 Exception Level 3

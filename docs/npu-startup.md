@@ -166,7 +166,7 @@ The read-only register pass verifies every prerequisite word before writing any
 NPU or PLL register.
 
 - The 24 MHz oscillator and reference PLL via `a733_clock_ref24_valid`
-  ([clock-leases.md](clock-leases.md#detected-oscillator-and-normalized-reference)).
+  ([clock-leases.md](provider-clock-reference.md)).
 - Shared SRAM routed to the CPU (SYSCTRL `0x03000008` bit 1 set).
 - AHB, NSI, and MBUS words matching the fabric record with no update pending on
   NSI or MBUS.

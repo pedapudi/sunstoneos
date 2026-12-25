@@ -1,315 +1,73 @@
 # Native A733 thermal monitoring
 
-The OS thermal service (`apps/os/thermal.c`, a core service in every image)
-drives the A733's five physical THS sensors directly on a single owner task,
-using `apps/os/device-owner.h` for shared CCU updates and private THS register
-access. Pure calibration, temperature conversion and board policy functions
-live in `drivers/thermal/a733_thermal.c` (`include/a733_thermal.h`).
-Physical temperature accuracy and interrupt delivery remain unqualified.
+The OS thermal service (`apps/os/thermal.c`, linked in every OS image) drives the A733's five physical Thermal Sensor (THS) channels from a single owner task on core 0. Shared Clock Control Unit (CCU) updates go through `apps/os/device-owner.h`, while pure calibration, temperature conversion, and board policy live in `drivers/thermal/a733_thermal.c` (`include/a733_thermal.h`).
 
-| Channel | Location |
+**Status.** Implemented, host-tested, and board-exercised for five-channel acquisition, 608 s bare-board soak, and bin-4 passive cooling at a 44 °C test threshold ([status/power-thermal.md](status/power-thermal.md)). Independent physical temperature accuracy, hardware IRQ71 alarm delivery, and production 110 °C critical shutdown remain open ([designs/thermal-management-qualification.md](designs/thermal-management-qualification.md)). View structured records with `tools/evidence.py table thermal`.
+
+| Channel | Sensor location |
 | --- | --- |
-| 0 | Cortex-A76 CPU cluster, CPUB |
-| 1 | DDR |
-| 2 | NPU |
-| 3 | Cortex-A55 CPU cluster, CPUL |
-| 4 | GPU |
+| 0 | Cortex-A76 cluster (`CPUB`) |
+| 1 | Memory controller (`DDR`) |
+| 2 | Neural Processing Unit (`NPU`) |
+| 3 | Cortex-A55 cluster (`CPUL`) |
+| 4 | Graphics Processing Unit (`GPU`) |
 
-The manual and A733-specific thermal driver agree on these five sensors. Device
-tree thermal zones referring to channels 5–7 do not establish additional hardware.
-No sensor pins or external thermometer are needed for register implementation.
-An independent temperature reference is needed for physical accuracy checks.
+Both the A733 manual and vendor thermal driver define these five physical channels. Device-tree zones naming channels 5 through 7 correspond to no hardware and are omitted.
 
 ## Calibration uses the A733-specific layout
 
-The driver reads only the SID shadow words at `0x03006244`, `0x03006248` and
-`0x0300624c`. Their lowest 72 bits contain six consecutive 12-bit fields: factory
-temperature in tenths of a degree Celsius, followed by sensor codes 0–4.
-The last word's upper 24 bits are ignored. Device-tree DVFS data begins at bit 8
-of that word, consistent with the calibration boundary.
+`a733_thermal_calibrate()` reads three Security ID (SID) shadow words at `0x03006244`, `0x03006248`, and `0x0300624c` (matching `sun60iw2_ths_calibrate` and U-Boot shadow offset `0x200`). Their lowest 72 bits pack six 12-bit fields (factory temperature in tenths of a degree Celsius followed by factory codes for channels 0 through 4). The upper 24 bits of `0x0300624c` hold DVFS speed-bin data and are ignored.
 
-For raw code `r`, temperature in millidegrees Celsius is:
+For a 12-bit raw code `r`, `a733_thermal_temperature()` computes temperature in millidegrees Celsius as `-62 * (r - 2822)` when `r > 1769`, and `-59 * (r - 2835)` when `r <= 1769`. For factory temperature `f` in tenths of a degree, each channel's calibration register value is `2048 - trunc((100 * f - temperature(factory_code)) / -62)` with signed truncation toward zero. Missing or erased fields or an out-of-12-bit result refuse initialization before any register write.
 
-- `-62 × (r - 2822)` when `r > 1769`.
-- `-59 × (r - 2835)` otherwise.
-
-For factory temperature `f` in tenths of a degree, the calibration register value
-is `2048 - trunc((100 × f - temperature(factory_code)) / -62)`.
-Signed division truncates toward zero, as in the A733 reference implementation.
-The result must fit twelve bits. Missing or erased factory fields, or an
-unrepresentable result for any channel, refuse initialization before any writes.
-No default correction is presented as calibrated temperature.
-
-The formula jumps from 62.894 °C at code 1769 to 65.224 °C at code 1770.
-This source-defined discontinuity is preserved. Alarm configuration therefore
-accepts raw calibrated codes rather than inventing a smooth temperature inverse.
-Lower codes represent hotter temperatures within each branch. Hot codes must be
-below hysteresis codes; enabled critical thresholds must be no higher than hot
-codes when both are configured. Policy must account for the conversion boundary.
-
-The manual's calibration table at section 7.1.6 describes a single sensor at
-SID offset `0x14`; it conflicts with the active A733-specific implementation.
-The implemented packed layout comes from `sun60iw2_ths_calibrate`. The SID helper
-and A733 U-Boot header independently establish the shadow offset `0x200`.
-The manual corroborates the calibration fields for all five sensors,
-but does not independently establish the A733 conversion coefficients.
+The vendor piecewise formula jumps from 62.894 °C at code 1769 to 65.224 °C at code 1770. Hardware alarm thresholds therefore take raw calibrated 12-bit codes (lower codes mean hotter temperatures within each branch, hot codes stay below hysteresis codes, and critical codes stay at or below hot codes). Every board policy trip lies in the `r <= 1769` branch (for example, code 1394 is 85.019 °C, code 1309 is 90.034 °C, and code 970 is 110.035 °C), so the discontinuity never reorders a reading against a policy trip.
 
 ## Resource ownership and real clock setup
 
-The thermal owner leases `A733_CLOCK_THS` exclusively (controller, bus
-gate/reset and interrupt) alongside shared `A733_CLOCK_FABRIC`, `A733_CLOCK_REF`
-and `A733_CLOCK_OSC` (plus `A733_CLOCK_PERI0` when APB1 selects PERI0). Shared
-CCU writes (`CCU+0xfc0` and `CCU+0xfe4`) go through `os_owner_update` under the
-common register lock; private THS registers (`0x02522000`) use `os_owner_rd`
-and `os_owner_wr` without the global lock.
+The thermal owner acquires an exclusive `A733_CLOCK_THS` lease alongside shared `A733_CLOCK_FABRIC`, `A733_CLOCK_REF`, and `A733_CLOCK_OSC` leases (plus `A733_CLOCK_PERI0` when APB1 selects `PERI0`). Shared CCU updates (`CCU+0xfc0` and `CCU+0xfe4`) use `os_owner_update` under the platform register lock, while private THS registers (`0x02522000`) use `os_owner_rd` and `os_owner_wr` without the global lock.
 
-Both the thermal service and GPADC (`apps/os/adc.c`) validate `CCU+0xfc0`
-(`GPADC0_24M`, A733 manual section 4.1.6.170) through one shared predicate,
-`a733_clock_gpadc24m_valid` in `include/a733_clock_reference.h`. It accepts
-divider 1 with either `SYS_CLK24M` (mux 0, normalized through `PLL_REF`) or
-direct DCXO (mux 1) when `XO_CTRL0` (`0x07090160`) reports a 24 MHz crystal.
-When boot leaves `GPADC0_24M` gated off, the thermal service takes
-`A733_CLOCK_GPADC24M` exclusively, programs the matching 24 MHz source and
-enables bit 31 during startup, then calls `a733_clock_publish_stable` to
-downgrade `A733_CLOCK_GPADC24M` to shared ownership so `ss_adc_open()` can
-share it. When boot leaves `GPADC0_24M` already enabled on a valid 24 MHz
-source, thermal leases it shared from the start and never writes `CCU+0xfc0`.
-Direct 26/19.2 MHz DCXO, unsupported sources and divisors other than 1 are
-refused.
-
-Startup validates the oscillator, `PLL_REF`, selected APB1 parent and APB1
-divider once before enabling the sensor block. When PERI0 is selected, its
-integer factors (`a733_clock_peri0_valid`), software gates, No-Auto controls
-and effective output status must match. Parent and APB1 registers remain
-read-only. Startup enables `GPADC0_24M` (if cold) before releasing THS reset
-and enabling its bus gate at `CCU+0xfe4`.
-
-THS base is `0x02522000`. Startup refuses inherited enabled sensors or
-interrupt controls. It programs the factory corrections, fixed acquisition
-control `0x01df002f`, filter value 5 and period field 28. It clears stale
-pending flags, installs configured alarm and critical thresholds, leaves
-`THS_DATA_INTC` clear pending board qualification, and enables all five sensors
-last. The A733 reference driver uses period 28; the manual's generic example
-uses 58. Both use the same documented period field.
-
-The platform must authenticate readable SID shadows, AVCC/ADC and digital supply
-stability, Device mappings, register security permissions, remote-writer exclusion
-and reviewed operation-specific recovery; in the OS that is the armed WDT0's
-board reset. A software deadline cannot recover a stalled MMIO access.
-No thermal PCK domain is described by the source. The board schematic labels for
-analog supplies require physical revision/rail confirmation; this driver changes
-no voltage, PCK policy or eFuse contents.
+- **Shared `GPADC0_24M` clock (`CCU+0xfc0`).** Both thermal and GPADC (`apps/os/adc.c`) validate `CCU+0xfc0` (A733 manual section 4.1.6.170) with `a733_clock_gpadc24m_valid()` (`include/a733_clock_reference.h`), accepting divider 1 from `SYS_CLK24M` (mux 0, normalized through `PLL_REF`) or direct 24 MHz `DCXO` (mux 1). On board 3-1, `OSC = 0x983fb0f7` and `REF = 0xf8675f00` decode 26 MHz with `N = 96` and `M = 104`, yielding normalized 24 MHz. If boot leaves `GPADC0_24M` gated off, thermal takes `A733_CLOCK_GPADC24M` exclusively, programs the valid 24 MHz source, enables bit 31, and calls `a733_clock_publish_stable()` to downgrade it to shared ownership so `ss_adc_open()` can use it. If boot already left `GPADC0_24M` enabled on a valid source, thermal leases it shared and never writes `CCU+0xfc0`.
+- **Sensor initialization.** Startup validates the oscillator, `PLL_REF`, APB1 parent, and APB1 divider (leaving parent and APB1 registers read-only), releases THS reset and opens the THS bus gate at `CCU+0xfe4`, and refuses any inherited enabled sensors or interrupts at `0x02522000`. It writes the five calibration corrections, acquisition control `0x01df002f`, filter 5, and period 28 (matching the A733 vendor driver), clears stale pending bits, installs alarm and critical thresholds (keeping `THS_DATA_INTC` clear), and enables all five sensors last.
 
 ## Polling and deferred interrupt service
 
-`ths_read` in `apps/os/thermal.c` runs on a 25 ms phase (or when GIC SPI 39,
-INTID 71, wakes the task on an alarm or critical event). It reads data-ready
-and alarm status directly without the global register lock, collects the latest
-valid values and writes one only to observed pending bits. Zero data codes are
-not published as valid measurements. Samples include a channel-valid mask,
-raw codes, converted temperatures, event masks, sequence and observation time.
-A sample can contain only events; callers check its channel-valid mask.
+`ths_read()` in `apps/os/thermal.c` runs every 25 ms or immediately when GIC SPI 39 (INTID 71) notifies the owner task ([designs/thermal-owner-events.md](designs/thermal-owner-events.md)). Without taking the global register lock, it reads data-ready and alarm status, gathers nonzero channel codes, and clears observed pending bits with write-one-to-clear. Channels convert asynchronously, so concurrent conversions can coalesce and a sample can report events with no new data.
 
-Data-ready status establishes a conversion since the preceding acknowledgement.
-Channels are not sampled simultaneously, and overwritten conversions are not
-counted. A conversion concurrent with acknowledgement can be coalesced; the
-next update restores data-ready status. This API reports latest values and event
-presence, without claiming complete event counts or exact acquisition timestamps.
-
-The integrated OS binds IRQ71 to `os_thermal_irq`. The ISR masks the SPI
-and notifies the thermal task. The task reads and acknowledges the THS flags,
-then rearms the SPI after the distributor completes the mask write.
-Rearm waits for propagation under a 100 ms deadline and verifies the enable
-readback. A new event can arrive
-after acknowledging an earlier event. The temperature policy uses converted
-readings and their age. Alarm and critical flags trigger a read without
-setting the software level on their own.
+In the integrated OS, `os_thermal_irq` masks INTID 71 in the GIC and notifies the thermal task. The task reads and clears THS flags, then rearms INTID 71 after distributor propagation completes within a 100 ms deadline and verifies the enable readback. Hardware alarm and critical flags trigger an immediate read, while the software policy acts on converted readings and reading age.
 
 ## A fixed board policy throttles and stops work
 
-`a733_thermal_policy_update` runs in the owner task after every THS read. It
-keeps the latest valid reading of each channel and publishes one of three
-levels:
+`a733_thermal_policy_update()` runs after every THS read and publishes one of three levels (`A733_THERMAL_NORMAL`, `A733_THERMAL_THROTTLE`, or `A733_THERMAL_CRITICAL`).
 
-- **Normal.** No passive, stale or critical condition applies. The policy
-  starts at NORMAL, and the OS restricts load until all five channels have
-  reported valid readings.
-- **Throttle.** A passive trip is active or a channel's last valid reading
-  is older than 1 s. A channel that has never reported counts its age from
-  policy startup.
-- **Critical.** A converted reading reaches its critical trip, a channel goes
-  more than 5 s without a valid reading, or the input fails supervision.
-  Supervision rejects invalid controller results, replayed sequences and
-  impossible or backward times. The policy latches CRITICAL for that lifetime.
+- **`NORMAL`.** No passive trip, staleness, or critical condition holds. Until all five channels report a valid sample (`seen == 0x1f`), the OS keeps workloads restricted.
+- **`THROTTLE`.** Any passive trip is active, or any channel's last valid sample is older than 1 s (`A733_THERMAL_STALE_US`, matching the vendor zone polling delay). On a managed bin-4 chip, a CPU or GPU passive trip selects intermediate cooling (`STEP`, 1196/1404/910 MHz), reaching halfway between passive and effective critical selects minimum cooling (`FLOOR`, 1014/1014/598 MHz), and a DDR trip or stale reading selects `FLOOR` immediately until every trip and stale condition clears ([cpu-clock.md](cpu-clock.md#the-thermal-policy-selects-operating-points)).
+- **`CRITICAL`.** Any channel reaches its critical trip, goes more than 5 s without a valid sample (`A733_THERMAL_LOST_US`), or fails supervision (controller fault, replayed sequence, or backward time). `CRITICAL` latches for the rest of the boot.
 
 | Channel | Passive trip | Hysteresis | Critical trip |
 | --- | --- | --- | --- |
-| 0, CPUB | 90 °C | 2 °C | 110 °C |
-| 1, DDR | 85 °C | 2 °C | 110 °C |
-| 2, NPU | none | none | 110 °C |
-| 3, CPUL | 90 °C | 2 °C | 110 °C |
-| 4, GPU | 90 °C | 3.304 °C | 110 °C |
+| 0 (`CPUB`) | 90 °C | 2 °C | 110 °C |
+| 1 (`DDR`) | 85 °C | 2 °C | 110 °C |
+| 2 (`NPU`) | None | None | 110 °C |
+| 3 (`CPUL`) | 90 °C | 2 °C | 110 °C |
+| 4 (`GPU`) | 90 °C | 3.304 °C | 110 °C |
 
-The trips come from the `thermal-zones` node of the pinned `sun60iw2p1.dtsi`,
-except the DDR passive trip. Each CPU and GPU zone there has two passive
-trips. The second one is bound to a CPU or GPU cooling device and is the
-policy's passive trip. The first, at 70 °C for the CPUs (55 °C for CPUB in the
-board device tree) and 60 °C for the GPU, only starts fans and power
-accounting, which this board does not use. The GPU stays throttled until its
-reading falls below 86.696 °C. The 3.304 °C band spans 56 of the 59 m°C sensor
-codes around the passive trip. It covers the largest observed single-sample
-reversal, 3.286 °C, from 3,591 valid readings in 187 normally returned runs.
-Those readings span 30.566 to 43.276 °C at roughly 125 ms intervals. Behavior
-near 90 °C at the owner's 25 ms sampling interval remains unmeasured.
-[Run with the largest reversal](evidence/storage.jsonl)
+Trips match `thermal-zones` in pinned `sun60iw2p1.dtsi` with two board-specific choices. First, `DDR` adds an 85 °C passive trip because JEDEC LPDDR5 standard refresh covers up to 85 °C die temperature and no decoded boot0 setting shows derated refresh (the THS `DDR` channel sits near the memory controller with an unknown offset from the DRAM die). Second, `GPU` uses a 3.304 °C hysteresis band (56 sensor codes, clearing below 86.696 °C) to cover the largest single-sample reversal observed on hardware (3.286 °C across 3,591 readings in 187 runs, [storage.jsonl](evidence/storage.jsonl)).
 
-The OS image uses the table above. A test image may lower the CPU critical
-trip with the build definition `SUNSTONE_THERMAL_TEST_CRITICAL_MC`
-(`apps/os/thermal.c`, `a733_thermal_policy_cpu_limit`) and can never raise it
-above the vendor's 110 °C; the default, 0, keeps the vendor trip. A trip below
-the 90 °C passive trip ends the run at CRITICAL before throttling could cool
-the chip, so only test images set one.
+Test images may lower CPU trips before the first update via `SUNSTONE_THERMAL_TEST_CRITICAL_MC` (`a733_thermal_policy_cpu_limit`) or `a733_thermal_policy_cpu_passive`, and can never raise the critical limit above 110 °C. On port 3-1, a 608 s bare-board soak with six cores at bin-4 top points (1794, 2002, and 1274 MHz) rose from 38.7 °C to 65.2 °C on CPU and 60.8 °C on DDR without reaching a passive trip (`1797210438139215892-8153d0fa`, `apps/thermal-perf`, 2026-12-13). Board demonstrations of passive cooling therefore lower the CPU passive threshold to 44 °C ([designs/concurrent-accel.md](designs/concurrent-accel.md#passive-cooling-with-live-queues)).
 
-With the vendor trips, six cores computing at the top points (CPU-L, CPU-B and
-DSU at 1794, 2002 and 1274 MHz) for 608 s on the bare board on port 3-1 reached
-65.2 °C and no trip acted. The warmer CPU channel rose from 38.7 °C to 50 °C
-in 2.3 s and to 55 °C in 15 s, then crept up by about 1 °C a minute and
-flattened: 60.8 °C at 120 s, 62.9 °C at 300 s and 65.0 °C at 600 s. DDR peaked
-at 60.8 °C. The run never came within 25 °C of the passive trip, so the
-board demonstration of the throttle path uses the 44 °C fixture trip. Board queue
-entry `1797210438139215892-8153d0fa`, image `apps/thermal-perf`, 2026-12-13.
+Other tasks read `a733_thermal_policy_seen()` and `a733_thermal_policy_level()`. Because updates publish `seen` after `level`, reading `seen` then `level` observes at least the level produced by those readings. On `CRITICAL`, the `notify` callback revokes accelerator admission, requests NPU local stop, initiates OS stop to FEL, and steps the CPU clock close (returning 1 when issued, 0 to retry on the next update, or another value to latch an uncertain outcome).
 
-The [mixed test](designs/concurrent-accel.md#passive-cooling-with-live-queues)
-lowers only the CPU passive threshold. The CPU clock owner lowers the DSU
-and cluster rates before reducing the rail selectors. Recovery restores
-the selectors before the top rates. The GPU can refuse new jobs before the
-clock change becomes visible. The [board record](status/power-thermal.md)
-separates these events. Accelerator clocks and the critical limit stay fixed.
+## Fault containment ends sensor service and blocks clock raises
 
-The zones that refer to sensors 5–7 describe no hardware and are
-omitted. The 1 s staleness bound equals the zones' 1000 ms polling delay. The
-5 s bound limits how long throttled work continues without temperature data.
+If startup, reading, GIC rearm, or stop verification fails, `apps/os/thermal.c` runs `ths_contain()` and fault handling.
 
-The vendor DDR zone has only the 110 °C critical trip. The board adds a
-passive trip at 85 °C because JEDEC specifies LPDDR5 standard refresh up to
-85 °C die temperature, and no decoded boot0 setting shows derated or
-temperature-driven refresh. The input is the SoC's THS DDR channel, which
-measures near the memory controller and has an unknown offset from the DRAM
-die. A passive crossing on CPU or GPU selects the intermediate clock points
-for a managed bin-4 chip. The active channel's temperature reaching halfway
-from its passive to its effective critical trip selects the lower points. The
-midpoint leaves half of the interval for further cooling. A DDR crossing or
-stale reading selects the lower points immediately. The lower stage stays
-latched until every passive trip and stale condition clears.
-[Clock transitions](cpu-clock.md#the-thermal-policy-selects-operating-points)
+- It publishes `CRITICAL` load state, requests NPU stop, masks INTID 71, gates THS and asserts THS reset in `CCU+0xfe4` (bit 0 then bit 16), and closes `GPADC0_24M` (`CCU+0xfc0` bit 31) only if thermal still holds it exclusively before publication.
+- It calls `a733_clock_retain()` to free the THS clock token while setting `no_temperature` in the [clock registry](clock-leases.md). That flag blocks every clock raise and triggers `apps/os/cpu.c` to lower CPU clocks back to boot points.
+- Outside a system stop, the OS keeps running under those restrictions. Inside a system stop, an uncontained thermal fault counts as a failed close.
 
-Every trip lies in the code ≤ 1769 branch of the conversion formula, where
-temperature decreases strictly as the code increases. For example, code 1309
-converts to 90.034 °C, code 1394 to 85.019 °C and code 970 to 110.035 °C. The
-discontinuity at code 1769 therefore cannot reorder a reading relative to a
-trip. Hardware alarm and critical thresholds are separate raw codes. The integrated
-OS enables both interrupt sources for all five sensors. The software
-thresholds, including the optional lower CPU test trip, apply to sampled
-temperatures.
+## References and host validation
 
-Other tasks and cores read the level with `a733_thermal_policy_level`, and
-the channels that have had at least one valid reading with
-`a733_thermal_policy_seen`. Each update publishes the channels after the
-level, so a task that reads the channels and then the level sees at least the
-level that those readings produced. The owner's `notify` callback runs once
-for each level change, after both are published. Its result is
-ignored for normal and throttle. For critical, the callback returns 1 after it
-has refused new work and issued its stop request. A return of 0 repeats the
-request at the next update. Any other value records an uncertain outcome, and
-the policy does not repeat the request. The policy keeps the channel masks that caused CRITICAL for reporting. The
-thermal task feeds the CPU clock owner after each policy update. A passive
-event can lower CPU and DSU points, and NORMAL allows their restoration. The
-CPU owner checks the relevant sensor before raising a cluster. The timed
-performance-mode boot request waits for all five channels at NORMAL.
-[CPU clock order](cpu-clock.md#the-thermal-policy-selects-operating-points)
+Primary references are the [A733 vendor thermal driver](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/thermal/sunxi_thermal.c) (mainline [sun8i_thermal.c](https://github.com/torvalds/linux/blob/master/drivers/thermal/sun8i_thermal.c) lacks A733 calibration) and A733 User Manual V1.00 chapter 7 and sections 4.1.6.170 through 4.1.6.172 (PDF SHA-256 `cdd77e5779d3c69d41b5f237f3db3db51c67fdf0f3aca9a2eedc77d9420f248d`, cached manifests in `~/.cache/sunstoneos/sources/thermal/sources.json`).
 
-At CRITICAL the thermal task starts the OS stop to FEL, revokes accelerator
-admission, requests NPU local stop and steps the CPU clock owner's lowering
-close. The stop path requires completion from the registered owners before
-normal return. Physical shutdown and accelerator retirement under thermal
-load still need qualification. [Thermal qualification](designs/thermal-management-qualification.md)
-
-## A fault ends the sensor's service
-
-A failed startup, read, GIC rearm or stop check enters fault handling in
-`apps/os/thermal.c`. The task publishes CRITICAL load state, requests NPU
-stop, masks the interrupt and retains the THS clock token. An owner fault
-outside a system stop marks the service unavailable and leaves the OS running
-with restrictions. Retaining the token denies clock rises and the thermal
-task steps pending CPU clock work toward boot points. An uncontained fault
-during a system stop counts as a failed close. On a normal stop the owner
-masks the interrupt and verifies converter and local interrupt disables.
-
-## References and focused validation
-
-Primary code is the [A733-specific thermal driver](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/thermal/sunxi_thermal.c),
-with its SID helper, board device tree and CCU definitions at the same revision.
-The inspected [mainline thermal driver](https://github.com/torvalds/linux/blob/master/drivers/thermal/sun8i_thermal.c)
-contains no A733-specific compatible or calibration routine.
-
-The A733 User Manual V1.00, chapter 7 and CCU sections 4.1.6.170–172, specifies
-controller registers and interrupt semantics. Its pinned PDF SHA-256 is
-`cdd77e5779d3c69d41b5f237f3db3db51c67fdf0f3aca9a2eedc77d9420f248d`.
-Downloaded thermal and SID sources remain outside Git under
-`~/.cache/sunstoneos/sources/thermal/`, with URLs and SHA-256 hashes in `sources.json`.
-
-The focused check compares every nonzero twelve-bit temperature code with the
-pinned conversion constants, validates packed calibration and decodes the
-modeled startup trace. The host model exercises cold/shared clock admission,
-five-channel and event-only reads, zero samples, invalid trim, preserved adjacent
-fields, inherited activity refusal, uncertain writes and retained deadline faults.
-AArch64 compilation covers the new controller and native adapter. These checks
-establish software behavior. Physical accuracy and interrupt delivery require
-separate board qualification.
-
-The recorded batch passed AddressSanitizer/UndefinedBehaviorSanitizer, the
-pinned-source comparison and AArch64 compilation. Controller and adapter objects
-contain 8,748 bytes of text/read-only data and no static writable data. The largest
-direct stack frame is 240 bytes in initialization; nested calls and callbacks
-have additional stack requirements. Exact inputs, commands, logs and artifacts
-are under `~/.cache/sunstoneos/evidence/thermal-20261016/batch1/`.
-
-Token failure and transient registry contention during mutex acquisition, for
-both startup and sampling, passed in four host cases under sanitizers; the
-changed core compiles for AArch64. No retained check repeats them (see
-[the evidence file](evidence/thermal.jsonl)).
-
-The policy check at `checks/thermal-policy.c` drives the policy from the
-actual controller through modeled MMIO. It covers each passive trip and its
-hysteresis, channels without a passive trip, alarm and critical events that do
-not change the level. It also covers a stale channel and its recovery, a channel with no reading
-for 5 s, a critical trip, repeated and uncertain stop requests, a controller
-failure, replayed samples and backward time. A modeled consumer runs one worker
-while throttled and records continuing progress. The check also requires the
-published channels to match the policy's own before each notification,
-including a first reading that throttles. The check passes with
-AddressSanitizer and UndefinedBehaviorSanitizer. The existing controller,
-lease-wait, clock-reference and configured-stop checks also pass with the
-policy code present. For the DDR channel the policy check requires no
-THROTTLE at code 1395 (84.96 °C) and THROTTLE at code 1394 (85.02 °C), holds
-it at code 1428 (83.01 °C), releases it at code 1429 (82.95 °C) and reaches
-CRITICAL at code 970 while throttled. The DDR trip adds 68 bytes of text to
-`a733_thermal.c` (10,408 to 10,476 bytes), 68 bytes to the thermal image and
-64 bytes to the OS image; the monitor image, which links no policy, is
-unchanged.
-
-## Detected reference-clock compatibility has focused evidence
-
-The changed actual-driver paths ran with accepted callback fixtures and ASan/UBSan
-in a host run that covered 24/26/19.2 MHz clock startup, normalized adoption,
-preserved direct 24 MHz adoption, and PERI0 reserved bit 24. It also covered retained refusal of
-wrong ratios, lock loss, unstable/disabled oscillator, mismatched APB1 and raw
-non-24 MHz GPADC input. It has no retained check. Cold configuration preserves
-unrelated fields; adoption performs no GPADC writes. PLL and APB1 registers
-remain read-only.
-
-The second board's preserved `OSC=0x983fb0f7` and `REF=0xf8675f00` decode 26 MHz
-with N=96 and M=104, producing normalized 24 MHz. A frozen thermal image built
-before the normalized adoption refuses this clock profile. The run and exact
-inputs are recorded in [the evidence file](evidence/thermal.jsonl). These
-register observations do not establish clock ownership or physical acquisition.
+- `checks/thermal-policy.c` runs the real policy under AddressSanitizer and UndefinedBehaviorSanitizer across every passive trip and hysteresis (including DDR code 1395 at 84.96 °C, 1394 at 85.02 °C, 1428 at 83.01 °C, 1429 at 82.95 °C, and critical code 970), staleness recovery, 5 s loss, repeated or uncertain stop requests, and `seen`/`level` ordering.
+- Archived controller, calibration, normalized-24 MHz adoption, and mutex-contention batches live in [thermal.jsonl](evidence/thermal.jsonl) and `~/.cache/sunstoneos/evidence/thermal-20261016/batch1/` (8,748 bytes text/rodata, 0 static writable bytes, 240-byte max direct stack frame).

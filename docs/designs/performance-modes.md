@@ -1,141 +1,138 @@
-# Design: high and low performance modes
+# Design for high and low performance modes
 
-The board demonstrations cover individual changes on the
-[live GPU](gpu-performance.md#bench-comparison) and the
-[locally stopped NPU](npu-lifecycle.md#compare-npu-clocks-between-local-stops).
-Combined changes during recognition and physical recovery are open.
+Status is implemented and host-tested, with separate board demonstrations for
+the live [GPU](gpu-performance.md#bench-comparison) and locally stopped
+[NPU](npu-lifecycle.md#compare-npu-clocks-between-local-stops). Combined
+switching during recognition ([board runbook](../board-runbooks/performance-modes.md))
+and physical recovery from an interrupted switch remain open. User-facing mode
+tables and limits live in [docs/performance-modes.md](../performance-modes.md#the-two-modes).
+Host-model records live in [docs/evidence/performance-modes.jsonl](../evidence/performance-modes.jsonl)
+(`tools/evidence.py table performance-modes`).
 
-A performance mode is a named set of operating points, one per block: the six Cortex-A55 cores (CPU-L), the two Cortex-A76 cores (CPU-B), the DynamIQ Shared Unit that holds the L3 cache (DSU), the GPU and the NPU. An operating point is a clock rate with the supply voltage the vendor runs it at. **High** is the default and uses, for every block, the highest operating point that the vendor uses for the chip's speed bin, with the vendor's voltage. **Low** is an optional power-saving mode built only from vendor operating points ([AGENTS.md](../../AGENTS.md), "Implementation"). The user approved CPU, GPU and NPU clock and voltage changes ([handoff](../handoff.md)).
+## Table sources and DSU rule
 
-The OS owner reads each block’s rate and voltage selector after a switch.
-The [user guide](../performance-modes.md) describes the in-image commands
-and the missing USB host sender. Host-model results are in [the records](../evidence/performance-modes.jsonl); the board case is in [the board runbook](../board-runbooks/performance-modes.md).
+[drivers/power/a733_perf_mode.c](../../drivers/power/a733_perf_mode.c)
+([include/a733_perf_mode.h](../../include/a733_perf_mode.h)) defines the pure
+table, DSU rule, planner, and switch engine. Both boards read SID word
+`0x0300624c` = `0x496` (3-3) or `0x495` (3-1), selecting code 4 (`vf0400`).
+Points come from `linux-orangepi` `2ac08e8c`, combining `sun60iw2p1-cpu-vf.dtsi` V0.9
+(`opp-microvolt-26m-vf0400` for CPU-L `:438`/`:599`, CPU-B `:1110`/`:1340`,
+DSU `:1851`/`:1989`, NPU `:2039`/`:2069`) and `sun60iw2p1.dtsi` (`vfdefault`
+for GPU `:4682`/`:4736`, because the vendor tree has no GPU speed-bin map and
+applies 960 mV for High and 800 mV for 600 MHz Low). Every bin other than
+`vf0400` (including unprogrammed code 0) has no table entry and is refused
+before any write.
 
-## The mode table for speed bin vf0400
+Low picks the fastest table row at 800 mV for each block. The DSU point is
+computed by `a733_perf_dsu` following `sunxi-dsufreq.c` (`:197`–`228`,
+`:284`–`295`, `:314`–`320`, `:489`–`495`). It selects the smaller of three-quarters of the
+faster cluster rounded down to 26 MHz and the fastest DSU row matching CPU-L's
+voltage (falling back to the fastest row at the minimum voltage), floored at
+that minimum-voltage row (910 MHz) whenever CPU-B is at or above 1488 MHz.
+`a733_perf_dsu` refuses any result that is absent from the DSU table.
 
-Both boards read speed-bin code 4, column vf0400 (SID word `0x0300624c` = `0x496` on port 3-3, `0x495` on port 3-1). The table is `drivers/power/a733_perf_mode.c`, from linux-orangepi `2ac08e8c`: `sun60iw2p1-cpu-vf.dtsi` V0.9 ("cpu-vf") and `sun60iw2p1.dtsi` ("soc"). The boards' oscillator runs at 26 MHz, so the CPU and NPU rows use the `opp-microvolt-26m-vf0400` column.
+## Transition planning and per-block mechanisms
 
-| Block, supply | High | Low |
+`a733_perf_plan` orders every switch to preserve hardware invariants.
+
+1. **Hold changing accelerators** (`A733_PERF_HOLD`, shared 1.5 s bound
+   `A733_PERF_HOLD_US`) before any write.
+2. **Switch each changing accelerator** (`A733_PERF_VOLTAGE` before
+   `A733_PERF_RATE` on raises, rate before voltage on lowerings, 50 ms per
+   action `A733_PERF_ACCEL_US`) and **release** it (`A733_PERF_RELEASE`).
+   - **GPU.** Runs through `os_gpu_perf_action` after acknowledged firmware
+     idle while holding exclusive `DCDC4` and shared `PERI0`
+     ([gpu-performance.md](gpu-performance.md), vendor reference in record
+     `performance-modes-gpu-reference`).
+   - **NPU.** Waits for client CLOSE and local stop (matching vendor
+     `vipdrv_clkfreq_set`, `vip_drv_os_debug.c:411`–`461`, and
+     [npu-pll.md](../npu-pll.md#two-profiles-and-the-rate-change)), then
+     notifies the NPU bootstrap task (`os_npu_perf_retune` in `apps/os/npu.c`)
+     to reprogram `PLL_NPU` via `ccu_nm_set_rate`. The NPU remains stopped
+     until the client reopens it.
+3. **Switch CPU domains** (`A733_PERF_CHANGE_CPU`, 120 ms bound
+   `A733_PERF_CPU_US`) through the [CPU clock driver](../cpu-clock.md) in
+   vendor order (`cpufreq-dt.c:85`–`109`), starting with DSU lowering if admitted by current
+   clusters, cluster lowerings (CPU-L then CPU-B), cluster raises (CPU-B then
+   CPU-L), and finally DSU raising or deferred lowering.
+4. **Readback** (`A733_PERF_READ`, 150 ms per block `A733_PERF_READ_US`) of all
+   five blocks to verify programmed rates and voltages.
+
+## Safety rules and failure classes
+
+Every switch requires a mapped bin, owned and ready blocks, fresh NORMAL
+temperatures on all five sensors, an idle mailbox, valid prior readbacks on all
+owned blocks, and a valid DSU table row. The engine stops at the first failure
+and never rolls back completed steps automatically.
+
+| Failure (performance architecture section 1.8) | Class | Retained |
 | --- | --- | --- |
-| CPU-L, DCDC5 | 1794 MHz at 1000 mV (cpu-vf `:599`, `:615`) | 1196 MHz at 800 mV (cpu-vf `:438`, `:454`) |
-| CPU-B, DCDC3 | 2002 MHz at 1050 mV (cpu-vf `:1340`, `:1356`) | 1404 MHz at 800 mV (cpu-vf `:1110`, `:1126`) |
-| DSU, DCDC5 | 1274 MHz at 1000 mV (cpu-vf `:1989`, `:2005`) | 910 MHz at 800 mV (cpu-vf `:1851`, `:1867`) |
-| GPU, DCDC4 | 1008 MHz at 960 mV (soc `:4736`, `:4739`) | 600 MHz at 800 mV (soc `:4682`, `:4685`) |
-| NPU, DCDC2 | 852 MHz at 800 mV (cpu-vf `:2069`, `:2087`) | 492 MHz at 800 mV (cpu-vf `:2039`, `:2063`) |
-
-**Choice of each low point.** Low uses the minimum voltage of the block's table, 800 mV, and at that voltage the highest rate of the bin's column, so the mode saves the voltage step and loses as little rate as the table allows.
-
-- CPU-L and CPU-B: 1196 MHz and 1404 MHz are the fastest 26 MHz rows at 800 mV in vf0400 ([CPU top points](cpu-top-opp.md)).
-- DSU: the vendor rule below gives 910 MHz for the low clusters.
-- GPU: the vendor kernel reads `opp-microvolt-vfdefault`, because its device tree has no speed-bin map for the GPU ([GPU vendor default](gpu-vendor-default.md)). In that column 400 MHz and 600 MHz run at 800 mV and 800 MHz needs 840 mV, so low is 600 MHz. High stays 1008 MHz at the 960 mV that the vendor kernel applies and that the board ran (the vf0400 column itself lists 900 mV).
-- NPU: 492 MHz is the only row below the vendor's 852 MHz point; both run at 800 mV, so the NPU's low mode saves clock power only.
-
-**DSU rule.** The DSU is never selected on its own. Its point follows the two clusters by the vendor dsufreq rule (`sunxi-dsufreq.c`; SHA-256 in `reference-backsolve-20261025/cpu/sources.json`). The rule takes the smaller of two bounds (`:295`):
-
-- three quarters of the faster cluster, rounded down to 26 MHz (`:284`–`291`);
-- the fastest DSU row whose voltage equals that of CPU-L's row (`:197`–`228`, `:293`), or, when no DSU row has that voltage, the fastest DSU row at the lowest voltage (`:489`–`495`).
-
-While CPU-B runs at 1488 MHz or more, the DSU stays at least at that fastest row at the lowest voltage (`:314`–`320`). With both clusters high the rule gives min(1482, 1274) = 1274 MHz; with both low, min(1040, 910) = 910 MHz. CPU-L high with CPU-B low gives 1274 MHz, and CPU-L low with CPU-B high gives 910 MHz. The CPU clock driver admits only table rows, so a result that is not a row of the column is refused before any write.
-
-**Per speed bin.** The table has one entry per bin column, holding the high and low point of every block. The service reads the SID word, maps it with the CPU clock driver's map (`a733_cpu_clock_bin`) and refuses a bin with no entry, including code 0 (an unprogrammed fuse) and every column other than vf0400, before any write. `checks/perf-mode.py` compares every entry with the pinned rows and recomputes its DSU points with the rule.
-
-## Where each block's change comes from
-
-**CPU-L, CPU-B and the DSU.** The CPU clock driver of [the CPU top points](cpu-top-opp.md) performs one domain change in the vendor order. For a raise it writes the voltage, waits |ΔV| ÷ 250 µV/µs rounded up to 1 ms, then relocks the PLL; for a lowering it relocks first and then writes the voltage. It parks the cluster on the oscillator during the relock as boot0 does, and keeps DCDC5 covering both CPU-L and the DSU. The service issues one driver request per domain that changes, in this order:
-
-1. the DSU, when it lowers and its target is already at or below three quarters of the faster cluster;
-2. the clusters that lower, CPU-L then CPU-B;
-3. the clusters that raise, CPU-B then CPU-L;
-4. the DSU, when it raises, or when its lowering had to wait for a cluster raise. A THROTTLE lowering that was never restored can leave that state.
-
-This is the vendor order (`cpufreq-dt.c:85`–`109`): the DSU is lowered before a cluster change and raised after it.
-
-**NPU.** The vendor changes the NPU clock only while the NPU is stopped. Its run-time path, debugfs `vipdrv_clkfreq_set` (`vip_drv_os_debug.c:411`–`461`, SHA-256 `f127e195…`), refuses while a core is powered ("NPU is running, unable to change freq", `:430`). `vipdrv_drv_update_clk_freq` (`vip_drv_device_platform.c:822`–`886`, SHA-256 `a47f85f2…`) then brackets the change with `npu_clk_uninit` and `npu_clk_init`, which close the module clock and assert the resets. The devfreq hook (`:974`–`1020`) changes only the core's internal divider, in power-of-two steps, so it is no precedent for a 492 MHz point. [The NPU PLL design](../npu-pll.md#two-profiles-and-the-rate-change) states the same rule: the rate changes only while the module gate is closed and the resets are asserted.
-
-The service therefore changes the NPU only after its client has closed it and the local stop has closed its gates and asserted its resets. The change is the board kernel's PLL rate change (`ccu_nm_set_rate`, `ccu_nm.c:250`–`344`), which the NPU startup also makes for a PLL that an earlier image left at the other profile. The steps are output gate off, factors, lock enable cleared and set, three lock reads 3 µs apart, 20 µs, output gate on. The NPU bootstrap task, the startup's only owner, makes it (`os_npu_perf_retune` in `apps/os/npu.c`). While the NPU is open the switch waits for the stop, at most 1.5 s, and otherwise refuses as busy with nothing written. At boot the NPU starts at the boot mode's rate (`a733_npu_startup_rate`). A switch after the client's CLOSE changes the rate that the NPU's next start uses: the client's restart (`os_npu_reopen` in `apps/os/npu.c`) starts it at the new rate.
-
-**GPU.** Once the GPU service has started, the GPU owner changes the GPU's point through its privileged worker (`os_gpu_perf_action`). The live owner switches only after acknowledged firmware idle, retaining DCDC4 and PERI0 ownership through the transition, with voltage before a frequency increase and after a decrease. [The GPU performance design](gpu-performance.md) holds the sequence. Before the GPU service has started, a switch that names the GPU is refused as not ready, with nothing written; the same holds for the NPU (`apps/os/perf.c`). The vendor sequence the owner follows is in the record `performance-modes-gpu-reference`.
-
-## The mode service
-
-**Safety rules.**
-
-1. **Admission before any write.** A switch starts only when the speed bin has an entry, every named block is owned, and the thermal policy reads NORMAL with every sensor read. No other command may run, the last readback must cover every owned block, and the DSU rule must give a table row. Otherwise the service refuses with a reason and writes nothing.
-2. **Readback.** The CPU clock driver inspects the live PLL and rail before each write. Completed changes and clean stops include a fresh readback. A terminal fault invalidates it.
-3. **NPU only while stopped.** The NPU changes after its client has closed it. An NPU still open after 1.5 s makes the service refuse the switch as busy, with nothing written.
-4. **CPU order** as above; the driver orders voltage and frequency inside each domain.
-5. **Stop at the first failure.** Earlier changes can persist. A clean refusal permits readback. The service avoids further writes if any owner cannot establish its hardware state.
-
-**Failure classes** (performance architecture, section 1.8):
-
-| Failure | Class | Retained |
-| --- | --- | --- |
-| Any admission refusal; the NPU still open after 1.5 s | 1, before any device access | Nothing |
-| CPU driver REFUSED or EXPIRED | 1 before the first write; after a voltage raise the rate is unchanged and the raised voltage covers it, which the readback shows | Nothing; the driver releases its leases |
-| CPU driver RETAINED | 3, state unknown | The driver's leases and pending PMIC request |
-| NPU PLL write or lock failure | 3 | The NPU startup tokens and register lock |
-| A decoded read refusal with completed provider cleanup | 1 | Nothing; the block is reported as not read |
-| PMIC completion still pending at its deadline, or uncertain reap or release | 3 | The outstanding request and rail token as applicable |
-
-**Thermal.** A switch needs NORMAL. The CPU clock driver controls the [thermal operating points](../cpu-clock.md#the-thermal-policy-selects-operating-points).
-A thermal transition or an independently started CPU transition invalidates the cached readback. During a switch it also cancels the remaining plan. An already-started owner action finishes under its original bound; no later planned write starts, even if NORMAL returns first. A fresh stable readback is required before another switch. Readback snapshots drain any outstanding request before releasing its rail. Uncertain completion ends service.
-
-**Boot.** The boot mode is high (`os_perf_boot_mode` in `apps/os/perf.c`). The NPU starts at that mode's rate. Once the CPU sensors have a reading, the CPU owner reads every block back and then switches the CPU domains to the boot mode through the user path. This replaces the one-request-per-cluster start of an image without the service. The recognizer waits for it as it waits for those requests (`os_cpu_clock_ready`).
-
-**Operating points.** The CPU clock owner admits both clusters up to the speed bin's top points (`a733_cpu_clock_top`, `apps/os/cpu.c`); a domain already at its target is not requested. The owner admits operating points, not a number of changes: a change costs a PLL relock and a rail ramp, so the OS switches as often as it is asked. The report word that carried the changes left is zero.
+| Admission refusal or NPU still open after 1.5 s | 1 | Nothing |
+| CPU driver `REFUSED` or `EXPIRED` before PLL touch | 1 | Nothing (leases released, and any raised rail covers current rate) |
+| Decoded read refusal after completed provider cleanup | 1 | Nothing (block marked unreadable) |
+| CPU driver `RETAINED`, NPU PLL/lock fault, GPU fault, or PMIC reap/release fault | 3 | Affected leases, locks, tokens, and pending requests. Engine enters `retained` |
 
 ## OS integration
 
-The [CPU clock owner](../../apps/os/cpu.c) records a device fault on
-a terminal performance step and stops advancing the service. Outside
-shutdown the rest of the OS can keep running. The [service](../../apps/os/perf.c)
-closes its mailbox before publishing STOPPED with STEP_FAILED, state 1,
-unknown mode and no valid readbacks. Even a sender holding an older idle
-report can no longer post. A command posted just before closure can remain
-incomplete. The [lifecycle diagnostics](../../apps/thermal-perf/accel-rates.c)
-recognize that terminal report before checking for a matching completion.
+The core 0 thermal task runs [apps/os/perf.c](../../apps/os/perf.c) inside
+`os_cpu_clock_step` ([apps/os/cpu.c](../../apps/os/cpu.c)), one bounded step
+after each thermal pass and 200 µs CPU clock burst.
 
-The [host model](../../checks/perf-os-model.c) checks both terminal CPU
-statuses, a post racing closure and provider faults. The closure adds one
-atomic store on failure and no work to the idle polling loop. Physical
-recovery after a failed change remains open.
+- **Speed-bin gating.** `os_perf_enabled()` checks `os_cpu_perf_modes()`. On
+  bins without a mode table, the service stays inactive, USB0 operation 8 is
+  disabled, and `apps/os/cpu.c` uses its direct per-cluster raise path.
+- **Boot switch.** On bin 4, `os_perf_step` waits up to 500 ms (`BOOT_WAIT_US`)
+  for all five sensors at NORMAL, performs an initial `READ`, and executes a
+  `SWITCH` to `A733_PERF_HIGH` on CPU-L and CPU-B (with DSU following), then
+  publishes `os_cpu_clock_ready()`.
+- **Readback.** Reads the eight CPU clock report words plus CCU `PLL_REF`
+  (`+0x000`), `PERI0` (`+0x0a0`), `PLL_GPU0` (`+0x0e0`), GPU clock (`+0xb20`),
+  `PLL_NPU` (`+0x2a0`), and NPU clock (`+0xb00`), decoded by pure helpers in
+  `a733_perf_mode.c`. Takes one PMIC snapshot each for `DCDC5`, `DCDC3`,
+  `DCDC4`, and `DCDC2` (150 ms deadline each. When `os_gpu_perf_owner()` is
+  true, GPU readback delegates to `os_gpu_perf_action` because the GPU holds
+  `DCDC4` exclusively). Programmed readbacks do not measure analog voltage.
+- **Thermal cancellation and closing.** A thermal level change or an
+  independent CPU transition clears `read_ok` and cancels any remaining plan
+  steps once an already-started action finishes. When `cpu->closing` is set,
+  readbacks release shared rail leases immediately so the CPU close can take
+  its exclusive leases.
+- **USB0 operation 8 and report.** [apps/os/perf.h](../../apps/os/perf.h)
+  defines the 16-byte command framing and 192-byte `struct os_perf_report`
+  (`magic = "PRFM"`). The thermal task publishes updates under a sequence
+  counter (`report_sequence`), and `os_perf_usb` retries up to four times to
+  copy a consistent snapshot, assigns sequential command numbers, writes the
+  atomic `mailbox`, and wakes the thermal task.
+- **Terminal fault closure.** On any retained failure, `terminal_fault()` sets
+  `mailbox = MAILBOX_CLOSED`, publishes `STOPPED` with `STEP_FAILED` and
+  `state = 1`, and returns `-1`. `apps/os/cpu.c` records `os_perf_fault_word`
+  (decoded by `tools/a733-crumbs.py` under `perf`) as a device-only fault while
+  the rest of the OS keeps running. `apps/thermal-perf/accel-rates.c` detects
+  this terminal report immediately.
 
-- **Speed bin.** Every OS image links the service. It runs when the chip's speed bin has an entry in the mode table (`os_cpu_perf_modes` in `apps/os/cpu.c`), with high as its boot mode. USB0 serves operation 8 only while the service runs (`os_perf_enabled`).
-- **Owner.** The thermal task, which owns the CPU clock driver, runs the service: one bounded step after each thermal step, once per 1 ms tick, with the driver's 200 µs bursts. A thermal transition cancels the active plan after its outstanding owner action finishes. A terminal driver result belongs to the service only when the service's own request started the transition.
-- **Bin without modes.** On a chip whose bin has no entry the service does not run. After its own requests the CPU clock owner follows the driver only and makes no readback snapshot, and USB0 operation 8, the GPU and the NPU answer no performance command. A service that runs without a mode to switch to reads back every block (four PMIC snapshots) and asks for a switch to mode 0, which the engine refuses; a radio scan run failed in that step on the board (queue entry `1794710036275696502-d69a2b9a`). `checks/os-cpu-clock-owner.c` steps an owner without the service through FOLLOW and fails if the service is reached.
-- **Failure record.** When the service step returns -1, the CPU clock owner's refusal records the service's state word (`os_perf_fault_word`, `apps/os/perf.h`) as its value: the driver result, the failed flag, the engine's retained and failed blocks, the snapshot stage, the service and engine phases, the last PMIC and rail ledger answers, the statement that set the failed flag and the rail of the last snapshot. `tools/a733-crumbs.py` decodes it under `perf`, and `checks/perf-os-model.c` checks the word for each provider failure.
-- **Readback.** Register words: the CPU clock report's eight reads (oscillator, SID, each CPU PLL and mux word); PLL_REF (CCU `+0x000`), PERI0 (`+0x0a0`), PLL_GPU0 (`+0x0e0`), the GPU clock word (`+0xb20`), PLL_NPU (`+0x2a0`) and the NPU clock word (`+0xb00`). Rates are decoded with N and P0 as field + 1 from the 24 MHz PLL_REF, which the decode verifies, with the GPU divider table and the NPU module divider. A gated module clock is reported as stopped, with its PLL's rate. Voltages: one PMIC snapshot each of DCDC5, DCDC3, DCDC4 and DCDC2, each under a separate shared rail lease, taken only while the CPU driver is idle. Each request has a 150 ms deadline; expiry with completion unproven retains ownership and fails the board. Rates and voltages are programmed values, and the readback changes no driver state.
-- **NPU stop and retune.** The NPU bootstrap task waits for retune requests after the local stop. The service posts the target rate in an atomic word and notifies the task; the task answers in a second atomic word. The service admits an NPU change only when the startup reached READY at boot, and waits for the stop as above.
-- **USB0 operation 8.** The [16-byte request](../../apps/os/perf.h) specifies report, readback or switch. A switch includes the boot epoch, mode and block mask. Each well-formed request to the enabled service returns a raw 192-byte report. The USB task numbers accepted commands and wakes the thermal owner. Malformed requests get a framed refusal.
-- **Report.** The thermal task publishes under a sequence counter. The USB task tries up to four times to copy it consistently. A busy answer can mean an unstable copy or a closed or occupied mailbox. Check the boot epoch and generation, accepted and completed command numbers, result, reason, failed block and mode. Each block has a target, readback, ownership bit and clock gate bit.
+## Qualified host figures and checks
 
-## The host command
+[Run 1794710036275696502-d69a2b9a](https://github.com/pedapudi/sunstoneos/blob/7bd3ae1502b776485888e421ce587101cc46583e/docs/designs/performance-modes.md)
+records a radio scan that failed when the service requested a mode on a chip with no matching entry. The service now stays off for an unsupported bin.
 
-There is none. Operation 8 has no host sender; a switch from the host needs one written against `apps/os/perf.h`.
+`checks/perf-mode.py` validates every table row and DSU calculation against
+pinned device-tree files and runs `checks/perf-mode-model.c` and
+`checks/perf-os-model.c` (covering switch order, refusals, thermal
+interruption, terminal closure races, and provider faults).
+`checks/npu-startup-host.c` covers stopped-NPU retuning.
 
-## Qualified figures
+Host-model figures in record `performance-modes-host-checks` measure 3 CPU requests
+and 2 PMIC selector writes per full switch, 5.4 ms full switch (5.0 ms boot
+switch) at 1 ms owner ticks, 30 owner ticks for boot switch with readback,
+5 `PLL_NPU` writes (233 µs modeled) per NPU retune, and zero register or PMIC
+accesses across 1,000 idle ticks. The 30 ms end-to-end USB command target
+remains unmeasured on hardware.
 
-All rows are host-model results; see `performance-modes-host-checks`.
+## Open work
 
-| Metric | Value |
-| --- | --- |
-| CPU requests and PMIC selector writes per full switch | 3 and 2 |
-| Full switch in the engine model with a 1 ms owner step | 5.4 ms (boot switch 5.0 ms). The 30 ms target for a USB command through the OS remains unmeasured. |
-| Boot switch with readback in the OS owner model | 30 owner ticks |
-| PLL_NPU writes per retune of a stopped NPU | 5, each read back; 233 µs and 43 lock samples modeled |
-| Idle cost | No register reads, PMIC snapshots or device requests in a thousand idle ticks |
-| Default OS images | Loadable bytes equal to the base apart from the build identity (the NPU variant differs inside `a733_npu_startup_step` by code generation) |
-| `.text` of the CPU performance image with high boot | 903,584 bytes |
-
-No path in the service runs per job or per frame; it uses no heavier form of section 1 of the performance architecture.
-
-## Checks
-
-`checks/perf-mode.py` compares every table entry with the pinned device-tree rows, compiles `checks/perf-mode-model.c` with the engine and the CPU clock driver's tables, and runs it. It also runs the OS owner (`apps/os/perf.c`, in `checks/perf-os-model.c`) over modeled providers with and without the NPU. The engine model covers the order of every switch, every refusal before a write, an NPU close that completes inside the bound and one that does not, each step failing, the report after a failure, and a bin without an entry. The NPU startup host model (`checks/npu-startup-host.c`) covers the retune of a stopped NPU. The native check reuses the existing OS NPU instruction model; RTOS and device effects are modeled.
-
-## Limitations and open work
-
-1. Run [the board case](../board-runbooks/performance-modes.md) (`performance-modes-board-plan`): one lifetime boots the OS in high, runs NPU jobs, switches to low and back while reading each block, and runs a recognition in each mode. It follows the CPU top-point steps on port 3-3.
-2. Keep the resident NPU queue at its supported point. It cannot restart after CLOSE.
-3. Only speed bin vf0400 has a table entry; other bins refuse.
-4. Readback reports programmed values, not analog voltage.
+1. Run the combined High/Low/High board case in
+   [docs/board-runbooks/performance-modes.md](../board-runbooks/performance-modes.md)
+   (`performance-modes-board-plan`) and qualify recovery after an interrupted
+   switch.
+2. Add a USB0 operation 8 host sender if external host control is needed.
+3. Add entries for speed bins beyond `vf0400` if non-bin-4 hardware is added.

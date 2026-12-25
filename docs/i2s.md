@@ -313,7 +313,7 @@ Both audio PLLs use the normalized 24 MHz reference. AUDIO1 supplies
 614.4 MHz through DIV5. I2S0 divides this by 25 for 24.576 MHz. AUDIO0
 uses the [board clock table](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/clk/sunxi-ng/ccu-sun60iw2.c#L337-L360)
 and sigma-delta modulation to supply 90.3168 MHz. I2S0 divides it by four
-for 22.5792 MHz. The [clock owner](clock-leases.md#audio-publication-preserves-ownership-through-pll-startup)
+for 22.5792 MHz. The [clock owner](clock-leases.md#atomic-publication-without-a-release-window)
 keeps each parent stable after first use until shutdown. A rate change within
 a family only requires a new bit-clock divider.
 

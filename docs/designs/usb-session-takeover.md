@@ -90,7 +90,7 @@ Shutdown in the deleted `apps/usb-returning/main.c` removed `SoftConn` through t
 
 The provider advanced one stage per poll. The returning USB task called `a733_native_usb_step` and waited `vTaskDelay(1)` (1 ms at `configTICK_RATE_HZ = 1000`) after each unfinished poll. From `BASELINE` to `PREPARED`, the takeover required about 166 polls (about 166 ms), consisting of 16 non-wait stage polls plus tick waits across the 150 ms detach, 1 ms reset, and 40 µs release holds.
 
-Those tick waits satisfied [section 1.3](../performance-architecture.md#13-one-step-per-1-ms-tick) at the time because USB0 interrupts were unqualified and both the 150 ms and 1 ms delays spanned whole ticks. Advancing back-to-back non-wait stages inside one poll would have removed the roughly 16 ms spent on the 16 non-wait transitions.
+Those tick waits satisfied [section 1.3](../performance-architecture.md#13-avoid-one-step-per-tick-polling) at the time because USB0 interrupts were unqualified and both the 150 ms and 1 ms delays spanned whole ticks. Advancing back-to-back non-wait stages inside one poll would have removed the roughly 16 ms spent on the 16 non-wait transitions.
 
 ## Qualified figures
 

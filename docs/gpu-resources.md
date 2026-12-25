@@ -90,7 +90,7 @@ The parent check verifies every required clock invariant.
 - `PLL_REF` and `PERI0` must have their enable, supply, lock, and output bits
   set, `PERI0` input-divider bit 1 must be zero (divide by 1, User Manual
   section 4.1.6.6), and both modulation registers must be disabled.
-- `a733_clock_ref24_valid` ([clock leases](clock-leases.md#detected-oscillator-and-normalized-reference))
+- `a733_clock_ref24_valid` ([clock leases](provider-clock-reference.md))
   must confirm an exact 24 MHz reference from the detected 19.2, 24, or 26 MHz
   oscillator, and the `PERI0` multiplier (`53..105`) and divisor must yield
   exact 400 MHz after the fixed divide-by-3 stage.

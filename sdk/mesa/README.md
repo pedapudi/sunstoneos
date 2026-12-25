@@ -16,15 +16,24 @@ GPU service.
 
 ## Build the static SDK and a Vulkan image
 
-Run these commands using the SDK Clang and newlib toolchains supplied to
-`tools/configure.py`, placing build outputs under the SunstoneOS build cache
-(`~/.cache/sunstoneos/build/`).
+Use [the pinned build tools](../../docs/build.md). Set `NEWLIB_ROOT` and
+`NEWLIB_SMP_ROOT` to the directories printed for the corresponding CMake
+variables by the dry run. Use those same directories for both builds.
+
+```sh
+cache="$HOME/.cache/sunstoneos"
+P="$cache/venv/bin/python3"
+B="$cache/build/mesa-cube"
+export PATH="$cache/host/usr/lib/llvm-21/bin:$PATH"
+"$P" tools/configure.py --dry-run . "$B/os" -DSUNSTONE_A733_OS=ON
+```
 
 ```sh
 "$P" -B sdk/mesa/cross.py --output "$B/driver" \
-    --newlib "$SUNSTONE_GNU_ARM" --smp-newlib "$SUNSTONE_SMP_NEWLIB"
+    --newlib "${NEWLIB_ROOT:?}" --smp-newlib "${NEWLIB_SMP_ROOT:?}"
 
 "$P" -B tools/configure.py . "$B/os" \
+    -DNEWLIB_ROOT="$NEWLIB_ROOT" -DNEWLIB_SMP_ROOT="$NEWLIB_SMP_ROOT" \
     -DSUNSTONE_A733_OS=ON -DSUNSTONE_GPU_RENDER=ON \
     -DSUNSTONE_APPLICATION=vulkan-cube -DSUNSTONE_MESA_ARTIFACTS="$B/driver/artifacts.json"
 cmake --build "$B/os" --target sunstone-a733-os-vulkan-cube

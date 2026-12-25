@@ -4,8 +4,8 @@ This guide is for a developer writing a first application for SunstoneOS on
 the Orange Pi Zero 3W (Allwinner A733). It covers how an application links
 into the OS image, how tasks call device services and read or write files,
 how tasks are placed across cores, and how to build and run images on the
-bench or from a microSD card. Header comments define every parameter and
-return value, and [the application interface](designs/app-abi.md) specifies
+bench or from a microSD card. Consult the headers for argument and return conventions.
+See [the application interface](designs/app-abi.md) for
 the binary records and CMake build functions.
 
 ## An application is code linked into the OS image

@@ -1,142 +1,103 @@
 # The rail ledger is the only authority for PMIC outputs
 
-The rail ledger records which software owner holds each AXP8191 output that
-the images use, and in which mode. The PMIC provider writes an output only
-under an exclusive ledger token, and it writes only the CPU rails DCDC3 and
-DCDC5, so no other output changes after boot. The ledger performs no I2C
-transaction, voltage change, clock operation or electrical qualification. A
-usable lease still requires verified board wiring, voltage, enable state,
-settling time and exclusion of other firmware. The
-[PMIC provider](pmic-runtime.md) separately owns S_TWI0 and its pins.
+The rail ledger in [a733_rail_leases.h](../include/a733_rail_leases.h) and
+[a733_rail_leases.c](../drivers/power/a733_rail_leases.c) tracks which driver
+holds each AXP8191 Power Management Integrated Circuit (PMIC) output in shared
+or exclusive mode. The [PMIC provider](pmic-runtime.md) separately owns the
+S_TWI0 I²C bus and requires an exclusive rail token before issuing any PMIC
+write. The ledger performs no I²C transfer, voltage measurement, or hardware
+check.
 
-The public API is [a733_rail_leases.h](../include/a733_rail_leases.h). Private
-storage is initialized once before concurrent access and stays at its address
-for the platform lifetime. Status: implemented and host-modeled; no physical
-rail behavior is qualified by it.
+Status is implemented and host-modeled. Physical rail stability and voltage
+settling require separate board evidence.
 
-## Fifteen outputs are accepted
+## Accepted rails and write authority
 
-The ledger accepts the fifteen outputs that production code acquires: DCDC1,
-DCDC2, DCDC3, DCDC4, DCDC5, DCDC8, DCDC9, BLDO1, BLDO2, BLDO5, CLDO1, CLDO2,
-CLDO3, CLDO5 and ELDO6. Every other output in the pinned U-Boot table
+`enum a733_rail` preserves all 39 outputs from the pinned U-Boot table
 (`drivers/sunxi_power/pmu_axp8191.c` at revision
-`b791be842935b27268ae3d00e943a9075495f30a`) is refused with `INVALID`. The rail
-enum keeps all 39 table entries in table order, and a rail mask uses
-`A733_RAIL_BIT(enum_value)`.
+`b791be842935b27268ae3d00e943a9075495f30a`), indexed with
+`A733_RAIL_BIT(rail)`. `A733_RAIL_ACCEPTED` admits the 15 outputs used by
+production drivers plus the two `DCDC1` switch aliases. Every other output
+returns `A733_RAIL_INVALID`.
 
-DC1SW1 and DC1SW2 use DCDC1's voltage selector. They are accepted as aliases:
-reserving any of the three reserves all three in the same mode, and exclusive
-wins when shared and exclusive requests name the same group. Other outputs'
-enable bits share PMIC bytes; the provider serializes read-modify-write
-operations and preserves every unowned bit.
+- **Accepted rails.** `DCDC1`–`DCDC5`, `DCDC8`, `DCDC9`, `BLDO1`, `BLDO2`,
+  `BLDO5`, `CLDO1`, `CLDO2`, `CLDO3`, `CLDO5`, and `ELDO6`.
+- **Aliases.** `DC1SW1` and `DC1SW2` share `DCDC1`'s voltage register.
+  Acquiring any of the three expands to all three, and exclusive mode dominates
+  shared mode on overlap.
+- **Exclusion and writes.** Shared holders exclude exclusive holders, and an
+  exclusive holder excludes every other holder. The ledger maintains an
+  `exclusive_held` bitmask and per-rail `sharers[]` counts so admission tests
+  two bitmasks without scanning holders. An exclusive lease permits selector
+  writes only for `DCDC3` (CPU-B), `DCDC4` (GPU), and `DCDC5` (CPU-L and DSU),
+  plus power-on and power-off writes for `BLDO5` (radio I/O). On all other
+  outputs an exclusive lease provides software exclusion only.
+- **No boot floor.** `DCDC3` and `DCDC5` have one exclusive owner, the
+  [CPU clock driver](cpu-clock.md), which sets the voltage required by active
+  CPU and DSU rates. The ledger stores no boot-baseline floor.
 
-## Exclusive excludes every other holder
+The clock registry's legacy `A733_POWER_DCDC2` scope grants no rail authority.
 
-A shared holder excludes exclusive holders of its outputs, and an exclusive
-holder excludes every other holder. The ledger keeps the union of exclusive
-masks and a count of shared holders per output, so admission compares two masks
-instead of scanning holders. An exclusive token grants a selector write only for
-DCDC3 and DCDC5; on any other output it only excludes other holders.
+## Slots, borrows, and power-domain pins
 
-The PMIC rail ledger grants authority to change a rail. The clock registry's
-`A733_POWER_DCDC2` scope reserves a legacy clock scope. The GPU resource
-manager's ordinary DCDC4 lease verifies the inherited voltage for its
-registered GPU client.
+An image supplies one 64-byte `struct a733_rail_holder` cache line per
+simultaneous rail lease and initializes the ledger once before concurrency.
+Each token identifier packs its slot index in the low bits and a never-reused
+generation above them, giving constant-time authentication in
+`a733_rail_status`, `a733_rail_poll`, `a733_rail_borrow`, `a733_rail_pin`, and
+`a733_rail_release`. When all holder slots are occupied, `a733_rail_acquire`
+returns `A733_RAIL_BUSY` and leaves the output token unchanged.
 
-## A token names its slot
+- **Acquire and poll.** `a733_rail_acquire` admits the lease immediately and
+  returns `A733_RAIL_PENDING`. `a733_rail_poll` delegates to `a733_rail_status`
+  and returns `A733_RAIL_READY` on its first call with no bus access, keeping
+  existing polling call sites intact.
+- **Borrows.** `a733_rail_borrow` allocates one of `A733_RAIL_BORROWS` (10)
+  slots and increments the parent holder's `pins` counter. The borrow struct
+  must remain at its original address until `a733_rail_end_borrow`, and release
+  returns `A733_RAIL_BUSY` while `pins` is nonzero.
+- **Power-domain pins.** The [power-domain owner](power-domains.md) calls
+  `a733_rail_pin` when counting a consumer row and `a733_rail_unpin` after
+  domain 5 reaches OFF. Pins share the holder's `pins` counter without
+  consuming a borrow slot.
 
-The image declares one holder record for every simultaneous rail lease its
-providers and enabled consumers can take. The token holds the slot index in
-the fewest low bits that cover those records and the generation above it.
-Status, poll, release and borrow authenticate one record. When every
-declared holder is in use, acquisition returns `BUSY` and preserves the
-caller's output. Borrow records cover outstanding PMIC requests and
-peripheral borrows.
+## Fault isolation and the power-authority state word
 
-`a733_rail_acquire` admits the request and returns `PENDING` with the token;
-`a733_rail_poll` returns `READY` on its first call without bus access. The
-pair keeps the existing poll call sites working. Changing acquire to return
-`READY` and removing the poll calls belongs to the consumers' packages.
+The ledger embeds the 64-byte [power-authority state word](power.md#one-state-word-carries-power-readiness-and-revocation)
+and binds the [clock registry](clock-leases.md) to it during
+`a733_rail_leases_init` so registry faults set `A733_POWER_CLOCK_FAULT`.
 
-## A borrow pins its parent token
+- **Per-holder fault.** Calling `a733_rail_retain` after a device fault frees
+  only that token's borrows, pins, and rail reservations with no deadline. The
+  ledger and every other holder continue running. Any queued PMIC request
+  referencing a cleared borrow expires cleanly at admission.
+- **Global ledger fault.** A failed or backward time source, a missing pinned
+  borrow parent, or an unpin on a holder with zero pins sets
+  `A733_POWER_LEDGER_FAULT`. All subsequent ledger calls then return
+  `A733_RAIL_RETAINED`.
 
-A borrow pins its parent token for one PMIC request. The ticket stays at its
-original address until `a733_rail_end_borrow`, and a copy cannot authenticate or
-end it. Release returns `BUSY` while any borrow of the token remains, so a rail
-cannot be released under a pending request. Borrow and status operations make
-no timer or hardware callback.
+The ledger lock is a nonblocking atomic flag (`busy`). A contended call returns
+`A733_RAIL_BUSY`. Only `a733_rail_acquire` and `a733_rail_release` invoke the
+monotonic microsecond clock callback.
 
-## A counted power-domain row pins its token
+## Measured cost and checks
 
-The power-domain owner ([docs/power-domains.md](power-domains.md)) calls
-`a733_rail_pin` when it counts a consumer's row and `a733_rail_unpin` after
-domain 5 reaches OFF. A pin raises the holder's pin count, which borrows also
-use, so release returns `BUSY` while the row is counted. A pin needs no borrow
-slot. An unpin of a holder with no pin is corruption and latches a ledger
-fault. A failed domain keeps its pins, so the token cannot be released while
-the domain is uncertain.
+`checks/rail-leases-cost.py --limits` compiles the ledger, clock registry, and
+GPU resource manager with `-march=armv8-a -mtune=cortex-a55 -mstrict-align -O2`
+and runs each operation under Unicorn at 42 clock / 16 rail leases and 129
+clock / 64 rail leases. Identical counts in both sizes confirm constant-time
+indexed lookup.
 
-## Faults latch in the power-authority state word
+| Operation | Measured instructions | Design budget |
+| --- | ---: | ---: |
+| Rail status (one-rail token) | 41 | 60 (at most 3 cache lines) |
+| Clock token status | 49–52 | 54 (`CLOCK_STATUS_BUDGET`: 45 lookup + 6 retained test + 3 DAIF mask) |
+| Rail acquire, poll, and release | 380 | 450 |
+| Borrow / end borrow | 222 / 86 | Constant in holder count |
+| Authority check per PMIC transaction | 6 | 6 (1 acquire load) |
+| Power-domain row state read | 12 | 100 (1 acquire load, 0 exclusive accesses) |
 
-The ledger embeds the power-authority state word, one 64-byte line described in
-[power.md](power.md). A ledger fault (a clock that runs backwards, a replaced
-time source, a pinned parent that has disappeared, or `a733_rail_retain`) sets
-`A733_POWER_LEDGER_FAULT`. All later status, borrow, release and acquire calls
-then return `RETAINED`, and every reservation and borrow stays held.
-Initialization also binds the clock registry to this word, so a registry fault
-sets `A733_POWER_CLOCK_FAULT` there. One registry reports to one ledger.
-
-The ledger lock is a nonblocking atomic flag; a busy ledger returns `BUSY`.
-The only callback is the time source, which acquire and release call once.
-Only trusted privileged code handles these records. Exact authentication and
-address checks detect stale tokens and copied ledgers; they do not provide a
-hostile-task memory sandbox.
-
-## CPU rails hold no floor
-
-DCDC3 and DCDC5 have one exclusive holder, the
-[CPU clock driver](cpu-clock.md), which sets each rail to the voltage its
-consumers' rates need: DCDC3 feeds only CPU-B, DCDC5 only CPU-L and the DSU.
-The ledger records no boot baseline. boot0 writes no CPU rail, so the first
-reading is the PMIC's 800 mV default or what an earlier image left raised,
-and neither is a voltage any consumer needs.
-
-## Measured cost
-
-`checks/rail-leases-cost.py` compiles the ledger, registry and GPU manager with
-the production flags (`-march=armv8-a -mstrict-align -O2`, tuned for the
-Cortex-A55) and runs each operation once under Unicorn. It counts the
-instructions outside the measuring wrappers and the 64-byte lines of the ledger,
-registry and GPU manager that each operation touches. The configurations hold
-42 clock and 16 rail leases, then 129 clock and 64 rail leases. The check
-also fills the declared tables and verifies refusal and slot reuse.
-
-| Operation | Instructions in both configurations |
-| --- | ---: |
-| Rail status | 41 |
-| Clock token status | 49 |
-| Rail acquire, poll and release | 380 |
-| Borrow | 222 |
-| End borrow | 86 |
-| Authority check per PMIC transaction | 6 |
-
-Equal instruction counts reflect the indexed lookup of the declared holders.
-The power-domain row read costs 12 instructions with
-one acquire load and no exclusive access; load/store exclusive instructions and
-ARMv8.1 LSE atomics count as exclusive accesses. With `--limits`, which the gate passes (`GATE_RUNS`), the check
-enforces the budgets of `docs/designs/power-authority.md`. The clock status budget is the sum of the instructions that the operation must do,
-each with its reason in `CLOCK_STATUS_BUDGET`: the lookup and the registry entry and exit (45, the design measurement) and the retained-token
-test that makes a retained token report FAULT (6, added by `a6124e535`). The cost still does not grow with the holders, which is what the check
-protects; the instruction budget only keeps code from growing unnoticed in the poll that three drivers make against their tokens. The comparison with
-a 128-slot ledger design is in [the evidence file](evidence/rail-leases.jsonl).
-
-## Checks
-
-- `checks/rail-leases-cost.py` measures the costs above and the power-domain
-  row read.
-- Acquire, poll and release for all fifteen outputs, refusal of every other
-  output, exclusion, aliases, borrow capacity, fault retention and row pins
-  are covered by a sanitizer run in the evidence file.
-
-These checks establish metadata behavior only; physical PMIC, rail and
-peripheral qualification remains pending.
+Ledger structure size is bounded at 1,632 bytes by static assertion, plus
+64 bytes per declared holder. Historical sanitizer and comparison records live
+in [docs/evidence/rail-leases.jsonl](evidence/rail-leases.jsonl)
+(`tools/evidence.py table rail-leases`).

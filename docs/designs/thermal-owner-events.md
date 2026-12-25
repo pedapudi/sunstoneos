@@ -1,111 +1,34 @@
 # The thermal owner waits for interrupts and absolute deadlines
 
-Status: implemented and host-tested. One physical recognition session passes
-with a complete temperature window and recorded owner wait counts. Steady idle
-rates, alarm delivery and WFI residency remain unqualified.
+**Status.** Implemented and host-tested (`checks/event-thermal.py`, `checks/os-thermal-cadence.py`). One physical recognition run recorded a complete temperature window and owner wait counters (`1794480366026154644-3f956821` in [thermal-owner-events.jsonl](../evidence/thermal-owner-events.jsonl)). Steady idle wake rates, hardware alarm delivery, and `WFI` residency remain open.
 
-The thermal owner in [thermal.c](../../apps/os/thermal.c) registers once with the
-[scheduler deadline facility](scheduler-realtime.md#high-resolution-deadlines-use-a-separate-compare-consumer).
-After each bounded pass it blocks on a notification until the earliest absolute
-microsecond deadline. A scheduler tick alone does not make the owner runnable.
-The steady path has these deadlines:
+The thermal owner task in [apps/os/thermal.c](../../apps/os/thermal.c) registers once with the [scheduler deadline facility](scheduler-realtime.md#high-resolution-deadlines-use-a-separate-compare-consumer). After each bounded pass, it blocks on a task notification until the earliest absolute microsecond deadline, so periodic scheduler ticks alone never wake it.
 
-- Sensor reads retain their 25 ms phase and skip slots crossed during a read.
-- Cached reports retain their separate 125 ms phase. An interrupt can establish
-  a report phase between sensor deadlines, so a report can require its own wake.
-- The owner schedules a wake when the oldest channel's reading exceeds one
-  second by one microsecond. Even during passive throttling, stale readings
-  select the CPU floor and suspend new NPU work. A channel without a valid
-  reading for more than five seconds triggers a stop. The owner checks
-  overdue deadlines before replacing the reading.
-- Once the OS stops, the stop's bound ends a read sooner (`deadline()` in
-  `apps/os/thermal.c`).
+## Deadlines, interrupts, and NPU freshness
 
-Fresh readings on all five channels restore NPU admission, including during
-passive throttling. If an NPU task encounters an expired deadline before the
-thermal owner runs, it clears admission only for that same publication.
-A concurrent refresh lets the task retry. A later refresh wakes both NPU
-tasks. A terminal stop prevents further admission.
+Four absolute deadlines govern steady operation.
 
-An open [NPU queue](npu-fast-path.md) holds the device through close.
-The owner checks freshness at open and again before each hardware submission.
-A stale reading leaves the next descriptor pending with its buffers reserved.
-An active job can finish and signal its fence. On recovery, the queue owner
-retries the pending descriptor on the interrupt core. A stop can close the
-queue without waiting for a job that never started.
+- **Sensor cadence.** THS reads keep a 25 ms phase and skip missed slots if a read runs long.
+- **Cached report cadence.** USB/host report snapshots keep a separate 125 ms phase. An interrupt arriving between sensor slots can shift report timing, creating a separate report wake.
+- **Staleness and loss bounds.** The owner schedules a wake 1 µs past the 1 s staleness deadline of the oldest channel, checking overdue deadlines before overwriting readings. Stale readings force the CPU cooling floor and pause new NPU submissions even while passive throttling is active. Any channel without a valid sample for more than 5 s triggers a critical stop.
+- **Stop deadline.** Once the OS begins stopping, `deadline()` shortens reads to fit the shutdown bound.
 
-THS interrupt 71 masks its source and gives the owner's notification. The owner
-collects sensor and alarm status, acknowledges observed bits and rearms the
-source after consuming the publication. A notification between the owner's
-predicate check and wait remains pending and ends the wait immediately.
-The [thermal reference](../thermal.md#polling-and-deferred-interrupt-service)
-defines the five sensor channels, write-one-to-clear status and alarm semantics. It pins the
-A733 manual and the vendor source manifest; this change adds no source dependency.
+Fresh readings on all five channels restore NPU admission even during passive throttling. If an NPU task sees an expired freshness deadline before the thermal owner runs, it clears admission only for that publication so a concurrent refresh can retry and a later refresh wakes both NPU tasks. On an open [NPU queue](npu-fast-path.md), the owner checks freshness at open and before each submission, holding pending descriptors with reserved buffers while letting an in-flight job finish its fence and retrying pending work on recovery.
 
-THS admission, GIC distributor propagation and the CPU clock adapter expose no
-completion notification to this owner. These paths retry at an absolute deadline
-one millisecond later. The GIC's register-write-pending bit has no interrupt
-completion in [the SPI adapter](../../drivers/gpu/gicv3_spi.c). Its propagation
-availability budget is 100 ms of elapsed time. Additional THS notifications do
-not shorten that budget. CPU clock register and voltage sequencing remains in
-the [existing owner adapter](../../apps/os/cpu.c).
+THS interrupt 71 masks itself in the GIC and notifies the thermal owner, which reads status, clears observed bits, and rearms the SPI ([thermal.md](../thermal.md#polling-and-deferred-interrupt-service)). Because THS admission, GIC distributor write-pending (`drivers/gpu/gicv3_spi.c`, 100 ms elapsed budget unaffected by extra notifications), and CPU clock transitions (`apps/os/cpu.c`) provide no completion interrupt, those phases retry on a 1 ms absolute deadline. During a registered OS stop ([failure-return.md](failure-return.md#the-ending)), sampling continues until earlier quiesce classes drain, after which the task masks INTID 71, verifies THS disable, and completes registration.
 
-The [registered thermal stop](failure-return.md#the-ending) gives the same
-notification. Sampling continues until earlier return classes drain. The task
-then masks the interrupt, waits for distributor propagation and executes the
-configured THS stop. Only its stop proof completes the registration. A fault
-preserves the clock token, masks the interrupt and records the quiesce fault.
-After token retention completes, the task suspends.
+## Wake counters and host checks
 
-The optional `os_thermal_wake_record` in image memory contains six 64-bit words:
-start time, latest return time, wait returns, notifications, deadline expiries
-and errors. The task is its only writer. The host can capture the record after
-return through the existing recognition thermal window. Images without that
-window omit this optional capture. The record spans startup, active work and
-stop, so its total rate does not isolate steady idle sampling. Concurrent
-readers use the deadline facility's synchronized owner record.
+An optional 48-byte `os_thermal_wake_record` in image RAM holds six 64-bit counters written solely by the thermal task (start time, last return time, wait returns, notifications, deadline expiries, and errors). Returning recognition images capture it alongside the thermal window ([cpu-return-thermal.md](cpu-return-thermal.md)). Because it spans startup, workload, and shutdown, it does not isolate steady idle sampling rates.
 
-The [event check](../../checks/event-thermal.py) executes the actual owner task,
-FreeRTOS kernel and deadline implementation. It checks 40 wakes in one idle
-second at both tick-aligned and 123 µs phases. An alarm that establishes an
-off-grid report phase produces 48 wakes: one interrupt and 47 deadline expiries.
-It also checks interrupt-time sampling, sample-phase preservation, registered
-stop completion and suspension after stop. Replacing the precise wait with a
-one-tick wait fails the idle-wake assertions.
-
-The [cadence check](../../checks/os-thermal-cadence.py) covers delayed reads,
-missed slots, policy freshness, thermal faults and the elapsed GIC rearm budget.
-Its modeled THS and GIC effects establish software behavior only. Board evidence
-must measure idle wakes and confirm interrupt delivery at the approved operating
-points before physical qualification.
-
-The [owner evidence](../evidence/thermal-owner-events.jsonl) records the
-recognition profile, whole-lifetime counters and remaining measurement limits.
+- `checks/event-thermal.py` runs the real thermal task, FreeRTOS kernel, and deadline mechanism. It checks 40 wakes per idle second (both tick-aligned and 123 µs offset), 48 wakes (1 interrupt plus 47 deadlines) when an alarm establishes an off-grid report phase, phase preservation, and clean suspension after stop. Replacing the precise deadline wait with a 1-tick delay fails the idle checks.
+- `checks/os-thermal-cadence.py` verifies delayed reads, missed slots, policy freshness, thermal faults, and the 100 ms GIC rearm budget under modeled THS and GIC state.
+- View recorded measurements with `tools/evidence.py table thermal-owner-events`.
 
 ## Observing cooling during a workload
 
-On images with [system information](system-information.md), run `sensors`
-or call `sunstone.get("thermal/policy")` in Python. The policy row captures
-one update across all five channels. Bits 0 through 4 of `seen`, `passive`
-and `stale` correspond to CPUB, DDR, NPU, CPUL and GPU. The masks identify
-channels with a valid reading since boot, a passive trip still in force
-and an expired reading, respectively.
+On images with [system information](system-information.md), run `sensors` or call `sunstone.get("thermal/policy")` in Python. Each policy row captures one atomic update across all five channels, with bits 0 through 4 of `seen`, `passive`, and `stale` mapping to `CPUB`, `DDR`, `NPU`, `CPUL`, and `GPU`.
 
-At startup, a normal policy level can coexist with reduced load until
-`seen` reaches 31. Then `fresh_until_us` gives the inclusive deadline of the
-oldest reading. The shell shows `expired=true` once that deadline passes,
-even before the next policy update.
+At startup, a `NORMAL` level coexists with restricted load until `seen` reaches `31` (`0x1f`). After that, `fresh_until_us` reports the inclusive validity deadline of the oldest reading, and the shell flags `expired=true` as soon as that deadline passes.
 
-Compare `step_us` and `floor_us` before and after a workload to measure how
-long the policy requested intermediate and minimum CPU clocks. Each update
-adds the elapsed time since the preceding update to the counter for the
-preceding request. A return to `cooling=none` preserves both totals.
-Use the difference in `update_us` as the observation interval. The CPU
-clock owner reports actual rate changes separately through `clocks`.
-
-The [host check](../../checks/obs-devices.c) exercises both cooling stages
-within one 125 ms report interval, loss of a GPU reading and recovery.
-On 3-1, [passive samples 142 and 143](../status/power-thermal.md) fell
-between two NORMAL reports 125 ms apart. The mixed test recorded the
-GPU refusal, lower CPU rates and recovery directly. Periodic reports alone
-cannot rule out a brief cooling request.
+Compare `step_us` and `floor_us` before and after a workload over the `update_us` interval to measure how long the policy requested intermediate (`STEP`) and minimum (`FLOOR`) CPU clocks. Returning to `cooling=none` preserves both totals, while `clocks` reports actual applied frequencies separately. `checks/obs-devices.c` verifies both cooling stages inside one 125 ms report interval plus GPU reading loss and recovery. On port 3-1, passive samples 142 and 143 fell between two `NORMAL` reports 125 ms apart ([status/power-thermal.md](../status/power-thermal.md)), showing that periodic 125 ms snapshots alone can miss brief cooling requests.
