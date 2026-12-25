@@ -334,14 +334,15 @@ static int bring_up(void)
     int status = umem_alloc(ledger, &req, &ce.buffer);
     if (status != UMEM_OK) return ce_fault(CE_F_ALLOC, 2u | ((unsigned)(-status) << 4));
     if (!umem_ready(ledger, &ce.buffer)) return ce_fault(CE_F_ALLOC, 3);
-    ce.mem = (struct a733_ce_memory *)(uintptr_t)ce.buffer.base;
     ce.pa = ce_dma_pa(ce.buffer.base);
     if (!ce.pa || (ce.pa & 63u) || ce.pa >= (UINT64_C(1) << 40) ||
         sizeof(*ce.mem) > (UINT64_C(1) << 40) - ce.pa)
         return ce_fault(CE_F_ALLOC, 5);
     static const struct a733_mapping_rule wb = {A733_MAPPING_WRITE, 1, {{A733_MAIR_NORMAL_WB, A733_SH_INNER}}, 0, 1};
-    if (!a733_mapping_check_stride(aarch64_device_translate, (uintptr_t)ce.mem, ce.pa, sizeof(*ce.mem), 64, &wb))
+    if (!a733_mapping_check_pages(aarch64_device_translate, (uintptr_t)ce.buffer.base, ce.pa, req.bytes, &wb))
         return ce_fault(CE_F_MAP, 0x10u);
+    /* Fault and close may scrub the page only after its mapping passes. */
+    ce.mem = (struct a733_ce_memory *)(uintptr_t)ce.buffer.base;
     wipe(ce.mem, 4096);
     if (!ce_cache(AARCH64_CACHE_CLEAN_INVALIDATE, ce.mem, 4096))
         return ce_fault(CE_F_CACHE, 0);
@@ -367,23 +368,23 @@ static int ce_close(void)
         ok = 0;
     }
     if (!os_owner_clock_release(&ce.token)) ok = 0;
-    if (ce.buffer.generation && ok) {
-        struct umem *ledger = os_large_umem();
-        if (!ledger) ok = 0;
-        else {
-            if (ce.buffer_device) {
-                if (umem_handoff(ledger, &ce.buffer, UMEM_DEVICE, UMEM_CPU, NULL, 0) != UMEM_OK) ok = 0;
-                else ce.buffer_device = 0;
-            }
-            if (ok) {
-                wipe(ce.mem, 4096);
-                (void)ce_cache(AARCH64_CACHE_CLEAN_INVALIDATE, ce.mem, 4096);
-                if (umem_free(ledger, &ce.buffer) != UMEM_OK) ok = 0;
-                else { memset(&ce.buffer, 0, sizeof(ce.buffer)); ce.mem = NULL; ce.pa = 0; }
-            }
-        }
+    if (!ok || !ce.buffer.generation) return ok;
+
+    struct umem *ledger = os_large_umem();
+    if (!ledger) return 0;
+    if (ce.buffer_device) {
+        if (umem_handoff(ledger, &ce.buffer, UMEM_DEVICE, UMEM_CPU, NULL, 0) != UMEM_OK) return 0;
+        ce.buffer_device = 0;
     }
-    return ok;
+    if (ce.mem) {
+        wipe(ce.mem, 4096);
+        if (!ce_cache(AARCH64_CACHE_CLEAN_INVALIDATE, ce.mem, 4096)) return 0;
+    }
+    if (umem_free(ledger, &ce.buffer) != UMEM_OK) return 0;
+    memset(&ce.buffer, 0, sizeof(ce.buffer));
+    ce.mem = NULL;
+    ce.pa = 0;
+    return 1;
 }
 
 /* --- single-task engine runner -------------------------------------------------------------------------------------- */

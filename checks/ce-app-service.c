@@ -887,6 +887,19 @@ int main(void)
     assert(faults == 1 && fault_step == CE_F_MAP && os_ce_entropy_failed() && !clock_token_held && !umem_allocated);
     assert(ce_close() == 1);
 
+    /* A rejected DMA mapping must survive both fault and close untouched. */
+    reset_world(0); dma_pa_override = DMA_PA_BASE + 4096;
+    assert(!bring_up() && fault_step == CE_F_MAP && !umem_device_owned);
+    assert(ce_close() && !umem_allocated);
+    for (size_t i = 0; i < sizeof(dma_page); ++i) assert(dma_page[i] == 0xa5);
+
+    /* Keep the page if the final wipe cannot reach memory. */
+    reset_world(0);
+    assert(bring_up());
+    fail_cache_at = (int)cache_ops_seen + 2; /* Pool wipe precedes the DMA page. */
+    assert(!ce_close() && umem_allocated && !umem_device_owned);
+    assert(ce_close() && !umem_allocated);
+
     /* 4b: Bad GIC route (wrong core). */
     reset_world(0); gic_route_reg = 1u << 8;
     assert(ss_ce_hash(SS_CE_SHA256, NULL, 0, "a", 1, digest, 32) == -1);
