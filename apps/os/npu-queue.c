@@ -457,10 +457,15 @@ int os_npu_queue_sdk_end(void)
 {
     os_npu_queue_sdk_fail();
     if(!opened||closed)return 1;
-    int done=1;
-    while(ring.consuming&&!(done=npu_queue_fence_status(&direct.queue,job.fence)))
-        if(os_npu_progress()!=1||os_npu_wait()!=1)return -1;
-    if(done!=1||(ring.consuming&&finish(NULL,ring.consuming)!=1))return -1;
+    /* The ring selects a descriptor before start can refuse it. Only a
+     * held job has a fence to reap. close_queue still requires the direct
+     * queue to be healthy and idle before returning the device. */
+    if(job.held){
+        int done;
+        while(!(done=npu_queue_fence_status(&direct.queue,job.fence)))
+            if(os_npu_progress()!=1||os_npu_wait()!=1)return -1;
+        if(done!=1||finish(NULL,ring.consuming)!=1)return -1;
+    }
     ring.consuming=0;
     return close_queue(NULL);
 }

@@ -186,6 +186,7 @@ if not args.artifacts:
         if graph == 'graph-relu':
             cases += [('stale', {'STALE_QUEUE': '1'}, 'PASS stale queue'),
                       ('stop-open', {'STALE_QUEUE': '1', 'STOP_OPEN': '1'}, 'PASS thermal stop cancels'),
+                      ('refuse-next', {'REFUSE_NEXT': '1'}, 'PASS stop after refused dispatch'),
                       ('lost-irq', {'LOST_IRQ': '1'}, 'PASS timeout retains')]
         for case, extra, expected in cases:
             done = subprocess.run([str(qexe), '33', str(out)], capture_output=True, text=True, timeout=60,

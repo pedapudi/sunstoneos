@@ -768,6 +768,20 @@ static void check_sequence(struct ss_npu_queue *q)
             fflush(stdout);
             _exit(0);
         }
+        if (getenv("REFUSE_NEXT")) {
+            /* The application's ring names a handle the owner never registered.
+             * The IRQ releases the first job, then refuses the second before claim. */
+            struct ss_npu_fence next;
+            assert(ss_npu_queue_submit(q, handle, fence, 95000, &next) == 1);
+            q->entry[next.value - 1].handle = ++q->handles;
+            complete_joined();
+            assert(ss_npu_queue_status(q, next) == -1 && queue_jobs == 1 && npu_queue_idle(&joined_queue->queue));
+            os_npu_thermal(0, 1, 0, host_time_us(), OS_NPU_STOP_QUEUES);
+            assert(os_npu_queue_sdk_end() == 1 && os_npu_queue_sdk_closed() && !board_failures && !first_site);
+            puts("PASS stop after refused dispatch returns the idle device");
+            fflush(stdout);
+            _exit(0);
+        }
         complete_joined();
         assert(ss_npu_queue_status(q, fence) == 1 && ss_npu_queue_release(q, fence));
         assert(ss_npu_queue_acquire_handle(q, 2) == 1);
