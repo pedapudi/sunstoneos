@@ -55,6 +55,13 @@ PLAN_KIND = 'a733-boot-slot-plan'
 MASK64 = (1 << 64) - 1
 
 
+def check_monitor(package, unit):
+    # The single TOC1 monitor begins at byte 1024. Its 0x108-byte boot0
+    # header is followed by eight bytes of padding before the aligned entry.
+    if unit == WIDE_UNIT and package[1024 + 0x108:1024 + 0x110] != b'SSAU0001':
+        raise ValueError('The monitor does not support the 8 MiB boot layout')
+
+
 def header_sectors(unit):
     """Mirror a733_card_layout.h for both bus modes, including high-speed boot."""
     if type(unit) is not int or unit not in SD_ALLOCATION_UNITS or unit > WIDE_UNIT:
@@ -472,6 +479,10 @@ def plan(args):
                   ('header', allocation['headers'][slot], header)]
         if args.container:
             writes += container_writes(args.container)
+        if unit == WIDE_UNIT:
+            # A slot-only update must also be discoverable by the installed loader.
+            monitor = next((data for name, _, data in writes if name == 'monitor-package'), None)
+            check_monitor(monitor if monitor is not None else read_at(fd, 32800, 3), unit)
         records = []
         for name, first, data in writes:
             previous = read_at(fd, first, len(data) // SECTOR)

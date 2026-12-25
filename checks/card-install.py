@@ -238,16 +238,23 @@ def main():
                                    allocation_unit_sectors=16384, training_record=None, training_record_a=None,
                                    training_record_b=None, output=alloc))
     previous = sectors(wide, 8192, 1)
+    try:
+        slots.check_monitor(sectors(wide, MONITOR, 3), 16384)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('Accepted a fixed-map monitor on an 8 MiB card')
     for name in ('A', 'B'):
         output = args.output / ('slot-' + name)
         plan_wide = slots.plan(SimpleNamespace(allocation=alloc, card_image=wide,
                                image='%s@0x41000000' % (args.output / 'runtime.bin'), entry=0x41000000,
                                elf=None, build_id=bytes([ord(name)]) * 32, asset=[], area=None,
-                               container=args.output / 'boot.manifest.json', output=output))
+                               container=args.output / 'boot.manifest.json' if name == 'A' else None, output=output))
         assert plan_wide['slot'] == name
         batch = work / 'wide-install.bin'
         batch.write_bytes(card_tool.install_input({'boot.txt': b'disable=display\n'}, output, wide)[0])
         if name == 'A':
+            assert batch.read_bytes()[:8] == b'SSINST02'
             code, result, _ = model.run(wide, batch, unit=8192)
             assert code == 0 and result['status'] == 'boot window refused' and not result['written_sectors'], result
         code, result, _ = model.run(wide, batch, unit=16384)

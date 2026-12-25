@@ -47,7 +47,7 @@ static int ram_read(void *unused, uint64_t sector, uint32_t count, uint8_t *out)
     memcpy(out, DISK + sector * 512u, (size_t)count * 512u);
     return 1;
 }
-static int allocation_unit(uint32_t *sectors) { *sectors = 8192; return 1; }
+static int allocation_unit(uint32_t *sectors, uint32_t *boot_unit) { *sectors = *boot_unit = 8192; return 1; }
 static int write_admitted(void) { return write_approved; }
 static int fence(const uint8_t *blob, size_t bytes)
 {

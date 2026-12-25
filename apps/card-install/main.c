@@ -6,7 +6,7 @@
  * written (ss_card_boot_begin).
  *
  * The input is a sequence of records, each a 512-byte header followed by its data padded to whole sectors, little-endian:
- *   0   magic "SSINST01"
+ *   0   magic "SSINST02"
  *   8   u32 kind: 1 a boot target, 2 a file
  *   12  u32 the boot target (SS_CARD_SLOT_A, SS_CARD_SLOT_B, SS_CARD_MONITOR); 0 for a file
  *   16  u64 the data's bytes
@@ -106,7 +106,7 @@ static unsigned parse(const uint8_t *in, uint64_t bytes)
         if (n == MAX_RECORDS || bytes - at < SECTOR) finish(E_INPUT, 1);
         const uint8_t *h = in + at;
         const uint64_t size = le64(h + 16);
-        if (memcmp(h, "SSINST01", 8) || size > bytes - at - SECTOR || round_up(size) > bytes - at - SECTOR) finish(E_INPUT, 2);
+        if (memcmp(h, "SSINST02", 8) || size > bytes - at - SECTOR || round_up(size) > bytes - at - SECTOR) finish(E_INPUT, 2);
         records[n] = (struct record){h, h + SECTOR};
         uint8_t sha[32];
         if (le32(h + 8) == KIND_BOOT) {

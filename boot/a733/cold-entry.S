@@ -12,6 +12,11 @@ a733_cold_image:
     .space 0x2c-(.-a733_cold_image)
     .word 0x47000000             // Boot0 reads this, then replaces it with MiB.
     .space 0x108-(.-a733_cold_image)
+#ifdef A733_COLD_STAGE2
+    // First eight bytes after boot0's mutable header, in the entry alignment gap.
+    // The card planner refuses fixed-map loaders on cards with 8 MiB units.
+    .ascii "SSAU0001"
+#endif
 .balign 16
 .global a733_cold_entry
 .type a733_cold_entry,%function

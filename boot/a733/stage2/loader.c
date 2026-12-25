@@ -312,15 +312,14 @@ static int counter_runs(void)
         }
     return 0;
 }
-static size_t record(void)
+static void record(void)
 {
     struct sunxi_mmc_result r;
-    if (!sunxi_mmc_take(&card, &r)) return 0;
+    if (!sunxi_mmc_take(&card, &r)) return;
     a733_stage2_report.mmc_error = r.error;
     a733_stage2_report.mmc_interrupts = r.interrupts;
     a733_stage2_report.mmc_status = r.status;
     a733_stage2_report.mmc_response = r.response;
-    return card.state == SUNXI_MMC_READY && r.error == SUNXI_MMC_OK ? r.received : 0;
 }
 static int card_open(void)
 {
@@ -344,7 +343,10 @@ static int card_open(void)
     /* The OS may switch to UHS. Both bus modes must select the same layout. */
     if (!now_us(0, &now) || !sunxi_mmc_sd_status(&card, chunk, now + READ_US)) return 0;
     while (card.state == SUNXI_MMC_READING) sunxi_mmc_poll(&card);
-    if (record() != SUNXI_MMC_SD_STATUS_BYTES) return 0;
+    const size_t received = card.result.received;
+    record();
+    if (card.state != SUNXI_MMC_READY || a733_stage2_report.mmc_error != SUNXI_MMC_OK ||
+        received != SUNXI_MMC_SD_STATUS_BYTES) return 0;
     uint32_t au = sunxi_mmc_au_sectors(chunk, 0), uhs = sunxi_mmc_au_sectors(chunk, 1);
     card_unit = au > uhs ? au : uhs;
     return 1;

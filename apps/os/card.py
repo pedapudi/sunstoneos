@@ -469,7 +469,7 @@ def write_files(target, files):
 
 
 # apps/card-install's input (its main.c gives the format): records of a 512-byte header and sector-padded data.
-INSTALL_MAGIC = b'SSINST01'
+INSTALL_MAGIC = b'SSINST02'  # Earlier installers ignore the boot allocation unit.
 INSTALL_BOOT, INSTALL_FILE = 1, 2
 # The boot targets and their header sectors (include/a733_card_layout.h).
 SLOT_TARGETS = {'A': 0, 'B': 1}
@@ -507,7 +507,8 @@ def install_input(files=None, plan=None, card_image=None):
         plan = Path(plan)
         record = json.loads((plan / 'plan.json').read_text())
         unit = record.get('allocation_unit_sectors')
-        headers = module('install_slots', 'tools/boot-slots.py').header_sectors(unit)
+        slots = module('install_slots', 'tools/boot-slots.py')
+        headers = slots.header_sectors(unit)
         target_headers = (headers['A'], headers['B'], MONITOR_HEADER)
         writes = {}
         with open(card_image, 'rb') as card:
@@ -533,6 +534,7 @@ def install_input(files=None, plan=None, card_image=None):
             if 'monitor-package' in writes:
                 at, package = writes['monitor-package']
                 require(at == MONITOR_HEADER and len(package) >= 1024, 'The monitor package does not start at sector 32800.')
+                slots.check_monitor(package, unit)
                 boot.append(('monitor', MONITOR_TARGET, at + 1, package[512:], package[:512]))
             for what, target, first, payload, header in boot:
                 sectors = len(payload) // 512
