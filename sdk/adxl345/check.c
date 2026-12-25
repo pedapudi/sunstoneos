@@ -11,7 +11,8 @@ static uint8_t reg[64] = {0xe5};
 static const struct ss_i2c_message *pending;
 static uint64_t ticks;
 static unsigned bus_open, armed, index_seen, wakes, written;
-static int complete, disconnected, overrun;
+static int complete, disconnected, overrun, overlap, late;
+static struct ss_gpio_tally irq;
 
 int ss_i2c_claim(unsigned bus, uint32_t hz)
 {
@@ -44,6 +45,12 @@ void ss_i2c_wait(uint32_t us)
         if (r && reg[0x2d]) assert(reg[0x30] & 0x80);
         memcpy(pending[1].data, reg + r, pending[1].length);
         if (r) reg[0x30] = 0;
+        if (r && reg[0x2d] && overlap) {
+            assert(index_seen == irq.edges);
+            irq.last_ticks = ++ticks;
+            ++irq.edges;
+            reg[0x30] = 0x80;
+        }
     }
     complete = 1;
 }
@@ -66,6 +73,7 @@ int ss_gpio_claim(unsigned pin, const struct ss_gpio_config *c)
     assert(pin == 36 && c->mode == SS_GPIO_EDGE && c->edge == SS_GPIO_RISING && !reg[0x2e]);
     if (armed) return -1;
     index_seen = 0;
+    irq = (struct ss_gpio_tally){0};
     return armed = 1;
 }
 int ss_gpio_close(unsigned pin)
@@ -79,10 +87,12 @@ void ss_progress(void) {}
 uint32_t ss_pin_events(void) { return wakes; }
 void ss_pin_wait(uint32_t seen, uint32_t us)
 {
-    assert(armed && reg[0x2d] && seen == wakes && us && wakes < 9);
+    assert(armed && reg[0x2d] && seen == wakes && us && wakes < 10);
     ++wakes;
-    ticks += 240000;
+    ticks += late ? 24 * us + 1 : 240000;
     if (disconnected || wakes == 1) return; /* Another pin woke the task. */
+    irq.last_ticks = ticks;
+    ++irq.edges;
     reg[0x30] = 0x80 | overrun;
     reg[0x32] = wakes;
     reg[0x34] = 0xfe;
@@ -92,14 +102,14 @@ void ss_pin_wait(uint32_t seen, uint32_t us)
 int ss_gpio_event(unsigned pin, uint32_t index, struct ss_gpio_event *event)
 {
     assert(armed && pin == 36 && index == index_seen);
-    if (!(reg[0x30] & 0x80)) return 0;
-    *event = (struct ss_gpio_event){ticks, 1, index_seen++};
+    if (irq.edges == index) return 0;
+    *event = (struct ss_gpio_event){irq.last_ticks, 1, index_seen++};
     return 1;
 }
-int ss_gpio_lost(unsigned pin, uint32_t *lost)
+int ss_gpio_count(unsigned pin, struct ss_gpio_tally *out)
 {
     assert(pin == 36 && armed);
-    *lost = 0;
+    *out = irq;
     return 1;
 }
 
@@ -115,12 +125,19 @@ int main(void)
     assert(adxl345_capture(s, 2) == 1 && !bus_open && !armed);
     assert(s[0].ticks == 480000 && s[1].ticks == 720000 && s[0].xyz[0] == 2);
     assert(s[1].xyz[0] == 3 && s[1].xyz[1] == -2 && s[1].xyz[2] == 256);
+    overlap = 1;
+    assert(adxl345_capture(s, 1) == -1 && irq.edges == 2 && !bus_open && !armed);
+    overlap = 0;
+    late = 1;
+    assert(adxl345_capture(s, 1) == -1 && irq.edges == 1 && !bus_open && !armed);
+    late = 0;
     overrun = 1;
     assert(adxl345_capture(s, 1) == -1 && !bus_open && !armed);
     disconnected = 1;
-    assert(adxl345_capture(s, 1) == -1 && !bus_open && !armed && wakes == 7);
+    unsigned before = wakes;
+    assert(adxl345_capture(s, 1) == -1 && !bus_open && !armed && wakes - before == 3);
     reg[0] = 0;
     written = 0;
     assert(adxl345_capture(s, 1) == -1 && !bus_open && !written);
-    puts("PASS ADXL345 IRQ, XYZ, overrun, missing edge, identity and cleanup");
+    puts("PASS ADXL345 IRQ, XYZ, overlapping and late edges, overrun, missing edge, identity and cleanup");
 }

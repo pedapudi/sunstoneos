@@ -38,10 +38,11 @@ counts and the GPIO handler's 24 MHz timestamp. The timestamp records the
 interrupt, with unknown delay from conversion. The task reports progress
 after each sample.
 
-The example bypasses the sensor FIFO. It rejects an overrun, a lost GPIO
-event or a read that takes a full nominal sample period from the interrupt.
-A missing edge times out after 30 ms. On −1 discard the batch. After a
-bus failure, check that the module has stopped before reusing it.
+The example bypasses the sensor FIFO. Each sample requires one serviced
+rising edge within 30 ms. The driver rejects an overrun, another interrupt
+during the read or a read that takes a full nominal sample period from
+the interrupt. On −1 discard the batch. After a bus failure, check that
+the module has stopped before reusing it.
 
 The [host model](check.c) covers interrupt delivery, unrelated wakes,
 missing edges, sensor overrun, identity and cleanup. Physical operation,
