@@ -2,7 +2,7 @@
  * place, no gate happens while a job is in flight, no fence completes while the clocks are gated, and the stop path
  * ungates (docs/designs/npu-idle-power-owner.md). checks/npu-idle-queue.py compiles the whole driver with only its
  * system-register reads and barriers replaced, and includes it here, so the cases call its static functions. The NPU
- * registers are plain memory holding the values the gate and resume read back on the board; the counter advances one
+ * registers are plain memory holding the values the gate and resume read back on the board; the counter normally advances one
  * tick per read. The register effects are modelled, not measured: this proves ordering and state, not timing. */
 #include "FreeRTOS.h"
 #include "task.h"
@@ -21,11 +21,12 @@ static uint32_t sleep_for_good(void) { longjmp(asleep, 2); }
 #define FULL_IDLE UINT32_C(0x7fffffff)
 #define DEVICE UINT32_C(0x10000000)
 
-static uint64_t clock_ticks, idle_at;
+static uint64_t clock_ticks, idle_at, tick_step = 1;
 static uint32_t regs[0x1000 / 4];
 uint64_t host_ticks(void)
 {
-    if (++clock_ticks == idle_at) regs[a733_npu_idle_part.status / 4] = FULL_IDLE;
+    clock_ticks += tick_step;
+    if (clock_ticks == idle_at) regs[a733_npu_idle_part.status / 4] = FULL_IDLE;
     return clock_ticks;
 }
 int npu_runtime_command_admitted(struct npu_runtime *rt, const struct a733_npu_command *c)
@@ -169,6 +170,19 @@ static int resume_busy(void)
         q.queue.head == &job && job.held && command.users == 1 && !npu_queue_release(&q.queue, &job) &&
         npu_queue_fence_status(&q.queue, out) == -1 && atomic_load(&q.queue.completed) == 0;
 }
+/* Let setup consume the dependent job's entire microsecond before fetch. */
+static int late_fetch(void)
+{
+    struct npu_queue_job next = {0};
+    if (submit() != 1 || npu_queue_submit(&q.queue, &next, &command, job.fence, 1, &next.fence) != 1)
+        return 0;
+    regs[NPU_REG_COMMAND_FETCH / 4] = 0;
+    tick_step = FREQUENCY / 1000000u;
+    interrupt();
+    return !reg(NPU_REG_COMMAND_FETCH) && atomic_load(&q.queue.completed) == 1 &&
+        atomic_load(&rt.service.signals->runtime_failed) && q.queue.head == &next &&
+        next.held && !npu_queue_release(&q.queue, &next) && npu_queue_fence_status(&q.queue, next.fence) == -1;
+}
 /* The event arrives before expiry. The first full-idle observation falls on the deadline. */
 static int late_idle(void)
 {
@@ -208,7 +222,7 @@ int main(int argc, char **argv)
     static const struct { const char *name; int (*run)(void); } cases[] = {
         {"doorbell-ungate", doorbell_ungate}, {"in-flight", in_flight}, {"fence-while-gated", fence_while_gated},
         {"stop-ungates", stop_ungates}, {"resume-irq", resume_irq}, {"resume-busy", resume_busy},
-        {"late-idle", late_idle}, {"hung-job", hung_job}};
+        {"late-fetch", late_fetch}, {"late-idle", late_idle}, {"hung-job", hung_job}};
     if (argc != 2) return 2;
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
         if (strcmp(argv[1], cases[i].name)) continue;

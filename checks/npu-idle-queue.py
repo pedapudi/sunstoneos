@@ -13,6 +13,7 @@ are plain memory: the check proves ordering and state, not timing or power (docs
   stop-ungates       the stop path's ungate runs the clocks; mutant: the ungate returns 1 without ungating
   resume-irq         an interrupt pending after the ungate retains before the doorbell; mutant: the quiet result is ignored
   resume-busy        a unit still busy after ungate retains the job without a doorbell; mutant: the idle result is ignored
+  late-fetch         a dependent job expires during setup and stays pinned without triggering a fetch
   late-idle          an on-time event followed by full idle at expiry keeps the fence failed and the job pinned
   hung-job           the first job after resume fails at its 95 ms deadline without an IRQ; mutant: the owner does not look at the time
 """
@@ -48,7 +49,7 @@ MUTANTS = {
                      'q->power.phase == NPU_IDLE_RETAINED ? 0 : 1;'),
     'resume-irq': ('if (quiet != 1) {', 'if (0) {'),
     'resume-busy': None,
-    'hung-job': ('if (job_overdue(q, now)) {', 'if (0 && job_overdue(q, now)) {'),
+    'hung-job': ('&& job_expired(q, now)) {', '&& 0) {'),
 }
 
 
@@ -85,7 +86,7 @@ def main():
         builds[label] = host_rtos.build(args.output / label, ['checks/npu-idle-queue.c', idle,
                                         'drivers/npu/npu_queue.c'], 'npu-idle-queue', includes=[generated])
     rows = []
-    for case in ('late-idle', *MUTANTS):
+    for case in ('late-idle', 'late-fetch', *MUTANTS):
         runs = [('worktree', 0)]
         if case in MUTANTS:
             runs.append((case, 1))

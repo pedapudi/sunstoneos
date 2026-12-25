@@ -145,6 +145,17 @@ int npu_runtime_queue_ungate(struct npu_runtime_queue *q)
     npu_runtime_queue_unlock(saved);
     return ready;
 }
+/* With local IRQs masked, head, started and timeout_ticks always refer
+ * to the same job. Keep the head and its DMA buffers on failure. */
+static int job_expired(struct npu_runtime_queue *q, uint64_t now)
+{
+    if (now - q->started < q->timeout_ticks) return 0;
+    atomic_store_explicit(&q->queue.failed, 1, memory_order_release);
+    atomic_store_explicit(&q->runtime->service.signals->runtime_failed, 1, memory_order_release);
+    atomic_fetch_or_explicit(&q->runtime->service.signals->irq_pending, 2u, memory_order_release);
+    sunstone_crumb_fail(SUNSTONE_CRUMB_FAIL_SITE(NPU), (uint32_t)(now - q->started), SUNSTONE_CRUMB_HERE());
+    return 1;
+}
 #if configSS_LOCAL_TIMERS
 static void job_alarm(void *cookie);
 static void arm_job(struct npu_runtime_queue *q)
@@ -187,6 +198,9 @@ static int start(void *cookie, const struct a733_npu_command *c, uint64_t timeou
     for (unsigned k = 0; k < 4; ++k) q->traffic_start[k] = *(volatile uint32_t *)(base + traffic_reg[k]);
     q->traffic_armed = 1;
 #endif
+    /* Local IRQs stay masked through setup. The alarm cannot stop an
+     * expired job from starting DMA at the fetch write. */
+    if (job_expired(q, ticks())) return 0;
     os_accel_event(OS_ACCEL_NPU, OS_ACCEL_SUBMIT, 0);
     a733_mmio_write32_dsb_sy_after(base + NPU_REG_COMMAND_FETCH, a733_npu_fetch_word(c->readable_bytes));
 #ifdef SUNSTONE_NPU_QUEUE_TIMING
@@ -439,25 +453,13 @@ static void power_failed(struct npu_runtime_queue *q)
     sunstone_crumb_fail(SUNSTONE_CRUMB_FAIL_SITE(NPU),
         q->power.failure.site | q->power.failure.phase << 16, SUNSTONE_CRUMB_HERE());
 }
-/* With local IRQs masked, head, started and timeout_ticks always refer
- * to the same job. Keep the head and its DMA buffers on failure. */
-static int job_overdue(struct npu_runtime_queue *q, uint64_t now)
-{
-    if (q->alarm_ticks || !q->queue.head || atomic_load_explicit(&q->queue.failed, memory_order_acquire) ||
-        now - q->started < q->timeout_ticks) return 0;
-    atomic_store_explicit(&q->queue.failed, 1, memory_order_release);
-    atomic_store_explicit(&q->runtime->service.signals->runtime_failed, 1, memory_order_release);
-    atomic_fetch_or_explicit(&q->runtime->service.signals->irq_pending, 2u, memory_order_release);
-    sunstone_crumb_fail(SUNSTONE_CRUMB_FAIL_SITE(NPU), (uint32_t)(now - q->started), SUNSTONE_CRUMB_HERE());
-    return 1;
-}
 #if configSS_LOCAL_TIMERS
 static void job_alarm(void *cookie)
 {
     struct npu_runtime_queue *q = cookie;
     q->alarm_ticks = 0;
     if (!q->queue.head || atomic_load_explicit(&q->queue.failed, memory_order_acquire)) return;
-    if (!job_overdue(q, ticks())) {
+    if (!job_expired(q, ticks())) {
         arm_job(q);
         return;
     }
@@ -507,7 +509,7 @@ static void power_owner(void *argument)
             if (q->power_stop) stopped = 1;
         } else if (!stopped && q->power.phase == NPU_IDLE_ON) {
             const uint64_t now = ticks();
-            if (job_overdue(q, now)) {
+            if (!q->alarm_ticks && q->queue.head && job_expired(q, now)) {
                 notify_ready = 1;
             } else if (!power_idle(q)) {
                 deadline = ticks_to_us(q, now) + delay_us;
