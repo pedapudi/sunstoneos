@@ -12,6 +12,8 @@
 #include "a733_xhci.h"
 /* One TinyUSB device and hub state per xHCI device record. */
 #define CFG_TUH_DEVICE_MAX A733_XHCI_DEVICES
+#include "uac.h"
+#define CFG_TUH_AUDIO_MAX USB_AUDIO_FUNCTIONS
 #define CFG_TUH_HUB A733_XHCI_DEVICES
 #define CFG_TUH_HID A733_XHCI_HID_INTERFACES
 #define CFG_TUH_INTERFACE_MAX 32 /* a733_usb2_generic.interfaces */

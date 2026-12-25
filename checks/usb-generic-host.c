@@ -16,6 +16,7 @@ static void generic_wire(void);
 #include "sunstone_usb_serial.h"
 #include "sunstone_usb_uvc.h"
 #include "uac.h"
+#include "sunstone_usb_mic.h"
 #include "sunstone_uvc_camera.h"
 #include "../apps/os/owner-memory.h"
 #if SUNSTONE_USB_OS_HOST
@@ -607,7 +608,9 @@ int main(int argc,char **argv)
     assert(deferred_timers&&ready_batches); /* Removing either timer or ready export fails. */
     if(fixture_class==7){
         int16_t pcm[32];int received=0;
-        assert(usb_audio_present()&&usb_audio_start(0,44100)==-1&&!n.core.isoch.device);
+        struct ss_usb_mic_identity id;
+        assert(ss_usb_mic_next(0,&id)==1&&id.vid==0x1234&&id.pid==0x5678);
+        assert(usb_audio_start(0,44100)==-1&&!n.core.isoch.device);
         assert(usb_audio_start(0,16000)==1);
         for(unsigned k=0;k<10000&&received<32;k++){
             assert(poll()>=0);
@@ -628,9 +631,19 @@ int main(int argc,char **argv)
         hold_data=1;
         registers[0x440/4]=(1u<<17);event(34,UINT64_C(1)<<24,1,0,0,0);
         for(unsigned k=0;k<10000&&(n.core.devices[0].slot||n.core.announced||n.core.detaching);k++)assert(poll()>=0);
-        assert(disables==1&&!usb_audio_present()&&usb_audio_read(pcm,32)==-1);
+        assert(disables==1&&ss_usb_mic_next(0,&id)==SS_USB_NO_DEVICE&&usb_audio_read(pcm,32)==-1);
         assert(!n.core.isoch.device&&!n.core.isoch.td&&n.core.isoch.free_count==n.core.isoch.fresh);
-        puts("PASS UAC1 16 kHz capture, interval loss, drain, restart and removal during DMA");
+        hold_data=0;memset(seen_iso,0,sizeof(seen_iso));
+        registers[0x440/4]=1|(1u<<17);event(34,UINT64_C(1)<<24,1,0,0,0);
+        for(unsigned k=0;k<18000&&!tuh_mounted(1);++k)assert(poll()>=0);
+        assert(ss_usb_mic_start(id.attachment,16000)==-1);
+        assert(ss_usb_mic_next(id.attachment,&id)==1&&ss_usb_mic_start(id.attachment,16000)==1);
+        r=0;
+        for(unsigned k=0;k<1000&&!r;++k){
+            assert(poll()>=0);os_usb_service_dispatch();r=ss_usb_mic_read(pcm,32);
+        }
+        assert(r>0&&pcm[0]==(int16_t)0x8281);
+        puts("PASS UAC1 16 kHz capture, interval loss, drain, restart, removal during DMA and capture after reconnect");
         return 0;
     }
     if(fixture_class==1){

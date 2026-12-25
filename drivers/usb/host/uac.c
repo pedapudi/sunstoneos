@@ -8,23 +8,27 @@ static struct {
     enum { IDLE, STARTING, RUNNING, STOPPING, FAILED } state;
     uint8_t index, stream;
     unsigned unread;
-    bool present, loss;
+    bool configured, loss;
 } mic;
 
 /* A playback-only device can also have a feedback IN endpoint. */
 void tuh_audio_mount_cb(uint8_t index)
 {
-    if (index) return;
+    uint16_t vid, pid;
+    if (!tuh_vid_pid_get(tuh_audio_get_dev_addr(index), &vid, &pid)) return;
     for (uint8_t s = 0; s < tuh_audio_stream_count(index); ++s)
-        if (tuh_audio_stream_direction(index, s) == TUH_AUDIO_STREAM_CAPTURE) mic.present = true;
+        if (tuh_audio_stream_direction(index, s) == TUH_AUDIO_STREAM_CAPTURE) {
+            os_usb_mic_mount(index, vid, pid);
+            return;
+        }
 }
 
-int usb_audio_present(void) { return mic.present; }
 void usb_audio_lost(void) { mic.loss = true; }
 
 int usb_audio_start(uint8_t index, uint32_t rate)
 {
     if (mic.state != IDLE || !rate || !tuh_audio_mounted(index)) return -1;
+    if (mic.configured && index != mic.index) return -1;
     for (uint8_t s = 0; s < tuh_audio_stream_count(index); ++s) {
         for (uint8_t i = 0; i < tuh_audio_config_count(index, s); ++i) {
             tuh_audio_stream_config_t c;
@@ -34,8 +38,9 @@ int usb_audio_start(uint8_t index, uint32_t rate)
             if (active == TUSB_INDEX_INVALID_8) {
                 if (!tuh_audio_configure(index, s, i)) return -1;
             } else if (active != i) return -1;
-            if (!tuh_audio_start(index, s)) return -1;
+            mic.configured = true;
             mic.index = index;
+            if (!tuh_audio_start(index, s)) return -1;
             mic.stream = s;
             mic.unread = 0;
             mic.loss = false;
@@ -57,9 +62,10 @@ void tuh_audio_event_cb(uint8_t index, uint8_t stream, tuh_audio_event_t event, 
 void tuh_audio_umount_cb(uint8_t index)
 {
     if (index == mic.index) {
-        mic.present = false;
+        mic.configured = false;
         mic.state = IDLE;
     }
+    os_usb_mic_unmount(index);
 }
 
 void tuh_audio_capture_cb(uint8_t index, uint8_t stream, uint16_t bytes)

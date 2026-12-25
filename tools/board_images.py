@@ -213,7 +213,7 @@ USB_HOST_ENTRY_POINTS = (
     'ss_usb_serial_write', 'ss_usb_serial_write_to', 'ss_usb_serial_configure', 'ss_usb_serial_configure_on',
     'ss_usb_serial_control', 'ss_usb_serial_control_on',
     'ss_usb_can_next', 'ss_usb_can_open',
-    'ss_usb_mic_start', 'ss_usb_mic_read', 'ss_usb_mic_stop',
+    'ss_usb_mic_next', 'ss_usb_mic_start', 'ss_usb_mic_read', 'ss_usb_mic_stop',
 )
 
 

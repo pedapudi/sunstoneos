@@ -144,7 +144,7 @@ bool model_usb_address_space(unsigned slots) {
                 ROOT / 'include', ROOT / 'checks', tiny, ROOT / 'platform/a733-smp-cached',
                 ROOT / 'checks/host', KERNEL / 'include']
     flags = ['-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
-             '-Wno-unused-function', '-DCFG_TUH_AUDIO=1', '-DSUNSTONE_USB_SERIAL_LINKED=1',
+             '-Wno-unused-function', '-DCFG_TUH_AUDIO=1', '-DSUNSTONE_USB_AUDIO=1', '-DSUNSTONE_USB_SERIAL_LINKED=1',
              '-DSUNSTONE_SYSINFO=1', '-DSUNSTONE_USB_HOST_DEVICES=127', '-DA733_USB_MEMORY_END=0x43000000', *SANITIZE]
     flags += ['-I' + str(path) for path in includes]
     if args.alias:

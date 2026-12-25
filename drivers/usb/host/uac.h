@@ -4,7 +4,11 @@
 #include <stdint.h>
 
 #define USB_AUDIO_LOST (-2)
-int usb_audio_present(void);
+/* TinyUSB reserves two FIFOs per function. Allow a choice of microphones
+ * while keeping one isochronous stream. */
+#define USB_AUDIO_FUNCTIONS 2
+void os_usb_mic_mount(uint8_t index, uint16_t vid, uint16_t pid);
+void os_usb_mic_unmount(uint8_t index);
 
 /* USB owner only. Start one mounted TinyUSB audio function by index.
  * Return 1 for an asynchronous start and -1 on refusal. The owner bounds

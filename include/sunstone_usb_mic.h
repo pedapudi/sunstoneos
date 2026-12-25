@@ -6,11 +6,21 @@
 extern "C" {
 #endif
 
-/* One application task uses the first USB Audio microphone. Start queues
- * capture at the requested rate (1), or returns SS_USB_NO_DEVICE while
- * absent, SS_USB_HOST_FAILED on host failure or -1 on refusal. Keep the
- * same rate until detach. An unsupported format fails on read. */
-int ss_usb_mic_start(uint32_t rate_hz);
+/* Enumerate up to two USB Audio functions with capture streams. Pass zero
+ * first, then the last attachment returned. Reconnect assigns a new number.
+ * Return 1 on success, SS_USB_NO_DEVICE at the end, SS_USB_HOST_FAILED on
+ * host failure or -1 on invalid input. */
+struct ss_usb_mic_identity {
+    uint32_t attachment;
+    uint16_t vid, pid;
+};
+int ss_usb_mic_next(uint32_t after, struct ss_usb_mic_identity *identity);
+
+/* One task controls one recording. Start queues capture (1) or returns
+ * SS_USB_HOST_FAILED on host failure or -1 on refusal. The endpoint stays
+ * with that attachment and rate until unplug. Unsupported formats and
+ * asynchronous start failures surface on read. */
+int ss_usb_mic_start(uint32_t attachment, uint32_t rate_hz);
 
 /* Read up to capacity signed mono PCM frames. Return the frame count,
  * 0 while pending, SS_USB_MIC_LOST on truncated input or FIFO overflow,

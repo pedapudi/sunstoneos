@@ -96,18 +96,57 @@ void os_usb_wake(void){if(ops.wake)ops.wake(context);}
  * reader advances offset. Only the USB owner calls TinyUSB. */
 enum { MIC_IDLE=0, MIC_START=-5, MIC_EMPTY=-6, MIC_STOP=-7, MIC_STUCK=-8 };
 static struct {
-    atomic_int state,present;
+    atomic_int state;
+    atomic_uint_fast64_t identity[USB_AUDIO_FUNCTIONS];
+    uint32_t last,attachment;
+    uint8_t index;
     uint32_t rate;
     unsigned offset;
     int16_t samples[512];
 } mic;
 
-int ss_usb_mic_start(uint32_t rate)
+/* Publish each attachment and its descriptor IDs in one atomic store.
+ * Never reuse a number, even when TinyUSB immediately reuses the slot. */
+void os_usb_mic_mount(uint8_t index,uint16_t vid,uint16_t pid)
+{
+    if(mic.last==UINT32_MAX)return;
+    uint64_t id=((uint64_t)pid<<48)|((uint64_t)vid<<32)|++mic.last;
+    atomic_store_explicit(&mic.identity[index],id,memory_order_release);
+    os_usb_changed();
+}
+
+void os_usb_mic_unmount(uint8_t index)
+{
+    if(atomic_exchange_explicit(&mic.identity[index],0,memory_order_release))os_usb_changed();
+}
+
+int ss_usb_mic_next(uint32_t after,struct ss_usb_mic_identity *out)
 {
     if(os_service_failed(OS_SERVICE_USB_HOST))return SS_USB_HOST_FAILED;
-    if(!rate||!os_usb_allowed())return -1;
+    if(!out||!os_usb_allowed())return -1;
+    uint64_t next=0;
+    for(unsigned i=0;i<USB_AUDIO_FUNCTIONS;++i){
+        uint64_t id=atomic_load_explicit(&mic.identity[i],memory_order_acquire);
+        if((uint32_t)id>after&&(!next||(uint32_t)id<(uint32_t)next))next=id;
+    }
+    if(!next)return os_usb_service_no_device();
+    *out=(struct ss_usb_mic_identity){(uint32_t)next,(uint16_t)(next>>32),(uint16_t)(next>>48)};
+    return 1;
+}
+
+static int mic_attached(void)
+{
+    return (uint32_t)atomic_load_explicit(&mic.identity[mic.index],memory_order_acquire)==mic.attachment;
+}
+
+int ss_usb_mic_start(uint32_t attachment,uint32_t rate)
+{
+    if(os_service_failed(OS_SERVICE_USB_HOST))return SS_USB_HOST_FAILED;
+    if(!attachment||!rate||!os_usb_allowed())return -1;
     if(atomic_load_explicit(&mic.state,memory_order_acquire)!=MIC_IDLE)return -1;
-    if(!atomic_load_explicit(&mic.present,memory_order_acquire))return os_usb_service_no_device();
+    mic.attachment=attachment;
+    for(mic.index=0;mic.index<USB_AUDIO_FUNCTIONS;++mic.index)if(mic_attached())break;
+    if(mic.index==USB_AUDIO_FUNCTIONS)return -1;
     mic.rate=rate;
     mic.offset=0;
     atomic_store_explicit(&mic.state,MIC_START,memory_order_release);
@@ -127,7 +166,7 @@ int ss_usb_mic_read(int16_t *samples,unsigned capacity)
     memcpy(samples,mic.samples+mic.offset,frames*sizeof(*samples));
     /* Detach publishes absence before waking readers. Even a partial read,
      * which does not return the batch, must observe that publication. */
-    if(!atomic_load_explicit(&mic.present,memory_order_acquire))return -1;
+    if(!mic_attached())return -1;
     mic.offset+=frames;
     if(mic.offset==(unsigned)state){
         mic.offset=0;
@@ -155,19 +194,14 @@ int ss_usb_mic_stop(void)
 
 static void dispatch_mic(void)
 {
-    const int present=usb_audio_present();
-    if(atomic_load_explicit(&mic.present,memory_order_relaxed)!=present){
-        atomic_store_explicit(&mic.present,present,memory_order_release);
-        os_usb_changed();
-    }
     int state=atomic_load_explicit(&mic.state,memory_order_acquire),next;
     if(state==MIC_IDLE)return;
     if(state==MIC_STOP||state==MIC_STUCK){
         int r=usb_audio_stop();
         if(!r)return;
         next=r<0?MIC_STUCK:MIC_IDLE;
-    }else if(!present)next=-1;
-    else if(state==MIC_START)next=usb_audio_start(0,mic.rate)==1?MIC_EMPTY:-1;
+    }else if(!mic_attached())next=-1;
+    else if(state==MIC_START)next=usb_audio_start(mic.index,mic.rate)==1?MIC_EMPTY:-1;
     else if(state==MIC_EMPTY){
         next=usb_audio_read(mic.samples,sizeof(mic.samples)/sizeof(*mic.samples));
         if(!next)return;
