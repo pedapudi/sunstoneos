@@ -19,7 +19,7 @@
 #define pdFALSE 0
 #define portYIELD_FROM_ISR(x) ((void)(x))
 static uint64_t clock_us,shift_until,enable_until;
-static int enabled,interrupt_fault;
+static int enabled,interrupt_fault,late_refill;
 static int retained_clock,retained_pins,mask_failure,mode_failure;
 static unsigned clock_acquires,clock_releases,pin_acquires,pin_releases;
 #ifndef SERIAL_SERVICE_RX_BYTES
@@ -117,7 +117,11 @@ uint32_t os_owner_rd(uintptr_t a)
     return *reg(a);
 }
 void os_owner_wr(uintptr_t a,uint32_t v)
-{if(mode_failure&&a==0x02502010&&(v&0x10)){*reg(a)=0;return;}*reg(a)=v;}
+{
+    if(a==0x02002e08&&!(v&0x10000))*reg(0x0250200c)=0; /* UART2 reset clears LCR. */
+    if(mode_failure&&a==0x02502010&&(v&0x10)){*reg(a)=0;return;}
+    *reg(a)=v;
+}
 int os_owner_update(uintptr_t a,uint32_t mask,uint32_t value)
 {os_owner_wr(a,(os_owner_rd(a)&~mask)|(value&mask));return (os_owner_rd(a)&mask)==(value&mask);}
 uint64_t ss_counter_ticks(void){return clock_us*24;}
@@ -149,9 +153,18 @@ uint32_t ss_serial_events(void){return wakes;}
 void ss_serial_wait(uint32_t seen,uint32_t wait_us)
 {
  assert(enabled&&seen==wakes&&wait_us&&ports[2].tx_deadline_us==enable_until);
+ assert(wait_us==enable_until-clock_us&&ss_serial_close(2)==-1);
+ if(late_refill&&ports[2].stream.tx_done)clock_us=enable_until;
  *reg(0x02502008)=interrupt_fault?7:2;
  os_serial_irq_uart2();
+ if(late_refill){
+  assert(ports[2].stream.tx_done==256&&*reg(0x02502000)=='a');
+  if(clock_us<enable_until)clock_us+=10;
+  else assert(ports[2].stream.tx_result.status==SS_SERIAL_TX_TIMEOUT&&!(*reg(0x02502004)&2));
+  return;
+ }
  if(atomic_load(&ports[2].stream.tx_state)==TX_DONE&&!interrupt_fault){
+  assert(ss_serial_write_result(2,&(struct ss_serial_tx_result){0})==-1);
   assert(*reg(0x02502000)=='x');
   shift_until=clock_us+40;
  }
@@ -160,11 +173,14 @@ int ss_sleep_until(uint64_t until){assert(enabled&&until>clock_us&&until<=enable
 int ss_gpio_write_until(unsigned header,unsigned level,uint64_t until)
 {
  assert(header==7&&level==1&&!enabled&&clock_us<until);
+ assert(ss_serial_write(2,"y",1,100)==0&&ss_serial_close(2)==-1);
  enabled=1;enable_until=until;return 1;
 }
 int ss_gpio_write(unsigned header,unsigned level)
 {
  assert(header==7&&level==0&&enabled&&(clock_us>=shift_until||clock_us>=enable_until));
+ assert(ss_serial_write(2,"y",1,100)==(interrupt_fault?-1:0));
+ assert(ss_serial_close(2)==-1);
  enabled=0;return 1;
 }
 static void reset_case(unsigned taken)
@@ -242,11 +258,17 @@ int main(void)
   assert(ss_serial_rs485_write(2,7,"x",1,500)==1&&!enabled&&clock_us==shift_until);
   assert(ss_serial_rs485_write(2,7,"x",1,30)==-1&&!enabled&&clock_us==enable_until);
   assert(ss_serial_rs485_write(2,7,"x",1,500)==-1&&!enabled&&clock_us<shift_until);
-  clock_us=shift_until;interrupt_fault=1;
+  /* The serial owner is still busy when a second TX interrupt arrives at expiry. */
+  clock_us=shift_until;late_refill=1;
+  char frame[257];memset(frame,'a',256);frame[256]='b';
+  assert(ss_serial_rs485_write(2,7,frame,sizeof frame,50000)==-1&&!enabled&&clock_us==enable_until);
+  assert(ss_serial_close(2)==1);
+  assert(ss_serial_open(2,&f)==1);
+  late_refill=0;interrupt_fault=1;
   assert(ss_serial_rs485_write(2,7,"x",1,500)==-1&&!enabled&&atomic_load(&ports[2].phase)==FAULT);
   assert(atomic_load(&ports[2].stream.tx_state)==TX_FREE);
   interrupt_fault=0;
-  puts("PASS RS-485 direction through final shift, timeout, pending tail and interrupt fault");}
+  puts("PASS RS-485 reservation through final shift, close refusal, late refill blocked, timeout and interrupt fault");}
  /* A port whose header pins another lease holds fails its open at the pin manager, tells the caller (-1), and gives back
   * the clock and the memory it took. */
  reset_case(1);

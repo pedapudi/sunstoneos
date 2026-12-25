@@ -52,14 +52,17 @@ struct ss_serial_tx_result {
 };
 /* Send length bytes. 1 started, 0 the port still has a write or an uncollected result, -1 refused (the port is not open). The
  * write completes when the TX FIFO has emptied after the last byte (the TX-empty interrupt), or fails at timeout_us after
- * the start. The caller keeps the buffer unchanged and valid until ss_serial_write_result returns 1. */
+ * the start. The caller keeps the buffer unchanged and valid until ss_serial_write_result returns 1
+ * or a successful close cancels the write. */
 int ss_serial_write(unsigned port, const void *data, uint32_t length, uint32_t timeout_us);
 /* 1 finished (result is filled and the port is free for the next write), 0 still running, -1 no write in flight. */
 int ss_serial_write_result(unsigned port, struct ss_serial_tx_result *result);
 /* Send one half-duplex frame with an active-high RS-485 driver enable. The caller must exclusively
  * own a normal port and a GPIO output opened low with ss_gpio_claim. Keep the data valid until return.
- * The GPIO owner schedules a return to low at timeout_us from entry. On success (1) the UART FIFO and
- * shift register both emptied and the GPIO returned low before that deadline. On failure (-1) the peer
+ * While reserved, the port refuses close and result collection (-1). Other writes report busy (0)
+ * unless the port has failed. The GPIO owner schedules a return to low at timeout_us from entry.
+ * On success (1) the UART FIFO and shift register both emptied and the GPIO returned low before
+ * that deadline. On failure (-1) the peer
  * may have received a partial or complete frame. Check the pin before reuse. A missed deadline can
  * truncate transmission. Scheduling and cleanup can delay return. No transceiver setup delay is added. */
 int ss_serial_rs485_write(unsigned port, unsigned enable, const void *data, uint32_t length, uint32_t timeout_us);
