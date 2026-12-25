@@ -164,12 +164,12 @@ class Model:
         assert r.returncode == 0, r.stderr
         self.work = work
 
-    def run(self, card, data, cut=None, network=None):
+    def run(self, card, data, cut=None, network=None, unit=8192):
         """(exit code, decoded result or None, write commands)."""
         result = self.work / 'result.bin'
         if result.exists():
             os.replace(result, self.work / 'result.previous')
-        env = dict(harness.environment(), **({'CUT': str(cut)} if cut else {}),
+        env = dict(harness.environment(), BOOT_UNIT=str(unit), **({'CUT': str(cut)} if cut else {}),
                    **({'NETWORK': str(network)} if network else {}))
         r = subprocess.run([str(self.binary), str(card), str(data), str(result)], capture_output=True, text=True, env=env)
         writes = [int(line.split()[1]) for line in r.stderr.splitlines() if line.startswith('writes ')]
@@ -230,6 +230,37 @@ def main():
     before, allocation = fixture(work, args.output)
     plan_dir, planned = plan(work, before, allocation, args)
     wanted = files()
+    # The replacement card reports 4 MiB in high speed and 8 MiB in UHS.
+    # A file precedes the boot record to exercise preflight before FAT writes.
+    wide = copy(before, work / 'wide.img')
+    alloc = args.output / 'wide.json'
+    slots.allocate(SimpleNamespace(backup=wide, slot_a='65536:32768', slot_b='98304:32768',
+                                   allocation_unit_sectors=16384, training_record=None, training_record_a=None,
+                                   training_record_b=None, output=alloc))
+    previous = sectors(wide, 8192, 1)
+    for name in ('A', 'B'):
+        output = args.output / ('slot-' + name)
+        plan_wide = slots.plan(SimpleNamespace(allocation=alloc, card_image=wide,
+                               image='%s@0x41000000' % (args.output / 'runtime.bin'), entry=0x41000000,
+                               elf=None, build_id=bytes([ord(name)]) * 32, asset=[], area=None,
+                               container=args.output / 'boot.manifest.json', output=output))
+        assert plan_wide['slot'] == name
+        batch = work / 'wide-install.bin'
+        batch.write_bytes(card_tool.install_input({'boot.txt': b'disable=display\n'}, output, wide)[0])
+        if name == 'A':
+            code, result, _ = model.run(wide, batch, unit=8192)
+            assert code == 0 and result['status'] == 'boot window refused' and not result['written_sectors'], result
+        code, result, _ = model.run(wide, batch, unit=16384)
+        assert code == 0 and result['status'] == 'ok', result
+        assert slots.verify(SimpleNamespace(card_image=wide, allocation_unit_sectors=16384))['selected'] == name
+        assert sectors(wide, 49152 if name == 'A' else 16384, 1) == (output / 'header.bin').read_bytes()
+        assert sectors(wide, 8192, 1) == previous
+    rollback = args.output / 'wide-rollback'
+    slots.rollback(SimpleNamespace(card_image=wide, allocation=alloc, output=rollback))
+    slots.apply(SimpleNamespace(card_image=wide, plan=rollback / 'plan.json', stop_after=None))
+    assert slots.verify(SimpleNamespace(card_image=wide, allocation_unit_sectors=16384))['selected'] == 'A'
+    passed('8-MiB-card-preflight-install-both-slots-and-rollback')
+
     # The slot and monitor each occupy one result alongside the files.
     limit = {'f%d' % i: b'' for i in range(16)}
     assert len(card_tool.install_input(limit)[1]) == 16
@@ -261,7 +292,7 @@ def main():
     lo, hi = FIRST_STAGE[0] * 512, (FIRST_STAGE[0] + FIRST_STAGE[1]) * 512
     assert mine[:lo] == theirs[:lo] and mine[hi:] == theirs[hi:], 'the install differs from boot-slots.py apply below the partition'
     assert mine[lo:hi] == original[lo:hi] != theirs[lo:hi], 'the install wrote the first stage'
-    verified = slots.verify(SimpleNamespace(card_image=installed))
+    verified = slots.verify(SimpleNamespace(card_image=installed, allocation_unit_sectors=8192))
     assert verified['selected'] == planned['slot'] and verified['slots'][planned['slot']]['generation'] == planned['generation'], verified
     fsck(installed)
     passed('install-%d-files-slot-%s-and-monitor-equal-to-apply-except-the-first-stage-%d-writes' % (len(wanted), planned['slot'], writes))
@@ -304,7 +335,7 @@ def main():
             assert sectors(card, at, 1) in (old[at], zero, new[at]), (cut, at)
         slot_new = sectors(card, 8192, 1) == new[8192]
         if slot_new:
-            assert slots.verify(SimpleNamespace(card_image=card))['selected'] == 'A', cut
+            assert slots.verify(SimpleNamespace(card_image=card, allocation_unit_sectors=8192))['selected'] == 'A', cut
         if sectors(card, MONITOR, 1) == new[MONITOR]:
             assert slot_new and sectors(card, MONITOR, package_sectors) == sectors(installed, MONITOR, package_sectors), cut
         code, result, _ = model.run(card, install)
@@ -330,7 +361,7 @@ def main():
         found = sectors(before, first, len(payload) // 512)
         head = (card_tool.INSTALL_MAGIC + struct.pack('<IIQQQ', 1, target, len(payload) + 512, first, len(payload) // 512) +
                 hashlib.sha256(payload).digest() + hashlib.sha256(found).digest() +
-                hashlib.sha256(zero).digest() + hashlib.sha256(sectors(before, header_at, 1)).digest())
+                hashlib.sha256(zero).digest() + hashlib.sha256(sectors(before, header_at, 1)).digest() + struct.pack('<I', 8192))
         return head.ljust(512, b'\0') + payload + zero
     for name, record in (('first-stage', boot_record(2, 16, bytes(512 * 4), MONITOR)),
                          ('past-the-floor', boot_record(0, FLOOR - 2, bytes(512 * 4), 8192))):

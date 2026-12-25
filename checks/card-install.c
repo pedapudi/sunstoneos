@@ -130,9 +130,10 @@ static int renew(const struct a733_storage_fence_window *w)
     current ^= 1u;
     return 1;
 }
+uint32_t ss_card_boot_unit(void) { return (uint32_t)strtoul(getenv("BOOT_UNIT"), NULL, 10); }
 int ss_card_boot_begin(unsigned target, uint64_t first, uint64_t sectors)
 {
-    const struct a733_storage_fence_window w = {target, first, sectors};
+    const struct a733_storage_fence_window w = {target, first, sectors, ss_card_boot_unit()};
     if (!opened || window_open || !a733_storage_fence_window_valid(&w) || !renew(&w)) return 0;
     return window_open = 1;
 }

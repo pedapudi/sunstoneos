@@ -471,10 +471,10 @@ def write_files(target, files):
 # apps/card-install's input (its main.c gives the format): records of a 512-byte header and sector-padded data.
 INSTALL_MAGIC = b'SSINST01'
 INSTALL_BOOT, INSTALL_FILE = 1, 2
-# The boot targets and their header sectors (include/sunstone_storage.h SS_CARD_HEADERS, include/a733_storage_fence.h).
+# The boot targets and their header sectors (include/a733_card_layout.h).
 SLOT_TARGETS = {'A': 0, 'B': 1}
 MONITOR_TARGET = 2
-TARGET_HEADERS = (8192, 16384, 32800)
+MONITOR_HEADER = 32800
 # The board's private settings: Wi-Fi credentials, Bluetooth bonds and the SSH identity. They never pass through a file on
 # the host (`tools/sunstone.py card init` and the board's own commands write them), so no install input carries them.
 PRIVATE = ('sunstone/wifi', 'sunstone/bt', 'sunstone/ssh')
@@ -506,6 +506,9 @@ def install_input(files=None, plan=None, card_image=None):
         require(card_image is not None, 'A plan is installed against the card image it was planned on (--card-image).')
         plan = Path(plan)
         record = json.loads((plan / 'plan.json').read_text())
+        unit = record.get('allocation_unit_sectors')
+        headers = module('install_slots', 'tools/boot-slots.py').header_sectors(unit)
+        target_headers = (headers['A'], headers['B'], MONITOR_HEADER)
         writes = {}
         with open(card_image, 'rb') as card:
             def found(first, count):
@@ -525,17 +528,18 @@ def install_input(files=None, plan=None, card_image=None):
                 require('payload' in writes and 'header' in writes, 'A slot plan writes its payload and its header.')
                 target = SLOT_TARGETS[record['slot']]
                 (first, payload), (at, header) = writes['payload'], writes['header']
-                require(at == TARGET_HEADERS[target] and len(header) == 512, 'The slot header is not at slot %s\'s header sector.' % record['slot'])
+                require(at == target_headers[target] and len(header) == 512, 'The slot header is not at slot %s\'s header sector.' % record['slot'])
                 boot.append(('slot ' + record['slot'], target, first, payload, header))
             if 'monitor-package' in writes:
                 at, package = writes['monitor-package']
-                require(at == TARGET_HEADERS[MONITOR_TARGET] and len(package) >= 1024, 'The monitor package does not start at sector 32800.')
+                require(at == MONITOR_HEADER and len(package) >= 1024, 'The monitor package does not start at sector 32800.')
                 boot.append(('monitor', MONITOR_TARGET, at + 1, package[512:], package[:512]))
             for what, target, first, payload, header in boot:
                 sectors = len(payload) // 512
                 head = (INSTALL_MAGIC + struct.pack('<IIQQQ', INSTALL_BOOT, target, len(payload) + 512, first, sectors) +
                         hashlib.sha256(payload).digest() + hashlib.sha256(found(first, sectors)).digest() +
-                        hashlib.sha256(header).digest() + hashlib.sha256(found(TARGET_HEADERS[target], 1)).digest())
+                        hashlib.sha256(header).digest() + hashlib.sha256(found(target_headers[target], 1)).digest() +
+                        struct.pack('<I', unit))
                 out += head.ljust(512, b'\0') + payload + header
                 summary.append((what, len(payload) + 512, sha(payload + header)))
     require(out, 'Nothing to install.')

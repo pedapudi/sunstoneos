@@ -11,8 +11,9 @@
  *   12  u32 the boot target (SS_CARD_SLOT_A, SS_CARD_SLOT_B, SS_CARD_MONITOR); 0 for a file
  *   16  u64 the data's bytes
  *   kind 1: 24 u64 payload first sector, 32 u64 payload sectors, 40 SHA-256 of the payload, 72 SHA-256 of the payload the
- *           plan found on the card, 104 SHA-256 of the header sector, 136 SHA-256 of the header sector the plan found. Data:
- *           the payload sectors, then the header sector, which lies at the target's header sector (SS_CARD_HEADERS).
+ *           plan found on the card, 104 SHA-256 of the header sector, 136 SHA-256 of the header sector the plan found,
+ *           168 u32 largest allocation unit in sectors. Data:
+ *           the payload sectors, then the header sector, which lies at the target's header sector (a733_card_header).
  *   kind 2: 24 u32 the path's bytes, 32 SHA-256 of the file, 64 the absolute path on the card's FAT32 partition. Data: the
  *           file.
  * A slot's header is the slot header (docs/boot-slots.md); the monitor's is the first sector of the TOC1 package.
@@ -38,6 +39,7 @@
  * contents. The network's entry has no digest, against which its password could be guessed. apps/card-install/host.py
  * decodes it. */
 #include "sunstone_app.h"
+#include "a733_card_layout.h"
 #include "a733_storage_digest.h"
 #include "fat32_rw.h"
 #include <string.h>
@@ -85,7 +87,7 @@ static SS_NORETURN void finish(uint64_t status, uint64_t detail)
 
 struct record { const uint8_t *head, *data; };
 static struct record records[MAX_RECORDS];
-static const uint64_t headers[3] = SS_CARD_HEADERS;
+static uint32_t boot_unit;
 
 static void digest(const void *p, size_t n, uint8_t out[32])
 {
@@ -160,7 +162,7 @@ static int boot_check(unsigned i)
     static const uint8_t zero_sector[SECTOR];
     uint8_t zeros[32], header[32], payload[32];
     digest(zero_sector, SECTOR, zeros);
-    card_digest(headers[le32(h + 12)], 1, header);
+    card_digest(a733_card_header(boot_unit, le32(h + 12)), 1, header);
     const int header_new = !memcmp(header, h + 104, 32), header_zero = !memcmp(header, zeros, 32);
     if (!header_new && !header_zero && memcmp(header, h + 136, 32)) { r.record = i; finish(E_CHANGED, 1); }
     card_digest(le64(h + 24), le64(h + 32), payload);
@@ -205,7 +207,7 @@ static void boot_install(unsigned i)
 {
     const uint8_t *h = records[i].head, *payload = records[i].data;
     const unsigned target = le32(h + 12);
-    const uint64_t first = le64(h + 24), sectors = le64(h + 32), header = headers[target];
+    const uint64_t first = le64(h + 24), sectors = le64(h + 32), header = a733_card_header(boot_unit, target);
     const uint8_t *header_data = payload + sectors * SECTOR;
     struct record_result *e = &r.each[i];
     r.record = i;
@@ -365,9 +367,15 @@ void card_install_main(void)
     if (card < 0) finish(E_OPEN, (uint64_t)-card);
     if (card != 2) finish(E_READ_ONLY, 0);
 
+    boot_unit = ss_card_boot_unit();
     int boot_left = 0;
     for (unsigned i = 0; i < n; ++i)
         if (r.each[i].kind == KIND_BOOT) {
+            const uint8_t *h = records[i].head;
+            r.record = i;
+            if (le32(h + 168) != boot_unit ||
+                !a733_card_payload_valid(boot_unit, r.each[i].target, r.each[i].first, le64(h + 32)))
+                finish(E_WINDOW, r.each[i].target);
             if (boot_check(i)) r.each[i].done = DONE_EQUAL;
             else boot_left = 1;
         }

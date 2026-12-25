@@ -19,6 +19,8 @@ import memory_layout
 
 SECTOR = 512
 HEADER_SECTORS = {'A': 8192, 'B': 16384}
+WIDE_UNIT = 16384
+WIDE_SLOTS = {'A': (65536, 98304), 'B': (98304, 131072)}
 BOOT_AREA_SECTORS = 40960
 LEGACY_ALLOCATION_UNIT = 8192  # Historical schema 1 extent granularity.
 # SD Physical Layer Simplified Specification 9.10, sections 4.10.2.4 and
@@ -51,6 +53,18 @@ EXTENT = struct.Struct('<QQQII32s')
 ALLOCATION_KIND = 'a733-boot-slot-allocation'
 PLAN_KIND = 'a733-boot-slot-plan'
 MASK64 = (1 << 64) - 1
+
+
+def header_sectors(unit):
+    """Mirror a733_card_layout.h for both bus modes, including high-speed boot."""
+    if type(unit) is not int or unit not in SD_ALLOCATION_UNITS or unit > WIDE_UNIT:
+        raise ValueError('No boot layout for this SD allocation unit')
+    return {'A': 49152, 'B': 16384} if unit == WIDE_UNIT else HEADER_SECTORS
+
+
+def wide_extent(slot, first, count):
+    low, high = WIDE_SLOTS[slot]
+    return low <= first and first + count <= high
 
 
 def sha(data):
@@ -88,7 +102,7 @@ def pack_header(slot, generation, entry, extents, build_id, flags=0):
     return body + hashlib.sha256(body).digest()
 
 
-def check_header(raw, slot, card_sectors, area_extents=None):
+def check_header(raw, slot, card_sectors, area_extents=None, *, unit=LEGACY_ALLOCATION_UNIT):
     """Mirror boot/a733/stage2/loader.c header_check; return (state, header). area_extents: how many kind 3 extents
     the header may hold (AREA_EXTENTS, what stage 2 admits)."""
     area_extents = AREA_EXTENTS if area_extents is None else area_extents
@@ -113,6 +127,7 @@ def check_header(raw, slot, card_sectors, area_extents=None):
         base, limit = (AREA_BASE, AREA_LIMIT) if area else (LOAD_BASE, LOAD_LIMIT)
         if ((not area and kind != (ASSET if i else IMAGE)) or reserved or not length
                 or first < BOOT_AREA_SECTORS
+                or (unit == WIDE_UNIT and not wide_extent(slot, first, size))
                 or first > card_sectors or size > card_sectors - first
                 or load < base or load > limit or length > limit - load):
             return 'fields', None
@@ -133,11 +148,11 @@ def check_header(raw, slot, card_sectors, area_extents=None):
                      'autonomous': bool(flags & AUTONOMOUS), 'build_id': raw[BUILD_ID].hex()}
 
 
-def inspect(fd, card_sectors):
+def inspect(fd, card_sectors, unit=LEGACY_ALLOCATION_UNIT):
     """Select a slot exactly as the loader does, using image bytes for card reads."""
     slots = {}
-    for slot, sector in HEADER_SECTORS.items():
-        state, header = check_header(read_at(fd, sector, 1), slot, card_sectors)
+    for slot, sector in header_sectors(unit).items():
+        state, header = check_header(read_at(fd, sector, 1), slot, card_sectors, unit=unit)
         slots[slot] = {'header': state, 'generation': header['generation'] if header else 0,
                        'load': 'none', 'extent': 0, 'parsed': header}
     valid = [s for s in 'AB' if slots[s]['header'] == 'valid']
@@ -203,26 +218,27 @@ def check_allocation(allocation, card_sectors, sector0, fd=None):
     schema = allocation.get('schema')
     if (type(schema) is not int or schema not in (1, 2) or allocation.get('kind') != ALLOCATION_KIND
             or allocation.get('owner') != 'SunstoneOS'
-            or allocation.get('headers') != HEADER_SECTORS
             or allocation.get('card_sectors') != card_sectors):
         raise ValueError('Allocation does not describe this card image layout')
     if sha(sector0) != allocation.get('mbr_sha256'):
         raise ValueError('Partition sector changed since allocation')
     if schema == 2:
         unit = allocation.get('allocation_unit_sectors')
-        if type(unit) is not int or unit not in SD_ALLOCATION_UNITS:
-            raise ValueError('Schema 2 requires a valid SD Status allocation unit')
-        if unit > HEADER_SECTORS['A']:
-            raise ValueError('Slot A header shares the reported allocation unit with boot0')
+        headers = header_sectors(unit)
     else:
         if 'allocation_unit_sectors' in allocation:
             raise ValueError('Schema 1 uses legacy alignment without an SD Status allocation unit')
+        headers = HEADER_SECTORS
         unit = 1  # Schema 1 checks extent overlap in sectors after validating 4 MiB ownership.
+
+    if allocation.get('headers') != headers:
+        raise ValueError('Slot headers disagree with the SD allocation unit')
+    boot_end = 65536 if unit == WIDE_UNIT else BOOT_AREA_SECTORS
 
     def valid_extent(extent, minimum):
         return (isinstance(extent, dict) and set(extent) == {'first', 'blocks'}
                 and type(extent['first']) is int and type(extent['blocks']) is int
-                and BOOT_AREA_SECTORS <= extent['first']
+                and boot_end <= extent['first']
                 and minimum <= extent['blocks'] <= card_sectors - extent['first'])
 
     def shared_unit(a, b):
@@ -235,6 +251,8 @@ def check_allocation(allocation, card_sectors, sector0, fd=None):
     for name, s in slots.items():
         if not valid_extent(s, 1):
             raise ValueError('Slot %s is outside the card payload area' % name)
+        if unit == WIDE_UNIT and not wide_extent(name, s['first'], s['blocks']):
+            raise ValueError('Slot %s is outside its 8 MiB allocation-unit layout' % name)
         if schema == 1 and (s['first'] % LEGACY_ALLOCATION_UNIT or s['blocks'] % LEGACY_ALLOCATION_UNIT):
             raise ValueError('Legacy slot %s is not composed of whole 4 MiB units' % name)
     if shared_unit(slots['A'], slots['B']):
@@ -250,12 +268,12 @@ def check_allocation(allocation, card_sectors, sector0, fd=None):
             raise ValueError('The training record overlaps a slot or another record in sectors or in the reported allocation unit')
         owned.append(record)
     for p in mbr_partitions(sector0) or []:
-        if shared_unit(p, {'first': 0, 'blocks': BOOT_AREA_SECTORS}) or any(shared_unit(p, s) for s in owned):
+        if shared_unit(p, {'first': 0, 'blocks': boot_end}) or any(shared_unit(p, s) for s in owned):
             raise ValueError('Partition %#x at sector %d overlaps the boot area or a slot'
                              % (p['type'], p['first']))
     if fd is not None:
         records = training_units(allocation)
-        for name, header_sector in HEADER_SECTORS.items():
+        for name, header_sector in headers.items():
             state, header = check_header(read_at(fd, header_sector, 1), name, card_sectors)
             if state != 'valid':
                 continue
@@ -299,18 +317,19 @@ def allocate(args):
     pair_a, pair_b = args.training_record_a, args.training_record_b
     if bool(pair_a) != bool(pair_b) or (args.training_record and pair_a):
         raise ValueError('Supply both training-record copies, or one legacy unit')
+    headers = header_sectors(args.allocation_unit_sectors)
     fd, card_sectors = open_image(args.backup)
     try:
         sector0 = read_at(fd, 0, 1)
         digest = hashlib.sha256()
         for offset in range(0, card_sectors * SECTOR, 1 << 24):
             digest.update(os.pread(fd, 1 << 24, offset))
-        for slot, sector in HEADER_SECTORS.items():
+        for slot, sector in headers.items():
             raw = read_at(fd, sector, 1)
             if any(raw) and HEADER.unpack_from(raw)[0] != SLOT_MAGIC:
                 raise ValueError('Header sector %d holds data that is not a slot header' % sector)
         allocation = {'schema': 2, 'kind': ALLOCATION_KIND, 'owner': 'SunstoneOS',
-                      'card_sectors': card_sectors, 'headers': HEADER_SECTORS,
+                      'card_sectors': card_sectors, 'headers': headers,
                       'allocation_unit_sectors': args.allocation_unit_sectors,
                       'slots': {'A': parse_extent(args.slot_a), 'B': parse_extent(args.slot_b)},
                       **({'training_record': parse_extent(args.training_record)} if args.training_record else {}),
@@ -390,7 +409,8 @@ def plan(args):
     try:
         sector0 = read_at(fd, 0, 1)
         slots = check_allocation(allocation, card_sectors, sector0, fd=fd)
-        current = inspect(fd, card_sectors)
+        unit = allocation.get('allocation_unit_sectors', LEGACY_ALLOCATION_UNIT)
+        current = inspect(fd, card_sectors, unit)
         generation = max([r['generation'] for r in current['slots'].values()
                           if r['header'] == 'valid'] + [0]) + 1
         if generation > MASK64:
@@ -436,7 +456,7 @@ def plan(args):
             raise ValueError('Payload exceeds slot %s' % slot)
         flags = AUTONOMOUS
         header = pack_header(slot, generation, args.entry, extents, build_id, flags)
-        if check_header(header, slot, card_sectors)[0] != 'valid':
+        if check_header(header, slot, card_sectors, unit=unit)[0] != 'valid':
             raise ValueError('Slot contents violate the loader admission rules')
         # After an interrupted apply that wrote its header, the new slot is
         # selected and a fresh plan would overwrite the previous image.
@@ -449,7 +469,7 @@ def plan(args):
                              'stopped, resume it with apply' % current['selected'])
         # The payload precedes its header; a new monitor follows a valid slot.
         writes = [('payload', region['first'], bytes(payload)),
-                  ('header', HEADER_SECTORS[slot], header)]
+                  ('header', allocation['headers'][slot], header)]
         if args.container:
             writes += container_writes(args.container)
         records = []
@@ -468,6 +488,7 @@ def plan(args):
     for (name, _, data), record in zip(writes, records):
         write_new(output / record['file'], data)
     result = {'schema': 1, 'kind': PLAN_KIND, 'card_sectors': card_sectors,
+              'allocation_unit_sectors': allocation.get('allocation_unit_sectors'),
               'allocation_sha256': sha(allocation_raw), 'slot': slot, 'generation': generation,
               'entry': args.entry, 'autonomous': bool(flags), 'build_id': build_id.hex(), 'extents': extents,
               'before': public(current),
@@ -515,7 +536,9 @@ def apply(args):
 def rollback(args):
     fd, card_sectors = open_image(args.card_image)
     try:
-        current = inspect(fd, card_sectors)
+        allocation = json.loads(Path(args.allocation).read_bytes())
+        check_allocation(allocation, card_sectors, read_at(fd, 0, 1), fd=fd)
+        current = inspect(fd, card_sectors, allocation.get('allocation_unit_sectors', LEGACY_ALLOCATION_UNIT))
         active = current['selected']
         if not active:
             raise ValueError('No slot is selected; restore the card backup instead')
@@ -527,7 +550,7 @@ def rollback(args):
             data = read_at(fd, extent['first_sector'], sectors(extent['bytes']))[:extent['bytes']]
             if sha(data) != extent['sha256']:
                 raise ValueError('Slot %s payload differs from its header; restore the backup' % other)
-        previous = read_at(fd, HEADER_SECTORS[active], 1)
+        previous = read_at(fd, allocation['headers'][active], 1)
     finally:
         os.close(fd)
     output = new_directory(args.output)
@@ -536,7 +559,7 @@ def rollback(args):
     result = {'schema': 1, 'kind': PLAN_KIND, 'card_sectors': card_sectors,
               'slot': other, 'generation': result['generation'], 'before': public(current),
               'output_directory': str(output),
-              'writes': [{'name': name, 'file': name + '.bin', 'first_sector': HEADER_SECTORS[active],
+              'writes': [{'name': name, 'file': name + '.bin', 'first_sector': allocation['headers'][active],
                           'sectors': 1, 'sha256': sha(bytes(SECTOR)),
                           'previous_sha256': sha(previous), 'unchanged': False}]}
     write_new(output / 'plan.json', (json.dumps(result, indent=2) + '\n').encode())
@@ -546,7 +569,7 @@ def rollback(args):
 def verify(args):
     fd, card_sectors = open_image(args.card_image)
     try:
-        return public(inspect(fd, card_sectors))
+        return public(inspect(fd, card_sectors, args.allocation_unit_sectors))
     finally:
         os.close(fd)
 
@@ -585,8 +608,11 @@ def main(argv=None):
     p.add_argument('--stop-after', help='Stop after this write, modeling an interrupted update')
     p = sub.add_parser('verify', help='Report slot states and the slot the loader selects')
     p.add_argument('--card-image', required=True)
+    p.add_argument('--allocation-unit-sectors', type=address, required=True,
+                   help='larger of AU_SIZE and UHS_AU_SIZE in sectors')
     p = sub.add_parser('rollback', help='Plan invalidation of the active slot header')
     p.add_argument('--card-image', required=True)
+    p.add_argument('--allocation', required=True)
     p.add_argument('--output', required=True, help='New plan directory')
     args = parser.parse_args(argv)
     try:

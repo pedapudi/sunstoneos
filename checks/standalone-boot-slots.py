@@ -129,7 +129,7 @@ def main():
     link.symlink_to(backup.name)
     refused(lambda: tool('allocate', '--backup', link, '--slot-a', SLOT_A, '--slot-b', SLOT_B,
                          '--allocation-unit-sectors', 8192, '--output', out / 'refuse-link.json'))
-    refused(lambda: tool('verify', '--card-image', out))
+    refused(lambda: tool('verify', '--card-image', out, '--allocation-unit-sectors', 8192))
     cases.append('allocate-refuses-foreign-header-symlink-and-directory')
 
     payloads = {}
@@ -297,14 +297,14 @@ def main():
     refused(lambda: tool('apply', '--plan', third, '--card-image', working))
     assert working.read_bytes() == before
     cases.append('changed-image-refused-before-any-write')
-    refused(lambda: tool('rollback', '--card-image', working, '--output', out / 'rollback-refused'))
+    refused(lambda: tool('rollback', '--card-image', working, '--allocation', allocation, '--output', out / 'rollback-refused'))
     assert not (out / 'rollback-refused').exists()
     cases.append('rollback-refuses-damaged-previous-slot')
 
     flip(working)
     slot_b = working.read_bytes()[49152 * 512:57344 * 512]
     rollback = out / 'rollback'
-    tool('rollback', '--card-image', working, '--output', rollback)
+    tool('rollback', '--card-image', working, '--allocation', allocation, '--output', rollback)
     assert [w['name'] for w in json.loads((rollback / 'plan.json').read_text())['writes']] == ['invalidate-B']
     tool('apply', '--plan', rollback / 'plan.json', '--card-image', working)
     state = verify(working)

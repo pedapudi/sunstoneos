@@ -220,7 +220,7 @@ def end_to_end(base, root, second):
         source.seek(64 << 20); partition = hashlib.sha256(source.read(64 << 20)).digest()
     boot_once_real_elf(base)
     slots.apply(SimpleNamespace(plan=base.output/'slot/plan.json', card_image=base.card_image, stop_after=None))
-    first = slots.verify(SimpleNamespace(card_image=base.card_image))
+    first = slots.verify(SimpleNamespace(card_image=base.card_image, allocation_unit_sectors=8192))
     assert first['selected'] == result['slot'] == 'A'
     with base.card_image.open('rb') as source:
         source.seek(24576*512); assert source.read(8192*512) == stock
@@ -237,7 +237,7 @@ def end_to_end(base, root, second):
     assert next_result['slot'] == 'B' and next_result['generation'] == 2
     assert next_result['build_id'] == checker.check(second)['build_id'] != build_id
     slots.apply(SimpleNamespace(plan=next_args.output/'slot/plan.json', card_image=base.card_image, stop_after=None))
-    assert slots.verify(SimpleNamespace(card_image=base.card_image))['selected'] == 'B'
+    assert slots.verify(SimpleNamespace(card_image=base.card_image, allocation_unit_sectors=8192))['selected'] == 'B'
     with base.card_image.open('rb') as source:
         source.seek(40960*512); assert source.read(40960*512) == active
         source.seek(8192*512); assert source.read(512) == header
