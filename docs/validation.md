@@ -294,12 +294,13 @@ Cite an earlier result only when source inputs, toolchain, configuration, test
 fixtures and hardware state match. Comment-only edits need no rebuild when
 recorded with source hashes. Keep the command, input hashes and the
 [board result](evidence.md). Use a [snapshot](../tools/evidence-snapshot.py)
-when the next build would overwrite a unique input. Pass `--reuse` with an
-earlier snapshot to hard-link identical files. Omit it for the first capture.
-Editing a linked file changes every snapshot that shares it.
+when the next build would overwrite a unique input. Repeating the output
+path creates a new subdirectory and hard-links identical read-only files
+from the first snapshot. Use `--reuse` to choose a different snapshot.
+Leave shared files read-only.
 
 ```sh
-python3 tools/evidence-snapshot.py --output "$new" --reuse "$previous" \
+python3 tools/evidence-snapshot.py --output "$snapshot" \
   --source path/to/runtime.c --artifact /absolute/path/to/image \
   --note 'Describe the check, result and remaining limitations.'
 ```

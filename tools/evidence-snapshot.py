@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import shlex
+import stat
 from pathlib import Path
 import subprocess
 import sys
@@ -27,6 +28,7 @@ def copy_file(source, destination):
         while block := incoming.read(1024 * 1024):
             outgoing.write(block)
             digest.update(block)
+        os.fchmod(outgoing.fileno(), 0o444)
         after = os.fstat(incoming.fileno())
     identity = lambda s: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
     if identity(before) != identity(after) or identity(after) != identity(source.stat()):
@@ -54,8 +56,12 @@ def reusable_files(snapshots):
     found = {}
     for snapshot in snapshots:
         manifest = json.loads((snapshot / "manifest.json").read_text())
+        if manifest["schema"] != 1:
+            raise ValueError(f"Unknown snapshot format in {snapshot}")
         for row in list(manifest["sources"].values()) + manifest["artifacts"] + manifest["tools"]:
-            found.setdefault(row["sha256"], snapshot / row["snapshot"])
+            candidate = snapshot / row["snapshot"]
+            if candidate.is_relative_to(snapshot) and candidate.resolve() == candidate:
+                found.setdefault(row["sha256"], candidate)
     return found
 
 
@@ -70,13 +76,21 @@ def preserve(source, destination, reusable):
     if reusable:
         digest, size = file_digest(source)
         candidate = reusable.get(digest)
-    if candidate is not None and candidate.is_file() and file_digest(candidate) == (digest, size):
+    if not candidate or not candidate.is_file():
+        return copy_file(source, destination)
+    before = candidate.lstat()
+    if (stat.S_ISREG(before.st_mode) and not before.st_mode & 0o222
+            and file_digest(candidate) == (digest, size)):
         destination.parent.mkdir(parents=True, exist_ok=True)
         try:
-            os.link(candidate, destination)
+            os.link(candidate, destination, follow_symlinks=False)
         except OSError:
             pass
         else:
+            linked = destination.lstat()
+            if (not os.path.samestat(before, linked) or before.st_mtime_ns != linked.st_mtime_ns
+                    or before.st_size != linked.st_size or before.st_mode != linked.st_mode):
+                raise RuntimeError(f"Snapshot changed during reuse: {candidate}")
             if file_digest(source) != (digest, size):
                 raise RuntimeError(f"Source changed during snapshot: {source}")
             return {"original": str(source), "bytes": size, "sha256": digest, "linked_from": str(candidate)}
@@ -222,6 +236,13 @@ def main():
         if not (snapshot / "manifest.json").is_file():
             parser.error(f"Not a snapshot directory: {snapshot}")
     reusable = reusable_files(reuse)
+    # Repeating an output label creates a unique child. Reuse its parent's
+    # frozen inputs only when the parent is itself a complete snapshot.
+    if not reuse and (output / "manifest.json").is_file():
+        try:
+            reusable = reusable_files([output])
+        except (OSError, KeyError, ValueError, TypeError, AttributeError):
+            pass  # An unrelated output manifest cannot prevent a new capture.
 
     revision = git(root, "rev-parse", "HEAD").strip()
     status = git(root, "status", "--porcelain=v1", "--untracked-files=all")

@@ -92,6 +92,15 @@ def main():
         child = Path(second.stdout.strip())
         assert child.parent.parent == output and child.is_file()
         assert first.stdout.strip() == str(output / 'manifest.json')
+        rel = json.loads(preserved)['artifacts'][0]['snapshot']
+        assert (output / rel).samefile(child.parent / rel)
+        assert not (output / rel).stat().st_mode & 0o222
+        other = root / 'other'
+        other.mkdir()
+        (other / 'manifest.json').write_text('{}')
+        command[-1] = str(other)
+        unrelated = subprocess.run(command, capture_output=True, text=True, check=True)
+        assert (Path(unrelated.stdout.strip()).parent / rel).read_bytes() == artifact.read_bytes()
     print('PASS: in-tree archive members, external archives, linker script and link records are covered; '
           'unknown link tokens and missing records refuse.')
 

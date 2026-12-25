@@ -1,28 +1,12 @@
 #!/usr/bin/env python3
 """Keep each board-queue image and input once, named by its SHA-256, and let the queue entries hold it as hard links.
 
-A queue entry holds the same image in up to four places: the submitted copy (entries/ID/image.elf), the runner's frozen copy
-(run/image.elf), the prepared bundle's copy (run/bundle/image.elf) and a template copy (template/board/image.elf). On
-2026-11-13 the queue held 2,711 such copies (17.7 GB) of 678 distinct images (4.2 GB).
+The submission and runner link their images and inputs to read-only files in QUEUE/images.
+Each name contains the file's SHA-256 and suffix. A new file skips zero blocks while retaining
+its exact bytes. Claim checks the hashes in entry.json. The runner hashes the uploaded bytes.
 
-An input (input-I/NAME, or input-I.bin in older entries) is held the same way: the submission and the run each wrote it, and
-older entries hold it in the bundle and the template too.
-
-The store is QUEUE/images/SHA256 with the file's own suffix, on the same file system as the entries. After an entry's
-run has finished, fold_entry() replaces each copy with a hard link to the stored file. Hard links, not a hash that
-readers resolve, because every reader (the runner, the decoders, the evidence and timing tools, anyone holding an
-evidence path) keeps reading the same path and the same bytes: nothing the runner uploads or admits changes, and no
-reader needs a resolver. A copy is replaced only after its SHA-256 and size match the stored file, whose own SHA-256 is
-checked against its name first; the replacement is an atomic rename, so a reader sees either the old copy or the link. A
-stored file is read-only (mode 0444), so a write through any of its links fails instead of changing another entry. A
-stored file whose link count is 1 is referenced by no entry.
-
-Since place() an image is written once, into the store, and every entry path that holds it is a hard link from the start:
-the submission (entries/ID/image.elf) and the runner's frozen copy (run/image.elf). The submission writes the store file only
-when no entry holds those bytes yet; a run writes nothing. A queued image stays an input that nobody can change: the stored file
-is read-only, the claim checks every queued file's SHA-256 again (entry.json frozen), and the run hashes the bytes it uploads.
-fold_entry() remains for the entries made before and for copies made where linking failed.
-
+fold replaces older copies with hard links after verifying their hashes. compact retires only
+generated transfers from successful archived runs, keeping the original images and inputs.
   board_image_store.py fold [--queue DIR] [--apply]     fold every entry that is done (dry run without --apply)
   board_image_store.py compact [--queue DIR] [--keep ID]... [--apply --expect SHA256]
     Review the upload files, then repeat with the printed plan digest. Keep the runner idle during application.
@@ -48,7 +32,7 @@ TRANSFER = re.compile(r'(?:bundle/(?:segment-\d+|volume)|readback-\d+)\.bin')
 def transfer_success(result):
     """Only normal returns with intact evidence can retire transient upload files."""
     failures = ('quarantined', 'first_failure', 'failure_return', 'decoder_failures', 'decode_error',
-                'cleanup_failure', 'usb_vbus_cleanup_failure', 'transport_recovered', 'usb_health',
+                'cleanup_failure', 'transfer_error', 'usb_vbus_cleanup_failure', 'transport_recovered', 'usb_health',
                 'usb_unresponsive', 'credential_may_remain', 'card_recovery_flag', 'dram_restored')
     decoded = result.get('decoded')
     return (result.get('outcome') == 'returned' and result.get('normal_return') is True
@@ -90,7 +74,17 @@ def place(path, data, store):
         else:
             store.mkdir(parents=True, exist_ok=True)
             temporary = store / ('.%s.%d.new' % (target.name, os.getpid()))
-            temporary.write_bytes(data)
+            # Linked images contain long runs of zero padding. Seek over whole
+            # blocks, then set the logical size even when the last block is empty.
+            zeros = bytes(64 * 1024)
+            with temporary.open('xb') as output:
+                for start in range(0, len(data), len(zeros)):
+                    block = data[start:start + len(zeros)]
+                    if block == zeros:
+                        output.seek(len(zeros), os.SEEK_CUR)
+                    else:
+                        output.write(block)
+                output.truncate(len(data))
             os.chmod(temporary, 0o444)
             os.replace(temporary, target)          # two writers of one image store the same bytes under the same name
         os.link(target, path)

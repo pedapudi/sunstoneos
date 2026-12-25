@@ -60,6 +60,26 @@ waits and prints `result.json`'s path (`--no-wait` returns immediately). Pass
 pass/fail in the exit code. `status` shows active, queued and the last 20
 completed entries per port, while `ledger.jsonl` appends every state transition.
 
+### Retain board evidence
+
+Queued development runs stage upload segments, the bench volume and
+readbacks in RAM when space permits. A clean return saves their sizes,
+addresses and hashes in `run/transfers.json`. Verification still compares
+the uploaded bytes or their digests. The runner keeps the original image,
+inputs, measurements and device state. It saves transfer files on failure.
+If that copy fails, `transfer_error` identifies the RAM directory.
+
+Use `--keep-transfers` when you need the files even after a crash.
+Direct runs, storage writes, DRAM preservation and card recovery already
+use disk. A host reboot loses any remaining RAM files.
+
+For older runs, review `python3 tools/board_image_store.py compact`.
+Add `--keep ID` for each investigation in progress. Repeat the command
+with the same exclusions and `--apply --expect DIGEST` using the printed
+digest. The queue must be idle. The tool retains recent history, failed
+predictions and probes. It records hashes and sizes before removing
+generated copies and matching readbacks.
+
 ### Time budget in the hypothesis
 
 State a worked time budget in each hypothesis using worst measured stage times

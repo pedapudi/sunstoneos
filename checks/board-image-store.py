@@ -172,12 +172,13 @@ def main():
 
     # place: a submission and a run hold the image as links to one stored file, written once.
     placed = out / 'place'
-    fourth = b'\x7fELF' + b'\x04' * 30000
+    fourth = b'\x7fELF' + bytes(256 * 1024 - 5) + b'X' + bytes(128 * 1024)
     for name in ('one/image.elf', 'one/run/image.elf', 'two/image.elf'):
         (placed / name).parent.mkdir(parents=True, exist_ok=True)
         value = store.place(placed / name, fourth, placed / 'images')
     stored = placed / 'images' / (value + '.elf')
     assert value == hashlib.sha256(fourth).hexdigest() and stored.stat().st_nlink == 4, stored.stat().st_nlink
+    assert stored.read_bytes() == fourth  # Both the interior hole and trailing zeros matter.
     assert all(os.path.samefile(placed / name, stored) for name in ('one/image.elf', 'one/run/image.elf', 'two/image.elf'))
     assert stored.stat().st_mode & 0o777 == 0o444 and sorted(p.name for p in (placed / 'images').iterdir()) == [stored.name]
     try:
