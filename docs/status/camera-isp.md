@@ -44,21 +44,11 @@ do not establish whether metering works. The runs kept only statistics.
 and `1798132596513239814-5ad82864`.
 
 On 3-3, [live controls](../camera.md#live-ov5647-exposure-and-gain)
-changed exposure and gain during one VGA stream. The sensor reported
-500 lines at 2× after frame two, 250 lines at 8× after frame five and
-automatic mode at 502 lines and 2× after frame eight. All eight frames
-arrived in order with no drops. The [record](../evidence/camera-isp.jsonl)
-`1798144859410903017-3d3d3493` covers register readback and clean shutdown.
-The [in-place brightness check](../evidence/camera-isp.jsonl)
-`1798174178879297359-96042c6a` reproduced the readbacks without drops.
-The mean fell from 13.658 to 12.716 out of 1,023 between frames one and
-five. With [eight frames per setting](../evidence/camera-isp.jsonl),
-automatic gain reached 15.5×. The means stayed near black at both manual
-settings and in automatic mode. All 24 frames arrived in order. Capture
-kept statistics only. In run `1798180737597169087-cb56933e`, the brightest
-80 × 80 tile averaged 14.83, 14.01 and 14.46 out of 1,023 at the three
-readbacks. No sample exceeded 44. A controlled change in lighting remains
-necessary to assess optical response.
+changed exposure and gain and restored automatic mode during a VGA stream.
+[Register readback and frame delivery](../evidence/camera-isp.jsonl)
+passed. The owner reported a dark room after the latest capture. The low
+RAW10 values fit that condition. The light level during capture was
+unmeasured, so the sensor's response to a brighter scene remains open.
 
 The [preview conversion](../camera.md) maps each 2 × 2 Bayer cell to one
 linear XRGB8888 pixel. The host converted the recorded VGA sensor bars

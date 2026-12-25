@@ -11,19 +11,19 @@ These nominal rates follow from the source and the configured 1,000 Hz tick in
 [`FreeRTOSConfig.h`](../../include/FreeRTOSConfig.h). They are not board
 measurements. Idle means no request, transition or shutdown is pending. The
 Type-C and GPIO power tasks touch no hardware before the USB host service opens.
-Active I2C yields can add runnable passes beyond the timeout wakes below.
+Active transfers can add byte waits or runnable passes beyond these rates.
 
 | Task and live function | Current wait | Nominal timeout wakes per second |
 | --- | --- | --- |
 | PMIC, `pmic()` | `ulTaskNotifyTake()` with the delay from `a733_power_service_step()` | 2 from the 500 ms idle cap. |
 | USB0, `board_usb0_task()` (OS) | Controller interrupt, notifications and, during startup, a platform register hold ([below](#usb0-device-owner)) | 0 with an idle host. |
-| Type-C, `typec()` (OS) | PL9 interrupt, notifications and the provider's next deadline ([below](#type-c-and-gpio-power)); `taskYIELD()` during a transfer | 0 with an empty port; 200 while a sink is attached. |
-| GPIO power, `power()` (OS) | PL9 interrupt, notifications and the earlier lease expiry | 0 with an empty port; 200 while a sink is attached. |
+| Type-C, `typec()` (OS) | PL9 interrupt, notifications and the provider's next deadline ([below](#type-c-and-gpio-power)) | 0 with an empty port, nominally 200 during attached monitoring. |
+| GPIO power, `power()` (OS) | Notifications and the earlier lease expiry | 0 with an empty port. Attached timing depends on lease renewal. |
 | Supervisor, `supervise()` | Precise 20 ms deadlines | 50. |
 
-The supervisor's [precise 20 ms cadence](supervisor-events.md) checks admission
-and return progress, and drives watchdog supervision. It retains 50 timer events
-per second. Reducing this rate requires a separate supervision-policy change.
+The [supervisor](supervisor-events.md) checks admission, return progress
+and watchdog health every 20 ms. Reducing this rate requires a separate
+supervision policy change.
 
 ## Where these owners run
 
@@ -85,7 +85,8 @@ by `a733_pmic_bind_service()`. Power-domain row requests notify the same task;
 row completion and supply changes invoke registered consumer wake callbacks.
 The native notifier is `notify()` in
 [`a733_power_domains_native.c`](../../drivers/power/a733_power_domains_native.c).
-The OS patch also calls the SD readiness subscriber after publishing PMIC ready.
+The PMIC task checks for a weak `os_sd_pmic_ready` hook on readiness.
+The native SD binding polls the flag during open and supplies no hook.
 
 Active waits still spin. `advance()` polls PCK status for up to the provisional
 `A733_POWER_PCK_SPIN_US` value of 50 µs after a command. Later service steps check
@@ -115,8 +116,8 @@ waits for (`wait_irq`). The OS tasks
 
 - **The FUSB302 interrupt.** INT_N is PL9, an EINT at level low, as the vendor
   tree's `fusb302` node declares. GPIOL raises one level line, r_pio GIC SPI
-  198, INTID 230. The handler masks the line and notifies both tasks. Before a
-  wait with `wait_irq`, the provider clears PL9's pending bit
+  198, INTID 230. The handler masks the line and notifies the provider.
+  Before a wait with `wait_irq`, the provider clears PL9's pending bit
   (`a733_typec_native_irq_arm()`) and rearms the line. A level still low latches
   again at once, so the rearm delivers it.
   A busy pin manager or ledger postpones the wait by 50 µs at a time, without a
@@ -139,7 +140,7 @@ The provider waits as follows:
 | DEBOUNCE | The end of the 120 ms window; I_COMP_CHNG latches while masked, so one read then finds a change at any time in it. |
 | RISE | STATUS0 every 5 ms until VBUSOK, inside the 10 ms progress lease that each read renews. |
 | REOFF | VBUS low after a failed rise, measured every 5 ms for at most 650 ms. |
-| MONITOR | The next 5 ms status refresh, or INT_N. Consumers hold a 10 ms freshness lease. |
+| MONITOR | Publish every 5 ms or on INT_N. With INT_N high, reread status every 50 ms. Consumers hold a 10 ms lease. |
 | VBUS command pending | The GPIO task's answer, or the 5 ms command bound. |
 | PREPARE | 1 ms rechecks: clock, rail and PMIC requests publish no completion to this task. |
 | Busy lock or publication | 50 µs. |
@@ -165,10 +166,12 @@ description sets it. The board hands the bank-L EINT to the pin manager. A board
 
 [`a733-typec-native.py`](../../checks/a733-typec-native.py) runs the native
 provider against a modeled FUSB302, TWI and pin controller, under a model of the
-OS loop. In 100 ms of attached monitoring each task wakes 20 times, with 20
-status refreshes. With an empty port neither task wakes. A restored one-tick
-loop wakes the GPIO task 99 times in each case, which shows the count sees a
-poll.
+OS loop. For 100 ms of attached monitoring the model allows 21 timed
+wakes per task, including one for the initial phase. It counts bus reads
+separately. The [provider](../../drivers/usb/a733_typec.c) can renew its
+publication from the pin level between reads. An empty port requires zero
+timed wakes. The test restores a one-tick poll to check that it exceeds the
+limit.
 
 The USB2 host task had the same gap before its controller starts. While its
 platform waits in ATTACH for the provider's first publication,

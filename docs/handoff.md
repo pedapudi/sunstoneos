@@ -16,6 +16,7 @@ The JPEG matched the standalone output.
 without disturbing the destination padding. Image quality, external timing
 and fault recovery still need work.
 [Engineering review and priorities](reviews/robotics-and-inference.md) ·
+[Wakeup audit](reviews/avoidable-wakeups.md) ·
 [Device and software constraints](reviews/device-constraints.md) ·
 [Hardware inventory](hardware.md) · [Accepted goal](goal.md)
 
@@ -102,11 +103,9 @@ previously heated in a different orientation. Disconnect power before
 handling either socket. Sensor color bars fill the ten-bit range.
 [Live controls](camera.md#live-ov5647-exposure-and-gain) changed manual
 exposure and gain and restored automatic mode during one VGA stream
-without dropping frames. The RAW10 mean stayed near black even when
-the product of exposure and gain doubled. Eight frames per setting
-let automatic gain reach 15.5×. The brightest 80 × 80 tile at any of the
-three readbacks averaged 14.83 out of 1,023. Compare a fixed target under
-two measured light levels before changing the exposure algorithm.
+without dropping frames. The owner reported a dark room after the run.
+The low [RAW10 values](status/camera-isp.md) fit those conditions. Compare
+a fixed target at two known light levels before changing exposure control.
 [Live vision](../apps/vision-control/README.md#use-cam1)
 selects automatic exposure with `csi` and fixed exposure with `fix`.
 
