@@ -99,6 +99,9 @@ handoff alone requires no extra gate.
   under `~/.cache/sunstoneos/build/`. For ordinary edits, use
   `cmake --build BUILD --target TARGET` in the same compatible directory.
   Isolate concurrent writers, incompatible configurations and clean builds.
+  For a [one-off ELF](docs/os-image.md#build-an-os-image), use
+  `tools/configure.py --once SRC PATH/TARGET.elf -D...` to release the build
+  tree on exit. Keep the ELF until the board runner freezes it at submission.
 - The [gate](docs/validation.md#select-the-integration-gate-explicitly) owns
   its build slots and temporary storage. Give each run a fresh evidence
   label. Leave space checks and scratch allocation to the tools.

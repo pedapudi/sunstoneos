@@ -86,7 +86,8 @@ def main():
     import image_dependencies as dependencies
     configure = load('configure_check_tool', ROOT / 'tools/configure.py')
     lock = json.loads((ROOT / 'sources.lock.json').read_text())
-    cache, source = out / 'cache', out / 'src'
+    home = out / 'home'
+    cache, source = home / '.cache/sunstoneos', out / 'src'
     sources, stacks, host = cache / 'sources', cache / 'sources/radio/stacks', cache / 'host'
     toolchain = host / lock['aarch64-newlib-toolchain']['directory']
     layout = {'freertos': sources / lock['freertos']['directory'], 'tinyusb': sources / lock['tinyusb']['directory'],
@@ -104,6 +105,27 @@ def main():
     passed = []
     check_registration(configure, cache, source, out / 'registration')
     passed.append('CMake resolves only selected or explicit checkouts across cached configurations')
+    # A one-off image must outlive its build tree. Capture the actual tree path
+    # in the stand-in image so the test also checks cleanup after a failed build.
+    with (source / 'CMakeLists.txt').open('a') as cmake:
+        cmake.write("""
+file(WRITE "${CMAKE_BINARY_DIR}/demo.elf" "${CMAKE_BINARY_DIR}")
+add_custom_target(demo COMMAND "${CMAKE_COMMAND}" -E copy demo.elf "${CMAKE_SOURCE_DIR}/last-tree"
+                       COMMAND "${CMAKE_COMMAND}" -E ${finish})
+""")
+    env = dict(os.environ, HOME=str(home.resolve()), SUNSTONE_HOST_SPACE='off')
+    for finish in ('false', 'true'):
+        image = out / finish / 'demo.elf'
+        once = [sys.executable, '-B', str(ROOT / 'tools/configure.py'), '--once', str(source), str(image),
+                '-DCMAKE_TOOLCHAIN_FILE=', '-Dfinish=' + finish]
+        done = subprocess.run(once, capture_output=True, text=True, env=env)
+        assert bool(done.returncode) == (finish == 'false'), (done.stdout, done.stderr)
+        tree = (source / 'last-tree').read_text()
+        assert not Path(tree).exists() and image.exists() == (finish == 'true')
+    assert image.read_text() == tree and list(image.parent.iterdir()) == [image]
+    done = subprocess.run(once, capture_output=True, text=True, env=env)
+    assert done.returncode and 'already exists' in done.stderr and image.read_text() == tree
+    passed.append('one-off builds publish only a successful image, refuse replacement and release both trees')
     # paths
     command = configure.command(source, out / 'build', ['-DSUNSTONE_A733_OS=ON', '-G', 'Ninja'], cache)
     assert command[:5] == ['cmake', '-S', str(source), '-B', str(out / 'build')] and command[-3:] == ['-DSUNSTONE_A733_OS=ON', '-G', 'Ninja'], command

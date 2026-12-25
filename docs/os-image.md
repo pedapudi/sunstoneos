@@ -35,7 +35,19 @@ to restore automatic selection from `apps/<name>/source.json`.
 Run these commands from the repository root. `tools/configure.py` supplies
 the pinned compiler, linker, and source dependency paths from
 `~/.cache/sunstoneos/`. Keep one build directory per image configuration
-under the cache.
+under the cache for repeated edits.
+
+For a single build, set `out` to a directory where the target ELF does not
+already exist. `--once` builds that target and exports only the ELF.
+It removes the temporary build tree after success or failure. The tree
+uses RAM when available and falls back to disk.
+
+```sh
+"$HOME/.cache/sunstoneos/venv/bin/python3" -B tools/configure.py --once . \
+  "${out:?}/sunstone-a733-os-hello.elf" -DSUNSTONE_A733_OS=ON -DSUNSTONE_APPLICATION=hello-compute
+```
+
+Keep a persistent build for incremental work or to inspect link reports.
 
 ```sh
 build="$HOME/.cache/sunstoneos/build/os-examples"
