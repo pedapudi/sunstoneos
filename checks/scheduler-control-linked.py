@@ -74,6 +74,8 @@ CHECK_INPUTS = ['checks/result_cache.py', 'tools/qemu-critical-path.c', 'tools/q
                 'checks/scheduler-partitioned-qemu-config/FreeRTOSConfig.h',
                 'checks/scheduler-precise-qemu.c', 'checks/scheduler-admission-qemu.c',
                 'checks/scheduler-idle-timer-qemu.c', 'checks/scheduler-slice-qemu.c', 'checks/scheduler-lend-qemu.c',
+                'checks/npu-idle-queue-qemu.c', 'drivers/npu/npu_runtime_queue.c', 'drivers/npu/npu_queue.c',
+                'drivers/npu/npu_idle.c', 'runtime/npu_app_queue.c', 'include/npu_runtime_queue.h', 'include/sunstone_deadline.h',
                 'include/os_priority_order.h', 'platform/qemu-smp/platform.c', 'patches/freertos-smp-privileged.patch',
                 'runtime/deadline.c', 'platform/qemu-smp/deadline.c',
                 'checks/scheduler-objects-qemu.c', 'checks/scheduler-yield-qemu.c']

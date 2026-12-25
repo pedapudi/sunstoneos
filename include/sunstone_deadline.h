@@ -78,4 +78,8 @@ void sunstone_deadline_kick(void);
 void sunstone_deadline_program(uint64_t absolute_us);
 void sunstone_deadline_rearm(void);
 void sunstone_deadline_irq(void);
+/* One device alarm per local timer. Arm or cancel (UINT64_MAX) at EL1
+ * with local IRQs masked. The callback runs once in the timer ISR and
+ * can rearm. Returns zero on a CPU without a local one-shot timer. */
+int ss_kernel_device_alarm(uint64_t counter, void (*expire)(void *), void *cookie);
 #endif
