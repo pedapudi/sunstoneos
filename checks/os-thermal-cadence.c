@@ -23,6 +23,7 @@ static uint64_t read_delay;
 #define model_time host_time_us()
 static unsigned reads, clocks, failures, valid_mask, read_fault, hw_stops;
 static int rearm_ok;
+static uint32_t distributor;
 static int32_t temperature;
 static uint32_t reg_ths_en, reg_ths_intc, reg_ths_shut, reg_ths_alarm, reg_ccu_fe4, reg_ccu_fc0;
 
@@ -42,7 +43,7 @@ int board_live(void *v) { (void)v; return 1; }
 uint32_t board_live_refusal(void) { return 0; }
 int os_stop_requested(void) { return 0; }
 int os_stop_critical(uint32_t site, uint32_t value, const void *caller)
-{ (void)site; (void)value; (void)caller; return 0; }
+{ (void)site; (void)value; (void)caller; return stop_masked && !hw_stops; }
 unsigned os_application_activity_generation(void) { return 7; }
 static int failure_wake_pending;
 void os_service_absent(enum os_service s) { assert(s == OS_SERVICE_THERMAL); failure_wake_pending = 1; }
@@ -148,6 +149,7 @@ int cadence_control(unsigned op, uint64_t at, uint64_t value)
         stop_masked = 0;
         npu_allow = npu_stop = npu_changes = 0;
         npu_until = 0;
+        atomic_store_explicit(&thermal_quiesce.result, OS_QUIESCE_PENDING, memory_order_relaxed);
         atomic_store_explicit(&thermal_quiesce.fault_state, 0, memory_order_relaxed);
         thermal_quiesce.visited = 0;
         clock_busy = 0; reads = clocks = failures = read_fault = hw_stops = 0;
@@ -188,6 +190,12 @@ int cadence_control(unsigned op, uint64_t at, uint64_t value)
     else if (op == 13) clock_busy = (unsigned)value;
     else if (op == 14) { rearm_ok = 0; thermal.masked = 1; }
     else if (op == 15) read_fault = (unsigned)value;
+    else if (op == 19) {
+        thermal.irq.distributor = (uintptr_t)&distributor;
+        thermal_stop_step();
+        result = thermal.critical_close && hw_stops == 1 && thermal.masked &&
+            os_quiesce_result(&thermal_quiesce) == OS_QUIESCE_DONE;
+    }
     else if (op == 17) {
         thermal.hw_fault = 1;
         thermal.fault_site = (uint32_t)value;
@@ -204,8 +212,8 @@ int cadence_control(unsigned op, uint64_t at, uint64_t value)
     cadence_state[8] = (uint64_t)os_thermal_throttled();
     cadence_state[9] = thermal.next_read; cadence_state[10] = thermal_record_origin_us;
     cadence_state[11] = model_time;
-    if (os_quiesce_requested(&thermal_quiesce) || os_quiesce_result(&thermal_quiesce) != OS_QUIESCE_PENDING ||
-        atomic_load_explicit(&thermal_stop_authorized, memory_order_acquire)) abort();
+    if (op != 19 && (os_quiesce_requested(&thermal_quiesce) || os_quiesce_result(&thermal_quiesce) != OS_QUIESCE_PENDING ||
+        atomic_load_explicit(&thermal_stop_authorized, memory_order_acquire))) abort();
     return result;
 }
 

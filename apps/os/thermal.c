@@ -591,36 +591,11 @@ static uint64_t policy_deadline(void)
     return admission_end() + (thermal.policy.stale ? A733_THERMAL_LOST_US - A733_THERMAL_STALE_US : 0);
 }
 
-/* Owner task only. 1 after a completed bounded step, -1 once failed. */
-static int step(void)
+static int sample_sensors(int closing)
 {
-    if (thermal.critical_close) {
-        if (!mask() || !live() || os_cpu_clock_step(&thermal.policy) < 0) return fault();
-        return 1;
-    }
-    if (!owner() && !thermal.retaining) {
-        thermal.critical_word = thermal.hw_fault ? 0 : lost_liveness();
-        cancel();
-        thermal.retaining = 1;
-    }
-    if (thermal.retaining) { (void)mask(); return -1; }
-    if (!thermal.active) {
-        if (!ths_start()) return fault();
-        uint64_t t;
-        if (!a733_counter_clock_now(&providers.shared.counter, &t) ||
-            !a733_thermal_policy_init(&thermal.policy, t, policy, &thermal) ||
-            !a733_thermal_policy_cpu_limit(&thermal.policy, thermal.cpu_critical_millicelsius))
-            return fault();
-#ifdef SUNSTONE_THERMAL_PERF_PASSIVE_MC
-        if (!a733_thermal_policy_cpu_passive(&thermal.policy, SUNSTONE_THERMAL_PERF_PASSIVE_MC))
-            return fault();
-#endif
-        thermal.active = 1;
-        return 1;
-    }
     unsigned notified = atomic_exchange_explicit(&thermal.pending, 0, memory_order_acq_rel);
     uint64_t n = a733_smp_counter() / 24;
-    int read = notified || n >= thermal.next_read;
+    int read = closing || notified || n >= thermal.next_read;
     if (read || n >= policy_deadline()) {
         struct a733_thermal_sample sample;
         enum a733_thermal_result r = A733_THERMAL_AGAIN;
@@ -648,12 +623,45 @@ static int step(void)
         record_reading(t, level);
         if (thermal.hw_fault) { thermal.critical_word = 0; return fault(); }
         if (level == A733_THERMAL_CRITICAL) return critical();
+        if (closing) return 1;
         publish_load(level);
         /* Passive throttling admits work. Staleness suspends admission until
          * all channels recover, keeping the original deadline for the NPU watchdog. */
         OS_WITH_NPU(os_npu_thermal(thermal.policy.seen == THS_MASK && !thermal.policy.stale, 0,
             admission_end(), t, OS_NPU_STOP_THERMAL_LEVEL);)
     }
+    return 1;
+}
+
+/* Owner task only. 1 after a completed bounded step, -1 once failed. */
+static int step(void)
+{
+    if (thermal.critical_close) {
+        if (!mask() || !live() || os_cpu_clock_step(&thermal.policy) < 0) return fault();
+        return 1;
+    }
+    if (!owner() && !thermal.retaining) {
+        thermal.critical_word = thermal.hw_fault ? 0 : lost_liveness();
+        cancel();
+        thermal.retaining = 1;
+    }
+    if (thermal.retaining) { (void)mask(); return -1; }
+    if (!thermal.active) {
+        if (!ths_start()) return fault();
+        uint64_t t;
+        if (!a733_counter_clock_now(&providers.shared.counter, &t) ||
+            !a733_thermal_policy_init(&thermal.policy, t, policy, &thermal) ||
+            !a733_thermal_policy_cpu_limit(&thermal.policy, thermal.cpu_critical_millicelsius))
+            return fault();
+#ifdef SUNSTONE_THERMAL_PERF_PASSIVE_MC
+        if (!a733_thermal_policy_cpu_passive(&thermal.policy, SUNSTONE_THERMAL_PERF_PASSIVE_MC))
+            return fault();
+#endif
+        thermal.active = 1;
+        return 1;
+    }
+    int result = sample_sensors(0);
+    if (result < 0 || thermal.critical_close) return result;
     if (!rearm()) return fault();
     /* Snapshot the cached policy at its own 125 ms deadline, including passes with no THS read. */
     record_reading(a733_smp_counter() / 24, a733_thermal_policy_level(&thermal.policy));
@@ -683,6 +691,9 @@ static void thermal_stop_step(void)
     if (!live()) { cancel(); return; }
     if (!stop_masked) { if (!mask()) { cancel(); return; } stop_masked = 1; return; }
     if (*(volatile uint32_t *)(uintptr_t)thermal.irq.distributor & (UINT32_C(1) << 31)) return;
+    /* The stop request can overtake an IRQ. Check the last available conversion
+     * after masking so a critical reading still supersedes a card reboot. */
+    if (thermal.policy.initialized && !thermal.critical_close && sample_sensors(1) < 0) return;
     if (!ths_stop() || !live()) { cancel(); return; }
     sunstone_crumb(SUNSTONE_CRUMB_THERMAL_DONE, 0);
     os_quiesce_complete(&thermal_quiesce);

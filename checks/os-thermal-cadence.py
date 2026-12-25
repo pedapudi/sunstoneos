@@ -257,6 +257,13 @@ for at,label in ((6000001,'at-deadline'),(6025000,'before-late-recovery')):
     assert step(m,at)==0xffffffff and m.status()[5]==1
     assert m.call(16,at)>>24==0xc2 and m.status()[:2]==(3,4)
     cases.append('lost-sensor-stop-'+label)
+# Reboot masks the SPI before the next periodic read. A pending hot conversion
+# must request a critical stop before shutdown, without rearming or clock work.
+m.call(0,1000000);step(m,1000000)
+m.call(11,1000100);assert m.call(19,1000100)==0
+m.call(5,1000200,110000)
+assert m.call(19,1000200)==1 and m.state()[2:5]==(2,1,0) and m.status()[5]==1
+cases.append('critical-reading-during-sensor-shutdown')
 controls={}
 if not a.no_control:
     # Negative control: a read that restarts the 25 ms sensor period from its own completion
@@ -270,5 +277,5 @@ if not a.no_control:
 (a.output/'result.json').write_text(json.dumps(dict(passed=True,cases=cases,negative_controls=controls,
     period_us=125000,lateness_us=2001,source_sha256=hashlib.sha256((ROOT/'apps/os/thermal.c').read_bytes()).hexdigest(),
     quiesce_sha256=hashlib.sha256((ROOT/'apps/os/quiesce.c').read_bytes()).hexdigest(),
-    limits='Normal operation without a return claim; modeled device/task boundaries; actual owner, policy, registry, writer and v2 classifier.'),indent=2)+'\n')
+    limits='Modeled device, task and stop request boundaries; actual owner, policy, registry, writer and v2 classifier.'),indent=2)+'\n')
 print('PASS thermal cadence:',len(cases),'cases')
