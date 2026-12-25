@@ -25,7 +25,7 @@ WAITS = ('ulTaskGenericNotifyTake', 'xQueueReceive', 'sunstone_deadline_wait_unt
 TYPES = {'pvr_gpu_service', 'pvr_gpu_service_config', 'pvr_gpu_service_client',
          'pvr_compute_queue', 'pvr_compute_queue_client', 'pvr_compute_fast', 'pvr_compute_fast_entry', 'pvr_gpu_start_ops',
          'fast_call', 'pvr_gpu_service_reply', 'pvr_gpu_service_request',
-         'pvr_gpu_start', 'pvr_gpu_start_step', 'a733_gpu_wait', 'a733_gpu_backend',
+         'pvr_gpu_start', 'pvr_gpu_start_step', 'pvr_gpu_stop', 'a733_gpu_wait', 'a733_gpu_backend',
          'a733_gpu_platform', 'a733_gpu_power'}
 
 
@@ -137,7 +137,7 @@ def run(image_path, case):
         set_field(*submitter_fields, 'completions', 0x8801)
         set_field(*pending_fields, 'pending', 1, 4)
         set_field(service, 'pvr_gpu_service', 'event_phase', enums['PVR_GPU_SERVICE_READY'], 4)
-    lifecycle_case = case in ('worker-start-wait', 'lifecycle-retry-overhead', 'platform-retry-overhead')
+    lifecycle_case = case in ('worker-start-wait', 'lifecycle-retry-overhead', 'recovery-stop-retry', 'platform-retry-overhead')
     if lifecycle_case:
         set_field(service, 'pvr_gpu_service', 'phase', enums['PVR_GPU_SERVICE_STARTING'], 4)
         set_field(service, 'pvr_gpu_service', 'deadline', 12345)
@@ -152,6 +152,13 @@ def run(image_path, case):
         if case == 'lifecycle-retry-overhead':
             wait = field(start, 'pvr_gpu_start', 'wait')
             set_field(wait, 'a733_gpu_wait', 'next_wait_us', 90)
+            set_field(wait, 'a733_gpu_wait', 'kind', 1, 4)
+        elif case == 'recovery-stop-retry':
+            set_field(service, 'pvr_gpu_service', 'phase', enums['PVR_GPU_SERVICE_RECOVERING'], 4)
+            stop = field(service, 'pvr_gpu_service', 'stop')
+            set_field(stop, 'pvr_gpu_stop', 'deadline', 12345)
+            wait = field(stop, 'pvr_gpu_stop', 'wait')
+            set_field(wait, 'a733_gpu_wait', 'next_wait_us', 150)
             set_field(wait, 'a733_gpu_wait', 'kind', 1, 4)
         elif case == 'platform-retry-overhead':
             set_field(service, 'pvr_gpu_service', 'phase', enums['PVR_GPU_SERVICE_ENABLING'], 4)
@@ -342,7 +349,7 @@ def run(image_path, case):
                 else:
                     ret(1)
             elif lifecycle_case:
-                assert args[0] == 150, ('mature retry did not release the CPU', state)
+                assert args[0] == 150, (case, 'wrong controller retry deadline', state)
                 uc.emu_stop()
             elif direct_case:
                 assert args[0] == 12345, ('absolute deadline rounded to a tick', args)
@@ -492,7 +499,7 @@ def main():
                                               'shutdown-lock-expiry', 'shutdown-lock-timer-error',
                                               'before-arm', 'during-arm', 'expiry', 'direct-during-arm', 'direct-expiry', 'subtick-close', 'close-performance-busy',
                                               'client-notify-phase', 'direct-wait-refused', 'close-wait-refused',
-                                              'worker-start-wait', 'lifecycle-retry-overhead', 'platform-retry-overhead', 'cpu-work')]
+                                              'worker-start-wait', 'lifecycle-retry-overhead', 'recovery-stop-retry', 'platform-retry-overhead', 'cpu-work')]
     baseline = None
     if args.baseline_image:
         try:

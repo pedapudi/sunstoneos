@@ -1147,6 +1147,11 @@ static uint64_t progress(const struct pvr_gpu_service *s)
         hash = (hash ^ values[i]) * UINT64_C(0x100000001b3);
     return hash;
 }
+#ifdef SUNSTONE_A733_OS
+/* Recovery skips the firmware acknowledgement but polls the same idle registers. */
+static int stopping(const struct pvr_gpu_service *s)
+{ return s->phase == PVR_GPU_SERVICE_STOPPING || s->phase == PVR_GPU_SERVICE_RECOVERING; }
+#endif
 /* Return 1 when the step progressed and another may follow at once. OPEN
  * preparation performs CPU-only work and never wait on the GPU. */
 static int step_locked(struct pvr_gpu_service *s)
@@ -1166,7 +1171,7 @@ static int step_locked(struct pvr_gpu_service *s)
         return 1;
 #ifdef SUNSTONE_A733_OS
     if((s->phase==PVR_GPU_SERVICE_STARTING && s->start.wait.next_wait_us) ||
-       (s->phase==PVR_GPU_SERVICE_STOPPING && s->stop.wait.next_wait_us))return 0;
+       (stopping(s) && s->stop.wait.next_wait_us))return 0;
 #endif
     /* The next slot wake, interrupt or backup poll advances an idle queue. */
     if (phase == PVR_GPU_SERVICE_READY && s->phase == PVR_GPU_SERVICE_READY &&
@@ -1321,7 +1326,7 @@ static uint64_t wait_deadline(struct pvr_gpu_service *s)
         if (s->deadline < end) end = s->deadline;
         uint64_t pending = 0;
         if (s->phase == PVR_GPU_SERVICE_STARTING) pending = a733_gpu_wait_until(&s->start.wait, now, s->start.deadline);
-        else if (s->phase == PVR_GPU_SERVICE_STOPPING) pending = a733_gpu_wait_until(&s->stop.wait, now, s->stop.deadline);
+        else if (stopping(s)) pending = a733_gpu_wait_until(&s->stop.wait, now, s->stop.deadline);
         if (!pending && s->config.next_wait) pending = s->config.next_wait(s->config.context, now);
         if (pending) return pending < end ? pending : end;
         return now + GPU_LIFECYCLE_RETRY_US < end ? now + GPU_LIFECYCLE_RETRY_US : end;
