@@ -728,11 +728,9 @@ static enum a733_mmc_platform_result drive_platform(uint64_t deadline, uint32_t 
     return d.r;
 }
 static int hw_live(void) { return !media_retired() && board_live(NULL); }
-/* ACMD13 in the owner task, as a read: complete with poll and take like any other request. The unit is read from AU_SIZE
- * when the card is on the 3.3 V bus modes (this image runs profile 2: high speed, 3.3 V, so no UHS-I mode), and from
- * UHS_AU_SIZE when it signals at 1.8 V, which is the condition for a UHS-I bus speed mode (SD Physical Layer 9.10,
- * section 4.10.2.9). */
-static int hw_allocation_unit(uint32_t *sectors)
+/* SD Status (SD Physical Layer 9.10, section 4.10.2.9). FAT32 splits writes at the active
+ * mode's allocation unit. Boot slots must stay separate across changes of bus mode. */
+static int hw_allocation_unit(uint32_t *sectors, uint32_t *boot_unit)
 {
     static uint8_t status[SUNXI_MMC_SD_STATUS_BYTES] __attribute__((aligned(64)));
     if (media_retired()) return 0;
@@ -750,7 +748,9 @@ static int hw_allocation_unit(uint32_t *sectors)
         r=a733_mmc_platform_take(&platform,&result,sd_deadline(deadline));
     } while(r==A733_MMC_BUSY);
     if (r != A733_MMC_READY || result.error != SUNXI_MMC_OK || result.received != SUNXI_MMC_SD_STATUS_BYTES) return DIAG(36, PLATX(r));
-    *sectors = sunxi_mmc_au_sectors(status, platform.core.card.signal_1v8 != 0);
+    const uint32_t au = sunxi_mmc_au_sectors(status, 0), uhs = sunxi_mmc_au_sectors(status, 1);
+    *sectors = platform.core.card.signal_1v8 ? uhs : au;
+    *boot_unit = au > uhs ? au : uhs;
     return 1;
 }
 /* Bind the write path to the card's fence. The blob is copied into this unit's memory first. The checks are the bounds

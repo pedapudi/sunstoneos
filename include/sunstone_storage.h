@@ -12,6 +12,7 @@
  * a negated errno value; -ENODEV means there is no mounted volume. Each call waits for the startup mount first. */
 #include <stddef.h>
 #include <stdint.h>
+#include "a733_card_layout.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -109,16 +110,17 @@ int ss_card_open(void *region, size_t bytes, struct fwr_device *device);
  * 0 on refusal or failure. */
 struct fat32_device;
 int ss_card_open_read_only(struct fat32_device *device, uint32_t cid[4], uint32_t minimum, uint32_t *limit);
-/* A boot update, after ss_card_open: begin opens one target's window, SS_CARD_SLOT_A, SS_CARD_SLOT_B or SS_CARD_MONITOR (the
- * TOC1 package with stage 2): its header sector (8192, 16384 or 32800) and the payload extent [first, first + sectors),
- * which must lie in the slots' area 40960..139263 or, for the monitor, 32801..40959. write writes whole sectors inside that
- * window and nothing else; end closes it. Sector 0 and the first stage at sector 16 are never opened. The boot chain
+/* Largest allocation unit in sectors after ss_card_open, or zero if unknown or unopened.
+ * Use it with a733_card_header and a733_card_payload_valid to select a boot layout. */
+uint32_t ss_card_boot_unit(void);
+/* A boot update opens one target's header and the extent [first, first + sectors) in its payload area.
+ * Unknown or unsupported geometry disables boot updates. ss_card_boot_write accepts whole sectors inside
+ * the window. ss_card_boot_end closes it. Sector 0 and the first stage at sector 16 are never opened. The boot chain
  * stays recoverable only if the caller writes each header sector last (docs/designs/card-boot.md, "Writing and removing
  * the first stage"); apps/card-install does. Each returns 1 on success, 0 otherwise. */
 #define SS_CARD_SLOT_A 0u
 #define SS_CARD_SLOT_B 1u
 #define SS_CARD_MONITOR 2u
-#define SS_CARD_HEADERS {UINT64_C(8192), UINT64_C(16384), UINT64_C(32800)}   /* each target's header sector, in target order */
 int ss_card_boot_begin(unsigned target, uint64_t first, uint64_t sectors);
 int ss_card_boot_write(uint64_t sector, uint32_t count, const void *data);
 int ss_card_boot_end(void);

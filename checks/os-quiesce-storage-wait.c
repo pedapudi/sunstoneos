@@ -120,7 +120,12 @@ enum a733_mmc_platform_result a733_mmc_platform_write_dma(struct a733_mmc_platfo
     return A733_MMC_PENDING;
 }
 enum a733_mmc_platform_result a733_mmc_platform_sd_status(struct a733_mmc_platform *p,uint8_t *b,uint64_t d)
-{(void)p;(void)b;before_hardware(d);++starts;return A733_MMC_PENDING;}
+{
+    before_hardware(d);++starts;
+    b[10]=p->core.card.signal_1v8 ? 0xa0 : 0x90;
+    b[14]=p->core.card.signal_1v8 ? 9 : 10;
+    return A733_MMC_PENDING;
+}
 enum a733_mmc_platform_result a733_mmc_platform_read(struct a733_mmc_platform *p,uint64_t sector,
     uint32_t blocks,uint8_t *buffer,size_t bytes,uint64_t deadline)
 {
@@ -150,6 +155,7 @@ enum a733_mmc_platform_result a733_mmc_platform_poll(struct a733_mmc_platform *p
         p->core.result.submitted=SUNXI_MMC_BLOCK_BYTES;
         return A733_MMC_COMPLETE;
     }
+    if(scenario==32)return A733_MMC_COMPLETE;
     if(scenario>=22 && close_calls){
         /* Only the platform's identification drain can still be polled.
          * The next class publishes a later deadline while the poll runs. */
@@ -206,7 +212,7 @@ enum a733_mmc_platform_result a733_mmc_platform_take(struct a733_mmc_platform *p
         return A733_MMC_BUSY;
     }
     if(scenario==5){requested=1;closing=1000;clock_us+=200;return A733_MMC_BUSY;}
-    r->error=SUNXI_MMC_OK;r->confirmed_blocks=1;r->received=(size_t)last_count*512;
+    r->error=SUNXI_MMC_OK;r->confirmed_blocks=1;r->received=scenario==32?SUNXI_MMC_SD_STATUS_BYTES:(size_t)last_count*512;
     return A733_MMC_READY;
 }
 enum a733_mmc_platform_result a733_mmc_platform_recover(struct a733_mmc_platform *p,uint64_t d)
@@ -309,7 +315,15 @@ int main(int argc,char **argv)
     assert(argc==2);scenario=atoi(argv[1]);
     static uint8_t payload[512] __attribute__((aligned(64)));
     if(scenario==2||scenario==6||scenario==7||scenario==8){requested=1;closing=scenario==8?0:1000;}
-    if(scenario>=27 && scenario<=29){
+    if(scenario==32){
+        /* In each mode the inactive size is larger. One SD Status read supplies both. */
+        for(unsigned mode=0;mode<2;mode++){
+            uint32_t unit,boot;
+            platform.core.card.signal_1v8=mode;
+            assert(hw_allocation_unit(&unit,&boot) && unit==8192 && boot==16384);
+        }
+        assert(starts==2 && takes==2);
+    } else if(scenario>=27 && scenario<=29){
         requested=1;closing=250;
         buffers=payload;
         descriptor_lease.pool=(uintptr_t)&descriptor_pool;
@@ -456,8 +470,8 @@ int main(int argc,char **argv)
         else {assert(!retained&&released==1&&!opened&&close_proven&&!buffers&&!descriptor_lease.pool);}
     } else if(scenario==10){assert(!recover_blocking());assert(recoveries==1&&polls==0);}
     else {
-        uint32_t unit=0;
-        int r=scenario==4?hw_allocation_unit(&unit):hw_write_piece(1,1,payload);
+        uint32_t unit=0,boot=0;
+        int r=scenario==4?hw_allocation_unit(&unit,&boot):hw_write_piece(1,1,payload);
         if(scenario==0){
             assert(r==1&&starts==1&&takes==1);
             assert(write_progress_calls==3);

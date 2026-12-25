@@ -18,9 +18,10 @@ int os_sd_file_device(struct fwr_device *);
 
 /* A boot update: the one way to write below the FAT32 partition. begin opens one target, A733_STORAGE_FENCE_SLOT_A, _SLOT_B
  * or _MONITOR (include/a733_storage_fence.h): its header sector and the payload extent [first_sector, first_sector +
- * sectors), which must lie inside that target's area; write writes whole sectors inside that window (anything else is
- * refused at the write command); end closes the window, and the fence is the partition alone again. One window at a time,
- * on a card whose fence is bound. Each returns 1 on success. The card's one request mailbox serves one client at a time:
+ * sectors), which must lie inside that target's area for the card's largest allocation unit.
+ * The controller admits whole sectors inside that window. Ending the update restores the partition-only fence.
+ * Only one window may open at a time on a card whose fence is bound. Each call returns 1 on success.
+ * The card's one request mailbox serves one client at a time:
  * the application that opened the card on a bench boot (ss_card_boot_begin, include/sunstone_storage.h), or OS code on the
  * storage worker (os_storage_exclusive, apps/os/storage.h) while the storage service has the card mounted. */
 int os_sd_boot_update_begin(unsigned target, uint64_t first_sector, uint64_t sectors);

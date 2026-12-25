@@ -104,8 +104,8 @@ struct os_sd_hw {
     uint64_t sectors;                           /* card capacity */
     unsigned sector_addressed;
     const uint32_t *cid;                        /* the card's CID register, four words, as the MMC core holds it */
-    /* ACMD13: the allocation unit in sectors (0 when the card defines none). */
-    int (*allocation_unit)(uint32_t *sectors);
+    /* ACMD13: active and largest allocation units in sectors (0 when undefined). */
+    int (*allocation_unit)(uint32_t *sectors, uint32_t *boot_unit);
     /* Whether the boot policy permits binding or using a write fence for this identification. */
     int (*write_admitted)(void);
     /* Bind the write path to the card's fence (include/a733_storage_fence.h), which the owner built from the card's own

@@ -68,7 +68,7 @@ static int is_write(enum kind kind)
     return kind == K_CLASSIFIED_WRITE || kind == K_WRITE_RANGE || kind == K_BOOT_WRITE;
 }
 static atomic_int ready, closed;           /* 0 starting, 1 open, -1 failed */
-static uint32_t unit_sectors;
+static uint32_t unit_sectors, boot_unit;
 static _Atomic uint64_t idle_us, wake_count, first_us;
 static _Atomic uint32_t owner_core_mask, caller_core_mask;
 #include "sd_note.h"
@@ -290,7 +290,7 @@ static void serve(struct request *r)
          * it. The filesystem's state is untouched: slot sectors lie outside the partition. */
         uint8_t blob[A733_STORAGE_FENCE_BYTES];
         const int opening = r->kind == K_BOOT_OPEN;
-        const struct a733_storage_fence_window window = {r->value, r->sector, r->count};
+        const struct a733_storage_fence_window window = {r->value, r->sector, r->count, boot_unit};
         size_t bytes = 0;
         ok = writes_enabled && (opening ? !boot_open : boot_open) && (bytes = fence_build(opening ? &window : NULL, blob)) != 0 &&
             hw->fence_renew(blob, bytes);
@@ -310,7 +310,7 @@ static void serve(struct request *r)
         }
         break;
     }
-    case K_UNIT: ok = hw->allocation_unit(&r->value); break;
+    case K_UNIT: ok = hw->allocation_unit(&r->value, &boot_unit); break;
     case K_REGION: ok = hw->set_write_region(r->buffer, r->bytes); break;
     case K_RELEASE_REGION:
         ok = !transaction.active && !transaction.failed && hw->release_write_region(r->buffer, r->bytes);
@@ -683,7 +683,7 @@ int os_sd_file_device(struct fwr_device *d) { return writer_device(d); }
 /* --- a boot update (sd-file-region.h) ------------------------------------------------------------------------------ */
 int os_sd_boot_update_begin(unsigned target, uint64_t first_sector, uint64_t sectors)
 {
-    const struct a733_storage_fence_window window = {target, first_sector, sectors};
+    const struct a733_storage_fence_window window = {target, first_sector, sectors, boot_unit};
     if (!hw || sectors > UINT32_MAX || !a733_storage_fence_window_valid(&window)) return 0;
     struct request r = {.kind = K_BOOT_OPEN, .value = target, .sector = first_sector, .count = (uint32_t)sectors};
     return post(&writer_slot, &r, 1);
@@ -741,6 +741,7 @@ int ss_card_open(void *region, size_t bytes, struct fwr_device *device)
     return os_sd_file_writable() ? 2 : 1;
 }
 static int card_client_open(void) { return atomic_load(&card_client) == 2; }
+uint32_t ss_card_boot_unit(void) { return card_client_open() ? boot_unit : 0; }
 int ss_card_boot_begin(unsigned target, uint64_t first, uint64_t sectors)
 { return card_client_open() && os_sd_boot_update_begin(target, first, sectors); }
 int ss_card_boot_write(uint64_t sector, uint32_t count, const void *data)
