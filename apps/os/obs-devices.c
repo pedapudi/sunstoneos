@@ -478,7 +478,9 @@ static const struct ss_obs_field boot_timeline_fields[] = {
     E("sd_mode", boot_timeline_sd_modes, "SD bus speed mode used by stage 2"),
     U("sd_clock_hz", "Hz", "SD bus clock rate used by stage 2"),
     E("slot", boot_slots, "Card slot entered by stage 2"),
-    U("generation", "", "Generation of the running card image")
+    U("generation", "", "Generation of the running card image"),
+    U("app_main_ticks", "ticks", "CNTPCT when the launcher called application main"),
+    B("app_finished", "Application published a result through ss_finish")
 };
 static struct ss_obs_writer boot_timeline_row;
 
@@ -488,6 +490,9 @@ static int read_boot_timeline(void *ctx, struct os_obs_output *out)
     (void)ctx;
     struct a733_boot_timeline tl = {0};
     if (board_boot_timeline) (void)board_boot_timeline(&tl);
+    /* Acquire completion first so a finished sample includes the earlier main entry. */
+    const bool finished = os_application_finished();
+    const uint64_t main_ticks = os_application_main_ticks();
     const uint64_t sd_mode = tl.sd_timing < COUNT(boot_timeline_sd_modes) - 1u
         ? tl.sd_timing : COUNT(boot_timeline_sd_modes) - 1u;
     out->row->ticks = ss_counter_ticks();
@@ -506,7 +511,9 @@ static int read_boot_timeline(void *ctx, struct os_obs_output *out)
         MAYBE(tl.sd_clock_hz, sd_mode),
         MAYBE(tl.sd_clock_hz, tl.sd_clock_hz),
         MAYBE(tl.generation, tl.slot),
-        MAYBE(tl.generation, tl.generation)
+        MAYBE(tl.generation, tl.generation),
+        MAYBE(main_ticks, main_ticks),
+        {.present=main_ticks!=0, .as.boolean=finished}
     };
     for (size_t i = 0; i < COUNT(values); ++i) {
         int r = os_obs_set(out, i, values[i]);

@@ -511,7 +511,10 @@ gives the same values in ticks, with the bytes stage 2 read and the card's
 bus mode and configured clock. The `slot` and `generation` fields identify the
 image that stage 2 entered when its report matches this boot's epoch and
 generation. The `os_ready_ticks` field marks completion of OS startup hooks.
-Application health needs a separate check. The log milestone `stage-2 handoff`
+When the launcher calls application main, `app_main_ticks` records the counter
+and `app_finished` becomes visible. It turns true when `ss_finish` publishes a
+result. Check the result or the resident application's own readiness signal
+to assess health. The log milestone `stage-2 handoff`
 uses the boot contract's watchdog restart timestamp (`armed_at`), which
 precedes the loader's `handoff` report timestamp.
 

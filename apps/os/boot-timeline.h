@@ -2,6 +2,9 @@
 #define OS_BOOT_TIMELINE_H
 #include <stdint.h>
 
+/* Zero until the launcher calls the application. */
+uint64_t os_application_main_ticks(void);
+
 /* Counter values (ticks of the 24 MHz system counter) at each boot handover, captured once at EL3 by
  * apps/os/dram-restore.c. Zero means the stage did not record: the counter is never zero at any of them.
  * stage2_hash_ticks is a duration (stage 2 alternates card reads and hashing per chunk), so the card read time is

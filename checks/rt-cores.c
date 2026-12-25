@@ -32,6 +32,8 @@ void os_obs_directory_lock(void) {}
 void os_obs_directory_unlock(void) {}
 const char *os_obs_app_name(void) { return "rt-fixture"; }
 bool os_obs_app_lifetime_ended(void) { return false; }
+uint64_t os_application_main_ticks(void) { return 0; }
+int os_application_finished(void) { return 0; }
 uint64_t ss_counter_ticks(void) { return ++now; }
 uint64_t a733_counter_model_frequency(void) { return 24000000; }
 size_t runtime_heap_peak(void) { return 0x1000; }

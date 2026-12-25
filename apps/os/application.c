@@ -5,6 +5,7 @@
 #include "sunstone_log.h"
 #include "sunstone_task_capacity.h"
 #include "application.h"
+#include "boot-timeline.h"
 #undef os_application_wait_ready
 #undef os_application_wait_unless
 #undef os_application_wait_overdue
@@ -662,9 +663,12 @@ static void main_entry(void *unused)
      * class call, so the launcher opens it (entry 1797254085318153752-66586954 waited here until the runner's limit). */
     (void)os_service_open(OS_SERVICE_USB_HOST);
     application_wait_for(os_usb_failure_ready,0x750);
+#endif
+    atomic_store_explicit(&main_ticks,a733_smp_counter(),memory_order_release);
+    ss_application.main();
+#ifdef SUNSTONE_A733_USB_FAILURE_TEST
     /* The application returns at once. The launcher then takes the observation the input file asks for: /input/observation
      * holds its length in microseconds as four little-endian bytes. */
-    ss_application.main();
     {
         uint32_t observation_us;
         const int fd=ss_file_open("/input/observation",SS_FILE_READ);
@@ -680,16 +684,17 @@ static void main_entry(void *unused)
     if(os_usb_failure_state()&4u)usb_port_report();
     usb_empty_measure();
 #else
-    atomic_store_explicit(&main_ticks,a733_smp_counter(),memory_order_release);
-    ss_application.main();ss_fail(0x755);
+    ss_fail(0x755);
 #endif
 }
+uint64_t os_application_main_ticks(void)
+{return atomic_load_explicit(&main_ticks,memory_order_acquire);}
 #ifdef SUNSTONE_SYSINFO_LOG
 /* The main task dates its entry, after the input hashes, and the USB0 owner logs the date once it sees it. */
 void os_application_log_main(void)
 {
     static bool logged;
-    uint64_t ticks=atomic_load_explicit(&main_ticks,memory_order_acquire);
+    uint64_t ticks=os_application_main_ticks();
     if(logged||!ticks)return;
     logged=true;
     os_log_milestone_at("application main",ticks);

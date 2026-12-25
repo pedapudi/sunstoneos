@@ -48,6 +48,10 @@ int os_rtc_obs_start(void) { return 1; }
 int os_g2d_obs_start(void) { return 1; }
 static uint32_t dram_restore_word;
 uint32_t board_dram_restore_decision(void) { return dram_restore_word; }
+static uint64_t main_ticks;
+static int finished;
+uint64_t os_application_main_ticks(void) { return main_ticks; }
+int os_application_finished(void) { return finished; }
 static struct a733_boot_timeline boot_timeline_fixture;
 int board_boot_timeline(struct a733_boot_timeline *out)
 {
@@ -317,6 +321,14 @@ int main(void)
     const uint64_t expect[]={9888000u,17544000u,21648000u,29592000u,29784000u,29280000u,147000000u,190608000u,
         191832000u,10496000u,1u,50000000u,1,UINT64_C(0x100000002)};
     for(unsigned i=0;i<sizeof names/sizeof names[0];++i) assert(field("diag/boot-timeline",names[i]).value==expect[i]);
+    assert(!field("diag/boot-timeline","app_main_ticks").present);
+    assert(!field("diag/boot-timeline","app_finished").present);
+    main_ticks=191840000u;
+    assert(field("diag/boot-timeline","app_main_ticks").value==main_ticks);
+    struct ss_obs_cell completion=field("diag/boot-timeline","app_finished");
+    assert(completion.present && !completion.value);
+    finished=1;
+    assert(field("diag/boot-timeline","app_finished").value==1);
     boot_timeline_fixture.slot=0;
     assert(field("diag/boot-timeline","slot").present && field("diag/boot-timeline","slot").value==0);
     boot_timeline_fixture.sd_timing=9u;
