@@ -34,6 +34,7 @@ static int device_read(void *c, uint64_t sector, uint32_t count, uint8_t *buffer
 /* The USB mailbox retains one request until the caller collects its result. */
 static uint64_t attached = 16, now;
 static int stalled;
+static uint8_t mbr[512];
 uint64_t ss_counter_ticks(void) { return now * 24; }
 uint64_t ss_usb_generation(void) { return now; }
 void ss_usb_wait_since(uint64_t generation, uint64_t until)
@@ -54,7 +55,14 @@ int ss_usb_storage_read(uint64_t id, uint32_t lba, unsigned count, void *data, s
     assert(lba == pending_sector && count == pending_count);
     if (stalled) return 0;
     busy = 0;
-    return device_read(NULL, lba, count, data) ? 1 : -1;
+    if (!device_read(NULL, lba, count, data)) return -1;
+    if (!lba && mbr[510]) memcpy(data, mbr, sizeof mbr);
+    return 1;
+}
+
+static void put32(uint8_t *p, uint32_t value)
+{
+    for (unsigned i = 0; i < 4; ++i) p[i] = value >> (8 * i);
 }
 
 static void usb_read_file(uint32_t base, const char *path)
@@ -82,7 +90,28 @@ static void usb_read_file(uint32_t base, const char *path)
     assert(usb_file_read(&f, buf, sizeof buf, UINT64_MAX) == FAT32_IO);
     assert(usb_file_read(&f, buf, sizeof buf, UINT64_MAX) == FAT32_INVALID);
 
-    assert(!usb_file_open(&f, &u, base, length, path, UINT64_MAX));
+    if (base) {
+        /* The image has space before the volume. Supply an MBR in memory. */
+        mbr[510] = 0x55;
+        mbr[511] = 0xaa;
+        uint8_t *e = mbr + 446 + 3 * 16;
+        e[4] = 0x0c;
+        put32(e + 8, base);
+        put32(e + 12, UINT32_MAX);
+        assert(usb_file_open(&f, &u, 0, 0, path, UINT64_MAX) == FAT32_BAD_BOOT);
+        put32(e + 12, length / 2);
+        assert(usb_file_open(&f, &u, 0, 0, path, UINT64_MAX) == FAT32_BAD_BOOT);
+        put32(e + 12, length);
+        mbr[446 + 4] = 0x0b;
+        put32(mbr + 446 + 8, 1);
+        put32(mbr + 446 + 12, base - 1);
+        assert(usb_file_open(&f, &u, 0, 0, path, UINT64_MAX) == FAT32_UNSUPPORTED);
+        memset(mbr + 446, 0, 16);
+    }
+    assert(usb_file_open(&f, &u, 0, 0, path, now + 1) == FAT32_IO);
+    assert(busy && !pending_sector && usb_file_drain(&f, buf, 512) == 1 && !busy);
+    assert(!usb_file_open(&f, &u, 0, 0, path, UINT64_MAX));
+    assert(f.volume.base == base && f.volume.sectors == length);
     struct storage_digest digest;
     storage_digest_init(&digest);
     int n;

@@ -30,12 +30,38 @@ int usb_file_drain(struct usb_file *f, void *scratch, size_t capacity)
     return 1;
 }
 
+static uint32_t le32(const uint8_t *p)
+{
+    return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+/* Use the same primary partition types as fwr_probe. Only the read-only
+ * FAT routines are available to applications. */
+static int discover(struct usb_file *f, uint32_t *first, uint32_t *sectors)
+{
+    uint8_t *mbr = f->volume.dir_cache;
+    if (!read_blocks(f, 0, 1, mbr)) return FAT32_IO;
+    if (mbr[510] != 0x55 || mbr[511] != 0xaa) return FAT32_BAD_BOOT;
+    for (unsigned i = 0; i < 4; ++i) {
+        const uint8_t *e = mbr + 446 + 16 * i;
+        if (e[4] != 0x0b && e[4] != 0x0c) continue;
+        if (*first) return FAT32_UNSUPPORTED;
+        *first = le32(e + 8);
+        *sectors = le32(e + 12);
+        if ((e[0] & 0x7f) || !*first || *sectors < 2 ||
+            (uint64_t)*first + *sectors > f->volume.device.sectors) return FAT32_BAD_BOOT;
+    }
+    /* With no FAT32 entry, let the boot sector checks identify a raw volume. */
+    if (!*first) *sectors = f->volume.device.sectors;
+    return FAT32_OK;
+}
+
 int usb_file_open(struct usb_file *f, const struct ss_usb_storage_unit *unit,
                   uint32_t first, uint32_t sectors, const char *path, uint64_t until_us)
 {
     if (!f) return FAT32_INVALID;
     f->max_blocks = f->pending_count = 0;
-    if (!unit || !unit->id || !unit->max_blocks || !path) return FAT32_INVALID;
+    if (!unit || !unit->id || !unit->blocks || !unit->max_blocks || !path) return FAT32_INVALID;
     if (unit->block_bytes != SECTOR) return FAT32_UNSUPPORTED;
     f->id = unit->id;
     f->max_blocks = unit->max_blocks;
@@ -43,7 +69,12 @@ int usb_file_open(struct usb_file *f, const struct ss_usb_storage_unit *unit,
     struct fat32_device dev = {f, read_blocks, unit->blocks};
     struct fat32_entry entry;
     struct fat32_file file;
-    int r = fat32_mount(&f->volume, &dev, first, sectors);
+    int r = FAT32_OK;
+    if (!first && !sectors) {
+        f->volume.device = dev;
+        r = discover(f, &first, &sectors);
+    }
+    if (!r) r = fat32_mount(&f->volume, &dev, first, sectors);
     if (!r) r = fat32_lookup(&f->volume, path, &entry);
     if (!r) r = fat32_open(&f->volume, &entry, &file);
     if (!r) fat32_cursor_init(&f->cursor, &file);

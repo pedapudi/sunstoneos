@@ -14,7 +14,10 @@ struct usb_file {
 };
 
 /* Pass a unit from ss_usb_storage_info and the partition bounds in
- * 512-byte sectors (0 and unit->blocks for an unpartitioned drive).
+ * 512-byte sectors. Pass (0, 0) to discover a single primary FAT32
+ * partition in the MBR or a raw volume at sector zero. Multiple FAT32
+ * entries require explicit bounds. For a known raw volume, pass
+ * (0, unit->blocks).
  * The mount belongs to this file. On success, cursor.remaining is its
  * size in bytes. Both calls take an absolute ss_counter_ticks()/24
  * deadline. Open returns FAT32_OK or a negative fat32_status. */
