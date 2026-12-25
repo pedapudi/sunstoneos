@@ -17,7 +17,10 @@ without disturbing the destination padding. Image quality, external timing
 and fault recovery still need work.
 
 Host models cover USB wait isolation, idle HDMI, console and radio notifications,
-UART refills and SD startup. Board energy savings remain unmeasured.
+UART receive and transmit, RS-485 timing, SD and file waits, and priority
+loans. The [CPU0 diagnostic](designs/scheduler-latency-measurement.md#real-time-wake-qualification-uses-local-timers)
+reports time in the interrupt-wait path. Electrical power, untraced UART
+latency and external RS-485 turnaround remain unmeasured.
 See the [wake conditions and remaining opportunities](reviews/avoidable-wakeups.md).
 
 [Engineering review and priorities](reviews/robotics-and-inference.md) ·

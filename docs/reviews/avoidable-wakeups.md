@@ -2,13 +2,13 @@
 
 24 December 2026 · The [host checks](../../checks) exercise the native
 wait paths. The comparison uses `71fcb68b9` as the baseline. These checks
-do not measure board power or delivered interrupts.
+do not measure board power.
 
 A task wakes when it leaves a blocked state. Several notifications can
 coalesce into one wake. A pending flag can skip a sleep. A yield can leave
 a task runnable. A single interrupt can release several tasks.
 The rates below describe individual waits. Adding them can overcount CPU
-wakeups. This review adds no board measurements or energy estimates.
+wakeups.
 
 ## Results from the host models
 
@@ -46,20 +46,22 @@ wakeups. This review adds no board measurements or energy estimates.
   waits for PMIC readiness once with the original time budget.
   A stop or PMIC fault wakes it. A fatal fault elsewhere may have no
   task notification, so the absolute deadline still matters.
+* **Priority loans.** The [two-core test](../../checks/scheduler-lend-qemu.c)
+  observes the control interrupt without a second band interrupt when
+  a blocked owner gains and releases a loan. An event for the same task
+  still gets its own publication.
+* **Storage.** [File](../../checks/storage-service.c) and
+  [SD](../../checks/event-sd.c) requests signal the wait the caller uses.
+  A late SD reply preserves the watchdog's deadline record. A shorter
+  write deadline can still wake main before the request completes.
+* **Serial.** The [service model](../../checks/serial-service.c) consumes
+  the first byte at the first wake. A longer burst signals again for the
+  remaining bytes. One 115200 baud 8N1 character needs one transmitter
+  status query after FIFO empty in the model. Physical RS-485 turnaround
+  and untraced receive latency still need measurement.
 
-## Workload-dependent opportunities
-
-| Path | Extra work | Smallest change and decisive check |
-| --- | --- | --- |
-| [UART](../../apps/os/serial.c) 202–231 and [stream](../../drivers/uart/a733_uart_stream.c) 5–31 | RX signals once before draining and again afterwards. A reader on another core can run before any byte is visible. The two notifications can coalesce. | Compare a first-byte publication with the existing early signal. Keep the final wake for late bytes, errors and TX. Require unchanged receive latency and no lost bytes before adopting it. |
-| [RS-485](../../apps/os/serial.c) 668–676 | After FIFO empty, each unsuccessful transmitter-idle check costs a call to the owner and a 20 µs sleep. | Use the configured character time and actual FIFO state to reduce premature queries where possible. Verify final stop bit, direction change and turnaround. Only the transmitter-empty flag proves idle. |
-| [Scheduler](../../kernel/scheduler/freertos.c) 1357–1368, 4609–4614, 4697–4717 | A higher priority loan can send both a [control hint](../../kernel/scheduler/freertos_control.c) and an [owner publication](../../kernel/scheduler/owner.c). A task notification can follow. | Count delivered interrupts separately from sends on a remote call. Combine signals only if priority masking, migration, suspension and release still work. There is no fixed interrupt count per call. |
-
-The public wait sets deliberately cover all ports or pins in a selected
-class. An event on a different port is a class change. Keep this simple
-unless a workload shows repeated useless resumes. Check whether SD and
-file completions leave direct task hints when main observes the result
-before registering. Preserve wakeups that shorten an active write deadline.
+The public wait sets cover all ports or pins in a selected class. Narrow
+the scope only if a workload shows repeated useless resumes.
 
 ## Deadlines that have a job
 
@@ -121,7 +123,7 @@ contain short waits for hardware or locks. A requested delay gives no
 sustained interrupt rate.
 
 This review followed native service and driver paths, including their
-callers and build selections. It did not instrument physical cores, inspect
-external firmware, audit every fetched library or cover every application
-and protocol state. The two host experiments isolate the specific behaviors
-above. Board-wide wake counts and power savings remain unmeasured.
+callers and build selections. The [CPU0 diagnostic](../designs/scheduler-latency-measurement.md#real-time-wake-qualification-uses-local-timers)
+measures elapsed time in the barrier and wait path separately from scheduler
+idle time. See the [scheduler records](../evidence/scheduler.jsonl).
+Board-wide wake counts and power savings remain unmeasured.

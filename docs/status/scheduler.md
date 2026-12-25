@@ -120,7 +120,7 @@ Scheduler compatibility sections retain global exclusion.
 Board results are records in `docs/evidence/scheduler.jsonl` (runs and their summaries); host results and unrun predictions of the design are in `docs/evidence/scheduler-partitioned.jsonl` and `docs/evidence/scheduler-realtime.jsonl`.
 
 <!-- evidence-table:begin -->
-270 records in `docs/evidence/scheduler.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+271 records in `docs/evidence/scheduler.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -394,4 +394,5 @@ Board results are records in `docs/evidence/scheduler.jsonl` (runs and their sum
 | `1797927072261503995-21f63cc6` | 2026-12-22 | 3-1 | `e0416d219545` | returned | passed | run_total 19.198 s, cpu0_busy_max 62.042 µs, cpu1_busy_max 8.042 µs, cpu2_busy_max 9.5 µs, cpu3_busy_max 8.125 µs, cpu4_busy_max 28.792 µs, cpu5_busy_max 29.458 µs, cpu6_busy_max 12.458 µs, cpu7_busy_max 11.083 µs, cpu0_peak_wake_deadline_to_dispatch 4.583 µs, cpu0_quiet_idle 98.5029 %, cpu0_quiet_timer_irqs 100 IRQs, secondary_startup_mask_max 21.75 µs, cpu6_stream_bandwidth 2.2554 GB/s, cpu7_stream_bandwidth 2.5452 GB/s |
 | `1797927095417839395-ca75e7bd` | 2026-12-22 | 3-1 | `e0416d219545` | returned | passed | run_total 19.288 s, cpu0_busy_max 130.792 µs, cpu1_busy_max 7.917 µs, cpu2_busy_max 8.292 µs, cpu3_busy_max 8.875 µs, cpu4_busy_max 28.708 µs, cpu5_busy_max 30.792 µs, cpu6_busy_max 11.542 µs, cpu7_busy_max 10.458 µs, cpu0_peak_wake_deadline_to_dispatch 3.708 µs, cpu0_quiet_idle 98.1996 %, cpu0_quiet_timer_irqs 100 IRQs, secondary_startup_mask_max 19.667 µs, cpu6_stream_bandwidth 2.3152 GB/s, cpu7_stream_bandwidth 2.5886 GB/s, cpu0_usb0_dispatch 64.583 µs |
 | `1797927118587206803-f6357283` | 2026-12-22 | 3-1 | `a65ab475c40c` | returned | passed | run_total 19.209 s, cpu0_busy_max 52.167 µs, cpu1_busy_max 8.917 µs, cpu2_busy_max 8.292 µs, cpu3_busy_max 7.708 µs, cpu4_busy_max 28.833 µs, cpu5_busy_max 29.792 µs, cpu6_busy_max 12.25 µs, cpu7_busy_max 11.583 µs, cpu0_peak_wake_deadline_to_dispatch 3.5 µs, cpu0_quiet_idle 98.6676 %, cpu0_quiet_timer_irqs 12 IRQs, secondary_startup_mask_max 19.125 µs, cpu6_stream_bandwidth 2.2847 GB/s, cpu7_stream_bandwidth 2.6249 GB/s |
+| `1798187420841144280-667dc09a` | 2026-12-25 | 3-1 | `f596f2d1c9e4` | returned | passed | run_total 23.043 s, quiet_cpu0_timer_irqs 10, quiet_elapsed 99969.8 us, cpu0_idle 98.467 %, cpu0_wfi_elapsed 2.39856e+06 ticks, cpu0_wfi 2.35981e+06 ticks, cpu0_wfi_fraction 98.384 % |
 <!-- evidence-table:end -->

@@ -26,7 +26,11 @@ the release mask to `0x00` and keeps the stream mask at `0xf0`. All eight
 wake tasks then use the same one-tick delay in both timer modes. The
 report times the CPU6 and CPU7 streams from their first sweep to their
 last complete sweep. After the load stops, it counts CPU0 timer interrupts
-and samples CPU0's scheduler-accounted idle time over 100 ms. The evidence
+and samples CPU0's scheduler-accounted idle time over 100 ms. In the one-shot
+build it also times the masked barrier and WFI path inside that window.
+A remote observer reads the running total at both ends without interrupting
+CPU0. A change during either read leaves the field unavailable. The interval
+includes timestamp overhead and cannot establish clock gating or power. The evidence
 records name the timer mode and build configuration for each result.
 [Scheduler board records](../evidence/scheduler.jsonl)
 
