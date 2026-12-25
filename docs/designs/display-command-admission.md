@@ -4,7 +4,7 @@ This check is implemented and host-tested. Physical pixels, interrupt delivery
 and buffer retirement on hardware remain separate qualification requirements.
 
 The 2D graphics accelerator (G2D) command builder in
-[`drivers/g2d/a733_g2d.c`](../drivers/g2d/a733_g2d.c) writes a Register
+[`drivers/g2d/a733_g2d.c`](../../drivers/g2d/a733_g2d.c) writes a Register
 Command Queue (RCQ) into a caller-supplied 4,096-byte CPU page from a
 `struct a733_g2d_operation` descriptor. Before emitting any command words, the
 builder must validate those CPU memory spans independently of the device I/O
@@ -27,7 +27,7 @@ voltage change or power-domain transition.
 
 ## Checks
 
-[`checks/display-command-admission.py`](../checks/display-command-admission.py)
+[`checks/display-command-admission.py`](../../checks/display-command-admission.py)
 runs on the host under AddressSanitizer and UndefinedBehaviorSanitizer. It
 tests adjacent spans (which must pass), overlapping spans and wrapping spans
 (which must fail without mutating output), and verifies that accepted G2D

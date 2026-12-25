@@ -1,264 +1,156 @@
 # A733 hardware facts probe
 
-Code asserts values that the hardware presents, and host models restate the same values. Three board failures
-came from one wrong assumption in both places: the Non-secure priority byte of the shared timer (PPI 27),
-the read-back of `ICC_PMR_EL1` after an unmasked write, and an NPU interrupt bind condition that is still
-open. The facts file `docs/hardware/a733-facts.json` records what the hardware presents, with the view, the
-core and the source register of every value. A probe image measures the facts in one board run. Host models
-and checks read the file instead of restating a value.
+Drivers assert hardware register values and host models restate them. When
+both share a wrong assumption (such as Non-secure priority scaling on PPI 27,
+`ICC_PMR_EL1` readback or NPU SPI 97 binding), bugs only surface on hardware.
+[docs/hardware/a733-facts.json](a733-facts.json) is the single measured record
+of what A733 hardware presents in each register view, read directly by host
+models and checks. For the resulting values, see
+[docs/hardware/a733-facts.md](a733-facts.md).
 
 ## Each fact carries its view
 
-A fact is one decoded field of one register. Its entry in the JSON file has these members.
+Each entry in `a733-facts.json` records one decoded register field.
 
 | Member | Meaning |
 | --- | --- |
-| `name` | A dotted name, for example `gic.cpuif.icc_ctlr_el1.pribits` or `gic.dist.spi97.priority`. |
-| `source` | The register, with the byte or bit when the fact is a field of a larger register. |
-| `view` | `el`, `security` and `interface`. The probe runs at EL1 in the Non-secure state that the cached monitor enters (`SCR_EL3.NS` set at entry). `SCR_EL3` is not readable at EL1, so the state is stated, not read back. |
-| `core` | The core that read the value, `0` for shared facts that core 0 reads once, `all` for an unmeasured per-core fact, `null` for a fact without a core. |
-| `status` | `measured` (read by the probe, and the view can see the field), `observed` (seen on a board before the probe), `raz-in-view` (the field reads 0 because the view cannot see it, so the 0 is not a measurement; `read_value` keeps the 0 and `note` gives the reason), `from-source` (set by our own monitor or installers, with the file and line in `source_ref`), `derived` (a rule applied to such a value), or `unmeasured`. |
-| `value`, `written` | The value, and for the write tests the value that was written. |
-| `queue_entry`, `image_sha256`, `port` | The board run that produced the value. |
-| `image_dependent` | Present on a measured fact whose register holds what the image wrote before the probe read it, so the value changes with the image: `rule`, `source_fact`, `source_ref` and `note`. The rule maps the source fact to the value and is the hardware fact. `checks/hw-facts.py` fails a value that disagrees with its source fact under its rule. |
+| `name`, `source` | Dotted fact identifier (such as `gic.dist.spi97.priority`) and register/field location |
+| `view` | `el`, `security` and `interface` (probe runs at Non-secure EL1 with `GICD_CTLR.DS = 0` and `SCR_EL3.FIQ = 1` from source) |
+| `core` | Reading core index (`0` for shared registers, `all` or `null` where applicable) |
+| `status` | `measured`, `observed`, `raz-in-view` (zero because view hides the field), `from-source`, `derived` or `unmeasured` |
+| `value`, `written` | Measured value and, for readback tests, the value written |
+| `queue_entry`, `image_sha256`, `port` | Provenance of the board measurement |
+| `image_dependent` | Present when the register reflects image boot setup (`rule`, `source_fact`, `source_ref`, `note`). `checks/hw-facts.py` rejects disagreements with the rule. |
 
-Each register is decoded by the layout of the view it was read in. The A733 probe reads the GIC at Non-secure EL1
-with two security states (`GICD_CTLR.DS` clear). `DS` is not visible to Non-secure software; that it is clear is
-taken from source (`apps/os/boot.c:229` stops the boot when `DS` is set), as is `SCR_EL3.FIQ` = 1
-(`continue.S:98-99`); the shifted `ICC_PMR_EL1` view and the `ICC_IGRPEN0_EL1` trap agree. In that view `GICD_CTLR` shows only EnableGrp1 (bit 0), EnableGrp1A
-(bit 1), ARE_NS (bit 4) and RWP (bit 31); `DS`, `ARE_S`, EnableGrp0 and EnableGrp1S are not shown (IHI0069,
-`GICD_CTLR`, "Non-secure access when GICD_CTLR.DS == 0"). `GICD_IGROUPR`, `GICD_IGRPMODR`, `GICR_IGROUPR0` and
-`GICR_IGRPMODR0` are RAZ/WI, and every field of a Secure interrupt reads 0. The decoder therefore marks those
-fields `raz-in-view`. An SPI is treated as visible only when one of its priority, enable, pending, active,
-configuration or route fields reads nonzero, and a priority byte, a state word of the SGI and PPI frame or
-`GICR_WAKER` that reads 0 is `raz-in-view` too. `MIDR_EL1` and `MPIDR_EL1` are what EL1 reads: `VPIDR_EL2` and
-`VMPIDR_EL2`, which the monitor sets from the hardware registers. The GIC has two security states, so the Non-secure value of a priority byte or of `ICC_PMR_EL1` differs from
-the Secure value that EL3 wrote (Linux `irq-gic-v3.c` lines 95-115; IHI0069 section 4.8.1). Every GIC fact
-therefore names its view. Facts read on the virtual board (`checks/qemu-os-boot.py`) carry the platform
-`qemu-os-board` in the table header and the decoder refuses to merge them.
+Because Non-secure EL1 hides Secure GIC fields (`GICD_IGROUPR`,
+`GICD_IGRPMODR`, `GICR_IGROUPR0`, `GICR_IGRPMODR0` and any unrouted Secure
+interrupt), the decoder marks hidden zero fields `raz-in-view` instead of
+`measured`. Tables captured on the QEMU virtual board carry platform
+`qemu-os-board`, and `tools/hw_facts.py` refuses to merge them into the A733
+facts file.
 
-## The probe image
+## The probe image and binary layout
 
-`apps/hw-facts` is an OS application. The OS configuration is
-`SUNSTONE_A733_CPU_TOPOLOGY` and `SUNSTONE_A733_HW_FACTS`, with `SUNSTONE_APPLICATION=hw-facts`. Every core calls `hwf_capture`
-(`platform/a733/hw_facts.c`) from `ss_cpu_observe_boot`, at EL1, before the scheduler starts. The application waits for all eight cores, then returns the 9,504-byte table with
-`ss_finish`. The returned table has this layout (`include/a733_hw_facts.h`, little-endian).
+`apps/hw-facts` runs as an OS application configured with
+`SUNSTONE_A733_CPU_TOPOLOGY=ON`, `SUNSTONE_A733_HW_FACTS=ON` and
+`SUNSTONE_APPLICATION=hw-facts`. Every core calls `hwf_capture()`
+([platform/a733/hw_facts.c](../../platform/a733/hw_facts.c)) from
+`ss_cpu_observe_boot()` at EL1 before the scheduler starts. The application
+waits for all eight cores and returns the 9,504-byte little-endian table via
+`ss_finish()` ([include/a733_hw_facts.h](../../include/a733_hw_facts.h)).
 
 | Offset | Content |
 | --- | --- |
-| 0 | 64-byte header: magic `A733HWF1`, version, size, platform, core count, slot counts and offsets, mask of finished cores. |
-| 64 | 158 shared slots of 16 bytes, written by core 0. |
-| 2592 | Eight blocks of 54 core slots, one block per core. |
+| `0` | 64-byte header (magic `A733HWF1`, version 1, byte size, platform ID, core count, slot counts, offsets, `done_mask`) |
+| `64` | 158 shared 16-byte slots written by core 0 |
+| `2592` | Eight per-core blocks of 54 16-byte slots |
 
-A slot holds the fact identifier (16 bits), the core, flags (read, skipped, anomaly), an auxiliary 32-bit
-value and a 64-bit value. The slot order comes from `tools/hw_facts.py`, which writes
-`include/a733_hw_facts_table.inc`; `checks/hw-facts.py` compares the two. The slot counts are not constants: the
-decoder takes them from the catalogue, `include/a733_hw_facts.h` counts the entries of the generated slot table, and
-the check compiles the header and compares its counts and size with the decoder's. A catalogue change therefore resizes
-the table on both sides.
+`tools/hw_facts.py gen` generates `include/a733_hw_facts_table.inc`, and both
+the C header and Python decoder derive slot counts and offsets from that single
+catalogue (verified by `checks/hw-facts.py`).
 
-### What the probe measures
+### Scope of reads and allowed writes
 
-| Scope | Facts |
+| Scope | Registers captured |
 | --- | --- |
-| Each core | `MPIDR_EL1`, `MIDR_EL1`, `REVIDR_EL1`, `CNTFRQ_EL0`, `CTR_EL0`, `CLIDR_EL1`, `DCZID_EL0`; `CCSIDR_EL1` for `CSSELR_EL1` 0 to 7; `ID_AA64PFR0/1`, `DFR0/1`, `AFR0`, `ISAR0/1/2`, `MMFR0/1/2/3`, `ZFR0`. |
-| Each core, GIC CPU interface | `ICC_CTLR_EL1` (PRIbits, IDbits and the other fields), `ICC_PMR_EL1` on entry, `ICC_RPR_EL1` with no interrupt active, `ICC_SRE_EL1`, `ICC_IGRPEN1_EL1`, `ICC_BPR1_EL1`; the read-back of `ICC_PMR_EL1` after writing 0xff and after writing the FreeRTOS API mask. |
-| Each core, redistributor | `GICR_TYPER`, `GICR_WAKER`, `GICR_IIDR`; in the SGI and PPI frame the group, group modifier, enable, pending, active and configuration words, and the priority byte of every SGI and PPI (INTID 0 to 31, including PPI 27). |
-| Core 0, distributor | `GICD_CTLR` (DS, ARE and the enables), `GICD_TYPER`, `GICD_IIDR`, `GICD_TYPER2`, `GICD_PIDR2`. |
-| Core 0, SPIs | For INTID 56 to 61, 67, 69, 70, 71, 80, 81, 95, 97, 143, 149, 153, 161, 185, 187, 200, 201, 228 and 242: priority, group, group modifier, enable, pending, active, configuration and route, with the route the image requested, so that the configured Secure value and the Non-secure read-back sit side by side. |
-| Core 0, PPI writes | The priority byte of PPI 27 and PPI 30 read back after writing the value the platform writes next. |
-| Core 0, device words | The NPU admission words `0x070101ac`, `0x020025c0`, `0x020025e0`, `0x07064000`, `0x07064008`. The two PPU words are read only after the three gates are open, as the runner requires; otherwise the slot is marked skipped. |
-| Core 0, CPU memory path | In this order: the CCU's DRAM0 clock `0x02002c00`, its bus gate and reset `0x02002c0c`, PLL_DDR `0x02002020` and its pattern words `0x02002028` and `0x0200202c`; the CPU path select `CPU_DA_DDR_CTRL_REG` `0x08000200`; the two AXI2HIF bridges at `0x0a030000` and `0x0a040000`, offsets `+0x00` to `+0x6c` of each, then their counters `+0x80` to `+0x94`. The bridge words are read only when the DRAM0 clock (bit 31), its bus gate (bit 0) and reset (bit 16) are open and the path select is nonzero, the test the vendor NSI driver makes; otherwise their slots are marked skipped. The virtual board skips the group. [Concurrent accelerators](../designs/concurrent-accel.md#the-axi2hif-limiter-in-the-vendor-driver) explains what the words mean. |
+| Per core (CPU) | `MPIDR_EL1`, `MIDR_EL1`, `REVIDR_EL1`, `CNTFRQ_EL0`, `CTR_EL0`, `CLIDR_EL1`, `DCZID_EL0`, `CCSIDR_EL1` (`CSSELR_EL1` 0–7), `ID_AA64{PFR0/1,DFR0/1,AFR0,ISAR0/1/2,MMFR0/1/2/3,ZFR0}` |
+| Per core (GIC CPUIF & GICR) | `ICC_CTLR_EL1`, `ICC_PMR_EL1` (entry, after `0xff`, after API mask), `ICC_RPR_EL1`, `ICC_SRE_EL1`, `ICC_IGRPEN1_EL1`, `ICC_BPR1_EL1`, `GICR_TYPER`, `GICR_WAKER`, `GICR_IIDR`, local SGI/PPI bank and all 32 priority bytes |
+| Core 0 (GICD & SPIs) | `GICD_CTLR`, `GICD_TYPER`, `GICD_IIDR`, `GICD_TYPER2`, `GICD_PIDR2` and state/route/priority for 24 board SPIs (`56`–`61`, `67`, `69`–`71`, `80`, `81`, `95`, `97`, `143`, `149`, `153`, `161`, `185`, `187`, `200`, `201`, `228`, `242`) |
+| Core 0 (device words) | NPU admission words (`0x070101ac`, `0x020025c0`, `0x020025e0`, and PPU `0x07064000`/`0x07064008` only when all three gates are open), DRAM0 clock/PLL_DDR/CPU path select (`0x08000200`) and both AXI2HIF bridges (`0x0a030000`, `0x0a040000`, only when DRAM0 clock, gate, reset and path select are open, [concurrent-accel.md](../designs/concurrent-accel.md#the-axi2hif-limiter-in-the-vendor-driver)) |
 
-### What the probe writes
+The probe alters no clock, rail, reset or power domain. Its only writes are
+values every OS boot already writes, each restored immediately (`CSSELR_EL1`
+0–7, `ICC_PMR_EL1` `0xff` and `0xb0`, and core-0 `GICR_IPRIORITYR` for PPI 27
+and PPI 30 with `0xb0`). Under `SUNSTONE_A733_HW_FACTS`, `apps/os/image-tables.c`
+routes INTIDs 71, 97, 143 and 95 at stored priority `0xd8` with disabled stubs.
+Group 0 CPU-interface registers and `PMCR_EL0` are never touched, enforced by
+disassembly in `checks/hw-facts.py`. PMIC rail voltages (requiring TWI writes)
+remain outside the probe and enter `a733-facts.json` as `runner.rail.*`.
 
-The probe changes no clock, voltage, reset or power domain. The OS runs the clusters at the top operating points of
-the chip's speed bin (`a733_cpu_clock_top`, `apps/os/cpu.c`). The probe reads
-registers and makes these writes, each of a value that every image writes in the same boot, and each restored.
+## Build, run and decode
 
-| Register | Value | Why it is allowed |
-| --- | --- | --- |
-| `CSSELR_EL1` | 0 to 7 | Selects a cache for `CCSIDR_EL1`, as `ss_cpu_observation_capture` does; the entry value is restored. |
-| `ICC_PMR_EL1` | 0xff, then the API mask | The two values the FreeRTOS port writes; the entry value is restored and a mismatch sets the anomaly flag. |
-| `GICR_IPRIORITYR` for PPI 27 and PPI 30, core 0 | The API mask, 0xb0, for both (`platform/a733/hw_facts_a733.c:12-13`) | The cached platform writes these two bytes with this value next; the entry value is restored. |
-
-The image also installs, at EL3 and through the ordinary route installer, routes for INTID 71 (thermal) and
-for INTID 97, 143 and 95 with priority 0xd8 on core 0, with disabled stub handlers
-(`apps/os/image-tables.c`, `SUNSTONE_A733_HW_FACTS`). The NPU, audio and GPU images route the same INTIDs
-with the same priority. No interrupt is enabled.
-
-Registers the probe never accesses, because a Non-secure EL1 access traps to the monitor: the Group 0 CPU
-interface registers `ICC_IGRPEN0_EL1`, `ICC_BPR0_EL1` and `ICC_AP0Rn_EL1`. Queue entry
-`1793590176547518274-e819ce89` measured the read of `ICC_IGRPEN0_EL1` trapping to EL3 (ESR class 0x18, the
-monitor stopped); the fact `gic.cpuif.icc_igrpen0_el1.read_traps_to_el3` records it. The monitor sets
-`SCR_EL3.FIQ` (from source, `continue.S:98-99`), which gives EL3 the Group 0 interface. `PMCR_EL0` is
-not read either: no image reads it at EL1 on a board. `checks/hw-facts.py` disassembles the capture code and
-refuses any system register outside an allowed list of registers that board images already read at EL1 or that
-lie in the ID space.
-
-Not measured, with the reason:
-
-- Whether a Non-secure write to a group, enable or configuration field is ignored. No image writes those
-  words from EL1 with a value that changes them, so a test would be a new write.
-- PMIC rail voltages. Reading them needs TWI transactions, which write the controller. The rail helper reads
-  them before launch and the file records those readings as `runner.rail.*`.
-- CPU PLL, mux and divider words, and the boot clock words that the entry guard checks. They are device reads
-  of the clock unit; the first probe stays with the GIC, the CPU and the NPU admission words.
-- `GICD_IGROUPR` for INTIDs that no image routes. The probe reads the state as left; the unrouted state is
-  not a value any image asserts.
-
-## Run and decode
-
-Build the image:
+Configure and build with `tools/configure.py` ([build.md](../build.md)).
 
 ```sh
-cfg=$HOME/.cache/sunstoneos/bin/cfg.sh; build=$HOME/.cache/sunstoneos/build/hw-facts-1101/board
-"$cfg" "$PWD" "$build" -DSUNSTONE_A733_OS=ON -DSUNSTONE_APPLICATION=hw-facts \
+build="$HOME/.cache/sunstoneos/build/hw-facts"
+python3 tools/configure.py "$PWD" "$build" \
+  -DSUNSTONE_A733_OS=ON -DSUNSTONE_APPLICATION=hw-facts \
   -DSUNSTONE_A733_CPU_TOPOLOGY=ON -DSUNSTONE_A733_HW_FACTS=ON
-cmake --build "$build" --target sunstone-a733-os-hw-facts -j12
+cmake --build "$build" --target sunstone-a733-os-hw-facts -j 12
 ```
 
-The queue entry uses `--kind cpu-return`; its hypothesis states the layout, the slot identities and the flag range of every slot, and leaves the values free. After the run, decode the returned
-output (`output.bin` in the run directory) and merge it:
+After a board run, decode `output.bin` and merge measured facts into the JSON
+file (skipped slots keep existing entries, and repeated merges are idempotent).
 
 ```sh
 python3 tools/hw_facts.py decode output.bin --merge docs/hardware/a733-facts.json \
   --queue-entry ENTRY_ID --image-sha256 SHA256 --port 3-3
 ```
 
-Merging replaces the entry of every fact the run read with the new value and adds the queue entry to it. A
-slot the run skipped leaves the file's entry in place. The facts our own source sets are rebuilt, and no other entry
-changes, so merging the same table twice gives the same file. Merging refuses a table whose header names the virtual
-board. Record the run with
-`tools/evidence.py add ENTRY_ID --subsystem hardware-facts ...` afterwards.
+Record the run with `tools/evidence.py add ENTRY_ID --subsystem hardware-facts ...`.
 
-## Measured on the board
+## Key board observations
 
-Queue entry `1793590887901610846-fc9d445f` (port 3-1, image SHA-256 `33c230ec...2928`, development mode) returned
-the table. Every core reported; the values below hold on all eight cores unless stated.
+Two port 3-1 runs populated `a733-facts.json`, namely `1793590887901610846-fc9d445f`
+(baseline table, image `33c230ec...2928`) and `1794744873056408964-85d3ad7d`
+(image `d25c8278...6b7a`, after reschedule SGI bands were added). Both confirmed
+the shifted Non-secure priority rule (`0xd8` stored reads `0xb0` on INTID 97,
+writing `0xd8` at EL1 reads `0xd0` while writing `0xb0` reads `0xb0` on PPI 27
+and PPI 30, and unmasked `ICC_PMR_EL1` reads `0xf0`). Nine facts are tracked as
+`image_dependent` (SGIs 0–3 priorities `0xb0`/`0xe0`/`0xd0`/`0xc0`,
+`GICR_ISENABLER0 = 0xf`, PPI 27/30 write readbacks and CCU fabric gates
+`0x020025c0`/`0x020025e0`, where only NPU gate bits 6 and 18 are fixed).
+`1793590176547518274-e819ce89` confirmed `ICC_IGRPEN0_EL1` traps to EL3
+(ESR class `0x18`). Runner seeds (`runner.mmio.*` and `runner.rail.*`, covering
+DCDC3 and DCDC5 at 800 mV, DCXO at 26 MHz and speed bin 4) come from
+`1793587317962103239-5bbfc48d`.
 
-| Fact | Value |
-| --- | --- |
-| `ICC_CTLR_EL1.PRIbits`, `IDbits` | 4 (five priority bits), 0 (16-bit INTIDs) |
-| `ICC_PMR_EL1` on entry, and after writing 0xff | 0xf0, and 0xf0 (the Non-secure view is the Secure value shifted left by one bit) |
-| `ICC_PMR_EL1` after writing the API mask 0xb0 | 0xb0 |
-| `ICC_RPR_EL1` with no interrupt active | 0xff |
-| PPI 27 priority byte: on entry, and after the probe writes the byte the platform writes next | 0x00, and the write rule: a Non-secure write of v reads back `(((v >> 1) \| 0x80) & 0xf8) << 1`. This run wrote 0xd8, which read 0xd0. Image-dependent: since 1a1c6b061 the byte is the API mask 0xb0, which reads 0xb0 (entry `1794744873056408964-85d3ad7d`) |
-| INTID 97 priority, Non-secure view of the stored Secure route priority 0xd8 | 0xb0 |
-| `GICD_CTLR`, Non-secure view | 0x12: EnableGrp1A set and ARE_NS set; no other visible field set |
-| `CNTFRQ_EL0` | 24000000 on every core |
-| `MIDR_EL1` | Cortex-A55 `0x412fd050` on cores 0 to 5 and Cortex-A76 `0x414fd0b1` on cores 6 and 7, as the file records per core |
-| NPU PPU words `0x07064000`, `0x07064008` | 8, read at EL1 after the three gates were open |
+## Inventory of asserted values and adoption status
 
-The shifted view reproduces both numbers that failed board runs: the Secure value 0xd8 reads 0xb0 at INTID 97
-(the bind comparison). That value also reads 0xd0 at PPI 27 after the image writes 0xd8 (the earlier assertion of 0xd8 and the
-earlier acceptance of 0xb0 both differ from 0xd0). The `0xf8` read-back that an earlier board run showed after
-an unmasked write is not reproduced here: this probe reads 0xf0 after the same write at
-the same level. That earlier value therefore came from another state of the interface (for example with tasks running) that the table does not
-yet cover. Merging the board table replaced that observation, as the merge replaces observed entries.
+The 28-row inventory tracks every hardware value asserted in code or restated
+in host models. Rows 1–4 and 10 cover the three original board mismatches.
 
-Nine facts hold what the image wrote before the probe read them, and the file records them as image-dependent from
-entry `1794744873056408964-85d3ad7d` (port 3-1, image SHA-256 `d25c8278...6b7a`), the first run after 1a1c6b061 added
-the reschedule bands:
-
-- the priorities of SGIs 0 to 3 on every core, 0xb0, 0xe0, 0xd0 and 0xc0, the Non-secure views of the stored 0xd8,
-  0xf0, 0xe8 and 0xe0 that `platform/a733-smp-cached/continue.c:136` writes (`fc9d445f`, when only SGI 0 was written, read
-  0xe0, 0, 0 and 0);
-- `GICR_ISENABLER0` on every core, 0xf (SGI 0 and SGIs 1 to 3); `fc9d445f` read 0x1;
-- the PPI 27 and PPI 30 read-backs after the probe's writes, 0xb0 for the API mask (`fc9d445f` wrote 0xd8 and 0xe0,
-  which read 0xd0 and 0xe0);
-- the CCU fabric gate words `0x020025c0` and `0x020025e0`. Only the NPU gate bits (6 and 18) are fixed facts. The GPU0
-  gate bits (7 and 16), which the GPU driver sets when it opens the GPU, were set in `fc9d445f` and are clear in
-  `85d3ad7d`. Neither image opens the GPU, so the bits show the board's earlier state.
-
-`ICC_IGRPEN0_EL1` read at Non-secure EL1 traps to EL3 is recorded as a measured fact from entry
-`1793590176547518274-e819ce89`. `SCR_EL3.FIQ` is 1 from source, not from the trap.
-
-Seeds that remain `observed` are the runner's own readings (`runner.mmio.*` for the five NPU admission words
-and `runner.rail.*`: DCDC3 and DCDC5 800 mV, DCXO 26 MHz, CPU voltage bin 4) from entry
-`1793587317962103239-5bbfc48d`. The open NPU interrupt bind condition is `bind_refusal` in
-`platform/a733/npu_irq.c`. The table holds every register that function reads for INTID 97 in the state a
-routed image leaves at EL1 (all clear and level-sensitive, priority 0xb0). In
-that state the clauses of that function hold for this image's route (core 0, secure priority 0xd8).
-
-## Inventory of asserted and refused hardware values
-
-Code sites assert or refuse on the value; model sites restate it. "Fact" names the facts entry that holds the
-measurement.
-
-| # | Value or behaviour | Code site | Host model site | Fact |
+| # | Hardware value | Code site | Host model site | Facts entry |
 | --- | --- | --- | --- | --- |
-| 1 | PPI 27 priority byte written (the API mask since 1a1c6b061), Non-secure read-back | `apps/os/platform.c` (a733_smp_primary_el1), `apps/npu-finite/deadline.c` | `platform/qemu-os/platform.c` local_init, GIC models | `gic.redist.intid27.priority[_after_write]` |
+| 1 | PPI 27 Non-secure priority readback | `apps/os/platform.c`, `apps/npu-finite/deadline.c` | `platform/qemu-os/platform.c` | `gic.redist.intid27.priority[_after_write]` |
 | 2 | PPI 30 priority byte | `apps/os/platform.c` | `platform/qemu-os/platform.c` | `gic.redist.intid30.priority[_after_write]` |
-| 3 | `ICC_PMR_EL1` unmasked read-back (0xf0 measured; an earlier run showed 0xf8) | `platform/a733/platform.c` configASSERT, `apps/os/cpu-return.c` core_can_schedule, `apps/os/cpu-return-el0.S` | `GicModel` in `tools/hw_facts.py` | `gic.cpuif.icc_pmr_el1.readback_after_write_ff` |
-| 4 | `ICC_PMR_EL1` read-back of the API mask | `patches/freertos-smp-c.patch` (xPortStartScheduler) | same | `...readback_after_write_api_mask` |
-| 5 | Secure PMR bit 7 after EL3 writes 0xff | `apps/os/continue.S` | none | `gic.cpuif.icc_pmr_el1.inherited` |
-| 6 | `ICC_CTLR_EL1` PRIbits 5 (only `ICC_AP0R0` and `ICC_AP1R0` exist), IDbits | `apps/os/continue.S` comments and active priority clears | none | `gic.cpuif.icc_ctlr_el1.pribits`, `.idbits` |
-| 7 | `ICC_RPR_EL1` at idle 0xff | the FreeRTOS port (`patches/freertos-smp-c.patch`) | no host check (evidence: docs/evidence/a733-facts-probe.jsonl a733-facts-probe-removed-host-check-results) | `gic.cpuif.icc_rpr_el1.idle` |
-| 8 | `GICD_CTLR` ARE_S and ARE_NS set and group enables clear at route time | `platform/a733-smp-cached/irq_table.c` (a733_irq_table_route) | `checks/a733-irq-table.c` | `gic.dist.gicd_ctlr.*` |
-| 9 | `GICD_TYPER` line count bounds each routed INTID | `platform/a733-smp-cached/irq_table.c` | `checks/a733-irq-table.c` | `gic.dist.gicd_typer.itlinesnumber` |
-| 10 | INTID 97 group, configuration, enable, pending, active, priority, route (bind clauses 3 to 9) | `platform/a733/npu_irq.c` bind_refusal | no host check (evidence: npu-board-image-checks) | `gic.dist.spi97.*` |
-| 11 | INTID 187 configuration and priority 0xb0 | `apps/os/host_irq.c` board_host_irq_bind | `checks/usb-host-irq.c` | `gic.dist.spi187.*` |
-| 12 | INTID 71 and 143 routes at priority 0xd8 | `apps/os/image-tables.c` route table, `apps/os/thermal.c`, `apps/os/audio.c` | `checks/a733-irq-table.c` | `gic.dist.spi71.*`, `spi143.*` |
-| 13 | Other device SPIs: 56 to 61, 67, 69, 70, 80, 81, 95, 149, 153, 161, 185, 200, 201, 228, 242 | `drivers/spi`, `tools/hw_facts.py` (69, LRADC inventory only), `apps/os/adc.c` (70), `a733_gpu_backend.h`, `a733_ce.h`, `apps/isp0/irq.h`, `apps/pcie-*/irq.c` | per-driver checks | `gic.dist.spiN.*` |
-| 14 | SGI 0 to 3 priorities and group (Secure 0xd8, 0xf0, 0xe8 and 0xe0 since 1a1c6b061; Non-secure view) | `platform/a733-smp-cached/continue.c`, port | `checks/hw-facts.py` (`test_image_state`) | `gic.redist.intid0.priority` to `intid3.priority` |
-| 15 | `GICR_TYPER`, `GICR_WAKER` words read at pre-release admission | `platform/a733-smp-cached/continue.c` | none | `gic.redist.gicr_typer`, `gicr_waker` |
-| 16 | Redistributor group, enable, pending, active words of SGI and PPI frames | `platform/a733-smp-cached/continue.c` | none | `gic.redist.sgi_ppi.*` |
-| 17 | `CNTFRQ_EL0` is 24 MHz | `platform/a733/counter_clock.c`, `platform/a733-smp-cached/start.S` (writes it), `include/` conversions by 24 | `platform/qemu-os/platform.c` (declares 24 MHz) | `cpu.cntfrq_el0` |
-| 18 | `MPIDR_EL1` affinity: core in Aff1, Aff0, Aff2 and Aff3 zero | `platform/a733/cpu_start.c` a733_cpu_index | none | `cpu.mpidr_el1.*` |
-| 19 | `MIDR_EL1` masked part number: Cortex-A55 on cores 0 to 5, Cortex-A76 on cores 6 and 7 | `platform/a733/cpu_coherence.c`, `platform/a733/cpu_entry.c` | no host check (evidence: docs/evidence/a733-facts-probe.jsonl a733-facts-probe-removed-host-check-results) | `cpu.midr_el1.*` |
-| 20 | `REVIDR_EL1` selects errata workarounds | `platform/a733/cpu_entry.c` | none | `cpu.revidr_el1` |
-| 21 | `CTR_EL0`, `CLIDR_EL1`, `CCSIDR_EL1` per cache: line size, sets, ways, levels | `arch/aarch64/cache.S`, `platform/a733/cpu_observation.c`, `kernel/scheduler/topology.c` | none | `cpu.ctr_el0.*`, `cpu.clidr_el1`, `cache.ccsidr_el1.selN` |
-| 22 | `ID_AA64ISAR0_EL1` atomics (LSE), `ID_AA64MMFR2_EL1.CCIDX` | `platform/a733/cpu_observation.c` | none | `cpu.id_aa64isar0_el1.atomic`, `cpu.id_aa64mmfr2_el1.ccidx` |
-| 23 | `ID_AA64MMFR0_EL1` physical address range, granules | `arch/aarch64`, `platform/a733-smp-cached/memory.c` table geometry | none | `cpu.id_aa64mmfr0_el1.*` |
-| 24 | `ID_AA64PFR0_EL1` EL levels, GIC system registers, FP and AdvSIMD | the cached boot and the port | none | `cpu.id_aa64pfr0_el1.*` |
-| 25 | `PMCR_EL0.N` event counters | `platform/a733/cpu_pmu.c`, `continue.S` MDCR_EL2.HPMN | `checks/cpu-pmu.py` | not in the probe: no image reads it at EL1 on a board |
-| 26 | NPU admission words: PCK clock gate, two fabric gates, PCK4 policy and status (both 8) | `tools/board_images.py` validate_npu_on, `tools/board.py` npu_on_state, `drivers/power/a733_power_domains.c` | `checks/board-npu-on-admission.py` | `mmio.0x070101ac`, `0x020025c0`, `0x020025e0`, `0x07064000`, `0x07064008`; runner copies in `runner.mmio.*` |
-| 27 | PMIC rails DCDC3 and DCDC5 at 800 mV, DCXO 26 MHz, voltage bin | rail helper (`tools/board_state.py`), `drivers/power/a733_pmic.c` | `platform/qemu-os/mmio.c`, `checks/a733-pmic.c` | `runner.rail.*` (not in the probe) |
-| 28 | TWI controller idle state `0xf8` status, control `0x40`, divider | `drivers/power/a733_pmic.c`, `drivers/i2c/a733_twi.c` | `platform/qemu-os/mmio.c`, `checks/board-bundles-apps-model.c` | not a probe fact: the probe makes no TWI access |
+| 3 | `ICC_PMR_EL1` unmasked readback (`0xf0`) | `platform/a733/platform.c`, `apps/os/cpu-return.c` | `GicModel` (`tools/hw_facts.py`) | `gic.cpuif.icc_pmr_el1.readback_after_write_ff` |
+| 4 | `ICC_PMR_EL1` API mask readback (`0xb0`) | `patches/freertos-smp-c.patch` | `GicModel` | `...readback_after_write_api_mask` |
+| 5 | Secure PMR bit 7 after EL3 `0xff` write | `apps/os/continue.S` | none | `gic.cpuif.icc_pmr_el1.inherited` |
+| 6 | `ICC_CTLR_EL1` PRIbits (4, 5 bits) and IDbits | `apps/os/continue.S` | none | `gic.cpuif.icc_ctlr_el1.{pribits,idbits}` |
+| 7 | Idle `ICC_RPR_EL1` (`0xff`) | `patches/freertos-smp-c.patch` | removed (`a733-facts-probe.jsonl`) | `gic.cpuif.icc_rpr_el1.idle` |
+| 8 | `GICD_CTLR` ARE_S/ARE_NS and disabled groups | `platform/a733-smp-cached/irq_table.c` | `checks/a733-irq-table.c` | `gic.dist.gicd_ctlr.*` |
+| 9 | `GICD_TYPER` ITLinesNumber | `platform/a733-smp-cached/irq_table.c` | `checks/a733-irq-table.c` | `gic.dist.gicd_typer.itlinesnumber` |
+| 10 | INTID 97 bind clauses 3–9 | `platform/a733/npu_irq.c` | none | `gic.dist.spi97.*` |
+| 11 | INTID 187 config and priority `0xb0` | `apps/os/host_irq.c` | `checks/usb-host-irq.c` | `gic.dist.spi187.*` |
+| 12 | INTID 71 and 143 routes (`0xd8`) | `apps/os/image-tables.c`, `thermal.c`, `audio.c` | `checks/a733-irq-table.c` | `gic.dist.spi71.*`, `spi143.*` |
+| 13 | Remaining 20 board SPIs | Per-driver IRQ owners | Per-driver checks | `gic.dist.spiN.*` |
+| 14 | SGIs 0–3 priorities and group | `platform/a733-smp-cached/continue.c` | `checks/hw-facts.py` | `gic.redist.intid0..3.priority` |
+| 15 | `GICR_TYPER`, `GICR_WAKER` | `platform/a733-smp-cached/continue.c` | none | `gic.redist.{gicr_typer,gicr_waker}` |
+| 16 | Local SGI/PPI enable/group/pending/active | `platform/a733-smp-cached/continue.c` | none | `gic.redist.sgi_ppi.*` |
+| 17 | `CNTFRQ_EL0 = 24 MHz` | `counter_clock.c`, `start.S` | `platform/qemu-os/platform.c` | `cpu.cntfrq_el0` |
+| 18 | `MPIDR_EL1` Aff1 core index | `platform/a733/cpu_start.c` | none | `cpu.mpidr_el1.*` |
+| 19 | `MIDR_EL1` A55/A76 part numbers | `cpu_coherence.c`, `cpu_entry.c` | removed (`a733-facts-probe.jsonl`) | `cpu.midr_el1.*` |
+| 20 | `REVIDR_EL1` | `platform/a733/cpu_entry.c` | none | `cpu.revidr_el1` |
+| 21 | `CTR_EL0`, `CLIDR_EL1`, `CCSIDR_EL1` | `cache.S`, `cpu_observation.c`, `topology.c` | none | `cpu.{ctr_el0,clidr_el1}`, `cache.ccsidr_el1.selN` |
+| 22 | `ID_AA64ISAR0_EL1` (LSE), `MMFR2.CCIDX` | `platform/a733/cpu_observation.c` | none | `cpu.id_aa64isar0_el1.atomic`, `mmfr2.ccidx` |
+| 23 | `ID_AA64MMFR0_EL1` PARange, granules | `arch/aarch64`, `memory.c` | none | `cpu.id_aa64mmfr0_el1.*` |
+| 24 | `ID_AA64PFR0_EL1` ELs, GIC, FP/SIMD | Cached boot and FreeRTOS port | none | `cpu.id_aa64pfr0_el1.*` |
+| 25 | `PMCR_EL0.N` | `cpu_pmu.c`, `apps/os/continue.S` | `checks/cpu-pmu.py` | outside probe (no EL1 read on board) |
+| 26 | Five NPU admission words | `tools/board_images.py`, `a733_power_domains.c` | `checks/board-npu-on-admission.py` | `mmio.*`, `runner.mmio.*` |
+| 27 | PMIC rails, DCXO 26 MHz, voltage bin | `tools/board_state.py`, `a733_pmic.c` | `platform/qemu-os/mmio.c`, `checks/a733-pmic.c` | `runner.rail.*` |
+| 28 | TWI idle state (`0xf8`, `0x40`) | `a733_pmic.c`, `a733_twi.c` | `platform/qemu-os/mmio.c` | outside probe (no TWI writes) |
 
-The inventory holds 28 rows. Rows 1 to 4 and 10 are the facts behind the three board
-failures. Rows 5 to 9 and
-11 to 25 are the other GIC and CPU values that code asserts or that a model
-restates. Rows 26 to 28 are the
-runner and PMIC values.
+**Implemented.** `tools/hw_facts.py` supplies `Facts` and `GicModel`, and
+`checks/hw-facts.py` validates C/Python layout parity, synthetic tables, JSON
+integrity, `GicModel` consistency and raw priority-literal scans.
+`checks/qemu-os-boot.py` also builds and decodes `hw-facts` on the virtual
+board. Historical results of deleted host checks live in
+[a733-facts-probe.jsonl](../evidence/a733-facts-probe.jsonl).
 
-## Adoption plan
-
-Host models are converted first and driver code second. `GicModel` (rows 3, 4 and 14) reads the facts file;
-no driver behaviour depends on it.
-
-Implemented:
-
-- `tools/hw_facts.py` provides `Facts` and `GicModel`. `GicModel` takes the number of implemented priority
-  bits from `ICC_CTLR_EL1.PRIbits`, selects the shifted or unshifted Non-secure view that reproduces the
-  measured `ICC_PMR_EL1` read-back, fails with `ContradictsTable` when neither does, and returns an observed
-  Non-secure priority for an interrupt that has one.
-- `checks/hw-facts.py` fails when `GicModel`, the table or the layout of the C code differ, and when the facts file
-  is malformed.
-
-Remaining, in order:
-
-1. After the probe run: merge the table, then re-run `checks/hw-facts.py`. A model whose rule the table
-   contradicts fails there, not on a board.
-2. `platform/a733/platform.c` and `apps/os/cpu-return.c`: replace the literal `0xf0` and `0xff` comparisons
-   by a constant generated from the table (`gic.cpuif.icc_pmr_el1.readback_after_write_ff`).
-3. `apps/os/host_irq.c`, `platform/a733/npu_irq.c`, `apps/npu-finite/deadline.c`: replace the expected
-   Non-secure priority byte by `NS_VIEW(route priority)` taken from the measured pair for INTID 187, 97 and 27.
-4. `platform/qemu-os/platform.c` and the QEMU board registers: seed `CNTFRQ_EL0`, `MIDR_EL1`, `MPIDR_EL1` and
-   the PMR read-back from the table where QEMU allows it, and state where QEMU differs.
-5. Rows 26 and 27: `tools/board_images.py` reads its gate masks and expected policy values from the table.
-6. Rows 8, 9, 11 and 13: compare the route installer's checks with the measured Secure and Non-secure fields.
-
-## Host tests
-
-- `checks/qemu-os-boot.py` builds the facts image for the virtual board, runs it, decodes the table the
-  application returns and checks the decoded values. The table names the virtual
-  board.
-- `checks/hw-facts.py` decodes synthetic tables (valid, skipped slots, malformed, incomplete, wrong core,
-  virtual board), checks the JSON file and `GicModel` against the file and against
-  contradicting files, and scans the host models.
-- The Unicorn models cannot run end to end on this tree: no host check (evidence: docs/evidence/a733-facts-probe.jsonl a733-facts-probe-removed-host-check-results) stops at
-  `id_aa64isar0_el1` before any change here, and the others need cached evidence. They compile and import.
-
-Results of host checks that no longer exist are kept in the evidence record [a733-facts-probe.jsonl](../evidence/a733-facts-probe.jsonl).
+**Remaining adoption.** Replace remaining hardcoded `0xf0`/`0xff` and
+Non-secure priority literals in drivers (`platform.c`, `cpu-return.c`,
+`host_irq.c`, `npu_irq.c`, `deadline.c`), seed `platform/qemu-os` registers
+from the table where QEMU permits, read NPU gate masks in
+`tools/board_images.py` from `a733-facts.json` and cross-check `irq_table.c`
+against the measured Secure/Non-secure views.

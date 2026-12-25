@@ -1,39 +1,42 @@
 # CPU topology queries and measured maximum capacity
 
-**Status.** The optional topology API is implemented and host-checked. The
-default OS boots six Cortex-A55 and two Cortex-A76 cores with the API
-disabled. [Build selection](../../cmake/sunstone-os-core.cmake) ·
+**Status.** The optional topology query API is implemented and host-checked.
+The default OS boots six Cortex-A55 cores and two Cortex-A76 cores with this
+API disabled. [Build selection](../../cmake/sunstone-os-core.cmake) ·
 [CPU startup](cpu.md)
 
 ## Build selection and application API
 
-Set `SUNSTONE_A733_CPU_TOPOLOGY=ON` to capture identity and cache geometry
-on each core at EL1 before scheduling. The query wrappers validate the
-immutable table and compare each admitted core's observed affinity and CPU
-part with that table. An incomplete snapshot can be retried. An identity
-mismatch invalidates topology queries. With the option off, the topology
-and split calls return `SS_TOPOLOGY_UNCALIBRATED` with zero counts.
-`ss_cpu_observations()` returns zero.
+Configure with `-DSUNSTONE_A733_CPU_TOPOLOGY=ON` to record each core's
+architectural identity and cache geometry at EL1 (kernel privilege) before
+scheduling starts. On the first query, the runtime validates the compiled
+topology table against each admitted core's observed affinity (`MPIDR_EL1`) and
+CPU part number (`MIDR_EL1`). An incomplete boot snapshot can be retried, while
+an identity mismatch permanently rejects topology queries. When the build
+option is off, the topology and work-split calls return
+`SS_TOPOLOGY_UNCALIBRATED` with zero counts, and `ss_cpu_observations()`
+returns zero.
 [EL1 capture point](../../platform/a733-smp-cached/continue.c) ·
 [Application wrappers](../../runtime/cpu_topology_app.c) ·
 [Host cases](../../checks/scheduler-topology-app.c)
 
 `ss_cpu_topology_info()` and `ss_cpu_topology()` copy board policy metadata
-and per-core records. The board's admitted and observed masks describe the
-hardware available at boot. Actual task placement is constrained by the
-image's service and application affinity rules. The scheduler does not use
-the capacity table to select a core. [Application API](../../include/sunstone_app.h) ·
+and per-core records into caller-supplied buffers. The admitted and observed
+masks report hardware present at boot, while actual task placement stays bounded
+by the image's service and application affinity rules. The scheduler makes no
+placement decisions from the capacity table.
+[Application API](../../include/sunstone_app.h) ·
 [Placement](../../include/a733_smp_placement.h) ·
 [Topology design](../designs/scheduler-partitioned.md#cpu-topology-is-immutable-data-observed-operating-state-is-separate)
 
-`ss_work_split_max()` divides work over the caller's CPU mask using the
-measured maximum integer weights, 285 per A55 and 1024 per A76. The helper
-copies ranges into caller-provided storage and requires enough space for
-all selected CPUs. Callers must supply a mask they can actually schedule
-and verify the operating state when interpreting the weights.
-`ss_work_split()` needs effective-capacity data at the current operating
-point. The A733 snapshot supplies no such data and reports an uncalibrated
-split for valid input with sufficient storage.
+`ss_work_split_max()` partitions a unit count across the caller's CPU mask
+using measured maximum integer weights of 285 per Cortex-A55 and 1,024 per
+Cortex-A76. The caller provides output storage large enough for every selected
+CPU, supplies a mask it is permitted to schedule and verifies the live
+operating point when relying on those weights. `ss_work_split()` requires
+effective capacity at the current operating point. Because the A733 table
+publishes no live effective-capacity data, `ss_work_split()` returns
+`SS_TOPOLOGY_UNCALIBRATED` for valid inputs.
 [Calibration table](../../platform/a733/cpu_topology.c) ·
 [Split implementation](../../kernel/scheduler/topology.c)
 
@@ -41,23 +44,21 @@ split for valid input with sufficient storage.
 
 | Capability | Evidence | Scope |
 | --- | --- | --- |
-| Identity, cache geometry and LSE atomics | Board-demonstrated on port 3-1 | A dedicated hardware-facts probe read architectural registers on all eight cores. [Hardware facts](../hardware/a733-facts.md#cpu-identity-every-core-read-at-el1) |
-| Maximum integer and NEON capacity | Board calibration on port 3-1 with a result mismatch | The [capacity decoder](../../apps/scheduler-capacity/host.py) accepts the captured payload from `1793576407894634321-03a919d6`. It validates seven samples of each kernel per core and reports A76-to-A55 ratios of 3.589 for integer and 4.093 for NEON. The runner recorded a result mismatch against its expectation despite normal return. [Capacity records](../evidence/cpu-topology.jsonl) |
-| Maximum-weight work split | Board-demonstrated on port 3-1 | Three paired trials over eight cores preserved exact work and reduced median completion from 43.090 to 26.777 ms. The operating points were CPU-L 1794 MHz at 1000 mV, CPU-B 2002 MHz at 1050 mV and DSU 1274 MHz on bin 4. Entry `1793577150613173047-15e57e89` used a returning OS image and verified seven secondaries OFF and restored DRAM. [Capacity records](../evidence/cpu-topology.jsonl) |
-| Effective capacity, energy and topology-driven placement | Open | The table supplies maximum integer capacity at one operating point. No measured effective-capacity or energy data is published. |
+| Identity, cache geometry and Large System Extensions (LSE) atomics | Board-demonstrated on port 3-1 | The hardware-facts probe read architectural registers on all eight cores. [Hardware facts](../hardware/a733-facts.md#cpu-identity-every-core-read-at-el1) |
+| Maximum integer and NEON capacity | Board calibration on port 3-1 with a runner result mismatch | The [capacity decoder](../../apps/scheduler-capacity/host.py) accepts the payload from `1793576407894634321-03a919d6`, validates seven samples per kernel on each core and reports Cortex-A76 to Cortex-A55 ratios of 3.589 (integer) and 4.093 (NEON). The runner marked a result mismatch despite normal return. [Capacity records](../evidence/cpu-topology.jsonl) |
+| Maximum-weight work split | Board-demonstrated on port 3-1 | Across three paired eight-core trials on speed bin 4 (CPU-L 1,794 MHz at 1,000 mV, CPU-B 2,002 MHz at 1,050 mV, DSU 1,274 MHz), proportional weights preserved exact work and lowered median completion from 43.090 ms to 26.777 ms. Entry `1793577150613173047-15e57e89` ran on a returning image with seven secondaries OFF and DRAM restored. [Capacity records](../evidence/cpu-topology.jsonl) |
+| Effective capacity, energy and topology-driven placement | Open | The table supplies maximum integer weights at one operating point only. No effective-capacity or per-core energy data is published. |
 
 ## Open work
 
 1. Repeat per-core calibration and the weighted split on an opt-in resident
-   image. Verify complete per-core boot observations in the application
-   report, exact workload output and current clock readings. The storage
-   write test's former returning image reported no observations. Its record
-   does not identify the topology option used.
-2. Measure application-specific weights before using capacity for placement.
-   The fixed-work maximum weights represent integer work. NEON throughput,
-   lower operating points, throttling and concurrent memory traffic can
-   change the relative throughput. Energy-aware placement needs its own
-   per-core measurements.
+   image, verifying complete per-core boot observations, exact workload output
+   and live clock readings. A former returning storage-write run reported zero
+   observations, and its record omitted which topology build option was set.
+2. Measure workload-specific weights before using capacity data for placement.
+   The maximum weights reflect fixed integer work, while NEON code, lower
+   clocks, thermal throttling and memory contention shift relative throughput.
+   Energy-aware placement needs separate per-core power measurements.
 
 ## Evidence
 

@@ -1,83 +1,95 @@
 # Verify eight CPU workers during NPU execution
 
-This diagnostic runs through the common application kit. CPU6 and seven pinned
-priority-2 workers compute checked float32 16-by-16 matrix products. Every unit
-poisons its output, reads volatile inputs, checks every cell against an integer
-formula and publishes its digest before its completed-unit counter. The host
-independently computes the expected digest with integer matrix multiplication.
+This OS application exercises concurrent eight-core floating-point arithmetic
+alongside optional Neural Processing Unit (NPU) inference through the common
+application kit ([include/sunstone_app.h](../../include/sunstone_app.h)).
 
-The CPU control selects no NPU service. The combined profile selects the model
-named `shufflenet-v2-published` from caller-supplied catalogue data and runs four
-sequential jobs. Its input and reference are authenticated during configuration.
-The model's output establishes reference equality only.
+## Workload and overlap verification
 
-An optional public observer registers before scheduling. Its OS adapter owns
-all NPU register reads. A first non-idle sample precedes counter snapshot A.
-Checked arithmetic wakes the existing worker after every CPU advances. The
-worker takes snapshot B and then requires the same job still RUNNING and busy.
-Every job also requires one actual IRQ receipt and a complete output match.
-The application opens the NPU with the declaration of `npu.json`
-(`ss_npu_open`) and registers its graph after the open, so the declaration's
-`tensor_bytes` must hold the graph's whole write region: its memory pool and
-its outputs, each in whole pages. For shufflenet-v2-published the OS layout
-(`nbg_assembly_layout`) gives a 1,093,632-byte pool and a 4,096-byte output, so
-the declaration holds 1,097,728 bytes; the input needs 151,552 and the
-coefficients and descriptors 917,504, inside `graph_bytes`.
+Core 6 (main) and seven pinned priority-2 workers compute checked `float32`
+16×16 General Matrix Multiplications (GEMMs, `gemm.h`). Each work unit poisons
+its output buffer, reads volatile inputs, verifies every output cell against an
+exact integer formula and publishes its running digest before incrementing its
+completed-unit counter. `host.py` independently recomputes the expected digest
+using integer arithmetic.
 
-Work admits no new CPU unit after its five-second cutoff (`CPU_NPU_WORK_US`).
-NPU admission reserves 2.2 seconds before that cutoff.
-Workers acknowledge one stop epoch before the application publishes its
-1,728-byte receipt. Native FINISHED requires SDK CLOSE, final worker park,
-local NPU stop and live failure checks. The terminal cleans the explicit eight
-MiB NPU pool after every CPU captures and drains its application writers.
+- **CPU control (mode 0).** Built without NPU artifacts, running CPU GEMMs
+  alone.
+- **Combined profile (mode 1).** Opens the NPU with `npu.json`
+  (`graph_bytes = 1,048,576`, `tensor_bytes = 1,097,728` covering the
+  1,093,632-byte pool and 4,096-byte output for `shufflenet-v2-published`,
+  with 151,552-byte input and 917,504-byte coefficients and descriptors). At
+  runtime it reads `/input/models` (packed with the `NMDL` index by
+  `tools/npu-external-pack.py`) and `/input/vectors` into `ss_memory_acquire()`
+  buffers, registers the graph via `ss_npu_register_graph()` and runs four
+  sequential jobs. Only the reference output (at most 8 bytes) is linked into
+  the image.
 
-Register the application with these root-project CMake settings, using the
-repository's existing compiler and dependency configuration:
+An OS-owned NPU observer takes counter snapshot A after the first non-idle
+sample, waits for every CPU core to advance at least one GEMM unit, takes
+snapshot B and requires the same job to remain busy and `RUNNING`. Each job
+also requires an actual NPU interrupt and an exact output match. No new CPU
+unit starts after `CPU_NPU_WORK_US` (5 s), and NPU admission reserves 2.2 s
+before that cutoff. After all workers acknowledge one stop epoch, the main task
+publishes a 1,728-byte receipt (`CPU_NPU_MAGIC`) or failure record
+(`CPU_NPU_FAIL_MAGIC`) through `ss_finish()`.
+
+The application rejects GPU, DMA, performance-mode, audio, radio, headset and
+USB class composition. `cmake/application.cmake` enables `+fp-armv8` and
+`+neon` on `main.c` only (within the existing task FP context) while keeping
+`-mgeneral-regs-only` on `platform-puts.c` and OS services.
+
+## Build and decoder commands
+
+Configure with `tools/configure.py` using these root CMake definitions (omit
+`SUNSTONE_CPU_NPU_ARTIFACTS` for the CPU control).
 
 ```text
 -DSUNSTONE_A733_OS=ON
 -DSUNSTONE_APPLICATION=cpu-npu-load
 -DSUNSTONE_APPLICATION_cpu-npu-load_ROOT=<source>/apps/cpu-npu-concurrency
-```
-
-For the combined profile add the artifact map of the reviewed
-shufflenet-v2-published graph and vectors. The application links only the reference output (at most eight bytes). The
-graph and the input are two files on the bench volume, `/input/models` and `/input/vectors`, which the application reads into
-memory of its own (`ss_memory_acquire`): `models` starts with the graph index that `tools/npu-external-pack.py` writes
-("NMDL", version, count, then each graph's offset and length) and holds the graph behind it; `vectors` holds the input
-tensors. The application opens the NPU, registers the graph at run time (`ss_npu_register_graph`, as the declaration's
-`graph_bytes` and `tensor_bytes` bound it) and runs the input from the second file.
-
-```text
 -DSUNSTONE_CPU_NPU_ARTIFACTS=<artifact-map.json>
 ```
 
-`vectors.py --artifacts <artifact-map.json> --models checks/data/npu-test-model-list.json --name shufflenet-v2-published
---output <reference.c> --region <vectors-file>` authenticates the graph, the input and the reference against the catalogue
-and writes the reference source and the vectors file. `tools/npu-app-image.py --app apps/cpu-npu-concurrency
---freeze-decoder '--mode 1' --define SUNSTONE_CPU_NPU_ARTIFACTS=<artifact-map.json>` packs the models file and builds the
-image and a decoder frozen to it (`--freeze-decoder` is required: the unfrozen decoder fails at decode); it prints the
-`--input models=... --input vectors=...` arguments of the bench run.
+Prepare the reference source and vectors region directly with `vectors.py`, or
+pack the models file, build the image and freeze a matching decoder in one step
+with `tools/npu-app-image.py` (which prints the `--input models=...` and
+`--input vectors=...` runner arguments).
 
-The diagnostic rejects GPU, DMA, performance mode, audio, radio, headset and USB
-class composition. Its source enables FP instructions within the existing task
-FP context; service sources retain their general-register compilation policy.
+```sh
+python3 apps/cpu-npu-concurrency/vectors.py \
+  --artifacts <artifact-map.json> \
+  --models checks/data/npu-test-model-list.json \
+  --name shufflenet-v2-published \
+  --output <reference.c> --region <vectors-file>
 
-Run `checks/cpu-npu-concurrency.py --out <new-directory>` for producer, arithmetic,
-observer and receipt checks. Given a host-test ELF, run
-`checks/cpu-npu-integration.py <elf> --out <new-directory>` for close, local-stop,
-owner-retirement and FINISHED gates. `checks/os-cpu-return.py` executes the actual
-terminal and pool-clean loop with modeled peripheral effects.
+python3 tools/npu-app-image.py \
+  --app apps/cpu-npu-concurrency \
+  --freeze-decoder '--mode 1' \
+  --define SUNSTONE_CPU_NPU_ARTIFACTS=<artifact-map.json>
+```
 
-Freeze a standalone decoder with `host.py --freeze-image <elf> --mode <0-or-1>
---decoder-output <file>`. Pass that file explicitly as the runner's `--decoder`.
-Its embedded binding contains the image hash, resolved local model index and
-linked reference bytes. `checks/cpu-npu-geometry.py` checks that decoder against
-an actual native result envelope and rejects malformed ownership geometry.
-The runner must verify the decoder's image hash before device access.
+You can also freeze a standalone decoder from a built ELF and pass it as
+`--decoder` (the unfrozen decoder refuses to run, and the runner verifies its
+embedded image hash before touching hardware).
 
-Host results establish software behavior. Physical FP preemption, concurrent
-operation, timing and return remain unqualified until the coordinator's reviewed
-control and combined runs complete. Receipt metrics report elapsed GEMM cost,
-including preemption, and four trigger-to-IRQ samples; they do not measure CPU
-cycles or qualify thermal behavior.
+```sh
+python3 apps/cpu-npu-concurrency/host.py \
+  --freeze-image <elf> --mode <0-or-1> --decoder-output <file>
+```
+
+## Host checks and qualification scope
+
+- `checks/cpu-npu-concurrency.py --out <new-directory>` verifies GEMM
+  arithmetic, output poisoning, observer sequencing and receipt validation with
+  modeled task and device effects.
+- `checks/cpu-npu-integration.py <elf> --out <new-directory>` executes the
+  linked ELF under Unicorn (using `checks/os-cpu-return.py` and
+  `checks/os-cpu-return-services.py`) to verify NPU close, local stop, finish
+  gates and resident stop retirement.
+
+Host checks verify software logic only. Receipt metrics report wall-clock GEMM
+time (including preemption) and four trigger-to-IRQ intervals without measuring
+CPU cycles or thermal margins. Physical board qualification of concurrent
+CPU/NPU workloads is tracked in [docs/status/latency.md](../../docs/status/latency.md)
+and [docs/status/npu.md](../../docs/status/npu.md).

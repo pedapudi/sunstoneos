@@ -1,74 +1,88 @@
 # Concurrent C and C++ runtime in FreeRTOS
 
-The separate SMP runtime target runs C++ containers, newlib allocation, and
-memory streams on two emulated Cortex-A55 cores. Task-local library state
-survives migration between cores. This implementation is **tested in QEMU**;
-physical multicore operation remains untested. [Mimus integration](mimus-smp.md)
-passes whole-recording and paced-reference checks with a second inference worker.
+SunstoneOS provides a thread-safe C and C++ standard library runtime
+(`runtime/newlib.c`, `runtime/newlib_smp.c`, `runtime/newlib_syscalls_smp.c`,
+and `runtime/new_delete.cc`) used by both the standalone two-core Quick
+Emulator (QEMU) test target (`smp-runtime-model`) and every eight-core native
+A733 OS image (`cmake/sunstone-os-core.cmake`). Task-local library state
+survives migration across cores, and shared library structures synchronize
+through FreeRTOS recursive mutexes.
 
 ## Library state belongs to the running task
 
 The runtime rebuilds [newlib 4.5.0.20241231](https://sourceware.org/pub/newlib/)
-with dynamic reentrancy and retargetable locking. The archive is pinned in
-[sources.lock.json](../sources.lock.json). Dynamic reentrancy makes library calls
-obtain their state through `__getreent()` instead of reading a global task
-pointer. This is a supported [newlib integration mechanism](https://sourceware.org/pipermail/newlib/2002/001523.html).
+(pinned in [sources.lock.json](../sources.lock.json)) with dynamic reentrancy
+(`__DYNAMIC_REENT__=1`) and retargetable locking (`tools/build-newlib-smp.py`).
+Dynamic reentrancy routes library calls through `__getreent()` to fetch a
+per-task `struct _reent` (holding `errno`, `strtok` state, and standard stream
+pointers) instead of reading one global `_impure_ptr`
+([newlib dynamic reentrancy design](https://sourceware.org/pipermail/newlib/2002/001523.html)).
 
-FreeRTOS initializes a separate reentrancy structure in each task's control
-block. The usual hook that updates the global pointer is disabled for this
-target. Once a core has resumed a task, `__getreent` reads that task's
-control block from `TPIDRRO_EL0`, which the port keeps current for each core
-and which EL0 can read, and returns the structure inside it. A task's own
-control block does not change when the task moves to another core, so the
-lookup needs no interrupt mask, as for `xTaskGetCurrentTaskHandle` in the
-[SMP port](smp.md#port-operations-avoid-supervisor-calls-and-shared-lines).
-The structure's offset comes from `StaticTask_t`, and the kernel additions
-assert that it equals the control block's. Until the core resumes its first
-task the register's task field reads zero, and supervisor call 118 returns
-the library's global initialization state, which the primary core uses
-before scheduler startup.
+FreeRTOS initializes one `struct _reent` directly inside every task's control
+block (TCB) without updating a global pointer on context switches. Once a core
+has resumed its first task, `__getreent()` in
+[runtime/newlib_smp.c](../runtime/newlib_smp.c) extracts the current task's
+TCB pointer from bits `[47:0]` of `TPIDRRO_EL0` (readable at both Exception
+Level 0 and Exception Level 1, maintained by the
+[SMP port](smp.md#port-operations-avoid-supervisor-calls-and-shared-lines))
+and returns the address of the embedded `struct _reent` at the compile-time
+checked offset in `StaticTask_t` (`xDummy17`). Because a task's TCB address
+never changes when it migrates between cores, reading `TPIDRRO_EL0` needs no
+interrupt mask or lock. Before a core resumes its first task, the TCB field
+reads zero and `__getreent()` issues Supervisor Call 118 (`SVC #118`) to return
+the global initialization state used by core 0 during boot. The `SVC` handler
+compiles with `-mgeneral-regs-only` so it never clobbers floating-point or
+SIMD registers.
 
-The supervisor-call handler preserves the caller's general registers except
-the return value. Its C helpers compile with general registers only, so the
-lookup does not overwrite vector registers. This mechanism supplies newlib
-task state; compiler-generated C++ `thread_local` storage remains unimplemented.
+Compiler-generated C and C++ `thread_local` variables (`.tdata` and `.tbss`)
+are supported separately through the per-task `TPIDR_EL0` thread pointer
+managed by the SMP port (`prvThreadLocalBlock()` in
+`patches/freertos-smp-c.patch`, documented in
+[Each task keeps its own thread pointer](smp.md#each-task-keeps-its-own-thread-pointer)).
 
-The rebuilt library also excludes its global-`errno` syscall wrappers.
-[Reentrant adapters](../runtime/newlib_syscalls_smp.c) write errors directly to
-the supplied task state. The common bounded heap adapter accepts that state
-explicitly. A small [newlib patch](../patches/newlib-reclaim.patch) makes task
-cleanup distinguish the global initialization structure without reading the
-global task pointer. The finite task-deletion check below exercises this cleanup
-with the pinned FreeRTOS and newlib in QEMU.
+The rebuilt newlib omits global-`errno` syscall wrappers.
+[runtime/newlib_syscalls_smp.c](../runtime/newlib_syscalls_smp.c) implements
+reentrant syscalls (`_write_r`, `_fstat_r`, `_isatty_r`, `_close_r`,
+`_read_r`, `_lseek_r`, `_getpid_r`, `_kill_r`, and `_gettimeofday_r` forwarding
+to `wallclock_timeval` when linked) that record errors directly into the
+supplied `struct _reent`. [patches/newlib-reclaim.patch](../patches/newlib-reclaim.patch)
+lets task cleanup distinguish the global initialization structure without
+referencing `_impure_ptr`.
 
-The link rejects references to `_impure_ptr`. Some objects in the prebuilt
-C++ library still reference that global pointer and cannot be linked into this
-target. The tested containers and allocation operators do not require those
-objects. General iostream, locale, C++ threading, and shutdown support remain
-outside the tested runtime. Library changes also require application parity
-checks before replacing the existing mimus runtime.
+The linker wraps `_impure_ptr` (`-Wl,--wrap=_impure_ptr`) so any accidental
+reference to the unsafe global pointer fails the link. Objects in prebuilt
+`libstdc++` that still touch `_impure_ptr` (such as general `iostream`,
+`locale`, C++ `<thread>`, and process exit handlers) remain excluded from this
+runtime. Standard containers (`std::vector`, `std::string`, etc.), `new` and
+`delete`, and reentrant C library functions are supported.
 
 ## Shared library data uses FreeRTOS mutexes
 
-The [locking adapter](../runtime/newlib_smp.c) supplies all newlib retargetable
-lock functions and eight static library locks. It uses recursive FreeRTOS
-mutexes, including the allocator lock. The lock of a stream takes its memory from
-the heap: each task that uses the standard streams has three, and each open file
-has one. Closing a stream verifies that nobody holds its lock and frees it.
+[runtime/newlib_smp.c](../runtime/newlib_smp.c) provides newlib's retargetable
+locking hooks (`__retarget_lock_*`) and eight statically allocated recursive
+FreeRTOS mutexes (`__sfp`, `__atexit`, `__at_quick_exit`, `__malloc`, `__env`,
+`__tz`, `__dd_hash`, and `__arc4random`). Dynamic per-stream locks (three per
+task using standard streams plus one per open `FILE`) are allocated from the
+heap in `__retarget_lock_init()` and freed in `__retarget_lock_close()` after
+asserting no task holds the mutex.
 
-Call `runtime_smp_init()` before `runtime_init()` and before creating tasks.
-The first call initializes the library locks; the second runs C++ constructors.
-Only the primary core may use the library before the scheduler starts.
-Allocation and other locking library calls from interrupt handlers are unsupported.
-Concurrent writes through one `FILE` object are serialized. Direct platform
-logging and different streams targeting the same device need separate coordination.
+### Initialization order and caller rules
+
+1. Call `runtime_smp_init()` once on core 0 before `runtime_init()` and before
+   creating tasks. This initializes the eight static recursive mutexes.
+2. Call `runtime_init()` to run static C++ constructors. Before the scheduler
+   starts, lock acquisitions succeed immediately on core 0 without blocking.
+3. Never call `malloc`, `free`, or locking standard library functions from an
+   interrupt service routine (ISR).
+4. Concurrent writes to the same `FILE` object are serialized by its lock,
+   whereas direct platform logging or distinct `FILE` streams sharing one
+   device need external coordination.
 
 ## Build and focused evidence
 
-Use the [existing Clang build environment](build.md) and pinned bare-metal
-toolchain. The newlib builder keeps its sources, build, installation, and log
-under `~/.cache/sunstoneos`. It records source and compiler identities and
-verifies installed output hashes before reusing an existing build.
+With the [Clang build environment](build.md) and pinned bare-metal GCC/newlib
+toolchain cached under `~/.cache/sunstoneos`, build and run the two-core
+runtime check.
 
 ```sh
 cache="$HOME/.cache/sunstoneos"
@@ -82,65 +96,54 @@ python3 tools/check-smp.py "$cache/build/qemu-virt/smp-runtime-model.elf" \
   --evidence "$cache/evidence/smp-runtime-check.json"
 ```
 
-One bounded acceptance session passed on 2026-10-16. Two tasks each complete
-128 rounds, synchronizing their starts on opposite cores. Each round checks
-containers, aligned allocation, zeroed allocation, resizing, and retained data.
-Each task moves to the other core with live allocations, a distinct `errno`,
-and a pending `strtok` continuation. The check verifies the destination core and
-the same task-state pointer after every move.
+`tools/build-newlib-smp.py` caches source, build, and output hashes under
+`~/.cache/sunstoneos` and verifies installed archive digests before reusing a
+build.
 
-Each round opens and closes a private memory stream, exercising dynamic lock
-reuse. Both tasks also write to one shared memory stream. The final comparison
-requires 256 intact records, with each writer's records in order. Additional
-checks cover global construction, bounded heap failure, and allocation after
-failure. The image completes 256 migrations within the ten-second host bound.
-The shared heap refactor also compiles in the single-core physical runtime.
-That build was not executed on the quarantined board.
+In `checks/smp-runtime.cc`, two tasks synchronize on opposite cores for 128
+rounds each (256 migrations total). Every round exercises C++ containers,
+aligned/zeroed/resized allocations, retained buffers, distinct per-task
+`errno`, and active `strtok` continuations across core migration while
+verifying that `__getreent()` stays constant. Each round also opens and closes
+a private memory stream (testing dynamic lock allocation and reclamation) and
+appends to a shared memory stream (verifying all 256 intact records in
+per-writer order), plus global constructor execution and bounded out-of-memory
+recovery.
 
-The accepted ELF SHA-256 is
-`4744c9c8010de9bf059c62f6a39503fa99fc2b4f38c1ef97514089c121053184`.
-Its sections contain 96,401 bytes of code/read-only data, 2,960 bytes of initialized
-data, and 4,354,448 bytes of reserved RAM, including a 4 MiB heap.
-The newlib C archive SHA-256 is
-`00cc54d2917bb193763518a5c41a9f74e8e79a00f69e4ca95005522d4511ee8d`.
-The image, output, library build record, and compiled-input manifest are under
-`~/.cache/sunstoneos/evidence/smp-runtime-20261016/`.
-`final.json` is the acceptance result; `initial.json` predates the added
-destination-core and shared-stream checks.
+An archived acceptance run passed on 2026-10-16 within the 10-second host
+limit (ELF SHA-256
+`4744c9c8010de9bf059c62f6a39503fa99fc2b4f38c1ef97514089c121053184`, 96,401
+bytes code/rodata, 2,960 bytes initialized data, 4,354,448 bytes RAM including
+a 4 MiB heap, newlib `libc.a` SHA-256
+`00cc54d2917bb193763518a5c41a9f74e8e79a00f69e4ca95005522d4511ee8d`, archived
+under `~/.cache/sunstoneos/evidence/smp-runtime-20261016/final.json`).
 
 ## Task deletion reclaims library state before static storage reuse
 
-Set `SUNSTONE_SMP_RUNTIME_CLEANUP=ON` in a separate build directory to select
-the finite deletion case for `smp-runtime-model`. Run the existing checker with
-`--case cleanup`. The default allocation and migration workload is unchanged.
+Configuring a separate build directory with `-DSUNSTONE_SMP_RUNTIME_CLEANUP=ON`
+builds `checks/smp-runtime-cleanup.cc` into `smp-runtime-model` (run with
+`tools/check-smp.py --case cleanup`).
 
-The deletion case creates two tasks sequentially in the same static task and
-stack storage. Each task allocates newlib decimal-conversion state, installs
-a private cookie stream as its task-local standard output, and migrates to the
-opposite core with live library state. It verifies its task-state pointer,
-`errno` and `strtok` continuation, then deletes itself.
+The check sequentially creates two tasks inside the same static TCB and stack
+buffers. Each task allocates newlib decimal-conversion state, installs a
+private cookie stream as its task-local `stdout`, migrates across cores while
+checking `__getreent()`, `errno`, and `strtok`, and deletes itself. Core 0's
+idle task executes `_reclaim_reent`, and a linker wrapper
+(`-Wl,--wrap=_reclaim_reent`) signals completion only after reclamation
+returns. The controller verifies the stream close callback, full heap
+reclamation back to baseline, and fresh library state in the reused task slot.
+(Ordinary application-opened streams still require explicit `fclose()`, as
+newlib cleanup only closes standard streams.)
 
-The idle task runs the real newlib reclamation function. A linker wrapper
-publishes completion only after that function returns. The controller verifies
-the private stream's close callback, restoration of allocated heap bytes to
-a warmed baseline, and subsequent stream allocation and closure. Each recreated
-task starts with fresh library state. Ordinary task-opened streams still need
-explicit closure; this check uses standard output because newlib's task cleanup
-owns that stream.
+A compile-time guard enforces static allocation and disabled MPU wrappers so
+the kernel touches no TCB fields after `_reclaim_reent` finishes. One session
+passed on 2026-10-18 within a 1-second guest deadline per task and the
+10-second host limit (archived under
+`~/.cache/sunstoneos/evidence/smp-runtime-cleanup-20261018/`).
 
-The fixture requires static allocation only and disabled MPU wrappers. In this
-FreeRTOS configuration, the kernel does not access the deleted task's control
-block after library reclamation. Those conditions permit reuse after the
-wrapper's completion publication. A compile-time guard rejects a configuration
-that would require a different reuse boundary.
-
-One session passed on 2026-10-18, with a one-second guest deadline per task and
-the existing ten-second host bound. Evidence, the compiled dependency snapshot
-and inspection of the actual wrapped destructor are under
-`~/.cache/sunstoneos/evidence/smp-runtime-cleanup-20261018/`.
-This closes the modeled library-cleanup gap. All eight cores have physically
-reached their first task context; sustained all-core scheduling and cache
-coherence under load remain unproven. The earlier secondary interrupt-preparation
-failure came from requiring all 32 `GICR_IGROUPR0` bits, including read-as-zero
-unimplemented PPIs; the [reference audit](a733-multicore-reference-audit.md)
-records the cause and the physical correction.
+On physical A733 hardware, native eight-core OS images compile and link this
+exact SMP runtime (`runtime_smp_init()` called in `apps/os/main.c` before task
+creation, and `runtime_init()` called in `apps/os/application.c` after the
+memory ledger attaches the application heap). Broader long-duration C++
+workloads and fault containment across all eight physical cores remain tracked
+under [CPU status](status/cpu.md).

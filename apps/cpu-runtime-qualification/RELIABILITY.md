@@ -1,93 +1,60 @@
 # Bounded scheduling and payload checks on all eight CPUs
 
-Status: the CPU reliability application builds, passes its OS link check and
-passes offline return-image preparation. No host check executes it. Image
-`02-reliability` ran on 3-3 and failed with the CPU clock driver in RETAINED at
-`return-cpu.c:159`. Evidence is under `~/.cache/sunstoneos/evidence/cpu-
-reliability-1031/start-1/`. Another worker owns the defect. Physical startup
-repeatability, sustained operation, full restoration, recurring local interrupts
-and idle/wake remain unqualified.
+**Status.** Implemented in [reliability.c](reliability.c) and [reliability.h](reliability.h)
+using the OS [application kit](../../include/sunstone_app.h). The workload
+passed on port 3-3 in a returning OS image (queue entry
+`1793513595977482947-679bf1ea` in [docs/evidence/cpu.jsonl](../../docs/evidence/cpu.jsonl),
+running 4,096 rounds in 4,096 ticks over 69.236 s with matching digests, seven
+secondaries OFF and normal return). No host check executes this application.
+Cold-boot repeatability on the resident OS image, sustained operation and fault
+recovery remain open ([CPU status](../../docs/status/cpu.md)).
 
-The application extends the existing finite CPU workload through the general
-[application kit](../../include/sunstone_app.h). It uses the existing FreeRTOS
-scheduler, CPU clock owner, thermal service and watchdog.
-It introduces no startup, interrupt-controller, clock or power sequence.
-The [multicore reference comparison](../../docs/reference-backsolve-cpu.md)
-and [return contract](../os/NORMAL-RETURN.md) describe those retained sequences.
+## Workload design
 
-One task runs on each CPU, including both Cortex-A76 cores. Each task completes
-4,096 rounds. A round publishes 512 bytes to its next neighbor, checks the
-saved floating-point register `d8` across `vTaskDelay(1)`, and verifies its
-previous neighbor's payload. The existing assembly check also preserves and
-compares integer register `x19`. It does not test every floating-point register.
+The application uses the standard OS scheduler, CPU clock owner, thermal
+service and watchdog without adding custom bring-up or clock sequences
+([reference comparison](../../docs/reference-backsolve-cpu.md),
+[clock failure breadcrumbs](../os/NORMAL-RETURN.md)).
 
-Each CPU owns one payload slot. A release publication follows its ordinary
-payload stores; its neighbor acquires that publication before reading them.
-The neighbor releases a consumption acknowledgment after its final load.
-The producer acquires that acknowledgment before reusing the slot.
-Task notifications wake the relevant consumer or producer. Atomic predicates
-handle notifications that arrive early or combine several events.
+- **Tasks and stacks.** Core 6 runs the main task (`ss_main_task`, priority 2,
+  8 KiB stack) and cores 0–5 and 7 run seven pinned priority-2 workers (8 KiB
+  static stack each, 64 KiB total). Static payload storage occupies 5 KiB with
+  no dynamic allocation or shared lock.
+- **Ring handoff and FP check.** Each core owns one 512-byte payload slot
+  (64 `uint64_t` words) plus cache-line-separated `published` and `consumed`
+  atomic counters. Across 4,096 rounds (32,768 FP checks, 16 MiB written and
+  16 MiB read), each core waits for its slot to be consumed, fills deterministic
+  round words, publishes with `memory_order_release`, notifies its next
+  neighbor, verifies floating-point register `d8` and integer register `x19`
+  across `vTaskDelay(1)` via `check_fp_context()` (`checks/fp-context.S`),
+  acquires and checks its previous neighbor's payload and releases the
+  consumption acknowledgment. Task notifications wake peers while the atomic
+  counters remain authoritative across early or coalesced notifications.
+- **Clocks, deadlines and output.** Work starts only after `ss_clock_ready()`
+  and an exact check of vendor speed-bin-4 top points (`cpu_l_mhz=1794`,
+  `cpu_b_mhz=2002`, `cpu_l_mv=1000`, `cpu_b_mv=1050`), verified again at
+  completion. Thermal throttling (`ss_throttled()`), exceeding the 12-second
+  wrap-safe tick bound (`pdMS_TO_TICKS(12000)`) or any unexpected console
+  output (`platform_puts()`) stops via `ss_fail()`. Completion publishes a
+  224-byte `struct reliability_result` (magic `0x31594c5243505543`, rounds,
+  core mask, elapsed ticks and per-core rounds, digests and wait counts) via
+  `ss_finish()`.
 
-Every task writes its own result fields. Its final release acknowledgment
-publishes the completed result and ends its payload writes. The worker then
-notifies the main task and suspends. The existing highest-priority terminal
-tasks and all-core capture barrier exclude subsequent kernel writes before
-cache cleanup. A completion flag alone does not establish kernel quiescence.
+At 1,000 ticks/s, 4,096 rounds span at least 4.096 s. Because `apps/os/watchdog.c`
+renews WDT0 from a task, a stalled scheduler tick resets the board when the
+watchdog expires.
 
-The workload starts only after the CPU owner reports the existing vendor
-bin-4 points: CPU-L at 1,794 MHz/1,000 mV and CPU-B at 2,002 MHz/1,050 mV.
-The native clock record must still report those points at completion.
-Thermal throttling ends the diagnostic through its first-failure path.
-The clock owner retains its existing DSU policy and thermal protection.
-No voltage table, grant or transition implementation changes.
+## Build
 
-At 1,000 ticks per second, the workload spans at least 4,096 tick increments,
-nominally 4.096 seconds. The first increment can consume a partial tick.
-The application bounds its work to 12 seconds from initialization, using
-wrap-safe tick subtraction. The OS renews the armed WDT0 from a task (`apps/os/watchdog.c`), so a
-stopped scheduler tick ends in the watchdog's board reset rather than
-extending the run.
-
-The round budget is 32,768 floating-point checks and 16 MiB each of payload
-writes and reads. Static payload storage occupies 5 KiB. Eight reserved worker
-stacks occupy 64 KiB; the main task uses its separate 8 KiB stack, which its init hook requests (ss_main_task).
-There is no workload allocation or new shared lock. Runtime duration and
-throughput remain unmeasured on hardware.
-
-The 224-byte result contains per-core rounds, unsigned payload sums and wait
-counts, plus the core mask and elapsed ticks. The decoder independently
-recomputes every expected sum. Wait counts may be zero and do not establish
-interrupt counts. The image rejects unexpected console output explicitly;
-its result travels through `ss_finish`.
-
-Build from the repository root:
+Configure a fresh build directory from the repository root with
+`tools/configure.py` ([docs/build.md](../../docs/build.md)). No external
+application sources are required.
 
 ```sh
-cpu_build="$HOME/.cache/sunstoneos/build/cpu-reliability-1031"
-"$HOME/.cache/sunstoneos/bin/cfg.sh" "$PWD" "$cpu_build/reliability" \
+build="$HOME/.cache/sunstoneos/build/cpu-reliability"
+python3 tools/configure.py "$PWD" "$build" \
   -DSUNSTONE_A733_OS=ON \
   -DSUNSTONE_APPLICATION=cpu-reliability \
   -DSUNSTONE_APPLICATION_cpu-reliability_ROOT="$PWD/apps/cpu-runtime-qualification"
-cmake --build "$cpu_build/reliability" --target sunstone-a733-os -j8
+cmake --build "$build" --target sunstone-a733-os -j 8
 ```
-
-Use a new build directory when reproducing these commands. No mimus sources
-are needed. Artifact hashes, full coordinator commands and stage-specific
-failure expectations are in the build directory's `README.md`.
-Further launches remain held pending resolution of the recorded failure
-and current runner admission.
-
-The longer recognition failure remains unlocated. Its saved run record is
-`~/.cache/sunstoneos/evidence/sol-cpu-robustness-1031/recognition-return/session.json`.
-It records no ROM return and no recovered native result. The separate
-hello-compute clock race has a first-failure report and a corrected successful
-return under `dev-runs-1031/3-1-cpu-return-211702/`. That control result cannot
-explain the older recognition failure.
-
-The build directory also contains a new longer-recording application image.
-Its external mimus source derives from the pinned revision and changes only
-the recording declarations in `inputs.json` and `manifest.json`.
-Models and arithmetic sources remain unchanged. Recognition-specific host
-helpers stay with that external application artifact. The proposed run tests
-current first-failure observability and exact reference parity; it does not
-assume the older failure had the control image's cause.

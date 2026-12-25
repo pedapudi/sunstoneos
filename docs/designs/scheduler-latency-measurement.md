@@ -1,57 +1,70 @@
 # Scheduler step timing
 
-Status: implemented and host-tested. Physical results qualify the image
-revisions in the evidence records. Scheduler latency targets remain unmet.
-[The evidence records](../evidence/scheduler-latency-measurement.jsonl) contain
-the predictions, queue outcomes and host-check results.
-The CPU latency application records scheduler command, control-drain,
-interrupt-exit and lock-wait intervals when `SUNSTONE_SCHED_LATENCY_TRACE` is
-enabled. The recorder uses the architectural virtual counter and preserves raw
-ticks. The result contains its counter frequency.
+The scheduler latency tracer and its performance-counter profiles are
+implemented and tested on the host. Physical board results qualify the specific
+image revisions recorded in
+[the scheduler latency evidence](../evidence/scheduler-latency-measurement.jsonl).
+The 10 µs task-wake target and 25 µs masked-span target remain open under full
+load.
+
+When built with `SUNSTONE_SCHED_LATENCY_TRACE=ON`, the CPU latency application
+(`apps/latency/`) records scheduler command durations, control-drain passes,
+interrupt exits, and lock-wait intervals. All timestamps read the AArch64
+architectural virtual counter (`CNTVCT_EL0`) and store raw counter ticks
+alongside the hardware counter frequency (24 MHz on the A733) so host decoders
+convert ticks without rounding loss.
 
 ## Real-time wake qualification uses local timers
 
-`ret-latency-bar` releases CPU0 from its tick. Each of CPUs 1–7 expires
-its own one-tick wait on the local timer while CPUs 4–7 stream memory.
-Build both sides of a latency comparison with this release mask (`0x01`).
-The precise-wait and NPU fixtures retain mask `0x21` to exercise CPU5's
-cross-core notification from CPU0, alongside the local timeout paths.
+In the `ret-latency-bar` recipe, CPU0 releases its own wake task from the
+scheduler tick, while CPUs 1 to 7 expire their own one-tick waits on their
+local physical timers (Private Peripheral Interrupt 30, PPI 30) while CPUs 4 to
+7 stream memory (`SUNSTONE_LATENCY_RELEASE_MASK=0x01`,
+`SUNSTONE_LATENCY_STREAM_MASK=0xf0`). Both sides of a wake comparison must use
+the same release mask. The precise-wait and neural processing unit (NPU)
+fixtures keep release mask `0x21` so CPU0 also exercises a cross-core
+notification to CPU5 alongside the local timeout paths.
 
-The `ret-latency-bar` gate recipe uses one L3 way group for CPUs 0–3
-and three for CPUs 4–7, and omits IRQ FP saves. A comparison of the
-shipped exception settings uses `SUNSTONE_LATENCY_L3_PARTITION=OFF`
-and `SUNSTONE_IRQ_FP_UNSAVED=OFF`. In the `top` workload, CPU0 scans
-the registry every 10 ms. A comparison that includes CPU0's timer sets
-the release mask to `0x00` and keeps the stream mask at `0xf0`. All eight
-wake tasks then use the same one-tick delay in both timer modes. The
-report times the CPU6 and CPU7 streams from their first sweep to their
-last complete sweep. After the load stops, it counts CPU0 timer interrupts
-and samples CPU0's scheduler-accounted idle time over 100 ms. In the one-shot
-build it also times the masked barrier and WFI path inside that window.
-A remote observer reads the running total at both ends without interrupting
-CPU0. A change during either read leaves the field unavailable. The interval
-includes timestamp overhead and cannot establish clock gating or power. The evidence
-records name the timer mode and build configuration for each result.
-[Scheduler board records](../evidence/scheduler.jsonl)
+The `ret-latency-bar` gate recipe enables one 256 KiB DynamIQ Shared Unit (DSU)
+L3 way group for CPUs 0 to 3 (`SUNSTONE_LATENCY_L3_PARTITION=ON`) and omits
+floating-point (FP) register saves on interrupt request (IRQ) entry
+(`SUNSTONE_IRQ_FP_UNSAVED=ON`). Comparing the shipped exception defaults sets
+both `SUNSTONE_LATENCY_L3_PARTITION=OFF` and `SUNSTONE_IRQ_FP_UNSAVED=OFF`.
 
-For the CPU0 comparison, use the `latency` application with
-`SUNSTONE_LATENCY`, `SUNSTONE_SCHED_LATENCY_TRACE` and
-`SUNSTONE_LATENCY_SYSINFO_TOP` enabled. Set
+In the `top` workload (`SUNSTONE_LATENCY_SYSINFO_TOP=ON`), CPU0 scans the
+system-information registry every 10 ms. Comparing CPU0's periodic timer
+against its one-shot timer sets `SUNSTONE_LATENCY_RELEASE_MASK=0x00` and keeps
+`SUNSTONE_LATENCY_STREAM_MASK=0xf0`, so all eight wake tasks use the same
+one-tick delay in both timer modes. The workload report times the CPU6 and CPU7
+memory streams from their first sweep to their last complete sweep. After the
+load stops, it counts CPU0 timer interrupts and samples CPU0's
+scheduler-accounted idle time over a 100 ms quiet window. In the one-shot
+build, it also measures elapsed time in the masked barrier and
+wait-for-interrupt (WFI) path during that window. A remote observer reads the
+running total at both ends without interrupting CPU0, marking the field
+unavailable if CPU0 modifies it during either read. Because that interval
+includes timestamp overhead, it measures software idle accounting without measuring
+hardware clock gating or electrical power. Each evidence entry in
+[the scheduler board records](../evidence/scheduler.jsonl) names its timer mode
+and build flags.
+
+To reproduce the CPU0 timer comparison, configure the `latency` application
+with `SUNSTONE_LATENCY=ON`, `SUNSTONE_SCHED_LATENCY_TRACE=ON`, and
+`SUNSTONE_LATENCY_SYSINFO_TOP=ON`. Compile in
 `SUNSTONE_LATENCY_TOP_PERIOD_US=10000` and
-`SUNSTONE_LATENCY_A76_BYTES_PER_SECOND=0,0` for unpaced streams. Both
-values are compiled into the image. Supply no input file. Change only
-`SUNSTONE_CPU0_PERIODIC_TICK` between the two builds. Interleave the
-pairs in periodic/one-shot, one-shot/periodic, periodic/one-shot order.
-Keep all samples, including the first wake after load starts. Compare
-each secondary core's largest busy wake across the three runs with its
-periodic maximum plus 24 counter ticks at 24 MHz.
+`SUNSTONE_LATENCY_A76_BYTES_PER_SECOND=0,0` for unpaced streams, and supply no
+input file. Toggle only `SUNSTONE_CPU0_PERIODIC_TICK` between the two builds.
+Run three interleaved pairs in periodic/one-shot, one-shot/periodic, and
+periodic/one-shot order. Retain every sample, including the first wake after
+load begins, and compare each secondary core's worst busy wake across the three
+runs against its periodic maximum plus 24 counter ticks (1 µs at 24 MHz).
 
 ## The reference sequence preserves task ownership and interrupt ordering
 
-The FreeRTOS reference is revision
-`97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2`, pinned by
+The pinned upstream FreeRTOS Kernel revision is
+`97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2`, locked in
 [`sources.lock.json`](../../sources.lock.json). Its provenance and MIT license
-are recorded in [the source inventory](../sources.md). The cached files are
+are documented in [the source inventory](../sources.md). Cached files live
 under `~/.cache/sunstoneos/sources/FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2/`.
 
 | Reference file | SHA-256 |
@@ -60,397 +73,345 @@ under `~/.cache/sunstoneos/sources/FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4
 | `portable/GCC/ARM_CR82/port.c` | `a50f39eba3ae851582abe69820a3f99ec3bd36cdbe53e2d33e4c4ddd29339cbe` |
 | `portable/GCC/ARM_CR82/portASM.S` | `58d09b6ce2e19189db7e02b278ade9d7cf9a4bbe0411117ebf5cfd0973f1a69c` |
 
-Upstream `vTaskSuspend` enters a critical section, takes the global task and
-interrupt locks, removes the task from its scheduling and event lists, and
-marks it suspended. It clears notification wait state and requests local
-rescheduling or remote eviction before leaving the critical section.
+Upstream `vTaskSuspend` enters a critical section, acquires the global task and
+interrupt locks, removes the task from scheduling and event lists, clears its
+notification wait state, and requests local rescheduling or remote eviction
+before leaving the critical section.
 
-The [partitioned adapter](../../kernel/scheduler/freertos.c) serializes general
-control changes through a per-task FIFO. Self-suspension borrows the current
-task's execution lifetime and publishes atomic suspension and saved-frame bits
-before masking. It leaves no counted reference on a stack that might remain
-suspended. Under the mask it changes only the calling task's local queue state
-and enters the mandatory saved-frame selection. It drains no control records.
-Resume clears logical suspension while preserving the saved-frame bit; only
-the owner clears that bit after the frame is saved. Migration and deletion
-also require their saved-context acknowledgments.
-An existing caller lock defers selection until outer release while preserving
-the local invalid state. Its deferred command record covers the local commit;
-it does not claim to time the later switch.
+The [partitioned scheduler adapter](../../kernel/scheduler/freertos.c) replaces
+that global sequence with per-owner ownership. General control operations
+serialize through a per-task first-in, first-out (FIFO) ticket lock.
+Self-suspension borrows the running task's execution lifetime and atomically
+publishes suspension and saved-frame bits before raising the interrupt mask, so
+no counted reference stays on a suspended stack. Under the API mask, it updates
+only the calling task's local queue state and enters saved-frame task selection
+without draining unrelated control records. Resuming clears logical suspension
+while preserving the saved-frame bit, which only the owning CPU clears after
+saving the frame. Migration and deletion require matching saved-context
+acknowledgments. If the caller already holds a lock, selection is deferred
+until the outer release while local invalid state stays marked, and the
+deferred command record covers only the local commit.
 
-General maintenance attempts at most `SS_OWNER_BATCH` records, sixteen in the
-default single-pass configuration. A visited bitmap spans the maintenance
-entry, so a reissued hint cannot cause another visit in that entry. FIFO,
-notification, object and administration acquisition use one nonblocking
-attempt. A busy resource parks its record until the matching release signals
-it. Parking publishes the pending and parked bits before the resource cookie;
-registration then checks the resource again to close a concurrent release.
-The record preparation admits API interrupts with both the priority mask and
-`DAIF.I` open. Short local queue and object-list commits raise the API mask.
-Nested interrupt exits retain their pending work and cannot reenter the owner
-or switch its task while preparation is active.
+General maintenance processes at most `SS_OWNER_BATCH` records (16 in the
+default configuration) per pass. A per-pass visited bitmap prevents a reissued
+hint from triggering a second visit in the same entry. FIFO, notification,
+object, and administration lock acquisitions during maintenance use one
+nonblocking try-lock attempt. A busy resource parks its control record until
+the matching release signals it. Parking publishes pending and parked bits
+before storing the resource pointer, then rechecks the resource to close any
+concurrent release race. Control preparation opens both the Generic Interrupt
+Controller (GIC) Priority Mask Register (PMR) and `DAIF.I` so ordinary API
+interrupts can run between short masked local commits. Nested interrupt exits
+preserve pending work and skip owner reentry while preparation is active.
 
-The control unlock signals waiters before reference release or retirement
-callbacks. A second event follows that work when present; a record without it
-needs only the unlock event. Deferring the first event across callbacks can
-strand a waiter, so these events are not combined across records. The
-diagnostic timestamps both boundaries. General nonself handle admission and
-publication still use the API mask; their FIFO wait has no established
-twenty-five-microsecond bound.
+When a control record unlocks, it signals waiting FIFO contenders before
+running reference release or retirement callbacks. A second wake event runs
+only when those callbacks execute, because deferring the first event across
+callbacks could strand a waiter. The tracer timestamps both boundaries. General
+non-self handle admission and publication still raise the API mask, and their
+FIFO wait has no established 25 µs upper bound.
 
-The upstream interrupt entry saves general and floating-point registers,
-increments nesting, acknowledges the interrupt, and calls the C handler. It
-then masks IRQ entry, signals end of interrupt, unwinds nesting, switches tasks
-when required, and restores context. The native port adds owner maintenance
-after end of interrupt and before selection. Its priority-mask and active-owner
-guards exclude reentry. Control preparation opens the API mask between local
-commits; the remaining owner queue and deadline work uses the API mask.
-A clean interrupt wake can switch directly when a higher-priority task is
-already ready and no control, repair, due deadline or expired slice requires
-maintenance. Saved-frame selection and its final publication checks still run.
-The detailed IRQ trace covers the priority-mask guard, eligibility check and
-maintenance or direct-switch decision. It records saved-frame selection
-separately. The partitioned SGI handler leaves the yield decision to owner
-exit; an empty SGI does not request selection. Existing tick and ISR yield
-requests remain valid. An API yield inside a private object section is deferred
-until outer release, so port restoration cannot reopen its interrupt lock.
+Upstream interrupt entry saves general and floating-point registers, increments
+interrupt nesting, acknowledges the interrupt, calls the C handler, masks IRQ
+entry, signals end of interrupt, unwinds nesting, switches tasks if requested,
+and restores context. The partitioned port inserts owner maintenance between
+end of interrupt and task selection, guarded by the interrupted PMR value and
+an active-owner flag against reentry. Control preparation opens the API mask
+between local commits while local queue and deadline work holds the API mask.
+A clean interrupt wake can jump straight to saved-frame selection when a
+higher-priority task is already ready and no control work, object repair, due
+deadline, or expired time slice needs maintenance. The detailed IRQ trace
+records the PMR guard, eligibility check, maintenance or direct-switch
+decision, and saved-frame selection separately. The partitioned
+software-generated interrupt (SGI) handler leaves yielding to owner exit so an
+empty SGI triggers no switch. An API yield inside a private object section is
+deferred until outer release so port restoration cannot reopen that lock early.
 
-CPU0 alone advances global scheduler time. Its timer handler processes at most
-three overdue ticks per hardware interrupt and publishes due-owner work.
-It marks local rescheduling directly and sends SGIs only to remote due owners;
-it does not call owner maintenance inside the tick. The diagnostic records the
-complete C dispatch interval, including the latency workload's wake hook.
-That hook admits API interrupts between its eight notifications. Selection
-waits for the outer interrupt to finish. Interrupt-exit owner work has separate
-timestamps. The A733 interrupt and CPU identity rules
-are in [the multicore reference audit](../a733-multicore-reference-audit.md).
+CPU0 advances global scheduler time when local timers are absent or when
+`SUNSTONE_CPU0_PERIODIC_TICK=ON`. Its periodic tick handler processes at most
+three overdue ticks per hardware interrupt and publishes due work, marking
+local rescheduling directly and sending SGIs only to remote owners with due
+work. The tracer records the complete C tick dispatch interval including the
+latency workload's wake hook, which opens API interrupts between its eight
+notifications. Interrupt-exit owner work carries separate timestamps. A733
+interrupt and CPU identity contracts are documented in
+[the multicore reference audit](../a733-multicore-reference-audit.md).
 
 ## Records retain complete maxima and expose missing observations
 
-Every CPU retains the longest command and the self-suspend with the longest
-interval from the mask call to its C selection marker.
-General commands record reference, publication, drain and
-slice boundaries. Direct self-suspension instead records the unmasked borrowed
-reference and publication, then mask admission and local commit, frame save and
-C selection. The field named `masked_c_ticks` starts before the mask call and
-includes admission; it cannot establish continuous exclusion without a matching
-exception-span record. It also excludes recorder finalization and final port
-restoration. Separate per-step maxima need not belong to the same command.
-The longest drain retains its individual records; the longest interrupt exit
-retains its maintenance totals.
+Each CPU retains its longest general command and its longest self-suspension
+measured from the mask call to the C task-selection marker. General commands
+log reference, publication, drain, and time-slice boundaries. Direct
+self-suspension logs unmasked borrowed reference and publication, then mask
+admission, local commit, frame save, and C selection. Because `masked_c_ticks`
+starts just before the mask call and excludes recorder finalization and final
+assembly restoration, continuous hardware exclusion requires a matching
+exception-span record. Separate per-step maxima can come from different
+commands. Each CPU also retains the individual records of its longest control
+drain and the maintenance totals of its longest interrupt exit.
 
-The optional exception-span recorder retains API exclusion through the final
-software return hook. It includes intervals with `DAIF.I` clear while PMR still
-excludes API interrupts. Its generic FromISR close can defer when `DAIF.I` is
-set, without a later endpoint when the port opens both masks. A serialized
-endpoint when PMR admits API interrupts and I is clear remains required.
-Intervals beginning at the batch-end remask cover subsequent masked work.
+When `SUNSTONE_LATENCY_RESTORE_SPANS=ON` is enabled, the exception-span
+recorder extends API-mask tracking through the final software return hook in
+assembly, capturing windows where `DAIF.I` is clear while PMR still masks API
+interrupts. A generic `FromISR` close can defer when `DAIF.I` is set if no
+later endpoint runs before the port opens both masks, so a serialized endpoint
+when both PMR and `DAIF.I` admit API interrupts remains necessary. Spans
+starting at a batch-end remask cover the subsequent masked work.
 
-The application declares storage for sixteen waits per CPU above five
-microseconds, sixteen recent interrupt exits and selections per CPU, and 512
-CPU0 timer intervals. Overflow counters identify omitted
-records; the longest wait is retained independently. These capacities limit
-diagnostic storage and do not limit scheduler work. Generation-checked atomic
-holder metadata identifies the holder observed when a waiter arrives.
-Unmatched releases, competing predecessors and incomplete timer coverage leave
-the cause unclassified. A timer overlap establishes observed interference,
-without attributing the complete wait to that interrupt.
+Each CPU allocates fixed diagnostic storage for 16 lock waits exceeding 5 µs
+(`SS_SCHED_TRACE_WAITS`), 16 recent interrupt exits and task selections
+(`SS_SCHED_TRACE_HISTORY`), and 512 CPU0 timer intervals
+(`SS_SCHED_TRACE_TICKS`). Overflow counters record any omitted entries while
+retaining the global maximum independently, so diagnostic storage bounds never
+alter scheduler behavior. Generation-checked atomic holder metadata identifies
+the lock holder observed on arrival. Unmatched releases, competing
+predecessors, or overflowed timer tables leave a wait unclassified to avoid
+guessing its cause. An overlapping timer interrupt proves observed interference
+without blaming the entire wait on that interrupt.
 
-The aggregate lock wait and the wait inside a masked span use the same
-interval. For global and object locks, it begins just before ticket reservation
-and ends on acquisition, before the recorder runs. It includes the cost of
-taking an uncontended lock. Recursive entries count toward acquisitions
-without adding wait samples. Hold time begins at acquisition and includes
-the recording work that runs while the caller owns the lock.
+Aggregate lock-wait counters and masked-span lock waits measure the same
+interval, from just before ticket reservation to acquisition before recorder
+bookkeeping runs. Uncontended acquisitions are included, while recursive
+re-entries increment acquisition counts without adding wait samples. Hold time
+starts at acquisition and includes recording overhead incurred while holding
+the lock. The scheduler trace captures the wider task-lock wrapper interval
+including holder snapshots, sharing timestamps with the aggregate recorder's
+FIFO fields for the global task lock.
 
-The scheduler trace retains the wider task-lock interval, including the
-holder snapshot and wrapper work. For the global task lock, its FIFO fields
-share the aggregate recorder's timestamps. The masked span includes all
-instrumentation between its own entry and exit probes.
+Trace format version 5 links each busy wake to the latest completed selection of
+its task before task entry, then matches that selection to its interrupt exit.
+Events after task entry are excluded. The report keeps the longest busy wake,
+counts of fast, slow, and unmatched samples, and counts and durations of
+intervening interrupt exits. Any missing history row is marked explicitly, and
+an intervening interrupt marks single-exit attribution unmatched while keeping
+the selecting event. CPU0's longest wake retains an enclosing window of 16
+interrupts and 16 selections with interrupt IDs, interrupted state, and owner
+intervals. Atomic generation checks discard overwritten history rows in one
+bounded copy, marking incomplete copies explicitly. Only task-identity capture
+holds the API mask, while history copying runs unmasked.
 
-Version five links each busy wake to the latest completed selection of its
-task before the captured task-entry timestamp, then finds that selection's
-interrupt exit. Events after task entry cannot become its selecting event.
-The report retains the longest busy wake, fast, slow and unmatched sample
-counts, and the number and work of intervening interrupt exits. A missing
-required history entry is explicit. An intervening interrupt leaves the wake
-unmatched for single-exit attribution while preserving its selecting event.
-CPU0's longest wake retains the enclosing window of sixteen IRQs and sixteen
-selections, including interrupt IDs, interrupted state and owner intervals.
-Atomic generation checks reject overwritten history rows in one bounded copy;
-an incomplete copy remains explicit. Only task identity capture uses the API
-mask; history copying runs with that mask open.
+The workload waits until every memory-streaming worker is suspended (including
+simultaneous post-traffic suspends) before the wake tasks freeze their per-CPU
+recorders. The diagnostic acknowledgment query requires both suspended
+execution state and an owner-cleared saved-frame bit, because logical task
+state alone can precede the frame save. The trace appends a versioned,
+64-byte-aligned tail to the base latency report within the 128 KiB
+(`131,072`-byte) traced result limit.
 
-The application waits until every memory worker is suspended before the wake
-tasks freeze their per-CPU recorders. This includes the simultaneous suspends
-after memory traffic ends. The final wake-task suspends occur after freezing.
-The diagnostic acknowledgment query waits for suspended execution and the
-owner-cleared saved-frame bit. A logical task-state query alone cannot
-establish that boundary.
-The report appends a versioned, aligned tail to the existing latency result;
-the diagnostic run has a 128 KiB result capacity.
+A release can fail to produce a wake sample for two recorded reasons. Either
+the previous wake task has not finished (`LATENCY_DROP_PENDING`), or the core
+was running a task outside the phase's admitted set when the wake became ready
+(`LATENCY_DROP_UNADMITTED`, for example a non-idle task during the idle phase).
+The report ends with `struct latency_drop_report`, recording exact counts for
+each core, phase, and reason plus the first four drop events per slot (counter
+value, sample index, and the running task's handle and name for unadmitted
+releases). The releaser marks drops in the target core's wake slot (a cache
+line it already writes) and the wake task logs them on its next wake. The
+decoder accepts a missing period explained by a recorded drop because kept
+samples remain intact and late pending wakes are still measured, while any
+unexplained missing period fails validation.
 
-A release can give a core no sample for two reasons: the previous wake task has not finished (`pending`), or the core
-was running a task other than the one the phase measures when the wake task became ready (`not_admitted`; an idle-phase
-sample is kept only from an idle core, so that the sample measures the idle wake). The report ends with a drop section
-(`struct latency_drop_report`) holding, for each core and phase, the exact count of each reason and the first four
-drops, each with its release's counter value, the samples taken so far and, for `not_admitted`, the running task's
-handle and name. The releaser notes a drop with three stores to the core's wake slot, a line it writes anyway; the
-core's own wake task files it in the report after its next wake. The decoder accepts a missing period that a recorded drop explains, because the kept samples are whole
-and the drop is a measurement of what else ran on the core. A pending drop is accepted on the same ground: the
-previous wake's own late sample is in the record, so the budget checks see it. A missing period with no recorded drop,
-for example a tick that never came or a drop beyond the first four, may be a lost wake that the remaining samples hide,
-and still refuses the record.
-
-The timer reads and record copies add work. Instrumented durations include that
-cost, and no constant overhead is subtracted. The existing workload takes 64
-idle and 128 busy wake samples per CPU. It supports exact observed maxima and
-phase percentiles, but cannot establish a 99.99th-percentile bound.
+All recorded durations are raw and include counter-read and bookkeeping
+overhead with no constant subtraction. The default workload collects 64 idle
+and 128 busy samples per CPU, supporting exact maxima and phase comparisons, while
+99.99th-percentile qualification requires longer runs.
 
 ## Per-core PMU windows retain separate event banks
 
-`SUNSTONE_SCHED_PMU` adds counters around saved-frame C selection, a control
-record body and CPU0's instrumented tick handler. It owns the PMU exclusively;
-legacy span counters, application PMU accounting and control qualification
-cannot share this profile. Arming follows the application's top-clock check.
-Only the measured EL1 CPU configures or reads its counters. Capability and
-configuration checks follow [the CPU PMU interface](../cpu-pmu.md).
+Setting `SUNSTONE_SCHED_PMU=ON` wraps saved-frame C selection, each control
+record body, and CPU0's instrumented tick handler with Arm Performance
+Monitoring Unit (PMU) counter windows. This option requires exclusive PMU
+ownership and conflicts with `SUNSTONE_LATENCY_PMU`, `SUNSTONE_PMU_ACCOUNT`,
+`SUNSTONE_PMU_RESULT`, `SUNSTONE_LATENCY_CONTROL`, and `SUNSTONE_IRQ_COUNT`.
+Counters arm only after the application confirms top CPU clocks, and each
+Exception Level 1 (EL1) core configures and reads only its own counters per
+[the CPU PMU interface](../cpu-pmu.md).
 
-The six event counters require two banks. Both contain L1 data refill, L1
-instruction refill, L2 refill, data TLB walk and instruction TLB walk. The sixth
-counts attributable L3 refill (`0x2a`) in one bank and backend stalls (`0x24`)
-in the other. The cycle counter runs at full rate with 64-bit overflow. Core
-capability bits identify unsupported events. L3 refill is a core-attributable
-event, not a whole-cluster traffic counter.
+Because six event counters are available, measurements split across two banks.
+Both banks count L1 data refills (`0x03`), L1 instruction refills (`0x01`), L2
+refills (`0x17`), data translation lookaside buffer (TLB) walks (`0x34`), and
+instruction TLB walks (`0x35`). The sixth counter records attributable L3
+refills (`0x2a`) in bank 0 and backend stall cycles (`0x24`) in bank 1. The
+cycle counter runs at full CPU clock with 64-bit overflow tracking. Hardware
+capability registers (`PMCEID0_EL0`, `PMCEID1_EL0`) flag unsupported events.
+Attributable L3 refill counts core-attributed refills and excludes total cluster
+traffic.
 
-Each window uses a synchronous stack-object address as its scope. Admission
-masks local IRQ entry until the scope and internal sequence are published.
-Counter enable follows all capture-state stores. The end entry validates the
-core and scope, then masks IRQs across counter freeze and endpoint reads.
-It restores the prior IRQ state before its first spill or result store.
-A nested rejected scope cannot end the outer window. Rejection
-updates no recorder state while the outer counters run, so its count remains
-explicitly unavailable.
+Each PMU window identifies itself using the address of a stack-local scope byte
+so no live cookie spills to the stack after counters start. Admission masks
+local IRQ entry until the scope and sequence are published, then enables
+counters. Ending a window validates core and scope, masks IRQs across counter
+freeze and reads, and restores IRQ state before writing results. A rejected
+nested scope cannot close its parent window and writes no counter state, so
+nested rejection counts stay explicitly unavailable.
 
-The report retains the maximum-cycle invocation per core, kind and bank, or an
-error sample. Its sample count includes every completed invocation. Banks are
-different invocations and are never joined into one sample. Tick windows
-alternate banks; other kinds select the bank from the core index. A missing
-bank is distinct from an unsupported counter. Raw empty-window references are
-retained without automatic subtraction. A blank may span less than one generic
-counter tick while still counting CPU cycles.
+The 11,712-byte report (`struct ss_sched_pmu_report`) keeps the highest-cycle
+invocation per core, window kind, and bank alongside total completed
+invocations. Banks come from distinct invocations and are never merged into one
+sample. Tick windows alternate banks while other window kinds select a bank
+from the core index. Empty-window blank measurements are stored raw without
+subtraction, and a blank window can complete in less than one 24 MHz counter
+tick while still accumulating CPU cycles. Selection trace helpers run outside
+the selection PMU window, while control and tick windows include existing
+latency observers. Port restoration and final mask hooks lie outside C
+selection. Each pinned wake worker freezes its PMU recorder before publishing
+its parked acknowledgment, and the controller verifies all eight freezes before
+snapshotting the report.
 
-Selection's trace helpers lie outside its PMU window. Control and tick windows
-include their existing latency observers; the new PMU result writes follow
-counter freeze. The tick window includes the fixture's notifications and the
-production handler. It differs from a wake's remaining handler time after task
-readiness. Port restoration and the final mask observer are outside C selection.
-Cycle-to-counter ratios have boundary skew and do not establish continuous
-frequency between the application's clock checks.
-
-Each pinned wake worker freezes its own PMU recorder before publishing its
-parked acknowledgment. The controller acquires all eight acknowledgments before
-copying the 11,712-byte report. A snapshot without all freezes or with an active
-scope is marked incomplete. The decoder exposes capabilities, overflow, missing
-banks, invalid samples and clock ratios without turning their zeros into
-measurements.
-
-The idle hook executes `DSB SY; WFI`. Suspend, selection and cross-core
-notification contain no cache maintenance or TLB invalidation. The application
-space hook may change TTBR0 with an ASID; it issues no TLBI. Boot, terminal
-retirement, optional invalidation diagnostics and device DMA maintenance have
-separate paths. Source inspection does not establish cache retention in WFI.
-CPU0's latency tick has eight possible direct notification targets, the pinned
-wake tasks. Other OS waits become ready through deadlines rather than these
-eight notification calls.
+The idle hook executes `DSB SY; WFI`. Suspend, selection, and cross-core
+notification issue no cache maintenance or TLB invalidation. Boot, terminal
+retirement, optional TLB diagnostics, and device direct memory access (DMA)
+use separate paths. Source inspection alone cannot verify hardware cache
+retention across WFI.
 
 ## Cause capture separates release, barrier and line-transfer costs
 
-`SUNSTONE_LATENCY_CAUSE` tests two explanations for the backend stalls in
-CPU0's tick. Under the first, cache lines that other cores own migrate to
-CPU0 on each remote release, so cost follows the lines touched and the
-line-transfer time. Under the second, a DSB that follows a GIC write waits for
-that device write to complete, so cost follows the count of such barriers. The
-profile owns the cycle counter exclusively and refuses the scheduler PMU
-windows, span PMU recording, PMU accounting, control qualification and
-interrupt counting. Each CPU enables its own cycle counter, with EL0 reads
-permitted, in its first interrupt after arming.
+`SUNSTONE_LATENCY_CAUSE=ON` distinguishes cache-line migration from other cores
+and Data Synchronization Barrier (`DSB`) stalls after GIC register writes as
+candidate causes of backend stalls in CPU0's periodic tick. It owns
+the PMU cycle counter exclusively and excludes `SUNSTONE_SCHED_PMU`,
+`SUNSTONE_LATENCY_PMU`, `SUNSTONE_PMU_ACCOUNT`, `SUNSTONE_PMU_RESULT`,
+`SUNSTONE_LATENCY_CONTROL`, and `SUNSTONE_IRQ_COUNT`. Each CPU enables its
+cycle counter (with Exception Level 0 read access) on its first interrupt after
+arming.
 
-The capture has three parts.
+The capture comprises three measurements.
 
-1. **Tick segments.** Around each of the fixture's eight notifications the
-   tick records the release interval, the SGI sub-interval (from the owner
-   barrier before the SGI to the end of the SGI write sequence) and the
-   interrupt-mask restoration at the end of the notification. Around each
-   core's step in the scheduler tick's deadline scan it records the scan
-   interval and any SGI that the scan forces. The report retains the
-   longest tick in which all eight targets were released, with absolute
-   cycle stamps, and keeps per-target counts, totals and maxima for the idle
-   and busy phases.
-2. **Barrier benchmark.** After the workload stops, CPU0 runs one sample per
-   tick of fifteen instruction sequences with IRQs masked: an empty body,
-   ISB, DSB ISH, DSB SY, a store alone and followed by each DSB, an
-   `ICC_SGI1R_EL1` write alone, followed by each DSB, and followed by ISB and
-   each DSB, and an unchanged `ICC_PMR_EL1` write alone and followed by DSB
-   SY. Each case has 64 raw samples between ISB-synchronized counter reads.
-   SGI cases send the production reschedule SGI to CPU1, and the next sample
-   waits until CPU1 has taken it.
-3. **Line exchange.** CPU0 passes one write-back cache line back and forth
-   256 times with CPU1 (same core type) and with CPU6 (Cortex-A76), after 256
-   local store-and-load references. CPU0 times each round trip on its own
-   counter; half a round trip estimates one transfer and includes the peer's
-   polling. One 250 ms deadline bounds the exchange.
+1. **Tick segments.** Around each of the workload's eight notifications, the
+   tick records total release cycles, the SGI sub-interval (from the pre-SGI
+   barrier through the SGI register write), and the interrupt-mask restore
+   tail. Around each core's deadline scan step, it records scan cycles and any
+   forced SGI. The report retains the longest complete tick (all eight targets
+   released) with absolute cycle stamps plus per-target counts, sums, and
+   maxima for idle and busy phases.
+2. **Barrier microbenchmark.** After the workload ends, CPU0 collects 64 raw
+   samples per case (one per tick with IRQs masked) across 15 instruction
+   sequences (`SS_CAUSE_CASES`), covering an empty body, `ISB`, `DSB ISH`,
+   `DSB SY`, a store alone and with each DSB, `ICC_SGI1R_EL1` writes (alone,
+   with DSB, and with ISB plus DSB, targeting CPU1 and waiting for CPU1's
+   receipt between samples), and unchanged `ICC_PMR_EL1` writes alone and with
+   `DSB SY`.
+3. **Cache-line exchange.** After 256 local store-load references, CPU0 bounces
+   one write-back cache line 256 times with CPU1 (same A55 cluster) and 256
+   times with CPU6 (Cortex-A76), timing each round trip within a 250 ms
+   deadline. Half a round trip estimates one transfer including peer polling.
 
-Event counters 0 to 4 count L1 instruction refills (`0x01`), L1 data refills
-(`0x03`), L2 data refills (`0x17`), attributable L3 data refills (`0x2a`) and
-backend stall cycles (`0x24`) at EL0 and EL1. Each tick segment records their
-differences beside its cycle stamps; the counters are 32 bits wide, so every
-difference is taken modulo 2^32. The report keeps these differences for the
-retained tick and, per phase, sums over complete ticks (all eight releases and
-scans): whole tick, each release, each scan, and the remainder outside them.
+Five 32-bit event counters record L1 instruction refills (`0x01`), L1 data
+refills (`0x03`), L2 data refills (`0x17`), attributable L3 data refills
+(`0x2a`), and backend stall cycles (`0x24`) at EL0 and EL1, taking modular
+differences modulo 2^32 for each segment and summing complete ticks per phase.
 
-The report also records, for each core, five registers that the core reads at
-EL3 during boot, after it enables EL3 translation: `CLUSTERIDR_EL1` (the DSU
-revision), `CLUSTERCFR_EL1`, `CLUSTERPARTCR_EL1` (the L3 partition control),
-`CLUSTERTHREADSID_EL1` (the core's scheme ID) and `ACTLR_EL3`, which controls
-EL1 access to the cluster registers. The capture writes no register. The
-decoder reports a missing capture or cluster registers that differ between
-cores; neither refuses the measurement.
+Each core also captures nine DSU registers at EL3 boot before any partition
+write (`CLUSTERIDR_EL1`, `CLUSTERCFR_EL1`, `CLUSTERPARTCR_EL1`,
+`CLUSTERTHREADSID_EL1`, `ACTLR_EL3`, `CLUSTERPWRSTAT_EL1`,
+`CLUSTERACPSID_EL1`, `CLUSTERSTASHSID_EL1`, and `CLUSTERTHREADSIDOVR_EL1`),
+plus four partition write/readback words when `SUNSTONE_LATENCY_L3_PARTITION`
+is active (`struct ss_latency_cause_dsu`).
 
-The report occupies 16,816 bytes and the exchange report 3,392 bytes; a
-64-byte footer gives both offsets. The profile declares a 147,456-byte output
-limit to hold them. All recorded intervals are raw: hook
-bookkeeping stays inside them, and the benchmark's empty body and an empty
-release-hook pair give the overhead references. Every hook is compiled only
-when the option is set, so production images carry none of this code.
+The cause report (`struct ss_latency_cause_report`) occupies 17,328 bytes, the
+line-exchange report occupies 3,392 bytes, and a 64-byte footer records their
+offsets. The base cause profile reserves a 147,456-byte result limit, with
+additional space added automatically for optional cause sections
+(`SUNSTONE_LATENCY_SERVICE_CYCLES` adds 32,768 bytes,
+`SUNSTONE_LATENCY_BAND_SWITCH` adds 4,096 bytes,
+`SUNSTONE_LATENCY_WAKE_SEGMENTS` adds 65,536 bytes, `SUNSTONE_LATENCY_NPU` adds
+4,096 bytes, and `SUNSTONE_LATENCY_NC` adds 4,096 bytes). All hooks compile out
+when disabled so production images include none of this code.
 
-The cache lines behind each segment come from the eight-core QEMU model.
-`tools/qemu-tick-footprint.c` is a QEMU plugin that records CPU0's
-instructions and data accesses between the tick hooks, keeping only ticks whose
-fixture phase load returns the busy value. `tools/tick-footprint.py` splits each
-tick at the release and scan hooks, resolves every data address to its variable
-and field through DWARF and every instruction to its source line, and counts the
-lines each segment touches first in the tick. It classes lines as operating
-system, exception stack, latency fixture or diagnostic. When the busy traffic
-evicts the working set between ticks, the first-touch count of a segment
-estimates its refills, which the board's event counts then test.
+### QEMU cache-line footprint tracking and budgets
 
-A prediction weights each line by who writes it. A line that another core writes
-between ticks refills on every busy tick. A line that only CPU0 touches, such
-as its exception stack or its diagnostic state, mostly stays in its caches and
-seldom refills. Entry `1794508626388886966-ae6d2457` shows the difference: the
-footprint cuts removed mostly lines that other cores write. Scaling each
-segment's earlier refills by its ratio of first-touch lines predicted remote
-releases of 105,000 to 132,000 summed cycles and an outside segment of 50,000
-to 75,000 cycles. The board measured 96,603 and 46,703. Each removed refill
-saved about 1,274 cycles, as the 1,268 cycles per refill of entry
-`1794504237145636168-9aa4ebd9` predicts. A prediction therefore counts the
-lines that other cores write separately and charges one refill to each of them
-per tick.
+Cache-line attribution uses the eight-core Quick Emulator (QEMU) model with
+`tools/qemu-tick-footprint.c`, a Tiny Code Generator (TCG) plugin that logs
+CPU0's instruction and data accesses between tick hooks during busy ticks.
+`tools/tick-footprint.py` splits each tick at release and scan hooks, maps
+data addresses to variables and fields via DWARF debug metadata, maps code
+addresses to source lines, and counts distinct 64-byte lines first touched in
+each segment across operating system, exception stack, fixture, and diagnostic
+classes.
 
-`checks/tick-footprint-budget.py` holds these counts to
-`checks/tick-footprint-budget.json`. For CPU0's own release, the largest remote
-release, the largest deadline scan and the work outside them, it takes the
-largest line count of each structure over the first 240 busy ticks and fails if
-any data count exceeds its budget. QEMU runs the model on one host thread with
-a fixed instruction count (`-accel tcg,thread=single -icount shift=0,sleep=off`),
-so guest time follows the instructions executed, not the host's load. The busy
-phase lasts a fixed number of wake samples and spans 2,599 ticks; the check
-accepts a trace of 200 ticks or more. Under multi-threaded QEMU, where guest
-time was host time, the phase spanned 195 to 370 ticks, and a landing gate kept
-only 195. Six runs beside twelve busy host processes kept the same 240 ticks and
-the same line counts. Their traces still differ in a few branches, because
-QEMU's switch between vCPUs can be advanced by its host-timed main loop. The
-plugin reads the executing core from `TPIDR_EL1` once per block, because on one
-thread a callback's vCPU argument names the vCPU that translated the block.
-Data lines are physical 64-byte lines. Code lines are counted from the start of
-each function, so a change that only moves a function leaves its count alone;
-the board's placement can add up to one line per function. Code counts follow
-the path each wake takes, which varies with the interleaving of the cores, so
-they are reported against their budget but do not fail the check.
+Predictions separate lines written by other cores between ticks (which miss to
+DRAM on every busy tick) from lines touched only by CPU0 (which usually stay in
+CPU0's private caches). In board record `1794508626388886966-ae6d2457`, scaling
+earlier refill counts by first-touch ratios predicted 105,000 to 132,000 summed
+cycles for remote releases and 50,000 to 75,000 cycles outside releases and
+scans, and the board measured 96,603 and 46,703 cycles (saving about 1,274
+cycles per removed refill, matching the 1,268 cycles per refill from record
+`1794504237145636168-9aa4ebd9`).
 
-CPU0's own release normally inserts the woken task straight into CPU0's run
-queue. While CPU0 drains control work, or while another core holds the control
-gate, the kernel queues the task through `ss_owner_publish` instead, which
-touches two more `ssKernelCPUs` lines (the incoming words and the dispatch
-word). Under multi-threaded QEMU this happens in about one release in 1,500, so
-it decided whether a run passed. The check budgets the two paths separately:
-the direct path keeps its budget of 3 `ssKernelCPUs` lines, and the publish
-path has its own budget of 5, measured in the two such windows that the gate's
-cause model produced. The 24 such windows in a cause
-model with streaming confined to CPUs 4 to 7 fit the same budget for every
-kernel structure. Before each trace, the check classifies a forced window of
-five `ssKernelCPUs` lines and requires that it fits the publish budget only
-when it passes through `ss_owner_publish`, and that it exceeds the direct
-budget otherwise.
+`checks/tick-footprint-budget.py` enforces per-structure data line ceilings
+from `checks/tick-footprint-budget.json` across the first 240 busy ticks using
+single-threaded QEMU with deterministic instruction counting
+(`-accel tcg,thread=single -icount shift=0,sleep=off`). The busy phase spans
+2,599 ticks and requires at least 200 traced ticks. The plugin reads the
+executing core from `TPIDR_EL1` once per translation block because
+single-threaded TCG callbacks report the virtual CPU that translated the block,
+which can differ from the executing CPU. Code line counts are computed relative to each function
+start so unrelated layout shifts do not invalidate them, and are reported
+without failing the check.
 
-The fixture admits a sample from the target core's own copy of its current
-task and of whether that task is an idle task. The core writes both into its
-wake slot on every switch (`traceCURRENT_TCB_SET`, with the idle flag from the
-kernel), so admission reads neither the core's `pxCurrentTCBs` entry nor the
-idle-task handles. CPU0 writes that slot in every release anyway, so the
-admission adds no line; the budgets hold no `pxCurrentTCBs` line in any
-release.
+CPU0's own release normally inserts its wake task directly into CPU0's runqueue
+(budgeted at 3 `ssKernelCPUs` lines). When CPU0 is draining controls or another
+core holds the control gate, it routes through `ss_owner_publish` instead
+(budgeted at 5 `ssKernelCPUs` lines). The budget check tracks both paths
+separately and verifies its classifier on a forced five-line window before
+checking the trace. Because each core records its running task handle and idle
+flag in its own wake slot via `traceCURRENT_TCB_SET`, sample admission adds no
+extra cache line and touches no `pxCurrentTCBs` line.
 
 ## The control phase retains enough samples for the requested percentile
 
-`SUNSTONE_LATENCY_CONTROL` adds a control phase to the latency application.
-`SUNSTONE_LATENCY_CONTROL_MODE=busy` retains memory traffic and measures local
-control interrupts and interrupt-woken tasks on cores 1 through 7 at 1, 2, 4,
-8, 10, 4 and 4 kHz. Mode `idle` stops memory traffic and measures only control
-interrupts at 10 kHz on all seven cores. The controller waits twenty
-milliseconds between progress checks. No ring-consumer task wakes each tick.
+`SUNSTONE_LATENCY_CONTROL=ON` appends a control phase to the latency workload.
+With `SUNSTONE_LATENCY_CONTROL_MODE=busy`, memory streaming continues while
+cores 1 to 7 run local control interrupts and interrupt-woken tasks at 1, 2, 4,
+8, 10, 4, and 4 kHz. With `SUNSTONE_LATENCY_CONTROL_MODE=idle`, memory traffic
+stops and all seven secondary cores run 10 kHz control interrupts only. The
+controller checks progress every 20 ms with no per-tick ring consumer.
 
-Every selected task path requires 10,000 accepted samples. Control paths
-require 10,001 entries, providing 10,000 period-error samples. The runtime
-preserves missed periods, notification errors and incomplete counts. An error
-stops collection; all writers acknowledge stop and all measurement tasks
-suspend before the application snapshots results and freezes mask recording.
-The outer control IRQ wrapper consumes its owned PPIs before the base latency
-wrapper, which continues to record CPU0's scheduler timer.
+Each selected task path collects 10,000 accepted samples, and each control
+interrupt path collects 10,001 entries to yield 10,000 period-error intervals.
+Missed periods, notification errors, and incomplete counts halt collection,
+wait for all writers to acknowledge stop, and suspend measurement tasks before
+snapshotting results and freezing mask recording. The outer control IRQ wrapper
+(`runtime/control_irq.c`) handles its owned PPIs before forwarding other
+interrupts to the base latency wrapper (`runtime/latency_irq.c`), which
+continues recording CPU0's scheduler timer.
 
-The aligned control tail occupies 17,536 bytes. Without scheduler tracing the
-complete report occupies 81,408 bytes; with the declared version-five tracing
-capacities it occupies 131,072 bytes. The run has 131,072 result bytes and a
-fifteen-second run budget (`SUNSTONE_LATENCY_RUN_US`). Control qualification rejects PMU
-accounting and per-span PMU recording.
+The 64-byte-aligned control tail occupies 17,536 bytes. The full report takes
+81,408 bytes without scheduler tracing and fits inside the 131,072-byte limit
+with version-5 tracing enabled, within a 15-second run budget
+(`SUNSTONE_LATENCY_RUN_US=15000000`). Control builds reject `SUNSTONE_LATENCY_PMU`
+and `SUNSTONE_PMU_ACCOUNT`.
 
-The decoder validates identities, sample totals, histogram endpoints and
-shutdown acknowledgments. It compares deadline-to-task-start latency at the
-99.99th percentile with ten microseconds, and recorded mask and task-lock
-maxima with twenty-five microseconds. Handler-entry delay, handler-to-task gap
-and control-period jitter remain separate distributions. A result that meets
-those recorded targets does not qualify startup, omitted exception work or
-final-image repeatability. The restore-span flag identifies the optional
-software exception interval; its entry-save prefix and post-timestamp
-observer, temporary restore and exception-return work remain outside that
-measurement. Physical busy sampling and matched idle-jitter runs with and
-without tickless idle remain unqualified.
+The host decoder validates identities, sample counts, histogram bounds, and
+shutdown acknowledgments, comparing p99.99 deadline-to-task-start latency
+against 10 µs and mask and task-lock maxima against 25 µs while reporting
+handler-entry delay, handler-to-task gap, and period jitter separately.
+Meeting those recorded targets does not qualify startup, uninstrumented
+exception tails, or multi-boot repeatability. When `SUNSTONE_LATENCY_RESTORE_SPANS`
+is active, entry-save prologues, post-timestamp observer work, final temporary
+register restores, and `eret` remain outside the recorded software interval.
 
 ## Startup and workload use distinct timing boundaries
 
-Version five carries restore-span build metadata in the upper two bits of its
-tick-capacity header word; the lower 32 bits retain the capacity and the middle
-bits are reserved. The validity bit distinguishes an explicit OFF value from
-an older header with unknown metadata. With restore spans enabled, the startup
+In trace format version 5, the `ticks_capacity` header word stores build
+metadata in its upper two bits while keeping capacity in the low 32 bits and
+zeros in bits 32 to 61. Bit 63 (`SS_SCHED_TRACE_CONFIG_KNOWN`) confirms valid
+metadata, and bit 62 (`SS_SCHED_TRACE_RESTORE_SPANS`) indicates whether
+restore-span instrumentation was enabled. With restore spans on, the startup
 endpoint follows the return observer's bookkeeping and excludes the timestamp
-store, final temporary register restoration and exception return. With restore
-spans disabled, it remains the port restore marker. The decoder checks this
-metadata against a control tail when present and keeps an older version-five
-endpoint conditional when no build metadata is available.
+store, final temporary register restore, and exception return. With restore
+spans off, it ends at the port restore marker.
 
-Version four marks the primary CPU immediately before it sets the
-scheduler-running flag. Assembly records each core's first context restoration
-immediately before restoring the final register pair, changing stack selection
-and returning from the exception. The primary start marker is the common
-origin; other cores' start markers remain zero. The interval includes timer
-setup and secondary readiness. The final stores, register restore and exception
-return remain outside the measured interval, so it is a lower bound on masking
-after the scheduler starts. Earlier report versions mark port entry and restore
-entry and have a narrower scope.
+Version 4 marks the primary CPU immediately before setting `xSchedulerRunning`,
+while assembly records each core's first context restore just before restoring
+the final register pair, switching stack selection, and returning from the
+exception. The primary start timestamp is the shared origin (other cores' start
+stamps stay zero), so the interval covers timer setup and secondary readiness
+while forming a lower bound on total post-start masking.
 
-Top CPU clocks are established later by the scheduled clock and thermal
-services. The application verifies CPU-L 1794 MHz at 1000 mV and CPU-B 2002 MHz
-at 1050 mV before and after its workload. Those checks do not establish the
-clock conditions of earlier startup intervals. The approved transition sequence
-is in [the CPU clock reference](../cpu-clock.md#a-transition-orders-voltage-and-frequency).
+Top CPU operating points are applied later by the scheduled clock and thermal
+services. The application verifies CPU-L at 1,794 MHz (1,000 mV) and CPU-B at
+2,002 MHz (1,050 mV) before and after its workload. Those checks apply only to the
+workload window after clocks reach their top operating points. The approved voltage and
+frequency sequence is in
+[the CPU clock reference](../cpu-clock.md#a-transition-orders-voltage-and-frequency).

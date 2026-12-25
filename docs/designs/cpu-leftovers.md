@@ -1,125 +1,90 @@
 # Design: no repeated table publication, and a host reader for the fault report
 
-Status: **implemented and host-tested**; not run on the board. Readers are
-assumed to know AArch64 data-cache maintenance by virtual address and the
-Secure and Non-secure physical address spaces, and to have read
+**Status.** Implemented and host-tested, open on hardware
+([evidence/cpu-leftovers.jsonl](../evidence/cpu-leftovers.jsonl)). Assumes
+familiarity with AArch64 data-cache maintenance and
 [cpu-table-walks.md](cpu-table-walks.md).
 
-Two independent parts:
+This design records two independent changes.
 
-- **Table maintenance.** The cached eight-core images clean and invalidate
-  their translation tables in two places at boot (steps 1 and 4 below); no
-  Non-secure maintenance of the tables runs on core 0 before the secondaries are
-  released.
-- **Fault report.** A host reader requests the previous boot's 1,160-byte
-  fault report ([fault-capture.md](../fault-capture.md)) over USB0 operation 5.
+1. Removing redundant `DC CVAC` publication of the translation-table section
+   from `a733_cached_prepare()` (`platform/a733-smp-cached/continue.c`).
+2. Adding the host USB0 fault-report reader `fetch()` in
+   [tools/fault-report.py](../../tools/fault-report.py) for the 1,160-byte
+   previous-boot report ([fault-capture.md](../fault-capture.md)).
 
 ## Part 1: table maintenance
 
-Core 0 runs `a733_cached_prepare()` (`platform/a733-smp-cached/continue.c`) at
-EL3 with the MMU, data cache and instruction cache off, before any other core
-is released. The table section `__tables_start`–`__tables_end` holds the five
-EL3 and EL1 pages and the checksum line: 321 lines of 64 bytes.
+`a733_cached_prepare()` runs on core 0 at EL3 with MMU and caches off before
+any secondary is released. As detailed in
+[cpu-table-walks.md](cpu-table-walks.md#ownership-and-data-flow),
+`a733_cached_memory_prepare()` flushes `__tables_start`–`__tables_end` with
+`DC CIVAC` and `DSB SY` before writing descriptors with Device stores, and each
+core later flushes and checksums the EL1 tables at Non-secure EL1 before
+enabling `SCTLR_EL1.M`.
 
-- **Step 1.** `a733_cached_memory_prepare()` (`memory.c`) runs `DC CIVAC`
-   over the section, `DSB SY`, then writes every descriptor and the checksum.
-- **Steps 2 and 3** no longer exist: the repeated clean after step 1 was removed, and the supervised image's Non-secure publication went with that image.
-- **Step 4.** Each core, at EL1 with the MMU off, runs `DC CIVAC` over the EL1
-   root and level-2 pages inside `a733_cpu_coherence_enable_el1()`, reads both
-   pages back with Device loads and compares their sum with the recorded
-   checksum before it sets `SCTLR_EL1.M`.
+`continue.c` therefore calls `a733_cpu_coherence_publish()` (`DC CVAC`) only on
+code (`0x41000000`), initial RAM (`0x41200000`–`__bss_end`) and any application
+image area, issuing zero `DC CVAC` lines on `__tables_start`. Between the
+pre-write `DC CIVAC` and publication, core 0 is the sole active core, no DMA
+master is admitted and `SCTLR_EL3` M, C and I are clear, so Device stores
+allocate no cache line. Every eight-core boot exercises that same rule when
+secondaries read `a733_cached_records` written by core 0 without cache
+maintenance.
 
-The image issues no clean of the table section after step 1.
-`continue.c` publishes only code at `0x41000000` (2 MiB) and initial RAM from
-`0x41200000` to `__bss_end`, so `a733_cached_prepare()` contains two
-`a733_cpu_coherence_publish()` calls and none names `__tables_start`.
+**Open risk.** Core 0 runs no Non-secure cache maintenance on the EL1 table
+pages before releasing secondaries, and no pinned Arm manual proves that
+MMU-off `DC CIVAC` broadcasts across cores. A dirty Non-secure line left in
+core 0's caches by boot firmware could therefore write back after a secondary's
+checksum passed. The Non-secure dirty-line experiment in
+[cold-entry.md](../cold-entry.md) closes this risk.
 
-**Why no clean is needed after step 1.** A clean acts only on lines present
-when it runs. From step 1's `DC CIVAC` to the publications, core 0 is the only
-running core, no DMA master is admitted, and `SCTLR_EL3` M, C and I are clear;
-`a733_cached_memory_prepare()` refuses to run otherwise. Every data access is
-therefore Device-nGnRnE and allocates no line, and the only other maintenance,
-the `DC CVAC` publication of code and initial RAM, allocates nothing. The
-tables thus depend on the rule that EL3 data accesses with the MMU off
-allocate no cache line. Each eight-core boot gives evidence for it:
-`prepare_core(0)` writes `a733_cached_records` after the publications with no
-maintenance, and each secondary reads those records at EL3 with the MMU off. If
-core 0's stores allocated lines, the secondaries would read stale records and
-the boot would stop at the record barrier's deadline. The comment before
-`a733_cpu_coherence_enable_el3()` in `platform/a733/cpu_coherence.S` states this rule.
-
-**Open risk.** No Non-secure maintenance of the table pages runs on core 0
-before the secondaries are released. Core 0's step 4 is not ordered before any
-secondary's step 4 or before that secondary sets `SCTLR_EL1.M`, and no pinned
-source shows that maintenance issued with the MMU off is broadcast to other
-cores. A Non-secure dirty line left in core 0's caches by the boot loader could
-therefore be written back after a secondary's checksum passed, and that
-secondary would walk corrupted tables undetected. The Non-secure dirty-line
-experiment of [cold-entry.md](../cold-entry.md) decides it.
-
-Checks that cover the step 1 flush: `checks/cpu-table-walks.py` (the flush is
-called before the table builder, every flushed line precedes the first
-table-section write, `enable_el1` issues 128 `DC CIVAC` and 512 `LDP` in the
-linked image, and `a733_cached_prepare()` publishes 0 table lines).
-`checks/a733-cpu-coherence.py` also covers it: `enable_el1` flushes both EL1
-pages before any system-register write, and a wrong checksum or a malformed root entry 1 leaves
-`SCTLR_EL1.M` clear. The capacity fixtures
-(`checks/device-memory-capacity*.c`)
-run the same core-0 sequence as the images.
+`checks/cpu-table-walks.py` verifies that the pre-write flush precedes the
+table builder and that `a733_cached_prepare()` publishes zero table lines.
+`checks/a733-cpu-coherence.py` covers `enable_el1` flush and checksum refusals.
 
 ## Part 2: fault-report host reader
 
-`a733_fault_boot()` builds `a733_fault_previous` on core 0 at EL3 before any
-other core runs, and nothing writes it afterwards. The `DC CVAC` of
-`0x41200000`–`__bss_end` in `continue.c` makes it visible to EL1. On
-operation 5, `apps/os/usb0.c` copies the report once into the USB0 frame and
-sends 1,160 bytes with no frame header. A request whose flag, count, offset or
-generation field is nonzero stops the board. The report is immutable, so the
-USB0 task reads it without a lock or cache maintenance.
+`a733_fault_boot()` populates `a733_fault_previous` on core 0 at EL3 before
+`continue.c` publishes `0x41200000`–`__bss_end`, and nothing writes it
+afterward. On USB0 operation 5 (`apps/os/usb0.c`), the device copies the
+1,160-byte report into its frame buffer and transmits it with no frame header,
+sending a refusal frame if `flags`, `count`, `offset` or `argument` is nonzero.
+Because the buffer is immutable, the USB0 task reads it without a lock or cache
+maintenance.
 
-`tools/fault-report.py` holds only `fetch(device, same, deadline, retain)`. It
-writes the 16-byte request `struct.pack('<BBHIQ', 5, 0, 0, 0, 0)` to endpoint
-`0x02` once, then reads endpoint `0x81`, each read requesting the remaining
-length rounded up to a multiple of 512 bytes, until it holds 1,160 bytes. It
-appends each fragment to one buffer, calls `retain(raw)` with a read-only view
-of that buffer to save the raw bytes durably, and returns the same view. It
-calls `same()` before every transfer, so a changed USB identity stops the
-exchange, and each transfer's timeout is the time left before the deadline,
-capped at 500 ms and at least 1 ms. An empty fragment, more than 1,160 bytes, a
-transport error or an expired deadline raises an error. It never retries,
-because a second request after a partial response would mix two frames. The
-same function reads the 104-byte NPU report of operation 6 through its `op`
-and `size` parameters.
+[tools/fault-report.py](../../tools/fault-report.py) exports one function,
+`fetch(device, same, deadline, retain, ..., op=5, size=1160)`.
 
-The module opens no USB device and imports no USB library; it receives a device
-that a supervised launcher has already claimed. Callers decode with
-`decode_report()` of `tools/fault-decode.py`, the only definition of the
-report layout. The supervised OS launcher outside this repository calls
-`fetch()` through its optional `--fault-report` flag, once before the capture,
-and refuses the flag unless the frozen image defines `a733_fault_previous`.
+- Writes the 16-byte request `struct.pack('<BBHIQ', op, 0, 0, 0, 0)` to bulk
+  OUT endpoint `0x02` once.
+- Reads bulk IN endpoint `0x81`, rounding each requested read up to a 512-byte
+  multiple, appending into a single `bytearray` until `size` bytes arrive.
+- Invokes `same()` before every transfer and before `retain(raw)`, bounding
+  each transfer timeout to the remaining deadline clamped to `1..500 ms`.
+- Passes one read-only `memoryview` to `retain(raw)` and returns it, copying
+  each report byte once on the host.
+- Raises on an empty fragment, oversized payload, identity change, transport
+  error or expired deadline without retrying (retrying after a partial response
+  would mix frames).
+- Reuses the same function with `op=6, size=104` for the fixed NPU report.
 
-`checks/fault-report.py` drives `fetch()` against a modeled device that
-applies the operation 5 rules of `usb0.c` and returns the response in
-fragments of 1, 29 and 512 bytes. It covers the byte-for-byte result after one
-`retain()` call, the request bytes and response size against the device and
-decoder constants, every refusal. The refusals are a device that stops without answering, an
-extra byte in the completing transfer, an empty fragment, an identity change
-before each transfer and before `retain()`, a deadline that expires before the
-write, during the reads and after the last read. It also covers the shifted next frame that
-an extra byte in a later transfer causes, and a static check that the module
-imports no USB library and has no command line.
+The module imports no USB library and exposes no CLI. Callers supply an
+already-claimed device and decode bytes with `decode_report()` in
+`tools/fault-decode.py`. `checks/fault-report.py` tests `fetch()` across 1-,
+29- and 512-byte fragments, constant agreement with `apps/os/usb0.c` and
+`tools/fault-decode.py`, all error conditions and static import restrictions.
 
 ## Qualified figures
 
-All figures come from host models; none describes physical cache or coherence
-behaviour.
+All figures come from host models and do not measure physical cache latency.
 
 | Figure | Result | Evidence |
 | --- | --- | --- |
-| Table-section `DC CVAC` in `a733_cached_prepare()` | 0 lines (321 before) | `cpu-leftovers.jsonl`: `cpu-leftovers-table-publication` |
-| Table-line maintenance per boot | 1,345 | same |
-| `a733_cached_prepare()` size | 260 bytes | same |
-| Host report exchange | 1 request, 3 reads at 512-byte fragments, 0 retries, one copy per byte | `cpu-leftovers.jsonl`: `cpu-leftovers-fault-report-reader` |
+| Table-section `DC CVAC` in `a733_cached_prepare()` | 0 lines (down from 321 in base diagnostic) | `cpu-leftovers.jsonl`: `cpu-leftovers-table-publication` |
+| Base diagnostic table-line maintenance per boot | 1,345 lines | same |
+| `a733_cached_prepare()` code size | 260 bytes | same |
+| Host report exchange (512-byte fragments) | 1 request, 3 reads, 0 retries, 1 copy per byte | `cpu-leftovers.jsonl`: `cpu-leftovers-fault-report-reader` |
 
-The estimated saving is about 0.05 ms per boot at an assumed 70 cycles per maintenance
-operation at 494 MHz. QEMU and the Unicorn models do not model caches.
+Removing 321 maintenance lines saves roughly 0.05 ms per boot assuming 70
+cycles per line at 494 MHz.
