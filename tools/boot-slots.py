@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Plan and check A/B boot slots on ordinary card image files (docs/boot-slots.md).
 
-No command opens a block device. `apply` writes only an existing regular file,
-such as a working copy of a card backup; it never writes a card.
+No command opens a block device. `apply` and `stage` write only an existing regular file,
+such as a working copy of a card backup.
 """
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -46,6 +47,7 @@ AREA_EXTENTS = EXTENTS - 1
 # with `reboot usb` (tools/board.py reclaim_os), and a hang before the OS serves enters FEL.
 # Stage 2 still reads the bit; it goes at the next stage-2 rewrite.
 AUTONOMOUS = 1
+PENDING = 2  # Offline trial only. The installed loader rejects this flag.
 LOAD_BASE, LOAD_LIMIT = memory_layout.record()['boot_slot_load']
 AREA_BASE, AREA_LIMIT = memory_layout.record()['app_area']
 HEADER = struct.Struct('<QIIQQIIQ16x')
@@ -115,7 +117,7 @@ def pack_header(slot, generation, entry, extents, build_id, flags=0):
     return body + hashlib.sha256(body).digest()
 
 
-def check_header(raw, slot, card_sectors, area_extents=None, *, unit=LEGACY_ALLOCATION_UNIT):
+def check_header(raw, slot, card_sectors, area_extents=None, *, unit=LEGACY_ALLOCATION_UNIT, trials=False):
     """Mirror boot/a733/stage2/loader.c header_check; return (state, header). area_extents: how many kind 3 extents
     the header may hold (AREA_EXTENTS, what stage 2 admits)."""
     area_extents = AREA_EXTENTS if area_extents is None else area_extents
@@ -124,8 +126,9 @@ def check_header(raw, slot, card_sectors, area_extents=None, *, unit=LEGACY_ALLO
         return 'absent', None
     if hashlib.sha256(raw[:480]).digest() != raw[480:512]:
         return 'digest', None
+    pending = trials and flags == (AUTONOMOUS | PENDING)
     if (version != VERSION or index != 'AB'.index(slot) or not generation
-            or inverse != ~generation & MASK64 or not 1 <= count <= EXTENTS or flags & ~AUTONOMOUS
+            or inverse != ~generation & MASK64 or not 1 <= count <= EXTENTS or (flags & ~AUTONOMOUS and not pending)
             or any(raw[48:64]) or not any(raw[BUILD_ID])):
         return 'fields', None
     extents = []
@@ -157,18 +160,34 @@ def check_header(raw, slot, card_sectors, area_extents=None, *, unit=LEGACY_ALLO
     image = extents[0]
     if entry & 3 or entry < image['load'] or entry - image['load'] >= image['bytes']:
         return 'fields', None
-    return 'valid', {'slot': slot, 'generation': generation, 'entry': entry, 'extents': extents,
-                     'autonomous': bool(flags & AUTONOMOUS), 'build_id': raw[BUILD_ID].hex()}
+    return ('pending' if pending else 'valid'), {
+        'slot': slot, 'generation': generation, 'entry': entry, 'extents': extents,
+        'autonomous': bool(flags & AUTONOMOUS), 'build_id': raw[BUILD_ID].hex()}
+
+
+def read_slots(fd, card_sectors, unit, regions=None):
+    slots = {}
+    for slot, sector in header_sectors(unit).items():
+        state, header = check_header(read_at(fd, sector, 1), slot, card_sectors, unit=unit,
+                                     trials=regions is not None)
+        if regions is not None and header:
+            region = regions[slot]
+            for e in header['extents']:
+                if (e['first_sector'] < region['first'] or
+                        e['first_sector'] + sectors(e['bytes']) > region['first'] + region['blocks']):
+                    raise ValueError('Slot extent outside its allocation')
+        slots[slot] = {'header': state, 'generation': header['generation'] if header else 0,
+                       'load': 'none', 'extent': 0, 'parsed': header}
+    return slots
 
 
 def inspect(fd, card_sectors, unit=LEGACY_ALLOCATION_UNIT):
     """Select a slot exactly as the loader does, using image bytes for card reads."""
-    slots = {}
-    for slot, sector in header_sectors(unit).items():
-        state, header = check_header(read_at(fd, sector, 1), slot, card_sectors, unit=unit)
-        slots[slot] = {'header': state, 'generation': header['generation'] if header else 0,
-                       'load': 'none', 'extent': 0, 'parsed': header}
-    valid = [s for s in 'AB' if slots[s]['header'] == 'valid']
+    return select(fd, read_slots(fd, card_sectors, unit))
+
+
+def select(fd, slots):
+    valid = [s for s in 'AB' if slots[s]['parsed']]
     # Newest generation first; equal generations try slot A first.
     order = sorted(valid, key=lambda s: (-slots[s]['generation'], s))
     selected = None
@@ -441,8 +460,64 @@ def scratch_plan_inputs(args):
     return captured, allocation
 
 
+def write_extent(fd, first, data, name='trial'):
+    if os.pwrite(fd, data, first * SECTOR) != len(data):
+        raise ValueError('Short card image write: ' + name)
+    os.fsync(fd)
+
+
+def publish(fd, sector, header):
+    write_extent(fd, sector, header)
+    if read_at(fd, sector, 1) != header:
+        raise ValueError('Trial header readback failed')
+
+
+def trial_slots(fd, count, allocation):
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    if allocation['schema'] != 2 or 'capture_sha256' in allocation:
+        raise ValueError('Trials require a measured allocation on a full image')
+    regions = check_allocation(allocation, count, read_at(fd, 0, 1))
+    return read_slots(fd, count, allocation['allocation_unit_sectors'], regions)
+
+
+def trial_boot(image, allocation, run):
+    """Consume a staged header on an exclusive working image before handoff.
+
+    Return the selected slot. Only a synchronous return of the supplied identity
+    after useful application progress confirms it. Even an identical earlier
+    (slot, generation) cannot confirm a fresh trial after a reset.
+    """
+    fd, count = open_image(image, writable=True)
+    try:
+        slots = trial_slots(fd, count, allocation)
+        pending = next((s for s in slots if slots[s]['header'] == 'pending'), None)
+        if not pending:
+            return select(fd, slots)['selected']
+        other = slots['B' if pending == 'A' else 'A']
+        candidate = slots[pending]['parsed']
+        if (other['header'] != 'valid' or not other['parsed']['autonomous']
+                or other['generation'] >= candidate['generation']):
+            raise ValueError('Trial requires an older autonomous fallback')
+        selected = select(fd, slots)['selected']
+        sector = allocation['headers'][pending]
+        # Even a clean payload mismatch consumes this trial. Read faults above
+        # stop before writing, and a failed invalidation forbids handoff.
+        publish(fd, sector, bytes(SECTOR))
+        if selected == pending:
+            identity = (pending, candidate['generation'])
+            if run(identity) is identity:
+                publish(fd, sector, pack_header(*identity, candidate['entry'], candidate['extents'],
+                                                bytes.fromhex(candidate['build_id']), AUTONOMOUS))
+        return selected
+    finally:
+        os.close(fd)
+
+
 def plan(args):
+    stage = getattr(args, 'compatible_with', None)
     scratch = getattr(args, 'scratch_sectors', None) is not None
+    if stage is not None and (scratch or args.container):
+        raise ValueError('Stage only a slot on a complete working copy')
     if scratch:
         fd, allocation = scratch_plan_inputs(args)
         allocation_raw = json.dumps(allocation, indent=2).encode()
@@ -452,12 +527,26 @@ def plan(args):
             raise ValueError('Use --capture and --allocation-unit-sectors only with --scratch-sectors')
         allocation_raw = Path(args.allocation).read_bytes()
         allocation = json.loads(allocation_raw)
-        fd, card_sectors = open_image(args.card_image)
+        fd, card_sectors = open_image(args.card_image, writable=stage is not None)
     try:
-        sector0 = read_at(fd, 0, 1)
-        slots = check_allocation(allocation, card_sectors, sector0, fd=fd)
         unit = allocation.get('allocation_unit_sectors', LEGACY_ALLOCATION_UNIT)
-        current = inspect(fd, card_sectors, unit)
+        if stage is not None:
+            headers = trial_slots(fd, card_sectors, allocation)
+            if any(h['header'] == 'pending' for h in headers.values()):
+                raise ValueError('A trial is already pending')
+            current = select(fd, headers)
+            active = current['selected']
+            if not active or not headers[active]['parsed']['autonomous'] or stage != '%s:%d' % (
+                    active, headers[active]['generation']):
+                raise ValueError('Identify the serving fallback by slot and generation')
+            # Restoring the payload of a damaged higher-priority header could
+            # activate it before publication of the pending header.
+            if any(h['load'] == 'digest' for h in headers.values()):
+                raise ValueError('A higher-priority header could revive during staging')
+            slots = allocation['slots']
+        else:
+            slots = check_allocation(allocation, card_sectors, read_at(fd, 0, 1), fd=fd)
+            current = inspect(fd, card_sectors, unit)
         generation = max([r['generation'] for r in current['slots'].values()
                           if r['header'] == 'valid'] + [0]) + 1
         if generation > MASK64:
@@ -501,9 +590,9 @@ def plan(args):
                             'load': load, 'kind': kind, 'sha256': sha(data)})
         if len(payload) > region['blocks'] * SECTOR:
             raise ValueError('Payload exceeds slot %s' % slot)
-        flags = AUTONOMOUS
+        flags = AUTONOMOUS | (PENDING if stage is not None else 0)
         header = pack_header(slot, generation, args.entry, extents, build_id, flags)
-        if check_header(header, slot, card_sectors, unit=unit)[0] != 'valid':
+        if check_header(header, slot, card_sectors, unit=unit, trials=stage is not None)[1] is None:
             raise ValueError('Slot contents violate the loader admission rules')
         # After an interrupted apply that wrote its header, the new slot is
         # selected and a fresh plan would overwrite the previous image.
@@ -514,6 +603,12 @@ def plan(args):
                 [same(e) for e in active['extents']] == [same(e) for e in extents]:
             raise ValueError('Selected slot %s already holds these contents; if an earlier plan '
                              'stopped, resume it with apply' % current['selected'])
+        if stage is not None:
+            if unit == WIDE_UNIT:
+                check_monitor(read_at(fd, 32800, 3), unit)
+            write_extent(fd, region['first'], payload)
+            publish(fd, allocation['headers'][slot], header)
+            return {'pending': slot, 'generation': generation}
         # The payload precedes its header; a new monitor follows a valid slot.
         writes = [('payload', region['first'], bytes(payload)),
                   ('header', allocation['headers'][slot], header)]
@@ -585,9 +680,7 @@ def apply(args):
         for record, data in zip(plan_data['writes'], payloads):
             if read_at(fd, record['first_sector'], record['sectors']) == data:
                 continue
-            if os.pwrite(fd, data, record['first_sector'] * SECTOR) != len(data):
-                raise ValueError('Short card image write: ' + record['name'])
-            os.fsync(fd)
+            write_extent(fd, record['first_sector'], data, record['name'])
             written.append(record['name'])
             if record['name'] == args.stop_after:
                 break
@@ -651,13 +744,7 @@ def main(argv=None):
     p.add_argument('--training-record-a', metavar='FIRST:BLOCKS', help='paired record copy A')
     p.add_argument('--training-record-b', metavar='FIRST:BLOCKS', help='paired record copy B')
     p.add_argument('--output', required=True)
-    p = sub.add_parser('plan', help='Prepare the standby slot from an image or scratch captures')
-    source = p.add_mutually_exclusive_group(required=True)
-    source.add_argument('--allocation')
-    source.add_argument('--scratch-sectors', type=address, help='Capacity of a card released for erasure')
-    p.add_argument('--capture', action='append', help='Decoded scratch sector records from sd-backup-probe (repeatable)')
-    p.add_argument('--allocation-unit-sectors', type=address, help='Larger of AU_SIZE and UHS_AU_SIZE for scratch')
-    p.add_argument('--card-image', required=True, help='Existing image, or a NEW sparse install model for scratch')
+    p = argparse.ArgumentParser(add_help=False)
     p.add_argument('--image', required=True, metavar='PATH@LOAD')
     p.add_argument('--entry', required=True, type=address)
     p.add_argument('--asset', action='append', default=[], metavar='PATH@LOAD')
@@ -667,6 +754,20 @@ def main(argv=None):
     p.add_argument('--elf', help='The image\'s ELF: the header takes the bytes that the flat image holds at its '
                    'a733_smp_build_id')
     p.add_argument('--build-id', type=parse_build_id, metavar='HEX', help='The image\'s build ID, in place of --elf')
+    inputs = [p]
+    p = sub.add_parser('stage', parents=inputs, help='Write one offline trial to an exclusive working copy')
+    p.add_argument('--allocation', required=True)
+    p.add_argument('--card-image', required=True)
+    p.add_argument('--compatible-with', required=True, metavar='SLOT:GENERATION',
+                   help='Attest this slot serves and both images use the unchanged installed files')
+    p.set_defaults(container=None)
+    p = sub.add_parser('plan', parents=inputs, help='Prepare the standby slot from an image or scratch captures')
+    source = p.add_mutually_exclusive_group(required=True)
+    source.add_argument('--allocation')
+    source.add_argument('--scratch-sectors', type=address, help='Capacity of a card released for erasure')
+    p.add_argument('--capture', action='append', help='Decoded scratch sector records from sd-backup-probe (repeatable)')
+    p.add_argument('--allocation-unit-sectors', type=address, help='Larger of AU_SIZE and UHS_AU_SIZE for scratch')
+    p.add_argument('--card-image', required=True, help='Existing image, or a NEW sparse install model for scratch')
     p.add_argument('--container', help='prepare-microsd-boot.py manifest to install after the slot')
     p.add_argument('--output', required=True, help='New plan directory')
     p = sub.add_parser('apply', help='Apply a plan to an ordinary card image file')
@@ -683,7 +784,7 @@ def main(argv=None):
     p.add_argument('--output', required=True, help='New plan directory')
     args = parser.parse_args(argv)
     try:
-        result = {'allocate': allocate, 'plan': plan, 'apply': apply,
+        result = {'allocate': allocate, 'plan': plan, 'stage': plan, 'apply': apply,
                   'verify': verify, 'rollback': rollback}[args.command](args)
     except (ValueError, OSError, KeyError, json.JSONDecodeError, struct.error) as error:
         parser.exit(1, 'boot-slots: %s\n' % error)

@@ -17,6 +17,7 @@ from harness import CLANG, artifact_refused, environment
 import shutil
 import struct
 import subprocess
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('boot_slots', ROOT / 'tools/boot-slots.py')
@@ -49,7 +50,7 @@ def main():
     log = (out / 'boot-slots.log').open('w')
 
     def tool(*argv, build_id=BUILD_ID.hex()):
-        if argv[0] == 'plan' and build_id is not None:
+        if argv[0] in ('plan', 'stage') and build_id is not None:
             argv += ('--build-id', build_id)
         with contextlib.redirect_stdout(log):
             slots.main([str(v) for v in argv])
@@ -308,6 +309,61 @@ def main():
     second = plan(working, 2, 'plan-2')
     plan_2 = json.loads(second.read_text())
     assert plan_2['slot'] == 'B' and plan_2['generation'] == 2 and plan_2['before']['selected'] == 'A'
+    # Work on the same slot pair as ordinary plan/apply below.
+    trial = out / 'trial.img'
+    shutil.copyfile(working, trial)
+
+    def stage(fallback='A:1', number=2):
+        tool('stage', '--allocation', allocation, '--card-image', trial, '--compatible-with', fallback,
+             '--image', '%s@0x41000000' % (out / ('image%d' % number)), '--entry', '0x41000100',
+             '--asset', '%s@0x44000000' % (out / ('asset%d' % number)))
+
+    def boot(run=None):
+        return slots.trial_boot(trial, recorded, run)
+
+    refused(lambda: stage('A:2'))
+    stage()
+    refused(stage)
+    state = verify(trial)
+    assert state['selected'] == 'A' and state['slots']['B']['header'] == 'fields'
+    ready = []
+
+    def stall(identity):
+        assert identity == ('B', 2) and verify(trial)['slots']['B']['header'] == 'absent'
+        ready.append(identity)  # Services ready, but no useful progress.
+
+    # Reported completion without persistence must not hand off.
+    with patch.object(os, 'pwrite', return_value=512):
+        expect_refusal(lambda: boot(stall), 'Trial header readback failed')
+    assert not ready
+    assert boot(stall) == 'B'
+    assert boot() == 'A' and verify(trial)['selected'] == 'A'
+    stage()
+    assert boot(lambda current: ready[0]) == 'B' and boot() == 'A'
+    stage()
+    with trial.open('r+b') as stream:
+        stream.seek(plan_2['extents'][0]['first_sector'] * 512)
+        stream.write(b'bad')
+    assert boot() == 'A' and verify(trial)['slots']['B']['header'] == 'absent'
+    stage()
+    assert boot(lambda current: current) == 'B'
+    assert verify(trial)['selected'] == 'B' and boot() == 'B'
+    with trial.open('r+b') as stream:
+        stream.seek(slots.HEADER_SECTORS['B'] * 512 + 480)
+        stream.write(bytes(32))  # Torn confirmation leaves the earlier choice.
+    assert boot() == 'A'
+    # Damaged A would take priority on a tie as soon as its payload revived.
+    with trial.open('r+b') as stream:
+        stream.seek(slots.HEADER_SECTORS['B'] * 512)
+        stream.write((second.parent / 'header.bin').read_bytes())
+        stream.seek(slots.HEADER_SECTORS['A'] * 512)
+        stream.write(slots.pack_header('A', 2, plan_1['entry'], plan_1['extents'], BUILD_ID, slots.AUTONOMOUS))
+        stream.seek(plan_1['extents'][0]['first_sector'] * 512)
+        stream.write(b'bad')
+    assert verify(trial)['selected'] == 'B'
+    refused(lambda: stage('B:2', 1))
+    cases.append('single-use-trial-requires-live-progress')
+
     tool('apply', '--plan', second, '--card-image', working, '--stop-after', 'payload')
     state = verify(working)
     assert state['selected'] == 'A' and state['slots']['B']['header'] == 'absent'
