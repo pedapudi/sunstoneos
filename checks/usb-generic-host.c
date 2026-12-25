@@ -10,6 +10,7 @@ static void generic_wire(void);
 #define main legacy_fixture_main
 #include "usb-generic-base.c"
 #undef main
+uint64_t ss_counter_ticks(void){return 24*m.now;}
 #include "sunstone_usb_service.h"
 #include "os_obs_devices.h"
 #include "sunstone_usb_hid.h"
@@ -607,42 +608,53 @@ int main(int argc,char **argv)
     assert(usb_writer&&usb_writer->id==1);
     assert(deferred_timers&&ready_batches); /* Removing either timer or ready export fails. */
     if(fixture_class==7){
-        int16_t pcm[32];int received=0;
+        int16_t pcm[USB_AUDIO_FRAMES];uint64_t ticks;int received=0;
         struct ss_usb_mic_identity id;
         assert(ss_usb_mic_next(0,&id)==1&&id.vid==0x1234&&id.pid==0x5678);
         assert(usb_audio_start(0,44100)==-1&&!n.core.isoch.device);
         assert(usb_audio_start(0,16000)==1);
         for(unsigned k=0;k<10000&&received<32;k++){
             assert(poll()>=0);
-            int r=usb_audio_read(pcm+received,32-received);assert(r>=0);received+=r;
+            int r=usb_audio_read(pcm,&ticks);assert(r>=0);
+            if(r){
+                assert(ticks&&ticks<=ss_counter_ticks());
+                for(int i=0;i<r;++i){
+                    unsigned frame=(received+i)%32;
+                    if(frame>=15)frame-=15;
+                    assert(pcm[i]==(int16_t)(0x8281+frame*0x202));
+                }
+                received+=r;
+            }
         }
-        assert(received==32&&pcm[0]==(int16_t)0x8281&&pcm[15]==pcm[0]&&pcm[31]==(int16_t)0xa2a1);
+        assert(received>=32);
         in_errors=1;
         int r=0;
-        for(unsigned k=0;k<1000&&r>=0;k++){assert(poll()>=0);r=usb_audio_read(pcm,32);}
+        for(unsigned k=0;k<1000&&r>=0;k++){assert(poll()>=0);r=usb_audio_read(pcm,&ticks);}
         assert(r==USB_AUDIO_LOST&&n.core.isoch.count);
         assert(usb_audio_stop()==0&&!n.core.isoch.requested&&mic_alt);
         for(unsigned k=0;k<1000&&usb_audio_stop()==0;k++)assert(poll()>=0);
         assert(usb_audio_stop()==1&&!mic_alt&&!n.core.isoch.count);
         assert(usb_audio_start(0,16000)==1);
         r=0;
-        for(unsigned k=0;k<1000&&!r;k++){assert(poll()>=0);r=usb_audio_read(pcm,32);}
+        for(unsigned k=0;k<1000&&!r;k++){assert(poll()>=0);r=usb_audio_read(pcm,&ticks);}
         assert(r>0&&mic_alt&&n.core.isoch.count&&n.core.isoch.requested);
         hold_data=1;
         registers[0x440/4]=(1u<<17);event(34,UINT64_C(1)<<24,1,0,0,0);
         for(unsigned k=0;k<10000&&(n.core.devices[0].slot||n.core.announced||n.core.detaching);k++)assert(poll()>=0);
-        assert(disables==1&&ss_usb_mic_next(0,&id)==SS_USB_NO_DEVICE&&usb_audio_read(pcm,32)==-1);
+        assert(disables==1&&ss_usb_mic_next(0,&id)==SS_USB_NO_DEVICE&&usb_audio_read(pcm,&ticks)==-1);
         assert(!n.core.isoch.device&&!n.core.isoch.td&&n.core.isoch.free_count==n.core.isoch.fresh);
         hold_data=0;memset(seen_iso,0,sizeof(seen_iso));
         registers[0x440/4]=1|(1u<<17);event(34,UINT64_C(1)<<24,1,0,0,0);
         for(unsigned k=0;k<18000&&!tuh_mounted(1);++k)assert(poll()>=0);
         assert(ss_usb_mic_start(id.attachment,16000)==-1);
         assert(ss_usb_mic_next(id.attachment,&id)==1&&ss_usb_mic_start(id.attachment,16000)==1);
+        struct ss_usb_mic_period period;
         r=0;
         for(unsigned k=0;k<1000&&!r;++k){
-            assert(poll()>=0);os_usb_service_dispatch();r=ss_usb_mic_read(pcm,32);
+            assert(poll()>=0);os_usb_service_dispatch();r=ss_usb_mic_read(&period);
         }
-        assert(r>0&&pcm[0]==(int16_t)0x8281);
+        assert(r==1&&period.frames&&!period.first_frame&&period.samples[0]==(int16_t)0x8281);
+        assert(period.ticks&&period.ticks<=ss_counter_ticks()&&ss_usb_mic_release()==1);
         puts("PASS UAC1 16 kHz capture, interval loss, drain, restart, removal during DMA and capture after reconnect");
         return 0;
     }

@@ -59,9 +59,9 @@ static void changed(void *c)
 {
     (void)c;++changes;
     if(read_on_disconnect){
-        int16_t sample;
+        struct ss_usb_mic_period sample;
         read_on_disconnect=0;
-        assert(ss_usb_mic_read(&sample,1)==-1);
+        assert(ss_usb_mic_read(&sample)==-1);
     }
 }
 static void release(void *c,unsigned d,uint64_t token)
@@ -114,16 +114,16 @@ static int control(unsigned port,unsigned lines){assert(port==expected_config);i
 static int batch,draining;
 int usb_audio_start(uint8_t index,uint32_t rate){assert(index==1&&rate==16000);return 1;}
 int usb_audio_stop(void){return !draining;}
-int usb_audio_read(int16_t *samples,unsigned capacity)
+int usb_audio_read(int16_t samples[USB_AUDIO_FRAMES],uint64_t *ticks)
 {
-    assert(capacity>=2);
+    *ticks=UINT64_C(1)<<40;
     samples[0]=-100;
     samples[1]=200;
     return batch;
 }
 static void microphone(void)
 {
-    int16_t pcm;
+    struct ss_usb_mic_period pcm;
     struct ss_usb_mic_identity id;
     host_failed=1;assert(ss_usb_mic_next(0,&id)==SS_USB_HOST_FAILED);host_failed=0;
     assert(ss_usb_mic_next(0,&id)==SS_USB_NO_DEVICE);
@@ -134,14 +134,18 @@ static void microphone(void)
     assert(ss_usb_mic_start(id.attachment,16000)==1);
     os_usb_mic_unmount(0);
     os_usb_service_dispatch();
-    assert(ss_usb_mic_read(&pcm,1)==0);
+    assert(ss_usb_mic_read(&pcm)==0);
     const int before=changes;
     batch=2;os_usb_service_dispatch();
-    assert(changes>before&&ss_usb_mic_read(&pcm,1)==1&&pcm==-100);
-    batch=USB_AUDIO_LOST;os_usb_service_dispatch();
-    assert(ss_usb_mic_read(&pcm,1)==1&&pcm==200);
+    assert(changes>before&&ss_usb_mic_read(&pcm)==1&&pcm.frames==2);
+    assert(!pcm.first_frame&&pcm.ticks==(UINT64_C(1)<<40)&&pcm.samples[0]==-100);
+    assert(ss_usb_mic_release()==1&&ss_usb_mic_release()==-1);
     os_usb_service_dispatch();
-    assert(ss_usb_mic_read(&pcm,1)==SS_USB_MIC_LOST);
+    assert(ss_usb_mic_read(&pcm)==1&&pcm.first_frame==2);
+    batch=USB_AUDIO_LOST;os_usb_service_dispatch();
+    assert(pcm.samples[1]==200&&ss_usb_mic_release()==1);
+    os_usb_service_dispatch();
+    assert(ss_usb_mic_read(&pcm)==SS_USB_MIC_LOST);
     assert(ss_usb_mic_stop()==0);
     draining=1;os_usb_service_dispatch();
     assert(ss_usb_mic_stop()==0&&ss_usb_mic_start(id.attachment,16000)==-1);
@@ -155,17 +159,30 @@ static void microphone(void)
     os_usb_mic_mount(1,3,4);
     os_usb_service_dispatch();
     assert(!read_on_disconnect);
-    assert(ss_usb_mic_read(&pcm,1)==-1&&ss_usb_mic_stop()==0);
+    assert(ss_usb_mic_read(&pcm)==-1&&ss_usb_mic_stop()==0);
     os_usb_service_dispatch();
     assert(ss_usb_mic_stop()==1);
     assert(ss_usb_mic_start(id.attachment,16000)==-1);
     assert(ss_usb_mic_next(id.attachment,&id)==1);
     assert(ss_usb_mic_start(id.attachment,16000)==1);
+    os_usb_service_dispatch();
+    os_usb_service_dispatch();
+    assert(ss_usb_mic_read(&pcm)==1&&!pcm.first_frame);
+    assert(ss_usb_mic_read(&pcm)==-1);
+    os_usb_mic_unmount(1);
+    os_usb_mic_mount(1,3,4);
+    os_usb_service_dispatch();
+    assert(ss_usb_mic_stop()==0);
+    os_usb_service_dispatch();
+    assert(ss_usb_mic_next(id.attachment,&id)==1);
+    assert(ss_usb_mic_stop()==0&&ss_usb_mic_start(id.attachment,16000)==-1);
+    assert(pcm.samples[0]==-100&&ss_usb_mic_release()==1);
+    assert(ss_usb_mic_stop()==1&&ss_usb_mic_start(id.attachment,16000)==1);
     /* Replacing a queued start must not start its successor. */
     os_usb_mic_unmount(1);
     os_usb_mic_mount(1,3,4);
     os_usb_service_dispatch();
-    assert(ss_usb_mic_read(&pcm,1)==-1&&ss_usb_mic_stop()==0);
+    assert(ss_usb_mic_read(&pcm)==-1&&ss_usb_mic_stop()==0);
     os_usb_service_dispatch();
     os_usb_mic_unmount(1);
 }

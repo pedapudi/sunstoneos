@@ -93,7 +93,7 @@ unsigned os_usb_service_attached(void){return atomic_load_explicit(&connected,me
 void os_usb_wake(void){if(ops.wake)ops.wake(context);}
 #if SUNSTONE_USB_AUDIO
 /* One FIFO-sized batch. A positive state is the frame count. Only the
- * reader advances offset. Only the USB owner calls TinyUSB. */
+ * reader owns borrowed and first_frame. Only the USB owner calls TinyUSB. */
 enum { MIC_IDLE=0, MIC_START=-5, MIC_EMPTY=-6, MIC_STOP=-7, MIC_STUCK=-8 };
 static struct {
     atomic_int state;
@@ -101,8 +101,9 @@ static struct {
     uint32_t last,attachment;
     uint8_t index;
     uint32_t rate;
-    unsigned offset;
-    int16_t samples[512];
+    unsigned borrowed;
+    uint64_t first_frame,ticks;
+    int16_t samples[USB_AUDIO_FRAMES];
 } mic;
 
 /* Publish each attachment and its descriptor IDs in one atomic store.
@@ -143,39 +144,41 @@ int ss_usb_mic_start(uint32_t attachment,uint32_t rate)
 {
     if(os_service_failed(OS_SERVICE_USB_HOST))return SS_USB_HOST_FAILED;
     if(!attachment||!rate||!os_usb_allowed())return -1;
-    if(atomic_load_explicit(&mic.state,memory_order_acquire)!=MIC_IDLE)return -1;
+    if(mic.borrowed||atomic_load_explicit(&mic.state,memory_order_acquire)!=MIC_IDLE)return -1;
     mic.attachment=attachment;
     for(mic.index=0;mic.index<USB_AUDIO_FUNCTIONS;++mic.index)if(mic_attached())break;
     if(mic.index==USB_AUDIO_FUNCTIONS)return -1;
     mic.rate=rate;
-    mic.offset=0;
+    mic.first_frame=0;
     atomic_store_explicit(&mic.state,MIC_START,memory_order_release);
     os_usb_wake();
     return 1;
 }
 
-int ss_usb_mic_read(int16_t *samples,unsigned capacity)
+int ss_usb_mic_read(struct ss_usb_mic_period *out)
 {
     if(os_service_failed(OS_SERVICE_USB_HOST))return SS_USB_HOST_FAILED;
-    if(!samples||!capacity||!os_usb_allowed())return -1;
+    if(!out||mic.borrowed||!os_usb_allowed())return -1;
     int state=atomic_load_explicit(&mic.state,memory_order_acquire);
-    if(state==MIC_START||state==MIC_EMPTY)return 0;
+    if(state==MIC_START||state==MIC_EMPTY)return mic_attached()?0:-1;
     if(state<=0)return state==SS_USB_MIC_LOST?state:-1;
-    unsigned frames=(unsigned)state-mic.offset;
-    if(frames>capacity)frames=capacity;
-    memcpy(samples,mic.samples+mic.offset,frames*sizeof(*samples));
-    /* Detach publishes absence before waking readers. Even a partial read,
-     * which does not return the batch, must observe that publication. */
     if(!mic_attached())return -1;
-    mic.offset+=frames;
-    if(mic.offset==(unsigned)state){
-        mic.offset=0;
-        /* A detach can invalidate the batch while we copy it. */
-        if(!atomic_compare_exchange_strong_explicit(&mic.state,&state,MIC_EMPTY,
-                                                     memory_order_release,memory_order_relaxed))return -1;
-        os_usb_wake();
-    }
-    return (int)frames;
+    mic.borrowed=(unsigned)state;
+    *out=(struct ss_usb_mic_period){mic.samples,mic.borrowed,mic.first_frame,mic.ticks};
+    mic.first_frame+=mic.borrowed;
+    return 1;
+}
+
+int ss_usb_mic_release(void)
+{
+    if(!mic.borrowed)return -1;
+    int state=(int)mic.borrowed;
+    mic.borrowed=0;
+    /* Stop or detach can retire the stream while the reader holds the
+     * samples. Only rearm a still-active stream. */
+    if(atomic_compare_exchange_strong_explicit(&mic.state,&state,MIC_EMPTY,
+                                               memory_order_release,memory_order_relaxed))os_usb_wake();
+    return 1;
 }
 
 int ss_usb_mic_stop(void)
@@ -183,7 +186,7 @@ int ss_usb_mic_stop(void)
     if(os_service_failed(OS_SERVICE_USB_HOST))return SS_USB_HOST_FAILED;
     if(!os_usb_allowed())return -1;
     const int state=atomic_load_explicit(&mic.state,memory_order_acquire);
-    if(state==MIC_IDLE)return 1;
+    if(state==MIC_IDLE)return !mic.borrowed;
     if(state==MIC_STUCK)return -1;
     if(state!=MIC_STOP){
         atomic_store_explicit(&mic.state,MIC_STOP,memory_order_release);
@@ -203,7 +206,7 @@ static void dispatch_mic(void)
     }else if(!mic_attached())next=-1;
     else if(state==MIC_START)next=usb_audio_start(mic.index,mic.rate)==1?MIC_EMPTY:-1;
     else if(state==MIC_EMPTY){
-        next=usb_audio_read(mic.samples,sizeof(mic.samples)/sizeof(*mic.samples));
+        next=usb_audio_read(mic.samples,&mic.ticks);
         if(!next)return;
         if(next==USB_AUDIO_LOST)next=SS_USB_MIC_LOST;
     }else return;

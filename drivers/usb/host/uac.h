@@ -15,10 +15,12 @@ void os_usb_mic_unmount(uint8_t index);
  * waits for USB events. Keep the same format until detach to reuse the
  * endpoint. A failed control or transfer completion requires detach. */
 int usb_audio_start(uint8_t index, uint32_t rate);
-/* Mono signed 16-bit PCM frames, 0 pending, USB_AUDIO_LOST on a gap,
+/* Drain the whole FIFO so the last capture callback dates the final frame.
+ * Mono signed 16-bit PCM frames, 0 pending, USB_AUDIO_LOST on a gap,
  * -1 on detach or failure.
  * No caller buffer is retained. Stop the stream after a read failure. */
-int usb_audio_read(int16_t *samples, unsigned capacity);
+#define USB_AUDIO_FRAMES 512
+int usb_audio_read(int16_t samples[USB_AUDIO_FRAMES], uint64_t *ticks);
 /* 1 stopped, 0 pending, -1 failed. The transport must still drain DMA. */
 int usb_audio_stop(void);
 /* The controller reports missed intervals and drains IN before alt zero. */

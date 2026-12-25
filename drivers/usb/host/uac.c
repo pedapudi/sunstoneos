@@ -3,11 +3,15 @@
  * FIFO (MIT, sources.lock.json#tinyusb). The USB task owns all class calls. */
 #include "uac.h"
 #include "tusb.h"
+#include "sunstone_app.h"
+
+_Static_assert(USB_AUDIO_FRAMES * sizeof(int16_t) == CFG_TUH_AUDIO_STREAM_BUFSIZE, "capture FIFO size");
 
 static struct {
     enum { IDLE, STARTING, RUNNING, STOPPING, FAILED } state;
     uint8_t index, stream;
     unsigned unread;
+    uint64_t ticks;
     bool configured, loss;
 } mic;
 
@@ -73,18 +77,22 @@ void tuh_audio_capture_cb(uint8_t index, uint8_t stream, uint16_t bytes)
     if (mic.state != RUNNING || index != mic.index || stream != mic.stream || mic.loss) return;
     /* TinyUSB truncates partial frames and overwrites old frames when full.
      * Neither may appear to the reader as a continuous recording. */
+    if (bytes) mic.ticks = ss_counter_ticks();
     mic.unread += bytes / sizeof(int16_t);
-    mic.loss = bytes % sizeof(int16_t) || mic.unread > CFG_TUH_AUDIO_STREAM_BUFSIZE / sizeof(int16_t);
+    mic.loss = bytes % sizeof(int16_t) || mic.unread > USB_AUDIO_FRAMES;
 }
 
-int usb_audio_read(int16_t *samples, unsigned capacity)
+int usb_audio_read(int16_t samples[USB_AUDIO_FRAMES], uint64_t *ticks)
 {
-    if (!samples || !capacity) return -1;
+    if (!samples || !ticks) return -1;
     if (mic.state == STARTING) return 0;
     if (mic.state != RUNNING) return -1;
     if (mic.loss) return USB_AUDIO_LOST;
-    unsigned n = tuh_audio_read(mic.index, mic.stream, samples, capacity);
-    mic.unread -= n;
+    if (!mic.unread) return 0;
+    unsigned n = tuh_audio_read(mic.index, mic.stream, samples, mic.unread);
+    if (n != mic.unread) return USB_AUDIO_LOST;
+    mic.unread = 0;
+    *ticks = mic.ticks;
     return (int)n;
 }
 
