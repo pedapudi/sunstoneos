@@ -1,115 +1,96 @@
 # Review package for NPU internal clock gating
 
-**Status: awaiting board comparison.** The three independent code reviews
-(simplicity, performance and correctness) approved the first revision with
-required changes. The changes are made and host-tested. No gating image has run
-on a board.
+**Status: historical code-review record. Resident-queue idle clock gating is
+now implemented and board-demonstrated.** Three reviewers (simplicity,
+performance and correctness) approved the design with the revisions below on
+`work/npu-fastpath-1101` (initial diff `383bfb8a..bc0eef5f`). Current board
+measurements (34 gates and resumes at the 10 ms threshold, longest ungate 7 µs,
+and two-fetch replay after gated idle) are recorded in [NPU status](../status/npu.md)
+(`1796895505999593045-3607f364`, `1796896511913674791-f6838835`,
+`1797897496365777912-fafaa229`).
 
 ## Scope
 
-The coordinator approved internal clock gating only: the NPU register window at
-`0x03600000` and the vendor VIPLite gate helpers. The change touches no rail, no
-PCK4 domain, no PLL, no voltage and no top-point clock. The NPU stays at 852 MHz
-and 800 mV. Gating is opt-in. A queue that does not call
-`npu_runtime_queue_power_start()` creates no owner task and behaves as before.
-
-**Diff ranges.** The first review covered `383bfb8a..bc0eef5f`. The revision is
-`bc0eef5f..` the branch tip named in the closing report, on
-`work/npu-fastpath-1101`.
+Internal clock gating touches only the NPU register window at `0x03600000`
+using the vendor VIPLite gate sequence. It leaves the PCK4 power domain, PLL,
+852 MHz rate and 800 mV supply unchanged. Gating is opt-in through the
+resident-queue power owner ([npu_idle.h](../../include/npu_idle.h)).
 
 ## Changes required by the reviews
 
 | Item | Change |
 | --- | --- |
-| Simplicity 1 | `struct npu_idle_part` (`include/npu_idle.h`) holds the register offsets, bit patterns, full-idle word, idle delay, resume budget and settle bound. `include/a733_npu_idle.h` is the only place with A733 values. `npu_idle.c` and the queue adapter's register whitelist read the descriptor; the checks pass it through modeled memory. The interrupt-controller offsets in `platform/a733/npu_irq.c` belong to that platform file and are unchanged. |
-| Simplicity 2 | The `can_idle` and `ready` callbacks, their NULL branches and fixture models are deleted. The EL0 wiring adds the predicate back with a kick when the ring drains. |
-| Simplicity 3 | The transient SUSPENDING and RESUMING phases are removed. The failure record carries the step (suspend or resume) beside the phase. |
-| Correctness 4 | A quiet query result of 0 means "not now": the owner counts it and rearms 1 ms ahead. Only -1 is retained. |
-| Correctness 5 | `npu_runtime_queue_submit()` admits and submits in one raw lock span and returns pending (0) without failing. The benchmark uses it, and a host case counts the lock spans. |
-| Correctness 6 | After a resume the owner calls the quiet query before unlocking. An interrupt that follows is retained with site `RESUME_IRQ`; a later one keeps the generic site. |
-| Correctness 7 | A resume over the budget always records its elapsed time and a counter. Only a strict queue (the benchmark images) retains it. |
-| Performance 8 | A busy queue arms the owner's alarm one idle delay ahead. The completion interrupt wakes no task and reuses the completion timestamp for the idle time. |
-| Performance 9 | A third image (`--idle none`) creates no power owner. The control must stay within the limits of this baseline. |
-| Performance 10 | Each window and group reports the idle-task runtime. Non-idle time is the length minus that runtime, beside the charged CPU time. Interrupt time that lands during the idle task is charged to the idle task by the scheduler counter, so neither figure includes it. |
-| Performance 11 | Each image runs five windows of 12,000 jobs (about 450 ms and 45 owner wakes each). The comparison uses medians and reports the spread. One image per variant is used instead of interleaving, because the gating policy does not act during a continuously busy window. |
+| Simplicity 1 | `struct npu_idle_part` (`include/npu_idle.h`) holds register offsets, bit patterns, full-idle mask, idle delay, resume budget and hard settle bound. `include/a733_npu_idle.h` holds A733 constants only. |
+| Simplicity 2 | Removed `can_idle` and `ready` callbacks and their NULL branches until an EL0 consumer needs them. |
+| Simplicity 3 | Removed transient SUSPENDING and RESUMING phases and recorded `step` (suspend or resume) beside `phase` in `struct npu_idle_failure`. |
+| Correctness 4 | A GIC quiet query returning `0` defers gating by 1 ms. Only `-1` latches a fault. |
+| Correctness 5 | `npu_runtime_queue_submit()` admits and submits under one raw IRQ lock span and returns `0` (pending) while resuming. |
+| Correctness 6 | After resume, the owner rechecks GIC quiet before unlocking and tags any pending IRQ with `NPU_IDLE_RESUME_IRQ`. |
+| Correctness 7 | Over-budget resumes always increment `resume_over_budget` and `resume_max_ticks`, retaining the queue only in `strict` mode. |
+| Performance 8 | A busy queue arms the owner's alarm one idle delay ahead. Completion interrupts store only a timestamp without waking the owner task. |
+| Performance 9 | Added a no-owner baseline variant (`--idle none`) alongside the no-write control and gating variants. |
+| Performance 10 | Reported idle-task runtime per window alongside charged CPU time (noting that IRQ time during idle is charged to the idle task). |
+| Performance 11 | Used five 12,000-job windows per image (~450 ms each) compared by medians and spread. |
 
-Recommended items done: the completion hook passes `q->observed`; the placeholder
-zeros are removed from the report; the priority query and its kernel
-configuration are dropped (the caller guarantees the owner outranks the
-producer); history-narrating text in the design is replaced by present-tense
-statements. Not done: merging `checks/npu-idle-report.py` into
-`apps/npu-finite/idle-compare.py`. The check supplies synthetic reports and the
-tool compares real ones, so they stay separate.
+Recommended cleanups completed included passing `q->observed`, removing zero
+placeholders and dropping the priority-query hook.
 
 ## Invariants
 
-1. **Only the descriptor's registers change.** The adapter writes only the clock
-   and shader registers and reads only those and the status register. It refuses
-   every other offset, including the destructive event word.
-2. **No read after the final suspend write.** While the clocks are suspended the
-   only read is the clock register at resume entry, which must equal the stored
-   gate value with the gate bit set. Every other readback follows the ungate
-   pulse and a settle of at least 1 µs.
-3. **Transitions run under the raw local interrupt lock.** Every register access
-   of a transition executes with IRQs masked. A settle wait is bounded.
-4. **Gate only when idle.** The owner gates when the queue is empty, completions
-   equal submissions, the last completion left full idle, the lifetime window is
-   open and the interrupt controller is quiet. A stale or busy alarm never gates.
-5. **Admission never touches a suspended device.** It records one resume request,
-   returns pending and changes no job, command or fence.
-6. **Every anomaly is retained.** The first site, phase, step, offset, value and
-   expectation are preserved, the failure flags are set, and no retry or further
-   register access follows.
-7. **An interrupt while suspended, or with no job, is a fault** retained without
-   device access, attributed to the resume when the post-resume quiet query found
-   one pending.
-8. **Close resumes first** and fails, keeping its ownership, if the clocks are not
-   running.
-9. **The control is the same owner without writes.** Its wake schedule matches the
-   gating image while the queue is busy.
-10. **Submit and completion gain no task hop.** A completion adds one timestamp
-    store; the owner observes it at its next alarm.
+1. **Restricted register window.** Only the clock, shader and status offsets in
+   `struct npu_idle_part` are accessed, never the destructive event register.
+2. **No reads while suspended.** After the final suspend write, the only read
+   is the clock register at resume entry (verifying the stored gate value),
+   followed by the ungate pulse and a settle of at least 1 µs before other reads.
+3. **Serialized transitions.** Every transition executes under the queue's raw
+   local IRQ lock with bounded settle waits.
+4. **Idle-only gating.** The owner gates only when the ring is empty, all
+   submissions have completed with full idle, lifetime health holds and GIC
+   pending/active state is quiet.
+5. **No suspended hardware access on submit.** Submitting while suspended posts
+   a resume request and returns pending without touching hardware or fences.
+6. **First-fault retention.** Any fault preserves its first site, phase, step,
+   offset, observed value and expectation with no retries.
+7. **Unexpected interrupts are fatal.** Any IRQ while suspended or idle retains
+   the queue without device access (attributed to `NPU_IDLE_RESUME_IRQ` when
+   caught during resume).
+8. **Resume before close.** Closing resumes clocks first and retains ownership
+   if resume fails.
+9. **Zero-write control and zero-hop fast path.** Control mode (`enabled = 0`)
+   runs the identical wake schedule without register writes, and completions
+   add only one timestamp store.
 
 ## Questions for each reviewer
 
-- **Performance.** The owner still preempts the producer about every 10 ms under
-  load. The 105% p99 and 110% maximum limits apply to jobs of about 10 µs. The
-  baseline comparison measures this cost. Is a different priority or pinning
-  needed if it exceeds the limits?
-- **Correctness.** The shared virtual timer composition in the finite images (PPI
-  27 is installed by the EL3 monitor; the FreeRTOS tick uses the physical timer on
-  PPI 30) is checked only by the control and baseline runs.
+- **Performance.** Does 10 ms owner preemption stay within the 105% p99 and
+  110% maximum limits on ~10 µs jobs, or does it need priority or core pinning?
+- **Correctness.** The finite-image virtual timer composition (EL3-installed
+  PPI 27 beside the physical tick on PPI 30) relied on control and baseline
+  runs.
 
 ## Host evidence
 
-Directories are under `~/.cache/sunstoneos/build/npu-fastpath-1101/review-evidence2/`.
+Review artifacts were saved under
+`~/.cache/sunstoneos/build/npu-fastpath-1101/review-evidence2/`.
 
 | Check | Result |
 | --- | --- |
-| `npu-idle/` (`checks/npu-idle.py`) | Nine portable groups: delayed MMIO, access-limited suspended reads, every injected failure, and over-budget resumes in both modes |
-| `npu-queue-handoff/` (no host check) | The existing handoff cases plus sixteen owner cases and nine relink-based regression mutations |
-| `npu-idle-report/` (`checks/npu-idle-report.py`) | Baseline, control and gating decoding, the three-way comparison, and twenty corrupted reports; the producer is not executed |
+| `checks/npu-idle.py` (`npu-idle/`) | Nine groups covering delayed MMIO, suspended-read limits, injected faults and over-budget resumes in strict and non-strict modes. |
+| Retired handoff check (`npu-queue-handoff/`) | Former standalone handoff check (16 owner cases and 9 relink mutations) now superseded by `checks/npu-idle-queue.py`. |
+| `checks/npu-idle-report.py` (`npu-idle-report/`) | Baseline, control and gating decoding, three-way comparison and 20 corrupted reports. |
 
 ## Limits of the evidence
 
-- The scheduler, the shared deadline facility and the interrupt controller are
-  modeled. Timing is modeled counter ticks, not silicon.
-- The producer in `idle-client.h` executes only on the board. Its in-image checks
-  retain the run on a violated expectation. The decoder refuses a report that
-  breaks a bound.
-- The operating system image does not call `npu_runtime_queue_power_start()`. The
-  EL0 ring predicate belongs to the EL0 work.
-- Safe shared-SRAM access while gated and recovery from a fault while suspended
-  have no evidence. The PMIC provider reads no DCDC2 current or power, so there is
-  no energy evidence.
+- Host models used virtual counter ticks and modeled scheduler/GIC behavior.
+- Three hardware questions remain open in [NPU status](../status/npu.md#open-work),
+  covering shared SRAM access while gated, fault recovery from gated idle, and
+  physical energy savings (the PMIC provider has no DCDC2 current readback, so
+  an external meter is required).
 
 ## Board plan
 
-The baseline, control and gating images are built from
-`apps/npu-finite/build.py --latency queue --idle none|off|gate`. Each runs 1
-warmup job, 1,000 legacy jobs, five windows of 12,000 jobs and cold jobs after each of
-9, 11 and 100 ms idle gaps (100, 100 and 30 jobs; 61,231 jobs in all). The baseline runs first, then the
-control, and the gating image runs only if both return normally with matching
-outputs. `apps/npu-finite/idle-compare.py` applies the limits and prints the
-tables. The first runs after the boards are replugged confirm the startup fix and
-should not be mixed with these.
+The standalone `apps/npu-finite/` benchmark images described in the original
+review (61,231 jobs across 1 warmup, 1,000 legacy, five 12,000-job windows and
+9/11/100 ms idle gaps) have since been retired. Resident-queue idle clock
+gating now runs inside the integrated OS image as documented in
+[NPU status](../status/npu.md) and [npu-idle-power-owner.md](../designs/npu-idle-power-owner.md).

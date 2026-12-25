@@ -1,26 +1,17 @@
 # Select checks by changed behavior
 
-Driver and fixture authors follow [completion and timing validation](driver-validation.md):
-wait for documented completion before verification, preserve vendor barriers and
-inter-write delays, and model delayed completion with stale readback.
-
-Board runs are recorded as [evidence records](evidence.md), not prose.
-
-Choose tests that can expose the failure modes behind the claim. A timing
-claim may need repeated observations under load. A build reproducibility
-claim may need independent clean builds. Record the inputs, conditions,
-results and remaining uncertainty.
-
-The coordinator handles [integration at landing](landing.md#integration-evidence).
-Workers can request early evidence when it informs a decision.
+Driver and fixture authors follow [driver completion and timing rules](driver-validation.md).
+Board runs go into [evidence records](evidence.md), and the coordinator handles
+[integration at landing](landing.md#integration-evidence). Choose tests that
+can expose the failure modes behind each engineering claim, recording inputs,
+conditions, results and remaining uncertainty.
 
 ## Select the integration gate explicitly
 
-[tools/integration-gate.py](../tools/integration-gate.py) runs the selected
-central build targets, OS variants and regression checks. The coordinator names
-the changed behavior and its risk with `--reason`. A call without a selection
-is refused before any build or check runs. For example, a PMIC source-ownership
-change selects its two source checks:
+[`tools/integration-gate.py`](../tools/integration-gate.py) runs explicitly
+selected central targets, OS variants and regression checks without touching
+hardware. Every call requires `--reason TEXT` and at least one selection flag
+(`--target`, `--variant`, `--check`, `--affected`, `--changed` or `--full`).
 
 ```sh
 python3 tools/integration-gate.py "$PWD" pmic-ownership \
@@ -28,873 +19,352 @@ python3 tools/integration-gate.py "$PWD" pmic-ownership \
   --check pmic-tree --check power-domains-tree
 ```
 
-Add `--target TARGET` for each affected OS-core central build, `--variant NAME`
-for an affected OS configuration, and `--check NAME` for each needed regression
-check. The kernel and eight-core soak checks automatically build their required
-images. Selected external application checks build their declared targets.
-OS-core builds and every OS variant clear external application selectors.
-Each application checkout supplies its name, target and command list in
-`sunstoneos/gate.json`; its builds and checks use a separate directory.
-Select checkouts with repeatable `--application CHECKOUT` arguments or the
-semicolon-separated `SUNSTONE_EXTERNAL_APPLICATIONS` environment variable.
-
-A source-only check configures no build. Duplicate selections run once.
-`--help` lists the supported OS variants; external check names come from the
-selected declarations. Other component checks run directly with their
-required inputs.
-
-The landing tool checks local links in `docs/`, `AGENTS.md` and project skills.
-Deleting or renaming a path also selects `checks/docs-links.py` in the gate.
-
-For an [optional early gate](landing.md#optional-early-gate), use the same
-pinned commits for inspection and execution. To inspect selection without
-building, run `checks/affected.py "$base..$tip"` in the project virtualenv.
-
-The selector compares both range endpoints and the checkout's generated check
-index. It includes removed dependencies and both sides of renames. Every plan
-includes one OS baseline (gate variant `sup`) with external applications cleared.
-`--changed PATH...` selects paths directly; the gate still builds the checked-out commit.
-The gate runs selected host checks and provides declared image inputs.
-It reports board checks separately and exits 2 for unclassified missing
-inputs. A passing gate establishes no physical result.
-
-Selection uses declared and inferred repository inputs. Textual inference misses
-paths assembled dynamically; an empty selection cannot establish complete
-coverage. Add a literal `CHECK_INPUTS = ['drivers/example', 'include/example.h']`
-to a check when inference misses its inputs. Review the changed behavior and
-shared dependencies before accepting the resulting plan.
-
-`--full` explicitly requests all central targets, the OS variant of the gate
-(`sup`: [the OS image](os-image.md) with external applications cleared, which
-links every service), all gate checks with the image recipes they name, and every indexed
-pure-host check once.
-The hook fixture remains conditional. Use `--full --affected BASE..HEAD` or
-`--full --changed PATH...` to name its input scope; ordinary full checks still
-run. Without an explicit scope, the gate uses every tracked path, so each declared
-image check runs. `hook-scope.json` records the inputs and decision.
-The gate lists checks needing external inputs without claiming they ran.
-The optional GPU linear, mSBC, Cortex-A76 and CPU clock options are not
-variants of the gate; build them directly with `cfg.sh` when a change
-affects them.
-
-Request the full suite when a named milestone lacks integration evidence or a
-shared-dependency change creates a risk that focused checks cannot resolve.
-Select baseline images and check-index validation when their inputs or the
-acceptance requirement need them. A final report alone does not require new
-runs; report the checks performed, reused evidence and remaining gaps.
-
-Use `--full`, `tools/full-gate.py` or `tools/land.py --full-gate` for a full suite.
-
-Each invocation uses a fresh label under `~/.cache/sunstoneos/build/gate-LABEL`
-for its selection, reason, revision, commands and logs. The gate takes the
-source checkout's `HEAD` and builds it in a persistent detached checkout at
-`~/.cache/sunstoneos/gate-trees/slotN`. It refuses a dirty source checkout
-before queuing (exit 2). After it reads the commit the worker can move on.
-
-Each slot owns its build directories under `~/.cache/sunstoneos/build/`,
-independent of the worker checkout and `--build-root`. The directories
-include `gate-central-slotN`, `gate-APPLICATION-slotN`, `gate-os-VARIANT-slotN`,
-and `gate-img-IMAGE-slotN`. The full suite uses `gate-trees/full` and the
-`-full` directories. Each configuration keeps its own incremental build.
-
-The CPU rail checks use two different power bundles. Each gate builds each
-requested variant once in its own RAM directory. The producer copies each
-provider input once and records the same hashes under both manifest fields.
-The gate checks the variant, source revision, provider snapshots, executable
-and binary before starting a consumer. It keeps `bundle-NAME-build.json` for
-each pass. The snapshot names in that receipt describe temporary files.
-A failure keeps the bundle with the failing step's other inputs. A new gate
-starts fresh even if a previous build stopped just after linking.
-
-The gate refuses a dirty slot checkout and reports the files for diagnosis.
-It also fails if a step changes the checkout. The summary identifies the
-source, slot checkout and revision. On Linux, `summary.txt` also shows the
-change in `/proc/self/io` counters through the last step, including child
-processes the gate waited for. Compare `write_bytes` and `cancelled_write_bytes`
-separately for comparable selections. A process can cancel another writer's
-dirty pages. Neither counter measures physical SSD wear. `disk-peak.json`
-reports allocated space. See the [development flow review](reviews/development-flow.md)
-for measured comparisons and the remaining costs.
-
-For a slow gate, start with `timing.txt` and trace the slowest check to the
-inputs that selected it. For example, the interrupt audit uses the same image
-recipes and OS variants as the gate. It verifies the relink before reusing
-a proof. A revision stamp can be ignored only if it occupies complete data
-words that the audit cannot observe. The generated stamp alone is built
-without debug information because DWARF would also record a checksum of
-the source. The image retains the stamp and the debug data for code.
-
-One process establishes any missing mutation witnesses. The gate then
-spends up to three of its existing check workers on independent interrupt
-walks, bounded by `--jobs` and the image concurrency setting. The checker
-reports in recipe order and keeps a failing relocation image and map.
-A deadline stops the audit's process group. Single-worker and fail-fast
-runs stay sequential.
-
-The gate never retries automatically. Diagnose failures, including emulator
-timeouts, and choose follow-up runs based on the cause. The soak defaults
-to one trial. Use `--trials N` to declare a repeatability sample in advance
-and explain the sample size.
+- **External applications.** Select external checkouts via repeatable
+  `--application PATH` or semicolon-separated `SUNSTONE_EXTERNAL_APPLICATIONS`.
+  Each checkout declares its name, target and checks in `sunstoneos/gate.json`
+  and builds in its own directory. OS-core builds and OS variants clear
+  external selectors.
+- **Affected selection.** Inspect selection without building via
+  `checks/affected.py "$base..$tip"` (using the project virtualenv). Selection
+  compares both endpoints against the check index, covering deleted and renamed
+  files and always including the OS baseline (`sup`). Add a literal
+  `CHECK_INPUTS = [...]` to a check when dynamic paths defeat textual
+  inference.
+- **Full suite.** `--full` (or `tools/full-gate.py` / `tools/land.py --full-gate`)
+  runs all central targets, baseline variant `sup`, all gate-supplied image
+  checks and every pure-host check. Hook fixtures default to `HEAD^..HEAD`
+  (or `--affected` / `--changed` when passed, recorded in `hook-scope.json`).
+  Optional GPU-linear, mSBC, Cortex-A76 and CPU-clock builds are configured
+  directly with `tools/configure.py` when changed.
+- **Clean commits and slot builds.** The gate refuses a dirty checkout (exit 2),
+  checks out `HEAD` into a detached slot tree (`~/.cache/sunstoneos/gate-trees/slotN`,
+  or `full` for `--full`) and reuses incremental slot builds (`gate-central-slotN`,
+  `gate-os-VARIANT-slotN`, `gate-img-IMAGE-slotN`, `gate-APPLICATION-slotN`).
+  Output lands in `~/.cache/sunstoneos/build/gate-LABEL` (or under `--build-root`),
+  recording `summary.txt` (including `/proc/self/io` `write_bytes` and
+  `cancelled_write_bytes`), `timing.txt` and `disk-peak.json`.
+- **Power bundles and interrupt audit.** CPU rail power bundles build once per
+  variant in RAM, keeping receipts (`bundle-NAME-build.json`) on pass and full
+  trees on failure. `checks/irq-general-regs.py` runs up to three parallel
+  workers after checking relocations and reuses proofs when only unobservable
+  revision stamp words changed.
+- **No automatic retries.** Diagnose timeouts and failures directly. Use
+  `--trials N` for declared soak repeatability samples.
 
 ### Checks that need a built image
 
-A check that executes an integrated OS image needs the image. The gate does not leave such a check pending: for each affected
-check that is not pure-host, the check's own file says what the gate does, in a literal near the top that
-[checks/check-index.py](../checks/check-index.py) reads.
+Every non-pure-host check declares its gate handling near the top of the file
+for [`checks/check-index.py`](../checks/check-index.py) and
+[`checks/gate-inputs.py`](../checks/gate-inputs.py).
 
-- **Supplied.** `GATE_RUNS = [[ARGUMENT, ...], ...]` lists one argument list for each run. `{output}` is the run's new evidence
-  directory and `{cache}/...` a path under the cache. The check takes the images it names. `{elf:NAME}` and `{build:NAME}` name the
-  ELF and the build directory of the gate variant `sup` (`VARIANTS`) or of a
-  recipe in [tools/gate_images.py](../tools/gate_images.py) (the CPU-return NPU image, the CPU-return GPU image, the latency image). The gate builds each image once
-  per tree state, keyed by the revision, the tracked diff and the untracked files, and passes it to the check.
-  `{fixture:NAME}` names a fixture of `FIXTURES` in the same file: host data that a cache cleanup may delete. The gate runs the
-  fixture's build command, which skips whatever is current, before the checks that name it. The `npu-graphs` fixture is the compiled
-  test graphs under `build/npu-graph-variants` ([tools/npu-graph-build.py](../tools/npu-graph-build.py)).
-- **Board.** A check that needs a board or USB access is reported with a `BOARD` line and does not refuse. One that needs a
-  board without a USB or `--fel` argument declares `GATE_BOARD = 'reason'`.
-- **Waived.** A check whose inputs the gate cannot supply declares `GATE_WAIVED = 'category | reason'`. A module that only defines helpers (no command line) is a library and declares nothing; a tool that is not a check belongs in `tools/`. The gate counts waived checks and writes their reasons to
-  `waived.txt` in its output. A waiver states what input is missing and what would supply it.
-- **Unsupplied.** An affected check in none of these groups makes the gate refuse before building anything (exit 2), naming the
-  check, in `--full` and in `--affected` or `--changed` alike.
-
-`checks/gate-inputs.py` checks the declarations: no pure-host check declares one, no check declares two, every non-pure-host check
-has an answer, and each image-executing check builds its emulated machine with `harness.machine()`, the one machine with the maximal core
-that the images' atomics need. Declare the answer in the same file that adds an image-needing check.
+- **Supplied (`GATE_RUNS`).** Argument lists using `{output}`, `{cache}/...`,
+  `{elf:NAME}`, `{build:NAME}` (from `VARIANTS` or [`tools/gate_images.py`](../tools/gate_images.py))
+  and `{fixture:NAME}` (such as `npu-graphs` via [`tools/npu-graph-build.py`](../tools/npu-graph-build.py)).
+  Images build once per tree state.
+- **Board (`GATE_BOARD`).** Reported as `BOARD` without refusing.
+- **Waived (`GATE_WAIVED = 'category | reason'`).** Recorded in `waived.txt`,
+  naming the missing input.
+- **Unsupplied.** Refuses the gate before building (exit 2). Every
+  image-executing check uses `harness.machine()` for the maximal core needed by
+  atomics.
 
 ### The gate yields the disk to board runs
 
-The gate and landing run at nice +10 in the idle I/O class so the
+Gates and landings run at `nice +10` in the idle I/O class so the
 [board runner](board-runner.md#board-runs-keep-their-timing-while-the-gate-runs)
-can collect timing data. Use `harness.copy_image` for a sparse disk copy.
-`checks/host-priority.py` checks the priorities and the sparse copy.
-
-To run `fsck.fat -n` on a partition of a host image, use
-[`fsck_partition(image, first, sectors)`](../checks/fat_fixture.py).
-Both numbers count 512-byte sectors. Check the returned process status
-and diagnostics. The helper rejects short input and releases the sparse
-copy in memory when the last file descriptor closes. It reads the entire
-partition, so allow for its full size in memory if the input is dense.
+keeps steady timing (`checks/host-priority.py`). Use `harness.copy_image` for
+sparse copies and [`fsck_partition(image, first, sectors)`](../checks/fat_fixture.py)
+for in-memory `fsck.fat -n` checks on 512-byte sector ranges.
 
 ### Temporary files and retained evidence
 
-Each step uses its own directory below `/dev/shm/sunstoneos-gate-LABEL-*/`.
-The gate sets `TMPDIR`, `TMP` and `TEMP` for the step and removes those
-temporary files when it ends. Build slot products stay on disk for the
-next incremental build. The memory guard delays new work when available
-memory is low. The gate and its direct children hold locks on the slot and
-scratch directory. The next gate can reclaim abandoned scratch once its
-lock is free.
+Each step runs with `TMPDIR`/`TMP`/`TEMP` inside a private RAM directory under
+`/dev/shm/sunstoneos-gate-LABEL-*/`, cleaned on exit (and reclaimed if
+abandoned). Step outputs map to `evidence/images/NAME`, `evidence/indexed/NAME`
+and `evidence/NAME`.
 
-The gate maps each step's RAM evidence to its output directory on disk.
-The commands in `commands.txt` use the final evidence paths.
-
-| Step | Evidence directory |
-| --- | --- |
-| `image-NAME` | `evidence/images/NAME` |
-| `indexed-NAME` | `evidence/indexed/NAME` |
-| `check-NAME` | `evidence/NAME` |
-
-For a passing step, [the retention tool](../tools/clean-generated.py)
-keeps records such as JSON, text and logs up to 8 MiB. It compresses
-top-level records above 1 MiB and packs nested records into
-`records.tar.gz`. Excluded files include objects, archives and executable
-images. See `retention.json` for the number of files and bytes dropped and
-the size and SHA-256 of each discarded linked ELF. The gate's `images.json`
-records the path, size and hash of each image it built.
-
-A failed step keeps its evidence directory in full. Before releasing
-the slot, the gate streams the named build directories into one sparse
-archive in `evidence/kept-builds/`. The gate keeps failed power bundles
-there as ordinary directories. Each entry in `kept.json` lists the original
-command, the saved paths and the archive name if extraction is necessary.
-In that directory, run `tar -xf builds.tar.zst` once for a local archive
-(`builds.tar.gz` on hosts without zstd). Ignore unfinished `.partial` files.
-If archiving fails, the gate saves the directories unpacked. If that copy
-also fails, preserve the slot builds listed in `commands.txt` before slot
-reuse and the RAM recovery directory in the summary before rebooting.
-
-The `rerun` field substitutes the saved paths in the command line only.
-Use a fresh output directory and the recorded source revision. CMake and
-compiler databases may still name the live slot. Inspect them offline and
-reconfigure in an isolated build directory before rebuilding. Running
-commands against a live slot can overwrite another gate's work.
-
-`tools/clean-generated.py slim-gates` previews a reduction of older
-passing evidence under the same rules. The age sweep
-`tools/clean-generated.py stale-builds DAYS` skips `-slotN` and `-full`
-builds and directories with a `gate-record.json`. It still lists old
-unreferenced failures. Timestamped child runs from repeated labels count
-for retention, timing and disk estimates.
-
-Inspect the dry run before using `--apply`. Use `build NAME` to retire an
-obsolete configuration explicitly. Cleanup protects sources, evidence,
-queue references and builds named by a tool or check.
+- **Passing steps.** [`tools/clean-generated.py`](../tools/clean-generated.py)
+  retains JSON, text and logs up to 8 MiB (compressing top-level files > 1 MiB
+  and packing nested records into `records.tar.gz`) while dropping objects,
+  archives and linked ELFs (recording dropped hashes in `retention.json` and
+  image hashes in `images.json`).
+- **Failed steps.** Evidence stays in full, and distinct failed build roots
+  stream into one sparse `evidence/kept-builds/builds.tar.zst` (or `.tar.gz`,
+  with power bundles unpacked) indexed by `kept.json`. Inspect offline or
+  reconfigure in an isolated directory so live slot builds are never corrupted.
+- **Cleanup.** Preview with `tools/clean-generated.py slim-gates` or
+  `stale-builds DAYS` before `--apply`. Cleanup skips `-slotN`, `-full`,
+  `gate-record.json` directories, sources, evidence and queue references.
 
 ### The gate keeps its temporary files off /tmp
 
-/tmp is a memory-backed volume with a per-user inode and size quota; scratch there stops builds with "Disk quota exceeded".
-[host_space.py](../tools/host_space.py) sets `TMPDIR`, `TMP` and `TEMP` to `tmp` under the build root (the landing: under the cache's
-`build` directory; the board runner: under the cache) at the start of `main()` in `tools/integration-gate.py`, `tools/land.py` and
-`tools/board.py`. Individual gate steps override those defaults with the RAM scratch directories described above. A base under `/tmp`, `/var/tmp` or
-`/dev/shm` is refused. The gate and the landing also refuse to start, naming the volume, when the build root has less than twice the largest
-disk use (bytes and inodes) that one of the last ten gates recorded in its `disk-peak.json`, or less than 5 GiB
-and 100,000 inodes when none is recorded, or `/tmp` has less than 2 GiB or 20,000 inodes free. Fixtures that run the gate or the landing against a scratch
-sandbox set `SUNSTONE_HOST_SPACE=off`; nothing else does. `checks/host-space.py` runs the gate's environment setup and checks all of this.
+[`tools/host_space.py`](../tools/host_space.py) redirects default `TMPDIR`/`TMP`/`TEMP`
+to disk under the build root (refusing `/tmp`, `/var/tmp` and `/dev/shm` as
+bases) and blocks gate or landing startup if free bytes or inodes fall below
+twice the largest of the last ten `disk-peak.json` runs (minimum 5 GiB and
+100,000 inodes on the build root, plus 2 GiB and 20,000 inodes on `/tmp`).
+Sandbox fixtures set `SUNSTONE_HOST_SPACE=off` (`checks/host-space.py`).
 
 ### Failure handling, parallelism and prose checks
 
-`--full` keeps going. It runs every selected step, writes one `PASS`, `WARN`,
-`FAIL` or `SKIP` line per step to `summary.txt`, and exits with status 1 when any
-step failed or was skipped. A step is skipped, and counts as a failure, when a
-build it needs did not pass: the kernel and soak checks need `central-build`,
-and an application check needs its application build. A failed configure step
-skips only its own build. The last lines of the summary count the steps and
-name every failure; the line `PASS selected integration checks` appears only
-when none failed. `--fail-fast` runs the steps one at a time in their fixed
-order, stops at the first failure and writes `Stopped at first failure`. Every gate keeps going unless `--fail-fast` is given,
-targeted selections included: the same selection takes about a third of the time in parallel, and a gate holds a slot while it
-runs (below).
+Every gate runs in keep-going mode by default (writing `PASS`, `WARN`, `FAIL`,
+`SKIP` or `INCONCLUSIVE` to `summary.txt` and exiting 1 if any step fails or is
+skipped). `--fail-fast` runs sequentially and stops at the first failure.
 
-Builds finish before any check starts. A keep-going gate builds its images three at a time, each with the slot's build cores
-divided by three and rounded up (`-j 3` in a slot of `-j 7`), and starts another build only while `MemAvailable` stays above
-`--min-available-gb` plus the measured peak of one build. At the memory deadline
-the gate reports the build as unstarted. `--fail-fast` builds images one at a time in a fixed order. The count and the
-peak are `image_builds` in [tools/gate-slots.json](../tools/gate-slots.json), measured on the 21 image builds of an affected gate:
-one at a time with `-j 7` they took 168 s, and three at a time with `-j 3` took 72 s; a rebuild after one kernel source changed took
-135 s and 48 s. Three builds peak at 1.0 GB in all, inside the measured peak of a gate, so the slot count does not change.
-
-A keep-going gate starts the virtual OS boot check first when selected.
-It links the ordinary image before building the variants. Within that
-run, images share objects compiled from the same immutable sources and
-headers with identical compiler arguments. The linked scheduler sweep
-can start alongside it. With seven workers, boot gets three compiler
-jobs and the sweep gets four guests. With one worker, boot finishes
-first. The gate orders the remaining parallel checks by worker count,
-largest first. For equal counts it starts checks with no recent timing
-first, then the longest checks. It uses each step's most recent time in
-the last 20 gates' `timing.txt` files.
-
-`--jobs N` bounds the workers and sets `-j` for builds. The default uses the gate's share of the
-usable cores (below). A full gate defaults to 8 workers and `-j 12`. The
-gate starts no new check while `MemAvailable` is below `--min-available-gb`
-(default 32); a check that cannot start within `--memory-wait` seconds
-(default 3600) fails as not started. A wall-time step (the timing lock's list, below) also waits, holding the lock, until
-the 1-minute load average is below `--max-load` (default: the core count). Above that, runnable threads outnumber the cores, and QEMU's
-vCPU threads and host-timed bounds stretch with the queue. Landing 244 (2026-12-13) failed latency-npu's warm bound at load averages
-of 44 and 60 on 24 cores, with a guest byte-identical to main's that passed at about 33-35. The core count is therefore a conservative
-choice, not a measured edge. A step that cannot start within the same `--memory-wait` fails as not started. `--check-timeout` bounds each check
-(default 3600 seconds). The kernel and soak checks, external application
-checks, the indexed checks named in `SERIAL_CHECKS` in
-[checks/check-index.py](../checks/check-index.py) and the wall-time checks
-of the timing lock run alone after the parallel group.
-
-The linked scheduler check runs independent guests concurrently within
-each phase. The gate reserves one worker per guest up to the eight measured
-in [the slot configuration](../tools/gate-slots.json). Each injected fault
-has its own source, executable and output directory. The check preserves
-the declaration order of the verdicts and records uncached guest times in
-`qemu-times.json`. A healthy publication test exercises all 16 rounds.
-Once a round fails, the test waits for both tasks, reports the counters
-and stops at the same assertion.
+- **Build and check scheduling.** Builds complete before checks, running up to
+  three image builds concurrently (`image_builds` in [`tools/gate-slots.json`](../tools/gate-slots.json),
+  cutting 21 builds from 168 s to 72 s within 1.0 GB peak). Parallel checks
+  start `qemu-os-boot.py` and `scheduler-control-linked.py` first, then order
+  by worker cost and recent `timing.txt` duration. `--jobs` sets worker and
+  `-j` limits (full gate defaults to 8 workers and `-j 12`).
+- **Resource guards.** New steps wait while `MemAvailable` is below
+  `--min-available-gb` (default 32 GiB), and wall-time steps also wait while
+  1-minute load average is at or above `--max-load` (default core count,
+  bounding `--memory-wait` at 3600 s and `--check-timeout` at 3600 s).
+- **Environment and prose warnings.** Checks run with `stdin=/dev/null`,
+  `PYTHONDONTWRITEBYTECODE=1`, `SUNSTONEOS_DIR`, LLVM 21 first on `PATH` and
+  `DEBUGINFOD_URLS` cleared (`environment.txt`). `PROSE_CHECKS` (`docs-links.py`)
+  emit `WARN` unless `--strict-docs` is set. Pure-host checks that mention USB
+  text without opening hardware (`board-runner.py`, `usb-disconnect.py`,
+  `usb-access-discover.py`) appear in `HOST_ONLY`.
 
 ### Scheduler QEMU models: wake latency is a critical path
 
-The yield models (`scheduler-yield-qemu` and `scheduler-yield-storm-qemu`, run by `checks/scheduler-control-linked.py`) used to assert that
-no ordinary wake took more than half of the 400 microsecond wake period, measured as the counter ticks from the wake interrupt to the
-served task. The runs use one TCG thread and `-icount shift=0,sleep=off`, where the eight vCPUs take turns and guest time is the sum of
-the instructions that all of them execute. A core that spins while it waits, here the priority-1 busy task of the victim core, therefore
-adds its instructions to the elapsed time of the wake, which on hardware, where the cores run in parallel, it does not. How many of
-them it adds depends on the order in which the vCPUs happen to interleave, and under host load that order differed in about one run
-in twenty: the worst wake was 11,207 ticks (90 percent of the 12,500-tick bound) in 23 of 24 runs and 16,016 ticks in the other. QEMU 10.2.1's own host-timed paths are not the cause: the round-robin kick timer runs on the virtual clock, and no RCU
-force-kick occurred in 72 loaded runs. The cause of the different interleavings is not identified; QEMU pinned to one or two otherwise idle
-cores differed in 22 to 25 percent of runs, so it is not starvation of the QEMU thread.
-
-The bound is now on the critical path of each wake, in instructions: the instructions of the owner (core 0) plus the instructions of the
-victim core itself, both outside the spin function, between the wake interrupt and the served task. `tools/qemu-critical-path.c` is a TCG
-plugin that counts the instructions each vCPU executes (the quantity the PMU instruction counter of each core reports under icount) and
-snapshots the counts at the empty marker functions `ymark_isr_N` and `ymark_srv_N` that `checks/scheduler-yield-qemu.c` calls on core N; the
-check subtracts the two snapshots. The bound stays 200 microseconds: at the model's one nanosecond per instruction (1,000 instructions per
-microsecond, 16 per tick of the 62.5 MHz counter) it is 200,000 instructions, the value of the old 12,500 ticks. The models no longer
-assert the tick latency; they still count raised and served wakes, the pending switch requests and the fast-path exits.
-
-Over 132 runs under 24 and 48 busy host processes the worst critical path was 41,924 instructions in every run of the yield model (21
-percent of the bound) and 17,022 in every run of the storm model (8.5 percent); it did not vary with the interleaving. An earlier version of
-the plugin counted 36,855 to 84,814 because it took the executing core from the callback's `vcpu` argument, which in QEMU 10.2.1
-(`accel/tcg/plugin-gen.c`, `gen_cpu_index`) is the index of the vCPU that translated the block, baked in as a constant when the run is not
-`CF_PARALLEL`, as `-accel tcg,thread=single` is; translated blocks are shared by all vCPUs, so vCPU 0 was credited with the instructions
-of every core (118 million of the blocks of one run), and the inline per-vCPU counters share the defect. The plugin now reads TPIDR_EL1,
-which `platform/qemu-smp/start.S` sets to the core index before any C, in every block (MPIDR_EL1 reads 0 through the plugin interface), and
-the check requires every marker to have run on the core that its name gives (4,242 of 4,242 do). The case `yield-wake-path-regression`
-runs the model with 6,000 extra loop turns of work on the wake path (about 10 instructions each) and requires the critical path to cross the
-bound (217,260 measured, 8.6 percent above it, the same in every run). The bound is not the only detector there, and cannot be: the
-models' own end-of-run accounting fails above about 3,000 turns, where the critical path is 65,000 instructions, and a run that fails
-ends early, so the path of the larger delays does not rise monotonically (8,000 turns: 119,619).
+Under single-threaded TCG (`-icount shift=0,sleep=off`), spinning vCPUs advance
+shared virtual ticks and distort raw tick latency across interleavings.
+`checks/scheduler-control-linked.py` instead measures each wake's instruction
+critical path (owner core 0 plus victim core outside its spin loop) via TCG
+plugin `tools/qemu-critical-path.c` reading `TPIDR_EL1` at marker functions
+`ymark_isr_N` and `ymark_srv_N`. At 1 ns/instruction, the 200 µs bound equals 200,000 instructions. Across 132
+loaded runs, worst critical paths were 41,924 in yield and 17,022 in storm, and
+`yield-wake-path-regression` crossed the bound at 217,260.
 
 ### QEMU guest time in the radio checks
 
-A QEMU guest that runs without `-icount` counts a tick, a timeout and a clock reading in the host's time, so a verdict that reads them changes
-with the speed and the load of the host. The four radio checks that start a guest (`a733-radio`, then named `a733-radio-session`, `aic8800-dispatch`, `radio-network`
-and `radio-network-dhcp-dns`, 29 guest runs in all) did not use it. With 24 copies of each run at once beside 24 busy host processes
-(48 runs of each of the 29, 1,392 in all), 83 runs failed: 76 of 336 in `a733-radio` (six of its seven cases), 3 of 240 in
-`aic8800-dispatch` (the deadline case), 1 of 240 in `radio-network-dhcp-dns` (the DHCP case) and 3 of 48 in the `late` case of
-`radio-network`. The console output of the DHCP, static-address and SNTP cases differed in every run, because it prints times.
-
-They now pass `harness.QEMU_DETERMINISTIC` (`-accel tcg,thread=single -icount shift=0,sleep=off`), the flags of the yield models and the
-latency-control models, so that guest time follows the instructions executed. Under the same load all 1,392 runs pass and each case writes
-one console output, byte for byte, in all 48 runs; alone the verdict and the output are the same as before. The slowest run beside the
-busy processes was 3.8 s (`a733-radio`), 1.4 s (`aic8800-dispatch`), 1.8 s (`radio-network`) and 7.0 s (the DHCP case); the host
-kill limit of each check is 4 times the slowest run, recorded per check in `qemu_checks` of [tools/gate-slots.json](../tools/gate-slots.json)
-(re-measured at a higher load in "A run the host stops"), and only ends a run that hangs: a run it kills is run once more. `checks/qemu-icount-audit.py` fails a check that starts a guest without `-icount` unless it is listed with the
-reason its verdict does not read guest time: `checks/smp-ticket-lock.py` and `tools/check-smp.py` run multi-threaded TCG on purpose, to
-exercise the ticket lock's atomics on cores that run in parallel, and their guests assert no time. The checks `os-npu-graphs`,
-`os-npu-service` and `os-npu-fault` run on `checks/host/host_rtos.c`, whose clock is virtual and whose tasks switch only at their own
-calls, and `a733-radio-platform` starts no guest; none reads host time.
+All timing-sensitive QEMU checks pass `harness.QEMU_DETERMINISTIC`
+(`-accel tcg,thread=single -icount shift=0,sleep=off`) so guest clocks follow
+executed instructions rather than host load (verified across 1,392 loaded radio
+runs with byte-identical console output). `checks/qemu-icount-audit.py` rejects
+any guest launch without `-icount` unless explicitly exempted for multi-threaded
+atomics (`checks/smp-ticket-lock.py`, `tools/check-smp.py`).
 
 ### The cause ping
 
-[The cause-model check](../checks/latency-cause-model.py) requires 256 cache-line
-exchanges between CPU0 and CPU1 and another 256 between CPU0 and CPU6. It then
-relinks the image with a peer that reports a sequence error after the fourth
-exchange. The guest must fail with a peer error or a failed ping assertion.
-[The tick-footprint check](../checks/tick-footprint-budget.py) stops the guest
-after recording its 240 busy-tick windows.
-
-The cause-model check runs QEMU on a single translation thread with the guest
-clock driven by executed instructions. The guest run budget is 12 s and both
-sets of exchanges share a 250 ms deadline. Host scheduling can delay the check's
-completion without advancing either guest deadline. The host hang bound is
-37.2 s in [the gate configuration](../tools/gate-slots.json).
-
-The [emulated ping](../apps/latency/cause-ping.c) executes `YIELD` on a failed
-turn poll so QEMU can schedule the peer before the polling vCPU spends its
-remaining instruction budget. Other vCPUs execute `WFI` in
-the [idle hook](../checks/scheduler-partitioned-qemu-config/FreeRTOSConfig.h)
-until a timer or SGI interrupts them. The cause model completed both exchange series
-in 4.0 ms of guest time using `YIELD` and 80.0 ms when the poll used a full
-vCPU time slice. Both measurements used the same emulator and idle hook.
-
-The wake-segment profiles account for every busy wake, require a majority of
-wakes to link to their interrupt record, and require at least one complete busy
-tick. The timer-arm check allows CPU1 and CPU6 to arm timers during the ping
-after the wake phases.
+[`checks/latency-cause-model.py`](../checks/latency-cause-model.py) runs 256
+cache-line exchanges between CPU0 and CPU1 and 256 between CPU0 and CPU6 under
+deterministic `-icount` (12 s guest budget, 250 ms exchange deadline, 37.2 s
+host hang bound), then relinks a failing peer after four exchanges.
+[`apps/latency/cause-ping.c`](../apps/latency/cause-ping.c) executes `YIELD` on
+turn polls (completing in 4.0 ms vs 80.0 ms without `YIELD`) while idle vCPUs
+execute `WFI`. [`checks/tick-footprint-budget.py`](../checks/tick-footprint-budget.py)
+stops after 240 busy-tick windows.
 
 ### One tree, one build id
 
-An image's build id hashes its inputs in list order, and the lists come from globs, which sort by absolute path. Two checkouts of one tree
-at different depths or names put the same headers in different places beside the files of other roots, so one tree gave different build ids
-at different checkout paths (found in the stage-1 decoder image check), and `build-id-inputs.txt` showed a block of
-`kernel/scheduler/*.h` moved. The identities now sort their inputs by portable path (`src/...`, `build/...`, `cache/...`:
-`sunstone_sort_inputs` in `cmake/aarch64-clang.cmake`, applied before every digest loop and inside `sunstone_identity_digests`), and the
-gpu-application identity passes the text of its compile options, definitions and link options through
-`sunstone_portable_text`, as the other identities do. `checks/build-id-checkout-path.py` copies the tree to two paths of
-different depth and name, configures both, and requires the same `build-id.txt` files with the same ids. A copy with one source byte
-changed must change the OS image id.
-
-The board record gets `git_revision` from the image that ran. Each image
-with a build ID carries a 48-byte `a733_source_revision` object. It contains
-`SRV1`, the 40 hex digits of HEAD, a revision-known flag, a tracked-changes
-flag and two zero bytes. [The link rule](../cmake/sunstone-source-revision.cmake)
-runs [the writer](../cmake/source-revision-write.cmake) just before linking.
-An unrelated commit leaves an up-to-date executable untouched. It keeps the
-producer's revision, including the dirty flag from that link. The gate records
-the candidate it checked separately. The IRQ relink uses the original object.
-
-- The runner records the host checkout in `host_tree_git_revision` and its own
-  revision in `daemon_git_revision`. It reports a difference from the image
-  in `git_revision_host_tree_mismatch`, or null when either side is unknown.
-  `git_revision_source` identifies the image or the host-tree or daemon fallback.
-- Admission and queued jobs bind the exact image bytes. A new link can change
-  their hash. EL3 compares the source-based build ID in the contract with
-  `a733_smp_build_id`. The revision remains separate from this ID.
-- [The revision check](../checks/image-source-revision.py) exercises a no-op
-  rebuild across a commit, a changed program, dirty inputs, fallbacks and
-  selection of image checks when the writer changes.
+`sunstone_sort_inputs` and `sunstone_portable_text` in `cmake/aarch64-clang.cmake`
+normalize input paths (`src/...`, `build/...`, `cache/...`) so identical trees
+at different checkout paths yield the same `build-id.txt`
+(`checks/build-id-checkout-path.py`). Separately, [`cmake/sunstone-source-revision.cmake`](../cmake/sunstone-source-revision.cmake)
+embeds a 48-byte `a733_source_revision` (`SRV1`, 40-hex `HEAD`, known and dirty
+flags) at link time without disturbing unchanged executables
+(`checks/image-source-revision.py`). The runner records `git_revision` from
+this object alongside `host_tree_git_revision`, `daemon_git_revision` and
+`git_revision_host_tree_mismatch`.
 
 ### A run the host stops
 
-A guest run or a threaded host model can end without saying anything about the claim of the check that started it, because of the host and
-not the code: three cases in the landing gates of 2026-11-14, all under a load average of 32 to 35 on 24 cores.
-
-- **Boot.** The guests of `platform/qemu-smp` and `platform/qemu-os` give each boot wait (the secondary cores coming online, the primary
-  core's initialisation flag, a register clearing) one second of their own counter. On a loaded host the secondaries take longer, and the
-  guest ended with `FAIL src/platform/qemu-smp/platform.c:0x93` before its application started; the broken-ping half of the latency cause
-  model reported that as "the broken ping did not fail the model". The waits now print `FAIL boot-timeout <wait>` (`register-clear`,
-  `secondary-cpus-online`, `primary-init-flag`) when their second has passed; the bound is the same.
-- **Kill.** `radio-network` was killed by its wall-clock bound after 7.2 s, and a case of `scheduler-control-stop` by its 20 s `timeout`
-  (status 124). With a fixed icount the guest's time follows the instructions it executes, so the bound only guards against a hang; it is
-  not a result.
-- **Hang guard of a threaded model.** `scheduler-owner` and `scheduler-control-stop` wait for other threads with wall-clock deadlines
-  (ten seconds, two seconds). A model run beside a loaded host can have a thread unscheduled for that long.
-
-`checks/harness.py` runs the guest or binary through `run_qemu` (or any launch through `until_booted`), which runs it again after a boot-stage
-failure (three attempts in all), after a kill, and after the model's own hang guard (a model stops on it with status 75,
-`INCONCLUSIVE_EXIT`). A kill or a hang guard that happens twice raises `KillInconclusive`, and a boot failure in every attempt raises
-`BootInconclusive`; both are `Inconclusive`, an `AssertionError`, and a check that does not catch it ends with status 75 and the line
-`INCONCLUSIVE: ...`. `tools/integration-gate.py` reports status 75 as `INCONCLUSIVE <step>`, counts it apart from the failed steps and
-ends with `INCONCLUSIVE selected integration checks: ...; run them again`, which is not a pass. A guest that hangs is killed twice and is
-inconclusive, never a pass, and a failure of the application or the model is returned at the first attempt. Every check and tool that
-runs a QEMU guest with more than one core uses it, and so does every user of a measured kill bound; `checks/qemu-boot-inconclusive.py`
-lists them, feeds the harness a boot-stage log, a kill, a hang guard and a model failure, and fails when a launch site without the harness
-appears. `checks/device-memory-capacity.py` is outside it: its images boot from the ROM, which has no boot wait.
-
-The kill bound is `kill_multiplier` (4) times the slowest run of any case of the check, measured by `tools/measure-kill-limits.py` with
-every command of the check's result file run 24 at once beside 36 busy processes (a load average of 67 to 121, twice the gate's), and
-recorded with the load reached and the exit statuses in `qemu_checks` and `host_checks` of `tools/gate-slots.json`. The figures changed
-from 3.8, 1.4, 1.8, 7.0 and 5.8 s (24 busy processes) to 7.3 (`a733-radio`), 5.3 (`aic8800-dispatch`), 5.5 (`radio-network`), 8.4
-(the DHCP case) and 9.3 s (`latency-cause-model`, 8 copies); the host checks measured 22.0 s (`scheduler-owner`, an ASan binary) and 27.9 s
-(`scheduler-control-stop`).
-
-A limit that is part of the claim is not a hang guard, and the threaded models state it in their own progress. `scheduler-owner` no longer
-fails a slot that is not inspected in ten seconds. A drain pass that begins after a hint's publication and finds nothing to inspect has
-inspected every hint published before it began, so a slot still not inspected after two idle passes counted by the owner thread (the pass
-running at the read may have begun before the publication) is a lost hint; no pass count would do, because a strict priority order lets
-other sources' hints overtake a waiting one for as long as they keep arriving (a bound of two sweeps of passes failed the unmodified model).
-The ten seconds remain as a guard that stops the run inconclusive when the owner thread ran no pass at all, and the check builds the model
-with the owner losing one slot's hint in one round and requires it to fail with the idle-pass message in seconds. The same rule applies to
-the shared-owner composition model of the concurrent-accelerator branch, whose deadline "the GPU retirement did not start during the NPU
-job" read the GPU thread's active flag: on a loaded host the GPU thread ran the whole retirement between two looks of the NPU thread, the
-flag was clear again, and the wait ran to its model-time limit (2,009,498 µs against 2,009,497). The retirement has started once it is
-active or done. [The latency cause check](#the-cause-ping) uses an instruction-counted guest clock to set progress deadlines.
+[`checks/harness.py`](../checks/harness.py) (`run_qemu` and `until_booted`)
+separates host load stalls from code failures. It retries a guest boot timeout
+(`FAIL boot-timeout <wait>`, up to three attempts), a host kill bound (two
+attempts) or a threaded model's wall-clock hang guard (exit 75,
+`INCONCLUSIVE_EXIT`, two attempts). Repeated stalls exit 75 (`INCONCLUSIVE`,
+never a pass). Kill bounds equal `kill_multiplier` (4) times the slowest loaded
+run measured by `tools/measure-kill-limits.py` and stored in `tools/gate-slots.json`.
+`checks/qemu-boot-inconclusive.py` ensures every multi-core QEMU launch uses
+this harness (`checks/device-memory-capacity.py` boots ROM directly without a
+boot wait). Threaded models express logical liveness in model progress (such as
+two idle owner drain passes in `scheduler-owner`) rather than host wall time.
 
 ### Gate slots and the timing lock
 
-The host runs N gates at once, not one. `tools/gate_slots.py` holds the slots as the files `~/.cache/sunstoneos/gate.lock.0` to
-`gate.lock.N-1`; a gate takes the first free one it may use and keeps the flock until it exits. A gate that finds none waits on a
-ticket in `~/.cache/sunstoneos/gate-queue/`; a waiter that is killed leaves no ticket that holds the queue. Landing gates
-(`tools/land.py` sets `SUNSTONE_GATE_PRIORITY=landing`; `--priority landing` does the same) go ahead of waiting worker gates and may
-take slot 0, which workers never use, so a landing does not wait behind workers. The full suite takes `gate-full.lock` and no slot.
-Each slot, and the full suite, owns one checkout under `~/.cache/sunstoneos/gate-trees/` and one set of build directories, which only
-the holder of its lock uses ([Select the integration gate explicitly](#select-the-integration-gate-explicitly)).
+[`tools/gate_slots.py`](../tools/gate_slots.py) bounds concurrent gates using
+`~/.cache/sunstoneos/gate.lock.0..N-1` and `~/.cache/sunstoneos/gate-queue/`.
+Slot count and `jobs_per_slot` are computed from measured host capacity in
+[`tools/gate-slots.json`](../tools/gate-slots.json) (24 cores, 122 GB RAM,
+reserving 3 cores, 32 GB RAM and CPU 23 for the board's xHCI IRQ). Worker gates
+passing `--jobs` above their slot share are refused. Landing gates
+(`--priority landing`) preempt waiting workers and may use reserved slot 0.
 
-N and the share of cores a slot gives its builds and checks come from [tools/gate-slots.json](../tools/gate-slots.json), not from
-constants in the code: the host's cores and memory, the cores that other work on the host keeps busy, the memory kept free, and the
-mean cores and peak resident memory of one gate, all measured with a sampler on the process tree of gates that held the lock.
-`slot_count` takes the fewer of what the cores (usable cores divided by the mean cores of a gate) and the memory allow;
-`jobs_per_slot` divides the usable cores across the slots. A worker gate that passes `--jobs` above that share is refused before it queues
-(`integration-gate.py: error: --jobs 12 is above the share of a worker gate, ...`): the slots run side by side, so more jobs than the share
-oversubscribe the host for every other gate (a load average of 64 to 70 on 24 cores on 2026-11-14, from worker gates run with `--jobs 12` and
-`--jobs 6` beside a landing gate, behind the QEMU and model timeouts of that day). A landing gate and `--full` keep their own rules. Change a measurement there, not the code, when the host or the gate changes.
-
-The steps whose result depends on wall time hold the exclusive `~/.cache/sunstoneos/gate-timing.lock` while they run and run alone in
-their gate: the soak, `smp-ticket-lock.py`, `tick-footprint-budget.py`, `gpu-conformance.py`, `land.py`, `submit-wait.py` and the `SERIAL_CHECKS`. The CPU/NPU
-check `cpu-npu-concurrency.py` needs no lock: its producer runs the application's threads on a
-virtual counter (`checks/cpu-npu-concurrency/producer.c`), so two runs write the same receipt whatever the host load.
-`scheduler-control-linked.py` needs no lock either: the wake bound of its yield models is the critical path described above, counted in
-instructions, and its worst values (41,924 and 17,022 instructions) were the same in a run on a host at a load of about 20 and in a run
-beside 24 busy processes on 2026-11-13. Its other models compare guest ticks only with liveness bounds. Those tick counts are not
-always the same from run to run, because QEMU's round-robin of the vCPUs on one thread usually repeats exactly but not always under
-host load (in one full run of the check beside 24 busy processes, 11 of 71 QEMU logs differed from a quieter run). The local-wake phase of
-`scheduler-partitioned-qemu` takes 905 ticks in nearly every run, 1,600 in about one run in fifty under host load and 1,891 under the
-heaviest perturbation, against a bound of 7,600; each progress wait of `scheduler-objects-qemu` has 4,000 ticks, and how close a run
-comes to that is not recorded.
-The perturbed partitioned models passed at the gate's delays (300, 1,000 and 3,000 turns) and failed at others, on bringup as much as on
-the branch that reported it, and every run of one delay gave the same verdict (20 of 20 runs, one output hash). Three causes, each found
-from a trace of one failing delay, are fixed in the fixture and the storm platform, not in the kernel:
-the controller polls the progress of a lower-priority task (the shielded-event task, the movers) with `vTaskDelay(1)`. With 3,500 turns at
-`owner-drain` the stretch between the controller's block and the switch that follows it took 11 ticks of the shared virtual clock, the shield
-was selected on the same tick that the controller's one-tick delay expired, and it was preempted before it executed an instruction, for
-7,000 polls in a row. Every poll in `checks/scheduler-partitioned-qemu.c` now sleeps `limit(1)` ticks with a fixed count, so the window
-a lower-priority task gets grows with the injected delay and is one tick at none. The `published on SGI 3` assertion of the band phase read
-the SGI count at the moment the band task ran; at some `owner-publish` delays the owner's own tick takes the hint before the doorbell, so
-the count rises one tick later. The check now waits, within the scaled bound, for the count to rise; `band-publication-sgi0`, which drops
-the SGI, still fails it. The storm model's interrupt fires every 33,000 instructions and each interrupt exit runs owner work; once an exit
-costs as much as that period (about 2,800 turns at `owner-drain`) the core runs only exits and the model prints no verdict. The
-storm period (`platform/qemu-smp/platform.c`) grows with the injected turns, and the reply and notification timeouts of the workers
-scale with `limit()`, because a saturated core 0 can leave a worker ready for longer than 2,000 ticks (at 2,500 turns of `owner-drain` in
-the storm model worker 0 stayed ready for 2,000 ticks while core 0 spent most of its samples in the delay loop). The storm model still
-prints no verdict within 15 minutes at 5,000 turns of `owner-drain`, where it finishes in 7 s at 4,750; the sweep's kill limit reports that
-as a timeout.
-The perturbation sweep kills a QEMU run that exceeds eight times the slowest measured point,
-85.7 s, recorded in the same file; the slowest run took 192 s beside 24 busy processes. Other gates' work still runs beside them. A gate that wants the lock writes a ticket in `~/.cache/sunstoneos/gate-timing-queue/` and takes the lock only when its ticket is the first live one, landings before workers and then oldest first, as for the slots; a free lock is not taken past an earlier waiter, and the gate that holds it keeps it until its step ends. A landing therefore waits only for the step that runs, not for the workers queued before it (measured on 2026-11-13: landing gates waited up to 475 s for this lock). The list is `timing_checks` and `timing_steps` in the same file. A check's
-pass criteria do not change. `checks/gate-slots.py` runs two gates at once, the exclusive timing lock, a landing that goes ahead of an
-older worker, a landing that takes the timing lock ahead of an older waiting worker, and a killed waiter.
-
-Every check runs from the source directory with standard input closed and one
-environment: the process environment, `PYTHONDONTWRITEBYTECODE=1`,
-`SUNSTONEOS_DIR` set to the source, and the cached LLVM 21 `bin` directory first
-on `PATH`. The gate records it in `environment.txt`. A check does not source
-`cfg.sh`; only the configure steps use it. `checks/check-index.py --run` uses the
-same variables, so a check that passes in one place passes in the other.
-`timing.txt` lists the steps by duration.
-
-A check whose failure can come from documentation prose alone reports a `WARN`
-line and does not fail the gate. The index entry `prose` marks them:
-`docs-links.py` in full (`PROSE_CHECKS`). A crash or a timeout is a `FAIL`. Code,
-build, test and runner checks always fail the gate. `--strict-docs` turns every
-`WARN` into a `FAIL`; the integration milestone runs with it.
-
-A check that matches the device-access text scan but opens no device is listed
-in `HOST_ONLY` in the index and runs in the gate. These are `board-runner.py`
-(a fake FEL and board under `--out`), `usb-disconnect.py` and
-`usb-access-discover.py` (fixture sysfs trees). The entry `output_option` names
-the option that receives each check's new output directory. Every other check
-that reaches a device keeps its USB classification and is reported as PENDING;
-a name in `HOST_ONLY` that is not pure-host fails `check-index.py --verify`.
-
-Run the gate as `python3 tools/integration-gate.py SOURCE LABEL`; it takes a gate slot itself. `tools/configure.py` holds the host dependency
-configuration.
-`--build-root` selects a separate directory for the gate's output; the builds stay in the slot's directories under
-`~/.cache/sunstoneos/build`.
-The gate builds and checks software only; board runs remain separately queued.
+Wall-time-sensitive steps (`timing_steps`, `timing_checks` and `SERIAL_CHECKS`,
+including `check-soak8`, `smp-ticket-lock.py`, `tick-footprint-budget.py`,
+`gpu-conformance.py`, `land.py`, `board-runner.py`, `submit-wait.py` and
+`latency-npu.py`) acquire exclusive `~/.cache/sunstoneos/gate-timing.lock` via
+`~/.cache/sunstoneos/gate-timing-queue/` (landings first, then FIFO).
+Deterministic instruction- or virtual-clock checks (`cpu-npu-concurrency.py`,
+`scheduler-control-linked.py`) need no timing lock (`checks/gate-slots.py`).
 
 ## Match coverage to the change
 
 | Change | Initial verification | Broaden when |
 | --- | --- | --- |
-| Documentation | Review changed statements and links | Commands or build instructions changed |
-| Build or packaging | Build the affected target and inspect the artifact | Toolchain, boot layout, or shared configuration changed |
-| Local driver behavior | Affected transfer, error, or recovery case | Shared clocks, DMA, interrupts, or power behavior changed |
-| Scheduler, memory, DMA | Relevant concurrency and ownership checks | Integration exposes shared-resource effects |
-| mimus platform adapter | Affected fixture and host parity | Model loading, scheduling, or arithmetic changed |
-| mimus arithmetic | Kernel fixtures and deterministic reference comparison | Arithmetic intentionally changes, requiring accuracy evaluation |
+| Documentation | Review statements and run `checks/docs-links.py` | Commands or build instructions changed |
+| Build or packaging | Build affected target and inspect artifact | Toolchain, boot layout or shared config changed |
+| Local driver behavior | Affected transfer, error and recovery cases | Shared clocks, DMA, interrupts or power changed |
+| Scheduler, memory, DMA | Concurrency and ownership checks | Integration exposes shared-resource effects |
+| External app adapter | Affected fixture and host parity | Model loading, scheduling or arithmetic changed |
+| Numerical kernels | Kernel fixtures and deterministic reference comparison | Intentional arithmetic change requires accuracy study |
 | Hardware repeatability | Predeclared repeated trial | Failure or variance changes the hypothesis |
-
-Do not add tests that merely repeat implementation details. Do not run accuracy
-studies for non-numerical changes. Preserve mimus restrictions on held-out data
-and training. Its substantive parity and concurrency requirements remain valid.
 
 ## Resolve fixture setup before running cases
 
-Construct one valid baseline fixture with the production preparation functions
-where available. Check identities, sizes, hashes and configuration together;
-each failure case should change only the field or behavior it exercises.
-Declare modeled hardware boundaries explicitly. A modeled authority must not
-be accepted as physical evidence by production tools.
-
-Compile independent changed harness targets before their runtime cases and
-report setup errors together. Before instruction emulation, inspect the final
-ELF for required public entry points and layouts. Account for inlining and the
-actual calling convention, including the width of integer return values.
-Verify emulator privilege and interrupt-controller settings before execution.
-Fixtures that start midway through device initialization must establish the
-prerequisite ownership, clocks, generation and deadlines through actual setup
-calls. Audit these prerequisites together before running the remaining cases;
-assigning a later state does not establish the effects of earlier states.
-
-Keep these checks under `checks/` with the shared policy described in the next
-section. Reject empty dependency inventories when recording build evidence.
-Resume only failed or affected steps.
-
-Collect an executable's dependency inventory from its actual linked objects.
-A compilation database can also contain unrelated targets. Report entries outside
-the selected executable separately; their exclusion is not a source change.
+Build one valid baseline fixture with production preparation code and vary one
+field per negative case. Compile changed harnesses before running runtime cases,
+verify ELF symbols, privilege and GIC state before emulation, establish
+prerequisite clocks/ownership through real setup calls rather than synthetic
+state writes, and derive executable dependency inventories from linked objects
+rather than whole compilation databases.
 
 ## Apply the shared check policy
 
-Host checks are standalone Python scripts. Run them with the host virtual
-environment, `~/.cache/sunstoneos/venv/bin/python`, which is installed from
-[checks/host-requirements.txt](../checks/host-requirements.txt). The NPU
-reference checks and fixture tools are the exception: they run inside the pinned
-NPU compiler image described in [npu-compiler.md](npu-compiler.md).
+Run standalone Python checks with `~/.cache/sunstoneos/venv/bin/python`
+([`checks/host-requirements.txt`](../checks/host-requirements.txt)), except NPU
+compiler/simulator checks which run in the pinned container
+([npu-compiler.md](npu-compiler.md)). [`checks/harness.py`](../checks/harness.py)
+enforces seven shared rules.
 
-[checks/harness.py](../checks/harness.py) holds the policy that every check must
-follow:
-
-- **Assertions stay enabled.** Checks decide pass or fail with `assert`, which
-  `python3 -O` and `PYTHONOPTIMIZE` remove. Importing the module under either
-  setting stops the check. Checks that do not import it carry the same one-line
-  `__debug__` guard.
-- **Sanitizers stop at the first report.** Every host build that enables
-  `-fsanitize=...undefined` also passes `-fno-sanitize-recover=all`. Without it,
-  Clang and GCC print an undefined-behavior report and the program still exits
-  with status 0. `SANITIZE` is the complete flag list for new checks.
-  `environment()` adds `UBSAN_OPTIONS=halt_on_error=1` for child processes as a
-  second guard. The gate clears `DEBUGINFOD_URLS` for its children so that
-  stack traces use local symbols without waiting for a remote server.
-- **Negative cases name their refusal.** `refused(action, reason, kind)` passes
-  only when `action()` raises `kind` (by default `ValueError`) with `reason` in
-  its message. An accepted input fails the case, and any other exception
-  propagates. A fixture error, such as a `KeyError` while building the input,
-  or a refusal from an unrelated earlier check therefore cannot count as the
-  refusal that the case exercises. Pass the exception type that the validator
-  declares, or a tuple when an injected failure raises another type, such as
-  `OSError`.
-- **Host tools resolve in one place.** `CACHE`, `CLANG` and `LLD` come from
-  `SUNSTONE_CACHE`, `SUNSTONE_HOST_CLANG` and `SUNSTONE_HOST_LLD` when set.
-  Their defaults are `~/.cache/sunstoneos`, `/usr/bin/clang-21` and the
-  `ld.lld-21` link under the cache's `host/usr/bin`. New checks use these
-  values instead of literal paths.
-- **Host FreeRTOS fixtures share shim objects.** With the default Clang
-  and [ccache 4](https://ccache.dev/) on `PATH`, the fixtures cache the
-  host shim and FreeRTOS objects under `build/host-shim-ccache` in the
-  Sunstone cache. ccache trims stored results around 32 MiB to keep a
-  working set across checks and checkouts. Each lookup preprocesses the
-  source to resolve the current headers, including generated headers.
-  The cache also tracks Clang's installed sanitizer ignorelists.
-  Each link uses private temporary copies. Shim builds default
-  `SOURCE_DATE_EPOCH` to zero so that both compiler passes expand date and
-  time macros consistently. The shim compiles directly with an explicit
-  compiler, a driver configuration or flags outside the supported compile
-  options. ccache is optional host tooling licensed under
-  [GPL-3.0-or-later](https://ccache.dev/license.html). The checked version
-  is 4.12.3.
-- **Reruns keep earlier attempts.** `Steps` records labelled commands in
-  `steps.json` for checks that resume with `--run-only`. A step that passed with
-  the same command is skipped. A retried step appends its command to the existing
-  command log and writes `<label>-attempt<N>.log` beside the earlier log. Its
-  earlier record moves into the step's `history`.
-- **One reader supplies ELF layouts.** `Image(path, layout_names)` returns an
-  image's loadable segments, symbol addresses, DWARF function addresses and
-  structure member offsets. Checks and the returning-image builders use it;
-  the builders copy `checks/harness.py` beside each image as
-  `layout-helper.py`. `checks/storage-read-native.py` re-exports it for the
-  checks that load that module.
-- **Emulation hooks only the addresses a model handles.** A Unicorn code hook
-  without an address range calls into Python before every emulated
-  instruction. `hook_addresses(uc, addresses, callback)` registers one ranged
-  hook per address. `instruction_sites(parts, match)` finds instruction
-  addresses in loaded image segments, and `system_register_access(word)`
-  matches MRS, MSR, SYS and SYSL. A model that acts only at symbols, a
-  sentinel and system-register accesses hooks just those. A model that
-  advances state on every instruction keeps the unranged hook.
-
-The SRAM launchers share one AArch32 model,
-[checks/sram_launcher.py](../checks/sram_launcher.py). Its `execute` runs the
-actual launcher instructions with modeled system registers, counter and
-reset registers. [checks/board-runner.py](../checks/board-runner.py) runs it on
-the runner's bench launcher with the 224-byte OS contract: the handoff, the
-watchdog mode and the RVBAR writes.
+- **Assertions enabled.** Importing `harness` under `python3 -O` or
+  `PYTHONOPTIMIZE` aborts immediately (non-importing checks keep the `__debug__`
+  guard).
+- **Non-recovering sanitizers.** `SANITIZE` includes `-fno-sanitize-recover=all`
+  and `environment()` sets `UBSAN_OPTIONS=halt_on_error=1` and clears
+  `DEBUGINFOD_URLS`.
+- **Specific negative assertions.** `refused(action, reason, kind)` requires
+  the declared exception containing `reason`.
+- **Unified tool resolution.** `CACHE`, `CLANG` and `LLD` resolve from
+  `SUNSTONE_CACHE`, `SUNSTONE_HOST_CLANG` and `SUNSTONE_HOST_LLD` (defaults
+  `~/.cache/sunstoneos`, `/usr/bin/clang-21`, cached `ld.lld-21`).
+- **Shared FreeRTOS shim ccache.** Host FreeRTOS fixtures cache shim objects in
+  `build/host-shim-ccache` (~32 MiB limit, `SOURCE_DATE_EPOCH=0`) when optional
+  [ccache 4](https://ccache.dev/) ([GPL-3.0-or-later](https://ccache.dev/license.html), checked 4.12.3) is on `PATH`.
+- **Resumable step history.** `Steps` records commands in `steps.json` and
+  archives retries into `<label>-attempt<N>.log` and `history`.
+- **Single ELF reader and ranged emulation hooks.** `Image(path, layout_names)`
+  reads segments, symbols and DWARF offsets. Use `hook_addresses` and
+  `instruction_sites` instead of unranged Unicorn hooks where possible. SRAM
+  launchers share [`checks/sram_launcher.py`](../checks/sram_launcher.py).
 
 ## Find the checks that cover a change
 
-[checks/check-index.py](../checks/check-index.py) builds an index of every
-Python check under `checks/` except the policy and selector modules. It reads the
-checks and documents in the checkout on every call, so the index always matches
-the checkout and is never committed; `checks/index.json` is ignored by Git.
-Each entry records:
-
-- the first line of the check's docstring;
-- the Markdown documents that name the check;
-- its required command-line arguments;
-- the areas of `~/.cache/sunstoneos` that it names, such as `sources` or
-  `evidence`;
-- whether it can reach USB devices, and whether it is a helper module that other
-  checks load;
-- its repository file and directory inputs, including literal `CHECK_INPUTS`
-  declarations, inferred source paths, included headers and transitive fixtures.
-
-A check is *pure-host* when it can run with no input other than a new output
-path: no USB access, no cached evidence or build output, and no other
-required argument. Pinned sources and host toolchains under the cache are
-allowed. Most checks are not pure-host, because they need an image, a bundle or
-earlier evidence; the index names those inputs.
-
-The tool regenerates the index before selection. It prints the index or selects
-checks for changed paths:
+[`checks/check-index.py`](../checks/check-index.py) scans `checks/` dynamically
+(never committing `checks/index.json`) to record docstrings, doc references,
+required flags, cache areas, USB access and repository inputs (`CHECK_INPUTS`,
+inferred paths and `#include` headers). A check is *pure-host* when it needs
+only an output directory and no USB, cached evidence or built image.
 
 ```sh
-python3 checks/check-index.py --json      # print the index
-python3 checks/check-index.py --verify    # fail if a check cannot be classified
+python3 checks/check-index.py --json
+python3 checks/check-index.py --verify
 python3 checks/check-index.py --changed drivers/rtc include/a733_rtc.h
-~/.cache/sunstoneos/venv/bin/python checks/check-index.py --changed drivers/rtc \
-  --run --output /absolute/new/directory
 ~/.cache/sunstoneos/venv/bin/python checks/check-index.py --check rtc-alarm-ownership.py \
   --run --output /absolute/new/directory
 ```
 
-`--changed` prints each selected check with the inputs it needs. A check
-covers a path when the check, or a `checks/` file that it names, names that
-path or a directory above it, or reaches it through `#include`. The index
-can miss paths assembled from separate string segments, so an empty
-selection does not show that no check covers the change.
-
-`--check NAME.py` selects a single check by filename. With either selection,
-`--run` runs the selected pure-host checks, saves each log and writes
-`results.json` with commands, exit codes and retained output paths.
-Each check creates its output and temporary files in a private directory on
-an executable memory-backed filesystem when available. The runner keeps
-records from passing checks and preserves failed checks' output
-in full. When a check's output moves, the command in `results.json` shows
-where it ran and the `output` field shows where its files are now.
-If retention fails, the runner reports the scratch path for recovery.
-Use `--keep-full-output` when you need a passing check's build products or
-fixture files. The check then writes directly to its final output path.
-
-`--verify`, which the integration gate runs as its `check-index` check, fails
-when a check does not parse, when `NOT_PURE`, `HOST_ONLY`, `PROSE_CHECKS` or
-`SERIAL_CHECKS` names a check that no longer exists, when a `HOST_ONLY` check is
-not pure-host, or when `checks/index.json` is tracked again.
+`--run` executes selected pure-host checks in RAM scratch when available, keeps
+compact passing records (pass `--keep-full-output` to keep build outputs) and
+retains failed outputs in full.
 
 ## Scan outgoing commits before a push
 
-[tools/git-hooks/pre-push](../tools/git-hooks/pre-push) runs before every
-`git push` and refuses the push when an outgoing commit adds any of:
-
-- a private key block (`-----BEGIN ... PRIVATE KEY-----`);
-- a GitHub, AWS, Slack, OpenAI, Anthropic or Google API token in its published
-  format, such as `ghp_` followed by 36 characters or `AKIA` followed by 16;
-- a credential file by name: `.env` and `.env.*` other than
-  `.env.example`, `.env.sample` and `.env.template`, an SSH private key such
-  as `id_rsa`, a `.pem`, `.p12` or `.pfx` file, `credentials.json`, `.netrc`;
-- a path into an assistant session's scratch or memory directory
-  (`/tmp/claude-` or `.claude/projects/`); <!-- pre-push: allow -->
-- in a commit message, an assistant co-author line, an assistant
-  "Generated with" credit or an assistant session link.
-
-The token rules also apply to commit messages. The outgoing commits of a ref
-are those that the remote does not have. A new branch is compared with its
-merge base with `origin/main`, and the hook leaves out commits that any of
-the remote's tracking branches already hold. Only added lines are read, so
-deleting a secret never blocks a push, and a merge contributes only the lines
-that its conflict resolution wrote. The rules match formats, so a variable
-named `token` or `key`, Python's `secrets` module and SHA-256 digests pass.
-Each finding names the file and line, or the commit message line, and the rule.
-
-A line containing `pre-push: allow` is skipped; use it on test fixtures that
-must contain a sample. A credential file has no such marker, so a fixture
-needs a different name.
-
-The hook is installed once for every worktree of the clone:
-
-```sh
-git config core.hooksPath tools/git-hooks
-```
-
-Git stores the setting in the shared repository configuration
-(`git rev-parse --git-common-dir`). The relative path resolves against the
-root of the worktree that pushes, so a worktree runs the hook from its own
-checkout, and a worktree whose branch predates the hook runs no hook.
-The hook uses the affected-input selector to run its fixtures only when an
-outgoing commit changes the hook, its fixture or a file in the fixture's
-complete declared input inventory. The index uses that same inventory for this
-process check; native checks retain inferred and declared endpoint dependencies. Driver and documentation pushes still receive the complete secret scan;
-they do not repeat hook fixtures or build images. The input comparison includes
-intermediate commits, so reverting a hook change does not skip fixture coverage.
-
-[checks/pre-push-hook.py](../checks/pre-push-hook.py) pushes each blocked
-class and each passing case from retained fixture clones and asserts the result.
-To investigate the hook directly, run the fixture in a fresh output directory.
-
-```sh
-~/.cache/sunstoneos/venv/bin/python3 -B checks/pre-push-hook.py \
-  --output "$HOME/.cache/sunstoneos/build/my-task/hook-check"
-```
-
-The gate's fixture likewise requires `checks/integration-gate.py --output DIR`.
-Each output directory must be new; fixture repositories remain available for
-failure diagnosis. The hook places its fixture runs under `SUNSTONE_CHECK_OUTPUT`
-or the default local `build/pre-push-hook` directory.
+Install [`tools/git-hooks/pre-push`](../tools/git-hooks/pre-push) once per
+repository with `git config core.hooksPath tools/git-hooks`. It scans added
+lines in outgoing commits and blocks private key blocks, published API token
+formats (GitHub, AWS, Slack, OpenAI, Anthropic, Google), credential filenames
+(`.env*` except example/sample/template, `id_rsa`, `.pem`, `.p12`, `.pfx`,
+`credentials.json`, `.netrc`), local session paths and assistant commit attribution.
+Mark intentional test fixtures with `pre-push: allow`. When outgoing commits
+touch the hook or its declared inputs, it also runs
+`checks/pre-push-hook.py --output DIR`.
 
 ## Reuse valid evidence
 
-Check what the result establishes. A single observation cannot show timing
-variance or count as an independent replication of itself. Before citing
-a result, compare the relevant inputs.
-
-- Source and dependency contents used by the test.
-- Toolchain, build configuration, and generated image.
-- Test implementation, fixtures, and model contents.
-- Hardware identity, peripheral configuration, and relevant device state.
-
-A commit, conflict-free rebase, handoff, or final response is not an input change.
-Use existing build dependencies and a small evidence record before introducing
-new caching infrastructure. Missing dependency information prevents reuse only
-for checks affected by that uncertainty.
-
-Do not rebuild solely to synchronize comment-only source changes with a passing
-image. Record the changed source hashes and why the edit does not affect generated
-code; retain the image's original inputs.
-
-A runner may skip a preserved passing case only when its artifact identity
-matches. Reusing a result across different images requires an explicit comparison
-of the affected inputs and behavior; the case name alone is insufficient.
-
-Preserve successful executables, logs and relevant inputs before another build
-can overwrite them. Existing evidence runners may already do this. Otherwise,
-use [tools/evidence-snapshot.py](../tools/evidence-snapshot.py) immediately after
-the check, while that worktree and build output are idle:
+Cite an earlier result only when source inputs, toolchain, configuration, test
+fixtures and hardware state match. Comment-only edits need no rebuild when
+recorded with source hashes. To archive executables, sources and logs into a
+new directory before another build overwrites them, use
+[`tools/evidence-snapshot.py`](../tools/evidence-snapshot.py) (pass
+`--reuse DIR` to hard-link matching SHA-256 artifacts such as LLVM libraries,
+never editing linked snapshot files in place, tested by
+`checks/audit-build-harness-snapshot.py`).
 
 ```sh
 python3 tools/evidence-snapshot.py --output /absolute/new/evidence-directory \
-  --source path/to/runtime.c --source path/to/header.h \
-  --source path/to/check.c --source path/to/build-configuration \
-  --artifact /absolute/path/to/executed-image \
-  --artifact /absolute/path/to/result.log \
-  --note 'Describe the check, result, and remaining limitations.'
+  --source path/to/runtime.c --artifact /absolute/path/to/image \
+  --note 'Describe the check, result and remaining limitations.'
 ```
-
-Repeat source and artifact arguments for all relevant dependencies, fixtures,
-generated sources and results. Optional `--tool` arguments preserve tool
-executables without running them. The tool copies selected bytes and hashes,
-records the repository revision and dirty state, and refuses an existing output
-directory. A failed snapshot can leave an incomplete directory without a manifest.
-Select a fresh output after resolving the failure. Snapshotting does not prove
-execution or complete dependency coverage, and does not justify repeating a test.
-
-Toolchains and shared libraries repeat across snapshots; one LLVM library is
-138 MB. `--reuse <earlier snapshot>`, repeatable, hard-links a file instead of
-copying it when an earlier snapshot recorded the same SHA-256 and that file's
-current bytes still match. The manifest row then records `linked_from`. A file
-on another file system, or one whose earlier copy no longer matches its record,
-is copied as before. Linked files share their bytes, so never edit a snapshot
-file in place. `checks/audit-build-harness-snapshot.py --output <new dir>`
-checks this behavior on a temporary repository.
-
-When cases require the same image, identify it by hash. Keep the existing
-installation if the required state permits. Test installation, recovery and
-cold starts under the [board access rules](../AGENTS.md#hardware-access).
 
 ## Integration and repeatability
 
-At a milestone, run acceptance cases that lack valid evidence on the final
-candidate. Preserve earlier evidence that still applies. Lower-level checks do
-not substitute for an integration case that has never run.
-
-Repeated trials need a purpose and a sample count or stopping rule. Examples
-include boot reliability, timing variance, race reproduction, and reconnect
-behavior. A failed attempt is not permission to retry indefinitely.
-
-Keep raw logs outside Git. Record an untested requirement as untested, even
-when a related check passes.
+Milestones require acceptance evidence on the final candidate. Repeated trials
+must declare their sample count or stopping rule in advance. Keep raw logs
+outside Git and state untested requirements explicitly.
 
 ## Host validation rules
 
-A host check is worth its cost when it tests our own logic, reaches a path that the board cannot reach on demand (faults, races, refusals, recovery), guards a board run, or links the real code on both sides of an interface. A hand-written model of hardware, firmware or a vendor service is worth its cost only where it is anchored to a measurement or a reference.
+Host checks earn their cost when they test SunstoneOS logic, fault/recovery
+paths or real code on both sides of an interface.
 
-1. A behavioral model of hardware, firmware or a vendor service models only behaviors that cite a board measurement (a queue entry or a fact of `docs/hardware/a733-facts.json`) or a reference source (Linux, TF-A, a vendor driver, an Arm or Allwinner specification section). The citation sits beside the modeled behavior.
-2. Where both sides of an interface are our code, the check links the real code instead of a stand-in.
-3. A mock refuses any operation or register access that it does not model. Use the strict register model and the host link described below, and the GIC model of `tools/hw_facts.py` for interrupt priorities.
-4. Every bug fix adds a case that fails on the pre-fix code, and the commit message names the case.
-5. The board is ground truth. When a board run fails where a host check passed, the model behind that check is wrong. The fix corrects the model and adds a case built from the board record, in the same change as the code fix.
-6. A modeled behavior that the board can read back has a conformance case against a recorded board reading, as `checks/hw-facts.py` does for the GIC model. Where neither a measurement nor a reference exists, the check does not model the behavior; a board run tests it.
-
-A strict model refuses accesses it does not cover, and a citation makes a modeling error traceable, but neither makes a modeled behavior correct. Only agreement with board readings does.
-
-A Non-secure view of the GIC differs from the stored one: a priority stored as 0xd8 reads 0xb0 at Non-secure EL1. Compare priorities only through `include/a733_gic_priority.h` or `GicModel`; QEMU runs with one security state and cannot show a view error.
+1. Cite a board record (`docs/hardware/a733-facts.json` or queue entry) or
+   primary reference (Linux, TF-A, Arm/Allwinner manual) beside every modeled
+   hardware or firmware behavior.
+2. Link real code on both sides whenever SunstoneOS owns both sides.
+3. Refuse any unmodeled register or operation (use `strict_mmio.h`,
+   `host_link.py` and `tools/hw_facts.py` `GicModel`).
+4. Add a pre-fix failing regression case for every bug fix and name it in the
+   commit message.
+5. Treat the board as ground truth. When hardware fails where a host check
+   passed, fix the model and add a board-derived case in the same change.
+6. Test board-readable modeled values against recorded board readings (such as
+   `checks/hw-facts.py`). Always compare Non-secure GIC priorities through
+   `include/a733_gic_priority.h` or `GicModel` (stored `0xd8` reads `0xb0` at
+   Non-secure EL1, which single-security-state QEMU cannot show).
 
 ### Strict register model and host link
 
-`checks/host/strict_mmio.h` defines a register table in which each register names its source and its write hook. The model refuses an offset that is not defined, an access of another width, a value that the write hook does not define, and a definition without a source. `checks/host_link.py` builds a driver module from its unchanged source with `checks/host/mmio/a733_mmio.h` ahead of `include/a733_mmio.h`, so the accessors reach the strict model and nothing else is replaced; it verifies that the host header defines every accessor of the real header. `checks/watchdog-ownership.py` uses it: the real `drivers/watchdog/a733_watchdog.c` against `checks/watchdog.c`, which cites the register map, the write key and the reload word and refuses the rest.
+`checks/host/strict_mmio.h` requires a source citation and write hook per
+register, refusing undefined offsets, wrong widths and undefined values.
+`checks/host_link.py` compiles unchanged driver C files with
+`checks/host/mmio/a733_mmio.h` ahead of `include/a733_mmio.h` (as used by
+`checks/watchdog-ownership.py` on `drivers/watchdog/a733_watchdog.c`).
 
 ### Checks pending re-qualification
 
-The checks below run by hand, but the full gate lists them as pending (`REQUALIFICATION` in `checks/check-index.py`) because their models include behaviors that cite neither a measurement nor a reference. They return to the gate when each uncited behavior is replaced by a measured or cited one.
+Listed under `REQUALIFICATION` in `checks/check-index.py` (runnable manually,
+excluded from full gate until uncited modeled behaviors are replaced).
 
 | Check | Uncited behaviors |
 | --- | --- |
-| `a733-pcie-trace`, `pcie-qemu` | ATU, PHY lock, link-up and speed-change latencies; NVMe ready delay and controller model; PCI power-management D3 behavior; link loss after PERST. No PCIe board run exists. |
-| `io-native-ordering` | TWI status sequence, reset values and the 30 microsecond flag delay; initial WDT0 values; posted-store completion at a DSB. |
-| `memtest-machine` | SCTLR_EL1 reset, translation walk and PAR_EL1 format, DC ZVA, counter step and cache geometry. |
-| `power-write-order` | PMIC bus event latency and the status after START (the model returns 0x18 where a START gives 0x08), USB reset minimums, initial register values. |
-| `provider-clock-reference` | Bit-level healthy values of the USB2, radio, CE and TWI clock and pin fixtures. |
-
-The protection for rails and clocks is coordinator approval and the runner, not a model of guessed behavior.
+| `a733-pcie-trace`, `pcie-qemu` | ATU/PHY/link/speed latencies, NVMe ready model, PCI D3 and post-PERST link loss (no PCIe board run exists). |
+| `io-native-ordering` | TWI status timing (30 µs flag delay), initial WDT0 values and posted-store DSB completion. |
+| `memtest-machine` | `SCTLR_EL1` reset, page walk, `PAR_EL1`, `DC ZVA`, counter step and cache geometry. |
+| `power-write-order` | PMIC bus latency and START status (`0x18` vs `0x08`), USB reset minima and initial values. |
+| `provider-clock-reference` | Bit-level healthy values of USB2, radio, CE and TWI clock/pin fixtures. |
 
 ### Uncited layers in checks that stay in the gate
 
-These checks link real code but rely on an uncited model of a device, card, register layer or service. A change to one adds citations or links the real counterpart.
+These link real SunstoneOS code over an uncited device or service stub. Any
+edit adds citations or links the real counterpart.
 
 | Check | Uncited layer |
 | --- | --- |
 | `rtc-alarm-ownership` | RTC alarm and callback register model |
 | `sd-return-close`, `storage-read-retain`, `a733-mmc-adaptive-voltage` | MMC card model and PMIC register words |
-| `usb-generic-host` | USB peripheral traffic, except the pinned RPLIDAR facts |
+| `usb-generic-host` | USB peripheral traffic (outside pinned RPLIDAR facts) |
 | `usb-host-ready-work` | xHCI controller timing and events |
 | `os-gpu-thermal` | GPU service replies and thermal input |
-| `os-thermal-cadence` | delayed sensor reads, clock completion and interrupt controller |
-| `qemu-os-boot` | thermal sensors, PMIC, clock providers, USB transport and NPU and GPU services of the virtual board |
+| `os-thermal-cadence` | Delayed sensor reads, clock completion and GIC |
+| `qemu-os-boot` | Virtual board thermal, PMIC, clocks, USB, NPU and GPU services |
 | `reset-latency` | WDT0 model |
 | `board-probe-abort` | GPIO and crumb register behavior |
-| `dma-adopted-return` | DMA and CCU register offsets and busy behavior |
-| `jpeg-advance` | completion delay values |
-| `npu-queue`, `npu-board-capture`, `npu-idle` (class e, stays) | NPU device model, USB device stub, idle gating registers |
+| `dma-adopted-return` | DMA and CCU offsets and busy behavior |
+| `jpeg-advance` | Completion delay values |
+| `npu-queue`, `npu-board-capture`, `npu-idle` | NPU device model, USB device stub, idle gating registers |

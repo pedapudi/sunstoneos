@@ -1,94 +1,58 @@
-# USB recovery access
+# Host tools and USB recovery access
 
-The [physical recovery instructions](../docs/board-wiring.md) identify the
-BOOT/GND pads and the `check-fel-input.py` diagnostic. That diagnostic samples
-the hardware input without resetting the board. USB permissions and physical
-selection of the ROM recovery path are separate requirements.
-The [protected watchdog procedure](../docs/watchdog-expiry.md) uses
-`build-watchdog-expiry.sh` and `check-watchdog-expiry.py` for separate
-enable/disarm and expiry requests. Both require coordinator review and a
-confirmed stable BOOT/GND connection.
+The `tools/` directory contains host scripts for configuring builds, managing
+USB permissions, enforcing xHCI safety, inspecting Neural Processing Unit (NPU)
+models and running boards through the queue.
 
-`usb-access.py` grants a user read/write access to the single attached Allwinner
-FEL recovery device (`1f3a:efe8`). It discovers the current USB address each time
-and refuses to select among multiple matching devices. Python 3 and the host
-`getfacl` and `setfacl` commands are required.
+For physical FEL pad wiring and the read-only `check-fel-input.py` diagnostic,
+see [board wiring](../docs/board-wiring.md). For the coordinator-reviewed
+watchdog-expiry diagnostic (`build-watchdog-expiry.sh`,
+`check-watchdog-expiry.py`), see [the protected watchdog procedure](../docs/watchdog-expiry.md).
 
-`usb_guard.py` records every intended board re-enumeration, pauses the next one on the same USB controller after one
-that ended in an error, and refuses board work after the host's xHCI controller has died or a port has failed to
-enumerate. It does not limit how often healthy boards re-enumerate; `docs/board-runner.md` ("USB safety") gives the
-incidents and the reasons. Board tools import it from this directory, and bundles that run a frozen host runner carry a
-copy. Every consumer uses the `/tmp/mimus-usb-churn.json` state under `/tmp/mimus-usb-churn.lock`; these historical paths
-keep the record shared with existing consumers. `SUNSTONE_USB_BOARD_WINDOW_S` sets the window of the loop guard (re-
-enumerations no recorded event explains); `SUNSTONE_USB_HEALTH=warn` proceeds despite a failed controller or port. Each
-setting falls back to the matching `MIMUS_USB_*` name when its `SUNSTONE_USB_*` name is unset.
+`usb-access.py` manages Linux Access Control Lists (ACLs) on the Allwinner FEL
+USB recovery device (`1f3a:efe8`), discovering the current bus address on every
+call and refusing ambiguous matches. It requires Python 3, `getfacl` and
+`setfacl`.
+
+`usb_guard.py` records intended board re-enumerations in the shared boot-local
+state `/tmp/mimus-usb-churn.json` (locked by `/tmp/mimus-usb-churn.lock`, kept
+at those historical names for compatibility with existing tools), pauses for
+6 s on the same controller after an error, and refuses work after a failed xHCI
+controller or port enumeration. Set `SUNSTONE_USB_BOARD_WINDOW_S` to adjust the
+unexplained-connect window and `SUNSTONE_USB_HEALTH=warn` to warn instead of
+refusing (each falls back to the matching `MIMUS_USB_*` variable). See
+[USB safety](../docs/board-runner.md#usb-safety) for the full policy.
 
 ## Access across board resets
 
-For autonomous bring-up, install a session rule from this worktree:
-
-```sh
-sudo python3 tools/usb-access.py enable-session
-python3 tools/usb-access.py check-session
-```
-
-With multiple A733 boards attached, select the physical port explicitly. Enable
-access for the second board without replacing the first board's session:
+Install a per-port udev session rule so permissions persist across board resets
+until the host reboots:
 
 ```sh
 sudo python3 tools/usb-access.py enable-session --port 3-3
 python3 tools/usb-access.py check-session --port 3-3
-```
-
-Undo only that board's session with:
-
-```sh
 sudo python3 tools/usb-access.py disable-session --port 3-3
 ```
 
-Existing board runners can select a port through a process-local environment
-variable, for example `SUNSTONE_USB_PORT=3-1 python3 tools/run-ddr.py ...`.
-An explicit `--port` overrides the environment selector. Without a selector,
-discovery refuses multiple matching devices. Device identities, recovery
-records, queues and locks remain separate for each port. Never choose the first
-matching USB device.
+Omit `--port` only when a single board is attached. Runners accept `--port` or
+`SUNSTONE_USB_PORT=3-1` (with `--port` taking precedence) and refuse multiple
+matching devices when unselected. Keep each board on its assigned port because
+FEL exposes no unique serial number.
 
-The rule grants the selected user access whenever the FEL device reconnects on
-its current physical USB port. It matches both the port and USB ID, and checks
-the controller path before changing permissions. Keep the board on that port.
-FEL has no verified unique serial number; another FEL device plugged into the
-same port would also match. Other USB device IDs require separate configuration.
+The root-owned helper, ACL backups and udev rule live under `/run` and vanish on
+host reboot. Re-run `enable-session` after editing `usb-access.py` to refresh
+the installed helper. `disable-session` works with the board attached or
+unplugged, removing the rule and restoring the saved ACL unless another process
+modified it (in which case the rule is still removed and the backup is kept).
 
-The root-owned helper, ACL backups, and rule reside under `/run`. They survive
-board resets and disappear on host reboot. Repository edits cannot change the
-installed helper; rerun `enable-session` to install an updated copy. An earlier
-`grant` command supplies the existing ACL backup when present.
-
-Undo the session rule and restore the attached device's original ACL with:
-
-```sh
-sudo python3 tools/usb-access.py disable-session
-```
-
-Select the port when multiple sessions exist. Disable also works with the board unplugged. Removed device nodes no longer
-carry permissions to restore. If another process changed the attached device's
-ACL, disable removes the reconnect rule but refuses to overwrite those changes.
-Its saved state remains available for inspection and a later restoration attempt.
-
-Before an intentional reconnect, `check-session` verifies the rule's ownership,
-port, user, and current device access. Host discovery after a reset must wait
-for udev permission handling before issuing the next USB request. A missing
-permission is a host precondition failure and must not trigger another reset.
-
-The focused check in `checks/usb-session.py` uses real ACLs on temporary files
-and validates the rule with `udevadm verify`. It covers adoption of an existing
-grant, reconnect grants, unrelated events, ACL conflicts, and undo with the
-board attached or absent. A physical EL1 handoff check then reset the board and
-read its result through the recreated USB node without another permission grant.
+Before an intentional reset, run `check-session` to verify rule ownership,
+port, user and node access. After a reset, discovery waits for udev permissions
+before sending USB traffic. `checks/usb-session.py` tests ACL adoption,
+reconnects, conflicts and undo with `udevadm verify`.
 
 ## Access to one device node
 
-Run these commands from this worktree:
+For a single USB device lifetime without a udev rule, use `grant` and `revoke`:
 
 ```sh
 python3 tools/usb-access.py status
@@ -96,89 +60,51 @@ sudo python3 tools/usb-access.py grant
 sudo python3 tools/usb-access.py revoke
 ```
 
-Under sudo, the target account defaults to the caller. Use `--user sunil` to
-select it explicitly. The grant saves the original access control list (ACL)
-under `/run/sunstoneos-usb-access`, accessible only to root. Revoke restores that
-ACL and removes its backup. Repeated grants preserve the original backup.
-Restoration refuses a changed device identity or an unexpected ACL change.
-
-An ACL on a USB device node lasts until the node is removed or recreated,
-normally on disconnect or reboot. The `grant` command installs no udev rule, and its
-backup directory disappears on reboot. Use `enable-session` for firmware
-transitions that reconnect the device.
-
-For access previously granted with a manual `setfacl` command, use:
-
-```sh
-sudo python3 tools/usb-access.py remove-user
-```
-
-This removes the selected user's ACL entry and retains the current ACL mask,
-which limits group and named-user permissions. It cannot reconstruct the ACL
-from before the manual command. For future grants, use `grant` followed by
-`revoke` to restore all original ACL entries, including the mask.
-
-Grant may widen the ACL mask to permit read/write access. Existing group or
-named-user entries can consequently gain permissions that the old mask limited.
-Revoke restores the original mask. The script requires a fresh device node if
-a stale backup matches a reused USB address; unplugging and reconnecting usually
-assigns a new address.
+Under `sudo`, the target user defaults to the caller (`--user NAME` overrides
+it). `grant` saves the original ACL under `/run/sunstoneos-usb-access` (root
+only), may widen the ACL mask for read/write access, and preserves the original
+backup across repeated grants. `revoke` restores the original ACL and mask and
+refuses a changed device identity or unexpected ACL edit. If a stale backup
+collides with a reused bus address, reconnect the board to obtain a fresh
+device node. To strip a manual `setfacl` entry without restoring the original
+mask, run `sudo python3 tools/usb-access.py remove-user`.
 
 ## Native runtime access
 
-The [native USB diagnostic runtime](../docs/usb.md) uses the recovery USB ID
-with a distinct product string and device revision. The session rule grants
-access across both transitions. FEL loaders require the verified ROM revision
-`02b3`; they refuse the native runtime revision `0100` before sending requests.
-This protocol check runs on the host and does not require reinstalling the
-session helper.
+The [native USB runtime](../docs/usb.md) shares USB ID `1f3a:efe8` with device
+revision `0100`, whereas the boot ROM uses revision `02b3`. The session udev
+rule covers both. FEL loaders reject revision `0100` on the host before
+sending requests. Discovery treats transient `ENODEV` and missing sysfs entries
+during disconnect as temporary absence within the reconnect deadline
+(`checks/usb-disconnect.py`).
 
-Session discovery treats missing sysfs entries and `ENODEV` during an expected
-disconnect as temporary device absence. Callers keep their bounded reconnect
-deadlines; other I/O errors remain fatal. `checks/usb-disconnect.py` covers this
-metadata race without contacting hardware. The host-side fix needs no rule
-reinstallation.
-
-After a failed return to ROM, the loader records the old device identity in
-`~/.cache/sunstoneos/recovery-required.json`. Loaders refuse that instance even
-when its cached ROM descriptor remains visible. Independent board recovery must
-produce a distinct instance that passes the ROM checks. `check-session` reports
-permissions only; it does not establish that the device is executing ROM code.
-The [watchdog recovery work](../docs/watchdog.md) records the current limitation.
-
-`usb-diagnostic.py` loads the bounded RAM runtime, checks its native protocol,
-and requests ROM return. `read-returned-result.py` retrieves diagnostics after
-a failed session only when host metadata identifies an independently returned
-ROM instance. The USB document records prerequisites, commands, and evidence.
+After a failed ROM return, loaders record the failed device instance in
+`~/.cache/sunstoneos/recovery-required.json` and refuse it even if a cached ROM
+descriptor remains visible. Independent hardware recovery must produce a fresh
+instance passing ROM verification. `check-session` checks permissions only and
+does not prove ROM execution. `usb-diagnostic.py` exercises the RAM-only USB
+runtime and ROM return, while `read-returned-result.py` reads diagnostics only
+from an independently returned ROM instance.
 
 ## NPU model inspection
 
-`inspect-nbg.py MODEL` emits JSON metadata for the inspected NBG `0x1001e`
-format. It checks container structure and selected references without executing
-commands. [NPU format and evidence](../docs/npu.md) describe its limits and
-the pinned compiled fixture. Successful inspection does not establish that a
-model is safe to submit or compatible with the physical device.
-
-`npu-conv-fixture.py` generates a small ONNX convolution and an exact arithmetic
-reference. `npu-conv-pipeline.sh` runs its compiler and simulator workflow inside
-the pinned host image. [Compiler setup and evidence](../docs/npu-compiler.md)
-record image identities, execution conditions, results, and the emitted format's
-current native-loader limitation.
+`inspect-nbg.py MODEL` outputs JSON metadata for a compiled NBG `0x1001e`
+binary without executing commands ([NPU documentation](../docs/npu.md)).
+`npu-conv-fixture.py` generates a small ONNX convolution and exact reference,
+and `npu-conv-pipeline.sh` runs the pinned host compiler and simulator
+([NPU compiler setup](../docs/npu-compiler.md)). Inspection alone does not
+establish board safety or compatibility.
 
 ## Build, package, submit and wait
 
-`configure.py SRC BUILD [cmake options]` runs CMake with the aarch64 toolchain
-file and every pinned dependency path (`checks/image_dependencies.py` derives
-them from `sources.lock.json`); it refuses with the fetch command when one is
-missing, and a `-D` option of yours replaces the pinned one.
-
-`board.py submit IMAGE --input [NAME=]PATH ... --wait` queues the run: the runner puts each input on a FAT32 bench
-volume (`fat32_image.py`) as `/input/NAME`, uploads it with the image and the contract, and launches the image
-(`apps/os/bench-launch.c`); it waits, and prints the outcome, stage, first failure and decoded summary.
-[The runner document](../docs/board-runner.md) gives the commands in order. Do not write packaging or configure scripts
-under the build cache.
-
-`clean-generated.py` deletes generated files under the build cache, the trash
-directory and session scratch directories, only with `--apply`, and refuses
-evidence, sources, host tools, queue databases and any build directory that an
-evidence record or queue entry names.
+- `configure.py SRC BUILD [cmake args]` invokes CMake with the AArch64
+  toolchain and every dependency path derived from `sources.lock.json` via
+  `checks/image_dependencies.py`. Missing dependencies fail with the fetch
+  command, and explicit `-D` options override pinned defaults.
+- `board.py submit IMAGE --input [NAME=]PATH ... --wait` packages inputs into a
+  FAT32 bench volume (`fat32_image.py`), freezes the submission and runs the
+  image through the coordinator daemon ([board runner](../docs/board-runner.md#build-package-submit-and-wait)).
+  Keep ad hoc scripts out of the build cache.
+- `clean-generated.py` previews and (with `--apply`) removes generated files
+  under the build cache, trash and scratch directories while protecting
+  sources, evidence, queue databases and referenced builds.

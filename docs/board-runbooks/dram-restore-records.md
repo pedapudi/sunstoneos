@@ -1,21 +1,15 @@
 # DRAM training records for the development flow
 
-Status: **the restore-by-SID default passed twice on port 3-1 on 2026-10-31.**
-The quick checks took 34.116 and 34.117 ms, with 879 PHY writes, 12,288 MiB
-reported and `clock_point_result: 0`. Evidence is under
-`~/.cache/sunstoneos/evidence/dram-default-board-1031/`, in the run records
-of `3-1-203259/` and `3-1-204839/`.
-Explicit builds and records also passed on both boards
-([first restore test](dram-restore-test-1.md)). Full memory and temperature
-qualification remain outstanding.
+**Status: passed twice on port 3-1 via SID default (2026-10-31).** Quick checks
+took 34.116 and 34.117 ms with 879 PHY writes, 12,288 MiB reported and
+`clock_point_result: 0` (`~/.cache/sunstoneos/evidence/dram-default-board-1031/3-1-{203259,204839}/`).
+Explicit builds passed on both boards ([first restore test](dram-restore-test-1.md)).
+Full-map March C- and temperature qualification remain open.
 
-`tools/run-ddr.py` without `--build` brings up DRAM by restoring the board's
-recorded training. The restore replaces boot0's 4.4 s P-state 0 training with
-an initialization-only firmware run and a write of 879 trained PHY registers.
-On port 3-3 the whole runner command took about 2.0 s, against about 6.6 s
-for a plain full-training run on the same board and about 14.5 s for a
-failed restore with its fallback (evidence file times in
-`~/.cache/sunstoneos/evidence/dev-runs-1031`).
+Running `tools/run-ddr.py` without `--build` restores a board's recorded PHY
+training instead of running boot0's 4.4 s P-state 0 training, cutting total
+runner time on port 3-3 from ~6.6 s (full training) to ~2.0 s (~14.5 s on a
+failed restore with fallback, `~/.cache/sunstoneos/evidence/dev-runs-1031`).
 
 ## The runner restores by SID and trains fully when it cannot
 
@@ -24,56 +18,33 @@ FEL=~/.cache/sunstoneos/build/sunxi-a733/sunxi-fel
 SUNSTONE_USB_PORT=3-3 python3 tools/run-ddr.py --fel $FEL
 ```
 
-The runner reads the board's SID chip ID (`0x03006200`–`0x0300620c`) through
-FEL and looks for the record
-`~/.cache/sunstoneos/ddr-records/chip-<four SID words in hex>.bin`, for
-example `chip-32c05100-4c004900-58a30214-40892413.bin` for the port 3-3
-board. The USB device node cannot identify a board, because its identity
-changes on every enumeration. The SID is fixed per chip, and the record
-holds the same four words.
+The runner reads the board's fixed 128-bit chip ID (SID, `0x03006200`–`0x0300620c`)
+over FEL and loads `~/.cache/sunstoneos/ddr-records/chip-<4 hex words>.bin`
+(for example `chip-32c05100-4c004900-58a30214-40892413.bin` on port 3-3).
+Restore requires port reconnect access (`tools/usb-access.py check-session --port $PORT`)
+because a failed restore recovers through a four-second WDT0 reset and one full
+training.
 
-| Outcome | Exit status | Printed |
-| --- | --- | --- |
-| Restored, quick check and both 4 KiB RAM pages pass | 0 | `PASS: DRAM restored; quick check … ms; both 4 KiB pages match.` |
-| The restore ran and failed; one WDT0 reset and one full training | 3 | `RESTORE FAILED: <reason>. Training fully once.`, then `FALLBACK PASS: … DRAM is trained, not restored.` and the recapture hint |
-| No record for this SID, an invalid record, no restore build, or no reconnect access for the port; one full training, no reset | 3 | `NO RESTORE: <reason>. Training fully once.`, then `FULL TRAINING PASS: … DRAM is trained, not restored.` |
-| A refusal before any device access: a missing or stale build (no CPU clock return, no clocked readback, another boot0), a payload that differs from its manifest, or conflicting options | 1 | A message naming the cause; no lock is kept and no instance is quarantined |
-| Any other failure | other | `Stopped: …`; the runner keeps the port lock and quarantines the instance, as before |
+| Outcome | Exit | Behavior and output |
+| --- | ---: | --- |
+| Restored and quick check plus both 4 KiB pages pass | 0 | `PASS: DRAM restored; quick check … ms; both 4 KiB pages match.` |
+| Restore failed at runtime, followed by WDT0 reset and full training | 3 | `RESTORE FAILED: <reason>. Training fully once.` then `FALLBACK PASS` |
+| Missing/invalid record, missing restore build or missing reconnect rule | 3 | `NO RESTORE: <reason>. Training fully once.` then `FULL TRAINING PASS` (no reset) |
+| Refusal before device access (stale build, manifest mismatch, bad flags) | 1 | Prints cause with no lock or quarantine |
+| Other runtime or transport failure | other | `Stopped: …`, keeping port lock and quarantine |
 
-Exit status 3 always leaves trained DRAM, so the next image can run. Every
-pass ends with `DDR evidence for the next image: DIR`. After a fallback
-through WDT0 that is `EVIDENCE/fallback`, whose `run.json` describes the
-new USB instance and its full training; the top-level `run.json`
-describes the failed restore on the old instance. Pass the printed
-directory as `--ddr-evidence` to later runners. (Runs before 2026-12-13
-named this record `session.json`.)
-`run.json` in the evidence directory records `mode`
-(`restore-by-sid`), `record_path`, `outcome` (`restored`,
-`fallback-full-training` or `full-training-without-restore`) and, when
-no restore ran, `restore_skipped`.
-
-Options:
-
-- `--full-training` trains fully with the plain build and never restores.
-- `--records DIR`, `--restore-build DIR` and `--fallback-build DIR` replace
-  the defaults `~/.cache/sunstoneos/ddr-records`,
-  `~/.cache/sunstoneos/build/a733-ddr-restore` and
-  `~/.cache/sunstoneos/build/a733-ddr`.
-- `--build DIR` runs one build explicitly, as before: a plain build, a
-  capture variant, or a restore build with `--record` and
-  `--fallback-build`.
-
-The restore needs the port's reconnect access
-(`tools/usb-access.py check-session --port $PORT`), because a failed
-restore recovers through a WDT0 reset and a new USB instance.
+Exit 0 and exit 3 both leave DRAM trained and print
+`DDR evidence for the next image: DIR` (`EVIDENCE/fallback` after a WDT0
+fallback) to pass as `--ddr-evidence`. `run.json` (`session.json` before
+2026-12-13) records `mode: "restore-by-sid"`, `record_path`, `outcome`
+(`restored`, `fallback-full-training` or `full-training-without-restore`) and
+`restore_skipped`. Override defaults with `--full-training`, `--records DIR`,
+`--restore-build DIR`, `--fallback-build DIR` or explicit `--build DIR`.
 
 ## One-time setup on the host
 
-Build both wrappers from the current tree and rebuild them after pulling
-DRAM changes. The runner refuses builds without the CPU clock return or
-without the clocked readback after `init_DRAM`. The plain build at
-`~/.cache/sunstoneos/build/a733-ddr` from 2026-10-15 predates the clock
-return, so `prepare-ddr.py` must run once before the fallback can work:
+Rebuild both wrappers after pulling DRAM changes (older builds lacking the CPU
+clock return or post-`init_DRAM` clocked readback are refused).
 
 ```sh
 PY=~/.cache/sunstoneos/venv/bin/python
@@ -83,9 +54,7 @@ $PY tools/prepare-ddr.py --variant restore --restore-set $SET \
   --output ~/.cache/sunstoneos/build/a733-ddr-restore
 ```
 
-The records of the two current boards come from P-state-0-only captures
-taken on 2026-10-25 and are already built. Install them under their SID
-names (installed on 2026-10-31):
+Install the pre-built 2026-10-25 room-temperature records by SID.
 
 ```sh
 R=~/.cache/sunstoneos/ddr-records; mkdir -p $R
@@ -96,123 +65,76 @@ cp $F/record-3-3.bin $R/chip-32c05100-4c004900-58a30214-40892413.bin
 
 ## Capturing a board's record
 
-A record holds one board's trained PHY values, the boot0 and parameter-set
-identity, and the SID. It is built on the host from a register capture taken
-after a P-state-0-only training. The capture writes no storage; it needs one
-lifetime of the board.
+A record bundles one board's 879 trained PHY registers, 20 parameter words,
+boot0/strap identities and SID from a six-stage P-state-0-only capture.
+`restore-set-v5.json` and `dram-restore-v6-1208/restore-set-v6.json` share the
+same pinned `PROFILE_SHA256` (v6 lists only the ten capture directories kept
+after the 2026-12-08 cleanup, while the two board records survive in `records/`).
+`tools/training-record.py` accepts only the two boards in the restore set. A
+third board needs its own captures, restore set and review, and trains fully
+until then.
 
-The restore set (`restore-set-v5.json`) lists which registers a record holds.
-`~/.cache/sunstoneos/evidence/dram-restore-v6-1208/restore-set-v6.json` keeps v5's register
-profile unchanged and lists only the ten captures whose directories still exist; the cleanup of
-2026-12-08 deleted the p0 captures of runs 27, 31, 33, 34 and 35 (directories
-`board-session-20261025-N`). The records built from runs 27 (port 3-3) and 35 (port 3-1) survive as bytes in `records/` beside it, with their hashes
-in `records.json`. The loader pins the profile (`PROFILE_SHA256`), so either set is accepted.
-It was derived from twenty captures of the two current boards
-([design](../designs/dram-training-restore.md#the-restore-set-comes-from-three-kinds-of-capture)),
-and the record builder accepts only those two SIDs. A third board needs its
-own P-state-0-only and initialization-only captures, a new restore set, and
-a new helper build and review before it can restore; until then it trains
-fully.
-
-To capture or recapture a current board:
+Recapture port `3-1` or `3-3` in one cold room-temperature lifetime.
 
 ```sh
 PORT=3-1      # or 3-3
 PY=~/.cache/sunstoneos/venv/bin/python
 FEL=~/.cache/sunstoneos/build/sunxi-a733/sunxi-fel
 C=~/.cache/sunstoneos/evidence/dram-training-capture-v5-20261025/port-$PORT
-S=<a new evidence directory>
-T="<temperature note: room temperature, minutes since power-on, load or heating>"
+S=<new evidence directory>
+T="<room temperature, minutes since power-on, load>"
 $PY tools/prepare-ddr.py --variant pstate0 --output ~/.cache/sunstoneos/build/a733-ddr-pstate0
 ```
 
-1. Start a fresh lifetime of the board. All current records come from cold
-   starts at room temperature after a power removal; a lifetime after a
-   WDT0 reset is a warm start, and a record captured warm has not been
-   tested.
-2. Train P-state 0 only:
+1. Start from a cold power-on at room temperature (warm-captured records are
+   untested).
+2. Train P-state 0 only (~4.4 s, expecting `Training result is = 7`, `2040 Mhz`,
+   `dram_tpr13 = 10061` and `DRAM simple test OK.`) with
    `$PY tools/run-ddr.py --fel $FEL --build ~/.cache/sunstoneos/build/a733-ddr-pstate0 --evidence $S/p0-ddr`.
-   The log shows one `Training result is = 7`, then `DRAM Pstate 0
-   training, frequency is 2040 Mhz`, `dram_tpr13 = 10061` and
-   `DRAM simple test OK.`; training takes about 4.4 s.
-3. Capture, in the same lifetime:
+3. Capture all six stages in the same lifetime with
    `$PY tools/run-ddr-capture.py --fel $FEL --build $C/capture-build --ddr-evidence $S/p0-ddr --evidence $S/p0-capture-1 --temperature-note "$T"`.
-   All six stages must complete; the record builder refuses a capture
-   with fewer stages.
-4. Build the record, with a generation one higher than the record it
-   replaces (the current records have generation 1):
+4. Build the next generation record (current records are generation 1) and note
+   the printed `record_name`.
 
    ```sh
    $PY tools/training-record.py from-capture --capture $S/p0-capture-1 \
-     --restore-set $SET --boot0 ~/.cache/sunstoneos/sources/board-boot/boot0_sdcard_orangepizero3w.fex \
+     --restore-set $SET \
+     --boot0 ~/.cache/sunstoneos/sources/board-boot/boot0_sdcard_orangepizero3w.fex \
      --generation 2 --output $S/record.bin
    ```
 
-   It prints `record_name`, the file name the runner looks for. It refuses
-   a capture whose stage tables, training kind, boot0, parameter block or
-   completeness differ from the reviewed capture, or whose SID is not a
-   board of the restore set.
-5. Move the old record out of the records directory into
-   `~/.cache/sunstoneos/ddr-records/old/`, keeping it, and copy
-   `$S/record.bin` to the printed name.
-6. Run `tools/run-ddr.py --fel $FEL` in a new lifetime; it must print
-   `PASS: DRAM restored`.
-
-The record builder checks the SRAM mailbox against the training result in
-the capture. If the capture refers to a separate DDR run, the mailbox,
-USB device and node identity must match that run.
+5. Archive the old record under `~/.cache/sunstoneos/ddr-records/old/`, copy
+   `$S/record.bin` to `record_name`, and verify `PASS: DRAM restored` on a new
+   lifetime with `tools/run-ddr.py --fel $FEL`.
 
 ## When a record is stale
 
-A record is stale when the PHY values that worked at capture no longer give
-working memory. That shows as a quick-check failure (mailbox error 9), a RAM
-page mismatch, a restore that does not return, or memory errors later in
-the boot, each followed by the fallback training. A readback failure (error
-7 at the hook, 15 after `init_DRAM`) is different: a register did not hold
-its written value, which points at the restore set or the helper, not at
-ageing; report it and do not recapture.
+Staleness appears as quick-check error 9, a RAM-page mismatch, a non-returning
+restore or later memory errors, each triggering fallback training (~11 s extra
+per boot). By contrast, readback errors (7 at the hook or 15 after `init_DRAM`)
+indicate a restore-set or helper defect rather than ageing, so report them
+instead of recapturing.
 
-- **After a failure at a temperature far from room temperature** (a board
-  that has run hot, or a cold room): let the board return to room
-  temperature and run once more. Recapture only if the restore fails again
-  at room temperature.
-- **After two fallbacks of a board at room temperature with the same
-  record:** recapture it.
-- **After a boot0, parameter-set or board hardware change:** the record no
-  longer applies. A boot0 change also needs a new review of the hook
-  addresses; the builder refuses another boot0.
-
-The fallback leaves the board trained in every case, so a stale record
-costs about 11 s per boot (one WDT0 reset and one full training) until it
-is replaced.
+- **Off-temperature failure.** Return the board to room temperature and retest
+  before recapturing.
+- **Two room-temperature fallbacks on the same record.** Recapture.
+- **boot0, parameter-set or hardware change.** Previous records no longer apply
+  and boot0 changes require a new hook review.
 
 ## What limits the restore
 
-- **No DRAM frequency switching.** The restore runs boot0's P-state 0 path:
-  `dram_tpr13` bit 2 is cleared, so boot0 trains and programs only the
-  2040 MHz P-state (log: `dram_tpr13 = 10061`; full training reports
-  `10065` and trains 1165, 816 and 408 MHz as well). A restored boot cannot
-  switch the DRAM to a lower frequency, so DRAM frequency scaling for power
-  saving needs full training until lower P-states are captured and restored
-  too (inferred from boot0's code; never tested).
-- **Temperature range.** Every record comes from a room-temperature cold
-  start, and its temperature field is "unknown". The runner has no
-  temperature gate: it restores at any temperature. Explicit-record restores
-  passed on both boards, and the SID-selected default passed twice on 3-1.
-  The earlier explicit 3-1 restore followed a WDT0 reset, so a warm start at
-  room temperature has worked. No qualified cold or hot temperature range exists. Training compensates for temperature and a restore does not,
-  so a board far from its capture temperature can fail its quick check or
-  corrupt memory that the quick check does not test.
-- **Record ageing.** The records were captured on 2026-10-25 and restored
-  successfully six days later. Between two P-state-0-only lifetimes of one
-  board the trained values moved by a median of 2 codes and at most 13 on
-  the saved VREF bytes, and some byte-lane delays by one coarse step of
-  `0x40`. No data covers longer periods or aged hardware. The runner does
-  not track a record's age or failures; the operator decides when to
-  recapture.
-- **Memory coverage.** The quick check covers 31 address lines and sixteen
-  4 KiB windows in the first 3 GiB of the 12 GiB map, and boot0's own
-  simple test 32 KiB more. The March C- test of the full map has not run on
-  a restored boot.
-- **Boards.** Only the two boards the restore set was derived from can be
-  restored (see above).
+- **No DRAM frequency scaling.** Restore clears `dram_tpr13` bit 2 (`10061`
+  vs `10065`), programming 2040 MHz P-state 0 only (not 1165, 816 or 408 MHz).
+  DRAM frequency scaling requires full training until lower P-states are
+  captured and restored.
+- **Room-temperature only.** Existing records carry unknown capture temperature
+  (`INT32_MIN`) and the runner has no temperature gate. Warm starts at room
+  temperature have passed, while hot and cold margins remain unqualified.
+- **Record ageing.** Records captured on 2026-10-25 worked six days later.
+  Across two P-state-0-only lifetimes, VREF bytes shifted by a median of 2
+  codes (max 13) and some byte-lane delays by one coarse `0x40` step. Long-term
+  drift is unmeasured.
+- **Quick-check coverage.** The quick check tests 31 address lines and sixteen
+  4 KiB windows below 3 GiB (plus boot0's 32 KiB simple test). Full-map 12 GiB
+  March C- has not run after a restore.
+- **Board scope.** Only the two boards in the restore set can restore.

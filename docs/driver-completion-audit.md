@@ -1,13 +1,14 @@
 # Driver writes require independent completion evidence
 
-The linked inventories cover the driver tree at the audited revision
-`b35fe342e` (243 tracked files under `drivers/`, including 213 C files).
-They record the register-writing functions, their manual or pinned vendor
-contract, and the wait in that revision. They also trace native callbacks to
-their memory barriers and required inter-write delays. Files that delegate
-completion or contain no register writes are listed explicitly. The counts and
-coverage apply to that revision. Review the selected build and its owner
-binding for current paths.
+The four inventories below audit `drivers/` at revision `b35fe342e` (243
+tracked files, including 213 C files). Each inventory maps register-writing
+functions to their manual or vendor completion contract, traces native MMIO
+callbacks to their barriers and inter-write holds, and lists files without
+independent hardware-completion protocols. All inventories apply [the driver
+validation rules](driver-validation.md) for `DSB SY` barriers, `Device-nGnRE`
+early acknowledgment, 24 MHz floor-rounded minimum holds and deferred-register
+models. Source review and host models establish software ordering only, leaving
+physical timing, engine drain and repeated board runs to hardware qualification.
 
 | Inventory | Files | C files | Driver directories |
 | --- | ---: | ---: | --- |
@@ -16,37 +17,33 @@ binding for current paths.
 | [Accelerators](driver-completion-accelerators.md) | 76 | 70 | GPU, NPU, DMA, IOMMU, cryptographic engine |
 | [Clocks, power, storage and interconnects](driver-completion-power.md) | 59 | 47 | Clock, DRAM, power, thermal, storage, PCIe, USB |
 
-The [driver validation guide](driver-validation.md) defines the review and
-fixture requirements. Source inspection and host models establish software
-ordering and failure behavior. Physical timing, engine drain and repeated board
-operation require separate qualification.
+## Shared primary references
 
-The [CPU clock driver](../drivers/clock/a733_cpu_clock.c) waits for UPDATE to
-clear before comparing N, then checks PLL lock independently. Its native
-adapters use a Data Synchronization Barrier (DSB) and observe boot0's minimum
-20 µs interval between staging N and requesting UPDATE. The recorded
-[stale-readback check](../checks/register-latency.py) exercises repeated raises
-and lowers at three modeled latencies. Its negative cases expose premature
-verification and early capture of N. The recorded
-[native adapter check](../checks/os-cpu-clock-native.py) executes compiled
-writes with posted stores. Removing the barrier leaves a store outstanding
-when the callback returns.
+All four inventories cite these pinned references (cached under
+`~/.cache/sunstoneos/sources/` and pinned in [sources.lock.json](../sources.lock.json))
+unless a subsystem manifest is named locally.
 
-The shared [C](../checks/register_latency.h) and
-[Python](../checks/register_latency.py) register effect preserves pending status
-and stale fields until explicit virtual time reaches completion. Register reads
-do not advance it. Separate effects represent independent acknowledgments,
-such as UPDATE completion followed by PLL lock. The Python helper also queues
-CPU-side posted writes until explicit transaction completion.
-Device-nGnRE permits early write acknowledgment. The model can represent a
-store acknowledged at the CPU before it reaches the peripheral and a separate
-delay before the peripheral applies it. Test the completion evidence required
-by the dependent operation at each boundary.
+- **A733 User Manual V1.00.** Source-lock key `a733-user-manual-1.00`, PDF
+  SHA-256 `cdd77e5779d3c69d41b5f237f3db3db51c67fdf0f3aca9a2eedc77d9420f248d`,
+  cached text `camera-research/A733_User_Manual_V1.00.txt`.
+- **Orange Pi Linux kernel.** Revision `2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f`.
+- **Orange Pi U-Boot.** Revision `b791be842935b27268ae3d00e943a9075495f30a`.
+- **Barrier shorthand.** In the inventory tables, `DSB both` means `DSB SY;
+  access; DSB SY` and `DSB after` means `access; DSB SY` ([a733_mmio.h](../include/a733_mmio.h)).
 
-The component inventories link the recorded software checks and their limits.
-The [driver timing audit](status/driver-realtime-audit.md) links current
-owner bindings, finite board demonstrations and remaining integration work.
-For each changed owner, follow the current build through completion or timeout
-to buffer publication and retirement. Use the existing fixtures to cover late
-or lost completion before adding a board case. A successful wake alone leaves
-engine drain and DMA visibility to be verified at the relevant boundary.
+## Reference example and current bindings
+
+The [CPU clock driver](../drivers/clock/a733_cpu_clock.c) illustrates the
+required pattern. Its native adapters bracket writes with `DSB SY`, observe
+boot0's 20 µs hold between staging `N` and setting `UPDATE`, wait for `UPDATE`
+to clear before reading `N`, and check PLL lock separately.
+[`checks/register-latency.py`](../checks/register-latency.py) exercises delayed
+readback across three latencies, and
+[`checks/os-cpu-clock-native.py`](../checks/os-cpu-clock-native.py) verifies
+compiled posted-write barriers (removing `DSB` leaves a store outstanding on
+return).
+
+For current OS owner bindings, interrupt waits and board demonstrations, see
+the [driver real-time audit](status/driver-realtime-audit.md). For any changed
+owner, verify the selected build through completion or timeout to buffer
+publication and DMA retirement.
