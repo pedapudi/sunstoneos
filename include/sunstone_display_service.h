@@ -4,13 +4,13 @@
  * engine (DE) through a timing controller. An application lists the outputs, reads the modes a connected output can
  * show, sets one with a pixel format, and then shows frames it fills in memory it took with ss_memory_acquire: each
  * show is a page flip that takes effect at a vertical blank and returns when the display latches the new frame.
- * Listing outputs, reading modes and submitting frames sample HDMI hot plug. A detected disconnect invalidates
- * the mode and triggers shutdown. After reconnecting, set a mode again. A disconnect between samples can be missed.
+ * The service checks HDMI hot plug when listing outputs or reading modes. It also checks before and after each flip.
+ * A detected disconnect invalidates the mode and triggers shutdown. After reconnecting, set a mode again.
+ * A disconnect between samples can be missed.
  * During HDMI playback, flips remain available and off and mode changes
  * return -1. Stop playback before shutdown, including after a disconnect.
- * Call ss_display_off and check for success before reusing submitted frames, even after a disconnect.
  *
- * Every call blocks its task until the OS has done the register work and returns 1 done (or a count) or -1 refused.
+ * Every call blocks its task until the OS has done the register work and returns 1 done (or a count) or -1 on failure.
  * The mode and EDID types are in sunstone_display.h. */
 #include <stdint.h>
 #include "sunstone_display.h"
@@ -50,8 +50,9 @@ int ss_display_modes(unsigned output, struct sunstone_display_mode *modes, unsig
 int ss_display_set_mode(unsigned output, const struct sunstone_display_mode *mode, uint32_t format);
 /* Show the frame at pixels (in memory from ss_memory_acquire, readable; rows of stride bytes, a multiple of 4) from
  * the next vertical blank. The service can show frames from up to four distinct allocations per mode set. Repeated
- * flips within those allocations use the existing mappings. Keep each submitted frame immutable through successful
- * shutdown. The OS holds every mapped allocation until the display engine resets and detaches from the IOMMU. */
+ * flips within those allocations use the existing mappings. A flip can fail after the engine loads the frame.
+ * Keep every submitted frame immutable until ss_display_off succeeds, even if ss_display_show returns -1.
+ * The OS holds every mapped allocation until the display engine resets and detaches from the IOMMU. */
 int ss_display_show(unsigned output, const void *pixels, uint32_t stride);
 /* Stop the output, return its clocks and leases, and hold its blocks in reset. */
 int ss_display_off(unsigned output);
