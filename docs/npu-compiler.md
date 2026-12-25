@@ -1,18 +1,51 @@
 # Host NPU compiler and numerical fixtures
 
-**Status.** Pinned and exercised on x86-64 Linux hosts. Emitted directory-format (`0x20000`) graphs are decoded, checksum-verified and assembled by the native FreeRTOS loader ([nbg-model.md](nbg-model.md), [nbg-checksum.md](nbg-checksum.md), [nbg-assembly.md](nbg-assembly.md)) and execute on the board ([status/npu.md](status/npu.md)).
-
-SunstoneOS compiles neural networks offline on a development host using the pinned Allwinner/Vivante compiler container, while the FreeRTOS board image links only the native loader and driver.
+The neural processing unit (NPU) runs graphs compiled offline on an x86-64 Linux host.
+The board runs the [native loader and driver](status/npu.md) under FreeRTOS.
+The loader [decodes](nbg-model.md), [checks](nbg-checksum.md) and
+[assembles](nbg-assembly.md) each graph.
 
 ## Pinned host compiler image
 
-[tools/npu-compiler.lock.json](../tools/npu-compiler.lock.json) pins the archive from the [published setup guide](https://docs.radxa.com/en/cubie/a7s/app-dev/npu-dev/cubie-acuity-env), containing ACUITY 6.30.22 and Vivante IDE 5.11.0 (outer archive 2,903,273,080 bytes, inner Docker tar 7,883,452,416 bytes, loaded with Docker 29.1.3). Both the archive configuration digest and the loaded image ID are recorded in the lock file. Pass the `loaded_image_id` value to Docker.
-
-Every compilation targets `VIP9000NANODI_PLUS_PID0X1000003B` with `VSIMULATOR_SHADER_CORE_COUNT=1`, matching the A733 product ID (`0x1000003b`). Although the image's version file advertises NBG `0x10020`, its exporter emits directory-format `0x20000` binaries ([nbg-directory.md](nbg-directory.md)). Downloaded archives, notices and component hashes stay outside version control under `~/.cache/sunstoneos/sources/npu/acuity-download/` and `~/.cache/sunstoneos/evidence/npu-compiler-20261016/`.
+The [compiler lock](../tools/npu-compiler.lock.json) pins ACUITY 6.30.22,
+Vivante IDE 5.11.0, their license paths, the archive digests and the Docker
+image ID. Use target `VIP9000NANODI_PLUS_PID0X1000003B` and
+`VSIMULATOR_SHADER_CORE_COUNT=1` for the A733. The exporter produces
+[directory-format graphs](nbg-directory.md) (`0x20000`) despite the
+version file advertising `0x10020`.
 
 ## Loading and running the compiler container
 
-Load the verified tar archive once with `docker load --input IMAGE_TAR`, then run pipelines inside an isolated container with the repository mounted read-only at `/source` and a writable host directory mounted at `/work`.
+Keep the original ZIP from the [published setup guide](https://docs.radxa.com/en/cubie/a7s/app-dev/npu-dev/cubie-acuity-env)
+under `~/.cache/sunstoneos/sources/npu/acuity-download/`. The
+[firmware manifest](vendor-firmware/sources.json) gives the download steps.
+Keep component hashes and notices in `~/.cache/sunstoneos/evidence/npu-compiler-20261016/`.
+
+Run this from the repository root if Docker lacks the locked image.
+Python verifies the download and streams its nested ZIP and tar archive
+without keeping another 10.04 GiB on disk.
+
+```bash
+set -o pipefail
+python3 - <<'PY' | docker load
+import hashlib, json, os, pathlib, shutil, sys, zipfile
+
+lock = json.loads(pathlib.Path("tools/npu-compiler.lock.json").read_text())
+cache = pathlib.Path(os.getenv("SUNSTONE_CACHE", "~/.cache/sunstoneos")).expanduser()
+archive = cache / "sources/npu/acuity-download" / lock["archive"]["name"]
+with archive.open("rb") as source:
+    if hashlib.file_digest(source, "sha256").hexdigest() != lock["archive"]["sha256"]:
+        sys.exit("Compiler archive digest mismatch")
+    with zipfile.ZipFile(source) as package:
+        member = "docker_images_v2.0.x/" + lock["inner_archive"]["path"]
+        with package.open(member) as stream, zipfile.ZipFile(stream) as image:
+            with image.open(lock["image_archive"]["path"]) as tar:
+                shutil.copyfileobj(tar, sys.stdout.buffer, 1 << 20)
+PY
+```
+
+Pass `loaded_image_id` from the lock as `LOADED_IMAGE_ID` below.
+Mount the source read-only and use a writable directory for the results.
 
 ```sh
 docker run --rm --network none --cpus 4 --memory 8g --pids-limit 256 \
@@ -21,7 +54,9 @@ docker run --rm --network none --cpus 4 --memory 8g --pids-limit 256 \
   LOADED_IMAGE_ID bash /source/tools/npu-conv-pipeline.sh /work/conv3x3
 ```
 
-Because the SDK lives under `/root` inside the container, the container runs as root and uses `CHOWN` only to adjust and restore ownership of `/work`. Never share host devices or IPC namespaces with the compiler container.
+The software development kit lives under `/root`, so the container runs as
+root. It needs `CHOWN` to adjust and restore ownership of `/work`. Keep host
+devices and interprocess communication namespaces isolated.
 
 ## Deterministic convolution and variant fixtures
 

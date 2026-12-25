@@ -1,52 +1,55 @@
 # Reference sources
 
-Every third-party source, firmware image, and hardware manual used by
-SunstoneOS is pinned to an exact revision and SHA-256 digest before any build
-consumes it. Source files serve as implementation references or source-built
-libraries. Physical support on the Orange Pi Zero 3W board requires separate
-board qualification evidence.
+[sources.lock.json](../sources.lock.json) pins downloads by URL and SHA-256.
+A lock entry can describe one source file, a manual or a complete library.
+Use the component notices below for license terms and the
+[firmware inventory](vendor-firmware/README.md) for binary dependencies.
+The [hardware matrix](hardware.md) records what ran on the board.
 
 ## Pinned sources and manuals
 
-| Source | Inspected revision or document | Purpose |
+| Source | Version or lock key and license | Purpose |
 | --- | --- | --- |
 | [Board kernel](https://github.com/orangepi-xunlong/linux-orangepi/tree/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f) | `2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f` | Board wiring descriptions and Allwinner A733 driver references |
-| [Board bootloader](https://github.com/orangepi-xunlong/u-boot-orangepi/tree/b791be842935b27268ae3d00e943a9075495f30a) | `b791be842935b27268ae3d00e943a9075495f30a` | Boot package and application handoff reference |
-| [FreeRTOS kernel](https://github.com/FreeRTOS/FreeRTOS-Kernel/tree/97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2) | `97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2` | AArch64 interrupt port and symmetric multiprocessing (SMP) scheduler, adapted from the Cortex-R82 non-MPU port |
-| [Newlib source release](https://sourceware.org/pub/newlib/newlib-4.5.0.20241231.tar.gz) | `4.5.0.20241231`, archive hash in `sources.lock.json` | C standard library built for SMP with dynamic reentrancy, explicit syscall state, and retargetable locks (see [runtime evidence](smp-runtime.md)) |
-| [lwIP](https://codeload.github.com/lwip-tcpip/lwip/tar.gz/af676ca4fc19cdd4f2950a0ec3c8c2828ee7ef75) | `af676ca4fc19cdd4f2950a0ec3c8c2828ee7ef75` (`2.2.2 development`), archive hash in `sources.lock.json`, BSD-3-Clause | Native IPv4, ARP, ICMP, DHCP, DNS, UDP, and TCP/BBR network stack running inside the FreeRTOS network owner task (see [network stack](designs/network-stack.md)) |
-| [MicroPython](https://codeload.github.com/micropython/micropython/tar.gz/refs/tags/v1.29.0) | `v1.29.0` (`0fd6c573ea815774668bbb16b8e197c8822368b2`), archive and file hashes in `sources.lock.json`, MIT | Bytecode compiler, interpreter, garbage collector, and interactive shell in the board's core 0 Python service |
-| [FEL tools](https://github.com/linux-sunxi/sunxi-tools/tree/b92f4ed3115a520e3ec406697d268239e3f29488) | `b92f4ed3115a520e3ec406697d268239e3f29488` | Host USB recovery protocol (`sunxi-fel`) and tested local A733 patches |
-| [TinyUSB](https://github.com/hathach/tinyusb/tree/d668b0abb7219b9ce324fa88d46604bb9e869973) | `d668b0abb7219b9ce324fa88d46604bb9e869973` | USB device stack and sunxi MUSB controller driver adapted for the A733 |
+| [Board bootloader](https://github.com/orangepi-xunlong/u-boot-orangepi/tree/b791be842935b27268ae3d00e943a9075495f30a) | `board-uboot`, GPL-2.0 with per-file exceptions (`Licenses/README`) | Boot package and handoff reference. The separate `boot0` binary handles early board startup. |
+| [FreeRTOS kernel](https://github.com/FreeRTOS/FreeRTOS-Kernel/tree/97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2) | `freertos`, MIT (`LICENSE.md`) | AArch64 interrupt port and [scheduler](designs/scheduler-partitioned.md) adapted from the Cortex-R82 port |
+| [Newlib source release](https://sourceware.org/pub/newlib/newlib-4.5.0.20241231.tar.gz) | 4.5.0.20241231, mixed licenses (`COPYING.NEWLIB` and individual files) | C library built for [multicore use](smp-runtime.md) with per-task state and retargetable locks |
+| [lwIP](https://codeload.github.com/lwip-tcpip/lwip/tar.gz/af676ca4fc19cdd4f2950a0ec3c8c2828ee7ef75) | `lwip`, 2.2.2 development, BSD-3-Clause | [IPv4 network stack](designs/network-stack.md) in the FreeRTOS network task |
+| [MicroPython](https://codeload.github.com/micropython/micropython/tar.gz/refs/tags/v1.29.0) | v1.29.0, MIT | Interpreter, compiler, garbage collector and interactive shell on CPU0 |
+| [FEL tools](https://github.com/linux-sunxi/sunxi-tools/tree/b92f4ed3115a520e3ec406697d268239e3f29488) | `sunxi-tools`, GPL-2.0-or-later (`README.md`, `LICENSE.md`) | Host USB recovery tool with [A733 patches](#local-compatibility-patches) |
+| [TinyUSB](https://github.com/hathach/tinyusb/tree/d668b0abb7219b9ce324fa88d46604bb9e869973) | `tinyusb`, MIT (`LICENSE`) | USB device stack and sunxi MUSB controller driver adapted for the A733 |
+| [ESP serial flasher](../apps/esp-flash/component.cmake) | `esp-serial-flasher` v2.1.0, Apache-2.0. The v1.3.0 stub is Apache-2.0 or MIT. | The board application sends the stub over USB serial. The attached ESP32-S3 runs it. |
+| [TinyCrypt](../cmake/bluetooth.cmake) | `bluetooth-tinycrypt`, BSD-3-Clause | AES for Bluetooth pairing on the board |
+| [Zephyr pairing](../drivers/bluetooth/security-source.json) | v4.2.1, Apache-2.0 | Adapted Bluetooth Classic pairing and RAM link-key policy in the FreeRTOS controller interface task |
+| [BlueZ SBC](../drivers/bluetooth/msbc-source.json) | 2.0, LGPL-2.1-or-later | Bluetooth audio codec on the CPU. Preserve the source, notices and relinkable objects with the image. |
+| [wpa_supplicant](radio-security.md#provenance-security-advisories-cmake-and-host-checks) | 2.12, BSD-3-Clause | Wi-Fi station authentication and key renewal in the native radio service |
 | [A733 datasheet](https://dl.radxa.com/cubie/a7a/docs/hw/datasheet/A733_Datasheet_V0.93.pdf) | Version 0.93 | Hardware inventory and documented electrical and clock limits |
-| [Board schematic and position drawing](https://drive.google.com/drive/folders/199S7SkbqVDjMpPT7tkcbBX6kmbfnz94r) | V1.2, PDF hashes in `sources.lock.json` | Physical recovery pads, connector routing, and component references |
-| [Board user manual](https://drive.google.com/file/d/1R1MC9erKTztd87GvJ_UFE132x6KgPATe/view) | V1.0, PDF hash in `sources.lock.json` | Recovery-pad photograph, power-on procedure, and advertised interfaces |
+| [Board schematic and position drawing](https://drive.google.com/drive/folders/199S7SkbqVDjMpPT7tkcbBX6kmbfnz94r) | V1.2 | Physical recovery pads, connector routing, and component references |
+| [Board user manual](https://drive.google.com/file/d/1R1MC9erKTztd87GvJ_UFE132x6KgPATe/view) | V1.0 | Recovery-pad photograph, power-on procedure, and advertised interfaces |
 | [PowerVR](https://docs.mesa3d.org/drivers/powervr.html) | Documentation inspected 2026-10-16 | Open GPU driver architecture for PowerVR Rogue cores. Board software selects BVNC 36.56.104.183, which matches the board-read GPU identity ([GPU status](status/gpu.md)) |
-| [Mesa](https://gitlab.freedesktop.org/mesa/mesa/-/tree/86c7176d2dd0065555521bf8c61f208bf53c75d6) | `86c7176d2dd0065555521bf8c61f208bf53c75d6`, archive hash in `sources.lock.json` (`gpu-compute-programs-mesa`), MIT (`docs/license.rst` and per-file SPDX tags in `src/imagination`, `src/compiler`, `src/util`, `src/gallium/drivers/llvmpipe`, `src/egl`, `src/drm-shim`) | Built from the pinned archive for host tools (the shader compiler `tools/gpu-program-compile.py`, the `llvmpipe` reference renderer `tools/gpu-conformance.py`, and the PowerVR Vulkan driver on Mesa's DRM shim `tools/gpu-vulkan.py`) and for the optional native Vulkan graphics service ([GPU status](status/gpu.md)). No Mesa source file is copied into the repository |
-| [OpenSSL](https://github.com/openssl/openssl/releases/tag/openssl-3.5.9) | 3.5.9 long-term-support release, archive hash in `sources.lock.json`, Apache-2.0 | Minimal static `libcrypto` for Wi-Fi station Simultaneous Authentication of Equals (SAE) and, in SAE images, all Robust Security Network (RSN) cryptography (see [radio security](radio-security.md#openssl-supplies-the-elliptic-curve-arithmetic)) |
-| [Monocypher](https://monocypher.org/download/monocypher-4.0.2.tar.gz) | 4.0.2, archive and file hashes in `sources.lock.json`, BSD-2-Clause (dual-licensed with CC0-1.0) | X25519, Ed25519 with SHA-512, ChaCha20, and Poly1305 for [the SSH server](designs/ssh.md), compiled from the pinned source to run in the SSH service task |
+| [Mesa](https://gitlab.freedesktop.org/mesa/mesa/-/tree/86c7176d2dd0065555521bf8c61f208bf53c75d6) | `gpu-compute-programs-mesa`, MIT (`docs/license.rst` and per-file SPDX tags) | Host [shader compiler](../tools/gpu-program-compile.py), [llvmpipe renderer](../tools/gpu-conformance.py) and [PowerVR driver on the DRM shim](../tools/gpu-vulkan.py). Optional [native Vulkan graphics](status/gpu.md) on the board. |
+| [OpenSSL](https://github.com/openssl/openssl/releases/tag/openssl-3.5.9) | 3.5.9, Apache-2.0 | Minimal static `libcrypto` for [Wi-Fi security](radio-security.md#openssl-supplies-the-elliptic-curve-arithmetic) in images with WPA3 SAE |
+| [Monocypher](https://monocypher.org/download/monocypher-4.0.2.tar.gz) | 4.0.2, BSD-2-Clause or CC0-1.0. SunstoneOS uses BSD-2-Clause. | X25519, Ed25519 with SHA-512, ChaCha20 and Poly1305 in the [SSH service](designs/ssh.md) |
 | [libcrux ML-KEM-768](https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/openssh-10.2p1.tar.gz) | `libcrux_mlkem768_sha3.h` from OpenSSH 10.2p1 (archive SHA-256 `ccc42c0419937959263fa1dbd16dafc18c56b984c03562d2937ce56a60f798b2`), extracted by OpenSSH from libcrux revision `84c5d87b3092c59294345aa269ceefe0eb97cc35`, file SHA-256 `c567fa102ccf59ddda657b2bb328b73ff98d0071fcea382b3a997ae430ed7bf9`, MIT (parts MIT or Apache-2.0, SunstoneOS takes MIT) | Post-quantum ML-KEM-768 encapsulation for the SSH server's `mlkem768x25519-sha256` key exchange ([the SSH design](designs/ssh.md)), copied unchanged into `third_party/libcrux-mlkem768` with its license |
 | [OV5640 driver](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/drivers/media/i2c/ov5640.c) | `2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f` | Camera sensor programming reference. Native control and complete register-image comparison are in [camera.md](camera.md) |
-| [wireless-regdb](https://www.kernel.org/pub/software/network/wireless-regdb/wireless-regdb-2026.05.30.tar.xz) | `2026.05.30`, archive and file hash in `sources.lock.json`, ISC | Binary wireless regulatory database `regulatory.db`, from which `tools/regdomain_table.py` generates `apps/os/regdomain-table.h` |
+| [wireless-regdb](https://www.kernel.org/pub/software/network/wireless-regdb/wireless-regdb-2026.05.30.tar.xz) | 2026.05.30, ISC | Host tool `tools/regdomain_table.py` converts `regulatory.db` into the OS regulatory table |
 
 ## Source verification and cache layout
 
-Download identities and archive hashes live in [sources.lock.json](../sources.lock.json).
-`tools/fetch-sources.py` downloads each archive to a per-process temporary name
-and keeps it only when its SHA-256 matches the lock file. It extracts each
-archive into a temporary sibling directory, moves the complete tree into place,
-and writes a `<directory>.sha256` stamp holding the archive digest. If a tree
-lacks a matching stamp (for example after an interrupted extraction), the tool
-moves it aside to `<directory>.unverified-<pid>` and replaces it.
+[`tools/fetch-sources.py`](../tools/fetch-sources.py) checks each archive
+against the lock before extracting it. For example, run
+`python3 tools/fetch-sources.py tinyusb` to fetch or reuse the pinned tree.
+Keep the archive and active tree under `~/.cache/sunstoneos/sources/`.
+The adjacent `.sha256` stamp identifies the archive. If it differs or is
+missing, the tool moves the old tree to `<directory>.unverified-<pid>`.
+Check that tree for local edits before discarding it.
 
-For sources compiled directly into the OS (including `freertos`, `tinyusb`,
-`micropython`, `monocypher`, `bluetooth-tinycrypt`, and `esp-serial-flasher`),
-the lock file also lists a `files` SHA-256 digest for every `.c`, `.h`, and
-`.S` file the build can compile. For FreeRTOS, that covers the top-level kernel
-files, `include`, `portable/MemMang`, and the `ARM_AARCH64_SRE` and `ARM_CR82`
-ports. For TinyUSB, it covers everything under `src`. Both `tools/fetch-sources.py`
-and the central CMake configuration refuse a tree whose listed files differ.
-Regenerate those digest lists from the new archive whenever a pin changes.
+Entries with a `files` map also pin individual inputs. To check one tree
+without fetching or writing, run
+`python3 tools/fetch-sources.py tinyusb --verify "$TINYUSB_DIR"`.
+The [central build](../CMakeLists.txt) checks FreeRTOS and TinyUSB this way.
+The [NPU compiler](npu-compiler.md#loading-and-running-the-compiler-container)
+loads directly from its original ZIP.
 
 The `board-dragonsecboot` entry pins the vendor boot-package packer as an
 optional cross-check. `tools/prepare-microsd-boot.py` packs images with the
@@ -57,21 +60,12 @@ comparison between the two packers.
 
 ## Subsystem source provenance
 
-Each subsystem keeps its detailed register provenance and license manifest
-beside its driver or design record.
-
 - **Type-C Power Delivery (PD) and DisplayPort.** The
   [Type-C PD and DisplayPort adaptation](typec.md#bounded-pd-and-displayport-profile)
   uses source-available board Linux FUSB302/TCPM, PD definitions, and
   DisplayPort references at `2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f`. The
   combined native FreeRTOS adaptation is GPL-2.0-only, with pins and notices in
-  `docs/typec-pd-sources.json` and `docs/typec-pd-GPL-2.0.txt`. No Linux
-  runtime or opaque PD firmware is loaded. Its bounded PD 2.0 source profile
-  offers fixed 5 V at 500 mA and DisplayPort pin assignments C and E without
-  increasing the independently qualified power budget. Host token checks cover
-  freshness, concurrent validation, and Hot Plug Detect (HPD) event sequences.
-  Physical negotiation, electrical operation, and scheduling latency remain
-  unqualified.
+  [the source manifest](typec-pd-sources.json) and [license](typec-pd-GPL-2.0.txt).
 - **Upstream Linux device tree.** The inspected upstream Linux Allwinner
   device-tree directory at `2f2f7eeef8b0a1a9b9ca998231419873ccae8d4e` contains
   no A733 entry. Upstream support is therefore tracked per component rather
@@ -153,35 +147,15 @@ beside its driver or design record.
 
 ## Binary dependencies and replacement order
 
-Every binary dependency is documented with its origin, version, hash, execution
-location, source availability, compatibility limits, and license status before
-replacement is considered. Tracking issues assign boot dependencies to
-[issue 1](https://github.com/pedapudi/sunstoneos/issues/1), platform sources and
-reference binaries to [issue 2](https://github.com/pedapudi/sunstoneos/issues/2),
-radio dependencies to [issue 5](https://github.com/pedapudi/sunstoneos/issues/5),
-GPU dependencies to [issue 8](https://github.com/pedapudi/sunstoneos/issues/8),
-and NPU tools to [issue 9](https://github.com/pedapudi/sunstoneos/issues/9).
+The [firmware manifest](vendor-firmware/sources.json) records origin, hash,
+acquisition method and consumers. The project tracks
+[boot](https://github.com/pedapudi/sunstoneos/issues/1),
+[platform](https://github.com/pedapudi/sunstoneos/issues/2),
+[radio](https://github.com/pedapudi/sunstoneos/issues/5),
+[GPU](https://github.com/pedapudi/sunstoneos/issues/8) and
+[NPU](https://github.com/pedapudi/sunstoneos/issues/9) dependencies separately.
 [Issue 11](https://github.com/pedapudi/sunstoneos/issues/11) tracks the
 final-image dependency inventory and open documentation items.
-
-The native OS builds FreeRTOS, TinyUSB, Newlib, lwIP, MicroPython, Monocypher,
-and selected `wpa_supplicant` security code from pinned sources as required by
-each image. Images with Wi-Fi station SAE also link a minimal OpenSSL
-`libcrypto` built from the pinned release whose archive SHA-256 matches the
-published digest. Linux drivers serve only as source references and never run
-on the board.
-
-The native Bluetooth stack reuses Zephyr's open-source BR/EDR secure pairing
-and RAM link-key policy inside the FreeRTOS Host Controller Interface (HCI)
-owner. [The source manifest](../drivers/bluetooth/security-source.json) pins
-commit `64e98eb5278d790f3b3e5279ca8b39b45097bbc0`, individual file hashes, and
-the Apache-2.0 license. The build compiles the adapted policy into the native
-image without running a Zephyr kernel. Controller firmware on the radio chip
-remains a separate opaque dependency. Bluetooth LE and Classic profiles are
-board-qualified against emulated peers, while physical headset interoperability
-remains open ([radio status](status/radio.md)).
-
-The following opaque dependencies serve distinct roles on the host or board.
 
 | Dependency | Current use | Documentation and remaining gap |
 | --- | --- | --- |
