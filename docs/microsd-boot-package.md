@@ -59,7 +59,14 @@ The output parent directory must already exist. For the example above, output fi
 
 The preparer emits six files by appending a period and suffix to the caller-selected prefix. The suffixes are `monitor.bin` (the copied flat monitor), `boot_package.cfg` (the exact configuration), `boot_package.fex` (the TOC1 package), `packer.log` (the packer log), `microsd-monitor-container.bin` (the merged 20 MiB container), and `manifest.json` (the JSON manifest).
 
-The manifest records complete file hashes, the `boot0` URL and SHA-256, the packer details (the SHA-256 of `tools/toc_package.py` and whether the optional vendor cross-check matched), the monitor format and extent, and explicit `false` qualification fields. It carries no board-admission flag. Its `card_writes` list names the two extents that carry container data (`boot0` and `monitor-package`) with byte offset, length, and SHA-256. Card installation tools (`tools/boot-slots.py plan --container` and `apps/os/card.py install`) write only those extents so the zero-filled gaps in the container file never overwrite the [boot-slot headers](boot-slots.md) or the unused backup package location at sector 24,576.
+The manifest records file hashes, the `boot0` source, packer identity and
+optional vendor comparison. Its `card_writes` list describes two extents.
+`tools/boot-slots.py plan --container` records those extents in a plan.
+[`apps/os/card.py install`](../apps/os/card.py) omits stock
+`boot0` from the bench installer input to preserve the FEL recovery gate.
+Only the [separately approved writer](../apps/sd-boot-write-probe/README.md)
+installs the gated first stage. Never copy the whole container to the card.
+Its zero padding overlaps [boot-slot data](boot-slots.md).
 
 | Container extent | Contents |
 | --- | --- |
@@ -80,7 +87,10 @@ The configuration uses the vendor `[package]` section format with one `item=name
 
 Encryption, signing, certificates, key ladders, and the TOC0 container format are not implemented. Both the monitor-only package and standard multi-item packages (U-Boot, monitor, SCP) use plain binary items, so the boot path needs none of those features.
 
-`checks/toc-package.py` exercises 15 monitor sizes (including 1 KiB and 16 KiB boundaries and an empty file), standard three- and four-item configurations, a 16-item package with varied lengths, empty middle items, a 63-byte item name, and configuration syntax variants. It validates every output with an independent decoder and, when the pinned vendor binary is available (via `--packer` or `sources/board-boot/dragonsecboot` in the local cache), verifies identical package bytes and identical log output. It also corrupts each header and item field to confirm that the decoder rejects every corruption. A packer using a different checksum seed or alignment fails this check with or without the vendor binary.
+[The packer check](../checks/toc-package.py) covers 15 nonempty monitor
+sizes plus an empty file, multiple items, configuration syntax and selected
+header, item and padding corruptions. It checks the layout independently.
+With the pinned executable available, it also compares package bytes and logs.
 
 The packer is derived from the published source linked above, whose files carry Allwinner copyright notices. The project owner confirmed that this use is permitted.
 

@@ -1,30 +1,18 @@
 # Native SDIO controller and card identification
 
-SunstoneOS implements a bounded controller core for the A733 SDC1 register
-interface, SDIO card enumeration, and CMD52/CMD53 request construction.
-A host register model verifies the implementation. The
-native identity application (since removed) connects it to
-the board providers and retained result capture. Physical SDC1 access,
-radio firmware startup, Wi-Fi traffic, and Bluetooth remain unqualified.
-The [radio report](radio.md) lists the firmware and board dependencies.
-
-The SDIO implementation uses SDC1 independently of the microSD controller SD0.
-The historical SDC2 identification probe is for future populated boards;
-neither current board has eMMC or UFS.
+The A733 SDC1 controller connects the onboard AIC8800D80 radio over SDIO.
+The [radio owner](radio-platform.md) uses four-bit transfers and CMD19 tuning
+for 200 MHz SDR104. [Board results](status/radio.md) cover firmware startup,
+Wi-Fi traffic and Bluetooth. The microSD slot uses a separate controller, SD0.
 
 ## SDC1 uses the pinned controller variant with explicit initial timing
 
 The [SoC device tree][soc] identifies SDC1 at `0x04021000` with compatible
 string `allwinner,sunxi-mmc-v5p3x` and GIC SPI 162. The [controller match
 code][controller] selects the corresponding implementation with physical index
-1. The attached board's SDC1 version register has not been read by SunstoneOS.
-SDC2's earlier diagnostic version does not establish SDC1's revision.
-
-[drivers/storage/sunxi_sdio.c](../drivers/storage/sunxi_sdio.c) accepts a
-reported controller version in the 5.x family starting at 5.3.0. An earlier
-or later family produces a terminal variant error before reset. This range
-selects the implemented register behavior; it is not physical qualification
-of every revision in that range.
+1. Before reset, the [controller core](../drivers/storage/sunxi_sdio.c)
+reads the version register and rejects versions outside the 5.x family
+or earlier than 5.3.0. Only the fitted hardware has board evidence.
 
 The platform must admit and retain a stable module clock greater than zero
 and no faster than 800 kHz. Preparation clears the newer timing-selection bit,
@@ -70,8 +58,8 @@ Shared resources remain explicit platform prerequisites:
 - Independent watchdog recovery must be qualified before a physical peripheral
   sequence. A software callback timeout cannot recover a stalled MMIO read.
 
-The core does not modify CCU, pin, or PMIC registers. These prerequisites need
-concrete board bindings before its register operations can run on hardware.
+The [radio platform](radio-platform.md) supplies the clock, pin and rail
+bindings. The SDIO core only controls SDC1.
 
 ## One owner advances one retained request
 
@@ -384,18 +372,11 @@ are refused. It also covers an IDMAC error and shutdown. Its `fast` case checks
 that a CMD52 at 25 MHz ends in a later poll and at 200 MHz in the poll that issues
 it, and that a write's response stays masked while its owner waits. It also
 checks that a DAT0 held after data-over is waited for in the same poll, and
-that a request the controller never answers still ends at its deadline. On the board, stage 7
-moved a 4 MiB body by descriptor DMA with no controller fault (entry
-`1796805268294727684-663ac163`).
-
-The controller run performed no physical operations or measurements. The
-native identity application exists, but fitted rail/pin authority and reusable
-shutdown remain unresolved; see its return design (since removed).
-Physical qualification needs real shared-resource admission and bounded FIFO
-service. Four-bit operation, high-speed timing, arbitrary CMD53 tails,
-function setup, firmware upload, network/HCI operation and recovery remain
-physically unqualified. Software implementation and physical operation are
-separate claims.
+that a request the controller never answers still ends at its deadline. The [stage 7 board run](designs/radio-service-stages.md)
+transferred a 4 MiB body by descriptor DMA (`1796805268294727684-663ac163`).
+The [remaining radio checks](status/radio.md) include interrupt delivery
+after an empty status read. The onboard module uses fixed signalling voltage,
+so its operation leaves CMD11 voltage switching untested.
 
 ## Reference identities
 

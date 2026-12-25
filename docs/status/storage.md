@@ -1,14 +1,10 @@
 # Storage and autonomous card boot
 
-The OS implements native microSD identification, Direct Memory Access (DMA)
-transfers, one File Allocation Table 32-bit (FAT32) volume, and autonomous card
-boot. Both test ports (3-1 and 3-3) passed bit-exact SDR104 reads at 150 MHz
-and 200 MHz with 1.8 V signalling. The scratch card on port 3-3 passed FAT32
-write and read-back verification at both clocks, and port 3-1 passed bounded
-CMD25 writes at 50 MHz and 3.3 V with exact read-back. Returning Programmed I/O
-(PIO) and DMA reads restored controller state, clocks, pins, and saved RAM.
-Neither board populates Embedded MultiMediaCard (eMMC) or Universal Flash
-Storage (UFS), and the failed UFS probe remains disabled.
+Both boards passed bit-exact microSD reads at 150 and 200 MHz with 1.8 V
+SDR104 signalling. The 3-3 scratch card also passed FAT32 writes and
+read-back at both clocks. On 3-1, distinguish the replacement card below
+from earlier measurements on the same port.
+
 [SD card reference](../sd-card.md) · [Storage inventory](../storage.md)
 
 ## Current hardware configuration and card boot
@@ -32,7 +28,7 @@ and `1798159456175543012-80bb8844` in
 
 The replacement card uses the [8 MiB boot layout](../boot-slots.md#card-layout).
 Slot A holds `hello-compute` generation 1 and slot B holds `ssh-shell`
-generation 2. The installer verified both slots and the Secure Monitor, and the
+generation 2. The installer verified both slots and the monitor package, and the
 [native boot writer](../../apps/sd-boot-write-probe/README.md) installed the
 FEL-gated first stage at 50 MHz SDR25 on the already-powered card. In
 [boot record](../evidence/storage.jsonl) `1798174724063959306-a9ada7db`, USB
@@ -51,14 +47,14 @@ out-of-volume cluster links while seeking and copying, though it does not
 detect multi-cluster cycles, and a failed read can leave a partial copy in the
 caller's buffer.
 
-One FreeRTOS SD owner task operates SMHC0 in both boot modes. Its runtime write
-fence admits writes to the card's FAT32 partition at or after sector 139,264
-and temporarily admits the header and payload of one explicit boot-slot update
-target. Use only the approved target and keep a host backup for any data that
-must survive a write.
-[SD ownership](../sd-card.md#2-layers-and-ownership) · [Storage rules](../goal.md)
+The SD owner serializes SMHC0 access. The OS can write one FAT32 partition
+starting at sector 139,264 or later. An explicit bench update may also open
+the header and payload range of slot A, slot B or the monitor package.
+Keep a verified host backup before writing unless the owner has explicitly
+released that card for erasure. See [storage rules](../goal.md) and
+[write admission](../sd-card.md#9-write-admission).
 
-Bench launches pass the approved Card Identification (CID) and capacity to the
+Write-approved bench launches pass the approved Card Identification (CID) and capacity to the
 OS. Scratch-card records must store the independently identified capacity in
 512-byte sectors because neither a partition length nor a backup sector count
 establishes full card capacity. During media recovery, if re-identification
@@ -127,7 +123,7 @@ faults, including overlap with loader close
 | Watchdog reset during file writes | Board on 3-3, two cuts | The volume recovered all synced bytes. The unsynced tail was absent. Recovery freed four orphan clusters after one cut. | `1796807437582117648-bbe6394c`, `1796807608969171821-563dcda0` |
 | Card slot plans, install, update and rollback | Host | The slot holds the image. Its inputs are files on FAT32. | [Boot slots](../boot-slots.md#install-update-and-rollback) |
 | Bench microSD boot-area writer | Board on 3-3 | Backed-up writes of helpers, the DRAM restore record and the first stage read back without mismatches. Sector zero stayed intact and FAT32 mounted. | [DRAM restore runbook](../board-runbooks/card-dram-restore.md), `1797798466874671417-8249fcea`, `1797798526215196210-c4feff35`, `1797800411330158132-96ddf06c` |
-| Autonomous power-on into a flagged stop-on-finish slot | Board on 3-3 | At first FEL contact after the power cycle, GP2 was `0x0c0240b1`, LAST `0x01115000`, FAULT zero and FAR `0x7d1c0955`. Port 3-1 passed boot-once and awaits a power cycle. | [Card boot design](../designs/card-boot.md#stage-4-autonomous-power-on), [`card-boot-stage4-power-up-3-3`](../evidence/card-fel-recovery.jsonl) |
+| Autonomous power-on into an earlier stop-on-finish slot format | Board on 3-3 | At first FEL contact after the power cycle, GP2 was `0x0c0240b1`, LAST `0x01115000`, FAULT zero and FAR `0x7d1c0955`. Port 3-1 passed boot-once and awaits a power cycle. | [Card boot design](../designs/card-boot.md#stage-4-autonomous-power-on), [`card-boot-stage4-power-up-3-3`](../evidence/card-fel-recovery.jsonl) |
 
 The [FAT model](../../checks/fat32-rw.c) checks pending writes through long
 filenames and 8.3 short aliases, including file creation inside an empty

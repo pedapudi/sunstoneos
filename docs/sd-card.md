@@ -1,8 +1,10 @@
 # The microSD card path
 
-This developer reference explains how SunstoneOS initializes, reads, writes, and recovers the microSD card on the Orange Pi Zero 3W (Allwinner A733). Every mechanism cites the source file and function that implements it, and every hardware measurement cites its entry identifier in `docs/evidence/storage.jsonl`. Current qualification status and open work live in [the storage status](status/storage.md).
-
-At Ultra High Speed I (UHS-I) SDR104 with 1.8 V signalling, both board ports (`3-1` and `3-3`) pass bit-exact reads at 150 MHz and 200 MHz. The scratch card on port 3-3 passes exact FAT32 writes and read-back at both clocks. On port 3-1, the standalone boot-area writer verified a replacement partition table at 50 MHz and 3.3 V, and the OS formatted the FAT32 volume at 200 MHz and 1.8 V. The [write policy](goal.md) requires a verified host backup before writing any card whose data must survive. Neither board has populated eMMC or UFS storage.
+The Orange Pi Zero 3W uses SMHC0 for microSD. Both boards passed SDR104 reads at
+150 and 200 MHz. [Storage status](status/storage.md) distinguishes the cards,
+write tests and boot paths. Before writing, keep a verified host backup unless
+the owner explicitly released that card for erasure. Even released cards need
+[boot recovery captures](boot-slots.md#owner-released-scratch-cards).
 
 ## 1. Hardware
 
@@ -46,7 +48,14 @@ The storage stack is split into five layers. Each layer has a single responsibil
 - **Core.** `sunxi_mmc.c:sunxi_mmc_poll` advances a non-blocking protocol state machine (`command_step` for a single command and `protocol` for multi-command sequences) in bounded steps. It owns no hardware directly and accesses registers strictly through `struct sunxi_mmc_ops`. It exposes its state (`SUNXI_MMC_IDENTIFY`, `READY`, `READING`, `WRITING`, `DONE`, `FAULT`) and a wait hint (`sunxi_mmc_wait_hint` for immediate poll, interrupt, or timer) so the caller can sleep cleanly.
 - **Platform.** `a733_mmc_platform.c` acquires clock, pin, and PMIC rail leases from OS providers, verifies invariants during open and restart (`running`), re-verifies leases and card presence before each transfer, and enforces absolute deadlines. Any failed check moves the platform to `RETAINED` (`fail_at`), keeping its leases locked and refusing all further work. Every register access passes through `a733_mmc_platform_native.c:a733_mmc_platform_native_address_selected`, which allows only SMHC0 registers used by the core and permits CMD25 and write-threshold writes only after a verified bounds object is bound (`a733_mmc_platform_native_bind_bounds`). Every OS image links this write path and controls write scope through the card write fence (section 9). Standalone read-only probes compile with `SUNXI_MMC_READ_ONLY`, omitting CMD25 completely (`checks/sd-read-only.py` verifies the linked binary).
 - **OS owner.** A single FreeRTOS task (`sd-owner` in `apps/os/sd_owner.c`) executes all card operations because the native register filter authorizes only the opening task. It serves a single-slot request mailbox holding one caller request at a time, sizing write pieces from its registered DMA descriptor span. Callers block on a task notification while the owner works. `large_sd.c:os_sd_open_owner_device` initializes and opens the platform, `os_sd_open_owner` enables interrupt completion, and `os_sd_close_owner` restores clocks, pins, and rails at shutdown.
-- **Owner startup and open.** Every OS image creates `sd-owner` at boot (`sd_owner.c:os_sd_start`, listed in `apps/os/os-services.h`), and the task sleeps on its notification with the card unpowered. On a card boot, the storage service (`apps/os/sd-file-region.h`) triggers the first open (`os_sd_card_open` -> `sd_owner.c:start`). All concurrent callers block on a sticky event-group bit (`publish_ready` and `wait_ready`) that is set once after storing the open outcome and never cleared, so unrelated notifications cannot end the wait and subsequent callers return immediately. The owner registers its own deadline slot and bounds every open step, while callers wait up to `OS_SD_OPEN_BOUND_US` (`apps/os/sd_hw.h`), which sums the PMIC wait, GIC mask and re-arm, two identifications, the reopen's one-sector read with recoveries, and the intermediate close.
+- **Owner startup and open.** `os_sd_start` creates `sd-owner` at boot. It waits
+  for the first card request before opening the controller. A card boot makes
+  that request during the storage worker's startup pass. The owner stores the
+  result before setting a persistent event bit. The main task first uses its
+  supervised OS wait and can fall back to the event bit. Other callers wait on
+  the bit directly. A timeout returns 0. See `wait_ready` in
+  [sd_owner.c](../apps/os/sd_owner.c) and the
+  [open and request bounds](designs/sd-owner-events.md).
 - **Main-task supervision and watchdog.** The OS supervisor (`apps/os/services.c`) stops renewing the hardware watchdog if the application's main task fails to report progress within its progress window (1 s by default, configurable via `ss_progress_window`). When the main task calls storage APIs, it waits inside its OS wait (`application.c:os_application_wait_unless` or `os_application_wait_ready`), telling the supervisor (`board_service_blocked_until`) it is legitimately waiting up to `OS_SD_OPEN_BOUND_US` or `request_bound_us` plus one window. Because requests live on the caller's stack until `sd-owner` finishes them, any hung request causes the main task to exceed its bound and triggers watchdog expiry one window later. Background tasks wait on notification index 1 without progress declarations.
 - **Request bounds.** Each read attempt budgets 100 ms of card access time plus wire transfer time at the active clock and bus width. Each DMA write budgets up to 500 ms busy time per block plus 500 ms after automatic CMD12. Once an OS shutdown begins, every active operation is capped at the shutdown deadline (`large_sd.c:sd_deadline`, `os_stop_deadline_us`). [SD Physical Layer Simplified Specification 9.10 §§4.6.2.1 and 4.6.2.2](https://www.sdcard.org/wp-content/themes/sdcard-org/dl.php?f=Part1PhysicalLayerSimplifiedSpecificationVer9.10Fin_20231201.pdf)
 
@@ -54,28 +63,37 @@ The storage stack is split into five layers. Each layer has a single responsibil
 
   `apps/os/sd_hw.h` computes watchdog wait bounds per request kind, sizing file reads from `OS_SD_READ_SECTORS` at the slowest admitted 3.3 V fallback clock (6.25 MHz), including sector-0 reads for fence requests and command/AU crossings for write runs. The default `storage-write-test` run budgets 803 ms per 4 MiB flush (from the port 3-1 p99 in section 11) plus identification, recovery, and supervision margin, totaling about 124 s worst case inside the board runner's default 180 s limit.
 - **Interrupt completion.** `large_sd.c:os_sd_irq` reads `MINTSTS`, accumulates bits for the core (`irq_taken`), writes them back to `RINTSTS` to acknowledge, and wakes `sd-owner`. `storage_wait.c:storage_wait_run` polls and sleeps on either the interrupt or a precise one-shot timer as directed by `sunxi_mmc_wait_hint`, using a recheck timer so a missed interrupt never hangs the owner.
-- **The storage service.** Every OS image links the core storage service (`apps/os/storage.c`, listed in `apps/os/os-services.h`). On a card boot it mounts the microSD FAT32 partition, and on a bench boot it mounts the runner-provided FAT32 image in DRAM through a RAM block device using the same FAT32 code.
 - **Diagnostics.** `ss_storage_diagnostic` and `ss_storage_mode` (`include/sunstone_storage.h`) expose the failure and bus-mode records documented in section 8.
 
 ### The storage service
 
-`apps/os/storage.c` owns the single mounted FAT32 volume in an OS image. Applications, SSH, shell commands, and radio configuration all serialize through its worker task queue, and no other component mounts or unmounts the volume.
+The [storage worker](../apps/os/storage.c) mounts the microSD partition on
+card boot or the runner's writable FAT32 image in DRAM on bench boot. If the
+card has no write fence, a clean volume can mount read-only. A dirty volume
+needs writes and a recovery bitmap to mount.
 
-- **Free-space reporting.** `ss_storage_space` reports total data-cluster capacity and FAT32 cluster size. The worker estimates `available_bytes` from the cached free-cluster count minus open writers' buffered bytes and pending reservations without touching the card. Because FSInfo counts can be stale, callers must check `available_known` and still handle out-of-space errors during writes. Read-only mounts report zero available bytes.
-- **Startup pass.** Before serving client requests, `storage_worker` runs five steps.
-  1. On a bench boot, attach the writable FAT32 volume in DRAM named by the boot contract (`os_boot`, `os_volume_memory`).
-  2. On a card boot, open the card via `os_sd_card_open`. The SD0 owner binds the write fence (section 9), making the volume writable when the fence succeeds (`os_sd_file_writable`) and read-only otherwise.
-  3. Probe and mount the FAT32 volume (`fwr_probe`, `fwr_mount`), performing dirty-volume recovery once if needed, then read `/sunstone/boot.txt` (or `/input/boot.txt` on bench) to start enabled device tasks (`os_device_tasks_start`).
-  4. When `SUNSTONE_RADIO` is enabled and the radio awaits card credentials, load every 260-byte file in `/sunstone/wifi` (`os_wifi_card_load`), wipe the worker stack buffer and volume cluster buffer after each read, overwrite the SD owner's read bounce buffer by reading the volume boot sector, load last-join and locale files, and signal `os_wifi_card_loaded` even if mounting failed so radio startup never blocks indefinitely. (SSH and console read `/sunstone/name` on demand through `os_storage_board_name`.)
-  5. Publish the startup outcome (`ss_storage_mounted` returns `2` for writable, `1` for read-only, or a negative error encoding the failing step and status).
-- **Client API.** Applications call `ss_storage_mounted`, `ss_storage_space`, `ss_file_open`, `ss_file_read`, `ss_file_write`, `ss_file_sync`, `ss_file_close`, `ss_file_stat`, `ss_file_fstat`, `ss_file_mkdir`, `ss_file_remove`, `ss_file_rmdir`, `ss_file_rename`, `ss_dir_open`, `ss_dir_read`, and `ss_dir_close` (`include/sunstone_storage.h`). SSH uses the same worker through its asynchronous file queue, synchronous wrapper, and `os_storage_exclusive` for login keys, while radio bring-up uses `os_storage_read_files`. Every call waits for the startup pass to finish first.
+The worker reads `/sunstone/boot.txt` (`/input/boot.txt` on the bench) before
+starting device tasks. If the mount fails, it starts them with the defaults.
+When the radio needs saved networks, the worker scans `/sunstone/wifi` for
+valid names and 260-byte records. It wipes the stack record after each read,
+clears the cluster buffer after the scan and requests a boot-sector read to
+overwrite the card's staging buffer. It also loads the last join and locale
+and releases the radio's wait even if the volume is absent.
+
+The worker then publishes the result. [`ss_storage_mounted`](../include/sunstone_storage.h)
+returns 2 for writable, 1 for read-only or a negative error. Applications, SSH,
+shell commands and radio settings share the worker's file queue.
+
+- **Free space.** `ss_storage_space` estimates space from cached free clusters
+  and outstanding reservations. Check `available_known` and handle a full
+  volume even when the estimate looks sufficient. Read-only mounts report zero.
 - **Write buffers.** Files open without prior capacity declaration. Readers allocate only a descriptor and path. A writer's flush buffer allocates from the heap at 4 KiB (`SS_FS_FIRST_BUFFER`) and doubles as buffered data approaches half capacity (`grow` in `drivers/storage/sunstone_fs.c`, keeping `fwr_service` from flushing small files before sync or close), capping at `SS_FILE_WRITE_BUFFER_BYTES` (16 MiB, covering one 4 MiB AU in flight plus 12 MiB behind it). Closing the file frees its buffer. Shutdown flush budgets (`retire_bound`) sum actual grown buffer sizes. The SD owner copies storage-service flushes into its DMA bounce buffer (`large_sd.c:hw_write_piece`), whereas direct block clients using `ss_card_open` can register a zero-copy write region.
-- **Clean checkpoint at idle.** Whenever the request queue empties with the volume dirty and zero open writers, `checkpoint_drained` calls `fwr_checkpoint` to write updated FSInfo and set the clean bit in both FATs (at most 3 sector writes). A volume left dirty by an earlier error stays dirty. Because deployed boards are frequently powered off without unmounting, checkpointing avoids slow dirty-mount recovery on the next boot, which must scan both FAT copies completely (15 MB on port 3-3's 31 GB card and 30 MB on port 3-1's 62 GB card, taking an estimated 0.22 to 0.5 s compared to about 5 ms for a clean mount). The trade-off is extra metadata writes between separate bursts. A settings replace (`os_storage_file_replace`) writes 14 sectors (adding 5 sectors per burst for dirty and clean flags), and closing then renaming in separate bursts writes 19 sectors. Opening directly with `SS_FILE_TRUNCATE` (`FWR_O_REPLACE`) replaces a file in one atomic burst at close. `checks/storage-service.c:clean_at_drain` tests this behavior.
+- **Clean checkpoint at idle.** When the queue drains with no open writer,
+  the worker checkpoints a dirty writable volume. This saves a recovery scan
+  at the next boot. With two FATs, a successful checkpoint writes FSInfo
+  and two clean flags. The next metadata change writes two dirty flags.
+  A failed checkpoint leaves recovery for the next mount.
 - **Shutdown.** The volume stays mounted for SSH and shell use after an application exits. Only a commanded OS stop retires the service (`storage_quiesce_step`, class `QUEUES`), closing admission, draining accepted requests, closing open handles, and unmounting cleanly before the `DEVICES` class closes SD0.
-- **Board evidence** (port 3-1, 2026-12-13, [evidence](evidence/storage.jsonl)). `apps/storage-check` increments a one-byte boot counter through the storage service in an image without radio or SSH, publishing its verdict in the result record that survives reset.
-  - Two FEL runs read 0 -> wrote 1 and read 1 -> wrote 2 (`1797185130068442806-8953b9bc`, `1797185185483863202-3170fd58`).
-  - Two boot-once card boots from slot B generation 10 read 2 -> wrote 3 and read 3 -> wrote 4, ending cleanly at the stop-on-finish record (GP2 `0x0c0240b1`, LAST `0x01115000`, FAULT 0) 28.4 s after reset (`1797185616036072184-6ee4023e`, `1797185663988924307-a897de27`).
-  - Two networked bench SSH runs mounted the same volume, uploading a 131,072-byte file via SFTP, downloading the counter written by the card boots, and verifying the upload unchanged after reset with `storage` status 2 (`1797185865806898023-19a42a09`, `1797185935167439789-01d9975f`).
 
 The SD core also implements eMMC identification (`SUNXI_MMC_EMMC`, CMD1 via `P_MMC_QUERY` and `P_MMC_OCR` in `sunxi_mmc.c:protocol`), exercised only in host models because neither board populates eMMC.
 
@@ -163,8 +181,14 @@ One CMD25 piece executes seven steps (`sunxi_mmc.c:command_step` and `protocol`)
 **Write guarantees.**
 
 - **Progress supervision.** Because OS writes allocate one IDMAC descriptor per 512-byte sector, completed descriptors minus FIFO occupancy provide a lower bound on bytes already transferred to the card. Each observed advance extends the main task's supervision wait by one busy interval plus wire time, while stop, CMD13 polling, and recovery carry their own bounds. Transfer completion still requires CMD13 confirmation ([A733 User Manual V1.00](../sources.lock.json), §§11.3.8.16, 11.3.8.19, 11.3.8.27).
-- **Success return.** `fwr_device.write` (and classified writes) return `1` only when the platform reaches `READY`, core error is `SUNXI_MMC_OK`, and `confirmed_blocks` equals the requested count (`large_sd.c:hw_write_piece`), meaning CMD25, automatic CMD12, DAT0 release, and CMD13 transfer-ready all passed. Sectors are sent in ascending order, so a power cut mid-piece leaves at most a prefix programmed.
-- **Failure return.** On a recoverable error, the owner retries the exact same sectors and buffer after restarting identification within the same bounds (section 7). Returning `0` means retries are exhausted or the platform is retained, leaving the piece's sectors in an unknown state.
+- **Completion.** The SD owner's plain `fwr_device.write` always refuses the
+  request. FAT32 uses classified writes or asynchronous write-behind
+  ([sd_owner.c](../apps/os/sd_owner.c)). `hw_write_piece` requires all blocks
+  confirmed, no controller error and CMD13 transfer-ready after DAT0 release.
+- **Failure.** A recoverable transfer can retry the same buffer and sectors
+  after re-identification. If a command failed after issue, the affected
+  sectors may have changed. Ascending transfer order alone cannot establish
+  which sectors persist after a power cut.
 - **Bounds enforcement.** The register filter rejects any CMD25 whose sector range extends outside the verified bounds object (`a733_storage_bounds_cmd25_ok`).
 
 ## 7. Errors and recovery
@@ -220,44 +244,83 @@ For stage 6 (`a733_mmc_platform_init_report`), bits 31:0 of detail hold the fail
 
 ## 9. Write admission
 
-No write command can leave SMHC0 until a verified **bounds blob** is bound to the native register filter, naming the target card's CID and admitted sector ranges. OS images derive that blob directly from the live card's CID, MBR, and ACMD13 AU (`include/a733_storage_fence.h`, `drivers/storage/a733_storage_fence.c`), admitting only the FAT32 partition starting at or after sector 139,264 plus one temporary boot-update window when opened. Standalone write probes instead accept a coordinator-approved bounds blob verified by `tools/storage_bounds.py:admit` and re-verified on the card.
+Before SMHC0 can issue a write, the native register filter needs verified
+bounds for the card identity (CID) and sector ranges. The
+[OS fence](../drivers/storage/a733_storage_fence.c) requires a single FAT32
+partition in the master boot record (MBR) starting at sector 139,264 or later.
+The OS always excludes sector 0 and the first stage to preserve FEL recovery.
 
-- **Bench block-device access.** On a card boot, the storage service owns the card exclusively, so `ss_card_open` returns `-EBUSY`. On a bench boot, the OS volume lives in DRAM, allowing one application to open the microSD card directly with `ss_card_open` (`include/sunstone_storage.h`, `apps/os/sd_owner.c`). All writes still pass the write fence. Calling `ss_card_boot_begin(target, first, sectors)` temporarily adds the header sector and payload range of Slot A, Slot B, or the TOC1 monitor package (32,800..40,959) until `ss_card_boot_end`. Sector 0 and the first stage (16..497) are never writable from the OS so the FEL recovery gate remains intact. The board runner admits an OS image linking `ss_card_open` only with `--storage-write` on the port's listed scratch card with a coordinator approval record, and requires `boot_area: true` plus a registered restore point whenever `ss_card_boot_begin` is linked (`tools/storage_bounds.py:admit_os`). `apps/card-install` uses this path for [bench installation](boot-slots.md#on-the-bench), and `apps/storage-write-test` uses it to benchmark and format the partition.
-- **Bounds blob structure** (`include/a733_storage_bounds.h`, `drivers/storage/a733_storage_bounds.c`). Contains an 8-byte magic, 32-bit write-range and backup-range counts, a 32-byte SHA-256 digest, little-endian `(first_sector, sector_count)` 64-bit pairs, and the card's 16-byte CID. The owner copies the blob into private RAM, re-hashes it on every `allows()` check (`a733_storage_bounds_intact`), and rejects any CID mismatch (stage 25).
-- **Restore-point blobs (`SSBW0003`).** Used for valuable cards and boot-area probes. The digest covers the listed backup sectors captured beforehand by `apps/sd-backup-probe`. Before binding writes, `a733_storage_bounds_verify` re-reads every backup sector in ascending order and requires an exact SHA-256 match so the host backup can undo the run. A card's first full capture is registered permanently in `restore-points.json` keyed by CID and port (`tools/storage_bounds.py:register_restore_point`).
-- **Scratch-card and fence blobs (`SSBW0004`).** Listed scratch cards hold disposable data and are registered by CID, port, exact sector capacity, and FAT32 partition in `scratch-cards.json` with one standing approval record (`storage-card-<cid>.json`). Version 4 blobs hold write ranges, zero backup ranges, and a zero digest, skipping backup verification while keeping strict CID and range enforcement in the register filter.
+- **Card boot.** The storage worker owns the card. `ss_card_open` returns
+  `-EBUSY`. The worker can write only inside the admitted FAT32 partition.
+- **Bench boot.** One direct client can open the card. When the application
+  links `ss_card_open`, [runner admission](../tools/storage_bounds.py) requires
+  `--storage-write`, a scratch card listed for the port, and coordinator
+  approval for that CID and port. The bench contract carries the approved CID
+  and independently identified capacity in 512-byte sectors. The owner checks
+  both before allowing writes and rechecks after recovery. An identity change
+  retires the session. A successful `ss_card_open` returns 2 for writable or
+  1 for read-only. For a read-only bench test without write approval, use
+  [`ss_card_open_read_only`](../include/sunstone_storage.h).
+- **Boot update.** Linking `ss_card_boot_begin` also requires `boot_area: true`
+  and a registered restore point. Until `ss_card_boot_end`, the fence adds
+  one target's header sector and payload range for slot A, slot B or the TOC1
+  monitor package. See [bench installation](boot-slots.md#on-the-bench).
+- **Backup verification.** [Version 3 bounds](../drivers/storage/a733_storage_bounds.c)
+  (`SSBW0003`) require a fresh read of the backup sectors and a matching
+  SHA-256 digest before binding writes. The OS builds version 4 bounds
+  (`SSBW0004`) with no backup ranges. CID and range checks still apply.
+  The [preservation rules](goal.md) govern backups independently.
 
-  To reset or format a scratch card's FAT32 partition, run `apps/storage-write-test` in mode 9 (`apps/storage-write-test/main.c:format_partition`). With bytes 16..31 zero, mode 9 zeroes both FATs and the root cluster, initializes FAT entries 0 through 2, and rewrites FSInfo and the volume label in place. With a nonzero `(first, count)` pair from `host.format_input(first, count)`, mode 9 formats a fresh FAT32 volume inside that exact sub-range of the MBR partition (requiring at least 65,525 clusters, matching `mkfs.fat -F 32 -s 32 -R 32 -h first`, with 32 sectors per cluster, FSInfo at sector 1, backup boot at 6, and backup FSInfo at 7). It expands the reserved area beyond 32 sectors so the data area begins on an AU boundary reported by ACMD13 (defaulting to 4 MiB if unknown), enabling AU-aligned file runs (`fat32_rw.c`, `align_ok`). Older volumes formatted before this alignment rule started their data areas off AU boundaries (sector 198,852 on the former 3-1 card and 169,040 on port 3-3). Mode 9 writes FATs and root cluster first, backup sectors next, and the primary boot sector last, then mounts and unmounts the new volume without altering the MBR. Both ports have scratch cards assigned. The [replacement card on 3-1](status/storage.md) holds both boot slots with ordinary write approval limited to FAT32, and records from the [former 3-1 card](designs/card-boot.md#port-3-1s-card) do not apply to it.
+  **Mode 9 destroys the contents of the selected FAT32 volume.** Use it only
+  for an approved scratch format. With zero range fields, the
+  [formatter](../apps/storage-write-test/main.c) keeps the existing geometry,
+  clears the FATs and root directory and updates the volume label and FSInfo.
+  `host.format_input(first, count)` instead creates a volume within the MBR
+  partition, with 32 sectors per cluster and at least 65,525 clusters. It aligns
+  the data area to the card's allocation unit (4 MiB if unknown). It writes the
+  primary boot sector last and checks mount and unmount. The MBR stays intact.
+  The replacement card on 3-1 has an 8 MiB unit. Ordinary write approval
+  covers only FAT32 and follows the card's identity.
+
 - **Boot area and MBR writes.** The [standalone boot-area writer probe](../apps/sd-boot-write-probe/README.md) verifies CID and the SHA-256 of sectors `0:1` and `16:496` before binding a single write range. Boot extents need standing `boot_area` approval, while replacing the MBR requires [separate per-image wipe approval](../apps/sd-boot-write-probe/README.md#repartitioning-disposable-media).
-- **Bench write proof.** On a bench launch, the runner embeds the scratch card's approved CID and independently identified `sectors` capacity into `struct a733_smp_contract.bench_sd_write`. The SD owner verifies this identity before building the fence and again after every re-identification during recovery, retiring the session if the card identity changes or recovery fails.
-- **Read-only open.** Without matching bench approval or a valid fence, `ss_card_open` returns `1` with a read-only `struct fwr_device` that can mount clean FAT32 volumes and refuses dirty-volume recovery.
 - **FAT32 write guard.** Regardless of bounds, `fat32_rw.c:guard` allows writes only to both FATs, FSInfo, and the data area at or above any configured `write_floor`.
 
 ## 10. The FAT32 layer
 
 `drivers/storage/fat32_rw.c` implements a single-threaded FAT32 write service for 512-byte sectors (calls do not nest). Writers can overwrite existing bytes up to file end and append extensions, while `SS_FILE_APPEND` descriptors always write at file end.
 
-An in-place overwrite (`fwr_overwrite`, exposed via `ss_write` and `ss_file_write`) can survive a power loss partway through while keeping the FAT chain and file size intact. Reads on the same read-write descriptor see buffered edits immediately. For atomic whole-file replacement via a single directory-entry commit, open with `SS_FILE_TRUNCATE` (`FWR_O_REPLACE`) and sync or close. `ss_write_nowait` (`include/sunstone_fs.h`) copies appended bytes into RAM without touching the card and returns `-ENOTSUP` away from file end.
+Reads on a read-write descriptor see buffered edits. For whole-file
+replacement, open with `SS_FILE_TRUNCATE` (`FWR_O_REPLACE`) and sync or close.
+[`ss_write_nowait`](../include/sunstone_fs.h) buffers appends in RAM and
+returns `-ENOTSUP` away from file end.
 
 `sunstone_fs.c` allocates file descriptors and saved paths on open, assigning write buffers from an optional caller pool first and falling back to the heap. FAT32 stores long filenames in directory entry sets supporting up to 255 16-bit characters per path component ([Microsoft FAT Specification, August 2005, page 33](https://academy.cba.mit.edu/classes/networking_communications/SD/FAT.pdf#page=33)), and the SDK accepts ASCII paths component by component. Pending cluster reservations use one record per contiguous run (`struct fwr_run`), rolling back new claims cleanly on failure. Multi-sector directory appends write the new end marker and trailing sectors before publishing the entry set over the old end marker, and dirty-mount recovery clears any entries left past the end marker after an interrupted append.
 
-**Crash-safe write ordering.** For appends and replacements, `fwr_write` buffers data in RAM without card I/O. The service flushes data in runs aligned to card AU boundaries (read via ACMD13, 4 MiB on port 3-3 and 8 MiB on the 3-1 replacement) to minimize flash write amplification (`fat32_rw.c:flush_data`, `flush_unit`, `dev_write`). Clusters are reserved in RAM ahead of time (`reserve`, `ensure_reserved`), leaving the on-card FAT unchanged until sync. `fwr_sync` writes five steps in strict dependency order.
+**Append and replacement ordering.** `fwr_write` buffers new data in RAM.
+`fwr_service` can write it behind the caller, one run at a time, up to the
+next allocation-unit boundary or ring wrap. In
+[`sync_transaction`](../drivers/storage/fat32_rw.c), sync finishes data
+writes before publishing the new file size.
 
-1. **Dirty flag.** Before the first metadata write of a session, clear bit 27 of `FAT[1]` in FAT 1 and then FAT 2 (`set_flag`, `begin_meta`).
-2. **Data sectors.** Flush sector-padded payload into reserved clusters (`flush_data`). Because those clusters are still free in the FAT, a power cut here loses only unsynced data.
-3. **FAT chain.** Write new cluster entries to FAT 1 then FAT 2, and write the linking entry from the file's old tail cluster to the first new cluster last (`chain_new`). Until that final link lands, the new chain is unreachable.
-4. **Directory entry.** Update file size and first cluster in a single sector write (`entry_create`, `entry_update`, or `publish_replace`), which commits the sync.
-5. **FSInfo and clean flag.** Written only during `fwr_checkpoint` and `fwr_unmount`, updating free counts and next-free hint and then setting the clean bit in FAT 2 followed by FAT 1. Because mount checks FAT 1, marking FAT 1 dirty first and clean last guarantees any interrupted metadata session triggers recovery.
+1. `flush_data` drains pending data. New clusters are still reserved in RAM.
+2. Before the first metadata change, `begin_meta` marks FAT 1 dirty, then FAT 2
+   when present. `chain_new` writes new entries before linking the old tail.
+3. The directory entry publishes the first cluster and size. A replacement
+   frees the old chain only after this update.
 
-**Call durability guarantees.**
+Close syncs the file and releases it. Checkpoint or unmount updates FSInfo
+and marks the volume clean, writing FAT 1 last because mount checks that copy.
+Recovery can reclaim unreachable clusters or trim a chain to the recorded size.
+This reasoning assumes ordered persistence and atomic sector writes. Appending
+to a partially filled sector rewrites its existing bytes too. An in-place
+overwrite can leave a mixture of old and new data.
 
-- **`fwr_write`** buffers bytes in RAM only.
-- **`fwr_service`** flushes aligned data into reserved clusters. On the SD owner's device, it uses asynchronous write-behind (`write_start` and `write_status`), keeping at most one run in flight up to the next AU boundary or ring wrap so the producer keeps filling the ring while the card programs. `settle` waits for any in-flight run before metadata writes, sync, or close.
-- **`fwr_sync`** guarantees all written bytes, both FAT copies, and the updated directory entry are on the card, leaving the volume dirty until checkpoint or unmount.
-- **`fwr_close`** syncs and releases the file. `fwr_checkpoint` and `fwr_unmount` write FSInfo and mark the volume clean unless a prior metadata write failed.
-- **Power-loss outcome.** During an append or replacement, every durable step commits in one sector write only after its prerequisites finish. If a cut occurs before step 3, the old file stands untouched. If a cut occurs during step 3 or before step 4, the directory entry still shows the old size and recovery reclaims the unreachable or excess clusters. The only sector rewritten in place during an append is a partial trailing sector when the previous synced size was not a 512-byte multiple, which relies on single-sector write atomicity. Unsynced bytes never appear torn because size updates only after data lands. `apps/storage-fs-test/qualify.c` (`sfq_cut_writer`, `sfq_cut_check`) tests this by appending a durability marker to a second file only after `fsync` returns.
-
-**Board power-cut evidence (port 3-3, runs `1796807350705575882-ab6a07e0` through `1796807608969171821-563dcda0`).** Streaming writes with `fsync` every 1 MiB (run 1) and 64 KiB (run 2) ran until watchdog reset returned the board to FEL. The following boot mounted dirty with recovery, found all 33 markers (33 MiB) and 104 markers (6.5 MiB) intact with zero corrupted bytes, verified the data file length matched the last marker, reclaimed 4 orphan clusters after the 64 KiB cut (which fell between chain write and directory commit), and accepted new writes. The host model sweeps cuts across every 13th sector write (`checks/storage-fs-qualify.py`) and catches a mutant that writes the marker before `fsync`.
+**Reset evidence.** The [cut test](../apps/storage-fs-test/qualify.c) closes
+and reopens the data file before writing a size marker to a second file.
+After two watchdog resets on 3-3, the recovered files matched the last marker
+and every byte verified. One recovery freed four clusters. The
+[records](evidence/storage.jsonl) (`1796807437582117648-bbe6394c` and
+`1796807608969171821-563dcda0`) leave physical power loss untested.
 
 **Mount recovery (`fat32_rw.c:recover`).** `fwr_mount` validates the boot sector (512-byte sectors, power-of-two cluster size, 1 or 2 FATs, at least 65,525 clusters, valid `FAT[0]` and `FAT[1]`). If the clean bit is clear, mount returns `FWR_NEEDS_RECOVERY` when no recovery bitmap is supplied, or runs depth-first tree recovery up to 256 directories deep (both OS and bench image builder enforce that 256-level depth cap, and the builder reserves short names before aliases so long and short names always resolve identically). Recovery marks reachable clusters in the bitmap, trims chains longer than file size (`mark_chain`), clamps sizes exceeding their chain (`entry_fix`), resets empty-chain files to zero, deletes invalid directories, finishes interrupted renames (removing the tagged source if its twin exists or clearing the tag otherwise), frees unclaimed clusters, mirrors FAT 1 to FAT 2, rebuilds FSInfo free counts and next-free hint, and marks the volume clean. On port 3-1, cutting a run mid-flush recovered a 40 MiB file while writing 1,536 bytes of metadata (`1793635810117434075-86ece323`, `1793636210564944400-a065537e`).
 
@@ -283,7 +346,9 @@ Size write buffers to hold one flush AU plus the producer rate multiplied by the
 
 - **Bus vs media rates.** Four-bit SDR104 wire bandwidth is 75 MB/s at 150 MHz and 100 MB/s at 200 MHz (the nominal CSD rate in SD Physical Layer 9.10 §5.3.3). Card speed classes bound minimum sequential write rates and specify no peak read rate. The port 3-3 scratch card sustained 12.3 to 15.3 MB/s writing at 150 MHz, and verified integrity at 8 MB/s offered load at 200 MHz.
 - **Qualified board targets.** Port 3-3 is qualified for SDR104 FAT32 reads and writes at 150 MHz and 200 MHz. Port 3-1 passed SDR104 reads at both clocks, 200 MHz FAT32 formatting, and verified 64 KiB file creation and read-back across reset (`status/storage.md`).
-- **Concurrency model.** The OS storage service (`apps/os/storage.c`) already serializes file requests from multiple tasks (applications, SSH, shell, and radio) through its worker queue. By contrast, the lower-level `sd-owner` mailbox holds one request at a time (`sd_owner.c:post` refuses concurrent submissions) and direct callers of `fat32_rw.c` or `sunstone_fs.c` have no internal mutex. Any application opening the card directly with `ss_card_open` must serialize access on one task. Supporting multiple concurrent direct callers remains open work requiring a priority-inheriting volume mutex in `sunstone_fs.c`, a FIFO request queue in `sd_owner.c`, quiesce drain of queued requests, and host contention tests.
+- **Concurrency.** The storage worker serializes file API requests. Direct
+  clients must serialize access themselves. The SD owner's single mailbox
+  can refuse concurrent submissions.
 - **Multi-waiter owner startup.** Single-client owner startup and bounded requests passed on port 3-3 (`1796717516668170210-162af04e`). Multi-waiter open fan-out and mailbox contention refusal are currently covered by host and QEMU tests (`checks/event-sd.py` cases 12–14).
 - **Not implemented.** DDR50, GPT partition tables, multiple simultaneous volumes, physical card power-cycling, and using the controller's busy-clear interrupt in place of the DAT0 backoff timer.
 
@@ -305,28 +370,16 @@ Size write buffers to hold one flush AU plus the producer rate multiplied by the
 
 Use the [landing tool](landing.md#integration-evidence) to select the full check set for an integrated change.
 
-**Building an OS test image.** Configure with `tools/configure.py` (which resolves the AArch64 Clang 21 toolchain and pinned dependencies from `checks/image_dependencies.py`, see [docs/os-image.md](os-image.md)), pass `-DSUNSTONE_A733_OS=ON -DSUNSTONE_APPLICATION=storage-write-test`, and build target `sunstone-a733-os-storage-write-test` to produce `sunstone-a733-os-storage-write-test.elf`.
+**Device checks.** Follow the [image build](os-image.md) and
+[board runner](board-runner.md) procedures. Choose the application for the
+storage path under test.
 
-**Testing the SDK file API on the board.** Build `apps/storage-fs-test` with `-DSUNSTONE_A733_OS=ON -DSUNSTONE_APPLICATION=storage-fs-test`. It exercises the storage service (`ss_file_*`) using the same qualification suite (`qualify.c`) that `checks/storage-fs-qualify.py` runs on a host card model. The input filename selects the mode in `apps/storage-fs-test/main.c`, using `/input/functional` (mode 1, functional checks plus unpaced and paced throughput), `/input/cut-write` (mode 2, streams with periodic `fsync` and markers until reset), `/input/cut-check` (mode 3, verifies recovery after a cut), `/input/limits` (mode 4, nine concurrent open files and a 278-byte path), or `/input/paced` (mode 5, 8 MB/s paced writes including 1,003-byte unaligned records verified with 1,000,003-byte reads). `apps/storage-fs-test/host.py` decodes its 2,048-byte result. (By contrast, direct block tests such as `apps/storage-write-test` and `apps/card-install` acquire a DMA flush buffer via `ss_memory_acquire` and pass it to `ss_card_open`, which registers it in `large_sd.c:hw_set_write_region`.)
-
-**Worked example for a scratch-card board run (port 3-3).** This workflow formats the scratch FAT32 partition, creates the 512 MiB test file, and verifies every byte.
-
-1. *State the prediction first.* Write the expected outcome before submitting (for mode 9 format, expecting `status 0`, `written_bytes 15,286,272`, SDR104 at 150 MHz or 200 MHz, zero restarts, zero faults) together with a `--reference` heading anchor.
-2. *Prepare `/input/mode`.* No bounds blob input is needed for an OS image because `sd-owner` builds the write fence from the live MBR and the runner supplies the approved card identity from `scratch-cards.json` (`tools/storage_bounds.py:admit_os`).
-
-   ```python
-   import sys
-   sys.path[:0] = ['apps/storage-write-test']
-   import host
-   open('mode9.bin', 'wb').write(host.mode_input(9))  # 9 format, 0 create 512 MiB file, 3 verify it
-   ```
-3. *Run host pre-flight checks.* Validate runner admission offline before queueing hardware access.
-
-   ```sh
-   python3 tools/board.py check --kind cpu-return --port 3-3 --storage-write \
-       --input mode=mode9.bin --state STATE --evidence DIR sunstone-a733-os-storage-write-test.elf
-   ```
-4. *Submit the run.* Submit with the same flags plus `--worker NAME --no-wait --reference docs/sd-card.md#6-write-protocol --hypothesis "…"`. Admission requires the coordinator's `scratch-cards.json` entry and `storage-card-<cid>.json` approval record.
-5. *Decode the result.* On normal return, decode `run/output.bin` with `host.decode(open('run/output.bin', 'rb').read()[:512])` and check `host.failures(...)`. On a watchdog reset (no `output.bin`), decode `first_failure.value` and `aux` from `run/result.json` using the tables in section 8.
-6. *Record evidence.* Add the entry with `tools/evidence.py add ENTRY --subsystem storage --verdict … --prediction … --conclusion … --measure …`, then verify with `tools/evidence.py validate`.
-7. *Create and verify the file.* Repeat with `mode_input(0)` to write the 512 MiB file and `mode_input(3)` to verify all 512 MiB. Rerunning mode 9 resets the scratch partition after any failed or interrupted test.
+- [storage-fs-test](../apps/storage-fs-test/main.c) exercises the mounted
+  file API. On a bench boot that volume is in DRAM. The input filename
+  selects functional, paced, file-limit or reset checks.
+- [storage-write-test](../apps/storage-write-test/host.py) opens the physical
+  card on a bench boot. Use `mode_input(0)` to create the 512 MiB test file
+  and `mode_input(3)` in a separate run to check its size and every byte.
+  Both runs require the approved scratch card and `--storage-write`.
+  Preserve failure evidence before recovery. Formatting is a separate
+  destructive operation ([write admission](#9-write-admission)).
