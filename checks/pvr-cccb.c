@@ -164,6 +164,13 @@ static void pressure_cases(void)
     assert(pvr_ccb_poll(&queue,++now)==PVR_CCB_OK);
     for(unsigned i=0;i<127;++i) {uint32_t v;assert(pvr_ccb_collect(&queue,tokens[i],&v)==PVR_CCB_OK && v==1);}
     finish();assert(kicks==1 && writes==before);
+    setup();begin(24);until(PVR_CCCB_SUBMIT);
+    assert(client.cursor!=client.write && pvr_cccb_poll_until(&client,now)==PVR_CCCB_EXPIRED);
+    assert(client.phase==PVR_CCCB_IDLE && client.cursor==client.write && !kicks && !queue.host_write);
+    begin(24);until(PVR_CCCB_SUBMIT);
+    assert(pvr_cccb_poll_until(&client,now+1)==PVR_CCCB_AGAIN && kicks==1);
+    assert(pvr_ccb_poll(&queue,++now)==PVR_CCB_OK);
+    assert(pvr_cccb_poll_until(&client,now)==PVR_CCCB_OK && client.write==64);
     setup();hold_return=1;begin(24);until(PVR_CCCB_WAIT);
     assert(tick()==PVR_CCCB_AGAIN && client.phase==PVR_CCCB_WAIT && kicks==1);
     put(qmem[2],1);finish();assert(kicks==1 && client.status==1);

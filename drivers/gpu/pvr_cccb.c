@@ -93,16 +93,6 @@ static enum pvr_cccb_result fail(struct pvr_cccb *s, unsigned error)
     s->error=error; s->phase=PVR_CCCB_FAILED;
     (void)pvr_ccb_abort(s->queue); return PVR_CCCB_FAULT;
 }
-static int clock_now(struct pvr_cccb *s, uint64_t *now)
-{
-    if (s->ops.now(s->context,now)!=1) { fail(s,PVR_CCCB_IO); return 0; }
-    if (*now<s->last_now || *now<s->queue->last_now) {
-        fail(s,PVR_CCCB_CLOCK); return 0;
-    }
-    s->last_now=*now;
-    if (*now>=s->deadline) { fail(s,PVR_CCCB_TIMEOUT); return 0; }
-    return 1;
-}
 static int read32(struct pvr_cccb *s, uint32_t off, uint32_t *value)
 {
     unsigned char b[4];
@@ -280,7 +270,23 @@ enum pvr_cccb_result pvr_cccb_try_kick_pair(struct pvr_cccb *g,struct pvr_cccb *
     return PVR_CCCB_OK;
 }
 
+static enum pvr_cccb_result clock_now(struct pvr_cccb *s, uint64_t *now, uint64_t not_after)
+{
+    if (s->ops.now(s->context,now)!=1) return fail(s,PVR_CCCB_IO);
+    if (*now<s->last_now || *now<s->queue->last_now) return fail(s,PVR_CCCB_CLOCK);
+    s->last_now=*now;
+    if (not_after && *now>=not_after && s->phase>=PVR_CCCB_SPACE && s->phase<=PVR_CCCB_SUBMIT) {
+        discard_staged(s);
+        return PVR_CCCB_EXPIRED;
+    }
+    if (*now>=s->deadline) return fail(s,PVR_CCCB_TIMEOUT);
+    return PVR_CCCB_OK;
+}
+
 enum pvr_cccb_result pvr_cccb_poll(struct pvr_cccb *s)
+{ return pvr_cccb_poll_until(s,0); }
+
+enum pvr_cccb_result pvr_cccb_poll_until(struct pvr_cccb *s, uint64_t not_after)
 {
     if (!s) return PVR_CCCB_INVALID;
     if (s->phase==PVR_CCCB_FAILED) return PVR_CCCB_FAULT;
@@ -292,7 +298,8 @@ enum pvr_cccb_result pvr_cccb_poll(struct pvr_cccb *s)
          !(s->phase==PVR_CCCB_FORMAT && s->queue->phase==PVR_CCB_PREPARED)))
         return fail(s,PVR_CCCB_QUEUE);
     uint64_t now;
-    if (!clock_now(s,&now)) return PVR_CCCB_FAULT;
+    enum pvr_cccb_result result=clock_now(s,&now,not_after);
+    if (result!=PVR_CCCB_OK) return result;
     switch (s->phase) {
     case PVR_CCCB_FORMAT: {
         unsigned char control[PVR_CCCB_CONTROL_BYTES]={0};
@@ -331,7 +338,8 @@ enum pvr_cccb_result pvr_cccb_poll(struct pvr_cccb *s)
     }
     default: return PVR_CCCB_INVALID;
     }
-    if (!clock_now(s,&now)) return PVR_CCCB_FAULT;
+    result=clock_now(s,&now,not_after);
+    if (result!=PVR_CCCB_OK) return result;
     return s->phase==PVR_CCCB_IDLE ? PVR_CCCB_OK : PVR_CCCB_AGAIN;
 }
 enum pvr_cccb_result pvr_cccb_abort(struct pvr_cccb *s)

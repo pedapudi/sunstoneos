@@ -1071,22 +1071,18 @@ int pvr_compute_queue_publish(struct pvr_compute_queue *q)
 static int drive_to_kick(struct pvr_compute_queue *q)
 {
     while (q->client.phase >= PVR_CCCB_SPACE && q->client.phase <= PVR_CCCB_SUBMIT) {
-        if (q->job.not_after_us) {
-            uint64_t now;
-            if (pvr_gpu_service_now(q->service, &now) != 1) return fault(q, GPU_QUEUE_SERVICE);
-            if (now >= q->job.not_after_us) {
-                q->client.phase = PVR_CCCB_IDLE; q->client.cursor = q->client.write;
-                struct pvr_compute_queue_client_view v;
-                if (!pvr_compute_queue_client_view(q, q->active_client, &v)) return fault(q, GPU_QUEUE_SERVICE);
-                atomic_store(v.sequence, q->previous_sequence);
-                q->timeline_serial = q->timeline_previous; q->phase = PVR_COMPUTE_QUEUE_READY;
-                atomic_store(v.slot_state, PVR_COMPUTE_QUEUE_IDLE);
-                os_accel_compute_event(&q->observations, OS_ACCEL_CANCEL, 0);
-                return post(q, q->job.sequence, GPU_QUEUE_REFUSED, GPU_QUEUE_DEADLINE, 0);
-            }
-        }
         uint32_t phase = q->client.phase, cursor = q->client.cursor, index = q->client.index;
-        enum pvr_cccb_result r = pvr_cccb_poll(&q->client);
+        enum pvr_cccb_result r = q->job.not_after_us ?
+            pvr_cccb_poll_until(&q->client, q->job.not_after_us) : pvr_cccb_poll(&q->client);
+        if (r == PVR_CCCB_EXPIRED) {
+            struct pvr_compute_queue_client_view v;
+            if (!pvr_compute_queue_client_view(q, q->active_client, &v)) return fault(q, GPU_QUEUE_SERVICE);
+            atomic_store(v.sequence, q->previous_sequence);
+            q->timeline_serial = q->timeline_previous; q->phase = PVR_COMPUTE_QUEUE_READY;
+            atomic_store(v.slot_state, PVR_COMPUTE_QUEUE_IDLE);
+            os_accel_compute_event(&q->observations, OS_ACCEL_CANCEL, 0);
+            return post(q, q->job.sequence, GPU_QUEUE_REFUSED, GPU_QUEUE_DEADLINE, 0);
+        }
         if (r == PVR_CCCB_FAULT || r == PVR_CCCB_INVALID)
             return fault(q, q->client.error == PVR_CCCB_TIMEOUT ? GPU_QUEUE_HANG : GPU_QUEUE_SERVICE);
         if (q->client.phase == phase && q->client.cursor == cursor && q->client.index == index) break;

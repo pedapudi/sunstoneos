@@ -15,7 +15,7 @@ enum pvr_cccb_phase { PVR_CCCB_NEW, PVR_CCCB_FORMAT, PVR_CCCB_IDLE,
     PVR_CCCB_SPACE, PVR_CCCB_WRITE, PVR_CCCB_PUBLISH, PVR_CCCB_SUBMIT,
     PVR_CCCB_WAIT, PVR_CCCB_FAILED, PVR_CCCB_STAGED, PVR_CCCB_BATCH };
 enum pvr_cccb_result { PVR_CCCB_OK, PVR_CCCB_AGAIN, PVR_CCCB_INVALID,
-    PVR_CCCB_FAULT };
+    PVR_CCCB_FAULT, PVR_CCCB_EXPIRED };
 enum pvr_cccb_error { PVR_CCCB_NO_ERROR, PVR_CCCB_IO, PVR_CCCB_CLOCK,
     PVR_CCCB_TIMEOUT, PVR_CCCB_QUEUE, PVR_CCCB_CURSOR, PVR_CCCB_COMMAND };
 
@@ -116,5 +116,9 @@ enum pvr_cccb_result pvr_cccb_try_kick_pair(struct pvr_cccb *geometry,struct pvr
  * IDLE and FAILED polls do not call callbacks. No allocation, reset or retry.
  */
 enum pvr_cccb_result pvr_cccb_poll(struct pvr_cccb *);
+/* As poll, with an optional exclusive KICK cutoff. EXPIRED discards the
+ * unpublished tail and returns the ring to IDLE. Once submitted, the
+ * transport deadline alone governs acceptance. */
+enum pvr_cccb_result pvr_cccb_poll_until(struct pvr_cccb *, uint64_t not_after_us);
 enum pvr_cccb_result pvr_cccb_abort(struct pvr_cccb *);
 #endif
