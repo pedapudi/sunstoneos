@@ -196,6 +196,7 @@ static int attach_create(struct pvr_compute_queue *q, const struct gpu_queue_con
 {
     struct pvr_compute_attach *a = &q->attach;
     if (!q->service->config.compute_heap || !q->service->config.job_irq_ack) return GPU_QUEUE_REFUSED;
+    if (atomic_load(&q->close_pending)) return GPU_QUEUE_BUSY;
     struct qwait w = qwait_ticks(ticks);
     if (atomic_load(&a->phase) != PVR_COMPUTE_ATTACH_IDLE && a->destroy_generation) return GPU_QUEUE_BUSY;
     if (atomic_load(&a->phase) == PVR_COMPUTE_ATTACH_IDLE) {
@@ -809,6 +810,11 @@ static int lifetime_run(struct gpu_queue_context c, struct qwait w, unsigned ope
         return GPU_QUEUE_REFUSED;
     if (atomic_load(&q->lost)) return GPU_QUEUE_FAULT;
     if (atomic_load(&q->final_close)) return GPU_QUEUE_PARKED;
+    /* Only the primary map survives a firmware stop. Give the owner a
+     * chance to finish and destroy its other contexts before sealing it. */
+    if (operation == PVR_GPU_SERVICE_CLOSE &&
+        (atomic_load(&q->attach.phase) != PVR_COMPUTE_ATTACH_IDLE || pvr_compute_queue_next(q)))
+        return GPU_QUEUE_BUSY;
     unsigned transition = atomic_load(&q->close_pending);
     if (transition && (transition & 255u) != operation + 1) return GPU_QUEUE_BUSY;
     atomic_store(&q->close_pending, transition ? transition : operation + 1);

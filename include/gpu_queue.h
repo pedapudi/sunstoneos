@@ -288,8 +288,10 @@ uint64_t gpu_queue_last_wake_counter(struct gpu_queue_context);
  * until isolation establishes a collectible fault record. */
 int gpu_queue_wait(struct gpu_queue_context, struct gpu_queue_record *, uint32_t wait_ticks);
 /* Owner only: refuse new jobs, drain accepted work and close the device.
- * Pages, leases and per-client sequence numbers stay retained. An uncollected
- * peer record returns BUSY so its task can collect it before close. */
+ * The primary context keeps its pages, leases and per-client sequences.
+ * Finish any context operation and destroy additional contexts first, or
+ * close returns BUSY without sealing the queue. Uncollected peer records
+ * also return BUSY so the peer can collect them before close. */
 int gpu_queue_close(struct gpu_queue_context, uint32_t wait_ticks);
 #ifdef SUNSTONE_ACCEL_NSI_COUNTERS
 /* The NSI counter diagnostic (include/a733_nsi_counters.h), owner task only. OK means the call reached the counter

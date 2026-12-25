@@ -87,6 +87,9 @@ recovery cases. The [inventory](hardware.md#subsystem-expansion) links the issue
 - GPU submissions now recheck expiry before the doorbell write. The NPU
   uses a timer to detect a missing interrupt even when a higher
   priority task prevents its owner from running. Verify both under contention.
+  The GPU worker now rechecks faults on attached contexts before sleep.
+  Destroy those contexts before closing the primary. NPU shutdown reaps
+  only jobs the device queue accepted. Exercise these paths on hardware.
 - HDMI checks for disconnect after a page flip latches. Keep both frames
   alive until shutdown succeeds. G2D can convert NV12 with independent
   strides. [ISP0](camera-isp0.md) checks reset and parameter readiness,

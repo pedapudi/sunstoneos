@@ -74,7 +74,10 @@ Application sequence numbers are tracked independently per client, while an
 internal strictly increasing firmware serial ensures equal application sequence
 numbers from two clients never satisfy each other's timeline fence.
 
-Only the primary owner controls device-wide lifecycle. Calling
+Only the primary owner controls device-wide lifecycle. Collect and destroy
+additional contexts before closing. A pending context operation or an
+attached context returns `GPU_QUEUE_BUSY` before close seals the queue.
+Once only the primary context remains, calling
 `gpu_queue_close` seals new job admission, drains the owner's owed records,
 and returns `GPU_QUEUE_BUSY` while a peer still holds uncollected work (without
 discarding the peer's job). Successful close runs acknowledged firmware

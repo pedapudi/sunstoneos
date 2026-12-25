@@ -125,7 +125,8 @@ def run(image_path, case):
         state['notified'] = 0
     if closing_locked or case == 'owner-lock':
         set_field(fast, 'pvr_compute_fast', 'locked', 1, 4)
-    direct_case = case in ('direct-during-arm', 'direct-expiry', 'subtick-close', 'direct-wait-refused', 'close-wait-refused')
+    close_case = case in ('subtick-close', 'close-wait-refused', 'close-attached')
+    direct_case = close_case or case in ('direct-during-arm', 'direct-expiry', 'direct-wait-refused')
     if direct_case or closing_locked:
         submitter = SCRATCH + 0x2D000
         modern = 'clients' in image.layouts['pvr_compute_queue']
@@ -412,7 +413,9 @@ def run(image_path, case):
     elif case == 'close-performance-busy':
         function = image.address('pvr_gpu_service_close_ready')
     elif direct_case:
-        if case in ('subtick-close', 'close-wait-refused'):
+        if close_case:
+            if case == 'close-attached':
+                set_field(queue, 'pvr_compute_queue', 'next', SCRATCH + 0x18000)
             u.reg_write(UC_ARM64_REG_X0, 1)
             u.reg_write(UC_ARM64_REG_X0 + 1, 12345)
             u.reg_write(UC_ARM64_REG_X0 + 2, enums['PVR_GPU_SERVICE_CLOSE'])
@@ -457,6 +460,11 @@ def run(image_path, case):
     elif case == 'close-performance-busy':
         assert u.reg_read(UC_ARM64_REG_PC) == SCRATCH
         assert u.reg_read(UC_ARM64_REG_X0) == 0 and not state['waits']
+    elif case == 'close-attached':
+        assert u.reg_read(UC_ARM64_REG_PC) == SCRATCH and not state['waits']
+        assert u.reg_read(UC_ARM64_REG_X0) == enums['GPU_QUEUE_BUSY']
+        assert not get(field(queue, 'pvr_compute_queue', 'close_pending'), 4)
+        assert get(field(*submitter_fields, 'client_owed'), 4) == 1
     elif direct_case:
         assert u.reg_read(UC_ARM64_REG_PC) == SCRATCH, (case, 'execution budget')
         assert state['waits'] == [12345], state
@@ -512,7 +520,7 @@ def main():
     args = parser.parse_args()
     rows = [run(args.image, case) for case in ('idle', 'idle-measured', 'idle-immediate', 'idle-clock-reversal', 'idle-duration-overflow', 'completed-job', 'attached-fault', 'job-deadline', 'owner-lock',
                                               'shutdown-lock-expiry', 'shutdown-lock-timer-error',
-                                              'before-arm', 'during-arm', 'expiry', 'direct-during-arm', 'direct-expiry', 'subtick-close', 'close-performance-busy',
+                                              'before-arm', 'during-arm', 'expiry', 'direct-during-arm', 'direct-expiry', 'subtick-close', 'close-attached', 'close-performance-busy',
                                               'client-notify-phase', 'direct-wait-refused', 'close-wait-refused',
                                               'worker-start-wait', 'lifecycle-retry-overhead', 'recovery-stop-retry', 'platform-retry-overhead', 'cpu-work')]
     baseline = None
