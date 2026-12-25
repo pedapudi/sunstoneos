@@ -23,9 +23,9 @@ failure and runs the steps one at a time in their fixed order. Builds finish
 before checks start. The gate runs independent checks in parallel (--jobs
 workers) while MemAvailable stays above --min-available-gb. Serial checks
 follow the parallel group. Wall-time checks take the timing lock. Every check
-runs with the environment recorded in environment.txt. A step writes its evidence directories in RAM (/dev/shm): what
-a passing step built or copied there is dropped, and only its records reach the gate's evidence directory on disk
-(scratch_evidence); a failing step's directories reach it whole, for diagnosis. Documentation-link and
+runs with the environment recorded in environment.txt.
+Broad selections keep step logs and receipts. Use --keep-step-output for
+diagnostics, including a snapshot of mutable builds on failure. Documentation-link and
 status-record checks report WARN lines and do not fail the gate unless
 --strict-docs is given.
 """
@@ -348,6 +348,8 @@ def main(argv=None):
     parser.add_argument('--full', action='store_true', help='explicit broad integration milestone: all core and application central targets, every OS variant and all listed checks')
     parser.add_argument('--cache', type=Path, default=Path(os.environ.get('SUNSTONE_CACHE', Path.home() / '.cache/sunstoneos')))
     parser.add_argument('--build-root', type=Path, help='build and gate evidence directory; defaults to CACHE/build')
+    parser.add_argument('--keep-step-output', action='store_true',
+                        help='keep passing check records and full failure artifacts, as for a focused gate')
     parser.add_argument('--application', type=Path, action='append', default=[],
                         help='external checkout with sunstoneos/gate.json; repeat to add applications')
     parser.add_argument('--trials', type=int, default=1, help='predeclared soak8 trials, not failure retries (default: 1)')
@@ -577,7 +579,10 @@ def main(argv=None):
     python = cache / 'venv/bin/python'
     qemu = cache / 'host/usr/bin/qemu-system-aarch64'
     evidence = output / 'evidence'
-    # The checks' evidence directories are written in RAM and only their records reach the disk (keep_evidence): a check's
+    # A broad gate can run hundreds of checks. Reuse depends on gate-record.json and
+    # summary.txt, never on a private copy of every successful check's output.
+    detailed = args.keep_step_output or not (args.full or args.affected or args.changed)
+    # Checks write their evidence directories in RAM. See keep_evidence for what reaches disk. The checks'
     # build trees, disk images and copies are scratch that no later gate reuses, and writing them to disk and deleting them
     # at the gate's end was most of a gate's disk writes (9.3 GB of 18.6 GB in a gate of the 283 selection). The existing
     # MemAvailable floor (--min-available-gb, wait_for_host) holds back new checks while RAM is short.
@@ -614,11 +619,11 @@ def main(argv=None):
             return command, None
         return [value.replace(prefix, str(root) + os.sep) for value in command], root
 
-    def keep_evidence(root, passed):
-        """Bring a step's RAM evidence to the gate's evidence directory: for a passing step its records only, as
-        tools/clean-generated.py slim_directory reduces a directory (the records, packed and compressed, and retention.json
-        naming what was dropped, with the size and SHA-256 of every linked ELF); for a failing step everything."""
-        if passed:
+    def keep_evidence(root, verdict):
+        if not detailed and verdict == 'PASS':
+            return
+        # Keep failing and inconclusive outputs intact, even on routine landings.
+        if verdict in ('PASS', 'WARN'):
             for top in sorted(root.iterdir()):
                 for directory in ([d for d in sorted(top.iterdir()) if d.is_dir() and not d.is_symlink()]
                                   if top.name in ('images', 'indexed') and top.is_dir() else [top]):
@@ -709,7 +714,7 @@ def main(argv=None):
             detail = ' (documentation or status-record prose; see ' + name + '.log)'
         if ram is not None and ram.is_dir():
             try:
-                keep_evidence(ram, verdict in ('PASS', 'WARN'))
+                keep_evidence(ram, verdict)
             except OSError as error:
                 detail += ' (its evidence could not be kept: %s)' % error
                 verdict = 'FAIL' if verdict in ('PASS', 'WARN') else verdict
@@ -737,6 +742,8 @@ def main(argv=None):
         note('SKIP ' + name + ': ' + reason)
 
     note('reason: ' + args.reason)
+    if not detailed:
+        note('retention: logs and failure outputs (add --keep-step-output for passing records and failed slot builds)')
     note('source: ' + str(requested))
     note('checkout: ' + str(source))
     note('selection: ' + shlex.join(sys.argv[1:] if argv is None else argv))
@@ -1131,6 +1138,8 @@ def main(argv=None):
                         continue
                     keep = top / parts[1] if len(parts) > 1 and parts[1].startswith('out-') and (top / parts[1]).is_dir() else top
                     target = kept_root / keep.relative_to(root)
+                    if root == builds and not detailed:
+                        continue   # Command, log, revision and image hashes remain. RAM-only power bundles still need a copy.
                     if root == builds and not keep.is_symlink():
                         slot_roots.add(keep.relative_to(root))
                     elif not target.exists():

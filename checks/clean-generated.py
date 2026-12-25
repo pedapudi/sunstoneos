@@ -4,7 +4,7 @@
 The tool deletes generated files only under the build cache, the trash directory and session scratch directories, and only with --apply.
 It runs here with HOME set to a scratch directory that holds a miniature cache, and the check requires:
   dry run     without --apply nothing is deleted, and the report says what would be;
-  allowed     an old, unreferenced build directory is deleted with --apply, by `build`, `path` and `stale-builds`, and `trash` empties the trash;
+  allowed     an old, unreferenced build directory is deleted with --apply, by `build`, `path` and `stale-builds`, and `trash` preserves external Git worktree pointers;
   recent      a path changed within 6 hours is refused unless --recent is given;
   referenced  a build directory that an evidence record or a queue database names is refused, by name and by `stale-builds`, as are the
               pinned builds (sunxi-a733, a733-ddr, qemu-virt);
@@ -79,6 +79,19 @@ def main():
     code, text = run(home, 'trash', '--apply')
     assert not list((store / 'trash').iterdir()), text
     passed.append('build, path, stale-builds and trash delete old unreferenced files with --apply')
+    for name, target in [('linked', home / 'git/project.git/worktrees/a'), ('fixture', 'metadata/worktrees/a')]:
+        marker = make(store / 'trash' / name / 'checkout') / '.git'
+        marker.write_text('gitdir: ' + str(target) + '\n')
+    alias = make(store / 'trash/broken') / '.git'
+    alias.symlink_to('missing')
+    code, text = run(home, 'trash', '--apply', '--recent')
+    assert alias.is_symlink() and 'symbolic link' in text, text
+    assert code == 0 and 'external Git worktree' in text and (store / 'trash/linked/checkout/.git').exists(), text
+    assert not (store / 'trash/fixture').exists(), text
+    child = store / 'trash/linked/checkout/file.bin'
+    code, text = run(home, 'path', str(child), '--apply', '--recent')
+    assert code == 0 and child.exists() and 'external Git worktree' in text, text
+    passed.append('trash keeps external worktree links and retires self-contained fixtures')
     # A sparse file has two names in one target and a third in another.
     first = make(store / 'trash/first', size=1 << 20)
     sparse = first / 'file.bin'
@@ -142,9 +155,20 @@ def main():
     assert all((build / n).exists() for n in ('cited', 'queued', 'sunxi-a733', 'a733-ddr', 'qemu-virt')), text
     assert all((build / n).exists() for n in ('gate-os-sup-slot0', 'gate-img-a-full', 'gate-passed')), text
     assert (child / 'gate-record.json').is_file(), text
-    assert not (build / 'gate-failed').exists(), text
-    passed.append('stale-builds keeps reusable builds and passing records and expires unreferenced failures')
+    assert (build / 'gate-failed/summary.txt').is_file(), text
+    passed.append('stale-builds keeps reusable builds and both passing and failing records')
     passed.append('builds that evidence or a queue database names, and the pinned builds, are refused')
+    # Use a miniature repository so that pruning a historical log from the real
+    # documentation doesn't invalidate the fixture.
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('clean_generated', TOOL)
+    cleaner = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cleaner)
+    docs = home / 'repo/docs/evidence'
+    docs.mkdir(parents=True)
+    (docs / 'usb.jsonl').write_text(json.dumps({'log': str(build / 'capture-run/h/result.txt')}))
+    assert 'capture-run' in cleaner.declared_inputs(home / 'repo')
+    passed.append('a board record protects its raw log directory')
     # protected areas
     for area in ('evidence', 'sources', 'host', 'checkpoints', 'inputs', 'venv', 'bin'):
         target = make(store / area / 'keep')

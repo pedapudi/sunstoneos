@@ -86,8 +86,9 @@ if 'apps/board-bundles-power/build-opp.py' in args:
 if os.environ.get('GATE_TEST_TOUCH'):
     pathlib.Path(os.environ['GATE_TEST_TOUCH']).write_text('written during a step\\n')
 if os.environ.get('GATE_TEST_EVIDENCE'):
-    for value in args:                      # a check writes a record and build products into its evidence directory
-        if value.startswith('/dev/shm/sunstoneos-gate-'):
+    # An outer gate may also put the checkout and all input images under /dev/shm.
+    for flag, value in zip(args, args[1:]):
+        if flag in ('--output', '--out', '--evidence') and value.startswith('/dev/shm/sunstoneos-gate-'):
             out = pathlib.Path(value)
             (out / 'build').mkdir(parents=True, exist_ok=True)
             (out / 'result.json').write_text('{"passed": true}\\n')
@@ -554,11 +555,13 @@ with open(sys.argv[1], 'w') as handle:
     def test_failed_landing_keeps_only_complete_host_passes(self):
         declared = self.declared_modes()
         declared['mixed.py'] = {'pure_host': True, 'gate': {'runs': [['first'], ['second']]}}
-        self.env.update(GATE_TEST_DECLARED=json.dumps(declared), GATE_TEST_FAIL='second')
+        self.env.update(GATE_TEST_DECLARED=json.dumps(declared), GATE_TEST_FAIL='second', GATE_TEST_EVIDENCE='1')
         result = self.run_gate('--changed', 'declared', '--record-base', 'HEAD', '--priority', 'landing', '--keep-going')
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         output = self.sandbox / 'build/gate-case'
         self.assertFalse((output / 'gate-record.json').exists())
+        self.assertTrue((output / 'image-host-mode.log').is_file())
+        self.assertFalse((output / 'evidence/images/host-mode').exists())
         self.assertEqual(json.loads((output / 'host-passes.json').read_text())['checks'],
                          ['focused.py', 'host-mode.py', 'shared-helpers.py'])
 
@@ -974,6 +977,17 @@ with open(sys.argv[1], 'w') as handle:
             self.assertEqual(image.read(), b'x')
         self.assertEqual((kept / 'product.elf').read_text(), 'first gate\n')
         self.assertFalse((self.sandbox / 'build/gate-second/evidence/kept-builds').exists())
+
+    def test_broad_selection_keeps_failure_details_without_copying_the_slot(self):
+        self.declared_modes()
+        self.env.update(GATE_TEST_FAIL='checks/returning-watchdog.py', GATE_TEST_EVIDENCE='1')
+        for label, options in [('regular', []), ('diagnosis', ['--keep-step-output'])]:
+            result = self.run_gate('--changed', 'declared', *options, label=label)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            evidence = self.sandbox / ('build/gate-' + label) / 'evidence'
+            self.assertTrue((evidence / 'images/returning-watchdog/result.json').is_file())
+            self.assertEqual((evidence / 'kept-builds/kept.json').exists(), bool(options))
+            self.assertEqual((evidence / 'images/host-mode/result.json').exists(), bool(options))
 
     def test_archive_failure_preserves_inputs_unpacked(self):
         central = self.build('central')

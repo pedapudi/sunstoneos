@@ -102,6 +102,13 @@ handoff alone requires no extra gate.
 - The [gate](docs/validation.md#select-the-integration-gate-explicitly) owns
   its build slots and temporary storage. Give each run a fresh evidence
   label. Leave space checks and scratch allocation to the tools.
+- Run individual host checks with
+  `checks/check-index.py --check NAME.py --run --output NEW_DIRECTORY`.
+  It uses RAM when available and saves compact results. Create one-off
+  fixtures in a temporary directory that closes and cleans up on exit.
+- Retire dated experiment outputs at handoff after preserving unique
+  inputs, results and recovery files. Keep reusable build slots.
+  Link to the [evidence record](docs/evidence.md) instead of a scratch path.
 - Extend the maintained build, packaging and submission tools when an option
   is missing. Keep ad hoc scripts out of the build cache.
 - Trace unexpected rebuilds to their inputs. Fix generators that rewrite

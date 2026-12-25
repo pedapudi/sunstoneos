@@ -9,7 +9,7 @@ directory names. Refuses sources, host toolchains, checkpoints, inputs,
 queue databases and tokens, and any build directory that an evidence record or
 board-queue entry names, because runners verify those files by hash.
 
-  clean-generated.py trash                     # empty ~/.cache/sunstoneos/trash
+  clean-generated.py trash                     # discard trash except linked worktrees
   clean-generated.py build NAME [NAME...]      # named build directories
   clean-generated.py stale-builds DAYS         # unreferenced builds untouched for DAYS
   clean-generated.py path PATH [PATH...]       # files or directories under an allowed root
@@ -232,16 +232,19 @@ def clean_worktrees(repository=ROOT, root=None, names=(), apply=False, report=No
 DECLARED = (re.compile(r"""(?<![\w.-])build/([A-Za-z0-9][\w.-]*)"""), re.compile(r"""['"]build['"]\s*/\s*['"]([A-Za-z0-9][\w.-]*)['"]"""))
 
 
-def declared_inputs():
-    """Build directories that checks and tools name as inputs or defaults, as `.../build/NAME` or `'build' / 'NAME'` in their sources.
+def declared_inputs(root=ROOT):
+    """Build directories that checks, tools and documents name as inputs or defaults, as `.../build/NAME` or `'build' / 'NAME'` in their sources.
 
     Derived from the repository this tool belongs to, so a new default input is protected without a list to keep."""
-    root = Path(__file__).resolve().parents[1]
     names = set()
     for path in [*(root / "checks").glob("*.py"), *(root / "tools").glob("*.py"), *(root / "tools").glob("*.json")]:
         text = path.read_text(errors="ignore")
         for pattern in DECLARED:
             names.update(pattern.findall(text))
+    # Board records and runbooks sometimes name a raw log or a recovery file in a build.
+    for path in (root / "docs").rglob("*"):
+        if path.suffix in {".md", ".jsonl"} and not path.is_symlink() and path.is_file():
+            names.update(DECLARED[0].findall(path.read_text(errors="ignore")))
     return names
 
 
@@ -303,6 +306,25 @@ def check(path, references):
         raise SystemExit(f"Refused: {path} is protected")
     if real.suffix in (".sqlite3", ".token"):
         raise SystemExit(f"Refused: {path} is a queue database or token")
+    # Moving a directory into trash can strand an entire linked worktree inside it.
+    # Keep it even after its registration disappears. Fixture repositories often
+    # have relative gitdirs contained in the disposable tree.
+    if real.is_relative_to(TRASH):
+        item = TRASH / real.relative_to(TRASH).parts[0]
+        for marker in item.rglob(".git"):
+            if marker.is_symlink():
+                raise SystemExit(f"Refused: {marker} is a symbolic link")
+            if marker.is_dir():
+                continue
+            try:
+                if marker.is_file():
+                    data = marker.read_text(errors="replace").strip()
+                    target = data.removeprefix("gitdir: ")
+                    if target and data != target and (marker.parent / target).resolve().is_relative_to(real):
+                        continue
+            except OSError:
+                pass
+            raise SystemExit(f"Refused: {marker} may point to an external Git worktree")
     if real.is_relative_to(BUILD):
         name = real.relative_to(BUILD).parts[0]
         if name in references:
@@ -322,12 +344,17 @@ def remove_file(directory_fd, name):
 def remove(path):
     """Delete a file, link or directory tree. A read-only directory (a fixture copied with mode r-x), the one holding the path
     included, gets owner write permission first, so that its contents can go."""
-    os.chmod(path.parent, os.stat(path.parent).st_mode | 0o300)      # removing an entry needs write on its directory
+    def writable(directory, bits):
+        mode = os.stat(directory, follow_symlinks=False).st_mode
+        if stat.S_ISDIR(mode) and mode & bits != bits:
+            os.chmod(directory, mode | bits, follow_symlinks=False)
+
+    writable(path.parent, 0o300)
     if path.is_dir() and not path.is_symlink():
+        writable(path, 0o700)
         for root, dirs, _ in os.walk(path):
-            for name in [root, *[os.path.join(root, d) for d in dirs]]:
-                if not os.path.islink(name):
-                    os.chmod(name, os.stat(name).st_mode | 0o700)
+            for name in dirs:
+                writable(os.path.join(root, name), 0o700)
         shutil.rmtree(path)
     else:
         fd = os.open(path.parent, os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -616,6 +643,7 @@ def main():
         targets = [p for p in BUILD.iterdir() if p.name not in references
                    and not re.fullmatch(r"gate-.+-(?:slot[0-9]+|full)", p.name)
                    and next(gate_runs(p.resolve() if p.is_symlink() else p, "gate-record.json"), None) is None
+                   and next(gate_runs(p, "summary.txt"), None) is None
                    and newest(p) < cutoff]
     kept = []
     for target in targets:

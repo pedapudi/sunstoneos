@@ -78,23 +78,26 @@ for in-memory `fsck.fat -n` checks on 512-byte sector ranges.
 
 ### Temporary files and retained evidence
 
-Each step runs with `TMPDIR`/`TMP`/`TEMP` inside a private RAM directory under
-`/dev/shm/sunstoneos-gate-LABEL-*/`, cleaned on exit (and reclaimed if
-abandoned). Step outputs map to `evidence/images/NAME`, `evidence/indexed/NAME`
-and `evidence/NAME`.
+Each step uses RAM under `/dev/shm/sunstoneos-gate-LABEL-*/`. The gate
+keeps the command, verdict, log and timing for each step. It records the
+revision and hashes the OS images that built successfully. Landing reuse
+reads the gate summary and receipt. It never needs a copy of the build tree.
 
-- **Passing steps.** [`tools/clean-generated.py`](../tools/clean-generated.py)
-  retains JSON, text and logs up to 8 MiB (compressing top-level files > 1 MiB
-  and packing nested records into `records.tar.gz`) while dropping objects,
-  archives and linked ELFs (recording dropped hashes in `retention.json` and
-  image hashes in `images.json`).
-- **Failed steps.** Evidence stays in full, and distinct failed build roots
-  stream into one sparse `evidence/kept-builds/builds.tar.zst` (or `.tar.gz`,
-  with power bundles unpacked) indexed by `kept.json`. Inspect offline or
-  reconfigure in an isolated directory so live slot builds are never corrupted.
-- **Cleanup.** Preview with `tools/clean-generated.py slim-gates` or
-  `stale-builds DAYS` before `--apply`. Cleanup skips `-slotN`, `-full`,
-  `gate-record.json` directories, sources, evidence and queue references.
+- **Routine runs** (`--full`, `--affected` or `--changed`, including landings)
+  discard passing check directories in RAM. They keep failed and inconclusive
+  check output and failed power bundles. The next gate can overwrite the
+  shared build slot. Save any unique inputs before reusing it.
+- **Focused runs** and `tools/integration-gate.py --keep-step-output` retain passing
+  results and logs, plus snapshots of shared builds involved in a failure.
+  Inspect `evidence/kept-builds/kept.json` for the archive and rerun command.
+  Extract into a separate directory. Use this mode when the exact failed
+  build matters. Warnings retain diagnostic records in either mode.
+- **Cleanup** starts with a dry run of `tools/clean-generated.py stale-builds DAYS`.
+  It preserves gate summaries, reusable slots and known references. Review
+  the paths before adding `--apply`. The trash sweep skips external Git
+  worktree pointers. Save unique measurements in the
+  [evidence record](evidence.md) and keep recovery files under
+  `~/.cache/sunstoneos/checkpoints/` outside the build tree.
 
 ### The gate keeps its temporary files off /tmp
 
