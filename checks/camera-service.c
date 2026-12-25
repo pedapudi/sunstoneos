@@ -721,7 +721,8 @@ _Noreturn void ss_finish(const void *data,size_t bytes)
     assert(bytes==offsetof(struct report,pixels)+(preview_requested?WIDTH*HEIGHT:0));
     assert(r->open_status==1&&r->close_status==1);
     assert(r->start_status==1&&r->stop_status==1&&!r->info.fault&&!r->info.dropped);
-    for(unsigned i=0;i<FRAMES;++i)assert(r->frame[i].sequence==i+1&&r->frame[i].release_status==1);
+    const unsigned sequence[FRAMES]={7,8,14,15,16,22,23,24};
+    for(unsigned i=0;i<FRAMES;++i)assert(r->frame[i].sequence==sequence[i]&&r->frame[i].release_status==1);
     for(unsigned i=0;i<3;++i)assert(r->exposure[i].read_status==1);
     assert(r->exposure[0].set_status==1&&r->exposure[1].set_status==1);
     assert(r->exposure[0].settings.lines==500&&r->exposure[0].settings.gain_x16==32);

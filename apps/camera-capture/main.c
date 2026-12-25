@@ -1,5 +1,5 @@
 /* Camera capture: open the board's first camera connector through the OS camera service (include/sunstone_csi_camera.h),
- * find the 640x480 mode in the camera contract's inventory (include/sunstone_camera.h), start it, take eight frames and
+ * find the 640x480 mode in the camera contract's inventory (include/sunstone_camera.h), start it, report eight frames and
  * release each, stop and close. The report holds each frame's sequence, plane sizes, arrival time and a checksum of both
  * planes, with the service's record. A one-byte /input/exposure file also exercises live OV5647 controls. */
 #include <stdlib.h>
@@ -36,7 +36,7 @@ struct report {
     struct {
         int32_t read_status, set_status;
         struct ss_csi_exposure settings;
-    } exposure[3];             /* after frames 2, 5 and 8, before each change */
+    } exposure[3];             /* after report entries 2, 5 and 8 */
     /* Optional last frame, either SBGGR10 or half-size XRGB8888. */
     uint8_t pixels[];
 };
@@ -84,12 +84,23 @@ void camera_capture_main(void)
         report->start_status=report->mode.width?
             ops->start(camera.context,&report->mode,capture_now_us()+START_US):-1;
         ss_progress();
-        for(unsigned i=0;i<FRAMES&&report->start_status==1;++i){
+        /* Match the eighth-frame automatic-start measurement in each state.
+         * Return early buffers immediately, keeping only the last two or three. */
+        static const unsigned sample[FRAMES]={7,8,14,15,16,22,23,24};
+        unsigned received=0;
+        for(unsigned i=0;i<FRAMES&&report->start_status==1;){
             struct frame_record *r=&report->frame[i];
             struct sunstone_camera_frame f;
             r->status=ops->next(camera.context,&f,capture_now_us()+FRAME_US);
             r->ticks=ss_counter_ticks()-t0;
             if(r->status!=1)break;
+            if(exposure&&++received<sample[i]){
+                r->release_status=ops->release(camera.context,f.token,capture_now_us()+FRAME_US);
+                if(r->release_status!=1)break;
+                r->release_status=0;
+                ss_progress();
+                continue;
+            }
             r->width=report->mode.width;r->height=report->mode.height;r->sequence=f.sequence;
             r->bytes[0]=(uint32_t)f.bytes[0];r->bytes[1]=(uint32_t)f.bytes[1];r->stride[0]=f.stride[0];r->stride[1]=f.stride[1];
             r->checksum=checksum(&f);
@@ -117,6 +128,7 @@ void camera_capture_main(void)
                     if(report->exposure[k].set_status!=1)break;
                 }
             }
+            ++i;
             ss_progress();
         }
         if(report->start_status==1)
