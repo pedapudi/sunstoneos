@@ -129,7 +129,8 @@ struct dev {
     struct dev *parent,*child[UINT8_MAX+1];
     unsigned status[UINT8_MAX+1],change[UINT8_MAX+1],configured,alternate[4],slot;
     uint8_t setup[8],data[512];unsigned data_len;
-    unsigned block_bytes,can_step,can_writes,can_fd;
+    unsigned block_bytes,can_step,can_writes,can_fd,sibling_step,sibling_echo;
+    uint8_t can_tx[76],sibling_tx[76];
     uint8_t cbw[31];unsigned echo,status_read,msc_phase,hid_reports,hid_sent;
     uint8_t descriptor[18],config[256];unsigned config_len;
 };
@@ -359,21 +360,26 @@ static const uint8_t can_setup[][8]={
     {0xc1,4,0,0,0,0,40}, {0xc1,11,0,0,0,0,72}, {0x41,1,0,0,0,0,20},
     {0x41,10,0,0,0,0,20}, {0x41,2,0,0,0,0,8}, {0x41,2,0,0,0,0,8}
 };
+static unsigned *can_step(struct dev *d)
+{
+    return d->can_fd && d->can_step>=2 && d->setup[2]==1 ? &d->sibling_step : &d->can_step;
+}
 static void can_control(struct dev *d)
 {
     const uint8_t *p=d->data;
+    unsigned *step=can_step(d);
     unsigned request=d->setup[1];
     assert(d->data_len==le16(d->setup+6));
     if(request==0)assert(get32(p)==0xbeef);
-    if(request==2)assert(get32(p)==(d->can_step==7)&&get32(p+4)==(d->can_step==7&&d->can_fd?256u:0u));
+    if(request==2)assert(get32(p)==(*step==7)&&get32(p+4)==(*step==7&&d->can_fd?256u:0u));
     if(request==1||request==10){
         uint64_t t1=(uint64_t)get32(p)+get32(p+4),t2=get32(p+8),sjw=get32(p+12),brp=get32(p+16);
         assert(t1&&t1<=16&&t2&&t2<=8&&sjw&&sjw<=4&&sjw<=t2&&brp&&brp<=1024);
         if(request==10)assert(t1<=6&&t2<=2&&brp<=4);
         assert((1+t1+t2)*brp==48000000/(request==10?2000000:500000));
     }
-    ++d->can_step;
-    if(!d->can_fd&&(d->can_step==4||d->can_step==6))++d->can_step;
+    ++*step;
+    if(!d->can_fd&&(*step==4||*step==6))++*step;
 }
 /* Returns 0 for a STALL handshake. */
 static int request(struct dev *d)
@@ -403,9 +409,10 @@ static int request(struct dev *d)
         d->data_len=4;put32(d->data,d->status[index]|(uint32_t)d->change[index]<<16);
     }else if(d->kind==MSC&&s[0]==0xa1&&s[1]==0xfe){d->data_len=1;d->data[0]=unfit("invalid-lun")?16:has("many-luns")?15:0;}
     else if(d->kind==CANDLELIGHT&&(s[0]&0x40)){
-        assert(d->configured&&d->can_step<=8);
-        uint8_t expected[8];memcpy(expected,can_setup[d->can_step],8);
-        if(d->can_fd){expected[4]=1;if(d->can_step>=2)expected[2]=2;}
+        unsigned *step=can_step(d);
+        assert(d->configured&&*step<=8);
+        uint8_t expected[8];memcpy(expected,can_setup[*step],8);
+        if(d->can_fd){expected[4]=1;if(*step>=2)expected[2]=step==&d->sibling_step?1:2;}
         assert(!memcmp(s,expected,8));
         if(s[0]&0x80){
             const uint32_t config[]={d->can_fd?2u<<24:0,2,1},limits[]={d->can_fd?0x500u:0,48000000,1,16,1,8,4,1,1024,1};
@@ -495,13 +502,20 @@ static void service(unsigned slot,unsigned dci,uint64_t now)
             if(e->type==2){
                 const uint8_t tx[16]={0x23,1,0,0,2,0,0,0,0xab,0xcd};
                 assert(d->can_step==8&&length==bytes&&get32(buffer)!=UINT32_MAX);
+                if(d->can_fd && buffer[9]==1){
+                    assert(d->sibling_step==8 && get32(buffer+8)==0x0006010f);
+                    memcpy(d->sibling_tx,buffer,bytes);
+                    d->sibling_echo=1;
+                    complete(slot,dci,e,t,1,0);
+                    continue;
+                }
                 if(d->can_fd){
                     assert(get32(buffer+4)==0x123&&get32(buffer+8)==0x0006020f);
                     for(unsigned i=0;i<64;++i)assert(buffer[12+i]==i);
                 }else assert(!memcmp(buffer+4,tx,sizeof(tx)));
-                if(++d->can_writes==1){memcpy(d->data,buffer,bytes);d->echo=CAN_RX_READY;}
+                if(++d->can_writes==1){memcpy(d->can_tx,buffer,bytes);d->echo=CAN_RX_READY;}
                 else{
-                    assert(d->can_writes==2&&get32(buffer)!=get32(d->data));
+                    assert(d->can_writes==2&&get32(buffer)!=get32(d->can_tx));
                     second_echo=get32(buffer);
                 }
                 complete(slot,dci,e,t,1,0);
@@ -509,8 +523,15 @@ static void service(unsigned slot,unsigned dci,uint64_t now)
                 const uint8_t rx[76]={255,255,255,255,0x67,0x45,0x23,0x81,
                                       d->can_fd?15:1,d->can_fd?2:0,d->can_fd?14:0,0,0xef,[75]=0x42};
                 assert(e->type==6&&length>=bytes);
+                if(d->sibling_echo){
+                    memcpy(buffer,d->sibling_tx,bytes);
+                    buffer[10]|=1;
+                    d->sibling_echo=0;
+                    complete(slot,dci,e,t,1,0);
+                    continue;
+                }
                 if(!d->echo||d->echo==CAN_ECHO_HELD)return;
-                memcpy(buffer,d->echo==CAN_RX_READY?rx:d->data,bytes);
+                memcpy(buffer,d->echo==CAN_RX_READY?rx:d->can_tx,bytes);
                 if(d->echo==CAN_ECHO_READY)buffer[10]|=1; /* RX overflow reported with the echo. */
                 d->echo=d->echo==CAN_RX_READY?CAN_ECHO_HELD:0;
                 complete(slot,dci,e,t,length>bytes?13:1,length-bytes);
@@ -828,66 +849,81 @@ static void can_session(void)
         config.channel=3;
         for(unsigned i=0;i<20000&&!result;++i){can_poll();result=ss_usb_can_open(&config);}
         assert(result==-1&&can_device->can_step==2&&ss_usb_can_channels(id)==3);
-        for(unsigned i=0;i<20000&&!(result=ss_usb_can_close(id));++i)can_poll();
+        for(unsigned i=0;i<20000&&!(result=ss_usb_can_close(id,config.channel));++i)can_poll();
         assert(result==1);
-        config.channel=2;can_device->can_step=0;result=0;
+        config.channel=2;can_device->sibling_step=2;result=0;
     }
     struct ss_usb_can_config classic={.attachment=peer.attachment,.bus={.bitrate=500000},
                                       .rx_frames=2,.tx_frames=1};
-    int ready=!can_fd;
-    for(unsigned i=0;i<60000&&(!result||!ready);++i){
+    struct ss_usb_can_config sibling=config;
+    sibling.channel=1;
+    int sibling_ready=!can_fd,ready=!can_fd;
+    for(unsigned i=0;i<60000&&(!result||!ready||!sibling_ready);++i){
         can_poll();
         result=ss_usb_can_open(&config);
-        if(can_fd)ready=ss_usb_can_open(&classic);
+        if(can_fd){
+            ready=ss_usb_can_open(&classic);
+            sibling_ready=ss_usb_can_open(&sibling);
+        }
     }
-    assert(ready==1);
+    assert(ready==1&&sibling_ready==1);
     assert(result==1&&can_device->can_step==8);
 
     struct ss_can_frame tx={.id=0x123,.length=2,.data={0xab,0xcd}};
     if(can_fd){
-        assert(ss_usb_can_write(peer.attachment,&tx,UINT64_MAX)==1);
+        assert(ss_usb_can_write(peer.attachment,0,&tx,UINT64_MAX)==1);
         tx.flags=SS_CAN_FD|SS_CAN_BRS;tx.length=64;
         for(unsigned i=0;i<64;++i)tx.data[i]=i;
     }
     struct ss_can_frame rx;
-    assert(ss_usb_can_write(id,&tx,m.now)==SS_CAN_EXPIRED&&ss_usb_can_write_result(id)==-1);
-    assert(ss_usb_can_write(id,&tx,m.now+1000000)==1);
+    assert(ss_usb_can_write(id,config.channel,&tx,m.now)==SS_CAN_EXPIRED&&ss_usb_can_write_result(id,config.channel)==-1);
+    assert(ss_usb_can_write(id,config.channel,&tx,m.now+1000000)==1);
+    if(can_fd)assert(ss_usb_can_write(id,1,&tx,UINT64_MAX)==1);
     /* Both commands expire in the queue behind the first write. */
     struct ss_can_frame stale={.id=0x777};
-    assert(ss_usb_can_write(id,&stale,m.now+1)==1);
-    assert(ss_usb_can_write(id,&stale,m.now+1)==1);
+    assert(ss_usb_can_write(id,config.channel,&stale,m.now+1)==1);
+    assert(ss_usb_can_write(id,config.channel,&stale,m.now+1)==1);
     /* The adapter sends a received frame after accepting OUT. Withhold the
      * matching echo until the application has consumed that frame. */
     result=0;
-    for(unsigned i=0;i<20000&&!result;++i){can_poll();result=ss_usb_can_read(id,&rx);}
+    for(unsigned i=0;i<20000&&!result;++i){can_poll();result=ss_usb_can_read(id,config.channel,&rx);}
     assert(result==1&&rx.id==0x1234567&&rx.data[0]==0xef);
     assert(rx.source==SS_CAN_USB_RX && rx.ticks==ss_counter_ticks() && !rx.sequence && !rx.dropped);
     if(can_fd)assert(rx.flags==(SS_CAN_EXTENDED|SS_CAN_FD|SS_CAN_BRS|SS_CAN_ESI)&&rx.length==64&&rx.data[63]==0x42);
     else assert(rx.flags==SS_CAN_EXTENDED&&rx.length==1);
-    assert(can_device->echo==CAN_ECHO_HELD&&ss_usb_can_write_result(id)==0);
+    assert(can_device->echo==CAN_ECHO_HELD&&ss_usb_can_write_result(id,config.channel)==0);
     if(can_fd){
-        for(unsigned i=0;i<20000&&!ss_usb_can_read(peer.attachment,&rx);++i)can_poll();
+        /* The channels share an echo number. Only channel 1 received its
+         * echo and overflow indication. Stop it with channel 2 still busy. */
+        result=0;
+        for(unsigned i=0;i<20000&&!result;++i){can_poll();result=ss_usb_can_write_result(id,1);}
+        assert(result==1&&get32(can_device->can_tx)==get32(can_device->sibling_tx));
+        assert(ss_usb_can_read(id,1,&rx)==1&&rx.flags==(SS_CAN_ERROR|SS_CAN_OVERFLOW));
+        assert(!ss_usb_can_read(id,2,&rx)&&!ss_usb_can_write_result(id,2));
+        for(unsigned i=0;i<20000&&!(result=ss_usb_can_close(id,1));++i)can_poll();
+        assert(result==1&&can_device->sibling_step==9&&ss_usb_can_read(id,1,&rx)==-1);
+        for(unsigned i=0;i<20000&&!ss_usb_can_read(peer.attachment,0,&rx);++i)can_poll();
         assert(rx.length==1&&root->child[1]->echo==CAN_ECHO_HELD);
         root->child[1]->echo=CAN_ECHO_READY;
         result=0;
-        for(unsigned i=0;i<20000&&!result;++i){can_poll();result=ss_usb_can_write_result(peer.attachment);}
-        assert(result==1&&ss_usb_can_write_result(id)==0);
+        for(unsigned i=0;i<20000&&!result;++i){can_poll();result=ss_usb_can_write_result(peer.attachment,0);}
+        assert(result==1&&ss_usb_can_write_result(id,config.channel)==0);
         unplug_child(root,1);
         for(unsigned i=0;i<30000&&root->child[1]->slot;++i)can_poll();
-        assert(!root->child[1]->slot&&ss_usb_can_close(peer.attachment)==1);
+        assert(!root->child[1]->slot&&ss_usb_can_close(peer.attachment,0)==1);
         assert(ss_usb_can_next(0,&adapter)==1&&adapter.attachment==id);
     }
     /* The second write reaches USB before the first echo. Return echoes
      * in reverse order and verify that results still follow submission. */
-    assert(ss_usb_can_write(id,&tx,UINT64_MAX)==1&&ss_usb_can_write(id,&tx,UINT64_MAX)==0);
+    assert(ss_usb_can_write(id,config.channel,&tx,UINT64_MAX)==1&&ss_usb_can_write(id,config.channel,&tx,UINT64_MAX)==0);
     for(unsigned i=0;i<20000&&can_device->can_writes<2;++i)can_poll();
     assert(can_device->can_writes==2);
-    uint32_t first=get32(can_device->data);
-    put32(can_device->data,second_echo);can_device->echo=CAN_ECHO_READY;
-    for(unsigned i=0;i<20000&&!ss_usb_can_read(id,&rx);++i)can_poll();
-    assert(rx.flags==(SS_CAN_ERROR|SS_CAN_OVERFLOW)&&ss_usb_can_write_result(id)==0);
+    uint32_t first=get32(can_device->can_tx);
+    put32(can_device->can_tx,second_echo);can_device->echo=CAN_ECHO_READY;
+    for(unsigned i=0;i<20000&&!ss_usb_can_read(id,config.channel,&rx);++i)can_poll();
+    assert(rx.flags==(SS_CAN_ERROR|SS_CAN_OVERFLOW)&&ss_usb_can_write_result(id,config.channel)==0);
     assert(rx.sequence==1 && rx.controller_overflow && !rx.dropped);
-    put32(can_device->data,first);
+    put32(can_device->can_tx,first);
     /* Fill the FD receive queue before the echo reports overflow.
      * No later bus traffic can carry the warning. */
     unsigned burst=can_fd?config.rx_frames:0;
@@ -897,23 +933,23 @@ static void can_session(void)
         assert(can_device->echo==CAN_ECHO_HELD);
     }
     can_device->echo=CAN_ECHO_READY;result=0;
-    for(unsigned i=0;i<20000&&!result;++i){can_poll();result=ss_usb_can_write_result(id);}
+    for(unsigned i=0;i<20000&&!result;++i){can_poll();result=ss_usb_can_write_result(id,config.channel);}
     assert(result==1&&!can_device->echo);
-    assert(ss_usb_can_write_result(id)==SS_CAN_EXPIRED);
-    assert(ss_usb_can_write_result(id)==SS_CAN_EXPIRED);
-    assert(ss_usb_can_write_result(id)==1&&ss_usb_can_write_result(id)==-1);
+    assert(ss_usb_can_write_result(id,config.channel)==SS_CAN_EXPIRED);
+    assert(ss_usb_can_write_result(id,config.channel)==SS_CAN_EXPIRED);
+    assert(ss_usb_can_write_result(id,config.channel)==1&&ss_usb_can_write_result(id,config.channel)==-1);
     for(unsigned j=0;j<burst;++j){
-        assert(ss_usb_can_read(id,&rx)==1&&rx.length==64&&!(rx.flags&SS_CAN_OVERFLOW));
+        assert(ss_usb_can_read(id,config.channel,&rx)==1&&rx.length==64&&!(rx.flags&SS_CAN_OVERFLOW));
         assert(rx.sequence==2+j && rx.ticks<ss_counter_ticks() && !rx.dropped && !rx.controller_overflow);
     }
-    assert(ss_usb_can_read(id,&rx)==1);
-    assert(rx.flags==(SS_CAN_ERROR|SS_CAN_OVERFLOW)&&!rx.length&&ss_usb_can_read(id,&rx)==0);
+    assert(ss_usb_can_read(id,config.channel,&rx)==1);
+    assert(rx.flags==(SS_CAN_ERROR|SS_CAN_OVERFLOW)&&!rx.length&&ss_usb_can_read(id,config.channel,&rx)==0);
     assert(rx.sequence==2+burst && rx.controller_overflow);
     assert(rx.source==(can_fd?SS_CAN_USB_GAP:SS_CAN_USB_RX) && rx.dropped==(can_fd?3u:0u));
     if (!has("unplug")) {
         /* Finish just after posting another frame. Do not submit it, and wait
          * for the pending IN to drain and the adapter to acknowledge RESET. */
-        assert(ss_usb_can_write(id,&tx,UINT64_MAX)==1);
+        assert(ss_usb_can_write(id,config.channel,&tx,UINT64_MAX)==1);
         os_usb_service_retire();os_usb_service_dispatch();
         assert(!os_usb_service_idle());
         for(unsigned i=0;i<20000&&!os_usb_service_idle();++i)can_poll();
@@ -922,7 +958,7 @@ static void can_session(void)
     }
     unplug_root();
     for(unsigned i=0;i<30000&&root->slot;++i)can_poll();
-    assert(!root->slot&&ss_usb_can_read(id,&rx)==-1&&ss_usb_can_close(id)==1);
+    assert(!root->slot&&ss_usb_can_read(id,config.channel,&rx)==-1&&ss_usb_can_close(id,config.channel)==1);
     if(has("unplug"))assert(!ss_usb_can_next(0,&adapter)&&ss_usb_can_open(&config)==-1);
 }
 int main(int argc,char **argv)

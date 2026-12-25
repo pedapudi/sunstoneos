@@ -18,14 +18,13 @@ struct adapter {
     struct adapter *next;
     bool mounted;
     struct sunstone_usb_transport *usb;
-    uint8_t address, in, out, interface_number, channel;
+    uint8_t address, in, out, interface_number, last_tx;
     bool control_busy, rx_busy, tx_busy;
-    enum phase phase;
-    struct ss_can_config config;
-    unsigned tx_frames;
-    uint8_t setup[8], control[72], clock[4], nominal[20], data[20], rx[76], tx[76];
-    size_t expected, rx_bytes, tx_bytes;
-    bool failed, started;
+    struct gs_channel *channels, *command, *sender;
+    unsigned count, next_echo[UINT8_MAX + 1];
+    uint8_t setup[8], control[72], rx[76], tx[76];
+    size_t expected, tx_bytes;
+    bool cancelling_rx;
 };
 static struct adapter *adapters;
 
@@ -90,6 +89,11 @@ void gs_usb_disconnect(uint8_t address)
     if (!a) return;
     if (a->mounted) os_can_attached(address, -1);
     a->address = 0;
+    while (a->channels) {
+        struct gs_channel *c = a->channels;
+        a->channels = c->next;
+        os_can_state(c, 0);
+    }
 }
 
 void gs_usb_deinit(void)
@@ -98,24 +102,24 @@ void gs_usb_deinit(void)
         if (a->address) gs_usb_disconnect(a->address);
 }
 
-static bool fd(struct adapter *gs) { return gs->config.data_bitrate != 0; }
+static bool fd(struct gs_channel *c) { return c->config.bus.data_bitrate != 0; }
 
-static enum phase limits(struct adapter *gs)
+static enum phase limits(struct adapter *gs, struct gs_channel *c)
 {
     /* Original CANtact Pro firmware requires the LPC workaround without
      * reporting it. The shared VID and PID cannot identify that firmware. */
     unsigned features = gs->control[0] | gs->control[1] << 8;
     enum { LISTEN_ONLY = 1, CAN_FD = 256, LPC_QUIRK = 512, EXTENDED = 1024 };
-    if ((gs->config.listen_only && !(features & LISTEN_ONLY)) ||
-        (features & LPC_QUIRK) || (fd(gs) && !(features & CAN_FD)))
+    if ((c->config.bus.listen_only && !(features & LISTEN_ONLY)) ||
+        (features & LPC_QUIRK) || (fd(c) && !(features & CAN_FD)))
         return FAILED;
     uint8_t *clock = gs->control + 4;
-    if (!gs_timing(clock, gs->config.bitrate, gs->nominal)) return FAILED;
-    if (fd(gs) && (features & EXTENDED)) {
-        memcpy(gs->clock, clock, sizeof(gs->clock));
+    if (!gs_timing(clock, c->config.bus.bitrate, c->nominal)) return FAILED;
+    if (fd(c) && (features & EXTENDED)) {
+        memcpy(c->clock, clock, sizeof(c->clock));
         return LIMITS_EXT;
     }
-    if (fd(gs) && !gs_timing(clock, gs->config.data_bitrate, gs->data)) return FAILED;
+    if (fd(c) && !gs_timing(clock, c->config.bus.data_bitrate, c->data)) return FAILED;
     return NOMINAL;
 }
 
@@ -123,36 +127,39 @@ static void control_done(void *context, unsigned result, size_t actual)
 {
     struct adapter *gs = context;
     gs->control_busy = false;
-    if (!gs->address || gs->phase == DRAIN) return;
+    if (!gs->address) return;
+    struct gs_channel *c = gs->command;
+    if (c->phase == DRAIN) return;
     if (result || actual != gs->expected) {
-        if (gs->phase == STOP) gs->phase = RESET_FAILED;
-        else gs->failed = true;
+        if (c->phase == STOP) c->phase = RESET_FAILED;
+        else c->failed = true;
         return;
     }
-    switch (gs->phase) {
-    case FORMAT: gs->phase = CONFIG; break;
+    switch (c->phase) {
+    case FORMAT: c->phase = CONFIG; break;
     case CONFIG:
         /* DEVICE_CONFIG.icount is the last channel index. */
-        os_can_channels(gs->address, gs->control[3] + 1u);
-        gs->phase = gs->channel <= gs->control[3] ? RESET : FAILED;
+        gs->count = gs->control[3] + 1u;
+        os_can_channels(gs->address, gs->count);
+        c->phase = RESET;
         break;
-    case RESET: gs->phase = LIMITS; break;
-    case LIMITS: gs->phase = limits(gs); break;
+    case RESET: c->phase = LIMITS; break;
+    case LIMITS: c->phase = limits(gs, c); break;
     case LIMITS_EXT:
         /* Only the eight data limits at offset 40 come from BT_CONST_EXT.
          * Prepend the shared BT_CONST clock for gs_timing. */
-        memcpy(gs->control + 36, gs->clock, sizeof(gs->clock));
-        gs->phase = gs_timing(gs->control + 36, gs->config.data_bitrate, gs->data) ? NOMINAL : FAILED;
+        memcpy(gs->control + 36, c->clock, sizeof(c->clock));
+        c->phase = gs_timing(gs->control + 36, c->config.bus.data_bitrate, c->data) ? NOMINAL : FAILED;
         break;
-    case NOMINAL: gs->phase = fd(gs) ? DATA : START; break;
-    case DATA: gs->phase = START; break;
-    case START: gs->phase = READY; break;
-    case STOP: gs->started = false; gs->phase = gs->failed ? FAILED : IDLE; break;
+    case NOMINAL: c->phase = fd(c) ? DATA : START; break;
+    case DATA: c->phase = START; break;
+    case START: c->phase = READY; break;
+    case STOP: c->started = false; c->phase = c->failed ? FAILED : IDLE; break;
     default: break;
     }
 }
 
-static void configure(struct adapter *gs)
+static void configure(struct adapter *gs, struct gs_channel *c)
 {
     struct sunstone_usb_transport *usb = gs->usb;
     if (gs->control_busy || !usb->ops->control_ready(usb, gs->address)) return;
@@ -169,130 +176,158 @@ static void configure(struct adapter *gs)
         [STOP]       = {0x41,  2, 0, 0, 0, 0,  8},
     };
     uint8_t *setup = gs->setup;
-    memcpy(setup, requests[gs->phase], sizeof(gs->setup));
+    memcpy(setup, requests[c->phase], sizeof(gs->setup));
     setup[4] = gs->interface_number;
-    if (gs->phase != FORMAT && gs->phase != CONFIG) setup[2] = gs->channel;
+    if (c->phase != FORMAT && c->phase != CONFIG) setup[2] = c->config.channel;
     uint8_t *payload = gs->control;
-    if (gs->phase == FORMAT) memcpy(payload, "\xef\xbe\x00\x00", 4);
-    if (gs->phase == NOMINAL) payload = gs->nominal;
-    if (gs->phase == DATA) payload = gs->data;
-    if (gs->phase == RESET || gs->phase == STOP || gs->phase == START) {
+    if (c->phase == FORMAT) memcpy(payload, "\xef\xbe\x00\x00", 4);
+    if (c->phase == NOMINAL) memcpy(payload, c->nominal, sizeof(c->nominal));
+    if (c->phase == DATA) memcpy(payload, c->data, sizeof(c->data));
+    if (c->phase == RESET || c->phase == STOP || c->phase == START) {
         memset(payload, 0, 8);
-        if (gs->phase == START) {
+        if (c->phase == START) {
             payload[0] = 1;
-            payload[4] = !!gs->config.listen_only;
-            payload[5] = fd(gs);
+            payload[4] = !!c->config.bus.listen_only;
+            payload[5] = fd(c);
         }
     }
     gs->expected = setup[6];
+    gs->command = c;
     gs->control_busy = true;
     if (!usb->ops->control(usb, gs->address, setup, payload, control_done, gs)) {
         gs->control_busy = false;
-        gs->phase = gs->phase == STOP ? RESET_FAILED : FAILED;
-        os_can_state(gs->address, gs->phase == RESET_FAILED ? -2 : -1);
-    } else if (gs->phase == START)
-        gs->started = true; /* Even a lost status stage can leave the bus active. */
+        c->phase = c->phase == STOP ? RESET_FAILED : FAILED;
+        os_can_state(c, c->phase == RESET_FAILED ? -2 : -1);
+    } else if (c->phase == START)
+        c->started = true; /* Even a lost status stage can leave the bus active. */
 }
 
 static void rx_done(void *context, unsigned result, size_t actual)
 {
     struct adapter *gs = context;
     gs->rx_busy = false;
-    if (!gs->address || gs->phase != RUNNING) return;
-    if (result) gs->failed = true;
-    else gs->rx_bytes = actual;
+    if (!gs->address) return;
+    if (gs->cancelling_rx) {
+        gs->cancelling_rx = false;
+        return;
+    }
+    for (struct gs_channel *c = gs->channels; c; c = c->next) {
+        if (c->phase != RUNNING) continue;
+        if (result) {
+            c->failed = true;
+            continue;
+        }
+        /* Frames shorter than the channel field cannot be attributed. */
+        if (actual >= 10 && gs->rx[9] != c->config.channel) continue;
+        struct ss_can_frame frame = {0};
+        uint32_t echo;
+        if (!gs_decode(&frame, &echo, gs->rx, actual, fd(c), c->config.channel))
+            frame.flags = SS_CAN_ERROR;
+        else if (echo != UINT32_MAX) {
+            os_can_echo(c, echo, gs->tx_busy && gs->sender == c);
+            if (!(frame.flags & SS_CAN_OVERFLOW)) return;
+            frame = (struct ss_can_frame){.flags = SS_CAN_ERROR | SS_CAN_OVERFLOW};
+        }
+        os_can_received(c, &frame);
+        if (actual >= 10) return;
+    }
 }
 
 static void tx_done(void *context, unsigned result, size_t actual)
 {
     struct adapter *gs = context;
     gs->tx_busy = false;
-    if (!gs->address || gs->phase != RUNNING) return;
-    if (result || actual != gs->tx_bytes) gs->failed = true;
-    else os_can_echo(gs->address, UINT32_MAX, false);
+    if (!gs->address || gs->sender->phase != RUNNING) return;
+    if (result || actual != gs->tx_bytes) gs->sender->failed = true;
+    else os_can_echo(gs->sender, UINT32_MAX, false);
 }
 
-static bool traffic(struct adapter *gs)
+static void transmit(struct adapter *gs)
 {
-    struct sunstone_usb_transport *usb = gs->usb;
-    struct ss_can_frame frame = {0};
-    if (!gs->rx_busy) {
+    /* Visit the list once, starting just after the last sender. */
+    struct gs_channel *start = gs->channels;
+    if (!start || gs->tx_busy) return;
+    for (struct gs_channel *c = start; c; c = c->next)
+        if (c->config.channel == gs->last_tx && c->next) { start = c->next; break; }
+    struct gs_channel *c = start;
+    do {
+        if (c->phase != RUNNING || c->config.bus.listen_only || c->failed || os_can_closing(c)) continue;
         uint32_t echo;
-        if (gs->rx_bytes && gs_decode(&frame, &echo, gs->rx, gs->rx_bytes, fd(gs), gs->channel)) {
-            if (echo == UINT32_MAX) os_can_received(gs->address, &frame);
-            else {
-                os_can_echo(gs->address, echo, gs->tx_busy);
-                /* The adapter can report lost RX frames on a TX echo. */
-                if (frame.flags & SS_CAN_OVERFLOW)
-                    os_can_received(gs->address, &(struct ss_can_frame){.flags = SS_CAN_ERROR | SS_CAN_OVERFLOW});
-            }
-        } else if (gs->rx_bytes && (gs->rx_bytes < 10 || gs->rx[9] == gs->channel)) {
-            os_can_received(gs->address, &(struct ss_can_frame){.flags = SS_CAN_ERROR});
+        const struct ss_can_frame *tx;
+        /* Bound work even if a concurrent writer refills expired slots. */
+        for (unsigned left = c->config.tx_frames; left && (tx = os_can_take_tx(c, &echo)); --left) {
+            gs->tx_bytes = gs_encode(gs->tx, tx, echo, fd(c), c->config.channel);
+            if (os_can_tx_expired(c)) continue;
+            gs->sender = c;
+            gs->last_tx = c->config.channel;
+            gs->tx_busy = gs->tx_bytes && gs->usb->ops->submit(gs->usb, gs->address, gs->out,
+                                                               gs->tx, gs->tx_bytes, tx_done, gs);
+            if (!gs->tx_busy) c->failed = true;
+            return;
         }
-        gs->rx_bytes = 0;
-        gs->rx_busy = usb->ops->submit(usb, gs->address, gs->in, gs->rx,
-                                      sizeof(gs->rx), rx_done, gs);
-        if (!gs->rx_busy) return false;
-    }
-    uint32_t echo;
-    const struct ss_can_frame *tx;
-    if (gs->config.listen_only || gs->tx_busy) return true;
-    /* A concurrent writer can refill expired slots. Visit at most one ring
-     * per poll so its deadlines cannot starve other adapters. */
-    for (unsigned left = gs->tx_frames; left && (tx = os_can_take_tx(gs->address, &echo)); --left) {
-        gs->tx_bytes = gs_encode(gs->tx, tx, echo, fd(gs), gs->channel);
-        if (os_can_tx_expired(gs->address)) continue;
-        gs->tx_busy = gs->tx_bytes && usb->ops->submit(usb, gs->address, gs->out, gs->tx,
-                                                      gs->tx_bytes, tx_done, gs);
-        return gs->tx_busy;
-    }
-    return true;
+    } while ((c = c->next ? c->next : gs->channels) != start);
 }
 
 static void poll_adapter(struct adapter *gs)
 {
     struct sunstone_usb_transport *usb = gs->usb;
-    struct ss_usb_can_config config;
-    int request = os_can_request(gs->address, gs->phase == IDLE ? &config : NULL);
-    if (gs->phase == IDLE) {
-        if (request <= 0) {
-            if (request < 0) os_can_state(gs->address, 0);
-            return;
+    struct gs_channel *pending = os_can_pending(gs->address);
+    if (!pending && !gs->channels && !gs->rx_busy) return;
+    /* Finish the current control sequence before configuring a new arrival. */
+    struct gs_channel **tail = &gs->channels;
+    if (pending) while (*tail) tail = &(*tail)->next;
+    while (pending) {
+        struct gs_channel *c = pending;
+        pending = c->next;
+        c->next = *tail;
+        *tail = c;
+        c->echo_base = gs->next_echo[c->config.channel];
+        c->phase = FORMAT;
+    }
+    bool receiving = false;
+    for (struct gs_channel *c = gs->channels; c; c = c->next)
+        if ((c->phase == RUNNING || c->phase == READY) && !c->failed && !os_can_closing(c))
+            receiving = true;
+    if (!receiving && gs->rx_busy && !gs->cancelling_rx)
+        gs->cancelling_rx = usb->ops->cancel(usb, gs->address, gs->in, NULL);
+    if (receiving && !gs->rx_busy)
+        gs->rx_busy = usb->ops->submit(usb, gs->address, gs->in, gs->rx, sizeof(gs->rx), rx_done, gs);
+    if (receiving && gs->rx_busy) transmit(gs);
+
+    struct gs_channel **at = &gs->channels;
+    while (*at) {
+        struct gs_channel *c = *at;
+        if ((c->phase == RUNNING || c->phase == READY) && receiving && !gs->rx_busy)
+            c->failed = true;
+        if (c->phase >= FORMAT && c->phase <= RUNNING && (c->failed || os_can_closing(c))) {
+            c->phase = DRAIN;
+            if (gs->control_busy && gs->command == c)
+                usb->ops->cancel(usb, gs->address, 0, &gs->control_busy);
+            if (gs->tx_busy && gs->sender == c)
+                usb->ops->cancel(usb, gs->address, gs->out, NULL);
         }
-        gs->failed = false;
-        gs->channel = config.channel;
-        gs->config = config.bus;
-        gs->tx_frames = config.tx_frames;
-        gs->phase = FORMAT;
-    }
-    if ((gs->phase == READY || gs->phase == RUNNING) && request > 0 && !gs->failed) {
-        if (traffic(gs)) {
-            if (gs->phase == READY) {
-                gs->phase = RUNNING;
-                os_can_state(gs->address, 1);
-            }
-            return;
+        if (c->phase == READY && !gs->cancelling_rx) {
+            c->phase = RUNNING;
+            os_can_state(c, 1);
         }
-        gs->failed = true;
-    }
-    if (gs->phase >= FORMAT && gs->phase <= RUNNING && (request <= 0 || gs->failed)) {
-        gs->phase = DRAIN;
-        if (gs->control_busy) usb->ops->cancel(usb, gs->address, 0, &gs->control_busy);
-        if (gs->rx_busy) usb->ops->cancel(usb, gs->address, gs->in, NULL);
-        if (gs->tx_busy) usb->ops->cancel(usb, gs->address, gs->out, NULL);
-    }
-    if (gs->phase == DRAIN) {
-        if (gs->rx_busy || gs->tx_busy || gs->control_busy) return;
-        gs->tx_bytes = gs->rx_bytes = 0;
-        gs->phase = gs->started ? STOP : gs->failed ? FAILED : IDLE;
-    }
-    if (gs->phase == FAILED && request <= 0) gs->phase = IDLE;
-    if (gs->phase == IDLE) {
-        if (request < 0) os_can_state(gs->address, 0);
-    } else if (gs->phase == FAILED || gs->phase == RESET_FAILED) {
-        os_can_state(gs->address, gs->phase == RESET_FAILED ? -2 : -1);
-    } else {
-        configure(gs);
+        if (c->phase == DRAIN && !(gs->tx_busy && gs->sender == c) &&
+            !(gs->control_busy && gs->command == c) && (receiving || !gs->rx_busy))
+            c->phase = c->started ? STOP : c->failed ? FAILED : IDLE;
+        /* HOST_FORMAT and DEVICE_CONFIG apply to the whole adapter. */
+        if (gs->count && c->phase == FORMAT) c->phase = RESET;
+        if (c->phase == RESET && c->config.channel >= gs->count) c->phase = FAILED;
+        if (c->phase == FAILED && os_can_closing(c)) c->phase = IDLE;
+        if (c->phase == IDLE) {
+            *at = c->next;
+            unsigned channel = c->config.channel;
+            gs->next_echo[channel] = os_can_state(c, 0);
+            continue;
+        }
+        if (c->phase == FAILED || c->phase == RESET_FAILED)
+            os_can_state(c, c->phase == RESET_FAILED ? -2 : -1);
+        else if (c->phase <= START || c->phase == STOP)
+            configure(gs, c);
+        at = &c->next;
     }
 }
 
