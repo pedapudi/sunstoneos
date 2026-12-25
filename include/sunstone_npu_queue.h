@@ -61,7 +61,7 @@ int ss_npu_queue_tensor(struct ss_npu_queue *, ss_npu_handle,
 int ss_npu_queue_dirty(struct ss_npu_queue *, ss_npu_handle,
     enum ss_npu_tensor_kind, unsigned index, size_t offset, size_t bytes);
 #define SS_NPU_QUEUE_TIMEOUT_MAX_US UINT64_C(1000000)
-enum { SS_NPU_QUEUE_INVALID = -2 };
+enum { SS_NPU_QUEUE_INVALID = -2, SS_NPU_QUEUE_EXPIRED = -3 };
 /* FIFO dependencies are zero or an already-published fence of this queue.
  * Each job has 1 through SS_NPU_QUEUE_TIMEOUT_MAX_US microseconds from
  * device start. This bounds the supervised wait for a lost interrupt.
@@ -77,6 +77,13 @@ enum { SS_NPU_QUEUE_INVALID = -2 };
  * touch that allocation set until acquire succeeds for its last queued use. */
 int ss_npu_queue_submit(struct ss_npu_queue *, ss_npu_handle, struct ss_npu_fence after,
                         uint64_t timeout_us, struct ss_npu_fence *);
+/* After the same checks for validity and capacity, read ss_counter_ticks()
+ * once before cache handoff. At or past before_ticks, return SS_NPU_QUEUE_EXPIRED
+ * without changing buffer ownership or writing the fence. Reuse the absolute
+ * cutoff on retries. Accepted jobs stay in FIFO order even after the cutoff.
+ * timeout_us still runs from device start. */
+int ss_npu_queue_submit_before(struct ss_npu_queue *, ss_npu_handle, struct ss_npu_fence after,
+    uint64_t before_ticks, uint64_t timeout_us, struct ss_npu_fence *);
 /* 0 pending, 1 complete, -1 invalid/retained. Completion alone gives no CPU
  * buffer ownership. A fence remains queryable after its receipt is released. */
 int ss_npu_queue_status(struct ss_npu_queue *, struct ss_npu_fence);

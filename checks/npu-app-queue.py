@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 ROOT = Path(__file__).resolve().parents[1]
-CHECK_INPUTS = ['runtime/npu_app_queue.c', 'include/sunstone_npu_queue.h',
+CHECK_INPUTS = ['runtime/npu_app_queue.c', 'include/sunstone_app.h', 'include/sunstone_npu_queue.h',
                 'include/sunstone_npu_queue_service.h', 'checks/npu-app-queue.c',
                 'drivers/npu/npu_queue.c', 'include/npu_queue.h', 'include/a733_npu_controller.h']
 

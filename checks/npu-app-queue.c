@@ -13,6 +13,8 @@ enum { PACK = 145 };
 static _Alignas(64) unsigned char input[PACK][64],output[PACK][64];
 static unsigned sparse;
 static uint64_t expected_timeout=100;
+static unsigned counter_reads;
+uint64_t ss_counter_ticks(void){++counter_reads;return 42;}
 static unsigned cache_batches,completed_ranges;
 static unsigned starts,finishes,bells,cache_calls,requests,notifications,waits;
 static unsigned running,race,fault,inside,closed,linked,admission_failure;
@@ -386,17 +388,19 @@ int main(int argc,char **argv)
     memset(input[0],17,64);memset(input[1],29,64);
     if(argc>1)fault=(unsigned)atoi(argv[1]);
     struct ss_npu_fence f1,f2,f3,unchanged={NULL,19};
-    assert(ss_npu_queue_submit(&q,a,(struct ss_npu_fence){0},0,&unchanged)==SS_NPU_QUEUE_INVALID);
+    assert(ss_npu_queue_submit_before(&q,a,(struct ss_npu_fence){0},42,0,&unchanged)==SS_NPU_QUEUE_INVALID);
     assert(ss_npu_queue_submit(&q,a,(struct ss_npu_fence){0},1000001,&unchanged)==SS_NPU_QUEUE_INVALID);
+    assert(ss_npu_queue_submit_before(&q,a,(struct ss_npu_fence){0},42,100,&unchanged)==SS_NPU_QUEUE_EXPIRED);
     assert(!unchanged.queue&&unchanged.value==19&&!cache_calls&&!bells&&!atomic_load(&q.published));
     assert(ss_npu_queue_tensor(&q,a,SS_NPU_INPUT,0,&tensor));
     expected_timeout=1000000;
-    int first=ss_npu_queue_submit(&q,a,(struct ss_npu_fence){0},1000000,&f1);
+    int first=ss_npu_queue_submit_before(&q,a,(struct ss_npu_fence){0},43,1000000,&f1);
     expected_timeout=100;
     if(fault==1){assert(first==-1&&f1.value==1&&q.group[q.handle[0].group].device_owned);goto retained;}
     assert(first==1&&bells==1&&starts==1&&cache_calls==2);
     assert(ss_npu_queue_submit(&q,a,(struct ss_npu_fence){&q,2},100,&unchanged)==SS_NPU_QUEUE_INVALID&&unchanged.value==19);
     assert(ss_npu_queue_submit(&q,bh,f1,100,&f2)==1);
+    assert(counter_reads==2);
     if(mode==13){
         /* The second job times out while the CPU invalidates the first job's output. */
         complete();
@@ -408,7 +412,8 @@ int main(int argc,char **argv)
     }
     assert(ss_npu_queue_submit(&q,a,f2,100,&f3)==1&&bells==1&&cache_calls==4);
     assert(ss_npu_queue_submit(&q,a,f3,1000001,&unchanged)==SS_NPU_QUEUE_INVALID);
-    assert(ss_npu_queue_submit(&q,a,f3,1000000,&unchanged)==0&&unchanged.value==19);
+    assert(ss_npu_queue_submit_before(&q,a,f3,42,1000000,&unchanged)==0&&unchanged.value==19);
+    assert(counter_reads==2);
     assert(!ss_npu_queue_tensor(&q,a,SS_NPU_OUTPUT,0,&tensor));
     assert(!ss_npu_queue_dirty(&q,a,SS_NPU_INPUT,0,0,1));
     assert(ss_npu_queue_close(&q)==0);

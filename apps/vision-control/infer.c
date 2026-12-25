@@ -50,7 +50,7 @@ int infer_open(uint8_t **input)
     return 1;
 }
 
-int infer_run(const uint8_t expected[2], uint8_t actual[2])
+int infer_run(const uint8_t expected[2], uint8_t actual[2], uint64_t cutoff)
 {
     /* The two images can give the same answer. Detect an unwritten byte
      * even when the preceding job produced the expected value. */
@@ -63,7 +63,11 @@ int infer_run(const uint8_t expected[2], uint8_t actual[2])
     /* Allow a late frame to finish. The 100 ms device timeout is
      * independent of the caller's 30 fps deadline. */
     struct ss_npu_fence fence;
-    if (ss_npu_queue_submit(queue, graph, (struct ss_npu_fence){0}, 100000, &fence) != 1) return -6;
+    const struct ss_npu_fence after = {0};
+    int rc = cutoff ? ss_npu_queue_submit_before(queue, graph, after, cutoff, 100000, &fence)
+                    : ss_npu_queue_submit(queue, graph, after, 100000, &fence);
+    if (rc == SS_NPU_QUEUE_EXPIRED) return INFER_DROPPED;
+    if (rc != 1) return -6;
     if (ss_npu_queue_wait(queue, fence) != 1 ||
         ss_npu_queue_acquire(queue, fence) != 1 ||
         ss_npu_queue_release(queue, fence) != 1) return -7;

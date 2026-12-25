@@ -105,7 +105,15 @@ static int frame(uint8_t *input, unsigned slot, uint64_t due, uint64_t received,
     }
     uint64_t checked = ss_counter_ticks();
     uint8_t actual[2];
-    report.infer = infer_run(check ? check->output[index] : NULL, actual);
+    /* A replay slot can expire during decode or packing. Live capture
+     * measures each frame through completion, including late frames. */
+    const uint64_t cutoff = due && !report.live ? due + PERIOD : 0;
+    int rc = infer_run(check ? check->output[index] : NULL, actual, cutoff);
+    if (rc == INFER_DROPPED) {
+        ++report.dropped;
+        return 1;
+    }
+    report.infer = rc;
     uint64_t end = ss_counter_ticks();
     if (!report.infer && check) {
         report.expected = check->output[index][0] << 8 | check->output[index][1];

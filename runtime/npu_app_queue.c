@@ -1,4 +1,5 @@
 #include "sunstone_npu_queue_service.h"
+#include "sunstone_app.h"
 #include <string.h>
 enum { UNBOUND, IDLE, OPEN_REQUEST, READY, CLOSE_REQUEST, CLOSED, FAILED };
 static struct ss_npu_queue *bound;
@@ -263,8 +264,8 @@ static void cache_group(struct ss_npu_queue *q,struct ss_npu_queue_group *g,unsi
     }
     if(pending)q->backend.cache_complete(q->context);
 }
-int ss_npu_queue_submit(struct ss_npu_queue *q,ss_npu_handle handle,struct ss_npu_fence after,
-    uint64_t timeout,struct ss_npu_fence *out)
+static int admit(struct ss_npu_queue *q,ss_npu_handle handle,struct ss_npu_fence after,
+    uint64_t timeout,struct ss_npu_fence *out,uint64_t *slot)
 {
     if(!ready(q))return -1;
     const uint64_t tail=atomic_load_explicit(&q->published,memory_order_relaxed);
@@ -275,6 +276,12 @@ int ss_npu_queue_submit(struct ss_npu_queue *q,ss_npu_handle handle,struct ss_np
     const unsigned registration=atomic_load_explicit(&q->registration,memory_order_acquire);
     if(registration==1||registration==2||
        tail-atomic_load_explicit(&q->released,memory_order_acquire)>=q->depth)return 0;
+    *slot=tail;
+    return 1;
+}
+static int publish(struct ss_npu_queue *q,ss_npu_handle handle,struct ss_npu_fence after,
+    uint64_t timeout,struct ss_npu_fence *out,uint64_t tail)
+{
     struct ss_npu_queue_handle *h=&q->handle[handle-1];
     struct ss_npu_queue_group *g=&q->group[h->group];
     if(!g->device_owned){
@@ -293,6 +300,22 @@ int ss_npu_queue_submit(struct ss_npu_queue *q,ss_npu_handle handle,struct ss_np
         ss_npu_queue_service_fail(q,0);return -1;
     }
     return atomic_load_explicit(&q->state,memory_order_acquire)==FAILED?-1:1;
+}
+int ss_npu_queue_submit(struct ss_npu_queue *q,ss_npu_handle handle,struct ss_npu_fence after,
+    uint64_t timeout,struct ss_npu_fence *out)
+{
+    uint64_t tail;
+    int r=admit(q,handle,after,timeout,out,&tail);
+    return r==1?publish(q,handle,after,timeout,out,tail):r;
+}
+int ss_npu_queue_submit_before(struct ss_npu_queue *q,ss_npu_handle handle,struct ss_npu_fence after,
+    uint64_t before_ticks,uint64_t timeout,struct ss_npu_fence *out)
+{
+    uint64_t tail;
+    int r=admit(q,handle,after,timeout,out,&tail);
+    if(r!=1)return r;
+    if(ss_counter_ticks()>=before_ticks)return SS_NPU_QUEUE_EXPIRED;
+    return publish(q,handle,after,timeout,out,tail);
 }
 int ss_npu_queue_service_progress(struct ss_npu_queue *q,int completed,int isr)
 {
