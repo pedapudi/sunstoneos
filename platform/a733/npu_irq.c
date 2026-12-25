@@ -220,7 +220,10 @@ void NPU_IRQ_HANDLER(void)
         BaseType_t woken=pdFALSE;
         binding.service->direct->irq(binding.service->direct->context, &woken);
         if(atomic_load_explicit(&binding.service->signals->irq_pending,memory_order_acquire)) {
-            if(!gicv3_spi_mask(&source))binding.fault=1;
+            if(!gicv3_spi_mask(&source)){
+                binding.fault=1;
+                npu_service_irq_mask_lost(binding.service->signals);
+            }
             binding.masked=1;
         }
         portYIELD_FROM_ISR(woken);

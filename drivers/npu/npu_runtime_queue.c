@@ -299,6 +299,9 @@ static void irq(void *cookie, BaseType_t *woken)
          * no controller operation or release follows this retained failure. */
         atomic_store_explicit(&q->runtime->service.signals->runtime_failed, 1, memory_order_release);
         atomic_fetch_or_explicit(&q->runtime->service.signals->irq_pending, 2u, memory_order_release);
+        /* The ring wakes its producer on failure. Wake the OS owner too,
+         * since notify() defers to the ring and the owner may be stopping. */
+        if (q->progress_from_isr) vTaskNotifyGiveFromISR(q->task, woken);
     }
     if (q->progress_from_isr) q->progress_from_isr(q->progress_cookie, woken);
     /* The owner's alarm observes the new idle time. */

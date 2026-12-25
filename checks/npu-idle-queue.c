@@ -177,7 +177,8 @@ static int late_idle(void)
     idle_at = q.started + q.timeout_ticks - 1;
     clock_ticks = idle_at - 2;
     interrupt();
-    return q.last_idle == FULL_IDLE && npu_queue_fence_status(&q.queue, job.fence) == -1 &&
+    return progresses == 1 && ulTaskGenericNotifyValueClear(q.task, 0, 0) == 1 &&
+        q.last_idle == FULL_IDLE && npu_queue_fence_status(&q.queue, job.fence) == -1 &&
         atomic_load(&rt.service.signals->runtime_failed) && !atomic_load(&q.queue.completed) &&
         q.queue.head == &job && job.held && !npu_queue_release(&q.queue, &job);
 }
