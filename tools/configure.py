@@ -16,6 +16,7 @@ prints the command. CMake resolves application checkouts when it runs.
 Build the target afterwards with the same PATH, for example
     PATH=~/.cache/sunstoneos/host/usr/lib/llvm-21/bin:$PATH cmake --build BUILD --target sunstone-a733-os -j8
 """
+import errno
 from fnmatch import fnmatchcase
 import os
 from pathlib import Path
@@ -79,6 +80,23 @@ def temporary_build():
     return tempfile.TemporaryDirectory(prefix='sunstone-image-', dir=host_space.use_disk_tmp(dependencies.CACHE / 'build'))
 
 
+def publish_image(image, output):
+    # The private build tree goes away on exit. Keep its inode if no other
+    # name can alias the exported image, including when scratch fell back to disk.
+    if image.stat().st_nlink == 1:
+        try:
+            os.link(image, output)
+            return
+        except OSError as error:
+            if error.errno != errno.EXDEV:
+                raise
+    # Stage a sparse copy on the destination volume. Both paths refuse replacement.
+    with tempfile.TemporaryDirectory(dir=output.parent) as staging:
+        ready = Path(staging) / output.name
+        copy_evidence(image, ready)
+        os.link(ready, output)
+
+
 def build_once(source, output, extra, env):
     """Use a private tree for a single image. Publish only after the post-link checks pass."""
     if output.suffix != '.elf' or not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.+-]*', output.stem):
@@ -99,11 +117,7 @@ def build_once(source, output, extra, env):
         if image.is_symlink() or not image.is_file():
             raise ValueError(f'target did not produce {output.name} in the build root')
         output.parent.mkdir(parents=True, exist_ok=True)
-        # Keep holes in the ELF and never replace a concurrent writer's image.
-        with tempfile.TemporaryDirectory(dir=output.parent) as staging:
-            ready = Path(staging) / output.name
-            copy_evidence(image, ready)
-            os.link(ready, output)
+        publish_image(image, output)
         print(output, flush=True)
     return 0
 

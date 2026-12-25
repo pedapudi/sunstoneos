@@ -126,6 +126,16 @@ add_custom_target(demo COMMAND "${CMAKE_COMMAND}" -E copy demo.elf "${CMAKE_SOUR
     done = subprocess.run(once, capture_output=True, text=True, env=env)
     assert done.returncode and 'already exists' in done.stderr and image.read_text() == tree
     passed.append('one-off builds publish only a successful image, refuse replacement and release both trees')
+    # Simulate a disk fallback with scratch and output on the same volume.
+    built = out / 'built.elf'
+    built.write_bytes(b'elf')
+    exported = out / 'exported.elf'
+    configure.publish_image(built, exported)
+    assert exported.samefile(built)
+    isolated = out / 'isolated.elf'
+    configure.publish_image(built, isolated)
+    assert not isolated.samefile(built) and isolated.read_bytes() == b'elf'
+    passed.append('same-volume exports reuse private images and isolate images with other links')
     # paths
     command = configure.command(source, out / 'build', ['-DSUNSTONE_A733_OS=ON', '-G', 'Ninja'], cache)
     assert command[:5] == ['cmake', '-S', str(source), '-B', str(out / 'build')] and command[-3:] == ['-DSUNSTONE_A733_OS=ON', '-G', 'Ninja'], command
