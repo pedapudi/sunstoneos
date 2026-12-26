@@ -21,9 +21,11 @@ and fault recovery still need work.
 
 [Accelerator dispatch](designs/scheduler-dispatch.md) uses absolute microseconds.
 GPU contexts and NPU submissions share `SS_ACCEL_NORMAL`, `SS_ACCEL_LOW`
-and `SS_ACCEL_HIGH`. On 3-1, [GPU firmware](status/gpu.md) saved a running
-grid for higher-priority work and resumed it. [CPU1 received all 64
-requests from CPU6](status/npu.md) before the NPU priority check.
+and `SS_ACCEL_HIGH`. On 3-1, [native and Vulkan compute](status/gpu.md#compute-interruption-latency)
+switched grids in 111–117 µs from queue update to urgent kick. Rebuild
+older Mesa archives with `sdk/mesa/cross.py`. The [NPU](status/npu.md)
+ran urgent work between linked stages with the tensor still on device.
+Keep [bulk memory work off the control core](designs/concurrent-accel.md#keep-bulk-memory-work-off-the-control-core).
 On 3-3, [priority lending](designs/scheduler-realtime.md) let an urgent
 ADC call finish during a competing CPU0 workload. Eight-core QEMU also
 verified withdrawal after deferred task deletion. The [GPIO timing

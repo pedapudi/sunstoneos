@@ -4,6 +4,24 @@ The A733 runs Mesa's static PowerVR Vulkan driver inside the unprivileged applic
 
 Readers should know Vulkan, the PowerVR Rogue job model, and [gpu-graphics.md](gpu-graphics.md). Mesa paths below are relative to `src/` at pinned revision `86c7176d` (`tools/gpu-conformance.py`, MIT licence). Host size and compile reference figures come from that revision's release build under `~/.cache/sunstoneos/build/gpu-vulkan/`.
 
+## Switching compute contexts
+
+Two independent queues can keep separate compute contexts active.
+[Board traces](../status/gpu.md#compute-interruption-latency) show the
+normal queue interrupting the low queue. A ready draw or transfer stops
+further compute dispatch until outstanding compute finishes. A blocked
+wait lets its producer pass. See [queue order](gpu-vulkan-streams.md).
+
+Two [failed runs](../evidence/gpu-vulkan-on-board.jsonl) exposed faults
+that serial execution missed. The first image reversed the halves of
+64-bit save and restore addresses. Recovery erased the first fault trace.
+With the low word first, the next trace reached save and faulted at
+`0xda00061000`, the first unmapped page after 97 PDS pages. The shared
+register loop subtracted a full block after a partial transfer, wrapping
+its unsigned count. Both save and restore now stop on the final burst.
+Rebuild with `sdk/mesa/cross.py` after the [patch](../../sdk/mesa/winsys/context-switch.patch)
+changes. CMake checks its digest before accepting an SDK archive.
+
 ## Mesa splits the driver at `struct pvr_winsys_ops`
 
 Mesa's device-independent PowerVR driver (`imagination/vulkan/pvr_*.c`) builds command streams, firmware stream records, Programmable Data Sequencer (PDS) and Unified Shader Core (USC) programs, Hardware Render Target (HWRT) dataset arguments, and parameter-manager (PM) free-list parameters. It reaches the operating system only through the 27 operations of `struct pvr_winsys_ops` (`imagination/vulkan/winsys/pvr_winsys.h:358-453`). On Linux, `pvr_winsys_create` (`imagination/vulkan/winsys/pvr_winsys.c:51`) selects the Direct Rendering Manager (DRM) backend (`imagination/vulkan/winsys/powervr/`, 2,476 lines), which turns each call into a `drm/imagination` ioctl. Synchronization uses a separate interface, `struct vk_sync_type` (`vulkan/runtime/vk_sync.h`), backed on Linux by DRM syncobjs (`imagination/vulkan/winsys/powervr/pvr_drm.c:706`, `vulkan/runtime/vk_drm_syncobj.c`). File names in the table below are under `imagination/vulkan/winsys/powervr/`.

@@ -123,6 +123,13 @@ execution averaged 94.391 ms per round versus 94.395 ms for two dependent jobs,
 confirming the cross-fetch dependency without establishing a speedup over two
 rounds ([record](../evidence/npu.jsonl) `1797921040770381976-cdcac335`).
 
+On 3-1, [three jobs](../evidence/npu.jsonl) (`1798274248040861356-61da03bd`)
+were outstanding before the first completion. The two low stages shared
+their tensor on the device while a high-priority ReLU ran between them.
+The application observed Swish, ReLU and product fences at 30.667, 61.304 and
+125.046 ms from first submission. All three 5,632-byte outputs matched.
+A joined job exposes only one fence and cannot switch at this boundary.
+
 ## Open work
 
 1. **Production multi-fetch graphs.** Qualify a production graph split across

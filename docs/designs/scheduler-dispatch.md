@@ -51,6 +51,12 @@ same minute. Neither interval covers exposure or physical actuation.
 | [GPU compute](gpu-compute-queue.md) | Firmware schedules contexts. Priority stays fixed for the life of a context. | Firmware can [save and resume a running grid](../status/gpu.md) for a higher-priority context. Switch latency has no established upper bound. Each low context admits one outstanding job. |
 | [NPU](npu-fast-path.md) | At each selection, take the first ready queue in high, normal, low order. | The active graph or joined sequence finishes first. A high job arriving 2 ms into a 20 ms graph still waits 18 ms for that graph. |
 
+[Vulkan compute](gpu-vulkan-streams.md) maps the smaller of two unequal
+queue priorities to low. The other queue retains the global priority
+(normal by default). Ties retain that priority on both queues. A global
+low request keeps both low. Draw and transfer priorities stay unchanged.
+See [measured GPU switching time](../status/gpu.md#compute-interruption-latency).
+
 ### CPU placement and blocking
 
 The standard [CPU priority table](scheduler-realtime.md#priorities) gives

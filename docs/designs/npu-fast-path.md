@@ -115,6 +115,12 @@ therefore contributes to the delay before urgent work can start.
 
 ## Vendor ordering and joined sequences
 
+The pinned VIPLite driver exposes network priority
+(`vip2/inc/vip_lite_config.h:597–619`). Its power suspend path cancels work
+(`vip_drv_pm.c:1160–1176,1209–1224`). Neither path establishes a way to
+resume a running graph without losing progress. Use separate linked stages
+where [urgent work needs a turn](../status/npu.md).
+
 Command ordering follows Allwinner's pinned VIPLite 2 driver
 (`linux-orangepi` commit `2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f`,
 [reference backsolve](../reference-backsolve-npu.md)). The trigger writes the

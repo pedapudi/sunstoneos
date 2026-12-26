@@ -16,7 +16,7 @@ Mesa Vulkan service (`SUNSTONE_GPU_RENDER=ON`).
 | Bounded failure handling | On 3-1, an injected timeout with a peer completion pending returned HANG to the owner and RESET to the peer. Both verified fresh 65-word jobs after restart. The [timeline check](../evidence/gpu.jsonl) `1797969279046215677-fa75de33` was inconclusive on whether the peer update became visible after admission closed. Direct Memory Access (DMA) activity at isolation remains unknown. A separate application-failure run on port 3-3 retired the GPU and accounted for an abandoned output. | [Timeout recovery](../evidence/gpu-slc-coherence.jsonl), [Failure return](../evidence/failure-return.jsonl) |
 | Recorded Vulkan frame replay | A persistent 64 × 64 triangle target rendered 100 identical frames. The reported image matched the llvmpipe software renderer byte for byte. Median kick to completion read was 400 µs and median call to return was 592 µs. | [Replay evidence](../evidence/gpu-graphics.jsonl) |
 | Native Mesa Vulkan graphics | Port 3-1 alternated two live offscreen framebuffers with one draw in flight. Each image remained intact after drawing to the other. All 245,760 pixels across 60 frames matched llvmpipe. Pipeline compilation took 4.263 ms. Submit to fence took 633 µs at the median and 804 µs at most. | [Cube evidence](../evidence/gpu-vulkan-on-board.jsonl), [Cached buffers](../evidence/gpu-slc-coherence.jsonl) |
-| Vulkan queue dependencies | On 3-1 the first draw in each pair waited on a timeline semaphore. All 30 first fences were pending before the other queue submitted its draw. Both fences completed, every timeline value matched, and the board rendered 60 exact frames. The owner executes one GPU job at a time. | [Two-queue run](../evidence/gpu-vulkan-on-board.jsonl) `1797928303578387728-25ad1e8e` |
+| Vulkan queue dependencies | On 3-1 the first draw in each pair waited on a timeline semaphore. All 30 first fences were pending before the other queue submitted its draw. Both fences completed, every timeline value matched, and the board rendered 60 exact frames. The worker serializes draws. Independent compute queues can both have work in flight. | [Two-queue run](../evidence/gpu-vulkan-on-board.jsonl) `1797928303578387728-25ad1e8e` |
 | Rendering with resident NPU inference | On 3-3 two queues rendered 21,600 frames while the NPU alternated between two speech inputs. Every pixel and all 10,800 outputs matched. The Vulkan timeline crossed 2³². Outstanding requests overlapped for 19.743 s during the 94.659 s run. The GPU shut off and the NPU stopped cleanly. | [Scope and timing](../designs/gpu-vulkan-on-board.md) · [Record](../evidence/gpu-vulkan-on-board.jsonl) `1797957654246664993-b95cc29b` |
 | Vulkan recovery after an application pause | At a 44 °C CPU test trip on 3-3, the application paused between draw pairs while one NPU job finished. Both Vulkan queues resumed at the restored CPU rates. All 2,400 frames and 1,200 speech outputs matched. | [Cooling record](../evidence/gpu-vulkan-on-board.jsonl) `1797967938495681619-e7e0ee5b` |
 | Vulkan admission during CPU cooling | On 3-3 the entry sample showed CPU-L throttling and the successful return sample showed NORMAL 168.597 ms later. The NPU completed a matching job in that interval. All 2,040 frames and 1,020 speech outputs matched. | [Admission record](../evidence/gpu-vulkan-on-board.jsonl) `1797969251142204379-9dc42682` |
@@ -77,8 +77,28 @@ mid-grid preemption for this workload. It gives no maximum switch delay
 or evidence of preemption inside a workgroup. The production image
 leaves firmware tracing off. In that build high finished first, normal
 second and low last in both orders. All 715 words across 11 jobs matched.
-[Production run, 1798272912325175943-6e2e747a](../evidence/gpu.jsonl) and
+[Production run, 1798275426103901968-446f9099](../evidence/gpu.jsonl) and
 [Compute trace and output verification, 1798272503271557770-22ed472f](../evidence/gpu.jsonl)
+
+### Compute interruption latency
+
+On 3-1, [two Vulkan queues](../evidence/gpu-vulkan-on-board.jsonl)
+(`1798274953080307706-9602b094`) ran a short normal grid during a long low
+grid. Firmware saved low and resumed it from its snapshot. Both fences
+completed without reset and all 262,144 words matched. The short fence
+took 1,055 µs from submission, including execution.
+
+| Firmware interval | Native normal to high, two orders | Vulkan low to normal |
+| --- | --- | --- |
+| Urgent queue update to kick | 116.57 and 111.24 µs | 116.32 µs |
+| Save within that interval | 34.03 and 32.25 µs | 37.08 µs |
+| Urgent completion to original resume marker | 71.11 and 69.33 µs | 78.22 µs |
+
+The [firmware trace](../designs/gpu-performance.md) clock counts 256 cycles
+per tick at 1,008 MHz. In the two rings in each captured `output.bin`,
+match context IDs and subtract timestamps for MAIN 14 to 122, CSW 5 to 4
+and MAIN 6 to CSW 29 respectively. The last interval includes dispatch.
+These three traced switches give no worst-case bound.
 
 With both accelerators running in the small vector-add and ReLU fixture,
 adding 6.46 GB/s of CPU DRAM streaming reduced GPU throughput from 7,344 to
