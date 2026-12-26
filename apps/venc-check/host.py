@@ -406,8 +406,15 @@ def judge(r, pic):
     for name, (entry, started, closed) in exp.items():
         if w[name] != (entry, started, closed):
             f.append(f'{name} entry/started/closed {tuple(hex(v) for v in w[name])}, predicted {tuple(hex(v) for v in (entry, started, closed))}')
-    if info['cold']['mclk_readback'] != 0x40306:
-        f.append(f"0x5e4 read back {info['cold']['mclk_readback']:#x}, predicted 0x40306")
+    # DMA owns bit 0 (apps/os/dma-open.c). The encoder must preserve its
+    # entry value through the key write, readback, operation and close.
+    entry, started, closed = w['mclk_gates']
+    cold = info['cold']
+    opened = entry | 0x40302
+    observed = (cold['mclk_written'], cold['mclk_readback'], cold['gates'][2], started, closed)
+    if entry & ~1 != 4 or cold['entry_gates'][2] != entry or observed != (opened,) * len(observed):
+        f.append(f"0x5e4 entry {entry:#x}/{cold['entry_gates'][2]:#x}, expected FEL with optional DMA, "
+                 f"then {opened:#x} throughout, saw {tuple(map(hex, observed))}")
     if (info['version_high'] << 32 | info['version_low']) != VERSION:
         f.append(f"identity {info['version_high']:#x}{info['version_low']:08x}")
     if ROW.get(info['row_state']) != 'on':
