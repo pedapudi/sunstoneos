@@ -335,7 +335,7 @@ void gpu_fast_main(void)
         ss_fail(2);
     uint64_t frequency;
     __asm__ volatile("mrs %0,cntfrq_el0" : "=r"(frequency));
-    const uint32_t priority = high_prio ? GPU_QUEUE_PRIORITY_HIGH : GPU_QUEUE_PRIORITY_NORMAL;
+    const enum ss_accel_priority priority = high_prio ? SS_ACCEL_HIGH : SS_ACCEL_NORMAL;
     struct bench_result result = {.magic = input.magic, .version = 5, .payload_cache = input.payload_cache,
         .jobs = input.jobs, .frequency = (uint32_t)frequency, .priority = priority};
     const struct gpu_queue_context_config config = {.job_us = 200000, .program = &gpu_queue_program,

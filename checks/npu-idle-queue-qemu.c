@@ -72,10 +72,10 @@ void npu_lost_irq(void *peer)
     ring.producer = identity(NULL);
     atomic_store(&ring.state, READY);
     static struct ss_npu_queue_entry entries[2];
-    ring.lane[SS_NPU_NORMAL].entry = entries;
-    ring.lane[SS_NPU_NORMAL].depth = 2;
-    atomic_store(&ring.lane[SS_NPU_NORMAL].published, 2);
-    atomic_store(&ring.lane[SS_NPU_NORMAL].completed, 1);
+    ring.lane[SS_ACCEL_NORMAL].entry = entries;
+    ring.lane[SS_ACCEL_NORMAL].depth = 2;
+    atomic_store(&ring.lane[SS_ACCEL_NORMAL].published, 2);
+    atomic_store(&ring.lane[SS_ACCEL_NORMAL].completed, 1);
 
     const uint64_t saved = npu_runtime_queue_lock();
     configASSERT(npu_queue_submit(&direct.queue, &first, &command, (struct npu_queue_fence){0}, 5000, &first.fence) == 1);
@@ -86,7 +86,7 @@ void npu_lost_irq(void *peer)
     npu_runtime_queue_unlock(saved);
 
     xTaskNotifyGive((TaskHandle_t)peer);
-    configASSERT(ss_npu_queue_wait(&ring, (struct ss_npu_fence){&ring, 2, SS_NPU_NORMAL}) == -1);
+    configASSERT(ss_npu_queue_wait(&ring, (struct ss_npu_fence){&ring, 2, SS_ACCEL_NORMAL}) == -1);
     const uint64_t resumed = ticks();
     configASSERT(busy);
     busy = 0;

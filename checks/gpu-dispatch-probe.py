@@ -77,7 +77,7 @@ bench5 = struct.pack('<40I',
 dec_bench5 = host.decode(bench5)
 assert len(bench5) == 160
 assert dec_bench5['version'] == 5 and dec_bench5['priority'] == 'normal'
-# Word 35 carries enum gpu_queue_priority from include/gpu_queue.h, before firmware translation.
+# Word 35 carries enum ss_accel_priority from include/sunstone_accel_priority.h, before firmware translation.
 for code, name in ((1, 'low'), (2, 'high')):
     record = bytearray(bench5)
     struct.pack_into('<I', record, 35 * 4, code)

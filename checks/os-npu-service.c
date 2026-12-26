@@ -133,10 +133,15 @@ void os_application_wake_main(void) { ++os_wake_main_calls; }
  * whether it found the event it waits for. */
 static unsigned os_task_wakes, os_isr_wakes, os_waits_for_event, os_waits_idle, queue_locked;
 static uint64_t os_wait_span;
+static struct ss_npu_queue *wake_on_arm;
 void os_application_wake_task(TaskHandle_t task) { assert(task && !queue_locked); ++os_task_wakes; }
 void os_application_wake_task_from_isr(TaskHandle_t task, long *woken) { assert(task); (void)woken; ++os_isr_wakes; }
 int os_application_wait_ready(uint64_t until, int (*ready)(void *), void *context)
 {
+    if (wake_on_arm) {
+        assert(ss_npu_queue_wake(wake_on_arm));
+        wake_on_arm = NULL;
+    }
     if (ready(context)) { ++os_waits_for_event; return 0; }
     ++os_waits_idle;
     os_wait_span = until - sunstone_deadline_now_us();
@@ -662,7 +667,7 @@ static void complete_joined(void)
 static void check_stale_queue(struct ss_npu_queue *q, ss_npu_handle handle)
 {
     struct ss_npu_fence first, second;
-    struct ss_npu_lane *normal = &q->lane[SS_NPU_NORMAL];
+    struct ss_npu_lane *normal = &q->lane[SS_ACCEL_NORMAL];
     (void)ulTaskNotifyTake(pdTRUE, 0);
     /* Expiry before the sampling task clears ALLOW. The doorbell cannot
      * start work, and no hardware timeout is armed while the ring waits. */
@@ -689,7 +694,7 @@ static void check_stale_queue(struct ss_npu_queue *q, ss_npu_handle handle)
     /* Expiry in the IRQ leaves a dependent and an unrelated job. The owner
      * must wake the waiter after unlocking and schedule the next pass. */
     struct ss_npu_fence late, dependent, next;
-    assert(ss_npu_queue_submit_until(q, handle, second, SS_NPU_NORMAL, host_time_us() + 10, 95000, &late) == 1);
+    assert(ss_npu_queue_submit_until(q, handle, second, SS_ACCEL_NORMAL, host_time_us() + 10, 95000, &late) == 1);
     assert(ss_npu_queue_submit(q, handle, late, 95000, &dependent) == 1);
     assert(ss_npu_queue_submit(q, handle, (struct ss_npu_fence){0}, 95000, &next) == 1);
     host_advance_us(10);
@@ -989,6 +994,10 @@ static void queue_client(void *unused)
         assert(os_waits_idle == idle + 1 && os_wait_span == SS_NPU_QUEUE_TIMEOUT_MAX_US);
         assert(q->backend.wait(q->context, host_time_us() + 50) == 0 && os_wait_span == 50);
         assert(q->backend.wait(q->context, 0) == 0 && os_waits_idle == idle + 2);
+        wake_on_arm = q;
+        assert(ss_npu_queue_wait_any(q, UINT64_MAX) == SS_NPU_EVENT_WAKE);
+        assert(os_task_wakes == wakes + 2 && os_waits_for_event == events + 2);
+        assert(!ss_npu_queue_wait_any(q, host_time_us() + 50) && os_wait_span == 50);
         assert(ulTaskNotifyTake(pdTRUE, 0) == 1 && ulTaskNotifyTake(pdTRUE, 0) == 0);
     }
     if (share_copies) check_shared();

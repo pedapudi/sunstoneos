@@ -1,5 +1,6 @@
 #ifndef SUNSTONE_APP_NPU_QUEUE_H
 #define SUNSTONE_APP_NPU_QUEUE_H
+#include "sunstone_accel_priority.h"
 #include <stddef.h>
 #include <stdint.h>
 #ifdef __cplusplus
@@ -19,8 +20,7 @@ struct ss_npu_queue_edges { const struct ss_npu_queue_edge *edges; size_t count;
 extern const struct ss_npu_queue_edges ss_npu_queue_edges;
 struct ss_npu_queue;
 typedef uint32_t ss_npu_handle;
-enum ss_npu_priority { SS_NPU_NORMAL, SS_NPU_HIGH, SS_NPU_LOW };
-struct ss_npu_fence { struct ss_npu_queue *queue; uint64_t value; enum ss_npu_priority priority; };
+struct ss_npu_fence { struct ss_npu_queue *queue; uint64_t value; enum ss_accel_priority priority; };
 struct ss_npu_tensor { void *data; size_t bytes; };
 enum ss_npu_tensor_kind { SS_NPU_INPUT, SS_NPU_OUTPUT };
 /* One trusted EL0 producer, pinned to the NPU IRQ core, owns one queue for
@@ -89,7 +89,7 @@ int ss_npu_queue_submit(struct ss_npu_queue *, ss_npu_handle, struct ss_npu_fenc
  * is nonzero. At or past the cutoff, return EXPIRED before publication or
  * retire the accepted receipt as EXPIRED. Running work completes normally. */
 int ss_npu_queue_submit_until(struct ss_npu_queue *, ss_npu_handle, struct ss_npu_fence after,
-    enum ss_npu_priority, uint64_t not_after_us, uint64_t timeout_us, struct ss_npu_fence *);
+    enum ss_accel_priority, uint64_t not_after_us, uint64_t timeout_us, struct ss_npu_fence *);
 /* 0 pending, 1 complete, -1 invalid/retained. EXPIRED and CANCELLED are
  * terminal without valid output. Reclaim with acquire_handle and release.
  * Query before release. Release returns capacity, never buffer ownership. */
@@ -114,6 +114,16 @@ int ss_npu_queue_wait_until(struct ss_npu_queue *, struct ss_npu_fence, uint64_t
 /* Optional final-fence wait: a persistent direct IRQ notification, no service
  * hop or tick polling. Each job's own submit timeout (at most 1 s) bounds a lost interrupt. */
 int ss_npu_queue_wait(struct ss_npu_queue *, struct ss_npu_fence);
+/* Any application task may wake the pinned producer after publishing work
+ * to an application-owned inbox. Returns 1 while ready, otherwise 0. Stop
+ * senders before close. Wakes coalesce and do not affect single-fence waits. */
+int ss_npu_queue_wake(struct ss_npu_queue *);
+/* Producer only. Return a bit mask of uncollected completions on any FIFO
+ * and pending inbox wakes, 0 on timeout or -1 on failure. Same absolute
+ * deadline as wait_until. Drain the inbox and query/release completed
+ * receipts before waiting again. Only the wake hint is consumed. */
+enum { SS_NPU_EVENT_DONE = 1, SS_NPU_EVENT_WAKE = 2 };
+int ss_npu_queue_wait_any(struct ss_npu_queue *, uint64_t until_us);
 /* Release every receipt and acquire every used handle or connected group. Repeat until
  * 1 closed, 0 pending, -1 retained. A fault never authorizes resource release. */
 int ss_npu_queue_close(struct ss_npu_queue *);

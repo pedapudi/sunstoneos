@@ -534,7 +534,7 @@ static _Noreturn void npu_graphs_sequence_main(void)
     for (unsigned round = 0; round < SEQUENCE_ROUNDS; ++round) {
         const uint64_t t0 = ss_counter_ticks();
         for (unsigned g = 0; g < n; ++g) {
-            if (ss_npu_queue_submit_until(q, h[g], (struct ss_npu_fence){0}, SS_NPU_LOW,
+            if (ss_npu_queue_submit_until(q, h[g], (struct ss_npu_fence){0}, SS_ACCEL_LOW,
                                           0, QUEUE_TIMEOUT_US, &fences[g]) != 1) queue_fault(6, g);
         }
         if (ss_npu_queue_wait(q, fences[n - 1]) != 1) queue_fault(8, round);

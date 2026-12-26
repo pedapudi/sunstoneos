@@ -219,7 +219,9 @@ static int build_context(struct a733_gpu_queue *s)
         contexts[i] = (struct pvr_compute_buffer){s->component.firmware[i].storage.cpu, context_bytes[i],
                                                 s->component.firmware_address[i]};
     if (!pvr_compute_programs_build(&s->programs, &s->program_result)) return 0;
-    static const unsigned priority[]={1,0,2};
+    static const unsigned priority[] = {
+        [SS_ACCEL_NORMAL] = 1, [SS_ACCEL_LOW] = 0, [SS_ACCEL_HIGH] = 2
+    };
     struct pvr_compute_config c = {.bvnc=PVR_FW_A733_BVNC, .priority=priority[s->component.priority],
         .context_id=s->heap ? s->allocation.id : 1, .owner_id=s->owner};
     memcpy(c.switch_registers, s->program_result.switch_registers, sizeof(c.switch_registers));
@@ -241,7 +243,7 @@ static size_t job_span_bytes(unsigned prefix, unsigned capacity, unsigned stride
 static unsigned job_capacity(const struct pvr_compute_queue *q,
     const struct gpu_queue_context_config *c, unsigned stride)
 {
-    const int batch = q->service->config.job_irq_ack && c->priority != GPU_QUEUE_PRIORITY_LOW;
+    const int batch = q->service->config.job_irq_ack && c->priority != SS_ACCEL_LOW;
     const unsigned prefix = c->payload_cache == GPU_QUEUE_PAYLOAD_UNCACHED ? 64 : 0;
     unsigned capacity = c->outstanding_jobs;
     if (!capacity) {
@@ -340,7 +342,7 @@ int a733_gpu_queue_create(struct a733_gpu_queue *s, const struct gpu_queue_conte
         !c || !c->program ||
         !c->lease_count || c->lease_count > LEASE_ADDRESS_BYTES / BLOCK ||
         (!c->lease_requests && c->lease_count > GPU_QUEUE_INLINE_LEASES) ||
-        (!c->max_bindings && c->max_argument_bytes) || c->reserved || c->priority > GPU_QUEUE_PRIORITY_HIGH ||
+        (!c->max_bindings && c->max_argument_bytes) || c->reserved || !ss_accel_priority_valid(c->priority) ||
         c->payload_cache > GPU_QUEUE_PAYLOAD_UNCACHED ||
         (c->payload_cache && !s->component.service->config.job_irq_ack)) return 0;
     struct pvr_compute_queue *q = &s->component;

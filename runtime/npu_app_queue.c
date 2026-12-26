@@ -25,7 +25,7 @@ int ss_npu_queue_open_linked(unsigned depth,unsigned sequences,const struct ss_n
     if(s==IDLE){
         if(count>q->requested_capacity||(count&&!links))return -1;
         q->depth=depth;q->sequences=sequences;
-        q->lane[SS_NPU_NORMAL].entry=q->entry;q->lane[SS_NPU_NORMAL].depth=depth;q->producer=q->backend.identity(q->context);
+        q->lane[SS_ACCEL_NORMAL].entry=q->entry;q->lane[SS_ACCEL_NORMAL].depth=depth;q->producer=q->backend.identity(q->context);
         if(!q->producer)return -1;
         if(count)memcpy(q->requested,links,count*sizeof(*links));
         q->requested_links=count;
@@ -49,11 +49,11 @@ int ss_npu_queue_partition(struct ss_npu_queue *q,unsigned high,unsigned low)
 {
     if(!ready(q)||started(q)||high>=q->depth||low>=q->depth-high)return 0;
     unsigned normal=q->depth-high-low;
-    q->lane[SS_NPU_NORMAL].depth=normal;
-    q->lane[SS_NPU_HIGH].entry=q->entry+normal;
-    q->lane[SS_NPU_HIGH].depth=high;
-    q->lane[SS_NPU_LOW].entry=q->entry+normal+high;
-    q->lane[SS_NPU_LOW].depth=low;
+    q->lane[SS_ACCEL_NORMAL].depth=normal;
+    q->lane[SS_ACCEL_HIGH].entry=q->entry+normal;
+    q->lane[SS_ACCEL_HIGH].depth=high;
+    q->lane[SS_ACCEL_LOW].entry=q->entry+normal+high;
+    q->lane[SS_ACCEL_LOW].depth=low;
     return 1;
 }
 static int within(struct ss_npu_tensor t,struct ss_npu_cache_span s)
@@ -283,11 +283,11 @@ static void cache_group(struct ss_npu_queue *q,struct ss_npu_queue_group *g,unsi
     if(pending)q->backend.cache_complete(q->context);
 }
 int ss_npu_queue_submit_until(struct ss_npu_queue *q,ss_npu_handle handle,struct ss_npu_fence after,
-    enum ss_npu_priority priority,uint64_t not_after_us,uint64_t timeout,struct ss_npu_fence *out)
+    enum ss_accel_priority priority,uint64_t not_after_us,uint64_t timeout,struct ss_npu_fence *out)
 {
     if(!ready(q))return -1;
     if(!out||!handle||handle>q->handles||!timeout||timeout>SS_NPU_QUEUE_TIMEOUT_MAX_US||
-       (unsigned)priority>SS_NPU_LOW)return SS_NPU_QUEUE_INVALID;
+       !ss_accel_priority_valid(priority))return SS_NPU_QUEUE_INVALID;
     struct ss_npu_lane *lane=&q->lane[priority];
     const uint64_t tail=atomic_load_explicit(&lane->published,memory_order_relaxed);
     if(!lane->depth||tail==UINT64_MAX||
@@ -323,11 +323,11 @@ int ss_npu_queue_submit_until(struct ss_npu_queue *q,ss_npu_handle handle,struct
 int ss_npu_queue_submit(struct ss_npu_queue *q,ss_npu_handle handle,struct ss_npu_fence after,
     uint64_t timeout,struct ss_npu_fence *out)
 {
-    return ss_npu_queue_submit_until(q,handle,after,SS_NPU_NORMAL,0,timeout,out);
+    return ss_npu_queue_submit_until(q,handle,after,SS_ACCEL_NORMAL,0,timeout,out);
 }
 static struct ss_npu_lane *pending(struct ss_npu_queue *q)
 {
-    static const unsigned order[]={SS_NPU_HIGH,SS_NPU_NORMAL,SS_NPU_LOW};
+    static const unsigned order[]={SS_ACCEL_HIGH,SS_ACCEL_NORMAL,SS_ACCEL_LOW};
     for(unsigned i=0;i<3;++i){
         struct ss_npu_lane *lane=&q->lane[order[i]];
         if(lane->depth&&atomic_load_explicit(&lane->published,memory_order_seq_cst)!=
@@ -394,7 +394,7 @@ static int fence_result(struct ss_npu_queue *q,struct ss_npu_lane *lane,uint64_t
 }
 int ss_npu_queue_status(struct ss_npu_queue *q,struct ss_npu_fence f)
 {
-    if(!producer(q)||f.queue!=q||!f.value||(unsigned)f.priority>SS_NPU_LOW)return -1;
+    if(!producer(q)||f.queue!=q||!f.value||!ss_accel_priority_valid(f.priority))return -1;
     struct ss_npu_lane *lane=&q->lane[f.priority];
     if(f.value<=atomic_load_explicit(&lane->released,memory_order_relaxed)||
        f.value>atomic_load_explicit(&lane->published,memory_order_acquire))return -1;
@@ -463,6 +463,46 @@ int ss_npu_queue_wait_until(struct ss_npu_queue *q,struct ss_npu_fence f,uint64_
 }
 int ss_npu_queue_wait(struct ss_npu_queue *q,struct ss_npu_fence f)
 {return ss_npu_queue_wait_until(q,f,UINT64_MAX);}
+enum { INBOX_ARMED=1u, INBOX_PENDING=2u };
+int ss_npu_queue_wake(struct ss_npu_queue *q)
+{
+    if(!q||q!=bound||atomic_load_explicit(&q->state,memory_order_acquire)!=READY||!q->backend.wake)return 0;
+    /* Keep ARMED set until the producer returns. Another sender may
+     * preempt the first between publishing the hint and notifying. */
+    if(atomic_fetch_or(&q->inbox,INBOX_PENDING)&INBOX_ARMED)
+        q->backend.wake(q->producer);
+    return 1;
+}
+int ss_npu_queue_wait_any(struct ss_npu_queue *q,uint64_t until_us)
+{
+    if(!ready(q)||!q->backend.wake)return -1;
+    /* A receipt remains ready until release. Reuse the per-lane waiter
+     * so ordinary fence waits and IRQ retirement pay no extra cost. */
+    for(unsigned i=0;i<3;++i){
+        struct ss_npu_lane *lane=&q->lane[i];
+        uint64_t head=atomic_load_explicit(&lane->released,memory_order_relaxed);
+        if(head!=atomic_load_explicit(&lane->published,memory_order_relaxed))
+            atomic_store_explicit(&lane->waiter,head+1,memory_order_seq_cst);
+    }
+    int events=0, wait=1;
+    atomic_fetch_or(&q->inbox,INBOX_ARMED);
+    for(;;){
+        for(unsigned i=0;i<3;++i){
+            struct ss_npu_lane *lane=&q->lane[i];
+            if(atomic_load_explicit(&lane->completed,memory_order_seq_cst)!=
+               atomic_load_explicit(&lane->released,memory_order_relaxed))events|=SS_NPU_EVENT_DONE;
+        }
+        if(!ready(q)||wait<0){events=-1;break;}
+        if(events||!until_us||!wait||(atomic_load(&q->inbox)&INBOX_PENDING))break;
+        wait=q->backend.wait(q->context,until_us);
+    }
+    for(unsigned i=0;i<3;++i)atomic_store_explicit(&q->lane[i].waiter,0,memory_order_release);
+    if(events<0){
+        /* A wait error must not consume a concurrent request. */
+        atomic_fetch_and(&q->inbox,~INBOX_ARMED);
+    }else if(atomic_exchange(&q->inbox,0)&INBOX_PENDING)events|=SS_NPU_EVENT_WAKE;
+    return events;
+}
 int ss_npu_queue_close(struct ss_npu_queue *q)
 {
     if(!producer(q))return -1;

@@ -815,7 +815,7 @@ static void client(void *unused)
         /* The PDS terminator occupies the next page at 0xda001f0000. */
         creation.outstanding_jobs = (UINT64_C(0xda001f0000) - A733_GPU_QUEUE_JOB_GPU) / 512u + 1;
     }
-    if (c==55) creation.priority=GPU_QUEUE_PRIORITY_HIGH;
+    if (c==55) creation.priority=SS_ACCEL_HIGH;
     if (c==56) creation.job_us=2000;
     if (c==62) creation.payload_cache=GPU_QUEUE_PAYLOAD_UNCACHED;
     for(unsigned i=0;i<4;++i)creation.lease[i].address=held[i].address;

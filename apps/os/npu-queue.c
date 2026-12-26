@@ -159,6 +159,11 @@ static void pll_completion(void)
  * never its own notification, index 0. `signals` counts the events given and `taken` those the producer's wait has seen,
  * so an event between the producer's test of the fence and its wait is kept. */
 static atomic_uint signals,taken;
+static void wake_producer(uintptr_t producer)
+{
+    atomic_fetch_add_explicit(&signals,1,memory_order_release);
+    os_application_wake_task((TaskHandle_t)producer);
+}
 static void notify(void *unused,uintptr_t producer,int isr)
 {
     (void)unused;if(!producer)return;
@@ -168,9 +173,9 @@ static void notify(void *unused,uintptr_t producer,int isr)
 #ifdef SUNSTONE_NPU_WAKE_TIMING
     if(isr)ring.wake.irq=npu_irq_entry_counter;
 #endif
+    if(!isr){wake_producer(producer);return;}
     atomic_fetch_add_explicit(&signals,1,memory_order_release);
-    if(isr)os_application_wake_task_from_isr((TaskHandle_t)producer,(long *)irq_woken);
-    else os_application_wake_task((TaskHandle_t)producer);
+    os_application_wake_task_from_isr((TaskHandle_t)producer,(long *)irq_woken);
 }
 static int signalled(void *unused)
 {(void)unused;return atomic_load_explicit(&signals,memory_order_acquire)!=atomic_load_explicit(&taken,memory_order_relaxed);}
@@ -182,7 +187,8 @@ static int wait_event(void *unused,uint64_t until)
     const uint64_t now=sunstone_deadline_now_us();
     if(until<=now)return 0;
     const uint64_t limit=now+SS_NPU_QUEUE_TIMEOUT_MAX_US;
-    const int lent=os_owner_lend(direct.task,OS_PRIORITY_NPU_APP);
+    const int lent=atomic_load_explicit(&ring.active,memory_order_acquire)&&
+        os_owner_lend(direct.task,OS_PRIORITY_NPU_APP);
     const int r=os_application_wait_ready(until<limit?until:limit,signalled,NULL);
     os_owner_lend_end(lent);
     atomic_store_explicit(&taken,atomic_load_explicit(&signals,memory_order_acquire),memory_order_relaxed);
@@ -437,7 +443,8 @@ int os_npu_queue_sdk_bind(void)
         doorbell,
         notify,
         wait_event,
-        register_sequence};
+        register_sequence,
+        wake_producer};
     direct.progress_from_isr=progress;direct.progress_cookie=NULL;
     return ss_npu_queue_service_bind(&ring,&b,NULL);
 }

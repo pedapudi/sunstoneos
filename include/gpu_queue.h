@@ -17,6 +17,7 @@
  * context and controls its device lifetime. Admitted peers join the shared map.
  * Every call runs in task context. Plain C with no FreeRTOS types, so host
  * checks and application code share these definitions. */
+#include "sunstone_accel_priority.h"
 #include <stddef.h>
 #include <stdint.h>
 #ifdef __cplusplus
@@ -69,7 +70,7 @@ enum gpu_queue_detail {
     GPU_QUEUE_HANG, GPU_QUEUE_RESET, GPU_QUEUE_TIMELINE, GPU_QUEUE_MAINTENANCE,
     GPU_QUEUE_SERVICE
 };
-enum gpu_queue_priority {GPU_QUEUE_PRIORITY_NORMAL, GPU_QUEUE_PRIORITY_LOW, GPU_QUEUE_PRIORITY_HIGH};
+GPU_QUEUE_STATIC_ASSERT(sizeof(enum ss_accel_priority) == sizeof(uint32_t), "compute priority ABI");
 enum gpu_queue_payload_cache {GPU_QUEUE_PAYLOAD_WRITEBACK, GPU_QUEUE_PAYLOAD_UNCACHED};
 
 struct gpu_queue_context { uint32_t generation, client; };
@@ -149,7 +150,7 @@ struct gpu_queue_context_config {
     const struct gpu_queue_program *program;
     uint32_t lease_count, reserved;
     struct gpu_queue_lease_request lease[GPU_QUEUE_INLINE_LEASES];
-    uint32_t priority;         /* enum gpu_queue_priority; fixed until destruction */
+    enum ss_accel_priority priority; /* fixed until destruction */
     uint32_t payload_cache;    /* enum gpu_queue_payload_cache; fixed mapping */
     /* Retained native jobs, including completed jobs whose records are owed.
      * Zero uses one payload page of native slots. The worker path has one

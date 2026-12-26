@@ -27,6 +27,8 @@ struct ss_npu_queue_backend {
      * handles (one-based) into the next handle. The list is in the ring's tables, which the application can write: copy it
      * before checking it. 1 registered, 0 refused with nothing changed, -1 retained. Without it every registration is refused. */
     int (*sequence)(void *, const ss_npu_handle *, size_t);
+    /* Remote task wake must bypass the interrupt core's masked dispatch. */
+    void (*wake)(uintptr_t producer);
 };
 struct ss_npu_cache_span { uintptr_t cpu; size_t bytes; };
 struct ss_npu_dirty_range { size_t first, end; };
@@ -45,7 +47,7 @@ struct ss_npu_queue_handle {
 };
 /* Each group shares a DMA lease. first and next are one-based handles in
  * ascending order. Zero ends the list. */
-struct ss_npu_queue_group { unsigned first, device_owned; uint64_t last_use; enum ss_npu_priority priority; };
+struct ss_npu_queue_group { unsigned first, device_owned; uint64_t last_use; enum ss_accel_priority priority; };
 struct ss_npu_queue_entry {
     unsigned handle;
     int result; /* Written only on retirement, even when publication reuses this slot. */
@@ -71,7 +73,7 @@ struct ss_npu_queue {
     ss_npu_handle *sequence_parts;
     size_t sequence_count;
     atomic_uint registration;
-    atomic_uint state, active;
+    atomic_uint state, active, inbox;
     struct ss_npu_lane lane[3];
     struct ss_npu_lane *consuming;
     struct ss_npu_queue_handle *handle;      /* handle_capacity entries, in the tables */

@@ -408,8 +408,8 @@ workers. GPU peers can use free A76 cores outside `ss_worker_cores()`. See
 
 **NPU queue producer placement.** Pin the NPU queue producer task to
 `SS_CORE(ss_npu_core())` after confirming `ss_npu_core() != SS_NPU_CORE_NONE`.
-The queue verifies both caller identity and current core on every call,
-while other workers remain free to migrate. See
+Only this task may submit or collect work. Other tasks can wake it and
+remain free to migrate. See
 [runtime/npu_app_queue.c](../runtime/npu_app_queue.c).
 
 **NPU dispatch.** The queue defaults to normal priority. To reserve high
@@ -430,6 +430,20 @@ As on success, call `ss_npu_queue_acquire_handle()` after the group's last
 use to regain CPU access and `ss_npu_queue_release()` in FIFO order to
 return queue capacity. See [dispatch and ownership](designs/scheduler-dispatch.md).
 
+**Incoming requests during inference.** A task that receives new input
+can publish its descriptor to an application queue, then call
+`ss_npu_queue_wake(q)`. The producer calls `ss_npu_queue_wait_any(q, until_us)`
+to wait for a request or a completion on any FIFO. Check for failure
+(−1) or timeout (0) before testing the result bits.
+
+- On `SS_NPU_EVENT_WAKE`, drain the application queue. Several requests
+  can share one wake. Keep a request locally if its FIFO is full.
+- On `SS_NPU_EVENT_DONE`, check outstanding fences and release retired
+  receipts in each FIFO. An unreleased completion keeps the wait ready.
+
+Handle both bits when both are set. A wake cannot break a single-fence
+wait. Stop senders before closing the queue.
+
 **Heterogeneous work splitting.** The FreeRTOS scheduler treats all cores as
 equal-speed CPUs. When built with `SUNSTONE_A733_CPU_TOPOLOGY=ON`, call
 `ss_work_split_max()` to divide a loop count across cores in proportion to
@@ -444,8 +458,9 @@ watchdog supervisor. When an application task blocks inside a synchronous
 call to a lower-priority device owner, the OS lends the caller's priority
 to the owner. Polling a nonblocking API in a loop gives the owner no
 priority boost. CPU priority does not select a GPU context or an NPU
-queue. Use the priority names from each device API. The same number can
-mean high on one device and low on the other. See
+queue. Both compute APIs use [the same priorities](../include/sunstone_accel_priority.h).
+Choose `SS_ACCEL_NORMAL` (the default), `SS_ACCEL_LOW` or `SS_ACCEL_HIGH`
+at GPU context creation or NPU submission. See
 [end-to-end scheduling](designs/scheduler-dispatch.md) and
 [service levels and priority lending](designs/scheduler-realtime.md#priorities).
 

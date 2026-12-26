@@ -191,7 +191,7 @@ int ss_npu_last_fault(struct ss_npu_fault_info *f) { (void)f; return 0; }
 struct job { unsigned slot; uint64_t sequence, after; int done, released; };
 struct ss_npu_queue {
     unsigned depth, slots, links;
-    enum ss_npu_priority priority;
+    enum ss_accel_priority priority;
     struct ss_npu_queue_edge edge[8];
     uint8_t *in[64][4], *out[64][4];
     int owned[64];
@@ -250,7 +250,7 @@ int ss_npu_queue_open(unsigned depth, unsigned sequences, struct ss_npu_queue **
 int ss_npu_queue_partition(struct ss_npu_queue *q, unsigned high, unsigned low)
 {
     if (q != &ring || !ring_open || ring.job_count || high || !low || low >= ring.depth) return 0;
-    ring.priority = SS_NPU_LOW;
+    ring.priority = SS_ACCEL_LOW;
     ring.depth = low;
     return 1;
 }
@@ -286,10 +286,10 @@ int ss_npu_queue_dirty(struct ss_npu_queue *q, ss_npu_handle h, enum ss_npu_tens
 { struct ss_npu_tensor t; return ss_npu_queue_tensor(q, h, kind, index, &t) && bytes && offset <= t.bytes && bytes <= t.bytes - offset; }
 int ss_npu_queue_submit(struct ss_npu_queue *q, ss_npu_handle h, struct ss_npu_fence after, uint64_t timeout, struct ss_npu_fence *fence)
 {
-    return ss_npu_queue_submit_until(q, h, after, SS_NPU_NORMAL, 0, timeout, fence);
+    return ss_npu_queue_submit_until(q, h, after, SS_ACCEL_NORMAL, 0, timeout, fence);
 }
 int ss_npu_queue_submit_until(struct ss_npu_queue *q, ss_npu_handle h, struct ss_npu_fence after,
-                              enum ss_npu_priority priority, uint64_t cutoff, uint64_t timeout, struct ss_npu_fence *fence)
+                              enum ss_accel_priority priority, uint64_t cutoff, uint64_t timeout, struct ss_npu_fence *fence)
 {
     if (q != &ring || !ring_open || queue_closed) return -1;
     if (priority != ring.priority || cutoff) return SS_NPU_QUEUE_INVALID;
@@ -352,7 +352,7 @@ int ss_npu_queue_close(struct ss_npu_queue *q)
     if (q != &ring || !ring_open) return -1;
     for (size_t i = 0; i < ring.job_count; ++i) if (!ring.jobs[i].done) return 0;
     if (ring.sequence != ring.released) return -1;
-    if (ring.priority == SS_NPU_LOW) printf("LOW_JOBS %zu\n", ring.job_count);
+    if (ring.priority == SS_ACCEL_LOW) printf("LOW_JOBS %zu\n", ring.job_count);
     queue_closed = 1;
     return 1;
 }

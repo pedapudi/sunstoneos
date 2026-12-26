@@ -64,7 +64,7 @@ int infer_run(const uint8_t expected[2], uint8_t actual[2], uint64_t cutoff_us)
      * independent of the caller's 30 fps deadline. */
     struct ss_npu_fence fence;
     const struct ss_npu_fence after = {0};
-    int rc = ss_npu_queue_submit_until(queue, graph, after, SS_NPU_NORMAL, cutoff_us, 100000, &fence);
+    int rc = ss_npu_queue_submit_until(queue, graph, after, SS_ACCEL_NORMAL, cutoff_us, 100000, &fence);
     if (rc == SS_NPU_QUEUE_EXPIRED) return INFER_DROPPED;
     if (rc != 1) return -6;
     rc = ss_npu_queue_wait_until(queue, fence, UINT64_MAX);

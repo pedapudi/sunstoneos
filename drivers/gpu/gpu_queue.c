@@ -250,8 +250,8 @@ int gpu_queue_context_create(const struct gpu_queue_context_config *c, uint32_t 
     if (q->create_done) return GPU_QUEUE_REFUSED;
     if (!q->create_pending) {
         if (!c->program || !pvr_compute_queue_runtime_program(c->program) || !c->lease_count ||
-            (!c->lease_requests && c->lease_count > GPU_QUEUE_INLINE_LEASES) || c->reserved || c->priority > GPU_QUEUE_PRIORITY_HIGH ||
-            (c->priority == GPU_QUEUE_PRIORITY_LOW && c->outstanding_jobs > 1) ||
+            (!c->lease_requests && c->lease_count > GPU_QUEUE_INLINE_LEASES) || c->reserved || !ss_accel_priority_valid(c->priority) ||
+            (c->priority == SS_ACCEL_LOW && c->outstanding_jobs > 1) ||
             c->payload_cache > GPU_QUEUE_PAYLOAD_UNCACHED) return GPU_QUEUE_REFUSED;
         q->create_program = *c->program; q->create_config = *c;
         q->create_config.program = &q->create_program; q->create_pending = 1;
@@ -688,7 +688,7 @@ int gpu_queue_submit(struct gpu_queue_context c, const struct gpu_queue_job *job
         (void)atomic_compare_exchange_strong(v.slot_state, &reserved, PVR_COMPUTE_QUEUE_IDLE);
         return atomic_load(&q->lost) ? GPU_QUEUE_FAULT : GPU_QUEUE_PARKED;
     }
-    if (q->priority == GPU_QUEUE_PRIORITY_LOW && atomic_exchange(&q->low_reserved, 1)) {
+    if (q->priority == SS_ACCEL_LOW && atomic_exchange(&q->low_reserved, 1)) {
         atomic_store(v.slot_state, PVR_COMPUTE_QUEUE_IDLE);
         return GPU_QUEUE_BUSY;
     }
@@ -796,7 +796,7 @@ static int gpu_queue_wait_run(struct gpu_queue_context c, struct gpu_queue_recor
     if (r != GPU_QUEUE_OK) return r;
     SS_LATENCY_GPU_RECEIVED(c.client);
     atomic_store(v.client_owed, 0);
-    if (q->priority == GPU_QUEUE_PRIORITY_LOW) atomic_store(&q->low_reserved, 0);
+    if (q->priority == SS_ACCEL_LOW) atomic_store(&q->low_reserved, 0);
     *out = record;
     qwait_notify_clients(q);
     return record.result;

@@ -112,11 +112,14 @@ static int independent_contexts(const struct gpu_queue_program *program)
         const uint64_t lease = EXTRA_BASE + i * GPU_QUEUE_LEASE_ALIGN;
         const struct gpu_queue_context_config c = {.program=program, .job_us=200000,
             .lease_count=1, .lease={{.address=lease}},
-            .priority=i ? GPU_QUEUE_PRIORITY_NORMAL : GPU_QUEUE_PRIORITY_LOW};
+            .priority=i ? SS_ACCEL_HIGH : SS_ACCEL_LOW};
         struct pvr_compute_queue *q = a733_gpu_queue_prepare_live(a, &session, &heap);
         CHECK(q && q->service == &service);
         if (!i) {
             struct gpu_queue_context_config refused = c;
+            refused.priority = (enum ss_accel_priority)-1;
+            CHECK(!pvr_compute_queue_create(q, &refused) && !a->allocation.id);
+            refused.priority = SS_ACCEL_LOW;
             refused.outstanding_jobs = 2;
             CHECK(!pvr_compute_queue_create(q, &refused) && !a->allocation.id);
             refused.outstanding_jobs = 0;
@@ -134,6 +137,7 @@ static int independent_contexts(const struct gpu_queue_program *program)
         const unsigned char *context = q->firmware[0].storage.cpu;
         CHECK(pvr_get32(context) == q->firmware_address[2]);
         CHECK(pvr_get32(context + 4) == q->firmware_address[3]);
+        CHECK(pvr_get32(context + 32) == (i ? 2u : 0u));
         CHECK(pvr_get32(context + 136) == q->firmware_address[4]);
         CHECK(pvr_get32(context + 140) == a->allocation.id);
         CHECK(pvr_get64(q->firmware[4].storage.cpu) == a->vm.tables.physical_pages[0]);
@@ -197,6 +201,7 @@ int exercise(void)
     CHECK(umem_free_bytes(&ledger)==free_before && !session.firmware_lease.generation && !q->fast.capacity);
     CHECK(umem_free(&ledger, &held) == UMEM_OK);
     CHECK(pvr_compute_queue_create(q, &c));
+    CHECK(pvr_get32((unsigned char *)q->firmware[0].storage.cpu + 32) == 1);
     CHECK(q->phase == PVR_COMPUTE_QUEUE_CREATED && session.requirements.table_pages > 32);
     CHECK(q->lease_count == LEASES && session.map_count == LEASES + 2 + PVR_PROGRAM_REGIONS);
     CHECK(q->max_bindings == BINDINGS && q->max_argument_bytes == ARGUMENTS && q->job_stride == 448);

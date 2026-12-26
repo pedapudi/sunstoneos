@@ -256,7 +256,7 @@ static void test(void *unused)
     assert(gpu_queue_open(owner,10)==GPU_QUEUE_BUSY);
     assert(gpu_queue_close(owner,10)==GPU_QUEUE_OK);
     assert(gpu_queue_open(owner,10)==GPU_QUEUE_OK);
-    q.priority=GPU_QUEUE_PRIORITY_LOW;
+    q.priority=SS_ACCEL_LOW;
     job.sequence=3;
     assert(gpu_queue_submit(owner,&job)==GPU_QUEUE_OK);
     assert(gpu_queue_wait_until(owner,&record,0)==GPU_QUEUE_TIMEOUT);

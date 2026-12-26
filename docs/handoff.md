@@ -20,8 +20,12 @@ without disturbing the destination padding. Image quality, external timing
 and fault recovery still need work.
 
 [Accelerator dispatch](designs/scheduler-dispatch.md) uses absolute microseconds.
-Replace NPU `submit_before` calls with `ss_npu_queue_submit_until` and query
-receipts before release. On 3-1, [GPU contexts](status/gpu.md) and
+GPU contexts and NPU submissions use `SS_ACCEL_NORMAL`, `SS_ACCEL_LOW`
+and `SS_ACCEL_HIGH`. Rebuild callers against the shared enum. Other tasks
+can [wake the NPU producer](application-guide.md#tasks-run-on-the-cores-the-application-selects)
+during `ss_npu_queue_wait_any`. Cross-core request timing and the
+[GPIO return](../apps/vision-control/README.md#measure-the-control-output)
+still need board evidence. On 3-1, [GPU contexts](status/gpu.md) and
 [NPU queues](status/npu.md) both showed priority under contention. Host
 checks cover expiry and cancellation. Cross-task loan timing under load
 remains unmeasured.

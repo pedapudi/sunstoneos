@@ -109,7 +109,7 @@ static void cache_complete(void *c)
          * the old owner still holds it and this submit is not yet published. */
         const unsigned acquire=cache_batches%2;
         assert(q.group[q.handle[0].group].device_owned==acquire);
-        assert(atomic_load(&q.lane[SS_NPU_NORMAL].published)==cache_batches/2+acquire);
+        assert(atomic_load(&q.lane[SS_ACCEL_NORMAL].published)==cache_batches/2+acquire);
         assert(cache_calls-completed_ranges==(acquire?3u:cache_batches?1u:4u));
     }
     completed_ranges=cache_calls;
@@ -140,9 +140,19 @@ static void timeout_during_acquire(void *c)
     timed_out=1;
     complete();
 }
+static unsigned requests_during_wait, producer_wakes;
+static void wake_producer(uintptr_t t){assert(t==1);++producer_wakes;}
 static int wait(void *c,uint64_t until_us)
 {
     (void)c;++waits;
+    if(requests_during_wait){
+        unsigned fail=requests_during_wait==2;requests_during_wait=0;
+        task=2;
+        assert(ss_npu_queue_wait_any(&q,0)==-1);
+        assert(ss_npu_queue_wake(&q)&&ss_npu_queue_wake(&q));
+        task=1;
+        return fail?-1:1;
+    }
     if(until_us==UINT64_MAX){complete();return 1;}
     assert(until_us>now_us);
     now_us=until_us;
@@ -173,7 +183,7 @@ static void linked_case(void)
     assert(ss_npu_queue_partition(&q,0,1));
     assert(ss_npu_queue_submit(&q,a,(struct ss_npu_fence){0},100,&f1)==1);
     /* A different handle still shares the producer's lease through the alias. */
-    assert(ss_npu_queue_submit_until(&q,b,(struct ss_npu_fence){0},SS_NPU_LOW,0,100,&f2)==SS_NPU_QUEUE_INVALID);
+    assert(ss_npu_queue_submit_until(&q,b,(struct ss_npu_fence){0},SS_ACCEL_LOW,0,100,&f2)==SS_NPU_QUEUE_INVALID);
     assert(cache_calls==3&&cache_batches==1); /* Two outputs and the external input, each once. */
     assert(ss_npu_queue_submit(&q,b,f1,100,&f2)==1&&starts==1&&bells==1&&cache_calls==3);
     assert(!ss_npu_queue_tensor(&q,b,SS_NPU_OUTPUT,0,&t));
@@ -197,6 +207,10 @@ static void linked_case(void)
     assert(ss_npu_queue_acquire(&q,f1)==-1);
     assert(ss_npu_queue_acquire_handle(&q,b)==1&&cache_calls==8&&cache_batches==4&&completed_ranges==8);
     assert(ss_npu_queue_tensor(&q,a,SS_NPU_OUTPUT,0,&t));
+    /* After reacquisition the same connected group may use the low lane. */
+    assert(ss_npu_queue_submit_until(&q,b,(struct ss_npu_fence){0},SS_ACCEL_LOW,0,100,&f1)==1);
+    assert(ss_npu_queue_wait_any(&q,UINT64_MAX)==SS_NPU_EVENT_DONE);
+    assert(ss_npu_queue_acquire(&q,f1)==1&&ss_npu_queue_release(&q,f1));
     assert(ss_npu_queue_close(&q)==0&&ss_npu_queue_service_step(&q)==1&&closed);
     puts("PASS declared alias, connected lease, dependency refill, dirty ownership and released receipt recovery");
 }
@@ -278,7 +292,7 @@ static int sequence_case(const char *name)
         const ss_npu_handle s=register_pair();
         assert(ss_npu_queue_submit(&q,s,(struct ss_npu_fence){0},100,&f)==1);
         timed_out=1;
-        assert(ss_npu_queue_wait(&q,f)==-1&&atomic_load(&q.lane[SS_NPU_NORMAL].completed)==0&&native_job.held);
+        assert(ss_npu_queue_wait(&q,f)==-1&&atomic_load(&q.lane[SS_ACCEL_NORMAL].completed)==0&&native_job.held);
         assert(ss_npu_queue_status(&q,f)==-1&&ss_npu_queue_acquire_handle(&q,b)==-1&&!ss_npu_queue_release(&q,f));
         assert(q.group[q.handle[0].group].device_owned&&ss_npu_queue_close(&q)==-1&&!closed);
         puts("PASS a joined job past its timeout retains the ring, its receipt and its buffers");return 0;
@@ -316,33 +330,47 @@ static void priority_case(ss_npu_handle a,ss_npu_handle b)
 {
     const struct ss_npu_fence none={0};
     struct ss_npu_fence first,next,urgent;
+    const enum ss_accel_priority invalid = (enum ss_accel_priority)-1;
+    assert(ss_npu_queue_submit_until(&q,a,none,invalid,0,100,&first)==SS_NPU_QUEUE_INVALID);
+    assert(ss_npu_queue_status(&q,(struct ss_npu_fence){&q,1,invalid})==-1);
     assert(!ss_npu_queue_partition(&q,2,1)&&ss_npu_queue_partition(&q,1,0));
     assert(ss_npu_queue_submit(&q,a,none,100,&first)==1);
     assert(!ss_npu_queue_partition(&q,0,1));
     assert(ss_npu_queue_submit(&q,a,first,100,&next)==1);
-    assert(ss_npu_queue_submit_until(&q,b,none,SS_NPU_HIGH,0,100,&urgent)==1);
-    assert(urgent.priority==SS_NPU_HIGH&&urgent.value==first.value&&running==a&&starts==1);
-    assert(ss_npu_queue_wait_until(&q,urgent,0)==0&&!waits);
-    assert(ss_npu_queue_wait_until(&q,urgent,45)==0&&waits==1&&now_us==45);
-    assert(!atomic_load(&q.lane[SS_NPU_HIGH].waiter)&&!ss_npu_queue_acquire_handle(&q,b));
-    complete();
+    assert(ss_npu_queue_wake(&q)&&!producer_wakes);
+    assert(ss_npu_queue_wait_any(&q,UINT64_MAX)==SS_NPU_EVENT_WAKE&&!waits);
+    assert(!ss_npu_queue_wait_any(&q,0));
+    requests_during_wait=1;
+    assert(ss_npu_queue_wait_any(&q,UINT64_MAX)==SS_NPU_EVENT_WAKE&&producer_wakes==2);
+    assert(ss_npu_queue_submit_until(&q,b,none,SS_ACCEL_HIGH,0,100,&urgent)==1&&bells==1);
+    assert(urgent.priority==SS_ACCEL_HIGH&&urgent.value==first.value&&running==a&&starts==1);
+    assert(ss_npu_queue_wait_until(&q,urgent,0)==0&&waits==1);
+    assert(ss_npu_queue_wait_until(&q,urgent,45)==0&&waits==2&&now_us==45);
+    assert(!atomic_load(&q.lane[SS_ACCEL_HIGH].waiter)&&!ss_npu_queue_acquire_handle(&q,b));
+    assert(ss_npu_queue_wait_any(&q,UINT64_MAX)==SS_NPU_EVENT_DONE);
+    assert(ss_npu_queue_wake(&q));
+    assert(ss_npu_queue_wait_any(&q,0)==(SS_NPU_EVENT_DONE|SS_NPU_EVENT_WAKE));
     assert(running==b&&ss_npu_queue_status(&q,first)==1&&!ss_npu_queue_status(&q,urgent));
     complete();
     assert(running==a&&ss_npu_queue_status(&q,urgent)==1&&!ss_npu_queue_status(&q,next));
     assert(ss_npu_queue_acquire(&q,urgent)==1&&output[1][0]==29&&ss_npu_queue_release(&q,urgent));
     /* Both FIFOs have retired receipt 1. Only the high fence belongs here. */
-    assert(ss_npu_queue_submit_until(&q,b,first,SS_NPU_HIGH,0,100,&urgent)==SS_NPU_QUEUE_INVALID);
+    assert(ss_npu_queue_submit_until(&q,b,first,SS_ACCEL_HIGH,0,100,&urgent)==SS_NPU_QUEUE_INVALID);
     complete();
     assert(ss_npu_queue_acquire(&q,next)==1&&ss_npu_queue_release(&q,first)&&ss_npu_queue_release(&q,next));
-    puts("PASS high priority overtakes queued work after a bounded wait leaves the job pending");
+    assert(ss_npu_queue_wait_any(&q,51)==0&&now_us==51);
+    requests_during_wait=2;
+    assert(ss_npu_queue_wait_any(&q,UINT64_MAX)==-1&&ss_npu_queue_wait_any(&q,0)==SS_NPU_EVENT_WAKE);
+    assert(ss_npu_queue_close(&q)==0&&!ss_npu_queue_wake(&q)&&ss_npu_queue_wait_any(&q,0)==-1);
+    puts("PASS a remote request wakes the producer and high work passes the pending backlog");
 }
 
 static void expiry_case(ss_npu_handle a,ss_npu_handle b)
 {
     const struct ss_npu_fence none={0};
     struct ss_npu_fence first,late,other,dependent,reuse;
-    assert(ss_npu_queue_submit_until(&q,a,none,SS_NPU_NORMAL,43,100,&first)==1);
-    assert(ss_npu_queue_submit_until(&q,b,none,SS_NPU_NORMAL,43,100,&late)==1);
+    assert(ss_npu_queue_submit_until(&q,a,none,SS_ACCEL_NORMAL,43,100,&first)==1);
+    assert(ss_npu_queue_submit_until(&q,b,none,SS_ACCEL_NORMAL,43,100,&late)==1);
     assert(ss_npu_queue_submit(&q,a,none,100,&other)==1);
     now_us=43;
     assert(complete()==SS_NPU_QUEUE_MORE&&!running);
@@ -373,7 +401,7 @@ int main(int argc,char **argv)
     if(mode>=3&&mode<=7)linked=1;
     if(mode>=4&&mode<=7)admission_failure=(unsigned)mode;
     const struct ss_npu_queue_backend b={identity,on_core,request,open_backend,close_backend,
-        start,finish,cache,cache_complete,doorbell,notify,wait,sequence};
+        start,finish,cache,cache_complete,doorbell,notify,wait,sequence,wake_producer};
     const struct npu_queue_ops ops={validate_native,start_native,complete_native,notify_native};
     assert(npu_queue_init(&native_queue,&ops,&q));
     for(unsigned i=0;i<2;++i){
@@ -457,17 +485,17 @@ int main(int argc,char **argv)
     if(mode==15){expiry_case(a,bh);return 0;}
     if(argc>1)fault=(unsigned)atoi(argv[1]);
     struct ss_npu_fence f1,f2,f3,unchanged={.value=19};
-    assert(ss_npu_queue_submit_until(&q,a,(struct ss_npu_fence){0},SS_NPU_NORMAL,42,0,&unchanged)==SS_NPU_QUEUE_INVALID);
+    assert(ss_npu_queue_submit_until(&q,a,(struct ss_npu_fence){0},SS_ACCEL_NORMAL,42,0,&unchanged)==SS_NPU_QUEUE_INVALID);
     assert(ss_npu_queue_submit(&q,a,(struct ss_npu_fence){0},1000001,&unchanged)==SS_NPU_QUEUE_INVALID);
-    assert(ss_npu_queue_submit_until(&q,a,(struct ss_npu_fence){0},SS_NPU_NORMAL,42,100,&unchanged)==SS_NPU_QUEUE_EXPIRED);
-    assert(!unchanged.queue&&unchanged.value==19&&!cache_calls&&!bells&&!atomic_load(&q.lane[SS_NPU_NORMAL].published));
+    assert(ss_npu_queue_submit_until(&q,a,(struct ss_npu_fence){0},SS_ACCEL_NORMAL,42,100,&unchanged)==SS_NPU_QUEUE_EXPIRED);
+    assert(!unchanged.queue&&unchanged.value==19&&!cache_calls&&!bells&&!atomic_load(&q.lane[SS_ACCEL_NORMAL].published));
     assert(ss_npu_queue_tensor(&q,a,SS_NPU_INPUT,0,&tensor));
     expected_timeout=1000000;
-    int first=ss_npu_queue_submit_until(&q,a,(struct ss_npu_fence){0},SS_NPU_NORMAL,43,1000000,&f1);
+    int first=ss_npu_queue_submit_until(&q,a,(struct ss_npu_fence){0},SS_ACCEL_NORMAL,43,1000000,&f1);
     expected_timeout=100;
     if(fault==1){assert(first==-1&&f1.value==1&&q.group[q.handle[0].group].device_owned);goto retained;}
     assert(first==1&&bells==1&&starts==1&&cache_calls==2);
-    assert(ss_npu_queue_submit(&q,a,(struct ss_npu_fence){&q,2,SS_NPU_NORMAL},100,&unchanged)==SS_NPU_QUEUE_INVALID&&unchanged.value==19);
+    assert(ss_npu_queue_submit(&q,a,(struct ss_npu_fence){&q,2,SS_ACCEL_NORMAL},100,&unchanged)==SS_NPU_QUEUE_INVALID&&unchanged.value==19);
     assert(ss_npu_queue_submit(&q,bh,f1,100,&f2)==1);
     const unsigned reads=counter_reads;
     if(mode==13){
@@ -481,7 +509,7 @@ int main(int argc,char **argv)
     }
     assert(ss_npu_queue_submit(&q,a,f2,100,&f3)==1&&bells==1&&cache_calls==4);
     assert(ss_npu_queue_submit(&q,a,f3,1000001,&unchanged)==SS_NPU_QUEUE_INVALID);
-    assert(ss_npu_queue_submit_until(&q,a,f3,SS_NPU_NORMAL,42,1000000,&unchanged)==0&&unchanged.value==19);
+    assert(ss_npu_queue_submit_until(&q,a,f3,SS_ACCEL_NORMAL,42,1000000,&unchanged)==0&&unchanged.value==19);
     assert(counter_reads==reads);
     assert(!ss_npu_queue_tensor(&q,a,SS_NPU_OUTPUT,0,&tensor));
     assert(!ss_npu_queue_dirty(&q,a,SS_NPU_INPUT,0,0,1));
@@ -497,7 +525,7 @@ int main(int argc,char **argv)
     identities=core_checks=0;
     assert(ss_npu_queue_wait(&q,f4)==1&&waits==3&&notifications==2);
     /* Check the caller on entry and after each wait, including early wakes. */
-    assert(identities==1+waits&&core_checks==1+waits&&!atomic_load(&q.lane[SS_NPU_NORMAL].waiter));
+    assert(identities==1+waits&&core_checks==1+waits&&!atomic_load(&q.lane[SS_ACCEL_NORMAL].waiter));
 #ifdef SUNSTONE_NPU_WAKE_TIMING
     assert(q.wake.resumed&&ss_npu_queue_wait(&q,f4)==1&&!q.wake.resumed);
 #endif
@@ -530,9 +558,9 @@ int main(int argc,char **argv)
     /* Recycled receipts cannot strand independent handle leases either. */
     assert(ss_npu_queue_acquire(&q,f1)==-1);
     assert(ss_npu_queue_acquire_handle(&q,a)==1&&ss_npu_queue_acquire_handle(&q,bh)==1);
-    atomic_store(&q.lane[SS_NPU_NORMAL].published,UINT64_MAX);
-    atomic_store(&q.lane[SS_NPU_NORMAL].completed,UINT64_MAX);
-    atomic_store(&q.lane[SS_NPU_NORMAL].released,UINT64_MAX);
+    atomic_store(&q.lane[SS_ACCEL_NORMAL].published,UINT64_MAX);
+    atomic_store(&q.lane[SS_ACCEL_NORMAL].completed,UINT64_MAX);
+    atomic_store(&q.lane[SS_ACCEL_NORMAL].released,UINT64_MAX);
     assert(ss_npu_queue_submit(&q,a,injected,100,&unchanged)==SS_NPU_QUEUE_INVALID&&unchanged.value==19);
     assert(ss_npu_queue_close(&q)==0&&requests==2);
     assert(ss_npu_queue_service_step(&q)==1&&closed==1&&ss_npu_queue_close(&q)==1);

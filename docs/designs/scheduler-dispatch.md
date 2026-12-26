@@ -87,9 +87,9 @@ that must pass a backlog. One [GPU submitter](../../apps/gpu-contexts/main.c)
 uses all three priorities. A temporary CPU loan to that task says nothing
 about which grid matters. A normal-only NPU queue has no high slots.
 
-The public interfaces encode high as 2 on the GPU and 1 on the NPU. Copying
-either value to the other device selects low. Use each API's named
-constants. The NPU rejects an unavailable class before buffer handoff.
+Both APIs take [`enum ss_accel_priority`](../../include/sunstone_accel_priority.h).
+Zero selects normal. The GPU maps each name to its firmware value.
+The NPU rejects an unavailable class before buffer handoff.
 
 ## NPU ordering
 
@@ -107,6 +107,13 @@ group of tensors stays with one FIFO until the CPU reacquires it. The
 producer cannot submit an urgent request while it sleeps on a low fence.
 For periodic inputs, limit that wait to the next release with
 `ss_npu_queue_wait_until()`. Recheck the urgent input before waiting again.
+
+For sporadic requests, [wait for any completion or a producer wake](../application-guide.md#tasks-run-on-the-cores-the-application-selects).
+The producer arms the first unreleased receipt on each busy FIFO, then
+rechecks completion and the pending wake bit. Each sender can notify an
+armed producer even if another sender stalled after setting the bit.
+A wait error preserves that bit. This reuses the single-fence interrupt
+path and keeps submission on one core.
 
 ## Dispatch contract
 
@@ -172,21 +179,10 @@ buffers and account for cache maintenance.
 Leave [thermal protection](../status/power-thermal.md) active. If cooling
 reduces throughput below demand, report degraded timing and reduce demand.
 
-## Open design work
+## Physical qualification
 
-1. Give both compute APIs one `enum ss_accel_priority` with
-   `SS_ACCEL_NORMAL` equal to zero, `SS_ACCEL_LOW` and `SS_ACCEL_HIGH`.
-   Translate by name at the firmware boundary and keep NPU selection order
-   explicit. Update both [submission and fence validation](../../runtime/npu_app_queue.c)
-   to accept named values instead of assuming low has the largest value.
-   Check high and low in both existing fixtures. CPU ranks stay independent.
-2. If sporadic urgent requests must interrupt a producer's wait, let the
-   producer wait for either an incoming request or a fence. The current
-   [wait set](../../include/sunstone_wait.h) lacks those sources. Check
-   arrival while arming the wait. Preserve the single producer. Allowing
-   a second producer to see an active queue before the first signals the
-   device can stall dispatch if the first producer loses CPU time.
-3. Extend the control measurement through a physical output edge under
-   concurrent CPU, GPU and NPU load. Record skipped releases alongside
-   late outputs. Separate wake delay, service time and queue delay before
-   changing the [CPU scheduling policy](scheduler-research.md).
+The [control workload](../../apps/vision-control/README.md#measure-the-control-output)
+can mark each command store with a GPIO transition. A wired return records
+the time through interrupt entry. The hardware check under concurrent load
+remains open. Count skipped releases and late returns separately. Compare
+wake, store and return times before changing CPU scheduling policy.

@@ -103,7 +103,7 @@ static void compete(struct gpu_queue_context primary, struct gpu_queue_context_c
     struct gpu_queue_job jobs[3];
     config.outstanding_jobs = 1;
     for (unsigned i = 1; i <= 2; ++i) {
-        config.priority = i == 1 + reverse ? GPU_QUEUE_PRIORITY_LOW : GPU_QUEUE_PRIORITY_HIGH;
+        config.priority = i == 1 + reverse ? SS_ACCEL_LOW : SS_ACCEL_HIGH;
         expect(gpu_queue_context_create(&config, WAIT_TICKS, &context[i], NULL), GPU_QUEUE_OK, 30 + i);
     }
 
