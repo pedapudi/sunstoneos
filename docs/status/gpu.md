@@ -68,6 +68,10 @@ context priority left both intervals unchanged. Batching multiple dispatches
 into one submission amortizes that fixed per-submission overhead.
 [Dispatch timing](../evidence/gpu.jsonl)
 
+With equal grids queued behind a normal job on 3-1, high priority finished
+ahead of low in both submission orders. The normal job finished first.
+[Competing contexts, 1798268273031131827-34054fff](../evidence/gpu.jsonl)
+
 With both accelerators running in the small vector-add and ReLU fixture,
 adding 6.46 GB/s of CPU DRAM streaming reduced GPU throughput from 7,344 to
 3,512 jobs/s and NPU throughput from 175,536 to 81,744 jobs/s. Worst observed

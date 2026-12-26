@@ -60,6 +60,10 @@ trusted Exception Level 1 (EL1) code in the shared address space
   transition issues supervisor call `svc #120` to ring the doorbell
   ([`apps/os/npu-queue.c`](../../apps/os/npu-queue.c)). Busy transitions are
   picked up by IRQ 97 with no system call or task hop.
+- **Dispatch.** [Priority FIFOs](scheduler-dispatch.md#npu-ordering) share the
+  ring allocation. Completion retires the active receipt. Each interrupt
+  can also retire one skipped job. The owner continues a cancellation chain
+  with interrupts enabled between passes.
 - **Race-free consumer wakeup.** The consumer clears its active flag and
   rechecks publication with sequentially consistent atomics so a concurrent
   submission either rings `svc #120` or becomes visible to the recheck.

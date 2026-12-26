@@ -19,6 +19,12 @@ The JPEG matched the standalone output.
 without disturbing the destination padding. Image quality, external timing
 and fault recovery still need work.
 
+[Accelerator dispatch](designs/scheduler-dispatch.md) uses absolute microseconds.
+Replace NPU `submit_before` calls with `ss_npu_queue_submit_until` and query
+receipts before release. Host checks cover NPU priority, expiry and cancellation.
+[GPU priority](status/gpu.md) was observed on 3-1. Physical NPU overtaking and
+cross-task accelerator loan timing remain open.
+
 Host models cover USB wait isolation, idle HDMI, console and radio notifications,
 UART receive and transmit, RS-485 timing, SD and file waits, and priority
 loans. The [CPU0 diagnostic](designs/scheduler-latency-measurement.md#real-time-wake-qualification-uses-local-timers)

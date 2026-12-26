@@ -50,8 +50,8 @@ preemption or simultaneous execution.
 Configure with `SUNSTONE_A733_OS=ON` and `SUNSTONE_APPLICATION=gpu-contexts`,
 then build `sunstone-a733-os-gpu-contexts`. Decode the 128-byte result with
 `apps/gpu-contexts/host.py`. The application runs on Cortex-A55 core 2, needs
-no input files, starts the GPU on its first queue call, and bounds every
-blocking queue wait to one second. Allow 40 seconds for execution and 5 seconds
+no input files, starts the GPU on its first queue call, and sets one-second
+timeouts on collection and context management. Allow 40 seconds for execution and 5 seconds
 for verified Boot ROM return.
 
 ## Optional write-back cache publication check

@@ -33,7 +33,8 @@ global queue, completion guarantee or forced interruption of DMA.
 
 Waiters arm a notification and recheck progress before sleeping. A blocked
 client lends priority to the worker or transport lock holder when CPU
-work blocks it. It withdraws the loan on return. An interrupt or direct completion needs no worker round trip.
+work blocks it. It withdraws the loan on return. An interrupt or direct
+completion needs no worker round trip.
 Avoid spinning on a preempted lock holder. No scheduler lock spans a wait.
 
 ## NPU ordering
@@ -45,14 +46,17 @@ until the CPU reacquires it. A fence names its FIFO and sequence. Only earlier
 work on the same FIFO can be a dependency. Keep its receipt until the
 dependent is submitted. An expired or cancelled prerequisite
 cancels its dependents, even across receipt reuse. Unrelated work continues.
-A slot retains its result until the next retirement in that slot. Only issued jobs advance the physical timeline. A deferred start returns to
+A slot retains its result until the next retirement in that slot. Only
+issued jobs advance the physical timeline. A deferred start returns to
 selection, so a newly ready high queue can go first.
 
 ## Limits of priority
 
 Low-priority work yields at job boundaries. Use separate graph submissions
 or independent grids for interruptible batches. A joined graph is one job.
-Limit low GPU contexts to one outstanding job. The NPU commits one graph or joined sequence at a time. A long job can still delay high
-work, and continuous high traffic can starve low work. For GPU contexts,
-verify overlapping work, per-context results and observed order on the board.
-A priority field or a faster isolated run proves no scheduling preference.
+Each low GPU context admits one outstanding job. Long jobs can still delay
+high work. Continuous high traffic can starve low work. Once the sole NPU
+producer waits, only the finite backlog can overtake its job.
+
+See the [application guide](../application-guide.md) for the NPU API and
+[GPU queue](../../include/gpu_queue.h) for context and fence waits.
