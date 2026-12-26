@@ -10,19 +10,22 @@
 #include "task.h"
 #include <string.h>
 
-enum { ELEMENTS = 65, STRIDE = 1024, JOB_US = 200000, JOBS = 5 };
+enum { ELEMENTS = 65, STRIDE = 1024, JOB_US = 200000 };
 #ifdef GPU_CONTEXTS_WRITEBACK
-enum { PROBE_ROUNDS = 1 << 19, RESULT_VERSION = 3 };
+enum { PROBE_ROUNDS = 1 << 19, RESULT_VERSION = 3, JOBS = 5 };
 #else
-enum { PROBE_ROUNDS = 0, RESULT_VERSION = 2 };
+enum { PROBE_ROUNDS = 0, RESULT_VERSION = 4, JOBS = 11 };
 #endif
 #define WAIT_TICKS pdMS_TO_TICKS(1000)
 
 struct contexts_result {
     uint32_t magic, version, jobs, primary, secondary, recreated, overlapping, stale;
     uint32_t sums[JOBS], kick_to_done_us[JOBS];
+#ifndef GPU_CONTEXTS_WRITEBACK
+    uint32_t submit_us[2];
+#endif
 };
-_Static_assert(sizeof(struct contexts_result) == 72, "raw context result size");
+_Static_assert(sizeof(struct contexts_result) == (PROBE_ROUNDS ? 72 : 128), "raw context result size");
 
 static void expect(int actual, int expected, unsigned step)
 {
@@ -91,9 +94,40 @@ static void collect(struct gpu_queue_fence fence, const struct gpu_queue_job *jo
     ++result->jobs;
 }
 
+#ifndef GPU_CONTEXTS_WRITEBACK
+static void compete(struct gpu_queue_context primary, struct gpu_queue_context_config config,
+                    void *input, void *output, struct contexts_result *result, unsigned reverse)
+{
+    struct gpu_queue_context context[3] = {primary};
+    struct gpu_queue_fence fences[3];
+    struct gpu_queue_job jobs[3];
+    config.outstanding_jobs = 1;
+    for (unsigned i = 1; i <= 2; ++i) {
+        config.priority = i == 1 + reverse ? GPU_QUEUE_PRIORITY_LOW : GPU_QUEUE_PRIORITY_HIGH;
+        expect(gpu_queue_context_create(&config, WAIT_TICKS, &context[i], NULL), GPU_QUEUE_OK, 30 + i);
+    }
+
+    const unsigned base = result->jobs;
+    for (unsigned i = 0; i < 3; ++i) {
+        jobs[i] = vector_job(24 + 3 * reverse + i, STRIDE * i);
+        /* Extra groups execute the shader's bounds check. Keep the memory
+         * traffic fixed while the normal grid covers both later kicks. */
+        jobs[i].groups[0] = i ? 32768 : 65536;
+        fill(input, &jobs[i]);
+    }
+    const uint64_t start = ss_counter_ticks();
+    for (unsigned i = 0; i < 3; ++i)
+        expect(submit_ready(context[i], &jobs[i], 1, &fences[i]), GPU_QUEUE_OK, 32 + i);
+    result->submit_us[reverse] = (uint32_t)((ss_counter_ticks() - start + 23) / 24);
+    for (unsigned i = 0; i < 3; ++i)
+        collect(fences[i], &jobs[i], output, result, base + i, 0);
+    for (unsigned i = 2; i > 0; --i)
+        expect(gpu_queue_context_destroy(context[i], WAIT_TICKS), GPU_QUEUE_OK, 35 + i);
+}
+#endif
+
 void gpu_contexts_init(void);
 void gpu_contexts_main(void);
-/* The 72-byte result is larger than the OS's fixed 48-byte record. */
 const uint32_t ss_result_bytes = sizeof(struct contexts_result);
 
 void gpu_contexts_init(void)
@@ -104,9 +138,9 @@ void gpu_contexts_init(void)
 void gpu_contexts_main(void)
 {
     void *input, *output;
-    if (ss_memory_acquire(STRIDE + ELEMENTS * 8u, SS_MEMORY_READ | SS_MEMORY_WRITE | SS_MEMORY_GPU_READ, &input)
+    if (ss_memory_acquire(2 * STRIDE + ELEMENTS * 8u, SS_MEMORY_READ | SS_MEMORY_WRITE | SS_MEMORY_GPU_READ, &input)
             != SS_MEMORY_OK ||
-        ss_memory_acquire(STRIDE + ELEMENTS * 4u, SS_MEMORY_READ | SS_MEMORY_GPU_WRITE, &output)
+        ss_memory_acquire(2 * STRIDE + ELEMENTS * 4u, SS_MEMORY_READ | SS_MEMORY_GPU_WRITE, &output)
             != SS_MEMORY_OK) ss_fail(1);
 
     const struct gpu_queue_context_config config = {
@@ -166,6 +200,10 @@ void gpu_contexts_main(void)
     collect(fences[1], &batch[1], output, &result, 4, PROBE_ROUNDS);
 
     expect(gpu_queue_context_destroy(recreated, WAIT_TICKS), GPU_QUEUE_OK, 22);
+#ifndef GPU_CONTEXTS_WRITEBACK
+    compete(primary, config, input, output, &result, 0);
+    compete(primary, config, input, output, &result, 1);
+#endif
     expect(gpu_queue_close(primary, WAIT_TICKS), GPU_QUEUE_OK, 23);
     ss_finish(&result, sizeof(result));
 }

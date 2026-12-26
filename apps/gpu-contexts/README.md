@@ -27,23 +27,36 @@ firmware timeline fence at 1.
 4. **Batched two-dispatch KICK.** The application rewrites both input regions
    and submits two jobs on the primary context through `gpu_queue_submit_batch`
    using one firmware KICK, verifies every output word from both dispatches,
-   and closes both live contexts.
+   and closes the replacement context.
+5. **Priority under contention.** The primary context submits a normal grid
+   of 65,536 workgroups. Two new contexts each submit 32,768 groups with
+   one outstanding job apiece. The first pair uses low then high priority.
+   The application recreates both contexts with priorities reversed and
+   repeats the three submissions. Only the first 65 lanes of each grid
+   access the vectors. The remaining lanes execute the shader's bounds check.
 
-The GPU retirement receipt counts five completed jobs. The 72-byte application
-result (`ss_result_bytes`) records the three context generations, refusal
-checks, output checksums, and per-job kick-to-completion times in microseconds.
+The default retirement receipt counts 11 jobs with 715 verified sums.
+The host requires all three kick-to-completion intervals in each round to
+exceed the elapsed time for all three submissions. This establishes that
+all three jobs were outstanding together. The decoder reports completion
+order only when adjacent durations differ by more than the submission
+window. Otherwise it reports a null order. High finishing ahead of low
+in both rounds supports a priority preference for this workload.
+The timestamps measure timeline observation. They cannot establish
+preemption or simultaneous execution.
 
 ## Build and run
 
 Configure with `SUNSTONE_A733_OS=ON` and `SUNSTONE_APPLICATION=gpu-contexts`,
-then build `sunstone-a733-os-gpu-contexts`. Decode the 72-byte result with
+then build `sunstone-a733-os-gpu-contexts`. Decode the 128-byte result with
 `apps/gpu-contexts/host.py`. The application runs on Cortex-A55 core 2, needs
 no input files, starts the GPU on its first queue call, and bounds every
-blocking queue wait to one second. Allow 25 seconds for execution and 5 seconds
+blocking queue wait to one second. Allow 40 seconds for execution and 5 seconds
 for verified Boot ROM return.
 
 ## Optional write-back cache publication check
 
+This variant stops after step 4 and returns five jobs in a 72-byte result.
 To verify that a batched dispatch publishes its first output before the second
 dispatch in the same KICK finishes, compile [writeback.cl](writeback.cl) into a
 directory containing `program.h` and configure with
