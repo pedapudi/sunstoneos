@@ -269,3 +269,13 @@
 +                                  constant[const_pair],
 +                                  L32(control->doutw_data[const_pair]),
 +                                  H32(control->doutw_data[const_pair]));
+--- a/src/imagination/pco/usclib/common.cl
++++ b/src/imagination/pco/usclib/common.cl
+@@ -219,3 +219,7 @@
++         /* A partial last burst already transferred every remaining word.
++          * Subtracting a whole block would wrap the unsigned count. */
++         if (size_remaining_dw <= block_size_dw)
++            break;
+          offset += block_size_dw;
+          size_remaining_dw -= block_size_dw;
+          store_addr = nir_uadd64_32(store_addr.x, store_addr.y, block_size_dw * sizeof(uint32_t));
