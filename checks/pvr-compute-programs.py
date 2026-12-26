@@ -6,7 +6,9 @@ import json
 import pathlib
 import re
 import shlex
+import shutil
 import subprocess
+CHECK_INPUTS = ['sdk/mesa/winsys/context-switch.patch']
 GATE_RUNS = [
     ['--mesa-source', '{cache}/gpu-producer-build/mesa', '--mesa-build', '{cache}/gpu-producer-build/build', '--evidence', '{output}'],
 ]
@@ -53,10 +55,30 @@ def main():
     for name, expected in SOURCE_HASHES.items():
         if digest(source / name) != expected:
             raise RuntimeError(f'unpinned source: {name}')
-    # Compiler generation is an explicit prerequisite, never an automatic rerun.
-    generated = build / 'src/imagination/pco/uscgen/pco_uscgen_programs.c'
+    # Use the same context switch sources as Vulkan without changing the cache.
+    patch = root / CHECK_INPUTS[0]
+    overlay = evidence / 'overlay'
+    common_cl = pathlib.Path('src/imagination/pco/usclib/common.cl')
+    pds_c = pathlib.Path('src/imagination/vulkan/pds/pvr_pds.c')
+    for path in (common_cl, pds_c):
+        (overlay / path).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source / path, overlay / path)
+    used = [run(['patch', '--batch', '--fuzz=0', '-p1', '-i', str(patch)],
+                overlay, evidence, 'context-switch')]
+    pds = overlay / pds_c
+    generated = evidence / 'pco_uscgen_programs.c'
+    spv = evidence / 'pco_usclib.spv'
+    lib = source / common_cl.parent
+    includes = ['include', str(common_cl.parent), 'src/compiler/libcl',
+                'src/imagination', 'src/imagination/include', 'src']
+    used.append(run([str(build / 'src/compiler/clc/mesa_clc'), '-o', str(spv),
+                     str(overlay / common_cl), str(lib / 'sync.cl'), str(lib / 'tex.cl'), '--',
+                     *['-I' + str(source / x) for x in includes], '-I' + str(build / 'src/imagination'),
+                     '-cl-std=cl2.0', '-D__OPENCL_VERSION__=200', '-DHAVE___BUILTIN_FFS',
+                     '-DHAVE___BUILTIN_CLZ', '-DNDEBUG'], build, evidence, 'spirv'))
+    used.append(run(['env', 'PCO_DEBUG=no_pred_cf', str(build / 'src/imagination/pco/uscgen/pco_clc'),
+                     str(spv), str(generated.with_suffix('.h')), str(generated)], build, evidence, 'usc'))
     metadata = source / 'src/imagination/pco/pco_data.h'
-    pds = source / 'src/imagination/vulkan/pds/pvr_pds.c'
     text = generated.read_text()
     arrays = []
     usc = {}
@@ -84,7 +106,6 @@ def main():
     flags += ['-I' + str(source / 'src/imagination/vulkan'),
               '-I' + str(source / 'src/imagination/vulkan/pds'),
               '-I' + str(root / 'include'), '-I' + str(evidence), '-DPVR_BUILD_ARCH_ROGUE']
-    used = []
     used.append(run(flags + ['-c', str(evidence / 'mesa-pds-prefix.c'), '-o', str(evidence / 'mesa-pds.o')], build, evidence, 'reference-pds'))
     used.append(run(flags + ['-DUPSTREAM', str(root / 'checks/pvr-compute-programs.c'),
                              str(evidence / 'mesa-pds.o'), str(build / 'src/util/libmesa_util.a'),
@@ -103,7 +124,7 @@ def main():
             raise RuntimeError(f'byte mismatch at {at} in variant {variant}')
         comparisons.append({'variant': variant, 'bytes': len(a), 'sha256': hashlib.sha256(a).hexdigest()})
     artifacts = [generated, build / 'src/imagination/pco/uscgen/pco_clc',
-                 build / 'src/compiler/clc/mesa_clc', build / 'src/imagination/pco/usclib/pco_usclib.spv',
+                 build / 'src/compiler/clc/mesa_clc', spv, patch,
                  build / 'compile_commands.json', metadata, pds,
                  evidence / 'native', evidence / 'reference']
     artifacts += [root / f for f in ('include/pvr_compute_programs.h', 'drivers/gpu/pvr_compute_programs.c',

@@ -34,7 +34,7 @@
 #define __pvr_make_address(a) PVR_DEV_ADDR(a)
 #include "csbgen/rogue/cr.h"
 #include "reference-usc.inc"
-static const uint32_t sizes[10] = {576,576,128,128,128,128,64,16448,16448,512};
+static const uint32_t sizes[10] = {704,640,128,128,128,128,64,16448,16448,512};
 #define pvr_compute_program_bytes sizes
 static void reference(const struct pvr_compute_program_config *c,
                       struct pvr_compute_program_result *out)
@@ -45,7 +45,7 @@ static void reference(const struct pvr_compute_program_config *c,
         (const void *)cs_load_sr_256_common_0_common
     };
     assert(usc[0]->temps == 10 && usc[1]->temps == 10);
-    assert(usc[0]->size_dwords == 136 && usc[1]->size_dwords == 122);
+    assert(usc[0]->size_dwords == 156 && usc[1]->size_dwords == 142);
     uint32_t offset[5], data_size[5];
     for(unsigned i=0;i<10;++i) memset(c->buffers[i].cpu,0,c->buffers[i].bytes);
     for(unsigned i=0;i<2;++i) memcpy(c->buffers[i].cpu,usc[i]->binary,usc[i]->size_dwords*4);
@@ -54,7 +54,7 @@ static void reference(const struct pvr_compute_program_config *c,
         uint32_t buf[64]={0};
         struct pvr_pds_shared_storing_program p={.cc_enable=PVR_HAS_ENHANCEMENT(dev,35421),
           .doutw_control={.dest_store=PDS_UNIFIED_STORE,.num_const64=2,
-                         .doutw_data={state<<32|state>>32,(state+48)<<32|(state+48)>>32},.last_instruction=false}};
+                         .doutw_data={state,state+48},.last_instruction=false}};
         pvr_pds_setup_doutu(&p.usc_task.usc_task_control,
                             c->buffers[i%2].gpu-c->usc.base,usc[i%2]->temps,0,false);
         pvr_pds_generate_shared_storing_program(&p,buf,PDS_GENERATE_DATA_SEGMENT,dev);

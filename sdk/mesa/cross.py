@@ -110,7 +110,7 @@ pkg_config_libdir = []
 """)
 
 
-def prepare(source, build_id):
+def prepare(source, build_id, context_patch):
     extract(source)
     for patch in ('build.patch', 'portability.patch', 'bo-cache-flags.patch', 'pco-compute.patch',
                   'pco-prefetch.patch', 'pco-recurrence-unroll.patch', 'pco-register-affinity.patch',
@@ -118,6 +118,8 @@ def prepare(source, build_id):
                   'pco-general-groups.patch', 'pco-fp16.patch', 'pco-loop-coalesce.patch',
                   'winsys/platform.patch'):
         call(['patch', '--batch', '--forward', '--fuzz=0', '-p1', '-i', HERE / patch], cwd=source)
+    subprocess.run(['patch', '--batch', '--forward', '--fuzz=0', '-p1'],
+                   cwd=source, input=context_patch, check=True)
     destination = source / 'src/imagination/vulkan/winsys/sunstone'
     destination.mkdir()
     for file in sorted((HERE / 'winsys').glob('pvr_sunstone*')):
@@ -186,12 +188,14 @@ def main():
     inputs = [Path(__file__), *sorted(HERE.glob('*.patch')), *sorted((HERE / 'winsys').glob('*')),
               *sorted((HERE / 'runtime/include').rglob('*.h')), ROOT / 'include/sunstone_app.h',
               ROOT / 'include/sunstone_gpu_vulkan.h']
+    context_file = HERE / 'winsys/context-switch.patch'
+    context_patch = context_file.read_bytes()
     key = hashlib.sha256()
     key.update(ARCHIVE_HASH.encode())
     for file in inputs:
         if file.is_file():
             key.update(file.relative_to(ROOT).as_posix().encode())
-            key.update(file.read_bytes())
+            key.update(context_patch if file == context_file else file.read_bytes())
     # The toolchain by its name and the SMP runtime by the digests of its installed files, not by where they are: the identity,
     # which is compiled into the driver, must not change with the directory they sit in.
     key.update(args.newlib.resolve().name.encode())
@@ -207,7 +211,7 @@ def main():
     if not (target / 'source-ready').exists():
         if source.exists():
             source.rename(target / f'interrupted-src-{os.getpid()}')
-        prepare(source, build_id)
+        prepare(source, build_id, context_patch)
         (target / 'source-ready').touch()
     if not (build / 'build.ninja').exists():
         cross_file(ini, args.newlib.resolve(), args.smp_newlib.resolve(), source, build)
@@ -215,7 +219,8 @@ def main():
     call([VENV / 'bin/ninja', '-C', build, '-j', args.jobs, DRIVER], env=env)
     archive, size = link_driver(build, target)
     description = {'archive': str(archive), 'headers': str(source / 'include'), 'build_id': build_id,
-                   'linked_driver_bytes': size}
+                   'linked_driver_bytes': size,
+                   'context_switch_sha256': hashlib.sha256(context_patch).hexdigest()}
     (out / 'artifacts.json').write_text(json.dumps(description, indent=2) + '\n')
     print(' '.join(f'{section}={count}' for section, count in size.items()))
     print(out / 'artifacts.json')

@@ -4,8 +4,8 @@
 #include <stdint.h>
 #include "pvr_firmware.h"
 
-#define PVR_COMPUTE_USC_STORE_BYTES 544u
-#define PVR_COMPUTE_USC_LOAD_BYTES 488u
+#define PVR_COMPUTE_USC_STORE_BYTES 624u
+#define PVR_COMPUTE_USC_LOAD_BYTES 568u
 #define PVR_COMPUTE_USC_TEMPS 10u
 #define PVR_COMPUTE_SHARED_LOGICAL_BYTES 16432u
 #define PVR_COMPUTE_PROGRAM_EXCLUSIONS 16u
@@ -17,7 +17,7 @@ enum pvr_compute_program_region {
     PVR_PROGRAM_PDS_TERMINATE, PVR_PROGRAM_SHARED_A,
     PVR_PROGRAM_SHARED_B, PVR_PROGRAM_CDM_RESUME, PVR_PROGRAM_REGIONS
 };
-/* Exact allocation sizes, in enum order: 576, 576, 128, 128, 128, 128,
+/* Exact allocation sizes, in enum order: 704, 640, 128, 128, 128, 128,
  * 64, 16448, 16448, 512. Every GPU address is 64-byte aligned. CPU byte
  * views may be unaligned. USC allocations include at least 32 prefetch bytes. */
 extern const uint32_t pvr_compute_program_bytes[PVR_PROGRAM_REGIONS];

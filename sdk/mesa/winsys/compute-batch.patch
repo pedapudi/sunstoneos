@@ -256,26 +256,3 @@
     assert(suspended_data.rts == NULL && "suspended graphics job never resumed");
  
     result = pvr_process_queue_signals(driver_queue,
---- a/src/imagination/vulkan/pds/pvr_pds.c
-+++ b/src/imagination/vulkan/pds/pvr_pds.c
-@@ -3664,4 +3664,6 @@
-+         /* DOUTW puts word zero in the even register. The context save
-+          * and restore shaders read that register as the low address. */
--         pvr_pds_write_constant64(constants,
--                                  constant[const_pair],
--                                  H32(control->doutw_data[const_pair]),
--                                  L32(control->doutw_data[const_pair]));
-+         pvr_pds_write_constant64(constants,
-+                                  constant[const_pair],
-+                                  L32(control->doutw_data[const_pair]),
-+                                  H32(control->doutw_data[const_pair]));
---- a/src/imagination/pco/usclib/common.cl
-+++ b/src/imagination/pco/usclib/common.cl
-@@ -219,3 +219,7 @@
-+         /* A partial last burst already transferred every remaining word.
-+          * Subtracting a whole block would wrap the unsigned count. */
-+         if (size_remaining_dw <= block_size_dw)
-+            break;
-          offset += block_size_dw;
-          size_remaining_dw -= block_size_dw;
-          store_addr = nir_uadd64_32(store_addr.x, store_addr.y, block_size_dw * sizeof(uint32_t));

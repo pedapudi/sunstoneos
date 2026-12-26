@@ -47,7 +47,7 @@ define the logical buffer sizes.
 | Shared-register state B | 16,432 bytes | 64 bytes |
 | Store and load PDS code and data (4 programs) | Generated code and data lengths | 16 bytes (cache-line aligned on upload) |
 | Terminate PDS code and data (1 program) | Generated code and data lengths | 16 bytes |
-| USC store and load programs | 544 and 488 bytes plus 32-byte prefetch | 64 bytes |
+| USC store and load programs | 624 and 568 bytes plus 32-byte prefetch | 64 bytes |
 
 The CDM resume-state helper rounds the 72-byte per-core hardware record up to
 a 128-byte cache-line multiple and multiplies by the architectural maximum of

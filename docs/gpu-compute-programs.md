@@ -25,8 +25,8 @@ no compute Morton mode.
 
 | Allocation | Emitted content | Required allocation bytes |
 | --- | --- | ---: |
-| `PVR_PROGRAM_USC_STORE` | 544 code bytes, 10 temporary registers | 576 |
-| `PVR_PROGRAM_USC_LOAD` | 488 code bytes, 10 temporary registers | 576 |
+| `PVR_PROGRAM_USC_STORE` | 624 code bytes, 10 temporary registers | 704 |
+| `PVR_PROGRAM_USC_LOAD` | 568 code bytes, 10 temporary registers | 640 |
 | `PVR_PROGRAM_PDS_STORE_A/B`, `LOAD_A/B` | 64 data bytes and 24 code bytes each | 128 each |
 | `PVR_PROGRAM_PDS_TERMINATE` | 16 data bytes and 20 code bytes | 64 |
 | `PVR_PROGRAM_SHARED_A/B` | 48 management bytes and 16,384 shared-register bytes each | 16,448 each |
@@ -34,7 +34,7 @@ no compute Morton mode.
 
 Every GPU allocation starts on a 64-byte boundary. Both USC allocations include
 the hardware-required 32 bytes of zeroed instruction prefetch space. Sizes are
-rounded up to 64-byte cache lines and all padding is zeroed, totaling 35,136
+rounded up to 64-byte cache lines and all padding is zeroed, totaling 35,328
 bytes across the ten regions. CPU byte views may be unaligned, while the
 configuration and result structs require standard C alignment.
 
@@ -104,13 +104,13 @@ only `src/imagination/pco/uscgen/pco_uscgen_programs.c` with Ninja.
 -Dshader-cache=disabled -Dglvnd=disabled --wrap-mode=nodownload
 ```
 
-Compiling `common.cl` to SPIR-V with `mesa_clc` and lowering with `pco_clc`
+Compiling the patched `common.cl` to SPIR-V with `mesa_clc` and lowering with `pco_clc`
 under `PCO_DEBUG=no_pred_cf` produces the two embedded USC binaries below.
 
 | Program | SHA-256 |
 | --- | --- |
-| Store (`cs_store_sr_1024_common`) | `e714ee57e8df229297c96d8a25cbdff5059c945e9414302b913c76ad22ad5992` |
-| Load (`cs_load_sr_256_common`) | `ac7e9fd6a11d9acf7bfeae7ef3fc3faa3e6109431b56be6e2130bcc9e4878eed` |
+| Store (`cs_store_sr_1024_common`) | `bf1f40eb1de160100891561f4261bdcf43bfe2bb1f4d06bbfcfe37da9d2ac40c` |
+| Load (`cs_load_sr_256_common`) | `451feeb7990b38a441b7fb8e3c1089171877e01c55cce332e09a413cba51c73f` |
 
 For user compute shaders, the offline application compiler
 (`tools/gpu-program-compile.py`) follows Mesa's default predicated control flow
@@ -124,17 +124,15 @@ without triggering an automatic compiler rebuild.
 python3 checks/pvr-compute-programs.py \
   --mesa-source ~/.cache/sunstoneos/gpu-producer-build/mesa \
   --mesa-build ~/.cache/sunstoneos/gpu-producer-build/build \
-  --evidence ~/.cache/sunstoneos/evidence/gpu-compute-programs-20261016
+  --evidence "$(mktemp -d)"
 ```
 
-The comparison verifies all 35,200 bytes (ten allocations plus the 64-byte
-result struct) at ordinary and near-limit heap offsets against unchanged Mesa
-PDS encoders and register packers (with 64-bit PDS address halves swapped to
-match hardware `DOUTW` register order). Sanitizer runs additionally verified
-109 refusal cases, five alias/null cases, and two typed-record alignment
-refusals, with 96 bytes of static stack in the freestanding AArch64 object
-(excluding the caller's admission callback). Archived host evidence lives under
-`~/.cache/sunstoneos/evidence/gpu-compute-programs-20261016/`.
+The check applies the [context switch fixes](../sdk/mesa/winsys/context-switch.patch)
+to temporary copies of two pinned sources. It regenerates the kernels using
+the existing compiler, then compares all 35,392 bytes (ten allocations and
+the 64-byte result) at ordinary and near-limit heap offsets. Both paths use
+low-word-first addresses and stop after the final partial burst. See the
+[board results](status/gpu.md) for the faults these changes address.
 
 `drivers/gpu/pvr_compute_programs.c` is linked into `sunstone-a733-os-core`
 when `SUNSTONE_GPU=ON` and into the QEMU `gpu-service-model` targets. Board

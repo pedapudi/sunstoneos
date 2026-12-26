@@ -27,8 +27,10 @@
 _Static_assert(sizeof(usc_store) == PVR_COMPUTE_USC_STORE_BYTES, "USC store size");
 _Static_assert(sizeof(usc_load) == PVR_COMPUTE_USC_LOAD_BYTES, "USC load size");
 
+/* Reserve 32 bytes of USC prefetch, then round to whole cache lines. */
+#define USC_REGION(program) ((sizeof(program) + 32u + 63u) & ~63u)
 const uint32_t pvr_compute_program_bytes[PVR_PROGRAM_REGIONS] = {
-    576, 576, 128, 128, 128, 128, 64, 16448, 16448, 512
+    USC_REGION(usc_store), USC_REGION(usc_load), 128, 128, 128, 128, 64, 16448, 16448, 512
 };
 static int gpu_range(uint64_t a, uint64_t n)
 { return a && n && a < (UINT64_C(1) << 40) && n <= (UINT64_C(1) << 40) - a; }
@@ -114,8 +116,8 @@ int pvr_compute_programs_build(const struct pvr_compute_program_config *c,
         unsigned char *d = c->buffers[i].cpu;
         for (size_t j = 0; j < c->buffers[i].bytes; ++j) d[j] = 0;
     }
-    copy_words(c->buffers[PVR_PROGRAM_USC_STORE].cpu, usc_store, 136);
-    copy_words(c->buffers[PVR_PROGRAM_USC_LOAD].cpu, usc_load, 122);
+    copy_words(c->buffers[PVR_PROGRAM_USC_STORE].cpu, usc_store, sizeof(usc_store) / sizeof(*usc_store));
+    copy_words(c->buffers[PVR_PROGRAM_USC_LOAD].cpu, usc_load, sizeof(usc_load) / sizeof(*usc_load));
     for (unsigned i = 0; i < 4; ++i)
         shared_program(c->buffers[PVR_PROGRAM_PDS_STORE_A + i].cpu,
                        c->buffers[PVR_PROGRAM_SHARED_A + i / 2].gpu,
