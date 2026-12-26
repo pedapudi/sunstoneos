@@ -75,7 +75,9 @@ same snapshot before running low. The check verified 4,194,889 output
 words, including the last workgroup of both normal grids. This establishes
 mid-grid preemption for this workload. It gives no maximum switch delay
 or evidence of preemption inside a workgroup. The production image
-leaves firmware tracing off.
+leaves firmware tracing off. In that build high finished first, normal
+second and low last in both orders. All 715 words across 11 jobs matched.
+[Production run, 1798272912325175943-6e2e747a](../evidence/gpu.jsonl) and
 [Compute trace and output verification, 1798272503271557770-22ed472f](../evidence/gpu.jsonl)
 
 With both accelerators running in the small vector-add and ReLU fixture,
