@@ -76,7 +76,7 @@ static struct sunstone_deadline_slot *own(TaskHandle_t *self)
     *self=sunstone_task_self_local(SUNSTONE_DEADLINE_TLS,&local);
     return held(*self,local);
 }
-static int bind(unsigned own_index)
+static int bind(unsigned index,bool use_default)
 {
     void *local;
     TaskHandle_t owner=sunstone_task_self_local(SUNSTONE_DEADLINE_TLS,&local);
@@ -86,13 +86,17 @@ static int bind(unsigned own_index)
      * that names another index than the first. */
     if(local){
         const struct sunstone_deadline_slot *slot=held(owner,local);
-        return slot&&(!own_index||slot->own_index==own_index);
+        return slot&&(use_default||slot->own_index==index);
     }
+    /* The OS assigns the application tag before the task runs. Resolve it
+     * once, outside the slot lock, and keep the index across migrations. */
+    if(use_default)index=sunstone_deadline_notify_index();
+    if(index>=configTASK_NOTIFICATION_ARRAY_ENTRIES)return 0;
     struct sunstone_deadline_slot *s=NULL;
     taskENTER_CRITICAL();
     for(unsigned i=0;i<DEADLINE_SLOTS;++i)
         if(!atomic_load_explicit(&slots[i].owner,memory_order_relaxed)){
-            s=&slots[i];s->own_index=own_index;atomic_store_explicit(&s->owner,owner,memory_order_release);break;
+            s=&slots[i];s->own_index=index;atomic_store_explicit(&s->owner,owner,memory_order_release);break;
         }
     taskEXIT_CRITICAL();
     if(!s)return 0;
@@ -105,7 +109,7 @@ static int bind(unsigned own_index)
     }
     return 1;
 }
-int sunstone_deadline_register(void){return bind(0);}
+int sunstone_deadline_register(void){return bind(0,true);}
 /* The slots that hold an owner. A slot is never given back while its task lives (include/sunstone_deadline.h), so the
  * count grows with each task that registers: a long run's leak check reads it (apps/os/pools.c). */
 unsigned sunstone_deadline_owners(void)
@@ -115,11 +119,7 @@ unsigned sunstone_deadline_owners(void)
     return owners;
 }
 int sunstone_deadline_registered(void){TaskHandle_t self;return own(&self)!=NULL;}
-int sunstone_deadline_register_index(unsigned index)
-{
-    if(index>=configTASK_NOTIFICATION_ARRAY_ENTRIES)return 0;
-    return bind(index+1);
-}
+int sunstone_deadline_register_index(unsigned index){return bind(index,false);}
 /* The published slot with the earliest deadline, and that deadline in *first (0 when none is armed). */
 static struct sunstone_deadline_slot *earliest(uint64_t *first)
 {
@@ -223,7 +223,7 @@ int sunstone_deadline_wait_until(uint64_t until)
 {
     TaskHandle_t self;
     struct sunstone_deadline_slot *s=own(&self);
-    return s?wait_recorded(s,until,s->own_index?s->own_index-1:sunstone_deadline_notify_index()):SUNSTONE_DEADLINE_ERROR;
+    return s?wait_recorded(s,until,s->own_index):SUNSTONE_DEADLINE_ERROR;
 }
 /* Keep the tick loop's saved registers out of the precise wait's stack frame. */
 static __attribute__((noinline)) int wait_ticks(uint64_t until,unsigned index)

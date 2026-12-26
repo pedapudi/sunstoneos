@@ -41,6 +41,12 @@ a local timer, while unregistered task waits fall back to a tick timeout.
 Callers recheck the device condition after either result. [Deadline API](../../include/sunstone_deadline.h) ·
 [Deadline runtime](../../runtime/deadline.c) · [Scheduler implementation](../../kernel/scheduler/freertos.c)
 
+The [owner count check](../../checks/deadline-owners.py) compares linked
+task creations with the allocated deadline slots. Registration stores the
+[notification index](../notifications.md) in the slot. The [linked wait
+check](../../checks/event-gpu-peer.py) verifies application and service
+indices on both timer paths.
+
 The linked QEMU wait cases exercise notification races at expiry,
 migration, suspension, abort and deletion. Negative controls verify
 that the cases catch stale expiry results, a second interrupt mask on
@@ -111,10 +117,6 @@ Scheduler compatibility sections retain global exclusion.
    bulk stream throughput by about 4%. Capacity-based placement and
    EDF/CBS scheduling remain open.
    [Placement comparison](../designs/scheduler-realtime.md#board-measurement)
-5. Count deadline owner slots from linked task creations and avoid the
-   extra task-tag lookup in the deadline notification-index path.
-   [Owner-count check](../../checks/deadline-owners.py) ·
-   [Notification-index implementation](../../apps/os/application.c)
 
 ## Evidence
 

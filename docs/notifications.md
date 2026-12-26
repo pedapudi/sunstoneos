@@ -8,21 +8,17 @@ The indices are defined in [include/sunstone_notify.h](../include/sunstone_notif
 
 | Index | Name | Users |
 | --- | --- | --- |
-| 0 | `SS_NOTIFY_OWN` | The owning task. For an application task, the application alone: no OS, SDK or runtime code takes it, and none gives it except the calls whose headers say so (the TCP and UDP calls give it for the caller's next try). For an OS service task, that service. The video decoder owner takes it only where it blocks for an input: the application's request and the quiesce. A device owner of apps/os/device-owner.h (the G2D among them) takes it for every wait: its calls, the stop, its device interrupt and its power row's wake all give it, and an input that a wait takes on its way out only starts another look at the queue |
+| 0 | `SS_NOTIFY_OWN` | The owning task. Only the application takes its own notifications. Some APIs, including TCP and UDP, give a hint when the caller can retry. Device owners such as G2D and video decode use their own index 0 for calls, stop requests and device hints. |
 | 1 | `SS_NOTIFY_REQUEST_WAIT` | Synchronous file and SD callers other than main, main after its SD wait expires or fails, and GPU diagnostic tasks |
-| 2 | `SS_NOTIFY_DEADLINE` | The waits of an application task inside the runtime and the OS: the deadline wait (timer interrupt and device hints) and the OS waits that register with `os_wake`. Native GPU fence and lifecycle waits also use it. The video decoder owner's deadline waits use it too, given by its device interrupt and its power row's wake. A wait takes only this index on its way out |
+| 2 | `SS_NOTIFY_DEADLINE` | Application tasks inside the OS and runtime use this index for deadlines, waits registered with `os_wake`, GPU fences and GPU lifecycle events. |
 
-The deadline wait obtains its index from `sunstone_deadline_notify_index()`. The default is index 0 (an OS service
-task keeps its own); `apps/os/application.c` returns index 2 for a task that carries the application tag, which the
-main task receives when the application starts and every task it creates inherits. The SD owner is an OS task that
-the OS start list creates, and it carries no application tag.
-The trusted GPU peer is created by the OS without that address-space tag.
-An OS service task that registers with `sunstone_deadline_register_index` uses the index it names in every deadline
-wait instead. The video decoder owner names index 2: each blocks on index 0 with no timeout for its next
-input, and a deadline wait on index 0 inside a close or an operation would take an input's notification on its way
-out and leave the owner blocked with the input unserved.
-Its explicit task identity selects index 2 for startup and fence waits; the
-startup-ready publication also gives index 2. OS service tasks keep index 0.
+The scheduler [assigns the application tag](../include/os_space.h) before a
+task runs. At registration the [deadline runtime](../runtime/deadline.c)
+stores index 2 for a tagged task or index 0 for a service in the task's
+slot. A task can choose an explicit index with `sunstone_deadline_register_index`.
+Each call to `sunstone_deadline_wait_until` uses the stored index.
+`sunstone_deadline_task_wait_until` takes an index for one wait and leaves
+the registered index intact.
 
 ## What the OS gives to an application task
 
@@ -64,8 +60,9 @@ sequentially in each caller; they never arm both uses of index 2 together.
 
 `checks/event-gpu.py` executes native GPU wait registration and verifies that a
 service publication uses runtime index 2 and leaves no late service hint.
-`checks/event-gpu-peer.py` executes the real selector, peer startup and fence
-deadline wait for an untagged peer. It checks readiness before and during
+`checks/event-gpu-peer.py` checks that linked application and service waits use
+their registered indices without reading the task tag again. It also checks
+GPU peer startup and fence waits, including readiness before and during
 wait registration. Its modeled delivery uses indices captured from the linked
 GPU IRQ, transport-unlock and startup publishers, and rejects an independently
 changed signaling index. All three producers and the peer selector derive their

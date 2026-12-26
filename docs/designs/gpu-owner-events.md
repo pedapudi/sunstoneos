@@ -74,7 +74,7 @@ service client reads the atomic `event_sequence` counter before testing its
 completion predicate. Inside `pvr_gpu_service_wait_event`, the client records
 its notification index and sets `event_waiting` under the kernel critical
 section, rechecks `event_sequence`, and blocks in
-`sunstone_deadline_wait_until` only when the sequence has not changed. A
+`sunstone_deadline_task_wait_until` only when the sequence has not changed. A
 publication before registration changes `event_sequence` so the caller does not
 sleep, while a publication after registration leaves a task notification
 pending. Disarming under the same critical section clears late notifications
@@ -97,11 +97,10 @@ fence and transport-lock predicates after waking, including after a timeout.
 Waiter removal and late-notification cleanup share the kernel critical section
 with publication.
 
-An OS-created trusted peer task carries no application address-space tag. Its
-explicit task identity selects notification index 2 so it matches the GPU
-completion interrupt. Its startup-ready publication also signals index 2 after
-storing the ready flag, and a ready flag observed before registration requires
-no wait.
+The OS creates the [GPU peer](../../apps/os/application.c) with the application
+tag. Its startup and fence waits specify index 2 directly and need no deadline
+slot. Main stores the ready flag before signaling index 2. A peer that already
+sees the flag skips the wait.
 
 ## Failure return preserves retirement proofs
 
@@ -169,7 +168,7 @@ measuring board interrupt latency, electrical power, or WFI residency.
   controllers with modeled registers and time, covering sample caps, early
   notifications, minimum holds, power-domain wake publications, and deadline
   failures.
-- `checks/event-gpu-peer.py` exercises the untagged peer task-index selector,
+- `checks/event-gpu-peer.py` exercises application and service notification indices,
   startup-ready publication, runtime deadline waits, and GPU interrupt and
   transport-unlock publishers.
 

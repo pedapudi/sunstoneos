@@ -10,9 +10,8 @@
  * task sleeps in ulTaskNotifyTake and tries again on any wake-up. That wake-up is an extra one, harmless to a task that
  * counts none, and the application's own waits on index 0 stay its own. An OS service task owns its own index 0 for
  * its own waits. The OS's waits inside an application's call (ss_net_lookup, ss_tcp_close, ss_npu_queue_wait) are on
- * index 2, and their wake-ups reach the task through os_wake only while it sleeps in them. The G2D and
- * video decoder owners (apps/os/g2d.c, apps/os/video_decode.c) block on it for their inputs alone: the application's
- * request and the quiesce. Nothing else takes it in those tasks.
+ * index 2, and their wake-ups reach the task through os_wake only while it sleeps in them. Device owners
+ * (apps/os/device-owner.c) use their own index 0 for calls, device hints and stop requests.
  *
  * Index 1 is the completion wait of a caller on a request that an OS service serves for it: the SD owner's
  * callers (apps/os/sd_owner.c) and the memory service's callers (apps/os/memory.c). Legacy GPU diagnostic tasks
@@ -23,9 +22,7 @@
  * (runtime/deadline.c, whose timer interrupt and device hints give it), ss_large_wait and the OS waits that
  * register with os_wake (apps/os/application.c). Native GPU fence and lifecycle waits share this index with
  * their precise timeout. SS_NOTIFY_DEADLINE is the shared definition for the native GPU completion producers,
- * the trusted peer's deadline selector and its startup-ready producer. The peer has no application-space tag.
- * The G2D and video decoder owners also wait on index 2 in every deadline wait (sunstone_deadline_register_index);
- * their device interrupt and the power row's wake give it.
+ * the GPU peer's deadline wait and its startup-ready producer.
  * Each wait takes only this index on its way out. */
 #define SS_NOTIFY_OWN 0u
 #define SS_NOTIFY_REQUEST_WAIT 1u

@@ -127,6 +127,7 @@ def run(path, case, ready_index=None, completion_index=None, own=False):
         if name == 'xTaskGetCurrentTaskHandle':
             ret(current)
         elif name == 'xTaskGetApplicationTaskTag':
+            assert not state['task_local'], (case, 'task tag read after deadline registration')
             ret(SCRATCH + 0x22000 if case == 'main-selector' or (registered and current == peer) else 0)
         elif name in ('vTaskEnterCritical', 'vTaskExitCritical', 'sunstone_deadline_kick'):
             ret()
@@ -187,11 +188,12 @@ def run(path, case, ready_index=None, completion_index=None, own=False):
                 assert completion_index is not None
                 put(field(fast, 'pvr_compute_fast', 'completed'), 2, 4)
                 state['now'] = 1200 if args[0] == completion_index else 4001100
-            else:
-                assert case == 'startup-during-arm'
+            elif case == 'startup-during-arm':
                 assert ready_index is not None
                 put(image.address('peer_ready', APP), 1, 4)
                 state['now'] = 1200 if args[0] == ready_index else 60000000
+            else:
+                assert case in ('main-selector', 'service-selector')
             ret(1)
         elif name == 'pvr_gpu_call':
             assert case == 'direct-peer-irq' and args[0] == 2
@@ -213,11 +215,14 @@ def run(path, case, ready_index=None, completion_index=None, own=False):
         assert state['callback'] or state['publisher_index'] is not None or u.reg_read(UC_ARM64_REG_PC) == SCRATCH, (case, 'execution budget')
         return u.reg_read(UC_ARM64_REG_X0)
 
-    if case.endswith('-selector'):
+    if case in ('main-selector', 'service-selector'):
+        assert invoke('sunstone_deadline_register') == 1
+        assert invoke('sunstone_deadline_wait_until', state['now'] + 100) == 0
+        assert state['wait_indices'] == [2 if case == 'main-selector' else 0], (case, state)
+    elif case == 'peer-selector':
         selected = invoke('sunstone_deadline_notify_index')
         state['selected_index'] = selected
-        expected = 0 if case == 'service-selector' else 2 if case == 'main-selector' else completion_index
-        assert selected == expected, (case, state)
+        assert selected == completion_index, (case, state)
     elif case.startswith('startup-'):
         invoke('peer_entry', peer_state, unit=APP)
         assert state['callback'] and state['now'] < 60000000, (case, 'ready notification lost', state)
@@ -261,7 +266,7 @@ def main():
              'startup-during-arm', 'direct-peer-irq')
     rows += [run(args.image, case, ready_index, irq_index) for case in cases]
     rows += [{**run(args.image, case, ready_index, irq_index, own=True), 'own': True}
-             for case in ('startup-during-arm', 'direct-peer-irq')]
+             for case in ('main-selector', 'service-selector', 'startup-during-arm', 'direct-peer-irq')]
     rejected = []
     wrong_index = (irq_index + 1) % 3
     for case, image, ready, signal, own in [(c, args.image, r, s, own) for own in (False, True) for c, r, s in (

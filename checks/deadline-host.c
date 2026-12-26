@@ -34,8 +34,7 @@ static void hint_index2(void *task)
     vTaskNotifyGiveIndexedFromISR((TaskHandle_t)task,2,&woken);
     portYIELD_FROM_ISR(woken);
 }
-/* An owner whose deadline waits use index 2 (sunstone_deadline_register_index), as the G2D and video decoder owners
- * do: an index-0 input during a wait neither ends it nor is taken by it, and a hint on index 2 ends it. */
+/* An owner with a separate input on index 0 must leave that input pending when it waits on index 2. */
 static volatile int indexed_done;
 static void indexed_owner(void *unused)
 {
@@ -123,6 +122,7 @@ static void runtime_cases(void *unused)
     /* Waiting before registration is refused. */
     assert(sunstone_deadline_wait_until(120)==SUNSTONE_DEADLINE_ERROR);
     assert(sunstone_deadline_register()&&sunstone_deadline_register());
+    assert(sunstone_deadline_register_index(0)&&!sunstone_deadline_register_index(2));
     /* Exact expiry: the compare timer wakes the owner at its deadline. */
     assert(sunstone_deadline_wait_until(120)==SUNSTONE_DEADLINE_EXPIRED);
     assert(host_time_us()==120&&timer_fires==1);

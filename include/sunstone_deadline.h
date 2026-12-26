@@ -1,10 +1,10 @@
 #ifndef SUNSTONE_DEADLINE_H
 #define SUNSTONE_DEADLINE_H
 #include <stdint.h>
-/* The wait's notification index carries wake hints, never completion records: index 0 for a task that registers
- * with sunstone_deadline_register, unless sunstone_deadline_notify_index names another (the OS image gives an
- * application task SS_NOTIFY_DEADLINE), and the named index for one that registers with
- * sunstone_deadline_register_index. Every wait takes its index on its way out, so a task that also blocks on index 0
+/* The notification index carries wake hints, never completion records. Registration fixes the index for
+ * sunstone_deadline_wait_until. The OS selects SS_NOTIFY_DEADLINE for a task with the application tag and
+ * index 0 for a service. A task can instead choose its index with sunstone_deadline_register_index.
+ * Every wait takes its index on its way out, so a task that also blocks on index 0
  * for its inputs registers with another index, and the producers that end its deadline waits give that index
  * (include/sunstone_notify.h). The caller must recheck its authoritative device predicate after every result,
  * including expiry: a completion can race the deadline or cancellation.
