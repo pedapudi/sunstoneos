@@ -23,6 +23,7 @@ allocated file blocks once across targets. Hard links outside the targets can
 keep those blocks allocated after deletion.
 Add --apply to delete; without it the tool only reports what it would delete."""
 import argparse
+import functools
 import json
 import os
 import re
@@ -327,7 +328,7 @@ def check(path, references):
             raise SystemExit(f"Refused: {marker} may point to an external Git worktree")
     if real.is_relative_to(BUILD):
         name = real.relative_to(BUILD).parts[0]
-        if name in references:
+        if name in references():
             raise SystemExit(f"Refused: build directory {name} is referenced by evidence or a queue entry")
     if not RECENT_OK and real.exists() and time.time() - newest(real) < RECENT_HOURS * 3600:
         raise SystemExit(f"Refused: {path} changed within the last {RECENT_HOURS} hours and may be in use; pass --recent to override")
@@ -608,7 +609,9 @@ def main():
     if args.report:
         parser.error('--report is only supported for worktrees')
     RECENT_OK = args.recent
-    references = referenced_builds()
+    # Only resolved build paths need the evidence and queue scan. Share it
+    # within this invocation, including mixed scratch and build requests.
+    references = functools.cache(referenced_builds)
     if args.mode == "slim-gates":
         gates = [run for directory in sorted(BUILD.glob("gate-*"))
                  for run in gate_runs(directory, "summary.txt")]
@@ -640,7 +643,7 @@ def main():
         days = float(args.items[0]) if args.items else 7
         cutoff = time.time() - days * 86400
         # Keep reusable configurations and gate records. slim-gates handles disposable evidence.
-        targets = [p for p in BUILD.iterdir() if p.name not in references
+        targets = [p for p in BUILD.iterdir() if p.name not in references()
                    and not re.fullmatch(r"gate-.+-(?:slot[0-9]+|full)", p.name)
                    and next(gate_runs(p.resolve() if p.is_symlink() else p, "gate-record.json"), None) is None
                    and next(gate_runs(p, "summary.txt"), None) is None
@@ -665,7 +668,7 @@ def main():
             except OSError as error:
                 print(f"failed to delete {target}: {error}; carrying on")
     print(f"{'Deleted' if args.apply else 'Would delete'} {len(targets)} items, estimated footprint {total / 2**30:.1f} GiB"
-          f"{'' if args.apply else ' (dry run; add --apply)'}; {len(references)} build directories protected")
+          f"{'' if args.apply else ' (dry run; add --apply)'}")
 
 
 if __name__ == "__main__":

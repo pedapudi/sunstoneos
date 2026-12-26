@@ -143,11 +143,19 @@ def main():
         make(build / pinned)
     (store / 'evidence/run1').mkdir(parents=True)
     (store / 'evidence/run1/result.json').write_text(json.dumps({'image': str(build / 'cited/image.elf')}))
+    # An empty database cannot answer a build reference query. Trash
+    # cleanup must not depend on this unrelated database being available.
     connection = sqlite3.connect(store / 'queue.sqlite3')
+    disposable = make(store / 'trash/disposable')
+    code, text = run(home, 'path', str(disposable), '--apply')
+    assert code == 0 and not disposable.exists(), text
     connection.execute('CREATE TABLE tests (submission TEXT, review TEXT)')
     connection.execute('INSERT INTO tests VALUES (?, ?)', (str(build / 'queued/session.bin'), None))
     connection.commit()
     connection.close()
+    disposable = make(store / 'trash/mixed')
+    code, text = run(home, 'path', str(disposable), str(build / 'queued'), '--apply')
+    assert code == 0 and not disposable.exists() and (build / 'queued').exists() and 'is referenced' in text, text
     for name in ('cited', 'queued', 'sunxi-a733', 'a733-ddr', 'qemu-virt'):
         code, text = run(home, 'build', name, '--apply')
         assert (build / name).exists() and 'is referenced' in text, (name, text)
