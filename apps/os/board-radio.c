@@ -1788,8 +1788,12 @@ static enum board_radio_result recover_poll(struct board_radio *r,uint64_t now,e
     if(now>=r->station.deadline)return retain(r);
     switch(r->recover){
     case RECOVER_PARK:
-        if(result==A733_STATION_NETWORK&&!a733_radio_park_network(&r->station))
-            return publish(r,BOARD_RADIO_PENDING);
+        if(result==A733_STATION_NETWORK){
+            if(!a733_radio_park_network(&r->station))return publish(r,BOARD_RADIO_PENDING);
+            /* Parking returns the station to management. After the last transfer
+             * drains, no further interrupt may arrive to start key retirement. */
+            result=A733_STATION_MANAGEMENT;
+        }
         if(r->station.wifi.link==AIC8800_WIFI_LINK_UNRESOLVED)return retain(r);
         if(r->station.wifi.link!=AIC8800_WIFI_LINK_DOWN)return recover_disconnect(r,now);
         r->station.transport.data_link_lost=0;r->station.wifi.pktloss_detected=0;

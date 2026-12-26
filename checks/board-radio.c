@@ -1616,9 +1616,8 @@ int main(void)
                 /* Recovery starts at the loss (not the stage's end) and parks the network. */
                 for(unsigned n=0;app.recover!=RECOVER_RETIRE;++n)
                     assert(n<4&&board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover&&!atomic_load(&app.failed));
-                assert(park_calls==parks+1);
+                assert(park_calls==parks+1&&retire_sec_calls==retires+1);
                 station_result=A733_STATION_MANAGEMENT;
-                assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&retire_sec_calls==retires+1);
                 app.station.supplicant.state=AIC8800_SUPPLICANT_RETIRED;
                 /* One beacon interval, capped at the connect's span (this fixture's 500 us), then a direct connect, as
                  * wpa_supplicant reconnects to the same BSS (events.c:5176); bounded by the traffic's end. */
@@ -1787,18 +1786,21 @@ int main(void)
         struct net_sock listener={0};
         struct sunstone_net_call accept={.op=SUNSTONE_NET_CALL_ACCEPT,.task=client_task,.sock=&listener};
         assert(sunstone_net_call_post(&accept));
-        app.station.wifi.link=AIC8800_WIFI_LINK_DOWN;app.station.wifi.state=AIC8800_WIFI_READY;
+        app.station.wifi.link=AIC8800_WIFI_SECURED;app.station.wifi.state=AIC8800_WIFI_READY;
         app.station.netdev.link_lost=1;app.station.netdev.parked=1;net_has_address=0;
         station_result=A733_STATION_NETWORK;
-        /* Poll 1: detects link_lost -> RECOVER_PARK -> parks -> switches to MANAGEMENT on next poll. */
-        assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_RETIRE&&park_calls==parks0+1);
+        /* Packet loss starts recovery while a transfer still holds the network. */
+        park_ok=0;
+        assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_PARK&&park_calls==parks0+1);
+        assert(!retire_sec_calls&&!disconnect_calls);
         assert(atomic_load(&accept.state)==SUNSTONE_NET_CALL_DONE&&!accept.result);
-        assert(!disconnect_calls); /* unsolicited disconnect already brought wifi.link to LINK_DOWN */
+        /* The access point disconnects as the transfer drains. No further interrupt follows. */
+        park_ok=1;
+        app.station.wifi.link=AIC8800_WIFI_LINK_DOWN;
+        assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_RETIRE);
+        assert(park_calls==parks0+2&&retire_sec_calls==1&&!disconnect_calls);
         station_result=A733_STATION_MANAGEMENT;
-        /* Poll 2: RECOVER_RETIRE calls retire_security. */
-        assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&retire_sec_calls==1);
         app.station.supplicant.state=AIC8800_SUPPLICANT_RETIRED;
-        /* Poll 3: RECOVER_RETIRE -> RECOVER_FINISH -> RECOVER_BACKOFF (102.4 ms). */
         assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&finish_sec_calls==1&&app.recover==RECOVER_BACKOFF);
         assert(app.recover_backoff_until==time_us+RECOVER_BEACON_US);
         /* Before backoff expires, stays in RECOVER_BACKOFF without connecting. */
