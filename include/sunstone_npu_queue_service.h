@@ -4,7 +4,7 @@
 #include <stdatomic.h>
 /* start returns this only before issuing work. The active ring keeps the
  * descriptor and its buffer leases until the owner retries progress. */
-enum { SS_NPU_QUEUE_DEFER = 2 };
+enum { SS_NPU_QUEUE_DEFER = 2, SS_NPU_QUEUE_MORE = 3 };
 /* Fixed trusted backend; descriptors contain handle IDs, never callbacks or
  * addresses. open/close run in the privileged owner task. start/finish run
  * masked on the route core in the doorbell, completion IRQ or owner retry. */
@@ -14,15 +14,15 @@ struct ss_npu_queue_backend {
     void (*request)(void *);
     int (*open)(void *, unsigned);
     int (*close)(void *);
-    int (*start)(void *, unsigned, uint64_t, uint64_t, uint64_t);
-    int (*finish)(void *, uint64_t);
+    int (*start)(void *, unsigned, uint64_t);
+    int (*finish)(void *);
     /* The producer issues all cache ranges for a group, then completes
      * them once before changing ownership. Empty transfers call neither. */
     void (*cache)(void *, uintptr_t, size_t);
     void (*cache_complete)(void *);
     int (*doorbell)(void *);
     void (*notify)(void *, uintptr_t, int);
-    void (*wait)(void *);
+    int (*wait)(void *, uint64_t until_us);
     /* Optional, in the privileged owner task while the ring is ready and before its first submit: join the listed resident
      * handles (one-based) into the next handle. The list is in the ring's tables, which the application can write: copy it
      * before checking it. 1 registered, 0 refused with nothing changed, -1 retained. Without it every registration is refused. */
@@ -45,8 +45,17 @@ struct ss_npu_queue_handle {
 };
 /* Each group shares a DMA lease. first and next are one-based handles in
  * ascending order. Zero ends the list. */
-struct ss_npu_queue_group { unsigned first, device_owned; uint64_t last_use; };
-struct ss_npu_queue_entry { unsigned handle; uint64_t after, timeout; };
+struct ss_npu_queue_group { unsigned first, device_owned; uint64_t last_use; enum ss_npu_priority priority; };
+struct ss_npu_queue_entry {
+    unsigned handle;
+    int result; /* Written only on retirement, even when publication reuses this slot. */
+    uint64_t after, timeout, not_after_us;
+};
+struct ss_npu_lane {
+    struct ss_npu_queue_entry *entry;
+    unsigned depth;
+    atomic_uint_fast64_t published, completed, released, waiter;
+};
 struct ss_npu_queue {
     struct ss_npu_queue_backend backend;
     void *context;
@@ -63,8 +72,8 @@ struct ss_npu_queue {
     size_t sequence_count;
     atomic_uint registration;
     atomic_uint state, active;
-    atomic_uint_fast64_t published, completed, released, waiter;
-    uint64_t consuming;
+    struct ss_npu_lane lane[3];
+    struct ss_npu_lane *consuming;
     struct ss_npu_queue_handle *handle;      /* handle_capacity entries, in the tables */
     struct ss_npu_queue_group *group;
     unsigned handle_capacity, tensor_capacity, tensors_used;
@@ -144,7 +153,8 @@ int ss_npu_queue_service_edges(struct ss_npu_queue *, const struct ss_npu_queue_
 int ss_npu_queue_service_step(struct ss_npu_queue *);
 /* Task SVC entry or IRQ hook, serialized with local IRQ masking. completed
  * means the direct driver has already processed this one hardware completion.
- * At most one finish and one new start occur per call. */
+ * At most one finish and one new start occur per call. MORE asks the owner
+ * to continue retiring skipped jobs outside this interrupt. */
 int ss_npu_queue_service_progress(struct ss_npu_queue *, int completed, int in_isr);
 void ss_npu_queue_service_fail(struct ss_npu_queue *, int in_isr);
 #endif

@@ -19,7 +19,8 @@ struct ss_npu_queue_edges { const struct ss_npu_queue_edge *edges; size_t count;
 extern const struct ss_npu_queue_edges ss_npu_queue_edges;
 struct ss_npu_queue;
 typedef uint32_t ss_npu_handle;
-struct ss_npu_fence { struct ss_npu_queue *queue; uint64_t value; };
+enum ss_npu_priority { SS_NPU_NORMAL, SS_NPU_HIGH, SS_NPU_LOW };
+struct ss_npu_fence { struct ss_npu_queue *queue; uint64_t value; enum ss_npu_priority priority; };
 struct ss_npu_tensor { void *data; size_t bytes; };
 enum ss_npu_tensor_kind { SS_NPU_INPUT, SS_NPU_OUTPUT };
 /* One trusted EL0 producer, pinned to the NPU IRQ core, owns one queue for
@@ -31,6 +32,11 @@ enum ss_npu_tensor_kind { SS_NPU_INPUT, SS_NPU_OUTPUT };
  * were fixed. They are declared ahead because the NPU's memory cannot yet be
  * mapped while it runs; once it can, the queue open alone will size them. */
 int ss_npu_queue_open(unsigned depth, unsigned sequences, struct ss_npu_queue **);
+/* Optional before first submit. Reserve high and low FIFO slots from depth,
+ * leaving at least one normal slot. Zero disables a class. 1 set, 0 refused.
+ * One job runs at a time. Each dispatch chooses high, then normal, then low.
+ * A connected tensor group stays in its FIFO until acquire_handle succeeds. */
+int ss_npu_queue_partition(struct ss_npu_queue *, unsigned high_depth, unsigned low_depth);
 /* The same open, with tensor links chosen at run time instead of the image's constant table: after the scheduler has
  * started, the application passes up to the links edges it declared at ss_npu_open (docs/designs/npu-resources.md). The OS
  * copies the table once, checks every edge against the loaded graphs (same representation and size, one producer for each
@@ -61,8 +67,9 @@ int ss_npu_queue_tensor(struct ss_npu_queue *, ss_npu_handle,
 int ss_npu_queue_dirty(struct ss_npu_queue *, ss_npu_handle,
     enum ss_npu_tensor_kind, unsigned index, size_t offset, size_t bytes);
 #define SS_NPU_QUEUE_TIMEOUT_MAX_US UINT64_C(1000000)
-enum { SS_NPU_QUEUE_INVALID = -2, SS_NPU_QUEUE_EXPIRED = -3 };
-/* FIFO dependencies are zero or an already-published fence of this queue.
+enum { SS_NPU_QUEUE_INVALID = -2, SS_NPU_QUEUE_EXPIRED = -3, SS_NPU_QUEUE_CANCELLED = -4 };
+/* Dependencies are zero or earlier fences in this FIFO. Submit the dependent
+ * before releasing its prerequisite. A skipped prerequisite cancels the job.
  * Each job has 1 through SS_NPU_QUEUE_TIMEOUT_MAX_US microseconds from
  * device start. This bounds the supervised wait for a lost interrupt.
  * 1 accepted. On 0, release a completed receipt or collect a pending
@@ -77,15 +84,15 @@ enum { SS_NPU_QUEUE_INVALID = -2, SS_NPU_QUEUE_EXPIRED = -3 };
  * touch that allocation set until acquire succeeds for its last queued use. */
 int ss_npu_queue_submit(struct ss_npu_queue *, ss_npu_handle, struct ss_npu_fence after,
                         uint64_t timeout_us, struct ss_npu_fence *);
-/* After the same checks for validity and capacity, read ss_counter_ticks()
- * once before cache handoff. At or past before_ticks, return SS_NPU_QUEUE_EXPIRED
- * without changing buffer ownership or writing the fence. Reuse the absolute
- * cutoff on retries. Accepted jobs stay in FIFO order even after the cutoff.
- * timeout_us still runs from device start. */
-int ss_npu_queue_submit_before(struct ss_npu_queue *, ss_npu_handle, struct ss_npu_fence after,
-    uint64_t before_ticks, uint64_t timeout_us, struct ss_npu_fence *);
-/* 0 pending, 1 complete, -1 invalid/retained. Completion alone gives no CPU
- * buffer ownership. A fence remains queryable after its receipt is released. */
+/* submit uses normal priority without expiry. submit_until also checks
+ * ss_now_us() before handoff and on each dispatch attempt when not_after_us
+ * is nonzero. At or past the cutoff, return EXPIRED before publication or
+ * retire the accepted receipt as EXPIRED. Running work completes normally. */
+int ss_npu_queue_submit_until(struct ss_npu_queue *, ss_npu_handle, struct ss_npu_fence after,
+    enum ss_npu_priority, uint64_t not_after_us, uint64_t timeout_us, struct ss_npu_fence *);
+/* 0 pending, 1 complete, -1 invalid/retained. EXPIRED and CANCELLED are
+ * terminal without valid output. Reclaim with acquire_handle and release.
+ * Query before release. Release returns capacity, never buffer ownership. */
 int ss_npu_queue_status(struct ss_npu_queue *, struct ss_npu_fence);
 /* Acquire the handle's outputs after all its published uses complete. The
  * live receipt fence identifies a use of that handle; a later pending repeat refuses CPU
@@ -101,6 +108,9 @@ int ss_npu_queue_acquire_handle(struct ss_npu_queue *, ss_npu_handle);
  * it never gives the CPU access to buffers. A handle lease remains pinned
  * even when every receipt has been released. 1 released, 0 pending/invalid. */
 int ss_npu_queue_release(struct ss_npu_queue *, struct ss_npu_fence);
+/* Absolute ss_now_us() time. Zero polls, UINT64_MAX waits indefinitely.
+ * Returns status, including 0 if still pending on timeout. No cancellation. */
+int ss_npu_queue_wait_until(struct ss_npu_queue *, struct ss_npu_fence, uint64_t until_us);
 /* Optional final-fence wait: a persistent direct IRQ notification, no service
  * hop or tick polling. Each job's own submit timeout (at most 1 s) bounds a lost interrupt. */
 int ss_npu_queue_wait(struct ss_npu_queue *, struct ss_npu_fence);
