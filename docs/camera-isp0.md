@@ -12,21 +12,23 @@ The A733 TOP DDR reader supplies a recorded BGGR12 frame to ISP600
 channel 0. Pass width and height to `a733_isp0_init` before generating
 parameters. Width must be a multiple of 16 from 192 through 4224 and
 height must be even from 128 through 4224. The input uses little-endian
-16-bit containers with a stride of twice the width. Map `input_map`
-bytes with 64 zero bytes after the payload for prefetch. Each of the two
-NV16 output planes needs `plane_bytes` bytes with a stride equal to
-the width. ISP600 uses the pinned default coefficients with optional
+16-bit containers with a stride of twice the width. Leave 64 zero bytes
+after the payload for prefetch. The NV16 buffer holds two planes with
+a stride equal to the width. The second starts at `uv_offset`.
+ISP600 uses the pinned default coefficients with optional
 processing and automatic exposure, focus and white balance disabled.
 VIPP0 runs at unity.
 
 A caller must own TOP, ISP0, VIPP0 and DMA0, set up the VI and IOMMU clocks,
 and keep the input, parameters and output mapped. TOP and camera DMA use
-IOMMU master 1. ISP parameter traffic uses master 2. The driver checks fresh
-ISP save and load flags, the VIPP load flag and the TOP one-shot completion.
-The caller still needs output DMA completion, fault checks and proof that
-transactions have drained. Rearm checks and clears the prior completion and
-refreshes parameters with the same backing. It provides no retirement or
-release operation. [Driver interface](../include/a733_isp0.h) and
+IOMMU master 1. ISP parameter traffic uses master 2. Reserve the six spans
+from `a733_isp0_init` in the [shared directory](iommu.md) and attach them
+together for both masters. Before triggering TOP, the driver verifies
+the armed DMA channel, both destination addresses and clear status.
+Completion requires ISP save and load, VIPP load, TOP one-shot completion,
+fresh DMA capture done and idle capture. Leave DMA status latched through
+the first rearm step. Scan both masters for faults and establish transaction
+drain before returning memory. [Driver interface](../include/a733_isp0.h) and
 [rearm contract](../drivers/camera/isp0-replay.h)
 
 The [parameter check](../checks/isp0-reference.py) compares the generated
@@ -45,13 +47,12 @@ equivalence by itself. [Initialization provenance](../drivers/camera/isp0-source
 
 The privileged [camera owner](../apps/os/camera.c) would have to exclude
 live CSI capture for the entire replay. Both routes use VIPP0, capture
-DMA0 and the same clock and reset controls. The OS allocates device
-addresses in a [shared directory](iommu.md). Replay still programs fixed
-addresses without reserving them there. The driver checks the MBUS reset state and
-opens the ISP and VIPP clocks before reading either block (manual
-§§16.1.8.3–4). It waits for ISP parameter readiness before enabling
-capture. The [host check](../checks/isp0-reference.py) covers this order.
-The remaining question is when memory can safely be reused.
+DMA0 and the same clock and reset controls. The driver checks the MBUS
+reset state and opens the ISP and VIPP clocks before reading either block
+(manual §§16.1.8.3–4). It sets ISP parameter readiness before enabling
+capture. The [host check](../checks/isp0-reference.py) covers this order,
+address reservation beside another master and stale DMA completion.
+It models register status without issuing memory transactions.
 
 The [A733 manual](../sources.lock.json) and the pinned VIN sources above
 distinguish local completion from the conditions needed to return memory.
@@ -64,10 +65,10 @@ distinguish local completion from the conditions needed to return memory.
 | Capture DMA0 | Capture done and capture in progress are distinct flags (manual §§16.1.14.35–37). | Neither flag specifies when the last write response arrives. |
 | IOMMU | Scan master 1 for TOP, VIPP and output and master 2 for ISP parameters. The [owner](../drivers/iommu/a733_iommu_owner.c) records faults before switching to bypass. | A clean scan cannot establish that all transactions and page walks have finished. Detach requires drained masters. |
 
-The next diagnostic needs to preserve the failing configuration step
-alongside the address and value. The same register controls capture and
-DMA feedback. The pinned `bsp_isp_capture_start` sets both feedback bits.
-The source gives no basis for ignoring either bit on A733. See
+On a configuration refusal, report the zero-based `index`, `last_address`
+and `last_read` together. The entry check and the capture write can both
+read `0x8201` at `0x05900020`. The pinned `bsp_isp_capture_start` sets both
+DMA feedback bits. The driver checks both after the write. See
 [replay record `1793564843562209133-fdcb38e3`](evidence/camera-isp.jsonl).
 
 ## Physical processing requires an OS replay caller
