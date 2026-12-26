@@ -223,7 +223,7 @@ unsigned exercise(uint64_t package_bytes)
     firmware.prepared = 1;
     firmware.config.compute_queue = &queue;
     firmware.memory.firmware[2] = table;
-    CHECK(a733_gpu_render_prepare(&renderer, &firmware, &service, &queue, 1, &ledger));
+    CHECK(a733_gpu_render_prepare(&renderer, &firmware, &service, &queue, &ledger));
     work_bytes = page_round(package_bytes) + 32 * PAGE;
     service.phase = PVR_GPU_SERVICE_READY; service.epoch = service.queue.epoch = 1;
     service.queue.phase = PVR_CCB_ACTIVE;

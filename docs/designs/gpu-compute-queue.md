@@ -293,6 +293,7 @@ handle a missed [dispatch cutoff](scheduler-dispatch.md).
 | `DRM_IOCTL_PVR_VM_MAP` and MMU flush (`pvr_vm.c:735`, `pvr_mmu.c:124`) | Leases mapped once at creation with startup MMU flush repeated on reopen |
 | `struct drm_pvr_job` (`include/pvr_drm.h:1229`) | `struct gpu_queue_job` where the kernel emits the CDM stream from the program and grid |
 | Timeline UFO completion (`pvr_queue.c:942-962`) | Uncached timeline word matched against internal firmware serial |
+| Process ID at byte 144 (`pvr_queue.c:1074`, `pvr_rogue_fwif_check.h:190`) | All queues use the [GPU service](../../drivers/gpu/pvr_gpu_service.c) accounting PID. Host memory owners stay separate. See [compute switching](../status/gpu.md). |
 
 ## Internal architecture, job page, and memory layout
 

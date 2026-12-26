@@ -195,7 +195,7 @@ static int gpu_start_body(unsigned core)
                                             os_large_gpu_lease,
                                             os_large_gpu_lease_drop)))return start_refused(10);
 #ifdef SUNSTONE_GPU_RENDER
-    if(!a733_gpu_render_prepare(&gpu.render,&gpu.firmware,&gpu.service,gpu.component,OS_GPU_QUEUE_OWNER,gpu.queue.ledger))
+    if(!a733_gpu_render_prepare(&gpu.render,&gpu.firmware,&gpu.service,gpu.component,gpu.queue.ledger))
         return start_refused(15);
     gpu.firmware.config.compute_heap = &gpu.render.heap;
 #else

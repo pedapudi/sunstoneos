@@ -45,11 +45,11 @@ static inline int pvr_fw_vm_record_valid(const unsigned char *vm, uint64_t live_
 }
 static inline void pvr_fw_common_context_fill(unsigned char *p, uint32_t control_fw,
     uint32_t ring_fw, uint32_t state_fw, uint32_t priority, uint32_t dm,
-    uint32_t vm_fw, uint32_t context_id, uint32_t owner_id)
+    uint32_t vm_fw, uint32_t context_id, uint32_t process_id)
 {
     pvr_put32(p + 0, control_fw); pvr_put32(p + 4, ring_fw); pvr_put32(p + 24, state_fw);
     pvr_put32(p + 32, priority); pvr_put32(p + 60, dm); pvr_put32(p + 104, 30000u);
-    pvr_put32(p + 136, vm_fw); pvr_put32(p + 140, context_id); pvr_put32(p + 144, owner_id);
+    pvr_put32(p + 136, vm_fw); pvr_put32(p + 140, context_id); pvr_put32(p + 144, process_id);
 }
 
 struct pvr_fw_device_features {

@@ -39,7 +39,7 @@ int pvr_render_context_build(const struct pvr_render_context_config *c,
             b[q ? PVR_RENDER_FRAG_CONTROL : PVR_RENDER_GEOM_CONTROL].address,
             b[q ? PVR_RENDER_FRAG_RING : PVR_RENDER_GEOM_RING].address,
             b[q ? PVR_RENDER_FRAG_STATE : PVR_RENDER_GEOM_STATE].address,
-            c->priority, q ? 3 : 2, b[PVR_RENDER_VM].address, c->context_id, c->owner_id);
+            c->priority, q ? 3 : 2, b[PVR_RENDER_VM].address, c->context_id, c->process_id);
     }
     pvr_put64((unsigned char *)b[PVR_RENDER_GEOM_STATE].cpu + 8, c->callstack);
     for (unsigned i = 0; i < PVR_RENDER_SWITCH_WORDS; ++i)

@@ -61,7 +61,16 @@ SunstoneOS's startup (`drivers/gpu/pvr_gpu_start.c`, `platform/a733/gpu_backend.
 | `SOFT_RESET2` (`0x108`) | Never written | Omitted from `pvr_gpu_start.c` (29 steps total for pinned firmware) |
 | 64-bit register access | Two 32-bit accesses (low word written first, high word read first) | Identical split 32-bit accesses in `gpu_backend.c:raw_read()` and `raw_write()` |
 
-Omitting `SOFT_RESET2` removes six register accesses that upstream Linux emits at the three reset stages and that could stall hardware irrecoverably on the A733. Firmware heap geometry, shared-structure layouts, and the 16 KiB MIPS page table remain upstream Linux's because the open firmware binary is compiled for them. In the current OS build (`platform/a733/gpu_reserved.c`), `active_pm_latency_ms` defaults to `10 ms` (`SUNSTONE_GPU_APM_LATENCY_MS`) and `config_flags` defaults to `0` (`SUNSTONE_GPU_FW_CONFIG_FLAGS`), while the DDK's Hardware Context Switch (HCS) deadline and 2 s firmware watchdog fields remain zero.
+Omitting `SOFT_RESET2` removes six register accesses that upstream Linux emits at the three reset stages and that could stall hardware irrecoverably on the A733. Firmware heap geometry, shared-structure layouts, and the 16 KiB MIPS page table remain upstream Linux's because the open firmware binary is compiled for them. In the current OS build (`platform/a733/gpu_reserved.c`), `active_pm_latency_ms` defaults to `10 ms` (`SUNSTONE_GPU_APM_LATENCY_MS`) and `SUNSTONE_GPU_FW_CONFIG_FLAGS` defaults to zero for optional flags.
+
+[State preparation](../../drivers/gpu/pvr_fw_state.c) enables compute context
+switching in the per-OS word (bit 3) and selects the medium profile in
+system flags (bits 18–16, value 2). These match `pvr_rogue_fwif.h`
+lines 444–490 and 536–539. The A733 driver sets the hardware context
+switch deadline at runtime offset 24 to `UINT32_MAX`
+(`rgxfwutils.c:2347`, `config_kernel.h:23`). The host still times each
+job from publication. Render and transfer switching stay disabled.
+[Compute preemption evidence](../status/gpu.md)
 
 ## Production backend and historical bring-up image
 
@@ -81,5 +90,5 @@ The standalone `apps/gpu-power-id/check.py --fw-start` harness and 29-step contr
 
 ## Limitations
 
-- The DDK's HCS deadline and 2 s firmware watchdog runtime fields remain zero because the open-firmware host source does not establish whether the open firmware requires them.
+- The firmware watchdog field remains zero. The host enforces job timeouts.
 - A GPU register access that stalls on the bus still halts the CPU until watchdog reset or power removal.

@@ -846,7 +846,10 @@ int main(void)
         assert(pvr_fw_state_prepare(fw_bufs, &good, fw_maps) == 1);
         assert(pvr_get32((const unsigned char *)fw_bufs[PVR_FW_SYSTEM_INIT].storage.cpu + 348) == PVR_FW_DEFAULT_APM_LATENCY_MS);
         assert(pvr_get32((const unsigned char *)fw_bufs[PVR_FW_RUNTIME_CONFIG].storage.cpu + 0) == PVR_FW_DEFAULT_APM_LATENCY_MS);
-        assert(pvr_get32((const unsigned char *)fw_bufs[PVR_FW_SYSTEM_DATA].storage.cpu + 0) == PVR_FW_CONFIG_DISABLE_CLKGATING);
+        assert(pvr_get32((const unsigned char *)fw_bufs[PVR_FW_RUNTIME_CONFIG].storage.cpu + 24) == UINT32_MAX);
+        assert(pvr_get32(fw_bufs[PVR_FW_OS_DATA].storage.cpu) == 8);
+        assert(pvr_get32(fw_bufs[PVR_FW_SYSTEM_DATA].storage.cpu) == (PVR_FW_CONFIG_DISABLE_CLKGATING | (2u << 16)));
+        assert(!pvr_get32(fw_bufs[PVR_FW_TRACE_CONTROL].storage.cpu));
     }
 
     /* 6. 64-slot ring wrap starting from slot 48 + 30 consecutive 64-dispatch batches

@@ -32,7 +32,6 @@ struct a733_vk_engines {
     struct pvr_fw_heap *heap;
     struct a733_vk_vm *vm;
     struct pvr_fw_object *vm_record;
-    uint32_t owner;
     struct a733_vk_engine *head;
 };
 

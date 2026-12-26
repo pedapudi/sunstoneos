@@ -138,6 +138,7 @@ static int independent_contexts(const struct gpu_queue_program *program)
         CHECK(pvr_get32(context) == q->firmware_address[2]);
         CHECK(pvr_get32(context + 4) == q->firmware_address[3]);
         CHECK(pvr_get32(context + 32) == (i ? 2u : 0u));
+        CHECK(pvr_get32(context + 144) == PVR_FW_PROCESS_ID && PVR_FW_PROCESS_ID == 0);
         CHECK(pvr_get32(context + 136) == q->firmware_address[4]);
         CHECK(pvr_get32(context + 140) == a->allocation.id);
         CHECK(pvr_get64(q->firmware[4].storage.cpu) == a->vm.tables.physical_pages[0]);

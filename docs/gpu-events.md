@@ -12,10 +12,11 @@ or send firmware reply commands. Those actions belong to the service that
 registers the handlers. In the integrated OS image (`SUNSTONE_A733_OS`), the
 [GPU lifecycle service](gpu-service.md) runs `pvr_gpu_events` for statistics
 updates (`PVR_GPU_EVENT_STATS`, ID 107), registering one process resource with
-ID `0` (because firmware contexts carry no OS process ID) and applying each
+ID `0` for all contexts in the current service session and applying each
 signed adjustment to one of six per-session counters in `s->statistics`. An
 update naming another process ID or overflowing a 64-bit signed counter fails
-the service. Separate handlers in `platform/a733/gpu_render.c` and
+the service. The context PID at byte 144 identifies that accounting
+process. The allocator tracks memory ownership separately. Separate handlers in `platform/a733/gpu_render.c` and
 `drivers/gpu/pvr_compute_queue.c` handle free-list growth (ID 103) and context
 resets (ID 105) directly when render or compute contexts are active.
 

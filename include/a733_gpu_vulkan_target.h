@@ -29,7 +29,6 @@ struct a733_vk_targets {
     struct pvr_fw_heap *heap;
     struct a733_vk_vm *vm;
     struct pvr_fw_object *vm_record;
-    uint32_t owner;
     struct a733_vk_target *targets, *target;
     struct a733_vk_list *lists, *list, *growth, *growth_tail;
     struct ss_gpu_vk_reply *reply;

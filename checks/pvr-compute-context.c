@@ -30,7 +30,7 @@ static void setup(void)
     buffers[2] = (struct pvr_compute_buffer){control_bytes + 1, PVR_CCCB_CONTROL_BYTES, 0xc0800200};
     buffers[3] = (struct pvr_compute_buffer){ring_bytes + 1, PVR_CCCB_MAX_BYTES, 0xc0810000};
     buffers[4] = (struct pvr_compute_buffer){vm_bytes + 1, PVR_GPU_VM_CONTEXT_BYTES, 0xc0800300};
-    config = (struct pvr_compute_config){.bvnc = PVR_FW_A733_BVNC, .priority = 1, .context_id = 17, .owner_id = 29,
+    config = (struct pvr_compute_config){.bvnc = PVR_FW_A733_BVNC, .priority = 1, .context_id = 17, .process_id = 29,
         .switch_registers = {0x345000002340, 0x1234567, 0x678000005670, 0x7654321,
                             0x3450000089a0, 0x456000002340, 0x4560000089a0}};
     const struct pvr_gpu_mapping mapping = {0x100000, 0x800000, 4096, 12, PVR_GPU_VM_READ_ONLY};
@@ -63,7 +63,7 @@ static void reference_comparison(void)
         struct pvr_context context = {&device, &vm, config.priority, config.context_id};
         struct pvr_queue queue = {.ctx = &context, .type = DRM_PVR_JOB_TYPE_COMPUTE, .reg_state_obj = &state,
             .cccb = {buffers[PVR_COMPUTE_CONTROL].address, buffers[PVR_COMPUTE_COMMANDS].address}};
-        reference_pid = config.owner_id;
+        reference_pid = config.process_id;
         init_fw_context(&queue, &expected);reg_state_init(&expected_state, &queue);
         uint64_t stream[8] = {64};memcpy(stream + 1, config.switch_registers, sizeof(config.switch_registers));
         struct drm_pvr_ioctl_create_context_args args = {(uintptr_t)stream, sizeof(stream)};

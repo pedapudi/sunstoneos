@@ -14,7 +14,7 @@ enum pvr_render_context_region { PVR_RENDER_CONTEXT, PVR_RENDER_GEOM_STATE,
     PVR_RENDER_CONTEXT_REGIONS };
 struct pvr_render_context_config {
     uint64_t bvnc, callstack, switch_registers[PVR_RENDER_SWITCH_WORDS];
-    uint32_t priority, context_id, owner_id;
+    uint32_t priority, context_id, process_id;
     uint64_t live_root; /* Owned page catalogue PA, or zero for a fresh VM. */
 };
 /* Offline construction only. Exact fresh native backing, program addresses,

@@ -21,9 +21,16 @@ On 3-1, CPU6 sent a request to the NPU producer on CPU1. After
 `ss_npu_queue_wait_any()` reported the wake, CPU1 read the request
 and submitted 30 low-priority graphs followed by one high-priority graph.
 With and without a sender, the high-priority graph finished before the
-low-priority tail and all 31 outputs matched. Timing began after the wake.
+low-priority tail and all 31 outputs matched. The round timer excludes the wake.
 [Queue ordering and cross-core delivery](../evidence/npu.jsonl)
 cover runs `1798268576857412666-aa330dba` and `1798271059753429390-a2feb876`.
+
+[Run 1798271814929883438-118f5ecc](../evidence/npu.jsonl) timed CPU6
+publishing a request through CPU1 checking its sequence number. With
+no competing test task, the median was 4.292 µs and the maximum was
+8.167 µs. With a priority-1 loop on CPU1 below the priority-2 producer,
+the median was 3.854 µs and the maximum was 4.042 µs. Each phase delivered
+32 requests in order. The graphs ran after both phases.
 
 **Host-checked.** [Service checks](../../checks/os-npu-service.py) cover
 construction, resource declarations, graph admission, synchronous restart, and

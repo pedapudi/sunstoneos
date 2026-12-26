@@ -1,6 +1,6 @@
 # SunstoneOS handoff
 
-**25 December 2026.** The Orange Pi Zero 3W runs a partitioned FreeRTOS
+**26 December 2026.** The Orange Pi Zero 3W runs a partitioned FreeRTOS
 kernel with one trusted application. Work can now start from a card-booted
 system, a USB development image or a host model. On 3-3, [live CAM1 inference](status/latency.md)
 processed 3,600 VGA frames in a minute alongside GPU work and 60,000
@@ -20,14 +20,15 @@ without disturbing the destination padding. Image quality, external timing
 and fault recovery still need work.
 
 [Accelerator dispatch](designs/scheduler-dispatch.md) uses absolute microseconds.
-GPU contexts and NPU submissions use `SS_ACCEL_NORMAL`, `SS_ACCEL_LOW`
-and `SS_ACCEL_HIGH`. Rebuild callers against the shared enum. On 3-1,
-CPU6 [sent a request to the NPU producer](status/npu.md) on CPU1 before a 31-graph
-run. Both the NPU and [GPU](status/gpu.md) showed priority under
-contention. Host checks cover expiry and cancellation. Wake latency,
-cross-task loan timing under load and the
-[GPIO return](../apps/vision-control/README.md#measure-the-control-output)
-still need board measurements.
+GPU contexts and NPU submissions share `SS_ACCEL_NORMAL`, `SS_ACCEL_LOW`
+and `SS_ACCEL_HIGH`. On 3-1, [GPU firmware](status/gpu.md) saved a running
+grid for higher-priority work and resumed it. [CPU1 received all 64
+requests from CPU6](status/npu.md) before the NPU priority check.
+On 3-3, [priority lending](designs/scheduler-realtime.md) let an urgent
+ADC call finish during a competing CPU0 workload. Eight-core QEMU also
+verified withdrawal after deferred task deletion. The [GPIO timing
+check](../apps/vision-control/README.md#measure-the-control-output)
+still needs a physical return wire.
 
 Host models cover USB wait isolation, idle HDMI, console and radio notifications,
 UART receive and transmit, RS-485 timing, SD and file waits, and priority

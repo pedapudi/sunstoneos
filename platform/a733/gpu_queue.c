@@ -223,7 +223,7 @@ static int build_context(struct a733_gpu_queue *s)
         [SS_ACCEL_NORMAL] = 1, [SS_ACCEL_LOW] = 0, [SS_ACCEL_HIGH] = 2
     };
     struct pvr_compute_config c = {.bvnc=PVR_FW_A733_BVNC, .priority=priority[s->component.priority],
-        .context_id=s->heap ? s->allocation.id : 1, .owner_id=s->owner};
+        .context_id=s->heap ? s->allocation.id : 1, .process_id=PVR_FW_PROCESS_ID};
     memcpy(c.switch_registers, s->program_result.switch_registers, sizeof(c.switch_registers));
     if (!pvr_compute_context_build(&c, contexts)) return 0;
     s->component.resume = s->program_result.cdm_resume_address;

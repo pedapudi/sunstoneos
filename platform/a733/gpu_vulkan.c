@@ -216,9 +216,9 @@ static int new_space(void)
     atomic_store(&vk.live, 1);
     s->sync.set = &vk.r->syncs;
     s->objects = (struct a733_vk_targets){.service=vk.r->service, .heap=&vk.r->heap, .vm=&s->vm,
-                                          .vm_record=&s->context, .owner=owner};
+                                          .vm_record=&s->context};
     s->engines = (struct a733_vk_engines){.service=vk.r->service, .heap=&vk.r->heap, .vm=&s->vm,
-                                          .vm_record=&s->context, .owner=owner};
+                                          .vm_record=&s->context};
     int status = a733_vk_vm_init(&s->vm, vk.r->ledger, owner, s->context.cpu);
     if (status != SS_GPU_VK_OK) {
         if (status == SS_GPU_VK_LOST || !pvr_fw_heap_unmap(&vk.r->heap, &s->context)) return SS_GPU_VK_LOST;

@@ -26,7 +26,6 @@ enum a733_gpu_render_state { A733_GPU_RENDER_IDLE, A733_GPU_RENDER_STAGED, A733_
 struct a733_gpu_render {
     struct pvr_gpu_service *service;
     struct pvr_compute_queue *queue;
-    uint64_t owner;
     struct pvr_fw_heap heap;
     struct pvr_job_sync_set syncs;
     struct umem *ledger;
@@ -52,7 +51,7 @@ struct a733_gpu_render {
 
 /* Bind the application path and the kernel's ledger before the scheduler starts. */
 int a733_gpu_render_prepare(struct a733_gpu_render *, struct a733_gpu_reserved *, struct pvr_gpu_service *,
-                            struct pvr_compute_queue *, uint64_t owner, struct umem *);
+                            struct pvr_compute_queue *, struct umem *);
 /* After the GPU is proved stopped in reset recovery, discard the lost targets
  * before OPEN replaces the old firmware table. */
 int a733_gpu_render_reset_stopped(struct a733_gpu_render *);

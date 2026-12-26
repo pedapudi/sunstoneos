@@ -138,7 +138,7 @@ int main(int argc, char **argv)
     struct pvr_fw_object vm_record = {0};
     struct a733_vk_vm vm = {0};
     struct pvr_gpu_service service = {.queue = {.epoch=1,.phase=PVR_CCB_ACTIVE}};
-    struct a733_vk_targets objs = {.heap=&heap,.service=&service,.vm=&vm,.vm_record=&vm_record,.owner=5};
+    struct a733_vk_targets objs = {.heap=&heap,.service=&service,.vm=&vm,.vm_record=&vm_record};
     assert(pvr_fw_heap_init(&heap,&ledger,&table));
     assert(pvr_fw_heap_alloc(&heap,&vm_record,PVR_FW_OBJECT_DATA,&vm,32));
     vm.space.vm.root = 0x50004000;

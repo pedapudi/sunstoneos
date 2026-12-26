@@ -48,7 +48,7 @@ same minute. Neither interval covers exposure or physical actuation.
 | --- | --- | --- |
 | [CPU](scheduler-partitioned.md) | Each core runs the ready task with the highest effective priority. It saves a preempted task for later resumption. | Affinity, interrupt handling and critical sections constrain dispatch. Equal peers share 1 ms slices in standard images. |
 | [Device service](service-placement.md) | The owner handles requests in queue order. A blocked caller can lend CPU priority to an owner. | Earlier requests, a busy bus and transfers already in flight still take time. |
-| [GPU compute](gpu-compute-queue.md) | Firmware schedules contexts. Priority stays fixed for the life of a context. | Each low context admits one outstanding job. [Completion order](../status/gpu.md) under contention leaves mid-grid preemption unproven. |
+| [GPU compute](gpu-compute-queue.md) | Firmware schedules contexts. Priority stays fixed for the life of a context. | Firmware can [save and resume a running grid](../status/gpu.md) for a higher-priority context. Switch latency has no established upper bound. Each low context admits one outstanding job. |
 | [NPU](npu-fast-path.md) | At each selection, take the first ready queue in high, normal, low order. | The active graph or joined sequence finishes first. A high job arriving 2 ms into a 20 ms graph still waits 18 ms for that graph. |
 
 ### CPU placement and blocking

@@ -96,6 +96,9 @@ int pvr_fw_state_prepare(const struct pvr_mips_buffer b[PVR_FW_RESOURCE_COUNT],
     put(os, 36, layouts[PVR_FW_OS_DATA].address, 4);
     put(os, 40, 3, 4); /* Hardware compatibility record layout version. */
     put(os, 56, 3, 4); /* Firmware compatibility record layout version. */
+    /* pvr_rogue_fwif.h INICFG_OS_CTXSWITCH_CDM_EN. Only compute contexts
+     * have qualified save and resume programs on this board. */
+    put(b[PVR_FW_OS_DATA].storage.cpu, 0, 1u << 3, 4);
     put(b[PVR_FW_OS_DATA].storage.cpu, 572, layouts[PVR_FW_POWER_SYNC].address, 4);
 
     void *system = b[PVR_FW_SYSTEM_INIT].storage.cpu;
@@ -115,11 +118,10 @@ int pvr_fw_state_prepare(const struct pvr_mips_buffer b[PVR_FW_RESOURCE_COUNT],
     put(runtime, 8, 1, 1); /* Persistent active-power-management latency setting. */
     put(runtime, 12, config->gpu_clock_hz, 4);
     put(runtime, 16, config->clusters, 4);
-    /* The 16 KiB SLC allows DM overlap; optional clock-gating flag only.
-     * Firmware watchdog/performance counters/logging remain disabled, matching
-     * the reference initializer. Independent board watchdog protection is separate.
-     */
-    put(b[PVR_FW_SYSTEM_DATA].storage.cpu, 0, config->config_flags, 4);
+    /* A733 HCS default and medium context-switch profile. The host job
+     * deadline still covers time spent waiting in firmware. */
+    put(runtime, 24, UINT32_MAX, 4);
+    put(b[PVR_FW_SYSTEM_DATA].storage.cpu, 0, config->config_flags | (2u << 16), 4);
     void *trace = b[PVR_FW_TRACE_CONTROL].storage.cpu;
     put(trace, 856, 12000, 4);
     for (unsigned i = 0; i < 2; ++i) {

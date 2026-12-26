@@ -16,7 +16,7 @@ enum pvr_compute_region { PVR_COMPUTE_CONTEXT, PVR_COMPUTE_STATE,
 struct pvr_compute_buffer { void *cpu; size_t bytes; uint32_t address; };
 struct pvr_compute_config {
     uint64_t bvnc;
-    uint32_t priority, context_id, owner_id;
+    uint32_t priority, context_id, process_id;
     uint64_t live_root; /* Owned page catalogue PA, or zero for a fresh VM. */
     /* Published order: context PDS0/PDS1, terminate PDS/PDS1, resume PDS0,
      * context PDS0 B, resume PDS0 B. These are trusted producer register images,

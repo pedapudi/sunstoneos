@@ -31,7 +31,7 @@ virtual address inside the 16 MiB MIPS heap starting at `0xc0000000`.
 
 The 152-byte common context (`pvr_fw_common_context_fill`) records the client
 ring control and command addresses, the firmware state address, compute data
-master number `4`, priority, context and owner identifiers, and the firmware's
+master number `4`, priority, context ID, firmware accounting PID and the firmware's
 30,000 ms hardware-recovery timeout constant. That firmware constant is
 independent of the shorter OS job deadlines enforced by the compute queue.
 

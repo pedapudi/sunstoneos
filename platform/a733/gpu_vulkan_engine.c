@@ -210,14 +210,14 @@ static int build_context(struct a733_vk_engines *set, struct a733_vk_engine *eng
             {set->vm_record->cpu, PVR_GPU_VM_CONTEXT_BYTES, set->vm_record->address}
         };
         struct pvr_compute_config config = {.bvnc = PVR_FW_A733_BVNC, .priority = request->priority,
-            .context_id = engine->fw.id, .owner_id = set->owner, .live_root = set->vm->space.vm.root};
+            .context_id = engine->fw.id, .process_id = PVR_FW_PROCESS_ID, .live_root = set->vm->space.vm.root};
         memcpy(config.switch_registers, request->switch_regs, sizeof(config.switch_registers));
         if (!pvr_compute_context_build(&config, buffers)) return SS_GPU_VK_REFUSED;
     } else {
         /* pvr_context.c:127-135 and pvr_queue.c:1035-1080. Transfer
          * needs only the common context and the zeroed suspend state. */
         pvr_fw_common_context_fill(fw->context.transfer, control, ring, state, request->priority,
-                                   TRANSFER_DM, set->vm_record->address, engine->fw.id, set->owner);
+                                   TRANSFER_DM, set->vm_record->address, engine->fw.id, PVR_FW_PROCESS_ID);
     }
     engine->timeline_cpu = &fw->timeline;
     engine->timeline_fw = base + offsetof(struct fw_engine, timeline);

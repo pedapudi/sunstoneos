@@ -406,8 +406,7 @@ static int service_clock(void *ctx, uint64_t *now)
     struct pvr_gpu_service *s = instance;
     return s && ctx == s->config.context && sample(s, now);
 }
-/* UPDATE_STATS reports a signed change to one firmware counter. The firmware
- * names process zero because no context carries a process identity. */
+/* UPDATE_STATS reports a signed change to one firmware counter. */
 static int statistics(void *ctx, const struct pvr_gpu_event *e,
                       const struct pvr_gpu_event_resource *const *targets, unsigned count)
 {
@@ -558,7 +557,7 @@ static int prepare(struct pvr_gpu_service *s)
     /* Each OPEN receives fresh statistics under its own queue epoch. */
     memset(&s->statistics_events, 0, sizeof(s->statistics_events));
     memset(s->statistics, 0, sizeof(s->statistics));
-    const struct pvr_gpu_event_resource process = {PVR_GPU_RESOURCE_PROCESS, 0, (uintptr_t)s, s->epoch};
+    const struct pvr_gpu_event_resource process = {PVR_GPU_RESOURCE_PROCESS, PVR_FW_PROCESS_ID, (uintptr_t)s, s->epoch};
     const struct pvr_gpu_event_handlers recorded = {.stats = statistics};
     if (!pvr_gpu_events_init(&s->statistics_events, s->epoch, &process, 1, &recorded, s)) {
         fail(s, PVR_GPU_SERVICE_PREPARATION); return 0;

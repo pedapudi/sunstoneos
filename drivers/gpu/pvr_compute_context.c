@@ -37,7 +37,7 @@ int pvr_compute_context_build(const struct pvr_compute_config *c,
     memset(b[PVR_COMPUTE_STATE].cpu, 0, PVR_COMPUTE_STATE_BYTES);
     pvr_fw_common_context_fill(context, b[PVR_COMPUTE_CONTROL].address,
         b[PVR_COMPUTE_COMMANDS].address, b[PVR_COMPUTE_STATE].address, c->priority, 4,
-        b[PVR_COMPUTE_VM].address, c->context_id, c->owner_id);
+        b[PVR_COMPUTE_VM].address, c->context_id, c->process_id);
     for (unsigned i = 0; i < PVR_COMPUTE_SWITCH_REGISTERS; ++i)
         pvr_put64(context + 152 + 8 * i, c->switch_registers[i]);
     return 1;

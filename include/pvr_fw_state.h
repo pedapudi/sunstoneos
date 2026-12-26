@@ -14,6 +14,9 @@ enum pvr_fw_resource {
 };
 #define PVR_FW_DEFAULT_APM_LATENCY_MS 10u
 #define PVR_FW_MAX_APM_LATENCY_MS 1000u
+/* One firmware accounting process per service epoch. Memory owner tokens
+ * stay on the host. All contexts and UPDATE_STATS must use the same PID. */
+#define PVR_FW_PROCESS_ID 0u
 #define PVR_FW_CONFIG_DISABLE_CLKGATING (1u << 8)
 
 struct pvr_fw_resource_layout { uint32_t address, bytes, allocation_bytes; };

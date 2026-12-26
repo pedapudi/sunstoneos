@@ -68,9 +68,15 @@ context priority left both intervals unchanged. Batching multiple dispatches
 into one submission amortizes that fixed per-submission overhead.
 [Dispatch timing](../evidence/gpu.jsonl)
 
-With equal grids queued behind a normal job on 3-1, high priority finished
-ahead of low in both submission orders. The normal job finished first.
-[Competing contexts, 1798268273031131827-34054fff](../evidence/gpu.jsonl)
+On 3-1, a high-priority compute context interrupted a running normal
+grid. With high and low submitted in either order, firmware saved the
+normal context, ran high to completion, then resumed normal from the
+same snapshot before running low. The check verified 4,194,889 output
+words, including the last workgroup of both normal grids. This establishes
+mid-grid preemption for this workload. It gives no maximum switch delay
+or evidence of preemption inside a workgroup. The production image
+leaves firmware tracing off.
+[Compute trace and output verification, 1798272503271557770-22ed472f](../evidence/gpu.jsonl)
 
 With both accelerators running in the small vector-add and ReLU fixture,
 adding 6.46 GB/s of CPU DRAM streaming reduced GPU throughput from 7,344 to

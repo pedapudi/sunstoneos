@@ -114,13 +114,13 @@ static void sync_notify(void *service)
     pvr_gpu_service_notify_clients(service);
 }
 int a733_gpu_render_prepare(struct a733_gpu_render *r, struct a733_gpu_reserved *g, struct pvr_gpu_service *s,
-                            struct pvr_compute_queue *q, uint64_t owner, struct umem *ledger)
+                            struct pvr_compute_queue *q, struct umem *ledger)
 {
-    if (!r || !g || !s || !q || !owner || !ledger || r->service || instance ||
+    if (!r || !g || !s || !q || !ledger || r->service || instance ||
         xTaskGetSchedulerState() != taskSCHEDULER_NOT_STARTED || !g->prepared || s->initialized ||
         g->config.compute_queue != q || g->config.render_queue ||
         !pvr_fw_heap_init(&r->heap, ledger, &g->memory.firmware[2])) return 0;
-    r->service = s; r->queue = q; r->owner = owner; r->ledger = ledger;
+    r->service = s; r->queue = q; r->ledger = ledger;
     r->syncs = (struct pvr_job_sync_set){.heap = &r->heap, .queue = &s->queue, .notify = sync_notify, .context = s};
     g->config.render_queue = r;
     instance = r;
@@ -512,7 +512,7 @@ static int records(struct a733_gpu_render *r)
     /* Linux copies the recorded static state into the first geometry core's
      * slot only (init_render_fw_objs); the second stays zero. */
     struct pvr_render_context_config c = {.bvnc = PVR_FW_A733_BVNC, .callstack = p->callstack, .priority = 1,
-        .context_id = r->current->context.id, .owner_id = (uint32_t)r->owner};
+        .context_id = r->current->context.id, .process_id = PVR_FW_PROCESS_ID};
     memcpy(c.switch_registers, p->switch_registers, sizeof(p->switch_registers));
     const struct pvr_compute_buffer regions[PVR_RENDER_CONTEXT_REGIONS] = {
         {object(r, CONTEXT), PVR_RENDER_CONTEXT_BYTES, fw(r, CONTEXT)},

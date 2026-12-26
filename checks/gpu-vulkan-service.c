@@ -259,7 +259,7 @@ static int prepare(void)
     firmware.prepared = 1;
     firmware.config.compute_queue = &queue;
     firmware.memory.firmware[2] = table;
-    CHECK(a733_gpu_render_prepare(&renderer, &firmware, &service, &queue, 1, &ledger));
+    CHECK(a733_gpu_render_prepare(&renderer, &firmware, &service, &queue, &ledger));
     service.phase = PVR_GPU_SERVICE_READY;
     atomic_store(&service.published_epoch, 1);
     service.epoch = service.queue.epoch = 1;

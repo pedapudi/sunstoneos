@@ -30,9 +30,9 @@ central table in [apps/os/os-services.h](../../apps/os/os-services.h).
 | 6 | Supervisor (`board-watchdog`) |
 | 7 | CPU-return stop terminals, one per secondary core 1 to 7 ([CPU return](../../apps/os/cpu-return.c)) |
 
-### An application task may take any level
+### Application priorities
 
-An application selects the priority of each of its tasks from 0 to
+An application selects the priority of its main task from 1 to
 `configMAX_PRIORITIES - 1`. It configures its main task with `ss_main_task()`
 during its init hook and sets worker priorities when creating them. The OS
 preserves that priority at creation and across affinity changes. The
@@ -66,34 +66,32 @@ FreeRTOS mutex priority inheritance does not apply. Without priority lending, a
 high-priority caller waiting on a lower-priority owner would suffer unbounded
 priority inversion while medium-priority tasks preempt the owner.
 
-To bound this wait, the kernel temporarily lends the caller's priority to the
-owner while the caller blocks ([`ss_kernel_lend`](../../kernel/scheduler/freertos.c)
-and [`os_owner_lend`](../../include/os_priority_order.h)).
+A blocking caller above the owner's base priority lends its current
+priority to that owner. The owner runs at the highest of its base,
+mutex inheritance and outstanding loans. The kernel counts lenders at
+each priority. A loan can raise the priority of earlier work in the
+same queue. Requests keep their arrival order.
 
-- The owner runs at the maximum of its base priority, any mutex donation, and
-  the highest priority currently lent to it. The kernel maintains a per-level
-  lender count so multiple concurrent callers raise the owner to the highest
-  caller's priority and step down cleanly as each loan ends.
-- A caller lends its current priority when it begins waiting, only if that
-  priority exceeds the owner's base priority. Calls from at or below the
-  owner's priority cost one priority read.
-- The loan ends when the caller finishes waiting, when its wait times out, or
-  when the caller is deleted.
-- Work already running or queued ahead of a newly arrived high-priority caller
-  immediately finishes at the raised priority. Medium-priority tasks therefore
-  cannot delay the caller past the owner's own queued work.
+A reply wakes the caller. The caller releases the loan when it runs and
+ends the wait, including after a timeout. A suspended caller can retain
+a loan. If a task defers deletion to finish cleanup, it can still make
+a new loan. The kernel withdraws any remaining loan at retirement, once
+the task can no longer run. The [eight-core QEMU case](../../checks/scheduler-partitioned-qemu.c)
+checks that a worker rises from priority 4 to 7 and returns to 4 when
+the lender retires.
 
-Priority lending has explicit boundaries. A loan is non-transitive after it
-starts, so if a boosted owner calls a second owner, it lends the priority it
-holds at that instant and a later boost does not propagate automatically. Each
-task lends to at most one owner at a time. Owners still dequeue requests in first-in, first-out (FIFO) arrival order. A
-suspended caller (such as a stopped application task) retains its loan until it
-resumes or is deleted. A reply wakes the caller. The loan can last until the
-caller runs and releases it, even if that takes several ticks. Non-blocking
-calls that post work and return immediately (such as Bluetooth posts, polling
-USB serial reads, or the NPU application mailbox) lend nothing. An application
-that busy-polls such a call at high priority can starve an owner sharing its
-core.
+On 3-3, a priority-5 task kept CPU0 busy for 2 ms. Two callers on CPU2
+read the same ADC channels through the priority-4 owner on CPU0. The
+priority-6 call returned in 54.7 µs during the load. The priority-2
+call started during the load and returned after it, taking 2.042 ms.
+[Run 1798271937692493269-0a231786](../evidence/scheduler-realtime.jsonl)
+covers ordinary release. These times describe one pair of calls.
+
+Each task can lend to one owner. If that owner is already waiting on
+another owner, a later boost does not propagate. Nonblocking calls lend
+nothing. A high-priority task polling for a reply can starve the owner
+on its own core. See [the kernel](../../kernel/scheduler/freertos.c)
+and [service call rules](../../include/os_priority_order.h).
 
 OS tasks themselves follow a strict call-dependency order. Every OS task's base
 priority must be at or below the base priority of every owner it calls and
