@@ -223,7 +223,14 @@ void vision_control_init(void)
 void vision_control_main(void)
 {
     main_task = xTaskGetCurrentTaskHandle();
-    int marker = ss_file_stat("/input/camera", NULL, NULL);
+    int marker = ss_file_stat("/input/loopback", NULL, NULL);
+    if (marker != -ENOENT) {
+        char pins[6];
+        if (marker || !load_input("/input/loopback", pins, sizeof(pins)) ||
+            memcmp(pins, "36-32\n", sizeof(pins))) ss_fail(0x908);
+        report.control.loopback = 1;
+    }
+    marker = ss_file_stat("/input/camera", NULL, NULL);
     if (marker != -ENOENT) {
         char mode[4];
         if (marker || !load_input("/input/camera", mode, sizeof(mode))) ss_fail(0x907);

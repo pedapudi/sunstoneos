@@ -6,6 +6,7 @@ it, and a stale or missing sample fails a check. The sustained sweep checks ever
 import argparse
 import importlib.util
 from pathlib import Path
+import runpy
 import struct
 import subprocess
 import sys
@@ -228,6 +229,15 @@ def main():
     reject(len(raw) - 4, 2050, 'command at release 60000')
     harness.refused(lambda: host.decode(raw[:host.SUSTAINED_BYTES]), 'header')
     print('Replayed 60,000 PI commands and rejected missing, invalid and mismatched samples.')
+    # A timely RAM store can still reach the loopback interrupt at the deadline.
+    path = args.output / 'loopback.bin'
+    subprocess.run([str(writer), str(path), 'loopback'], check=True)
+    decode = runpy.run_path(str(ROOT / 'apps/vision-control/host.py'))['decode_control']
+    raw = path.read_bytes()
+    control = decode(raw, 1)
+    assert control['ok'] and not control['late'] and not control['deadlines_met']
+    assert control['loopback'] == dict(edges=60000, late=1, release_to_irq_max_us=1000)
+    assert not decode(raw, -1)['ok']
     path = args.output / 'thermal.bin'
     subprocess.run([str(writer), str(path), 'thermal'], check=True)
     raw = path.read_bytes()

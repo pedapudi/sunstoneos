@@ -7,6 +7,7 @@
  * "tile", or "none" for counts that fit no outcome), argv[3] the factor on the 176 control's write units (1 repeats run
  * 3bc9fbc0). */
 #include "wake.h"
+#include "../apps/vision-control/control.h"
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -70,7 +71,8 @@ static int sweep(const char *path, const char *mode)
         run.sweep.sweep[i].stream_mask = masks[i];
     }
     struct accel_overlap_phase *p = &base->phase[3];
-    const int pi = !strcmp(mode, "pi");
+    const int loopback = !strcmp(mode, "loopback");
+    const int pi = loopback || !strcmp(mode, "pi");
     const int registers = pi || !strcmp(mode, "registers");
     if (registers) {
         if (register_batch(base->stream_bytes_per_worker / 8) != 524288) return 1;
@@ -85,6 +87,15 @@ static int sweep(const char *path, const char *mode)
         const uint16_t levels[] = {2048, 4095, 112, 2049};
         for (unsigned i = 0; i < ACCEL_OVERLAP_RELEASES; ++i)
             run.pi[i] = pi_step(&state, i, levels[i / 1000 % 4]);
+        if (loopback) {
+            static struct control_report c = {
+                .core=CONTROL_CORE, .opened=1, .closed=1, .samples=ACCEL_OVERLAP_RELEASES,
+                .min_code=112, .max_code=4095, .store_max_ticks=2400, .loopback=1,
+                .edges=ACCEL_OVERLAP_RELEASES, .edge_late=1, .edge_max_ticks=24000};
+            memcpy(c.pi, run.pi, sizeof(c.pi));
+            FILE *f = fopen(path, "wb");
+            return !f || fwrite(&c, sizeof(c), 1, f) != 1 || fclose(f);
+        }
     }
     unsigned seconds = sustained ? ACCEL_OVERLAP_SECONDS : 1;
     for (unsigned k = 1; k <= seconds; ++k) {

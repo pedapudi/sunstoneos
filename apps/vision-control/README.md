@@ -42,6 +42,22 @@ stale result from the previous frame. The [model](../../docs/npu-complete-nn.md)
 has no documented class labels, so a match cannot establish classification
 accuracy.
 
+## Measure the control output
+
+This optional bench mode uses a series resistor between header pin 36
+(PD2 output) and pin 32 (PD1 input) to limit current if both pins drive
+during reset. Leave both pins free of other devices. Fit and remove the
+link with power disconnected. Remove it before changing images. Create the marker with
+`printf '36-32\n' > "$R/loopback"` and add `--input loopback="$R/loopback"`.
+Without the marker the control task leaves the header alone.
+
+After each command store the task toggles pin 36. The return interrupt on
+pin 32 timestamps the edge. The decoder reports the longest delay from
+scheduled release through interrupt entry in `control.loopback`, including
+output service and interrupt latency. A missing return stops the loop.
+A late edge counts against the 1 ms deadline. The strobe marks command
+completion and carries no actuator value.
+
 ## Use a USB webcam
 
 Connect a webcam that supports 1920 × 1080 MJPEG at 30 fps on TYPEC24.
