@@ -28,9 +28,10 @@ remain open.
 Runtime mode and thermal coordination details live in
 [performance-modes.md](../performance-modes.md),
 [thermal.md](../thermal.md), and [cpu-clock.md](../cpu-clock.md). Host checks
-`checks/os-cpu-return-services.py` and `checks/os-stop-supervise.c` verify
-sensor loss during halt and critical-trip precedence over card reboot during
-shutdown or core parking.
+`checks/os-cpu-return-services.py` and `checks/os-stop-supervise.c` cover
+sensor loss after halt and critical trips during halt, reboot and core parking.
+When a trip interrupts halt, the supervisor waits for modeled DMA and CPU
+clock retirement before it authorizes sensor shutdown.
 
 ## Open work
 

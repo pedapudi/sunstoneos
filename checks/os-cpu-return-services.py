@@ -1,14 +1,10 @@
 #!/usr/bin/env python3
-"""Execute the stop's last classes, thermal then the PMIC, with modeled RTOS and completed CPU DVFS.
+"""Check that thermal shutdown follows device and CPU retirement, even during halt.
 
-The thermal driver's STOPPED result and completed clock transition are API
-fixtures. A stop to a reset (here `reboot usb`) steps the registered owners up
-to the PMIC class (os_quiesce_step_to, as apps/os/cpu-return.c os_stop_supervise
-does): the actual thermal owner masks its SPI before its stop and publishes
-completion, and only then is the PMIC owner woken, whose idle predicate
-executes. A halt leaves both running until a critical reading requests a reset.
-An owner that cannot stop faults its class and the stop goes on. RTOS wake-ups
-and task-local pointers are modeled; this is not physical qualification.
+The linked supervisor handles a critical sample while halt waits for DMA.
+The remaining cases step the registry directly through thermal and PMIC
+shutdown. The model supplies DMA and clock completion, watchdog service,
+the converter stop result, RTOS wake-ups and task-local pointers.
 """
 import argparse
 import hashlib
@@ -152,6 +148,14 @@ class Model(prior.Model):
         for name in ('thermal', 'clock', 'npu'):
             assert self.call(0, 'os_quiesce_register', (self.quiesce[name],)) == 1
 
+    def start_policy(self):
+        counter = self.shared + self.layout.layouts['a733_native_usb']['counter']
+        assert self.call(0, 'a733_counter_clock_init', (counter, 24000000)) == 1
+        policy = self.thermal + self.layout.layouts['os_thermal_service']['policy']
+        notify = self.layout.address('policy', 'apps/os/thermal.c')
+        assert self.call(0, 'a733_thermal_policy_init', (policy, 0, notify, self.thermal)) == 1
+        self.put32(self.layout.address('window', 'apps/os/thermal.c') + self.layout.layouts['os_thermal_window']['ready'], 1)
+
     def thermal_pass(self):
         # Resume the actual owner after its modeled scheduler delay. Its stack
         # stays separate from calls made by the supervisor and PMIC task.
@@ -182,6 +186,7 @@ class Model(prior.Model):
     def thermal_stop(self):
         # SPI disable must precede converter/local-source shutdown.
         assert any(address == 0x03400188 and value == 1 << 7 for _, address, _, value in self.writes)
+        assert self.q('clock', 'result') == 1
         assert self.q('thermal', 'result') == 0 and not self.q('pmic', 'requested')
         self.events.append(('thermal-stop', self.stop_result))
         return self.stop_result
@@ -213,13 +218,15 @@ def main():
     parser.add_argument('--out', type=Path, required=True)
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=False)
-    names = {'os_thermal_window', 'board_application', 'board_provider', 'a733_native_usb',
+    names = {'os_thermal_window', 'board_application', 'board_provider', 'a733_native_usb', 'os_owner',
              'a733_pmic', 'a733_pmic_slot', 'a733_platform_locks', 'os_thermal_service', 'os_quiesce'}
     layout = Image(args.elf, names)
     image = prior.fault.Image(args.elf)
     rows = []
     pending, done, fault = 0, 1, 2
-    reset_usb, pmic = 3, quiesce_class('OS_QUIESCE_PMIC')   # OS_STOP_REBOOT_USB (apps/os/cpu-return.h)
+    reset_usb = layout.enums['OS_STOP_REBOOT_USB']
+    halt, critical = layout.enums['OS_STOP_HALT'], layout.enums['OS_STOP_THERMAL']
+    pmic = quiesce_class('OS_QUIESCE_PMIC')
 
     def stop(model):
         """`reboot usb`: the stop starts; each call is one supervisor pass of its owner steps."""
@@ -245,20 +252,15 @@ def main():
     # A halt stops before thermal: neither owner is asked to stop.
     model = Model(image, layout)
     model.register()
-    assert model.call(0, 'os_stop_request', (6,)) == 1      # OS_STOP_HALT
+    assert model.call(0, 'os_stop_request', (halt,)) == 1
     assert model.call(0, 'os_quiesce_step_to', (0, halt_ceiling(), 0)) & 0xffffffff == done
     assert not model.q('thermal', 'requested') and not model.q('pmic', 'requested') and not model.events
     rows.append({'name': 'halt-leaves-thermal-and-pmic-running', 'passed': True})
     # Hold off the next conversion past the loss deadline during halt. The CPU close is already done.
-    counter = model.shared + layout.layouts['a733_native_usb']['counter']
-    assert model.call(0, 'a733_counter_clock_init', (counter, 24000000)) == 1
-    policy = model.thermal + layout.layouts['os_thermal_service']['policy']
-    notify = layout.address('policy', 'apps/os/thermal.c')
-    assert model.call(0, 'a733_thermal_policy_init', (policy, 0, notify, model.thermal)) == 1
-    model.put32(layout.address('window', 'apps/os/thermal.c') + layout.layouts['os_thermal_window']['ready'], 1)
+    model.start_policy()
     model.time = 6 * 24000000
     outcome = model.thermal_pass()
-    assert model.u32(model.stop_target) == 5  # OS_STOP_THERMAL
+    assert model.u32(model.stop_target) == critical
     assert not model.u32(model.board + layout.layouts['board_application']['fatal'])
     assert outcome == 'yield', (outcome, model.events)
     assert model.u32(0x0709011c) == 0xc0000000  # CRITICAL, stale, first channel
@@ -266,6 +268,54 @@ def main():
     assert model.call(0, 'os_quiesce_step_to', (0, pmic, 0)) == pending
     model.close_thermal()
     rows.append({'name': 'critical-after-halt-closes-thermal', 'passed': True})
+    # Halt is still waiting for DMA0 when CPU-L reports 110.035 C. The same
+    # thermal task must advance the CPU close before it can stop the sensors.
+    model = Model(image, layout)
+    model.register()
+    model.start_policy()
+    model.hooks[layout.address('os_task_create_static_affinity_set')] = lambda: 0x4000
+    for name in ('os_watchdog_policy', 'os_watchdog_reload'):
+        model.hooks[layout.address(name)] = lambda: 1
+    assert model.call(0, 'os_dma_start') == 1
+    assert model.call(0, 'os_service_open', (layout.enums['OS_SERVICE_DMA'],)) == 0
+    dma = layout.address('os_dma_owner') + layout.layouts['os_owner']['quiesce']
+    clock_done = layout.address('return_done', 'apps/os/cpu.c')
+    model.put32(clock_done, 0)
+
+    def clock_step():
+        if model.q('clock', 'requested'):
+            model.put32(clock_done, 1)
+        return 1
+
+    def supervise():
+        assert model.call(0, 'os_stop_supervise', (0,)) == 1 and model.stop == 'return'
+
+    model.hooks[layout.address('os_cpu_clock_step')] = clock_step
+    assert model.call(0, 'os_stop_request', (halt,)) == 1
+    assert not model.call(0, 'os_quiesce_register', (layout.address('audio_quiesce'),))
+    supervise()
+    assert ('notify', 0x4000) in model.events and not model.q('clock', 'requested')
+    model.uc.mem_map(0x02522000, 4096)
+    model.put32(0x02522004, 31)  # five enabled channels
+    model.put32(0x02522020, 1 << 3)
+    model.put32(0x025220cc, 970)
+    model.put64(model.thermal + layout.layouts['os_thermal_service']['next_read'], 0)
+    assert model.thermal_pass() == 'yield' and model.u32(0x0709011c) == (0x83000000 | 110035)
+    assert model.u32(model.stop_target) == critical
+    assert not model.call(0, 'os_stop_request', (reset_usb,))
+    supervise()
+    assert not model.q('clock', 'requested') and not model.q('thermal', 'requested')
+    assert model.thermal_pass() == 'yield' and not model.u32(clock_done)
+    model.call(0, 'os_quiesce_complete', (dma,))
+    supervise()
+    assert model.q('clock', 'requested') and not model.q('thermal', 'requested')
+    assert model.thermal_pass() == 'yield' and model.u32(clock_done)
+    supervise()
+    assert model.q('clock', 'result') == done and model.q('thermal', 'requested')
+    model.close_thermal()
+    supervise()
+    assert model.q('pmic', 'requested')
+    rows.append({'name': 'critical-during-halt-waits-for-dma-and-clock', 'passed': True})
     # An owner that cannot stop faults its class; the stop goes on to the next class (apps/os/quiesce.c) and ends FAULT.
     for case in ('pmic-retained', 'pmic-slot-owned', 'mutex-held', 'thermal-stop-failed', 'ths-rwp-deadline'):
         model = Model(image, layout)
@@ -309,7 +359,7 @@ def main():
         'physical_access': False,
         'image_sha256': hashlib.sha256(args.elf.read_bytes()).hexdigest(),
         'checker_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-        'model_boundary': 'Clock completion, thermal driver result and RTOS wake-ups are inputs; '
+        'model_boundary': 'DMA and clock completion, watchdog service, thermal driver stop and RTOS wake-ups are inputs; '
                           'registration, the stop request, the class steps, owner callbacks, thermal stop passes '
                           'and PMIC idle checks run from the ELF.',
         'cases': rows,
