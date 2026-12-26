@@ -1778,7 +1778,7 @@ int main(void)
         app.station.dispatcher.initialized=1;app.station.deadline=25000000;
         app.stage=ONLINE;app.operation_deadline=20000000;app.address_started=1;
         atomic_store(&app.network_started,1);
-        app.cand_found=1;app.cand_frequency=2412;app.cand_rssi=-30;app.join_saved=1;
+        app.cand_found=1;app.cand_frequency=2412;app.cand_rssi=-30;app.join_checked=1;
         app.seen_full=1;app.seen_mask=1;memcpy(app.cand_bssid,"\x02\x00\x00\x00\x00\x01",6);
         memcpy(app.cand_rsn,rsn_psk_ccmp,sizeof(rsn_psk_ccmp));app.cand_rsn_bytes=sizeof(rsn_psk_ccmp);
         app.station.netdev.initialized=1;app.station.netdev.net=&fake_net;
@@ -1861,7 +1861,7 @@ int main(void)
         assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_RESUME);
         assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_NONE&&app.stage==ONLINE);
         assert(resume_net_calls==1&&app.recover_count==1&&!app.station.netdev.link_lost);
-        assert(assoc_target.channel_index==1&&!app.join_saved);
+        assert(assoc_target.channel_index==1&&!app.join_checked);
         {
             /* Run bbd48ecd: `wifi join` with a changed credential re-associates through this recovery. The shell's own
              * connection is lost with the link, the service finishes with its last connection, and its end reaches the

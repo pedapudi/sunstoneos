@@ -15,15 +15,14 @@ void vPortEnterCritical(void){}
 void vPortExitCritical(void){}
 void *sunstone_net_memory(size_t bytes){return calloc(1,bytes);}
 void sunstone_net_memory_release(void *p){free(p);}
-static unsigned replacements;
+static unsigned submissions;
 static int refuse;
 static uint8_t saved[OS_LAST_JOIN_BYTES];
-int os_storage_file_replace_detached(const char *path,const char *temp,const void *data,size_t bytes)
+int os_storage_save_last_join(const uint8_t file[OS_LAST_JOIN_BYTES])
 {
-    assert(!strcmp(path,OS_LAST_JOIN_PATH)&&!strcmp(temp,OS_LAST_JOIN_TEMP)&&bytes==sizeof saved);
-    ++replacements;
+    ++submissions;
     if(refuse)return -1;
-    memcpy(saved,data,bytes);
+    memcpy(saved,file,sizeof saved);
     return 0;
 }
 uint32_t net_address(const struct net *n){assert(n==radio.station.netdev.net);return lease;}
@@ -42,53 +41,54 @@ static void check_join(void)
     radio.config.station.wifi.channels[1].frequency=2437;
     radio.cand_frequency=2412;radio.seen_card=os_wifi_card_selected();radio.seen_full=1;radio.seen_mask=1;
     last_join_save(&radio);
-    assert(radio.join_saved&&replacements==1&&last_join_channels(&radio)==1);
+    assert(radio.join_checked&&submissions==1&&last_join_channels(&radio)==1);
 
     /* The next full scan heard the network only on channel 6. Wait for DHCP even on a short flap. */
     const uint32_t prior=lease;
-    radio.join_saved=0;lease=0;radio.cand_frequency=2437;radio.seen_mask=2;
+    radio.join_checked=0;lease=0;radio.cand_frequency=2437;radio.seen_mask=2;
     last_join_save(&radio);
-    assert(!radio.join_saved&&replacements==1&&last_join_channels(&radio)==1);
+    assert(!radio.join_checked&&submissions==1&&last_join_channels(&radio)==1);
     lease=prior;
     last_join_save(&radio);
-    assert(radio.join_saved&&replacements==2&&last_join_channels(&radio)==2);
+    assert(radio.join_checked&&submissions==2&&last_join_channels(&radio)==2);
 
     /* Direct reconnect with the same channel and lease, then with a new lease. */
-    radio.join_saved=0;
+    radio.join_checked=0;
     last_join_save(&radio);
-    assert(radio.join_saved&&replacements==2);
-    radio.join_saved=0;++lease;
+    assert(radio.join_checked&&submissions==3);
+    radio.join_checked=0;++lease;
     last_join_save(&radio);
-    assert(radio.join_saved&&replacements==3);
+    assert(radio.join_checked&&submissions==4);
     os_last_join_load(saved,sizeof saved);
     assert(last_join_hint(&radio)==lease&&last_join_channels(&radio)==2);
 
     /* An active survey delays the switch to a new profile. Keep the current lease out of that profile. */
     static struct os_wifi_scan survey;
-    live_survey=&survey;radio.wifi_changed=1;radio.join_saved=0;++lease;
+    live_survey=&survey;radio.wifi_changed=1;radio.join_checked=0;++lease;
     last_join_save(&radio);
-    assert(!radio.join_saved&&replacements==3);
+    assert(!radio.join_checked&&submissions==4);
     live_survey=NULL;radio.wifi_changed=0;
 
-    /* A refused submission still updates the in-memory hint. An identical join does not submit again. */
+    /* Keep the live hint after refusal. Retry on the next join with the same lease. */
     refuse=1;
     last_join_save(&radio);
-    assert(radio.join_saved&&replacements==4&&last_join_hint(&radio)==lease);
-    radio.join_saved=0;refuse=0;
+    assert(radio.join_checked&&submissions==5&&last_join_hint(&radio)==lease);
+    radio.join_checked=0;refuse=0;
     last_join_save(&radio);
-    assert(radio.join_saved&&replacements==4);
+    assert(radio.join_checked&&submissions==6);
     os_last_join_load(saved,sizeof saved);
-    assert(last_join_hint(&radio)!=lease);
+    assert(last_join_hint(&radio)==lease);
 
     /* A change in catalogue order leaves the set of observed frequencies intact. */
-    radio.join_saved=0;radio.seen_mask=3;
+    radio.join_checked=0;radio.seen_mask=3;
     last_join_save(&radio);
-    assert(radio.join_saved&&replacements==5);
+    assert(radio.join_checked&&submissions==7);
+    uint8_t previous[sizeof saved];memcpy(previous,saved,sizeof saved);
     radio.config.station.wifi.channels[0].frequency=2437;
     radio.config.station.wifi.channels[1].frequency=2412;
-    radio.join_saved=0;
+    radio.join_checked=0;
     last_join_save(&radio);
-    assert(radio.join_saved&&replacements==5&&last_join_channels(&radio)==3);
+    assert(radio.join_checked&&submissions==8&&last_join_channels(&radio)==3&&!memcmp(previous,saved,sizeof saved));
 }
 
 /* Both networks stay visible. The preferred profile fails, then the alternative fails a second later. */

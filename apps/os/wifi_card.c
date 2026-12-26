@@ -298,9 +298,7 @@ int os_wifi_card_outranked(int index)
 }
 int os_last_join_update(const struct os_last_join *now, uint8_t file[OS_LAST_JOIN_BYTES])
 {
-    if (!last_join_sane(now) || (remembered_valid && remembered.address == now->address && remembered.count == now->count &&
-         !memcmp(remembered.frequency, now->frequency, now->count * sizeof now->frequency[0]) &&
-         !strcmp(remembered.name, now->name))) return 0;
+    if (!last_join_sane(now)) return 0;
     remembered = *now;
     remembered_valid = 1;
     memset(file, 0, OS_LAST_JOIN_BYTES);

@@ -30,7 +30,7 @@
 static FILE *disk;
 static uint64_t sectors;
 enum { FILE_SLOTS = 9, FLUSH_BYTES = 8192 };
-static unsigned writes, reads, behind_writes;
+static unsigned writes, written_sectors, reads, behind_writes;
 static bool flight;
 /* grant: the card's fence is bound (the card volume is writable); bench: the boot is a bench boot, whose volume is the
  * image in memory. */
@@ -95,6 +95,7 @@ static int disk_write(void *ctx, uint64_t sector, uint32_t count, const uint8_t 
 {
     assert(!ctx && grant && sector <= sectors && count <= sectors - sector);
     ++writes;
+    written_sectors += count;
     if (flag_sector >= sector && flag_sector - sector < count) {
         const bool was = volume_clean(), now = in[(flag_sector - sector) * FWR_SECTOR + 7] & 0x08;
         to_dirty += was && !now; to_clean += !was && now;
@@ -681,11 +682,26 @@ static void card_config(void *mode)
             assert(f->stat(f->ctx, temp, &st) == -ENOENT);
             assert(!join_loads && !locale_loads);   /* no last-join or locale file yet */
             assert(!os_storage_file_replace(OS_LOCALE_PATH, OS_LOCALE_TEMP, "de_DE\n", 6));
-            /* The radio owner's write is queued and not waited for; the next call on the queue follows it. */
-            uint8_t join[OS_LAST_JOIN_BYTES];
+            /* A blocked temporary path fails on the worker after admission. The next join retries. */
+            uint8_t join[OS_LAST_JOIN_BYTES + 1];
             for (unsigned b = 0; b < sizeof join; ++b) join[b] = (uint8_t)(b ^ 0x5a);
-            assert(!os_storage_file_replace_detached(OS_LAST_JOIN_PATH, OS_LAST_JOIN_TEMP, join, sizeof join));
-            assert(os_storage_file_replace_detached(OS_LAST_JOIN_PATH, OS_LAST_JOIN_PATH, join, sizeof join) == -EINVAL);
+            assert(!f->mkdir(f->ctx, OS_LAST_JOIN_TEMP));
+            assert(!os_storage_save_last_join(join));
+            assert(f->stat(f->ctx, OS_LAST_JOIN_PATH, &st) == -ENOENT);
+            assert(!f->rmdir(f->ctx, OS_LAST_JOIN_TEMP));
+            vTaskDelay(1); /* Let the preceding directory checkpoint finish. */
+            const unsigned before = written_sectors;
+            assert(!os_storage_save_last_join(join));
+            assert(!f->stat(f->ctx, OS_LAST_JOIN_PATH, &st) && st.size == OS_LAST_JOIN_BYTES);
+            vTaskDelay(1);
+            const unsigned after = written_sectors;
+            assert(after > before && !os_storage_save_last_join(join));
+            assert(!f->stat(f->ctx, OS_LAST_JOIN_PATH, &st) && written_sectors == after);
+            printf("Last join wrote %u sectors including checkpoint, identical repeat wrote 0\n", after - before);
+            /* Repair an external edit even when its first 140 bytes still match. */
+            assert(!os_storage_file_replace(OS_LAST_JOIN_PATH, OS_LAST_JOIN_TEMP, join, sizeof join));
+            assert(!os_storage_save_last_join(join));
+            assert(!f->stat(f->ctx, OS_LAST_JOIN_PATH, &st) && st.size == OS_LAST_JOIN_BYTES);
             assert(!os_storage_settings_file_call(&(struct os_file_request){
                 .op=OS_FILE_MKDIR, .path="/sunstone/wifi"}));
             assert(f->stat(f->ctx, OS_LAST_JOIN_TEMP, &st) == -ENOENT);

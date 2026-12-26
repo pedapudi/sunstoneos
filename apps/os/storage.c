@@ -418,7 +418,6 @@ static void serve(struct job *j)
     taskEXIT_CRITICAL();
     long result;
     mount->settings_access = j->settings;
-    /* Every image links this service; only an image whose callers keep os_storage_exclusive binds a run (apps/os/ssh.c). */
     if (j->exclusive)
         result = j->exclusive->run(mount, j->exclusive->context);
     else if (j->replace) result = replace_file(j->replace);
@@ -587,7 +586,6 @@ invalid:
 }
 
 #ifndef SUNSTONE_OMIT_RADIO
-/* What the board remembers of its last join, for the radio owner (apps/os/wifi-card.h os_last_join_load). */
 /* The board's locale (apps/os/os-locale.h), for the radio's first scan. */
 static void locale(void)
 {
@@ -597,13 +595,23 @@ static void locale(void)
         os_locale_load(file, got);
 }
 
-static void last_join(void)
+/* At startup load the hint. On a join compare with the file left by earlier jobs before replacing it.
+ * Read one extra byte so a longer file with the same prefix cannot pass either check. */
+static int last_join(struct os_volume *unused, void *update)
 {
-    uint8_t file[OS_LAST_JOIN_BYTES];
+    (void)unused;
+    uint8_t file[OS_LAST_JOIN_BYTES + 1];
     size_t got = 0;
-    if (card.mounted && fwr_read(&card.volume, OS_LAST_JOIN_PATH, 0, file, sizeof file, &got) == FWR_OK)
-        os_last_join_load(file, got);
+    int rc = fwr_read(&card.volume, OS_LAST_JOIN_PATH, 0, file, sizeof file, &got);
+    if (rc == FWR_OK || rc == FWR_NOT_FOUND) {
+        if (!update) {
+            if (got == OS_LAST_JOIN_BYTES) os_last_join_load(file, got);
+        } else if (got != OS_LAST_JOIN_BYTES || memcmp(file, update, OS_LAST_JOIN_BYTES)) {
+            rc = replace_file(&(struct replace_request){OS_LAST_JOIN_PATH, OS_LAST_JOIN_TEMP, update, OS_LAST_JOIN_BYTES});
+        }
+    }
     wipe(file, sizeof file);
+    return rc;
 }
 
 /* The Wi-Fi networks under /sunstone/wifi, for the radio owner, which waits for this pass while it is loading
@@ -637,7 +645,7 @@ static void wifi_networks(void)
         const struct fwr_device *d = &card.config.device;
         (void)d->read(d->context, card.config.base, 1, sector);
     }
-    last_join();
+    if (card.mounted) (void)last_join(mount, NULL);
     locale();
     os_wifi_card_loaded();
     if (board.handles[BOARD_SLOT_RADIO]) xTaskNotifyGive(board.handles[BOARD_SLOT_RADIO]);   /* the radio owner, waiting for the networks */
@@ -833,19 +841,16 @@ int os_storage_file_replace(const char *path, const char *temp, const void *data
     return call_borrowed(&j);
 }
 
-/* The same replacement without a wait: the job carries a copy of the bytes and ends itself (a canceled job is released
- * once served, and nothing wakes). For a caller that must not stand while the card writes, such as the radio owner. */
-int os_storage_file_replace_detached(const char *path, const char *temp, const void *data, size_t bytes)
+#ifndef SUNSTONE_OMIT_RADIO
+/* The radio never waits for the card. The worker releases the job and its copy after serving it. */
+int os_storage_save_last_join(const uint8_t file[OS_LAST_JOIN_BYTES])
 {
-    if (!rooted(path) || !rooted(temp) || !strcmp(path, temp) || !data || !bytes) return -EINVAL;
     if (atomic_load_explicit(&state, memory_order_acquire) != MOUNTED) return -ENODEV;
-    struct job *j = os_owner_zalloc(NULL, sizeof *j + sizeof(struct replace_request) + bytes);
+    struct job *j = os_owner_zalloc(NULL, sizeof *j + sizeof(struct exclusive_request) + OS_LAST_JOIN_BYTES);
     if (!j) return -ENOMEM;
-    struct replace_request *r = (struct replace_request *)(j + 1);
-    void *copy = r + 1;
-    memcpy(copy, data, bytes);
-    *r = (struct replace_request){ path, temp, copy, bytes };
-    *j = (struct job){ .replace = r, .owns_extent = true, .settings = true, .canceled = true };
+    struct exclusive_request *r = (struct exclusive_request *)(j + 1);
+    *r = (struct exclusive_request){ last_join, memcpy(r + 1, file, OS_LAST_JOIN_BYTES) };
+    *j = (struct job){ .exclusive = r, .owns_extent = true, .settings = true, .canceled = true };
     int rc = 0;
     taskENTER_CRITICAL();
     if (!admitting) rc = -ENODEV;
@@ -855,6 +860,7 @@ int os_storage_file_replace_detached(const char *path, const char *temp, const v
     xTaskNotifyGive(worker);
     return 0;
 }
+#endif
 
 static long file_call(struct os_file_request *r, bool settings)
 {

@@ -92,21 +92,21 @@ int main(int argc, char **argv)
     assert(os_wifi_card_match(&id,1,&rank) >= 0 && rank < 0);            /* higher-priority winner survives a later scan result */
     id = 6; assert(os_wifi_card_match(&id,1,&rank) < 0);                 /* an invalid file is never selected */
     /* The last join: placeholders only (example channels and an address of TEST-NET-1, 192.0.2.0/24). The name resolves
-     * to the configured network without regard to case; the file is written when it changes and not again. */
+     * to the configured network without regard to case. Every valid join supplies bytes to the storage worker. */
     assert(os_wifi_card_index("y") == os_wifi_card_index("Y") && os_wifi_card_index("Y") >= 0 && os_wifi_card_index("none") < 0);
     assert(!strcmp(os_wifi_card_name(os_wifi_card_index("Z")), "Z") && !os_wifi_card_name(-1) && !os_wifi_card_name(3));
     struct os_last_join j = {.address = 0xc0000207u, .count = 2, .frequency = {2412, 5180}}, got;
     uint8_t file[OS_LAST_JOIN_BYTES];
     assert(!os_last_join_get(&got));
     strcpy(j.name, "Y");
-    assert(os_last_join_update(&j, file) && !os_last_join_update(&j, file));
+    assert(os_last_join_update(&j, file));
     assert(os_last_join_get(&got) && got.count == 2 && got.frequency[0] == 2412 && got.frequency[1] == 5180 &&
            got.address == 0xc0000207u && !strcmp(got.name, "Y"));
-    /* The set is what the full scan saw: another node on a new channel changes it, and the file is written once. */
+    /* Another node on a new channel changes the set from the full scan. */
     j.count = 3; j.frequency[1] = 2437; j.frequency[2] = 5180;
-    assert(os_last_join_update(&j, file) && !os_last_join_update(&j, file));
+    assert(os_last_join_update(&j, file));
     j.address = 0xc0000208u;
-    assert(os_last_join_update(&j, file) && !os_last_join_update(&j, file));
+    assert(os_last_join_update(&j, file));
     j.count = 1; j.frequency[0] = 2462;
     assert(os_last_join_update(&j, file));
     /* A file that was written loads back; a short, foreign, impossible or unterminated one is as if absent. */

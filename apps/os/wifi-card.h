@@ -110,10 +110,10 @@ unsigned os_last_join_set(struct os_last_join *join, const uint16_t *catalogue, 
 /* 1 when a configured network other than that of the index outranks it: a newly added or higher-priority profile that the
  * remembered one must not shortcut. */
 int os_wifi_card_outranked(int index);
-/* Record a join: 1 with the file's bytes when it differs from what is remembered (the name, the address or the set of
- * frequencies, which must be ascending, and at least one), so the caller writes it; 0 when nothing changed or the join
- * is not valid. */
+/* Update the live hint and encode the file for every valid join. Return 0 for an invalid join. */
 int os_last_join_update(const struct os_last_join *now, uint8_t file[OS_LAST_JOIN_BYTES]);
+/* Queue a copy for the storage worker to compare and replace. Zero means queued. */
+int os_storage_save_last_join(const uint8_t file[OS_LAST_JOIN_BYTES]);
 /* Settings tasks only. Survey returns 1 on success. Apply takes a validated name and record or NULL to forget.
  * It returns a negative storage error, 0 on success, or OS_WIFI_DEFERRED when only the card changed. */
 #define OS_WIFI_DEFERRED 1

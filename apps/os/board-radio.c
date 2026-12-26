@@ -10,7 +10,6 @@
 #ifdef SUNSTONE_A733_OS
 #include "../os/wifi-card.h"
 #include "os-boot.h"
-#include "../os/storage.h"
 #include "../os/os-locale.h"
 #endif
 #include "sunstone_net_memory.h"
@@ -715,9 +714,8 @@ static uint32_t last_join_hint(const struct board_radio *r)
     if(!r->config.network.network.dhcp||!name||!os_last_join_get(&j)||os_wifi_card_index(j.name)!=os_wifi_card_selected())return 0;
     return j.address;
 }
-/* Once per association, when the lease is known: write what the next boot needs, if it differs from what is held.
- * The channels are the set the last full scan saw (r->seen_mask), which a boot that began with the narrow scan keeps
- * as it was: only a full scan refreshes it. The write is queued and not waited for. */
+/* Once per association, give the storage worker the lease and channels for the next boot.
+ * Only a full scan refreshes the channel set. A narrow scan keeps the remembered set. */
 static void last_join_save(struct board_radio *r)
 {
     /* A survey can delay a requested profile change past the current link's lease. */
@@ -725,7 +723,7 @@ static void last_join_save(struct board_radio *r)
     const uint32_t address=net_address(r->station.netdev.net);
     const char *name=os_wifi_card_name(os_wifi_card_selected());
     if(!address||!name||!r->cand_found)return;
-    r->join_saved=1;
+    r->join_checked=1;
     struct os_last_join now={.address=address},held;
     strncpy(now.name,name,sizeof now.name-1);
     if(r->seen_full&&r->seen_card==os_wifi_card_selected()){
@@ -737,7 +735,7 @@ static void last_join_save(struct board_radio *r)
         now.count=held.count;memcpy(now.frequency,held.frequency,sizeof now.frequency);
     }else return;
     uint8_t file[OS_LAST_JOIN_BYTES];
-    if(os_last_join_update(&now,file))(void)os_storage_file_replace_detached(OS_LAST_JOIN_PATH,OS_LAST_JOIN_TEMP,file,sizeof file);
+    if(os_last_join_update(&now,file))(void)os_storage_save_last_join(file);
 }
 #endif
 /* Whether the first scan over the remembered channels found enough to join without a full scan (wifi-card.h). Only a
@@ -1966,7 +1964,7 @@ static enum board_radio_result recover_poll(struct board_radio *r,uint64_t now,e
         }
         r->recover=RECOVER_NONE;r->recover_attempts=0;r->recover_rescan=0;r->recover_step_deadline=0;
         /* The resumed interface starts DHCP afresh. Compare the next lease and scan with the remembered join. */
-        r->join_saved=0;
+        r->join_checked=0;
         if(r->recover_count<UINT32_MAX)++r->recover_count;
         r->stage=ONLINE;
         if(r->config.network.clients[0])xTaskNotifyGive(r->config.network.clients[0]);
@@ -2135,7 +2133,7 @@ static enum board_radio_result poll_once(struct board_radio *r)
         }
     }
 #ifdef SUNSTONE_A733_OS
-    if(r->stage==ONLINE&&!r->join_saved)last_join_save(r);
+    if(r->stage==ONLINE&&!r->join_checked)last_join_save(r);
 #endif
     if(r->stage==ONLINE&&r->config.address)return address_poll(r,now);
     if(r->stage==ONLINE){
@@ -2231,7 +2229,7 @@ static enum board_radio_result poll_once(struct board_radio *r)
             if(r->station.wifi.link==AIC8800_WIFI_SECURED&&r->station.supplicant.state==AIC8800_SUPPLICANT_AUTHORIZED){
                 /* Authorized. The trace keeps the slowest confirmation. Without the address stage this is the end. */
                 if(r->assoc.stage<6){
-                    r->join_saved=0;
+                    r->join_checked=0;
                     r->assoc.stage=6;r->assoc.ms_authorized=(uint32_t)(now/1000u)&0xffffu;
 #ifdef SUNSTONE_A733_OS
                     if(os_log_milestone)os_log_milestone("Wi-Fi associated");

@@ -123,8 +123,8 @@ struct board_radio {
      * remembered network was seen, in one request, and accepts only that network (narrow, narrow_index, narrow_mask: bit i
      * for channel i of the profile); narrow_done once that first scan has begun. The scan records the channels where the
      * network it will choose is seen (seen_card, seen_mask); seen_full once a full scan completed, whose set the join
-     * saves. The join is written once the lease is known (join_saved). */
-    uint8_t narrow,narrow_done,narrow_retry,join_saved,region_applied,seen_full; /* region_applied: the locale's territory's channels were opened for probing (region_apply) */
+     * saves. join_checked limits submission to once per association, including on refusal. */
+    uint8_t narrow,narrow_done,narrow_retry,join_checked,region_applied,seen_full; /* region_applied: the locale's territory's channels were opened for probing (region_apply) */
     int narrow_index,seen_card;
     uint64_t narrow_mask,seen_mask,retry_mask; /* retry_mask: the channels of the second look, which keeps seen_mask */
     unsigned cand_found,entropy_begun,wiped; /* wiped: the credential-derived memory was zeroed; the station is not polled again */
