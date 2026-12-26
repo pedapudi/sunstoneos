@@ -50,9 +50,11 @@ for offset, replacement, fmt in ((0, 0x58, '<B'), (24, 1, '<I'), (host.HEAD.size
         raise AssertionError(f'decoder accepted corruption at {offset}')
 print('DRAM scaling result layout, variant table, fill and chunk digests pass; corrupt header, fill, variant, digest, window and unused core rejected')
 
-shim = here / 'shim'
+shim = here.parents[1] / 'checks/host/threads'
 exe = a.build / 'scaling-protocol'
-subprocess.run([a.cc, '-std=gnu11', '-O2', '-pthread', '-Wall', '-Wextra', '-Werror', '-I' + str(shim), '-I' + str(here),
+subprocess.run([a.cc, '-std=gnu11', '-O2', '-pthread', '-Wall', '-Wextra', '-Werror',
+                '-DSHIM_INIT=dram_scaling_init', '-DSHIM_MAIN=dram_scaling_main', '-DSHIM_APP_AFFINITY',
+                '-I' + str(shim), '-I' + str(here),
                 '-I' + str(here.parents[1] / 'include'), str(here / 'main.c'), str(shim / 'shim.c'),
                 str(here / 'kernel.c'), '-o', str(exe)], check=True)
 for env in ({}, {'SHIM_SPURIOUS': '1'}):

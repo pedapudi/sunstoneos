@@ -5,10 +5,7 @@
  * application's init and main and writes the result it passes to ss_finish. */
 #include "task.h"
 #include "sunstone_app.h"
-#include "../result.h"
 #include <string.h>
-void dram_bandwidth_init(void);
-void dram_bandwidth_main(void);
 #include <time.h>
 static __thread StaticTask_t *self;
 static __thread unsigned my_core = 6;
@@ -36,10 +33,12 @@ TaskHandle_t xTaskCreateStaticAffinitySet(void (*function)(void *), const char *
     pthread_create(&state->thread, 0, entry, state);
     return state;
 }
+#ifdef SHIM_APP_AFFINITY
 /* The kit's task creation on the host: the same thread, no address space. */
 void *ss_task_create_static_affinity_set(void (*function)(void *), const char *name, uint32_t depth, void *argument,
     unsigned long priority, void *stack, void *state, unsigned long affinity)
 { return xTaskCreateStaticAffinitySet(function, name, depth, argument, (unsigned)priority, stack, state, (uint32_t)affinity); }
+#endif
 TaskHandle_t xTaskGetCurrentTaskHandle(void) { return self ? self : &main_task; }
 uint32_t ulTaskNotifyTake(int clear, TickType_t ticks)
 {
@@ -104,11 +103,16 @@ int ss_main_task(unsigned priority, uint32_t stack_bytes, uint32_t affinity)
     return affinity == SS_CORE(6) ? 0 : -1;
 }
 void ss_fail(uint32_t detail) { fprintf(stderr, "ss_fail %x\n", detail); exit(1); }
+
+#ifdef SHIM_INIT
+void SHIM_INIT(void);
+void SHIM_MAIN(void);
 int main(void)
 {
     spurious = getenv("SHIM_SPURIOUS") != 0;
     srand(7);
-    dram_bandwidth_init();
-    dram_bandwidth_main();
+    SHIM_INIT();
+    SHIM_MAIN();
     return 3;
 }
+#endif

@@ -35,20 +35,15 @@ print('DRAM bandwidth result layout, fill and pass digests pass; corrupt header,
 
 # The task protocol: the real main.c and kernel.c run on host threads with a stand-in for the
 # FreeRTOS calls. Without early wake-ups and with them, every digest equals the fill pattern.
-shim = here / 'shim'
-def build(source, name):
-    out = a.build / name
-    subprocess.run([a.cc, '-std=gnu11', '-O2', '-pthread', '-Wall', '-Wextra', '-Werror', '-I' + str(shim),
-                    '-I' + str(here), '-I' + str(here.parents[1] / 'include'), str(source),
-                    str(shim / 'shim.c'), str(here / 'kernel.c'), '-o', str(out)], check=True)
-    return out
-def run(exe, spurious):
-    env = {'SHIM_SPURIOUS': '1'} if spurious else {}
+shim = here.parents[1] / 'checks/host/threads'
+exe = a.build / 'bandwidth-protocol'
+subprocess.run([a.cc, '-std=gnu11', '-O2', '-pthread', '-Wall', '-Wextra', '-Werror',
+                '-DSHIM_INIT=dram_bandwidth_init', '-DSHIM_MAIN=dram_bandwidth_main', '-DSHIM_APP_AFFINITY',
+                '-I' + str(shim), '-I' + str(here),
+                '-I' + str(here.parents[1] / 'include'), str(here / 'main.c'), str(shim / 'shim.c'),
+                str(here / 'kernel.c'), '-o', str(exe)], check=True)
+for env in ({}, {'SHIM_SPURIOUS': '1'}):
     done = subprocess.run([str(exe)], capture_output=True, env=env, timeout=120)
-    return done.returncode, done.stdout
-current = build(here / 'main.c', 'bandwidth-protocol')
-for spurious in (False, True):
-    code, out = run(current, spurious)
-    assert code == 0, (spurious, code)
-    host.decode(out)
+    assert done.returncode == 0, (env, done.returncode, done.stderr)
+    host.decode(done.stdout)
 print('task protocol passes with and without early wake-ups')

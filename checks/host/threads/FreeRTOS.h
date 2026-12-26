@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
-/* Host stand-in for the FreeRTOS calls of apps/dram-bandwidth/main.c (protocol check only). */
+/* Host tasks for the DRAM and thermal protocol checks. */
 #ifndef SHIM_FREERTOS_H
 #define SHIM_FREERTOS_H
 #include <pthread.h>

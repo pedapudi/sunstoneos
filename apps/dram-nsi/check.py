@@ -51,11 +51,13 @@ for offset, replacement, fmt in ((0, 0x58, '<B'), (24, 1, '<I'), (host.HEAD.size
         raise AssertionError(f'decoder accepted corruption at {offset}')
 print('DRAM interconnect study result layout, variant table, fill and chunk digests pass; corrupt header, fill, variant, digest, window and unused core rejected')
 
-shim = here / 'shim'
+shim = here.parents[1] / 'checks/host/threads'
 def protocol(define, name):
     exe = a.build / name
-    subprocess.run([a.cc, '-std=gnu11', '-O2', '-pthread', '-Wall', '-Wextra', '-Werror', '-D' + define, '-I' + str(shim),
-                    '-I' + str(here), '-I' + str(here.parents[1] / 'include'), str(here / 'main.c'), str(shim / 'shim.c'),
+    subprocess.run([a.cc, '-std=gnu11', '-O2', '-pthread', '-Wall', '-Wextra', '-Werror', '-D' + define,
+                    '-DSHIM_INIT=dram_nsi_init', '-DSHIM_MAIN=dram_nsi_main',
+                    '-I' + str(shim), '-I' + str(here),
+                    '-I' + str(here.parents[1] / 'include'), str(here / 'main.c'), str(shim / 'shim.c'),
                     str(here / 'kernel.c'), '-o', str(exe)], check=True)
     return exe
 exe = protocol('DN_WRITE=1', 'nsi-protocol-write')
