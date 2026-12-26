@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "a733_gpu_vulkan_target.h"
 #include "a733_gpu_vulkan_space.h"
+#include "pvr_fw_state.h"
 #include "pvr_gpu_service.h"
 #include "pvr_render_context.h"
 #include "pvr_render_target.h"

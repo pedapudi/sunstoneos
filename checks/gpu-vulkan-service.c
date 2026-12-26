@@ -12,6 +12,7 @@
 #undef exercise
 #undef os_accel_event
 #include "a733_gpu_vulkan.h"
+#include "pvr_fw_state.h"
 #include "pvr_render_target.h"
 #include "pvr_job_stream.h"
 #include "sunstone_deadline.h"
@@ -135,7 +136,7 @@ static int record_dispatch(const unsigned char *ctx, const unsigned char *kick, 
 {
     const unsigned char *control = lookup(pvr_get32(ctx)), *ring = lookup(pvr_get32(ctx + 4));
     CHECK_FW(control && ring && lookup(pvr_get32(ctx+24)) && lookup(pvr_get32(ctx+136)));
-    CHECK_FW(pvr_get32(ctx+32) == 1 && pvr_get32(ctx+144) == os_large_application_owner());
+    CHECK_FW(pvr_get32(ctx+32) == 1 && pvr_get32(ctx+144) == PVR_FW_PROCESS_ID);
     if (dm == 4) CHECK_FW(!memcmp(ctx+152, input->compute_registers, sizeof(input->compute_registers)));
     const unsigned first = dispatch_count;
     uint32_t pos = pvr_get32(control + 4), end = pvr_get32(kick + 12), mask = pvr_get32(kick + 16);
