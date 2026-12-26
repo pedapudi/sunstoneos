@@ -27,10 +27,12 @@ int ss_slcan_open(struct ss_slcan *port, uint64_t attachment,
 int ss_slcan_write(struct ss_slcan *port, const struct ss_can_frame *frame, uint64_t sequence);
 int ss_slcan_close(struct ss_slcan *port, uint64_t sequence);
 
-/* Return 1 for a full serial write, 0 pending or -1 on failure, cancellation
- * or no request. This cannot establish adapter acceptance or CAN delivery.
- * On timeout use ss_usb_serial_write_cancel. Keep the slot in place until
- * the result, even after disconnect. Then zero it before reuse on detach. */
+/* Return 0 pending, 1 for a full serial write, 2 cancelled or -1 on failure
+ * or no request. On timeout call ss_usb_serial_write_cancel(port->sequence).
+ * Keep the slot until this call returns a terminal result, even on detach.
+ * A write can finish before cancellation. A cancelled write may be partial,
+ * so reopen before sending another frame. USB completion alone cannot prove
+ * CAN delivery. After detach, zero the slot before reuse. */
 int ss_slcan_result(struct ss_slcan *port);
 
 struct ss_usb_serial_buffer;

@@ -79,8 +79,9 @@ int ss_slcan_result(struct ss_slcan *p)
     if (!result) return 0;
     p->sequence = 0;
     if (result == 1 && actual == p->tx_size) return 1;
+    /* A cancelled transfer may have left a partial command at the adapter. */
     p->open = 0;
-    return -1;
+    return result == 2 ? 2 : -1;
 }
 
 static int decode(const uint8_t *line, unsigned n, struct ss_can_frame *frame)

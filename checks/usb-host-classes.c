@@ -804,7 +804,10 @@ static void echoes(const uint64_t attached[4],int remove_hub)
         assert(ss_usb_serial_release(b.token)==1);
     }
     assert(seen==BIT(count)-1);
+    /* Completion won the race with cancellation. Collect the write once. */
+    assert(ss_usb_serial_write_cancel(ports[0].sequence)==1);
     for(unsigned i=0;i<count;++i)assert(ss_slcan_result(&ports[i])==1);
+    assert(ss_slcan_result(ports)==-1);
 }
 static void can_poll(void)
 {
@@ -1165,6 +1168,13 @@ int main(int argc,char **argv)
         attach_root();
         uint64_t attached[4]={0};
         serial_tree(attached);slot_fields(tier,4,0,0);slcan_open(attached,0);echoes(attached,0);
+        /* The caller's wait expires before dispatch. Cancellation does
+         * not release the borrowed command until the owner responds. */
+        assert(ss_slcan_close(&ports[3],++sequence)==1);
+        assert(ss_usb_serial_write_cancel(sequence)==1&&ss_slcan_result(&ports[3])==0);
+        assert(ss_slcan_close(&ports[3],sequence+1)==0);
+        os_usb_service_dispatch();
+        assert(ss_slcan_result(&ports[3])==2&&ss_slcan_result(&ports[3])==-1);
         uint64_t old=attached[3];attached[3]=0;
         echoes(attached,1);
         for(unsigned i=0;i<30000&&tier->slot;++i)serial_step();
