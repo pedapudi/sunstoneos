@@ -21,14 +21,13 @@ and fault recovery still need work.
 
 [Accelerator dispatch](designs/scheduler-dispatch.md) uses absolute microseconds.
 GPU contexts and NPU submissions use `SS_ACCEL_NORMAL`, `SS_ACCEL_LOW`
-and `SS_ACCEL_HIGH`. Rebuild callers against the shared enum. Other tasks
-can [wake the NPU producer](application-guide.md#tasks-run-on-the-cores-the-application-selects)
-during `ss_npu_queue_wait_any`. Cross-core request timing and the
+and `SS_ACCEL_HIGH`. Rebuild callers against the shared enum. On 3-1,
+CPU6 [sent a request to the NPU producer](status/npu.md) on CPU1 before a 31-graph
+run. Both the NPU and [GPU](status/gpu.md) showed priority under
+contention. Host checks cover expiry and cancellation. Wake latency,
+cross-task loan timing under load and the
 [GPIO return](../apps/vision-control/README.md#measure-the-control-output)
-still need board evidence. On 3-1, [GPU contexts](status/gpu.md) and
-[NPU queues](status/npu.md) both showed priority under contention. Host
-checks cover expiry and cancellation. Cross-task loan timing under load
-remains unmeasured.
+still need board measurements.
 
 Host models cover USB wait isolation, idle HDMI, console and radio notifications,
 UART receive and transmit, RS-485 timing, SD and file waits, and priority

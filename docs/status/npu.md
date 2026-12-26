@@ -17,9 +17,13 @@ is final for the OS boot lifetime. Both internal idle clock gating and the
 synchronous service's local stop leave power domain 4 and the shared 800 mV
 DCDC2 supply powered.
 
-On 3-1 the last submission, a high-priority graph, finished while the
-earlier low-priority tail was still pending. All 31 outputs matched.
-[Queue ordering, 1798268576857412666-aa330dba](../evidence/npu.jsonl)
+On 3-1, CPU6 sent a request to the NPU producer on CPU1. After
+`ss_npu_queue_wait_any()` reported the wake, CPU1 read the request
+and submitted 30 low-priority graphs followed by one high-priority graph.
+With and without a sender, the high-priority graph finished before the
+low-priority tail and all 31 outputs matched. Timing began after the wake.
+[Queue ordering and cross-core delivery](../evidence/npu.jsonl)
+cover runs `1798268576857412666-aa330dba` and `1798271059753429390-a2feb876`.
 
 **Host-checked.** [Service checks](../../checks/os-npu-service.py) cover
 construction, resource declarations, graph admission, synchronous restart, and
