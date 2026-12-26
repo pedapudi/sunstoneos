@@ -20,6 +20,8 @@ static unsigned worker_wakes;
 static unsigned client_wakes;
 static unsigned cccb_control_reads;
 static unsigned cache_cleans;
+static uintptr_t last_clean;
+static size_t last_clean_bytes;
 static unsigned doorbells;
 static int fail_doorbell, fail_output;
 static uint64_t mock_now = 1000, advance_on_write;
@@ -83,7 +85,12 @@ void pvr_gpu_crumb_fail(unsigned unit, unsigned detail, unsigned line, uint64_t 
 { (void)unit; (void)detail; (void)line; (void)input; (void)here; }
 void sunstone_crumb(uint32_t step, uint32_t detail) { (void)step; (void)detail; }
 int aarch64_device_cache(enum aarch64_cache_op op, uintptr_t addr, size_t bytes)
-{ (void)addr; (void)bytes; ++cache_cleans; return !(fail_output && op == AARCH64_CACHE_CLEAN_INVALIDATE); }
+{
+    last_clean = addr;
+    last_clean_bytes = bytes;
+    ++cache_cleans;
+    return !(fail_output && op == AARCH64_CACHE_CLEAN_INVALIDATE);
+}
 int aarch64_device_translate_el0(uintptr_t address, int write, struct aarch64_translation *out)
 {
     (void)write;
@@ -461,8 +468,34 @@ static void expire_during_append(void)
     assert(pvr_compute_fast_poll(&q) == 0 && q.deadline == deadline);
 }
 
+static void reuse_grid(void)
+{
+    setup_queue(GPU_QUEUE_ABI_GRID_INLINE, 3);
+    q.coefficients = 3;
+    q.fast.capacity = 1;
+    struct gpu_queue_job job = make_job(1, 0);
+    job.argument_bytes = 1;
+    for (unsigned i = 1; i <= 3; ++i) {
+        job.sequence = job.arguments[0] = i;
+        job.groups[0] = i == 3 ? 4 : 3;
+        uint32_t serial;
+        const unsigned before = cache_cleans;
+        assert(pvr_compute_fast_submit(&q, 0, &job, &serial) == GPU_QUEUE_OK && serial == i);
+        /* Every submission publishes its input and inline argument. Only
+         * the first grid and a change in group count need a CDM clean. */
+        assert(cache_cleans - before == (i == 2 ? 2u : 3u));
+        assert(last_clean == (uintptr_t)job_slots + (i == 2 ? 64 : PVR_COMPUTE_QUEUE_CDM) && last_clean_bytes == 64);
+        assert(job_slots[80] == i && pvr_get32(job_slots + PVR_COMPUTE_QUEUE_CDM + 12) == job.groups[0] - 1);
+        timeline_word = serial;
+        pvr_compute_fast_snapshot(&q, NULL);
+        struct gpu_queue_record rec;
+        assert(pvr_compute_fast_collect(&q, 0, 0, 0, &rec) == GPU_QUEUE_OK);
+    }
+}
+
 int main(void)
 {
+    reuse_grid();
     expire_during_append();
     deadline_interrupt(0);
     deadline_interrupt(1);
@@ -910,7 +943,9 @@ int main(void)
         struct gpu_queue_job single = make_job(++seq6, 0);
         uint32_t single_f = 0;
         assert(pvr_compute_fast_submit(&q, 0, &single, &single_f) == GPU_QUEUE_OK);
-        assert((pvr_get32(job_slots + 48 * STRIDE + PVR_COMPUTE_QUEUE_CDM + 56) >> 30) == 2u);
+        const unsigned char *restored = job_slots + 48 * STRIDE + PVR_COMPUTE_QUEUE_CDM;
+        assert(pvr_get32(restored + 28) == 7 && (pvr_get32(restored + 56) >> 30) == 2u);
+        assert(last_clean == (uintptr_t)restored && last_clean_bytes == 64);
         timeline_word = q.timeline_serial;
         mock_now += 50;
         pvr_compute_fast_snapshot(&q, NULL);

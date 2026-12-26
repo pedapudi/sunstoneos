@@ -34,11 +34,12 @@ struct pvr_gpu_service_config;
  *   program's argument block is rewritten at bytes 80 and 112 every job;
  * - 128-191: PDS dispatch program, written at creation;
  * - 192-255: fence PDS program, written at creation;
- * - 256-315: CDM stream, per job;
+ * - 256-315: CDM stream, reusable for the same grid unless a batch
+ *   replaced the fence command with a link to another slot;
  * - 320-: argument block, per job (8 bytes for each binding after the first,
  *   then the declared argument bytes). Unused by a GRID_INLINE program.
- * One clean from byte 256 to the end of the argument block covers each job.
- * Changed PDS lines add maintenance. */
+ * Single jobs clean the changed PDS lines and the argument block, including
+ * the adjacent CDM line when the stream changes. */
 #define PVR_COMPUTE_QUEUE_PDS_DATA 0u
 #define PVR_COMPUTE_QUEUE_FENCE 192u
 #define PVR_COMPUTE_QUEUE_CDM 256u

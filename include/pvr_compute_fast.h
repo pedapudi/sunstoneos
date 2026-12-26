@@ -25,7 +25,7 @@ struct pvr_compute_fast_entry {
     atomic_uint_fast64_t irq_counter;
 #endif
     uint64_t binding0;
-    uint32_t groups[3];
+    uint32_t groups[3], cdm_linked;
 };
 struct pvr_compute_fast {
     /* Task-only transport lock. ISR never acquires it. */

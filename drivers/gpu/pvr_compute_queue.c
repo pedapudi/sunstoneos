@@ -199,8 +199,16 @@ static void init_slot_pds(struct pvr_compute_queue *q, unsigned char *slot, uint
 struct payload_dirty {
     unsigned char *page;
     unsigned bytes;
-    int ptr_chg, grp_chg;
+    int line0, line1, cdm;
 };
+static int clean_payload(const struct payload_dirty *d)
+{
+    if ((d->line0 || d->line1) && !aarch64_device_cache(AARCH64_CACHE_CLEAN,
+            (uintptr_t)d->page + (d->line0 ? 0 : 64), d->line0 && d->line1 ? 128 : 64)) return 0;
+    unsigned start = d->cdm ? PVR_COMPUTE_QUEUE_CDM : PVR_COMPUTE_QUEUE_ARGUMENTS;
+    unsigned bytes = (PVR_COMPUTE_QUEUE_ARGUMENTS - start + d->bytes + 63) & ~63u;
+    return !bytes || aarch64_device_cache(AARCH64_CACHE_CLEAN, (uintptr_t)d->page + start, bytes);
+}
 /* Unified admission, pre/post-stage deadline check, slot encoding and cache maintenance.
  * Returns: 0 = staged (now/deadline filled when !direct), >0 = refused detail, -1 = service fault, -2 = cache fault. */
 static int prepare_job(struct pvr_compute_queue *q, unsigned client, unsigned slot_index,
@@ -214,12 +222,12 @@ static int prepare_job(struct pvr_compute_queue *q, unsigned client, unsigned sl
         if (job->not_after_us && now >= job->not_after_us) detail = GPU_QUEUE_DEADLINE;
     }
     if (detail) return (int)detail;
-    uint64_t *last_b0 = &q->fast.entry[slot_index].binding0;
-    uint32_t *last_groups = q->fast.entry[slot_index].groups;
+    struct pvr_compute_fast_entry *slot = &q->fast.entry[slot_index];
     const struct gpu_queue_binding *bindings = gpu_queue_job_bindings(job);
     uint64_t b0 = q->lease[bindings[0].lease].address + bindings[0].address;
-    int ptr_chg = *last_b0 != b0;
-    int grp_chg = q->coefficients == 7 && memcmp(last_groups, job->groups, sizeof(job->groups));
+    int ptr_chg = slot->binding0 != b0;
+    int grid_changed = memcmp(slot->groups, job->groups, sizeof(job->groups));
+    int grp_chg = q->coefficients == 7 && grid_changed;
     const int inline_block = q->abi == GPU_QUEUE_ABI_GRID_INLINE;
     if (ptr_chg || grp_chg) {
         if (!direct) {
@@ -230,8 +238,7 @@ static int prepare_job(struct pvr_compute_queue *q, unsigned client, unsigned sl
             if (ptr_chg) *(uint64_t *)(page + 96) = b0;
             if (grp_chg) for (unsigned i = 0; i < 3; ++i) *(uint32_t *)(page + 48 + 4 * i) = job->groups[i];
         }
-        *last_b0 = b0;
-        memcpy(last_groups, job->groups, sizeof(job->groups));
+        slot->binding0 = b0;
     }
     unsigned bytes = 0;
     if (inline_block) {
@@ -243,19 +250,23 @@ static int prepare_job(struct pvr_compute_queue *q, unsigned client, unsigned sl
         bytes = 8 * (job->bindings - 1) + job->argument_bytes;
         memcpy(args + 8 * (job->bindings - 1), gpu_queue_job_arguments(job), job->argument_bytes);
     }
-    uint32_t pds = (uint32_t)(gpu - UINT64_C(0xda00000000));
-    (void)pvr_compute_job_grid_cdm_data(page + PVR_COMPUTE_QUEUE_CDM, pds, pds + PVR_COMPUTE_QUEUE_FENCE,
-        job->groups, q->common_words, pvr_compute_job_pds_data_units(q->abi));
+    /* The GPU can only read the slot. Its program and addresses stay fixed.
+     * Zeroed group counts force the first encode because admission rejects zero. */
+    const int cdm = grid_changed || slot->cdm_linked;
+    if (cdm) {
+        uint32_t pds = (uint32_t)(gpu - UINT64_C(0xda00000000));
+        (void)pvr_compute_job_grid_cdm_data(page + PVR_COMPUTE_QUEUE_CDM, pds, pds + PVR_COMPUTE_QUEUE_FENCE,
+            job->groups, q->common_words, pvr_compute_job_pds_data_units(q->abi));
+        memcpy(slot->groups, job->groups, sizeof(job->groups));
+        slot->cdm_linked = 0;
+    }
     if (!maintain(q, bindings, job->bindings, 0)) return -2;
+    const struct payload_dirty dirty = {page, bytes, grp_chg, ptr_chg || inline_block, cdm};
     if (direct) {
-        if (dirty_out) *dirty_out = (struct payload_dirty){page, bytes, ptr_chg, grp_chg};
+        if (dirty_out) *dirty_out = dirty;
         return 0;
     }
-    const int line1 = ptr_chg || inline_block;
-    if ((line1 || grp_chg) && !aarch64_device_cache(AARCH64_CACHE_CLEAN,
-            (uintptr_t)page + (grp_chg ? 0 : 64), grp_chg && line1 ? 128 : 64)) return -2;
-    if (!aarch64_device_cache(AARCH64_CACHE_CLEAN, (uintptr_t)page + PVR_COMPUTE_QUEUE_CDM,
-            (PVR_COMPUTE_QUEUE_ARGUMENTS - PVR_COMPUTE_QUEUE_CDM + bytes + 63) & ~63u)) return -2;
+    if (!clean_payload(&dirty)) return -2;
     if (!queue_now(q, 0, &now)) return -1;
     if (job->not_after_us && now >= job->not_after_us) return GPU_QUEUE_DEADLINE;
     if (!a733_deadline_after(now, q->job_us, deadline_out)) return -1;
@@ -607,14 +618,7 @@ static int clean_payload_batch(const struct pvr_compute_queue *q, unsigned head,
     const struct payload_dirty *first_dirty)
 {
     if (q->payload_cache) return 1;
-    if (staged == 1) {
-        const int line1 = first_dirty->ptr_chg || (q->abi == GPU_QUEUE_ABI_GRID_INLINE);
-        if ((line1 || first_dirty->grp_chg) && !aarch64_device_cache(AARCH64_CACHE_CLEAN,
-                (uintptr_t)first_dirty->page + (first_dirty->grp_chg ? 0 : 64),
-                first_dirty->grp_chg && line1 ? 128 : 64)) return 0;
-        return aarch64_device_cache(AARCH64_CACHE_CLEAN, (uintptr_t)first_dirty->page + PVR_COMPUTE_QUEUE_CDM,
-            (PVR_COMPUTE_QUEUE_ARGUMENTS - PVR_COMPUTE_QUEUE_CDM + first_dirty->bytes + 63) & ~63u);
-    }
+    if (staged == 1) return clean_payload(first_dirty);
     unsigned first_count = staged;
     if (head + first_count > q->fast.capacity) first_count = q->fast.capacity - head;
     if (!aarch64_device_cache(AARCH64_CACHE_CLEAN,
@@ -680,6 +684,7 @@ static int submit_batch(struct pvr_compute_queue *q, unsigned client,
             unsigned next = cur + 1 == q->fast.capacity ? 0 : cur + 1;
             pvr_compute_job_grid_cdm_link(q->job_cpu + (size_t)cur * q->job_stride + PVR_COMPUTE_QUEUE_CDM,
                 q->job_gpu + (size_t)next * q->job_stride + PVR_COMPUTE_QUEUE_CDM);
+            q->fast.entry[cur].cdm_linked = 1;
             cur = next;
         }
     }
