@@ -1778,6 +1778,26 @@ static enum board_radio_result recover_disconnect(struct board_radio *r,uint64_t
     }else recover_retry_if_idle(r);
     return publish(r,BOARD_RADIO_PENDING);
 }
+static enum board_radio_result recover_connect(struct board_radio *r,uint64_t now)
+{
+    const int direct=r->recover==RECOVER_BACKOFF;
+    if(direct||(!r->serve_ended&&r->cand_found&&assoc_build(r))){
+        const uint64_t dl=recover_deadline(r,now,recover_connect_span(r));
+        if(dl<=now)return retain(r);
+        if(a733_radio_connect(&r->station,&r->config.target,dl)){
+            r->stage=CONNECTING;r->recover=RECOVER_CONNECT;r->recover_step_deadline=dl;
+            return publish(r,BOARD_RADIO_PENDING);
+        }
+        /* The direct path can retry at idle. A consumed scan needs a new request. */
+        if(direct){
+            recover_retry_if_idle(r);
+            return publish(r,BOARD_RADIO_PENDING);
+        }
+    }
+    recover_failed(r,RETRY_NETWORK);
+    recover_schedule_backoff(r,now);
+    return publish(r,BOARD_RADIO_PENDING);
+}
 static enum board_radio_result recover_poll(struct board_radio *r,uint64_t now,enum a733_radio_state result)
 {
     if(r->config.address)address_refill(r);
@@ -1860,14 +1880,7 @@ static enum board_radio_result recover_poll(struct board_radio *r,uint64_t now,e
             }else recover_retry_if_idle(r);
             return publish(r,BOARD_RADIO_PENDING);
         }
-        {
-            const uint64_t dl=recover_deadline(r,now,recover_connect_span(r));
-            if(dl<=now)return retain(r);
-            if(a733_radio_connect(&r->station,&r->config.target,dl)){
-                r->stage=CONNECTING;r->recover=RECOVER_CONNECT;r->recover_step_deadline=dl;
-            }else recover_retry_if_idle(r);
-        }
-        return publish(r,BOARD_RADIO_PENDING);
+        return recover_connect(r,now);
     case RECOVER_SCAN:
         if(now>=r->recover_step_deadline)return retain(r);
         if(result!=A733_STATION_MANAGEMENT)return publish(r,BOARD_RADIO_PENDING);
@@ -1875,18 +1888,8 @@ static enum board_radio_result recover_poll(struct board_radio *r,uint64_t now,e
             struct aic8800_wifi_scan_summary summary;
             if(!a733_radio_take_scan(&r->station,&summary))return publish(r,BOARD_RADIO_PENDING);
             r->seen_full=1; /* every channel was scanned: the set it saw is the one the join saves */
-            if(!r->serve_ended&&r->cand_found&&assoc_build(r)){
-                const uint64_t dl=recover_deadline(r,now,recover_connect_span(r));
-                if(dl<=now)return retain(r);
-                if(a733_radio_connect(&r->station,&r->config.target,dl)){
-                    r->stage=CONNECTING;r->recover=RECOVER_CONNECT;r->recover_step_deadline=dl;
-                    return publish(r,BOARD_RADIO_PENDING);
-                }
-            }
-            recover_failed(r,RETRY_NETWORK);
-            recover_schedule_backoff(r,now);
+            return recover_connect(r,now);
         }
-        return publish(r,BOARD_RADIO_PENDING);
     case RECOVER_CONNECT:
         if(now>=r->recover_step_deadline)return retain(r);
         if(result!=A733_STATION_MANAGEMENT)return publish(r,BOARD_RADIO_PENDING);

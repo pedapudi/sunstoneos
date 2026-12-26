@@ -23,7 +23,7 @@ static uint64_t time_us=100;
 static unsigned event_clock_cost,event_station_step;
 #endif
 static unsigned abort_model,abort_steps_left;
-static unsigned station_calls,retained,connects,security_calls,network_calls;
+static unsigned station_calls,retained,connects,connect_busy,security_calls,network_calls;
 static atomic_uint recovery_state;
 static unsigned fast_requests,fast_refused;
 static enum a733_radio_state station_result=A733_STATION_MANAGEMENT;
@@ -123,7 +123,8 @@ int aic8800_supplicant_config_valid(const struct aic8800_supplicant_config *c)
 }
 void aic8800_security_zero(void *p,size_t n){memset(p,0,n);}
 int a733_radio_connect(struct a733_radio *s,const struct aic8800_wifi_target *t,uint64_t deadline)
-{if(app.config.associate){(void)deadline;assoc_target=*t;++connects;s->wifi.link=AIC8800_WIFI_CONNECTING;
+{if(connect_busy){connect_busy=0;return 0;}
+ if(app.config.associate){(void)deadline;assoc_target=*t;++connects;s->wifi.link=AIC8800_WIFI_CONNECTING;
  /* What the management layer and transport keep: the stored target, the connect command and the queued records. */
  s->wifi.target=*t;memcpy(s->wifi.request+20,t->ssid,t->ssid_bytes);memcpy(s->transport.tx+7,t->ssid,t->ssid_bytes);
  memcpy((uint8_t *)&s->dispatcher+16,t->ssid,t->ssid_bytes);memcpy(s->wifi.station_payload+3,t->ssid,t->ssid_bytes);return 1;}
@@ -1806,10 +1807,16 @@ int main(void)
         /* Before backoff expires, stays in RECOVER_BACKOFF without connecting. */
         time_us+=RECOVER_BEACON_US-1;
         assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_BACKOFF&&connects==conns0);
-        /* At backoff expiry: direct reconnect to stored AP. */
+        /* A busy refusal on direct reconnect can retry at idle without a scan. */
         time_us+=1;
+        app.station.transport.state=AIC8800_TRANSPORT_RUNTIME;
+        app.station.data.state=AIC8800_DATA_IDLE;
+        app.station.security.state=AIC8800_SECURITY_IDLE;
+        connect_busy=1;
+        assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&!connect_busy&&app.recover==RECOVER_BACKOFF);
+        assert(app.event_ready&&!app.recover_rescan&&!app.recover_backoff_until&&connects==conns0);
         assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_CONNECT&&connects==conns0+1);
-        assert(assoc_target.channel_index==0);
+        assert(assoc_target.channel_index==0&&app.recover_step_deadline==time_us+rec.connect_timeout_us);
         /* Direct reconnect refused (AP moved channel): a connection failure, so wpas_connection_failed's first wait,
          * 100 ms, and a rescan. */
         app.station.wifi.link=AIC8800_WIFI_LINK_DOWN;app.station.wifi.state=AIC8800_WIFI_READY;
@@ -1942,12 +1949,18 @@ int main(void)
         app.stage=CONNECTING;app.operation_deadline=time_us+1000000;app.station.wifi.link=AIC8800_WIFI_LINK_DOWN;
         assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_BACKOFF&&app.retry_kind==RETRY_CONNECT&&
             app.recover_backoff_until==time_us+100000u&&app.operation_deadline==off.startup_deadline_us&&!atomic_load(&app.failed));
-        /* The rescan finds it and connects; the handshake starts. */
+        /* A busy refusal after consuming a scan requires a new scan after the network retry wait. */
         const unsigned scans=scan_calls,conns=connects;
         time_us=app.recover_backoff_until;
         assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_SCAN&&scan_calls==scans+1);
-        scan_finished=1;HEAR();
+        scan_finished=1;HEAR();connect_busy=1;
+        assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&!connect_busy&&app.recover==RECOVER_BACKOFF);
+        assert(app.retry_kind==RETRY_NETWORK&&app.recover_backoff_until==time_us+5000000u&&connects==conns);
+        time_us=app.recover_backoff_until;
+        assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_SCAN&&scan_calls==scans+2);
+        HEAR();
         assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_CONNECT&&connects==conns+1);
+        assert(app.recover_step_deadline==time_us+off.connect_timeout_us);
         app.station.wifi.link=AIC8800_WIFI_SECURITY_PENDING;
         assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_SECURITY);
         app.station.wifi.link=AIC8800_WIFI_SECURITY_PENDING;app.station.supplicant.initialized=1;
