@@ -61,6 +61,35 @@ static inline bool ssKernelUsesLocalTimer(unsigned cpu)
 #ifndef SS_PULL_MOVES_PER_PASS
 #define SS_PULL_MOVES_PER_PASS 0u /* transfers one idle-pull pass may start; 0 is unlimited */
 #endif
+
+/* The linked scheduler fixtures supply these callbacks. Weak hooks are
+ * optional so each fixture can arrange just the races it exercises. */
+#ifdef SS_KERNEL_TEST_ADMIN_ENTER
+extern void ss_kernel_test_admission_wait(unsigned, unsigned) __attribute__((weak));
+extern void ss_kernel_test_admission_resume(void) __attribute__((weak));
+extern void ss_kernel_test_admin_enter(unsigned);
+extern void ss_kernel_test_detach_incoming(unsigned, bool) __attribute__((weak));
+extern void ss_kernel_test_wait_blocked(unsigned, uint64_t) __attribute__((weak));
+extern void ss_kernel_test_selecting(unsigned, bool, bool) __attribute__((weak));
+extern void ss_kernel_test_saved_frame(unsigned, unsigned) __attribute__((weak));
+extern void ss_kernel_test_after_control_batch(unsigned) __attribute__((weak));
+extern void ss_kernel_test_remote_suspend_mark(unsigned) __attribute__((weak));
+extern void ss_kernel_test_ineligible_adopt(unsigned, bool) __attribute__((weak));
+extern void ss_kernel_test_before_self_suspend(uint64_t *, uint64_t) __attribute__((weak));
+extern void ss_kernel_test_self_suspend(unsigned, bool, bool, bool, bool) __attribute__((weak));
+extern void ss_kernel_test_direct_suspend_mark(unsigned) __attribute__((weak));
+extern void ss_kernel_test_self_delete_mark(unsigned) __attribute__((weak));
+#endif
+#ifdef SS_KERNEL_TEST_DEADLINES
+extern void ss_kernel_test_expired(unsigned cpu, void *task, uint64_t key);
+extern void ss_kernel_test_selecting_idle(unsigned) __attribute__((weak));
+#endif
+#ifdef SS_KERNEL_TEST_IRQ_EXIT
+extern void ss_kernel_test_irq_result(unsigned kind, bool fast, uint64_t services);
+#endif
+#if defined(SS_KERNEL_TEST_ADMIN_ENTER) || defined(SS_SCHED_TRACE_TEST_EXIT_SUSPEND)
+extern void ss_kernel_test_self_suspend_published(void) __attribute__((weak));
+#endif
 #ifdef SS_KERNEL_TEST_PERTURB
 void ss_kernel_perturb(enum ss_kernel_perturb_site site)
 {
@@ -661,12 +690,10 @@ static UBaseType_t ssKernelTaskMask(void)
         (void)ss_control_checkpoint(&ssKernelControl, c);
         portCLEAR_INTERRUPT_MASK(irq);
 #ifdef SS_KERNEL_TEST_ADMIN_ENTER
-        extern void ss_kernel_test_admission_wait(unsigned, unsigned) __attribute__((weak));
         if (ss_kernel_test_admission_wait) ss_kernel_test_admission_wait(c, gate);
 #endif
         ss_owner_wait(NULL);
 #ifdef SS_KERNEL_TEST_ADMIN_ENTER
-        extern void ss_kernel_test_admission_resume(void) __attribute__((weak));
         if (ss_kernel_test_admission_resume) ss_kernel_test_admission_resume();
 #endif
     }
@@ -777,7 +804,6 @@ static void ssTicketPark(struct ssKernelWaitSet *wait, struct ssObjectTicket *lo
 static void ssKernelAdminEnter(void)
 {
 #ifdef SS_KERNEL_TEST_ADMIN_ENTER
-    extern void ss_kernel_test_admin_enter(unsigned);
     ss_kernel_test_admin_enter(ssKernelCPUId());
 #endif
     ssTicketAcquire(&ssAdmin.lock);
@@ -790,7 +816,6 @@ static void ssKernelAdminExit(void)
 static bool ssKernelAdminTryEnter(void)
 {
 #ifdef SS_KERNEL_TEST_ADMIN_ENTER
-    extern void ss_kernel_test_admin_enter(unsigned);
     ss_kernel_test_admin_enter(ssKernelCPUId());
 #endif
     return ssTicketTryAcquire(&ssAdmin.lock);
@@ -1945,7 +1970,6 @@ static SS_WAKE_HOT void ssKernelMakeReady(struct ssKernelTask *s)
          ((atomic_load_explicit(&ssKernelControl.slot[s->ready.slot].affinity, memory_order_acquire) & (UINT64_C(1) << c)) != 0)))
         configASSERT(ss_owner_enqueue(&cpu->run, &s->ready, false));
 #ifdef SS_KERNEL_TEST_ADMIN_ENTER
-    extern void ss_kernel_test_detach_incoming(unsigned, bool) __attribute__((weak));
     if (s->detach_pending && ss_kernel_test_detach_incoming)
         ss_kernel_test_detach_incoming(s->ready.slot, s->ready.queued);
 #endif
@@ -1981,7 +2005,6 @@ static void ssKernelBlockKey(bool timed, uint64_t key, unsigned kind)
     atomic_store_explicit(&s->outcome, SS_K_WAITING, memory_order_release);
     atomic_store_explicit(&s->execution, SS_K_BLOCKED, memory_order_release);
 #ifdef SS_KERNEL_TEST_ADMIN_ENTER
-    extern void ss_kernel_test_wait_blocked(unsigned, uint64_t) __attribute__((weak));
     if (ss_kernel_test_wait_blocked) ss_kernel_test_wait_blocked(s->ready.slot, s->generation);
 #endif
     if (timed) {
@@ -2115,7 +2138,6 @@ static SS_WAKE_HOT void ssKernelExpired(void *context, const struct ss_deadline_
     if (__builtin_expect(s->generation != result->generation || s->dead, 0)) return;
     if (__builtin_expect(atomic_load_explicit(&s->execution, memory_order_acquire) != SS_K_BLOCKED, 0)) return;
 #ifdef SS_KERNEL_TEST_DEADLINES
-    extern void ss_kernel_test_expired(unsigned cpu, void *task, uint64_t key);
     ss_kernel_test_expired(ssKernelCPUId(), s->ready.context, result->deadline);
 #endif
 #ifdef SUNSTONE_LATENCY
@@ -2348,7 +2370,6 @@ static SS_WAKE_HOT __attribute__((noinline)) void ssKernelSwitch(unsigned c)
     cpu->irq_drained = false;
     const bool mandatory = direct || ssKernelNeedsFrame(cpu);
 #ifdef SS_KERNEL_TEST_ADMIN_ENTER
-    extern void ss_kernel_test_selecting(unsigned, bool, bool) __attribute__((weak));
     if (ss_kernel_test_selecting) ss_kernel_test_selecting(c, mandatory, direct);
 #endif
     if (cpu->preempt || (!mandatory && ssKernelCheckpoint(&ssKernelControl, c))) {
@@ -2406,7 +2427,6 @@ static SS_WAKE_HOT __attribute__((noinline)) void ssKernelSwitch(unsigned c)
             run_service = !direct;
         }
 #ifdef SS_KERNEL_TEST_ADMIN_ENTER
-        extern void ss_kernel_test_saved_frame(unsigned, unsigned) __attribute__((weak));
         if (ss_kernel_test_saved_frame) {
             ss_kernel_test_saved_frame(c, previous->slot);
             run_service = !direct;
@@ -2422,7 +2442,6 @@ static SS_WAKE_HOT __attribute__((noinline)) void ssKernelSwitch(unsigned c)
         cpu->selecting = false;
     }
 #ifdef SS_KERNEL_TEST_DEADLINES
-    extern void ss_kernel_test_selecting_idle(unsigned) __attribute__((weak));
     if (ss_kernel_test_selecting_idle && cpu->run.ready_bitmap == (UINT32_C(1) << tskIDLE_PRIORITY))
         ss_kernel_test_selecting_idle(c);
 #endif
@@ -2650,7 +2669,6 @@ static struct {
     uint64_t services;
     unsigned active, slot;
 } ssKernelIRQTests[configNUMBER_OF_CORES];
-extern void ss_kernel_test_irq_result(unsigned kind, bool fast, uint64_t services);
 bool ss_kernel_test_irq_prepare(unsigned kind)
 {
     configASSERT(kind < 5);
@@ -3158,7 +3176,6 @@ static void ssKernelControlDrainTestAfter(unsigned c)
             ~atomic_load_explicit(&ssKernelControl.pending[c].word[w], memory_order_acquire);
         configASSERT(!orphan);
     }
-    extern void ss_kernel_test_after_control_batch(unsigned) __attribute__((weak));
     if (ss_kernel_test_after_control_batch) ss_kernel_test_after_control_batch(c);
 }
 #endif
@@ -3335,7 +3352,6 @@ static bool ssKernelApplyMasked(void *context, unsigned slot, void *task,
             ss_control_park_on(&ssKernelControl, c, slot, &s->off_cpu);
             cpu->reschedule = true;
 #ifdef SS_KERNEL_TEST_ADMIN_ENTER
-            extern void ss_kernel_test_remote_suspend_mark(unsigned) __attribute__((weak));
             if (ss_kernel_test_remote_suspend_mark) ss_kernel_test_remote_suspend_mark(c);
 #endif
             return false;
@@ -3513,7 +3529,6 @@ static void ssKernelAdoptMasked(void *context, unsigned slot, void *task,
     s->ready.affinity = (uint8_t)((TCB_t *)task)->uxCoreAffinityMask;
     ssKernelInspect(NULL, slot, atomic_load_explicit(&s->effective, memory_order_acquire));
 #ifdef SS_KERNEL_TEST_ADMIN_ENTER
-    extern void ss_kernel_test_ineligible_adopt(unsigned, bool) __attribute__((weak));
     if (!(atomic_load_explicit(&ssKernelControl.slot[slot].affinity, memory_order_acquire) & (UINT64_C(1) << c)) &&
         ss_kernel_test_ineligible_adopt) ss_kernel_test_ineligible_adopt(c, s->ready.queued);
 #endif
@@ -4215,7 +4230,6 @@ static bool ssKernelSuspendCurrent(TCB_t *current)
     bool changed = ss_control_suspend_current(&ssKernelControl, slot, ssKernelCPUId());
     SS_LTRACE_CMD_STAMP(trace, 2);
 #if defined(SS_KERNEL_TEST_ADMIN_ENTER) || defined(SS_SCHED_TRACE_TEST_EXIT_SUSPEND)
-    extern void ss_kernel_test_self_suspend_published(void) __attribute__((weak));
     if (ss_kernel_test_self_suspend_published) ss_kernel_test_self_suspend_published();
 #endif
     for (;;) {
@@ -4252,7 +4266,6 @@ static bool ssKernelSuspendCurrent(TCB_t *current)
         }
         SS_LTRACE_DIRECT_SUSPEND_BEGIN(c, trace, mask_begin);
 #ifdef SS_KERNEL_TEST_ADMIN_ENTER
-        extern void ss_kernel_test_before_self_suspend(uint64_t *, uint64_t) __attribute__((weak));
         if (ss_kernel_test_before_self_suspend) {
             const uint64_t bit = UINT64_C(1) << (slot % 64);
             const uint64_t before = cpu->object_repair[slot / 64];
@@ -4264,12 +4277,10 @@ static bool ssKernelSuspendCurrent(TCB_t *current)
         ssKernelSuspendLocal(cpu, s, suspension);
         SS_LTRACE_DIRECT_SUSPEND_MARK(c);
 #ifdef SS_KERNEL_TEST_ADMIN_ENTER
-        extern void ss_kernel_test_self_suspend(unsigned, bool, bool, bool, bool) __attribute__((weak));
         if (ss_kernel_test_self_suspend)
             ss_kernel_test_self_suspend(0,
                 (cpu->object_repair[slot / 64] & (UINT64_C(1) << (slot % 64))) != 0,
                 true, s->off_cpu, !(ss_control_suspension(&ssKernelControl, slot) & SS_CONTROL_OFFCPU));
-        extern void ss_kernel_test_direct_suspend_mark(unsigned) __attribute__((weak));
         if (ss_kernel_test_direct_suspend_mark) ss_kernel_test_direct_suspend_mark(c);
 #endif
         /* The saved-frame selector restores the replacement task's mask. Do
@@ -4365,7 +4376,6 @@ static bool ssKernelCommand(TaskHandle_t handle, enum ssKernelCommand command,
         atomic_store_explicit(&s->execution, SS_K_DEAD, memory_order_release);
         cpu->reschedule = true;
 #ifdef SS_KERNEL_TEST_ADMIN_ENTER
-        extern void ss_kernel_test_self_delete_mark(unsigned) __attribute__((weak));
         if (ss_kernel_test_self_delete_mark) ss_kernel_test_self_delete_mark(ssKernelCPUId());
 #endif
         ss_kernel_handle_put(&pin);
