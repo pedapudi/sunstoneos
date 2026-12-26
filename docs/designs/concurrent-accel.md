@@ -1,6 +1,47 @@
 # Concurrent GPU, NPU and CPU work in one OS image
 
-SunstoneOS executes graphics processing unit (GPU) and neural processing unit (NPU) command queues alongside five CPU memory-streaming workers in a single OS image. The [accel-overlap application](../../apps/accel-overlap/README.md) measures how much work each accelerator completes while CPU cores compete for Dynamic Random-Access Memory (DRAM) bandwidth, which directly affects robotics workloads that run sensors, control loops, and neural inference concurrently. A separate serial phase measures the wake latency from a hardware completion interrupt to the waiting task resuming execution. See [application status](../status/application.md) and [completion timing](../status/latency.md) for the scope of those board results.
+The graphics processing unit (GPU) and neural processing unit (NPU) can
+run together while the CPU handles [vision and control](#vision-and-control).
+
+## Vulkan draws took longer to confirm during inference
+
+On port 3-1 the [Vulkan cube](gpu-vulkan-on-board.md) rendered the same
+30 pairs of frames with identical shaders, matrices and pixel references.
+Every frame matched. Times below are medians from submission until the
+application observed the draw’s completion fence. Percentages compare
+each queue with the same queue rendering without inference.
+
+| NPU work per pair | First draw (waits) | Second draw (signals) | [Board record](../evidence/gpu-vulkan-on-board.jsonl) |
+| --- | ---: | ---: | --- |
+| None | 1,496 µs | 1,145.5 µs | `1797928303578387728-25ad1e8e` |
+| One Mimus speech subsampling tile | 1,796 µs (+20%) | 1,426 µs (+24%) | `1797955774100901580-bb9fcec5` |
+| One ShuffleNetV2 inference | 1,907.5 µs (+28%) | 1,535.5 µs (+34%) | `1797954021670157014-fc942137` |
+
+[The first draw](../../apps/vulkan-cube/cube.c) waits for the second queue
+to signal a semaphore. The CPU checks the first fence before the second,
+so the intervals overlap. To reproduce the medians, split
+`decoded.frame_submit_to_fence_us` in each archived
+`run/result.json` into even and odd indices starting at zero.
+
+With either model every fence took longer to confirm, yet both fences
+in each pair completed before the NPU interrupt. The timings include CPU
+work and the OS builds differ, so the comparison cannot isolate memory
+contention. The runs lack an inference-only baseline for NPU slowdown.
+
+## Keep bulk memory work off the control core
+
+In a [single boot](../evidence/latency.jsonl) (`1794707177945351013-cb244af9`),
+concurrent execution cut GPU vector addition throughput by 23% and NPU
+rectified linear unit (ReLU) throughput by 1% relative to each device alone.
+Adding five CPU streams at 6.46 GB/s cut those rates by a further 52%
+and 53% respectively. These percentages apply to the small test jobs.
+
+In the [matched CPU7 comparison](../status/latency.md#cpu7-met-the-wake-target-with-a-register-workload-on-the-same-core),
+replacing a lower-priority memory stream on the control core with arithmetic
+cut wake latency at the 99.99th percentile from 17.875 to 5.292 µs.
+Total CPU stream throughput rose from 6.36 to 6.60 GB/s. Exclude the
+control core from [bulk worker affinity masks](../application-guide.md#separating-real-time-tasks-from-bulk-memory-work)
+before considering a system-wide bandwidth limit.
 
 ## Shared hardware
 
