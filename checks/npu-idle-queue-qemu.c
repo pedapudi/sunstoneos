@@ -16,10 +16,12 @@ static volatile int busy;
 
 static uintptr_t identity(void *unused) { (void)unused; return (uintptr_t)xTaskGetCurrentTaskHandle(); }
 static int on_core(void *unused) { (void)unused; return portGET_CORE_ID() == 1; }
-static void wait_event(void *unused)
+static int wait_event(void *unused, uint64_t until_us)
 {
     (void)unused;
+    configASSERT(until_us == UINT64_MAX);
     configASSERT(ulTaskNotifyTake(pdTRUE, portMAX_DELAY) == 1);
+    return 1;
 }
 static void signal_failure(void *unused, uintptr_t task, int isr)
 {
@@ -69,8 +71,11 @@ void npu_lost_irq(void *peer)
         .identity = identity, .on_core = on_core, .notify = signal_failure, .wait = wait_event};
     ring.producer = identity(NULL);
     atomic_store(&ring.state, READY);
-    atomic_store(&ring.published, 2);
-    atomic_store(&ring.completed, 1);
+    static struct ss_npu_queue_entry entries[2];
+    ring.lane[SS_NPU_NORMAL].entry = entries;
+    ring.lane[SS_NPU_NORMAL].depth = 2;
+    atomic_store(&ring.lane[SS_NPU_NORMAL].published, 2);
+    atomic_store(&ring.lane[SS_NPU_NORMAL].completed, 1);
 
     const uint64_t saved = npu_runtime_queue_lock();
     configASSERT(npu_queue_submit(&direct.queue, &first, &command, (struct npu_queue_fence){0}, 5000, &first.fence) == 1);
@@ -81,7 +86,7 @@ void npu_lost_irq(void *peer)
     npu_runtime_queue_unlock(saved);
 
     xTaskNotifyGive((TaskHandle_t)peer);
-    configASSERT(ss_npu_queue_wait(&ring, (struct ss_npu_fence){&ring, 2}) == -1);
+    configASSERT(ss_npu_queue_wait(&ring, (struct ss_npu_fence){&ring, 2, SS_NPU_NORMAL}) == -1);
     const uint64_t resumed = ticks();
     configASSERT(busy);
     busy = 0;

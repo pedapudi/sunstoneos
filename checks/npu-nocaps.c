@@ -101,15 +101,15 @@ static void service(void)
 static int backend_i(void *c) { (void)c; return 1; }
 static uintptr_t identity(void *c) { (void)c; return 1; }
 static void backend_v(void *c) { (void)c; }
-static int start(void *c, unsigned h, uint64_t a, uint64_t b, uint64_t t) { (void)c; (void)h; (void)a; (void)b; (void)t; return 1; }
-static int finish(void *c, uint64_t a) { (void)c; (void)a; return 1; }
+static int start(void *c, unsigned h, uint64_t t) { (void)c; (void)h; (void)t; return 1; }
+static int wait_event(void *c, uint64_t until_us) { (void)c; (void)until_us; return 1; }
 static void cache(void *c, uintptr_t a, size_t n) { (void)c; (void)a; (void)n; }
 static void notify(void *c, uintptr_t p, int i) { (void)c; (void)p; (void)i; }
 static int queue_open(void *c, unsigned depth) { (void)c; (void)depth; return 0; }
 static struct ss_npu_queue ring;
 static void queue(void)
 {
-    const struct ss_npu_queue_backend b = {identity, backend_i, backend_v, queue_open, backend_i, start, finish, cache, backend_v, backend_i, notify, backend_v};
+    const struct ss_npu_queue_backend b = {identity, backend_i, backend_v, queue_open, backend_i, start, backend_i, cache, backend_v, backend_i, notify, wait_event};
     assert(ss_npu_queue_service_bind(&ring, &b, NULL));
     const size_t tensors = (size_t)HANDLES * (INPUTS + OUTPUTS), links = 100;
     const unsigned depth = 4;
