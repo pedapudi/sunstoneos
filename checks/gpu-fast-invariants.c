@@ -130,8 +130,7 @@ static int mock_cccb_read(void *ctx, enum pvr_cccb_region r, uint32_t off, void 
 }
 static int mock_cccb_write(void *ctx, enum pvr_cccb_region r, uint32_t off, const void *in, size_t n)
 {
-    (void)ctx;
-    unsigned char *dst = r == PVR_CCCB_CONTROL ? cccb_ctrl : cccb_ring;
+    unsigned char *dst = r == PVR_CCCB_CONTROL ? cccb_ctrl : ctx;
     size_t lim = r == PVR_CCCB_CONTROL ? sizeof(cccb_ctrl) : sizeof(cccb_ring);
     if (off + n > lim) return 0;
     memcpy(dst + off, in, n);
@@ -207,7 +206,7 @@ static void setup_queue(uint32_t abi, uint32_t common_words)
 
     pvr_put32(cccb_ctrl + 12, sizeof(cccb_ring) - 1);
     const struct pvr_cccb_ops ops = {mock_now_cb, mock_cccb_read, mock_cccb_write, mock_cccb_barrier};
-    assert(pvr_cccb_init(&q.client, &ops, &q, &svc.queue, sizeof(cccb_ring), 0xc0108000u, 1000000) == 1);
+    assert(pvr_cccb_init(&q.client, &ops, cccb_ring, &svc.queue, sizeof(cccb_ring), 0xc0108000u, 1000000) == 1);
     q.client.phase = PVR_CCCB_IDLE;
 
     pvr_compute_fast_ready(&q);
@@ -243,7 +242,13 @@ int pvr_gpu_service_collect(struct pvr_gpu_service *s, uint64_t ticket, struct p
 { (void)s; (void)ticket; (void)reply; (void)wait; assert(0); return 0; }
 int sunstone_deadline_task_wait_until(uint64_t until, unsigned index)
 {
-    assert(index == PVR_COMPUTE_FAST_NOTIFY && until == OS_NO_DEADLINE_US);
+    assert(index == PVR_COMPUTE_FAST_NOTIFY);
+    if (until != OS_NO_DEADLINE_US) {
+        assert(q.clients[0].lock_waiter && q.fast.locked == (uintptr_t)svc.worker);
+        assert(until > mock_now);
+        mock_now = until;
+        return SUNSTONE_DEADLINE_EXPIRED;
+    }
     if (fail_output) {
         assert(q.fast.irq_error == GPU_QUEUE_MAINTENANCE && q.clients[0].waiter == 2);
         pvr_compute_queue_abort(&q);
@@ -342,6 +347,11 @@ static void late_batch(int isolated, int shutdown)
     svc.phase = PVR_GPU_SERVICE_RECOVERING;
     q.recovering = 1;
     pvr_compute_fast_seal(&q);
+    /* The final timeline write and interrupt arrive after admission closes.
+     * They cannot release output or turn a reset into a successful result. */
+    timeline_word = serial;
+    pvr_compute_fast_snapshot(&q, NULL);
+    assert(q.fast.completed == 3 && q.fast.used == 4 && !entries[3].done_us);
     svc.stop.isolation_observed = isolated;
     assert(pvr_compute_queue_recovered(&q) == isolated);
     uint32_t abandoned = 0;
@@ -385,6 +395,8 @@ static void late_batch(int isolated, int shutdown)
     assert(rec.sequence == 40 && rec.detail == GPU_QUEUE_RESET && cache_cleans == before + 1);
     assert(!q.fast.irq_error && !q.fast.used && !q.clients[0].client_owed);
     assert(pvr_compute_fast_submit(&q, 0, &next, &serial) == GPU_QUEUE_OK && serial == 5);
+    pvr_compute_fast_snapshot(&q, NULL); /* stale interrupt, timeline still at 4 */
+    assert(pvr_compute_fast_collect(&q, 0, serial, 50, &rec) == PVR_COMPUTE_FAST_PENDING);
     timeline_word = serial;
     ++mock_now;
     pvr_compute_fast_snapshot(&q, NULL);
@@ -532,10 +544,33 @@ int main(void)
     assert(!q.observations.pending && !q.observations.accounted_fence);
 
     setup_queue(GPU_QUEUE_ABI_GRID, 7);
+    svc.config.job_irq_ack = mock_irq_ack;
+    q.generation = 7;
+    q.create_done = 1;
+    /* Separate firmware queues and timelines share one transport and lease. */
+    q.fast.capacity = 1;
+    struct pvr_compute_queue attached = q;
+    struct pvr_compute_queue_client attached_client = {.task=current_task, .completions=(QueueHandle_t)(uintptr_t)0x4000};
+    _Alignas(64) unsigned char ring[sizeof(cccb_ring)];
+    uint32_t timeline = 0;
+    attached.generation++;
+    attached.transport_owner = &q;
+    attached.clients = &attached_client;
+    attached.fast.entry = &entries[1];
+    attached.job_cpu += STRIDE;
+    attached.job_gpu += STRIDE;
+    attached.client.context = ring;
+    attached.client.firmware_context += 8192;
+    attached.firmware[5].storage.cpu = &timeline;
+    attached.firmware_address[5] += 8192;
+    pvr_compute_fast_ready(&attached);
+    atomic_store(&q.next, &attached);
+
     struct gpu_queue_binding binding[BINDINGS];
     unsigned char arguments[ARGUMENTS];
     memset(arguments, 0x5a, sizeof(arguments));
-    for (unsigned i = 0; i < BINDINGS; ++i) binding[i] = (struct gpu_queue_binding){.address = i * 64};
+    for (unsigned i = 0; i < BINDINGS; ++i)
+        binding[i] = (struct gpu_queue_binding){.address = i * 64, .sync_offset = i * 64, .sync_bytes = 64};
     struct gpu_queue_job wide = {.sequence=1, .bindings=BINDINGS, .argument_bytes=ARGUMENTS,
         .groups={1, 1, 1}, .binding_data=binding, .argument_data=arguments};
     uint32_t wide_serial = 0;
@@ -550,17 +585,6 @@ int main(void)
     assert(!memcmp(entries[0].binding, binding, sizeof(binding)));
     assert(!memcmp(job_slots + PVR_COMPUTE_QUEUE_ARGUMENTS + 8 * (BINDINGS - 1), arguments, sizeof(arguments)));
 
-    struct pvr_compute_queue attached = {
-        .service=&svc, .transport_owner=&q, .lease=q.lease, .lease_count=1,
-        .max_bindings=BINDINGS, .max_argument_bytes=ARGUMENTS
-    };
-    struct pvr_compute_queue_client attached_client = {.completions=(QueueHandle_t)(uintptr_t)0x4000};
-    struct pvr_compute_fast_entry attached_entry = {0};
-    attached.clients = &attached_client;
-    attached.client_count = 1;
-    attached.fast.capacity = 1;
-    attached.fast.entry = &attached_entry;
-    atomic_store(&q.next, &attached);
     assert(!locks_held && pvr_compute_fast_lock(&q) && locks_held == 1);
     assert(!pvr_compute_fast_lock(&attached) && locks_held == 1);
     pvr_compute_fast_unlock(&q);
@@ -568,27 +592,50 @@ int main(void)
     assert(pvr_compute_fast_lock(&attached));
     assert(!pvr_compute_fast_lock(&q));
     pvr_compute_fast_unlock(&attached);
-    pvr_compute_fast_ready(&attached);
     struct gpu_queue_job conflict = make_job(1, 0);
     uint32_t attached_serial = 0;
     assert(pvr_compute_fast_submit(&attached, 0, &conflict, &attached_serial) == GPU_QUEUE_BUSY);
     assert(!attached_serial && doorbells == 1);
+    /* While the primary is running, the worker holds the transport past
+     * the attached job's cutoff. No command or sequence may be consumed. */
+    struct gpu_queue_job queued = make_job(41, BINDINGS * 64);
+    struct gpu_queue_context ctx = {attached.generation, 0};
+    struct gpu_queue_fence fence;
+    queued.not_after_us = mock_now + 1;
+    current_task = svc.worker;
+    assert(pvr_compute_fast_lock(&q));
+    current_task = attached_client.task;
+    dispatches = 0;
+    assert(gpu_queue_submit_fence(ctx, &queued, &fence) == GPU_QUEUE_EXPIRED);
+    assert(dispatches == 1 && mock_now == queued.not_after_us && !q.clients[0].lock_waiter && !fence.serial);
+    assert(doorbells == 1 && !attached.client.write && !attached.fast.used && !q.attached_owed);
+    current_task = svc.worker;
+    pvr_compute_fast_unlock(&q);
+    current_task = attached_client.task;
+    queued.not_after_us = mock_now + 1;
+    assert(gpu_queue_submit_fence(ctx, &queued, &fence) == GPU_QUEUE_OK && fence.serial == 1);
+    assert(doorbells == 2 && q.attached_owed == 1);
+    struct gpu_queue_record result;
+    ++mock_now;
+    timeline = fence.serial;
+    pvr_compute_fast_snapshot(&attached, NULL);
+    assert(pvr_compute_fast_collect(&attached, 0, fence.serial, 41, &result) == GPU_QUEUE_OK);
+    assert(pvr_compute_fast_collect(&q, 0, wide_serial, 1, &result) == PVR_COMPUTE_FAST_PENDING);
+    timeline_word = wide_serial;
+    pvr_compute_fast_snapshot(&q, NULL);
+    assert(pvr_compute_fast_collect(&q, 0, wide_serial, 1, &result) == GPU_QUEUE_OK);
+
+    queued.sequence = 42;
+    queued.not_after_us = 0;
+    assert(pvr_compute_fast_submit(&attached, 0, &queued, &attached_serial) == GPU_QUEUE_OK);
+    mock_now = entries[1].deadline;
+    timeline = attached_serial;
+    pvr_compute_fast_snapshot(&attached, NULL);
     pvr_compute_fast_seal(&attached);
     assert(atomic_load(&q.fast.enabled));
-    attached_entry.serial = 1;
-    attached_entry.sequence = 42;
-    attached_entry.kicked = 1000;
-    attached_entry.deadline = 2000;
-    atomic_store(&attached_entry.done_us, 2000);
-    attached.fast.used = 1;
-    atomic_store(&attached.fast.completed, 1);
-    atomic_store(&attached_client.pending, 1);
-    atomic_store(&attached_client.client_owed, 1);
-    atomic_store(&q.attached_owed, 1);
     atomic_store(&attached.retired, 1);
-    struct gpu_queue_record late;
-    assert(pvr_compute_fast_collect(&attached, 0, 1, 42, &late) == GPU_QUEUE_FAULT);
-    assert(late.sequence == 42 && late.detail == GPU_QUEUE_HANG && !attached.fast.used && !q.attached_owed);
+    assert(pvr_compute_fast_collect(&attached, 0, attached_serial, 42, &result) == GPU_QUEUE_FAULT);
+    assert(result.sequence == 42 && result.detail == GPU_QUEUE_HANG && !attached.fast.used && !q.attached_owed);
 
 
     /* 1. Fast path preserves GPU_QUEUE_ABI_LOCAL common_words in CDM word 0. */
@@ -1104,7 +1151,7 @@ int main(void)
     }
 
     printf("PASS fast-path host invariants: local_words, wake_coalesce, cdm_chain_64, ring_wrap_48, "
-           "late_batch_recovery, restart_wait, quiesce_multi, submit_lock_wait, o1_poll, fw_apm, cccb_cache (reads=%u/38 jobs), "
+           "late_batch_recovery, restart_wait, quiesce_multi, submit_lock_wait, attached_expiry, o1_poll, fw_apm, cccb_cache (reads=%u/38 jobs), "
            "dekker_model (%lu states, %lu terminal interleavings)\n",
         cccb_control_reads, dekker_states, dekker_terminals);
     assert(!locks_held); /* Every submit and collect above released what it counted. */
