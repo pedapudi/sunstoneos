@@ -40,7 +40,7 @@ struct dispatch_stream {
 };
 _Static_assert(PVR_JOB_COMPUTE_BYTES <= PVR_JOB_TRANSFER_BYTES, "dispatch stream workspace");
 struct job {
-    struct job *next;
+    struct job *next, *running_next;
     struct space *space;
     struct a733_vk_target *target;
     struct a733_vk_engine *engine;
@@ -112,7 +112,8 @@ int a733_vk_active(void) { return atomic_load(&vk.rpc) == RPC_ACTIVE || atomic_l
 uint64_t a733_vk_wake(void)
 {
     uint64_t until = atomic_load(&vk.rpc) == RPC_ACTIVE ? vk.deadline : UINT64_MAX;
-    if (vk.jobs && vk.jobs->deadline < until) until = vk.jobs->deadline;
+    for (const struct job *j = vk.jobs; j; j = j->next)
+        if (j->deadline < until) until = j->deadline;
     for (struct space *s = vk.spaces; s; s = s->next) {
         const uint64_t growth = a733_vk_objects_wake(&s->objects);
         if (growth < until) until = growth;
@@ -372,7 +373,9 @@ static int retire(struct job *j)
     while (*link != j) { previous = *link; link = &previous->next; }
     *link = j->next;
     if (j == vk.tail) vk.tail = previous;
-    vk.running = NULL;
+    link = &vk.running;
+    while (*link != j) link = &(*link)->running_next;
+    *link = j->running_next;
     os_accel_event(OS_ACCEL_VULKAN, OS_ACCEL_COMPLETE, 0);
     atomic_fetch_add(&vk.r->completed, 1);
     if (!release(j->storage) || !pvr_job_sync_progress(&vk.r->syncs)) return lost();
@@ -444,13 +447,27 @@ static int run_dispatch(struct job *j, uint64_t now)
     return kick_dispatch(j, now);
 }
 
-static int run_job(uint64_t now)
+static int is_compute(const struct job *j)
 {
-    struct job *j = vk.running;
+    return j->engine && j->engine->kind == PVR_JOB_COMPUTE;
+}
+
+/* Only compute contexts have independent, preemptible work here. Keep the
+ * submission in queue order through its last UPDATE, including across ring
+ * refills, so earlier_on_queue excludes a second kick on the same engine. */
+static int run_job(uint64_t now, int draining)
+{
+    struct job *j;
+    for (j = vk.running; j; j = j->running_next) {
+        if (draining && (j->space != vk.space || (vk.engine && j->engine != vk.engine))) continue;
+        if (!j->dispatch_pending) break;
+    }
     if (!j) {
+        if (draining || (vk.running && !is_compute(vk.running))) return 0;
         for (j = vk.jobs; j; j = j->next)
-            if (ready(j) && !earlier_on_queue(j)) break;
+            if (!j->dispatch_pending && (!vk.running || is_compute(j)) && ready(j) && !earlier_on_queue(j)) break;
         if (!j) return 0;
+        j->running_next = vk.running;
         vk.running = j;
         if (j->target && !j->kicked_pair && !prepare_timelines(j)) return lost();
     }
@@ -509,6 +526,12 @@ static int space_jobs(struct space *s, struct a733_vk_target *target, struct a73
         if (j->space == s && (!target || j->target == target) && (!engine || j->engine == engine)) return 1;
     return 0;
 }
+static int running_in(struct space *s, struct a733_vk_engine *engine)
+{
+    for (const struct job *j = vk.running; j; j = j->running_next)
+        if (j->space == s && (!engine || j->engine == engine)) return 1;
+    return 0;
+}
 /* START consumes exactly one request. FINISH publishes any firmware objects
  * allocated or retired by it. UNMAP and DROP keep their records until the
  * same flush returns. */
@@ -537,7 +560,7 @@ static int request(uint64_t now)
         return status;
     }
     case SS_GPU_VK_UNMAP: {
-        if (vk.running && vk.running->space == s) { vk.phase = DEFER_DROP; return SS_GPU_VK_PENDING; }
+        if (running_in(s, NULL)) { vk.phase = DEFER_DROP; return SS_GPU_VK_PENDING; }
         /* A shader can refer to any live BO in this space. Keep the whole
          * mapping generation intact while its submissions await a producer. */
         if (space_jobs(s, NULL, NULL)) return SS_GPU_VK_REFUSED;
@@ -576,7 +599,7 @@ static int request(uint64_t now)
         vk.engine = a733_vk_engine_lookup(&s->engines, q->id);
         if (!vk.engine) return SS_GPU_VK_REFUSED;
         if (space_jobs(s, NULL, vk.engine)) {
-            if (!vk.running || vk.running->engine != vk.engine) return SS_GPU_VK_REFUSED;
+            if (!running_in(s, vk.engine)) return SS_GPU_VK_REFUSED;
             vk.phase = DEFER_DROP;
         } else {
             vk.phase = ENGINE_CLEANUP;
@@ -612,7 +635,7 @@ static int serve(uint64_t now)
         /* A running job can still issue DMA. A queued wait on another
          * queue's semaphore must leave the owner free to submit its
          * producer. Vulkan requires the caller to keep referenced BOs live. */
-        if (vk.running) return run_job(now);
+        if (running_in(vk.space, vk.engine)) return run_job(now, 1);
         vk.phase = START;
         return 1;
     case START:
@@ -670,23 +693,23 @@ int a733_vk_poll(void)
         return status != SS_GPU_VK_PENDING || !sp->objects.grow_waiting;
     }
     /* Charge completed work before answering a waiter observing its signal. */
-    if (vk.running && vk.running->dispatch_pending) {
-        struct a733_vk_engine *e = vk.running->engine;
-        if (e->resets || now >= vk.running->deadline ||
-            __atomic_load_n(e->timeline_cpu, __ATOMIC_ACQUIRE) != e->sequence - vk.running->dispatch_pending)
-            return run_job(now);
+    for (struct job *j = vk.running; j; j = j->running_next) {
+        if (!j->dispatch_pending) continue;
+        int result = run_dispatch(j, now);
+        if (result) return result;
     }
     if (vk.running && vk.running->kicked_pair && (!vk.running->has_fragment || vk.running->kicked_tail)) {
         struct job *j = vk.running;
         uint32_t expected = j->has_fragment ? j->frag.done.value : j->partial.done.value;
-        if (__atomic_load_n(j->target->timeline_cpu[1], __ATOMIC_ACQUIRE) >= expected) return run_job(now);
+        if (__atomic_load_n(j->target->timeline_cpu[1], __ATOMIC_ACQUIRE) >= expected) return run_job(now, 0);
     }
     if (atomic_load(&vk.rpc) == RPC_ACTIVE) {
         if (now >= vk.deadline) return lost();
         return serve(now);
     }
-    if (vk.jobs && now >= vk.jobs->deadline) return lost();
-    return run_job(now);
+    for (const struct job *j = vk.jobs; j; j = j->next)
+        if (now >= j->deadline) return lost();
+    return run_job(now, 0);
 }
 int a733_vk_event(const struct pvr_gpu_event *event)
 {
@@ -726,13 +749,10 @@ int a733_vk_event(const struct pvr_gpu_event *event)
 }
 
 /* Linux pvr_queue.c:799–810 accounts fences completed during a reset.
- * The verified stop freezes the final timeline values. Only the running
- * submission can own pending firmware commands. Do not signal joins or
- * stage more work on the stopped queue. */
-void a733_vk_account_stopped(void)
+ * The verified stop freezes every active timeline. Do not signal joins
+ * or stage more work on the stopped queues. */
+static void account_stopped(struct job *j)
 {
-    struct job *j = vk.running;
-    if (!j) return;
     uint32_t done = 0;
     if (j->engine && j->dispatch_pending) {
         const uint32_t last = j->engine->sequence;
@@ -754,6 +774,11 @@ void a733_vk_account_stopped(void)
         if (!j->engine || j->dispatch_index + done == j->dispatch_count)
             os_accel_event(OS_ACCEL_VULKAN, OS_ACCEL_COMPLETE, 0);
     }
+}
+
+void a733_vk_account_stopped(void)
+{
+    for (struct job *j = vk.running; j; j = j->running_next) account_stopped(j);
 }
 
 int a733_vk_reset_stopped(void)
