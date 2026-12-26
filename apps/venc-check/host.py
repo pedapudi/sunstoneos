@@ -24,6 +24,7 @@ import argparse
 import hashlib
 import json
 import math
+import runpy
 import struct
 import subprocess
 import sys
@@ -102,7 +103,8 @@ RESULT = (('magic', 'I', 1), ('stage', 'I', 1), ('status', 'I', 1), ('open_resul
 CHECK_MAGIC = 0x4b434556
 INFO_MAGIC = 0x49434556
 DONE_MAGIC = 0x454e4556
-STATUS = {1: 'encoded-and-closed', 2: 'open-refused', 3: 'close-failed', 4: 'encode-failed', 5: 'no-memory'}
+STATUS = {1: 'encoded-and-closed', 2: 'open-refused', 3: 'close-failed', 4: 'encode-failed', 5: 'no-memory',
+          6: 'stream-failed', 7: 'preview-failed'}
 ROW = {0: 'idle', 1: 'pending', 2: 'on', 3: 'off', 4: 'refused', 5: 'failed'}
 VERSION = 0x0003331000021320
 INTID_80 = 1 << 16
@@ -148,6 +150,8 @@ def unpack(payload, base, members):
 
 
 SIZE = layout(RESULT)[1]
+OW, OH, BORDER = W // 4, H // 4, 8
+PREVIEW = OH * (OW + 2 * BORDER) * 4
 
 
 def source_planes():
@@ -331,18 +335,24 @@ def decode(payload):
     if len(payload) != SIZE:
         raise ValueError(f'venc-check result is {len(payload)} bytes, not {SIZE}.')
     r = unpack(payload, 0, RESULT)
-    if r['magic'] != CHECK_MAGIC:
+    if r['magic'] != CHECK_MAGIC or r['stage'] not in (2, 3):
         raise ValueError('venc-check result has an unknown header.')
+    files = bytes(r.pop('files'))
+    if r['stage'] == 3 and r['jpeg_bytes']:
+        files, preview = files[:-PREVIEW], files[-PREVIEW:]
+        scale = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'g2d-check/host.py'))['scaled_bgra']
+        expected = scale(*(p.astype(np.int32) for p in source_planes()[:3]))
+        rows = np.frombuffer(preview, np.uint8).reshape(OH, OW + 2 * BORDER, 4)
+        r['preview_errors'] = int(np.any(rows[:, BORDER:-BORDER] != expected, axis=2).sum())
+        r['padding_errors'] = int((rows[:, :BORDER] != 0x5a).sum() + (rows[:, -BORDER:] != 0x5a).sum())
     # The runner records the decoded fields as JSON, which cannot hold bytes: the file travels as hexadecimal text.
     r['jpeg'] = bytes(r['jpeg'][:r['jpeg_bytes']]).hex() if r['jpeg_bytes'] <= SMOOTH_MAX else ''
     r['textured'] = (bytes(r['textured'][:r['textured_bytes']]).hex() if r['textured_bytes'] <= TEXTURED_MAX else '')
     for p in r['pictures'] + r['pictures720']:
         p['sha'] = bytes(p['sha']).hex()
-    files = bytes(r['files'])
     for e in r['grid']:
         e['sha'] = bytes(e['sha']).hex()
         e['file'] = files[e['file_offset'] - 1:e['file_offset'] - 1 + e['bytes']].hex() if e['file_offset'] and e['result'] == 1 else ''
-    del r['files']
     return r
 
 
@@ -381,6 +391,10 @@ def judge(r, pic):
     if STATUS.get(r['status']) != 'encoded-and-closed':
         f.append(f"status {STATUS.get(r['status'], r['status'])}, open {r['open_result']}, encode {r['encode_result']}, "
                  f"close {r['close_result']}, fault step {r['fault_step']} value {r['fault_value']:#x}")
+    if r.get('preview_errors') or r.get('padding_errors'):
+        f.append(f"preview differs in {r['preview_errors']} pixels and {r['padding_errors']} padding bytes")
+    if not r['jpeg']:
+        return f + ['no JPEG in the result']
     if info['magic'] != INFO_MAGIC:
         f.append('no board record')
         return f
@@ -557,8 +571,7 @@ def stream_failures(r):
 def failures(decoded):
     """The runner's hook (docs/board-runner.md): the departures from the prediction, as a list of strings."""
     if not decoded['jpeg']:
-        return judge(decoded, {'frame_regenerated': False, 'file': {}, 'quantiser': {}, 'max_gap_db': 99,
-                               'planar_reading_psnr_db': {}})
+        return judge(decoded, None)
     pic = picture(decoded)
     decoded['stream'] = stream_report(decoded)
     decoded['stream720'] = stream_report(decoded, 'pictures720') if decoded['stream720_reaped'] == STREAM720 else None
@@ -592,9 +605,9 @@ def main():
     r = decode(args.result.read_bytes())
     if args.jpeg_out:
         args.jpeg_out.write_bytes(bytes.fromhex(r['jpeg']))
-    pic = picture(r) if r['jpeg'] else {'frame_regenerated': False, 'file': {}, 'quantiser': {}, 'max_gap_db': 99}
+    pic = picture(r) if r['jpeg'] else None
     grid_f, grid = grid_failures(r) if r['jpeg'] else ([], [])
-    problems = (judge(r, pic) + stream_failures(r) + grid_f) if r['jpeg'] else ['no JPEG in the result']
+    problems = judge(r, pic) + stream_failures(r) + grid_f
     print(json.dumps({'report': report(r, pic) if r['jpeg'] else None,
                       'stream': stream_report(r) if r['stream_reaped'] == STREAM else None,
                       'stream720': stream_report(r, 'pictures720') if r['stream720_reaped'] == STREAM720 else None,
