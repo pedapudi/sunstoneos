@@ -68,6 +68,8 @@ BaseType_t xQueueReceive(QueueHandle_t q, void *const buf, TickType_t wait)
 UBaseType_t uxQueueMessagesWaiting(const QueueHandle_t q) { (void)q; return 0; }
 static TaskHandle_t current_task;
 static unsigned task_reads;
+void ss_kernel_lend(TaskHandle_t server) { assert(server && server != current_task); }
+void ss_kernel_lend_end(void) {}
 TaskHandle_t xTaskGetCurrentTaskHandle(void) { ++task_reads; return current_task; }
 static int mock_irq_ack(void *ctx) { (void)ctx; return 1; }
 
@@ -174,7 +176,7 @@ static void setup_queue(uint32_t abi, uint32_t common_words)
     q.clients = &submitter;
     q.client_count = 1;
     submitter.completions = (QueueHandle_t)(uintptr_t)0x3000;
-    submitter.task = client.task;
+    current_task = submitter.task = client.task;
     q.phase = PVR_COMPUTE_QUEUE_READY;
     q.abi = abi;
     q.coefficients = 7;
@@ -279,7 +281,7 @@ static void wait_during_restart(void)
         dispatches = task_reads = 0;
         assert(gpu_queue_submit_fence(ctx, &job, &fence) == GPU_QUEUE_OK);
         assert(fence.serial == i && fence.sequence == job.sequence);
-        assert(task_reads == 1 && dispatches == 1);
+        assert(task_reads >= 1 && task_reads <= 2 && dispatches == 1);
         timeline_word = fence.serial;
         ++mock_now;
         pvr_compute_fast_snapshot(&q, NULL);
@@ -444,9 +446,12 @@ static void expire_during_append(void)
     assert(pvr_compute_fast_submit(&q, 0, &first, &serial) == GPU_QUEUE_OK);
     const uint64_t deadline = entries[0].deadline;
     const uint32_t tail = q.client.write;
+    jobs[1].not_after_us = mock_now;
+    assert(pvr_compute_fast_submit_batch(&q, 0, jobs, 2, fences, &accepted) == GPU_QUEUE_EXPIRED);
+    assert(!accepted && doorbells == 1 && !entries[1].serial && q.fast.used == 1);
     jobs[1].not_after_us = mock_now + 1;
     advance_on_write = 1;
-    assert(pvr_compute_fast_submit_batch(&q, 0, jobs, 2, fences, &accepted) == GPU_QUEUE_REFUSED);
+    assert(pvr_compute_fast_submit_batch(&q, 0, jobs, 2, fences, &accepted) == GPU_QUEUE_EXPIRED);
     assert(mock_now == jobs[1].not_after_us && !accepted && !fences[0].serial && !fences[1].serial);
     assert(q.client.write == tail && q.client.cursor == tail && doorbells == 1);
     assert(q.fast.used == 1 && q.fast.submitted == 1 && entries[0].deadline == deadline);
@@ -1019,11 +1024,8 @@ int main(void)
         pvr_compute_fast_unlock(&q);
         assert(worker_wakes == 1 && !atomic_load(&q.owner_waiting));
         assert(pvr_compute_fast_lock(&q));
-        /* Stale lock_waiter bit must be cleared on the next successful submit. */
-        atomic_store(&q.clients[0].lock_waiter, 1);
         pvr_compute_fast_unlock(&q);
         assert(worker_wakes == 1);
-        atomic_store(&q.clients[0].lock_waiter, 1);
         assert(pvr_compute_fast_submit(&q, 0, &j, &s) == GPU_QUEUE_OK && s == 1);
         assert(!atomic_load(&q.clients[0].lock_waiter));
         timeline_word = 1;

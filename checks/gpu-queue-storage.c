@@ -93,6 +93,8 @@ static int convert(void *context, uint64_t base, unsigned policy)
     return UMEM_OK;
 }
 
+static int irq_ack(void *context) { (void)context; return 1; }
+
 static int independent_contexts(const struct gpu_queue_program *program)
 {
     for (unsigned i = 0; i < sizeof(mips_pages) / sizeof(mips_pages[0]); ++i)
@@ -104,15 +106,20 @@ static int independent_contexts(const struct gpu_queue_program *program)
     const unsigned boot_entry = (session.component.firmware_address[0] - PVR_FW_HEAP_BASE) / PVR_MIPS_PAGE_BYTES;
     pvr_put32(mips_table + boot_entry * sizeof(uint32_t), 7);
     service.phase = PVR_GPU_SERVICE_READY;
+    service.config.job_irq_ack = irq_ack;
     for (unsigned i = 0; i < sizeof(attached) / sizeof(attached[0]); ++i) {
         struct a733_gpu_queue *a = &attached[i];
         const uint64_t lease = EXTRA_BASE + i * GPU_QUEUE_LEASE_ALIGN;
         const struct gpu_queue_context_config c = {.program=program, .job_us=200000,
-            .lease_count=1, .lease={{.address=lease}}};
+            .lease_count=1, .lease={{.address=lease}},
+            .priority=i ? GPU_QUEUE_PRIORITY_NORMAL : GPU_QUEUE_PRIORITY_LOW};
         struct pvr_compute_queue *q = a733_gpu_queue_prepare_live(a, &session, &heap);
         CHECK(q && q->service == &service);
         if (!i) {
             struct gpu_queue_context_config refused = c;
+            refused.outstanding_jobs = 2;
+            CHECK(!pvr_compute_queue_create(q, &refused) && !a->allocation.id);
+            refused.outstanding_jobs = 0;
             refused.lease_count = 2;
             refused.lease[1].address = 0x60000000;
             const size_t prior_drops = dropped;
@@ -123,6 +130,7 @@ static int independent_contexts(const struct gpu_queue_program *program)
             CHECK(!a->allocation.id && umem_free_bytes(&ledger) == prior_free);
         }
         CHECK(pvr_compute_queue_create(q, &c));
+        CHECK(i ? q->fast.capacity > 1 : q->fast.capacity == 1);
         const unsigned char *context = q->firmware[0].storage.cpu;
         CHECK(pvr_get32(context) == q->firmware_address[2]);
         CHECK(pvr_get32(context + 4) == q->firmware_address[3]);

@@ -424,7 +424,7 @@ static int receive_now(struct gpu_queue_record *r, TickType_t wait)
     unsigned owed=atomic_load(&compute->clients[0].client_owed);
     int result=gpu_queue_wait(context,r,wait);
     return owed && !atomic_load(&compute->clients[0].client_owed) &&
-        (result==GPU_QUEUE_OK || result==GPU_QUEUE_REFUSED || result==GPU_QUEUE_FAULT);
+        (result==GPU_QUEUE_OK || result==GPU_QUEUE_REFUSED || result==GPU_QUEUE_EXPIRED || result==GPU_QUEUE_FAULT);
 }
 static int tags_complete(uint32_t rows,uint32_t n,uint32_t sequence)
 {
@@ -491,7 +491,7 @@ static void shared_peer(void *unused)
         int r=gpu_queue_wait(handle,&record,10);
         if (r!=GPU_QUEUE_TIMEOUT) {
             configASSERT(record.sequence==1);
-            if (gpu_queue_case==43) configASSERT(r==GPU_QUEUE_REFUSED && record.detail==GPU_QUEUE_DEADLINE);
+            if (gpu_queue_case==43) configASSERT(r==GPU_QUEUE_EXPIRED && record.detail==GPU_QUEUE_DEADLINE);
             else configASSERT(r==GPU_QUEUE_OK && sums_equal(1,2) && tags_complete(fixture_jobs[1].rows,fixture_jobs[1].n_gpu,2));
             break;
         }
@@ -1113,11 +1113,11 @@ static void client(void *unused)
         configASSERT(gpu_queue_submit(context, &bad) == GPU_QUEUE_REFUSED);
         bad = make_job(0); bad.sequence = 0;
         configASSERT(gpu_queue_submit(context, &bad) == GPU_QUEUE_REFUSED);
-        /* Worker-side deadline refusal leaves sequence and context usable. */
+        /* Worker-side expiry leaves sequence and context usable. */
         bad = make_job(0); bad.not_after_us = 1;
         configASSERT(submit(&bad) == 1);
         r = receive();
-        configASSERT(r.result == GPU_QUEUE_REFUSED && r.detail == GPU_QUEUE_DEADLINE && r.sequence == 1);
+        configASSERT(r.result == GPU_QUEUE_EXPIRED && r.detail == GPU_QUEUE_DEADLINE && r.sequence == 1);
         configASSERT(atomic_load(&compute->clients[0].slot_state) == PVR_COMPUTE_QUEUE_IDLE && !kick_step_count);
         configASSERT(grid_job(0) && grid_job(1));
         platform_puts("PASS GPU queue case "); platform_hex(c);

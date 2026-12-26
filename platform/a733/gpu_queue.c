@@ -241,17 +241,17 @@ static size_t job_span_bytes(unsigned prefix, unsigned capacity, unsigned stride
 static unsigned job_capacity(const struct pvr_compute_queue *q,
     const struct gpu_queue_context_config *c, unsigned stride)
 {
-    const unsigned direct = q->service->config.job_irq_ack != NULL;
+    const int batch = q->service->config.job_irq_ack && c->priority != GPU_QUEUE_PRIORITY_LOW;
     const unsigned prefix = c->payload_cache == GPU_QUEUE_PAYLOAD_UNCACHED ? 64 : 0;
     unsigned capacity = c->outstanding_jobs;
     if (!capacity) {
-        capacity = direct ? (PAGE - prefix) / stride : 1;
+        capacity = batch ? (PAGE - prefix) / stride : 1;
         if (!capacity) capacity = 1; /* A slot larger than one page needs one extent. */
     }
     /* The terminator is the first PDS mapping after the job span. */
     const uint64_t end = program_address(PVR_PROGRAM_PDS_TERMINATE);
     const uint64_t bytes = end - A733_GPU_QUEUE_JOB_GPU;
-    return (!direct && capacity > 1) || capacity > (bytes - prefix) / stride ||
+    return (!batch && capacity > 1) || capacity > (bytes - prefix) / stride ||
         job_span_bytes(prefix, capacity, stride) > bytes ? 0 : capacity;
 }
 

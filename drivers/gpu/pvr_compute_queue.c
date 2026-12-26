@@ -566,6 +566,10 @@ static void probe_after(struct pvr_compute_queue *q, struct gpu_queue_dispatch_p
 #endif
 }
 #endif
+static int admission_result(unsigned detail)
+{
+    return detail == GPU_QUEUE_DEADLINE ? GPU_QUEUE_EXPIRED : GPU_QUEUE_REFUSED;
+}
 static int stage_job_locked(struct pvr_compute_queue *q, unsigned client,
     const struct gpu_queue_job *job, unsigned index, unsigned staged_count, uint32_t staged_sequence,
     struct payload_dirty *dirty_out)
@@ -587,7 +591,7 @@ static int stage_job_locked(struct pvr_compute_queue *q, unsigned client,
     unsigned char *page = q->job_cpu + (size_t)index * q->job_stride;
     uint64_t gpu = q->job_gpu + (size_t)index * q->job_stride;
     int staged = prepare_job(q, client, index, page, gpu, job, 1, NULL, NULL, dirty_out);
-    if (staged > 0) return GPU_QUEUE_REFUSED;
+    if (staged > 0) return admission_result((unsigned)staged);
     if (staged < 0) return FAST_FAIL(q, staged == -2 ? GPU_QUEUE_MAINTENANCE : GPU_QUEUE_SERVICE, job->sequence);
     e->sequence = job->sequence;
     e->bindings = job->bindings;
@@ -625,8 +629,6 @@ static int submit_batch(struct pvr_compute_queue *q, unsigned client,
     *accepted = 0;
     if (!count || !jobs) return GPU_QUEUE_REFUSED;
     if (!pvr_compute_fast_lock(q)) return PVR_COMPUTE_FAST_LOCKED;
-    if (atomic_load_explicit(&q->clients[client].lock_waiter, memory_order_relaxed))
-        atomic_store_explicit(&q->clients[client].lock_waiter, 0, memory_order_release);
     int result = GPU_QUEUE_REFUSED;
     unsigned arm_owner = 0;
     if (count > q->fast.capacity) goto out;
@@ -689,8 +691,10 @@ static int submit_batch(struct pvr_compute_queue *q, unsigned client,
         result = FAST_FAIL(q, GPU_QUEUE_SERVICE, last_sequence);
         goto discard;
     }
-    if (now >= not_after) {
-        result = GPU_QUEUE_REFUSED;
+    /* Discard a staged prefix too if the next job expired. Clean its
+     * cached PDS fields above so a retry can reuse unchanged fields. */
+    if (result == GPU_QUEUE_EXPIRED || now >= not_after) {
+        result = GPU_QUEUE_EXPIRED;
         goto discard;
     }
     if (atomic_load(&q->fast.irq_error)) {
@@ -737,7 +741,7 @@ static int submit_batch(struct pvr_compute_queue *q, unsigned client,
             goto discard;
         }
         if (now >= not_after) {
-            result = GPU_QUEUE_REFUSED;
+            result = GPU_QUEUE_EXPIRED;
             goto discard;
         }
     }
@@ -1081,7 +1085,7 @@ static int drive_to_kick(struct pvr_compute_queue *q)
             q->timeline_serial = q->timeline_previous; q->phase = PVR_COMPUTE_QUEUE_READY;
             atomic_store(v.slot_state, PVR_COMPUTE_QUEUE_IDLE);
             os_accel_compute_event(&q->observations, OS_ACCEL_CANCEL, 0);
-            return post(q, q->job.sequence, GPU_QUEUE_REFUSED, GPU_QUEUE_DEADLINE, 0);
+            return post(q, q->job.sequence, GPU_QUEUE_EXPIRED, GPU_QUEUE_DEADLINE, 0);
         }
         if (r == PVR_CCCB_FAULT || r == PVR_CCCB_INVALID)
             return fault(q, q->client.error == PVR_CCCB_TIMEOUT ? GPU_QUEUE_HANG : GPU_QUEUE_SERVICE);
@@ -1119,7 +1123,10 @@ static int take(struct pvr_compute_queue *q)
         uint64_t now;
         if (pvr_gpu_service_now(q->service, &now) != 1) return fault(q, GPU_QUEUE_SERVICE);
         if (q->job.not_after_us && now >= q->job.not_after_us) detail = GPU_QUEUE_DEADLINE;
-        if (detail) { atomic_store(v.slot_state, PVR_COMPUTE_QUEUE_IDLE); return post(q, q->job.sequence, GPU_QUEUE_REFUSED, detail, 0); }
+        if (detail) {
+            atomic_store(v.slot_state, PVR_COMPUTE_QUEUE_IDLE);
+            return post(q, q->job.sequence, admission_result(detail), detail, 0);
+        }
         return fault(q, GPU_QUEUE_TIMELINE);
     }
     uint64_t now = 0, deadline = 0;
@@ -1127,7 +1134,7 @@ static int take(struct pvr_compute_queue *q)
         A733_GPU_QUEUE_JOB_GPU, &q->job, 0, &now, &deadline, NULL);
     if (staged > 0) {
         atomic_store(v.slot_state, PVR_COMPUTE_QUEUE_IDLE);
-        return post(q, q->job.sequence, GPU_QUEUE_REFUSED, (unsigned)staged, 0);
+        return post(q, q->job.sequence, admission_result((unsigned)staged), (unsigned)staged, 0);
     }
     if (staged < 0) return fault(q, staged == -2 ? GPU_QUEUE_MAINTENANCE : GPU_QUEUE_SERVICE);
     os_accel_compute_event(&q->observations, OS_ACCEL_SUBMIT, 0);
