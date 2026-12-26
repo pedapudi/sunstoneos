@@ -103,6 +103,7 @@ int os_npu_complete(void){abort();}
 struct board_application board;
 struct board_provider providers;
 static unsigned live_value = 1;
+uint64_t ss_counter_ticks(void) { return host_counter(); }
 uint64_t npu_arch_current_el(void) { return 4; }
 uint64_t npu_arch_stack_select(void) { return 0; }
 int npu_arch_zva_block_is_64(void) { return 1; }
@@ -130,16 +131,16 @@ unsigned os_wake_main_calls;
 void os_application_wake_main(void) { ++os_wake_main_calls; }
 /* The producer's OS wait and wake-up (apps/os/npu-queue.c): no application runs here, so the wait ends at once and says
  * whether it found the event it waits for. */
-static unsigned os_task_wakes, os_isr_wakes, os_waits_for_event, os_waits_idle;
+static unsigned os_task_wakes, os_isr_wakes, os_waits_for_event, os_waits_idle, queue_locked;
 static uint64_t os_wait_span;
-void os_application_wake_task(TaskHandle_t task) { assert(task); ++os_task_wakes; }
+void os_application_wake_task(TaskHandle_t task) { assert(task && !queue_locked); ++os_task_wakes; }
 void os_application_wake_task_from_isr(TaskHandle_t task, long *woken) { assert(task); (void)woken; ++os_isr_wakes; }
 int os_application_wait_ready(uint64_t until, int (*ready)(void *), void *context)
 {
     if (ready(context)) { ++os_waits_for_event; return 0; }
     ++os_waits_idle;
     os_wait_span = until - sunstone_deadline_now_us();
-    return 0;
+    return SUNSTONE_DEADLINE_EXPIRED;
 }
 void board_fail_note(uint32_t site, uint32_t value, const void *caller)
 {
@@ -590,8 +591,8 @@ static int fake_validate(void *context, const struct a733_npu_command *c)
     return npu_runtime_command_admitted(((struct npu_runtime_queue *)context)->runtime, c);
 }
 static unsigned queue_stop, queue_jobs;       /* QUEUE_STOP: the stop of an open queue that has a job in the NPU */
-uint64_t npu_runtime_queue_lock(void) { taskENTER_CRITICAL(); return 0; }
-void npu_runtime_queue_unlock(uint64_t saved) { assert(!saved); taskEXIT_CRITICAL(); }
+uint64_t npu_runtime_queue_lock(void) { taskENTER_CRITICAL(); queue_locked = 1; return 0; }
+void npu_runtime_queue_unlock(uint64_t saved) { assert(!saved && queue_locked); queue_locked = 0; taskEXIT_CRITICAL(); }
 static struct npu_runtime_queue *joined_queue;
 static struct npu_runtime_model long_pair[2];
 static int fake_start(void *context, const struct a733_npu_command *c, uint64_t t)
@@ -661,6 +662,7 @@ static void complete_joined(void)
 static void check_stale_queue(struct ss_npu_queue *q, ss_npu_handle handle)
 {
     struct ss_npu_fence first, second;
+    struct ss_npu_lane *normal = &q->lane[SS_NPU_NORMAL];
     (void)ulTaskNotifyTake(pdTRUE, 0);
     /* Expiry before the sampling task clears ALLOW. The doorbell cannot
      * start work, and no hardware timeout is armed while the ring waits. */
@@ -671,10 +673,10 @@ static void check_stale_queue(struct ss_npu_queue *q, ss_npu_handle handle)
     assert(os_npu_queue_sdk_step() == 0 && !queue_jobs && !ulTaskNotifyTake(pdTRUE, 0));
     os_npu_thermal(1, 0, npu.end, host_time_us(), OS_NPU_STOP_THERMAL_LEVEL);
     assert(ulTaskNotifyTake(pdTRUE, 0) && os_npu_queue_sdk_step() == 0);
-    assert(queue_jobs == 1 && q->consuming == first.value && ulTaskNotifyTake(pdTRUE, 0) == 1);
+    assert(queue_jobs == 1 && q->consuming == normal && ulTaskNotifyTake(pdTRUE, 0) == 1);
     /* The first completion still wakes its waiter when the next descriptor
      * must wait for fresh data. */
-    atomic_store(&q->waiter, first.value);
+    atomic_store(&normal->waiter, first.value);
     unsigned wakes = os_isr_wakes;
     os_npu_thermal(0, 0, host_time_us(), host_time_us(), OS_NPU_STOP_THERMAL_LEVEL);
     complete_joined();
@@ -682,15 +684,34 @@ static void check_stale_queue(struct ss_npu_queue *q, ss_npu_handle handle)
     assert(!q->consuming && queue_jobs == 1 && !ss_npu_queue_status(q, second));
     assert(!ss_npu_queue_acquire_handle(q, 2) && ss_npu_queue_release(q, first));
     os_npu_thermal(1, 0, npu.end, host_time_us(), OS_NPU_STOP_THERMAL_LEVEL);
-    assert(os_npu_queue_sdk_step() == 0 && q->consuming == second.value && queue_jobs == 2);
+    assert(os_npu_queue_sdk_step() == 0 && q->consuming == normal && queue_jobs == 2);
+
+    /* Expiry in the IRQ leaves a dependent and an unrelated job. The owner
+     * must wake the waiter after unlocking and schedule the next pass. */
+    struct ss_npu_fence late, dependent, next;
+    assert(ss_npu_queue_submit_until(q, handle, second, SS_NPU_NORMAL, host_time_us() + 10, 95000, &late) == 1);
+    assert(ss_npu_queue_submit(q, handle, late, 95000, &dependent) == 1);
+    assert(ss_npu_queue_submit(q, handle, (struct ss_npu_fence){0}, 95000, &next) == 1);
+    host_advance_us(10);
+    (void)ulTaskNotifyTake(pdTRUE, 0);
+    atomic_store(&normal->waiter, dependent.value);
+    wakes = os_task_wakes;
     complete_joined();
-    assert(ss_npu_queue_release(q, second) && ss_npu_queue_acquire_handle(q, 2) == 1);
+    assert(ss_npu_queue_status(q, late) == SS_NPU_QUEUE_EXPIRED && !ss_npu_queue_status(q, dependent));
+    assert(ulTaskNotifyTake(pdTRUE, 0) && os_npu_queue_sdk_step() == 0);
+    assert(os_task_wakes == wakes + 1 && ss_npu_queue_status(q, dependent) == SS_NPU_QUEUE_CANCELLED);
+    assert(ulTaskNotifyTake(pdTRUE, 0) && os_npu_queue_sdk_step() == 0);
+    assert(queue_jobs == 3 && joined_queue->queue.submitted == 3 && next.value == 5);
+    complete_joined();
+    assert(ss_npu_queue_release(q, second) && ss_npu_queue_release(q, late));
+    assert(ss_npu_queue_release(q, dependent) && ss_npu_queue_release(q, next));
+    assert(ss_npu_queue_acquire_handle(q, 2) == 1);
     /* No completion can arrive for a deferred descriptor at STOP. */
     os_npu_thermal(0, 0, host_time_us(), host_time_us(), OS_NPU_STOP_THERMAL_LEVEL);
     assert(ss_npu_queue_submit(q, handle, (struct ss_npu_fence){0}, 95000, &first) == 1);
     os_npu_thermal(0, 1, 0, host_time_us(), OS_NPU_STOP_THERMAL_CRITICAL);
     assert(!q->consuming && os_npu_queue_sdk_end() == 1 && os_npu_queue_sdk_closed());
-    assert(queue_jobs == 2 && !board_failures && !first_site);
+    assert(queue_jobs == 3 && !board_failures && !first_site);
     puts("PASS stale queue open, doorbell, IRQ successor, recovery and stop");
     fflush(stdout);
     _exit(0);
@@ -773,7 +794,7 @@ static void check_sequence(struct ss_npu_queue *q)
              * The IRQ releases the first job, then refuses the second before claim. */
             struct ss_npu_fence next;
             assert(ss_npu_queue_submit(q, handle, fence, 95000, &next) == 1);
-            q->entry[next.value - 1].handle = ++q->handles;
+            q->lane[next.priority].entry[next.value - 1].handle = ++q->handles;
             complete_joined();
             assert(ss_npu_queue_status(q, next) == -1 && queue_jobs == 1 && npu_queue_idle(&joined_queue->queue));
             os_npu_thermal(0, 1, 0, host_time_us(), OS_NPU_STOP_QUEUES);
@@ -958,14 +979,16 @@ static void queue_client(void *unused)
         TaskHandle_t const self = xTaskGetCurrentTaskHandle();
         assert(q->producer == (uintptr_t)self);
         (void)ulTaskNotifyTake(pdTRUE, 0);
-        q->backend.wait(q->context);          /* settle what the open signalled */
+        assert(q->backend.wait(q->context, UINT64_MAX) == 1);          /* settle what the open signalled */
         const unsigned wakes = os_task_wakes, events = os_waits_for_event, idle = os_waits_idle;
         xTaskNotifyGive(self);
         q->backend.notify(q->context, q->producer, 0);
-        q->backend.wait(q->context);
+        assert(q->backend.wait(q->context, UINT64_MAX) == 1);
         assert(os_task_wakes == wakes + 1 && os_waits_for_event == events + 1 && os_waits_idle == idle);
-        q->backend.wait(q->context);          /* nothing signalled since: the wait sleeps, for at most one job's timeout */
-        assert(os_waits_idle == idle + 1 && os_wait_span <= 1000000u && os_wait_span > 0);
+        assert(q->backend.wait(q->context, UINT64_MAX) == 1);          /* nothing signalled since: the wait sleeps, for at most one job's timeout */
+        assert(os_waits_idle == idle + 1 && os_wait_span == SS_NPU_QUEUE_TIMEOUT_MAX_US);
+        assert(q->backend.wait(q->context, host_time_us() + 50) == 0 && os_wait_span == 50);
+        assert(q->backend.wait(q->context, 0) == 0 && os_waits_idle == idle + 2);
         assert(ulTaskNotifyTake(pdTRUE, 0) == 1 && ulTaskNotifyTake(pdTRUE, 0) == 0);
     }
     if (share_copies) check_shared();

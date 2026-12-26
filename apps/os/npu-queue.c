@@ -1,6 +1,7 @@
 /* EL0 SPSC adapter of the existing resident NPU direct queue. */
 #include "sunstone_accel_obs.h"
 #include "os.h"
+#include "os_priority_order.h"
 #include "sunstone_task_capacity.h"
 #include "npu.h"
 #include "npu_runtime_queue.h"
@@ -89,7 +90,7 @@ static unsigned opened,closed;
 enum { QUEUE_CACHE_LINE_BYTES = 64 };
 static uint64_t original_sctlr;
 static BaseType_t *irq_woken;
-static unsigned masked_dispatch;
+static int *masked_wake;
 static uintptr_t identity(void *unused)
 {(void)unused;return (uintptr_t)xTaskGetCurrentTaskHandle();}
 static int on_core(void *unused)
@@ -160,26 +161,33 @@ static void pll_completion(void)
 static atomic_uint signals,taken;
 static void notify(void *unused,uintptr_t producer,int isr)
 {
-    (void)unused;if(!producer||masked_dispatch)return;
+    (void)unused;if(!producer)return;
+    /* A task notification can unmask IRQs. The owner delivers this wake
+     * after unlocking. In SVC the producer observes the result on return. */
+    if(masked_wake){*masked_wake=1;return;}
 #ifdef SUNSTONE_NPU_WAKE_TIMING
     if(isr)ring.wake.irq=npu_irq_entry_counter;
 #endif
     atomic_fetch_add_explicit(&signals,1,memory_order_release);
-    /* The SVC producer observes failure on return. The owner retry
-     * delivers failure after unlocking. Neither may unmask IRQs here. */
     if(isr)os_application_wake_task_from_isr((TaskHandle_t)producer,(long *)irq_woken);
     else os_application_wake_task((TaskHandle_t)producer);
 }
 static int signalled(void *unused)
 {(void)unused;return atomic_load_explicit(&signals,memory_order_acquire)!=atomic_load_explicit(&taken,memory_order_relaxed);}
-/* Each job ends within its own submit timeout, at most 1 s (ss_npu_queue_submit), by its interrupt or by the timeout, so the
- * next event comes within that time while any job is in flight; the producer's loop (ss_npu_queue_wait) asks again. The
- * supervisor then sees the main task blocked for that long and its window, and not stalled. */
-static void wait_event(void *unused)
+static int wait_event(void *unused,uint64_t until)
 {
     (void)unused;
-    (void)os_application_wait_ready(sunstone_deadline_now_us()+SS_NPU_QUEUE_TIMEOUT_MAX_US,signalled,NULL);
+    /* Renew the supervisor certificate once per maximum job duration.
+     * Even a hardware wait can need the owner if the IRQ defers a successor. */
+    const uint64_t now=sunstone_deadline_now_us();
+    if(until<=now)return 0;
+    const uint64_t limit=now+SS_NPU_QUEUE_TIMEOUT_MAX_US;
+    const int lent=os_owner_lend(direct.task,OS_PRIORITY_NPU_APP);
+    const int r=os_application_wait_ready(until<limit?until:limit,signalled,NULL);
+    os_owner_lend_end(lent);
     atomic_store_explicit(&taken,atomic_load_explicit(&signals,memory_order_acquire),memory_order_relaxed);
+    if(r==SUNSTONE_DEADLINE_ERROR)return -1;
+    return r!=SUNSTONE_DEADLINE_EXPIRED||until>limit;
 }
 static int mapped(struct npu_runtime_region r)
 {
@@ -311,26 +319,24 @@ static int register_sequence(void *unused,const ss_npu_handle *parts,size_t coun
     ++sequences_built;return 1;
 }
 /* SVC, IRQ and owner retry run on the same core with local IRQs masked. */
-static atomic_uint deferred;
-static int start(void *unused,unsigned handle,uint64_t sequence,uint64_t after,uint64_t timeout)
+static atomic_uint retry;
+static int start(void *unused,unsigned handle,uint64_t timeout)
 {
-    (void)unused;(void)sequence;
-    if(!opened||closed||handle>ring.handles||!handle||handle>direct.runtime->slots+sequences_built)return -1;
+    (void)unused;
+    if(!opened||closed||job.held||handle>ring.handles||!handle||handle>direct.runtime->slots+sequences_built)return -1;
     const int admitted=os_npu_queue_dispatch();
     if(admitted<0)return -1;
     if(!admitted){
-        atomic_store_explicit(&deferred,1,memory_order_relaxed);
+        atomic_store_explicit(&retry,1,memory_order_relaxed);
         return SS_NPU_QUEUE_DEFER;
     }
-    struct npu_queue_fence dependency={0};
-    if(after)dependency=(struct npu_queue_fence){&direct.queue,after};
     /* The handle lease keeps every DMA buffer pinned across record release. */
-    return npu_queue_submit(&direct.queue,&job,&commands[handle-1],dependency,timeout,&job.fence);
+    return npu_queue_submit(&direct.queue,&job,&commands[handle-1],(struct npu_queue_fence){0},timeout,&job.fence);
 }
-static int finish(void *unused,uint64_t sequence)
+static int finish(void *unused)
 {
     (void)unused;
-    return job.fence.value==sequence&&npu_queue_release(&direct.queue,&job)?1:-1;
+    return job.held&&job.fence.value==direct.queue.submitted&&npu_queue_release(&direct.queue,&job)?1:-1;
 }
 static void cache(void *unused,uintptr_t address,size_t bytes)
 {
@@ -351,11 +357,12 @@ static void cache_complete(void *unused)
 /* The one-shot job timer arms inside start(). Wake the idle gate owner
  * after ERET because a FreeRTOS notification can unmask interrupts. */
 enum { REARM_AFTER_RESUME = 2 };
-static int dispatch_masked(void)
+static int dispatch_masked(int *wake)
 {
-    masked_dispatch=1;
+    masked_wake=wake;
     int result=ss_npu_queue_service_progress(&ring,0,0);
-    masked_dispatch=0;
+    masked_wake=NULL;
+    if(result==SS_NPU_QUEUE_MORE)atomic_store_explicit(&retry,1,memory_order_relaxed);
     if(result==1&&direct.power_rearm){
         direct.power_rearm=0;
         return REARM_AFTER_RESUME;
@@ -366,7 +373,15 @@ int ss_npu_queue_svc(void)
 {
     /* Entered with local IRQs masked by the real FreeRTOS SVC handler. */
     if(!opened||closed||!on_core(NULL)||identity(NULL)!=ring.producer)return -1;
-    return dispatch_masked();
+    int wake=0;
+    return dispatch_masked(&wake);
+}
+static int resume_dispatch(int result)
+{
+    if(result==SS_NPU_QUEUE_MORE)request(NULL);
+    else if(result==REARM_AFTER_RESUME)xTaskNotifyGive(direct.power_task);
+    else return result;
+    return 1;
 }
 static int doorbell(void *unused)
 {
@@ -377,9 +392,7 @@ static int doorbell(void *unused)
 #else
     const int result=ss_npu_queue_svc();
 #endif
-    if(result!=REARM_AFTER_RESUME)return (int)result;
-    xTaskNotifyGive(direct.power_task);
-    return 1;
+    return resume_dispatch((int)result);
 }
 static void progress(void *unused,BaseType_t *woken)
 {
@@ -401,8 +414,11 @@ static void progress(void *unused,BaseType_t *woken)
             t->cycles+=direct.traffic[2];t->idle_cycles+=direct.traffic[3];
             direct.traffic_ready=0;
         }
-        /* A ring that takes no completion has failed or is ending: its owner may wait for this job (os_npu_queue_sdk_end). */
-        if(ss_npu_queue_service_progress(&ring,1,1)!=1)vTaskNotifyGiveFromISR(direct.task,woken);
+        /* Continue bounded software retirements in the owner. A stopping
+         * owner may also be waiting for this hardware completion. */
+        const int result=ss_npu_queue_service_progress(&ring,1,1);
+        if(result==SS_NPU_QUEUE_MORE)atomic_store_explicit(&retry,1,memory_order_relaxed);
+        if(result!=1)vTaskNotifyGiveFromISR(direct.task,woken);
     }
     irq_woken=NULL;
 }
@@ -430,15 +446,15 @@ int os_npu_queue_sdk_step(void)
     /* A timeout wakes this task without an IRQ to retire the public fence. */
     if(opened&&!closed&&atomic_load_explicit(&direct.queue.failed,memory_order_acquire))
         ss_npu_queue_service_fail(&ring,0);
-    else if(atomic_load_explicit(&deferred,memory_order_relaxed)&&!os_npu_stopping()){
-        /* The ALLOW notification wakes this owner. A stale retry leaves
-         * the head pending until the next admission change. */
+    else if(atomic_load_explicit(&retry,memory_order_relaxed)&&!os_npu_stopping()){
+        /* Thermal deferral waits for ALLOW. MORE schedules another pass. */
+        int wake=0;
         const uint64_t saved=npu_runtime_queue_lock();
-        atomic_store_explicit(&deferred,0,memory_order_relaxed);
-        const int result=dispatch_masked();
+        atomic_store_explicit(&retry,0,memory_order_relaxed);
+        const int result=dispatch_masked(&wake);
         npu_runtime_queue_unlock(saved);
-        if(result==REARM_AFTER_RESUME)xTaskNotifyGive(direct.power_task);
-        if(result<0)notify(NULL,ring.producer,0);
+        if(wake)notify(NULL,ring.producer,0);
+        resume_dispatch(result);
     }
     return ss_npu_queue_service_step(&ring);
 }
@@ -464,8 +480,7 @@ int os_npu_queue_sdk_end(void)
         int done;
         while(!(done=npu_queue_fence_status(&direct.queue,job.fence)))
             if(os_npu_progress()!=1||os_npu_wait()!=1)return -1;
-        if(done!=1||finish(NULL,ring.consuming)!=1)return -1;
+        if(done!=1||finish(NULL)!=1)return -1;
     }
-    ring.consuming=0;
     return close_queue(NULL);
 }
