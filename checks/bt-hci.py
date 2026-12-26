@@ -4,9 +4,11 @@ import argparse
 import hashlib
 import json
 import pathlib
-import re
 import shutil
 import subprocess
+
+import bt_fixture
+
 GATE_RUNS = [['--source', '{cache}/sources/bluetooth-hci', '--output', '{output}']]
 p=argparse.ArgumentParser()
 p.add_argument('--source',type=pathlib.Path,required=True)
@@ -17,26 +19,7 @@ a.output.mkdir(parents=True,exist_ok=False)
 files=['include/a733_uart.h','drivers/uart/a733_uart.c','include/bt_h4.h','include/bt_hci.h','include/bt_memory.h',
        'include/bt_measure.h',
        'drivers/bluetooth/bt_h4.c','drivers/bluetooth/bt_hci.c','checks/bt-hci.c','checks/bt-hci.py']
-manifest={}
-for f in files:
-    data=(root/f).read_bytes();dest=a.output/'inputs'/f;dest.parent.mkdir(parents=True,exist_ok=True);dest.write_bytes(data)
-    manifest[f]=hashlib.sha256(data).hexdigest()
-source=(a.source/'include/net/bluetooth/hci.h').read_bytes()
-assert hashlib.sha256(source).hexdigest()=='9da36dad169c8c02ba3a676a3c884527e4efb7d152b975b131f33aaa59347bb7'
-text=source.decode()
-ref=[text[:text.index('#ifndef __HCI_H')], '#include <stdint.h>','typedef uint8_t __u8; typedef uint16_t __le16;',
-     'typedef struct { uint8_t b[6]; } bdaddr_t;','#define __packed __attribute__((packed))']
-macros=['HCI_COMMAND_PKT','HCI_ACLDATA_PKT','HCI_SCODATA_PKT','HCI_EVENT_PKT','HCI_ISODATA_PKT',
-        'HCI_OP_RESET','HCI_OP_READ_LOCAL_VERSION','HCI_OP_READ_LOCAL_COMMANDS','HCI_OP_READ_LOCAL_FEATURES',
-        'HCI_OP_READ_BUFFER_SIZE','HCI_OP_READ_BD_ADDR','HCI_EV_CMD_COMPLETE','HCI_EV_CMD_STATUS','HCI_EV_DISCONN_COMPLETE']
-for m in macros:
-    ref.append(re.search(r'^#define\s+'+m+r'\s+0x[0-9a-fA-F]+',text,re.M)[0])
-for s in ['hci_command_hdr','hci_event_hdr','hci_acl_hdr','hci_sco_hdr','hci_iso_hdr','hci_ev_cmd_complete','hci_ev_cmd_status',
-          'hci_rp_read_local_version','hci_rp_read_local_commands','hci_rp_read_local_features','hci_rp_read_buffer_size','hci_rp_read_bd_addr']:
-    ref.append(re.search(r'struct '+s+r' \{.*?\} __packed;',text,re.S)[0])
-(a.output/'bt-ref.h').write_text('\n'.join(ref)+'\n')
-(a.output/'source-hci.h').write_bytes(source)
-shutil.copy2(a.source/'sources.json',a.output/'sources.json')
+manifest = bt_fixture.prepare(a, files, hci='hci')
 commands=[]
 def run(args):
     commands.append([str(x) for x in args])

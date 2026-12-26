@@ -81,7 +81,7 @@ static void config_through(struct fixture *f,unsigned count)
         assert(f->hci.configuration_stage==i+1);
     }
 }
-static void config_ready(struct fixture *f,struct bt_acl *a)
+static inline void config_ready(struct fixture *f,struct bt_acl *a)
 {
     config_identify(f);config_start(f);config_through(f,8);
     memset(a,0,sizeof(*a));assert(fixture_acl_init(a,&f->hci)==1);

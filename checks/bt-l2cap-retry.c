@@ -1,8 +1,4 @@
-/* Reuse the actual UART/H4/HCI/ACL fixture. The earlier model main is compiled
- * for API compatibility but is not executed by this changed-behavior check. */
-#define main bt_l2cap_previous_model
-#include "bt-l2cap.c"
-#undef main
+#include "bt-l2cap-fixture.h"
 
 static unsigned begin_request(struct simulation *s,uint64_t deadline,uint64_t *identity)
 {

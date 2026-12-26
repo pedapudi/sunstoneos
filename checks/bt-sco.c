@@ -1,7 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
-#include "bt-classic-fixture.h"
-#include "rfcomm-server-fixture.h"
-#include "bt-config-fixture.h"
+#include "bt-hfp-fixture.h"
 #include "bt_sco.h"
 #include "sco-ref.h"
 static void audio_identify(struct fixture *f,unsigned supported)
@@ -21,7 +19,7 @@ static void audio_identify(struct fixture *f,unsigned supported)
         assert(f->hci.stage==i+1);
     }
 }
-static void audio_config_ready(struct fixture *f,struct bt_acl *a)
+static void gateway_configure(struct fixture *f,struct bt_acl *a)
 {
     audio_identify(f,1);struct bt_hci_incoming_config c=configuration(f);c.synchronous_audio=1;
     assert(bt_hci_configure_incoming(&f->hci,&c,9000)==1);
@@ -78,7 +76,6 @@ static void outgoing_audio_configuration(void)
     assert(fixture_acl_init(&acl,&f.hci)==1);
     puts("Outgoing synchronous configuration verified all six commands and readbacks with page scan disabled");
 }
-#include "hfp-audio-fixture.h"
 struct audio_fixture {struct gateway g;struct bt_sco q;unsigned authority,secure;uint64_t link;};
 static int audio_current(void *ctx,const struct bt_h4_binding *b,uint64_t generation,uint64_t latency)
 {struct audio_fixture *f=ctx;return f->authority && b->uart==&f->g.rf.d.lower.f.uart && generation==27 && latency==1000;}

@@ -1,7 +1,4 @@
-#define main previous_l2cap_model
-#include "bt-classic-fixture.h"
-#include "bt-l2cap.c"
-#undef main
+#include "bt-l2cap-fixture.h"
 #include "bt_sdp_server.h"
 #include "bt_rfcomm.h"
 #include "sdp-ref.h"

@@ -2,10 +2,8 @@
 /* AVDTP sink over the actual UART/H4/HCI/ACL/L2CAP workers and local SDP
  * server. AVDTP and A2DP message bytes are encoded independently here from
  * AVDTP1.3 and A2DP1.3; SBC frames come from the pinned BlueZ libsbc. */
-#define main previous_l2cap_model
-#include "bt-classic-fixture.h"
-#include "avdtp-l2cap-fixture.h"
-#undef main
+#define BT_FIXTURE_OUTPUTS 1536
+#include "bt-l2cap-fixture.h"
 #include "bt_avdtp.h"
 #include "bt_sdp_server.h"
 #include "sdp-ref.h"

@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
-#define main previous_l2cap_model
-#include "avdtp-l2cap-fixture.h"
-#undef main
+#define BT_FIXTURE_OUTPUTS 1536
+#include "bt-l2cap-fixture.h"
 #include "bt_avrcp.h"
 
 struct remote_control {

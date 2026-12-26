@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
-/* Reuse wire helpers without executing the preceding client test scenarios. */
-#include "bt-classic-fixture.h"
-#include "rfcomm-fixture.h"
+#include "bt-rfcomm-fixture.h"
+
 static int server_authority(void *p,uint64_t link,uint16_t uuid,uint8_t server)
 {struct serial_fixture *f=p;++f->calls;assert(link==1 && uuid==0x111f && server==7);return f->allowed==1 ? 1 : f->allowed==2 ? 0 : -1;}
 static void listener(struct serial_fixture *f)
@@ -19,22 +18,6 @@ static void listener(struct serial_fixture *f)
     uint64_t direct=0;assert(bt_l2cap_open(&s->q,1,3,100000000,&direct)==-1 && !direct);
     assert(bt_rfcomm_admit(&f->registry,1,1,1)==1 && s->q.channels[0].state==BT_L2CAP_OPEN);
 }
-static void server_l2(struct serial_fixture *f,unsigned mtu)
-{
-    struct simulation *s=&f->d.lower;struct l2cap_conn_req request={3,0x61};
-    signal_in(s,L2CAP_CONN_REQ,50,&request,4);unsigned out=rout(f);
-    const struct l2cap_cmd_hdr *reply=command_out(s,out,L2CAP_CONN_RSP);
-    struct l2cap_conn_rsp expected={0x41,0x61,0,0};assert(!memcmp(reply+1,&expected,8));
-    assert(f->client.channel==2 && f->client.admission==2 && f->client.phase==BT_RFCOMM_OPENING);
-    out=rout(f);const struct l2cap_cmd_hdr *config=command_out(s,out,L2CAP_CONF_REQ);
-    const uint8_t ok[]={0x41,0,0,0,0,0};signal_in(s,L2CAP_CONF_RSP,config->ident,ok,6);rpoll(f);
-    uint8_t peer[]={0x41,0,0,0,1,2,(uint8_t)mtu,(uint8_t)(mtu>>8)};signal_in(s,L2CAP_CONF_REQ,51,peer,8);
-    command_out(s,rout(f),L2CAP_CONF_RSP);assert(f->client.phase==BT_RFCOMM_NEGOTIATING);
-}
-static void server_mcc(struct serial_fixture *f,unsigned type,unsigned command,const uint8_t *p,unsigned n)
-{uint8_t bytes[BT_RFCOMM_MTU];unsigned length=reference_mcc(bytes,type,command,p,n);rin(f,0,RFCOMM_UIH,1,bytes,length,-1);}
-static void server_expect(struct serial_fixture *f,unsigned type,unsigned command,const uint8_t *p,unsigned n)
-{uint8_t bytes[BT_RFCOMM_MTU];unsigned length=reference_mcc(bytes,type,command,p,n);expected_frame(f,rout(f),0,RFCOMM_UIH,0,bytes,length,-1);}
 static void server_open(struct serial_fixture *f,unsigned mtu)
 {
     listener(f);server_l2(f,mtu);rin(f,0,RFCOMM_SABM|0x10,1,0,0,-1);
