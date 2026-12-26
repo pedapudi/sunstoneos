@@ -23,19 +23,19 @@ int infer_open(uint8_t **input)
     const struct ss_npu_config config = {
         .slots = 1, .graphs = 1, .in_flight = DEPTH, .pack = pack, .pack_bytes = PACK_BYTES
     };
-    const uint64_t deadline = ss_counter_ticks() + 2 * 24000000;
+    const uint64_t deadline = ss_now_us() + 2000000;
     int rc = -1;
     if (load_input("/input/models", pack, PACK_BYTES) == 1) {
         while (!(rc = ss_npu_open(&config))) {
             /* A pending open may still read the pack. */
-            if (ss_counter_ticks() >= deadline) return -2;
+            if (ss_now_us() >= deadline) return -2;
             vTaskDelay(1);
         }
     }
     if (ss_memory_release(pack) != SS_MEMORY_OK || rc != 1) return -2;
 
     while (!(rc = ss_npu_queue_open(DEPTH, 0, &queue))) {
-        if (ss_counter_ticks() >= deadline) return -3;
+        if (ss_now_us() >= deadline) return -3;
         vTaskDelay(1);
     }
     if (rc != 1) return -3;
@@ -50,7 +50,7 @@ int infer_open(uint8_t **input)
     return 1;
 }
 
-int infer_run(const uint8_t expected[2], uint8_t actual[2], uint64_t cutoff)
+int infer_run(const uint8_t expected[2], uint8_t actual[2], uint64_t cutoff_us)
 {
     /* The two images can give the same answer. Detect an unwritten byte
      * even when the preceding job produced the expected value. */
@@ -64,13 +64,14 @@ int infer_run(const uint8_t expected[2], uint8_t actual[2], uint64_t cutoff)
      * independent of the caller's 30 fps deadline. */
     struct ss_npu_fence fence;
     const struct ss_npu_fence after = {0};
-    int rc = cutoff ? ss_npu_queue_submit_before(queue, graph, after, cutoff, 100000, &fence)
-                    : ss_npu_queue_submit(queue, graph, after, 100000, &fence);
+    int rc = ss_npu_queue_submit_until(queue, graph, after, SS_NPU_NORMAL, cutoff_us, 100000, &fence);
     if (rc == SS_NPU_QUEUE_EXPIRED) return INFER_DROPPED;
     if (rc != 1) return -6;
-    if (ss_npu_queue_wait(queue, fence) != 1 ||
-        ss_npu_queue_acquire(queue, fence) != 1 ||
+    rc = ss_npu_queue_wait_until(queue, fence, UINT64_MAX);
+    if (rc != 1 && rc != SS_NPU_QUEUE_EXPIRED && rc != SS_NPU_QUEUE_CANCELLED) return -7;
+    if (ss_npu_queue_acquire_handle(queue, graph) != 1 ||
         ss_npu_queue_release(queue, fence) != 1) return -7;
+    if (rc != 1) return INFER_DROPPED;
     memcpy(actual, output, OUTPUT_BYTES);
     return !expected || !memcmp(actual, expected, OUTPUT_BYTES);
 }
@@ -78,10 +79,10 @@ int infer_run(const uint8_t expected[2], uint8_t actual[2], uint64_t cutoff)
 int infer_close(void)
 {
     if (!queue) return -8;
-    const uint64_t deadline = ss_counter_ticks() + 24000000;
+    const uint64_t deadline = ss_now_us() + 1000000;
     int rc;
     while (!(rc = ss_npu_queue_close(queue))) {
-        if (ss_counter_ticks() >= deadline) return -9;
+        if (ss_now_us() >= deadline) return -9;
         vTaskDelay(1);
     }
     return rc;

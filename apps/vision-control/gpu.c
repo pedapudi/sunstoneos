@@ -56,7 +56,7 @@ int gpu_run(uint64_t start_ticks, uint64_t end_ticks, struct gpu_result *result)
         int rc = gpu_queue_submit(context, &job);
         if (rc == GPU_QUEUE_PARKED || rc == GPU_QUEUE_BUSY) {
             /* No job accepted. Yield for one millisecond during cooling. */
-            if (!ss_sleep_until(ss_counter_ticks() / 24u + 1000u)) return -GPU_SLEEP_FAILED;
+            if (!ss_sleep_until(ss_now_us() + 1000u)) return -GPU_SLEEP_FAILED;
             continue;
         }
         if (rc) return -(GPU_SUBMIT_ERROR + rc);

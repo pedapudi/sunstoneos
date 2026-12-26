@@ -20,7 +20,7 @@ static struct ss_g2d_job convert;
 
 static uint64_t deadline(void)
 {
-    return ss_counter_ticks() / 24 + 250000;
+    return ss_now_us() + 250000;
 }
 
 int vision_open(int live)
@@ -95,7 +95,7 @@ static int capture_csi(struct capture *last, uint8_t *dst, uint64_t from_us, uin
                                              : csi.ops->start(csi.context, &mode, until_us);
         if (started != 1) return -21;
     }
-    while (ss_counter_ticks() / 24 < until_us) {
+    while (ss_now_us() < until_us) {
         struct sunstone_camera_frame f;
         int got = csi.ops->next(csi.context, &f, until_us);
         if (got != 1) return got ? -22 : 0;
@@ -129,7 +129,7 @@ int vision_capture(struct capture *last, uint8_t *dst, uint64_t from_us, uint64_
         struct ss_usb_camera_mode chosen;
         if (ss_usb_camera_select(&mode, &chosen) != 1) return -15;
     }
-    while (ss_counter_ticks() / 24 < until_us) {
+    while (ss_now_us() < until_us) {
         uint64_t seen = ss_usb_generation();
         struct ss_usb_camera_frame frame;
         int got = ss_usb_camera_acquire(&frame);

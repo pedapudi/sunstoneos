@@ -290,8 +290,8 @@ Images with no `thread_local` variables pay zero stack overhead.
   own independent watchdog check with `ss_worker_watch_arm()`,
   `ss_worker_progress()`, and `ss_worker_watch_disarm()`.
 - **Deadline waits.** `ss_wait_until(absolute_us)` sleeps until an absolute
-  microsecond timestamp in the `ss_counter_ticks() / 24` epoch (24 MHz
-  system counter). Workers on cores with local deadline timers wake on that
+  monotonic timestamp in microseconds. Use `ss_now_us()` to read this clock.
+  Workers on cores with local deadline timers wake on that
   precise timer, while unregistered workers on cores without one round up
   past the deadline to a kernel tick. Device hints can wake
   `ss_wait_until()` early, so always recheck the clock or readiness
@@ -412,11 +412,23 @@ The queue verifies both caller identity and current core on every call,
 while other workers remain free to migrate. See
 [runtime/npu_app_queue.c](../runtime/npu_app_queue.c).
 
-**NPU submission deadlines.** Use [`ss_npu_queue_submit_before`](../include/sunstone_npu_queue.h)
-with an absolute cutoff in `ss_counter_ticks()` units. On `SS_NPU_QUEUE_EXPIRED`,
-buffer ownership and the output fence stay unchanged. Accepted jobs run in
-submission order. The separate device timeout starts at execution and uses
-microseconds.
+**NPU dispatch.** The queue defaults to normal priority. To reserve high
+or low priority slots, call `ss_npu_queue_partition()` before submitting
+the first job. Each priority has its own FIFO. A running job finishes
+before the NPU selects the highest priority ready job.
+
+Pass [`ss_npu_queue_submit_until()`](../include/sunstone_npu_queue.h)
+a priority, an absolute start cutoff in `ss_now_us()` units (zero disables it)
+and a timeout in microseconds from device start. If submission returns
+`SS_NPU_QUEUE_EXPIRED`, ownership and the output fence stay unchanged.
+
+After submission, `ss_npu_queue_wait_until()` returns zero if the fence is
+still pending at the wait deadline. Keep the fence and leave buffers alone.
+A queued job can expire before dispatch or lose a prerequisite. On
+`SS_NPU_QUEUE_EXPIRED` or `SS_NPU_QUEUE_CANCELLED`, discard the result.
+As on success, call `ss_npu_queue_acquire_handle()` after the group's last
+use to regain CPU access and `ss_npu_queue_release()` in FIFO order to
+return queue capacity. See [dispatch and ownership](designs/scheduler-dispatch.md).
 
 **Heterogeneous work splitting.** The FreeRTOS scheduler treats all cores as
 equal-speed CPUs. When built with `SUNSTONE_A733_CPU_TOPOLOGY=ON`, call
@@ -556,7 +568,7 @@ headers below. Each header documents exact preconditions and return values.
 | Class | Calls | Header |
 | --- | --- | --- |
 | Life cycle and supervision | `ss_progress`, `ss_worker_watch_*`, `ss_worker_progress`, `ss_finish`, `ss_fail`, `ss_fail_value` | [sunstone_app.h](../include/sunstone_app.h) |
-| Tasks, placement, time and CPU | `ss_main_task`, `ss_progress_window`, `ss_task_create_static_affinity_set`, `ss_main_core`, `ss_worker_cores`, `ss_npu_core`, `ss_wait_until`, `ss_sleep_until`, `ss_counter_ticks`, `ss_cpu_topology*`, `ss_work_split*`, `ss_cpu_observations`, `ss_clock_ready`, `ss_clock_info`, `ss_heap_peak` | [sunstone_app.h](../include/sunstone_app.h) |
+| Tasks, placement, time and CPU | `ss_main_task`, `ss_progress_window`, `ss_task_create_static_affinity_set`, `ss_main_core`, `ss_worker_cores`, `ss_npu_core`, `ss_wait_until`, `ss_sleep_until`, `ss_now_us`, `ss_counter_ticks`, `ss_cpu_topology*`, `ss_work_split*`, `ss_cpu_observations`, `ss_clock_ready`, `ss_clock_info`, `ss_heap_peak` | [sunstone_app.h](../include/sunstone_app.h) |
 | Memory | `ss_memory_acquire`, `ss_memory_release`, `ss_pool_usage` (in-use counts of OS-wide pools for leak checks) | [sunstone_app.h](../include/sunstone_app.h) |
 | Files on the volume | `ss_storage_mounted`, `ss_storage_space`, `ss_file_open`, `ss_file_read`, `ss_file_write`, `ss_file_close`, `ss_file_stat`, `ss_file_fstat`, `ss_file_mkdir`, `ss_file_remove`, `ss_file_rename`, plus POSIX-like calls and newlib `fopen` in [sunstone_fs.h](../include/sunstone_fs.h) | [sunstone_storage.h](../include/sunstone_storage.h), [SD card](sd-card.md) |
 | Thermal | `ss_throttled`, `ss_thermal_status`, `ss_activity_begin`, `ss_activity_end` | [sunstone_app.h](../include/sunstone_app.h) |

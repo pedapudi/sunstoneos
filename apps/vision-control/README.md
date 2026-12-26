@@ -32,7 +32,10 @@ starts the USB host.
 ```
 
 The decoder reports correctness errors separately from missed deadlines.
-Inspect `deadlines_met`, GPU progress and the stage times of the oldest frame.
+Replay drops a slot if the next release arrives before the NPU commits
+the job. The worker reclaims queued drops without reading their outputs.
+Jobs already committed can finish late. Inspect `deadlines_met`, GPU
+progress and the stage times of the oldest frame.
 If retirement prevents publication, use the OS failure record. Replay covers
 neither live capture nor actuator timing. Alternating outputs expose a
 stale result from the previous frame. The [model](../../docs/npu-complete-nn.md)

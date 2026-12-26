@@ -59,9 +59,9 @@ static void signal_main(unsigned event)
 
 static void await(unsigned mask, unsigned seconds)
 {
-    const uint64_t deadline = ss_counter_ticks() + seconds * 24000000ull;
+    const uint64_t deadline = ss_now_us() + seconds * 1000000ull;
     while ((atomic_load_explicit(&events, memory_order_acquire) & mask) != mask) {
-        if (ss_counter_ticks() >= deadline) ss_fail_value(0x901, mask);
+        if (ss_now_us() >= deadline) ss_fail_value(0x901, mask);
         ss_progress();
         (void)ulTaskNotifyTake(pdTRUE, 20);
     }
@@ -105,10 +105,10 @@ static int frame(uint8_t *input, unsigned slot, uint64_t due, uint64_t received,
     }
     uint64_t checked = ss_counter_ticks();
     uint8_t actual[2];
-    /* A replay slot can expire during decode or packing. Live capture
-     * measures each frame through completion, including late frames. */
-    const uint64_t cutoff = due && !report.live ? due + PERIOD : 0;
-    int rc = infer_run(check ? check->output[index] : NULL, actual, cutoff);
+    /* Round the next replay release down so the cutoff cannot extend
+     * the slot. Live capture measures even late frames through completion. */
+    const uint64_t cutoff_us = due && !report.live ? (due + PERIOD) / 24 : 0;
+    int rc = infer_run(check ? check->output[index] : NULL, actual, cutoff_us);
     if (rc == INFER_DROPPED) {
         ++report.dropped;
         return 1;
@@ -139,9 +139,9 @@ static int frame(uint8_t *input, unsigned slot, uint64_t due, uint64_t received,
 static void stream(uint8_t *input, struct capture last, uint64_t start)
 {
     const uint64_t end = start + FRAMES * PERIOD / 24;
-    for (unsigned i = 0; ss_counter_ticks() / 24 < end; ++i) {
+    for (unsigned i = 0; ss_now_us() < end; ++i) {
         /* Stop on a stalled camera. Allow the last partial period to expire. */
-        uint64_t until = ss_counter_ticks() / 24 + 1000000;
+        uint64_t until = ss_now_us() + 1000000;
         if (until > end) until = end;
         int got = vision_capture(&last, input, start, until);
         if (!got && until == end) break;
@@ -162,7 +162,7 @@ static void stream(uint8_t *input, struct capture last, uint64_t start)
 static int prime(struct capture *first, uint8_t *input)
 {
     uint64_t timeout = first->sequence ? 1000000 : 5000000;
-    int got = vision_capture(first, input, 0, ss_counter_ticks() / 24 + timeout);
+    int got = vision_capture(first, input, 0, ss_now_us() + timeout);
     report.vision = got ? got : -19;
     return report.vision == 1;
 }
@@ -237,9 +237,9 @@ void vision_control_main(void)
         if (!refs || !load_input("/input/refs", refs, sizeof(*refs)) ||
             !memcmp(refs->tensor[0], refs->tensor[1], VISION_BYTES)) ss_fail(0x904);
     }
-    const uint64_t deadline = ss_counter_ticks() + 240000000;
+    const uint64_t deadline = ss_now_us() + 10000000;
     while (!ss_clock_ready() || ss_throttled()) {
-        if (ss_counter_ticks() > deadline) ss_fail(0x905);
+        if (ss_now_us() > deadline) ss_fail(0x905);
         ss_progress();
         vTaskDelay(1);
     }
@@ -254,7 +254,7 @@ void vision_control_main(void)
             report.heap = usage.heap_bytes;
             report.c_heap = usage.c_heap_bytes;
             ss_activity_begin();
-            const uint64_t start = ss_counter_ticks() / 24 + 10000;
+            const uint64_t start = ss_now_us() + 10000;
             atomic_store_explicit(&epoch_us, start, memory_order_release);
             xTaskNotifyGive(controller);
             xTaskNotifyGive(camera);
