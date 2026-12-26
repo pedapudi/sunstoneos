@@ -132,9 +132,13 @@ A joined job exposes only one fence and cannot switch at this boundary.
 
 ## Open work
 
-1. **Production multi-fetch graphs.** Qualify a production graph split across
-   the 524,280-byte fetch boundary. Repeating identical operations inside a
-   synthetic fixture leaves individual writes inside a graph unobservable.
+1. **Production multi-fetch graphs.** On the host, the [command assembler](../../drivers/npu/nbg_assembly.c)
+   reports a maximum of 5,320 bytes including the footer across the 145 graph
+   registrations in the [Mimus pack](../evidence/mimus.jsonl)
+   `1797953611418798776-2e61db15`. The [published ShuffleNetV2 model](../../tools/npu-models.json)
+   needs 3,112 command bytes. Each graph fits in one fetch. When a production
+   graph exceeds 524,280 command bytes, check an intermediate tensor and the
+   final result under one fence.
 2. **Fault recovery and repeated clock switching under load.** Qualify
    active-job timeouts, missing IRQ 97 delivery, startup refusals, repeated
    clock switches across local restarts, and thermal interruptions under
