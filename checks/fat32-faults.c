@@ -134,6 +134,26 @@ int main(void)
     assert(fwr_open(&v, &g, "/LONG_F~1.TXT", FWR_O_APPEND, 0, fbuf2, sizeof fbuf2) == FWR_BUSY);
     assert(!fwr_close(&f));
 
+    /* USB setup closes the staged hostname before renaming it over the current one.
+     * Stop at each publication write and remount without another clean shutdown. */
+    for (int n = 0, done = 0; !done; ++n) {
+        static const char target[] = "/sunstone/name", stage[] = "/sunstone/.name.tmp";
+        fresh();
+        assert(!fwr_mkdir(&v, "/sunstone"));
+        assert(!fwr_open(&v, &f, target, FWR_O_CREATE, 0, fbuf, sizeof fbuf));
+        assert(fwr_write(&f, "lab\n", 4) == 4 && !fwr_close(&f));
+        assert(!fwr_checkpoint(&v));
+        assert(!fwr_open(&v, &f, stage, FWR_O_CREATE, 0, fbuf, sizeof fbuf));
+        assert(fwr_write(&f, "kitchen\n", 8) == 8 && !fwr_close(&f));
+        allow(n);
+        done = !fwr_rename(&v, stage, target);
+        assert(done || write_calls == n);
+        mount();
+        assert(!fwr_read(&v, target, 0, out, sizeof out, &got));
+        assert((!done && got == 4 && !memcmp(out, "lab\n", 4)) ||
+               (got == 8 && !memcmp(out, "kitchen\n", 8)));
+    }
+
     /* A cut at each write of a delete leaves the file whole or gone, never under its short name alone. */
     for (int n = 0, done = 0; !done; ++n) {
         static const char name[] = "/very_long_filename_spanning_sectors.txt";
@@ -159,6 +179,6 @@ int main(void)
     assert(present(path) && present("/d151/next.bin") && present("/d299/last.bin"));
     assert(!fwr_unmount(&v));
 
-    puts("PASS fat32-faults: failed writes, cuts in a delete, two names of one file and a tree of 360 directories");
+    puts("PASS fat32-faults: failed writes, cuts in hostname replacement and delete, two names of one file and a tree of 360 directories");
     return 0;
 }
