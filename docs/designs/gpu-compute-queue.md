@@ -268,8 +268,13 @@ Every job is validated before reaching the client ring.
 | Argument bytes within `max_argument_bytes` (and block at most 16 bytes for `GRID_INLINE`) | `GPU_QUEUE_ARGUMENTS` |
 | Optional `not_after_us` kick deadline not yet expired | `GPU_QUEUE_DEADLINE` |
 
-The queue never falls back to CPU execution. Callers interpret three non-OK
-outcomes directly.
+The queue never falls back to CPU execution. The caller decides how to
+handle a missed [dispatch cutoff](scheduler-dispatch.md).
+
+- **`GPU_QUEUE_EXPIRED`.** A direct submission missed its cutoff before
+  publication. A worker can also return this result in an accepted job’s
+  record. Collect that record before reusing its buffers. Neither case
+  produces output.
 
 - **`GPU_QUEUE_REFUSED`.** Nothing reached the GPU and the context remains
   usable. An application may compute the work on the CPU instead.

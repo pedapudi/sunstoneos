@@ -645,7 +645,7 @@ static void peer_entry(void *context)
         struct gpu_queue_context c={peer_queue->generation,peer->client};
         struct gpu_queue_record record;
         int r=gpu_queue_wait(c,&record,1);
-        if (r!=GPU_QUEUE_OK && r!=GPU_QUEUE_TIMEOUT && r!=GPU_QUEUE_FAULT && r!=GPU_QUEUE_REFUSED)
+        if (r!=GPU_QUEUE_OK && r!=GPU_QUEUE_TIMEOUT && r!=GPU_QUEUE_FAULT && r!=GPU_QUEUE_REFUSED && r!=GPU_QUEUE_EXPIRED)
             ss_fail(0x75c);
         ss_progress();
     }
