@@ -443,7 +443,10 @@ above priority 2 starves the console, and one above priority 6 starves the
 watchdog supervisor. When an application task blocks inside a synchronous
 call to a lower-priority device owner, the OS lends the caller's priority
 to the owner. Polling a nonblocking API in a loop gives the owner no
-priority boost. See
+priority boost. CPU priority does not select a GPU context or an NPU
+queue. Use the priority names from each device API. The same number can
+mean high on one device and low on the other. See
+[end-to-end scheduling](designs/scheduler-dispatch.md) and
 [service levels and priority lending](designs/scheduler-realtime.md#priorities).
 
 ### Separating real-time tasks from bulk memory work

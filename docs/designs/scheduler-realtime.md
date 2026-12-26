@@ -6,7 +6,7 @@ core reservations, and sub-tick deadline waits are implemented in
 enable one-shot timers on all eight cores by default. Full physical
 qualification of wake timing under production workloads and hardware idle
 residency remains open.
-[Accelerator dispatch](scheduler-dispatch.md) · [Scheduler status](../status/scheduler.md) · [Latency status](../status/latency.md)
+[End-to-end scheduling](scheduler-dispatch.md) · [Scheduler status](../status/scheduler.md) · [Latency status](../status/latency.md)
 
 ## Priorities
 

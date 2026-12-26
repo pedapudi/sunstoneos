@@ -12,7 +12,8 @@ normally give OS tasks CPU0 and application tasks CPUs 1–5. Explicit
 masks can include CPUs 6 and 7 (Cortex-A76). The scheduler does not use
 capacity weights to place tasks. [Application examples](../application-guide.md#tasks-run-on-the-cores-the-application-selects) ·
 [Build selection](../../cmake/scheduler-partitioned.cmake) ·
-[Scheduler design](../designs/scheduler-partitioned.md) · [Timing budgets](latency.md) ·
+[End-to-end scheduling](../designs/scheduler-dispatch.md) ·
+[CPU queues](../designs/scheduler-partitioned.md) · [Timing budgets](latency.md) ·
 [CPU topology](cpu-topology.md)
 
 Native OS images default to one-shot PPI30 timers on all eight cores.
