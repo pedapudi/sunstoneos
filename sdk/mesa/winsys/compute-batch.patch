@@ -80,7 +80,24 @@
                                            &submit_info,
 --- a/src/imagination/vulkan/pvr_arch_queue.c
 +++ b/src/imagination/vulkan/pvr_arch_queue.c
-@@ -419,6 +419,42 @@
+@@ -121,9 +121,15 @@
+    if (result != VK_SUCCESS)
+       goto err_vk_queue_finish;
+ 
++   /* Rogue exposes two queues. Keep the requested global priority as
++    * the ceiling and lower only the less urgent compute context. */
++   const bool lower = pCreateInfo->queueCount == 2 &&
++                      pCreateInfo->pQueuePriorities[index_in_family] <
++                         pCreateInfo->pQueuePriorities[1 - index_in_family];
+    result = pvr_arch_compute_ctx_create(
+       device,
+-      pvr_winsys_from_vk_queue_priority(global_priority),
++      lower ? PVR_WINSYS_CTX_PRIORITY_LOW
++            : pvr_winsys_from_vk_queue_priority(global_priority),
+       &compute_ctx);
+    if (result != VK_SUCCESS)
+       goto err_transfer_ctx_destroy;
+@@ -419,6 +425,42 @@
     return result;
  }
  
@@ -123,7 +140,7 @@
  static VkResult pvr_process_transfer_cmds(struct pvr_device *device,
                                            struct pvr_queue *queue,
                                            struct pvr_sub_cmd_transfer *sub_cmd)
-@@ -768,7 +804,8 @@
+@@ -768,7 +810,8 @@
  static VkResult pvr_process_cmd_buffer(struct pvr_device *device,
                                         struct pvr_queue *queue,
                                         struct pvr_cmd_buffer *cmd_buffer,
@@ -133,7 +150,7 @@
  {
     VkResult result;
  
-@@ -776,6 +813,14 @@
+@@ -776,6 +819,14 @@
                               sub_cmd,
                               &cmd_buffer->sub_cmds,
                               link) {
@@ -148,7 +165,7 @@
        switch (sub_cmd->type) {
        case PVR_SUB_CMD_TYPE_GRAPHICS: {
           /* If the fragment job utilizes queries, for data integrity
-@@ -842,7 +887,18 @@
+@@ -842,7 +893,18 @@
        }
  
        case PVR_SUB_CMD_TYPE_COMPUTE:
@@ -168,7 +185,7 @@
           break;
  
        case PVR_SUB_CMD_TYPE_TRANSFER: {
-@@ -1051,6 +1107,31 @@
+@@ -1051,6 +1113,31 @@
     return result;
  }
  
@@ -200,7 +217,7 @@
  static VkResult pvr_driver_queue_submit(struct vk_queue *queue,
                                          struct vk_queue_submit *submit)
  {
-@@ -1071,17 +1152,36 @@
+@@ -1071,17 +1158,36 @@
     }
  
     struct pvr_suspended_data suspended_data = {0};
