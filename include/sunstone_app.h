@@ -168,6 +168,11 @@ int ss_worker_watch_disarm(struct ss_worker_watch *, uint32_t token);
 /* Read-only 24 MHz system counter; cached startup grants EL0 access. The
  * serialized read orders diagnostic timestamps around ordinary data loads. */
 uint64_t ss_counter_ticks(void);
+/* Monotonic microseconds for absolute deadlines. */
+static inline uint64_t ss_now_us(void)
+{
+    return ss_counter_ticks() / 24;
+}
 /* Load hint: 1 while the thermal policy is throttling or has failed. */
 int ss_throttled(void);
 /* Why ss_throttled reports a load hint, for failure records. cause bit 0:
@@ -534,14 +539,14 @@ void ss_usb_wait(uint32_t wait_us);
  *     for (;;) {
  *         uint64_t seen = ss_usb_generation();
  *         result = ss_usb_serial_config_result(sequence);
- *         if (result || ss_counter_ticks()/24 >= until_us) break;
+ *         if (result || ss_now_us() >= until_us) break;
  *         ss_usb_wait_since(seen, until_us);
  *     }
  * A timeout leaves pending requests active. */
 uint64_t ss_usb_generation(void);
 void ss_usb_wait_since(uint64_t generation, uint64_t until_us);
 /* Application tasks: wait to an absolute microsecond deadline in the
- * ss_counter_ticks()/24 epoch. A deadline at or before the current time
+ * ss_now_us() epoch. A deadline at or before the current time
  * returns at once; UINT64_MAX waits without one. The main task and workers on
  * CPUs with local deadline timers use a precise timer. An unregistered worker
  * on a CPU without one rounds its timeout up past the deadline to a kernel tick. Wake hints
