@@ -33,6 +33,7 @@ struct ss_usb_mic_period {
 /* Borrow one variable-length period. Return 1 on success, 0 while pending,
  * SS_USB_MIC_LOST on a missed interval, truncated input or FIFO overflow,
  * SS_USB_HOST_FAILED on host failure or -1 on disconnect or error.
+ * Complete packets buffered before a missed interval remain readable.
  * A gap ends the recording because the missing frame count is unknown.
  * After a negative result stop before starting a new recording. */
 #define SS_USB_MIC_LOST (-4)

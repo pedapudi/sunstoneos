@@ -643,19 +643,33 @@ int main(int argc,char **argv)
         for(unsigned k=0;k<10000&&(n.core.devices[0].slot||n.core.announced||n.core.detaching);k++)assert(poll()>=0);
         assert(disables==1&&ss_usb_mic_next(0,&id)==SS_USB_NO_DEVICE&&usb_audio_read(pcm,&ticks)==-1);
         assert(!n.core.isoch.device&&!n.core.isoch.td&&n.core.isoch.free_count==n.core.isoch.fresh);
-        hold_data=0;memset(seen_iso,0,sizeof(seen_iso));
         registers[0x440/4]=1|(1u<<17);event(34,UINT64_C(1)<<24,1,0,0,0);
         for(unsigned k=0;k<18000&&!tuh_mounted(1);++k)assert(poll()>=0);
         assert(ss_usb_mic_start(id.attachment,16000)==-1);
         assert(ss_usb_mic_next(id.attachment,&id)==1&&ss_usb_mic_start(id.attachment,16000)==1);
+        /* One interrupt carries a valid packet, a missed interval and
+         * another packet. The loan must end just before the gap. */
+        struct a733_xhci_isoch *s=&n.core.isoch;
+        for(unsigned k=0;k<1000&&!s->count;++k){assert(poll()>=0);os_usb_service_dispatch();}
+        assert(mic_alt==1&&mic_rate==16000&&s->count>=3&&!s->done);
+        const struct a733_xhci_device *d=&n.core.devices[s->device-1];
+        const struct a733_xhci_endpoint *e=&d->endpoints[s->endpoint];
+        for(unsigned i=0;i<3;++i){
+            const struct a733_xhci_isoch_td *td=&s->td[(s->head+i)%s->depth];
+            uint8_t *p=dma+A733_XHCI_DATA_OFFSET+td->buffer*A733_XHCI_ISOCH_PACKET;
+            for(unsigned j=0;j<32;++j)p[j]=(uint8_t)(0x81+i+j);
+            event(32,td->trb,i==1?4:13,e->packet-32,e->number,d->slot);
+        }
         struct ss_usb_mic_period period;
         r=0;
         for(unsigned k=0;k<1000&&!r;++k){
             assert(poll()>=0);os_usb_service_dispatch();r=ss_usb_mic_read(&period);
         }
-        assert(r==1&&period.frames&&!period.first_frame&&period.samples[0]==(int16_t)0x8281);
+        assert(r==1&&period.frames==16&&!period.first_frame&&period.samples[0]==(int16_t)0x8281);
         assert(period.ticks&&period.ticks<=ss_counter_ticks()&&ss_usb_mic_release()==1);
-        puts("PASS UAC1 16 kHz capture, interval loss, drain, restart, removal during DMA and capture after reconnect");
+        os_usb_service_dispatch();
+        assert(ss_usb_mic_read(&period)==SS_USB_MIC_LOST&&!s->requested);
+        puts("PASS UAC1 16 kHz capture, drain, restart, removal during DMA and PCM before a gap after reconnect");
         return 0;
     }
     if(fixture_class==1){

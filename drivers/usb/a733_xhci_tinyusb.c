@@ -1135,21 +1135,28 @@ bool hcd_setup_send(uint8_t port,uint8_t address,const uint8_t setup[8])
 static void audio_poll(void)
 {
     struct a733_xhci *x=&host->core;
-    if(!audio.buffer||!x->isoch.done||!generic_at(audio.address)||tuh_task_event_ready())return;
+    if(!audio.buffer||!generic_at(audio.address)||tuh_task_event_ready())return;
     while(x->isoch.done){
         const uint8_t *data;unsigned bytes;uint64_t token;
         int got=a733_xhci_isoch_acquire(x,audio.address,audio.ep,&data,&bytes,&token);
         if(got<0){lost();return;}
         if(!got)break;
         if(bytes>audio.bytes){lost();return;}
-        if(!audio.draining)memcpy(audio.buffer,data,bytes);
+        /* A later TD in this interrupt may have failed. Deliver the
+         * contiguous prefix and keep post-gap packets out of the FIFO. */
+        bool deliver=!audio.draining&&audio.losses==x->isoch.acquired_losses;
+        if(deliver)memcpy(audio.buffer,data,bytes);
         if(!a733_xhci_isoch_release(x,audio.address,audio.ep,token)){lost();return;}
-        if(audio.draining)continue;
+        if(!deliver)continue;
         audio.buffer=NULL;
         hcd_event_xfer_complete(audio.address,audio.ep,bytes,XFER_RESULT_SUCCESS,false);
-        break;
+        return;
     }
-    if(audio.losses!=x->isoch.dropped+x->isoch.overruns)usb_audio_lost();
+    if(!audio.draining&&audio.losses!=x->isoch.dropped+x->isoch.overruns){
+        usb_audio_lost();
+        audio.draining=true;
+        if(a733_xhci_isoch_pause(x,audio.address,audio.ep)<0)lost();
+    }
 }
 
 /* Keep the alternate active while the controller finishes scheduled TDs.

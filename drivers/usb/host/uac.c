@@ -79,7 +79,10 @@ void tuh_audio_capture_cb(uint8_t index, uint8_t stream, uint16_t bytes)
      * Neither may appear to the reader as a continuous recording. */
     if (bytes) mic.ticks = ss_counter_ticks();
     mic.unread += bytes / sizeof(int16_t);
-    mic.loss = bytes % sizeof(int16_t) || mic.unread > USB_AUDIO_FRAMES;
+    if (bytes % sizeof(int16_t) || mic.unread > USB_AUDIO_FRAMES) {
+        mic.unread = 0;
+        mic.loss = true;
+    }
 }
 
 int usb_audio_read(int16_t samples[USB_AUDIO_FRAMES], uint64_t *ticks)
@@ -87,8 +90,8 @@ int usb_audio_read(int16_t samples[USB_AUDIO_FRAMES], uint64_t *ticks)
     if (!samples || !ticks) return -1;
     if (mic.state == STARTING) return 0;
     if (mic.state != RUNNING) return -1;
-    if (mic.loss) return USB_AUDIO_LOST;
-    if (!mic.unread) return 0;
+    /* A missed interval leaves the preceding complete packets intact. */
+    if (!mic.unread) return mic.loss ? USB_AUDIO_LOST : 0;
     unsigned n = tuh_audio_read(mic.index, mic.stream, samples, mic.unread);
     if (n != mic.unread) return USB_AUDIO_LOST;
     mic.unread = 0;
