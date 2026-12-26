@@ -465,8 +465,10 @@ static int run_job(uint64_t now, int draining)
     if (!j) {
         if (draining || (vk.running && !is_compute(vk.running))) return 0;
         for (j = vk.jobs; j; j = j->next)
-            if (!j->dispatch_pending && (!vk.running || is_compute(j)) && ready(j) && !earlier_on_queue(j)) break;
-        if (!j) return 0;
+            if (!j->dispatch_pending && ready(j) && !earlier_on_queue(j)) break;
+        /* Drain active compute for the first eligible draw or transfer.
+         * Letting later compute pass it could keep the device busy forever. */
+        if (!j || (vk.running && !is_compute(j))) return 0;
         j->running_next = vk.running;
         vk.running = j;
         if (j->target && !j->kicked_pair && !prepare_timelines(j)) return lost();
