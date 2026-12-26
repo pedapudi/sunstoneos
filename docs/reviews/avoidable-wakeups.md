@@ -101,8 +101,11 @@ the scope only if a workload shows repeated useless resumes.
 
 The [native build](../../cmake/sunstone-os-core.cmake) uses CPU0's one-shot
 timer by default. The [older board comparison](../status/latency.md#cpu0-one-shot-timer-wakes)
-counted 11–13 timer interrupts per quiet 100 ms. It cannot attribute those
-interrupts to today's tasks. Idle work requests already coalesce. The
+counted 11–13 timer interrupts per quiet 100 ms. Two [matched quiet intervals](../evidence/thermal-owner-events.jsonl)
+on 3-1 had four thermal waits each alongside 11 and 9 CPU0 timer interrupts
+(`1798325008263144670-26bd6198` and `1798325296111201636-d261f5a1`).
+This fits the 25 ms sample period. A timer interrupt can serve several tasks.
+Idle work requests already coalesce. The
 [scheduler](../../kernel/scheduler/freertos.c) (971, 3981) retries slot
 growth after a tick only during competing allocations.
 

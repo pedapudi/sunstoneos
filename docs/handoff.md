@@ -16,7 +16,9 @@ frame for prediction. The encoder
 also closed a 36-frame VGA H.264 stream and reopened for JPEG on one boot.
 The JPEG matched the standalone output.
 [G2D](status/display-g2d.md) copied a 1080p rectangle from a 1440p source
-without disturbing the destination padding. Image quality, external timing
+without disturbing the destination padding. It also scaled a saved NV12
+frame with unequal plane strides. G2D and the JPEG encoder can share
+one VGA input allocation. Image quality, external timing
 and fault recovery still need work.
 
 [Accelerator dispatch](designs/scheduler-dispatch.md) uses absolute microseconds.
@@ -93,7 +95,9 @@ Keep `SUNSTONE_RADIO=ON` for the shared stack. Use a CDC ECM adapter,
 check its address with `net`, reconnect that adapter and verify DHCP and
 a fresh SSH command. On Wi-Fi, verify that a failed saved profile yields
 to another visible network. Both paths have host coverage only for these
-recovery cases. The [inventory](hardware.md#subsystem-expansion) links the issues.
+recovery cases. In a separate host check, losing the connection before
+SFTP close preserved the old file and released the writer. Verify a fresh
+SSH command after address renewal. The [inventory](hardware.md#subsystem-expansion) links the issues.
 
 ## Host checks awaiting hardware
 
@@ -104,9 +108,9 @@ recovery cases. The [inventory](hardware.md#subsystem-expansion) links the issue
   Destroy those contexts before closing the primary. NPU shutdown reaps
   only jobs the device queue accepted. Exercise these paths on hardware.
 - HDMI checks for disconnect after a page flip latches. Keep both frames
-  alive until shutdown succeeds. G2D can convert NV12 with independent
-  strides. [ISP0](camera-isp0.md) checks reset and parameter readiness,
-  but a safe buffer release after replay remains open.
+  alive until shutdown succeeds. [ISP0](camera-isp0.md) distinguishes reset
+  failure from missing parameter feedback in the host model. Prove both
+  memory paths have stopped before connecting replay to the camera owner.
 - NVMe rejects stale queued requests after reopen. Test with an endpoint.
   [Boot trials](boot-slots.md#try-a-candidate-on-a-working-image) run on offline images only.
   The installed loader rejects pending headers. A software reset
@@ -126,7 +130,9 @@ keys while changing modifiers. The [USB file reader](../sdk/usb-file/usb_file.h)
 can locate a single primary FAT32 partition on a 512-byte device. Test removal
 during a read and replacement on the same port. When one interrupt covers several MJPEG
 frames, the host model drops only the frame with a missing packet.
-It replaces a keyboard that reconnects before the next hub status read.
+A refused periodic endpoint allows a smaller camera mode or leaves the
+microphone idle while a sibling keyboard continues.
+The host model replaces a keyboard that reconnects before the next hub status read.
 Test rapid reattachment and disconnect with borrowed buffers on hardware.
 Test CAM2 and the OV5640 when available.
 Verify [I2S](i2s.md) clocks at the pins. Reopening mSBC capture clears
@@ -171,9 +177,9 @@ On a new build, `info diag/boot-timeline` can identify the running slot
 and generation when the loader supplies them. It also reports main entry
 and result publication. Neither confirms application health. The [boot timeline](designs/card-boot.md#the-boot-timeline-records-each-handover)
 can report a retained worker failure after autonomous restart. Test this
-on hardware. Offline trials verify fallback payloads and rollback plans
-bind the fallback header. Automatic rollback still needs a persistent
-record of the attempted slot and generation.
+on hardware. The offline model consumes a one-shot request and binds
+confirmation to the slot, generation and attempt. The installed system
+still needs that handoff and a persistent record for autonomous rollback.
 On 3-1 the [USB hub](status/usb.md) `17ef:103a` draws power from the board.
 It has no external supply despite reporting self power. The [USB2 budget](usb2-host.md#bus-powered-hubs-stay-within-the-upstream-current-budget)
 covers its 100 mA controller and four external sockets. Port 3 admitted the

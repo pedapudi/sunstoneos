@@ -81,9 +81,9 @@ does not change the qualification requirements for onboard hardware.
 - [Waiting on multiple devices](https://github.com/pedapudi/sunstoneos/issues/22).
   A [caller-owned set](../include/sunstone_wait.h) combines USB, UART and GPIO
   events against one deadline. Verify CAN adapter wakeups on a physical bus.
-- [Image buffers](https://github.com/pedapudi/sunstoneos/issues/23). Pass a
-  decoded JPEG frame to G2D with its layout and valid ranges. Hold the buffer
-  until both engines have finished using it.
+- [Image buffers](https://github.com/pedapudi/sunstoneos/issues/23). G2D reads
+  decoded JPEG output and can [share NV12 input with the encoder](status/video.md).
+  Verify that a delayed reader prevents reuse after a fault.
 - [Continuous PCM](https://github.com/pedapudi/sunstoneos/issues/24).
   Applications can [borrow capture and playback periods](../include/sunstone_audio_stream.h).
   Verify continuity and restart with an external source or sink.

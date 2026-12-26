@@ -8,8 +8,13 @@ Existing board evidence proves five-channel polling, factory calibration, 608 s 
 
 Before running new protection images, diff the driver's complete startup, threshold, IRQ acknowledgement, and disable sequences against pinned Linux `sunxi_thermal.c` and A733 manual sections 7.1.6 and 7.1.8 under the 26 MHz normalized reference route. Two focused protection tests remain open.
 
-1. **Hardware IRQ71 alarm delivery.** Program a hardware alarm threshold below cool board temperature so IRQ71 fires without heating the SoC. Verify handler masking, owner wakeup, status acknowledgement distinguishing alarm, critical, and data-ready bits, and rearm only after the interrupt is inactive.
-2. **Reviewed critical-trip shutdown.** Build a test image with a reviewed `SUNSTONE_THERMAL_TEST_CRITICAL_MC` below observed operating temperature to prove bounded submission refusal, worker exit, secondary CPU `OFF`, accelerator drain/OFF acceptance from GPU and NPU owners, and clean FEL return under host-armed WDT0 and RTC breadcrumbs. A watchdog reset or retained uncertainty fails the protection case.
+### One alarm without heating the processor
+
+Program a hardware alarm threshold below cool board temperature so IRQ71 fires without heating the SoC. Capture the active threshold, enable mask, raw sample and pending status together before clearing any flags. Check the sensor comparator and the distributor pending bit separately. Verify handler masking, owner wakeup, status acknowledgement distinguishing alarm, critical, and data-ready bits, and rearm only after the interrupt is inactive.
+
+### Reviewed critical-trip shutdown
+
+Build a test image with a reviewed `SUNSTONE_THERMAL_TEST_CRITICAL_MC` below observed operating temperature to prove bounded submission refusal, worker exit, secondary CPU `OFF`, accelerator drain/OFF acceptance from GPU and NPU owners, and clean FEL return under host-armed WDT0 and RTC breadcrumbs. A watchdog reset or retained uncertainty fails the protection case.
 
 ## Qualify existing top points and transitions after lifecycle acceptance
 

@@ -35,8 +35,10 @@ clock retirement before it authorizes sensor shutdown.
 
 ## Open work
 
-1. Qualify physical sensor accuracy and GIC INTID 71 alarm delivery, then
-   demonstrate bounded workload retirement and board return using a reviewed
+1. Qualify physical sensor accuracy and GIC INTID 71 alarm delivery.
+   First establish whether the sensor asserts its hot status while the
+   sample exceeds the programmed limit ([alarm evidence](../evidence/thermal-owner-events.jsonl)).
+   Then demonstrate bounded workload retirement and board return using a reviewed
    lower `SUNSTONE_THERMAL_TEST_CRITICAL_MC` trip. Floor transitions, thermal
    equilibrium, and production trips remain open.
 2. Verify safe fault retirement and recovery under concurrent application load,

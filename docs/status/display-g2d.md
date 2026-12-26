@@ -99,9 +99,11 @@ rejected an incomplete JPEG in 529.333 µs before submission without modifying
 either guarded surface, and all 60 valid frames passed across two decoder
 sessions at 32.95 frames/s including checks and restart
 ([record](../evidence/display-g2d.jsonl) `1797925536772434134-8b7f96a0`).
-Additional scale ratios and sustained live input need qualification. Host tests cover [NV12 input](../g2d-os.md#source-format-and-the-job),
-including unequal pitches and overlap rejection. Its pixels still need a board
-comparison. YUV rotation remains unsupported.
+Port 3-1 scaled a [recorded NV12 frame](../g2d-os.md#nv12-replay-with-independent-strides)
+with unequal plane strides. All 480 × 270 pixels matched and the borders
+remained intact ([record](../evidence/display-g2d.jsonl) `1798323248562920691-4a0007ea`).
+Additional scale ratios and sustained live input need qualification.
+YUV rotation remains unsupported.
 
 ## Evidence
 
