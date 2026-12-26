@@ -4,6 +4,7 @@
 #include "a733_admission_refusal.h"
 #include "dma-open.h"
 #include "os-boot.h"
+#include "boot-timeline.h"
 int os_boot_prepare(const struct a733_smp_contract *);
 #include "irq_table.h"
 #include "a733_cpu_continue.h"
@@ -196,9 +197,12 @@ void a733_smp_boot(void)
     uint64_t *out=(uint64_t *)&admission;
     for(unsigned i=0;i<sizeof(admission)/8;++i)out[i]=in[i];
     barrier();
+    uint64_t retained_stop=0;
     if(admission.magic==A733_OS_CONTRACT_MAGIC){
         /* The boot keeps the card gate's boot-loop times in TAG (include/a733_card_fel_gate.h). */
         const uint32_t tag=read32(SUNSTONE_CRUMB_RTC+SUNSTONE_CRUMB_TAG);
+        if(admission.boot_source==A733_BOOT_SOURCE_CARD)
+            retained_stop=board_read_retained_stop(tag,(const volatile uint32_t *)(uintptr_t)SUNSTONE_CRUMB_RTC);
         sunstone_crumb_el3_start_tag(tag>>25==A733_CARD_LOOP_MAGIC>>1?tag:
             SUNSTONE_CRUMB_TAG_MAGIC<<16|(uint32_t)(admission.epoch&0xffff));
         sunstone_crumb_el3(SUNSTONE_CRUMB_EL3_ENTRY,0);
@@ -227,8 +231,7 @@ void a733_smp_boot(void)
     if(!os_boot_prepare(&admission))a733_smp_stop(3,0x30c);
     extern int board_identity_prepare(uint64_t);
     if(!board_identity_prepare(admission.startup_deadline))a733_smp_stop(3,0x30a);
-    extern int board_dram_restore_prepare(uint64_t,uint64_t);
-    if(!board_dram_restore_prepare(admission.boot_source,admission.startup_deadline))a733_smp_stop(3,0x30d);
+    if(!board_dram_restore_prepare(admission.boot_source,admission.startup_deadline,retained_stop))a733_smp_stop(3,0x30d);
     /* The runner wrote the bench volume over FEL: clean it to DRAM before any core maps it. */
     if(admission.volume_bytes&&
        a733_cpu_coherence_publish(admission.volume_base,admission.volume_bytes,admission.startup_deadline)!=1)

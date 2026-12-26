@@ -25,7 +25,7 @@ static uint64_t sram_read64(uintptr_t addr)
     return a733_mmio_read32(addr) | (uint64_t)a733_mmio_read32(addr + 4u) << 32;
 }
 
-int board_dram_restore_prepare(uint64_t boot_source, uint64_t deadline)
+int board_dram_restore_prepare(uint64_t boot_source, uint64_t deadline, uint64_t retained_stop)
 {
     if (attempted) return 0;
     attempted = 1;
@@ -60,6 +60,11 @@ int board_dram_restore_prepare(uint64_t boot_source, uint64_t deadline)
             stg2[6] == result->generation && stg2[14] == result->epoch) {
             tl->slot = stg2[5];
             tl->generation = result->generation;
+            /* Stage 2 saved the gate record in reserved1[22]. A forced
+             * boot-once can inherit loop history from an older reset. */
+            const uint64_t cold = A733_CARD_FEL_STAGE << 16 | A733_CARD_FEL_RECORD_COLD;
+            if ((stg2[46] & ~UINT64_C(0xff)) == cold)
+                tl->retained_stop = retained_stop;
             tl->stage2_start_ticks = stg2[8];
             tl->stage2_handoff_ticks = stg2[9];
             tl->sd_timing = stg2[40];

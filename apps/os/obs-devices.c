@@ -464,6 +464,19 @@ static int read_dram_restore(void *ctx, struct os_obs_output *out)
 extern int board_boot_timeline(struct a733_boot_timeline *out) __attribute__((weak));
 static const char *const boot_timeline_sd_modes[] = { "ds", "hs", "sdr50", "sdr104", "unknown" };
 static const char *const boot_slots[] = { "A", "B" };
+/* board_resident_stop_record uses one-based task numbers. A retained
+ * application task may belong to an image other than the one running. */
+static const char *const stop_tasks[] = {
+    "none", "pmic", "usb0", "typec", "power", "usb2", "application",
+#define STOP_TASK(NAME, name, window, service, with) name,
+    OS_SUPERVISED_ROWS(STOP_TASK)
+#undef STOP_TASK
+};
+enum { STOP_WORKER_OVERDUE = 8 };
+static const char *const stop_reasons[] = {
+    "unspecified", "wait-failed", "wake-overdue", "no-first-report", "progress-overdue",
+    "core-fault", "watchdog-reload-failed", "reset-policy-failed", [STOP_WORKER_OVERDUE]="worker-overdue"
+};
 static const struct ss_obs_field boot_timeline_fields[] = {
     U("gate_ticks", "ticks", "CNTPCT at FEL recovery gate cold path"),
     U("dram_enter_ticks", "ticks", "CNTPCT at boot0 init_DRAM hook entry"),
@@ -480,7 +493,11 @@ static const struct ss_obs_field boot_timeline_fields[] = {
     E("slot", boot_slots, "Card slot entered by stage 2"),
     U("generation", "", "Generation of the running card image"),
     U("app_main_ticks", "ticks", "CNTPCT when the launcher called application main"),
-    B("app_finished", "Application published a result through ss_finish")
+    B("app_finished", "Application published a result through ss_finish"),
+    E("retained_stop", stop_reasons, "Supervisor refusal retained by the RTC across a card restart"),
+    E("retained_task", stop_tasks, "Task named by the retained supervisor record"),
+    U("retained_age_ms", "ms", "Age at the refusal, saturated at 16777215 ms"),
+    U("retained_worker_token", "", "Overdue worker registration in the earlier boot")
 };
 static struct ss_obs_writer boot_timeline_row;
 
@@ -493,6 +510,11 @@ static int read_boot_timeline(void *ctx, struct os_obs_output *out)
     /* Acquire completion first so a finished sample includes the earlier main entry. */
     const bool finished = os_application_finished();
     const uint64_t main_ticks = os_application_main_ticks();
+    const unsigned reason = tl.retained_stop >> 60, task = tl.retained_stop >> 56 & 15;
+    const uint32_t token = (uint32_t)tl.retained_stop;
+    const bool worker = reason == STOP_WORKER_OVERDUE;
+    const bool valid = worker ? task == OS_TASK_APPLICATION + 1 && token :
+        reason && reason < COUNT(stop_reasons) && task < COUNT(stop_tasks) && (reason <= 4) == (task != 0);
     const uint64_t sd_mode = tl.sd_timing < COUNT(boot_timeline_sd_modes) - 1u
         ? tl.sd_timing : COUNT(boot_timeline_sd_modes) - 1u;
     out->row->ticks = ss_counter_ticks();
@@ -513,7 +535,10 @@ static int read_boot_timeline(void *ctx, struct os_obs_output *out)
         MAYBE(tl.generation, tl.slot),
         MAYBE(tl.generation, tl.generation),
         MAYBE(main_ticks, main_ticks),
-        {.present=main_ticks!=0, .as.boolean=finished}
+        {.present=main_ticks!=0, .as.boolean=finished},
+        MAYBE(valid, reason), MAYBE(valid && task, task),
+        MAYBE(valid && task, tl.retained_stop >> 32 & 0xffffffu),
+        MAYBE(valid && worker, token)
     };
     for (size_t i = 0; i < COUNT(values); ++i) {
         int r = os_obs_set(out, i, values[i]);

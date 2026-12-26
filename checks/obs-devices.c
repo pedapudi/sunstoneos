@@ -211,9 +211,9 @@ static void thermal_observations(void)
     assert(field(path,"step_us").value==12000);
 }
 
-static void device_row(const char *path, const char *expected)
+static void view_row(const char *command, const char *path, const char *expected)
 {
-    struct os_obs_view *v=os_obs_view_open("lsdev",path);
+    struct os_obs_view *v=os_obs_view_open(command,path);
     assert(v);
     os_obs_view_begin(v);
     const char *line;
@@ -225,6 +225,11 @@ static void device_row(const char *path, const char *expected)
     }
     assert(rc==0 && found==1);
     os_obs_view_close(v);
+}
+
+static void device_row(const char *path, const char *expected)
+{
+    view_row("lsdev",path,expected);
 }
 
 int main(void)
@@ -333,5 +338,20 @@ int main(void)
     assert(field("diag/boot-timeline","slot").present && field("diag/boot-timeline","slot").value==0);
     boot_timeline_fixture.sd_timing=9u;
     assert(field("diag/boot-timeline","sd_mode").value==4u); /* "unknown" */
+    /* The four words of the stalled worker on 3-1, with a modeled gate timestamp. */
+    uint32_t rtc[] = {
+        [SUNSTONE_CRUMB_FAULT/4]=0xfa0b0400, [SUNSTONE_CRUMB_ESR/4]=0x53541000,
+        [SUNSTONE_CRUMB_ELR/4]=0x86000201, [SUNSTONE_CRUMB_FAR/4]=2
+    };
+    assert(!board_read_retained_stop(0x5c0d0801,rtc)); /* Bench tag. */
+    assert(!board_read_retained_stop(0xb1000001,rtc)); /* Held in FEL. */
+    boot_timeline_fixture.retained_stop=board_read_retained_stop(0xb0000001,rtc);
+    memset(rtc,0,sizeof rtc); /* The OS clears the RTC words before the shell starts. */
+    view_row("info","diag/boot-timeline","retained_stop=worker-overdue retained_task=application "
+             "retained_age_ms=513 ms retained_worker_token=2");
+    boot_timeline_fixture.retained_stop=UINT64_C(0x8600020100000000); /* Missing token. */
+    assert(!field("diag/boot-timeline","retained_stop").present);
+    boot_timeline_fixture.retained_stop=UINT64_C(0x4900020100000002); /* FAR holds radio state. */
+    assert(!field("diag/boot-timeline","retained_worker_token").present);
     return 0;
 }
