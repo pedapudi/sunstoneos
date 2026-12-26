@@ -80,4 +80,4 @@ The historical returning recognition build used
 [apps/os/NORMAL-RETURN.md](../../apps/os/NORMAL-RETURN.md) with
 `-DSUNSTONE_A733_OS_GPU_LINEAR=ON` and `-DSUNSTONE_A733_OS_MODEL_DIR=MODEL_DIRECTORY`.
 In current OS builds, the compute queue is linked by default (`SUNSTONE_GPU=ON`),
-and bench images return to FEL via `tools/dev-run.py` and the OS quiesce path.
+and bench images return to FEL via `tools/board.py` and the OS quiesce path.

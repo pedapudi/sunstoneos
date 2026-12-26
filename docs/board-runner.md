@@ -6,10 +6,8 @@ checks (`board.py check`) and submit frozen jobs without opening USB. The
 coordinator runs the queue daemon (`board.py serve`), which runs at most one
 job per port (`3-1` and `3-3` concurrently) under each port's `board_lock`.
 
-`tools/dev-run.py` wraps `board.py` for compatibility (`cpu-return`,
-`gpu-return`, `npu`, `rail-helper` and `usb-class`). `tools/board_readme.py
---manifest BUILD_MANIFEST --image IMAGE_ELF` generates a run README from a
-build manifest. Examples below abbreviate the runner command as `$board`.
+`tools/board_readme.py --manifest BUILD_MANIFEST --image IMAGE_ELF` generates
+a run README from a build manifest. Examples below abbreviate the runner command as `$board`.
 
 ```sh
 board="$HOME/.cache/sunstoneos/venv/bin/python3 -B tools/board.py"
@@ -150,8 +148,20 @@ into the queue or bench volume archive.
 
 ## Launch an OS image on the bench
 
-`board.py check --state FILE` builds the identical launch plan offline that the
-runner builds under `board_lock` (`tools/board_images.py` `bench_plan`).
+Use `check` with captured board words to prepare an OS image without opening
+USB. The following example uses the hello-compute decoder and its default
+1 MiB input. Supply the same image, kind and decoder options to `submit`.
+
+```sh
+$board check BUILD/sunstone-a733-os-hello.elf --kind cpu-return \
+  --decode-application --state "$HOME/.cache/sunstoneos/board-words.json" \
+  --evidence DIR
+```
+
+For a different application, select its ELF and kind explicitly. Repeated
+`--input` options replace the decoder's default inputs in command-line order.
+The offline check and the locked runner use the same upload plan
+(`tools/board_images.py` `bench_plan`).
 
 | Address | Upload | Notes |
 | --- | --- | --- |
@@ -214,11 +224,13 @@ logs `daemon-reexec`.
 
 ### The recorded board words
 
-Offline `board.py check` reads live-state words (CPU/thermal/clock registers,
+For OS images, pass `--state FILE` to `board.py check`. The runner records
+CPU, thermal and clock registers,
 PF bank `0x02000040`/`48`/`70`, PL bank `0x07025340`/`48`, and NPU gates/PCK4
-`0x070101ac`, `0x020025c0`, `0x020025e0`, `0x07064000`, `0x07064008`) from
-`--state FILE` or `~/.cache/sunstoneos/board-words.json` (refreshed after
-returning runs and valid ON NPU admissions, validated by `board_state.state_check`).
+`0x070101ac`, `0x020025c0`, `0x020025e0`, `0x07064000`, `0x07064008`
+in `~/.cache/sunstoneos/board-words.json`. The runner refreshes the file after
+returning runs and when the NPU passes admission with its domain on.
+The offline check validates the recorded values with `board_state.state_check`.
 
 ## Board runs keep their timing while the gate runs
 

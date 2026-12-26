@@ -11,9 +11,8 @@ verdict   decode a returned record against the contract that started it and
           give a pass, fail or incomplete verdict with a result for every
           physical range the run was meant to test.
 
-execute() performs one run through the transaction and wait_return callbacks
-of tools/a733-returning-host.py. The caller holds the port lock and checks
-current device state; no command here opens a USB device.
+execute() uses the caller's transaction and wait_return callbacks. The caller
+holds the port lock and checks current device state. No command here opens USB.
 """
 import argparse
 import ctypes

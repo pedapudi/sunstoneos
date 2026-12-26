@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Compatibility utilities for historical returning hosts; tools/board.py owns launches."""
-import importlib.util,sys
+"""Failure retention and evidence paths for returning probes."""
+import importlib.util
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 def module(name,path):
@@ -29,11 +29,3 @@ def retain_failure(base,record,save,quarantine,error,hold=None):
   try:base.stop_after_failure(record,save,quarantine,error,hold=hold_once)
   finally:
    if not record.get('launch_attempted'):hold_once()
-
-def run(args, **callbacks):
- """Compatibility launch entry; the board runner owns admission and transport."""
- sys.path.insert(0,str(ROOT/'tools'))
- import board
- profile=callbacks.get('profile','')
- kind='npu' if 'npu' in profile.lower() else 'gpu-return' if 'gpu' in profile.lower() else 'cpu-return'
- raise SystemExit(board.legacy_run(args,kind))

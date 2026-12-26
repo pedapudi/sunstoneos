@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 """Host side of hello-compute: its control input, expected result and decoder.
 
-tools/dev-run.py uses this module as the result decoder of the hello-compute
-CPU-return control image. decode() reads the 16-byte result that ss_finish
-returns (apps/hello-compute/main.c), expected() computes the same result on
-the host, and inputs() supplies the input, /input/data, when the command line
-names none (--decode-application).
+With --decode-application, tools/board.py loads this module for hello-compute.
+decode() reads the 16-byte result from ss_finish in apps/hello-compute/main.c.
+expected() computes the same result on the host. If the command line names
+no inputs, inputs() supplies /input/data.
 """
 import hashlib
 import struct

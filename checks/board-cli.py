@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check development-command routing, offline preparation and retained rail validation."""
+"""Check offline board admission, application inputs and rail reports."""
 import argparse
 import contextlib
 import io
@@ -9,6 +9,7 @@ from pathlib import Path
 import sys
 import types
 from unittest.mock import patch
+CHECK_INPUTS = ['tools/board.py', 'tools/board_state.py', 'tools/board_images.py', 'apps/hello-compute/host.py']
 GATE_RUNS = [['--out', '{output}', '--image', '{elf:card-profile}']]
 
 if not __debug__:
@@ -69,58 +70,28 @@ def helper_cases():
         assert r['supply'] and r['outcome'], (name, r)
     passed('rail-helper-report')
 
-def routing(out):
-    for kind in ('cpu-return', 'gpu-return', 'npu', 'rail-helper'):
-        with patch.object(board, 'main', return_value=7) as launch:
-            result = board.development([kind, '--port', '3-3', '--evidence', str(out/kind)])
-        assert result == 7
-        command = launch.call_args.args[0]
-        assert command[0] == 'run' and command[command.index('--kind')+1] == kind
-        assert command[command.index('--port')+1] == '3-3'
-    passed('existing-subcommands-use-board-runner')
-    with patch.object(board, 'main', return_value=0) as launch:
-        board.development(['cpu-return', '--state', str(out/'captured.json'),
-                           '--input', 'first.bin', '--input', 'second.bin', '--decoder', 'decoder.py'])
-    command = launch.call_args.args[0]
-    assert command[0] == 'check'
-    assert [command[i+1] for i,v in enumerate(command) if v == '--input'] == ['first.bin','second.bin']
-    passed('captured-state-stays-offline')
-    wrapper = board.images.load('checked_development_wrapper', ROOT/'tools/dev-run.py')
-    with patch.object(board, 'development', return_value=9) as dispatch:
-        assert wrapper.main(['npu','--image','image.elf']) == 9
-        assert dispatch.call_args.args[0] == ['npu','--image','image.elf']
-    passed('thin-wrapper-preserves-arguments-and-exit-status')
-    for operation in ('run-launch-survey.py',):
-        script = board.images.load('legacy_'+operation.replace('-', '_'), ROOT/'tools'/operation)
-        import types
-        args=types.SimpleNamespace(build=out, bundle=out, fel=out/'fel', evidence=out/'legacy')
-        with patch.object(board, 'legacy_run', return_value=4) as dispatch:
-            assert script.run(args) == 4 and dispatch.call_count == 1
-    passed('legacy-probe-launches-route-through-admission')
-
 
 def offline(out):
     words = board.images.offline_words()
     assert words, 'The state check needs recorded board words.'
-    captured=out/'captured.json';captured.write_text(json.dumps({'words':words}))
-    with patch.object(board, 'Live', side_effect=AssertionError('Offline preparation touched USB')), contextlib.redirect_stdout(io.StringIO()):
-        assert board.development(['cpu-return','--image',str(IMAGE),'--state',str(captured),
-                                  '--evidence',str(out/'offline'),'--queue',str(out/'private-queue')]) == 0
-    report=json.loads((out/'offline/admission.json').read_text())
-    assert report['admitted'] and report['physical_access'] is False
-    # The application's own inputs() supplies its 1 MiB input, staged under the name the image opens.
-    staged, = (out/'offline/input-0').iterdir()
-    assert staged.stat().st_size == 1048576
-    bad=dict(words);bad[hex(0x8871000)]=0
-    captured.write_text(json.dumps({'words':bad}))
-    try:
-        with patch.object(board, 'Live', side_effect=AssertionError('Offline refusal touched USB')), contextlib.redirect_stdout(io.StringIO()):
-            board.development(['cpu-return','--image',str(IMAGE),'--state',str(captured),
-                               '--evidence',str(out/'unsafe'),'--queue',str(out/'private-queue')])
-    except ValueError as error:
-        assert 'CPU-L PLL/mux' in str(error)
-    else:
-        raise AssertionError('Unsafe captured state admitted')
+    captured = out/'captured.json'
+    captured.write_text(json.dumps({'words': words}))
+    command = ['--queue', str(out/'private-queue'), 'check', str(IMAGE), '--kind', 'cpu-return',
+               '--decode-application', '--state', str(captured)]
+    with patch.object(board, 'run_image', side_effect=AssertionError('Offline check reached a live run')), \
+            contextlib.redirect_stdout(io.StringIO()):
+        assert board.main([*command, '--evidence', str(out/'offline')]) == 0
+        report = json.loads((out/'offline/admission.json').read_text())
+        assert report['admitted'] and report['physical_access'] is False
+        assert (out/'offline/input-0/data').stat().st_size == 1048576
+        words[hex(0x8871000)] = 0
+        captured.write_text(json.dumps({'words': words}))
+        try:
+            board.main([*command, '--evidence', str(out/'unsafe')])
+        except ValueError as error:
+            assert 'CPU-L PLL/mux' in str(error)
+        else:
+            raise AssertionError('Unsafe captured state admitted')
     passed('real-preparation-and-unsafe-clock-refusal-stay-offline')
 
 
@@ -132,15 +103,14 @@ def queued_decoder(out):
     decoder.write_text('from pathlib import Path\ndef inputs():\n'
                        '    return {"data": (Path(__file__).parent/"input.bin").read_bytes()}\n'
                        'def decode(payload):\n    return payload\n')
-    import argparse
-    parser=argparse.ArgumentParser()
+    parser = argparse.ArgumentParser()
     board.run_options(parser, submit=True)
-    args=parser.parse_args([str(IMAGE),'--kind','cpu-return','--port','3-1',
-                           '--decode-application','--decoder',str(decoder),
-                           '--reference','docs/board-runner.md#submit-a-frozen-image-and-hypothesis'])
-    args.worker='compatibility';args.hypothesis='Frozen decoder inputs retain submission bytes'
-    job=board.Queue(out/'queue').submit(args)
-    options=job['options']
+    parser.set_defaults(worker='board-cli', hypothesis='Submitted inputs keep their names, order and bytes')
+    common = [str(IMAGE), '--kind', 'cpu-return', '--port', '3-1',
+              '--reference', 'docs/board-runner.md#submit-a-frozen-image-and-hypothesis']
+    args = parser.parse_args([*common, '--decode-application', '--decoder', str(decoder)])
+    queue = board.Queue(out/'queue')
+    options = queue.submit(args)['options']
     # The declared name is the input's name under /input.
     assert Path(options['input'][0]).read_bytes() == b'original input' and Path(options['input'][0]).name == 'data'
     assert Path(options['decoder']).read_bytes() == decoder.read_bytes()
@@ -149,17 +119,22 @@ def queued_decoder(out):
     (source/'input.bin').write_bytes(b'changed after submission')
     decoder.write_text('raise RuntimeError("changed after submission")\n')
     assert Path(options['input'][0]).read_bytes() == b'original input'
-    import types
     frozen=board.load_decoder(types.SimpleNamespace(decoder=Path(options['decoder']), decoder_origin=decoder))
     assert frozen.decode(b'payload') == b'payload' and frozen.__file__ == str(decoder)
     passed('queue-freezes-decoder-and-source-relative-default-inputs')
+
+    # Storage authorization reads the first input. Keep command order even when names sort differently.
+    args = parser.parse_args([*common, '--input', 'z=' + str(decoder), '--input', str(source/'input.bin')])
+    files = [Path(path) for path in queue.submit(args)['options']['input']]
+    assert [path.name for path in files] == ['z', 'input.bin']
+    assert [path.read_bytes() for path in files] == [decoder.read_bytes(), b'changed after submission']
+    passed('explicit-input-names-and-order')
 
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out',type=Path,required=True)
-    # An OS image of the current result format; the runner's default, the cached control image
-    # (tools/board_state.py CONTROL_IMAGE), is rebuilt from the landed tree.
+    # The gate supplies its own hello-compute build.
     parser.add_argument('--image',type=Path,default=dev.CONTROL_IMAGE)
     args=parser.parse_args();args.out.mkdir(parents=True)
     global IMAGE
@@ -168,7 +143,6 @@ def main():
     board.CACHE=args.out.resolve()/'board-cache';board.CACHE.mkdir()
     # The fake cache is in a scratch directory, which the gate keeps in RAM: no disk-space guard (tools/host_space.py).
     os.environ['SUNSTONE_HOST_SPACE'] = 'off'
-    routing(args.out)
     helper_cases()
     offline(args.out)
     queued_decoder(args.out)

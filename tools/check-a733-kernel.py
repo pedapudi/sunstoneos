@@ -1,24 +1,7 @@
-#!/usr/bin/env python3
-"""Run a physical FreeRTOS or forced-stall check and collect the FEL result."""
-import argparse
-import hashlib
-import importlib.util
+"""Validate kernel result records and retain failed probe sessions."""
 import json
-import os
-from pathlib import Path
 import re
 import struct
-import subprocess
-import sys
-import time
-
-ROOT = Path(__file__).resolve().parents[1]
-CACHE = Path.home() / ".cache/sunstoneos"
-def load_module(name, path):
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 # One log line of platform_exception() (include/a733_fault.h, a733_fault_line).
@@ -122,8 +105,6 @@ def controlled_return(returned):
                                  controlled.get("log_found", []), controlled.get("progress")))
 
 
-
-
 def returned_to_rom(record):
     """True when the launched image is known to have ended: the runner found
     the new ROM instance with access, verified it, and read its result page,
@@ -178,31 +159,5 @@ def retain_failure(record, save, quarantine, error, helper):
                 helper.hold_ownership()
 
 
-def main(argv=None, observe=None, validate_result=None):
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--fel", type=Path, required=True)
-    parser.add_argument("--image", type=Path, default=CACHE / "build/qemu-virt/a733-kernel-check.bin")
-    parser.add_argument("--evidence", type=Path,
-                        default=CACHE / "evidence" / time.strftime("kernel-%Y%m%d-%H%M%S"))
-    parser.add_argument("--mode", choices=("kernel", "timeout"), default="kernel")
-    parser.add_argument("--expect", default="PASS kernel:",
-                        help="Required success text for a bounded runtime check")
-    parser.add_argument("--controlled", type=Path,
-                        help="Bundle's controlled outcomes: nonzero results that pass without quarantine")
-    parser.add_argument("--ram-input", type=Path, help="Input bundle loaded at 0x43000000; at most 32 MiB")
-    parser.add_argument("--allow-sd-1v8", action="store_true",
-                        help="Allow SD profile 3; retain ownership until whole-board power removal after execution")
-    parser.add_argument("--ram-input-present", action="store_true", help="Verify existing RAM input instead of uploading it")
-    parser.add_argument("--return-timeout", type=float, default=10)
-    parser.add_argument("--ddr-evidence", type=Path, help=argparse.SUPPRESS)
-    parser.add_argument("--platform-survey", type=Path, help=argparse.SUPPRESS)
-    parser.add_argument("--warm-return", type=Path, action="append", default=[],
-                        help=argparse.SUPPRESS)
-    args = parser.parse_args(argv)
-    sys.path.insert(0, str(ROOT/'tools'))
-    import board
-    raise SystemExit(board.legacy_run(args, image=args.image))
-
-
-if __name__ == "__main__":
-    main()
+if __name__ == '__main__':
+    raise SystemExit('This module checks recorded results only. Use tools/board.py check for image admission.')

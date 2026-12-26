@@ -6,9 +6,8 @@
  * the stop's application step on the board (docs/board-runner.md). Built with
  * SUNSTONE_HELLO_CLUSTER=a76 (cmake/a733-os.cmake) its main task runs on
  * core 6, a Cortex-A76. It runs on the host model in
- * checks/sunstone-app-abi.py and links into the hello-compute OS image, the
- * control image of tools/dev-run.py; apps/hello-compute/host.py decodes its
- * result. */
+ * checks/sunstone-app-abi.py. With --decode-application, tools/board.py
+ * uses apps/hello-compute/host.py to decode the result. */
 #include "sunstone_app.h"
 
 void hello_compute_main(void);

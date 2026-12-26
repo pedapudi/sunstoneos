@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
-"""Build or execute one returning A32 SRAM survey; never performs an RMR transition."""
+"""Prepare the A32 SRAM survey and decode caller state in a locked session."""
 import argparse
-import hashlib
 import importlib.util
-import json
 import os
 from pathlib import Path
 import secrets
@@ -96,23 +94,14 @@ def caller_interval(result):
     return sp-60,60
 
 
-def run(args):
-    """Route legacy launch commands through the native probe contract."""
-    sys.path.insert(0, str(ROOT/'tools'))
-    import board
-    return board.legacy_run(args, image=args.build/'launch-survey.elf')
-
 def main(argv=None):
-    parser=argparse.ArgumentParser(description=__doc__);sub=parser.add_subparsers(dest='operation',required=True)
-    build=sub.add_parser('prepare');build.add_argument('--build',type=Path,required=True)
-    for name in ('clang','lld','objcopy'):build.add_argument('--'+name,type=Path,required=True)
-    live=sub.add_parser('run')
-    for name in ('fel','build','evidence'):live.add_argument('--'+name,type=Path,required=True)
-    for name in ('software','database'):live.add_argument('--'+name,type=Path,help=argparse.SUPPRESS)
-    live.add_argument('--claim',help=argparse.SUPPRESS);live.add_argument('--owner',help=argparse.SUPPRESS)
-    args=parser.parse_args(argv)
-    if args.operation=='prepare':prepare(args);return 0
-    return run(args)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('operation', choices=('prepare',))
+    for name in ('build', 'clang', 'lld', 'objcopy'):
+        parser.add_argument('--'+name, type=Path, required=True)
+    prepare(parser.parse_args(argv))
+
+
 if __name__=='__main__':
     try:sys.exit(main())
     except (ValueError,OSError,RuntimeError,struct.error) as error:sys.exit(f'Stopped: {error}')

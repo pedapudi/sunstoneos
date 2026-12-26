@@ -8,10 +8,7 @@ the QEMU foundation, then returns to the boot ROM's USB recovery mode (FEL) so
 the host can read the DRAM result log at `0x42000000`.
 
 This single-core returning check is separate from the resident eight-core OS
-([a733-smp-cached.md](a733-smp-cached.md)). In `tools/check-a733-kernel.py`,
-chained `--warm-return` arguments bind each returning ROM instance to the
-previous record after initial DDR training so consecutive returning probes do
-not need DDR retraining.
+([a733-smp-cached.md](a733-smp-cached.md)).
 
 ## Execution and recovery
 
@@ -64,8 +61,8 @@ and 12.11.12).
 If any cleanup wait expires or readback differs, `finish()` overrides the
 outcome with status 6 and writes the original status (0, 2, 3, 4 or 5) to
 `replaced_status` at result offset 120. The monitor still requests ROM reset so
-the host can read the result, while `tools/check-a733-kernel.py` refuses status
-6 and retains board ownership.
+the host can read the result. Status 6 means the monitor could not verify
+interrupt cleanup. Treat the board state as unknown.
 
 `checks/a733-monitor-are.py` executes the compiled `monitor.c` under Unicorn
 across 32 modeled cases (ARE admission refusals, write-one-to-set/clear banks,
@@ -101,20 +98,14 @@ then build the board image and secure emulator model.
 ```sh
 cache="$HOME/.cache/sunstoneos"
 cmake --build "$cache/build/qemu-virt" --target a733-kernel-check a733-kernel-model -j 8
-/usr/lib/llvm-21/bin/llvm-objcopy -O binary \
-  "$cache/build/qemu-virt/a733-kernel-check.elf" \
-  "$cache/build/qemu-virt/a733-kernel-check.bin"
 ```
 
-Run the physical check after DDR initialization and FEL preparation
-([boot.md](boot.md)), or run the secure QEMU model on the host (add
-`-device loader,addr=0x42000050,data=1,data-len=8` for the forced-stall case,
-expecting exit status 2).
+The standalone raw image lacks the [native probe contract](board-probe-contract.md)
+required for a returning diagnostic. Run the secure QEMU model on the host.
+For the forced stall, add `-device loader,addr=0x42000050,data=1,data-len=8`
+and expect exit status 2.
 
 ```sh
-python3 tools/check-a733-kernel.py --fel "$cache/build/sunxi-a733/sunxi-fel" --mode timeout
-python3 tools/check-a733-kernel.py --fel "$cache/build/sunxi-a733/sunxi-fel" --mode kernel
-
 "$cache/host/usr/bin/qemu-system-aarch64" \
   -machine virt,secure=on,virtualization=on,gic-version=3 \
   -cpu cortex-a55 -smp 1 -m 128M -nographic -monitor none -serial none \

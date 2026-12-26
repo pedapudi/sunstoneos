@@ -207,7 +207,7 @@ def linked_pool(out):
         passed('linked-backup-pool-'+name)
 
 
-def wrappers(out):
+def probe_kinds(out):
     image_dir = out/'fixture'
     image_dir.mkdir()
     image = fixture(image_dir)
@@ -221,12 +221,12 @@ def wrappers(out):
         raise AssertionError('Probe kind bypassed USB source review')
     passed('probe-kind-preserves-USB-approval')
     with contextlib.redirect_stdout(io.StringIO()):
-        assert board.development(['usb-class', '--check-only', '--image', str(image),
-            '--approved-by', 'coordinator', '--evidence', str(out/'development'),
-            '--queue', str(out/'private-queue')]) == 0
-    report = json.loads((out/'development/admission.json').read_text())
+        assert board.main(['--queue', str(out/'private-queue'), 'check', str(image),
+                           '--kind', 'usb-class', '--decode-application', '--approved-by', 'coordinator',
+                           '--evidence', str(out/'offline')]) == 0
+    report = json.loads((out/'offline/admission.json').read_text())
     assert report['admitted'] and not report['physical_access']
-    passed('development-wrapper-offline-native-probe')
+    passed('offline-native-probe')
     # The runner zeroes a payload only when the image does not: one in the startup-cleared .bss gets no zero upload, so a large
     # capture payload costs no upload time.
     for bss, folder in ((False, image_dir), (True, out/'fixture-bss')):
@@ -358,7 +358,7 @@ def main():
     if args.only in ('all', 'typed'):
         linked_pool(args.out)
     if args.only in ('all', 'wrappers'):
-        wrappers(args.out)
+        probe_kinds(args.out)
     if args.only in ('all', 'arena'):
         arena_admission(args.out)
     (args.out/'result.json').write_text(json.dumps({'physical_access': False, 'passed': ROWS}, indent=2)+'\n')

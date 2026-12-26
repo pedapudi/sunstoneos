@@ -3,12 +3,10 @@
 Watchdog-reset tests are active in SunstoneOS. Supervised bench images run
 under the host-armed hardware Watchdog Timer 0 (WDT0) and record their stop
 reason and first failure in Real-Time Clock (RTC) words that survive reset.
-Launch admission and board control live in [tools/board.py](../tools/board.py),
-with [tools/dev-run.py](../tools/dev-run.py) and
-[tools/a733-returning-host.py](../tools/a733-returning-host.py) providing
-compatibility wrappers, [apps/os/](../apps/os/) implementing OS supervision and
-stop handling, and [sunstone_crumb.h](../include/sunstone_crumb.h) defining the
-breadcrumb ABI. All board runs follow
+[The board runner](../tools/board.py) controls admission and launch.
+[The OS](../apps/os/) supervises execution and handles shutdown.
+[The breadcrumb ABI](../include/sunstone_crumb.h) defines the retained records.
+All board runs follow
 [the hardware access rules](../AGENTS.md#hardware-access).
 
 Early physical evidence from 2026-10-31 is archived under

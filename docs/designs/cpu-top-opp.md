@@ -81,7 +81,9 @@ The FEL boot ROM (`a8e31821…`, [boot-rom-and-boot0.md](../vendor-firmware/boot
 - Every returning image that raises CPU-B lowers it to 1014 MHz before returning cleanly.
 - Only a failed run can return with CPU-B raised, in which case `DCDC3` remains at or above that point's voltage because voltage always rises first, and that outcome requires a power cycle.
 - Paths that lower `DCDC3` directly (such as step images and board bundle 33) check for boot clock words and hold the CPU-B clock lease while writing `DCDC3`. The driver itself lowers `DCDC3` only after lowering CPU-B or during a settle matched to CPU-B's current rate. Inside the OS, `os_cpu_admit` (`apps/os/cpu.c`) reads the inherited clock tree as a starting point and refuses only a failed register read, because the driver can safely move from any decodable PLL rate to a table point.
-- For returning images that link the CPU-return entry guard, `tools/dev-run.py` runs the rail-return helper (board bundle 33, `checks/cpu-rails-return.c`, `checks/os-cpu-return-rails.py`) before launch and after normal return to settle `DCDC3` and `DCDC5` back to 800 mV if elevated.
+- Before an OS launch, the [board runner](../board-runner.md#the-rails-before-a-launch)
+  verifies that `DCDC3` and `DCDC5` are at 800 mV. If the read-only check
+  fails, the runner invokes the pinned rail helper (board bundle 33).
 
 ## Board qualification of steps 1 through 6
 

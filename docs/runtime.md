@@ -162,8 +162,6 @@ newlib=$(python3 tools/fetch-sources.py aarch64-newlib-toolchain)
 cmake -S . -B "$cache/build/qemu-virt" -DNEWLIB_ROOT="$newlib"
 cmake --build "$cache/build/qemu-virt" \
   --target a733-cxx-model a733-cxx-check -j 8
-llvm-objcopy -O binary "$cache/build/qemu-virt/a733-cxx-check.elf" \
-  "$cache/build/qemu-virt/a733-cxx-check.bin"
 ```
 
 Run the QEMU model using the same secure-monitor machine configuration as
@@ -177,18 +175,9 @@ timeout 20 "$cache/host/usr/bin/qemu-system-aarch64" \
   -device loader,file="$cache/build/qemu-virt/a733-cxx-model.elf",cpu-num=0
 ```
 
-A passing run exits with status 0 and prints `PASS C++ runtime:`. For
-physical board execution, first meet the
-[DDR and recovery prerequisites](a733-kernel.md). The loader verifies the
-uploaded bytes and boot ROM identity over FEL, waits for automatic USB
-reconnection, and reads the retained result.
-
-```sh
-python3 tools/check-a733-kernel.py \
-  --fel "$cache/build/sunxi-a733/sunxi-fel" \
-  --image "$cache/build/qemu-virt/a733-cxx-check.bin" \
-  --expect 'PASS C++ runtime:'
-```
+A passing run exits with status 0 and prints `PASS C++ runtime:`.
+The standalone raw image lacks the [native probe contract](board-probe-contract.md)
+required for a physical run through the [board runner](board-runner.md).
 
 `checks/cxx-runtime.cc` runs two tasks for 100 rounds each. Every round
 allocates a `std::vector`, a 64-byte-aligned object, and a zeroed buffer
