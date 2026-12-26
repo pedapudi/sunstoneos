@@ -29,7 +29,17 @@ Mimus `84f1301cf` completed 9,858 NPU jobs across the 32 recordings, and clips 1
 
 The CPU encoder preserved all five transcripts with either rounded CPU input or the simulated NPU subsampler's output. Both inputs changed all five log-probability checksums. For clip 14, the simulated encoder also produced the NPU transcript from rounded CPU input.
 
-The host replay ran the simulated subsampler and added one simulated encoder layer at a time. The CPU ran the remaining layers and decoded the result. Clip 10 retained “retnin” through 15 simulated layers. With the same input to layer 16, the CPU preserved “retnin” even after rounding its output to the NPU step of 2⁻¹¹. The simulated layer produced “retin” and the board checksum `881a006f`. Substituting the reference encoder output restored the CPU checksum `5ed339dc`. This identifies where accumulated differences first change the text for clip 10. The responsible operation and the corresponding boundaries for the other four clips remain open.
+The host replay ran the simulated subsampler and added one simulated encoder layer at a time. The CPU ran the remaining layers and decoded the result. The first change in each clip reproduced the NPU wording and formatting.
+
+| Clip | First layer to change the transcript (1–16) | CPU wording | NPU wording |
+| --- | ---: | --- | --- |
+| 10 | 16 | retnin | retin |
+| 14 | 16 | fross's | fros's |
+| 23 | 13 | lechka | lelechka |
+| 25 | 4 | rending | rerending |
+| 30 | 15 | matterof | mattero fact |
+
+At each boundary, the CPU ran the same layer on the same input. Rounding its output to the NPU's fixed-point step preserved the CPU transcript in all five cases. Substituting the original CPU reference tensor at that boundary restored each CPU log-probability checksum. Earlier layers may contribute to the change. The individual operations responsible remain unknown.
 
 Against the 551 reference words in the development manifest (lowercased and split on whitespace without formatting), CPU output had 64 word errors and NPU output had 62. Two fewer errors on this set neither establish a general accuracy advantage nor satisfy exact CPU parity.
 

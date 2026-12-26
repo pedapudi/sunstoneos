@@ -155,8 +155,8 @@ A joined job exposes only one fence and cannot switch at this boundary.
    allows NPU work to continue. Qualify terminal thermal `STOP`, stale thermal
    readings, sustained inference under load, and card-booted NPU execution
    using an admitted graph pack ([resident NPU](../designs/resident-npu.md)).
-5. **Speech recognition parity and live peripherals.** Localize the five
-   [quantized model transcript differences](mimus.md#transcript-differences),
+5. **Speech recognition parity and live peripherals.** Investigate the operations
+   behind the five [transcript differences](mimus.md#transcript-differences),
    qualify paced NPU replay and live microphone/headset concurrency when
    accessories are attached, and retain the external host compiler until
    hardware and performance tuning complete ([compiler record](../npu-compiler.md)).
