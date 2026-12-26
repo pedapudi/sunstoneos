@@ -987,7 +987,7 @@ def check_converts(record, state, ops, words):
     assert (rcq['iova'], rcq['physical'], rcq['bytes'], rcq['access']) == (rcq_iova, RCQ, 4096, IOMMU_READ), \
         (name, 'command page span', rcq)
     assert not state['map'] and not state['unmap'], (name, 'later converts must reuse the mappings', state)
-    lan2 = words.lan2_bank(Path(__file__).resolve().parents[1] / 'drivers/g2d/a733_g2d.c')
+    lan2 = words.LAN2
     tables = words.generated_tables()
     for n, (op, o) in enumerate(zip(ops, records)):
         s, d = op['source'], op['output']

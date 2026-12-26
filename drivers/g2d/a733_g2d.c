@@ -16,12 +16,13 @@
  */
 /* Bounded FreeRTOS RCQ adaptation; source pins: drivers/g2d/sources.json. */
 #include "a733_g2d.h"
+#include "a733_g2d_scaler.h"
 #include "a733_range.h"
 #include "g2d_mixer_type.h"
 #include <string.h>
-/* RGB scaling uses the pinned g2d_scal.c coefficient banks unchanged: Lanczos
- * horizontal phases selected by ratio and linear vertical phases. */
-static const uint32_t linearcoefftab32[32] = {
+
+/* g2d_scal.c linearcoefftab32 and lan2coefftab32_full for RGB and YUV scaling. */
+const uint32_t a733_g2d_linear[32] = {
 	0x00004000, 0x00023e00, 0x00043c00, 0x00063a00, 0x00083800,
 	0x000a3600, 0x000c3400, 0x000e3200, 0x00103000, 0x00122e00,
 	0x00142c00, 0x00162a00, 0x00182800, 0x001a2600, 0x001c2400,
@@ -30,7 +31,7 @@ static const uint32_t linearcoefftab32[32] = {
 	0x00320e00, 0x00340c00, 0x00360a00, 0x00380800, 0x003a0600,
 	0x003c0400, 0x003e0200, };
 
-static const uint32_t lan2coefftab32_full[512] = {
+const uint32_t a733_g2d_lanczos[512] = {
 	0x00004000, 0x000140ff, 0x00033ffe, 0x00043ffd, 0x00063efc, 0xff083dfc,
 	0x000a3bfb, 0xff0d39fb, 0xff0f37fb, 0xff1136fa, 0xfe1433fb,
 	0xfe1631fb, 0xfd192ffb, 0xfd1c2cfb, 0xfd1f29fb, 0xfc2127fc,
@@ -160,16 +161,6 @@ static const uint32_t lan2coefftab32_full[512] = {
 	0x0f1d1301, 0x101e1200,
 	/* counter = 16 */
 };
-_Static_assert(sizeof(linearcoefftab32)==32*4&&sizeof(lan2coefftab32_full)==512*4,
-    "Pinned scaler coefficient banks");
-/* Pinned g2d_vsu_calc_fir_coef: word offset of the horizontal phase bank for
- * a step with 19 fractional bits. Ratios of five or more share the last bank. */
-static uint32_t fir_coef(uint32_t step)
-{
-    uint32_t ratio=step>>16,whole=ratio>>3,part=ratio&7;
-    uint32_t bank=whole==0?1:whole==1?1+part:whole==2?9+(part>>1):whole==3?13:whole==4?14:15;
-    return bank*32;
-}
 /* Pinned RGB g2d_ovl_v_calc_coarse: the video layer decimates a source more
  * than eight times wider or four times taller before the scaler. */
 static uint32_t coarse(uint32_t in,uint32_t out,uint32_t factor,uint32_t *d0,uint32_t *d1)
@@ -246,9 +237,10 @@ int a733_g2d_commands_at(void *memory,size_t capacity,const struct a733_g2d_oper
         vs->y_ch_size.dwval=vs->c_ch_size.dwval=mid;
         vs->y_hor_step.dwval=vs->c_hor_step.dwval=hstep<<1;
         vs->y_ver_step.dwval=vs->c_ver_step.dwval=vstep<<1;
-        memcpy(vs->vs_y_ch_hor_filter_coef,lan2coefftab32_full+fir_coef(hstep),32*4);
-        memcpy(vs->vs_c_ch_hor_filter_coef,lan2coefftab32_full+fir_coef(hstep),32*4);
-        memcpy(vs->vs_y_ch_ver_filter_coef,linearcoefftab32,sizeof(linearcoefftab32));
+        const uint32_t *horizontal=a733_g2d_filter(hstep);
+        memcpy(vs->vs_y_ch_hor_filter_coef,horizontal,32*4);
+        memcpy(vs->vs_c_ch_hor_filter_coef,horizontal,32*4);
+        memcpy(vs->vs_y_ch_ver_filter_coef,a733_g2d_linear,sizeof(a733_g2d_linear));
     }
     w->wb_attr.dwval=s->output_format;
     w->data_size.dwval=size;w->pitch0=s->stride;

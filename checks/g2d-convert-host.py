@@ -8,8 +8,8 @@ linear vertical filtering except Lanczos on NV16 luma, the derived table with lu
 pixel with its own pair). It is a second implementation of the model in host.py. The decoder must find every
 operation predicted: all four unscaled conversions with their byte order and the model's CRC-32, the frame-R column with
 the model's vertical bank and phase rounding, and the frame-Q output equal to the model under the predicted bank,
-pass order and phase rounding; the board CPU's conversion must equal the model. The decoder's Lanczos bank must equal
-drivers/g2d/a733_g2d_convert.c's and its linear bank g2d_scal.c's. The decoder must reject a reversed byte order, missing chroma interpolation, truncated phase,
+pass order and phase rounding; the board CPU's conversion must equal the model.
+The decoder must reject a reversed byte order, missing chroma interpolation, truncated phase,
 reversed filter order, a wide intermediate sum, a single missed pixel and an operation timeout.
 
 Usage: g2d-convert-host.py --output DIR"""
@@ -38,7 +38,8 @@ def build_and_run(out, name, defines):
     command = [cc, '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
                '-fno-sanitize-recover=all', '-Iinclude',
                '-Idrivers/g2d', *defines,
-               'apps/g2d-convert/main.c', 'checks/g2d-convert-host/sdk.c', '-o', str(binary)]
+               'apps/g2d-convert/main.c', 'checks/g2d-convert-host/sdk.c',
+               'drivers/g2d/a733_g2d.c', 'drivers/g2d/a733_g2d_convert.c', '-o', str(binary)]
     done = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
     if done.returncode:
         sys.exit(done.stderr)
@@ -54,12 +55,7 @@ def main():
     a = p.parse_args()
     a.output.mkdir(parents=True, exist_ok=True)
     host = load('g2d_convert_host', 'apps/g2d-convert/host.py')
-    words = load('g2d_convert_words', 'checks/g2d-convert-words.py')
     problems = []
-    if host.LAN2 != words.lan2_bank(ROOT / 'drivers/g2d/a733_g2d_convert.c'):
-        problems.append('the decoder\'s Lanczos bank differs from drivers/g2d/a733_g2d_convert.c\'s')
-    if host.LINEAR != words.linear_bank(ROOT / 'drivers/g2d/a733_g2d_convert.c'):
-        problems.append('the decoder\'s linear bank differs from drivers/g2d/a733_g2d_convert.c\'s')
     frame_p, stored = host.frames()
     if not (host.convert_model(stored['p'], 'yuyv', host.FW, host.FH) == host.conversion_frame(frame_p, host.CSC)).all():
         problems.append('the decoder\'s unscaled model differs from its stage-9 conversion of frame P')

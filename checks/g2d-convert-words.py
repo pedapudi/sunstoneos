@@ -24,14 +24,13 @@ The check builds the builder on the host and runs it on the stage's three geomet
 decimation in both directions, the 2048-column scaler limit, odd widths, offsets, both 4:2:2 semi-planar codes, the
 four packed codes, NV12 and YU12, the eight RGB orders and the four tables. Each accepted job must give the vendor's
 words in every block. Each job outside the builder's contract must be refused.
-It also checks that the builder's Lanczos bank is drivers/g2d/a733_g2d.c's, and
-that every phase of every bank sums to 64, so a flat field passes the scaler unchanged.
+It compares both compiled filter tables with the pixel model and checks that
+every phase of every bank sums to 64, so a flat field passes the scaler unchanged.
 
 Usage: g2d-convert-words.py --output DIR"""
 import argparse
-import importlib.util
 import json
-import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -50,21 +49,8 @@ PACKED = (0x20, 0x21, 0x22, 0x23)
 
 def generated_tables():
     """tools/g2d-csc-tables.py's four tables, in A733_G2D_CSC_* order, as 32-bit words."""
-    spec = importlib.util.spec_from_file_location('g2d_csc_tables', ROOT / 'tools' / 'g2d-csc-tables.py')
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return {k + 1: [v & M32 for v in values] for k, (_, values) in enumerate(module.tables())}
-
-
-def lan2_bank(path):
-    """The 512 words of lan2coefftab32_full in a C source."""
-    text = Path(path).read_text()
-    body = text[text.index('lan2coefftab32_full[512] = {'):]
-    body = body[:body.index('};')]
-    body = re.sub(r'/\*.*?\*/', '', body, flags=re.S)
-    words = [int(x, 16) for x in re.findall(r'0x[0-9a-fA-F]+', body.split('{', 1)[1])]
-    assert len(words) == 512, len(words)
-    return words
+    tables = runpy.run_path(str(ROOT / 'tools/g2d-csc-tables.py'))['tables']
+    return {k + 1: [v & M32 for v in values] for k, (_, values) in enumerate(tables())}
 
 
 def cal_align(width, align):
@@ -72,18 +58,8 @@ def cal_align(width, align):
     return width if align == 0 else (width + align - 1) // align * align
 
 
-def linear_bank(path):
-    """The 32 words of linearcoefftab32 in a C source."""
-    text = Path(path).read_text()
-    body = text[text.index('linearcoefftab32[32] = {'):]
-    body = body[:body.index('};')]
-    words = [int(x, 16) for x in re.findall(r'0x[0-9a-fA-F]+', body.split('{', 1)[1])]
-    assert len(words) == 32, len(words)
-    return words
-
-
-# g2d_scal.c 19-26: phase p has taps 0, 64 - 2p, 2p, 0, lowest byte first.
-LINEAR = [(2 * p) << 16 | (64 - 2 * p) << 8 for p in range(32)]
+MODEL = runpy.run_path(str(ROOT / 'apps/g2d-convert/host.py'))
+LAN2, LINEAR = MODEL['LAN2'], MODEL['LINEAR']
 
 
 def fir_coef(step):
@@ -222,11 +198,15 @@ BLOCKS = {G2D_V0: (128, 64), G2D_UI0: (192, 4), G2D_UI1: (224, 4), G2D_UI2: (256
 ORDER = [G2D_V0, G2D_UI0, G2D_UI1, G2D_UI2, G2D_VSU, G2D_BLD, G2D_WB]
 HARNESS = r'''
 #include "a733_g2d_convert.h"
+#include "a733_g2d_scaler.h"
 #include <stdio.h>
 #include <stdlib.h>
 static _Alignas(32) unsigned char page[4096];
 int main(void)
 {
+    for (unsigned i = 0; i < 512; ++i) printf("%08x ", a733_g2d_lanczos[i]);
+    for (unsigned i = 0; i < 32; ++i) printf("%08x ", a733_g2d_linear[i]);
+    printf("\n");
     unsigned v[19];
     while (1) {
         for (int i = 0; i < 19; ++i) if (scanf("%u", &v[i]) != 1) return 0;
@@ -246,7 +226,8 @@ def build(out):
     binary = out / 'harness'
     done = subprocess.run([cc, '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
                            '-fno-sanitize-recover=all', '-Iinclude', '-Idrivers/g2d', str(out / 'harness.c'),
-                           'drivers/g2d/a733_g2d_convert.c', '-o', str(binary)], cwd=ROOT, capture_output=True, text=True)
+                           'drivers/g2d/a733_g2d.c', 'drivers/g2d/a733_g2d_convert.c', '-o', str(binary)],
+                          cwd=ROOT, capture_output=True, text=True)
     if done.returncode:
         sys.exit(done.stderr)
     return binary
@@ -412,20 +393,15 @@ def main():
     a = p.parse_args()
     a.output.mkdir(parents=True, exist_ok=True)
     problems = []
-    lan2 = lan2_bank(ROOT / 'drivers/g2d/a733_g2d_convert.c')
-    if lan2 != lan2_bank(ROOT / 'drivers/g2d/a733_g2d.c'):
-        problems.append('the conversion builder\'s Lanczos bank differs from drivers/g2d/a733_g2d.c\'s')
     sums = {}
     for bank in range(16):
         for phase in range(32):
-            word = lan2[bank * 32 + phase]
+            word = LAN2[bank * 32 + phase]
             taps = [((word >> (8 * k)) & 0xff) - (256 if (word >> (8 * k)) & 0x80 else 0) for k in range(4)]
             if sum(taps) != 64:
                 sums[(bank, phase)] = sum(taps)
     if sums:
         problems.append(f'phases whose taps do not sum to 64: {sorted(sums.items())[:8]}')
-    if linear_bank(ROOT / 'drivers/g2d/a733_g2d_convert.c') != LINEAR:
-        problems.append('the conversion builder\'s linear bank is not g2d_scal.c\'s linearcoefftab32')
     accepted = cases()
     tables = generated_tables()
     rejected = refusals()
@@ -434,13 +410,15 @@ def main():
     done = subprocess.run([str(build(a.output))], input='\n'.join(lines) + '\n', capture_output=True, text=True)
     if done.returncode:
         sys.exit(f'harness exited {done.returncode}: {done.stderr}')
-    out = done.stdout.splitlines()
+    filters, *out = done.stdout.splitlines()
+    if [int(x, 16) for x in filters.split()] != LAN2 + LINEAR:
+        problems.append('compiled scaler tables differ from the pixel model')
     for k, (name, src, dst, csc) in enumerate(accepted):
         if out[k] == 'refused':
             problems.append(f'{name}: refused')
             continue
         page = bytes.fromhex(out[k])
-        problems += check_page(name, page, vendor_blocks(src, dst, tables[csc], lan2), 0x10800000)
+        problems += check_page(name, page, vendor_blocks(src, dst, tables[csc], LAN2), 0x10800000)
     for k, (name, _) in enumerate(rejected):
         if out[len(accepted) + k] != 'refused':
             problems.append(f'{name}: accepted')
@@ -452,7 +430,7 @@ def main():
     print(f'PASS the conversion builder gives the vendor\'s words, with csc0 and the generated tables, for '
           f'{len(accepted)} jobs and refuses '
           f'{len(rejected)}; '
-          f'its Lanczos bank is a733_g2d.c\'s and every phase sums to 64')
+          f'both filter tables match the model and every Lanczos phase sums to 64')
 
 
 if __name__ == '__main__':

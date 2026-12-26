@@ -97,8 +97,8 @@ VENDOR = {
             0x0400, 0x0, 0x0629, 0xFFFCAB80, 0x0400, 0xFFFFFF44, 0xFFFFE2B, 0x10880, 0x0400, 0x0742, 0x0, 0xFFFC1F00,
             0x0400, 0x0, 0x64D, 0xFFFC9980, 0x0400, 0xFFFFFF40, 0xFFFFFE21, 0x10F80, 0x0400, 0x076C, 0x0, 0xFFFC0A00,
             0x36f, 0x0, 0x0569, 0xFFFD5490, 0x36f, 0xFFFFFF5B, 0xFFFFFE64, 0x12990, 0x36f, 0x0660, 0x0, 0xFFFCD910]}
-# g2d_scal.c lan2coefftab32_full (the same bank as drivers/g2d/a733_g2d_convert.c; checks/g2d-convert-host.py compares
-# them): 16 banks of 32 phases, each word four signed taps, lowest byte first.
+# g2d_scal.c lan2coefftab32_full has 16 banks of 32 phases, each word four signed taps, lowest byte first.
+# checks/g2d-convert-words.py compares these words with both compiled scaler tables.
 LAN2_HEX = (
     '00004000000140ff00033ffe00043ffd00063efcff083dfc000a3bfbff0d39fbff0f37fbff1136fafe1433fbfe1631fbfd192ffbfd1c2cfb'
     'fd1f29fbfc2127fcfc2424fcfc2721fcfb291ffdfb2c1cfdfb2f19fdfb3116fefb3314fefa3611fffb370ffffb390dfffb3b0a00fc3d08ff'

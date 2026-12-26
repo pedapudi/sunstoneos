@@ -19,7 +19,9 @@ void g2d_convert_main(void);
 int ss_main_task(unsigned priority, uint32_t stack_bytes, uint32_t affinity) { (void)priority; (void)stack_bytes; (void)affinity; return 0; }
 int ss_progress_window(uint64_t window_us) { (void)window_us; return 0; }
 #include "sunstone_g2d.h"
-#include "a733_g2d_convert.c"
+#include "a733_g2d_convert.h"
+#include "a733_g2d_scaler.h"
+#include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -147,11 +149,11 @@ int ss_g2d_run_until(const struct ss_g2d_job *j, struct ss_g2d_done *done, uint6
     const int32_t *t = a733_g2d_csc_table(j->csc);
     const uint32_t w = j->w, h = j->h, ow = j->ow, oh = j->oh, cw = w / 2;
     const uint32_t hstep = (w << 19) / ow, vstep = (h << 19) / oh;
-    const uint32_t *vbank = nv16 ? lan2coefftab32_full + fir_coef(vstep) : linearcoefftab32;
+    const uint32_t *vbank = nv16 ? a733_g2d_filter(vstep) : a733_g2d_linear;
 #ifdef SHARED_VERTICAL
     const uint32_t *cvbank = vbank;
 #else
-    const uint32_t *cvbank = linearcoefftab32;
+    const uint32_t *cvbank = a733_g2d_linear;
 #endif
     int32_t *luma = malloc(sizeof(int32_t) * w * h), *cu = malloc(sizeof(int32_t) * cw * h);
     int32_t *cv = malloc(sizeof(int32_t) * cw * h);
@@ -171,7 +173,7 @@ int ss_g2d_run_until(const struct ss_g2d_job *j, struct ss_g2d_done *done, uint6
             luma[(size_t)r * w + 2 * k] = p[b[0]]; luma[(size_t)r * w + 2 * k + 1] = p[b[2]];
             cu[(size_t)r * cw + k] = p[b[1]]; cv[(size_t)r * cw + k] = p[b[3]];
         }
-    scale_plane(luma, (int32_t)w, (int32_t)h, y, ow, oh, hstep << 1, lan2coefftab32_full + fir_coef(hstep),
+    scale_plane(luma, (int32_t)w, (int32_t)h, y, ow, oh, hstep << 1, a733_g2d_filter(hstep),
                 vstep << 1, vbank);
 #ifdef NEAREST_CHROMA
     (void)cvbank;
@@ -181,9 +183,9 @@ int ss_g2d_run_until(const struct ss_g2d_job *j, struct ss_g2d_done *done, uint6
             v[(size_t)r * ow + x] = cv[(size_t)(r * h / oh) * cw + x * cw / ow];
         }
 #else
-    scale_plane(cu, (int32_t)cw, (int32_t)h, u, ow, oh, hstep, lan2coefftab32_full + fir_coef(hstep >> 1), vstep << 1,
+    scale_plane(cu, (int32_t)cw, (int32_t)h, u, ow, oh, hstep, a733_g2d_filter(hstep >> 1), vstep << 1,
                 cvbank);
-    scale_plane(cv, (int32_t)cw, (int32_t)h, v, ow, oh, hstep, lan2coefftab32_full + fir_coef(hstep >> 1), vstep << 1,
+    scale_plane(cv, (int32_t)cw, (int32_t)h, v, ow, oh, hstep, a733_g2d_filter(hstep >> 1), vstep << 1,
                 cvbank);
 #endif
     for (uint32_t r = 0; r < oh; ++r)
