@@ -54,7 +54,7 @@ static uint32_t pair_count, frame_context[FRAME_COUNT], frame_hwrt[FRAME_COUNT];
 static uint64_t geom_word[FRAME_COUNT], notifications;
 static unsigned hold_second_tail, interrupt_at_admission;
 enum { DISPATCH_COUNT = 4, DISPATCH_MAX = 5, COMPUTE_SINGLE_KICK_JOBS = 64, COMPUTE_BATCH_JOBS = 96,
-       OVERLAP_JOBS = 3, MODEL_DISPATCHES = DISPATCH_MAX + COMPUTE_SINGLE_KICK_JOBS + COMPUTE_BATCH_JOBS + OVERLAP_JOBS };
+       OVERLAP_JOBS = 5, MODEL_DISPATCHES = DISPATCH_MAX + COMPUTE_SINGLE_KICK_JOBS + COMPUTE_BATCH_JOBS + OVERLAP_JOBS };
 static unsigned dispatch_count, retry_dispatch, hold_dispatch;
 static uint32_t dispatch_context[MODEL_DISPATCHES], dispatch_waits[MODEL_DISPATCHES], dispatch_signals[MODEL_DISPATCHES];
 static uint32_t external_signal[MODEL_DISPATCHES];
@@ -207,9 +207,9 @@ enum pvr_ccb_result pvr_ccb_submit_noreply(struct pvr_ccb *q, const void *cmd, u
             CHECK_FW((dm == 4 && (id == engine_ids[0] || id == high_engine)) || (dm == 3 && id == engine_ids[1]));
             if (retry_dispatch) { retry_dispatch = 0; return PVR_CCB_AGAIN; }
             CHECK_FW(record_dispatch(ctx, kick, dm) == 1);
-            if (id == high_engine) {
+            if (id == high_engine && pending_count) {
                 /* Finish this context while the normal queue is suspended. */
-                CHECK_FW(pending_count == 1 && consume(kick+8) == 1);
+                CHECK_FW(consume(kick+8) == 1);
                 return PVR_CCB_OK;
             }
             if (hold_dispatch) {
@@ -452,9 +452,24 @@ static int compute_batch_exercise(void)
     CHECK(dispatch_count == start+2 && dispatch_context[start+1] == high_engine);
     CHECK(value(ready,1) && value(finished,0) && !a733_gpu_render_poll(&renderer));
     CHECK(operation(SS_GPU_VK_ENGINE_DROP, high_engine) == SS_GPU_VK_OK && pending_count == 1);
-    CHECK(service_pending() && value(finished,1));
-    CHECK(a733_gpu_render_poll(&renderer) == 1 && a733_gpu_render_poll(&renderer) == 1);
-    CHECK(dispatch_count == start+OVERLAP_JOBS && dispatch_context[start+2] == engine_ids[0]);
+    CHECK(call(create) == SS_GPU_VK_OK && (job.id = high_engine = reply.id));
+    /* A ready transfer needs exclusive access. A later high-priority job
+     * must leave a gap for it once the normal queue drains. */
+    create.engine = (struct ss_gpu_vk_engine_create){.kind=SS_GPU_VK_TRANSFER,.priority=1};
+    CHECK(call(create) == SS_GPU_VK_OK && (engine_ids[1] = reply.id));
+    const struct ss_gpu_vk_stream ts = {input->transfer, sizeof(input->transfer), input->transfer_flags};
+    CHECK(call((struct ss_gpu_vk_request){.op=SS_GPU_VK_ENGINE_SUBMIT,.space=space_id,.id=engine_ids[1],
+                                         .dispatch={.streams=&ts,.count=1}}) == SS_GPU_VK_OK);
+    CHECK(call(job) == SS_GPU_VK_OK && !a733_gpu_render_poll(&renderer));
+    CHECK(dispatch_count == start+2 && pending_count == 1 && value(ready,0));
+    CHECK(service_pending() && value(finished,1) && value(ready,0));
+    for (unsigned i = 2; i < OVERLAP_JOBS; ++i)
+        CHECK(a733_gpu_render_poll(&renderer) == 1 && a733_gpu_render_poll(&renderer) == 1);
+    CHECK(value(ready,1));
+    CHECK(dispatch_count == start+OVERLAP_JOBS && dispatch_context[start+2] == engine_ids[0] &&
+          dispatch_context[start+3] == engine_ids[1] && dispatch_context[start+4] == high_engine);
+    CHECK(operation(SS_GPU_VK_ENGINE_DROP, high_engine) == SS_GPU_VK_OK);
+    CHECK(operation(SS_GPU_VK_ENGINE_DROP, engine_ids[1]) == SS_GPU_VK_OK);
     CHECK(operation(SS_GPU_VK_SYNC_DROP, finished) == SS_GPU_VK_OK);
     CHECK(operation(SS_GPU_VK_SYNC_DROP, ready) == SS_GPU_VK_OK);
     CHECK(operation(SS_GPU_VK_ENGINE_DROP, engine_ids[0]) == SS_GPU_VK_OK);
