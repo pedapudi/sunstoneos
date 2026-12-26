@@ -20,6 +20,7 @@ import subprocess
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
+CHECK_INPUTS = ['checks/resident-completion.py']
 spec = importlib.util.spec_from_file_location('boot_slots', ROOT / 'tools/boot-slots.py')
 slots = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(slots)
@@ -318,58 +319,98 @@ def main():
              '--image', '%s@0x41000000' % (out / ('image%d' % number)), '--entry', '0x41000100',
              '--asset', '%s@0x44000000' % (out / ('asset%d' % number)))
 
+    rtc = slots.TrialState()
+
     def boot(run=None):
-        return slots.trial_boot(trial, recorded, run)
+        return slots.trial_boot(trial, recorded, rtc, run)
+
+    def once(run):
+        rtc.once = ('B', 2)
+        return boot(run)
 
     refused(lambda: stage('A:2'))
     stage()
     refused(stage)
     state = verify(trial)
     assert state['selected'] == 'A' and state['slots']['B']['header'] == 'fields'
-    ready = []
+    assert boot() == 'A'  # Staging alone requests nothing.
+    rtc.once = ('B', 1)
+    assert boot() == 'A' and rtc.once is None
 
-    def stall(identity):
-        assert identity == ('B', 2) and verify(trial)['slots']['B']['header'] == 'absent'
-        ready.append(identity)  # Services ready, but no useful progress.
+    def ready(identity):
+        assert identity[:2] == ('B', 2) and rtc.once is None
+        assert verify(trial) == state
+        return slots.TrialReport(identity, progress=False, healthy=True)
 
     damage = plan_1['extents'][-1]['first_sector'] * 512 + 100  # Slot A asset.
 
-    def flip(path):
+    def flip(path, offset=damage):
         with path.open('r+b') as stream:
-            stream.seek(damage)
+            stream.seek(offset)
             value = stream.read(1)[0]
-            stream.seek(damage)
+            stream.seek(offset)
             stream.write(bytes([value ^ 0x40]))
 
     # The candidate still loads, but a stall would leave no usable image.
     flip(trial)
-    expect_refusal(lambda: boot(stall), 'Trial fallback payload')
-    assert not ready
+    expect_refusal(lambda: once(ready), 'Trial fallback payload')
+    assert rtc.running is None and rtc.once is None
     flip(trial)
-    # Reported completion without persistence must not hand off.
-    with patch.object(os, 'pwrite', return_value=512):
-        expect_refusal(lambda: boot(stall), 'Trial header readback failed')
-    assert not ready
-    assert boot(stall) == 'B'
-    assert boot() == 'A' and verify(trial)['selected'] == 'A'
-    stage()
-    assert boot(lambda current: ready[0]) == 'B' and boot() == 'A'
-    stage()
-    with trial.open('r+b') as stream:
-        stream.seek(plan_2['extents'][0]['first_sector'] * 512)
-        stream.write(b'bad')
-    assert boot() == 'A' and verify(trial)['slots']['B']['header'] == 'absent'
-    stage()
-    assert boot(lambda current: current) == 'B'
-    assert verify(trial)['selected'] == 'B' and boot() == 'B'
-    with trial.open('r+b') as stream:
-        stream.seek(slots.HEADER_SECTORS['B'] * 512 + 480)
-        stream.write(bytes(32))  # Torn confirmation leaves the earlier choice.
+    with patch.object(os, 'pwrite', side_effect=AssertionError('write before confirmation')):
+        assert once(ready) == 'B'
+        first_attempt = rtc.running
+        assert boot() == 'A' and rtc.previous_worker is None
+        # A fresh request for the identical image must reject old progress.
+        assert once(lambda current: slots.TrialReport(first_attempt, True, True)) == 'B'
+        assert rtc.running != first_attempt and boot() == 'A'
+        assert once(lambda current: slots.TrialReport(('A', 2, current[2]), True, True)) == 'B'
+        assert once(lambda current: slots.TrialReport(('B', 1, current[2]), True, True)) == 'B'
+    damage_b = plan_2['extents'][0]['first_sector'] * 512
+    flip(trial, damage_b)
+    assert once(ready) == 'A' and rtc.once is None
+    flip(trial, damage_b)
     assert boot() == 'A'
+    cases.append('read-only-one-shot-trial')
+
+    supervisor = importlib.import_module('resident-completion').build(out / 'supervisor')
+
+    def supervised(identity, mode):
+        result = subprocess.check_output([supervisor, str(mode), *map(str, identity)], env=environment(), text=True)
+        slot, generation, attempt, completed, healthy, worker = result.split()
+        return slots.TrialReport((slot, int(generation), int(attempt)), int(completed) > 0,
+                                 bool(int(healthy)), int(worker))
+
+    assert once(lambda current: supervised(current, 8)) == 'B'
+    failed = rtc.report
+    assert failed.progress and not failed.healthy and failed.worker
+    assert boot() == 'A' and rtc.previous_worker == (*failed.identity, failed.worker)
+    assert boot() == 'A' and rtc.previous_worker is None
+    assert once(ready) == 'B'
+    rtc.report = failed  # A retained stop from a different attempt.
+    assert boot() == 'A' and rtc.previous_worker is None
+    assert once(ready) == 'B'
+    rtc = slots.TrialState()  # Complete loss of RTC power.
+    assert boot() == 'A' and rtc.previous_worker is None
+    cases.append('worker-stop-bound-to-previous-attempt')
+
+    def confirm(current):
+        return supervised(current, 10)
+
+    with patch.object(os, 'pwrite', return_value=512):
+        expect_refusal(lambda: once(confirm), 'Trial header readback failed')
+    assert boot() == 'A'
+    # Interrupt publication after the flags change but before the digest.
+    write = os.pwrite
+    with patch.object(os, 'pwrite', lambda fd, data, offset: write(fd, data[:480], offset)):
+        expect_refusal(lambda: once(confirm), 'Short card image write')
+    rtc = slots.TrialState()
+    assert boot() == 'A' and verify(trial)['slots']['B']['header'] == 'digest'
+    stage()
+    assert once(confirm) == 'B'
+    rtc = slots.TrialState()
+    assert verify(trial)['selected'] == 'B' and boot() == 'B'
     # Damaged A would take priority on a tie as soon as its payload revived.
     with trial.open('r+b') as stream:
-        stream.seek(slots.HEADER_SECTORS['B'] * 512)
-        stream.write((second.parent / 'header.bin').read_bytes())
         stream.seek(slots.HEADER_SECTORS['A'] * 512)
         stream.write(slots.pack_header('A', 2, plan_1['entry'], plan_1['extents'], BUILD_ID, slots.AUTONOMOUS))
         stream.seek(plan_1['extents'][0]['first_sector'] * 512)

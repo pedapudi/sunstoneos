@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include "host_rtos.h"
 #include "os.h"
+#include "boot-timeline.h"
 #include "application.h"
 static uint64_t ticks=12000000;
 static unsigned reloads,finished,succeeded;
@@ -60,10 +61,13 @@ static void arm_worker(void *arg)
     token[i]=ss_worker_watch_arm(w,20000);
     assert(token[i]&&ss_worker_progress(w,old)<0&&ss_worker_watch_disarm(w,old)<0);
 }
+static unsigned completed,healthy;
+static struct a733_boot_timeline timeline;
 static void advance_worker(void *arg)
 {
-    (void)arg;
-    assert(!ss_worker_progress(&watch[1],token[1]));
+    unsigned i=(uintptr_t)arg;
+    assert(!ss_worker_progress(&watch[i],token[i]));
+    ++completed;
 }
 static void task(void *argument)
 {
@@ -118,7 +122,7 @@ static void task(void *argument)
     for(unsigned i=0;i<OS_TASKS;++i)board_service_progress(i);
     assert(board_resident_renew(&ticks,4*24000000)==1&&reloads==1);
     assert(policy_word==1&&policy_writes==1);
-    if(mode==8||mode==9){
+    if(mode==8||mode==9||mode==10){
         main_task=xTaskGetCurrentTaskHandle();
         vTaskSetApplicationTaskTag(NULL,app_tag);
         assert(!ss_worker_watch_arm(&watch[0],20000));
@@ -128,16 +132,26 @@ static void task(void *argument)
         host_call(b,arm_worker,(void *)1);
         host_advance_us(20000);
         assert(board_resident_renew(&ticks,0)==1); /* Exactly at the window. */
-        host_call(b,advance_worker,NULL);
+        host_call(b,advance_worker,(void *)1);
+        if(mode==10)host_call(a,advance_worker,NULL);
         assert(ss_worker_progress(&watch[0],token[0])<0);
         assert(ss_worker_watch_disarm(&watch[0],token[0])<0);
         host_advance_us(1000);
         board_service_progress(OS_TASK_APPLICATION);
         finished=mode==9;
-        assert(!board_resident_renew(&ticks,0));
+        healthy=board_resident_renew(&ticks,0);
+        if(mode==10){assert(healthy==1&&completed==2);return;}
+        assert(!healthy&&completed==1);
         uint64_t record=board_resident_stop_record();
         assert((uint32_t)record==token[0]&&record>>60==8&&((record>>32)&0xffffff)==21);
         assert(board_resident_stop_detail()==OS_TASK_APPLICATION+1);
+        uint32_t rtc[]={
+            [SUNSTONE_CRUMB_FAULT/4]=(uint32_t)SUNSTONE_CRUMB_FAULT_MAGIC<<24|SUNSTONE_CRUMB_FAIL_LEVEL<<16|4u<<8,
+            [SUNSTONE_CRUMB_ESR/4]=SUNSTONE_CRUMB_BOARD_STOP,
+            [SUNSTONE_CRUMB_ELR/4]=record>>32,[SUNSTONE_CRUMB_FAR/4]=(uint32_t)record
+        };
+        timeline.retained_stop=board_read_retained_stop((uint32_t)A733_CARD_LOOP_MAGIC<<24|1u,rtc);
+        assert(timeline.retained_stop==record);
         assert(board_resident_halt_renew(&ticks)==1);
         return;
     }
@@ -158,7 +172,16 @@ static void task(void *argument)
 }
 int main(int argc,char **argv)
 {
-    assert(argc==2);unsigned mode=(unsigned)atoi(argv[1]);
+    assert(argc==2||argc==5);
+    unsigned mode=(unsigned)atoi(argv[1]);
+    if(argc==5){
+        timeline.slot=argv[2][0]-'A';
+        timeline.generation=strtoull(argv[3],NULL,10);
+    }
     host_rtos_run(task,&mode,2,10000000);
-    puts("PASS resident completion");return 0;
+    if(argc==5)
+        printf("%c %llu %s %u %u %u\n",'A'+(int)timeline.slot,(unsigned long long)timeline.generation,
+               argv[4],completed,healthy,(uint32_t)timeline.retained_stop);
+    else puts("PASS resident completion");
+    return 0;
 }

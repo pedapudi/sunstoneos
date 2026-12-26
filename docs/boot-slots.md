@@ -472,14 +472,19 @@ slot A generation 1 serves successfully and both versions can use the
 installed files unchanged. The tool verifies the selected slot, writes
 the standby payload and publishes a pending header last.
 
-The [host model](../checks/standalone-boot-slots.py) calls `trial_boot`.
-It verifies every fallback extent before clearing the pending header.
-It then syncs and verifies the write before handing
-control to the candidate. Only a callback that returns the same identity
-object after useful progress confirms the update. A stalled or failed trial
-leaves the older slot available for the next boot. The installed loader
-rejects pending headers. This experiment supplies no autonomous rollback
-on a physical card.
+In the [host model](../checks/standalone-boot-slots.py), a one-time request
+names the pending slot and generation. `trial_boot` consumes the request,
+verifies the fallback payload first and reads the candidate without writing
+the image. The previous slot remains the default even if power loss erases
+the request and all diagnostic records.
+
+The simulated OS publishes the candidate header only when the application
+reports useful work and the [resident supervisor](../apps/os/services.c)
+allows renewal for the same slot, generation and attempt. After a restart,
+the model attributes a worker stop only when the retained report matches
+the previous attempt. The host supplies the attempt identifier. The
+[installed boot timeline](designs/card-boot.md#the-boot-timeline-records-each-handover)
+lacks that link, and the installed loader rejects pending headers.
 
 ### Owner-released scratch cards
 

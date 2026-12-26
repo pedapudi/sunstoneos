@@ -5,11 +5,13 @@ No command opens a block device. `apply` and `stage` write only an existing regu
 such as a working copy of a card backup.
 """
 import argparse
+from dataclasses import dataclass
 import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
+import secrets
 import stat
 import struct
 import sys
@@ -195,7 +197,7 @@ def bad_extent(fd, header):
 
 
 def select(fd, slots):
-    valid = [s for s in 'AB' if slots[s]['parsed']]
+    valid = [s for s in 'AB' if slots[s]['header'] == 'valid']
     # Newest generation first; equal generations try slot A first.
     order = sorted(valid, key=lambda s: (-slots[s]['generation'], s))
     selected = None
@@ -485,18 +487,43 @@ def trial_slots(fd, count, allocation):
     return read_slots(fd, count, allocation['allocation_unit_sectors'], regions)
 
 
-def trial_boot(image, allocation, run):
-    """Consume a staged header on an exclusive working image before handoff.
+@dataclass(frozen=True)
+class TrialReport:
+    identity: tuple[str, int, int]  # running slot, generation and attempt
+    progress: bool   # the application completed useful work
+    healthy: bool    # supervisor allowed renewal at that point
+    worker: int = 0  # token from a retained worker stop, if available
 
-    Return the selected slot. Only a synchronous return of the supplied identity
-    after useful application progress confirms it. Even an identical earlier
-    (slot, generation) cannot confirm a fresh trial after a reset.
-    """
-    fd, count = open_image(image, writable=True)
+
+@dataclass
+class TrialState:
+    """Offline model of one-shot and retained records. Power loss clears all of them."""
+    once: tuple[str, int] | None = None  # requested slot and generation
+    running: tuple[str, int, int] | None = None
+    report: TrialReport | None = None
+    previous_worker: tuple[str, int, int, int] | None = None
+
+    def reset(self):
+        report = self.report
+        self.previous_worker = None
+        if (self.running and report and report.identity == self.running
+                and not report.healthy and report.worker):
+            self.previous_worker = (*self.running, report.worker)
+        # Model the gate consuming the request even if admission or loading fails.
+        request, self.once = self.once, None
+        self.running = self.report = None
+        return request
+
+
+def trial_boot(image, allocation, rtc, run=None):
+    """Model read-only selection, handoff, then confirmation by the running OS."""
+    request = rtc.reset()
+    fd, count = open_image(image)
     try:
         slots = trial_slots(fd, count, allocation)
         pending = next((s for s in slots if slots[s]['header'] == 'pending'), None)
-        if not pending:
+        if not pending or request != (pending, slots[pending]['generation']):
+            # A pending header is invisible to the normal loader.
             return select(fd, slots)['selected']
         fallback = 'B' if pending == 'A' else 'A'
         other = slots[fallback]
@@ -504,20 +531,31 @@ def trial_boot(image, allocation, run):
         if (other['header'] != 'valid' or not other['parsed']['autonomous']
                 or other['generation'] >= candidate['generation']):
             raise ValueError('Trial requires an older autonomous fallback')
-        # A stalled candidate leaves only the fallback for the next boot.
         if bad_extent(fd, other['parsed']) is not None:
             raise ValueError('Trial fallback payload differs from its header')
-        selected = pending if bad_extent(fd, candidate) is None else fallback
-        sector = allocation['headers'][pending]
-        # Even a clean payload mismatch consumes this trial. Read faults above
-        # stop before writing, and a failed invalidation forbids handoff.
-        publish(fd, sector, bytes(SECTOR))
-        if selected == pending:
-            identity = (pending, candidate['generation'])
-            if run(identity) is identity:
-                publish(fd, sector, pack_header(*identity, candidate['entry'], candidate['extents'],
-                                                bytes.fromhex(candidate['build_id']), AUTONOMOUS))
-        return selected
+        if bad_extent(fd, candidate) is not None:
+            return fallback
+
+        # Worker tokens can repeat across resets, even for the same image.
+        identity = (*request, secrets.randbits(64))
+        rtc.running = identity
+        report = run(identity) if run else None
+        if rtc.running != identity or not report or report.identity != identity:
+            return pending
+        rtc.report = report
+        if report.progress and report.healthy and not report.worker:
+            # Keep the exclusive lock across handoff. Only the confirming OS
+            # needs write access, and only to this same working copy.
+            writer, _ = open_image(image, writable=True)
+            try:
+                if not os.path.sameopenfile(fd, writer):
+                    raise ValueError('Trial image changed during handoff')
+                publish(writer, allocation['headers'][pending],
+                        pack_header(*request, candidate['entry'], candidate['extents'],
+                                    bytes.fromhex(candidate['build_id']), AUTONOMOUS))
+            finally:
+                os.close(writer)
+        return pending
     finally:
         os.close(fd)
 
