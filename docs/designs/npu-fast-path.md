@@ -91,6 +91,26 @@ const struct ss_npu_queue_edges ss_npu_queue_edges = {edges, 1};
   all receipts released and all used buffer groups acquired. Faults retain all
   buffers permanently.
 
+## Urgent work can run between linked stages
+
+For a graph with separately compiled stages, link the intermediate tensors
+when opening the queue. Submit the stages to one FIFO and pass each fence
+as the next stage’s dependency. The application can queue the entire chain
+without a CPU wait or a tensor copy between stages. A skipped stage cancels
+its dependents.
+
+Reserve a high-priority slot and separate tensors for urgent work. If an
+urgent job arrives while a normal stage runs, the NPU finishes that stage,
+runs the urgent job and then resumes the chain. The linked tensors stay
+with the device until the application acquires the group after the last
+stage. A producer waiting for requests can use
+[`ss_npu_queue_wait_any`](scheduler-dispatch.md#npu-ordering).
+
+The same application can submit the joined handle when throughput matters
+more than interruption latency. A hardware fetch boundary inside a joined
+job gives the scheduler no chance to switch jobs. The longest running stage
+therefore contributes to the delay before urgent work can start.
+
 <a id="vendor-interfaces-define-command-ordering-and-completion"></a>
 
 ## Vendor ordering and joined sequences

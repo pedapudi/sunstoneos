@@ -11,7 +11,7 @@ static void idle_race(struct ss_npu_queue *);
 static struct ss_npu_queue q;
 enum { PACK = 145 };
 static _Alignas(64) unsigned char input[PACK][64],output[PACK][64];
-static unsigned sparse;
+static unsigned sparse,staged;
 static uint64_t expected_timeout=100;
 static uint64_t now_us=42;
 static unsigned counter_reads;
@@ -40,9 +40,9 @@ static void request(void *c){(void)c;++requests;}
 static int open_backend(void *c,unsigned depth)
 {
     (void)c;assert(depth==3);
-    for(unsigned i=0;i<(sparse?PACK:2);++i){
+    for(unsigned i=0;i<(sparse?PACK:2+staged);++i){
         unsigned char *source=input[i];
-        if((linked&&i==1)||(sparse&&i==PACK-1))source=output[0];
+        if((linked&&i==1)||(staged&&i==2)||(sparse&&i==PACK-1))source=output[0];
         if(sparse&&i==31)source=output[PACK-1];
         struct ss_npu_tensor a={source,admission_failure==7&&i==1?32:64},b={output[i],64};
         assert(ss_npu_queue_service_handle(&q,&a,1,&b,1,
@@ -53,6 +53,9 @@ static int open_backend(void *c,unsigned depth)
         /* Admit the downstream edge first, moving both consumers into group 0. */
         const struct ss_npu_queue_edge edges[]={{PACK-1,0,31,0},{0,0,PACK-1,0}};
         assert(ss_npu_queue_service_edges(&q,edges,2));
+    }else if(staged){
+        const struct ss_npu_queue_edge edge={0,0,2,0};
+        assert(ss_npu_queue_service_edges(&q,&edge,1));
     }else if(linked){
         const struct ss_npu_queue_edge edges[2]={{0,0,1,0},{0,0,1,0}};
         if(admission_failure){
@@ -126,8 +129,9 @@ static void notify(void *c,uintptr_t t,int isr)
 static int complete(void)
 {
     assert(running);unsigned h=running-1;
-    /* Device 3 is the joined sequence: both parts run in one job, in order, with one completion. */
-    if(h==2){memcpy(output[0],input[0],64);memcpy(output[1],linked?output[0]:input[1],64);}
+    /* Device 3 either consumes the first output or runs both parts as one joined job. */
+    if(h==2&&staged)memcpy(output[2],output[0],64);
+    else if(h==2){memcpy(output[0],input[0],64);memcpy(output[1],linked?output[0]:input[1],64);}
     else memcpy(output[h],linked&&h==1?output[0]:input[h],64);
     running=0;inside=1;++events;
     npu_queue_irq(&native_queue);
@@ -336,7 +340,9 @@ static void priority_case(ss_npu_handle a,ss_npu_handle b)
     assert(!ss_npu_queue_partition(&q,2,1)&&ss_npu_queue_partition(&q,1,0));
     assert(ss_npu_queue_submit(&q,a,none,100,&first)==1);
     assert(!ss_npu_queue_partition(&q,0,1));
-    assert(ss_npu_queue_submit(&q,a,first,100,&next)==1);
+    ss_npu_handle consumer;
+    assert(ss_npu_queue_register(&q,2,&consumer));
+    assert(ss_npu_queue_submit(&q,consumer,first,100,&next)==1);
     assert(ss_npu_queue_wake(&q)&&!producer_wakes);
     assert(ss_npu_queue_wait_any(&q,UINT64_MAX)==SS_NPU_EVENT_WAKE&&!waits);
     assert(!ss_npu_queue_wait_any(&q,0));
@@ -352,17 +358,18 @@ static void priority_case(ss_npu_handle a,ss_npu_handle b)
     assert(ss_npu_queue_wait_any(&q,0)==(SS_NPU_EVENT_DONE|SS_NPU_EVENT_WAKE));
     assert(running==b&&ss_npu_queue_status(&q,first)==1&&!ss_npu_queue_status(&q,urgent));
     complete();
-    assert(running==a&&ss_npu_queue_status(&q,urgent)==1&&!ss_npu_queue_status(&q,next));
+    assert(running==consumer&&ss_npu_queue_status(&q,urgent)==1&&!ss_npu_queue_status(&q,next));
+    assert(!ss_npu_queue_acquire(&q,first)&&!ss_npu_queue_acquire_handle(&q,consumer));
     assert(ss_npu_queue_acquire(&q,urgent)==1&&output[1][0]==29&&ss_npu_queue_release(&q,urgent));
     /* Both FIFOs have retired receipt 1. Only the high fence belongs here. */
     assert(ss_npu_queue_submit_until(&q,b,first,SS_ACCEL_HIGH,0,100,&urgent)==SS_NPU_QUEUE_INVALID);
     complete();
-    assert(ss_npu_queue_acquire(&q,next)==1&&ss_npu_queue_release(&q,first)&&ss_npu_queue_release(&q,next));
+    assert(ss_npu_queue_acquire(&q,next)==1&&output[2][0]==17&&ss_npu_queue_release(&q,first)&&ss_npu_queue_release(&q,next));
     assert(ss_npu_queue_wait_any(&q,51)==0&&now_us==51);
     requests_during_wait=2;
     assert(ss_npu_queue_wait_any(&q,UINT64_MAX)==-1&&ss_npu_queue_wait_any(&q,0)==SS_NPU_EVENT_WAKE);
     assert(ss_npu_queue_close(&q)==0&&!ss_npu_queue_wake(&q)&&ss_npu_queue_wait_any(&q,0)==-1);
-    puts("PASS a remote request wakes the producer and high work passes the pending backlog");
+    puts("PASS an urgent request runs between linked stages while the device keeps their tensors");
 }
 
 static void expiry_case(ss_npu_handle a,ss_npu_handle b)
@@ -398,13 +405,14 @@ int main(int argc,char **argv)
 {
     const int mode=argc>1?atoi(argv[1]):0;
     sparse=mode==11;
+    staged=mode==14;
     if(mode>=3&&mode<=7)linked=1;
     if(mode>=4&&mode<=7)admission_failure=(unsigned)mode;
     const struct ss_npu_queue_backend b={identity,on_core,request,open_backend,close_backend,
         start,finish,cache,cache_complete,doorbell,notify,wait,sequence,wake_producer};
     const struct npu_queue_ops ops={validate_native,start_native,complete_native,notify_native};
     assert(npu_queue_init(&native_queue,&ops,&q));
-    for(unsigned i=0;i<2;++i){
+    for(unsigned i=0;i<2+staged;++i){
         struct a733_npu_command cmd={.device=i+1};
         assert(npu_queue_register(&native_queue,&native_command[i],&cmd));
     }
@@ -477,7 +485,7 @@ int main(int argc,char **argv)
     if(mode==10)return sequence_case(argc>2?argv[2]:"");
     ss_npu_handle a=0,bh=0;assert(ss_npu_queue_register(&q,0,&a)&&a==1);
     assert(ss_npu_queue_register(&q,1,&bh)&&bh==2);
-    assert(!ss_npu_queue_register(&q,2,&bh));
+    assert(!ss_npu_queue_register(&q,2+staged,&bh));
     struct ss_npu_tensor tensor;
     assert(ss_npu_queue_tensor(&q,a,SS_NPU_INPUT,0,&tensor)&&tensor.data==input[0]);
     memset(input[0],17,64);memset(input[1],29,64);

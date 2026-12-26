@@ -56,7 +56,9 @@ int ss_npu_queue_register(struct ss_npu_queue *, unsigned prepared_entry, ss_npu
  * of its own: read and write them through the parts' handles. Registration joins the parts' tensor groups, so acquiring
  * any of them waits for the last use of all of them (ss_npu_queue_acquire_handle). The 524,280-byte limit applies to each
  * hardware fetch. The runtime joins longer streams with forward LINK commands within the reserved command
- * allocation. All fetches share the job's timeout and fence. */
+ * allocation. All fetches share the job's timeout and fence. To let urgent
+ * jobs run between stages, submit the parts separately in one FIFO with
+ * each part's fence as the next part's dependency. */
 int ss_npu_queue_register_sequence(struct ss_npu_queue *, const ss_npu_handle *parts, size_t count, ss_npu_handle *out);
 int ss_npu_queue_tensor(struct ss_npu_queue *, ss_npu_handle,
                        enum ss_npu_tensor_kind, unsigned, struct ss_npu_tensor *);
