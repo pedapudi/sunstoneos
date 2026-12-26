@@ -29,7 +29,8 @@ struct pvr_compute_fast_entry {
 };
 struct pvr_compute_fast {
     /* Task-only transport lock. ISR never acquires it. */
-    atomic_uint locked, enabled, submitted, completed, irq_error, fault_claimed;
+    atomic_uintptr_t locked; /* Current TaskHandle_t, zero when free. */
+    atomic_uint enabled, submitted, completed, irq_error, fault_claimed;
 #ifdef SUNSTONE_A733_OS
     atomic_uint_fast64_t armed_deadline;
 #endif

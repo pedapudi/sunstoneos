@@ -131,7 +131,7 @@ struct pvr_compute_queue {
     unsigned char command[96], update[8];
     struct gpu_queue_job job;     /* the worker's copy */
     /* Shared with the client. */
-    atomic_uint lost, wake;
+    atomic_uint lost, wake, low_reserved;
 #ifdef SUNSTONE_A733_OS
     atomic_uint owner_waiting, lifecycle_waiting;
 #endif

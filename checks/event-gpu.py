@@ -123,10 +123,14 @@ def run(image_path, case):
         set_field(queue, 'pvr_compute_queue', 'phase', enums['PVR_COMPUTE_QUEUE_IN_FLIGHT'], 4)
         set_field(queue, 'pvr_compute_queue', 'owed', 1, 4)
         state['notified'] = 0
-    if closing_locked or case == 'owner-lock':
-        set_field(fast, 'pvr_compute_fast', 'locked', 1, 4)
+    holder = SCRATCH + 0x23000
+    contended = case == 'direct-lock-expiry'
+    if closing_locked or case == 'owner-lock' or contended:
+        set_field(fast, 'pvr_compute_fast', 'locked', holder)
+    if contended:
+        set_field(fast, 'pvr_compute_fast', 'completed', 1, 4)
     close_case = case in ('subtick-close', 'close-wait-refused', 'close-attached')
-    direct_case = close_case or case in ('direct-during-arm', 'direct-expiry', 'direct-wait-refused')
+    direct_case = contended or close_case or case in ('direct-during-arm', 'direct-expiry', 'direct-wait-refused')
     if direct_case or closing_locked:
         submitter = SCRATCH + 0x2D000
         modern = 'clients' in image.layouts['pvr_compute_queue']
@@ -331,6 +335,9 @@ def run(image_path, case):
             ret(1)
         elif name == 'pvr_gpu_call':
             assert direct_case and args[0] == 2
+            if contended:
+                ret(enums['GPU_QUEUE_BUSY'])
+                return
             record = field(args[1], 'fast_call', 'record')
             put(record, 7, 4)
             put(record + 4, enums['GPU_QUEUE_OK'], 2)
@@ -341,6 +348,13 @@ def run(image_path, case):
             state['waits'].append(args[0])
             if name == 'sunstone_deadline_task_wait_until':
                 assert args[1] == 2, ('GPU wait used a different index from its producer', args)
+            if contended or closing_locked:
+                assert state['lending'] and state['lends'][-1] == holder
+            if contended:
+                assert get(field(*submitter_fields, 'lock_waiter'), 4)
+                state['now'] = args[0]
+                ret(1)
+                return
             if closing_locked:
                 assert args[0] == 900 and len(state['waits']) <= 2, state
                 if len(state['waits']) == 1:
@@ -409,6 +423,7 @@ def run(image_path, case):
     if measured_idle:
         u.reg_write(UC_ARM64_REG_X0 + 1, SCRATCH + 0x26000)
         u.reg_write(UC_ARM64_REG_X0 + 2, 0)
+        u.reg_write(UC_ARM64_REG_X0 + 3, 0)
         function = image.address('wait_request', UNIT)
     elif case == 'close-performance-busy':
         function = image.address('pvr_gpu_service_close_ready')
@@ -438,16 +453,19 @@ def run(image_path, case):
     u.emu_start(function, SCRATCH, count=10000000)
     if case in ('shutdown-lock-expiry', 'owner-lock'):
         assert get(perf + performance['ticket']) == 1
+    if case == 'owner-lock':
         assert get(field(queue, 'pvr_compute_queue', 'owner_waiting'), 4) == 1
     if closing_locked:
         assert state['waits'] == [900, 900] and state['suspended'], state
+        assert not get(field(queue, 'pvr_compute_queue', 'owner_waiting'), 4)
         assert get(field(service, 'pvr_gpu_service', 'quiesce'), 4) == 3
         assert get(field(service, 'pvr_gpu_service', 'deadline_wakes')) == (case == 'shutdown-lock-expiry')
         assert get(field(queue, 'pvr_compute_queue', 'owed'), 4) == 1
         assert get(field(*submitter_fields, 'client_owed'), 4) == 1
         assert get(field(*pending_fields, 'pending'), 4) == 1
         assert get(field(queue, 'pvr_compute_queue', 'lost'), 4) == 0
-        assert get(field(fast, 'pvr_compute_fast', 'locked'), 4) == 1
+        assert get(field(fast, 'pvr_compute_fast', 'locked')) == holder
+        assert state['lends'] == [holder, holder] and not state['lending']
         assert get(field(fast, 'pvr_compute_fast', 'used'), 4) == 1
         assert get(field(entry, 'pvr_compute_fast_entry', 'serial'), 4) == 1
     elif measured_idle:
@@ -470,10 +488,13 @@ def run(image_path, case):
         assert state['waits'] == [12345], state
         assert state['index'] == 2, 'direct waiter cleanup used an application-owned index'
         # A refused deadline wait is a fault: no retry can succeed.
-        expected = {'direct-expiry': 'GPU_QUEUE_TIMEOUT', 'direct-wait-refused': 'GPU_QUEUE_FAULT',
+        if not close_case:
+            assert state['lends'] == ([holder] if contended else []) and not state['lending']
+            assert not get(field(*submitter_fields, 'lock_waiter'), 4)
+        expected = {'direct-lock-expiry': 'GPU_QUEUE_TIMEOUT', 'direct-expiry': 'GPU_QUEUE_TIMEOUT', 'direct-wait-refused': 'GPU_QUEUE_FAULT',
                     'close-wait-refused': 'GPU_QUEUE_FAULT'}.get(case, 'GPU_QUEUE_OK')
         assert u.reg_read(UC_ARM64_REG_X0) == enums[expected], (case, 'result', u.reg_read(UC_ARM64_REG_X0), enums[expected])
-        if case in ('direct-expiry', 'direct-wait-refused'):
+        if contended or case in ('direct-expiry', 'direct-wait-refused'):
             assert get(field(*pending_fields, 'pending'), 4) == 1
             assert get(field(*submitter_fields, 'client_owed'), 4) == 1
     elif case == 'client-notify-phase':
@@ -520,7 +541,7 @@ def main():
     args = parser.parse_args()
     rows = [run(args.image, case) for case in ('idle', 'idle-measured', 'idle-immediate', 'idle-clock-reversal', 'idle-duration-overflow', 'completed-job', 'attached-fault', 'job-deadline', 'owner-lock',
                                               'shutdown-lock-expiry', 'shutdown-lock-timer-error',
-                                              'before-arm', 'during-arm', 'expiry', 'direct-during-arm', 'direct-expiry', 'subtick-close', 'close-attached', 'close-performance-busy',
+                                              'before-arm', 'during-arm', 'expiry', 'direct-during-arm', 'direct-expiry', 'direct-lock-expiry', 'subtick-close', 'close-attached', 'close-performance-busy',
                                               'client-notify-phase', 'direct-wait-refused', 'close-wait-refused',
                                               'worker-start-wait', 'lifecycle-retry-overhead', 'recovery-stop-retry', 'platform-retry-overhead', 'cpu-work')]
     baseline = None

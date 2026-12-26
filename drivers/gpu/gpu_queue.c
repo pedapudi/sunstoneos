@@ -79,6 +79,8 @@ static int collect_now(struct pvr_compute_queue *q, uint64_t *ticket, TickType_t
 /* ---- Single injected wait primitive (precise deadline on OS, ticks elsewhere) ---- */
 #ifdef SUNSTONE_A733_OS
 struct qwait { uint64_t until; };
+static struct qwait qwait_absolute(uint64_t us)
+{ return (struct qwait){us < OS_NO_DEADLINE_US ? us : OS_NO_DEADLINE_US}; }
 static struct qwait qwait_ticks(uint32_t ticks)
 {
     if (ticks == GPU_QUEUE_WAIT_FOREVER) return (struct qwait){OS_NO_DEADLINE_US};
@@ -121,6 +123,16 @@ static inline uint64_t qwait_seq(struct pvr_compute_queue *q) { return pvr_gpu_s
 struct qwait { TickType_t began, budget; };
 static struct qwait qwait_ticks(uint32_t ticks)
 { return (struct qwait){xTaskGetTickCount(), ticks == GPU_QUEUE_WAIT_FOREVER ? portMAX_DELAY : (TickType_t)ticks}; }
+static struct qwait qwait_absolute(uint64_t us)
+{
+    struct qwait w = qwait_ticks(GPU_QUEUE_WAIT_FOREVER);
+    if (us == UINT64_MAX) return w;
+    const uint64_t period = 1000000 / configTICK_RATE_HZ;
+    uint64_t end = us / period + (us % period != 0);
+    uint64_t left = end > w.began ? end - w.began : 0;
+    w.budget = left < portMAX_DELAY ? (TickType_t)left : portMAX_DELAY - 1;
+    return w;
+}
 static TickType_t qwait_rem(struct qwait w)
 {
     if (w.budget == portMAX_DELAY) return portMAX_DELAY;
@@ -167,7 +179,7 @@ static int creation(struct pvr_compute_queue *q, uint32_t ticks)
 static int pvr_compute_queue_copy_lease_info(struct pvr_compute_queue *, unsigned,
     struct gpu_queue_lease_info *, uint32_t);
 
-static int direct_lease_info(struct gpu_queue_context, struct gpu_queue_lease_info *, uint32_t);
+static int direct_lease_info(struct gpu_queue_context, struct gpu_queue_lease_info *, uint32_t, struct qwait);
 
 static int attach_collect(struct pvr_compute_queue *q, struct qwait w)
 {
@@ -220,8 +232,8 @@ static int attach_create(struct pvr_compute_queue *q, const struct gpu_queue_con
         atomic_store(&a->phase, PVR_COMPUTE_ATTACH_IDLE);
         return r;
     }
-    const int copied = direct_lease_info(handle, info, c->lease_count);
-    if (copied == GPU_QUEUE_REFUSED || copied == GPU_QUEUE_BUSY) return copied;
+    const int copied = direct_lease_info(handle, info, c->lease_count, w);
+    if (copied == GPU_QUEUE_REFUSED || copied == GPU_QUEUE_BUSY || copied == GPU_QUEUE_TIMEOUT) return copied;
     atomic_store(&a->phase, PVR_COMPUTE_ATTACH_IDLE);
     if (copied == GPU_QUEUE_OK) *out = handle;
     return copied;
@@ -316,36 +328,14 @@ struct __attribute__((aligned(8))) fast_counters_call { struct gpu_queue_context
 enum { WAIT_POLL, WAIT_ARM, WAIT_DISARM };
 #define PVR_COMPUTE_RECHECK (PVR_COMPUTE_FAST_LOCKED + 1)
 
-/* Arm lock_waiter with a seq_cst store-buffering pair against
- * pvr_compute_fast_unlock's store(locked=0) + load(lock_waiter). Never called
- * from IRQ context. */
-static int arm_lock_waiter(struct pvr_compute_queue *q, unsigned client)
-{
-    struct pvr_compute_queue_client *c = &q->clients[client];
-    struct pvr_compute_queue *owner = pvr_compute_queue_transport(q);
-    if (atomic_load(&q->lost) || atomic_load(&owner->lost)) return GPU_QUEUE_FAULT;
-    atomic_store_explicit(&c->lock_waiter, 1, memory_order_seq_cst);
-    if (!atomic_load_explicit(&owner->fast.locked, memory_order_seq_cst) ||
-        atomic_load(&q->lost) || atomic_load(&owner->lost)) {
-        atomic_store_explicit(&c->lock_waiter, 0, memory_order_release);
-        return PVR_COMPUTE_RECHECK;
-    }
-    return PVR_COMPUTE_FAST_LOCKED;
-}
-
 static int collect_attached(struct pvr_compute_queue *q, unsigned client, struct fast_call *call)
 {
     struct pvr_compute_queue_client *c = &q->clients[client];
-    atomic_store_explicit(&c->lock_waiter, 0, memory_order_release);
     atomic_store_explicit(&c->waiter, 0, memory_order_release);
     if (call->wait == WAIT_DISARM) return GPU_QUEUE_OK;
     int result = pvr_compute_fast_collect(q, client, call->fence, call->sequence, &call->record);
     if (call->wait != WAIT_ARM) return result;
-    if (result == GPU_QUEUE_BUSY) {
-        atomic_store_explicit(&c->lock_waiter, 1, memory_order_seq_cst);
-        if (!atomic_load_explicit(&pvr_compute_queue_transport(q)->fast.locked, memory_order_seq_cst))
-            return PVR_COMPUTE_RECHECK;
-    } else if (result == PVR_COMPUTE_FAST_PENDING) {
+    if (result == PVR_COMPUTE_FAST_PENDING) {
         const uint32_t target = call->fence ? call->fence : atomic_load_explicit(&c->pending, memory_order_acquire);
         atomic_store_explicit(&c->waiter, target, memory_order_seq_cst);
         if (pvr_compute_fence_ready(q, client, target)) return PVR_COMPUTE_RECHECK;
@@ -378,9 +368,7 @@ static int dispatch_context(struct pvr_compute_queue *q, unsigned operation,
     if (operation == FAST_LEASE_INFO) {
         const struct fast_lease_info_call call = *(const struct fast_lease_info_call *)argument;
         if (q->transport_owner && !pvr_compute_fast_lock(q))
-            return arm_lock_waiter(q, identity.client);
-        if (atomic_load_explicit(&q->clients[identity.client].lock_waiter, memory_order_relaxed))
-            atomic_store_explicit(&q->clients[identity.client].lock_waiter, 0, memory_order_release);
+            return PVR_COMPUTE_FAST_LOCKED;
         const size_t bytes = q->lease_count * sizeof(*q->lease);
         r = GPU_QUEUE_REFUSED;
         if (!q->retired && call.capacity >= q->lease_count &&
@@ -423,22 +411,19 @@ static int dispatch_context(struct pvr_compute_queue *q, unsigned operation,
             !a733_ranges_disjoint_nonempty(batch, sizeof(*batch), request.fences, fence_bytes) ||
             !pvr_compute_queue_el0_span(request.jobs, job_bytes, 0) || !pvr_compute_queue_el0_span(request.fences, fence_bytes, 1))
             return GPU_QUEUE_REFUSED;
-        r = pvr_compute_fast_submit_batch(q, identity.client,
+        return pvr_compute_fast_submit_batch(q, identity.client,
             request.jobs, request.count, request.fences, &batch->accepted);
-        return r == PVR_COMPUTE_FAST_LOCKED ? arm_lock_waiter(q, identity.client) : r;
     }
 #ifdef SUNSTONE_GPU_FAST_TIMING
     if (operation == FAST_SUBMIT_PROBE) {
         struct fast_probe_call *call = argument;
         call->probe = (struct gpu_queue_dispatch_probe){0};
         call->serial = 0;
-        r = pvr_compute_fast_submit_probe(q, identity.client, &call->job, &call->serial, &call->probe);
-        return r == PVR_COMPUTE_FAST_LOCKED ? arm_lock_waiter(q, identity.client) : r;
+        return pvr_compute_fast_submit_probe(q, identity.client, &call->job, &call->serial, &call->probe);
     }
 #endif
     struct fast_submit_call *submit = argument;
-    r = pvr_compute_fast_submit(q, identity.client, &submit->job, &submit->fence);
-    return r == PVR_COMPUTE_FAST_LOCKED ? arm_lock_waiter(q, identity.client) : r;
+    return pvr_compute_fast_submit(q, identity.client, &submit->job, &submit->fence);
 }
 int pvr_gpu_call_dispatch(unsigned operation, void *argument)
 {
@@ -481,24 +466,72 @@ int pvr_gpu_call_dispatch(unsigned operation, void *argument)
     pvr_compute_queue_read_leave(primary, NULL);
     return r;
 }
-/* Task-only direct gateway call: uncontended hot path is one call and one CAS;
- * on internal lock contention, sleep on PVR_COMPUTE_FAST_NOTIFY until the
- * current bounded lock holder wakes lock_waiter in pvr_compute_fast_unlock. */
-static int direct_call_locked(unsigned operation, void *argument)
+static void direct_wait_clear(atomic_uint *waiter)
+{
+#ifdef SUNSTONE_A733_OS
+    taskENTER_CRITICAL();
+    atomic_store_explicit(waiter, 0, memory_order_release);
+    (void)ulTaskNotifyTakeIndexed(PVR_COMPUTE_FAST_NOTIFY, pdTRUE, 0);
+    taskEXIT_CRITICAL();
+#else
+    atomic_store(waiter, 0);
+#endif
+}
+/* Attached contexts belong to primary client zero. Register on the primary
+ * so no pointer into an attached context survives the gateway. The SC pair
+ * with unlock prevents both sides from missing the other. */
+static int wait_transport(unsigned client, struct qwait w)
+{
+    struct pvr_compute_queue *q = instance;
+    if (qwait_expired(w)) return GPU_QUEUE_TIMEOUT;
+    atomic_uint *waiter = &q->clients[client].lock_waiter;
+    atomic_store_explicit(waiter, 1, memory_order_seq_cst);
+    uintptr_t holder = atomic_load_explicit(&q->fast.locked, memory_order_seq_cst);
+    int woke = 1;
+    if (holder && !atomic_load(&q->lost)) {
+#ifdef SUNSTONE_A733_OS
+        ss_kernel_lend((TaskHandle_t)holder);
+        if (holder == atomic_load(&q->fast.locked))
+            woke = qwait_notify(w);
+        ss_kernel_lend_end();
+#else
+        woke = qwait_notify(w);
+#endif
+    }
+    direct_wait_clear(waiter);
+    if (atomic_load(&q->lost) || woke < 0) return GPU_QUEUE_FAULT;
+    return woke ? GPU_QUEUE_OK : GPU_QUEUE_TIMEOUT;
+}
+
+static int direct_call_locked(unsigned operation, void *argument, unsigned client,
+                              const struct gpu_queue_job *jobs, uint32_t count)
 {
     int r = pvr_gpu_call(operation, argument);
-    while (r == PVR_COMPUTE_FAST_LOCKED || r == PVR_COMPUTE_RECHECK) {
-        (void)ulTaskNotifyTakeIndexed(PVR_COMPUTE_FAST_NOTIFY, pdTRUE,
-            r == PVR_COMPUTE_FAST_LOCKED ? portMAX_DELAY : 0);
+    if (r != PVR_COMPUTE_FAST_LOCKED) return r;
+    /* The gateway validated the batch span before trying the lock. */
+    uint64_t until = UINT64_MAX;
+    for (unsigned i = 0; i < count; ++i)
+        if (jobs[i].not_after_us && jobs[i].not_after_us < until) until = jobs[i].not_after_us;
+    struct qwait w = qwait_absolute(until);
+    do {
+        r = wait_transport(client, w);
+        if (r == GPU_QUEUE_TIMEOUT) return GPU_QUEUE_EXPIRED;
+        if (r != GPU_QUEUE_OK) return r;
         r = pvr_gpu_call(operation, argument);
-    }
+    } while (r == PVR_COMPUTE_FAST_LOCKED);
     return r;
 }
-static int direct_lease_info(struct gpu_queue_context context, struct gpu_queue_lease_info *info, uint32_t capacity)
+static int direct_lease_info(struct gpu_queue_context context, struct gpu_queue_lease_info *info, uint32_t capacity, struct qwait w)
 {
     if (!info) return GPU_QUEUE_OK;
     struct fast_lease_info_call call = {context, info, capacity};
-    return pvr_gpu_call ? direct_call_locked(FAST_LEASE_INFO, &call) : GPU_QUEUE_REFUSED;
+    if (!pvr_gpu_call) return GPU_QUEUE_REFUSED;
+    int r;
+    while ((r = pvr_gpu_call(FAST_LEASE_INFO, &call)) == PVR_COMPUTE_FAST_LOCKED) {
+        r = wait_transport(context.client, w);
+        if (r != GPU_QUEUE_OK) break;
+    }
+    return r;
 }
 
 static int pvr_compute_queue_copy_lease_info(struct pvr_compute_queue *q, unsigned client,
@@ -507,7 +540,7 @@ static int pvr_compute_queue_copy_lease_info(struct pvr_compute_queue *q, unsign
     if (!info) return GPU_QUEUE_OK;
     if (capacity < q->lease_count) return GPU_QUEUE_REFUSED;
     if (q->service->config.job_irq_ack)
-        return direct_lease_info((struct gpu_queue_context){q->generation, client}, info, capacity);
+        return direct_lease_info((struct gpu_queue_context){q->generation, client}, info, capacity, qwait_ticks(0));
     memcpy(info, q->lease, q->lease_count * sizeof(*info));
     return GPU_QUEUE_OK;
 }
@@ -516,7 +549,7 @@ static int direct_submit(struct gpu_queue_context c, const struct gpu_queue_job 
 {
     if (!job || !pvr_gpu_call) return GPU_QUEUE_REFUSED;
     struct fast_submit_call call = {.context = c, .job = *job};
-    int r = direct_call_locked(FAST_SUBMIT, &call);
+    int r = direct_call_locked(FAST_SUBMIT, &call, c.client, &call.job, 1);
     if (fence && (r == GPU_QUEUE_OK || (r == GPU_QUEUE_FAULT && call.fence))) *fence = call.fence;
     return r;
 }
@@ -529,18 +562,7 @@ int gpu_queue_nsi_counters(struct gpu_queue_context c, struct a733_nsi_counter_c
     *call = a.call; return r;
 }
 #endif
-static void direct_wait_clear(atomic_uint *waiter)
-{
-#ifdef SUNSTONE_A733_OS
-    taskENTER_CRITICAL();
-    atomic_store_explicit(waiter, 0, memory_order_release);
-    (void)ulTaskNotifyTakeIndexed(PVR_COMPUTE_FAST_NOTIFY, pdTRUE, 0);
-    taskEXIT_CRITICAL();
-#else
-    atomic_store(waiter, 0);
-#endif
-}
-static int direct_wait_core(struct pvr_compute_queue *q, struct gpu_queue_context c,
+static __attribute__((noinline)) int direct_wait_until(struct pvr_compute_queue *q, struct gpu_queue_context c,
     struct gpu_queue_record *out, struct qwait w, uint32_t requested, uint32_t sequence)
 {
     int queried = 0;
@@ -562,22 +584,15 @@ static int direct_wait_core(struct pvr_compute_queue *q, struct gpu_queue_contex
                 return r;
             }
             if (r == GPU_QUEUE_BUSY) {
-                if (qwait_expired(w)) return GPU_QUEUE_TIMEOUT;
-                atomic_store_explicit(&q->clients[c.client].lock_waiter, 1, memory_order_seq_cst);
-                if (!atomic_load_explicit(&q->fast.locked, memory_order_seq_cst) || atomic_load(&q->lost)) {
-                    direct_wait_clear(&q->clients[c.client].lock_waiter); continue;
-                }
-                int woke = qwait_notify(w);
-                direct_wait_clear(&q->clients[c.client].lock_waiter);
-                if (woke <= 0) return woke < 0 ? GPU_QUEUE_FAULT : GPU_QUEUE_TIMEOUT;
+                r = wait_transport(c.client, w);
+                if (r != GPU_QUEUE_OK) return r;
                 continue;
             }
         }
         if (qwait_expired(w)) return GPU_QUEUE_TIMEOUT;
         atomic_store_explicit(&q->clients[c.client].waiter, target, memory_order_seq_cst);
         if (atomic_load(&q->lost)) { direct_wait_clear(&q->clients[c.client].waiter); return GPU_QUEUE_FAULT; }
-        if (pvr_compute_fence_ready(q, c.client, target) &&
-            !atomic_load_explicit(&q->fast.locked, memory_order_seq_cst)) {
+        if (pvr_compute_fence_ready(q, c.client, target)) {
             direct_wait_clear(&q->clients[c.client].waiter); continue;
         }
         int woke = qwait_notify(w);
@@ -596,30 +611,16 @@ static int direct_wait_core(struct pvr_compute_queue *q, struct gpu_queue_contex
             direct_wait_clear(&q->clients[c.client].waiter);
     }
 }
-#ifdef SUNSTONE_A733_OS
-static __attribute__((noinline)) int direct_wait_until(struct pvr_compute_queue *q, struct gpu_queue_context c,
-    struct gpu_queue_record *out, uint64_t until, uint32_t requested, uint32_t sequence)
-{ return direct_wait_core(q, c, out, (struct qwait){until}, requested, sequence); }
-static int direct_wait(struct pvr_compute_queue *q, struct gpu_queue_context c,
-    struct gpu_queue_record *out, uint32_t ticks, uint32_t requested, uint32_t sequence)
-{ return direct_wait_until(q, c, out, qwait_ticks(ticks).until, requested, sequence); }
-#else
-static int direct_wait(struct pvr_compute_queue *q, struct gpu_queue_context c,
-    struct gpu_queue_record *out, uint32_t ticks, uint32_t requested, uint32_t sequence)
-{ return direct_wait_core(q, c, out, qwait_ticks(ticks), requested, sequence); }
-#endif
-
 static int attached_handle(const struct pvr_compute_queue *primary, struct gpu_queue_context handle)
 {
     return primary && primary->service->config.compute_heap && primary->service->config.job_irq_ack &&
         handle.generation > primary->generation;
 }
 
-static int wait_attached(struct gpu_queue_context c, struct gpu_queue_record *out, uint32_t ticks,
+static int wait_attached(struct gpu_queue_context c, struct gpu_queue_record *out, struct qwait w,
                          uint32_t serial, uint32_t sequence)
 {
     if (!pvr_gpu_call) return GPU_QUEUE_REFUSED;
-    struct qwait w = qwait_ticks(ticks);
     struct fast_call call = {.context=c, .fence=serial, .sequence=sequence};
     for (;;) {
         call.wait = qwait_expired(w) ? WAIT_POLL : WAIT_ARM;
@@ -630,6 +631,11 @@ static int wait_attached(struct gpu_queue_context c, struct gpu_queue_record *ou
         }
         if (call.wait == WAIT_POLL) return GPU_QUEUE_TIMEOUT;
         if (r == PVR_COMPUTE_RECHECK) continue;
+        if (r == GPU_QUEUE_BUSY) {
+            int lock = wait_transport(c.client, w);
+            if (lock != GPU_QUEUE_OK) return lock;
+            continue;
+        }
         const int woke = qwait_notify(w);
         if (woke > 0) continue;
         call.wait = WAIT_DISARM;
@@ -652,7 +658,7 @@ int pvr_compute_queue_finish_attached(uint32_t ticks)
     const int r = pvr_gpu_call(FAST_ATTACHED_OWED, &call);
     if (r != GPU_QUEUE_OK || !call.fence) return r;
     struct gpu_queue_record record = {0};
-    const int waited = wait_attached((struct gpu_queue_context){call.fence, 0}, &record, ticks, 0, 0);
+    const int waited = wait_attached((struct gpu_queue_context){call.fence, 0}, &record, qwait_ticks(ticks), 0, 0);
     return waited == GPU_QUEUE_FAULT && record.sequence ? GPU_QUEUE_OK : waited;
 }
 
@@ -679,6 +685,10 @@ int gpu_queue_submit(struct gpu_queue_context c, const struct gpu_queue_job *job
         unsigned reserved = PVR_COMPUTE_QUEUE_RESERVED;
         (void)atomic_compare_exchange_strong(v.slot_state, &reserved, PVR_COMPUTE_QUEUE_IDLE);
         return atomic_load(&q->lost) ? GPU_QUEUE_FAULT : GPU_QUEUE_PARKED;
+    }
+    if (q->priority == GPU_QUEUE_PRIORITY_LOW && atomic_exchange(&q->low_reserved, 1)) {
+        atomic_store(v.slot_state, PVR_COMPUTE_QUEUE_IDLE);
+        return GPU_QUEUE_BUSY;
     }
     /* The reserved slot owns its storage until the worker posts a record. */
     void *bindings = (void *)v.slot->binding_data;
@@ -715,7 +725,7 @@ int gpu_queue_submit_probe(struct gpu_queue_context c, const struct gpu_queue_jo
 #ifdef SUNSTONE_GPU_FAST_TIMING
     if (job && out && probe && pvr_gpu_call) {
         struct fast_probe_call call = {.context = c, .job = *job};
-        int r = direct_call_locked(FAST_SUBMIT_PROBE, &call);
+        int r = direct_call_locked(FAST_SUBMIT_PROBE, &call, c.client, &call.job, 1);
         *out = call.serial ? (struct gpu_queue_fence){c, call.serial, job->sequence} : (struct gpu_queue_fence){0};
         *probe = call.probe;
         return r;
@@ -732,20 +742,24 @@ int gpu_queue_submit_batch(struct gpu_queue_context c, const struct gpu_queue_jo
     *accepted = 0;
     if (!pvr_gpu_call || !jobs || !out || !count) return GPU_QUEUE_REFUSED;
     struct fast_batch_call call = {.context = c, .jobs = jobs, .fences = out, .count = count};
-    int r = direct_call_locked(FAST_BATCH, &call);
+    int r = direct_call_locked(FAST_BATCH, &call, c.client, jobs, count);
     *accepted = call.accepted;
     return r;
 }
-int gpu_queue_wait_fence(struct gpu_queue_fence fence, struct gpu_queue_record *out, uint32_t ticks)
+static int gpu_queue_wait_fence_run(struct gpu_queue_fence fence, struct gpu_queue_record *out, struct qwait w)
 {
     struct pvr_compute_queue *q = instance;
     if (!out || !fence.serial || !fence.sequence) return GPU_QUEUE_REFUSED;
     if (attached_handle(q, fence.context))
-        return wait_attached(fence.context, out, ticks, fence.serial, fence.sequence);
+        return wait_attached(fence.context, out, w, fence.serial, fence.sequence);
     if (!caller(q, fence.context.client) ||
         fence.context.generation != q->generation || !q->service->config.job_irq_ack) return GPU_QUEUE_REFUSED;
-    return direct_wait(q, fence.context, out, ticks, fence.serial, fence.sequence);
+    return direct_wait_until(q, fence.context, out, w, fence.serial, fence.sequence);
 }
+int gpu_queue_wait_fence(struct gpu_queue_fence fence, struct gpu_queue_record *out, uint32_t ticks)
+{ return gpu_queue_wait_fence_run(fence, out, qwait_ticks(ticks)); }
+int gpu_queue_wait_fence_until(struct gpu_queue_fence fence, struct gpu_queue_record *out, uint64_t until_us)
+{ return gpu_queue_wait_fence_run(fence, out, qwait_absolute(until_us)); }
 uint64_t gpu_queue_last_irq_counter(struct gpu_queue_context c)
 {
 #ifdef SUNSTONE_GPU_FAST_TIMING
@@ -766,23 +780,29 @@ uint64_t gpu_queue_last_wake_counter(struct gpu_queue_context c)
     (void)c; return 0;
 #endif
 }
-int gpu_queue_wait(struct gpu_queue_context c, struct gpu_queue_record *out, uint32_t ticks)
+static int gpu_queue_wait_run(struct gpu_queue_context c, struct gpu_queue_record *out, struct qwait w)
 {
     struct pvr_compute_queue *q = instance;
-    if (out && attached_handle(q, c)) return wait_attached(c, out, ticks, 0, 0);
+    if (out && attached_handle(q, c)) return wait_attached(c, out, w, 0, 0);
     if (!caller(q, c.client) || !out || c.generation != q->generation) return GPU_QUEUE_REFUSED;
-    if (q->service->config.job_irq_ack) return direct_wait(q, c, out, ticks, 0, 0);
+    if (q->service->config.job_irq_ack) return direct_wait_until(q, c, out, w, 0, 0);
     struct pvr_compute_queue_client_view v;
     if (!pvr_compute_queue_client_view(q, c.client, &v)) return GPU_QUEUE_REFUSED;
     if (!atomic_load(v.client_owed)) return atomic_load(&q->lost) ? GPU_QUEUE_FAULT : GPU_QUEUE_REFUSED;
     struct gpu_queue_record record;
-    int r = qwait_record(q, v.completions, qwait_ticks(ticks), &record);
+    int r = qwait_record(q, v.completions, w, &record);
     if (r != GPU_QUEUE_OK) return r;
     SS_LATENCY_GPU_RECEIVED(c.client);
-    atomic_store(v.client_owed, 0); *out = record;
+    atomic_store(v.client_owed, 0);
+    if (q->priority == GPU_QUEUE_PRIORITY_LOW) atomic_store(&q->low_reserved, 0);
+    *out = record;
     qwait_notify_clients(q);
     return record.result;
 }
+int gpu_queue_wait(struct gpu_queue_context c, struct gpu_queue_record *out, uint32_t ticks)
+{ return gpu_queue_wait_run(c, out, qwait_ticks(ticks)); }
+int gpu_queue_wait_until(struct gpu_queue_context c, struct gpu_queue_record *out, uint64_t until_us)
+{ return gpu_queue_wait_run(c, out, qwait_absolute(until_us)); }
 int gpu_queue_context_join_sized(struct gpu_queue_context *out, struct gpu_queue_lease_info *info,
     uint32_t capacity)
 {
@@ -821,12 +841,8 @@ static int lifetime_run(struct gpu_queue_context c, struct qwait w, unsigned ope
     if (operation == PVR_GPU_SERVICE_CLOSE) {
         while (atomic_load(&q->clients[0].client_owed)) {
             struct gpu_queue_record record;
-            int r;
-            if (q->service->config.job_irq_ack) r = direct_wait_core(q, c, &record, w, 0, 0);
-            else {
-                r = qwait_record(q, q->clients[0].completions, w, &record);
-                if (r == GPU_QUEUE_OK) { atomic_store(&q->clients[0].client_owed, 0); r = record.result; }
-            }
+            int r = gpu_queue_wait_run(c, &record, w);
+            if (r == GPU_QUEUE_EXPIRED) continue;
             if (r == GPU_QUEUE_FAULT) atomic_store(&q->close_pending, 0);
             if (r != GPU_QUEUE_OK) return r;
         }

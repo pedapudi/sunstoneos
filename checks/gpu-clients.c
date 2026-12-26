@@ -34,12 +34,23 @@ static struct pvr_compute_queue_client submitters[3];
 static unsigned phase=PVR_GPU_SERVICE_READY,operation,delay_reply;
 static uint64_t ticket_counter;
 #ifndef GPU_CLIENT_BASELINE
-/* The modeled service leaves job_irq_ack unset, so the queued client path
+/* With job_irq_ack unset the queued client path
  * must never reach the caller-submission fast path or EL0 translation, nor take its
  * fast-path notification index. */
 uint32_t __real_ulTaskGenericNotifyTake(UBaseType_t index,BaseType_t clear,TickType_t wait);
 uint32_t __wrap_ulTaskGenericNotifyTake(UBaseType_t index,BaseType_t clear,TickType_t wait)
-{assert(index!=PVR_COMPUTE_FAST_NOTIFY&&"queued path took the fast-path notification");return __real_ulTaskGenericNotifyTake(index,clear,wait);}
+{
+    if (index == PVR_COMPUTE_FAST_NOTIFY)
+        assert(service.config.job_irq_ack && atomic_load(&q.clients[0].lock_waiter));
+    return __real_ulTaskGenericNotifyTake(index,clear,wait);
+}
+static int mock_irq(void *unused) { (void)unused; return 1; }
+int pvr_gpu_call(unsigned operation, void *argument)
+{
+    (void)argument;
+    assert(service.config.job_irq_ack && atomic_load(&q.fast.locked));
+    return operation == 2 ? GPU_QUEUE_BUSY : PVR_COMPUTE_FAST_LOCKED;
+}
 int aarch64_device_translate_el0(uintptr_t address,int write,struct aarch64_translation *out)
 {(void)address;(void)write;(void)out;assert(!"queued path translated an EL0 address");return -1;}
 int pvr_compute_fast_lock(struct pvr_compute_queue *queue)
@@ -245,6 +256,31 @@ static void test(void *unused)
     assert(gpu_queue_open(owner,10)==GPU_QUEUE_BUSY);
     assert(gpu_queue_close(owner,10)==GPU_QUEUE_OK);
     assert(gpu_queue_open(owner,10)==GPU_QUEUE_OK);
+    q.priority=GPU_QUEUE_PRIORITY_LOW;
+    job.sequence=3;
+    assert(gpu_queue_submit(owner,&job)==GPU_QUEUE_OK);
+    assert(gpu_queue_wait_until(owner,&record,0)==GPU_QUEUE_TIMEOUT);
+    complete(0,3,GPU_QUEUE_EXPIRED);
+    host_call(peer_task,peer_submit,NULL);assert(rc==GPU_QUEUE_BUSY);
+    assert(gpu_queue_wait_until(owner,&record,UINT64_MAX)==GPU_QUEUE_EXPIRED&&record.sequence==3);
+    host_call(peer_task,peer_submit,NULL);assert(rc==GPU_QUEUE_OK);
+    complete(1,3,GPU_QUEUE_OK);
+    host_call(peer_task,peer_wait,NULL);assert(rc==GPU_QUEUE_OK);
+
+    service.config.job_irq_ack=mock_irq;
+    atomic_store(&q.fast.locked,(uintptr_t)peer_task);
+    struct gpu_queue_job batch[2]={job,job};
+    struct gpu_queue_fence fences[2];
+    uint32_t accepted=1;
+    uint64_t until=host_time_us()+2000;
+    batch[1].not_after_us=until;
+    assert(gpu_queue_submit_batch(owner,batch,2,fences,&accepted)==GPU_QUEUE_EXPIRED);
+    assert(host_time_us()==until && !accepted && !atomic_load(&q.clients[0].lock_waiter));
+    struct gpu_queue_fence fence={owner,3,3};
+    assert(gpu_queue_wait_fence_until(fence,&record,until+1000)==GPU_QUEUE_TIMEOUT);
+    assert(host_time_us()==until+1000 && !atomic_load(&q.clients[0].lock_waiter));
+    atomic_store(&q.fast.locked,0);
+    service.config.job_irq_ack=NULL;
     q.lost=1;q.clients[0].client_owed=1;
     assert(gpu_queue_wait(owner,&record,0)==GPU_QUEUE_TIMEOUT&&atomic_load(&q.clients[0].client_owed));
     assert(gpu_queue_recover(owner,10)==GPU_QUEUE_FAULT);

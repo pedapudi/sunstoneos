@@ -1319,7 +1319,7 @@ static int worker_idle_wait(struct pvr_gpu_service *s, struct pvr_gpu_service_me
 #else
 #define GPU_LIFECYCLE_RETRY_US UINT64_C(1000)
 #define PVR_GPU_SERVICE_WAIT_CONTENTION UINT64_MAX
-static uint64_t wait_deadline(struct pvr_gpu_service *s)
+static uint64_t wait_deadline(struct pvr_gpu_service *s, uintptr_t *holder)
 {
     uint64_t now = sunstone_deadline_now_us(), end = UINT64_MAX;
     unsigned closing = atomic_load_explicit(&s->quiesce.state, memory_order_acquire) == 1;
@@ -1346,7 +1346,11 @@ static uint64_t wait_deadline(struct pvr_gpu_service *s)
             /* Pair with unlock's clear and exchange so neither side misses
              * the other. A failed producer may never unlock during shutdown. */
             atomic_store_explicit(&q->owner_waiting, 1, memory_order_seq_cst);
-            if (!atomic_load_explicit(&q->fast.locked, memory_order_seq_cst)) xTaskNotifyGive(s->worker);
+            *holder = atomic_load_explicit(&q->fast.locked, memory_order_seq_cst);
+            if (!*holder) {
+                atomic_store(&q->owner_waiting, 0);
+                xTaskNotifyGive(s->worker);
+            }
             /* The worker cannot retire an expired performance ticket until
              * it acquires the lock. Only shutdown can finish without it. */
             return closing ? s->quiesce.deadline : PVR_GPU_SERVICE_WAIT_CONTENTION;
@@ -1385,9 +1389,21 @@ static uint64_t wait_deadline(struct pvr_gpu_service *s)
     }
     return end == UINT64_MAX ? 0 : end;
 }
-static __attribute__((noinline)) int wait_request(struct pvr_gpu_service *s, struct pvr_gpu_service_message *m, uint64_t until)
+static __attribute__((noinline)) int wait_request(struct pvr_gpu_service *s, struct pvr_gpu_service_message *m,
+                                                  uint64_t until, uintptr_t holder)
 {
-    if (xQueueReceive(s->requests, m, 0) == pdTRUE) return 1;
+    if (xQueueReceive(s->requests, m, 0) == pdTRUE) {
+        if (holder) atomic_store(&s->config.compute_queue->owner_waiting, 0);
+        return 1;
+    }
+    if (holder) {
+        ss_kernel_lend((TaskHandle_t)holder);
+        if (holder != atomic_load(&s->config.compute_queue->fast.locked)) {
+            ss_kernel_lend_end();
+            atomic_store(&s->config.compute_queue->owner_waiting, 0);
+            return 0;
+        }
+    }
     int result;
     if (until == PVR_GPU_SERVICE_WAIT_CONTENTION) {
         (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
@@ -1401,6 +1417,10 @@ static __attribute__((noinline)) int wait_request(struct pvr_gpu_service *s, str
         if (ended < began || UINT64_MAX - s->idle_wait_us < ended - began) s->idle_wait_us = UINT64_MAX;
         else s->idle_wait_us += ended - began;
         result = SUNSTONE_DEADLINE_NOTIFIED;
+    }
+    if (holder) {
+        ss_kernel_lend_end();
+        atomic_store(&s->config.compute_queue->owner_waiting, 0);
     }
     if (result == SUNSTONE_DEADLINE_ERROR) {
         if (atomic_load_explicit(&s->quiesce.state, memory_order_acquire) == 1)
@@ -1416,13 +1436,17 @@ static __attribute__((noinline)) int wait_request(struct pvr_gpu_service *s, str
 static inline void worker_publish_phase(struct pvr_gpu_service *s) { publish_phase(s); }
 static int worker_yield_wait(struct pvr_gpu_service *s, struct pvr_gpu_service_message *m, int block)
 {
-    if (block) return wait_request(s, m, sunstone_deadline_now_us() + PVR_GPU_SERVICE_CPU_RUN_US);
+    if (block) return wait_request(s, m, sunstone_deadline_now_us() + PVR_GPU_SERVICE_CPU_RUN_US, 0);
     if (xQueueReceive(s->requests, m, 0) == pdTRUE) return 1;
     taskYIELD();
     return 0;
 }
 static int worker_idle_wait(struct pvr_gpu_service *s, struct pvr_gpu_service_message *m)
-{ return wait_request(s, m, wait_deadline(s)); }
+{
+    uintptr_t holder = 0;
+    uint64_t until = wait_deadline(s, &holder);
+    return wait_request(s, m, until, holder);
+}
 #endif
 /* Steps that progress continue while nothing is queued, for at most
  * PVR_GPU_SERVICE_BURST_US. Return 1 when CPU work remains. */

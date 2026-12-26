@@ -39,10 +39,10 @@ extern "C" {
 #define GPU_QUEUE_LEASE_ALIGN (UINT64_C(2) << 20)
 
 /* Results. A call returns one of these; a completion record carries OK,
- * REFUSED or FAULT.
+ * REFUSED, EXPIRED or FAULT.
  * - OK: accepted (submit), completed (record) or done (other calls).
- * - BUSY: transport lock contention, full retained slots or overlapping
- *   uncollected output ranges; this job was not submitted.
+ * - BUSY: all slots are occupied or an uncollected output overlaps this
+ *   job. The queue did not accept this job.
  * - PARKED: the OS closed the device for thermal throttling or image return;
  *   nothing was queued. The context accepts jobs again after the OS reopens
  *   the device.
@@ -52,11 +52,14 @@ extern "C" {
  *   owed fault record stays collectible and recover waits for restart. Failed
  *   isolation retains the owed record and buffers without publishing a record.
  *   Buffer reuse requires successful completion or successful recovery.
+ * - EXPIRED: the job missed its start cutoff. A direct submission returns
+ *   no fence. A worker job returns a record with GPU_QUEUE_DEADLINE and
+ *   no output. The sequence can be reused.
  * - TIMEOUT: the caller's wait ended first. A record stays owed; a pending
  *   create reply is collected by the next call. */
 enum gpu_queue_result {
     GPU_QUEUE_OK, GPU_QUEUE_BUSY, GPU_QUEUE_PARKED, GPU_QUEUE_REFUSED,
-    GPU_QUEUE_FAULT, GPU_QUEUE_TIMEOUT
+    GPU_QUEUE_FAULT, GPU_QUEUE_TIMEOUT, GPU_QUEUE_EXPIRED
 };
 enum gpu_queue_detail {
     GPU_QUEUE_NO_DETAIL, GPU_QUEUE_PROGRAM, GPU_QUEUE_LEASE, GPU_QUEUE_BINDING,
@@ -150,7 +153,9 @@ struct gpu_queue_context_config {
     uint32_t payload_cache;    /* enum gpu_queue_payload_cache; fixed mapping */
     /* Retained native jobs, including completed jobs whose records are owed.
      * Zero uses one payload page of native slots. The worker path has one
-     * outstanding job per client and accepts zero or one here. */
+     * outstanding job per client and accepts zero or one here. LOW admits
+     * one outstanding job across all clients on either path. For LOW, zero
+     * selects one and values above one are refused. */
     uint32_t outstanding_jobs;
     /* Use lease_count entries from this span when present. Keep the span
      * mapped and immutable until CREATE completes, including across a timeout. */
@@ -177,9 +182,9 @@ GPU_QUEUE_STATIC_ASSERT(sizeof(struct gpu_queue_binding) == 16, "binding record"
 /* One job. sequence rises strictly for each client through the boot, across
  * close, reopen and recovery. The record carries the caller's sequence; the
  * firmware timeline uses a separate serial shared by the clients. groups is
- * the grid in workgroups of the program's local size. not_after_us, when nonzero, is the latest monotonic
- * time at which the worker may kick the job; a later job is refused with
- * GPU_QUEUE_DEADLINE.
+ * the grid in workgroups of the program's local size. A nonzero not_after_us
+ * is an exclusive start cutoff in ss_now_us() units. A job committed before
+ * the cutoff may finish later.
  *
  * The argument block holds the GPU addresses of bindings 1 .. bindings-1 as
  * 64-bit words, then argument_bytes bytes. A GRID or LOCAL program receives:
@@ -250,8 +255,9 @@ int gpu_queue_context_destroy(struct gpu_queue_context, uint32_t wait_ticks);
 int gpu_queue_context_join(struct gpu_queue_context *, struct gpu_queue_lease_info *info);
 /* Join a context that has more leases than the inline descriptor holds. */
 int gpu_queue_context_join_sized(struct gpu_queue_context *, struct gpu_queue_lease_info *info, uint32_t capacity);
-/* Nonblocking native submission executes in the calling task through a fixed
- * EL1 entry, writes the client ring and kicks firmware. OK owes a completion.
+/* Native submission executes in the calling task through a fixed EL1 entry.
+ * It can wait for the transport lock until the start cutoff. It returns
+ * BUSY on capacity or range conflicts. OK owes a completion.
  * Buffer ranges and command storage remain owned until collection. */
 int gpu_queue_submit(struct gpu_queue_context, const struct gpu_queue_job *);
 /* Return the context-bound firmware fence. A nonzero returned serial also
@@ -269,7 +275,8 @@ int gpu_queue_submit_probe(struct gpu_queue_context, const struct gpu_queue_job 
  * Keep jobs immutable and both arrays mapped and disjoint until return.
  * The accepted prefix includes fences for accepted or uncertain jobs.
  * Slots and output ranges remain owned until collection. An overlapping
- * output range returns BUSY. */
+ * output range returns BUSY. The earliest nonzero start cutoff bounds the
+ * lock wait. Expiry before the shared kick discards the staged batch. */
 int gpu_queue_submit_batch(struct gpu_queue_context,const struct gpu_queue_job *,uint32_t count,
     struct gpu_queue_fence *,uint32_t *accepted);
 /* Collect a specific fence, including out of submission order. */
@@ -287,6 +294,10 @@ uint64_t gpu_queue_last_wake_counter(struct gpu_queue_context);
  * A permanent service fault preserves owed records and leaves *record intact
  * until isolation establishes a collectible fault record. */
 int gpu_queue_wait(struct gpu_queue_context, struct gpu_queue_record *, uint32_t wait_ticks);
+/* Absolute versions use ss_now_us() microseconds. Zero polls once and
+ * UINT64_MAX waits indefinitely. A timeout keeps the record collectible. */
+int gpu_queue_wait_until(struct gpu_queue_context, struct gpu_queue_record *, uint64_t until_us);
+int gpu_queue_wait_fence_until(struct gpu_queue_fence, struct gpu_queue_record *, uint64_t until_us);
 /* Owner only: refuse new jobs, drain accepted work and close the device.
  * The primary context keeps its pages, leases and per-client sequences.
  * Finish any context operation and destroy additional contexts first, or

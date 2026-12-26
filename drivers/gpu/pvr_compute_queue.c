@@ -298,9 +298,10 @@ extern void os_space_lock_count(int change) __attribute__((weak));
 static void lock_count(int change) { if (os_space_lock_count) os_space_lock_count(change); }
 int pvr_compute_fast_lock(struct pvr_compute_queue *q)
 {
-    unsigned unlocked = 0;
+    uintptr_t unlocked = 0;
     lock_count(1);
-    if (atomic_compare_exchange_strong_explicit(&pvr_compute_queue_transport(q)->fast.locked, &unlocked, 1,
+    if (atomic_compare_exchange_strong_explicit(&pvr_compute_queue_transport(q)->fast.locked, &unlocked,
+        (uintptr_t)xTaskGetCurrentTaskHandle(),
         memory_order_acquire, memory_order_relaxed)) return 1;
     lock_count(-1);
     return 0;
@@ -332,8 +333,8 @@ void pvr_compute_fast_unlock(struct pvr_compute_queue *q)
     q = pvr_compute_queue_transport(q);
     const int has_children = pvr_compute_queue_next(q) != NULL;
     if (has_children) pvr_compute_queue_read_enter(q);
-    /* Store-buffering pair with direct_wait_core, which stores lock_waiter or
-     * waiter and then loads locked: both sides are seq_cst, so at least one
+    /* wait_transport stores lock_waiter and then loads locked.
+     * Both sides use seq_cst for this pair, so at least one
      * side sees the other. Keep the C ordering independent of code generation:
      * release/acquire permits both loads to miss, including with STLR and
      * RCpc LDAPR. */
@@ -397,7 +398,7 @@ uint32_t pvr_compute_fast_snapshot_locked(struct pvr_compute_queue *q
 #endif
             if (++index == q->fast.capacity) index = 0;
         }
-        /* Store-buffering pair with direct_wait_core (store waiter, load
+        /* Store-buffering pair with direct_wait_until (store waiter, load
          * completed): seq_cst on both sides, as in pvr_compute_fast_unlock. */
         os_accel_compute_event(&q->observations, OS_ACCEL_FENCE_DONE, value);
         atomic_store_explicit(&q->fast.completed, value, memory_order_seq_cst);
