@@ -8,7 +8,7 @@
 _Static_assert(USB_AUDIO_FRAMES * sizeof(int16_t) == CFG_TUH_AUDIO_STREAM_BUFSIZE, "capture FIFO size");
 
 static struct {
-    enum { IDLE, STARTING, RUNNING, STOPPING, FAILED } state;
+    enum { IDLE, OPENING, STARTING, RUNNING, STOPPING, FAILED } state;
     uint8_t index, stream;
     unsigned unread;
     uint64_t ticks;
@@ -29,6 +29,15 @@ void tuh_audio_mount_cb(uint8_t index)
 
 void usb_audio_lost(void) { mic.loss = true; }
 
+/* SET_INTERFACE activates the microphone. Wait for bandwidth on first
+ * open. A restart already owns the endpoint and needs no further wake. */
+static void activate(void)
+{
+    int ready = usb_audio_ready();
+    if (ready < 0) mic.state = IDLE; /* No alternate activated or transfer to drain. */
+    if (ready > 0) mic.state = tuh_audio_start(mic.index, mic.stream) ? STARTING : FAILED;
+}
+
 int usb_audio_start(uint8_t index, uint32_t rate)
 {
     if (mic.state != IDLE || !rate || !tuh_audio_mounted(index)) return -1;
@@ -44,12 +53,12 @@ int usb_audio_start(uint8_t index, uint32_t rate)
             } else if (active != i) return -1;
             mic.configured = true;
             mic.index = index;
-            if (!tuh_audio_start(index, s)) return -1;
             mic.stream = s;
             mic.unread = 0;
             mic.loss = false;
-            mic.state = STARTING;
-            return 1;
+            mic.state = OPENING;
+            activate();
+            return mic.state == OPENING || mic.state == STARTING ? 1 : -1;
         }
     }
     return -1;
@@ -88,7 +97,8 @@ void tuh_audio_capture_cb(uint8_t index, uint8_t stream, uint16_t bytes)
 int usb_audio_read(int16_t samples[USB_AUDIO_FRAMES], uint64_t *ticks)
 {
     if (!samples || !ticks) return -1;
-    if (mic.state == STARTING) return 0;
+    if (mic.state == OPENING) activate();
+    if (mic.state == OPENING || mic.state == STARTING) return 0;
     if (mic.state != RUNNING) return -1;
     /* A missed interval leaves the preceding complete packets intact. */
     if (!mic.unread) return mic.loss ? USB_AUDIO_LOST : 0;
@@ -101,6 +111,7 @@ int usb_audio_read(int16_t samples[USB_AUDIO_FRAMES], uint64_t *ticks)
 
 int usb_audio_stop(void)
 {
+    if (mic.state == OPENING) mic.state = IDLE;
     if (mic.state == IDLE) return 1;
     if (mic.state == FAILED) return -1;
     if (mic.state == RUNNING) {

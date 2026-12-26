@@ -316,8 +316,8 @@ static void camera_poll(void)
         if(camera_ended)return;
         int r=a733_usb2_camera_start_depth(&board.host,depth);
         if(r<0){
-            /* Stage 8: the camera lists no mode for the selection, or the retained pages cannot hold its frames. Any other
-             * failure is the camera's as well: it refused or ended the stream. The host's other devices go on. */
+            /* Stage 8 lets the caller choose another mode after a catalog,
+             * memory or bandwidth refusal. Other failures end this stream. */
             camera_ended=a733_usb2_camera_stage(&board.host)==8?2:1;
             if(camera_ended==2)os_usb_service_camera_refused(&camera_selected);
             else os_usb_service_disconnected(OS_USB_CAMERA);

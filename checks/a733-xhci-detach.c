@@ -343,6 +343,11 @@ int main(int argc,char **argv)
             assert(a733_xhci_transfer(&x,1,0x81,held,512,now+1000000));for(unsigned i=0;i<4;++i)assert(step()!=A733_XHCI_RETAINED);
             unsigned slot=x.devices[1].slot,hub_slot=x.devices[0].slot,base=notice_count,from=command_count,bells=doorbells;
             assert(a733_xhci_detach(&x,1)==1&&a733_xhci_detach(&x,1)==1&&a733_xhci_abort(&x,1,0x81)==1&&!x.devices[1].endpoints[1].caller);
+            /* The old bulk IN completes after removal, before Stop Endpoint.
+             * Its caller remains untouched and the hub status IN stays live. */
+            const struct a733_xhci_endpoint *old=&x.devices[1].endpoints[1];
+            assert(old->pending_trb);
+            event(32,old->pending_trb,1,0,old->number,slot);
             UNTIL(!x.devices[1].detach);hold&=~BIT(5);
             assert(count(15,0,from)==3&&count(15,1,from)==1&&count(15,3,from)==1&&count(15,4,from)==1&&count(10,0,from)==1);
             assert(commands[command_count-1].kind==10&&commands[command_count-1].slot==slot);

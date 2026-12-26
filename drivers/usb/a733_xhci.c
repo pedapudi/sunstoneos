@@ -513,10 +513,14 @@ static int configure(struct a733_xhci *x,struct a733_xhci_device *d)
     /* Copy the four defined Slot Context words only. Hardware-private tail
      * words in 32/64-byte output contexts remain zero in the input context. */
     memset(d->input,0,33*x->context_bytes);memcpy(d->input+x->context_bytes,d->device,16);
+    /* A stream can be refused for bandwidth. Keep its Add Context separate
+     * from any other interfaces still opening on this slot. */
+    int stream=x->isoch.device==(unsigned)(d-x->devices)+1&&!d->endpoints[x->isoch.endpoint].configured;
     unsigned mask=0,maximum=1;
     for(unsigned i=1;i<a733_xhci_endpoint_count(d);++i) {
         struct a733_xhci_endpoint *e=&d->endpoints[i];
-        if(!e->opened)continue;if(e->number>maximum)maximum=e->number;
+        if(!e->opened||(stream&&!e->configured&&e->transfer_type!=1))continue;
+        if(e->number>maximum)maximum=e->number;
         if(!e->configured){mask|=BIT(e->number);ep_context(x,d,e);}
     }
     if(!mask&&(!d->hub||d->hub_configured))return 0;
@@ -843,10 +847,11 @@ static int command_event(struct a733_xhci *x,const struct a733_xhci_trb *event)
     unsigned slot=event->control>>24,kind=x->command_kind,code=event->status>>24;
     if(!x->command_device||x->command_device>a733_xhci_device_count(x))return 0;
     struct a733_xhci_device *d=&x->devices[x->command_device-1];
+    const int bandwidth=kind==C_CONFIGURE&&d->configure_pending&&(code==8||code==35);
     /* Context State Error is accepted only for a stop that raced a halt, and
      * Transaction Error only for Address Device: a device that left, or one that does not accept its address. */
     if(!kind||pointer!=x->command_pointer||
-       (code!=1&&(kind!=C_STOP||code!=19)&&(kind!=C_ADDRESS||code!=4||(!d->detach&&!d->pending_address)))||!slot||slot>x->cap_slots||slot>a733_xhci_device_count(x)||
+       (code!=1&&!bandwidth&&(kind!=C_STOP||code!=19)&&(kind!=C_ADDRESS||code!=4||(!d->detach&&!d->pending_address)))||!slot||slot>x->cap_slots||slot>a733_xhci_device_count(x)||
        (kind!=C_ENABLE&&slot!=d->slot))return 0;
     x->command_kind=0;x->command_pointer=0;
     if(kind==C_ENABLE) {
@@ -963,6 +968,20 @@ static int command_event(struct a733_xhci *x,const struct a733_xhci_trb *event)
         d->evaluate_pending=0;return 1;
     }
     if(kind==C_CONFIGURE) {
+        if(bandwidth){
+            /* xHCI 1.2 sections 3.3.5 and 4.6.6 keep the previous
+             * configuration intact. Only withdraw a new, disabled isochronous
+             * endpoint with nothing on its ring. Keep its DMA pair in the slot. */
+            if((slot_state!=2&&slot_state!=3)||x->isoch.device!=x->command_device||
+               x->isoch.count||x->isoch.td)return 0;
+            struct a733_xhci_endpoint *e=&d->endpoints[x->isoch.endpoint];
+            if(e->configured||d->command_mask!=BIT(e->number)||
+               (get32(d->device+e->number*x->context_bytes)&7))return 0;
+            e->opened=e->number=0;
+            x->isoch.device=x->isoch.endpoint=0;
+            d->configure_pending=d->command_mask=0;
+            return 1;
+        }
         if(slot_state!=3)return 0;
         if(d->hub){
             if(!(get32(d->device)&BIT(26))||!!(get32(d->device)&BIT(25))!=d->hub_mtt||
@@ -1633,7 +1652,9 @@ int a733_xhci_open_isoch(struct a733_xhci *x,unsigned address,unsigned ep,
     struct a733_xhci_endpoint *e=endpoint(d,ep);
     if(e)return e->packet==packet&&e->burst==burst&&e->transfer_type==1&&e->interval==encoded&&!e->aborted;
     if(x->isoch.device)return 0;
-    e=endpoint_dma_acquire(x,d);
+    /* Reuse the unused ring from a previous bandwidth refusal. */
+    for(unsigned i=1;i<d->endpoint_count;++i)if(!d->endpoints[i].opened){e=&d->endpoints[i];break;}
+    if(!e)e=endpoint_dma_acquire(x,d);
     if(!e)return 0;
     e->opened=1;e->transfer_type=1;e->interval=encoded;e->burst=burst;
     e->number=dci(ep);e->address=ep;e->packet=packet;e->direction=1;e->deadline=deadline;
@@ -1647,10 +1668,15 @@ static struct a733_xhci_endpoint *isoch_endpoint(struct a733_xhci *x,unsigned ad
        x->isoch.device!=(unsigned)(d-x->devices)+1)return NULL;
     return e;
 }
+int a733_xhci_isoch_ready(struct a733_xhci *x,unsigned address,unsigned ep)
+{
+    struct a733_xhci_endpoint *e=isoch_endpoint(x,address,ep);
+    return e?(int)e->configured:-1;
+}
 int a733_xhci_isoch_start_depth(struct a733_xhci *x,unsigned address,unsigned ep,unsigned depth)
 {
     struct a733_xhci_endpoint *e=isoch_endpoint(x,address,ep);
-    if(!e||!depth||depth>A733_XHCI_ISOCH_MAX_TDS)return 0;
+    if(!e||!e->configured||!depth||depth>A733_XHCI_ISOCH_MAX_TDS)return 0;
     struct a733_xhci_isoch *s=&x->isoch;
     if(s->td){
         if(s->depth!=depth||(!s->requested&&s->count))return 0;

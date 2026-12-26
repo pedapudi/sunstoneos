@@ -254,6 +254,9 @@ int a733_xhci_open_interrupt(struct a733_xhci *,unsigned address,unsigned endpoi
  * raw wMaxPacketSize: up to 1023 FS bytes or three 1024-byte HS transactions. */
 int a733_xhci_open_isoch(struct a733_xhci *,unsigned address,unsigned endpoint,
     unsigned packet,unsigned interval,uint64_t deadline);
+/* Wait for Configure Endpoint before activating the streaming alternate.
+ * Return 1 admitted, 0 pending or -1 on refusal or removal. */
+int a733_xhci_isoch_ready(struct a733_xhci *,unsigned address,unsigned endpoint);
 /* Start queuing one-service-interval TDs on an admitted isochronous
  * endpoint. An explicit depth must fit the endpoint ring and data backing. */
 int a733_xhci_isoch_start_depth(struct a733_xhci *,unsigned address,unsigned endpoint,unsigned depth);

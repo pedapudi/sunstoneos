@@ -26,4 +26,6 @@ int usb_audio_stop(void);
 /* The controller reports missed intervals and drains IN before alt zero. */
 void usb_audio_lost(void);
 int usb_audio_drain(void);
+/* 1 when the controller admitted the endpoint, 0 pending or -1 refused. */
+int usb_audio_ready(void);
 #endif

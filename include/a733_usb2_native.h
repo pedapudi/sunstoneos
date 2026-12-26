@@ -152,7 +152,7 @@ const struct sunstone_uvc_mode *a733_usb2_camera_mode(struct a733_usb2_native *)
 /* How far the camera got, for failure reports: 0 no camera configured, 2 the
  * device configured, 3 probe and commit under way, 4 streaming with no frame completed, 5 a frame completed, 6 failed
  * before streaming (negotiation, endpoint or stream start), 7 failed while streaming, 8 the selected mode is not in
- * the catalog or its negotiated frames do not fit the retained isochronous pages (nothing streams). */
+ * the catalog or exceeds the retained page or bus bandwidth budget. */
 unsigned a733_usb2_camera_stage(struct a733_usb2_native *);
 int a733_usb2_camera_start(struct a733_usb2_native *);
 int a733_usb2_camera_start_depth(struct a733_usb2_native *,unsigned retained);
@@ -163,7 +163,7 @@ int a733_usb2_camera_select(struct a733_usb2_native *,unsigned format,unsigned w
 /* The configured cameras in attachment order, valid until the next host poll. */
 const struct sunstone_uvc_catalog *a733_usb2_camera_catalog(struct a733_usb2_native *);
 /* The probe/commit outcome (dwMaxVideoFrameSize in maximum, dwMaxPayloadTransferSize in payload) while streaming, or
- * after a negotiated mode was refused because its frames do not fit the retained pages; else NULL. */
+ * after a negotiated mode exceeded the retained page or bus bandwidth budget. Otherwise NULL. */
 const struct sunstone_uvc_negotiation *a733_usb2_camera_negotiation(struct a733_usb2_native *);
 const struct sunstone_uvc_frame *a733_usb2_camera_acquire(struct a733_usb2_native *);
 int a733_usb2_camera_release(struct a733_usb2_native *,const struct sunstone_uvc_frame *,uint64_t generation,uint64_t sequence);

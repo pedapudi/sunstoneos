@@ -43,7 +43,7 @@ static struct {
     struct sunstone_uvc_negotiation negotiation;
     unsigned address,starting,active,failed,bulk_bytes,bulk_requested,dropped,control_pending;
     /* The selection (a733_usb2_camera_select; all 0, the camera's largest mode), and whether the selected mode was
-     * refused: none listed, or its negotiated frames do not fit the retained pages. */
+     * refused for lack of a matching mode, retained pages or bus bandwidth. */
     unsigned want_format,want_width,want_height,want_fps,refused;
     uint64_t generation,bulk_token;
     uint8_t *bulk_buffer;
@@ -1129,6 +1129,10 @@ bool hcd_setup_send(uint8_t port,uint8_t address,const uint8_t setup[8])
     host->control_address=address;host->control_device=di;memcpy(host->control_setup,setup,8);return true;
 }
 #if CFG_TUH_AUDIO
+int usb_audio_ready(void)
+{
+    return a733_xhci_isoch_ready(&host->core,audio.address,audio.ep);
+}
 /* TinyUSB requests one packet at a time. Only controller pages go on the
  * ring. Complete one request per class dispatch so the next packet cannot
  * overwrite the previous one before TinyUSB takes it. */
@@ -1744,6 +1748,24 @@ static int camera_depth_fits(const struct sunstone_uvc_negotiation *n,unsigned f
     *isoch_depth=n->alt.type==1?depth:0;
     return 1;
 }
+static int camera_open_endpoint(void)
+{
+    const struct sunstone_uvc_alt *a=&camera.negotiation.alt;
+    struct a733_usb2_generic *g=generic_at(camera.address);
+    const struct a733_usb2_generic_endpoint *selected=NULL;
+    for(unsigned i=0;g&&i<g->endpoints;++i)if(g->endpoint[i].interface==a->interface&&
+       g->endpoint[i].alternate==a->alt&&g->endpoint[i].address==a->endpoint)selected=&g->endpoint[i];
+    if(!selected)return 0;
+    struct sunstone_usb_endpoint ep={selected->address,selected->type,selected->interval,selected->packet};
+    return transport_open(&host->transport,(uint8_t)camera.address,&ep);
+}
+static void camera_control_done(void *context,unsigned result,size_t actual);
+static void camera_control(void)
+{
+    camera.control_pending=1;
+    if(!transport_control(&host->transport,(uint8_t)camera.address,camera.negotiation.setup,
+        camera.negotiation.data,camera_control_done,NULL)){camera.control_pending=0;camera.failed=1;camera.starting=0;}
+}
 static void camera_control_done(void *context,unsigned result,size_t actual)
 {
     (void)context;
@@ -1757,23 +1779,15 @@ static void camera_control_done(void *context,unsigned result,size_t actual)
                 camera.refused=1;camera.failed=1;camera.starting=0;return;
             }
             if(!camera.frames)camera.frames=usb_host_zalloc((size_t)camera.frame_count*sizeof(*camera.frames));
-            if(!camera.frames){camera.failed=1;camera.starting=0;return;}
+            if(!camera.frames||!camera_open_endpoint()){camera.failed=1;camera.starting=0;return;}
+            /* Wait for the controller's bandwidth decision before COMMIT
+             * and SET_INTERFACE. The camera stays on alternate zero. */
+            if(camera.negotiation.alt.type==1)return;
         }
-        camera.control_pending=1;
-        if(!transport_control(&host->transport,(uint8_t)camera.address,camera.negotiation.setup,
-            camera.negotiation.data,camera_control_done,NULL)){camera.control_pending=0;camera.failed=1;camera.starting=0;}
+        camera_control();
         return;
     }
     const struct sunstone_uvc_alt *a=&camera.negotiation.alt;
-    struct a733_usb2_generic *g=generic_at(camera.address);
-    const struct a733_usb2_generic_endpoint *selected=NULL;
-    for(unsigned i=0;g&&i<g->endpoints;++i)if(g->endpoint[i].interface==a->interface&&
-       g->endpoint[i].alternate==a->alt&&g->endpoint[i].address==a->endpoint)selected=&g->endpoint[i];
-    if(!selected){camera.failed=1;camera.starting=0;return;}
-    struct sunstone_usb_endpoint ep={selected->address,selected->type,selected->interval,selected->packet};
-    if(!transport_open(&host->transport,(uint8_t)camera.address,&ep)){
-        camera.failed=1;camera.starting=0;return;
-    }
     struct sunstone_uvc_ops ops={.release=camera_release_packet,.now_us=clock_now};
     if(sunstone_uvc_init(&camera.stream,&ops,camera.generation,camera.negotiation.maximum,
         camera.frames,camera.frame_count)<0){camera.failed=1;camera.starting=0;return;}
@@ -1815,11 +1829,9 @@ int a733_usb2_camera_start_depth(struct a733_usb2_native *n,unsigned retained)
     camera.bulk_bytes=0;
     if(sunstone_uvc_negotiate_begin(&camera.negotiation,selected,&mode)!=1)return -1;
     camera.frame_count=count;
-    camera.starting=1;camera.control_pending=1;
-    if(!transport_control(&n->transport,(uint8_t)camera.address,camera.negotiation.setup,camera.negotiation.data,camera_control_done,NULL)){
-        camera.starting=0;camera.control_pending=0;camera.failed=1;return -1;
-    }
-    return 1;
+    camera.starting=1;
+    camera_control();
+    return camera.failed?-1:1;
 }
 int a733_usb2_camera_start(struct a733_usb2_native *n)
 {return a733_usb2_camera_start_depth(n,1);}
@@ -1849,8 +1861,14 @@ static void camera_bulk_done(void *context,unsigned result,size_t actual)
 }
 static void camera_poll(void)
 {
-    if(!camera.active)return;
     const struct sunstone_uvc_alt *a=&camera.negotiation.alt;
+    if(camera.starting&&!camera.control_pending){
+        int ready=a733_xhci_isoch_ready(&host->core,camera.address,a->endpoint);
+        if(ready<0){camera.refused=camera.failed=1;camera.starting=0;}
+        else if(ready)camera_control();
+        return;
+    }
+    if(!camera.active)return;
     if(a->type==1){
         /* Every completed TD in one pass: a TD returns to the ring only once its payload is taken here, and the core's
          * poll consumes a run of completions at once (a733_xhci_poll, P_ACTIVE), several per pass when the controller

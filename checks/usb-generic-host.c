@@ -73,6 +73,7 @@ static unsigned frame_sent,bulk_sent,hold_data,hold_control;
 /* Transaction errors the device causes: bulk IN TDs, and CLEAR_FEATURE(ENDPOINT_HALT) setups, it leaves unanswered
  * through all three of the controller's retries (xHCI 1.2 section 4.10.2.3: code 4, the endpoint Halted). */
 static unsigned in_errors,clear_errors,clear_halts,clear_endpoint;
+static unsigned bandwidth_case,bandwidth_refused;
 static unsigned camera_refuses; /* The camera answers a stream's PROBE with a STALL. */
 static unsigned refuse_clears; /* Endpoint zero is in use, for another device's request, for so many CLEAR_FEATUREs. */
 bool __real_tuh_control_xfer(tuh_xfer_t *);
@@ -184,6 +185,12 @@ static void make_configuration(void)
              * by rebuilding the stream section, preserving its class facts. */
             configuration_bytes=9+sizeof(vc);append(endpoint,9);append(format,sizeof(format));append(frame,sizeof(frame));append(endpoint+9,7);
         }else append(endpoint,sizeof(endpoint));
+        if(bandwidth_case){
+            /* A smaller alternate and a keyboard on the same device. */
+            endpoint[3]=2;endpoint[14]=4;append(endpoint,sizeof(endpoint));
+            const uint8_t hid[]={9,4,2,0,1,3,1,1,0,9,0x21,0x11,1,0,1,0x22,sizeof(keyboard_descriptor),0,7,5,0x83,3,8,0,4};
+            append(hid,sizeof(hid));configuration[4]=3;
+        }
     }
     if(strange==1)configuration[5]=2;
     if(strange==2)configuration[14]=0x11;
@@ -211,7 +218,8 @@ static unsigned generic_control_data(uint8_t *p,unsigned count)
         assert(count<=size);memcpy(p,src,count);
     }else if(fixture_class>=3&&request[0]==0xa1&&request[1]==0x81){
         assert(count==34);memcpy(p,probe,count);put32(p+18,probe[3]==2?153600:614400);
-        put32(p+4,333330); /* The interval it will use, rounded from the one asked for. */put32(p+22,fixture_class==4?4096:3072);
+        put32(p+4,333330); /* The interval it will use, rounded from the one asked for. */
+        put32(p+22,fixture_class==4?4096:bandwidth_case&&probe[3]==2?1024:3072);
     }else if(fixture_class==2){
         /* CP210x's initialization reads flow control and part identity. */
         if(request[1]==0xff&&count)p[0]=2;
@@ -247,6 +255,18 @@ static void generic_wire(void)
             memcpy(d->device,d->input+x->context_bytes,2*x->context_bytes);running(d->device+x->context_bytes);
             put32(d->device+12,((d->pending_address?2u:1u)<<27)|(d->pending_address?7u:0));
         }else if(x->command_kind==12){
+            if(bandwidth_case&&fixture_class==7){
+                assert(!bandwidth_refused&&d->command_mask==(1u<<5));
+                ++bandwidth_refused;
+                event(33,x->command_pointer,8,0,0,d->slot);return;
+            }
+            if(bandwidth_case&&d->command_mask==(1u<<3)&&(get32(d->input+4*x->context_bytes+16)>>16)>1024){
+                /* Refuse the new endpoint while the keyboard IN is on its ring.
+                 * The existing output contexts remain unchanged. */
+                assert(!bandwidth_refused&&d->endpoints[1].number==7&&d->endpoints[1].pending==2);
+                ++bandwidth_refused;
+                event(33,x->command_pointer,8,0,0,d->slot);return;
+            }
             memcpy(d->device,d->input+x->context_bytes,x->context_bytes);put32(d->device+12,(3u<<27)|7);
             for(unsigned i=2;i<32;++i)if(get32(d->input+4)&(1u<<i)){
                 memcpy(d->device+i*x->context_bytes,d->input+(i+1)*x->context_bytes,x->context_bytes);running(d->device+i*x->context_bytes);}
@@ -288,6 +308,7 @@ static void generic_wire(void)
         /* The device NAKs a held request's status stage. */
         if(!i&&hold_control&&e->kind==4)continue;
         if(e->pending==11)continue; /* Stopping: the stop ends this TD. */
+        if(bandwidth_case&&i&&(!bandwidth_refused||hid_reports))continue;
         if(i&&(hold_data||(fixture_class==1&&hid_reports)||(fixture_class==2&&bulk_sent&&e->direction)||(fixture_class==4&&frame_sent)))continue;
         if(hid_error&&((i&&e->direction&&e->transfer_type==3&&in_errors)||
            (!i&&e->kind==2&&clear_errors&&d->setup[0]==2&&d->setup[1]==1))){
@@ -339,7 +360,7 @@ static void generic_wire(void)
             uint64_t destination=td->parameter_lo|((uint64_t)td->parameter_hi<<32);
             assert(destination>=MODEL_PHYSICAL&&destination+e->length<=MODEL_PHYSICAL+sizeof(dma));
             uint8_t *p=dma+(destination-MODEL_PHYSICAL);
-            if(fixture_class==1){
+            if(fixture_class==1||bandwidth_case){
                 assert(e->length==(hid_large?67u:8u));memset(p,0,e->length);
                 if(hid_large){p[0]=9;p[1]=1;}else p[2]=4;
                 ++hid_reports;
@@ -557,13 +578,14 @@ int main(int argc,char **argv)
         assert(!sunstone_usb_hid_mount(&state,1,0,1,extended_hid,extended_hid_bytes,66,input,NULL));
         assert(!state.layout&&!state.input&&!state.mounted);
     }
-    fixture_class=!strncmp(argv[1],"hid",3)?1:!strncmp(argv[1],"serial",6)?2:!strncmp(argv[1],"iso",3)?3:!strcmp(argv[1],"bulk")?4:!strcmp(argv[1],"mjpeg")?5:!strcmp(argv[1],"audio")?7:6;
+    fixture_class=!strncmp(argv[1],"hid",3)?1:!strncmp(argv[1],"serial",6)?2:!strncmp(argv[1],"iso",3)?3:!strcmp(argv[1],"bulk")?4:!strcmp(argv[1],"mjpeg")?5:!strncmp(argv[1],"audio",5)?7:6;
     direct_write=!strcmp(argv[1],"serial-direct")||!strcmp(argv[1],"serial-stale");
     const struct os_usb_service_ops ops={.release=released,.write=write_serial,.changed=changed,.wake=wake,
         .enter=direct_write?client_enter:NULL,.leave=direct_write?client_leave:NULL,
         .control=os_usb_serial_native_control,.configured=os_usb_serial_native_configured,.cancel=os_usb_serial_native_cancel};os_usb_service_init(&ops,NULL);
     strange=!strcmp(argv[1],"serial-strange-value")?1:!strcmp(argv[1],"serial-strange-class")?2:
         !strcmp(argv[1],"serial-strange-stall")?3:!strcmp(argv[1],"serial-strange-address")?4:0;
+    bandwidth_case=!strcmp(argv[1],"iso-bandwidth")||!strcmp(argv[1],"audio-bandwidth");
     make_configuration();device_speed=fixture_class==2||fixture_class==7?1:3;irq_model=1;setup();prepare();assert(a733_usb2_transport_init(&n));
     a733_usb2_set_input(&n,input,NULL);start_core();assert(os_usb_serial_native_start(a733_usb2_transport(&n))==1);
     if(!strcmp(argv[1],"address-space")){
@@ -613,6 +635,13 @@ int main(int argc,char **argv)
         assert(ss_usb_mic_next(0,&id)==1&&id.vid==0x1234&&id.pid==0x5678);
         assert(usb_audio_start(0,44100)==-1&&!n.core.isoch.device);
         assert(usb_audio_start(0,16000)==1);
+        if(bandwidth_case){
+            unsigned before=control_count;
+            for(unsigned k=0;k<1000&&!received;++k){assert(poll()>=0);received=usb_audio_read(pcm,&ticks);}
+            assert(bandwidth_refused&&received==-1&&!mic_alt&&control_count==before);
+            assert(!n.core.isoch.device&&usb_audio_stop()==1&&!n.failed);
+            puts("PASS a refused microphone stays idle without SET_INTERFACE");return 0;
+        }
         for(unsigned k=0;k<10000&&received<32;k++){
             assert(poll()>=0);
             int r=usb_audio_read(pcm,&ticks);assert(r>=0);
@@ -771,16 +800,23 @@ int main(int argc,char **argv)
         }
         if(fixture_class==6){assert(a733_usb2_camera_start(&n)==-1&&!n.failed);puts("PASS explicit MJPEG selection refuses an unsupported encoding");return 0;}
         assert(a733_usb2_camera_start_depth(&n,A733_XHCI_ISOCH_BUFFERS)==-1);
-        if(!strcmp(argv[1],"iso-depth-refused")){
+        if(bandwidth_case||!strcmp(argv[1],"iso-depth-refused")){
             struct ss_usb_camera_frame frame;
             struct ss_usb_camera_mode chosen,want={.width=320};
             camera_poll();assert(changes==1&&ss_usb_camera_modes(NULL,0)==2);
+            if(bandwidth_case){
+                for(unsigned k=0;k<1000&&!n.core.devices[0].endpoints[1].pending_trb;++k)assert(poll()>=0);
+            }
             unsigned before=control_count;
-            camera_opened=1;assert(ss_usb_camera_open(6)==1);
+            camera_opened=1;assert(ss_usb_camera_open(bandwidth_case?4:6)==1);
             for(unsigned k=0;k<20000&&!camera_ended&&!n.failed;++k){poll();camera_poll();}
             /* The larger mode ends after SET_CUR and GET_CUR. No COMMIT or second PROBE. */
             assert(camera_ended==2&&!n.failed&&!packets&&control_count==before+2);
             assert(changes==2&&ss_usb_camera_acquire(&frame)==-1&&a733_usb2_camera_stage(&n)==8);
+            if(bandwidth_case){
+                for(unsigned k=0;k<1000&&!inputs;++k)assert(poll()>=0);
+                assert(bandwidth_refused==1&&inputs==1&&!n.core.isoch.device&&!n.core.isoch.td);
+            }
             before=wakes;
             assert(ss_usb_camera_select(&want,&chosen)==1&&wakes==before+1);
             assert(ss_usb_camera_acquire(&frame)==0);
@@ -789,7 +825,8 @@ int main(int argc,char **argv)
             assert(frame.width==320&&frame.height==240&&frame.bytes==153600);
             assert(ss_usb_camera_release(frame.token)==1);os_usb_service_dispatch();assert(!usb_failures);
             os_usb_service_camera_catalog(NULL);assert(ss_usb_camera_acquire(&frame)==-1);
-            puts("PASS a refused VGA queue wakes the application and a smaller mode delivers a frame");
+            if(bandwidth_case)assert(n.core.devices[0].endpoint_count==3&&n.core.isoch.endpoint==2);
+            puts("PASS a refused VGA stream wakes the application and a smaller mode delivers a frame");
             return 0;
         }
         assert(a733_usb2_camera_start_depth(&n,4)==1);
