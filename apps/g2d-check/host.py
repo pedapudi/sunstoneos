@@ -145,6 +145,8 @@ JPEG_HEADER = struct.Struct('<4I6i4I2Q6I32x3Q')
 JPEG_FIXED = JPEG_HEADER.size + DONE.size
 Y_SIZE = 1920 * 1080
 YU12_SIZE = Y_SIZE * 3 // 2
+Y_PITCH, UV_PITCH = 1984, 2048
+NV12_SIZE = 1080 * Y_PITCH + 540 * UV_PITCH
 RGB_PITCH = 480 * 4 + 64
 RGB_SIZE = RGB_PITCH * 272
 
@@ -211,7 +213,7 @@ def replay_sequence(payload):
     for i in range(count):
         at = REPLAY_HEAD.size + i * stride
         raw = memoryview(payload)[at:at + JPEG_FIXED]
-        row = jpeg_completion(raw, i)
+        row = frame_completion(raw, i)
         header = JPEG_HEADER.unpack_from(raw)
         _, size, jpeg_crc, planar_crc = header[:4]
         converted, rgb_crc, reserved = REPLAY_TAIL.unpack_from(payload, at + JPEG_FIXED)
@@ -249,27 +251,32 @@ def replay_sequence(payload):
     return result
 
 
-def jpeg_completion(payload, index=None):
+def frame_completion(payload, index=None):
     if len(payload) < JPEG_FIXED:
-        raise ValueError('short JPEG diagnostic')
+        raise ValueError('short replay diagnostic')
     (_, size, _, _, opened, decoded, closed, go, run, gc, fault, value, step, word,
      start, returned, magic, n, w, h, pixels, status, trigger, irq, published) = JPEG_HEADER.unpack_from(payload)
     done = done_record(payload, JPEG_HEADER.size)
-    result = dict(stage=12 if index is None else 13, passed=False, jpeg_bytes=size, decoder=[opened, decoded, closed],
-                  decoder_fault=[fault, value], picture=[w, h, pixels], status=status,
-                  g2d=[go, run, gc], g2d_fault=[step, word], done=done)
     single = index is None
     i = 0 if single else index
     boundaries = (single or i % SESSION == 0, single or (i + 1) % SESSION == 0,
                   i == 0, single or i + 1 == 2 * SESSION)
     submit, launch, finish_irq, end = DONE.unpack_from(payload, JPEG_HEADER.size)[40:44]
-    result['completion'] = (
-        (opened, closed, go, gc) == boundaries and decoded == run == 1 and not (fault or step)
-        and (magic, n, w, h, pixels) == (0x454e4456, 80, 1920, 1080, YU12_SIZE)
-        and status & 0x18000f == 1 and 0 < start <= trigger < irq <= published <= returned <= submit <= launch < finish_irq <= end
+    completion = (
+        (go, gc) == boundaries[2:] and run == 1 and not step and 0 < submit <= launch < finish_irq <= end
         and done is not None and done['irq_count'] == i + 1 and done['iommu_scan'] == 1 and done['iommu_attached'] == (i == 0)
         and int(done['rcq_status'], 16) & 1 == 1 and int(done['status_after'], 16) & 1 == 0
         and not done['stray_interrupts'] and not done['stray_finishes'])
+    result = dict(passed=False, g2d=[go, run, gc], g2d_fault=[step, word], done=done)
+    if single and payload[:4] == b'G2N1':
+        result.update(stage=14, completion=completion, strides=[Y_PITCH, UV_PITCH])
+        return result
+    result.update(stage=12 if single else 13, jpeg_bytes=size, decoder=[opened, decoded, closed],
+                  decoder_fault=[fault, value], picture=[w, h, pixels], status=status)
+    result['completion'] = (
+        completion and (opened, closed) == boundaries[:2] and decoded == 1 and not fault
+        and (magic, n, w, h, pixels) == (0x454e4456, 80, 1920, 1080, YU12_SIZE)
+        and status & 0x18000f == 1 and 0 < start <= trigger < irq <= published <= returned <= submit)
     result['us'] = dict(decode=(returned - start) / 24, trigger_to_irq=(irq - trigger) / 24,
                         irq_to_publication=(published - irq) / 24, handoff_with_crc=(submit - returned) / 24,
                         convert=(end - submit) / 24, total=(end - start) / 24)
@@ -278,26 +285,36 @@ def jpeg_completion(payload, index=None):
     return result
 
 
-def jpeg_run(payload):
+def frame_run(payload):
     import hashlib
     import numpy as np
-    result = jpeg_completion(payload)
+    result = frame_completion(payload)
     if len(payload) == JPEG_FIXED:
         return result
-    _, size, jpeg_crc, planar_crc = JPEG_HEADER.unpack_from(payload)[:4]
-    if len(payload) != 512 + YU12_SIZE + 64 + RGB_SIZE + size or not 0 < size <= 2 * Y_SIZE:
-        raise ValueError('wrong JPEG diagnostic extent')
-    jpeg = payload[-size:]
-    planes = memoryview(payload)[512:512 + YU12_SIZE]
-    result['jpeg_sha256'] = hashlib.sha256(jpeg).hexdigest()
-    result['unchanged'] = zlib.crc32(jpeg) == jpeg_crc and zlib.crc32(planes) == planar_crc
-    rgb = np.frombuffer(payload, np.uint8, RGB_SIZE, 512 + YU12_SIZE + 64).reshape(272, RGB_PITCH)
-    guards = payload[448:512] + payload[512 + YU12_SIZE:512 + YU12_SIZE + 64]
+    _, size, jpeg_crc, planes_crc = JPEG_HEADER.unpack_from(payload)[:4]
+    nv12 = result['stage'] == 14
+    plane_bytes = NV12_SIZE if nv12 else YU12_SIZE
+    end = 512 + plane_bytes
+    if len(payload) != end + 64 + RGB_SIZE + (0 if nv12 else size) or not 0 < size <= 2 * Y_SIZE:
+        raise ValueError('wrong replay extent')
+    planes = memoryview(payload)[512:end]
+    result['unchanged'] = zlib.crc32(planes) == planes_crc
+    rgb = np.frombuffer(payload, np.uint8, RGB_SIZE, end + 64).reshape(272, RGB_PITCH)
+    guards = payload[448:512] + payload[end:end + 64]
     result['guards'] = (guards == b'\xa5' * 128 and bool((rgb[[0, -1]] == 0x5a).all())
                         and bool((rgb[:, :32] == 0x5a).all()) and bool((rgb[:, -32:] == 0x5a).all()))
     actual = rgb[1:-1, 32:-32].reshape(270, 480, 4)
-    y = np.frombuffer(planes, np.uint8, Y_SIZE).reshape(1080, 1920).astype(np.int32)
-    uv = np.frombuffer(planes, np.uint8, offset=Y_SIZE).reshape(2, 540, 960).astype(np.int32)
+    raw = np.frombuffer(planes, np.uint8)
+    if nv12:
+        if size != NV12_SIZE:
+            raise ValueError('wrong NV12 input size')
+        result['nv12_sha256'] = hashlib.sha256(planes).hexdigest()
+        y = raw[:1080 * Y_PITCH].reshape(1080, Y_PITCH)[:, :1920].astype(np.int32)
+        pairs = raw[1080 * Y_PITCH:].reshape(540, UV_PITCH)[:, :1920]
+        uv = pairs.reshape(540, 960, 2).transpose(2, 0, 1).astype(np.int32)
+    else:
+        y = raw[:Y_SIZE].reshape(1080, 1920).astype(np.int32)
+        uv = raw[Y_SIZE:].reshape(2, 540, 960).astype(np.int32)
     expected = scaled_bgra(y, *uv)
     mismatch = np.any(actual != expected, axis=2)
     result['wrong_pixels'] = int(mismatch.sum())
@@ -305,6 +322,12 @@ def jpeg_run(payload):
     if mismatch.any():
         i, j = map(int, np.argwhere(mismatch)[0])
         result['first_difference'] = dict(x=j, y=i, board=actual[i, j].tolist(), expected=expected[i, j].tolist())
+    result['passed'] = result['completion'] and result['guards'] and result['unchanged'] and not result['wrong_pixels']
+    if nv12:
+        return result
+    jpeg = payload[-size:]
+    result['jpeg_sha256'] = hashlib.sha256(jpeg).hexdigest()
+    result['unchanged'] &= zlib.crc32(jpeg) == jpeg_crc
     reference = np.frombuffer(jpeg_reference(jpeg), np.uint8).astype(np.int32)
     pairs = reference[Y_SIZE:].reshape(2, 540, 2, 960)
     # The vendor specifies 4:2:0 output but no vertical kernel. Check the
@@ -314,17 +337,16 @@ def jpeg_run(payload):
     result['max_error'] = [int(a.max()) for a in errors]
     result['mean_error'] = [float(a.mean()) for a in errors]
     result['max_outside_pair'] = [int(a.max()) for a in residual]
-    result['passed'] = (result['completion'] and result['guards'] and result['unchanged']
-                        and not result['wrong_pixels'] and max(result['max_error'][0], *result['max_outside_pair']) <= 2)
+    result['passed'] &= result['unchanged'] and max(result['max_error'][0], *result['max_outside_pair']) <= 2
     return result
 
 
 def decode(payload):
-    """Decode the copy or YU12 record. Reject an invalid layout."""
+    """Decode a blit or conversion result. Reject an invalid layout."""
     if payload[:4] == b'G2J3':
         return replay_sequence(payload)
-    if payload[:4] == struct.pack('<I', JPEG_MAGIC):
-        return jpeg_run(payload)
+    if payload[:4] in (struct.pack('<I', JPEG_MAGIC), b'G2N1'):
+        return frame_run(payload)
     if len(payload) != SIZE:
         raise ValueError(f'g2d-check result is {len(payload)} bytes, not {SIZE}.')
     magic, stage, status, open_result, close_result, fault_step, fault_value, reserved = HEAD.unpack_from(payload)
@@ -390,8 +412,8 @@ def decode(payload):
 
 
 def failures(record):
-    if record['stage'] in (12, 13) and not record['passed']:
-        return ['JPEG replay failed completion, pixel or integrity checks']
+    if record['stage'] in (12, 13, 14) and not record['passed']:
+        return ['Frame replay failed completion, pixel or integrity checks']
     if record['stage'] == 11 and not record['passed']:
         return ['YU12 pixels, guards or completion differ from the reference']
     return []

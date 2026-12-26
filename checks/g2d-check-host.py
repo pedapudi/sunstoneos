@@ -90,10 +90,37 @@ def sequence(host, output, captures):
             sys.exit(f'accepted damaged frame 31 at byte {field}')
 
 
+def nv12_replay(host, output, capture):
+    """Preserve every sample from a verified JPEG replay, changing only the source layout."""
+    import numpy as np
+    raw = capture.read_bytes()
+    record = host.decode(raw)
+    if record['stage'] != 12 or not record['passed']:
+        sys.exit('expected a successful single-frame JPEG replay')
+    planes = np.frombuffer(raw, np.uint8, host.YU12_SIZE, 512)
+    y = np.full((1080, host.Y_PITCH), 0xa5, dtype=np.uint8)
+    uv = np.full((540, host.UV_PITCH), 0x5a, dtype=np.uint8)
+    y[:, :1920] = planes[:host.Y_SIZE].reshape(1080, 1920)
+    uv[:, :1920] = planes[host.Y_SIZE:].reshape(2, 540, 960).transpose(1, 2, 0).reshape(540, 1920)
+    data = y.tobytes() + uv.tobytes()
+    path = output / 'nv12.bin'
+    subprocess.run([output / 'converting', path, 'nv12', str(len(data))], input=data, check=True)
+    replay = path.read_bytes()
+    result = host.decode(replay)
+    at = 512 + host.YU12_SIZE + 64
+    if (result['stage'] != 14 or host.failures(result) or replay[512:512 + len(data)] != data or
+            replay[-host.RGB_SIZE:] != raw[at:at + host.RGB_SIZE]):
+        sys.exit(f'NV12 replay differs from the saved frame: {result}')
+    (output / 'frame.nv12').write_bytes(data)
+    print('PASS modeled NV12 conversion matches the saved 480 by 270 pixels and borders', result['nv12_sha256'])
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--output', type=Path, required=True)
-    p.add_argument('--jpeg', type=Path, action='append', help='one camera JPEG or repeat for two single-replay output.bin files')
+    source = p.add_mutually_exclusive_group()
+    source.add_argument('--nv12-from', type=Path, help='prepare frame.nv12 from a single JPEG replay output.bin')
+    source.add_argument('--jpeg', type=Path, action='append', help='one camera JPEG or repeat for two single-replay output.bin files')
     a = p.parse_args()
     a.output.mkdir(parents=True, exist_ok=True)
     host = decoder()
@@ -129,7 +156,9 @@ def main():
             yu12 = planar
         elif planar['output_matches'] or any(op['passed'] for op in planar['ops']):
             problems.append(f'{mode}: each operation should fail its output comparison')
-    if a.jpeg and len(a.jpeg) > 1:
+    if a.nv12_from:
+        nv12_replay(host, a.output, a.nv12_from)
+    elif a.jpeg and len(a.jpeg) > 1:
         sequence(host, a.output, a.jpeg)
     elif a.jpeg:
         jpeg = a.jpeg[0].read_bytes()

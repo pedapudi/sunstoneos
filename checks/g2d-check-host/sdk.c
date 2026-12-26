@@ -21,7 +21,8 @@ _Alignas(64) static uint8_t regions[2][REGION_BYTES];
 static const char *path;
 static unsigned interrupts;
 static const char *mode;
-static unsigned jpeg_size, second_size, opens, closes;
+static unsigned input_size, second_size, opens, closes;
+static int nv12;
 static uint64_t ticks;
 uint64_t ss_counter_ticks(void) { return ++ticks; }
 int ss_clock_ready(void) { return 1; }
@@ -31,11 +32,11 @@ int ss_file_open(const char *name, unsigned flags)
 {
     if (flags != SS_FILE_READ) return -1;
     if (second_size && !strcmp(name, "/input/jpeg2")) return 2;
-    return !strcmp(name, "/input/jpeg") ? 1 : -1;
+    return !strcmp(name, nv12 ? "/input/nv12" : "/input/jpeg") ? 1 : -1;
 }
 long ss_file_read(int fd, uint64_t offset, void *data, size_t bytes)
 {
-    if(offset || bytes != (fd == 2 ? second_size : jpeg_size)) exit(7);
+    if(offset || bytes != (fd == 2 ? second_size : input_size)) exit(7);
     return (long)fread(data, 1, bytes, stdin);
 }
 int ss_file_close(int fd) { return fd == 1 || fd == 2 ? 0 : -1; }
@@ -43,7 +44,7 @@ int ss_file_close(int fd) { return fd == 1 || fd == 2 ? 0 : -1; }
 int ss_file_stat(const char *name, uint64_t *size, int *directory)
 {
     if (second_size && !strcmp(name, "/input/jpeg2")) { *size = second_size; *directory = 0; return 0; }
-    if (jpeg_size && !strcmp(name, "/input/jpeg")) { *size = jpeg_size; *directory = 0; return 0; }
+    if (input_size && !strcmp(name, nv12 ? "/input/nv12" : "/input/jpeg")) { *size = input_size; *directory = 0; return 0; }
     if (!mode || strcmp(name, "/input/yu12")) return -1;
     if (size) *size = 4;
     *directory = 0;
@@ -54,7 +55,7 @@ int ss_file_stat(const char *name, uint64_t *size, int *directory)
 static unsigned acquired;
 int ss_memory_acquire(uint64_t bytes, unsigned access, void **base)
 {
-    if(acquired > 1 || bytes > REGION_BYTES || access != (SS_MEMORY_READ | SS_MEMORY_WRITE | (mode && (!jpeg_size || acquired) ? SS_MEMORY_UNCACHED : 0))) return SS_MEMORY_INVALID;
+    if(acquired > 1 || bytes > REGION_BYTES || access != (SS_MEMORY_READ | SS_MEMORY_WRITE | (mode && (!input_size || acquired) ? SS_MEMORY_UNCACHED : 0))) return SS_MEMORY_INVALID;
     memset(regions[acquired], 0, REGION_BYTES);
     *base = regions[acquired++];
     return SS_MEMORY_OK;
@@ -168,7 +169,7 @@ int ss_video_decode_jpeg_until(const struct ss_video_decode_jpeg *j, struct ss_v
     struct a733_video_jpeg jpeg;
     struct a733_video_jpeg_tables tables;
     const unsigned source = interrupts & 1;
-    const unsigned bytes = source ? second_size : jpeg_size;
+    const unsigned bytes = source ? second_size : input_size;
     if (j->input_bytes > bytes || j->output_bytes != 3110400 ||
         opens != 1 + interrupts / 30 || closes != opens - 1 || until <= ticks / 24) exit(8);
     refused = !a733_video_jpeg_parse(buffer(j->input_base) + j->input_offset, j->input_bytes, &jpeg);
@@ -207,7 +208,7 @@ static int sample(const uint8_t *plane, int stride, int x, int y, int chroma)
         int col = (chroma ? 2*x-2 : 4*x-1) + i, v = 32;
         for (int k = 0; k < 4; ++k) {
             int row = (chroma ? 2*y-2 : 4*y-1) + k;
-            v += (chroma ? uvy : luma)[k] * plane[(row < 0 ? 0 : row)*stride + (col < 0 ? 0 : col)];
+            v += (chroma ? uvy : luma)[k] * plane[(row < 0 ? 0 : row)*stride + (col < 0 ? 0 : col) * (chroma && nv12 ? 2 : 1)];
         }
         h += (chroma ? uvx : luma)[i] * (v >> 6);
     }
@@ -221,15 +222,16 @@ int ss_g2d_open_until(struct ss_g2d_info *info, uint64_t until)
 int ss_g2d_run_until(const struct ss_g2d_job *j, struct ss_g2d_done *done, uint64_t until)
 {
     const struct ss_g2d_surface *s = &j->source;
-    if (j->op != SS_G2D_CONVERT || s->format != SS_G2D_FORMAT_YU12 || j->output.format ||
-        j->csc != SS_G2D_CSC_BT601_FULL || j->w != 1920 || j->h != 1080 || j->sx || j->sy ||
+    if (j->op != SS_G2D_CONVERT || s->format != (nv12 ? SS_G2D_FORMAT_NV12 : SS_G2D_FORMAT_YU12) ||
+        j->output.format || j->csc != SS_G2D_CSC_BT601_FULL || j->w != 1920 || j->h != 1080 || j->sx || j->sy ||
         j->ow != 480 || j->oh != 270 || until <= ticks / 24) exit(9);
     const uint8_t *base = buffer(s->base), *cb = base + s->chroma_offset;
+    const uint8_t *cr = cb + (nv12 ? 1 : s->chroma_stride * (s->height / 2));
     for (unsigned y = 0; y < j->oh; ++y)
         for (unsigned x = 0; x < j->ow; ++x) {
             int l = sample(base + s->offset, s->stride, x, y, 0);
             int u = sample(cb, s->chroma_stride, x, y, 1);
-            int v = sample(cb + s->chroma_stride * (s->height / 2), s->chroma_stride, x, y, 1);
+            int v = sample(cr, s->chroma_stride, x, y, 1);
             uint8_t *dst = buffer(j->output.base) + j->output.offset + (y+j->dy)*j->output.stride + (x+j->dx)*4;
             for (unsigned c = 0; c < 3; ++c) {
                 const int32_t *a = &a733_g2d_csc_tables[j->csc - 1][4*c];
@@ -253,7 +255,8 @@ int main(int argc, char **argv)
     if(argc < 2 || argc > 5) return 1;
     if(argc >= 3) mode = argv[2];
     if(argc == 5) second_size = (unsigned)strtoul(argv[4], NULL, 10);
-    if(argc >= 4) jpeg_size = (unsigned)strtoul(argv[3], NULL, 10);
+    if(argc >= 4) input_size = (unsigned)strtoul(argv[3], NULL, 10);
+    nv12 = mode && !strcmp(mode, "nv12");
     path = argv[1];
     g2d_check_main();
     return 5;

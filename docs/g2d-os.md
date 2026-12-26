@@ -472,12 +472,12 @@ rounding term. The derived tables fix all four constants and correct BT.601
 full green coefficients to `-352` and `-731`.
 
 Before writing commands, `a733_g2d_convert_commands` rejects invalid source
-formats (outside `0x20`–`0x25` and `0x2a`), output formats above 7, unknown
+formats (outside `0x20`–`0x25`, `0x28` and `0x2a`), output formats above 7, unknown
 CSC tables, zero dimensions, out-of-range sizes or ratios, odd `sx`, packed
 inputs with odd `w`, `w > 2048` or nonzero chroma fields, strides narrower
 than the rectangle, non-4-byte-aligned addresses, post-decimation scaler steps
-of 16 or more (which bounds packed downscaling below 16×), and rectangle start
-addresses at or above `2^32`.
+of 16 or more (which bounds packed downscaling below 16×), and any rectangle byte
+at or above `2^32`.
 
 [`checks/g2d-convert-words.py`](../checks/g2d-convert-words.py) compares the
 command page against transcribed vendor functions and derived tables,
@@ -486,6 +486,21 @@ bounds and invalid addresses. [`checks/os-g2d-operation.py`](../checks/os-g2d-op
 tests launch, mapping reuse and cache maintenance for every source format,
 verifying that a `Cr` plane running past the allocation fails before mapping
 or cache work.
+
+### NV12 replay with independent strides
+
+Run `checks/g2d-check-host.py --output DIR --nv12-from CAPTURE/output.bin`
+with a successful [single JPEG replay](#jpeg-replay). The host interleaves
+the saved chroma samples and pads the 1920 × 1080 frame to 1,984 bytes per
+luma row and 2,048 per chroma row. It compares the modeled result with the
+saved 480 × 270 pixels and borders before writing `DIR/frame.nv12`.
+
+Use `g2d-check` with `--input nv12=DIR/frame.nv12 --decoder apps/g2d-check/host.py`.
+G2D reads the file buffer directly. The video layer uses separate pitches
+for luma and interleaved chroma (`g2d_ovl_v.c` lines 284–324). The scaler
+uses the same steps, phases and filters as planar 4:2:0 (`g2d_scal.c`
+lines 384–404 and 453–463). Require stage 14, `passed` true and
+`nv12_sha256` equal to the submitted file digest.
 
 ### JPEG replay
 
