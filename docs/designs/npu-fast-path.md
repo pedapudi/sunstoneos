@@ -8,11 +8,10 @@ Electrical energy measurements, shared Static RAM (SRAM) access while clocks
 are gated, fault recovery from a suspended state, and isolated EL0 memory
 protection remain open.
 
-A **fence** (`struct ss_npu_fence` or `struct npu_queue_fence`) pairs a queue
-identity with a monotonically increasing submission number. Once the hardware
-completes that fence, the CPU may acquire the corresponding device output
-buffers. Network decoding, model layout, and tensor semantics remain the
-responsibility of the loader and application.
+An application **fence** (`struct ss_npu_fence`) names a FIFO and its
+submission number. A hardware fence (`struct npu_queue_fence`) counts only
+issued jobs. Expired or cancelled submissions retire without a hardware
+fence. Check the application result before reading any output.
 
 ## Resident jobs separate preparation from submission
 

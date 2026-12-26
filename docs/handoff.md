@@ -21,9 +21,10 @@ and fault recovery still need work.
 
 [Accelerator dispatch](designs/scheduler-dispatch.md) uses absolute microseconds.
 Replace NPU `submit_before` calls with `ss_npu_queue_submit_until` and query
-receipts before release. Host checks cover NPU priority, expiry and cancellation.
-[GPU priority](status/gpu.md) was observed on 3-1. Physical NPU overtaking and
-cross-task accelerator loan timing remain open.
+receipts before release. On 3-1, [GPU contexts](status/gpu.md) and
+[NPU queues](status/npu.md) both showed priority under contention. Host
+checks cover expiry and cancellation. Cross-task loan timing under load
+remains unmeasured.
 
 Host models cover USB wait isolation, idle HDMI, console and radio notifications,
 UART receive and transmit, RS-485 timing, SD and file waits, and priority

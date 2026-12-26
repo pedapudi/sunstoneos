@@ -10,12 +10,16 @@ interfaces and the offline host compiler and simulator dependencies.
 
 **Implemented.** The synchronous API copies concatenated logical tensors and
 supports local stop and restart after `CLOSE`. The resident queue uses shared
-tensor buffers, ordered completion fences, and First-In, First-Out (FIFO)
-backpressure. It supports runtime graph registration, zero-copy tensor links,
+tensor buffers and [three priority FIFOs](../designs/scheduler-dispatch.md#npu-ordering).
+Fences and backpressure are local to each FIFO. It supports runtime graph registration, zero-copy tensor links,
 joined command sequences, and internal clock gating. Closing the resident queue
 is final for the OS boot lifetime. Both internal idle clock gating and the
 synchronous service's local stop leave power domain 4 and the shared 800 mV
 DCDC2 supply powered.
+
+On 3-1 the last submission, a high-priority graph, finished while the
+earlier low-priority tail was still pending. All 31 outputs matched.
+[Queue ordering, 1798268576857412666-aa330dba](../evidence/npu.jsonl)
 
 **Host-checked.** [Service checks](../../checks/os-npu-service.py) cover
 construction, resource declarations, graph admission, synchronous restart, and
