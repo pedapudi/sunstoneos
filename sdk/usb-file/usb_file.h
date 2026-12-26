@@ -5,7 +5,7 @@
 #include "sunstone_app.h"
 
 /* Add sdk/usb-file/usb_file.c to the application's SOURCES. Serialize
- * all USB storage calls. Keep each open file at a fixed address. */
+ * all USB storage calls. An open file can move between calls. */
 struct usb_file {
     struct fat32 volume;
     struct fat32_cursor cursor;

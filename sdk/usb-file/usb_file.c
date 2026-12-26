@@ -101,6 +101,9 @@ int usb_file_read(struct usb_file *f, void *buffer, size_t capacity, uint64_t un
     uint32_t limit = f->max_blocks;
     if (capacity / SECTOR < limit) limit = capacity / SECTOR;
     f->until_us = until_us;
+    /* A FAT cache miss must use this file's attachment and deadline even
+     * if another file now occupies its original address. */
+    f->volume.device.context = f;
     uint64_t sector, bytes;
     uint32_t count;
     int r = fat32_cursor_next(&f->volume, &f->cursor, limit, &sector, &count, &bytes);

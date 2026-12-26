@@ -99,6 +99,13 @@ static void usb_read_file(uint32_t base, const char *path)
     u.id = attached;
 
     assert(!usb_file_open(&f, &u, base, length, path, UINT64_MAX));
+    struct usb_file moved = f;
+    u.id = attached += 16;
+    assert(!usb_file_open(&f, &u, base, length, path, UINT64_MAX));
+    /* Even the first FAT lookup must leave the replacement untouched. */
+    before = reads;
+    assert(usb_file_read(&moved, buf, sizeof buf, UINT64_MAX) == FAT32_IO);
+    assert(!busy && reads == before);
     assert(usb_file_read(&f, buf, 512, UINT64_MAX) == 512);
     u.id = attached += 16; /* same address and LUN, new attachment */
     assert(usb_file_read(&f, buf, sizeof buf, UINT64_MAX) == FAT32_IO);
@@ -132,7 +139,8 @@ static void usb_read_file(uint32_t base, const char *path)
     struct storage_digest digest;
     storage_digest_init(&digest);
     int n;
-    while ((n = usb_file_read(&f, buf, sizeof buf, UINT64_MAX)) > 0)
+    moved = f;
+    while ((n = usb_file_read(&moved, buf, sizeof buf, UINT64_MAX)) > 0)
         storage_digest_add(&digest, buf, n);
     assert(!n && !busy);
     uint8_t sum[32];
