@@ -251,6 +251,7 @@ int gpu_queue_context_create(const struct gpu_queue_context_config *c, uint32_t 
     if (!q->create_pending) {
         if (!c->program || !pvr_compute_queue_runtime_program(c->program) || !c->lease_count ||
             (!c->lease_requests && c->lease_count > GPU_QUEUE_INLINE_LEASES) || c->reserved || c->priority > GPU_QUEUE_PRIORITY_HIGH ||
+            (c->priority == GPU_QUEUE_PRIORITY_LOW && c->outstanding_jobs > 1) ||
             c->payload_cache > GPU_QUEUE_PAYLOAD_UNCACHED) return GPU_QUEUE_REFUSED;
         q->create_program = *c->program; q->create_config = *c;
         q->create_config.program = &q->create_program; q->create_pending = 1;
@@ -517,6 +518,7 @@ static int direct_call_locked(unsigned operation, void *argument, unsigned clien
         r = wait_transport(client, w);
         if (r == GPU_QUEUE_TIMEOUT) return GPU_QUEUE_EXPIRED;
         if (r != GPU_QUEUE_OK) return r;
+        if (qwait_expired(w)) return GPU_QUEUE_EXPIRED;
         r = pvr_gpu_call(operation, argument);
     } while (r == PVR_COMPUTE_FAST_LOCKED);
     return r;

@@ -390,14 +390,14 @@ static int fence_result(struct ss_npu_queue *q,struct ss_npu_lane *lane,uint64_t
     if(atomic_load_explicit(&q->state,memory_order_acquire)!=READY)return -1;
     uint64_t done=atomic_load_explicit(&lane->completed,memory_order_seq_cst);
     if(done<value)return 0;
-    if(done-value>=lane->depth)return -1;
     return lane->entry[(value-1)%lane->depth].result;
 }
 int ss_npu_queue_status(struct ss_npu_queue *q,struct ss_npu_fence f)
 {
     if(!producer(q)||f.queue!=q||!f.value||(unsigned)f.priority>SS_NPU_LOW)return -1;
     struct ss_npu_lane *lane=&q->lane[f.priority];
-    if(f.value>atomic_load_explicit(&lane->published,memory_order_acquire))return -1;
+    if(f.value<=atomic_load_explicit(&lane->released,memory_order_relaxed)||
+       f.value>atomic_load_explicit(&lane->published,memory_order_acquire))return -1;
     return fence_result(q,lane,f.value);
 }
 /* Both callers have checked the producer. Recheck failure before touching the group. */
@@ -420,7 +420,6 @@ int ss_npu_queue_acquire(struct ss_npu_queue *q,struct ss_npu_fence f)
 {
     int r=ss_npu_queue_status(q,f);if(r!=1)return r;
     struct ss_npu_lane *lane=&q->lane[f.priority];
-    if(f.value<=atomic_load_explicit(&lane->released,memory_order_relaxed))return -1;
     return acquire_handle(q,lane->entry[(f.value-1)%lane->depth].handle);
 }
 int ss_npu_queue_release(struct ss_npu_queue *q,struct ss_npu_fence f)
