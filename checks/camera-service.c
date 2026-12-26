@@ -17,6 +17,7 @@
 #include <sys/mman.h>
 #include "FreeRTOS.h"
 #include "task.h"
+#include "register_latency.h"
 
 #define SUNSTONE_OS_H
 #define vTaskSuspend(t) abort()
@@ -101,6 +102,9 @@ static uint32_t ccu_at_reset[4];
 static int ccu_dead;
 static char trace[64];
 static void event(char c){if(!strchr(trace,c)){assert(events<sizeof trace-1);trace[events++]=c;}}
+static struct register_latency capture_done;
+static int capture_stuck;
+static unsigned inject_error;
 static int dma_stuck, vipp_stuck, ready_stuck, scan_result=1;
 static int gic_dma, gic_i2c, clock_held, attached, held_memory, vipp_off_pending;
 enum sensor_model_kind { MODEL_NONE, MODEL_OV5640, MODEL_OV5647, MODEL_OV5647_RPI, MODEL_BAD_ID };
@@ -124,6 +128,8 @@ uint32_t os_owner_rd(uintptr_t a)
 {
     assert(vi_on||!camera_block(a));
     if(camera_block(a)&&(!clocks_running()||!csic_clocked(a)))return 0;
+    if(a==DMA_STATUS&&capture_done.pending&&(get(DMA)&1u))
+        put(a,reg_latency_apply(&capture_done,now_us,get(a)));
     const uint32_t v=get(a);
     if(a==PLL_VIDEO0)return (v&BIT(31))&&(v&BIT(29))&&pll_lock_at&&now_us>=pll_lock_at?v|BIT(28):v&~BIT(28);
     if(a==TOP+4)return (v&2u)?((v&0x1f7u)|((v>>4)&0x1fu)<<16|8u):v&0x1f7u;
@@ -146,7 +152,14 @@ void os_owner_wr(uintptr_t a,uint32_t v)
     if(!csic_clocked(a))return;
     /* Automatic length mode ignores the programmed stride. */
     if(a==DMA+0x238&&!(get(DMA)&BIT(29)))return;
-    if(dma_stuck&&a==DMA+0x200&&(get(a)&1u)&&!(v&1u))return;
+    if(a==DMA+0x200&&(get(a)&1u)&&!(v&1u)){
+        if(dma_stuck)return;
+        if(capture_stuck||inject_error){
+            assert(sensor_streaming&&attached&&held_memory);
+            reg_latency_schedule(&capture_done,now_us,cam.frame_us/2,1u,1u);
+            capture_done.stuck=capture_stuck;
+        }
+    }
     if(a==DMA_STATUS||a==VIPP+0x30||a==PORT(0)+0x118||a==PARSER(0)+0x44){put(a,get(a)&~v);return;}
     if(a==VIPP+0x40&&(get(a)&1u)&&!(v&1u)&&sensor_streaming)vipp_off_pending=1;
     if(a==TOP&&(v&15u)>(get(TOP)&15u)){
@@ -419,7 +432,7 @@ static void sensor_reset(void)
 }
 
 /* --- the application's side and the DMA producer ------------------------------------------------------------------ */
-static unsigned wakes, frames_made, inject_error;
+static unsigned wakes, frames_made;
 static int capture_app, preview_requested;
 static uint64_t held_y[SLOTS+1];static unsigned holding;
 static unsigned stop_wakes;
@@ -679,8 +692,9 @@ static void test_ov5647(enum sensor_model_kind kind,const char *label)
     assert(cstart_fmt(640,480,SUNSTONE_CAMERA_SBGGR10)==1);
     inject_error=frames_made+1;
     assert(cnext(&f)==-1&&ss_csi_camera_info(&info)==1&&info.fault==F_STREAM&&(info.fault_detail&BIT(6)));
+    assert(camera.ops->stop(camera.context,0)==1&&!held_memory&&!attached);
+    assert(capture_done.delay&&!capture_done.pending&&ss_csi_camera_close()==1);
     inject_error=0;
-    assert(camera.ops->stop(camera.context,0)==1&&!held_memory&&!attached&&ss_csi_camera_close()==1);
     assert(!clock_held&&!pins_held&&!gic_i2c&&!engine_on);
 }
 
@@ -697,6 +711,14 @@ static void test_retained(const char *failure)
     }else if(!strcmp(failure,"partial-start")){
         dma_stuck=1; /* Refuse IRQ routing after arming DMA, then ignore the channel disable. */
         assert(cstart(640,480)==-1&&fault_step==F_GIC&&(get(DMA+0x200)&1u));
+    }else if(!strcmp(failure,"last-write")){
+        assert(cstart(640,480)==1);
+        capture_stuck=1;
+        /* A pending VSYNC and error coincide with stop. A stale capture-done
+         * bit must not let the next stream reuse the ring. */
+        put(DMA_STATUS,BIT(7)|BIT(6)|1u);
+        assert(camera.ops->stop(camera.context,0)==-1&&capture_done.pending);
+        assert(fault_step==F_STOP&&cam.info.fault_detail==32);
     }else{
         assert(cstart(640,480)==1);
         if(!strcmp(failure,"vipp"))vipp_stuck=1;
@@ -939,8 +961,8 @@ int main(int argc,char **argv)
     inject_error=frames_made+2;
     assert(cnext(&f)==1&&camera.ops->release(camera.context,f.token,0)==1);
     assert(cnext(&f)==-1&&ss_csi_camera_info(&info)==1&&info.fault==F_STREAM&&(info.fault_detail&BIT(6)));
-    inject_error=0;
     assert(camera.ops->stop(camera.context,0)==1&&!held_memory&&ss_csi_camera_close()==1);
+    inject_error=0;
     /* Timeout on the first address, then disappearance after the first ID byte.
      * Neither failure allows a new transaction or a successful open. */
     for(unsigned byte=0;byte<2;++byte){

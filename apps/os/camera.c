@@ -80,6 +80,7 @@
 /* DMA0 status bits (vendor dma140_reg.h): 1 frame done, 7 VSYNC (frame start); the errors are buffer 0 overflow (2),
  * horizontal-blank overflow (6), LBC blank (16), address not ready (17), address overflow (18), pixel miss (19) and line
  * miss (21), the set the vendor driver enables for a non-auto-update stream (vin_video.c). */
+#define DMA_CAPTURE_DONE BIT(0)
 #define DMA_FRAME_DONE BIT(1)
 #define DMA_VSYNC BIT(7)
 #define DMA_ERRORS UINT32_C(0x002f0044)
@@ -760,7 +761,20 @@ static unsigned receiver_arm(void)
 static unsigned path_disable(void)
 {
     unsigned bad=0;
+    /* CAP_STA reports capture activity. For interrupted frames, require
+     * a fresh CD_PD after CAP_EN falls (manual 16.1.14.36-37). Keep DMA TOP
+     * and the receiver running through the next expected frame boundary. */
+    const int enabled=rd(DMA+0x200)&1u;
+    if(enabled){
+        wr(DMA_STATUS,DMA_CAPTURE_DONE);
+        if(rd(DMA_STATUS)&DMA_CAPTURE_DONE)bad|=32;
+    }
     if(!set(DMA+0x200,1,0))bad|=1;
+    else if(enabled&&(cam.active!=NONE||(cam.info.dma_status&DMA_ERRORS)||
+                      (rd(DMA_STATUS)&(DMA_VSYNC|DMA_ERRORS)))){
+        if(!(rd(DMA_STATUS)&DMA_CAPTURE_DONE))os_owner_sleep_us(cam.frame_us);
+        if(!(rd(DMA_STATUS)&DMA_CAPTURE_DONE))bad|=32;
+    }
     if(!set(DMA,1,0))bad|=2;
     if(!is_raw(&cam.mode)){
         wr(VIPP+0x40,rd(VIPP+0x40)&~5u);
@@ -786,9 +800,10 @@ static unsigned take_free(void)
 }
 void os_camera_irq(void)
 {
+    /* Once stop owns the status, a pending IRQ must leave completion latched. */
+    if(!atomic_load_explicit(&cam.live,memory_order_acquire)){wr(DMA_INT_EN,0);return;}
     const uint32_t s=rd(DMA_STATUS);
     wr(DMA_STATUS,s);
-    if(!atomic_load_explicit(&cam.live,memory_order_acquire)){wr(DMA_INT_EN,0);return;}
     cam.info.dma_status|=s;
     int wake=0;
     if(s&DMA_ERRORS){
