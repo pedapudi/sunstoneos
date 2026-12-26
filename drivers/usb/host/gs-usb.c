@@ -212,7 +212,10 @@ static void rx_done(void *context, unsigned result, size_t actual)
         return;
     }
     for (struct gs_channel *c = gs->channels; c; c = c->next) {
-        if (c->phase != RUNNING) continue;
+        /* A sibling can have IN armed when START reaches the adapter.
+         * Buffer those frames even if the status callback runs later.
+         * The application cannot read the ring until START succeeds. */
+        if (!c->started || c->phase > RUNNING || c->failed) continue;
         if (result) {
             c->failed = true;
             continue;

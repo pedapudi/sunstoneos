@@ -523,6 +523,14 @@ static void service(unsigned slot,unsigned dci,uint64_t now)
                 const uint8_t rx[76]={255,255,255,255,0x67,0x45,0x23,0x81,
                                       d->can_fd?15:1,d->can_fd?2:0,d->can_fd?14:0,0,0xef,[75]=0x42};
                 assert(e->type==6&&length>=bytes);
+                /* Channel 1 receives a frame after the START data stage,
+                 * before the host gets the status acknowledgement. */
+                if(d->sibling_step==7&&d->setup[2]==1&&d->data_len==8&&get32(d->data)==1){
+                    memcpy(buffer,rx,bytes);
+                    buffer[9]=1;
+                    complete(slot,dci,e,t,1,0);
+                    continue;
+                }
                 if(d->sibling_echo){
                     memcpy(buffer,d->sibling_tx,bytes);
                     buffer[10]|=1;
@@ -863,19 +871,22 @@ static void can_session(void)
         result=ss_usb_can_open(&config);
         if(can_fd){
             ready=ss_usb_can_open(&classic);
-            sibling_ready=ss_usb_can_open(&sibling);
+            /* Open channel 1 once channel 2 has armed bulk IN (0x81). */
+            if(eps[can_device->slot][3].kick||can_device->sibling_step>2)
+                sibling_ready=ss_usb_can_open(&sibling);
         }
     }
     assert(ready==1&&sibling_ready==1);
     assert(result==1&&can_device->can_step==8);
 
-    struct ss_can_frame tx={.id=0x123,.length=2,.data={0xab,0xcd}};
+    struct ss_can_frame rx,tx={.id=0x123,.length=2,.data={0xab,0xcd}};
     if(can_fd){
+        assert(ss_usb_can_read(id,1,&rx)==1&&rx.sequence==0&&rx.id==0x1234567&&rx.length==64&&rx.data[63]==0x42);
+        assert(!ss_usb_can_read(id,2,&rx));
         assert(ss_usb_can_write(peer.attachment,0,&tx,UINT64_MAX)==1);
         tx.flags=SS_CAN_FD|SS_CAN_BRS;tx.length=64;
         for(unsigned i=0;i<64;++i)tx.data[i]=i;
     }
-    struct ss_can_frame rx;
     assert(ss_usb_can_write(id,config.channel,&tx,m.now)==SS_CAN_EXPIRED&&ss_usb_can_write_result(id,config.channel)==-1);
     assert(ss_usb_can_write(id,config.channel,&tx,m.now+1000000)==1);
     if(can_fd)assert(ss_usb_can_write(id,1,&tx,UINT64_MAX)==1);
