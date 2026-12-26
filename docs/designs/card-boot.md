@@ -473,6 +473,12 @@ still inspect the application result or readiness signal. In logs,
 `stage-2 handoff` prints `armed_at`, which slightly precedes stage 2's
 `handoff` report timestamp.
 
+After an autonomous restart, check `retained_stop` in the same command.
+A valid supervisor record can also supply `retained_task`, `retained_age_ms`
+and, for a stalled worker, `retained_worker_token`. The token belongs to the
+earlier application. The record identifies neither the earlier slot nor
+the physical reset source. A requested one-shot boot omits these fields.
+
 The SD0, storage, radio, and network owners log counter timestamps for card
 open, 1.8 V reopen, SDR104 tuning, card ready, `volume probed`,
 `volume mounted`, radio power/firmware/scan/association, DHCP, and SSH.

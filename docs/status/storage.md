@@ -60,8 +60,10 @@ OS. Scratch-card records must store the independently identified capacity in
 establishes full card capacity. During media recovery, if re-identification
 cannot confirm the same card and restart interrupts, the owner retires the
 session before retrying I/O. For a multi-block read ending on the card's last
-sector, card removal during the final status command also stops retries
-(verified in the host controller model). Autonomous card boot uses the card's
+sector, card removal during the final status command stops retries.
+After masking interrupts, the driver checks the raw status just before
+reset. In the host model, a removal at this point kept the read buffer
+reserved and prevented a new command. Autonomous card boot uses the card's
 own mount policy ([bench contract](../board-runner.md)).
 
 The SD owner publishes the first open result to every waiting task. During

@@ -473,7 +473,8 @@ installed files unchanged. The tool verifies the selected slot, writes
 the standby payload and publishes a pending header last.
 
 The [host model](../checks/standalone-boot-slots.py) calls `trial_boot`.
-It clears the pending header, syncs and verifies the write before handing
+It verifies every fallback extent before clearing the pending header.
+It then syncs and verifies the write before handing
 control to the candidate. Only a callback that returns the same identity
 object after useful progress confirms the update. A stalled or failed trial
 leaves the older slot available for the next boot. The installed loader
@@ -610,7 +611,9 @@ arguments are read.
 
 **Rollback.** `boot-slots.py rollback --card-image WORKING
 --allocation allocation.json --output DIR` plans one zero-sector write
-over the active header. It refuses unless the other slot's header and payload verify.
+over the active header. The plan binds the fallback header by digest.
+Before writing, `apply` locks the image, checks the same header and verifies
+all fallback payloads. Regenerate plans that lack `fallback_sha256`.
 After rollback the older generation is selected again, and its payload bytes
 are unchanged. When neither slot verifies, return to FEL. Reinstall on
 released scratch media or restore the backup for a card with data to preserve.

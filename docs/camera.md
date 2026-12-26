@@ -452,7 +452,11 @@ application reads fresh DMA bytes. The returned pointers remain valid until
 
 Calling `stop` masks interrupt 149, disables the route while the sensor still
 streams, stops the sensor, asserts `PWDN` and checks the DMA active status
-(`CAP_STA`). Before switching master 1 back to bypass and returning buffers to
+(`CAP_STA`). For an interrupted frame or DMA error, it clears the previous
+capture completion before disabling the channel. The receiver stays on
+for up to one frame period while the owner checks for a fresh final write
+(`CD_PD`). Missing completion keeps the buffers and mappings reserved.
+Before switching master 1 back to bypass and returning buffers to
 the allocator, the [IOMMU owner](iommu.md) scans for pending or prior
 translation faults under its lock. Both `stop` and a failed `start` retain
 the frame buffers and provider leases if route disable fails, DMA stays

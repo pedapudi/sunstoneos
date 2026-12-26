@@ -304,9 +304,10 @@ resources (`25 / 64` for the primary context).
 
 Each job slot holds a PDS data block (128 bytes), PDS dispatch program (64
 bytes), fence PDS program (64 bytes), CDM stream (grid kernel, fence kernel,
-and terminate word), and argument block (for non-inline ABIs). Static dispatch
-and fence programs are written once at creation, while the per-job CDM stream
-and argument bytes are written contiguously so one cache clean covers them.
+and terminate word), and argument block (for non-inline ABIs). The driver builds the
+dispatch and fence programs once. It reuses the grid command until the
+dimensions change or a batch replaces its fence with a link. On a single
+submission, the driver cleans only the changed command and argument lines.
 
 Leases adopt memory previously acquired with `ss_memory_acquire` (with GPU
 access bits) or 2 MiB-aligned `/input/` files, recording a permanent mapping in

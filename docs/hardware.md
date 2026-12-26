@@ -95,9 +95,11 @@ does not change the qualification requirements for onboard hardware.
   fresh SSH connection after physical reattachment.
 - [USB audio](https://github.com/pedapudi/sunstoneos/issues/26).
   A [borrowed microphone period](../include/sunstone_usb_mic.h) remains valid
-  through unplug in the host model. Check a microphone alongside hub traffic.
+  through unplug in the host model. Readers receive complete samples before
+  a missed interval, then `SS_USB_MIC_LOST`. Verify capture alongside hub traffic.
 - [Concurrent CAN](https://github.com/pedapudi/sunstoneos/issues/36).
-  The [USB driver](can.md) supports independent channels on a shared adapter.
+  The [USB driver](can.md) buffers a new channel’s first frame while the
+  adapter acknowledges startup. The host model exercises two channels.
   Measure queue delay and bus timing with physical peers.
 - [Pulse counting and timed outputs](https://github.com/pedapudi/sunstoneos/issues/27).
   Count GPIO interrupts without storing every event. Let a caller specify the
@@ -112,14 +114,16 @@ does not change the qualification requirements for onboard hardware.
   pulse-per-second input to local samples and report timing uncertainty.
 - [Removable storage](https://github.com/pedapudi/sunstoneos/issues/30).
   The [USB reader](../sdk/usb-file/usb_file.h) finds one primary FAT32 partition
-  or takes explicit bounds. Verify media replacement during a read.
+  or takes explicit bounds. Moving a file handle keeps reads bound to the
+  original attachment. Verify media replacement during a physical read.
 - [Application recovery](https://github.com/pedapudi/sunstoneos/issues/31).
   Validate typed settings, supervise application health and recover a working
   configuration and image after an interrupted update.
 - [Worker supervision](https://github.com/pedapudi/sunstoneos/issues/35).
   A [worker watch](designs/app-abi.md) on 3-1 detected a stalled task.
-  The [RTC record](status/latency.md) survived the reset to FEL. Retaining
-  the diagnosis across an autonomous card restart belongs to application recovery.
+  The [RTC record](status/latency.md) survived the reset to FEL.
+  Check the [retained diagnosis](designs/card-boot.md#the-boot-timeline-records-each-handover)
+  after a physical autonomous restart. The host model covers this path.
 - [Touch and graphics](https://github.com/pedapudi/sunstoneos/issues/32).
   Combine display and input services in an optional drawing and touch library.
 - [Suspend and wake](https://github.com/pedapudi/sunstoneos/issues/33).

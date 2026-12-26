@@ -285,14 +285,13 @@ after receipt, and 2,950.625 µs in inference. After warmup the ledger held
 218 µs. All 60,000 ADC commands matched replay. The longest release-to-store
 time was 79.542 µs.
 
-With automatic exposure selected, [run `1798133956305041471-92af4051`](../evidence/latency.jsonl)
-also processed 3,600 frames and matched all 60,000 commands with no missed
-deadlines. The longest frame took 4.028 ms. The longest release-to-store
-time was 80.292 µs. The GPU completed 540,984 jobs. All 481 thermal
-samples included fresh readings on all five channels. The peak was
-36.58 °C on the DDR channel. The minute establishes operation at normal
-temperatures only. Both measurements exclude exposure time, actuator
-response and recognition accuracy.
+With [automatic exposure and GPU command reuse](../evidence/latency.jsonl)
+(`1798320214118551603-4eb0b4dd`), all 3,600 inferences and 60,000 control
+updates met their deadlines. All commands matched replay. No frame was
+lost. The longest frame took 4.011 ms from DMA interrupt to inference
+result. The longest release-to-store time was 79.708 µs. The GPU completed
+543,535 jobs and progressed every second. These measurements exclude
+exposure time, actuator response and recognition accuracy.
 
 ## Capabilities
 

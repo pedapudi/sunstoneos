@@ -3,8 +3,8 @@
 **26 December 2026.** The Orange Pi Zero 3W runs a partitioned FreeRTOS
 kernel with one trusted application. Work can now start from a card-booted
 system, a USB development image or a host model. On 3-3, [live CAM1 inference](status/latency.md)
-processed 3,600 VGA frames in a minute alongside GPU work and 60,000
-on-time control updates. It warms up on two live frames and needs only
+processed 3,600 VGA frames in a minute alongside 543,535 GPU jobs and
+60,000 on-time control updates. It warms up on two live frames and needs only
 the model and CSI marker. A separate audio test
 reused the DMA channel on 3-3 from a 16 kHz mono capture for
 44.1 kHz stereo playback in internal loopback. On 3-1 the [video engine](status/video.md)
@@ -169,8 +169,11 @@ fits two 16 MiB slots inside the 68 MiB reservation. No Wi-Fi settings
 or login were provisioned. The installed image predates slot reporting.
 On a new build, `info diag/boot-timeline` can identify the running slot
 and generation when the loader supplies them. It also reports main entry
-and result publication. Neither confirms application health. Automatic
-rollback still needs a persistent record of the attempted slot and generation.
+and result publication. Neither confirms application health. The [boot timeline](designs/card-boot.md#the-boot-timeline-records-each-handover)
+can report a retained worker failure after autonomous restart. Test this
+on hardware. Offline trials verify fallback payloads and rollback plans
+bind the fallback header. Automatic rollback still needs a persistent
+record of the attempted slot and generation.
 On 3-1 the [USB hub](status/usb.md) `17ef:103a` draws power from the board.
 It has no external supply despite reporting self power. The [USB2 budget](usb2-host.md#bus-powered-hubs-stay-within-the-upstream-current-budget)
 covers its 100 mA controller and four external sockets. Port 3 admitted the
@@ -364,8 +367,10 @@ lease loss, the stack drops queued frames and partial IPv4 datagrams
 in both directions, even when the same address returns. Only the
 task that submitted HDMI or header playback can stop it. Headset capture
 stops even when its event queue is full and delivers the stop event before a new recording starts.
-The SD model refuses restart while DMA owns a read descriptor or the card
-is removed during the final status check. Verify DMA retirement on hardware.
+Wi-Fi recovery retires keys when the last transfer drains. The SD model
+stops on card removal even after interrupt masking. The camera model
+retains mappings if the final write never completes. Verify both devices
+during physical DMA faults.
 
 1. **Recover SSH after Wi-Fi loss.** Use a controlled access point and
    an image with `SUNSTONE_MANAGEMENT=ssh` and an existing login. Observe
