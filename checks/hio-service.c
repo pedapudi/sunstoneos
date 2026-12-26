@@ -9,6 +9,7 @@
 #include "a733_counter_clock.h"
 #include "a733_pins.h"
 #include "sunstone_app.h"
+#include "../sdk/mpu6050/mpu6050.h"
 #include "../apps/os/os-task.h"
 #include "../apps/os/device-owner.h"
 
@@ -210,6 +211,28 @@ static void bank_routes(void)
     assert(ss_gpio_info(3,&info)==1&&info.events==1);
     assert(ss_gpio_close(16)==1&&ss_gpio_close(3)==1);
 }
+
+/* At 100 Hz the next sample is due 10 ms after the data-ready interrupt.
+ * Set the indicator threshold to 10 degrees/s at 131 counts per degree/s. */
+static int indicate_turn(const struct mpu6050_sample *sample)
+{
+    const unsigned turning = abs(sample->gyro[2]) >= 10 * 131;
+    return ss_gpio_write_until(33, turning, sample->ticks / 24 + 10000);
+}
+
+static void timed_indicator(uint64_t irq_ticks)
+{
+    const struct mpu6050_sample sample={.ticks=irq_ticks,.gyro={0,0,1310}};
+    assert(ss_gpio_claim(33,&(struct ss_gpio_config){.mode=SS_GPIO_OUTPUT,.level=0})==1);
+    ticks=irq_ticks+2000*TICKS_PER_US; /* The application has already spent 2 ms. */
+    assert(indicate_turn(&sample)==1&&levels_out==BIT(3));
+    if(!setjmp(sleeping))os_hio_task(NULL);
+    assert(sunstone_deadline_now_us()==irq_ticks/TICKS_PER_US+10000&&!levels_out);
+    ticks+=TICKS_PER_US;
+    assert(indicate_turn(&sample)==-1&&!levels_out&&expire_outputs()==OS_NO_DEADLINE_US);
+    assert(ss_gpio_close(33)==1);
+}
+
 int main(void)
 {
     struct a733_pin_handoff pins={0};
@@ -217,6 +240,7 @@ int main(void)
     for(unsigned i=0;i<sizeof(header_pins)/sizeof(header_pins[0]);++i)
         header_pins[i]=(struct sunstone_header_pin){.header=i+1,.bank=A733_PIN_D,.pin=i,.pwm_channel=UINT8_MAX};
     header_pins[0].pwm_channel=0;
+    header_pins[3].header=33; /* PD3 */
     header_pins[1]=(struct sunstone_header_pin){.header=16,.bank=A733_PIN_L,.pin=2,.pwm_channel=UINT8_MAX};
     /* Position 0 is the board's off-header pin (the fan's PD5): a slot like any other. */
     header_pins[8]=(struct sunstone_header_pin){.header=0,.bank=A733_PIN_D,.pin=8,.pwm_channel=5,.pwm_function=7};
@@ -304,6 +328,7 @@ int main(void)
     pending=BIT(9);os_hio_irq();
     assert(ss_gpio_count(10,&tally)==1&&tally.edges==2&&!tally.lost&&tally.last_ticks==last);
     assert(ss_gpio_event(10,0,&event)==-1&&ss_gpio_lost(10,&lost)==-1);
+    timed_indicator(tally.last_ticks);
     assert(ss_gpio_close(10)==1&&ss_gpio_count(10,&tally)==-1);
     bank_routes();
     /* A failed interrupt setup releases the pin. On reopen, a shared
@@ -379,6 +404,6 @@ int main(void)
     release_error=0;
     assert(ss_gpio_open(6,&input)==-1);
     assert(munmap(slots,header_bytes)==0);
-    puts("Header I/O: ten declared pins, 65,537 GPIO events, edge and overflow wake-ups, long watch and PWM capture, duration and timer limits, full-duty PWM periods passed");
+    puts("Header I/O: ten declared pins, 65,537 GPIO events, edge and overflow wake-ups, motion indicator expiry, long watch and PWM capture, duration and timer limits, full-duty PWM periods passed");
     return 0;
 }
