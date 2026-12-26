@@ -186,6 +186,14 @@ def inspect(fd, card_sectors, unit=LEGACY_ALLOCATION_UNIT):
     return select(fd, read_slots(fd, card_sectors, unit))
 
 
+def bad_extent(fd, header):
+    for index, extent in enumerate(header['extents']):
+        data = read_at(fd, extent['first_sector'], sectors(extent['bytes']))[:extent['bytes']]
+        if sha(data) != extent['sha256']:
+            return index
+    return None
+
+
 def select(fd, slots):
     valid = [s for s in 'AB' if slots[s]['parsed']]
     # Newest generation first; equal generations try slot A first.
@@ -193,15 +201,12 @@ def select(fd, slots):
     selected = None
     for slot in order:
         result = slots[slot]
-        result['load'] = 'done'
-        for index, extent in enumerate(result['parsed']['extents']):
-            data = read_at(fd, extent['first_sector'], sectors(extent['bytes']))[:extent['bytes']]
-            if sha(data) != extent['sha256']:
-                result['load'], result['extent'] = 'digest', index
-                break
-        if result['load'] == 'done':
+        index = bad_extent(fd, result['parsed'])
+        if index is None:
+            result['load'] = 'done'
             selected = slot
             break
+        result['load'], result['extent'] = 'digest', index
     return {'selected': selected, 'slots': slots}
 
 
@@ -493,12 +498,16 @@ def trial_boot(image, allocation, run):
         pending = next((s for s in slots if slots[s]['header'] == 'pending'), None)
         if not pending:
             return select(fd, slots)['selected']
-        other = slots['B' if pending == 'A' else 'A']
+        fallback = 'B' if pending == 'A' else 'A'
+        other = slots[fallback]
         candidate = slots[pending]['parsed']
         if (other['header'] != 'valid' or not other['parsed']['autonomous']
                 or other['generation'] >= candidate['generation']):
             raise ValueError('Trial requires an older autonomous fallback')
-        selected = select(fd, slots)['selected']
+        # A stalled candidate leaves only the fallback for the next boot.
+        if bad_extent(fd, other['parsed']) is not None:
+            raise ValueError('Trial fallback payload differs from its header')
+        selected = pending if bad_extent(fd, candidate) is None else fallback
         sector = allocation['headers'][pending]
         # Even a clean payload mismatch consumes this trial. Read faults above
         # stop before writing, and a failed invalidation forbids handoff.
@@ -656,6 +665,14 @@ def plan(args):
     return result
 
 
+def rollback_digest(fd, card_sectors, unit, slot):
+    raw = read_at(fd, header_sectors(unit)[slot], 1)
+    state, header = check_header(raw, slot, card_sectors, unit=unit)
+    if state != 'valid' or bad_extent(fd, header) is not None:
+        raise ValueError('Slot %s failed rollback verification' % slot)
+    return sha(raw)
+
+
 def apply(args):
     plan_path = Path(args.plan)
     plan_data = json.loads(plan_path.read_text())
@@ -669,10 +686,17 @@ def apply(args):
         payloads.append(data)
     fd, card_sectors = open_image(args.card_image, writable=True)
     try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if card_sectors != plan_data['card_sectors']:
             raise ValueError('Card image size differs from the plan')
         # Compare every extent before the first write; a changed image stops here.
         for record, data in zip(plan_data['writes'], payloads):
+            if record['name'].startswith('invalidate-'):
+                if 'fallback_sha256' not in plan_data:
+                    raise ValueError('Regenerate this rollback plan to identify the fallback')
+                unit = plan_data['allocation_unit_sectors']
+                if rollback_digest(fd, card_sectors, unit, plan_data['slot']) != plan_data['fallback_sha256']:
+                    raise ValueError('Fallback changed since planning')
             current = read_at(fd, record['first_sector'], record['sectors'])
             if current != data and sha(current) != record['previous_sha256']:
                 raise ValueError('Card image changed since planning: ' + record['name'])
@@ -692,20 +716,17 @@ def apply(args):
 def rollback(args):
     fd, card_sectors = open_image(args.card_image)
     try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
         allocation = json.loads(Path(args.allocation).read_bytes())
         check_allocation(allocation, card_sectors, read_at(fd, 0, 1), fd=fd)
-        current = inspect(fd, card_sectors, allocation.get('allocation_unit_sectors', LEGACY_ALLOCATION_UNIT))
+        unit = allocation.get('allocation_unit_sectors', LEGACY_ALLOCATION_UNIT)
+        current = inspect(fd, card_sectors, unit)
         active = current['selected']
         if not active:
             raise ValueError('No slot is selected; restore the card backup instead')
         other = 'B' if active == 'A' else 'A'
         result = current['slots'][other]
-        if result['header'] != 'valid':
-            raise ValueError('Slot %s is not valid; restore the card backup instead' % other)
-        for extent in result['parsed']['extents']:
-            data = read_at(fd, extent['first_sector'], sectors(extent['bytes']))[:extent['bytes']]
-            if sha(data) != extent['sha256']:
-                raise ValueError('Slot %s payload differs from its header; restore the backup' % other)
+        fallback = rollback_digest(fd, card_sectors, unit, other)
         previous = read_at(fd, allocation['headers'][active], 1)
     finally:
         os.close(fd)
@@ -713,6 +734,7 @@ def rollback(args):
     name = 'invalidate-' + active
     write_new(output / (name + '.bin'), bytes(SECTOR))
     result = {'schema': 1, 'kind': PLAN_KIND, 'card_sectors': card_sectors,
+              'allocation_unit_sectors': unit, 'fallback_sha256': fallback,
               'slot': other, 'generation': result['generation'], 'before': public(current),
               'output_directory': str(output),
               'writes': [{'name': name, 'file': name + '.bin', 'first_sector': allocation['headers'][active],

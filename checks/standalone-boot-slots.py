@@ -332,6 +332,20 @@ def main():
         assert identity == ('B', 2) and verify(trial)['slots']['B']['header'] == 'absent'
         ready.append(identity)  # Services ready, but no useful progress.
 
+    damage = plan_1['extents'][-1]['first_sector'] * 512 + 100  # Slot A asset.
+
+    def flip(path):
+        with path.open('r+b') as stream:
+            stream.seek(damage)
+            value = stream.read(1)[0]
+            stream.seek(damage)
+            stream.write(bytes([value ^ 0x40]))
+
+    # The candidate still loads, but a stall would leave no usable image.
+    flip(trial)
+    expect_refusal(lambda: boot(stall), 'Trial fallback payload')
+    assert not ready
+    flip(trial)
     # Reported completion without persistence must not hand off.
     with patch.object(os, 'pwrite', return_value=512):
         expect_refusal(lambda: boot(stall), 'Trial header readback failed')
@@ -375,15 +389,6 @@ def main():
 
     third = plan(working, 1, 'plan-3')
     assert json.loads(third.read_text())['slot'] == 'A'
-    damage = 40960 * 512 + 100  # One byte of the slot A image.
-
-    def flip(path):
-        with path.open('r+b') as stream:
-            stream.seek(damage)
-            value = stream.read(1)[0]
-            stream.seek(damage)
-            stream.write(bytes([value ^ 0x40]))
-
     flip(working)
     before = working.read_bytes()
     refused(lambda: tool('apply', '--plan', third, '--card-image', working))
@@ -398,6 +403,22 @@ def main():
     rollback = out / 'rollback'
     tool('rollback', '--card-image', working, '--allocation', allocation, '--output', rollback)
     assert [w['name'] for w in json.loads((rollback / 'plan.json').read_text())['writes']] == ['invalidate-B']
+
+    def apply_rollback():
+        slots.apply(argparse.Namespace(plan=rollback / 'plan.json', card_image=working, stop_after=None))
+
+    flip(working)
+    expect_refusal(apply_rollback, 'Slot A failed rollback verification')
+    assert verify(working)['selected'] == 'B'
+    flip(working)
+    # A valid replacement at the same generation is a different fallback.
+    with working.open('r+b', buffering=0) as stream:
+        stream.seek(slots.HEADER_SECTORS['A'] * 512)
+        stream.write(slots.pack_header('A', 1, plan_1['entry'], plan_1['extents'], BUILD_ID[::-1], slots.AUTONOMOUS))
+        expect_refusal(apply_rollback, 'Fallback changed since planning')
+        stream.seek(slots.HEADER_SECTORS['A'] * 512)
+        stream.write((first.parent / 'header.bin').read_bytes())
+    cases.append('rollback-rechecks-fallback-before-invalidation')
     tool('apply', '--plan', rollback / 'plan.json', '--card-image', working)
     state = verify(working)
     assert state['selected'] == 'A' and state['slots']['B']['header'] == 'absent'
