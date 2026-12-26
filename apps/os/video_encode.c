@@ -131,7 +131,7 @@ static const struct video_unit_calls binding_calls={open_binding,cancel_binding,
 static struct os_owner owner={.bound_us=VENC_BOUND_US};
 static struct {
     struct video_unit u; /* the fault, the leases and the open and close the encoder shares with the decoder */
-    struct a733_encode_platform_config config;
+    struct a733_video_platform_config config;
     struct a733_encode_platform platform;
     struct a733_jpeg_encode_run run;
     struct ve_record *queue;
@@ -177,7 +177,7 @@ static int opening(void){return !stopping()&&timely();}
 static unsigned phase(void){return atomic_load(&ve.u.phase);}
 
 /* --- the binding's encode callbacks (include/a733_video_encode_platform.h) ------------------------------------------ */
-static int admit(void *cookie,const struct a733_encode_platform_config *c,const struct a733_jpeg_encode_job *j,
+static int admit(void *cookie,const struct a733_video_platform_config *c,const struct a733_jpeg_encode_job *j,
     uint64_t d,uint64_t *token)
 {
     (void)cookie;(void)j;(void)d;
@@ -268,9 +268,9 @@ static int read_words(uint32_t *out)
 static int tokens(void)
 {
     static const uint32_t fabric[3]=A733_BOARD_FABRIC,fabric_hz[3]=A733_BOARD_FABRIC_HZ;
-    struct a733_encode_platform_config *c=&ve.config;
+    struct a733_video_platform_config *c=&ve.config;
     if(!c->owner){
-        *c=(struct a733_encode_platform_config){.clocks=&providers.shared.clocks,.power=&providers.shared.gpu,
+        *c=(struct a733_video_platform_config){.clocks=&providers.shared.clocks,.power=&providers.shared.gpu,
             .owner=VE_OWNER,.handoff=os_boot()->generation,.module=VE_MODULE,.module_hz=VE_MODULE_HZ,
             .start=A733_VIDEO_COLD_NS_ROM,.row=&ve.u.domain.row};
         memcpy(c->fabric,fabric,sizeof(c->fabric));memcpy(c->fabric_hz,fabric_hz,sizeof(c->fabric_hz));

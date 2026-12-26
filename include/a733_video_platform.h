@@ -23,17 +23,6 @@
  * holds DCDC2. The binding requests ON once after its read-only entry and
  * returns pending until the owner answers; the caller blocks on the row's
  * wake and calls again. The binding writes no PCK600 register. */
-struct a733_video_platform_config {
-    struct a733_clock_leases *clocks;
-    struct a733_clock_token clock;
-    struct a733_gpu_resource_manager *power;
-    struct a733_gpu_resource_lease pck;
-    unsigned power_client;
-    uint64_t owner, handoff;
-    uint32_t module, module_hz, fabric[3], fabric_hz[3];
-    enum a733_video_start start;
-    struct a733_power_domain_row *row;
-};
 struct a733_video_platform_ops {
     int (*now_us)(void *,uint64_t *);
     /* Authenticate startup authority, reserve both masters and IRQ81, freeze
@@ -86,7 +75,6 @@ struct a733_video_platform_ops {
  * job pointer is the binding's object, never another codec's structure. */
 struct a733_video_decoder {
     struct a733_video_unit unit;
-    struct a733_video_platform_config config;
     int (*admit)(void *,const struct a733_video_platform_config *,const void *,uint64_t,uint64_t *);
     int (*memory)(void *,uint64_t,const void *,uint64_t);
     void *context;

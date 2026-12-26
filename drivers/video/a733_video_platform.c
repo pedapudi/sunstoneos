@@ -15,40 +15,24 @@
 #define rd a733_video_unit_read
 #define check a733_video_unit_check
 #define update a733_video_unit_update
-static struct a733_video_unit_config unit_config(const struct a733_video_platform_config *c)
-{
-    struct a733_video_unit_config u={.clocks=c->clocks,.clock=c->clock,.power=c->power,.pck=c->pck,
-        .power_client=c->power_client,.owner=c->owner,.handoff=c->handoff,.module=c->module,.module_hz=c->module_hz,
-        /* A cold start at the vendor operating point programs PLL_VE0. */
-        .program_pll=c->start==A733_VIDEO_COLD_NS_ROM&&(c->module&0x0700001fu)==A733_VIDEO_VENDOR_MODULE&&
-            c->module_hz==A733_VIDEO_VENDOR_HZ};
-    for(unsigned i=0;i<3;++i){u.fabric[i]=c->fabric[i];u.fabric_hz[i]=c->fabric_hz[i];}
-    return u;
-}
 int a733_video_platform_scopes(const struct a733_video_platform_config *c,a733_clock_mask_t *out)
 {
-    if(!c||(c->start!=A733_VIDEO_INHERITED&&c->start!=A733_VIDEO_COLD_NS_ROM))return 0;
-    const struct a733_video_unit_config u=unit_config(c);
-    return a733_video_unit_scopes(&a733_video_decoder_unit,&u,out);
+    return a733_video_unit_scopes(&a733_video_decoder_unit,c,out);
 }
 a733_clock_mask_t a733_video_platform_exclusive(const struct a733_video_platform_config *c)
 {
     a733_clock_mask_t shared;
     if(!a733_video_platform_scopes(c,&shared))return 0;
-    const struct a733_video_unit_config u=unit_config(c);
-    return a733_video_unit_exclusive(&a733_video_decoder_unit,&u);
+    return a733_video_unit_exclusive(&a733_video_decoder_unit,c);
 }
 static int decoder_init(struct a733_video_decoder *p,const struct a733_video_platform_config *c,
     const struct a733_video_unit_ops *o,void *cookie,
     int (*admit)(void *,const struct a733_video_platform_config *,const void *,uint64_t,uint64_t *),
     int (*memory)(void *,uint64_t,const void *,uint64_t),void *context)
 {
-    if(!c||(c->start!=A733_VIDEO_INHERITED&&c->start!=A733_VIDEO_COLD_NS_ROM)||p->unit.initialized||
-       (c->start==A733_VIDEO_COLD_NS_ROM&&(!c->row||c->row->domain!=2)))return 0;
-    const struct a733_video_platform_config config=*c;
-    const struct a733_video_unit_config u=unit_config(&config);
-    if(!a733_video_unit_init(&p->unit,&a733_video_decoder_unit,&u,o,cookie))return 0;
-    p->config=config;p->admit=admit;p->memory=memory;p->context=context;
+    if(!c||(c->start==A733_VIDEO_COLD_NS_ROM&&(!c->row||c->row->domain!=2)))return 0;
+    if(!a733_video_unit_init(&p->unit,&a733_video_decoder_unit,c,o,cookie))return 0;
+    p->admit=admit;p->memory=memory;p->context=context;
     p->version=p->reset_until=0;p->admitted=p->checked=p->mapped=p->prepared=p->step=p->cold_step=p->requested=0;
     p->cold=(struct a733_video_cold_record){0};
     /* The page walks run here, once per boot, so the first hold makes none. Its result is decided again, without
@@ -73,7 +57,7 @@ static int cold_entry(struct a733_video_decoder *p)
     /* A programmed PLL_VE0 may be disabled, and the module selector and
      * divider are then written later; the module gate must be closed. */
     return a733_video_unit_clocks_entry(u)&&
-        (u->config.program_pll?check(u,CCU+0xa88,BIT(31),0):check(u,CCU+0xa88,0x8700001f,p->config.module&~BIT(31)))&&
+        (u->program_pll?check(u,CCU+0xa88,BIT(31),0):check(u,CCU+0xa88,0x8700001f,u->config.module&~BIT(31)))&&
         check(u,CCU+0xa8c,BIT(18)|BIT(2),0)&&check(u,CCU+0x1b10,0x30001,0x20000)&&
         a733_video_unit_irq_quiet(u);
 }
@@ -163,10 +147,10 @@ static int cold(struct a733_video_decoder *p)
             r=held_phase(p,cold_entry,&p->cold.entered_at);break;
         case COLD_POWER: {
             if(!p->requested) {
-                if(!a733_power_domain_request(p->config.row,1))return fail(u);
+                if(!a733_power_domain_request(u->config.row,1))return fail(u);
                 p->requested=1;
             }
-            const enum a733_power_row_state s=a733_power_domain_state(p->config.row);
+            const enum a733_power_row_state s=a733_power_domain_state(u->config.row);
             if(s==A733_POWER_ROW_PENDING)return 0;
             if(s!=A733_POWER_ROW_ON)return fail(u);
             uint64_t n;if(a733_video_unit_now(u,&n)!=1)return -1;
@@ -191,7 +175,7 @@ static int start(struct a733_video_decoder *p)
     /* The record of an earlier start and close was taken by the caller; this start records its own. */
     if(!p->cold_step&&p->cold.closed_at)p->cold=(struct a733_video_cold_record){0};
     struct a733_video_unit *u=&p->unit;
-    if(p->config.start==A733_VIDEO_COLD_NS_ROM)return cold(p);
+    if(u->config.start==A733_VIDEO_COLD_NS_ROM)return cold(p);
     int r=lock(u);if(r!=1)return r;
     if(!a733_video_unit_baseline(u))return fail(u);
     return unlock(u);
@@ -205,7 +189,7 @@ static int acquire(struct a733_video_decoder *p,const void *j,uint64_t d,uint64_
     if(!timely(u))return fail(u);
     if(!p->admitted) {
         uint64_t previous=u->token;
-        int r=p->admit(p->context,&p->config,j,d,&u->token);
+        int r=p->admit(p->context,&u->config,j,d,&u->token);
         *token=u->token;
         if(!u->token||(previous&&previous!=u->token)||(r!=0&&r!=1)||!timely(u))return fail(u);
         if(!r)return 0;
@@ -218,7 +202,7 @@ static int acquire(struct a733_video_decoder *p,const void *j,uint64_t d,uint64_
 }
 /* A failed start wrote a register, and only a close ends it. The entry hold writes nothing. */
 static int written(const struct a733_video_decoder *p)
-{return p->config.start==A733_VIDEO_COLD_NS_ROM&&p->cold_step>=COLD_HOLD_A;}
+{return p->unit.config.start==A733_VIDEO_COLD_NS_ROM&&p->cold_step>=COLD_HOLD_A;}
 /* An open that ends refused has written nothing and holds no lock: it drops its deadline, so the next open runs with
  * its own. A refusal that only the deadline caused (late, with every access certain) also clears the failure; any
  * other refusal leaves the unit failed. */
@@ -240,7 +224,7 @@ int a733_video_decoder_open(struct a733_video_decoder *p,uint64_t d)
      * pending admission has written nothing. */
     if(r==1&&p->admit&&!p->admitted) {
         const uint64_t previous=u->token;
-        r=p->admit(p->context,&p->config,0,d,&u->token);
+        r=p->admit(p->context,&u->config,0,d,&u->token);
         if(!u->token||(previous&&previous!=u->token)||(r!=0&&r!=1)||!timely(u))r=fail(u);
         else if(r==1)p->admitted=1;
     }

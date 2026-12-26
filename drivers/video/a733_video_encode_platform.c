@@ -16,40 +16,24 @@
 #define wr a733_video_unit_write
 #define check a733_video_unit_check
 #define update a733_video_unit_update
-static struct a733_video_unit_config unit_config(const struct a733_encode_platform_config *c)
+int a733_encode_platform_scopes(const struct a733_video_platform_config *c,a733_clock_mask_t *out)
 {
-    struct a733_video_unit_config u={.clocks=c->clocks,.clock=c->clock,.power=c->power,.pck=c->pck,
-        .power_client=c->power_client,.owner=c->owner,.handoff=c->handoff,.module=c->module,.module_hz=c->module_hz,
-        /* A cold start at the vendor operating point programs PLL_VE1, the encoder's vendor parent. */
-        .program_pll=c->start==A733_VIDEO_COLD_NS_ROM&&(c->module&0x0700001fu)==A733_VIDEO_VENDOR_MODULE&&
-            c->module_hz==A733_VIDEO_VENDOR_HZ};
-    for(unsigned i=0;i<3;++i){u.fabric[i]=c->fabric[i];u.fabric_hz[i]=c->fabric_hz[i];}
-    return u;
+    return a733_video_unit_scopes(&a733_video_encoder_unit,c,out);
 }
-int a733_encode_platform_scopes(const struct a733_encode_platform_config *c,a733_clock_mask_t *out)
-{
-    if(!c||(c->start!=A733_VIDEO_INHERITED&&c->start!=A733_VIDEO_COLD_NS_ROM))return 0;
-    const struct a733_video_unit_config u=unit_config(c);
-    return a733_video_unit_scopes(&a733_video_encoder_unit,&u,out);
-}
-a733_clock_mask_t a733_encode_platform_exclusive(const struct a733_encode_platform_config *c)
+a733_clock_mask_t a733_encode_platform_exclusive(const struct a733_video_platform_config *c)
 {
     a733_clock_mask_t shared;
     if(!a733_encode_platform_scopes(c,&shared))return 0;
-    const struct a733_video_unit_config u=unit_config(c);
-    return a733_video_unit_exclusive(&a733_video_encoder_unit,&u);
+    return a733_video_unit_exclusive(&a733_video_encoder_unit,c);
 }
-static int encoder_init(struct a733_video_encoder *p,const struct a733_encode_platform_config *c,
+static int encoder_init(struct a733_video_encoder *p,const struct a733_video_platform_config *c,
     const struct a733_video_unit_ops *o,void *cookie,
-    int (*admit)(void *,const struct a733_encode_platform_config *,const void *,uint64_t,uint64_t *),
+    int (*admit)(void *,const struct a733_video_platform_config *,const void *,uint64_t,uint64_t *),
     int (*memory)(void *,uint64_t,const void *,uint64_t),void *context)
 {
-    if(!c||(c->start!=A733_VIDEO_INHERITED&&c->start!=A733_VIDEO_COLD_NS_ROM)||p->unit.initialized||
-       (c->start==A733_VIDEO_COLD_NS_ROM&&(!c->row||c->row->domain!=3)))return 0;
-    const struct a733_encode_platform_config config=*c;
-    const struct a733_video_unit_config u=unit_config(&config);
-    if(!a733_video_unit_init(&p->unit,&a733_video_encoder_unit,&u,o,cookie))return 0;
-    p->config=config;p->admit=admit;p->memory=memory;p->context=context;
+    if(!c||(c->start==A733_VIDEO_COLD_NS_ROM&&(!c->row||c->row->domain!=3)))return 0;
+    if(!a733_video_unit_init(&p->unit,&a733_video_encoder_unit,c,o,cookie))return 0;
+    p->admit=admit;p->memory=memory;p->context=context;
     p->bound=p->checked=p->prepared=0;
     p->version=0;p->admitted=p->cold_step=p->requested=p->quiesced=p->rom_checked=0;p->cold=(struct a733_video_cold_record){0};
     /* The page walks run here, once per boot, so the first hold makes none (a733_video_platform.c, decoder_init). */
@@ -64,10 +48,10 @@ static int acquire(struct a733_video_encoder *p,const void *j,int same,uint64_t 
     struct a733_video_unit *u=&p->unit;
     if(!t||!u->initialized||u->failed||p->quiesced)return -1;
     /* A cold-start encoder is opened first (a733_video_encoder_open). */
-    if(p->config.start==A733_VIDEO_COLD_NS_ROM&&!p->checked)return fail(u);
+    if(u->config.start==A733_VIDEO_COLD_NS_ROM&&!p->checked)return fail(u);
     if(p->bound&&(!same||d!=u->deadline||*t!=u->token))return fail(u);
     if(!p->bound){u->deadline=d;p->bound=1;}
-    int r=p->admit(p->context,&p->config,j,d,t);
+    int r=p->admit(p->context,&u->config,j,d,t);
     if(!*t||(u->token&&u->token!=*t))return fail(u);
     u->token=*t;
     if(!timely(u)||r<0||r>1)return fail(u);
@@ -100,7 +84,7 @@ static int cold_entry(struct a733_video_encoder *p)
     static const uint32_t gate[3]={0x5c0,0x5e0,0x5e4};
     for(unsigned i=0;i<3;++i)if(rd(u,CCU+gate[i],&p->cold.entry_gates[i])!=1)return 0;
     return a733_video_unit_clocks_entry(u)&&
-        (u->config.program_pll?check(u,CCU+0xa80,BIT(31),0):check(u,CCU+0xa80,0x8700001f,p->config.module&~BIT(31)))&&
+        (u->program_pll?check(u,CCU+0xa80,BIT(31),0):check(u,CCU+0xa80,0x8700001f,u->config.module&~BIT(31)))&&
         check(u,CCU+0xa8c,RESET|BUS,0)&&a733_video_unit_irq_quiet(u);
 }
 static int open_mclk(struct a733_video_encoder *p)
@@ -149,10 +133,10 @@ static int cold(struct a733_video_encoder *p)
             r=held_phase(p,cold_entry,&p->cold.entered_at);break;
         case COLD_POWER: {
             if(!p->requested) {
-                if(!a733_power_domain_request(p->config.row,1))return fail(u);
+                if(!a733_power_domain_request(u->config.row,1))return fail(u);
                 p->requested=1;
             }
-            const enum a733_power_row_state s=a733_power_domain_state(p->config.row);
+            const enum a733_power_row_state s=a733_power_domain_state(u->config.row);
             if(s==A733_POWER_ROW_PENDING)return 0;
             if(s!=A733_POWER_ROW_ON)return fail(u);
             uint64_t n;if(a733_video_unit_now(u,&n)!=1)return -1;
@@ -173,13 +157,13 @@ static int cold(struct a733_video_encoder *p)
 static int start(struct a733_video_encoder *p)
 {
     struct a733_video_unit *u=&p->unit;
-    if(p->config.start==A733_VIDEO_COLD_NS_ROM)return cold(p);
+    if(u->config.start==A733_VIDEO_COLD_NS_ROM)return cold(p);
     int r=lock(u);if(r!=1)return r;
     if(!a733_video_unit_baseline(u))return fail(u);
     return unlock(u);
 }
 static int written(const struct a733_video_encoder *p)
-{return p->config.start==A733_VIDEO_COLD_NS_ROM&&p->cold_step>=COLD_HOLD_A;}
+{return p->unit.config.start==A733_VIDEO_COLD_NS_ROM&&p->cold_step>=COLD_HOLD_A;}
 static int refused(struct a733_video_encoder *p)
 {
     struct a733_video_unit *u=&p->unit;
@@ -191,7 +175,7 @@ int a733_video_encoder_open(struct a733_video_encoder *p,uint64_t d)
 {
     if(!p)return A733_VIDEO_OPEN_REFUSED;
     struct a733_video_unit *u=&p->unit;
-    if(!u->initialized||u->failed||p->config.start!=A733_VIDEO_COLD_NS_ROM||!d)return A733_VIDEO_OPEN_REFUSED;
+    if(!u->initialized||u->failed||u->config.start!=A733_VIDEO_COLD_NS_ROM||!d)return A733_VIDEO_OPEN_REFUSED;
     if(p->quiesced){
         /* Clean shutdown restored the entry gates and reset. Repeat admission,
          * the power request and identity check with the same owner's leases. */
@@ -208,7 +192,7 @@ int a733_video_encoder_open(struct a733_video_encoder *p,uint64_t d)
     if(r==1&&p->admit&&!p->admitted) {
         const uint64_t previous=u->token;
         uint64_t token=previous;
-        r=p->admit(p->context,&p->config,0,d,&token);
+        r=p->admit(p->context,&u->config,0,d,&token);
         if(!token||(previous&&previous!=token)||(r!=0&&r!=1)||!timely(u))r=fail(u);
         else{u->token=token;if(r==1)p->admitted=1;}
     }
@@ -278,11 +262,11 @@ int a733_encode_jpeg_write_allowed(uint32_t o)
       0xb80,0xb84,0xb88,0xb8c,0xbe0,0xbe4};
     for(unsigned i=0;i<sizeof(offsets)/sizeof(*offsets);++i)if(o==offsets[i])return 1;return 0;
 }
-static int jpeg_admit(void *v,const struct a733_encode_platform_config *c,const void *j,uint64_t d,uint64_t *t)
+static int jpeg_admit(void *v,const struct a733_video_platform_config *c,const void *j,uint64_t d,uint64_t *t)
 {struct a733_encode_platform *p=v;return p->ops.admit(p->cookie,c,j,d,t);}
 static int jpeg_memory(void *v,uint64_t t,const void *j,uint64_t d)
 {struct a733_encode_platform *p=v;return p->ops.memory(p->cookie,t,j,d);}
-int a733_encode_platform_init(struct a733_encode_platform *p,const struct a733_encode_platform_config *c,
+int a733_encode_platform_init(struct a733_encode_platform *p,const struct a733_video_platform_config *c,
     const struct a733_encode_platform_ops *o,void *cookie)
 {
     if(!p||!o||!o->admit||!o->memory||!o->copied)return 0;
@@ -465,11 +449,11 @@ int a733_encode_h264_native_write(void *unused,uintptr_t a,unsigned width,uint32
  if(width!=4||a<VE||a>=VE+0x1000||!h264_write_allowed((uint32_t)(a-VE)))return -1;
  return a733_video_unit_native_write(a,4,0,x);
 }
-static int h264_admit(void *v,const struct a733_encode_platform_config *c,const void *j,uint64_t d,uint64_t *t)
+static int h264_admit(void *v,const struct a733_video_platform_config *c,const void *j,uint64_t d,uint64_t *t)
 {struct a733_h264_encode_platform *p=v;return p->ops.admit(p->cookie,c,j,d,t);}
 static int h264_memory(void *v,uint64_t t,const void *j,uint64_t d)
 {struct a733_h264_encode_platform *p=v;return p->ops.memory(p->cookie,t,j,d);}
-int a733_h264_encode_platform_init(struct a733_h264_encode_platform *p,const struct a733_encode_platform_config *c,
+int a733_h264_encode_platform_init(struct a733_h264_encode_platform *p,const struct a733_video_platform_config *c,
  const struct a733_h264_encode_platform_ops *o,void *cookie)
 {
  if(!p||!o||!o->admit||!o->memory||!o->prime||!o->copied)return 0;

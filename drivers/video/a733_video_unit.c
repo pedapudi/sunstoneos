@@ -62,15 +62,19 @@ static int ve0(const struct a733_video_unit_desc *d,uint32_t module)
 {return ((module>>24)&1)==d->ve0_mux;}
 static a733_clock_mask_t selected_pll(const struct a733_video_unit_desc *d,uint32_t module)
 {return ve0(d,module)?A733_CLOCK_PLL_VE0:A733_CLOCK_PLL_VE1;}
-int a733_video_unit_scopes(const struct a733_video_unit_desc *d,const struct a733_video_unit_config *c,
+static int program_pll(const struct a733_video_platform_config *c)
+{
+    return c->start==A733_VIDEO_COLD_NS_ROM&&(c->module&0x0700001fu)==A733_VIDEO_VENDOR_MODULE&&
+        c->module_hz==A733_VIDEO_VENDOR_HZ;
+}
+int a733_video_unit_scopes(const struct a733_video_unit_desc *d,const struct a733_video_platform_config *c,
     a733_clock_mask_t *out)
 {
     if(!d||!c||!out||!c->clocks||!c->power||!c->owner||!c->handoff||!c->module_hz||
        c->module_hz>720000000u||(c->module&~0x8700001fu)||!(c->module&BIT(31))||
-       ((c->module>>24)&7)>1||c->program_pll>1||
-       (c->program_pll&&((c->module&0x0700001fu)!=A733_VIDEO_VENDOR_MODULE||c->module_hz!=A733_VIDEO_VENDOR_HZ)))return 0;
+       ((c->module>>24)&7)>1||(c->start!=A733_VIDEO_INHERITED&&c->start!=A733_VIDEO_COLD_NS_ROM))return 0;
     a733_clock_mask_t shared=A733_CLOCK_FABRIC|A733_CLOCK_REF|A733_CLOCK_OSC|
-        (c->program_pll?0:selected_pll(d,c->module));
+        (program_pll(c)?0:selected_pll(d,c->module));
     for(unsigned i=0;i<3;++i) {
         unsigned rate=mhz[i][(c->fabric[i]>>24)&7],div=(c->fabric[i]&31)+1;
         if((c->fabric[i]&~fabric_mask[i])||(i&&!(c->fabric[i]&BIT(31)))||!rate||
@@ -80,10 +84,10 @@ int a733_video_unit_scopes(const struct a733_video_unit_desc *d,const struct a73
     *out=shared;return 1;
 }
 a733_clock_mask_t a733_video_unit_exclusive(const struct a733_video_unit_desc *d,
-    const struct a733_video_unit_config *c)
-{return d->exclusive|(c->program_pll?selected_pll(d,c->module):0);}
+    const struct a733_video_platform_config *c)
+{return d->exclusive|(program_pll(c)?selected_pll(d,c->module):0);}
 int a733_video_unit_init(struct a733_video_unit *u,const struct a733_video_unit_desc *d,
-    const struct a733_video_unit_config *c,const struct a733_video_unit_ops *o,void *cookie)
+    const struct a733_video_platform_config *c,const struct a733_video_unit_ops *o,void *cookie)
 {
     a733_clock_mask_t shared;
     if(!u||u->initialized||!o||!o->now_us||!o->enter||!o->leave||!o->read||!o->write||
@@ -92,7 +96,8 @@ int a733_video_unit_init(struct a733_video_unit *u,const struct a733_video_unit_
        c->clock.exclusive!=a733_video_unit_exclusive(d,c)||!a733_gpu_resources_client(c->power,c->power_client)||
        !c->pck.token||c->pck.mask!=(A733_GPU_RESOURCE_OSC|A733_GPU_RESOURCE_PCK)||
        c->pck.mode!=A733_GPU_RESOURCE_STABLE)return 0;
-    *u=(struct a733_video_unit){.desc=d,.config=*c,.ops=*o,.cookie=cookie,.shared=shared,.initialized=1};
+    *u=(struct a733_video_unit){.desc=d,.config=*c,.ops=*o,.cookie=cookie,.shared=shared,
+        .program_pll=program_pll(c),.initialized=1};
     for(unsigned i=0;i<3;++i)u->selected_mhz[i]=mhz[i][(c->fabric[i]>>24)&7];
     return 1;
 }
@@ -244,7 +249,7 @@ static int parents(struct a733_video_unit *u,int entry)
     unsigned required=v0?(BIT(0)|BIT(16)):(BIT(1)|BIT(17));
     if((gate&required)!=required||a733_video_unit_read(u,CCU+0x1998,&status)!=1||
        (status&(required&0xffff0000u))!=(required&0xffff0000u))return 0;
-    if(u->config.program_pll) {
+    if(u->program_pll) {
         const uint32_t running=PLL_OPEN|PLL_LOCK;
         /* Entry states: running the vendor profile with its output open,
          * which an earlier image in this power lifetime leaves (adopted);
@@ -263,7 +268,7 @@ static int parents(struct a733_video_unit *u,int entry)
     }else if((pll&0xf8000000u)!=0xf8000000u)return 0;
     /* No-Auto, requested enable and effective output status are independent. */
     n=((pll>>8)&255)+1;m=(((pll>>20)&7)+1)*((pll&2)?2:1)*(1+(u->config.module&31));
-    if(!(u->config.program_pll&&entry&&u->pll_state!=PLL_ADOPTED)&&
+    if(!(u->program_pll&&entry&&u->pll_state!=PLL_ADOPTED)&&
        (n<53||n>105||24000000u*n%m||24000000u*n/m!=u->config.module_hz))return 0;
     if(!(u->shared&A733_CLOCK_PERI0))return 1;
     if(a733_video_unit_read(u,CCU+0xa0,&pll)!=1||!a733_clock_peri0_valid(pll)||
@@ -319,7 +324,7 @@ static int pll_write(struct a733_video_unit *u,uint32_t *word,uint32_t mask,uint
 int a733_video_unit_pll_start(struct a733_video_unit *u)
 {
     const uintptr_t PLL=pll_address(u);
-    if(!u->config.program_pll)return 1;
+    if(!u->program_pll)return 1;
     if(!u->pll_state||u->pll_started||
        !a733_video_unit_update(u,CCU+u->desc->module,0x0700001fu,A733_VIDEO_VENDOR_MODULE))return 0;
     u->pll_started=1;
@@ -356,14 +361,14 @@ static int unit_now(void *v,uint64_t *out)
 }
 int a733_video_unit_pll_wait(struct a733_video_unit *u)
 {
-    if(!u->config.program_pll||u->pll_done)return 1;
+    if(!u->program_pll||u->pll_done)return 1;
     if(!u->pll_started||u->pll_locked||u->locked||a733_video_unit_held(u)!=1||
        !a733_pll_lock_wait(unlocked_read,unit_now,u,PLL_ENABLED|u->pll_inherited))return 0;
     u->pll_locked=1;return 1;
 }
 int a733_video_unit_pll_open(struct a733_video_unit *u)
 {
-    if(!u->config.program_pll||u->pll_done)return 1;
+    if(!u->program_pll||u->pll_done)return 1;
     uint32_t word;
     const uintptr_t PLL=pll_address(u);
     if(!u->pll_locked||a733_video_unit_read(u,PLL,&word)!=1||word!=(PLL_ENABLED|PLL_LOCK|u->pll_inherited)||
@@ -372,7 +377,7 @@ int a733_video_unit_pll_open(struct a733_video_unit *u)
 }
 int a733_video_unit_pll_stop(struct a733_video_unit *u)
 {
-    if(!u->config.program_pll||!u->pll_started)return 1;
+    if(!u->program_pll||!u->pll_started)return 1;
     static const uint32_t disable[4]={BIT(27),BIT(29),BIT(31),BIT(30)};
     uint32_t word;
     const uintptr_t PLL=pll_address(u);

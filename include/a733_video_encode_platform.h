@@ -11,20 +11,9 @@
  * holds DCDC2, and programs PLL_VE1, which then is an exclusive scope (a733_encode_platform_exclusive). Every
  * lease persists through power removal until a733_video_encoder_close; neither copied output nor caller ACK
  * permits release or reuse. */
-struct a733_encode_platform_config {
-    struct a733_clock_leases *clocks;
-    struct a733_clock_token clock;
-    struct a733_gpu_resource_manager *power;
-    struct a733_gpu_resource_lease pck;
-    unsigned power_client;
-    uint64_t owner,handoff;
-    uint32_t module,module_hz,fabric[3],fabric_hz[3];
-    enum a733_video_start start;
-    struct a733_power_domain_row *row;
-};
 struct a733_encode_platform_ops {
     int (*now_us)(void *,uint64_t *);
-    int (*admit)(void *,const struct a733_encode_platform_config *,const struct a733_jpeg_encode_job *,uint64_t,uint64_t *);
+    int (*admit)(void *,const struct a733_video_platform_config *,const struct a733_jpeg_encode_job *,uint64_t,uint64_t *);
     int (*memory)(void *,uint64_t,const struct a733_jpeg_encode_job *,uint64_t);
     int (*copied)(void *,uint64_t,size_t,uint64_t);
     int (*enter)(void *,uint64_t);
@@ -43,8 +32,7 @@ struct a733_encode_platform_ops {
  * and compares its own typed job and passes it through admit and memory. */
 struct a733_video_encoder {
     struct a733_video_unit unit;
-    struct a733_encode_platform_config config;
-    int (*admit)(void *,const struct a733_encode_platform_config *,const void *,uint64_t,uint64_t *);
+    int (*admit)(void *,const struct a733_video_platform_config *,const void *,uint64_t,uint64_t *);
     int (*memory)(void *,uint64_t,const void *,uint64_t);
     void *context;
     unsigned bound,checked,prepared;
@@ -66,7 +54,7 @@ int a733_video_encoder_cancel(struct a733_video_encoder *);
 int a733_video_encoder_close(struct a733_video_encoder *,uint64_t d,unsigned faulted);
 /* The exclusive scopes to acquire with a733_encode_platform_scopes' shared ones: VE_ENC, and PLL_VE1 for a cold
  * start at the vendor point. 0 for a refused configuration. */
-a733_clock_mask_t a733_encode_platform_exclusive(const struct a733_encode_platform_config *);
+a733_clock_mask_t a733_encode_platform_exclusive(const struct a733_video_platform_config *);
 /* JPEG binding. */
 struct a733_encode_platform {
     struct a733_video_encoder encoder;
@@ -74,8 +62,8 @@ struct a733_encode_platform {
     struct a733_jpeg_encode_job job;
     void *cookie;
 };
-int a733_encode_platform_scopes(const struct a733_encode_platform_config *,a733_clock_mask_t *);
-int a733_encode_platform_init(struct a733_encode_platform *,const struct a733_encode_platform_config *,
+int a733_encode_platform_scopes(const struct a733_video_platform_config *,a733_clock_mask_t *);
+int a733_encode_platform_init(struct a733_encode_platform *,const struct a733_video_platform_config *,
     const struct a733_encode_platform_ops *,void *);
 const struct a733_jpeg_encode_ops *a733_encode_platform_jpeg_ops(void);
 /* Actual lowest native policy; exact encoder/clock/PCK/GIC addresses only.
@@ -101,7 +89,7 @@ int a733_encode_native_write_batch(void *,uintptr_t base,const uint32_t (*)[2],u
 #include "a733_video_h264_encode.h"
 struct a733_h264_encode_platform_ops {
  int (*now_us)(void *,uint64_t *);
- int (*admit)(void *,const struct a733_encode_platform_config *,const struct a733_h264_encode_job *,uint64_t,uint64_t *);
+ int (*admit)(void *,const struct a733_video_platform_config *,const struct a733_h264_encode_job *,uint64_t,uint64_t *);
  int (*memory)(void *,uint64_t,const struct a733_h264_encode_job *,uint64_t);
  int (*prime)(void *,uint64_t,unsigned,size_t,uint64_t);
  int (*copied)(void *,uint64_t,unsigned,size_t,size_t,uint64_t);
@@ -118,7 +106,7 @@ struct a733_h264_encode_platform {
  unsigned bound;
 };
 int a733_h264_encode_platform_init(struct a733_h264_encode_platform *,
- const struct a733_encode_platform_config *,const struct a733_h264_encode_platform_ops *,void *);
+ const struct a733_video_platform_config *,const struct a733_h264_encode_platform_ops *,void *);
 /* The binding on an encoder another binding started and owns (the OS service's, one cold start for both codecs): only prime and
  * copied are needed; the shared encoder's own admission and memory callbacks judge the job. */
 int a733_h264_encode_platform_attach(struct a733_h264_encode_platform *,struct a733_video_encoder *,

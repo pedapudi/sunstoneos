@@ -128,7 +128,7 @@ static int cbatch(void *v,uintptr_t base,const uint32_t (*pairs)[2],unsigned n)
     for(unsigned i=0;i<n;++i)assert(cwrite(v,base+pairs[i][0],4,pairs[i][1])==1);
     return 1;
 }
-static int admit(void *v,const struct a733_encode_platform_config *cf,const struct a733_jpeg_encode_job *j,uint64_t dl,uint64_t *t)
+static int admit(void *v,const struct a733_video_platform_config *cf,const struct a733_jpeg_encode_job *j,uint64_t dl,uint64_t *t)
 {struct cold *c=v;(void)cf;(void)j;(void)dl;assert(!c->lock);*t=42;return 1;}
 static int memory(void *v,uint64_t t,const struct a733_jpeg_encode_job *j,uint64_t dl){(void)v;(void)t;(void)j;(void)dl;return 1;}
 static unsigned copies;
@@ -151,7 +151,7 @@ struct ctx {
     struct cold *c;struct a733_clock_leases clocks;
     struct a733_clock_holder clock_holders[2];
 struct a733_gpu_resource_manager power;
-    struct a733_encode_platform_config cfg;struct a733_encode_platform p;
+    struct a733_video_platform_config cfg;struct a733_encode_platform p;
 };
 static int res_read(void *v,uintptr_t a,uint32_t *out)
 {
@@ -184,7 +184,7 @@ static void start(struct ctx *x,struct cold *c,uint32_t policy,uint32_t status,u
     c->row.wake=row_wake;c->row.wake_context=c;
     domains_boot();
     c->token=domains_rail(90,A733_RAIL_DCDC2);
-    x->cfg=(struct a733_encode_platform_config){.clocks=&x->clocks,.power=&x->power,.power_client=2,.owner=99,.handoff=123,
+    x->cfg=(struct a733_video_platform_config){.clocks=&x->clocks,.power=&x->power,.power_client=2,.owner=99,.handoff=123,
         .pck={token,A733_GPU_RESOURCE_OSC|A733_GPU_RESOURCE_PCK,A733_GPU_RESOURCE_STABLE},
         .module=A733_VIDEO_VENDOR_MODULE|0x80000000u,.module_hz=A733_VIDEO_VENDOR_HZ,.fabric={0,0x80000000,0x80000000},
         .fabric_hz={24000000,24000000,24000000},.start=A733_VIDEO_COLD_NS_ROM,.row=&c->row};
@@ -197,7 +197,7 @@ static void start(struct ctx *x,struct cold *c,uint32_t policy,uint32_t status,u
     assert(a733_clock_acquire(&x->clocks,101,A733_CLOCK_PLL_VE1,A733_CLOCK_NPU,100000,&other)==A733_CLOCK_BUSY);
     /* A cold start needs a domain-3 row. */
     {
-        struct a733_encode_platform_config bad=x->cfg;struct a733_encode_platform q={0};
+        struct a733_video_platform_config bad=x->cfg;struct a733_encode_platform q={0};
         bad.row=0;
         struct a733_encode_platform_ops ops={.now_us=cnow,.admit=admit,.memory=memory,.copied=copied,.enter=center,
             .leave=cleave,.read=cread,.write=cwrite,.write_batch=cbatch};

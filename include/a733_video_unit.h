@@ -27,8 +27,12 @@ struct a733_video_unit_desc {
     const uint64_t *versions;
     unsigned version_count;
 };
-/* Common lease and clock fields of the decoder and encoder configurations. */
-struct a733_video_unit_config {
+/* How a unit starts: from the state an earlier owner left (INHERITED), or from the boot ROM's FEL state (COLD_NS_ROM),
+ * which powers the domain through the owner's row and programs the unit's PLL_VE. */
+enum a733_video_start { A733_VIDEO_INHERITED = 0, A733_VIDEO_COLD_NS_ROM = 1 };
+/* The unit keeps one immutable copy of the binding's clock and power leases.
+ * A cold start needs the registered power row for that engine. */
+struct a733_video_platform_config {
     struct a733_clock_leases *clocks;
     struct a733_clock_token clock;
     struct a733_gpu_resource_manager *power;
@@ -36,19 +40,16 @@ struct a733_video_unit_config {
     unsigned power_client;
     uint64_t owner, handoff;
     uint32_t module, module_hz, fabric[3], fabric_hz[3];
-    /* Nonzero: the binding's cold start programs the selected PLL_VE to the
-     * vendor profile (A733_VIDEO_VENDOR_MODULE at A733_VIDEO_VENDOR_HZ),
-     * which needs that PLL as an exclusive scope. Zero: the PLL is a shared,
-     * already running parent. */
-    unsigned program_pll;
+    enum a733_video_start start;
+    struct a733_power_domain_row *row;
 };
 /* The vendor operating point of both units on every speed bin: 624 MHz at
  * 800 mV (sun60iw2p1-cpu-vf.dtsi ve-opp-table, lines 2142-2189). VDD-VE is on
  * DCDC2 with VDD-SYS and VDD-DRAM (board schematic v1.2, sheet 6, and the
  * power sequence on sheet 2), which the applications admit at 800 mV. Module
  * mux 1 at divider 1 selects the vendor parent: PLL_VE0 for the decoder
- * (sun60iw2p1.dtsi ve node), PLL_VE1 for the encoder (ve2 node). Only the
- * decoder's cold start programs its PLL: N=78, P0=3, M1=1, a 1,872 MHz
+ * (sun60iw2p1.dtsi ve node), PLL_VE1 for the encoder (ve2 node). Each
+ * cold start at this point programs the selected PLL with N=78, P0=3, M1=1, a 1,872 MHz
  * oscillator divided by 3. */
 #define A733_VIDEO_VENDOR_MODULE UINT32_C(0x01000000)
 #define A733_VIDEO_VENDOR_HZ UINT32_C(624000000)
@@ -71,7 +72,7 @@ struct a733_video_unit_ops {
 };
 struct a733_video_unit {
     const struct a733_video_unit_desc *desc;
-    struct a733_video_unit_config config;
+    struct a733_video_platform_config config;
     struct a733_video_unit_ops ops;
     void *cookie;
     uint64_t token,deadline,last_now;
@@ -88,16 +89,13 @@ struct a733_video_unit {
     /* PLL programming: the entry state, bit 24 as read, progress, and the
      * lock wait's PLL reads. */
     uint32_t pll_inherited;
-    unsigned pll_state,pll_started,pll_locked,pll_done,pll_reads;
+    unsigned program_pll,pll_state,pll_started,pll_locked,pll_done,pll_reads;
 };
 extern const struct a733_video_unit_desc a733_video_decoder_unit,a733_video_encoder_unit;
 /* After a close that left the unit in its entry state: forget the start's progress (PLL state, lock and deadline) so that the
  * next start reads the entry state again and runs from its beginning. The identity and the leases stay. */
 void a733_video_unit_rearm(struct a733_video_unit *);
 
-/* How a unit starts: from the state an earlier owner left (INHERITED), or from the boot ROM's FEL state (COLD_NS_ROM),
- * which powers the domain through the owner's row and programs the unit's PLL_VE. */
-enum a733_video_start { A733_VIDEO_INHERITED = 0, A733_VIDEO_COLD_NS_ROM = 1 };
 /* What a cold start saw, for the caller's record: the three critical gates
  * at entry and at A1, the 0x5e4 word written and read back when bit 18 was
  * opened (zero when no write was needed), the times (binding clock, us) at
@@ -123,16 +121,16 @@ int a733_video_unit_rom_matches(struct a733_video_unit *);
 
 /* Pure scope derivation: fabric sources/rates, the selected VE PLL and PERI0.
  * A programmed PLL is left out of the shared scopes. */
-int a733_video_unit_scopes(const struct a733_video_unit_desc *,const struct a733_video_unit_config *,
+int a733_video_unit_scopes(const struct a733_video_unit_desc *,const struct a733_video_platform_config *,
     a733_clock_mask_t *);
 /* The exclusive scopes: the descriptor's, plus the selected PLL_VE when the
  * configuration programs it. */
 a733_clock_mask_t a733_video_unit_exclusive(const struct a733_video_unit_desc *,
-    const struct a733_video_unit_config *);
+    const struct a733_video_platform_config *);
 /* Requires the exclusive scopes, exact shared scopes and a stable OSC|PCK
  * lease. Returns 1 initialized, 0 refused without effects. */
 int a733_video_unit_init(struct a733_video_unit *,const struct a733_video_unit_desc *,
-    const struct a733_video_unit_config *,const struct a733_video_unit_ops *,void *);
+    const struct a733_video_platform_config *,const struct a733_video_unit_ops *,void *);
 /* Mark terminal failure; every later operation refuses. Returns -1. */
 int a733_video_unit_fail(struct a733_video_unit *);
 /* Monotonic time from now_us; refusal or regression fails the unit. */
