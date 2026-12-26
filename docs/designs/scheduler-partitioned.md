@@ -667,9 +667,10 @@ never forces a switch.
 
 During maintenance, local queue mutations raise PMR while leaving `PSTATE.I`
 clear, and control preparation opens PMR as well so ordinary API interrupts can
-preempt between short local commits. Maintenance attempts each FIFO,
-notification, object, or administration lock with one nonblocking try-lock,
-parking busy records on their resource release instead of spinning. A per-pass
+preempt between short local commits. Maintenance tries each FIFO, notification,
+object, administration or donation lock once. A busy lock parks the request
+until release. Retirement ends any loan the task made while a cleanup shield
+deferred deletion, before queuing the task for destruction. A per-pass
 visited bitmap caps distinct control attempts at 16 (`SS_OWNER_BATCH`). Task
 selection itself skips control preparation and object timeout scans while still
 draining incoming wake hints.

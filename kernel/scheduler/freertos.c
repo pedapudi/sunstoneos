@@ -447,7 +447,7 @@ void ss_kernel_timebase(uint64_t epoch, uint64_t period)
 }
 struct ssObjectTicket { _Atomic uint32_t next, serving; };
 static struct { _Alignas(SS_CACHE_LINE) struct ssObjectTicket lock; } ssAdmin;
-static struct ssKernelWaitSet ssKernelAdminWait;
+static struct ssKernelWaitSet ssKernelAdminWait, ssDonationWait;
 static struct ssKernelWaitSet ssObjectRepairWait[SS_OBJECT_SLOTS];
 #ifdef SS_OWNER_RUNTIME_STORAGE
 static _Atomic uint64_t *ssKernelCleanupPending, *ssKernelCleanupCompleted;
@@ -912,6 +912,7 @@ static size_t ssKernelBindStorage(struct ssKernelLayout *l)
             LINE(cpu->run.detached[p], SS_WORDS_OF);
         }
         LINE(ssKernelAdminWait.slots[c], SS_WORDS_OF);
+        LINE(ssDonationWait.slots[c], SS_WORDS_OF);
         for (unsigned o = 0; o < SS_OBJECT_SLOTS; ++o)
             LINE(ssObjectRepairWait[o].slots[c], SS_WORDS_OF);
     }
@@ -1681,9 +1682,14 @@ static UBaseType_t ssDonationEnter(void)
     ssTicketAcquire(&ssDonation.lock);
     return irq;
 }
-static void ssDonationLeave(UBaseType_t irq)
+static void ssDonationUnlock(void)
 {
     ssTicketRelease(&ssDonation.lock);
+    ssKernelWaitSetRelease(&ssDonationWait);
+}
+static void ssDonationLeave(UBaseType_t irq)
+{
+    ssDonationUnlock();
     ssKernelFlush(); /* publishes a donation repair now unless an enclosing section does it at its exit */
     portCLEAR_INTERRUPT_MASK(irq);
 }
@@ -3526,6 +3532,7 @@ static bool ssKernelDrained(void *context, unsigned cpu, unsigned slot)
     if (ss_owner_slot_pending(&ssKernelCPUs[cpu].run, slot)) return false;
     return !ssKernelCPUs[cpu].reference[slot].descriptor;
 }
+static void ssKernelLendRelease(struct ssKernelTask *t);
 static void ssKernelRetired(void *context, unsigned slot, uint64_t incarnation)
 {
     (void)context;
@@ -3541,6 +3548,7 @@ static void ssKernelRetired(void *context, unsigned slot, uint64_t incarnation)
     }
     UBaseType_t irq = portSET_INTERRUPT_MASK();
     struct ssKernelTask *s = &ssKernelTasks[slot];
+    bool released = false;
 #ifdef SUNSTONE_CPU0_ONESHOT
     bool wake_idle = false;
 #endif
@@ -3548,6 +3556,18 @@ static void ssKernelRetired(void *context, unsigned slot, uint64_t incarnation)
                               memory_order_acquire) == incarnation &&
         ssKernelRegistry.registered[slot] && !s->cleanup_queued &&
         ss_kernel_handle_unmap(&ssKernelRegistry, slot, true)) {
+        /* A shielded task can start a loan after a delete request. Only the
+         * lender writes lend_to while alive. It cannot run again here, and
+         * administration excludes another retirement of this incarnation. */
+        if (s->lend_to) {
+            if (!ssTicketTryAcquire(&ssDonation.lock)) {
+                ssTicketPark(&ssDonationWait, &ssDonation.lock, ssKernelCPUId(), slot);
+                goto out;
+            }
+            ssKernelLendRelease(s);
+            ssDonationUnlock();
+            released = true;
+        }
         s->cleanup_queued = true;
         const uint64_t pending = atomic_fetch_or_explicit(&ssKernelCleanupPending[slot / 64],
             UINT64_C(1) << (slot % 64), memory_order_release);
@@ -3557,8 +3577,10 @@ static void ssKernelRetired(void *context, unsigned slot, uint64_t incarnation)
         (void)pending;
 #endif
     }
-    portCLEAR_INTERRUPT_MASK(irq);
+out:
     ssKernelAdminExit();
+    if (released) ssKernelFlush();
+    portCLEAR_INTERRUPT_MASK(irq);
 #ifdef SUNSTONE_CPU0_ONESHOT
     if (wake_idle) ssKernelForce(0);
 #endif
@@ -3721,7 +3743,6 @@ static void ssKernelWaitCleanup(unsigned slot, uint64_t incarnation)
 
 enum ssKernelCommand { SS_K_PRIORITY, SS_K_AFFINITY, SS_K_SUSPEND, SS_K_RESUME,
                        SS_K_ABORT, SS_K_DELETE, SS_K_PREEMPT, SS_K_MOVE };
-static void ssKernelLendDeleted(TaskHandle_t handle);
 struct ssKernelMutation { enum ssKernelCommand command; uint64_t argument; unsigned slot; bool changed; };
 static void ssKernelSetBase(struct ss_control_state *state, unsigned priority)
 {
@@ -4265,7 +4286,6 @@ static bool ssKernelCommand(TaskHandle_t handle, enum ssKernelCommand command,
     if (!handle) handle = current;
     if (xSchedulerRunning && handle == current && command == SS_K_SUSPEND && !from_isr)
         return ssKernelSuspendCurrent(current);
-    if (xSchedulerRunning && command == SS_K_DELETE && !from_isr) ssKernelLendDeleted(handle);
     UBaseType_t irq = from_isr ? portSET_INTERRUPT_MASK_FROM_ISR() : ssKernelTaskMask();
     SS_LTRACE_CMD_DECL(trace_command, command, UINT64_MAX,
         (handle == current ? 1u : 0u) | (from_isr ? 2u : 0u) | (xSchedulerRunning ? 4u : 0u));
@@ -4770,17 +4790,6 @@ void ss_kernel_lend_end(void)
 {
     UBaseType_t irq = ssDonationEnter();
     ssKernelLendRelease(ssKernelCurrent());
-    ssDonationLeave(irq);
-}
-/* A deleted task stops waiting. */
-static void ssKernelLendDeleted(TaskHandle_t handle)
-{
-    UBaseType_t irq = ssDonationEnter();
-    struct ss_kernel_pin pin;
-    if (ssKernelHandlePin(handle, &pin)) {
-        ssKernelLendRelease(&ssKernelTasks[pin.slot]);
-        ss_kernel_handle_put(&pin);
-    }
     ssDonationLeave(irq);
 }
 

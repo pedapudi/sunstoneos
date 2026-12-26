@@ -3,6 +3,7 @@
 #include "queue.h"
 #include "platform.h"
 #include "freertos_control.h"
+#include "os_priority_order.h"
 #include "perturb.h"
 #include <stdbool.h>
 #include <stdint.h>
@@ -778,6 +779,11 @@ static void held_self_verify(void)
     configASSERT(held_self_returned);
     vTaskDelete(held_self_target);
 }
+static void shield_worker_priority(unsigned priority)
+{
+    for (unsigned wait = 0; wait < 200 && uxTaskPriorityGet(workers[1]) != priority; ++wait) vTaskDelay(limit(1));
+    configASSERT(uxTaskPriorityGet(workers[1]) == priority);
+}
 static void shield_self_actor(void *unused)
 {
     (void)unused;
@@ -812,6 +818,10 @@ static void shield_self_actor(void *unused)
     shield_self_phase = 7;
     vTaskSuspend(NULL);
     configASSERT(shield_self_phase == 8);
+    /* Deletion is already pending. Verify that CPU1 applies this loan
+     * before the lender drops its shield without ending the loan. */
+    ss_kernel_lend(workers[1]);
+    shield_worker_priority(7);
     shield_self_phase = 9;
     ss_kernel_test_cleanup_shield(self, false);
     for (;;) vTaskSuspend(NULL);
@@ -854,6 +864,7 @@ static void shield_self_verify(void)
     configASSERT(shield_self_phase == 9);
     for (unsigned wait = 0; wait < 200 && eTaskGetState(shield_self_target) != eDeleted; ++wait) vTaskDelay(limit(1));
     configASSERT(eTaskGetState(shield_self_target) == eDeleted);
+    shield_worker_priority(4);
     shield_self_target = NULL;
 }
 static void delete_self_actor(void *unused)
