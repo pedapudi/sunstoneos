@@ -4,6 +4,7 @@
 #include "mmc-platform-fixture.h"
 #include "sunxi-mmc-uhs-card.h"
 #include "sd_note.h"
+#include "sunxi_smhc.h"
 #define PERI400 ((1u << 11) | (1u << 2) | (1u << 1))
 #define PERI300 ((1u << 11) | (1u << 9) | (1u << 5) | (1u << 4))
 #include <sys/mman.h>
@@ -382,6 +383,18 @@ static void runtime_recovery(uint8_t *buffer)
     pending = 1u << 31;
     assert(a733_mmc_platform_recover(&m.platform, 9000000) == A733_MMC_INVALID);
     assert(!pending && m.platform.core.borrowed == buffer && !sunxi_mmc_recoverable(&m.platform.core));
+    /* Once masked, a removal can only reach raw status. The restart
+     * must leave the old buffer borrowed and never issue a new command. */
+    begin(1, 1, 3); assert(settle() == A733_MMC_READY);
+    assert(sunxi_mmc_set_irq(&m.platform.core, take_irq, &pending));
+    u.read_fail = 1; failed_read(buffer);
+    unsigned commands = u.base.command_count;
+    assert(a733_mmc_platform_recover(&m.platform, 9000000) == A733_MMC_PENDING);
+    u.base.reg[SUNXI_SMHC_RINT / 4] |= 1u << 31;
+    assert(uhs_step() == A733_MMC_RETAINED);
+    assert(m.platform.core.result.interrupts & (1u << 31));
+    assert(m.platform.core.borrowed == buffer && u.base.command_count == commands);
+    retained();
     /* End-of-card CMD18 closes DMA before CMD13 confirms the card is ready.
      * A removal latched after a bad status still forbids another command. */
     begin(1, 1, 3); assert(settle() == A733_MMC_READY);

@@ -16,6 +16,7 @@
 #define DTC SUNXI_SMHC_INT_DATA_DONE
 #define ACD SUNXI_SMHC_INT_AUTO_STOP_DONE
 #define ERRORS SUNXI_SMHC_MMC_ERRORS
+#define READ_TERMINAL (ERRORS & ~SUNXI_SMHC_ERRORS)
 /* Includes locked, switch and SD authentication failures. ECC-disabled is
  * informational; erase-reset is also refused in this bounded profile. */
 #define CARD_ERRORS 0xffffa088u
@@ -258,7 +259,7 @@ static int read_command(const struct sunxi_mmc *h)
 int sunxi_mmc_recoverable(const struct sunxi_mmc *h)
 {
     return UHS_ON && h && h->initialized && h->state == SUNXI_MMC_FAULT && h->config.kind == SUNXI_MMC_SD &&
-           !(read_command(h) && (h->result.interrupts & (ERRORS & ~SUNXI_SMHC_ERRORS))) &&
+           !(read_command(h) && (h->result.interrupts & READ_TERMINAL)) &&
            h->config.sd_profile == UHS && (h->result.error == SUNXI_MMC_CONTROLLER || h->result.error == SUNXI_MMC_CARD || h->result.error == SUNXI_MMC_TIMEOUT);
 }
 /* A733 manual Table 11-3. Only a cleared OWN returns the descriptor to
@@ -292,6 +293,7 @@ int sunxi_mmc_restart(struct sunxi_mmc *h, unsigned ceiling, enum sunxi_mmc_mode
     if (h->protocol == P_READ && h->read_dma_started && (dma_flags(h) & SUNXI_SMHC_DES_OWN)) return 0;
     struct sunxi_mmc fresh = {0};
     fresh.config = h->config; fresh.initialized = 1; fresh.irq_taken = h->irq_taken; fresh.irq_context = h->irq_context; fresh.last_us = h->last_us;
+    if (h->state == SUNXI_MMC_FAULT && read_command(h)) fresh.protocol = h->protocol;
     fresh.borrowed = h->borrowed; fresh.borrowed_bytes = h->borrowed_bytes;
     fresh.card.signal_1v8 = h->card.signal_1v8; fresh.card.mode_steps = h->card.mode_steps;
     fresh.card.tuning_200_attempted = h->card.tuning_200_attempted;
@@ -310,9 +312,22 @@ static void restart_step(struct sunxi_mmc *h)
 {
     uint32_t v;
     switch (h->restart) {
-    case 1:
-        if (!rd(h, 0, &v) || !wr(h, 0, v | 7u)) return;
+    case 1: {
+        uint32_t control;
+        if (!rd(h, SUNXI_SMHC_GCTRL, &control)) return;
+        /* The GIC is masked. A removal after the last IRQ stays in raw
+         * status. Check it under the register lock before reset clears it. */
+        if (read_command(h)) {
+            if (!rd(h, SUNXI_SMHC_RINT, &v)) return;
+            if (v & READ_TERMINAL) {
+                h->result.interrupts = v;
+                fatal(h, SUNXI_MMC_CONTROLLER);
+                return;
+            }
+        }
+        if (!wr(h, SUNXI_SMHC_GCTRL, control | 7u)) return;
         ++h->restart; return;
+    }
     case 2:
         if (!rd(h, 0, &v) || (v & 7u)) return;
         if (!wr(h, 0x30, 0) || !wr(h, 0x8c, 0) || !wr(h, 0x80, 0) || (h->config.dma && !wr(h, 0x88, 0x337u)) || !rd(h, 0x38, &v) || !wr(h, 0x38, v & 0xffffu) ||
