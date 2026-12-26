@@ -50,10 +50,23 @@ A slot retains its result until the next retirement in that slot. Only
 issued jobs advance the physical timeline. A deferred start returns to
 selection, so a newly ready high queue can go first.
 
+## When urgent work arrives
+
+| Resource in use | What happens to the running work |
+| --- | --- |
+| CPU | FreeRTOS can preempt a lower-priority task on an eligible core. It saves the task state and resumes it later. Critical sections can delay the switch. |
+| NPU | The active graph or joined sequence finishes. High work goes ahead of queued normal and low jobs at the next selection. |
+| GPU | Firmware schedules the submitted contexts. SunstoneOS does not interrupt a grid or replay it. [Observed ordering](../status/gpu.md) does not prove mid-grid preemption. |
+
+Reserve queue space and independent buffers for latency-sensitive work.
+A high FIFO slot cannot take back a live DMA buffer or reserve DRAM bandwidth.
+If low work takes 20 ms and high arrives 2 ms into it, the NPU can spend
+another 18 ms on the low job. The high job can expire during that wait.
+
 ## Limits of priority
 
-Low-priority work yields at job boundaries. Use separate graph submissions
-or independent grids for interruptible batches. A joined graph is one job.
+Use separate graph submissions or independent grids when an application
+can split background work. The scheduler can reconsider priority between jobs.
 Each low GPU context admits one outstanding job. Long jobs can still delay
 high work. Continuous high traffic can starve low work. Once the sole NPU
 producer waits, only the finite backlog can overtake its job.
