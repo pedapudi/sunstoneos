@@ -24,7 +24,8 @@ int ss_npu_queue_open_linked(unsigned depth,unsigned sequences,const struct ss_n
     unsigned s=atomic_load_explicit(&q->state,memory_order_acquire);
     if(s==IDLE){
         if(count>q->requested_capacity||(count&&!links))return -1;
-        q->depth=depth;q->sequences=sequences;q->producer=q->backend.identity(q->context);
+        q->depth=depth;q->sequences=sequences;
+        q->lane[SS_NPU_NORMAL].entry=q->entry;q->lane[SS_NPU_NORMAL].depth=depth;q->producer=q->backend.identity(q->context);
         if(!q->producer)return -1;
         if(count)memcpy(q->requested,links,count*sizeof(*links));
         q->requested_links=count;
@@ -38,6 +39,23 @@ int ss_npu_queue_open_linked(unsigned depth,unsigned sequences,const struct ss_n
 }
 int ss_npu_queue_open(unsigned depth,unsigned sequences,struct ss_npu_queue **out)
 {return ss_npu_queue_open_linked(depth,sequences,NULL,0,out);}
+static int started(struct ss_npu_queue *q)
+{
+    for(unsigned i=0;i<3;++i)
+        if(atomic_load_explicit(&q->lane[i].published,memory_order_acquire))return 1;
+    return 0;
+}
+int ss_npu_queue_partition(struct ss_npu_queue *q,unsigned high,unsigned low)
+{
+    if(!ready(q)||started(q)||high>=q->depth||low>=q->depth-high)return 0;
+    unsigned normal=q->depth-high-low;
+    q->lane[SS_NPU_NORMAL].depth=normal;
+    q->lane[SS_NPU_HIGH].entry=q->entry+normal;
+    q->lane[SS_NPU_HIGH].depth=high;
+    q->lane[SS_NPU_LOW].entry=q->entry+normal+high;
+    q->lane[SS_NPU_LOW].depth=low;
+    return 1;
+}
 static int within(struct ss_npu_tensor t,struct ss_npu_cache_span s)
 {return t.data&&t.bytes&&!((uintptr_t)t.data&63)&&t.bytes<=SIZE_MAX-63&&
     ((t.bytes+63)&~(size_t)63)<=s.bytes&&(uintptr_t)t.data>=s.cpu&&
@@ -197,7 +215,7 @@ int ss_npu_queue_register_sequence(struct ss_npu_queue *q,const ss_npu_handle *p
     const unsigned r=atomic_load_explicit(&q->registration,memory_order_acquire);
     if(!r){
         if(!q->backend.sequence||!parts||!count||count>q->handle_capacity||q->handles>=q->handle_capacity||
-           atomic_load_explicit(&q->published,memory_order_acquire))return -1;
+           started(q))return -1;
         for(size_t i=0;i<count;++i)if(!parts[i]||parts[i]>q->handles)return -1;
         memcpy(q->sequence_parts,parts,count*sizeof(*parts));q->sequence_count=count;
         atomic_store_explicit(&q->registration,1,memory_order_release);
@@ -264,35 +282,36 @@ static void cache_group(struct ss_npu_queue *q,struct ss_npu_queue_group *g,unsi
     }
     if(pending)q->backend.cache_complete(q->context);
 }
-static int admit(struct ss_npu_queue *q,ss_npu_handle handle,struct ss_npu_fence after,
-    uint64_t timeout,struct ss_npu_fence *out,uint64_t *slot)
+int ss_npu_queue_submit_until(struct ss_npu_queue *q,ss_npu_handle handle,struct ss_npu_fence after,
+    enum ss_npu_priority priority,uint64_t not_after_us,uint64_t timeout,struct ss_npu_fence *out)
 {
     if(!ready(q))return -1;
-    const uint64_t tail=atomic_load_explicit(&q->published,memory_order_relaxed);
-    if(!out||!handle||handle>q->handles||!timeout||timeout>SS_NPU_QUEUE_TIMEOUT_MAX_US||tail==UINT64_MAX||
-       (after.value?(after.queue!=q||after.value>tail):after.queue!=NULL))return SS_NPU_QUEUE_INVALID;
-    /* Until the producer collects a successful registration, add_sequence
-     * can still merge a busy group into an idle one and lose its fence. */
+    if(!out||!handle||handle>q->handles||!timeout||timeout>SS_NPU_QUEUE_TIMEOUT_MAX_US||
+       (unsigned)priority>SS_NPU_LOW)return SS_NPU_QUEUE_INVALID;
+    struct ss_npu_lane *lane=&q->lane[priority];
+    const uint64_t tail=atomic_load_explicit(&lane->published,memory_order_relaxed);
+    if(!lane->depth||tail==UINT64_MAX||
+       (after.value?(after.queue!=q||after.priority!=priority||after.value>tail||
+                     tail-after.value>=lane->depth):after.queue!=NULL))return SS_NPU_QUEUE_INVALID;
+    /* Registration can still merge two groups until the producer collects it. */
     const unsigned registration=atomic_load_explicit(&q->registration,memory_order_acquire);
     if(registration==1||registration==2||
-       tail-atomic_load_explicit(&q->released,memory_order_acquire)>=q->depth)return 0;
-    *slot=tail;
-    return 1;
-}
-static int publish(struct ss_npu_queue *q,ss_npu_handle handle,struct ss_npu_fence after,
-    uint64_t timeout,struct ss_npu_fence *out,uint64_t tail)
-{
-    struct ss_npu_queue_handle *h=&q->handle[handle-1];
-    struct ss_npu_queue_group *g=&q->group[h->group];
+       tail-atomic_load_explicit(&lane->released,memory_order_acquire)>=lane->depth)return 0;
+    struct ss_npu_queue_group *g=&q->group[q->handle[handle-1].group];
+    if(g->device_owned&&g->priority!=priority)return SS_NPU_QUEUE_INVALID;
+    if(not_after_us&&ss_now_us()>=not_after_us)return SS_NPU_QUEUE_EXPIRED;
     if(!g->device_owned){
         cache_group(q,g,1);
-        g->device_owned=1;
+        g->priority=priority;g->device_owned=1;
     }
     if(atomic_load_explicit(&q->state,memory_order_acquire)!=READY)return -1;
-    q->entry[tail%q->depth]=(struct ss_npu_queue_entry){handle,after.value,timeout};
+    struct ss_npu_queue_entry *entry=&lane->entry[tail%lane->depth];
+    /* Preserve result until retirement. Every admitted dependency is at most
+     * depth positions back, so even slot reuse cannot erase it too early. */
+    entry->handle=handle;entry->after=after.value;entry->timeout=timeout;entry->not_after_us=not_after_us;
     g->last_use=tail+1;
-    atomic_store_explicit(&q->published,tail+1,memory_order_seq_cst);
-    *out=(struct ss_npu_fence){q,tail+1};
+    atomic_store_explicit(&lane->published,tail+1,memory_order_seq_cst);
+    *out=(struct ss_npu_fence){q,tail+1,priority};
     /* SC exchanges and the consumer's SC clear/recheck forbid both sides
      * observing the pre-publication idle state. No producer syscall occurs
      * between queued jobs, including a chain published during an IRQ. */
@@ -304,70 +323,89 @@ static int publish(struct ss_npu_queue *q,ss_npu_handle handle,struct ss_npu_fen
 int ss_npu_queue_submit(struct ss_npu_queue *q,ss_npu_handle handle,struct ss_npu_fence after,
     uint64_t timeout,struct ss_npu_fence *out)
 {
-    uint64_t tail;
-    int r=admit(q,handle,after,timeout,out,&tail);
-    return r==1?publish(q,handle,after,timeout,out,tail):r;
+    return ss_npu_queue_submit_until(q,handle,after,SS_NPU_NORMAL,0,timeout,out);
 }
-int ss_npu_queue_submit_before(struct ss_npu_queue *q,ss_npu_handle handle,struct ss_npu_fence after,
-    uint64_t before_ticks,uint64_t timeout,struct ss_npu_fence *out)
+static struct ss_npu_lane *pending(struct ss_npu_queue *q)
 {
-    uint64_t tail;
-    int r=admit(q,handle,after,timeout,out,&tail);
-    if(r!=1)return r;
-    if(ss_counter_ticks()>=before_ticks)return SS_NPU_QUEUE_EXPIRED;
-    return publish(q,handle,after,timeout,out,tail);
+    static const unsigned order[]={SS_NPU_HIGH,SS_NPU_NORMAL,SS_NPU_LOW};
+    for(unsigned i=0;i<3;++i){
+        struct ss_npu_lane *lane=&q->lane[order[i]];
+        if(lane->depth&&atomic_load_explicit(&lane->published,memory_order_seq_cst)!=
+           atomic_load_explicit(&lane->completed,memory_order_relaxed))return lane;
+    }
+    return NULL;
+}
+static struct ss_npu_lane *next_lane(struct ss_npu_queue *q)
+{
+    struct ss_npu_lane *lane=pending(q);
+    if(lane)return lane;
+    atomic_store_explicit(&q->active,0,memory_order_seq_cst);
+    SS_NPU_QUEUE_AFTER_IDLE_CLEAR(q);
+    lane=pending(q);
+    if(lane)atomic_exchange_explicit(&q->active,1,memory_order_seq_cst);
+    return lane;
+}
+static void retire(struct ss_npu_queue *q,struct ss_npu_lane *lane,int result,int isr)
+{
+    uint64_t done=atomic_load_explicit(&lane->completed,memory_order_relaxed);
+    lane->entry[done%lane->depth].result=result;
+    atomic_store_explicit(&lane->completed,done+1,memory_order_seq_cst);
+    /* Pair with the waiter's arm then recheck. Neither can miss the other. */
+    if(atomic_load_explicit(&lane->waiter,memory_order_seq_cst)==done+1){
+        atomic_store_explicit(&lane->waiter,0,memory_order_release);
+        q->backend.notify(q->context,q->producer,isr);
+    }
 }
 int ss_npu_queue_service_progress(struct ss_npu_queue *q,int completed,int isr)
 {
     if(!q||atomic_load_explicit(&q->state,memory_order_acquire)!=READY)return -1;
     if(completed){
-        if(!q->consuming||q->backend.finish(q->context,q->consuming)!=1)goto fail;
-        atomic_store_explicit(&q->completed,q->consuming,memory_order_seq_cst);q->consuming=0;
+        if(!q->consuming||q->backend.finish(q->context)!=1)goto fail;
+        retire(q,q->consuming,1,isr);
+        q->consuming=NULL;
     }
-    if(!q->consuming){
-        uint64_t done=atomic_load_explicit(&q->completed,memory_order_relaxed);
-        uint64_t tail=atomic_load_explicit(&q->published,memory_order_seq_cst);
-        if(tail==done){
-            atomic_store_explicit(&q->active,0,memory_order_seq_cst);
-            SS_NPU_QUEUE_AFTER_IDLE_CLEAR(q);
-            tail=atomic_load_explicit(&q->published,memory_order_seq_cst);
-            if(tail!=done)atomic_exchange_explicit(&q->active,1,memory_order_seq_cst);
-        }
-        if(tail!=done){
-            struct ss_npu_queue_entry e=q->entry[done%q->depth];
-            if(!e.handle||e.handle>q->handles||e.after>done||!e.timeout||e.timeout>SS_NPU_QUEUE_TIMEOUT_MAX_US)goto fail;
-            q->consuming=done+1;
-            int result=q->backend.start(q->context,e.handle,q->consuming,e.after,e.timeout);
-            if(result==SS_NPU_QUEUE_DEFER)q->consuming=0;
-            else if(result!=1)goto fail;
-        }
+    if(q->consuming)return 1;
+    struct ss_npu_lane *lane=next_lane(q);
+    if(!lane)return 1;
+    uint64_t done=atomic_load_explicit(&lane->completed,memory_order_relaxed);
+    const struct ss_npu_queue_entry *e=&lane->entry[done%lane->depth];
+    if(!e->handle||e->handle>q->handles||e->after>done||!e->timeout||e->timeout>SS_NPU_QUEUE_TIMEOUT_MAX_US)goto fail;
+    int skipped;
+    if(e->after&&lane->entry[(e->after-1)%lane->depth].result!=1)skipped=SS_NPU_QUEUE_CANCELLED;
+    else if(e->not_after_us&&ss_now_us()>=e->not_after_us)skipped=SS_NPU_QUEUE_EXPIRED;
+    else{
+        q->consuming=lane;
+        int result=q->backend.start(q->context,e->handle,e->timeout);
+        if(result==SS_NPU_QUEUE_DEFER)q->consuming=NULL;
+        else if(result!=1)goto fail;
+        return 1;
     }
-    /* The waiter stores its fence and then reads completed; this side stores completed and then reads the waiter. Sequential
-     * consistency keeps both from reading the old value, which would leave the waiter asleep. */
-    uint64_t waiter=atomic_load_explicit(&q->waiter,memory_order_seq_cst);
-    if(waiter&&atomic_load_explicit(&q->completed,memory_order_acquire)>=waiter){
-        atomic_store_explicit(&q->waiter,0,memory_order_release);
-        q->backend.notify(q->context,q->producer,isr);
-    }
-    return 1;
+    retire(q,lane,skipped,isr);
+    /* A caller-sized chain of cancellations must not run with IRQs masked. */
+    return next_lane(q)?SS_NPU_QUEUE_MORE:1;
 fail:ss_npu_queue_service_fail(q,isr);return -1;
 }
-static int fence_result(struct ss_npu_queue *q,uint64_t value)
+static int fence_result(struct ss_npu_queue *q,struct ss_npu_lane *lane,uint64_t value)
 {
     if(atomic_load_explicit(&q->state,memory_order_acquire)!=READY)return -1;
-    return atomic_load_explicit(&q->completed,memory_order_seq_cst)>=value;
+    uint64_t done=atomic_load_explicit(&lane->completed,memory_order_seq_cst);
+    if(done<value)return 0;
+    if(done-value>=lane->depth)return -1;
+    return lane->entry[(value-1)%lane->depth].result;
 }
 int ss_npu_queue_status(struct ss_npu_queue *q,struct ss_npu_fence f)
 {
-    if(!producer(q)||f.queue!=q||!f.value||f.value>atomic_load_explicit(&q->published,memory_order_acquire))return -1;
-    return fence_result(q,f.value);
+    if(!producer(q)||f.queue!=q||!f.value||(unsigned)f.priority>SS_NPU_LOW)return -1;
+    struct ss_npu_lane *lane=&q->lane[f.priority];
+    if(f.value>atomic_load_explicit(&lane->published,memory_order_acquire))return -1;
+    return fence_result(q,lane,f.value);
 }
 /* Both callers have checked the producer. Recheck failure before touching the group. */
 static int acquire_handle(struct ss_npu_queue *q,ss_npu_handle handle)
 {
     if(atomic_load_explicit(&q->state,memory_order_acquire)!=READY||!handle||handle>q->handles)return -1;
     struct ss_npu_queue_group *g=&q->group[q->handle[handle-1].group];
-    if(atomic_load_explicit(&q->completed,memory_order_acquire)<g->last_use)return 0;
+    if(atomic_load_explicit(&q->lane[g->priority].completed,memory_order_acquire)<g->last_use)return 0;
     if(g->device_owned){
         cache_group(q,g,0);
         /* Another job can fail during output invalidation. Keep the lease on failure. */
@@ -381,26 +419,31 @@ int ss_npu_queue_acquire_handle(struct ss_npu_queue *q,ss_npu_handle handle)
 int ss_npu_queue_acquire(struct ss_npu_queue *q,struct ss_npu_fence f)
 {
     int r=ss_npu_queue_status(q,f);if(r!=1)return r;
-    if(f.value<=atomic_load_explicit(&q->released,memory_order_relaxed))return -1;
-    return acquire_handle(q,q->entry[(f.value-1)%q->depth].handle);
+    struct ss_npu_lane *lane=&q->lane[f.priority];
+    if(f.value<=atomic_load_explicit(&lane->released,memory_order_relaxed))return -1;
+    return acquire_handle(q,lane->entry[(f.value-1)%lane->depth].handle);
 }
 int ss_npu_queue_release(struct ss_npu_queue *q,struct ss_npu_fence f)
 {
-    if(ss_npu_queue_status(q,f)!=1||f.value!=atomic_load_explicit(&q->released,memory_order_relaxed)+1)return 0;
-    atomic_store_explicit(&q->released,f.value,memory_order_release);return 1;
+    int r=ss_npu_queue_status(q,f);
+    if(r!=1&&r!=SS_NPU_QUEUE_EXPIRED&&r!=SS_NPU_QUEUE_CANCELLED)return 0;
+    struct ss_npu_lane *lane=&q->lane[f.priority];
+    if(f.value!=atomic_load_explicit(&lane->released,memory_order_relaxed)+1)return 0;
+    atomic_store_explicit(&lane->released,f.value,memory_order_release);return 1;
 }
-int ss_npu_queue_wait(struct ss_npu_queue *q,struct ss_npu_fence f)
+int ss_npu_queue_wait_until(struct ss_npu_queue *q,struct ss_npu_fence f,uint64_t until_us)
 {
 #ifdef SUNSTONE_NPU_WAKE_TIMING
     q->wake.resumed=0;
 #endif
-    int r=ss_npu_queue_status(q,f);if(r)return r;
-    atomic_store_explicit(&q->waiter,f.value,memory_order_seq_cst);
+    int r=ss_npu_queue_status(q,f);if(r||!until_us)return r;
+    struct ss_npu_lane *lane=&q->lane[f.priority];
+    atomic_store_explicit(&lane->waiter,f.value,memory_order_seq_cst);
     /* Publication is monotonic. Recheck failure and completion after arming
      * the waiter, and revalidate the caller after each blocking wait. */
-    r=fence_result(q,f.value);
+    r=fence_result(q,lane,f.value);
     while(!r){
-        q->backend.wait(q->context);
+        int wake=q->backend.wait(q->context,until_us);
 #ifdef SUNSTONE_NPU_WAKE_TIMING
         /* The waiting task runs again: the GPU's wake definition (drivers/gpu/gpu_queue.c, direct_wait), kept only for the
          * return that finds the fence complete. */
@@ -411,20 +454,25 @@ int ss_npu_queue_wait(struct ss_npu_queue *q,struct ss_npu_fence f)
         resumed=1;
 #endif
 #endif
-        r=producer(q)?fence_result(q,f.value):-1;
+        r=producer(q)?fence_result(q,lane,f.value):-1;
 #ifdef SUNSTONE_NPU_WAKE_TIMING
         if(r)q->wake.resumed=resumed;
 #endif
+        if(!r&&wake<=0){r=wake;break;}
     }
-    atomic_store_explicit(&q->waiter,0,memory_order_release);return r;
+    atomic_store_explicit(&lane->waiter,0,memory_order_release);return r;
 }
+int ss_npu_queue_wait(struct ss_npu_queue *q,struct ss_npu_fence f)
+{return ss_npu_queue_wait_until(q,f,UINT64_MAX);}
 int ss_npu_queue_close(struct ss_npu_queue *q)
 {
     if(!producer(q))return -1;
     unsigned s=atomic_load_explicit(&q->state,memory_order_acquire);
     if(s==CLOSED)return 1;if(s==CLOSE_REQUEST)return 0;if(s!=READY)return -1;
     if(atomic_load_explicit(&q->registration,memory_order_acquire)==1)return 0;
-    if(atomic_load_explicit(&q->published,memory_order_acquire)!=atomic_load_explicit(&q->released,memory_order_acquire))return 0;
+    for(unsigned i=0;i<3;++i)
+        if(atomic_load_explicit(&q->lane[i].published,memory_order_acquire)!=
+           atomic_load_explicit(&q->lane[i].released,memory_order_acquire))return 0;
     for(unsigned i=0;i<q->handles;++i)if(q->group[i].device_owned)return 0;
     unsigned expected=READY;
     if(!atomic_compare_exchange_strong_explicit(&q->state,&expected,CLOSE_REQUEST,memory_order_acq_rel,memory_order_acquire))return -1;
