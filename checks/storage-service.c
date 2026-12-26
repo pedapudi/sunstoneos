@@ -685,6 +685,7 @@ static void card_config(void *mode)
             /* A blocked temporary path fails on the worker after admission. The next join retries. */
             uint8_t join[OS_LAST_JOIN_BYTES + 1];
             for (unsigned b = 0; b < sizeof join; ++b) join[b] = (uint8_t)(b ^ 0x5a);
+            join[11] ^= 1;
             assert(!f->mkdir(f->ctx, OS_LAST_JOIN_TEMP));
             assert(!os_storage_save_last_join(join));
             assert(f->stat(f->ctx, OS_LAST_JOIN_PATH, &st) == -ENOENT);
@@ -702,6 +703,9 @@ static void card_config(void *mode)
             assert(!os_storage_file_replace(OS_LAST_JOIN_PATH, OS_LAST_JOIN_TEMP, join, sizeof join));
             assert(!os_storage_save_last_join(join));
             assert(!f->stat(f->ctx, OS_LAST_JOIN_PATH, &st) && st.size == OS_LAST_JOIN_BYTES);
+            /* Change one address byte at the same size. The next boot checks all 140 bytes. */
+            join[11] ^= 1;
+            assert(!os_storage_save_last_join(join));
             assert(!os_storage_settings_file_call(&(struct os_file_request){
                 .op=OS_FILE_MKDIR, .path="/sunstone/wifi"}));
             assert(f->stat(f->ctx, OS_LAST_JOIN_TEMP, &st) == -ENOENT);
