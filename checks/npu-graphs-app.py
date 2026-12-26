@@ -137,8 +137,15 @@ assert not wrong, ('queue receipt differs from the board expectation', wrong[:8]
 result = host.decode(raw, queue=True)
 rows = result['queue']
 assert result['passed'] and rows[-1]['link'] and rows[-1]['status'] == 'match', result
-assert all(r['refusals'] == 0 for r in rows[:-1] if r['k'] <= 64) and rows[-2]['k'] == 128 and rows[-2]['refusals'] > 0, rows
+assert all(r['refusals'] == 0 for r in rows[:-1] if r['k'] <= 64) and rows[-2]['k'] == 128 and rows[-2]['refusals'] == 1000 - 64, rows
 print('queue image: 31 slots, receipt equals the board expectation; refusals at k=128:', rows[-2]['refusals'])
+
+# Reuse the resident graphs across two full low-priority rounds.
+status, text, raw = image('sequence', names, aliases / 'models.json', APP / 'npu-queue.json', True,
+                          defines=['NPU_GRAPHS_SEQUENCE=1', 'SEQUENCE_ROUNDS=2'])
+assert status == 0 and f'LOW_JOBS {2 * len(names)}\n' in text, text
+assert not matches(raw, host.sequence_expectation(len(names), 2))
+print('sequence image: both low-priority rounds drained and every output matched')
 
 # The joined image: the same, with one sequence in its declaration (apps/npu-graphs/npu-joined.json), which it asks for at
 # open; the linked pair is registered

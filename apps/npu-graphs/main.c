@@ -133,7 +133,7 @@ static void clock_words(uint64_t *a, uint64_t *b, uint64_t *c)
         for (unsigned i = 0; i < 7; ++i) { const char *at = strstr(line, keys[i]); if (at) v[i] = strtoul(at + strlen(keys[i]), NULL, 10); }
     *a = v[0] | v[1] << 16 | v[6] << 32 | v[4] << 40; *b = v[2] | v[3] << 16 | v[5] << 32; *c = 1;
 }
-#if defined(NPU_GRAPHS_IDLE) || defined(NPU_GRAPHS_JOINED)
+#if defined(NPU_GRAPHS_IDLE) || defined(NPU_GRAPHS_JOINED) || defined(NPU_GRAPHS_QUEUE_LAT) || defined(NPU_GRAPHS_QUEUE_REPEAT)
 /* One job, submitted when the one before has been released; the counter ticks from submit to the observed completion. */
 static uint32_t timed_job(struct ss_npu_queue *q, ss_npu_handle h, unsigned n)
 {
@@ -238,15 +238,7 @@ static __attribute__((unused)) _Noreturn void npu_graphs_queue_main(void)
         _Static_assert(NPU_GRAPHS_QUEUE_LAT <= 100, "the receipt's padding holds 100 ticks");
         uint32_t ticks[NPU_GRAPHS_QUEUE_LAT];
         for (unsigned job = 0; job < NPU_GRAPHS_QUEUE_LAT; ++job) {
-            struct ss_npu_fence fence;
-            const uint64_t t0 = ss_counter_ticks();
-            int r1;
-            while ((r1 = ss_npu_queue_submit(q, h, (struct ss_npu_fence){0}, QUEUE_TIMEOUT_US, &fence)) == 0) { ss_progress(); vTaskDelay(1); }
-            if (r1 < 0) queue_fault(6, job);
-            while ((r1 = ss_npu_queue_status(q, fence)) == 0) {}
-            if (r1 < 0) queue_fault(8, job);
-            ticks[job] = (uint32_t)(ss_counter_ticks() - t0);
-            if (ss_npu_queue_release(q, fence) != 1) queue_fault(7, job);
+            ticks[job] = timed_job(q, h, job);
         }
         const uint32_t count = NPU_GRAPHS_QUEUE_LAT;
         memcpy(receipt.padding, &count, 4);
@@ -301,15 +293,7 @@ static __attribute__((unused)) _Noreturn void npu_graphs_queue_main(void)
         static uint8_t snap[NPU_GRAPHS_QUEUE_REPEAT][NPU_GRAPHS_QUEUE_SNAP];
         for (unsigned job = 0; job < NPU_GRAPHS_QUEUE_REPEAT; ++job, ++records) {
             struct npu_graph_record *r = &receipt.graph[records];
-            struct ss_npu_fence fence;
-            const uint64_t t0 = ss_counter_ticks();
-            int r1;
-            while ((r1 = ss_npu_queue_submit(q, h, (struct ss_npu_fence){0}, QUEUE_TIMEOUT_US, &fence)) == 0) { ss_progress(); vTaskDelay(1); }
-            if (r1 < 0) queue_fault(6, job);
-            while ((r1 = ss_npu_queue_status(q, fence)) == 0) {}
-            if (r1 < 0) queue_fault(8, job);
-            r->ticks = ss_counter_ticks() - t0;
-            if (ss_npu_queue_release(q, fence) != 1) queue_fault(7, job);
+            r->ticks = timed_job(q, h, job);
             begin = ss_counter_ticks();
             while ((acquired_now = ss_npu_queue_acquire_handle(q, h)) != 1) {
                 if (acquired_now < 0 || (ss_counter_ticks() - begin) / 24 > 2000000) queue_fault(10, (uint32_t)acquired_now);
@@ -337,20 +321,19 @@ static __attribute__((unused)) _Noreturn void npu_graphs_queue_main(void)
         r->index = records; r->input_bytes = k; r->output_bytes = QUEUE_JOBS; r->status = NPU_GRAPH_NOT_RUN;
         unsigned submitted = 0, completed = 0, refused = 0;
         const uint64_t t0 = ss_counter_ticks();
-        unsigned spins = 0;
         while (completed < QUEUE_JOBS) {
             while (submitted < QUEUE_JOBS && submitted - completed < k) {
                 const int r1 = ss_npu_queue_submit(q, h, (struct ss_npu_fence){0}, QUEUE_TIMEOUT_US, &fences[submitted % QUEUE_DEPTH]);
                 if (r1 == 1) ++submitted; else if (r1 == 0) { ++refused; break; } else queue_fault(6, submitted);
             }
-            const int done = ss_npu_queue_status(q, fences[completed % QUEUE_DEPTH]);
-            if (done == 1) {
-                if (ss_npu_queue_release(q, fences[completed % QUEUE_DEPTH]) != 1) queue_fault(7, completed);
-                ++completed;
-            } else if (done < 0) queue_fault(8, completed);
-            if ((++spins & 0x3ff) == 0) ss_progress();
+            if (submitted == completed) queue_fault(6, submitted);
+            const struct ss_npu_fence oldest = fences[completed % QUEUE_DEPTH];
+            if (ss_npu_queue_wait(q, oldest) != 1) queue_fault(8, completed);
+            if (ss_npu_queue_release(q, oldest) != 1) queue_fault(7, completed);
+            ++completed;
         }
         r->first_difference = ss_counter_ticks() - t0; r->observed = refused;
+        ss_progress();
         r->ticks = r->first_difference / QUEUE_JOBS;
         r->status = NPU_GRAPH_MATCH;
         ++receipt.completed;
@@ -527,7 +510,7 @@ static __attribute__((unused)) _Noreturn void npu_graphs_queue_main(void)
 static _Noreturn void npu_graphs_sequence_main(void)
 {
     const unsigned n = graphs_listed();
-    if (n == 0 || n > QUEUE_DEPTH || n > 32) queue_fault(0, n);
+    if (n == 0 || n >= QUEUE_DEPTH || n > 32) queue_fault(0, n);
     register_graphs();
     struct ss_npu_queue *q = NULL;
     uint64_t begin = ss_counter_ticks();
@@ -536,41 +519,29 @@ static _Noreturn void npu_graphs_sequence_main(void)
         if (opened < 0 || (ss_counter_ticks() - begin) / 24 > 6000000) queue_fault(1, (uint32_t)opened);
         ss_progress(); vTaskDelay(1);
     }
+    /* Each background graph has its own dispatch boundary. Reserve a full
+     * round so the producer can submit it in order before waiting. */
+    if (!ss_npu_queue_partition(q, 0, n)) queue_fault(21, n);
     ss_npu_handle h[32];
     for (unsigned g = 0; g < n; ++g) {
-        const struct npu_graph_vector *v = vector_of(g);
         if (!ss_npu_queue_register(q, g, &h[g])) queue_fault(2, g);
-        size_t offset = 0;
-        for (unsigned i = 0;; ++i) {
-            struct ss_npu_tensor t;
-            if (!ss_npu_queue_tensor(q, h[g], SS_NPU_INPUT, i, &t)) break;
-            if (offset + t.bytes > v->input_bytes) queue_fault(3, g);
-            memcpy(t.data, v->input + offset, t.bytes);
-            if (!ss_npu_queue_dirty(q, h[g], SS_NPU_INPUT, i, 0, t.bytes)) queue_fault(4, g);
-            offset += t.bytes;
-        }
-        if (offset != v->input_bytes) queue_fault(5, g);
+        write_inputs(q, h[g], vector_of(g), 0);
     }
     static struct ss_npu_fence fences[32];
     clock_words(&receipt.reserved[0], &receipt.reserved[1], &receipt.reserved[2]);
     receipt.start = ss_counter_ticks();
-    uint64_t total = 0, longest = 0, shortest = UINT64_MAX, refused = 0;
+    uint64_t total = 0, longest = 0, shortest = UINT64_MAX;
     for (unsigned round = 0; round < SEQUENCE_ROUNDS; ++round) {
         const uint64_t t0 = ss_counter_ticks();
         for (unsigned g = 0; g < n; ++g) {
-            int r1;
-            while ((r1 = ss_npu_queue_submit(q, h[g], (struct ss_npu_fence){0}, QUEUE_TIMEOUT_US, &fences[g])) == 0) { ++refused; ss_progress(); }
-            if (r1 < 0) queue_fault(6, g);
+            if (ss_npu_queue_submit_until(q, h[g], (struct ss_npu_fence){0}, SS_NPU_LOW,
+                                          0, QUEUE_TIMEOUT_US, &fences[g]) != 1) queue_fault(6, g);
         }
-        unsigned spins = 0;
-        int done;
-        while ((done = ss_npu_queue_status(q, fences[n - 1])) != 1) {
-            if (done < 0) queue_fault(8, round);
-            if ((++spins & 0x3ff) == 0) ss_progress();
-        }
+        if (ss_npu_queue_wait(q, fences[n - 1]) != 1) queue_fault(8, round);
         const uint64_t dt = ss_counter_ticks() - t0;
         total += dt; if (dt > longest) longest = dt; if (dt < shortest) shortest = dt;
         for (unsigned g = 0; g < n; ++g) if (ss_npu_queue_release(q, fences[g]) != 1) queue_fault(7, g);
+        ss_progress();
     }
     clock_words(&receipt.reserved[3], &receipt.reserved[4], &receipt.reserved[5]);
     uint32_t wrong[32] = {0};
@@ -602,7 +573,7 @@ static _Noreturn void npu_graphs_sequence_main(void)
     }
     struct npu_graph_record *r0 = &receipt.graph[0], *r1 = &receipt.graph[1];
     const int ok = mask == ((UINT64_C(1) << n) - 1);
-    *r0 = (struct npu_graph_record){0, n, SEQUENCE_ROUNDS, ok ? NPU_GRAPH_MATCH : NPU_GRAPH_MISMATCH, total, refused, longest, shortest};
+    *r0 = (struct npu_graph_record){0, n, SEQUENCE_ROUNDS, ok ? NPU_GRAPH_MATCH : NPU_GRAPH_MISMATCH, total, 0, longest, shortest};
     *r1 = (struct npu_graph_record){1, mask, n, ok ? NPU_GRAPH_MATCH : NPU_GRAPH_MISMATCH, wrong_total, 0, 0, total / SEQUENCE_ROUNDS};
     for (unsigned g = 0; g < n && g < 16; ++g) receipt.differing_bytes[g] = wrong[g];
     for (unsigned g = 16; g < n; ++g) receipt.max_error[g - 16] = wrong[g];
@@ -695,15 +666,9 @@ static _Noreturn void npu_graphs_chain_main(void)
         if (!ss_npu_queue_dirty(q, hd[0], SS_NPU_INPUT, 0, 0, in[0].bytes)) queue_fault(5, r);
         for (unsigned g = 0; g < n; ++g) {
             const uint64_t t1 = ss_counter_ticks();
-            int s;
-            while ((s = ss_npu_queue_submit(q, hd[g], (struct ss_npu_fence){0}, QUEUE_TIMEOUT_US, &fence)) == 0) ss_progress();
-            if (s < 0) queue_fault(6, g);
-            unsigned spins = 0;
-            int done;
-            while ((done = ss_npu_queue_status(q, fence)) != 1) {
-                if (done < 0) queue_fault(7, g);
-                if ((++spins & 0x3ff) == 0) ss_progress();
-            }
+            if (ss_npu_queue_submit(q, hd[g], (struct ss_npu_fence){0}, QUEUE_TIMEOUT_US, &fence) != 1)
+                queue_fault(6, g);
+            if (ss_npu_queue_wait(q, fence) != 1) queue_fault(7, g);
             if (ss_npu_queue_release(q, fence) != 1) queue_fault(9, g);
             uint64_t waited = ss_counter_ticks();
             int got;

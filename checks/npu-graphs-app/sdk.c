@@ -191,6 +191,7 @@ int ss_npu_last_fault(struct ss_npu_fault_info *f) { (void)f; return 0; }
 struct job { unsigned slot; uint64_t sequence, after; int done, released; };
 struct ss_npu_queue {
     unsigned depth, slots, links;
+    enum ss_npu_priority priority;
     struct ss_npu_queue_edge edge[8];
     uint8_t *in[64][4], *out[64][4];
     int owned[64];
@@ -223,7 +224,7 @@ int ss_npu_queue_open_linked(unsigned depth, unsigned sequences, const struct ss
     if (!out || ring_open || NPU_GRAPHS_DECL_IN_FLIGHT <= 1 || sequences > NPU_GRAPHS_DECL_SEQUENCES) return -1;
     opened_sequences = sequences;
     if (!depth || depth > NPU_GRAPHS_DECL_IN_FLIGHT || count > NPU_GRAPHS_DECL_LINKS || count > 8 || (count && !links)) return -1;
-    if (!open_asked) { open_asked = 1; memcpy(ring.edge, links, count * sizeof(*links)); ring.links = (unsigned)count; return 0; }
+    if (!open_asked) { open_asked = 1; if (count) memcpy(ring.edge, links, count * sizeof(*links)); ring.links = (unsigned)count; return 0; }
     if (registered < NPU_GRAPHS_DECL_SLOTS) return -1;   /* the open loads slot i with graph i for every declared slot */
     ring.depth = depth; ring.slots = NPU_GRAPHS_DECL_SLOTS;
     if (ring.slots > 64) return -1;
@@ -245,6 +246,14 @@ int ss_npu_queue_open_linked(unsigned depth, unsigned sequences, const struct ss
 }
 int ss_npu_queue_open(unsigned depth, unsigned sequences, struct ss_npu_queue **out)
 { return ss_npu_queue_open_linked(depth, sequences, NULL, 0, out); }
+/* Each image uses one FIFO. Only the independent graph sequence selects low. */
+int ss_npu_queue_partition(struct ss_npu_queue *q, unsigned high, unsigned low)
+{
+    if (q != &ring || !ring_open || ring.job_count || high || !low || low >= ring.depth) return 0;
+    ring.priority = SS_NPU_LOW;
+    ring.depth = low;
+    return 1;
+}
 int ss_npu_queue_register(struct ss_npu_queue *q, unsigned entry, ss_npu_handle *out)
 { if (q != &ring || !ring_open || !out || entry >= ring.slots) return 0; *out = entry + 1; return 1; }
 int ss_npu_queue_register_sequence(struct ss_npu_queue *q, const ss_npu_handle *parts, size_t count, ss_npu_handle *out)
@@ -277,9 +286,15 @@ int ss_npu_queue_dirty(struct ss_npu_queue *q, ss_npu_handle h, enum ss_npu_tens
 { struct ss_npu_tensor t; return ss_npu_queue_tensor(q, h, kind, index, &t) && bytes && offset <= t.bytes && bytes <= t.bytes - offset; }
 int ss_npu_queue_submit(struct ss_npu_queue *q, ss_npu_handle h, struct ss_npu_fence after, uint64_t timeout, struct ss_npu_fence *fence)
 {
+    return ss_npu_queue_submit_until(q, h, after, SS_NPU_NORMAL, 0, timeout, fence);
+}
+int ss_npu_queue_submit_until(struct ss_npu_queue *q, ss_npu_handle h, struct ss_npu_fence after,
+                              enum ss_npu_priority priority, uint64_t cutoff, uint64_t timeout, struct ss_npu_fence *fence)
+{
     if (q != &ring || !ring_open || queue_closed) return -1;
+    if (priority != ring.priority || cutoff) return SS_NPU_QUEUE_INVALID;
     if (!h || h > handles() || !fence || !timeout || timeout > SS_NPU_QUEUE_TIMEOUT_MAX_US ||
-        (after.value ? after.queue != &ring || after.value > ring.sequence : after.queue != NULL))
+        (after.value ? after.queue != &ring || after.priority != priority || after.value > ring.sequence : after.queue != NULL))
         return SS_NPU_QUEUE_INVALID;
     if (ring.sequence - ring.released >= ring.depth) return 0;   /* backpressure: the declared depth is in flight */
     if (ring.job_count == ring.job_capacity) {
@@ -289,13 +304,13 @@ int ss_npu_queue_submit(struct ss_npu_queue *q, ss_npu_handle h, struct ss_npu_f
     if (ring.job_count && ring.jobs[ring.job_count - 1].done && now - last_done >= 20000u * 24) ++idle_starts;
     ring.jobs[ring.job_count++] = (struct job){h > ring.slots ? SEQUENCE_SLOT : h - 1, ++ring.sequence, after.value, 0, 0};
     ring.owned[group_of(h - 1)] = 1;
-    *fence = (struct ss_npu_fence){&ring, ring.sequence};
+    *fence = (struct ss_npu_fence){.queue = q, .value = ring.sequence, .priority = priority};
     return 1;
 }
 static struct job *job_of(uint64_t sequence) { return sequence && sequence <= ring.job_count ? &ring.jobs[sequence - 1] : NULL; }
 int ss_npu_queue_status(struct ss_npu_queue *q, struct ss_npu_fence f)
 {
-    struct job *j = q == &ring ? job_of(f.value) : NULL;
+    struct job *j = q == &ring && f.queue == q && f.priority == ring.priority ? job_of(f.value) : NULL;
     if (!j) return -1;
     /* Jobs complete in FIFO order: complete every job up to this one. */
     for (uint64_t s = 1; s <= f.value; ++s) {
@@ -319,7 +334,7 @@ int ss_npu_queue_wait(struct ss_npu_queue *q, struct ss_npu_fence f)
 { return ss_npu_queue_status(q, f); }
 int ss_npu_queue_release(struct ss_npu_queue *q, struct ss_npu_fence f)
 {
-    struct job *j = q == &ring ? job_of(f.value) : NULL;
+    struct job *j = q == &ring && f.queue == q && f.priority == ring.priority ? job_of(f.value) : NULL;
     if (!j || !j->done || j->released || f.value != ring.released + 1) return 0;   /* FIFO */
     j->released = 1; ++ring.released;
     return 1;
@@ -336,6 +351,8 @@ int ss_npu_queue_close(struct ss_npu_queue *q)
 {
     if (q != &ring || !ring_open) return -1;
     for (size_t i = 0; i < ring.job_count; ++i) if (!ring.jobs[i].done) return 0;
+    if (ring.sequence != ring.released) return -1;
+    if (ring.priority == SS_NPU_LOW) printf("LOW_JOBS %zu\n", ring.job_count);
     queue_closed = 1;
     return 1;
 }
