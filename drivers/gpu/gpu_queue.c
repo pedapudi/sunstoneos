@@ -889,6 +889,14 @@ static int lifetime_run(struct gpu_queue_context c, struct qwait w, unsigned ope
 #endif
     }
 }
+int pvr_compute_queue_finish_lifetime(uint64_t until_us)
+{
+    struct pvr_compute_queue *q = instance;
+    if (!caller(q, 0)) return GPU_QUEUE_REFUSED;
+    unsigned pending = atomic_load(&q->close_pending) & 255u;
+    if (!pending) return GPU_QUEUE_OK;
+    return lifetime_run((struct gpu_queue_context){q->generation, 0}, qwait_absolute(until_us), pending - 1);
+}
 #ifdef SUNSTONE_A733_OS
 static __attribute__((noinline)) int lifetime_until(struct gpu_queue_context c, uint64_t until, unsigned operation)
 { return lifetime_run(c, (struct qwait){until}, operation); }

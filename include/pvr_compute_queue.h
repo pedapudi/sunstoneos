@@ -239,6 +239,8 @@ int pvr_compute_queue_bind(struct pvr_compute_queue *, struct pvr_gpu_service *,
  * exact size; build the firmware context. The worker then runs OPEN.
  * 1 accepted, 0 refused without device access. */
 int pvr_compute_queue_finish_attached(uint32_t ticks);
+/* Resume the application owner's timed-out OPEN or CLOSE before final shutdown. */
+int pvr_compute_queue_finish_lifetime(uint64_t until_us);
 int pvr_compute_queue_attach_begin(struct pvr_compute_queue *, uint64_t deadline);
 int pvr_compute_queue_destroy_begin(struct pvr_compute_queue *, uint64_t deadline);
 int pvr_compute_queue_attach_poll(struct pvr_compute_queue *);

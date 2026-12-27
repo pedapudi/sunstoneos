@@ -478,6 +478,8 @@ int os_gpu_queue_quiesce(void)
             if (pvr_compute_queue_finish_attached(OS_GPU_WAIT_TICKS) == GPU_QUEUE_FAULT) return 0;
         } else if(!runtime_event(&wait,sequence))return 0;
     }
+    if (atomic_load(&q->close_pending) && pvr_compute_queue_finish_lifetime(wait.end) != GPU_QUEUE_OK)
+        return 0;
     /* Seal admission before testing reading. The reader either sees this
      * close or completes its accepted ticket before we park its worker. */
     atomic_store(&q->final_close,1);
