@@ -32,8 +32,7 @@ exit remain owned by the primary application.
 
 ## Qualification status
 
-Linked into `gpu-lifecycle` (`SUNSTONE_GPU_LIFECYCLE_PEER=ON`, default), this
-peer has executed on both A733 boards. Port 3-3 verified ten-cycle owner
+The peer in `gpu-lifecycle` has executed on both A733 boards. Port 3-3 verified ten-cycle owner
 execution with a concurrent peer job and clean retirement
 ([gpu-owner-events.jsonl](../../docs/evidence/gpu-owner-events.jsonl)), and
 port 3-1 verified injected-timeout recovery where the peer observed

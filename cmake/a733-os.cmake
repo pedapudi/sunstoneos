@@ -406,21 +406,13 @@ elseif(SUNSTONE_APPLICATION STREQUAL "gpu-contexts")
   endif()
   add_sunstone_image(sunstone-a733-os-gpu-contexts APPLICATION gpu-contexts)
 elseif(SUNSTONE_APPLICATION STREQUAL "gpu-lifecycle")
-  option(SUNSTONE_GPU_LIFECYCLE_PEER "Link the fixed sharing peer into the lifecycle image" ON)
   option(SUNSTONE_GPU_LIFECYCLE_FAIL_AFTER_SUBMIT "Fail the application after both GPU clients accept a job" OFF)
   if(SUNSTONE_GPU_LIFECYCLE_FAIL_AFTER_SUBMIT AND SUNSTONE_A733_OS_GPU_RECOVERY_TEST)
     message(FATAL_ERROR "GPU application failure injection requires normal compute completion")
   endif()
-  if(NOT SUNSTONE_GPU_LIFECYCLE_PEER)
-    message(FATAL_ERROR "GPU lifecycle qualification requires the fixed sharing peer")
-  endif()
-  set(os_lifecycle_sources "${SUNSTONE_SOURCE_ROOT}/apps/gpu-lifecycle/main.c")
-  if(SUNSTONE_GPU_LIFECYCLE_PEER)
-    list(APPEND os_lifecycle_sources
-      "${SUNSTONE_SOURCE_ROOT}/apps/gpu-queue-peer/main.c")
-  endif()
   add_sunstone_application(gpu-lifecycle
-    SOURCES ${os_lifecycle_sources}
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/gpu-lifecycle/main.c"
+      "${SUNSTONE_SOURCE_ROOT}/apps/gpu-queue-peer/main.c"
     INCLUDE_DIRECTORIES "${SUNSTONE_SOURCE_ROOT}/apps/gpu-lifecycle"
       "${SUNSTONE_SOURCE_ROOT}/apps/gpu-queue-peer")
   # The exception-code walk (checks/irq-general-regs.py) counts the peer's entry, which the owner table holds, among
@@ -428,7 +420,6 @@ elseif(SUNSTONE_APPLICATION STREQUAL "gpu-lifecycle")
   set_source_files_properties("${SUNSTONE_SOURCE_ROOT}/apps/gpu-queue-peer/main.c" PROPERTIES
     COMPILE_OPTIONS -mgeneral-regs-only)
   target_compile_definitions(gpu-lifecycle PRIVATE
-    GPU_LIFECYCLE_PEER=$<BOOL:${SUNSTONE_GPU_LIFECYCLE_PEER}>
     GPU_LIFECYCLE_FAIL_AFTER_SUBMIT=$<BOOL:${SUNSTONE_GPU_LIFECYCLE_FAIL_AFTER_SUBMIT}>
     GPU_LIFECYCLE_RECOVERY=$<BOOL:${SUNSTONE_A733_OS_GPU_RECOVERY_TEST}>)
   if(NOT SUNSTONE_A733_OS_GPU_RECOVERY_TEST AND NOT SUNSTONE_GPU_LIFECYCLE_FAIL_AFTER_SUBMIT)

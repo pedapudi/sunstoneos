@@ -222,7 +222,7 @@ int main(int argc,char **argv)
 '''
 (a.build/'fixture.c').write_text(fixture)
 flags=['-std=c11', '-Wall', '-Wextra', '-Werror', '-I'+str(ROOT/'include'),
-       '-I'+str(generated), '-I'+str(ROOT/'apps/thermal-perf'), '-I'+str(ROOT/'apps/gpu-queue-peer'), '-DGPU_LIFECYCLE_PEER=1']
+       '-I'+str(generated), '-I'+str(ROOT/'apps/thermal-perf'), '-I'+str(ROOT/'apps/gpu-queue-peer')]
 cases=[]
 payloads={}
 for recovery in (0, 1):

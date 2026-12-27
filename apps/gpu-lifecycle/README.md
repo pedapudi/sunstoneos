@@ -24,8 +24,7 @@ waits. Their ratio measures owner notification rate during indefinite waits and 
 not measure CPU core Wait-For-Interrupt (WFI) residency.
 
 The fixed peer application ([gpu-queue-peer](../gpu-queue-peer/README.md))
-links into `gpu-lifecycle` (`SUNSTONE_GPU_LIFECYCLE_PEER=ON`, required by
-`cmake/a733-os.cmake`), shares the first cycle at byte offset 1,024 inside the
+links into every `gpu-lifecycle` image, shares the first cycle at byte offset 1,024 inside the
 owner's input and output leases, and finishes before the owner closes the GPU.
 
 ## Injected-timeout recovery mode
@@ -79,8 +78,6 @@ images on a physical board under the runner and hardware watchdog.
 Configure with `SUNSTONE_A733_OS=ON` and `SUNSTONE_APPLICATION=gpu-lifecycle`,
 then build `sunstone-a733-os-gpu-lifecycle`.
 
-- `SUNSTONE_GPU_LIFECYCLE_PEER=ON` (default and required) links the sharing
-  peer (`apps/gpu-queue-peer/main.c`).
 - `SUNSTONE_A733_OS_GPU_RECOVERY_TEST=ON` selects recovery injection mode.
 - `SUNSTONE_GPU_LIFECYCLE_FAIL_AFTER_SUBMIT=ON` fails the application after
   both clients accept a job to test failure-return retirement (mutually

@@ -14,21 +14,15 @@
 #ifndef GPU_LIFECYCLE_RECOVERY
 #define GPU_LIFECYCLE_RECOVERY 0
 #endif
-#ifndef GPU_LIFECYCLE_PEER
-#define GPU_LIFECYCLE_PEER 0
-#endif
 #ifndef GPU_LIFECYCLE_FAIL_AFTER_SUBMIT
 #define GPU_LIFECYCLE_FAIL_AFTER_SUBMIT 0
 #endif
 
-/* The fixed peer application is linked only into the sharing image. */
-#if GPU_LIFECYCLE_PEER
 #include "peer.h"
 static const struct ss_gpu_share peer = {
     "gpu-queue-peer", 2u, 65536u, gpu_queue_peer_main, &gpu_queue_program
 };
 const struct ss_gpu_share_set ss_gpu_shares = { &peer, 1 };
-#endif
 
 void gpu_lifecycle_main(void);
 void gpu_lifecycle_init(void);
@@ -163,10 +157,8 @@ void gpu_lifecycle_main(void)
     job.sequence = 1;
     ss_progress();
     if (submit_ready(context, &job, middle) != GPU_QUEUE_OK) ss_fail(4);
-#if GPU_LIFECYCLE_PEER
     gpu_queue_peer_release();
     if (!gpu_queue_peer_accepted(50)) ss_fail(12);
-#endif
     struct gpu_queue_record fault = {0};
     if (gpu_queue_wait(context, &fault, WAIT_TICKS) != GPU_QUEUE_FAULT ||
         fault.sequence != 1 || fault.result != GPU_QUEUE_FAULT || fault.detail != GPU_QUEUE_HANG)
@@ -181,12 +173,10 @@ void gpu_lifecycle_main(void)
     if (gpu_queue_recover(context, WAIT_TICKS) != GPU_QUEUE_OK) ss_fail(10);
     result.recoveries = 1;
     ++result.opens;
-#if GPU_LIFECYCLE_PEER
     if (!gpu_queue_peer_wait(WAIT_TICKS)) ss_fail(11);
     /* The peer's job was in flight at the reset: it must have seen GPU_QUEUE_RESET and resubmitted. */
     if (gpu_queue_peer_resets() != 1) ss_fail(14);
     result.peer_jobs = 1;
-#endif
     const uint32_t first = 2, last = 2;
 #else
     const uint32_t first = 1, last = CYCLES;
@@ -196,7 +186,7 @@ void gpu_lifecycle_main(void)
         job.sequence = sequence;
         ss_progress();
         if (submit_ready(context, &job, middle) != GPU_QUEUE_OK) ss_fail(4);
-#if GPU_LIFECYCLE_PEER && !GPU_LIFECYCLE_RECOVERY
+#if !GPU_LIFECYCLE_RECOVERY
         if (sequence == 1) gpu_queue_peer_release();
 #endif
 #if GPU_LIFECYCLE_FAIL_AFTER_SUBMIT
@@ -210,7 +200,7 @@ void gpu_lifecycle_main(void)
         result.checksum = checked_output(output, sequence);
         result.kick_to_done_us[result.jobs++] = record.kick_to_done_us;
         result.sequence = sequence;
-#if GPU_LIFECYCLE_PEER && !GPU_LIFECYCLE_RECOVERY
+#if !GPU_LIFECYCLE_RECOVERY
         if (sequence == 1) {
             if (!gpu_queue_peer_wait(WAIT_TICKS)) ss_fail(11);
             result.peer_jobs = 1;
