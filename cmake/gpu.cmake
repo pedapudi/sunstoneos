@@ -8,8 +8,10 @@ if(SUNSTONE_GPU_FIRMWARE)
   endif()
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${SUNSTONE_GPU_FIRMWARE}")
   set(gpu_image "${CMAKE_CURRENT_BINARY_DIR}/gpu-service-firmware.S")
-  sunstone_write_if_changed("${gpu_image}" ".section .rodata.gpu_firmware,\"a\"\n.balign 16\n.global gpu_firmware\ngpu_firmware:\n.incbin \"${SUNSTONE_GPU_FIRMWARE}\"\n.global gpu_firmware_end\ngpu_firmware_end:\n")
-  set_source_files_properties("${gpu_image}" PROPERTIES OBJECT_DEPENDS "${SUNSTONE_GPU_FIRMWARE}")
+  sunstone_write_if_changed("${gpu_image}" ".section .rodata.gpu_firmware,\"a\"\n.balign 16\n.global gpu_firmware\ngpu_firmware:\n.incbin SUNSTONE_GPU_FIRMWARE_PATH\n.global gpu_firmware_end\ngpu_firmware_end:\n")
+  # Keep host paths out of the generated source hash. Image identity includes the firmware bytes.
+  set_source_files_properties("${gpu_image}" PROPERTIES OBJECT_DEPENDS "${SUNSTONE_GPU_FIRMWARE}"
+    COMPILE_DEFINITIONS "SUNSTONE_GPU_FIRMWARE_PATH=\"${SUNSTONE_GPU_FIRMWARE}\"")
   apply_build_patch("${CMAKE_CURRENT_BINARY_DIR}/gpu-service-port.c" "${smp_build}/port.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/patches/freertos-smp-privileged.patch")
   # Reuse the checked privilege extension with this service's private hook.

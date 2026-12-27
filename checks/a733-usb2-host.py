@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+from image_dependencies import cadence_source
 GATE_RUNS = [
     ['--output', '{output}', '--typec', '.', '--twi', '.', '--port', '{cache}/sources/FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2/portable/GCC/ARM_AARCH64_SRE'],
 ]
@@ -63,7 +64,7 @@ def main():
     units += [tiny/u for u in ['host/hub.c','tusb.c','host/usbh.c','common/tusb_fifo.c','class/msc/msc_host.c','class/hid/hid_host.c']]
     native = [root/u for u in ['drivers/usb/a733_usb2_platform.c','drivers/usb/a733_usb2_native.c',
         'drivers/usb/a733_xhci.c','drivers/usb/a733_xhci_tinyusb.c','drivers/usb/a733_usb3_phy.c']]
-    cadence = a.sources/'pcie/kernel/bsp/drivers/phy/sunxi-cadence-combophy.c'
+    cadence = cadence_source(a.sources)
     paths = set(units+native+[cadence,root/'drivers/usb/a733_usb3_phy.h',root/'drivers/usb/host/cadence-source.py',root/'drivers/usb/host/superspeed.py',root/'drivers/usb/host/serial-source.py',tiny/'class/cdc/cdc_host.c',*[f for f in (root/'drivers/usb/host').iterdir() if f.is_file()],Path(__file__).resolve(),root/'checks/a733-pmic.c',core_source,core_header,
         a.typec/'include/a733_typec.h',a.twi/'include/a733_twi.h',root/'drivers/usb/host/tusb_config.h',root/'drivers/usb/host/hub.patch',root/'checks/register_latency.h'])
     for directory in [root/'include',root/'runtime/include',root/'platform/a733',freertos,a.port]:

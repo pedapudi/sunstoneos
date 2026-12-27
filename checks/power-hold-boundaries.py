@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+from image_dependencies import cadence_source
 
 from harness import CACHE, CLANG, SANITIZE, environment
 
@@ -27,7 +28,7 @@ def run(command):
     return p.stdout
 
 
-cadence = CACHE/'sources/pcie/kernel/bsp/drivers/phy/sunxi-cadence-combophy.c'
+cadence = cadence_source(CACHE / 'sources')
 run([sys.executable, root/'drivers/usb/host/cadence-source.py', '--source', cadence,
      '--output', out/'ss-cadence.inc'])
 

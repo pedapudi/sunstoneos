@@ -35,7 +35,8 @@ device selection and [board runner](board-runner.md) for execution.
 The fetcher verifies downloads against the [source records](sources.md).
 The Arm toolchain belongs under `host/` because the newlib builder runs
 its compiler there. The builder fetches newlib and builds the C library
-with per-task state. Keep the Wi-Fi archive beside its extracted tree
+with per-task state. Deterministic archives keep timestamps and host user
+IDs out of the image identity. Keep the Wi-Fi archive beside its extracted tree
 under `sources/radio/stacks/` for verification at configuration time.
 Review the [component notices](../NOTICE) and
 `$cache/sources/gpu/LICENSE.powervr` before distributing an image.
@@ -198,11 +199,9 @@ python3 checks/build-identity.py --work "$cache/build/identity-check" -- \
 For USB3 physical layer (PHY) register tables, the OS build locates the
 pinned Cadence PHY source at its lock archive path under
 `SUNSTONE_SOURCE_CACHE`, where
-`tools/fetch-sources.py pcie-sunxi-cadence-combophy-c` places it. Older
-caches holding the extracted board-kernel path
-`pcie/kernel/bsp/drivers/phy/sunxi-cadence-combophy.c` are still accepted,
-and `drivers/usb/host/cadence-source.py` verifies the pinned digest on
-whichever copy is present.
+`tools/fetch-sources.py pcie-sunxi-cadence-combophy-c` places it.
+The host checks read the same file. `drivers/usb/host/cadence-source.py`
+verifies its digest before generating the tables.
 
 ### Shared helper for returning-platform builds
 

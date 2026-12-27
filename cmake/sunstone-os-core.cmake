@@ -225,14 +225,9 @@ list(APPEND os_generated "${os_build}/link-os.ld")
 set(os_usb_host "${os_build}/usb-host")
 file(MAKE_DIRECTORY "${os_usb_host}")
 apply_build_patch("${os_usb_host}/hub-native.c" "${TINYUSB_DIR}/src/host/hub.c" "${os_root}/drivers/usb/host/hub.patch")
-# fetch-sources.py stores the Cadence PHY source at its lock archive path. Older caches hold the same file in an
-# extracted board-kernel tree; cadence-source.py checks the pinned digest of whichever copy is used.
 file(READ "${os_root}/sources.lock.json" os_usb_lock)
 string(JSON os_cadence_archive GET "${os_usb_lock}" pcie-sunxi-cadence-combophy-c archive)
 set(os_cadence_source "${SUNSTONE_SOURCE_CACHE}/${os_cadence_archive}")
-if(NOT EXISTS "${os_cadence_source}")
-  set(os_cadence_source "${SUNSTONE_SOURCE_CACHE}/pcie/kernel/bsp/drivers/phy/sunxi-cadence-combophy.c")
-endif()
 # drivers/usb/a733_usb3_phy.c includes the generated ss-cadence.inc and ss-cadence-addresses.inc from os_build.
 execute_process(COMMAND "${Python3_EXECUTABLE}" "${os_root}/drivers/usb/host/cadence-source.py"
   --source "${os_cadence_source}" --output "${os_build}/ss-cadence.inc" RESULT_VARIABLE os_cadence_status)

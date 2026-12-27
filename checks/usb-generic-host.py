@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+from image_dependencies import cadence_source
 from harness import CACHE, CLANG, SANITIZE, environment
 from host_rtos import KERNEL
 CHECK_INPUTS = ['drivers/usb/host']
@@ -102,7 +103,7 @@ bool model_usb_address_space(unsigned slots) {
     run('cdc', [sys.executable, ROOT / 'drivers/usb/host/serial-source.py',
                 '--source', tiny / 'class/cdc/cdc_host.c', '--output', out / 'cdc.c'])
     run('phy', [sys.executable, ROOT / 'drivers/usb/host/cadence-source.py',
-                '--source', CACHE / 'sources/pcie/kernel/bsp/drivers/phy/sunxi-cadence-combophy.c',
+                '--source', cadence_source(CACHE / 'sources'),
                 '--output', out / 'ss-cadence.inc'])
     # Reuse the existing provider/MMIO model, replacing only its USB peripheral
     # traffic producer. The legacy test main is compiled but never executed.

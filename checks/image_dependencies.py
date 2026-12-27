@@ -20,6 +20,10 @@ class MissingDependency(FileNotFoundError):
     """One or more image dependencies are absent; the message names each with the command that provides it."""
 
 
+def cadence_source(sources):
+    return sources / json.loads(LOCK.read_text())['pcie-sunxi-cadence-combophy-c']['archive']
+
+
 def _runtime(cache, source, toolchain):
     build = 'python3 tools/build-newlib-smp.py'
     try:

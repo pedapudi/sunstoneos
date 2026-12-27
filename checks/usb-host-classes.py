@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+from image_dependencies import cadence_source
 GATE_RUNS = [
     ['--output', '{output}', '--port', '{cache}/sources/FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2/portable/GCC/AArch64'],
 ]
@@ -61,7 +62,7 @@ def main():
 
     # The pinned TinyUSB tree with the board's SuperSpeed adaptation and hub patch.
     run('stack', [sys.executable, root/'drivers/usb/host/superspeed.py', '--source', tiny, '--output', out/'tinyusb-ss'])
-    cadence = a.sources/'pcie/kernel/bsp/drivers/phy/sunxi-cadence-combophy.c'
+    cadence = cadence_source(a.sources)
     run('ss-source', [sys.executable, root/'drivers/usb/host/cadence-source.py', '--source', cadence, '--output', out/'ss-cadence.inc'])
     run('hub-patch', ['patch', '--silent', '--fuzz=0', '--output', out/'hub-native.c', tiny/'host/hub.c', root/'drivers/usb/host/hub.patch'])
     includes = [root/'network', root/'drivers/usb/host', out/'tinyusb-ss', root/'include', root/'checks', tiny/'host', out]
