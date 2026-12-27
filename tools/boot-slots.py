@@ -164,13 +164,16 @@ def check_header(raw, slot, card_sectors, area_extents=None, *, unit=LEGACY_ALLO
         return 'fields', None
     return ('pending' if pending else 'valid'), {
         'slot': slot, 'generation': generation, 'entry': entry, 'extents': extents,
-        'autonomous': bool(flags & AUTONOMOUS), 'build_id': raw[BUILD_ID].hex()}
+        'autonomous': bool(flags & AUTONOMOUS), 'build_id': raw[BUILD_ID].hex(), 'header_sha256': sha(raw[:SECTOR])}
 
 
 def read_slots(fd, card_sectors, unit, regions=None):
     slots = {}
     for slot, sector in header_sectors(unit).items():
-        state, header = check_header(read_at(fd, sector, 1), slot, card_sectors, unit=unit,
+        # When planning, enforce the measured regions below. This refuses
+        # a misplaced extent even if the wide layout would hide its header.
+        state, header = check_header(read_at(fd, sector, 1), slot, card_sectors,
+                                     unit=unit if regions is None else None,
                                      trials=regions is not None)
         if regions is not None and header:
             region = regions[slot]
@@ -480,9 +483,14 @@ def publish(fd, sector, header):
 
 
 def trial_slots(fd, count, allocation):
-    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    if allocation['schema'] != 2 or 'capture_sha256' in allocation:
-        raise ValueError('Trials require a measured allocation on a full image')
+    # A sparse install model loses the distinction between a captured zero
+    # sector and an absent one. Only the original capture map can answer reads.
+    if not isinstance(fd, dict):
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if 'capture_sha256' in allocation:
+            raise ValueError('Use the original sector captures for a scratch trial plan')
+    if allocation['schema'] != 2:
+        raise ValueError('Trials require a measured allocation')
     regions = check_allocation(allocation, count, read_at(fd, 0, 1))
     return read_slots(fd, count, allocation['allocation_unit_sectors'], regions)
 
@@ -560,11 +568,19 @@ def trial_boot(image, allocation, rtc, run=None):
         os.close(fd)
 
 
+def slot_identity(header):
+    # The full header sector binds all extent locations, lengths and digests.
+    return {key: header[key] for key in ('slot', 'generation', 'header_sha256')}
+
+
 def plan(args):
-    stage = getattr(args, 'compatible_with', None)
+    compatible = getattr(args, 'compatible_with', None)
+    stage = getattr(args, 'command', None) == 'stage'
     scratch = getattr(args, 'scratch_sectors', None) is not None
-    if stage is not None and (scratch or args.container):
-        raise ValueError('Stage only a slot on a complete working copy')
+    if stage and (scratch or compatible is None):
+        raise ValueError('Stage only a trial on a complete working copy')
+    if compatible is not None and args.container:
+        raise ValueError('A trial cannot replace the boot container')
     if scratch:
         fd, allocation = scratch_plan_inputs(args)
         allocation_raw = json.dumps(allocation, indent=2).encode()
@@ -574,42 +590,33 @@ def plan(args):
             raise ValueError('Use --capture and --allocation-unit-sectors only with --scratch-sectors')
         allocation_raw = Path(args.allocation).read_bytes()
         allocation = json.loads(allocation_raw)
-        fd, card_sectors = open_image(args.card_image, writable=stage is not None)
+        fd, card_sectors = open_image(args.card_image, writable=stage)
     try:
         unit = allocation.get('allocation_unit_sectors', LEGACY_ALLOCATION_UNIT)
-        if stage is not None:
+        if compatible is not None:
             headers = trial_slots(fd, card_sectors, allocation)
-            if any(h['header'] == 'pending' for h in headers.values()):
-                raise ValueError('A trial is already pending')
-            current = select(fd, headers)
-            active = current['selected']
-            if not active or not headers[active]['parsed']['autonomous'] or stage != '%s:%d' % (
-                    active, headers[active]['generation']):
+        else:
+            regions = check_allocation(allocation, card_sectors, read_at(fd, 0, 1))
+            headers = read_slots(fd, card_sectors, unit, regions)
+        if any(h['header'] == 'pending' for h in headers.values()):
+            raise ValueError('A trial is already pending')
+        current = select(fd, headers)
+        active = headers[current['selected']]['parsed'] if current['selected'] else None
+        if compatible is not None:
+            if not active or not active['autonomous'] or compatible != '%s:%d' % (active['slot'], active['generation']):
                 raise ValueError('Identify the serving fallback by slot and generation')
             # Restoring the payload of a damaged higher-priority header could
             # activate it before publication of the pending header.
             if any(h['load'] == 'digest' for h in headers.values()):
                 raise ValueError('A higher-priority header could revive during staging')
-            slots = allocation['slots']
-        else:
-            slots = check_allocation(allocation, card_sectors, read_at(fd, 0, 1), fd=fd)
-            current = inspect(fd, card_sectors, unit)
         generation = max([r['generation'] for r in current['slots'].values()
                           if r['header'] == 'valid'] + [0]) + 1
         if generation > MASK64:
             raise ValueError('A valid header holds the last generation number')
         slot = 'B' if current['selected'] == 'A' else 'A'
-        region = slots[slot]
-        # A valid header from another tool may place its extents anywhere
-        # beyond the boot area; writing such a region would destroy that slot.
-        for name, result in current['slots'].items():
-            if name == slot:
-                continue
-            for extent in (result['parsed'] or {'extents': []})['extents']:
-                if overlaps(extent['first_sector'], sectors(extent['bytes']),
-                            region['first'], region['blocks']):
-                    raise ValueError('Valid slot %s header has an extent in the slot %s region'
-                                     % (name, slot))
+        # read_slots checked every live extent against its own region.
+        # check_allocation keeps the regions in separate allocation units.
+        region = allocation['slots'][slot]
         loads = [(parse_load(args.image), IMAGE)]
         loads += [(parse_load(a), ASSET) for a in args.asset]
         areas = getattr(args, 'area', None) or []
@@ -637,20 +644,19 @@ def plan(args):
                             'load': load, 'kind': kind, 'sha256': sha(data)})
         if len(payload) > region['blocks'] * SECTOR:
             raise ValueError('Payload exceeds slot %s' % slot)
-        flags = AUTONOMOUS | (PENDING if stage is not None else 0)
+        flags = AUTONOMOUS | (PENDING if compatible is not None else 0)
         header = pack_header(slot, generation, args.entry, extents, build_id, flags)
-        if check_header(header, slot, card_sectors, unit=unit, trials=stage is not None)[1] is None:
+        if check_header(header, slot, card_sectors, unit=unit, trials=compatible is not None)[1] is None:
             raise ValueError('Slot contents violate the loader admission rules')
         # After an interrupted apply that wrote its header, the new slot is
         # selected and a fresh plan would overwrite the previous image.
-        active = current['slots'][current['selected']]['parsed'] if current['selected'] else None
         same = lambda e: (e['bytes'], e['load'], e['kind'], e['sha256'])
         if active and active['entry'] == args.entry and active['autonomous'] == bool(flags) and \
                 active['build_id'] == build_id.hex() and \
                 [same(e) for e in active['extents']] == [same(e) for e in extents]:
             raise ValueError('Selected slot %s already holds these contents; if an earlier plan '
                              'stopped, resume it with apply' % current['selected'])
-        if stage is not None:
+        if stage:
             if unit == WIDE_UNIT:
                 check_monitor(read_at(fd, 32800, 3), unit)
             write_extent(fd, region['first'], payload)
@@ -696,6 +702,8 @@ def plan(args):
               'before': public(current),
               'writes': records,
               'output_directory': str(output)}
+    if compatible is not None:
+        result['fallback'] = slot_identity(active)
     if scratch:
         # Record provenance without issuing a reusable full-backup allocation.
         result['scratch'] = allocation
@@ -703,12 +711,16 @@ def plan(args):
     return result
 
 
-def rollback_digest(fd, card_sectors, unit, slot):
+def fallback_binding(fd, card_sectors, unit, slot, *, autonomous=True):
     raw = read_at(fd, header_sectors(unit)[slot], 1)
     state, header = check_header(raw, slot, card_sectors, unit=unit)
-    if state != 'valid' or bad_extent(fd, header) is not None:
+    if state != 'valid' or (autonomous and not header['autonomous']) or bad_extent(fd, header) is not None:
         raise ValueError('Slot %s failed rollback verification' % slot)
-    return sha(raw)
+    return slot_identity(header)
+
+
+def rollback_digest(fd, card_sectors, unit, slot):
+    return fallback_binding(fd, card_sectors, unit, slot, autonomous=False)['header_sha256']
 
 
 def apply(args):
@@ -716,11 +728,15 @@ def apply(args):
     plan_data = json.loads(plan_path.read_text())
     if plan_data.get('kind') != PLAN_KIND:
         raise ValueError('Not a boot-slot plan')
+    if 'fallback' in plan_data:
+        raise ValueError('Use the trial installer or stage on a working copy')
     payloads = []
     for record in plan_data['writes']:
         data = (plan_path.parent / record['file']).read_bytes()
         if sha(data) != record['sha256'] or len(data) != record['sectors'] * SECTOR:
             raise ValueError('Plan file identity mismatch: ' + record['file'])
+        if record['name'] == 'header' and HEADER.unpack_from(data)[6] & PENDING:
+            raise ValueError('A pending header requires a verified fallback')
         payloads.append(data)
     fd, card_sectors = open_image(args.card_image, writable=True)
     try:
@@ -829,6 +845,8 @@ def main(argv=None):
     p.add_argument('--allocation-unit-sectors', type=address, help='Larger of AU_SIZE and UHS_AU_SIZE for scratch')
     p.add_argument('--card-image', required=True, help='Existing image, or a NEW sparse install model for scratch')
     p.add_argument('--container', help='prepare-microsd-boot.py manifest to install after the slot')
+    p.add_argument('--compatible-with', metavar='SLOT:GENERATION',
+                   help='Plan a pending slot that shares installed files with this serving fallback')
     p.add_argument('--output', required=True, help='New plan directory')
     p = sub.add_parser('apply', help='Apply a plan to an ordinary card image file')
     p.add_argument('--plan', required=True)

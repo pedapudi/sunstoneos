@@ -470,6 +470,16 @@ slot A generation 1 serves successfully and both versions can use the
 installed files unchanged. The tool verifies the selected slot, writes
 the standby payload and publishes a pending header last.
 
+For a bench installation, `tools/boot-slots.py plan --compatible-with B:2`
+prepares a pending image in A while B generation 2 remains the default.
+Supply the usual image arguments and either a full working copy with its
+allocation or [fresh scratch captures](#owner-released-scratch-cards).
+Include all of B's extents in those captures. The planner verifies the
+serving image and records the SHA-256 of its entire header sector, which
+binds each extent to its digest. Omit `--container` and keep the installed
+files unchanged. Use the [bench installer](#on-the-bench) for this plan.
+`apply` refuses pending plans.
+
 The [gate](../checks/card-fel-recovery.py) and [loader](../checks/standalone-boot-loader.py)
 support trials in the host instruction models. Neither board has the
 trial-capable first stage or loader installed. The staging command only

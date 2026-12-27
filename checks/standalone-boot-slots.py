@@ -162,9 +162,9 @@ def main():
         return path
 
     model = out / 'scratch.img'
-    scratch = ('plan', '--scratch-sectors', capacity, '--allocation-unit-sectors', 16384,
-               '--image', '%s@0x41000000' % (out / 'image1'), '--entry', '0x41000100',
-               '--card-image', model, '--output', out / 'scratch')
+    wide = ('plan', '--scratch-sectors', capacity, '--allocation-unit-sectors', 16384,
+            '--image', '%s@0x41000000' % (out / 'image1'), '--entry', '0x41000100')
+    scratch = (*wide, '--card-image', model, '--output', out / 'scratch')
     last = records.pop(65553)
     partial = capture('partial.bin', records)
     refused(lambda: tool(*scratch, '--capture', partial))
@@ -180,6 +180,28 @@ def main():
     from harness import refused as expect_refusal
     expect_refusal(lambda: slots.inspect(records, capacity, 16384), 'Missing captured sector 65553')
     cases.append('scratch-planning-requires-captured-preimages')
+
+    # A serving B:2 and a pending A:3. An absent fallback sector cannot
+    # stand for zeros. Bytes after its last partial extent are padding.
+    records[65553] = last
+    data = payloads['image2']
+    image = {'first_sector': 98304, 'bytes': len(data), 'load': 0x41000000,
+             'kind': slots.IMAGE, 'sha256': slots.sha(data)}
+    records[16384] = slots.pack_header('B', 2, 0x41000100, [image], BUILD_ID, slots.AUTONOMOUS)
+    candidate = out / 'scratch-trial'
+    pending = (*wide, '--card-image', out / 'pending.img', '--output', candidate, '--compatible-with', 'B:2')
+    refused(lambda: tool(*pending, '--capture', capture('missing-peer.bin', records)))
+    assert not candidate.exists()
+    for n in range(slots.sectors(len(data))):
+        records[98304 + n] = data[512*n:512*(n+1)].ljust(512, b'x')
+    tool(*pending, '--capture', capture('both.bin', records))
+    intent = json.loads((candidate / 'plan.json').read_text())
+    assert intent['fallback'] == slots.fallback_binding(records, capacity, 16384, 'B') == {
+        'slot': 'B', 'generation': 2, 'header_sha256': slots.sha(records[16384])}
+    assert [w['first_sector'] for w in intent['writes']] == [65536, 49152]
+    state, parsed = slots.check_header((candidate / 'header.bin').read_bytes(), 'A', capacity, unit=16384, trials=True)
+    assert state == 'pending' and parsed['generation'] == 3
+    cases.append('scratch-trial-binds-serving-peer-from-captured-sectors')
 
     # A synthetic container exercises only the manifest extents, not boot0.
     container = bytearray(20 << 20)
@@ -329,8 +351,29 @@ def main():
         return boot(run)
 
     refused(lambda: stage('A:2'))
+    option = ('--compatible-with', 'A:1')
+    refused(lambda: plan(trial, 2, 'trial-container', *option, '--container', out / 'synthetic.manifest.json'))
+    refusal = 'trial-refused'
+    refused(lambda: plan(trial, 2, refusal, '--compatible-with', 'A:2'))
+    intent = plan(trial, 2, 'trial-plan', *option)
+    pending = json.loads(intent.read_text())
+    assert pending['fallback'] == {'slot': 'A', 'generation': 1,
+                                   'header_sha256': slots.sha((first.parent / 'header.bin').read_bytes())}
+    refused(lambda: tool('apply', '--plan', intent, '--card-image', trial))
+    del pending['fallback']
+    stripped = intent.parent / 'stripped.json'
+    stripped.write_text(json.dumps(pending))
+    refused(lambda: tool('apply', '--plan', stripped, '--card-image', trial))
+    assert verify(trial) == verify(working)
     stage()
+    with trial.open('rb') as stream:
+        for w in pending['writes']:
+            stream.seek(w['first_sector'] * 512)
+            assert stream.read(w['sectors'] * 512) == (intent.parent / w['file']).read_bytes()
     refused(stage)
+    refused(lambda: plan(trial, 2, refusal, *option))
+    refused(lambda: plan(trial, 2, refusal))
+    cases.append('trial-plan-matches-offline-stage-and-refuses-unguarded-application')
     state = verify(trial)
     assert state['selected'] == 'A' and state['slots']['B']['header'] == 'fields'
     assert boot() == 'A'  # Staging alone requests nothing.
@@ -417,6 +460,8 @@ def main():
         stream.write(b'bad')
     assert verify(trial)['selected'] == 'B'
     refused(lambda: stage('B:2', 1))
+    refused(lambda: plan(trial, 1, refusal, '--compatible-with', 'B:2'))
+    assert not (out / refusal).exists()
     cases.append('single-use-trial-requires-live-progress')
 
     tool('apply', '--plan', second, '--card-image', working, '--stop-after', 'payload')
