@@ -320,14 +320,39 @@ def slim(home, build, passed):
         return directory
 
     steps = 'PASS img-a-build\nPASS image-a\nFAIL image-b\nWARN indexed-c (documentation prose)\n'
-    current = gate('gate-land-demo-1103-1103-100000', steps + 'FAIL selected integration checks: image-b\n')
+    current = gate('gate-land-demo-1103-1103-100000', steps + 'PASS indexed-os-image-sources\nPASS check-images\n')
     repeat = current / '20261221T000000.000000Z-abcdefgh'
     repeat.mkdir()
-    (repeat / 'summary.txt').write_text('PASS image-a\nFAIL image-b\n')
     for step in ('a', 'b'):
         make(repeat / 'evidence/images' / step)
+    # QEMU's configuration has several consumers, including ones that might have failed.
+    verdict = 'PASS selected integration checks; unselected behavior is not revalidated\n'
+
+    def configuration(directory, summary=None):
+        shared = directory / 'evidence/indexed/os-image-sources'
+        tree = make(shared / 'build')
+        (tree / 'CMakeFiles').mkdir()
+        (tree / 'CMakeCache.txt').touch()
+        (shared / 'configure.log').write_text('keep')
+        if summary is not None:
+            (directory / 'summary.txt').write_text(summary)
+        for path in [*tree.iterdir(), tree]:
+            os.utime(path, (OLD, OLD))
+        return tree
+
+    inconclusive = configuration(repeat, 'PASS image-a\nINCONCLUSIVE image-b\nPASS image-b\n' + verdict)
+    failed_shared = configuration(current)
+    clean = configuration(build / 'gate-complete', verdict + 'retention: freed 2 MiB\n')
+    linked = configuration(build / 'gate-linked', verdict)
+    (build / 'gate-linked/.git').write_text('gitdir: ' + str(linked / 'CMakeFiles') + '\n')
+    partial = configuration(build / 'gate-partial', 'PASS selected')
+    code, text = run(home, 'slim-gates')
+    assert code == 0 and clean.is_dir() and 'dry run' in text, text
     code, text = run(home, 'slim-gates', '--apply')
     assert code == 0 and 'Freed' in text, text
+    assert not clean.exists() and (clean.parent / 'configure.log').read_text() == 'keep'
+    assert all(path.is_dir() for path in (inconclusive, failed_shared, linked, partial))
+    passed.append('shared QEMU builds require a completed pass and no linked checkout')
     assert (repeat / 'evidence/images/a/retention.json').is_file(), text
     assert not (repeat / 'evidence/images/a/file.bin').exists(), text
     assert (repeat / 'evidence/images/b/file.bin').is_file(), text

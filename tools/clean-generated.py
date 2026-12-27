@@ -14,7 +14,7 @@ build directories that evidence records or board queue entries name.
   clean-generated.py build NAME [NAME...]      # named build directories
   clean-generated.py stale-builds DAYS         # unreferenced builds untouched for DAYS
   clean-generated.py path PATH [PATH...]       # files or directories under an allowed root
-  clean-generated.py slim-gates                # build products of the passing steps of gate directories (slim_gate)
+  clean-generated.py slim-gates                # passing steps and shared QEMU builds of successful gates
   clean-generated.py evidence DAYS             # uncited evidence directories untouched for DAYS (cited_evidence)
   clean-generated.py worktrees                 # list all eligible checkouts
   clean-generated.py worktrees NAME codex/NAME # select flat and nested checkouts by name or full path
@@ -338,7 +338,12 @@ def cited_evidence(repository=ROOT, evidence=EVIDENCE):
     return kept
 
 
-def check(path, references):
+def git_pointers(item):
+    """Fixture .git directories are local. Links and files need a per-target containment check."""
+    return tuple(p for p in item.rglob(".git") if p.is_symlink() or not p.is_dir())
+
+
+def check(path, references, pointers=git_pointers):
     real = path.resolve()
     if not any(real == root or real.is_relative_to(root) for root in ALLOWED) or real in ALLOWED:
         raise SystemExit(f"Refused: {path} is not inside an allowed root")
@@ -355,13 +360,11 @@ def check(path, references):
     root = next((r for r in (TRASH, BUILD) if real.is_relative_to(r)), None)
     if root is not None:
         item = root / real.relative_to(root).parts[0]
-        for marker in item.rglob(".git"):
+        for marker in pointers(item):
             if marker.is_symlink():
                 raise SystemExit(f"Refused: {marker} is a symbolic link")
-            if marker.is_dir():
-                continue
             try:
-                if marker.is_file():
+                if marker.is_relative_to(real) and marker.is_file():
                     data = marker.read_text(errors="replace").strip()
                     target = data.removeprefix("gitdir: ")
                     if target and data != target and (marker.parent / target).resolve().is_relative_to(real):
@@ -453,7 +456,7 @@ SLIM_FILE_BYTES = 8 << 20
 # summary.txt and commands.txt, and the board runner copies each image into its own queue entry.
 RECORD_SUFFIXES = frozenset({"", ".json", ".jsonl", ".log", ".txt", ".md", ".csv", ".tsv", ".out", ".err", ".diff", ".patch",
                              ".yaml", ".yml", ".toml"})
-STEP_LINE = re.compile(r"^(PASS|WARN|FAIL|SKIP) ([A-Za-z0-9_][A-Za-z0-9_.+-]*)", re.M)
+STEP_LINE = re.compile(r"^(PASS|WARN|FAIL|SKIP|INCOMPLETE|INCONCLUSIVE) ([A-Za-z0-9_][A-Za-z0-9_.+-]*)", re.M)
 RETENTION_FILE = "retention.json"
 # A record over this size at the top of a passing step's directory is kept gzip-compressed (the largest are manifests of 1 to 3 MiB).
 COMPRESS_BYTES = 1 << 20
@@ -538,13 +541,13 @@ def slim_directory(directory, apply=True):
             else:
                 doomed_files.append(path)
     tree_files = [Path(root) / name for tree in doomed_trees for root, _, names in os.walk(tree) for name in names]
-    linked = {str(path.relative_to(directory)): {"bytes": path.lstat().st_size, "sha256": sha256(path)}
-              for path in [*doomed_files, *tree_files] if not path.is_symlink() and linked_elf(path)}
     blocks = lambda paths: sum(p.lstat().st_blocks * 512 for p in paths)
     removed_bytes, removed_files = blocks(doomed_files) + blocks(tree_files), len(doomed_files) + len(tree_files)
     freed = removed_bytes + blocks(packed) + blocks(compressed)
     if not apply or not (doomed_files or doomed_trees or packed or compressed):
         return freed if not apply else 0
+    linked = {str(path.relative_to(directory)): {"bytes": path.lstat().st_size, "sha256": sha256(path)}
+              for path in [*doomed_files, *tree_files] if not path.is_symlink() and linked_elf(path)}
     for path in [*doomed_trees, *doomed_files]:
         try:
             remove(path)
@@ -599,34 +602,51 @@ def step_directory(gate, step):
     indexed-NAME evidence/indexed/NAME and check-NAME evidence/NAME; None for a step that writes none there (a build, a session)."""
     for prefix, parent in (("image-", "evidence/images"), ("indexed-", "evidence/indexed"), ("check-", "evidence")):
         if step.startswith(prefix) and len(step) > len(prefix):
-            return gate / parent / step[len(prefix):]
+            name = step[len(prefix):]
+            # A check name must never claim a shared container or another step's evidence.
+            if name in (".", "..") or (prefix == "check-" and name in ("images", "indexed", "sessions", "kept-builds")):
+                return None
+            if step != "indexed-os-image-sources":
+                return gate / parent / name
     return None
 
 
-def step_verdicts(gate):
-    """{step: verdict} from a gate's summary.txt; a step recorded twice keeps its worst verdict."""
-    summary = gate / "summary.txt"
-    text = summary.read_text(errors="replace") if summary.is_file() else ""
+def step_verdicts(text):
+    """A repeated step cannot erase an earlier failure or an inconclusive result."""
     verdicts = {}
     for verdict, step in STEP_LINE.findall(text):
-        if verdicts.get(step) not in ("FAIL", "SKIP"):
+        if verdicts.get(step) in (None, "PASS", "WARN"):
             verdicts[step] = verdict
     return verdicts
 
 
-def slim_gate(gate, references, apply=True):
-    """Slim the evidence directory of every step of a gate that passed (PASS or WARN) by its summary.txt; a failed or skipped step
-    keeps everything, and so does any evidence directory that no step names. Each directory obeys the rules of check().
-    Returns the bytes freed (or that would be)."""
-    targets = [d for step, verdict in sorted(step_verdicts(gate).items()) if verdict in ("PASS", "WARN")
-               for d in [step_directory(gate, step)] if d is not None and d.is_dir() and not d.is_symlink()]
+def slim_gate(gate, references, apply, pointers):
+    """A step owns its own build products. Only a completed gate can release shared QEMU configuration."""
+    summary = gate / "summary.txt"
+    if not summary.is_file() or summary.is_symlink():
+        return 0
+    text = summary.read_text(errors="replace")
+    shared = gate / "evidence/indexed/os-image-sources/build"
+    targets = [d for step, verdict in step_verdicts(text).items() if verdict in ("PASS", "WARN")
+               for d in [step_directory(gate, step)] if d is not None and d.is_dir()]
+    # Older gates append retention statistics after the final verdict. Keep configure.log and other siblings.
+    cache, files = shared / "CMakeCache.txt", shared / "CMakeFiles"
+    if (cache.is_file() and not cache.is_symlink() and files.is_dir() and not files.is_symlink()
+            and "PASS selected integration checks; unselected behavior is not revalidated" in text.splitlines()
+            and land.gate_passes(summary)):
+        targets.append(shared)
     total = 0
     for path in targets:
         try:
-            check(path, references)
+            check(path, references, pointers)
         except SystemExit:
             continue
-        total += slim_directory(path, apply)
+        if path == shared:
+            total += size(path)
+            if apply:
+                remove(path)
+        else:
+            total += slim_directory(path, apply)
     return total
 
 
@@ -653,8 +673,10 @@ def main():
     if args.mode == "slim-gates":
         gates = [run for directory in sorted(BUILD.glob("gate-*"))
                  for run in gate_runs(directory, "summary.txt")]
-        total = sum(slim_gate(g, references, args.apply) for g in gates)
-        print(f"{'Freed' if args.apply else 'Would free'} {total / 2**30:.1f} GiB in the passing steps of {len(gates)} gate directories"
+        # Repeated runs of a label are adjacent. Share the marker inventory, never a deletion decision.
+        pointers = functools.lru_cache(maxsize=1)(git_pointers)
+        total = sum(slim_gate(g, references, args.apply, pointers) for g in gates)
+        print(f"{'Freed' if args.apply else 'Estimated file footprint'} {total / 2**30:.1f} GiB across {len(gates)} gate directories"
               f"{'' if args.apply else ' (dry run; add --apply)'}")
         return
     seen = set()
