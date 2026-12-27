@@ -593,7 +593,14 @@ package or, for a slot-only update, on the card. The marker identifies the
 loader's layout support. Resume an interrupted monitor install with its
 full plan even if the marker survives.
 
-An install can carry 16 records. Each file, the slot and the monitor count
+A trial uses one slot record (kind 4) with the SHA-256 of the fallback
+header at byte 172. On every attempt the installer checks the live header
+and hashes each fallback extent without its padding. It refuses a write
+that shares an allocation unit with the fallback. A trial cannot carry
+files, a network or a monitor. The layout marker does not imply support
+for trials. The normal `--boot-once-slot` path rejects a pending plan.
+
+An ordinary install can carry 16 records. Each file, the slot and the monitor count
 as one apiece. A Wi-Fi network supplied separately has its own result.
 The installer hashes up to 2 MiB per buffer. The SD owner splits those
 requests into commands. Readback comparisons use 128 KiB chunks to stop

@@ -1422,6 +1422,10 @@ def boot_once_slot_cases(out):
         record=images.boot_once_slot(args)
         assert record['slot']=='A' and record['generation']==3 and record['extents_sha256']==real_card.extents_sha256(held)
         assert record['payload_bytes']==len(b'flat runtime')+len(b'asset') and 'runtime_sha256' not in record,record
+        write(fallback={'slot':'B','generation':2})
+        try:images.boot_once_slot(args)
+        except ValueError as error:assert 'pending trial' in str(error),error
+        else:raise AssertionError('An ordinary card boot cannot request a trial')
         # Any extent that differs, is missing, is added or sits in another order is another image.
         other=lambda data:[dict(held[0],data=data),held[1]]
         for name,wrong in (('digest',other(b'another one')),('load',[held[0],dict(held[1],load=0x41e00000)]),

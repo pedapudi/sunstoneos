@@ -605,6 +605,7 @@ def boot_once_slot(args):
     extents = manifest.get('extents') if isinstance(manifest, dict) else None
     require(isinstance(extents, list) and extents and manifest.get('kind', 'a733-boot-slot-plan') == 'a733-boot-slot-plan',
             'The boot-once slot manifest has no boot slot extents.')
+    require('fallback' not in manifest, 'A normal card boot cannot select a pending trial.')
     card = load('boot_once_runtime', ROOT/'apps/os/card.py')
     expected = card.slot_extents(args.image)
     wanted = [(e['kind'], e['load'], len(e['data']), hashlib.sha256(e['data']).hexdigest()) for e in expected]

@@ -510,7 +510,7 @@ def install_input(files=None, plan=None, card_image=None):
         slots = module('install_slots', 'tools/boot-slots.py')
         headers = slots.header_sectors(unit)
         target_headers = (headers['A'], headers['B'], MONITOR_HEADER)
-        writes = {}
+        writes, previous = {}, {}
         with open(card_image, 'rb') as card:
             def found(first, count):
                 card.seek(first * 512)
@@ -519,9 +519,15 @@ def install_input(files=None, plan=None, card_image=None):
             for w in record['writes']:
                 data = (plan / w['file']).read_bytes()
                 require(len(data) == w['sectors'] * 512 and sha(data) == w['sha256'], 'Plan file %s differs from its plan.' % w['file'])
-                require(sha(found(w['first_sector'], w['sectors'])) == w['previous_sha256'],
+                before = found(w['first_sector'], w['sectors'])
+                require(sha(before) == w['previous_sha256'],
                         'The card image is not the one the plan was made on (%s).' % w['name'])
                 require(w['name'] not in writes, 'The plan writes %s twice.' % w['name'])
+                # Bind every record to the bytes just checked, even if the working image changes later.
+                if w['name'] == 'monitor-package':
+                    previous['monitor'] = hashlib.sha256(memoryview(before)[512:]).digest(), hashlib.sha256(before[:512]).digest()
+                else:
+                    previous[w['name']] = bytes.fromhex(w['previous_sha256'])
                 writes[w['name']] = (w['first_sector'], data)
             require(set(writes) <= {'payload', 'header', 'boot0', 'monitor-package'}, 'Unknown plan writes: %s' % sorted(writes))
             boot = []
@@ -560,10 +566,12 @@ def install_input(files=None, plan=None, card_image=None):
                 slots.check_monitor(found(MONITOR_HEADER, 3), unit)
             for what, target, first, payload, header in boot:
                 sectors = len(payload) // 512
+                old_payload, old_header = (previous['monitor'] if target == MONITOR_TARGET
+                                           else (previous['payload'], previous['header']))
                 kind = INSTALL_TRIAL if fallback else INSTALL_BOOT
                 head = (INSTALL_MAGIC + struct.pack('<IIQQQ', kind, target, len(payload) + 512, first, sectors) +
-                        hashlib.sha256(payload).digest() + hashlib.sha256(found(first, sectors)).digest() +
-                        hashlib.sha256(header).digest() + hashlib.sha256(found(target_headers[target], 1)).digest() +
+                        hashlib.sha256(payload).digest() + old_payload +
+                        hashlib.sha256(header).digest() + old_header +
                         struct.pack('<I', unit) + fallback)
                 out += head.ljust(512, b'\0') + payload + header
                 summary.append((what, len(payload) + 512, sha(payload + header)))
