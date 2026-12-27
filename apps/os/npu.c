@@ -595,7 +595,17 @@ int os_npu_open(void)
     canary_prepare();
 #endif
     if(call(NPU_SERVICE_OPEN,0,1000000)!=1)return -1;
-    npu.opened=1;return 1;
+    npu.opened=1;
+    if(atomic_load(&npu.restart)==RESTART_NONE){
+        /* The client can serve requests only after its first OPEN reply.
+         * A synchronous restart keeps the original mailbox and catalogue. */
+        if(os_npu_stopping())os_service_absent(OS_SERVICE_NPU);
+        else {
+            if(!os_npu_sdk_bind(&RT)||(os_npu_queued()&&!os_npu_queue_sdk_bind()))return -1;
+            os_service_ready(OS_SERVICE_NPU);
+        }
+    }
+    return 1;
 }
 /* What taking the application's graphs cost, for the runner to copy out of image RAM: the number of graphs, the bytes copied,
  * and the microseconds in the copy, the container decode and the layout, summed over the graphs. Graphs copied out of the
@@ -847,7 +857,7 @@ static void bootstrap(void *unused)
             enum npu_service_result activated=npu_service_activate(&RT.service);
             if(activated==NPU_SERVICE_OK) {
                 atomic_store_explicit(&perf_ready,1,memory_order_release);
-                atomic_store_explicit(&npu.active,1,memory_order_release);os_service_ready(OS_SERVICE_NPU);
+                atomic_store_explicit(&npu.active,1,memory_order_release);
                 xTaskNotifyGive(npu.client);
                 for(;;) {
                     /* Open: wait for the CLOSE, stop locally, then wait for a restart (stopped_wait) and open again. */
@@ -909,12 +919,6 @@ unsigned os_npu_links(void){const struct ss_npu_config *c=declaration();return c
 unsigned os_npu_sequences(void){const struct ss_npu_config *c=declaration();return c?c->sequences:0;}
 /* The declaration selects the queue (more than one job in flight). */
 int os_npu_queued(void){const struct ss_npu_config *c=declaration();return c&&ss_npu_config_queued(c);}
-/* The queue adapter's tables are carved into the object that os_npu_queue_sdk_bind binds, so the bind comes first. The
- * host check of the open path runs this same function. */
-int os_npu_queue_prepare(struct npu_runtime *rt)
-{
-    return os_npu_queue_sdk_bind()&&os_npu_queue_tables(rt);
-}
 const unsigned os_npu_client_model=0;
 /* The device state, zeroed, from the ledger: kernel memory that EL1 alone reaches (apps/os/owner-memory.h). The
  * runtime's service reads and writes its signal words in the image from here on. */
@@ -932,7 +936,6 @@ static int device_take(void)
  * fails the open and leaves the board live. */
 __attribute__((noinline)) static int construct(void)
 {
-    extern int os_npu_sdk_bind(const struct npu_runtime *);
     extern int os_npu_diagnostic_bind(struct npu_runtime *) __attribute__((weak));
     const struct ss_npu_config *const g=declaration();
     if(!g||npu.attempted)return REFUSE(0x800);
@@ -1058,15 +1061,14 @@ __attribute__((noinline)) static int construct(void)
     }
     if(!npu_runtime_trim_parent(&RT)){(void)REFUSE(0x805);goto out;}
     /* The queue's tables are in the reservation: the application's queue open finds its ring sized for the declaration. */
-    if(queued&&!os_npu_queue_prepare(&RT)){(void)REFUSE((uint32_t)NPU_DECLARATION_MEMORY);goto out;}
+    if(queued&&!os_npu_queue_tables(&RT)){(void)REFUSE((uint32_t)NPU_DECLARATION_MEMORY);goto out;}
     os_npu_register_record=sealed_record;
     (void)clock_now(&finish_end);
     const struct npu_runtime_prepare_parts *pt=&RT.parts;
     os_npu_prepare_record=(struct os_npu_prepare_record){sealed_record.graphs,sealed_record.bytes,sealed_record.copy_us,
         reserve_end-reserve_begin,pt->decode_us,pt->layout_us,pt->carve_us,pt->place_us,pt->fill_us,pt->native_us,
         finish_end-prepare_end,finish_end-total_begin,cycles_now()-cycles_begin,ticks_now()-ticks_begin,sctlr_now(),midr_now()};
-    /* The application's mailbox and the runtime behind it. */
-    if(!ss_npu_service_bind_event(sdk_notify,NULL)||!os_npu_sdk_bind(&RT)){(void)REFUSE(0x821);goto out;}
+    if(!ss_npu_service_bind_event(sdk_notify,NULL)){(void)REFUSE(0x821);goto out;}
     /* The NPU runs until it is stopped: its end is the OS's (OS_NO_DEADLINE_US) less the 10 ms that the other owners
      * keep, and a stop's deadline is the second end (end()), read by wait_limit(), capped() and watch(). The thermal
      * gate and the health window still bound every request. */
@@ -1114,6 +1116,7 @@ int ss_npu_open(const struct ss_npu_config *config)
         /* The NPU is one device with one reservation: a second declaration that differs finds it busy. */
         if(state!=2||memcmp(&declared,config,sizeof(declared)))return -1;
     }
+    if(ss_npu_config_queued(config)&&atomic_load_explicit(&npu.closed,memory_order_acquire))return -1;
     return os_service_open(OS_SERVICE_NPU);
 }
 /* At boot, in every image: the stop step, the startup's power-domain row and the two tasks, which wait for the open. No

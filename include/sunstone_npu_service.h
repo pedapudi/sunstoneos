@@ -3,10 +3,11 @@
 #include "sunstone_app.h"
 #include <stddef.h>
 #include <stdint.h>
-/* OS task only. Bind once before applications start; callbacks execute only
+/* OS task only. Bind once the owner is ready. Callbacks execute only
  * in the service task that calls step. A negative callback result permanently
  * retains the mailbox and its buffers. */
 struct ss_npu_backend {
+    /* A resident queue owns execution when run is NULL. Its close is final. */
     int (*run)(unsigned,const void *,size_t,void *,size_t,uint64_t);
     int (*close)(void);
     /* Immutable for the boot: the models the backend links, which a test backend may name. A backend that links none
@@ -41,5 +42,7 @@ int ss_npu_service_step(void);
 int ss_npu_service_retire(void);
 /* The owner: 1 once retired. */
 int ss_npu_service_retired(void);
+/* The owner closes the mailbox before acknowledging the resident queue's final close. */
+void ss_npu_service_queue_closed(void);
 void ss_npu_service_fail(void);
 #endif

@@ -48,7 +48,7 @@ static int terminated(const char *name,size_t bytes)
 {for(size_t i=0;i<bytes;++i)if(!name[i])return 1;return 0;}
 int ss_npu_service_bind(const struct ss_npu_backend *backend)
 {
-    if(!backend||!backend->run||!backend->close||atomic_load(&box.state)!=UNBOUND)return 0;
+    if(!backend||!backend->close||atomic_load(&box.state)!=UNBOUND)return 0;
     /* Linked models are optional (the OS image links none); a backend without them describes every model through info. */
     if(backend->count&&!backend->models&&!backend->info)return 0;
     if(!backend->count&&!backend->info&&!box.register_graph)return 0;
@@ -88,7 +88,7 @@ int ss_npu_model_find(const char *name,unsigned *index)
 {
     if(!name||!index)return 0;
     unsigned count=ss_npu_model_count();
-    for(unsigned i=0;box.backend.models&&i<count&&i<box.backend.count;++i)if(!strcmp(name,box.backend.models[i].name)){*index=i;return 1;}
+    for(unsigned i=0;i<count&&box.backend.models&&i<box.backend.count;++i)if(!strcmp(name,box.backend.models[i].name)){*index=i;return 1;}
     return 0;
 }
 int ss_npu_service_bind_fault(void (*describe)(struct ss_npu_fault_info *))
@@ -110,7 +110,7 @@ int ss_npu_run(unsigned model,const void *input,size_t input_bytes,
                void *output,size_t output_bytes,uint64_t timeout_us)
 {
     unsigned state=atomic_load_explicit(&box.state,memory_order_acquire);
-    if(state==UNBOUND||state==FAILED||state==RETIRED)return -1;
+    if(state==UNBOUND||state==FAILED||state==RETIRED||!box.backend.run)return -1;
     if(!input||!output||!input_bytes||!output_bytes||input_bytes>SS_NPU_MAX_TENSOR_BYTES||
        output_bytes>SS_NPU_MAX_TENSOR_BYTES||!timeout_us)return -1;
     if(open_state(state)) {
@@ -177,6 +177,11 @@ int ss_npu_close(void)
     int result=box.result;
     return transition(DONE,result==1?CLOSED:FAILED)?result:-1;
 }
+void ss_npu_service_queue_closed(void)
+{
+    /* A racing request keeps its buffers held if the owner cannot serve it. */
+    if(!transition(IDLE,RETIRED))ss_npu_service_fail();
+}
 int ss_npu_service_retire(void)
 {
     if(!transition(CLOSED,RETIRED))return atomic_load_explicit(&box.state,memory_order_acquire)==RETIRED;
@@ -205,6 +210,7 @@ int ss_npu_service_step(void)
     box.result=result==1?1:result==2?-3:-2;
     if(result==2){memset(&box.fault,0,sizeof(box.fault));if(box.describe_fault)box.describe_fault(&box.fault);box.fault_valid=1;}
     unsigned expected=state;
-    if(!atomic_compare_exchange_strong_explicit(&box.state,&expected,DONE,memory_order_release,memory_order_relaxed))return -1;
+    const unsigned next=state==CLOSE&&result==1&&!box.backend.run?RETIRED:DONE;
+    if(!atomic_compare_exchange_strong_explicit(&box.state,&expected,next,memory_order_release,memory_order_relaxed))return -1;
     return 1;
 }

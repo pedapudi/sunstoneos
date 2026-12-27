@@ -124,7 +124,7 @@ enum a733_npu_platform_result npu_runtime_stop_poll(struct npu_runtime *r)
 uint32_t a733_npu_startup_wait_ticks(struct a733_npu_startup *s)
 {(void)s;abort();}
 /* The service table (apps/os/services.c): the application has opened the NPU, so the bootstrap's wait for the open
- * returns at once. The bootstrap publishes the open's result. */
+ * returns at once. Only the client can publish a successful open. */
 static unsigned service_ready,service_absent;
 void os_service_await(enum os_service s){assert(s==OS_SERVICE_NPU);}
 void os_service_ready(enum os_service s){assert(s==OS_SERVICE_NPU);++service_ready;}
@@ -199,7 +199,7 @@ int main(int argc,char **argv)
         }
         /* An NPU fault is the NPU's "no device" (apps/os/npu.c fail_at): recorded, the service absent, no board failure. */
         assert(!board_failures&&atomic_load(&os_npu_first_failure.ready)==2);
-        assert(service_absent==1&&service_ready==(mode==13));
+        assert(service_absent==1&&!service_ready);
         unsigned op=mode==13?NPU_SERVICE_CLOSE:NPU_SERVICE_OPEN;
         assert(os_npu_first_failure.operation==op);
         assert(os_npu_first_failure.observed==(mode==12?NPU_SERVICE_DENIED:A733_NPU_PLATFORM_RETAINED));

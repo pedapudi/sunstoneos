@@ -8,6 +8,7 @@
 #include "a733_npu_idle.h"
 #include "a733_npu_irq.h"
 #include "sunstone_npu_queue_service.h"
+#include "sunstone_npu_service.h"
 #include "aarch64_device_memory.h"
 #include "a733_mapping_check.h"
 #include "sunstone_crumb.h"
@@ -64,7 +65,7 @@ int os_npu_queue_prepare_edges(struct npu_runtime *rt)
     edges_prepared=1;return 1;
 }
 static struct ss_npu_queue ring;
-/* The queue's tables, taken at start (before the scheduler). The ring's handles, groups and requested-edge slots are in the pool,
+/* The open prepares these tables before exposing the ring. Its handles, groups and requested-edge slots are in the pool,
  * where EL0 reads and writes them by design. The edge tables and the command records are what EL1 trusts: they come from the
  * metadata allocator, where no EL0 mapping reaches. 0 when either block is too small for the declaration. */
 int os_npu_queue_tables(struct npu_runtime *rt)
@@ -301,6 +302,7 @@ static int close_queue(void *unused)
     CPU_WRITE_SCTLR(original_sctlr);
     os_npu_queue_end();
     if(os_npu_close()!=1)return -1;
+    ss_npu_service_queue_closed();
     closed=1;return 1;
 }
 /* Join resident handles into the next sequence (ss_npu_queue_register_sequence), in the owner task before the direct queue's
