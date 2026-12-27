@@ -209,20 +209,15 @@ def case_timing_lock(home):
         for process in (one, two, worker):
             if process:
                 process.end()
-    serial = set(('cpu-pmu-smp.py',))
-    for name, script in (('check-soak8', None),
-                         ('indexed-smp-ticket-lock', 'smp-ticket-lock.py'), ('indexed-cpu-pmu-smp', 'cpu-pmu-smp.py')):
-        assert gate_slots.is_timing_step(CONFIG, name, script, serial), name + ' is a wall-time step'
-    assert not gate_slots.is_timing_step(CONFIG, 'indexed-memory-layout', 'memory-layout.py', serial)
-    # The yield models' wake bound is a critical path in instructions (tools/qemu-critical-path.c), the same in every run whatever the
-    # host load, so the sweep and the linked models run beside other work: they hold no timing lock.
-    assert not gate_slots.is_timing_step(CONFIG, 'image-scheduler-control-linked', 'scheduler-control-linked.py', serial)
-    for script in CONFIG['timing_checks']:
-        assert (ROOT / 'checks' / script).is_file(), script + ' is listed as a timing check but is not in checks/'
     spec = importlib.util.spec_from_file_location('check_index', ROOT / 'checks/check-index.py')
     index = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(index)
-    assert set(index.SERIAL_CHECKS) <= gate_slots.timing_scripts(CONFIG, index.SERIAL_CHECKS)
+    serial = index.SERIAL_CHECKS
+    assert gate_slots.is_timing_step('check-soak8', None, serial)
+    for script in ('cpu-pmu-smp.py', 'latency-npu.py', 'gpu-conformance.py', 'board-runner.py'):
+        assert gate_slots.is_timing_step('indexed-' + Path(script).stem, script, serial), script
+    for script in ('scheduler-control-linked.py', 'smp-ticket-lock.py', 'tick-footprint-budget.py', 'land.py', 'submit-wait.py'):
+        assert not gate_slots.is_timing_step('image-' + Path(script).stem, script, serial), script
 
 
 def case_landing_jump(home):

@@ -500,11 +500,13 @@ def main(argv=None):
     # --check can also name an indexed check with its own declared gate runs.
     explicit = [] if args.full else [Path(name).stem for name in dict.fromkeys(args.check)
                                       if name not in CORE_CHECKS and (source / 'checks' / (Path(name).stem + '.py')).is_file()]
+    prose, serial = {}, set()
     if args.full or args.affected or args.changed or explicit:
         try:
             spec = importlib.util.spec_from_file_location('affected', source / 'checks/affected.py')
             selector = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(selector)
+            prose, serial = selector.indexer.PROSE_CHECKS, selector.indexer.SERIAL_CHECKS
             if args.full:
                 index = selector.indexer.generate()
                 indexed = [{'check': name, 'output': bool(output_option(entry)), 'output_option': output_option(entry)}
@@ -563,19 +565,6 @@ def main(argv=None):
                         variants.append(image)
                     elif image not in VARIANTS and image not in inputs['images']:
                         parser.error('%s names the unknown image %s' % (name, image))
-    # Prose-only and timing-sensitive checks come from the check index.
-    prose, serial = {}, set()
-    try:
-        if args.full or args.affected or args.changed:
-            module = selector.indexer
-        else:
-            spec = importlib.util.spec_from_file_location('affected', source / 'checks/affected.py')
-            module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(module)
-            module = module.indexer
-        prose, serial = dict(getattr(module, 'PROSE_CHECKS', {})), set(getattr(module, 'SERIAL_CHECKS', ()))
-    except Exception:
-        pass
     paths = list(args.application)
     paths += [p for p in os.environ.get('SUNSTONE_EXTERNAL_APPLICATIONS', '').split(';') if p]
     try:
@@ -778,7 +767,7 @@ def main(argv=None):
 
     def timing(name, script):
         """A step whose result depends on wall time: it runs alone in its gate and holds the host's timing lock."""
-        return gate_slots.is_timing_step(slot_config, name, script, serial)
+        return gate_slots.is_timing_step(name, script, serial)
 
     def skip(name, reason):
         results[name] = 'SKIP'
@@ -1051,21 +1040,21 @@ def main(argv=None):
             places = {'build': application_builds[name], 'cache': cache, 'qemu': qemu, 'evidence': evidence,
                       'application': configured[name]['root']}
             commands[check] = [value.format(**places) for value in configured[name]['checks'][check][1]]
-        # Each task names the build steps it needs. QEMU checks run one at a time.
+        # Each task names the build steps it needs. Only timing-sensitive models need a quiet host.
         for check in checks:
             command = commands[check]
             needs = ['central-build'] if check in DEPENDENCIES else (
                 [application_checks[check] + '-build'] if check in application_checks else [])
             script = Path(command[0]).name if Path(command[0]).parent == Path('checks') else None
             tasks.append({'name': 'check-' + check, 'command': [python, *command], 'script': script, 'needs': needs,
-                          'serial': check in DEPENDENCIES or check in application_checks or script in serial or timing('check-' + check, script)})
+                          'serial': check in DEPENDENCIES or check in application_checks or timing('check-' + check, script)})
         for check in indexed:
             command = [python, 'checks/' + check['check']]
             option = output_option(check)
             if option:
                 command += ([option] if option.startswith('-') else []) + [evidence / 'indexed' / Path(check['check']).stem]
             tasks.append({'name': 'indexed-' + Path(check['check']).stem, 'command': command, 'script': check['check'],
-                          'needs': [], 'serial': check['check'] in serial or timing('indexed-' + Path(check['check']).stem, check['check'])})
+                          'needs': [], 'serial': timing('indexed-' + Path(check['check']).stem, check['check'])})
 
         for check in classified['supplied']:
             for number, run_ in enumerate(inputs['checks'][check]['runs']):
@@ -1076,7 +1065,7 @@ def main(argv=None):
                          image_step(image) + '-build'
                          for kind, image in placeholders(run_['args'])]
                 tasks.append({'name': 'image-' + stem, 'command': command, 'script': check,
-                              'needs': list(dict.fromkeys(needs)), 'serial': check in serial or timing('image-' + stem, check)})
+                              'needs': list(dict.fromkeys(needs)), 'serial': timing('image-' + stem, check)})
 
         def start(task):
             missing = [need for need in task['needs'] if results.get(need) != 'PASS']

@@ -205,13 +205,13 @@ reserving 3 cores, 32 GB RAM and CPU 23 for the board's xHCI IRQ). Worker gates
 passing `--jobs` above their slot share are refused. Landing gates
 (`--priority landing`) preempt waiting workers and may use reserved slot 0.
 
-Wall-time-sensitive steps (`timing_steps`, `timing_checks` and `SERIAL_CHECKS`,
-including `check-soak8`, `smp-ticket-lock.py`, `tick-footprint-budget.py`,
-`gpu-conformance.py`, `land.py`, `board-runner.py`, `submit-wait.py` and
-`latency-npu.py`) acquire exclusive `~/.cache/sunstoneos/gate-timing.lock` via
-`~/.cache/sunstoneos/gate-timing-queue/` (landings first, then FIFO).
-Deterministic instruction- or virtual-clock checks (`cpu-npu-concurrency.py`,
-`scheduler-control-linked.py`) need no timing lock (`checks/gate-slots.py`).
+The kernel soak and the time-sensitive checks in [the check index](../checks/check-index.py)
+take the exclusive timing lock after the parallel batch. These include the
+NPU latency model, CPU performance counters, GPU conformance and the board
+runner’s short process deadlines. Keep this list separate from the measured
+timeouts shared by the test harness. A change to scheduling should not
+invalidate every model’s inputs. Tests of event order and instruction counts
+run in parallel, even when they have a timeout to detect hangs.
 
 ## Match coverage to the change
 

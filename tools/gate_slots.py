@@ -11,7 +11,7 @@ and then oldest first, and gives each ticket in turn the first free slot it may 
 it one. A landing may use any slot and prefers slot 0, which workers never use (config: landing_reserved_slots), so a landing
 never waits behind workers and jumps a worker that has waited longer for a slot both may use.
 
-The steps whose result depends on wall time (config: timing_checks, timing_steps) hold the exclusive CACHE/gate-timing.lock while
+The steps whose result depends on wall time (checks/check-index.py and the kernel soak) hold the exclusive CACHE/gate-timing.lock while
 they run, so no two gates run such a step at once. Other work of other gates still runs beside them. Its waiters queue the same
 way (CACHE/gate-timing-queue), so a landing takes the timing lock when the step that holds it ends, ahead of waiting workers.
 """
@@ -83,12 +83,8 @@ def reserved_slots(config, slots):
     return min(config['landing_reserved_slots'], slots - 1)
 
 
-def timing_scripts(config, serial=()):
-    return frozenset(config['timing_checks']) | frozenset(serial)
-
-
-def is_timing_step(config, name, script, serial=()):
-    return (script in timing_scripts(config, serial)) or name in config['timing_steps']
+def is_timing_step(name, script, serial):
+    return name == 'check-soak8' or script in serial
 
 
 def _open(path):

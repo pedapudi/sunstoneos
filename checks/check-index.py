@@ -18,7 +18,7 @@ build output, and no required argument other than a new output path.
 
 A few checks match the device-access scan by text but open no device; HOST_ONLY lists
 them. PROSE_CHECKS marks checks whose failure may be documentation prose alone, and
-SERIAL_CHECKS marks pure-host checks that the gate runs one at a time.
+SERIAL_CHECKS marks checks that depend on host timing and run under the timing lock.
 
 A check covers the files it uses, as far as its text shows them (covered): the paths that its code names, the checks/
 scripts and modules it uses and what their code names, the files that a tool it uses reads, every #include reached from
@@ -105,9 +105,9 @@ def output_arguments(option, directory):
 PROSE_CHECKS = {
     'docs-links.py': True,
 }
-# Pure-host checks that run QEMU or time a result. The gate runs them one at a time,
-# after the parallel group, so that other checks do not distort their deadlines.
-SERIAL_CHECKS = frozenset({'cpu-pmu-smp.py'})
+# Only measured wall time or a short real process deadline needs the host timing lock.
+# A hang backstop on an instruction-counted model does not.
+SERIAL_CHECKS = frozenset({'cpu-pmu-smp.py', 'gpu-conformance.py', 'board-runner.py', 'latency-npu.py'})
 # Top-level ~/.cache/sunstoneos area named by a path literal or by a CACHE/cache variable.
 CACHE_AREA = re.compile(r"""(?:\.cache/sunstoneos['"]?\s*/\s*['"]?|\b(?i:cache)\s*/\s*['"])([a-z][a-z0-9-]*)""")
 SIBLING = re.compile(r"""with_name\(\s*['"]([\w.-]+\.py)['"]|['"]checks/([\w.-]+\.py)['"]""")

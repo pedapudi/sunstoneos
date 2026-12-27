@@ -64,7 +64,10 @@ def run(args):
         text = ('full gate FAILED on %s (%s; read %s)\nfailing steps: %s\nthe first bad commit is in %s\n'
                 % (tip[:8], label, summary, ', '.join(record['failing']) or 'none named; the gate did not finish',
                    '%s..%s' % (last_pass[:8], tip[:8]) if last_pass else 'the whole history'))
-    (cache / 'full-gate.txt').write_text(text)
+    # The full-gate lock serializes writers. Status readers need only an atomic snapshot.
+    report = cache / 'full-gate.tmp'
+    report.write_text(text)
+    report.replace(cache / 'full-gate.txt')
     print(text, end='')
     return 0 if passed else 1
 

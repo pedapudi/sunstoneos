@@ -58,6 +58,12 @@ Workers test the behavior they changed and hand off a committed branch without
 merging `main` or running an early gate. The coordinator runs `tools/land.py`
 to check the combined merge once.
 
+If the lander exited while its gate kept running, wait for the final verdict.
+Repeat the landing with `--resume-gate LABEL` for a passed selected gate.
+The tool recomputes the selection and checks the checkout, commit, tree,
+base, arguments and complete verdict. It runs the registry and link checks
+again. If anything changed, omit the option for a fresh run.
+
 ### Optional early gate
 
 When an early integration check informs design or debugging, pick a recent

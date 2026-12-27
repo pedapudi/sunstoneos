@@ -402,7 +402,7 @@ def validation_totals(cache, labels):
             seconds = re.search(r'^steps: .*; (\d+) s$', summary, re.M)
             reuse = directory / 'reused-host.json'
             reused = len(json.loads(reuse.read_text())['checks']) if reuse.exists() else 0
-            if not seconds or not steps:
+            if not seconds or (not steps and '\nCACHED ' not in summary):
                 raise ValueError
         except (OSError, IndexError, ValueError, KeyError, TypeError):
             totals.setdefault('missing', []).append(label)
@@ -421,11 +421,29 @@ def validation_totals(cache, labels):
             totals[key] = totals[key] + int(value) if value and totals[key] is not None else None
     if 'missing' in totals:
         print('missing gate measurements for ' + ', '.join(totals['missing']))
-    print(('validation over %d attempts, ' % len(labels)) +
+    print(('validation over %d attempt%s, ' % (len(labels), '' if len(labels) == 1 else 's')) +
           ('{seconds} s, {steps} executed steps ({repeated_steps} repeated, {repeated_passes} previously passed), '
            '{reused_host_checks} host checks reused, {cached_images} cached images, {cached_configures} cached configurations, '
            '{write_bytes} write bytes, {cancelled_write_bytes} cancelled write bytes').format(**totals))
     return totals
+
+
+def completed_gate(output, tree, tip, base, scope):
+    """An interrupted landing can finish only with the exact gate the current selection requires."""
+    summary = output / 'summary.txt'
+    try:
+        record = json.loads((output / 'gate-record.json').read_text())
+        lines = summary.read_text().splitlines()
+        argv = shlex.split(next(line.removeprefix('selection: ') for line in lines if line.startswith('selection: ')))
+        return (gate_passes(summary) and lines[-1].startswith('PASS selected integration checks')
+                and ('PASS os-sup-build' in lines or any(line.startswith('CACHED os-sup:') for line in lines))
+                and 'revision: ' + tip in lines
+                and record['tree'] == out(tree, 'rev-parse', tip + '^{tree}') and record['base'] == base
+                and record['scope'] == 'selected' and '--only' in scope
+                and isinstance(record['checks'], dict) and sorted(record['checks']) == scope[scope.index('--only') + 1:]
+                and argv[:3] == [str(tree), output.name[5:], '--reason'] and argv[4:] == ['--keep-going', *scope])
+    except (OSError, ValueError, TypeError, KeyError, StopIteration):
+        return False
 
 
 def verify(args, worktree, branch, base, tip, names, label, protected):
@@ -478,6 +496,14 @@ def verify(args, worktree, branch, base, tip, names, label, protected):
         scope = ['--changed', *paths, '--record-base', base, '--only', *sorted(checks)]
         print('%d checks remain after comparison with %d recorded trees (closest: gate %s); they run with the OS baseline'
               % (len(checks), len(records), name))
+    if args.resume_gate:
+        previous = args.resume_gate
+        if (receipt or not re.fullmatch(r'land-[\w.-]+', previous)
+                or not completed_gate(args.cache / 'build' / ('gate-' + previous), tree, tip, base, scope)):
+            raise Refused('cannot resume: no complete passing gate matches this revision and selection')
+        run_step('checks/gate-inputs.py', registry, tree)
+        print('resuming interrupted landing from ' + previous)
+        return previous, validation_totals(args.cache, [*history, previous])
     # The gate starts beside the registry check, which refuses in seconds what the gate would refuse at its
     # end. If the registry check refuses, the gate is stopped by its own process group.
     command = commands[0] + [str(tree), label, '--reason', args.reason, '--keep-going', *scope]
@@ -586,6 +612,8 @@ def main(argv=None):
     parser.add_argument('worktree', type=Path)
     parser.add_argument('--reason', required=True)
     parser.add_argument('--approved-by')
+    parser.add_argument('--resume-gate', metavar='LABEL',
+                        help='finish an interrupted landing whose selected gate passed with the exact same inputs')
     parser.add_argument('--restores', action='append', default=[], metavar='PATH',
                         help='a file whose older version this landing deliberately restores; repeat for each')
     parser.add_argument('--wait', type=float, default=0, help='seconds to wait for the lock (default: refuse at once)')
@@ -605,6 +633,8 @@ def main(argv=None):
     parser.add_argument('--registry-command', default=os.environ.get('LAND_REGISTRY_COMMAND'))
     parser.add_argument('--affected-command', default=os.environ.get('LAND_AFFECTED_COMMAND'))
     args = parser.parse_args(argv)
+    if args.resume_gate and any((args.gate_command, args.affected_command, args.registry_command, args.links_command)):
+        parser.error('--resume-gate requires the default validation commands')
     try:
         host_space.preflight(args.cache / 'build')
         host_space.use_disk_tmp(args.cache / 'build')       # the gate, its compilers and the evidence tools inherit TMPDIR

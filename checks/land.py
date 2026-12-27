@@ -127,9 +127,13 @@ class Fixture:
         (root / 'gate.py').write_text(GATE)
         (root / 'affected.py').write_text(AFFECTED)
         # The marker is written to a temporary name and renamed, so a reader that sees it also sees its whole content.
-        (root / 'full.py').write_text('import os, sys\nfrom pathlib import Path\ncache = Path(sys.argv[sys.argv.index("--cache") + 1])\n'
+        (root / 'full.py').write_text('import os, sys, time\nfrom pathlib import Path\ncache = Path(sys.argv[sys.argv.index("--cache") + 1])\n'
                                       '(cache / "full-started.tmp").write_text(" ".join(sys.argv[1:]))\n'
-                                      'os.replace(cache / "full-started.tmp", cache / "full-started")\n')
+                                      'os.replace(cache / "full-started.tmp", cache / "full-started")\n'
+                                      'for _ in range(600):\n'
+                                      '    if (cache / "release-full").exists(): break\n'
+                                      '    time.sleep(.05)\n'
+                                      'else: (cache / "full-blocked").touch()\n')
         self.origin = root / 'origin.git'
         git(root, 'init', '-q', '--bare', str(self.origin))
         self.main = root / 'main'
@@ -521,6 +525,17 @@ def verify_reuse_records(fx):
     def retry(cache=fx.cache, protected=(), commands=last['commands'], revision=tip):
         return land.retry_passes(cache, fx.main, last, revision, protected, commands)
 
+    cached = cache / 'build/gate-cached'
+    cached.mkdir(parents=True)
+    (cached / 'summary.txt').write_text('revision: ' + tip + f'\nselection: {fx.main} cached --reason test --keep-going --only one.py\n'
+        'CACHED os-sup: intact\nsteps: 1 passed; 0 s\nPASS selected integration checks\n')
+    (cached / 'timing.txt').write_text('')
+    assert land.validation_totals(cache, ['cached'])['cached_images'] == 1
+    (cached / 'gate-record.json').write_text(json.dumps(dict(tree=tree, base=tip, scope='selected', checks={'one.py': []})))
+    scope = ['--only', 'one.py']
+    assert land.completed_gate(cached, fx.main, tip, tip, scope)
+    assert not land.completed_gate(cached, fx.main, tip, tip, scope + ['two.py'])
+    assert not land.completed_gate(cached, fx.main, tip, 'other', scope)
     assert retry()
     assert not retry(cache=cache), 'missing host passes'
     assert not retry(commands=[['other-gate.py']]), 'changed gate command'
@@ -707,10 +722,10 @@ def background_full_gate(fx):
     passed('a default code landing does not start the full suite')
     w = fx.worker('full-start')
     commit(w, 'full-start.txt', 'x\n', 'code')
-    start = time.monotonic()
-    result = fx.land(w, '--full-gate', full_gate='%s %s' % (sys.executable, fx.root / 'full.py'))
+    result = fx.land(w, '--full-gate')
+    (fx.cache / 'release-full').touch()
     assert result.returncode == 0, result.stderr
-    assert time.monotonic() - start < 5, 'the landing waited for the full suite'
+    assert not (fx.cache / 'full-blocked').exists(), 'the landing waited for the full suite'
     for _ in range(100):
         if (fx.cache / 'full-started').exists():
             break
