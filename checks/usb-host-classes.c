@@ -256,7 +256,11 @@ static int described(struct dev *d,unsigned dci,unsigned type,unsigned packet,un
     }
     return 0;
 }
-static int reachable(const struct dev *d){for(;d;d=d->parent)if(!d->present)return 0;return 1;}
+static int reachable(const struct dev *d)
+{
+    for(;d;d=d->parent)if(!d->present||(d->parent&&!(d->parent->status[d->port]&2)))return 0;
+    return 1;
+}
 static unsigned halt_during_stop;
 static void command(const uint8_t *t,uint64_t pointer)
 {
@@ -1262,9 +1266,25 @@ int main(int argc,char **argv)
                 for(unsigned i=0;i<30000&&first->slot;++i)assert(poll()>=0);
                 assert(!first->slot);
                 unplug_child(root,9);given_up();replug_child(root,9);until_mounted();assert(last->configured);
+            }else{
+                /* The hub disabled port 1 without a disconnect. Port 9 must still
+                 * deliver input during the debounce delay for port 1. */
+                unsigned slot=first->slot;
+                root->status[1]&=~2u;root->change[1]=2;
+                for(unsigned i=0;i<30000&&!disable_count&&!n.failed;++i)poll();
+                assert(!n.failed&&disable_count==1&&disables[0]==slot&&hid_detached==1);
+                last->hid_reports=3;
+                for(unsigned i=0;i<20000&&last->hid_sent<3&&!n.failed;++i)poll();
+                assert(!n.failed&&generic_inputs&&hid_attached==2);
+                for(unsigned i=0;i<30000&&hid_attached<3&&!n.failed;++i)poll();
+                assert(!n.failed&&hid_attached==3&&hid_detached==1&&!root->change[1]);
+                unsigned inputs=generic_inputs;
+                first->hid_reports=3;
+                for(unsigned i=0;i<20000&&generic_inputs==inputs&&!n.failed;++i)poll();
+                assert(!n.failed&&generic_inputs>inputs&&disable_count==1);
             }
             puts(has("excess")?"PASS a 2 mA excess is refused until a sibling leaves":
-                "PASS two built-in functions share the remaining 60 mA across bitmap bytes");return 0;
+                "PASS two built-in keyboards share 60 mA and one delivers input while the other recovers from a port error");return 0;
         }
         if(has("pd-")){
             /* Contract follows host startup. Standard bMaxPower cannot describe the whole tree. */

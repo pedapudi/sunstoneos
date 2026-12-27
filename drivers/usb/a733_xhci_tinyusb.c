@@ -769,9 +769,10 @@ static int control_response(const struct a733_xhci_notice *e)
             if(status&1){
                 if(!hub_bit(connected,port)){
                     hub_set(connected,port);++hub->connected_ports;hub->selected_port=port;
-                }else if(device->speed==3&&(changes&1)&&!(status&(2u|16u))){
-                    /* USB2 can latch both edges before GET_STATUS. On the new
-                     * attach TinyUSB removes the old child before port reset. */
+                }else if(device->speed==3&&(changes&3u)&&!(status&(2u|16u))){
+                    /* A quick replug or a port error can leave a connected
+                     * USB2 port disabled. TinyUSB retires the old child before
+                     * resetting the port (USB 2.0 section 11.24.2.7.2). */
                     return 1;
                 }
             }else if(hub_bit(connected,port)){

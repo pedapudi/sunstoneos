@@ -199,3 +199,38 @@
          }
        }
      }
+@@ -435,17 +491,25 @@
+
+     case STATE_CLEAR_CHANGE:
+       // Get port status complete --> clear change
+-      if (port_status->change.connection) {
+-        // Connection change
+-        // Port is powered and enabled
+-        //TU_VERIFY(port_status.status_current.port_power && port_status.status_current.port_enable, );
+-
+-        // Acknowledge Port Connection Change
++      if (port_status->change.port_enable && xfer->setup->bRequest == HUB_REQUEST_GET_STATUS) {
++        // C_PORT_ENABLE can also mean reset failed. Only restart an existing child.
++        uintptr_t next = port_status->change.connection ? STATE_CLEAR_CHANGE : STATE_COMPLETE;
++        if (!port_status->change.connection && port_status->status.connection &&
++            !port_status->status.port_enable && !port_status->status.reset) {
++          for (uint8_t addr = 1; addr <= CFG_TUH_DEVICE_MAX; ++addr) {
++            tuh_bus_info_t bus;
++            if (tuh_connected(addr) && tuh_bus_info_get(addr, &bus) &&
++                bus.hub_addr == daddr && bus.hub_port == port_num) {
++              next = STATE_CHECK_CONN;
++              break;
++            }
++          }
++        }
++        processed = hub_port_clear_feature(daddr, port_num, HUB_FEATURE_PORT_ENABLE_CHANGE,
++                                           process_new_status, next);
++      } else if (port_status->change.connection) {
+         processed = hub_port_clear_feature(daddr, port_num, HUB_FEATURE_PORT_CONNECTION_CHANGE,
+                                            process_new_status, STATE_CHECK_CONN);
+-      } else if (port_status->change.port_enable) {
+-        processed = hub_port_clear_feature(daddr, port_num, HUB_FEATURE_PORT_ENABLE_CHANGE,
+-                                           process_new_status, STATE_COMPLETE);
+       } else if (port_status->change.suspend) {
+         processed = hub_port_clear_feature(daddr, port_num, HUB_FEATURE_PORT_SUSPEND_CHANGE,
+                                            process_new_status, STATE_COMPLETE);
