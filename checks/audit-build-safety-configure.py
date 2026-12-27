@@ -108,7 +108,7 @@ def main():
     # what the builder passes them.
     (source / 'file.c').write_text('different\n')
     (source / 'configure').write_text('#!/bin/sh\nprintf "%s\\n" "$CFLAGS_FOR_TARGET" > flags.txt\nprintf "%s\\n" "$@" > arguments.txt\n')
-    (toolchain / 'bin/make').write_text('#!/bin/sh\n[ "$1" = install-target-newlib ] && mkdir -p "$(sed -n s/^--prefix=//p arguments.txt)"\nexit 0\n')
+    (toolchain / 'bin/make').write_text('#!/bin/sh\nfor target do\n  if [ "$target" = install-target-newlib ]; then mkdir -p "$(sed -n s/^--prefix=//p arguments.txt)"; fi\ndone\n')
     for tool in (source / 'configure', toolchain / 'bin/make'):
         tool.chmod(0o755)
     built = subprocess.run([sys.executable, '-B', str(fixture / 'tools/build-newlib-smp.py')], capture_output=True, text=True,
