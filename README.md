@@ -17,6 +17,8 @@ demonstrations come from separate images and test fixtures. The
 [subsystem index](docs/handoff.md#subsystem-status) links each result to its current limits
 and the remaining work toward [full hardware support](docs/hardware.md).
 
+[v0.1.0 developer checkpoint](docs/v0.1.md)
+
 ## Get started
 
 1. [Set up the build](docs/build.md) and [build an image](docs/os-image.md)
