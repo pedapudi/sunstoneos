@@ -11,7 +11,7 @@
 int bond_store_absent(const char *path);
 /* Keep the record; a file is created and must not exist. */
 int bond_store_save(const char *path, const struct ss_ble_bond_record *record);
-/* Replace the cached bonds with the kept record, as ss_ble_bond_load does with a file. */
+/* Replace the cached bonds with the kept record, after decoding it from the file. */
 int bond_store_load(const char *path);
 /* Wipe the record kept in memory. */
 void bond_store_close(void);

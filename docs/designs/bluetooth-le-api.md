@@ -297,16 +297,12 @@ permissions later.
 
 A successful `SS_BLE_EVENT_BONDED` carries a `struct ss_ble_bond_record` with
 identity address, optional Identity Resolving Key (IRK), LTK, security level,
-and (on follow-up events) updated CCC bits. The application persists records
-from its own task using `ss_ble_bond_save(fs, path, record)`, which appends a
-52-byte version-1 record and syncs the file. Because the radio owner holds no
-storage handles, images using the OS storage service encode and decode records
-with `ss_ble_bond_encode` and `ss_ble_bond_decode` and read or write through
-[include/sunstone_storage.h](../../include/sunstone_storage.h), as demonstrated
-in [apps/bluetooth-check/bond_store.c](../../apps/bluetooth-check/bond_store.c).
+and (on follow-up events) updated CCC bits. The application uses
+`ss_ble_bond_encode` and `ss_ble_bond_decode` for 52-byte version-1 records.
+Read and write them with the [file service](../../include/sunstone_storage.h)
+as in [bond_store.c](../../apps/bluetooth-check/bond_store.c).
 
-`ss_ble_bond_load(fs, path)`, `ss_ble_bonds_clear()`, and
-`ss_ble_bond_import(record)` manage the cached bond table while no links,
+`ss_ble_bonds_clear()` and `ss_ble_bond_import(record)` manage the cached bond table while no links,
 connection attempts, or advertisements are active. To delete one peer's cached
 key while other links remain open, call `ss_ble_bond_remove(type, address)`.
 The radio owner erases that identity and its CCC values between passes and

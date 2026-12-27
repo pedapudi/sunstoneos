@@ -184,7 +184,7 @@ partition.
 | `wifi/NAME` | SSID, WPA2 credential, and priority | host, SSH shell, USB setup |
 | `ssh/authorized_keys` | OpenSSH public-key lines (Ed25519 only) | host, USB setup, SFTP |
 | `ssh/host_key` | 32-byte raw Ed25519 seed | board, on first boot |
-| `bt/bonds` | 52-byte Bluetooth bond records (`ss_classic_bond_save` format) | board |
+| `bt/bonds` | 52-byte version-1 Bluetooth bond records | board |
 
 ### File formats
 

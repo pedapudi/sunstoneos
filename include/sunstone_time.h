@@ -38,8 +38,14 @@ struct ss_time_status {
     uint64_t est_error_ns, max_error_ns;
     uint64_t updated_ns;    /* CLOCK_MONOTONIC of the last clock update; 0 before the first */
 };
+#ifdef __cplusplus
+extern "C" {
+#endif
 void ss_time_status(struct ss_time_status *status);
 /* Wait until the status generation differs from generation, or until CLOCK_MONOTONIC reaches until_us microseconds.
  * Returns 1 when it differs, 0 at until_us. A task that subscribes to steps waits here and compares steps. */
 int ss_time_wait(uint64_t generation, uint64_t until_us);
+#ifdef __cplusplus
+}
+#endif
 #endif

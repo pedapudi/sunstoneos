@@ -5,7 +5,7 @@
 #include "bt_smp.h"
 #include "../drivers/bluetooth/bt_smp_crypto.h"
 #include "sunstone_app.h"
-#include "sunstone_bonds.h"
+#include "../drivers/bluetooth/bt_bond_record.h"
 #include "sunstone_fs.h"
 #include "sunstone_storage.h"
 #include <assert.h>

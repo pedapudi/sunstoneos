@@ -171,11 +171,6 @@ int ss_ble_bond_remove(unsigned address_type, const uint8_t address[6]);
  * Decode yields 1 for an LE record, 0 for a Classic record, or -EBADMSG for invalid bytes. */
 void ss_ble_bond_encode(const struct ss_ble_bond_record *, uint8_t bytes[SS_BOND_FILE_RECORD_BYTES]);
 int ss_ble_bond_decode(struct ss_ble_bond_record *, const uint8_t bytes[SS_BOND_FILE_RECORD_BYTES]);
-/* Load replaces the cached set. Save appends and syncs one record from a BONDED event.
- * A NULL path selects /sunstone/bt/bonds. Call from the application task. Returns 0 or a negated errno. */
-struct ss_fs;
-int ss_ble_bond_load(struct ss_fs *fs, const char *path);
-int ss_ble_bond_save(struct ss_fs *fs, const char *path, const struct ss_ble_bond_record *record);
 enum ss_ble_properties {
     SS_BLE_PROP_READ = 0x02, SS_BLE_PROP_WRITE_COMMAND = 0x04, SS_BLE_PROP_WRITE = 0x08,
     SS_BLE_PROP_NOTIFY = 0x10, SS_BLE_PROP_INDICATE = 0x20,
