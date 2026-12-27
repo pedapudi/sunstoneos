@@ -80,8 +80,7 @@ struct a733_video_decoder {
     void *context;
     uint64_t version,reset_until;
     uint32_t width_mode;
-    unsigned admitted,checked,mapped,prepared,step,cold_step,requested,quiesced,rom_checked;
-    struct a733_video_cold_record cold;
+    unsigned admitted,checked,mapped,prepared,step,quiesced;
 };
 /* JPEG binding. */
 struct a733_video_platform {

@@ -31,7 +31,7 @@ static const struct video_unit_calls binding_calls={open_binding,cancel_binding,
 static struct os_owner owner={.bound_us=VDEC_BOUND_US};
 struct vd_state vd={.codec=VD_DEFAULT,
     .u={.owner=&owner,.binding=&vd.platform.jpeg.decoder,.calls=&binding_calls,.core=&vd.platform.jpeg.decoder.unit,
-        .cold_step=&vd.platform.jpeg.decoder.cold_step,.site=0x941,.cold_fault=VD_STEP_COLD,.close_fault=VD_STEP_CLOSE},
+        .site=0x941,.cold_fault=VD_STEP_COLD,.close_fault=VD_STEP_CLOSE},
     .gic={GICD,VD_INTID}};
 static StaticTask_t owner_tcb;
 SS_LINKED_TASKS(video_decode, owner_tcb);
@@ -88,18 +88,24 @@ static int drain(void *cookie,uint64_t token,uint64_t d)
     (void)video_unit_leave(NULL);
     vd.drain_value=v;
     if(r!=1||(v&0x001c3f0fu)){vd.drain_step=VD_STEP_DECODE_DRAIN;return -1;}
-    struct a733_iommu_owner_fault f[2];
-    int scan[2];
-    for(unsigned m=0;m<2;++m)scan[m]=os_iommu_scan(6+m,&f[m]);
-    RECORD(vd.info.decode.scan[0]=(uint32_t)scan[0];vd.info.decode.scan[1]=(uint32_t)scan[1];
-        _Static_assert(sizeof(f)==sizeof(vd.info.decode.iommu_fault),"the fault words fit the record");
-        memcpy(vd.info.decode.iommu_fault,f,sizeof(f));)
-    if(scan[0]!=1||scan[1]!=1){
-        vd.drain_step=scan[0]==0||scan[1]==0?VD_STEP_DECODE_IOMMU_FAULT:VD_STEP_DECODE_DRAIN;
-        vd.drain_value=f[scan[0]==1?1:0].micro_status&0xffffffu;
-        return -1;
+    /* The scan of master 7 can record a fault for 6 in their shared bank. */
+    const int scan=os_iommu_scan_group(A733_VIDEO_DEC_MASTERS);
+    if(scan==1){
+        RECORD(vd.info.decode.scan[0]=vd.info.decode.scan[1]=1;)
+        return 1;
     }
-    return 1;
+    vd.drain_step=scan==0?VD_STEP_DECODE_IOMMU_FAULT:VD_STEP_DECODE_DRAIN;
+    vd.drain_value=0;
+    /* Collect per-master detail only after the group has failed. */
+    for(unsigned m=0;m<2;++m){
+        struct a733_iommu_owner_fault f;
+        const int status=os_iommu_scan(6+m,&f);
+        if(!status&&!vd.drain_value)vd.drain_value=f.micro_status&0xffffffu;
+        RECORD(vd.info.decode.scan[m]=(uint32_t)status;
+            _Static_assert(sizeof(f)==sizeof(vd.info.decode.iommu_fault[m]),"the fault words fit the record");
+            memcpy(vd.info.decode.iommu_fault[m],&f,sizeof(f));)
+    }
+    return -1;
 }
 #ifdef SUNSTONE_VIDEO_DECODE_MEASURE
 /* The executor's write, logged: every decoder write of the picture, in order. */
@@ -169,7 +175,7 @@ static int select_codec(unsigned codec)
     if(codec==vd.codec)return 1;
 #ifdef VD_SEQUENCE
     if(!sequence_ops(codec)&&codec!=VD_DEFAULT)return 0;
-    if(vd.initialized&&(vd.u.core->failed||*vd.u.cold_step))return 0;
+    if(vd.initialized&&(vd.u.core->failed||vd.u.core->cold_step))return 0;
     /* Detach already retired the translations. Avoid retaining the high
      * water mark of every codec in images that alternate sessions. */
 #ifdef SUNSTONE_VDEC_JPEG
@@ -236,10 +242,10 @@ static void copy_record(void)
 #ifdef SUNSTONE_VIDEO_DECODE_MEASURE
     const struct a733_video_decoder *p=&vd.platform.jpeg.decoder;
     struct vdec_check_record *i=&vd.info;
-    i->cold=p->cold;
+    i->cold=p->unit.cold;
     i->feature=p->unit.identity[0];i->identity_high=p->unit.identity[1];i->identity_low=p->unit.identity[2];
     i->version_high=(uint32_t)(p->version>>32);i->version_low=(uint32_t)p->version;
-    i->cold_phase=p->cold_step;
+    i->cold_phase=p->unit.cold_step;
     i->failed=p->unit.failed|p->unit.locked<<1|p->unit.uncertain<<2|p->unit.late<<3;
     i->fault_step=video_unit_fault_step(&vd.u);i->fault_value=video_unit_fault_value(&vd.u);
     i->measured=providers.domains.measure_transitions;
@@ -584,16 +590,6 @@ static int do_decode(const struct vd_call *c,unsigned sequence)
     if(!os_large_drop(&in)||!dropped)return vd_fault(VD_STEP_DECODE_MEMORY,0);
     return r;
 }
-#ifdef VD_SEQUENCE
-int vd_faults_clear(void)
-{
-    struct a733_iommu_owner_fault faults[2];
-    const int first=os_iommu_scan(6,&faults[0]);
-    const int second=os_iommu_scan(7,&faults[1]);
-    return first==1&&second==1;
-}
-
-#endif
 static int has_ranges(void)
 {
 #ifdef SUNSTONE_VDEC_JPEG
@@ -633,7 +629,8 @@ static int do_close(void)
     if(vd.attached||has_ranges()){
 #ifdef VD_SEQUENCE
         /* Preserve sequence mappings through hardware shutdown. */
-        if(vd.codec!=SS_VIDEO_DECODE_JPEG&&vd.attached&&!vd_faults_clear())return fail(VD_STEP_CLOSE_DETACH,2);
+        if(vd.codec!=SS_VIDEO_DECODE_JPEG&&vd.attached&&os_iommu_scan_group(A733_VIDEO_DEC_MASTERS)!=1)
+            return fail(VD_STEP_CLOSE_DETACH,2);
 #endif
         if(os_iommu_detach(A733_VIDEO_DEC_MASTERS)!=1){copy_record();RECORD(if(faulted)vd.info.failed=at_fault;)
             return fail(VD_STEP_CLOSE_DETACH,1);}

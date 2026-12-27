@@ -35,7 +35,7 @@ static int encoder_init(struct a733_video_encoder *p,const struct a733_video_pla
     if(!a733_video_unit_init(&p->unit,&a733_video_encoder_unit,c,o,cookie))return 0;
     p->admit=admit;p->memory=memory;p->context=context;
     p->bound=p->checked=p->prepared=0;
-    p->version=0;p->admitted=p->cold_step=p->requested=p->quiesced=p->rom_checked=0;p->cold=(struct a733_video_cold_record){0};
+    p->version=0;p->admitted=p->quiesced=0;
     /* The page walks run here, once per boot, so the first hold makes none (a733_video_platform.c, decoder_init). */
     (void)a733_video_unit_native_map();
     return 1;
@@ -78,92 +78,37 @@ static int acquire(struct a733_video_encoder *p,const void *j,int same,uint64_t 
 #define MCLK_KEY UINT32_C(0x40302)
 #define RESET BIT(16)
 #define BUS BIT(0)
-static int cold_entry(struct a733_video_encoder *p)
+static int cold_entry(struct a733_video_unit *u)
 {
-    struct a733_video_unit *u=&p->unit;
     static const uint32_t gate[3]={0x5c0,0x5e0,0x5e4};
-    for(unsigned i=0;i<3;++i)if(rd(u,CCU+gate[i],&p->cold.entry_gates[i])!=1)return 0;
+    for(unsigned i=0;i<3;++i)if(rd(u,CCU+gate[i],&u->cold.entry_gates[i])!=1)return 0;
     return a733_video_unit_clocks_entry(u)&&
         (u->program_pll?check(u,CCU+0xa80,BIT(31),0):check(u,CCU+0xa80,0x8700001f,u->config.module&~BIT(31)))&&
         check(u,CCU+0xa8c,RESET|BUS,0)&&a733_video_unit_irq_quiet(u);
 }
-static int open_mclk(struct a733_video_encoder *p)
+static int open_mclk(struct a733_video_unit *u)
 {
-    struct a733_video_unit *u=&p->unit;uint32_t old,actual;
+    uint32_t old,actual;
     if(rd(u,CCU+0x5e4,&old)!=1)return 0;
     if((old&MCLK_KEY)==MCLK_KEY)return 1;
-    p->cold.mclk_written=old|MCLK_KEY;
-    if(wr(u,CCU+0x5e4,4,p->cold.mclk_written)!=1||rd(u,CCU+0x5e4,&actual)!=1)return 0;
-    p->cold.mclk_readback=actual;
-    return (actual&~(MCLK_KEY&~u->desc->mbus[2]))==(p->cold.mclk_written&~(MCLK_KEY&~u->desc->mbus[2]));
+    u->cold.mclk_written=old|MCLK_KEY;
+    if(wr(u,CCU+0x5e4,4,u->cold.mclk_written)!=1||rd(u,CCU+0x5e4,&actual)!=1)return 0;
+    u->cold.mclk_readback=actual;
+    return (actual&~(MCLK_KEY&~u->desc->mbus[2]))==(u->cold.mclk_written&~(MCLK_KEY&~u->desc->mbus[2]));
 }
-static int hold_a(struct a733_video_encoder *p)
+static int hold_a(struct a733_video_unit *u)
 {
-    struct a733_video_unit *u=&p->unit;
     static const uint32_t gate[3]={0x5c0,0x5e0,0x5e4};
-    if(!open_mclk(p))return 0;
-    for(unsigned i=0;i<3;++i)if(rd(u,CCU+gate[i],&p->cold.gates[i])!=1)return 0;
-    for(unsigned i=0;i<3;++i)if(!(p->cold.gates[i]&u->desc->mbus[i]))return 0;
+    if(!open_mclk(u))return 0;
+    for(unsigned i=0;i<3;++i)if(rd(u,CCU+gate[i],&u->cold.gates[i])!=1)return 0;
+    for(unsigned i=0;i<3;++i)if(!(u->cold.gates[i]&u->desc->mbus[i]))return 0;
     return update(u,CCU+0xa8c,RESET,RESET)&&update(u,CCU+0xa8c,BUS,BUS)&&a733_video_unit_pll_start(u);
 }
-static int hold_b(struct a733_video_encoder *p)
+static int hold_b(struct a733_video_unit *u)
 {
-    struct a733_video_unit *u=&p->unit;
     return a733_video_unit_pll_open(u)&&update(u,CCU+0xa80,BIT(31),BIT(31))&&a733_video_unit_baseline(u)&&
-        a733_video_unit_rmw(u,VE+0x804,0x11,0x11,&p->cold.vcu[0])&&a733_video_unit_rmw(u,VE+0x804,0x11,0,&p->cold.vcu[1]);
+        a733_video_unit_rmw(u,VE+0x804,0x11,0x11,&u->cold.vcu[0])&&a733_video_unit_rmw(u,VE+0x804,0x11,0,&u->cold.vcu[1]);
 }
-enum { COLD_ENTRY, COLD_POWER, COLD_HOLD_A, COLD_WAIT, COLD_HOLD_B, COLD_DONE };
-static int held_phase(struct a733_video_encoder *p,int (*phase)(struct a733_video_encoder *),uint64_t *at)
-{
-    struct a733_video_unit *u=&p->unit;
-    int r=lock(u);if(r!=1)return r;
-    if(p->cold_step==COLD_ENTRY)p->cold.entry_at=u->last_now;
-    if(!phase(p))return fail(u);
-    if(unlock(u)!=1)return -1;
-    *at=u->last_now;++p->cold_step;return 1;
-}
-static int cold(struct a733_video_encoder *p)
-{
-    struct a733_video_unit *u=&p->unit;
-    for(;;) {
-        int r=1;
-        switch(p->cold_step) {
-        case COLD_ENTRY:
-            if(!p->rom_checked){if(!a733_video_unit_rom_matches(u))return fail(u);p->rom_checked=1;}
-            r=held_phase(p,cold_entry,&p->cold.entered_at);break;
-        case COLD_POWER: {
-            if(!p->requested) {
-                if(!a733_power_domain_request(u->config.row,1))return fail(u);
-                p->requested=1;
-            }
-            const enum a733_power_row_state s=a733_power_domain_state(u->config.row);
-            if(s==A733_POWER_ROW_PENDING)return 0;
-            if(s!=A733_POWER_ROW_ON)return fail(u);
-            uint64_t n;if(a733_video_unit_now(u,&n)!=1)return -1;
-            p->cold.on_at=n;++p->cold_step;break;
-        }
-        case COLD_HOLD_A:r=held_phase(p,hold_a,&p->cold.hold_a_at);break;
-        case COLD_WAIT: {
-            if(!a733_video_unit_pll_wait(u))return fail(u);
-            uint64_t n;if(a733_video_unit_now(u,&n)!=1)return -1;
-            p->cold.lock_reads=u->pll_reads;p->cold.locked_at=n;++p->cold_step;break;
-        }
-        case COLD_HOLD_B:r=held_phase(p,hold_b,&p->cold.hold_b_at);break;
-        default:return 1;
-        }
-        if(r!=1)return r;
-    }
-}
-static int start(struct a733_video_encoder *p)
-{
-    struct a733_video_unit *u=&p->unit;
-    if(u->config.start==A733_VIDEO_COLD_NS_ROM)return cold(p);
-    int r=lock(u);if(r!=1)return r;
-    if(!a733_video_unit_baseline(u))return fail(u);
-    return unlock(u);
-}
-static int written(const struct a733_video_encoder *p)
-{return p->unit.config.start==A733_VIDEO_COLD_NS_ROM&&p->cold_step>=COLD_HOLD_A;}
 static int refused(struct a733_video_encoder *p)
 {
     struct a733_video_unit *u=&p->unit;
@@ -180,9 +125,9 @@ int a733_video_encoder_open(struct a733_video_encoder *p,uint64_t d)
         /* Clean shutdown restored the entry gates and reset. Repeat admission,
          * the power request and identity check with the same owner's leases. */
         a733_video_unit_rearm(u);
-        p->bound=p->admitted=p->requested=p->cold_step=p->quiesced=0;
+        p->bound=p->admitted=p->quiesced=0;
         p->version=0;
-        p->cold=(struct a733_video_cold_record){0};
+        u->cold=(struct a733_video_cold_record){0};
     }
     if(u->deadline&&u->deadline!=d)return A733_VIDEO_OPEN_REFUSED;
     u->deadline=d;
@@ -196,16 +141,16 @@ int a733_video_encoder_open(struct a733_video_encoder *p,uint64_t d)
         if(!token||(previous&&previous!=token)||(r!=0&&r!=1)||!timely(u))r=fail(u);
         else{u->token=token;if(r==1)p->admitted=1;}
     }
-    if(r==1&&!p->checked&&(r=start(p))==1)p->checked=1;
+    if(r==1&&!p->checked&&(r=a733_video_unit_start(u,cold_entry,hold_a,hold_b))==1)p->checked=1;
     if(r==1&&!p->version) {
         if((r=lock(u))==1)r=a733_video_unit_identity(u,&p->version)?unlock(u):fail(u);
     }
     if(r==1)u->deadline=0;
     if(r>=0)return r;
-    return written(p)?A733_VIDEO_OPEN_FAULT:refused(p);
+    return a733_video_unit_written(u)?A733_VIDEO_OPEN_FAULT:refused(p);
 }
 int a733_video_encoder_cancel(struct a733_video_encoder *p)
-{return !p||!p->unit.initialized||written(p)?-1:refused(p);}
+{return !p||!p->unit.initialized||a733_video_unit_written(&p->unit)?-1:refused(p);}
 static int close_steps(struct a733_video_unit *u)
 {
     return update(u,CCU+0xa80,BIT(31),0)&&update(u,CCU+0xa8c,BUS,0)&&update(u,CCU+0xa8c,RESET,0)&&
@@ -220,10 +165,10 @@ int a733_video_encoder_close(struct a733_video_encoder *p,uint64_t d,unsigned fa
     u->deadline=d;
     const int r=lock(u);
     if(r!=1){if(!r&&faulted)u->failed=1;return r;}
-    p->cold.close_at=u->last_now;
+    u->cold.close_at=u->last_now;
     if(!close_steps(u))return fail(u);
     if(unlock(u)!=1)return -1;
-    p->cold.closed_at=u->last_now;
+    u->cold.closed_at=u->last_now;
     p->checked=p->prepared=0;p->quiesced=1;u->failed=faulted;
     return 1;
 }

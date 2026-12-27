@@ -50,6 +50,7 @@ static uint64_t now;
 static int clock_held, clock_takes;
 static uint32_t stuck_offset = UINT32_MAX, stuck_value; /* case 9: this register keeps stuck_value */
 static int prefetch_shared;                           /* case 15: 0x2c and 0x1002c name one register */
+static int late_decoder_fault;
 struct access { char op; uint32_t offset, value; };
 static struct access trace[4096];
 static unsigned traced;
@@ -84,6 +85,12 @@ static int rd(void *c, uint32_t off, uint32_t *v)
     (void)c;
     if(off >= REGS || (off & 3)) return -1;
     *v = regs[off / 4];
+    if(late_decoder_fault && off == 0x10438) {
+        /* Master 6 looked clean. Master 7 will see its bank's L2 fault for 6. */
+        late_decoder_fault = 0;
+        regs[0x10088 / 4] = 1u << 17;
+        regs[0x100b4 / 4] = 1;
+    }
     if(traced < 4096) trace[traced++] = (struct access){'R', off, *v};
     return 1;
 }
@@ -450,6 +457,13 @@ int main(void)
     CHECK(a733_iommu_owner_attach(&o, 1u << 10, fresh, 1) == -1);
     CHECK(a733_iommu_owner_map(&o, 1u << 10, overlap, 1) == -1);
     CHECK(traced == mark && o.state == A733_IOMMU_OWNER_ACTIVE);
+
+    {
+        struct a733_iommu_owner group = o;
+        late_decoder_fault = 1;
+        CHECK(a733_iommu_owner_scan_group(&group, (1u << 6) | (1u << 7)) == 0);
+        CHECK(group.faulted == (1u << 6) && group.faults[6].l2_status[1] == 1 && !regs[0x100b4 / 4]);
+    }
 
     /* 6: a G2D authority fault and a decoder L1 fault are pending in the same bank. */
     regs[0x10088 / 4] = (1u << 16) | (1u << 4);

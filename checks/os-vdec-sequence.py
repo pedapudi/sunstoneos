@@ -150,18 +150,17 @@ def run(elf, codec, scenario, reference):
             ret(m, -1 if refuse_attach else 1)
 
         def scan(m):
-            master = m.reg_read(UC_ARM64_REG_X0)
-            uc.mem_write(m.reg_read(UC_ARM64_REG_X1), bytes(40))
-            scans.append(master)
+            scans.append(m.reg_read(UC_ARM64_REG_X0))
             events.append('scan')
-            if scenario == 'stale-irq' and len(scans) == 4:
+            if scenario == 'stale-irq' and len(scans) == 2:
                 others['gic'].words[0x208] = 1 << 17
-            ret(m, 0 if scenario == 'late-fault' and len(scans) == 7 else 1)
+            # The final group scan finds a fault after the second picture's copy.
+            ret(m, 0 if scenario == 'late-fault' and len(scans) == 4 else 1)
 
         def maintain(m):
             assert not (m.reg_read(UC_ARM64_REG_X1) | m.reg_read(UC_ARM64_REG_X2)) & 63
             if m.reg_read(UC_ARM64_REG_X0) == 2:
-                assert scans[-2:] == [6, 7]
+                assert scans[-1] == 0xc0
                 events.append('invalidate')
             else:
                 events.append(tuple(m.reg_read(reg) for reg in (UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2)))
@@ -170,7 +169,7 @@ def run(elf, codec, scenario, reference):
         for name, fn in (('os_owner_memory_below', allocate), ('os_owner_memory', allocate),
                          ('os_owner_private_memory_release', lambda m: ret(m, 1)),
                          ('os_iommu_iova', iova), ('os_iommu_attach', attach),
-                         ('os_iommu_scan', scan), ('aarch64_device_cache', maintain)):
+                         ('os_iommu_scan_group', scan), ('aarch64_device_cache', maintain)):
             if name in image.symbols:
                 hook_addresses(uc, {image.address(name)}, lambda m, a, s, u, callback=fn: callback(m))
 
@@ -178,8 +177,10 @@ def run(elf, codec, scenario, reference):
 
         def started():
             ccu.words.update(base.HOLD_B)
-            for name, value in (('admitted', 1), ('requested', 1), ('cold_step', 5), ('checked', 1)):
-                put(decoder+d[name], value)
+            put(unit_field('requested'), 1)
+            put(unit_field('cold_step'), 5)
+            for name in ('admitted', 'checked'):
+                put(decoder+d[name], 1)
             put(decoder+d['version'], base.VERSION_E0 << 32 | base.VERSION_E4, 8)
             put(unit_field('token'), base.VD_OWNER, 8)
             for name, value in (('pll_inherited', base.PLL_INHERITED), ('pll_state', 1), ('pll_started', 1),
@@ -228,8 +229,8 @@ def run(elf, codec, scenario, reference):
                 until, _ = state['waits'][-1]
                 if until == deadline:
                     assert engine.triggers == delivered + 1 and gic.words[0x108] & (1 << 17)
-                    if first and not delivered:
-                        assert events == [(0, *spans[0][1:3])], events  # Clean only the first input.
+                    if first and not delivered and codec == 265:
+                        assert events == [(0, *spans[0][1:3])], events
                     events.append('interrupt-wait')
                     if scenario == 'timeout' and delivered == 1:
                         state['time'] = until
@@ -244,8 +245,18 @@ def run(elf, codec, scenario, reference):
                                 assert engine.sram[0x640] == (slot^1)*2
                                 ref = pos - picture_bytes
                                 assert uc.mem_read(spans[1][1] + (slot^1)*307200, 307200) == pixels[ref:ref+307200]
-                            nal = data.split(b'\0\0\0\1')[3+(first+delivered)*3]
-                            assert engine.words[0x238] == len(nal)*8 and uc.mem_read(spans[0][1], len(nal)) == nal
+                            index = first + delivered
+                            nal = slices[index]
+                            at, capacity = spans[0][1:3]
+                            clean = (max(len(nal), len(slices[index-1])) + 63) & ~63 if index else capacity
+                            assert engine.words[0x238] == len(nal)*8
+                            assert uc.mem_read(at, capacity) == nal.ljust(capacity, b'\0')
+                            if first and not delivered:
+                                assert events == [(0, at, clean), 'interrupt-wait'] and clean < capacity
+                            elif index:
+                                assert events[-2] == (0, at, clean)
+                            else:
+                                assert (0, at, capacity) in events
                             uc.mem_write(spans[1][1]+y, pixels[pos:pos+307200])
                             uc.mem_write(spans[2][1]+c, pixels[pos+307200:pos+picture_bytes])
                         elif codec == 264:
@@ -285,7 +296,7 @@ def run(elf, codec, scenario, reference):
             assert spans and all(s[3] == 1 for s in spans[:input_slots]) and all(s[3] == 3 for s in spans[input_slots:])
             expected_irqs = 1 if scenario in ('timeout', 'stale-irq') else pictures
             expected_triggers = 1 if scenario == 'stale-irq' else pictures
-            assert scans == [6,7]*(2*expected_irqs) and delivered == expected_irqs
+            assert scans == [0xc0]*(2*expected_irqs) and delivered == expected_irqs
             assert events.count('invalidate') == expected_irqs * (1 if codec == 265 else 2)
             assert engine.triggers == expected_triggers and events.count('interrupt-wait') == expected_triggers
             if reuse:
@@ -325,7 +336,7 @@ def run(elf, codec, scenario, reference):
                 assert get(vd+layout['u.phase']) == enums['VU_CLOSED']
                 assert state['detaches'][-1] == (0xc0, len(ccu.writes)) and len(ccu.writes)>before_close
                 assert all(get(record + image.layouts['os_iommu_iova']['masters'], 2) == 0 for record in reserved)
-                assert scans == [6,7]*(2*pictures+1)
+                assert scans == [0xc0]*(2*pictures+1)
                 assert ccu.words[0xa88] == 0x01000000 and ccu.words[0xa8c] == 0
 
         if scenario == 'complete' and codec != 'vga':
@@ -354,6 +365,11 @@ def run(elf, codec, scenario, reference):
             # Continue with raw P slices. The IDR reference must survive the call boundary.
             start = b'\0\0\0\1'
             units = data.split(start)
+            slices = units[3::3]
+            assert len(slices[0]) > len(slices[1])
+            # Check the same pixels, padding and clean lengths within and across calls.
+            decode(close=False)
+            deadline = state['time'] + 240_000
             put(base.JOB + job['input_bytes'], len(start.join(units[:4])))
             decode(close=False, pictures=1)
             tail = start + units[6] + start + units[9]

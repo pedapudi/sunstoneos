@@ -103,7 +103,7 @@ struct ve_slot {
     uint8_t *src,*dst;
     uint32_t in_pages,out_cap;
     struct a733_jpeg_encode_job exec; /* the executor's view of the picture, set when it is prepared */
-    uint64_t in_iova,out_iova,begin_ticks,prepare_ticks,until;
+    uint64_t in_iova,out_iova,prepare_ticks,until;
     unsigned needs_handback;       /* a JPEG trigger may have written into dst */
     uint32_t au_bytes;              /* H.264: the access unit the owner copied out */
 };
@@ -152,13 +152,14 @@ static struct {
     unsigned attached;
     atomic_uint irq_count,stray;
     _Atomic uint64_t irq_completion; /* zero disarmed, VE_IRQ_ARMED waiting, otherwise the IRQ timestamp */
-    unsigned initialized,terminal; /* a contained fault still forbids another open */
+    unsigned initialized;
+    atomic_uint terminal; /* fault recovery has ended and another open is forbidden */
     RECORD(struct venc_check_record info;)
     uint64_t submit_refusal; /* synchronous diagnostic owned by the submitting task */
     uint64_t limit; /* the deadline of the picture or the call that runs */
     _Atomic(TaskHandle_t) waiter;
 } ve={.u={.owner=&owner,.binding=&ve.platform.encoder,.calls=&binding_calls,.core=&ve.platform.encoder.unit,
-         .cold_step=&ve.platform.encoder.cold_step,.site=0x961,.cold_fault=VE_STEP_COLD,.close_fault=VE_STEP_CLOSE},
+         .site=0x961,.cold_fault=VE_STEP_COLD,.close_fault=VE_STEP_CLOSE},
      .gic={GICD,VE_INTID}};
 static StaticTask_t owner_tcb;
 SS_LINKED_TASKS(video_encode, owner_tcb);
@@ -293,10 +294,10 @@ static void copy_record(void)
 #ifdef SUNSTONE_VIDEO_ENCODE_MEASURE
     const struct a733_video_encoder *p=&ve.platform.encoder;
     struct venc_check_record *i=&ve.info;
-    i->cold=p->cold;
+    i->cold=p->unit.cold;
     i->feature=p->unit.identity[0];i->identity_high=p->unit.identity[1];i->identity_low=p->unit.identity[2];
     i->version_high=(uint32_t)(p->version>>32);i->version_low=(uint32_t)p->version;
-    i->cold_phase=p->cold_step;
+    i->cold_phase=p->unit.cold_step;
     i->failed=p->unit.failed|p->unit.locked<<1|p->unit.uncertain<<2|p->unit.late<<3;
     i->fault_step=video_unit_fault_step(&ve.u);i->fault_value=video_unit_fault_value(&ve.u);
     i->measured=providers.domains.measure_transitions;
@@ -513,8 +514,7 @@ static int prepare_buffers(const struct ve_slot *f,int jpeg)
 static uint64_t begin_prepare(struct ve_slot *f)
 {
     f->done.magic=SS_VIDEO_ENCODE_DONE_MAGIC;f->done.bytes=sizeof(f->done);
-    f->begin_ticks=ss_counter_ticks();
-    return f->begin_ticks;
+    return ss_counter_ticks();
 }
 static int frame_prepare(struct ve_slot *f,unsigned seq)
 {
@@ -697,7 +697,7 @@ static int finish_output(struct ve_slot *f,uint32_t bytes,uint64_t finish_from,u
     if(now_us()>=f->until)return refuse(VE_STEP_ENCODE_RESULT_LATE,0);
     d->width=f->job.width;d->height=f->job.height;
     d->output_bytes=bytes;d->flags=flags;
-    d->submit_ticks=f->begin_ticks;d->done_ticks=ss_counter_ticks();
+    d->done_ticks=ss_counter_ticks();
     d->busy_ticks=f->prepare_ticks+(d->done_ticks-finish_from);
     return 1;
 }
@@ -717,7 +717,9 @@ static void frame_done(uint64_t n,int result)
 {
     struct ve_record *record=record_of(n);
     const struct ve_slot *work=work_of(n);
+    const uint64_t submitted=record->done.submit_ticks;
     record->done=work->ticket==n+1u?work->done:(struct ss_video_encode_done){0};
+    record->done.submit_ticks=submitted;
     record->done.sequence=(uint32_t)n;
     record->result=result;
     atomic_store_explicit(&ve.finished,n+1,memory_order_release);
@@ -925,29 +927,27 @@ static int h264_finish(struct ve_slot *f)
     os_accel_event(OS_ACCEL_ENCODER, OS_ACCEL_COMPLETE, 0);
     return 1;
 }
-/* One picture, from its preparation to its answer: 1 to go on, 0 when the service faulted. The device encodes it alone: the
+/* One picture, from its preparation to its answer. The device encodes it alone: the
  * ring is copied out before the next picture starts. A picture the caller does not get ends its sequence: the next one is an
  * IDR, because a predicted picture would refer to the missing one. */
-static int h264_one(struct ve_slot *f,uint64_t n)
+static void h264_one(struct ve_slot *f,uint64_t n)
 {
     if(h264_prepare(f)!=1){
-        if(phase()!=VU_OPEN)return 0;
-        frame_done(n,-1);
-        return 1;
+        if(phase()==VU_OPEN)frame_done(n,-1);
+        return;
     }
     if(h264_start(f)!=1){
-        if(phase()==VU_OPEN){ve.h264.started=0;frame_done(n,-1);return 1;}
-        return 0;
+        if(phase()==VU_OPEN){ve.h264.started=0;frame_done(n,-1);}
+        return;
     }
-    if(frame_wait(f)!=1)return 0;
+    if(frame_wait(f)!=1)return;
     const uint64_t finish_from=ss_counter_ticks();
-    if(h264_finish(f)!=1)return 0;
+    if(h264_finish(f)!=1)return;
     const int result=ve.h264.overflow?refuse(VE_STEP_ENCODE_SMALL,ve.h264.overflow):
         finish_output(f,f->au_bytes,finish_from,ve.h264.ordinal?0u:SS_VIDEO_ENCODE_DONE_KEY);
     if(result!=1)ve.h264.started=0;
     RECORD(if(result==1)encode_record();)
     frame_done(n,result);
-    return 1;
 }
 /* The next JPEG header and cache maintenance must stay outside the current
  * picture's output span while the device can still write to it. */
@@ -957,30 +957,30 @@ static int jpeg_lookahead(const struct ve_slot *current,const struct ss_video_en
     const uint64_t a=current->job.output_offset,b=next->output_offset;
     return a<=b?b-a>=current->out_cap:a-b>=next->output_bytes;
 }
-/* Work the queue until it is empty or the service faults. */
-static void stream_run(void)
+/* A frame wait can consume the notification for a queued close. Check the
+ * queue under the same lock as os_owner_call_for before chaining a JPEG. */
+static int can_chain(void)
 {
-    uint64_t n=0;
-    unsigned inflight=0;
-    struct ve_slot *f=NULL;
-    while(phase()==VU_OPEN&&(inflight||!stopping())){
-        if(!inflight){
-            n=atomic_load_explicit(&ve.finished,memory_order_relaxed);
-            if(n>=atomic_load_explicit(&ve.submitted,memory_order_acquire))return;
-            if(!ve.codec)ve.codec=ve.requested_codec;
-            f=load_work(n);
-            video_unit_clear(&ve.u);
-            if(ve.codec==SS_VIDEO_CODEC_H264+1u){
-                if(!h264_one(f,n))return;
-                continue;
-            }
-            if(!f->prepared)(void)frame_prepare(f,n);
-            if(f->prepared!=1){if(phase()!=VU_OPEN)return;frame_done(n,-1);continue;}
-            if(frame_start(f,n)!=1){
-                if(phase()==VU_OPEN){frame_done(n,-1);continue;}
-                return;
-            }
-        }
+    taskENTER_CRITICAL();
+    const int ready=!owner.head&&!stopping();
+    taskEXIT_CRITICAL();
+    return ready;
+}
+static void stream_run(uint64_t n)
+{
+    if(!ve.codec)ve.codec=ve.requested_codec;
+    struct ve_slot *f=load_work(n);
+    video_unit_clear(&ve.u);
+    if(ve.codec==SS_VIDEO_CODEC_H264+1u){
+        h264_one(f,n);
+        return;
+    }
+    if(!f->prepared)(void)frame_prepare(f,n);
+    if(f->prepared!=1||frame_start(f,n)!=1){
+        if(phase()==VU_OPEN)frame_done(n,-1);
+        return;
+    }
+    for(;;){
         /* The device encodes picture n: prepare the next while it does. */
         struct ve_slot *g=NULL;
         const uint64_t m=n+1;
@@ -992,13 +992,15 @@ static void stream_run(void)
         const uint64_t finish_from=ss_counter_ticks();
         uint32_t bytes=0;
         if(frame_finish(f,&bytes)!=1)return;
-        const int chained=g&&g->prepared==1&&!stopping()?frame_start(g,m):0;
+        const int chained=g&&g->prepared==1&&can_chain()?frame_start(g,m):0;
         const int result=jpeg_output(f,n,bytes,finish_from);
         if(f->needs_handback)return;
         frame_done(n,result);
-        inflight=chained==1;
-        if(inflight){n=m;f=g;}
-        else if(chained<0&&phase()==VU_OPEN)frame_done(m,-1);
+        if(chained!=1){
+            if(chained<0&&phase()==VU_OPEN)frame_done(m,-1);
+            return;
+        }
+        n=m;f=g;
     }
 }
 static unsigned has_ranges(void)
@@ -1012,7 +1014,7 @@ static unsigned has_ranges(void)
  * module gate, bus gate, reset, then PLL_VE1, each write read back. The master is detached, which returns it to
  * bypass, only while the encoder cannot run: before the binding's close after an encode that finished, after it (reset
  * asserted) when a fault may have left the encoder running. */
-static int do_close(void)
+static int close_engine(void)
 {
     taskENTER_CRITICAL();
     ve.accepting=0;
@@ -1055,12 +1057,21 @@ static int do_close(void)
         ve.info.closed_ticks=ss_counter_ticks();)
     copy_record();
     RECORD(if(faulted)ve.info.failed=at_fault;)
-    ve.terminal=faulted;
     fail_rest();
     if(!stopping()&&
        atomic_load_explicit(&ve.reaped,memory_order_acquire)==atomic_load(&ve.submitted))release_queue();
     video_unit_closed(&ve.u);
     return faulted?-1:1;
+}
+static int do_close(void)
+{
+    const int r=close_engine();
+    if(r<0){
+        atomic_store_explicit(&ve.terminal,1,memory_order_release);
+        if(atomic_load(&ve.finished)<atomic_load(&ve.submitted))
+            os_application_wake_task(atomic_load(&ve.waiter));
+    }
+    return r;
 }
 /* A FAULT service outside a stop: unavailable, and its close puts the encoder in reset with its clocks gated. */
 static void contain(void)
@@ -1074,7 +1085,7 @@ static int dispatch(unsigned call,void *arg)
     const struct ve_call *c=arg;
     int r=-1;
     if(call==CALL_OPEN){
-        if(phase()==VU_CLOSED&&!ve.terminal)r=do_open(c);
+        if(phase()==VU_CLOSED&&!atomic_load(&ve.terminal))r=do_open(c);
         else if(phase()==VU_OPEN&&same_stream(c->config,ve.stream))r=1;
     }
     else if(call==CALL_CLOSE)r=video_unit_closable(&ve.u)?do_close():phase()==VU_CLOSED?1:-1;
@@ -1101,8 +1112,12 @@ static void os_video_encode_task(void *unused)
             os_owner_finish(call,stop?-1:dispatch(os_owner_call_op(call),os_owner_call_arg(call)));
             continue;
         }
-        stream_run();
-        contain();
+        const uint64_t n=atomic_load_explicit(&ve.finished,memory_order_relaxed);
+        if(!stop&&phase()==VU_OPEN&&n<atomic_load_explicit(&ve.submitted,memory_order_acquire)){
+            stream_run(n);
+            contain();
+            continue; /* Recheck stop and calls after any wait inside the stream. */
+        }
         (void)sunstone_deadline_wait_until(OS_NO_DEADLINE_US);
     }
 }
@@ -1208,6 +1223,7 @@ int ss_video_encode_submit_until(const struct ss_video_encode_job *job,uint64_t 
     record->job=*job;
     record->until=deadline_us;
     atomic_store_explicit(&ve.waiter,xTaskGetCurrentTaskHandle(),memory_order_relaxed);
+    record->done.submit_ticks=ss_counter_ticks();
     atomic_store_explicit(&ve.submitted,n+1,memory_order_release);
     taskEXIT_CRITICAL();
     xTaskNotifyGive(owner.task);
@@ -1221,7 +1237,11 @@ int ss_video_encode_reap(struct ss_video_encode_done *out)
 {
     if(!serving()||!out)return -1;
     const uint64_t n=atomic_load_explicit(&ve.reaped,memory_order_relaxed);
-    if(n>=atomic_load_explicit(&ve.finished,memory_order_acquire))return 0;
+    /* A fault can still yield ordinary failed results until close finishes.
+     * Observe that final publication before deciding that a picture is lost. */
+    const unsigned terminal=atomic_load_explicit(&ve.terminal,memory_order_acquire);
+    if(n>=atomic_load_explicit(&ve.finished,memory_order_acquire))
+        return terminal&&n<atomic_load(&ve.submitted)?SS_VIDEO_ENCODE_RETAINED:0;
     ve.submit_refusal=0;
     const struct ve_record *record=record_of(n);
     const int r=record->result;
@@ -1250,9 +1270,9 @@ int ss_video_encode_fault(uint32_t *step,uint32_t *value)
     if(value)*value=video_unit_fault_value(&ve.u);
     return video_unit_fault_step(&ve.u)?1:0;
 }
-/* A result of the stream is ready to reap, or the service faulted. */
+/* A fault alone cannot tell the waiter whether the buffers will be reusable. */
 static int ready(void)
-{return atomic_load(&ve.finished)>atomic_load(&ve.reaped)||phase()==VU_FAULT;}
+{return atomic_load(&ve.finished)>atomic_load(&ve.reaped)||atomic_load(&ve.terminal);}
 void ss_video_encode_wait(uint32_t wait_us)
 {
     const uint64_t until=now_us()+(wait_us?wait_us:1);

@@ -440,9 +440,12 @@ def run_case(image, layout, enums, name, stuck=None, uncertain=False, applicatio
         # An image before the failure-cause flags has no uncertain member.
         if 'uncertain' in L['a733_video_unit']:
             put(unit_field('uncertain'), 1)
-    for field, value in (('admitted', 1), ('requested', 1), ('cold_step', 4)) if not decode else \
-            (('admitted', 1), ('requested', 1), ('cold_step', 5), ('checked', 1), ('prepared', 1)):
-        put(decoder + L['a733_video_decoder'][field], value)
+    put(unit_field('requested'), 1)
+    put(unit_field('cold_step'), 5 if decode else 4)
+    put(decoder + L['a733_video_decoder']['admitted'], 1)
+    if decode:
+        put(decoder + L['a733_video_decoder']['checked'], 1)
+        put(decoder + L['a733_video_decoder']['prepared'], 1)
     put(vd + layout['initialized'], 1)
     if decode:
         # Masters 6 and 7 attached; the executor waiting for completion (timeout) or done (drained).
@@ -582,8 +585,10 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
     put(unit_field('failed'), 0); put(unit_field('token'), VD_OWNER, 8)
     def started():
         ccu.words.update(HOLD_B)
-        for field, value in (('admitted', 1), ('requested', 1), ('cold_step', 5), ('checked', 1)):
-            put(decoder + L['a733_video_decoder'][field], value)
+        put(unit_field('requested'), 1)
+        put(unit_field('cold_step'), 5)
+        for field in ('admitted', 'checked'):
+            put(decoder + L['a733_video_decoder'][field], 1)
 
     started()
     if mode == 'unattached':
@@ -655,11 +660,10 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
 
     def scan(m):
         alloc['scans'].append(m.reg_read(UC_ARM64_REG_X0))
-        uc.mem_write(m.reg_read(UC_ARM64_REG_X1), bytes(40))
         ret(m, 1)
 
     for symbol, callback in (('os_owner_memory_below', owner_memory), ('os_iommu_iova', iova),
-                             ('os_iommu_attach', attach), ('os_iommu_scan', scan),
+                             ('os_iommu_attach', attach), ('os_iommu_scan_group', scan),
                              ('os_iommu_release', release_range), ('os_iommu_map', remap),
                              ('os_owner_private_memory_release', release), ('aarch64_device_cache', cache)):
         hook_addresses(uc, {image.address(symbol)}, lambda m, a, s, u, c=callback: c(m))
@@ -808,7 +812,7 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
                       zip(addresses, (4096 if frame == 1 else 8192, 4096, 4096), (1, 2, 2))]
         if [(m_, i, n, a) for m_, i, _, n, a in spans] != want_spans:
             problems.append(f'frame {frame} IOMMU spans {spans}')
-        if alloc['scans'][-2:] != [6, 7] or len(alloc['scans']) != 2 * frame:
+        if alloc['scans'] != [0xc0] * frame:
             problems.append(f'frame {frame} fault scans {alloc["scans"]}')
         expected_cache = [(0, spans[0][2], 8192 if frame == 2 else 4096),
                           (1, luma, 4096), (1, chroma, 4096), (2, luma, 4096), (2, chroma, 4096)]

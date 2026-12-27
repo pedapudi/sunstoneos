@@ -40,8 +40,8 @@ struct ss_video_encode_stream_config {
  * no time bound). */
 int ss_video_encode_open_stream_until(const struct ss_video_encode_stream_config *config, uint64_t deadline_us);
 int ss_video_encode_open_stream(const struct ss_video_encode_stream_config *config);
-/* Close stops the encoder. A successful early close marks queued pictures that have yet to start as failed.
- * Published answers remain available through reap. */
+/* Close retires the active picture and stops the encoder. A successful early close
+ * marks pictures still in the queue as failed. Published answers remain available through reap. */
 int ss_video_encode_close(void);
 /* Input and output use distinct memories. The input offset must be page-aligned.
  * input_bytes describes the active layout and
@@ -85,9 +85,8 @@ struct ss_video_encode_done {
     uint32_t magic, bytes, width, height, output_bytes, status;
     uint8_t sha256[32];
     uint64_t trigger_ticks, irq_ticks, done_ticks, busy_ticks;
-    /* The system counter when the picture was submitted, and its position in the stream (0 first). */
-    uint64_t submit_ticks;
-    uint32_t sequence, flags; /* flags: SS_VIDEO_ENCODE_DONE_KEY */
+    uint64_t submit_ticks;    /* System counter at queue publication, before the owner starts work. */
+    uint32_t sequence, flags; /* Zero-based submission order and SS_VIDEO_ENCODE_DONE_KEY. */
 };
 #define SS_VIDEO_ENCODE_DONE_KEY 1u /* the picture is an IDR picture, written with the parameter sets */
 /* A stream of pictures on one open. submit queues a picture when the number outstanding is below the declared capacity:
@@ -98,7 +97,10 @@ struct ss_video_encode_done {
  * give each outstanding picture a disjoint output span until it is reaped. Keep both allocations alive from
  * submission until close. The OS holds the pair from first preparation through shutdown.
  * After a device fault, failed pictures become available to reap once the OS stops DMA and returns the output to
- * the CPU. If shutdown fails, the allocations stay reserved and ss_video_encode_fault reports the fault. */
+ * the CPU. If shutdown fails, reap returns SS_VIDEO_ENCODE_RETAINED for any remaining
+ * pictures without consuming them or writing out. Stop waiting and leave both allocations
+ * untouched until reboot. ss_video_encode_fault reports the fault. */
+#define SS_VIDEO_ENCODE_RETAINED (-2)
 int ss_video_encode_submit(const struct ss_video_encode_job *job);
 /* Absolute counter microseconds for the queued picture, hardware completion and result.
  * When the interrupt arrives in time and the owner observes it late, the owner retires the picture and reap reports
@@ -110,7 +112,7 @@ int ss_video_encode_reap(struct ss_video_encode_done *out);
  * While open, the submitting task sees its immediate refusal until its next submit, completed reap or lifecycle call.
  * A service fault takes precedence. */
 int ss_video_encode_fault(uint32_t *step, uint32_t *value);
-/* Block until an answer is ready to reap, the service faults, or wait_us elapses. */
+/* Block until an answer is ready, fault recovery finishes or wait_us elapses. */
 void ss_video_encode_wait(uint32_t wait_us);
 #ifdef __cplusplus
 }

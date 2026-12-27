@@ -246,9 +246,9 @@ static void nominal_case(void)
     assert(c.writes==sizeof(nominal)/sizeof(*nominal));
     for(unsigned i=0;i<c.writes;++i)assert(c.ev[i].address==nominal[i].address&&c.ev[i].value==nominal[i].value);
     /* The owner, not the binding, wrote domain 3: delay row and ON command. */
-    assert((d.ppu[3][0]&15)==8&&e->cold.on_at&&c.pck_reads>0);
-    assert(e->cold.entry_gates[0]==0x110103ff&&e->cold.entry_gates[1]==0xf1055803&&e->cold.entry_gates[2]==4);
-    assert(e->cold.mclk_written==0x40306&&e->cold.mclk_readback==0x40306&&e->cold.lock_reads>=3);
+    assert((d.ppu[3][0]&15)==8&&e->unit.cold.on_at&&c.pck_reads>0);
+    assert(e->unit.cold.entry_gates[0]==0x110103ff&&e->unit.cold.entry_gates[1]==0xf1055803&&e->unit.cold.entry_gates[2]==4);
+    assert(e->unit.cold.mclk_written==0x40306&&e->unit.cold.mclk_readback==0x40306&&e->unit.cold.lock_reads>=3);
     check_words(&c,0xf9204d00,0x81000000,0x10001);
     assert(c.ccu[0x5e4/4]==0x40306);
     /* Close: module gate, bus gate, reset, then PLL_VE1's output gate, lock enable, enable and LDO. */
@@ -262,7 +262,7 @@ static void nominal_case(void)
     check_words(&c,0x01204d00,0x01000000,0);
     c.pulses=0;
     assert(run_open(&x,1000000)==1&&e->checked&&e->version&&c.pulses==2);
-    assert(!e->cold.mclk_written&&e->cold.entry_gates[2]==0x40306);
+    assert(!e->unit.cold.mclk_written&&e->unit.cold.entry_gates[2]==0x40306);
     check_words(&c,0xf9204d00,0x81000000,0x10001);
     assert(a733_video_encoder_close(e,1000000,0)==1);
     puts("nominal: 11 open writes and 7 close writes in the vendor order");
@@ -325,7 +325,7 @@ static void adopted_cases(void)
     /* Domain 3 already ON: the owner writes nothing at the PPU. */
     struct ctx x;struct cold c;start(&x,&c,8,8,0,0);
     const unsigned w=d.ppu_writes;
-    assert(run_open(&x,900000)==1&&d.ppu_writes==w&&x.p.encoder.cold.on_at);
+    assert(run_open(&x,900000)==1&&d.ppu_writes==w&&x.p.encoder.unit.cold.on_at);
     /* PLL_VE1 already running the vendor profile with its output open (an earlier image in this power lifetime): adopted
      * with no PLL write. */
     start(&x,&c,0,0,10,0xf9204d00);c.ccu[0x1998/4]=0x00030000;
