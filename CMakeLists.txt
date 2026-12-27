@@ -22,6 +22,7 @@ endfunction()
 
 set(SUNSTONE_SOURCE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}")
 include(cmake/irq-fp.cmake)
+option(SUNSTONE_A733_OS "Build the integrated OS image" OFF)
 option(SUNSTONE_RADIO "SDIO radio, Wi-Fi and network stack" ON)
 option(SUNSTONE_GPU "Link the PowerVR compute queue and firmware" ON)
 include(cmake/service-mask.cmake)
@@ -214,6 +215,8 @@ endif()
 
 include(cmake/latency-recorder.cmake)
 include(cmake/latency.cmake)
-include(cmake/a733-os.cmake)
+if(SUNSTONE_A733_OS)
+  include(cmake/a733-os.cmake)
+endif()
 
 include(cmake/dma-authority-control.cmake)

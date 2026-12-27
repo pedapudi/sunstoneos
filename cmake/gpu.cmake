@@ -1,10 +1,10 @@
 include("${CMAKE_CURRENT_LIST_DIR}/kernel-flags.cmake")
 # Firmware is an external, pinned build input, never a tracked generated array.
-set(SUNSTONE_GPU_FIRMWARE "" CACHE FILEPATH "Pinned A733 GPU firmware for the service emulator check")
+set(SUNSTONE_GPU_FIRMWARE "" CACHE FILEPATH "Pinned A733 GPU firmware for the OS and service models")
 if(SUNSTONE_GPU_FIRMWARE)
   file(SHA256 "${SUNSTONE_GPU_FIRMWARE}" gpu_firmware_hash)
   if(NOT gpu_firmware_hash STREQUAL "1db1c399c17401d1f79d46c880db81c724d748c784d4639433b076aba2f9c0d2")
-    message(FATAL_ERROR "GPU service fixture requires the pinned A733 firmware")
+    message(FATAL_ERROR "GPU firmware does not match the pinned A733 firmware")
   endif()
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${SUNSTONE_GPU_FIRMWARE}")
   set(gpu_image "${CMAKE_CURRENT_BINARY_DIR}/gpu-service-firmware.S")
