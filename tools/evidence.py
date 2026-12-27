@@ -18,6 +18,7 @@ EVIDENCE = 'docs/evidence'
 SCHEMA = ROOT / EVIDENCE / 'schema.json'
 DEFAULT_QUEUE = Path('~/.cache/sunstoneos/board-queue').expanduser()
 ENTRY = re.compile(r'\b\d{19}-[0-9a-f]{8}\b')
+BEFORE_LAUNCH = ('refused-before-launch', 'upload-fault')
 TABLE_HEADER = ('| Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |\n'
                 '| --- | --- | --- | --- | --- | --- | --- |')
 FIELD_ORDER = ('id', 'subsystem', 'date', 'entry_id', 'port', 'image_sha256', 'git_revision',
@@ -100,12 +101,8 @@ def validate_records(root, queue=None):
             seen[record.get('id')] = where
             problems += extension_problems(root, where, record)
             problems += address_problems(record, where)
-            if record.get('entry_id'):
-                for need in ('port', 'image_sha256', 'git_revision'):
-                    if not record.get(need):
-                        problems.append(f'{where}: a queue record requires {need}')
-                if queue:
-                    problems += queue_disagreements(record, Path(queue), where)
+            if record.get('entry_id') and queue:
+                problems += queue_disagreements(record, Path(queue), where)
     return problems
 
 
@@ -219,8 +216,17 @@ def reference_problems(root, where, record):
 
 
 def extension_problems(root, where, record):
-    """Rules for the prediction, conclusion and narrative fields."""
+    """Record constraints beyond the schema, shared by add and validate."""
     problems = reference_problems(root, where, record)
+    if record.get('entry_id'):
+        unassigned = (record.get('outcome') == 'refused-before-launch' and record.get('port') is None
+                      and (record.get('conditions') or {}).get('requested_port'))
+        required = ('image_sha256',) if unassigned else ('port', 'image_sha256', 'git_revision')
+        for need in required:
+            if not record.get(need):
+                problems.append(f'{where}: a queue record requires {need}')
+    if record.get('outcome') in BEFORE_LAUNCH and record.get('verdict') != 'inconclusive':
+        problems.append(f'{where}: {record["outcome"]} leaves the application claim inconclusive')
     if record.get('prediction') and not record.get('conclusion'):
         problems.append(f'{where}: a record with a prediction requires a conclusion')
     if not record.get('entry_id') and not record.get('measurements') and not record.get('narrative'):
@@ -244,13 +250,22 @@ def queue_result(directory, entry=None):
     return {}, path
 
 
+def queue_refusal(result):
+    """The queue refused the job before assigning a board or reading the image revision."""
+    return (result.get('outcome') == 'refused-before-launch' and result.get('launch_attempted') is False
+            and (result.get('first_failure') or {}).get('site') == 'queue')
+
+
 def queue_disagreements(record, queue, where):
     result, source = queue_result(queue / 'entries' / record['entry_id'])
     problems = []
-    for mine, theirs in (('image_sha256', 'image_sha256'), ('git_revision', 'git_revision'),
-                         ('port', 'port'), ('outcome', 'outcome')):
-        if result.get(theirs) is not None and record.get(mine) != result[theirs]:
-            problems.append(f'{where}: {mine} {record.get(mine)!r} differs from {source.name} {result[theirs]!r}')
+    if queue_refusal(result):
+        if record.get('port') is not None or record.get('git_revision') is not None:
+            problems.append(f'{where}: the queue refused this job before assigning a board or reading the image revision')
+        record = dict(record, port=(record.get('conditions') or {}).get('requested_port'))
+    for key in ('image_sha256', 'git_revision', 'port', 'outcome'):
+        if result.get(key) is not None and record.get(key) != result[key]:
+            problems.append(f'{where}: {key} {record.get(key)!r} differs from {source.name} {result[key]!r}')
     return problems
 
 
@@ -273,19 +288,22 @@ def parse_measure(text):
 
 def default_verdict(outcome, result):
     if outcome == 'returned':
-        passed = result.get('normal_return') is not False
+        if result.get('normal_return') is False:
+            return 'failed'
+        # A decoder can unpack fields without checking them, even with an empty failures list.
+        decoded = result.get('decoded')
+        passed = decoded.get('passed') if isinstance(decoded, dict) else None
     elif outcome == 'left-running':
         boot = result.get('boot_once') or {}
         console = boot.get('usb0_run') or {}
-        passed = (boot.get('passed') is True and console.get('passed') is True and
-                  not result.get('first_failure') and not result.get('quarantined'))
-    elif outcome in ('refused-before-launch', 'upload-fault'):
+        passed = boot.get('passed') is True and console.get('passed') is True
+    elif outcome in BEFORE_LAUNCH or outcome == 'not-run':
         return 'inconclusive'
     else:
         return 'failed'
-    if not passed or result.get('decoder_failures'):
+    if passed is False or result.get('decoder_failures') or result.get('first_failure') or result.get('quarantined'):
         return 'failed'
-    return 'inconclusive' if result.get('decode_error') else 'passed'
+    return 'passed' if passed is True and not result.get('decode_error') else 'inconclusive'
 
 
 def queue_record(queue, entry_id, subsystem):
@@ -299,6 +317,12 @@ def queue_record(queue, entry_id, subsystem):
     if isinstance(reference, dict):
         reference = f"none: {reference['reason']}" if reference.get('none') else f"{reference['path']}#{reference['anchor']}"
     conditions = {'kind': entry.get('kind')} if entry.get('kind') else {}
+    port = result.get('port') or entry.get('port')
+    if queue_refusal(result):
+        conditions['requested_port'] = port
+        if entry.get('session_revision'):
+            conditions['session_revision'] = entry['session_revision']
+        port = None
     if result.get('dram_mode'):
         conditions['dram_mode'] = result['dram_mode']
     measurements = []
@@ -307,7 +331,7 @@ def queue_record(queue, entry_id, subsystem):
         measurements.append({'name': 'run_total', 'value': round(total, 3), 'unit': 's'})
     return {'id': entry_id, 'subsystem': subsystem,
             'date': datetime.datetime.fromtimestamp(stamp, datetime.timezone.utc).strftime('%Y-%m-%d') if stamp else None,
-            'entry_id': entry_id, 'port': result.get('port') or entry.get('port'),
+            'entry_id': entry_id, 'port': port,
             'image_sha256': result.get('image_sha256') or entry.get('image_sha256'),
             'git_revision': result.get('git_revision'),
             'hypothesis': entry.get('hypothesis') or '', 'outcome': outcome,
@@ -341,13 +365,13 @@ def append_record(root, record, replace=False):
 def cmd_add(args):
     root = Path(args.root)
     record = queue_record(args.queue, args.entry_id, args.subsystem)
-    if args.hypothesis:
-        record['hypothesis'] = args.hypothesis
-    if args.verdict:
+    if args.verdict and args.verdict != record['verdict']:
+        if args.verdict != 'inconclusive' and not (args.measure or (args.conclusion or '').strip()):
+            raise SystemExit('Support the verdict with --measure or describe the observation in --conclusion.')
         record['verdict'] = args.verdict
     if args.note:
         record['note'] = args.note
-    for field in ('prediction', 'conclusion', 'design'):
+    for field in ('conclusion', 'design'):
         if getattr(args, field):
             record[field] = getattr(args, field)
     if args.date:
@@ -363,7 +387,7 @@ def cmd_add(args):
             raise SystemExit(f'Condition {item!r} must read name=value.')
         record['conditions'][name] = value
     record['evidence'] += [path for path in dict.fromkeys(args.evidence) if path not in record['evidence']]
-    problems = []
+    problems = extension_problems(root, 'record', record)
     check_value(record, load_schema(), 'record', problems)
     if problems:
         raise SystemExit('\n'.join(problems))
@@ -421,7 +445,7 @@ def cmd_table(args):
     print(table(load_all(args.root).get(args.subsystem, [])))
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--root', default=str(ROOT))
     parser.add_argument('--queue', default=str(DEFAULT_QUEUE))
@@ -432,10 +456,9 @@ def main():
     add.add_argument('--measure', action='append', default=[], metavar='NAME=VALUE[UNIT]')
     add.add_argument('--condition', action='append', default=[], metavar='NAME=VALUE')
     add.add_argument('--evidence', action='append', default=[], metavar='PATH')
-    add.add_argument('--verdict', choices=('passed', 'failed', 'inconclusive'))
-    add.add_argument('--hypothesis')
+    add.add_argument('--verdict', choices=('passed', 'failed', 'inconclusive'),
+                     help='Assess the queued prediction using --measure or a qualitative --conclusion.')
     add.add_argument('--note')
-    add.add_argument('--prediction')
     add.add_argument('--conclusion')
     add.add_argument('--design')
     add.add_argument('--date')
@@ -446,7 +469,7 @@ def main():
     show = commands.add_parser('table')
     show.add_argument('subsystem')
     show.set_defaults(run=cmd_table)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     args.run(args)
 
 
