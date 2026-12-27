@@ -1,6 +1,9 @@
 #ifndef SUNSTONE_DMA_H
 #define SUNSTONE_DMA_H
 #include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 /* The first application task to open the service owns both reserved pages
  * through retirement, including across close and reopen. Keep that task
  * alive until retirement or OS stop on failure. Open, fill, submit,
@@ -40,4 +43,7 @@ static_assert(sizeof(struct ss_dma_owner_stats)==64,"DMA owner statistics geomet
 _Static_assert(sizeof(struct ss_dma_owner_stats)==64,"DMA owner statistics geometry");
 #endif
 int ss_dma_owner_stats(struct ss_dma_owner_stats *out);
+#ifdef __cplusplus
+}
+#endif
 #endif

@@ -385,27 +385,12 @@ int os_application_wait_overdue(int (*ready)(void *),void *context)
     return application_wait_event(OS_NO_DEADLINE_US,ready,context,WAIT_TASK,0);
 }
 
-static int time_generation_changed(void *context)
-{
-    struct ss_time_status status;
-    ss_time_status(&status);
-    return status.generation!=*(const uint64_t *)context;
-}
-
 /* The network task publishes the generation before waking its subscribers. */
 void os_time_changed(void)
 {
     os_application_changed(WAIT_TIME);
 }
 
-int ss_time_wait(uint64_t generation,uint64_t until_us)
-{
-    while(!time_generation_changed(&generation)){
-        if(sunstone_deadline_now_us()>=until_us)return 0;
-        if(os_application_wait_event(WAIT_TIME,until_us,time_generation_changed,&generation)==SUNSTONE_DEADLINE_ERROR)return 0;
-    }
-    return 1;
-}
 /* The producer publishes its predicate before waking the task or signaling its source.
  * Registration and the second predicate check in application_wait_event close the race. */
 static void application_wait_for(int (*done)(void),enum wake_source source,uint32_t failure)
@@ -461,18 +446,19 @@ void os_application_serial_changed_from_isr(long *woken)
     atomic_fetch_add_explicit(&serial_generation,1,memory_order_release);
     os_application_changed_from_isr(WAIT_SERIAL,woken);
 }
+static uint64_t wall_clock_generation(void)
+{
+    struct ss_time_status status;
+    ss_time_status(&status);
+    return status.generation;
+}
 struct ss_wait_set ss_wait_snapshot(unsigned sources)
 {
-    struct ss_wait_set set={.sources=sources,
+    return (struct ss_wait_set){.sources=sources,
         .usb=sources&SS_WAIT_USB?ss_usb_generation():0,
         .serial=sources&SS_WAIT_SERIAL?ss_serial_events():0,
-        .gpio=sources&SS_WAIT_GPIO?ss_pin_events():0};
-    if(sources&SS_WAIT_TIME){
-        struct ss_time_status status;
-        ss_time_status(&status);
-        set.time_generation=status.generation;
-    }
-    return set;
+        .gpio=sources&SS_WAIT_GPIO?ss_pin_events():0,
+        .time_generation=sources&SS_WAIT_TIME?wall_clock_generation():0};
 }
 static int wait_changes(void *context)
 {
@@ -481,7 +467,7 @@ static int wait_changes(void *context)
     if((set->sources&SS_WAIT_USB)&&ss_usb_generation()!=set->usb)changed|=SS_WAIT_USB;
     if((set->sources&SS_WAIT_SERIAL)&&ss_serial_events()!=set->serial)changed|=SS_WAIT_SERIAL;
     if((set->sources&SS_WAIT_GPIO)&&ss_pin_events()!=set->gpio)changed|=SS_WAIT_GPIO;
-    if((set->sources&SS_WAIT_TIME)&&time_generation_changed(&set->time_generation))changed|=SS_WAIT_TIME;
+    if((set->sources&SS_WAIT_TIME)&&wall_clock_generation()!=set->time_generation)changed|=SS_WAIT_TIME;
     return changed;
 }
 static int wait_once(struct ss_wait_set *set,uint64_t until)
@@ -499,6 +485,12 @@ int ss_wait_set_until(struct ss_wait_set set,uint64_t until_us)
         if(changed||result==SUNSTONE_DEADLINE_EXPIRED)return changed;
     }
     return wait_changes(&set);
+}
+int ss_time_wait(uint64_t generation,uint64_t until_us)
+{
+    if(wall_clock_generation()!=generation)return 1;
+    struct ss_wait_set set={.sources=SS_WAIT_TIME,.time_generation=generation};
+    return ss_wait_set_until(set,until_us)>0;
 }
 void ss_serial_wait(uint32_t seen,uint32_t wait_us)
 {

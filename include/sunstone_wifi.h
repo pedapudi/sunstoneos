@@ -15,5 +15,11 @@
  * docs/radio-wifi.md has the measurements. */
 enum ss_wifi_power { SS_WIFI_LOW_LATENCY, SS_WIFI_LOW_POWER };
 struct ss_wifi { enum ss_wifi_power power; };
+#ifdef __cplusplus
+extern "C" {
+#endif
 extern const struct ss_wifi ss_wifi;
+#ifdef __cplusplus
+}
+#endif
 #endif

@@ -3,6 +3,9 @@
 #define SUNSTONE_HOGP_H
 
 #include "sunstone_ble.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 enum ss_hogp_event_type {
     SS_HOGP_NONE,
@@ -65,4 +68,7 @@ int ss_hogp_start(struct ss_hogp *client, unsigned link,
 enum ss_hogp_event_type ss_hogp_event(struct ss_hogp *client, const struct ss_ble_event *event,
                                      struct ss_hogp_event *out);
 
+#ifdef __cplusplus
+}
+#endif
 #endif

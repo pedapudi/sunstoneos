@@ -22,7 +22,8 @@ device owners, and FreeRTOS compile into one Executable and Linkable Format
 - **Entry points.** An application named `my-app` in
   `add_sunstone_application` defines `void my_app_main(void)` and optionally
   `void my_app_init(void)` (replacing each hyphen with an underscore) and
-  declares both prototypes itself. Returning from `<name>_main` is treated
+  declares both prototypes itself. In C++, give these functions `extern "C"`
+  linkage. Returning from `<name>_main` is treated
   as a failure. End normal runs with `ss_finish()` or abort with `ss_fail()`.
 - **One trust domain with the OS.** Application tasks run as ordinary
   FreeRTOS tasks at Exception Level 1 (EL1, the kernel privilege level) in
@@ -83,11 +84,10 @@ linked constants in one of its source files.
 ### TCP connections
 
 [sunstone_tcp.h](../include/sunstone_tcp.h) provides nonblocking TCP listen,
-accept, connect, send, receive, write-shutdown, and close calls over Wi-Fi
-(or USB Ethernet when `ss_usb_ethernet` is 1). The first network call
-starts the selected link and joins the configured network. Assign each
-listener and connection to one owning worker task (leave the main task free
-to call `ss_progress()`). Whenever an operation would block, it returns `0`
+accept, connect, send, receive and write-shutdown calls. Closing a socket
+waits for the network task to reclaim it. The first network call starts
+the selected link. Use one worker for a listener and all the connections
+it accepts. When a data operation would block, it returns `0`
 and arms a FreeRTOS task notification on index 0 so the worker can sleep in
 `ulTaskNotifyTake()`. The worker below echoes bytes on one connection at a
 time.
@@ -129,10 +129,10 @@ orderly peer `FIN`, accept the reply only when `ss_tcp_receive()` returns
 earlier bytes arrived.
 
 `ss_tcp_connect(address, port, bytes)` starts an outgoing IPv4 connection
-and returns immediately, queuing bytes sent before the handshake finishes.
-If no network is up, the connection fails immediately (`-1`) so the task
-can continue other work and retry later. Enforce your own connect timeout
-against unresponsive peers.
+and returns a handle or `NULL` if the request cannot start. The socket can
+queue data before the handshake finishes. A missing network can cause
+subsequent operations to return `-1`. Close the handle on failure or when
+your own connect deadline expires.
 
 When a peer waits for end-of-stream before sending its reply, queue the
 full request and call `ss_tcp_shutdown_write(peer)`. Retry on notification
@@ -223,14 +223,17 @@ example.
 Allocate working buffers before starting a control loop or accepting frames.
 `ss_memory_acquire()` zeroes and maps the extent on the calling task's core,
 rounding up to 4 KiB pages for CPU buffers or 2 MiB blocks for GPU queue
-buffers. Pass `SS_MEMORY_CPU_ONLY` for buffers used strictly by CPUs so
-zeroing stays in coherent CPU caches. For write-back GPU output, the CPU
+buffers. For writable CPU scratch space, use
+`SS_MEMORY_READ | SS_MEMORY_WRITE | SS_MEMORY_CPU_ONLY` so zeroing can
+stay in coherent CPU caches. Check for `SS_MEMORY_OK` (zero) before using
+the returned address. For write-back GPU output, the CPU
 mapping is read-only so dirty CPU cache lines cannot overwrite GPU results.
 Non-cacheable GPU memory (`SS_MEMORY_UNCACHED`) allows both CPU and GPU
 writes while job completion still defines when CPU reads are valid. Close
-the GPU context before releasing its leased extents. Once released, the old
-pointer is invalid to the application even if the kernel identity mapping
-stays in place. See [apps/os/large.c](../apps/os/large.c).
+the GPU context before passing the original base to `ss_memory_release()`.
+On `SS_MEMORY_BUSY`, keep the allocation until the device releases it.
+After a successful release, discard the pointer even if the kernel keeps
+the identity mapping. See [apps/os/large.c](../apps/os/large.c).
 
 The bench volume is always writable. A microSD volume is writable whenever
 its FAT32 partition starts at or after sector 139,264 (past the boot area),
@@ -299,8 +302,7 @@ Images with no `thread_local` variables pay zero stack overhead.
   ignores device hints and returns `1` at or after the deadline (handle `0`
   as a failed sleep).
 - **Waiting on devices and UTC updates.** Include
-  [sunstone_wait.h](../include/sunstone_wait.h) and rebuild callers against
-  the current `struct ss_wait_set`. Take a snapshot with
+  [sunstone_wait.h](../include/sunstone_wait.h). Take a snapshot with
   `ss_wait_snapshot(SS_WAIT_USB | SS_WAIT_SERIAL | SS_WAIT_GPIO)` before
   polling your devices. Include `SS_WAIT_TIME` to wake when the UTC generation
   changes. The deadline stays on the monotonic clock.
@@ -309,15 +311,18 @@ Images with no `thread_local` variables pay zero stack overhead.
   covers a wired MCP2515 interrupt pin. Drain reads, check pending write
   results, and call `ss_mcp2515_wait(0)` to detect an already-asserted
   interrupt line. Sleep in `ss_wait_set_until(snapshot, deadline_us)` only
-  when all sources are idle, then recheck every device on wake or timeout.
-  USB unplug also wakes the wait, and `ss_wait_set_until()` removes all
-  registrations before returning.
+  when all sources are idle. Handle `-1` as a wait failure before testing
+  the returned bits. Recheck devices on a change or timeout (`0`). USB
+  removal also wakes the task. Each call removes its registrations before
+  returning. Take a fresh snapshot for the next attempt and keep the
+  original deadline.
 - **Device completions.** Any task can wait for USB changes using
   `ss_usb_generation()` and `ss_usb_wait_since()`. For RAM-copy DMA, the
   first task to open the service owns both pages through retirement. Pass
   source offset, destination offset, and byte count to `ss_dma_submit()`,
   wait with `ss_dma_wait_until()` when pending, and retry with identical
-  arguments (a timeout leaves both pages owned by DMA). TCP, UDP, and
+  arguments. Leave both pages untouched until `ss_dma_complete()` returns
+  `1`, then inspect the result and reap before reuse. TCP, UDP, and
   neural processing unit (NPU) queues wake their owning tasks directly. For
   Universal Asynchronous Receiver-Transmitter (UART) ports, sample
   `ss_serial_events()`, check the port, and wait with `ss_serial_wait()`.
@@ -602,21 +607,35 @@ headers below. Each header documents exact preconditions and return values.
 | G2D | `ss_g2d_*` | [sunstone_g2d.h](../include/sunstone_g2d.h) |
 | Video decoder and encoder | `ss_video_decode_*`, `ss_video_encode_*` | [select a decoder](video-decode-os.md#decode-an-h264-or-hevc-sequence), [sunstone_video_decode.h](../include/sunstone_video_decode.h), [sunstone_video_encode.h](../include/sunstone_video_encode.h) |
 | RAM-copy DMA | `ss_dma_*` | [sunstone_dma.h](../include/sunstone_dma.h) |
-| I2C, UART, RTC | `ss_i2c_*`, `ss_serial_*`, `ss_rtc_*` | [sunstone_i2c.h](../include/sunstone_i2c.h), [sunstone_serial.h](../include/sunstone_serial.h), [sunstone_rtc.h](../include/sunstone_rtc.h) |
+| SPI, I2C, UART, RTC | `ss_spi_*`, `ss_i2c_*`, `ss_serial_*`, `ss_rtc_*` | [sunstone_spi.h](../include/sunstone_spi.h), [sunstone_i2c.h](../include/sunstone_i2c.h), [sunstone_serial.h](../include/sunstone_serial.h), [sunstone_rtc.h](../include/sunstone_rtc.h) |
 | Analog inputs | `ss_adc_open`, `ss_adc_read`, `ss_adc_read_fresh`, `ss_adc_info`, `ss_adc_close` | [sunstone_adc.h](../include/sunstone_adc.h) |
 | Header GPIO and PWM | `ss_gpio_*`, `ss_pwm_*`, `ss_pin_wait` | [sunstone_gpio.h](../include/sunstone_gpio.h), [sunstone_pwm.h](../include/sunstone_pwm.h) |
 | Radio and Bluetooth | `ss_radio_status`, `ss_bluetooth_status`, plus LE and Classic calls | [sunstone_app.h](../include/sunstone_app.h), [sunstone_ble.h](../include/sunstone_ble.h), [sunstone_classic.h](../include/sunstone_classic.h) |
 
-USB host class functions share one return convention. They return `1` on a
-completed result, `0` while pending, `-1` on refusal or disconnect,
-`SS_USB_NO_DEVICE` (`-2`) when no device of that class is attached, and
-`SS_USB_HOST_FAILED` (`-3`) once the USB host has faulted. The main task
-can block for a relative timeout with `ss_usb_wait()`. Any task (main or
-worker) can snapshot `ss_usb_generation()` before calling the class API and
-pass that snapshot with an absolute deadline to `ss_usb_wait_since()`. If an
-event occurs between the snapshot and the wait, `ss_usb_wait_since()`
-returns immediately. Because any USB class can wake the waiter, retry the
-operation under the same deadline. A timeout leaves pending requests active.
+### Device ownership and timeouts
+
+Use `ss_now_us()` for absolute deadlines. A wait timeout or disconnect
+can leave a transfer active. Keep its buffers alive through completion.
+
+| Resource | How to end the operation |
+| --- | --- |
+| I2C message list and buffers | The submitting task collects the result or the bus closes successfully. |
+| UART transmit buffer | `ss_serial_write_result()` returns `1` or a successful close cancels the write. Check the result status for a partial transfer. |
+| USB serial transmit buffer | Call `ss_usb_serial_write_result(sequence, &actual)` until it returns a nonzero result, even after requesting cancellation. |
+| USB camera frame or serial receive buffer | Release each borrowed token even after unplug. Copy the data before release if another task needs it later. |
+| Video encoder input and output | Reap each picture before reusing its spans. Keep both allocations through close. On `SS_VIDEO_ENCODE_RETAINED`, stop waiting and leave both untouched until reboot. |
+
+Use `ss_gpio_claim()` or `ss_i2c_claim()` when a library must avoid closing
+a resource that was already open. A matching ordinary open can succeed
+without adding a reference. An SPI claim also restricts transfers and
+close to the claiming task. Close a claimed SPI port even after timeout.
+
+USB calls can return `SS_USB_NO_DEVICE` for an absent device or
+`SS_USB_HOST_FAILED` for host failure. Check each call's positive results.
+For example, `ss_usb_camera_modes()` returns the total mode count, which
+can exceed the supplied capacity. For USB alone, take `ss_usb_generation()`
+before each attempt and pass that value to `ss_usb_wait_since()` if the
+call returns pending. Any USB class can wake the task.
 
 For analog inputs (GPADC0), call `ss_adc_read()` to copy the latest
 conversion codes immediately inside a periodic control loop, or
@@ -802,9 +821,10 @@ and [board-runner.md](board-runner.md).
 To add SSH to an application, list `sunstone-a733-os-ssh` in `LIBRARIES`
 and call `ss_ssh_serve()` with your settings and custom commands (see
 [apps/ssh-shell/main.c](../apps/ssh-shell/main.c) and
-[include/sunstone_ssh.h](../include/sunstone_ssh.h)). The SSH service waits
-for Wi-Fi and an IPv4 address, then exposes shell commands and SFTP on the
-mounted volume. Use `tools/sunstone.py ssh` for a queued bench SSH session
+[include/sunstone_ssh.h](../include/sunstone_ssh.h)). The SSH listener can
+survive loss of the network address. After reconnect, check the address
+and listener with `net` on USB0 and run a fresh SSH command at the reported
+address. Use `tools/sunstone.py ssh` for a queued bench SSH session
 and `tools/sunstone.py boards` to discover advertised boards on the local
 network. See [board-tested SSH scope](status/ssh.md).
 

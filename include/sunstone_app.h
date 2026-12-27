@@ -28,14 +28,6 @@ extern "C" {
 #define SS_NORETURN _Noreturn
 #endif
 
-enum {
-    SS_ACCESS_READ = 1u << 0,      /* CPU read at the application's level */
-    SS_ACCESS_WRITE = 1u << 1,     /* CPU write */
-    SS_ACCESS_GPU_READ = 1u << 2,
-    SS_ACCESS_GPU_WRITE = 1u << 3,
-    SS_ACCESS_UNCACHED = 1u << 4   /* CPU mapping non-cacheable (Normal, MAIR index 2) instead of write-back */
-};
-
 /* Interleaved little-endian signed PCM. bits is the container width.
  * valid_bits counts meaningful high bits (zero means all). I2S transfers
  * 16- or 32-bit containers unchanged, including any low padding bits.
@@ -85,11 +77,7 @@ extern const struct ss_gpu_share_set ss_gpu_shares;
 /* A single peer can still be declared with the original symbol. */
 extern const struct ss_gpu_share ss_gpu_share;
 
-/* Calls from application to OS. All are plain function calls into the image
- * and are safe at EL0 and EL1. They use mapped memory, atomics and OS
- * synchronization. Task notifications enter the RTOS through its existing
- * privilege-safe port. Device MMIO stays in the OS-owned EL1 tasks.
- * Applications are trusted code. */
+/* Trusted application tasks call the OS directly at EL1 in the kernel address space. */
 /* ss_main_core reports the main task's placement, or SS_MAIN_CORE_ANY for a multi-core mask.
  * ss_worker_cores suggests A55 cores outside the main affinity. If the main task can run on
  * an A76, the hint also includes A76 cores outside that affinity. It excludes declared real-time
@@ -102,27 +90,29 @@ uint32_t ss_npu_core(void);
 /* The most ss_finish may publish, when that is more than 48 bytes: an application that publishes a larger result
  * defines this constant, and the OS takes a record of that size before the application starts. */
 extern const uint32_t ss_result_bytes;
-/* Memory while the application runs (docs/designs/application-memory-layout.md). The C library's heap starts as the
- * image's linked heap and grows from the memory ledger on demand, in 4 KiB pages (by at least a quarter of its size, so a
- * growing heap makes few calls), so malloc needs no declaration; an
- * input too large to copy is read from its file into memory taken here. ss_memory_acquire takes bytes, rounded up
- * to whole 4 KiB pages (2 MiB blocks for GPU queues), from the memory ledger and zeroes it. Request SS_MEMORY_READ
- * or SS_MEMORY_READ | SS_MEMORY_WRITE. Ordinary buffers share the kernel's writable EL1 mapping, so omitting WRITE
- * declares intent without enforcing immutability. *base receives the address, which is also the physical
- * address. SS_MEMORY_UNCACHED maps it non-cacheable instead of write-back, so CPU stores reach memory without cache
- * maintenance. The GPU bits say that a GPU address space may map the memory: SS_MEMORY_GPU_READ for a buffer the GPU
- * reads, SS_MEMORY_GPU_WRITE for one it writes. With write-back memory, GPU_WRITE excludes SS_MEMORY_WRITE, because an
- * evicted CPU line would overwrite GPU output; uncached memory has no lines, so it may take both, as Vulkan's
- * host-coherent memory does. A GPU queue lease (include/gpu_queue.h) maps the memory for as long as its context lives.
- * SS_MEMORY_CPU_ONLY declares that only CPUs use the extent. It cannot be combined with GPU access and can leave
- * the zeros in the coherent CPU caches. Other acquisitions keep the write-back clean during preparation.
- * Give ss_memory_release the exact base returned by ss_memory_acquire. Newlib owns its heap pages for the lifetime
- * of the application. Use free for malloc allocations. A device mapping can keep a buffer busy until it retires.
- * Both calls work on the caller's task. Allow for zeroing and mapping costs outside control loops. Both return
- * SS_MEMORY_OK or a negative status. */
+/* ss_memory_acquire rounds bytes up to 4 KiB pages (2 MiB blocks with
+ * GPU access) and zeroes them on the calling task. Allocate before a
+ * time-critical loop. On success *base receives the identity-mapped
+ * address. On failure *base is unchanged.
+ *
+ * Include SS_MEMORY_READ. Add SS_MEMORY_WRITE for CPU writes. Omitting
+ * WRITE on ordinary buffers declares intent without hardware enforcement.
+ * Add SS_MEMORY_CPU_ONLY for CPU-only buffers whose zeros can stay cached.
+ * GPU access excludes CPU_ONLY. Write-back GPU output excludes CPU writes
+ * so a dirty cache line cannot overwrite the result. SS_MEMORY_UNCACHED
+ * permits both writers. Synchronize access through device completion.
+ *
+ * Release the exact base once all users finish. A GPU queue lease holds
+ * its mapping until context retirement. Return borrowed buffers through
+ * their device API and malloc allocations through free. Both ledger calls
+ * return SS_MEMORY_OK or a negative status. */
 enum {
     SS_MEMORY_READ = 1, SS_MEMORY_WRITE = 2, SS_MEMORY_GPU_READ = 4, SS_MEMORY_GPU_WRITE = 8,
-    SS_MEMORY_UNCACHED = 16, SS_MEMORY_CPU_ONLY = 32
+    SS_MEMORY_UNCACHED = 16, SS_MEMORY_CPU_ONLY = 32,
+    /* Access flags reported for mapped regions use the same bits. */
+    SS_ACCESS_READ = SS_MEMORY_READ, SS_ACCESS_WRITE = SS_MEMORY_WRITE,
+    SS_ACCESS_GPU_READ = SS_MEMORY_GPU_READ, SS_ACCESS_GPU_WRITE = SS_MEMORY_GPU_WRITE,
+    SS_ACCESS_UNCACHED = SS_MEMORY_UNCACHED
 };
 enum ss_memory_status {
     SS_MEMORY_OK = 0,
@@ -580,10 +570,12 @@ int ss_usb_serial_release(uint64_t token);
  * Use increasing nonzero sequences across ports for writes and a separate
  * increasing sequence across ports for configure and control. Collect each
  * result by sequence before reusing that port for the same kind of request. */
-/* The caller keeps data immutable until write_result returns 1, 2 or -1: 1 written, 2 cancelled by
- * ss_usb_serial_write_cancel, with actual the bytes the device took, -1 failed. A pending write retains ownership even
- * after disconnect until OS drain. ss_finish cancels a write that is still pending: wait for its result first. */
+/* Once accepted (1), keep data valid and unchanged until collecting the
+ * result, even after disconnect or cancellation. Collect before ss_finish. */
 int ss_usb_serial_write_to(uint64_t attachment,uint64_t sequence,const void *data,size_t bytes);
+/* Use the accepted sequence and a non-NULL byte count. Return 0 while
+ * pending, 1 written, 2 cancelled or -1 failed. A NULL count or unknown
+ * sequence returns -1 without collecting any request. */
 int ss_usb_serial_write_result(uint64_t sequence, size_t *actual);
 /* End a pending write, or a pending configure or control request, when the caller's own timeout passes. A USB device
  * may NAK for as long as it likes and the host sets no deadline of its own, so only this call or the device's
