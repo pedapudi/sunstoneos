@@ -68,31 +68,15 @@ int vision_open(int live)
 
 #ifndef SUNSTONE_OMIT_CAMERA
 static struct sunstone_camera csi;
-enum { RAW_WIDTH = 640, RAW_HEIGHT = 480 };
-
-static void pack_raw10(const uint16_t *raw, uint8_t *dst)
-{
-    /* The centered 448-square starts on a BGGR cell. Each cell gives one
-     * RGB pixel with the two green sites averaged before reducing to 8 bits. */
-    raw += (RAW_HEIGHT / 2 - VISION_SIDE) * RAW_WIDTH + RAW_WIDTH / 2 - VISION_SIDE;
-    for (unsigned y = 0; y < VISION_SIDE; ++y, raw += 2 * RAW_WIDTH) {
-        for (unsigned x = 0; x < VISION_SIDE; ++x) {
-            const uint16_t *p = raw + 2 * x;
-            unsigned i = y * VISION_SIDE + x;
-            dst[i] = p[RAW_WIDTH + 1] >> 2;
-            dst[PIXELS + i] = (p[1] + p[RAW_WIDTH]) >> 3;
-            dst[2 * PIXELS + i] = p[0] >> 2;
-        }
-    }
-}
 
 static int capture_csi(struct capture *last, uint8_t *dst, uint64_t from_us, uint64_t until_us)
 {
+    const int hd = camera_mode == CSI_1080P;
+    const struct sunstone_camera_mode mode = {hd ? WIDTH : 640, hd ? HEIGHT : 480, SUNSTONE_CAMERA_SBGGR10, 0, 0};
     if (!last->sequence) {
-        const struct sunstone_camera_mode mode = {RAW_WIDTH, RAW_HEIGHT, SUNSTONE_CAMERA_SBGGR10, 0, 0};
         if (ss_csi_camera_open(0, 25000000, &csi) != 1) return -20;
-        int started = camera_mode == CSI_AUTO ? ss_csi_camera_start_auto(&mode, until_us)
-                                             : csi.ops->start(csi.context, &mode, until_us);
+        int started = camera_mode == CSI_FIXED ? csi.ops->start(csi.context, &mode, until_us)
+                                              : ss_csi_camera_start_auto(&mode, until_us);
         if (started != 1) return -21;
     }
     while (ss_now_us() < until_us) {
@@ -102,9 +86,16 @@ static int capture_csi(struct capture *last, uint8_t *dst, uint64_t from_us, uin
         const uint64_t received = ss_counter_ticks();
         int valid = f.sequence > last->sequence && f.completed_us > last->completed_us &&
                     f.completed_us <= received / 24 && f.dropped >= last->dropped && f.plane[0] &&
-                    f.stride[0] == 2 * RAW_WIDTH && f.bytes[0] == RAW_HEIGHT * f.stride[0];
-        if (valid && f.completed_us >= from_us && f.completed_us < until_us)
-            pack_raw10((const uint16_t *)f.plane[0], dst);
+                    f.stride[0] == 2 * mode.width && f.bytes[0] == mode.height * f.stride[0];
+        if (valid && f.completed_us >= from_us && f.completed_us < until_us) {
+            /* Both centered crops start on even rows and columns, preserving BGGR. */
+            const unsigned side = hd ? CROP : 2 * VISION_SIDE;
+            const struct sunstone_camera_mode crop = {side, side, mode.format, 0, 0};
+            size_t offset = (mode.height - side) / 2 * f.stride[0] + (mode.width - side);
+            f.plane[0] += offset;
+            f.bytes[0] -= offset;
+            valid = ss_csi_rgb8_planar(&crop, &f, side / VISION_SIDE, dst, VISION_BYTES) == 1;
+        }
         if (csi.ops->release(csi.context, f.token, deadline()) != 1) return -23;
         if (!valid) return -24;
         if (f.completed_us < from_us) continue;

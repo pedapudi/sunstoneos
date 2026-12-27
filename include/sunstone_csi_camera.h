@@ -46,6 +46,11 @@ static inline int ss_csi_bggr_valid(const struct sunstone_camera_mode *mode,
            frame->bytes[0] >= 2 * w && h - 1 <= (frame->bytes[0] - 2 * w) / stride;
 }
 
+static inline unsigned ss_csi_sample(const uint8_t *p)
+{
+    return p[0] | (p[1] << 8);
+}
+
 /* Mean of all Bayer samples in thousandths of a raw code, rounded to
  * nearest. Read the borrowed frame in place. Return -1 for invalid layout. */
 static inline int ss_csi_raw_mean_milli(const struct sunstone_camera_mode *mode,
@@ -58,7 +63,7 @@ static inline int ss_csi_raw_mean_milli(const struct sunstone_camera_mode *mode,
     for (size_t y = 0; y < mode->height; ++y) {
         const uint8_t *p = frame->plane[0] + y * frame->stride[0];
         for (size_t x = 0; x < mode->width; ++x, p += 2)
-            sum += p[0] | (p[1] << 8);
+            sum += ss_csi_sample(p);
     }
     return (int)((sum * 1000 + count / 2) / count);
 }
@@ -80,14 +85,49 @@ static inline int ss_csi_preview(const struct sunstone_camera_mode *mode,
         const uint8_t *top = frame->plane[0] + y * stride;
         const uint8_t *bottom = top + stride;
         for (size_t x = 0; x < w; x += 2, top += 4, bottom += 4, dst += 4) {
-            unsigned b = top[0] | (top[1] << 8);
-            unsigned g0 = top[2] | (top[3] << 8);
-            unsigned g1 = bottom[0] | (bottom[1] << 8);
-            unsigned r = bottom[2] | (bottom[3] << 8);
+            unsigned b = ss_csi_sample(top);
+            unsigned g0 = ss_csi_sample(top + 2);
+            unsigned g1 = ss_csi_sample(bottom);
+            unsigned r = ss_csi_sample(bottom + 2);
             dst[0] = ss_csi_level8(2 * b, black, white);
             dst[1] = ss_csi_level8(g0 + g1, black, white);
             dst[2] = ss_csi_level8(2 * r, black, white);
             dst[3] = 255;
+        }
+    }
+    return 1;
+}
+
+/* Reduce a borrowed SBGGR10 frame directly into contiguous R, G, B planes
+ * of (width / block) by (height / block) bytes each. Each 2x2 or 4x4 block
+ * contributes the mean of its sites of each color, truncated to eight bits.
+ * Use a separate destination. Return 1 or -1 before writing on invalid input. */
+static inline int ss_csi_rgb8_planar(const struct sunstone_camera_mode *mode,
+                                     const struct sunstone_camera_frame *frame,
+                                     unsigned block, uint8_t *dst, size_t bytes)
+{
+    if (!ss_csi_bggr_valid(mode, frame) || !dst || (block != 2 && block != 4)) return -1;
+    const size_t w = mode->width, h = mode->height, stride = frame->stride[0];
+    const size_t plane = (w / block) * (h / block);
+    if (w % block || h % block || plane > bytes / 3) return -1;
+
+    /* The division by four for 10 to 8 bits combines with the site count.
+     * Green has twice as many sites as red or blue. */
+    const unsigned shift = block == 2 ? 2 : 4;
+    for (size_t y = 0; y < h; y += block) {
+        for (size_t x = 0; x < w; x += block, ++dst) {
+            unsigned r = 0, g = 0, b = 0;
+            for (unsigned j = 0; j < block; j += 2) {
+                const uint8_t *p = frame->plane[0] + (y + j) * stride + 2 * x;
+                for (unsigned i = 0; i < block; i += 2, p += 4) {
+                    b += ss_csi_sample(p);
+                    g += ss_csi_sample(p + 2) + ss_csi_sample(p + stride);
+                    r += ss_csi_sample(p + stride + 2);
+                }
+            }
+            dst[0] = (uint8_t)(r >> shift);
+            dst[plane] = (uint8_t)(g >> (shift + 1));
+            dst[2 * plane] = (uint8_t)(b >> shift);
         }
     }
     return 1;

@@ -420,7 +420,14 @@ sample and the average of its two green samples, linearly mapped from caller
 `black` and `white` raw levels to 0–255 with clipping. The capture app passes
 `0` and `1023`. This helper performs no white balance or gamma correction.
 
-To preview or meter a sub-rectangle without copying pixels, adjust local
+For inference, `ss_csi_rgb8_planar` writes contiguous red, green and blue
+planes directly into a separate input tensor. Choose a block size of 2 or 4
+that divides both dimensions. Each square block yields one output pixel.
+The helper averages each color's sites and truncates the ten-bit mean to
+eight bits. [CAM1 inference](../apps/vision-control/README.md#use-cam1)
+uses both sizes.
+
+To convert or meter a sub-rectangle without copying pixels, adjust local
 copies of the mode and frame structs. Choose an even starting column `x` and
 even starting row `y` so the Bayer cell order remains `BGGR`, set the mode's
 width and height to the crop's even dimensions, advance `plane[0]` by

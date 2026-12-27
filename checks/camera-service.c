@@ -1004,8 +1004,25 @@ int main(int argc,char **argv)
         assert(ss_csi_preview(&mode,&f,100,600,dst,3)==-1&&!dst[3]);
         assert(ss_csi_preview(&mode,&f,100,600,dst,4)==1);
         assert(dst[0]==0&&dst[1]==31&&dst[2]==255&&dst[3]==255);
+        assert(ss_csi_rgb8_planar(&mode,&f,2,dst,3)==1);
+        assert(dst[0]==150&&dst[1]==40&&dst[2]==3&&dst[3]==255);
         --f.bytes[0];
         assert(ss_csi_raw_mean_milli(&mode,&f)==-1&&ss_csi_preview(&mode,&f,100,600,dst,4)==-1);
+        assert(ss_csi_rgb8_planar(&mode,&f,2,dst,3)==-1);
+    }
+    {
+        /* Two 4x4 blocks with one padding word between rows. Only the
+         * bottom right red site of the second block is illuminated. */
+        const uint16_t raw[]={ 4, 8,12,16, 0,0,0,   0, 1023,
+                              20,24,28,32, 0,0,0,   0, 1023,
+                              36,40,44,48, 0,0,0,   0, 1023,
+                              52,56,60,64, 0,0,0,1023};
+        const struct sunstone_camera_mode mode={8,4,SUNSTONE_CAMERA_SBGGR10,0,0};
+        const struct sunstone_camera_frame f={.plane={(const uint8_t *)raw},.stride={18},.bytes={sizeof raw}};
+        uint8_t dst[6]={0};
+        assert(ss_csi_rgb8_planar(&mode,&f,4,dst,5)==-1&&!dst[0]);
+        assert(ss_csi_rgb8_planar(&mode,&f,4,dst,6)==1);
+        assert(!memcmp(dst,(uint8_t[]){11,63,8,0,6,0},6));
     }
     sensor_model=MODEL_OV5640;
     /* PLL_VIDEO0 off, or running at another rate as a fractional PLL with its 4X gate closed: open brings it to 324 MHz

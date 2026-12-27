@@ -5,11 +5,11 @@
 
 enum { VISION_SIDE = 224, VISION_BYTES = 3 * VISION_SIDE * VISION_SIDE };
 
-enum { REPLAY, UVC, CSI_FIXED, CSI_AUTO };
+enum { REPLAY, UVC, CSI_FIXED, CSI_AUTO, CSI_1080P };
 
 static inline int vision_is_csi(int mode)
 {
-    return mode == CSI_FIXED || mode == CSI_AUTO;
+    return mode == CSI_FIXED || mode == CSI_AUTO || mode == CSI_1080P;
 }
 
 /* One session per run. Close once after any open attempt. Stop on the first failure.

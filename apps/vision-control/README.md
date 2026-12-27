@@ -85,13 +85,16 @@ Connect an OV5647 module with a 25 MHz crystal to CAM1. Run
 --input models="$R/pack/models.region" --input camera="$R/camera"
 ```
 
-With `csi`, the sensor controls exposure and analogue gain. For repeatable
-settings, use `printf 'fix\n' > "$R/camera"` for 500 lines at 2× gain.
-The decoder reports the selected mode in `frames.exposure`. The first two
-live frames warm up inference. They do not establish that exposure has settled.
-The CPU reads a centered 448 × 448 crop from each 640 × 480 RAW10 frame.
-Each 2 × 2 BGGR cell supplies one RGB pixel to the 224 × 224 tensor.
-The CPU averages the two green samples and applies no color correction.
+Use `printf 'fhd\n' > "$R/camera"` for 1920 × 1080 or `csi` for 640 × 480.
+Both use automatic exposure and analogue gain. For fixed VGA settings,
+use `printf 'fix\n' > "$R/camera"` for 500 lines at 2× gain. The decoder
+reports `frames.resolution` and `frames.exposure`. The first two live frames
+warm up inference. They do not establish that exposure has settled.
+
+The CPU reads a centered 896 × 896 crop at 1080p or 448 × 448 at VGA.
+The [planar RGB helper](../../include/sunstone_csi_camera.h) averages
+each color in a 4 × 4 or 2 × 2 Bayer block directly into the 224 × 224
+tensor. It applies no color correction.
 
 The application processes frames as they arrive. The same 30 fps target
 applies. Age starts when the CSI interrupt handler observes DMA completion
