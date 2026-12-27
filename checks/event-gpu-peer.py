@@ -97,7 +97,15 @@ def run(path, case, ready_index=None, completion_index=None, own=False):
         else:
             put(peer_field('lock_waiter'), 1, 4)
             put(field(fast, 'pvr_compute_fast', 'locked'), 1, 4)
-    if case == 'startup-before-arm':
+    if case == 'lost-peer':
+        put(image.address('peer_queue', APP), queue)
+        put(image.address('instance', '/drivers/gpu/gpu_queue.c'), queue)
+        put(field(peer_state, 'gpu_peer', 'client'), 1, 4)
+        put(peer_field('task'), peer)
+        put(peer_field('client_owed'), 1, 4)
+        put(field(queue, 'pvr_compute_queue', 'lost'), 1, 4)
+        put(field(field(service, 'pvr_gpu_service', 'config'), 'pvr_gpu_service_config', 'job_irq_ack'), 1)
+    if case in ('startup-before-arm', 'lost-peer'):
         put(image.address('peer_ready', APP), 1, 4)
     if case == 'ready-publisher':
         current = task
@@ -105,7 +113,7 @@ def run(path, case, ready_index=None, completion_index=None, own=False):
         put(field(app, 'ss_application', 'main'), SCRATCH + 0x20000)
 
     hooks = {}
-    for name in ('xTaskGetCurrentTaskHandle', 'xTaskGetApplicationTaskTag', 'vTaskEnterCritical',
+    for name in ('xTaskGetCurrentTaskHandle', 'xTaskGetSchedulerState', 'xTaskGetApplicationTaskTag', 'vTaskEnterCritical',
                  'vTaskExitCritical', 'sunstone_deadline_now_us', 'sunstone_deadline_kick',
                  'ulTaskGenericNotifyTake', 'pvr_gpu_call', 'ss_fail',
                  'gpu_queue_peer_main', 'board_service_deadline_register', 'application_entry_ready',
@@ -144,11 +152,18 @@ def run(path, case, ready_index=None, completion_index=None, own=False):
         elif name in ('board_service_deadline_register', 'application_entry_ready', 'os_application_live', 'board_live',
                       'os_storage_settled'):
             ret(1)                      # the board is live and the volume's mount has settled
+        elif name == 'xTaskGetSchedulerState':
+            ret(2)
         elif name == 'ss_fail':
-            raise AssertionError(('unexpected application failure', case, args[0]))
+            assert case == 'lost-peer' and args[0] == 0x75c, (case, args[0])
+            state['failure'] = args[0]
+            uc.emu_stop()
         elif name == 'gpu_queue_peer_main':
             state['callback'] = True
-            uc.emu_stop()
+            if case == 'lost-peer':
+                ret()
+            else:
+                uc.emu_stop()
         elif name == 'job-clock':
             put(args[1], state['now'])
             ret(1)
@@ -224,6 +239,10 @@ def run(path, case, ready_index=None, completion_index=None, own=False):
         selected = invoke('sunstone_deadline_notify_index')
         state['selected_index'] = selected
         assert selected == completion_index, (case, state)
+    elif case == 'lost-peer':
+        invoke('peer_entry', peer_state, unit=APP)
+        assert state['failure'] == 0x75c and get(peer_field('client_owed'), 4) == 1
+        assert not get(field(peer_state, 'gpu_peer', 'done'), 4)
     elif case.startswith('startup-'):
         invoke('peer_entry', peer_state, unit=APP)
         assert state['callback'] and state['now'] < 60000000, (case, 'ready notification lost', state)
@@ -264,7 +283,7 @@ def main():
     irq_index, task_index, ready_index = [row['publisher_index'] for row in rows]
     assert irq_index == task_index == ready_index, ('linked producers disagree', rows)
     cases = ('main-selector', 'peer-selector', 'service-selector', 'startup-before-arm',
-             'startup-during-arm', 'direct-peer-irq')
+             'startup-during-arm', 'direct-peer-irq', 'lost-peer')
     rows += [run(args.image, case, ready_index, irq_index) for case in cases]
     rows += [{**run(args.image, case, ready_index, irq_index, own=True), 'own': True}
              for case in ('main-selector', 'service-selector', 'startup-during-arm', 'direct-peer-irq')]

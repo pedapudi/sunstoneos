@@ -164,9 +164,9 @@ void gpu_lifecycle_main(void)
     gpu_queue_peer_release();
     if (!gpu_queue_peer_accepted(50)) ss_fail(12);
 #endif
-    struct gpu_queue_record fault;
+    struct gpu_queue_record fault = {0};
     if (gpu_queue_wait(context, &fault, WAIT_TICKS) != GPU_QUEUE_FAULT ||
-        fault.result != GPU_QUEUE_FAULT || fault.detail != GPU_QUEUE_HANG || fault.sequence != 1)
+        fault.sequence != 1 || fault.result != GPU_QUEUE_FAULT || fault.detail != GPU_QUEUE_HANG)
         ss_fail(9);
     if (fault.reserved) {
         result.mode = (fault.reserved & GPU_QUEUE_PEER_UPDATE_AFTER_SEAL) ? 4 : 3;
