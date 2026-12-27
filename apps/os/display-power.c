@@ -23,7 +23,7 @@ static uint32_t *command;
 static struct os_iommu_iova command_range;
 static uint32_t command_iova;
 static struct {uint64_t base,bytes;struct os_iommu_iova range;uint32_t iova;} maps[OS_DISPLAY_MAPPINGS];
-static unsigned attached,requested;
+static unsigned requested;
 
 struct a733_typec *os_display_typec(void){return &board.typec.provider;}
 
@@ -125,38 +125,38 @@ int os_display_map(uint64_t base,uint64_t bytes,uint32_t *iova,uint32_t *iova_co
     /* 2 MiB alignment keeps an extent's blocks on the IOMMU's second-level boundaries, as G2D maps them. */
     struct a733_iommu_span span[2]={{0,base,bytes,A733_IOMMU_READ}};
     if(os_iommu_iova(bytes,UINT64_C(0x200000),&span[0].iova,&maps[free].range,1u<<MASTER,0)!=1)return 0;
-    unsigned n=1;
-    if(!attached){
+    if(!command_range.masters){
         uint64_t at;
-        if(os_iommu_iova(COMMAND_BYTES,COMMAND_BYTES,&at,&command_range,1u<<MASTER,0)!=1){
-            (void)os_iommu_release(&maps[free].range);return 0;}
-        span[n++]=(struct a733_iommu_span){at,(uint64_t)(uintptr_t)command,COMMAND_BYTES,A733_IOMMU_READ};
-        if(os_iommu_attach(1u<<MASTER,span,n)!=1){
-            /* An attach that recorded ownership must be detached; one refused cleanly returns its addresses. */
-            if(os_iommu_owner()->attached>>MASTER&1u)(void)os_iommu_detach(1u<<MASTER);
-            else{(void)os_iommu_release(&maps[free].range);(void)os_iommu_release(&command_range);}
-            return 0;
+        if(os_iommu_iova(COMMAND_BYTES,COMMAND_BYTES,&at,&command_range,1u<<MASTER,0)!=1)goto discard;
+        span[1]=(struct a733_iommu_span){at,(uint64_t)(uintptr_t)command,COMMAND_BYTES,A733_IOMMU_READ};
+        const int result=os_iommu_attach(1u<<MASTER,span,2);
+        /* A peer can walk published leaves before the DE's attached bit is set. */
+        if(result==OS_IOMMU_ATTACH_RETAINED)return -1;
+        if(result!=1){
+            if(os_iommu_release(&command_range)!=1)return -1;
+            goto discard;
         }
-        attached=1;command_iova=(uint32_t)at;
-    }else if(os_iommu_map(span,1,1u<<MASTER)!=1){
-        (void)os_iommu_release(&maps[free].range);return 0;
-    }
+        command_iova=(uint32_t)at;
+    }else if(os_iommu_map(span,1,1u<<MASTER)!=1)goto discard;
     maps[free].base=base;maps[free].bytes=bytes;maps[free].iova=(uint32_t)span[0].iova;
     *iova=maps[free].iova;*iova_command=command_iova;
     return 1;
+discard:
+    /* A failed update to a live directory also prevents release. */
+    return os_iommu_release(&maps[free].range)==1?0:-1;
 }
 int os_display_detach(void)
 {
     unsigned reserved=command_range.masters;
     for(unsigned i=0;i<OS_DISPLAY_MAPPINGS;++i)reserved|=maps[i].range.masters;
-    if(attached||reserved||(os_iommu_owner()->attached>>MASTER&1u)){
+    if(reserved){
         if(os_iommu_detach(1u<<MASTER)!=1)return 0;
         /* A faulted IOMMU can retain its ranges for the rest of the boot. */
         if(command_range.masters)return 0;
         for(unsigned i=0;i<OS_DISPLAY_MAPPINGS;++i)
             if(maps[i].range.masters)return 0;
     }
-    attached=0;command_iova=0;
+    command_iova=0;
     memset(maps,0,sizeof maps);
     return 1;
 }

@@ -863,7 +863,9 @@ static int show_op(void *p)
     }
     uint32_t iova;
     uint32_t *c=os_display_command();
-    if(!c||!os_display_map(base,extent,&iova,&hd.command_iova)){
+    const int mapped=c?os_display_map(base,extent,&iova,&hd.command_iova):0;
+    if(mapped<0)return unsafe(F_MAP,1)-1;
+    if(!mapped){
         note(F_MAP,0);goto unmapped;
     }
     /* The command page: one block header (data address, length in bytes with the address's high byte, dirty,

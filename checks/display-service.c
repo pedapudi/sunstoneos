@@ -363,7 +363,7 @@ int os_display_domain(uint32_t *detail)
 }
 static uint64_t mapped_bases[OS_DISPLAY_MAPPINGS];
 static struct os_iommu_iova *ranges[OS_DISPLAY_MAPPINGS+1];
-static struct a733_iommu_owner iommu;
+static int peer_attached,fail_publish;
 void *os_owner_memory(uint64_t bytes,uint64_t align,unsigned flags)
 {
     assert(bytes==4096&&align==4096&&flags==OS_MEMORY_DEVICE);
@@ -401,17 +401,19 @@ int os_iommu_attach(uint16_t masters,const struct a733_iommu_span *s,unsigned n)
 {
     assert(!attached&&masters==(1u<<8)&&n==2);
     map_spans(s,n);
-    iommu.attached=masters;attached=1;
+    if(fail_publish)return OS_IOMMU_ATTACH_RETAINED;
+    attached=1;
     return 1;
 }
 int os_iommu_map(const struct a733_iommu_span *s,unsigned n,uint16_t masters)
 {
     assert(attached&&masters==(1u<<8)&&n==1);
     map_spans(s,n);
-    return 1;
+    return fail_publish?-1:1;
 }
 int os_iommu_release(struct os_iommu_iova *range)
 {
+    if(fail_publish){assert(attached);return -1;}
     for(unsigned i=0;i<=OS_DISPLAY_MAPPINGS;++i)
         if(ranges[i]==range){
             assert(i==OS_DISPLAY_MAPPINGS||!mapped_bases[i]);
@@ -421,16 +423,16 @@ int os_iommu_release(struct os_iommu_iova *range)
 }
 int os_iommu_detach(uint16_t masters)
 {
-    assert(attached&&masters==(1u<<8)&&!de_clocked()&&!(de_top[0x140/4]&1)&&now_us-de_stop_us>=frame_period);
+    assert(ranges[0]&&masters==(1u<<8)&&!de_clocked()&&!(de_top[0x140/4]&1)&&now_us-de_stop_us>=frame_period);
     detach_seq=++seq;detach_us=now_us;
+    if(peer_attached)return -1;
     if(fail_detach)return 0;
     memset(mapped_bases,0,sizeof mapped_bases);
     for(unsigned i=0;i<=OS_DISPLAY_MAPPINGS;++i)
         if(ranges[i])assert(os_iommu_release(ranges[i])==1);
-    rcq_pending=0;attached=0;iommu.attached=0;
+    rcq_pending=0;attached=0;
     return 1;
 }
-const struct a733_iommu_owner *os_iommu_owner(void){return &iommu;}
 int os_large_hold(uint64_t address,unsigned required,struct os_large_hold *hold)
 {
     uint64_t base=(uintptr_t)app_memory,bytes=sizeof app_memory;
@@ -998,6 +1000,23 @@ int main(void)
     check_down();
     hd.failed=faults=0;
     hpd_level=1;
+
+    /* A peer can still read a leaf published by a failed first attach or
+     * later map. The first attach fails before master 8 leaves bypass. */
+    for(int later=0;later<=1;++later){
+        assert(ss_display_set_mode(0,&p720,SS_DISPLAY_RGB565)==1);
+        peer_attached=1;
+        if(later)assert(ss_display_show(0,frames[0],2560)==1);
+        sent=submissions;
+        fail_publish=1;
+        assert(ss_display_show(0,more_memory[0],2560)==-1&&faults&&fault_step==F_MAP);
+        assert(attached==later&&mapped_bases[later]==(uintptr_t)more_memory[0]);
+        assert(ss_display_off(0)==-1&&buffer_holds==1u+later&&submissions==sent);
+        peer_attached=fail_publish=0;
+        assert(ss_display_off(0)==1&&!buffer_holds);
+        check_down();
+        hd.failed=faults=0;
+    }
 
     /* A partial TOP write already cuts the HDMI clock route. Neither an
      * application retry nor OS close can access the controller after that. */

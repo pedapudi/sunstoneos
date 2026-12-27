@@ -29,7 +29,7 @@ uint32_t *os_display_command(void);
 /* Bound the number of allocations retained through display shutdown. */
 enum { OS_DISPLAY_MAPPINGS = 4 };
 /* Map a held extent read-only for the DE. The first map also installs the
- * command page. Reuse an existing mapping or add one in a vacant slot. */
+ * command page. 1 mapped, 0 refused, -1 keep the hold until reset and detach. */
 int os_display_map(uint64_t base, uint64_t bytes, uint32_t *iova, uint32_t *command_iova);
 /* Detach master 8 (the DE has stopped) and forget every mapping. 1 done. */
 int os_display_detach(void);
