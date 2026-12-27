@@ -836,7 +836,7 @@ static unsigned find_udp_frame(uint16_t dport)
 }
 
 static void dhcp_answer_route(unsigned type, const uint32_t *servers, size_t count, uint64_t now,
-                              uint32_t mask, uint32_t gateway)
+                              uint32_t mask, uint32_t gateway, uint32_t server)
 {
     const uint8_t *request = frames[find_udp_frame(67)] + 42;
     uint8_t message[300] = {2, 1, 6}, wire[320], frame[360];
@@ -846,7 +846,7 @@ static void dhcp_answer_route(unsigned type, const uint32_t *servers, size_t cou
     wr32(message + 236, 0x63825363);
     uint8_t *o = message + 240;
     *o++ = 53, *o++ = 1, *o++ = (uint8_t)type;
-    *o++ = 54, *o++ = 4, wr32(o, GW), o += 4;
+    *o++ = 54, *o++ = 4, wr32(o, server), o += 4;
     *o++ = 51, *o++ = 4, wr32(o, 7200), o += 4;
     *o++ = 58, *o++ = 4, wr32(o, 60), o += 4;
     *o++ = 1, *o++ = 4, wr32(o, mask), o += 4;
@@ -862,15 +862,15 @@ static void dhcp_answer_route(unsigned type, const uint32_t *servers, size_t cou
         memcpy(o, addresses + 2, 4 * count - 2), o += 4 * count - 2;
     }
     *o++ = 255;
-    size_t len = udp_dgram(wire, GW, UINT32_MAX, 67, 68, message, (size_t)(o - message)), frame_bytes;
-    ip_frame(frame, &frame_bytes, GW, UINT32_MAX, 17, 0, wire, len);
+    size_t len = udp_dgram(wire, server, UINT32_MAX, 67, 68, message, (size_t)(o - message)), frame_bytes;
+    ip_frame(frame, &frame_bytes, server, UINT32_MAX, 17, 0, wire, len);
     nframes = 0;
     net_rx(net, frame, frame_bytes, now);
 }
 
 static void dhcp_answer(unsigned type, const uint32_t *servers, size_t count, uint64_t now)
 {
-    dhcp_answer_route(type, servers, count, now, 0xffffff00u, GW);
+    dhcp_answer_route(type, servers, count, now, 0xffffff00u, GW, GW);
 }
 
 struct dns_result { unsigned calls; uint32_t answer; };
@@ -1003,6 +1003,23 @@ static const uint8_t *dhcp_option_of(unsigned i, uint8_t code, uint8_t *len)
     return NULL;
 }
 
+static uint32_t dhcp_request_destination(uint64_t at)
+{
+    /* Drain earlier retries, including ARP for the missing server, before this lease timer fires. */
+    net_pass(net, at - 1);
+    nframes = 0;
+    net_pass(net, at);
+    if (nframes && rd16(frames[0] + 12) == 0x0806) {
+        arp_reply_from(rd32(frames[0] + 38), at);
+        net_pass(net, at);
+    }
+    unsigned i = find_udp_frame(67);
+    uint8_t len;
+    const uint8_t *type = dhcp_option_of(i, 53, &len);
+    CHECK(type && *type == 3 && rd32(frames[i] + 42 + 12) == ADDR);
+    return rd32(frames[i] + 30);
+}
+
 /* INIT-REBOOT (RFC 2131 4.3.2): the first message asks for the remembered address with a REQUEST that names no server
  * and carries no client address; an ACK binds it; a NAK sends the client to discovery; and no answer repeats the REQUEST
  * on the retransmission schedule (test_dhcp_schedule) before discovery. */
@@ -1027,27 +1044,14 @@ static void test_dhcp_init_reboot(void)
     dhcp_answer(5, NULL, 0, 20000);
     net_pass(net, 20000);
     CHECK(net_address(net) == ADDR);
-    /* No OFFER named the server of this lease; the ACK did (option 54, here GW). The renewal at T1 (60 s in the answer)
-     * is unicast to it, not to 0.0.0.0. */
-    bool renewed = false;
-    for (uint64_t at = 20000000; at <= 130000000 && !renewed; at += 1000000) {
-        nframes = 0;
-        net_pass(net, at);
-        bool arp = false;
-        for (unsigned f = 0; f < nframes; ++f) arp |= frames[f][12] == 0x08 && frames[f][13] == 0x06;
-        if (arp) { /* the gateway's address is asked for first */
-            nframes = 0;
-            arp_reply(at);
-            net_pass(net, at);
-        }
-        for (unsigned f = 0; f < nframes; ++f) {
-            if (frames[f][23] != 17 || rd16(frames[f] + 36) != 67) continue;
-            type = dhcp_option_of(f, 53, &len);
-            CHECK(type && *type == 3 && rd32(frames[f] + 30) == GW && rd32(frames[f] + 42 + 12) == ADDR);
-            renewed = true;
-        }
-    }
-    CHECK(renewed);
+    /* INIT-REBOOT learns the server from the ACK. Leave its unicast renewals unanswered
+     * until T2 (7/8 of the two-hour lease), when any server can renew the lease. */
+    const uint64_t t1 = 60000000, t2 = UINT64_C(7200) * 7 / 8 * 1000000;
+    CHECK(dhcp_request_destination(t1) == GW);
+    CHECK(dhcp_request_destination(t2) == UINT32_MAX);
+    dhcp_answer_route(5, NULL, 0, t2 + 1, 0xffffff00u, GW, GW + 1);
+    net_pass(net, t2 + 1);
+    CHECK(dhcp_request_destination(t2 + t1) == GW + 1);
     net_destroy(net);
     CHECK(memory.bytes == 0);
 
@@ -1657,7 +1661,7 @@ static void test_link_loss_and_recovery(void)
     net_pass(net, 70800299);
     CHECK(nframes == 1 && rd16(frames[0] + 12) == 0x0806 && rd32(frames[0] + 38) == peer);
     net_pass(net, 70800300);
-    dhcp_answer_route(5, &dns_srv, 1, 70800301, 0xffffff80u, GW + 1);
+    dhcp_answer_route(5, &dns_srv, 1, 70800301, 0xffffff80u, GW + 1, GW);
     net_pass(net, 70800301);
     CHECK(net_address(net) == ADDR && !(ss_sock_status(&ct) & SS_ST_ERROR));
     CHECK(net_gateway(net) == GW + 1);

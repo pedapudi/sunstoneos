@@ -58,7 +58,21 @@
        dhcp_select(netif);
      } else {
        LWIP_DEBUGF(DHCP_DEBUG | LWIP_DBG_TRACE | LWIP_DBG_STATE, ("dhcp_timeout(): REQUESTING, releasing, restarting\n"));
-@@ -1070,6 +1072,7 @@
+@@ -681,6 +683,13 @@
+   ip4_addr_set_zero(&dhcp->offered_si_addr);
+ #endif /* LWIP_DHCP_BOOTP_FILE */
+ 
++  /* INIT-REBOOT skips the offer. Rebinding can replace the server that made it.
++   * Send the next renewal to the server named in the accepted ACK. */
++  if ((dhcp->state == DHCP_STATE_REBOOTING || dhcp->state == DHCP_STATE_REBINDING) &&
++      dhcp_option_given(dhcp, DHCP_OPTION_IDX_SERVER_ID)) {
++    ip_addr_set_ip4_u32(&dhcp->server_ip_addr, lwip_htonl(dhcp_get_option_value(dhcp, DHCP_OPTION_IDX_SERVER_ID)));
++  }
++
+   /* lease time given? */
+   if (dhcp_option_given(dhcp, DHCP_OPTION_IDX_LEASE_TIME)) {
+     /* remember offered lease time */
+@@ -1070,6 +1079,7 @@
    }
    msecs = DHCP_REQUEST_BACKOFF_SEQUENCE(dhcp->tries);
    dhcp->request_timeout = (u16_t)((msecs + DHCP_FINE_TIMER_MSECS - 1) / DHCP_FINE_TIMER_MSECS);
@@ -66,7 +80,7 @@
    LWIP_DEBUGF(DHCP_DEBUG | LWIP_DBG_TRACE | LWIP_DBG_STATE, ("dhcp_discover(): set request timeout %"U16_F" msecs\n", msecs));
    return result;
  }
-@@ -1201,6 +1204,7 @@
+@@ -1201,6 +1211,7 @@
    /* back-off on retries, but to a maximum of 20 seconds */
    msecs = (u16_t)(dhcp->tries < 10 ? dhcp->tries * 2000 : 20 * 1000);
    dhcp->request_timeout = (u16_t)((msecs + DHCP_FINE_TIMER_MSECS - 1) / DHCP_FINE_TIMER_MSECS);
@@ -74,7 +88,7 @@
    LWIP_DEBUGF(DHCP_DEBUG | LWIP_DBG_TRACE | LWIP_DBG_STATE, ("dhcp_renew(): set request timeout %"U16_F" msecs\n", msecs));
    return result;
  }
-@@ -1255,6 +1259,7 @@
+@@ -1255,6 +1266,7 @@
    }
    msecs = (u16_t)(dhcp->tries < 10 ? dhcp->tries * 1000 : 10 * 1000);
    dhcp->request_timeout = (u16_t)((msecs + DHCP_FINE_TIMER_MSECS - 1) / DHCP_FINE_TIMER_MSECS);
@@ -82,7 +96,7 @@
    LWIP_DEBUGF(DHCP_DEBUG | LWIP_DBG_TRACE | LWIP_DBG_STATE, ("dhcp_rebind(): set request timeout %"U16_F" msecs\n", msecs));
    return result;
  }
-@@ -1310,8 +1315,9 @@
+@@ -1310,8 +1322,9 @@
    if (dhcp->tries < 255) {
      dhcp->tries++;
    }
@@ -93,7 +107,7 @@
    LWIP_DEBUGF(DHCP_DEBUG | LWIP_DBG_TRACE | LWIP_DBG_STATE, ("dhcp_reboot(): set request timeout %"U16_F" msecs\n", msecs));
    return result;
  }
-@@ -1596,16 +1602,13 @@
+@@ -1596,16 +1609,13 @@
          LWIP_DHCP_INPUT_ERROR("len >= decode_len", len >= decode_len, return ERR_VAL;);
          decode_idx = DHCP_OPTION_IDX_ROUTER;
          break;
@@ -115,7 +129,7 @@
        case (DHCP_OPTION_LEASE_TIME):
          LWIP_DHCP_INPUT_ERROR("len == 4", len == 4, return ERR_VAL;);
          decode_idx = DHCP_OPTION_IDX_LEASE_TIME;
-@@ -1826,12 +1829,21 @@
+@@ -1826,12 +1836,16 @@
    msg_in = (struct dhcp_msg *)p->payload;
    /* read DHCP message type */
    msg_type = (u8_t)dhcp_get_option_value(dhcp, DHCP_OPTION_IDX_MSG_TYPE);
@@ -129,15 +143,10 @@
 +      if (!sunstone_dhcp_dns_commit()) {
 +        goto free_pbuf_and_return;
 +      }
-+      /* A lease verified by INIT-REBOOT never saw an OFFER, which is where the server is learned; its renewal is sent
-+       * to the server that acknowledged it. */
-+      if (dhcp->state == DHCP_STATE_REBOOTING && dhcp_option_given(dhcp, DHCP_OPTION_IDX_SERVER_ID)) {
-+        ip_addr_set_ip4_u32(&dhcp->server_ip_addr, lwip_htonl(dhcp_get_option_value(dhcp, DHCP_OPTION_IDX_SERVER_ID)));
-+      }
        dhcp_handle_ack(netif, msg_in);
  #if LWIP_DHCP_DOES_ACD_CHECK
        if ((netif->flags & NETIF_FLAG_ETHARP) != 0) {
-@@ -1847,6 +1859,9 @@
+@@ -1847,6 +1861,9 @@
      /* already bound to the given lease address and using it? */
      else if ((dhcp->state == DHCP_STATE_REBINDING) ||
               (dhcp->state == DHCP_STATE_RENEWING)) {
@@ -147,7 +156,7 @@
        dhcp_handle_ack(netif, msg_in);
  #if LWIP_DHCP_DOES_ACD_CHECK
        if (((netif->flags & NETIF_FLAG_ETHARP) != 0) &&
-@@ -1880,6 +1895,7 @@
+@@ -1880,6 +1897,7 @@
    }
  
  free_pbuf_and_return:
