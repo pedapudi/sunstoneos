@@ -41,7 +41,7 @@ def main():
     with tempfile.TemporaryDirectory(dir=out) as directory:
         key = Path(directory) / 'host'
         subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', 'queue fixture', '-f', str(key)], check=True)
-        for mode in ['rw', 'ro', 'reported', 'forced', 'unmount']:
+        for mode in ['rw', 'ro', 'reported', 'forced', 'queued', 'unmount']:
             subprocess.run([test, image, mode, key, key.with_suffix('.pub')], check=True)
         # The bench volume starts from a fresh image; the run writes only its copy in memory.
         bench = out / 'bench-card.img'

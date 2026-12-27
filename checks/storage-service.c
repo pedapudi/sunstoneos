@@ -314,6 +314,7 @@ static void shutdown_error(void *mode)
 {
     assert(os_storage_start() && os_storage_mounted() == 2);
     const bool reported = !strcmp(mode, "reported");
+    void *ticket = NULL;
     if (!strcmp(mode, "unmount")) {
         fail_read = true;   /* The final checkpoint reads FSInfo. */
     } else {
@@ -322,8 +323,20 @@ static void shutdown_error(void *mode)
         int fd = ss_file_open("/pending", SS_FILE_WRITE | SS_FILE_CREATE);
         assert(fd >= 0 && ss_file_write(fd, 0, "x", 1) == 1);
         if (reported) assert(ss_file_close(fd) == -ENOSPC);
+        if (!strcmp(mode, "queued")) {
+            /* The caller stops in WORK. Its close completes before QUEUES, with the reply still unclaimed. */
+            ops = os_storage_file_queue();
+            struct os_file_request close = {.op = OS_FILE_CLOSE, .fd = fd};
+            assert(!ops->submit(ops->ctx, &close, &ticket));
+            stopping = true;
+            assert(ulTaskNotifyTake(pdTRUE, portMAX_DELAY));
+        }
     }
     stop_retire(!reported);
+    if (ticket) {
+        long result;
+        assert(ops->poll(ops->ctx, ticket, NULL, &result) && result == -ENOSPC);
+    }
     assert(!fail_read && !os_storage_clean() && !owner_bytes);
 }
 
@@ -826,7 +839,7 @@ int main(int argc, char **argv)
     const char *mode = argv[2];
     /* rw: a card whose fence is bound; ro: a card without one (read-only); bench: the runner's volume in memory. */
     bool files = !strcmp(mode, "rw") || !strcmp(mode, "ro") || !strcmp(mode, "bench");
-    const bool error = !strcmp(mode, "reported") || !strcmp(mode, "forced") || !strcmp(mode, "unmount");
+    const bool error = !strcmp(mode, "reported") || !strcmp(mode, "forced") || !strcmp(mode, "queued") || !strcmp(mode, "unmount");
     bench = !strcmp(mode, "bench");
     grant = error || bench || !strcmp(mode, "rw") || !strcmp(mode, "prepare") || !strcmp(mode, "create") || !strcmp(mode, "damage");
     boot_record = (struct os_boot){.boot_source = bench ? A733_BOOT_SOURCE_BENCH : A733_BOOT_SOURCE_CARD, .ready = 1};
