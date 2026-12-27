@@ -211,6 +211,9 @@ int os_application_finished(void);
  * 0 on expired/failed/stale state; -1 before every required owner has reported.
  * now_us uses the architectural counter's microsecond epoch. */
 int os_services_healthy(uint64_t now_us);
+/* SD owner only. Wait for a full, successful supervisor pass that starts
+ * after the trial's main task has asked to publish its slot. */
+int os_trial_healthy(void);
 /* Resident WDT0 renewal from the supervising task (watchdog.c); 1 renewed. */
 int os_watchdog_reload(void *supervisor);
 /* The next WDT0 reset's destination in GP2 (apps/os/watchdog.c): running 1 boots the card again, 0 enters FEL. A card

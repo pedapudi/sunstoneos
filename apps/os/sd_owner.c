@@ -15,9 +15,9 @@
 #include "event_groups.h"
 #include "sd_hw.h"
 #include "sd-file-region.h"
+#include "storage.h"
 #include "quiesce.h"
 #include "cpu-return.h"
-#include "os_space.h"
 #include "os-task.h"
 #include "os_priority_order.h"
 #include "board.h"
@@ -38,10 +38,10 @@
 #include "sunstone_notify.h"
 #define WAIT_INDEX SS_NOTIFY_REQUEST_WAIT   /* notification index a caller sleeps on; index 0 is the owner's */
 
-enum kind { K_READ, K_FENCE, K_UNIT, K_REGION, K_CLOSE, K_TRANSACTION, K_CLASSIFIED_WRITE, K_WRITE_RANGE, K_RELEASE_REGION, K_BOOT_OPEN, K_BOOT_WRITE, K_BOOT_CLOSE };
+enum kind { K_READ, K_FENCE, K_UNIT, K_REGION, K_CLOSE, K_TRANSACTION, K_CLASSIFIED_WRITE, K_WRITE_RANGE, K_RELEASE_REGION, K_BOOT_OPEN, K_BOOT_WRITE, K_BOOT_CLOSE, K_CONFIRM };
 struct request {
     enum kind kind;
-    uint64_t sector;
+    union { uint64_t sector, confirm_until; };
     uint32_t count;
     uint8_t *buffer;
     const uint8_t *source;
@@ -87,6 +87,7 @@ static struct {
     unsigned operation, active, consistent, dirty, failed, phase;
 } transaction;
 static atomic_uint_fast64_t retirement;
+static atomic_int writes_revoked;
 static void retirement_publish(void)
 {
     unsigned phase = transaction.failed ? FWR_PHASE_FAILED : transaction.dirty ? transaction.phase :
@@ -195,6 +196,62 @@ static size_t fence_build(const struct a733_storage_fence_window *window, uint8_
     return bytes;
 }
 
+/* Owner only. Never accept another write if the partition-only fence
+ * could not be restored after a boot update. */
+static int boot_window(const struct a733_storage_fence_window *window)
+{
+    uint8_t blob[A733_STORAGE_FENCE_BYTES];
+    if (window ? boot_open : !boot_open) return 0;
+    size_t bytes = fence_build(window, blob);
+    if (!bytes || !hw->fence_renew(blob, bytes)) {
+        if (!window) atomic_store_explicit(&writes_revoked, 1, memory_order_release);
+        return 0;
+    }
+    boot_open = window != NULL;
+    return 1;
+}
+
+/* Stage 2 verified the payloads. Bind both current headers to its report
+ * before changing the default, including the digest field itself. */
+static int slot_matches(unsigned slot, const uint8_t expected[32], struct slot_header *header)
+{
+    const struct fat32_device *d = &hw->device->sync;
+    uint8_t digest[32];
+    if (d->read(d->context, a733_card_header(boot_unit, slot), 1, (uint8_t *)header) != 1) return 0;
+    storage_digest_bytes(header, offsetof(struct slot_header, sha256), digest);
+    return !memcmp(digest, expected, 32) && !memcmp(header->sha256, expected, 32);
+}
+
+/* One request on the owner. No caller supplies a sector or any header
+ * bytes. A stop can cancel publication up to the write's admission.
+ * Once admitted, finish the transfer and close even on failed readback. */
+static int confirm_trial(uint64_t until)
+{
+    const struct os_boot *b = os_boot();
+    const struct a733_card_trial *t = &b->trial;
+    if (!t->attempt || b->boot_source != A733_BOOT_SOURCE_CARD || b->slot > 1 ||
+        hw->sectors != b->card_sectors || !hw->cid || memcmp(hw->cid, t->cid, sizeof t->cid) ||
+        !boot_unit || t->unit != boot_unit || transaction.active || transaction.failed ||
+        !transaction.consistent || os_stop_requested() || sunstone_deadline_now_us() >= until) return 0;
+    const unsigned slot = b->slot;
+    struct slot_header h;
+    if (!slot_matches(slot ^ 1u, t->fallback, &h) || os_stop_requested() || sunstone_deadline_now_us() >= until ||
+        !slot_matches(slot, t->candidate, &h) || os_stop_requested() || sunstone_deadline_now_us() >= until ||
+        h.slot != slot || h.generation != b->generation || h.flags != (SLOT_FLAG_AUTONOMOUS | SLOT_FLAG_PENDING))
+        return 0;
+    h.flags = SLOT_FLAG_AUTONOMOUS;
+    storage_digest_bytes(&h, offsetof(struct slot_header, sha256), h.sha256);
+    uint8_t expected[32];
+    memcpy(expected, h.sha256, sizeof expected);
+    const struct a733_storage_fence_window window = {slot, h.extent[0].first_sector, 1, boot_unit};
+    if (!boot_window(&window)) return 0;
+    int ok = !os_stop_requested() && os_trial_healthy() && hw->live() && !os_stop_requested() &&
+             sunstone_deadline_now_us() < until &&
+             hw->write_piece(a733_card_header(boot_unit, slot), 1, (const uint8_t *)&h) &&
+             slot_matches(slot, expected, &h);
+    return boot_window(NULL) && ok;
+}
+
 /* Publish under the lock that protects the switch to an indexed wait.
  * Once done is visible, the caller can release the request immediately. */
 static void finish(struct request *r, int ok)
@@ -246,8 +303,11 @@ static void serve(struct request *r)
     const struct os_sd_device *d = hw->device;
     int ok = 0;
     const int writing = is_write(r->kind);
-    const int needs_fence = writing || r->kind == K_TRANSACTION || r->kind == K_BOOT_OPEN || r->kind == K_BOOT_CLOSE;
-    if ((r->kind == K_FENCE || needs_fence) && (!hw->write_admitted() || (needs_fence && !writes_enabled))) {
+    const int needs_fence = writing || r->kind == K_TRANSACTION || r->kind == K_BOOT_OPEN ||
+                            r->kind == K_BOOT_CLOSE || r->kind == K_CONFIRM;
+    if ((r->kind == K_FENCE || needs_fence) &&
+        (atomic_load_explicit(&writes_revoked, memory_order_relaxed) || !hw->write_admitted() ||
+         (needs_fence && !writes_enabled))) {
         finish(r, 0);
         return;
     }
@@ -290,16 +350,11 @@ static void serve(struct request *r)
         if(ok){writes_enabled=1;ok=retirement_enable();}
         break;
     }
-    case K_BOOT_OPEN: case K_BOOT_CLOSE: {
-        /* The window opens only on a card whose fence is bound, one at a time, and closes by binding the fence without
-         * it. The filesystem's state is untouched: slot sectors lie outside the partition. */
-        uint8_t blob[A733_STORAGE_FENCE_BYTES];
-        const int opening = r->kind == K_BOOT_OPEN;
+    case K_CONFIRM: ok = confirm_trial(r->confirm_until); break;
+    case K_BOOT_CLOSE: ok = boot_window(NULL); break;
+    case K_BOOT_OPEN: {
         const struct a733_storage_fence_window window = {r->value, r->sector, r->count, boot_unit};
-        size_t bytes = 0;
-        ok = writes_enabled && (opening ? !boot_open : boot_open) && (bytes = fence_build(opening ? &window : NULL, blob)) != 0 &&
-            hw->fence_renew(blob, bytes);
-        if (ok) boot_open = (unsigned)opening;
+        ok = boot_window(&window);
         break;
     }
     case K_BOOT_WRITE: {
@@ -330,7 +385,7 @@ static void serve(struct request *r)
     /* A refused request leaves its stage as a note, except the fence's refusals (stages 20 to 25: preconditions, parse, verify, binding, another card;
      * 26: the card's table gives no fence), which leave the card read-only. The first failure record names the SD0 binding when it came first, and a thermal or
      * watchdog stop that follows the controller's retention cannot hide it. */
-    if (!ok && !(os_sd_diag[0] >= 20 && os_sd_diag[0] <= 26)) {
+    if (!ok && (r->kind != K_CONFIRM || os_sd_diag[0]) && !(os_sd_diag[0] >= 20 && os_sd_diag[0] <= 26)) {
         /* A failed write also carries its pieces written and the bus timing in the record's aux field (bits 30:16 of the site word). */
         uint32_t aux = (os_sd_diag[0] == 33 || os_sd_diag[0] == 34 || (os_sd_diag[0] >= 37 && os_sd_diag[0] <= 40)) ? (uint32_t)(os_sd_diag[2] & 0x7fff) : 0;
         board_fail_note(SUNSTONE_CRUMB_FAIL_SITE(APPLICATION) | aux << 16, diag_word(), SUNSTONE_CRUMB_HERE());
@@ -460,7 +515,7 @@ static uint64_t request_bound_us(const struct request *r)
         [K_TRANSACTION] = OS_SD_BOUND_STEP_US, [K_CLASSIFIED_WRITE] = OS_SD_BOUND_WRITE_US,
         [K_WRITE_RANGE] = OS_SD_BOUND_WRITE_US, [K_RELEASE_REGION] = OS_SD_BOUND_STEP_US,
         [K_BOOT_OPEN] = OS_SD_BOUND_STEP_US + OS_SD_BOUND_READ_US, [K_BOOT_WRITE] = OS_SD_BOUND_WRITE_US,
-        [K_BOOT_CLOSE] = OS_SD_BOUND_STEP_US + OS_SD_BOUND_READ_US,
+        [K_BOOT_CLOSE] = OS_SD_BOUND_STEP_US + OS_SD_BOUND_READ_US, [K_CONFIRM] = OS_RENEW_US,
     };
     return bound[r->kind];
 }
@@ -670,7 +725,8 @@ static int writer_device(struct fwr_device *d)
 
 int os_sd_file_writable(void)
 {
-    return (atomic_load_explicit(&retirement, memory_order_acquire) >> 32) && hw->write_admitted();
+    return (atomic_load_explicit(&retirement, memory_order_acquire) >> 32) &&
+           !atomic_load_explicit(&writes_revoked, memory_order_acquire) && hw->write_admitted();
 }
 int os_sd_release_file_region(void *base, size_t bytes)
 {
@@ -702,6 +758,28 @@ int os_sd_boot_update_end(void)
     if (!hw) return 0;
     struct request r = {.kind = K_BOOT_CLOSE};
     return post(&writer_slot, &r, 1);
+}
+
+static int post_confirmation(struct os_volume *volume, void *context)
+{
+    (void)volume;
+    return post(&writer_slot, context, 1) ? 1 : -EIO;
+}
+
+int ss_card_boot_confirm(void)
+{
+    static int requested;
+    if (!os_boot()->trial.attempt) return 0;
+    if (!os_application_main_task() || xTaskGetCurrentTaskHandle() != os_application_main_task()) return -EPERM;
+    if (requested || os_stop_requested() || os_application_live() != 1) return -EBUSY;
+    requested = 1;
+    /* Allow one watchdog renewal interval for admission, then one write,
+     * readback and close. A card in prolonged recovery may exceed this
+     * allowance. Keep the job alive but stop certifying a healthy trial. */
+    struct request r = {.kind = K_CONFIRM, .confirm_until = bound_from_now(OS_RENEW_US)};
+    const uint64_t until = r.confirm_until + OS_SD_WRITE_STOP_US + OS_SD_WRITE_BLOCK_US +
+                           2 * (OS_SD_STEP_US + OS_SD_READ_US(1));
+    return os_storage_exclusive_until(post_confirmation, &r, until);
 }
 
 /* --- the card as a block device for an application (include/sunstone_storage.h) --------------------------------------- */

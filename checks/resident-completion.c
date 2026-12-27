@@ -5,10 +5,17 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include "host_rtos.h"
 #include "os.h"
 #include "boot-timeline.h"
 #include "application.h"
+#include "sd_hw.h"
+#include "sd-file-region.h"
+#include "storage.h"
+#include "sunstone_storage.h"
+#include "a733_storage_fence.h"
+#include "a733_storage_bounds.h"
 static uint64_t ticks=12000000;
 static unsigned reloads,finished,succeeded;
 uint64_t a733_fault_pending;
@@ -63,6 +70,112 @@ static void arm_worker(void *arg)
 }
 static unsigned completed,healthy;
 static struct a733_boot_timeline timeline;
+
+/* The volume worker serializes one call. The real SD owner runs against
+ * two slot headers and a partition table, through the real write fence. */
+static struct os_boot boot={.boot_source=A733_BOOT_SOURCE_CARD,.slot=1,.generation=2,.card_sectors=200000,
+    .trial={.unit=16384,.cid={1,2,3,4}}};
+const struct os_boot *os_boot(void){return &boot;}
+static struct slot_header slots[2];
+static struct a733_storage_bounds bounds;
+static uint8_t blobs[3][A733_STORAGE_FENCE_BYTES];
+static unsigned reads,writes,fences,scenario,stopping;
+static int read_sector(void *ctx,uint64_t sector,uint32_t count,uint8_t *data)
+{
+    assert(count==1);
+    ++reads;
+    if(!sector){
+        static const uint8_t mbr[512]={[450]=12,[455]=0x20,[456]=2,[459]=0x10,[510]=0x55,[511]=0xaa};
+        memcpy(data,mbr,512);
+    }else{
+        assert(sector==49152||sector==16384);
+        memcpy(data,&slots[sector==16384],512);
+        if(writes&&scenario==14)data[0]^=1;
+    }
+    return 1;
+}
+static int write_sector(uint64_t sector,uint32_t count,const uint8_t *data)
+{
+    assert(healthy&&!stopping&&sector==16384&&count==1&&!writes);
+    assert(a733_storage_bounds_allows(&bounds,sector,count)&&!a733_storage_bounds_allows(&bounds,49152,1));
+    memcpy(&slots[1],data,512);
+    ++writes;
+    return 1;
+}
+static void observe(void *unused)
+{
+    healthy=board_resident_renew(&ticks,0);
+    if(scenario==12)stopping=1;
+    if(scenario==13)host_advance_us(40000);
+}
+static int bind_fence(const uint8_t *blob,size_t n)
+{
+    assert(fences<3&&n<=sizeof blobs[0]);
+    const uint8_t *copy=memcpy(blobs[fences++],blob,n);
+    if(fences==1)return a733_storage_bounds_parse(&bounds,copy,n)&&a733_storage_bounds_verify(&bounds,NULL,NULL);
+    if(fences==2)host_run_at(host_time_us()+100,observe,NULL);
+    if(fences==3&&scenario==15)return 0;
+    return a733_storage_bounds_renew(&bounds,copy,n);
+}
+static int yes(void){return 1;}
+static int allocation(uint32_t *active,uint32_t *unit){*active=*unit=16384;return 1;}
+const struct os_sd_hw *os_sd_open_owner(void)
+{
+    static const struct os_sd_device device={.sync.read=read_sector,.buffer_sectors=1};
+    static const struct os_sd_hw hw={.device=&device,.cid=boot.trial.cid,.sectors=200000,.sector_addressed=1,
+        .write_admitted=yes,.allocation_unit=allocation,.live=yes,.fence=bind_fence,.fence_renew=bind_fence,.write_piece=write_sector};
+    assert(sunstone_deadline_register());
+    return &hw;
+}
+uint64_t os_sd_diag[4];
+uint32_t os_sd_bank_first[3],os_sd_bank_reopen[3];
+int os_stop_requested(void){return stopping;}
+int os_application_live(void){return !finished;}
+void board_fail_note(uint32_t site,uint32_t value,const void *caller){abort();}
+void *os_guarded_task_stack(uint32_t words){return &ticks;}
+TaskHandle_t os_task_create_static(const void *space,TaskFunction_t entry,const char *name,uint32_t words,
+    void *arg,UBaseType_t priority,StackType_t *stack,StaticTask_t *tcb)
+{return host_task_create(name,entry,arg,priority);}
+int os_application_wake_task_locked(TaskHandle_t t){abort();}
+void os_application_wake_task(TaskHandle_t t){abort();}
+int os_application_wait_ready(uint64_t until,int (*ready)(void *),void *ctx){abort();}
+int os_application_wait_unless(uint64_t until,int (*ready)(void)){abort();}
+int os_sd_start(void);
+struct work { int (*run)(struct os_volume *,void *); void *context; int result; };
+static void serve(void *p)
+{
+    struct work *w=p;
+    assert(os_sd_card_open()&&os_sd_file_writable()&&reads==1);
+    w->result=w->run(NULL,w->context);
+}
+int os_storage_exclusive_until(int (*run)(struct os_volume *,void *),void *context,uint64_t until)
+{
+    struct work w={run,context};
+    assert(until>host_time_us()&&until!=UINT64_MAX);
+    host_call(host_server_create("storage",3),serve,&w);
+    return w.result;
+}
+static void confirm(unsigned mode)
+{
+    scenario=mode;
+    assert(ss_card_boot_confirm()==0&&!reads&&!writes);
+    boot.trial.attempt=1;
+    for(unsigned i=0;i<2;++i){
+        struct slot_header *h=&slots[i];
+        h->slot=i;h->generation=1+i;h->flags=SLOT_FLAG_AUTONOMOUS|(i?SLOT_FLAG_PENDING:0);
+        h->extent[0].first_sector=65536+i*32768;
+        storage_digest_bytes(h,offsetof(struct slot_header,sha256),h->sha256);
+        memcpy(i?boot.trial.candidate:boot.trial.fallback,h->sha256,32);
+    }
+    if(mode==11)slots[0].entry^=1;
+    assert(os_sd_start());
+    int result=ss_card_boot_confirm();
+    assert((mode==10?result==1:result<0)&&ss_card_boot_confirm()<0);
+    assert(writes==(mode==10||mode==14||mode==15)&&reads<=6);
+    if(mode==10)assert(reads==6&&slots[1].flags==SLOT_FLAG_AUTONOMOUS);
+    if(mode==15)assert(!os_sd_file_writable());
+    else assert(!a733_storage_bounds_allows(&bounds,16384,1));
+}
 static void advance_worker(void *arg)
 {
     unsigned i=(uintptr_t)arg;
@@ -122,7 +235,7 @@ static void task(void *argument)
     for(unsigned i=0;i<OS_TASKS;++i)board_service_progress(i);
     assert(board_resident_renew(&ticks,4*24000000)==1&&reloads==1);
     assert(policy_word==1&&policy_writes==1);
-    if(mode==8||mode==9||mode==10){
+    if(mode>=8){
         main_task=xTaskGetCurrentTaskHandle();
         vTaskSetApplicationTaskTag(NULL,app_tag);
         assert(!ss_worker_watch_arm(&watch[0],20000));
@@ -133,13 +246,15 @@ static void task(void *argument)
         host_advance_us(20000);
         assert(board_resident_renew(&ticks,0)==1); /* Exactly at the window. */
         host_call(b,advance_worker,(void *)1);
-        if(mode==10)host_call(a,advance_worker,NULL);
+        if(mode>=10)host_call(a,advance_worker,NULL);
         assert(ss_worker_progress(&watch[0],token[0])<0);
         assert(ss_worker_watch_disarm(&watch[0],token[0])<0);
         host_advance_us(1000);
         board_service_progress(OS_TASK_APPLICATION);
         finished=mode==9;
-        healthy=board_resident_renew(&ticks,0);
+        if(finished)healthy=board_resident_renew(&ticks,0);
+        else confirm(mode);
+        if(mode>10)return;
         if(mode==10){assert(healthy==1&&completed==2);return;}
         assert(!healthy&&completed==1);
         uint64_t record=board_resident_stop_record();

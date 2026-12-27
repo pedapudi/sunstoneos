@@ -776,7 +776,7 @@ static int job_done(void *context)
 }
 
 /* The caller keeps the request and its operands on the stack until the owner replies. */
-static int call_borrowed(struct job *j)
+static int call_borrowed(struct job *j, uint64_t until)
 {
     if (wait_started() != MOUNTED) return -ENODEV;
     j->waiter = xTaskGetCurrentTaskHandle();
@@ -794,8 +794,10 @@ static int call_borrowed(struct job *j)
     xTaskNotifyGive(worker);
     const bool main_task = j->waiter == os_application_main_task();
     while (!job_done(j)) {
-        if (main_task) (void)os_application_wait_ready(UINT64_MAX, job_done, j);
-        else (void)ulTaskNotifyTakeIndexed(SS_NOTIFY_REQUEST_WAIT, pdTRUE, portMAX_DELAY);
+        if (!main_task) (void)ulTaskNotifyTakeIndexed(SS_NOTIFY_REQUEST_WAIT, pdTRUE, portMAX_DELAY);
+        else if (until == UINT64_MAX || sunstone_deadline_now_us() < until)
+            (void)os_application_wait_ready(until, job_done, j);
+        else (void)os_application_wait_overdue(job_done, j);
     }
     os_owner_lend_end(lent);
     return (int)j->result;
@@ -808,11 +810,16 @@ int os_storage_mounted(void)
     return s == ABSENT ? mount_status : -ENODEV;
 }
 
-int os_storage_exclusive(int (*run)(struct os_volume *, void *), void *context)
+int os_storage_exclusive_until(int (*run)(struct os_volume *, void *), void *context, uint64_t until)
 {
     const struct exclusive_request e = { run, context };
     struct job j = { .exclusive = &e, .settings = true };
-    return call_borrowed(&j);
+    return call_borrowed(&j, until);
+}
+
+int os_storage_exclusive(int (*run)(struct os_volume *, void *), void *context)
+{
+    return os_storage_exclusive_until(run, context, UINT64_MAX);
 }
 
 size_t os_storage_board_name(uint8_t line[SS_BOARD_NAME_READ_BYTES])
@@ -830,7 +837,7 @@ int os_storage_read_files(struct os_storage_file_read *files, unsigned count)
 {
     const struct read_request read = { files, count };
     struct job j = { .read = &read, .settings = true };
-    return call_borrowed(&j);
+    return call_borrowed(&j, UINT64_MAX);
 }
 
 int os_storage_file_replace(const char *path, const char *temp, const void *data, size_t bytes)
@@ -838,7 +845,7 @@ int os_storage_file_replace(const char *path, const char *temp, const void *data
     if (!rooted(path) || !rooted(temp) || !strcmp(path, temp) || (!data && bytes)) return -EINVAL;
     const struct replace_request replace = { path, temp, data, bytes };
     struct job j = { .replace = &replace, .settings = true };
-    return call_borrowed(&j);
+    return call_borrowed(&j, UINT64_MAX);
 }
 
 #ifndef SUNSTONE_OMIT_RADIO
@@ -1009,7 +1016,7 @@ int ss_storage_space(struct ss_volume_space *out)
 {
     if (!out) return -EINVAL;
     struct job j = { .request.op = OS_FILE_SPACE };
-    int rc = call_borrowed(&j);
+    int rc = call_borrowed(&j, UINT64_MAX);
     if (!rc) *out = j.request.space;
     return rc;
 }

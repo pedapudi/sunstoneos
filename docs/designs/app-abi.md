@@ -146,11 +146,11 @@ keep zeroing and page-table work out of real-time budgets.
 Retire all device leases before reusing or releasing a buffer. See
 [runtime memory](application-memory-layout.md#memory-requests-while-the-application-runs).
 
-On microSD cards, the OS enforces a hardware-backed write fence built from
-the Master Boot Record (MBR) at mount time
-([include/a733_storage_fence.h](../../include/a733_storage_fence.h)),
-writing only inside the FAT32 partition and only when it begins at or after
-sector 139,264.
+The [microSD write fence](../sd-card.md#9-write-admission) confines file
+writes to a FAT32 partition starting at sector 139,264 or later. After
+useful work, the main task can call `ss_card_boot_confirm()` to make a
+[trial image](../boot-slots.md#try-a-candidate-on-a-working-image) the
+default. A heartbeat or successful return from main cannot confirm it.
 
 ## The contract and the boot record
 
@@ -160,16 +160,17 @@ Alongside identity, timing, and watchdog words, it supplies `boot_source`
 (1 for card, 2 for bench), `volume_base`, and `volume_bytes` (zero on card
 boot). Exception Level 3 (EL3) admission (`apps/os/admission.c`) validates
 magic, version, size, image build ID, generation and its bitwise complement,
-`epoch == armed_at`, boot source, watchdog words matching the boot source,
+boot source, watchdog words matching the boot source,
 deadlines, Allwinner FEL recovery and redirect words, and volume bounds. It
 then writes the immutable boot record read at EL1 via `os_boot()`
 (`apps/os/os-boot.h`). Watchdog behavior follows `boot_source`. A hang on a
 card boot reboots from the card, whereas a hang on a bench boot returns to
 FEL ([card boot](card-boot.md)).
 
-The contract keeps its 224-byte layout until stage 2 is next updated,
-leaving unused words in place
-([boot slots](../boot-slots.md#the-entry-path-writes-the-os-contract)).
+On a trial boot the last three words of the 224-byte contract identify
+the attempt, slot and inverse attempt. EL3 matches the attempt, slot,
+generation and watchdog restart tick against the loader report before
+retaining the card identity and header digests.
 
 ## Host tools read the image
 
