@@ -1,6 +1,5 @@
 # OS implementation and device owners, independent of application sources.
 include("${CMAKE_CURRENT_LIST_DIR}/codegen-align.cmake")
-option(SUNSTONE_A733_OS "Build the integrated OS image" OFF)
 option(SUNSTONE_A733_OS_SD_SDR104_200 "Use 200 MHz SDR104 at 1.8 V on SMHC0" ON)
 set(SUNSTONE_MANAGEMENT "none" CACHE STRING "Additional OS management alongside the application (none, usb or ssh)")
 set_property(CACHE SUNSTONE_MANAGEMENT PROPERTY STRINGS none usb ssh)
@@ -33,38 +32,9 @@ option(SUNSTONE_ACCEL_NSI_COUNTERS "Give the GPU owner task the NSI port 6 and 1
 if(SUNSTONE_ACCEL_NSI_COUNTERS AND SUNSTONE_GPU_NSI_PMU)
   message(FATAL_ERROR "SUNSTONE_ACCEL_NSI_COUNTERS and SUNSTONE_GPU_NSI_PMU would both own the port 6 counter bank")
 endif()
-option(SUNSTONE_A733_OS_CORE "Build the OS core without an application" OFF)
 option(SUNSTONE_A733_CPU_TOPOLOGY "Expose read-only topology and per-core architectural observations" OFF)
-option(SUNSTONE_A733_OS_HELLO "Build the hello-compute OS image" OFF)
 option(SUNSTONE_A733_OS_STACK_WATERMARK "Measure native EL1 stack writes and verify task guard translations" OFF)
 option(SUNSTONE_A733_HW_FACTS "Record the hardware facts table on every core before the scheduler (docs/hardware/a733-facts-probe.md)" OFF)
-# SUNSTONE_A733_OS_CPU_RETURN is removed. A build directory configured before the removal keeps it in its cache,
-# and CMake cannot tell a cached value from one on this configure's command line, so the entry is dropped with a
-# warning instead of failing the configure. Nothing reads it.
-if(DEFINED CACHE{SUNSTONE_A733_OS_CPU_RETURN})
-  if(SUNSTONE_A733_OS_CPU_RETURN)
-    message(WARNING "SUNSTONE_A733_OS_CPU_RETURN is removed and ignored: every OS image runs until it is stopped")
-  endif()
-  unset(SUNSTONE_A733_OS_CPU_RETURN CACHE)
-endif()
-foreach(removed SUNSTONE_A733_OS_RADIO_SCAN SUNSTONE_A733_OS_CLASSIC_PROFILES SUNSTONE_A733_OS_GPU)
-  if(DEFINED CACHE{${removed}})
-    unset(${removed} CACHE)
-  endif()
-endforeach()
-# SUNSTONE_A733_OS_SD_WRITE is removed the same way: every OS image links the SD0 owner and its bounded writer, and the
-# write fence comes from the card's MBR (drivers/storage/a733_storage_fence.c).
-if(DEFINED CACHE{SUNSTONE_A733_OS_SD_WRITE})
-  if(SUNSTONE_A733_OS_SD_WRITE)
-    message(WARNING "SUNSTONE_A733_OS_SD_WRITE is removed and ignored: every OS image links the card's write path, and the "
-      "write fence comes from the card's MBR (docs/sd-card.md)")
-  endif()
-  unset(SUNSTONE_A733_OS_SD_WRITE CACHE)
-endif()
-if(NOT SUNSTONE_A733_OS AND NOT SUNSTONE_A733_OS_CORE AND NOT SUNSTONE_A733_OS_HELLO)
-  return()
-endif()
-include_guard(GLOBAL)
 # The OS builds on the cached eight-core platform (cmake/a733-smp-cached.cmake): it compiles that platform's generated
 # kernel units (the partitioned scheduler's tasks.c, queue.c and event_groups.c, the port and continue-core.c).
 if(NOT EXISTS "${CMAKE_CURRENT_BINARY_DIR}/freertos-a733-smp-cached/continue-core.c")
@@ -399,11 +369,10 @@ if(SUNSTONE_NPU)
     drivers/npu/a733_npu_mmu.c drivers/npu/nbg_model.c drivers/npu/nbg_assembly.c drivers/npu/nbg_checksum.c
     drivers/npu/nbg_relocation.c drivers/npu/a733_npu_startup.c drivers/npu/a733_npu_platform.c
     drivers/npu/a733_npu_platform_native.c apps/os/npu-observe.c)
+  list(APPEND os_external_inputs "${os_root}/platform/a733/npu_irq.c" "${os_root}/drivers/npu/nbg_command.h")
 endif()
 file(GLOB os_npu_headers "${os_root}/include/*npu*.h" "${os_root}/include/nbg*.h")
-list(APPEND os_external_inputs ${os_npu_headers}
-  "${os_root}/platform/a733/npu_irq.c" "${os_root}/include/a733_npu_irq.h"
-  "${os_root}/drivers/npu/nbg_command.h")
+list(APPEND os_external_inputs ${os_npu_headers})
 set(os_include_dirs)
 # A76 placement, the CPU clock owner and the performance-mode service are in every image; the top operating points come
 # from the chip's speed bin (apps/os/cpu.c). The admission record reads the CPU clock words once before the scheduler.
@@ -412,13 +381,8 @@ list(APPEND os_external_inputs "${os_root}/include/a733_cpu_clock.h" "${os_root}
   "${os_root}/include/a733_clock_reference.h")
 set(os_recognition_core 6)
 if(SUNSTONE_GPU)
-  set(SUNSTONE_GPU_FIRMWARE "" CACHE FILEPATH "Pinned A733 GPU firmware")
   if(NOT SUNSTONE_GPU_FIRMWARE)
     message(FATAL_ERROR "The OS image links the GPU queue: name the pinned GPU firmware (SUNSTONE_GPU_FIRMWARE)")
-  endif()
-  file(SHA256 "${SUNSTONE_GPU_FIRMWARE}" os_gpu_firmware_hash)
-  if(NOT os_gpu_firmware_hash STREQUAL "1db1c399c17401d1f79d46c880db81c724d748c784d4639433b076aba2f9c0d2")
-    message(FATAL_ERROR "GPU firmware identity refused")
   endif()
   if(SUNSTONE_GPU_TIMING)
     list(APPEND os_added apps/os/gpu-timing.c)
@@ -461,9 +425,7 @@ if(SUNSTONE_GPU)
       platform/a733/nsi_counters_os.c)
     list(APPEND os_external_inputs "${os_root}/include/a733_nsi_counters.h")
   endif()
-  sunstone_write_if_changed("${os_build}/gpu-firmware.S"
-    ".section .rodata.gpu_firmware,\"a\"\n.balign 16\n.global gpu_firmware\ngpu_firmware:\n.incbin \"${SUNSTONE_GPU_FIRMWARE}\"\n.global gpu_firmware_end\ngpu_firmware_end:\n")
-  list(APPEND os_sources "${os_build}/gpu-firmware.S")
+  list(APPEND os_sources "${gpu_image}")
   file(GLOB os_gpu_headers "${os_root}/include/pvr_*.h" "${os_root}/include/a733_gpu_*.h")
   list(APPEND os_external_inputs "${SUNSTONE_GPU_FIRMWARE}" ${os_gpu_headers}
     "${os_root}/drivers/gpu/pvr_compute_usc.inc")

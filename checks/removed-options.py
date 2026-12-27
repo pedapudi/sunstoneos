@@ -6,7 +6,7 @@ and its service starts when it is opened or at boot. Nothing defines them any mo
 silently false: `#ifdef`, `#if defined(...)` or `defined(...)` in C, C++, assembly or a patch; any use in CMake (an
 `if()`, a cache entry or a compile definition); any mention in a JSON manifest; and a configure argument (`-DNAME`) or
 cache read (`NAME:BOOL`, `NAME=`) in a script. Documentation, history and evidence files that describe a removal are exempt
-(docs/, *.md and *.jsonl), and ALLOWED lists the few uses that remain on purpose, each with its reason.
+(docs/, *.md and *.jsonl), as is this check itself.
 
     removed-options.py [--extra-tree PATH ...]
 
@@ -25,6 +25,8 @@ CHECK_INPUTS = ['apps', 'arch', 'boot', 'checks', 'cmake', 'drivers', 'include',
 
 # Each removed option and what replaced it.
 REMOVED = {
+    'SUNSTONE_A733_OS_CORE': 'use SUNSTONE_A733_OS=ON with SUNSTONE_APPLICATION empty',
+    'SUNSTONE_A733_OS_HELLO': 'use SUNSTONE_A733_OS=ON with SUNSTONE_APPLICATION=hello-compute',
     'SUNSTONE_A733_OS_CPU_RETURN': 'every OS image has one lifetime: it runs until it is stopped',
     'SUNSTONE_A733_OS_RESIDENT': 'every OS image has one lifetime: it runs until it is stopped',
     'SUNSTONE_BOARD_RESIDENT': 'every OS image has one lifetime: it runs until it is stopped',
@@ -51,20 +53,6 @@ REMOVED = {
                                  'the card\'s MBR (drivers/storage/a733_storage_fence.c)',
     'SUNSTONE_A733_OS_USB_JPEG': 'the OS camera\'s hardware JPEG consumer is removed; it decoded through a JPEG session '
                                  'that the OS no longer has',
-}
-# Uses that stay on purpose: (tree-relative path, option) -> reason.
-ALLOWED = {
-    ('cmake/sunstone-os-core.cmake', 'SUNSTONE_A733_OS_CPU_RETURN'):
-        'drops the entry from a build directory configured before the removal',
-    ('cmake/sunstone-os-core.cmake', 'SUNSTONE_A733_OS_RADIO_SCAN'):
-        'drops the entry from a build directory configured before the removal',
-    ('cmake/sunstone-os-core.cmake', 'SUNSTONE_A733_OS_CLASSIC_PROFILES'):
-        'drops the entry from a build directory configured before the removal',
-    ('cmake/sunstone-os-core.cmake', 'SUNSTONE_A733_OS_GPU'):
-        'drops the entry from a build directory configured before the removal',
-    ('cmake/sunstone-os-core.cmake', 'SUNSTONE_A733_OS_SD_WRITE'):
-        'drops the entry from a build directory configured before the removal',
-    ('checks/removed-options.py', None): 'this check',
 }
 NAMES = '|'.join(sorted(REMOVED, key=len, reverse=True))
 C_SUFFIXES = {'.c', '.h', '.cc', '.cpp', '.cxx', '.hh', '.hpp', '.inc', '.S', '.s', '.ld', '.lds', '.patch', '.diff'}
@@ -139,7 +127,7 @@ def scan(tree):
     listed = subprocess.run(['git', '-C', str(tree), 'ls-files', '-z'], capture_output=True, check=True).stdout
     failures = []
     for relative in sorted(p.decode() for p in listed.split(b'\0') if p):
-        if exempt(relative) or kind(relative) is None or (relative, None) in ALLOWED and tree == ROOT:
+        if exempt(relative) or kind(relative) is None or tree == ROOT and relative == 'checks/removed-options.py':
             continue
         path = tree / relative
         if not path.is_file():
@@ -148,14 +136,12 @@ def scan(tree):
         if not WORD.search(text):
             continue
         for number, option, what in hits(relative, text):
-            if tree == ROOT and (relative, option) in ALLOWED:
-                continue
             failures.append('%s:%d: %s of %s; it became: %s' % (tree / relative, number, what, option, REMOVED[option]))
     return failures
 
 
 def self_test():
-    """Each rule finds one mutated line, and the allowed and exempt forms stay quiet."""
+    """Each rule finds one mutated line, and the exempt forms stay quiet."""
     cases = [
         ('apps/os/example.c', 'int a;\n#ifdef SUNSTONE_A733_OS_NPU\nint b;\n#endif\n', 1),
         ('apps/os/example.h', '#if X || \\\n    defined(A733_A76_ADMITTED)\n#endif\n', 1),
