@@ -39,12 +39,11 @@ def main():
     parser.add_argument('--resume', action='store_true')
     parser.add_argument('--os-host', dest='alias', action='store_true', help='Model the OS host: its arena at the OS address and its actual TX adapter')
     defaults = ['audio', 'audio-bandwidth', 'hid', 'hid-large', 'hid-error', 'hid-alternates', 'serial', 'serial-nak-in',
-                'serial-nak-out', 'serial-cancel', 'serial-lost-control', 'serial-in-error',
+                'serial-nak-out', 'serial-host-loss', 'serial-stale', 'serial-cancel', 'serial-lost-control', 'serial-in-error',
                 'serial-in-error-return', 'serial-return-held', 'iso', 'iso-camera-refuses', 'iso-depth-refused', 'iso-bandwidth',
                 'bulk', 'mjpeg', 'format-refusal', 'address-space',
                 'serial-strange-value', 'serial-strange-class', 'serial-strange-stall', 'serial-strange-address']
-    parser.add_argument('--cases', nargs='+', default=defaults,
-                        choices=defaults + ['serial-direct', 'serial-stale'])
+    parser.add_argument('--cases', nargs='+', default=defaults, choices=defaults + ['serial-direct'])
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=args.resume)
