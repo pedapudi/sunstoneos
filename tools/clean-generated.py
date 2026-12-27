@@ -53,7 +53,8 @@ PROTECTED = [EVIDENCE, CACHE / "sources", CACHE / "host", CACHE / "checkpoints",
 PINNED_BUILDS = {"sunxi-a733", "a733-ddr", "qemu-virt"}
 RECENT_HOURS = 6
 RECENT_OK = False
-REFERENCE = re.compile(r"\.cache/sunstoneos/build/([^/\"'\s]+)")
+# Preserve arbitrary cache names, including underscores and plus signs. Backticks delimit paths in runbooks.
+REFERENCE = re.compile(r"""\.cache/sunstoneos/build/([^/"'\s`]+)""")
 
 
 def worktree_git(repository, *arguments):
@@ -159,7 +160,7 @@ def worktree_recent(path):
     # Switching to a fresh branch at the same commit can leave every checkout file untouched.
     head = Path(worktree_git(path, 'rev-parse', '--absolute-git-dir').strip()) / 'HEAD'
     cutoff = time.time() - RECENT_HOURS * 3600
-    return head.stat().st_mtime > cutoff or newest(path) > cutoff
+    return head.stat().st_mtime >= cutoff or not older_than(path, cutoff)
 
 
 def worktree_plan(repository=ROOT, root=None, base=land.BRANCH, names=()):
@@ -288,11 +289,16 @@ def declared_inputs(root=ROOT):
 
 def referenced_builds():
     names = set(PINNED_BUILDS) | declared_inputs()
-    for path in EVIDENCE.rglob("*.json"):
-        try:
-            names.update(REFERENCE.findall(path.read_text(errors="ignore")))
-        except OSError:
-            pass
+    # A command in a handoff or a quoted path in a report can be the only reference.
+    for directory, _, files in os.walk(EVIDENCE):
+        for filename in files:
+            if not filename.endswith(('.json', '.jsonl', '.md')):
+                continue
+            path = Path(directory) / filename
+            if path.is_file():
+                with path.open(errors="ignore") as record:
+                    for line in record:
+                        names.update(REFERENCE.findall(line))
     for db in CACHE.glob("*.sqlite3"):
         connection = sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)
         try:
@@ -344,11 +350,11 @@ def check(path, references):
         raise SystemExit(f"Refused: {path} is protected")
     if real.suffix in (".sqlite3", ".token"):
         raise SystemExit(f"Refused: {path} is a queue database or token")
-    # Moving a directory into trash can strand an entire linked worktree inside it.
-    # Keep it even after its registration disappears. Fixture repositories often
-    # have relative gitdirs contained in the disposable tree.
-    if real.is_relative_to(TRASH):
-        item = TRASH / real.relative_to(TRASH).parts[0]
+    # Even a child of a linked checkout can hold source. Inspect the whole cache item.
+    # Fixture repositories may have relative gitdirs contained in the disposable tree.
+    root = next((r for r in (TRASH, BUILD) if real.is_relative_to(r)), None)
+    if root is not None:
+        item = root / real.relative_to(root).parts[0]
         for marker in item.rglob(".git"):
             if marker.is_symlink():
                 raise SystemExit(f"Refused: {marker} is a symbolic link")
@@ -367,7 +373,7 @@ def check(path, references):
         name = real.relative_to(BUILD).parts[0]
         if name in references():
             raise SystemExit(f"Refused: build directory {name} is referenced by evidence or a queue entry")
-    if not RECENT_OK and real.exists() and time.time() - newest(real) < RECENT_HOURS * 3600:
+    if not RECENT_OK and real.exists() and not older_than(real, time.time() - RECENT_HOURS * 3600):
         raise SystemExit(f"Refused: {path} changed within the last {RECENT_HOURS} hours and may be in use; pass --recent to override")
     return real
 
@@ -426,15 +432,17 @@ def size(path, seen=None):
     return total
 
 
-def newest(path):
-    # Builds run while this scans; a file that vanishes mid-scan was being changed, so the directory counts as new.
-    stamps = []
-    for p in [path, *path.rglob("*")]:
-        st = stat_or_none(p)
-        if st is None:
-            return float("inf")
-        stamps.append(st.st_mtime)
-    return max(stamps)
+def older_than(path, cutoff):
+    """Stop on the first recent or disappearing entry. A concurrent writer makes the tree ineligible."""
+    st = stat_or_none(path)
+    if st is None or st.st_mtime >= cutoff:
+        return False
+    if stat.S_ISDIR(st.st_mode):
+        for child in path.rglob("*"):
+            st = stat_or_none(child)
+            if st is None or st.st_mtime >= cutoff:
+                return False
+    return True
 
 
 SLIM_FILE_BYTES = 8 << 20
@@ -654,7 +662,7 @@ def main():
         days = float(args.items[0]) if args.items else 7
         kept = cited_evidence()
         targets = [p for p in sorted(EVIDENCE.iterdir()) if p.is_dir() and not p.is_symlink() and p.name not in kept
-                   and newest(p) < time.time() - days * 86400]
+                   and older_than(p, time.time() - days * 86400)]
         total = sum(size(p, seen) for p in targets)
         for target in targets:
             print(f"{'delete' if args.apply else 'would delete'} {target}")
@@ -677,7 +685,7 @@ def main():
                    and not re.fullmatch(r"gate-.+-(?:slot[0-9]+|full)", p.name)
                    and next(gate_runs(p.resolve() if p.is_symlink() else p, "gate-record.json"), None) is None
                    and next(gate_runs(p, "summary.txt"), None) is None
-                   and newest(p) < cutoff]
+                   and older_than(p, cutoff)]
     kept = []
     for target in targets:
         try:
@@ -685,19 +693,21 @@ def main():
         except SystemExit as refusal:
             print(refusal)
     targets = kept
-    total = 0
+    total = count = 0
     for target in targets:
         if not target.exists() and not target.is_symlink():
             continue
         bytes_ = size(target, seen)
-        total += bytes_
         print(f"{'delete' if args.apply else 'would delete'} {target} ({bytes_ / 2**20:.0f} MiB)")
         if args.apply:
             try:
                 remove(target)
             except OSError as error:
                 print(f"failed to delete {target}: {error}; carrying on")
-    print(f"{'Deleted' if args.apply else 'Would delete'} {len(targets)} items, estimated footprint {total / 2**30:.1f} GiB"
+                continue
+        count += 1
+        total += bytes_
+    print(f"{'Deleted' if args.apply else 'Would delete'} {count} items, estimated footprint {total / 2**30:.1f} GiB"
           f"{'' if args.apply else ' (dry run; add --apply)'}")
 
 

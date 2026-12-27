@@ -101,8 +101,8 @@ reads the gate summary and receipt. It never needs a copy of the build tree.
   build matters. Warnings retain diagnostic records in either mode.
 - **Cleanup** starts with a dry run of `tools/clean-generated.py stale-builds DAYS`.
   It preserves gate summaries, reusable slots and known references. Review
-  the paths before adding `--apply`. The trash sweep skips external Git
-  worktree pointers. Save unique measurements in the
+  scripts, model artifacts and runtime library dependencies before adding `--apply`.
+  Build and trash cleanup skip external Git worktree pointers. Save unique measurements in the
   [evidence record](evidence.md) and keep recovery files under
   `~/.cache/sunstoneos/checkpoints/` outside the build tree.
 

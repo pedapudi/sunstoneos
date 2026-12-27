@@ -67,7 +67,9 @@ def main():
     make(build / 'old-d')
     code, text = run(home, 'build', 'old-a')
     assert 'would delete' in text and 'dry run' in text and (build / 'old-a').exists(), text
-    passed.append('dry run deletes nothing')
+    code, text = run(home, 'build', 'missing', '--apply')
+    assert code == 0 and 'Deleted 0 items' in text, text
+    passed.append('dry run deletes nothing and absent items do not count as deletions')
     code, text = run(home, 'build', 'old-a', '--apply')
     assert not (build / 'old-a').exists() and 'delete' in text, text
     code, text = run(home, 'path', str(build / 'old-b' / 'file.bin'), '--apply')
@@ -109,7 +111,8 @@ def main():
         assert 'estimated footprint' in text and (outside / 'file.bin').exists(), text
     passed.append('cleanup counts allocated blocks once across hard links and ignores symbolic links')
     # recent
-    make(build / 'fresh', old=False)
+    current = make(build / 'fresh', old=False)
+    os.utime(current, (OLD, OLD))  # Writing to an existing file need not change its parent's mtime.
     code, text = run(home, 'build', 'fresh', '--apply')
     assert (build / 'fresh').exists() and 'changed within the last 6 hours' in text, text
     code, text = run(home, 'build', 'fresh', '--apply', '--recent')
@@ -143,6 +146,15 @@ def main():
         make(build / pinned)
     (store / 'evidence/run1').mkdir(parents=True)
     (store / 'evidence/run1/result.json').write_text(json.dumps({'image': str(build / 'cited/image.elf')}))
+    for ext in ('md', 'jsonl'):
+        source = make(build / ('_from+' + ext))
+        quoted = f'`{source}`'
+        (store / ('evidence/run1/input.' + ext)).write_text(json.dumps(quoted) if ext == 'jsonl' else quoted)
+    marker = make(build / 'linked/checkout') / '.git'
+    marker.write_text('gitdir: ' + str(home / 'repo/.git/worktrees/linked') + '\n')
+    os.utime(marker, (OLD, OLD))
+    for parent in (marker.parent, marker.parent.parent):
+        os.utime(parent, (OLD, OLD))
     # An empty database cannot answer a build reference query. Trash
     # cleanup must not depend on this unrelated database being available.
     connection = sqlite3.connect(store / 'queue.sqlite3')
@@ -161,6 +173,10 @@ def main():
         assert (build / name).exists() and 'is referenced' in text, (name, text)
     code, text = run(home, 'stale-builds', '7', '--apply')
     assert all((build / n).exists() for n in ('cited', 'queued', 'sunxi-a733', 'a733-ddr', 'qemu-virt')), text
+    assert marker.exists() and 'external Git worktree' in text, text
+    assert (build / '_from+md').exists() and (build / '_from+jsonl').exists(), text
+    code, text = run(home, 'path', str(marker.parent / 'file.bin'), '--apply', '--recent')
+    assert (marker.parent / 'file.bin').exists() and 'external Git worktree' in text, text
     assert all((build / n).exists() for n in ('gate-os-sup-slot0', 'gate-img-a-full', 'gate-passed')), text
     assert (child / 'gate-record.json').is_file(), text
     assert (build / 'gate-failed/summary.txt').is_file(), text
