@@ -341,6 +341,12 @@ def main():
     refused(lambda: plan(foreign_extent, 2, 'plan-foreign-extent'))
     assert not (out / 'plan-foreign-extent').exists()
     cases.append('plan-refuses-standby-region-used-by-valid-header')
+    legacy_card = forged_header('legacy-slot.img', 1, 0)
+    refused(lambda: plan(legacy_card, 2, 'legacy-trial', '--compatible-with', 'A:1'))
+    update = plan(legacy_card, 2, 'legacy-update')
+    tool('apply', '--plan', update, '--card-image', legacy_card)
+    assert verify(legacy_card)['selected'] == 'B'
+    cases.append('nonautonomous-fallback-allows-ordinary-update-only')
     # Values that do not fit the 64-bit header fields refuse without a traceback.
     last = forged_header('last-generation.img', slots.MASK64, 0)
     refused(lambda: plan(last, 2, 'plan-last-generation'))
@@ -356,6 +362,15 @@ def main():
     second = plan(working, 2, 'plan-2')
     plan_2 = json.loads(second.read_text())
     assert plan_2['slot'] == 'B' and plan_2['generation'] == 2 and plan_2['before']['selected'] == 'A'
+    assert plan_1['provision_sha256'] == slots.sha(bytes(512))
+    assert plan_2['fallback_sha256'] == slots.sha((first.parent / 'header.bin').read_bytes())
+    for path, field in ((first, 'provision_sha256'), (second, 'fallback_sha256')):
+        unbound = json.loads(path.read_text())
+        del unbound[field]
+        old = path.parent / 'old.json'
+        old.write_text(json.dumps(unbound))
+        with patch.object(os, 'pwrite', side_effect=AssertionError('unbound write')):
+            refused(lambda: tool('apply', '--plan', old, '--card-image', working))
     # Work on the same slot pair as ordinary plan/apply below.
     trial = out / 'trial.img'
     shutil.copyfile(working, trial)
@@ -498,7 +513,9 @@ def main():
     assert state['selected'] == 'B' and state['slots']['A']['header'] == 'valid'
     cases.append('resumed-header-commit-selects-slot-b')
 
-    third = plan(working, 1, 'plan-3')
+    # B is no longer the empty peer recorded at first installation.
+    refused(lambda: tool('apply', '--plan', first, '--card-image', working))
+    third = plan(working, 2, 'plan-3', '--asset', '%s@0x45000000' % (out / 'asset1'))
     assert json.loads(third.read_text())['slot'] == 'A'
     flip(working)
     before = working.read_bytes()
@@ -519,7 +536,7 @@ def main():
         slots.apply(argparse.Namespace(plan=rollback / 'plan.json', card_image=working, stop_after=None))
 
     flip(working)
-    expect_refusal(apply_rollback, 'Slot A failed rollback verification')
+    expect_refusal(apply_rollback, 'Slot A failed fallback verification')
     assert verify(working)['selected'] == 'B'
     flip(working)
     # A valid replacement at the same generation is a different fallback.
@@ -535,6 +552,10 @@ def main():
     assert state['selected'] == 'A' and state['slots']['B']['header'] == 'absent'
     assert working.read_bytes()[49152 * 512:57344 * 512] == slot_b
     cases.append('rollback-invalidates-active-header-only')
+    with patch.object(os, 'pwrite', side_effect=AssertionError('stale plan wrote a sector')):
+        refused(lambda: tool('apply', '--plan', third, '--card-image', working, '--stop-after', 'payload'))
+    assert verify(working) == state
+    cases.append('stale-update-after-rollback-cannot-overwrite-the-only-bootable-slot')
 
     changed = out / 'changed-table.img'
     shutil.copyfile(working, changed)

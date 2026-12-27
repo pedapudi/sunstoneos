@@ -172,7 +172,8 @@ def read_slots(fd, card_sectors, unit, regions=None):
     for slot, sector in header_sectors(unit).items():
         # When planning, enforce the measured regions below. This refuses
         # a misplaced extent even if the wide layout would hide its header.
-        state, header = check_header(read_at(fd, sector, 1), slot, card_sectors,
+        raw = read_at(fd, sector, 1)
+        state, header = check_header(raw, slot, card_sectors,
                                      unit=unit if regions is None else None)
         if regions is not None and header:
             region = regions[slot]
@@ -181,7 +182,7 @@ def read_slots(fd, card_sectors, unit, regions=None):
                         e['first_sector'] + sectors(e['bytes']) > region['first'] + region['blocks']):
                     raise ValueError('Slot extent outside its allocation')
         slots[slot] = {'header': state, 'generation': header['generation'] if header else 0,
-                       'load': 'none', 'extent': 0, 'parsed': header}
+                       'load': 'none', 'extent': 0, 'parsed': header, 'header_sha256': sha(raw)}
     return slots
 
 
@@ -216,7 +217,7 @@ def select(fd, slots):
 
 def public(report):
     return {'selected': report['selected'],
-            'slots': {s: {k: v for k, v in r.items() if k != 'parsed'}
+            'slots': {s: {k: v for k, v in r.items() if k not in ('parsed', 'header_sha256')}
                       for s, r in report['slots'].items()}}
 
 
@@ -234,8 +235,9 @@ def mbr_partitions(sector0):
     return ranges
 
 
-def overlaps(a_first, a_blocks, b_first, b_blocks):
-    return a_first < b_first + b_blocks and b_first < a_first + a_blocks
+def overlaps(a_first, a_blocks, b_first, b_blocks, unit=1):
+    return (a_first // unit <= (b_first + b_blocks - 1) // unit and
+            b_first // unit <= (a_first + a_blocks - 1) // unit)
 
 
 def parse_extent(text):
@@ -283,8 +285,7 @@ def check_allocation(allocation, card_sectors, sector0, fd=None):
                 and minimum <= extent['blocks'] <= card_sectors - extent['first'])
 
     def shared_unit(a, b):
-        return (a['first'] // unit <= (b['first'] + b['blocks'] - 1) // unit
-                and b['first'] // unit <= (a['first'] + a['blocks'] - 1) // unit)
+        return overlaps(a['first'], a['blocks'], b['first'], b['blocks'], unit)
 
     slots = allocation.get('slots', {})
     if set(slots) != {'A', 'B'}:
@@ -606,6 +607,8 @@ def plan(args):
             raise ValueError('--replace-pending must match the existing pending slot and generation')
         current = select(fd, headers)
         active = headers[current['selected']]['parsed'] if current['selected'] else None
+        if not active and any(h['generation'] for h in headers.values()):
+            raise ValueError('No slot payload verified. Recover the card before updating it.')
         if compatible is not None:
             if not active or not active['autonomous'] or compatible != '%s:%d' % (active['slot'], active['generation']):
                 raise ValueError('Identify the serving fallback by slot and generation')
@@ -709,6 +712,11 @@ def plan(args):
               'output_directory': str(output)}
     if compatible is not None:
         result['fallback'] = slot_identity(active)
+    elif active:
+        result['fallback_sha256'] = active['header_sha256']
+    else:
+        # First install always writes A. B may contain arbitrary scratch data.
+        result['provision_sha256'] = headers['B']['header_sha256']
     if scratch:
         # Record provenance without issuing a reusable full-backup allocation.
         result['scratch'] = allocation
@@ -716,12 +724,53 @@ def plan(args):
     return result
 
 
-def fallback_binding(fd, card_sectors, unit, slot, *, autonomous=True):
+def fallback_binding(fd, card_sectors, unit, slot, *, autonomous=True, window=None):
     raw = read_at(fd, header_sectors(unit)[slot], 1)
     state, header = check_header(raw, slot, card_sectors, unit=unit)
     if state != 'valid' or (autonomous and not header['autonomous']) or bad_extent(fd, header) is not None:
-        raise ValueError('Slot %s failed rollback verification' % slot)
+        raise ValueError('Slot %s failed fallback verification' % slot)
+    if window and any(overlaps(*window, e['first_sector'], sectors(e['bytes']), unit)
+                      for e in header['extents']):
+        raise ValueError('Write window shares an allocation unit with the fallback')
     return slot_identity(header)
+
+
+def slot_binding(fd, plan, payload, header):
+    """Verify the candidate and return the original peer digest for apply or installation."""
+    (first, data), (at, raw) = payload, header
+    count, slot = plan['card_sectors'], plan['slot']
+    unit = plan['allocation_unit_sectors']
+    if unit is None:  # Historical schema 1 allocation, offline only.
+        unit = LEGACY_ALLOCATION_UNIT
+    headers = header_sectors(unit)
+    size = sectors(len(data))
+    if (os.fstat(fd).st_size != count * SECTOR or at != headers[slot] or len(raw) != SECTOR
+            or first < BOOT_AREA_SECTORS or first + size > count
+            or (unit == WIDE_UNIT and not wide_extent(slot, first, size))):
+        raise ValueError('Slot plan disagrees with the card layout')
+    trial = 'fallback' in plan
+    state, candidate = check_header(raw, slot, count, unit=unit)
+    if state != ('pending' if trial else 'valid') or candidate['generation'] != plan['generation']:
+        raise ValueError('Slot header differs from the planned state or generation')
+    for e in candidate['extents']:
+        start = (e['first_sector'] - first) * SECTOR
+        end = start + e['bytes']
+        if not 0 <= start < end <= len(data) or sha(memoryview(data)[start:end]) != e['sha256']:
+            raise ValueError('Slot payload differs from its header')
+
+    peer = 'B' if slot == 'A' else 'A'
+    if 'provision_sha256' in plan:
+        if (trial or slot != 'A' or candidate['generation'] != 1 or plan['before']['selected'] is not None
+                or sha(read_at(fd, headers[peer], 1)) != plan['provision_sha256']):
+            raise ValueError('First installation requires the original peer header')
+        return plan['provision_sha256']
+    if plan['before']['selected'] != peer or (not trial and 'fallback_sha256' not in plan):
+        raise ValueError('Regenerate this slot plan to identify the fallback')
+    binding = fallback_binding(fd, count, unit, peer, autonomous=trial, window=(first, size))
+    matched = binding == plan['fallback'] if trial else binding['header_sha256'] == plan['fallback_sha256']
+    if not matched or binding['generation'] >= candidate['generation']:
+        raise ValueError('The earlier fallback changed since planning')
+    return binding['header_sha256']
 
 
 def rollback_digest(fd, card_sectors, unit, slot):
@@ -736,31 +785,42 @@ def apply(args):
     if 'fallback' in plan_data:
         raise ValueError('Use the trial installer or stage on a working copy')
     payloads = []
+    names = [record['name'] for record in plan_data['writes']]
+    peer = 'B' if plan_data['slot'] == 'A' else 'A'
+    undo = names == ['invalidate-' + peer]
+    if not undo and names not in (['payload', 'header'], ['payload', 'header', 'boot0', 'monitor-package']):
+        raise ValueError('Expected one slot update or one rollback')
     for record in plan_data['writes']:
         data = (plan_path.parent / record['file']).read_bytes()
         if sha(data) != record['sha256'] or len(data) != record['sectors'] * SECTOR:
             raise ValueError('Plan file identity mismatch: ' + record['file'])
-        if record['name'] == 'header' and HEADER.unpack_from(data)[6] & PENDING:
-            raise ValueError('A pending header requires a verified fallback')
         payloads.append(data)
     fd, card_sectors = open_image(args.card_image, writable=True)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if card_sectors != plan_data['card_sectors']:
             raise ValueError('Card image size differs from the plan')
+        writes = plan_data['writes']
+        if undo:
+            unit = plan_data['allocation_unit_sectors']
+            if writes[0]['first_sector'] != header_sectors(unit)[peer] or payloads[0] != bytes(SECTOR):
+                raise ValueError('Rollback must invalidate the active slot header')
+            if 'fallback_sha256' not in plan_data:
+                raise ValueError('Regenerate this rollback plan to identify the fallback')
+            if rollback_digest(fd, card_sectors, unit, plan_data['slot']) != plan_data['fallback_sha256']:
+                raise ValueError('Fallback changed since planning')
+        else:
+            slot_binding(fd, plan_data, (writes[0]['first_sector'], payloads[0]), (writes[1]['first_sector'], payloads[1]))
+            if len(writes) == 4 and (writes[2]['first_sector'] != 16 or writes[2]['sectors'] > 8192 - 16
+                                     or writes[3]['first_sector'] != 32800 or writes[3]['sectors'] > BOOT_AREA_SECTORS - 32800):
+                raise ValueError('Container writes outside the boot area')
         # Compare every extent before the first write; a changed image stops here.
-        for record, data in zip(plan_data['writes'], payloads):
-            if record['name'].startswith('invalidate-'):
-                if 'fallback_sha256' not in plan_data:
-                    raise ValueError('Regenerate this rollback plan to identify the fallback')
-                unit = plan_data['allocation_unit_sectors']
-                if rollback_digest(fd, card_sectors, unit, plan_data['slot']) != plan_data['fallback_sha256']:
-                    raise ValueError('Fallback changed since planning')
+        for record, data in zip(writes, payloads):
             current = read_at(fd, record['first_sector'], record['sectors'])
             if current != data and sha(current) != record['previous_sha256']:
                 raise ValueError('Card image changed since planning: ' + record['name'])
         written = []
-        for record, data in zip(plan_data['writes'], payloads):
+        for record, data in zip(writes, payloads):
             if read_at(fd, record['first_sector'], record['sectors']) == data:
                 continue
             write_extent(fd, record['first_sector'], data, record['name'])

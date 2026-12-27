@@ -594,18 +594,27 @@ The application leaves `/sunstone/wifi/network` untouched if its length
 and contents match. It wipes the buffers and reports the result without
 a digest.
 
-The installer accepts `SSINST02` records. A boot record carries the
-largest allocation unit in sectors at byte 168. Before mounting FAT32,
-the installer checks each record against the card. For 8 MiB units it
+The installer accepts `SSINST03` records. Rebuild the installer and repack
+the input together. A boot record carries the largest allocation unit
+in sectors at byte 168. A slot record also carries the SHA-256 of the
+other slot's entire header sector at byte 172. An installation can write
+one slot followed by one monitor. Before mounting FAT32, the installer
+checks every boot record against the card. For 8 MiB units it
 also checks the `SSAU0001` marker at monitor offset `0x108` in the incoming
 package or, for a slot-only update, on the card. The marker identifies the
 loader's layout support. Resume an interrupted monitor install with its
 full plan even if the marker survives.
 
-A trial uses one slot record (kind 4) with the SHA-256 of the fallback
-header at byte 172. On every attempt the installer checks the live header
-and hashes each fallback extent without its padding. It refuses a write
-that shares an allocation unit with the fallback. A trial cannot carry
+First installation (kind 5) writes A generation 1 when neither header
+is usable. The plan records the original B header as `provision_sha256`,
+even on a scratch card with unrelated data there. If a valid header
+exists but neither payload verifies, recover the card before updating.
+
+An ordinary slot update (kind 1) records the selected header's digest as
+`fallback_sha256`. On every attempt, including resume, the installer checks
+the live header and hashes each fallback extent without its padding.
+It refuses a write that shares an allocation unit with the fallback.
+A trial (kind 4) also requires an autonomous fallback and cannot carry
 files, a network or a monitor. The layout marker does not imply support
 for trials. The normal `--boot-once-slot` path rejects a pending plan.
 
@@ -632,10 +641,10 @@ write.
 standby slot, the one the loader would not choose, and sets its generation one
 above every valid header. Applying the plan writes the payload, synchronizes,
 then writes the header. If writing stops before the header, the previous slot
-remains selected. `apply` compares every target extent with the plan's
-recorded previous contents before writing anything. A card that changed since
-planning is refused, and a partly applied plan resumes by skipping extents
-that already match.
+remains selected. Before writing, `apply` and `card.py install` verify
+the same fallback as the bench installer. Regenerate slot plans that lack
+the peer header digest. `apply` accepts only the previous or planned
+contents of each target extent and skips extents that already match.
 
 An interrupted plan must be resumed by running `apply` again with the same
 plan directory. Once its header is written, the new slot is selected, so a
