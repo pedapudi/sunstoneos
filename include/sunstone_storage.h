@@ -5,8 +5,8 @@
  * The storage service is in every image. It mounts the volume when the OS starts, before the application's main task
  * runs: the FAT32 partition of the microSD card on a card boot, and the FAT32 image the runner placed in memory on a
  * bench boot. An application's inputs are the files under /input/ and its outputs the files it writes under /output/.
- * The card's volume is writable when its partition lies after the card's boot area, which every card the tools prepare
- * satisfies; the OS writes nowhere else on the card (include/a733_storage_fence.h). The bench volume is writable.
+ * The card's volume is writable when its partition lies after the card's boot area. Only a boot update or
+ * trial confirmation opens a separate write window (a733_storage_fence.h). The bench volume is writable.
  * Paths are absolute, rooted at the volume, without "." or ".." components. The board's private settings
  * (/sunstone/wifi, /sunstone/bt and the SSH identity, apps/os/volume.c) are refused. A negative return is
  * a negated errno value; -ENODEV means there is no mounted volume. Each call waits for the startup mount first. */
@@ -124,6 +124,16 @@ uint32_t ss_card_boot_unit(void);
 int ss_card_boot_begin(unsigned target, uint64_t first, uint64_t sectors);
 int ss_card_boot_write(uint64_t sector, uint32_t count, const void *data);
 int ss_card_boot_end(void);
+/* On a card boot, the main task can request one boot of a pending image in
+ * the other slot. Give its newer generation and a unique nonzero attempt.
+ * Returns 0 on refusal. Acceptance ends the application and starts shutdown.
+ * The loader verifies both images. A request alone never changes the default. */
+int ss_card_boot_trial(unsigned slot, uint64_t generation, uint64_t attempt);
+/* After useful work, the trial's main task may confirm once. Returns 1
+ * after verifying the new default header and closing the write window,
+ * 0 on an ordinary boot, negative on refusal or error. A write or readback
+ * failure leaves the next boot selection uncertain. */
+int ss_card_boot_confirm(void);
 /* The Wi-Fi network of a bench run with --wifi (docs/wifi-credentials.md), for the installer to write to the card as it
  * stands: 1 with the network file in record, 0 when the run has none, or a negative errno; -EBUSY on a card boot. The
  * record holds a secret. The caller wipes it and every buffer it passes through, and reports nothing derived from it. */
