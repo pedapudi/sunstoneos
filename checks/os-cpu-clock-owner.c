@@ -35,14 +35,17 @@ void os_obs_clock(unsigned domain,uint64_t hz,unsigned source)
     observed_hz[domain]=hz;
 }
 #endif
-/* The performance service (checks/perf-os-model.c models it): a bin without performance modes never reaches it, in
- * FOLLOW or before. With perf its first step answers "not yet" and its second a terminal failure, whose state word the refusal
- * must record. */
+/* The real performance service runs in checks/perf-os-model.c. Its two
+ * terminal outcomes differ in whether the CPU driver can continue. */
 static unsigned perf_steps,perf_busy;
 int os_perf_busy(void){check(owner.perf!=0,93);return (int)perf_busy;}
 #define PERF_WORD (UINT32_C(0x80000000)|UINT32_C(0x2a)<<4)
 int os_perf_step(struct a733_cpu_clock *c,const struct a733_thermal_policy *p,int burst)
-{(void)c;(void)p;(void)burst;check(owner.perf!=0,90);return ++perf_steps==1 ? 0 : -1;}
+{
+    (void)c;(void)p;(void)burst;check(owner.perf!=0,90);
+    if(++perf_steps==1)return 0;
+    return selected==11 ? OS_PERF_ACCEL_FAULT : OS_PERF_CLOCK_FAULT;
+}
 uint32_t os_perf_fault_word(int burst){check(owner.perf!=0,92);return PERF_WORD|(uint32_t)(burst&7);}
 /* Modes 4-6 request the return after the inspections, mode 7 before the first step, and the clock owner's quiesce class
  * with it. */
@@ -54,7 +57,7 @@ int model_report(int (*read)(void *,uintptr_t,uint32_t *),void *cookie,struct a7
 {
     (void)read;(void)cookie;
     *r=(struct a733_cpu_clock_report){.dcxo_hz=26000000,.sid_word=0x200,.bin=2,.binned=1};
-    if(selected==3){r->sid_word=0x400;r->bin=4;}
+    if(selected==3||selected==11){r->sid_word=0x400;r->bin=4;}
     if(selected==1){r->sid_word=0x1100;r->bin=0;r->binned=0;}
     static const uint32_t boot[3]={494,1014,494};
     for(unsigned i=0;i<3;++i)r->domain[i]=(struct a733_cpu_clock_domain){.source=3,.hz=boot[i]*UINT64_C(1000000),.decoded=1};
@@ -79,14 +82,17 @@ enum a733_cpu_clock_status model_inspect(struct a733_cpu_clock *c,enum a733_cpu_
 {(void)c;check(end>time_us&&d==inspections++,2);inspect_end=end;pending=1;return A733_CPU_CLOCK_PENDING;}
 enum a733_cpu_clock_status model_burst(struct a733_cpu_clock *c,uint64_t budget)
 {
-    (void)c;check(budget==200,3);
+    check(budget==200,3);
     /* The PMIC answers the first inspection late (mode 8) or never (mode 9); the driver expires it at its deadline. */
-    if(pending&&selected>=8&&inspections==1){
+    if(pending&&(selected==8||selected==9)&&inspections==1){
         time_us+=selected==8?900000:1000;
         if(time_us>=inspect_end){pending=0;return A733_CPU_CLOCK_EXPIRED;}
         if(selected==9)return A733_CPU_CLOCK_PENDING;
     }
     if(pending){pending=0;return pending_status;}
+    if(!c->closing&&thermal_policy.cooling==A733_THERMAL_COOL_STEP&&c->applied_mhz[A733_CPU_BIG]>1404){
+        c->applied_mhz[A733_CPU_BIG]=1404;return A733_CPU_CLOCK_COMPLETE;
+    }
     return A733_CPU_CLOCK_READY;
 }
 enum a733_cpu_clock_status model_request(struct a733_cpu_clock *c,enum a733_cpu_domain d,uint32_t target,uint64_t end)
@@ -128,6 +134,7 @@ void os_cpu_owner_check(unsigned mode)
         check(os_cpu_clock_step(&thermal_policy)==1&&settles==2,24);
         check(os_cpu_clock_step(&thermal_policy)==1&&os_cpu_return_clock_done()&&!os_cpu_clock_busy(),25);
         check(os_cpu_return_rail_uv[0]==800000&&os_cpu_return_rail_uv[1]==800000&&!requests&&!fail_notes,26);
+        check(os_cpu_clock_ready()&&ready_wakes==1,27);
         goto done;
     }
     check(os_cpu_clock_step(&thermal_policy)==1,5);
@@ -137,6 +144,8 @@ void os_cpu_owner_check(unsigned mode)
         while(os_cpu_clock_step(&thermal_policy)==1)check(++steps<2000,50);
         check(fail_notes==1&&fail_value==A733_CPU_CLOCK_EXPIRED&&inspections==1&&!requests,51);
         check(time_us-begin>=999000&&time_us-begin<=1001000,52);
+        check(os_cpu_clock_ready()&&ready_wakes==1&&!os_cpu_clock_busy(),54);
+        check(os_cpu_clock_step(&thermal_policy)==-1&&ready_wakes==1&&inspections==1&&fail_notes==1,55);
         goto done;
     }
     check(os_cpu_clock_step(&thermal_policy)==1,6);
@@ -181,12 +190,24 @@ void os_cpu_owner_check(unsigned mode)
         check(os_cpu_clock_step(&thermal_policy)==1&&settles==2&&!fail_notes,39);
         goto done;
     }
-    if(mode==3){
-        /* With perf the inspections lead straight to FOLLOW and the service; its failure ends the owner with the
-         * service's word in the record, in phase FOLLOW. */
+    if(mode==3||mode==11){
         check(os_cpu_clock_step(&thermal_policy)==1&&perf_steps==1&&!requests,20);
         perf_busy=1;check(os_cpu_clock_busy(),95);
         perf_busy=0;check(!os_cpu_clock_busy(),96);
+        if(mode==11){
+            /* A failed accelerator read after CPU-B rose closes the command
+             * slot. The next hot sample must still reach the CPU driver. */
+            owner.driver.applied_mhz[A733_CPU_BIG]=2002;owner.driver.rail_uv[A733_CPU_BIG]=1050000;
+            check(os_cpu_clock_step(&thermal_policy)==1&&fail_notes==1&&os_cpu_clock_ready(),70);
+            perf_busy=1;check(!os_cpu_clock_busy()&&ready_wakes==1,71);
+            thermal_policy.cooling=A733_THERMAL_COOL_STEP;
+            check(os_cpu_clock_step(&thermal_policy)==1&&owner.count==1&&owner.driver.applied_mhz[A733_CPU_BIG]==1404,72);
+            returning=1;
+            for(unsigned n=0;os_cpu_clock_busy();)check(++n<8&&os_cpu_clock_step(&thermal_policy)==1,73);
+            check(clock_quiesce_step(&clock_quiesce)==OS_QUIESCE_DONE&&lowered==1&&settles==2,74);
+            check(perf_steps==2&&ready_wakes==1&&fail_notes==1&&!requests,75);
+            goto done;
+        }
         check(os_cpu_clock_step(&thermal_policy)==-1&&perf_steps==2&&fail_notes==1,21);
         check(fail_value==(PERF_WORD|A733_CPU_CLOCK_READY)&&(fail_site>>24&3u)==FOLLOW,22);
         /* The owner steps no more: the thermal task need not retry, and a later stop is not kept waiting for a close. */
@@ -196,7 +217,7 @@ void os_cpu_owner_check(unsigned mode)
     }
     check(!os_cpu_clock_ready(),9);
     atomic_store_explicit(&thermal_policy.published_seen,1,memory_order_release);
-    if(mode==2){check(os_cpu_clock_step(&thermal_policy)==-1&&!os_cpu_clock_ready()&&requests==1,10);goto done;}
+    if(mode==2){check(os_cpu_clock_step(&thermal_policy)==-1&&os_cpu_clock_ready()&&ready_wakes==1&&requests==1,10);goto done;}
     check(os_cpu_clock_step(&thermal_policy)==1&&requests==1,11);
     check(os_cpu_clock_step(&thermal_policy)==1&&requests==1&&!os_cpu_clock_ready(),12);
     atomic_store_explicit(&thermal_policy.published_seen,9,memory_order_release);

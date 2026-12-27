@@ -231,19 +231,22 @@ int os_cpu_clock_busy(void)
 int os_cpu_clock_ready(void){return (int)atomic_load_explicit(&owner.ready,memory_order_acquire);}
 static void publish_ready(void)
 {
-    if(!atomic_exchange_explicit(&owner.ready,1,memory_order_release))os_application_wake_main();
+    /* Only the thermal task publishes startup completion. */
+    if(atomic_load_explicit(&owner.ready,memory_order_relaxed))return;
+    atomic_store_explicit(&owner.ready,1,memory_order_release);
+    os_application_wake_main();
 }
 static uint64_t later(uint64_t us)
 {uint64_t now;return a733_counter_clock_now(&providers.shared.counter,&now)?now+us:0;}
-/* Each refusal records its line, phase, cluster and full status word (include/sunstone_crumb.h); from then on the owner
- * changes no clock (os_cpu_clock_step). */
+/* Keep the line, phase and cluster alongside the full status word. */
+#define CLOCK_SITE (SUNSTONE_CRUMB_FAIL_SITE(CPU_CLOCK)|SUNSTONE_CRUMB_CPU_AUX|((uint32_t)owner.phase<<8|(owner.cluster&0xffu))<<16)
 static int refused(uint32_t site,const void *here,uint32_t status)
 {
-    site|=SUNSTONE_CRUMB_CPU_AUX|((uint32_t)owner.phase<<8|(owner.cluster&0xffu))<<16;
     if(!os_quiesce_fault_at(&clock_quiesce,owner.driver.fault_order,site,status,here))board_fail_note(site,status,here);
+    publish_ready();
     return -1;
 }
-#define REFUSED(status) refused(SUNSTONE_CRUMB_FAIL_SITE(CPU_CLOCK),SUNSTONE_CRUMB_HERE(),(uint32_t)(status))
+#define REFUSED(status) refused(CLOCK_SITE,SUNSTONE_CRUMB_HERE(),(uint32_t)(status))
 /* The close, after each driver burst that is not PENDING. A transition in flight when it was asked for ends as it
  * ends (closing lets it lower but not raise); each step of the close must complete. In a stop the steps start once the
  * supervisor requests this owner's quiesce class, after the device owners; after a thermal fault they start at once. */
@@ -264,6 +267,7 @@ static int close_clocks(struct a733_cpu_clock *c,enum a733_cpu_clock_status r)
     if(c->clock.id||c->rail.id||c->request.id)return REFUSED(0);
     os_cpu_return_rail_uv[0]=c->rail_uv[0];os_cpu_return_rail_uv[1]=c->rail_uv[1];
     publish();
+    publish_ready();
     atomic_store_explicit(&return_done,1,memory_order_release);
     return_clock_progress(5);return 1;
 }
@@ -271,7 +275,9 @@ int os_cpu_clock_step(const struct a733_thermal_policy *policy)
 {
     struct a733_cpu_clock *c=&owner.driver;
     if(atomic_load_explicit(&return_done,memory_order_acquire))return 1;
-    if(os_quiesce_result(&clock_quiesce)==OS_QUIESCE_FAULT||os_quiesce_recorded(&clock_quiesce))return -1;
+    if(os_quiesce_result(&clock_quiesce)==OS_QUIESCE_FAULT||os_quiesce_recorded(&clock_quiesce)){
+        publish_ready();return -1;
+    }
     /* A stop or a thermal fault may come in any phase, including before the raises finish: an application need not wait for
      * ss_clock_ready(). From then on the driver is closing, so the owner starts no inspection or request, the driver
      * no thermal transition, and a transition in flight finishes without raising. The close then lowers every
@@ -301,7 +307,12 @@ int os_cpu_clock_step(const struct a733_thermal_policy *policy)
     if(owner.phase==FOLLOW&&owner.perf) {
         /* During a stop too: a closing driver makes the service release its shared rail lease and refuse commands. */
         int ready=os_perf_step(c,policy,(int)r);
-        if(ready<0)return REFUSED(os_perf_fault_word((int)r));
+        if(ready==OS_PERF_ACCEL_FAULT){
+            /* The command slot is closed. Keep stepping the independent
+             * CPU driver for passive cooling and eventual shutdown. */
+            board_fail_note(CLOCK_SITE,os_perf_fault_word((int)r),SUNSTONE_CRUMB_HERE());
+            owner.perf=0;
+        }else if(ready<0)return REFUSED(os_perf_fault_word((int)r));
         if(ready&&!stopping)publish_ready();
     }
     if(r==A733_CPU_CLOCK_RETAINED||r==A733_CPU_CLOCK_INVALID)return REFUSED(r);

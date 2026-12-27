@@ -107,12 +107,15 @@ after each thermal pass and 200 µs CPU clock burst.
   counter (`report_sequence`), and `os_perf_usb` retries up to four times to
   copy a consistent snapshot, assigns sequential command numbers, writes the
   atomic `mailbox`, and wakes the thermal task.
-- **Terminal fault closure.** On any retained failure, `terminal_fault()` sets
-  `mailbox = MAILBOX_CLOSED`, publishes `STOPPED` with `STEP_FAILED` and
-  `state = 1`, and returns `-1`. `apps/os/cpu.c` records `os_perf_fault_word`
-  (decoded by `tools/a733-crumbs.py` under `perf`) as a device-only fault while
-  the rest of the OS keeps running. `apps/thermal-perf/accel-rates.c` detects
-  this terminal report immediately.
+- **Terminal faults.** Any retained failure closes the command slot for
+  the rest of the boot and publishes `STOPPED` with `STEP_FAILED` and
+  `state = 1`. The CPU owner records `os_perf_fault_word` and stops
+  servicing commands. After a GPU worker or NPU retune failure it can still
+  cool the CPU and close its clocks if the shared providers are healthy
+  and the performance service has no CPU request, rail lease or snapshot
+  outstanding. Other terminal faults stop CPU clock changes too. Startup
+  completion wakes the application once, including on refusal or early
+  close. Query clock observations for the applied rates.
 
 ## Qualified host figures and checks
 
