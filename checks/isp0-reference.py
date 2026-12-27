@@ -92,7 +92,8 @@ static void compare(unsigned w,unsigned h,unsigned bits){
  cold();
  struct a733_isp0 s={0};
  const struct a733_isp0_ops ops={test_now,test_read,test_write,os_iommu_attach,os_iommu_scan_group};
- assert(!a733_isp0_init(&s,&ops,NULL,10,UINT32_MAX,h,bits));
+ assert(!a733_isp0_init(&s,&ops,NULL,10,3280,h,bits));
+ assert(a733_isp0_init(&(struct a733_isp0){0},&ops,NULL,10,3264,4224,bits));
  assert(!a733_isp0_init(&s,&ops,NULL,10,w,h,11));
  assert(a733_isp0_init(&s,&ops,&s,10,w,h,bits));
  const struct a733_isp0 untested=s;

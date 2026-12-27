@@ -123,9 +123,9 @@ int a733_isp0_init(struct a733_isp0 *s,const struct a733_isp0_ops *ops,void *ctx
 {
  if(!s||s->initialized||!ops||!ops->now||!ops->read||!deadline)return 0;
  if(input_bits!=10&&input_bits!=12)return 0;
- /* sunxi_isp.c ISP0 normal input bounds. Unity NV16 uses the width
+ /* A733 datasheet 3.7.1 limits online input to 3264 x 4224. NV16 uses the width
   * as a 16-byte aligned DMA stride. BGGR tiles are two rows high. */
- if(width<192||width>4224||(width&15)||height<128||height>4224||(height&1))return 0;
+ if(width<192||width>3264||(width&15)||height<128||height>4224||(height&1))return 0;
  const uint32_t plane=width*height,uv=(plane+63u)&~63u;
  *s=(struct a733_isp0){.ops=*ops,.context=ctx,.deadline=deadline,.initialized=1,
    .width=width,.height=height,.input_bits=input_bits,.plane_bytes=plane,.uv_offset=uv,.spans={

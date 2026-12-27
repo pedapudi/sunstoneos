@@ -18,10 +18,11 @@ ISP600 uses the pinned default coefficients with optional
 processing and automatic exposure, focus and white balance disabled.
 VIPP0 runs at unity.
 
-The driver accepts widths divisible by 16 from 192 through 4224 and even
-heights from 128 through 4224, following `sunxi_isp.c` for ISP0. Replay uses
-online mode. The [A733 datasheet](../sources.lock.json) limits online width
-to 3264 pixels (§§3.3.1 and 3.7.1). All four OV5647 modes fit.
+The [A733 datasheet](../sources.lock.json) limits online processing to
+3264 × 4224 (§§3.3.1 and 3.7.1). The driver accepts widths divisible by
+16 from 192 through 3264 and even heights from 128 through 4224.
+The CPU reference can also process wider frames up to the 4224-pixel
+limit in `sunxi_isp.c`. All four OV5647 modes fit.
 
 The caller must own TOP, ISP0, VIPP0 and DMA0 exclusively and establish
 that no earlier user can still issue memory requests. Open the VI and
