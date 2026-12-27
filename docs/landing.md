@@ -33,7 +33,8 @@ links across the merged tree. Changes under `docs/` also run
 `tools/evidence.py validate`, including when code changes in the same branch.
 
 - **Documentation only.** Markdown under `docs/`, the root `README.md` and
-  `AGENTS.md`, and `.agents/skills/*/SKILL.md` run evidence and link checks
+  `AGENTS.md`, `apps/*/README.md`, `tools/README.md` and
+  `.agents/skills/*/SKILL.md` run evidence and link checks
   in the worker worktree. [The landing tool](../tools/land.py) lists the
   inputs that also need specific host checks in `DOCUMENT_INPUTS`. These
   checks cover USB source and capture data, hardware facts, the firmware

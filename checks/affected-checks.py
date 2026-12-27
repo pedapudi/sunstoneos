@@ -348,6 +348,8 @@ def main():
     write('docs/note.md', '# Note\n\nSee [the tool](../apps/linked.py) and [another](../apps/other.py).\n')
     write('README.md', '[Note](docs/note.md#note)\n')
     write('AGENTS.md', '[Note](docs/note.md#note)\n')
+    write('apps/example/README.md', '[Note](../../docs/note.md#note)\n')
+    write('tools/README.md', '[Note](../docs/note.md#note)\n')
     write('.agents/skills/example/SKILL.md', '[Note](../../../docs/note.md#note)\n')
     links_base = commit('Documents and project instructions link to files and headings')
     assert run(sys.executable, '-B', 'checks/docs-links.py').endswith('0 broken links')
@@ -359,7 +361,8 @@ def main():
     assert 'docs-links.py' in {check['check'] for check in deleted['checks']}, deleted
     broken = subprocess.run([sys.executable, '-B', 'checks/docs-links.py'], cwd=source, env=env, capture_output=True, text=True)
     assert broken.returncode != 0 and 'linked.py' in broken.stdout + broken.stderr, broken.stdout + broken.stderr
-    for path in ('README.md', 'AGENTS.md', '.agents/skills/example/SKILL.md'):
+    for path in ('README.md', 'AGENTS.md', 'apps/example/README.md', 'tools/README.md',
+                 '.agents/skills/example/SKILL.md'):
         assert any(line.startswith(path + ':') and '#note: missing heading' in line
                    for line in broken.stdout.splitlines()), broken.stdout
     write('apps/new.py', 'print("new")\n')

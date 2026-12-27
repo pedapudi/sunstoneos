@@ -684,6 +684,8 @@ def docs_only(fx):
     w = fx.worker('docs')
     commit(w, 'docs/note.md', 'note\n', 'a note')
     commit(w, 'README.md', '# Overview\n', 'entry point')
+    commit(w, 'tools/README.md', '# Tools\n', 'tool instructions')
+    commit(w, 'apps/example/README.md', '# Example\n', 'application instructions')
     commit(w, 'AGENTS.md', '# Rules\n', 'guidance')
     commit(w, '.agents/skills/example/SKILL.md', '# Skill\n', 'skill')
     runs, steps = fx.gate_runs(), len(fx.steps())

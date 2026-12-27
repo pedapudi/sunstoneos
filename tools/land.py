@@ -36,7 +36,8 @@ BRANCH = 'main'
 MAIN_WORKTREE = Path.home() / 'git/sunstoneos-worktrees' / BRANCH
 PROTECTED_LIST = 'tools/land-protected.txt'
 ATTEMPTS = 3
-PROSE = ['docs/**.md', 'README.md', 'AGENTS.md', '.agents/skills/*/SKILL.md']
+PROSE = ['docs/**.md', 'README.md', 'AGENTS.md', '.agents/skills/*/SKILL.md',
+         'apps/*/README.md', 'tools/README.md']
 # Only these consumers can validate their documentation inputs without an integration build.
 DOCUMENT_INPUTS = {
     'docs/vendor-firmware/sources.json': 'vendor-firmware-sources.py',

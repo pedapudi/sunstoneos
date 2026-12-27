@@ -70,9 +70,8 @@ def links(text):
 
 def main():
     documents = sorted((ROOT / 'docs').rglob('*.md'))
-    documents.extend(ROOT.glob('README.md'))
-    documents.extend(ROOT.glob('AGENTS.md'))
-    documents.extend(sorted((ROOT / '.agents/skills').rglob('SKILL.md')))
+    for pattern in ('README.md', 'AGENTS.md', 'apps/*/README.md', 'tools/README.md', '.agents/skills/**/SKILL.md'):
+        documents.extend(sorted(ROOT.glob(pattern)))
     heading_cache, broken, checked = {}, [], 0
     for document in documents:
         for line, destination in links(document.read_text()):
