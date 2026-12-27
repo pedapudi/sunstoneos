@@ -40,7 +40,7 @@ static struct {
      * under a separate shared lease per snapshot. */
     struct a733_cpu_clock_report report;
     uint32_t ref, peri0, pll_gpu, gpu_clock, pll_npu, npu_clock;
-    unsigned words_ok, stopped, requested, snapshot_ok, read_done;
+    unsigned words_ok, stopped, requested, snapshot_ok, read_done, gpu_read;
     enum a733_perf_status read_status;
     uint32_t rail_mv[4];
     struct a733_rail_token rail;
@@ -154,7 +154,10 @@ static enum a733_perf_status read_block(enum a733_perf_block b,uint64_t deadline
 {
     if(perf.failed)return A733_PERF_FAILED;
 #ifndef SUNSTONE_OMIT_GPU
-    if(b==A733_PERF_GPU && os_gpu_perf_owner()) {
+    /* OPEN may publish ownership while a direct DCDC4 snapshot is
+     * outstanding. Finish with the provider that accepted the read. */
+    if(b==A733_PERF_GPU && start)perf.gpu_read=os_gpu_perf_owner();
+    if(b==A733_PERF_GPU && perf.gpu_read) {
         if(start && (perf.cancelled || perf.cpu_busy || a733_thermal_policy_level(perf.policy)!=A733_THERMAL_NORMAL))
             return A733_PERF_REFUSED;
         enum a733_perf_status r=os_gpu_perf_action(A733_PERF_READ,0,deadline,start,out);
@@ -171,6 +174,9 @@ static enum a733_perf_status read_block(enum a733_perf_block b,uint64_t deadline
     /* CPU-L opens the pass: the words, then DCDC5, which the DSU shares. */
     if(b==A733_PERF_CPU_L && start){read_words();perf.rail_mv[0]=perf.rail_mv[1]=perf.rail_mv[2]=perf.rail_mv[3]=0;perf.stopped=0;}
     static const int rail_of[A733_PERF_BLOCKS]={0,1,-1,2,3};
+#ifndef SUNSTONE_OMIT_GPU
+    if(b==A733_PERF_GPU && !start && !perf.rail.id && os_gpu_perf_owner())return A733_PERF_REFUSED;
+#endif
     if(start)perf.read_done=0;
     if(!perf.read_done) {
         perf.read_status=rail_of[b]>=0 ? snapshot((unsigned)rail_of[b],deadline) : A733_PERF_DONE;
@@ -183,6 +189,9 @@ static enum a733_perf_status read_block(enum a733_perf_block b,uint64_t deadline
     if(released!=A733_PERF_DONE)return released;
     if(perf.failed)return A733_PERF_FAILED;
     if(perf.cancelled || perf.cpu_busy)return A733_PERF_REFUSED;
+#ifndef SUNSTONE_OMIT_GPU
+    if(b==A733_PERF_GPU && os_gpu_perf_owner())return A733_PERF_REFUSED;
+#endif
     const uint32_t mv=perf.rail_mv[b==A733_PERF_DSU ? 0 : (unsigned)rail_of[b]];
     if(st!=A733_PERF_DONE || !perf.words_ok || !mv)return st==A733_PERF_DONE ? A733_PERF_REFUSED : st;
     uint32_t mhz=0;unsigned stopped=0;

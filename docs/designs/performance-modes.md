@@ -89,9 +89,13 @@ after each thermal pass and 200 µs CPU clock burst.
   (`+0x000`), `PERI0` (`+0x0a0`), `PLL_GPU0` (`+0x0e0`), GPU clock (`+0xb20`),
   `PLL_NPU` (`+0x2a0`), and NPU clock (`+0xb00`), decoded by pure helpers in
   `a733_perf_mode.c`. Takes one PMIC snapshot each for `DCDC5`, `DCDC3`,
-  `DCDC4`, and `DCDC2` (150 ms deadline each. When `os_gpu_perf_owner()` is
-  true, GPU readback delegates to `os_gpu_perf_action` because the GPU holds
-  `DCDC4` exclusively). Programmed readbacks do not measure analog voltage.
+  `DCDC4`, and `DCDC2`, each with a 150 ms deadline. After GPU open, the
+  GPU owns DCDC4. An outstanding direct read must finish and release its
+  lease before its stale result is discarded. A new GPU read needs a ready
+  worker. Application exit closes admission and waits for the last reply.
+  On failure, the supervisor only waits for the sender to finish posting.
+  The worker can drain queued work even if the caller has stopped.
+  Readbacks report programmed values, not measured analog voltage.
 - **Thermal cancellation and closing.** A thermal level change or an
   independent CPU transition clears `read_ok` and cancels any remaining plan
   steps once an already-started action finishes. When `cpu->closing` is set,

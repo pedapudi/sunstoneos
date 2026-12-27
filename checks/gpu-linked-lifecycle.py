@@ -40,7 +40,7 @@ if a.profile == 'os':
         layouts['os_gpu_state'] = matches[0]
 identity = hashlib.sha256(a.image.read_bytes()).hexdigest()
 results = []
-for case in (('retire', 'close-busy', 'critical-during-close') if a.profile == 'os' else
+for case in (('retire', 'close-busy', 'critical-during-close', 'read-at-close') if a.profile == 'os' else
              ('power-pending', 'power-failed', 'power-ready')):
     uc = harness_machine()  # the image's fault order takes its number with LDADD (include/a733_fault_order.h)
     map_segments(uc, image.segments, extra=((SCRATCH, 0x10000),))
@@ -79,6 +79,9 @@ for case in (('retire', 'close-busy', 'critical-during-close') if a.profile == '
             'xTaskGetTickCount', 'os_thermal_throttled', 'vTaskDelay', 'uxQueueMessagesWaiting', 'pvr_gpu_service_send_epoch',
             'pvr_gpu_service_collect', 'pvr_gpu_service_event_sequence', 'pvr_gpu_service_event_phase',
             'pvr_gpu_service_wait_event', 'pvr_gpu_service_close_ready')}
+        if case == 'read-at-close':
+            hooks.update({image.address(n): n for n in ('os_thermal_task_handle', 'pvr_gpu_service_performance_state',
+                'pvr_gpu_service_performance', 'pvr_gpu_service_notify_clients')})
         def hook(machine, address, size, unused):
             name = hooks.get(address)
             if not name: return
@@ -87,6 +90,17 @@ for case in (('retire', 'close-busy', 'critical-during-close') if a.profile == '
             elif name == 'a733_smp_counter': ret(state['time'] * 24)
             elif name == 'xTaskGetTickCount': ret(state['time'] // 1000)
             elif name == 'xTaskGetCurrentTaskHandle': ret(0x1234)
+            elif name == 'os_thermal_task_handle': ret(0x1234)
+            elif name == 'pvr_gpu_service_performance_state': ret(state['owner'])
+            elif name == 'pvr_gpu_service_performance':
+                assert args[1] == 0 and not get(field(component, 'pvr_compute_queue', 'final_close'))
+                put(machine.reg_read(UC_ARM64_REG_X0 + 5), 7, 8)
+                state['sent'].append('read'); ret(1)
+            elif name == 'pvr_gpu_service_notify_clients': state['sequence'] += 1; ret()
+            elif case == 'read-at-close' and name == 'pvr_gpu_service_collect':
+                assert args[1] == 7
+                setf(args[2], 'pvr_gpu_service_reply', 'performance_status', 1)
+                state['collects'] += 1; ret(state['collects'] == 2)
             elif name == 'os_thermal_throttled': ret(0)
             elif name == 'uxQueueMessagesWaiting': ret(0)
             # The owner waits only for publications and deadlines; a tick delay is polling.
@@ -129,6 +143,20 @@ for case in (('retire', 'close-busy', 'critical-during-close') if a.profile == '
                 if case == 'critical-during-close': state['live'] = 0
                 state['pending'] = 0; ret(1)
         uc.hook_add(UC_HOOK_CODE, hook)
+        if case == 'read-at-close':
+            # The client can finish before the CPU's boot readback. Reject an
+            # unavailable owner, drain a posted read and refuse any new ticket.
+            def read(start):
+                return call('os_gpu_perf_action', 0, 0, 10000, start, 0)
+            state['owner'] = 2  # OWNER without READY
+            assert read(1) == 2 and not state['sent']
+            state['owner'] = 3
+            assert read(1) == 0 and get(field(gpu, 'os_gpu_state', 'reading'))
+            setf(component, 'pvr_compute_queue', 'final_close', 1)
+            assert read(0) == 1 and not get(field(gpu, 'os_gpu_state', 'reading'))
+            assert state['sequence'] == 1 and read(1) == 2 and state['sent'] == ['read']
+            results.append(dict(case=case, passed=True, model=state))
+            continue
         result = call('os_gpu_queue_retire')
         assert result == (case == 'retire')
         assert get(field(gpu, 'os_gpu_state', 'retired')) == 1

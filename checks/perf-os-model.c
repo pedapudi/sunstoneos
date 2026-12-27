@@ -452,6 +452,17 @@ int main(int argc,char **argv)
     r=usb(OS_PERF_READ,0,0);r=wait(r.number,100);
     assert(!perf.failed && !m.outstanding && !m.leases && r.read_ok==0x1f && m.snapshots==snapshots+4);
     ++cases;
+    /* GPU OPEN while a direct rail read is pending invalidates that point,
+     * but the original provider must still be reaped and released. */
+    r=usb(OS_PERF_READ,0,0);
+    for(unsigned i=0;!(m.outstanding && requested==A733_RAIL_DCDC4);++i) {
+        assert(i<100); (void)tick();
+    }
+    gpu_epoch=1;
+    r=wait(r.number,100);
+    assert(!perf.failed && !m.outstanding && !m.leases && r.read_ok==(0x1f^A733_PERF_BIT(G)));
+    gpu_epoch=0;
+    ++cases;
     /* After an idle clock fault the OS can still serve USB0. A successful
      * post would strand a command because this owner never runs again. */
     const int terminal_bursts[]={A733_CPU_CLOCK_RETAINED,A733_CPU_CLOCK_INVALID};

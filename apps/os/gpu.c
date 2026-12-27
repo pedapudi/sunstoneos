@@ -43,6 +43,7 @@ struct gpu_wait {
     uint64_t end, last;
 };
 
+enum { READ_IDLE, READ_POSTING, READ_POSTED };
 static struct {
     struct a733_gpu_platform_native native;
     struct a733_gpu_platform power;
@@ -69,6 +70,8 @@ static struct {
      * consumed by the service API. Only the application task mutates these. */
     uint64_t accepted_ticket;
 
+    /* Pairs with final_close until the thermal client consumes its reply. */
+    atomic_uint reading;
     /* Thermal-task private action state, independent of application fields. */
     struct {uint64_t ticket,end,outer,last;unsigned action;} performance;
 } gpu;
@@ -475,7 +478,14 @@ int os_gpu_queue_quiesce(void)
             if (pvr_compute_queue_finish_attached(OS_GPU_WAIT_TICKS) == GPU_QUEUE_FAULT) return 0;
         } else if(!runtime_event(&wait,sequence))return 0;
     }
+    /* Seal admission before testing reading. The reader either sees this
+     * close or completes its accepted ticket before we park its worker. */
     atomic_store(&q->final_close,1);
+    for (;;) {
+        uint64_t sequence=pvr_gpu_service_event_sequence(&gpu.service);
+        if (!atomic_load(&gpu.reading)) break;
+        if (!runtime_event(&wait,sequence)) return 0;
+    }
     if (!pvr_compute_queue_clients_idle(q)) return 0;
     uint64_t epoch=atomic_load_explicit(&gpu.service.published_epoch,memory_order_acquire);
     if (epoch!=gpu.epoch && gpu.service.phase==PVR_GPU_SERVICE_READY) pvr_compute_queue_runtime_opened(epoch);
@@ -646,6 +656,12 @@ static enum os_quiesce_result gpu_quiesce_step(struct os_quiesce *entry)
     }
     /* The failure path's park is given the interval a failure's recovery has (OS_FAILURE_RETURN_US). */
     const uint64_t now=a733_smp_counter()/24,end=now+OS_FAILURE_RETURN_US;
+    if (gpu.component) {
+        atomic_store(&gpu.component->final_close,1);
+        /* The worker can drain an accepted request even if its client
+         * faulted. Only a sender still entering the queue needs to finish. */
+        if (atomic_load(&gpu.reading)==READ_POSTING) return OS_QUIESCE_PENDING;
+    }
     unsigned state=pvr_gpu_service_quiesce(&gpu.service,end);
     if(state==3)goto fault;
     if(state!=2)return OS_QUIESCE_PENDING;
@@ -733,6 +749,11 @@ int os_gpu_perf_owner(void)
 {return gpu.started && (pvr_gpu_service_performance_state(&gpu.service)&PVR_GPU_PERF_OWNER)!=0;}
 int os_gpu_perf_ready(void)
 {return gpu.started && pvr_gpu_service_performance_state(&gpu.service)==(PVR_GPU_PERF_OWNER|PVR_GPU_PERF_READY);}
+static void end_read(void)
+{
+    atomic_store(&gpu.reading,READ_IDLE);
+    if (atomic_load(&gpu.component->final_close)) pvr_gpu_service_notify_clients(&gpu.service);
+}
 enum a733_perf_status os_gpu_perf_action(enum a733_perf_action action,uint32_t value,
     uint64_t deadline,int start,struct a733_perf_point *point)
 {
@@ -754,12 +775,24 @@ enum a733_perf_status os_gpu_perf_action(enum a733_perf_action action,uint32_t v
     if(gpu.performance.action!=(unsigned)action)return A733_PERF_FAILED;
     if(now>=gpu.performance.end)return gpu.performance.ticket ? A733_PERF_FAILED : A733_PERF_EXPIRED;
     if(!gpu.performance.ticket) {
+        if (action==A733_PERF_READ) {
+            atomic_store(&gpu.reading,READ_POSTING);
+            unsigned state=pvr_gpu_service_performance_state(&gpu.service);
+            if (atomic_load(&gpu.component->final_close) || state!=(PVR_GPU_PERF_OWNER|PVR_GPU_PERF_READY)) {
+                end_read();
+                return state&PVR_GPU_PERF_FAILED ? A733_PERF_FAILED : A733_PERF_REFUSED;
+            }
+        }
         const uint64_t limit=action==A733_PERF_READ || !gpu.performance.outer ? gpu.performance.end : gpu.performance.outer;
-        if(!pvr_gpu_service_performance(&gpu.service,action,value,gpu.performance.end,limit,&gpu.performance.ticket))
+        if(!pvr_gpu_service_performance(&gpu.service,action,value,gpu.performance.end,limit,&gpu.performance.ticket)) {
+            if (action==A733_PERF_READ) end_read();
             return A733_PERF_PENDING;
+        }
+        if (action==A733_PERF_READ) atomic_store(&gpu.reading,READ_POSTED);
     }
     struct pvr_gpu_service_reply reply;
     if(!pvr_gpu_service_collect(&gpu.service,gpu.performance.ticket,&reply,0))return A733_PERF_PENDING;
+    if (action==A733_PERF_READ) end_read();
     /* A received late reply no longer occupies the queue, but the accepted
      * ticket remains retained here. It cannot authorize another action. */
     now=a733_smp_counter()/24;
