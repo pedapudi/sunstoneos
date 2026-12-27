@@ -28,7 +28,7 @@ Central processing unit (CPU) recognition is the default backend. Two build opti
 
 ### Companion application measurements
 
-The [warm corpus and GPU comparisons](status/mimus.md) were measured on the revisions below. The current pin includes those changes. The [cooperative GPU experiment](https://github.com/pedapudi/mimus/tree/port/sunstoneos-gpu-cooperative) uses a separate shader interface and remains on its own branch.
+The [pinned build](status/mimus.md) reproduced the CPU, NPU and checked GPU results of the revisions below. For corpus comparisons, read NPU lines by field name. The idle report is separate from frame, job and saturation counts. The [cooperative GPU experiment](https://github.com/pedapudi/mimus/tree/port/sunstoneos-gpu-cooperative) uses a separate shader interface and remains on its own branch.
 
 - **Warm 32-clip corpus (`84f1301cf` and `451983b09`).** Build with `SUNSTONE_MIMUS_CORPUS` and eight workers, and pack all 32 recordings using the `MIMUSC01` header layout described below. Select CPU or NPU once per batch. Compare every clip's recording ID, frame count, feature CRC, and transcript, and match log-probability CRCs against the corresponding backend reference. Sum `TIMING total_us` across clips and report model preparation separately. Revision `451983b09` adds this warm summary to `sunstoneos/tools/corpus-qualification.py`.
 - **Attention query reuse (`c6337f812`).** Keeps each 64-row attention query block resident in its NPU graph slot across key tiles. Compare all 32 log-probability CRCs, saturation counts, and formatted outputs against the prior NPU batch, and score CPU transcript parity separately.

@@ -4,7 +4,7 @@
 
 ## Capabilities
 
-- **Warm 32-recording corpus (`84f1301cf`).** On port 3-1, the external application loaded the model once for all 32 development recordings (260.504 s of audio). Waveform Audio File Format (WAV) parsing through final formatting took 6,456.270 ms (0.024784× real-time factor), including 6,454.989 ms of recognition compute. Every clip matched its reference. Case 1 uses a reference recovered from the archived USB log and cross-checked against two CPU controls because its original host JSON file and split between formatting and final flush were unavailable. Only the combined formatted text can be compared for case 1. See [board record](../evidence/mimus.jsonl) `1797953518701985775-39156f2d`.
+- **Warm 32-recording corpus (`d68b38932`).** On port 3-1, the external application loaded the model once for all 32 development recordings (260.504 s of audio). Waveform Audio File Format (WAV) parsing through final formatting took 6,459.203 ms (0.024795× real-time factor), including 6,457.935 ms of recognition compute. Every clip matched its reference. Case 1 uses a reference recovered from the archived USB log and cross-checked against two CPU controls because its original host JSON file and split between formatting and final flush were unavailable. Only the combined formatted text can be compared for case 1. See [board record](../evidence/mimus.jsonl) `1798352849303623999-99101e0b`.
 - **Earlier eight-worker corpus bring-up (`647aeb636` / `bcaf39ff5`).** Running at 1,794 MHz on Cortex-A55, 2,002 MHz on Cortex-A76, and 1,274 MHz on the DynamIQ Shared Unit (DSU), all 32 recordings matched their references in transcript, feature and log-probability cyclic redundancy checks (CRCs), and frame count. Aggregate real-time factor was 0.027510×, the slowest clip reached 0.032972×, and the 29.84 s clip took 983.871 ms of recognizer compute (each clip measured once in that run). The separate 990.664 ms long-clip control covers the source pins of its own image. Both results predate the [current application and engine pins](../mimus.md#engine-and-model). See `mimus-cpu-corpus-bringup-1103` and `mimus-cpu-corpus-summary` in [mimus-cpu.jsonl](../evidence/mimus-cpu.jsonl).
 - **Stage-specific log-mel weight calibration.** A Cortex-A55 core runs log-mel frames at roughly 0.23× the throughput of a Cortex-A76 core, whereas its integer kernel ratio is roughly 0.31×. On port 3-3, splitting the 512-frame recording's front end with stage-specific log-mel weights balanced every worker's range to 4.06–4.10 ms, compared with 4.83 ms on the slowest A55 range under integer-kernel weights. The port 3-1 control produced the same reference output with a 5.55 ms front end and 595.937 ms of compute. See `1796900382122344860-b31aa1b4` and `1796900479423934850-1cde1487` in [mimus.jsonl](../evidence/mimus.jsonl).
 
@@ -12,7 +12,7 @@ Host and QEMU checks cover the corpus and an earlier short eight-worker race scr
 
 ## Open work
 
-Reconcile the companion application revisions with the [pinned build](../mimus.md). Reuse the bounded worker stress fixture for sustained physical runs and collect per-core timing and thermal records under representative concurrent load.
+Reuse the bounded worker stress fixture for sustained physical runs and collect per-core timing and thermal records under representative concurrent load.
 
 ## Evidence
 
