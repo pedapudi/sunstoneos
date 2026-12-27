@@ -164,7 +164,14 @@ int cadence_control(unsigned op, uint64_t at, uint64_t value)
         a733_thermal_policy_init(&thermal.policy, at, policy, &thermal);
         a733_thermal_policy_cpu_limit(&thermal.policy, 70000);
         atomic_store_explicit(&load_state, A733_THERMAL_THROTTLE, memory_order_relaxed);
-    } else if (op == 1) result = step();
+    } else if (op == 1) {
+        result = step();
+        if (result < 0 && rearm_ok <= 0) {
+            assert(thermal.masked && thermal.contained && !reg_ccu_fe4);
+            assert(reg_ccu_fc0 == UINT32_C(0x80000000) && !thermal.token.id);
+            assert(atomic_load(&providers.shared.clocks.no_temperature));
+        }
+    }
     else if (op == 2) os_thermal_record_begin();
     else if (op == 3) {
         os_thermal_record_end((int)value);
