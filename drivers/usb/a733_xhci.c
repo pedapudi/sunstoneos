@@ -744,6 +744,9 @@ static int halted(struct a733_xhci *x,struct a733_xhci_device *d,struct a733_xhc
         memcpy(e->caller,e->bounce,bytes);
     }
     e->caller=NULL;e->error=code==6?1:2;e->cancel_bytes=bytes;
+    /* A submitted Stop Endpoint still owes its command completion. It
+     * observes the halt and schedules the reset with this byte count. */
+    if(e->pending==11)return 1;
     if(d->recovering){e->pending=5;return 1;} /* Queued behind the device's current recovery. */
     d->recovering=index;e->pending=3;return 1;
 }
@@ -775,24 +778,13 @@ static int transfer_event(struct a733_xhci *x,const struct a733_xhci_trb *event)
         if(code==26&&residual>requested)return 0;
         e->cancel_bytes=code==26&&!e->direction?requested-residual:0;return 1;
     }
-    if(cancelling==10&&(code==3||code==4||code==6||code==36)){
-        /* The TD ended by an error before the cancel's stop was issued: the halted endpoint is recovered without a
-         * stop, and its caller gets the error. */
-        e->caller=NULL;e->error=code==6?1:2;e->pending=5;
-        if(d->recovering==index)d->recovering=0;
-        if(e->number==1)d->control_stage=CONTROL_IDLE;
-        return 1;
-    }
-    if(cancelling==11&&(code==3||code==4||code==6||code==36)){
-        /* The stop then completes on a Halted endpoint (Context State Error), which recovers it. */
-        e->caller=NULL;e->error=code==6?1:2;return 1;
-    }
+    if(code==3||code==4||code==36||(code==6&&e->cancel))return halted(x,d,e,code,residual);
     if(code==6){
         /* Recover an addressed EP0 request or one bulk STALL armed by READ10.
          * Revoke the destination and preserve the TD pointer/deadline. EP0
          * notifies after Reset/Dequeue; bulk notifies after Reset so the class
          * can clear the device before Dequeue. No stalled payload is copied. */
-        if(!d->address||(d->recovering&&number!=1))return 0;
+        if(!d->address)return 0;
         if(number==1){
             if(d->control_stage==CONTROL_IDLE||
                (e->kind!=T_SETUP&&e->kind!=T_DATA&&e->kind!=T_STATUS))return 0;
@@ -802,14 +794,13 @@ static int transfer_event(struct a733_xhci *x,const struct a733_xhci_trb *event)
             if((e->transfer_type!=2&&e->transfer_type!=3)||e->kind!=T_NORMAL)return 0;
             return halted(x,d,e,code,residual);
         }else {
-            if(e->transfer_type!=2||e->kind!=T_NORMAL)return 0;
+            if(d->recovering||e->transfer_type!=2||e->kind!=T_NORMAL)return 0;
             d->read_recovery=0;
         }
         e->caller=NULL;
         if(!barrier(x)||(get32(d->device+number*x->context_bytes)&7)!=2)return 0;
         d->recovering=(unsigned)(e-d->endpoints)+1;e->pending=3;return 1;
     }
-    if(code==3||code==4||code==36)return halted(x,d,e,code,residual);
     if(code!=1&&code!=13)return 0;
     unsigned requested=e->kind==T_SETUP?8:e->length;
     if(residual>requested||(code==1&&residual)||(code==13&&(!e->direction||e->kind==T_SETUP||e->kind==T_STATUS)))return 0;
@@ -1807,26 +1798,29 @@ int a733_xhci_transfer(struct a733_xhci *x,unsigned address,unsigned ep,uint8_t 
     if(!owner(x)||!d||x->failed||address!=d->address||ep&~0x8fu||bytes>A733_XHCI_TRANSFER_BYTES)return 0;
     struct a733_xhci_endpoint *e=endpoint(d,ep);
     unsigned direct=0,offset=0,shared=0;
-    if(e&&(ep&15)){
-        struct a733_xhci_isoch *s=&x->isoch;
-        unsigned id=(unsigned)(d-x->devices)*A733_XHCI_ENDPOINTS+(unsigned)(e-d->endpoints)+1;
-        for(unsigned k=0;k<A733_XHCI_ISOCH_BUFFERS;++k){
-            uintptr_t start=x->extent.cpu+ISOCH_BASE+k*A733_XHCI_ISOCH_PACKET;
-            uintptr_t pointer=(uintptr_t)buffer;
-            if(s->held[k]==DMA_RESERVED&&s->owner[k]==id&&pointer==start){direct=k+1;break;}
-            /* OUT may reference a completed IN lease on the same device, for
-             * example after skipping a USB serial status header. */
-            if(!(ep&128)&&s->held[k]==DMA_COMPLETE&&s->owner[k]&&
-               (s->owner[k]-1)/A733_XHCI_ENDPOINTS==(unsigned)(d-x->devices)&&
-               pointer>=start&&pointer-start<A733_XHCI_TRANSFER_BYTES&&
-               bytes<=A733_XHCI_TRANSFER_BYTES-(pointer-start)){
-                direct=k+1;offset=(unsigned)(pointer-start);shared=1;break;
-            }
+    const uintptr_t base=x->extent.cpu+ISOCH_BASE,pointer=(uintptr_t)buffer;
+    if(e&&(ep&15)&&pointer>=base&&pointer<base+A733_XHCI_DATA_BYTES){
+        const struct a733_xhci_isoch *s=&x->isoch;
+        const unsigned pos=(unsigned)(pointer-base),k=pos/A733_XHCI_ISOCH_PACKET;
+        const unsigned device=(unsigned)(d-x->devices),id=device*A733_XHCI_ENDPOINTS+(unsigned)(e-d->endpoints)+1;
+        offset=pos%A733_XHCI_ISOCH_PACKET;
+        if(!offset&&s->held[k]==DMA_RESERVED&&s->owner[k]==id)direct=k+1;
+        /* OUT may reference a completed IN lease on the same device, for
+         * example after skipping a USB serial status header. */
+        else if(!(ep&128)&&s->held[k]==DMA_COMPLETE&&s->owner[k]&&
+                (s->owner[k]-1)/A733_XHCI_ENDPOINTS==device&&
+                offset<A733_XHCI_TRANSFER_BYTES&&bytes<=A733_XHCI_TRANSFER_BYTES-offset){
+            direct=k+1;shared=1;
         }
     }
     if(bytes&&!direct&&!outside(x,buffer,bytes))return 0;
-    if(!e||!e->opened||e->pending||e->aborted||e->transfer_type==1||
-       ((ep&15)&&d->recovering)||settled(x,deadline)!=1)return 0;
+    if(!e||!e->opened||e->pending||e->aborted||e->transfer_type==1||settled(x,deadline)!=1)return 0;
+    if((ep&15)&&d->recovering){
+        /* Poll finishes the recovery command before ringing a sibling.
+         * BOT reset and clear still exclude both bulk endpoints. */
+        const struct a733_xhci_endpoint *busy=&d->endpoints[d->recovering-1];
+        if(e==busy||d->read_recovery||(!busy->cancel&&!busy->error&&busy->number!=1))return 0;
+    }
     if(ep&15)for(unsigned i=1;i<a733_xhci_endpoint_count(d);++i)if(d->endpoints[i].pending==7)return 0;
     unsigned direction=!!(ep&128),kind=T_NORMAL;
     if(!(ep&15)) {
@@ -1851,11 +1845,9 @@ int a733_xhci_transfer_now(struct a733_xhci *x,unsigned address,unsigned ep,uint
     if(!owner(x)||x->failed||!(ep&15))return 0;
     struct a733_xhci_device *d=device_address(x,address);
     struct a733_xhci_endpoint *e=d?endpoint(d,ep):NULL;
-    if(!e||d->detach||d->port_ready!=3||d->recovering)return 0;
+    if(!e||d->detach||d->port_ready!=3)return 0;
     if(!a733_xhci_transfer(x,address,ep,buffer,bytes,deadline))return 0;
-    /* A serial attachment can be visible while Configure Endpoint is in
-     * flight. Leave the first transfer queued for the normal poll path. */
-    if(!e->configured)return 1;
+    if(!e->configured||d->recovering)return 1;
     /* The direct sequence has its own admitted deadline. Other endpoints keep
      * their deadlines; poll recomputes their minimum before owner progress. */
     uint64_t previous=x->deadline;x->deadline=deadline;

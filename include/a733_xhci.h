@@ -289,8 +289,8 @@ int a733_xhci_setup(struct a733_xhci *,unsigned address,const uint8_t[8],uint64_
 int a733_xhci_transfer(struct a733_xhci *,unsigned address,unsigned endpoint,
     uint8_t *,unsigned bytes,uint64_t deadline);
 /* Submit under the native execution gate. Ring configured bulk/interrupt
- * endpoints immediately. During configuration, poll rings the queued transfer
- * once the endpoint is ready. Only one transfer may be outstanding. */
+ * endpoints immediately. During configuration or a sibling's recovery, poll
+ * rings the queued transfer when ready. One transfer per endpoint. */
 int a733_xhci_transfer_now(struct a733_xhci *,unsigned address,unsigned endpoint,
     uint8_t *,unsigned bytes,uint64_t deadline);
 /* Arm one matched bulk STALL for the mounted read-only storage consumer.

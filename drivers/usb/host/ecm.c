@@ -191,8 +191,10 @@ static void notified(void *ctx, unsigned error, size_t n)
         else {
             e.carrier = false;
             e.received = 0;
-            /* A partial OUT frame cannot be resumed on the next link. */
-            if (e.tx || e.sending) e.phase = FAILED;
+            /* Drop a frame still in software. A submitted frame must finish
+             * through sent(), including any terminating zero-length packet.
+             * A short or failed OUT leaves its frame boundary uncertain. */
+            if (!e.tx) e.sending = 0;
             if (e.rx && !e.usb->ops->cancel(e.usb, e.address, e.a.in.address, NULL)) e.phase = FAILED;
         }
     }
@@ -270,8 +272,8 @@ int usb_ecm_poll(struct net_dev **device, const uint8_t **frame, size_t *bytes)
         configure();
         return e.phase == FAILED ? -1 : 0;
     }
-    /* Wait for the previous link's cancelled IN before taking another link up. */
-    if (!e.carrier && e.rx) return 0;
+    /* Keep link-up notifications queued until both old pipes drain. */
+    if (!e.carrier && (e.rx || e.tx)) return 0;
     if (!e.notify) {
         size_t length = e.a.notify.packet == 8 ? 8 : sizeof(e.event);
         e.notify = e.usb->ops->submit(e.usb, e.address, e.a.notify.address, e.event, length, notified, NULL);
