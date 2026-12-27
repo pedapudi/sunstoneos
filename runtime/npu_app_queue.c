@@ -1,8 +1,8 @@
 #include "sunstone_npu_queue_service.h"
-#include "sunstone_app.h"
+#include "sunstone_npu_service.h"
 #include <string.h>
 enum { UNBOUND, IDLE, OPEN_REQUEST, READY, CLOSE_REQUEST, CLOSED, FAILED };
-static struct ss_npu_queue *bound;
+static _Atomic(struct ss_npu_queue *) bound;
 #ifndef SS_NPU_QUEUE_AFTER_IDLE_CLEAR
 #define SS_NPU_QUEUE_AFTER_IDLE_CLEAR(q) ((void)(q))
 #endif
@@ -12,14 +12,18 @@ static int ready(struct ss_npu_queue *q)
 {return producer(q) && atomic_load_explicit(&q->state,memory_order_acquire)==READY;}
 int ss_npu_queue_service_bind(struct ss_npu_queue *q,const struct ss_npu_queue_backend *b,void *ctx)
 {
-    if(bound||!q||!b||!b->identity||!b->on_core||!b->request||!b->open||!b->close||
+    if(bound||!q||!q->tables||atomic_load(&q->state)!=UNBOUND||!b||!b->identity||!b->on_core||!b->request||!b->open||!b->close||
        !b->start||!b->finish||!b->cache||!b->cache_complete||!b->doorbell||!b->notify||!b->wait)return 0;
-    q->backend=*b;q->context=ctx;bound=q;atomic_store(&q->state,IDLE);return 1;
+    q->backend=*b;q->context=ctx;
+    atomic_store_explicit(&q->state,IDLE,memory_order_relaxed);
+    atomic_store_explicit(&bound,q,memory_order_release);
+    return 1;
 }
 int ss_npu_queue_open_linked(unsigned depth,unsigned sequences,const struct ss_npu_queue_edge *links,size_t count,
     struct ss_npu_queue **out)
 {
-    struct ss_npu_queue *q=bound;
+    if(!ss_npu_service_ready())return -1;
+    struct ss_npu_queue *q=atomic_load_explicit(&bound,memory_order_acquire);
     if(!q||!out||!depth||depth>q->entry_capacity||!q->backend.on_core(q->context))return -1;
     unsigned s=atomic_load_explicit(&q->state,memory_order_acquire);
     if(s==IDLE){
@@ -70,7 +74,7 @@ int ss_npu_queue_service_tables(struct ss_npu_queue *q,unsigned handles,size_t t
                                 void *memory,size_t bytes)
 {
     const size_t need=ss_npu_queue_tables_bytes(handles,tensors,links,depth);
-    if(!q||q!=bound||atomic_load(&q->state)!=IDLE||q->tables||!handles||!tensors||!depth||bytes<need||!memory||
+    if(!q||bound||atomic_load(&q->state)!=UNBOUND||q->tables||!handles||!tensors||!depth||bytes<need||!memory||
        ((uintptr_t)memory&7))return 0;
     q->tables=memory;q->table_bytes=need;q->at=q->tables;
     q->handle=carve(q,(size_t)handles*sizeof(*q->handle));q->group=carve(q,(size_t)handles*sizeof(*q->group));

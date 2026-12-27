@@ -5,6 +5,7 @@
 #include <assert.h>
 #include <stdlib.h>
 #include <string.h>
+int ss_npu_service_ready(void){return 1;}
 static int run(unsigned n,const void *i,size_t ni,void *o,size_t no,uint64_t t)
 {(void)n;(void)i;(void)ni;(void)o;(void)no;(void)t;abort();}
 static int close_backend(void){abort();}

@@ -4,6 +4,7 @@
 #include "../drivers/npu/npu_runtime_queue.c"
 #include "../runtime/npu_app_queue.c"
 #include "platform.h"
+int ss_npu_service_ready(void){return 1;}
 
 static struct npu_runtime_queue direct;
 static struct ss_npu_queue ring;

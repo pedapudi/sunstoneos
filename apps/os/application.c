@@ -640,13 +640,14 @@ static void peer_entry(void *context)
     peer->declaration->main();
     /* Returning from the entry does not release a GPU-owned buffer. */
     if (!peer_queue || !peer->client) ss_fail(0x75a);
+    const uint64_t end = sunstone_deadline_now_us() + os_application_window_us;
     while (atomic_load(&peer_queue->clients[peer->client].client_owed)) {
         if (os_application_live() < 0) ss_fail(0x75b);
-        struct gpu_queue_context c={peer_queue->generation,peer->client};
-        struct gpu_queue_record record;
-        int r=gpu_queue_wait(c,&record,1);
-        if (r!=GPU_QUEUE_OK && r!=GPU_QUEUE_TIMEOUT && r!=GPU_QUEUE_FAULT && r!=GPU_QUEUE_REFUSED && r!=GPU_QUEUE_EXPIRED)
-            ss_fail(0x75c);
+        struct gpu_queue_context c = {peer_queue->generation, peer->client};
+        struct gpu_queue_record record = {0};
+        int result = gpu_queue_wait_until(c, &record, end);
+        /* A reset retires a record. Failed isolation leaves it owed. */
+        if (!record.sequence || record.result != result) ss_fail(0x75c);
         ss_progress();
     }
     atomic_store_explicit(&peer->done, 1, memory_order_release);
@@ -893,7 +894,12 @@ _Noreturn void ss_finish(const void *data,size_t bytes)
 {
     if(xTaskGetCurrentTaskHandle()!=main_task || (!data&&bytes)||!published||bytes>published_capacity||os_application_finished())ss_fail(0x756);
 #ifndef SUNSTONE_OMIT_GPU
-    application_wait_for(peer_finished,WAIT_TASK,0x75d);
+    const uint64_t peer_end = sunstone_deadline_now_us() + os_application_window_us;
+    while (!peer_finished()) {
+        if (os_application_live() < 0 || sunstone_deadline_now_us() >= peer_end) ss_fail(0x75d);
+        ss_progress();
+        if (application_wait_until_unless(peer_end, peer_finished) == SUNSTONE_DEADLINE_ERROR) ss_fail(0x75d);
+    }
     if(!os_gpu_queue_quiesce())ss_fail(0x75e);
 #endif
     /* The GPU and the NPU retire here: they stop only through the application's own close, which a stop's device

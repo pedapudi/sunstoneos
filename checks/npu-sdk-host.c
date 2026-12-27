@@ -2,6 +2,8 @@
 #include "sunstone_npu_service.h"
 #include <assert.h>
 #include <string.h>
+static int admitted;
+int ss_npu_service_ready(void){return admitted;}
 static unsigned calls,closed;
 static int fail,refuse,jobfault,registering;
 static unsigned registered;
@@ -29,10 +31,24 @@ int main(int argc,char **argv)
     assert(ss_npu_run(1,in,4,out,4,100)==-1);
     const struct ss_npu_model models[]={{"unused",1,1,1,1},{"copy",1,1,4,4}};
     const int described=argc>1&&argv[1][0]=='i';
-    const struct ss_npu_backend backend={run,close_backend,models,2,described?info:NULL};
+    const int queued=argc>1&&argv[1][0]=='q';
+    const struct ss_npu_backend backend={queued?NULL:run,close_backend,models,2,described?info:NULL};
     assert(ss_npu_service_bind_fault(describe)&&!ss_npu_service_bind_fault(describe));
-    if(argc>1&&(argv[1][0]=='g'||described))assert(ss_npu_service_bind_register(register_graph)&&!ss_npu_service_bind_register(register_graph));
+    if(argc>1&&(argv[1][0]=='g'||described||queued))assert(ss_npu_service_bind_register(register_graph)&&!ss_npu_service_bind_register(register_graph));
+    unsigned entry=99;
+    assert(!ss_npu_model_count()&&ss_npu_run(1,in,4,out,4,100)==-1&&ss_npu_register_graph(in,4,&entry)==-1);
     assert(ss_npu_service_bind(&backend));assert(!ss_npu_service_bind(&backend));
+    assert(!ss_npu_model_count()&&ss_npu_run(1,in,4,out,4,100)==-1&&ss_npu_register_graph(in,4,&entry)==-1);
+    assert(ss_npu_close()==-1&&!step());
+    admitted=1;
+    if(queued){
+        assert(ss_npu_model_count()==2&&ss_npu_run(1,in,4,out,4,100)==-1);
+        if(argv[1][1]=='c')assert(ss_npu_close()==0&&step()==1&&ss_npu_close()==1);
+        else ss_npu_service_queue_closed();
+        assert(!ss_npu_model_count()&&ss_npu_run(1,in,4,out,4,100)==-1&&ss_npu_register_graph(in,4,&entry)==-1);
+        assert(ss_npu_service_retired()&&entry==99&&!calls&&!registered);
+        return 0;
+    }
     assert(ss_npu_run(1,in,4,out,4,100)==0);
     assert(ss_npu_close()==-1);assert(ss_npu_run(2,in,4,out,4,100)==-1);
     assert(calls==0&&out[0]==0);jobfault=argc>1&&argv[1][0]=='j';registering=argc>1&&(argv[1][0]=='g'||described);fail=argc>1&&argv[1][0]!='r'&&!jobfault&&!registering;refuse=argc>1&&argv[1][0]=='r';

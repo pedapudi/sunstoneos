@@ -8,6 +8,8 @@ static void idle_race(struct ss_npu_queue *);
 #define SS_NPU_QUEUE_AFTER_IDLE_CLEAR(q) idle_race(q)
 #include "../runtime/npu_app_queue.c"
 #include "../drivers/npu/npu_queue.c"
+static int admitted;
+int ss_npu_service_ready(void){return admitted;}
 static struct ss_npu_queue q;
 enum { PACK = 145 };
 static _Alignas(64) unsigned char input[PACK][64],output[PACK][64];
@@ -416,7 +418,6 @@ int main(int argc,char **argv)
         struct a733_npu_command cmd={.device=i+1};
         assert(npu_queue_register(&native_queue,&native_command[i],&cmd));
     }
-    assert(ss_npu_queue_service_bind(&q,&b,NULL));
     const unsigned handles=sparse?PACK:4,tensors=sparse?2*PACK:16;
     const unsigned depth=getenv("NPU_QUEUE_DEPTH")?(unsigned)strtoul(getenv("NPU_QUEUE_DEPTH"),NULL,0):64u;
     const size_t table_bytes=ss_npu_queue_tables_bytes(handles,tensors,4,depth);
@@ -427,6 +428,10 @@ int main(int argc,char **argv)
     /* The application can write all the reserved tables before open. */
     memset(q.tables,0xa5,q.table_bytes);
     struct ss_npu_queue *pub=NULL;
+    assert(ss_npu_queue_open(3,0,&pub)==-1&&!requests&&!pub);
+    assert(ss_npu_queue_service_bind(&q,&b,NULL));
+    assert(ss_npu_queue_open(3,0,&pub)==-1&&!requests&&!pub);
+    admitted=1;
     if(mode==12){
         /* Stop after the producer sees IDLE, before it publishes its identity. */
         q.backend.identity=cancel_open;
@@ -572,6 +577,7 @@ int main(int argc,char **argv)
     assert(ss_npu_queue_submit(&q,a,injected,100,&unchanged)==SS_NPU_QUEUE_INVALID&&unchanged.value==19);
     assert(ss_npu_queue_close(&q)==0&&requests==2);
     assert(ss_npu_queue_service_step(&q)==1&&closed==1&&ss_npu_queue_close(&q)==1);
+    assert(ss_npu_queue_open(3,0,&pub)==-1&&requests==2);
     puts("PASS two resident handles, dependencies, backpressure, wrap, ownership, final wait and idle race");return 0;
 retained:
     assert(ss_npu_queue_status(&q,f1)==-1&&ss_npu_queue_acquire(&q,f1)==-1);

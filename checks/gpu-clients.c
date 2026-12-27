@@ -83,7 +83,7 @@ int pvr_gpu_service_collect(struct pvr_gpu_service *s,uint64_t ticket,
     struct pvr_gpu_service_reply *out,TickType_t wait)
 {
     (void)s;(void)ticket;
-    if (delay_reply) {vTaskDelay(wait);--delay_reply;return 0;}
+    if (delay_reply == operation + 1) {vTaskDelay(wait);delay_reply=0;return 0;}
     if(operation==PVR_GPU_SERVICE_CLOSE) {
         phase=PVR_GPU_SERVICE_STOPPED;
 #ifdef GPU_CLIENT_BASELINE
@@ -252,9 +252,12 @@ static void test(void *unused)
     assert(gpu_queue_recover(owner,10)==GPU_QUEUE_OK);
     assert(gpu_queue_wait(owner,&record,0)==GPU_QUEUE_FAULT&&record.sequence==2);
     assert(!atomic_load(&q.clients[0].client_owed));
-    delay_reply=1;assert(gpu_queue_close(owner,1)==GPU_QUEUE_TIMEOUT);
+    delay_reply=PVR_GPU_SERVICE_CLOSE+1;
+    assert(gpu_queue_close(owner,1)==GPU_QUEUE_TIMEOUT && q.close_ticket==ticket_counter);
     assert(gpu_queue_open(owner,10)==GPU_QUEUE_BUSY);
-    assert(gpu_queue_close(owner,10)==GPU_QUEUE_OK);
+    uint64_t late=q.close_ticket;
+    assert(pvr_compute_queue_finish_lifetime(host_time_us()+10000)==GPU_QUEUE_OK);
+    assert(ticket_counter==late && !q.close_ticket && !q.close_pending && phase==PVR_GPU_SERVICE_STOPPED);
     assert(gpu_queue_open(owner,10)==GPU_QUEUE_OK);
     q.priority=SS_ACCEL_LOW;
     job.sequence=3;

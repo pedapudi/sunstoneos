@@ -431,12 +431,17 @@ static void declare(const struct ss_npu_config *c)
 static TaskHandle_t npu_owner;
 static unsigned npu_opened, npu_ready, npu_absent;
 void os_service_owner(enum os_service s, TaskHandle_t t) { assert(s == OS_SERVICE_NPU); npu_owner = t; }
+int os_service_running(enum os_service s) { assert(s == OS_SERVICE_NPU); return npu_ready != 0; }
 int os_service_started(enum os_service s) { assert(s == OS_SERVICE_NPU); return (int)npu_opened; }
 void os_service_await(enum os_service s) { assert(s == OS_SERVICE_NPU && npu_opened); }
 static void inspect_construction(void);
 void os_service_ready(enum os_service s)
 {
     assert(s == OS_SERVICE_NPU);
+    if (mode == 33 && !npu_ready) {
+        struct ss_npu_queue *q = NULL;
+        assert(ss_npu_queue_open(os_npu_in_flight(), 0, &q) == -1 && !q);
+    }
     if (!npu_ready++ && opened) {
         inspect_construction();
     }
@@ -491,7 +496,7 @@ int os_memory_device_acquire(uint64_t bytes, unsigned access, uint32_t devices, 
     return SS_MEMORY_OK;
 }
 #ifndef UNOPENED_CASE   /* case 32 traps the open's calls (checks/os-npu-unopened-traps.c) */
-int os_npu_sdk_bind(const struct npu_runtime *r) { (void)r; return 1; }
+int os_npu_sdk_bind(const struct npu_runtime *r) { assert(r == &RT && npu.opened && !npu_ready); return 1; }
 int a733_npu_startup_init(struct a733_npu_startup *s, const struct a733_npu_startup_config *c,
                           const struct a733_npu_startup_providers *p, const struct a733_npu_startup_ops *o, void *cookie)
 {
@@ -506,19 +511,22 @@ int os_npu_irq_bind(struct npu_runtime *rt)
     assert(rt == &npu.device->runtime && !npu_irq_bound++);
     runtime_of_model = rt;
     /* MUTATE_POOL_UNMAPPED: the kernel's table does not map the pool, which the queue's open must refuse. */
-    if (mode == 33) model_pool_set(fixture_pool, fixture_pool_bytes, !getenv("MUTATE_POOL_UNMAPPED"));
+    if (mode == 33) {
+        model_pool_set(fixture_pool, fixture_pool_bytes, !getenv("MUTATE_POOL_UNMAPPED"));
+    }
     /* The run's own end replaces the OS's (construct sets it before this binding). */
     npu.end = modeled_end();
     return npu_runtime_bind_irq(rt, &irq_ops, rt, 1, 0);
 }
 #endif
+void ss_npu_service_queue_closed(void){assert(npu_ready && !npu.opened);}
 #ifdef UNOPENED_CASE
 /* Case 32 links the real os_npu_start. Everything the NPU's open reaches is a trap: an NPU the application never opens
  * must stop at creating its two tasks. */
 static unsigned start_reached;
 int ss_npu_service_bind_event(void (*f)(void *), void *c) { (void)f; (void)c; ++start_reached; return 1; }
 #else
-/* The SDK mailbox binding of the open: the check's client takes the mailbox's place (os-npu-sdk-*.c test the SDK). */
+/* The check's client takes the mailbox's place (os-npu-sdk-*.c test the SDK). */
 int ss_npu_service_bind_event(void (*f)(void *), void *c) { (void)f; (void)c; return 1; }
 #endif
 

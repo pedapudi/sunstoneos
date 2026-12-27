@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/mman.h>
+int ss_npu_service_ready(void){return 1;}
 struct board_application board;
 static void model_main(void){}
 const struct ss_application ss_application={.name="model",.main=model_main};

@@ -101,6 +101,9 @@ static int sdk_close(void)
 {
     if(sdk_closed)return 1;
     int r=os_npu_close();if(r!=1)return r;
+    /* A mailbox close before the resident queue opens is final. Refuse
+     * pending queue opens before the mailbox reports completion. */
+    if(os_npu_queued())os_npu_queue_sdk_fail();
     sdk_closed=1;
     while(!os_npu_stopped())if(os_npu_progress()!=1||os_npu_wait()!=1)return -1;
     return 1;
@@ -109,7 +112,7 @@ int os_npu_sdk_bind(const struct npu_runtime *runtime)
 {
     if(!runtime)return 0;
     /* The graphs the open took from its graph pack are models 0 to count - 1; those registered later follow them. */
-    const struct ss_npu_backend backend={sdk_run,
+    const struct ss_npu_backend backend={os_npu_queued()?NULL:sdk_run,
         sdk_close,NULL,atomic_load_explicit(&runtime->count,memory_order_acquire),
         sdk_info};
     os_npu_runtime_for_sdk=runtime;
@@ -149,9 +152,9 @@ void os_npu_client_task(void *unused)
          * again; a queue's CLOSE is final. */
         while(!os_npu_stopping()) {
             if(os_npu_progress()!=1||ss_npu_service_step()<0)RETAIN(0x603);
+            if(sdk_closed&&ss_npu_service_retired())goto wait_stop;
             if(queued&&os_npu_queue_sdk_step()<0)RETAIN(0x604);
             if(queued&&os_npu_queue_sdk_closed()){sdk_closed=1;goto wait_stop;}
-            if(sdk_closed&&(queued||ss_npu_service_retired()))goto wait_stop;
             if(os_npu_stopped()&&!sdk_closed)goto done;
             /* A STOP during the step above notified this task, and the step's own wait for its job took the notification: the
              * gate is read again before the sleep. A STOP after this reading leaves its notification for the wait. */

@@ -64,7 +64,7 @@ void gpu_queue_peer_main(void)
     if (submitted==GPU_QUEUE_PARKED) ss_fail(0x764);
     if (submitted!=GPU_QUEUE_OK) ss_fail(0x765);
     atomic_store_explicit(&accepted,1,memory_order_release);
-    struct gpu_queue_record record;
+    struct gpu_queue_record record = {0};
     uint32_t expect_a=16u,expect_c=3u;
     int waited=gpu_queue_wait(c,&record,PEER_WAIT_TICKS);
     if (waited==GPU_QUEUE_FAULT && record.sequence==1 && record.result==GPU_QUEUE_FAULT &&

@@ -133,12 +133,11 @@ static inline size_t ss_npu_queue_meta_bytes(unsigned handles, size_t image_link
            ((links * sizeof(struct ss_npu_queue_edge) + 63u) & ~(size_t)63) + (size_t)handles * 64u +
            (((size_t)handles * 4u + 63u) & ~(size_t)63);
 }
-/* After bind, before the ring opens: take memory for handles handles of up to tensors tensors in all, links requested edges
- * and a ring of depth entries. 0, leaving the queue unchanged, when the memory is too small (the open is refused and says so)
- * or the queue is not waiting to open. */
+/* Prepare the handle, tensor, link and ring tables before binding.
+ * Return 0 without changing the queue if the tables do not fit or the queue is already bound. */
 int ss_npu_queue_service_tables(struct ss_npu_queue *, unsigned handles, size_t tensors, size_t links, unsigned depth,
                                 void *memory, size_t bytes);
-/* Bind once before application startup. Zero queue storage once. */
+/* Publish the prepared queue once the owner can service opening requests. */
 int ss_npu_queue_service_bind(struct ss_npu_queue *, const struct ss_npu_queue_backend *, void *);
 /* Called only by backend.open before ready is published. Spans cover the
  * complete private DMA allocation sets (including device scratch/padding).

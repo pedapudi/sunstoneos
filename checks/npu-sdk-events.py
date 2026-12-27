@@ -104,6 +104,7 @@ def main():
         run('link-' + name, [args.cc, '-fsanitize=address,undefined', '-Wl,--gc-sections', '-Wl,-z,start-stop-gc',
                             *objects, *(['-pthread'] if name == 'event' else []), '-o', output / name])
     cases = [('host', []), ('host', ['failure']), ('host', ['refused']), ('host', ['jobfault']), ('host', ['graph']), ('host', ['info']),
+             ('host', ['queue']), ('host', ['qclose']),
              *[('interleave', [str(i)]) for i in range(6)],
              ('event', []), *[('metadata', [str(i)]) for i in range(11)], ('sdk', []), ('sdk', ['stop']), ('health', [])]
     for index, (name, arguments) in enumerate(cases):
