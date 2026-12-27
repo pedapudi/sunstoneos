@@ -903,6 +903,10 @@ _Noreturn void ss_finish(const void *data,size_t bytes)
 #ifndef SUNSTONE_OMIT_GPU
     if(!os_gpu_retire())ss_fail(0x757);
 #endif
+    /* USB retirement can release and rearm the caller's receive buffer.
+     * Copy while it is borrowed, keeping the record unpublished until all owners retire. */
+    struct ss_result *r=published;
+    if(bytes)memcpy(r+1,data,bytes);
     os_usb_service_retire();
     application_wait_for(os_usb_service_idle,WAIT_USB,0x758);
     /* The volume keeps serving SSH and the shell; the OS stop unmounts it (apps/os/storage.c storage_quiesce_step). */
@@ -925,12 +929,10 @@ _Noreturn void ss_finish(const void *data,size_t bytes)
 #ifdef SUNSTONE_SYSINFO
     os_obs_app_end();
 #endif
-    /* os_result_memory wrote the record's header. */
-    struct ss_result *r=published;
-    r->payload_bytes=bytes;if(bytes)memcpy(r+1,data,bytes);
+    r->payload_bytes=bytes;
     /* The result's first word beside the stop reason, before the supervisor can see the finish and stop: a reset loses
      * this record, and the RTC words survive it (include/sunstone_crumb.h, SUNSTONE_CRUMB_RESULT_MAGIC). */
-    uint32_t first=0;if(bytes)memcpy(&first,data,bytes<sizeof(first)?bytes:sizeof(first));
+    uint32_t first=0;if(bytes)memcpy(&first,r+1,bytes<sizeof(first)?bytes:sizeof(first));
     sunstone_crumb_result(first,(uint32_t)bytes);
     r->status=SS_RESULT_FINISHED;
     atomic_store_explicit(&finished,1,memory_order_release);
