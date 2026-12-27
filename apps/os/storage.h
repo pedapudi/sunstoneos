@@ -25,6 +25,8 @@ uint64_t os_storage_settled_us(void);
 void *os_volume_memory(uint64_t *bytes);
 /* Run run(files, context) on the worker, between requests, with the private directories open to it. */
 int os_storage_exclusive(int (*run)(struct os_volume *, void *), void *context);
+/* Limit main's wait certificate. Keep the borrowed job until retirement. */
+int os_storage_exclusive_until(int (*run)(struct os_volume *, void *), void *context, uint64_t until);
 /* One file of os_storage_read_files: its path, and where its bytes go. With data NULL the service places the file in
  * memory of its own from the ledger (os_owner_memory, cached), which the caller keeps, and sets data. The file must
  * hold at most capacity bytes. bytes is its size once every byte is read. */

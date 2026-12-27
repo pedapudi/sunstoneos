@@ -10,6 +10,8 @@
 #include <stdatomic.h>
 #include "sunstone_deadline.h"
 #include "sunstone_app.h"
+#include "sunstone_notify.h"
+#include "supervisor-wait.h"
 #ifdef SUNSTONE_A733_FAULT_PAGE
 #include "a733_fault.h"
 #endif
@@ -304,22 +306,54 @@ static int renew(void *supervisor,uint64_t now,unsigned watched,unsigned *first)
     if(os_watchdog_reload(supervisor)!=1)return board_resident_refused(6);
     renewed=now;return 1;
 }
+/* The SD owner asks at most once, after the header checks. A pass that
+ * started earlier cannot approve. The lock pairs cancellation with the
+ * wake and lets a later failed pass revoke approval before consumption. */
+static _Atomic(TaskHandle_t) trial_waiter;
+static uint64_t trial_start;
+static int trial_ok;
+static __attribute__((noinline)) void trial_observed(uint64_t now,int ok)
+{
+    taskENTER_CRITICAL();
+    TaskHandle_t waiter=atomic_load_explicit(&trial_waiter,memory_order_relaxed);
+    if(waiter&&now>trial_start){
+        trial_ok=ok;
+        xTaskNotifyGiveIndexed(waiter,SS_NOTIFY_REQUEST_WAIT);
+    }
+    taskEXIT_CRITICAL();
+}
+int os_trial_healthy(void)
+{
+    /* Allow one complete supervisor interval and the following dispatch. */
+    const uint64_t budget=2*OS_SUPERVISOR_OBSERVATION_US;
+    taskENTER_CRITICAL();
+    trial_start=a733_smp_counter()/24;
+    trial_ok=0;
+    atomic_store_explicit(&trial_waiter,xTaskGetCurrentTaskHandle(),memory_order_relaxed);
+    taskEXIT_CRITICAL();
+    int wake=sunstone_deadline_task_wait_until(trial_start+budget,SS_NOTIFY_REQUEST_WAIT);
+    taskENTER_CRITICAL();
+    atomic_store_explicit(&trial_waiter,NULL,memory_order_relaxed);
+    int ok=wake==SUNSTONE_DEADLINE_NOTIFIED&&trial_ok&&a733_smp_counter()/24-trial_start<budget;
+    taskEXIT_CRITICAL();
+#ifdef SUNSTONE_A733_FAULT_PAGE
+    if(__atomic_load_n(&a733_fault_pending,__ATOMIC_RELAXED))return 0;
+#endif
+    return ok;
+}
 /* Supervising task only. */
 int board_resident_renew(void *supervisor,uint64_t first_expiry)
 {
     const uint64_t ticks=a733_smp_counter(),now=ticks/24;
     unsigned first=OS_TASKS;
-    const int r=renew(supervisor,now,~0u,&first);
-    /* Services start after the supervisor's first pass. Until each has
-     * reported once, renewal waits and the loader's first expiry bounds
-     * startup. Records never return to zero, so this precedes any renewal. */
+    int r=renew(supervisor,now,~0u,&first);
+    /* Only a full pass marks the OS serving. During startup the loader's
+     * first expiry allows time for initial reports but no trial approval. */
+    if(r==1&&os_watchdog_policy(supervisor,1)!=1)r=board_resident_refused(7);
+    if(atomic_load_explicit(&trial_waiter,memory_order_relaxed))trial_observed(now,r==1);
     if(r<0&&ticks<first_expiry)return 1;
-    if(r!=1){if(first<OS_TASKS)stop_detail=first+1;return 0;}
-    /* Every started service has reported, USB0's console among them, so the host can reach this OS. From here a card
-     * boot is serving, and a hang of it boots the card again instead of entering FEL (docs/designs/card-boot.md,
-     * rule 3). A bench boot's hang keeps the path to FEL, where the runner is, and its record. */
-    if(os_watchdog_policy(supervisor,1)!=1)return board_resident_refused(7);
-    return 1;
+    if(r!=1&&first<OS_TASKS)stop_detail=first+1;
+    return r==1;
 }
 /* Supervising task only, in a halt's quiet state (apps/os/cpu-return.c): the owners a halt keeps are the PMIC, USB0 and
  * thermal monitoring; every other service has stopped and reports nothing. Renewal follows those three exactly as

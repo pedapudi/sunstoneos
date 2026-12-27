@@ -114,6 +114,11 @@ uint64_t a733_smp_refusal_detail(unsigned status,uint64_t detail)
 static struct os_boot record __attribute__((section(".bss.os_boot"),aligned(64)));
 __asm__(".globl os_boot_record\n.set os_boot_record, record");
 const struct os_boot *os_boot(void){return &record;}
+static int card_identity(const volatile uint32_t cid[4],uint64_t sectors)
+{
+    return sectors&&sectors!=UINT64_MAX&&(cid[0]|cid[1]|cid[2]|cid[3])&&
+           (cid[0]&cid[1]&cid[2]&cid[3])!=UINT32_MAX;
+}
 /* The monitor clears this word before admission. */
 static unsigned attempted __attribute__((section(".bss.a733_smp_monitor")));
 /* Primary EL3, after a733_smp_contract_valid accepted the contract. 1 published; 0 a second call or a refused flush. */
@@ -128,9 +133,7 @@ int os_boot_prepare(const struct a733_smp_contract *c)
     r->boot_source=c->boot_source;r->epoch=c->epoch;r->generation=c->generation;r->armed_at=c->armed_at;
     r->watchdog_mode=c->watchdog_mode;r->volume_base=c->volume_base;r->volume_bytes=c->volume_bytes;
     const struct a733_bench_sd_write *proof=&c->bench_sd_write;
-    const uint32_t *id=proof->cid;
-    const int valid_proof=c->boot_source==A733_BOOT_SOURCE_BENCH&&proof->sectors&&
-        (id[0]|id[1]|id[2]|id[3])&&(id[0]&id[1]&id[2]&id[3])!=UINT32_MAX;
+    const int valid_proof=c->boot_source==A733_BOOT_SOURCE_BENCH&&card_identity(proof->cid,proof->sectors);
     r->bench_sd_write=valid_proof?*proof:(struct a733_bench_sd_write){0};
     r->slot=r->card_sectors=0;
     r->trial=(struct a733_card_trial){0};
@@ -138,7 +141,8 @@ int os_boot_prepare(const struct a733_smp_contract *c)
         const volatile uint64_t *report=(const void *)(uintptr_t)A733_STAGE2_REPORT_ADDR;
         const volatile struct a733_card_trial *trial=(const void *)(uintptr_t)(A733_STAGE2_REPORT_ADDR+A733_STAGE2_TRIAL_OFFSET);
         if(a733_stage2_entered(report,c->generation,c->epoch)&&c->epoch==c->armed_at&&
-           trial->attempt==c->reserved[3]&&trial->unit<=A733_CARD_WIDE_UNIT&&a733_card_header(trial->unit,report[5])){
+           trial->attempt==c->reserved[3]&&trial->unit<=A733_CARD_WIDE_UNIT&&a733_card_header(trial->unit,report[5])&&
+           card_identity(trial->cid,report[7])){
             r->slot=report[5];
             r->card_sectors=report[7];
             r->trial=*trial;

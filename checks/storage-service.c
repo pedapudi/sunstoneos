@@ -159,6 +159,7 @@ int os_application_wake_task_locked(TaskHandle_t task)
     xTaskNotifyGiveIndexed(task, SS_NOTIFY_DEADLINE);
     return 1;
 }
+int os_application_wait_overdue(int (*ready)(void *), void *context) { abort(); }
 int os_application_wait_ready(uint64_t until, int (*ready)(void *), void *context)
 {
     assert(until == UINT64_MAX && main_task == xTaskGetCurrentTaskHandle());

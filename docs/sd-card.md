@@ -251,7 +251,12 @@ partition in the master boot record (MBR) starting at sector 139,264 or later.
 The OS always excludes sector 0 and the first stage to preserve FEL recovery.
 
 - **Card boot.** The storage worker owns the card. `ss_card_open` returns
-  `-EBUSY`. The worker can write only inside the admitted FAT32 partition.
+  `-EBUSY`. File writes stay inside the admitted FAT32 partition. A
+  [trial confirmation](boot-slots.md#try-a-candidate-on-a-working-image)
+  lets the SD owner rewrite the running slot's header once. It checks
+  both headers against the loader report and waits for a fresh supervisor
+  decision. If the partition-only fence cannot be restored, the owner
+  refuses further writes.
 - **Bench boot.** One direct client can open the card. When the application
   links `ss_card_open`, [runner admission](../tools/storage_bounds.py) requires
   `--storage-write`, a scratch card listed for the port, and coordinator
