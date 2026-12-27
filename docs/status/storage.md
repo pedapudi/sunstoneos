@@ -30,9 +30,16 @@ Both slots hold `ssh-shell`. Slot A generation 3 is the default. The
 installer verified slot B generation 2 before replacing A1. The gated
 first stage and monitor stayed unchanged. During [requested boots](../evidence/storage.jsonl)
 USB became ready after 6.084 s on A3 (`1798404574311001120-8f3c5ac2`)
-and 6.088 s on B2 (`1798174724063959306-a9ada7db`). A3 reported its
-slot, generation, application entry and mounted volume before a clean
-return to FEL.
+and 6.088 s on B2 (`1798174724063959306-a9ada7db`).
+
+After the owner cycled USB power, A3 started without a host boot request.
+The [first contact](../evidence/storage.jsonl) (`1798409097382379997-8d0ba81f`)
+found a running `ssh-shell` application and a mounted FAT32 volume.
+The [24 MHz counter](../designs/card-boot.md#the-boot-timeline-records-each-handover)
+placed OS readiness at 5.814 s and application entry at 5.906 s from
+counter start. The runner saw FEL 0.810 s after requesting `reboot usb`
+and verified the live ROM and a clean stop. The console used USB throughout.
+This run did not test an SSH login.
 
 The loader can try B2 if it cannot load A3. A failure after A3 starts
 does not select B2 on the next boot. The installed loaders predate
@@ -151,8 +158,8 @@ restrictions. These checks run on a host RAM volume.
 
 ## Open work
 
-1. Verify autonomous power-on and fallback to slot B on the replacement card on
-   port 3-1. Qualify `BOOT`-input renewal for images that continue running,
+1. Verify fallback to slot B on the replacement card on port 3-1.
+   Qualify `BOOT`-input renewal for images that continue running,
    reset retirement, and recovery from an interrupted installation
    ([card boot design](../designs/card-boot.md)).
 2. Exercise the SD models against the linked OS image across modes and

@@ -181,10 +181,9 @@ board setup and returns `STRAP = 6` to trigger full-training fallback if a
 differing record is present (verified across four instruction-model cases).
 
 Audit artifacts live under `~/.cache/sunstoneos/evidence/cold-ce-lineage-1026/`.
-Stage 2 has executed this remote-writer check during runner-requested card
-boots on ports 3-1 and 3-3 and an earlier-format power-on boot on port 3-3,
-while autonomous cold-boot qualification with the current sparse-slot loader
-remains open.
+Stage 2 ran this check during requested card boots on both boards and
+during [power-on boots](status/storage.md) with the current sparse-slot
+loader on 3-1 and an earlier format on 3-3.
 
 ## No source defines a safe stop procedure
 

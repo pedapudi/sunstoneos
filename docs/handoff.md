@@ -6,11 +6,11 @@ application. Check [board state](#board-state-and-recovery) before hardware
 work. See [follow-ups](#development-follow-ups) for open tests and blockers.
 The [subsystem index](#subsystem-status) links to current limits and evidence.
 
-The [v0.1 checklist](v0.1.md) tracks reproducible builds, board runs and
-release blockers. The [application checks](status/application.md) returned
-both boards to FEL. On 3-1 both missing input and a
-[GPU client failure](status/gpu.md#capabilities) were followed by successful
-relaunches. The [card update](status/storage.md) on 3-1 installed the v0.1 candidate in slot A.
+The [v0.1 developer checklist](v0.1.md) is complete. On 3-1 the
+[candidate in slot A](status/storage.md) started after a physical power
+cycle and returned to the USB recovery loader (FEL) on command.
+The [application checks](status/application.md) also confirmed successful
+relaunches after missing input and a [GPU client failure](status/gpu.md#capabilities).
 
 [Live vision and control](status/latency.md) ran alongside GPU planning on 3-3.
 Measurements end at RAM. External GPIO timing needs a [return wire](../apps/vision-control/README.md#measure-the-control-output).
@@ -152,9 +152,11 @@ Use the [write and recovery rules](goal.md#preserve-recovery-and-storage) and [c
 Port 3-3 proved autonomous power-on into a slot that stops on completion.
 The [replacement microSD on 3-1](status/storage.md) retained a 64 KiB
 file across reset. Both `ssh-shell` images on the [8 MiB layout](boot-slots.md#card-layout)
-booted on request. A3 is the default and B2 is the previous working image.
-A3 reported its slot, application entry and mounted volume, then returned
-to FEL. No Wi-Fi settings or login were provisioned. Neither loader
+booted on request. Slot A generation 3 (A3) is the default. Slot B
+generation 2 (B2) holds the previous working image.
+For subsequent power-on tests, use [`--observe-boot`](board-runner.md#observe-a-running-card-image)
+on first contact. An ordinary job reboots the OS before recording the timeline.
+No Wi-Fi settings or login were provisioned on 3-1. Neither loader
 supports trials. Test [retained worker failures](designs/card-boot.md#the-boot-timeline-records-each-handover)
 after autonomous restart. Before testing one-shot rollback, install a matching first
 stage and loader with a verified fallback. Trial confirmation requires
@@ -281,14 +283,12 @@ externally. The [UART2 loopback](status/buses-rtc.md#uart) was internal.
    verifies [lost byte counts](../include/sunstone_classic.h) when every
    packet length is known. A zero count on a loss marker means unknown.
    [Transcript differences](status/mimus.md#transcript-differences) remain open.
-3. **Check cold power-on and physical fallback on 3-1.** After the owner
-   cycles power, use [`--observe-boot`](board-runner.md#observe-a-running-card-image)
-   before any other job on this port. A normal job reboots the OS before
-   recording the timeline. Physical fallback to B2 is a separate open test.
-   The owner released the replacement card for erasure. Use
-   [bounded captures](boot-slots.md#owner-released-scratch-cards) for boot changes. Normal write approval covers FAT32 only. Keep the
-   [preservation rules](goal.md#preserve-recovery-and-storage) for other media. Port 3-3's 589-sector
-   restore file omits FAT32.
+3. **Verify fallback on 3-1.** Keep B2 intact and verify that the loader
+   selects it if A3 fails its digest check. The owner released the replacement
+   card for erasure. Use [bounded captures](boot-slots.md#owner-released-scratch-cards)
+   for boot changes. Normal write approval covers FAT32 only. Keep the
+   [preservation rules](goal.md#preserve-recovery-and-storage) for other media.
+   Port 3-3's 589-sector restore file omits FAT32.
 4. **Qualify concurrent operation.** Start with the [1 kHz control task](status/usb.md#measuring-control-during-usb-camera-capture)
    and an undriven header pin 36. Use the idle case without a camera.
    With a webcam, run `camera` and then `decode`. The [saved frame checks](status/display-g2d.md#g2d)

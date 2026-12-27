@@ -12,7 +12,7 @@ at nonsecure Exception Level 1 (EL1).
 
 | Entry path | What starts the OS | Evidence |
 | --- | --- | --- |
-| Autonomous microSD | The ROM loads the first stage from SD0. Its recovery gate admits power-up, and the pinned `boot0` initializes DRAM and loads stage 2 from the Table of Contents 1 (TOC1) package. Stage 2 loads an eligible slot. | An owner power cycle on port 3-3 booted a finite application and returned its result to FEL using an earlier slot format. |
+| Autonomous microSD | The ROM loads the first stage from SD0. Its recovery gate admits power-up, and the pinned `boot0` initializes DRAM and loads stage 2 from the Table of Contents 1 (TOC1) package. Stage 2 loads an eligible slot. | On power-up, [3-1 started `ssh-shell`](status/storage.md) and 3-3 ran a finite application using an earlier slot format. Both returned to FEL. |
 | Runner-requested microSD | The host runner writes the gate's one-shot boot request and issues a software system reset. The ROM and card then load the image through `boot0` and stage 2. | Both ports have booted a finite application this way. Port 3-3 booted the image-only sparse six-extent slots with a version 3 contract, and port 3-1 booted [both `ssh-shell` slots](status/storage.md) over the same path. |
 | Supervised RAM | The host runner connects over FEL, initializes DRAM, uploads the OS image and contract, and starts the OS through the SRAM bench launcher. | The [board runner](board-runner.md) defines admission, watchdog supervision, and recovery. Subsystem evidence records identify the image and result of each board run. |
 | QEMU | A virtual board starts the OS with a bench contract and a FAT32 filesystem image in RAM. | The [QEMU boot check](status/qemu-os-boot.md) exercises OS startup and fault handling on the host. |
@@ -49,13 +49,11 @@ The OS verifies that contract's 32-byte build ID and watchdog state at EL3
 before starting FreeRTOS. This microSD layout and `boot0` binary are tied to
 the A733 ROM, board DRAM configuration, and SD0 wiring.
 
-The current image-only loader has run on ports 3-1 and 3-3 under
-runner-requested microSD boot. The
+Both boards booted the image-only format on request. On 3-1 the same
+loader also booted after a physical power cycle. The
 [boot timeline](designs/card-boot.md#the-boot-timeline-records-each-handover)
-records measured reset-to-milestone times for that path. Qualifying the current
-image and loader on a loss-of-RTC-power boot and proving physical fallback
-while keeping the known-good slot intact remain open board work. Follow the
-[approved backup and write scope](goal.md#preserve-recovery-and-storage) for every card.
+records each handover. Physical fallback to a known-good slot remains open.
+Follow the [approved backup and write scope](goal.md#preserve-recovery-and-storage) for every card.
 
 ## SRAM probe result
 

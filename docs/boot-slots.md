@@ -16,9 +16,10 @@ and its inputs as files from the card's FAT32 partition
 The host planner, loader and card tools have [software checks](#checks).
 Both ports booted the image-only format under runner control. The
 [replacement card on 3-1](status/storage.md) served a USB console from
-slots A and B. Port 3-3 booted a sparse six-extent slot with a version 3 OS contract. The recorded power cycle used an earlier format.
-See the [card boot evidence](designs/card-boot.md) for the remaining
-qualification of autonomous power-up, fallback and recovery.
+both slots and booted slot A generation 3 after a power cycle. Port 3-3
+booted a sparse six-extent slot on request under the version 3 OS contract.
+Its power cycle used an earlier format.
+See [open work](designs/card-boot.md#open-work) for fallback and recovery.
 
 ## Card layout
 

@@ -1,7 +1,8 @@
 # Storage on the Orange Pi A733
 
-Both Orange Pi Zero 3W boards booted from microSD under runner control. The
-autonomous power-on demonstration used an earlier slot format on 3-3. See
+Both Orange Pi Zero 3W boards booted from microSD on request and on
+power-up. The power cycles used the current slot format on 3-1 and an
+earlier format on 3-3. See
 [storage status](status/storage.md) for the current cards and
 [SPI storage](spi-storage-applicability.md) for external connections.
 Neither board has eMMC or UFS fitted. Keep both probes off these boards.

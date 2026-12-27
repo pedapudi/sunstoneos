@@ -7,7 +7,8 @@ returned its result to FEL, the A733 boot Read-Only Memory (ROM)'s USB loader.
 Both ports ran the same application in a runner-requested boot-once test using
 the earlier slot format. Using the current image-only sparse-slot loader and
 version 3 OS contract, port 3-3 completed runner-requested card boots and port
-3-1 booted [both `ssh-shell` slots](../status/storage.md) to a live USB console.
+3-1 booted [both `ssh-shell` slots](../status/storage.md) on request.
+After a physical power cycle, 3-1 booted slot A generation 3.
 [Power-cycle and recovery records](../evidence/card-fel-recovery.jsonl) ·
 [Sparse-slot boot records](../evidence/radio.jsonl)
 
@@ -516,10 +517,9 @@ experimental unknown-temperature policy versus 13.411 s with full training
 
 ## Qualification stages
 
-Each stage below executed one board run per stated cause on 2026-12-08 and
-2026-12-09. Those earlier slots carried a session extent at `0x41f00000` plus
-asset extents, while the gate, watchdog rules, and measured timings remain
-those of the current boot chain.
+The original tests on 2026-12-08 and 2026-12-09 used slots with a session
+extent at `0x41f00000` plus asset extents. Stage 4 also covers the resident
+OS on the replacement card with the current image-only format.
 
 ### Stage 0: no card boot and no card write
 
@@ -848,7 +848,7 @@ for the next host contact. Because software cannot clear `IC_CHARA_REG`
 (`1794507398722683063-15ee0c89`), only a `VDD_RTC` power loss selects the cold
 path without a boot-once value.
 
-**Owner power cycle.** Unplug USB power on port 3-3, wait 10 s for `VDD_RTC` to
+**Earlier finite application on 3-3.** Unplug USB power, wait 10 s for `VDD_RTC` to
 drain, reconnect power, and wait one minute without touching the card. If the
 next contact reads `IC_CHARA = 0x16aa` with no warm record, `VDD_RTC` did not
 drain and the power-off interval must be longer.
@@ -890,12 +890,20 @@ drain and the power-off interval must be longer.
   in `docs/evidence/card-fel-recovery.jsonl`). Wall-clock duration after
   power-up was not measured.
 
+**Resident OS on 3-1, 2026-12-27.** After the owner cycled USB power,
+the [runner](../board-runner.md#observe-a-running-card-image) read
+the timeline, application sample and volume capacity before requesting
+`reboot usb`. [Run `1798409097382379997-8d0ba81f`](../evidence/storage.jsonl)
+identified slot A generation 3 without a host launch. The gate recorded the
+requested return (`GP2 = 0x0c024800`, marker `0x16aa16aa`).
+`LAST = 0x01116003` and `FAULT = 0` confirmed a clean stop. The reset
+history showed no boot loop. This first stage used stock `boot0` without
+the optional DRAM timing hook.
+
 ## Open work
 
-1. Boot the current sparse-slot loader after a loss of `VDD_RTC` and capture
-   the OS boot source, DRAM admission decision, and return or USB0 reclaim
-   result. Port 3-1 still needs an autonomous power-cycle record on a prepared
-   card.
+1. On a card with the optional DRAM restore hook, capture the admission
+   decision after a loss of `VDD_RTC`.
 2. Keep a known-good matching slot on the card while qualifying slot fallback
    after a clean digest failure and operator rollback after an OS start
    failure. Stage 2 still requires the boot-once request or the selected slot's

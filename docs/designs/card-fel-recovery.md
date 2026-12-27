@@ -1,8 +1,7 @@
 # A retained first-stage request selects FEL before card loading
 
-**Status: SRAM proof passed, first-stage gate installed on microSD, and
-warm-return plus boot-once and earlier-format power-on boots qualified on
-hardware.** The gate has executing host checks (`checks/card-fel-recovery.py`).
+The first-stage gate runs on both boards. The
+[host checks](../../checks/card-fel-recovery.py) also execute the gate.
 On port 3-3, the SRAM proof executed the gate through the boot ROM's FEL
 execute command, consumed the Real-Time Clock (RTC) request, left Watchdog
 Timer 0 (WDT0) re-armed, and reached a new FEL instance in 0.537 s. The revised
@@ -10,8 +9,8 @@ gate was then installed on port 3-3's scratch card on 2026-11-12 (steps A–E
 below) and verified across warm watchdog returns, runner-requested boot-once
 runs on ports 3-1 and 3-3, and an autonomous power-on boot on port 3-3 with the
 earlier slot format ([evidence](../evidence/card-fel-recovery.jsonl) and
-[card-boot.md](card-boot.md)). Autonomous power-on qualification with the
-current sparse-slot loader remains open.
+[card-boot.md](card-boot.md)). On 3-1, the [current sparse-slot loader](../status/storage.md)
+booted slot A generation 3 on power-up and the gate returned control to FEL on request.
 
 ## The first stage consumes the vendor request
 
