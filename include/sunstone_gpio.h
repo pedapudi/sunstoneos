@@ -84,7 +84,7 @@ struct ss_gpio_info {
     uint32_t mux, pull, dat, eint_cfg, eint_ctl, eint_sta;
 };
 int ss_gpio_info(unsigned header, struct ss_gpio_info *info);
-/* Release the pin in the state it had before open. */
+/* Restore a GPIO pin to its state before open. Refuses a PWM pin. */
 int ss_gpio_close(unsigned header);
 
 /* Sample ss_pin_events() before checking the pins. If no work is ready, pass that value to ss_pin_wait.

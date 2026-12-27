@@ -169,15 +169,19 @@ static void analyze(struct pwm_case *c)
     if(!high_n)c->high_min=0;
     memcpy(c->edges,watch_edges,sizeof(c->edges));
 }
+static unsigned idle_pad(void)
+{
+    const struct ss_gpio_config in={SS_GPIO_INPUT,SS_GPIO_PULL_NONE,1,0,0,0};
+    if(ss_gpio_claim(PWM_PIN,&in)!=1)return 0xff;
+    unsigned level;
+    const int read=ss_gpio_read(PWM_PIN,&level);
+    return ss_gpio_close(PWM_PIN)==1&&read==1?level:0xff;
+}
 static void pwm_case(struct pwm_case *c,uint32_t period_ns,uint32_t duty_ns,uint32_t window_us)
 {
     memset(c,0,sizeof(*c));
     c->period_ns=period_ns;c->duty_ns=duty_ns;c->flags=SS_PWM_ACTIVE_HIGH|SS_PWM_CAPTURE;
-    unsigned level=2;
-    /* The pad before the open: the PWM class is closed, so only a pin the GPIO class holds can be read: open it as an input first. */
-    const struct ss_gpio_config in={SS_GPIO_INPUT,SS_GPIO_PULL_NONE,1,0,0,0};
-    if(ss_gpio_open(PWM_PIN,&in)==1&&ss_gpio_read(PWM_PIN,&level)==1)c->pad_before=level;else c->pad_before=0xff;
-    (void)ss_gpio_close(PWM_PIN);
+    c->pad_before=idle_pad();
     const struct ss_pwm_config cfg={period_ns,duty_ns,c->flags};
     c->open_status=(uint32_t)ss_pwm_open(PWM_PIN,&cfg);
     if(c->open_status!=1){report.failed=1;return;}
@@ -195,10 +199,7 @@ static void pwm_case(struct pwm_case *c,uint32_t period_ns,uint32_t duty_ns,uint
     if(c->watch_status==1)analyze(c);
     c->close_status=(uint32_t)ss_pwm_close(PWM_PIN);
     if(c->close_status!=1)report.failed=1;
-    /* after the close the pad must be idle: read it through the GPIO class again */
-    level=2;
-    if(ss_gpio_open(PWM_PIN,&in)==1&&ss_gpio_read(PWM_PIN,&level)==1)c->pad_after=level;else c->pad_after=0xff;
-    (void)ss_gpio_close(PWM_PIN);
+    c->pad_after=idle_pad();
 }
 static void gpio_case(struct gpio_case *g)
 {

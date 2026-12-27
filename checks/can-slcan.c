@@ -119,5 +119,19 @@ int main(void)
     assert(ss_slcan_close(ports, 11) == 1);
     complete(ports, 11, 15, "C\r");
     assert(ss_slcan_write(ports, &frame, 12) == -1);
+    /* An adapter holding t1232ABC could interpret the next C as frame data. */
+    frame = (struct ss_can_frame){.id=0x123, .length=2, .data={0xab,0xcd}};
+    assert(ss_slcan_write(ports + 1, &frame, 12) == 1);
+    assert(writes[12].size == 10 && !memcmp(writes[12].bytes, "t1232ABCD\r", 10));
+    writes[12].size = 8;
+    writes[12].result = 2;
+    assert(ss_slcan_result(ports + 1) == 2);
+    assert(ss_slcan_open(ports + 1, 12, &config, 13) == -1);
+    assert(ss_slcan_close(ports + 1, 13) == -1);
+    assert(ss_slcan_write(ports + 1, &frame, 13) == -1 && !writes[13].bytes);
+    /* The caller resets the adapter's parser out of band. */
+    ports[1] = (struct ss_slcan){0};
+    assert(ss_slcan_open(ports + 1, 12, &config, 13) == 1);
+    complete(ports + 1, 13, 12, "C\rS4\rO\r");
     puts("SLCAN four-port serial model passed");
 }

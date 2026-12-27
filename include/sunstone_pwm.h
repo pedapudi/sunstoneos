@@ -30,7 +30,10 @@ struct ss_pwm_info {
  * On an open channel, only the current request (before rounding, including flags) returns 1.
  * One close releases the channel. */
 int ss_pwm_open(unsigned header, const struct ss_pwm_config *config);
-/* Change the period and active time of the open channel. */
+/* An invalid period or duty leaves the output unchanged. If programming
+ * fails, the owner disables the channel and holds its leases. Close and
+ * reopen before another set, timing query or capture. An unconfirmed
+ * stop faults the service and prevents release. */
 int ss_pwm_set(unsigned header, uint32_t period_ns, uint32_t duty_ns);
 int ss_pwm_info(unsigned header, struct ss_pwm_info *info);
 /* The capture input, SS_PWM_CAPTURE only: the channel's capture counter, fed from the pad's input path (manual 18.7.5.4, Figure
@@ -43,7 +46,7 @@ struct ss_pwm_capture {
     uint32_t low_lock, status, cer, cier;
 };
 int ss_pwm_capture(unsigned header, struct ss_pwm_capture *capture, uint32_t timeout_ticks);
-/* Stop the output, return the pad to its inherited state and release the controller. */
+/* Stop the output, restore the pad and release the controller. Refuses a GPIO pin. */
 int ss_pwm_close(unsigned header);
 
 #ifdef __cplusplus

@@ -14,7 +14,7 @@ extern "C" {
 struct ss_slcan {
     uint64_t attachment, sequence;
     uint32_t rx_sequence;
-    uint8_t open, listen_only, tx_size, rx_size;
+    uint8_t state, listen_only, tx_size, rx_size;
     uint8_t tx[1 + 8 + 1 + 16 + 1]; /* type, ID, DLC, data, CR */
     uint8_t rx[1 + 8 + 1 + 16 + 4]; /* optional four-digit timestamp */
 };
@@ -30,9 +30,10 @@ int ss_slcan_close(struct ss_slcan *port, uint64_t sequence);
 /* Return 0 pending, 1 for a full serial write, 2 cancelled or -1 on failure
  * or no request. On timeout call ss_usb_serial_write_cancel(port->sequence).
  * Keep the slot until this call returns a terminal result, even on detach.
- * A write can finish before cancellation. A cancelled write may be partial,
- * so reopen before sending another frame. USB completion alone cannot prove
- * CAN delivery. After detach, zero the slot before reuse. */
+ * A write can finish before cancellation. A short, failed or cancelled
+ * write blocks all commands, including close and open. Reset the adapter's
+ * command parser before zeroing the slot and reopening. USB completion
+ * alone cannot prove CAN delivery. */
 int ss_slcan_result(struct ss_slcan *port);
 
 struct ss_usb_serial_buffer;

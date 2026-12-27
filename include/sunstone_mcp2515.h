@@ -7,8 +7,8 @@
 extern "C" {
 #endif
 
-/* One application task must reserve SPI3 and the optional INT pin for the
- * entire session. The OS open calls can reuse an existing port or pin.
+/* The task that opens the session claims SPI3 and the optional INT pin.
+ * Make all calls from that task until close.
  * Use CS 0 or 1 and the header position of INT (0 if unwired).
  * Supply the module's oscillator in Hz (8, 16 or 20 MHz). Only exact
  * classic bit rates are accepted. Listen-only mode is silent but can

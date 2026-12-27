@@ -95,33 +95,30 @@ static int timing(uint32_t osc, uint32_t rate, uint8_t *cnf)
 
 int ss_mcp2515_close(void)
 {
+    if (!device.spi) return 1;
     int result = 1;
-    if (device.spi) {
-        if (device.failed || (device.ready && (!mode(CONFIG | ABORT) || !put(CANINTE, 0)))) result = -1;
-        if (ss_spi_close(SPI) != 1) result = -1;
-    }
+    if (device.failed || (device.ready && (!mode(CONFIG | ABORT) || !put(CANINTE, 0)))) result = -1;
     if (device.pin && ss_gpio_close(device.pin) != 1) result = -1;
     memset(&device, 0, sizeof(device));
-    return result;
+    return ss_spi_close(SPI) == 1 ? result : -1;
 }
 
 int ss_mcp2515_open(const struct ss_can_config *c, uint32_t osc, unsigned cs, unsigned pin)
 {
     uint8_t setup[] = {WRITE, RXM0, 0,0,0,0, 0,0,0,0, 0,0,0, RX0|RX1|TX0|ERR|MESSAGE_ERR, 0};
     uint8_t check[4];
-    struct ss_spi_info port;
-    if (device.spi || !c || c->data_bitrate || c->listen_only > 1 || cs > 1 ||
-        !timing(osc, c->bitrate, setup + 10) ||
-        ss_spi_info(SPI, &port) != 1 || port.rate_hz) return -1;
+    if (!c || c->data_bitrate || c->listen_only > 1 || cs > 1 ||
+        !timing(osc, c->bitrate, setup + 10)) return -1;
+    /* Claim before touching the shared session and release after clearing it. */
+    const struct ss_spi_config bus = {.max_hz=10000000, .cs=cs, .setup_us=1, .hold_us=1};
+    if (ss_spi_claim(SPI, &bus) != 1) return -1;
+    device.spi = 1;
     if (pin) {
         /* INT stays low until service. Its falling edge wakes the task without a ring. */
         const struct ss_gpio_config edge = {.mode=SS_GPIO_EDGE, .edge=SS_GPIO_FALLING};
-        if (ss_gpio_claim(pin, &edge) != 1) return -1;
+        if (ss_gpio_claim(pin, &edge) != 1) goto fail;
         device.pin = pin;
     }
-    const struct ss_spi_config bus = {.max_hz=10000000, .cs=cs, .setup_us=1, .hold_us=1};
-    if (ss_spi_open(SPI, &bus) != 1) goto fail;
-    device.spi = 1;
     /* Allow the oscillator to start before RESET and settle afterwards. */
     if (!ss_sleep_until(now_us() + 5000) || !transfer((uint8_t[]){RESET}, 1, NULL, 0) ||
         !ss_sleep_until(now_us() + 5000) || !read_regs(CANSTAT, check, 2) ||
