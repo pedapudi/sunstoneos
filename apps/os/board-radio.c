@@ -133,12 +133,12 @@ int board_radio_init(struct board_radio *r,const struct board_radio_config *inpu
     if(!c->scan_only||!staged||!c->scan_timeout_us)return 0;
     if(c->associate&&(!c->scan_only||c->enumeration_only||!c->connect_timeout_us||!c->security_timeout_us||
         !c->security.command_timeout))return 0;
-    /* The address stage: DHCP with the network's own bounds, one name to resolve, and a client task. */
+    /* All network stages use DHCP. Only address and traffic diagnostics resolve a test name. */
     if(c->address&&(!c->associate||!staged||!c->address_timeout_us||!c->network.network.dhcp||
         !c->network.network.entropy_record||!c->network.network.tx_timeout||
         !c->network.network.address_timeout||!c->network.clients[0]||
         c->network.bootstrap!=c->station.owner_task||
-        !c->resolve_name||!c->resolve_bytes||c->resolve_bytes>=SUNSTONE_NET_NAME_BYTES||
+        (!c->serve&&(!c->resolve_name||!c->resolve_bytes||c->resolve_bytes>=SUNSTONE_NET_NAME_BYTES))||
         !c->resolve_timeout||c->resolve_timeout>portMAX_DELAY/2))return 0;
     /* The data stage: an address-stage owner, a request in one network payload, a body to count, and a startup deadline
      * that leaves the close and the fence their bounds. */
@@ -221,8 +221,7 @@ static int event_work(void *cookie)
      * stage's end, which leaves the fence its bound before the traffic's end (traffic_bound). */
     if(!stopping&&(r->stage==ONLINE||r->recover)&&r->config.address)
         until=event_min(until,r->operation_deadline);
-    if(!stopping&&r->stage==ONLINE&&r->config.serve&&!r->address_offline&&
-        atomic_load_explicit(&r->address_result,memory_order_acquire))
+    if(!stopping&&r->stage==ONLINE&&r->config.serve&&!r->address_offline)
         until=event_min(until,r->operation_deadline-ADDRESS_FENCE_BOUND_US);
     /* The data stage's station sample (station_poll) and link-loss recovery bounds. */
     if(!stopping&&r->sample_due){if(r->sample_due<=now){r->wake_cause=3;return 1;}until=event_min(until,r->sample_due);}
@@ -351,7 +350,7 @@ int board_radio_client_wait(struct board_radio *r)
      * radio has no lifetime, and the caller records the fault and parks. */
     if(atomic_load_explicit(&r->failed,memory_order_acquire))return -1;
     uint64_t until=A733_RADIO_NO_DEADLINE;
-    if(r->config.scan_only&&r->config.address&&
+    if(r->config.scan_only&&r->config.address&&!r->config.serve&&
        (!atomic_load_explicit(&r->address_result,memory_order_acquire)||
         (radio_bench_exchanging(r)&&!atomic_load_explicit(&r->data_done,memory_order_acquire)))&&
        !atomic_load_explicit(&r->failed,memory_order_acquire)&&atomic_load_explicit(&r->network_started,memory_order_acquire)){
@@ -997,36 +996,27 @@ uint64_t traffic_bound(const struct board_radio *r)
 {
     return r->config.startup_deadline_us;
 }
-/* The address stage once the network has started. The client's resolve waits in the network task for the lease and
- * then queries the leased DNS server. When it has replied and the data stage has ended, the network parks (no
- * DHCPRELEASE is sent, so the lease expires on the server); the station then returns to the management layer and the
- * stage ends at SCANNED, after which the module shuts down in order. A reply without a lease or the stage's bound is a
- * failure, and the failure shutdown runs. */
+/* The service ends on request or at its deadline. Diagnostics wait for their
+ * DNS result and any data exchange. Both paths drain the network before parking. */
 static enum board_radio_result address_poll(struct board_radio *r,uint64_t now)
 {
     address_refill(r);
-    const int resolved=atomic_load_explicit(&r->address_result,memory_order_acquire)!=0;
-    if (resolved && r->serve_fence_by) r->operation_deadline = r->serve_fence_by;
     if(now>=r->operation_deadline){
         address_record(r,AIC8800_ADDRESS_DEADLINE|(r->address_offline?AIC8800_ADDRESS_PUBLISHED:0u));return retain(r);}
-    if(!resolved)return publish(r,BOARD_RADIO_PENDING);
-    /* Leave a full fence interval for the control queue and pending SDIO transfer. */
-    if(r->config.serve&&!r->serve_ended&&now<r->operation_deadline-ADDRESS_FENCE_BOUND_US&&!r->address_offline)
-        return publish(r,BOARD_RADIO_PENDING);
-    /* The data stage: a resolved address is followed by the client's exchange, and the fence waits for its end. */
-    if(r->config.data&&atomic_load_explicit(&r->address_resolved,memory_order_acquire)){
-        if(!radio_bench_data_done(r))return publish(r,BOARD_RADIO_PENDING);
-    }
     if(!r->address_offline){
-        /* The client has closed its sockets before data_done; the park below stops the network task's passes.
-         * A measurement stage that ends without its lease fails. A serve stage does not: lwIP's DHCP client never gives
-         * up (it retries at 0.125, 0.25, ... 32 s, then every 60 s; dhcp.c DHCP_REQUEST_BACKOFF_SEQUENCE), so a serve
-         * stage without a lease is a network without a DHCP answer yet, and its end is fenced like any other. In run
-         * bbd48ecd the station had re-associated and sent its DHCP discover when this failed it. */
-        if(!net_address(r->station.netdev.net)&&!r->config.serve){address_record(r,0);return retain(r);}
-        if (r->config.serve) {
+        if(r->config.serve){
+            /* Reserve time for the goodbye packets and any pending SDIO transfer.
+             * The service can stop while DHCP is still acquiring a lease. */
+            if(!r->serve_ended&&now<r->operation_deadline-ADDRESS_FENCE_BOUND_US)
+                return publish(r,BOARD_RADIO_PENDING);
             net_mdns_close(r->station.netdev.net);
             r->station.netdev.next = 0;
+        }else{
+            if(!atomic_load_explicit(&r->address_result,memory_order_acquire))
+                return publish(r,BOARD_RADIO_PENDING);
+            if(r->config.data&&atomic_load_explicit(&r->address_resolved,memory_order_acquire)&&!radio_bench_data_done(r))
+                return publish(r,BOARD_RADIO_PENDING);
+            if(!net_address(r->station.netdev.net)){address_record(r,0);return retain(r);}
         }
         r->address_offline=1;
     }
@@ -1058,7 +1048,7 @@ static void owner_resolved(void *context,uint32_t address)
 /* Owner: the client's operation, once the network task can take it. A resolve waits for the lease, which brings the
  * name server. Close still runs while the link recovers so clients can release failed sockets immediately; other
  * operations fail fast with SUNSTONE_NET_LINK_LOST. */
-static void owner_serve(struct board_radio *r)
+static void owner_diagnostic(struct board_radio *r)
 {
     struct aic8800_netdev *d=&r->station.netdev;
     const unsigned op=atomic_load_explicit(&r->net_op,memory_order_acquire),number=op>>8;
@@ -1262,11 +1252,10 @@ static void serve_calls(struct board_radio *r,struct net *net,uint64_t *next,int
             case SUNSTONE_NET_CALL_DISCOVER_SSH:
                 if (r&&(!r->config.serve || r->address_offline)) break;
                 if (r&&c->serve_until) {
-                    /* Preserve the startup bound and reserve the radio's cleanup budget
-                     * and its network fence inside the application's remaining time. */
+                    /* Reserve time for network drainage and radio shutdown. */
                     if (c->serve_until <= sunstone_deadline_now_us() +
                             FAILURE_SHUTDOWN_BOUND_US + ADDRESS_FENCE_BOUND_US) break;
-                    r->serve_fence_by = c->serve_until - FAILURE_SHUTDOWN_BOUND_US;
+                    r->operation_deadline = c->serve_until - FAILURE_SHUTDOWN_BOUND_US;
                 }
                 uint64_t run=r?r->config.lan_run:0;
 #ifdef SUNSTONE_A733_OS
@@ -2102,7 +2091,7 @@ static enum board_radio_result poll_once(struct board_radio *r)
         (void)a733_radio_link_down(&r->station);
         if(!r->station.netdev.link_lost)return retain(r);
     }
-    if(r->station.netdev.initialized&&!r->station.netdev.failed)owner_serve(r);
+    if(r->config.address&&!r->config.serve)owner_diagnostic(r);
     owner_calls(r,online&&!r->station.netdev.link_lost);
     if(r->recover)return recover_poll(r,now,result);
     if(r->stage==ONLINE&&!r->address_offline){
@@ -2259,7 +2248,7 @@ static enum board_radio_result poll_once(struct board_radio *r)
                    (last_join_hint_set(r),a733_radio_start_network(&r->station,&r->config.network))){
                     r->stage=ONLINE;atomic_store_explicit(&r->network_started,1,memory_order_release);
                     radio_bench_network(r);
-                    xTaskNotifyGive(r->config.network.clients[0]);
+                    if(!r->config.serve)xTaskNotifyGive(r->config.network.clients[0]);
                 }
             }
         }else if(r->station.wifi.link==AIC8800_WIFI_SECURED&&
@@ -2301,8 +2290,6 @@ static const char address_name[]="example.com";
 static const char data_name[]="speed.cloudflare.com";
 static const char data_request[]="GET /__down?bytes=90000000 HTTP/1.1\r\nHost: speed.cloudflare.com\r\nConnection: close\r\n\r\n";
 #define DATA_BODY_BYTES 90000000u
-/* A board image always runs the station; the OS image answers from what opened its radio (apps/os/radio.h). */
-__attribute__((weak)) int board_radio_station(void){return 1;}
 /* Where a firmware image may lie. A board image's launcher uploads the four images into the span that EL3 publishes
  * with the profile, 0x43010000 to 0x43100000, so nothing outside it is firmware. The OS image reads them from files into
  * its own memory and answers for that (apps/os/radio.c). */
@@ -2345,7 +2332,9 @@ int board_radio_startup(struct board_radio *r,struct a733_native_usb *shared,
         owner==client||!recovery_state||!constructing(owner)||
         !startup_profile_valid(f,expected,id)||!a733_ranges_disjoint(r,sizeof(*r),providers,provider_bytes)||
         !a733_ranges_disjoint(r,sizeof(*r),f,sizeof(*f)))return 0;
-    const unsigned stage=usb_net_selected()?BOARD_RADIO_STAGE_SCAN:board_radio_stage(f);
+    /* USB owns the socket queue. Bluetooth can use UART1 as soon as the
+     * shared firmware confirms startup with its controller patch applied. */
+    const unsigned stage=usb_net_selected()?BOARD_RADIO_STAGE_FIRMWARE:board_radio_profile_stage_limit(f);
     p->used=1;p->shared=shared;p->profile=f;
     struct board_radio_config sc={.shared=shared,.platform=f->platform,.chip_id=id,.recovery_state=recovery_state,
         .network={.bootstrap=owner,.clients={client}},
@@ -2355,7 +2344,6 @@ int board_radio_startup(struct board_radio *r,struct a733_native_usb *shared,
         .connect_timeout_us=f->refill_timeout_us,.security_timeout_us=f->security_timeout_us,
         .address=board_radio_stage_addresses(stage),
         .address_timeout_us=(uint64_t)f->client_timeout_ticks*(1000000u/configTICK_RATE_HZ)+ADDRESS_FENCE_BOUND_US,
-        .resolve_name=address_name,.resolve_bytes=sizeof(address_name)-1u,
         .data=stage==BOARD_RADIO_STAGE_DATA,
         .data_request=data_request,.data_request_bytes=sizeof(data_request)-1u,.data_body_bytes=DATA_BODY_BYTES,
         .lan=stage==BOARD_RADIO_STAGE_DATA,
@@ -2380,6 +2368,7 @@ int board_radio_startup(struct board_radio *r,struct a733_native_usb *shared,
 #ifdef SUNSTONE_RADIO_TEST_TABLE_BURSTS
     sc.station.firmware.table_verify=1;
 #endif
+    if(stage==BOARD_RADIO_STAGE_ADDRESS){sc.resolve_name=address_name;sc.resolve_bytes=sizeof(address_name)-1u;}
     if(sc.data){sc.resolve_name=data_name;sc.resolve_bytes=sizeof(data_name)-1u;}
     for(unsigned i=0;i<4;++i)sc.station.firmware.blobs[i]=(struct aic8800_firmware_blob){
         (const uint8_t *)(uintptr_t)f->firmware_address[i],(size_t)f->firmware_bytes[i]};
@@ -2442,10 +2431,9 @@ static int address_client(struct board_radio *r)
 }
 int board_radio_client_poll(struct board_radio *r)
 {
-    /* A scan-only station has no network and no client exchange: the client task idles, except for the address stage's
-     * one resolve. Reporting failure here would revoke the owner's recovery state before its first poll. */
+    /* Only the address and data diagnostics run a client exchange. */
     if(r&&r->self==r&&r->constructed&&r->config.scan_only){
-        if(!r->config.address)return 0;
+        if(!r->config.address||r->config.serve)return 0;
         const int result=address_client(r);
         atomic_store_explicit(&r->trail_client,radio_bench_trail(r),memory_order_relaxed);
         return result;

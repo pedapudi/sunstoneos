@@ -97,7 +97,7 @@ def main():
     run([str(control)], args.output / 'ssh-control.log')
 
     for name, extra in (('net-task-asan', ['-O1', *harness.SANITIZE]), ('net-task-tsan', ['-O1', '-fsanitize=thread'])):
-        out = run([build(name, 'checks/net-task.c', extra)], args.output / f'{name}.log')
+        out = run([build(name, 'checks/net-task.c', [*extra, '-Wl,--wrap=udp_bind'])], args.output / f'{name}.log')
         assert 'PASS: all' in out and 'FAIL' not in out, name
 
     asan = build('net-task-sim-asan', 'checks/net-task-sim.c', ['-O1', *harness.SANITIZE])

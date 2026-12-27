@@ -1339,12 +1339,10 @@ int main(void)
                 for(size_t i=0;i+4<=sizeof(app);++i)assert(memcmp((const uint8_t *)&app+i,answer,4));
             }
             station_result=A733_STATION_MANAGEMENT;ce_bytes=0;resolver=-1;
-            /* The serve stage: after a resolved address the network stays up for the OS services' sockets until one fence
-             * bound before the startup deadline, which is its normal end; the fence then parks the network inside the
-             * stage's bound and the stage ends at SCANNED with no deadline in the record. A startup deadline that leaves
-             * the fence no bound is refused. */
+            /* Local services can run and shut down with no external DNS. */
             {
                 struct board_radio_config serve=addr;serve.serve=1;
+                serve.resolve_name=NULL;serve.resolve_bytes=0;
                 serve.startup_deadline_us=5000000;
                 struct board_radio_config bad=serve;bad.startup_deadline_us=ADDRESS_FENCE_BOUND_US;
                 a733_radio_report_release(&app.report);memset(&app,0,sizeof(app));
@@ -1353,7 +1351,7 @@ int main(void)
                 report_used=0;scheduler=taskSCHEDULER_NOT_STARTED;atomic_store(&recovery_state,1);
                 platform_steps=0;entropy_is_ready=0;entropy_is_failed=0;scan_events_left=0;scan_finished=0;abort_model=0;
                 ce_bytes=0;ce_draws=0;network_admit=0;resolver=-1;resolve_done=NULL;net_has_address=1;park_ok=1;
-                unsigned parks=park_calls;
+                unsigned parks=park_calls,resolves=net_resolves;
                 assert(board_radio_init(&app,&serve));scheduler=taskSCHEDULER_RUNNING;time_us=100;app.station.dispatcher.initialized=1;
                 assert(board_radio_poll(&app)==BOARD_RADIO_PENDING);scan_events_left=3;
                 (void)board_radio_poll(&app);scan_finished=1;(void)board_radio_poll(&app);entropy_is_ready=1;
@@ -1364,11 +1362,9 @@ int main(void)
                 for(unsigned i=0;i<3&&app.stage!=ONLINE;++i)(void)board_radio_poll(&app);
                 assert(app.stage==ONLINE&&app.operation_deadline==serve.startup_deadline_us);
                 ce_bytes=8;station_result=A733_STATION_NETWORK;
-                assert(client_poll()==0&&app.client_pending&&app.net_q.operation==SUNSTONE_NET_RESOLVE);
+                assert(client_poll()==0&&!app.client_pending&&!atomic_load(&app.net_op));
                 assert(board_radio_poll(&app)==BOARD_RADIO_PENDING);
-                resolver=1;assert(board_radio_poll(&app)==BOARD_RADIO_PENDING);
-                assert(client_poll()==0&&!app.client_pending&&atomic_load(&app.address_result)==SUNSTONE_NET_OK+1u);
-                /* Resolved: the network stays up, with no fence, until the serve stage's end. */
+                /* Keep serving until the owner needs time to drain its queues. */
                 const uint64_t legacy_end=serve.startup_deadline_us-ADDRESS_FENCE_BOUND_US;
                 time_us=legacy_end-1;
                 assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.stage==ONLINE&&park_calls==parks&&!app.address_offline);
@@ -1405,6 +1401,7 @@ int main(void)
                 park_ok=1;station_result=A733_STATION_MANAGEMENT;time_us=end+1;
                 assert(board_radio_poll(&app)==BOARD_RADIO_SCANNED&&app.stage==SCANNED&&park_calls==parks+2);
                 const struct aic8800_address_record *a=&board_radio_report(&app)->address;
+                assert(net_resolves==resolves&&!a->dns_lookups&&!a->result);
                 assert(board_radio_report(&app)->has_address&&!(a->flags&AIC8800_ADDRESS_DEADLINE)&&
                     (a->flags&(AIC8800_ADDRESS_PUBLISHED|AIC8800_ADDRESS_FENCED))==(AIC8800_ADDRESS_PUBLISHED|AIC8800_ADDRESS_FENCED));
             }
@@ -1754,6 +1751,25 @@ int main(void)
         assert(app.config.scan_only&&app.config.first_run_guard&&guard_calls==guards+1&&ce.used);
         assert(app.config.scan_timeout_us==1000&&app.startup_profile==&sp&&board_radio_report(&app)&&entropy_begins==begins_at);
         a733_radio_report_release(&app.report);
+
+        /* USB Ethernet owns the network. Hold the shared module at firmware
+         * startup for UART1 without starting a station scan or DHCP. */
+        sp.network_reserved[0]=BOARD_RADIO_STAGE_SERVE;sp.network_reserved[1]=sp.network_dhcp=1;
+        sp.address_timeout_ticks=sp.lease_cap_ticks=sp.client_timeout_ticks=sp.queue_timeout_ticks=40;
+        sp.refill_timeout_us=sp.security_timeout_us=sp.command_timeout_us=sp.tx_timeout_us=1000;
+        sp.startup_deadline_us=5000000;
+        storage_digest_bytes(&sp,sizeof(sp),sd);
+        wired=task;
+        memset(&app,0,sizeof(app));report_used=0;ce=(struct board_radio_ce_provider){0};
+        assert(board_radio_startup(&app,&shared,&ce,providers,sizeof(providers),&sp,sd,&id,task,client_task,&recovery_state));
+        assert(app.config.station.firmware_only&&app.platform.four_bit&&!app.config.associate&&!app.config.address);
+        const unsigned scans=scan_calls;
+        scheduler=taskSCHEDULER_RUNNING;time_us=100;station_result=A733_STATION_ENUMERATED;
+        app.station.firmware.state=AIC8800_FW_START_CONFIRMED;app.station.firmware.bt_patch_applied=1;
+        assert(board_radio_poll(&app)==BOARD_RADIO_SCANNED&&app.report.head.stage==A733_RADIO_STAGE_FIRMWARE);
+        assert(scan_calls==scans&&!app.scan_started&&!atomic_load(&app.network_started));
+        a733_radio_report_release(&app.report);
+        wired=NULL;station_result=A733_STATION_MANAGEMENT;
     }
     /* Link-loss recovery: unsolicited link loss parks the network, retires/finishes keys, backs off by one beacon
      * interval (102.4 ms), retries direct connect, falls back to passive scan on refusal after wpas_connection_failed's
@@ -1768,7 +1784,6 @@ int main(void)
         rec.associate=1;rec.address=1;rec.serve=1;rec.scan_timeout_us=1000000;rec.connect_timeout_us=1000000;
         rec.security_timeout_us=1000000;rec.address_timeout_us=10000000;rec.startup_deadline_us=20000000;
         rec.resolve_timeout=5000;
-        rec.resolve_name="example.com";rec.resolve_bytes=11;
         rec.station.wifi.channel_count=2;rec.station.wifi.channels[0].frequency=2412;rec.station.wifi.channels[1].frequency=2437;
         rec.security=(struct aic8800_supplicant_config){.entropy=os_ce_entropy_bytes,.entropy_record=9,.beacon_record=9,
             .ticks_per_second=1000000,.command_timeout=1000};
@@ -1879,8 +1894,11 @@ int main(void)
             memcpy(&before,&app,sizeof(app));
             const unsigned parks=park_calls;const enum a733_radio_state result=station_result;
             assert(!net_has_address&&!app.recover_restored_us);
-            station_result=A733_STATION_NETWORK;atomic_store(&app.address_result,SUNSTONE_NET_OK+1u);app.serve_ended=true;
+            station_result=A733_STATION_NETWORK;
+            struct sunstone_net_call end={.op=SUNSTONE_NET_CALL_END_SERVE,.task=client_task};
+            assert(sunstone_net_call_post(&end));
             assert(board_radio_poll(&app)==BOARD_RADIO_SCANNED&&app.stage==SCANNED&&park_calls==parks+1);
+            assert(end.result&&app.serve_ended&&!atomic_load(&app.address_result));
             assert(!atomic_load(&app.failed)&&app.address_offline&&app.report.has_address&&
                 !(app.report.address.flags&AIC8800_ADDRESS_DEADLINE)&&(app.report.address.flags&AIC8800_ADDRESS_FENCED));
             memcpy(&app,&before,sizeof(app));station_result=result;
@@ -1947,7 +1965,6 @@ int main(void)
         off.associate=1;off.address=1;off.serve=1;off.scan_timeout_us=1000000;off.connect_timeout_us=1000000;
         off.security_timeout_us=1000000;off.address_timeout_us=10000000;off.startup_deadline_us=200000000;
         off.resolve_timeout=5000;
-        off.resolve_name="example.com";off.resolve_bytes=11;
         off.station.wifi.channel_count=2;off.station.wifi.channels[0].frequency=2412;off.station.wifi.channels[1].frequency=2437;
         off.security=(struct aic8800_supplicant_config){.entropy=os_ce_entropy_bytes,.entropy_record=9,.beacon_record=9,
             .ticks_per_second=1000000,.command_timeout=1000};

@@ -46,7 +46,7 @@ struct board_radio_config {
     uint64_t address_timeout_us;
     const char *resolve_name;
     unsigned resolve_bytes;
-    TickType_t resolve_timeout; /* The resolve's bound in ticks, from the network's start: the lease and the lookup. */
+    TickType_t resolve_timeout; /* Diagnostic lookup bound and default timeout for application queries, in ticks. */
     /* The data stage (BOARD_RADIO_STAGE_DATA), on an address-stage owner: when the resolve returns an address, the client
      * opens a TCP connection to it on port 80, sends data_request (data_request_bytes long, at most one network payload),
      * and receives an HTTP response whose body is data_body_bytes long, then closes the socket. The owner waits for the
@@ -59,9 +59,8 @@ struct board_radio_config {
     /* With data: first ask the local network for a measurement peer (tools/lan_peer.py) by one UDP broadcast, repeated;
      * when one answers, the exchange runs with it in place of the HTTP request (apps/os/board-radio.c, lan_submit). */
     unsigned lan;
-    /* The serve stage (BOARD_RADIO_STAGE_SERVE), on an address-stage owner: after the resolve, the network stays up for the
-     * OS services' calls (sunstone_net.h struct sunstone_net_call) until one fence bound before the startup deadline,
-     * which ends the stage normally: the network parks inside the stage's bound and the module shuts down in order. */
+    /* The serve stage runs DHCP for OS services without a diagnostic lookup.
+     * END_SERVE or the service deadline starts network shutdown. */
     unsigned serve;
     /* The run the ask and answer name: the boot's epoch (os_boot()->epoch, set by apps/os/radio.c), which the runner draws
      * at each launch and stages in the boot contract (tools/board_images.py), and which the peer reads from the run's
@@ -135,7 +134,6 @@ struct board_radio {
     /* The client's resolve outcome (enum sunstone_net_result + 1, 0 while pending), whether it returned an address, and
      * the owner's progress: network started, offline requested. */
     atomic_uint address_result,address_resolved;
-    uint64_t serve_fence_by; /* extended bound after the address stage succeeds */
     bool serve_ended; /* the drained SSH service requested the normal address-stage fence early */
     unsigned address_started,address_offline;
     /* The data stage's client state: the step, the resolved peer (zeroed when the exchange ends), the request bytes sent,
@@ -328,24 +326,16 @@ struct board_radio_profile {
  * a measurement peer on the local network answers first, a measured exchange with that peer. The profile is the address
  * stage's. */
 #define BOARD_RADIO_STAGE_DATA 7u
-/* 8: the address stage, then the network stays up for the OS services' sockets (an SSH server's) until the traffic's
- * end (apps/os/board-radio.c traffic_bound), which ends the stage normally. The profile is the address stage's. */
+/* Stage 8 keeps the network up for OS services until they finish or reach their deadline. */
 #define BOARD_RADIO_STAGE_SERVE 8u
 static inline int board_radio_stage_associates(unsigned stage)
 {return stage>=BOARD_RADIO_STAGE_ASSOCIATE&&stage<=BOARD_RADIO_STAGE_SERVE;}
 static inline int board_radio_stage_addresses(unsigned stage)
 {return stage==BOARD_RADIO_STAGE_ADDRESS||stage==BOARD_RADIO_STAGE_DATA||stage==BOARD_RADIO_STAGE_SERVE;}
 static inline unsigned board_radio_profile_stage_limit(const struct board_radio_profile *f){return f->network_reserved[0];}
-/* Whether the radio runs the Wi-Fi station, asked once when the radio is built. The radio owner owns the module for
- * every client of it; without the station the radio runs only to the firmware stage and holds the module there for the
- * Bluetooth controller. Every image runs the station (the default in radio.c). */
-int board_radio_station(void);
 /* Whether [address, address+bytes) may hold a firmware image (the weak default in radio.c is the board image's
  * published span; the OS image answers for the memory it read the files into). */
 int board_radio_firmware_placed(uint64_t address,uint64_t bytes);
-/* The stage the radio runs to: the profile's limit with the station, the firmware stage without it. */
-static inline unsigned board_radio_stage(const struct board_radio_profile *f)
-{return board_radio_station()?board_radio_profile_stage_limit(f):BOARD_RADIO_STAGE_FIRMWARE;}
 static inline int board_radio_profile_scan_only(const struct board_radio_profile *f)
 {return f&&f->version==BOARD_RADIO_PROFILE_SCAN_VERSION;}
 /* Wire timing fields are 32-bit ticks, widened into the actual TickType_t.

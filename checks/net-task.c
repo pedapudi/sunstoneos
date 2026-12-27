@@ -10,6 +10,7 @@
 #include "lwip/netif.h"
 #include "lwip/pbuf.h"
 #include "lwip/prot/ip.h"
+#include "lwip/udp.h"
 
 #include <errno.h>
 #include <pthread.h>
@@ -719,6 +720,52 @@ static void budget_release(void *ctx, void *p, size_t n)
     struct memory_budget *m = ctx;
     m->bytes -= n;
     free(p);
+}
+
+static bool refuse_time_bind;
+err_t __real_udp_bind(struct udp_pcb *, const ip_addr_t *, u16_t);
+err_t __wrap_udp_bind(struct udp_pcb *pcb, const ip_addr_t *address, u16_t port)
+{
+    if (refuse_time_bind && !port) {
+        refuse_time_bind = false;
+        return ERR_USE;
+    }
+    return __real_udp_bind(pcb, address, port);
+}
+
+/* No other traffic or timers can wake the owner for the first ARP retry. */
+static void test_idle_link(void)
+{
+    struct memory_budget memory = {.limit = SIZE_MAX};
+    struct net_env env = {.alloc = budget_alloc, .release = budget_release, .ctx = &memory, .secret = {12}};
+    struct net_dev dev = {.ops = &ops, .mtu = 1500, .rx_burst = 16384};
+    memcpy(dev.mac, mac, 6);
+    refuse_time_bind = true;
+    net = net_create(&env, &dev, NULL);
+    CHECK(net && !refuse_time_bind);
+    net_time_server(net, GW, 123);
+    net_set_address(net, ADDR, 0xffffff00u, GW);
+    net_pass(net, 0);
+    const uint64_t now = 5000000;
+    CHECK(net_pass(net, now) == UINT64_MAX); /* The unavailable time client has no deadline. */
+    const size_t before = memory.bytes;
+    nframes = 0;
+    struct net_sock_opts so = {.tx_size = 4096, .rx_size = 4096};
+    struct net_sock *s = net_tcp_connect(net, GW, 80, &so, now);
+    CHECK(s);
+    uint64_t next = net_pass(net, now);
+    CHECK(net->parked == s && nframes == 1 && rd16(frames[0] + 12) == 0x0806 && rd32(frames[0] + 38) == GW);
+    CHECK(next > now && next <= now + 1000000);
+    if (next > now && next <= now + 1000000) {
+        net_pass(net, next);
+        CHECK(nframes == 2 && rd16(frames[1] + 12) == 0x0806 && rd32(frames[1] + 38) == GW);
+    }
+    net_sock_close(s);
+    CHECK(net_pass(net, now + 1000001) == UINT64_MAX);
+    CHECK(net_address(net) == ADDR && !net->parked && !stcp_pending(net->tcp) && memory.bytes == before);
+    net_destroy(net);
+    CHECK(!memory.bytes);
+    nframes = 0;
 }
 
 static void test_udp_reassembly(void)
@@ -1463,7 +1510,7 @@ static void test_link_loss_frees_connections(void)
 /* Bytes written just before the close, with no pass between, are sent before the end of the stream. */
 static void test_close_sends_last_bytes(void)
 {
-    struct net_env env = {.alloc = xalloc, .release = xfree, .secret = {13}};
+    struct net_env env = {.alloc = xalloc, .release = xfree, .wake_app = wake_app, .secret = {13}};
     struct net_dev dev = {.ops = &ops, .mtu = 1500, .rx_burst = 16384};
     memcpy(dev.mac, mac, 6);
     net = net_create(&env, &dev, NULL);
@@ -1482,12 +1529,18 @@ static void test_close_sends_last_bytes(void)
     net_pass(net, 3000);
     nframes = 0;
     CHECK(ss_sock_send(&a, "last words", 10) == 10);
+    CHECK(ss_sock_wait_prepare(&a, SS_WAIT_RX));
+    const unsigned before = wakes;
     net_sock_close(s);
     net_pass(net, 4000);
     bool sent = false;
     for (unsigned i = 0; i < nframes; i++)
         sent |= frame_len[i] >= 64 && !memcmp(frames[i] + frame_len[i] - 10, "last words", 10);
     CHECK(sent);
+    /* Acknowledging the data after close must not notify the former reader. */
+    gateway_tcp(80, rd16(frames[0] + 34), 65537, rd32(frames[0] + 38) + 10, 0x10, 65535, 4100);
+    net_pass(net, 4100);
+    CHECK(wakes == before);
 
     /* Request FIN before the handshake. The peer first grants room for only half the request. */
     nframes = 0;
@@ -2248,6 +2301,7 @@ int main(void)
     test_task();
     test_lwip_fragment_release();
     test_udp_fragments();
+    test_idle_link();
     test_udp_reassembly();
     test_dns_config_and_expiry();
     test_dhcp_init_reboot();
