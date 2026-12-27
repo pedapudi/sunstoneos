@@ -14,7 +14,7 @@ import json
 from pathlib import Path
 import struct
 from elftools.elf.elffile import ELFFile
-from harness import machine as harness_machine, Image, hook_addresses, refused, save, skip_crumbs, map_segments
+from harness import machine as harness_machine, Image, hook_addresses, instruction_sites, RESULT_SVC, refused, save, skip_crumbs, map_segments
 from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM
 from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2, UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_SP
 
@@ -49,10 +49,15 @@ def run_image(path,output):
     # a finish from the main task always names it: there is no case with the application task unknown.
     cases=['never-constructed','wrong-task','no-result-record','bound-gpu-client','nonzero-platform-performance']
     cases += ['nonzero-'+field for field in gpu_fields]
+    result_sites=instruction_sites(image.parts,lambda word:word==RESULT_SVC)
     rows=[]
     for case in cases:
         u=harness_machine()
         map_segments(u, image.segments, extra=((SCRATCH, 0x20000),))
+        words=[]
+        def record_word(machine,address,size,unused):
+            words.append((machine.reg_read(UC_ARM64_REG_X0),machine.reg_read(UC_ARM64_REG_X1)))
+        hook_addresses(u,result_sites,record_word)
         skip_crumbs(u,image)
         def put(address,value,size=4):u.mem_write(address,int(value).to_bytes(size,'little'))
         def get(address,size=4):return int.from_bytes(u.mem_read(address,size),'little')
@@ -81,7 +86,7 @@ def run_image(path,output):
         callbacks=('eTaskGetState','uxQueueMessagesWaiting','pvr_gpu_service_send_epoch',
                    'pvr_gpu_service_collect','a733_gpu_backend_stopped')
         names=['a733_smp_counter','ucPortGetCoreID','xTaskGetCurrentTaskHandle','board_live','os_gpu_queue_quiesce','board_fail','board_fail_at','platform_exit',
-               'vTaskSuspend','os_gpu_retire',*callbacks]
+               'vTaskSuspend','os_gpu_retire','os_usb_service_retire',*callbacks]
         hooks={image.address(name):name for name in names}
         def ret(value=0):u.reg_write(UC_ARM64_REG_X0,value);u.reg_write(UC_ARM64_REG_PC,u.reg_read(UC_ARM64_REG_LR))
         def hook(machine,address,size,unused):
@@ -90,6 +95,10 @@ def run_image(path,output):
             elif name=='ucPortGetCoreID':ret(6)         # the application's core: the scheduler port reads it from a user-visible register
             elif name=='xTaskGetCurrentTaskHandle':ret(state['task'])
             elif name=='os_gpu_retire':state['retire_entries']+=1
+            elif name=='os_usb_service_retire':
+                # The owner may rearm the borrowed receive page immediately.
+                assert not words and get(published+40,8)==get(published+48,8)==0
+                machine.mem_write(SCRATCH + 0x1000,b'x'*len(payload))
             elif name=='os_gpu_queue_quiesce':state['quiesce_entries']+=1
             elif name=='board_live':ret(1)
             elif name=='board_fail_at':
@@ -131,6 +140,8 @@ def run_image(path,output):
                 assert struct.unpack_from('<7Q',result)==(0x31544c5553455241,1,
                     56+capacity,123,456,1,len(payload))
                 assert result[56:]==payload
+                assert words==[(int.from_bytes(payload[:4],'little'),len(payload))]
+                assert bytes(u.mem_read(SCRATCH + 0x1000,len(payload)))==b'x'*len(payload)
                 decoded=decoder.decode(receipt,123,456,require,allow_untouched=True)
                 assert decoded=={'jobs':0,'gpu_untouched':True,'device_never_opened':True}
                 refused(lambda:decoder.decode(receipt,123,456,require),'not admitted')

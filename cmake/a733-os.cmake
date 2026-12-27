@@ -132,8 +132,10 @@ elseif(SUNSTONE_APPLICATION STREQUAL "esp-flash")
   include("${SUNSTONE_SOURCE_ROOT}/apps/esp-flash/cmake/application.cmake")
   add_sunstone_image(sunstone-a733-os-esp-flash APPLICATION esp-flash)
 elseif(SUNSTONE_APPLICATION STREQUAL "usb-empty-fail")
-  add_sunstone_application(usb-empty-fail
-    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/usb-empty-fail/main.c")
+  set(usb_empty_dir "${SUNSTONE_SOURCE_ROOT}/apps/usb-empty-fail")
+  target_sources(sunstone-a733-os-core PRIVATE "${usb_empty_dir}/owner.c")
+  add_sunstone_application(usb-empty-fail SOURCES "${usb_empty_dir}/main.c"
+    INPUTS "${usb_empty_dir}/owner.c" "${usb_empty_dir}/owner.h")
   add_sunstone_image(sunstone-a733-os-usb-empty-fail APPLICATION usb-empty-fail)
 elseif(SUNSTONE_APPLICATION STREQUAL "usb-webcam")
   add_sunstone_application(usb-webcam
