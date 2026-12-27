@@ -31,12 +31,18 @@ TCP FIN still lets the engine drain trailing input bytes. The
 [admission host check](../../checks/ssh-admission.c) exercises the production
 service loop, shared socket rings, and a simulated engine with pending output.
 
-The [network host check](../../checks/net-task.c) changes the IPv4 address
-after link loss and denies memory first to the mDNS responder and then to a
-probe timer, verifying that once memory recovers, the board model re-announces
-SSH and an application service at the new address. Physical board testing of
-discovery and SSH reconnection after an external access-point outage remains
-open.
+A host replay interrupted an SFTP overwrite after the server acknowledged
+16,000 bytes. A simulated Wi-Fi disconnect caused the [network driver](../../drivers/net/aic8800_netdev.c)
+to withdraw the lease and wake the [SSH service](../../apps/os/ssh.c).
+After a simulated reassociation, DHCP assigned the same address. A fresh
+OpenSSH connection on the original listener ran `cat` and returned all
+900 original bytes. The host filesystem held no unfinished replacement.
+
+The [network host check](../../checks/net-task.c) separately verifies that
+mDNS announces SSH and an application service at a changed address once
+memory becomes available. Discovery and SSH reconnection after a physical
+[access-point outage](../designs/radio-service-stages.md#link-loss-and-reassociation)
+remain unverified.
 
 ## Capabilities
 
