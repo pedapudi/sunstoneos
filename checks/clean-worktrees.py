@@ -26,6 +26,7 @@ def main():
     tool = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(tool)
     tool.CACHE = out / 'cache'
+    tool.CODEX_WORKTREES = out / '.codex/worktrees'
     root = out / 'worktrees'
     main_tree = root / 'main'
     main_tree.mkdir(parents=True)
@@ -41,14 +42,26 @@ def main():
     (main_tree / '.gitignore').write_text('__pycache__/\n*.bin\n')
     git('add', '.'); git('commit', '-m', 'Baseline')
     names = ('done', 'unique', 'dirty', 'untracked', 'ignored', 'referenced', 'queued', 'locked', 'active', 'masked', 'skipped')
+    def nested(name):
+        return tool.CODEX_WORKTREES / name / 'sunstoneos'
+
     trees = {}
     for name in names:
-        trees[name] = root / name
+        trees[name] = nested(name) if name in ('active', 'queued', 'referenced') else root / name
         git('worktree', 'add', '-b', 'work/' + name, trees[name])
+    done = nested('done')
+    sibling = done.parent / 'other'
+    git('worktree', 'add', '-b', 'codex/done', done)
+    git('worktree', 'add', '-b', 'codex/sibling', sibling)
+    link = nested('link')
+    git('worktree', 'add', '-b', 'codex/link', link)
+    link.parent.rename(out / 'moved')
+    link.parent.symlink_to(out / 'moved')
     cache = trees['done'] / '__pycache__'
     cache.mkdir(); (cache / 'module.pyc').write_bytes(b'bytecode')
     (trees['unique'] / 'feature').write_text('unique committed work\n')
     git('add', '.', cwd=trees['unique']); git('commit', '-m', 'Unique work', cwd=trees['unique'])
+    git('worktree', 'add', '--detach', nested('unique'), 'work/unique')
     (trees['dirty'] / 'README').write_text('uncommitted changes\n')
     (trees['untracked'] / 'notes').write_text('untracked work\n')
     (trees['ignored'] / 'valuable.bin').write_bytes(b'preserve ignored data')
@@ -69,21 +82,31 @@ def main():
     child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], cwd=trees['active'])
     cases = []
     try:
+        # Only Git's per-worktree HEAD is recent after reusing an idle checkout.
+        for path in [done, *done.rglob('*')]:
+            os.utime(path, (0, 0))
         tool.RECENT_OK = False
         rows = tool.worktree_plan(main_tree, root)['worktrees']
-        assert any('six hours' in reason for row in rows if row['path'] == str(trees['done']) for reason in row['reasons'])
+        for path in (trees['done'], done):
+            assert any('six hours' in reason for row in rows if row['path'] == str(path) for reason in row['reasons'])
         cases.append('recent worktree protected')
         tool.RECENT_OK = True
         plan = tool.clean_worktrees(main_tree, root, report=out / 'dry-run.json')
-        by_name = {Path(row['path']).name: row for row in plan['worktrees']}
-        assert [name for name, row in by_name.items() if not row['reasons']] == ['done']
+        by_name = {row['name']: row for row in plan['worktrees']}
+        assert {name for name, row in by_name.items() if not row['reasons']} == {'done', 'codex/done'}
+        assert not plan['unlink_from_chat']
+        assert 'not merged' in str(by_name['codex/unique']['reasons'])
+        assert 'symbolic link' in str(by_name['codex/link']['reasons'])
+        assert 'visible processes' in str(by_name['codex/active']['reasons'])
+        assert 'unfinished queue' in str(by_name['codex/queued']['reasons'])
+        assert 'record.json' in str(by_name['codex/referenced']['reasons'])
         assert all(path.exists() for path in trees.values())
         cases.append('dry run preserves all files and protects unique, dirty, ignored, referenced, queued, locked and active work')
         previous_cwd = Path.cwd()
         try:
-            os.chdir(trees['done'])
+            os.chdir(done)
             current = tool.worktree_plan(main_tree, root)
-            assert next(r for r in current['worktrees'] if r['path'] == str(trees['done']))['reasons']
+            assert next(r for r in current['worktrees'] if r['path'] == str(done))['reasons']
         finally:
             os.chdir(previous_cwd)
         cases.append('caller current worktree protected even with cleaner in another checkout')
@@ -92,21 +115,35 @@ def main():
         cases.append('assume-unchanged and skip-worktree cannot hide unique data')
         original_plan = tool.worktree_plan
         original_queue = (queue / 'state.json').read_text()
-        def late_reference(*args, **kwargs):
+        def late_use(*args, **kwargs):
             value = original_plan(*args, **kwargs)
+            git('switch', '-c', 'codex/reused', cwd=done)
             state = json.loads(original_queue)
             state['jobs'].append({'id': 'late-job', 'state': 'queued', 'options': {'host_tree': str(trees['done'])}})
             (queue / 'state.json').write_text(json.dumps(state))
             return value
         try:
-            tool.worktree_plan = late_reference
-            late = tool.clean_worktrees(main_tree, root, apply=True)
-            assert not late['removed'] and trees['done'].exists()
+            tool.worktree_plan = late_use
+            late = tool.clean_worktrees(main_tree, root, names=['done', str(done)], apply=True)
+            assert not late['removed'] and trees['done'].exists() and done.exists()
+            assert any('branch changed' in str(r['reasons']) for r in late['worktrees'])
         finally:
             tool.worktree_plan = original_plan
             (queue / 'state.json').write_text(original_queue)
-        cases.append('queue reference created after planning prevents removal')
+        cases.append('a new queue reference or branch at the same commit prevents removal after planning')
         refs = git('for-each-ref', '--format=%(refname) %(objectname)')
+        for options in ({'names': ['sunstoneos']}, {'report': done / 'report.json'}):
+            try:
+                tool.clean_worktrees(main_tree, root, apply=True, **options)
+            except SystemExit:
+                pass
+            else:
+                raise AssertionError(options)
+        result = tool.clean_worktrees(main_tree, root, names=['codex/done'], apply=True, report=out / 'nested.json')
+        assert result['removed'] == [str(done)] == json.loads((out / 'nested.json').read_text())['unlink_from_chat']
+        assert not done.exists() and trees['done'].exists() and sibling.exists()
+        assert link.exists() and nested('unique').exists()
+        cases.append('named Codex cleanup retains siblings and lists only removed checkouts to unlink')
         result = tool.clean_worktrees(main_tree, root, apply=True, report=out / 'applied.json')
         assert result['removed'] == [str(trees['done'])]
         assert not trees['done'].exists()

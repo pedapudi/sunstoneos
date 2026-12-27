@@ -3,11 +3,12 @@
 
 Generated-file modes delete only under the build cache, trash and session scratch
 directories. Worktree mode uses Git to remove clean, merged, unused checkouts
-under ~/git/sunstoneos-worktrees and preserves every branch. Evidence directories go only
-through the evidence mode, which keeps every directory that a committed file or a kept evidence
-directory names. Refuses sources, host toolchains, checkpoints, inputs,
-queue databases and tokens, and any build directory that an evidence record or
-board-queue entry names, because runners verify those files by hash.
+under ~/git/sunstoneos-worktrees/NAME and ~/.codex/worktrees/NAME/sunstoneos.
+Git keeps every branch. Only evidence mode removes evidence directories.
+It keeps every directory that a committed file or a kept evidence directory
+names. The tool protects sources, host toolchains, checkpoints, inputs,
+queue databases and tokens. Runners verify files by hash, so it also keeps
+build directories that evidence records or board queue entries name.
 
   clean-generated.py trash                     # discard trash except linked worktrees
   clean-generated.py build NAME [NAME...]      # named build directories
@@ -15,13 +16,14 @@ board-queue entry names, because runners verify those files by hash.
   clean-generated.py path PATH [PATH...]       # files or directories under an allowed root
   clean-generated.py slim-gates                # build products of the passing steps of gate directories (slim_gate)
   clean-generated.py evidence DAYS             # uncited evidence directories untouched for DAYS (cited_evidence)
-  clean-generated.py worktrees [NAME...]       # merged, clean, unused checkouts; branches are kept
-Refuses anything changed within the last 6 hours; --recent overrides this only
-for generated-file modes. Worktree cleanup always protects recent work.
+  clean-generated.py worktrees                 # list all eligible checkouts
+  clean-generated.py worktrees NAME codex/NAME # select flat and nested checkouts by name or full path
+Worktree cleanup protects checkouts changed within the last 6 hours.
+Only generated-file modes accept --recent to override this limit.
 For build, stale-builds, path, trash and evidence, the estimated footprint counts
 allocated file blocks once across targets. Hard links outside the targets can
 keep those blocks allocated after deletion.
-Add --apply to delete; without it the tool only reports what it would delete."""
+By default the tool reports what it would delete. Add --apply to delete."""
 import argparse
 import functools
 import json
@@ -37,6 +39,7 @@ import time
 from pathlib import Path
 
 CACHE = Path.home() / ".cache/sunstoneos"
+CODEX_WORKTREES = Path.home() / ".codex/worktrees"
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 import land
@@ -59,16 +62,22 @@ def worktree_git(repository, *arguments):
                           capture_output=True, text=True, check=True).stdout
 
 
+def worktree_path(path, root):
+    """Map a file to its checkout. Other repositories can share a Codex directory."""
+    for parent, leaf in ((root, ''), (CODEX_WORKTREES, 'sunstoneos')):
+        if path != parent and path.is_relative_to(parent):
+            tree = parent / path.relative_to(parent).parts[0] / leaf
+            if path.is_relative_to(tree):
+                return tree
+
+
 def worktree_users(root):
     """Visible same-user cwd, arguments and open files beneath the worktree root."""
     users = {}
     def remember(value, pid):
-        try:
-            relative = Path(value.removesuffix(' (deleted)')).relative_to(root)
-        except ValueError:
-            return
-        if relative.parts:
-            users.setdefault(relative.parts[0], set()).add(pid)
+        tree = worktree_path(Path(value.removesuffix(' (deleted)')), root)
+        if tree:
+            users.setdefault(tree, set()).add(pid)
     for proc in Path('/proc').iterdir():
         if not proc.name.isdigit():
             continue
@@ -103,12 +112,9 @@ def worktree_references(repository, root):
             for item in value:
                 visit(item, source)
         elif isinstance(value, str) and value.startswith('/'):
-            try:
-                relative = Path(value).relative_to(root)
-            except ValueError:
-                return
-            if relative.parts:
-                references.setdefault(relative.parts[0], set()).add(source)
+            tree = worktree_path(Path(value), root)
+            if tree:
+                references.setdefault(tree, set()).add(source)
     evidence = Path(repository) / 'docs/evidence'
     for path in sorted(evidence.rglob('*')) if evidence.exists() else []:
         if path.suffix not in ('.json', '.jsonl') or not path.is_file():
@@ -140,8 +146,17 @@ def worktree_dirty(path):
     return None
 
 
-def worktree_plan(repository=ROOT, root=None, base=land.BRANCH):
-    root = Path(root or Path.home() / 'git/sunstoneos-worktrees').resolve()
+def worktree_recent(path):
+    if RECENT_OK:
+        return False
+    # Switching to a fresh branch at the same commit can leave every checkout file untouched.
+    head = Path(worktree_git(path, 'rev-parse', '--absolute-git-dir').strip()) / 'HEAD'
+    cutoff = time.time() - RECENT_HOURS * 3600
+    return head.stat().st_mtime > cutoff or newest(path) > cutoff
+
+
+def worktree_plan(repository=ROOT, root=None, base=land.BRANCH, names=()):
+    root = Path(root or land.MAIN_WORKTREE.parent).absolute()
     raw = worktree_git(repository, 'worktree', 'list', '--porcelain')
     records = [dict((line.split(' ', 1) + [''])[:2] for line in block.splitlines())
                for block in raw.strip().split('\n\n')]
@@ -153,13 +168,20 @@ def worktree_plan(repository=ROOT, root=None, base=land.BRANCH):
             continue
         path = Path(record['worktree'])
         reasons = []
-        if path.parent != root or path.is_symlink():
-            reasons.append('outside the fixed worktree root')
+        name = None
+        if worktree_path(path, root) != path:
+            reasons.append('outside the fixed worktree roots')
+        else:
+            name = path.name if path.parent == root else 'codex/' + path.parent.name
+        if names and name not in names and str(path) not in names:
+            continue
+        if path.resolve() != path or (path / '.git').is_symlink():
+            reasons.append('worktree uses a symbolic link')
         if path == Path(repository).resolve() or record.get('branch') in ('refs/heads/' + land.BRANCH,):
             reasons.append('principal or current worktree')
         if 'locked' in record or 'prunable' in record:
             reasons.append('locked or stale registration')
-        row = {'path': str(path), 'head': record.get('HEAD'), 'branch': record.get('branch'),
+        row = {'name': name, 'path': str(path), 'head': record.get('HEAD'), 'branch': record.get('branch'),
                'reasons': reasons, 'bytes': 0}
         if reasons or not path.is_dir():
             if not path.is_dir():
@@ -172,25 +194,26 @@ def worktree_plan(repository=ROOT, root=None, base=land.BRANCH):
         if subprocess.run(['git', '-C', str(repository), 'merge-base', '--is-ancestor', record['HEAD'], target],
                           capture_output=True).returncode:
             reasons.append('commit is not merged into ' + base)
-        if path.name in users:
-            reasons.append('used by visible processes ' + ','.join(map(str, sorted(users[path.name]))))
-        if path.name in references:
-            reasons.append('referenced by ' + '; '.join(sorted(references[path.name])))
-        if not RECENT_OK and time.time() - newest(path) < RECENT_HOURS * 3600:
+        if path in users:
+            reasons.append('used by visible processes ' + ','.join(map(str, sorted(users[path]))))
+        if path in references:
+            reasons.append('referenced by ' + '; '.join(sorted(references[path])))
+        if worktree_recent(path):
             reasons.append('changed within the last six hours')
         if not reasons:
             row['bytes'] = sum(p.lstat().st_blocks * 512 for p in path.rglob('*') if p.is_file() and not p.is_symlink())
         result.append(row)
-    return {'base': target, 'worktree_root': str(root), 'worktrees': result}
+    return {'base': target, 'worktree_root': str(root), 'codex_worktree_root': str(CODEX_WORKTREES), 'worktrees': result}
 
 
 def clean_worktrees(repository=ROOT, root=None, names=(), apply=False, report=None):
-    plan = worktree_plan(repository, root)
-    if report and Path(report).resolve().is_relative_to(Path(plan['worktree_root'])):
-        raise SystemExit('The cleanup report must be outside the worktree root')
     chosen = set(names)
-    rows = [r for r in plan['worktrees'] if not chosen or r['path'] in chosen or Path(r['path']).name in chosen]
-    matched = {n for n in chosen if any(n in (r['path'], Path(r['path']).name) for r in rows)}
+    plan = worktree_plan(repository, root, names=chosen)
+    root = Path(plan['worktree_root'])
+    if report and any(Path(report).resolve().is_relative_to(parent) for parent in (root, CODEX_WORKTREES)):
+        raise SystemExit('The cleanup report must be outside the worktree roots')
+    rows = plan['worktrees']
+    matched = {item for row in rows for item in (row['path'], row['name'])}
     if chosen - matched:
         raise SystemExit('Unknown worktree: ' + ', '.join(sorted(chosen - matched)))
     removed = []
@@ -200,24 +223,29 @@ def clean_worktrees(repository=ROOT, root=None, names=(), apply=False, report=No
         # Recheck just before Git removes it. Git's own dirty/locked checks also
         # remain active: never pass --force, and never delete the branch.
         path = Path(row['path'])
-        users = worktree_users(Path(plan['worktree_root']))
-        references = worktree_references(repository, Path(plan['worktree_root']))
-        dirty = worktree_dirty(path)
-        if path.is_symlink() or path.parent != Path(plan['worktree_root']):
+        users = worktree_users(root)
+        references = worktree_references(repository, root)
+        if worktree_path(path, root) != path or path.resolve() != path or (path / '.git').is_symlink():
             row['reasons'] = ['worktree path changed during cleanup']
             continue
-        if dirty or path.name in users or worktree_git(path, 'rev-parse', 'HEAD').strip() != row['head']:
-            row['reasons'] = [dirty or ('process started during inspection' if path.name in users else 'HEAD changed during cleanup')]
+        dirty = worktree_dirty(path)
+        if dirty or path in users:
+            row['reasons'] = [dirty or 'process started during inspection']
             continue
-        if path.name in references:
+        head = worktree_git(path, 'rev-parse', 'HEAD', '--symbolic-full-name', 'HEAD').splitlines()
+        if head != [row['head'], row['branch'] or 'HEAD']:
+            row['reasons'] = ['commit or branch changed during cleanup']
+            continue
+        if path in references:
             row['reasons'] = ['reference added during inspection']
             continue
-        if not RECENT_OK and time.time() - newest(path) < RECENT_HOURS * 3600:
+        if worktree_recent(path):
             row['reasons'] = ['worktree changed during inspection']
             continue
         worktree_git(repository, 'worktree', 'remove', '--', row['path'])
         removed.append(row['path'])
     plan['removed'] = removed
+    plan['unlink_from_chat'] = [path for path in removed if Path(path).is_relative_to(CODEX_WORKTREES)]
     eligible = [r for r in rows if not r['reasons']]
     if report:
         Path(report).parent.mkdir(parents=True, exist_ok=True)
@@ -225,8 +253,10 @@ def clean_worktrees(repository=ROOT, root=None, names=(), apply=False, report=No
     print('%s %d merged, clean, inactive worktrees (%0.2f GiB); %d protected.' % (
         'Removed' if apply else 'Would remove', len(removed) if apply else len(eligible),
         sum(r['bytes'] for r in eligible) / 2**30, len(rows) - len(eligible)))
-    for row in sorted(eligible, key=lambda r: r['bytes'], reverse=True)[:10]:
-        print('  %s (%0.1f MiB)' % (row['path'], row['bytes'] / 2**20))
+    for row in sorted(eligible, key=lambda r: r['bytes'], reverse=True):
+        print('  %s  %s (%0.1f MiB)' % (row['name'], row['path'], row['bytes'] / 2**20))
+    for path in plan['unlink_from_chat']:
+        print('Unlink from chat if attached  ' + path)
     return plan
 
 

@@ -234,8 +234,12 @@ in a design or status document.
 - Never use `rm`. Move discarded files into
   `~/.cache/sunstoneos/trash/<descriptive-name>/`, or delete generated files
   with `tools/clean-generated.py`.
-  Its `worktrees` mode reports merged, clean, unused checkouts by default;
-  `--apply` removes only eligible worktrees through Git and keeps their branches.
+- Reuse an idle, clean worktree on a fresh branch once its previous work
+  has merged. To retire one, preview `tools/clean-generated.py worktrees NAME`
+  for `~/git/sunstoneos-worktrees/NAME` or use `codex/NAME` for
+  `~/.codex/worktrees/NAME/sunstoneos`. Omit names to preview all.
+  Add `--apply` to remove eligible checkouts through Git. Keep their
+  branches and unlink the reported paths from chat if attached.
 - Work on your own branch and preserve other workers' changes. Never pipe
   `git merge`; before committing, check for unmerged paths and conflict markers.
   Never use bare `git stash`; set work aside in a temporary commit.
