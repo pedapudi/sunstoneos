@@ -769,6 +769,27 @@ def default_gate(root):
     land = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(land)
     tree = root / 'tree'
+    # Only the first item is read before the field check fails, so the fixture
+    # needs neither the referenced firmware nor its consumers.
+    manifest = 'docs/vendor-firmware/sources.json'
+    for name in (manifest, 'docs/vendor-firmware/README.md', 'docs/hardware/a733-facts.json'):
+        assert not land.docs_only([name]), name
+    for name in ('checks/vendor-firmware-sources.py', 'checks/harness.py', 'tools/fetch-vendor-firmware.py'):
+        (tree / name).parent.mkdir(parents=True, exist_ok=True)
+        (tree / name).write_bytes((ROOT / name).read_bytes())
+    data = json.loads((ROOT / manifest).read_text())
+    del data['items'][0]['sha256']
+    (tree / manifest).parent.mkdir(parents=True)
+    (tree / manifest).write_text(json.dumps(data))
+    noop = [sys.executable, '-c', 'pass']
+    try:
+        land.verify(types.SimpleNamespace(evidence_command=noop, links_command=noop), tree,
+                    'docs', None, None, [manifest], 'docs', [])
+    except land.Refused as error:
+        assert 'sha256 must be str' in str(error), error
+    else:
+        raise AssertionError('the landing accepted a firmware item with no hash')
+    passed('a documentation landing validates firmware inputs offline')
     assert land.gate_argv(types.SimpleNamespace(gate_command=None), tree) == [sys.executable, str(tree / 'tools/integration-gate.py')]
     assert land.gate_argv(types.SimpleNamespace(gate_command=['gate.py']), tree) == ['gate.py']
     for name in ('tools/land.py', 'tools/full-gate.py'):

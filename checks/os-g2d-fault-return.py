@@ -43,6 +43,7 @@ from unicorn.arm64_const import (UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_
                                  UC_ARM64_REG_X1, UC_ARM64_REG_X2)
 from harness import machine as harness_machine, flat_members, Image, hook_addresses, save, skip_crumbs, map_segments
 
+CHECK_INPUTS = ('apps/os/device-owner.c',)
 GATE_RUNS = [['--image', '{elf:ret-g2d}', '--output', '{output}']]
 UNIT = '/apps/os/g2d.c'
 DE_SYS_LEASE = 0x5eed                                 # the DE_SYS users' lease token id, any nonzero

@@ -4,7 +4,7 @@ The coordinator uses `tools/land.py` to integrate a worker branch into `main`.
 Workers commit in their own worktrees and hand off without pushing. The tool
 merges `main` into the branch, runs the checks required by the changed paths,
 fast-forwards `main` and pushes to `origin`. [Documentation changes](#checks-by-risk)
-run two quick checks. Code changes reuse passing integration-gate records where
+run local checks. Code changes reuse passing integration-gate records where
 valid and run the remaining affected checks. Pass `--full-gate` to launch the
 full suite on the new `main` tip after a code landing.
 
@@ -34,8 +34,11 @@ code tier.
 - **Documentation only.** Changes confined to `docs/**`, `README.md`,
   `AGENTS.md` and `.agents/skills/*/SKILL.md` run `tools/evidence.py validate`
   and `checks/docs-links.py` directly in the worker worktree and record gate
-  label `docs-only`. Other Markdown files can be build inputs and take the code
-  path.
+  label `docs-only`. Changes to the firmware manifest or its table in
+  `docs/vendor-firmware/{sources.json,README.md}` also run
+  `checks/vendor-firmware-sources.py --offline`. Changes to
+  `docs/hardware/a733-facts.json` also run `checks/hw-facts.py`.
+  Other Markdown files can be build inputs and take the code path.
 - **Code or build changes.** The tool checks out the merged commit in a shared
   detached worktree (`~/.cache/sunstoneos/land-integration`) so the worker
   checkout cannot shift under the checks. It runs `checks/docs-links.py` first
@@ -94,7 +97,9 @@ usable for reuse only when all four conditions hold.
 
 Because every landed commit on `main` passed the gate, a usable record stands
 for a pass of every check and the OS baseline (`sup`) on that recorded tree.
-The OS baseline's inputs are every path outside the documentation-only set.
+The OS baseline covers every path outside the documentation-only set.
+For reuse, the firmware manifest, its table and the hardware facts count as
+inputs even though they live under `docs/`.
 
 At landing, `land.py` scans at most the 50 newest gate outputs, keeps usable
 records, drops any record whose changed-path set against the merged tip is a

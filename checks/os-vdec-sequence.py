@@ -15,6 +15,8 @@ from unicorn.arm64_const import (UC_ARM64_REG_PC, UC_ARM64_REG_X0, UC_ARM64_REG_
 
 from harness import Image, hook_addresses
 
+CHECK_INPUTS = ('apps/os/video_decode_h264.c', 'apps/os/video_decode_hevc.c', 'apps/vdec-check/return-check.c',
+                'drivers/video/a733_video_h264.c', 'drivers/video/a733_video_hevc.c', 'drivers/video/hevc')
 GATE_RUNS = [['--h264', '{elf:ret-h264-decode}', '--hevc', '{elf:ret-hevc-decode}']]
 CACHE = Path.home()/'.cache/sunstoneos/evidence'
 IN, OUT, ARENA = 0x90000000, 0x90200000, 0x90400000
