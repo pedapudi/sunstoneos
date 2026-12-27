@@ -177,7 +177,7 @@ static struct {
 } inventory;
 
 /* The host owner keeps the first power refusal on each direct port even after the child slot disappears.
- * Once it publishes the inventory, the launcher can read it while the host continues enumerating. */
+ * Once it publishes the inventory, the diagnostic can read it while the host continues enumerating. */
 void os_usb_power_refused(unsigned port,uint8_t max_power);
 void os_usb_power_refused(unsigned port,uint8_t max_power)
 {

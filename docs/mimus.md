@@ -6,7 +6,9 @@ Pass `-DSUNSTONE_A733_OS=ON -DSUNSTONE_APPLICATION=mimus` to build `sunstone-a73
 
 ## Engine and model
 
-[The optional source record](../apps/mimus/source.json) pins Mimus application revision `4999f1032`. Inside that checkout, `sunstoneos/apps/mimus/source.json` pins engine revision `1f06a285f`. At configure time, CMake verifies that `firmware/` and `host/` match the pinned engine tree with no uncommitted changes. The native application also links cJSON 1.7.19 through `MIMUS_CJSON_DIR`.
+[The optional source record](../apps/mimus/source.json) pins local Mimus application revision `f53498a18` on `codex/review26-keyboard`. The keyboard reader wakes on either a Bluetooth event or a local command.
+
+Inside that checkout, `sunstoneos/apps/mimus/source.json` pins engine revision `1f06a285f`. At configure time, CMake verifies that `firmware/` and `host/` match the pinned engine tree with no uncommitted changes. The native application also links cJSON 1.7.19 through `MIMUS_CJSON_DIR`.
 
 Mimus runs the P4 all-int8 reference speech model and its punctuation overlay. Its preparation tool updates the Orange Pi target metadata and hash references while keeping the model weights byte-identical. At runtime, the application reads `/input/base.mimus` and `/input/overlay.mimus` through the OS file service and verifies tensor cyclic redundancy checks (CRCs) on load.
 
