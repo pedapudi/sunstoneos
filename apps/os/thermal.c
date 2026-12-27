@@ -662,7 +662,7 @@ static int step(void)
     }
     int result = sample_sensors(0);
     if (result < 0 || thermal.critical_close) return result;
-    if (!rearm()) return fault();
+    if (!THS_CHECK(THS_STAGE_ACTIVE, rearm())) return fault();
     /* Snapshot the cached policy at its own 125 ms deadline, including passes with no THS read. */
     record_reading(a733_smp_counter() / 24, a733_thermal_policy_level(&thermal.policy));
     /* After the thermal step so CRITICAL stops the OS first. A CPU clock fault stays with apps/os/cpu.c. */

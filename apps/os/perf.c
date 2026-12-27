@@ -261,8 +261,8 @@ static enum a733_perf_status act(void *v,enum a733_perf_action a,enum a733_perf_
         default:
             /* The bootstrap answers within its bounded retune; past the
              * deadline the NPU's state is not known. */
-            if(now(&perf,&t) && t<deadline)return A733_PERF_PENDING;
-            return failed_at(FAIL_NPU_LATE);
+            if(!now(&perf,&t))return failed_at(FAIL_TIME);
+            return t<deadline ? A733_PERF_PENDING : failed_at(FAIL_NPU_LATE);
         }
     case A733_PERF_RELEASE:return A733_PERF_DONE; /* The stopped NPU stays stopped. */
 #endif
@@ -307,15 +307,21 @@ static void publish(int terminal)
     put(0,words[0]);put(1,words[1]);put(2,words[2]);
     atomic_store_explicit(&report_sequence,s+1u,memory_order_release);
 }
-/* The CPU clock owner records a device fault and stops stepping. USB0
- * can still be live. Close the slot even to a sender that copied an idle
+/* USB0 can still be live. Close the slot even to a sender that copied an idle
  * report before the fault. An earlier post must never count as completed. */
 static int terminal_fault(void)
 {
     atomic_store_explicit(&mailbox,MAILBOX_CLOSED,memory_order_release);
     perf.engine.record.read_ok=0;perf.engine.record.mode=A733_PERF_UNKNOWN;
     perf.engine.record.result=A733_PERF_RESULT_STOPPED;perf.engine.record.reason=A733_PERF_STEP_FAILED;
-    publish(1);return -1;
+    publish(1);
+    /* The GPU and NPU workers own separate supplies. A failed direct
+     * snapshot, CPU action or shared provider still stops the CPU owner. */
+    if((perf.fail_point==FAIL_GPU || perf.fail_point==FAIL_NPU || perf.fail_point==FAIL_NPU_LATE) &&
+       !perf.cpu_pending && !perf.requested && !perf.rail.id &&
+       a733_power_authority_admits(&providers.shared.rails.authority,A733_POWER_PMIC_TRANSFER))
+        return OS_PERF_ACCEL_FAULT;
+    return OS_PERF_CLOCK_FAULT;
 }
 static unsigned cpu_owned(void)
 {

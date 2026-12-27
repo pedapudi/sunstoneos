@@ -163,12 +163,13 @@ uint32_t a733_mmio_read32(uintptr_t a)
 }
 /* Before the first GPU open, readback uses CCU and PMIC. Afterwards the
  * GPU owns DCDC4 exclusively and provides its own readback. */
-static unsigned gpu_epoch,holds,releases,held;
+static unsigned gpu_epoch,holds,releases,held,gpu_read_stuck;
 uint64_t os_gpu_perf_epoch(void){return gpu_epoch;}
 int os_gpu_perf_owner(void){return gpu_epoch!=0;}
 int os_gpu_perf_ready(void){return gpu_epoch!=0;}
 enum a733_perf_status os_gpu_perf_action(enum a733_perf_action a,uint32_t v,uint64_t d,int start,struct a733_perf_point *p)
 {
+    if(gpu_read_stuck && a==A733_PERF_READ)return m.now<d ? A733_PERF_PENDING : A733_PERF_FAILED;
     assert(gpu_epoch && start && d>m.now);
     switch(a){
     case A733_PERF_READ:
@@ -509,18 +510,28 @@ int main(int argc,char **argv)
             (words[failure]>>3&1u)==(failure==2 || failure==3) && (failure<2 || ((words[failure]>>4&31u)==1u && !(words[failure]>>28&3u))));
         perf=saved_perf;m=saved_m;atomic_store(&mailbox,0);publish(0);++cases;
     }
+    /* A worker timeout closes the command slot but leaves CPU cooling available. */
 #ifdef PERF_MODEL_NPU
-    /* An unanswered retune is unknown, even if the bootstrap did not
-     * publish its own failure. The CPU clock owner stops advancing. */
     r=usb(OS_PERF_READ,0,0);r=wait(r.number,100);assert(r.read_ok==0x1f);
     m.retune_stuck=1;
     r=usb(OS_PERF_SWITCH,0x100|16u,boot.epoch);assert(r.answer==OS_PERF_ANSWER_ACCEPTED);
-    int terminal=0;
-    for(unsigned i=0;i<100 && !terminal;++i)terminal=tick()<0;
-    r=usb(OS_PERF_REPORT,0,0);
-    assert(terminal && perf.failed && r.reason==A733_PERF_STEP_FAILED && m.npu_stopped);
-    ++cases;
+#else
+    gpu_epoch=1;gpu_read_stuck=1;
+    r=usb(OS_PERF_READ,0,0);assert(r.answer==OS_PERF_ANSWER_ACCEPTED);
 #endif
+    int terminal=0;
+    for(unsigned i=0;i<200 && terminal>=0;++i)terminal=tick();
+    r=usb(OS_PERF_REPORT,0,0);
+    assert(terminal==OS_PERF_ACCEL_FAULT && perf.failed && !m.leases && !m.outstanding && !m.active);
+    assert(r.state && !r.read_ok && r.reason==A733_PERF_STEP_FAILED && r.completed!=r.accepted);
+    assert(usb(OS_PERF_SWITCH,0x201,boot.epoch).answer==OS_PERF_ANSWER_BUSY);
+    assert(usb(OS_PERF_READ,0,0).answer==OS_PERF_ANSWER_BUSY);
+#ifdef PERF_MODEL_NPU
+    assert(m.npu_stopped && perf.fail_point==FAIL_NPU_LATE);
+#else
+    assert(perf.fail_point==FAIL_GPU);
+#endif
+    ++cases;
     printf("{\"cases\":%u,\"boot_ticks\":%u,\"requests\":%u,\"busy_answers\":%u,\"snapshots\":%u,\"words\":[%u,%u,%u,%u,%u]}\n",
         cases,boot_ticks,m.requests,m.busy_answers,m.snapshots,words[0],words[1],words[2],words[3],words[4]);
     puts("PASS OS performance-mode owner: boot switch, USB0 answers and numbers, NPU hold, driver attribution, refusals and the report");

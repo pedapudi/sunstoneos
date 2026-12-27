@@ -44,10 +44,12 @@ struct a733_cpu_clock;
 struct a733_thermal_policy;
 /* Thermal task, in os_cpu_clock_step after each driver burst, with that
  * burst's result: one bounded service step. Returns 1 once the boot switch
- * has finished, 0 before, and -1 after publishing a terminal failure. The
- * caller records the clock fault and stops stepping on -1. Ownership stays retained. */
+ * has finished, 0 before. A negative result closes the command slot for
+ * this boot. Only an isolated accelerator fault leaves CPU cooling and
+ * clock close available. */
+enum { OS_PERF_ACCEL_FAULT = -2, OS_PERF_CLOCK_FAULT = -1 };
 int os_perf_step(struct a733_cpu_clock *, const struct a733_thermal_policy *, int burst);
-/* The failure record's value word after os_perf_step returned -1 (apps/os/cpu.c): bit 31 set, 2:0 the burst's driver
+/* The failure record's value word after os_perf_step failed (apps/os/cpu.c): bit 31 set, 2:0 the burst's driver
  * result, 3 the service's failed flag, 8:4 the engine's retained blocks, 11:9 its failed block (5 none), 13:12 the
  * snapshot's request stage, 15:14 the service phase (boot wait, boot read, boot switch, serve), 17:16 the engine phase
  * (idle, apply, release, read), 20:18 the last PMIC answer, 23:21 the last rail ledger answer, 27:24 the statement that
