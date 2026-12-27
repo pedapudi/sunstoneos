@@ -129,9 +129,10 @@ The radio owner task exclusively owns the AIC8800D80. Every default OS image
 links the optional Bluetooth service ([apps/os/bluetooth.c](../../apps/os/bluetooth.c)),
 which starts when an image links `ss_ble` or `ss_bluetooth_classic`, calls
 `ss_bluetooth_declare`, or makes its first Bluetooth API call. Starting
-Bluetooth opens the radio service to upload firmware. If no Wi-Fi network call
-occurred, the radio session stops at firmware start confirmation
-(`os_radio_station_open` in [apps/os/radio.c](../../apps/os/radio.c)).
+Bluetooth opens the radio service to upload firmware. When USB Ethernet owns
+the network, the [radio owner](../../apps/os/board-radio.c) keeps the module
+powered after firmware startup without scanning for Wi-Fi networks. Otherwise
+the owner runs the Wi-Fi stages selected by the radio profile.
 Bluetooth is UART1's sole owner, and GIC `INTID 35` routes to the radio owner's
 core ([apps/os/image-tables.c](../../apps/os/image-tables.c)). Bluetooth
 headsets connect as Hands-Free peers of this service's HFP Audio Gateway
