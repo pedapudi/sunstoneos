@@ -1,6 +1,8 @@
 #include "sunstone_app.h"
 #include "sunstone_slcan.h"
 
+enum { CLOSED, OPEN, UNCERTAIN };
+
 /* Each USB write borrows this slot's tx bytes until the caller takes its
  * result. Other attachments can send and receive during that interval. */
 static int submit(struct ss_slcan *p, uint64_t attachment, uint64_t sequence, unsigned size)
@@ -21,7 +23,7 @@ int ss_slcan_open(struct ss_slcan *p, uint64_t attachment,
     };
     if (!p || !attachment || !sequence || !config || config->data_bitrate) return -1;
     if (p->sequence) return 0;
-    if (p->open) return -1;
+    if (p->state != CLOSED) return -1;
     unsigned speed = 0;
     while (speed < sizeof rates / sizeof *rates && rates[speed] != config->bitrate) ++speed;
     if (speed == sizeof rates / sizeof *rates) return -1;
@@ -30,7 +32,7 @@ int ss_slcan_open(struct ss_slcan *p, uint64_t attachment,
     int result = submit(p, attachment, sequence, sizeof setup);
     if (result == 1) {
         p->attachment = attachment;
-        p->open = 1;
+        p->state = OPEN;
         p->listen_only = !!config->listen_only;
         p->rx_size = 0;
         p->rx_sequence = 0;
@@ -42,10 +44,11 @@ int ss_slcan_close(struct ss_slcan *p, uint64_t sequence)
 {
     if (!p || !sequence || !p->attachment) return -1;
     if (p->sequence) return 0;
+    if (p->state != OPEN) return -1;
     p->tx[0] = 'C';
     p->tx[1] = '\r';
     int result = submit(p, p->attachment, sequence, 2);
-    if (result == 1) p->open = 0;
+    if (result == 1) p->state = CLOSED;
     return result;
 }
 
@@ -54,7 +57,7 @@ int ss_slcan_write(struct ss_slcan *p, const struct ss_can_frame *f, uint64_t se
     static const char hex[] = "0123456789ABCDEF";
     if (!p || !sequence || !ss_can_valid_tx(f, 0)) return -1;
     if (p->sequence) return 0;
-    if (!p->open || p->listen_only) return -1;
+    if (p->state != OPEN || p->listen_only) return -1;
     int ext = f->flags & SS_CAN_EXTENDED, remote = f->flags & SS_CAN_RTR;
     unsigned n = 0;
     p->tx[n++] = remote ? (ext ? 'R' : 'r') : (ext ? 'T' : 't');
@@ -79,8 +82,8 @@ int ss_slcan_result(struct ss_slcan *p)
     if (!result) return 0;
     p->sequence = 0;
     if (result == 1 && actual == p->tx_size) return 1;
-    /* A cancelled transfer may have left a partial command at the adapter. */
-    p->open = 0;
+    /* Even the C and CR sent by open can complete a partial frame. */
+    p->state = UNCERTAIN;
     return result == 2 ? 2 : -1;
 }
 

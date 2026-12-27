@@ -59,7 +59,12 @@ Pass an absolute microsecond deadline (`ss_counter_ticks() / 24`, or `UINT64_MAX
 
 [Select each serial attachment](usb-serial.md#addressing-serial-functions), configure its line parameters, and dedicate a zero-initialized `struct ss_slcan` per attachment. Use strictly increasing write sequence numbers across all ports, drain each borrowed serial buffer via `ss_slcan_read` before releasing it, and parse adapter replies separately because USB write completion confirms delivery only to the serial link. Adapters must support requested commands such as `L` for listen-only mode.
 
-After any USB unplug, discard the old session (collecting outstanding SLCAN write results before clearing its slot) and open the replacement using its new attachment number.
+Collect every outstanding write result, even after unplug. A short, failed
+or cancelled write blocks further commands on that slot. The adapter may
+still hold a partial frame that even a carriage return could transmit.
+Reset its command parser before clearing the slot or using another slot
+for the same adapter. A new USB attachment number alone cannot confirm
+that reset. Open a replacement adapter with its own attachment number.
 
 ## Protocol sources
 
