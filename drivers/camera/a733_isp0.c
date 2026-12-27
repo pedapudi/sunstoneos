@@ -36,7 +36,8 @@ int a733_isp0_parameters(struct a733_isp0 *isp,void *load,size_t ln,void *save_l
  patch(p,0x120,0x3fff3fff,isp->width|(isp->height<<16));
  patch(p,0x124,0x3fff3fff,isp->width|(isp->height<<16));
  patch(p,0x128,0x1fff1fff,0);
- patch(p,0x198,0x1f0,12u<<4); /* Channel0 input_bit=RAW_12. */
+ /* sunxi_isp_set_load_ddr sets the channel's input_bit to the sample depth. */
+ patch(p,0x198,0x1f0,isp->input_bits<<4);
  /* Source module0/module1 disable-all setters. No 3A, WB, lens, gamma,
   * CEM, temporal history or auxiliary image addressing is enabled. */
  put(p+0x130,0);put(p+0x134,0);
@@ -71,7 +72,7 @@ static const struct step prepare[]={
  {CCU+8,0x00011000,0x00011000,0}, /* ISP0 bridge channel 0 both ways. */
  {TOP,0x0011110d,0x00011009,0}, /* TOP, ISP bridge and channel0; SRAM awake. */
  {TOP+0x30,15,0,0},{TOP+0xa0,15,0,0}, /* ISP0 CH0 -> VIPP0. */
- {TOP+8,0x073f00ff,0x062c0008,0}, /* COMBO, RAW12, ISPFE Bayer mode12, delay8. */
+ {TOP+8,0x073f00ff,0x060c0008,0}, /* COMBO, ISPFE Bayer mode 12, delay 8. */
  {TOP+0x20,UINT32_MAX,0,0},
  {TOP+0x24,UINT32_MAX,A733_ISP0_INPUT,4},
  {TOP+0x28,0x1fff1fff,0,0},
@@ -93,6 +94,9 @@ static struct step prepared(const struct a733_isp0 *s)
  if(i<PREPARE){
   struct step p=prepare[i];
   if(p.kind==4)p.value=(uint32_t)(s->spans[p.value].iova>>2);
+  /* Both depths use Bayer mode 12 and two bytes per sample. Only
+   * PTN_GEN_DATA_WIDTH changes (vin_video.c, manual 16.1.9.3). */
+  if(p.address==TOP+8)p.value|=(s->input_bits==10?1u:2u)<<20;
   if(p.address==TOP+0x20)p.value=2u*s->plane_bytes;
   if(p.address==TOP+0x28)p.value=s->width|(s->height<<16);
   return p;
@@ -115,15 +119,16 @@ static int write32(struct a733_isp0 *s,uintptr_t a,uint32_t v)
 static struct a733_iommu_span span(uint32_t bytes,unsigned access)
 {return (struct a733_iommu_span){.bytes=(bytes+4095u)&~4095u,.access=access};}
 int a733_isp0_init(struct a733_isp0 *s,const struct a733_isp0_ops *ops,void *ctx,uint64_t deadline,
-                   uint32_t width,uint32_t height)
+                   uint32_t width,uint32_t height,uint32_t input_bits)
 {
  if(!s||s->initialized||!ops||!ops->now||!ops->read||!deadline)return 0;
+ if(input_bits!=10&&input_bits!=12)return 0;
  /* sunxi_isp.c ISP0 normal input bounds. Unity NV16 uses the width
   * as a 16-byte aligned DMA stride. BGGR tiles are two rows high. */
  if(width<192||width>4224||(width&15)||height<128||height>4224||(height&1))return 0;
  const uint32_t plane=width*height,uv=(plane+63u)&~63u;
  *s=(struct a733_isp0){.ops=*ops,.context=ctx,.deadline=deadline,.initialized=1,
-   .width=width,.height=height,.plane_bytes=plane,.uv_offset=uv,.spans={
+   .width=width,.height=height,.input_bits=input_bits,.plane_bytes=plane,.uv_offset=uv,.spans={
     [A733_ISP0_INPUT]=span(2u*plane+64u,A733_IOMMU_READ),
     [A733_ISP0_LOAD]=span(A733_ISP0_LOAD_BYTES,A733_IOMMU_READ),
     [A733_ISP0_SAVE]=span(A733_ISP0_SAVE_BYTES,A733_IOMMU_WRITE),

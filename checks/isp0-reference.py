@@ -88,12 +88,13 @@ static int test_write(void *c,uintptr_t a,uint32_t v){
  mmio[(a-0x05800000)/4]=(a==0x0590002c||a==0x05910030)?0:v;
  return 1;
 }
-static void compare(unsigned w,unsigned h){
+static void compare(unsigned w,unsigned h,unsigned bits){
  cold();
  struct a733_isp0 s={0};
  const struct a733_isp0_ops ops={test_now,test_read,test_write,os_iommu_attach,os_iommu_scan_group};
- assert(!a733_isp0_init(&s,&ops,NULL,10,UINT32_MAX,h));
- assert(a733_isp0_init(&s,&ops,&s,10,w,h));
+ assert(!a733_isp0_init(&s,&ops,NULL,10,UINT32_MAX,h,bits));
+ assert(!a733_isp0_init(&s,&ops,NULL,10,w,h,11));
+ assert(a733_isp0_init(&s,&ops,&s,10,w,h,bits));
  const struct a733_isp0 untested=s;
  mmio[2]=0;
  assert(a733_isp0_entry(&s)==-1&&s.last_address==0x05800008&&!attaches);
@@ -109,7 +110,7 @@ static void compare(unsigned w,unsigned h){
  assert(source_load[0x160/4]==0x1e0c1e1e&&source_load[0x164/4]==0x00240130);
  bsp_isp_set_input_fmt(0,ISP_BGGR);bsp_isp_set_last_blank_cycle(0,5);bsp_isp_set_speed_mode(0,3);
  struct isp_size_settings size={.ob_black={w,h},.ob_valid={w,h},.ob_start={0,0}};
- bsp_isp_set_size(0,&size);bsp_isp_set_ch_input_bit(0,0,12);
+ bsp_isp_set_size(0,&size);bsp_isp_set_ch_input_bit(0,0,bits);
  bsp_isp_module0_disable(0,ISP_MODULE0_EN_ALL);bsp_isp_module_disable(0,ISP_MODULE1_EN_ALL);
  assert(a733_isp0_parameters(&s,actual_load,sizeof(actual_load),actual_save_load,sizeof(actual_save_load),vipp,sizeof(vipp))==1);
  assert(!memcmp(actual_load,source_load,sizeof(actual_load)));
@@ -137,6 +138,7 @@ static void compare(unsigned w,unsigned h){
  int result;
  do result=a733_isp0_poll(&s);while(result==0);
  assert(result==1&&mmio[0x820/4]==2*w*h&&mmio[0x828/4]==size_word);
+ assert(mmio[0x808/4]==(bits==10?0x061c0008u:0x062c0008u));
  bsp_isp_update_table(0,GAMMA_UPDATE|CEM_UPDATE);
  bsp_isp_capture_start(0);
  assert(mmio[CTRL]==regs[0x20/4]);
@@ -200,8 +202,8 @@ static void compare(unsigned w,unsigned h){
  ready=drop_feedback=0;
 }
 int main(void){
- compare(2592,1944);
- compare(640,480);
+ compare(2592,1944,10);
+ compare(640,480,12);
  FILE *f=fopen("load.bin","wb");assert(f);assert(fwrite(actual_load,1,sizeof(actual_load),f)==sizeof(actual_load));assert(!fclose(f));
  f=fopen("save-load.bin","wb");assert(f);assert(fwrite(actual_save_load,1,sizeof(actual_save_load),f)==sizeof(actual_save_load));assert(!fclose(f));
  puts("ISP600 A733 complete load/save-load images match original setters");return 0;

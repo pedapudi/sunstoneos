@@ -22,26 +22,27 @@ def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def reference(raw, output, value_range, ffmpeg=Path('/usr/bin/ffmpeg'), *, width=640, height=480):
+def reference(raw, output, value_range, ffmpeg=Path('/usr/bin/ffmpeg'), *, width=640, height=480, bits=12):
     if not (192 <= width <= 4224 and 128 <= height <= 4224) or width % 16 or height % 2:
         raise ValueError('Invalid ISP0 frame dimensions')
+    if bits not in (10, 12):
+        raise ValueError('ISP0 expects 10 or 12 bits per Bayer sample')
     plane = width * height
     if len(raw) != 2 * plane:
-        raise ValueError(f'BGGR12 input must contain {2 * plane} bytes')
+        raise ValueError(f'BGGR{bits} input must contain {2 * plane} bytes')
     values = array('H', raw)
     if sys.byteorder != 'little':
         values.byteswap()
-    if max(values) > 4095:
-        raise ValueError('BGGR12 containers must have zero upper four bits')
+    if max(values) >= 1 << bits:
+        raise ValueError(f'BGGR{bits} samples exceed the declared bit depth')
     manifest = json.loads((ROOT / 'drivers/camera/isp0-reference-sources.json').read_text())
     if digest(ffmpeg) != manifest['tool']['sha256']:
         raise ValueError('FFmpeg binary differs from the pinned CPU reference')
     output.mkdir(parents=True, exist_ok=False)
     source = output / 'input.bggr16'
-    # FFmpeg interprets sixteen-bit Bayer at full scale. Extend the twelve-bit
-    # samples to sixteen bits without changing their Bayer positions.
+    # FFmpeg interprets sixteen-bit Bayer at full scale.
     for i, value in enumerate(values):
-        values[i] = value << 4
+        values[i] = value << (16 - bits)
     if sys.byteorder != 'little':
         values.byteswap()
     source.write_bytes(values.tobytes())
@@ -65,7 +66,7 @@ def reference(raw, output, value_range, ffmpeg=Path('/usr/bin/ffmpeg'), *, width
     libraries = subprocess.check_output(['ldd', str(ffmpeg)], text=True)
     library_hashes = {word: digest(word) for word in libraries.split()
                       if word.startswith('/') and Path(word).is_file()}
-    report = dict(input_sha256=hashlib.sha256(raw).hexdigest(), reference_sha256=digest(target),
+    report = dict(input_sha256=hashlib.sha256(raw).hexdigest(), input_bits=bits, reference_sha256=digest(target),
                   ffmpeg_sha256=digest(ffmpeg), libraries=library_hashes, command=command,
                   geometry=dict(width=width, height=height, format='NV16', plane_bytes=plane),
                   matrix='BT.601', intermediate='RGB24', value_range=value_range, physical_access=False,
@@ -97,11 +98,13 @@ def main():
     parser.add_argument('--range', dest='value_range', choices=('full', 'limited'), required=True)
     parser.add_argument('--width', type=int, default=640)
     parser.add_argument('--height', type=int, default=480)
+    parser.add_argument('--bits', type=int, choices=(10, 12), default=12,
+                        help='BGGR sample depth in little-endian 16-bit words (default 12)')
     parser.add_argument('--actual', type=Path)
     parser.add_argument('--max-error', type=int, default=0)
     args = parser.parse_args()
     expected, report = reference(args.input.read_bytes(), args.output, args.value_range,
-                                 width=args.width, height=args.height)
+                                 width=args.width, height=args.height, bits=args.bits)
     if args.actual:
         report['comparison'] = compare(expected, args.actual.read_bytes(), args.max_error)
         (args.output / 'comparison.json').write_text(json.dumps(report, indent=2) + '\n')

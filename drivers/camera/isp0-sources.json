@@ -20,6 +20,12 @@
       "url": "https://raw.githubusercontent.com/orangepi-xunlong/linux-orangepi/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/vin/vin-isp/sunxi_isp.c"
     },
     {
+      "path": "/home/sunil/.cache/sunstoneos/sources/camera/bsp/drivers/vin/vin-isp/sunxi_isp.h",
+      "sha256": "4552595370acc34692b6cb016e67a5776d16dde1f6bda9c42bd8ca9b7565e6b3",
+      "url": "https://raw.githubusercontent.com/orangepi-xunlong/linux-orangepi/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/vin/vin-isp/sunxi_isp.h",
+      "section": "enum isp_bit_width"
+    },
+    {
       "path": "/home/sunil/.cache/sunstoneos/sources/camera/bsp/drivers/vin/vin-isp/isp600/isp600_reg_cfg.c",
       "sha256": "74eb4366372f641a84a71363a1edcfc5afdfeb01da7db27fa26ff75a142faa3b",
       "url": "https://raw.githubusercontent.com/orangepi-xunlong/linux-orangepi/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/vin/vin-isp/isp600/isp600_reg_cfg.c"

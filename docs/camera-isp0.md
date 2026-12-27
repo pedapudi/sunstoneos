@@ -8,16 +8,20 @@ processing path. [Camera integration](camera.md)
 
 ## Replay processes one frame from memory
 
-The A733 TOP DDR reader supplies a recorded BGGR12 frame to ISP600
-channel 0. Pass width and height to `a733_isp0_init` before generating
-parameters. Width must be a multiple of 16 from 192 through 4224 and
-height must be even from 128 through 4224. The input uses little-endian
-16-bit containers with a stride of twice the width. Leave 64 zero bytes
-after the payload for prefetch. The NV16 buffer holds two planes with
+The A733 TOP DDR reader supplies a recorded BGGR10 or BGGR12 frame to ISP600
+channel 0. Pass width, height and sample depth (10 or 12) to `a733_isp0_init`
+before generating parameters. Each sample occupies the low bits of a
+little-endian 16-bit word. The stride in bytes is twice the width. Leave 64
+zero bytes after the payload for prefetch. The NV16 buffer holds two planes with
 a stride equal to the width. The second starts at `uv_offset`.
 ISP600 uses the pinned default coefficients with optional
 processing and automatic exposure, focus and white balance disabled.
 VIPP0 runs at unity.
+
+The driver accepts widths divisible by 16 from 192 through 4224 and even
+heights from 128 through 4224, following `sunxi_isp.c` for ISP0. Replay uses
+online mode. The [A733 datasheet](../sources.lock.json) limits online width
+to 3264 pixels (§§3.3.1 and 3.7.1). All four OV5647 modes fit.
 
 The caller must own TOP, ISP0, VIPP0 and DMA0 exclusively and establish
 that no earlier user can still issue memory requests. Open the VI and
@@ -47,7 +51,9 @@ The [parameter check](../checks/isp0-reference.py) compares the generated
 image with setters from the pinned source. The
 [CPU pixel checker](../tools/isp0-pixel-reference.py) uses FFmpeg for Bayer
 interpolation, color conversion and per-plane error reporting against an
-NV16 capture. Pass `--width` and `--height` for sizes other than 640 × 480.
+NV16 capture. Use `--bits 10` for the [OV5647 capture](../apps/camera-capture/main.c)
+exported with `/input/raw10`. The default is 12 bits. Pass `--width` and
+`--height` for sizes other than 640 × 480.
 Set the color range and allowable component error before a
 comparison. The available source leaves ISP600 interpolation and rounding
 unspecified, so the independent comparison cannot establish algorithmic
@@ -73,6 +79,13 @@ distinguish local completion from the conditions needed to return memory.
 | VIPP0 | Parameter load completes on bit 8. Capture disable can wait for a frame boundary ([scaler source](../drivers/camera/sensor-sources.json), `sunxi_scaler.c` lines 904–912). | A one-shot input need not supply another boundary. Load completion alone cannot establish capture shutdown. |
 | Capture DMA0 | After capture done and idle, the driver waits for matching FIFO pointers and matching request and response counts (manual §§16.1.14.3–4, 35–37). | The 11-bit debug counters have unspecified wrap and response timing. Whether their values match at frame end needs hardware verification. |
 | IOMMU | Scan master 1 for TOP, VIPP and output and master 2 for ISP parameters. The [owner](../drivers/iommu/a733_iommu_owner.c) records faults before switching to bypass. | A clean scan cannot establish that all transactions and page walks have finished. Detach requires drained masters. |
+
+The local MBUS resets cover interface logic (manual §16.1.6.8). Neither
+those resets nor the [IOMMU cache flush](iommu.md#cache-invalidation-does-not-prove-drain)
+confirm retirement of accepted transactions. Retaining mappings until reboot
+protects the allocations, but the [stop supervisor](designs/failure-return-audit.md)
+still requires retirement or containment before halted memory readback and
+thermal shutdown.
 
 On a refusal, report `entry_ok`, the zero-based `index` within that stage,
 `last_address` and `last_read` together. The entry check and the capture write can both
