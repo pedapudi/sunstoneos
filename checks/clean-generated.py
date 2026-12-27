@@ -336,6 +336,7 @@ def slim(home, build, passed):
         (shared / 'configure.log').write_text('keep')
         if summary is not None:
             (directory / 'summary.txt').write_text(summary)
+            os.utime(directory / 'summary.txt', (OLD, OLD))
         for path in [*tree.iterdir(), tree]:
             os.utime(path, (OLD, OLD))
         return tree
@@ -345,13 +346,17 @@ def slim(home, build, passed):
     clean = configuration(build / 'gate-complete', verdict + 'retention: freed 2 MiB\n')
     linked = configuration(build / 'gate-linked', verdict)
     (build / 'gate-linked/.git').write_text('gitdir: ' + str(linked / 'CMakeFiles') + '\n')
-    partial = configuration(build / 'gate-partial', 'PASS selected')
+    partial = configuration(build / 'gate-partial', verdict + 'RUN still-open\n')
+    fresh = configuration(build / 'gate-fresh', verdict)
+    (build / 'gate-fresh/summary.txt').touch()
+    kept = configuration(build / 'gate-kept', verdict)
+    (build / 'gate-kept/evidence/kept-builds').mkdir()
     code, text = run(home, 'slim-gates')
     assert code == 0 and clean.is_dir() and 'dry run' in text, text
     code, text = run(home, 'slim-gates', '--apply')
     assert code == 0 and 'Freed' in text, text
     assert not clean.exists() and (clean.parent / 'configure.log').read_text() == 'keep'
-    assert all(path.is_dir() for path in (inconclusive, failed_shared, linked, partial))
+    assert all(path.is_dir() for path in (inconclusive, failed_shared, linked, partial, fresh, kept))
     passed.append('shared QEMU builds require a completed pass and no linked checkout')
     assert (repeat / 'evidence/images/a/retention.json').is_file(), text
     assert not (repeat / 'evidence/images/a/file.bin').exists(), text

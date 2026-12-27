@@ -21,6 +21,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import subprocess
 import sys
 
 HELD = re.compile(r'(.*/)?(image\.(elf|bin)|input-\d+(\.bin|/.+))')     # an entry's image and input copies, by path
@@ -199,21 +200,34 @@ def verify_store(queue):
     return files, size, unreferenced, bad
 
 
-def protected(queue, keep):
-    """An archived run can still be needed by the release rules or to investigate a rejected prediction."""
+def evidence_directory():
+    root = Path(__file__).resolve().parents[1]
+    # A detached runner checkout can predate a corrected verdict on main.
+    if (subprocess.run(['git', 'diff', '--quiet', 'refs/heads/main', '--', 'docs/evidence'], cwd=root).returncode
+            or subprocess.check_output(['git', 'ls-files', '--others', '--', 'docs/evidence/*.jsonl'], cwd=root)):
+        raise SystemExit('compact requires current main evidence records')
+    return root / 'docs/evidence'
+
+
+def passed_entries(queue, keep):
+    """A normal return alone cannot confirm a prediction. Any contrary verdict wins."""
     state = json.loads((queue / 'state.json').read_text())
     if state['jobs'] or state['pauses']:
         raise SystemExit('compact requires an idle queue with no paused ports')
     ids = set(keep) | {job['id'] for job in state['history']}
-    evidence = Path(__file__).resolve().parents[1] / 'docs/evidence'
+    passed = set()
+    evidence = evidence_directory()
     if not (evidence / 'schema.json').is_file():
         raise SystemExit('missing repository evidence records')
     for path in evidence.glob('*.jsonl'):
         for line in path.read_text().splitlines():
             record = json.loads(line)
-            if record.get('entry_id') and record.get('verdict') != 'passed':
-                ids.add(record['entry_id'])
-    return ids
+            if record.get('entry_id'):
+                if record.get('verdict') == 'passed':
+                    passed.add(record['entry_id'])
+                else:
+                    ids.add(record['entry_id'])
+    return passed - ids
 
 
 def identity(path, *, shared=False):
@@ -244,7 +258,7 @@ def retained_sources(entry, job, verified):
 
 
 def historical_transfers(entry, verified):
-    """Select generated uploads and readbacks that match a local upload."""
+    """Select generated launch uploads. Identical readbacks can belong to an earlier recovery step."""
     run = entry / 'run'
     bundle = run / 'bundle'
     if not bundle.is_dir() or bundle.resolve() != bundle or os.path.lexists(run / 'transfers.json'):
@@ -254,8 +268,12 @@ def historical_transfers(entry, verified):
         return
     stamps = [identity(path) for path in records]
     job, result = (json.loads(path.read_text()) for path in records)
+    crumbs = result.get('breadcrumbs') or {}
     if (job.get('state') != 'done' or job['id'] != entry.name or job['directory'] != str(entry)
             or job['result'] != result or not transfer_success(result) or result.get('dram_mode') != 'development'
+            or result.get('host_stop') or result.get('credential_residue_remains') or result.get('usb_vbus_fault')
+            or crumbs.get('fault') or crumbs.get('board_failure') or (result.get('bench') or {}).get('error')
+            or any(event.get('unclean') for event in result.get('usb_events', ()))
             or job['kind'] not in ('cpu-return', 'npu', 'gpu-return')
             or any(job['options'].get(k) for k in ('storage_write', 'keep_transfers', 'preserve_dram'))
             or job['image_sha256'] != result['image_sha256']):
@@ -263,25 +281,11 @@ def historical_transfers(entry, verified):
     inputs = retained_sources(entry, job, verified)
     if not inputs:
         return
-    # Readbacks from other paths (e.g. DRAM restoration) remain in place. A match must be byte-identical,
-    # even if the recorded run succeeded. Inputs and other bundle files are only comparison sources.
-    plan, copies = {}, set()
+    plan = {}
     for path in sorted(bundle.glob('*.bin')):
-        if path.is_symlink() or not path.is_file():
-            continue
         name = 'bundle/' + path.name
-        generated = TRANSFER.fullmatch(name)
-        stamp = identity(path) if generated else None
-        value = digest(path)
-        copies.add(value)
-        if generated:
-            plan[name] = (stamp, value)
-    for path in sorted(run.glob('readback-*.bin')):
-        if TRANSFER.fullmatch(path.name):
-            stamp = identity(path)
-            value = digest(path)
-            if value in copies:
-                plan[path.name] = (stamp, value)
+        if TRANSFER.fullmatch(name) and not path.is_symlink() and path.is_file():
+            plan[name] = (identity(path), digest(path))
     if plan:
         return stamps, inputs, plan
 
@@ -300,21 +304,21 @@ def retire_transfers(entry, stamps, inputs, files, remove_file):
         json.dump(receipt, output, sort_keys=True)
         output.flush()
         os.fsync(output.fileno())
-    for folder in (run, run / 'bundle'):
-        fd = os.open(folder, os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
-            if folder == run:
-                os.fsync(fd)
-            for name, (stamp, _) in files.items():
-                path = run / name
-                if path.parent != folder:
-                    continue
-                current = os.stat(path.name, dir_fd=fd, follow_symlinks=False)
-                if identity(path) != stamp or not os.path.samestat(path.lstat(), current):
-                    raise StoreMismatch(f'changed transfer at {path}')
-                remove_file(fd, path.name)
-        finally:
-            os.close(fd)
+    fd = os.open(run, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    fd = os.open(run / 'bundle', os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for name, (stamp, _) in files.items():
+            path = run / name
+            current = os.stat(path.name, dir_fd=fd, follow_symlinks=False)
+            if path.parent != run / 'bundle' or identity(path) != stamp or not os.path.samestat(path.lstat(), current):
+                raise StoreMismatch(f'changed transfer at {path}')
+            remove_file(fd, path.name)
+    finally:
+        os.close(fd)
 
 
 def compact_queue(queue, keep=(), expect=None):
@@ -325,10 +329,10 @@ def compact_queue(queue, keep=(), expect=None):
         raise SystemExit('expected a queue directory without symlinks')
     if set(keep) - set(os.listdir(entries)):
         raise SystemExit('unknown --keep ID')
-    ignored = protected(queue, keep)
+    passed = passed_entries(queue, keep)
     plan, verified = {}, {}
     for entry in sorted(entries.iterdir()):
-        if entry.name in ignored or not re.fullmatch(r'[0-9]+-[a-f0-9]{8}', entry.name):
+        if entry.name not in passed or not re.fullmatch(r'[0-9]+-[a-f0-9]{8}', entry.name):
             continue
         record = historical_transfers(entry, verified)
         if record:
@@ -345,8 +349,8 @@ def compact_queue(queue, keep=(), expect=None):
         with (queue / 'admission.lock').open('rb') as admission, (queue / 'queue.lock').open('rb') as lock:
             for handle in (admission, lock):
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            if protected(queue, keep).intersection(plan):
-                raise SystemExit('queue history changed. Review a new dry run.')
+            if not plan.keys() <= passed_entries(queue, keep):
+                raise SystemExit('queue history or evidence changed. Review a new dry run.')
             for identifier, record in plan.items():
                 retire_transfers(entries / identifier, *record, remove_file)
     print('%s %d entries, %.3f GiB of transfers, plan %s' %

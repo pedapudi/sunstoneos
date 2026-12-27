@@ -21,6 +21,7 @@ import json
 import os
 from pathlib import Path
 import sys
+from unittest.mock import patch
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
@@ -38,11 +39,23 @@ def snapshot(queue):
 
 
 def check_compact(queue):
+    evidence = queue / 'evidence'
+    evidence.mkdir(parents=True)
+    (evidence / 'schema.json').touch()
+    with patch.object(store, 'evidence_directory', return_value=evidence):
+        check_retirement(queue, evidence)
+
+
+def check_retirement(queue, evidence):
     entries = queue / 'entries'
-    entries.mkdir(parents=True)
+    entries.mkdir()
     for name in ('queue.lock', 'admission.lock'):
         (queue / name).touch()
-    ids = [f'{i}-aaaaaaaa' for i in range(10)]
+    ids = [f'{i}-aaaaaaaa' for i in range(13)]
+    # ID 9 has no prediction, ID 10 has conflicting predictions, ID 11 was stopped.
+    verdicts = [{'entry_id': key, 'verdict': 'passed'} for key in ids if key != ids[9]]
+    verdicts.append({'entry_id': ids[10], 'verdict': 'inconclusive'})
+    (evidence / 'runs.jsonl').write_text(''.join(json.dumps(v) + '\n' for v in verdicts))
     state = {'jobs': [], 'history': [{'id': ids[1]}], 'pauses': {}}
     (queue / 'state.json').write_text(json.dumps(state))
     for i, identifier in enumerate(ids):
@@ -52,7 +65,8 @@ def check_compact(queue):
         image = store.place(entry / 'image.elf', b'ELF', queue / 'images')
         result = {'image_sha256': image, 'outcome': 'returned', 'normal_return': True, 'dram_mode': 'development'}
         result.update({2: {'decoder_failures': ['bad']}, 3: {'first_failure': {'site': 'USB'}},
-                       4: {'outcome': 'watchdog-reset'}, 5: {'decoded': {'passed': False}}}.get(i, {}))
+                       4: {'outcome': 'watchdog-reset'}, 5: {'decoded': {'passed': False}},
+                       11: {'host_stop': {'host_retired': True}}}.get(i, {}))
         job = {'id': identifier, 'state': 'done', 'directory': str(entry), 'result': result, 'kind': 'cpu-return',
                'image_sha256': image, 'frozen': {'image.elf': image},
                'options': {'storage_write': i == 6, 'keep_transfers': i == 7}}
@@ -80,7 +94,8 @@ def check_compact(queue):
     plan = store.compact_queue(queue, keep)
     assert store.main(['compact', '--queue', str(queue), '--apply', '--expect', plan, '--keep', keep[0]]) == 0
     record = json.loads((run / 'transfers.json').read_text())
-    assert set(record) == {'bundle/segment-0.bin', 'bundle/volume.bin', 'readback-1.bin'}
+    assert set(record) == {'bundle/segment-0.bin', 'bundle/volume.bin'}
+    assert (run / 'readback-1.bin').read_bytes() == b'same'  # Same bytes do not prove launch provenance.
     assert record['bundle/volume.bin'] == {'sha256': hashlib.sha256(b'changed').hexdigest(), 'bytes': 7}
     assert all(not (run / name).exists() for name in record)
     assert (run / 'readback-2.bin').read_bytes() == b'different' and alias.read_bytes() == b'same'

@@ -631,9 +631,12 @@ def slim_gate(gate, references, apply, pointers):
                for d in [step_directory(gate, step)] if d is not None and d.is_dir()]
     # Older gates append retention statistics after the final verdict. Keep configure.log and other siblings.
     cache, files = shared / "CMakeCache.txt", shared / "CMakeFiles"
+    last = next((line for line in reversed(text.splitlines()) if line and not line.startswith("retention: ")), "")
     if (cache.is_file() and not cache.is_symlink() and files.is_dir() and not files.is_symlink()
-            and "PASS selected integration checks; unselected behavior is not revalidated" in text.splitlines()
-            and land.gate_passes(summary)):
+            and last == "PASS selected integration checks; unselected behavior is not revalidated"
+            and not re.search(r"^(FAIL|SKIP|INCOMPLETE|INCONCLUSIVE)\b", text, re.M)
+            and not os.path.lexists(gate / "evidence/kept-builds")
+            and (RECENT_OK or older_than(summary, time.time() - RECENT_HOURS * 3600))):
         targets.append(shared)
     total = 0
     for path in targets:

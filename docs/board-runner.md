@@ -77,9 +77,10 @@ use disk. A host reboot loses any remaining RAM files.
 For older runs, review `python3 tools/board_image_store.py compact`.
 Add `--keep ID` for each investigation in progress. Repeat the command
 with the same exclusions and `--apply --expect DIGEST` using the printed
-digest. The queue must be idle. The tool retains recent history, failed
-predictions and probes. It records hashes and sizes before removing
-generated copies and matching readbacks.
+digest. The queue must be idle. Only archived runs with an explicit pass
+and no contrary verdict in current main evidence qualify. The tool keeps
+recent history, probes and all historical readbacks. It records hashes
+and sizes before removing generated launch segments and volumes.
 
 ### Time budget in the hypothesis
 
