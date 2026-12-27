@@ -23,7 +23,8 @@ and fault recovery still need work.
 
 On 3-1 an [external application](status/application.md) ran CPU MuJoCo
 with contact forces. A separate [GPU batch](status/gpu.md) evaluated
-three-link motion without contact. Both use the existing application API.
+three-link motion in free space and with one frictionless contact. Both
+use the existing application API.
 
 [Accelerator dispatch](designs/scheduler-dispatch.md) uses absolute microseconds.
 GPU contexts and NPU submissions share `SS_ACCEL_NORMAL`, `SS_ACCEL_LOW`
