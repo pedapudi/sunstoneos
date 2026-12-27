@@ -246,11 +246,10 @@ void ss_control_register(struct ss_control *c, unsigned slot,
     s->drain_mask = 0;
     unlock(c, s);
 }
-uint64_t ss_control_publish(struct ss_control *c, unsigned slot,
-                            ss_control_mutate mutate, void *context)
+static uint64_t publish_and_unlock(struct ss_control *c, unsigned slot,
+                                    ss_control_mutate mutate, void *context)
 {
     struct ss_control_slot *s = &c->slot[slot];
-    lock(c, s);
     s->desired.suspended = (atomic_load_explicit(&s->suspension, memory_order_acquire) &
                             SS_CONTROL_SUSPENDED) != 0;
     bool was_suspended = s->desired.suspended;
@@ -277,6 +276,19 @@ uint64_t ss_control_publish(struct ss_control *c, unsigned slot,
     uint64_t seq = s->desired.sequence;
     unlock(c, s);
     return seq;
+}
+uint64_t ss_control_publish(struct ss_control *c, unsigned slot,
+                            ss_control_mutate mutate, void *context)
+{
+    lock(c, &c->slot[slot]);
+    return publish_and_unlock(c, slot, mutate, context);
+}
+bool ss_control_try_publish(struct ss_control *c, unsigned slot,
+                            ss_control_mutate mutate, void *context)
+{
+    if (!try_lock(&c->slot[slot])) return false;
+    (void)publish_and_unlock(c, slot, mutate, context);
+    return true;
 }
 unsigned ss_control_suspension(const struct ss_control *c, unsigned slot)
 { return atomic_load_explicit(&c->slot[slot].suspension, memory_order_acquire); }

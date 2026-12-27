@@ -172,6 +172,7 @@ static bool drain_while_locked(void *context, struct ss_control_state *state)
     (void)context;
     uint64_t seen[2] = {0};
     unsigned before = signals;
+    assert(!ss_control_try_publish(&control, 2, suspend, NULL) && !state->suspended);
     assert(drain(seen) == 1 && !calls[2]);
 #ifdef SUNSTONE_SCHED_LATENCY_TRACE
     assert(busy_records);
