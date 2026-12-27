@@ -72,7 +72,15 @@ boot-selectable groups removes four tasks. Use `lsdev` to distinguish
 
 ## Device integration
 
-Rebuild callers for the updated wait set. `SS_WAIT_TIME` adds UTC changes
+Repack [card updates](boot-slots.md) with the matching `SSINST03` installer.
+An ordinary update or resume verifies the surviving slot before writing.
+Rebuild callers for the wait set and USB camera frame layout. If encoder
+reap returns [`SS_VIDEO_ENCODE_RETAINED`](designs/video-encode.md), stop
+waiting and leave both buffers untouched. After an uncertain [SLCAN](can.md#slcan)
+write, reset the adapter’s command parser before reuse. Host models cover
+these failure paths. Physical fault recovery remains unverified.
+
+`SS_WAIT_TIME` adds UTC changes
 to USB, serial and GPIO waits. [NPU admission](application-guide.md)
 can reject stale work before tensor handoff. The [MCP2515](can.md)
 checks expiry before asking the controller to transmit.
