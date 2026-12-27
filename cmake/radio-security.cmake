@@ -3,6 +3,8 @@
 function(sunstone_enable_radio_security target upstream)
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
   get_filename_component(radio_root "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/.." ABSOLUTE)
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${radio_root}/checks/aic8800-security.py" "${radio_root}/checks/aic8800-supplicant.py")
   execute_process(COMMAND "${Python3_EXECUTABLE}" "${radio_root}/checks/aic8800-security.py"
     --upstream "${upstream}" RESULT_VARIABLE radio_verify OUTPUT_VARIABLE radio_verify_log
     ERROR_VARIABLE radio_verify_error)

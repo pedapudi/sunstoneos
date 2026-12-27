@@ -71,6 +71,8 @@ function(sunstone_openssl_crypto)
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
   find_program(SUNSTONE_GNU_MAKE NAMES gmake make REQUIRED)
   get_filename_component(root "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/.." ABSOLUTE)
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${root}/checks/sae-openssl.py" "${root}/checks/aic8800-supplicant.py")
   execute_process(COMMAND "${Python3_EXECUTABLE}" "${root}/checks/sae-openssl.py"
     --verify-source "${SUNSTONE_OPENSSL_DIR}" RESULT_VARIABLE verify OUTPUT_VARIABLE log ERROR_VARIABLE log)
   if(NOT verify EQUAL 0)
