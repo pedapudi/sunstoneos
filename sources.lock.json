@@ -2036,6 +2036,7 @@
     "revision": "2.12",
     "url": "https://w1.fi/releases/wpa_supplicant-2.12.tar.gz",
     "archive": "radio/stacks/wpa_supplicant-2.12.tar.gz",
+    "directory": "radio/stacks/wpa_supplicant-2.12",
     "sha256": "08e23937e16d0155e55cab2b51f51fbe10d80a1aa91c4e15442645059b737ef6"
   },
   "board-bluetooth-l2cap-h": {

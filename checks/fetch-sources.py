@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check tools/fetch-sources.py against a local file:// lock in a scratch tree."""
 import argparse
+import base64
 import hashlib
 import io
 import json
@@ -73,6 +74,16 @@ def main():
     def start(name):
         return subprocess.Popen([sys.executable, str(tree / "tools/fetch-sources.py"), name,
                                  "--cache", str(cache)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+    # Gitiles serves BlueZ as base64. The source record pins the decoded bytes.
+    records = tree / "drivers/bluetooth"
+    records.mkdir(parents=True)
+    data = files["src/a.c"]
+    (upstream / "encoded").write_bytes(base64.b64encode(data))
+    entry = {"path": "sbc/sbc.c", "url": (upstream / "encoded").as_uri(), "sha256": digest(data)}
+    (records / "msbc-source.json").write_text(json.dumps({"sources": [entry]}))
+    result = fetch("bluetooth-msbc")
+    assert result.returncode == 0 and (cache / "bluetooth-msbc/sbc/sbc.c").read_bytes() == data, result
 
     # Concurrent fetches of colliding stems must not exchange bytes.
     for _ in range(4):
