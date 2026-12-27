@@ -784,6 +784,14 @@ $board submit "$build/sunstone-a733-os-hello.elf" --kind cpu-return --port any -
   outcome, first failure (if any), and decoded result from
   `apps/<name>/host.py` or `--decoder`.
 
+For a returning image that reports thermal activity, wait for
+`ss_clock_ready() && !ss_throttled()` before `ss_activity_begin()`. Keep
+reporting progress while waiting and bound the wait. Call
+`ss_activity_end(success)` before `ss_finish()`. The runner needs a sample
+at or before the start of the interval. It rejects an absent or incomplete
+window even if the application returned valid output.
+See the [latency example](../apps/latency-cost/native.c).
+
 ### Inspecting a running image
 
 Run `tools/sunstone.py usb run "info thermal"` to query telemetry over

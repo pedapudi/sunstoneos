@@ -53,6 +53,14 @@ The current build reports fallback rows separately. It spent 660.227 ms checking
 
 Host and simulator NPU checks span 90, 300, 512, and 1,024 encoder frames. On 12 held-out utterances used for host comparison, CPU and NPU each produce eight word errors in 142 reference words. On port 3-1, the NPU path alternated 90- and 512-frame inputs for 210 transcriptions across eight CPU workers after one 184.613 ms model load. The first pair took 42.006 ms and 249.046 ms. All 104 repeat pairs matched their references across 30.218 s with 3,860 injected worker delays, though only the first pair recorded per-clip timings. See [record](../evidence/mimus.jsonl) `1797920291857289479-556b2ffc` and [NPU status](npu.md) for per-stage results and graph accuracy scope.
 
+### Keyboard wake
+
+On 3-1 the instrumented [Mimus port](../mimus.md) ran without a recording
+and reached Bluetooth readiness. An empty “type held text” request woke the
+keyboard reader with `SS_BLE_WAKE_LOCAL` in 6 µs in one observation. The
+pairing window stayed closed. No host was paired and no text was sent.
+[Board record](../evidence/mimus.jsonl) `1798354220782891173-c6986a6d`.
+
 ## Open work
 
 1. Evaluate quantized model changes against both CPU and NPU references. Keep the current CPU parity requirement and report word error rates on held-out recordings separately.
