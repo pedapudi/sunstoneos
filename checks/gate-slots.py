@@ -2,8 +2,8 @@
 """The host's gate slots, the landing priority and the timing lock (tools/gate_slots.py, tools/gate-slots.json).
 
 Every case runs real processes on a temporary home directory, so the file locks and the tickets are the ones a gate uses:
-  derivation   the slot count and the jobs per slot follow from the measured numbers of tools/gate-slots.json: the stated host gives
-               three slots, a host with less memory or fewer cores gives fewer, and a different measurement gives a different count;
+  derivation   the slot count and the jobs per slot follow from the measured numbers of tools/gate-slots.json: the stated host can run
+               three slots before the configured cap, a host with less memory or fewer cores gives fewer, and a different measurement gives a different count;
   image-builds the images a gate builds at once and the -j of each follow from the same JSON: the measured count, never more
                builds than fit in the gate's measured peak, the slot's build cores divided across them, one at a time without an entry;
   two-gates    three worker gates start: two run at once in slots 1 and 2, never in slot 0, and the third waits until one ends;
@@ -118,7 +118,10 @@ def wait_timing_ticket(home, label):
 
 def case_derivation():
     n = gate_slots.slot_count(CONFIG, 24, 122)
-    assert n == 3, 'the measured host should give three slots, not %d' % n
+    uncapped = CONFIG.copy()
+    cap = uncapped.pop('max_slots')
+    assert gate_slots.slot_count(uncapped, 24, 122) == 3
+    assert n == cap == 2 and gate_slots.jobs_per_slot(CONFIG, n, 24) == 10
     assert gate_slots.slot_count(CONFIG, 24, 40) < n, 'less memory must give fewer slots'
     assert gate_slots.slot_count(CONFIG, 12, 122) < n, 'fewer cores must give fewer slots'
     assert gate_slots.slot_count(CONFIG, 8, 8) == 1, 'a small host keeps one slot'

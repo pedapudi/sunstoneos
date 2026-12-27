@@ -20,6 +20,7 @@ import sys
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import run_limits
 import harness
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -55,7 +56,7 @@ def main():
     args = parser.parse_args()
     build, out = args.build.resolve(), args.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
-    seconds = harness.qemu_kill_seconds('latency-cause-model')
+    seconds = run_limits.qemu_kill_seconds('latency-cause-model')
     image = build / (TARGET + '.elf')
     code, log = run_guest(args.qemu, image, seconds)
     (out / 'qemu-pass.log').write_text(log)

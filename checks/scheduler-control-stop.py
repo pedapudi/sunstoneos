@@ -17,6 +17,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import run_limits
 import harness  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -56,7 +57,7 @@ def main():
         raise RuntimeError(result.stderr)
 
     records = []
-    timeout = harness.host_kill_seconds('scheduler-control-stop')
+    timeout = run_limits.host_kill_seconds('scheduler-control-stop')
     for case in args.case or CASES:
         command = [str(binary), case]
         result = harness.until_booted(lambda: subprocess.run(command, capture_output=True, text=True, env=env,

@@ -50,6 +50,7 @@ raise SystemExit(75 if text.startswith('INCONCLUSIVE') else 1 if 'FAIL' in text 
 '''
 # Checks that run no guest through the harness for a stated reason.
 OUTSIDE = {'checks/device-memory-capacity.py': 'its images boot from the ROM; the platform has no boot wait',
+           'checks/run_limits.py': 'reads the measured limits',
            'checks/harness.py': 'defines the helpers', 'checks/qemu-boot-inconclusive.py': 'this check',
            'checks/check-index.py': 'names checks', 'checks/gate-slots.py': 'names checks',
            'checks/qemu-icount-audit.py': 'names checks', 'checks/affected-checks.py': 'names checks',

@@ -224,14 +224,12 @@ class Image:
     flags are the same."""
 
     def __init__(self, work, services_source=None, extra_defines=(), extra_sources=(), latency=False,
-                 board_source=None, replace=None, extra_units=(), scheduler_dir=None, extra_libraries=()):
+                 board_source=None, replace=None, extra_units=(), extra_libraries=()):
         self.work = Path(work)
         # Further replacements of image sources ({repository path: file}) and units outside the repository.
         self.replace = {ROOT / k: Path(v) for k, v in (replace or {}).items()}
         self.extra_units = list(extra_units)
         self.extra_libraries = list(extra_libraries)
-        # A directory holding a replacement kernel/scheduler/freertos.c, searched before kernel/scheduler; None keeps the repository's file.
-        self.scheduler_dir = Path(scheduler_dir) if scheduler_dir else None
         self.extra_sources = list(extra_sources)
         self.latency = latency
         self.services_source = Path(services_source) if services_source else ROOT / 'apps/os/services.c'
@@ -280,7 +278,7 @@ class Image:
     def includes(self, kernel):
         sources = CACHE / 'sources/radio/stacks'
         rsn = [d for d in sorted(sources.glob('wpa_supplicant-*')) if d.is_dir()][0]
-        first = [*([self.scheduler_dir] if self.scheduler_dir else []), ROOT / 'kernel/scheduler', kernel / 'include']
+        first = [ROOT / 'kernel/scheduler', kernel / 'include']
         return ['-I' + str(p) for p in (
             *first, ROOT / 'platform/qemu-os', ROOT / 'apps/os', ROOT / 'apps/os/config',
             ROOT / 'platform/a733-smp-cached', ROOT / 'include',
@@ -355,7 +353,9 @@ class Image:
         assert 'apps/os/image-tables.c' in sources, 'the OS image no longer links apps/os/image-tables.c'
         app_first = len(units)
         units += app_units + self.extra_units
-        units += [(k / 'tasks.c', ()), (k / 'port.c', ('-Dnpu_service_task_privileged=a733_storage_native_task_privileged',)),
+        # Only patched tasks.c includes the scheduler override for the prestart control.
+        units += [(k / 'tasks.c', flags.get('tasks.c', ())),
+                  (k / 'port.c', ('-Dnpu_service_task_privileged=a733_storage_native_task_privileged',)),
                   (k / 'portASM.S', ()), (k / 'queue.c', ()),
                   (self.kernel / 'list.c', ())]
         units += [(k / name, ()) for name in ('event_groups.c', 'stream_buffer.c', 'timers.c')]
@@ -649,8 +649,8 @@ def main():
     def build_prestart_yield(scheduler, board):
         """The hello-compute image on an older kernel/scheduler directory and a board whose first task changes its core
         affinity before the scheduler starts."""
-        return build('build-prestart-yield', 'hello-compute', ['apps/hello-compute/main.c'], scheduler_dir=scheduler,
-                     board_source=board)
+        return build('build-prestart-yield', 'hello-compute', ['apps/hello-compute/main.c'],
+                     unit_defines={'tasks.c': ('-iquote', str(scheduler))}, board_source=board)
 
     def build_thread_local(name, keep_pointer=True, phase=32, zero_only=False):
         """The thread-local application. Without keep_pointer, the port's context restore
@@ -728,8 +728,10 @@ def main():
     # The invalidation task of apps/os/tlbi-issuer.c on core 5, in each form and period.
     for form, period in ((0, 1), (1, 1), (2, 10), (3, 1)):
         elfs['tlbi', form, period] = build('build-tlbi-%d-%d' % (form, period), 'tlbi-test', ['checks/qemu-os/tlbi-main.c'],
-            extra_defines=['-DSUNSTONE_TLBI_ISSUER=%d' % form, '-DSUNSTONE_TLBI_PERIOD_TICKS=%d' % period, '-DSUNSTONE_TLBI_CORE=5'],
-            extra_sources=['apps/os/tlbi-issuer.c'])
+            # os-services.h needs only the presence of the issuer. Reuse its callers across forms.
+            extra_defines=['-DSUNSTONE_TLBI_ISSUER=0'], extra_sources=['apps/os/tlbi-issuer.c'],
+            unit_defines={'apps/os/tlbi-issuer.c': ('-USUNSTONE_TLBI_ISSUER', f'-DSUNSTONE_TLBI_ISSUER={form}',
+                                                   f'-DSUNSTONE_TLBI_PERIOD_TICKS={period}', '-DSUNSTONE_TLBI_CORE=5')})
     built = time.monotonic() - started
     os_elf, el0_elf, prestart_elf = elfs['os'], elfs['el0'], elfs['prestart']
     tls_elf, tls_unrestored_elf = elfs['tls'], elfs['tls_unrestored']

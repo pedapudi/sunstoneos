@@ -41,6 +41,7 @@ from elftools.elf.elffile import ELFFile
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import run_limits
 import harness
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -234,7 +235,7 @@ def run_model(qemu, image, out):
     command = [str(qemu), '-machine', 'virt,gic-version=3,secure=off,virtualization=off', '-accel', 'tcg,thread=multi', '-cpu', 'cortex-a55',
                '-smp', '8', '-m', '128M', '-nographic', '-monitor', 'none', '-semihosting-config', 'enable=on,target=native',
                '-device', f'loader,file={image},cpu-num=0']
-    done = harness.run_qemu(command, harness.qemu_kill_seconds('latency-cause-model'))
+    done = harness.run_qemu(command, run_limits.qemu_kill_seconds('latency-cause-model'))
     log = done.stdout + done.stderr
     (out / 'qemu.log').write_text(log)
     assert done.returncode == 0 and 'FAIL' not in log, ('the NPU model failed', out / 'qemu.log')

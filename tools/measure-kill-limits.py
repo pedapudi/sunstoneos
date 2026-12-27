@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Measure the wall-clock time of a check's guest or host-binary runs at the gate's parallelism, and record it as the check's kill bound.
 
-A check's kill bound (checks/harness.py: qemu_kill_seconds, host_kill_seconds) is a hang guard: the run it bounds executes a fixed number of
+A check's kill bound (checks/run_limits.py: qemu_kill_seconds, host_kill_seconds) is a hang guard: the run it bounds executes a fixed number of
 instructions (QEMU with -icount shift=0, or a host binary with constructed time), so its wall time depends only on the share of the host it
 gets. The bound is kill_multiplier times the slowest run measured here, with every command of the check's result file run COPIES at once
 beside BUSY busy processes; harness.run_qemu runs a killed run once more and reports a second kill as inconclusive, so the bound need not
