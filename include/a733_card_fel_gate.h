@@ -33,6 +33,13 @@
  * reads that back before boot0 runs, so every later reset finds no boot-once value and, with the marker set,
  * enters FEL. It never equals the vendor request or a gate record. */
 #define A733_CARD_FEL_BOOT_ONCE 0xb0070c02
+/* A clean reset can request one pending slot. On the cold path only, GP2
+ * bits 10:8 distinguish its record from ordinary boots (0) and refused
+ * watchdog steps (3 and 6). The gate consumes the request before boot0. */
+#define A733_CARD_FEL_TRIAL_A 0x7a1a0c02
+#define A733_CARD_FEL_TRIAL_B 0x7a1b0c02
+#define A733_CARD_FEL_RECORD_TRIAL_A 0x0400
+#define A733_CARD_FEL_RECORD_TRIAL_B 0x0500
 /* Running value in GP2: the OS writes it once every core service has reported,
  * so the host can reach it (USB0's console among them), and keeps it while it serves (apps/os/watchdog.c
  * os_watchdog_policy). A WDT0 reset that finds it is a hang of a serving OS: the gate takes the cold path, as at a

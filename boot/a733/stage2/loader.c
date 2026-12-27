@@ -13,6 +13,7 @@
 #include "sunxi_mmc.h"
 #include "a733_mmc_read.h"
 #include "a733_card_layout.h"
+#include "a733_card_trial.h"
 #include "a733_range.h"
 #include "a733_storage_digest.h"
 #include "a733_cpu_reset.h"
@@ -23,16 +24,7 @@
 #include <stddef.h>
 #include <string.h>
 
-#define SLOT_MAGIC UINT64_C(0x41533733534c4f54)
 #define REPORT_MAGIC UINT64_C(0x4153373353544732)
-#define SLOT_VERSION 1u
-/* Header flag: stage 2 enters this slot's image on any cold boot of the gate,
- * not only a boot-once boot (rule 3 of docs/designs/card-boot.md, stage 4).
- * tools/boot-slots.py sets it only for a stop-on-finish image. */
-#define SLOT_FLAG_AUTONOMOUS 1u
-/* Six extents fill the header up to the image's build ID: the image, the application area and four assets. A
- * header written for fewer extents reads the same, since its unused extents are zero. */
-#define SLOT_EXTENTS 6u
 #define EXTENT_IMAGE 1u
 #define EXTENT_ASSET 2u
 /* The application image area (app_area in tools/memory_layout.py): one or
@@ -56,29 +48,6 @@ enum { LOADED = 1, CARD = 2, NO_SLOT = 3, LOAD_FAILED = 4, COUNTER = 5, ENTERED 
 enum { HEADER_UNREAD, HEADER_VALID, HEADER_READ, HEADER_ABSENT, HEADER_DIGEST,
        HEADER_FIELDS };
 enum { LOAD_NONE, LOAD_DONE, LOAD_READ, LOAD_DIGEST };
-
-struct slot_extent {
-    uint64_t first_sector, bytes, load;
-    uint32_t kind, reserved;
-    uint8_t sha256[32];
-};
-struct slot_header {
-    uint64_t magic;
-    uint32_t version, slot;
-    uint64_t generation, inverse_generation;
-    uint32_t count, flags;
-    uint64_t entry, reserved0[2];
-    struct slot_extent extent[SLOT_EXTENTS];
-    /* The image's a733_smp_build_id, which tools/boot-slots.py reads from the image's ELF. The image's EL3 admission
-     * requires the contract to name it, so stage 2 copies it into the contract. */
-    uint8_t build_id[32];
-    uint8_t sha256[32]; /* SHA-256 of bytes 0..479. */
-};
-_Static_assert(sizeof(struct slot_extent) == 64, "slot extent ABI");
-_Static_assert(offsetof(struct slot_header, extent) == 64, "slot header ABI");
-_Static_assert(offsetof(struct slot_header, build_id) == 448, "slot header ABI");
-_Static_assert(offsetof(struct slot_header, sha256) == 480, "slot header ABI");
-_Static_assert(sizeof(struct slot_header) == SUNXI_MMC_BLOCK_BYTES, "slot header ABI");
 
 /* reserved1 words: 0..15 the retained OS result, 16 card timing, 17 card
  * clock, 18 card reads, 19 bytes read, 20 card stopped, 21 DMA ownership
