@@ -449,6 +449,31 @@ class Live:
         self.journal()
         raise NoReturn(f'The OS on port {self.args.port} did not return to FEL within {bound:g} seconds of `reboot usb`.')
 
+    def observe_boot(self, node):
+        """Read the OS already serving on the locked port before returning it to FEL. Never launch a replacement."""
+        console = images.load('board_usb0_console', ROOT/'tools/usb0_console.py')
+        replies = self.record['boot_console'] = {}
+        deadline = self.now() + self.args.run_seconds
+        for command in BOOT_OBSERVATIONS:
+            left = deadline - self.now()
+            if left <= 0:
+                replies[command] = {'error': 'observation deadline passed'}
+                break
+            try:
+                status, output = console.run(node, command, left)
+            except Exception as error:
+                replies[command] = {'error': str(error)[:300]}
+                self.journal()
+                self.usb0_error(console, error)
+                if isinstance(error, console.Gone):
+                    return self.await_fel(replies[command], self.now(), STOP_BOUND_S + BOOT_ONCE_MARGIN_S)
+                raise NoReturn(f'Cannot observe the running OS: {error}') from error
+            replies[command] = {'status': status, 'output': output.decode(errors='replace')}
+        self.journal()
+        if self.journal_error:
+            raise NoReturn('Cannot save the boot observations before reboot.') from self.journal_error
+        return self.reclaim_os(node, 'contact')
+
     def reachable(self):
         """This port's FEL device; a serving OS in its place is reclaimed first (reclaim_os)."""
         try:
@@ -458,6 +483,8 @@ class Live:
             if node is None:
                 raise
         with self.access.board_lock(node) as node:
+            if getattr(self.args, 'observe_boot', False):
+                return self.observe_boot(node)
             return self.reclaim_os(node, 'contact')
 
     @contextlib.contextmanager
@@ -1087,8 +1114,7 @@ class Live:
                       breadcrumbs=words, decoded=decoded, last=words['last'], stop_value=words['last'] & 0xffff)
         # Every boot ends with the REBOOT_USB stop: a `reboot usb` over USB0 (--usb0-run), or the wait's reclaim at the
         # runner's limit (wait(), reclaim_os). The OS has no stop of its own at its application's end.
-        last = crumbs.EL3_STOP << 16 | resident_stop_value(OS_STOP_REBOOT_USB)
-        expected = {'gp2': BOOT_ONCE_RETURN_RECORD, 'marker': crumbs.MARKER_KEYED, 'last': last, 'fault': 0}
+        expected = card_stop_words()
         if measure:
             expected.update(tag=crumbs.STAGE2_TAG, gp2=stop['gp2'], last=stop['last'])
         observed = {'gp2': reset['flag'], 'marker': reset['marker'], 'last': words['last'], 'fault': words['fault']}
@@ -1916,6 +1942,35 @@ def resident_stop_value(target):
     return OS_STOP_STATUS << 12 | target
 
 
+def card_stop_words():
+    return {'gp2': BOOT_ONCE_RETURN_RECORD, 'marker': crumbs.MARKER_KEYED,
+            'last': crumbs.EL3_STOP << 16 | resident_stop_value(OS_STOP_REBOOT_USB), 'fault': 0}
+
+
+def observed_boot_failure(result, slot):
+    """First contact preserves the stop words before GP2 is cleared. A live FEL alone cannot prove a card boot."""
+    replies = result.get('boot_console', {})
+    for command in BOOT_OBSERVATIONS:
+        if replies.get(command, {}).get('status') != 0:
+            return f'No successful reply to {command} from a running OS.'
+    timeline = replies['info diag/boot-timeline']['output']
+    fields = dict(word.split('=', 1) for word in timeline.split() if '=' in word)
+    if any(fields.get(key) != str(slot[key]) for key in ('slot', 'generation')):
+        return 'The running slot or generation differs from the manifest.'
+    if fields.get('app_finished') != 'false' or not all(
+            re.fullmatch(r'[1-9][0-9]*', fields.get(key, '')) for key in ('os_ready_ticks', 'app_main_ticks')):
+        return 'The timeline does not show a running application.'
+    if not re.search(r'^app/.* sample_ticks=[1-9][0-9]*\b', replies['info app']['output'], re.MULTILINE):
+        return 'No application sample was available.'
+    if result['reclaimed'][0].get('status') != 0:
+        return 'The OS did not acknowledge reboot usb.'
+    epoch = result['power_epoch'][0]
+    words, contact = epoch['words'], epoch['contact']
+    actual = dict(gp2=words['flag'], marker=words['marker'], last=contact['rtc_104'], fault=contact['rtc_110'])
+    if actual != card_stop_words() or crumbs.card_loop(contact['rtc_100']):
+        return 'The first contact has a different stop record or a boot loop.'
+
+
 def resident_stop_reset(reset_words):
     """True when the reset words show the OS's resident stop ending: the card gate's request record, or the request itself
     when no gate ran."""
@@ -1927,6 +1982,7 @@ def resident_stop_reset(reset_words):
 # The boot ends with the resident stop above: GP2 holds the gate's request record (WARM, REQUESTED, mode 0) and LAST the
 # REBOOT_USB stop after a `reboot usb` over USB0 (--usb0-run, or the wait's reclaim at the runner's limit).
 BOOT_ONCE_GATE_COLD_MODE = 0xb1  # the gate arms WDT0 with this mode on its cold path; it covers boot0, DRAM training (about 5.1 s) and the package load
+BOOT_OBSERVATIONS = ('info diag/boot-timeline', 'info app', 'df')
 BOOT_ONCE_RETURN_RECORD = crumbs.GATE_STAGE << 16 | crumbs.GATE_FLAGS['warm'] | crumbs.GATE_FLAGS['requested']
 # The stop's own bound, for the wait: six quiesce classes (WORK to PMIC) at the shared bound
 # OS_FAILURE_RETURN_US, 3 s, a chosen value (apps/os/cpu-return.h); the console reply's drain, 2 x SS_HOST_CONSOLE_WAIT_MS
@@ -2309,6 +2365,15 @@ def run_image(args, backend=Live, guard=None):
                 if boot_slot is not None:
                     # The card boots instead of an upload: nothing is launched, no DRAM is brought up, the board is away.
                     result['dram_mode'] = 'sram-only'
+                    if getattr(args, 'observe_boot', False):
+                        failure = observed_boot_failure(result, boot_slot)
+                        if failure:
+                            result['first_failure'] = {'site': 'observe-boot', 'detail': failure}
+                        if result.get('reclaimed'):
+                            result.update(outcome='watchdog-reset', expected_reset=not failure, rom_returned=True, dram_lost=True)
+                        else:
+                            result['outcome'] = 'refused-before-launch'
+                        return finish_result(result, evidence, started, 'observe-boot', owner)
                     # The slot's OS has no run bound of its own: it serves until it stops, and the wait reclaims it at
                     # the runner's limit (boot_once, reclaim_os).
                     timed('boot-once', lambda: churned(owner, 'boot-once', 2, lambda: owner.boot_once(
@@ -3392,7 +3457,7 @@ class Queue:
 
 
 # The caller-controlled launch options a submission freezes in its queue entry.
-FROZEN_OPTIONS = ('kind','lifetime','approved_by','storage_write','host_tree','fel','rail_helper','ddr_build','ddr_restore','training_dir','preserve_dram','preserve_budget_s','decode_application','objcopy','volume_mib','run_seconds','radio_stage_limit','marker_clear_test','verify','boot_once_slot','rearm_expiry','boot_once_measure','usb0_run','keep_transfers')
+FROZEN_OPTIONS = ('kind','lifetime','approved_by','storage_write','host_tree','fel','rail_helper','ddr_build','ddr_restore','training_dir','preserve_dram','preserve_budget_s','decode_application','objcopy','volume_mib','run_seconds','radio_stage_limit','marker_clear_test','verify','boot_once_slot','rearm_expiry','boot_once_measure','observe_boot','usb0_run','keep_transfers')
 
 
 def run_seconds(text):
@@ -3481,6 +3546,9 @@ def run_options(parser, submit=False):
                         'with no FEL session, for the slot image to run and end in its watchdog reset. IMAGE is the slot\'s runtime ELF, '
                         'checked against the slot manifest (the plan of tools/boot-slots.py); requires --lifetime resident and --approved-by '
                         'coordinator (docs/board-runner.md).')
+    parser.add_argument('--observe-boot', action='store_true',
+                        help='With --boot-once-slot, inspect the OS already running on this port and reclaim it. '
+                             'Never start another boot to replace a missing one.')
     parser.add_argument('--boot-once-measure', metavar='STAGE', choices=sorted(BOOT_ONCE_MEASURES),
                         help='With --boot-once-slot, boot a card whose stopping stage 2 ends the boot in STAGE (os: parks after its 0x41 '
                         'arming; stage2: resets the system through WDT_SRST_REG, and the runner starts the epoch the same way). Allowed '
@@ -3568,6 +3636,10 @@ def main(argv=None):
     release.add_argument('port',choices=PORTS)
     release.add_argument('--reason',required=True)
     args = parser.parse_args(argv)
+    if getattr(args, 'observe_boot', False):
+        require(args.boot_once_slot and args.kind == 'cpu-return' and args.port in PORTS and
+                not (args.usb0_run or args.boot_once_measure or args.wifi or args.input),
+                '--observe-boot requires a named port and --boot-once-slot without commands, measurements or inputs.')
     if args.command=='run':
         if args.process_record:
             save(args.process_record,process_identity(os.getpid()))

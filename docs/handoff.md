@@ -10,7 +10,7 @@ The [v0.1 checklist](v0.1.md) tracks reproducible builds, board runs and
 release blockers. The [application checks](status/application.md) returned
 both boards to FEL. On 3-1 both missing input and a
 [GPU client failure](status/gpu.md#capabilities) were followed by successful
-relaunches. Neither card changed.
+relaunches. The [card update](status/storage.md) on 3-1 installed the v0.1 candidate in slot A.
 
 [Live vision and control](status/latency.md) ran alongside GPU planning on 3-3.
 Measurements end at RAM. External GPIO timing needs a [return wire](../apps/vision-control/README.md#measure-the-control-output).
@@ -151,18 +151,15 @@ Both boards have microSD and lack eMMC and UFS. Keep UFS probing disabled.
 Use the [write and recovery rules](goal.md#preserve-recovery-and-storage) and [card-specific limits](sd-card.md).
 Port 3-3 proved autonomous power-on into a slot that stops on completion.
 The [replacement microSD on 3-1](status/storage.md) retained a 64 KiB
-file across reset and booted slot B (`ssh-shell`) on request. USB was
-ready in 6.088 s. The console answered `info` and `net` and returned to FEL.
-Slot A holds `hello-compute`. The [8 MiB layout](boot-slots.md#card-layout)
-fits two 16 MiB slots inside the 68 MiB reservation. No Wi-Fi settings
-or login were provisioned. The installed image predates slot reporting.
-On a new build, `info diag/boot-timeline` can identify the running slot
-and generation when the loader supplies them. It also reports main entry
-and result publication. Neither confirms application health. The [boot timeline](designs/card-boot.md#the-boot-timeline-records-each-handover)
-can report a retained worker failure after autonomous restart. Test this
-on hardware. Before testing one-shot rollback, install a matching first
+file across reset. Both `ssh-shell` images on the [8 MiB layout](boot-slots.md#card-layout)
+booted on request. A3 is the default and B2 is the previous working image.
+A3 reported its slot, application entry and mounted volume, then returned
+to FEL. No Wi-Fi settings or login were provisioned. Neither loader
+supports trials. Test [retained worker failures](designs/card-boot.md#the-boot-timeline-records-each-handover)
+after autonomous restart. Before testing one-shot rollback, install a matching first
 stage and loader with a verified fallback. Trial confirmation requires
 application approval and a fresh supervisor check.
+
 On 3-1 the [USB hub](status/usb.md) `17ef:103a` draws power from the board.
 It has no external supply despite reporting self power. The [USB2 budget](usb2-host.md#bus-powered-hubs-stay-within-the-upstream-current-budget)
 covers its 100 mA controller and four external sockets. Port 3 admitted the
@@ -284,11 +281,12 @@ externally. The [UART2 loopback](status/buses-rtc.md#uart) was internal.
    verifies [lost byte counts](../include/sunstone_classic.h) when every
    packet length is known. A zero count on a loss marker means unknown.
    [Transcript differences](status/mimus.md#transcript-differences) remain open.
-3. **Check cold power-on and physical fallback on 3-1.** The replacement
-   card passed a [supervised boot](board-runner.md#boot-the-card-once).
-   Fallback to A has host coverage only. The owner released this card
-   for erasure. Use [bounded captures](boot-slots.md#owner-released-scratch-cards)
-   for boot changes. Normal write approval covers FAT32 only. Keep the
+3. **Check cold power-on and physical fallback on 3-1.** After the owner
+   cycles power, use [`--observe-boot`](board-runner.md#observe-a-running-card-image)
+   before any other job on this port. A normal job reboots the OS before
+   recording the timeline. Physical fallback to B2 is a separate open test.
+   The owner released the replacement card for erasure. Use
+   [bounded captures](boot-slots.md#owner-released-scratch-cards) for boot changes. Normal write approval covers FAT32 only. Keep the
    [preservation rules](goal.md#preserve-recovery-and-storage) for other media. Port 3-3's 589-sector
    restore file omits FAT32.
 4. **Qualify concurrent operation.** Start with the [1 kHz control task](status/usb.md#measuring-control-during-usb-camera-capture)

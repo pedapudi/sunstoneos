@@ -1073,7 +1073,7 @@ def boot_once_cases(out):
     # --usb0-run: the commands run over USB0 while the image's OS device is on the port (bcdDevice 0100, during the modeled
     # 1 s limit that ends 16 s before the gate's reset), then a refused request and the first command again. The wait,
     # its deadline and the reset checks are those of the same boot without the option.
-    def usb0(failing=None,commands=('info','log'),record=slot,serving=None,statuses=None,stall_state=1):
+    def usb0(failing=None,commands=('info','log'),record=slot,serving=None,statuses=None,stall_state=1,observe=False):
         calls=[];boots=[200]
         def setup(model):
             fel=model.discover
@@ -1082,6 +1082,7 @@ def boot_once_cases(out):
             # gate, boot0 and the slot load) or, with 'before', already when the run starts (a card that booted its slot
             # after a host power loss).
             model.serving=serving=='before'
+            if model.serving:model.registers[board.crumbs.MARKER]=board.crumbs.MARKER_KEYED
             model.serve_next=serving=='boot'   # the pending card boot reaches the serving OS
             def running():
                 if model.serving or serving=='boot':return model.serving
@@ -1101,6 +1102,9 @@ def boot_once_cases(out):
                 assert node==Path('/MODEL/003/%d'%boots[-1]) and running() and 0<seconds,(node,seconds)
                 calls.append(line)
                 if line==failing:raise usb0_console.Gone('injected: the device left')
+                if observe and line=='info diag/boot-timeline':
+                    return 0,b'diag/boot-timeline slot=A generation=1 os_ready_ticks=123 app_main_ticks=1234 app_finished=false'
+                if observe and line=='info app':return 0,b'app/demo sample_ticks=1235'
                 if line=='io-error':
                     # Exercise the real transfer boundary. The device is still present when the write fails.
                     core=types.SimpleNamespace(USBError=OSError,USBTimeoutError=TimeoutError)
@@ -1134,9 +1138,11 @@ def boot_once_cases(out):
             model.console=console
         def configure(args):
             args.boot_once_slot=out/'slot.json';args.approved_by='coordinator';args.usb0_run=list(commands);args.run_seconds=1
+            if observe:args.observe_boot=True;args.usb0_run=None
         real_load=images.load
         name='card-once-usb0'+('-'+failing if failing else '')+('-'+'-'.join(commands).replace(' ','_') if commands!=('info','log') else '')
         name+=('-serving-'+serving if serving else '')
+        if observe:name+='-observe-'+str(record['generation'])
         if stall_state!=1:name+='-stall-state-'+str(stall_state)
         with patch.object(images,'boot_once_slot',return_value=record),\
              patch.object(images,'load',lambda n,path:console_of[0] if n=='board_usb0_console' else real_load(n,path)):
@@ -1230,6 +1236,24 @@ def boot_once_cases(out):
     result,model,owner,calls=usb0(commands=('reboot usb',),serving='before')
     assert calls[0]=='reboot usb' and result['reclaimed'][0]['phase']=='contact' and result['boot_once']['passed'],(calls,result.get('reclaimed'))
     passed('run-start-reclaims-a-serving-os-before-taking-fel')
+    # A power-on check must never issue a second boot to stand in for a missing or wrong one.
+    for serving,generation in (('before',1),('before',2),(None,1)):
+        result,model,owner,calls=usb0(serving=serving,observe=True,record=dict(slot,generation=generation))
+        assert calls==(['info diag/boot-timeline','info app','df','reboot usb'] if serving else []),calls
+        assert not result['launch_attempted'] and 'boot_once' not in result
+        assert not any(hex(board.WDT_SRST) in c or hex(board.crumbs.BOOT_ONCE) in c for c in model.calls)
+        assert board.result_passed(result)==bool(serving and generation==1),result
+        if board.result_passed(result):
+            replies=result['boot_console']
+            replies['info app']['output']='app/demo sample=busy'
+            assert 'sample' in board.observed_boot_failure(result,slot)
+            timeline=replies['info diag/boot-timeline']
+            timeline['output']=timeline['output'].replace('finished=false','finished=true')
+            assert 'running' in board.observed_boot_failure(result,slot)
+    result,model,owner,calls=usb0('df',serving='before',observe=True)
+    assert 'reboot usb' not in calls and 'reclaimed' not in result and result['outcome']=='no-return',result
+    assert 'observe_boot' in board.FROZEN_OPTIONS
+    passed('observe-a-serving-os-and-verify-its-stop-without-starting-a-boot')
     job={'image':'/image.elf','directory':str(out),'options':{'boot_once_slot':'/slot.json','usb0_run':['info','@expect 1 bad-argument']}}
     command=board.Queue.runner_command(job,'3-1')
     assert 'usb0_run' in board.FROZEN_OPTIONS and command[-4:]==['--usb0-run','info','--usb0-run','@expect 1 bad-argument'],command

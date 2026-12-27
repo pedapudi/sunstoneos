@@ -14,11 +14,10 @@ with 124,735,488 sectors (512 bytes each). The first 68 MiB are reserved for
 boot images. A single FAT32 partition fills the remainder starting at sector
 139,264, with its data area starting at sector 212,992 on an 8 MiB Allocation
 Unit (AU) boundary, providing 59.38 GiB free. The owner released this card for
-erasure, so the
-[boot recovery captures](../boot-slots.md#owner-released-scratch-cards) cover
-only 10,952 sectors (5.35 MiB) and exclude FAT32. Plans, captures, and
-installation receipts live under
-`~/.cache/sunstoneos/evidence/3-1-boot-20261224`.
+erasure. The [boot recovery captures](../boot-slots.md#owner-released-scratch-cards)
+exclude FAT32. The original installation and the A3 update are under
+`~/.cache/sunstoneos/evidence/` in `3-1-boot-20261224` and
+`3-1-cold-20261227` respectively.
 
 On port 3-1, a RAM-booted image created and closed a 64 KiB file on FAT32, and
 after reset reopened and verified every byte at 200 MHz SDR104 with 1.8 V
@@ -27,19 +26,21 @@ and `1798159456175543012-80bb8844` in
 [storage evidence](../evidence/storage.jsonl)).
 
 The replacement card uses the [8 MiB boot layout](../boot-slots.md#card-layout).
-Slot A holds `hello-compute` generation 1 and slot B holds `ssh-shell`
-generation 2. The installer verified both slots and the monitor package, and the
-[native boot writer](../../apps/sd-boot-write-probe/README.md) installed the
-FEL-gated first stage at 50 MHz SDR25 on the already-powered card. In
-[boot record](../evidence/storage.jsonl) `1798174724063959306-a9ada7db`, USB
-became ready 6.088 s after a requested card boot, and slot B answered console
-commands and returned to FEL. Physical fallback from slot B to slot A remains
-open. On a host copy of the 3-1 capture, staging a pending A3 left B2
-selected. The installer verifies the serving header and payload before
-writing. Replacing a pending trial requires its exact slot and generation.
-The installed boot chain cannot yet start a trial.
+Both slots hold `ssh-shell`. Slot A generation 3 is the default. The
+installer verified slot B generation 2 before replacing A1. The gated
+first stage and monitor stayed unchanged. During [requested boots](../evidence/storage.jsonl)
+USB became ready after 6.084 s on A3 (`1798404574311001120-8f3c5ac2`)
+and 6.088 s on B2 (`1798174724063959306-a9ada7db`). A3 reported its
+slot, generation, application entry and mounted volume before a clean
+return to FEL.
 
-On the same slot B, `/sunstone/boot.txt` with `disable=display` suppressed
+The loader can try B2 if it cannot load A3. A failure after A3 starts
+does not select B2 on the next boot. The installed loaders predate
+[one-shot trials](../boot-slots.md#try-a-candidate-on-a-working-image).
+The host model checks that a pending update preserves the previous
+selection and that replacing a pending trial requires its slot and generation.
+
+On B2, `/sunstone/boot.txt` with `disable=display` suppressed
 the display task. The console reported `boot=disabled` for display and the
 camera task still ran. Setting the locale to `en`, repeating it and clearing
 it wrote 12, 0 and 8 sectors respectively. These are host writes to the
@@ -138,7 +139,7 @@ faults, including overlap with loader close
 | Watchdog reset during file writes | Board on 3-3, two cuts | The volume recovered all synced bytes. The unsynced tail was absent. Recovery freed four orphan clusters after one cut. | `1796807437582117648-bbe6394c`, `1796807608969171821-563dcda0` |
 | Card slot plans, install, update and rollback | Host | The slot holds the image. Its inputs are files on FAT32. | [Boot slots](../boot-slots.md#install-update-and-rollback) |
 | Bench microSD boot-area writer | Board on 3-3 | Backed-up writes of helpers, the DRAM restore record and the first stage read back without mismatches. Sector zero stayed intact and FAT32 mounted. | [DRAM restore runbook](../board-runbooks/card-dram-restore.md), `1797798466874671417-8249fcea`, `1797798526215196210-c4feff35`, `1797800411330158132-96ddf06c` |
-| Autonomous power-on into an earlier stop-on-finish slot format | Board on 3-3 | At first FEL contact after the power cycle, GP2 was `0x0c0240b1`, LAST `0x01115000`, FAULT zero and FAR `0x7d1c0955`. Port 3-1 passed boot-once and awaits a power cycle. | [Card boot design](../designs/card-boot.md#stage-4-autonomous-power-on), [`card-boot-stage4-power-up-3-3`](../evidence/card-fel-recovery.jsonl) |
+| Autonomous power-on into an earlier stop-on-finish slot format | Board on 3-3 | At first FEL contact after the power cycle, GP2 was `0x0c0240b1`, LAST `0x01115000`, FAULT zero and FAR `0x7d1c0955`. | [Card boot design](../designs/card-boot.md#stage-4-autonomous-power-on), [`card-boot-stage4-power-up-3-3`](../evidence/card-fel-recovery.jsonl) |
 
 The [FAT model](../../checks/fat32-rw.c) checks pending writes through long
 filenames and 8.3 short aliases, including file creation inside an empty
@@ -150,7 +151,7 @@ restrictions. These checks run on a host RAM volume.
 
 ## Open work
 
-1. Verify autonomous power-on and fallback to slot A on the replacement card on
+1. Verify autonomous power-on and fallback to slot B on the replacement card on
    port 3-1. Qualify `BOOT`-input renewal for images that continue running,
    reset retirement, and recovery from an interrupted installation
    ([card boot design](../designs/card-boot.md)).

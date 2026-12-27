@@ -7,7 +7,7 @@ returned its result to FEL, the A733 boot Read-Only Memory (ROM)'s USB loader.
 Both ports ran the same application in a runner-requested boot-once test using
 the earlier slot format. Using the current image-only sparse-slot loader and
 version 3 OS contract, port 3-3 completed runner-requested card boots and port
-3-1 booted slot B (`ssh-shell`) to a live USB console.
+3-1 booted [both `ssh-shell` slots](../status/storage.md) to a live USB console.
 [Power-cycle and recovery records](../evidence/card-fel-recovery.jsonl) ·
 [Sparse-slot boot records](../evidence/radio.jsonl)
 

@@ -414,10 +414,28 @@ clears GP2 and ensures `IC_CHARA` holds `0x16aa16aa` (survives WDT0 reset,
 clears on VDD_RTC loss). `--marker-clear-test --approved-by coordinator` tests
 writing `0x16aa0000` then restoring `0x16aa16aa` in one disarmed FEL command.
 
+### Observe a running card image
+
+For the first job after a physical power cycle, add `--observe-boot` to
+the [card boot command](#boot-the-card-once). Name the port and omit
+`--usb0-run`, measurements and inputs. The runner records
+`info diag/boot-timeline`, `info app` and `df` in `boot_console` under
+one port lock. The three reads share the `--run-seconds` deadline.
+It then requests `reboot usb` and checks the live ROM and stop words.
+The check requires the expected slot and generation, a running
+application with a published sample, a successful volume query and no
+boot loop. It fails if the board is already in FEL and never starts
+another boot.
+
+Record power removal separately. Inspect application entry, the expected
+application output and the mounted volume before claiming a cold boot.
+Any ordinary job on the same port reboots the OS before collecting these
+observations.
+
 ### Boot the card once
 
 `--boot-once-slot MANIFEST.json --approved-by coordinator --lifetime resident`
-verifies the runtime ELF matches extent kind 1 in the manifest, writes
+verifies all ELF extents against the manifest, writes
 `0xb0070c02` to GP2, resets via `WDT_SRST_REG` with no upload or DRAM setup,
 waits up to `boot_once_deadline()` (278 s default = 3 s start + 16 s gate WDT0
 + 30 s stage-2 load + 180 s `--run-seconds` + 23 s OS stop + 16 s reset
