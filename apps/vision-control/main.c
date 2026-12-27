@@ -237,6 +237,7 @@ void vision_control_main(void)
         if (!memcmp(mode, "uvc\n", 4)) report.live = UVC;
         else if (!memcmp(mode, "csi\n", 4)) report.live = CSI_AUTO;
         else if (!memcmp(mode, "fhd\n", 4)) report.live = CSI_1080P;
+        else if (!memcmp(mode, "f24\n", 4)) report.live = CSI_1080P_24MHZ;
         else if (!memcmp(mode, "fix\n", 4)) report.live = CSI_FIXED;
         else ss_fail(0x907);
     }

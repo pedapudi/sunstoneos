@@ -6,12 +6,28 @@
   "sha256": "c99a6c3b9c60b7c1655c690cc5acc4a13e20a222fe840386efc99545c45c1873",
   "license": "GPL-2.0-only",
   "execution": "Native FreeRTOS sensor driver; Linux is a source reference only.",
-  "adaptation": "Four RAW10 tables, ID, power delay, CSI stream sequences and manual and automatic exposure and analogue gain controls. Linux accepts 25 MHz only. The optional 24 MHz estimate assumes unchanged PLL ratios. Bounded retained-fault callbacks replace Linux OS interfaces. See docs/status/camera-isp.md for physical coverage.",
+  "adaptation": "Four RAW10 tables, ID, power delay, CSI stream sequences and manual and automatic exposure and analogue gain controls. Linux accepts 25 MHz only. At 24 MHz the driver selects dedicated 1080p timing and scales reference rates for the other sizes. Bounded retained-fault callbacks replace Linux OS interfaces. See docs/status/camera-isp.md for physical coverage.",
+  "hd_timing": {
+    "url": "https://raw.githubusercontent.com/raspberrypi/linux/73f9ff1d14b6117a23b9e089aa1481598ac8eb66/drivers/media/i2c/ov5647.c",
+    "revision": "73f9ff1d14b6117a23b9e089aa1481598ac8eb66",
+    "sha256": "6a6ddc228b391e781b0776460bbdd2907a4b64ed3835cf327e951aa93694b1ea",
+    "section": "ov5647_common_regs, ov5647_1080p30_10bpp, ov5647_modes, horizontal and vertical blanking controls",
+    "license": "GPL-2.0-only",
+    "execution": "Development reference for the 1080p PLL multiplier, MIPI timing and blanking ranges"
+  },
+  "clock_calculation": {
+    "url": "https://coral.googlesource.com/linux-imx/+/refs/tags/7-3/drivers/media/platform/mxc/capture/ov5647_mipi.c?format=TEXT",
+    "revision": "181b4cf3a1aa19e3d7f1f67286db6430b162e1a6",
+    "sha256": "9f08726a27b0e08346107d49f5b9f7ac694aa7087f2b8fe5e031aacf8e8ad4d0",
+    "section": "ov5647_get_sysclk and ov5647_set_bandingfilter (SHA-256 of the base64-decoded C file)",
+    "license": "GPL-2.0-or-later",
+    "execution": "Development reference for clock and exposure step calculations"
+  },
   "sensor_timing": {
     "url": "https://www.welectron.com/mediafiles/productimg/arducam/Image_Sensor/OV5647_DS.pdf",
     "revision": "OV5647 preliminary specification 1.0, 2009-11-03",
     "sha256": "31f32a9d2ecebac9f169ddddea026883c3eddba112ac680507917742cd379ba9",
-    "section": "2.6, 2.7, 4.5, 4.6, 6.3 and tables 7-3, 7-4, 7-6, 7-11, 7-13 and 7-17",
+    "section": "2.6, 2.7, 4.5, 4.6, 6.3 and tables 2-1, 6-1, 7-3, 7-4, 7-6, 7-11, 7-13 and 7-17",
     "license": "Proprietary OmniVision Technologies",
     "execution": "Development reference for automatic exposure, gain and frame timing"
   },

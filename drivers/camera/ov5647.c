@@ -132,6 +132,39 @@ static const struct {
     [OV5647_QSXGA] = {qsxga, COUNT(qsxga), 2592, 1944, 2844, 1968, 87500000},
 };
 
+/* At 24 MHz use the Raspberry Pi 1080p multiplier, also used by QSXGA.
+ * Reset 0x3037 = 3 divides XCLK by 3 with no root divider. The 0x3035,
+ * 0x3034 and 0x3106 fields divide the PLL by 2, 5/2 and 2 (i.MX
+ * ov5647_get_sysclk). At 84 MHz, 2500 clocks by 1120 lines give 30 Hz
+ * with both blanking intervals above the Pi minima of 2416 and 1104 totals.
+ * Keep 0x4837 at the same 0x19 as Pi 1080p and QSXGA. */
+enum {
+    HD24_MULT = 105, HD24_PIXEL = 24000000 / 30 * HD24_MULT,
+    HD24_HTS = 2500, HD24_ROWS_HZ = HD24_PIXEL / HD24_HTS, HD24_VTS = HD24_ROWS_HZ / 30,
+    HD24_B50 = HD24_ROWS_HZ / 100, HD24_B60 = HD24_ROWS_HZ / 120
+};
+
+static int hd24(enum ov5647_size size, uint32_t xclk_hz)
+{
+    return size == OV5647_1080P && xclk_hz == 24000000u;
+}
+
+/* Substitute the changed bytes in standby. The high bytes of HTS and
+ * both half-cycle line counts stay unchanged. Limit automatic exposure
+ * to complete steps within VTS - 4 as in i.MX ov5647_set_bandingfilter. */
+static uint8_t hd24_value(const struct regval *e)
+{
+    switch (e->reg) {
+    case 0x3036: return HD24_MULT;
+    case 0x380d: return (uint8_t)HD24_HTS;
+    case 0x3a09: return (uint8_t)HD24_B50;
+    case 0x3a0b: return (uint8_t)HD24_B60;
+    case 0x3a0d: return (HD24_VTS - 4) / HD24_B60;
+    case 0x3a0e: return (HD24_VTS - 4) / HD24_B50;
+    default: return e->value;
+    }
+}
+
 /* Quiet LP11 idle after power-up and stream-off; stream-on clears clock gate
  * and channel mask (Linux ov5647_stream_on / ov5647_stream_off). */
 static const struct regval quiet[] = {
@@ -148,13 +181,13 @@ static const struct regval off[] = {
 int ov5647_mode_get(struct camera_mode *mode, enum ov5647_size size, uint32_t xclk_hz)
 {
     if (!mode || (unsigned)size >= COUNT(modes) || (xclk_hz != 25000000u && xclk_hz != 24000000u)) return -1;
-    /* Scale the reference pixel rate to the stated XCLK. Two DDR lanes
-     * carry four bits per link clock, ten bits per Bayer sample. */
-    const uint32_t pixel = modes[size].pixel_hz_25mhz / 25u * (xclk_hz / 1000000u);
+    /* Two DDR lanes carry four bits per link clock, ten bits per Bayer sample. */
+    const int is_hd24 = hd24(size, xclk_hz);
+    const uint32_t pixel = is_hd24 ? HD24_PIXEL : modes[size].pixel_hz_25mhz / 25u * (xclk_hz / 1000000u);
     *mode = (struct camera_mode){
         .xclk_hz = xclk_hz, .link_hz = pixel * 10u / 4u, .pixel_hz = pixel,
         .width = modes[size].width, .height = modes[size].height,
-        .htotal = modes[size].htotal, .vtotal = modes[size].vtotal,
+        .htotal = is_hd24 ? HD24_HTS : modes[size].htotal, .vtotal = is_hd24 ? HD24_VTS : modes[size].vtotal,
         .lanes = 2u, .virtual_channel = 0u, .csi_data_type = 0x2bu,
         .bytes_per_pixel = 2u, .size = size, .format = CAMERA_SBGGR10,
     };
@@ -352,7 +385,7 @@ int ov5647_poll(struct ov5647 *s)
     case OV5647_CONFIGURE: {
         if (s->index < modes[s->mode.size].count) {
             const struct regval *e = &modes[s->mode.size].registers[s->index++];
-            r = write_reg(s, e->reg, e->value);
+            r = write_reg(s, e->reg, hd24(s->mode.size, s->mode.xclk_hz) ? hd24_value(e) : e->value);
             if (r != 1 || time_ok(s) != 1) return fault(s);
             /* Software reset completion has no readable self-clear bit in the
              * reference driver; hold 5 ms before the next register access. */

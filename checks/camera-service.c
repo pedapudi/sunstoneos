@@ -654,6 +654,18 @@ static void test_ov5647(enum sensor_model_kind kind,const char *label)
     assert(camera.ops->stop(camera.context,0)==1&&!sensor_streaming&&pwdn_level==expected_pwdn_down());
     assert(!attached&&!held_memory&&!gic_dma&&sensor[0x4800]==0x25&&sensor[0x4202]==0x0f&&sensor[0x300d]==0x01);
     sensor[0x3a00]=0x78; /* Reset keeps night mode and freeze off. */
+    if(xclk==24000000u){
+        struct sunstone_camera_mode hd;
+        assert(camera.ops->enumerate(camera.context,2,&hd)==1&&hd.width==1920&&hd.height==1080);
+        assert(hd.interval_num==1&&hd.interval_den==30&&ss_csi_camera_start_auto(&hd,now_us+2000000u)==1);
+        assert(sensor[0x3036]==105&&sensor[0x4837]==0x19&&sensor[0x3503]==0);
+        assert(sensor[0x380c]*256u+sensor[0x380d]==2500&&sensor[0x380e]*256u+sensor[0x380f]==1120);
+        assert(sensor[0x3a08]*256u+sensor[0x3a09]==336&&sensor[0x3a0a]*256u+sensor[0x3a0b]==280);
+        assert(sensor[0x3a0d]==3&&sensor[0x3a0e]==3);
+        assert(ss_csi_camera_info(&info)==1&&info.pixel_hz==84000000&&info.link_hz==210000000&&info.settle==43);
+        assert(cnext(&f)==1&&f.stride[0]==3840&&camera.ops->release(camera.context,f.token,0)==1);
+        assert(camera.ops->stop(camera.context,0)==1);
+    }
     assert(ss_csi_camera_start_auto(&m,now_us+2000000u)==1);
     assert(sensor[0x3503]==0&&sensor[0x3a19]==0xf8&&sensor[0x380e]*256u+sensor[0x380f]==504);
     assert(cnext(&f)==1&&camera.ops->release(camera.context,f.token,0)==1&&camera.ops->stop(camera.context,0)==1);
@@ -681,6 +693,7 @@ static void test_ov5647(enum sensor_model_kind kind,const char *label)
             assert(m.width==sizes[i][0]&&m.height==sizes[i][1]&&m.format==SUNSTONE_CAMERA_SBGGR10);
             assert(camera.ops->start(camera.context,&m,now_us+2000000u)==1);
             check_ov5647_controls(1000,32);
+            if(m.width==1920)assert(sensor[0x3036]==98&&sensor[0x3a09]==0x4b&&sensor[0x3a0b]==0x13);
             for(unsigned j=0;j<4;++j)
                 assert((sensor[0x3808+2*j]*256u+sensor[0x3809+2*j])==sizes[i][j]);
             assert(cnext(&f)==1&&f.stride[0]==2u*m.width&&f.bytes[0]==2u*m.width*m.height);

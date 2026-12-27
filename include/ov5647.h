@@ -20,8 +20,8 @@ enum ov5647_state {
 };
 enum ov5647_size { OV5647_VGA, OV5647_BINNED, OV5647_1080P, OV5647_QSXGA, OV5647_SIZES };
 
-/* Nominal RAW10 timing. Linux v6.12 admits only 25 MHz. The 24 MHz
- * connector profile extrapolates the same PLL ratios and is unqualified.
+/* Nominal RAW10 timing. Linux v6.12 admits only 25 MHz. At 24 MHz,
+ * 1080p uses dedicated 30 Hz timing and other modes scale the reference rates.
  * Returns 1, or -1 without writing *mode. */
 int ov5647_mode_get(struct camera_mode *mode, enum ov5647_size size, uint32_t xclk_hz);
 

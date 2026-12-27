@@ -71,10 +71,12 @@ static struct sunstone_camera csi;
 
 static int capture_csi(struct capture *last, uint8_t *dst, uint64_t from_us, uint64_t until_us)
 {
-    const int hd = camera_mode == CSI_1080P;
-    const struct sunstone_camera_mode mode = {hd ? WIDTH : 640, hd ? HEIGHT : 480, SUNSTONE_CAMERA_SBGGR10, 0, 0};
+    const int hd24 = camera_mode == CSI_1080P_24MHZ;
+    const int hd = camera_mode == CSI_1080P || hd24;
+    const struct sunstone_camera_mode mode = {hd ? WIDTH : 640, hd ? HEIGHT : 480,
+                                              SUNSTONE_CAMERA_SBGGR10, hd24 ? 1 : 0, hd24 ? 30 : 0};
     if (!last->sequence) {
-        if (ss_csi_camera_open(0, 25000000, &csi) != 1) return -20;
+        if (ss_csi_camera_open(0, hd24 ? 24000000 : 25000000, &csi) != 1) return -20;
         int started = camera_mode == CSI_FIXED ? csi.ops->start(csi.context, &mode, until_us)
                                               : ss_csi_camera_start_auto(&mode, until_us);
         if (started != 1) return -21;

@@ -140,8 +140,8 @@ static inline int ss_csi_rgb8_planar(const struct sunstone_camera_mode *mode,
  * on I2C by chip ID (returning it to power-down afterward so it stays powered down until start), and fill *camera with
  * the contract's operations. If no sensor answers, open still succeeds (sensor_id 0) and start reports F_SENSOR_BUS.
  * -1 when the connector does not exist, another connector is open, or a step failed (ss_csi_camera_info names it).
- * State the OV5647 module's XCLK in Hz. Use 25000000 for an onboard 25 MHz crystal.
- * 24000000 selects experimental timing for a module driven by the connector.
+ * State the OV5647 module's XCLK in Hz. Use 25000000 for a 25 MHz crystal.
+ * 24000000 selects the 24 MHz profile, including 30 Hz timing at 1080p.
  * This does not change the connector clock. OV5640 always uses the 24 MHz connector clock.
  * Enumeration reports nominal intervals in seconds. Start with both interval fields zero for the default.
  * OV5647 accepts only the default. OV5640 also accepts intervals from height + 24 to 3375 lines,
@@ -153,7 +153,7 @@ int ss_csi_camera_open(unsigned connector, uint32_t ov5647_xclk_hz, struct sunst
 int ss_csi_camera_current_mode(struct sunstone_camera_mode *out);
 /* Start one OV5647 stream with manual exposure and analogue gain instead of
  * camera.ops->start. Use 4 to VTS - 4 lines (500, 1431, 1100 or 1964 max
- * in mode order) and gain 16 to 1023 in sixteenths of 1x.
+ * in mode order, except 1116 for 1080p at 24 MHz) and gain 16 to 1023 in sixteenths of 1x.
  * The next ordinary start uses defaults.
  * Same deadline, frame ownership and return values as camera.ops->start. */
 int ss_csi_camera_start_manual(const struct sunstone_camera_mode *mode, uint32_t lines,

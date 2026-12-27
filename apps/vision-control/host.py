@@ -70,7 +70,7 @@ def decode(raw):
     left = None if live else FRAMES - completed - dropped - failed
     if warmed != 2 or failed or left or not completed:
         errors.append('incomplete vision run')
-    source = {0: 'replay', 1: 'uvc', 2: 'csi', 3: 'csi', 4: 'csi'}.get(live, 'unknown')
+    source = {0: 'replay', 1: 'uvc', 2: 'csi', 3: 'csi', 4: 'csi', 5: 'csi'}.get(live, 'unknown')
     if live and (source == 'unknown' or sequence < completed + gaps + 1 or not completed_us or output > 65535 or dropped):
         errors.append('invalid camera result')
     if (worst_slot >= (completed if live else FRAMES) or worst != wake + decode + scale + pack + npu
@@ -87,7 +87,8 @@ def decode(raw):
                       last_sequence=sequence, last_output=[output >> 8, output & 255], sequence_gaps=gaps)
         if source == 'csi':
             frames.update(exposure='fixed' if live == 2 else 'auto',
-                          resolution=[1920, 1080] if live == 4 else [640, 480],
+                          resolution=[1920, 1080] if live in (4, 5) else [640, 480],
+                          xclk_profile_hz=24000000 if live == 5 else 25000000,
                           last_dma_done_irq_us=completed_us, dma_drops=camera_drops,
                           worst_stages_us=dict(dma_done_irq_to_receipt=wake / 24,
                                                receipt_to_infer_start=(worst - wake - npu) / 24, infer=npu / 24))

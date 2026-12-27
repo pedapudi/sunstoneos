@@ -78,18 +78,19 @@ model bytes without a reference.
 
 ## Use CAM1
 
-Connect an OV5647 module with a 25 MHz crystal to CAM1. Run
-`printf 'csi\n' > "$R/camera"` and supply only these inputs.
+Use an OV5647 module on CAM1. For 1920 × 1080 with a 24 MHz sensor input
+clock, run `printf 'f24\n' > "$R/camera"` and supply only these inputs.
 
 ```sh
 --input models="$R/pack/models.region" --input camera="$R/camera"
 ```
 
-Use `printf 'fhd\n' > "$R/camera"` for 1920 × 1080 or `csi` for 640 × 480.
-Both use automatic exposure and analogue gain. For fixed VGA settings,
-use `printf 'fix\n' > "$R/camera"` for 500 lines at 2× gain. The decoder
-reports `frames.resolution` and `frames.exposure`. The first two live frames
-warm up inference. They do not establish that exposure has settled.
+For a 25 MHz module, use `fhd` for 1920 × 1080 or `csi` for 640 × 480.
+All three settings use automatic exposure and analogue gain. For fixed
+VGA settings at 25 MHz, use `fix` for 500 lines at 2× gain. The decoder
+reports the requested clock profile, resolution and exposure mode. The
+first two frames warm up inference. They do not establish that exposure
+has settled.
 
 The CPU reads a centered 896 × 896 crop at 1080p or 448 × 448 at VGA.
 The [planar RGB helper](../../include/sunstone_csi_camera.h) averages

@@ -289,22 +289,30 @@ waits 20 ms at startup for a fixed 25 MHz onboard crystal. SunstoneOS waits
 [firmware configuration](https://github.com/raspberrypi/firmware/blob/master/extra/dt-blob.dts)
 routes `CAM_IO1` to the module LED, so its effect depends on the attached PCB.
 
-Pass the OV5647 module's actual clock frequency in Hz as the second argument
-to `ss_csi_camera_open`, because `PWDN` polarity alone cannot distinguish an
-onboard 25 MHz crystal from a connector-clocked sensor. Passing `25000000`
-matches Linux v6.12 and the physical Waveshare and Pi v1.3 modules tested on
-board 3-3. Passing `24000000` scales the nominal pixel and link rates by
-`24/25` for a sensor driven by the connector's 24 MHz clock, which remains
-unverified on hardware. The connector output itself stays at 24 MHz in both
-cases. By default, `ov5647_init` sets manual analogue gain to 2× (`gain_x16 =
+Pass the module's input clock in Hz as the second argument to
+`ss_csi_camera_open`. The driver cannot infer this frequency from the
+power-down pin or chip ID. The connector output stays at 24 MHz even if
+the module has its own oscillator. Passing `25000000` selects Linux v6.12
+timing. Passing `24000000` selects 30 Hz timing at 1080p and scales the
+nominal pixel and link rates by `24/25` at other resolutions.
+
+At 24 MHz the [1080p profile](../drivers/camera/sensor-sources.json)
+uses the Raspberry Pi driver's 1080p multiplier and MIPI timing.
+Its 84 MHz pixel clock gives 30 frames/s at 2,500 clocks per line and
+1,120 lines per frame. The two lanes each carry 420 Mbit/s, the same
+rate as full resolution at that input clock. The receiver waits 43 cycles
+at 324 MHz (132.7 ns), within the 99.3–168.8 ns settle window.
+
+By default, `ov5647_init` sets manual analogue gain to 2× (`gain_x16 =
 32`) and integration time to `min(1000, vtotal − 4)` lines (500 lines at VGA,
 where vertical total size `VTS` is 504).
 
 To start one OV5647 stream with custom manual exposure and gain, call
 `ss_csi_camera_start_manual(&mode, lines, gain_x16, deadline_us)` in place of
 `camera.ops->start`. Valid `lines` span 4 through `VTS − 4` (500, 1431, 1100
-and 1964 for VGA, 1296 × 972, 1080p and 2592 × 1944), keeping the sensor's
-4-line vertical blanking margin. Valid `gain_x16` spans 16 (1×) through 1023
+and 1964 for VGA, 1296 × 972, 1080p and 2592 × 1944 at 25 MHz), keeping the
+sensor's 4-line vertical blanking margin. At 24 MHz the 1080p limit rises
+to 1116 lines. Valid `gain_x16` spans 16 (1×) through 1023
 (63.94×) in sixteenths of unity gain, matching the 10-bit gain register. For
 example, `lines = 500` and `gain_x16 = 128` select 500 lines and 8× gain at
 VGA. Invalid ranges fail with `-1` before buffer allocation, and a subsequent
