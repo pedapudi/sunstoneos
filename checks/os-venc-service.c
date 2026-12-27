@@ -293,6 +293,10 @@ TaskHandle_t os_task_create_static_affinity_set(const void *space,TaskFunction_t
 
 /* --- the application's side -------------------------------------------------------------------------------------------------- */
 #define CHECK(c) do{if(!(c)){fprintf(stderr,"FAIL %s:%d: %s\n",__FILE__,__LINE__,#c);abort();}}while(0)
+#define memory client_memory
+#include "../apps/venc-check/client.h"
+#undef memory
+void ss_progress(void){CHECK(!model_closes);}
 static void resume_for_close(void *unused)
 {
     (void)unused;
@@ -511,6 +515,21 @@ static void test(void *arg){
         CHECK(ss_video_encode_reap(&d)==0);
         CHECK(ss_video_encode_open_stream(&config)==1);
         CHECK(ss_video_encode_close()==1&&model_closes==2);
+    }else if(!strcmp(name,"close-active")){
+        /* Have a prepared JPEG waiting behind the first trigger when close arrives. */
+        irq_delay_us=20000;
+        vTaskSuspend(owner.task);
+        for(unsigned n=0;n<2;++n){
+            const struct ss_video_encode_job j=job(n,640,480,SS_VIDEO_CODEC_JPEG,0);
+            CHECK(ss_video_encode_submit(&j)==1);
+        }
+        vTaskResume(owner.task);
+        while(!triggers)vTaskDelay(1);
+        CHECK(work_of(1)->prepared==1&&atomic_load(&ve.finished)==0);
+        CHECK(ss_video_encode_close()==1&&model_closes==1&&triggers==1);
+        CHECK(ss_video_encode_reap(&a[0])==1&&a[0].sequence==0);
+        CHECK(ss_video_encode_reap(&a[1])==-1&&a[1].sequence==1&&!a[1].trigger_ticks);
+        CHECK(!buffer_holds&&detached&&!model_close_faulted);
     }else if(!strcmp(name,"open-close")){
         const unsigned baseline=owned_count;
         verify=verify_jpeg;
@@ -656,6 +675,7 @@ static void test(void *arg){
         CHECK(q==1&&d.sequence==1&&ss_video_encode_close()==1);
     }else if(!strcmp(name,"queue")){
         CHECK(queue_bytes==5*sizeof(struct ve_record)&&(void *)ve.queue!=(void *)ve.work);
+        irq_delay_us=20000;
         struct ss_video_encode_job j=job(0,640,480,SS_VIDEO_CODEC_JPEG,0);
         for(unsigned k=0;k<6;++k){
             j.input_offset=(uint64_t)k*SLOT_IN;
@@ -668,6 +688,11 @@ static void test(void *arg){
             int q;
             do{q=ss_video_encode_reap(&d);if(!q)ss_video_encode_wait(10000);}while(!q);
             CHECK(q==1&&d.sequence==k&&*((uint8_t *)(uintptr_t)slots[1].base+k*SLOT_OUT+A733_JPEG_ENCODE_HEADER_BYTES)==k);
+            if(k==0)a[0]=d;
+            if(k==1){
+                CHECK(d.submit_ticks<a[0].irq_ticks&&d.trigger_ticks>=a[0].irq_ticks);
+                CHECK(d.busy_ticks<d.trigger_ticks-d.submit_ticks);
+            }
             if(k==0)CHECK(ss_video_encode_submit(&j)==1);
         }
         CHECK(ss_video_encode_close()==1&&ve.queue==NULL);
@@ -693,10 +718,10 @@ static void test(void *arg){
         fill(0,640,480,10);
         struct ss_video_encode_job j=job(0,640,480,SS_VIDEO_CODEC_JPEG,0);
         CHECK(ss_video_encode_submit_until(&j,sunstone_deadline_now_us()+10000u)==1);
-        while(!model_closes)vTaskDelay(1);
-        struct ss_video_encode_done d;
+        struct ss_video_encode_done d={.sequence=42};
+        CHECK(reap_picture(&d)==SS_VIDEO_ENCODE_RETAINED);
         CHECK(model_close_faulted&&phase()==VU_FAULT&&!detached&&buffer_holds==2);
-        CHECK(ss_video_encode_reap(&d)==0);
+        CHECK(d.sequence==42&&!atomic_load(&ve.reaped)&&!atomic_load(&ve.finished));
     }else if(!strcmp(name,"hang")){
         withhold_from=2;
         for(unsigned k=0;k<4;++k){fill(k,640,480,(uint8_t)(10+k));struct ss_video_encode_job j=job(k,640,480,SS_VIDEO_CODEC_H264,0);CHECK(ss_video_encode_submit_until(&j,sunstone_deadline_now_us()+10000u)==1);}

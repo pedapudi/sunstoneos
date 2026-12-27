@@ -148,6 +148,13 @@ executes on the board ([source manifest](../vendor-firmware/jpeg-encode-sources.
 outstanding picture, while the owner maintains two private work slots so it
 can prepare JPEG picture `n + 1` (cleaning caches and writing its header)
 while `VE1` encodes picture `n`, provided their output spans are disjoint.
+`done_ticks - submit_ticks` includes time in the queue. `busy_ticks` counts
+the owner's preparation and completion work.
+
+Close retires the active picture and cancels the remaining queue. If shutdown
+cannot return the buffers to the CPU, reap delivers any published answers
+and then returns `SS_VIDEO_ENCODE_RETAINED` for outstanding pictures. Stop
+waiting and leave both allocations untouched until reboot.
 
 Calls ending in `_until` take absolute system-counter deadlines in
 microseconds (`0` waits for hardware completion or OS shutdown). An expired
