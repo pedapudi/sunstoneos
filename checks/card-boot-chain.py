@@ -12,6 +12,8 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import harness  # Refuse disabled assertions, including on the documentation-only path.
+
 ROOT = Path(__file__).resolve().parents[1]
 KEY = 0x16aa0000
 

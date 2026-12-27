@@ -266,7 +266,7 @@ def main():
     # The real hook fixture inventories its inputs completely. Comments in the
     # shared harness name native headers but do not make them hook inputs.
     hook = (ROOT / 'checks/pre-push-hook.py').read_text()
-    legacy = hook.replace("'checks/harness.py')", "'checks/harness.py', 'retired-hook-input.txt')")
+    legacy = hook.replace('CHECK_INPUTS = (', "CHECK_INPUTS = ('retired-hook-input.txt', ", 1)
     write('checks/pre-push-hook.py', legacy)
     write('retired-hook-input.txt', 'original\n')
     for name in ('sunstone_app.h', 'sunstone_crumb.h'):
@@ -285,7 +285,7 @@ def main():
         assert 'pre-push-hook.py' not in {check['check'] for check in selection['checks']}
     retired = select(legacy_head + '..' + retired_head)
     assert 'pre-push-hook.py' in {check['check'] for check in retired['checks']}
-    for changed in ('tools/git-hooks/pre-push', 'checks/harness.py', 'checks/pre-push-hook.py'):
+    for changed in ('tools/git-hooks/pre-push', 'checks/harness.py', 'checks/pre-push-hook.py', 'tools/host_space.py'):
         selection = select('--changed', changed)
         assert 'pre-push-hook.py' in {check['check'] for check in selection['checks']}
     # Additional declared fixture inputs remain authoritative, and the fixture

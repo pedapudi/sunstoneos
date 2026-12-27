@@ -240,8 +240,9 @@ OS admission and landing decisions. `*` matches within one path component
 and `**` crosses components. [Board policy](../tools/board-policy-paths.txt)
 separately controls physical use of unmerged changes.
 
-Add any new clock, voltage or storage-write file to `tools/land-protected.txt`
-in the same commit.
+When authority moves, review both lists. Protect the files that decide
+operating points, write bounds, shutdown and recovery. Include new owners
+with their implementation.
 
 ## Open work: landing time
 
