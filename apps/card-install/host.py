@@ -11,7 +11,7 @@ BYTES = HEAD.size + MAX_RECORDS * RECORD.size
 STATUS = {0: 'ok', 1: 'input', 2: 'memory', 3: 'card did not open', 4: 'card read', 5: 'card changed since the plan',
           6: 'mount', 7: 'file', 8: 'boot window refused', 9: 'card write', 10: 'read-back differs', 11: 'unmount',
           12: 'card read-only'}
-KIND = {1: 'boot', 2: 'file', 3: 'wifi network', 4: 'trial'}
+KIND = {1: 'boot', 2: 'file', 3: 'wifi network', 4: 'trial', 5: 'provision'}
 TARGET = {0: 'slot A', 1: 'slot B', 2: 'monitor'}
 DONE = {0: 'not done', 1: 'already on the card', 2: 'written'}
 
@@ -26,7 +26,7 @@ def decode(data):
     each = []
     for i in range(min(records, MAX_RECORDS)):
         kind, target, done, recoveries, size, first, digest = RECORD.unpack_from(data, HEAD.size + i * RECORD.size)
-        boot = kind in (1, 4)
+        boot = kind in (1, 4, 5)
         each.append({'kind': KIND.get(kind, kind), 'target': TARGET.get(target) if boot else None,
                      'done': DONE.get(done, done), 'recoveries': recoveries, 'bytes': size,
                      'first_sector': first if boot else None, 'sha256': digest.hex() if done and kind != 3 else None})

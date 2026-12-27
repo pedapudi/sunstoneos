@@ -187,7 +187,7 @@ def boot_area(card):
 
 
 def trial(work, model, wide, allocation, network):
-    """Stage A:3 on B:2. The same ordinary slot update measures the cost of protecting B."""
+    """Stage A:3 on B:2. Ordinary and trial updates verify the same fallback."""
     runtime = work / 'candidate.bin'
     runtime.write_bytes(pattern(3 << 20 | 300, 10))
     batch = work / 'stage.bin'
@@ -203,25 +203,30 @@ def trial(work, model, wide, allocation, network):
         assert code == 0 and result['status'] == 'ok' and result['records'][0]['done'] == 'written', result
         return data, result, writes
 
+    def no_writes(status, unit=16384, network=None):
+        code, reply, commands = model.run(card, batch, unit=unit, network=network)
+        assert code == 0 and reply['status_code'] == status and commands == 0, reply
+
     ordinary, baseline, commands = stage('ordinary', None)
+    no_writes(0)
+    batch.write_bytes(ordinary * 2)
+    no_writes(1)
+    batch.write_bytes(b'SSINST02' + ordinary[8:])
+    no_writes(1)
     data, result, writes = stage('trial', 'B:2')
     n = len(data) // 512 - 2
     peer = sectors(wide, 16384, 1)
     state, fallback = slots.check_header(peer, 'B', CARD, unit=16384)
-    assert state == 'valid' and data[172:204].hex() == sha(peer)
+    assert state == 'valid' and data[172:204].hex() == ordinary[172:204].hex() == sha(peer)
     f = sum(slots.sectors(e['bytes']) for e in fallback['extents'])
     assert len(data) == len(ordinary) and writes == commands
     assert result['written_sectors'] == baseline['written_sectors'] == n + 2
-    assert baseline['read_sectors'] == 3 * n + 4 and result['read_sectors'] == baseline['read_sectors'] + f + 1
+    assert result['read_sectors'] == baseline['read_sectors'] == 3 * n + 4 + f + 1
     assert result['records'][0]['kind'] == 'trial' and result['records'][0]['target'] == 'slot A'
     assert sectors(card, 49152, 1) == data[-512:]
     assert slots.verify(SimpleNamespace(card_image=card, allocation_unit_sectors=16384))['selected'] == 'B'
     passed('trial-%d-bytes-%d-write-commands-%d-sectors-written-%d-ordinary-reads-%d-trial-reads' %
            (len(data), writes, n + 2, baseline['read_sectors'], result['read_sectors']))
-
-    def no_writes(status, unit=16384, network=None):
-        code, reply, commands = model.run(card, batch, unit=unit, network=network)
-        assert code == 0 and reply['status_code'] == status and commands == 0, reply
 
     no_writes(0)
     # Verify the live fallback even when the target is already in place.
@@ -229,17 +234,22 @@ def trial(work, model, wide, allocation, network):
     last = extent['first_sector'] + slots.sectors(extent['bytes']) - 1
     put(card, last, bytes(512))
     no_writes(5)
-    put(card, last, sectors(wide, last, 1))
-    put(card, 49152, ordinary[-512:])  # confirmed A:3
+    put(card, 49152, ordinary[-512:])
+    batch.write_bytes(ordinary)
     no_writes(5)
+    batch.write_bytes(data)
+    put(card, last, sectors(wide, last, 1))
+    no_writes(5)  # confirmed A:3
 
     # A different but valid B:2 must fail at both packaging and installation.
     copy(wide, card)
     put(card, 16384, slots.pack_header('B', 2, fallback['entry'], fallback['extents'], b'X' * 32, slots.AUTONOMOUS))
-    try: card_tool.install_input(None, work / 'trial', card)
-    except ValueError as error: assert 'fallback' in str(error), error
-    else: raise AssertionError('Packaged a different fallback')
-    no_writes(5)
+    for name, record in (('ordinary', ordinary), ('trial', data)):
+        try: card_tool.install_input(None, work / name, card)
+        except ValueError as error: assert 'fallback' in str(error), error
+        else: raise AssertionError('Packaged a different fallback')
+        batch.write_bytes(record)
+        no_writes(5)
     copy(wide, card)
     no_writes(1, network=network)
     batch.write_bytes(card_tool.install_input({'boot.txt': b'x'})[0] + data)
@@ -251,9 +261,15 @@ def trial(work, model, wide, allocation, network):
     peer = slots.pack_header('B', 2, fallback['entry'], [dict(extent, first_sector=65536 + n, bytes=1,
                              sha256=sha(bytes(1)))], b'B' * 32, slots.AUTONOMOUS)
     put(card, 16384, peer)
-    batch.write_bytes(data[:136] + hashlib.sha256(sectors(card, 8192, 1)).digest() +
-                      struct.pack('<I', 8192) + hashlib.sha256(peer).digest() + data[204:])
-    no_writes(8, unit=8192)
+    for record in (ordinary, data):
+        batch.write_bytes(record[:136] + hashlib.sha256(sectors(card, 8192, 1)).digest() +
+                          struct.pack('<I', 8192) + hashlib.sha256(peer).digest() + record[204:])
+        no_writes(8, unit=8192)
+    # Keep a file and network ahead of the slot so a stale update must stop before FAT32 writes.
+    batch.write_bytes(card_tool.install_input({'boot.txt': b'x'}, work / 'ordinary', wide)[0])
+    copy(wide, card)
+    put(card, 16384, bytes(512))
+    no_writes(5, network=network)
     passed('trial-replay-rechecks-fallback-and-refuses-confirmation-mixed-inputs-and-shared-allocation-units')
 
 
@@ -325,7 +341,7 @@ def main():
         batch = work / 'wide-install.bin'
         batch.write_bytes(card_tool.install_input({'boot.txt': b'disable=display\n'}, output, wide)[0])
         if name == 'A':
-            assert batch.read_bytes()[:8] == b'SSINST02'
+            assert batch.read_bytes()[:8] == b'SSINST03'
             code, result, _ = model.run(wide, batch, unit=8192)
             assert code == 0 and result['status'] == 'boot window refused' and not result['written_sectors'], result
         else:
@@ -404,8 +420,11 @@ def main():
                                      'first_sector': None, 'sha256': None}, result['records'][-1]
     assert all(r['done'] == 'already on the card' for r in result['records'][:-1]), result['records']
     assert sectors(card, FLOOR, PARTITION).count(network_record) == 1
+    code, result, commands = model.run(card, install, network=network)
+    assert code == 0 and result['status'] == 'ok' and commands == 0, result
+    assert result['records'][-1]['done'] == 'already on the card' and result['records'][-1]['sha256'] is None
     fsck(card)
-    passed('a-run-with-a-wifi-network-installs-it-reports-no-digest-and-leaves-its-key-in-no-buffer')
+    passed('wifi-install-then-replay-with-zero-writes-no-digest-and-no-retained-key')
 
     # A reset at each write command. The header sectors and what each may hold.
     old = {at: sectors(before, at, 1) for at in (8192, MONITOR)}
