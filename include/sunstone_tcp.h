@@ -24,8 +24,8 @@ struct ss_tcp;
 
 /* Listen on port, with at most backlog connections waiting to be accepted and a buffer of buffer_bytes each way for each
  * connection. The listener takes connections once the board has joined a
- * network, however long that takes, and stays for the life of the image. NULL: an argument is 0, no memory, or the network owner
- * has failed. */
+ * network. A listener can survive loss of the address lease. Release it with ss_tcp_close.
+ * NULL on a zero argument, allocation failure or refusal by the network owner. */
 struct ss_tcp *ss_tcp_listen(uint16_t port, unsigned backlog, uint32_t buffer_bytes);
 /* Take a waiting connection: 1 and *connection, 0 none yet, -1 the port is taken, the network has ended or no memory. */
 int ss_tcp_accept(struct ss_tcp *listener, struct ss_tcp **connection);
@@ -54,7 +54,7 @@ long ss_tcp_send(struct ss_tcp *connection, const void *data, size_t bytes);
  * calls, 0 while the socket opens (retry on notification), or -1 for a listener or failed connection. The request
  * can precede the TCP handshake. Call ss_tcp_close when finished. */
 int ss_tcp_shutdown_write(struct ss_tcp *connection);
-/* Release the connection and invalidate its pointer. Close cancels a pending open. On an established connection,
+/* Release the listener or connection and invalidate its pointer. Close cancels a pending open. On an established connection,
  * TCP sends the queued bytes and then FIN. Close waits for the network task to take the connection back without
  * consuming a notification of the calling task. */
 void ss_tcp_close(struct ss_tcp *connection);
