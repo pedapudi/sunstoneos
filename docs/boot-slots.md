@@ -587,9 +587,10 @@ out: the OS never writes the first stage, whose gate returns a failed boot to
 FEL. The command refuses the board's private settings (`sunstone/wifi`,
 `sunstone/bt`, `sunstone/ssh`) and a card image other than the plan's, because
 the input is kept with the run's evidence. Submit the run with `--wifi NAME`
-to install that network: the runner writes its credential from memory, and the
-application copies it to the card as `/sunstone/wifi/network`, reports that it
-was written without a digest, and wipes its buffers.
+to install that network. The runner supplies its credential from memory.
+The application leaves `/sunstone/wifi/network` untouched if its length
+and contents match. It wipes the buffers and reports the result without
+a digest.
 
 The installer accepts `SSINST02` records. A boot record carries the
 largest allocation unit in sectors at byte 168. Before mounting FAT32,

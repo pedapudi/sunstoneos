@@ -404,8 +404,11 @@ def main():
                                      'first_sector': None, 'sha256': None}, result['records'][-1]
     assert all(r['done'] == 'already on the card' for r in result['records'][:-1]), result['records']
     assert sectors(card, FLOOR, PARTITION).count(network_record) == 1
+    code, result, commands = model.run(card, install, network=network)
+    assert code == 0 and result['status'] == 'ok' and commands == 0, result
+    assert result['records'][-1]['done'] == 'already on the card' and result['records'][-1]['sha256'] is None
     fsck(card)
-    passed('a-run-with-a-wifi-network-installs-it-reports-no-digest-and-leaves-its-key-in-no-buffer')
+    passed('wifi-install-then-replay-with-zero-writes-no-digest-and-no-retained-key')
 
     # A reset at each write command. The header sectors and what each may hold.
     old = {at: sectors(before, at, 1) for at in (8192, MONITOR)}

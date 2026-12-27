@@ -80,8 +80,11 @@ static uint64_t round_up(uint64_t n) { return (n + SECTOR - 1) / SECTOR * SECTOR
 
 static int fat_mounted;
 static struct fwr_volume volume;
+static uint8_t network[SS_CARD_NETWORK_BYTES];
+static void wipe(void *p, size_t n) { for (volatile uint8_t *b = p; n; --n) *b++ = 0; }
 static SS_NORETURN void finish(uint64_t status, uint64_t detail)
 {
+    wipe(network, sizeof network); /* Also on a refusal before network_install. */
     if (fat_mounted) { (void)fwr_unmount(&volume); fat_mounted = 0; }
     if (!r.status) { r.status = status; r.detail = detail; }
     ss_finish(&r, sizeof r);
@@ -340,26 +343,36 @@ static void file_install(unsigned i)
     e->done = DONE_WRITTEN;
 }
 
-static void wipe(void *p, size_t n) { for (volatile uint8_t *b = p; n; --n) *b++ = 0; }
-static uint8_t network[SS_CARD_NETWORK_BYTES];
+/* Request one extra byte so an equal prefix of a longer file cannot match. */
+static int network_matches(uint8_t *back)
+{
+    size_t got;
+    const int rc = fwr_read(&volume, SS_CARD_NETWORK_PATH, 0, back, sizeof network + 1, &got);
+    if (rc) return rc == FWR_NOT_FOUND ? 0 : rc;
+    return got == sizeof network && !memcmp(back, network, sizeof network);
+}
+
 /* Step 3 for the network, as entry i of the result. Every buffer the credential passed through is wiped before the result. */
 static void network_install(unsigned i)
 {
-    uint8_t back[sizeof network] = {0};
-    size_t got = 0;
+    uint8_t back[sizeof network + 1];
     r.record = i;
-    uint64_t failed = file_write(SS_CARD_NETWORK_PATH, network, sizeof network);
-    const int rc = failed ? 0 : fwr_read(&volume, SS_CARD_NETWORK_PATH, 0, back, sizeof back, &got);
-    if (rc) failed = 0x400 | (uint64_t)-rc;
-    const int same = got == sizeof back && !memcmp(back, network, sizeof back);
+    uint64_t failed = 0;
+    int match = network_matches(back);
+    const int same = match == 1;
+    if (!match) {
+        failed = file_write(SS_CARD_NETWORK_PATH, network, sizeof network);
+        if (!failed) match = network_matches(back);
+    }
     wipe(back, sizeof back);
     wipe(network, sizeof network);
     wipe(region, REGION_BYTES);
     wipe(volume.cfg.cluster_buffer, volume.cfg.cluster_buffer_bytes);
     (void)card_read(0, 1, region);   /* through the SD owner's bounce buffer, as apps/os/storage.c wifi_networks does */
     if (failed) finish(E_FILE, failed);
-    if (!same) finish(E_MISMATCH, 2);
-    r.each[i].done = DONE_WRITTEN;
+    if (match < 0) finish(E_FILE, 0x400 | (uint64_t)-match);
+    if (!match) finish(E_MISMATCH, 2);
+    r.each[i].done = same ? DONE_EQUAL : DONE_WRITTEN;
 }
 
 /* Mount the card's FAT32 partition with buffers from the ledger. */
@@ -403,10 +416,7 @@ void card_install_main(void)
     (void)ss_file_close(fd);
     const unsigned n = parse(in, bytes);
     const int has_network = ss_card_network(network);
-    if (has_network && r.each[0].kind == KIND_TRIAL) {
-        wipe(network, sizeof network);
-        finish(E_INPUT, 9);
-    }
+    if (has_network && r.each[0].kind == KIND_TRIAL) finish(E_INPUT, 9);
     if (has_network < 0) finish(E_INPUT, 0x100 | (uint64_t)-has_network);
     if (has_network) r.each[n] = (struct record_result){.kind = KIND_NETWORK, .bytes = sizeof network};
     r.records = n + (unsigned)has_network;
