@@ -45,6 +45,7 @@ static struct {
     _Atomic(struct ss_input_event *) value;
 } input;
 static uint64_t last_config;
+enum { USB_SERVING,USB_RETIRING,USB_LOST };
 static atomic_uint connected,disconnected,retiring;
 static atomic_uint retirement_published;
 static uint64_t serial_token,camera_token,last_tx;
@@ -360,7 +361,7 @@ static int serial_consumer_ready(void){return 1;}
 #define camera_SLOTS os_usb_service_camera_depth()
 void os_usb_changed(void){if(ops.changed)ops.changed(context);}
 void os_usb_service_init(const struct os_usb_service_ops *o,void *c)
-{if(o)ops=*o;else memset(&ops,0,sizeof(ops));if(!ops.leave)ops.enter=NULL;context=c;}
+{if(o)ops=*o;else memset(&ops,0,sizeof(ops));context=c;}
 void os_usb_service_connected(unsigned devices)
 {atomic_fetch_and_explicit(&disconnected,~devices,memory_order_release);atomic_fetch_or_explicit(&connected,devices,memory_order_release);os_usb_changed();}
 void os_usb_service_disconnected(unsigned devices)
@@ -508,6 +509,7 @@ void os_usb_service_serial_identity(unsigned port,const struct ss_usb_serial_ide
  * the next attachment. A concurrent update asks the caller to retry. */
 static int serial_lookup(uint64_t attachment,int next,struct ss_usb_serial_identity *out,unsigned *port)
 {
+    if(atomic_load_explicit(&retiring,memory_order_acquire)==USB_LOST)return out?SS_USB_HOST_FAILED:-1;
     if(!(atomic_load_explicit(&connected,memory_order_acquire)&OS_USB_SERIAL))
         return out?os_usb_service_no_device():-1;
     const unsigned before=atomic_load_explicit(&identity_count,memory_order_acquire);
@@ -561,22 +563,9 @@ int ss_usb_serial_write_to(uint64_t attachment,uint64_t sequence,const void *dat
     if(selected!=1)return selected;
     struct os_usb_serial_port *p=&serial[n];
     if(atomic_load_explicit(&p->tx.state,memory_order_acquire))return 0;
-    if(ops.enter){
-        int entered=ops.enter(context);if(entered!=1)return entered<0?-1:0;
-        if(!os_usb_allowed()||p->id.attachment!=attachment||
-           !(atomic_load_explicit(&connected,memory_order_acquire)&OS_USB_SERIAL)){
-            ops.leave(context);return -1;
-        }
-    }
     p->tx.attachment=attachment;p->data=data;p->bytes=bytes;p->actual=0;
     atomic_store_explicit(&p->tx.sequence,sequence,memory_order_relaxed);
-    atomic_store_explicit(&p->tx.state,ops.enter?2:1,memory_order_release);
-    if(ops.enter){
-        int result=ops.write?ops.write(n,sequence,data,bytes):-1;
-        if(result==1)last_tx=sequence;
-        else atomic_store_explicit(&p->tx.state,0,memory_order_release);
-        ops.leave(context);return result;
-    }
+    atomic_store_explicit(&p->tx.state,1,memory_order_release);
     last_tx=sequence;os_usb_wake();return 1;
 }
 
@@ -597,9 +586,13 @@ static int request_result(uint64_t sequence,size_t *actual)
     struct os_usb_serial_port *p=request_port(sequence,!actual);
     if(!p)return -1;
     struct os_usb_serial_request *r=actual?&p->tx:&p->config;
-    if(atomic_load_explicit(&r->state,memory_order_acquire)!=3)return 0;
-    if(actual)*actual=p->actual;
-    int result=r->result;
+    /* Loss follows the owner's final completion. Check it first so a ready
+     * reply wins, even if a submission raced the owner's last dispatch. */
+    const int lost=atomic_load_explicit(&retiring,memory_order_acquire)==USB_LOST;
+    const int ready=atomic_load_explicit(&r->state,memory_order_acquire)==3;
+    if(!ready&&!lost)return 0;
+    if(actual)*actual=ready?p->actual:0;
+    int result=ready?r->result:-1;
     atomic_store_explicit(&r->state,0,memory_order_release);
     return result;
 }
@@ -614,7 +607,8 @@ static int request_cancel(uint64_t sequence,int config)
     struct os_usb_serial_port *p=request_port(sequence,config);
     if(!p)return -1;
     struct os_usb_serial_request *r=config?&p->config:&p->tx;
-    if(atomic_load_explicit(&r->state,memory_order_acquire)==3)return 1;
+    if(atomic_load_explicit(&r->state,memory_order_acquire)==3||
+       atomic_load_explicit(&retiring,memory_order_acquire)==USB_LOST)return 1;
     uint_fast64_t pending=atomic_load_explicit(&r->cancel,memory_order_relaxed);
     while(pending<sequence&&!atomic_compare_exchange_weak_explicit(
         &r->cancel,&pending,sequence,memory_order_release,memory_order_relaxed)){}
@@ -656,7 +650,9 @@ void os_usb_service_write_complete(unsigned n,uint64_t sequence,int status,size_
 /* A device may NAK indefinitely. Ask the owner to cancel every active request. */
 void os_usb_service_retire(void)
 {
-    atomic_store_explicit(&retiring,1,memory_order_release);
+    unsigned serving=USB_SERVING;
+    if(!atomic_compare_exchange_strong_explicit(&retiring,&serving,USB_RETIRING,
+        memory_order_acq_rel,memory_order_acquire))return;
 #ifdef SUNSTONE_USB_CAN
     (void)os_can_retire(0);
 #endif
@@ -667,6 +663,15 @@ void os_usb_service_retire(void)
         atomic_store_explicit(&p->config.cancel,atomic_load_explicit(&p->config.sequence,memory_order_relaxed),memory_order_release);
     }
     os_usb_wake();
+}
+void os_usb_service_lost(void)
+{
+    /* No more dispatch or completion callbacks. A write uses either an
+     * owner copy or a retained RX page. Neither page can be recycled. */
+    atomic_store_explicit(&retiring,USB_LOST,memory_order_release);
+#ifdef SUNSTONE_USB_CAN
+    (void)os_can_retire(0);
+#endif
 }
 static int pending(struct os_usb_serial_request *r)
 {

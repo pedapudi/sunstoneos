@@ -261,7 +261,7 @@ static int reachable(const struct dev *d)
     for(;d;d=d->parent)if(!d->present||(d->parent&&!(d->parent->status[d->port]&2)))return 0;
     return 1;
 }
-static unsigned halt_during_stop;
+static unsigned halt_during_stop,ecm_drained;
 static void command(const uint8_t *t,uint64_t pointer)
 {
     unsigned kind=(get32(t+12)>>10)&63,slot=get32(t+12)>>24,dci=(get32(t+12)>>16)&31,code=1;
@@ -312,9 +312,11 @@ static void command(const uint8_t *t,uint64_t pointer)
         else{
             /* Stop on a TD posts Stopped; with no TD, Stopped - Length Invalid. */
             const uint8_t *trb=cpu(e->deq,16);unsigned ready=(get32(trb+12)&1)==e->cycle;
-            if(ready&&e->type==6&&has("gs-usb-halt")){
-                /* The transfer fails just ahead of Stop Endpoint. */
-                event(32,e->deq,4,get32(trb+8)&0x1ffff,dci,slot);
+            if(ready&&((e->type==6&&has("gs-usb-halt"))||(e->type==2&&slots[slot]->kind==ACM))){
+                /* The transfer fails just ahead of Stop Endpoint. The
+                 * serial peer already accepted the first full packet. */
+                const unsigned moved=e->type==2?e->packet:0;
+                event(32,e->deq,4,(get32(trb+8)&0x1ffff)-moved,dci,slot);
                 e->state=2;code=19;++halt_during_stop;
             }else{
                 event(32,e->deq,ready?26:27,ready?get32(trb+8)&0x1ffff:0,dci,slot);
@@ -490,10 +492,16 @@ static void service(unsigned slot,unsigned dci,uint64_t now)
         }else if(d->kind==ECM){
             if(e->type==7&&(d->echo==1||d->echo==6||d->echo==7)){
                 assert(length>=8);
+                /* Post carrier loss immediately before completing OUT. */
+                if(d->echo==6&&!eps[slot][4].kick)break;
+                if(d->echo==7)assert(ecm_drained);
                 memcpy(buffer,(uint8_t[]){0xa1,0,d->echo!=6,0,0,0,0,0},8);
                 ++d->echo;complete(slot,dci,e,t,13,length-8);
             }else if(e->type==2){
-                if(d->echo==2){
+                if(d->echo==7){
+                    if(length)assert(length==64);
+                    else ++ecm_drained;
+                }else if(d->echo==2){
                     assert(length==64);memcpy(d->data,buffer,64);d->echo=3;
                 }else{assert(d->echo==3&&!length);d->echo=4;eps[slot][5].kick=1;}
                 complete(slot,dci,e,t,1,0);
@@ -551,6 +559,7 @@ static void service(unsigned slot,unsigned dci,uint64_t now)
         }else if(d->kind==ACM){
             if(e->type==7)break;
             if(e->type==2){
+                if(length==128)return; /* The second packet waits for cancellation. */
                 assert(!d->echo);
                 if(length==7){
                     assert(!memcmp(buffer,"C\rS6\rO\r",7));
@@ -813,6 +822,31 @@ static void echoes(const uint64_t attached[4],int remove_hub)
     for(unsigned i=0;i<count;++i)assert(ss_slcan_result(&ports[i])==1);
     assert(ss_slcan_result(ports)==-1);
 }
+static void serial_cancel(struct dev *leaf,uint64_t attachment)
+{
+    uint8_t packet[128]={0};
+    assert(ss_usb_serial_write_to(attachment,++sequence,packet,sizeof packet)==1);
+    os_usb_service_dispatch();
+    assert(ss_usb_serial_write_cancel(sequence)==1);
+    os_usb_service_dispatch();
+    for(unsigned i=0;i<1000&&n.core.command_kind!=15;++i)serial_step();
+    assert(n.core.command_kind==15);
+    /* Complete IN while Stop Endpoint is outstanding for OUT. The class
+     * immediately asks to receive again on this same device. */
+    leaf->data[0]=42;leaf->echo=1;
+    service(leaf->slot,5,m.now);
+    assert(!leaf->echo);
+    struct ss_usb_serial_buffer b;
+    int received=0,result=0;
+    size_t actual=0;
+    for(unsigned i=0;i<1000&&(!received||!result);++i){
+        serial_step();
+        if(!received)received=ss_usb_serial_acquire(&b);
+        if(!result)result=ss_usb_serial_write_result(sequence,&actual);
+    }
+    assert(received==1&&b.attachment==attachment&&b.bytes==1&&b.data[0]==42);
+    assert(halt_during_stop==1&&result==2&&actual==64&&ss_usb_serial_release(b.token)==1);
+}
 static void can_poll(void)
 {
     assert(poll()>=0&&!n.failed);os_usb_service_dispatch();
@@ -996,24 +1030,19 @@ int main(int argc,char **argv)
         uint64_t attachment=usb_ecm_attachment(address);
         struct sunstone_usb_transport *usb=a733_usb2_transport(&n);
         assert(attachment&&!root->alternate[1]&&usb_ecm_start(usb,attachment));
-        int sent=0;
         struct net_dev *dev=NULL;
         const uint8_t *frame=NULL;
         size_t bytes=0;
         uint8_t packet[64]={0xff,0xff,0xff,0xff,0xff,0xff,2,0xab,0xbc,0,1,0x23,8,6,[63]=42};
-        for(unsigned i=0;i<60000&&!bytes;++i){
-            assert(poll()>=0&&!n.failed);
-            int up=usb_ecm_poll(&dev,&frame,&bytes);
-            assert(up>=0);
-            if(up&&!sent){
-                assert(dev->mtu==1500&&!memcmp(dev->mac,packet+6,6));
-                memcpy(dev->ops->tx_reserve(dev->ctx,64),packet,64);
-                dev->ops->tx_commit(dev->ctx,64,0);dev->ops->tx_flush(dev->ctx);
-                assert(!dev->ops->tx_room(dev->ctx));sent=1;
-            }
+        for(unsigned i=0;i<60000&&!dev;++i){
+            assert(poll()>=0&&!n.failed&&usb_ecm_poll(&dev,&frame,&bytes)>=0);
         }
-        assert(bytes==64&&!memcmp(frame,packet,64)&&root->echo==5&&dev->ops->tx_room(dev->ctx));
-        assert(usb_ecm_poll(&dev,&frame,&bytes)==1&&!bytes);
+        assert(dev&&dev->mtu==1500&&!memcmp(dev->mac,packet+6,6));
+        /* The link-down interrupt beats a successful bulk OUT completion.
+         * The adapter must also consume the terminating zero-length packet. */
+        memcpy(dev->ops->tx_reserve(dev->ctx,64),packet,64);
+        dev->ops->tx_commit(dev->ctx,64,0);dev->ops->tx_flush(dev->ctx);
+        assert(!dev->ops->tx_room(dev->ctx));
         root->echo=6;
         int lost=0,up=0;
         for(unsigned i=0;i<30000&&!(lost&&up);++i){
@@ -1022,7 +1051,14 @@ int main(int argc,char **argv)
             assert(up>=0&&!bytes);
             if(!up)lost=1;
         }
-        assert(lost&&up&&root->echo==8);
+        assert(lost&&up&&root->echo==8&&ecm_drained==1);
+        root->echo=2;packet[63]++;
+        memcpy(dev->ops->tx_reserve(dev->ctx,64),packet,64);
+        dev->ops->tx_commit(dev->ctx,64,0);dev->ops->tx_flush(dev->ctx);
+        for(unsigned i=0;i<30000&&!bytes;++i)
+            assert(poll()>=0&&usb_ecm_poll(&dev,&frame,&bytes)==1);
+        assert(bytes==64&&!memcmp(frame,packet,64)&&root->echo==5&&dev->ops->tx_room(dev->ctx));
+        assert(usb_ecm_poll(&dev,&frame,&bytes)==1&&!bytes);
         assert(!usb_ecm_stop());
         for(unsigned i=0;i<30000&&!usb_ecm_stop();++i)assert(poll()>=0);
         assert(usb_ecm_stop()&&!usb_ecm_attachment(address)&&!usb_ecm_start(usb,attachment));
@@ -1166,12 +1202,14 @@ int main(int argc,char **argv)
         for(unsigned p=1;p<=3;++p)make(ACM,1,root,p)->bus_powered=1;
         struct dev *tier=make(HUB,3,root,4);tier->self_reported=1;
         make(ACM,1,tier,1)->bus_powered=1;
-        const struct os_usb_service_ops ops={.release=released,.write=os_usb_serial_native_write};
+        const struct os_usb_service_ops ops={.release=released,.write=os_usb_serial_native_write,.cancel=os_usb_serial_native_cancel};
         os_usb_service_init(&ops,NULL);assert(a733_usb2_transport_init(&n));
         finish_devices();start_core();assert(os_usb_serial_native_start(a733_usb2_transport(&n))==1);
         attach_root();
         uint64_t attached[4]={0};
-        serial_tree(attached);slot_fields(tier,4,0,0);slcan_open(attached,0);echoes(attached,0);
+        serial_tree(attached);slot_fields(tier,4,0,0);slcan_open(attached,0);
+        serial_cancel(tier->child[1],attached[3]);
+        echoes(attached,0);
         /* The caller's wait expires before dispatch. Cancellation does
          * not release the borrowed command until the owner responds. */
         assert(ss_slcan_close(&ports[3],++sequence)==1);

@@ -740,7 +740,9 @@ void board_host_task(void *unused)
 #ifndef SUNSTONE_OMIT_RADIO
         if(os_usb_net_owner())os_usb_net_stop();
 #endif
+        os_usb_service_lost(); /* A serial backlog request can precede owner startup. */
         usb_fail();
+        os_application_usb_changed();
 #ifdef SUNSTONE_A733_USB_FAILURE_TEST
         os_usb_failure_checkpoint(16);
 #endif
@@ -828,9 +830,9 @@ stopped:
 #endif
     /* The host has failed for good: later opens fail. The failure is recorded below as the USB host's, a device fault:
      * a failed platform releases only its own claims, so the shared providers serve every other owner and the OS runs on. */
+    os_usb_service_lost();
     os_service_absent(OS_SERVICE_USB_HOST);
     board_host_irq_stop();
-    os_usb_service_retire();
     /* Fail outstanding requests. Leave the mailbox idle for new calls to report SS_USB_HOST_FAILED. */
     {unsigned s=atomic_load_explicit(&storage.state,memory_order_acquire);
      while((s==STORAGE_POSTED||s==STORAGE_READING)&&!atomic_compare_exchange_weak_explicit(&storage.state,&s,STORAGE_FAILED,memory_order_acq_rel,memory_order_acquire)){}}

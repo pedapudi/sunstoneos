@@ -16,7 +16,7 @@ Each serial port accepts one pending write and one pending configure or control 
 
 One application consumer calls `ss_usb_serial_acquire` to obtain the oldest ready receive view across all ports. `buffer.attachment` identifies the source port. The consumer can hold one view per port concurrently and release their tokens in any order, even after disconnect.
 
-The [serial probe](../apps/usbserial-probe/main.c) shows how to configure a port and write to it. A return of `1` from `ss_usb_serial_configure_on` means the request entered the queue. Wait for `ss_usb_serial_config_result` to return `1` before using the requested settings. If you echo a received buffer, check its attachment first and keep the buffer until the write finishes.
+The [serial probe](../apps/usbserial-probe/main.c) shows how to configure a port and write to it. A return of `1` from `ss_usb_serial_configure_on` means the request entered the queue. Wait for `ss_usb_serial_config_result` to return `1` before using the requested settings.
 
 ## Receive ownership prevents reuse during application access
 
@@ -40,7 +40,9 @@ The native owner runs line configuration asynchronously for the application serv
 
 An application can pass a retained receive view directly to `ss_usb_serial_write_to` on the same port for zero-copy echo. The transport checks that the outgoing byte slice falls inside a completed retained page belonging to that port. Both the reader and the bulk OUT transfer share the page lease, and the page returns to the pool only after the reader calls `ss_usb_serial_release` and the OUT transfer completes or drains. Other serial ports remain free to receive and transmit concurrently.
 
-Writing bytes from a receive view to a different port copies the payload into an OUT buffer before returning, letting the application release the source view immediately after `ss_usb_serial_write_to` accepts the call. For ordinary caller-owned buffers, keep the memory immutable until `ss_usb_serial_write_result` returns `1`, `2`, or `-1`. Each write is bounded at 4,096 bytes.
+You can release a serial receive view as soon as `ss_usb_serial_write_to` accepts the write. The USB owner processes queued writes before returning released pages to the pool. For a different destination port, the owner copies the payload into that port’s OUT buffer. Keep ordinary caller-owned buffers immutable until `ss_usb_serial_write_result` returns `1`, `2`, or `-1`. Each write is bounded at 4,096 bytes.
+
+After permanent host loss, completed replies remain available. Pending writes and control requests return `-1` from their result calls. The host retains the controller’s DMA pages.
 
 ## Caller cancellation and disconnect bound transfers
 

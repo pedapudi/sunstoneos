@@ -56,6 +56,13 @@ static void bulk_dma(const char *which)
         assert(cpu(t->parameter_lo|((uint64_t)t->parameter_hi<<32))==pages[0]+2);
         assert(!a733_xhci_dma_release(&x,1,0x81,tokens[0]));
         expect(base,1,2,510);
+        uint8_t *last=pages[A733_XHCI_ISOCH_BUFFERS-1];
+        base=notice_count;
+        assert(a733_xhci_transfer(&x,1,0x81,last,cap,now+1000000));
+        expect(base,1,0x81,cap);
+        assert(!a733_xhci_transfer(&x,1,2,last+cap-1,2,now+1000000));
+        assert(a733_xhci_transfer(&x,1,2,last+cap-1,1,now+1000000));
+        expect(base+1,1,2,1);
     }
     if(!strcmp(which,"generation")){
         uint8_t snapshot[512];memcpy(snapshot,pages[0],512);lost=1;
@@ -332,6 +339,7 @@ static void address_reuse(void)
     assert(a733_xhci_dma_acquire(&x,3,0x81,&old_page,&capacity,&old_token)==1);
     unsigned base=notice_count;pattern=0x61;
     assert(a733_xhci_transfer(&x,3,0x81,old_page,512,now+1000000));expect(base,3,0x81,512);
+    assert(!a733_xhci_transfer(&x,2,2,old_page,512,now+1000000));
     assert(a733_xhci_detach(&x,2));UNTIL(!x.devices[1].slot);
     assert(a733_xhci_detach(&x,3));UNTIL(x.devices[2].detach==3);
     assert(!x.devices[2].slot&&!x.devices[2].parent);

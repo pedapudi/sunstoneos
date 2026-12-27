@@ -2,9 +2,8 @@
 #define SUNSTONE_USB_SERVICE_H
 #include "sunstone_app.h"
 #include <stdatomic.h>
-/* Single OS owner and single application consumer. Optional enter/leave admit
- * direct caller writes under the controller execution gate. Other callbacks
- * execute from os_usb_service_dispatch(). */
+/* Single OS owner and single application consumer. The owner dispatches
+ * all transfers, including writes from a borrowed receive page. */
 struct os_usb_service_ops {
     void (*wake)(void *context);
     void (*release)(void *context, unsigned device, uint64_t token);
@@ -12,8 +11,6 @@ struct os_usb_service_ops {
     int (*configure)(unsigned port, const struct ss_usb_serial_line *line);
     int (*configured)(unsigned port);
     void (*changed)(void *context);
-    int (*enter)(void *context);
-    void (*leave)(void *context);
     int (*control)(unsigned port, unsigned lines); /* As configure, for ss_usb_serial_control_on; configured reports both. */
     int (*serial_depth)(void *context, unsigned retained);
     void (*cancel)(unsigned port, unsigned config); /* Cancel the pending write (0) or configure/control request (1). */
@@ -62,6 +59,8 @@ void os_usb_service_dispatch(void);
 /* Application exit refuses new acquisitions and releases held leases after
  * pending transmit completion. The owner still owns controller drain. */
 void os_usb_service_retire(void);
+/* Permanent host loss. End calls without releasing controller memory. */
+void os_usb_service_lost(void);
 /* Owner only, after controller DMA has stopped; completes aborted metadata
  * so dispatch can release receive leases borrowed by a pending transmit. */
 void os_usb_service_stopped(void);

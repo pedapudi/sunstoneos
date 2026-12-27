@@ -65,7 +65,6 @@ int os_service_open(enum os_service s){assert(s==OS_SERVICE_USB_HOST);usb_host_o
 int os_service_started(enum os_service s){assert(s==OS_SERVICE_USB_HOST);return usb_host_opened;}
 int os_service_failed(enum os_service s){assert(s==OS_SERVICE_USB_HOST);return 0;}
 static unsigned hid_large,hid_error,hid_alternates,fixture_class,inputs,packets,payload_bytes,control_count,serial_echoes;
-static unsigned direct_write,gate_held,gate_busy;
 static uint64_t tx_ready_at,completed_tx;
 static unsigned completed_dci,completed_slot;
 static uint64_t received_pa;
@@ -391,14 +390,8 @@ static void released(void *context,unsigned device,uint64_t token)
     if(device==OS_USB_CAMERA)os_usb_camera_native_release(token);
     else {assert(device==OS_USB_SERIAL);os_usb_serial_native_release(token);}
 }
-static int write_serial(unsigned n,uint64_t sequence,const void *data,size_t bytes)
-{if(direct_write)assert(gate_held);return os_usb_serial_native_write(n,sequence,data,bytes);}
 extern bool model_usb_address_space(unsigned slots);
 extern uint32_t a733_tinyusb_next_timeout_ms(uint32_t);
-static int client_enter(void *context)
-{(void)context;assert(!gate_held);if(gate_busy)return 0;gate_held=1;return 1;}
-static void client_leave(void *context)
-{(void)context;assert(gate_held);gate_held=0;}
 /* The host's owner loop for model time span_us, in 10 ms steps: the device answers nothing it holds meanwhile. */
 static void serial_idle(uint64_t span_us)
 {
@@ -421,11 +414,17 @@ static uint64_t serial_in_trb(void)
  * within 2 s of model time. */
 static int serial_return(void)
 {
-    os_usb_service_retire();int done=0;
+    const unsigned before=wakes;
+    unsigned halt_waits=0;
+    int done=0;
     const uint64_t deadline=m.now+2000000;
     int h=0;
     for(unsigned k=0;k<100000&&!done&&!n.failed&&m.now<deadline;++k){
-        /* As usb_return_poll: the interrupt service brackets the stop while it drains. */
+        /* Each stop pass requests retirement. Only entry may wake the owner,
+         * including while the controller delays HCHalted. */
+        os_usb_service_retire();
+        assert(wakes==before+1);
+        if(run_effect.pending)++halt_waits;
         m.now+=100;signal_irq();observe_role();wire();
         const int draining=a733_xhci_stop_draining(&n.core);
         if(draining&&n.core.irq_mode&&!n.core.irq_service&&(registers[0x1020/4]&1))assert(a733_xhci_interrupt_begin(&n.core)==1);
@@ -438,7 +437,7 @@ static int serial_return(void)
         done=os_usb_service_idle();
     }
     if(!done)fprintf(stderr,"return waits: stop%d core_stop%u fault%u failed%u\n",h,n.core.stop_phase,n.core.fault_line,n.failed);
-    return done&&!n.failed;
+    return done&&!n.failed&&halt_waits>1;
 }
 /* Transfers carry no host deadline: a device may NAK for as long as it likes, a caller's cancel ends its own
  * transfer only, and a device that leaves mid-request fails that request, not the host. */
@@ -455,14 +454,32 @@ static int serial_deadlines(const char *name,const struct ss_usb_serial_buffer *
         assert(r==1&&actual==64&&serial_echoes==1&&!n.failed&&serial_in_trb()==in);
         puts("PASS bulk IN NAKs for 6 s without a host deadline; the port still writes");return 0;
     }
-    if(!strcmp(name,"serial-nak-out")){
+    if(!strcmp(name,"serial-nak-out")||!strcmp(name,"serial-host-loss")){
         /* The device NAKs the OUT for 5 s, as the ESP32 ROM does while it erases flash, then takes it. */
         const uint64_t start=m.now;tx_ready_at=start+5000000;
         assert(ss_usb_serial_write_to(b->attachment,1,b->data,b->bytes)==1);
         /* Return the view before dispatch. The OUT must still use the IN page. */
         assert(ss_usb_serial_release(b->token)==1);
+        os_usb_service_dispatch();
+        struct ss_usb_serial_stats stats;
+        assert(ss_usb_serial_stats(0,&stats)&&!stats.released);
+        if(!strcmp(name,"serial-host-loss")){
+            assert(ss_usb_serial_control_on(b->attachment,1,3)==1);
+            assert((os_usb_service_busy()&15)==(2|1<<2)); /* Submitted TX, queued control. */
+            a733_xhci_lost(&n.core);
+            os_usb_service_lost();
+            const unsigned before=wakes;
+            assert(ss_usb_serial_write_cancel(1)==1&&ss_usb_serial_config_cancel(1)==1&&wakes==before);
+            actual=99;
+            assert(ss_usb_serial_write_result(1,&actual)==-1&&!actual&&ss_usb_serial_config_result(1)==-1);
+            assert(ss_usb_serial_control_on(b->attachment,2,0)==-1);
+            assert(ss_usb_serial_write_to(b->attachment,2,b->data,b->bytes)==-1);
+            assert(ss_usb_serial_stats(0,&stats)&&!stats.released&&parent_state()==DEVICE_MEMORY_RETAINED);
+            puts("PASS host loss ends pending serial calls and retains the borrowed page");return 0;
+        }
         while(!r&&!n.failed&&m.now<tx_ready_at+100000){m.now+=9900;serial_step();r=ss_usb_serial_write_result(1,&actual);}
         assert(r==1&&actual==64&&serial_echoes==1&&!n.failed&&m.now>=start+5000000);
+        assert(ss_usb_serial_stats(0,&stats)&&stats.released==64);
         puts("PASS bulk OUT NAKed for 5 s completes without a host deadline");return 0;
     }
     if(!strcmp(name,"serial-cancel")){
@@ -579,9 +596,7 @@ int main(int argc,char **argv)
         assert(!state.layout&&!state.input&&!state.mounted);
     }
     fixture_class=!strncmp(argv[1],"hid",3)?1:!strncmp(argv[1],"serial",6)?2:!strncmp(argv[1],"iso",3)?3:!strcmp(argv[1],"bulk")?4:!strcmp(argv[1],"mjpeg")?5:!strncmp(argv[1],"audio",5)?7:6;
-    direct_write=!strcmp(argv[1],"serial-direct")||!strcmp(argv[1],"serial-stale");
-    const struct os_usb_service_ops ops={.release=released,.write=write_serial,.changed=changed,.wake=wake,
-        .enter=direct_write?client_enter:NULL,.leave=direct_write?client_leave:NULL,
+    const struct os_usb_service_ops ops={.release=released,.write=os_usb_serial_native_write,.changed=changed,.wake=wake,
         .control=os_usb_serial_native_control,.configured=os_usb_serial_native_configured,.cancel=os_usb_serial_native_cancel};os_usb_service_init(&ops,NULL);
     strange=!strcmp(argv[1],"serial-strange-value")?1:!strcmp(argv[1],"serial-strange-class")?2:
         !strcmp(argv[1],"serial-strange-stall")?3:!strcmp(argv[1],"serial-strange-address")?4:0;
@@ -725,27 +740,26 @@ int main(int argc,char **argv)
 #endif
         for(unsigned k=0;k<64;++k)assert(b.data[k]==(uint8_t)(k*17+3));
         {int deadlines=serial_deadlines(argv[1],&b);if(deadlines>=0)return deadlines;}
-        if(direct_write){gate_busy=1;assert(ss_usb_serial_write_to(b.attachment,1,b.data,b.bytes)==0);gate_busy=0;tx_ready_at=m.now+3500;}
+        tx_ready_at=m.now+3500;
         assert(ss_usb_serial_write_to(b.attachment,1,b.data,b.bytes)==1);
-        if(direct_write){
-            assert(!gate_held);unsigned on_ring=0;
-            for(unsigned i=1;i<a733_xhci_endpoint_count(&n.core.devices[0]);++i){struct a733_xhci_endpoint *e=&n.core.devices[0].endpoints[i];
-                if(e->address==1&&e->pending==2)on_ring=1;}
-            assert(on_ring); /* No dispatch or owner poll between caller and doorbell. */
-        }
-        os_usb_service_dispatch();size_t actual=0;int sent=0;
-        if(direct_write)for(unsigned k=0;m.now<tx_ready_at&&k<1000;++k){
+        assert((os_usb_service_busy()&3)==1);
+        os_usb_service_dispatch();size_t actual=0;
+        assert((os_usb_service_busy()&3)==2);
+        for(unsigned k=0;m.now<tx_ready_at&&k<1000;++k){
             assert(ss_usb_serial_write_result(1,&actual)==0);poll();}
-        for(unsigned k=0;k<10000&&!sent&&!n.failed;++k){poll();os_usb_serial_native_poll();os_usb_service_dispatch();sent=ss_usb_serial_write_result(1,&actual);}
-        assert(sent==1&&actual==64&&serial_echoes==1&&!n.failed);
+        for(unsigned k=0;k<10000&&(os_usb_service_busy()&3)!=3&&!n.failed;++k)serial_step();
+        assert((os_usb_service_busy()&3)==3&&serial_echoes==1&&!n.failed);
         if(!strcmp(argv[1],"serial-stale")){
             /* Replay the hardware record only after its real callback. It must
              * retain the session, never complete another ticket or reuse DMA. */
             event(32,completed_tx,1,0,completed_dci,completed_slot);
             if(m.now<imod_at)m.now=imod_at; /* The next interrupt follows the moderation interval. */
             poll();
+            os_usb_service_lost();
+            assert(ss_usb_serial_write_result(1,&actual)==1&&actual==64);
             assert(n.failed&&serial_echoes==1&&!usb_writer);puts("PASS stale direct TX record retains after delayed matched completion");return 0;
         }
+        assert(ss_usb_serial_write_result(1,&actual)==1&&actual==64);
         hold_data=1;registers[0x440/4]=(1u<<17);event(34,UINT64_C(1)<<24,1,0,0,0);
         for(unsigned k=0;k<10000&&(!removals||!disables)&&!n.failed;++k){poll();os_usb_serial_native_poll();os_usb_service_dispatch();}
         assert(removals==1&&disables==1&&!n.failed&&!usb_writer);
