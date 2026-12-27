@@ -15,16 +15,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 MODELS = ROOT / 'checks/data/npu-test-model-list.json'
 
-def catalogue_tool():
-    """Load the shared catalogue and historical artifact-map compatibility."""
+def models(model_list=MODELS):
+    """Resolve reviewed entries in model-list order."""
     spec = importlib.util.spec_from_file_location('npu_catalogue', ROOT / 'tools/npu-catalogue.py')
     tool = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(tool)
-    return tool
-
-def models(model_list=MODELS):
-    """The OS application's catalogue entries, in model-list order."""
-    return catalogue_tool().application_models([model_list])
+    return tool.application_models([model_list])
 
 def generate(artifacts, output, model=0, model_list=MODELS, all_models=False, model_name=None, external=None):
     catalogue = models(model_list)
@@ -64,7 +60,7 @@ def generate(artifacts, output, model=0, model_list=MODELS, all_models=False, mo
             text += f'static const unsigned char model_{i}_sha256[32]={{' + ','.join(map(str, bytes.fromhex(ex['sha256']))) + '};\n'
             rows.append(f'{{(const void *)UINT64_C({ex["address"]}),{ex["bytes"]},model_{i}_sha256}}')
         else:
-            files = catalogue_tool().artifact_files(paths, name)
+            files = paths[name]
             data = blob(f'model_{i}', files['model'], entry['model'])
             rows.append(f'{{model_{i},sizeof(model_{i}),0}}')
         sizes = [sum(t['logical_bytes'] for t in entry[field]) for field in ('inputs', 'outputs')]
@@ -76,7 +72,7 @@ def generate(artifacts, output, model=0, model_list=MODELS, all_models=False, mo
     text += 'const struct ss_npu_model os_npu_model_info[]={' + ','.join(metadata) + '};\n'
     text += f'const unsigned os_npu_model_count={len(linked)}u;\n'
     text += f'const unsigned os_npu_client_entry={model if all_models else 0}u;\n'
-    files = catalogue_tool().artifact_files(paths, selected['name'])
+    files = paths[selected['name']]
     if len(files['inputs']) != len(selected['inputs']) or len(files['references']) != len(selected['outputs']):
         raise ValueError('One artifact is required per selected model tensor')
     for section, field in [('inputs', 'inputs'), ('references', 'outputs')]:
