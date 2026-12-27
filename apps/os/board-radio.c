@@ -1742,6 +1742,7 @@ static void log_link_loss(const struct board_radio *r)
     if(!os_log_milestone)return;
     const struct aic8800_wifi *w=&r->station.wifi;
     if(w->station_event.kind!=AIC8800_WIFI_DISCONNECTION){
+        if(r->station.supplicant.state==AIC8800_SUPPLICANT_FAILED){os_log_milestone("Wi-Fi rekey failed");return;}
         os_log_milestone(w->pktloss_detected?"Wi-Fi link lost packet loss":"Wi-Fi link lost stalled");return;
     }
     char text[]="Wi-Fi link lost reason 00000";
@@ -1928,20 +1929,20 @@ static enum board_radio_result recover_poll(struct board_radio *r,uint64_t now,e
         if(r->station.supplicant.state==AIC8800_SUPPLICANT_FAULT)return retain(r);
         if(result!=A733_STATION_MANAGEMENT)return publish(r,BOARD_RADIO_PENDING);
         if(r->station.wifi.link==AIC8800_WIFI_LINK_UNRESOLVED)return retain(r);
-        if(r->station.wifi.link==AIC8800_WIFI_LINK_DOWN){
-            /* Firmware can report another loss between authorization and network attachment. A completed
-             * handshake rules out an authentication failure for this loss. */
-            recover_failed(r,r->recover==RECOVER_RESUME?RETRY_LINK:RETRY_AUTH);
+        if(r->station.wifi.link==AIC8800_WIFI_LINK_DOWN||r->station.supplicant.state==AIC8800_SUPPLICANT_FAILED||
+           (r->recover==RECOVER_SECURITY&&(now>=r->recover_step_deadline||r->serve_ended))){
+            /* A drop or failed rekey after authorization is a link failure even before network attachment. */
+            if(!r->serve_ended)recover_failed(r,r->recover==RECOVER_RESUME?RETRY_LINK:RETRY_AUTH);
             r->recover_step_deadline=0;
+            if(r->station.wifi.link!=AIC8800_WIFI_LINK_DOWN){
+                r->recover=RECOVER_PARK; /* Retry a busy disconnect without counting the failure again. */
+                return recover_disconnect(r,now);
+            }
             r->recover=RECOVER_RETIRE;
             r->event_ready=1;
             return publish(r,BOARD_RADIO_PENDING);
         }
         if(r->recover==RECOVER_SECURITY){
-            if(now>=r->recover_step_deadline||r->serve_ended||r->station.supplicant.state==AIC8800_SUPPLICANT_FAILED){
-                if(!r->serve_ended)recover_failed(r,RETRY_AUTH);
-                return recover_disconnect(r,now);
-            }
             if(r->station.wifi.link==AIC8800_WIFI_SECURED&&r->station.supplicant.state==AIC8800_SUPPLICANT_AUTHORIZED){
                 retry_reset(r);
                 r->recover_step_deadline=0;r->recover=RECOVER_RESUME;
@@ -2066,14 +2067,10 @@ static enum board_radio_result poll_once(struct board_radio *r)
     if(result==A733_STATION_BUSY)return publish(r,BOARD_RADIO_PENDING);
     report_progress(r);
     if(r->station.dispatcher.initialized){
-        /* A staged owner records every scan result as it arrives: the queue holds one result at a time and applies
-         * backpressure, so none is lost. */
+        /* Drain unclaimed EAPOL even while online. A full queue pauses reception before
+         * the next station event, which can be the indication that the link went down. */
         unsigned taken=0;
-        int collect=r->stage!=ONLINE;
-#ifdef SUNSTONE_A733_OS
-        collect|=live_survey!=NULL;
-#endif
-        while(collect&&
+        while((r->stage!=ONLINE||r->station.dispatcher.event_count)&&
             a733_radio_take_event(&r->station,&r->startup_event)){
             taken=1;
 #ifdef SUNSTONE_A733_OS
@@ -2098,8 +2095,15 @@ static enum board_radio_result poll_once(struct board_radio *r)
         if(a733_radio_take_record(&r->station,&r->diagnostic)&&
             r->diagnostic_records!=UINT64_MAX)++r->diagnostic_records;
     }
+    /* A failed rekey closes the data port even if firmware still reports an association.
+     * Withdraw the lease before serving socket calls. A rekey in progress can still succeed. */
+    const int online=r->stage==ONLINE&&result==A733_STATION_NETWORK;
+    if(online&&r->station.supplicant.state==AIC8800_SUPPLICANT_FAILED&&!r->station.netdev.link_lost){
+        (void)a733_radio_link_down(&r->station);
+        if(!r->station.netdev.link_lost)return retain(r);
+    }
     if(r->station.netdev.initialized&&!r->station.netdev.failed)owner_serve(r);
-    owner_calls(r,r->stage==ONLINE&&result==A733_STATION_NETWORK&&!r->station.netdev.link_lost);
+    owner_calls(r,online&&!r->station.netdev.link_lost);
     if(r->recover)return recover_poll(r,now,result);
     if(r->stage==ONLINE&&!r->address_offline){
 #ifdef SUNSTONE_RADIO_TEST_REASSOCIATE

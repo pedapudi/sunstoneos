@@ -158,7 +158,7 @@ int a733_radio_rearm_security(struct a733_radio *s,const struct aic8800_supplica
 {assert(s==&app.station&&c&&d);++rearm_sec_calls;assoc_security=*c;s->supplicant.config=*c;
  s->supplicant.state=AIC8800_SUPPLICANT_HANDSHAKE;s->transport.security=&s->security;s->transport.supplicant=&s->supplicant;return 1;}
 int a733_radio_link_down(struct a733_radio *s)
-{assert(s==&app.station);s->netdev.link_lost=1;s->netdev.parked=1;return 1;}
+{assert(s==&app.station);s->netdev.link_lost=1;s->netdev.parked=1;net_link_down(s->netdev.net,time_us);return 1;}
 int a733_radio_resume_network(struct a733_radio *s)
 {assert(s==&app.station);++resume_net_calls;s->netdev.link_lost=0;s->netdev.parked=0;return 1;}
 int a733_radio_park_network(struct a733_radio *s)
@@ -249,6 +249,7 @@ static size_t scan_record(uint8_t *p,uint16_t frequency,uint8_t band,int8_t rssi
 int a733_radio_take_event(struct a733_radio *s,struct aic8800_dispatch_event *e)
 {
     assert(s==&app.station&&e==&app.startup_event);
+    if(s->dispatcher.event_count)return aic8800_dispatch_take_event(&s->dispatcher,e);
     if(!staged)return 1;
     if(!scan_events_left)return 0;
     if(s->dispatcher.transport!=&s->transport)scan_receive_start(s);
@@ -1857,8 +1858,15 @@ int main(void)
         assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_CONNECT&&connects==conns0+3);
         app.station.wifi.link=AIC8800_WIFI_SECURITY_PENDING;
         assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_SECURITY&&rearm_sec_calls==2);
+        app.station.wifi.state=AIC8800_WIFI_READY; /* The scan and connection commands have completed. */
         app.station.wifi.link=AIC8800_WIFI_SECURED;app.station.supplicant.state=AIC8800_SUPPLICANT_AUTHORIZED;
         assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_RESUME);
+        /* A failed rekey just before attachment must leave the network parked. */
+        static struct board_radio before;memcpy(&before,&app,sizeof(app));
+        app.station.supplicant.state=AIC8800_SUPPLICANT_FAILED;disconnect_busy=1;
+        assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_PARK&&app.event_ready);
+        assert(!resume_net_calls&&app.station.netdev.parked&&app.retry_kind==RETRY_LINK&&!app.auth_failures);
+        memcpy(&app,&before,sizeof(app));disconnect_busy=0;
         assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_NONE&&app.stage==ONLINE);
         assert(resume_net_calls==1&&app.recover_count==1&&!app.station.netdev.link_lost);
         assert(assoc_target.channel_index==1&&!app.join_checked);
@@ -1868,7 +1876,7 @@ int main(void)
              * owner before the new lease. That end is fenced like any other; it failed the radio as a stage without
              * a lease. (A measurement stage still fails without its lease: NO_LEASE above. A serve stage's end without
              * one parks: lwIP's DHCP never gives up, so no lease yet is not a station failure.) */
-            static struct board_radio before;memcpy(&before,&app,sizeof(app));
+            memcpy(&before,&app,sizeof(app));
             const unsigned parks=park_calls;const enum a733_radio_state result=station_result;
             assert(!net_has_address&&!app.recover_restored_us);
             station_result=A733_STATION_NETWORK;atomic_store(&app.address_result,SUNSTONE_NET_OK+1u);app.serve_ended=true;
@@ -1877,16 +1885,23 @@ int main(void)
                 !(app.report.address.flags&AIC8800_ADDRESS_DEADLINE)&&(app.report.address.flags&AIC8800_ADDRESS_FENCED));
             memcpy(&app,&before,sizeof(app));station_result=result;
         }
-        /* Data-path loss while wifi.link is still SECURED: BUSY refusal with an idle transport sets event_ready so
-         * the owner retries immediately, then issues explicit SM_DISCONNECT_REQ before retiring. */
+        /* A full event queue has paused the next receive record. No scan or new interrupt wakes the owner. */
         station_result=A733_STATION_NETWORK;
-        app.station.transport.state=AIC8800_TRANSPORT_RUNTIME;
-        app.station.data.state=AIC8800_DATA_IDLE;
-        app.station.wifi.state=AIC8800_WIFI_READY;
-        app.station.security.state=AIC8800_SECURITY_IDLE;
-        app.station.netdev.link_lost=1;app.station.netdev.parked=1;
-        disconnect_busy=1;
+        const uint8_t eapol[18]={[12]=0x88,0x8e,2,1};
+        for(unsigned i=0;i<AIC8800_DISPATCH_EVENTS;++i)
+            assert(aic8800_dispatch_push_event(&app.station.dispatcher,AIC8800_DISPATCH_EAPOL,1,NULL,eapol,sizeof eapol)==1);
+        app.station.transport.rx_paused=1;app.station.transport.cursor=0;
+        assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.event_ready&&!app.station.transport.rx_paused);
+        assert(!app.station.dispatcher.event_count&&!app.recover);
+        app.station.transport.cursor=app.station.transport.rx_bytes;
+        /* Keep service during rekey. On failure the firmware still reports the association, so disconnect explicitly. */
+        net_has_address=1;app.station.supplicant.state=AIC8800_SUPPLICANT_HANDSHAKE;
+        assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&!app.recover&&!app.station.netdev.parked&&net_has_address);
+        struct sunstone_net_call pending={.op=SUNSTONE_NET_CALL_ACCEPT,.task=client_task,.sock=&listener};
+        assert(sunstone_net_call_post(&pending));
+        app.station.supplicant.state=AIC8800_SUPPLICANT_FAILED;disconnect_busy=1;
         assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_PARK&&!disconnect_calls&&app.event_ready);
+        assert(!net_has_address&&app.station.netdev.link_lost&&atomic_load(&pending.state)==SUNSTONE_NET_CALL_DONE&&!pending.result);
         disconnect_busy=0;station_result=A733_STATION_MANAGEMENT;
         assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_DISCONNECT&&disconnect_calls==1);
         app.station.wifi.link=AIC8800_WIFI_LINK_DOWN;app.station.wifi.state=AIC8800_WIFI_READY;
