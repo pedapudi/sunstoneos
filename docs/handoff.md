@@ -296,7 +296,10 @@ image passes the exception audit.
 
 **Recovery.** A [critical thermal stop](status/power-thermal.md) supersedes
 a pending card reboot even during core parking. The host model covers this
-race. The [early boot watchdog](designs/card-boot-chain.md) still needs
+race. On 3-1 a [cool alarm check](status/power-thermal.md) found neither
+a hot flag nor a pending interrupt. A data-ready control also failed to
+wake the owner. Verify the interrupt route before testing a critical trip.
+The [early boot watchdog](designs/card-boot-chain.md) still needs
 independent recovery coverage after a watchdog reset.
 
 **Cooling under load.** On 3-3 the [Vulkan admission call](designs/gpu-vulkan-on-board.md)
