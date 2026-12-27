@@ -1019,9 +1019,9 @@ static int mkdir_transaction(struct fwr_volume *v, const char *path)
     if ((r = scan_dir(v, dir, &sc))) return r;
     if (sc.found) return FWR_EXISTS;
     if (pending_name(v, dir, leaf)) return FWR_BUSY;
-    if ((r = begin_meta(v))) return r;
+    /* The caller serializes allocation. A full volume needs no dirty flag. */
     uint32_t c;
-    if ((r = alloc_one(v, &c))) return r;
+    if ((r = alloc_one(v, &c)) || (r = begin_meta(v))) return r;
     uint32_t date, time;
     stamp(v, &date, &time);
     memset(v->cfg.cluster_buffer, 0, v->csize);
