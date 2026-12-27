@@ -95,26 +95,55 @@ static void reset_outside_wdt0(void)
     }
     write32(time,marker|3u);
 }
-static void resident_reset(unsigned target)
+#define FEL_REQUEST UINT32_C(0x5aa5a55a)
+/* GP2 stays clear until all four trial words read back. TIME shares GP3
+ * with the attempt. A failed publication restores the stop diagnostics. */
+static int publish_trial(const volatile struct os_stop_record *record)
+{
+    const uintptr_t rtc=SUNSTONE_CRUMB_RTC,gp2=rtc+0x108u;
+    const uint64_t attempt=record->trial_attempt,key=record->trial_key;
+    const uint32_t request=record->trial_slot?A733_CARD_FEL_TRIAL_B:A733_CARD_FEL_TRIAL_A;
+    const uint32_t time=read32(rtc+SUNSTONE_CRUMB_TIME);
+    write32(rtc+SUNSTONE_CRUMB_TIME,(uint32_t)attempt);
+    write32(rtc+SUNSTONE_CRUMB_FAR,(uint32_t)(attempt>>32));
+    write32(rtc+SUNSTONE_CRUMB_ESR,(uint32_t)key);
+    write32(rtc+SUNSTONE_CRUMB_ELR,(uint32_t)(key>>32));
+    if(read32(rtc+SUNSTONE_CRUMB_TIME)==(uint32_t)attempt&&read32(rtc+SUNSTONE_CRUMB_FAR)==(uint32_t)(attempt>>32)&&
+       read32(rtc+SUNSTONE_CRUMB_ESR)==(uint32_t)key&&read32(rtc+SUNSTONE_CRUMB_ELR)==(uint32_t)(key>>32)){
+        write32(gp2,request);
+        if(read32(gp2)==request)return 1;
+        write32(gp2,FEL_REQUEST);
+    }
+    write32(rtc+SUNSTONE_CRUMB_TIME,time);
+    return 0;
+}
+static void resident_reset(uint64_t detail,int detached)
 {
     /* The record's other words, where no failure (FAULT) or result (ELR 'RSLT') holds them: the owners that faulted or
      * overran, the radio's state and the 'STOP' marker (apps/os/cpu-return.h). */
     const uintptr_t rtc=SUNSTONE_CRUMB_RTC;
     const volatile struct os_stop_record *record=&os_stop_record;
-    if(record->magic==OS_STOP_RECORD_MAGIC&&!read32(rtc+SUNSTONE_CRUMB_FAULT)&&
-       read32(rtc+SUNSTONE_CRUMB_ELR)!=SUNSTONE_CRUMB_RESULT_MAGIC){
+    const uintptr_t gp2=rtc+0x108u;
+    const uint32_t previous=read32(gp2);
+    const uint32_t policy=previous==A733_CARD_FEL_RUNNING?A733_CARD_FEL_RUNNING:0;
+    const int available=record->magic==OS_STOP_RECORD_MAGIC&&!read32(rtc+SUNSTONE_CRUMB_FAULT)&&
+        read32(rtc+SUNSTONE_CRUMB_ELR)!=SUNSTONE_CRUMB_RESULT_MAGIC;
+    /* Test all of detail. An overrun, owner fault or unparked CPU cancels the trial. */
+    const int trial=detail==OS_STOP_TRIAL&&detached&&available&&!previous&&!record->faulted&&
+        admission.boot_source==A733_BOOT_SOURCE_CARD&&record->trial_slot<2&&record->trial_attempt&&publish_trial(record);
+    if(!trial&&available){
         write32(rtc+SUNSTONE_CRUMB_ESR,record->faulted);write32(rtc+SUNSTONE_CRUMB_FAR,record->radio);
         write32(rtc+SUNSTONE_CRUMB_ELR,OS_STOP_RECORD_MAGIC);
     }
-    const uintptr_t gp2=rtc+0x108u;
-    const uint32_t policy=read32(gp2)==A733_CARD_FEL_RUNNING?A733_CARD_FEL_RUNNING:0;
-    write32(gp2,target==OS_STOP_REBOOT?A733_CARD_FEL_BOOT_ONCE:UINT32_C(0x5aa5a55a));
+    if(!trial)write32(gp2,(detail&7u)==OS_STOP_REBOOT?A733_CARD_FEL_BOOT_ONCE:FEL_REQUEST);
     static const uintptr_t redirect[]={0x070501c0,0x070501c4,0x070501d4};
     for(unsigned i=0;i<3;++i)if(read32(redirect[i]))write32(redirect[i],0);
     write32(0x02050014,0x16aa0000u);
     write32(0x02050008,0x16aa0001u);
     const uint64_t from=a733_smp_counter();
     while(a733_smp_counter()-from<A733_SMP_COUNTER_HZ/10u){}
+    /* The fallback resets reuse GP3 to record their progress. */
+    if(trial)write32(gp2,FEL_REQUEST);
     reset_outside_wdt0();
     write32(gp2,policy);
     write32(0x02050018,0x16aa0002u);write32(0x02050010,0x16aa0001u);
@@ -126,11 +155,11 @@ static void resident_reset(unsigned target)
  * the stop the OS asked for, and an admission refusal. Only a hang that reaches no software at all is left to WDT0. */
 static void usb0_detach_io_write8(uintptr_t a,uint8_t v) {barrier();*(volatile uint8_t *)a=v;barrier();}
 static uint8_t usb0_detach_io_read8(uintptr_t a) {barrier();uint8_t v=*(volatile uint8_t *)a;barrier();return v;}
-static void usb0_detach(void)
+static int usb0_detach(void)
 {
     static const struct a733_usb0_detach_io io={read32,usb0_detach_io_read8,usb0_detach_io_write8,a733_smp_counter,
         A733_SMP_COUNTER_HZ};
-    (void)a733_usb0_detach(&io);
+    return a733_usb0_detach(&io)!=A733_USB0_DETACH_STUCK;
 }
 _Noreturn void a733_smp_stop(unsigned status,uint64_t detail)
 {
@@ -144,10 +173,10 @@ _Noreturn void a733_smp_stop(unsigned status,uint64_t detail)
     RESULT->completed_mask=status?0:255;
     RESULT->status=status;RESULT->detail=detail;RESULT->end_counter=a733_smp_counter();
     barrier();RESULT->stage=5;barrier();
-    usb0_detach();
+    const int detached=usb0_detach();
     /* The terminal halt retains all CPUs, registers and reservations. The watchdog armed before the OS owns the
      * reset: this stop never feeds or disarms it. A stop the OS asked for ends in its own reset (resident_reset). */
-    if(admitted&&status==OS_STOP_STATUS)resident_reset((unsigned)detail&7u);
+    if(admitted&&status==OS_STOP_STATUS)resident_reset(detail,detached);
     for(;;)__asm__ volatile("wfe");
 }
 static int boot_state(void)

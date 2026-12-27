@@ -8,6 +8,7 @@
 #include "application.h"
 #include "os.h"
 #include "board.h"
+#include "a733_card_trial.h"
 #include "a733_usb_platform.h"
 #include "platform.h"
 #include "sunstone_crumb.h"
@@ -86,6 +87,25 @@ int os_stop_request(enum os_stop_target t)
     /* Wake the supervisor for the stop before its next 20 ms check. */
     if(board.handles[BOARD_SLOT_SUPERVISOR])xTaskNotifyGive(board.handles[BOARD_SLOT_SUPERVISOR]);
     return 1;
+}
+int ss_card_boot_trial(unsigned slot,uint64_t generation,uint64_t attempt)
+{
+    const struct os_boot *boot=os_boot();
+    if(boot->boot_source!=A733_BOOT_SOURCE_CARD||!boot->trial.unit||boot->trial.attempt||
+       slot>SS_CARD_SLOT_B||slot!=(boot->slot^1u)||generation<=boot->generation||!attempt||
+       !os_application_main_task()||xTaskGetCurrentTaskHandle()!=os_application_main_task()||
+       os_application_live()!=1||os_stop_requested())return 0;
+
+    /* The main task is the sole writer. Only a successful claim from NONE
+     * publishes the request. A concurrent halt or reboot keeps its own target. */
+    os_stop_record.trial_slot=slot;
+    os_stop_record.trial_attempt=attempt;
+    os_stop_record.trial_key=a733_card_trial_key(boot->trial.cid,slot,generation,attempt);
+    unsigned none=OS_STOP_NONE;
+    if(!atomic_compare_exchange_strong_explicit(&target,&none,OS_STOP_TRIAL,memory_order_release,memory_order_relaxed))
+        return 0;
+    xTaskNotifyGive(board.handles[BOARD_SLOT_SUPERVISOR]);
+    for(;;)vTaskSuspend(NULL);
 }
 /* A stop's end of a secondary core: interrupts masked, its timers and its GIC group off, so it takes no interrupt and
  * writes no breadcrumb again, and WFI. The core stays at EL1 (an EL3 entry would mark the fault page,
@@ -182,7 +202,8 @@ static int secondaries_parked(void){return atomic_load_explicit(&parked,memory_o
 /* The stop record's words beyond LAST's 12-bit detail, for the EL3 stop to store beside LAST (boot.patch
  * resident_reset): EL1 has no mapping of the RTC words, and the call carries one 64-bit detail. Core 0 writes it, cleans
  * it to the point of coherency and makes the call on the same core. */
-struct os_stop_record os_stop_record;
+_Alignas(64) struct os_stop_record os_stop_record;
+_Static_assert(sizeof(os_stop_record)<=64,"stop record must fit one cache line");
 static void stop_record(void)
 {
     os_stop_record.faulted=os_quiesce_faulted();
@@ -233,9 +254,8 @@ int os_stop_supervise(void *supervisor)
     const uint64_t now=a733_smp_counter()/24;
     const enum os_stop_target t=os_stop_target();
     const int halt=t==OS_STOP_HALT;
-    /* Only a reboot keeps the running policy word: if its stop hangs, WDT0's reset still boots the card, which is where
-     * the reboot goes. Every other target ends serving (FEL, a CRITICAL reading, a halt awaiting power-off), so a hang in
-     * it takes the gate's warm path to FEL (apps/os/watchdog.c os_watchdog_policy). */
+    /* Only an ordinary reboot keeps the running policy word. A hang during
+     * any other stop goes to FEL. EL3 arms a trial only after a clean stop. */
     if(t!=OS_STOP_REBOOT&&os_watchdog_policy(supervisor,0)!=1)return board_resident_refused(7);
     if(halt&&atomic_load_explicit(&halted,memory_order_acquire)){
         /* A halted board serves USB0 until `reboot`, `reboot usb` or the removal of power; a hang of its kept owners
