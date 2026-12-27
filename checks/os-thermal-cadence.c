@@ -46,8 +46,9 @@ int os_stop_critical(uint32_t site, uint32_t value, const void *caller)
 { (void)site; (void)value; (void)caller; return stop_masked && !hw_stops; }
 unsigned os_application_activity_generation(void) { return 7; }
 static int failure_wake_pending;
+static unsigned wake_count;
 void os_service_absent(enum os_service s) { assert(s == OS_SERVICE_THERMAL); failure_wake_pending = 1; }
-void os_application_wake_main(void) { failure_wake_pending = 0; }
+void os_application_wake_main(void) { ++wake_count; failure_wake_pending = 0; }
 /* The CPU clocks' return to their boot points takes `closing` steps once the thermal token is retained. */
 static unsigned clock_busy, closing;
 int os_cpu_clock_step(const struct a733_thermal_policy *p)
@@ -163,6 +164,7 @@ int cadence_control(unsigned op, uint64_t at, uint64_t value)
         boot.epoch = 11; boot.generation = 12;
         a733_thermal_policy_init(&thermal.policy, at, policy, &thermal);
         a733_thermal_policy_cpu_limit(&thermal.policy, 70000);
+        atomic_store(&status_generation, 0);
         atomic_store_explicit(&load_state, A733_THERMAL_THROTTLE, memory_order_relaxed);
     } else if (op == 1) {
         result = step();
@@ -224,9 +226,74 @@ int cadence_control(unsigned op, uint64_t at, uint64_t value)
     return result;
 }
 
+#ifdef SUNSTONE_SYSINFO
+/* Model expiry during status publication and refresh during a reader's clock sample. */
+static unsigned sensor_level;
+static int expire_on_status, refresh_on_clock;
+void os_obs_thermal(const struct a733_thermal_policy *p, unsigned level)
+{
+    assert(p == &thermal.policy);
+    sensor_level = level;
+    if (expire_on_status) host_advance_us(1);
+}
+uint64_t __wrap_a733_smp_counter(void)
+{
+    if (refresh_on_clock) {
+        refresh_on_clock = 0;
+        publish_load(A733_THERMAL_NORMAL);
+    }
+    return host_counter();
+}
+static void check_readiness(void)
+{
+    struct ss_thermal_status s;
+    const uint64_t expiry = A733_THERMAL_STALE_US;
+    cadence_control(0, 0, 0);
+    host_reset_time_us(1); /* The initial zero deadline has expired. */
+    wake_count = 0;
+    publish_load(A733_THERMAL_NORMAL);
+    ss_thermal_status(&s);
+    assert(wake_count == 1 && s.level == A733_THERMAL_THROTTLE && s.deadline_us == expiry);
+    assert(sensor_level == A733_THERMAL_NORMAL);
+    publish_load(A733_THERMAL_NORMAL);
+    assert(wake_count == 1);
+    thermal.policy.seen = THS_MASK;
+    atomic_store(&thermal.policy.published_seen, THS_MASK);
+    publish_load(A733_THERMAL_NORMAL);
+    assert(wake_count == 2 && !os_thermal_throttled());
+
+    /* A new deadline alone needs no wake. Crossing the old one does. */
+    for (unsigned i = 0; i < A733_THERMAL_SENSORS; ++i) thermal.policy.seen_us[i] = 1;
+    publish_load(A733_THERMAL_NORMAL);
+    assert(wake_count == 2);
+    host_reset_time_us(expiry + 1);
+    assert(!os_thermal_throttled());
+    for (unsigned i = 0; i < A733_THERMAL_SENSORS; ++i) thermal.policy.seen_us[i] = expiry;
+    expire_on_status = 1;
+    publish_load(A733_THERMAL_NORMAL);
+    expire_on_status = 0;
+    assert(wake_count == 3 && !os_thermal_throttled());
+
+    host_reset_time_us(2 * expiry + 1);
+    assert(os_thermal_throttled());
+    for (unsigned i = 0; i < A733_THERMAL_SENSORS; ++i) thermal.policy.seen_us[i] = 2 * expiry;
+    refresh_on_clock = 1;
+    assert(!os_thermal_throttled() && wake_count == 4);
+    publish_load(A733_THERMAL_THROTTLE);
+    publish_load(A733_THERMAL_THROTTLE);
+    assert(wake_count == 5);
+    publish_load(A733_THERMAL_CRITICAL);
+    ss_thermal_status(&s);
+    assert(wake_count == 6 && s.level == A733_THERMAL_CRITICAL && sensor_level == A733_THERMAL_CRITICAL);
+}
+#endif
+
 static void commands(void *unused)
 {
     (void)unused;
+#ifdef SUNSTONE_SYSINFO
+    check_readiness();
+#endif
     char line[256];
     while (fgets(line, sizeof line, stdin)) {
         unsigned op; unsigned long long at, value;

@@ -58,9 +58,10 @@ readiness publication. The thermal owner wakes it when the thermal level or
 freshness cause changes, while ordinary periodic freshness renewals emit no
 wake hint. If an application reads an expired thermal state,
 `os_thermal_throttled` rechecks the atomic publication once to close the race
-against a concurrent refresh. The
-[readiness check](../../checks/event-owner-readiness.py) tests both expiry
-interleavings and rejects missing or periodic wake hints.
+against a concurrent refresh. The [CPU owner check](../../checks/os-cpu-clock-owner.py)
+verifies the startup wake on success and refusal. The [thermal owner
+check](../../checks/os-thermal-cadence.py) exercises both expiry interleavings
+and checks that ordinary refreshes stay quiet.
 
 Secure Exception Level 3 (EL3) opens DMA0 before EL1 starts
 ([apps/os/dma-open.c](../../apps/os/dma-open.c)), resetting the controller,

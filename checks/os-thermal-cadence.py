@@ -27,7 +27,7 @@ p.add_argument('--no-control',action='store_true')
 a=p.parse_args();a.output.mkdir(parents=True,exist_ok=False)
 spec=importlib.util.spec_from_file_location('thermal_report',ROOT/'apps/os/thermal-report.py')
 report=importlib.util.module_from_spec(spec);spec.loader.exec_module(report)
-DEFINES=['SUNSTONE_A733_FAULT_PAGE=1','SUNSTONE_A733_OS=1','SUNSTONE_BOARD_APPLICATION=1',
+DEFINES=['SUNSTONE_SYSINFO=1','SUNSTONE_A733_FAULT_PAGE=1','SUNSTONE_A733_OS=1','SUNSTONE_BOARD_APPLICATION=1',
          'SUNSTONE_BOARD_USB2_DUAL=1']
 INCLUDES=[ROOT/'apps/os',ROOT/'apps/os/config',ROOT/'platform/a733-smp-cached',ROOT/'drivers/usb',ROOT/'network/include']
 
@@ -59,7 +59,7 @@ def build(name,source):
     out=a.output/name
     exe=host_rtos.build(out,['checks/os-thermal-cadence.c','drivers/thermal/a733_thermal.c','apps/os/quiesce.c'],'cadence',
         defines=DEFINES+['THERMAL_SOURCE="'+str(Path(source).resolve())+'"'],includes=INCLUDES,
-        flags=['-Wno-error','-w','-ffunction-sections','-fdata-sections'],link=['-Wl,--gc-sections'])
+        flags=['-Wno-error','-w','-ffunction-sections','-fdata-sections'],link=['-Wl,--gc-sections','-Wl,--wrap=a733_smp_counter'])
     return Model(exe)
 
 def step(m,at,delay=0,irq=False):
@@ -70,7 +70,7 @@ def step(m,at,delay=0,irq=False):
 def finish(m,at,success=1):
     m.call(3,at,success);return m.decode()
 
-m=build('fixed',a.thermal_source);cases=[]
+m=build('fixed',a.thermal_source);cases=['thermal-readiness-and-expiry']
 m.call(0,1000000);m.call(2,1000010)
 assert report.classify(finish(m,1000020))=='incomplete'
 cases.append('window-ending-before-first-sample')
