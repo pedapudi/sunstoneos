@@ -312,13 +312,24 @@ static void hid_disconnect(int submitted)
                                        .state = BT_HID_HOST_OPENING, .publish = hid_event};
     assert(bt_hid_host_pump(&classic.hid) == 1);
     expect_event(SS_CLASSIC_CONNECTED, 0);
-    const uint8_t leds = 2;
-    assert(ss_classic_send(&leds, 1, 1000) == 1 && send_output() == 1);
+    /* The peer allows 48 bytes including the HIDP DATA header. */
+    const uint8_t report[48] = {2};
+    assert(ss_classic_tx_mtu() == 47 && ss_classic_send(report, 48, 1000) == -1);
+    assert(ss_classic_send(report, 47, 1000) == 1 && send_output() == 1);
+    assert(l->tx[0].length == 4 + 48 && l->tx[0].bytes[4] == 0xa2);
     l->tx[0].state = BT_L2CAP_COMPLETED;
     assert(bt_hid_host_pump(&classic.hid) == 1 && send_output() == 1);
     expect_event(SS_CLASSIC_TRANSMITTED, 0);
 
-    assert(ss_classic_send(&leds, 1, 1000) == 1);
+    /* A larger MTU still respects the application buffer. A reduction
+     * before dispatch cancels the report without closing the keyboard. */
+    channels[1].remote_mtu = SS_CLASSIC_L2CAP_MTU;
+    assert(!bt_hid_host_pump(&classic.hid) && !send_output() && ss_classic_tx_mtu() == 64);
+    assert(ss_classic_send(report, 48, 1000) == 1);
+    channels[1].remote_mtu = 48;
+    assert(!bt_hid_host_pump(&classic.hid) && send_output() == 1 && ss_classic_tx_mtu() == 47);
+    expect_event(SS_CLASSIC_TRANSMITTED, 1);
+    assert(ss_classic_send(report, 1, 1000) == 1);
     if (submitted) {
         assert(send_output() == 1 && l->tx[0].state == BT_L2CAP_TRANSMITTING);
         l->tx[0].state = BT_L2CAP_FAILED;
@@ -328,7 +339,7 @@ static void hid_disconnect(int submitted)
     assert(bt_hid_host_pump(&classic.hid) == 1);
     assert(send_output() == 1 && !ss_classic_tx_mtu() && !atomic_load(&classic.output_pending));
     expect_event(SS_CLASSIC_TRANSMITTED, 1);
-    assert(ss_classic_send(&leds, 1, 1000) == -1);
+    assert(ss_classic_send(report, 1, 1000) == -1);
     channels[0].state = BT_L2CAP_CLOSED;
     channels[0].completion = BT_L2CAP_CONFIRMED;
     while (bt_hid_host_pump(&classic.hid) == 1) {}

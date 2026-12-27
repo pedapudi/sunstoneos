@@ -323,7 +323,7 @@ static int enqueue(enum ss_classic_event_type type, unsigned status, unsigned re
     d->event_storage[slot] = (struct ss_classic_event){type, status, restored, bytes,
                                                      bytes ? payload : NULL};
     if (type == SS_CLASSIC_CONNECTED) {
-        size_t tx_mtu = classic.profile == SS_CLASSIC_HID ? SS_CLASSIC_L2CAP_MTU - 1 :
+        size_t tx_mtu = classic.profile == SS_CLASSIC_HID ? classic.hid.output_mtu :
             classic.profile == SS_CLASSIC_SPP ? classic.serial.mtu :
             classic.profile == SS_CLASSIC_AVRCP ? 2u :
             classic.profile == SS_CLASSIC_HFP_AG && (classic.peer.hfp_features & SS_CLASSIC_HFP_VOICE_RECOGNITION) ? 1u : 0u;
@@ -930,16 +930,19 @@ static int profiles(void)
 
 static int send_output(void)
 {
-    /* HID can lose either channel while the ACL stays up. Stop admission
-     * and fail any queued report. A submitted report waits for its
-     * own L2CAP result even if the channel closes in the meantime. */
-    const int hid_closing = classic.profile == SS_CLASSIC_HID &&
-        (classic.hid.state != BT_HID_HOST_OPEN || classic.hid.unplugged || classic.hid.output_failed);
-    if (hid_closing) os_classic_set_tx_mtu(0);
+    /* HID can close or shrink its interrupt channel while the ACL stays up.
+     * Recheck queued reports. A submitted report waits for its L2CAP result. */
+    size_t limit = os_classic_declaration->payload_bytes;
+    if (classic.profile == SS_CLASSIC_HID) {
+        const struct bt_hid_host *h = &classic.hid;
+        if (h->state != BT_HID_HOST_OPEN || h->unplugged || h->output_failed) limit = 0;
+        else if (h->output_mtu < limit) limit = h->output_mtu;
+        if (limit != atomic_load_explicit(&classic.tx_mtu, memory_order_relaxed)) os_classic_set_tx_mtu(limit);
+    }
     const unsigned pending = atomic_load_explicit(&classic.output_pending, memory_order_acquire);
     if (!pending || (pending == HID_SUBMITTED && classic.hid.output)) return 0;
     uint8_t *p = os_classic_declaration->output_storage;
-    if (pending == HID_SUBMITTED || hid_closing || classic.output_by <= classic.acl.hci->transport.now) {
+    if (pending == HID_SUBMITTED || classic.output_bytes > limit || classic.output_by <= classic.acl.hci->transport.now) {
         const unsigned failed = pending != HID_SUBMITTED || classic.hid.output_failed;
         int r = enqueue(SS_CLASSIC_TRANSMITTED, failed, 0, NULL, 0);
         if (r == 1) atomic_store_explicit(&classic.output_pending, 0, memory_order_release);

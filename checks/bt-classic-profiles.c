@@ -51,7 +51,7 @@ int bt_l2cap_open(struct bt_l2cap *q, uint64_t owner, uint16_t psm, uint64_t dea
     if (opened) assert(channels[0].state == BT_L2CAP_OPEN);
     *id = opened + 1;
     channels[opened++] = (struct bt_l2cap_channel){.generation = *id, .link = owner,
-        .psm = psm, .state = BT_L2CAP_CONNECTING};
+        .psm = psm, .state = BT_L2CAP_CONNECTING, .remote_mtu = SS_CLASSIC_L2CAP_MTU};
     return 1;
 }
 

@@ -293,11 +293,12 @@ const struct ss_classic_event *ss_classic_event(void);
 int ss_classic_event_release(const struct ss_classic_event *);
 
 /* Return the active profile's maximum ss_classic_send() payload in bytes
- * (for SPP, the negotiated RFCOMM N1 frame size), or 0 when inactive. */
+ * or 0 when inactive. HID reserves one byte of the peer's interrupt MTU
+ * for the report header. SPP uses the negotiated RFCOMM N1 frame size. */
 size_t ss_classic_tx_mtu(void);
 
 /* For HID, send a report-protocol output report. A nonzero TRANSMITTED
- * status marks a report cancelled by channel closure or timeout.
+ * status marks a report cancelled by channel closure, MTU reduction or timeout.
  * For SPP, send one RFCOMM data frame up to ss_classic_tx_mtu() bytes.
  * For an A2DP source, send whole SBC frames after SS_CLASSIC_AUDIO_CONFIG,
  * within the payload limit in its

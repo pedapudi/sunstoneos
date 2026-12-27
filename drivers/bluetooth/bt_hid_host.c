@@ -249,6 +249,13 @@ int bt_hid_host_pump(struct bt_hid_host *h)
     if (h->l2cap->state != BT_L2CAP_ACTIVE) return fault(h);
     if (h->state == BT_HID_HOST_LISTENING) return 0;
 
+    const struct bt_l2cap_channel *interrupt = channel(h, h->interrupt);
+    if (h->incoming && !h->interrupt && (interrupt = channel_for_psm(h, BT_HID_INTERRUPT_PSM)))
+        h->interrupt = interrupt->generation;
+    /* The peer can reconfigure an open channel. Reserve one byte for
+     * HIDP DATA before publishing the report limit, including at open. */
+    const unsigned mtu = interrupt && interrupt->state == BT_L2CAP_OPEN ? interrupt->remote_mtu : 0;
+    h->output_mtu = mtu ? (mtu < BT_L2CAP_MTU ? mtu : BT_L2CAP_MTU) - 1 : 0;
     if (h->output) {
         const struct bt_l2cap_pdu *tx = bt_l2cap_tx_pdus_const(h->l2cap);
         const unsigned tx_count = bt_l2cap_tx_count(h->l2cap);
@@ -259,24 +266,19 @@ int bt_hid_host_pump(struct bt_hid_host *h)
                 continue;
             /* L2CAP cancels reports as soon as disconnect begins. The
              * owner still needs the result after we release the packet. */
-            const struct bt_l2cap_channel *c = channel(h, h->interrupt);
             h->output_failed = p->state == BT_L2CAP_FAILED;
             if (bt_l2cap_release_result(h->l2cap, h->output) != 1) return fault(h);
             h->output = 0;
-            if (h->output_failed && (!c || (c->state != BT_L2CAP_CLOSED && c->state != BT_L2CAP_DISCONNECTING)))
+            if (h->output_failed && (!interrupt || (interrupt->state != BT_L2CAP_CLOSED &&
+                                                     interrupt->state != BT_L2CAP_DISCONNECTING)))
                 return fault(h);
             return 1;
         }
     }
 
     const struct bt_l2cap_channel *control = channel(h, h->control);
-    const struct bt_l2cap_channel *interrupt = channel(h, h->interrupt);
-    if (h->incoming) {
-        if (!h->control && (control = channel_for_psm(h, BT_HID_CONTROL_PSM)))
-            h->control = control->generation;
-        if (!h->interrupt && (interrupt = channel_for_psm(h, BT_HID_INTERRUPT_PSM)))
-            h->interrupt = interrupt->generation;
-    }
+    if (h->incoming && !h->control && (control = channel_for_psm(h, BT_HID_CONTROL_PSM)))
+        h->control = control->generation;
     if ((h->control && (!control || control->state == BT_L2CAP_QUARANTINED)) ||
         (h->interrupt && (!interrupt || interrupt->state == BT_L2CAP_QUARANTINED)))
         return fault(h);
@@ -335,7 +337,7 @@ int bt_hid_host_output(struct bt_hid_host *h, const uint8_t *report, size_t leng
                        uint8_t *staging, size_t capacity, uint64_t deadline)
 {
     if (!h || h->state != BT_HID_HOST_OPEN || !report || !length || !staging ||
-        length >= capacity || length >= BT_L2CAP_MTU ||
+        length >= capacity || length > h->output_mtu ||
         !bt_range_disjoint(h, sizeof(*h), staging, length + 1) ||
         !bt_l2cap_storage_disjoint(h->l2cap, staging, length + 1))
         return -1;
