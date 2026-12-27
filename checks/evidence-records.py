@@ -66,8 +66,10 @@ class Check(unittest.TestCase):
         uncertain = submit(4, outcome='refused-before-launch', git_revision=None, first_failure={'site': 'queue'})
         with self.assertRaisesRegex(SystemExit, 'git_revision'):
             evidence.main(uncertain)
+        interrupted = submit(5, outcome='host-error', git_revision=None, first_failure={'site': 'runner-process'})
+        evidence.main(interrupted)
         self.assertEqual(evidence.validate_records(self.root, self.root), [])
-        fault, refusal, checked = evidence.load_all(self.root)['usb']
+        fault, refusal, checked, host = evidence.load_all(self.root)['usb']
         self.assertEqual((fault['outcome'], fault['verdict']), ('upload-fault', 'inconclusive'))
         self.assertEqual(refusal['verdict'], 'inconclusive')
         self.assertIsNone(refusal['port'])
@@ -76,6 +78,10 @@ class Check(unittest.TestCase):
         self.assertEqual(checked['hypothesis'], prediction)
         self.assertNotIn('prediction', checked)
         self.assertEqual(checked['verdict'], 'passed')
+        self.assertEqual((host['image_sha256'], host['port'], host['git_revision']), ('a' * 64, '3-1', None))
+        self.assertEqual(host['conditions'], dict(host_failure_site='runner-process', session_revision='c' * 40))
+        host['conditions']['host_failure_site'] = 'host-stop'
+        self.assertIn('host_failure_site', evidence.queue_disagreements(host, self.root, 'host')[0])
 
     def test_archived_result(self):
         entry = self.root / 'entries/fixture'

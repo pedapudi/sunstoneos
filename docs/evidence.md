@@ -70,10 +70,12 @@ the corresponding status or design file for `NAME`. The
 | `evidence` | Paths to the run directory and other artifacts. |
 | `note` | Optional context. |
 
-If the queue refuses a job before assigning a board, `port` and `git_revision`
-are null. The conditions retain the requested port and any frozen host
-revision (`session_revision`). The host revision can differ from the image
-revision.
+If the queue refuses a job before assigning a board, `port` is null and the
+conditions retain the requested port. If the runner leaves no result, the
+queue records a host error. The record retains the assigned port, image
+hash and `host_failure_site`. In both cases `git_revision` is unknown.
+The conditions keep any frozen host revision (`session_revision`) separate
+from the image revision.
 
 ## Records hold no device address
 

@@ -19,6 +19,8 @@ SCHEMA = ROOT / EVIDENCE / 'schema.json'
 DEFAULT_QUEUE = Path('~/.cache/sunstoneos/board-queue').expanduser()
 ENTRY = re.compile(r'\b\d{19}-[0-9a-f]{8}\b')
 BEFORE_LAUNCH = ('refused-before-launch', 'upload-fault')
+# Sites where the queue supplies a host error because the runner left no result.
+MISSING_RESULT_SITES = ('daemon-interrupted', 'host-stop', 'runner-process')
 TABLE_HEADER = ('| Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |\n'
                 '| --- | --- | --- | --- | --- | --- | --- |')
 FIELD_ORDER = ('id', 'subsystem', 'date', 'entry_id', 'port', 'image_sha256', 'git_revision',
@@ -219,9 +221,17 @@ def extension_problems(root, where, record):
     """Record constraints beyond the schema, shared by add and validate."""
     problems = reference_problems(root, where, record)
     if record.get('entry_id'):
+        conditions = record.get('conditions') or {}
         unassigned = (record.get('outcome') == 'refused-before-launch' and record.get('port') is None
-                      and (record.get('conditions') or {}).get('requested_port'))
-        required = ('image_sha256',) if unassigned else ('port', 'image_sha256', 'git_revision')
+                      and conditions.get('requested_port'))
+        missing_result = (record.get('outcome') == 'host-error'
+                          and conditions.get('host_failure_site') in MISSING_RESULT_SITES)
+        required = ['image_sha256'] if unassigned else ['port', 'image_sha256']
+        if unassigned or missing_result:
+            if record.get('git_revision') is not None or record.get('verdict') == 'passed':
+                problems.append(f'{where}: no runner result to establish an image revision or passing verdict')
+        else:
+            required.append('git_revision')
         for need in required:
             if not record.get(need):
                 problems.append(f'{where}: a queue record requires {need}')
@@ -256,13 +266,22 @@ def queue_refusal(result):
             and (result.get('first_failure') or {}).get('site') == 'queue')
 
 
+def host_failure_site(result):
+    site = (result.get('first_failure') or {}).get('site')
+    if result.get('outcome') == 'host-error' and result.get('git_revision') is None and site in MISSING_RESULT_SITES:
+        return site
+
+
 def queue_disagreements(record, queue, where):
     result, source = queue_result(queue / 'entries' / record['entry_id'])
     problems = []
+    conditions = record.get('conditions') or {}
+    if result and 'host_failure_site' in conditions and conditions['host_failure_site'] != host_failure_site(result):
+        problems.append(f'{where}: host_failure_site differs from {source.name}')
     if queue_refusal(result):
         if record.get('port') is not None or record.get('git_revision') is not None:
             problems.append(f'{where}: the queue refused this job before assigning a board or reading the image revision')
-        record = dict(record, port=(record.get('conditions') or {}).get('requested_port'))
+        record = dict(record, port=conditions.get('requested_port'))
     for key in ('image_sha256', 'git_revision', 'port', 'outcome'):
         if result.get(key) is not None and record.get(key) != result[key]:
             problems.append(f'{where}: {key} {record.get(key)!r} differs from {source.name} {result[key]!r}')
@@ -320,9 +339,11 @@ def queue_record(queue, entry_id, subsystem):
     port = result.get('port') or entry.get('port')
     if queue_refusal(result):
         conditions['requested_port'] = port
-        if entry.get('session_revision'):
-            conditions['session_revision'] = entry['session_revision']
         port = None
+    if site := host_failure_site(result):
+        conditions['host_failure_site'] = site
+    if result.get('git_revision') is None and entry.get('session_revision'):
+        conditions['session_revision'] = entry['session_revision']
     if result.get('dram_mode'):
         conditions['dram_mode'] = result['dram_mode']
     measurements = []
@@ -385,6 +406,8 @@ def cmd_add(args):
         name, separator, value = item.partition('=')
         if not separator:
             raise SystemExit(f'Condition {item!r} must read name=value.')
+        if name == 'host_failure_site' or (name in ('requested_port', 'session_revision') and name in record['conditions']):
+            raise SystemExit(f'Condition {name} comes from the queue.')
         record['conditions'][name] = value
     record['evidence'] += [path for path in dict.fromkeys(args.evidence) if path not in record['evidence']]
     problems = extension_problems(root, 'record', record)
