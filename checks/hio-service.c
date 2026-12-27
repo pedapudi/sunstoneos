@@ -160,10 +160,11 @@ struct os_owner_call *os_owner_next_until(struct os_owner *o,uint64_t until,int 
     sunstone_deadline_wait_until(until);
     return NULL;
 }
-enum a733_pins_result a733_pins_write_outputs(struct a733_pins *pins,const struct a733_pin_lease_banked *lease,
-    unsigned bank,uint32_t mask,uint32_t levels,uint64_t t)
+enum a733_pins_result a733_pins_write_outputs_before(struct a733_pins *pins,const struct a733_pin_lease_banked *lease,
+    unsigned bank,uint32_t mask,uint32_t levels,uint64_t start_before,uint64_t t)
 {
-    assert(pins==&providers.shared.pins&&lease&&bank==A733_PIN_D&&t>sunstone_deadline_now_us());
+    assert(pins==&providers.shared.pins&&lease&&bank==A733_PIN_D&&start_before<=t);
+    if(sunstone_deadline_now_us()>=start_before)return A733_PINS_BUSY;
     enum a733_pins_result r=manager();
     if(r==A733_PINS_OK)levels_out=(levels_out&~mask)|levels;
     return r;

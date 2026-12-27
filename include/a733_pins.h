@@ -187,6 +187,13 @@ enum a733_pins_result a733_pins_read_inputs_banked(struct a733_pins *,
 enum a733_pins_result a733_pins_write_outputs(struct a733_pins *,
     const struct a733_pin_lease_banked *, unsigned bank, uint32_t mask,
     uint32_t levels, uint64_t deadline);
+/* Check start_before under the lock up to the first latch write. Expiry
+ * before that write returns BUSY without changing the outputs. Once started,
+ * finish the bank update and verify DATA by deadline, retaining the lease
+ * on uncertainty. Both times use the pin manager's absolute microseconds. */
+enum a733_pins_result a733_pins_write_outputs_before(struct a733_pins *,
+    const struct a733_pin_lease_banked *, unsigned bank, uint32_t mask,
+    uint32_t levels, uint64_t start_before, uint64_t deadline);
 /* IRQ acquisition leaves lines masked and their pending latches clear: an
  * enable no lease holds (on a requested pin, or in a handoff interrupt bank on
  * any pin no lease holds as an interrupt) is disabled, then the requested

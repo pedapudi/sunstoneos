@@ -39,8 +39,9 @@ int ss_gpio_read(unsigned header, unsigned *level);
 /* A successful ordinary write cancels any pending expiry. */
 int ss_gpio_write(unsigned header, unsigned level);
 /* Drive a header output until an absolute deadline in ss_counter_ticks()/24
- * microseconds. The owner refuses stale commands and returns after the write.
- * It restores the level specified at open on expiry or before releasing the
+ * microseconds. The pin manager checks expiry under the lock immediately
+ * before the latch write. Verification can finish after expiry.
+ * The owner restores the opening level at expiry or before releasing the
  * pin at close. A successful renewal replaces the deadline. A refused write
  * leaves the prior deadline in force. An uncertain write or failed restore
  * faults the service and retains the pin with its level unconfirmed.

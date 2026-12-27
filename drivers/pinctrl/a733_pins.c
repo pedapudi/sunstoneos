@@ -152,14 +152,17 @@ static enum a733_pins_result rmw(struct a733_pins *m,uintptr_t a,uint32_t mask,
         !in_time(m,deadline)) return A733_PINS_RECOVERY;
     return A733_PINS_OK;
 }
-static enum a733_pins_result put(struct a733_pins *m,uintptr_t a,uint32_t bits,
-    uint64_t deadline,unsigned *attempted)
+static enum a733_pins_result put_before(struct a733_pins *m,uintptr_t a,uint32_t bits,
+    uint64_t start_before,uint64_t deadline,unsigned *attempted)
 {
-    if (!in_time(m,deadline)) return *attempted ? A733_PINS_RECOVERY : A733_PINS_BUSY;
+    if (!in_time(m,*attempted ? deadline : start_before)) return *attempted ? A733_PINS_RECOVERY : A733_PINS_BUSY;
     *attempted=1;
     if (!m->operations.write(m->cookie,a,bits) || !in_time(m,deadline)) return A733_PINS_RECOVERY;
     return A733_PINS_OK;
 }
+static enum a733_pins_result put(struct a733_pins *m,uintptr_t a,uint32_t bits,
+    uint64_t deadline,unsigned *attempted)
+{ return put_before(m,a,bits,deadline,deadline,attempted); }
 /* L and M have no set and clear registers, so a level is written with its whole bank. The data register gives back the
  * level software wrote for each GPIO output; for any other pin it gives the line, so the record keeps what was last
  * written there. The write then changes only the levels it is asked to. */
@@ -178,23 +181,23 @@ static enum a733_pins_result read_latch(struct a733_pins *m,unsigned b,uint64_t 
     return in_time(m,deadline) ? A733_PINS_OK : A733_PINS_BUSY;
 }
 static enum a733_pins_result output_latch(struct a733_pins *m,unsigned b,uint32_t mask,
-    uint32_t levels,uint64_t deadline,unsigned *attempted)
+    uint32_t levels,uint64_t start_before,uint64_t deadline,unsigned *attempted)
 {
     enum a733_pins_result r;
     if (b<A733_PIN_L) {
         /* Clear and set only owned bits. The final mux selection follows both. */
         if (mask&~levels) {
-            r=put(m,bank_base(b)+0x18,mask&~levels,deadline,attempted);
+            r=put_before(m,bank_base(b)+0x18,mask&~levels,start_before,deadline,attempted);
             if (r!=A733_PINS_OK) return r;
         }
-        if (levels) return put(m,bank_base(b)+0x14,levels,deadline,attempted);
+        if (levels) return put_before(m,bank_base(b)+0x14,levels,start_before,deadline,attempted);
         return A733_PINS_OK;
     }
     if (!m->handoff.latch[b-A733_PIN_L].identity) return A733_PINS_INVALID;
-    r=read_latch(m,b,deadline);
+    r=read_latch(m,b,start_before);
     if (r!=A733_PINS_OK) return *attempted ? A733_PINS_RECOVERY : r;
     uint32_t value=(m->banks[b].latch&~mask)|levels;
-    r=put(m,bank_base(b)+0x10,value,deadline,attempted);
+    r=put_before(m,bank_base(b)+0x10,value,start_before,deadline,attempted);
     /* Preserve the intended full-bank value even if the write is uncertain. */
     if (*attempted) m->banks[b].latch=value;
     return r;
@@ -275,7 +278,7 @@ static enum a733_pins_result apply_expanded(struct a733_pins *m,const struct exp
     }
     for (size_t i=0;i<count;++i) if (plan[i].target.function==1) {
         const struct expanded_plan *q=&plan[i];
-        r=output_latch(m,q->b,1u<<q->p,(uint32_t)q->output<<q->p,deadline,attempted);
+        r=output_latch(m,q->b,1u<<q->p,(uint32_t)q->output<<q->p,deadline,deadline,attempted);
         if (r!=A733_PINS_OK) return r;
     }
     for (size_t i=0;i<count;++i) {
@@ -532,14 +535,18 @@ enum a733_pins_result a733_pins_read_inputs_banked(struct a733_pins *m,
 }
 enum a733_pins_result a733_pins_write_outputs(struct a733_pins *m,
     const struct a733_pin_lease_banked *h,unsigned b,uint32_t mask,uint32_t levels,uint64_t deadline)
+{ return a733_pins_write_outputs_before(m,h,b,mask,levels,deadline,deadline); }
+enum a733_pins_result a733_pins_write_outputs_before(struct a733_pins *m,
+    const struct a733_pin_lease_banked *h,unsigned b,uint32_t mask,uint32_t levels,
+    uint64_t start_before,uint64_t deadline)
 {
-    if (!m || !h || (levels&~mask)) return A733_PINS_INVALID;
-    enum a733_pins_result r=enter(m,deadline);
+    if (!m || !h || (levels&~mask) || start_before>deadline) return A733_PINS_INVALID;
+    enum a733_pins_result r=enter(m,start_before);
     if (r!=A733_PINS_OK) return r;
-    r=subset(m,h,b,mask,1,deadline);
+    r=subset(m,h,b,mask,1,start_before);
     if (r!=A733_PINS_OK) return leave(m,r);
     unsigned attempted=0;
-    r=output_latch(m,b,mask,levels,deadline,&attempted);
+    r=output_latch(m,b,mask,levels,start_before,deadline,&attempted);
     if (r!=A733_PINS_OK) return leave(m,r==A733_PINS_BUSY ? r : fault(m,h->masks));
     uint32_t v;
     if (!rd(m,bank_base(b)+0x10,&v) || (v&mask)!=levels || !in_time(m,deadline)) return leave(m,fault(m,h->masks));

@@ -49,7 +49,7 @@ static int read_model(void *cookie,uintptr_t a,uint32_t *out)
             else value|=UINT32_C(0xa5a5a5a5)&(1u<<p); /* Undefined alternate DATA. */
         }
         *out=value;
-        if (late_read) time_now=100;
+        if (late_read) time_now=late_read;
         return 1;
     }
     *out=*word(a); return 1;
@@ -341,7 +341,18 @@ int main(int argc,char **argv)
     out.expected.function=1; config(A733_PIN_D,1,1,1,2); latches[A733_PIN_D]=(1u<<1)|(1u<<20);
     assert(a733_pins_acquire_banked(&m,1,&out,1,&a,100)==A733_PINS_OK);
     assert(latches[A733_PIN_D]==(1u<<20));
-    assert(a733_pins_release_banked(&m,&a,1,100)==A733_PINS_OK);
+    /* Expiry during the write still allows verification. Expiry during the
+     * next command's DATA check must leave the latch and lease untouched. */
+    expire_write=writes+1;
+    assert(a733_pins_write_outputs_before(&m,&a,A733_PIN_D,2,2,100,300)==A733_PINS_OK);
+    assert(time_now==100 && latches[A733_PIN_D]==((1u<<1)|(1u<<20)));
+    late_read=200; before=writes;
+    assert(a733_pins_write_outputs_before(&m,&a,A733_PIN_D,2,0,200,300)==A733_PINS_BUSY);
+    assert(time_now==200 && writes==before);
+    late_read=0;
+    assert(a733_pins_write_outputs_before(&m,&a,A733_PIN_D,2,0,250,300)==A733_PINS_OK);
+    assert(latches[A733_PIN_D]==(1u<<20));
+    assert(a733_pins_release_banked(&m,&a,1,300)==A733_PINS_OK);
     assert(latches[A733_PIN_D]==((1u<<1)|(1u<<20)));
     setup(0); out=req(A733_PIN_L,2,1); before=writes;
     assert(a733_pins_acquire_banked(&m,1,&out,1,&a,100)==A733_PINS_INVALID && !a.id && writes==before);
@@ -354,7 +365,7 @@ int main(int argc,char **argv)
     assert(a733_pins_read_inputs_banked(&m,&b,A733_PIN_L,1u<<3,&value,100)==A733_PINS_OK && value==(1u<<3));
     assert(a733_pins_write_outputs(&m,&a,A733_PIN_L,1u<<2,0,100)==A733_PINS_OK);
     assert(latches[A733_PIN_L]==(1u<<1)); /* Input sample did not enter shadow. */
-    late_read=1; value=99;
+    late_read=100; value=99;
     assert(a733_pins_read_inputs_banked(&m,&b,A733_PIN_L,1u<<3,&value,100)==A733_PINS_BUSY && value==99);
     late_read=0; time_now=0; /* Fresh fixture clock for the following case. */
     setup(1); a=(struct a733_pin_lease_banked){0}; b=(struct a733_pin_lease_banked){0};

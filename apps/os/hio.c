@@ -291,13 +291,11 @@ static int write_output(struct slot *s,unsigned level,uint64_t until)
 {
     const uint32_t mask=BIT(s->pin->pin);
     const uint64_t limit=lease_now()+OS_OWNER_LEASE_US;
-    /* Check freshness on every attempt. Once a latch write starts, the
-     * pin manager needs its own budget to verify the result. */
-    do{
-        if(until&&sunstone_deadline_now_us()>=until)return -1;
-        s->result_write=a733_pins_write_outputs(&providers.shared.pins,&s->lease,s->pin->bank,
-                                               mask,level?mask:0,limit);
-    }while(!settled(s->result_write,limit));
+    /* A timed command can expire while waiting for the register lock or
+     * verifying the pin. Keep the lease budget for readback after the write. */
+    const uint64_t start_before=until&&until<limit?until:limit;
+    s->result_write=PINS(start_before,a733_pins_write_outputs_before(&providers.shared.pins,
+                         &s->lease,s->pin->bank,mask,level?mask:0,start_before,limit));
     if(s->result_write==A733_PINS_RECOVERY){
         /* The pin manager retains an uncertain latch and refuses further writes. */
         s->output_until=0;
