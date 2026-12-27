@@ -393,14 +393,15 @@ void os_service_owner(enum os_service service,TaskHandle_t task)
 int os_service_open(enum os_service service)
 {
     if(service>=OS_SERVICE_COUNT)return -1;
-    if(service_class[service]==OS_CORE)return os_service_failed(service)?-1:1;
-    unsigned state=OS_UNSTARTED;
-    /* The windows start first: the supervisor watches the service from the state's change, and a watched task that
-     * never reported stops the renewal. */
-    service_opened(service);
-    if(atomic_compare_exchange_strong_explicit(&service_state[service],&state,OS_REQUESTED,memory_order_acq_rel,memory_order_acquire)){
-        for(unsigned i=0;i<SERVICE_OWNERS;++i)if(service_owner[service][i])xTaskNotifyGive(service_owner[service][i]);
-        state=OS_REQUESTED;
+    unsigned state=os_service_status(service);
+    if(state==OS_UNSTARTED){
+        /* The supervisor watches from publication. Racing first opens can
+         * both start the windows, but only the winner wakes the owners. */
+        service_opened(service);
+        if(atomic_compare_exchange_strong_explicit(&service_state[service],&state,OS_REQUESTED,memory_order_acq_rel,memory_order_acquire)){
+            for(unsigned i=0;i<SERVICE_OWNERS;++i)if(service_owner[service][i])xTaskNotifyGive(service_owner[service][i]);
+            state=OS_REQUESTED;
+        }
     }
     return state==OS_READY?1:state==OS_FAILED?-1:0;
 }
