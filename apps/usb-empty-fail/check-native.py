@@ -2,7 +2,7 @@
 """Execute the linked application launcher and empty-port diagnostic.
 
 The model supplies scheduling, clock readings, board liveness, storage
-and the USB owner's reports. The linked launcher opens the USB service,
+and the USB owner's reports. The diagnostic opens the USB service,
 waits for readiness, reads /input/observation and returns the inventory
 after the requested interval. Without an observation it measures owner
 wake counts for one second or returns the attached-port report. No USB
@@ -52,7 +52,7 @@ ESP32 = (bytes([1, 1, 0, 3]) + (7).to_bytes(4, 'little') + bytes.fromhex('120100
 # Owner wakes the model adds during the window (Type-C, power, host), and the failure value they must produce.
 WAKES = {'ready': (0, 0, 0), 'tick-polling': (1000, 1000, 20000), 'window-board-lost': (0, 0, 0), 'cc-rd-ra': (0, 0, 0),
          'attached-in-window': (0, 0, 0)}
-# The provider's last classification as the launcher must report it in detail bits 29:24: CC1 Rd, CC2 Ra, no candidate.
+# The provider's last classification in detail bits 29:24: CC1 Rd, CC2 Ra, no candidate.
 CC = {'cc-rd-ra': (1, 2, 0)}
 PACKED = {'ready': 0, 'cc-rd-ra': 0, 'tick-polling': 255 | 255 << 8 | 20000 << 16}
 DEVICE_ID = 0x81
@@ -188,7 +188,7 @@ for case in cases:
                     state['clock_us'] = arg
                     ret(1)
             elif case in ATTACHED:
-                # The report wait: its limit is three seconds after the launcher read the clock.
+                # The report wait ends three seconds after the diagnostic read the clock.
                 state['report_limit'] = arg
                 if case == 'attached-mounts-later':
                     put(checkpoint_address, 13)
@@ -220,7 +220,7 @@ for case in cases:
                 case in INVENTORY_RESULTS else 'injected')
     assert state['registered'] == 1 and state['terminal'] == expected, (case, state)
     if expected in ('injected', 'finished') and case not in INVENTORY_RESULTS:
-        assert state.get('opened') is False, (case, 'the launcher did not look for /input/observation')
+        assert state.get('opened') is False, (case, 'the diagnostic did not look for /input/observation')
     if case in INVENTORY_RESULTS:
         assert state['waits'] == 2 and bytes.fromhex(state['finished']).startswith(INVENTORY_RESULTS[case]), (case, state)
         inventory = decode(bytes.fromhex(state['finished']))

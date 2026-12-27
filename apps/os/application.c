@@ -1,7 +1,6 @@
 /* Application execution and the application's calls. Device ownership stays in the
  * USB, capture, thermal and clock service tasks. */
 #include "os.h"
-#include <errno.h>
 #include "sunstone_log.h"
 #include "sunstone_task_capacity.h"
 #include "application.h"
@@ -417,75 +416,6 @@ static void application_wait_for(int (*done)(void),enum wake_source source,uint3
         if(application_wait_event(OS_NO_DEADLINE_US,call_unless,&done,source,1)==SUNSTONE_DEADLINE_ERROR)ss_fail(failure);
     }
 }
-#ifdef SUNSTONE_A733_USB_FAILURE_TEST
-#include "owner-wakes.h"
-static int usb_empty_never(void){return 0;}
-static uint32_t usb_empty_saturate(uint64_t count,unsigned bits)
-{const uint64_t most=(UINT64_C(1)<<bits)-1;return (uint32_t)(count<most?count:most);}
-static _Noreturn void usb_port_report(void);
-/* The empty-port diagnostic's measurement (apps/usb-empty-fail/main.c): one second after the host task reached ATTACH
- * and the Type-C provider LOOK. Fails with the owners' wakes in the window: Type-C in bits 7:0, GPIO power in bits 15:8
- * and the host in bits 31:16, each saturating; the detail carries the FUSB302 Device ID the provider read in bits 23:16
- * and its last CC classification in bits 29:24 (os_usb_empty_observe). A host that started its controller during the
- * window had an attachment, so the launcher reports the port instead. */
-static _Noreturn void usb_empty_measure(void)
-{
-    uint64_t before[5],after[5];
-    os_usb_empty_observe(before);
-    const uint64_t end=a733_smp_counter()/24+1000000;
-    while(a733_smp_counter()/24<end){
-        if(os_application_live()<0)ss_fail(0x750);
-        ss_progress();
-        if(application_wait_until_unless(end,usb_empty_never)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x750);
-    }
-    os_usb_empty_observe(after);
-    if(os_usb_failure_state()&4u)usb_port_report();
-    /* A partner that toggling finds but the provider never attaches: fail with detail 0x794, the Device ID and CC
-     * classification as for 0x790 and CLASSIFY's abandoned results (a733_typec dropped[0], at most 3) in bits 31:30, and
-     * the results abandoned at the later checks (dropped[1] to [4]) as the value, one saturating byte each. */
-    const unsigned *dropped=board.typec.provider.dropped;
-    if(dropped[0]|dropped[1]|dropped[2]|dropped[3]|dropped[4])
-        ss_fail_value(0x794|(uint32_t)(after[3]&0xff)<<16|(uint32_t)(after[4]&0x3f)<<24|(dropped[0]<3?dropped[0]:3u)<<30,
-            dropped[1]|(uint32_t)dropped[2]<<8|(uint32_t)dropped[3]<<16|(uint32_t)dropped[4]<<24);
-    ss_fail_value(0x790|(uint32_t)(after[3]&0xff)<<16|(uint32_t)(after[4]&0x3f)<<24,usb_empty_saturate(after[0]-before[0],8)|
-        usb_empty_saturate(after[1]-before[1],8)<<8|usb_empty_saturate(after[2]-before[2],16)<<16);
-}
-/* The attached-port report: after the host started its controller on an attachment, wait for it to mount a device, then
- * finish with the port report (os_usb_port_report in apps/os/client.c), which the normal return carries. With no mount
- * within three seconds, fail with detail 0x792, the FUSB302 Device ID in bits 23:16, and the host's state
- * (host_stop_value) as the value. */
-static int usb_port_mounted(void){return (os_usb_failure_state()&8u)!=0;}
-static _Noreturn void usb_port_report(void)
-{
-    const uint64_t limit=a733_smp_counter()/24+3000000;
-    while(!usb_port_mounted()){
-        if(os_application_live()<0||a733_smp_counter()/24>=limit)
-            ss_fail_value(0x792|(uint32_t)board.typec.provider.device_id<<16,os_usb_host_state());
-        ss_progress();
-        if(application_wait_until_unless(limit,usb_port_mounted)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x792);
-    }
-    uint8_t report[256];const size_t bytes=os_usb_port_report(report,sizeof(report));
-    if(!bytes)ss_fail(0x793);
-    ss_finish(report,bytes);
-}
-
-static _Noreturn void usb_inventory(uint32_t observation_us)
-{
-    const uint64_t now=a733_smp_counter()/24;
-    const uint64_t end=now+observation_us;
-    if(!observation_us)ss_fail(0x795);
-    while(a733_smp_counter()/24<end){
-        if(os_application_live()<0)ss_fail(0x795);
-        ss_progress();
-        if(application_wait_until_unless(end,usb_empty_never)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x795);
-    }
-    os_usb_inventory_request();
-    application_wait_for(os_usb_inventory_ready,WAIT_TASK,0x795);
-    size_t bytes;
-    const void *report=os_usb_inventory_result(&bytes);
-    ss_finish(report,bytes);
-}
-#endif
 /* The OS wait with a condition test after registration (see application_wait_until_unless). */
 int os_application_wait_unless(uint64_t until,int (*unless)(void)){return application_wait_until_unless(until,unless);}
 /* The application starts once the volume's mount has settled (mounted, or no volume: apps/os/storage.c), so that its
@@ -679,37 +609,9 @@ static void main_entry(void *unused)
     for (unsigned i = 0; i < gpu_peer_count; ++i)
         xTaskNotifyGiveIndexed(gpu_peers[i].task, SS_NOTIFY_DEADLINE);
 #endif
-#ifdef SUNSTONE_A733_USB_FAILURE_TEST
-    /* Only this diagnostic waits for empty-port service startup. Keep the
-     * private owner predicate out of the application's public ABI. */
-    extern int os_usb_failure_ready(void);
-    /* The USB host is an optional service that the first class call opens; this diagnostic measures it and makes no
-     * class call, so the launcher opens it (entry 1797254085318153752-66586954 waited here until the runner's limit). */
-    (void)os_service_open(OS_SERVICE_USB_HOST);
-    application_wait_for(os_usb_failure_ready,WAIT_TASK,0x750);
-#endif
     atomic_store_explicit(&main_ticks,a733_smp_counter(),memory_order_release);
     ss_application.main();
-#ifdef SUNSTONE_A733_USB_FAILURE_TEST
-    /* The application returns at once. The launcher then takes the observation the input file asks for: /input/observation
-     * holds its length in microseconds as four little-endian bytes. */
-    {
-        uint32_t observation_us;
-        const int fd=ss_file_open("/input/observation",SS_FILE_READ);
-        if(fd>=0){
-            if(ss_file_read(fd,0,&observation_us,sizeof(observation_us))!=(long)sizeof(observation_us))ss_fail(0x795);
-            (void)ss_file_close(fd);
-            usb_inventory(observation_us);
-        }
-        /* No such file: the run names no observation. Any other refusal fails with detail 0x800 plus the open's error
-         * number (entry 1797254290413277266-88a51f65 placed the file, yet the launcher went on to the port report). */
-        if(fd!=-ENOENT)ss_fail(0x800|((uint32_t)-fd&0xffu));
-    }
-    if(os_usb_failure_state()&4u)usb_port_report();
-    usb_empty_measure();
-#else
     ss_fail(0x755);
-#endif
 }
 uint64_t os_application_main_ticks(void)
 {return atomic_load_explicit(&main_ticks,memory_order_acquire);}

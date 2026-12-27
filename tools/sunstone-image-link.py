@@ -236,6 +236,9 @@ def application_symbols(elf, objects, libraries, runtime_libraries, nm):
     # Only the cube cooling image records policy around Vulkan admission.
     if '__wrap_os_gpu_vulkan_admit' in linked:
         public_calls.add('cube_measure_admission')
+    # Only the empty-port diagnostic links this private USB owner helper.
+    if 'usb_empty_fail_main' in own and 'os_usb_failure_ready' in linked:
+        public_calls |= {'usb_empty_start', 'usb_empty_inventory', 'usb_empty_port'}
     # A measurement call, not part of the application kit: an image built with SUNSTONE_TLBI_ISSUER links the issuer's
     # sample copy (include/sunstone_tlbi.h), which the scheduler measurement application reads.
     public_calls.add('sunstone_tlbi_sample')
