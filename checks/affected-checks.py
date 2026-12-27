@@ -25,14 +25,25 @@ def current_inputs():
     expected = {
         'vendor-firmware-sources.py': ('docs/vendor-firmware/README.md', 'docs/vendor-firmware/sources.json'),
         'gpu-linked-lifecycle.py': ('drivers/gpu/gpu_queue.c',),
+        'hw-facts.py': ('docs/hardware/a733-facts.json',),
+        'os-vdec-sequence.py': ('drivers/video/hevc/parse.c', 'apps/os/video_decode_h264.c',
+                                'apps/os/video_decode_sequence.h', 'apps/os/device-owner.c'),
+        'os-vdec-fault-return.py': ('apps/os/device-owner.c',),
+        'os-g2d-fault-return.py': ('apps/os/device-owner.c',),
+        'os-g2d-open-wait.py': ('apps/os/device-owner.c',),
         'irq-general-regs.py': ('tools/gate_images.py', 'cmake/source-revision-write.cmake',
-                                'apps/os/platform.c', 'kernel/scheduler', 'include/sunstone_storage.h'),
+                                'apps/os/platform.c', 'kernel/scheduler', 'include/sunstone_storage.h',
+                                'apps/latency/cmake/application.cmake', 'apps/cpu-npu-concurrency/cmake/application.cmake'),
     }
     index = {}
     for name, paths in expected.items():
         inputs = indexer.covered('checks/' + name)
         assert set(paths) <= inputs, (name, sorted(set(paths) - inputs))
         index[name] = {'inputs': sorted(inputs), 'input_directories': []}
+    linked = {name for name in index if name.startswith(('os-vdec-', 'os-g2d-'))}
+    assert linked <= set(indexer.select(index, ['cmake/aarch64-clang.cmake']))
+    for name in ('apps/esp-flash/cmake/application.cmake', 'apps/esp-flash/component.cmake'):
+        assert linked.isdisjoint(indexer.select(index, [name])), name
     # A host console change cannot change exception instructions or the set of unsaved-FP images.
     assert 'irq-general-regs.py' not in indexer.select(index, ['tools/usb0_console.py'])
     assert 'vendor-firmware-sources.py' not in indexer.select(index, ['README.md'])
@@ -363,8 +374,17 @@ def main():
         models[side] = {'project': 'models', 'configure': [], 'target': side}
         write(f'models/{side}.c', f'int {side};\n')
         write(f'checks/model-{side}.py', f'GATE_RUNS = [["{{build:{side}}}"]]\n')
-    write('tools/gate_images.py', f'IMAGES = {models!r}\n')
+    write('tools/gate_images.py', f'IMAGES = {models!r}\ndef project_flags(cache): return []\n')
     previous = commit('Two models in one configuration')
+    # A landing list keeps the surviving check's inputs and mode without configuring unrelated models.
+    run(sys.executable, '-B', '-c',
+        'import sys; sys.path.insert(0, "checks"); import affected as a\n'
+        'only = {"image.py", "device.py"}\n'
+        'index = a.indexer.generate(only=only)\n'
+        'assert set(index) == {"image.py"} and "drivers/renamed.c" in index["image.py"]["inputs"]\n'
+        'assert a.plan(changed=["elsewhere"], index=index, only=only)["checks"] == '
+        'a.plan(changed=["drivers/renamed.c"], index=index)["checks"]\n')
+    assert not calls.exists(), calls.read_text()
     write('tools/gate_images.py', 'IMAGES = {}\ndef project_flags(cache): return []\n')
     for side in models:
         result_set = select('--changed', f'models/{side}.c', '--from', previous)

@@ -17,7 +17,8 @@ if not __debug__:
     raise SystemExit('checks require assertions')
 
 # test_priority_literals reads every C and Python source.
-CHECK_INPUTS = ['apps', 'arch', 'boot', 'checks', 'drivers', 'include', 'kernel', 'network', 'platform', 'runtime', 'tools']
+CHECK_INPUTS = ['docs/hardware/a733-facts.json',
+                'apps', 'arch', 'boot', 'checks', 'drivers', 'include', 'kernel', 'network', 'platform', 'runtime', 'tools']
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('hw_facts', ROOT / 'tools/hw_facts.py')
 hw = importlib.util.module_from_spec(spec)

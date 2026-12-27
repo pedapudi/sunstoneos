@@ -61,6 +61,12 @@ if os.environ.get('GATE_TEST_BUILD_SLEEP') and args[:1] == ['--build'] and 'help
         f.write(json.dumps([args[1], began, time.time()]) + '\\n')
 if '--target' in args and 'help' in args:
     print('... all\\n... clean\\n... kernel-check\\n... other-image\\n... ignored.o')
+if args[:1] == ['--build'] and pathlib.Path(args[1]).name.startswith(('gate-os-', 'gate-img-')):
+    build = pathlib.Path(args[1])
+    build.mkdir(parents=True, exist_ok=True)
+    for target in args[args.index('--target') + 1:args.index('-j')]:
+        if target != os.environ.get('GATE_TEST_OMIT'):
+            (build / (target + '.elf')).write_text(os.environ.get('GATE_TEST_PRODUCT', 'linked'))
 if 'apps/board-bundles-power/build-opp.py' in args:
     import hashlib, subprocess
     out = pathlib.Path(args[args.index('--evidence') + 1])
@@ -125,7 +131,7 @@ import subprocess
 from pathlib import Path
 import json, os
 indexer = SimpleNamespace(PROSE_CHECKS=json.loads(os.environ.get('GATE_TEST_PROSE', '{}')),
-                          SERIAL_CHECKS=set(os.environ.get('GATE_TEST_SERIAL', '').split(',')), generate=lambda: {
+                          SERIAL_CHECKS=set(os.environ.get('GATE_TEST_SERIAL', '').split(',')), generate=lambda only=None: {
     'focused.py': {'pure_host': True, 'required_arguments': ['--output']},
     'shared-helpers.py': {'pure_host': True, 'required_arguments': []},
     'pre-push-hook.py': {'pure_host': True, 'required_arguments': ['--output']},
@@ -133,7 +139,7 @@ indexer = SimpleNamespace(PROSE_CHECKS=json.loads(os.environ.get('GATE_TEST_PROS
     **json.loads(os.environ.get('GATE_TEST_DECLARED', '{}'))})
 def needs(entry):
     return ['--image']
-def plan(value=None, changed=None, index=None):
+def plan(value=None, changed=None, index=None, *, only=None):
     if value == 'HEAD^..HEAD':
         changed = subprocess.check_output(['git', 'diff', '--name-only', 'HEAD^', 'HEAD'],
                                           cwd=Path(__file__).resolve().parents[1], text=True).splitlines()
@@ -150,6 +156,8 @@ def plan(value=None, changed=None, index=None):
                            'output_option': entry.get('output_option', '--output')})
     if set(changed or []) & {'tools/git-hooks/pre-push', 'checks/harness.py', 'checks/pre-push-hook.py', 'untracked-hook-input.txt'}:
         checks.append({'check': 'pre-push-hook.py', 'status': 'runnable', 'needs': [], 'output': True})
+    if only is not None:
+        checks = [check for check in checks if check['check'] in only]
     # The range's end resolves to the checked-out commit when it names HEAD, as checks/affected.py resolves it.
     head = value and (subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=Path(__file__).resolve().parents[1], text=True).strip()
                       if value.endswith('..HEAD') else value.rsplit('.', 1)[1])
@@ -380,6 +388,46 @@ with open(sys.argv[1], 'w') as handle:
         self.assertIn('-DSUNSTONE_APPLICATION=', calls[0])
         self.assertEqual(calls[0][2], str(self.build('os-sup')))
 
+    def test_failed_rebuild_invalidates_the_previous_tree(self):
+        original = self.head(self.source)
+        directory = self.build('os-sup')
+        product = directory / 'sunstone-a733-os.elf'
+        marker = directory / '.gate-tree-key'
+        result = self.run_gate('--variant', 'sup')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(marker.is_file())
+        self.commit_source('changed.c')
+        self.env.update(GATE_TEST_PRODUCT='partial', GATE_TEST_FAIL='sunstone-a733-os')
+        result = self.run_gate('--variant', 'sup', label='interrupted')
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(product.read_text(), 'partial')
+        self.assertFalse(marker.exists())
+        del self.env['GATE_TEST_PRODUCT'], self.env['GATE_TEST_FAIL']
+        subprocess.run(['git', 'checkout', '-q', '--detach', original], cwd=self.source, check=True)
+        result = self.run_gate('--variant', 'sup', label='original')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(product.read_text(), 'linked')
+
+    def test_cache_requires_every_model(self):
+        self.env['GATE_TEST_DECLARED'] = json.dumps({'models.py': {
+            'pure_host': True, 'gate': {'runs': [['--build', '{build:scheduler-control-models}']]}}})
+        directory = self.build('img-scheduler-control-models')
+        marker = directory / '.gate-tree-key'
+        secondary = directory / 'scheduler-lend-qemu.elf'
+        result = self.run_gate('--changed', 'declared')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        secondary.unlink()
+        self.assertTrue(marker.is_file())
+        self.env['GATE_TEST_OMIT'] = secondary.stem
+        result = self.run_gate('--changed', 'declared', label='missing')
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('FAIL img-scheduler-control-models-build', result.stdout)
+        self.assertFalse(marker.exists())
+        del self.env['GATE_TEST_OMIT']
+        result = self.run_gate('--changed', 'declared', label='rebuilt')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(secondary.is_file() and marker.is_file())
+
     def test_affected_runs_one_baseline_and_deduplicates_core_checks(self):
         result = self.run_gate('--affected', 'HEAD~1..HEAD', '--check', 'shared-helpers', '--fail-fast')   # the fixed order of the steps
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -438,7 +486,10 @@ with open(sys.argv[1], 'w') as handle:
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             calls = self.records()
             self.assertEqual([call[1] for call in calls if call[0] == 'python'], expected)
-            self.assertTrue(any(call[0] == 'cfg.sh' and '-DSUNSTONE_A733_OS=ON' in call for call in calls), calls)
+            if only:
+                self.assertTrue(any(call[0] == 'cfg.sh' and '-DSUNSTONE_A733_OS=ON' in call for call in calls), calls)
+            else:
+                self.assertIn('CACHED os-sup:', result.stdout)
             record = json.loads((self.sandbox / 'build' / ('gate-' + label) / 'gate-record.json').read_text())
             self.assertEqual(record['scope'], 'selected')
             self.assertEqual(sorted(record['checks']), only)
@@ -448,6 +499,12 @@ with open(sys.argv[1], 'w') as handle:
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('not in this tree, nothing to run: removed.py', result.stdout)
         self.assertEqual([call[1] for call in self.records() if call[0] == 'python'], ['checks/shared-helpers.py'])
+        self.declared_modes()
+        self.calls.unlink()
+        result = self.run_gate('--changed', 'declared', '--only', 'host-mode.py', 'removed.py', label='mode')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        run, = [call for call in self.records() if call[0] == 'python']
+        self.assertEqual((run[1], run[-2:]), ('checks/host-mode.py', ['--mode', 'extended']))
         result = self.run_gate('--affected', 'base..HEAD', '--only', 'focused.py', label='refused')
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn('--only', result.stderr)

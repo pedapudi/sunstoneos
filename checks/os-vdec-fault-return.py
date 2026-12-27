@@ -94,6 +94,8 @@ from unicorn.arm64_const import (UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_
                                  UC_ARM64_REG_X6, UC_ARM64_REG_X7)
 from harness import machine as harness_machine, flat_members, Image, hook_addresses, map_segments, save, skip_crumbs, TwoCores, halt_ceiling
 
+CHECK_INPUTS = ('apps/os/device-owner.c', 'apps/os/video-unit.c', 'apps/vdec-check/main.c',
+                'drivers/video/a733_video_jpeg.c', 'drivers/video/a733_video_jpeg_run.c')
 GATE_RUNS = [['--image', '{elf:ret-vdec}', '--output', '{output}']]
 UNIT = '/apps/os/video_decode.c'
 CCU, RTC, R_CCU, GIC, PCK, VE = 0x02002000, 0x07090000, 0x07010000, 0x03400000, 0x07062000, 0x01c0e000

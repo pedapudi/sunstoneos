@@ -63,8 +63,8 @@ def needs(entry):
             ([entry['input_reason']] if entry.get('input_reason') else [])) or ['additional inputs']
 
 
-def plan(value=None, changed=None, index=None, since=None):
-    index = index if index is not None else indexer.generate()
+def plan(value=None, changed=None, index=None, since=None, *, only=None):
+    index = index if index is not None else indexer.generate(only=only)
     selected = set()
     revisions = None
     if value:
@@ -76,11 +76,13 @@ def plan(value=None, changed=None, index=None, since=None):
     changed = changed or []
     if since:
         selected.update(indexer.select(inventory(since), changed))
-    selected.update(indexer.select(index, changed))
-    # A path that is gone from the checkout (deleted, or renamed away) may be one a document links to: the check of document
-    # links costs under a second, so any deletion or rename selects it.
-    if 'docs-links.py' in index and any(not (ROOT / p).exists() for p in changed):
-        selected.add('docs-links.py')
+    if only is None:
+        selected.update(indexer.select(index, changed))
+        # Any deletion or rename might break a document link.
+        if 'docs-links.py' in index and any(not (ROOT / p).exists() for p in changed):
+            selected.add('docs-links.py')
+    else:
+        selected.update(index.keys() & set(only))
     checks = []
     for name in sorted(selected):
         entry = index.get(name)

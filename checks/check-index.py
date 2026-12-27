@@ -283,11 +283,13 @@ def entry(path, documents):
             'prose': PROSE_CHECKS.get(path.name), 'serial': path.name in SERIAL_CHECKS}
 
 
-def generate(*, dependencies=True):
-    """The registry check only needs declarations and classification, never the dependency graph."""
-    documents = mentions() if dependencies else lambda name: []
+def generate(*, dependencies=True, only=None):
+    """Resolve dependencies only for checks that still need a run after landing compares prior passes."""
+    documents = mentions() if dependencies and only is None else lambda name: []
     index = {}
     for path in checks():
+        if only is not None and path.name not in only:
+            continue
         try:
             index[path.name] = entry(path, documents)
             if not dependencies:
@@ -473,8 +475,16 @@ def image_sources(image, tree):
         raise SystemExit('cannot read the build graph of image %s: %s' % (image, getattr(error, 'stderr', None) or error))
 
 
+def application_file(recipe):
+    """The selected OS application can live under a different directory from its registered name."""
+    flags = dict(arg[2:].split('=', 1) for arg in recipe['configure'] if arg.startswith('-D') and '=' in arg)
+    name = flags.get('SUNSTONE_APPLICATION', '')
+    root = flags.get('SUNSTONE_APPLICATION_' + name + '_ROOT', 'apps/' + name)
+    return root.removeprefix('{source}/') + '/cmake/application.cmake'
+
+
 @functools.lru_cache(maxsize=None)
-def cmake_files(tree, roots=tuple((name, '') for name in CONFIGURE_ROOTS)):
+def cmake_files(tree, roots=tuple((name, '') for name in CONFIGURE_ROOTS), applications=None):
     """The CMake files a configure of the top-level project can read: the configure roots and every file they reach
     through include() and add_subdirectory(), under any option. An argument that still holds an unknown variable after
     the checkout and directory variables are replaced is an application root that a configure option selects
@@ -484,6 +494,11 @@ def cmake_files(tree, roots=tuple((name, '') for name in CONFIGURE_ROOTS)):
     while stack:
         name, source_dir = stack.pop()
         if name in found or name not in tree.names:
+            continue
+        # cmake/a733-os.cmake includes one application's recipe. Follow its own
+        # includes, even when it shares a component with another application.
+        if (applications is not None and name.startswith('apps/') and name.endswith('/cmake/application.cmake')
+                and name not in applications):
             continue
         found.add(name)
         text = tree.text(name)
@@ -507,10 +522,10 @@ def cmake_files(tree, roots=tuple((name, '') for name in CONFIGURE_ROOTS)):
 
 
 @functools.lru_cache(maxsize=None)
-def configure_inputs(tree):
+def configure_inputs(tree, applications=None):
     """The CMake files of a configure with the patches and linker scripts that they name. A variable in a name
     (patches/lwip-${source}.patch) stands for any text, and a name without a directory is one in patches/."""
-    found = cmake_files(tree)
+    found = cmake_files(tree, applications=applications)
     patterns = set()
     for name in found:
         for word in CMAKE_INPUT.findall(tree.text(name)):
@@ -549,10 +564,12 @@ def covered(name, tree=None):
     tree = tree or checkout()
     inputs, stack = set(), [name]
     if name in tree.names:
-        for image in run_images(name, tree):
+        images = run_images(name, tree)
+        for image in images:
             stack.extend(image_sources(image, tree))
         if any(IMAGE_RUN.search(argument) for run in gate_runs(name, tree) for argument in run):
-            inputs |= configure_inputs(tree)
+            applications = frozenset(application_file(tree_recipes(tree)[image]) for image in images)
+            inputs |= configure_inputs(tree, applications)
     words, places = set(), {'', 'checks'}
     while stack:
         current = stack.pop()
@@ -744,7 +761,7 @@ def main():
     parser.add_argument('--keep-full-output', action='store_true', help='retain all files created in each check output directory')
     parser.add_argument('--timeout', type=int, default=900, help='seconds per check')
     args = parser.parse_args()
-    index = generate(dependencies=args.check is None)
+    index = generate(dependencies=args.check is None, only={args.check} if args.check else None)
     if args.json:
         print(json.dumps(index, indent=1, sort_keys=True))
         return

@@ -450,8 +450,7 @@ def main(argv=None):
     variants = list(VARIANTS) if args.full else list(dict.fromkeys(args.variant))
     indexed, pending, affected_plan, hook_scope = [], [], None, None
     inputs, classified = None, {'supplied': [], 'board': [], 'waived': [], 'unsupplied': []}
-    # --check also names an indexed check (a script in checks/ with its own declared gate runs): it is selected as if its
-    # own file had changed, and only that check is kept, so the index's textual coverage of other checks adds nothing.
+    # --check can also name an indexed check with its own declared gate runs.
     explicit = [] if args.full else [Path(name).stem for name in dict.fromkeys(args.check)
                                       if name not in CORE_CHECKS and (source / 'checks' / (Path(name).stem + '.py')).is_file()]
     if args.full or args.affected or args.changed or explicit:
@@ -479,25 +478,19 @@ def main(argv=None):
                 # Unaffected pure-host checks retain their default invocation.
                 affected_entries = gate_entries(scope['checks'], index)
             else:
-                index = selector.indexer.generate()
-                affected_plan = selector.plan(args.affected, args.changed, index=index)
+                named = {name + '.py' for name in explicit}
+                only = None if args.only is None else named.union(args.only)
+                index = selector.indexer.generate(only=only)
+                affected_plan = selector.plan(args.affected, args.changed, index=index, only=only)
                 if args.only is not None:
-                    # tools/land.py selects through each recorded tree's inputs too, so it can name a check that this tree
-                    # removed. A removed check has nothing to run here; the checks that replace it are in the index and selected.
-                    removed = sorted(set(args.only) - set(index))
+                    # Comparing historical inputs can also select checks removed from this tree.
+                    removed = sorted(set(args.only) - index.keys())
                     if removed:
                         print('--only: not in this tree, nothing to run: ' + ', '.join(removed), flush=True)
-                        args.only = [name for name in args.only if name in index]
-                    # Each named check is selected as if its own file had changed (it is always one of its own inputs), and only
-                    # the named checks are kept.
-                    own = selector.plan(changed=['checks/' + name for name in args.only], index=index) if args.only else {'checks': []}
-                    affected_plan['checks'] = [check for check in own['checks'] if check['check'] in args.only]
-                    affected_plan['only'] = sorted(args.only)
-                if explicit:
-                    own = selector.plan(changed=['checks/%s.py' % name for name in explicit], index=index)
+                    affected_plan['only'] = sorted(index.keys() & set(args.only))
+                elif named:
                     present = {check['check'] for check in affected_plan['checks']}
-                    affected_plan['checks'] += [check for check in own['checks']
-                                                if Path(check['check']).stem in explicit and check['check'] not in present]
+                    affected_plan['checks'] += selector.plan(index=index, only=named - present)['checks']
                 indexed = [check for check in affected_plan['checks'] if check['status'] == 'runnable']
                 pending = [check for check in affected_plan['checks'] if check['status'] == 'pending']
                 affected_entries = gate_entries(affected_plan['checks'], index)
@@ -579,6 +572,7 @@ def main(argv=None):
     python = cache / 'venv/bin/python'
     qemu = cache / 'host/usr/bin/qemu-system-aarch64'
     evidence = output / 'evidence'
+    evidence_lock = threading.Lock()
     # A broad gate can run hundreds of checks. Reuse depends on gate-record.json and
     # summary.txt, never on a private copy of every successful check's output.
     detailed = args.keep_step_output or not (args.full or args.affected or args.changed)
@@ -629,7 +623,9 @@ def main(argv=None):
                                   if top.name in ('images', 'indexed') and top.is_dir() else [top]):
                     if directory.is_dir() and not directory.is_symlink():
                         cleaner.slim_directory(directory)
-        copy_evidence(root, evidence, pass_fds=(scratch_lock,))
+        # Parallel copies can both try to create the same parent directory.
+        with evidence_lock:
+            copy_evidence(root, evidence, pass_fds=(scratch_lock,))
 
     def record_peak():
         """Record what this gate's directories occupy: its output and the build directories of its slot.
@@ -815,16 +811,11 @@ def main(argv=None):
                 elif image in inputs['images']:
                     recipes[image] = inputs['images'][image]
 
-    def mark_built(directory):
-        directory.mkdir(parents=True, exist_ok=True)
-        (directory / '.gate-tree-key').write_text(tree_key)
-
-    def built_for_tree(directory, artifact):
-        marker = Path(directory) / '.gate-tree-key'
-        return marker.is_file() and marker.read_text() == tree_key and Path(artifact).is_file()
+    def image_step(image):
+        return ('os-' if image in VARIANTS else 'img-') + image
 
     def image_directory(image):
-        return builds / (('gate-os-' if image in VARIANTS else 'gate-img-') + image + '-' + tree)
+        return builds / ('gate-' + image_step(image) + '-' + tree)
 
     def image_file(image):
         directory = image_directory(image)
@@ -883,52 +874,49 @@ def main(argv=None):
                     run('central-build', ['cmake', '--build', build_dir, '--target', *targets_to_build, '-j', str(build_jobs)])
             else:
                 skip('central-build', 'central-configure did not pass')
-        def build_variant(variant):
-            directory = image_directory(variant)
-            options = [value.replace('{cache}', str(cache)) for value in VARIANTS[variant]]
-            if built_for_tree(directory, directory / 'sunstone-a733-os.elf'):
-                results['os-' + variant + '-configure'] = results['os-' + variant + '-build'] = 'PASS'
-                note('CACHED os-' + variant + ': built for this tree state (' + tree_key + ')')
-                return
-            if run('os-' + variant + '-configure', [cfg, source, directory,
-                   *core_options, '-DSUNSTONE_APPLICATION=', '-DSUNSTONE_A733_OS=ON',
-                   '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON', *options]):    # the image checks read each build's compile flags
-                if run('os-' + variant + '-build', ['cmake', '--build', directory, '--target', 'sunstone-a733-os', '-j', str(image_jobs)]):
-                    mark_built(directory)
-            else:
-                skip('os-' + variant + '-build', 'os-' + variant + '-configure did not pass')
 
-        def build_image(image, recipe):
+        def build_image(image):
+            step = image_step(image)
             directory = image_directory(image)
-            if built_for_tree(directory, image_file(image)):
-                results['img-' + image + '-configure'] = results['img-' + image + '-build'] = 'PASS'
-                note('CACHED img-' + image + ': built for this tree state (' + tree_key + ')')
+            recipe = ({'target': 'sunstone-a733-os', 'configure': ['-DSUNSTONE_APPLICATION=', *VARIANTS[image]]}
+                      if image in VARIANTS else recipes[image])
+            targets = build_graph.targets_of(recipe)
+            marker = directory / '.gate-tree-key'
+
+            def complete():
+                # Each target in a multi-model recipe produces its own ELF.
+                return image_file(image).is_file() and (len(targets) == 1 or
+                    all((directory / (target + '.elf')).is_file() for target in targets))
+
+            if marker.is_file() and marker.read_text() == tree_key and complete():
+                results[step + '-configure'] = results[step + '-build'] = 'PASS'
+                note('CACHED ' + step + ': built for this tree state (' + tree_key + ')')
                 return
+            # Even a failed configure can replace files from the previous tree.
+            marker.unlink(missing_ok=True)
             flags = [value.replace('{source}', str(source)).replace('{cache}', str(cache)) for value in recipe['configure']]
             configure_command = ([cfg, source, directory, *core_options, '-DSUNSTONE_A733_OS=ON',
                                   '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON', *flags] if 'project' not in recipe else
                                  build_graph.configure_command(source, recipe, directory, cache))
-            if run('img-' + image + '-configure', configure_command):
-                if run('img-' + image + '-build', ['cmake', '--build', directory, '--target',
-                                                  *([recipe['target']] if isinstance(recipe['target'], str) else recipe['target']), '-j', str(image_jobs)]):
-                    mark_built(directory)
-            else:
-                skip('img-' + image + '-build', 'img-' + image + '-configure did not pass')
+            if not run(step + '-configure', configure_command):
+                skip(step + '-build', step + '-configure did not pass')
+            elif run(step + '-build', ['cmake', '--build', directory, '--target', *targets, '-j', str(image_jobs)],
+                     verify=complete):
+                marker.write_text(tree_key)
 
         # The images build side by side, image_builds at a time with -j image_jobs each (tools/gate-slots.json, image_builds); a
         # fail-fast gate builds them one at a time in their fixed order. Each build starts only while MemAvailable stays above the
         # memory guard plus the measured peak of one image build.
-        image_tasks = [(build_variant, (variant,)) for variant in variants] + [(build_image, item) for item in recipes.items()]
+        image_tasks = [*variants, *recipes]
 
-        def start_image(task):
-            function, arguments = task
+        def start_image(image):
             deadline = time.monotonic() + args.memory_wait
             while True:
                 free = available_gib()
                 if free is None or free >= args.min_available_gb + image_peak_gb:
-                    return function(*arguments)
+                    return build_image(image)
                 if time.monotonic() >= deadline:
-                    step = ('os-' if function is build_variant else 'img-') + arguments[0]
+                    step = image_step(image)
                     results[step + '-configure'] = 'FAIL'
                     note('FAIL %s-configure: not started; MemAvailable stayed below %g GiB for %d seconds'
                          % (step, args.min_available_gb + image_peak_gb, args.memory_wait))
@@ -1010,7 +998,7 @@ def main(argv=None):
                 directory = evidence / 'images' / stem
                 command = [python, 'checks/' + check, *[resolve(a).replace('{output}', str(directory)) for a in run_['args']]]
                 needs = [('fixture-' + image) if kind == 'fixture' else ('bundle-%s-build' % image) if kind == 'bundle' else
-                         ('os-' + image if image in VARIANTS else 'img-' + image) + '-build'
+                         image_step(image) + '-build'
                          for kind, image in placeholders(run_['args'])]
                 tasks.append({'name': 'image-' + stem, 'command': command, 'script': check,
                               'needs': list(dict.fromkeys(needs)), 'serial': check in serial or timing('image-' + stem, check)})
@@ -1196,7 +1184,7 @@ def main(argv=None):
                  'commands.txt before slot %s is reused.' % (error, recovery, builds, tree))
         built = {}
         for image in [*variants, *recipes]:
-            step = ('os-' if image in VARIANTS else 'img-') + image + '-build'
+            step = image_step(image) + '-build'
             path = image_file(image)
             if results.get(step) == 'PASS' and path.is_file():
                 digest = hashlib.sha256()

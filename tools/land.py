@@ -3,7 +3,7 @@
 
   land.py WORKTREE --reason TEXT [--approved-by coordinator] [--full-gate]
 
-A documentation-only branch runs the evidence checks and the link check and no gate. Any other branch
+A documentation-only branch runs evidence, link and applicable data checks. Any other branch
 runs the gate in its affected mode, in a shared integration worktree. With --full-gate, a code landing
 starts the full suite on the main tip in the background (tools/full-gate.py). One lander runs at a time.
 The lock is held from the merge through the push. If main moves during a gate, the tool merges again and
@@ -21,6 +21,7 @@ import shlex
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -36,6 +37,9 @@ MAIN_WORKTREE = Path.home() / 'git/sunstoneos-worktrees' / BRANCH
 PROTECTED_LIST = 'tools/land-protected.txt'
 ATTEMPTS = 3
 DOCS_ONLY = ['docs/**', 'README.md', 'AGENTS.md', '.agents/skills/*/SKILL.md']
+FIRMWARE_INPUTS = {'docs/vendor-firmware/sources.json', 'docs/vendor-firmware/README.md'}
+HARDWARE_FACTS = 'docs/hardware/a733-facts.json'
+DATA_INPUTS = FIRMWARE_INPUTS | {HARDWARE_FACTS}
 
 
 class Refused(Exception):
@@ -188,7 +192,7 @@ def changed_paths(worktree, before, after):
 
 def docs_only(names):
     expressions = [glob_regex(p) for p in DOCS_ONLY]
-    return all(any(e.match(n) for e in expressions) for n in names)
+    return all(n not in DATA_INPUTS and any(e.match(n) for e in expressions) for n in names)
 
 
 def label_for(args, branch):
@@ -367,10 +371,16 @@ def retry_passes(args, tree, branch, base, tip, protected):
 
 def verify(args, worktree, branch, base, tip, names, label, protected):
     """Run the checks that the diff earns. Returns the gate label, or 'docs-only' when no gate ran."""
-    if docs_only(names):
-        for name, command in (('tools/evidence.py validate', args.evidence_command + ['validate']),
-                              ('checks/docs-links.py', args.links_command)):
-            run_step(name, command, worktree)
+    if docs_only(set(names) - DATA_INPUTS):
+        run_step('tools/evidence.py validate', args.evidence_command + ['validate'], worktree)
+        run_step('checks/docs-links.py', args.links_command, worktree)
+        if FIRMWARE_INPUTS.intersection(names):
+            check = 'checks/vendor-firmware-sources.py'
+            run_step(check, [sys.executable, '-B', check, '--offline'], worktree)
+        if HARDWARE_FACTS in names:
+            check = 'checks/hw-facts.py'
+            with tempfile.TemporaryDirectory() as scratch:
+                run_step(check, [sys.executable, '-B', check, '--output', str(Path(scratch) / 'facts')], worktree)
         return 'docs-only'
     tree = integration_tree(args, tip)
     # Links span files, so a heading renamed in one changed file can break a link in an unchanged one. The check reads
