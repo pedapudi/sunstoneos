@@ -104,8 +104,9 @@ inputs even though they live under `docs/`.
 At landing, `land.py` scans at most the 50 newest gate outputs, keeps usable
 records, drops any record whose changed-path set against the merged tip is a
 superset of another record's, and sends the remaining trees to
-`checks/affected.py --comparisons` in one pass. A check runs again only when
-its inputs differ from every remaining usable tree, and the OS baseline builds
+`checks/affected.py --comparisons` in one pass. That comparison reads only
+dependencies. The gate resolves commands for selected checks. A check runs
+again only when its inputs differ from every remaining usable tree, and the OS baseline builds
 unless some usable tree matches the tip outside documentation.
 
 - If no check remains and the baseline is covered, `land.py` runs
@@ -125,8 +126,8 @@ gate helpers or different gate, registry or selection commands prevent reuse.
 
 The gate records a check in `host-passes.json` only if every mode passed
 without a gate build, bundle or fixture. The selector compares inputs on both
-sides of the repair. Each edited fixture needs a known consumer. A deleted
-check still counts in the comparison through its old inputs. The gate runs
+sides of the repair in a single batch. A deleted check still counts in
+the comparison through its old inputs. The gate runs
 the remaining checks and builds the OS baseline. This shortcut requires a
 usable complete record. `reused-host.json` lists the checks it saved.
 
@@ -188,7 +189,8 @@ and refuses unless the worktree's `HEAD` is `SHA` or clean `land.py` merges of
 `main` over `SHA`. A refused entry records the last eight lines of `land.py`
 output and the runner continues to independent entries. `status` lists each
 entry's ID, state (`queued`, `landing`, `landed` or `refused`), worktree, SHA,
-note and the path of `runner.log`. Test hooks read `SUNSTONE_CACHE`,
+note and the path of `runner.log`. Reading status leaves the queue untouched
+and shows the last full-suite result when available. Test hooks read `SUNSTONE_CACHE`,
 `LAND_QUEUE_MAIN` and `LAND_QUEUE_LAND_ARGS`.
 
 ## Evidence logs
@@ -248,9 +250,8 @@ in the same commit.
   checks even when the linked ELF bytes are identical. Skipping such a check
   requires matching image bytes plus all other declared inputs.
 - **Coordinate full-suite contention.** The full suite holds its own lock but
-  competes for CPU and disk with affected gates. Surface the last full-suite
-  commit and verdict in `land-queue.py status` so background failures are
-  visible promptly.
+  competes for CPU and disk with affected gates. Check the last result with
+  `land-queue.py status` before starting another run.
 
 ## Check
 

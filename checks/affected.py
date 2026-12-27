@@ -38,6 +38,7 @@ def endpoints(value):
 
 
 def inventory(revision):
+    """Dependency names only. Landing does not need command discovery or documentation references."""
     tree = indexer.Tree(revision)
     result = {}
     try:
@@ -63,28 +64,27 @@ def needs(entry):
             ([entry['input_reason']] if entry.get('input_reason') else [])) or ['additional inputs']
 
 
+def affected(index, paths, revisions=()):
+    selected = set(indexer.select(index, paths))
+    for revision in dict.fromkeys(revisions):
+        selected.update(indexer.select(inventory(revision), paths))
+    if 'docs-links.py' in index and any(not (ROOT / p).exists() for p in paths):
+        selected.add('docs-links.py')
+    return sorted(selected)
+
+
 def plan(value=None, changed=None, index=None, since=None, *, only=None):
     index = index if index is not None else indexer.generate(only=only)
-    selected = set()
     revisions = None
     if value:
         revisions = endpoints(value)
         paths = subprocess.check_output(['git', 'diff', '--name-only', '-z', '--no-renames', *revisions], cwd=ROOT)
         changed = [p.decode() for p in paths.split(b'\0') if p]
-        for revision in dict.fromkeys(revisions):
-            selected.update(indexer.select(inventory(revision), changed))
     changed = changed or []
-    if since:
-        selected.update(indexer.select(inventory(since), changed))
-    if only is None:
-        selected.update(indexer.select(index, changed))
-        # Any deletion or rename might break a document link.
-        if 'docs-links.py' in index and any(not (ROOT / p).exists() for p in changed):
-            selected.add('docs-links.py')
-    else:
-        selected.update(index.keys() & set(only))
+    history = revisions or ([since] if since else [])
+    selected = affected(index, changed, history) if only is None else sorted(index.keys() & set(only))
     checks = []
-    for name in sorted(selected):
+    for name in selected:
         entry = index.get(name)
         required = needs(entry)
         checks.append({'check': name, 'status': 'pending' if required else 'runnable', 'needs': required,
@@ -109,10 +109,9 @@ def main(argv=None):
         parser.error('--from applies only to --changed')
     try:
         if args.comparisons:
-            index = indexer.generate()
-            comparisons = json.load(sys.stdin)
-            print(json.dumps([[item['check'] for item in plan(changed=paths, index=index, since=tree)['checks']]
-                              for tree, paths in comparisons]))
+            index = inventory(None)
+            print(json.dumps([affected(index, paths, [tree] if tree else [])
+                              for tree, paths in json.load(sys.stdin)]))
             return
         result = plan(args.range, args.changed, since=args.since)
     except (ValueError, subprocess.CalledProcessError) as error:

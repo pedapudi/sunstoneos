@@ -384,7 +384,7 @@ def retry_passes(cache, tree, last, tip, protected, commands):
         if not all(p.startswith(('checks/', 'platform/qemu-os/')) or re.fullmatch(r'tools/[^/]+\.py', p)
                    for p in fixtures):
             return None
-        return (output.name, old, paths), set(passed), fixtures
+        return (output.name, old, paths), set(passed)
     except (OSError, ValueError, KeyError, TypeError, Refused):
         return None
 
@@ -461,20 +461,12 @@ def verify(args, worktree, branch, base, tip, names, label, protected):
         # A record of the tip's own tree drops every other one; it leaves nothing to select.
         baseline = not any(docs_only(paths) for _, _, paths in records)
         retry = retry_passes(args.cache, tree, last, tip, protected, commands) if baseline else None
-        comparisons = records.copy()
-        if retry:
-            # Compare both endpoints once. Additional current-only rows use the same index
-            # and rule out fixtures with no known consumer. A removed check owns its old file.
-            prior, passed, fixtures = retry
-            comparisons.append(prior)
-            comparisons.extend(('', None, [p]) for p in fixtures)
+        comparisons = records + ([retry[0]] if retry else [])
         selections = affected_checks(args, tree, comparisons) if paths else []
         checks = set.intersection(*selections[:len(records)]) if paths else set()
         if retry:
-            affected, *consumers = selections[len(records):]
-            scripts = {'checks/' + name for name in affected}
-            known = all(row - {'docs-links.py'} or p in scripts for p, row in zip(fixtures, consumers))
-            reused = (checks & passed) - affected if known else set()
+            prior, passed = retry
+            reused = (checks & passed) - selections[-1]
             checks -= reused
             receipt = {'gate': prior[0], 'revision': prior[1], 'checks': sorted(reused)}
             print('reusing %d unchanged host checks from %s' % (len(reused), receipt['gate']))

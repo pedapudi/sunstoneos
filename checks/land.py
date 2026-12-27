@@ -356,6 +356,11 @@ def land_queue(root):
             time.sleep(0.2)
         raise AssertionError((states(), wanted))
 
+    report = fx.cache / 'full-gate.txt'
+    report.write_text('full gate PASSED on c0ffee00\n')
+    status = subprocess.check_output([*tool, 'status'], text=True, env=env)
+    assert 'Last full gate PASSED on c0ffee00' in status and not (fx.cache / 'land-queue/queue.json').exists()
+    report.unlink()
     pid_file = fx.cache / 'land-queue/runner.lock'
     workers = {}
     for name in ('qa', 'qb'):

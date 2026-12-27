@@ -133,9 +133,13 @@ def main():
     if args.command == 'run':
         return run()
     if args.command == 'status':
-        with State() as entries:
-            for e in entries:
-                print('%d %s %s %s %s' % (e['id'], e['state'], e['worktree'], e['sha'][:12], e['note'].replace('\n', ' | ')))
+        # State publishes by atomic replacement. Readers need neither a lock nor a rewrite.
+        queue = DIR / 'queue.json'
+        for e in json.loads(queue.read_text()) if queue.exists() else []:
+            print('%d %s %s %s %s' % (e['id'], e['state'], e['worktree'], e['sha'][:12], e['note'].replace('\n', ' | ')))
+        full = CACHE / 'full-gate.txt'
+        if full.is_file():
+            print('Last', full.read_text().strip())
         return print('log', DIR / 'runner.log')
     with State() as entries:
         entries.append({'id': max([e['id'] for e in entries], default=0) + 1, 'worktree': str(args.worktree.resolve()),

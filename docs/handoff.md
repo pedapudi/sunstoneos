@@ -267,9 +267,11 @@ passed all of them. Host models check software behavior. Only the
 
 ## Development follow-ups
 
-**Build and tools.** Select an application by name or set
-`SUNSTONE_EXTERNAL_APPLICATIONS` for explicit checkouts. The gate accepts
-`--application`. Use the [latency application](designs/scheduler-partitioned.md)
+**Build and tools.** [Mimus](mimus.md) now builds from its published
+`port/sunstoneos` branch. Select the pinned checkout by application name
+or pass `SUNSTONE_EXTERNAL_APPLICATIONS` for development. The gate accepts
+`--application`. After a [failed landing](landing.md#retrying-a-failed-gate),
+repair the same branch so the next attempt can reuse unaffected checks. Use the [latency application](designs/scheduler-partitioned.md)
 for control timing. Its report layout is unchanged. NPU model lists use
 JSON. The runner always enforces admission and rail preparation.
 
