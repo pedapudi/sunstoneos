@@ -480,6 +480,12 @@ binds each extent to its digest. Omit `--container` and keep the installed
 files unchanged. Use the [bench installer](#on-the-bench) for this plan.
 `apply` refuses pending plans.
 
+If A generation 3 failed its trial and B generation 2 still serves,
+use `plan --compatible-with B:2 --replace-pending A:3` with fresh inputs.
+The plan records the digest of A's previous header. A generation 4
+remains pending and B stays the default. A missing or different pending
+generation stops planning.
+
 The [gate](../checks/card-fel-recovery.py) and [loader](../checks/standalone-boot-loader.py)
 support trials in the host instruction models. Neither board has the
 trial-capable first stage or loader installed. The staging command only

@@ -203,6 +203,30 @@ def main():
     assert state == 'pending' and parsed['generation'] == 3
     cases.append('scratch-trial-binds-serving-peer-from-captured-sectors')
 
+    # Failed A:3 never confirmed. Retain B:2, even if the pending image
+    # no longer matches its header, and never reuse the failed generation.
+    replacement = out / 'replacement'
+    retry = (*wide, '--card-image', out / 'replacement.img', '--output', replacement)
+    peer = ('--compatible-with', 'B:2')
+    target = ('--replace-pending', 'A:3')
+    refused(lambda: tool(*retry, *peer, *target, '--capture', out / 'both.bin'))
+    records[49152] = (candidate / 'header.bin').read_bytes()
+    previous = capture('failed.bin', records)
+    refused(lambda: tool(*retry, *target, '--capture', previous))
+    refused(lambda: tool(*retry, *peer, '--replace-pending', 'A:2', '--capture', previous))
+    refused(lambda: tool(*retry, *peer, '--replace-pending', 'B:3', '--capture', previous))
+    records[49152] = slots.pack_header('A', slots.MASK64, parsed['entry'], parsed['extents'], BUILD_ID,
+                                      slots.AUTONOMOUS | slots.PENDING)
+    refused(lambda: tool(*retry, *peer, '--replace-pending', 'A:%d' % slots.MASK64,
+                         '--capture', capture('last-generation.bin', records)))
+    tool(*retry, *peer, *target, '--capture', previous)
+    newer = json.loads((replacement / 'plan.json').read_text())
+    assert newer['fallback'] == intent['fallback'] and newer['before']['selected'] == 'B'
+    assert newer['writes'][1]['previous_sha256'] == intent['writes'][1]['sha256']
+    state, parsed = slots.check_header((replacement / 'header.bin').read_bytes(), 'A', capacity, unit=16384, trials=True)
+    assert state == 'pending' and parsed['generation'] == 4
+    cases.append('explicitly-replace-only-the-named-pending-generation')
+
     # A synthetic container exercises only the manifest extents, not boot0.
     container = bytearray(20 << 20)
     boot0, package = os.urandom(245760), os.urandom(16384 + 1024)

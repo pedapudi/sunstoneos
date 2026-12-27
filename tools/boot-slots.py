@@ -575,12 +575,15 @@ def slot_identity(header):
 
 def plan(args):
     compatible = getattr(args, 'compatible_with', None)
+    replace = getattr(args, 'replace_pending', None)
     stage = getattr(args, 'command', None) == 'stage'
     scratch = getattr(args, 'scratch_sectors', None) is not None
     if stage and (scratch or compatible is None):
         raise ValueError('Stage only a trial on a complete working copy')
     if compatible is not None and args.container:
         raise ValueError('A trial cannot replace the boot container')
+    if replace is not None and (stage or compatible is None):
+        raise ValueError('--replace-pending requires plan --compatible-with')
     if scratch:
         fd, allocation = scratch_plan_inputs(args)
         allocation_raw = json.dumps(allocation, indent=2).encode()
@@ -598,8 +601,10 @@ def plan(args):
         else:
             regions = check_allocation(allocation, card_sectors, read_at(fd, 0, 1))
             headers = read_slots(fd, card_sectors, unit, regions)
-        if any(h['header'] == 'pending' for h in headers.values()):
-            raise ValueError('A trial is already pending')
+        pending = next(('%s:%d' % (s, h['generation']) for s, h in headers.items()
+                        if h['header'] == 'pending'), None)
+        if pending != replace:
+            raise ValueError('--replace-pending must match the existing pending slot and generation')
         current = select(fd, headers)
         active = headers[current['selected']]['parsed'] if current['selected'] else None
         if compatible is not None:
@@ -609,10 +614,11 @@ def plan(args):
             # activate it before publication of the pending header.
             if any(h['load'] == 'digest' for h in headers.values()):
                 raise ValueError('A higher-priority header could revive during staging')
-        generation = max([r['generation'] for r in current['slots'].values()
-                          if r['header'] == 'valid'] + [0]) + 1
+        # Never reuse a generation named by a previous one-shot request.
+        # Unusable headers have generation zero.
+        generation = max(h['generation'] for h in headers.values()) + 1
         if generation > MASK64:
-            raise ValueError('A valid header holds the last generation number')
+            raise ValueError('A slot holds the last generation number')
         slot = 'B' if current['selected'] == 'A' else 'A'
         # read_slots checked every live extent against its own region.
         # check_allocation keeps the regions in separate allocation units.
@@ -847,6 +853,8 @@ def main(argv=None):
     p.add_argument('--container', help='prepare-microsd-boot.py manifest to install after the slot')
     p.add_argument('--compatible-with', metavar='SLOT:GENERATION',
                    help='Plan a pending slot that shares installed files with this serving fallback')
+    p.add_argument('--replace-pending', metavar='SLOT:GENERATION',
+                   help='Replace this pending trial with a newer trial, retaining the named fallback')
     p.add_argument('--output', required=True, help='New plan directory')
     p = sub.add_parser('apply', help='Apply a plan to an ordinary card image file')
     p.add_argument('--plan', required=True)
