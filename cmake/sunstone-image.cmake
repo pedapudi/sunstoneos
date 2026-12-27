@@ -206,7 +206,8 @@ function(add_sunstone_image target)
   # The linked heap; beyond it the heap grows from the memory ledger (tools/memory_layout.py, runtime/newlib.c).
   execute_process(COMMAND "${Python3_EXECUTABLE}" "${SUNSTONE_SOURCE_ROOT}/tools/memory_layout.py" --get heap_base
     OUTPUT_VARIABLE heap OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
-  target_link_options(${target} PRIVATE ${options} -Wl,--wrap=_impure_ptr
+  # Keep DWARF for host checks and debugging. Compress it before the queue freezes the ELF by hash.
+  target_link_options(${target} PRIVATE ${options} -Wl,--wrap=_impure_ptr -Wl,--compress-debug-sections=zlib
     "-Wl,--defsym=__runtime_heap_size=${heap}" "-Wl,-Map,${output}/image.map")
   get_target_property(link_script sunstone-a733-os-core SUNSTONE_LINK_SCRIPT)
   set_target_properties(${target} PROPERTIES SUFFIX ".elf" LINKER_LANGUAGE CXX LINK_DEPENDS "${link_script}")
