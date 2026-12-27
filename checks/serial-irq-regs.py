@@ -34,13 +34,16 @@ CALLBACKS = ('uart_read', 'uart_write', 'uart_now', 'stream_cause', 'stream_firs
 #   and event are NULL and the owner code uses its architectural defaults), the registry retirement callback
 #   (ssKernelRetirement), the notification owner_wake (ssKernelNotificationWake), and the callbacks that
 #   ss_deadline_expire and ss_owner_drain receive from the scheduler loop (ssKernelExpired, ssKernelInspect). KERNEL_HOOKS names every function
-#   assigned there. They are roots, they must exist in the image (a renamed hook fails the check instead of dropping out of
+#   assigned there. Idle pull reaches publish_and_unlock through ss_control_publish. Both publication APIs pass
+#   ssKernelMutate as the mutation callback. The inlined hint calls ssKernelBackend.sgi (ssKernelSGI).
+#   These targets are roots. They must exist in the image (a renamed hook fails the check instead of dropping out of
 #   the walk), and their bodies are scanned like the rest. An indirect call from any other function fails.
 INDIRECT_DRIVER = ('stream_cause', 'stream_first_rx', 'a733_uart_', 'service', 'read_reg', 'write_reg', 'fifo_read', 'fifo_write', 'clock_ok')
 INDIRECT_KERNEL = ('ss_control_', 'ss_notification_apply', 'ss_owner_', 'ss_deadline_expire', 'consume', 'unlock')
+PUBLISH_HOOKS = ('ssKernelMutate', 'ssKernelSGI')
 KERNEL_HOOKS = ('ssKernelControlPrepare', 'ssKernelControlPause', 'ssKernelApply', 'ssKernelControlDeferred', 'ssKernelDetach',
-                'ssKernelAdopt', 'ssKernelDrained', 'ssKernelRetired', 'ssKernelDispatch', 'ssKernelSGI', 'ssKernelPublishSGI',
-                'ssKernelRetirement', 'ssKernelNotificationWake', 'ssKernelExpired', 'ssKernelInspect')
+                'ssKernelAdopt', 'ssKernelDrained', 'ssKernelRetired', 'ssKernelDispatch', 'ssKernelPublishSGI',
+                'ssKernelRetirement', 'ssKernelNotificationWake', 'ssKernelExpired', 'ssKernelInspect') + PUBLISH_HOOKS
 # The C library's heap grows from the memory service (runtime_heap_grow, which waits for the service) only when sbrk is asked
 # for more (runtime/newlib.c adjust_heap: a positive change). The kernel hooks reach sbrk through free's trim
 # (_malloc_trim_r: sbrk(0) and a negative change), which never grows, so the walk follows runtime_heap_grow only when it
@@ -123,10 +126,14 @@ def main():
         if not todo and growth and any(code[r][0] in GROWERS for r in reached):
             todo, growth = growth, []
     names = sorted({code[start][0] for start in reached})
-    hooks = [(f, t) for f, t in indirect if f.startswith(INDIRECT_KERNEL)]
+    hooks = []
     for function, text in indirect:
-        if not function.startswith(INDIRECT_DRIVER + INDIRECT_KERNEL):
+        if function.startswith(INDIRECT_KERNEL) or function == 'publish_and_unlock':
+            hooks.append((function, text))
+        elif not function.startswith(INDIRECT_DRIVER):
             problems.append(f'{function}: indirect call {text}')
+    if sum(f == 'publish_and_unlock' for f, _ in hooks) > len(PUBLISH_HOOKS):
+        problems.append('publish_and_unlock: additional indirect call requires review')
     # The scan is not blind: the same predicate finds FP and SIMD instructions in functions the handlers do not reach.
     elsewhere = sorted({name for start, (name, body) in code.items() if start not in reached and
                         any(uses_fp(m, o) for m, o in body)})
