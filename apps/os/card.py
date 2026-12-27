@@ -540,7 +540,7 @@ def install_input(files=None, plan=None, card_image=None):
                 (first, payload), (at, header) = writes['payload'], writes['header']
                 require(at == target_headers[target] and len(header) == 512, 'The slot header is not at slot %s\'s header sector.' % record['slot'])
                 count = record['card_sectors']
-                state, candidate = slots.check_header(header, record['slot'], count, unit=unit, trials=True)
+                state, candidate = slots.check_header(header, record['slot'], count, unit=unit)
                 if 'fallback' in record:
                     require(state == 'pending' and candidate['generation'] == record['generation'],
                             'A trial requires a pending slot of the planned generation.')

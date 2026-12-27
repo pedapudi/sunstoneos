@@ -469,6 +469,8 @@ for example, `--compatible-with A:1`. That last argument asserts that
 slot A generation 1 serves successfully and both versions can use the
 installed files unchanged. The tool verifies the selected slot, writes
 the standby payload and publishes a pending header last.
+`boot-slots.py verify` reports the staged slot as `pending` with its
+generation and leaves it out of normal selection.
 
 For a bench installation, `tools/boot-slots.py plan --compatible-with B:2`
 prepares a pending image in A while B generation 2 remains the default.

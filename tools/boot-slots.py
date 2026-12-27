@@ -119,7 +119,7 @@ def pack_header(slot, generation, entry, extents, build_id, flags=0):
     return body + hashlib.sha256(body).digest()
 
 
-def check_header(raw, slot, card_sectors, area_extents=None, *, unit=LEGACY_ALLOCATION_UNIT, trials=False):
+def check_header(raw, slot, card_sectors, area_extents=None, *, unit=LEGACY_ALLOCATION_UNIT):
     """Mirror boot/a733/stage2/loader.c header_check; return (state, header). area_extents: how many kind 3 extents
     the header may hold (AREA_EXTENTS, what stage 2 admits)."""
     area_extents = AREA_EXTENTS if area_extents is None else area_extents
@@ -128,7 +128,7 @@ def check_header(raw, slot, card_sectors, area_extents=None, *, unit=LEGACY_ALLO
         return 'absent', None
     if hashlib.sha256(raw[:480]).digest() != raw[480:512]:
         return 'digest', None
-    pending = trials and flags == (AUTONOMOUS | PENDING)
+    pending = flags == (AUTONOMOUS | PENDING)
     if (version != VERSION or index != 'AB'.index(slot) or not generation
             or inverse != ~generation & MASK64 or not 1 <= count <= EXTENTS or (flags & ~AUTONOMOUS and not pending)
             or any(raw[48:64]) or not any(raw[BUILD_ID])):
@@ -173,8 +173,7 @@ def read_slots(fd, card_sectors, unit, regions=None):
         # When planning, enforce the measured regions below. This refuses
         # a misplaced extent even if the wide layout would hide its header.
         state, header = check_header(read_at(fd, sector, 1), slot, card_sectors,
-                                     unit=unit if regions is None else None,
-                                     trials=regions is not None)
+                                     unit=unit if regions is None else None)
         if regions is not None and header:
             region = regions[slot]
             for e in header['extents']:
@@ -317,7 +316,7 @@ def check_allocation(allocation, card_sectors, sector0, fd=None):
         records = training_units(allocation)
         for name, header_sector in headers.items():
             state, header = check_header(read_at(fd, header_sector, 1), name, card_sectors)
-            if state != 'valid':
+            if header is None:
                 continue
             region = slots[name]
             for extent in header['extents']:
@@ -652,7 +651,7 @@ def plan(args):
             raise ValueError('Payload exceeds slot %s' % slot)
         flags = AUTONOMOUS | (PENDING if compatible is not None else 0)
         header = pack_header(slot, generation, args.entry, extents, build_id, flags)
-        if check_header(header, slot, card_sectors, unit=unit, trials=compatible is not None)[1] is None:
+        if check_header(header, slot, card_sectors, unit=unit)[1] is None:
             raise ValueError('Slot contents violate the loader admission rules')
         # After an interrupted apply that wrote its header, the new slot is
         # selected and a fresh plan would overwrite the previous image.

@@ -199,7 +199,7 @@ def main():
     assert intent['fallback'] == slots.fallback_binding(records, capacity, 16384, 'B') == {
         'slot': 'B', 'generation': 2, 'header_sha256': slots.sha(records[16384])}
     assert [w['first_sector'] for w in intent['writes']] == [65536, 49152]
-    state, parsed = slots.check_header((candidate / 'header.bin').read_bytes(), 'A', capacity, unit=16384, trials=True)
+    state, parsed = slots.check_header((candidate / 'header.bin').read_bytes(), 'A', capacity, unit=16384)
     assert state == 'pending' and parsed['generation'] == 3
     cases.append('scratch-trial-binds-serving-peer-from-captured-sectors')
 
@@ -223,7 +223,7 @@ def main():
     newer = json.loads((replacement / 'plan.json').read_text())
     assert newer['fallback'] == intent['fallback'] and newer['before']['selected'] == 'B'
     assert newer['writes'][1]['previous_sha256'] == intent['writes'][1]['sha256']
-    state, parsed = slots.check_header((replacement / 'header.bin').read_bytes(), 'A', capacity, unit=16384, trials=True)
+    state, parsed = slots.check_header((replacement / 'header.bin').read_bytes(), 'A', capacity, unit=16384)
     assert state == 'pending' and parsed['generation'] == 4
     cases.append('explicitly-replace-only-the-named-pending-generation')
 
@@ -399,7 +399,8 @@ def main():
     refused(lambda: plan(trial, 2, refusal))
     cases.append('trial-plan-matches-offline-stage-and-refuses-unguarded-application')
     state = verify(trial)
-    assert state['selected'] == 'A' and state['slots']['B']['header'] == 'fields'
+    assert state['selected'] == 'A' and state['slots']['B'] == {
+        'header': 'pending', 'generation': 2, 'load': 'none', 'extent': 0}
     assert boot() == 'A'  # Staging alone requests nothing.
     rtc.once = ('B', 1)
     assert boot() == 'A' and rtc.once is None
@@ -560,7 +561,7 @@ def main():
     good = slots.pack_header('A', 5, 0x41000000, extents, BUILD_ID)
     assert slots.check_header(good, 'A', CARD_SECTORS)[0] == 'valid'
     assert slots.check_header(good, 'B', CARD_SECTORS)[0] == 'fields'
-    # The autonomous-boot flag (bit 0) is the only admitted flag (docs/designs/card-boot.md, stage 4).
+    # Pending is admitted only alongside the autonomous flag.
     state, parsed = slots.check_header(slots.pack_header('A', 5, 0x41000000, extents, BUILD_ID, slots.AUTONOMOUS), 'A', CARD_SECTORS)
     assert state == 'valid' and parsed['autonomous'] and not slots.check_header(good, 'A', CARD_SECTORS)[1]['autonomous']
     assert slots.check_header(bytes(512), 'A', CARD_SECTORS)[0] == 'absent'
