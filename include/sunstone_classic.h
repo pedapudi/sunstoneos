@@ -6,6 +6,10 @@
 #include <stdint.h>
 #include "sunstone_bonds.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* Basic L2CAP default and the bound of the native PDU store. A long
  * RFCOMM UIH frame uses five bytes outside N1. The live controller,
  * transport, and peer may reduce the usable SPP frame size. */
@@ -289,7 +293,7 @@ int ss_classic_discover(const struct ss_classic_discovery *, uint64_t timeout_us
  * Waiting leaves the oldest event queued until the consumer releases it. */
 int ss_classic_event_wait_until(uint64_t until_us);
 /* Borrow without copying. Copy key updates before release if the
- * application will save them through the bond file API. */
+ * application needs to persist them. */
 const struct ss_classic_event *ss_classic_event(void);
 int ss_classic_event_release(const struct ss_classic_event *);
 
@@ -358,6 +362,10 @@ _Static_assert(sizeof(struct ss_classic_tx_diag) == 328, "Classic TX diagnostic 
  * another data frame are counted. This cannot measure peer receive time. */
 int ss_classic_spp_measurement(struct ss_classic_spp_measurement *);
 int ss_classic_tx_diag(struct ss_classic_tx_diag *);
+#endif
+
+#ifdef __cplusplus
+}
 #endif
 
 #endif

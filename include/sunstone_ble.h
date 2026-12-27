@@ -29,6 +29,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 enum { SS_BLE_CENTRAL = 1u, SS_BLE_PERIPHERAL = 2u };
 /* ATT_MTU's largest value, as Linux's BT_ATT_MAX_LE_MTU: it carries the largest attribute value, 512 bytes
  * (Vol 3 Part F 3.2.9), in any ATT PDU. The largest value one ATT PDU carries is ATT_MTU - 3. */
@@ -394,4 +398,9 @@ int ss_bluetooth_declare(const struct ss_ble *le, const struct ss_bluetooth_clas
     SS_BLE_DECLARATION_NAMED(name_, roles_, links_, events_, scan_unique_, att_mtu_, (attrs_),                              \
                        sizeof(attrs_) / sizeof((attrs_)[0]), ss_ble_ccc_storage_, 1, io_, bonds_,             \
                        ss_ble_bonds_, ss_ble_bond_ccc_, ss_ble_security_storage_)
+
+#ifdef __cplusplus
+}
+#endif
+
 #endif

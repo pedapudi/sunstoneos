@@ -57,8 +57,8 @@ directly in one step.
   opens the chosen profile. Pass saved `struct ss_classic_bond` keys to
   restore encryption. Setting `restore_only` suppresses profile events unless
   authentication and encryption succeeded with a restored key. Fresh pairing
-  delivers `SS_CLASSIC_BONDED` with the 16-byte link key for the application to
-  save via [include/sunstone_bonds.h](../../include/sunstone_bonds.h).
+  delivers `SS_CLASSIC_BONDED` with the 16-byte link key. Copy the bond into
+  the application’s own list before releasing the event.
 
 If pairing or authentication fails, the owner closes the ACL link and publishes
 `SS_CLASSIC_DISCONNECTED` with the Host Controller Interface (HCI) status. A
