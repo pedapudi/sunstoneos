@@ -49,7 +49,7 @@ AREA_EXTENTS = EXTENTS - 1
 # with `reboot usb` (tools/board.py reclaim_os), and a hang before the OS serves enters FEL.
 # Stage 2 still reads the bit; it goes at the next stage-2 rewrite.
 AUTONOMOUS = 1
-PENDING = 2  # Offline trial only. The installed loader rejects this flag.
+PENDING = 2  # Eligible only for an explicit one-shot trial alongside AUTONOMOUS.
 LOAD_BASE, LOAD_LIMIT = memory_layout.record()['boot_slot_load']
 AREA_BASE, AREA_LIMIT = memory_layout.record()['app_area']
 HEADER = struct.Struct('<QIIQQIIQ16x')

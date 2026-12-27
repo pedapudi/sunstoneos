@@ -3,8 +3,9 @@
 A SunstoneOS microSD card holds two boot slots, A and B. Each slot contains an
 OS image and a one-sector header that records the image's card extents, load
 addresses, SHA-256 hashes and build ID. Stage 2, the loader in the boot0
-monitor payload, reads both headers, copies the newest slot whose hashes match
-into memory, writes the OS contract and enters the image. An update writes the
+monitor payload, normally boots the newest confirmed slot whose hashes match.
+A [one-shot trial](#try-a-candidate-on-a-working-image) can boot a pending
+slot while keeping its predecessor as the default. An update writes the
 standby slot and commits its header last, so an interrupted update leaves the
 previous slot selectable.
 
@@ -83,7 +84,7 @@ SHA-256 of bytes 0..479.
 | 0 | Magic `0x41533733534c4f54` (`AS73SLOT` read as big-endian bytes) |
 | 8, 12 | Version 1; slot index, 0 for A and 1 for B |
 | 16, 24 | Generation, nonzero; its bitwise complement |
-| 32, 36 | Extent count, 1..6; flags: bit 0 the autonomous-boot flag ([card boot, rule 3](designs/card-boot.md#the-escape-one-arming-per-card-boot)), other bits zero |
+| 32, 36 | Extent count, 1..6. Flags are 0 for boot-once, 1 for [autonomous boot](designs/card-boot.md#the-escape-one-arming-per-card-boot) or 3 for a pending autonomous image. |
 | 40 | Entry address, 4-byte aligned, inside the image |
 | 48..63 | Reserved, zero |
 | 64 + 64*i | Extent i: first sector, byte length, load address, kind, reserved word, SHA-256 |
@@ -178,8 +179,8 @@ entire load has 30 seconds. The loader also refuses a backward counter or
 clock changes and final controller stop use the same lifetime bound.
 
 1. Read both header sectors and check each header against the rules above.
-2. Order valid headers by generation, newest first. Equal generations try A
-   first.
+2. Exclude pending headers from normal selection. Order confirmed headers
+   by generation, newest first. Equal generations try A first.
 3. Read each extent in requests of at most 256 sectors (128 KiB), then hash
    the destination bytes with the SHA-256 instructions, or with C code on a
    core without them ([load time](#load-time)). Aligned full sectors go directly to the destination.
@@ -209,7 +210,7 @@ a build ID, like any header that breaks a field rule, has the state "fields".
 | 4 | Every valid slot failed to load | SD core error |
 | 5 | The system counter does not advance; the card was not accessed | Zero |
 | 6 | The contract was written and the image entered | Entry address |
-| 7 | The card first stage's record in GP2 did not clear | 5 |
+| 7 | RTC readback failed | 5 clearing GP2, 6 restoring boot-loop times, 7 arming trial rollback |
 | 8 | The boot is not one that enters the image, or WDT0, the ROM redirect words or GP2 was not in the card first stage's cold state | `0xb1` for a boot that does not enter; zero for a changed state; `0x1b1` when a stop build saw no reset |
 | 9 | Remote-writer ownership refused before SD access | Unproven-master mask |
 | 10 | CPU/cache ownership refused before SD access | Zero |
@@ -220,9 +221,8 @@ Report words at offsets 320 through 360 hold the selected CMD6 timing,
 configured card rate, completed read count, completed bytes, clean-stop flag
 and DMA ownership-barrier count. Configured frequency is not a measurement.
 
-The loader never writes the card. Fallback covers invalid headers and digest
-mismatches after completed reads. It cannot detect an image that verifies and
-then fails while running; that case needs the rollback procedure below.
+The loader never writes the card. An unconfirmed image loses selection on
+reset. Failure after confirmation needs the rollback procedure below.
 Exceptions retain the cold-entry report and park.
 
 ## Cold SD admission starts from boot0's controller state
@@ -390,19 +390,17 @@ The contract is `struct a733_smp_contract`
 | `diagnostic_deadline` | `UINT64_MAX`: no deadline |
 | `expires_at` | `armed_at` plus 16 seconds, the nominal interval of mode `0xb1` |
 | `watchdog_mode`, `watchdog_configuration`, `watchdog_output` | `0xb1`, 1, 2 |
-| `fel_flag`, `redirect_flag`, `redirect_entry`, `alternate_flag` | Zero |
+| `fel_flag`, `redirect_flag`, `redirect_entry`, `alternate_flag` | Zero except `fel_flag` on a trial, which matches the boot-once value in GP2 |
 | `boot_source` | 1: a card boot. The bench runner writes 2 |
 | `volume_base`, `volume_bytes` | Zero: the card's FAT32 partition is the volume |
-| `bench_sd_write` | Zero |
+| Last 24 bytes | Zero on a normal card boot. A trial carries the attempt, slot index and inverted attempt as 64-bit words. |
 
 The image's EL3 admission reads WDT0, the redirect words and the build ID back
 against this contract before it runs.
 
-The 224-byte layout also supports bench launch. Its last 24 bytes carry the
-bench write approval. Stage 2 leaves those bytes zero and the autonomous OS
-uses the card's own volume policy. The OS copies the boot source, epoch,
-generation, watchdog arming time and mode, volume range and any bench write
-approval into its read-only boot record.
+Only a bench launch uses the last 24 bytes as write approval. On card
+boots, the OS checks the loader report against the contract before copying
+the card identity and trial data into the read-only boot record.
 
 ## The card's files
 
@@ -472,19 +470,36 @@ slot A generation 1 serves successfully and both versions can use the
 installed files unchanged. The tool verifies the selected slot, writes
 the standby payload and publishes a pending header last.
 
-In the [host model](../checks/standalone-boot-slots.py), a one-time request
-names the pending slot and generation. `trial_boot` consumes the request,
-verifies the fallback payload first and reads the candidate without writing
-the image. The previous slot remains the default even if power loss erases
-the request and all diagnostic records.
+The [gate](../checks/card-fel-recovery.py) and [loader](../checks/standalone-boot-loader.py)
+support trials in the host instruction models. Neither board has the
+trial-capable first stage or loader installed. The staging command only
+updates a regular file. Physical installation and watchdog rollback remain
+unverified.
 
-The simulated OS publishes the candidate header only when the application
-reports useful work and the [resident supervisor](../apps/os/services.c)
-allows renewal for the same slot, generation and attempt. After a restart,
-the model attributes a worker stop only when the retained report matches
-the previous attempt. The host supplies the attempt identifier. The
-[installed boot timeline](designs/card-boot.md#the-boot-timeline-records-each-handover)
-lacks that link, and the installed loader rejects pending headers.
+On a serving card boot, the main task requests the other slot with
+`ss_card_boot_trial(slot, generation, attempt)`. Use a newer generation
+and a fresh nonzero attempt identifier. Refusal returns zero. An accepted
+request suspends the caller for shutdown. Only a clean stop publishes the
+[RTC request](../include/a733_card_trial.h), with GP2 written last.
+The gate consumes it before boot0. Stage 2 checks the card ID, slot,
+generation and attempt against the request checksum.
+
+Stage 2 verifies the older autonomous slot before loading the candidate.
+Both payloads must occupy separate allocation units below sector 139264.
+A candidate digest mismatch reloads the verified fallback because both
+images can use the same RAM. An I/O error stops selection. Just before
+entering the candidate, stage 2 sets GP2 for one ordinary card boot.
+A reset before confirmation then selects the previous default. Power loss
+can erase the request without changing that default.
+
+The main task calls `ss_card_boot_confirm()` after useful work. Confirmation
+requires supervisor approval and matching card and header identities.
+It clears the pending flag and updates the digest in one header sector.
+The call returns 1 after successful publication, 0 on an ordinary boot
+and a negative value on failure. A write or readback error leaves the
+next selection uncertain. Inspect both slots before another update.
+Attributing a retained worker stop to a particular attempt remains
+limited to the [offline model](../checks/standalone-boot-slots.py).
 
 ### Owner-released scratch cards
 

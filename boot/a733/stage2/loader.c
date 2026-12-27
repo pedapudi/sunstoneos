@@ -1,6 +1,6 @@
 /* Stage-2 slot loader for the cold-entry monitor; docs/boot-slots.md.
  * It reads two slot headers through the polled SD core, copies and
- * hashes the newest valid slot in place and publishes a report. It never
+ * hashes the newest confirmed slot or a one-shot trial in place. It never
  * writes storage or enables the data cache; the instruction cache and the
  * SHA-256 instructions are on only while a slot loads (a733_stage2_hashing,
  * cpu.c). Entering the loaded image needs the
@@ -13,6 +13,7 @@
 #include "sunxi_mmc.h"
 #include "a733_mmc_read.h"
 #include "a733_card_layout.h"
+#include "a733_card_trial.h"
 #include "a733_range.h"
 #include "a733_storage_digest.h"
 #include "a733_cpu_reset.h"
@@ -23,16 +24,7 @@
 #include <stddef.h>
 #include <string.h>
 
-#define SLOT_MAGIC UINT64_C(0x41533733534c4f54)
 #define REPORT_MAGIC UINT64_C(0x4153373353544732)
-#define SLOT_VERSION 1u
-/* Header flag: stage 2 enters this slot's image on any cold boot of the gate,
- * not only a boot-once boot (rule 3 of docs/designs/card-boot.md, stage 4).
- * tools/boot-slots.py sets it only for a stop-on-finish image. */
-#define SLOT_FLAG_AUTONOMOUS 1u
-/* Six extents fill the header up to the image's build ID: the image, the application area and four assets. A
- * header written for fewer extents reads the same, since its unused extents are zero. */
-#define SLOT_EXTENTS 6u
 #define EXTENT_IMAGE 1u
 #define EXTENT_ASSET 2u
 /* The application image area (app_area in tools/memory_layout.py): one or
@@ -54,50 +46,30 @@
 enum { LOADED = 1, CARD = 2, NO_SLOT = 3, LOAD_FAILED = 4, COUNTER = 5, ENTERED = 6,
        ENTRY_REFUSED = 7, WATCHDOG = 8, REMOTE_WRITERS = 9, CPU_CACHE = 10 };
 enum { HEADER_UNREAD, HEADER_VALID, HEADER_READ, HEADER_ABSENT, HEADER_DIGEST,
-       HEADER_FIELDS };
+       HEADER_FIELDS, HEADER_PENDING };
 enum { LOAD_NONE, LOAD_DONE, LOAD_READ, LOAD_DIGEST };
-
-struct slot_extent {
-    uint64_t first_sector, bytes, load;
-    uint32_t kind, reserved;
-    uint8_t sha256[32];
-};
-struct slot_header {
-    uint64_t magic;
-    uint32_t version, slot;
-    uint64_t generation, inverse_generation;
-    uint32_t count, flags;
-    uint64_t entry, reserved0[2];
-    struct slot_extent extent[SLOT_EXTENTS];
-    /* The image's a733_smp_build_id, which tools/boot-slots.py reads from the image's ELF. The image's EL3 admission
-     * requires the contract to name it, so stage 2 copies it into the contract. */
-    uint8_t build_id[32];
-    uint8_t sha256[32]; /* SHA-256 of bytes 0..479. */
-};
-_Static_assert(sizeof(struct slot_extent) == 64, "slot extent ABI");
-_Static_assert(offsetof(struct slot_header, extent) == 64, "slot header ABI");
-_Static_assert(offsetof(struct slot_header, build_id) == 448, "slot header ABI");
-_Static_assert(offsetof(struct slot_header, sha256) == 480, "slot header ABI");
-_Static_assert(sizeof(struct slot_header) == SUNXI_MMC_BLOCK_BYTES, "slot header ABI");
 
 /* reserved1 words: 0..15 the retained OS result, 16 card timing, 17 card
  * clock, 18 card reads, 19 bytes read, 20 card stopped, 21 DMA ownership
  * transfers, 22 the card gate's record (RTC GP2 as read at entry, zero when
  * the entry state was not the gate's cold state), 23 the TAG word as read at
  * entry, 24 counter after slot headers were read, 25 ticks spent in SHA-256 over
- * the selected slot's payload (reads and hashing alternate per chunk, so the
+ * the loaded payloads (reads and hashing alternate per chunk, so the
  * read time is end_counter - [24] - [25]). Status 7 detail 5: the gate
  * record's clear did not read back; detail 6: the boot-loop times did not
- * read back in TAG before the OS entry. */
+ * read back in TAG before the OS entry. Detail 7: trial fallback did not arm. */
 struct stage2_report {
     uint64_t magic, version, bytes, status, detail, selected, generation;
     uint64_t card_sectors, start_counter, end_counter;
     uint64_t mmc_error, mmc_interrupts, mmc_status, mmc_response, reserved0[2];
     struct { uint64_t header, generation, load, extent; } slot[2];
-    uint64_t reserved1[40];
+    uint64_t reserved1[26];
+    struct a733_card_trial trial;
+    uint64_t reserved2[2];
 };
 _Static_assert(sizeof(struct stage2_report) == 512, "stage-2 report ABI");
 _Static_assert(offsetof(struct stage2_report, slot) == 128, "stage-2 report ABI");
+_Static_assert(offsetof(struct stage2_report, trial) == A733_STAGE2_TRIAL_OFFSET, "stage-2 trial ABI");
 
 __attribute__((section(".bss.stage2_report"))) volatile struct stage2_report a733_stage2_report;
 static struct sunxi_mmc card;
@@ -447,7 +419,8 @@ static unsigned header_check(const struct slot_header *h, unsigned slot)
     if (memcmp(digest, h->sha256, sizeof(digest))) return HEADER_DIGEST;
     if (h->version != SLOT_VERSION || h->slot != slot || !h->generation ||
         h->inverse_generation != ~h->generation || !h->count || h->count > SLOT_EXTENTS ||
-        (h->flags & ~SLOT_FLAG_AUTONOMOUS) || h->reserved0[0] || h->reserved0[1] ||
+        (h->flags > SLOT_FLAG_AUTONOMOUS && h->flags != (SLOT_FLAG_AUTONOMOUS | SLOT_FLAG_PENDING)) ||
+        h->reserved0[0] || h->reserved0[1] ||
         /* The image refuses a contract that does not name its build ID, and after entry only the watchdog's expiry
          * returns the board. A header without one (a slot written before the header carried it) is refused here,
          * where the other slot can still be tried. */
@@ -459,7 +432,28 @@ static unsigned header_check(const struct slot_header *h, unsigned slot)
     const struct slot_extent *image = &h->extent[0];
     if ((h->entry & 3) || !payload_within(image->load,image->bytes,h->entry,1))
         return HEADER_FIELDS;
-    return HEADER_VALID;
+    return h->flags & SLOT_FLAG_PENDING ? HEADER_PENDING : HEADER_VALID;
+}
+
+/* Older cards have variable slot allocations. A trial can become permanent,
+ * so require both payloads below FAT32 and in separate allocation units. */
+static int trial_layout(void)
+{
+    for (unsigned s = 0; s < 2; ++s) {
+        for (unsigned i = 0; i < headers[s].count; ++i) {
+            const struct slot_extent *e = &headers[s].extent[i];
+            uint64_t end = e->first_sector + (e->bytes + 511) / 512;
+            if (!a733_card_payload_valid(card_unit, s, e->first_sector, end - e->first_sector)) return 0;
+            if (!s) continue;
+            for (unsigned j = 0; j < headers[0].count; ++j) {
+                const struct slot_extent *o = &headers[0].extent[j];
+                const uint64_t mask = ~(uint64_t)(card_unit - 1);
+                if ((o->first_sector & mask) < end &&
+                    (e->first_sector & mask) < o->first_sector + (o->bytes + 511) / 512) return 0;
+            }
+        }
+    }
+    return 1;
 }
 /* Copy each extent to its load address, then hash those destination bytes;
  * with the data cache disabled the digest covers memory, not a cached copy.
@@ -499,11 +493,12 @@ static unsigned load(const struct slot_header *h, uint64_t *failed, uint64_t *ha
         storage_digest_end(&d, digest);
         hash_ticks += counter() - h0;
         if (memcmp(digest, e->sha256, sizeof(digest))) {
+            *hash_ticks_out += hash_ticks;
             *failed = i;
             return LOAD_DIGEST;
         }
     }
-    *hash_ticks_out = hash_ticks;
+    *hash_ticks_out += hash_ticks;
     return LOAD_DONE;
 }
 
@@ -735,8 +730,17 @@ static _Noreturn void enter(const struct slot_header *h)
     c->fel_flag = c->redirect_flag = c->redirect_entry = c->alternate_flag = 0;
     c->boot_source = A733_BOOT_SOURCE_CARD;
     c->volume_base = c->volume_bytes = 0;
-    /* The last three words carry a write approval only on a bench launch. */
+    /* A pending image gets one ordinary card boot on an early watchdog
+     * reset. It cannot request itself again. Publish before contract magic. */
     c->reserved[3] = c->reserved[4] = c->reserved[5] = 0;
+    if (h->flags & SLOT_FLAG_PENDING) {
+        c->reserved[3] = a733_stage2_report.trial.attempt;
+        c->reserved[4] = h->slot;
+        c->reserved[5] = ~c->reserved[3];
+        c->fel_flag = A733_CARD_FEL_BOOT_ONCE;
+        wr(0x07090108, A733_CARD_FEL_BOOT_ONCE);
+        if (rd(0x07090108) != A733_CARD_FEL_BOOT_ONCE) finish(ENTRY_REFUSED, 7);
+    }
     __asm__ volatile("dsb sy" ::: "memory");
     c->magic = A733_OS_CONTRACT_MAGIC;
     a733_stage2_report.reserved0[0] = armed;
@@ -746,6 +750,19 @@ static _Noreturn void enter(const struct slot_header *h)
      * primary core and SCTLR_EL3 itself. */
     __asm__ volatile("msr daifset, #15\n ic iallu\n dsb sy\n isb\n br %0" :: "r"(h->entry) : "memory");
     __builtin_unreachable();
+}
+
+static int load_slot(unsigned s, uint64_t *hash_ticks)
+{
+    uint64_t extent = 0;
+    mark(0x0800 | s);
+    a733_stage2_hashing(1);
+    unsigned r = load(&headers[s], &extent, hash_ticks);
+    a733_stage2_hashing(0);
+    a733_stage2_report.slot[s].load = r;
+    a733_stage2_report.slot[s].extent = extent;
+    if (r == LOAD_READ) finish(LOAD_FAILED, a733_stage2_report.mmc_error);
+    return r == LOAD_DONE;
 }
 
 /* Entered from cold-entry.S after an admitted capture, on a fresh stack with
@@ -768,6 +785,14 @@ _Noreturn void a733_stage2_main(void)
     if (gate == 2) finish(ENTRY_REFUSED, 5);
     gated = gate == 1;
     a733_stage2_report.reserved1[22] = record;
+    /* The gate already consumed the request. Capture GP3 before the card
+     * admission snapshot replaces it. Neither TAG nor FAULT belongs to it. */
+    const unsigned request = record & 0x0700u;
+    uint64_t attempt = 0, key = 0;
+    if (request) {
+        attempt = rd(0x0709010c) | (uint64_t)rd(0x0709011c) << 32;
+        key = rd(0x07090114) | (uint64_t)rd(0x07090118) << 32;
+    }
     mark(0x0200);
     if (!counter_runs()) finish(COUNTER, 0);
     mark(0x0300);
@@ -786,38 +811,49 @@ _Noreturn void a733_stage2_main(void)
             header_check(&headers[s], s) : HEADER_READ;
         a733_stage2_report.slot[s].header = r;
         if (r==HEADER_READ) finish(CARD,a733_stage2_report.mmc_error);
-        if (r == HEADER_VALID) {
+        if (r == HEADER_VALID || r == HEADER_PENDING)
             a733_stage2_report.slot[s].generation = headers[s].generation;
-            valid |= 1u << s;
-        }
+        if (r == HEADER_VALID) valid |= 1u << s;
     }
     a733_stage2_report.reserved1[24] = counter();
     if (!valid) finish(NO_SLOT, a733_stage2_report.mmc_error);
     /* Newest generation first; equal generations try slot A first. */
     unsigned first = valid == 2 || (valid == 3 && headers[1].generation > headers[0].generation);
+    uint64_t hash_ticks = 0;
+    const unsigned candidate = first ^ 1;
+    if (attempt && request == (candidate ? A733_CARD_FEL_RECORD_TRIAL_B : A733_CARD_FEL_RECORD_TRIAL_A) &&
+        a733_stage2_report.slot[candidate].header == HEADER_PENDING &&
+        headers[first].flags == SLOT_FLAG_AUTONOMOUS &&
+        headers[first].generation < headers[candidate].generation &&
+        key == a733_card_trial_key(card.card.cid, candidate, headers[candidate].generation, attempt) &&
+        trial_layout()) {
+        /* Both images can load at the same addresses. Verify the fallback
+         * first and reload it if the candidate overwrites it and fails. */
+        if (!load_slot(first, &hash_ticks)) finish(LOAD_FAILED, a733_stage2_report.mmc_error);
+        first = candidate;
+        valid |= 1u << first;
+    }
     for (unsigned n = 0, s = first; n < 2; ++n, s ^= 1) {
-        if (!(valid & (1u << s))) continue;
-        uint64_t extent = 0, hash_ticks = 0;
-        mark(0x0800 | s);
-        a733_stage2_hashing(1);
-        unsigned r = load(&headers[s], &extent, &hash_ticks);
-        a733_stage2_hashing(0);
-        a733_stage2_report.slot[s].load = r;
-        a733_stage2_report.slot[s].extent = extent;
-        if (r==LOAD_READ) finish(LOAD_FAILED,a733_stage2_report.mmc_error);
-        if (r == LOAD_DONE) {
-            a733_stage2_report.reserved1[25] = hash_ticks;
-            a733_stage2_report.selected = s;
-            a733_stage2_report.generation = headers[s].generation;
-            /* Remote and CPU/cache ownership preceded the first card access.
-             * These local checks do not grant missing ownership evidence. */
-            mark(0x0900 | s);
-            if (a733_stage2_reset_policy(gated) != 1 ||
-                a733_stage2_entry_state() != 1) finish(LOADED, headers[s].entry);
-            mark(0x0a00 | s);
-            if (!card_stop()) finish(LOAD_FAILED,STOP_DETAIL);
-            enter(&headers[s]);
+        if (!(valid & (1u << s)) || !load_slot(s, &hash_ticks)) continue;
+        a733_stage2_report.reserved1[25] = hash_ticks;
+        a733_stage2_report.selected = s;
+        a733_stage2_report.generation = headers[s].generation;
+        mark(0x0900 | s);
+        if (a733_stage2_reset_policy(gated) != 1 ||
+            a733_stage2_entry_state() != 1) finish(LOADED, headers[s].entry);
+        mark(0x0a00 | s);
+        if (!card_stop()) finish(LOAD_FAILED,STOP_DETAIL);
+        volatile struct a733_card_trial *trial = &a733_stage2_report.trial;
+        trial->unit = card_unit;
+        for (unsigned i = 0; i < 4; ++i) trial->cid[i] = card.card.cid[i];
+        if (headers[s].flags & SLOT_FLAG_PENDING) {
+            trial->attempt = attempt;
+            for (unsigned i = 0; i < 32; ++i) {
+                trial->candidate[i] = headers[s].sha256[i];
+                trial->fallback[i] = headers[s ^ 1].sha256[i];
+            }
         }
+        enter(&headers[s]);
     }
     finish(LOAD_FAILED, a733_stage2_report.mmc_error);
 }

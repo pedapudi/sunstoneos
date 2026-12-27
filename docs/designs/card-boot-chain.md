@@ -18,9 +18,9 @@ early OS startup in that post-expiry boot can require a physical power cycle.
   `0xb1`) before branching to `boot0`.
 - [Stage 2](../../boot/a733/stage2/loader.c) restarts WDT0 at gate admission,
   after every microSD read, and once more immediately before entering the OS.
-  It clears `GP2` at admission. Any reset that occurs before the OS marks
-  itself as serving normally enters the gate's warm path and returns to the
-  ROM's USB recovery loader (FEL).
+  It clears `GP2` at admission. Before the OS serves, a reset returns to
+  the ROM's USB recovery loader (FEL). For a [pending slot](../boot-slots.md#try-a-candidate-on-a-working-image)
+  only, stage 2 instead arms one normal boot just before OS entry.
 - The [OS supervisor](../../apps/os/services.c) waits for every watched service
   to report before performing its first normal renewal. At that first renewal,
   [watchdog.c](../../apps/os/watchdog.c) arms `S_WDG` in the same 16 s mode
@@ -53,7 +53,7 @@ power-up record `1794643114289036712-ab8b9952` in
 `after boot0 on WDT0 expiry` has no passing board record in `MEASURED`, so
 recovery from a hang during `boot0`, stage 2, or early OS startup in an epoch
 started by WDT0 expiry remains unproven. The
-[earlier failed card boots](card-boot.md#the-installed-gate-returns-every-warm-reset-to-fel)
+[earlier failed card boots](card-boot.md#the-gate-selects-a-card-boot-or-fel)
 left no readable stage record, so their last executed instruction is unknown.
 
 ## Early recovery remains open
@@ -100,7 +100,7 @@ including negative cases for `GP2`, the cold-boot marker, addresses past
 | --- | --- | --- |
 | `TAG` | `0x100` | `0x53320001`, layout version 1, written first |
 | `LAST` | `0x104` | `0x0c03SSDD`, holding the step reached in `SS` and detail in `DD` |
-| `GP2` | `0x108` | The gate record (never written by `a733_mark_word()`) |
+| `GP2` | `0x108` | The gate record or trial rollback request. Progress marks leave this word untouched. |
 | `SNAPSHOT` | `0x10c` | The SD admission snapshot, or the CPU owner's refusal |
 | `FAULT` | `0x110` | `0x0c04PPSS` from `finish()`, or `0x0c0e00VV` from an EL3 exception |
 | `ESR` | `0x114` | The finish detail, or the low 32 bits of `ESR_EL3` |

@@ -27,15 +27,15 @@ The sections below use six recurring terms.
   `tools/card-fel-image.py --restore-variant`) with updated initial branch,
   length, and checksum, followed by the gate.
 - **Gate.** Position-independent AArch32 code at `0x83000` at the end of the
-  first stage (currently within the 1,020-byte two-sector budget, 928 bytes in
-  the boot-loop build) that runs before `boot0` and chooses between FEL and a
-  card boot ([source](../../boot/a733/card-fel-gate.S)).
+  first stage (1,008 bytes within the 1,020-byte budget) that runs before
+  `boot0` and chooses between FEL and a card boot
+  ([source](../../boot/a733/card-fel-gate.S)).
 - **Marker.** Real-Time Clock (RTC) register `IC_CHARA` at `0x070901f0`. It
   reads zero only after the RTC supply (`VDD_RTC`) has been lost, and any keyed
   write latches `0x16aa` into its low half. Software cannot clear it.
 - **Power epoch.** The interval between two losses of `VDD_RTC`.
 - **Boot-once value.** `0xb0070c02` in RTC general-purpose register 2 (`GP2`,
-  `0x07090108`), written by the runner to request one card boot.
+  `0x07090108`), requesting one normal card boot.
 - **Arming and restart.** Arming writes an enabled mode to WDT0's mode register
   (`0x02050014`). Restarting writes key `0x14af` to `0x0205000c`, resetting the
   countdown without changing the mode.
@@ -98,7 +98,7 @@ early card boots on port 3-3 did neither (`1794619098327285673-8466a823` on
 2026-11-13 and `1794675338482809309-27c7ed0f` on 2026-11-14) and required a
 physical replug.
 
-## The installed gate returns every warm reset to FEL
+## The gate selects a card boot or FEL
 
 The gate inspects `GP2` and the marker before `boot0` runs.
 
@@ -106,18 +106,16 @@ The gate inspects `GP2` and the marker before `boot0` runs.
 | --- | --- |
 | `GP2` holds the vendor request `0x5aa5a55a` | Replace with request record, disarm WDT0, branch to ROM `0x20` (FEL) |
 | `GP2` holds the boot-once value `0xb0070c02` | Cold path once: write cold record with `ONCE`, disarm WDT0, arm `0xb1`, enter `boot0` |
+| `GP2` requests a [trial](../boot-slots.md#try-a-candidate-on-a-working-image) with `0x7a1a0c02` (A) or `0x7a1b0c02` (B) | Require the set marker, a clean trial stop in LAST and clear FAULT. Consume the request into a cold record for that slot or enter FEL. Host model only. |
 | `GP2` holds the one-shot DRAM retrain value `0x7e7a0c02` (`A733_CARD_FEL_RETRAIN`) | Cold path once (no `ONCE` flag): replace `GP2` with plain cold record, disarm WDT0, arm `0xb1`, enter `boot0` (`card_preflight` consumes the RTC `FAULT` retrain bit and runs full training) |
 | `GP2` holds the running value `0x5e7e0c02`, and the two earlier such resets were not both within 10 minutes | Cold path: record this reset's time in `TAG`, store a plain cold record showing the entry mode, disarm WDT0, arm `0xb1`, enter `boot0` |
 | `GP2` holds the running value, and the older of the two earlier such resets was less than 10 minutes ago | Warm path ([boot-loop bound](#the-boot-loop-bound)): mark `TAG` held, store a warm record, branch to ROM `0x20` |
 | Marker low half zero (`VDD_RTC` was lost) | Cold path: set marker, disarm WDT0, arm `0xb1`, enter `boot0` |
 | Marker set, no request or allowed cold value | Warm path: store warm record in `GP2`, disarm WDT0, branch to ROM `0x20` |
 
-Because the gate's cold path and the runner's first contact both set the
-marker, a card boots at most once per power epoch without an explicit boot-once
-or running value. The runner clears any leftover boot-once or running value at
-first contact. The running value asserts that the OS reached serving state
-([rule 3](#the-escape-one-arming-per-card-boot)), so any hang before the OS
-serves returns to FEL.
+The cold path sets the marker. Later resets in that power epoch return
+to FEL unless GP2 requests a card boot. The runner clears stale requests
+at first FEL contact.
 
 Between 2026-11-12 and early 2026-12-08, port 3-3 recorded 60 first contacts
 and 58 warm-path returns (both RMR resets and WDT0 expiries) with zero failed
@@ -244,7 +242,8 @@ that follows.
 
    `tools/boot-slots.py` sets the autonomous-boot flag (`bit 0`) on planned
    slots, and stage 2 enters the OS when the gate's cold record has `ONCE` set
-   or the selected slot carries that flag.
+   or the selected slot carries that flag. A pending slot also requires
+   a matching trial request.
 
    Hang recovery uses `A733_CARD_FEL_RUNNING` (`0x5e7e0c02`) in `GP2`. The OS
    writes that value at the first renewal after every started service reports,
@@ -252,16 +251,16 @@ that follows.
    still matches its last write. A watchdog expiry finding `0x5e7e0c02` takes
    the gate's cold path, overwriting `GP2` with a plain cold record so the next
    boot must reach serving state again to earn another automatic retry. A hang
-   before serving enters FEL directly. Every stop target except `reboot`
-   (`reboot usb`, critical thermal, and halt) clears `GP2` to zero before
+   before serving enters FEL unless stage 2 armed one normal boot for an
+   unconfirmed trial. Every stop target except `reboot` clears `GP2` before
    stepping the owners so a hang during shutdown goes to FEL. Bench boots never
    write `0x5e7e0c02`, keeping their hangs on the warm path to FEL with
    breadcrumbs intact.
-4. **Card writes place the header sector last and re-zero it on failed
-   readback.** See
+4. **The bench installer writes the header sector last and re-zeros it on
+   failed readback.** See
    [Writing and removing the first stage](#writing-and-removing-the-first-stage).
 5. **The runner guards the gate's preconditions.** It sets the marker and
-   clears leftover boot-once or running values at every first contact, and
+   clears stale card boot requests at every first contact, and
    refuses a boot-once run while `tools/boot_chain.py` reports an unproven
    stage. On a gated card port, images must also never write the ROM redirect
    words (`0x070501c0`, `0x070501c4`, `0x070501d4`).

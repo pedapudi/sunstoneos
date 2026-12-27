@@ -12,8 +12,8 @@ must find the instruction cache off and CPTR_EL3 as the monitor found it. The
 emulator executes the SHA-256 instructions, so a digest that differed from the
 host tool's would refuse the slot.
 Card images come from tools/boot-slots.py.
-Remote and CPU/cache ownership are modeled as granted for card loading; reset policy
-is modeled as refused to stop before OS entry. The actual admission predicates
+Remote and CPU/cache ownership are modeled as granted for card loading. Trial
+cases execute through the branch to the OS. The actual admission predicates
 and early ownership refusals are checked by remote-writers-model.py --stage2-build.
 """
 import argparse
@@ -77,7 +77,7 @@ AREA_MAPPED = 4 << 20  # the emulated memory at the application image area's bas
 REPORT_MAGIC = int.from_bytes(b'AS73STG2', 'big')
 COLD_MAGIC = 0x41533733434f4c44
 SUNXI_MMC_ADMISSION = 4
-HEADER_STATES = {0: 'unread', 1: 'valid', 2: 'read', 3: 'absent', 4: 'digest', 5: 'fields'}
+HEADER_STATES = {0: 'unread', 1: 'valid', 2: 'read', 3: 'absent', 4: 'digest', 5: 'fields', 6: 'pending'}
 LOAD_STATES = {0: 'none', 1: 'done', 2: 'read', 3: 'digest'}
 CARD_SECTORS = 131072  # 64 MiB; the modeled CSD encodes (127 + 1) * 1024 sectors.
 # ID_AA64ISAR0_EL1 of a Cortex-A55 with and without the Cryptographic Extension (TRM B2.58): SHA2 is bits 15:12.
@@ -334,6 +334,8 @@ class Board:
             if address >> 12 == 0x07090:  # Progress words: never GP2 (above) or the marker.
                 assert marks_rule.allowed(address, size), hex(address)
                 self.marks.append((address, value))
+                if address == marks_rule.SNAPSHOT:
+                    self.values[address] = value  # SD admission reuses the trial's low attempt word.
                 return
             assert size == 4 and address in (SMHC0_CLK, PF_CFG0, PF_PUL0), hex(address)
             self.writes.append((address, value, self.counter()))
@@ -446,6 +448,7 @@ def main():
             counter_step=2400, expect_writes='all', sdc0=None, variant='normal', gate=None,
             gate_record=0, refused_check=None, extra_extents=(), au=(9, 0), **board_state):
         card = Card(card_bytes, fail_sector)
+        handoff = gate is not None and 'handoff' in gate
         card.au = au
         card.variant=variant
         card.bounce=table["chunk"];card.extents=[e for plan in headers.values() for e in plan["extents"]]+list(extra_extents)
@@ -556,6 +559,7 @@ def main():
 
         def loaded(u, address, size, context):
             entered.append(address)
+            terminal_state.append((values['sctlr_el3'], values['cptr_el3'], invalidated[0]))
             u.emu_stop()
 
         def prerequisite(u, address, size, context):
@@ -579,6 +583,7 @@ def main():
                       or SDC0 <= address and end <= SDC0 + 0x1000
                       or address in (SMHC0_CLK, PF_CFG0, PF_PUL0) and size == 4
                       or marks_rule.allowed(address, size)
+                      or handoff and 0x42004000 <= address and end <= 0x42004000 + 224
                       or gate is not None and size == 4 and (WDT0 <= address < WDT0 + 0x1000 or address == GP2)
                       or any(lo <= address and end <= hi for lo, hi in allowed)):
                 foreign.append(hex(address))
@@ -591,7 +596,7 @@ def main():
         cpu.hook_add(UC_HOOK_CODE, stage2, begin=table['a733_stage2_main'], end=table['a733_stage2_main'])
         stubs = [('a733_stage2_remote_writers_excluded', 1), ('a733_stage2_cpu_cache_owned', 1)]
         if gate is None: stubs += [('a733_stage2_gate_entry', 0), ('a733_stage2_reset_policy', 0)]
-        else: cpu.hook_add(UC_HOOK_CODE, lambda u, a, sz, c: (
+        elif not handoff: cpu.hook_add(UC_HOOK_CODE, lambda u, a, sz, c: (
                                enter_hit.append(a), terminal_state.append((values['sctlr_el3'], values['cptr_el3'],
                                                                          invalidated[0])), u.emu_stop()),
                            begin=table['enter'], end=table['enter'])
@@ -602,7 +607,7 @@ def main():
         cpu.hook_add(UC_HOOK_MEM_READ, aligned)
         start = table['a733_cold_vectors'] + 512 if vector else 0x47000000
         cpu.emu_start(start, 0, count=60000000)
-        assert (stops or enter_hit) and not entered and not foreign and not unaligned, (
+        assert (stops or enter_hit or entered) and not foreign and not unaligned, (
             name, stops, entered, foreign[:4], unaligned[:4])
         assert bytes(cpu.mem_read(0x47000000, len(inherited))) == inherited
         # SCTLR_EL3 changes only in its I bit, on then off around each load, with CPTR_EL3.TFP cleared for the load and
@@ -621,6 +626,8 @@ def main():
             assert not entry_sctlr & 0x1005
         if values['id_aa64isar0_el1'] >> 12 & 15 == 0:
             assert ce_blocks == [0, 0], (name, ce_blocks)
+        if entered:
+            assert handoff and entered == [RAM], (name, entered)
         if gate is not None and not gate.get('enters'):  # Refused states change nothing.
             assert not enter_hit, name
         if gate is not None and not (gate.get('consumed') or gate.get('clear_fails')):
@@ -628,11 +635,13 @@ def main():
         if gate is not None and gate.get('consumed'):
             # Restart first, then the clear, both before the first card read; one restart
             # follows every card read, so the 16 s interval cannot expire during a load.
-            assert wlog[0][:3] == (0x0c, 0x14af, 0) and board.gp2_writes == [(0, 0)], (name, wlog)
+            policy = 0xb0070c02 if gate.get('handoff') else 0
+            writes = [(0, 0)] + ([(policy, len(card.reads))] if policy else [])
+            assert wlog[0][:3] == (0x0c, 0x14af, 0) and board.gp2_writes == writes, (name, wlog, board.gp2_writes)
             assert all(w[:2] == (0x0c, 0x14af) for w in wlog), (name, wlog)
             total = len(card.reads)
             assert total >= 3 and {w[2] for w in wlog} >= set(range(0, total + 1)), (name, total, wlog)
-            assert wdt[0x14] == 0xb1 and wdt[0x10] == 1 and wdt[0x18] == 2 and board.values[GP2] == 0
+            assert wdt[0x14] == 0xb1 and wdt[0x10] == 1 and wdt[0x18] == 2 and board.values[GP2] == policy
         if gate is not None and gate.get('clear_fails'):
             assert [w[:3] for w in wlog] == [(0x0c, 0x14af, 0)] and board.gp2_writes == [(0, 0)], (name, wlog)
         # The progress words (boot/a733/stage2/marks.h): the tag and step 1 once stage 2 runs, every step in order,
@@ -643,10 +652,32 @@ def main():
             assert words[marks_rule.FAULT] == marks_rule.EXCEPTION | 4 and words[marks_rule.ESR] == 0x96000010, (name, words)
             assert words[marks_rule.FAR] == 0xdead0000 and words[marks_rule.ELR] == table['a733_stage2_main'] & 0xffffffff
         elif cold_at_entry:
-            assert words.get(marks_rule.TAG) == marks_rule.TAG_VALUE and steps and steps[0][0] == 1, (name, steps, board.marks)
+            tag = BOOT0_STATE[marks_rule.TAG] if entered else marks_rule.TAG_VALUE
+            assert words.get(marks_rule.TAG) == tag and steps and steps[0][0] == 1, (name, steps, board.marks)
             assert [n for n, _ in steps] == sorted(n for n, _ in steps), (name, steps)
         if refused_check is not None:
             assert words[marks_rule.SNAPSHOT] >> 16 & 0xff == refused_check, (name, hex(words[marks_rule.SNAPSHOT]))
+        if handoff:
+            assert entered and not card.owner and not card.dma, name
+            report = bytes(cpu.mem_read(0x47008200, 512))
+            contract = struct.unpack('<28Q', cpu.mem_read(0x42004000, 224))
+            order = [s for n, s in steps if n == 8]
+            status, entry, selected, generation = struct.unpack_from('<4Q', report, 24)
+            assert (selected, generation, order) == expected and status == 6 and entry == RAM, (name, steps)
+            assert struct.unpack_from('<Q', report, 368)[0] == gate_record
+            attempt, unit, *identity = struct.unpack_from('<2Q4I', report, 400)
+            assert attempt == gate['handoff'] and unit == 8192 and identity == card.cid
+            assert contract[:3] == (0x415337334f534331, 3, 224)
+            assert contract[3] == struct.unpack_from('<Q', report, 112)[0] and contract[4] == generation
+            assert contract[18] == policy and contract[25:] == ((attempt, selected, attempt ^ (2**64 - 1)) if attempt else (0, 0, 0))
+            digests = b''.join(card_bytes[s*512+480:s*512+512] for s,_ in card.reads[1::-1])
+            assert report[432:496] == (digests if attempt else bytes(64))
+            for first_sector, size, address in header_extents(card_bytes, card.reads[selected][0]):
+                offset = first_sector * 512
+                assert cpu.mem_read(address, size) == card_bytes[offset:offset + size], (name, hex(address))
+            result = dict(case=name, card_reads=len(card.reads), loaded=order, selected=selected, attempt=attempt)
+            cases.append(result)
+            return result
         if enter_hit:
             assert gate.get('enters'), name
             assert steps[-1][0] == 0x0a, (name, steps)
@@ -874,7 +905,7 @@ def main():
         forged[(runs[0]['first_sector'] + 100) * 512 + 5] ^= 0x40
         failed = run('slot-b-area-runs-payload-digest', forged, (1, 'A', admitted), extra_extents=runs)
         assert failed['slots']['B']['load'] == 'digest' and failed['slots']['B']['extent'] == len(kept), failed
-        # Stage 4: the autonomous-boot flag (bit 0) leaves slot B valid; any other flag bit makes its header 'fields'.
+        # A pending header without the autonomous bit is malformed.
         for name, flags, expected in (('slot-b-autonomous-flag', 1, 'B'), ('slot-b-unknown-flag', 2, 'A')):
             flagged = image(both)
             flagged[header_b * 512:header_b * 512 + 512] = slots.pack_header('B', plan_data['generation'], plan_data['entry'],
@@ -928,6 +959,43 @@ def main():
         # output 2, GP2 holding its record): consumed at entry, then the unstubbed
         # reset policy and entry state admit the load and the loader reaches enter().
         armed = dict(mode=0xb1, config=1, output=2)
+        # Same card after a clean trial request, an interrupted candidate load
+        # and an unconfirmed reset. The gate consumes the request before boot0.
+        pending = image(both)
+        for i, slot in enumerate('AB'):
+            pos = slots.HEADER_SECTORS[slot] * 512
+            pending[pos:pos+512] = slots.pack_header(slot, i+1, RAM, headers[slot]['extents'], BUILD_ID,
+                                                     slots.AUTONOMOUS | (slots.PENDING if i else 0))
+        attempt = 0x123456789abcdef0
+        cid = [0x12345678 + i for i in range(4)]
+        def trial(name, copied, result, request=0x0c028500, identity=cid):
+            key = hashlib.sha256(struct.pack('<4I3Q', *identity, 1, 2, attempt)).digest()
+            rtc = {marks_rule.SNAPSHOT: attempt & 0xffffffff, marks_rule.FAR: attempt >> 32,
+                   marks_rule.ESR: int.from_bytes(key[:4], 'little'), marks_rule.ELR: int.from_bytes(key[4:8], 'little'),
+                   0x02002e00: 0}
+            policy = dict(gp2=request, **armed, consumed=True)
+            if result:
+                policy['handoff'] = attempt if result[0] else 0
+            return run(name, copied, result or (4, None, False), gate=policy, gate_record=request, changes=rtc)
+        trial('trial-handoff', pending, (1, 2, [0, 1]))
+        fallback = (0, 1, [0])
+        normal = trial('trial-unconfirmed-reboot', pending, fallback, request=0x0c0290b1)
+        swapped = trial('trial-changed-card', pending, fallback, identity=[cid[0]^1, *cid[1:]])
+        assert normal['card_reads'] == swapped['card_reads']
+        shared = bytearray(pending)
+        moved = [dict(headers['B']['extents'][0], first_sector=40960 + 2048)]
+        shared[pos:pos+512] = slots.pack_header('B', 2, RAM, moved, BUILD_ID, slots.AUTONOMOUS | slots.PENDING)
+        trial('trial-shared-fallback-unit', shared, fallback)
+        del shared
+        # A corrupt candidate overwrites part of the verified fallback before
+        # its digest fails. Require the reloaded fallback bytes at OS entry.
+        damaged = bytearray(pending)
+        damaged[extent('B', 1)['first_sector']*512] ^= 1
+        trial('trial-corrupt-candidate', damaged, (0, 1, [0, 1, 0]))
+        pending[extent('A', 0)['first_sector']*512] ^= 1
+        bad = trial('trial-corrupt-fallback', pending, None)
+        assert bad['slots']['A']['load'] == 'digest' and bad['slots']['B']['load'] == 'none'
+        del damaged, pending
         for case, record in (('gate-cold', 0x0c0280b1), ('gate-cold-once', 0x0c0290b1), ('gate-cold-mode-0', 0x0c028000)):
             loaded = run(case, image(both), None, gate=dict(gp2=record, **armed, consumed=True, enters=True),
                          gate_record=record)
@@ -971,7 +1039,7 @@ def main():
               'limitations': [
                   'System registers, the 24 MHz counter, the SD controller and card, and the SMHC0 clock, bus and PF bank registers left by boot0 are modeled; the boot0 module clock value is representative, not measured.',
                   'The card supply is not modeled: admission relies on boot0 having read this card, which no model establishes.',
-                  'No launch contract is built and the loaded image is never entered; remote-writer exclusion, memory ownership and the cold ROM return remain unqualified.',
+                  'Execution stops at or before OS entry. Remote-writer exclusion, memory ownership and the cold ROM return remain unqualified.',
                   'Card images are sparse ordinary files written by tools/boot-slots.py; no card or block device was opened.']}
     # The rule this model applies to RTC writes refuses GP2, the marker and anything outside 0x100..0x11c.
     result['rtc_rule_negative_cases'] = marks_rule.negative_cases()

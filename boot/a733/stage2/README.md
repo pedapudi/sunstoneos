@@ -73,6 +73,10 @@ WDT0 state again, closes boot0's console UART0, writes the restart key once
 and writes the contract. Every other entry, including the first state, returns
 to FEL through ROM `0x20` with status 8 and detail `0xb1`.
 
+Only a matching [one-shot trial](../../../docs/boot-slots.md#try-a-candidate-on-a-working-image)
+can select a pending image. Stage 2 verifies the fallback before loading
+that image and sets GP2 to boot the card normally on the next reset.
+
 ## The contract
 
 The contract at `0x42004000` is `struct a733_smp_contract`
@@ -81,7 +85,9 @@ written last. The restart's counter value is the epoch, `armed_at` and the
 lease. The slot header supplies the generation and the image's build ID.
 `boot_source` is 1, which names a card boot, and `volume_base` and
 `volume_bytes` are zero: the image mounts the card's FAT32 partition and reads
-its configuration and firmware from files there.
+its configuration and firmware from files there. The report carries the
+card identity and [trial details](../../../include/a733_card_trial.h)
+at byte 400. The trial contract repeats the slot and attempt.
 
 Stage 2 loads nothing but the slot's extents and writes no memory outside its
 report, the result record at `0x42000000` and the contract.

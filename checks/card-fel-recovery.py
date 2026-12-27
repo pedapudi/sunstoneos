@@ -343,6 +343,28 @@ def boot_once_cases(name,raw,cases):
     assert m.run()=='cold' and m.regs[card.RTC_FLAG]==STAGE|COLD|ONCE
     cases.append(name+'-cold-power-on-with-boot-once')
 
+    # Only a clean resident stop can publish a trial. A reset before
+    # stage 2 arms the fallback must still reach FEL.
+    for slot, request in enumerate((0x7a1a0c02, 0x7a1b0c02)):
+        m=Machine(raw,entry='warm')
+        m.regs.update({card.RTC_FLAG:request, card.RTC_LAST:0x01116007})
+        assert m.run()=='cold' and m.untouched()
+        record=m.regs[card.RTC_FLAG]
+        assert record==STAGE|COLD|((4+slot)<<8)|0x41
+        assert crumbs.gate_record(record)['trial']=='AB'[slot]
+        n=Machine(raw,entry='warm')
+        n.regs.update(m.regs)
+        assert n.run()=='rom'
+    for address,value in ((card.RTC_LAST,0x01116005), (0x07090110,1), (MARKER,0)):
+        m=Machine(raw,entry='warm')
+        m.regs.update({card.RTC_FLAG:0x7a1a0c02, card.RTC_LAST:0x01116007, address:value})
+        assert m.run()=='rom'
+    stop=crumbs.decode(dict(tag=0x5c0d0042,last=0x01116007,time=0x12530001,fault=0,
+                            esr=11,elr=crumbs.OS_STOP_RECORD_MAGIC,far=9),0x42)
+    assert stop['last']['stop']['target']=='boot trial' and 'stop_record' not in stop
+    assert 'seconds_since_power_on' not in stop['last'] and 'reset_attempt' not in stop['last']
+    cases.append(name+'-trial-spent-once-after-clean-stop')
+
 
 def running_cases(name,raw,policy,cases):
     """A serving resident OS's running value (include/a733_card_fel_gate.h A733_CARD_FEL_RUNNING): its hang reset takes

@@ -33,9 +33,9 @@ SunstoneOS's early first-stage gate runs before `boot0` performs any board
 setup, DRAM initialization, or storage read. It is stackless,
 position-independent AArch32 code
 ([source](../../boot/a733/card-fel-gate.S)). When `GP2` does not hold the
-vendor request, the gate checks the boot-once value, the serving OS's running
-value (bounded by the boot-loop window), the one-shot DRAM retrain request, and
-finally the cold-boot marker to choose between `boot0` and FEL. Both the
+vendor request, the gate checks the boot-once value, a clean trial request,
+the serving OS's running value (bounded by the boot-loop window), the one-shot
+DRAM retrain request and finally the cold-boot marker. Both the
 request path and the warm path require the Memory Management Unit (MMU) and
 data cache to be off and all three ROM redirect words (`0x070501c0`,
 `0x070501c4`, `0x070501d4`) to be zero. If any of those checks fail, the gate
@@ -208,10 +208,9 @@ are test-budget limits rather than measured cold-boot latency.
 ## Integration after the proof
 
 Autonomous card boot runs only after a confirmed cold power-on or an explicit
-allowed request (`A733_CARD_FEL_BOOT_ONCE`, `A733_CARD_FEL_RETRAIN`, or a
-serving OS's `A733_CARD_FEL_RUNNING` within the boot-loop window). Every other
-warm reset, including an unserved watchdog expiry, enters FEL so a hung image
-cannot trap the board in an endless card-boot loop.
+allowed request (boot once, [a trial](../boot-slots.md#try-a-candidate-on-a-working-image),
+DRAM retraining or a serving OS's restart within the boot-loop window).
+Every other warm reset enters FEL to prevent an endless card-boot loop.
 
 The A733 exposes no retained hardware reset-cause register in its PRCM (§4.2.4)
 or RTC (§9.1.6) inventories. RTC `0x07090160[13]` reports only the current
@@ -287,7 +286,7 @@ make a warm reset look cold, the runner requests one card boot by writing
    `RUNNING`, a watchdog reset can start the card again. The
    [boot-loop bound](card-boot.md#the-boot-loop-bound) limits retries.
 
-At first contact, the runner clears any leftover boot-once or running value in
+At first contact, the runner clears any stale card boot request in
 `GP2` so an interrupted request cannot unexpectedly boot the card on the next
 reset. `checks/card-fel-recovery.py` verifies boot-once transitions from WDT0
 modes `0x41`, `0xb1`, and `1`, return to FEL on the next reset, refusal when
@@ -328,7 +327,7 @@ see [card-boot.md](card-boot.md)).
   | 13 | `UNMARKED`: the cold path's marker write failed readback |
   | 12 | `ONCE`: the cold path ran because `GP2` held `0xb0070c02` |
   | 11 | `REQUESTED`: the latest entry found `0x5aa5a55a` (set only with bit 14) |
-  | 10–8 | Refused watchdog step (`3` or `6`, or `0`) |
+  | 10–8 | Trial slot A or B on a cold path (`4` or `5`), refused watchdog step (`3` or `6`), otherwise zero |
   | 7–0 | WDT0 mode byte read at gate entry |
 
   Stage 2 consumes a cold record (`COLD` set, `WARM`, `UNMARKED`, and refused
