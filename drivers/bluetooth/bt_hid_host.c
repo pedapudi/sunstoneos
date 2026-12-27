@@ -257,12 +257,15 @@ int bt_hid_host_pump(struct bt_hid_host *h)
             if (p->serial != h->output ||
                 (p->state != BT_L2CAP_COMPLETED && p->state != BT_L2CAP_FAILED))
                 continue;
-            /* A report that the end of its channel cut short is lost with the channel. */
+            /* L2CAP cancels reports as soon as disconnect begins. The
+             * owner still needs the result after we release the packet. */
             const struct bt_l2cap_channel *c = channel(h, h->interrupt);
-            const int complete = p->state == BT_L2CAP_COMPLETED || (c && c->state == BT_L2CAP_CLOSED);
+            h->output_failed = p->state == BT_L2CAP_FAILED;
             if (bt_l2cap_release_result(h->l2cap, h->output) != 1) return fault(h);
             h->output = 0;
-            return complete ? 1 : fault(h);
+            if (h->output_failed && (!c || (c->state != BT_L2CAP_CLOSED && c->state != BT_L2CAP_DISCONNECTING)))
+                return fault(h);
+            return 1;
         }
     }
 

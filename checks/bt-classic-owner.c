@@ -285,11 +285,56 @@ int bt_rfcomm_release_result(struct bt_rfcomm *q, uint64_t serial)
     return -1;
 }
 
-static void audio_event(enum ss_classic_event_type type, unsigned status)
+static void expect_event(enum ss_classic_event_type type, unsigned status)
 {
     const struct ss_classic_event *e = ss_classic_event();
     assert(e && e->type == type && e->status == status);
     assert(ss_classic_event_release(e) == 1);
+}
+
+/* The keyboard closes its interrupt channel before or after L2CAP takes
+ * the LED report. The ACL stays up while HID retires both channels. */
+static void hid_disconnect(int submitted)
+{
+    struct bt_l2cap_channel channels[2] = {
+        {.generation = 1, .link = classic.link, .state = BT_L2CAP_OPEN},
+        {.generation = 2, .link = classic.link, .state = BT_L2CAP_OPEN, .remote_mtu = 48},
+    };
+    struct bt_l2cap_link lower = {.assembling = BT_L2CAP_PDUS};
+    struct bt_l2cap *l = &classic.l2cap;
+    *l = (struct bt_l2cap){.state = BT_L2CAP_ACTIVE, .acl = &classic.acl, .links = &lower, .channels = channels,
+                           .channel_count = 2, .next_serial = 1, .timeout_us = CLASSIC_RTX_US};
+    controller.transport.now = 100;
+    page.state = BT_ACL_CONNECTED;
+    classic.profile = SS_CLASSIC_HID;
+    classic.state = ACTIVE;
+    classic.hid = (struct bt_hid_host){.acl = classic.link, .l2cap = l, .control = 1, .interrupt = 2,
+                                       .state = BT_HID_HOST_OPENING, .publish = hid_event};
+    assert(bt_hid_host_pump(&classic.hid) == 1);
+    expect_event(SS_CLASSIC_CONNECTED, 0);
+    const uint8_t leds = 2;
+    assert(ss_classic_send(&leds, 1, 1000) == 1 && send_output() == 1);
+    l->tx[0].state = BT_L2CAP_COMPLETED;
+    assert(bt_hid_host_pump(&classic.hid) == 1 && send_output() == 1);
+    expect_event(SS_CLASSIC_TRANSMITTED, 0);
+
+    assert(ss_classic_send(&leds, 1, 1000) == 1);
+    if (submitted) {
+        assert(send_output() == 1 && l->tx[0].state == BT_L2CAP_TRANSMITTING);
+        l->tx[0].state = BT_L2CAP_FAILED;
+    }
+    channels[1].state = BT_L2CAP_CLOSED;
+    channels[1].completion = BT_L2CAP_CONFIRMED;
+    assert(bt_hid_host_pump(&classic.hid) == 1);
+    assert(send_output() == 1 && !ss_classic_tx_mtu() && !atomic_load(&classic.output_pending));
+    expect_event(SS_CLASSIC_TRANSMITTED, 1);
+    assert(ss_classic_send(&leds, 1, 1000) == -1);
+    channels[0].state = BT_L2CAP_CLOSED;
+    channels[0].completion = BT_L2CAP_CONFIRMED;
+    while (bt_hid_host_pump(&classic.hid) == 1) {}
+    assert(classic.hid.state == BT_HID_HOST_CLOSED && !ss_classic_event() && l->state == BT_L2CAP_ACTIVE);
+    classic.hid = (struct bt_hid_host){0};
+    *l = (struct bt_l2cap){0};
 }
 
 enum audio_case { SOURCE_CLOSE, SINK_REOPEN, SOURCE_LOWER_ERROR };
@@ -320,8 +365,8 @@ static void a2dp_stream(enum audio_case scenario)
     else audio.sink = &stream;
     audio.sdp = (struct bt_sdp_server){.initialized = 1, .l2cap = l};
     assert(os_classic_audio_pump() == 1);
-    audio_event(SS_CLASSIC_CONNECTED, 0);
-    audio_event(SS_CLASSIC_AUDIO_CONFIG, source ? 35 : 0);
+    expect_event(SS_CLASSIC_CONNECTED, 0);
+    expect_event(SS_CLASSIC_AUDIO_CONFIG, source ? 35 : 0);
 
     /* Two 18-byte SBC frames at 48 kHz exceed the peer's 35-byte payload. */
     const uint8_t frames[36] = {0x9c, 0xf1, 5, [18] = 0x9c, 0xf1, 5};
@@ -334,7 +379,7 @@ static void a2dp_stream(enum audio_case scenario)
     if (source) {
         assert(ss_classic_tx_mtu() == 35 && ss_classic_send(frames, sizeof(frames), 1000) == -1);
         assert(ss_classic_send(frames, 17, 1000) == 1 && send_output() == 1);
-        audio_event(SS_CLASSIC_TRANSMITTED, 1);
+        expect_event(SS_CLASSIC_TRANSMITTED, 1);
         assert(ss_classic_send(frames, 18, 1000) == 1 && send_output() == 1);
         assert(l->tx[0].channel == stream.media && l->tx[0].state == BT_L2CAP_TRANSMITTING);
         assert(ss_classic_send(frames, 18, 1000) == 1 && !send_output());
@@ -349,8 +394,8 @@ static void a2dp_stream(enum audio_case scenario)
     assert(!os_classic_audio_pump() && !stream.media && !os_classic_audio_disconnected());
     if (source) {
         assert(send_output() == 1 && !atomic_load(&classic.output_pending));
-        audio_event(SS_CLASSIC_TRANSMITTED, 1);
-        audio_event(SS_CLASSIC_TRANSMITTED, 1);
+        expect_event(SS_CLASSIC_TRANSMITTED, 1);
+        expect_event(SS_CLASSIC_TRANSMITTED, 1);
     } else {
         /* The next stream starts at 44.1 kHz with data already waiting. */
         channels[1] = channels[0];
@@ -362,8 +407,8 @@ static void a2dp_stream(enum audio_case scenario)
         assert(os_classic_audio_pump() == 1);
         const struct ss_classic_event *e = ss_classic_event();
         assert(e && e->length == 4 && !memcmp(e->data, stream.configuration, 4));
-        audio_event(SS_CLASSIC_AUDIO_CONFIG, 0);
-        audio_event(SS_CLASSIC_AUDIO_DATA, 0);
+        expect_event(SS_CLASSIC_AUDIO_CONFIG, 0);
+        expect_event(SS_CLASSIC_AUDIO_DATA, 0);
 
         /* The next peer reuses the callbacks but has no SDP or stream state. */
         struct bt_sdp_server_session session = {0};
@@ -701,11 +746,13 @@ int main(void)
     assert(profile_security() == 1);
     assert(psm(NULL, classic.link, BT_HID_CONTROL_PSM, 1) == -1);
     profile_cancellation();
+    controller.transport.binding.uart = &uart;
+    hid_disconnect(0);
+    hid_disconnect(1);
     struct ss_bluetooth_classic audio_profiles = ss_bluetooth_classic;
     audio_profiles.profiles = SS_CLASSIC_A2DP_SOURCE | SS_CLASSIC_A2DP_SINK;
     audio_profiles.channels = 3;
     os_classic_declaration = &audio_profiles;
-    controller.transport.binding.uart = &uart;
     a2dp_stream(SOURCE_CLOSE);
     a2dp_stream(SINK_REOPEN);
     a2dp_stream(SOURCE_LOWER_ERROR);

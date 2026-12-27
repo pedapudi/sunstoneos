@@ -24,7 +24,7 @@ struct bt_hid_host {
     int (*publish)(void *, enum bt_hid_host_event, const uint8_t *, size_t);
     void *context;
     enum bt_hid_host_state state;
-    unsigned incoming, unplugged;
+    unsigned incoming, unplugged, output_failed;
 };
 
 /* The report descriptor view remains borrowed until the SDP client is released.

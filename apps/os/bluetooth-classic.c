@@ -26,6 +26,7 @@ enum state { INITIAL, INQUIRING, SECURE_SETUP, CONNECTING, DISCOVERING,
              OPENING, ACTIVE, CLOSING, DISCONNECTING, RECOVERING, WAITING, RELEASING, TERMINAL };
 /* The request word identifies the operation, the close flag, and its generation. */
 enum { NO_REQUEST, CONNECT_REQUEST, DISCOVER_REQUEST };
+enum { OUTPUT_QUEUED = 1, HID_SUBMITTED };
 #define REQUEST_KIND_MASK UINT64_C(3)
 #define REQUEST_CLOSING UINT64_C(4)
 #define REQUEST_GENERATION_STEP UINT64_C(8)
@@ -89,7 +90,7 @@ static struct {
     struct ss_classic_peer peer;
     unsigned profile, restore_only, discovering;
     size_t bonds, output_bytes;
-    uint64_t deadline, operation_by, link, tx_serial, output_by, progress;
+    uint64_t deadline, operation_by, link, output_by, progress;
     /* The resident gateway: the application's per-attempt time, the bound of
      * a non-final teardown, the next page, the attempt count since the last
      * connection, whether this connection came from the peer, whether the
@@ -907,24 +908,14 @@ static int profiles(void)
         return r < 0 ? link_fault(SS_CLASSIC_PROTOCOL_ERROR) : r;
     }
     if (classic.hid.state != BT_HID_HOST_OFF && classic.hid.state != BT_HID_HOST_CLOSED) {
-        const uint64_t output = classic.hid.output;
         int r = bt_hid_host_pump(&classic.hid);
         if (r < 0) return link_fault(SS_CLASSIC_PROTOCOL_ERROR);
         if (r) ++classic.progress;
-        if (output && !classic.hid.output) classic.tx_serial = output;
     }
     if (classic.hid.state == BT_HID_HOST_OPEN) classic.connected = 1;
     if (classic.state == OPENING && classic.hid.state == BT_HID_HOST_CLOSED) {
         close_connecting(classic.acl.hci->transport.now, SS_CLASSIC_PROFILE_REFUSED);
         return 1;
-    }
-    if (classic.profile == SS_CLASSIC_HID && classic.tx_serial) {
-        int r = classic.state >= CLOSING ? 1 : enqueue(SS_CLASSIC_TRANSMITTED, 0, 0, NULL, 0);
-        if (r < 0) return -1;
-        if (r == 1) {
-            classic.tx_serial = 0;
-            atomic_store_explicit(&classic.output_pending, 0, memory_order_release);
-        }
     }
     struct bt_rfcomm *serial_link = &classic.serial;
     int result = 0;
@@ -939,11 +930,18 @@ static int profiles(void)
 
 static int send_output(void)
 {
-    if (atomic_load_explicit(&classic.output_pending, memory_order_acquire) != 1)
-        return 0;
+    /* HID can lose either channel while the ACL stays up. Stop admission
+     * and fail any queued report. A submitted report waits for its
+     * own L2CAP result even if the channel closes in the meantime. */
+    const int hid_closing = classic.profile == SS_CLASSIC_HID &&
+        (classic.hid.state != BT_HID_HOST_OPEN || classic.hid.unplugged || classic.hid.output_failed);
+    if (hid_closing) os_classic_set_tx_mtu(0);
+    const unsigned pending = atomic_load_explicit(&classic.output_pending, memory_order_acquire);
+    if (!pending || (pending == HID_SUBMITTED && classic.hid.output)) return 0;
     uint8_t *p = os_classic_declaration->output_storage;
-    if (classic.output_by <= classic.acl.hci->transport.now) {
-        int r = enqueue(SS_CLASSIC_TRANSMITTED, 1, 0, NULL, 0);
+    if (pending == HID_SUBMITTED || hid_closing || classic.output_by <= classic.acl.hci->transport.now) {
+        const unsigned failed = pending != HID_SUBMITTED || classic.hid.output_failed;
+        int r = enqueue(SS_CLASSIC_TRANSMITTED, failed, 0, NULL, 0);
         if (r == 1) atomic_store_explicit(&classic.output_pending, 0, memory_order_release);
         return r;
     }
@@ -975,7 +973,7 @@ static int send_output(void)
     }
     const int r = bt_hid_host_output(&classic.hid, p + 1, classic.output_bytes, p,
                                      (size_t)os_classic_declaration->payload_bytes + 1, classic.output_by);
-    if (r == 1) atomic_store_explicit(&classic.output_pending, 2, memory_order_release);
+    if (r == 1) atomic_store_explicit(&classic.output_pending, HID_SUBMITTED, memory_order_release);
     return r;
 }
 
@@ -1145,7 +1143,7 @@ static int retire_link(void)
     classic.detached = 0;
     classic.auth_started = classic.unsecured = classic.encrypted = classic.bonded = classic.connected = 0;
     classic.incoming = classic.announced = 0;
-    classic.tx_serial = classic.teardown_by = 0;
+    classic.teardown_by = 0;
     classic.hid = (struct bt_hid_host){0};
     atomic_store_explicit(&classic.output_pending, 0, memory_order_release);
     return 1;
@@ -1707,7 +1705,7 @@ uint64_t os_classic_deadline(uint64_t until)
         until = earlier(until, classic.acl.diag.event_deadline);
 #endif
     /* Only an active connection sends; one that has just ended drops the request when it is released. */
-    if (classic.state == ACTIVE && atomic_load_explicit(&classic.output_pending, memory_order_acquire) == 1)
+    if (classic.state == ACTIVE && atomic_load_explicit(&classic.output_pending, memory_order_acquire) == OUTPUT_QUEUED)
         until = earlier(until, classic.output_by);
     return until;
 }
@@ -1906,7 +1904,7 @@ int ss_classic_send(const void *data, size_t length, uint64_t timeout)
     const size_t headroom = classic.profile == SS_CLASSIC_A2DP_SOURCE ? SS_CLASSIC_AUDIO_HEADER :
                             classic.profile & AUDIO_PROFILES ? 0u : 1u;
     memmove(os_classic_declaration->output_storage + headroom, data, length);
-    atomic_store_explicit(&classic.output_pending, 1, memory_order_release);
+    atomic_store_explicit(&classic.output_pending, OUTPUT_QUEUED, memory_order_release);
     os_classic_notify();
     return 1;
 }

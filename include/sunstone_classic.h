@@ -296,9 +296,11 @@ int ss_classic_event_release(const struct ss_classic_event *);
  * (for SPP, the negotiated RFCOMM N1 frame size), or 0 when inactive. */
 size_t ss_classic_tx_mtu(void);
 
-/* For HID, send a report-protocol output report. For SPP, send one RFCOMM data
- * frame up to ss_classic_tx_mtu() bytes. For an A2DP source, send whole SBC
- * frames after SS_CLASSIC_AUDIO_CONFIG, within the payload limit in its
+/* For HID, send a report-protocol output report. A nonzero TRANSMITTED
+ * status marks a report cancelled by channel closure or timeout.
+ * For SPP, send one RFCOMM data frame up to ss_classic_tx_mtu() bytes.
+ * For an A2DP source, send whole SBC frames after SS_CLASSIC_AUDIO_CONFIG,
+ * within the payload limit in its
  * status. A nonzero TRANSMITTED status reports a failed A2DP send.
  * For AVRCP, send the operation byte and the
  * released flag. For HFP with voice recognition, send one byte: 1 starts it
