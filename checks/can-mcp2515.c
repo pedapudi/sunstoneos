@@ -11,15 +11,10 @@ static uint64_t us, send_delay;
 
 uint64_t ss_counter_ticks(void) { return 24 * us; }
 int ss_sleep_until(uint64_t t) { us = t; return 1; }
-int ss_spi_info(unsigned p, struct ss_spi_info *i)
+int ss_spi_claim(unsigned p, const struct ss_spi_config *c)
 {
-    assert(p == 3);
-    i->rate_hz = spi;
-    return 1;
-}
-int ss_spi_open(unsigned p, const struct ss_spi_config *c)
-{
-    assert(!spi && p == 3 && !c->mode && c->cs == 1 && !c->flags && c->max_hz <= 10000000);
+    assert(p == 3 && !c->mode && c->cs == 1 && !c->flags && c->max_hz <= 10000000);
+    if (spi) return -1;
     return spi = 1;
 }
 int ss_spi_close(unsigned p) { assert(spi && p == 3); spi = 0; return 1; }
@@ -110,6 +105,7 @@ int main(void)
     assert(ss_mcp2515_open(&c, 16000000, 1, 36) == -1 && !spi && !pin);
     c.data_bitrate = 0;
     assert(ss_mcp2515_open(&c, 16000000, 1, 36) == 1);
+    assert(ss_mcp2515_open(&c, 16000000, 1, 0) == -1 && spi && pin);
     assert(reg[15] == 8 && reg[0x60] == 4 && reg[5] == 8 && reg[17] == 8);
     assert(!memcmp(reg + 0x20, (uint8_t[8]){0}, 8));
     assert(!memcmp(reg + 0x28, (uint8_t[]){2,0xad,0}, 3));

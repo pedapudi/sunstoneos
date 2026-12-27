@@ -51,7 +51,8 @@ struct port {
     struct gicv3_spi gic;
     struct a733_clock_token clock;
     struct a733_pin_lease_banked pins;
-    unsigned open, cs;
+    unsigned open;
+    TaskHandle_t claimant;
     uint32_t interrupts, transfers, fault, fault_detail;
     atomic_uint active, ended;
 };
@@ -136,21 +137,23 @@ static int bring_up(struct port *p,const struct a733_spi_format *format)
 }
 static int ended(void *c){return (int)atomic_load_explicit(&((struct port *)c)->ended,memory_order_acquire);}
 
-struct open_args { unsigned port; const struct ss_spi_config *config; };
+struct open_args {
+    struct a733_spi_format format;
+    struct a733_spi_plan plan;
+    TaskHandle_t claimant;
+};
 static int open_op(void *a)
 {
     const struct open_args *o=a;
-    struct port *p=&ports[o->port];
-    const struct ss_spi_config *c=o->config;
+    const unsigned port=o->format.port;
+    struct port *p=&ports[port];
+    if(p->claimant||(o->claimant&&p->open))return -1;
     if(p->clock.id&&(!p->open||!stop(p)))return -1;
     const struct sunstone_spi_route *r=p->route;
-    if(c->cs>1||r->cs_pin[c->cs]==UINT8_MAX||c->mode>3||(c->flags&~(SS_SPI_LSB_FIRST|SS_SPI_CS_ACTIVE_HIGH)))return -1;
-    const struct a733_spi_format format={.port=o->port,.cs=c->cs,.mode=c->mode,.lsb_first=(c->flags&SS_SPI_LSB_FIRST)!=0,
-        .active_high=(c->flags&SS_SPI_CS_ACTIVE_HIGH)!=0,.max_hz=c->max_hz,.setup_us=c->setup_us,.hold_us=c->hold_us};
-    if(a733_spi_plan(o->port,c->max_hz,&p->plan))return -1;
+    p->plan=o->plan;
     /* Source 0 of the module clock is the 24 MHz system clock, the normalized PLL_REF. */
     if(!a733_clock_ref24_valid(os_owner_rd(0x07090160),os_owner_rd(CCU))){note(p,F_SOURCE,os_owner_rd(CCU));return -1;}
-    if(!os_owner_clock(OWNER_BASE+o->port,A733_CLOCK_OSC|A733_CLOCK_REF|A733_CLOCK_FABRIC,A733_CLOCK_SPI0<<o->port,&p->clock)){
+    if(!os_owner_clock(OWNER_BASE+port,A733_CLOCK_OSC|A733_CLOCK_REF|A733_CLOCK_FABRIC,A733_CLOCK_SPI0<<port,&p->clock)){
         note(p,F_CLOCK,0);return -1;}
     p->gic=(struct gicv3_spi){UINT32_C(0x03400000),p->plan.intid};
     /* From whatever boot left: interrupt off, reset asserted with the gate closed; then the clock word, the reset
@@ -161,32 +164,32 @@ static int open_op(void *a)
     os_owner_sleep_us(10); /* the hold of the pinned CCU reset code (ccu_reset.c), as for the UARTs */
     if(!os_owner_update(p->plan.reset,BGR_RESET,BGR_RESET)||!os_owner_update(p->plan.reset,BGR_GATE,BGR_GATE)){
         note(p,F_RESET,os_owner_rd(p->plan.reset));(void)stop(p);return -1;}
-    if(!bring_up(p,&format)){note(p,F_BEGIN,p->spi.state);(void)stop(p);return -1;}
+    if(!bring_up(p,&o->format)){note(p,F_BEGIN,p->spi.state);(void)stop(p);return -1;}
     os_owner_wr(p->plan.base+FCR,FIFO_HALF);
     /* The pins last, once the controller drives its idle levels. Drive level 1 is the pads' reset value, which the vendor
      * device tree keeps for SPI3 (manual 18.14.6.59, PE_DRV0 default 0x11111111). */
-    const uint8_t pins[4]={r->clock_pin,r->mosi_pin,r->miso_pin,r->cs_pin[c->cs]};
+    const uint8_t pins[4]={r->clock_pin,r->mosi_pin,r->miso_pin,r->cs_pin[o->format.cs]};
     struct a733_pin_request_banked requests[4];
     for(unsigned i=0;i<4;++i)
         requests[i]=(struct a733_pin_request_banked){.bank=r->bank,.pin=pins[i],.desired={.function=r->function,.pull=0,.drive=1}};
     int retained;
-    if(!os_owner_pins(OWNER_BASE+o->port,requests,4,&p->pins,&retained)){
+    if(!os_owner_pins(OWNER_BASE+port,requests,4,&p->pins,&retained)){
         note(p,F_PINS,(uint32_t)retained);
         if(retained)os_owner_fault(&owner,p->fault,p->fault_detail);
         else (void)stop(p);
         return -1;
     }
     if(!os_owner_gic_enable(&p->gic)){note(p,F_GIC,1);(void)stop(p);return -1;}
-    p->cs=c->cs;p->open=1;
+    p->claimant=o->claimant;p->open=1;
     return 1;
 }
 
-struct transfer_args { unsigned port; struct a733_spi_transfer t; uint32_t timeout_us; uint64_t start_before_us; };
+struct transfer_args { unsigned port; struct a733_spi_transfer t; uint32_t timeout_us; uint64_t start_before_us; TaskHandle_t task; };
 static int transfer_op(void *a)
 {
     struct transfer_args *x=a;
     struct port *p=&ports[x->port];
-    if(!p->open)return -1;
+    if(!p->open||(p->claimant&&p->claimant!=x->task))return -1;
     const uint64_t start=os_owner_now_us();
     if(start>=x->start_before_us)return SS_SPI_EXPIRED;
     const uint64_t until=start+x->timeout_us;
@@ -222,9 +225,14 @@ static int transfer_op(void *a)
     (void)stop(p);
     return -1;
 }
-static int close_op(void *a)
+struct close_args { unsigned port; TaskHandle_t task; };
+static int close_op(const struct close_args *a)
 {
-    struct port *p=&ports[*(const unsigned *)a];
+    struct port *p=&ports[a->port];
+    if(p->claimant&&p->claimant!=a->task)return -1;
+    /* A transfer fault can stop the controller before its client closes.
+     * Keep the claim until here so that close cannot stop a later user. */
+    p->claimant=NULL;
     if(!p->open)return p->clock.id?-1:1;
     if(a733_spi_close(&p->spi,os_owner_now_us()+1000)!=A733_SPI_CLOSED)note(p,F_CLOSE,p->spi.state);
     return stop(p)?1:-1;
@@ -232,7 +240,7 @@ static int close_op(void *a)
 static int close_all(void)
 {
     int ok=1;
-    for(unsigned i=0;i<PORTS;++i)if(ports[i].clock.id&&close_op(&i)!=1)ok=-1;
+    for(unsigned i=0;i<PORTS;++i)if(ports[i].clock.id&&close_op(&(struct close_args){i,ports[i].claimant})!=1)ok=-1;
     return ok;
 }
 
@@ -279,14 +287,25 @@ int os_spi_start(void)
 
 /* --- application calls ---------------------------------------------------------------------------------------------- */
 static struct port *routed(unsigned port){return port<PORTS&&ports[port].route?&ports[port]:NULL;}
-int ss_spi_open(unsigned port,const struct ss_spi_config *config)
+static int spi_open(unsigned port,const struct ss_spi_config *config,TaskHandle_t claimant)
 {
-    if(!routed(port)||!config)return -1;
-    struct open_args a={port,config};
+    const struct port *p=routed(port);
+    if(!p||!config)return -1;
+    const struct ss_spi_config c=*config;
+    if(c.cs>1||p->route->cs_pin[c.cs]==UINT8_MAX||c.mode>3||(c.flags&~(SS_SPI_LSB_FIRST|SS_SPI_CS_ACTIVE_HIGH)))return -1;
+    struct open_args a={.claimant=claimant,.format={.port=port,.cs=c.cs,.mode=c.mode,
+        .lsb_first=(c.flags&SS_SPI_LSB_FIRST)!=0,.active_high=(c.flags&SS_SPI_CS_ACTIVE_HIGH)!=0,
+        .max_hz=c.max_hz,.setup_us=c.setup_us,.hold_us=c.hold_us}};
+    if(a733_spi_plan(port,c.max_hz,&a.plan))return -1;
     /* The engine's two resets are taken to clear within 64 module clocks each (bring_up). */
-    struct a733_spi_plan plan;
-    const uint64_t resets=a733_spi_plan(port,config->max_hz,&plan)?0:2u*64u*plan.divisor/24u;
+    const uint64_t resets=2u*64u*a.plan.divisor/24u;
     return os_owner_open_for(&owner,CALL_OPEN,&a,resets);
+}
+int ss_spi_open(unsigned port,const struct ss_spi_config *config){return spi_open(port,config,NULL);}
+int ss_spi_claim(unsigned port,const struct ss_spi_config *config)
+{
+    const TaskHandle_t task=xTaskGetCurrentTaskHandle();
+    return task?spi_open(port,config,task):-1;
 }
 int ss_spi_transfer(unsigned port,const uint8_t *tx,uint32_t tx_bytes,uint8_t *rx,uint32_t rx_bytes,uint32_t flags,
     uint32_t timeout_us)
@@ -300,7 +319,8 @@ int ss_spi_transfer_until(unsigned port,const uint8_t *tx,uint32_t tx_bytes,uint
     enum a733_spi_transfer_kind kind;
     if(flags&SS_SPI_DUPLEX){if(tx_bytes!=rx_bytes)return -1;kind=A733_SPI_FULL_DUPLEX;}
     else kind=!rx_bytes?A733_SPI_WRITE:!tx_bytes?A733_SPI_READ:A733_SPI_WRITE_READ;
-    struct transfer_args a={port,{.kind=kind,.tx=tx,.rx=rx,.tx_bytes=tx_bytes,.rx_bytes=rx_bytes},timeout_us,start_before_us};
+    struct transfer_args a={port,{.kind=kind,.tx=tx,.rx=rx,.tx_bytes=tx_bytes,.rx_bytes=rx_bytes},timeout_us,start_before_us,
+        xTaskGetCurrentTaskHandle()};
     return os_owner_call_for(&owner,CALL_TRANSFER,&a,timeout_us);
 }
 int ss_spi_info(unsigned port,struct ss_spi_info *info)
@@ -314,5 +334,6 @@ int ss_spi_info(unsigned port,struct ss_spi_info *info)
 int ss_spi_close(unsigned port)
 {
     if(!routed(port))return -1;
-    return os_owner_call(&owner,CALL_CLOSE,&port);
+    struct close_args a={port,xTaskGetCurrentTaskHandle()};
+    return os_owner_call(&owner,CALL_CLOSE,&a);
 }

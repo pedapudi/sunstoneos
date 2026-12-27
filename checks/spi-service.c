@@ -19,7 +19,8 @@ static void a733_mmio_write8(uintptr_t,uint8_t);
 #include "../apps/os/spi.c"
 
 void platform_panic(const char *file,unsigned line){fprintf(stderr,"panic %s:%u\n",file,line);abort();}
-TaskHandle_t xTaskGetCurrentTaskHandle(void){return (void *)1;}
+static TaskHandle_t caller=(void *)1;
+TaskHandle_t xTaskGetCurrentTaskHandle(void){return caller;}
 int sunstone_deadline_register(void){return 1;}
 void *os_guarded_task_stack(uint32_t words){(void)words;static StackType_t stack[4096];return stack;}
 TaskHandle_t os_task_create_static_affinity_set(const void *space,TaskFunction_t entry,const char *name,uint32_t words,
@@ -52,7 +53,7 @@ static int gic_enabled, clock_held, pins_held, stall_at=-1, overflows;
 /* The soft reset stays set for a microsecond of model time, and every owner sleep wakes wake_us late: 900 us, just under
  * the one-tick wait behind an equal-priority owner that the bring-up bound allows for each wake. */
 static uint64_t srst_clear_at, wake_us=900;
-static unsigned irqs;
+static unsigned irqs,accesses;
 static void reset_controller(void){gcr=0;tcr=0;ier=0;isr=0x32;fcr=0x00400001;mbc=mtc=bcc=0;txn=rxn=0;moved=0;}
 static void level(void)
 {
@@ -62,6 +63,7 @@ static void level(void)
 static int live(void){return (bgr&BGR_RESET)&&(bgr&BGR_GATE);}
 uint32_t os_owner_rd(uintptr_t a)
 {
+    ++accesses;
     if(a==CCU)return UINT32_C(0xf8636300);           /* PLL_REF N = M = 100: 24 MHz from the 24 MHz DCXO */
     if(a==0x07090160)return UINT32_C(0x10000002);    /* DCXO enabled and stable, 24 MHz */
     if(a==CLK)return clk;
@@ -81,6 +83,7 @@ uint32_t os_owner_rd(uintptr_t a)
 }
 void os_owner_wr(uintptr_t a,uint32_t v)
 {
+    ++accesses;
     assert(live()&&a>=BASE&&a<BASE+0x1000);
     switch(a-BASE){
     case GCR:gcr=v;if(v&0x80000000u){txn=rxn=0;srst_clear_at=now_us+1u;}break;
@@ -108,6 +111,7 @@ static void a733_mmio_write8(uintptr_t a,uint8_t v)
 }
 int os_owner_update(uintptr_t a,uint32_t mask,uint32_t value)
 {
+    ++accesses;
     if(a==CLK){if(failure==CLOCK_SETUP)return 0;clk=(clk&~mask)|(value&mask);return 1;}
     assert(a==RST&&!gic_enabled);
     if(failure==RESET)return 0;
@@ -189,7 +193,7 @@ int main(void)
     const struct ss_spi_config config={.max_hz=1000000,.mode=0,.cs=0};
     /* An open that is refused does not make the service ready. */
     const struct ss_spi_config no_chip={.max_hz=1000000,.cs=2};
-    assert(ss_spi_open(3,&no_chip)==-1&&owner_starts&&!readied);
+    assert(ss_spi_open(3,&no_chip)==-1&&!owner_starts&&!readied);
     assert(ss_spi_open(3,&config)==1&&owner_starts&&clock_held&&pins_held&&gic_enabled);
     /* The open adds the engine's two resets at this rate (24 module clocks per bit), and a transfer its own timeout. */
     assert(last_extra==2u*64u*ports[3].plan.divisor/24u);
@@ -227,11 +231,14 @@ int main(void)
     /* Refusals without I/O: no route, unequal duplex lengths, no bytes, a chip select the route lacks. */
     assert(ss_spi_transfer(2,tx,1,rx,1,SS_SPI_DUPLEX,1000)==-1&&ss_spi_transfer(3,tx,2,rx,1,SS_SPI_DUPLEX,1000)==-1);
     assert(ss_spi_transfer(3,NULL,0,NULL,0,0,1000)==-1);
-    const struct ss_spi_config bad={.max_hz=1000000,.cs=2};
-    assert(ss_spi_open(3,&bad)==-1);
+    assert(ss_spi_open(3,&config)==1);
+    const unsigned before=accesses;
+    assert(ss_spi_open(3,&no_chip)==-1&&ss_spi_open(3,&(struct ss_spi_config){.max_hz=24000})==-1);
+    assert(ss_spi_claim(3,&can)==-1&&accesses==before&&clock_held&&pins_held);
+    assert(ss_spi_transfer(3,tx,1,rx,1,SS_SPI_DUPLEX,1000000)==1&&rx[0]==tx[0]);
+    assert(ss_spi_info(3,&info)==1&&info.rate_hz==1000000);
     /* A transfer that stalls: at its bound the controller is reset and the port closed; a reopen works. */
     stall_at=100;pattern();
-    assert(ss_spi_open(3,&config)==1);
     assert(ss_spi_transfer(3,tx,512,rx,512,SS_SPI_DUPLEX,2000)==-1&&!clock_held&&!pins_held&&!gic_enabled&&!(bgr&BGR_RESET));
     assert(ss_spi_info(3,&info)==1&&info.fault==F_TIMEOUT);
     assert(ss_spi_transfer(3,tx,1,rx,1,SS_SPI_DUPLEX,1000)==-1);
@@ -246,8 +253,21 @@ int main(void)
     /* Close: disabled, reset held with the gate closed, pins and clock returned. */
     assert(ss_spi_close(3)==1&&!clock_held&&!pins_held&&!gic_enabled&&bgr==0);
     assert(ss_spi_close(3)==1);
+    /* The owner dispatches competing requests in order. Only the claimant
+     * can transfer or release the port, even after a controller timeout. */
+    assert(ss_spi_claim(3,&can)==1);
+    caller=(void *)2;
+    const unsigned claimed=accesses;
+    assert(ss_spi_claim(3,&config)==-1&&ss_spi_open(3,&config)==-1);
+    assert(ss_spi_transfer(3,&send,1,NULL,0,0,10000)==-1&&ss_spi_close(3)==-1&&accesses==claimed);
+    caller=(void *)1;
+    assert(ss_spi_transfer(3,&send,1,NULL,0,0,10000)==1);
+    stall_at=0;
+    assert(ss_spi_transfer(3,&send,1,NULL,0,0,10000)==-1&&!clock_held);
+    stall_at=-1;
+    assert(ss_spi_claim(3,&can)==-1&&ss_spi_close(3)==1);
     /* A stop of the OS closes every open port. */
-    assert(ss_spi_open(3,&config)==1&&close_all()==1&&!clock_held&&!pins_held&&!gic_enabled&&bgr==0);
+    assert(ss_spi_claim(3,&config)==1&&close_all()==1&&!clock_held&&!pins_held&&!gic_enabled&&bgr==0);
     /* A partial open and a late interrupt must not touch the gated controller. */
     failure=CLOCK_SETUP;
     assert(ss_spi_open(3,&config)==-1&&!clock_held&&!pins_held&&!bgr&&!faults);
@@ -269,7 +289,7 @@ int main(void)
         assert(faults&&!ier&&gic_enabled==(f==GIC_MASK));
         assert(live()==(f==GIC_MASK||f==RESET||f==RETAIN_PINS));
         failure=NONE;
-        assert(ss_spi_open(3,&config)==-1&&open_op(&(struct open_args){3,&config})==-1);
+        assert(ss_spi_open(3,&config)==-1&&open_op(&(struct open_args){.format.port=3})==-1);
         assert(ss_spi_close(3)==-1&&close_all()==-1);
         assert(clock_held&&pins_held==(f!=RETURN_CLOCK));
     }

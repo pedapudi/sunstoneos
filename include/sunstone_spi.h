@@ -24,9 +24,14 @@ struct ss_spi_config {
     uint32_t setup_us;   /* the peripheral's minimum time from chip select to the first clock, and from the last clock */
     uint32_t hold_us;    /* to chip select release; 0 for none */
 };
-/* Bring the controller up for one peripheral. Opening an open port again reconfigures it. -1 when the board routes no
- * such port or chip select, the rate is below what the divider reaches (24194 Hz) or a pin is held by another class. */
+/* Open or reconfigure an unclaimed port. Invalid settings leave the current
+ * port running. A hardware or pin lease failure during reconfiguration can
+ * leave it closed. The supported rate range is 24194 Hz through 24 MHz. */
 int ss_spi_open(unsigned port, const struct ss_spi_config *config);
+/* Open only if free. Until the calling task closes the port, all opens
+ * and claims fail and only that task can transfer or close. Close even
+ * after a transfer timeout to release the claim. */
+int ss_spi_claim(unsigned port, const struct ss_spi_config *config);
 /* One transaction with chip select held throughout. With rx_bytes == tx_bytes and SS_SPI_DUPLEX, the bytes are
  * exchanged full duplex. Otherwise the tx bytes are sent first and then rx_bytes are clocked in (either may be 0): a
  * command and its response. At most 0xffffff bytes in all. The buffers stay unchanged and valid until the call returns.
