@@ -1,6 +1,6 @@
 # Mimus application acceptance
 
-**Status** — Implemented and board-measured for recorded speech. The [external Mimus application](../mimus.md) defaults to central processing unit (CPU) recognition and optionally builds with neural processing unit (NPU) or graphics processing unit (GPU) assistance. On port 3-1, the [pinned application](../../apps/mimus/source.json) and engine transcribed the same 512-frame recording across eight CPU workers in CPU-only, NPU-assisted, and checked GPU configurations. [Companion builds](../mimus.md#companion-application-measurements) extend physical coverage to a warm 32-clip batch and a vectorized GPU verifier while keeping the OS application pin unchanged.
+**Status** — Implemented and board-measured for recorded speech. The [external Mimus application](../mimus.md) defaults to central processing unit (CPU) recognition and optionally builds with neural processing unit (NPU) or graphics processing unit (GPU) assistance. On port 3-1, earlier builds transcribed the same 512-frame recording across eight CPU workers in CPU-only, NPU-assisted, and checked GPU configurations. [Companion builds](../mimus.md#companion-application-measurements) also ran a warm 32-clip batch and a vectorized GPU verifier. The [current pin](../../apps/mimus/source.json) combines these changes and still needs a board run.
 
 ## Recorded speech on the board
 
@@ -47,7 +47,7 @@ Against the 551 reference words in the development manifest (lowercased and spli
 
 Because the GPU path recomputes every device sum on the CPU to check numerical parity before returning results to the engine, verification and queue wait dominate its runtime. On the same 512-frame input with eight workers, Mimus `9f2c6df58` (vectorized Arm NEON verification) spent 656.125 ms checking GPU sums and 1,529.296 ms waiting on the queue, finishing recognition in 2,662.676 ms (0.13014×). All 109,552 rows from 336 jobs passed verification with zero fallback rows, and text and both checksums matched the CPU reference. CPU-only recognition remains faster. See [scalar timing control](../evidence/mimus.jsonl) `1797953158711389553-1f283838` and [NEON verification](../evidence/mimus.jsonl) `1797953739886818932-393459e1`.
 
-On 3-1 the [command reuse run](../evidence/mimus.jsonl) `1798320770314645159-595cc68f` completed 336 GPU jobs on the same recording. The text and checksums matched. The pinned application omits the fallback count, so this run cannot establish how many rows the GPU supplied.
+On 3-1 the [command reuse run](../evidence/mimus.jsonl) `1798320770314645159-595cc68f` completed 336 GPU jobs on the same recording. The text and checksums matched. That build omitted the fallback count, so this run cannot establish how many rows the GPU supplied.
 
 ### Repeated input
 

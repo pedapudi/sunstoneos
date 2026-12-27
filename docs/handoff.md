@@ -239,7 +239,7 @@ passed all of them. Host models check software behavior. Only the
 | [PCIe and NVMe](status/pcie.md) | 3-3 passed the supply check, locked the PHY and closed cleanly after a link timeout. Host tests verify lease retention after a failed stop | Link training with an endpoint, NVMe transfers and containment on failure |
 | [Security](status/security.md) | Trusted EL1 application, stack guards, identity and bring-up entropy | Crypto Engine ownership and known answers, production entropy qualification |
 | [Applications](status/application.md) and [QEMU boot](status/qemu-os-boot.md) | Integrated images, bench execution and modeled startup | Check the intended image, boot path and resources on the board |
-| [Mimus](status/mimus.md) and [CPU corpus](status/mimus-cpu.md) | On a separate application branch, 260.504 s of speech took 6.456 s on CPU and 3.417 s with the NPU. All CPU and 27 of 32 NPU transcripts matched. Checked GPU recognition took 2.663 s on the 20.46 s clip. | The SDK reproduced all five differences. Input rounding alone preserved the CPU transcripts. Localize the encoder differences and improve GPU throughput. Qualify live end-of-speech latency |
+| [Mimus](status/mimus.md) and [CPU corpus](status/mimus-cpu.md) | In the measured builds, 260.504 s of speech took 6.456 s on CPU and 3.417 s with the NPU. All CPU and 27 of 32 NPU transcripts matched. Checked GPU recognition took 2.663 s on the 20.46 s clip. | The SDK reproduced all five differences. Input rounding alone preserved the CPU transcripts. Localize the encoder differences and improve GPU throughput. Qualify live end-of-speech latency |
 
 ## Decisions for the owner
 

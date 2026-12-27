@@ -6,7 +6,7 @@ Pass `-DSUNSTONE_A733_OS=ON -DSUNSTONE_APPLICATION=mimus` to build `sunstone-a73
 
 ## Engine and model
 
-[The optional source record](../apps/mimus/source.json) selects a published revision of `port/sunstoneos`. The keyboard reader wakes on either a Bluetooth event or a local command.
+[The optional source record](../apps/mimus/source.json) selects a published revision of `port/sunstoneos`. The keyboard reader wakes on Bluetooth events or local commands. The keyboard and headset share a two-minute pairing window. Selecting headphones by name replaces the saved device only after Hands-Free audio connects.
 
 Inside that checkout, `sunstoneos/apps/mimus/source.json` pins the engine separately. At configure time, CMake verifies that `firmware/` and `host/` match the pinned engine tree with no uncommitted changes. The native application also links cJSON 1.7.19 through `MIMUS_CJSON_DIR`.
 
@@ -28,7 +28,7 @@ Central processing unit (CPU) recognition is the default backend. Two build opti
 
 ### Companion application measurements
 
-The [warm corpus and GPU comparisons](status/mimus.md) use companion Mimus revisions branched from the pinned application.
+The [warm corpus and GPU comparisons](status/mimus.md) were measured on the revisions below. The current pin includes those changes. The [cooperative GPU experiment](https://github.com/pedapudi/mimus/tree/port/sunstoneos-gpu-cooperative) uses a separate shader interface and remains on its own branch.
 
 - **Warm 32-clip corpus (`84f1301cf` and `451983b09`).** Build with `SUNSTONE_MIMUS_CORPUS` and eight workers, and pack all 32 recordings using the `MIMUSC01` header layout described below. Select CPU or NPU once per batch. Compare every clip's recording ID, frame count, feature CRC, and transcript, and match log-probability CRCs against the corresponding backend reference. Sum `TIMING total_us` across clips and report model preparation separately. Revision `451983b09` adds this warm summary to `sunstoneos/tools/corpus-qualification.py`.
 - **Attention query reuse (`c6337f812`).** Keeps each 64-row attention query block resident in its NPU graph slot across key tiles. Compare all 32 log-probability CRCs, saturation counts, and formatted outputs against the prior NPU batch, and score CPU transcript parity separately.
@@ -40,7 +40,7 @@ The external Mimus gate declares recognition and NPU host checks in `sunstoneos/
 
 ## Physical evidence and remaining work
 
-[Application acceptance](status/mimus.md) records the board results and timing boundaries. On port 3-1 with the pinned sources, both eight CPU workers and the NPU-assisted path transcribe the 512-frame recording. The NPU run requires `npu_graphs.region` and `npu_layers.region` alongside `base.mimus`, `overlay.mimus`, and `recording.wav`. Compare `TIMING total_us` and both transcripts, require `verify_crc=1`, and match the log-probability CRC to the selected backend. For this 145-graph pack, also require 772 NPU jobs and 90,112 subsampling values because the transcript alone cannot prove that the NPU executed.
+[Application acceptance](status/mimus.md) records the board results and timing boundaries. On port 3-1, earlier builds with eight CPU workers and with NPU assistance transcribed the 512-frame recording. The NPU run requires `npu_graphs.region` and `npu_layers.region` alongside `base.mimus`, `overlay.mimus`, and `recording.wav`. Compare `TIMING total_us` and both transcripts, require `verify_crc=1`, and match the log-probability CRC to the selected backend. For this 145-graph pack, also require 772 NPU jobs and 90,112 subsampling values because the transcript alone cannot prove that the NPU executed.
 
 ### Reproducing the two-length stress and 1,024-frame board checks
 
