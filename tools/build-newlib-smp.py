@@ -45,9 +45,13 @@ if not patched.exists():
     subprocess.run(["patch", "--batch", "--forward", "--fuzz=0", "-p1", "-i", str(patch)], cwd=staging,
                    stdout=subprocess.DEVNULL, check=True)
     staging.rename(patched)
+# The image identity includes both archives. Keep timestamps and host user
+# IDs out of member headers and the index, including the install-time index.
+# Newlib clears recursive make overrides, so the patch sets ARFLAGS in Makefile.in.
+make = ["make", "RANLIB_FOR_TARGET=aarch64-none-elf-ranlib -D"]
 commands = [[str(patched / "configure"), *options, "--prefix=" + str(prefix)],
-            ["make", "-j", str(args.jobs), "all-target-newlib"],
-            ["make", "install-target-newlib"]]
+            [*make, "-j", str(args.jobs), "all-target-newlib"],
+            [*make, "install-target-newlib"]]
 record = prefix / "build.json"
 if not record.exists():
     with (build / "build.log").open("w") as log:

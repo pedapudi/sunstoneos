@@ -9,3 +9,10 @@
  #endif
      {
        /* used by mprec routines. */
+--- a/newlib/Makefile.in
++++ b/newlib/Makefile.in
+@@ -1062,3 +1062,3 @@
+ LIBRARIES = $(toollib_LIBRARIES)
+-ARFLAGS = cru
++ARFLAGS = rcD
+ AM_V_AR = $(am__v_AR_@AM_V@)
