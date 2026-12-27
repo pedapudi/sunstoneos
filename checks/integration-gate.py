@@ -64,7 +64,7 @@ if '--target' in args and 'help' in args:
 if args[:1] == ['--build'] and pathlib.Path(args[1]).name.startswith(('gate-os-', 'gate-img-')):
     build = pathlib.Path(args[1])
     (build / 'CMakeFiles').mkdir(parents=True, exist_ok=True)
-    for path in ('CMakeCache.txt', 'Makefile', 'CMakeFiles/Makefile.cmake'):
+    for path in ('CMakeCache.txt', 'Makefile', 'CMakeFiles/Makefile.cmake', 'compile_commands.json'):
         (build / path).write_text('configured')
     for target in args[args.index('--target') + 1:args.index('-j')]:
         if target != os.environ.get('GATE_TEST_OMIT'):
@@ -408,6 +408,11 @@ with open(sys.argv[1], 'w') as handle:
             result = self.run_gate('--variant', 'sup', label=label)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual([call[0] for call in self.records()], commands)
+        (self.build('os-sup') / 'compile_commands.json').unlink()
+        result = self.run_gate('--variant', 'sup', label='lost-commands')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.records()[-2][0], 'cfg.sh')
+        self.assertNotIn('--fresh', self.records()[-2])
         (self.build('os-sup') / 'os-image/source-revision.o').unlink()
         result = self.run_gate('--variant', 'sup', label='lost-stamp')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

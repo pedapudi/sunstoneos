@@ -298,10 +298,10 @@ def run_audit(command, timeout, **options):
 
 
 @functools.cache
-def compiler_changes(source, previous, revision):
+def cmake_tracks_changes(source, previous, revision):
     """A normal CMake build follows existing source files, compiler depfiles and CMAKE_CONFIGURE_DEPENDS.
-    Rerun the wrapper for file-set changes and possible configure inputs (including scripts and manifests
-    read outside CMake). The checks scripts used by configure are themselves configure dependencies."""
+    Keep source additions and deletions on the explicit configure path. A check script used by configure
+    is itself a configure dependency, and the image generators do not read Markdown from docs/."""
     if not re.fullmatch('[0-9a-f]{40}', previous):
         return False
     diff = subprocess.run(['git', 'diff', '--no-renames', '--name-status', '-z', previous, revision, '--'],
@@ -310,8 +310,8 @@ def compiler_changes(source, previous, revision):
         return False
     entries = diff.stdout.split(b'\0')[:-1]
     return len(entries) % 2 == 0 and all(
-        status == b'M' and (path.endswith((b'.c', b'.cc', b'.cpp', b'.S', b'.h', b'.hpp')) or
-                            path.startswith(b'checks/') and path.endswith(b'.py'))
+        (status == b'M' and path.endswith((b'.c', b'.cc', b'.cpp', b'.S', b'.h', b'.hpp'))) or
+        (status in (b'A', b'M', b'D') and re.fullmatch(rb'checks/.+\.py|docs/.+\.md', path))
         for status, path in zip(entries[::2], entries[1::2]))
 
 
@@ -931,7 +931,8 @@ def main(argv=None):
             marker = directory / '.gate-tree-key'
 
             byproducts = list(image_byproducts(directory, targets))
-            products = [image_file(image), *byproducts]
+            database = directory / 'compile_commands.json'
+            products = [image_file(image), database, *byproducts]
             if len(targets) > 1:
                 products.extend(directory / (target + '.elf') for target in targets)
 
@@ -952,20 +953,24 @@ def main(argv=None):
             previous, _, prior_signature = saved.partition(' ')
             # A missing target will be remade by CMake. Missing link byproducts need a new link.
             intact = intact_build(directory) and all(p.is_file() and p.stat().st_size for p in byproducts)
-            reusable = prior_signature == signature and intact
+            compatible = prior_signature == signature and intact
+            # Configure regenerates a missing compilation database. It also authenticates mutable
+            # artifacts and the files they reference, which can change independently of the checkout.
+            reusable = (compatible and database.is_file() and database.stat().st_size and
+                        not any('{cache}/build/' in option for option in recipe['configure']))
             if reusable and previous == revision and complete():
                 results[step + '-configure'] = results[step + '-build'] = 'PASS'
                 note('CACHED ' + step + ': built for this revision (' + revision + ')')
                 return
             # Even a failed configure can replace files from the previous tree.
             marker.unlink(missing_ok=True)
-            if reusable and compiler_changes(source, previous, revision):
+            if reusable and cmake_tracks_changes(source, previous, revision):
                 results[step + '-configure'] = 'PASS'
                 note('CACHED ' + step + '-configure: checking targets with CMake')
             else:
                 # Reset incomplete builds and forgotten -D options. Run the wrapper once on an intact
                 # slot with an old tree key, preserving its objects for the normal incremental build.
-                if directory.is_dir() and not (reusable or intact and re.fullmatch('[0-9a-f]{16}', saved)):
+                if directory.is_dir() and not (compatible or intact and re.fullmatch('[0-9a-f]{16}', saved)):
                     configure_command.append('--fresh')
                 if not run(step + '-configure', configure_command):
                     skip(step + '-build', step + '-configure did not pass')

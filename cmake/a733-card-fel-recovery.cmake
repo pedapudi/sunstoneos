@@ -12,6 +12,7 @@ add_custom_command(OUTPUT "${card_fel_build}/gate.elf" "${card_fel_build}/gate.b
    "${card_fel_build}/gate.o" -o "${card_fel_build}/gate.elf"
  COMMAND "${card_fel_objcopy}" -O binary "${card_fel_build}/gate.elf" "${card_fel_build}/gate.bin"
  DEPENDS "${card_fel_root}/boot/a733/card-fel-gate.S"
+   "${card_fel_root}/include/a733_card_ddr_decision.h"
    "${card_fel_root}/include/a733_card_fel_gate.h" VERBATIM)
 add_custom_command(OUTPUT "${card_fel_build}/gate-info.h" "${card_fel_build}/boot0-fel-first-stage.fex"
    "${card_fel_build}/first-stage.json"
