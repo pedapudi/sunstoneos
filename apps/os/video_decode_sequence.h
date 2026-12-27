@@ -56,8 +56,8 @@ static int sequence_attach(void *cookie,uint64_t token,const sequence_job *job,u
 }
 
 /* The executor first observes completion and the final MB/CTB count, disables
- * the codec IRQ and acknowledges its status. A subsequent idle read and two
- * IOMMU scans complete the same drain proof used by the JPEG path. */
+ * the codec IRQ and acknowledges its status. An idle read and a group scan
+ * of both IOMMU masters complete the same drain check as JPEG. */
 static int sequence_drained(uint64_t token)
 {
     if(token!=VD_TOKEN)return -1;
@@ -66,7 +66,7 @@ static int sequence_drained(uint64_t token)
     const int read=a733_video_platform_native_read(NULL,VE+SEQ_STATUS,&status);
     (void)video_unit_leave(NULL);
     if(read!=1||(status&(SEQ_BUSY|15u)))return -1;
-    if(!vd_faults_clear())return -1;
+    if(os_iommu_scan_group(A733_VIDEO_DEC_MASTERS)!=1)return -1;
     sequence.dma_pending=0;
     return 1;
 }
@@ -156,30 +156,38 @@ static size_t fill_input(size_t previous)
     uint8_t *input=sequence_alias(A733_H264_INPUT);
     memcpy(input,job->input+p->slice_offset,p->slice_bytes);
     if(p->slice_bytes<previous)memset(input+p->slice_bytes,0,previous-p->slice_bytes);
-    return p->slice_bytes>previous?p->slice_bytes:previous;
+    const size_t changed=p->slice_bytes>previous?p->slice_bytes:previous;
+    return (changed+63)&~(size_t)63;
 }
 static int sequence_next(void)
 {
     sequence_run *run=&sequence.run;
     const size_t previous=run->job.pictures[run->picture_index].slice_bytes;
     if(!a733_h264_next(run))return 0;
-    const size_t changed=fill_input(previous);
-    return aarch64_device_cache(AARCH64_CACHE_CLEAN,(uintptr_t)sequence_alias(A733_H264_INPUT),
-                                (changed+63)&~(size_t)63);
+    return aarch64_device_cache(AARCH64_CACHE_CLEAN,(uintptr_t)sequence_alias(A733_H264_INPUT),fill_input(previous));
 }
-static int sequence_start(sequence_job *job)
+/* Return the cache range for the first input, or zero on refusal. */
+static size_t sequence_start(sequence_job *job)
 {
+    /* A continuation requires a copied predecessor on this open. Its read-only
+     * slot is zero beyond the last slice until the mapping changes. */
+    const sequence_run *run=&sequence.run;
+    const struct a733_h264_span *input=&job->buffers[A733_H264_INPUT],*old=&run->job.buffers[A733_H264_INPUT];
+    size_t previous=0;
+    if(job->continuation)
+        previous=input->iova==old->iova&&input->bytes==old->bytes?
+            run->job.pictures[run->picture_index].slice_bytes:input->bytes;
+    sequence.run=(sequence_run){0};
     if(!a733_h264_begin(&sequence.run,a733_video_platform_h264_ops(),&vd.platform.SEQ_PLATFORM,job,vd.limit))return 0;
-    fill_input(job->continuation?sequence_bytes[A733_H264_INPUT]:0);
-    if(!job->continuation){
-        for(unsigned i=A733_H264_Y;i<=A733_H264_C;++i){
-            uint32_t used=job->stride*job->config.height>>(i==A733_H264_C);
-            uint32_t bytes=sequence_bytes[i]/2;
-            for(unsigned slot=0;slot<2;++slot)
-                memset(sequence_alias(i)+slot*bytes+used,VD_POISON,bytes-used);
-        }
+    const size_t changed=fill_input(previous);
+    if(job->continuation)return changed;
+    for(unsigned i=A733_H264_Y;i<=A733_H264_C;++i){
+        uint32_t used=job->stride*job->config.height>>(i==A733_H264_C);
+        uint32_t bytes=sequence_bytes[i]/2;
+        for(unsigned slot=0;slot<2;++slot)
+            memset(sequence_alias(i)+slot*bytes+used,VD_POISON,bytes-used);
     }
-    return 1;
+    return input->bytes;
 }
 #else
 static int sequence_copy(void *cookie,uint64_t token,unsigned picture,uint64_t deadline)
@@ -241,8 +249,9 @@ static int sequence_parse(sequence_job *job,const uint8_t *input,size_t bytes)
     vd.seq_done.picture_bytes=layout.visible_width*layout.visible_height*3/2;
     return 1;
 }
-static int sequence_start(sequence_job *job)
+static size_t sequence_start(sequence_job *job)
 {
+    sequence.run=(sequence_run){0};
     if(!a733_hevc_begin(&sequence.run,a733_video_platform_hevc_ops(),&vd.platform.SEQ_PLATFORM,job,vd.limit))return 0;
     hevc_reference=0;
     for(unsigned i=0;i<sequence.pictures;++i){
@@ -257,7 +266,7 @@ static int sequence_start(sequence_job *job)
         for(unsigned slot=HEVC_OUTPUT0;slot<=HEVC_OUTPUT1;++slot)
             memset(sequence_alias(slot)+used,VD_POISON,sequence_bytes[slot]-used);
     }
-    return 1;
+    return sequence_bytes[HEVC_INPUT0];
 }
 static int sequence_next(void){return a733_hevc_next(&sequence.run);}
 #endif
@@ -337,18 +346,17 @@ static int decode_pixels(const uint8_t *src,uint8_t *dst)
         return refuse(VD_STEP_DECODE_IRQ,0);
     const int mapped=sequence_memory(&job);
     if(mapped!=1)return mapped<0?vd_fault(VD_STEP_DECODE_MEMORY,0):refuse(VD_STEP_DECODE_MEMORY,0);
-    sequence.run=(sequence_run){0};
     sequence.completed=0;
     sequence.output=dst;
-    if(!sequence_start(&job))return refuse(VD_STEP_DECODE_INPUT,2);
-    /* Both codecs refill only the first input on continuation. The CPU
-     * only reads drained output and guards, after invalidating the slot.
-     * Publish the entire zero-padded input even if HEVC grew its mapping. */
+    const size_t input_bytes=sequence_start(&job);
+    if(!input_bytes)return refuse(VD_STEP_DECODE_INPUT,2);
+    /* Both codecs refill only the first input on continuation. HEVC always
+     * publishes the entire zero-padded input, including after growth. */
     const unsigned publish=job.continuation?1:SEQUENCE_SPANS;
     for(unsigned i=0;i<publish;++i){
         const struct a733_iommu_span *s=&vd.spans[i];
         const enum aarch64_cache_op op=s->access==A733_IOMMU_READ?AARCH64_CACHE_CLEAN:AARCH64_CACHE_CLEAN_INVALIDATE;
-        if(!aarch64_device_cache(op,(uintptr_t)s->physical,s->bytes))
+        if(!aarch64_device_cache(op,(uintptr_t)s->physical,i?s->bytes:input_bytes))
             return refuse(VD_STEP_DECODE_MEMORY,i);
     }
     for(;;){

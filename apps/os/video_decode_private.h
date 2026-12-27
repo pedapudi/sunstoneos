@@ -121,7 +121,6 @@ static inline uint8_t *vd_copy_plane(uint8_t *dst,const uint8_t *src,size_t stri
     return dst+width*rows;
 }
 
-int vd_faults_clear(void);
 int vd_fault(unsigned step,uint32_t value);
 int vd_admit(const struct a733_video_platform_config *,uint64_t *);
 int vd_ready(void *);

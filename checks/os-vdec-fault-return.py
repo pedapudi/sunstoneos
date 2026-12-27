@@ -655,11 +655,10 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
 
     def scan(m):
         alloc['scans'].append(m.reg_read(UC_ARM64_REG_X0))
-        uc.mem_write(m.reg_read(UC_ARM64_REG_X1), bytes(40))
         ret(m, 1)
 
     for symbol, callback in (('os_owner_memory_below', owner_memory), ('os_iommu_iova', iova),
-                             ('os_iommu_attach', attach), ('os_iommu_scan', scan),
+                             ('os_iommu_attach', attach), ('os_iommu_scan_group', scan),
                              ('os_iommu_release', release_range), ('os_iommu_map', remap),
                              ('os_owner_private_memory_release', release), ('aarch64_device_cache', cache)):
         hook_addresses(uc, {image.address(symbol)}, lambda m, a, s, u, c=callback: c(m))
@@ -808,7 +807,7 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
                       zip(addresses, (4096 if frame == 1 else 8192, 4096, 4096), (1, 2, 2))]
         if [(m_, i, n, a) for m_, i, _, n, a in spans] != want_spans:
             problems.append(f'frame {frame} IOMMU spans {spans}')
-        if alloc['scans'][-2:] != [6, 7] or len(alloc['scans']) != 2 * frame:
+        if alloc['scans'] != [0xc0] * frame:
             problems.append(f'frame {frame} fault scans {alloc["scans"]}')
         expected_cache = [(0, spans[0][2], 8192 if frame == 2 else 4096),
                           (1, luma, 4096), (1, chroma, 4096), (2, luma, 4096), (2, chroma, 4096)]

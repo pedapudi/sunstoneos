@@ -88,18 +88,24 @@ static int drain(void *cookie,uint64_t token,uint64_t d)
     (void)video_unit_leave(NULL);
     vd.drain_value=v;
     if(r!=1||(v&0x001c3f0fu)){vd.drain_step=VD_STEP_DECODE_DRAIN;return -1;}
-    struct a733_iommu_owner_fault f[2];
-    int scan[2];
-    for(unsigned m=0;m<2;++m)scan[m]=os_iommu_scan(6+m,&f[m]);
-    RECORD(vd.info.decode.scan[0]=(uint32_t)scan[0];vd.info.decode.scan[1]=(uint32_t)scan[1];
-        _Static_assert(sizeof(f)==sizeof(vd.info.decode.iommu_fault),"the fault words fit the record");
-        memcpy(vd.info.decode.iommu_fault,f,sizeof(f));)
-    if(scan[0]!=1||scan[1]!=1){
-        vd.drain_step=scan[0]==0||scan[1]==0?VD_STEP_DECODE_IOMMU_FAULT:VD_STEP_DECODE_DRAIN;
-        vd.drain_value=f[scan[0]==1?1:0].micro_status&0xffffffu;
-        return -1;
+    /* The scan of master 7 can record a fault for 6 in their shared bank. */
+    const int scan=os_iommu_scan_group(A733_VIDEO_DEC_MASTERS);
+    if(scan==1){
+        RECORD(vd.info.decode.scan[0]=vd.info.decode.scan[1]=1;)
+        return 1;
     }
-    return 1;
+    vd.drain_step=scan==0?VD_STEP_DECODE_IOMMU_FAULT:VD_STEP_DECODE_DRAIN;
+    vd.drain_value=0;
+    /* Collect per-master detail only after the group has failed. */
+    for(unsigned m=0;m<2;++m){
+        struct a733_iommu_owner_fault f;
+        const int status=os_iommu_scan(6+m,&f);
+        if(!status&&!vd.drain_value)vd.drain_value=f.micro_status&0xffffffu;
+        RECORD(vd.info.decode.scan[m]=(uint32_t)status;
+            _Static_assert(sizeof(f)==sizeof(vd.info.decode.iommu_fault[m]),"the fault words fit the record");
+            memcpy(vd.info.decode.iommu_fault[m],&f,sizeof(f));)
+    }
+    return -1;
 }
 #ifdef SUNSTONE_VIDEO_DECODE_MEASURE
 /* The executor's write, logged: every decoder write of the picture, in order. */
@@ -584,16 +590,6 @@ static int do_decode(const struct vd_call *c,unsigned sequence)
     if(!os_large_drop(&in)||!dropped)return vd_fault(VD_STEP_DECODE_MEMORY,0);
     return r;
 }
-#ifdef VD_SEQUENCE
-int vd_faults_clear(void)
-{
-    struct a733_iommu_owner_fault faults[2];
-    const int first=os_iommu_scan(6,&faults[0]);
-    const int second=os_iommu_scan(7,&faults[1]);
-    return first==1&&second==1;
-}
-
-#endif
 static int has_ranges(void)
 {
 #ifdef SUNSTONE_VDEC_JPEG
@@ -633,7 +629,8 @@ static int do_close(void)
     if(vd.attached||has_ranges()){
 #ifdef VD_SEQUENCE
         /* Preserve sequence mappings through hardware shutdown. */
-        if(vd.codec!=SS_VIDEO_DECODE_JPEG&&vd.attached&&!vd_faults_clear())return fail(VD_STEP_CLOSE_DETACH,2);
+        if(vd.codec!=SS_VIDEO_DECODE_JPEG&&vd.attached&&os_iommu_scan_group(A733_VIDEO_DEC_MASTERS)!=1)
+            return fail(VD_STEP_CLOSE_DETACH,2);
 #endif
         if(os_iommu_detach(A733_VIDEO_DEC_MASTERS)!=1){copy_record();RECORD(if(faulted)vd.info.failed=at_fault;)
             return fail(VD_STEP_CLOSE_DETACH,1);}
