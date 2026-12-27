@@ -181,16 +181,19 @@ static int open_op(void *a)
     return 1;
 }
 
-struct transfer_args { unsigned port; struct a733_spi_transfer t; uint32_t timeout_us; };
+struct transfer_args { unsigned port; struct a733_spi_transfer t; uint32_t timeout_us; uint64_t start_before_us; };
 static int transfer_op(void *a)
 {
     struct transfer_args *x=a;
     struct port *p=&ports[x->port];
     if(!p->open)return -1;
-    const uint64_t until=os_owner_now_us()+x->timeout_us;
+    const uint64_t start=os_owner_now_us();
+    if(start>=x->start_before_us)return SS_SPI_EXPIRED;
+    const uint64_t until=start+x->timeout_us;
     if(a733_spi_submit(&p->spi,&x->t,until)!=A733_SPI_SETUP){note(p,F_SUBMIT,p->spi.state);return -1;}
     for(;;){
-        const int state=a733_spi_poll(&p->spi,64);
+        const int state=a733_spi_poll_until(&p->spi,64,x->start_before_us);
+        if(state==A733_SPI_READY)return SS_SPI_EXPIRED;
         if(state==A733_SPI_COMPLETE){(void)a733_spi_reap(&p->spi);++p->transfers;return 1;}
         if(state==A733_SPI_FAULT||state<0){note(p,F_TRANSFER,p->spi.errors);(void)stop(p);return -1;}
         const uint64_t now=os_owner_now_us();
@@ -288,11 +291,16 @@ int ss_spi_open(unsigned port,const struct ss_spi_config *config)
 int ss_spi_transfer(unsigned port,const uint8_t *tx,uint32_t tx_bytes,uint8_t *rx,uint32_t rx_bytes,uint32_t flags,
     uint32_t timeout_us)
 {
+    return ss_spi_transfer_until(port,tx,tx_bytes,rx,rx_bytes,flags,timeout_us,UINT64_MAX);
+}
+int ss_spi_transfer_until(unsigned port,const uint8_t *tx,uint32_t tx_bytes,uint8_t *rx,uint32_t rx_bytes,uint32_t flags,
+    uint32_t timeout_us,uint64_t start_before_us)
+{
     if(!routed(port)||(flags&~SS_SPI_DUPLEX)||!timeout_us||(!tx_bytes&&!rx_bytes))return -1;
     enum a733_spi_transfer_kind kind;
     if(flags&SS_SPI_DUPLEX){if(tx_bytes!=rx_bytes)return -1;kind=A733_SPI_FULL_DUPLEX;}
     else kind=!rx_bytes?A733_SPI_WRITE:!tx_bytes?A733_SPI_READ:A733_SPI_WRITE_READ;
-    struct transfer_args a={port,{.kind=kind,.tx=tx,.rx=rx,.tx_bytes=tx_bytes,.rx_bytes=rx_bytes},timeout_us};
+    struct transfer_args a={port,{.kind=kind,.tx=tx,.rx=rx,.tx_bytes=tx_bytes,.rx_bytes=rx_bytes},timeout_us,start_before_us};
     return os_owner_call_for(&owner,CALL_TRANSFER,&a,timeout_us);
 }
 int ss_spi_info(unsigned port,struct ss_spi_info *info)

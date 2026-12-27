@@ -7,7 +7,7 @@
 
 static uint8_t reg[128];
 static unsigned spi, pin, stuck, fault, waits, overruns;
-static uint64_t us;
+static uint64_t us, send_delay;
 
 uint64_t ss_counter_ticks(void) { return 24 * us; }
 int ss_sleep_until(uint64_t t) { us = t; return 1; }
@@ -23,10 +23,12 @@ int ss_spi_open(unsigned p, const struct ss_spi_config *c)
     return spi = 1;
 }
 int ss_spi_close(unsigned p) { assert(spi && p == 3); spi = 0; return 1; }
-int ss_spi_transfer(unsigned p, const uint8_t *tx, uint32_t n, uint8_t *rx, uint32_t m,
-                    uint32_t flags, uint32_t timeout)
+int ss_spi_transfer_until(unsigned p, const uint8_t *tx, uint32_t n, uint8_t *rx, uint32_t m,
+                          uint32_t flags, uint32_t timeout, uint64_t start_before_us)
 {
     assert(spi && p == 3 && n && !flags && timeout);
+    if (tx[0] == 0x81) us += send_delay;
+    if (us >= start_before_us) return SS_SPI_EXPIRED;
     us += 50;
     if (fault) { ++fault; return -1; }
     switch (tx[0]) {
@@ -116,6 +118,11 @@ int main(void)
     /* The load consumes 50 us. No request may follow at the deadline. */
     assert(ss_mcp2515_write_until(&f, start + 50) == SS_CAN_EXPIRED);
     assert(us == start + 50 && !reg[0x30] && ss_mcp2515_write_result() == -1);
+    /* SEND reaches the owner after LOAD with no budget left to start. */
+    send_delay = 10;
+    assert(ss_mcp2515_write_until(&f, us + 60) == SS_CAN_EXPIRED);
+    assert(!reg[0x30] && ss_mcp2515_write_result() == -1);
+    send_delay = 0;
     f.data[0] = 0x34;
     assert(ss_mcp2515_write_until(&f, us + 51) == 1 && ss_mcp2515_write(&f) == 0);
     assert(!memcmp(reg + 0x31, (uint8_t[]){0x24,0x60,0,0,2,0x34,0xab}, 7));

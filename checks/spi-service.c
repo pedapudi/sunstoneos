@@ -210,6 +210,20 @@ int main(void)
     assert(ss_spi_transfer(3,tx,200,NULL,0,0,1000000)==1&&ss_spi_transfer(3,NULL,0,rx,100,0,1000000)==1);
     struct ss_spi_info info;
     assert(ss_spi_info(3,&info)==1&&info.transfers==9&&info.rate_hz==1000000&&!info.fault);
+    /* MCP2515 request-to-send. Expiry at dispatch never selects the chip.
+     * A late setup wake must release CS without clocking the command. */
+    const struct ss_spi_config can={.max_hz=10000000,.setup_us=1,.hold_us=1};
+    uint8_t send=0x81;
+    assert(ss_spi_open(3,&can)==1);
+    uint64_t start=now_us;
+    irqs=0;
+    assert(ss_spi_transfer_until(3,&send,1,NULL,0,0,10000,start)==SS_SPI_EXPIRED&&now_us==start);
+    assert(ss_spi_transfer_until(3,&send,1,NULL,0,0,10000,start+wake_us)==SS_SPI_EXPIRED);
+    assert(now_us>=start+wake_us&&tcr==ports[3].spi.tcr&&!txn&&!moved&&!irqs);
+    /* The deadline for the next command falls in its CS hold time. */
+    uint64_t deadline=now_us+2*wake_us;
+    assert(ss_spi_transfer_until(3,&send,1,NULL,0,0,10000,deadline)==1);
+    assert(now_us>deadline&&moved==1&&irqs==1&&ss_spi_info(3,&info)==1&&info.transfers==10&&!info.fault);
     /* Refusals without I/O: no route, unequal duplex lengths, no bytes, a chip select the route lacks. */
     assert(ss_spi_transfer(2,tx,1,rx,1,SS_SPI_DUPLEX,1000)==-1&&ss_spi_transfer(3,tx,2,rx,1,SS_SPI_DUPLEX,1000)==-1);
     assert(ss_spi_transfer(3,NULL,0,NULL,0,0,1000)==-1);

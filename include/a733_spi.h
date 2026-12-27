@@ -97,6 +97,10 @@ int a733_spi_submit(struct a733_spi *, const struct a733_spi_transfer *,
  * Only error-free transfer completion, empty FIFO/internal buffers, and XCH
  * clear permit CS deassertion. setup_us/hold_us are minimum CS times. */
 int a733_spi_poll(struct a733_spi *, unsigned budget);
+/* For CPU transfers, check start_before_us after CS setup and before the
+ * first FIFO access. On expiry release CS and the buffers, returning READY.
+ * DMA requests are already live in SETUP and cannot expire this way. */
+int a733_spi_poll_until(struct a733_spi *, unsigned budget, uint64_t start_before_us);
 /* DMA transfer in SETUP, ACTIVE or HOLD: disable both FIFO requests, verify
  * the readback and enter FAULT with every lease retained; dma_requests is then
  * zero and the caller may cancel its DMA channels. Call this instead of poll

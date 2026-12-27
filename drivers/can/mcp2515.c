@@ -22,11 +22,17 @@ static struct {
     uint8_t deferred_rx;
 } device;
 
+static int transfer_until(const uint8_t *tx, unsigned n, uint8_t *rx, unsigned m, uint64_t deadline_us)
+{
+    int result = ss_spi_transfer_until(SPI, tx, n, rx, m, 0, 10000, deadline_us);
+    if (result == SS_SPI_EXPIRED) return SS_CAN_EXPIRED;
+    if (result != 1) device.failed = 1;
+    return result;
+}
+
 static int transfer(const uint8_t *tx, unsigned n, uint8_t *rx, unsigned m)
 {
-    if (ss_spi_transfer(SPI, tx, n, rx, m, 0, 10000) == 1) return 1;
-    device.failed = 1;
-    return 0;
+    return transfer_until(tx, n, rx, m, UINT64_MAX) == 1;
 }
 
 static int read_regs(uint8_t reg, uint8_t *data, unsigned n)
@@ -154,13 +160,14 @@ int ss_mcp2515_write_until(const struct ss_can_frame *f, uint64_t deadline_us)
         memcpy(data + n, f->data, f->length);
         n += f->length;
     }
-    if (!transfer(data, n, NULL, 0)) return -1;
-    /* LOAD leaves TXREQ clear. If the SPI wait consumed the budget, the
-     * next write can replace TXB0 without aborting a transmission. */
+    int result = transfer_until(data, n, NULL, 0, deadline_us);
+    if (result != 1) return result;
+    /* LOAD leaves TXREQ clear. Even if SEND expires in the SPI owner,
+     * the next write can replace TXB0 without aborting a transmission. */
     if (deadline_us != UINT64_MAX && now_us() >= deadline_us) return SS_CAN_EXPIRED;
-    if (!transfer((uint8_t[]){SEND_TX0}, 1, NULL, 0)) return -1;
-    device.pending = 1;
-    return 1;
+    result = transfer_until((uint8_t[]){SEND_TX0}, 1, NULL, 0, deadline_us);
+    if (result == 1) device.pending = 1;
+    return result;
 }
 
 int ss_mcp2515_write(const struct ss_can_frame *f)

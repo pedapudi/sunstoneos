@@ -183,6 +183,10 @@ static int move(struct a733_spi *s,unsigned budget)
 }
 int a733_spi_poll(struct a733_spi *s,unsigned budget)
 {
+    return a733_spi_poll_until(s,budget,UINT64_MAX);
+}
+int a733_spi_poll_until(struct a733_spi *s,unsigned budget,uint64_t start_before_us)
+{
     uint32_t v,t,f,b;
     if(!s||!budget||budget>64)return -1;
     if(s->state==A733_SPI_CLOSED||s->state==A733_SPI_READY||
@@ -202,6 +206,14 @@ int a733_spi_poll(struct a733_spi *s,unsigned budget)
         s->state=A733_SPI_READY;break;
     case A733_SPI_SETUP:
         if(s->format.setup_us&&s->last_now-s->wait_since<=s->format.setup_us)break;
+        /* A delayed setup wake can outlive a command. Before the first
+         * CPU FIFO fill, no exchange has started and CS alone is active. */
+        if(!s->transfer.dma&&s->last_now>=start_before_us){
+            if(!errors(s,&v)||!idle(s)||!wr(s,TCR,s->tcr))break;
+            s->transfer=(struct a733_spi_transfer){0};
+            s->state=A733_SPI_READY;
+            break;
+        }
         if((!s->transfer.dma&&!move(s,budget))||!rd(s,TCR,&t)||!wr(s,TCR,t|XCH))break;
         s->state=A733_SPI_ACTIVE;break;
     case A733_SPI_ACTIVE:

@@ -7,8 +7,8 @@
  * The OS owner of the controller (apps/os/spi.c) brings it up from reset at open, leases its pins and its clock, and runs
  * each transfer from the controller's interrupt: the handler refills the transmit FIFO and drains the receive FIFO,
  * and the calling task sleeps until the transfer ends. Each call blocks its task until the OS has done it and returns 1
- * done or -1 refused or failed. A pin that another class also routes (I2C2 and I2C3 share PE1 to PE4, UART6 PE0 and
- * PE1) goes to whichever opens first. */
+ * done, -1 refused or failed, or SS_SPI_EXPIRED for a missed start deadline. A pin that another class also routes
+ * (I2C2 and I2C3 share PE1 to PE4, UART6 PE0 and PE1) goes to whichever opens first. */
 #include <stdint.h>
 #ifdef __cplusplus
 extern "C" {
@@ -34,6 +34,13 @@ int ss_spi_open(unsigned port, const struct ss_spi_config *config);
 #define SS_SPI_DUPLEX 1u
 int ss_spi_transfer(unsigned port, const uint8_t *tx, uint32_t tx_bytes, uint8_t *rx, uint32_t rx_bytes,
     uint32_t flags, uint32_t timeout_us);
+/* The owner checks start_before_us (ss_counter_ticks()/24, UINT64_MAX for
+ * no expiry) at dispatch and after chip-select setup, before filling the
+ * FIFO. SS_SPI_EXPIRED means no bytes were clocked. Chip select may have
+ * pulsed. timeout_us still bounds the transaction once admitted. */
+enum { SS_SPI_EXPIRED = -2 };
+int ss_spi_transfer_until(unsigned port, const uint8_t *tx, uint32_t tx_bytes, uint8_t *rx, uint32_t rx_bytes,
+    uint32_t flags, uint32_t timeout_us, uint64_t start_before_us);
 struct ss_spi_info {
     uint32_t port, rate_hz, clock_word, interrupts, transfers, fault, fault_detail;
 };
