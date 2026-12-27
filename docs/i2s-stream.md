@@ -21,14 +21,20 @@ request acquires the I2S0 clock and the PB5, PB6 and PB8 pins, then starts
 receive. The owner holds the parent lease across windows and retires the local
 clock, pins and channel after each window.
 
-A worker can call `ss_i2s_wait_until(deadline_us)` after a pending
-`ss_capture`, then repeat the same sequence to collect the samples.
-The wait checks the capture sequence after registering the caller, so it
-also sees completion that arrived before registration.
+Only the task that opened the window can repeat the open, request samples,
+wait for them or close it. After `ss_capture` returns 0, that task can
+call `ss_i2s_wait_until(deadline_us)` and repeat the same sequence to
+collect the samples. The wait also sees completion that arrived before
+the task began waiting.
 
 A request returns pending until the owner has copied enough 4,096-byte periods
 to cover `max_frames` and stopped the channel. The reported byte length covers
-only the requested frames. Repeating a completed sequence returns its result
+only the requested frames. At 16 kHz with 16-bit mono samples, 160 frames
+hold 10 ms of audio. One period holds 2,048 frames and takes 128 ms
+at the nominal rate. For 10 ms periods, use [continuous capture](i2s.md)
+with `ss_i2s_capture_start_sized(&format, periods, 320)`.
+
+Repeating a completed sequence returns its result
 until a later sequence claims the buffer or `ss_capture_close()` releases
 it. Close returns 0 while a request is pending. After a successful close
 the same task can open another format, start at sequence 1 or play audio.

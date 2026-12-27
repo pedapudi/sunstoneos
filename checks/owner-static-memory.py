@@ -3,8 +3,8 @@
 owners that take their memory from the unified ledger when the session's grant is made (apps/os/owner-memory.h,
 docs/designs/unified-memory.md, Device owners).
 
-The owners are the NPU runtime (apps/os/npu.c and apps/os/npu-queue.c), the capture buffer (apps/os/capture.c, which holds
-it from the memory service at ss_capture_open), the I2S stream (apps/os/audio.c) and the USB
+The owners are the NPU runtime (apps/os/npu.c and apps/os/npu-queue.c), the I2S stream and capture buffer
+(apps/os/audio.c and apps/os/capture.c) and the USB
 service and class drivers (apps/os/usb-service.c, apps/os/usb-can.c and drivers/usb/host/). The build's linker map (os-image/image.map) names the
 object of every input section, and the OS compiles with -fdata-sections, so each static object is its own section. Objects of
 4 KiB or less (control words, pointers) stay in the image.

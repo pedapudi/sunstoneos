@@ -312,11 +312,12 @@ int ss_i2s_play_stop(void);
  * Recheck play_done, play_stop or ss_capture for the result. Timing out
  * leaves the request active. */
 int ss_i2s_wait_until(uint64_t until_us);
-/* The capture format stays fixed until close. Use 16- or 32-bit containers,
+/* The opening task owns capture until close. Use 16- or 32-bit containers,
  * one or two channels, a supported rate between 8000 and 192000 Hz and
  * 1 <= min_frames <= max_frames. Each capture fills max_frames frames.
  * Open allocates the buffer. The first request starts input. Returns 1 on
- * success or a matching repeat open, -1 on failure.
+ * success or a matching repeat open by the owner, -1 on failure.
+ * For shorter periods use ss_i2s_capture_start_sized in sunstone_audio_stream.h.
  * For independent replay of recorded PCM, include sunstone_replay.h. */
 int ss_capture_open(const struct ss_audio_format *format);
 /* A later sequence releases the previous samples. On success (1), the

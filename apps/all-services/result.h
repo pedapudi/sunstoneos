@@ -84,7 +84,7 @@ struct hfp_totals {
 };
 struct gpu_totals { uint64_t jobs; uint32_t failures, mismatches, parked, busy, kick_max_us, collect_max_us; uint64_t kick_sum_us; };
 struct dma_totals { uint64_t copies, bytes; uint32_t mismatches, copy_bytes, max_us, reserved; };
-struct capture_totals { uint64_t frames, nonzero; uint32_t captures, failures, rate_hz, frames_each, max_us, expected_us; };
+struct capture_totals { uint64_t frames, nonzero; uint32_t captures, failures, rate_hz, frames_each, max_us, payload_us; };
 struct storage_totals {
     uint32_t writes, mismatches, failures, bytes_each, write_max_us, read_max_us;
     int32_t mounted, last_error;
@@ -113,7 +113,7 @@ struct pool_snapshot {
 
 struct result {
     uint64_t tag;
-    uint32_t version, status, end_reason, reserved0;  /* status: bit w set when worker w failed; reserved0: 0 */
+    uint32_t version, status, end_reason, capture_period_frames;  /* status bit w marks a failed worker */
     uint32_t main_core, capture_frames, rows, loop_gap_max_us;
     uint64_t reserved1, begin_us, end_us, elapsed_us;   /* reserved1: 0 */
     uint32_t thermal_samples, level_max, throttled_samples, level_seconds[3];

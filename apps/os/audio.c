@@ -96,7 +96,6 @@ static const struct audio_parent audio44 = { AUDIO_PLL0, 1, 0x7fff02, (74u<<8)|(
 /* State allocated from the unified ledger on os_audio_stream_open; static BSS holds only the pointer. */
 static struct os_audio_state {
     struct os_audio_stream_config client;
-    struct a733_i2s_format wire;
     struct a733_i2s_plan plan;
     unsigned period_frames;
     uint64_t period_budget_us;
@@ -140,7 +139,7 @@ static struct os_audio_state {
     /* Scalar ss_capture_open / ss_capture state. */
     struct {
         atomic_uint opened, request, done;
-        size_t bytes;
+        uint32_t min_frames, max_frames;
         unsigned active, sequence;
     } capture;
 } *audio;
@@ -165,8 +164,11 @@ static struct os_quiesce audio_quiesce = {
 static enum os_quiesce_result audio_quiesce_step(struct os_quiesce *q)
 {
     if (os_quiesce_result(q) == OS_QUIESCE_DONE) return OS_QUIESCE_DONE;
-    if (!audio || (!os_service_started(OS_SERVICE_AUDIO) && !audio->outputs && !audio->local &&
-                   !atomic_load_explicit(&audio->failed, memory_order_acquire))) {
+    /* A failed deadline registration suspends the owner before its first
+     * dispatch, even if a caller already requested the audio service. */
+    if (!audio || ((!os_service_started(OS_SERVICE_AUDIO) ||
+                    atomic_load_explicit(&os_dma_owner.unserved, memory_order_acquire)) &&
+                   !audio->outputs && !audio->local && !atomic_load_explicit(&audio->failed, memory_order_acquire))) {
         os_quiesce_complete(q);
         return OS_QUIESCE_DONE;
     }
@@ -539,8 +541,7 @@ static int local_open_and_start(void)
         if (os_display_audio_start() != 1) return abort_hdmi_run();
         audio->hdmi_held = 1;
     }
-    if (!parent_up(audio->wire.module_hz)) return 0;
-    if (!a733_i2s_plan(&audio->wire, &audio->plan)) return audio_fault(AUD_F_I2S_CFG, 1);
+    if (!parent_up(audio->plan.format.module_hz)) return 0;
 
     const unsigned hdmi = audio->hdmi_held;
     const uintptr_t clk = hdmi ? I2S3_CLK : I2S0_CLK;
@@ -589,7 +590,7 @@ static int local_open_and_start(void)
     const uint32_t fc = i2s_rd(I2S_FCTL);
     if ((i2s_rd(I2S_CTL) & 7u) || i2s_rd(I2S_ICTL) || (fc & ((UINT32_C(1) << 31) | (3u << 24))))
         return audio_fault(AUD_F_I2S_CFG, 2);
-    const unsigned channels = audio->wire.channels;
+    const unsigned channels = audio->plan.format.channels;
     const unsigned rx_enabled = !tx || loop;
     if (!i2s_wr(I2S_CTL, audio->plan.ctl | (tx ? BIT(8) : 0u) | (loop ? BIT(3) : 0u)) ||
         !i2s_wr(I2S_FMT0, audio->plan.fmt0) ||
@@ -648,7 +649,7 @@ static int local_open_and_start(void)
             return audio_fault(AUD_F_DMA_CH, 5);
         const uint64_t now = os_owner_now_us();
         audio->cyclic_since_us = audio->cyclic_obs_us = now;
-        const uint64_t unambiguous_s = ((uint64_t)INT32_MAX * audio->period_frames) / audio->wire.rate_hz;
+        const uint64_t unambiguous_s = ((uint64_t)INT32_MAX * audio->period_frames) / audio->plan.format.rate_hz;
         const uint64_t unambiguous = unambiguous_s > UINT64_MAX / 1000000u ? UINT64_MAX : unambiguous_s * 1000000u;
         audio->cyclic_window_us = audio->period_budget_us < unambiguous ? audio->period_budget_us : unambiguous;
         audio->period_deadline_us = now + audio->cyclic_window_us;
@@ -760,7 +761,7 @@ static int cyclic_progress(void)
     audio->packages += delta;
     const uint64_t total = audio->packages * audio->period_frames;
     const uint64_t elapsed = now - audio->cyclic_since_us;
-    const uint64_t rate = audio->wire.rate_hz;
+    const uint64_t rate = audio->plan.format.rate_hz;
     if (elapsed > UINT64_MAX / rate || (elapsed * rate) / 1000000u > UINT64_MAX - 128u ||
         total > (elapsed * rate) / 1000000u + 128u)
         return 0;
@@ -906,7 +907,7 @@ static void step_finite(int irq_event)
         const struct i2s_tx_observation queued = observe_tx();
         if (SUNSTONE_I2S_LOOPBACK) i2s_queue_end = queued;
         if (queued.ista & 0x60u) { (void)audio_fault(AUD_F_FIFO, 6); return; }
-        const unsigned drain_frames = TX_FIFO_WORDS / audio->wire.channels + 1u;
+        const unsigned drain_frames = TX_FIFO_WORDS / audio->plan.format.channels + 1u;
         /* A short descriptor can fit in the FIFO before the first clock.
          * Subtract modulo the 32-bit TXCNT for long streams. */
         audio->frames += tx_frames;
@@ -946,7 +947,7 @@ static void step_finite(int irq_event)
          * after rounding the maximum drain duration up. */
         audio->tx_phase = TX_DRAIN;
         audio->period_deadline_us = os_owner_now_us() + 1u +
-            (drain_frames * 1000000u + audio->wire.rate_hz - 1u) / audio->wire.rate_hz;
+            (drain_frames * 1000000u + audio->plan.format.rate_hz - 1u) / audio->plan.format.rate_hz;
         return;
     }
 
@@ -1092,17 +1093,16 @@ int os_audio_pins(struct a733_pin_handoff *pins)
     return 1;
 }
 
-static int validate_profile(const struct os_audio_stream_config *c, struct a733_i2s_format *f, unsigned *frames)
+static int validate_profile(const struct os_audio_stream_config *c, struct a733_i2s_plan *plan)
 {
     const struct os_audio_format *fmt = &c->format;
-    struct a733_i2s_plan plan;
-    *f = (struct a733_i2s_format){a733_i2s_module_hz(fmt->rate_hz), fmt->rate_hz, 0, fmt->bits, SLOT_BITS, fmt->channels, 0};
-    if (fmt->reserved || fmt->valid_bits > fmt->bits || !a733_i2s_plan(f, &plan) || !c->period_bytes ||
-        c->period_bytes > A733_DMA_MAX_SEGMENT_BYTES || c->period_bytes % plan.frame_bytes ||
-        c->period_bytes % (plan.dma_width * 8u) || (c->cyclic && (c->period_bytes % 64u)))
-        return 0;
-    *frames = c->period_bytes / plan.frame_bytes;
-    return 1;
+    const struct a733_i2s_format wire = {
+        a733_i2s_module_hz(fmt->rate_hz), fmt->rate_hz, 0, fmt->bits, SLOT_BITS, fmt->channels, 0,
+    };
+    return !fmt->reserved && fmt->valid_bits <= fmt->bits && a733_i2s_plan(&wire, plan) &&
+           c->period_bytes && c->period_bytes <= A733_DMA_MAX_SEGMENT_BYTES &&
+           !(c->period_bytes % plan->frame_bytes) && !(c->period_bytes % (plan->dma_width * 8u)) &&
+           (!c->cyclic || !(c->period_bytes % 64u));
 }
 
 static struct os_audio_period *compute_ring(const struct os_audio_stream_config *c)
@@ -1119,15 +1119,17 @@ static struct os_audio_period *compute_ring(const struct os_audio_stream_config 
     return (struct os_audio_period *)(end - (size_t)c->periods * sizeof(struct os_audio_period));
 }
 
-static void apply_client(const struct os_audio_stream_config *c, const struct a733_i2s_format *f,
-                         unsigned frames, struct os_audio_period *records)
+static void apply_client(const struct os_audio_stream_config *c, const struct a733_i2s_plan *plan,
+                         struct os_audio_period *records)
 {
-    const uint64_t wire_us = ((uint64_t)frames * 1000000u + f->rate_hz - 1u) / f->rate_hz;
+    const unsigned frames = c->period_bytes / plan->frame_bytes;
+    const unsigned rate = plan->format.rate_hz;
+    const uint64_t wire_us = ((uint64_t)frames * 1000000u + rate - 1u) / rate;
     const uint64_t budget = wire_us + OPERATION_US;
     audio->period_budget_us = budget > 1000000u ? budget : 1000000u;
     audio->client = *c;
     audio->hdmi_requested = 0;
-    audio->wire = *f;
+    audio->plan = *plan;
     audio->period_frames = frames;
     audio->ring = records;
     audio->tx_period_bytes = audio->tx_bytes = audio->tx_last_bytes = 0;
@@ -1136,9 +1138,8 @@ static void apply_client(const struct os_audio_stream_config *c, const struct a7
 int os_audio_stream_open(const struct os_audio_stream_config *c)
 {
     if (!board_live(NULL) || !c || audio || c->playback || c->cyclic > 1u) return 0;
-    struct a733_i2s_format f;
-    unsigned frames;
-    if (!validate_profile(c, &f, &frames)) return 0;
+    struct a733_i2s_plan plan;
+    if (!validate_profile(c, &plan)) return 0;
 
     struct umem *ledger = os_large_umem();
     const struct umem_request req = {
@@ -1162,49 +1163,65 @@ int os_audio_stream_open(const struct os_audio_stream_config *c)
         return 0;
     }
     audio->period_stride = (c->period_bytes + 4095u) & ~(size_t)4095u;
-    apply_client(c, &f, frames, records);
+    apply_client(c, &plan, records);
     return 1;
+}
+
+static int audio_available(void)
+{
+    return audio && atomic_load_explicit(&os_dma_owner.task, memory_order_acquire) &&
+           !os_dma0_is_failed() && !os_audio_failed() && !os_audio_quiesce_requested();
+}
+
+static int submitting_task(void)
+{
+    return audio && atomic_load_explicit(&audio->waiter, memory_order_acquire) == xTaskGetCurrentTaskHandle();
 }
 
 /* A capture owns its buffer between requests. A starved producer
  * acknowledges the lost period with play_stop before changing formats. */
 static int can_reconfigure(void)
 {
-    return !os_audio_failed() && !os_quiesce_requested(&audio_quiesce) && !audio->client.buffer && !audio->loan_bytes &&
+    return audio_available() && !audio->client.buffer && !audio->loan_bytes &&
            atomic_load_explicit(&audio->requested, memory_order_relaxed) ==
                atomic_load_explicit(&audio->stopped, memory_order_acquire) &&
            (!audio->tx_period_bytes || audio->tx_last_bytes);
 }
 
-int os_audio_stream_configure(const struct os_audio_stream_config *c)
+static int prepare_client(const struct os_audio_stream_config *c, struct a733_i2s_plan *plan)
 {
-    if (!audio || !c || !can_reconfigure() ||
-        c->period_bytes > audio->period_stride || c->cyclic != audio->client.cyclic)
-        return 0;
-    struct a733_i2s_format f;
-    unsigned frames;
-    if (!validate_profile(c, &f, &frames)) return 0;
+    return c && can_reconfigure() && c->period_bytes <= audio->period_stride &&
+           c->cyclic == audio->client.cyclic && validate_profile(c, plan);
+}
+
+static int configure_client(const struct os_audio_stream_config *c, const struct a733_i2s_plan *plan)
+{
     struct os_audio_period *records = compute_ring(c);
     if (c->playback) {
         if (c->cyclic || c->periods || c->buffer || c->buffer_bytes ||
-            c->period_bytes > A733_DMA_MAX_SEGMENT_BYTES - TX_BURST_WORDS * (f.container_bits / 8u)) return 0;
+            c->period_bytes > A733_DMA_MAX_SEGMENT_BYTES - TX_BURST_WORDS * plan->dma_width) return 0;
     } else if (!records) return 0;
-    apply_client(c, &f, frames, records);
+    apply_client(c, plan, records);
     return 1;
+}
+
+int os_audio_stream_configure(const struct os_audio_stream_config *c)
+{
+    struct a733_i2s_plan plan;
+    return prepare_client(c, &plan) && configure_client(c, &plan);
 }
 
 int os_audio_stream_start(void)
 {
-    if (!audio || os_audio_failed() || os_quiesce_requested(&audio_quiesce) ||
-        (!audio->client.buffer && !audio->tx_bytes))
-        return -1;
+    if (!audio_available() || (!audio->client.buffer && !audio->tx_bytes)) return -1;
     if (!os_service_started(OS_SERVICE_AUDIO) && os_service_open(OS_SERVICE_AUDIO) < 0) return -1;
     const unsigned run = atomic_load_explicit(&audio->requested, memory_order_relaxed);
     if (atomic_load_explicit(&audio->stopped, memory_order_acquire) != run)
         return atomic_load_explicit(&audio->halted, memory_order_relaxed) == run ? 0 : 1;
+    if (os_dma0_is_failed()) return -1;
     queue_run(run + 1u);
     os_dma0_notify();
-    return os_audio_failed() ? -1 : 1;
+    return audio_available() ? 1 : -1;
 }
 
 static struct os_audio_format stream_format(const struct ss_audio_format *f)
@@ -1213,13 +1230,19 @@ static struct os_audio_format stream_format(const struct ss_audio_format *f)
                                     f->valid_bits ? f->valid_bits : f->bits, 0};
 }
 
+static int same_format(const struct os_audio_format *fmt)
+{
+    const struct os_audio_format *active = &audio->client.format;
+    return active->rate_hz == fmt->rate_hz && active->bits == fmt->bits &&
+           active->channels == fmt->channels && active->valid_bits == fmt->valid_bits;
+}
+
 static int play_reserve(const struct ss_audio_format *f, size_t bytes, enum ss_i2s_part part, void **pcm,
                         unsigned hdmi)
 {
     const size_t frame = os_i2s_frame_bytes(f);
-    if (!audio || audio->client.buffer || audio->loan_bytes || os_application_live() != 1 ||
-        !pcm || !frame || !bytes || bytes % frame || (unsigned)part > SS_I2S_LAST ||
-        os_audio_failed() || os_audio_quiesce_requested()) return -1;
+    if (!audio_available() || audio->client.buffer || audio->loan_bytes || os_application_live() != 1 ||
+        !pcm || !frame || !bytes || bytes % frame || (unsigned)part > SS_I2S_LAST) return -1;
     /* Two pages for a clip, one page per streaming slot. Reserve one
      * burst even for a full-size final period so silence fits in its slot. */
     const size_t burst = TX_BURST_WORDS * (f->bits / 8u);
@@ -1230,12 +1253,10 @@ static int play_reserve(const struct ss_audio_format *f, size_t bytes, enum ss_i
     const unsigned run = atomic_load_explicit(&audio->requested, memory_order_relaxed);
     const int refill = audio->tx_period_bytes && !audio->tx_last_bytes;
     const int busy = atomic_load_explicit(&audio->stopped, memory_order_acquire) != run;
-    if ((refill || busy) && (audio->hdmi_requested != hdmi || audio->wire.rate_hz != fmt.rate_hz ||
-        audio->wire.channels != fmt.channels ||
-        audio->wire.container_bits != fmt.bits || audio->client.format.valid_bits != fmt.valid_bits)) return -1;
+    if ((refill || busy) && (audio->hdmi_requested != hdmi || !same_format(&fmt))) return -1;
     unsigned slot = 0;
     if (refill) {
-        if (atomic_load_explicit(&audio->waiter, memory_order_relaxed) != xTaskGetCurrentTaskHandle()) return -1;
+        if (!submitting_task()) return -1;
         if (part == SS_I2S_CLIP || atomic_load_explicit(&audio->halted, memory_order_acquire) == run) return 0;
         if (bytes > audio->tx_period_bytes || (part == SS_I2S_PERIOD && bytes != audio->tx_period_bytes)) return -1;
         slot = atomic_load_explicit(&audio->tx_free, memory_order_acquire);
@@ -1270,8 +1291,7 @@ int ss_hdmi_audio_reserve(size_t bytes, enum ss_i2s_part part, void **pcm)
 
 static int playback_loan(void)
 {
-    return audio && audio->loan_bytes &&
-           atomic_load_explicit(&audio->waiter, memory_order_relaxed) == xTaskGetCurrentTaskHandle();
+    return submitting_task() && audio->loan_bytes;
 }
 
 int ss_i2s_play_cancel(void)
@@ -1292,7 +1312,7 @@ int ss_i2s_play_commit(void)
     const enum ss_i2s_part part = audio->loan_part;
     unsigned slot = audio->loan_slot;
     audio->loan_bytes = 0;
-    if (os_application_live() != 1 || os_audio_failed() || os_audio_quiesce_requested()) return -1;
+    if (os_application_live() != 1 || !audio_available()) return -1;
     uint8_t *dst = audio->period_bufs + slot * audio->period_stride;
     if (transfer > bytes) memset(dst + bytes, 0, transfer - bytes);
     if (audio->tx_period_bytes) {
@@ -1306,7 +1326,7 @@ int ss_i2s_play_commit(void)
     atomic_store_explicit(&audio->tx_free, 1, memory_order_relaxed);
     audio->tx_bytes = transfer;
     int rc = os_audio_stream_start();
-    if (rc != 1 && !os_audio_failed()) audio->tx_period_bytes = 0;
+    if (rc != 1 && audio_available()) audio->tx_period_bytes = 0;
     return rc;
 }
 
@@ -1344,8 +1364,7 @@ int ss_i2s_write_last(uint32_t rate_hz, unsigned channels, const int16_t *pcm, s
 int ss_i2s_play_done(void)
 {
     if (audio && audio->loan_bytes && !audio->tx_period_bytes) return -1;
-    if (!audio || os_application_live() != 1 || !audio->client.playback ||
-        os_audio_failed() || os_audio_quiesce_requested()) return -1;
+    if (!audio_available() || os_application_live() != 1 || !audio->client.playback) return -1;
     const unsigned run = atomic_load_explicit(&audio->requested, memory_order_relaxed);
     const unsigned stopped = atomic_load_explicit(&audio->stopped, memory_order_acquire);
     if (atomic_load_explicit(&audio->tx_free, memory_order_acquire) == TX_STARVED) return -1;
@@ -1355,7 +1374,7 @@ int ss_i2s_play_done(void)
 
 int ss_i2s_play_stop(void)
 {
-    if (!audio || atomic_load_explicit(&audio->waiter, memory_order_acquire) != xTaskGetCurrentTaskHandle()) return -1;
+    if (!submitting_task()) return -1;
     if (audio->loan_bytes) {
         if (ss_i2s_play_cancel() != 1) return -1;
         if (!audio->tx_period_bytes) return 1;
@@ -1372,7 +1391,7 @@ int ss_i2s_play_stop(void)
  * both end when the owner publishes the stopped run. */
 static int i2s_finished(void)
 {
-    if (os_audio_failed() || os_audio_quiesce_requested() || os_application_live() != 1) return -1;
+    if (!audio_available() || os_application_live() != 1) return -1;
     if (audio->client.playback || audio->ring) {
         const unsigned run = atomic_load_explicit(&audio->requested, memory_order_relaxed);
         if (atomic_load_explicit(&audio->halted, memory_order_relaxed) == run)
@@ -1390,9 +1409,9 @@ static int i2s_finished(void)
 
 int ss_i2s_wait_until(uint64_t until_us)
 {
-    if (!audio || audio->loan_bytes ||
-        atomic_load_explicit(&audio->waiter, memory_order_acquire) != xTaskGetCurrentTaskHandle())
-        return -1;
+    if (!submitting_task() || audio->loan_bytes ||
+        (atomic_load_explicit(&audio->capture.opened, memory_order_acquire) &&
+         !atomic_load_explicit(&audio->capture.request, memory_order_relaxed))) return -1;
     int done;
     while (!(done = i2s_finished())) {
         if (os_owner_now_us() >= until_us) return 0;
@@ -1403,7 +1422,7 @@ int ss_i2s_wait_until(uint64_t until_us)
 
 int os_audio_stream_read(struct os_audio_period *out)
 {
-    if (!audio || os_audio_failed() || !out || !audio->ring) return -1;
+    if (!audio_available() || !out || !audio->ring) return -1;
     const uint64_t n = atomic_load_explicit(&audio->written, memory_order_acquire);
     if (audio->read == n) return 0;
     *out = audio->ring[audio->read % audio->client.periods];
@@ -1425,6 +1444,7 @@ int os_audio_stream_stop(void)
     if (!audio || os_audio_failed()) return -1;
     const unsigned run = atomic_load_explicit(&audio->requested, memory_order_relaxed);
     if (atomic_load_explicit(&audio->stopped, memory_order_acquire) == run) return 1;
+    if (os_dma0_is_failed()) return -1;
     if (atomic_exchange_explicit(&audio->halted, run, memory_order_acq_rel) != run) os_dma0_notify();
     return 0;
 }
@@ -1432,22 +1452,23 @@ int os_audio_stream_stop(void)
 /* --- synchronous ss_capture_open and nonblocking ss_capture --------------------------------------------------------- */
 struct capture_open_args {
     struct os_audio_stream_config config;
-    struct a733_i2s_format wire;
-    unsigned frames;
-    size_t bytes;
+    struct a733_i2s_plan plan;
+    TaskHandle_t caller;
+    uint32_t min_frames, max_frames;
 };
 
 static int capture_open_op(const struct capture_open_args *a)
 {
-    if (!audio || !can_reconfigure() || !parent_up(a->wire.module_hz)) return -1;
-    apply_client(&a->config, &a->wire, a->frames, NULL);
-    atomic_store_explicit(&audio->waiter, NULL, memory_order_relaxed);
+    if (!can_reconfigure() || !parent_up(a->plan.format.module_hz)) return -1;
+    apply_client(&a->config, &a->plan, NULL);
+    atomic_store_explicit(&audio->waiter, a->caller, memory_order_relaxed);
     /* Reset sequence numbers on the owner. Until this point an owner
      * step that saw the old open can only see its completed request. */
     audio->capture.sequence = 0;
     atomic_store_explicit(&audio->capture.request, 0, memory_order_relaxed);
     atomic_store_explicit(&audio->capture.done, 0, memory_order_relaxed);
-    audio->capture.bytes = a->bytes;
+    audio->capture.min_frames = a->min_frames;
+    audio->capture.max_frames = a->max_frames;
     atomic_store_explicit(&audio->capture.opened, 1, memory_order_release);
     return 1;
 }
@@ -1458,36 +1479,45 @@ int os_audio_dispatch(unsigned op, void *arg)
     return -1;
 }
 
-int os_audio_capture_open(const struct ss_audio_format *f, uint8_t *pcm, size_t capacity)
+int os_audio_capture_open(const struct ss_audio_format *f)
 {
-    const size_t frame = os_i2s_frame_bytes(f);
-    if (!audio || !os_dma_owner.task || !can_reconfigure() || !frame ||
-        !f->min_frames || f->min_frames > f->max_frames || !pcm) return -1;
-    const size_t bytes = (size_t)f->max_frames * frame;
-    const uint32_t period = OS_AUDIO_CAPTURE_PERIOD_BYTES;
-    const size_t periods = (bytes + period - 1u) / period;
+    if (!audio_available()) return -1;
     struct capture_open_args args = {
-        .config = {
-            .format = stream_format(f), .period_bytes = period, .periods = (uint32_t)periods,
-            .buffer = pcm, .buffer_bytes = capacity,
-        },
-        .bytes = bytes,
+        .config = {.format = stream_format(f), .period_bytes = OS_AUDIO_CAPTURE_PERIOD_BYTES},
+        .caller = xTaskGetCurrentTaskHandle(), .min_frames = f->min_frames, .max_frames = f->max_frames,
     };
-    if (periods > capacity / period || !validate_profile(&args.config, &args.wire, &args.frames) ||
-        os_service_open(OS_SERVICE_AUDIO) < 0) return -1;
-    const int r = os_owner_call(&os_dma_owner, DMA_OP_AUDIO_CAPTURE_OPEN, &args);
-    if (r == 1) os_service_ready(OS_SERVICE_AUDIO);
-    return r;
+    if (atomic_load_explicit(&audio->capture.opened, memory_order_acquire)) {
+        if (!submitting_task() || !same_format(&args.config.format)) return -1;
+        return audio->capture.min_frames == f->min_frames && audio->capture.max_frames == f->max_frames ? 1 : -1;
+    }
+    if (!prepare_client(&args.config, &args.plan)) return -1;
+
+    /* The DMA owner copies complete periods. The application sees max_frames. */
+    const size_t bytes = (size_t)f->max_frames * args.plan.frame_bytes;
+    const size_t period = args.config.period_bytes;
+    args.config.periods = (uint32_t)((bytes + period - 1u) / period);
+    args.config.buffer_bytes = args.config.periods * period;
+    void *base;
+    if (os_memory_held_acquire(SS_CAPTURE_HEADROOM + args.config.buffer_bytes,
+                               SS_MEMORY_READ | SS_MEMORY_WRITE, &base) != SS_MEMORY_OK) return -1;
+    args.config.buffer = (uint8_t *)base + SS_CAPTURE_HEADROOM;
+    if (!audio_available() || os_service_open(OS_SERVICE_AUDIO) < 0 ||
+        os_owner_call(&os_dma_owner, DMA_OP_AUDIO_CAPTURE_OPEN, &args) != 1) {
+        (void)os_memory_held_release(base);
+        return -1;
+    }
+    return 1;
 }
 
-int os_audio_capture_close(uint8_t *base)
+int os_audio_capture_close(void)
 {
-    if (!audio || !atomic_load_explicit(&audio->capture.opened, memory_order_acquire)) return -1;
+    if (!audio || !atomic_load_explicit(&audio->capture.opened, memory_order_acquire)) return 1;
+    if (!submitting_task()) return -1;
     /* Only the caller submits requests. finish_run publishes done after
      * the last copy and local_close. Both counters are zero before use. */
     const int done = i2s_finished();
     if (done != 1) return done;
-    if (os_memory_held_release(base) != SS_MEMORY_OK) return -1;
+    if (os_memory_held_release(audio->client.buffer - SS_CAPTURE_HEADROOM) != SS_MEMORY_OK) return -1;
     audio->client.buffer = NULL;
     atomic_store_explicit(&audio->waiter, NULL, memory_order_relaxed);
     atomic_store_explicit(&audio->capture.opened, 0, memory_order_release);
@@ -1496,25 +1526,23 @@ int os_audio_capture_close(uint8_t *base)
 
 int os_audio_capture_read(uint32_t sequence, void **pcm, size_t *bytes)
 {
-    if (!audio || os_audio_failed() || !atomic_load_explicit(&audio->capture.opened, memory_order_acquire))
-        return -1;
+    if (!audio_available() || !atomic_load_explicit(&audio->capture.opened, memory_order_acquire) ||
+        !submitting_task()) return -1;
     const unsigned req = atomic_load_explicit(&audio->capture.request, memory_order_relaxed);
     if (sequence < req) return -1;
     if (sequence > req) {
-        atomic_store_explicit(&audio->waiter, xTaskGetCurrentTaskHandle(), memory_order_relaxed);
         atomic_store_explicit(&audio->capture.request, sequence, memory_order_release);
         os_dma0_notify();
     }
     if (atomic_load_explicit(&audio->capture.done, memory_order_acquire) != sequence) return 0;
     *pcm = audio->client.buffer;
-    *bytes = audio->capture.bytes;
+    *bytes = (size_t)audio->capture.max_frames * audio->plan.frame_bytes;
     return 1;
 }
 
 static int capture_owner(void)
 {
-    return audio && audio->ring && os_application_live() == 1 &&
-           atomic_load_explicit(&audio->waiter, memory_order_acquire) == xTaskGetCurrentTaskHandle();
+    return submitting_task() && audio->ring && os_application_live() == 1;
 }
 
 int ss_i2s_capture_start(const struct ss_audio_format *f, uint32_t periods)
@@ -1524,17 +1552,19 @@ int ss_i2s_capture_start(const struct ss_audio_format *f, uint32_t periods)
 
 int ss_i2s_capture_start_sized(const struct ss_audio_format *f, uint32_t periods, uint32_t period_bytes)
 {
-    if (!audio || os_application_live() != 1 || !can_reconfigure() || !os_i2s_frame_bytes(f) ||
-        f->rate_hz < 8000 || f->rate_hz > 192000 || !periods) return -1;
-    if (!period_bytes || period_bytes > OS_AUDIO_CAPTURE_PERIOD_BYTES) return -1;
-    const size_t bytes = os_audio_stream_buffer_bytes((size_t)period_bytes * periods, periods);
-    void *base;
-    if (!bytes || os_memory_held_acquire(bytes, SS_MEMORY_READ, &base) != SS_MEMORY_OK) return -1;
-    const struct os_audio_stream_config config = {
+    if (os_application_live() != 1 || !os_i2s_frame_bytes(f) ||
+        !periods || period_bytes > OS_AUDIO_CAPTURE_PERIOD_BYTES) return -1;
+    struct os_audio_stream_config config = {
         .format = stream_format(f), .period_bytes = period_bytes, .periods = periods,
-        .buffer = base, .buffer_bytes = bytes,
     };
-    if (!os_audio_stream_configure(&config)) {
+    struct a733_i2s_plan plan;
+    if (!prepare_client(&config, &plan)) return -1;
+    config.buffer_bytes = os_audio_stream_buffer_bytes((size_t)period_bytes * periods, periods);
+    void *base;
+    if (!config.buffer_bytes || os_memory_held_acquire(config.buffer_bytes, SS_MEMORY_READ, &base) != SS_MEMORY_OK)
+        return -1;
+    config.buffer = base;
+    if (!can_reconfigure() || !configure_client(&config, &plan)) {
         (void)os_memory_held_release(base);
         return -1;
     }

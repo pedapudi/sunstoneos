@@ -27,21 +27,15 @@ int ss_sleep_until(uint64_t us)
     return 1;
 }
 static uint8_t storage[SS_CAPTURE_HEADROOM+OS_AUDIO_CAPTURE_PERIOD_BYTES];
-static unsigned allocations;
+static unsigned opens;
 int os_audio_stream_open(const struct os_audio_stream_config *c){(void)c;return 1;}
 int os_application_live(void){return 1;}
-int os_memory_held_acquire(uint64_t bytes,unsigned access,void **base)
+int os_audio_capture_open(const struct ss_audio_format *f)
 {
-    check(bytes==sizeof(storage)&&access==(SS_MEMORY_READ|SS_MEMORY_WRITE)&&!allocations++,10);
-    *base=storage;return SS_MEMORY_OK;
-}
-int os_memory_held_release(void *base){(void)base;check(0,11);return SS_MEMORY_FAILED;}
-int os_audio_capture_open(const struct ss_audio_format *f,uint8_t *pcm,size_t capacity)
-{
-    check(f->bits==16&&pcm==storage+SS_CAPTURE_HEADROOM&&capacity==OS_AUDIO_CAPTURE_PERIOD_BYTES,12);
+    check(f->bits==16&&f->max_frames==1024&&!opens++,12);
     return 1;
 }
-int os_audio_capture_close(uint8_t *base){return os_memory_held_release(base)==SS_MEMORY_OK?1:-1;}
+int os_audio_capture_close(void){check(0,11);return -1;}
 int os_audio_capture_read(uint32_t seq,void **pcm,size_t *bytes)
 {
     if(seq!=1)return -1;
@@ -60,8 +54,8 @@ void audio_replay_run(unsigned selected)
     if(selected==0){
         struct ss_replay other;
         void *live;
-        check(ss_replay_open(&reader,&format,samples,640,128,0)&&!allocations,20);
-        check(ss_capture_open(&format)==1&&allocations==1,21);
+        check(ss_replay_open(&reader,&format,samples,640,128,0)&&!opens,20);
+        check(ss_capture_open(&format)==1&&opens==1,21);
         check(ss_replay_next(&reader,&pcm,&bytes)==1&&pcm==samples&&bytes==256,22);
         check(ss_replay_open(&other,&format,samples,640,160,1),23);
         check(ss_replay_next(&other,&pcm,&bytes)==1&&pcm==samples&&bytes==320&&deadline==10000,24);
