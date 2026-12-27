@@ -42,27 +42,31 @@ int a733_isp0_parameters(struct a733_isp0 *isp,void *load,size_t ln,void *save_l
  isp->configured=1;
  return 1;
 }
+/* Check the owner's local gates and MBUS resets first (manual 16.1.8).
+ * Only an exclusive cold owner can exclude outstanding predecessor traffic.
+ * ISP_STATUS_IDLE and VIPP_STATUS_IDLE describe their internal state alone. */
+static const struct {uintptr_t address;uint32_t mask,value;} entry[]={
+ {CCU,0x80000003,3},{CCU+4,0x101,0x101},
+ {CCU+8,0x00100311,0x11},{CCU+0xc,0x00310101,0x10101},
+ {TOP,0x000ff00d,0},{TOP+4,0x00ff0011,0},
+ {ISP,UINT32_MAX,0},
+ {ISP+0x20,UINT32_MAX,0},{ISP+0x50,UINT32_MAX,0},{ISP+0x80,UINT32_MAX,0},{ISP+0xb0,UINT32_MAX,0},
+ {ISP+0x28,UINT32_MAX,0},{ISP+0x58,UINT32_MAX,0},{ISP+0x88,UINT32_MAX,0},{ISP+0xb8,UINT32_MAX,0},
+ {ISP+0x34,0xffff,0},
+ {VIPP,0x53,0},{VIPP+0x20,UINT32_MAX,0},{VIPP+0x24,UINT32_MAX,0},{VIPP+0x38,0xffff,0},
+ {VIPP+0x40,0x15,0},{VIPP+0x80,0x15,0},{VIPP+0xc0,0x15,0},{VIPP+0x100,0x15,0},
+ {DMA,1,0},{DMA+0x100,UINT32_MAX,0},
+ {DMA+8,0x3fff3fff,0},{DMA+0xc,0x07ff07ff,0},
+ /* DMA140, manual 16.1.14. A cleared CAP_EN does not imply idle CAP_STA. */
+#define DMA_IDLE(base) {DMA+base,0x183,0},{DMA+base+0x4c,1,0},{DMA+base+0x50,UINT32_MAX,0}
+ DMA_IDLE(0x200),DMA_IDLE(0x400),DMA_IDLE(0x600),DMA_IDLE(0x800)
+#undef DMA_IDLE
+};
 struct step {uintptr_t address;uint32_t mask,value;unsigned kind;};
-/* kind0 checked masked update; kind1 W1C and verify zero; kind2 cold check;
- * kind3 VIPP para-ready update; kind4 mapped address. ISP parameter RAM is never replayed to MMIO.
- * Only owned DMA addresses are installed through the source-defined AHB
- * address registers. The shared VIPP0 enable order follows this table. */
+/* kind0 checked masked update; kind1 W1C and verify zero;
+ * kind3 VIPP para-ready update; kind4 mapped address. */
 static const struct step prepare[]={
- {CCU+4,UINT32_MAX,0,2},{TOP,0x000ff00d,0,2},
- {TOP+4,0x00ff0011,0,2},
- /* VIN opens the local gates before accessing the subdevices. Refuse
-  * asserted MBUS resets without releasing them (manual sections 16.1.8.3-4). */
- {CCU+8,0x300,0,2},{CCU+0xc,0x300000,0,2},
- {CCU,0x80000003,3,0}, /* Existing CCU clock/post mode setters. */
- {CCU+4,0x101,0x101,0}, /* Source pattern pipeline still clocks COMBO0/parser0. */
- {CCU+8,0x00111011,0x00011011,0}, /* ISP0 + bridge, channel0 both ways. */
- {CCU+0xc,0x00010101,0x00010101,0}, /* POST0,VIPP0,BK0 clocks. */
- {ISP,UINT32_MAX,0,2},
- {ISP+0x20,UINT32_MAX,0,2},{ISP+0x50,UINT32_MAX,0,2},{ISP+0x80,UINT32_MAX,0,2},{ISP+0xb0,UINT32_MAX,0,2},
- {ISP+0x28,UINT32_MAX,0,2},{ISP+0x58,UINT32_MAX,0,2},
- {ISP+0x88,UINT32_MAX,0,2},{ISP+0xb8,UINT32_MAX,0,2},
- {VIPP,0x53,0,2},{VIPP+0x20,UINT32_MAX,0,2},{VIPP+0x24,UINT32_MAX,0,2},{VIPP+0x40,0x15,0,2},
- {VIPP+0x80,0x15,0,2},{VIPP+0xc0,0x15,0,2},{VIPP+0x100,0x15,0,2},
+ {CCU+8,0x00011000,0x00011000,0}, /* ISP0 bridge channel 0 both ways. */
  {TOP,0x0011110d,0x00011009,0}, /* TOP, ISP bridge and channel0; SRAM awake. */
  {TOP+0x30,15,0,0},{TOP+0xa0,15,0,0}, /* ISP0 CH0 -> VIPP0. */
  {TOP+8,0x073f00ff,0x062c0008,0}, /* COMBO, RAW12, ISPFE Bayer mode12, delay8. */
@@ -111,7 +115,7 @@ static struct a733_iommu_span span(uint32_t bytes,unsigned access)
 int a733_isp0_init(struct a733_isp0 *s,const struct a733_isp0_ops *ops,void *ctx,uint64_t deadline,
                    uint32_t width,uint32_t height)
 {
- if(!s||s->initialized||!ops||!ops->now||!ops->read||!ops->write||!deadline)return 0;
+ if(!s||s->initialized||!ops||!ops->now||!ops->read||!deadline)return 0;
  /* sunxi_isp.c ISP0 normal input bounds. Unity NV16 uses the width
   * as a 16-byte aligned DMA stride. BGGR tiles are two rows high. */
  if(width<192||width>4224||(width&15)||height<128||height>4224||(height&1))return 0;
@@ -126,23 +130,38 @@ int a733_isp0_init(struct a733_isp0 *s,const struct a733_isp0_ops *ops,void *ctx
     [A733_ISP0_NV16]=span(uv+plane,A733_IOMMU_WRITE)}};
  return 1;
 }
+int a733_isp0_entry(struct a733_isp0 *s)
+{
+ if(!s||!s->initialized||s->entry_ok||s->fault)return -1;
+ for(;s->index<sizeof(entry)/sizeof(*entry);++s->index){
+  uint32_t v;
+  if(read32(s,entry[s->index].address,&v)!=1||
+     (v&entry[s->index].mask)!=entry[s->index].value)return fail(s);
+ }
+ s->entry_ok=1;s->index=0;
+ return 1;
+}
 int a733_isp0_poll(struct a733_isp0 *s)
 {
- if(!s||!s->configured||s->fault)return -1;if(timely(s)!=1)return -1;if(s->armed)return 1;
- if(!s->index)for(unsigned i=0;i<A733_ISP0_BUFFERS;++i){
-  const struct a733_iommu_span *b=&s->spans[i];
-  if(!b->iova||(b->iova&4095)||b->iova>A733_IOMMU_IOVA_LIMIT-b->bytes)return fail(s);
+ if(!s||!s->entry_ok||!s->configured||s->phase||s->fault)return -1;
+ if(timely(s)!=1)return -1;
+ if(s->armed)return 1;
+ if(!s->index){
+  if(!s->ops.write||!s->ops.attach||!s->ops.scan_group)return fail(s);
+  for(unsigned i=0;i<A733_ISP0_BUFFERS;++i){
+   const struct a733_iommu_span *b=&s->spans[i];
+   if(!b->iova||(b->iova&4095)||b->iova>A733_IOMMU_IOVA_LIMIT-b->bytes)return fail(s);
+  }
+  s->attach_result=s->ops.attach(A733_ISP0_MASTERS,s->spans,A733_ISP0_BUFFERS);
+  if(s->attach_result!=1)return fail(s);
  }
  const struct step step=prepared(s),*p=&step;uint32_t v;
  if(read32(s,p->address,&v)!=1)return -1;
- if(p->kind==2){if((v&p->mask)!=p->value)return fail(s);}
- else{
-  uint32_t value=p->kind==1?p->value:(v&~p->mask)|p->value;
-  if(write32(s,p->address,value)!=1||read32(s,p->address,&v)!=1)return -1;
-  /* PARA_READY can clear after loading; capture/bypass remain checked. */
-  uint32_t mask=p->address==ISP+0x20?p->mask&~2u:p->kind==3?A733_VIPP_READY_VERIFY:p->mask;
-  if(p->kind==1?v!=0:(v&mask)!=(value&mask))return fail(s);
- }
+ uint32_t value=p->kind==1?p->value:(v&~p->mask)|p->value;
+ if(write32(s,p->address,value)!=1||read32(s,p->address,&v)!=1)return -1;
+ /* PARA_READY can clear after loading; capture/bypass remain checked. */
+ uint32_t mask=p->address==ISP+0x20?p->mask&~2u:p->kind==3?A733_VIPP_READY_VERIFY:p->mask;
+ if(p->kind==1?v!=0:(v&mask)!=(value&mask))return fail(s);
  if(++s->index==PREPARE+A733_VIPP_ENABLE_STEPS)s->armed=1;
  return s->armed?1:0;
 }
@@ -164,7 +183,7 @@ int a733_isp0_trigger(struct a733_isp0 *s)
 }
 int a733_isp0_complete(struct a733_isp0 *s)
 {
- if(!s||!s->started||s->fault)return -1;
+ if(!s||!s->started||s->phase||s->fault)return -1;
  uint32_t i,v,p;if(read32(s,ISP+0x2c,&i)!=1||read32(s,VIPP+0x30,&v)!=1||read32(s,TOP+4,&p)!=1)return -1;
  if((i&~0x1fu)||(v&~0x100u)||(p&0x00ff0000)||!(p&1))return fail(s);
  /* dma140 channel 0: CD_PD, FD_PD, LC_PD and VS_PD are normal.
@@ -172,6 +191,14 @@ int a733_isp0_complete(struct a733_isp0 *s)
  uint32_t dma,active;
  if(read32(s,DMA+0x254,&dma)!=1||(dma&~0xa3u)||read32(s,DMA+0x24c,&active)!=1)return fail(s);
  if((i&0xc)!=0xc||v!=0x100||(p&0x10)||!(dma&1u)||(active&1u))return 0;
+ /* The DMA140 debug words start at zero on cold entry (16.1.14.3-4).
+  * Unequal FIFO pointers or request/response counts may indicate queued
+  * writes. Matching counts cannot prove retirement: the fields are only
+  * 11 bits and the manual does not specify BRDY timing or wrap behavior. */
+ uint32_t fifo,count;
+ if(read32(s,DMA+8,&fifo)!=1||read32(s,DMA+0xc,&count)!=1)return -1;
+ if(((fifo^(fifo>>16))&0x3fffu)||((count^(count>>16))&0x7ffu))return 0;
+ if(s->ops.scan_group(A733_ISP0_MASTERS)!=1||timely(s)!=1)return fail(s);
  s->isp_status=i;s->vipp_status=v;s->pattern_status=p;return 1;
 }
 int a733_isp0_rearm(struct a733_isp0 *s)

@@ -19,16 +19,27 @@ ISP600 uses the pinned default coefficients with optional
 processing and automatic exposure, focus and white balance disabled.
 VIPP0 runs at unity.
 
-A caller must own TOP, ISP0, VIPP0 and DMA0, set up the VI and IOMMU clocks,
-and keep the input, parameters and output mapped. TOP and camera DMA use
-IOMMU master 1. ISP parameter traffic uses master 2. Reserve the six spans
-from `a733_isp0_init` in the [shared directory](iommu.md) and attach them
-together for both masters. Before triggering TOP, the driver verifies
+The caller must own TOP, ISP0, VIPP0 and DMA0 exclusively and establish
+that no earlier user can still issue memory requests. Open the VI and
+local clocks as in the [camera owner's](../apps/os/camera.c) parser 0
+route. Call `a733_isp0_entry` before attaching either master. This
+read-only check needs no frame buffers. It verifies the gates and reset
+bits before reading the device controls and local idle indicators.
+
+TOP, VIPP and camera DMA use IOMMU master 1. ISP parameter traffic uses
+master 2. Reserve the six spans from `a733_isp0_init` in the
+[shared directory](iommu.md). The first configuration poll attaches
+them together through `os_iommu_attach`. Keep both masters and the
+backing pages if attachment succeeds or returns
+`OS_IOMMU_ATTACH_RETAINED`. The ISP can read parameters before TOP starts.
+Before triggering TOP, the driver verifies
 the armed DMA channel, both destination addresses and clear status.
 Completion requires ISP save and load, VIPP load, TOP one-shot completion,
 fresh DMA capture done and idle capture. Leave DMA status latched through
-the first rearm step. Scan both masters for faults and establish transaction
-drain before returning memory. [Driver interface](../include/a733_isp0.h) and
+the first rearm step. Completion and rearm both call
+`os_iommu_scan_group` under the IOMMU mutex. A fault for either master
+can appear during the second scan, so the owner checks their combined
+fault mask after both scans. [Driver interface](../include/a733_isp0.h) and
 [rearm contract](../drivers/camera/isp0-replay.h)
 
 The [parameter check](../checks/isp0-reference.py) compares the generated
@@ -45,13 +56,10 @@ equivalence by itself. [Initialization provenance](../drivers/camera/isp0-source
 
 ## Replay lacks a safe release condition
 
-The privileged [camera owner](../apps/os/camera.c) would have to exclude
-live CSI capture for the entire replay. Both routes use VIPP0, capture
-DMA0 and the same clock and reset controls. The driver checks the MBUS
-reset state and opens the ISP and VIPP clocks before reading either block
-(manual §§16.1.8.3–4). It sets ISP parameter readiness before enabling
-capture. The [host check](../checks/isp0-reference.py) covers this order,
-address reservation beside another master and stale DMA completion.
+Live CSI capture and replay share VIPP0, capture DMA0 and the same clock
+and reset controls. The [host check](../checks/isp0-reference.py) covers
+read-only entry, a failed attach that retains mappings, delayed DMA
+completion and a translation fault reported during the second scan.
 It models register status without issuing memory transactions.
 
 The [A733 manual](../sources.lock.json) and the pinned VIN sources above
@@ -62,11 +70,11 @@ distinguish local completion from the conditions needed to return memory.
 | TOP | With zero extra cycles, hardware clears `PTN_START` after one pattern (manual §16.1.9.2). | The manual gives no completion signal for outstanding prefetch reads. |
 | ISP0 | The driver checks parameter save and load. The vendor's `sunxi_isp.c` checks internal processing and SDRAM write states at shutdown only in offline mode (lines 1020–1039). | Replay uses online mode. The offline wait can expire with a warning and gives no guarantee for pending writes. |
 | VIPP0 | Parameter load completes on bit 8. Capture disable can wait for a frame boundary ([scaler source](../drivers/camera/sensor-sources.json), `sunxi_scaler.c` lines 904–912). | A one-shot input need not supply another boundary. Load completion alone cannot establish capture shutdown. |
-| Capture DMA0 | Capture done and capture in progress are distinct flags (manual §§16.1.14.35–37). | Neither flag specifies when the last write response arrives. |
+| Capture DMA0 | After capture done and idle, the driver waits for matching FIFO pointers and matching request and response counts (manual §§16.1.14.3–4, 35–37). | The 11-bit debug counters have unspecified wrap and response timing. Whether their values match at frame end needs hardware verification. |
 | IOMMU | Scan master 1 for TOP, VIPP and output and master 2 for ISP parameters. The [owner](../drivers/iommu/a733_iommu_owner.c) records faults before switching to bypass. | A clean scan cannot establish that all transactions and page walks have finished. Detach requires drained masters. |
 
-On a configuration refusal, report the zero-based `index`, `last_address`
-and `last_read` together. The entry check and the capture write can both
+On a refusal, report `entry_ok`, the zero-based `index` within that stage,
+`last_address` and `last_read` together. The entry check and the capture write can both
 read `0x8201` at `0x05900020`. The pinned `bsp_isp_capture_start` sets both
 DMA feedback bits. The driver checks both after the write. See
 [replay record `1793564843562209133-fdcb38e3`](evidence/camera-isp.jsonl).

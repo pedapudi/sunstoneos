@@ -27,6 +27,8 @@ int os_iommu_detach(uint16_t masters);
 int os_iommu_detach_clean(unsigned master, struct a733_iommu_owner_fault *out);
 /* Collect and acknowledge faults. Returns 1 if this master is clean, 0 with its recorded fault, or -1 on error. */
 int os_iommu_scan(unsigned master, struct a733_iommu_owner_fault *out);
+/* Check an attached group under one lock. Returns 1 only for a clean group. */
+int os_iommu_scan_group(uint16_t masters);
 /* Read both banks' prefetch words (offset 0x2c of each bank) while the IOMMU is active: 1 read, -1 refused. */
 int os_iommu_prefetch(uint32_t words[2]);
 /* The owner's records (state, entry words, fault step), for a service's result; read between calls. */

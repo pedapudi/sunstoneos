@@ -345,14 +345,19 @@ int a733_iommu_owner_unmap(struct a733_iommu_owner *o, uint16_t masters, const s
     for(unsigned i = 0; i < count; ++i) if(invalidate(o, s[i].iova, s[i].bytes, 0) != 1) return -1;
     return flush_micros(o, masters);
 }
-int a733_iommu_owner_detach(struct a733_iommu_owner *o, uint16_t masters, int require_clean)
+int a733_iommu_owner_scan_group(struct a733_iommu_owner *o, uint16_t masters)
 {
     if(!o || o->state == A733_IOMMU_OWNER_IDLE || !masters || (masters & ~o->attached)) return -1;
     /* A later scan can record a shared-bank fault for a master scanned earlier. Check the accumulated mask
      * after every scan has finished and before the first bypass write. */
     for(unsigned id = 0; id < A733_IOMMU_OWNER_MASTERS; ++id)
         if((masters >> id & 1) && a733_iommu_owner_scan(o, id) < 0) return -1;
-    if(require_clean && (o->faulted & masters)) return 0;
+    return !(o->faulted & masters);
+}
+int a733_iommu_owner_detach(struct a733_iommu_owner *o, uint16_t masters, int require_clean)
+{
+    const int clean = a733_iommu_owner_scan_group(o, masters);
+    if(clean < 0 || (require_clean && !clean)) return clean;
     if(require_clean && o->state != A733_IOMMU_OWNER_ACTIVE) return -1;
     for(unsigned id = 0; id < A733_IOMMU_OWNER_MASTERS; ++id)
         if((masters >> id & 1) && set(o, micro(id) + MIC_BYPASS, 1) != 1) return -1;

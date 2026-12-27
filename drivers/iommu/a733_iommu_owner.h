@@ -89,6 +89,9 @@ int a733_iommu_owner_detach(struct a733_iommu_owner *, uint16_t masters, int req
 /* Record and acknowledge outstanding faults by master. Returns 1 if the requested master is clean, 0 if it has
  * faulted since its last attach, or -1 if the scan failed. Each snapshot stays in faults[] until a new attach. */
 int a733_iommu_owner_scan(struct a733_iommu_owner *, unsigned master);
+/* Scan each requested ID and check all faults recorded for the group, including
+ * faults for earlier IDs observed by a later scan. Does not establish drain. */
+int a733_iommu_owner_scan_group(struct a733_iommu_owner *, uint16_t masters);
 /* The device address of a CPU physical address in a span, for checks. 1 or -1. */
 int a733_iommu_owner_translate(const struct a733_iommu_owner *, uint64_t iova, unsigned access, uint64_t *physical);
 #endif

@@ -179,6 +179,14 @@ int os_iommu_scan(unsigned master, struct a733_iommu_owner_fault *out)
     leave();
     return r;
 }
+int os_iommu_scan_group(uint16_t masters)
+{
+    if(!enter()) return -1;
+    struct a733_iommu_owner *o = &iommu.space.owner;
+    const int r = o->state == A733_IOMMU_OWNER_ACTIVE ? a733_iommu_owner_scan_group(o, masters) : -1;
+    leave();
+    return r;
+}
 int os_iommu_prefetch(uint32_t words[2])
 {
     if(!words || !enter()) return -1;

@@ -30,7 +30,14 @@
       "url": "https://raw.githubusercontent.com/orangepi-xunlong/linux-orangepi/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/vin/vin-vipp/vipp200/vipp200_reg_i.h",
       "sha256": "7bb1d68b1c8e6ad1b947e2225e710cbd17b86cc990f871d9a8805aaf4f7e67e8",
       "symbol": "VIPP_INT_BYPASS_REG_OFF/VIPP_CHN0_REG_LOAD_EN",
-      "behavior": "VIPP0 load enable is bit 8 at offset 0x20; raw completion remains latched at offset 0x30."
+      "behavior": "VIPP0 load enable is bit 8 at offset 0x20. Raw completion stays latched at offset 0x30. The low 16 bits at offset 0x38 give the internal state."
+    },
+    {
+      "path": "/home/sunil/.cache/sunstoneos/sources/camera/bsp/drivers/vin/vin-vipp/vipp200/vipp200_reg.h",
+      "url": "https://raw.githubusercontent.com/orangepi-xunlong/linux-orangepi/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/vin/vin-vipp/vipp200/vipp200_reg.h",
+      "sha256": "a4fca5385ba8b0ed50ad2e38e7dc5a34fcfb7a77aa9eeb64bd11e3178b1a0072",
+      "symbol": "enum vipp_sub_status",
+      "behavior": "State zero identifies local idle. Parameter transfers have distinct read and write states."
     },
     {
       "path": "/home/sunil/.cache/sunstoneos/sources/camera/bsp/drivers/vin/vin-video/dma140/dma140_reg_i.h",
