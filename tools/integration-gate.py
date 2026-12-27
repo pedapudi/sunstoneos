@@ -14,7 +14,7 @@ The steps that depend on wall time hold CACHE/gate-timing.lock.
 Use checks/check-index.py --changed PATH... to help choose focused checks; its
 textual coverage is advisory. Component checks outside this gate run directly.
 The full gate conditions hook fixtures on --affected or --changed scope. Its
-default is HEAD^..HEAD (all tracked files at a root commit).
+default without either option considers all tracked files.
 
 A gate keeps going: it runs every selected step, records every failure
 in summary.txt and exits nonzero if any step failed. A step whose build failed
@@ -61,7 +61,7 @@ VARIANTS = gate_images.VARIANTS
 DEPENDENCIES = {'kernel': 'kernel-check', 'soak8': 'smp8-soak-model'}
 CORE_SCRIPTS = ('shared-helpers', 'evidence-records', 'check-index', 'pmic-tree', 'power-domains-tree')
 CORE_CHECKS = (*DEPENDENCIES, *CORE_SCRIPTS)
-INCONCLUSIVE_EXIT = 75        # checks/harness.py: the host stopped the run twice; the check says nothing about the code
+INCONCLUSIVE_EXIT = 75        # checks/guest_run.py: the host stopped the run twice; the check says nothing about the code
 def external_applications(paths):
     """Load each selected application's own build targets and check commands."""
     applications = {}

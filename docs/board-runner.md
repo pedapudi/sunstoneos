@@ -46,6 +46,9 @@ $board watch
 
 Every submission requires `--reference PATH#ANCHOR`, naming a tracked `docs/`
 file and GitHub heading slug that derives the vendor sequence and code diff.
+Reuse the established comparison until the sequence or its assumptions
+change. Predict an observable result in `--hypothesis`. Isolate one variable
+when diagnosing a fault. Test combinations when the claim is integration.
 Read-only register probes may pass `--reference none --approved-by coordinator
 --reference-reason TEXT`.
 
@@ -80,8 +83,9 @@ generated copies and matching readbacks.
 
 ### Time budget in the hypothesis
 
-State a worked time budget in each hypothesis using worst measured stage times
-plus upload volume size (image segments plus used clusters of the bench volume,
+Reuse a measured budget for a matching run. Recalculate when deadlines,
+stages or inputs change materially. Include worst observed stage times and
+upload size (image segments plus used clusters of the bench volume,
 written and verified inside `launch` before `--run-seconds` starts).
 
 | Stage or term | Dev run on 3-3 (2026-11-13) | Port 3-1, 87 `cpu-return` runs: median, worst |
@@ -95,6 +99,11 @@ written and verified inside `launch` before `--run-seconds` starts).
 
 ### Build, package, submit and wait
 
+Run [offline preparation](#launch-an-os-image-on-the-bench) for a changed
+image, input, decoder or launch plan. Reuse that preparation only while the
+package and captured state match. Freezing files does not exercise all the
+preparation steps. Submit with `--no-wait` when independent work remains.
+
 ```sh
 python3 tools/configure.py SRC BUILD -DSUNSTONE_A733_OS=ON ...
 PATH=~/.cache/sunstoneos/host/usr/lib/llvm-21/bin:$PATH cmake --build BUILD --target sunstone-a733-os -j8
@@ -106,8 +115,8 @@ Each `--input [NAME=]PATH` appears as `/input/NAME` on the bench volume (or
 use `--decode-application` so the application's `host.py` `inputs()` supplies
 inputs, such as `/input/data` for `hello-compute`, whose result is `<IIQ`
 Adler-32, zero, length, and whose second input `block` exercises `reboot usb`
-reclaim). The runner checks frozen SHA-256 hashes at claim and never compares expected
-output itself. The coordinator reviews the decoded result against the
+reclaim). The runner checks frozen SHA-256 hashes at claim. A successful
+return alone cannot establish the application result. The coordinator reviews the decoded result against the
 hypothesis and records it via [`tools/evidence.py add`](evidence.md#recording-a-result).
 
 ## Resident completion test
@@ -220,7 +229,9 @@ refused). The daemon still executes its own reviewed runner code.
 Start `board.py serve` from the coordinator's `main` checkout (`daemon.json`).
 When `main` advances and no entries are queued (including paused) or running,
 the daemon takes the exclusive admission lock, re-execs on the new commit and
-logs `daemon-reexec`.
+logs `daemon-reexec`. After a policy change, confirm the running revision
+in `daemon.json` before relying on the new rules. Landing approval and
+approval of unlanded policy bytes serve separate purposes.
 
 ### The recorded board words
 
@@ -231,6 +242,11 @@ PF bank `0x02000040`/`48`/`70`, PL bank `0x07025340`/`48`, and NPU gates/PCK4
 in `~/.cache/sunstoneos/board-words.json`. The runner refreshes the file after
 returning runs and when the NPU passes admission with its domain on.
 The offline check validates the recorded values with `board_state.state_check`.
+Identify the capture by source port, revision and digest when relying on it.
+A shared filename alone cannot identify a board. Live admission still checks
+the selected hardware. For a disposable check, put `--evidence` under a
+private temporary directory with space for the bundle. Retain the report
+and any files needed for diagnosis before releasing it.
 
 ## Board runs keep their timing while the gate runs
 
@@ -379,9 +395,9 @@ Reviewed operating points are CPU-L 1794 MHz @ 1000 mV, CPU-B 2002 MHz @
 1050 mV, GPU 1008 MHz @ 960 mV and NPU 852 MHz @ 800 mV (helper normalization
 800 mV). Anything outside requires `--approved-by coordinator` without bypassing
 native silicon checks. Raw watchdog-reset diagnostics require `IMAGE.board.json`
-(`sunstone-board-probe-v1`) bound to the image SHA-256. Card writes run only
-through OS images with `--storage-write` (`tools/storage_bounds.py admit_os`,
-[goal section 4](goal.md)). `--kind npu` runs NPU-linking OS images on the
+(`sunstone-board-probe-v1`) bound to the image SHA-256. [Card authority](goal.md#preserve-recovery-and-storage)
+applies to OS images with `--storage-write` (`tools/storage_bounds.py admit_os`)
+and the separately bounded [boot writer](../apps/sd-boot-write-probe/README.md). `--kind npu` runs NPU-linking OS images on the
 same bench path (merging preservation spans into <= 4 MiB hashed chunks when
 `--preserve-dram` is used on returning probes).
 
@@ -415,8 +431,9 @@ fallback + 10 s margin), reclaims via `reboot usb` and checks `GP2 = 0x0c024800`
   appends a refusal probe and repeats the first command unless `reboot usb`
   ends the sequence. Special steps are `@stall` (triggers `apps/usb0-hold` stall
   op `0x10` and continues after WDT0 reboot), `@wifi` (runs console `setup` for
-  `--wifi`) and `@leave` (ends with `left-running`). Outside a run, use
-  `tools/sunstone.py usb --port P run COMMAND`.
+  `--wifi`) and `@leave` (ends with `left-running`). The owner can use
+  `tools/sunstone.py usb --port P run COMMAND` on an independently serving
+  system outside queue ownership. Keep development tests on the runner.
 - **Reclaiming a serving OS.** Any run finding an OS USB0 device instead of FEL
   takes `board_lock`, sends `reboot usb` and waits for FEL (`reclaimed` phase
   `contact`, `deadline`, `stop` or `limit`).

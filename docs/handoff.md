@@ -1,52 +1,16 @@
 # SunstoneOS handoff
 
-**26 December 2026.** The Orange Pi Zero 3W runs a partitioned FreeRTOS
-kernel with one trusted application. Work can now start from a card-booted
-system, a USB development image or a host model. On 3-3, [live CAM1 inference](status/latency.md)
-processed 1,800 frames at 1080p in one minute. During that minute the GPU
-completed 80,545 planning batches and all 60,000 ADC-to-memory commands
-met their deadlines. The [camera profile](status/camera-isp.md) matters.
-A separate audio test
-reused the DMA channel on 3-3 from a 16 kHz mono capture for
-44.1 kHz stereo playback in internal loopback. On 3-1 the [video engine](status/video.md)
-returned exact pixels for 720p High and 1080p Baseline H.264, and for
-four 2048 × 1080 HEVC pictures across three calls on one open. A second
-run cropped all four edges. Each 2038 × 1070 output matched the same
-crop applied to the FFmpeg reference. The decoder keeps the full coded
-frame for prediction. The encoder
-also closed a 36-frame VGA H.264 stream and reopened for JPEG on one boot.
-The JPEG matched the standalone output.
-[G2D](status/display-g2d.md) copied a 1080p rectangle from a 1440p source
-without disturbing the destination padding. It also scaled a saved NV12
-frame with unequal plane strides. G2D and the JPEG encoder can share
-one VGA input allocation. Image quality, external timing
-and fault recovery still need work.
+Start from a card-booted system, a USB development image or a host model.
+The Orange Pi Zero 3W runs a partitioned FreeRTOS kernel with one trusted
+application. Check [board state](#board-state-and-recovery) before hardware
+work. See [follow-ups](#development-follow-ups) for open tests and blockers.
+The [subsystem index](#subsystem-status) links to current limits and evidence.
 
-An [external application](status/application.md) ran 17 seconds of a
-quadruped walk in 1.780 s on one A76. Both front feet reached a 9.5 mm
-step. [PowerVR](status/gpu.md) solved coupled contacts for 96 candidates
-at six fixed poses. The host built the matrices and scored the results.
-All six rankings matched MuJoCo. The full walk still runs on the CPU.
-
-[Accelerator dispatch](designs/scheduler-dispatch.md) uses absolute microseconds.
-GPU contexts and NPU submissions share `SS_ACCEL_NORMAL`, `SS_ACCEL_LOW`
-and `SS_ACCEL_HIGH`. On 3-1, [native and Vulkan compute](status/gpu.md#compute-interruption-latency)
-switched grids in 111–117 µs from queue update to urgent kick. Rebuild
-older Mesa archives with `sdk/mesa/cross.py`. The [NPU](status/npu.md)
-ran urgent work between linked stages with the tensor still on device.
-Keep [bulk memory work off the control core](designs/concurrent-accel.md#keep-bulk-memory-work-off-the-control-core).
-On 3-3, [priority lending](designs/scheduler-realtime.md) let an urgent
-ADC call finish during a competing CPU0 workload. Eight-core QEMU also
-verified withdrawal after deferred task deletion. The [GPIO timing
-check](../apps/vision-control/README.md#measure-the-control-output)
-still needs a physical return wire.
-
-Host models cover USB wait isolation, idle HDMI, console and radio notifications,
-UART receive and transmit, RS-485 timing, SD and file waits, and priority
-loans. The [CPU0 diagnostic](designs/scheduler-latency-measurement.md#real-time-wake-qualification-uses-local-timers)
-reports time in the interrupt-wait path. Electrical power, untraced UART
-latency and external RS-485 turnaround remain unmeasured.
-See the [wake conditions and remaining opportunities](reviews/avoidable-wakeups.md).
+[Live vision and control](status/latency.md) ran alongside GPU planning on 3-3.
+Measurements end at RAM. External GPIO timing needs a [return wire](../apps/vision-control/README.md#measure-the-control-output).
+An [external simulation](status/application.md) ran the full walk on CPU.
+[GPU contacts](status/gpu.md) matched six rankings with host preparation and
+scoring. End-to-end accelerated simulation remains open.
 
 [Engineering review and priorities](reviews/robotics-and-inference.md) ·
 [Device and software constraints](reviews/device-constraints.md) ·
@@ -58,17 +22,11 @@ and [image build](os-image.md). For a deployed board, start with
 [USB console](designs/system-information.md#diagnostics-over-usb) to distinguish
 a missing network lease from a shell that has not started.
 
-[Device selection](os-image.md#choosing-device-support) covers display, CSI
-camera, PCIe with NVMe and deinterlacing at build or boot. The build can
-also omit Bluetooth alone, the shared radio, GPU or NPU. All default on.
-Port 3-3 ran [hello-compute](status/application.md) from RAM with all eight
-groups omitted. Its 1 MiB input produced the expected checksum, and the board
-returned to FEL. Port 3-1 verified `disable=display` in RAM and on the
-[replacement card](status/storage.md). Slot B skipped the display task,
-kept the camera task and wrote no sectors on a repeated locale setting.
-The temporary files are gone. QEMU verified that disabling all four
-boot-selectable groups removes four tasks. Use `lsdev` to distinguish
+[Device selection](os-image.md#choosing-device-support) covers build and
+boot options. Groups default on. Use `lsdev` to distinguish
 [boot policy, activation and instance admission](os-device-services.md#device-model).
+The RAM tests on 3-3 omitted all eight optional groups. On 3-1,
+`disable=display` worked in RAM and from slot B with camera still enabled.
 
 ## Device integration
 
@@ -184,7 +142,7 @@ now. Bench OS runs end in reset. Standalone returning probes have a different
 DRAM contract. Preserve failed instances and their evidence for recovery.
 
 Both boards have microSD and lack eMMC and UFS. Keep UFS probing disabled.
-Use the [write and recovery rules](goal.md) and [card-specific limits](sd-card.md).
+Use the [write and recovery rules](goal.md#preserve-recovery-and-storage) and [card-specific limits](sd-card.md).
 Port 3-3 proved autonomous power-on into a slot that stops on completion.
 The [replacement microSD on 3-1](status/storage.md) retained a 64 KiB
 file across reset and booted slot B (`ssh-shell`) on request. USB was
@@ -267,142 +225,46 @@ passed all of them. Host models check software behavior. Only the
 
 ## Development follow-ups
 
-**Build and tools.** [Mimus](mimus.md) now builds from its published
-`port/sunstoneos` branch. Select the pinned checkout by application name
-or pass `SUNSTONE_EXTERNAL_APPLICATIONS` for development. The gate accepts
-`--application`. After a [failed landing](landing.md#retrying-a-failed-gate),
-repair the same branch so the next attempt can reuse unaffected checks. Use the [latency application](designs/scheduler-partitioned.md)
-for control timing. Its report layout is unchanged. NPU model lists use
-JSON. The runner always enforces admission and rail preparation.
+**Build and tools.** Use [Mimus](mimus.md) from `port/sunstoneos`. Select
+the pinned checkout by application name or pass `SUNSTONE_EXTERNAL_APPLICATIONS`
+or `--application` for development. Repair a [failed landing](landing.md#retrying-a-failed-gate)
+on the same branch. Rebuild older Mesa archives with `sdk/mesa/cross.py`.
 
-**Application placement.** The OS preserves the affinity requested at init.
-Pin an NPU queue producer to `ss_npu_core()` before opening the queue.
-The [paired rendering check](designs/gpu-vulkan-on-board.md) uses two alternating
-speech tiles. The resident owner wakes when bootstrap settles, including
-a terminal fault. The OS reserves the [NPU pool](designs/npu-resources.md#the-pool)
-on the runtime’s 2 MiB group boundary. On
-3-1 the [two-fetch Swish and multiply pair](npu.md#prepare-swish-and-multiplication-across-two-fetches)
-verified both outputs after gated idle and replay. The [speech workload](status/mimus.md)
-alternated 90 and 512 frames for 210 transcriptions on eight CPU workers with
-NPU assistance. A 1,024-frame clip took 0.01801× audio duration after warmup. A separate [GPU run](status/gpu.md)
-on 3-1 completed 40,056 jobs and verified all 520 vector output words.
-The queue shut down cleanly. The serial p99 reached 109.167 µs against
-a 50 µs goal. The injected timeout caught a peer completion pending.
-The host model drains timeout and reset records at shutdown after
-isolation and retains all jobs if isolation fails. Recovery from a
-stalled GPU with active DMA still needs proof.
+**Placement and timing.** Use the [latency application](designs/scheduler-partitioned.md)
+for control timing. Keep [bulk memory workers off the control core](designs/concurrent-accel.md#keep-bulk-memory-work-off-the-control-core).
+Keep default IRQ saving unless the image passes the exception audit.
+[Accelerator deadlines](designs/scheduler-dispatch.md) use absolute microseconds.
+Pin NPU producers to `ss_npu_core()` before opening the queue. The
+[speech workload](status/mimus.md) has a fast warm path, but accuracy
+still matters. [GPU serial p99](status/gpu.md) reached 109.167 µs against
+50 µs. Verify stalled GPU recovery with active DMA. Exercise a missing
+interrupt under contention and measure [idle energy and external timing](reviews/avoidable-wakeups.md).
 
-**Sustained concurrency.** [Vision and control](designs/concurrent-accel.md#vision-and-control)
-processed live VGA at 60 fps with automatic exposure selected. The
-[longest frame](status/latency.md) took 4.028 ms from the DMA completion
-interrupt. All 60,000 commands matched replay and reached RAM within
-80.292 µs. The GPU checked 540,984 jobs. In [replay on 3-1](status/latency.md), all 60,000 commands reached RAM
-within 80 µs each. All 1,800 saved 1080p frames met their deadlines and
-matched the simulator. Check [USB input](../apps/vision-control/README.md#use-a-usb-webcam)
-with a 1080p MJPEG webcam on TYPEC24. Measuring recognition accuracy
-requires a model with documented classes and labeled inputs.
+**Power and recovery.** [Critical thermal tests](status/power-thermal.md)
+lowered the trip in RAM. They leave production trips, thermal equilibrium and
+the race with a pending card reboot open. Shut down the sensor after DMA
+and CPU retirement even during halt. [Early boot watchdog](designs/card-boot-chain.md)
+recovery after a reset needs independent coverage. Keep High as default,
+Low on request, idle gating and thermal protection. The [live GPU](designs/gpu-performance.md#bench-comparison)
+changed clocks with NPU gated. The [synchronous NPU](designs/npu-lifecycle.md#compare-npu-clocks-between-local-stops)
+stopped locally before each change. Keep the resident queue at its supported
+point. Defer coordinated switching during recognition until needed.
 
-In a separate run the [1 kHz controller](status/latency.md)
-waited for a new ADC conversion at each release and wrote 60,000 commands
-to RAM while both accelerators and four memory streams ran. All commands
-matched replay. Wake p99.99 was 5.458 µs. The longest release-to-store
-time was 306.292 µs, which puts conversion completion within 307 µs of
-the store for every command in this minute.
-A separate comparison found that a memory stream on the reader’s own
-core raised wake p99.99 above 10 µs. Keep bulk memory workers off that
-core when timing matters. Measure external sensor acquisition and actuator timing
-on the actual application. Keep the default IRQ save unless the linked
-image passes the exception audit.
+**Resource lifetimes.** Keep the [DMA submitter](status/memory-dma.md#dma)
+alive through retirement. Wait with `ss_i2s_wait_until`, finish with
+`ss_i2s_write_last` and close capture before changing format or direction.
+Only the playback submitter can stop HDMI or header playback. Check the
+last sample and clocks externally. [PCM readers](designs/app-abi.md#replay-recorded-pcm-independently-of-i2s-capture)
+do not reserve capture. Verify physical SD removal during DMA and camera
+containment after a stalled write. [Host tests](status/storage.md) establish
+software behavior only.
 
-**Recovery.** A [critical thermal stop](status/power-thermal.md) supersedes
-a pending card reboot even during core parking. The host model covers this
-race. On 3-1 the owner received both a data-ready interrupt and a
-hot alarm. RAM tests lowered the software trip. On 3-3 the GPU and
-NPU both had outstanding jobs across the comparison and retired them
-before the stop. On 3-1 a fresh trip also worked after halt. Both
-boards returned to USB recovery with WDT0 off.
-The [early boot watchdog](designs/card-boot-chain.md) still needs
-independent recovery coverage after a watchdog reset.
-
-**Cooling under load.** On 3-3 the [Vulkan admission call](designs/gpu-vulkan-on-board.md)
-started during a 44 °C CPU test trip and returned successfully at NORMAL
-168.597 ms later. The NPU finished an inference during cooling. All 2,040
-frames and 1,020 inference outputs matched. The call interval includes
-scheduling delays. Production trips and thermal equilibrium remain open.
-
-**GPU clock changes.** On 3-3 the [live GPU](designs/gpu-performance.md#bench-comparison)
-ran at 1008, 600 and 1008 MHz in one firmware session. All eleven jobs
-matched. Each change took about 27 ms including readback. The NPU was
-gated. The voltage values describe the PMIC selector.
-
-**NPU clock changes.** On 3-1 the [synchronous NPU service](designs/npu-lifecycle.md#compare-npu-clocks-between-local-stops)
-stopped locally before each switch and restarted at 492 MHz and then
-852 MHz. All 40 outputs matched under eight-core load. Keep the resident
-queue at its supported operating point. The clock comparison used the
-synchronous service’s reopen path.
-
-**Power and recovery.** Keep High as the default, Low on request, idle
-clock gating and automatic thermal protection. The [performance owner](designs/performance-modes.md#os-integration)
-rejects further commands after a terminal fault. A critical trip during
-halt still requires sensor shutdown after DMA and CPU retirement.
-Prioritize physical containment and recovery. Defer coordinated clock
-switching during recognition until an application needs it.
-
-**Board results.** On 3-3 [continuous I2S playback](status/audio.md)
-restarted after cancellation. All 4,096 samples across four periods matched
-in 16 kHz mono internal loopback. On 3-1 two tasks observed the [same RTC alarm](status/buses-rtc.md#rtc-and-watchdog).
-The [JPEG decoder](status/video.md) changed resolution twice in one session.
-The corrected host decoder verified clean shutdown from the saved capture.
-
-**OS services.** Use `ss_dma_submit(src_offset, dst_offset, bytes)` for
-copies between reserved pages. A [worker on 3-3](status/memory-dma.md#dma)
-copied a full page and a shifted range by interrupt. Both margins stayed
-intact. Keep the submitting task alive through retirement.
-On 3-3 a 1,028-byte copy completed during [stereo playback](status/audio.md).
-The main task cancelled playback, waited for retirement and started a
-second clip. Every sample matched in internal loopback. The submitting
-task can use `ss_i2s_wait_until` for capture, playback or cancellation.
-Call `ss_capture_close()` before changing capture format or switching to
-playback. Use `ss_i2s_write_last` for the final full or partial period. Internal
-loopback verified a final 505 stereo frames and 14 silent words. Check
-the last frame and clock timing on the header with an external receiver.
-[PCM readers](designs/app-abi.md#replay-recorded-pcm-independently-of-i2s-capture)
-borrow recorded samples without reserving the capture device.
-
-Device owners use one base priority for task creation and priority lending.
-USB camera frames stay borrowed until release, including across detach.
-G2D and video decode calls wait for completion internally.
-The [layering audit](layering-audit.md)
-describes the storage boundary, board task slots and shared allocation
-rules. In the host model a held receive buffer and stalled write on one
-[USB serial port](usb-serial.md#addressing-serial-functions) leave other
-ports usable. The [two-tier image](status/usb.md) supports four serial devices
-across two self-powered hubs. In the host model all four echoed their first
-write immediately after discovery. Three kept working while the second hub
-was removed. The fourth returned with a new identity. [Physical testing](https://github.com/pedapudi/sunstoneos/issues/18)
-still needs both hubs, simultaneous traffic and a device reset under load.
-[CAN](can.md) needs physical peers for USB candleLight, serial SLCAN and
-SPI3 MCP2515. The host model covers a 64-byte CAN FD frame at 500 kbit/s
-nominal and 2 Mbit/s data. Readers see overflow even if no more frames arrive.
-The [USB and SSH consoles](designs/system-information.md) share `df` and
-[Wi-Fi settings](status/radio.md#provisioning-and-status). Host checks
-cover TCP end of stream versus failure, [Bluetooth stream closure and
-reopening](status/radio.md), and [FAT names and directory lifetimes](status/storage.md).
-The [application guide](application-guide.md) covers worker waits for GPIO,
-RTC, UART and Bluetooth LE. Port 3-3
-passed [UART2 internal loopback](status/buses-rtc.md#uart) with separate
-reader and writer tasks.
-
-**Integration.** In host tests, a DHCP renewal that changes only the
-gateway wakes senders waiting for ARP once lwIP accepts the lease. After
-lease loss, the stack drops queued frames and partial IPv4 datagrams
-in both directions, even when the same address returns. Only the
-task that submitted HDMI or header playback can stop it. Headset capture
-stops even when its event queue is full and delivers the stop event before a new recording starts.
-Wi-Fi recovery retires keys when the last transfer drains. The SD model
-stops on card removal even after interrupt masking. The camera model
-retains mappings if the final write never completes. Verify both devices
-during physical DMA faults.
+**Attachments.** [USB serial](usb-serial.md#addressing-serial-functions)
+still needs [two powered hubs](https://github.com/pedapudi/sunstoneos/issues/18),
+four simultaneous streams and device reset under load. [CAN](can.md) needs
+peers for candleLight, SLCAN and SPI3 MCP2515. The CAN FD 500 kbit/s nominal,
+2 Mbit/s data and 64-byte case is modeled. Check UART and RS-485 turnaround
+externally. The [UART2 loopback](status/buses-rtc.md#uart) was internal.
 
 1. **Recover SSH after external access point loss.** [Host checks](status/radio.md)
    cover a full firmware event queue and failed key renewal.
@@ -421,7 +283,7 @@ during physical DMA faults.
    Fallback to A has host coverage only. The owner released this card
    for erasure. Use [bounded captures](boot-slots.md#owner-released-scratch-cards)
    for boot changes. Normal write approval covers FAT32 only. Keep the
-   [preservation rules](goal.md) for other media. Port 3-3's 589-sector
+   [preservation rules](goal.md#preserve-recovery-and-storage) for other media. Port 3-3's 589-sector
    restore file omits FAT32.
 4. **Qualify concurrent operation.** Start with the [1 kHz control task](status/usb.md#measuring-control-during-usb-camera-capture)
    and an undriven header pin 36. Use the idle case without a camera.

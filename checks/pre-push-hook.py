@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import harness
 
 ROOT = Path(__file__).resolve().parents[1]
-CHECK_INPUTS = ('tools/git-hooks/pre-push', 'checks/pre-push-hook.py', 'checks/harness.py')
+CHECK_INPUTS = ('tools/git-hooks/pre-push', 'checks/pre-push-hook.py', 'checks/harness.py', 'tools/host_space.py')
 HOOKS = ROOT / 'tools/git-hooks'
 # Drop GIT_DIR and the other GIT_* variables that git exports to hooks, so the
 # fixture's own repositories are not redirected to the repository being pushed.
@@ -130,8 +130,12 @@ def main():
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=False)
     ENV['SUNSTONE_CHECK_OUTPUT'] = str(args.output / 'hook-evidence')
-    temp = tempfile.mkdtemp(prefix='pushes-', dir=args.output)
-    repo = Repo(Path(temp))
+    with tempfile.TemporaryDirectory(prefix='pushes-', dir=args.output) as temp:
+        exercise(Path(temp), args.output / 'hook-evidence')
+
+
+def exercise(temp, evidence):
+    repo = Repo(temp)
     for case, name, text, rule in BLOCKED_CONTENT:
         branch = repo.branch()
         repo.write(name, text)
@@ -209,7 +213,7 @@ def main():
     assert code == 0 and 'hook fixture selected' in err, err
     marker = repo.work / 'fixture-ran'
     assert marker.read_text() == 'ran'
-    marker.rename(Path(temp) / 'fixture-first')
+    marker.rename(temp / 'fixture-first')
     for name in ('drivers/ordinary.c', 'docs/ordinary.md'):
         repo.write(name, 'ordinary\n')
         repo.commit('Change an unrelated input')
@@ -222,7 +226,14 @@ def main():
         code, err = repo.push(branch)
         assert code == 0 and 'hook fixture selected' in err, err
         assert marker.read_text() == 'ran'
-        marker.rename(Path(temp) / ('fixture-input-' + str(number)))
+        marker.rename(temp / ('fixture-input-' + str(number)))
+    assert not list(evidence.iterdir()), 'successful hook fixtures left scratch files'
+    repo.write('checks/pre-push-hook.py', 'raise SystemExit("deliberate fixture failure")\n')
+    repo.commit('Exercise a failing hook fixture')
+    code, err = repo.push(branch)
+    assert code != 0 and 'deliberate fixture failure' in err, err
+    log, = evidence.iterdir()
+    assert log.suffix == '.log' and 'deliberate fixture failure' in log.read_text()
     print(f'PASS: {len(BLOCKED_CONTENT) + len(BLOCKED_FILES) + len(BLOCKED_MESSAGES) + 3} blocked and '
           f'{len(PASSING_CONTENT) + len(PASSING_MESSAGES) + 8} passing pushes')
 

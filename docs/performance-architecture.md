@@ -103,14 +103,14 @@ state or taking any lock.
    drain.
 
 Storage writes can leave partial updates even when the controller is idle. Keep
-the [storage protections](goal.md) and [hardware access rules](../AGENTS.md#hardware-access).
+the [storage protections](goal.md#preserve-recovery-and-storage) and [hardware access rules](../AGENTS.md#hardware-access).
 
 ## 2. Defaults for new work
 
 1. **Completion.** Block on notifications or completion queues with a deadline
    (section 1.3).
-2. **Copies.** Transfer buffer ownership directly or copy at most once from
-   producer to consumer. Document any extra copy.
+2. **Copies.** Prefer ownership transfer or one copy. Additional copies can
+   be necessary for format, isolation, alignment or lifetime.
 3. **Barriers and caches.** Use acquire/release atomics for CPU
    synchronization, `DMB ISH` for inner-shareable ordering, `DSB ISHST` before
    `SEV`, and section 1.2 for devices. Maintain only the transferred cache-line
@@ -124,14 +124,14 @@ the [storage protections](goal.md) and [hardware access rules](../AGENTS.md#hard
    segment limit of 33,554,431 bytes in [a733_dma.h](../include/a733_dma.h)).
 6. **Cache sharing.** Give frequently written state one writer or separate
    writers onto distinct 64-byte cache lines.
-7. **Placement.** Place compute-heavy application work on Cortex-A76 cores 6
+7. **Placement.** Prefer placing compute-heavy application work on Cortex-A76 cores 6
    and 7 through [a733_smp_placement.h](../include/a733_smp_placement.h), keep
    OS services on Cortex-A55 cores 0–5, and align owners with interrupt routing
    ([service-placement.md](designs/service-placement.md)).
 8. **Mapping size.** Prefer 2 MiB blocks or 64 KiB contiguous 4 KiB runs for
    large CPU buffers and the largest compatible device page size.
-9. **Recovery.** Name the section 1.8 failure class and retained resources for
-   every error path.
+9. **Recovery.** Apply section 1.8 at each ownership transition. Document
+   where resources must remain held and what permits release.
 
 ## 3. Budgets for CPU, GPU, NPU, and DDR work
 
@@ -214,9 +214,9 @@ page tables while preserving [reserved ranges and boot checks](status/memory-dma
 
 ## 4. Design and review
 
-Before coding, state the affected hot path, rate, baseline cost, target budget,
-failure classes, and retained resources. Follow the
-[review gate](../AGENTS.md#review-gate-and-validation),
-[validation policy](validation.md), and [evidence format](evidence.md). Compare
-before and after with identical inputs. An unexplained regression blocks
-integration.
+For changes likely to affect timing, power or throughput, identify the hot
+path, expected rate and budget. Use comparable inputs and existing baselines
+where valid. Resolve unexplained regressions before integration. Review
+ownership and recovery independently when the [risk warrants it](../AGENTS.md#review-gate-and-validation).
+Choose [checks](validation.md) that address the change and keep
+[board evidence](evidence.md) separate from design budgets.

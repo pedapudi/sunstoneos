@@ -199,14 +199,13 @@ Host capture must match the frozen native producer's mode and result layout.
 Derive report magic, field widths and status meanings from the frozen native
 writer. A fixture assembled from the parser's own constants cannot establish
 that the native writer and host parser agree.
-Before freezing inputs, exercise one complete nominal producer, host capture
-and cleanup path with the real entry policy. Then run the changed refusal cases.
+For changed packages, exercise the nominal producer, host capture and
+cleanup path with real entry policy. Check affected refusal cases.
 Use the existing runner and evidence format. Keep generated logs and results outside frozen inputs.
 
 Hand off the changed behavior, frozen artifacts, checks and their limits,
 physical prerequisites and remaining qualification work. Use the existing
-evidence tools and component records. Measure design budgets during
-development. The [project goal](../../../docs/goal.md) sets the schedule
+evidence tools and component records. Measure when timing, power or throughput affects the claim. The [project goal](../../../docs/goal.md) sets the schedule
 for end-to-end recognition benchmarks.
 
 ## Early boot0 storage reads and parameter slots

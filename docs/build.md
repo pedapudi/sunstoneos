@@ -55,6 +55,30 @@ so CMake passes the same linker to its compiler probe steps. Start in a
 fresh build directory when switching toolchains, because CMake caches
 compiler and linker flags from the first run.
 
+## Reuse compatible host builds
+
+Use the configured paths for the virtual environment's Python and for
+`ld.lld`. Supply compiler and dependency paths on first configuration.
+For manual work, use `tools/configure.py SRC BUILD [cmake args]` under
+`~/.cache/sunstoneos/build/`, then `cmake --build BUILD --target TARGET`.
+Isolate incompatible configurations and concurrent writers. Keep the first
+error if configuration fails and reuse the directory after correction when
+the cache is trustworthy. Trace unnecessary rebuilds to their dependencies.
+Generators should preserve timestamps when bytes are unchanged.
+
+For a [single ELF](os-image.md#build-an-os-image), use
+`tools/configure.py --once SRC PATH/TARGET.elf -D...`. Keep the ELF until
+submission freezes it. Extend the maintained tools for new options.
+Keep one-off scripts, toolchains and build trees out of evidence directories.
+Use [focused checks](validation.md#find-the-checks-that-cover-a-change) and
+let the gate own its build slots, space checks and temporary storage.
+
+At handoff preserve unique inputs, failure evidence and recovery files.
+Preview `tools/clean-generated.py worktrees NAME` for a flat checkout or
+`codex/NAME` for a desktop checkout. Omit names to preview all. Add
+`--apply` after review. Use `--recent` only for named checkouts after
+confirmed handoff. Retain branches and unlink retired chat attachments.
+
 ## Build patches apply exactly
 
 Several images compile generated C or assembly files created by applying

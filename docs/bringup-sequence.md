@@ -20,7 +20,7 @@ ROM (read-only memory) is responsive. Because a microSD card can start an OS
 image automatically on power-up, read [boot selection](designs/card-boot.md)
 and [physical recovery](board-wiring.md) before relying on a power cycle.
 
-Keep persistent writes inside [approved targets](goal.md) and the
+Keep persistent writes inside [approved targets](goal.md#preserve-recovery-and-storage) and the
 [Secure Digital (SD) write fence](sd-card.md). Verify card identity, backup
 status, and the target partition or boot slot before writing, and keep a
 working fallback boot slot during updates. A Non-Volatile Memory Express
@@ -62,7 +62,7 @@ review or a host model cannot answer.
 | [CPU](status/scheduler.md) and [buses](status/buses-rtc.md) | Time a sensor read through a task wake to an actuator update during camera traffic | Single-consumer Inter-Integrated Circuit (I2C) completion, a declared control core, routed sensor, and observable output |
 | [GPU](status/gpu.md) and [NPU](status/npu.md) | Keep outputs correct across queue pressure, clock transitions, and local recovery | Buffer lifetime, shared memory bandwidth, and [thermal policy](status/power-thermal.md) |
 | [USB camera](status/usb.md), [codecs](status/video.md) and [G2D](status/display-g2d.md) | Recycle frames from capture through inference under overload and unplug | Bounded USB work, downstream completion, and confirmed DMA stop for the 2D graphics accelerator (G2D) and codecs |
-| [MIPI camera](status/camera-isp.md) and [display](status/display-g2d.md) | Capture real pixels, verify scanout, and retire active buffers | OV5640 module, selected panel, or HDMI sink. DisplayPort also needs Type-C negotiation and physical layer (PHY) ownership |
+| [MIPI camera](status/camera-isp.md) and [display](status/display-g2d.md) | Capture real pixels, verify scanout, and retire active buffers | CAM1 uses OV5647. OV5640, a selected panel and HDMI output need their respective hardware. DisplayPort also needs Type-C negotiation and physical layer (PHY) ownership |
 | [Radio](status/radio.md), [audio](status/audio.md) and [SSH](status/ssh.md) | Rejoin after an access point disappears while preserving local operation | Explicit reconnect and socket state. Real headset and Inter-IC Sound (I2S) microphone for live audio |
 | [Storage](status/storage.md) and [boot](designs/card-boot.md) | Confirm independent startup on port 3-1 and fallback after interrupted installation | Approved card identity and target, retained boot result, and recovery access |
 | [PCIe](status/pcie.md), [security](status/security.md) and [management processor](status/power-thermal.md#management-processor) | Prove endpoint retirement, accelerator ownership, and firmware handover separately | A Peripheral Component Interconnect Express (PCIe) endpoint, exclusive resources for the Crypto Engine (CE), and a defined handoff with the E902 always-on management core |

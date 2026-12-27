@@ -2,16 +2,17 @@
 
 This index maps recurring engineering questions to their authoritative
 repository documents and cached primary manuals. Current support claims live in
-[docs/hardware.md](hardware.md) and [docs/handoff.md](handoff.md), while
-physical authority comes from committed [evidence records](evidence.md) and
-live board state.
+the [hardware matrix](hardware.md) and [subsystem reports](handoff.md#subsystem-status).
+[Evidence records](evidence.md) describe past runs. For a new run use the
+[runner](board-runner.md) and [current authority](goal.md#preserve-recovery-and-storage).
+For newly cached references record URL, revision, section and SHA-256.
 
 ## Repository references
 
 | Decision | Read |
 | --- | --- |
 | Scope and working rules | [Goal](goal.md) and [working rules](../AGENTS.md) |
-| Current board state and open items | [Handoff](handoff.md) ("Board state and recovery", "Subsystem status" and "Development follow-ups") |
+| Current board state and open items | [Recovery](handoff.md#board-state-and-recovery), [status](handoff.md#subsystem-status) and [follow-ups](handoff.md#development-follow-ups) |
 | Device coverage | [Hardware matrix](hardware.md) |
 | Physical access, boot prep and recovery | [Board skill](../.agents/skills/sunstone-a733-board/SKILL.md) |
 | Boot-input admission and forced-FEL return | [Reset-path guard classification](watchdog.md#choose-the-boot-input-guard-from-the-reset-path) and [captured ROM proof](watchdog.md#captured-board-rom-and-reset-ownership) |

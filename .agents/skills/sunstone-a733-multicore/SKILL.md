@@ -5,8 +5,7 @@ description: Diagnose or change A733 secondary CPU startup, GIC-600 initializati
 
 # Advance multicore startup from the last observed boundary
 
-Workers can diagnose, implement, review and submit approved jobs through
-the queue. The coordinator controls physical runs. Follow the
+For physical tests follow the
 [board operations skill](../sunstone-a733-board/SKILL.md).
 Use [current CPU status](../../../docs/status/cpu.md) and its evidence to establish
 what has run. A successful instruction model is not a physical checkpoint.

@@ -184,11 +184,13 @@ March C- with a 150-second ceiling). For follow-up March runs, generate the
 contract with `apps/memtest/check.py prepare` from the prior run log so
 failed-run exclusions are never discarded.
 
-The coordinator runs the admitted image on port `3-1` with the command below.
+After review, submit the admitted image on the qualified port. Set
+`REFERENCE` to the tracked hardware comparison and heading (`docs/path.md#anchor`).
 
 ```sh
-"$py" -B tools/board.py run "$out/build/a733-memtest.elf" --port 3-1 \
-  --kind probe --input "$out/input/contract.bin"
+"$py" -B tools/board.py submit "$out/build/a733-memtest.elf" --port "$PORT" \
+  --kind probe --input "$out/input/contract.bin" --worker memtest --wait \
+  --reference "$REFERENCE" --hypothesis 'The selected pages retain their address signatures'
 ```
 
 Verify the returned `output.bin` with `apps/memtest/check.py verify --result

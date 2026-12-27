@@ -32,6 +32,7 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.dont_write_bytecode = True
+import host_space
 import land
 
 ALLOW = 'pre-push: allow'
@@ -217,11 +218,24 @@ def main():
             return 1
         print('pre-push: hook fixture selected by ' + ', '.join(changed), file=sys.stderr)
         cache = Path(os.environ.get('SUNSTONE_CACHE', Path.home() / '.cache/sunstoneos'))
-        output = Path(os.environ.get('SUNSTONE_CHECK_OUTPUT', cache / 'build/pre-push-hook'))
-        # The fixture preserves every attempt rather than deleting scratch repos.
-        output.mkdir(parents=True, exist_ok=True)
-        evidence = Path(tempfile.mkdtemp(prefix='push-', dir=output)) / 'fixture'
-        return subprocess.run([str(cache / 'venv/bin/python3'), '-B', str(fixture), '--output', str(evidence)], cwd=root).returncode
+        override = os.environ.get('SUNSTONE_CHECK_OUTPUT')
+        output = Path(override) if override else cache / 'build/pre-push-hook'
+        scratch = Path('/dev/shm')
+        if override or not os.access(scratch, os.W_OK | os.X_OK) or any(
+                free < floor for free, floor in zip(host_space.volume(scratch), host_space.TMP_MINIMUM)):
+            scratch = output
+            scratch.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='push-', dir=scratch) as attempt:
+            cmd = [str(cache / 'venv/bin/python3'), '-B', str(fixture), '--output', str(Path(attempt) / 'fixture')]
+            run = subprocess.run(cmd, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        sys.stderr.buffer.write(run.stdout)
+        if run.returncode:
+            output.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(prefix='failure-', suffix='.log', dir=output, delete=False) as log:
+                log.write(f'Hook fixture exited {run.returncode}\n'.encode())
+                log.write(run.stdout[-65536:])
+            print('pre-push: fixture diagnostics in', log.name, file=sys.stderr)
+        return run.returncode
     return 0
 
 

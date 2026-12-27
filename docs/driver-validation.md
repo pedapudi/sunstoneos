@@ -24,24 +24,23 @@ return its previous multiplier `N` while its `UPDATE` bit remains set. Checking
    ticks by floor division (`ticks / 24`), a minimum hold of `N` µs must start
    after the completed write and require strictly more than `N` reported
    microseconds (an extra unit of rounding margin).
-3. **Model delayed completion and stale readback.** In host fixtures, keep old
+3. **Model delayed completion where relevant.** In timing fixtures, keep old
    register fields visible until explicit virtual time reaches completion using
    [`checks/register_latency.h`](../checks/register_latency.h) (C) or
    [`checks/register_latency.py`](../checks/register_latency.py) (Python).
    Register reads must not advance virtual time. Separate posted CPU-side
-   writes from peripheral application and readiness, test both delayed and
-   stuck completion, and verify that removing the driver's wait causes a
-   negative test to fail.
-4. **Exercise full workload transitions.** Drive the real entry points and
-   resource owners through raises, lowers, clock parks, restarts and varied
-   completion delays. Host models prove software sequencing only. Physical
+   writes from peripheral application and readiness. Exercise delayed and
+   stuck completion. Assert that dependent operations cannot start early.
+4. **Exercise the affected transitions.** Drive real entry points and
+   owners through relevant raises, lowers, clock parks or restarts.
+   Include shared resources when ownership or sequencing changes. Host models prove software sequencing only. Physical
    timing requires recorded board runs.
 5. **Retain the first fault's origin.** Record the failing predicate, register
    or operation, observed and expected values, completion status and deadline
    inputs, and preserve that record across later refusals.
-6. **Establish a control first.** Run the same image and input with the new
-   subsystem disabled to isolate startup or shared-resource defects before
-   debugging inside the driver.
+6. **Isolate faults.** When startup or shared ownership could explain a
+   failure, compare the same image and input with the subsystem disabled.
+   Reuse a matching control. Test combined workloads for integration.
 7. **Use only general registers in interrupt code.** In builds configured with
    `SUNSTONE_IRQ_FP_UNSAVED` (`configSS_IRQ_SAVES_FP == 0`), IRQ entry skips
    saving floating-point and SIMD registers. Compile every interrupt handler

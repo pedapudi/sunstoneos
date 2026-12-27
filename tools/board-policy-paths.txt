@@ -38,6 +38,8 @@ platform/a733-smp-cached/boot.h
 tools/memory_layout.py
 tools/radio_result_channel.py
 apps/os/cpu-return-host.py
+apps/os/cpu-return.c
+apps/os/watchdog.c
 
 # Voltage and clock points, supply and domain owners, physical power sequences.
 tools/cpu-reviewed-points.json
@@ -67,6 +69,9 @@ include/pvr_gpu_clock.h
 include/a733_npu_startup.h
 include/a733_perf_mode.h
 apps/os/perf.[ch]
+apps/os/thermal.c
+drivers/thermal/a733_thermal.c
+include/a733_thermal.h
 tools/radio_scan_prepare.py
 docs/designs/radio-vendor-power-sequence.md
 
@@ -90,3 +95,16 @@ include/sunxi_mmc.h
 include/a733_mmc_platform*.h
 include/a733_storage_bounds.h
 apps/os/sd_owner.c
+drivers/storage/a733_storage_fence.c
+drivers/storage/a733_storage_bounds.c
+include/a733_storage_fence.h
+include/a733_card_layout.h
+include/a733_card_trial.h
+include/a733_card_fel_gate.h
+apps/os/large_sd.c
+apps/os/os-boot.h
+apps/os/boot.c
+boot/a733/card-fel-gate.S
+boot/a733/cold-entry.S
+boot/a733/stage2/*.c
+boot/a733/stage2/link.ld

@@ -40,9 +40,9 @@ refuses launch without quarantining the ROM instance, allowing DDR
 initialization afterward. Incomplete reads, transport loss, failed restoration
 or a failed journal write retain quarantine and ownership.
 
-Storage writes are restricted to backup-first boot updates with slot fallback,
-writes inside the backed-up microSD data partition, and user-designated scratch
-NVMe devices. No review or queue entry widens a write extent.
+[Storage authority](goal.md#preserve-recovery-and-storage) follows the medium.
+Keep approved bounds and restore points for boot updates, slot fallback and
+the ordinary data partition fence. No review or queue entry widens an extent.
 
 SD profile 3 requires `--allow-sd-1v8` during both preparation and launch.
 Before execution, the runner durably records `power_removal_required` and keeps
@@ -61,7 +61,7 @@ native entry clears that marker. Profile 2 keeps normal return.
 | [tools/board_usb_power.py](../tools/board_usb_power.py) | Observes and recovers the VBUS enable on PL8 (TYPEC24). |
 | [tools/host_space.py](../tools/host_space.py), [tools/host_priority.py](../tools/host_priority.py) | Keep gate, landing and runner temporaries off `/tmp`, enforce free disk and inode thresholds, and lower gate CPU and I/O priority below the runner. |
 | [tools/integration-gate.py](../tools/integration-gate.py) | Runs selected builds and host checks without opening USB ([validation](validation.md#select-the-integration-gate-explicitly)). |
-| [tools/land.py](../tools/land.py) | Merges a worker branch with `main`, runs risk-based checks, fast-forwards and pushes ([landing](landing.md)). |
+| [tools/land.py](../tools/land.py) | Merges a worker branch with `main`, checks prose and known data inputs directly or runs affected checks, fast-forwards and pushes ([landing](landing.md)). |
 | [tools/git-hooks/pre-push](../tools/git-hooks/pre-push) | Blocks outgoing commits that add secrets, credential files, session scratch paths or assistant attribution. |
-| [tools/evidence.py](../tools/evidence.py) | Validates evidence logs against the schema, queue results, address rules and status citations ([evidence](evidence.md)). |
+| [tools/evidence.py](../tools/evidence.py) | Validates evidence logs against the schema, queue results, address rules and status citations. A normal return alone leaves the claim inconclusive ([evidence](evidence.md)). |
 | [checks/check-index.py](../checks/check-index.py), [checks/affected.py](../checks/affected.py), [checks/gate-inputs.py](../checks/gate-inputs.py) | Classify checks, select checks affected by a diff and verify gate-input declarations. |

@@ -10,7 +10,8 @@ conditions, results and remaining uncertainty.
 
 [`tools/integration-gate.py`](../tools/integration-gate.py) runs explicitly
 selected central targets, OS variants and regression checks without touching
-hardware. Every call requires `--reason TEXT` and at least one selection flag
+hardware. `--reason TEXT` is optional for direct runs and required for landing.
+Select the relevant scope
 (`--target`, `--variant`, `--check`, `--affected`, `--changed` or `--full`).
 
 ```sh
@@ -32,8 +33,9 @@ python3 tools/integration-gate.py "$PWD" pmic-ownership \
   inference.
 - **Full suite.** `--full` (or `tools/full-gate.py` / `tools/land.py --full-gate`)
   runs all central targets, baseline variant `sup`, all gate-supplied image
-  checks and every pure-host check. Hook fixtures default to `HEAD^..HEAD`
-  (or `--affected` / `--changed` when passed, recorded in `hook-scope.json`).
+  checks and every pure-host check. An unscoped full gate considers all tracked
+  files for hook fixtures. Pass `--affected` or `--changed` for a narrower
+  scope. The choice is recorded in `hook-scope.json`.
   Optional GPU-linear, mSBC, Cortex-A76 and CPU-clock builds are configured
   directly with `tools/configure.py` when changed.
 - **Clean commits and slot builds.** The gate refuses a dirty checkout (exit 2),
@@ -121,12 +123,10 @@ Every gate runs in keep-going mode by default (writing `PASS`, `WARN`, `FAIL`,
 `SKIP` or `INCONCLUSIVE` to `summary.txt` and exiting 1 if any step fails or is
 skipped). `--fail-fast` runs sequentially and stops at the first failure.
 
-- **Build and check scheduling.** Builds complete before checks, running up to
-  three image builds concurrently (`image_builds` in [`tools/gate-slots.json`](../tools/gate-slots.json),
-  cutting 21 builds from 168 s to 72 s within 1.0 GB peak). Parallel checks
-  start `qemu-os-boot.py` and `scheduler-control-linked.py` first, then order
-  by worker cost and recent `timing.txt` duration. `--jobs` sets worker and
-  `-j` limits (full gate defaults to 8 workers and `-j 12`).
+- **Scheduling.** Image build concurrency follows [host capacity](../tools/gate-slots.json).
+  After builds, the parallel group gives the virtual OS boot and scheduler
+  perturbation checks an early start. Other checks follow worker cost and
+  recorded duration. Slot capacity bounds parallel jobs.
 - **Resource guards.** New steps wait while `MemAvailable` is below
   `--min-available-gb` (default 32 GiB), and wall-time steps also wait while
   1-minute load average is at or above `--max-load` (default core count,
@@ -183,7 +183,8 @@ this object alongside `host_tree_git_revision`, `daemon_git_revision` and
 
 ### A run the host stops
 
-[`checks/harness.py`](../checks/harness.py) (`run_qemu` and `until_booted`)
+`run_qemu` in [the harness](../checks/harness.py) and `until_booted` in
+[the guest helper](../checks/guest_run.py)
 separates host load stalls from code failures. It retries a guest boot timeout
 (`FAIL boot-timeout <wait>`, up to three attempts), a host kill bound (two
 attempts) or a threaded model's wall-clock hang guard (exit 75,
@@ -199,27 +200,22 @@ two idle owner drain passes in `scheduler-owner`) rather than host wall time.
 
 [`tools/gate_slots.py`](../tools/gate_slots.py) bounds concurrent gates using
 `~/.cache/sunstoneos/gate.lock.0..N-1` and `~/.cache/sunstoneos/gate-queue/`.
-Slot count and `jobs_per_slot` are computed from measured host capacity in
-[`tools/gate-slots.json`](../tools/gate-slots.json) (24 cores, 122 GB RAM,
-reserving 3 cores, 32 GB RAM and CPU 23 for the board's xHCI IRQ).
-The two-slot cap gives a landing and a worker ten jobs each on this host.
-A third simultaneous gate would cut each to seven jobs. Worker gates
-passing `--jobs` above their slot share are refused. Landing gates
-(`--priority landing`) preempt waiting workers and may use reserved slot 0.
+[Host capacity and reservations](../tools/gate-slots.json) set slot count
+and worker share. Landing takes priority over waiting workers and can use
+slot 0. Leave the USB interrupt CPU available to the runner.
 
-The kernel soak and the time-sensitive checks in [the check index](../checks/check-index.py)
-take the exclusive timing lock after the parallel batch. These include the
-NPU latency model, CPU performance counters, GPU conformance and the board
-runner’s short process deadlines. Keep this list separate from the measured
-timeouts read by [individual checks](../checks/run_limits.py). A change to scheduling should not
-invalidate every model’s inputs. Tests of event order and instruction counts
-run in parallel, even when they have a timeout to detect hangs.
+The kernel soak and [time-sensitive checks](../checks/check-index.py) take
+the timing lock after parallel work. These include GPU timing and the board
+runner's real process retirement deadlines. A hang guard alone does not
+require isolation. The CPU counter model asserts instruction counts and can
+run in parallel. Keep [individual timeouts](../checks/run_limits.py) separate
+from scheduling so unrelated changes leave model results reusable.
 
 ## Match coverage to the change
 
 | Change | Initial verification | Broaden when |
 | --- | --- | --- |
-| Documentation | Review statements and run `checks/docs-links.py` | Commands or build instructions changed |
+| Documentation | Check statements and links | Exercise changed commands and [data consumers](landing.md) |
 | Build or packaging | Build affected target and inspect artifact | Toolchain, boot layout or shared config changed |
 | Local driver behavior | Affected transfer, error and recovery cases | Shared clocks, DMA, interrupts or power changed |
 | Scheduler, memory, DMA | Concurrency and ownership checks | Integration exposes shared-resource effects |
@@ -295,7 +291,9 @@ formats (GitHub, AWS, Slack, OpenAI, Anthropic, Google), credential filenames
 `credentials.json`, `.netrc`), local session paths and assistant commit attribution.
 Mark intentional test fixtures with `pre-push: allow`. When outgoing commits
 touch the hook or its declared inputs, it also runs
-`checks/pre-push-hook.py --output DIR`.
+`checks/pre-push-hook.py --output DIR`. Private test repositories expire on
+exit. On failure the hook prints the diagnosis and saves the last 64 KiB in
+`SUNSTONE_CHECK_OUTPUT` or the cache's `build/pre-push-hook/`.
 
 ## Reuse valid evidence
 
@@ -325,20 +323,18 @@ outside Git and state untested requirements explicitly.
 Host checks earn their cost when they test SunstoneOS logic, fault/recovery
 paths or real code on both sides of an interface.
 
-1. Cite a board record (`docs/hardware/a733-facts.json` or queue entry) or
-   primary reference (Linux, TF-A, Arm/Allwinner manual) beside every modeled
-   hardware or firmware behavior.
-2. Link real code on both sides whenever SunstoneOS owns both sides.
-3. Refuse any unmodeled register or operation (use `strict_mmio.h`,
-   `host_link.py` and `tools/hw_facts.py` `GicModel`).
-4. Add a pre-fix failing regression case for every bug fix and name it in the
-   commit message.
-5. Treat the board as ground truth. When hardware fails where a host check
-   passed, fix the model and add a board-derived case in the same change.
-6. Test board-readable modeled values against recorded board readings (such as
-   `checks/hw-facts.py`). Always compare Non-secure GIC priorities through
-   `include/a733_gic_priority.h` or `GicModel` (stored `0xd8` reads `0xb0` at
-   Non-secure EL1, which single-security-state QEMU cannot show).
+- Cite board readings, the [hardware facts](hardware/a733-facts.json) or a
+  primary reference for assumptions that matter to the result. Label synthetic
+  delays and injected faults. They test handling. Timing needs board evidence.
+- Exercise both real endpoints for an interface claim where possible. Use
+  strict register models for device behavior. Refuse unknown operations.
+- Keep a trace, failing case or reproducer that distinguishes a bug from the
+  intended behavior. Extend coverage where a recurrence could escape detection.
+  If hardware contradicts a model, narrow the claim and correct the assumption
+  before relying on that model again.
+- Compare readable values with board evidence. Use `include/a733_gic_priority.h`
+  or `GicModel` for Non-secure GIC priorities. Stored `0xd8` reads `0xb0` at
+  Non-secure EL1, which single-security-state QEMU cannot show.
 
 ### Strict register model and host link
 
@@ -350,21 +346,13 @@ register, refusing undefined offsets, wrong widths and undefined values.
 
 ### Checks pending re-qualification
 
-Listed under `REQUALIFICATION` in `checks/check-index.py` (runnable manually,
-excluded from full gate until uncited modeled behaviors are replaced).
-
-| Check | Uncited behaviors |
-| --- | --- |
-| `a733-pcie-trace`, `pcie-qemu` | ATU/PHY/link/speed latencies, NVMe ready model, PCI D3 and post-PERST link loss (no PCIe board run exists). |
-| `io-native-ordering` | TWI status timing (30 µs flag delay), initial WDT0 values and posted-store DSB completion. |
-| `memtest-machine` | `SCTLR_EL1` reset, page walk, `PAR_EL1`, `DC ZVA`, counter step and cache geometry. |
-| `power-write-order` | PMIC bus latency and START status (`0x18` vs `0x08`), USB reset minima and initial values. |
-| `provider-clock-reference` | Bit-level healthy values of USB2, radio, CE and TWI clock/pin fixtures. |
+See `REQUALIFICATION` in [the check index](../checks/check-index.py) for
+current exclusions and reasons. These checks remain available manually.
 
 ### Uncited layers in checks that stay in the gate
 
-These link real SunstoneOS code over an uncited device or service stub. Any
-edit adds citations or links the real counterpart.
+The following tests exercise real code over a stub. Cite or replace a stub
+when a conclusion depends on it. A pass alone cannot establish device behavior.
 
 | Check | Uncited layer |
 | --- | --- |

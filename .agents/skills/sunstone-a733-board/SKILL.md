@@ -20,14 +20,16 @@ jobs through the queue. Only the runner opens USB. It verifies the target
 and holds the selected port's lock. Different ports have independent queues
 and locks. Leave unrelated boards alone.
 
-Run `tools/board.py check` before `tools/board.py submit --wait`. The queue
+Check changed packages with `tools/board.py check` before `submit`.
+Use `--no-wait` to continue independent work or `--wait` for the summary. The queue
 freezes the image and its `--input NAME=PATH` files. The runner builds the
 bench volume from those inputs. Cite the run ID and capture paths. Keep
 required backups, raw evidence and failure records intact.
 
-Compare the device sequence with the [pinned references](../../../docs/reference-index.md).
-Cite the comparison with `--reference PATH#ANCHOR`. State the known-good image
-and input, the single change and the predicted result in `--hypothesis`.
+Compare changed hardware sequences with the [pinned references](../../../docs/reference-index.md).
+Reuse valid comparisons with `--reference PATH#ANCHOR`. Predict a result in
+`--hypothesis`. Isolate the variable against a known image and input for
+diagnosis. Use combined workloads for integration.
 
 ## Let the runner own preparation and recovery
 
@@ -46,14 +48,14 @@ Do not chain warm returns or issue separate preparation commands.
   [runner's DRAM rules](../../../docs/board-runner.md#choose-the-dram-mode).
 
 On failure, report the last observation from the runner's capture and decoded
-RTC records. A watchdog expiry means the run failed. Before reuse, follow
-[watchdog recovery](../../../docs/goal.md) including DRAM initialization and
+RTC records. Unexpected watchdog expiry fails the run. Before reuse, follow
+[watchdog recovery](../../../docs/goal.md#preserve-recovery-and-storage) including DRAM initialization and
 independent PMIC rail checks. Reaching FEL alone cannot prove device cleanup.
 
 A visible FEL descriptor does not prove ROM commands work. Respect the
 failed-instance records in `tools/usb-access.py`, current permissions and the
 queue's paused state. Record live node numbers only in results.
-Apply [goal section 4](../../../docs/goal.md) to the identified microSD card.
+Apply [storage rules](../../../docs/goal.md#preserve-recovery-and-storage) to the identified microSD card.
 Permission to erase one card does not transfer to a replacement on that port.
 Neither current board has populated eMMC or UFS. Do not probe either device.
 
@@ -85,7 +87,7 @@ Leave unknown processes alone. Check the recorded board state and follow
 the runner's recovery procedure before reuse. Host retirement alone says
 nothing about DMA completion, rail restoration or board recovery.
 
-Record each prediction and result with `tools/evidence.py` under
+Import each queued prediction and result with `tools/evidence.py` under
 [the evidence rules](../../../docs/evidence.md). Update subsystem status only
 when its supported behavior changes. Missing camera, display, microphone or
 other accessories block their physical qualification. Continue independent work.

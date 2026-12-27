@@ -1645,11 +1645,14 @@ def journal_cases(out):
     # (checks/gate-slots.py), so there is no deadline to wait for.
     cache=root/'cache';cache.mkdir()
     assert gate_slots.wait_for_board(cache,announce=None)==0.0
-    hold=gate_slots.BoardFel(cache);hold.acquire()
-    done=threading.Event()
-    waiter=threading.Thread(target=lambda:(gate_slots.wait_for_board(cache,announce=None),done.set()),daemon=True);waiter.start()
-    assert not done.wait(1.0),'a gate started beside a runner in its FEL work'
-    hold.release()
+    blocked,done=threading.Event(),threading.Event()
+    def wait_for_fel():
+        gate_slots.wait_for_board(cache,announce=lambda _:blocked.set())
+        done.set()
+    with gate_slots.BoardFel(cache):
+        threading.Thread(target=wait_for_fel,daemon=True).start()
+        assert blocked.wait(60),'the gate never observed the FEL lock'
+        assert not done.is_set(),'a gate started beside a runner in its FEL work'
     assert done.wait(60),'a gate stayed held after the runner released the lock'
     passed('journal-sync-classes-and-gate-hold')
 
@@ -2219,18 +2222,26 @@ from pathlib import Path
 lock=open(sys.argv[1],'a')
 fcntl.flock(lock,fcntl.LOCK_EX)
 child=subprocess.Popen([sys.executable,'-c','import time; time.sleep(600)'],pass_fds=(lock.fileno(),))
-Path(sys.argv[2]).write_text(str(child.pid))
+ready=Path(sys.argv[2])
+pending=ready.with_suffix('.pending')
+pending.write_text(str(child.pid))
+pending.rename(ready)
 time.sleep(600)
 '''
+    # Shutdown cases replace time.sleep while waiting for process registration.
+    original_sleep=time.sleep
+    def wait_until(observe):
+        deadline=time.monotonic()+60
+        while not observe():
+            assert time.monotonic()<deadline,'fake runner did not reach the expected state'
+            original_sleep(.01)
     def launch(job,port):
         claimed=queue.claim(port);assert claimed and claimed['id']==job['id']
         ready=root/(job['id']+'.ready')
         child=subprocess.Popen([sys.executable,'-c',code,str(locks[port]),str(ready)],start_new_session=True)
         children.append(child)
-        deadline=time.monotonic()+3
-        while not ready.exists():
-            assert child.poll() is None and time.monotonic()<deadline
-            time.sleep(.01)
+        wait_until(lambda: ready.exists() or child.poll() is not None)
+        assert child.poll() is None
         identity=board.process_identity(child.pid)
         with queue.locked() as state:
             next(j for j in state['jobs'] if j['id']==job['id'])['process']=identity
@@ -2301,7 +2312,6 @@ time.sleep(600)
             job=shutdown.submit(args)
             ready=root/'shutdown.ready'
             command=[sys.executable,'-c',code,str(locks['3-3']),str(ready)]
-            original_sleep=time.sleep
             original_identity=board.process_identity
             interrupted=False
             def interrupt_registration(pid):
@@ -2309,10 +2319,7 @@ time.sleep(600)
                 current=original_identity(pid)
                 if not interrupted and current and current['session']==pid and pid!=os.getpid():
                     interrupted=True
-                    deadline=time.monotonic()+3
-                    while not ready.exists():
-                        assert time.monotonic()<deadline
-                        original_sleep(.01)
+                    wait_until(ready.exists)
                     os.kill(os.getpid(),signal.SIGTERM)
                 return current
             with (patch.object(board.Queue, 'serve_pinned', board.Queue.serve),
@@ -2337,15 +2344,10 @@ time.sleep(600)
                 nonlocal interrupted
                 if not interrupted:
                     interrupted=True
-                    deadline=time.monotonic()+3
-                    while not ready.exists():
-                        assert time.monotonic()<deadline
-                        original_sleep(.01)
+                    wait_until(ready.exists)
                     leader=orphan.job(job['id'])['process']
                     go.write_text('exit')
-                    while board.process_alive(leader):
-                        assert time.monotonic()<deadline
-                        original_sleep(.01)
+                    wait_until(lambda: not board.process_alive(leader))
                     os.kill(os.getpid(),signal.SIGTERM)
                 original_sleep(seconds)
             helper=None
@@ -3042,6 +3044,13 @@ def decode(payload):
         assert entry['options']['run_seconds'] == 120, entry['options']
         assert not second.exists() and revision() == started
 
+        # Match the actual pathspecs against tracked files, including the stage-2 glob.
+        covered = git(worker, 'ls-files', *board.revisions.policy_paths(main)).splitlines()
+        required = {'drivers/storage/a733_storage_fence.c', 'drivers/storage/a733_storage_bounds.c',
+                    'include/a733_storage_fence.h', 'apps/os/sd_owner.c', 'apps/os/thermal.c',
+                    'drivers/thermal/a733_thermal.c', 'boot/a733/stage2/admission.c',
+                    'boot/a733/stage2/loader.c', 'boot/a733/stage2/link.ld'}
+        assert required.issubset(covered), required.difference(covered)
         policy = 'tools/cpu-reviewed-points.json'
         points = json.loads((worker/policy).read_text())
         points['points']['cpu-l'][1] += 1

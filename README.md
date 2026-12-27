@@ -14,7 +14,7 @@ unit (GPU) compute and offscreen graphics, neural processing unit (NPU)
 inference, USB camera capture, and a Wi-Fi Secure Shell (SSH) server. One
 board has also booted autonomously from a microSD card slot. Those
 demonstrations come from separate images and test fixtures. The
-[subsystem index](docs/handoff.md) links each result to its current limits
+[subsystem index](docs/handoff.md#subsystem-status) links each result to its current limits
 and the remaining work toward [full hardware support](docs/hardware.md).
 
 ## Get started
