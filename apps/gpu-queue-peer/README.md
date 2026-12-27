@@ -3,12 +3,10 @@
 `gpu-queue-peer` is a trusted peer task that joins an owner application's raw
 GPU compute context and submits independent 65-element 32-bit vector-addition
 jobs over the same shared allocations. It runs as a separate FreeRTOS task
-inside the owner's address space. The owner explicitly opts in by linking
-`GPU_QUEUE_PEER_COMPOSITION(program)` (for example in
-[gpu-lifecycle](../gpu-lifecycle/README.md)), which consents to sharing that
-compiled shader program and its GPU memory leases. Admission places the peer on
-the owner's first worker core, so the owner's main task must declare a fixed
-core via `ss_main_task`.
+inside the owner's address space. The [owner](../gpu-lifecycle/main.c) declares
+the peer in `ss_gpu_shares` with its entry point, priority, stack size and
+shared program. The OS assigns it a core outside the owner's main task
+affinity and any real-time reservation.
 
 ## Sharing and recovery behavior
 

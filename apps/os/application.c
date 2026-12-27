@@ -28,7 +28,6 @@
 #include "gpu-share.h"
 #include "owner-memory.h"
 #include "pvr_compute_queue.h"
-extern const struct ss_gpu_share ss_gpu_share __attribute__((weak));
 extern const struct ss_gpu_share_set ss_gpu_shares __attribute__((weak));
 int os_gpu_queue_quiesce(void);
 struct gpu_peer {
@@ -44,40 +43,31 @@ static unsigned gpu_peer_count;
 static atomic_uint peer_ready;
 static struct pvr_compute_queue *peer_queue;
 
-static int peer_declarations(const struct ss_gpu_share **declarations, unsigned *count)
-{
-    if (&ss_gpu_shares) {
-        if (&ss_gpu_share || !ss_gpu_shares.peers || !ss_gpu_shares.count ||
-            ss_gpu_shares.count >= configNUMBER_OF_CORES) return 0;
-        *declarations = ss_gpu_shares.peers;
-        *count = ss_gpu_shares.count;
-    } else {
-        *declarations = &ss_gpu_share;
-        *count = &ss_gpu_share != NULL;
-    }
-    return 1;
-}
 unsigned os_application_gpu_peer_count(void) { return gpu_peer_count; }
 int os_application_gpu_peer_capacity(unsigned *count)
 {
-    const struct ss_gpu_share *declarations;
-    return peer_declarations(&declarations, count);
+    if (!&ss_gpu_shares) {
+        *count = 0;
+        return 1;
+    }
+    if (!ss_gpu_shares.peers || !ss_gpu_shares.count || ss_gpu_shares.count >= configNUMBER_OF_CORES) return 0;
+    *count = ss_gpu_shares.count;
+    return 1;
 }
 void os_application_gpu_peer_memory(void)
 {
-    const struct ss_gpu_share *declarations;
     unsigned count;
-    if (!peer_declarations(&declarations, &count) || !count) return;
+    if (!os_application_gpu_peer_capacity(&count) || !count) return;
     /* Each peer requires a separate worker core. The declaration count is
      * bounded by the board's core count before reading peer records. */
     for (unsigned i = 0; i < count; ++i) {
-        uint32_t bytes = declarations[i].stack_bytes;
+        uint32_t bytes = ss_gpu_shares.peers[i].stack_bytes;
         if (bytes < 1024 || (bytes & 15u)) return;
     }
     gpu_peers = os_owner_memory(count * sizeof(*gpu_peers), _Alignof(struct gpu_peer), OS_MEMORY_CACHED);
     if (!gpu_peers) return;
     for (unsigned i = 0; i < count; ++i)
-        gpu_peers[i].declaration = &declarations[i];
+        gpu_peers[i].declaration = &ss_gpu_shares.peers[i];
     gpu_peer_count = count;
 }
 int pvr_compute_queue_runtime_program(const struct gpu_queue_program *program)
@@ -709,18 +699,17 @@ int os_application_prepare(void)
     void *stacks[sizeof stack_bytes/sizeof stack_bytes[0]];
     unsigned stack_count=1;
 #ifndef SUNSTONE_OMIT_GPU
-    const struct ss_gpu_share *declarations;
     unsigned count;
     uint32_t assigned = 0;
-    if (!peer_declarations(&declarations, &count) || count != gpu_peer_count) return 0;
+    if (!os_application_gpu_peer_capacity(&count) || count != gpu_peer_count) return 0;
     for (unsigned i = 0; i < count; ++i) {
         struct gpu_peer *peer = &gpu_peers[i];
         const struct ss_gpu_share *declaration = peer->declaration;
-        if (declaration->program != declarations[0].program ||
+        if (declaration->program != ss_gpu_shares.peers[0].program ||
             !os_gpu_share_admit(declaration, ss_application.name, placement.priority,
                                 placement.affinity, assigned, &peer->core)) return 0;
         for (unsigned j = 0; j < i; ++j)
-            if (!strcmp(declaration->name, declarations[j].name)) return 0;
+            if (!strcmp(declaration->name, ss_gpu_shares.peers[j].name)) return 0;
         assigned |= SS_CORE(peer->core);
         stack_bytes[stack_count++] = declaration->stack_bytes;
     }
