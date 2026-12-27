@@ -466,7 +466,7 @@ int ss_usb_storage_read(uint64_t id,uint32_t lba,unsigned count,void *data,size_
 int ss_key_report(struct ss_key_report *report)
 {
     if(!report||os_application_live()<0||os_stop_requested())return -1;
-    (void)os_service_open(OS_SERVICE_USB_HOST);
+    if(os_service_open(OS_SERVICE_USB_HOST)<0)return SS_USB_HOST_FAILED;
     unsigned state=atomic_load_explicit(&keyboard.ready,memory_order_acquire);
     for(;;){
         if((state&KEY_STATE)!=KEY_PUBLISHED)

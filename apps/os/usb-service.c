@@ -297,7 +297,8 @@ int os_usb_service_camera_catalog(const struct sunstone_uvc_catalog *c)
 int ss_usb_camera_modes(struct ss_usb_camera_mode *modes,unsigned max)
 {
     if(max&&!modes)return -1;
-    (void)os_usb_allowed();
+    if(os_service_failed(OS_SERVICE_USB_HOST))return SS_USB_HOST_FAILED;
+    if(!os_usb_allowed())return -1;
     if(!catalog_begin())return 0;
     unsigned count=0;
     for(const struct sunstone_uvc_catalog *c=catalog;c;c=c->next){

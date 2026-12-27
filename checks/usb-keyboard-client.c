@@ -208,6 +208,10 @@ static void test(void *unused)
     assert(atomic_exchange(&application_notifications,0)==2);
     assert(!atomic_load(&owner_notifications));
     assert(ss_key_report(&report)==0);
+    /* A host fault can leave the keyboard attached without another wake. */
+    host_failed=1;
+    assert(ss_key_report(&report)==SS_USB_HOST_FAILED);
+    host_failed=0;
     key(1);key(0);detach();
     assert(ss_key_report(&report)==SS_USB_NO_DEVICE);
 

@@ -425,6 +425,10 @@ int main(void)
         c.intervals[1].offset=1;c.intervals[1].count=2;c.discrete[1]=333333;c.discrete[2]=666666;
         c.intervals[2].offset=3;c.intervals[2].count=1;c.discrete[3]=2000000;
         os_usb_service_camera_catalog(&c);
+        /* The catalog can survive the host that published it. */
+        host_failed=1;
+        assert(ss_usb_camera_modes(list,2)==SS_USB_HOST_FAILED);
+        host_failed=0;
         assert(ss_usb_camera_modes(list,2)==3);
         assert(list[0].format==SS_USB_FRAME_MJPEG&&list[0].width==1920&&list[0].fps_max==30);
         assert(list[1].format==SS_USB_FRAME_YUYV&&list[1].width==1920&&list[1].fps_max==5);
