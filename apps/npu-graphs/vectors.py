@@ -13,16 +13,16 @@ p.add_argument('--models', type=Path, required=True)
 p.add_argument('--output', type=Path, required=True)
 p.add_argument('--runtime-models', type=Path, help='a model list whose graphs the application registers at run time')
 a = p.parse_args()
-spec = importlib.util.spec_from_file_location('graph_catalogue', ROOT / 'tools/npu-test-models.py')
+spec = importlib.util.spec_from_file_location('graph_catalogue', ROOT / 'tools/npu-catalogue.py')
 catalogue = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(catalogue)
 # The OS image links no graph: an empty list of linked models is the normal case, and every graph is a run-time one.
-entries = catalogue.models(a.models) if json.loads(a.models.read_text()).get('npu_models') else []
+entries = catalogue.application_models([a.models]) if json.loads(a.models.read_text()).get('npu_models') else []
 artifacts = json.loads(a.artifacts.read_text())
 text = '#include "vectors.h"\n'
 rows = []
 for number, entry in enumerate(entries):
-    files = catalogue.catalogue_tool().artifact_files(artifacts, entry['name'])
+    files = artifacts[entry['name']]
     blobs = {}
     for kind, paths, tensors in (('input', files['inputs'], entry['inputs']), ('reference', files['references'], entry['outputs'])):
         if len(paths) != len(tensors):
@@ -45,8 +45,8 @@ text += f'const unsigned npu_graph_count={len(entries)}u;\n'
 runtime_rows = []
 model_numbers = {}
 if a.runtime_models:
-    for number, entry in enumerate(catalogue.models(a.runtime_models)):
-        files = catalogue.catalogue_tool().artifact_files(artifacts, entry['name'])
+    for number, entry in enumerate(catalogue.application_models([a.runtime_models])):
+        files = artifacts[entry['name']]
         model = Path(files['model']).read_bytes()
         if len(model) != entry['model']['bytes'] or hashlib.sha256(model).hexdigest() != entry['model']['sha256']:
             raise ValueError(entry['name'] + ': model differs from its catalogue data')
