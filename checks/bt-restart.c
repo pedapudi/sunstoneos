@@ -29,6 +29,7 @@ static unsigned timer_reads;
 uint64_t sunstone_deadline_now_us(void){++timer_reads;return now;}
 uint64_t a733_counter_time_us(uint64_t t){return t;}
 void os_application_wake_main(void){}
+void os_classic_failed(void){assert(!bt.classic);}
 static unsigned worker,wakes;
 static TaskHandle_t current=&now;
 int os_application_live(void){return 1;}

@@ -406,6 +406,7 @@ static void publish(uint32_t state)
         bt.status.le_acl_packets=(uint16_t)ble.le.acl_capacity;
         bt.ready=bt.status;
     }
+    if(state==SS_BLUETOOTH_FAILED)os_classic_failed();
     atomic_store_explicit(&bt.state,state,memory_order_seq_cst);
     if(state==SS_BLUETOOTH_READY)os_service_ready(OS_SERVICE_BLUETOOTH);
     else if(state==SS_BLUETOOTH_FAILED)os_service_absent(OS_SERVICE_BLUETOOTH);

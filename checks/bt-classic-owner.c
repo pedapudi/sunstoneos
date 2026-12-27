@@ -46,7 +46,7 @@ TaskHandle_t os_application_main_task(void) { return &notice; }
 int os_application_live(void) { return stopping ? -1 : 1; }
 void os_application_wake_task(TaskHandle_t task)
 {
-    assert(critical && task == &worker && ss_classic_event());
+    assert(critical && task == &worker && (ss_classic_event() || atomic_load(&classic.terminal)));
     woke = registered;
 }
 
@@ -315,6 +315,20 @@ static void hid_disconnect(int submitted)
     /* The peer allows 48 bytes including the HIDP DATA header. */
     const uint8_t report[48] = {2};
     assert(ss_classic_tx_mtu() == 47 && ss_classic_send(report, 48, 1000) == -1);
+    if (!submitted) {
+        /* Fill the event ring, then expire a queued write. */
+        for (unsigned i = 0; i < os_classic_declaration->events; ++i)
+            assert(enqueue(SS_CLASSIC_HID_REPORT, 0, 0, NULL, 0) == 1);
+        assert(ss_classic_send(report, 47, 1) == 1 && os_classic_deadline(500) == 101);
+        controller.transport.now = 101;
+        assert(!send_output() && os_classic_deadline(500) == 500);
+        const unsigned before = radio_wakes;
+        expect_event(SS_CLASSIC_HID_REPORT, 0);
+        assert(radio_wakes == before + 1 && send_output() == 1);
+        for (unsigned i = 1; i < os_classic_declaration->events; ++i) expect_event(SS_CLASSIC_HID_REPORT, 0);
+        expect_event(SS_CLASSIC_TRANSMITTED, 1);
+        assert(!ss_classic_event() && !atomic_load(&classic.output_pending));
+    }
     assert(ss_classic_send(report, 47, 1000) == 1 && send_output() == 1);
     assert(l->tx[0].length == 4 + 48 && l->tx[0].bytes[4] == 0xa2);
     l->tx[0].state = BT_L2CAP_COMPLETED;
@@ -773,5 +787,15 @@ int main(void)
     voice_request_makes_progress();
     request_meets_restart();
     check_wakes();
+    stopping = 0;
+    atomic_store(&classic.ready, 1);
+    os_classic_set_tx_mtu(1);
+    event_waiter = &worker;
+    registered = 1;
+    woke = 0;
+    os_classic_failed();
+    assert(woke && !ss_classic_tx_mtu() && !atomic_load(&classic.ready));
+    event_waiter = NULL;
+    assert(ss_classic_event_wait_until(UINT64_MAX) == -1);
     return 0;
 }

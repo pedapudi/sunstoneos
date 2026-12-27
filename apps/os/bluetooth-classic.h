@@ -20,6 +20,7 @@ int os_classic_step(unsigned budget, uint64_t deadline);
 int os_classic_stop(uint64_t deadline);
 int os_classic_stopped(void);
 int os_classic_ended(void);
+void os_classic_failed(void);
 /* The owner's state, for a fault record. */
 unsigned os_classic_stage(void);
 /* Zeroed memory of the Classic host, taken at the first controller start and used again by every later one. */

@@ -283,6 +283,7 @@ int ss_classic_discover(const struct ss_classic_discovery *, uint64_t timeout_us
 /* One consumer (main or a worker) waits, borrows and releases events.
  * Wait to an absolute microsecond deadline as for ss_wait_until. Return 1
  * when an event is available, 0 on timeout or -1 on error or observed shutdown.
+ * After permanent controller failure the reader drains queued events, then receives -1.
  * To stop a worker, use finite waits and let it exit after the call returns.
  * Do not delete a task while it waits. Finishing main does not wake it.
  * Waiting leaves the oldest event queued until the consumer releases it. */

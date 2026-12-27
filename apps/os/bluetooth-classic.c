@@ -26,7 +26,7 @@ enum state { INITIAL, INQUIRING, SECURE_SETUP, CONNECTING, DISCOVERING,
              OPENING, ACTIVE, CLOSING, DISCONNECTING, RECOVERING, WAITING, RELEASING, TERMINAL };
 /* The request word identifies the operation, the close flag, and its generation. */
 enum { NO_REQUEST, CONNECT_REQUEST, DISCOVER_REQUEST };
-enum { OUTPUT_QUEUED = 1, HID_SUBMITTED };
+enum { OUTPUT_QUEUED = 1, HID_SUBMITTED, OUTPUT_FAILED };
 #define REQUEST_KIND_MASK UINT64_C(3)
 #define REQUEST_CLOSING UINT64_C(4)
 #define REQUEST_GENERATION_STEP UINT64_C(8)
@@ -64,7 +64,7 @@ static struct {
     _Atomic uint64_t closing_by; /* The owner's close deadline. */
     _Atomic uint64_t request, app_close_by;
     _Atomic size_t tx_mtu;
-    _Atomic unsigned ready, accepting_io, output_pending;
+    _Atomic unsigned ready, accepting_io, output_pending, terminal;
     _Atomic unsigned callers;  /* calls that leave a request; a restart waits for them (os_classic_ended) */
     void *memory[OS_CLASSIC_MEMORY_COUNT];
     /* From here on: the state on one controller start (os_classic_ended clears it). */
@@ -942,8 +942,13 @@ static int send_output(void)
     const unsigned pending = atomic_load_explicit(&classic.output_pending, memory_order_acquire);
     if (!pending || (pending == HID_SUBMITTED && classic.hid.output)) return 0;
     uint8_t *p = os_classic_declaration->output_storage;
-    if (pending == HID_SUBMITTED || classic.output_bytes > limit || classic.output_by <= classic.acl.hci->transport.now) {
+    if (pending == OUTPUT_FAILED || pending == HID_SUBMITTED ||
+        classic.output_bytes > limit || classic.output_by <= classic.acl.hci->transport.now) {
         const unsigned failed = pending != HID_SUBMITTED || classic.hid.output_failed;
+        /* Once refused, only event space can make progress. The old deadline
+         * must neither wake the controller nor allow a retry after an MTU change. */
+        if (pending == OUTPUT_QUEUED)
+            atomic_store_explicit(&classic.output_pending, OUTPUT_FAILED, memory_order_release);
         int r = enqueue(SS_CLASSIC_TRANSMITTED, failed, 0, NULL, 0);
         if (r == 1) atomic_store_explicit(&classic.output_pending, 0, memory_order_release);
         return r;
@@ -1835,10 +1840,25 @@ const struct ss_classic_event *ss_classic_event(void)
     return &os_classic_declaration->event_storage[tail % os_classic_declaration->events];
 }
 
+/* Final failure leaves queued events readable. A restart uses os_classic_ended instead. */
+void os_classic_failed(void)
+{
+    atomic_store_explicit(&classic.ready, 0, memory_order_seq_cst);
+    atomic_store_explicit(&classic.accepting_io, 0, memory_order_seq_cst);
+    atomic_store_explicit(&classic.terminal, 1, memory_order_release);
+    taskENTER_CRITICAL();
+    /* The controller also wakes main when it publishes failure. */
+    if (event_waiter && event_waiter != os_application_main_task())
+        os_application_wake_task(event_waiter);
+    taskEXIT_CRITICAL();
+}
+
 static int event_ready(void)
 {
     if (os_application_live() < 0) return -1;
-    return ss_classic_event() != NULL;
+    const int failed = atomic_load_explicit(&classic.terminal, memory_order_acquire);
+    if (ss_classic_event()) return 1;
+    return failed ? -1 : 0;
 }
 
 int ss_classic_event_wait_until(uint64_t until_us)
