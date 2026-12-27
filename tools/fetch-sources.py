@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Fetch pinned source archives into the local development cache."""
 import argparse
+import base64
 import hashlib
 import io
 import json
@@ -14,8 +15,12 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
 manifest = json.loads((ROOT / "sources.lock.json").read_text())
+bluetooth = {
+    "bluetooth-security": ("security-source.json", "bluetooth-security-zephyr-v4.2.1"),
+    "bluetooth-msbc": ("msbc-source.json", "bluetooth-msbc"),
+}
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("names", nargs="+", choices=manifest)
+parser.add_argument("names", nargs="+", choices=[*manifest, *bluetooth])
 parser.add_argument("--cache", type=Path, default=Path.home() / ".cache/sunstoneos/sources")
 parser.add_argument("--verify", type=Path, metavar="DIRECTORY",
                     help="only check the pinned files of one source in an existing directory")
@@ -23,7 +28,8 @@ args = parser.parse_args()
 
 
 def digest(path):
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    with Path(path).open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def require_files(name, directory):
@@ -92,8 +98,37 @@ def extract_artifacts(name, source, archive):
         print(directory / item["path"])
 
 
+def download(name, source, archive, *, encoded=False):
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    if not archive.exists():
+        # Archive names such as x.c and x.h share a stem; keep downloads apart.
+        temporary = archive.with_name(f"{archive.name}.{os.getpid()}.download")
+        try:
+            urllib.request.urlretrieve(source["url"], temporary)
+            # Gitiles serves the BlueZ source files as base64 text.
+            if encoded:
+                temporary.write_bytes(base64.b64decode(temporary.read_bytes()))
+            if digest(temporary) != source["sha256"]:
+                raise SystemExit(f"Hash mismatch: {name}")
+            temporary.replace(archive)
+        finally:
+            temporary.unlink(missing_ok=True)
+    elif digest(archive) != source["sha256"]:
+        raise SystemExit(f"Cached archive hash mismatch: {archive}")
+
+
+def fetch_bluetooth(name):
+    record, directory = bluetooth[name]
+    sources = json.loads((ROOT / "drivers/bluetooth" / record).read_text())["sources"]
+    if isinstance(sources, list):
+        sources = {entry["path"]: entry for entry in sources}
+    for path, source in sources.items():
+        download(path, source, args.cache / directory / path, encoded=name == "bluetooth-msbc")
+    print(args.cache / directory)
+
+
 if args.verify:
-    if len(args.names) != 1 or "files" not in manifest[args.names[0]]:
+    if len(args.names) != 1 or "files" not in manifest.get(args.names[0], {}):
         parser.error("--verify takes one source name whose lock entry pins files")
     require_files(args.names[0], args.verify)
     # Callers such as CMake re-run the check when one of these files changes.
@@ -102,21 +137,12 @@ if args.verify:
     sys.exit()
 args.cache.mkdir(parents=True, exist_ok=True)
 for name in args.names:
+    if name in bluetooth:
+        fetch_bluetooth(name)
+        continue
     source = manifest[name]
     archive = args.cache / source["archive"]
-    archive.parent.mkdir(parents=True, exist_ok=True)
-    if not archive.exists():
-        # Archive names such as x.c and x.h share a stem; keep downloads apart.
-        temporary = archive.with_name(f"{archive.name}.{os.getpid()}.download")
-        try:
-            urllib.request.urlretrieve(source["url"], temporary)
-            if digest(temporary) != source["sha256"]:
-                raise SystemExit(f"Hash mismatch: {name}")
-            temporary.replace(archive)
-        finally:
-            temporary.unlink(missing_ok=True)
-    if digest(archive) != source["sha256"]:
-        raise SystemExit(f"Cached archive hash mismatch: {archive}")
+    download(name, source, archive)
     if "extract" in source:
         extract_artifacts(name, source, archive)
     elif "directory" in source:

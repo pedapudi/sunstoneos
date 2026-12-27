@@ -1,4 +1,46 @@
-# Build and exercise the kernel foundation
+# Build SunstoneOS
+
+## Build hello-compute from a fresh checkout
+
+The [hello-compute application](../apps/hello-compute/) returns a checksum
+of its input. These commands build the A733 image with the default devices
+on x86-64 Linux. Building it requires neither a board nor QEMU.
+
+Use Python 3.12 or later, CMake 3.24 or later, Clang, LLVM and LLD 21,
+GNU Make, GNU patch and a host C compiler. On Ubuntu with those packages
+available, install the tools and run the following commands in one shell.
+
+```sh
+set -e
+sudo apt install build-essential ca-certificates clang-21 cmake git lld-21 llvm-21 patch python3
+git clone https://github.com/pedapudi/sunstoneos.git
+cd sunstoneos
+export PATH="/usr/lib/llvm-21/bin:$PATH"
+cache="$HOME/.cache/sunstoneos"
+python3 tools/fetch-sources.py --cache "$cache/host" aarch64-newlib-toolchain
+python3 tools/fetch-sources.py freertos tinyusb pcie-sunxi-cadence-combophy-c \
+  gpu-firmware-license gpu-firmware wpa-supplicant lwip bluetooth-tinycrypt \
+  bluetooth-security bluetooth-msbc
+python3 tools/build-newlib-smp.py
+build="$cache/build/hello"
+python3 -B tools/configure.py . "$build" -DSUNSTONE_LLD="$(command -v ld.lld)" \
+  -DSUNSTONE_A733_OS=ON -DSUNSTONE_APPLICATION=hello-compute
+cmake --build "$build" --target sunstone-a733-os-hello -j8
+```
+
+The image is `$build/sunstone-a733-os-hello.elf`. Repeat the last command
+after editing the application. See the [image guide](os-image.md) for
+device selection and [board runner](board-runner.md) for execution.
+
+The fetcher verifies downloads against the [source records](sources.md).
+The Arm toolchain belongs under `host/` because the newlib builder runs
+its compiler there. The builder fetches newlib and builds the C library
+with per-task state. Keep the Wi-Fi archive beside its extracted tree
+under `sources/radio/stacks/` for verification at configuration time.
+Review the [component notices](../NOTICE) and
+`$cache/sources/gpu/LICENSE.powervr` before distributing an image.
+
+## Check the kernel in QEMU
 
 SunstoneOS cross-compiles on a Linux host for 64-bit Arm (AArch64) targets.
 The smallest check target is `kernel-check`, a single-core FreeRTOS AArch64
@@ -11,12 +53,9 @@ Exception Level 3 (EL3, the secure monitor privilege level) monitor and A733
 interrupt and timer initialization, and [os-image.md](os-image.md) covers
 full eight-core OS images built with `tools/configure.py`.
 
-Building requires Clang 21 or later, the LLVM linker LLD 21, CMake 3.24 or
-later, GNU patch, Python 3.12 or later, and `qemu-system-aarch64`. CMake
-stops during configuration when the C compiler is older than Clang 21.
-`tools/fetch-sources.py` downloads pinned upstream archives and checks their
-SHA-256 digests against [the dependency manifest](../sources.lock.json).
-Downloaded sources and build directories live under `~/.cache/sunstoneos/`.
+Use the host tools above and install `qemu-system-aarch64` (Ubuntu package
+`qemu-system-arm`). This test needs only FreeRTOS and TinyUSB from the
+[dependency manifest](../sources.lock.json).
 
 ```sh
 set -e
