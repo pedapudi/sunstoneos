@@ -152,8 +152,9 @@ struct pvr_compute_queue {
  * before waking clients. Serials never wrap or restart in a context. */
 static inline int pvr_compute_fence_ready(const struct pvr_compute_queue *q, unsigned client, uint32_t target)
 {
+    const uint32_t completed = atomic_load(&q->fast.completed);
     if (atomic_load(&q->fast.irq_error)) return 0;
-    return (target <= atomic_load(&q->fast.completed) && !atomic_load(&q->recovering)) ||
+    return (target <= completed && !atomic_load(&q->recovering)) ||
         target <= atomic_load(&q->clients[client].fault_through);
 }
 

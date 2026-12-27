@@ -872,6 +872,7 @@ static void client(void *unused)
         pvr_compute_fast_ready(compute);
         /* A coalesced completion published before the waiter blocks must
          * leave a direct notification pending without running the worker. */
+        compute->fast.entry[0].deadline=now_us()+compute->job_us;
         atomic_store(&compute->fast.submitted,4);
         atomic_store(&compute->clients[0].waiter,3);
         put(compute->firmware[5].storage.cpu,4,4);

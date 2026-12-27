@@ -138,6 +138,7 @@ static unsigned latch_fault(struct pvr_compute_queue *q, unsigned error, uint32_
     q->fast.fault_observed = input;
     q->fast.fault_submitted = atomic_load_explicit(&q->fast.submitted, memory_order_acquire);
     q->fast.fault_line = line;
+    if (error == GPU_QUEUE_HANG) q->fast.guilty = input;
     atomic_store_explicit(&q->fast.irq_error, error, memory_order_release);
     return 0;
 }
@@ -401,6 +402,16 @@ uint32_t pvr_compute_fast_snapshot_locked(struct pvr_compute_queue *q
             latch_fault(q, GPU_QUEUE_SERVICE, value, __LINE__); return 0;
         }
         unsigned index = completed % q->fast.capacity;
+        /* Firmware writes one UPDATE per chain. A partial chain cannot
+         * release any slot. This keeps completed + 1 at a chain head. */
+        if (q->fast.entry[(value - 1) % q->fast.capacity].cdm_linked) {
+            latch_fault(q, GPU_QUEUE_TIMELINE, value, __LINE__); return 0;
+        }
+        /* Every newly completed job has the same observation time. Check
+         * the earliest deadline before publishing the new completion. */
+        const struct pvr_compute_fast_entry *first = &q->fast.entry[index];
+        if (!timely(first->kicked, now, first->deadline))
+            latch_fault(q, GPU_QUEUE_HANG, completed + 1, __LINE__);
         for (unsigned s = completed; s < value; ++s) {
             struct pvr_compute_fast_entry *entry = &q->fast.entry[index];
             atomic_store_explicit(&entry->done_us, now, memory_order_relaxed);
@@ -438,7 +449,8 @@ void pvr_compute_fast_snapshot(struct pvr_compute_queue *q, BaseType_t *woken
         , irq_counter
 #endif
         );
-    if (completed) pvr_compute_fast_notify_completed(q, completed, woken);
+    if (completed && !atomic_load_explicit(&q->fast.irq_error, memory_order_acquire))
+        pvr_compute_fast_notify_completed(q, completed, woken);
 }
 void pvr_compute_fast_ready(struct pvr_compute_queue *q)
 {
@@ -751,7 +763,10 @@ static int submit_batch(struct pvr_compute_queue *q, unsigned client,
             goto discard;
         }
     }
-    /* The IRQ can acquire the new timeline as soon as the doorbell goes out. */
+    /* Only the chain head needs timestamps before the doorbell. The IRQ
+     * can observe its UPDATE while the submitter still holds the lock. */
+    q->fast.entry[q->fast.head].kicked = now;
+    q->fast.entry[q->fast.head].deadline = deadline;
     atomic_store_explicit(&q->fast.submitted, last_serial, memory_order_release);
 #ifdef SUNSTONE_GPU_FAST_TIMING
     struct pvr_ccb_doorbell_span span = {0};
@@ -774,8 +789,10 @@ static int submit_batch(struct pvr_compute_queue *q, unsigned client,
     unsigned index = q->fast.head;
     for (unsigned i = 0; i < staged; ++i) {
         struct pvr_compute_fast_entry *e = &q->fast.entry[index];
-        e->kicked = now;
-        e->deadline = deadline;
+        if (i) {
+            e->kicked = now;
+            e->deadline = deadline;
+        }
         if (fences) fences[i] = (struct gpu_queue_fence){{q->generation, client}, e->serial, e->sequence};
         if (++index == q->fast.capacity) index = 0;
     }
@@ -855,7 +872,6 @@ int pvr_compute_fast_submit_probe(struct pvr_compute_queue *q, unsigned client,
 static void missed_deadline(struct pvr_compute_queue *q, uint32_t serial, unsigned line)
 {
     unsigned prior = latch_fault(q, GPU_QUEUE_HANG, serial, line);
-    if (!prior) q->fast.guilty = serial;
     q->error = prior ? prior : GPU_QUEUE_HANG;
 }
 int pvr_compute_fast_collect(struct pvr_compute_queue *q, unsigned client, uint32_t serial,
@@ -947,13 +963,13 @@ done:
 }
 int pvr_compute_fast_poll(struct pvr_compute_queue *q)
 {
-    unsigned error = atomic_load_explicit(&q->fast.irq_error, memory_order_acquire);
-    if (error) { q->error = error; return -1; }
     uint64_t now;
     if (!queue_now(q, 1, &now)) { FAST_FAIL(q, GPU_QUEUE_SERVICE, q->timeline_serial); return -1; }
-    /* The IRQ can publish a timely completion during the clock read.
-     * Collection checks its timestamp against the deadline. */
+    /* The IRQ can publish a completion during the clock read. Read its
+     * fault after acquiring the corresponding completion frontier. */
     const uint32_t completed = atomic_load_explicit(&q->fast.completed, memory_order_acquire);
+    unsigned error = atomic_load_explicit(&q->fast.irq_error, memory_order_acquire);
+    if (error) { q->error = error; return -1; }
     const uint32_t submitted = atomic_load_explicit(&q->fast.submitted, memory_order_acquire);
     const struct pvr_compute_fast_entry *first = pvr_compute_fast_first_pending(&q->fast, completed, submitted);
     if (!first) { q->phase = PVR_COMPUTE_QUEUE_READY; q->owed = 0; return 0; }

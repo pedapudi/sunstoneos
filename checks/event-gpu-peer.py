@@ -23,7 +23,7 @@ CHECK_INPUTS = ['apps/os/application.c', 'runtime/deadline.c', 'drivers/gpu/gpu_
                 'drivers/gpu/pvr_compute_queue.c', 'include/pvr_compute_fast.h', 'include/sunstone_notify.h',
                 'apps/gpu-queue-peer/main.c', 'apps/gpu-lifecycle/main.c']
 APP = '/apps/os/application.c'
-TYPES = {'ss_application',
+TYPES = {'ss_application', 'pvr_compute_fast_entry',
          'pvr_gpu_service', 'pvr_gpu_service_config', 'pvr_compute_queue', 'pvr_compute_fast', 'fast_call',
          'pvr_mips_buffer', 'pvr_fw_buffer', 'pvr_compute_queue_client', 'gpu_peer'}
 
@@ -88,6 +88,7 @@ def run(path, case, ready_index=None, completion_index=None, own=False):
             if 'capacity' in image.layouts['pvr_compute_fast']:
                 put(field(fast, 'pvr_compute_fast', 'capacity'), 1, 4)
                 put(field(fast, 'pvr_compute_fast', 'entry'), SCRATCH + 0x2c000)
+                put(field(SCRATCH + 0x2c000, 'pvr_compute_fast_entry', 'deadline'), state['now'] + 1)
             timeline_buffer = field(queue, 'pvr_compute_queue', 'firmware') + 5 * image.pvr_mips_buffer_bytes
             put(field(field(timeline_buffer, 'pvr_mips_buffer', 'storage'), 'pvr_fw_buffer', 'cpu'), SCRATCH + 0x26000)
             put(SCRATCH + 0x26000, 2, 4)

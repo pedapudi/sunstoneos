@@ -132,10 +132,11 @@ vendor sources provide no bounded compute-preemption guarantee.
 
 ## Recovery preserves timely completions and reports missed deadlines
 
-The service worker checks the oldest unfinished job against its deadline. A
-collecting caller also detects a timeout when the interrupt handler records a
-completion timestamp at or after the job's deadline. The earliest timed-out job
-is marked as the guilty job that triggered recovery.
+The service worker checks the oldest unfinished job against its deadline.
+The interrupt handler compares each timeline update with the earliest
+deadline it covers. If the update arrives at or after that deadline, the
+handler identifies the first late job and wakes the worker for recovery.
+Recovery can start even if no caller has collected a result.
 
 During recovery, callers wait for the service worker to complete hardware
 isolation. Once isolation succeeds, the worker publishes `fault_through` for

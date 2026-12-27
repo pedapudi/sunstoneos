@@ -333,6 +333,7 @@ static void late_batch(int isolated, int shutdown)
     uint32_t serial, accepted;
     assert(pvr_compute_fast_submit(&q, 0, &first, &serial) == GPU_QUEUE_OK);
     assert(pvr_compute_fast_submit_batch(&q, 0, batch, 2, fences, &accepted) == GPU_QUEUE_OK && accepted == 2);
+    ++mock_now; /* The last job's deadline is later than the batch's. */
     assert(pvr_compute_fast_submit(&q, 0, &last, &serial) == GPU_QUEUE_OK && serial == 4);
     mock_now = entries[0].deadline - 1;
     timeline_word = 1;
@@ -341,6 +342,10 @@ static void late_batch(int isolated, int shutdown)
     timeline_word = 3;
     pvr_compute_fast_snapshot(&q, NULL);
 
+    /* No caller has collected a result. The worker must still see the
+     * missed batch deadline before it waits for the last job. */
+    assert(mock_now < entries[3].deadline && pvr_compute_fast_poll(&q) < 0);
+    assert(q.error == GPU_QUEUE_HANG && q.fast.guilty == fences[0].serial);
     struct gpu_queue_record rec = {.sequence = 99};
     assert(pvr_compute_fast_collect(&q, 0, fences[1].serial, 30, &rec) == PVR_COMPUTE_FAST_PENDING);
     assert(q.fast.irq_error == GPU_QUEUE_HANG && rec.sequence == 99 && q.fast.used == 4);
@@ -478,6 +483,10 @@ static void expire_during_append(void)
     assert(pvr_compute_fast_submit_batch(&q, 0, jobs, 2, fences, &accepted) == GPU_QUEUE_OK);
     assert(accepted == 2 && fences[0].serial == 2 && fences[1].serial == 3 && doorbells == 2);
     assert(pvr_compute_fast_poll(&q) == 0 && q.deadline == deadline);
+    /* The second KICK can only publish serial 3. */
+    timeline_word = 2;
+    pvr_compute_fast_snapshot(&q, NULL);
+    assert(q.fast.irq_error == GPU_QUEUE_TIMELINE && !q.fast.completed && q.fast.used == 3);
 }
 
 static void reuse_grid(void)
@@ -633,7 +642,13 @@ int main(void)
     pvr_compute_fast_snapshot(&attached, NULL);
     pvr_compute_fast_seal(&attached);
     assert(atomic_load(&q.fast.enabled));
+    assert(pvr_compute_fast_collect(&attached, 0, attached_serial, 42, &result) == PVR_COMPUTE_FAST_PENDING);
+    svc.phase = PVR_GPU_SERVICE_RECOVERING;
+    svc.stop.isolation_observed = 1;
+    attached.recovering = 1;
+    assert(pvr_compute_queue_recovered(&attached) == 1);
     atomic_store(&attached.retired, 1);
+    attached.recovering = 0;
     assert(pvr_compute_fast_collect(&attached, 0, attached_serial, 42, &result) == GPU_QUEUE_FAULT);
     assert(result.sequence == 42 && result.detail == GPU_QUEUE_HANG && !attached.fast.used && !q.attached_owed);
 
