@@ -205,10 +205,14 @@ static void linked_case(void)
     /* Writing the aliased input marks the owning producer output. */
     assert(ss_npu_queue_tensor(&q,b,SS_NPU_INPUT,0,&t));((unsigned char *)t.data)[0]=33;
     assert(ss_npu_queue_dirty(&q,b,SS_NPU_INPUT,0,0,1));
-    assert(ss_npu_queue_submit(&q,b,f2,100,&f3)==1&&cache_calls==6);
+    /* The released receipt still occupies its slot. Refuse it before handoff. */
+    f3=f1;
+    assert(ss_npu_queue_submit(&q,b,f2,100,&f3)==SS_NPU_QUEUE_INVALID);
+    assert(f3.value==f1.value&&cache_calls==5&&ss_npu_queue_tensor(&q,b,SS_NPU_INPUT,0,&t));
+    assert(ss_npu_queue_submit(&q,b,(struct ss_npu_fence){0},100,&f3)==1&&cache_calls==6);
     complete();assert(output[1][0]==33&&ss_npu_queue_release(&q,f3));
     /* Reuse a wrapped receipt for another handle without returning the lease. */
-    assert(ss_npu_queue_submit(&q,a,f3,100,&f4)==1&&cache_calls==6);
+    assert(ss_npu_queue_submit(&q,a,(struct ss_npu_fence){0},100,&f4)==1&&cache_calls==6);
     complete();assert(ss_npu_queue_release(&q,f4));
     assert(ss_npu_queue_acquire(&q,f1)==-1);
     assert(ss_npu_queue_acquire_handle(&q,b)==1&&cache_calls==8&&cache_batches==4&&completed_ranges==8);
@@ -475,7 +479,7 @@ int main(int argc,char **argv)
         struct ss_npu_fence f={0};
         for(unsigned i=0;i<1024;++i){
             assert(ss_npu_queue_dirty(&q,PACK,SS_NPU_INPUT,0,0,1));
-            assert(ss_npu_queue_submit(&q,1,f,100,&f)==1&&f.value==i+1);
+            assert(ss_npu_queue_submit(&q,1,(struct ss_npu_fence){0},100,&f)==1&&f.value==i+1);
             assert(ss_npu_queue_acquire_handle(&q,PACK)==0);
             complete();
             assert(ss_npu_queue_release(&q,f)&&ss_npu_queue_acquire_handle(&q,PACK)==1);
@@ -554,7 +558,7 @@ int main(int argc,char **argv)
     assert(!ss_npu_queue_dirty(&q,a,SS_NPU_INPUT,0,63,2));
     assert(ss_npu_queue_dirty(&q,a,SS_NPU_INPUT,0,0,64));
     struct ss_npu_fence f5;
-    assert(ss_npu_queue_submit(&q,a,f4,100,&f5)==1&&bells==2&&cache_calls==7);
+    assert(ss_npu_queue_submit(&q,a,(struct ss_npu_fence){0},100,&f5)==1&&bells==2&&cache_calls==7);
     race=1;complete(); /* Publication after idle clear is rechecked. */
     assert(injected.value==6&&running==1&&starts==6&&bells==3);
     complete();assert(ss_npu_queue_acquire(&q,injected)==1&&output[0][0]==53);
@@ -563,9 +567,9 @@ int main(int argc,char **argv)
     struct ss_npu_fence f7,f8;
     /* Both groups return to the device without any new CPU writes. */
     const unsigned batches=cache_batches;
-    assert(ss_npu_queue_submit(&q,a,injected,100,&f7)==1);
+    assert(ss_npu_queue_submit(&q,a,(struct ss_npu_fence){0},100,&f7)==1);
     complete();assert(ss_npu_queue_release(&q,f7));
-    assert(ss_npu_queue_submit(&q,bh,f7,100,&f8)==1);
+    assert(ss_npu_queue_submit(&q,bh,(struct ss_npu_fence){0},100,&f8)==1);
     complete();assert(ss_npu_queue_release(&q,f8));
     assert(cache_batches==batches&&cache_calls==8);
     /* Recycled receipts cannot strand independent handle leases either. */
