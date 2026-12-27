@@ -104,7 +104,9 @@ Per-part parameters live in `espflash_parts.c` (name, `esp-serial-flasher` chip 
 
 Build with `SUNSTONE_A733_OS=ON` and `SUNSTONE_APPLICATION=esp-flash` (target `sunstone-a733-os-esp-flash`). The application reads `/input/package` into ledger memory, flashes it, and optionally checks post-reset console output.
 
-Build a package with `package.py` and submit it via `tools/board.py run IMAGE --input package=out.espf`.
+Build the package with `package.py`. Use [queued submission](../../docs/board-runner.md#build-package-submit-and-wait)
+with `--input package=out.espf` on the approved target port. Confirm the
+attached chip and authorization before writing its flash.
 
 ```sh
 python3 apps/esp-flash/package.py out.espf --flash-args BUILD/flash_args --chip esp32s3 \

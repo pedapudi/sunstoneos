@@ -205,7 +205,7 @@ Per board, complete these five steps before enabling card restore in production.
    readback failure).
 4. In-place retraining only after proving `init_DRAM` can train twice in one
    lifetime.
-5. Card restore under [goal section 4](../goal.md) and
+5. Card restore under [storage rules](../goal.md#preserve-recovery-and-storage) and
    [card-dram-restore.md](card-dram-restore.md).
 
 ## Confidence and residual risk

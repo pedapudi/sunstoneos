@@ -7,8 +7,8 @@ Six actions remain open or partially complete, and firmware replacement stays
 deferred under [Deferred work: replacing opaque firmware](#deferred-work-replacing-opaque-firmware).
 
 [`AGENTS.md`](../../AGENTS.md) sets two rules that govern this list. Hardware
-sequences are derived from the vendor references before any board run so each
-test checks a concrete prediction. Replacing opaque firmware waits until
+changes need a comparison with primary sources. Reuse that comparison for
+later predictions while the sequence and assumptions hold. Replacing opaque firmware waits until
 complete hardware support and performance tuning are finished.
 
 ## Sources

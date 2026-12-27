@@ -45,8 +45,11 @@ SLOT_MANIFEST="${SLOT_MANIFEST:?set SLOT_MANIFEST to port 3-3 live slot boot_onc
 mkdir -p "$WORK"
 ```
 
-Verify the port 3-3 scratch-card standing approval (`boot_area: true`), restore
-point and coordinator card model before any write:
+`CID33` above selects the expected card from historical records. Before any
+write, compare the current read-only identification, capacity and port with
+the approved card. Check [storage authority](../goal.md#preserve-recovery-and-storage),
+`boot_area: true`, the restore point and the approved extents. Stop on a
+mismatch. The coordinator's model describes layout and cannot serve as a backup.
 
 ```sh
 cat "$HOME/.cache/sunstoneos/coordinator-1031/approvals/storage-card-${CID33}.json"

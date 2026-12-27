@@ -19,8 +19,8 @@ the run's randomized peer parameters (universally unique identifiers, UUIDs,
 nonces, or channel numbers) to a file passed to the board as `/input/peer`. Generate `/input/case` with
 `python3 apps/bluetooth-check/host.py case NAME FILE`, where `NAME` is one of
 `le`, `le-hid`, `le-links`, `classic`, `classic-audio`, `classic-hfp`,
-`le-measurement`, `le-restart`, or `le-credit`. Submit the image through
-`tools/board.py run IMAGE --input case=CASE --input peer=RECORD`, adding
+`le-measurement`, `le-restart`, or `le-credit`. Follow [queued submission](board-runner.md#build-package-submit-and-wait)
+with `--input case=CASE`. Add `--input peer=RECORD` for cases 1 through 7 and
 `--input expected=FILE` for case 4 serial streams (written by
 `host.py expected RECEIVED [SENT] FILE`) or `--input media=FILE` for case 5
 Advanced Audio Distribution Profile (A2DP) streams (the Subband Codec, SBC,

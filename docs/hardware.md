@@ -1,13 +1,13 @@
 # Hardware support inventory
 
 This inventory covers usable onboard hardware independently of application
-requirements. The [subsystem files](handoff.md) hold present status, evidence
+requirements. The [subsystem files](handoff.md#subsystem-status) hold present status, evidence
 and remaining work, and `docs/evidence/` holds the board results as
 [records](evidence.md). Update those files when support changes.
 
 The [A733 device tree and datasheet](reference-index.md) define the SoC
 inventory. The [V1.2 schematic](board-wiring.md) defines routed functions.
-Neither current board has populated eMMC or UFS. The [storage rules](goal.md) and
+Neither current board has populated eMMC or UFS. The [storage rules](goal.md#preserve-recovery-and-storage) and
 [card write fence](sd-card.md) limit changes to approved targets. Confirm board revision and
 other optional population before assigning physical qualification.
 
@@ -30,7 +30,7 @@ An implementation or a host model alone establishes no physical operation.
 | External CAN | [USB gs_usb, SLCAN and SPI3 MCP2515 with GPIO interrupt](can.md) | Host models only. Verify physical adapters and bus traffic. |
 | SPI | Transfers and exposed controller modes | Chip selects, DMA, shared pin functions; [State](status/buses-rtc.md#spi) |
 | PWM and ADC | Applicable waveform and sampling interfaces | Routed channels, clocking, signal verification; [State](status/buses-rtc.md#pwm-and-adc) |
-| SD, eMMC, UFS, SPI storage | Block access and recovery where populated or exposed; eMMC and UFS media absent on both current boards | Follow the [card-specific write rules](goal.md). Qualify SD and applicable SPI storage, boot conflicts, voltage, capacity and power-loss behavior. [State](status/storage.md) |
+| SD, eMMC, UFS, SPI storage | Block access and recovery where populated or exposed; eMMC and UFS media absent on both current boards | Follow the [card-specific write rules](goal.md#preserve-recovery-and-storage). Qualify SD and applicable SPI storage, boot conflicts, voltage, capacity and power-loss behavior. [State](status/storage.md) |
 | USB controllers and PHYs | USB0 console and device transfers, host serial, HID, camera and other supported classes | A direct keyboard delivered key events. The bus-powered hub admitted the 90 mA keyboard and refused the 500 mA XIAO configuration. Through-hub input and unplug recovery remain open. [State](status/usb.md) |
 | Type-C and display multiplexing | Role/orientation and applicable display alternate modes | Default USB power on hardware. Qualify the [6 W PD offer](typec.md#bounded-pd-and-displayport-profile), shared PHY and display modes. [State](status/usb.md#host-and-type-c) |
 | Wi-Fi | Firmware transport, scan, association, supported connection modes, packet interface | AIC8800D80 on SDC1, tuned SDIO, coexistence, reconnect and address renewal. [State](status/radio.md) |

@@ -55,7 +55,7 @@ runner-requested microSD boot. The
 records measured reset-to-milestone times for that path. Qualifying the current
 image and loader on a loss-of-RTC-power boot and proving physical fallback
 while keeping the known-good slot intact remain open board work. Follow the
-[approved backup and write scope](goal.md) for every card.
+[approved backup and write scope](goal.md#preserve-recovery-and-storage) for every card.
 
 ## SRAM probe result
 

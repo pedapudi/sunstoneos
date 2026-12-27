@@ -78,7 +78,7 @@ unit (NPU) compilation tools remain acceptable during bring-up, and
 [Issue 12](https://github.com/pedapudi/sunstoneos/issues/12) tracks native
 toolchain work for later.
 
-The [Mimus speech-recognition goal](goal.md) budgets 500 ms to turn 10 s of
+The [Mimus speech-recognition goal](goal.md#run-mimus) budgets 500 ms to turn 10 s of
 pulse-code modulation (PCM) audio into formatted text with a warm model
 (0.05× audio duration), including feature extraction, inference, decoding,
 punctuation, data transfers, and synchronization. The 0.01× stretch target

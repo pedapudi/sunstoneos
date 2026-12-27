@@ -83,7 +83,7 @@ latency, the wait allows the full 32-bit range in microseconds.
    drive explicitly designated as scratch storage by the owner. The block API
    checks namespace bounds and carries no scratch-device gate. Bench read
    authority and microSD write authority grant no permission for NVMe writes
-   ([storage authorization](../goal.md)).
+   ([storage authorization](../goal.md#preserve-recovery-and-storage)).
 
 ## Evidence
 

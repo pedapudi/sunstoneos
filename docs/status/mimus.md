@@ -17,7 +17,7 @@ Real-time factor (RTF) is the ratio of recognition time to audio duration. Lower
 | NPU, 1,024 frames | After a 90-frame warmup, 40.92 s of audio took 737.111 ms from WAV parsing through formatting (0.01801×). One model load took 184.553 ms separately. The clip repeats the 512-frame recording twice. Text, punctuation, capitalization, and both checksums matched. | [Record](../evidence/mimus.jsonl) `1797922275709117299-090b2107` |
 | GPU linear layers | Recognition took 2,666.900 ms (0.13035×) for 512 frames with CPU verification. Model load took 184.648 ms. All 336 jobs completed with 109,552 verified rows and no fallback. Text and both checksums matched CPU recognition. | [Record](../evidence/mimus.jsonl) `1798352936805835046-66ababbf` |
 
-The [0.05× performance goal](../goal.md) covers warm recognition from audio parsing through formatted text. Both CPU and NPU met 0.05× on every clip in the 260.504 s batch, while the NPU stayed above the 0.01× stretch target. Batch totals exclude model loading and graph preparation, paced replay reports compute only, and none of these runs measures live end-of-speech latency.
+The [0.05× performance goal](../goal.md#run-mimus) covers warm recognition from audio parsing through formatted text. Both CPU and NPU met 0.05× on every clip in the 260.504 s batch, while the NPU stayed above the 0.01× stretch target. Batch totals exclude model loading and graph preparation, paced replay reports compute only, and none of these runs measures live end-of-speech latency.
 
 ### Reusing attention queries
 

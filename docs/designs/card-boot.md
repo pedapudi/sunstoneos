@@ -504,7 +504,7 @@ experimental unknown-temperature policy versus 13.411 s with full training
   outside every OS window and are written only through FEL via the
   [native boot-write probe](../../apps/sd-boot-write-probe/README.md) under
   separate approvals.
-- **Recovery data.** Follow the [card-specific rule](../goal.md). On an
+- **Recovery data.** Follow the [card-specific rule](../goal.md#preserve-recovery-and-storage). On an
   [owner-released card](../boot-slots.md#owner-released-scratch-cards), keep
   preimages of planned extents. The first-stage writer checks sectors `0:1` and
   `16:496` against a fresh capture, and slot installation separately verifies

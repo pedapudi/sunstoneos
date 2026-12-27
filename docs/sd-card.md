@@ -274,7 +274,7 @@ The OS always excludes sector 0 and the first stage to preserve FEL recovery.
   (`SSBW0003`) require a fresh read of the backup sectors and a matching
   SHA-256 digest before binding writes. The OS builds version 4 bounds
   (`SSBW0004`) with no backup ranges. CID and range checks still apply.
-  The [preservation rules](goal.md) govern backups independently.
+  The [preservation rules](goal.md#preserve-recovery-and-storage) govern backups independently.
 
   **Mode 9 destroys the contents of the selected FAT32 volume.** Use it only
   for an approved scratch format. With zero range fields, the

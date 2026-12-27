@@ -109,7 +109,7 @@ TWI12 and ADC4 to the 30-pin LCD connector. Panel selection remains open.
 Neither attached board has eMMC or UFS chips populated, even though the
 schematic and manual document those optional footprints. Do not probe absent
 eMMC or UFS devices. MicroSD cards remain governed by the storage rules in
-[docs/goal.md](goal.md). Shared header functions on sheets 5–18 (including fan
+[docs/goal.md](goal.md#preserve-recovery-and-storage). Shared header functions on sheets 5–18 (including fan
 PWM, status LEDs, reset and power-on pads) require explicit pin ownership.
 
 ## The 40-pin header uses 3.3 V logic

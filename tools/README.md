@@ -101,9 +101,11 @@ establish board safety or compatibility.
   toolchain and every dependency path derived from `sources.lock.json` via
   `checks/image_dependencies.py`. Missing dependencies fail with the fetch
   command, and explicit `-D` options override pinned defaults.
-- `board.py submit IMAGE --input [NAME=]PATH ... --wait` packages inputs into a
-  FAT32 bench volume (`fat32_image.py`), freezes the submission and runs the
-  image through the coordinator daemon ([board runner](../docs/board-runner.md#build-package-submit-and-wait)).
+- Follow [the runner guide](../docs/board-runner.md#build-package-submit-and-wait)
+  for offline preparation of changed packages and queued submission.
+  `board.py submit` freezes inputs. The daemon runs the image with a FAT32
+  bench volume (`fat32_image.py`). Choose `--no-wait` for independent work
+  or `--wait` for the result.
   Keep ad hoc scripts out of the build cache.
 - `clean-generated.py` previews and (with `--apply`) removes generated files
   under the build cache, trash and scratch directories while protecting

@@ -74,7 +74,7 @@ outside watchdog coverage.
 
 Before changing the boot area, verify that the longest gap between restarts
 fits inside the watchdog interval, including full DRAM training and the wait
-for service reports. Follow the [backup and fallback rules](../goal.md) and the
+for service reports. Follow the [backup and fallback rules](../goal.md#preserve-recovery-and-storage) and the
 [storage-write review gate](../../AGENTS.md#review-gate-and-validation). The
 discriminating board test is a deliberate stall after `boot0` and before the
 first OS renewal on a card boot started by WDT0 expiry, confirming a fresh FEL

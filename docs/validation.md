@@ -49,9 +49,12 @@ python3 tools/integration-gate.py "$PWD" pmic-ownership \
   variant in RAM, keeping receipts (`bundle-NAME-build.json`) on pass and full
   trees on failure. `checks/irq-general-regs.py` runs up to three parallel
   workers after checking relocations and reuses proofs when only unobservable
-  revision stamp words changed.
-- **No automatic retries.** Diagnose timeouts and failures directly. Use
-  `--trials N` for declared soak repeatability samples.
+  revision stamp words changed. Scheduler and interrupt results use the
+  relevant [guest](../checks/guest_run.py) and [ELF](../checks/elf_segments.py)
+  helpers in their keys. Unrelated harness edits do not invalidate those keys.
+- **Failures.** Diagnose failures directly. The gate does not repeat failed
+  steps. [Guest boot stalls](#a-run-the-host-stops) have a bounded retry.
+  Use `--trials N` for declared soak samples.
 
 ### Checks that need a built image
 
@@ -104,7 +107,9 @@ reads the gate summary and receipt. It never needs a copy of the build tree.
 - **Cleanup** starts with a dry run of `tools/clean-generated.py stale-builds DAYS`.
   It preserves gate summaries, reusable slots and known references. Review
   scripts, model artifacts and runtime library dependencies before adding `--apply`.
-  Build and trash cleanup skip external Git worktree pointers. Save unique measurements in the
+  Check external applications such as Mimus separately. Their build
+  references may be absent from this repository. Build and trash cleanup
+  skip external Git worktree pointers. Save unique measurements in the
   [evidence record](evidence.md) and keep recovery files under
   `~/.cache/sunstoneos/checkpoints/` outside the build tree.
 
@@ -185,7 +190,7 @@ this object alongside `host_tree_git_revision`, `daemon_git_revision` and
 
 `run_qemu` in [the harness](../checks/harness.py) and `until_booted` in
 [the guest helper](../checks/guest_run.py)
-separates host load stalls from code failures. It retries a guest boot timeout
+separate host stalls from code failures. They retry a guest boot timeout
 (`FAIL boot-timeout <wait>`, up to three attempts), a host kill bound (two
 attempts) or a threaded model's wall-clock hang guard (exit 75,
 `INCONCLUSIVE_EXIT`, two attempts). Repeated stalls exit 75 (`INCONCLUSIVE`,
@@ -320,8 +325,9 @@ outside Git and state untested requirements explicitly.
 
 ## Host validation rules
 
-Host checks earn their cost when they test SunstoneOS logic, fault/recovery
-paths or real code on both sides of an interface.
+Host checks earn their cost when they test SunstoneOS logic, fault recovery
+or real code on both sides of an interface. Use an existing trace or safe
+model when repeating the original failure on hardware would risk damage.
 
 - Cite board readings, the [hardware facts](hardware/a733-facts.json) or a
   primary reference for assumptions that matter to the result. Label synthetic

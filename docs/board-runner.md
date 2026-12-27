@@ -38,7 +38,7 @@ before uploading, so DRAM residue from an earlier run never carries over.
 ```sh
 $board submit /absolute/image.elf --kind cpu-return --port any \
   --no-wait --worker cpu-integration \
-  --hypothesis 'The corrected cache cleanup permits all cores to retire' \
+  --hypothesis 'Both CPU clusters reach the reviewed operating points' \
   --reference docs/cpu-clock.md#operating-points-come-from-the-26-mhz-table-columns
 $board status
 $board watch
@@ -116,8 +116,8 @@ use `--decode-application` so the application's `host.py` `inputs()` supplies
 inputs, such as `/input/data` for `hello-compute`, whose result is `<IIQ`
 Adler-32, zero, length, and whose second input `block` exercises `reboot usb`
 reclaim). The runner checks frozen SHA-256 hashes at claim. A successful
-return alone cannot establish the application result. The coordinator reviews the decoded result against the
-hypothesis and records it via [`tools/evidence.py add`](evidence.md#recording-a-result).
+return alone cannot establish the application result. The coordinator
+compares it with the prediction and records the conclusion via [`tools/evidence.py add`](evidence.md#recording-a-result).
 
 ## Resident completion test
 
@@ -271,12 +271,10 @@ Four host mechanisms prevent integration gates from distorting board runs.
 
 ## A run establishes its prerequisites
 
-```sh
-$board run /absolute/image.elf --port 3-1 --kind cpu-return [--evidence DIR]
-```
-
-Direct runs bypass the queue and write `run.json`, transfers, readbacks,
-outputs, breadcrumbs and `result.json`. Every run verifies the A733 ROM bytes,
+Use [queued submission](#submit-a-frozen-image-and-hypothesis) for
+development. The daemon invokes `run` internally. Direct invocation bypasses
+the queue. The runner records `run.json`, transfer details, results and
+breadcrumbs. Before a normal RAM launch it verifies the A733 ROM bytes,
 obtains a fresh FEL instance via 4 s WDT0 reset (treating transient sysfs
 `ENODEV`/`ENOENT` during re-enumeration as absent,
 `checks/usb-access-discover.py`), and initializes DRAM via `tools/run-ddr.py` (SID restore record from

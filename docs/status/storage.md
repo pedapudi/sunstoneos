@@ -64,7 +64,7 @@ The SD owner serializes SMHC0 access. The OS can write one FAT32 partition
 starting at sector 139,264 or later. An explicit bench update may also open
 the header and payload range of slot A, slot B or the monitor package.
 Keep a verified host backup before writing unless the owner has explicitly
-released that card for erasure. See [storage rules](../goal.md) and
+released that card for erasure. See [storage rules](../goal.md#preserve-recovery-and-storage) and
 [write admission](../sd-card.md#9-write-admission).
 
 Write-approved bench launches pass the approved Card Identification (CID) and capacity to the

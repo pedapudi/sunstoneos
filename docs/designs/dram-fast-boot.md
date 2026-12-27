@@ -38,7 +38,7 @@ The DRAM PHY at `0x0a900000` exposes 16-bit registers at `0x0a900000 + 2n` match
 1. **Train P-state 0 only.** Clearing `dram_tpr13` bit 2 skips P-states 1–3 (~0.68 s saved) and call `0x581b4`, leaving P-states 1–3 untrained.
 2. **Restore trained PHY registers (adopted).** Run the firmware with `SequenceCtrl = 1` (initialization only), seed MR14/MR15 through `dram_tpr1` bit 31 and write captured trained PHY registers before `boot0` completes (`0x4bca8`, `0x4f46c`). Because missing registers or temperature drift can cause bit errors, restore validates strict admission checks, falls back to full training on pre-admission refusal and requires full-map March C- qualification ([DRAM training restore](dram-training-restore.md)).
 3. **Fewer training steps.** Clearing individual `SequenceCtrl` bits (`dram_tpr10` bits 28:16) stays unranked until the embedded firmware's step semantics are decoded.
-4. **Vendor `bootpara` Vref path alone.** Saves zero time, though `bootpara` could carry option 1 on a card boot under [storage preservation rules](../goal.md) (sectors 24,496–24,499 share an erase unit with the slot B header).
+4. **Vendor `bootpara` Vref path alone.** Saves zero time, though `bootpara` could carry option 1 on a card boot under [storage preservation rules](../goal.md#preserve-recovery-and-storage) (sectors 24,496–24,499 share an erase unit with the slot B header).
 
 ## Six-stage register capture tooling
 

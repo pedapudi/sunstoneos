@@ -61,7 +61,8 @@ Never issue `USBDEVFS_RESET` or release a live lock on an observation timeout. O
 a run through `board.py stop`. Cancellation does not clear quarantine. A cached USB descriptor cannot
 prove recovery. Retry a failed launch only after a correction or with a narrower diagnostic justified by
 new evidence. Schedule the riskiest tests last. Skip tests whose normal completion needs physical
-recovery when nobody can provide it. Request any necessary reconnect once.
+recovery when nobody can provide it. Request a reconnect once, naming the port and physical action.
+Record pending recovery in the handoff. A normal return cannot demonstrate fault recovery.
 
 Follow [card-specific permissions](docs/goal.md#preserve-recovery-and-storage) and [boot
 recovery](docs/boot-slots.md#install-update-and-rollback). Permission to erase one card never transfers
@@ -74,22 +75,24 @@ both probes disabled. Never send keyboard events to the owner's desktop.
 Use [incremental builds](docs/build.md) and [focused
 checks](docs/validation.md#find-the-checks-that-cover-a-change). Give each file one writer. Isolate
 concurrent builds and their outputs. Reuse clean worktrees and compatible builds. Let tools discard their
-own temporary outputs. Never use `rm` or bare stashes. Move uncertain discards to the local cache trash.
-Keep unique inputs, recovery files and failure evidence. Preview shared cleanup through [the cleanup
-tool](tools/clean-generated.py). Preserve uncertain files and unmerged work.
+own temporary outputs. Keep unique inputs, recovery files and failure evidence. Use the
+[cleanup tool](tools/clean-generated.py) with a preview for shared caches and worktrees.
+Preserve uncertain files and unmerged work.
 
 ## Landing and handoff
 
 Reserve the main checkout for integration. Work on a branch. Protect other contributors' edits. Use a
-temporary commit to set work aside. Never pipe a merge. Check for unresolved files and conflict markers
-before committing. Workers leave merges and pushes to the coordinator. Reviewers can use a commit and its
-evidence without a checkout. Run an early integration gate only when it answers an open engineering
-question. Give the coordinator the revision, checks, evidence and remaining gaps. The coordinator
+temporary commit to set work aside. Avoid bare stashes in the shared repository. Never pipe a merge.
+Check for unresolved files and conflict markers before committing. Workers leave merges and
+pushes to the coordinator. Reviewers can use a commit and its evidence without a checkout.
+Run an early integration gate only when it answers an open engineering question.
+Give the coordinator the revision, checks, evidence and remaining gaps. The coordinator
 [integrates the combined change](docs/landing.md#integration-evidence) once and pushes only verified
 `main` to `origin`. Keep outgoing scans. Add no vendor attribution tags, generated-by notices or
 assistant co-author lines.
 
-Use the writing skill. Keep designs and status current. Remove stale descriptions. Exclude network
+Use the writing skill. Keep register facts and invariants beside the code. Use designs for decisions
+that span files. Keep designs and status current. Remove stale descriptions. Exclude network
 identifiers and private observations from published evidence. Keep [run records](docs/evidence.md)
 separate from current support claims. Distinguish implementation, host checks, physical operation and
 qualification. Update only the status, issue or handoff facts that changed.

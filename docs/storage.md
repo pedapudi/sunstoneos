@@ -23,7 +23,7 @@ The [write fence](../include/a733_storage_fence.h) binds the card identity
 to one FAT32 partition starting at sector 139,264 or later. An explicit bench
 update can also open one target's header and payload range for slot A, slot B
 or the monitor package. The OS always excludes sector 0 and the first stage.
-Follow the [backup rules](goal.md) and [write admission](sd-card.md#9-write-admission).
+Follow the [backup rules](goal.md#preserve-recovery-and-storage) and [write admission](sd-card.md#9-write-admission).
 
 ## Bounded RAM probe
 

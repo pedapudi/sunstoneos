@@ -55,8 +55,10 @@ testing of a writer confer no write permission.
   before modifying boot contents. No full-card copy is required. Preserve
   verified extents, FEL recovery and fallback to the other slot.
 - Confine ordinary writes to the card's designated FAT32 partition at or above
-  sector 139264. Keep the [OS fence](../include/a733_storage_fence.h) and its
-  single-slot update window. The [standalone writer](../apps/sd-boot-write-probe/README.md)
+  sector 139264. An explicit update opens the [OS fence](../include/a733_storage_fence.h)
+  for one target's header and payload at a time, either slot A, slot B or the
+  monitor package. The OS cannot open the MBR or first stage.
+  The [standalone writer](../apps/sd-boot-write-probe/README.md)
   needs approved boot bounds and a restore point. MBR replacement also needs
   separate per-image wipe approval. See [SD write controls](sd-card.md).
 - Write to NVMe only on owner-designated scratch media.
