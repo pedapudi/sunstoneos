@@ -28,7 +28,9 @@ from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
 from elftools.elf.elffile import ELFFile
 from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE
 from harness import machine as harness_machine
-from harness import load_segments, map_segments, symbol_table
+from elf_image import symbol_table
+from elf_segments import load_segments
+from harness import map_segments
 from unicorn.arm64_const import (UC_ARM64_REG_X0, UC_ARM64_REG_X29, UC_ARM64_REG_LR, UC_ARM64_REG_SP,
                                  UC_ARM64_REG_PC)
 

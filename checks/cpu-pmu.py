@@ -25,7 +25,8 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'checks'))
-from harness import CACHE, CLANG, LLD, Image, environment, system_register_access  # noqa: E402
+from elf_image import Image
+from harness import CACHE, CLANG, LLD, environment, system_register_access  # noqa: E402
 
 FREERTOS = CACHE / 'sources/FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2'
 FLAGS = ['--target=aarch64-none-elf', '-march=armv8-a', '-mstrict-align', '-mgeneral-regs-only', '-ffreestanding',

@@ -19,8 +19,8 @@ import struct
 from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
 from elftools.elf.elffile import ELFFile
 from unicorn import UC_HOOK_CODE, UC_HOOK_MEM_READ
-from harness import machine as harness_machine
-from harness import load_segments, map_segments
+from elf_segments import load_segments
+from harness import machine as harness_machine, map_segments
 from unicorn import arm64_const as reg
 GATE_RUNS = [
     ['--build', '{build:sup}', '--output', '{output}'],

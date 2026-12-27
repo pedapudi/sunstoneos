@@ -92,7 +92,9 @@ from elftools.elf.elffile import ELFFile
 from unicorn.arm64_const import (UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_SP, UC_ARM64_REG_X0,
                                  UC_ARM64_REG_X1, UC_ARM64_REG_X2, UC_ARM64_REG_X3, UC_ARM64_REG_X4, UC_ARM64_REG_X5,
                                  UC_ARM64_REG_X6, UC_ARM64_REG_X7)
-from harness import machine as harness_machine, flat_members, Image, hook_addresses, map_segments, save, skip_crumbs, TwoCores, halt_ceiling
+from elf_image import flat_members, Image
+from harness import machine as harness_machine, hook_addresses, map_segments, save, skip_crumbs, TwoCores
+from quiesce import halt_ceiling
 
 CHECK_INPUTS = ('apps/os/device-owner.c', 'apps/os/video-unit.c', 'apps/vdec-check/main.c',
                 'drivers/video/a733_video_jpeg.c', 'drivers/video/a733_video_jpeg_run.c')

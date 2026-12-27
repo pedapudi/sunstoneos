@@ -21,6 +21,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import harness  # noqa: E402
+import elf_image
 
 from unicorn import Uc, UcError, UC_ARCH_ARM64, UC_MODE_ARM, UC_PROT_ALL  # noqa: E402
 from unicorn.arm64_const import (UC_ARM64_REG_PC, UC_ARM64_REG_SP, UC_ARM64_REG_LR, UC_ARM64_REG_X0,  # noqa: E402
@@ -60,7 +61,7 @@ class Machine:
     def __init__(self, elf, step=1, a55_caches=True):
         key = str(Path(elf).resolve())
         if key not in _images:
-            _images[key] = harness.Image(elf)
+            _images[key] = elf_image.Image(elf)
         self.e = _images[key]
         self.uc = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
         self.window = ctypes.create_string_buffer(WINDOW_BYTES)

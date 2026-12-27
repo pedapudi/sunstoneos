@@ -19,6 +19,7 @@ ROOT=Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--image', '{elf:sup}', '--output', '{output}']]
 sys.path.insert(0,str(ROOT/'checks'))
 import harness
+import elf_image
 LAYOUTS=('a733_npu_startup','a733_npu_startup_config','a733_npu_platform_config','a733_npu_startup_providers','a733_power_domain_row',
     'a733_counter_clock','a733_clock_leases','a733_platform_locks','a733_power_domains','a733_pmic','a733_pmic_config',
     'a733_gpu_resource_client','a733_gpu_resource_ops')
@@ -33,7 +34,7 @@ def main():
     p.add_argument('--image',type=Path,required=True);p.add_argument('--output',type=Path,required=True)
     p.add_argument('--cases',nargs='+')
     a=p.parse_args();a.output.mkdir(parents=True,exist_ok=False)
-    e=harness.Image(a.image,layout_names=LAYOUTS);L=e.layouts
+    e=elf_image.Image(a.image,layout_names=LAYOUTS);L=e.layouts
     rows=[]
     for label,osc,ref,peri0,admitted in CASES:
         if a.cases and label not in a.cases:continue

@@ -106,7 +106,8 @@ from unicorn import UC_HOOK_MEM_UNMAPPED
 from unicorn.arm64_const import (UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_SP, UC_ARM64_REG_X0,
                                  UC_ARM64_REG_X1, UC_ARM64_REG_X2)
 from unicorn import arm64_const
-from harness import machine as harness_machine, flat_members, Image, hook_addresses, instruction_sites, map_segments, save, skip_crumbs
+from elf_image import flat_members, Image
+from harness import machine as harness_machine, hook_addresses, instruction_sites, map_segments, save, skip_crumbs
 
 CHECK_INPUTS = ('apps/os/device-owner.c',)
 GATE_RUNS = [['--image', '{elf:ret-g2d}', '--output', '{output}']]

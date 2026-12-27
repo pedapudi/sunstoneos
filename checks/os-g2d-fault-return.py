@@ -41,7 +41,8 @@ from pathlib import Path
 from elftools.elf.elffile import ELFFile
 from unicorn.arm64_const import (UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_SP, UC_ARM64_REG_X0,
                                  UC_ARM64_REG_X1, UC_ARM64_REG_X2)
-from harness import machine as harness_machine, flat_members, Image, hook_addresses, save, skip_crumbs, map_segments
+from elf_image import flat_members, Image
+from harness import machine as harness_machine, hook_addresses, save, skip_crumbs, map_segments
 
 CHECK_INPUTS = ('apps/os/device-owner.c',)
 GATE_RUNS = [['--image', '{elf:ret-g2d}', '--output', '{output}']]

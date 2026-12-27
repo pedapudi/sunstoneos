@@ -11,7 +11,9 @@ import hashlib
 import importlib.util
 from pathlib import Path
 from unicorn.arm64_const import UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_SP
-from harness import Image, save, quiesce_class, halt_ceiling
+from elf_image import Image
+from harness import save
+from quiesce import quiesce_class, halt_ceiling
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['{elf:ret-gpu}', '--out', '{output}']]

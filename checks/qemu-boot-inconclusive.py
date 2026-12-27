@@ -2,7 +2,7 @@
 """A QEMU guest that fails in its boot stage or is killed by the host proves nothing, and a real failure or hang still does not pass.
 
 The guests of platform/qemu-smp and platform/qemu-os give each boot wait one second of their own counter. On a loaded host the secondary
-cores can take longer, and the guest then prints "FAIL boot-timeout <wait>" before its application runs. checks/harness.py (run_qemu,
+cores can take longer, and the guest then prints "FAIL boot-timeout <wait>" before its application runs. checks/guest_run.py (run_qemu,
 until_booted) runs the guest again and reports the claim as inconclusive when every attempt ends in boot; the guest's bound is unchanged.
 Cases, with a fake guest that prints the logs of real runs:
   boot-then-pass    a boot-stage failure followed by a passing run returns the passing run (two attempts);
@@ -52,7 +52,7 @@ raise SystemExit(75 if text.startswith('INCONCLUSIVE') else 1 if 'FAIL' in text 
 # Checks that run no guest through the harness for a stated reason.
 OUTSIDE = {'checks/device-memory-capacity.py': 'its images boot from the ROM; the platform has no boot wait',
            'checks/run_limits.py': 'reads the measured limits',
-           'checks/harness.py': 'defines the helpers', 'checks/qemu-boot-inconclusive.py': 'this check',
+           'checks/guest_run.py': 'defines the helpers', 'checks/qemu-boot-inconclusive.py': 'this check',
            'checks/check-index.py': 'names checks', 'checks/gate-slots.py': 'names checks',
            'checks/qemu-icount-audit.py': 'names checks', 'checks/affected-checks.py': 'names checks',
            'tools/integration-gate.py': 'names checks', 'checks/integration-gate.py': 'names checks'}
@@ -64,7 +64,7 @@ def run(directory, *outputs, timeout=30):
     guest = directory / 'guest.py'
     guest.write_text(GUEST)
     environment = {**os.environ, 'GUEST_STATE': str(state), 'GUEST_OUTPUTS': json.dumps(outputs)}
-    done = harness.run_qemu([sys.executable, str(guest)], timeout, env=environment)
+    done = guest_run.run_qemu([sys.executable, str(guest)], timeout, env=environment)
     return done, int(state.read_text())
 
 

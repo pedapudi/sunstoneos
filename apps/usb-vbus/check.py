@@ -10,6 +10,7 @@ import sys
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/"checks"))
 import harness as h
+import elf_image
 from unicorn import Uc,UC_ARCH_ARM64,UC_MODE_ARM,UC_HOOK_CODE,UC_HOOK_MEM_WRITE
 from unicorn.arm64_const import UC_ARM64_REG_X0,UC_ARM64_REG_PC,UC_ARM64_REG_SP,UC_ARM64_REG_LR,UC_ARM64_REG_PSTATE
 CHECK_INPUTS=['apps/usb-vbus','drivers/i2c/a733_twi.c','runtime/deadline.c','runtime/deadline-a733.c','platform/a733/probe.c']
@@ -17,7 +18,7 @@ p=argparse.ArgumentParser(description=__doc__);p.add_argument('--guard-only',act
 if not a.guard_only and not a.init_only:
     subprocess.run([str(h.CLANG),'-std=c11','-O2','-Wall','-Wextra','-Werror',str(ROOT/'apps/usb-vbus/diagnostic.c'),str(ROOT/'apps/usb-vbus/model.c'),'-o',str(a.evidence/'model')],check=True)
     subprocess.run([str(a.evidence/'model')],check=True)
-image=h.Image(a.image)
+image=elf_image.Image(a.image)
 def put(u,address,value,n=4):u.mem_write(address,int(value).to_bytes(n,'little'))
 def get(u,address,n=4):return int.from_bytes(u.mem_read(address,n),'little')
 if not a.init_only:

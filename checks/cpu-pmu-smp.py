@@ -23,6 +23,7 @@ import re
 import subprocess
 from pathlib import Path
 import harness  # noqa: E402
+import guest_run
 from scheduler_kernel import scheduler_kernel
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -61,7 +62,7 @@ def main():
     def run(name, command, timeout=600):
         command = [str(c) for c in command]
         commands.append(command)
-        r = harness.until_booted(lambda: subprocess.run(command, cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        r = guest_run.until_booted(lambda: subprocess.run(command, cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                            timeout=timeout), lambda done: (done.stdout or '') + (done.stderr or ''))
         (out / (name + '.log')).write_text(r.stdout)
         if r.returncode:

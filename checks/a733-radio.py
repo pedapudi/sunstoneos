@@ -11,6 +11,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import run_limits
 import harness
+import guest_run
 ROOT=Path(__file__).resolve().parents[1]
 CHECK_INPUTS = ['drivers/net', 'drivers/storage/sdio_card.c', 'drivers/storage/sunxi_sdio.c', 'kernel/scheduler',
                 'platform/a733', 'platform/a733-smp-cached']
@@ -83,8 +84,8 @@ def main():
    env=dict(os.environ);lib=a.qemu.parent.parent/"lib/x86_64-linux-gnu"
    if lib.is_dir():env["LD_LIBRARY_PATH"]=str(lib)+(":"+env["LD_LIBRARY_PATH"] if env.get("LD_LIBRARY_PATH") else "")
    for case in a.cases:
-    cmd=[str(a.qemu),"-M","virt,gic-version=3,secure=off,virtualization=off",*harness.QEMU_DETERMINISTIC,"-cpu","cortex-a53","-m","128M","-nographic","-nic","none","-monitor","none","-semihosting-config","enable=on,target=native,arg="+case,"-kernel",str(artifact)]
-    run=harness.run_qemu(cmd,run_limits.qemu_kill_seconds("a733-radio"),env=env);record={"case":case,"command":cmd,"returncode":run.returncode,"stdout":run.stdout,"stderr":run.stderr}
+    cmd=[str(a.qemu),"-M","virt,gic-version=3,secure=off,virtualization=off",*guest_run.QEMU_DETERMINISTIC,"-cpu","cortex-a53","-m","128M","-nographic","-nic","none","-monitor","none","-semihosting-config","enable=on,target=native,arg="+case,"-kernel",str(artifact)]
+    run=guest_run.run_qemu(cmd,run_limits.qemu_kill_seconds("a733-radio"),env=env);record={"case":case,"command":cmd,"returncode":run.returncode,"stdout":run.stdout,"stderr":run.stderr}
     result["runs"].append(record);print(case,record["returncode"],record["stdout"],flush=True)
     if record["returncode"]:break
  result["passed"]=not result["commands"][-1]["returncode"] and all(not r["returncode"] for r in result["runs"])

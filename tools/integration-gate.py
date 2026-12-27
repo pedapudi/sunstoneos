@@ -43,6 +43,7 @@ import build_graph
 import gate_images
 import gate_slots
 import host_space
+import land
 import os
 import re
 import shlex
@@ -53,7 +54,7 @@ import sys
 import tempfile
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
 VARIANTS = gate_images.VARIANTS
 # OS-core checks and the central target each needs. The core central build is
@@ -301,7 +302,7 @@ def run_audit(command, timeout, **options):
 def cmake_tracks_changes(source, previous, revision):
     """A normal CMake build follows existing source files, compiler depfiles and CMAKE_CONFIGURE_DEPENDS.
     Keep source additions and deletions on the explicit configure path. A check script used by configure
-    is itself a configure dependency, and the image generators do not read Markdown from docs/."""
+    is itself a configure dependency. Image generators do not read the prose paths known to land."""
     if not re.fullmatch('[0-9a-f]{40}', previous):
         return False
     diff = subprocess.run(['git', 'diff', '--no-renames', '--name-status', '-z', previous, revision, '--'],
@@ -309,9 +310,11 @@ def cmake_tracks_changes(source, previous, revision):
     if diff.returncode:
         return False
     entries = diff.stdout.split(b'\0')[:-1]
+    prose = [land.glob_regex(pattern) for pattern in land.PROSE]
     return len(entries) % 2 == 0 and all(
         (status == b'M' and path.endswith((b'.c', b'.cc', b'.cpp', b'.S', b'.h', b'.hpp'))) or
-        (status in (b'A', b'M', b'D') and re.fullmatch(rb'checks/.+\.py|docs/.+\.md', path))
+        (status in (b'A', b'M', b'D') and (re.fullmatch(rb'checks/.+\.py', path) or
+                                          any(pattern.fullmatch(os.fsdecode(path)) for pattern in prose)))
         for status, path in zip(entries[::2], entries[1::2]))
 
 
@@ -690,6 +693,14 @@ def main(argv=None):
             print(message, flush=True)
             with (output / 'summary.txt').open('a') as stream:
                 stream.write(message + '\n')
+            # Land redirects stdout to the permanent log. Keep its operator informed while other checks finish.
+            if args.priority == gate_slots.LANDING and message.startswith(('FAIL ', 'INCONCLUSIVE ')):
+                step = message.split()[1].rstrip(':')
+                log = output / (step + '.log')
+                try:
+                    print(message, log if log.is_file() else output / 'summary.txt', file=sys.stderr, flush=True)
+                except OSError:
+                    pass  # A closed terminal cannot change the stored verdict.
 
     def prose_only(script, log):
         """Whether a failed check failed only on documentation prose."""
@@ -738,7 +749,7 @@ def main(argv=None):
         elapsed = time.monotonic() - started
         verdict = 'PASS' if ok else 'FAIL'
         if returncode == INCONCLUSIVE_EXIT:
-            # The check ran the guest again and the host still stopped it (checks/harness.py, Inconclusive): neither a pass nor a
+            # The check ran the guest again and the host still stopped it (checks/guest_run.py, Inconclusive): neither a pass nor a
             # failure of the code under test. The gate does not pass; run the step again.
             verdict, detail = 'INCONCLUSIVE', ' (the host stopped the run; run it again, see ' + name + '.log)'
         if not ok and prose_only(script, (output / (name + '.log')).read_text(errors='replace')):
@@ -911,6 +922,64 @@ def main(argv=None):
             else:
                 skip('central-build', 'central-configure did not pass')
 
+        # Read the baseline map in its build slot, before unrelated checks can queue ahead of it.
+        early, supplied = [], []
+        for check in classified['supplied']:
+            for number, run_ in enumerate(inputs['checks'][check]['runs']):
+                stem = Path(check).stem + ('' if len(inputs['checks'][check]['runs']) == 1 else '-%d' % number)
+                directory = evidence / 'images' / stem
+                command = [python, 'checks/' + check, *[resolve(a).replace('{output}', str(directory)) for a in run_['args']]]
+                needs = [('fixture-' + image) if kind == 'fixture' else ('bundle-%s-build' % image) if kind == 'bundle' else
+                         image_step(image) + '-build'
+                         for kind, image in placeholders(run_['args'])]
+                task = {'name': 'image-' + stem, 'command': command, 'script': check,
+                        'needs': list(dict.fromkeys(needs)), 'serial': timing('image-' + stem, check)}
+                if check == 'owner-static-memory.py' and task['needs'] == ['os-sup-build'] and not task['serial']:
+                    early.append(task)
+                else:
+                    supplied.append(task)
+
+        def start(task):
+            missing = [need for need in task['needs'] if results.get(need) != 'PASS']
+            if missing:
+                skip(task['name'], ', '.join(missing) + ' did not pass')
+            elif timing(task['name'], task['script']):
+                with gate_slots.timing_lock(cache, args.label, note, priority=args.priority):
+                    if wait_for_host(task['name'], timing=True):
+                        run(task['name'], task['command'], task['script'], args.check_timeout)
+                    else:
+                        results[task['name']] = 'FAIL'
+                        note('FAIL %s: not started; the host stayed busy (the WAIT above) for %d seconds' % (task['name'], args.memory_wait))
+            else:
+                run(task['name'], task['command'], task['script'], args.check_timeout)
+
+        def host_busy(timing):
+            free = available_gib()
+            if free is not None and free < args.min_available_gb:
+                return 'MemAvailable %.1f GiB is below %g GiB' % (free, args.min_available_gb)
+            # A wall-time step measures the host when runnable threads outnumber the cores: QEMU's vCPU threads then wait for a core,
+            # and an emulated or host bound stretches with them. Landing 244 (2026-12-13) failed latency-npu's warm bound at load
+            # averages of 44 and 60 on 24 cores with a guest byte-identical to main's, which passed at about 33-35. The core count
+            # is the point where the run queue stops exceeding the cores on average; the passes at 33-35 show it is not a sharp
+            # edge, so the guard is conservative rather than measured exactly.
+            load = os.getloadavg()[0]
+            if timing and load >= args.max_load:
+                return '1-minute load average %.1f is not below %g' % (load, args.max_load)
+            return None
+
+        def wait_for_host(name, timing=False):
+            deadline, announced = time.monotonic() + args.memory_wait, False
+            while True:
+                busy = host_busy(timing)
+                if busy is None:
+                    return True
+                if not announced:
+                    note('WAIT %s: %s' % (name, busy))
+                    announced = True
+                if time.monotonic() >= deadline:
+                    return False
+                time.sleep(min(5, max(0.05, deadline - time.monotonic())))
+
         def build_image(image):
             step = image_step(image)
             directory = image_directory(image)
@@ -978,7 +1047,8 @@ def main(argv=None):
             while True:
                 free = available_gib()
                 if free is None or free >= args.min_available_gb + image_peak_gb:
-                    return build_image(image)
+                    build_image(image)
+                    break
                 if time.monotonic() >= deadline:
                     step = image_step(image)
                     results[step + '-configure'] = 'FAIL'
@@ -987,8 +1057,12 @@ def main(argv=None):
                     skip(step + '-build', step + '-configure did not start')
                     if fail_fast:
                         raise Stop
-                    return
+                    break
                 time.sleep(1)
+            if image == 'sup':
+                for task in early:
+                    start(task)
+
         if image_builds == 1:
             for task in image_tasks:
                 start_image(task)
@@ -1056,109 +1130,63 @@ def main(argv=None):
             tasks.append({'name': 'indexed-' + Path(check['check']).stem, 'command': command, 'script': check['check'],
                           'needs': [], 'serial': timing('indexed-' + Path(check['check']).stem, check['check'])})
 
-        for check in classified['supplied']:
-            for number, run_ in enumerate(inputs['checks'][check]['runs']):
-                stem = Path(check).stem + ('' if len(inputs['checks'][check]['runs']) == 1 else '-%d' % number)
-                directory = evidence / 'images' / stem
-                command = [python, 'checks/' + check, *[resolve(a).replace('{output}', str(directory)) for a in run_['args']]]
-                needs = [('fixture-' + image) if kind == 'fixture' else ('bundle-%s-build' % image) if kind == 'bundle' else
-                         image_step(image) + '-build'
-                         for kind, image in placeholders(run_['args'])]
-                tasks.append({'name': 'image-' + stem, 'command': command, 'script': check,
-                              'needs': list(dict.fromkeys(needs)), 'serial': timing('image-' + stem, check)})
-
-        def start(task):
-            missing = [need for need in task['needs'] if results.get(need) != 'PASS']
-            if missing:
-                skip(task['name'], ', '.join(missing) + ' did not pass')
-            elif timing(task['name'], task['script']):
-                with gate_slots.timing_lock(cache, args.label, note, priority=args.priority):
-                    if wait_for_host(task['name'], timing=True):
-                        run(task['name'], task['command'], task['script'], args.check_timeout)
-                    else:
-                        results[task['name']] = 'FAIL'
-                        note('FAIL %s: not started; the host stayed busy (the WAIT above) for %d seconds' % (task['name'], args.memory_wait))
-            else:
-                run(task['name'], task['command'], task['script'], args.check_timeout)
-
-        def host_busy(timing):
-            free = available_gib()
-            if free is not None and free < args.min_available_gb:
-                return 'MemAvailable %.1f GiB is below %g GiB' % (free, args.min_available_gb)
-            # A wall-time step measures the host when runnable threads outnumber the cores: QEMU's vCPU threads then wait for a core,
-            # and an emulated or host bound stretches with them. Landing 244 (2026-12-13) failed latency-npu's warm bound at load
-            # averages of 44 and 60 on 24 cores with a guest byte-identical to main's, which passed at about 33-35. The core count
-            # is the point where the run queue stops exceeding the cores on average; the passes at 33-35 show it is not a sharp
-            # edge, so the guard is conservative rather than measured exactly.
-            load = os.getloadavg()[0]
-            if timing and load >= args.max_load:
-                return '1-minute load average %.1f is not below %g' % (load, args.max_load)
-            return None
-
-        def wait_for_host(name, timing=False):
-            deadline, announced = time.monotonic() + args.memory_wait, False
-            while True:
-                busy = host_busy(timing)
-                if busy is None:
-                    return True
-                if not announced:
-                    note('WAIT %s: %s' % (name, busy))
-                    announced = True
-                if time.monotonic() >= deadline:
-                    return False
-                time.sleep(min(5, max(0.05, deadline - time.monotonic())))
+        tasks.extend(supplied)
 
         def run_group(batch, workers):
-            slots = threading.BoundedSemaphore(workers)
-
-            def work(task, cost):
-                try:
-                    start(task)
-                except Exception as error:
-                    results[task['name']] = 'FAIL'
-                    note('FAIL ' + task['name'] + ': ' + type(error).__name__ + ': ' + str(error))
-                finally:
-                    slots.release(cost)
+            # A task takes its entire share or waits. Backfill idle slots from the finite batch in priority order.
+            running = {}
             with ThreadPoolExecutor(workers) as pool:
-                for task in batch:
-                    cost = task['cost']
-                    for _ in range(cost):
-                        slots.acquire()
-                    if wait_for_host(task['name']):
-                        pool.submit(work, task, cost)
-                    else:
-                        slots.release(cost)
-                        results[task['name']] = 'FAIL'
-                        note('FAIL %s: not started; MemAvailable stayed below %g GiB for %d seconds'
-                             % (task['name'], args.min_available_gb, args.memory_wait))
+                while batch or running:
+                    free = workers - sum(task['cost'] for task in running.values())
+                    task = next((t for t in batch if t['cost'] <= free), None)
+                    if task is not None:
+                        batch.remove(task)
+                        if wait_for_host(task['name']):
+                            running[pool.submit(start, task)] = task
+                        else:
+                            results[task['name']] = 'FAIL'
+                            note('FAIL %s: not started; MemAvailable stayed below %g GiB for %d seconds'
+                                 % (task['name'], args.min_available_gb, args.memory_wait))
+                        continue
+                    for done in wait(running, return_when=FIRST_COMPLETED).done:
+                        task = running.pop(done)
+                        try:
+                            done.result()
+                        except Exception as error:
+                            results[task['name']] = 'FAIL'
+                            note('FAIL ' + task['name'] + ': ' + type(error).__name__ + ': ' + str(error))
+
+        # Charge nested pools to the gate, including a one-worker or fail-fast run.
+        parallel = [task for task in tasks if not task['serial']]
+        boot_jobs = min(image_jobs, max(1, jobs // 2)) if any(
+            task['script'] == 'qemu-os-boot.py' for task in parallel) else 0
+        for task in tasks:
+            workers = 1 if task['serial'] else jobs
+            script = task['script']
+            if script == 'qemu-os-boot.py':
+                cost = 1 if task['serial'] else boot_jobs
+            elif script in ('qemu-clock-api.py', 'mesa-locks.py'):
+                cost = min(workers, image_jobs)
+            elif script == 'irq-general-regs.py':
+                cost = min(workers, image_builds)
+            elif script == 'scheduler-control-linked.py' and '--perturb' in task['command']:
+                cost = min(max(1, workers - boot_jobs), 8)  # measured QEMU concurrency in gate-slots.json
+            else:
+                task['cost'] = 1
+                continue
+            task['cost'] = cost
+            task['command'].extend(['--jobs', str(cost)])
         if fail_fast:
             for task in tasks:
                 start(task)
         else:
-            # Start the virtual OS link before a scheduler sweep can take the
-            # entire pool. Split the first batch when both checks are present.
-            parallel = [task for task in tasks if not task['serial']]
-            boot_jobs = min(image_jobs, max(1, jobs // 2)) if any(
-                task['script'] == 'qemu-os-boot.py' for task in parallel) else 0
-            for task in tasks:
-                workers = 1 if task['serial'] else jobs
-                if task['script'] == 'qemu-os-boot.py':
-                    cost = 1 if task['serial'] else boot_jobs
-                elif task['script'] == 'irq-general-regs.py':
-                    cost = min(workers, image_builds)
-                elif task['script'] == 'scheduler-control-linked.py' and '--perturb' in task['command']:
-                    cost = min(max(1, workers - boot_jobs), 8)  # measured QEMU concurrency in gate-slots.json
-                else:
-                    task['cost'] = 1
-                    continue
-                task['cost'] = cost
-                task['command'].extend(['--jobs', str(cost)])
             known = earlier_timings(build_root, output)
             parallel.sort(key=lambda t: (t['script'] == 'qemu-os-boot.py',
                                          t['script'] == 'scheduler-control-linked.py' and '--perturb' in t['command'],
                                          t['cost'], known.get(t['name'], float('inf'))), reverse=True)
             run_group(parallel, jobs)
             run_group([t for t in tasks if t['serial']], 1)
+        tasks.extend(early)  # Host-pass reuse must see every mode, including image checks.
         return time.monotonic() - started
 
     (output / 'environment.txt').write_text(

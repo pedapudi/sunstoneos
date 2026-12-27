@@ -30,6 +30,7 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'checks'))
 import harness  # noqa: E402
+import elf_image
 from elftools.elf.elffile import ELFFile  # noqa: E402
 from elftools.elf.relocation import RelocationSection  # noqa: E402
 from unicorn import UC_HOOK_MEM_WRITE  # noqa: E402
@@ -162,7 +163,7 @@ def stack_depth(path, table):
 
 
 def dwarf_layouts(path):
-    image = harness.Image(path, layout_names={'memtest_record', 'memtest_walk', 'memtest_contract'})
+    image = elf_image.Image(path, layout_names={'memtest_record', 'memtest_walk', 'memtest_contract'})
     record = image.layouts['memtest_record']
     for name, _ in host.Record._fields_:
         assert record[name] == getattr(host.Record, name).offset, name

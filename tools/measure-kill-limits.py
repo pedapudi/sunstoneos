@@ -4,14 +4,14 @@
 A check's kill bound (checks/run_limits.py: qemu_kill_seconds, host_kill_seconds) is a hang guard: the run it bounds executes a fixed number of
 instructions (QEMU with -icount shift=0, or a host binary with constructed time), so its wall time depends only on the share of the host it
 gets. The bound is kill_multiplier times the slowest run measured here, with every command of the check's result file run COPIES at once
-beside BUSY busy processes; harness.run_qemu runs a killed run once more and reports a second kill as inconclusive, so the bound need not
+beside BUSY busy processes; guest_run.run_qemu runs a killed run once more and reports a second kill as inconclusive, so the bound need not
 cover a stalled host. The measurement (copies, busy processes, the load average reached, the number of runs, the date) is stored beside the
 figure in tools/gate-slots.json.
 
 Usage: measure-kill-limits.py --table qemu_checks --name aic8800-dispatch --results RESULT.json [--results ...]
            [--copies 24] [--busy 36] [--reps 1] [--deterministic] [--update]
 The result files are the check's own (the 'command' lists in them are the runs; their images must still exist). --deterministic adds
-harness.QEMU_DETERMINISTIC to QEMU commands that lack an -icount option, for result files recorded before the check used it.
+guest_run.QEMU_DETERMINISTIC to QEMU commands that lack an -icount option, for result files recorded before the check used it.
 """
 import argparse
 import datetime
@@ -25,6 +25,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'checks'))
 import harness  # noqa: E402
+import guest_run
 
 ROOT = Path(__file__).resolve().parents[1]
 SLOTS = ROOT / 'tools/gate-slots.json'
@@ -64,7 +65,7 @@ def main():
 
     commands = [command for path in args.results for command in commands_of(path)]
     if args.deterministic:
-        commands = [command[:command.index('-cpu')] + harness.QEMU_DETERMINISTIC + command[command.index('-cpu'):]
+        commands = [command[:command.index('-cpu')] + guest_run.QEMU_DETERMINISTIC + command[command.index('-cpu'):]
                     if 'qemu-system' in command[0] and '-icount' not in command else command for command in commands]
     env = dict(os.environ)
     env['LD_LIBRARY_PATH'] = str(harness.CACHE / 'host/usr/lib/x86_64-linux-gnu')

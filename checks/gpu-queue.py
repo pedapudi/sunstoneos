@@ -17,6 +17,7 @@ import re
 import shutil
 import statistics
 import harness
+import guest_run
 from harness import environment
 import subprocess
 
@@ -353,7 +354,7 @@ set_property(TARGET gpu-service-model PROPERTY LINK_DEPENDS "{linker}")
 
     def run(name, command, timeout=None):
         commands.append(command)
-        r = harness.until_booted(lambda: subprocess.run(command, cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        r = guest_run.until_booted(lambda: subprocess.run(command, cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                            timeout=timeout, env=env), lambda done: (done.stdout or '') + (done.stderr or ''))
         log=out/(name+'.log')
         if log.exists():

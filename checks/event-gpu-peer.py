@@ -14,7 +14,8 @@ from functools import lru_cache
 from pathlib import Path
 from unicorn import UC_HOOK_CODE
 from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_SP
-from harness import Image, machine, save, skip_crumbs, map_segments
+from elf_image import Image
+from harness import machine, save, skip_crumbs, map_segments
 
 SCRATCH = 0x50000000
 

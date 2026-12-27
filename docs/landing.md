@@ -53,7 +53,9 @@ links across the merged tree. Changes under `docs/` also run
   The gate builds inside its [gate slot](validation.md#select-the-integration-gate-explicitly),
   logs to `~/.cache/sunstoneos/build/land-LABEL-gate.log`, and passes when it
   exits 0 with a `PASS selected` line and no `FAIL`, `SKIP`, `INCOMPLETE` or
-  `INCONCLUSIVE` line in `summary.txt`. On refusal, `land.py` prints the failing
+  `INCONCLUSIVE` line in `summary.txt`. Failures and inconclusive results appear
+  immediately with the log path, including in `runner.log` for queued landings.
+  On refusal, `land.py` prints the failing
   verdict lines and the last 30 lines of the log.
 
 ## Integration evidence

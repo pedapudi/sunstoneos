@@ -33,7 +33,8 @@ import tarfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'checks'))
-from harness import CACHE, CLANG, LLD, SANITIZE, Image, environment  # noqa: E402
+from elf_image import Image
+from harness import CACHE, CLANG, LLD, SANITIZE, environment  # noqa: E402
 
 SOURCES = CACHE / 'sources'
 NEWLIB = CACHE / 'host/arm-gnu-toolchain-14.3.rel1-x86_64-aarch64-none-elf/aarch64-none-elf/include'

@@ -33,7 +33,7 @@ def build_and_check(build, compiler='clang-21', objdump='llvm-objdump-21'):
                   '-fsanitize=address,undefined', *sources, '-o', str(binary)], env)
     # The threaded race model stops with the inconclusive status when the host does not schedule its owner thread (checks/scheduler-owner.c);
     # it is run once more, and a second stop is inconclusive (guest_run.KillInconclusive). Its claim is stated in the owner's own passes.
-    done = harness.until_booted(lambda: subprocess.run([str(binary)], text=True, capture_output=True, env=env,
+    done = guest_run.until_booted(lambda: subprocess.run([str(binary)], text=True, capture_output=True, env=env,
                                                        timeout=run_limits.host_kill_seconds('scheduler-owner')),
                                 lambda finished: finished.stdout + finished.stderr, lambda finished: finished.returncode)
     assert done.returncode == 0, (done.returncode, done.stdout + done.stderr)

@@ -27,6 +27,7 @@ import time
 
 from elftools.elf.elffile import ELFFile
 import harness  # noqa: E402
+import guest_run
 
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = Path.home() / '.cache/sunstoneos'
@@ -166,8 +167,8 @@ def main():
                 process.kill()
             process.wait()
             log.close()
-    # A guest that fails in its boot stage is run again (checks/harness.py, until_booted).
-    harness.until_booted(launch, lambda _: (out / 'qemu.log').read_text())
+    # A guest that fails in its boot stage is run again (checks/guest_run.py, until_booted).
+    guest_run.until_booted(launch, lambda _: (out / 'qemu.log').read_text())
     kept = [int(line.split()[2]) for line in trace.read_text().splitlines() if line.startswith('# kept ')]
     if not kept or kept[-1] < MINIMUM:
         raise SystemExit(f'the trace holds fewer than {MINIMUM} busy ticks; see qemu.log')

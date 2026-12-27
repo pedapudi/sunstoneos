@@ -17,6 +17,7 @@ CHECK_INPUTS=['cmake/usb-host-devices.cmake','include/a733_usb_memory.h','includ
               'apps/os/owner-memory.h']
 sys.path.insert(0,str(ROOT/'checks'))
 import harness
+import elf_image
 
 
 def build(out,count):
@@ -39,7 +40,7 @@ def build(out,count):
     elf=out/'usb-ledger-memory.elf'
     r=subprocess.run([str(harness.LLD),'-T',str(out/'link.ld'),*objects,'-o',str(elf)],capture_output=True,text=True)
     (out/'link.log').write_text(r.stdout+r.stderr);r.check_returncode()
-    return harness.Image(elf,layout_names=())
+    return elf_image.Image(elf,layout_names=())
 
 
 class Machine:

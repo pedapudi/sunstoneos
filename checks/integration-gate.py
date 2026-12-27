@@ -402,6 +402,7 @@ with open(sys.argv[1], 'w') as handle:
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         for label, path, commands in [('fixture', 'checks/pre-push-hook.py', ['cmake']),
                                       ('model', 'checks/model.c', ['cmake']),
+                                      ('guidance', 'AGENTS.md', ['cmake']),
                                       ('generator', 'tools/generator.py', ['cfg.sh', 'cmake'])]:
             self.calls.unlink()
             self.commit_source(path, 'new input')
@@ -642,10 +643,16 @@ with open(sys.argv[1], 'w') as handle:
     def test_failed_landing_keeps_only_complete_host_passes(self):
         declared = self.declared_modes()
         declared['mixed.py'] = {'pure_host': True, 'gate': {'runs': [['first'], ['second']]}}
+        declared['owner-static-memory.py'] = {'pure_host': True, 'gate': {'runs': [['{build:sup}'], ['host']]}}
         self.env.update(GATE_TEST_DECLARED=json.dumps(declared), GATE_TEST_FAIL='second', GATE_TEST_EVIDENCE='1')
         result = self.run_gate('--changed', 'declared', '--record-base', 'HEAD', '--priority', 'landing', '--keep-going')
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         output = self.sandbox / 'build/gate-case'
+        self.assertEqual(result.stdout.count('PASS image-owner-static-memory-0'), 1)
+        self.assertLess(result.stdout.index('PASS image-owner-static-memory-0'),
+                        result.stdout.index('PASS image-owner-static-memory-1'))
+        self.assertIn('FAIL image-mixed-1', result.stderr)
+        self.assertIn(str(output / 'image-mixed-1.log'), result.stderr)
         self.assertFalse((output / 'gate-record.json').exists())
         self.assertTrue((output / 'image-host-mode.log').is_file())
         self.assertFalse((output / 'evidence/images/host-mode').exists())
@@ -1145,6 +1152,8 @@ with open(sys.argv[1], 'w') as handle:
         self.env['GATE_TEST_DECLARED'] = json.dumps({
             'scheduler-control-linked.py': {'pure_host': True, 'gate': {'runs': [['--perturb', '--output', '{output}']]}},
             'qemu-os-boot.py': {'pure_host': True, 'gate': {'runs': [['--output', '{output}']]}},
+            'qemu-clock-api.py': {'pure_host': True, 'gate': {'runs': [['--output', '{output}']]}},
+            'mesa-locks.py': {'pure_host': True, 'gate': {'runs': [['--output', '{output}']]}},
         })
         result = self.run_gate('--changed', 'declared', '--jobs', '4')
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
@@ -1153,6 +1162,10 @@ with open(sys.argv[1], 'w') as handle:
         self.assertTrue(self.overlap(boot, scheduler))
         for script in (boot[0], scheduler[0]):
             self.assertEqual(next(call for call in self.records() if script in call)[-2:], ['--jobs', '2'])
+        for script in ('checks/qemu-clock-api.py', 'checks/mesa-locks.py'):
+            jobs = next(call for call in self.records() if script in call)[-2:]
+            self.assertEqual(jobs[0], '--jobs')
+            self.assertTrue(1 <= int(jobs[1]) <= 4)
         summary = (self.sandbox / 'build/gate-case/summary.txt').read_text()
         self.assertIn('FAIL image-qemu-os-boot', summary)
         self.assertIn('PASS image-scheduler-control-linked', summary)

@@ -38,7 +38,7 @@ import time
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import harness
-from fat_fixture import fsck_partition
+from fat_fixture import directory_names, fsck_partition
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--monocypher', '{cache}/sources/monocypher-4.0.2', '--output', '{output}']]
@@ -71,11 +71,22 @@ def check(name, ok, detail=''):
 
 
 def build(out, monocypher):
-    src = monocypher / 'src'
+    src = monocypher.resolve() / 'src'
     flags = ['-std=c11', '-D_GNU_SOURCE', '-Wall', '-Wextra', '-Werror', '-g', '-O1', *harness.SANITIZE,
              f'-I{ROOT / "network/ssh"}', f'-I{ROOT / "apps/os"}', f'-I{ROOT / "include"}', f'-I{ROOT / "third_party/libcrux-mlkem768"}',
              f'-I{src}', f'-I{src / "optional"}']
-    lib = [str(src / 'monocypher.c'), str(src / 'optional/monocypher-ed25519.c')]
+    lib = [src / 'monocypher.c', src / 'optional/monocypher-ed25519.c']
+    # Share objects only within this build. REKEY_PACKETS belongs to the transport.
+    objects = {}
+
+    def compile_unit(source, options):
+        key = (source, options)
+        if key not in objects:
+            obj = out / f'{len(objects)}-{source.stem}.o'
+            subprocess.run([harness.CLANG, *flags, *options, '-c', source, '-o', obj], check=True)
+            objects[key] = obj
+        return objects[key]
+
     for name, main, sources in [('ssh-kat', 'checks/ssh-kat.c', ['network/ssh/ssh_crypto.c',
                                                                     'network/ssh/ssh_drbg.c',
                                                                     'network/ssh/ssh_mlkem.c',
@@ -85,10 +96,11 @@ def build(out, monocypher):
                                 ('ssh-linux', 'checks/ssh-linux.c', ENGINE + CARD),
                                 ('ssh-rekey', 'checks/ssh-linux.c', ENGINE + CARD),
                                 ('ssh-console', 'checks/ssh-console.c', SHELL)]:
-        subprocess.run([str(harness.CLANG), *flags, *(['-pthread'] if name == 'ssh-pipe' else []),
-                        *(['-DREKEY_PACKETS=50'] if name == 'ssh-rekey' else []),
-                        str(ROOT / main), *[str(ROOT / s) for s in sources], *lib,
-                        '-o', str(out / name)], check=True)
+        options = ('-pthread',) if name == 'ssh-pipe' else ()
+        units = [compile_unit(ROOT / path, ('-DREKEY_PACKETS=50',)
+                              if name == 'ssh-rekey' and path == 'network/ssh/ssh_transport.c' else options)
+                 for path in (main, *sources, *lib)]
+        subprocess.run([harness.CLANG, *harness.SANITIZE, *options, *units, '-o', out / name], check=True)
 
 
 class Server:
@@ -349,7 +361,7 @@ def sftp_slow_files(out, key, port, root):
         c.proc.kill()
         c.proc.wait()
         time.sleep(2.4)
-        left.append((sorted(p.name for p in root.iterdir()), (root / 'slow.bin').read_bytes() in (b'original', b'x' * 9)))
+        left.append((directory_names(root), (root / 'slow.bin').read_bytes() in (b'original', b'x' * 9)))
     check('a connection that ends during any file operation of an upload leaves one whole file',
           all(x == (['slow.bin'], True) for x in left), repr(left))
     (root / 'slow.bin').unlink()
@@ -370,7 +382,7 @@ def sftp_tests(out, key, port, root):
     listing = r.stdout.decode(errors='replace')
     check('sftp makes a directory, uploads, lists, downloads, renames and removes', r.returncode == 0 and
           down.read_bytes() == upload.read_bytes() and ' 20000000 up.bin' in listing and 'moved.bin' in listing and
-          not any(root.iterdir()), listing[-400:] + r.stderr.decode(errors='replace')[-400:])
+          not directory_names(root), listing[-400:] + r.stderr.decode(errors='replace')[-400:])
     scp = ['scp', *['-P' if a == '-p' else a for a in args[1:-1]]]
     short = out / 'short.bin'
     short.write_bytes(upload.read_bytes()[:1000])
@@ -399,9 +411,9 @@ def sftp_tests(out, key, port, root):
     c.write(h, 0, b'zz')
     c.end()
     time.sleep(0.3)
+    names = directory_names(root)
     check('a connection that ends mid-write leaves the original and no partial file',
-          (root / 'tail.bin').read_bytes() == b'abc3456789' and sorted(p.name for p in root.iterdir()) ==
-          ['f.bin', 'tail.bin'], str(sorted(p.name for p in root.iterdir())))
+          (root / 'tail.bin').read_bytes() == b'abc3456789' and names == ['f.bin', 'tail.bin'], str(names))
     for name in ('f.bin', 'tail.bin'):
         (root / name).replace(out / f'{name}.served')
 

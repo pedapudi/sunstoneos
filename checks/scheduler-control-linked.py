@@ -298,8 +298,21 @@ def main():
             assert status == 0 and marker in log and 'FAIL' not in log, (name, directory / 'qemu.log')
             return 'PASS linked model: ' + name
 
+        def wake_regression():
+            # The bound must still catch a regression: extra work on the wake path, with every other input equal, crosses it. The model may
+            # also fail its own accounting at this size; the critical path of the wakes it did serve is what is asserted.
+            directory = output / 'yield-wake-path-regression'
+            worst, core, wakes, victim = yield_critical_path(
+                'scheduler-yield-qemu', directory, plugin,
+                (WAKE_PATH_WORD, WAKE_PATH_REGRESSION_TURNS, 1 << WAKE_PATH_REGRESSION_CORE), must_pass=False)
+            # The crossing must come from the slowed wake itself: on the slowed core, with that core's own instructions above the bound.
+            assert core == WAKE_PATH_REGRESSION_CORE and victim > CRITICAL_PATH_BOUND, (
+                'the wake-path regression did not cross the bound on its own core', worst, core, victim, CRITICAL_PATH_BOUND)
+            print(f'PASS wake-path regression: {WAKE_PATH_REGRESSION_TURNS} extra turns on core {core} give a critical path of {worst} '
+                  f'instructions, {victim} of them on that core, above {CRITICAL_PATH_BOUND}', flush=True)
+
         with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-            for verdict in pool.map(positive, (
+            verdicts = pool.map(positive, (
                     ('scheduler-partitioned-qemu', 'PASS partitioned concurrent:', 8),
                     ('scheduler-partitioned-storm-qemu', 'PASS partitioned concurrent:', 8),
                     ('scheduler-objects-qemu', 'PASS objects:', 8),
@@ -309,19 +322,11 @@ def main():
                     ('scheduler-precise-qemu', 'PASS precise deadlines:', 8),
                     ('scheduler-idle-timer-qemu', 'PASS idle timer:', 2),
                     ('scheduler-slice-qemu', 'PASS slice:', 2),
-                    ('scheduler-lend-qemu', 'PASS lend:', 2))):
+                    ('scheduler-lend-qemu', 'PASS lend:', 2)))
+            wake = pool.submit(wake_regression)
+            for verdict in verdicts:
                 print(verdict, flush=True)
-        # The bound must still catch a regression: extra work on the wake path, with every other input equal, crosses it. The model may
-        # also fail its own accounting at this size; the critical path of the wakes it did serve is what is asserted.
-        directory = output / 'yield-wake-path-regression'
-        worst, core, wakes, victim = yield_critical_path(
-            'scheduler-yield-qemu', directory, plugin,
-            (WAKE_PATH_WORD, WAKE_PATH_REGRESSION_TURNS, 1 << WAKE_PATH_REGRESSION_CORE), must_pass=False)
-        # The crossing must come from the slowed wake itself: on the slowed core, with that core's own instructions above the bound.
-        assert core == WAKE_PATH_REGRESSION_CORE and victim > CRITICAL_PATH_BOUND, (
-            'the wake-path regression did not cross the bound on its own core', worst, core, victim, CRITICAL_PATH_BOUND)
-        print(f'PASS wake-path regression: {WAKE_PATH_REGRESSION_TURNS} extra turns on core {core} give a critical path of {worst} '
-              f'instructions, {victim} of them on that core, above {CRITICAL_PATH_BOUND}', flush=True)
+            wake.result()
 
     if args.perturb:
         points = [(model, site, turns) for model, (_, sites) in PERTURB_MODELS.items()

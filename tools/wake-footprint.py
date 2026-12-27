@@ -30,6 +30,7 @@ from elftools.elf.elffile import ELFFile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'checks'))
 import harness  # noqa: E402
+import guest_run
 CACHE = Path.home() / '.cache/sunstoneos'
 PLUGIN_HEADER = CACHE / 'host/qemu-plugin-10.2.1/qemu-plugin.h'
 PLUGIN_HEADER_SHA256 = 'aebc639d01685893a9d71b9ef3afa7ea67e0be6a8959781c4057bd4974d05d4d'
@@ -284,7 +285,7 @@ def run_trace(elf: Path, plugin: Path, qemu: Path, out: Path, path_name: str, co
     log_path = out / f'qemu-{path_name}.log'
     # The guest is stopped once the plugin has written every window, so it runs under the harness, which runs it again after
     # a boot-stage failure or a kill.
-    harness.until_booted(lambda: launch(command, trace, log_path, windows, timeout_s), lambda log: log)
+    guest_run.until_booted(lambda: launch(command, trace, log_path, windows, timeout_s), lambda log: log)
     return trace
 
 

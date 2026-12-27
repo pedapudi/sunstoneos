@@ -32,6 +32,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import run_limits
 import harness  # noqa: E402
+import guest_run
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("output", type=Path)
@@ -136,7 +137,7 @@ def run(binary, arguments, log_name, env=None):
             done = subprocess.run([str(output / binary), *map(str, arguments)], cwd=root, stdout=log,
                                   stderr=subprocess.STDOUT, env=env, timeout=run_limits.host_kill_seconds("accelerator-shared-owner"))
         return done.returncode, (output / log_name).read_text()
-    return harness.until_booted(once, lambda result: result[1], lambda result: result[0])
+    return guest_run.until_booted(once, lambda result: result[1], lambda result: result[0])
 
 
 for case in serial_cases:

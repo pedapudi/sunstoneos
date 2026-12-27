@@ -21,7 +21,8 @@ from pathlib import Path
 from elftools.elf.elffile import ELFFile
 from unicorn.arm64_const import UC_ARM64_REG_PC,UC_ARM64_REG_LR,UC_ARM64_REG_SP
 from unicorn import UC_HOOK_MEM_WRITE
-from harness import Image,save
+from elf_image import Image
+from harness import save
 GATE_RUNS = [['{elf:os-all-services}', '--out', '{output}']]
 ROOT=Path(__file__).resolve().parents[1]
 spec_crumb=importlib.util.spec_from_file_location('owner_cpu_crumbs',ROOT/'tools/a733-crumbs.py')

@@ -37,6 +37,7 @@ def load(name, path):
 
 crumbs = load('checked_crumbs', 'tools/a733-crumbs.py')
 harness = load('checked_harness', 'checks/harness.py')
+import elf_image
 transport = load('checked_returning', 'tools/a733-returning-host.py')
 base = load('checked_returning_base', 'tools/check-a733-smp.py')
 rows = []
@@ -188,7 +189,7 @@ def native_cases(image_path, baseline):
             if self.at_wdt and 0x02050000 <= a < 0x02051000:
                 self.stop = 'wdt0'
                 uc.emu_stop()
-    layout = harness.Image(Path(image_path), {'a733_smp_contract', 'os_stop_record'})
+    layout = elf_image.Image(Path(image_path), {'a733_smp_contract', 'os_stop_record'})
     magic = int(re.search(r'#define A733_OS_CONTRACT_MAGIC UINT64_C\((0x[0-9a-fA-F]+)\)',
                           (ROOT / 'include/a733_board_application.h').read_text())[1], 16)
     staged = layout.address('admission', 'apps/os/boot.c') + layout.layouts['a733_smp_contract']['magic']

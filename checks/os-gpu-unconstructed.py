@@ -14,7 +14,8 @@ import json
 from pathlib import Path
 import struct
 from elftools.elf.elffile import ELFFile
-from harness import machine as harness_machine, Image, hook_addresses, instruction_sites, RESULT_SVC, refused, save, skip_crumbs, map_segments
+from elf_image import Image
+from harness import machine as harness_machine, hook_addresses, instruction_sites, RESULT_SVC, refused, save, skip_crumbs, map_segments
 from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM
 from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2, UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_SP
 

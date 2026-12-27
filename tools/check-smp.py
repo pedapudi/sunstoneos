@@ -12,6 +12,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'checks'))
 import harness  # noqa: E402
+import guest_run
 
 
 def digest(path):
@@ -38,7 +39,7 @@ command = [emulator, "-machine", "virt,gic-version=3,secure=off,virtualization=o
            "-monitor", "none", "-semihosting-config", "enable=on,target=native",
            "-device", f"loader,file={args.image.resolve()},cpu-num=0"]
 identity = {"image_sha256": digest(args.image), "qemu_sha256": digest(emulator),
-            "checker_sha256": digest(__file__), "command": command, "trials": args.trials,
+            "checker_sha256": digest(__file__), "guest_sha256": digest(guest_run.__file__), "command": command, "trials": args.trials,
             "case": args.case, "cpu": args.cpu,
             "host_cpu_affinity": sorted(os.sched_getaffinity(0))}
 libraries = subprocess.run(["ldd", emulator], check=True, capture_output=True, text=True).stdout
@@ -54,7 +55,7 @@ if previous.get("passed") and previous.get("identity") == identity:
 trials = []
 for index in range(args.trials):
     try:
-        result = harness.run_qemu(command, 300)  # a hang bound only; the guests assert no time
+        result = guest_run.run_qemu(command, 300)  # a hang bound only; the guests assert no time
         output, code = result.stdout + result.stderr, result.returncode
     except subprocess.TimeoutExpired as error:
         output = ((error.stdout or b"") + (error.stderr or b"")).decode(errors="replace")

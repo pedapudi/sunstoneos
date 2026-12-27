@@ -1,6 +1,10 @@
-"""Read-only FAT checks on a partition of a host image."""
+"""Inspect host directories and FAT images used by file-service checks."""
 import os
 import subprocess
+
+
+def directory_names(path):
+    return sorted(entry.name for entry in path.iterdir())
 
 
 def fsck_partition(image, first, sectors):

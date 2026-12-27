@@ -4,7 +4,7 @@
 A guest that runs without -icount counts a tick, a timeout and a clock reading in the host's time, so a verdict that reads them can change
 with the speed and the load of the host: beside 24 busy processes, six of the seven cases of checks/a733-radio.py (then a733-radio-session.py) and one of five of
 radio-network-dhcp-dns failed, and the console output of three DHCP/SNTP cases differed in every run. The radio checks now pass
-harness.QEMU_DETERMINISTIC (-accel tcg,thread=single -icount shift=0,sleep=off) and give identical output in every run.
+guest_run.QEMU_DETERMINISTIC (-accel tcg,thread=single -icount shift=0,sleep=off) and give identical output in every run.
 
 This check reads the sources of checks/*.py and tools/check-*.py. A file that starts a guest (it names -semihosting-config and QEMU) must
 carry "-icount" in its command line, or be in ALLOWED with the reason that its verdict does not read guest time; an allowed file that has gained icount, or
@@ -52,7 +52,7 @@ def main():
         deterministic = fixed_icount(text)
         found[relative] = 'icount' if deterministic else 'allowed' if relative in ALLOWED else 'MISSING'
         if not deterministic and relative not in ALLOWED:
-            problems.append(f'{relative}: starts a QEMU guest without -icount; use harness.QEMU_DETERMINISTIC, or list it in ALLOWED with the reason')
+            problems.append(f'{relative}: starts a QEMU guest without -icount; use guest_run.QEMU_DETERMINISTIC, or list it in ALLOWED with the reason')
     for relative, reason in ALLOWED.items():
         text = (ROOT / relative).read_text(errors='replace') if (ROOT / relative).is_file() else ''
         if not starts_a_guest(text):

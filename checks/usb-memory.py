@@ -10,7 +10,8 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'checks'))
-import harness  # Assertion guard and ELF reader.
+import harness  # Assertion guard.
+import elf_image
 
 spec = importlib.util.spec_from_file_location('table_walk_fixture', ROOT/'checks/cpu-table-walks.py')
 walk_fixture = importlib.util.module_from_spec(spec)
@@ -65,7 +66,7 @@ def main():
     image_path = out/'memory.elf'
     run('link', [ld, '-T', ROOT/'checks/usb-memory.ld', '--gc-sections', '--undefined=a733_cpu_coherence_check_el1',
         *objects, '-o', image_path])
-    image = harness.Image(image_path)
+    image = elf_image.Image(image_path)
     # This fixture retains the diagnostic images' fixed pool profile.
 
     def machine(decode=1):

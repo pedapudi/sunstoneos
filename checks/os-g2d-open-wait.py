@@ -66,7 +66,8 @@ from unicorn import UC_HOOK_MEM_READ, UC_HOOK_MEM_UNMAPPED, UC_HOOK_MEM_WRITE
 from unicorn.arm64_const import UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_SP, UC_ARM64_REG_X0, UC_ARM64_REG_X1, \
     UC_ARM64_REG_X2
 from unicorn import arm64_const
-from harness import machine as harness_machine, environment, flat_members, Image, hook_addresses, save, skip_crumbs, map_segments
+from elf_image import flat_members, Image
+from harness import machine as harness_machine, environment, hook_addresses, save, skip_crumbs, map_segments
 
 GATE_RUNS = [['--build', '{build:ret-g2d}', '--output', '{output}']]
 CHECK_INPUTS = ['apps/os/g2d.c', 'apps/os/device-owner.c', 'include/a733_power_domains.h', 'include/a733_power_domain_row.h',

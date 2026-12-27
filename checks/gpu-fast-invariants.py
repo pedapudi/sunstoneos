@@ -8,7 +8,8 @@ from pathlib import Path
 import subprocess
 from unicorn import UC_HOOK_CODE, UC_HOOK_MEM_READ
 from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_SP, UC_ARM64_REG_PSTATE
-from harness import Image, machine, save, map_segments
+from elf_image import Image
+from harness import machine, save, map_segments
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRATCH = 0x50000000

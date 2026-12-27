@@ -16,7 +16,8 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
-from harness import machine as harness_machine, Image, hook_addresses, map_segments, skip_crumbs
+from elf_image import Image
+from harness import machine as harness_machine, hook_addresses, map_segments, skip_crumbs
 from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM
 from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_SP, UC_ARM64_REG_LR, UC_ARM64_REG_PC
 GATE_RUNS = [['--image', '{elf:ret-gpu}', '--output', '{output}']]

@@ -20,6 +20,7 @@ from unicorn.arm64_const import UC_ARM64_REG_LR, UC_ARM64_REG_PC, UC_ARM64_REG_S
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import harness
+import elf_image
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 import a733_tcr
 
@@ -546,7 +547,7 @@ def main():
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     image_sha256 = hashlib.sha256(args.image.read_bytes()).hexdigest()
-    image = harness.Image(args.image, layout_names=('umem', 'umem_request', 'umem_buf', 'umem_extent',
+    image = elf_image.Image(args.image, layout_names=('umem', 'umem_request', 'umem_buf', 'umem_extent',
         'umem_el1_map', 'umem_policy_table', 'app_space'))
     image.tcr = a733_tcr.for_image(args.image)
     image.sizes = structure_sizes(args.image, ('umem_policy_table', 'umem_cell'))

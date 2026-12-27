@@ -107,7 +107,8 @@ PROSE_CHECKS = {
 }
 # Only measured wall time or a short real process deadline needs the host timing lock.
 # A hang backstop on an instruction-counted model does not.
-SERIAL_CHECKS = frozenset({'gpu-conformance.py', 'board-runner.py', 'latency-npu.py'})
+# The repeatability check intentionally loads the host with six guests and twelve busy processes.
+SERIAL_CHECKS = frozenset({'gpu-conformance.py', 'board-runner.py', 'latency-npu.py', 'qemu-determinism.py'})
 # Top-level ~/.cache/sunstoneos area named by a path literal or by a CACHE/cache variable.
 CACHE_AREA = re.compile(r"""(?:\.cache/sunstoneos['"]?\s*/\s*['"]?|\b(?i:cache)\s*/\s*['"])([a-z][a-z0-9-]*)""")
 SIBLING = re.compile(r"""with_name\(\s*['"]([\w.-]+\.py)['"]|['"]checks/([\w.-]+\.py)['"]""")
@@ -358,7 +359,10 @@ class Tree:
         return code_names(self.text(name))
 
     def declared(self, name):
-        return declarations(self.text(name))
+        paths = declarations(self.text(name))
+        if not self.revision and any('*' in path or '?' in path or '[' in path for path in paths):
+            raise ValueError(f'{name}: CHECK_INPUTS requires literal files or directories, not globs')
+        return paths
 
 
 def git(*arguments):

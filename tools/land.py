@@ -531,7 +531,7 @@ def verify(args, worktree, branch, base, tip, names, label, protected):
     log = args.cache / 'build' / ('land-%s-gate.log' % label)
     with log.open('w') as output:
         # A landing goes ahead of waiting worker gates and may take the slot that only landings use (tools/gate_slots.py).
-        gate = subprocess.Popen(command, cwd=tree, stdout=output, stderr=subprocess.STDOUT, start_new_session=True,
+        gate = subprocess.Popen(command, cwd=tree, stdout=output, start_new_session=True,
                                 env={**os.environ, 'SUNSTONE_GATE_PRIORITY': 'landing'})
     try:
         run_step('checks/gate-inputs.py', registry, tree)

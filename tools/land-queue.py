@@ -74,13 +74,15 @@ def land(entry):
     if problem:
         return 'refused', problem
     restores = [a for p in entry['restores'] for a in ('--restores', p)]
-    done = subprocess.run([sys.executable, '-B', str(LAND), entry['worktree'], '--approved-by', 'coordinator', '--reason',
-                           entry['reason'], *restores, *shlex.split(os.environ.get('LAND_QUEUE_LAND_ARGS', ''))],
-                          cwd=MAIN, capture_output=True, text=True)
-    text = done.stdout + done.stderr
-    with open(DIR / 'runner.log', 'a') as log:
-        log.write('== %s\n%s\n' % (entry['worktree'], text))
-    lines = text.strip().splitlines()
+    command = [sys.executable, '-B', str(LAND), entry['worktree'], '--approved-by', 'coordinator', '--reason',
+               entry['reason'], *restores, *shlex.split(os.environ.get('LAND_QUEUE_LAND_ARGS', ''))]
+    with open(DIR / 'runner.log', 'a', buffering=1) as log:
+        log.write('== %s\n' % entry['worktree'])
+        with subprocess.Popen(command, cwd=MAIN, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as done:
+            lines = []
+            for line in done.stdout:
+                log.write(line)
+                lines.append(line.rstrip())
     if done.returncode or not any(line.startswith('landed ') for line in lines):
         return 'refused', '\n'.join(lines[-8:])
     return 'landed', lines[-1]

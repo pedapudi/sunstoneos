@@ -2,7 +2,7 @@
 """The linked NPU allowlist adapter: local stop writes, PLL rules, the shared SRAM routing bit and PCK600 refusals, with modeled MMIO."""
 import argparse
 import hashlib
-import importlib.util
+from elf_image import Image
 import json
 from pathlib import Path
 import struct
@@ -12,12 +12,9 @@ from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_SP, UC_ARM64_REG_L
 GATE_RUNS = [['--elf', '{elf:ret-npu-load}', '--evidence', '{output}']]
 p=argparse.ArgumentParser(description=__doc__)
 p.add_argument('--elf',type=Path,required=True)
-p.add_argument('--layout-helper',type=Path,default=Path(__file__).resolve().parent/'storage-read-native.py')
 p.add_argument('--evidence',type=Path,required=True)
 a=p.parse_args()
-spec=importlib.util.spec_from_file_location('layout',a.layout_helper)
-layout=importlib.util.module_from_spec(spec);spec.loader.exec_module(layout)
-image=layout.Image(a.elf,layout_names=())
+image=Image(a.elf,layout_names=())
 cases=[]
 # A case may preset other words: the routing bit changes only while the NPU
 # bus and reset word and the module gate hold the NPU in reset.

@@ -16,14 +16,17 @@ spec.loader.exec_module(os_boot)
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--output', type=Path, required=True)
+parser.add_argument('--jobs', type=int, default=1)
 args = parser.parse_args()
+if args.jobs < 1:
+    parser.error('--jobs must be positive')
 args.output.mkdir(parents=True, exist_ok=True)
 include = ('-I' + str(RUNTIME / 'include'),)
 image = os_boot.Image(args.output / 'image', extra_units=[
     (RUNTIME / 'locks.c', include), (RUNTIME / 'time.c', include)])
 app = image.application('mesa-locks', [])
 app[1].append((RUNTIME / 'tests/locks.c', include))
-elf = image.build(app)
+elf = image.build(app, workers=args.jobs)
 volume = os_boot.bench_volume([])
 contract = os_boot.contract_for(elf, volume)
 log = args.output / 'run.log'

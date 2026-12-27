@@ -50,7 +50,9 @@ import hashlib
 from pathlib import Path
 from elftools.elf.elffile import ELFFile
 from unicorn.arm64_const import UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_SP, UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2, UC_ARM64_REG_X7
-from harness import machine as harness_machine, flat_members, Image, hook_addresses, save, skip_crumbs, map_segments, halt_ceiling
+from elf_image import flat_members, Image
+from harness import machine as harness_machine, hook_addresses, save, skip_crumbs, map_segments
+from quiesce import halt_ceiling
 
 GATE_RUNS = [['--image', '{elf:ret-rtc}', '--output', '{output}']]
 UNIT = '/apps/os/rtc.c'

@@ -18,6 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--build', '{build:sup}', '--output', '{output}']]
+CHECK_INPUTS = ('drivers/usb/host',)
 BOUND = 4096
 OWNERS = ('apps/os/npu.c', 'apps/os/npu-queue.c', 'apps/os/capture.c', 'apps/os/audio.c',
           'apps/os/usb-service.c', 'apps/os/usb-can.c', 'drivers/usb/host/')

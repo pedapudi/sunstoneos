@@ -26,6 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--image', '{elf:sup}', '--output', '{output}']]
 sys.path.insert(0, str(ROOT / 'checks'))
 import harness  # noqa: E402  Refuses to run with assertions disabled.
+import elf_image
 
 
 def load(name, path):
@@ -203,7 +204,7 @@ def prepared(image):
 
 
 def measure(image_path, baseline):
-    image = harness.Image(image_path, layout_names=set())
+    image = elf_image.Image(image_path, layout_names=set())
     functions = disassemble(image_path)
     start, end = image.address('__tables_start'), image.address('__tables_end')
     pages = {n: image.address(n) for n in ('a733_cached_el3_l1', 'a733_cached_el3_l2', 'a733_cached_el3_l3',

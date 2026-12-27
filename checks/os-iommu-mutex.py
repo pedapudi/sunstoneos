@@ -9,7 +9,8 @@ from unicorn.arm64_const import (UC_ARM64_REG_LR, UC_ARM64_REG_PC, UC_ARM64_REG_
                                  UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2,
                                  UC_ARM64_REG_X3, UC_ARM64_REG_X4, UC_ARM64_REG_X5)
 
-from harness import Image, hook_addresses, machine, map_segments, save
+from elf_image import Image
+from harness import hook_addresses, machine, map_segments, save
 
 GATE_RUNS = [['--image', '{elf:ret-g2d}', '--output', '{output}']]
 CHECK_INPUTS = ['apps/os/iommu.c', 'apps/os/iommu-space.c', 'drivers/iommu/a733_iommu_owner.c']

@@ -6,7 +6,8 @@ import json
 from pathlib import Path
 import shlex
 import subprocess
-from harness import machine as harness_machine, CLANG, LLD, SANITIZE, Image, environment
+from elf_image import Image
+from harness import machine as harness_machine, CLANG, LLD, SANITIZE, environment
 from elftools.elf.elffile import ELFFile
 from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_HOOK_INTR
 from unicorn.arm64_const import UC_ARM64_REG_SP, UC_ARM64_REG_X0

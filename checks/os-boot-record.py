@@ -47,6 +47,7 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'checks'))
 import harness  # noqa: E402  Refuses to run with assertions disabled.
+import elf_image
 
 GATE_RUNS = [['--image', '{elf:sup}', '--image', '{elf:card-profile}', '--output', '{output}']]
 CHECK_INPUTS = ['apps/os/admission.c', 'apps/os/continue.S', 'apps/os/link.patch']
@@ -65,7 +66,7 @@ APP_REGION_FLOOR, APP_REGION_BASE, APP_REGION_LIMIT = 0x48000000, 0x80000000, 0x
 LAYOUTS = {'a733_smp_contract', 'os_boot'}
 
 
-class Image(harness.Image):
+class Image(elf_image.Image):
     def __init__(self, path, extra_layouts=()):
         super().__init__(path, layout_names=LAYOUTS.union(extra_layouts))
         self.path = Path(path)

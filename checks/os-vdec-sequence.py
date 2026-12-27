@@ -13,7 +13,8 @@ from pathlib import Path
 from unicorn.arm64_const import (UC_ARM64_REG_PC, UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2,
                                  UC_ARM64_REG_X3, UC_ARM64_REG_X4, UC_ARM64_REG_X5)
 
-from harness import Image, hook_addresses
+from elf_image import Image
+from harness import hook_addresses
 
 CHECK_INPUTS = ('apps/os/video_decode_h264.c', 'apps/os/video_decode_hevc.c', 'apps/vdec-check/return-check.c',
                 'drivers/video/a733_video_h264.c', 'drivers/video/a733_video_hevc.c', 'drivers/video/hevc')
@@ -80,7 +81,7 @@ def fixture(codec):
     return struct.pack('<I', first) + (directory/'two-pictures.hevc').read_bytes(), None
 
 
-# The four scenarios of a codec share one walk of the service unit's DWARF; harness.Image memoizes the rest of the parse.
+# The four scenarios of a codec share one walk of the service unit's DWARF; elf_image.Image memoizes the rest of the parse.
 members = functools.lru_cache(base.members)
 
 

@@ -19,6 +19,10 @@ raw logs out of Git. For [binary research](docs/vendor-firmware/README.md), trac
 file hashes and offsets in `docs/vendor-firmware/data/`. Exclude copied proprietary code, verbatim
 disassembly and extracted logs.
 
+Treat review findings as candidates. Fix the cause with the smallest change that preserves the required
+behavior. Before adding a tool, rule or recurring check, identify the gap in what exists. Retire the
+superseded path once the replacement covers it.
+
 Prefer a complete device path. Add abstractions for a current consumer, shared resource or correctness
 need. Specify resource ownership, buffer lifetime and recovery. Preserve ordering, cache coherence and
 [device completion](docs/driver-validation.md). A timeout cannot establish that a device stopped. Contain
@@ -36,11 +40,11 @@ through execution. Matching or mutating source text cannot prove it. Reuse match
 regression coverage where a failure could recur undetected. Measure performance when a requirement or
 credible risk depends on it. Investigate unexplained regressions before integration.
 
-Review routine changes yourself. Get review from someone other than the author for substantive changes to
-interfaces, shared state or failure handling. Before changing power sequencing, persistent write safety,
-boot, recovery, thermal shutdown or comparable safeguards, identify the hazard, safe bounds and recovery
-path. Have an independent reviewer examine the design before coding and the implementation before
-physical use or integration. These rules include diagnostics. Keep [landing
+Review routine changes yourself. Get independent review for substantive changes to interfaces, shared
+state or failure handling. Use multiple reviewers when they cover distinct risks. Before changing power
+sequencing, persistent write safety, boot, recovery, thermal shutdown or comparable safeguards, identify
+the hazard, safe bounds and recovery path. Have an independent reviewer examine the design before coding
+and the implementation before physical use or integration. These rules include diagnostics. Keep [landing
 approvals](tools/land-protected.txt) and [board
 authorization](docs/board-runner.md#source-revisions-for-a-queued-run) separate.
 

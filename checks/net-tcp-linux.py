@@ -9,7 +9,7 @@ download, a connection Linux opens to us, and an echo, on a clean link and on on
 delayed by 1 to 3 ms in each direction. This TCP uses its default congestion control, BBR. Linux uses its default,
 CUBIC, for the first clean and impaired runs and its own BBR for the second pair.
 
-Each attempt boots the guest, waits for its peer to listen, and runs the bridge four times; checks/harness.py (until_booted)
+Each attempt boots the guest, waits for its peer to listen, and runs the bridge four times; checks/guest_run.py (until_booted)
 runs the attempt again when a hang guard stops it, and reports the claim inconclusive when that happens twice. The
 guards are the boot wait (BOOT_SECONDS), the bridge's wall-clock bound (RUN_SECONDS) and the bridge's own waits, which
 exit with guest_run.INCONCLUSIVE_EXIT. The harness's boot-stage marker ("FAIL boot-timeout <wait>" alone on a line)
@@ -162,7 +162,7 @@ def main():
         ('dev/console', 0o20600, b'', (5, 1)), ('bin/busybox', 0o100755, busybox.read_bytes(), (0, 0)),
         ('bin/sh', 0o120777, b'busybox', (0, 0)), ('init', 0o100755, INIT.encode(), (0, 0)),
         ('peer', 0o100755, peer.read_bytes(), (0, 0)), ('tcp_bbr.ko', 0o100644, module, (0, 0))])))
-    attempt = harness.until_booted(lambda: run_once(args, initrd, bridge), lambda r: r['log'], lambda r: r['code'])
+    attempt = guest_run.until_booted(lambda: run_once(args, initrd, bridge), lambda r: r['log'], lambda r: r['code'])
     results, log = attempt['results'], attempt['log']
     assert set(results) == {name for name, _, _ in RUNS}, 'the guest stopped before its peer listened: see guest.log'
     guest_lines = attempt['guest_log'].split('\n')[:-1]

@@ -39,6 +39,7 @@ GATE_RUNS = [['--image', '{elf:sup}', '--image', '{elf:card-profile}', '--image'
                '{elf:ret-gpu}', '--image', '{elf:ret-latency}', '--image', '{elf:ret-radio-scan}', '--output', '{output}']]
 sys.path.insert(0, str(ROOT / 'checks'))
 import harness  # noqa: E402,F401  Refuses to run with assertions disabled.
+import elf_segments
 
 spec = importlib.util.spec_from_file_location('cpu_table_walks', ROOT / 'checks/cpu-table-walks.py')
 walks = importlib.util.module_from_spec(spec)
@@ -58,7 +59,7 @@ class Image:
     def __init__(self, path):
         with open(path, 'rb') as f:
             elf = ELFFile(f)
-            self.segments = harness.load_segments(elf)
+            self.segments = elf_segments.load_segments(elf)
             self.symbols = {}
             for s in elf.get_section_by_name('.symtab').iter_symbols():
                 self.symbols.setdefault(s.name, set()).add(int(s['st_value']))

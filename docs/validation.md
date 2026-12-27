@@ -29,8 +29,8 @@ python3 tools/integration-gate.py "$PWD" pmic-ownership \
   `checks/affected.py "$base..$tip"` (using the project virtualenv). Selection
   compares both endpoints against the check index, covering deleted and renamed
   files and always including the OS baseline (`sup`). Add a literal
-  `CHECK_INPUTS = [...]` to a check when dynamic paths defeat textual
-  inference.
+  `CHECK_INPUTS = [...]` of files or directories when dynamic paths defeat
+  inference. Globs are rejected.
 - **Full suite.** `--full` (or `tools/full-gate.py` / `tools/land.py --full-gate`)
   runs all central targets, baseline variant `sup`, all gate-supplied image
   checks and every pure-host check. An unscoped full gate considers all tracked
@@ -67,7 +67,7 @@ for [`checks/check-index.py`](../checks/check-index.py) and
   and `{fixture:NAME}` (such as `npu-graphs` via [`tools/npu-graph-build.py`](../tools/npu-graph-build.py)).
   Checks share one build of each requested image. Within a slot, an exact
   repeat can reuse the complete build. After edits to existing compiler inputs,
-  check scripts or Markdown under `docs/`, the gate runs `cmake --build` on
+  check scripts or [known prose paths](../tools/land.py), the gate runs `cmake --build` on
   the requested targets. CMake follows compiler depfiles and configure
   dependencies, including checks that supply model code or run at configure
   time. Other changes rerun the configure command first. Recipes that read
@@ -129,9 +129,11 @@ Every gate runs in keep-going mode by default (writing `PASS`, `WARN`, `FAIL`,
 skipped). `--fail-fast` runs sequentially and stops at the first failure.
 
 - **Scheduling.** Image build concurrency follows [host capacity](../tools/gate-slots.json).
-  After builds, the parallel group gives the virtual OS boot and scheduler
+  When selected, the device memory check reads the baseline linker map
+  as soon as the image builds. After builds, the parallel group gives the virtual OS boot and scheduler
   perturbation checks an early start. Other checks follow worker cost and
-  recorded duration. Slot capacity bounds parallel jobs.
+  recorded duration. Clock and Mesa builds share that budget. The repeatability
+  check runs alone in its gate because it deliberately loads the host.
 - **Resource guards.** New steps wait while `MemAvailable` is below
   `--min-available-gb` (default 32 GiB), and wall-time steps also wait while
   1-minute load average is at or above `--max-load` (default core count,
@@ -156,7 +158,7 @@ loaded runs, worst critical paths were 41,924 in yield and 17,022 in storm, and
 
 ### QEMU guest time in the radio checks
 
-All timing-sensitive QEMU checks pass `harness.QEMU_DETERMINISTIC`
+All timing-sensitive QEMU checks pass `guest_run.QEMU_DETERMINISTIC`
 (`-accel tcg,thread=single -icount shift=0,sleep=off`) so guest clocks follow
 executed instructions rather than host load (verified across 1,392 loaded radio
 runs with byte-identical console output). `checks/qemu-icount-audit.py` rejects
@@ -188,7 +190,7 @@ this object alongside `host_tree_git_revision`, `daemon_git_revision` and
 
 ### A run the host stops
 
-`run_qemu` in [the harness](../checks/harness.py) and `until_booted` in
+`run_qemu` and `until_booted` in
 [the guest helper](../checks/guest_run.py)
 separate host stalls from code failures. They retry a guest boot timeout
 (`FAIL boot-timeout <wait>`, up to three attempts), a host kill bound (two
@@ -243,7 +245,7 @@ Run standalone Python checks with `~/.cache/sunstoneos/venv/bin/python`
 ([`checks/host-requirements.txt`](../checks/host-requirements.txt)), except NPU
 compiler/simulator checks which run in the pinned container
 ([npu-compiler.md](npu-compiler.md)). [`checks/harness.py`](../checks/harness.py)
-enforces seven shared rules.
+and its companion modules share the following conventions.
 
 - **Assertions enabled.** Importing `harness` under `python3 -O` or
   `PYTHONOPTIMIZE` aborts immediately (non-importing checks keep the `__debug__`
@@ -261,7 +263,7 @@ enforces seven shared rules.
   [ccache 4](https://ccache.dev/) ([GPL-3.0-or-later](https://ccache.dev/license.html), checked 4.12.3) is on `PATH`.
 - **Resumable step history.** `Steps` records commands in `steps.json` and
   archives retries into `<label>-attempt<N>.log` and `history`.
-- **Single ELF reader and ranged emulation hooks.** `Image(path, layout_names)`
+- **Single ELF reader and ranged emulation hooks.** [`Image(path, layout_names)`](../checks/elf_image.py)
   reads segments, symbols and DWARF offsets. Use `hook_addresses` and
   `instruction_sites` instead of unranged Unicorn hooks where possible. SRAM
   launchers share [`checks/sram_launcher.py`](../checks/sram_launcher.py).

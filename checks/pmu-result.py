@@ -14,6 +14,7 @@ from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_PC, UC_ARM64_REG_S
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'checks'))
 import harness
+import elf_image
 
 
 def load(name, path):
@@ -81,7 +82,7 @@ SECTIONS { . = 0x41000000; .text : { *(.text*) } .rodata : { *(.rodata*) }
     result = subprocess.run([str(harness.LLD), '-T', str(out / 'link.ld'), *objects, '-o', str(elf)], capture_output=True, text=True)
     (out / 'link.log').write_text(result.stdout + result.stderr)
     result.check_returncode()
-    return harness.Image(elf, layout_names=())
+    return elf_image.Image(elf, layout_names=())
 
 
 class Machine:

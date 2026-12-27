@@ -14,7 +14,8 @@ from pathlib import Path
 import struct
 import sys
 
-from harness import Image, hook_addresses, instruction_sites, system_register_access
+from elf_image import Image
+from harness import hook_addresses, instruction_sites, system_register_access
 from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, arm64_const as a64
 import stage2_marks
 

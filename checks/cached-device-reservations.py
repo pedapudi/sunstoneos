@@ -16,6 +16,7 @@ import subprocess
 from pathlib import Path
 from elftools.elf.elffile import ELFFile
 import harness  # noqa: E402
+import guest_run
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = ['drivers/gpu', 'drivers/npu', 'kernel/scheduler', 'platform/a733', 'platform/a733-smp-cached',
@@ -100,7 +101,7 @@ endforeach()
             log = out / (name + '-' + str(suffix) + '.log')
         log.write_text('')
         try:
-            r = harness.until_booted(lambda: subprocess.run(command, cwd=ROOT, text=True, stdout=subprocess.PIPE,
+            r = guest_run.until_booted(lambda: subprocess.run(command, cwd=ROOT, text=True, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, timeout=timeout, env=environment), lambda done: (done.stdout or '') + (done.stderr or ''))
         except subprocess.TimeoutExpired as error:
             output = error.stdout or b''

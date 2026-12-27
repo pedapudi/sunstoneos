@@ -22,6 +22,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import run_limits
 import harness
+import guest_run
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--build', '{build:latency-cause-model}', '--output', '{output}'],
@@ -37,10 +38,10 @@ MUTATION = ("            status = wait_turn(2u * i + 1, deadline);\n            
 
 def run_guest(qemu, image, seconds):
     """Run the guest with timer ticks derived from its instructions."""
-    command = [str(qemu), '-machine', 'virt,gic-version=3,secure=off,virtualization=off', *harness.QEMU_DETERMINISTIC, '-cpu', 'cortex-a55',
+    command = [str(qemu), '-machine', 'virt,gic-version=3,secure=off,virtualization=off', *guest_run.QEMU_DETERMINISTIC, '-cpu', 'cortex-a55',
                '-smp', '8', '-m', '128M', '-nographic', '-monitor', 'none', '-semihosting-config', 'enable=on,target=native',
                '-device', f'loader,file={image},cpu-num=0']
-    done = harness.run_qemu(command, seconds)
+    done = guest_run.run_qemu(command, seconds)
     return done.returncode, done.stdout + done.stderr
 
 

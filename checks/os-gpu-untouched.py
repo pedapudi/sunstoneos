@@ -12,7 +12,8 @@ from pathlib import Path
 from elftools.elf.elffile import ELFFile
 from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_HOOK_CODE
 from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2, UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_SP
-from harness import machine as harness_machine, Image, save, refused, skip_crumbs, map_segments
+from elf_image import Image
+from harness import machine as harness_machine, save, refused, skip_crumbs, map_segments
 ROOT=Path(__file__).resolve().parents[1]
 SCRATCH = 0x50000000
 

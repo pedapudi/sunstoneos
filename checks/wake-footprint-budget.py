@@ -22,6 +22,7 @@ import sys
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import harness  # noqa: E402
+import guest_run
 
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = Path.home() / '.cache/sunstoneos'
@@ -210,7 +211,7 @@ def main():
                 cfg['core'], cfg['phase'], args.windows, timeout_s=QEMU_KILL_SECONDS,
             )
 
-        harness.until_booted(launch, lambda _: (out / f'qemu-{name}.log').read_text())
+        guest_run.until_booted(launch, lambda _: (out / f'qemu-{name}.log').read_text())
         trace = trace_holder['path']
         traces[name] = trace
         res = wf.analyze_wake_trace(tf, elf, trace, cfg['core'], cfg['expected_intids'])

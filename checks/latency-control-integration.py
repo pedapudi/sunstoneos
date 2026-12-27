@@ -12,6 +12,7 @@ from pathlib import Path
 import shlex
 import subprocess
 import harness  # noqa: E402
+import guest_run
 
 ROOT = Path(__file__).resolve().parents[1]
 _LIMIT = json.loads((ROOT / 'tools/gate-slots.json').read_text())['latency_control']
@@ -74,7 +75,7 @@ def main():
                '-cpu', 'max', '-smp', '8', '-m', '128M', '-nographic', '-nic', 'none',
                '-monitor', 'none', '-semihosting-config', 'enable=on,target=native',
                '-kernel', str(image)]
-    result = harness.run_qemu(command, QEMU_KILL_SECONDS)       # a second timeout is inconclusive
+    result = guest_run.run_qemu(command, QEMU_KILL_SECONDS)       # a second timeout is inconclusive
     log, code = result.stdout + result.stderr, result.returncode
     (args.output / 'qemu.log').write_text(log)
     counts_complete = 'PASS control qualification model:' in log

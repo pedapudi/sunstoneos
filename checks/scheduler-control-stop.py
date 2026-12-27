@@ -19,6 +19,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import run_limits
 import harness  # noqa: E402
+import guest_run
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = ['runtime/control_irq.c', 'include/sunstone_control.h',
@@ -60,7 +61,7 @@ def main():
     timeout = run_limits.host_kill_seconds('scheduler-control-stop')
     for case in args.case or CASES:
         command = [str(binary), case]
-        result = harness.until_booted(lambda: subprocess.run(command, capture_output=True, text=True, env=env,
+        result = guest_run.until_booted(lambda: subprocess.run(command, capture_output=True, text=True, env=env,
                                                               timeout=timeout),
                                       lambda done: done.stdout + done.stderr, lambda done: done.returncode)
         text = result.stdout + result.stderr

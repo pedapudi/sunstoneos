@@ -410,17 +410,6 @@ class ReturningPlatform:
         from board_readme import write
         write(e/'input-identities.json')
 
-    def copy_helpers(self, app, names=('check.py', 'README.md')):
-        """Copy the app's checks and the ELF layout reader, checks/harness.py, beside the image."""
-        for name in names:
-            if name == 'README.md':
-                continue
-            source = ROOT / 'apps' / app / name
-            if source.exists():
-                shutil.copy2(source, self.evidence / name)
-        shutil.copy2(ROOT / 'checks/harness.py', self.evidence / 'layout-helper.py')
-        shutil.copy2(ROOT / 'checks/elf_segments.py', self.evidence)
-
 
 def platform_arguments(parser):
     """Add the platform selection arguments shared by the returning builders."""

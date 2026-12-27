@@ -12,7 +12,8 @@ from pathlib import Path
 from elftools.elf.elffile import ELFFile
 from unicorn import UC_HOOK_CODE, UC_HOOK_INTR
 from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_SP, UC_ARM64_REG_PSTATE
-from harness import Image, machine, save, map_segments
+from elf_image import Image
+from harness import machine, save, map_segments
 
 SCRATCH = 0x50000000
 STEP_US = 50    # what one step of the worker costs in the case with CPU work

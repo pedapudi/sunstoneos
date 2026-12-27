@@ -12,7 +12,8 @@ from pathlib import Path
 import shlex
 
 from register_latency import PostedWrites
-from harness import machine as harness_machine, Image, LLD, Steps, skip_crumbs
+from elf_image import Image
+from harness import machine as harness_machine, LLD, Steps, skip_crumbs
 from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_MEM_READ, UC_HOOK_INTR
 from unicorn.arm64_const import UC_ARM64_REG_SP, UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2, UC_ARM64_REG_LR, UC_ARM64_REG_PC
 

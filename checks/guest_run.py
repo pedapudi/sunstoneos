@@ -74,3 +74,16 @@ def until_booted(run_once, log_of=lambda result: result, code_of=None):
         stages.append(stage)
     raise BootInconclusive('inconclusive: the guest failed in its boot stage in %d of %d attempts (%s); the run says nothing about the claim'
                            % (len(stages), BOOT_ATTEMPTS, ', '.join(stages)))
+
+
+# QEMU runs whose verdict can depend on guest time use one TCG thread and a fixed icount, so that guest time (a tick, a timeout, a clock reading)
+# follows the instructions executed and not the speed or the load of the host: the same image gives the same console output in every run
+# (checks/qemu-determinism.py). The kill limit is a hang backstop: 4 times the slowest run measured beside 24 busy processes, recorded per
+# check in tools/gate-slots.json (qemu_checks).
+QEMU_DETERMINISTIC = ['-accel', 'tcg,thread=single', '-icount', 'shift=0,sleep=off']
+
+
+def run_qemu(command, timeout, **kwargs):
+    """subprocess.run of a guest with captured text output, run again after a boot-stage failure or a kill (until_booted)."""
+    return until_booted(lambda: subprocess.run(command, capture_output=True, text=True, timeout=timeout, **kwargs),
+                        lambda done: (done.stdout or '') + (done.stderr or ''), lambda done: done.returncode)

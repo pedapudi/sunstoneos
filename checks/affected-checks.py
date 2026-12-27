@@ -23,6 +23,12 @@ def current_inputs():
     indexer = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(indexer)
     expected = {
+        'owner-static-memory.py': ('drivers/usb/host', 'apps/os/usb-can.c'),
+        'ssh.py': ('apps/os/console.c', 'apps/os/volume.h', 'network/ssh/ssh_transport.c',
+                   'drivers/storage/fat32_rw.c', 'checks/harness.py'),
+        'qemu-clock-api.py': ('checks/qemu-os/clock-api-main.c', 'kernel/scheduler', 'platform/qemu-os',
+                              'patches/freertos-smp-c.patch', 'checks/guest_run.py'),
+        'cpu-npu-integration.py': ('apps/os/quiesce.h', 'checks/elf_segments.py', 'checks/elf_image.py'),
         'gpu-linked-lifecycle.py': ('drivers/gpu/gpu_queue.c',),
         'os-vdec-sequence.py': ('drivers/video/hevc/parse.c', 'apps/os/video_decode_h264.c',
                                 'apps/os/video_decode_sequence.h', 'apps/os/device-owner.c'),
@@ -41,10 +47,10 @@ def current_inputs():
         assert land.document_checks([path]) == {check}
         assert index[check]['pure_host'] and not index[check]['gate'], check
         assert check in indexer.select(index, [path]), (path, check)
-    for name, paths in expected.items():
-        inputs = indexer.covered('checks/' + name)
-        assert set(paths) <= inputs, (name, sorted(set(paths) - inputs))
-        index[name] = {'inputs': sorted(inputs), 'input_directories': []}
+    index.update(indexer.generate(only=set(expected)))
+    assert 'owner-static-memory.py' in indexer.select(index, ['drivers/usb/host/ecm.c'])
+    assert 'ssh.py' not in indexer.select(index, ['apps/os/camera.c', 'apps/os/quiesce.h',
+                                                 'checks/guest_run.py', 'checks/elf_segments.py'])
     linked = {name for name in index if name.startswith(('os-vdec-', 'os-g2d-'))}
     assert linked <= set(indexer.select(index, ['cmake/aarch64-clang.cmake']))
     for name in ('apps/esp-flash/cmake/application.cmake', 'apps/esp-flash/component.cmake'):
@@ -54,6 +60,8 @@ def current_inputs():
     assert 'vendor-firmware-sources.py' not in indexer.select(index, ['README.md'])
     selections = {}
     for name, paths in expected.items():
+        missing = set(paths) - set(index[name]['inputs'])
+        assert not missing, (name, sorted(missing))
         for path in paths:
             selected = indexer.select(index, [path])
             assert name in selected, (path, name, selected)

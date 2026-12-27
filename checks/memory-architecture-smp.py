@@ -39,6 +39,7 @@ GATE_RUNS = [
 ]
 sys.path.insert(0, str(ROOT / 'checks'))
 import harness  # noqa: E402  Refuses to run with assertions disabled.
+import guest_run
 from scheduler_kernel import scheduler_kernel
 FLAGS = ['--target=aarch64-none-elf', '-march=armv8-a', '-mstrict-align', '-ffreestanding', '-fno-builtin',
          '-fno-stack-protector', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
@@ -63,7 +64,7 @@ class Runner:
         command = [str(c) for c in command]
         self.commands.append(command)
         (self.out / 'commands.json').write_text(json.dumps(self.commands, indent=2) + '\n')
-        result = harness.until_booted(lambda: subprocess.run(command, cwd=ROOT, text=True, stdout=subprocess.PIPE,
+        result = guest_run.until_booted(lambda: subprocess.run(command, cwd=ROOT, text=True, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, timeout=timeout), lambda done: (done.stdout or '') + (done.stderr or ''))
         (self.out / (name + '.log')).write_text(result.stdout)
         if check and result.returncode:
