@@ -2,8 +2,8 @@
  * "Stage-2 progress words"). A WDT0 reset keeps them, so the runner's first
  * contact after a stopped cold boot reads where stage 2 stopped; a power loss
  * clears them. Only the general-purpose words 0x07090100..0x0709011c are
- * written, never GP2 (0x07090108, the card gate's record, which only
- * a733_stage2_gate_entry() clears) and never the cold-boot marker. */
+ * written by progress marks. GP2 (0x07090108) is reserved for consuming
+ * the gate record and arming trial rollback. The cold-boot marker stays intact. */
 #ifndef A733_STAGE2_MARKS_H
 #define A733_STAGE2_MARKS_H
 #include <stdint.h>

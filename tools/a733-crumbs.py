@@ -112,12 +112,14 @@ FEL_REQUEST, GATE_STAGE = 0x5aa5a55a, 0x0c02
 # The OS's resident stop in LAST (stage EL3_STOP, status OS_STOP_STATUS) and its record words (apps/os/cpu-return.h).
 OS_STOP_STATUS, OS_STOP_RECORD_MAGIC = 6, 0x53544f50   # 'STOP' in ELR
 # 4, the DEADLINE stop, is no longer requested; it stays for decoding the records of older images.
-OS_STOP_TARGETS = {2: 'reboot', 3: 'reboot usb', 4: 'deadline', 5: 'thermal'}
+OS_STOP_TARGETS = {2: 'reboot', 3: 'reboot usb', 4: 'deadline', 5: 'thermal', 7: 'boot trial'}
 OS_STOP_FLAGS = {'overrun': 0x8, 'faulted': 0x10, 'unparked': 0x20}
 GATE_FLAGS = {'cold': 0x8000, 'warm': 0x4000, 'unmarked': 0x2000, 'once': 0x1000,
               'requested': 0x0800}  # include/a733_card_fel_gate.h
 # GP2 value that makes the card gate take its cold path once with the marker set (include/a733_card_fel_gate.h).
 BOOT_ONCE = 0xb0070c02
+# Unconsumed one-shot trial requests for slots A and B.
+TRIAL_A, TRIAL_B = 0x7a1a0c02, 0x7a1b0c02
 # GP2 value a serving resident OS with no end holds; a WDT0 reset that finds it takes the cold path (the same header).
 RUNNING = 0x5e7e0c02
 # GP2 value card_stop writes on an autonomous cold boot to request one full-training retry (include/a733_card_fel_gate.h).
@@ -199,6 +201,8 @@ def gate_record(flag):
         return None
     record = {name: bool(flag & bit) for name, bit in GATE_FLAGS.items()}
     record.update(refused_step=flag >> 8 & 7, mode=flag & 0xff)
+    if flag >> 8 & 0xff in (0x84, 0x85):
+        record.update(refused_step=0, trial='AB'[flag >> 8 & 1])
     return record
 
 
@@ -561,9 +565,12 @@ def decode(words, epoch, elf=None):
                                  'or did not write RTC words')
         return result
     last, time, fault = words['last'], words['time'], words['fault']
+    # A clean trial stop on core 0 may use TIME, ESR, ELR and FAR for the
+    # request. Its checksum can resemble an unrelated result or stop record.
+    trial = last == 0x01116007 and not fault
     if last:
         result['last'] = stage(last)
-        result['last']['core'] = time >> 29
+        result['last']['core'] = 0 if trial else time >> 29
         if result['last']['stage'] == 0x0c02:
             result['last']['name'] = 'CARD_FEL_GATE'
             value = result['last']['value']
@@ -611,7 +618,7 @@ def decode(words, epoch, elf=None):
                 result['last']['stop'] = {'target': OS_STOP_TARGETS.get(d & 7, 'unknown %d' % (d & 7)),
                                           **{name: bool(d & bit) for name, bit in OS_STOP_FLAGS.items()}}
                 # reset_outside_wdt0 replaces only the timestamp. Never infer the core from a reset step.
-                if time in (0x12530001, 0x12530003) or time & 0xffff00ff == 0x12530002:
+                if not trial and (time in (0x12530001, 0x12530003) or time & 0xffff00ff == 0x12530002):
                     result['last']['reset_attempt'] = {1: 'S_WDG', 2: 'PMIC restart', 3: 'WDT0 re-arm'}[time & 255]
             if v >> 12 == 1:
                 legacy = {1: 'unnamed admission refusal (an image built before the refusal names)',
@@ -621,7 +628,7 @@ def decode(words, epoch, elf=None):
                     result['last']['admission_refusal'] = named
                 elif v & 0xfff in legacy:
                     result['last']['admission_refusal'] = {'detail': hex(v & 0xfff), 'meaning': legacy[v & 0xfff]}
-        if 'reset_attempt' not in result['last']:
+        if not trial and 'reset_attempt' not in result['last']:
             result['last']['seconds_since_power_on'] = round((time & 0x1fffffff) * 1024 / 24e6, 4)
     if fault >> 24 == defines['FAULT_MAGIC'] and (fault >> 16) & 15 in (FAIL_LEVEL, FAIL_LEVEL_SECOND):
         result['board_failure'] = board_failure(words, defines, elf)
@@ -635,13 +642,14 @@ def decode(words, epoch, elf=None):
         result['fault'] = {'core': (fault >> 20) & 15, 'level': level, 'vector_slot': (fault >> 8) & 255,
                            'x0': fault & 255, 'esr' if level == 3 or fault & 255 == 4 else 'detail': hex(words['esr']),
                            'elr': hex(words['elr']), 'far': hex(words['far'])}
-    if fault >> 24 != defines['FAULT_MAGIC'] and not card_ddr_stop(fault) and words['elr'] == OS_STOP_RECORD_MAGIC:
+    available = not trial and fault >> 24 != defines['FAULT_MAGIC'] and not card_ddr_stop(fault)
+    if available and words['elr'] == OS_STOP_RECORD_MAGIC:
         # The OS's stop record beside its EL3 stop, where no failure or result holds the words (apps/os/boot.c).
         result['stop_record'] = {'faulted_owners': hex(words['esr']), 'radio_state': hex(words['far'])}
-    if fault >> 24 != defines['FAULT_MAGIC'] and not card_ddr_stop(fault) and words['elr'] == defines['RESULT_MAGIC']:
+    if available and words['elr'] == defines['RESULT_MAGIC']:
         # A finished application's result beside the stop reason (sunstone_crumb_result).
         result['result'] = {'payload_bytes': words['esr'], 'first_word': hex(words['far'])}
-    if fault >> 24 != defines['FAULT_MAGIC'] and not card_ddr_stop(fault) and words['elr'] == defines['PROBE_POLICY_MAGIC']:
+    if available and words['elr'] == defines['PROBE_POLICY_MAGIC']:
         inherited, normalized = words['esr'], words['far']
         if not (inherited | normalized) & ~0xfe:
             result['probe_policy'] = {

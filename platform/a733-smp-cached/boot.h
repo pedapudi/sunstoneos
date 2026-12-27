@@ -31,7 +31,8 @@ struct a733_smp_contract {
     uint64_t fel_flag, redirect_flag, redirect_entry, alternate_flag;
     /* The OS image names these words (apps/os/admission.c): boot_source is 1 from the card (stage 2 wrote the
      * contract) and 2 from the bench (the runner wrote it over FEL); volume_base and volume_bytes give the bench boot's
-     * FAT32 image in DRAM. The card's stage 2 leaves these fields and the BENCH write proof zero. */
+     * FAT32 image in DRAM. A card boot has no RAM volume. Only a trial sets fel_flag to BOOT_ONCE and uses the last
+     * three words for its attempt, slot and inverted attempt. Those words authorize bench writes only on the bench. */
     union { uint64_t reserved[6];
             struct {
                 uint64_t boot_source, volume_base, volume_bytes;

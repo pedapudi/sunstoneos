@@ -6,6 +6,7 @@
 #include "a733_remote_writers.h"
 #include "a733_clock_reference.h"
 #include "a733_mmc_read.h"
+#include "a733_card_fel_gate.h"
 #include <stdint.h>
 #include "marks.h"
 
@@ -266,19 +267,17 @@ uint32_t a733_stage2_remote_writers_mask(void)
 #define WDT0_RESTART_KEY UINT32_C(0x14af)
 #define RTC_GP2 UINT32_C(0x07090108)
 #define GATE_MODE UINT32_C(0xb1)
-#define GATE_STAGE UINT32_C(0x0c02)
-#define GATE_COLD UINT32_C(0x8000)
-#define GATE_REFUSED_BITS UINT32_C(0x6f00) /* WARM, UNMARKED and the refused step. */
 static int redirects_clear(void)
 {
     return !rd(0x070501c0) && !rd(0x070501c4) && !rd(0x070501d4);
 }
-/* The card first stage's cold state: GP2 holds its record, with COLD set, WARM
- * and UNMARKED clear and no refused step (ONCE and the low byte are free), and
- * WDT0 holds the 16 s mode with configuration 1 and output 2. */
+/* Admit only complete cold records, never a warm path or refused step. */
 static int gate_cold_state(uint32_t record)
 {
-    return (record >> 16) == GATE_STAGE && (record & GATE_COLD) && !(record & GATE_REFUSED_BITS) &&
+    const uint32_t flags = (record & 0xff00u) ^ A733_CARD_FEL_RECORD_COLD;
+    return (record >> 16) == A733_CARD_FEL_STAGE &&
+        (!flags || flags == A733_CARD_FEL_RECORD_ONCE || flags == A733_CARD_FEL_RECORD_TRIAL_A ||
+         flags == A733_CARD_FEL_RECORD_TRIAL_B) &&
         (rd(WDT0_MODE) & 0xffff) == GATE_MODE && (rd(WDT0_CONFIG) & 0xffff) == 1 &&
         (rd(WDT0_OUTPUT) & 0xffff) == 2;
 }

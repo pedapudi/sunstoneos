@@ -835,10 +835,9 @@ class Live:
         # are the only record of where it stopped.
         entry = {'sequence': self.sequence, 'words': values, 'contact': contact, 'gate': crumbs.gate_record(values['flag'])}
         commands = []
-        # A boot-once or running value left in GP2 would boot the card at the run's reset; clear it with any gate
-        # record. FEL never sees the running value from a gated card (the gate consumes it), only from a board that reset
-        # without one.
-        boots = values['flag'] in (crumbs.BOOT_ONCE, crumbs.RUNNING)
+        # ROM can reach FEL before the gate consumes a request. Clear it
+        # before the next reset can unexpectedly boot the card.
+        boots = values['flag'] in (crumbs.BOOT_ONCE, crumbs.RUNNING, crumbs.RETRAIN, crumbs.TRIAL_A, crumbs.TRIAL_B)
         if entry['gate'] or boots:
             commands += ['writel', hex(crumbs.RESET_WORDS['flag']), '0x0']
         if values['marker'] & 0xffff != crumbs.MARKER_SET:
@@ -848,7 +847,7 @@ class Live:
                                                  'readl', hex(crumbs.MARKER)).split()]
             entry.update(flag_after=after[0], marker_after=after[1])
             require(after[0] == 0 or not (entry['gate'] or boots),
-                    'The first-stage gate record, boot-once or running value did not clear.')
+                    'The first-stage gate record or card boot request did not clear.')
             require(after[1] & 0xffff == crumbs.MARKER_SET, 'The cold-boot marker did not read back after its keyed write.')
         if getattr(self.args, 'marker_clear_test', False) and not self.record.get('power_epoch'):
             self.marker_clear_test()

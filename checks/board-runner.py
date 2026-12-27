@@ -35,6 +35,8 @@ import usb0_console
 CHECK_INPUTS = ['tools/board_revisions.py', 'tools/board-policy-paths.txt']
 rows = []
 CARD_GATE = bytes.fromhex('00f020e3') * 6 + bytes(8)
+STALE_REQUESTS = {'card-boot-once-stale':board.crumbs.BOOT_ONCE, 'card-running-stale':board.crumbs.RUNNING,
+                  'card-trial-a-stale':0x7a1a0c02, 'card-trial-b-stale':0x7a1b0c02, 'card-retrain-stale':0x7e7a0c02}
 
 
 # Where the modeled OS published the result record: ledger DRAM below 4 GiB (apps/os/application.c os_result_memory).
@@ -82,11 +84,9 @@ class Model:
         self.memory = {}
         self.registers = {board.crumbs.WDT_MODE:0,board.crumbs.WDT_CONFIG:1,board.crumbs.WDT_OUTPUT:2,
                           **dict(zip((0x20,0x24,0x28,0x3c,0x40),(0xeb00008f,0xe3a00911,0xe3a0193d,0xe3a0605c,0xea00004d)))}
-        if variant in ('card-boot-once-stale','card-running-stale'):
-            # The runner wrote the boot-once value but the board came back to FEL before a reset consumed it; or a serving
-            # OS's running value reached FEL through a reset without the gate.
-            value=board.crumbs.BOOT_ONCE if variant=='card-boot-once-stale' else board.crumbs.RUNNING
-            self.registers.update({board.crumbs.RESET_WORDS['flag']:value,board.crumbs.MARKER:board.crumbs.MARKER_KEYED})
+        if variant in STALE_REQUESTS:
+            self.registers.update({board.crumbs.RESET_WORDS['flag']:STALE_REQUESTS[variant],
+                                   board.crumbs.MARKER:board.crumbs.MARKER_KEYED})
         if variant=='card-cold-record':
             # A cold power-on ran the card gate and boot0, which found no package and entered FEL.
             # WDT0 mode reads its reset value 0 at a power-on gate entry.
@@ -1464,10 +1464,10 @@ def boot_once_slot_cases(out):
 
 def transport_cases(out):
     for variant in ('normal','watchdog','no-return','host-error','dram-failure','rail-refusal','readback','partial-arm','journal-error','invalid-report','stuck-disarm','return-decoder',
-                    'card-watchdog-41','card-watchdog-b1','card-cold-record','card-boot-once-stale','card-running-stale','marker-stuck'):
+                    'card-watchdog-41','card-watchdog-b1','card-cold-record',*STALE_REQUESTS,'marker-stuck'):
         result,model,owner=lifecycle(out/variant,variant)
         expected={'normal':'returned','watchdog':'watchdog-reset','no-return':'no-return','card-watchdog-41':'watchdog-reset','card-watchdog-b1':'watchdog-reset',
-                  'card-cold-record':'returned','card-boot-once-stale':'returned','card-running-stale':'returned','marker-stuck':'refused-before-launch',
+                  'card-cold-record':'returned',**dict.fromkeys(STALE_REQUESTS,'returned'),'marker-stuck':'refused-before-launch',
                   'host-error':'host-error','dram-failure':'refused-before-launch','rail-refusal':'refused-before-launch',
                   'readback':'upload-fault','partial-arm':'host-error','journal-error':'host-error','invalid-report':'host-error','stuck-disarm':'host-error','return-decoder':'host-error'}[variant]
         assert result['outcome']==expected,(variant,result)
@@ -1503,10 +1503,10 @@ def transport_cases(out):
             assert back['reset_words']['flag']==0x0c024000|armed,(variant,back)
             assert back['before']==0 and back['mode_at_reset']==armed and back['gate']['mode']==armed and back['gate']['warm']
             assert result['dram_lost'] and model.registers[flag]==0
-        if variant in ('card-boot-once-stale','card-running-stale'):
+        if variant in STALE_REQUESTS:
             # First contact clears it before the run's reset, so that reset takes the warm path.
             first=result['power_epoch'][0]
-            assert first['words']['flag']==(board.crumbs.BOOT_ONCE if variant=='card-boot-once-stale' else board.crumbs.RUNNING) and first['gate'] is None and first['flag_after']==0,first
+            assert first['words']['flag']==STALE_REQUESTS[variant] and first['gate'] is None and first['flag_after']==0,first
             clear=next(i for i,c in enumerate(model.calls) if c[:3]==['writel',hex(flag),'0x0'])
             reset=next(i for i,c in enumerate(model.calls) if '0x16aa0041' in c)
             assert clear<reset

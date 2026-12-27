@@ -29,6 +29,28 @@ a733_card_fel_gate:
     cmp r1,r2
     moveq r8,#A733_CARD_FEL_RECORD_ONCE
     beq cold
+    /* Only a clean OS trial stop (LAST, status 6, target 7) in the same
+     * RTC power epoch can request a pending image. FAULT must be clear.
+     * Stage 2 binds the remaining RTC words to the card and generation. */
+    ldr r2,=A733_CARD_FEL_TRIAL_A
+    bic r3,r1,#(A733_CARD_FEL_TRIAL_A ^ A733_CARD_FEL_TRIAL_B)
+    cmp r3,r2
+    bne 1f
+    ldr r3,[r4]
+    uxth r3,r3
+    movw r2,#A733_CARD_FEL_MARKER_SET
+    cmp r3,r2
+    ldreq r3,[r0,#8]
+    cmpeq r3,#0
+    ldreq r3,[r0,#-4]
+    ldr r2,=0x01116007
+    cmpeq r3,r2
+    bne warm
+    tst r1,#(A733_CARD_FEL_TRIAL_A ^ A733_CARD_FEL_TRIAL_B)
+    moveq r8,#A733_CARD_FEL_RECORD_TRIAL_A
+    movne r8,#A733_CARD_FEL_RECORD_TRIAL_B
+    b cold
+1:
     /* A serving OS's running value: its hang reset boots the card again, as a
      * power-up does, with no ONCE flag; the cold record spends the value.
      * The boot-loop rate decides first (running). */
