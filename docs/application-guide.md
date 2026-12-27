@@ -846,8 +846,8 @@ inputs, settings, and radio firmware from its FAT32 data partition.
    `--firmware-for` and `--radio-profile` for a
    [radio-free build](os-image.md#choosing-device-support) (Wi-Fi builds
    without Bluetooth still need the shared firmware). Run
-   `tools/sunstone.py card init` to write Wi-Fi credentials, SSH keys, and
-   the board name.
+   [`tools/sunstone.py card init`](designs/board-setup.md#what-a-user-does)
+   to add an SSH public key and optionally a board name and Wi-Fi profile.
 3. **Boot the card.** On power-up, stage 2 loads the active slot and writes
    the boot contract with `boot_source = 1`. The OS mounts the FAT32
    partition, starts the application, and serves USB0 when admitted. See

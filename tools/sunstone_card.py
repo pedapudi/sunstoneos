@@ -36,11 +36,13 @@ def public_configuration(public_key_path, name=None):
 
 
 def configuration(profile, public_key_path, name=None):
+    files = public_configuration(public_key_path, name)
+    if profile is None:
+        return files
     wifi = importlib.import_module('wifi-credential')
     wifi.check_name(profile)
     if profile.endswith('.'):
         raise ValueError('A FAT filename cannot end with a dot.')
-    files = public_configuration(public_key_path, name)
     files['wifi/' + profile] = wifi.card_file(wifi.load(profile))
     return files
 
@@ -228,7 +230,7 @@ def add_parser(commands):
     sub = card.add_subparsers(required=True)
     setup = sub.add_parser('init', help='write configuration to a mounted data partition or FAT32 image')
     setup.add_argument('target', type=Path, help='mounted data partition directory or regular card image')
-    setup.add_argument('--wifi', required=True, metavar='NAME', help='stored Wi-Fi credential')
+    setup.add_argument('--wifi', metavar='NAME', help='add a saved Wi-Fi profile (default: leave profiles alone)')
     setup.add_argument('--key', required=True, type=Path, metavar='PUB', help='OpenSSH Ed25519 public key')
     setup.add_argument('--name', metavar='NAME', help='board DNS host label')
     setup.set_defaults(action=init)

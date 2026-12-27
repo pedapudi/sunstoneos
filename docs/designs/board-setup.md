@@ -11,8 +11,10 @@ SSH. [Card boot](card-boot.md) · [SSH](ssh.md)
 1. Install a bootable SunstoneOS image onto a microSD card following the
    [card installation procedure](../boot-slots.md#install-update-and-rollback).
 2. Provision the card on a Linux host by running
-   `tools/sunstone.py card init TARGET --wifi PROFILE --key ~/.ssh/id_ed25519.pub [--name NAME]`,
-   where `PROFILE` names a saved host Wi-Fi credential. Alternatively,
+   `tools/sunstone.py card init TARGET --key ~/.ssh/id_ed25519.pub [--name NAME] [--wifi PROFILE]`,
+   where `PROFILE` names a saved host Wi-Fi credential. Omit `--wifi` to
+   leave existing profiles and priorities unchanged. The board can still
+   join saved networks. To defer all setup until after boot,
    insert the card, power on the board, and configure it over
    [USB setup](#set-up-over-usb).
 3. Once Wi-Fi obtains an IPv4 address, run `tools/sunstone.py boards` to

@@ -41,7 +41,7 @@ def exercise(work):
     card.add_parser(command.add_subparsers(required=True))
 
     def initialize(target, *extra):
-        args = command.parse_args(['card', 'init', str(target), '--wifi', profile, '--key', str(pub), *extra])
+        args = command.parse_args(['card', 'init', str(target), '--key', str(pub), *extra])
         args.action(args)
 
     try:
@@ -51,15 +51,30 @@ def exercise(work):
     else:
         raise AssertionError('Invalid board name accepted')
     assert not list(mounted.iterdir())
+    try:
+        initialize(mounted, '--wifi', '')
+    except wifi.CredentialError:
+        pass
+    else:
+        raise AssertionError('Empty Wi-Fi profile accepted')
+    assert not list(mounted.iterdir())
     saved = public_line()
     ssh = mounted / 'sunstone' / 'ssh'
     ssh.mkdir(parents=True)
     (ssh / 'authorized_keys').write_bytes(saved.rstrip())
     (ssh / 'host_key').write_bytes(b'existing')
     initialize(mounted, '--name', 'lab-board')
-    initialize(mounted)
+    assert not list((mounted / 'sunstone' / 'wifi').iterdir())
     assert (mounted / 'sunstone' / 'name').read_bytes() == b'lab-board\n'
-    assert (mounted / 'sunstone' / 'wifi' / profile).read_bytes() == expected
+    assert (ssh / 'authorized_keys').read_bytes() == saved + line
+    initialize(mounted, '--wifi', profile)
+    network = mounted / 'sunstone' / 'wifi' / profile
+    assert network.read_bytes() == expected
+    # A later key-only setup must preserve the priority set by the board.
+    prioritized = expected[:-4] + struct.pack('<i', 7)
+    network.write_bytes(prioritized)
+    initialize(mounted)
+    assert network.read_bytes() == prioritized
     assert (ssh / 'authorized_keys').read_bytes() == saved + line
     assert (ssh / 'host_key').read_bytes() == b'existing'
     with patch.object(os, 'replace', side_effect=OSError('injected')):
@@ -69,8 +84,8 @@ def exercise(work):
             pass
         else:
             raise AssertionError('Expected failed publication')
-    assert list((mounted / 'sunstone' / 'wifi').iterdir()) == [mounted / 'sunstone' / 'wifi' / profile]
-    assert (mounted / 'sunstone' / 'wifi' / profile).read_bytes() == expected
+    assert list(network.parent.iterdir()) == [network]
+    assert network.read_bytes() == prioritized
     (ssh / 'authorized_keys').rename(ssh / 'old')
     (ssh / 'authorized_keys').symlink_to(pub)
     try:
@@ -104,7 +119,7 @@ def exercise(work):
         disk.seek((start + sectors) * 512 - 1)
         disk.write(b'\0')
     subprocess.run(['mkfs.fat', '-F32', '--offset', str(start), str(img)], check=True, stdout=subprocess.DEVNULL)
-    initialize(img, '--name', 'bench')
+    initialize(img, '--name', 'bench', '--wifi', profile)
     initialize(img)
     with img.open('rb') as disk:
         assert disk.read(512) == mbr
