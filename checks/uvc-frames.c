@@ -36,11 +36,11 @@ int ss_usb_camera_acquire(struct ss_usb_camera_frame *frame)
     if (acquired == 3) return is("disconnect") ? SS_USB_NO_DEVICE : 0;
     held = ++acquired;
     memcpy(slices, input, length);
-    static struct ss_usb_frame_slice parts[2];
-    parts[0] = (struct ss_usb_frame_slice){slices, 1};
-    parts[1] = (struct ss_usb_frame_slice){slices + 1, length - 1};
+    static struct sunstone_camera_span parts[2];
+    parts[0] = (struct sunstone_camera_span){slices, 1};
+    parts[1] = (struct sunstone_camera_span){slices + 1, length - 1};
     *frame = (struct ss_usb_camera_frame){
-        .token = held, .sequence = held, .slices = parts, .slice_count = 2, .bytes = length,
+        .token = held, .generation = 1, .sequence = held, .slices = parts, .slice_count = 2, .bytes = length,
         .width = 1920, .height = 1080, .format = SS_USB_FRAME_MJPEG, .max_bytes = CONTROL_JPEG_BYTES,
         .completed_us = now / COUNTER_PER_US, .no_slot_drops = 3
     };

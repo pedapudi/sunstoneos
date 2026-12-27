@@ -10,7 +10,7 @@ from harness import environment
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--out', '{output}']]
-CHECK_INPUTS = ['apps/os/services.c', 'apps/os/os-services.h', 'checks/resident-completion.c']
+CHECK_INPUTS = ['apps/os/services.c', 'apps/os/usb-service.c', 'apps/os/os-services.h', 'checks/resident-completion.c']
 
 
 def build(output):
@@ -18,6 +18,7 @@ def build(output):
                    'SUNSTONE_A733_OS=1', 'SUNSTONE_A733_FAULT_PAGE=1',
                    'SERVICES_SOURCE="%s"' % (ROOT / 'apps/os/services.c')]
     return host_rtos.build(output, ['checks/resident-completion.c', 'runtime/deadline.c', 'apps/os/sd_owner.c',
+                                    'apps/os/usb-service.c',
                                     'apps/os/quiesce.c', 'drivers/storage/a733_storage_fence.c',
                                     'drivers/storage/a733_storage_bounds.c', 'drivers/storage/storage_digest.c'],
                            'production', defines=definitions,

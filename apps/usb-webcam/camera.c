@@ -73,7 +73,7 @@ static int gather(const struct ss_usb_camera_frame *frame, uint8_t *destination)
     }
     /* Keep the first JPEG. The USB service checks slice lengths before
      * publication, so later frames need only a marker check across slices. */
-    const struct ss_usb_frame_slice *s = frame->slices;
+    const struct sunstone_camera_span *s = frame->slices;
     if (frame->bytes > CONTROL_JPEG_BYTES || !s || !frame->slice_count || !s->data || !s->bytes ||
         s->data[0] != 0xff) return 0;
     if (s->bytes > 1) return s->data[1] == 0xd8;

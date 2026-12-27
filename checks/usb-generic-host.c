@@ -823,6 +823,25 @@ int main(int argc,char **argv)
             for(unsigned k=0;k<20000&&!frame_sent&&!n.failed;++k){poll();camera_poll();}
             assert(!n.failed&&!usb_failures&&ss_usb_camera_acquire(&frame)==1);
             assert(frame.width==320&&frame.height==240&&frame.bytes==153600);
+            assert(frame.generation&&frame.generation==camera_lease[0].frame->generation);
+            assert(frame.slices==camera_lease[0].frame->slice&&frame.sequence==1);
+            if(!bandwidth_case){
+                /* Unplug with the first frame held, then reuse its slot on reconnect. */
+                const uint64_t token=frame.token,generation=frame.generation;
+                registers[0x440/4]=(1u<<17);event(34,UINT64_C(1)<<24,1,0,0,0);
+                for(unsigned k=0;k<10000&&!removals&&!n.failed;++k){poll();camera_poll();}
+                assert(removals==1&&ss_usb_camera_acquire(&frame)==-1&&frame.slices[0].data[0]==3);
+                assert(ss_usb_camera_release(token)==1);os_usb_service_dispatch();
+                for(unsigned k=0;k<10000&&(n.core.devices[0].slot||n.core.announced||n.core.detaching);++k)assert(poll()>=0);
+                assert(!n.core.devices[0].slot&&!n.core.announced&&!n.core.detaching);
+                frame_sent=payload_bytes=0;
+                memset(seen_iso,0,sizeof seen_iso);
+                registers[0x440/4]=1|(1u<<17);event(34,UINT64_C(1)<<24,1,0,0,0);
+                for(unsigned k=0;k<20000&&!frame_sent&&!n.failed;++k){poll();camera_poll();}
+                assert(!n.failed&&!usb_failures&&ss_usb_camera_acquire(&frame)==1);
+                assert(frame.generation>generation&&frame.sequence==1&&frame.slices==camera_lease[0].frame->slice);
+                assert(ss_usb_camera_release(token)==-1&&frame.slices[0].data[0]==3);
+            }
             assert(ss_usb_camera_release(frame.token)==1);os_usb_service_dispatch();assert(!usb_failures);
             os_usb_service_camera_catalog(NULL);assert(ss_usb_camera_acquire(&frame)==-1);
             if(bandwidth_case)assert(n.core.devices[0].endpoint_count==3&&n.core.isoch.endpoint==2);

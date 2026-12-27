@@ -12,6 +12,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "sunstone_npu_queue.h"
+#include "sunstone_camera.h"
 #include "sunstone_cpu_topology.h"
 #include "sunstone_cpu_observation.h"
 #include "sunstone_storage.h"
@@ -650,11 +651,12 @@ static inline int ss_usb_serial_follow(const struct ss_usb_serial_identity *sele
     }
     return r;
 }
-struct ss_usb_frame_slice { const uint8_t *data; size_t bytes; };
 enum { SS_USB_FRAME_MJPEG = 1, SS_USB_FRAME_YUYV = 2 };
 struct ss_usb_camera_frame {
-    uint64_t token, sequence;
-    const struct ss_usb_frame_slice *slices;
+    /* sequence restarts with each stream. generation changes on restart.
+     * Release only by token. Slices stay valid through detach until release. */
+    uint64_t token, generation, sequence;
+    const struct sunstone_camera_span *slices;
     size_t slice_count, bytes;
     /* max_bytes: the stream's negotiated dwMaxVideoFrameSize, the most one frame of this mode can hold. */
     uint32_t width, height, format, max_bytes;

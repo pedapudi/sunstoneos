@@ -14,6 +14,8 @@
 #include "sd-file-region.h"
 #include "storage.h"
 #include "sunstone_storage.h"
+#include "sunstone_usb_service.h"
+#include "owner-memory.h"
 #include "a733_storage_fence.h"
 #include "a733_storage_bounds.h"
 static uint64_t ticks=12000000;
@@ -37,9 +39,24 @@ const struct os_task_row os_task_rows[OS_TASKS]={
 unsigned os_gpu_queue_state(void){return 0;}
 /* The supervisor's pass at the instant an open reads the clock for its services' first report. */
 int board_resident_renew(void *,uint64_t);
-static int supervise_in_open;
+static int supervise_in_open,race_open;
+static unsigned counter_reads;
+static void open_usb(void *unused)
+{
+    assert(os_service_open(OS_SERVICE_USB_HOST)==0);
+    assert(os_services_healthy(host_time_us())==1);
+}
+int os_memory_held_acquire(uint64_t bytes,unsigned access,void **base)
+{
+    static struct { struct ss_input_event event; uint8_t instance; } input;
+    assert(bytes==sizeof(input.event)+1&&access==SS_MEMORY_READ);
+    *base=&input;
+    return SS_MEMORY_OK;
+}
 static uint64_t open_counter(void)
 {
+    ++counter_reads;
+    if(race_open){race_open=0;host_run_now(open_usb,NULL);}
     if(supervise_in_open){supervise_in_open=0;assert(board_resident_renew(&ticks,0)==1);}
     return host_counter();
 }
@@ -206,6 +223,17 @@ static void task(void *argument)
         /* A fault reported while the owner brings the service up is final. */
         os_service_absent(OS_SERVICE_RADIO);os_service_ready(OS_SERVICE_RADIO);
         assert(os_service_failed(OS_SERVICE_RADIO)&&os_service_open(OS_SERVICE_RADIO)==-1);
+
+        /* Interrupt the first open at its counter read with a second opener. */
+        os_service_owner(OS_SERVICE_USB_HOST,xTaskGetCurrentTaskHandle());
+        race_open=1;
+        assert(ss_input_open(1)==1&&!race_open&&ulTaskNotifyTake(pdTRUE,0)==1);
+        os_service_ready(OS_SERVICE_USB_HOST);
+        os_usb_service_connected(OS_USB_KEYBOARD);
+        struct ss_input_event key={.attachment=1,.kind=SS_INPUT_KEY,.usage=4,.value=1},event;
+        assert(os_usb_service_input(0,&key)==1);
+        const unsigned before=counter_reads;
+        assert(ss_input_event(&event)==1&&event.usage==4&&counter_reads==before);
         return;
     }
     if(mode==7){ /* The radio's tasks wait for the volume: a mount slower than their window does not stop the renewal. */

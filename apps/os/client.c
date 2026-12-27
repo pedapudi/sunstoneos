@@ -279,7 +279,6 @@ static uint64_t camera_token;
 static struct camera_lease {
     const struct sunstone_uvc_frame *frame;
     uint64_t token,generation,sequence;
-    struct ss_usb_frame_slice slice[SUNSTONE_UVC_SLICES];
 } *camera_lease;
 static void camera_poll(void)
 {
@@ -337,8 +336,8 @@ static void camera_poll(void)
         if(sunstone_uvc_camera_view(frame,mode,lease->token,&shared)!=1){
             os_usb_camera_native_release(lease->token);usb_fail();return;
         }
-        for(size_t i=0;i<shared.span_count;++i)lease->slice[i]=(struct ss_usb_frame_slice){shared.spans[i].data,shared.spans[i].bytes};
-        struct ss_usb_camera_frame view={.token=lease->token,.sequence=shared.sequence,.slices=lease->slice,
+        struct ss_usb_camera_frame view={.token=shared.token,.generation=lease->generation,
+            .sequence=shared.sequence,.slices=shared.spans,
             .completed_us=shared.completed_us,.no_slot_drops=shared.dropped,
             .slice_count=shared.span_count,.bytes=shared.bytes[0],.width=camera_mode.width,.height=camera_mode.height,
             .format=camera_mode.format==SUNSTONE_CAMERA_YUYV?SS_USB_FRAME_YUYV:SS_USB_FRAME_MJPEG,

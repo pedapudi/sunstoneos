@@ -39,8 +39,8 @@ int main(void) {
   assert(f->completed_us == 1 && !f->no_slot_drops);
   sunstone_uvc_disconnect(&s);
   assert(!releases);
-  assert(!sunstone_uvc_release(&s, f) && releases == 2);
-  assert(sunstone_uvc_release(&s, f) < 0);
+  assert(!sunstone_uvc_release_ticket(&s, f, f->generation, f->sequence) && releases == 2);
+  assert(sunstone_uvc_release_ticket(&s, f, f->generation, f->sequence) < 0);
   assert(sunstone_uvc_payload(&s, 7, first, sizeof(first), first, 0) < 0 &&
          releases == 3);
   assert(sunstone_uvc_init(&s, &ops, 8, 3, storage, 8) == 0);
@@ -55,7 +55,7 @@ int main(void) {
   assert(!sunstone_uvc_payload(&s, 8, fresh, 3, fresh, 0));
   f = sunstone_uvc_acquire(&s);
   assert(f && f->bytes == 1 && f->slice[0].data[0] == 42);
-  assert(!sunstone_uvc_release(&s, f));
+  assert(!sunstone_uvc_release_ticket(&s, f, f->generation, f->sequence));
   assert(sunstone_uvc_init(&s, &ops, 9, 16, storage, 8) == 0);
   uint8_t complete[8][3];
   const struct sunstone_uvc_frame *held[8];
@@ -72,15 +72,15 @@ int main(void) {
   /* More payloads for the same rejected frame do not count as more drops. */
   assert(sunstone_uvc_payload(&s, 9, fresh, 3, fresh, 0) < 0);
   assert(s.no_slot_drops == 1 && !held[7]->no_slot_drops);
-  assert(!sunstone_uvc_release(&s, held[0]));
+  assert(!sunstone_uvc_release_ticket(&s, held[0], held[0]->generation, held[0]->sequence));
   assert(!sunstone_uvc_payload(&s, 9, complete[1], 3, complete[1], 0));
   f = sunstone_uvc_acquire(&s);
   assert(f && f->no_slot_drops == 1 && f->completed_us == held[7]->completed_us + 1);
-  assert(!sunstone_uvc_release(&s, f));
+  assert(!sunstone_uvc_release_ticket(&s, f, f->generation, f->sequence));
   sunstone_uvc_disconnect(&s);
   for (unsigned i = 1; i < 8; i++) {
     assert(held[i]->slice[0].data[0] == i);
-    assert(!sunstone_uvc_release(&s, held[i]));
+    assert(!sunstone_uvc_release_ticket(&s, held[i], held[i]->generation, held[i]->sequence));
   }
   struct sunstone_uvc_negotiation negotiation;
   c.version = 0x110;

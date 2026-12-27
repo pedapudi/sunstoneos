@@ -39,9 +39,11 @@ struct sunstone_uvc_catalog {
 };
 struct sunstone_uvc_frame {
   struct sunstone_camera_span slice[SUNSTONE_UVC_SLICES];
+  /* Only slice[] is borrowed. The USB owner returns each transfer lease. */
+  void *lease[SUNSTONE_UVC_SLICES];
   size_t bytes;
   unsigned slices;
-  uint64_t sequence, generation, ticket, completed_us, no_slot_drops;
+  uint64_t sequence, generation, completed_us, no_slot_drops;
   uint8_t state;
 };
 /* All calls run on the USB owner task. Control returns actual length or <0.
@@ -75,8 +77,6 @@ int sunstone_uvc_init(struct sunstone_uvc *, const struct sunstone_uvc_ops *,
 int sunstone_uvc_payload(struct sunstone_uvc *, uint64_t, const void *, size_t,
                          void *, int);
 struct sunstone_uvc_frame *sunstone_uvc_acquire(struct sunstone_uvc *);
-int sunstone_uvc_release(struct sunstone_uvc *,
-                         const struct sunstone_uvc_frame *);
 int sunstone_uvc_release_ticket(struct sunstone_uvc *,
                                 const struct sunstone_uvc_frame *, uint64_t,
                                 uint64_t);

@@ -130,7 +130,7 @@ static int select_alternate(const struct sunstone_uvc_alt *alt) {
 }
 static void clear(struct sunstone_uvc *s, struct sunstone_uvc_frame *f) {
   for (unsigned i = 0; i < f->slices; i++)
-    s->ops.release(s->ops.context, f->slice[i].lease);
+    s->ops.release(s->ops.context, f->lease[i]);
   memset(f, 0, sizeof(*f));
 }
 int sunstone_uvc_init(struct sunstone_uvc *s, const struct sunstone_uvc_ops *o,
@@ -206,7 +206,8 @@ static int payload_body(struct sunstone_uvc *s,
     return -4;
   }
   if (bytes) {
-    f->slice[f->slices++] = (struct sunstone_camera_span){data, bytes, lease};
+    f->slice[f->slices] = (struct sunstone_camera_span){data, bytes};
+    f->lease[f->slices++] = lease;
     f->bytes += bytes;
   } else
     s->ops.release(s->ops.context, lease);
@@ -294,15 +295,6 @@ struct sunstone_uvc_frame *sunstone_uvc_acquire(struct sunstone_uvc *s) {
     best->state = 2;
   return best;
 }
-int sunstone_uvc_release(struct sunstone_uvc *s,
-                         const struct sunstone_uvc_frame *frame) {
-  for (unsigned i = 0; i < s->frames; i++)
-    if (frame == &s->frame[i] && frame->state == 2) {
-      clear(s, &s->frame[i]);
-      return 0;
-    }
-  return -1;
-}
 void sunstone_uvc_disconnect(struct sunstone_uvc *s) {
   s->connected = 0;
   for (unsigned i = 0; i < s->frames; i++)
@@ -314,9 +306,11 @@ int sunstone_uvc_release_ticket(struct sunstone_uvc *s,
                                 const struct sunstone_uvc_frame *f,
                                 uint64_t generation, uint64_t sequence) {
   for (unsigned i = 0; i < s->frames; i++)
-    if (f == &s->frame[i] && f->generation == generation &&
-        f->sequence == sequence)
-      return sunstone_uvc_release(s, f);
+    if (f == &s->frame[i] && f->state == 2 && f->generation == generation &&
+        f->sequence == sequence) {
+      clear(s, &s->frame[i]);
+      return 0;
+    }
   return -1;
 }
 
