@@ -19,13 +19,17 @@ import shlex
 import shutil
 import signal
 import subprocess
+import sys
 import threading
 import time
 from elftools.elf.elffile import ELFFile
-import harness
+import guest_run
 import result_cache
-from harness import CACHE, environment
 
+if not __debug__:
+    raise SystemExit('checks require assertions')
+
+CACHE = Path(os.environ.get('SUNSTONE_CACHE', Path.home() / '.cache/sunstoneos'))
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [
     ['--build-dir', '{build:scheduler-control-models}', '--output', '{output}', '--positive', '--perturb',
@@ -90,8 +94,8 @@ def emulator_key(qemu, env):
         if 'not found' in dependencies:
             return None
         libraries = sorted(set(re.findall(r'^\s*(?:\S+ => )?(/.*?) \(', dependencies, re.M)))
-        return result_cache.key(*(result_cache.file_digest(path) for path in
-                                  [qemu, *libraries, __file__, harness.__file__, result_cache.__file__]))
+        return result_cache.checker(qemu, *libraries, __file__, guest_run.__file__, result_cache.__file__,
+                                    extra=(sys.version, str(QEMU_KILL_SECONDS)))
     except (OSError, subprocess.CalledProcessError):
         return None
 
@@ -119,7 +123,7 @@ def main():
         parser.error('each --case needs a distinct output directory, specify each name once')
     build, output = args.build_dir.resolve(), args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    env = dict(environment(), TMPDIR=str(output))
+    env = dict(os.environ, TMPDIR=str(output))
     qemu = args.qemu.resolve()
     runtime_key = emulator_key(qemu, env) if args.result_cache else None
     elf_digest = cache(result_cache.file_digest)
@@ -175,7 +179,7 @@ def main():
                 status, log = prior['status'], prior['log']
                 if passing(status, log):
                     log_path.write_text(log)
-                    harness.save(directory / 'result-cache.json', {'key': identity})
+                    (directory / 'result-cache.json').write_text(json.dumps({'key': identity}, indent=2) + '\n')
                     return status, log
         command[command.index('loader,file=<image>,cpu-num=0')] = f'loader,file={image},cpu-num=0'
         if plugin:
@@ -198,8 +202,8 @@ def main():
                 raise subprocess.TimeoutExpired(command, QEMU_KILL_SECONDS)
             return process, stdout, stderr
 
-        # A guest that fails in its boot stage is run again (checks/harness.py, until_booted).
-        process, stdout, stderr = harness.until_booted(launch, lambda result: result[1] + result[2])
+        # A guest that fails in its boot stage is run again (checks/guest_run.py, until_booted).
+        process, stdout, stderr = guest_run.until_booted(launch, lambda result: result[1] + result[2])
         log = stdout + stderr
         status = process.returncode
         log_path.write_text(log)
@@ -334,7 +338,7 @@ def main():
             try:
                 status, log = execute(build / (model + '.elf'), directory, 8, (PERTURB_SITES[site], turns),
                                       passing=passing)
-            except harness.Inconclusive:
+            except guest_run.Inconclusive:
                 raise                                   # a kill twice, or a boot-stage failure: the host, not the model
             except AssertionError:
                 return point, 'QEMU timed out'

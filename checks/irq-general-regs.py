@@ -77,8 +77,11 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'checks'))
-import harness  # noqa: E402,F401  Refuses to run with assertions disabled.
+import elf_segments  # noqa: E402
 import result_cache  # noqa: E402
+
+if not __debug__:
+    raise SystemExit('checks require assertions')
 
 # The gate builds whose configuration sets SUNSTONE_IRQ_FP_UNSAVED; main refuses a GATE_RUNS that walks a different set.
 GATE_RUNS = [[
@@ -676,7 +679,7 @@ def relocation_image(build, target, original, scratch):
         table = elf.get_section_by_name('.symtab')
         if not table or not table.get_symbol_by_name(APPLICATION):
             return original
-        loaded = harness.load_segments(elf)
+        loaded = elf_segments.load_segments(elf)
     audited = scratch / original.name
     link = build / 'CMakeFiles' / (target + '.dir') / 'link.txt'
     words = [w if not w.startswith('-Wl,-Map,') else '-Wl,-Map,' + str(scratch / 'image.map')
@@ -684,7 +687,7 @@ def relocation_image(build, target, original, scratch):
     words[words.index('-o') + 1] = str(audited)
     subprocess.run([*words, '-Wl,--emit-relocs'], cwd=build, check=True)
     with audited.open('rb') as stream:
-        assert harness.load_segments(ELFFile(stream)) == loaded, 'Relinking changed the load segments of %s' % original
+        assert elf_segments.load_segments(ELFFile(stream)) == loaded, 'Relinking changed the load segments of %s' % original
     return audited
 
 
@@ -783,10 +786,10 @@ def checker_identity():
     import capstone
     import elftools
 
-    files = [Path(__file__), Path(harness.__file__), Path(result_cache.__file__), Path(capstone._cs._name)]
+    files = [Path(__file__), Path(elf_segments.__file__), Path(result_cache.__file__), Path(capstone._cs._name)]
     for module in (capstone, elftools):
         files.extend(sorted(Path(module.__file__).parent.rglob('*.py')))
-    return result_cache.key(sys.version, *(result_cache.file_digest(path) for path in files))
+    return result_cache.checker(*files, extra=(sys.version,))
 
 
 def compile_entries(commands):

@@ -12,8 +12,8 @@ Cases, with a fake guest that prints the logs of real runs:
   application-text  "FAIL boot-timeout" inside a line of application output is not a boot-stage failure;
   kill-then-pass    a run the wall-clock bound kills (a loaded host) is run once more and the second run is the result;
   hang-guard        a threaded host model whose own wall-clock guard fires exits 75: it is run once more, and twice is inconclusive;
-  kill-always       a guest that hangs is killed twice and is inconclusive (harness.KillInconclusive), never a pass, and the process exits
-                    with harness.INCONCLUSIVE_EXIT, which the gate reports as INCONCLUSIVE and not as FAIL;
+  kill-always       a guest that hangs is killed twice and is inconclusive (guest_run.KillInconclusive), never a pass, and the process exits
+                    with guest_run.INCONCLUSIVE_EXIT, which the gate reports as INCONCLUSIVE and not as FAIL;
   platforms         each boot-wait platform prints the marker for its three waits and no longer asserts on the counter;
   sites             every check and tool that runs a QEMU guest with more than one core runs it through the harness (device-memory-capacity
                     runs images that boot from the ROM, which has no boot wait).
@@ -28,6 +28,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import guest_run
 import harness  # noqa: E402  (enforces assertions before any decision)
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -77,9 +78,9 @@ def main():
 
         try:
             run(directory, BOOT)
-        except harness.BootInconclusive as error:
+        except guest_run.BootInconclusive as error:
             assert isinstance(error, AssertionError) and 'inconclusive' in str(error) and 'secondary-cpus-online' in str(error), str(error)
-            assert (directory / 'attempts').read_text() == str(harness.BOOT_ATTEMPTS)
+            assert (directory / 'attempts').read_text() == str(guest_run.BOOT_ATTEMPTS)
         else:
             raise AssertionError('boot-always: a guest that never boots was not reported inconclusive')
         print('PASS a guest that fails in boot every time is inconclusive, naming the wait')
@@ -95,9 +96,9 @@ def main():
 
         try:
             run(directory, 'HANG', timeout=2)
-        except harness.KillInconclusive as error:
-            assert isinstance(error, harness.Inconclusive) and isinstance(error, AssertionError) and 'wall-clock bound' in str(error) and 'stopped the run' in str(error), str(error)
-            assert (directory / 'attempts').read_text() == str(harness.KILL_ATTEMPTS)
+        except guest_run.KillInconclusive as error:
+            assert isinstance(error, guest_run.Inconclusive) and isinstance(error, AssertionError) and 'wall-clock bound' in str(error) and 'stopped the run' in str(error), str(error)
+            assert (directory / 'attempts').read_text() == str(guest_run.KILL_ATTEMPTS)
         else:
             raise AssertionError('kill-always: a guest that hangs was not reported inconclusive')
         # a threaded model's own hang guard: it exits with the inconclusive status, which is run again and then inconclusive
@@ -105,21 +106,21 @@ def main():
         assert attempts == 2 and done.returncode == 0 and 'PASS model' in done.stdout, ('guard-then-pass', attempts, done)
         try:
             run(directory, 'INCONCLUSIVE: no thread progressed\n')
-        except harness.KillInconclusive as error:
-            assert 'its own hang guard' in str(error) and (directory / 'attempts').read_text() == str(harness.KILL_ATTEMPTS), str(error)
+        except guest_run.KillInconclusive as error:
+            assert 'its own hang guard' in str(error) and (directory / 'attempts').read_text() == str(guest_run.KILL_ATTEMPTS), str(error)
         else:
             raise AssertionError('guard-always: a model that stops on its hang guard in every attempt was not reported inconclusive')
         # the exit status the gate reads: a check that does not catch the exception ends with INCONCLUSIVE_EXIT
-        ended = subprocess.run([sys.executable, '-c', 'import sys; sys.path.insert(0, %r); import harness; raise harness.KillInconclusive("x")'
+        ended = subprocess.run([sys.executable, '-c', 'import sys; sys.path.insert(0, %r); import guest_run; raise guest_run.KillInconclusive("x")'
                                 % str(Path(__file__).resolve().parent)], capture_output=True, text=True)
-        assert ended.returncode == harness.INCONCLUSIVE_EXIT == 75 and 'INCONCLUSIVE: x' in ended.stderr, ended
+        assert ended.returncode == guest_run.INCONCLUSIVE_EXIT == 75 and 'INCONCLUSIVE: x' in ended.stderr, ended
         failed = subprocess.run([sys.executable, '-c', 'import sys; sys.path.insert(0, %r); import harness; assert False, "model"'
                                  % str(Path(__file__).resolve().parent)], capture_output=True, text=True)
         assert failed.returncode == 1 and 'AssertionError' in failed.stderr, failed
         print('PASS a guest that hangs is inconclusive, exits with the inconclusive status, and a failed assertion still exits 1')
 
-        assert harness.boot_stage_failure('output FAIL boot-timeout primary-init-flag\nPASS\n') is None
-        assert harness.boot_stage_failure('x\nFAIL boot-timeout register-clear\n') == 'register-clear'
+        assert guest_run.boot_stage_failure('output FAIL boot-timeout primary-init-flag\nPASS\n') is None
+        assert guest_run.boot_stage_failure('x\nFAIL boot-timeout register-clear\n') == 'register-clear'
         print('PASS application text that mentions the marker is not a boot-stage failure')
 
     for platform, waits in (

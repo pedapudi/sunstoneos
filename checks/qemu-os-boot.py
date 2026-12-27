@@ -506,7 +506,7 @@ def boot(elf, contract, volume, scenario_bytes, log, timeout=60, memory=MEMORY, 
                '-cpu', 'cortex-a76', '-smp', '8', '-m', memory, '-nographic', '-monitor', 'none',
                '-semihosting-config', 'enable=on,target=native', *BOUNDED_TURNS, '-kernel', elf, *loaders]
     start = time.monotonic()
-    done = harness.run_qemu([str(c) for c in command], timeout)      # a kill twice is inconclusive (harness.KillInconclusive)
+    done = harness.run_qemu([str(c) for c in command], timeout)      # a second timeout is inconclusive
     output, status = done.stdout + done.stderr, done.returncode
     seconds = time.monotonic() - start
     Path(log).write_text(output)

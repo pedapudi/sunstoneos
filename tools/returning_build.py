@@ -419,6 +419,7 @@ class ReturningPlatform:
             if source.exists():
                 shutil.copy2(source, self.evidence / name)
         shutil.copy2(ROOT / 'checks/harness.py', self.evidence / 'layout-helper.py')
+        shutil.copy2(ROOT / 'checks/elf_segments.py', self.evidence)
 
 
 def platform_arguments(parser):
