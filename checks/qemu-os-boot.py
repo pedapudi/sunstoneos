@@ -988,15 +988,13 @@ def main():
               'tasks result tag %#x created %d ran %d, again %d ran %d, lowest stacks %#x %#x, init task ran %d' %
               (tag, created, ran, again, ran_again, lowest, lowest_again, init))
     # A stop needs nothing from the application (apps/os/application.c application_quiesce_step): an OS task's calls
-    # suspend an application blocked in OS calls and a task that waits for ever holding a mutex of its own, leave a task
-    # that holds an OS mutex running until it releases it,
-    # then suspend that task too while it spins (checks/qemu-os/tasks-main.c mode 2).
+    # return while a remote core masks its suspend interrupt. OS lock holders run until they release their locks.
     c = run_case('stop-suspends-application-without-cooperation', tasks_elf, scenario(usb_ready_ms=usb_delay_ms),
                  heap_input(2), '4G')
     c.clean()
-    tag, calls, first, held_ran, states, free, still, _ = struct.unpack('<8Q', bytes.fromhex(c.finished['result']))
+    tag, calls, first, held_ran, states, free, still, pending = struct.unpack('<8Q', bytes.fromhex(c.finished['result']))
     c.require(tag == 0x5441534b53204f4b, 'stop result: %d calls, first count %d, holder ran holding %d, suspended %#x, '
-              'mutex free %d, spin stopped %d' % (calls, first, held_ran, states, free, still))
+              'mutex free %d, spin stopped %d, frame pending %d' % (calls, first, held_ran, states, free, still, pending))
     # The virtual board gives core 0 its turn while cores 2 to 5 spin (BOUNDED_TURNS; checks/qemu-os/tasks-main.c mode 3):
     # a one-tick sleep on core 0 takes the rest of the tick and the rounds of turns in which its alarm fires and it runs.
     # The longest is the same on every run of one image (60 of 60) and moves with the image's layout, which sets the

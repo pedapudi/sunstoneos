@@ -4616,26 +4616,32 @@ unsigned os_space_stop_application(void)
     for (unsigned b = 0; b < SS_OWNER_SLOTS; ++b) {
         uintptr_t handle = atomic_load_explicit(&ssKernelRegistry.descriptor[b].key, memory_order_acquire);
         if (!handle || handle == UINTPTR_MAX) continue;
-        bool application = false, stopped = false, dead = false;
-        unsigned mutexes = 0;
         UBaseType_t irq = portSET_INTERRUPT_MASK();
         struct ss_kernel_pin pin;
         if (ssKernelHandlePin((TaskHandle_t)handle, &pin)) {
-            application = ((TCB_t *)handle)->pxTaskTag != NULL;
+            struct ssKernelTask *s = &ssKernelTasks[pin.slot];
             unsigned flags = ss_control_suspension(&ssKernelControl, pin.slot);
-            unsigned state = atomic_load_explicit(&ssKernelTasks[pin.slot].execution, memory_order_acquire);
-            dead = state == SS_K_DEAD;
-            stopped = (flags & (SS_CONTROL_SUSPENDED | SS_CONTROL_OFFCPU)) == SS_CONTROL_SUSPENDED &&
+            unsigned state = atomic_load_explicit(&s->execution, memory_order_acquire);
+            bool stopped = (flags & (SS_CONTROL_SUSPENDED | SS_CONTROL_OFFCPU)) == SS_CONTROL_SUSPENDED &&
                 state == SS_K_SUSPENDED;
-            mutexes = atomic_load_explicit(&ssKernelTasks[pin.slot].mutexes, memory_order_acquire) +
-                atomic_load_explicit(&ssKernelTasks[pin.slot].os_locks, memory_order_acquire);
+            unsigned mutexes = atomic_load_explicit(&s->mutexes, memory_order_acquire) +
+                atomic_load_explicit(&s->os_locks, memory_order_acquire);
+            if (((TCB_t *)handle)->pxTaskTag && state != SS_K_DEAD && (!stopped || mutexes)) {
+                ++pending;
+                /* Keep this incarnation pinned through publication. As in
+                 * ssKernelCommand, resume must reach a self-suspended destructor
+                 * even while a deletion is deferred. */
+                if (stopped) (void)ss_control_resume_isr(&ssKernelControl, pin.slot);
+                else if (!mutexes && !(flags & SS_CONTROL_SUSPENDED)) {
+                    /* A stalled owner can hold the FIFO or owe a saved frame.
+                     * Neither can delay the supervisor's next deadline check. */
+                    struct ssKernelMutation request = { .command = SS_K_SUSPEND, .slot = pin.slot };
+                    (void)ss_control_try_publish(&ssKernelControl, pin.slot, ssKernelMutate, &request);
+                }
+            }
             ss_kernel_handle_put(&pin);
         }
         portCLEAR_INTERRUPT_MASK(irq);
-        if (!application || dead || (stopped && !mutexes)) continue;
-        if (stopped) vTaskResume((TaskHandle_t)handle);
-        else if (!mutexes) vTaskSuspend((TaskHandle_t)handle);
-        ++pending;
     }
     return pending;
 }

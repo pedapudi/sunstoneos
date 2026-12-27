@@ -36,7 +36,14 @@ __attribute__((noinline)) static _Noreturn void fail(unsigned detail)
 {board_fail_at(SUNSTONE_CRUMB_FAIL_RETURN|SUNSTONE_CRUMB_FAIL_CPU_RETURN<<12|(detail&0xfff),0,__builtin_return_address(0));platform_exit(detail);}
 uint64_t os_stop_deadline_us(void){return atomic_load_explicit(&stop_deadline,memory_order_acquire);}
 static uint64_t return_lock_deadline(void *unused)
-{(void)unused;return os_stop_deadline_us();}
+{
+    (void)unused;
+    /* Device owners obey their class deadline. The supervisor must still
+     * renew while recording overruns and parking cores. Its watchdog accesses
+     * keep their own 100 ms bound and take the same register mutex. */
+    const uint64_t deadline=os_stop_deadline_us();
+    return deadline&&xTaskGetCurrentTaskHandle()==board.handles[BOARD_SLOT_SUPERVISOR]?0:deadline;
+}
 static int return_pin_now(void *context,uint64_t *now)
 {
     struct a733_native_usb *p=context;
@@ -266,8 +273,8 @@ int os_stop_supervise(void *supervisor)
     os_quiesce_exclude(1u<<OS_QUIESCE_USB0);
     const unsigned ceiling=halt?OS_QUIESCE_CLOCK:OS_QUIESCE_PMIC;
     for(;;){
-        /* A class's deadline is published before its owners are asked to stop: they read it at once. Past the last
-         * class it bounds the reply and the cores' parking. */
+        /* Publish the device deadline before requesting a stop. The reply and
+         * core parking have separate timers after the last class. */
         if(!class_since){
             class_since=now;
             class_bound=class_at<=ceiling?os_quiesce_class_bound((enum os_quiesce_order)class_at,OS_FAILURE_RETURN_US):

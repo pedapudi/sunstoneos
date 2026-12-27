@@ -14,9 +14,9 @@
  *           ss_wait_until in 1 ms turns, one application task waits in ss_wait_until with no deadline, and one takes a
  *           kernel mutex and spins until told to release it, then spins forever. The OS task's calls must suspend the
  *           waiting tasks, leave the mutex holder running while it holds the mutex, suspend it once it released the
- *           mutex and stopped spinning, and leave the mutex free. The OS task then resumes the main task alone, which
- *           finishes with {tag, calls until none was left, the first call's count, holder ran while holding, main,
- *           waiter and holder suspended (one bit each), mutex free, holder's spin stopped}.
+ *           mutex and stopped spinning, and leave the mutex free. Another task masks interrupts until only its
+ *           saved frame remains pending. The OS task then resumes the main task alone, which
+ *           reports how many passes ran, which tasks suspended and whether both lock holders made progress.
  *   mode 3: the service core's turn while the application's cores are busy: the main task (core 2) and tasks on cores 3
  *           to 5 spin while an OS task on core 0 sleeps one tick TURNS times. The main task finishes with {tag, sleeps,
  *           the longest from call to return in microseconds}. */
@@ -112,7 +112,7 @@ TaskHandle_t os_task_create_static(const void *space, TaskFunction_t entry, cons
     void *arg, UBaseType_t priority, StackType_t *stack, StaticTask_t *tcb);
 static StaticSemaphore_t lock_storage;
 static SemaphoreHandle_t lock;
-static atomic_uint holding, counting, owning, release_lock, verdict_ready;
+static atomic_uint holding, counting, owning, release_lock, release_irq, verdict_ready;
 static atomic_uint_fast64_t spun, counted_spun;
 static TaskHandle_t main_handle, waiter_handle, holder_handle, counted_handle, own_handle;
 static StaticTask_t checker_state;
@@ -142,12 +142,14 @@ static void counted(void *unused)
     (void)unused;
     os_space_lock_count(1);
     atomic_store(&counting, 1);
+    vTaskSuspend(NULL);   /* The supervisor must resume a task caught holding a counted lock. */
     while (!atomic_load(&release_lock)) atomic_fetch_add(&counted_spun, 1);
     os_space_lock_count(-1);
     for (;;) atomic_fetch_add(&counted_spun, 1);
 }
 
-/* Holds a mutex of its own, which is no OS lock, and waits for a task that the stop has suspended. */
+/* A private application mutex permits suspension. Delay the owner interrupt
+ * until the checker has observed the outstanding suspension. */
 static void own(void *unused)
 {
     (void)unused;
@@ -155,7 +157,10 @@ static void own(void *unused)
     const SemaphoreHandle_t mine = xSemaphoreCreateMutexStatic(&storage);
     if (!mine || xSemaphoreTake(mine, 0) != pdTRUE || xSemaphoreGive(mine) != pdTRUE || xSemaphoreTake(mine, 0) != pdTRUE)
         ss_fail(0xe37);
+    UBaseType_t mask = portSET_INTERRUPT_MASK();
     atomic_store(&owning, 1);
+    while (!atomic_load(&release_irq)) {}
+    portCLEAR_INTERRUPT_MASK(mask);
     for (;;) ss_wait_until(UINT64_MAX);
 }
 
@@ -164,14 +169,21 @@ static void checker(void *unused)
     (void)unused;
     while (!atomic_load(&holding) || !atomic_load(&counting) || !atomic_load(&owning)) vTaskDelay(1);
     const unsigned first = os_space_stop_application();
-    vTaskDelay(2);
+    unsigned calls = 1;
+    while (!atomic_load(&counted_spun) && calls < 1000) {
+        vTaskDelay(1);
+        (void)os_space_stop_application();
+        ++calls;
+    }
     const uint64_t before = atomic_load(&spun), counted_before = atomic_load(&counted_spun);
     vTaskDelay(2);
     const unsigned held_ran = eTaskGetState(holder_handle) != eSuspended && atomic_load(&spun) != before &&
-        eTaskGetState(counted_handle) != eSuspended && atomic_load(&counted_spun) != counted_before &&
-        os_space_stop_application() != 0;
+        eTaskGetState(counted_handle) != eSuspended && atomic_load(&counted_spun) != counted_before;
     atomic_store(&release_lock, 1);
-    unsigned calls = 2;
+    while (os_space_stop_application() > 1 && calls < 1000) { ++calls; vTaskDelay(1); }
+    /* FreeRTOS already reports the desired state. The stop must still wait for the actual frame. */
+    const unsigned pending = eTaskGetState(own_handle) == eSuspended && os_space_stop_application() == 1;
+    atomic_store(&release_irq, 1);
     while (os_space_stop_application() && calls < 1000) { ++calls; vTaskDelay(1); }
     const uint64_t stopped_at = atomic_load(&spun);
     vTaskDelay(5);
@@ -180,8 +192,8 @@ static void checker(void *unused)
         (eTaskGetState(own_handle) == eSuspended) << 4;
     const unsigned free = xSemaphoreTake(lock, 0) == pdTRUE;
     const unsigned still = atomic_load(&spun) == stopped_at;
-    const int ok = calls < 1000 && first && held_ran && states == 31 && free && still;
-    const uint64_t result[8] = {ok ? TAG_OK : TAG_BAD, calls, first, held_ran, states, free, still, 0};
+    const int ok = calls < 1000 && first && held_ran && pending && states == 31 && free && still;
+    const uint64_t result[8] = {ok ? TAG_OK : TAG_BAD, calls, first, held_ran, states, free, still, pending};
     for (unsigned i = 0; i < 8; ++i) verdict[i] = result[i];
     atomic_store(&verdict_ready, 1);
     vTaskResume(main_handle);
@@ -197,7 +209,7 @@ static void stop_without_cooperation(void)
     if (!lock || xTaskCreateAffinitySet(waiter, "waiter", STACK_WORDS, NULL, 1, 1u << 3, &waiter_handle) != pdPASS ||
         xTaskCreateAffinitySet(holder, "holder", STACK_WORDS, NULL, 1, 1u << 4, &holder_handle) != pdPASS ||
         xTaskCreateAffinitySet(counted, "counted", STACK_WORDS, NULL, 1, 1u << 5, &counted_handle) != pdPASS ||
-        xTaskCreateAffinitySet(own, "own", STACK_WORDS, NULL, 1, 1u << 3, &own_handle) != pdPASS ||
+        xTaskCreateAffinitySet(own, "own", STACK_WORDS, NULL, 1, 1u << 1, &own_handle) != pdPASS ||
         !os_task_create_static(NULL, checker, "stop-checker", 1024, NULL, 3, checker_stack, &checker_state))
         ss_fail(0xe33);
     while (!atomic_load(&verdict_ready)) ss_wait_until(ss_counter_ticks() / 24 + 1000);

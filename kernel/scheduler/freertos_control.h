@@ -139,6 +139,9 @@ void ss_control_register(struct ss_control *, unsigned, struct ss_owner_descript
  * false means no logical change (e.g. resume of nonsuspended task). */
 typedef bool (*ss_control_mutate)(void *, struct ss_control_state *);
 uint64_t ss_control_publish(struct ss_control *, unsigned, ss_control_mutate, void *);
+/* Same pin and mutation rules. False if the FIFO is busy, true once checked
+ * under the lock even if the desired state already matched. */
+bool ss_control_try_publish(struct ss_control *, unsigned, ss_control_mutate, void *);
 /* Current execution already protects the self task. No counted reference may
  * be left on its stack. The caller performs its local transition and yields. */
 bool ss_control_suspend_current(struct ss_control *, unsigned slot, unsigned cpu);

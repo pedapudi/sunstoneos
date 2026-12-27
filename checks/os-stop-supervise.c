@@ -11,15 +11,27 @@
 #include "cpu-return.h"
 #include "board-slots.h"
 #include "os-services.h"
-#define STOP_REPLY_US 1000u
+#include "sunstone_host.h"
 static uint64_t now_us=1000;
 static struct {atomic_uint fatal;void *handles[BOARD_SLOT_COUNT];} board;
-static void xTaskNotifyGive(void *task){(void)task;}
+static void *terminal_handle[8];
+static atomic_uint parked;
 static struct {int unused;} providers __attribute__((unused));
 static atomic_uint halted,stopped;
 static atomic_uint_fast64_t stop_deadline;
 static atomic_uint target;
 static int critical,late_critical,fel_policy,policy_failed,reload_failed;
+static int stalled,slow_final;
+static unsigned renewed_after_limit;
+static void *current=&board;
+static void *xTaskGetCurrentTaskHandle(void){return current;}
+static void xTaskNotifyGive(void *task)
+{
+    if(task==&board)return;
+    const unsigned core=(unsigned)(uintptr_t)task;
+    assert(core&&core<8);
+    if(!slow_final||core!=7)atomic_fetch_or(&parked,1u<<core);
+}
 static jmp_buf ended;
 static unsigned ending,workers;
 static void *const main_task=&workers;
@@ -30,21 +42,35 @@ uint64_t os_stop_deadline_us(void){return atomic_load(&stop_deadline);}
 static int os_watchdog_policy(void *s,int running){(void)s;fel_policy=!running;return !policy_failed;}
 static int board_resident_halt_renew(void *s){(void)s;return 1;}
 static void halt_led(void){}
-static int os_watchdog_reload(void *s){(void)s;return !reload_failed;}
-static int reply_drained(void){return 1;}
+static uint64_t return_lock_deadline(void *);
+static int os_watchdog_reload(void *s)
+{
+    assert(current==s);
+    /* Model a free register mutex. A late device must still see the expired limit. */
+    uint64_t limit=return_lock_deadline(NULL);
+    if(reload_failed||(limit&&now_us>=limit))return 0;
+    if(os_stop_deadline_us()&&now_us>=os_stop_deadline_us()){
+        current=main_task;
+        assert(return_lock_deadline(NULL)==os_stop_deadline_us());
+        current=s;
+        ++renewed_after_limit;
+    }
+    return 1;
+}
+static int reply_drained(void){return !slow_final;}
 static void stop_record(void){}
 static int secondaries_parked(void)
 {
     /* A thermal task past its stop deadline reports a trip just before its core parks. */
     if(late_critical&&target==OS_STOP_REBOOT)assert(os_stop_critical(1,0,NULL));
-    return 1;
+    return atomic_load(&parked)==0xfeu;
 }
 static unsigned portGET_CORE_ID(void){return 0;}
 static _Noreturn void fail(unsigned detail){(void)detail;assert(!"stop failed");__builtin_unreachable();}
 static _Noreturn void a733_smp_exit_privileged(unsigned status,unsigned detail){(void)status;ending=detail;longjmp(ended,1);}
 void board_fail_note(uint32_t site,uint32_t value,const void *caller){(void)site;(void)value;(void)caller;}
-static int os_application_finished(void){return 1;}     /* ss_finish has returned; the tasks it created run on */
-static unsigned os_space_stop_application(void){const unsigned left=workers;if(workers)--workers;return left;}
+static int os_application_finished(void){return !stalled;}  /* A stalled main task never reaches ss_finish. */
+static unsigned os_space_stop_application(void){const unsigned left=workers;if(workers&&!stalled)--workers;return left;}
 #include "stop.inc"
 static uint64_t left[OS_QUIESCE_PMIC+1];        /* the deadline less the time, when the class is first asked */
 static int queue_stuck,device_fault;
@@ -53,7 +79,7 @@ static enum os_quiesce_result asked(struct os_quiesce *q)
     if(!left[q->order]){
         assert(os_stop_deadline_us()>now_us);
         left[q->order]=os_stop_deadline_us()-now_us;
-        assert(!workers);
+        assert(!workers||stalled);
     }
     if(q->order==OS_QUIESCE_THERMAL&&late_critical)return OS_QUIESCE_PENDING;
     /* A critical sample reaches the supervisor during the last pass of a card reboot. */
@@ -89,6 +115,10 @@ static void passes(unsigned n){while(n--){assert(os_stop_supervise(&board)==1);n
 int main(int argc,char **argv)
 {
     assert(argc==2);
+    board.handles[BOARD_SLOT_SUPERVISOR]=&board;
+    for(unsigned c=1;c<8;++c)terminal_handle[c]=(void *)(uintptr_t)c;
+    stalled=!strcmp(argv[1],"stalled-core");
+    slow_final=!strcmp(argv[1],"slow-final");
     queue_stuck=!strcmp(argv[1],"overrun");
     device_fault=!strcmp(argv[1],"contained")?1:!strcmp(argv[1],"uncontained")?2:0;
     const int late_fault=!strcmp(argv[1],"late-fault");
@@ -108,13 +138,19 @@ int main(int argc,char **argv)
     }
     passes(1);
     assert(!os_stop_halted()&&!os_stop_snapshot_ready());
+    if(stalled){
+        passes(OS_FAILURE_RETURN_US/1000-1);
+        assert(os_quiesce_result(&application)==OS_QUIESCE_PENDING&&!left[OS_QUIESCE_QUEUES]);
+        passes(1);
+        assert(os_quiesce_result(&application)==OS_QUIESCE_FAULT&&!os_application_stopped());
+    }
     passes(40+OS_FAILURE_RETURN_US*3/2/1000);
-    assert(!workers&&left[OS_QUIESCE_QUEUES]==5000&&left[OS_QUIESCE_DEVICES]==7000);
+    assert(!!workers==stalled&&left[OS_QUIESCE_QUEUES]==5000&&left[OS_QUIESCE_DEVICES]==7000);
     assert(os_quiesce_result(&queue)==(queue_stuck?OS_QUIESCE_FAULT:OS_QUIESCE_DONE)&&
         os_quiesce_result(&device)==(device_fault?OS_QUIESCE_FAULT:OS_QUIESCE_DONE)&&
         os_quiesce_result(&clock)==OS_QUIESCE_DONE);
     assert(os_stop_halted()&&!os_stop_deadline_us()&&!left[OS_QUIESCE_THERMAL]);
-    assert(os_stop_snapshot_ready()==(!queue_stuck&&device_fault!=2));
+    assert(os_stop_snapshot_ready()==(!stalled&&!queue_stuck&&device_fault!=2));
     if(late_fault){
         assert(os_quiesce_fault(&device,1,0,NULL));
         assert(os_stop_halted()&&!os_stop_snapshot_ready());
@@ -125,11 +161,14 @@ int main(int argc,char **argv)
     fel_policy=0;
     assert(os_stop_request(OS_STOP_REBOOT));
     assert(!os_stop_snapshot_ready());
-    if(!setjmp(ended)){passes(5+thermal.bound_us/1000);assert(!"no reset");}
+    renewed_after_limit=0;
+    if(!setjmp(ended)){passes(5+(thermal.bound_us+STOP_REPLY_US+OS_FAILURE_RETURN_US)/1000);assert(!"no reset");}
+    if(slow_final)assert(renewed_after_limit&&park_since-drain_since==STOP_REPLY_US&&now_us-park_since==OS_FAILURE_RETURN_US);
     assert(left[OS_QUIESCE_THERMAL]==9000);
     assert(fel_policy==(critical||late_critical));
-    const int overrun=queue_stuck||late_critical;
+    const int overrun=stalled||queue_stuck||late_critical;
     assert(ending==((critical||late_critical?OS_STOP_THERMAL:OS_STOP_REBOOT)|(overrun?OS_STOP_DETAIL_OVERRUN:0)|
+        (slow_final?OS_STOP_DETAIL_UNPARKED:0)|
         ((overrun||device_fault||late_fault)?OS_STOP_DETAIL_FAULT:0)));
     printf("PASS halt memory admission and bounded reset for %s\n",argv[1]);
 }
