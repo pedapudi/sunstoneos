@@ -6,7 +6,10 @@
 #include <stddef.h>
 #include <stdint.h>
 #ifdef __cplusplus
+#define SS_STATIC_ASSERT static_assert
 extern "C" {
+#else
+#define SS_STATIC_ASSERT _Static_assert
 #endif
 /* Words read at open, before the owner writes anything (entry) and after the open (after). The index names the
  * register; G2D-local words are read only after the open, once the block is powered, clocked and out of reset. */
@@ -88,7 +91,7 @@ struct ss_g2d_info {
     uint64_t verify_at_us, verified_seen_us;
     struct ss_g2d_transition transition;
 };
-_Static_assert(sizeof(struct ss_g2d_info) == 392 && offsetof(struct ss_g2d_info, transition) == 312,
+SS_STATIC_ASSERT(sizeof(struct ss_g2d_info) == 392 && offsetof(struct ss_g2d_info, transition) == 312,
                "apps/g2d-check/host.py decodes this layout");
 /* After close: the module clock, bus gate and reset, DE_SYS reset and domain words, read back after the sequence. */
 struct ss_g2d_closed {
@@ -216,7 +219,7 @@ struct ss_g2d_done {
      * blit): each is masked at its block and counted (include/a733_g2d_irq.h); the first one's status word. */
     uint32_t stray_finishes, stray_word, reserved;
 };
-_Static_assert(sizeof(struct ss_g2d_done) == 248 && offsetof(struct ss_g2d_done, submit_ticks) == 160,
+SS_STATIC_ASSERT(sizeof(struct ss_g2d_done) == 248 && offsetof(struct ss_g2d_done, submit_ticks) == 160,
                "apps/g2d-check/host.py decodes this layout");
 /* Run one operation on the open engine and wait for its completion interrupt; done receives the record. */
 int ss_g2d_run(const struct ss_g2d_job *job, struct ss_g2d_done *done);

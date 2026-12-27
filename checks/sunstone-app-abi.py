@@ -41,6 +41,20 @@ for target, compiler, flags in [('host', a.cc, []),
     run(compiler, *warn, *flags, '-I', ROOT / 'include', '-fsyntax-only', '-x', 'c', '-include', 'sunstone_host.h', '/dev/null')
     run(compiler, *warn[:-2], '-Wmissing-prototypes', *flags, '-I', ROOT / 'include', '-O2', '-c', ROOT / 'apps/hello-compute/main.c',
         '-o', out / 'hello-compute.o')
+# C++ rejects a second declaration with different language linkage.
+run(a.clang, '-std=c++17', '-pedantic-errors', '-I', ROOT / 'include', '-fsyntax-only', '-x', 'c++', '-', input="""
+#include "sunstone_app.h"
+#include "sunstone_dma.h"
+#include "sunstone_g2d.h"
+#include "sunstone_hogp.h"
+#include "sunstone_ssh.h"
+#include "sunstone_wifi.h"
+extern "C" decltype(ss_dma_open) ss_dma_open;
+extern "C" decltype(ss_g2d_run) ss_g2d_run;
+extern "C" decltype(ss_hogp_start) ss_hogp_start;
+extern "C" decltype(ss_ssh_serve) ss_ssh_serve;
+extern "C" decltype(ss_wifi) ss_wifi;
+""")
 model = a.build / 'model'
 run(a.cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-I', ROOT / 'include', ROOT / 'checks/sunstone-app-abi.c',
     ROOT / 'apps/hello-compute/main.c', '-o', model)

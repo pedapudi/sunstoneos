@@ -1,13 +1,15 @@
-/* The SSH server, an OS service (docs/designs/ssh.md). An image has it when its application lists
- * sunstone-a733-os-ssh in LIBRARIES, and it serves once the application calls ss_ssh_serve: no call, no server. It runs
- * on the service cores and serves on the board's Wi-Fi network while the radio's serve stage keeps the network up
- * (apps/os/radio.h BOARD_RADIO_STAGE_SERVE). */
+/* Link sunstone-a733-os-ssh in LIBRARIES and call ss_ssh_serve to start
+ * the SSH server (docs/designs/ssh.md). It uses the network interface
+ * selected for TCP (sunstone_tcp.h). */
 #ifndef SUNSTONE_SSH_H
 #define SUNSTONE_SSH_H
 
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 /* An application command (docs/designs/ssh.md, "Application commands run on the application's cores"): a client runs
  * it by name, by exec or from the shell, and a task of the application takes each run with ss_ssh_accept. The name
@@ -52,9 +54,9 @@ struct ss_ssh {
     bool card_identity;
 };
 
-/* 1 when the service has taken the configuration; it listens once the radio's network is up and serves until
- * ss_ssh_stop or the OS stops. `net` on the USB console reports listener and startup status. 0 when the image lacks
- * the service, the call repeats, or the arguments are refused.
+/* Return 1 once the service accepts the configuration. Check both the listener and
+ * the IPv4 address with `net` on the USB console. The listener can outlive a lease.
+ * Return 0 if the image lacks the service, the call repeats or the arguments are invalid.
  * Negative when the card's files could not be served: bits 15:8 name the step and bits 7:0 hold the FAT32 status
  * (include/fat32_rw.h FWR_) or errno. Step 7 is the provisioned host key; with card_identity and no volume, the storage service's own mount step (include/sunstone_storage.h
  * ss_storage_mounted). The service then serves nothing. */
@@ -75,7 +77,7 @@ int ss_ssh_finish_requested(void);
 struct ss_ssh_run;
 /* The memory a run needs: its shared indices (one 128-byte page header) and its two rings. */
 #define SS_SSH_RUN_BYTES(input_bytes, output_bytes) (128u + (uint64_t)(input_bytes) + (uint64_t)(output_bytes))
-/* Waits until until_us (sunstone_deadline_now_us) for the next run of one of the application's commands. memory, at
+/* Wait for a command until an absolute deadline in ss_now_us() microseconds. The buffer memory, at
  * least SS_SSH_RUN_BYTES(input_bytes, output_bytes) bytes, 64-byte aligned, readable and writable (ss_memory_acquire),
  * belongs to the run until ss_ssh_exit returns. Returns the run with the index of its command in struct ss_ssh
  * commands and its words (argv[0] the command's name; they stay valid until ss_ssh_exit returns), or NULL at until_us,
@@ -102,4 +104,7 @@ unsigned ss_ssh_state(const struct ss_ssh_run *run);
  * the run is gone, and the memory is the application's again. The run must not be used afterwards. */
 void ss_ssh_exit(struct ss_ssh_run *run, int status);
 
+#ifdef __cplusplus
+}
+#endif
 #endif
