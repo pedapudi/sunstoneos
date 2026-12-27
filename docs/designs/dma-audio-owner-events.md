@@ -58,7 +58,7 @@ readiness publication. The thermal owner wakes it when the thermal level or
 freshness cause changes, while ordinary periodic freshness renewals emit no
 wake hint. If an application reads an expired thermal state,
 `os_thermal_throttled` rechecks the atomic publication once to close the race
-against a concurrent refresh. The [CPU owner check](../../checks/os-cpu-clock-owner.py)
+against a concurrent refresh. The [CPU owner check](../../checks/os-cpu-clock-owner.c)
 verifies the startup wake on success and refusal. The [thermal owner
 check](../../checks/os-thermal-cadence.py) exercises both expiry interleavings
 and checks that ordinary refreshes stay quiet.
