@@ -52,7 +52,7 @@ Configure the [SMP runtime dependencies](smp-runtime.md#build-and-focused-eviden
 cache="$HOME/.cache/sunstoneos"
 cmake --build "$cache/build/qemu-virt" \
   --target smp-mimus-model smp-mimus-replay-model -j 8
-mimus="$(python3 -c 'import json; print(json.load(open("apps/mimus/source.json"))["local_worktree"])')"
+mimus="$HOME/git/mimus-worktrees/sunstoneos"
 python3 "$mimus/sunstoneos/tools/check-mimus-smp.py" \
   --image "$cache/build/qemu-virt/smp-mimus-model.elf" \
   --bundle "$cache/inputs/mimus-bench/inputs.bin" \

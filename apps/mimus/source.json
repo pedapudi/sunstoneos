@@ -1,8 +1,8 @@
 {
   "repository": "https://github.com/pedapudi/mimus.git",
-  "revision": "f53498a181ad7aa086e118c70432f78562001230",
-  "base_revision": "03ea9baef679ce638176d3aa19efdccacb50f547",
-  "local_worktree": "/home/sunil/.codex/worktrees/pin-f53498a/mimus",
-  "branch": "codex/review26-keyboard",
+  "revision": "e5558d70f6711f2cb3e843a1eb4285c7a31497c9",
+  "base_revision": "38a964e0182e87dc77250d1d1a7ce7fcee03c59e",
+  "local_worktree": "~/git/mimus-worktrees/sunstoneos",
+  "branch": "port/sunstoneos",
   "application_directory": "sunstoneos"
 }

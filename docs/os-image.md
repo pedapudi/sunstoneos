@@ -23,7 +23,11 @@ under `sunstoneos/` in its own repository. Its `SUNSTONEOS_DIR` selects
 the kit. When you pass `-DSUNSTONE_APPLICATION=mimus`,
 [CMake](../cmake/external-applications.cmake) reads `local_worktree` from
 [apps/mimus/source.json](../apps/mimus/source.json) for that configuration
-only. The source record also pins the revision.
+only. The default checkout is `~/git/mimus-worktrees/sunstoneos`. CMake
+checks its Git revision against the record and prints the clone command
+if the checkout is missing. Use a full history so the separate engine
+revision is available. Set `-DMIMUS_CJSON_DIR=PATH` to the directory
+containing cJSON 1.7.19 if the firmware build has not installed it.
 
 To build against a different external checkout, pass
 `-DSUNSTONE_EXTERNAL_APPLICATIONS=CHECKOUT`. CMake caches this list

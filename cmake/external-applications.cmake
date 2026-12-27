@@ -12,11 +12,19 @@ if(NOT SUNSTONE_EXTERNAL_APPLICATIONS AND SUNSTONE_APPLICATION MATCHES "^[a-z][a
     GET "${application_record}" application_directory)
   if(application_error STREQUAL "NOTFOUND")
     string(JSON checkout GET "${application_record}" local_worktree)
-    if(NOT IS_DIRECTORY "${checkout}")
+    file(REAL_PATH "${checkout}" checkout EXPAND_TILDE)
+    string(JSON revision GET "${application_record}" revision)
+    if(NOT EXISTS "${checkout}/.git")
       string(JSON repository GET "${application_record}" repository)
-      string(JSON revision GET "${application_record}" revision)
+      string(JSON branch GET "${application_record}" branch)
       message(FATAL_ERROR "Missing ${SUNSTONE_APPLICATION} checkout at ${checkout}\n"
-        "git clone ${repository} ${checkout} && git -C ${checkout} checkout ${revision}")
+        "git clone -b ${branch} ${repository} ${checkout} && git -C ${checkout} checkout ${revision}")
+    endif()
+    execute_process(COMMAND git -C "${checkout}" rev-parse HEAD
+      OUTPUT_VARIABLE head OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+    if(NOT head STREQUAL revision)
+      message(FATAL_ERROR "${checkout} is at ${head}, expected ${revision}. "
+        "Use -DSUNSTONE_EXTERNAL_APPLICATIONS=PATH to select a development checkout.")
     endif()
     set(SUNSTONE_EXTERNAL_APPLICATIONS "${checkout}")
   endif()

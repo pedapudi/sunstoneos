@@ -1,14 +1,14 @@
 # Mimus as an external SunstoneOS application
 
-Mimus is an automatic speech recognizer that runs natively on SunstoneOS without Linux. Following the [OS layering boundary](layering-audit.md), the Mimus repository's `main` branch owns the application code, recognition engine, text formatter, and preparation tools under `sunstoneos/`. SunstoneOS supplies the [application kit](designs/app-abi.md) (`include/sunstone_app.h`) and device services.
+Mimus is an automatic speech recognizer that runs natively on SunstoneOS without Linux. Following the [OS layering boundary](layering-audit.md), the [Mimus port](https://github.com/pedapudi/mimus/tree/port/sunstoneos) owns the application code, recognition engine, text formatter, and preparation tools under `sunstoneos/`. SunstoneOS supplies the [application kit](designs/app-abi.md) (`include/sunstone_app.h`) and device services.
 
 Pass `-DSUNSTONE_A733_OS=ON -DSUNSTONE_APPLICATION=mimus` to build `sunstone-a733-os.elf` against the pinned Mimus checkout. Leave `SUNSTONE_APPLICATION` empty to build an OS-only image. See [build commands](os-image.md#build-an-os-image) for full configure and build steps. Mimus also provides a standalone `sunstoneos/CMakeLists.txt` entry point that accepts `SUNSTONEOS_DIR`.
 
 ## Engine and model
 
-[The optional source record](../apps/mimus/source.json) pins local Mimus application revision `f53498a18` on `codex/review26-keyboard`. The keyboard reader wakes on either a Bluetooth event or a local command.
+[The optional source record](../apps/mimus/source.json) selects a published revision of `port/sunstoneos`. The keyboard reader wakes on either a Bluetooth event or a local command.
 
-Inside that checkout, `sunstoneos/apps/mimus/source.json` pins engine revision `1f06a285f`. At configure time, CMake verifies that `firmware/` and `host/` match the pinned engine tree with no uncommitted changes. The native application also links cJSON 1.7.19 through `MIMUS_CJSON_DIR`.
+Inside that checkout, `sunstoneos/apps/mimus/source.json` pins the engine separately. At configure time, CMake verifies that `firmware/` and `host/` match the pinned engine tree with no uncommitted changes. The native application also links cJSON 1.7.19 through `MIMUS_CJSON_DIR`.
 
 Mimus runs the P4 all-int8 reference speech model and its punctuation overlay. Its preparation tool updates the Orange Pi target metadata and hash references while keeping the model weights byte-identical. At runtime, the application reads `/input/base.mimus` and `/input/overlay.mimus` through the OS file service and verifies tensor cyclic redundancy checks (CRCs) on load.
 

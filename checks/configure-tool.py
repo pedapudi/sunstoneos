@@ -40,25 +40,27 @@ set(SUNSTONE_SOURCE_ROOT "${{CMAKE_CURRENT_SOURCE_DIR}}")
 include("{ROOT}/cmake/external-applications.cmake")
 message(STATUS "registered=[${{registered}}]")
 """)
+    env = dict(os.environ, HOME=str(source), GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
     pinned = source / 'pinned'
     override = source / 'explicit'
     record = source / 'apps/mimus/source.json'
     record.parent.mkdir(parents=True)
-    record.write_text(json.dumps(dict(local_worktree=str(pinned), repository='https://example.invalid/mimus.git',
-                                      revision='0123abc', application_directory='sunstoneos')))
+
+    def pin(revision):
+        record.write_text(json.dumps(dict(local_worktree='~/pinned', repository='https://example.invalid/mimus.git',
+                                          revision=revision, branch='port/example', application_directory='sunstoneos')))
+    pin('0123abc')
 
     def register(checkout):
         port = checkout / 'sunstoneos/cmake'
         port.mkdir(parents=True)
         (port / 'register.cmake').write_text('list(APPEND registered "${checkout}")\n')
 
-    def check(expected, *args):
+    def check(expected, *args, error=None):
         command = configure.command(source, build, ['-DCMAKE_TOOLCHAIN_FILE=', *args], cache)
-        done = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        if expected is None:
-            diagnostic = ' '.join(done.stdout.split())
-            assert done.returncode and 'git clone https://example.invalid/mimus.git' in diagnostic, done.stdout
-            assert 'checkout 0123abc' in diagnostic, done.stdout
+        done = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
+        if error:
+            assert done.returncode and error in ' '.join(done.stdout.split()), done.stdout
         else:
             assert done.returncode == 0 and f'registered=[{expected}]' in done.stdout, done.stdout
 
@@ -66,13 +68,21 @@ message(STATUS "registered=[${{registered}}]")
     hello = '-DSUNSTONE_APPLICATION=hello-compute'
     check('')
     check('', hello)
-    check(None, select)
+    check(None, select, error='git clone -b port/example https://example.invalid/mimus.git')
     register(override)
     check(override, f'-DSUNSTONE_EXTERNAL_APPLICATIONS={override}')
     check(override)
     register(pinned)
     check(f'{override};{pinned}', f'-DSUNSTONE_EXTERNAL_APPLICATIONS={override};{pinned};{override}')
-    check(pinned, '-DSUNSTONE_EXTERNAL_APPLICATIONS=')
+
+    def git(*args):
+        return subprocess.check_output(['git', '-C', str(pinned), *args], env=env, text=True).strip()
+
+    git('init', '-q')
+    git('add', 'sunstoneos')
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'Application')
+    check(None, '-DSUNSTONE_EXTERNAL_APPLICATIONS=', error='expected 0123abc')
+    pin(git('rev-parse', 'HEAD'))
     check(pinned)
     check('', hello)
     check('', select, hello)
@@ -82,7 +92,7 @@ message(STATUS "registered=[${{registered}}]")
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--output', type=Path, required=True)
-    out = parser.parse_args().output
+    out = parser.parse_args().output.resolve()
     import image_dependencies as dependencies
     configure = load('configure_check_tool', ROOT / 'tools/configure.py')
     lock = json.loads((ROOT / 'sources.lock.json').read_text())

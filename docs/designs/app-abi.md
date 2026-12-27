@@ -388,7 +388,7 @@ with `add_sunstone_image()`.
 An empty `SUNSTONE_APPLICATION` builds an OS-only image. When
 `SUNSTONE_EXTERNAL_APPLICATIONS` is empty, CMake checks
 `apps/<name>/source.json` and, if `application_directory` is present, loads
-`local_worktree` for that configure pass only.
+the recorded revision from `local_worktree` for that configure pass only.
 
 The integration gate accepts repeatable `--application PATH` flags or a
 semicolon-separated `SUNSTONE_EXTERNAL_APPLICATIONS` environment variable.
