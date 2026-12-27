@@ -115,13 +115,29 @@ unless some usable tree matches the tip outside documentation.
   remaining checks (an empty `--only` builds the baseline alone).
 - With no usable record, it runs `--affected BASE..TIP`.
 
-**Host-check reuse after a failed landing.** When a landing fails and a repair
-commit descends from the failed tip on the same branch and `main` base, touching
-only documentation and unprotected `checks/*.py` or `tools/*.py` files,
-`land.py` can reuse pure host checks recorded in `host-passes.json` whose inputs
-did not change and that needed no gate build, bundle or fixture. This shortcut
-applies only alongside a usable complete record and a fresh OS baseline build.
-The reused set is logged in `reused-host.json`.
+### Retrying a failed gate
+
+A repair on the same branch and `main` base can reuse host checks from the
+last failed gate. The repair must descend from the failed commit. It may
+change test files under `checks/`, the virtual board under `platform/qemu-os/`,
+top-level Python tools and prose. Product changes, protected paths, shared
+gate helpers or different gate, registry or selection commands prevent reuse.
+
+The gate records a check in `host-passes.json` only if every mode passed
+without a gate build, bundle or fixture. The selector compares inputs on both
+sides of the repair. Each edited fixture needs a known consumer. A deleted
+check still counts in the comparison through its old inputs. The gate runs
+the remaining checks and builds the OS baseline. This shortcut requires a
+usable complete record. `reused-host.json` lists the checks it saved.
+
+The landing report and the `validation` field in `landings.jsonl` sum gate
+seconds, executed steps and host writes across attempts. They count reused
+host checks, cached images and cached configurations separately. A step
+repeats if its name appeared in an earlier attempt. The report also counts
+how many repeated steps had passed before. The name alone cannot show
+whether the inputs changed. Gate seconds exclude time spent editing or
+waiting for a slot. The report flags missing measurements and keeps
+cancelled writes separate from writes.
 
 ## Sequence
 
