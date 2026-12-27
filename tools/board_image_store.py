@@ -20,7 +20,6 @@ import json
 import os
 from pathlib import Path
 import re
-import runpy
 import stat
 import sys
 
@@ -342,7 +341,7 @@ def compact_queue(queue, keep=(), expect=None):
     else:
         if expect != fingerprint:
             raise SystemExit('compact plan changed. Review a new dry run.')
-        remove_file = runpy.run_path(str(Path(__file__).with_name('clean-generated.py')))['remove_file']
+        from host_evidence import remove_file
         with (queue / 'admission.lock').open('rb') as admission, (queue / 'queue.lock').open('rb') as lock:
             for handle in (admission, lock):
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)

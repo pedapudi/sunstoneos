@@ -1,8 +1,16 @@
 """Create strict artifact destinations and distinct evidence directories."""
 from datetime import datetime, timezone
+import os
 from pathlib import Path
 import subprocess
 import tempfile
+
+
+def remove_file(directory_fd, name):
+    """Remove one entry in an already opened directory. Never recurse into a replacement."""
+    if not name or name in ('.', '..') or os.path.basename(name) != name:
+        raise ValueError('Expected a single filename')
+    os.unlink(name, dir_fd=directory_fd)
 
 
 def copy_evidence(source, destination, *, pass_fds=()):

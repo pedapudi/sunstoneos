@@ -43,7 +43,7 @@ CODEX_WORKTREES = Path.home() / ".codex/worktrees"
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 import land
-from host_evidence import gate_runs
+from host_evidence import gate_runs, remove_file
 BUILD, TRASH, EVIDENCE = CACHE / "build", CACHE / "trash", CACHE / "evidence"
 # Agent session scratch directories: claude-UID under the system temporary directory.
 ALLOWED = [BUILD, TRASH, Path(tempfile.gettempdir()) / ("claude-%d" % os.getuid())]
@@ -370,13 +370,6 @@ def check(path, references):
     if not RECENT_OK and real.exists() and time.time() - newest(real) < RECENT_HOURS * 3600:
         raise SystemExit(f"Refused: {path} changed within the last {RECENT_HOURS} hours and may be in use; pass --recent to override")
     return real
-
-
-def remove_file(directory_fd, name):
-    """Remove one entry in an already opened directory. Never recurse into a replacement."""
-    if not name or name in ('.', '..') or os.path.basename(name) != name:
-        raise ValueError('Expected a single filename')
-    os.unlink(name, dir_fd=directory_fd)
 
 
 def remove(path):

@@ -27,7 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 import board_image_store as store
 
-CHECK_INPUTS = ['tools/board_image_store.py', 'tools/clean-generated.py']
+CHECK_INPUTS = ['tools/board_image_store.py', 'tools/host_evidence.py']
 PLACES = ('image.elf', 'run/image.elf', 'run/bundle/image.elf', 'template/board/image.elf')
 
 
