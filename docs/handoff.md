@@ -22,10 +22,10 @@ frame with unequal plane strides. G2D and the JPEG encoder can share
 one VGA input allocation. Image quality, external timing
 and fault recovery still need work.
 
-On 3-1 an [external application](status/application.md) ran CPU MuJoCo
-with contact forces. A separate [GPU batch](status/gpu.md) evaluated
-three-link motion in free space and with one frictionless contact. Both
-use the existing application API.
+An [external application](status/application.md) ran MuJoCo on CPU for
+grasp and balance trials. [PowerVR](status/gpu.md) handled three-link
+motion with one frictional contact on 3-1 and step geometry on 3-3.
+MuJoCo still solved the coupled forces on the step.
 
 [Accelerator dispatch](designs/scheduler-dispatch.md) uses absolute microseconds.
 GPU contexts and NPU submissions share `SS_ACCEL_NORMAL`, `SS_ACCEL_LOW`
@@ -153,7 +153,7 @@ can survive a power loss in part. Use staged replacement for atomic updates.
 
 On 3-3, [CAM1](status/camera-isp.md) beside the fan header identifies
 the [Waveshare RPi Camera (B)](https://www.waveshare.com/rpi-camera-b.htm)
-as an OV5647. Capture works through 2592 × 1944 with the 25 MHz profile.
+as an OV5647. Capture works through 2592 × 1944. Use the 24 MHz profile for 1080p at 30 fps.
 Leave the working connection in place. The [ribbon](camera.md#connector-routes-require-module-specific-electrical-verification)
 previously heated in a different orientation. Disconnect power before
 handling either socket. Sensor color bars fill the ten-bit range.
@@ -223,7 +223,7 @@ passed all of them. Host models check software behavior. Only the
 | [Wi-Fi and Bluetooth](status/radio.md) | WPA2, DHCP, TCP reconnect, LE, Classic and emulated voice during Wi-Fi uploads | External access-point loss, scan recovery under load, real headset capture and long sessions |
 | [SSH and console](status/ssh.md) | Shell, exec, SFTP and application commands. Host tests cover USB reporting of listener startup and failure. | Test recovery through link changes and resource pressure |
 | [Audio](status/audio.md) | Recorded PCM and Bluetooth voice captures. I2S0 internal loopback verified 16 kHz mono and stereo playback and a switch to 44.1 kHz stereo. | Verify the last sample and clock timing externally. Microphone and physical headset remain open. |
-| [Camera and ISP](status/camera-isp.md) | CAM1 delivers OV5647 RAW10 in all four modes on 3-3. VGA feeds live inference. | Scene brightness, CAM2, OV5640, ISP0 and retirement after faults |
+| [Camera and ISP](status/camera-isp.md) | CAM1 delivers OV5647 RAW10 in all four modes on 3-3. Live inference works at VGA and 1080p. | Scene brightness, CAM2, OV5640, ISP0 and retirement after faults |
 | [Display and G2D](status/display-g2d.md) | HDMI disconnected detection, VE0 to G2D conversion of a saved JPEG, output-axis flips after a 90° rotation and exact 224 × 224 scaling from generated YUYV and VGA NV16 | Live camera conversion, active HDMI flips and shutdown, DSI and DisplayPort integration and sinks |
 | [Video](status/video.md) | Selected JPEG, H.264, HEVC and deinterlacing operations | More streams, error recovery and safe handoff between capture, codecs and consumers |
 | [PCIe and NVMe](status/pcie.md) | 3-3 passed the supply check, locked the PHY and closed cleanly after a link timeout. Host tests verify lease retention after a failed stop | Link training with an endpoint, NVMe transfers and containment on failure |
