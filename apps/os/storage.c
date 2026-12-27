@@ -91,7 +91,17 @@ static TaskHandle_t worker;
 static StaticTask_t tcb;
 SS_LINKED_TASKS(storage, tcb);
 static struct job *head, *tail, *handles;
-static bool admitting, retiring, clean, writable;
+static bool admitting, retiring, clean, writable, retirement_failed;
+
+/* Some host checks link no stop. */
+extern int os_stop_resident(void) __attribute__((weak));
+
+static void close_failed(void)
+{
+    clean = false;
+    /* WORK can suspend the caller before QUEUES asks this worker to retire. */
+    if (os_stop_resident && os_stop_resident()) retirement_failed = true;
+}
 
 static bool opens(enum os_file_op op) { return op == OS_FILE_OPEN || op == OS_FILE_OPENDIR; }
 static bool closes(enum os_file_op op) { return op == OS_FILE_CLOSE || op == OS_FILE_CLOSEDIR; }
@@ -220,7 +230,7 @@ static int replace_file(const struct replace_request *r)
     if (fd < 0) return fd;
     long written = fs->write(fs->ctx, fd, 0, r->data, r->bytes);
     int rc = fs->close(fs->ctx, fd);
-    if (rc < 0) clean = false;
+    if (rc < 0) close_failed();
     if (written < 0) rc = (int)written;
     else if ((size_t)written != r->bytes) rc = -EIO;
     if (!rc) rc = fs->rename(fs->ctx, r->temp, r->path);
@@ -246,7 +256,7 @@ static int read_files(const struct read_request *r)
             if (got <= 0) break;
             done += (uint64_t)got;
         }
-        if (fs->close(fs->ctx, fd) < 0) clean = false;
+        if (fs->close(fs->ctx, fd) < 0) close_failed();
         if (done != st.size) break;
         f->bytes = st.size;
     }
@@ -436,7 +446,7 @@ static void serve(struct job *j)
     }
     j->handle = NULL;
     bool discard = j->canceled;
-    if (unclosed) clean = false;
+    if (unclosed) close_failed();
     j->result = result;
     j->done = true;
     /* Main rechecks done after registering. An earlier completion needs no saved hint.
@@ -716,7 +726,7 @@ static void storage_worker(void *unused)
         taskEXIT_CRITICAL();
         if (j) { serve(j); continue; }
         if (retired) {
-            if (mount && !release_card()) clean = false;
+            if (mount && !release_card()) close_failed();
             mount = NULL;
             taskENTER_CRITICAL();
             retiring = false;
@@ -989,14 +999,13 @@ static uint64_t retire_bound(void)
     const uint64_t writes = jobs * each + held + 6u * files + 2u;
     return writes * OS_SD_WRITE_US;
 }
-/* Weak: the host checks link no stop. */
-extern int os_stop_resident(void) __attribute__((weak));
 static enum os_quiesce_result storage_quiesce_step(struct os_quiesce *q)
 {
     /* A commanded stop unmounts the volume; the application's finish leaves it serving. */
     if (!os_stop_resident || !os_stop_resident()) return OS_QUIESCE_DONE;
     const unsigned s = atomic_load_explicit(&state, memory_order_acquire);
     if (s == STARTING) return OS_QUIESCE_PENDING;
+    if (s == RETIRED && retirement_failed) return OS_QUIESCE_FAULT;
     if (s != MOUNTED) return OS_QUIESCE_DONE;
     taskENTER_CRITICAL();
     if (admitting) { admitting = false; retiring = true; }

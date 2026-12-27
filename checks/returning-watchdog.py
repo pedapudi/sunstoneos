@@ -244,6 +244,7 @@ def native_cases(image_path, baseline):
     passed('el3-stop-detaches-usb0-before-the-watchdog')
     # Stage the supervisor's record. Only a clean stop may publish GP2,
     # and a prior failure owns its three diagnostic words across reset.
+    storage_fault = 1 << crumbs.header()[0]['QUIESCE_STORAGE_SERVICE']
     def trial(m):
         m.put64(staged + layout.sizes['a733_smp_contract'] - 6 * 8, 1)  # boot_source in the anonymous union
         rec, fields = layout.address('os_stop_record'), layout.layouts['os_stop_record']
@@ -252,11 +253,13 @@ def native_cases(image_path, baseline):
         m.put64(rec + fields['trial_attempt'], 0x123456789abcdef0)
         m.put64(rec + fields['trial_key'], 0x1122334455667788)
         m.lose_key = case == 'lost-key'
+        if case == 'storage':
+            m.put32(rec + fields['faulted'], storage_fault)
         if case == 'fault':
             m.put32(crumbs.RTC + 0x110, 0xfa010804)
             m.put32(crumbs.RTC + 0x114, 0x96000045)
 
-    for case, detail in (('clean', 7), ('lost-key', 7), ('fault', 7), ('unparked', 7 | 32), ('thermal', 5)):
+    for case, detail in (('clean', 7), ('lost-key', 7), ('fault', 7), ('storage', 7), ('unparked', 7 | 32), ('thermal', 5)):
         m = stop(6, detail, reset=True, prepare=trial)
         writes = [(a - crumbs.RTC, v) for _, a, _, v in m.writes if crumbs.RTC <= a < crumbs.RTC + 0x120]
         if case == 'clean':
@@ -264,6 +267,8 @@ def native_cases(image_path, baseline):
             assert [rtc(m, x) for x in (0x10c, 0x11c, 0x114, 0x118)] == [0x9abcdef0, 0x12345678, 0x55667788, 0x11223344]
         else:
             assert [v for a, v in writes if a == 0x108] == [crumbs.FEL_REQUEST], (case, writes)
+            if case == 'storage':
+                assert rtc(m, 0x114) == storage_fault
             if case == 'fault':
                 assert rtc(m, 0x110) == 0xfa010804 and rtc(m, 0x114) == 0x96000045
     passed('el3-trial-requires-clean-stop-and-rtc-readback')

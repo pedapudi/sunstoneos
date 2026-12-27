@@ -22,12 +22,13 @@ static struct fwr_volume volume;
 static struct fwr_file file;
 static jmp_buf stopped;
 static int inject, point_count, oracle_dirty, tracking, writes, events, reference_mode, fail_at, write_attempts;
+static unsigned reads;
 static uint32_t get16(const uint8_t *p){return p[0]|(uint32_t)p[1]<<8;}
 static uint32_t get32(const uint8_t *p){return get16(p)|get16(p+2)<<16;}
 static uint32_t fat(uint32_t c){return get32(disk+(size_t)fat1*512+c*4)&0xfffffff;}
 static void point(void){if(tracking&&++point_count==inject)longjmp(stopped,1);}
 static int writer_read(void *c,uint64_t s,uint32_t n,uint8_t *p)
-{(void)c;assert(s+n<=disk_bytes/512);memcpy(p,disk+s*512,(size_t)n*512);return 1;}
+{(void)c;assert(s+n<=disk_bytes/512);++reads;memcpy(p,disk+s*512,(size_t)n*512);return 1;}
 static int writer_write_start(void *c,uint64_t s,uint32_t n,const uint8_t *p,uint32_t token)
 {(void)c;(void)s;(void)n;(void)p;(void)token;abort();}
 static int writer_write_status(void *c,int wait){(void)c;(void)wait;abort();}
@@ -159,6 +160,7 @@ static void prepare(int operation)
         assert(!fwr_open(&volume,&file,"/OLD.BIN",operation==2?FWR_O_REPLACE:FWR_O_APPEND,0,file_buffer,sizeof file_buffer));
         if(operation!=3){uint8_t bytes[1536];memset(bytes,0x93,sizeof bytes);assert(fwr_write(&file,bytes,sizeof bytes)==sizeof bytes);}
     }
+    if(operation==5)assert(!fwr_checkpoint(&volume));
     point_count=writes=events=write_attempts=0;oracle_dirty=0;tracking=1;
 }
 static void operation_run(int operation)
@@ -190,6 +192,27 @@ static void return_without_application(void)
         consistent_disk();
     }
     free(reservations);
+}
+static void full_volume(void)
+{
+    prepare(5);
+    tracking=0;
+    size_t left=(size_t)volume.free_clusters*volume.csize;
+    assert(!fwr_open(&volume,&file,"/FILL.BIN",FWR_O_CREATE,left,file_buffer,sizeof file_buffer));
+    uint8_t bytes[sizeof file_buffer]={0};
+    while(left){
+        size_t n=left<sizeof bytes?left:sizeof bytes;
+        assert(fwr_write(&file,bytes,n)==n&&fwr_service(&file,1)>=0);
+        left-=n;
+    }
+    assert(!fwr_close(&file)&&!fwr_checkpoint(&volume)&&!volume.free_clusters&&!volume.dirty_set);
+    tracking=1;
+    reads=0;
+    assert(fwr_mkdir(&volume,"/DIR")==FWR_FULL);
+    printf("Full mkdir: %u reads, %d writes, %d owner events, phase %u\n",reads,writes,events,
+            (unsigned)atomic_load(&retirement)&255);
+    assert(!writes&&!volume.dirty_set&&!transaction.failed);
+    assert(!fwr_unlink(&volume,"/OLD.BIN")&&volume.free_clusters);
 }
 static void protocol_cases(void)
 {
@@ -224,9 +247,9 @@ int main(int argc,char **argv)
     marked=malloc(clusters+2);assert(marked);unsigned cases=0;assert(os_sd_quiesce_register());
     device_cases();
     for(int op=0;op<10;++op){
-        inject=0;prepare(op);operation_run(op);int points=point_count;
+        inject=0;prepare(op);reads=0;operation_run(op);int points=point_count;
         assert(events==(reference_mode||op==7||op==8?0:2));
-        printf("operation %d: data/metadata write requests %d, added control requests %d\n",op,writes,events);
+        printf("operation %d: data/metadata write requests %d, added control requests %d, reads %u\n",op,writes,events,reads);
         consistent_disk();
         free(file.runs);
         file.runs = NULL;
@@ -238,7 +261,7 @@ int main(int argc,char **argv)
         }
     }
     if(!reference_mode){
-        inject=0;
+        inject=0;full_volume();
         for(fail_at=1;fail_at<=6-(fats==1?2:0);++fail_at){prepare(0);operation_run(0);return_without_application();}
         fail_at=0;protocol_cases();
     }

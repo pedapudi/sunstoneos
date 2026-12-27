@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """The storage service on a FAT32 disk image: the startup mount of the boot's volume (the card, writable when its SD0
 owner bound the card's fence and read-only otherwise, or the bench volume in memory), the Wi-Fi networks pass, file
-request cancellation, serialized clients, the SSH identity on the worker, write enforcement and the retirement at the
-application's finish."""
+request cancellation, serialized clients, SSH identity, write enforcement and shutdown after a failed flush."""
 import argparse
 from pathlib import Path
 import subprocess
@@ -15,7 +14,7 @@ from ssh import CARD_BASE, card_image
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = ['checks/storage-service.c', 'checks/ssh.py', 'checks/host_rtos.py', 'checks/host',
-                'apps/os/storage.c', 'apps/os/storage.h', 'apps/os/device-boot.h', 'apps/os/owner-memory.h', 'apps/os/board-name.c', 'include/sunstone_board_name.h',
+                'apps/os/quiesce.c', 'apps/os/quiesce.h', 'apps/os/storage.c', 'apps/os/storage.h', 'apps/os/device-boot.h', 'apps/os/owner-memory.h', 'apps/os/board-name.c', 'include/sunstone_board_name.h',
                 'include/sunstone_file_request.h', 'apps/os/volume.c', 'apps/os/volume.h', 'network/ssh/ssh_identity.h',
                 'network/ssh/ssh_identity.c', 'network/ssh/ssh_auth.c', 'network/ssh/ssh_crypto.c',
                 'network/ssh/ssh.h', 'network/ssh/ssh_internal.h', 'drivers/storage/fat32_rw.c', 'drivers/storage/sunstone_fs.c',
@@ -28,7 +27,7 @@ def main():
     parser.add_argument('--output', required=True, type=Path)
     out = parser.parse_args().output.resolve()
     crypto = host_rtos.CACHE / 'sources/monocypher-4.0.2/src'
-    test = host_rtos.build(out, ['checks/storage-service.c', 'apps/os/storage.c', 'apps/os/board-name.c',
+    test = host_rtos.build(out, ['checks/storage-service.c', 'apps/os/storage.c', 'apps/os/quiesce.c', 'apps/os/board-name.c',
                                  'apps/os/volume.c',
                                  'network/ssh/ssh_identity.c', 'network/ssh/ssh_auth.c', 'network/ssh/ssh_crypto.c',
                                  crypto / 'monocypher.c', crypto / 'optional/monocypher-ed25519.c',
@@ -42,7 +41,7 @@ def main():
     with tempfile.TemporaryDirectory(dir=out) as directory:
         key = Path(directory) / 'host'
         subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', 'queue fixture', '-f', str(key)], check=True)
-        for mode in ['rw', 'ro']:
+        for mode in ['rw', 'ro', 'reported', 'forced', 'queued', 'unmount']:
             subprocess.run([test, image, mode, key, key.with_suffix('.pub')], check=True)
         # The bench volume starts from a fresh image; the run writes only its copy in memory.
         bench = out / 'bench-card.img'
