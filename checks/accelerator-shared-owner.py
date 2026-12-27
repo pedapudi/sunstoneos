@@ -130,8 +130,7 @@ def record(result):
 
 
 def run(binary, arguments, log_name, env=None):
-    """The binary's exit status and log. A threaded model that the host did not schedule exits with the inconclusive status (its own hang
-    guard); it is run once more and a second stop is inconclusive (harness.KillInconclusive), not a failure."""
+    """Return the binary's exit status and log. A second stop by the hang guard is inconclusive."""
     def once():
         with (output / log_name).open("w") as log:
             done = subprocess.run([str(output / binary), *map(str, arguments)], cwd=root, stdout=log,

@@ -12,7 +12,7 @@ CUBIC, for the first clean and impaired runs and its own BBR for the second pair
 Each attempt boots the guest, waits for its peer to listen, and runs the bridge four times; checks/harness.py (until_booted)
 runs the attempt again when a hang guard stops it, and reports the claim inconclusive when that happens twice. The
 guards are the boot wait (BOOT_SECONDS), the bridge's wall-clock bound (RUN_SECONDS) and the bridge's own waits, which
-exit with harness.INCONCLUSIVE_EXIT. The harness's boot-stage marker ("FAIL boot-timeout <wait>" alone on a line)
+exit with guest_run.INCONCLUSIVE_EXIT. The harness's boot-stage marker ("FAIL boot-timeout <wait>" alone on a line)
 belongs to the SunstoneOS boot-wait platforms; neither Linux nor the bridge prints it, so no run here reads as one."""
 import argparse
 from compression import zstd
@@ -31,6 +31,7 @@ import time
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import guest_run
 import harness
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -110,7 +111,7 @@ def run_once(args, initrd, bridge):
                 (args.output / f'bridge-{name}.log').write_text(done.stdout + done.stderr)
                 print(done.stdout + done.stderr, end='')
                 results[name] = done
-                if done.returncode == harness.INCONCLUSIVE_EXIT:
+                if done.returncode == guest_run.INCONCLUSIVE_EXIT:
                     code = done.returncode
                     break
             if len(results) == len(RUNS) and all(
