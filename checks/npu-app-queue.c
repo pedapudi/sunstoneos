@@ -8,6 +8,8 @@ static void idle_race(struct ss_npu_queue *);
 #define SS_NPU_QUEUE_AFTER_IDLE_CLEAR(q) idle_race(q)
 #include "../runtime/npu_app_queue.c"
 #include "../drivers/npu/npu_queue.c"
+static int admitted;
+int ss_npu_service_ready(void){return admitted;}
 static struct ss_npu_queue q;
 enum { PACK = 145 };
 static _Alignas(64) unsigned char input[PACK][64],output[PACK][64];
@@ -428,6 +430,8 @@ int main(int argc,char **argv)
     struct ss_npu_queue *pub=NULL;
     assert(ss_npu_queue_open(3,0,&pub)==-1&&!requests&&!pub);
     assert(ss_npu_queue_service_bind(&q,&b,NULL));
+    assert(ss_npu_queue_open(3,0,&pub)==-1&&!requests&&!pub);
+    admitted=1;
     if(mode==12){
         /* Stop after the producer sees IDLE, before it publishes its identity. */
         q.backend.identity=cancel_open;

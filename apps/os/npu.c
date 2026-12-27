@@ -587,6 +587,7 @@ static int call(enum npu_service_operation op,unsigned model,uint64_t timeout)
     if(!watch(&now,&why))return fail_watch(op,model,ticket,&reply,&why);
     return 1;
 }
+int ss_npu_service_ready(void){return os_service_running(OS_SERVICE_NPU);}
 int os_npu_open(void)
 {
     if(!caller()||npu.opened)return 0;

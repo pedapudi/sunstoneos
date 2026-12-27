@@ -2,6 +2,8 @@
 #include "sunstone_npu_service.h"
 #include <assert.h>
 #include <string.h>
+static int admitted;
+int ss_npu_service_ready(void){return admitted;}
 static unsigned calls,closed;
 static int fail,refuse,jobfault,registering;
 static unsigned registered;
@@ -36,6 +38,9 @@ int main(int argc,char **argv)
     unsigned entry=99;
     assert(!ss_npu_model_count()&&ss_npu_run(1,in,4,out,4,100)==-1&&ss_npu_register_graph(in,4,&entry)==-1);
     assert(ss_npu_service_bind(&backend));assert(!ss_npu_service_bind(&backend));
+    assert(!ss_npu_model_count()&&ss_npu_run(1,in,4,out,4,100)==-1&&ss_npu_register_graph(in,4,&entry)==-1);
+    assert(ss_npu_close()==-1&&!step());
+    admitted=1;
     if(queued){
         assert(ss_npu_model_count()==2&&ss_npu_run(1,in,4,out,4,100)==-1);
         if(argv[1][1]=='c')assert(ss_npu_close()==0&&step()==1&&ss_npu_close()==1);

@@ -11,12 +11,14 @@
 #include "nbg_assembly.h"
 #include "npu_service.h"
 #include "sunstone_npu_queue_service.h"
+#include "sunstone_npu_service.h"
 #include "npu_pool.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+int ss_npu_service_ready(void) { return 1; }
 static void *big(size_t align, size_t n) { return aligned_alloc(align, (n + align - 1) / align * align); }
 #define CLIENTS 400u
 #define HANDLES 400u

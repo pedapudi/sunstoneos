@@ -3,6 +3,8 @@
 #include "sunstone_app.h"
 #include <stddef.h>
 #include <stdint.h>
+/* Both application paths wait for the same publication as ss_npu_open. */
+int ss_npu_service_ready(void);
 /* OS task only. Bind once the owner is ready. Callbacks execute only
  * in the service task that calls step. A negative callback result permanently
  * retains the mailbox and its buffers. */

@@ -1,5 +1,5 @@
 #include "sunstone_npu_queue_service.h"
-#include "sunstone_app.h"
+#include "sunstone_npu_service.h"
 #include <string.h>
 enum { UNBOUND, IDLE, OPEN_REQUEST, READY, CLOSE_REQUEST, CLOSED, FAILED };
 static _Atomic(struct ss_npu_queue *) bound;
@@ -22,6 +22,7 @@ int ss_npu_queue_service_bind(struct ss_npu_queue *q,const struct ss_npu_queue_b
 int ss_npu_queue_open_linked(unsigned depth,unsigned sequences,const struct ss_npu_queue_edge *links,size_t count,
     struct ss_npu_queue **out)
 {
+    if(!ss_npu_service_ready())return -1;
     struct ss_npu_queue *q=atomic_load_explicit(&bound,memory_order_acquire);
     if(!q||!out||!depth||depth>q->entry_capacity||!q->backend.on_core(q->context))return -1;
     unsigned s=atomic_load_explicit(&q->state,memory_order_acquire);

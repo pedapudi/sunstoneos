@@ -431,12 +431,17 @@ static void declare(const struct ss_npu_config *c)
 static TaskHandle_t npu_owner;
 static unsigned npu_opened, npu_ready, npu_absent;
 void os_service_owner(enum os_service s, TaskHandle_t t) { assert(s == OS_SERVICE_NPU); npu_owner = t; }
+int os_service_running(enum os_service s) { assert(s == OS_SERVICE_NPU); return npu_ready != 0; }
 int os_service_started(enum os_service s) { assert(s == OS_SERVICE_NPU); return (int)npu_opened; }
 void os_service_await(enum os_service s) { assert(s == OS_SERVICE_NPU && npu_opened); }
 static void inspect_construction(void);
 void os_service_ready(enum os_service s)
 {
     assert(s == OS_SERVICE_NPU);
+    if (mode == 33 && !npu_ready) {
+        struct ss_npu_queue *q = NULL;
+        assert(ss_npu_queue_open(os_npu_in_flight(), 0, &q) == -1 && !q);
+    }
     if (!npu_ready++ && opened) {
         inspect_construction();
     }
@@ -507,8 +512,6 @@ int os_npu_irq_bind(struct npu_runtime *rt)
     runtime_of_model = rt;
     /* MUTATE_POOL_UNMAPPED: the kernel's table does not map the pool, which the queue's open must refuse. */
     if (mode == 33) {
-        struct ss_npu_queue *q = NULL;
-        assert(ss_npu_queue_open(os_npu_in_flight(), 0, &q) == -1 && !q);
         model_pool_set(fixture_pool, fixture_pool_bytes, !getenv("MUTATE_POOL_UNMAPPED"));
     }
     /* The run's own end replaces the OS's (construct sets it before this binding). */

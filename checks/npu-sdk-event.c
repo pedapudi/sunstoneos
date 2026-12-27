@@ -5,6 +5,7 @@
 #include <stdatomic.h>
 #include <string.h>
 #include "../runtime/npu_app.c"
+int ss_npu_service_ready(void){return 1;}
 static sem_t requests,completed,waiting;
 static atomic_uint notifications;
 static unsigned calls,closes;

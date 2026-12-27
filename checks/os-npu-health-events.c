@@ -6,6 +6,7 @@
 #include <assert.h>
 #include <stdio.h>
 struct board_application board;
+int os_service_running(enum os_service s){assert(s==OS_SERVICE_NPU);return 1;}
 struct board_provider providers;
 static unsigned client_events,bootstrap_events,failures,quiesce_faults;
 /* These events precede any stop. Fault capture declines the event so the
