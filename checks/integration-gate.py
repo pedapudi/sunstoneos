@@ -63,10 +63,17 @@ if '--target' in args and 'help' in args:
     print('... all\\n... clean\\n... kernel-check\\n... other-image\\n... ignored.o')
 if args[:1] == ['--build'] and pathlib.Path(args[1]).name.startswith(('gate-os-', 'gate-img-')):
     build = pathlib.Path(args[1])
-    build.mkdir(parents=True, exist_ok=True)
+    (build / 'CMakeFiles').mkdir(parents=True, exist_ok=True)
+    for path in ('CMakeCache.txt', 'Makefile', 'CMakeFiles/Makefile.cmake', 'compile_commands.json'):
+        (build / path).write_text('configured')
     for target in args[args.index('--target') + 1:args.index('-j')]:
         if target != os.environ.get('GATE_TEST_OMIT'):
             (build / (target + '.elf')).write_text(os.environ.get('GATE_TEST_PRODUCT', 'linked'))
+            if target.startswith('sunstone-a733-os'):
+                out = build / 'os-image' / ('' if target == 'sunstone-a733-os' else target)
+                out.mkdir(parents=True, exist_ok=True)
+                for path in ('build-id.txt', 'source-revision.o', 'image.map', 'link-check.json'):
+                    (out / path).write_text('linked')
 if 'apps/board-bundles-power/build-opp.py' in args:
     import hashlib, subprocess
     out = pathlib.Path(args[args.index('--evidence') + 1])
@@ -388,6 +395,29 @@ with open(sys.argv[1], 'w') as handle:
         self.assertIn('-DSUNSTONE_APPLICATION=', calls[0])
         self.assertEqual(calls[0][2], str(self.build('os-sup')))
 
+    def test_incremental_image_still_checks_targets(self):
+        (self.source / 'tools/generator.py').write_text('initial')
+        self.commit_source('checks/model.c')
+        result = self.run_gate('--variant', 'sup')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for label, path, commands in [('fixture', 'checks/pre-push-hook.py', ['cmake']),
+                                      ('model', 'checks/model.c', ['cmake']),
+                                      ('generator', 'tools/generator.py', ['cfg.sh', 'cmake'])]:
+            self.calls.unlink()
+            self.commit_source(path, 'new input')
+            result = self.run_gate('--variant', 'sup', label=label)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual([call[0] for call in self.records()], commands)
+        (self.build('os-sup') / 'compile_commands.json').unlink()
+        result = self.run_gate('--variant', 'sup', label='lost-commands')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.records()[-2][0], 'cfg.sh')
+        self.assertNotIn('--fresh', self.records()[-2])
+        (self.build('os-sup') / 'os-image/source-revision.o').unlink()
+        result = self.run_gate('--variant', 'sup', label='lost-stamp')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('--fresh', self.records()[-2])
+
     def test_failed_rebuild_invalidates_the_previous_tree(self):
         original = self.head(self.source)
         directory = self.build('os-sup')
@@ -654,10 +684,10 @@ with open(sys.argv[1], 'w') as handle:
         self.assertIn('empty.py declares no gate runs', result.stderr)
         self.assertEqual(self.records(), [])
 
-    def commit_source(self, name):
+    def commit_source(self, name, text='changed\n'):
         path = self.source / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text('changed\n')
+        path.write_text(text)
         subprocess.run(['git', 'add', '.'], cwd=self.source, check=True, capture_output=True)
         subprocess.run(['git', '-c', 'user.name=gate', '-c', 'user.email=gate@example.invalid',
                         'commit', '-qm', 'Change ' + name], cwd=self.source, check=True, capture_output=True)

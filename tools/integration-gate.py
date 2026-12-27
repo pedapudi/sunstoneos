@@ -32,6 +32,7 @@ status-record checks report WARN lines and do not fail the gate unless
 import argparse
 import atexit
 import fcntl
+import functools
 import hashlib
 import importlib.util
 import json
@@ -294,6 +295,52 @@ def run_audit(command, timeout, **options):
         finally:
             stop_audit()
             active_audit = None
+
+
+@functools.cache
+def cmake_tracks_changes(source, previous, revision):
+    """A normal CMake build follows existing source files, compiler depfiles and CMAKE_CONFIGURE_DEPENDS.
+    Keep source additions and deletions on the explicit configure path. A check script used by configure
+    is itself a configure dependency, and the image generators do not read Markdown from docs/."""
+    if not re.fullmatch('[0-9a-f]{40}', previous):
+        return False
+    diff = subprocess.run(['git', 'diff', '--no-renames', '--name-status', '-z', previous, revision, '--'],
+                          cwd=source, capture_output=True)
+    if diff.returncode:
+        return False
+    entries = diff.stdout.split(b'\0')[:-1]
+    return len(entries) % 2 == 0 and all(
+        (status == b'M' and path.endswith((b'.c', b'.cc', b'.cpp', b'.S', b'.h', b'.hpp'))) or
+        (status in (b'A', b'M', b'D') and re.fullmatch(rb'checks/.+\.py|docs/.+\.md', path))
+        for status, path in zip(entries[::2], entries[1::2]))
+
+
+def image_byproducts(directory, targets):
+    """Include outputs of PRE_LINK and POST_BUILD. Make can consider the ELF current without them."""
+    for target in targets:
+        if target.startswith(build_graph.OS_TARGET_PREFIX):
+            out = directory / 'os-image'
+            if target != build_graph.OS_TARGET_PREFIX:
+                out /= target
+            for name in ('build-id.txt', 'source-revision.o', 'image.map', 'link-check.json'):
+                yield out / name
+        elif target.startswith('a733-stage2'):
+            yield directory / (target + '.bin')
+        elif target == 'a733-card-fel-recovery':
+            yield directory / 'a733-card-fel-warm.elf'
+            yield directory / 'card-fel-recovery/gate.elf'
+            yield directory / 'card-fel-recovery/gate.bin'
+
+
+def intact_build(directory):
+    """A surviving object without its compiler depfile can silently miss the next header edit."""
+    if not all((directory / name).is_file() for name in ('CMakeCache.txt', 'Makefile', 'CMakeFiles/Makefile.cmake')):
+        return False
+    for _, _, files in os.walk(directory / 'CMakeFiles'):
+        names = set(files)
+        if any(f + '.d' not in names for f in files if f.endswith(('.c.obj', '.cc.obj', '.cpp.obj'))):
+            return False
+    return True
 
 
 def bundle_complete(directory, revision, arguments):
@@ -798,7 +845,7 @@ def main(argv=None):
                 note('FAIL external ' + name + ' changed or could not be read ' + when)
                 return False
         return True
-    # An image is built once per tree state: the key names the revision, the tracked diff and the untracked files.
+    # Bundle evidence names the entire candidate tree.
     tree_key = hashlib.sha256(repr(state).encode()).hexdigest()[:16]
     recipes, bundles, fixtures = {}, {}, {}
     for check in classified['supplied']:
@@ -883,26 +930,54 @@ def main(argv=None):
             targets = build_graph.targets_of(recipe)
             marker = directory / '.gate-tree-key'
 
-            def complete():
-                # Each target in a multi-model recipe produces its own ELF.
-                return image_file(image).is_file() and (len(targets) == 1 or
-                    all((directory / (target + '.elf')).is_file() for target in targets))
+            byproducts = list(image_byproducts(directory, targets))
+            database = directory / 'compile_commands.json'
+            products = [image_file(image), database, *byproducts]
+            if len(targets) > 1:
+                products.extend(directory / (target + '.elf') for target in targets)
 
-            if marker.is_file() and marker.read_text() == tree_key and complete():
-                results[step + '-configure'] = results[step + '-build'] = 'PASS'
-                note('CACHED ' + step + ': built for this tree state (' + tree_key + ')')
-                return
-            # Even a failed configure can replace files from the previous tree.
-            marker.unlink(missing_ok=True)
+            def complete():
+                return all(p.is_file() and p.stat().st_size for p in products)
+
             flags = [value.replace('{source}', str(source)).replace('{cache}', str(cache)) for value in recipe['configure']]
             configure_command = ([cfg, source, directory, *core_options, '-DSUNSTONE_A733_OS=ON',
                                   '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON', *flags] if 'project' not in recipe else
                                  build_graph.configure_command(source, recipe, directory, cache))
-            if not run(step + '-configure', configure_command):
-                skip(step + '-build', step + '-configure did not pass')
-            elif run(step + '-build', ['cmake', '--build', directory, '--target', *targets, '-j', str(image_jobs)],
-                     verify=complete):
-                marker.write_text(tree_key)
+            # Record the last successful configuration and revision per recipe. Different images in one slot
+            # can be many commits apart. A configure command can also change without a new checkout.
+            key = hashlib.sha256(json.dumps([configure_command, targets], default=str).encode())
+            if 'project' not in recipe:
+                key.update(cfg.read_bytes())
+            signature = key.hexdigest()
+            saved = marker.read_text() if marker.is_file() else ''
+            previous, _, prior_signature = saved.partition(' ')
+            # A missing target will be remade by CMake. Missing link byproducts need a new link.
+            intact = intact_build(directory) and all(p.is_file() and p.stat().st_size for p in byproducts)
+            compatible = prior_signature == signature and intact
+            # Configure regenerates a missing compilation database. It also authenticates mutable
+            # artifacts and the files they reference, which can change independently of the checkout.
+            reusable = (compatible and database.is_file() and database.stat().st_size and
+                        not any('{cache}/build/' in option for option in recipe['configure']))
+            if reusable and previous == revision and complete():
+                results[step + '-configure'] = results[step + '-build'] = 'PASS'
+                note('CACHED ' + step + ': built for this revision (' + revision + ')')
+                return
+            # Even a failed configure can replace files from the previous tree.
+            marker.unlink(missing_ok=True)
+            if reusable and cmake_tracks_changes(source, previous, revision):
+                results[step + '-configure'] = 'PASS'
+                note('CACHED ' + step + '-configure: checking targets with CMake')
+            else:
+                # Reset incomplete builds and forgotten -D options. Run the wrapper once on an intact
+                # slot with an old tree key, preserving its objects for the normal incremental build.
+                if directory.is_dir() and not (compatible or intact and re.fullmatch('[0-9a-f]{16}', saved)):
+                    configure_command.append('--fresh')
+                if not run(step + '-configure', configure_command):
+                    skip(step + '-build', step + '-configure did not pass')
+                    return
+            if run(step + '-build', ['cmake', '--build', directory, '--target', *targets, '-j', str(image_jobs)],
+                   verify=complete):
+                marker.write_text(revision + ' ' + signature)
 
         # The images build side by side, image_builds at a time with -j image_jobs each (tools/gate-slots.json, image_builds); a
         # fail-fast gate builds them one at a time in their fixed order. Each build starts only while MemAvailable stays above the

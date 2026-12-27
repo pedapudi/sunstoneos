@@ -60,7 +60,14 @@ for [`checks/check-index.py`](../checks/check-index.py) and
 - **Supplied (`GATE_RUNS`).** Argument lists using `{output}`, `{cache}/...`,
   `{elf:NAME}`, `{build:NAME}` (from `VARIANTS` or [`tools/gate_images.py`](../tools/gate_images.py))
   and `{fixture:NAME}` (such as `npu-graphs` via [`tools/npu-graph-build.py`](../tools/npu-graph-build.py)).
-  Images build once per tree state.
+  Checks share one build of each requested image. Within a slot, an exact
+  repeat can reuse the complete build. After edits to existing compiler inputs,
+  check scripts or Markdown under `docs/`, the gate runs `cmake --build` on
+  the requested targets. CMake follows compiler depfiles and configure
+  dependencies, including checks that supply model code or run at configure
+  time. Other changes rerun the configure command first. Recipes that read
+  mutable artifacts under `{cache}/build/` always configure to verify them.
+  A new commit alone leaves the link revision intact.
 - **Board (`GATE_BOARD`).** Reported as `BOARD` without refusing.
 - **Waived (`GATE_WAIVED = 'category | reason'`).** Recorded in `waived.txt`,
   naming the missing input.
