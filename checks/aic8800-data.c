@@ -751,7 +751,17 @@ int main(int argc,char **argv)
     assert(wifi.probe_answered&&wifi.state==AIC8800_WIFI_READY&&wifi.link==AIC8800_WIFI_ASSOCIATED_OPEN);
     assert(wifi.answers==1u&&wifi.answer[0].rate==0x2c0bu&&wifi.answer[0].failed==77u&&!wifi.answer[0].rssi);
     bus_done();assert(sent_data==probe_sent+1&&aic8800_transport_take_data_result(&transport,&result)&&!result.expired);
-    idle();chip.enabled=0;chip.queued=0;m.now+=2000;
+    /* A second stall on the same connection needs a fresh firmware reply. This time the queue stays full. */
+    idle();chip.queued=AIC8800_FRAME_CAP;
+    assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+3000));
+    while(m.now<data.deadline&&wifi.state!=AIC8800_WIFI_WAITING)step();
+    assert(wifi.state==AIC8800_WIFI_WAITING&&wifi_commands==probe_commands+2&&wifi.expected_cfm==0x76);
+    assert(!transport.probe.hold_answered&&!wifi.probe_answered);
+    {uint8_t answer[32]={0},parameters[12]={0};put32(parameters,0x2c0b);put32(parameters+4,99);
+     message(answer,0x76,parameters,12);rx(answer,sizeof(answer));}
+    while(m.now<data.deadline&&transport.state==AIC8800_TRANSPORT_RUNTIME)step();
+    assert(wifi.answers==2&&transport.data_link_lost&&transport.state==AIC8800_TRANSPORT_RUNTIME&&data.state==AIC8800_DATA_IDLE);
+    chip.enabled=0;chip.queued=0;m.now+=2000;
     aggregate_cases();in_place_cases();empty_payload_case();
     /* A frame held at the reserve for its whole deadline while the chip delivers nothing: the chip has wedged, and
      * the transport fails so that the radio's failure shutdown runs and its record returns. */
@@ -764,32 +774,12 @@ int main(int argc,char **argv)
     {
         checkpoint(0);frame(0);assert(aic8800_transport_authorize_open_data(&transport,5));
         m.card[1][3]=2;assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
-        for(unsigned i=0;i<50&&data.state!=AIC8800_DATA_REQUEST;++i)step();
-        assert(data.state==AIC8800_DATA_REQUEST&&!data.lent&&data.frames==1);
+        while(m.now<data.deadline&&!transport.flow.hold_since)step();
+        assert(transport.flow.hold_since&&data.state==AIC8800_DATA_REQUEST&&!data.lent&&data.frames==1);
         uint8_t loss_rec[24]={0},loss[]={3,0,1,0,0,0};message(loss_rec,0x1805,loss,6);rx(loss_rec,sizeof(loss_rec));
         for(unsigned i=0;i<400&&wifi.link!=AIC8800_WIFI_LINK_DOWN;++i)step();
         assert(wifi.link==AIC8800_WIFI_LINK_DOWN&&transport.state==AIC8800_TRANSPORT_RUNTIME);
-        assert(data.state==AIC8800_DATA_IDLE&&!data.frames&&data.frames_expired>=1);
-    }
-    /* Post-probe TX stall when firmware answers MM_GET_STA_INFO_REQ during the hold: transport signals
-     * recoverable data_link_lost instead of faulting permanently. */
-    {
-        checkpoint(0);frame(0);assert(aic8800_transport_authorize_open_data(&transport,5));
-        transport.credit_pool=CAP_POOL;
-        chip.enabled=1;chip.pool=CAP_POOL;chip.queued=AIC8800_FRAME_CAP;chip.received=0;chip.wedged=0;chip.woke=0;chip.asleep=0;
-        m.card[1][1]=m.card[1][2]=m.card[1][4]=0;
-        assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+3000));
-        for(unsigned i=0;i<20000&&transport.probe.stage!=4u;++i)step();
-        assert(transport.probe.stage==4u);
-        for(unsigned i=0;i<1000&&wifi.state!=AIC8800_WIFI_WAITING;++i)step();
-        assert(wifi.expected_cfm==0x76);
-        uint8_t answer[32]={0},parameters[12]={0};put32(parameters,0x2c0b);put32(parameters+4,99);
-        message(answer,0x76,parameters,12);rx(answer,sizeof(answer));
-        for(unsigned i=0;i<1000&&wifi.state!=AIC8800_WIFI_READY;++i)step();
-        assert(wifi.probe_answered);
-        for(unsigned i=0;i<20000&&!transport.data_link_lost&&transport.state==AIC8800_TRANSPORT_RUNTIME;++i)step();
-        assert(transport.data_link_lost&&transport.state==AIC8800_TRANSPORT_RUNTIME&&data.state==AIC8800_DATA_IDLE);
-        chip.enabled=0;chip.wedged=0;
+        assert(data.state==AIC8800_DATA_IDLE&&!data.frames&&data.frames_expired>=1&&!transport.flow.hold_since);
     }
     associated_scan_cases();
     checkpoint(0);frame(0);assert(aic8800_transport_authorize_open_data(&transport,5));

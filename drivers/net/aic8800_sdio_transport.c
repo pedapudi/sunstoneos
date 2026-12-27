@@ -124,7 +124,7 @@ static uint64_t frame_ticks(const struct aic8800_sdio_transport *t)
 static void hold_end(struct aic8800_sdio_transport *t,uint64_t now)
 {
     if(t->flow.hold_since&&now-t->flow.hold_since>t->flow.hold_max)t->flow.hold_max=now-t->flow.hold_since;
-    t->flow.hold_since=0;t->flow.hold_polls=0;t->probe.hold_answered=0;
+    t->flow.hold_since=0;t->flow.hold_polls=0;
 }
 /* The configured command timeout covers this many bytes; a larger aggregate,
  * a read or a packed write of data frames, gets one timeout per started unit. */
@@ -185,7 +185,6 @@ static int observe_at(struct aic8800_sdio_transport *t, uint64_t now)
     if (t->wifi) {
         aic8800_wifi_observe(t->wifi, t, now);
         if (t->wifi->state == AIC8800_WIFI_FAULT) { fail(t, AIC8800_TRANSPORT_WIFI_ERROR); return 0; }
-        if (t->flow.hold_since && t->probe.stage == 4u && t->wifi->probe_answered) t->probe.hold_answered = 1;
     }
     if (t->data) {
         /* A data frame that waited past its deadline for the chip's buffers is dropped alone; the transport stays up. */
@@ -832,7 +831,11 @@ static void completed(struct aic8800_sdio_transport *t, uint64_t now)
 #ifdef SUNSTONE_RADIO_CEILING
             aic8800_ceiling_credit_read(t->data->ceiling, value, 0, value <= DATA_RESERVE);
 #endif
-            if (!t->flow.hold_since) { t->flow.hold_since = now; t->flow.rx_since_hold = 0; t->flow.hold_polls = 0; }
+            if (!t->flow.hold_since) {
+                t->flow.hold_since = now; t->flow.rx_since_hold = 0; t->flow.hold_polls = 0;
+                /* A previous stall may have cleared after its probe. This wait needs its own reply. */
+                t->probe.stage = t->probe.hold_answered = 0;
+            }
             /* At the reserve the chip is out of buffers, the only hold the vendor has, and it waits by the vendor's
              * back-off. At the frame cap the chip has room and holds the host's own frames, which leave at the air's
              * pace, so the count is read again one bus frame time later, the time one frame takes to cross the bus.
@@ -1192,10 +1195,14 @@ static void drain_rx(struct aic8800_sdio_transport *t, uint64_t now)
                     t->trace_parse_wifi = (uint8_t)(((unsigned)w->state & 15u) | 32u | 128u);
                     t->trace_parse_phase = w->phase;
                     const int awaited = w->state == AIC8800_WIFI_WAITING && id == w->expected_cfm;
+                    const int probing = w->probing;
                     unsigned ev = AIC8800_WIFI_NO_EVENT;
                     t->codec_result = aic8800_wifi_response(t->wifi, t, &r, now, &ev);
                     if (t->wifi->state == AIC8800_WIFI_FAULT) { fail(t, AIC8800_TRANSPORT_WIFI_ERROR); break; }
-                    if (awaited && t->codec_result == AIC8800_CODEC_OK) slow_confirmation(t, now);
+                    if (awaited && t->codec_result == AIC8800_CODEC_OK) {
+                        if (probing && t->probe.stage == 4u && t->flow.hold_since) t->probe.hold_answered = 1;
+                        slow_confirmation(t, now);
+                    }
                     if (ev && t->dispatcher) {
                         int pushed = ev == AIC8800_WIFI_EVENT_SCAN
                             ? t->dispatch_event(t->dispatcher, AIC8800_DISPATCH_SCAN, assoc_gen(t),
@@ -1207,6 +1214,7 @@ static void drain_rx(struct aic8800_sdio_transport *t, uint64_t now)
                     if (ev == AIC8800_WIFI_EVENT_STATION && t->data && t->data->state != AIC8800_DATA_IDLE) {
                         aic8800_data_observe(t->data, t, now);
                         if (t->data->state == AIC8800_DATA_FAULT) { fail(t, AIC8800_TRANSPORT_DATA_ERROR); break; }
+                        if (t->data->state == AIC8800_DATA_IDLE) hold_end(t, now);
                     }
                 } else {
                     t->codec_result = aic8800_security_response(t->security, t, &r, now);

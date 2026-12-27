@@ -168,8 +168,8 @@ struct aic8800_sdio_transport {
         uint16_t hold_polls; /* readings at the reserve since the held frame was first held, for the back-off */
         uint64_t hold_since, hold_max;
     } flow;
-    /* The stall probe (aic8800_sdio_transport.c, CREDIT): once per transport, when a data frame has been held for
-     * buffers (at the reserve or the frame cap) for AIC8800_PROBE_AFTER_MS. Function 1
+    /* The stall probe (aic8800_sdio_transport.c, CREDIT) runs once per continuous wait for
+     * buffers (at the reserve or the frame cap) lasting AIC8800_PROBE_AFTER_MS. Function 1
      * registers 1 to 4 before and after the wake request, the reads the wake took, and flags: 1 ran, 2 the chip
      * cleared the wake request, 4 the firmware answered the liveness request that follows. stage: 0 not run, 1 reading
      * before, 2 waking, 3 reading after, 4 done. */
