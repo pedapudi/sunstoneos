@@ -23,9 +23,7 @@ def current_inputs():
     indexer = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(indexer)
     expected = {
-        'vendor-firmware-sources.py': ('docs/vendor-firmware/README.md', 'docs/vendor-firmware/sources.json'),
         'gpu-linked-lifecycle.py': ('drivers/gpu/gpu_queue.c',),
-        'hw-facts.py': ('docs/hardware/a733-facts.json',),
         'os-vdec-sequence.py': ('drivers/video/hevc/parse.c', 'apps/os/video_decode_h264.c',
                                 'apps/os/video_decode_sequence.h', 'apps/os/device-owner.c'),
         'os-vdec-fault-return.py': ('apps/os/device-owner.c',),
@@ -35,7 +33,14 @@ def current_inputs():
                                 'apps/os/platform.c', 'kernel/scheduler', 'include/sunstone_storage.h',
                                 'apps/latency/cmake/application.cmake', 'apps/cpu-npu-concurrency/cmake/application.cmake'),
     }
-    index = {}
+    # The short documentation path must agree with the real index used for mixed edits and retries.
+    import land
+    index = indexer.generate(only=set(land.DOCUMENT_INPUTS.values()))
+    for pattern, check in land.DOCUMENT_INPUTS.items():
+        path = pattern.replace('*', 'sample')
+        assert land.document_checks([path]) == {check}
+        assert index[check]['pure_host'] and not index[check]['gate'], check
+        assert check in indexer.select(index, [path]), (path, check)
     for name, paths in expected.items():
         inputs = indexer.covered('checks/' + name)
         assert set(paths) <= inputs, (name, sorted(set(paths) - inputs))

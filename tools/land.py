@@ -36,10 +36,19 @@ BRANCH = 'main'
 MAIN_WORKTREE = Path.home() / 'git/sunstoneos-worktrees' / BRANCH
 PROTECTED_LIST = 'tools/land-protected.txt'
 ATTEMPTS = 3
-DOCS_ONLY = ['docs/**', 'README.md', 'AGENTS.md', '.agents/skills/*/SKILL.md']
-FIRMWARE_INPUTS = {'docs/vendor-firmware/sources.json', 'docs/vendor-firmware/README.md'}
-HARDWARE_FACTS = 'docs/hardware/a733-facts.json'
-DATA_INPUTS = FIRMWARE_INPUTS | {HARDWARE_FACTS}
+PROSE = ['docs/**.md', 'README.md', 'AGENTS.md', '.agents/skills/*/SKILL.md']
+# Only these consumers can validate their documentation inputs without an integration build.
+DOCUMENT_INPUTS = {
+    'docs/vendor-firmware/sources.json': 'vendor-firmware-sources.py',
+    'docs/vendor-firmware/README.md': 'vendor-firmware-sources.py',
+    'docs/hardware/a733-facts.json': 'hw-facts.py',
+    'docs/evidence/schema.json': 'evidence-records.py',
+    'docs/evidence/*.jsonl': 'card-boot-chain.py',
+    'docs/gpu-conformance.md': 'gpu-conformance.py',
+    'docs/usb-serial-traffic-sources.json': 'usb-serial-capture.py',
+    'docs/usb-serial-sources.json': 'usb-serial.py',
+    'docs/usb-uvc-sources.json': 'device-classes-usb.py',
+}
 
 
 class Refused(Exception):
@@ -190,9 +199,17 @@ def changed_paths(worktree, before, after):
     return names.rstrip('\0').split('\0') if names else []
 
 
-def docs_only(names):
-    expressions = [glob_regex(p) for p in DOCS_ONLY]
-    return all(n not in DATA_INPUTS and any(e.match(n) for e in expressions) for n in names)
+def document_checks(names):
+    """An empty set means prose alone. Any unclassified path requires the affected gate."""
+    remaining = set(names)
+    checks = set()
+    for pattern, check in DOCUMENT_INPUTS.items():
+        if matches := protected_hits(remaining, [pattern]):
+            remaining.difference_update(matches)
+            checks.add(check)
+    if remaining.difference(protected_hits(remaining, PROSE)):
+        return None
+    return checks
 
 
 def label_for(args, branch):
@@ -380,9 +397,9 @@ def retry_passes(cache, tree, last, tip, protected, commands):
                   'tools/host_evidence.py', 'tools/host_priority.py', 'tools/host_space.py', 'tools/clean-generated.py'}
         if not paths or unsafe.intersection(paths) or protected_hits(paths, protected):
             return None
-        fixtures = [p for p in paths if not docs_only([p])]
-        if not all(p.startswith(('checks/', 'platform/qemu-os/')) or re.fullmatch(r'tools/[^/]+\.py', p)
-                   for p in fixtures):
+        other = [p for p in paths if not p.startswith(('checks/', 'platform/qemu-os/'))
+                 and not re.fullmatch(r'tools/[^/]+\.py', p)]
+        if document_checks(other) is None:
             return None
         return (output.name, old, paths), set(passed)
     except (OSError, ValueError, KeyError, TypeError, Refused):
@@ -448,21 +465,24 @@ def completed_gate(output, tree, tip, base, scope):
 
 def verify(args, worktree, branch, base, tip, names, label, protected):
     """Run the checks that the diff earns and return the label and any gate measurements."""
-    if docs_only(set(names) - DATA_INPUTS):
-        run_step('tools/evidence.py validate', args.evidence_command + ['validate'], worktree)
-        run_step('checks/docs-links.py', args.links_command, worktree)
-        if FIRMWARE_INPUTS.intersection(names):
-            check = 'checks/vendor-firmware-sources.py'
-            run_step(check, [sys.executable, '-B', check, '--offline'], worktree)
-        if HARDWARE_FACTS in names:
-            check = 'checks/hw-facts.py'
-            with tempfile.TemporaryDirectory() as scratch:
-                run_step(check, [sys.executable, '-B', check, '--output', str(Path(scratch) / 'facts')], worktree)
-        return 'docs-only', None
-    tree = integration_tree(args, tip)
+    documents = document_checks(names)
+    tree = worktree if documents is not None else integration_tree(args, tip)
+    if documents is not None or any(p.startswith('docs/') for p in names):
+        run_step('tools/evidence.py validate', args.evidence_command + ['validate'], tree)
     # Links span files, so a heading renamed in one changed file can break a link in an unchanged one. The check reads
     # every document in seconds, so every landing runs it on the merged tree (a DE352 rename broke three links, 2026-12-11).
     run_step('checks/docs-links.py', args.links_command, tree)
+    if documents is not None:
+        for name in sorted(documents):
+            check = 'checks/' + name
+            with tempfile.TemporaryDirectory() as scratch:
+                options = ['--output', str(Path(scratch) / 'result')]
+                if name == 'vendor-firmware-sources.py':
+                    options = ['--offline']
+                if name == 'gpu-conformance.py':
+                    options.append('--coverage-only')
+                run_step(check, [sys.executable, '-B', check, *options], tree)
+        return 'docs-only', None
     registry = args.registry_command + ['--output', str(args.cache / 'gate-registry'), '--result-name', label + '.json']
     # The landing reuses passing gates (docs/landing.md, "The gate runs once"). Each usable record stands for a pass of every check
     # on its tree, so a check passes on the tip if its inputs are the same as in any one record's tree: only the checks whose
@@ -477,7 +497,7 @@ def verify(args, worktree, branch, base, tip, names, label, protected):
     if records:
         name, _, paths = records[0]
         # A record of the tip's own tree drops every other one; it leaves nothing to select.
-        baseline = not any(docs_only(paths) for _, _, paths in records)
+        baseline = not any(document_checks(paths) == set() for _, _, paths in records)
         retry = retry_passes(args.cache, tree, last, tip, protected, commands) if baseline else None
         comparisons = records + ([retry[0]] if retry else [])
         selections = affected_checks(args, tree, comparisons) if paths else []
