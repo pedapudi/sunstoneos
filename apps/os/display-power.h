@@ -20,7 +20,7 @@ int os_display_power_start(struct os_owner *owner);
  * (apps/os/device-owner.h). */
 int os_display_supply(uint32_t *detail);
 void os_display_supply_release(void);
-/* While the supply is held: read CLDO2's PMIC registers into *snapshot. 1 read; 0 with the provider's answer. */
+/* Read CLDO2 under the supply lease. 1 read, 0 refused, -1 retain the lease. */
 int os_display_cldo2(struct a733_pmic_snapshot *snapshot, uint32_t *detail);
 /* PCK domain 1 (DE_SYS) ON through its row; it stays ON after the close, as for G2D. 1 on; 0 with the row state. */
 int os_display_domain(uint32_t *detail);

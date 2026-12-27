@@ -81,7 +81,8 @@ static atomic_uint sampler;
 static struct {
     struct a733_clock_token vo1, de;
     unsigned de_sys;   /* this service's use of DE_SYS (apps/os/de-sys.c) */
-    unsigned up, supply, de_up, on, hdmi_port, failed;
+    unsigned up, de_up, on, hdmi_port, failed;
+    enum { SUPPLY_OFF, SUPPLY_HELD, SUPPLY_RETAINED } supply;
     enum { LINK_ROUTED, LINK_UNROUTING, LINK_STOPPED } link;
     uint32_t dcxo_hz;
     struct ss_display_info info;
@@ -236,7 +237,7 @@ static const struct step ddc_setup[]={
 static void vo1_release(void)
 {
     (void)os_owner_clock_release(&hd.vo1);
-    if(!hd.de_up&&hd.supply){os_display_supply_release();hd.supply=0;}
+    if(!hd.de_up&&hd.supply==SUPPLY_HELD){os_display_supply_release();hd.supply=SUPPLY_OFF;}
 }
 /* Hold VO1 in reset with its gates closed and return its lease. */
 static int hdmi_down(void)
@@ -260,11 +261,13 @@ static int hdmi_up(void)
 {
     if(hd.up)return 1;
     uint32_t detail;
-    if(!hd.supply){
+    if(hd.supply==SUPPLY_OFF){
         if(!os_display_supply(&detail))return note(F_SUPPLY,detail);
-        hd.supply=1;
+        hd.supply=SUPPLY_HELD;
         struct a733_pmic_snapshot s={0};
-        if(!os_display_cldo2(&s,&detail)){vo1_release();return note(F_HDMI_SUPPLY,detail);}
+        const int read=os_display_cldo2(&s,&detail);
+        if(read<0){hd.supply=SUPPLY_RETAINED;return unsafe(F_HDMI_SUPPLY,detail);}
+        if(!read){vo1_release();return note(F_HDMI_SUPPLY,detail);}
         if(!hdmi_io_supply(&s)){vo1_release();return note(F_HDMI_SUPPLY,s.programmed_uv/1000u<<8|s.enabled<<4|s.chip);}
     }
     if(!os_owner_clock(OWNER_ID,A733_CLOCK_OSC|A733_CLOCK_REF|A733_CLOCK_FABRIC,A733_CLOCK_VO1,&hd.vo1)){
@@ -667,6 +670,7 @@ static int hdmi_stop(void)
 /* --- operations ------------------------------------------------------------------------------------------------------ */
 static int off_all(void)
 {
+    if(hd.supply==SUPPLY_RETAINED)return 0;
     /* Close admission before the first change to a live output.
      * A busy off or mode change leaves playback and scanout intact. */
     unsigned state=atomic_load_explicit(&sampler,memory_order_acquire);

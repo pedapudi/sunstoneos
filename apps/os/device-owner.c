@@ -277,10 +277,42 @@ int os_owner_pins_write(const struct a733_pin_lease_banked *lease,unsigned bank,
         os_owner_sleep_us(50);
     }
 }
-/* The rail registry refuses with BUSY while another owner's change is in progress, bounded as os_owner_clock's
- * retries. The snapshot is bounded by the budget the power owner allows its own supply verification, which is the same
- * PMIC read (A733_POWER_SUPPLY_BUDGET_US), plus one service tick; the PMIC provider gives no completion notification,
- * so the result is checked at doubling intervals from 100 us. */
+static int pmic_retry(uint64_t deadline,uint64_t step)
+{
+    const uint64_t now=os_owner_now_us();
+    if(now>=deadline)return 0;
+    const uint64_t until=step<deadline-now?now+step:deadline;
+    while(os_owner_now_us()<until)(void)sunstone_deadline_wait_until(until);
+    return 1;
+}
+int os_owner_rail_snapshot(uint64_t owner_id,unsigned rail,const struct a733_rail_token *lease,
+    uint64_t deadline,uint64_t reap_until,unsigned poll_us,struct a733_pmic_snapshot *shot,uint32_t *detail)
+{
+    struct a733_pmic *pmic=&providers.shared.pmic;
+    struct a733_pmic_request request={0};
+    enum a733_pmic_status s;
+    *detail=0;
+    do s=a733_pmic_submit(pmic,owner_id,lease,(enum a733_rail)rail,deadline,&request);
+    while(s==A733_PMIC_BUSY&&pmic_retry(deadline,50));
+    if(s!=A733_PMIC_PENDING||!request.id){*detail=0x700u|s;return 0;}
+    /* There is no completion notification. Clip the backoff at the request deadline. */
+    for(uint64_t step=poll_us?poll_us:100;;){
+        s=a733_pmic_result(pmic,&request,shot);
+        if((s!=A733_PMIC_PENDING&&s!=A733_PMIC_BUSY)||!pmic_retry(deadline,step))break;
+        if(!poll_us)step*=2;
+    }
+    /* Expiry takes effect on the provider's next pass. Even a successful
+     * read leaves a borrow until the provider confirms the reap. */
+    enum a733_pmic_status r;
+    do r=a733_pmic_reap(pmic,&request);
+    while((r==A733_PMIC_BUSY||r==A733_PMIC_PENDING)&&pmic_retry(reap_until,50));
+    if(r!=A733_PMIC_COMPLETE){*detail=0x900u|r;return -1;}
+    if(s!=A733_PMIC_COMPLETE){*detail=0x800u|s;return 0;}
+    return 1;
+}
+
+/* Bound the lease as for clocks. Allow one service tick beyond the power
+ * owner's supply verification budget and one lease interval for cleanup. */
 int os_owner_rail(uint64_t owner_id,unsigned rail,struct a733_rail_token *lease,unsigned *enabled,uint32_t *uv)
 {
     if(!lease||!enabled||!uv||rail>=A733_RAIL_COUNT)return 0;
@@ -300,30 +332,10 @@ int os_owner_rail(uint64_t owner_id,unsigned rail,struct a733_rail_token *lease,
         os_owner_sleep_us(50);
     }
     const uint64_t deadline=lease_now()+A733_POWER_SUPPLY_BUDGET_US+providers.domains.config.tick_us;
-    struct a733_pmic_request request={0};
-    for(;;){
-        const enum a733_pmic_status s=a733_pmic_submit(&providers.shared.pmic,owner_id,lease,(enum a733_rail)rail,
-            deadline,&request);
-        if(s==A733_PMIC_PENDING&&request.id)break;
-        if(s!=A733_PMIC_BUSY||lease_now()>=deadline)return 0;
-        os_owner_sleep_us(50);
-    }
     struct a733_pmic_snapshot shot={0};
-    enum a733_pmic_status s;
-    for(uint64_t step=100;;step*=2){
-        s=a733_pmic_result(&providers.shared.pmic,&request,&shot);
-        if((s!=A733_PMIC_PENDING&&s!=A733_PMIC_BUSY)||lease_now()>=deadline)break;
-        os_owner_sleep_us(step);
-    }
-    /* A request that is not reaped stays the provider's, and with it the lease (a733_pmic.h). One past its deadline is
-     * pending until the provider's next pass expires it. */
-    for(;;){
-        const enum a733_pmic_status r=a733_pmic_reap(&providers.shared.pmic,&request);
-        if(r==A733_PMIC_COMPLETE)break;
-        if((r!=A733_PMIC_BUSY&&r!=A733_PMIC_PENDING)||lease_now()>=deadline+OS_OWNER_LEASE_US)return 0;
-        os_owner_sleep_us(50);
-    }
-    if(s!=A733_PMIC_COMPLETE||shot.rail!=(enum a733_rail)rail||!shot.decoded)return 0;
+    uint32_t detail;
+    if(os_owner_rail_snapshot(owner_id,rail,lease,deadline,deadline+OS_OWNER_LEASE_US,0,&shot,&detail)!=1||
+       shot.rail!=(enum a733_rail)rail||!shot.decoded)return 0;
     *enabled=shot.enabled;*uv=shot.programmed_uv;
     return 1;
 }

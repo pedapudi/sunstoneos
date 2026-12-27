@@ -37,25 +37,11 @@ int os_display_power_start(struct os_owner *owner)
 static uint64_t now_us(void){return sunstone_deadline_now_us();}
 /* A provider that is busy with another owner answers within its own operation; 50 us is the retry spacing G2D uses. */
 static void pause(void){const uint64_t t=now_us()+50;while(now_us()<t)(void)sunstone_deadline_wait_until(t);}
-/* One PMIC snapshot of CLDO2 under the supply's shared lease. Its bound is the power owner's budget for its two boot
- * snapshots (A733_POWER_SUPPLY_BUDGET_US), which this one fits in. */
+/* Allow the power owner one tick to expire a late request and end its borrow. */
 int os_display_cldo2(struct a733_pmic_snapshot *s,uint32_t *detail)
 {
-    *detail=0;
-    struct a733_pmic *pmic=&providers.shared.pmic;
     const uint64_t until=now_us()+A733_POWER_SUPPLY_BUDGET_US;
-    struct a733_pmic_request request={0};
-    enum a733_pmic_status r;
-    while((r=a733_pmic_submit(pmic,OWNER,&rail,A733_RAIL_CLDO2,until,&request))==A733_PMIC_BUSY&&now_us()<until)pause();
-    if(r!=A733_PMIC_PENDING||!request.id){*detail=0x700u|r;return 0;}
-    while(((r=a733_pmic_result(pmic,&request,s))==A733_PMIC_PENDING||r==A733_PMIC_BUSY)&&now_us()<until)pause();
-    /* A complete or expired request ends its borrow of the rail token at the reap. The provider ends an unfinished one
-     * at its deadline, at the power service's next step, which runs every tick while PMIC work is queued. */
-    const uint64_t ended=until+providers.domains.config.tick_us;
-    enum a733_pmic_status q;
-    while((q=a733_pmic_reap(pmic,&request))==A733_PMIC_BUSY||(q==A733_PMIC_PENDING&&now_us()<ended))pause();
-    if(r!=A733_PMIC_COMPLETE){*detail=0x800u|r;return 0;}
-    return 1;
+    return os_owner_rail_snapshot(OWNER,A733_RAIL_CLDO2,&rail,until,until+providers.domains.config.tick_us,50,s,detail);
 }
 int os_display_supply(uint32_t *detail)
 {

@@ -339,6 +339,7 @@ static struct a733_pmic_snapshot cldo2={.rail=A733_RAIL_CLDO2,.chip=3,.enable=0x
 int os_display_cldo2(struct a733_pmic_snapshot *s,uint32_t *detail)
 {
     assert(supply_held);++cldo2_reads;*detail=0;
+    if(cldo2_fail<0){*detail=0x900u|A733_PMIC_BUSY;return -1;}
     if(cldo2_fail){*detail=0x800u|A733_PMIC_EXPIRED;return 0;}
     *s=cldo2;return 1;
 }
@@ -1137,6 +1138,14 @@ int main(void)
     assert(ss_display_set_mode(0,&p720,SS_DISPLAY_XRGB8888)==-1&&ss_display_outputs(out)==-1);
     /* The application's off still runs, and puts the blocks back. */
     assert(ss_display_off(0)==1&&ss_display_info(0,&info)==1);
+    /* A PMIC borrow still outstanding at the deadline pins both rails.
+     * Shutdown cannot release the lease or report a successful close. */
+    hd.failed=faults=domain10_on=0;
+    cldo2_fail=-1;
+    const unsigned before_supply=vo1_asserts;
+    assert(ss_display_set_mode(0,&p720,SS_DISPLAY_XRGB8888)==-1&&faults&&fault_step==F_HDMI_SUPPLY);
+    assert(ss_display_info(0,&info)==1&&info.fault_detail==(0x900u|A733_PMIC_BUSY));
+    assert(ss_display_off(0)==-1&&end()==-1&&supply_held&&!domain10_on&&vo1_asserts==before_supply);
     printf("PASS display-service (%u DDC byte reads)\n",ddc_reads);
     return 0;
 }
