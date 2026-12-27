@@ -91,7 +91,7 @@ static TaskHandle_t worker;
 static StaticTask_t tcb;
 SS_LINKED_TASKS(storage, tcb);
 static struct job *head, *tail, *handles;
-static bool admitting, retiring, clean, writable;
+static bool admitting, retiring, clean, writable, retirement_failed;
 
 static bool opens(enum os_file_op op) { return op == OS_FILE_OPEN || op == OS_FILE_OPENDIR; }
 static bool closes(enum os_file_op op) { return op == OS_FILE_CLOSE || op == OS_FILE_CLOSEDIR; }
@@ -436,7 +436,11 @@ static void serve(struct job *j)
     }
     j->handle = NULL;
     bool discard = j->canceled;
-    if (unclosed) clean = false;
+    if (unclosed) {
+        clean = false;
+        /* A forced close has no caller to receive a final flush error. */
+        if (retiring && discard) retirement_failed = true;
+    }
     j->result = result;
     j->done = true;
     /* Main rechecks done after registering. An earlier completion needs no saved hint.
@@ -716,7 +720,10 @@ static void storage_worker(void *unused)
         taskEXIT_CRITICAL();
         if (j) { serve(j); continue; }
         if (retired) {
-            if (mount && !release_card()) clean = false;
+            if (mount && !release_card()) {
+                clean = false;
+                retirement_failed = true;
+            }
             mount = NULL;
             taskENTER_CRITICAL();
             retiring = false;
@@ -997,6 +1004,7 @@ static enum os_quiesce_result storage_quiesce_step(struct os_quiesce *q)
     if (!os_stop_resident || !os_stop_resident()) return OS_QUIESCE_DONE;
     const unsigned s = atomic_load_explicit(&state, memory_order_acquire);
     if (s == STARTING) return OS_QUIESCE_PENDING;
+    if (s == RETIRED && retirement_failed) return OS_QUIESCE_FAULT;
     if (s != MOUNTED) return OS_QUIESCE_DONE;
     taskENTER_CRITICAL();
     if (admitting) { admitting = false; retiring = true; }

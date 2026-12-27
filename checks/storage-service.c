@@ -31,7 +31,7 @@ static FILE *disk;
 static uint64_t sectors;
 enum { FILE_SLOTS = 9, FLUSH_BYTES = 8192 };
 static unsigned writes, written_sectors, reads, behind_writes;
-static bool flight;
+static bool flight, fail_read, stopping;
 /* grant: the card's fence is bound (the card volume is writable); bench: the boot is a bench boot, whose volume is the
  * image in memory. */
 static int grant, bench;
@@ -47,6 +47,7 @@ static int disk_read(void *ctx, uint64_t sector, uint32_t count, uint8_t *out)
 {
     assert(!ctx && sector <= sectors && count <= sectors - sector);
     ++reads;
+    if (fail_read) { assert(stopping); fail_read = false; return 0; }
     assert(!fseek(disk, (long)(sector * FWR_SECTOR), SEEK_SET));
     return fread(out, FWR_SECTOR, count, disk) == count;
 }
@@ -288,22 +289,42 @@ static int identity_run(struct os_volume *f, void *context)
 
 /* The stop routine's storage step (apps/os/cpu-return.c steps it from the supervisor), the service's one retirement:
  * asked without waiting, with a bound derived from the writes left. */
-static struct os_quiesce *stop_owner;
-int os_stop_resident(void) { return 1; }
-int os_quiesce_register(struct os_quiesce *q)
+int os_stop_requested(void) { return stopping; }
+int os_stop_resident(void) { return stopping; }
+static void stop_retire(bool failed)
 {
-    assert(!stop_owner && q->owner == OS_QUIESCE_STORAGE_SERVICE && q->order == OS_QUIESCE_QUEUES);
-    stop_owner = q;
-    return 1;
-}
-static void stop_retire(void)
-{
+    stopping = true;
     enum os_quiesce_result r;
-    while ((r = stop_owner->step(stop_owner)) == OS_QUIESCE_PENDING) {
-        assert(stop_owner->bound_us >= 2u * OS_SD_WRITE_US);
+    while ((r = os_quiesce_step_to(NULL, OS_QUIESCE_QUEUES, NULL)) == OS_QUIESCE_PENDING) {
+        assert(os_quiesce_class_bound(OS_QUIESCE_QUEUES, 0) >= 2u * OS_SD_WRITE_US);
         (void)ulTaskNotifyTake(pdTRUE, 1);
     }
-    assert(r == OS_QUIESCE_DONE && os_storage_mounted() == -ENODEV);
+    assert(os_storage_mounted() == -ENODEV && r == (failed ? OS_QUIESCE_FAULT : OS_QUIESCE_DONE));
+    assert(os_quiesce_faulted() == (failed ? 1u << OS_QUIESCE_STORAGE_SERVICE : 0));
+}
+
+/* One writer reserves all space. The newer handle closes first, so its buffered byte cannot reach the card. */
+static int reserve_free(struct os_volume *v, void *unused)
+{
+    struct fwr_volume *volume = v->volume->volume;
+    return fwr_preallocate(volume->files, (uint64_t)volume->free_clusters * volume->csize);
+}
+
+static void shutdown_error(void *mode)
+{
+    assert(os_storage_start() && os_storage_mounted() == 2);
+    const bool reported = !strcmp(mode, "reported");
+    if (!strcmp(mode, "unmount")) {
+        fail_read = true;   /* The final checkpoint reads FSInfo. */
+    } else {
+        assert(ss_file_open("/held", SS_FILE_WRITE | SS_FILE_CREATE | SS_FILE_TRUNCATE) >= 0);
+        assert(!os_storage_exclusive(reserve_free, NULL));
+        int fd = ss_file_open("/pending", SS_FILE_WRITE | SS_FILE_CREATE);
+        assert(fd >= 0 && ss_file_write(fd, 0, "x", 1) == 1);
+        if (reported) assert(ss_file_close(fd) == -ENOSPC);
+    }
+    stop_retire(!reported);
+    assert(!fail_read && !os_storage_clean() && !owner_bytes);
 }
 
 static long finish(void *ticket, struct os_file_request *out)
@@ -645,7 +666,7 @@ static void run(void *unused)
     assert(f->open(f->ctx, name, SS_FILE_READ) == fd);
     assert(f->readdir(f->ctx, dir, bytes, sizeof bytes, &st) == 1 && !strcmp(bytes, "script.py"));
     /* The remaining open file and directory belong to the OS stop. */
-    stop_retire();
+    stop_retire(false);
     assert(os_storage_clean());
     assert(!owner_bytes && !os_storage_file_queue() && os_storage_mounted() == -ENODEV);
     assert(ss_storage_space(&(struct ss_volume_space){0}) == -ENODEV);
@@ -780,7 +801,7 @@ static void card_config(void *mode)
         if (!strcmp(phase, "invalid")) {
             assert(rc == -EINVAL && writes == before);
             for (unsigned i = 0; i < 32; ++i) assert(!seed[i]);
-            stop_retire();
+            stop_retire(false);
             return;
         }
         assert(!rc && (writes != before) == create);
@@ -792,7 +813,7 @@ static void card_config(void *mode)
         assert(f->open(f->ctx, "/sunstone/ssh/host_key.tmp", SS_FILE_READ) == -EACCES);
         assert(f->rename(f->ctx, "/SUNSTONE", "/other") < 0);
     }
-    stop_retire();
+    stop_retire(false);
     assert(os_storage_clean() && !owner_bytes);
     assert((writes != 0) == (grant != 0));
 }
@@ -805,8 +826,9 @@ int main(int argc, char **argv)
     const char *mode = argv[2];
     /* rw: a card whose fence is bound; ro: a card without one (read-only); bench: the runner's volume in memory. */
     bool files = !strcmp(mode, "rw") || !strcmp(mode, "ro") || !strcmp(mode, "bench");
+    const bool error = !strcmp(mode, "reported") || !strcmp(mode, "forced") || !strcmp(mode, "unmount");
     bench = !strcmp(mode, "bench");
-    grant = bench || !strcmp(mode, "rw") || !strcmp(mode, "prepare") || !strcmp(mode, "create") || !strcmp(mode, "damage");
+    grant = error || bench || !strcmp(mode, "rw") || !strcmp(mode, "prepare") || !strcmp(mode, "create") || !strcmp(mode, "damage");
     boot_record = (struct os_boot){.boot_source = bench ? A733_BOOT_SOURCE_BENCH : A733_BOOT_SOURCE_CARD, .ready = 1};
     disk = fopen(argv[1], grant && !bench ? "r+b" : "rb");
     assert(disk && !fseek(disk, 0, SEEK_END));
@@ -828,7 +850,8 @@ int main(int argc, char **argv)
     }
     /* Run at OS_PRIORITY_STORAGE (the highest caller priority, e.g. board-radio) so two queued async submits stay
      * pending in this single-core host model until finish() blocks, exercising cancel-while-queued in transfer_pair(). */
-    host_rtos_run(files ? run : card_config, (void *)mode, OS_PRIORITY_STORAGE, 100000);
+    host_rtos_run(error ? shutdown_error : files ? run : card_config, (void *)mode, OS_PRIORITY_STORAGE, 100000);
+    if (files || error) printf("%s: %u reads, %u writes, shutdown faults %#x\n", mode, reads, writes, os_quiesce_faulted());
     assert(starts == 1);
     const bool configured = !strcmp(mode, "create") || !strcmp(mode, "reuse") || !strcmp(mode, "next-boot");
     assert(disabled == (configured ? OS_DISABLE_DISPLAY | OS_DISABLE_CAMERA : 0));
