@@ -39,17 +39,17 @@ from code 2257 to 2221 through 2230. Only the hot source was pending.
 The owner restored the limits and rearmed a quiet line. Earlier checks
 had started with the temperature already above the test threshold.
 
-In a separate RAM diagnostic the software CPU limit matched the first
-fresh CPU-B sample during activity (30.566 °C). The [retained records](../evidence/thermal-owner-events.jsonl)
-showed thermal stop `0x6005` on core 0, no overrun or unparked core and
-a requested USB recovery with WDT0 disarmed. The runner labels any
-such pre-capture reset `watchdog-reset`. Hardware limits stayed unchanged.
+[RAM diagnostics](../designs/thermal-management-qualification.md#reviewed-critical-trip-shutdown)
+lowered the software CPU limit during CPU work, after halt on 3-1 and
+with GPU and NPU jobs outstanding on 3-3. The [records](../evidence/thermal-owner-events.jsonl)
+show thermal stop `0x6005`, all secondary cores parked and requested
+USB recovery with WDT0 disarmed. The runner labels this early return
+`watchdog-reset` even when the watchdog is off.
 
 ## Open work
 
-1. Verify shutdown with active GPU and NPU work. Physical sensor accuracy,
-   release interrupts, sustained thermal equilibrium and production trips
-   remain open.
+1. Verify sensor accuracy, release interrupts, sustained thermal equilibrium
+   and production trips.
 2. Verify safe fault retirement and recovery under concurrent application load,
    and measure physical rail voltage and settling time.
 3. Observe fitted PMIC identity and `BLDO5`, verify radio supply routing, and

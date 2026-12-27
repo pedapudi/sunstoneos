@@ -22,10 +22,11 @@ frame with unequal plane strides. G2D and the JPEG encoder can share
 one VGA input allocation. Image quality, external timing
 and fault recovery still need work.
 
-An [external application](status/application.md) ran MuJoCo on CPU for
-grasp and balance trials. [PowerVR](status/gpu.md) handled three-link
-motion with one frictional contact on 3-1 and step geometry on 3-3.
-MuJoCo still solved the coupled forces on the step.
+An [external application](status/application.md) ran 17 seconds of a
+quadruped walk in 1.780 s on one A76. Both front feet reached a 9.5 mm
+step. [PowerVR](status/gpu.md) solved coupled contacts for 96 candidates
+at six fixed poses. The host built the matrices and scored the results.
+All six rankings matched MuJoCo. The full walk still runs on the CPU.
 
 [Accelerator dispatch](designs/scheduler-dispatch.md) uses absolute microseconds.
 GPU contexts and NPU submissions share `SS_ACCEL_NORMAL`, `SS_ACCEL_LOW`
@@ -122,7 +123,8 @@ The [inventory](hardware.md#subsystem-expansion) links the issues.
 - NVMe rejects stale queued requests after reopen. Test with an endpoint.
   [Boot trials](boot-slots.md#try-a-candidate-on-a-working-image) now span
   the supervisor, RTC request, first stage, loader and SD owner in host tests.
-  The installed loader rejects pending headers. A software reset
+  The installer verifies the serving image before writing a pending slot.
+  Both cards still need a trial-capable boot chain. A software reset
   does not establish recovery after watchdog expiry.
 
 Host checks preserve active HDMI scanout on an unsupported mode request
@@ -213,7 +215,7 @@ passed all of them. Host models check software behavior. Only the
 | [CPU](status/cpu.md) and [topology](status/cpu-topology.md) | Eight cores run application workloads. Movable workers can share an affinity mask covering both A76 cores. | Repeated startup, longer application workloads and fault containment |
 | [Scheduler](status/scheduler.md), [locks](status/scheduler-locks.md) and [latency](status/latency.md) | The CPU0 one-shot timer reduced quiet interrupts by 87–89% and met the secondary-core timing allowance. The fast control interrupt met its timing goal. | CPU7 exceeded 10 µs p99.99 with a local memory stream. Measure hardware idle residency and lock delays under load |
 | [Memory and DMA](status/memory-dma.md), [large regions](status/large-regions.md) | The GPU and media owners hold allocations in the ledger. Host checks cover late completion, early close and retained buffers. | Qualify buffer retirement and fault containment on each DMA master |
-| [Power and thermal](status/power-thermal.md) | The CPU recovered from a 44 °C test trip with both queues open. A separate 94.654 s Vulkan and speech run stayed at NORMAL across 758 readings. | Critical shutdown, production trips and management firmware handoff |
+| [Power and thermal](status/power-thermal.md) | The CPU recovered from a 44 °C test trip with both queues open. A separate 94.654 s Vulkan and speech run stayed at NORMAL across 758 readings. | Production trips, rail measurements and management firmware handoff |
 | [GPU](status/gpu.md) | 21,600 exact Vulkan frames on two queues alongside 10,800 matching speech tiles, compute, two-client restart after injected timeout and checked recognition | Recovery with active DMA and lower job latency |
 | [NPU](status/npu.md) | Resident inference during rendering, two-fetch Swish and multiply, backpressure, idle clock gating and clock changes across local stops | Five speech transcripts differ from CPU. Qualify production graphs across fetches and recovery under load. Clock gating leaves the power domain on |
 | [Driver timing](status/driver-realtime-audit.md) and [device classes](status/device-classes.md) | Owners handle requests, interrupts and deadlines. Class APIs cover selected device families. | Bound time in queues, distinguish wait timeout from device retirement and report failures to callers |
@@ -305,9 +307,10 @@ image passes the exception audit.
 **Recovery.** A [critical thermal stop](status/power-thermal.md) supersedes
 a pending card reboot even during core parking. The host model covers this
 race. On 3-1 the owner received both a data-ready interrupt and a
-hot alarm. A separate CPU test lowered the software limit during work
-and reached the requested USB reset with WDT0 off. Verify shutdown
-with active GPU and NPU queues before claiming accelerator recovery.
+hot alarm. RAM tests lowered the software trip. On 3-3 the GPU and
+NPU both had outstanding jobs across the comparison and retired them
+before the stop. On 3-1 a fresh trip also worked after halt. Both
+boards returned to USB recovery with WDT0 off.
 The [early boot watchdog](designs/card-boot-chain.md) still needs
 independent recovery coverage after a watchdog reset.
 
@@ -391,8 +394,9 @@ stops on card removal even after interrupt masking. The camera model
 retains mappings if the final write never completes. Verify both devices
 during physical DMA faults.
 
-1. **Recover SSH after external access point loss.** Use a controlled access point and
-   an image with `SUNSTONE_MANAGEMENT=ssh` and an existing login. Observe
+1. **Recover SSH after external access point loss.** [Host checks](status/radio.md)
+   cover a full firmware event queue and failed key renewal.
+   Use a controlled access point and an image with `SUNSTONE_MANAGEMENT=ssh` and an existing login. Observe
    `wifi status` and `net` over USB during loss and return. Run a fresh
    SSH command at the reacquired address. A listener can outlive the
    lease. This test remains open until a controlled access point is available.

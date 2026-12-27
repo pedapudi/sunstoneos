@@ -34,7 +34,10 @@ FEL-gated first stage at 50 MHz SDR25 on the already-powered card. In
 [boot record](../evidence/storage.jsonl) `1798174724063959306-a9ada7db`, USB
 became ready 6.088 s after a requested card boot, and slot B answered console
 commands and returned to FEL. Physical fallback from slot B to slot A remains
-open.
+open. On a host copy of the 3-1 capture, staging a pending A3 left B2
+selected. The installer verifies the serving header and payload before
+writing. Replacing a pending trial requires its exact slot and generation.
+The installed boot chain cannot yet start a trial.
 
 On the same slot B, `/sunstone/boot.txt` with `disable=display` suppressed
 the display task. The console reported `boot=disabled` for display and the

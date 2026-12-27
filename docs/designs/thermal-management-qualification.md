@@ -1,6 +1,6 @@
 # Thermal protection qualification and deferred E902 management
 
-**Status.** Five-channel acquisition, the 608 s bare-board soak, and bin-4 intermediate CPU cooling and recovery at a 44 °C passive test trip are board-exercised on ports 3-1 and 3-3 ([status/power-thermal.md](../status/power-thermal.md)). On 3-1, interrupt 71 delivered a hot alarm and a separate diagnostic exercised critical shutdown under CPU load. Critical shutdown with live accelerators, combined multi-block switching, and all E902/suspend work remain **open** or **deferred**.
+**Status.** Five-channel acquisition, the 608 s bare-board soak, and bin-4 intermediate CPU cooling and recovery at a 44 °C passive test trip are board-exercised on ports 3-1 and 3-3 ([status/power-thermal.md](../status/power-thermal.md)). On 3-1, interrupt 71 delivered a hot alarm. Lowered software trips exercised critical shutdown under CPU load, after halt and with both accelerators busy. Production trips, combined switching and E902 suspend remain open.
 
 ## Reuse finite acquisition evidence and test hardware protection
 
@@ -29,14 +29,25 @@ Restore limits and enables and check rearm. No release event was observed.
 
 ### Reviewed critical-trip shutdown
 
-A 36.704 °C software trip did not fire in the short CPU workload. In a
-separate RAM image, lower only the CPU software limit to the first fresh
-positive CPU-B temperature during activity. Use the normal comparison
-and shutdown. Require the current boot's channel 0 reading, an open
-activity window, EL3 stop `0x6005`, WDT0 disarmed at reset and fresh
-FEL without fallback. [3-1 met these conditions](../status/power-thermal.md).
-The stop parks secondary cores. Verify refusal of new work and safe
-retirement of active GPU and NPU jobs separately.
+A RAM image sets only the CPU software limit to a fresh positive CPU-B
+reading in the target state. The normal comparison and shutdown must
+reach EL3 thermal stop `0x6005`, park every secondary core and request
+USB recovery with WDT0 disabled. The [board records](../evidence/thermal-owner-events.jsonl)
+cover CPU load and the two cases below. Hardware cutoffs stay unchanged.
+
+### Critical shutdown with two outstanding accelerator jobs
+
+On 3-3 the same GPU kick awaited its update and the same NPU fetch
+awaited its interrupt on both sides of the comparison. Both completion
+markers cleared before the stop. This shows which jobs the drivers
+still owned. It cannot establish simultaneous electrical activity.
+
+### Critical shutdown after a completed halt
+
+On 3-1 the application was suspended and clocks had drained. Clear the
+first sample flag and wait for a new conversion. Check
+`os_stop_snapshot_ready()` on both sides of the comparison to exclude
+a trip during the transition into halt.
 
 ## Qualify existing top points and transitions after lifecycle acceptance
 
