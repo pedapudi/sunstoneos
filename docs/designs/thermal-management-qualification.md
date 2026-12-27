@@ -1,20 +1,42 @@
 # Thermal protection qualification and deferred E902 management
 
-**Status.** Five-channel acquisition, the 608 s bare-board soak, and bin-4 intermediate CPU cooling and recovery at a 44 °C passive test trip are board-exercised on ports 3-1 and 3-3 ([status/power-thermal.md](../status/power-thermal.md)). Hardware IRQ71 alarm delivery, critical-trip shutdown with live accelerators, combined multi-block switching, and all E902/suspend work remain **open** or **deferred**.
+**Status.** Five-channel acquisition, the 608 s bare-board soak, and bin-4 intermediate CPU cooling and recovery at a 44 °C passive test trip are board-exercised on ports 3-1 and 3-3 ([status/power-thermal.md](../status/power-thermal.md)). On 3-1, interrupt 71 delivered a hot alarm and a separate diagnostic exercised critical shutdown under CPU load. Critical shutdown with live accelerators, combined multi-block switching, and all E902/suspend work remain **open** or **deferred**.
 
 ## Reuse finite acquisition evidence and test hardware protection
 
 Existing board evidence proves five-channel polling, factory calibration, 608 s thermal rise on bare boards, and software passive step/recovery at 44 °C ([thermal.md](../thermal.md), [cpu-return-thermal.md](cpu-return-thermal.md)). The OS runs the vendor trips (90 °C passive, 110 °C critical), while test images can lower CPU critical (`SUNSTONE_THERMAL_TEST_CRITICAL_MC`) or passive trips without raising critical above 110 °C.
 
-Before running new protection images, diff the driver's complete startup, threshold, IRQ acknowledgement, and disable sequences against pinned Linux `sunxi_thermal.c` and A733 manual sections 7.1.6 and 7.1.8 under the 26 MHz normalized reference route. Two focused protection tests remain open.
+Before running new protection images, diff the driver's complete startup, threshold, IRQ acknowledgement, and disable sequences against pinned Linux `sunxi_thermal.c` and A733 manual sections 7.1.6 and 7.1.8 under the 26 MHz normalized reference route.
 
 ### One alarm without heating the processor
 
-Program a hardware alarm threshold below cool board temperature so IRQ71 fires without heating the SoC. Capture the active threshold, enable mask, raw sample and pending status together before clearing any flags. Check the sensor comparator and the distributor pending bit separately. Verify handler masking, owner wakeup, status acknowledgement distinguishing alarm, critical, and data-ready bits, and rearm only after the interrupt is inactive.
+Writing a limit below ambient did not establish a transition. Use separate
+data-ready and hot sources. Keep hardware shutdown limits unchanged.
+
+### Separate thermal data ready from interrupt delivery
+
+Enable CPU-B data ready before starting conversion. On 3-1 it alone
+notified the thermal owner before any software interrupt. Acknowledge
+the observed flags and verify that the rearmed line stays quiet.
+
+### Cross a fixed alarm threshold during normal work
+
+Disable data ready after the first interrupt. Place the hot comparator
+16 codes above the initial temperature (about 1 °C warmer, because codes
+decrease as temperature rises). In the [board run](../evidence/thermal-owner-events.jsonl),
+2257 and 2221 bracketed 2230. The hot source alone notified the owner.
+Restore limits and enables and check rearm. No release event was observed.
 
 ### Reviewed critical-trip shutdown
 
-Build a test image with a reviewed `SUNSTONE_THERMAL_TEST_CRITICAL_MC` below observed operating temperature to prove bounded submission refusal, worker exit, secondary CPU `OFF`, accelerator drain/OFF acceptance from GPU and NPU owners, and clean FEL return under host-armed WDT0 and RTC breadcrumbs. A watchdog reset or retained uncertainty fails the protection case.
+A 36.704 °C software trip did not fire in the short CPU workload. In a
+separate RAM image, lower only the CPU software limit to the first fresh
+positive CPU-B temperature during activity. Use the normal comparison
+and shutdown. Require the current boot's channel 0 reading, an open
+activity window, EL3 stop `0x6005`, WDT0 disarmed at reset and fresh
+FEL without fallback. [3-1 met these conditions](../status/power-thermal.md).
+The stop parks secondary cores. Verify refusal of new work and safe
+retirement of active GPU and NPU jobs separately.
 
 ## Qualify existing top points and transitions after lifecycle acceptance
 

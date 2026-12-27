@@ -1,6 +1,6 @@
 # The thermal owner waits for interrupts and absolute deadlines
 
-**Status.** Implemented and host-tested (`checks/event-thermal.py`, `checks/os-thermal-cadence.py`). One physical recognition run recorded a complete temperature window and owner wait counters (`1794480366026154644-3f956821` in [thermal-owner-events.jsonl](../evidence/thermal-owner-events.jsonl)). Steady idle wake rates, hardware alarm delivery, and `WFI` residency remain open.
+**Status.** Implemented and host-tested (`checks/event-thermal.py`, `checks/os-thermal-cadence.py`). One physical recognition run recorded a complete temperature window and owner wait counters (`1794480366026154644-3f956821` in [thermal-owner-events.jsonl](../evidence/thermal-owner-events.jsonl)). [CPU-B alarm delivery](../status/power-thermal.md) passed on 3-1. Steady idle wake rates and `WFI` residency remain open.
 
 The thermal owner task in [apps/os/thermal.c](../../apps/os/thermal.c) registers once with the [scheduler deadline facility](scheduler-realtime.md#high-resolution-deadlines-use-a-separate-compare-consumer). After each bounded pass, it blocks on a task notification until the earliest absolute microsecond deadline, so periodic scheduler ticks alone never wake it.
 

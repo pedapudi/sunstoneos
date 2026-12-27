@@ -3,9 +3,10 @@
 **26 December 2026.** The Orange Pi Zero 3W runs a partitioned FreeRTOS
 kernel with one trusted application. Work can now start from a card-booted
 system, a USB development image or a host model. On 3-3, [live CAM1 inference](status/latency.md)
-processed 3,600 VGA frames in a minute alongside 543,535 GPU jobs and
-60,000 on-time control updates. It warms up on two live frames and needs only
-the model and CSI marker. A separate audio test
+processed 1,800 frames at 1080p in one minute. During that minute the GPU
+completed 80,545 planning batches and all 60,000 ADC-to-memory commands
+met their deadlines. The [camera profile](status/camera-isp.md) matters.
+A separate audio test
 reused the DMA channel on 3-3 from a 16 kHz mono capture for
 44.1 kHz stereo playback in internal loopback. On 3-1 the [video engine](status/video.md)
 returned exact pixels for 720p High and 1080p Baseline H.264, and for
@@ -101,9 +102,9 @@ a fresh SSH command. On Wi-Fi, verify that a failed saved profile yields
 to another visible network. Both paths have host coverage only for these
 recovery cases. On 3-1 a deliberate station disconnect ended SSH. A
 [fresh command](status/ssh.md) succeeded in the same boot after 2.619 s.
-Host checks cover the next renewal after a DHCP server change during
-rebinding and preservation of an interrupted SFTP target. A real access
-point outage and an interrupted transfer on hardware remain open.
+A second [SFTP run](status/ssh.md) interrupted an overwrite after 16,000
+acknowledged bytes. The original survived and a new upload succeeded.
+The AP stayed up. Exercise actual AP loss and DHCP server change next.
 The [inventory](hardware.md#subsystem-expansion) links the issues.
 
 ## Host checks awaiting hardware
@@ -119,7 +120,8 @@ The [inventory](hardware.md#subsystem-expansion) links the issues.
   DMA and checks both memory paths for faults on completion. Prove that
   outstanding writes and page walks drain before connecting replay to the OS.
 - NVMe rejects stale queued requests after reopen. Test with an endpoint.
-  [Boot trials](boot-slots.md#try-a-candidate-on-a-working-image) run on offline images only.
+  [Boot trials](boot-slots.md#try-a-candidate-on-a-working-image) now span
+  the supervisor, RTC request, first stage, loader and SD owner in host tests.
   The installed loader rejects pending headers. A software reset
   does not establish recovery after watchdog expiry.
 
@@ -184,9 +186,9 @@ On a new build, `info diag/boot-timeline` can identify the running slot
 and generation when the loader supplies them. It also reports main entry
 and result publication. Neither confirms application health. The [boot timeline](designs/card-boot.md#the-boot-timeline-records-each-handover)
 can report a retained worker failure after autonomous restart. Test this
-on hardware. The offline model consumes a one-shot request and binds
-confirmation to the slot, generation and attempt. The installed system
-still needs that handoff and a persistent record for autonomous rollback.
+on hardware. Before testing one-shot rollback, install a matching first
+stage and loader with a verified fallback. Trial confirmation requires
+application approval and a fresh supervisor check.
 On 3-1 the [USB hub](status/usb.md) `17ef:103a` draws power from the board.
 It has no external supply despite reporting self power. The [USB2 budget](usb2-host.md#bus-powered-hubs-stay-within-the-upstream-current-budget)
 covers its 100 mA controller and four external sockets. Port 3 admitted the
@@ -302,9 +304,10 @@ image passes the exception audit.
 
 **Recovery.** A [critical thermal stop](status/power-thermal.md) supersedes
 a pending card reboot even during core parking. The host model covers this
-race. On 3-1 a [cool alarm check](status/power-thermal.md) found neither
-a hot flag nor a pending interrupt. A data-ready control also failed to
-wake the owner. Verify the interrupt route before testing a critical trip.
+race. On 3-1 the owner received both a data-ready interrupt and a
+hot alarm. A separate CPU test lowered the software limit during work
+and reached the requested USB reset with WDT0 off. Verify shutdown
+with active GPU and NPU queues before claiming accelerator recovery.
 The [early boot watchdog](designs/card-boot-chain.md) still needs
 independent recovery coverage after a watchdog reset.
 

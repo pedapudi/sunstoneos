@@ -38,12 +38,12 @@ and address. The reconnect count rose from zero to one. The 2.619 s
 interval includes discovery, login and command execution
 ([record 1798330958709436153-3d0e6c8b](../evidence/ssh.jsonl)).
 
-A host replay interrupted an SFTP overwrite after the server acknowledged
-16,000 bytes. A simulated Wi-Fi disconnect caused the [network driver](../../drivers/net/aic8800_netdev.c)
-to withdraw the lease and wake the [SSH service](../../apps/os/ssh.c).
-After a simulated reassociation, DHCP assigned the same address. A fresh
-OpenSSH connection on the original listener ran `cat` and returned all
-900 original bytes. The host filesystem held no unfinished replacement.
+A [second run on 3-1](../evidence/ssh.jsonl) dropped the station link
+after SFTP acknowledged 16,000 bytes of an overwrite, before close.
+Both connections ended. Fresh SSH returned in 2.764 s with the same
+boot, host key and address. The RAM volume held all 900 original bytes
+and no partial file. A new upload replaced it with 16,009 bytes.
+The AP stayed online. This exercises the same case as the host replay.
 
 The [network host check](../../checks/net-task.c) separately verifies that
 mDNS announces SSH and an application service at a changed address once
@@ -76,10 +76,8 @@ rather than SSH set the rate ([SSH records](../evidence/ssh.jsonl)).
    with the installed key, and persistence across reboot under both
    `SUNSTONE_MANAGEMENT=usb` and `SUNSTONE_MANAGEMENT=ssh` alongside a workload
    ([SSH placement](../designs/ssh.md#2-layers-and-placement)).
-3. Run command and SFTP disconnect tests under concurrent device load on the
-   current image. Reconnect after link loss and verify command output, exit
-   status, and preservation of the original target file after interrupting an
-   SFTP overwrite. Measure SFTP goodput, service CPU time per MiB, and
+3. Repeat the interrupted overwrite during an AP outage with other devices
+   busy. Measure SFTP goodput, service CPU time per MiB, and
    real-time wake latency during sustained upload and download on a link with
    independently measured packet loss before tuning buffer sizes or adding
    AES-256-GCM.

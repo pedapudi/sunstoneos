@@ -2,7 +2,7 @@
 
 The OS thermal service (`apps/os/thermal.c`, linked in every OS image) drives the A733's five physical Thermal Sensor (THS) channels from a single owner task on core 0. Shared Clock Control Unit (CCU) updates go through `apps/os/device-owner.h`, while pure calibration, temperature conversion, and board policy live in `drivers/thermal/a733_thermal.c` (`include/a733_thermal.h`).
 
-**Status.** Implemented, host-tested, and board-exercised for five-channel acquisition, 608 s bare-board soak, and bin-4 passive cooling at a 44 °C test threshold ([status/power-thermal.md](status/power-thermal.md)). Independent physical temperature accuracy, hardware IRQ71 alarm delivery, and production 110 °C critical shutdown remain open ([designs/thermal-management-qualification.md](designs/thermal-management-qualification.md)). View structured records with `tools/evidence.py table thermal`.
+**Status.** Implemented, host-tested, and board-exercised for five-channel acquisition, 608 s bare-board soak, and bin-4 passive cooling at a 44 °C test threshold ([status/power-thermal.md](status/power-thermal.md)). Interrupt 71 delivered a hot alarm and a lowered software limit triggered a CPU stop. Independent physical temperature accuracy and production 110 °C shutdown remain open ([designs/thermal-management-qualification.md](designs/thermal-management-qualification.md)). View structured records with `tools/evidence.py table thermal`.
 
 | Channel | Sensor location |
 | --- | --- |

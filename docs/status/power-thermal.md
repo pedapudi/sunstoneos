@@ -2,7 +2,7 @@
 
 Status is implemented and host-checked. Board demonstrations cover PMIC
 selector reads and writes, PCK600 domain adoption, finite thermal acquisition,
-CPU cooling and recovery, and separate GPU and NPU clock changes. Production
+CPU cooling, alarm delivery, a lowered CPU stop and separate GPU and NPU clock changes. Production
 thermal protection, combined switching under load, and management-core handoff
 remain open.
 
@@ -33,21 +33,23 @@ sensor loss after halt and critical trips during halt, reboot and core parking.
 When a trip interrupts halt, the supervisor waits for modeled DMA and CPU
 clock retirement before it authorizes sensor shutdown.
 
-On 3-1 the CPU cluster B code was 2265 (34.53 °C) with a test alarm at
-2433 (24.12 °C) and hysteresis at 2514. Before acknowledgement, the alarm
-and interrupt controller were enabled but neither hot nor pending was
-set. A separate data-ready enable in the same run produced no observed
-interrupt. All 195 waits ended on a timer. The board returned normally
-([record 1798331217240143058-72a3b167](../evidence/thermal-owner-events.jsonl)).
+On 3-1, arming data ready before conversion delivered interrupt 71.
+With data ready then disabled, CPU-B crossed a fixed alarm threshold
+from code 2257 to 2221 through 2230. Only the hot source was pending.
+The owner restored the limits and rearmed a quiet line. Earlier checks
+had started with the temperature already above the test threshold.
+
+In a separate RAM diagnostic the software CPU limit matched the first
+fresh CPU-B sample during activity (30.566 °C). The [retained records](../evidence/thermal-owner-events.jsonl)
+showed thermal stop `0x6005` on core 0, no overrun or unparked core and
+a requested USB recovery with WDT0 disarmed. The runner labels any
+such pre-capture reset `watchdog-reset`. Hardware limits stayed unchanged.
 
 ## Open work
 
-1. Qualify physical sensor accuracy and GIC INTID 71 alarm delivery.
-   Verify the data-ready source and interrupt route independently before
-   attributing the missing notification to the temperature comparator.
-   Then demonstrate bounded workload retirement and board return using a reviewed
-   lower `SUNSTONE_THERMAL_TEST_CRITICAL_MC` trip. Floor transitions, thermal
-   equilibrium, and production trips remain open.
+1. Verify shutdown with active GPU and NPU work. Physical sensor accuracy,
+   release interrupts, sustained thermal equilibrium and production trips
+   remain open.
 2. Verify safe fault retirement and recovery under concurrent application load,
    and measure physical rail voltage and settling time.
 3. Observe fitted PMIC identity and `BLDO5`, verify radio supply routing, and

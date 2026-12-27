@@ -1,8 +1,8 @@
 # Camera, CSI and ISP
 
 **Physical board port 3-3 captures OV5647 `RAW10` frames on `CAM1` at all four
-sensor sizes. VGA (`640 × 480`) feeds live inference at 60 frames/s, and
-exposure and analogue gain can change during streaming. Automatic exposure
+sensor sizes. [Live inference](latency.md) runs at 60 frames/s at VGA
+and 30 frames/s at 1080p. Exposure and analogue gain can change during streaming. Automatic exposure
 metering under controlled lighting remains unverified.**
 
 The [OS camera service](../../apps/os/camera.c) probes either Camera Serial
@@ -24,7 +24,7 @@ single-plane `SBGGR10` frames. See [camera integration](../camera.md).
 | Two- or four-slot capture ring, interrupt request (IRQ) wake, cache maintenance and IOMMU-guarded mappings | Host model covers normal capture and buffer retention if capture or `VIPP0` stays active. Detach scans for pending and prior Input-Output Memory Management Unit (IOMMU) translation faults under lock and fails closed on a failed scan. | [Service check](../../checks/camera-service.py) and [application](../../apps/camera-capture/main.c) |
 | `ISP0` idle clock and reset control | Standalone probe on port 3-3 configured 324 MHz and restored entry reset and Phase-Locked Loop (PLL) registers. Control work took 8.905 ms. | [Board evidence](../evidence/camera-isp.jsonl) |
 | `ISP0` processing from memory | Host checks cover cold entry before DMA attachment, fresh completion and fault checks across both memory paths. No OS image links the driver, and a board replay run failed before the frame trigger. | [ISP0 driver and qualification](../camera-isp0.md) |
-| CSI sensor-to-memory capture | Board-verified on port 3-3 for one minute of VGA inference with zero DMA drops or sequence gaps. Sensor color bars confirm the 10-bit `BGGR` Bayer layout. | [Vision and control](latency.md) and [capture](../camera.md) |
+| CSI sensor-to-memory capture | Board-verified on port 3-3 for one minute each of VGA and 1080p inference with zero DMA drops or sequence gaps. Sensor color bars confirm the 10-bit `BGGR` Bayer layout. | [Vision and control](latency.md) and [capture](../camera.md) |
 
 On board port 3-3, the [CAM1 service](../os-device-services.md#csi-camera)
 reads OV5647 chip ID `0x5647` at 7-bit address `0x36` over `TWI11` (Two-Wire

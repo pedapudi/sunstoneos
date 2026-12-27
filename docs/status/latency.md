@@ -293,6 +293,16 @@ result. The longest release-to-store time was 79.708 µs. The GPU completed
 543,535 jobs and progressed every second. These measurements exclude
 exposure time, actuator response and recognition accuracy.
 
+In [two 1080p runs](../evidence/latency.jsonl) on 3-3, the GPU evaluated
+512 three-joint actions per batch while ShuffleNetV2 ran on the NPU.
+The 25 MHz profile yielded 1,764 frames in 60 s without drops. Changing
+only the [sensor profile](../camera.md) to 24 MHz yielded 1,800 on time
+with no sequence gaps. This supports the inferred input clock. The worst
+DMA-to-result interval was 6.269 ms. All 60,000 ADC-to-memory updates met
+their deadlines (maximum 76.458 µs). The GPU completed 80,545 batches at
+Low priority with a maximum gap of 859 µs. Each winner matched the CPU.
+The workload checked scheduling and ranking, without driving an actuator.
+
 ## Capabilities
 
 | Capability | Status | Key figure | Evidence and design |
