@@ -19,10 +19,11 @@ void os_radio_scan_step(struct board_radio *,int result);
  * THERMAL  a CRITICAL temperature: the CPU close, then reset to FEL as REBOOT_USB;
  * HALT    the `halt` command: owners stop except USB0, the PMIC and thermal. The board waits with the scheduler running
  *         for removal of power, `reboot` or `reboot usb`.
+ * TRIAL   ss_card_boot_trial alone requests this target. A clean stop permits one candidate boot.
  * The values are the stop record's target field (bits 2:0 of LAST's detail); 1 was the removed ROM return and 4 the
  * removed finish-time stop. */
 enum os_stop_target {
-    OS_STOP_NONE=0, OS_STOP_REBOOT=2, OS_STOP_REBOOT_USB=3, OS_STOP_THERMAL=5, OS_STOP_HALT=6
+    OS_STOP_NONE=0, OS_STOP_REBOOT=2, OS_STOP_REBOOT_USB=3, OS_STOP_THERMAL=5, OS_STOP_HALT=6, OS_STOP_TRIAL=7
 };
 /* The EL3 exit status of a resident stop's reset ending (a733_smp_exit_privileged); its detail is the stop record's
  * LAST detail: bits 2:0 the target, bit 3 an owner ran past its bound, bit 4 an owner faulted, bit 5 a secondary core
@@ -48,8 +49,12 @@ int os_stop_supervise(void *supervisor);
 /* 1 once a stop has begun (its target is set). */
 int os_stop_resident(void);
 int os_stop_acceptable(enum os_stop_target t);
-/* Written by core 0 at EL1 just before the reset ending's call; read by the EL3 stop (apps/os/boot.c). */
-struct os_stop_record { uint32_t magic, faulted, radio, reserved; };
+/* The main task supplies the trial fields before claiming OS_STOP_TRIAL.
+ * Core 0 fills the stop fields and publishes one cache line to EL3. */
+struct os_stop_record {
+    uint32_t magic, faulted, radio, trial_slot;
+    uint64_t trial_attempt, trial_key;
+};
 extern struct os_stop_record os_stop_record;
 int os_stop_critical(uint32_t site,uint32_t value,const void *caller);
 /* Published before owner requests. Zero until closing is supervised and in a halt's quiet state; otherwise

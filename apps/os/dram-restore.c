@@ -53,11 +53,7 @@ int board_dram_restore_prepare(uint64_t boot_source, uint64_t deadline, uint64_t
         }
         /* Stage-2 report words (struct stage2_report in boot/a733/stage2/loader.c). */
         const volatile uint64_t *stg2 = (const volatile uint64_t *)(uintptr_t)A733_STAGE2_REPORT_ADDR;
-        /* Match the loader's watchdog restart tick (the card epoch) and generation
-         * to the admitted image before attributing a retained report to this boot. */
-        if (stg2[0] == A733_STAGE2_REPORT_MAGIC && stg2[1] == 1 && stg2[2] == 512 &&
-            stg2[3] == A733_STAGE2_STATUS_ENTERED && stg2[5] < 2 &&
-            stg2[6] == result->generation && stg2[14] == result->epoch) {
+        if (a733_stage2_entered(stg2, result->generation, result->epoch)) {
             tl->slot = stg2[5];
             tl->generation = result->generation;
             /* Stage 2 saved the gate record in reserved1[22]. A forced

@@ -176,6 +176,10 @@ def native_cases(image_path, baseline):
         # Ends the run at the first store to WDT0 when asked: the reset ending of a stop the OS asked for (resident_reset)
         # begins there, and everything it needs after that point is not what this check proves.
         at_wdt = False
+        lose_key = False
+        def read(self, uc, access, a, size, value, unused):
+            if self.lose_key and a == crumbs.RTC + 0x114:
+                self.put32(a, 0)
         def code(self, uc, a, size, unused):
             if a != self.s['a733_smp_stop']:
                 super().code(uc, a, size, unused)
@@ -184,7 +188,7 @@ def native_cases(image_path, baseline):
             if self.at_wdt and 0x02050000 <= a < 0x02051000:
                 self.stop = 'wdt0'
                 uc.emu_stop()
-    layout = harness.Image(Path(image_path), {'a733_smp_contract'})
+    layout = harness.Image(Path(image_path), {'a733_smp_contract', 'os_stop_record'})
     magic = int(re.search(r'#define A733_OS_CONTRACT_MAGIC UINT64_C\((0x[0-9a-fA-F]+)\)',
                           (ROOT / 'include/a733_board_application.h').read_text())[1], 16)
     staged = layout.address('admission', 'apps/os/boot.c') + layout.layouts['a733_smp_contract']['magic']
@@ -195,7 +199,7 @@ def native_cases(image_path, baseline):
         names = [x['st_value'] for x in ELFFile(f).get_section_by_name('.symtab').iter_symbols() if x.name == 'admitted']
     admitted, = [a for a in names if a >> 24 == staged >> 24]
     USB, PCTL, CCU_BUS, CCU_PHY = 0x04100000, 0x04100040, 0x02003304, 0x02003300
-    def stop(status, detail, mode=0xb1, usb='absent', reset=False):
+    def stop(status, detail, mode=0xb1, usb='absent', reset=False, prepare=None):
         """usb: 'absent' (clock gate closed and reset asserted: the CCU words read 0), 'attached' (running, SoftConn and
         HSEnab set in PCTL) or 'detached' (running, SoftConn already clear)."""
         m = Stop(prior.fault.Image(Path(image_path)))
@@ -210,6 +214,8 @@ def native_cases(image_path, baseline):
         if reset:   # a733_smp_stop's own resident_reset: an admitted contract and the stop status the OS asks for
             m.put32(admitted, 1)
             m.at_wdt = True
+        if prepare:
+            prepare(m)
         m.call(0, 'a733_smp_stop', (status, detail))
         usb_writes = [(n, size, v) for n, (_, a, size, v) in enumerate(m.writes) if USB <= a < USB + 0x1000]
         wdt_writes = [n for n, (_, a, size, v) in enumerate(m.writes) if 0x02050000 <= a < 0x02051000]
@@ -223,9 +229,9 @@ def native_cases(image_path, baseline):
             assert m.stop == 'wdt0' and wdt_writes, (m.stop, wdt_writes)
         else:
             assert m.stop == 'park' and not wdt_writes, (mode, wdt_writes)
-        return rtc(m, 0x104)
+        return m
     for mode in (0xb1, 0, 0x41):
-        last = stop(3, 0x736, mode)
+        last = rtc(stop(3, 0x736, mode), 0x104)
         assert last == 0x0111 << 16 | 3 << 12 | 0x736, hex(last)
     passed('el3-stop-records-and-leaves-watchdog')
     # USB0 leaves the bus first (include/a733_usb0_detach.h): in a terminal halt (status 3, which waits for WDT0) and in
@@ -236,7 +242,32 @@ def native_cases(image_path, baseline):
     stop(6, 1, usb='attached', reset=True)
     stop(6, 1, usb='absent', reset=True)
     passed('el3-stop-detaches-usb0-before-the-watchdog')
-    last = stop(54, 0x1736)
+    # Stage the supervisor's record. Only a clean stop may publish GP2,
+    # and a prior failure owns its three diagnostic words across reset.
+    def trial(m):
+        m.put64(staged + layout.sizes['a733_smp_contract'] - 6 * 8, 1)  # boot_source in the anonymous union
+        rec, fields = layout.address('os_stop_record'), layout.layouts['os_stop_record']
+        m.put32(rec + fields['magic'], crumbs.OS_STOP_RECORD_MAGIC)
+        m.put32(rec + fields['trial_slot'], 1)
+        m.put64(rec + fields['trial_attempt'], 0x123456789abcdef0)
+        m.put64(rec + fields['trial_key'], 0x1122334455667788)
+        m.lose_key = case == 'lost-key'
+        if case == 'fault':
+            m.put32(crumbs.RTC + 0x110, 0xfa010804)
+            m.put32(crumbs.RTC + 0x114, 0x96000045)
+
+    for case, detail in (('clean', 7), ('lost-key', 7), ('fault', 7), ('unparked', 7 | 32), ('thermal', 5)):
+        m = stop(6, detail, reset=True, prepare=trial)
+        writes = [(a - crumbs.RTC, v) for _, a, _, v in m.writes if crumbs.RTC <= a < crumbs.RTC + 0x120]
+        if case == 'clean':
+            assert writes[-1] == (0x108, 0x7a1b0c02) and rtc(m, 0x104) == 0x01116007
+            assert [rtc(m, x) for x in (0x10c, 0x11c, 0x114, 0x118)] == [0x9abcdef0, 0x12345678, 0x55667788, 0x11223344]
+        else:
+            assert [v for a, v in writes if a == 0x108] == [crumbs.FEL_REQUEST], (case, writes)
+            if case == 'fault':
+                assert rtc(m, 0x110) == 0xfa010804 and rtc(m, 0x114) == 0x96000045
+    passed('el3-trial-requires-clean-stop-and-rtc-readback')
+    last = rtc(stop(54, 0x1736), 0x104)
     assert last == 0x0111 << 16 | 15 << 12 | 0x736, hex(last)
     passed('el3-stop-clamps-status')
     board_failure_cases(image_path, prior, model, rtc)
