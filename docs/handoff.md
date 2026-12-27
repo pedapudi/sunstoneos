@@ -21,6 +21,10 @@ frame with unequal plane strides. G2D and the JPEG encoder can share
 one VGA input allocation. Image quality, external timing
 and fault recovery still need work.
 
+On 3-1 an [external application](status/application.md) ran CPU MuJoCo
+with contact forces. A separate [GPU batch](status/gpu.md) evaluated
+three-link motion without contact. Both use the existing application API.
+
 [Accelerator dispatch](designs/scheduler-dispatch.md) uses absolute microseconds.
 GPU contexts and NPU submissions share `SS_ACCEL_NORMAL`, `SS_ACCEL_LOW`
 and `SS_ACCEL_HIGH`. On 3-1, [native and Vulkan compute](status/gpu.md#compute-interruption-latency)
@@ -96,7 +100,8 @@ a fresh SSH command. On Wi-Fi, verify that a failed saved profile yields
 to another visible network. Both paths have host coverage only for these
 recovery cases. On 3-1 a deliberate station disconnect ended SSH. A
 [fresh command](status/ssh.md) succeeded in the same boot after 2.619 s.
-The host replay also preserved an interrupted SFTP target. A real access
+Host checks cover the next renewal after a DHCP server change during
+rebinding and preservation of an interrupted SFTP target. A real access
 point outage and an interrupted transfer on hardware remain open.
 The [inventory](hardware.md#subsystem-expansion) links the issues.
 

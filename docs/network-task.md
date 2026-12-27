@@ -353,6 +353,8 @@ advancing a timer `k` times simulates `k` elapsed periods on demand.
   transmitted and received DHCP packet logs a counter milestone. If memory
   allocation fails during DHCP startup, the network task retries discovery on
   the same schedule until link loss or a static address cancels it.
+  When a server confirms a saved lease or takes over during rebinding,
+  its identifier (option 54) in the accepted ACK directs the next renewal.
 - **DNS.** Outstanding queries retry on 1-second deadlines. Cached records
   expire at arrival time plus Time To Live (TTL) checked against the monotonic
   clock. A zero TTL or a TTL with bit 31 set satisfies only the current lookup
