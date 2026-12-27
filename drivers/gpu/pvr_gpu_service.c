@@ -1125,9 +1125,6 @@ static enum pvr_gpu_service_result execute_locked(struct pvr_gpu_service *s,
         return PVR_GPU_SERVICE_INVALID;
     }
 }
-/* Coarse progress identity of the controllers the worker advances. It only
- * decides whether another step may follow without waiting. A missed change
- * falls back to the worker's wait and never affects a protocol decision. */
 static enum pvr_gpu_service_result execute(struct pvr_gpu_service *s,const struct pvr_gpu_service_message *m)
 {
     struct pvr_compute_queue *q=s->config.compute_queue;
@@ -1136,6 +1133,8 @@ static enum pvr_gpu_service_result execute(struct pvr_gpu_service *s,const struc
     if (q && s->config.job_irq_ack) pvr_compute_fast_unlock(q);
     return result;
 }
+/* Compare progress only under the transport lock. A producer can update
+ * both the compute queue and the firmware ring between worker steps. */
 static uint64_t progress(const struct pvr_gpu_service *s)
 {
     const uint64_t values[] = {s->phase, s->start.phase, s->start.index, s->control.phase,
@@ -1156,11 +1155,13 @@ static int stopping(const struct pvr_gpu_service *s)
 #endif
 /* Return 1 when the step progressed and another may follow at once. OPEN
  * preparation performs CPU-only work and never wait on the GPU. */
-static int step_locked(struct pvr_gpu_service *s)
+static int step_locked(struct pvr_gpu_service *s, int *changed)
 {
     enum pvr_gpu_service_phase phase = s->phase;
     uint64_t before = progress(s);
     advance_locked(s);
+    const int advanced = progress(s) != before;
+    *changed |= advanced;
     if (s->phase == PVR_GPU_SERVICE_FAILED) return 0;
     /* A READY step whose control poll left events pending (the firmware
      * raised its interrupt again while the step drained them) keeps the
@@ -1186,13 +1187,13 @@ static int step_locked(struct pvr_gpu_service *s)
     if (phase == PVR_GPU_SERVICE_READY && s->phase == PVR_GPU_SERVICE_READY &&
         s->config.render_queue && a733_gpu_render_busy(s->config.render_queue)) return 1;
     if (phase == PVR_GPU_SERVICE_PUBLISHING) return 1;
-    return progress(s) != before;
+    return advanced;
 }
-static __attribute__((noinline)) int step(struct pvr_gpu_service *s)
+static __attribute__((noinline)) int step(struct pvr_gpu_service *s, int *changed)
 {
     struct pvr_compute_queue *q = s->config.compute_queue;
     if (q && s->config.job_irq_ack && !pvr_compute_fast_lock(q)) return 0;
-    int more = step_locked(s);
+    int more = step_locked(s, changed);
     if (q && s->config.job_irq_ack) pvr_compute_fast_unlock(q);
     return more;
 }
@@ -1449,13 +1450,13 @@ static int worker_idle_wait(struct pvr_gpu_service *s, struct pvr_gpu_service_me
 #endif
 /* Steps that progress continue while nothing is queued, for at most
  * PVR_GPU_SERVICE_BURST_US. Return 1 when CPU work remains. */
-static int burst(struct pvr_gpu_service *s, uint64_t *start)
+static int burst(struct pvr_gpu_service *s, uint64_t *start, int *changed)
 {
     uint64_t now;
-    int clocked = sample(s, start), more = step(s);
+    int clocked = sample(s, start), more = step(s, changed);
     if (!clocked) *start = s->last_now;
     while (more && clocked && !uxQueueMessagesWaiting(s->requests) &&
-           sample(s, &now) && now - *start < PVR_GPU_SERVICE_BURST_US) more = step(s);
+           sample(s, &now) && now - *start < PVR_GPU_SERVICE_BURST_US) more = step(s, changed);
     return more;
 }
 static void worker(void *argument)
@@ -1474,10 +1475,12 @@ static void worker(void *argument)
 #endif
     for (;;) {
         struct pvr_gpu_service_message message;
-        uint64_t started, before = progress(s);
-        int more = burst(s, &started);
+        uint64_t started;
+        int changed = 0;
+        int more = burst(s, &started, &changed);
+        enum pvr_gpu_service_phase phase = s->phase;
         quiesce_step(s);
-        if (progress(s) != before) worker_publish_phase(s);
+        if (changed || s->phase != phase) worker_publish_phase(s);
         if (more) {
             int block = 0;
             if (submitting(s)) s->yield_running = 0;

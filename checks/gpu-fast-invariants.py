@@ -6,7 +6,7 @@ import hashlib
 import json
 from pathlib import Path
 import subprocess
-from unicorn import UC_HOOK_CODE
+from unicorn import UC_HOOK_CODE, UC_HOOK_MEM_READ
 from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_SP, UC_ARM64_REG_PSTATE
 from harness import Image, machine, save, map_segments
 
@@ -147,7 +147,6 @@ def run_linked_invariants(image_path):
         else:
             uc.emu_stop()
     hooks = {
-        image.address('step', UNIT): lambda uc: ret(uc, 0),
         image.address('sunstone_deadline_register'): lambda uc: ret(uc, 1),
         image.address('sunstone_deadline_now_us'): lambda uc: ret(uc, 500000),
         image.address('xQueueReceive'): lambda uc: ret(uc, 0),
@@ -162,6 +161,10 @@ def run_linked_invariants(image_path):
         image.address('xTaskGenericNotify'): lambda uc: ret(uc, 1),
         SCRATCH + 0x100: lambda uc: (put(uc, uc.reg_read(UC_ARM64_REG_X0 + 1), 1000), ret(uc, 1)),
     }
+    def unexpected_read(uc, access, address, size, value, unused):
+        raise AssertionError(('worker read queue progress under contention', hex(address)))
+    u.hook_add(UC_HOOK_MEM_READ, unexpected_read,
+               begin=field(q, 'pvr_compute_queue', 'phase'), end=field(q, 'pvr_compute_queue', 'sequence') + 3)
     call(u, image.address('worker', UNIT), svc, hooks=hooks)
     idle_wakes = get(u, field(svc, 'pvr_gpu_service', 'idle_wakes'))
     idle_wait_us = get(u, field(svc, 'pvr_gpu_service', 'idle_wait_us'))
