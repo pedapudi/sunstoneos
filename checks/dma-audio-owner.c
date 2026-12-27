@@ -8,7 +8,7 @@
  * - DMA0 adoption (GIC route, clock lease, fabric/PERI0, quiet check, routes, auto-gate)
  * - Zero AT walks, zero global register locks and zero shared CCU writes during steady-state copies and I2S capture
  * - Channel 1 RAM-copy full lifecycle (open, idle wait, submit/complete/reap, close, retire, owner stats + guards)
- * - Scalar ss_capture_open / ss_capture finite capture (2 generations, 16000/20480/80000 frames, headroom, format rules)
+ * - Scalar ss_capture_open / ss_capture finite capture (2 generations, 160/16000/20480/80000 frames, headroom, format rules)
  * - Direct os_audio_stream_* finite and cyclic modes (single copy, no staging buffer, full-ring drop, cyclic guard & overrun)
  * - Concurrent ch0 I2S capture + ch1 RAM copy sharing INTID 143
  * - Independent fault containment (PLL lock timeout, I2S FIFO overrun, pin refusal leave ch1 copy working;
@@ -227,7 +227,10 @@ void *os_owner_memory_below(size_t bytes, size_t align, unsigned attrs, uint64_t
 }
 int os_memory_held_acquire(size_t bytes, unsigned rights, void **out)
 {
-    (void)rights;
+    if (rights != SS_MEMORY_READ) {
+        assert(rights == (SS_MEMORY_READ | SS_MEMORY_WRITE));
+        assert(bytes > SS_CAPTURE_HEADROOM && (bytes - SS_CAPTURE_HEADROOM) % OS_AUDIO_CAPTURE_PERIOD_BYTES == 0);
+    }
     void *p = arena_alloc(bytes, 4096u);
     if (!p) return -1;
     *out = p;
@@ -248,7 +251,14 @@ static int xTaskGetApplicationTaskTag(TaskHandle_t task)
 static void os_application_wake_task(TaskHandle_t t) { assert(t == cur_task); ++task_wakes; }
 static int os_application_live(void) { return app_live; }
 static void xTaskNotifyGive(TaskHandle_t t) { (void)t; ++owner_notifies; }
-static int os_service_open(enum os_service s) { assert(s < OS_SERVICE_COUNT); svc_opened[s] = 1; return 0; }
+static int fail_owner_on_open;
+static int os_service_open(enum os_service s)
+{
+    assert(s < OS_SERVICE_COUNT);
+    svc_opened[s] = 1;
+    if (s == OS_SERVICE_AUDIO && fail_owner_on_open) atomic_store(&os_dma_owner.unserved, 1);
+    return 0;
+}
 static void os_service_ready(enum os_service s) { assert(s < OS_SERVICE_COUNT); svc_ready[s] = 1; }
 static int os_service_started(enum os_service s) { assert(s < OS_SERVICE_COUNT); return svc_opened[s] != 0; }
 static int os_service_running(enum os_service s) { assert(s < OS_SERVICE_COUNT); return svc_ready[s] != 0 && !svc_absent[s]; }
@@ -285,8 +295,12 @@ int os_owner_call(struct os_owner *o, unsigned op, void *arg)
 {
     assert(o == &os_dma_owner);
     if (atomic_load_explicit(&o->unserved, memory_order_acquire)) return -1;
-    /* Execute synchronously via the real dispatch path on the owner task. */
-    return os_audio_dispatch(op, arg);
+    /* The DMA task dispatches the open on behalf of the client. */
+    TaskHandle_t caller = cur_task;
+    cur_task = o->task;
+    const int result = os_audio_dispatch(op, arg);
+    cur_task = caller;
+    return result;
 }
 struct os_owner_call *os_owner_take(struct os_owner *o) { (void)o; return NULL; }
 unsigned os_owner_call_op(const struct os_owner_call *c) { return c->op; }
@@ -681,7 +695,7 @@ static void reset_all(void)
     inject_copy_stall = inject_cyclic_postcheck_fail = inject_deadline_error = 0;
     sim_wait_result = 0;
     underrun_at_drq_disable = 0;
-    fail_local_update = local_updates = 0;
+    fail_owner_on_open = fail_local_update = local_updates = 0;
     inject_irq_readback = inject_initial_package = reject_disable = 0;
     last_wait_until = 0;
 
@@ -715,7 +729,6 @@ static void reset_all(void)
     audio_quiesce.order = OS_QUIESCE_DEVICES;
     audio_quiesce.step = audio_quiesce_step;
     audio_quiesce.device = OS_QUIESCE_DEVICE(OS_SERVICE_AUDIO);
-    memset(&opened, 0, sizeof(opened));
     capture_bound = 0;
     released_buffer = NULL;
 
@@ -795,7 +808,26 @@ static void test_untouched_and_idle_stop(void)
     assert(audio_quiesce_step(&audio_quiesce) == OS_QUIESCE_DONE);
     assert(dma_quiesce_step(&os_dma_owner.quiesce) == OS_QUIESCE_DONE);
     assert(mmio_reads == 0 && mmio_writes == 0 && active_pin_leases == 0);
-    puts("PASS test 1: untouched before open and idle OS stop");
+    /* Deadline registration can fail before open or while starting the
+     * service. A suspended DMA owner cannot help with shutdown. */
+    const struct ss_audio_format fmt = {16000, 1, 16, 160, 160, 0};
+    reset_all();
+    boot_services(1);
+    atomic_store(&os_dma_owner.unserved, 1);
+    const size_t used = arena_used;
+    assert(ss_capture_open(&fmt) == -1 && ss_i2s_capture_start(&fmt, 1) == -1);
+    assert(ss_i2s_play(16000, 1, (const int16_t[]){0}, 2) == -1);
+    assert(!svc_opened[OS_SERVICE_AUDIO] && arena_used == used && !mmio_reads && !mmio_writes);
+
+    reset_all();
+    boot_services(1);
+    fail_owner_on_open = 1;
+    assert(ss_i2s_capture_start(&fmt, 1) == -1 && svc_opened[OS_SERVICE_AUDIO]);
+    assert(!atomic_load(&audio->requested) && !owner_notifies && released_buffer);
+    assert(audio_quiesce_step(&audio_quiesce) == OS_QUIESCE_DONE);
+    assert(dma_quiesce_step(&os_dma_owner.quiesce) == OS_QUIESCE_DONE);
+    assert(!mmio_reads && !mmio_writes && !shared_updates);
+    puts("PASS test 1: idle shutdown and refusal with no DMA worker");
 }
 
 /* --- Test 2: DMA0 adoption + ch1 RAM copy lifecycle + zero steady-state AT/locks + stats guards --------------------- */
@@ -903,11 +935,11 @@ static void test_ram_copy_lifecycle(void)
     puts("PASS test 2: DMA0 adoption, ch1 RAM copy lifecycle, zero steady-state AT/locks and stats guards");
 }
 
-/* --- Test 3: ss_capture_open / ss_capture finite capture (2 generations, 3 lengths, headroom, format rules) --------- */
+/* --- Test 3: ss_capture_open / ss_capture finite capture (2 generations, 4 lengths, headroom, format rules) --------- */
 static void test_scalar_capture(void)
 {
-    static const uint32_t lengths[] = {16000u, 20480u, 80000u};
-    for (unsigned li = 0; li < 3u; ++li) {
+    static const uint32_t lengths[] = {160u, 16000u, 20480u, 80000u};
+    for (unsigned li = 0; li < sizeof(lengths) / sizeof(*lengths); ++li) {
         reset_all();
         boot_services(1);
 
@@ -915,9 +947,11 @@ static void test_scalar_capture(void)
         const struct ss_audio_format bad_bits = {16000, 1, 24, 16000, 16000, 0};
         const struct ss_audio_format bad_rate = {22051, 1, 16, 16000, 16000, 0};
         const struct ss_audio_format bad_ch   = {16000, 3, 16, 16000, 16000, 0};
+        const size_t used = arena_used;
         assert(ss_capture_open(&bad_bits) == -1);
         assert(ss_capture_open(&bad_rate) == -1);
         assert(ss_capture_open(&bad_ch) == -1);
+        assert(ss_i2s_capture_start(&bad_rate, 1) == -1 && arena_used == used);
         assert(mmio_reads == 0 && mmio_writes == 0 && !os_audio_failed());
 
         const struct ss_audio_format fmt = {16000u, 1u, 16u, lengths[li], lengths[li], 0};
@@ -928,7 +962,9 @@ static void test_scalar_capture(void)
         assert(ss_capture_open(&diff) == -1);
 
         /* Fill caller 64-byte headroom with sentinel. */
-        memset(opened.buffer, 0x5cu, SS_CAPTURE_HEADROOM);
+        uint8_t *base = audio->client.buffer - SS_CAPTURE_HEADROOM;
+        memset(base, 0x5cu, SS_CAPTURE_HEADROOM);
+        assert(ss_i2s_wait_until(sim_now_us) == -1);
 
         const size_t total_bytes = (size_t)lengths[li] * 2u;
         const unsigned periods = (unsigned)((total_bytes + OS_AUDIO_CAPTURE_PERIOD_BYTES - 1u) /
@@ -936,11 +972,16 @@ static void test_scalar_capture(void)
         for (uint32_t gen = 1u; gen <= 2u; ++gen) {
             void *pcm = NULL;
             size_t bytes = 0;
+            cur_task = worker;
+            assert(ss_capture_open(&fmt) == -1 && ss_capture(gen, &pcm, &bytes) == -1);
+            assert(ss_capture_close() == -1 && !released_buffer);
+            cur_task = main_task_handle;
             assert(ss_capture(gen, &pcm, &bytes) == 0);
             assert(ss_i2s_wait_until(sim_now_us) == 0);
             pump_owner(4);
             assert(hw_dma.ch[0].enable == 1u && active_pin_leases == 1u);
 
+            const uint64_t started = sim_now_us;
             const unsigned at_before = at_calls;
             const unsigned locks_before = lock_enters;
             const unsigned updates_before = shared_updates;
@@ -955,11 +996,17 @@ static void test_scalar_capture(void)
             }
             assert(ss_i2s_wait_until(sim_now_us) == 1);
             assert(ss_capture(gen, &pcm, &bytes) == 1);
-            assert(pcm == opened.buffer + SS_CAPTURE_HEADROOM && bytes == total_bytes);
+            assert(pcm == base + SS_CAPTURE_HEADROOM && bytes == total_bytes);
+            if (lengths[li] == 160u) {
+                assert(bytes == 320u && sim_now_us - started == 128000u);
+                cur_task = worker;
+                assert(ss_capture(gen, &pcm, &bytes) == -1 && ss_capture_close() == -1);
+                cur_task = main_task_handle;
+            }
             assert(active_pin_leases == 0u); /* pins released between runs */
             /* Verify exact PCM bytes and untouched 64-byte headroom. */
             for (unsigned i = 0; i < SS_CAPTURE_HEADROOM; ++i)
-                assert(opened.buffer[i] == 0x5cu);
+                assert(base[i] == 0x5cu);
             const uint8_t *out = pcm;
             for (uint32_t s = 0; s < lengths[li]; ++s) {
                 const uint16_t want = (uint16_t)((gen * 1000000u + s) * 37u + 13u);
@@ -967,12 +1014,13 @@ static void test_scalar_capture(void)
                 assert(got == want);
             }
         }
+        assert(ss_capture_close() == 1 && released_buffer == base);
         trigger_os_stop();
         assert(os_quiesce_result(&audio_quiesce) == OS_QUIESCE_DONE);
         assert(os_quiesce_result(&os_dma_owner.quiesce) == OS_QUIESCE_DONE);
         assert((reg_ccu[0x280u / 4u] & BIT(31)) == 0); /* PLL_AUDIO1 disabled */
     }
-    puts("PASS test 3: ss_capture_open / ss_capture (2 gens, 16000/20480/80000 frames, headroom, format rules)");
+    puts("PASS test 3: ss_capture_open / ss_capture (2 gens, 160/16000/20480/80000 frames, headroom, format rules)");
 }
 
 /* --- Test 4: os_audio_stream_* finite mode (full-ring drop + configure rules) --------------------------------------- */
@@ -985,7 +1033,8 @@ static void test_stream_finite_and_ring(void)
      * Restart with the default period on the same DMA pages. */
     const struct ss_audio_format mono = {.rate_hz = 16000, .bits = 16, .channels = 1};
     struct ss_i2s_period period;
-    assert(ss_i2s_capture_start_sized(&mono, 1, 162) == -1);
+    const size_t used = arena_used;
+    assert(ss_i2s_capture_start_sized(&mono, 1, 162) == -1 && arena_used == used);
     assert(ss_i2s_capture_start_sized(&mono, 1, 160) == 1);
     pump_owner(4);
     assert(desc_word(audio->descs, 3) == 160);
@@ -1268,6 +1317,7 @@ static void test_audio_fault_containment(void)
     assert(ss_capture(1, &pcm, &bytes) == 0);
     pump_owner(4);
     assert(os_audio_failed() && ss_capture(1, &pcm, &bytes) == -1 && !os_dma0_is_failed());
+    assert(ss_capture_open(&fmt) == -1);
     verify_copy_still_works();
 
     /* 7c: I2S0 RX FIFO overrun mid-capture -> audio faults, ch1 RAM copy still succeeds. */
@@ -1394,7 +1444,7 @@ static void test_output(void)
         assert(ss_i2s_play(48000, 2, samples, sizeof(samples)) == 0);
         assert(ss_i2s_play(48000, 1, samples, sizeof(samples)) == -1);
         const struct ss_audio_format mic = {16000, 1, 16, 2048, 2048, 0};
-        assert(os_audio_capture_open(&mic, (uint8_t *)samples, sizeof(samples)) == -1);
+        assert(ss_capture_open(&mic) == -1);
         /* Simulate stale count and errors inherited at open. */
         reg_i2s[I2S_TXCNT / 4u] = 4096;
         reg_i2s[I2S_ISTA / 4u] = 0x60;
@@ -1640,7 +1690,7 @@ void ss_wait_until(uint64_t until)
     assert(sim_now_us < until);
     if (scenario >= STEREO_STREAM && !audio->client.playback) {
         pump_owner(4);
-        assert(audio->capture.active && audio->wire.channels == 1 && audio->wire.rate_hz == 16000 && !hw_dma.ch[2].enable);
+        assert(audio->capture.active && audio->plan.format.channels == 1 && audio->plan.format.rate_hz == 16000 && !hw_dma.ch[2].enable);
         hw_deliver_i2s_period(0, 0, 128000);
         pump_owner(4);
         return;
@@ -1656,7 +1706,7 @@ void ss_wait_until(uint64_t until)
     const unsigned rate = scenario == STEREO_44100 ? 44100u : 16000u;
     if (scenario >= STREAM && phase < 5) {
         pump_owner(4);
-        assert(audio->wire.rate_hz == rate && ss_i2s_write(rate, channels, pattern) == 0);
+        assert(audio->plan.format.rate_hz == rate && ss_i2s_write(rate, channels, pattern) == 0);
         if (rate == 44100) assert(reg_ccu[0x1200/4] == (BIT(31) | 3) && reg_i2s[I2S_CLK/4] == (5u << 4));
         const unsigned period = phase ? phase - 1 : 0;
         const struct a733_dma_descriptor *tx = (const void *)pa_to_host(hw_dma.ch[0].active_desc, sizeof(*tx));
