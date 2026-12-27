@@ -8,8 +8,9 @@ The [subsystem index](#subsystem-status) links to current limits and evidence.
 
 The [v0.1 checklist](v0.1.md) tracks reproducible builds, board runs and
 release blockers. The [application checks](status/application.md) returned
-both boards to FEL, including a deliberate missing input and successful
-relaunch on 3-1. Neither card changed.
+both boards to FEL. On 3-1 both missing input and a
+[GPU client failure](status/gpu.md#capabilities) were followed by successful
+relaunches. Neither card changed.
 
 [Live vision and control](status/latency.md) ran alongside GPU planning on 3-3.
 Measurements end at RAM. External GPIO timing needs a [return wire](../apps/vision-control/README.md#measure-the-control-output).

@@ -40,8 +40,8 @@ physical USB launch, transport, and board recovery.
 
 ## Open work
 
-1. Exercise halt and failure with device work still in flight. Verify
-   retirement, retained failure and FEL return using the
+1. Exercise a requested halt with device work still in flight. Verify
+   retirement, readback eligibility and FEL return using the
    [failure controls](../designs/failure-return.md).
 2. Measure control-task wake latency and completion deadlines under live
    sensor I/O, concurrent inference, and management traffic. Keep

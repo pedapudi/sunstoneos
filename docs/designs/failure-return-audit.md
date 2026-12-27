@@ -78,7 +78,12 @@ application failures (after GPU compute, with an open NPU queue, and after a
 path. On the current path, removing the input from `hello-compute` on 3-1
 retained application error 2 and reset to FEL (`1798402827326377332-1bc64370`).
 The same [image ran again](../evidence/application.jsonl) after restoring the
-input. Active-device failures, forced overruns and EL3 fallbacks remain open.
+input. With GPU failure injection after both clients submitted, the same
+port retained application detail `0x770` and value `0x47505501` through reset
+(`1798403271017822040-d0e35f18`). A [fresh GPU session](../evidence/gpu-compute-queue.jsonl)
+completed on the next launch. Submission establishes acceptance only.
+The fatal path yielded no pre-reset DMA or retirement evidence. Forced
+overruns and EL3 fallbacks remain open.
 
 Unattended operation requires physical fault and recovery evidence beyond
 nominal bench completion. A focused next test should inject an owner overrun to
