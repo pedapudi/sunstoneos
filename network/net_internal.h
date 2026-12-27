@@ -105,8 +105,10 @@ void net_lwip_dhcp(struct net *n);
 void net_lwip_dhcp_reboot(struct net *n, uint32_t address);
 void net_lwip_link_down(struct net *n);
 void net_lwip_link_up(struct net *n);
-/* Run lwIP's cyclic timers for the time that has passed; returns the next moment one must run. */
-uint64_t net_lwip_timers(struct net *n, uint64_t now);
+/* Run elapsed timers before output. Include cyclic deadlines after output
+ * because sending a frame can start the first ARP lookup on an idle link. */
+uint64_t net_lwip_timers(uint64_t now);
+uint64_t net_lwip_cyclic_deadline(uint64_t next);
 size_t net_lwip_timer_frames(void);
 /* 1: mac holds the next hop's address; 0: an ARP request went out and the caller must wait; -1: no route. */
 int net_lwip_next_hop(struct net *n, uint32_t dst, uint8_t mac[6]);

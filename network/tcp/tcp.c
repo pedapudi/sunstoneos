@@ -411,6 +411,10 @@ void stcp_close_with(struct stcp_conn *c, enum stcp_error error)
     struct stcp_listener *l = c->listener;
     if (c->state == STCP_CLOSED)
         return;
+    /* An active open can end before ARP permits the first SYN. No output
+     * or retransmission timer will retire that SYN after cancellation. */
+    if (c->state == STCP_SYN_SENT)
+        unpend(c);
     bool notified = c->state == STCP_TIME_WAIT; /* Entering TIME-WAIT reported the close. */
     if (c->error == STCP_OK)
         c->error = error;

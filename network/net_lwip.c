@@ -318,7 +318,7 @@ static void time_request(uint64_t now)
     uint8_t packet[SNTP_PACKET];
     uint32_t addr;
     uint16_t port;
-    if (!g_time_pcb || !sntp_request(&g_sntp, now, packet, &addr, &port))
+    if (!sntp_request(&g_sntp, now, packet, &addr, &port))
         return;
     struct pbuf *p = pbuf_alloc(PBUF_TRANSPORT, SNTP_PACKET, PBUF_RAM);
     if (!p)
@@ -730,7 +730,7 @@ static uint64_t dhcp_restart(uint64_t now)
     return g_dhcp_retry;
 }
 
-uint64_t net_lwip_timers(struct net *n, uint64_t now)
+uint64_t net_lwip_timers(uint64_t now)
 {
     catch_up(now);
     discovery_sync();
@@ -744,10 +744,17 @@ uint64_t net_lwip_timers(struct net *n, uint64_t now)
     const uint64_t restart = dhcp_restart(now);
     if (restart < next)
         next = restart;
-    if (sntp_due(&g_sntp) <= now)
-        time_request(now);
-    if (sntp_due(&g_sntp) < next)
-        next = sntp_due(&g_sntp);
+    if (g_time_pcb) {
+        if (sntp_due(&g_sntp) <= now)
+            time_request(now);
+        if (sntp_due(&g_sntp) < next)
+            next = sntp_due(&g_sntp);
+    }
+    return next;
+}
+
+uint64_t net_lwip_cyclic_deadline(uint64_t next)
+{
     for (int t = 0; t < T_COUNT; t++) {
         uint64_t deadline = due(t);
         if (deadline < next)

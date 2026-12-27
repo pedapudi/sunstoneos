@@ -858,7 +858,7 @@ static void sock_publish(struct net_sock *s)
 #ifdef SUNSTONE_SYSINFO_NET
     os_observe_socket(&s->obs, s->kind == SK_UDP, s->kind == SK_LISTEN, s->lport, s->c, s->net->now);
 #endif
-    if (ss_kernel_publish(k) && s->net->env.wake_app)
+    if (!s->app_closed && ss_kernel_publish(k) && s->net->env.wake_app)
         s->net->env.wake_app(s->net->env.ctx, s);
 }
 
@@ -906,7 +906,7 @@ uint64_t net_pass(struct net *n, uint64_t now)
         poll_add(s);
     }
     stcp_timers(n->tcp, now);
-    uint64_t next = net_lwip_timers(n, now);
+    uint64_t next = net_lwip_timers(now);
     /* Rule 2: each socket woken or still awake is read once in this pass. */
     struct net_sock *polled = n->polled;
     n->polled = NULL;
@@ -922,6 +922,7 @@ uint64_t net_pass(struct net *n, uint64_t now)
     A733_PROFILE_BEGIN(out);
     output(n, now);
     A733_PROFILE_END(A733_PROFILE_NET_OUTPUT, out);
+    next = net_lwip_cyclic_deadline(next);
     A733_PROFILE_BEGIN(published);
     publish_dirty(n);
     A733_PROFILE_END(A733_PROFILE_NET_SOCKETS, published);
