@@ -424,7 +424,7 @@ static struct outcome lifetime(struct cold_model *c,const struct lifetime *l,con
             assert(!result&&a733_power_domain_state(&c->row)==A733_POWER_ROW_PENDING&&!m->writes);
             if(m->now<first_deadline)m->now=first_deadline;
             assert(a733_video_decoder_open(dec,first_deadline)==A733_VIDEO_OPEN_REFUSED);
-            assert(!m->writes&&!m->lock&&!dec->unit.deadline&&!dec->unit.failed&&dec->requested);
+            assert(!m->writes&&!m->lock&&!dec->unit.deadline&&!dec->unit.failed&&dec->unit.requested);
             refused_first=1;result=0;continue;
         }
         result=l->service?service_open(dec,run.deadline-1):a733_video_jpeg_poll(&run);
@@ -471,7 +471,7 @@ static struct outcome lifetime(struct cold_model *c,const struct lifetime *l,con
     struct outcome o={.result=result,.writes=m->writes,.owner_ppu_writes=d.ppu_writes-ppu_writes,
         .owner_commands=c->row.transition.commands,.decoder_pck_reads=c->pck_reads,
         .polls_after_on=checked_poll&&on_poll?checked_poll-on_poll:0,.row=a733_power_domain_state(&c->row),
-        .rec=dec->cold};
+        .rec=dec->unit.cold};
     /* The decoder's row is answered ON before its first write. Adopted ON,
      * the first poll's request is answered at once. */
     if(checked_poll&&on_poll)assert(o.polls_after_on==1);
@@ -483,7 +483,7 @@ static struct outcome lifetime(struct cold_model *c,const struct lifetime *l,con
         const unsigned accesses=m->reads+m->writes,enters=c->enters;c->quiesced=1;c->stopping=1;c->pll_seq=0;
         const uint64_t close_start=m->now;
         o.closed=a733_video_decoder_close(dec,run.deadline+200000,1);
-        if(o.closed==1)assert(dec->cold.close_at>=close_start&&dec->cold.close_at<=dec->cold.closed_at);
+        if(o.closed==1)assert(dec->unit.cold.close_at>=close_start&&dec->unit.cold.close_at<=dec->unit.cold.closed_at);
         o.close_accesses=m->reads+m->writes-accesses;o.close_enters=c->enters-enters;
         if(o.closed==1) {
             /* Closed for the rest of the power lifetime: a later open is refused with no access. */
@@ -498,7 +498,7 @@ static struct outcome lifetime(struct cold_model *c,const struct lifetime *l,con
         assert(a733_video_decoder_close(dec,run.deadline+200000,0)==1);
         assert(!m->lock&&m->writes>before);
         /* The close's hold is stamped after its lock and after its unlock. */
-        assert(dec->cold.close_at>=close_start&&dec->cold.close_at<=dec->cold.closed_at&&dec->cold.closed_at<=m->now);
+        assert(dec->unit.cold.close_at>=close_start&&dec->unit.cold.close_at<=dec->unit.cold.closed_at&&dec->unit.cold.closed_at<=m->now);
         /* The quiesce leaves the entry state and domain 2 ON. */
         assert(!(m->ccu[0xa88/4]&0x80000000)&&!(m->ccu[0xa8c/4]&0x40004)&&domain_on());
         if(vendor)assert(m->ccu[0x220/4]==((A733_VIDEO_PLL_FACTORS)|(m->ccu[0x220/4]&(1u<<24))));
@@ -515,9 +515,9 @@ static struct outcome lifetime(struct cold_model *c,const struct lifetime *l,con
                 else if(d.wake_at!=UINT64_MAX)pm->now=d.wake_at;
             }
         }
-        assert(again==1&&dec->checked&&dec->requested&&!dec->unit.deadline&&!dec->unit.failed&&!m->lock&&domain_on());
+        assert(again==1&&dec->checked&&dec->unit.requested&&!dec->unit.deadline&&!dec->unit.failed&&!m->lock&&domain_on());
         assert(m->ccu[0xa88/4]==started[0]&&m->ccu[0xa8c/4]==started[1]&&(m->ccu[0x220/4]&~LOCKBIT)==started[2]);
-        assert(!dec->cold.closed_at&&dec->cold.entered_at&&dec->cold.on_at>=dec->cold.entered_at);
+        assert(!dec->unit.cold.closed_at&&dec->unit.cold.entered_at&&dec->unit.cold.on_at>=dec->unit.cold.entered_at);
         }
     }
     assert(clocks.holders[0].token.id==config.clock.id&&pck_client.lease.token==token);

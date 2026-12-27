@@ -104,8 +104,67 @@ int a733_video_unit_init(struct a733_video_unit *u,const struct a733_video_unit_
 void a733_video_unit_rearm(struct a733_video_unit *u)
 {
     u->deadline=0;
+    u->cold_step=u->requested=0;
     u->pll_inherited=0;
     u->pll_state=u->pll_started=u->pll_locked=u->pll_done=u->pll_reads=0;
+}
+enum { COLD_ENTRY, COLD_POWER, COLD_HOLD_A, COLD_WAIT, COLD_HOLD_B };
+int a733_video_unit_written(const struct a733_video_unit *u)
+{return u->config.start==A733_VIDEO_COLD_NS_ROM&&u->cold_step>=COLD_HOLD_A;}
+
+static int held_phase(struct a733_video_unit *u,a733_video_hold phase,uint64_t *at)
+{
+    int r=a733_video_unit_lock(u);
+    if(r!=1)return r;
+    if(u->cold_step==COLD_ENTRY)u->cold.entry_at=u->last_now;
+    if(!phase(u))return a733_video_unit_fail(u);
+    if(a733_video_unit_unlock(u)!=1)return -1;
+    *at=u->last_now;
+    return 1;
+}
+/* Only a pending domain request or a busy register lock suspends a start.
+ * After the ON answer run both holds in one call, releasing the register
+ * lock while the PLL locks and settles. Advance only after a successful hold. */
+int a733_video_unit_start(struct a733_video_unit *u,a733_video_hold entry,a733_video_hold hold_a,a733_video_hold hold_b)
+{
+    if(!u->cold_step&&u->cold.closed_at)u->cold=(struct a733_video_cold_record){0};
+    if(u->config.start!=A733_VIDEO_COLD_NS_ROM){
+        const int r=a733_video_unit_lock(u);
+        if(r!=1)return r;
+        if(!a733_video_unit_baseline(u))return a733_video_unit_fail(u);
+        return a733_video_unit_unlock(u);
+    }
+    for(;;++u->cold_step){
+        int r=1;
+        switch(u->cold_step){
+        case COLD_ENTRY:
+            if(!u->rom_checked){
+                if(!a733_video_unit_rom_matches(u))return a733_video_unit_fail(u);
+                u->rom_checked=1;
+            }
+            r=held_phase(u,entry,&u->cold.entered_at);break;
+        case COLD_POWER: {
+            if(!u->requested){
+                if(!a733_power_domain_request(u->config.row,1))return a733_video_unit_fail(u);
+                u->requested=1;
+            }
+            const enum a733_power_row_state s=a733_power_domain_state(u->config.row);
+            if(s==A733_POWER_ROW_PENDING)return 0;
+            if(s!=A733_POWER_ROW_ON)return a733_video_unit_fail(u);
+            if(a733_video_unit_now(u,&u->cold.on_at)!=1)return -1;
+            break;
+        }
+        case COLD_HOLD_A:r=held_phase(u,hold_a,&u->cold.hold_a_at);break;
+        case COLD_WAIT:
+            if(!a733_video_unit_pll_wait(u))return a733_video_unit_fail(u);
+            if(a733_video_unit_now(u,&u->cold.locked_at)!=1)return -1;
+            u->cold.lock_reads=u->pll_reads;
+            break;
+        case COLD_HOLD_B:r=held_phase(u,hold_b,&u->cold.hold_b_at);break;
+        default:return 1;
+        }
+        if(r!=1)return r;
+    }
 }
 int a733_video_unit_fail(struct a733_video_unit *u)
 {

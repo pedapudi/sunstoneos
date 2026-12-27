@@ -159,7 +159,7 @@ static struct {
     uint64_t limit; /* the deadline of the picture or the call that runs */
     _Atomic(TaskHandle_t) waiter;
 } ve={.u={.owner=&owner,.binding=&ve.platform.encoder,.calls=&binding_calls,.core=&ve.platform.encoder.unit,
-         .cold_step=&ve.platform.encoder.cold_step,.site=0x961,.cold_fault=VE_STEP_COLD,.close_fault=VE_STEP_CLOSE},
+         .site=0x961,.cold_fault=VE_STEP_COLD,.close_fault=VE_STEP_CLOSE},
      .gic={GICD,VE_INTID}};
 static StaticTask_t owner_tcb;
 SS_LINKED_TASKS(video_encode, owner_tcb);
@@ -294,10 +294,10 @@ static void copy_record(void)
 #ifdef SUNSTONE_VIDEO_ENCODE_MEASURE
     const struct a733_video_encoder *p=&ve.platform.encoder;
     struct venc_check_record *i=&ve.info;
-    i->cold=p->cold;
+    i->cold=p->unit.cold;
     i->feature=p->unit.identity[0];i->identity_high=p->unit.identity[1];i->identity_low=p->unit.identity[2];
     i->version_high=(uint32_t)(p->version>>32);i->version_low=(uint32_t)p->version;
-    i->cold_phase=p->cold_step;
+    i->cold_phase=p->unit.cold_step;
     i->failed=p->unit.failed|p->unit.locked<<1|p->unit.uncertain<<2|p->unit.late<<3;
     i->fault_step=video_unit_fault_step(&ve.u);i->fault_value=video_unit_fault_value(&ve.u);
     i->measured=providers.domains.measure_transitions;

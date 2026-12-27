@@ -150,8 +150,9 @@ device trees, operating-point tables, schematic v1.2 and port 3-3 FEL clock
 dumps, and is not re-executed by an in-tree script. Actively in tree,
 [`checks/video-cold.py`](../../checks/video-cold.py) compiles and runs the
 cold-start model (`checks/a733-video-cold.c`, composed with the power-domain
-owner) under AddressSanitizer and UndefinedBehaviorSanitizer, verifies that 28
-driver mutants are rejected, and compiles the drivers for AArch64.
+owner) under AddressSanitizer and UndefinedBehaviorSanitizer. It checks
+the register lock holds and refusal paths, then compares the 661 decoder
+writes against the reference digest.
 `checks/a733-video-platform.c` covers the inherited-PLL path.
 
 ## Open work

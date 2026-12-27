@@ -177,8 +177,10 @@ def run(elf, codec, scenario, reference):
 
         def started():
             ccu.words.update(base.HOLD_B)
-            for name, value in (('admitted', 1), ('requested', 1), ('cold_step', 5), ('checked', 1)):
-                put(decoder+d[name], value)
+            put(unit_field('requested'), 1)
+            put(unit_field('cold_step'), 5)
+            for name in ('admitted', 'checked'):
+                put(decoder+d[name], 1)
             put(decoder+d['version'], base.VERSION_E0 << 32 | base.VERSION_E4, 8)
             put(unit_field('token'), base.VD_OWNER, 8)
             for name, value in (('pll_inherited', base.PLL_INHERITED), ('pll_state', 1), ('pll_started', 1),

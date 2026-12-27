@@ -38,8 +38,7 @@ struct a733_video_encoder {
     unsigned bound,checked,prepared;
     /* The cold start and close (a733_video_encoder_open, a733_video_encoder_close). */
     uint64_t version;
-    unsigned admitted,cold_step,requested,quiesced,rom_checked;
-    struct a733_video_cold_record cold;
+    unsigned admitted,quiesced;
 };
 /* The cold start's open, in the vendor's order (cedar_ve.c enable_cedar_hw_clk), the same sequence and return values
  * as a733_video_decoder_open (include/a733_video_platform.h) on domain 3: a read-only entry, the row request, hold A

@@ -93,7 +93,7 @@ static uint64_t row_bound(struct video_unit *u,uint64_t limit)
 int video_unit_open_pass(struct video_unit *u,uint64_t limit)
 {
     const struct video_unit_calls *const c=u->calls;
-    const unsigned cold=*u->cold_step;
+    const unsigned cold=u->core->cold_step;
     /* A stop ends the open at its next pass: cancelled if nothing was written, else the unit's close ends it. */
     if(video_unit_stopping(u)){
         if(c->cancel(u->binding)!=A733_VIDEO_OPEN_REFUSED){

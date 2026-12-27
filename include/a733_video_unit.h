@@ -8,8 +8,9 @@
 /* Resource core shared by the VE decoder and encoder bindings. One immutable
  * descriptor names the unit's fixed registers; the core supplies lease
  * validation, the register mutex, ordered accesses, parent/fabric admission,
- * the inherited powered baseline and compound identity. Codec job contracts,
- * register allowlists and start/prepare sequencing stay in the bindings.
+ * the cold start, the inherited powered baseline and compound identity.
+ * The bindings supply the register sequences for each hold and keep the
+ * codec job contracts, register allowlists and preparation local.
  * The core acquires nothing; it borrows the binding's leases and retains them
  * after every uncertain access. It never keeps the register mutex past a
  * failure: the clock, USB and other drivers need it. */
@@ -70,6 +71,19 @@ struct a733_video_unit_ops {
      * The caller checks every offset against its allowlist. Exactly 1 after the completion barrier. */
     int (*write_batch)(void *,uintptr_t base,const uint32_t (*)[2],unsigned);
 };
+/* What a cold start saw, for the caller's record: the three critical gates
+ * at entry and at A1, the 0x5e4 word written and read back when the gate was
+ * opened (zero when no write was needed), the times (binding clock, us) at
+ * the start and end of the entry hold, the row's ON answer, the end of hold
+ * A, the end of the PLL lock wait after its settle, the end of hold B, and
+ * the start and end of the close's hold, and the lock wait's PLL reads. */
+struct a733_video_cold_record {
+    uint32_t entry_gates[3], gates[3], mclk_written, mclk_readback;
+    uint64_t entry_at, entered_at, on_at, hold_a_at, locked_at, hold_b_at;
+    uint64_t close_at, closed_at; /* after the close's lock; after its unlock */
+    unsigned lock_reads;
+    uint32_t vcu[2]; /* VE+0x804 read before the pulse's set and before its clear write */
+};
 struct a733_video_unit {
     const struct a733_video_unit_desc *desc;
     struct a733_video_platform_config config;
@@ -90,25 +104,21 @@ struct a733_video_unit {
      * lock wait's PLL reads. */
     uint32_t pll_inherited;
     unsigned program_pll,pll_state,pll_started,pll_locked,pll_done,pll_reads;
+    unsigned cold_step,requested,rom_checked;
+    struct a733_video_cold_record cold;
 };
 extern const struct a733_video_unit_desc a733_video_decoder_unit,a733_video_encoder_unit;
 /* After a close that left the unit in its entry state: forget the start's progress (PLL state, lock and deadline) so that the
  * next start reads the entry state again and runs from its beginning. The identity and the leases stay. */
 void a733_video_unit_rearm(struct a733_video_unit *);
+/* Each binding supplies its three register sequences. The unit runs each
+ * under the register lock and waits for power and PLL lock outside it.
+ * Return 1 on success, 0 to resume after contention or a pending row, -1 on failure. */
+typedef int (*a733_video_hold)(struct a733_video_unit *);
+int a733_video_unit_start(struct a733_video_unit *,a733_video_hold entry,a733_video_hold hold_a,a733_video_hold hold_b);
+/* A failure after the read-only entry and power request requires close. */
+int a733_video_unit_written(const struct a733_video_unit *);
 
-/* What a cold start saw, for the caller's record: the three critical gates
- * at entry and at A1, the 0x5e4 word written and read back when bit 18 was
- * opened (zero when no write was needed), the times (binding clock, us) at
- * the start and end of the entry hold, the row's ON answer, the end of hold
- * A, the end of the PLL lock wait after its settle, the end of hold B, and
- * the start and end of the close's hold, and the lock wait's PLL reads. */
-struct a733_video_cold_record {
-    uint32_t entry_gates[3], gates[3], mclk_written, mclk_readback;
-    uint64_t entry_at, entered_at, on_at, hold_a_at, locked_at, hold_b_at;
-    uint64_t close_at, closed_at; /* after the close's lock; after its unlock */
-    unsigned lock_reads;
-    uint32_t vcu[2]; /* VE+0x804 read before the pulse's set and before its clear write */
-};
 /* The fifteen words of the published nonsecure boot ROM that bind the cold start to the silicon it was derived on. The
  * ROM is immutable, so a read needs no register lock; the deadline is checked once, before the reads. 1 when every word
  * equals the table, 0 on a difference, a refused read (uncertain) or the deadline. */

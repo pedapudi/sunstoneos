@@ -31,7 +31,7 @@ static const struct video_unit_calls binding_calls={open_binding,cancel_binding,
 static struct os_owner owner={.bound_us=VDEC_BOUND_US};
 struct vd_state vd={.codec=VD_DEFAULT,
     .u={.owner=&owner,.binding=&vd.platform.jpeg.decoder,.calls=&binding_calls,.core=&vd.platform.jpeg.decoder.unit,
-        .cold_step=&vd.platform.jpeg.decoder.cold_step,.site=0x941,.cold_fault=VD_STEP_COLD,.close_fault=VD_STEP_CLOSE},
+        .site=0x941,.cold_fault=VD_STEP_COLD,.close_fault=VD_STEP_CLOSE},
     .gic={GICD,VD_INTID}};
 static StaticTask_t owner_tcb;
 SS_LINKED_TASKS(video_decode, owner_tcb);
@@ -175,7 +175,7 @@ static int select_codec(unsigned codec)
     if(codec==vd.codec)return 1;
 #ifdef VD_SEQUENCE
     if(!sequence_ops(codec)&&codec!=VD_DEFAULT)return 0;
-    if(vd.initialized&&(vd.u.core->failed||*vd.u.cold_step))return 0;
+    if(vd.initialized&&(vd.u.core->failed||vd.u.core->cold_step))return 0;
     /* Detach already retired the translations. Avoid retaining the high
      * water mark of every codec in images that alternate sessions. */
 #ifdef SUNSTONE_VDEC_JPEG
@@ -242,10 +242,10 @@ static void copy_record(void)
 #ifdef SUNSTONE_VIDEO_DECODE_MEASURE
     const struct a733_video_decoder *p=&vd.platform.jpeg.decoder;
     struct vdec_check_record *i=&vd.info;
-    i->cold=p->cold;
+    i->cold=p->unit.cold;
     i->feature=p->unit.identity[0];i->identity_high=p->unit.identity[1];i->identity_low=p->unit.identity[2];
     i->version_high=(uint32_t)(p->version>>32);i->version_low=(uint32_t)p->version;
-    i->cold_phase=p->cold_step;
+    i->cold_phase=p->unit.cold_step;
     i->failed=p->unit.failed|p->unit.locked<<1|p->unit.uncertain<<2|p->unit.late<<3;
     i->fault_step=video_unit_fault_step(&vd.u);i->fault_value=video_unit_fault_value(&vd.u);
     i->measured=providers.domains.measure_transitions;

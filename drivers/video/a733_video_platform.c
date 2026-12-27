@@ -33,8 +33,7 @@ static int decoder_init(struct a733_video_decoder *p,const struct a733_video_pla
     if(!c||(c->start==A733_VIDEO_COLD_NS_ROM&&(!c->row||c->row->domain!=2)))return 0;
     if(!a733_video_unit_init(&p->unit,&a733_video_decoder_unit,c,o,cookie))return 0;
     p->admit=admit;p->memory=memory;p->context=context;
-    p->version=p->reset_until=0;p->admitted=p->checked=p->mapped=p->prepared=p->step=p->cold_step=p->requested=0;
-    p->cold=(struct a733_video_cold_record){0};
+    p->version=p->reset_until=0;p->admitted=p->checked=p->mapped=p->prepared=p->step=0;
     /* The page walks run here, once per boot, so the first hold makes none. Its result is decided again, without
      * a walk, at each access; a host build has no pages to check. */
     (void)a733_video_unit_native_map();
@@ -50,10 +49,9 @@ static int decoder_init(struct a733_video_decoder *p,const struct a733_video_pla
  * register is read: the owner's coherence rules admit the domain. */
 /* The decoder's three critical gates, CCU offset and bit: AHB 0x5c0 bit 0, MBUS 0x5e0 bit 14, MBUS clock 0x5e4 bit 18. */
 static const uint32_t gate[3]={0x5c0,0x5e0,0x5e4},bit[3]={BIT(0),BIT(14),BIT(18)};
-static int cold_entry(struct a733_video_decoder *p)
+static int cold_entry(struct a733_video_unit *u)
 {
-    struct a733_video_unit *u=&p->unit;
-    for(unsigned i=0;i<3;++i)if(rd(u,CCU+gate[i],&p->cold.entry_gates[i])!=1)return 0;
+    for(unsigned i=0;i<3;++i)if(rd(u,CCU+gate[i],&u->cold.entry_gates[i])!=1)return 0;
     /* A programmed PLL_VE0 may be disabled, and the module selector and
      * divider are then written later; the module gate must be closed. */
     return a733_video_unit_clocks_entry(u)&&
@@ -72,15 +70,15 @@ static int cold_entry(struct a733_video_decoder *p)
  * word is recorded. This is the decoder's only gate write; 0x5c0 bit 0 and
  * 0x5e0 bit 14 are only read. */
 #define MCLK_KEY UINT32_C(0x40302)
-static int open_mclk(struct a733_video_decoder *p)
+static int open_mclk(struct a733_video_unit *u)
 {
-    struct a733_video_unit *u=&p->unit;uint32_t old,actual;
+    uint32_t old,actual;
     if(rd(u,CCU+0x5e4,&old)!=1)return 0;
     if((old&MCLK_KEY)==MCLK_KEY)return 1;
-    p->cold.mclk_written=old|MCLK_KEY;
-    if(a733_video_unit_write(u,CCU+0x5e4,4,p->cold.mclk_written)!=1||rd(u,CCU+0x5e4,&actual)!=1)return 0;
-    p->cold.mclk_readback=actual;
-    return (actual&~(MCLK_KEY&~BIT(18)))==(p->cold.mclk_written&~(MCLK_KEY&~BIT(18)));
+    u->cold.mclk_written=old|MCLK_KEY;
+    if(a733_video_unit_write(u,CCU+0x5e4,4,u->cold.mclk_written)!=1||rd(u,CCU+0x5e4,&actual)!=1)return 0;
+    u->cold.mclk_readback=actual;
+    return (actual&~(MCLK_KEY&~BIT(18)))==(u->cold.mclk_written&~(MCLK_KEY&~BIT(18)));
 }
 /* Hold A, after the owner's ON answer: open the MBUS clock gate, then A1
  * requires all three critical gates set before any other write (a refusal
@@ -90,12 +88,11 @@ static int open_mclk(struct a733_video_decoder *p)
  * enable_cedar_hw_clk_module lines 416-478); the module gate opens last, in
  * hold B, with the parent clk_set_parent chose (line 1789). setup_ve_freq
  * changes the rate with the module clock disabled too (lines 351-366). */
-static int hold_a(struct a733_video_decoder *p)
+static int hold_a(struct a733_video_unit *u)
 {
-    struct a733_video_unit *u=&p->unit;
-    if(!open_mclk(p))return 0;
-    for(unsigned i=0;i<3;++i)if(rd(u,CCU+gate[i],&p->cold.gates[i])!=1)return 0;
-    for(unsigned i=0;i<3;++i)if(!(p->cold.gates[i]&bit[i]))return 0;
+    if(!open_mclk(u))return 0;
+    for(unsigned i=0;i<3;++i)if(rd(u,CCU+gate[i],&u->cold.gates[i])!=1)return 0;
+    for(unsigned i=0;i<3;++i)if(!(u->cold.gates[i]&bit[i]))return 0;
     return update(u,CCU+0xa8c,BIT(18),BIT(18))&&update(u,CCU+0xa8c,BIT(2),BIT(2))&&
         a733_video_unit_pll_start(u);
 }
@@ -113,72 +110,10 @@ static int vcu_pulse(struct a733_video_unit *u,uint32_t *vcu)
  * the powered baseline, then the VCU pulse that the A733 kernel's cold
  * startup always makes before any compound-ID lookup (called at cedar_ve.c
  * line 535). Immutable ROM/resource admission authorizes only this reset. */
-static int hold_b(struct a733_video_decoder *p)
+static int hold_b(struct a733_video_unit *u)
 {
-    struct a733_video_unit *u=&p->unit;
     return a733_video_unit_pll_open(u)&&update(u,CCU+0xa88,BIT(31),BIT(31))&&a733_video_unit_baseline(u)&&
-        vcu_pulse(u,p->cold.vcu);
-}
-/* The cold start's phases. From the row's ON answer to a started decoder it
- * runs in one acquire call: hold A, the lock wait without the register
- * mutex, hold B. A busy register mutex (effect-free) returns pending and
- * the next call resumes at the same phase. A phase refused on a value read
- * completely (a check or readback that differs) releases the mutex before
- * failing the unit; an uncertain access, which the core has already marked,
- * retains it. */
-enum { COLD_ENTRY, COLD_POWER, COLD_HOLD_A, COLD_WAIT, COLD_HOLD_B, COLD_DONE };
-static int held_phase(struct a733_video_decoder *p,int (*phase)(struct a733_video_decoder *),uint64_t *at)
-{
-    struct a733_video_unit *u=&p->unit;
-    int r=lock(u);if(r!=1)return r;
-    if(p->cold_step==COLD_ENTRY)p->cold.entry_at=u->last_now;
-    if(!phase(p))return fail(u);
-    if(unlock(u)!=1)return -1;
-    *at=u->last_now;++p->cold_step;return 1;
-}
-static int cold(struct a733_video_decoder *p)
-{
-    struct a733_video_unit *u=&p->unit;
-    for(;;) {
-        int r=1;
-        switch(p->cold_step) {
-        case COLD_ENTRY:
-            if(!p->rom_checked){if(!a733_video_unit_rom_matches(u))return fail(u);p->rom_checked=1;}
-            r=held_phase(p,cold_entry,&p->cold.entered_at);break;
-        case COLD_POWER: {
-            if(!p->requested) {
-                if(!a733_power_domain_request(u->config.row,1))return fail(u);
-                p->requested=1;
-            }
-            const enum a733_power_row_state s=a733_power_domain_state(u->config.row);
-            if(s==A733_POWER_ROW_PENDING)return 0;
-            if(s!=A733_POWER_ROW_ON)return fail(u);
-            uint64_t n;if(a733_video_unit_now(u,&n)!=1)return -1;
-            p->cold.on_at=n;++p->cold_step;break;
-        }
-        case COLD_HOLD_A:r=held_phase(p,hold_a,&p->cold.hold_a_at);break;
-        case COLD_WAIT: {
-            /* locked_at follows the settle, which the wait spins on the per-core clock. */
-            if(!a733_video_unit_pll_wait(u))return fail(u);
-            uint64_t n;if(a733_video_unit_now(u,&n)!=1)return -1;
-            p->cold.lock_reads=u->pll_reads;p->cold.locked_at=n;++p->cold_step;break;
-        }
-        case COLD_HOLD_B:r=held_phase(p,hold_b,&p->cold.hold_b_at);break;
-        default:return 1;
-        }
-        if(r!=1)return r;
-    }
-}
-/* The start: the cold start, or the inherited powered baseline under one hold. */
-static int start(struct a733_video_decoder *p)
-{
-    /* The record of an earlier start and close was taken by the caller; this start records its own. */
-    if(!p->cold_step&&p->cold.closed_at)p->cold=(struct a733_video_cold_record){0};
-    struct a733_video_unit *u=&p->unit;
-    if(u->config.start==A733_VIDEO_COLD_NS_ROM)return cold(p);
-    int r=lock(u);if(r!=1)return r;
-    if(!a733_video_unit_baseline(u))return fail(u);
-    return unlock(u);
+        vcu_pulse(u,u->cold.vcu);
 }
 static int acquire(struct a733_video_decoder *p,const void *j,uint64_t d,uint64_t *token)
 {
@@ -197,15 +132,10 @@ static int acquire(struct a733_video_decoder *p,const void *j,uint64_t d,uint64_
     }
     *token=u->token;
     if(p->checked)return 1;
-    int r=start(p);if(r!=1)return r;
+    int r=a733_video_unit_start(u,cold_entry,hold_a,hold_b);if(r!=1)return r;
     p->checked=1;return 1;
 }
-/* A failed start wrote a register, and only a close ends it. The entry hold writes nothing. */
-static int written(const struct a733_video_decoder *p)
-{return p->unit.config.start==A733_VIDEO_COLD_NS_ROM&&p->cold_step>=COLD_HOLD_A;}
-/* An open that ends refused has written nothing and holds no lock: it drops its deadline, so the next open runs with
- * its own. A refusal that only the deadline caused (late, with every access certain) also clears the failure; any
- * other refusal leaves the unit failed. */
+/* A deadline-only refusal is recoverable if every access completed. */
 static int refused(struct a733_video_decoder *p)
 {
     struct a733_video_unit *u=&p->unit;
@@ -228,7 +158,7 @@ int a733_video_decoder_open(struct a733_video_decoder *p,uint64_t d)
         if(!u->token||(previous&&previous!=u->token)||(r!=0&&r!=1)||!timely(u))r=fail(u);
         else if(r==1)p->admitted=1;
     }
-    if(r==1&&!p->checked&&(r=start(p))==1)p->checked=1;
+    if(r==1&&!p->checked&&(r=a733_video_unit_start(u,cold_entry,hold_a,hold_b))==1)p->checked=1;
     if(r==1&&!p->version) {
         /* The identity block, readable once the decoder is started. */
         if((r=lock(u))==1)r=a733_video_unit_identity(u,&p->version)?unlock(u):fail(u);
@@ -236,10 +166,10 @@ int a733_video_decoder_open(struct a733_video_decoder *p,uint64_t d)
     /* An open that ends drops its deadline: the codec run that follows passes its own. */
     if(r==1)u->deadline=0;
     if(r>=0)return r;
-    return written(p)?A733_VIDEO_OPEN_FAULT:refused(p);
+    return a733_video_unit_written(u)?A733_VIDEO_OPEN_FAULT:refused(p);
 }
 int a733_video_decoder_cancel(struct a733_video_decoder *p)
-{return !p||!p->unit.initialized||written(p)?-1:refused(p);}
+{return !p||!p->unit.initialized||a733_video_unit_written(&p->unit)?-1:refused(p);}
 /* The close in the vendor order, under the held mutex, each write read back. */
 static int close_steps(struct a733_video_unit *u)
 {
@@ -255,17 +185,17 @@ int a733_video_decoder_close(struct a733_video_decoder *p,uint64_t d,unsigned fa
     u->deadline=d;
     const int r=lock(u);
     if(r!=1){if(!r&&faulted)u->failed=1;return r;}
-    p->cold.close_at=u->last_now;
+    u->cold.close_at=u->last_now;
     if(!close_steps(u))return fail(u);
     if(unlock(u)!=1)return -1;
-    p->cold.closed_at=u->last_now;
+    u->cold.closed_at=u->last_now;
     /* The owner detaches the decoder masters on close, even when it retains the backing pages. */
     p->checked=p->mapped=p->prepared=0;u->failed=faulted;
     /* The close leaves the entry state (domain 2 ON, the PLL disabled, reset asserted, the gates closed), which the next
      * start admits as the first did: a closed decoder opens again. After a fault the unit stays failed and closed for the
      * rest of the power lifetime. */
     if(faulted){p->quiesced=1;return 1;}
-    p->cold_step=p->step=p->requested=0;
+    p->step=0;
     a733_video_unit_rearm(u);
     return 1;
 }

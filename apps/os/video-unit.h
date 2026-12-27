@@ -37,7 +37,6 @@ struct video_unit {
     void *binding;                           /* the service's decoder or encoder */
     const struct video_unit_calls *calls;
     const struct a733_video_unit *core;      /* the binding's unit core, whose failed flag the open reads */
-    const unsigned *cold_step;               /* and its cold start's step */
     unsigned site, cold_fault, close_fault;  /* the board fault site; the service's steps for a cold start and a close that failed */
     unsigned pck_client;
     atomic_uint phase;                       /* VU_*: the owner task writes it, an application task may read it */

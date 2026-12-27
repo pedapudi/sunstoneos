@@ -440,9 +440,12 @@ def run_case(image, layout, enums, name, stuck=None, uncertain=False, applicatio
         # An image before the failure-cause flags has no uncertain member.
         if 'uncertain' in L['a733_video_unit']:
             put(unit_field('uncertain'), 1)
-    for field, value in (('admitted', 1), ('requested', 1), ('cold_step', 4)) if not decode else \
-            (('admitted', 1), ('requested', 1), ('cold_step', 5), ('checked', 1), ('prepared', 1)):
-        put(decoder + L['a733_video_decoder'][field], value)
+    put(unit_field('requested'), 1)
+    put(unit_field('cold_step'), 5 if decode else 4)
+    put(decoder + L['a733_video_decoder']['admitted'], 1)
+    if decode:
+        put(decoder + L['a733_video_decoder']['checked'], 1)
+        put(decoder + L['a733_video_decoder']['prepared'], 1)
     put(vd + layout['initialized'], 1)
     if decode:
         # Masters 6 and 7 attached; the executor waiting for completion (timeout) or done (drained).
@@ -582,8 +585,10 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
     put(unit_field('failed'), 0); put(unit_field('token'), VD_OWNER, 8)
     def started():
         ccu.words.update(HOLD_B)
-        for field, value in (('admitted', 1), ('requested', 1), ('cold_step', 5), ('checked', 1)):
-            put(decoder + L['a733_video_decoder'][field], value)
+        put(unit_field('requested'), 1)
+        put(unit_field('cold_step'), 5)
+        for field in ('admitted', 'checked'):
+            put(decoder + L['a733_video_decoder'][field], 1)
 
     started()
     if mode == 'unattached':
