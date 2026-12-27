@@ -81,7 +81,8 @@ def main():
     # The fixture is a tiny source, a patch that cannot apply, and empty files where the builder digests the toolchain.
     fixture = out / 'newlib-fixture'
     home, source = fixture / 'home', fixture / 'source'
-    toolchain = home / '.cache/sunstoneos/host/arm-gnu-toolchain-14.3.rel1-x86_64-aarch64-none-elf'
+    lock = json.loads((ROOT / 'sources.lock.json').read_text())
+    toolchain = home / '.cache/sunstoneos/host' / lock['aarch64-newlib-toolchain']['directory']
     for name in ('gcc', 'as', 'ar', 'ranlib'):
         (toolchain / 'bin' / ('aarch64-none-elf-' + name)).parent.mkdir(parents=True, exist_ok=True)
         (toolchain / 'bin' / ('aarch64-none-elf-' + name)).write_text(name)
@@ -89,6 +90,8 @@ def main():
     (toolchain / 'libexec/gcc/aarch64-none-elf/14.3.1/cc1').write_text('cc1')
     for name, text in (('tools/fetch-sources.py', f'print({str(source)!r})\n'),
                        ('tools/build-newlib-smp.py', (ROOT / 'tools/build-newlib-smp.py').read_text()),
+                       ('tools/newlib_smp.py', (ROOT / 'tools/newlib_smp.py').read_text()),
+                       ('sources.lock.json', (ROOT / 'sources.lock.json').read_text()),
                        ('patches/newlib-reclaim.patch', '--- a/file.c\n+++ b/file.c\n@@ -1 +1 @@\n-different\n+changed\n')):
         (fixture / name).parent.mkdir(parents=True, exist_ok=True)
         (fixture / name).write_text(text)

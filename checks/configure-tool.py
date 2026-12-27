@@ -18,7 +18,8 @@ import harness
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = ['tools/configure.py', 'cmake/external-applications.cmake', 'checks/image_dependencies.py',
-                'sources.lock.json', 'tools/fetch-sources.py']
+                'sources.lock.json', 'tools/fetch-sources.py', 'tools/build-newlib-smp.py', 'tools/newlib_smp.py',
+                'patches/newlib-reclaim.patch']
 sys.path.insert(0, str(ROOT / 'checks'))
 sys.path.insert(0, str(ROOT / 'tools'))
 
@@ -106,13 +107,30 @@ def main():
               'bt_security': sources / 'bluetooth-security-zephyr-v4.2.1', 'bt_sbc': sources / 'bluetooth-msbc'}
     for path in layout.values():
         path.mkdir(parents=True, exist_ok=True)
-    (host / 'newlib-smp-aaaa').mkdir(parents=True)
-    os.utime(host / 'newlib-smp-aaaa', (1, 1))
-    (host / 'newlib-smp-bbbb').mkdir()
-    for path in (cache / dependencies.LLVM_BIN / 'ld.lld', sources / lock['gpu-firmware']['archive']):
+    newlib = sources / lock['newlib']['directory']
+    compiler = toolchain / 'libexec/gcc/aarch64-none-elf/14.3.1/cc1'
+    for path in (cache / dependencies.LLVM_BIN / 'ld.lld', sources / lock['gpu-firmware']['archive'],
+                 newlib / 'configure', compiler, *(toolchain / 'bin' / ('aarch64-none-elf-' + tool)
+                                                  for tool in ('gcc', 'as', 'ar', 'ranlib'))):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b'x')
     passed = []
+    import newlib_smp
+    prefix, _, identity = newlib_smp.distribution(cache, newlib, toolchain)
+    for part in ('lib/libc.a', 'lib/libm.a', 'include/newlib.h'):
+        path = prefix / 'aarch64-none-elf' / part
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    assert dependencies.missing(cache) == [('newlib_smp', prefix, 'python3 tools/build-newlib-smp.py')]
+    (prefix / 'build.json').write_text(json.dumps({'identity': identity}))
+    shutil.copytree(prefix, host / 'newlib-smp-stale')
+    os.utime(prefix, (1, 1))
+    assert dependencies.paths(cache)['newlib_smp'] == prefix
+    compiler.write_bytes(b'y')
+    assert dependencies.missing(cache)[0][0] == 'newlib_smp'
+    dependencies.cmake_arguments(cache, skip={'NEWLIB_SMP_ROOT'})
+    compiler.write_bytes(b'x')
+    passed.append('Newlib selection requires a completed install for the current inputs regardless of directory age')
     check_registration(configure, cache, source, out / 'registration')
     passed.append('CMake resolves only selected or explicit checkouts across cached configurations')
     # A one-off image must outlive its build tree. Capture the actual tree path
@@ -151,7 +169,7 @@ add_custom_target(demo COMMAND "${CMAKE_COMMAND}" -E copy demo.elf "${CMAKE_SOUR
     assert command[:5] == ['cmake', '-S', str(source), '-B', str(out / 'build')] and command[-3:] == ['-DSUNSTONE_A733_OS=ON', '-G', 'Ninja'], command
     expect = {'FREERTOS_DIR': layout['freertos'], 'TINYUSB_DIR': layout['tinyusb'],
               'SUNSTONE_RSN_DIR': layout['rsn'], 'SUNSTONE_NETWORK_C_HEADERS': layout['headers'], 'NEWLIB_ROOT': layout['newlib'],
-              'NEWLIB_SMP_ROOT': host / 'newlib-smp-bbbb', 'SUNSTONE_LLD': cache / dependencies.LLVM_BIN / 'ld.lld',
+              'NEWLIB_SMP_ROOT': prefix, 'SUNSTONE_LLD': cache / dependencies.LLVM_BIN / 'ld.lld',
               'SUNSTONE_GPU_FIRMWARE': sources / lock['gpu-firmware']['archive'], 'SUNSTONE_BT_SECURITY_DIR': layout['bt_security'],
               'SUNSTONE_BT_SBC_DIR': layout['bt_sbc'], 'CMAKE_TOOLCHAIN_FILE': source / 'cmake/aarch64-clang.cmake'}
     for option, path in expect.items():
