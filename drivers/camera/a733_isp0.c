@@ -15,6 +15,8 @@
 #define DMA UINT32_C(0x05830000)
 #define ISP UINT32_C(0x05900000)
 #define VIPP UINT32_C(0x05910000)
+#define ISP_EVENTS 0x1fu /* Finish, start, parameter save/load and line start. */
+#define VIPP_LOAD 0x100u /* Channel 0 parameter load. */
 static uint32_t get(const uint8_t *p)
 {return p[0]|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16)|((uint32_t)p[3]<<24);}
 static void put(uint8_t *p,uint32_t v)
@@ -168,14 +170,17 @@ int a733_isp0_poll(struct a733_isp0 *s)
 int a733_isp0_trigger(struct a733_isp0 *s)
 {
  uint32_t v;if(!s||!s->armed||s->started||s->phase||s->fault)return -1;
- /* The owner arms DMA0 and acknowledges stale interrupts before START.
-  * Reject mismatched destinations and a completion from another capture. */
+ /* READY can start parameter DMA before the owner arms DMA0. Check both
+  * parameter engines and their translations before starting the reader. */
  const uint64_t y=s->spans[A733_ISP0_NV16].iova;
  if(read32(s,DMA+0x200,&v)!=1||(v&0x183u)!=1||
     read32(s,DMA+0x220,&v)!=1||v!=(y>>2)||
     read32(s,DMA+0x228,&v)!=1||v!=((y+s->uv_offset)>>2)||
     read32(s,DMA+0x24c,&v)!=1||(v&1u)||read32(s,DMA+0x254,&v)!=1||v||
-    read32(s,TOP+4,&v)!=1||(v&0x00ff0010))return fail(s);
+    read32(s,ISP+0x2c,&v)!=1||(v&~ISP_EVENTS)||
+    read32(s,VIPP+0x30,&v)!=1||(v&~VIPP_LOAD)||
+    read32(s,TOP+4,&v)!=1||(v&0x00ff0010)||
+    s->ops.scan_group(A733_ISP0_MASTERS)!=1)return fail(s);
  /* Source generation_en writes cycle0, GEN1 then START1. START auto-clears. */
  if(write32(s,TOP+4,(v&~0x00ff0011u)|1)!=1||
     write32(s,TOP+4,(v&~0x00ff0011u)|0x11)!=1)return -1;
@@ -185,12 +190,12 @@ int a733_isp0_complete(struct a733_isp0 *s)
 {
  if(!s||!s->started||s->phase||s->fault)return -1;
  uint32_t i,v,p;if(read32(s,ISP+0x2c,&i)!=1||read32(s,VIPP+0x30,&v)!=1||read32(s,TOP+4,&p)!=1)return -1;
- if((i&~0x1fu)||(v&~0x100u)||(p&0x00ff0000)||!(p&1))return fail(s);
+ if((i&~ISP_EVENTS)||(v&~VIPP_LOAD)||(p&0x00ff0000)||!(p&1))return fail(s);
  /* dma140 channel 0: CD_PD, FD_PD, LC_PD and VS_PD are normal.
   * CD_PD and idle CAP_STA are separate checks (manual 16.1.14.35-37). */
  uint32_t dma,active;
  if(read32(s,DMA+0x254,&dma)!=1||(dma&~0xa3u)||read32(s,DMA+0x24c,&active)!=1)return fail(s);
- if((i&0xc)!=0xc||v!=0x100||(p&0x10)||!(dma&1u)||(active&1u))return 0;
+ if((i&0xc)!=0xc||v!=VIPP_LOAD||(p&0x10)||!(dma&1u)||(active&1u))return 0;
  /* The DMA140 debug words start at zero on cold entry (16.1.14.3-4).
   * Unequal FIFO pointers or request/response counts may indicate queued
   * writes. Matching counts cannot prove retirement: the fields are only

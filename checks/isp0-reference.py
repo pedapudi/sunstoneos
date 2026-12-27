@@ -152,7 +152,16 @@ static void compare(unsigned w,unsigned h){
  s=armed;--DMA(0x228);DMA(0x254)=1;
  assert(a733_isp0_trigger(&s)==-1&&!mmio[0x804/4]);
  s=armed;DMA(0x254)=0;
- assert(a733_isp0_trigger(&s)==1&&mmio[0x804/4]==0x11);
+ /* READY issued the parameter load. Local or translation faults must
+  * suppress TOP START even though DMA0 has no error. */
+ mmio[0x10002c/4]=DDR_RW_ERROR_PD;
+ assert(a733_isp0_trigger(&s)==-1&&s.fault&&s.attach_result==1&&!mmio[0x804/4]);
+ s=armed;mmio[0x10002c/4]=PARA_LOAD_PD;mmio[0x110030/4]=0x100;
+ fault_master=2;
+ assert(a733_isp0_trigger(&s)==-1&&s.fault&&s.attach_result==1&&scans==6&&!mmio[0x804/4]);
+ s=armed;fault_master=scans=0;
+ assert(a733_isp0_trigger(&s)==1&&scans==6&&mmio[0x804/4]==0x11);
+ scans=0;
  mmio[0x804/4]=1;mmio[0x10002c/4]=12;mmio[0x110030/4]=0x100;
  DMA(0x254)=2;assert(!a733_isp0_complete(&s));
  DMA(0x254)=3;DMA(0x24c)=1;assert(!a733_isp0_complete(&s));

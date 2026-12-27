@@ -32,11 +32,12 @@ master 2. Reserve the six spans from `a733_isp0_init` in the
 them together through `os_iommu_attach`. Keep both masters and the
 backing pages if attachment succeeds or returns
 `OS_IOMMU_ATTACH_RETAINED`. The ISP can read parameters before TOP starts.
-Before triggering TOP, the driver verifies
-the armed DMA channel, both destination addresses and clear status.
+Before triggering TOP, the driver verifies the armed DMA channel,
+both destination addresses and clear DMA status. An ISP or VIPP error
+during parameter loading blocks the trigger.
 Completion requires ISP save and load, VIPP load, TOP one-shot completion,
 fresh DMA capture done and idle capture. Leave DMA status latched through
-the first rearm step. Completion and rearm both call
+the first rearm step. Trigger, completion and rearm call
 `os_iommu_scan_group` under the IOMMU mutex. A fault for either master
 can appear during the second scan, so the owner checks their combined
 fault mask after both scans. [Driver interface](../include/a733_isp0.h) and
