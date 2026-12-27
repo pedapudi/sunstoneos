@@ -27,26 +27,29 @@ lock instead of refusing immediately), and command overrides
 
 ## Checks by risk
 
-`tools/land.py` lists every path changed against `main` with `--no-renames`, so
-moving a code file into `docs/` still counts as deleting code and takes the
-code tier.
+`tools/land.py` counts a rename as a deletion and an addition. A move into
+`docs/` still checks consumers of the old path. Every landing checks local
+links across the merged tree. Changes under `docs/` also run
+`tools/evidence.py validate`, including when code changes in the same branch.
 
-- **Documentation only.** Changes confined to `docs/**`, `README.md`,
-  `AGENTS.md` and `.agents/skills/*/SKILL.md` run `tools/evidence.py validate`
-  and `checks/docs-links.py` directly in the worker worktree and record gate
-  label `docs-only`. Changes to the firmware manifest or its table in
-  `docs/vendor-firmware/{sources.json,README.md}` also run
-  `checks/vendor-firmware-sources.py --offline`. Changes to
-  `docs/hardware/a733-facts.json` also run `checks/hw-facts.py`.
-  Other Markdown files can be build inputs and take the code path.
-- **Code or build changes.** The tool checks out the merged commit in a shared
-  detached worktree (`~/.cache/sunstoneos/land-integration`) so the worker
-  checkout cannot shift under the checks. It runs `checks/docs-links.py` first
-  because renaming a heading in one file can break a link in an unchanged file.
-  It then starts `tools/integration-gate.py TREE LABEL --reason TEXT --keep-going`
-  alongside `checks/gate-inputs.py` (which stops the gate immediately if any
-  check lacks a `GATE_RUNS`, `GATE_BOARD` or `GATE_WAIVED` declaration). The
-  gate builds inside its [gate slot](validation.md#select-the-integration-gate-explicitly),
+- **Documentation only.** Markdown under `docs/`, the root `README.md` and
+  `AGENTS.md`, and `.agents/skills/*/SKILL.md` run evidence and link checks
+  in the worker worktree. [The landing tool](../tools/land.py) lists the
+  inputs that also need specific host checks in `DOCUMENT_INPUTS`. These
+  checks cover USB source and capture data, hardware facts, the firmware
+  manifest and table (offline), the evidence schema and boot recovery
+  citations. For the GPU coverage table, `--coverage-only` compares feature
+  names with the graphics and compute definitions without rendering.
+  These landings record `docs-only` and build no OS image.
+- **Code, mixed changes or unclassified data.** The tool checks out the
+  merged commit in a shared detached worktree
+  (`~/.cache/sunstoneos/land-integration`) so the worker cannot move the
+  checkout under the checks. The input index selects consumers of both code
+  and data. The landing tool starts
+  `tools/integration-gate.py TREE LABEL --reason TEXT --keep-going`
+  alongside `checks/gate-inputs.py`, which verifies that the gate can
+  supply the inputs required by each check.
+  The gate builds inside its [gate slot](validation.md#select-the-integration-gate-explicitly),
   logs to `~/.cache/sunstoneos/build/land-LABEL-gate.log`, and passes when it
   exits 0 with a `PASS selected` line and no `FAIL`, `SKIP`, `INCOMPLETE` or
   `INCONCLUSIVE` line in `summary.txt`. On refusal, `land.py` prints the failing
@@ -101,19 +104,17 @@ usable for reuse only when all four conditions hold.
    still an ancestor of `main`.
 4. Its Git tree object still exists in the repository.
 
-Because every landed commit on `main` passed the gate, a usable record stands
-for a pass of every check and the OS baseline (`sup`) on that recorded tree.
-The OS baseline covers every path outside the documentation-only set.
-For reuse, the firmware manifest, its table and the hardware facts count as
-inputs even though they live under `docs/`.
+The landing tool treats a usable record as evidence for every check and
+the OS baseline (`sup`) on the recorded tree.
+Only prose can differ when reusing the OS baseline. Files in
+`DOCUMENT_INPUTS` count as test inputs even when written in Markdown.
 
 At landing, `land.py` scans at most the 50 newest gate outputs, keeps usable
 records, drops any record whose changed-path set against the merged tip is a
 superset of another record's, and sends the remaining trees to
 `checks/affected.py --comparisons` in one pass. That comparison reads only
 dependencies. The gate resolves commands for selected checks. A check runs
-again only when its inputs differ from every remaining usable tree, and the OS baseline builds
-unless some usable tree matches the tip outside documentation.
+again only when its inputs differ from every remaining usable tree.
 
 - If no check remains and the baseline is covered, `land.py` runs
   `checks/gate-inputs.py` alone and records gate label `reused-<dir>`.
@@ -127,8 +128,9 @@ unless some usable tree matches the tip outside documentation.
 A repair on the same branch and `main` base can reuse host checks from the
 last failed gate. The repair must descend from the failed commit. It may
 change test files under `checks/`, the virtual board under `platform/qemu-os/`,
-top-level Python tools and prose. Product changes, protected paths, shared
-gate helpers or different gate, registry or selection commands prevent reuse.
+top-level Python tools, prose and files in `DOCUMENT_INPUTS`. Product changes,
+protected paths, shared gate helpers or different gate, registry or selection
+commands prevent reuse.
 
 The gate records a check in `host-passes.json` only if every mode passed
 without a gate build, bundle or fixture. The selector compares inputs on both
@@ -231,21 +233,12 @@ containing the regression.
 
 ## Protected paths
 
-`tools/land-protected.txt` (read from `main`) lists path globs that require
-`--approved-by coordinator`. `*` matches within one component and `**` crosses
-components. Protected groups cover five areas.
-
-- board execution, image preparation, USB access and power tools, and normal-return
-  host tooling;
-- default-kernel scheduler and port patches;
-- every clock, voltage, PMIC, power-domain, performance-mode, GPU/NPU startup
-  and DRAM frequency source;
-- storage write drivers, write-fence bounds and card-update planning tools
-  (higher-level filesystem and SD-owner code above the fence is excluded);
-- OS admission tables, `tools/sunstone_abi.py`, the landing tools and the gate
-  selection code (`tools/integration-gate.py`, `checks/affected.py`,
-  `checks/check-index.py`, `checks/gate-inputs.py`) so a branch cannot weaken
-  its own verification.
+[The protected list](../tools/land-protected.txt) on `main` defines which
+changes require `--approved-by coordinator`. It covers board access, power
+and thermal shutdown, boot and recovery, storage write authority, scheduling,
+OS admission and landing decisions. `*` matches within one path component
+and `**` crosses components. [Board policy](../tools/board-policy-paths.txt)
+separately controls physical use of unmerged changes.
 
 Add any new clock, voltage or storage-write file to `tools/land-protected.txt`
 in the same commit.

@@ -121,23 +121,34 @@ def stride_mutation(capture, width, height, stride):
     return bytes(out)
 
 
-def feature_rows():
+def check_feature_rows(features):
     text = (ROOT / 'docs/gpu-conformance.md').read_text()
     section = text.split('## Coverage', 1)[1].split('\n## ', 1)[0]
     rows = []
     for line in section.splitlines():
-        if line.startswith('| ') and not line.startswith('| Feature') and not line.startswith('| ---'):
+        if line.startswith('|') and not line.startswith(('| Feature |', '| ---')):
             rows.append(line.split('|')[1].strip())
-    return rows
+    if sorted(rows) != sorted(features):
+        raise AssertionError(f'coverage table differs: unknown {set(rows) - features.keys()}, '
+                             f'undocumented {features.keys() - set(rows)}, duplicates {len(rows) - len(set(rows))}')
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--output', type=Path, required=True, help='new directory for results')
     p.add_argument('--build', type=Path, default=gc.BUILD)
-    p.add_argument('--compare-only', action='store_true', help='check repeated comparison output without the reference build')
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument('--compare-only', action='store_true', help='check repeated comparison output without the reference build')
+    mode.add_argument('--coverage-only', action='store_true', help='check the documented feature names without rendering')
     a = p.parse_args()
-    a.output=gc._evidence.unique_directory(a.output)
+    a.output = gc._evidence.unique_directory(a.output)
+    if a.coverage_only:
+        # The dictionary keys name every feature even when the scene and trace sets are empty.
+        features = gc.coverage((), (), gc.compute_kernels(), gc.stencil_separation(()))
+        check_feature_rows(features)
+        (a.output / 'result.json').write_text(json.dumps({'features': sorted(features)}) + '\n')
+        print('PASS GPU coverage table matches the feature definitions')
+        return
     if a.compare_only:
         result=compare_output_directory(a.output)
         (a.output/'result.json').write_text(json.dumps(result,indent=1)+'\n')
@@ -318,9 +329,9 @@ def main():
 
     # Coverage: every documented feature row has a comparison.
     covered = gc.coverage(closed, board, [l.kernel for l in launch_list if l.kernel], stencil)
-    missing = [row for row in feature_rows() if not covered.get(row)]
-    extra = [row for row in covered if row not in feature_rows()]
-    assert not missing and not extra, f'coverage table differs: missing {missing}, undocumented {extra}'
+    check_feature_rows(covered)
+    missing = [row for row in covered if not covered[row]]
+    assert not missing, f'features without a comparison: {missing}'
     result['coverage'] = covered
     processes = gc.REFERENCE_PROCESSES
     result['reference_processes'] = processes

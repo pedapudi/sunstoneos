@@ -38,6 +38,13 @@ drivers/power/a733_perf_mode.c
 include/a733_perf_mode.h
 apps/os/perf.c
 apps/os/perf.h
+# The thermal sensor, trip policy and critical shutdown override ordinary stop and reboot requests.
+drivers/thermal/a733_thermal.c
+include/a733_thermal.h
+apps/os/thermal.c
+apps/os/cpu-return.c
+# The radio power sequence defines the order of rail and reset transitions.
+docs/designs/radio-vendor-power-sequence.md
 # The PMIC driver, the rail helper and the rail leases set every supply voltage.
 drivers/power/a733_pmic*.c
 drivers/power/a733_rail_leases.c
@@ -59,9 +66,11 @@ include/a733_npu_startup.h
 # DDR frequency programming.
 drivers/dram/a733_dram.c
 
-# Storage write paths: the card write driver, the write fence and bounds that decide which sectors it may write (a write
-# below the data partition can leave the board unbootable), and the tools that plan card writes. The file system and the
-# SD owner sit above the fence and cannot write outside it, so they are not listed.
+# The SD owner opens boot write windows and confirms trial images. The fence, bounds and card driver enforce
+# the permitted sectors. The file system operates above the fence.
+apps/os/sd_owner.c
+apps/os/large_sd.c
+include/a733_card_layout.h
 drivers/storage/sunxi_mmc.c
 drivers/storage/a733_mmc_platform*.c
 drivers/storage/a733_storage_fence.c
@@ -74,6 +83,17 @@ tools/storage_bounds.py
 tools/prepare-microsd-boot.py
 tools/prepare-card-ddr.py
 tools/boot-slots.py
+# The card gate, boot record and watchdog govern recovery to FEL after a failed boot.
+boot/a733/card-fel-gate.S
+include/a733_card_fel_gate.h
+apps/os/boot.c
+apps/os/os-boot.h
+apps/os/watchdog.c
+# Stage 2 controls image admission, fallback, CPU entry state and the monitor's memory bounds.
+boot/a733/cold-entry.S
+boot/a733/stage2/*.c
+boot/a733/stage2/link.ld
+include/a733_card_trial.h
 
 # What the OS admits and which services it starts, and the CPU clock writes it may make: the contract admission, the
 # service table, the CPU clock owner, the host tool that decides from the linked symbols whether an application uses the

@@ -91,6 +91,7 @@ print(json.dumps([sorted({Path(p).stem + ".py" for p in paths if p.startswith("t
                          {"pair.py" for p in paths if p.startswith("tools/pair/")} |
                          {"input-model.py" for p in paths if p == "platform/qemu-os/absent.c"} |
                          {"input-host.py" for p in paths if p == "checks/input-host.c"} |
+                         {"usb-serial-capture.py" for p in paths if p == "docs/usb-serial-traffic-sources.json"} |
                          {"retired.py" for p in paths if p == "checks/retired.py" and tree})
                   for tree, paths in json.load(sys.stdin)]))
 '''
@@ -445,15 +446,16 @@ def reuse_gate(fx):
     w = fx.worker('partial')
     commit(w, 'partial.txt', 'x\n', 'branch work')
     agent(w)
-    move_main('tools/input.py')
+    capture = 'docs/usb-serial-traffic-sources.json'
+    move_main(capture)
     runs = fx.gate_runs()
     result = fx.land(w)
     assert result.returncode == 0, result.stderr
     args = fx.gate_args()[-1]
-    assert fx.gate_runs() == runs + 1 and '--changed tools/input.py' in args and '--affected' not in args, args
-    assert only(args) == ['input.py'], args
+    assert fx.gate_runs() == runs + 1 and '--changed ' + capture in args and '--affected' not in args, args
+    assert only(args) == ['usb-serial-capture.py'], args
     assert fx.records()[-1]['gate'].startswith('land-partial-')
-    passed('a merged path that affects a check reruns only the affected checks')
+    passed('a changed capture invalidates the worker gate for its consumer')
     # Two landings in a row. Both branches start from the same main commit and each changes one input; the first lands,
     # and the second merges it. The first landing's gate records the landed tree, so the second differs from a recorded
     # tree only by its own file and reruns only the check that file affects. Without that record the nearest recorded tree
@@ -479,6 +481,7 @@ def reuse_gate(fx):
     passed('a landing gate records the landed tree: the next landing reruns only the checks its own files affect')
 
     retry = fx.worker('retry')
+    commit(retry, capture, 'draft\n', 'change the capture facts')
     for name in ('good', 'edited', 'failed', 'model', 'host'):
         commit(retry, 'tools/input-' + name + '.py', 'x\n', name)
     commit(retry, 'checks/retired.py', 'old fixture\n', 'add a check')
@@ -486,10 +489,11 @@ def reuse_gate(fx):
     (fx.cache / 'gate-fail').touch()
     result = fx.land(retry)
     assert result.returncode and 'gate did not pass' in result.stderr, result.stderr
-    rerun = ['input-edited.py', 'input-failed.py', 'input-host.py', 'input-model.py']
+    rerun = ['input-edited.py', 'input-failed.py', 'input-host.py', 'input-model.py', 'usb-serial-capture.py']
     assert only(fx.gate_args()[-1]) == sorted([*rerun, 'input-good.py', 'retired.py'])
     (fx.cache / 'gate-fail').unlink()
     git(retry, 'mv', 'checks/retired.py', 'checks/input-host.c')
+    commit(retry, capture, 'corrected\n', 'repair a capture input that passed the first attempt')
     commit(retry, 'tools/input-edited.py', 'y\n', 'repair')
     commit(retry, 'platform/qemu-os/absent.c', 'fixture\n', 'repair the virtual board')
     result = fx.land(retry)
@@ -497,7 +501,7 @@ def reuse_gate(fx):
     (fx.cache / 'retry').unlink()
     assert only(fx.gate_args()[-1]) == rerun, fx.gate_args()[-1]
     measured = fx.records()[-1]['validation']
-    assert len(measured.pop('gates')) == 2 and measured == dict(seconds=14, steps=12, repeated_steps=5, repeated_passes=4,
+    assert len(measured.pop('gates')) == 2 and measured == dict(seconds=14, steps=14, repeated_steps=6, repeated_passes=5,
         reused_host_checks=1, cached_images=2, cached_configures=2, write_bytes=800, cancelled_write_bytes=50), measured
     receipt = fx.cache / 'build' / ('gate-' + fx.records()[-1]['gate']) / 'reused-host.json'
     assert json.loads(receipt.read_text())['checks'] == ['input-good.py']
@@ -682,7 +686,6 @@ def docs_only(fx):
     commit(w, 'README.md', '# Overview\n', 'entry point')
     commit(w, 'AGENTS.md', '# Rules\n', 'guidance')
     commit(w, '.agents/skills/example/SKILL.md', '# Skill\n', 'skill')
-    commit(w, 'docs/evidence/x.jsonl', '{}\n', 'a record')
     runs, steps = fx.gate_runs(), len(fx.steps())
     result = fx.land(w, '--full-gate', full_gate='%s %s' % (sys.executable, fx.root / 'full.py'))
     assert result.returncode == 0, result.stderr
@@ -690,15 +693,17 @@ def docs_only(fx):
     assert fx.steps()[steps:] == ['evidence validate', 'links'], fx.steps()
     assert fx.records()[-1]['gate'] == 'docs-only' and fx.origin_tip() == git(w, 'rev-parse', 'HEAD')
     assert not (fx.cache / 'full-started').exists(), 'a docs-only landing started the full suite'
-    # Adjacent scripts and other Markdown files can be build inputs.
-    for name, path in (('recipe', 'apps/example/data.md'), ('mixed', '.agents/skills/example/helper.py')):
+    # Unknown data, adjacent scripts and other Markdown files can be build inputs.
+    for name, path in (('recipe', 'apps/example/data.md'), ('mixed', '.agents/skills/example/helper.py'),
+                       ('unknown', 'docs/unclassified.json')):
         w = fx.worker('docs-' + name)
         commit(w, 'docs/note-%s.md' % name, 'note\n', 'a note')
-        commit(w, path, '# x\n', 'outside docs')
+        commit(w, path, '# x\n', 'possible build input')
         result = fx.land(w)
         assert result.returncode == 0, result.stderr
         runs += 1
         assert fx.gate_runs() == runs
+        assert fx.steps()[-3:] == ['evidence validate', 'links', 'registry --output']
     # A move into docs also removes a code input at the source path.
     w = fx.worker('docs-move')
     git(w, 'mv', '.agents/skills/example/helper.py', 'docs/moved.md')
@@ -821,27 +826,48 @@ def default_gate(root):
     land = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(land)
     tree = root / 'tree'
+    (tree / 'docs/vendor-firmware').mkdir(parents=True)
+    (tree / 'tools').symlink_to(ROOT / 'tools')
+    (tree / 'checks').mkdir()
+    for name in ('vendor-firmware-sources.py', 'harness.py', 'usb-serial-capture.py', 'gpu-conformance.py', 'card-boot-chain.py'):
+        (tree / 'checks' / name).write_bytes((ROOT / 'checks' / name).read_bytes())
+    noop = [sys.executable, '-c', 'pass']
+    args = types.SimpleNamespace(evidence_command=noop, links_command=noop)
+
+    def rejected(name, reason):
+        try:
+            land.verify(args, tree, 'docs', None, None, [name], 'docs', [])
+        except land.Refused as error:
+            assert reason in str(error), error
+        else:
+            raise AssertionError('the landing accepted an invalid input: ' + name)
+
     # Only the first item is read before the field check fails, so the fixture
     # needs neither the referenced firmware nor its consumers.
     manifest = 'docs/vendor-firmware/sources.json'
-    for name in (manifest, 'docs/vendor-firmware/README.md', 'docs/hardware/a733-facts.json'):
-        assert not land.docs_only([name]), name
-    for name in ('checks/vendor-firmware-sources.py', 'checks/harness.py', 'tools/fetch-vendor-firmware.py'):
-        (tree / name).parent.mkdir(parents=True, exist_ok=True)
-        (tree / name).write_bytes((ROOT / name).read_bytes())
     data = json.loads((ROOT / manifest).read_text())
     del data['items'][0]['sha256']
-    (tree / manifest).parent.mkdir(parents=True)
     (tree / manifest).write_text(json.dumps(data))
-    noop = [sys.executable, '-c', 'pass']
-    try:
-        land.verify(types.SimpleNamespace(evidence_command=noop, links_command=noop), tree,
-                    'docs', None, None, [manifest], 'docs', [])
-    except land.Refused as error:
-        assert 'sha256 must be str' in str(error), error
-    else:
-        raise AssertionError('the landing accepted a firmware item with no hash')
-    passed('a documentation landing validates firmware inputs offline')
+    rejected(manifest, 'sha256 must be str')
+    # Simulate a corrupt capture in an isolated cache. The hash check precedes decoding and compilation.
+    from unittest.mock import patch
+    capture = 'docs/usb-serial-traffic-sources.json'
+    (tree / capture).write_bytes((ROOT / capture).read_bytes())
+    filename = Path(json.loads((tree / capture).read_text())['capture']['cache_path']).name
+    blob = root / '.cache/sunstoneos/sources/usb-serial-traffic' / filename
+    blob.parent.mkdir(parents=True)
+    blob.write_bytes(b'corrupt')
+    with patch.dict(os.environ, HOME=str(root)):
+        rejected(capture, 'capture hash differs')
+    # A deleted evidence log must still select the check that reads boot recovery citations.
+    rejected('docs/evidence/card-fel-recovery.jsonl', 'after boot0 on software reset')
+    gpu = 'docs/gpu-conformance.md'
+    table = (ROOT / gpu).read_text()
+    (tree / gpu).write_text(table)
+    assert land.verify(args, tree, 'docs', None, None, [gpu], 'docs', []) == ('docs-only', None)
+    (tree / gpu).write_text(table.replace('| Fixed clear |', '| Unknown feature |'))
+    rejected(gpu, 'coverage table differs')
+    passed('documentation checks reject invalid firmware, capture, boot evidence and GPU feature rows without an image')
     assert land.gate_argv(types.SimpleNamespace(gate_command=None), tree) == [sys.executable, str(tree / 'tools/integration-gate.py')]
     assert land.gate_argv(types.SimpleNamespace(gate_command=['gate.py']), tree) == ['gate.py']
     for name in ('tools/land.py', 'tools/full-gate.py'):
@@ -869,12 +895,17 @@ def protected_list():
     land = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(land)
     patterns = land.protected_patterns((ROOT / 'tools/land-protected.txt').read_text())
-    protect = ['drivers/storage/a733_storage_fence.c', 'drivers/storage/a733_storage_bounds.c', 'include/a733_storage_fence.h',
+    protect = ['apps/os/sd_owner.c', 'apps/os/large_sd.c', 'include/a733_card_layout.h', 'include/a733_card_trial.h',
+               'apps/os/thermal.c', 'apps/os/cpu-return.c', 'drivers/thermal/a733_thermal.c', 'include/a733_thermal.h',
+               'docs/designs/radio-vendor-power-sequence.md', 'apps/os/boot.c', 'apps/os/os-boot.h', 'apps/os/watchdog.c',
+               'boot/a733/card-fel-gate.S', 'include/a733_card_fel_gate.h', 'boot/a733/cold-entry.S',
+               'boot/a733/stage2/admission.c', 'boot/a733/stage2/loader.c', 'boot/a733/stage2/cpu.c', 'boot/a733/stage2/link.ld',
+               'drivers/storage/a733_storage_fence.c', 'drivers/storage/a733_storage_bounds.c', 'include/a733_storage_fence.h',
                'include/a733_storage_bounds.h', 'tools/storage_bounds.py', 'tools/land-queue.py', 'tools/integration-gate.py',
                'checks/affected.py', 'checks/check-index.py', 'checks/gate-inputs.py']
-    free = ['drivers/storage/fat32_rw.c', 'apps/os/sd_owner.c', 'apps/os/storage.c', 'checks/land.py', 'tools/gate_images.py']
+    free = ['drivers/storage/fat32_rw.c', 'boot/a733/stage2/README.md', 'apps/os/storage.c', 'checks/land.py', 'tools/gate_images.py']
     assert land.protected_hits(protect + free, patterns) == sorted(protect), land.protected_hits(protect + free, patterns)
-    passed('the protected list covers the write fence and the gate decision code, and not the file system or the checks')
+    passed('the protected list covers storage authority, thermal shutdown, power, boot recovery and gate selection')
 
 
 def union_merge(root):
