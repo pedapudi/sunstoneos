@@ -30,6 +30,7 @@
  * (INPUT_HFP); lan-peer, the LAN peer's 16-byte record (INPUT_LAN). authorized_keys, when present, holds the public keys
  * that may log in over SSH for a test; without it they are the card's own, /sunstone/ssh/authorized_keys. */
 #include "sunstone_app.h"
+#include "sunstone_audio_stream.h"
 #include "sunstone_classic.h"
 #include "sunstone_dma.h"
 #include "sunstone_ssh.h"
@@ -588,19 +589,18 @@ static int dma_poll(struct dma *d, int start)
 }
 
 /* --- I2S capture: the configured frame count, one sequence after another --------------------------------------- */
-/* Each sequence starts the stream, takes the open's frame count into the capture buffer and stops it
- * (apps/os/audio.c capture_step), so the buffer cannot overrun; what is measured is each capture's time against its
- * frames' duration (expected_us) and its samples. */
+/* Finite capture delivers the requested payload after a whole number
+ * of DMA periods. Report the period size so the host can time both. */
 struct capture { int running; uint32_t sequence; uint64_t started; };
 static void capture_open(uint32_t frames, uint32_t rate)
 {
     struct capture_totals *t = &out.capture;
     t->rate_hz = rate;
     t->frames_each = frames;
-    t->expected_us = rate ? (uint32_t)((uint64_t)frames * 1000000u / rate) : 0;
+    out.capture_period_frames = SS_I2S_CAPTURE_PERIOD_BYTES / sizeof(int16_t);
     if (!rate) { fail(W_CAPTURE, 4); return; }  /* the configuration names no capture rate */
+    t->payload_us = clip32((uint64_t)frames * 1000000u / rate);
     const struct ss_audio_format format = {rate, 1, 16, frames, frames, 0};
-    /* The open allocates the buffer and starts the I2S service; a board without the microphone path fails it. */
     if (ss_capture_open(&format) != 1) out.worker[W_CAPTURE].state = W_NOT_AVAILABLE;
 }
 /* 1 while a capture is in flight. */
@@ -642,10 +642,10 @@ static int capture_poll(struct capture *c, int start)
     void *pcm;
     size_t bytes;
     const uint32_t sequence = c->sequence + 1;
+    c->started = now();
     const int got = ss_capture(sequence, &pcm, &bytes);
     if (got < 0) { ++t->failures; fail(W_CAPTURE, 3 | sequence << 8); return 0; }
     c->sequence = sequence;
-    c->started = now();
     c->running = 1;
     return 1;
 }

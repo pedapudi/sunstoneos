@@ -145,7 +145,7 @@ def decode(payload):
         parts.append(part.unpack_from(payload, at))
         at += part.size
     head = parts[0]
-    (tag, version, status, end_reason, _, main_core, capture_frames, rows, loop_gap, _, begin, end,
+    (tag, version, status, end_reason, period_frames, main_core, capture_frames, rows, loop_gap, _, begin, end,
      elapsed, thermal_samples, level_max, throttled_samples) = head[:16]
     level_seconds, temp_max, clock = head[16:19], head[19:24], head[25]
     if tag != TAG or (version, len(payload)) not in ((1, SIZE_V1), (2, SIZE_V2), (3, SIZE_V3), (4, SIZE)):
@@ -169,7 +169,11 @@ def decode(payload):
                'activation_audio_max_us tone_min_per_mille outages outage_status', hfp)
     g = fields('jobs failures mismatches parked busy kick_max_us collect_max_us kick_sum_us', gpu)
     d = fields('copies bytes mismatches copy_bytes max_us reserved', dma)
-    c = fields('frames nonzero captures failures rate_hz frames_each max_us expected_us', capture)
+    c = fields('frames nonzero captures failures rate_hz frames_each max_us payload_us', capture)
+    if period_frames and c['rate_hz']:
+        periods = (c['frames_each'] + period_frames - 1) // period_frames
+        c['period_frames'] = period_frames
+        c['transfer_us'] = periods * period_frames * 1_000_000 // c['rate_hz']
     s = fields('writes mismatches failures bytes_each write_max_us read_max_us mounted last_error result_writes '
                'reserved', storage)
     w = fields('tx_bytes rx_bytes sent echoed errors bad rtt_max_us period_us payload_bytes ring_bytes', wifi)

@@ -41,7 +41,7 @@ static unsigned id;
 int main(void)
 {
     F(out.version); out.version = 4; out.tag = RESULT_TAG;
-    F(out.status); F(out.end_reason); F(out.reserved0); F(out.main_core); F(out.capture_frames);
+    F(out.status); F(out.end_reason); F(out.capture_period_frames); F(out.main_core); F(out.capture_frames);
     out.rows = 130; F(out.loop_gap_max_us); F(out.reserved1);
     out.begin_us = 1000000; out.end_us = 61000000; F(out.elapsed_us);
     F(out.thermal_samples); F(out.level_max); F(out.throttled_samples);
@@ -60,7 +60,7 @@ int main(void)
     F(g->kick_max_us); F(g->collect_max_us); F(g->kick_sum_us);
     struct dma_totals *d = &out.dma; F(d->copies); F(d->bytes); F(d->mismatches); F(d->copy_bytes); F(d->max_us);
     struct capture_totals *c = &out.capture; F(c->frames); F(c->nonzero); F(c->captures); F(c->failures); F(c->rate_hz);
-    F(c->frames_each); F(c->max_us); F(c->expected_us);
+    F(c->frames_each); F(c->max_us); F(c->payload_us);
     struct storage_totals *s = &out.storage; F(s->writes); F(s->mismatches); F(s->failures); F(s->bytes_each);
     F(s->write_max_us); F(s->read_max_us); F(s->mounted); F(s->last_error); F(s->result_writes);
     struct wifi_totals *f = &out.wifi; F(f->tx_bytes); F(f->rx_bytes); F(f->sent); F(f->echoed); F(f->errors); F(f->bad);
@@ -96,18 +96,23 @@ int main(void)
     out.irq_wait_max_us = 9000; out.irq_wait_hfp_max_us = 300;
     for (int i = 0; i < IRQ_WAIT_BINS; ++i) { out.irq_wait[i] = 100 + i; out.irq_wait_hfp[i] = i == 8 ? 5 : 0; }
     fwrite(&out, sizeof out, 1, stdout);
+    out.capture_period_frames = 2048;
+    c->rate_hz = 16000;
+    c->frames_each = 160;
+    c->payload_us = 10000;
+    fwrite(&out, sizeof out, 1, stdout);
     return 0;
 }
 '''
 
-HEAD = ['status', 'end_reason', 'reserved0', 'main_core', 'capture_frames', 'loop_gap_max_ms', 'reserved1', 'elapsed_s']
+HEAD = ['status', 'end_reason', 'period_frames', 'main_core', 'capture_frames', 'loop_gap_max_ms', 'reserved1', 'elapsed_s']
 TOTALS = [('npu', 'jobs mismatches min_ms max_ms sum under_256us over_1s output_bytes'),
           ('hfp', 'encrypted bonded connected disconnected rate voice_on voice_off audio_configs frames lost '
                   'markers dropped segments short_segments tone_failed lossy_segments audio_s frame_gap_max_us '
                   'events_max activation_audio_max_us tone_min_per_mille outages outage_status'),
           ('gpu', 'jobs failures mismatches parked busy kick_max_us collect_max_us kick_sum_us'),
           ('dma', 'copies bytes mismatches copy_bytes max_us'),
-          ('capture', 'frames nonzero captures failures rate_hz frames_each max_us expected_us'),
+          ('capture', 'frames nonzero captures failures rate_hz frames_each max_us payload_us'),
           ('storage', 'writes mismatches failures bytes_each write_max_us read_max_us mounted last_error result_writes'),
           ('wifi', 'tx_bytes rx_bytes sent echoed errors bad rtt_max_us period_us payload_bytes ring_bytes'),
           ('usb', 'storage_bytes camera_bytes reserved0 storage_reads storage_failures storage_mismatches storage_max_us '
@@ -126,7 +131,10 @@ def layout(work):
     subprocess.run(['cc', '-std=c11', '-Wall', '-Werror', '-I', str(APP), '-x', 'c', '-', '-o', str(program)],
                    input=FILL.encode(), check=True)
     payload = subprocess.run([str(program)], check=True, capture_output=True).stdout
-    assert len(payload) == HOST.SIZE, (len(payload), HOST.SIZE)
+    assert len(payload) == 2 * HOST.SIZE, (len(payload), HOST.SIZE)
+    short = HOST.decode(payload[HOST.SIZE:])['capture']
+    assert short['payload_us'] == 10000 and short['transfer_us'] == 128000
+    payload = payload[:HOST.SIZE]
     result = HOST.decode(payload)
     expected = iter(range(1, 1000))
     next(expected)  # the version's place; the version itself is 1
@@ -142,7 +150,7 @@ def layout(work):
         if name.startswith('reserved'):
             next(expected)  # a zero word the decoder does not report
             continue
-        check(result[name], name)
+        check(result['capture'][name] if name == 'period_frames' else result[name], name)
     for name, value in zip(('samples', 'level_max', 'throttled_samples'), (result['thermal'][k] for k in
                             ('samples', 'level_max', 'throttled_samples'))):
         check(value, name)
