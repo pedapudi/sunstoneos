@@ -50,8 +50,8 @@ Device memory faults on an unaligned element, so
 aligned address and hashes any other block in C. Per 64-byte block the loop runs about 100 instructions
 (`checks/storage-digest.py` counts them under emulation), against about 2,240
 for the C code.
-[boot-slots.md](../../../docs/boot-slots.md#load-time) gives the predicted load
-time, which no board has measured yet.
+A [runner-requested card boot](../../../docs/boot-slots.md#load-time)
+on 3-3 reached OS handoff in 0.680 s from reset.
 
 ## Entry from the card first stage
 

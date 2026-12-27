@@ -461,6 +461,10 @@ extents of a checked plan, through the board runner's storage runs
 
 ### Try a candidate on a working image
 
+Trial rollback is experimental. Both installed loaders predate trial
+support. A second hang early in a boot following watchdog expiry can
+[require a power cycle](designs/card-boot-chain.md#early-recovery-remains-open).
+
 `tools/boot-slots.py stage` tests a single-use update on an exclusive
 regular file. Use a disposable full image with a measured allocation.
 Keep the original backup untouched. Supply the same image arguments as

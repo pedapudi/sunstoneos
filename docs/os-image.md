@@ -36,10 +36,9 @@ to restore automatic selection from `apps/<name>/source.json`.
 
 ## Build an OS image
 
-Run these commands from the repository root. `tools/configure.py` supplies
-the pinned compiler, linker, and source dependency paths from
-`~/.cache/sunstoneos/`. Keep one build directory per image configuration
-under the cache for repeated edits.
+Follow the [build setup](build.md#build-hello-compute-from-a-fresh-checkout)
+first. Run the commands below from the repository root with LLVM 21 on
+`PATH`. Keep one build directory per image configuration for repeated edits.
 
 For a single build, set `out` to a directory where the target ELF does not
 already exist. `--once` builds that target and exports only the ELF.
@@ -47,23 +46,22 @@ It removes the temporary build tree after success or failure. The tree
 uses RAM when available and falls back to disk.
 
 ```sh
-"$HOME/.cache/sunstoneos/venv/bin/python3" -B tools/configure.py --once . \
-  "${out:?}/sunstone-a733-os-hello.elf" -DSUNSTONE_A733_OS=ON -DSUNSTONE_APPLICATION=hello-compute
+python3 -B tools/configure.py --once . \
+  "${out:?}/sunstone-a733-os-hello.elf" -DSUNSTONE_LLD="$(command -v ld.lld)" -DSUNSTONE_A733_OS=ON -DSUNSTONE_APPLICATION=hello-compute
 ```
 
 Keep a persistent build for incremental work or to inspect link reports.
 
 ```sh
 build="$HOME/.cache/sunstoneos/build/os-examples"
-export PATH="$HOME/.cache/sunstoneos/host/usr/lib/llvm-21/bin:$PATH"
 
-"$HOME/.cache/sunstoneos/venv/bin/python3" -B tools/configure.py . "$build/core" -DSUNSTONE_A733_OS=ON -DSUNSTONE_APPLICATION=
+python3 -B tools/configure.py . "$build/core" -DSUNSTONE_LLD="$(command -v ld.lld)" -DSUNSTONE_A733_OS=ON -DSUNSTONE_APPLICATION=
 cmake --build "$build/core" --target sunstone-a733-os
 
-"$HOME/.cache/sunstoneos/venv/bin/python3" -B tools/configure.py . "$build/hello" -DSUNSTONE_A733_OS=ON -DSUNSTONE_APPLICATION=hello-compute
+python3 -B tools/configure.py . "$build/hello" -DSUNSTONE_LLD="$(command -v ld.lld)" -DSUNSTONE_A733_OS=ON -DSUNSTONE_APPLICATION=hello-compute
 cmake --build "$build/hello" --target sunstone-a733-os-hello
 
-"$HOME/.cache/sunstoneos/venv/bin/python3" -B tools/configure.py . "$build/ssh" -DSUNSTONE_A733_OS=ON -DSUNSTONE_APPLICATION=ssh-shell
+python3 -B tools/configure.py . "$build/ssh" -DSUNSTONE_LLD="$(command -v ld.lld)" -DSUNSTONE_A733_OS=ON -DSUNSTONE_APPLICATION=ssh-shell
 cmake --build "$build/ssh" --target sunstone-a733-os-ssh-shell
 ```
 

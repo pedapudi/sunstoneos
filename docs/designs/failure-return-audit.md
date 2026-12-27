@@ -75,8 +75,10 @@ return on an older image. The
 [failure-return records](../evidence/failure-return.jsonl) cover three older
 application failures (after GPU compute, with an open NPU queue, and after a
 512 MiB storage read) that returned through the retired DRAM-preserving warm
-path. Those runs do not yet exercise the current stop's application-fatal path,
-forced overruns, or every EL3 reset fallback.
+path. On the current path, removing the input from `hello-compute` on 3-1
+retained application error 2 and reset to FEL (`1798402827326377332-1bc64370`).
+The same [image ran again](../evidence/application.jsonl) after restoring the
+input. Active-device failures, forced overruns and EL3 fallbacks remain open.
 
 Unattended operation requires physical fault and recovery evidence beyond
 nominal bench completion. A focused next test should inject an owner overrun to

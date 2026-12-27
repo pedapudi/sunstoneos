@@ -28,6 +28,7 @@ physical USB launch, transport, and board recovery.
 
 | Capability | Board evidence and limit |
 | --- | --- |
+| Developer checkpoint | At `d08fa6708`, 3-1 returned Adler-32 4092261806 for 1 MiB. Removing the input triggered application error 2 and a watchdog reset to FEL. Restoring the input gave the same checksum with the same image. On 3-3, ten GPU open, submit and close cycles and one peer job completed with checksum 8840. [Results](../evidence/application.jsonl) · [Failure](../evidence/failure-return.jsonl) · [GPU](../evidence/gpu-compute-queue.jsonl) |
 | Application without a manifest | On port 3-3, the default-placement test published 48 bytes after ten deadlines 100 ms apart with 32 µs maximum lateness. Separate frozen images returned the 1 MiB `hello-compute` checksum, a graphics processing unit (GPU) add with checksum 8840, the 90-frame CPU recognizer reference, and a joined neural processing unit (NPU) result with zero mismatched bytes (`1796718735627560831-5f6246db` and `1796824485477820728-1d10e1d7` through `1796824600270895971-a87f22a4`). [Records](../evidence/application.jsonl) |
 | CPU recognition and replay | Six fresh paced replay runs of image `d789333c6090` on port 3-1 matched the recording and captured thermal rows. Separate corpus images preserved all 32 CPU text references at about 0.028× real time in aggregate (the default-pin control recognized a 29.84 s clip in 990.664 ms). The 90-frame image `326405a81043` returned exact output on port 3-3 in 96.166 ms of compute. [Paced runs](../evidence/mimus.jsonl) · [Corpus scope](mimus-cpu.md) · [Application records](../evidence/application.jsonl) |
 | Allocation from the memory ledger | Port 3-3's December 11 CPU-only allocation diagnostic (`1237b4d2780f`) acquired and released 256 MiB and 1 GiB extents from Cortex-A55 and Cortex-A76 tasks, completing 1 GiB acquisitions in 93.0–93.1 ms with zero cache-clean time. The allocator zeroes on the caller's core and normally leaves released addresses in the kernel identity map. [Records](../evidence/application.jsonl) · [Allocator](../../apps/os/large.c) |
@@ -39,10 +40,8 @@ physical USB launch, transport, and board recovery.
 
 ## Open work
 
-1. Qualify the current image's full bench sequence with a small result, an
-   injected application failure, and an active device service through halt.
-   Record result readback, first failure, owner retirement, and FEL return
-   using [hello-compute](../../apps/hello-compute/main.c) and
+1. Exercise halt and failure with device work still in flight. Verify
+   retirement, retained failure and FEL return using the
    [failure controls](../designs/failure-return.md).
 2. Measure control-task wake latency and completion deadlines under live
    sensor I/O, concurrent inference, and management traffic. Keep
@@ -55,14 +54,10 @@ physical USB launch, transport, and board recovery.
    compute, and publication separately. Live microphone and headset runs
    require physical peripherals and admitted capture paths.
    [Audio scope](audio.md)
-4. Align the memory API with actual CPU mapping enforcement. CPU-only read
-   acquisitions currently keep the shared mapping writable and release
-   leaves the identity mapping in place, so either enforce those flags or
-   narrow the public contract to the GPU protection actually implemented.
-   Tasks inherit their application tag at creation. Shutdown uses that tag
-   to distinguish application workers from OS services.
-   [Memory implementation](../../apps/os/large.c) ·
-   [Task tagging](../../include/os_space.h)
+In the [shared EL1 mapping](../../include/sunstone_app.h), CPU access flags
+describe intended use. Release ends ownership and can leave the address
+mapped. [Task tags](../../include/os_space.h) distinguish application workers
+from OS services at shutdown.
 
 ## Evidence
 

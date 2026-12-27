@@ -6,6 +6,11 @@ application. Check [board state](#board-state-and-recovery) before hardware
 work. See [follow-ups](#development-follow-ups) for open tests and blockers.
 The [subsystem index](#subsystem-status) links to current limits and evidence.
 
+The [v0.1 checklist](v0.1.md) tracks reproducible builds, board runs and
+release blockers. The [application checks](status/application.md) returned
+both boards to FEL, including a deliberate missing input and successful
+relaunch on 3-1. Neither card changed.
+
 [Live vision and control](status/latency.md) ran alongside GPU planning on 3-3.
 Measurements end at RAM. External GPIO timing needs a [return wire](../apps/vision-control/README.md#measure-the-control-output).
 An [external simulation](status/application.md) ran the full walk on CPU.
@@ -32,7 +37,7 @@ The RAM tests on 3-3 omitted all eight optional groups. On 3-1,
 
 Repack [card updates](boot-slots.md) with the matching `SSINST03` installer.
 An ordinary update or resume verifies the surviving slot before writing.
-Rebuild callers for the wait set and USB camera frame layout. If encoder
+Declare GPU peers with `ss_gpu_shares`, even for one peer. If encoder
 reap returns [`SS_VIDEO_ENCODE_RETAINED`](designs/video-encode.md), stop
 waiting and leave both buffers untouched. After an uncertain [SLCAN](can.md#slcan)
 write, reset the adapter’s command parser before reuse. Host models cover

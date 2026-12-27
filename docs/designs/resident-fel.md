@@ -1,6 +1,6 @@
 # Resident OS entry from the USB boot ROM
 
-Status is **board-qualified on port 3-3 for the marked resident completion diagnostic without USB0** (`1794474070488494360-23d98e20` in [`docs/evidence/application.jsonl`](../evidence/application.jsonl)). Indefinite resident supervision and USB0 takeover after FEL remain open. For microSD cold-boot status, see [card boot](card-boot.md) and [storage status](../status/storage.md).
+Status is **board-qualified on port 3-3 for the marked resident completion diagnostic without USB0** (`1794474070488494360-23d98e20` in [`docs/evidence/application.jsonl`](../evidence/application.jsonl)). Current images [reset the USB0 block](../usb-platform.md) after FEL and card entry. Indefinite resident supervision remains open. For microSD cold-boot status, see [card boot](card-boot.md) and [storage status](../status/storage.md).
 
 <a id="reference-sequence-and-implementation-boundary"></a>
 
@@ -27,6 +27,5 @@ Before resetting on any software-driven exit (`a733_smp_stop` in `apps/os/boot.c
 
 ## Open work
 
-- Bind [USB ROM takeover](usb-session-takeover.md) controller, interrupt, and DMA exclusion before running USB0 after FEL entry.
 - Establish current DCDC9 and ELDO6 rail readbacks before relaxing USB0's exact rail guards.
 - Reconcile the EL1 watchdog renewal check requiring `BOOT` low with cold card entry.
