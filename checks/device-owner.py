@@ -7,11 +7,13 @@ reading that the PMIC answers late leaves no request behind. An owner with work 
 import argparse
 from pathlib import Path
 import subprocess
+from host_rtos import KERNEL
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--output', '{output}']]
 CHECK_INPUTS = ['apps/os/device-owner.c', 'apps/os/device-owner.h', 'apps/os/quiesce.c', 'apps/os/quiesce.h',
-                'apps/os/os-services.h', 'checks/device-owner.c', 'checks/device-owner-rail.c']
+                'apps/os/os-services.h', 'apps/os/display-power.c', 'apps/os/display-power.h',
+                'include/a733_pmic.h', 'include/a733_power_domains.h', 'checks/device-owner.c', 'checks/device-owner-rail.c']
 
 
 def main():
@@ -26,11 +28,13 @@ def main():
     subprocess.run(['clang-21', '-std=c11', '-Wall', '-Wextra', '-Werror', '-g', '-O1',
                     f'-I{args.output.resolve()}', '-Iinclude', '-Iapps/os', '-Ichecks/usb-diagnostic-protocol/include',
                     'checks/device-owner.c', 'apps/os/quiesce.c', '-o', str(exe)], cwd=ROOT, check=True)
-    begin, end = source.index('int os_owner_rail('), source.index('int os_owner_rail_release(')
-    (args.output / 'rail.inc').write_text(source[begin:source.rindex('}\n', begin, end) + 2])
     rail = args.output.resolve() / 'device-owner-rail'
-    subprocess.run(['clang-21', '-std=c11', '-Wall', '-Wextra', '-Werror', '-g', '-O1', f'-I{args.output.resolve()}',
-                    '-Iinclude', 'checks/device-owner-rail.c', '-o', str(rail)], cwd=ROOT, check=True)
+    subprocess.run(['clang-21', '-std=c11', '-Wall', '-Wextra', '-Werror', '-g', '-O1',
+                    '-DSUNSTONE_A733_OS=1', '-DSUNSTONE_BOARD_APPLICATION=1', '-Ichecks/host/mmio', '-Ichecks/host',
+                    '-I' + str(KERNEL / 'include'), '-Iinclude', '-Iapps/os', '-Iapps/os/config', '-Iplatform/a733-smp-cached',
+                    '-Idrivers/usb', '-Inetwork/include', '-Iplatform/qemu-smp', '-ffunction-sections', '-fdata-sections',
+                    'checks/device-owner-rail.c', 'apps/os/device-owner.c', 'apps/os/display-power.c',
+                    '-Wl,--gc-sections', '-o', str(rail)], cwd=ROOT, check=True)
     subprocess.run([str(rail)], check=True)
     for case in ('open', 'unused', 'fault', 'timed', 'readiness', 'begin', 'stop-fault', 'deadline'):
         subprocess.run([str(exe), case], check=True)
