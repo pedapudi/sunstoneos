@@ -173,10 +173,8 @@ int os_radio_start(void)
     if(!board.handles[BOARD_SLOT_RADIO]||!board.handles[BOARD_SLOT_NETWORK])return 0;
     return os_quiesce_register(&radio_quiesce);
 }
-/* The Wi-Fi station and the Bluetooth controller share the module, and the radio always runs the station to the stage
- * the profile names, whichever client opened the service first: a Bluetooth-first boot keeps Wi-Fi for a later network
- * call, as the board image always did (apps/os/board-radio.c board_radio_station's default). A station with no network
- * configured on the volume scans once and parks (station_configured). A network call or ss_radio_status opens it. */
+/* The Wi-Fi station and the Bluetooth controller share the module. With USB
+ * Ethernet selected, the owner holds the module at firmware startup for UART1. */
 int os_radio_station_open(void){return os_service_open(OS_SERVICE_RADIO);}
 /* The files of the radio, on the volume (the card's FAT32 partition, or the bench volume):
  *   /sunstone/firmware/radio-profile.bin   the 1,872-byte profile (apps/os/radio_profile.c)
