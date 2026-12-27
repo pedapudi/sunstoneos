@@ -470,7 +470,7 @@ def write_files(target, files):
 
 # apps/card-install's input (its main.c gives the format): records of a 512-byte header and sector-padded data.
 INSTALL_MAGIC = b'SSINST02'  # Earlier installers ignore the boot allocation unit.
-INSTALL_BOOT, INSTALL_FILE = 1, 2
+INSTALL_BOOT, INSTALL_FILE, INSTALL_TRIAL = 1, 2, 4  # 3 reports the separately supplied Wi-Fi network.
 # The boot targets and their header sectors (include/a733_card_layout.h).
 SLOT_TARGETS = {'A': 0, 'B': 1}
 MONITOR_TARGET = 2
@@ -505,7 +505,7 @@ def install_input(files=None, plan=None, card_image=None):
     if plan is not None:
         require(card_image is not None, 'A plan is installed against the card image it was planned on (--card-image).')
         plan = Path(plan)
-        record = json.loads((plan / 'plan.json').read_text())
+        record = metadata((plan / 'plan.json').read_bytes())
         unit = record.get('allocation_unit_sectors')
         slots = module('install_slots', 'tools/boot-slots.py')
         headers = slots.header_sectors(unit)
@@ -525,12 +525,32 @@ def install_input(files=None, plan=None, card_image=None):
                 writes[w['name']] = (w['first_sector'], data)
             require(set(writes) <= {'payload', 'header', 'boot0', 'monitor-package'}, 'Unknown plan writes: %s' % sorted(writes))
             boot = []
+            fallback = b''
+            if 'fallback' in record:
+                require(not files and set(writes) == {'payload', 'header'}, 'Stage a trial slot alone.')
             if 'payload' in writes or 'header' in writes:
                 require('payload' in writes and 'header' in writes, 'A slot plan writes its payload and its header.')
                 target = SLOT_TARGETS[record['slot']]
                 (first, payload), (at, header) = writes['payload'], writes['header']
                 require(at == target_headers[target] and len(header) == 512, 'The slot header is not at slot %s\'s header sector.' % record['slot'])
-                boot.append(('slot ' + record['slot'], target, first, payload, header))
+                count = record['card_sectors']
+                state, candidate = slots.check_header(header, record['slot'], count, unit=unit, trials=True)
+                if 'fallback' in record:
+                    require(state == 'pending' and candidate['generation'] == record['generation'],
+                            'A trial requires a pending slot of the planned generation.')
+                    require(os.fstat(card.fileno()).st_size == count * 512, 'Card image size differs from the trial plan.')
+                    peer = slots.fallback_binding(card.fileno(), count, unit, 'AB'[target ^ 1])
+                    require(peer == record['fallback'] and peer['generation'] < candidate['generation'],
+                            'The trial requires the older fallback from the plan.')
+                    fallback = bytes.fromhex(peer['header_sha256'])
+                    for e in candidate['extents']:
+                        start = (e['first_sector'] - first) * 512
+                        end = start + e['bytes']
+                        require(0 <= start < end <= len(payload) and sha(memoryview(payload)[start:end]) == e['sha256'],
+                                'Trial payload differs from its slot header.')
+                else:
+                    require(state == 'valid', 'An ordinary install requires a valid, non-pending slot.')
+                boot.append((('trial ' if fallback else 'slot ') + record['slot'], target, first, payload, header))
             if 'monitor-package' in writes:
                 at, package = writes['monitor-package']
                 require(at == MONITOR_HEADER and len(package) >= 1024, 'The monitor package does not start at sector 32800.')
@@ -540,10 +560,11 @@ def install_input(files=None, plan=None, card_image=None):
                 slots.check_monitor(found(MONITOR_HEADER, 3), unit)
             for what, target, first, payload, header in boot:
                 sectors = len(payload) // 512
-                head = (INSTALL_MAGIC + struct.pack('<IIQQQ', INSTALL_BOOT, target, len(payload) + 512, first, sectors) +
+                kind = INSTALL_TRIAL if fallback else INSTALL_BOOT
+                head = (INSTALL_MAGIC + struct.pack('<IIQQQ', kind, target, len(payload) + 512, first, sectors) +
                         hashlib.sha256(payload).digest() + hashlib.sha256(found(first, sectors)).digest() +
                         hashlib.sha256(header).digest() + hashlib.sha256(found(target_headers[target], 1)).digest() +
-                        struct.pack('<I', unit))
+                        struct.pack('<I', unit) + fallback)
                 out += head.ljust(512, b'\0') + payload + header
                 summary.append((what, len(payload) + 512, sha(payload + header)))
     require(out, 'Nothing to install.')

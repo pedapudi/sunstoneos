@@ -7,7 +7,7 @@
  *
  * The input is a sequence of records, each a 512-byte header followed by its data padded to whole sectors, little-endian:
  *   0   magic "SSINST02"
- *   8   u32 kind: 1 a boot target, 2 a file
+ *   8   u32 kind: 1 a boot target, 2 a file, 4 a pending trial slot
  *   12  u32 the boot target (SS_CARD_SLOT_A, SS_CARD_SLOT_B, SS_CARD_MONITOR); 0 for a file
  *   16  u64 the data's bytes
  *   kind 1: 24 u64 payload first sector, 32 u64 payload sectors, 40 SHA-256 of the payload, 72 SHA-256 of the payload the
@@ -16,6 +16,8 @@
  *           the payload sectors, then the header sector, which lies at the target's header sector (a733_card_header).
  *   kind 2: 24 u32 the path's bytes, 32 SHA-256 of the file, 64 the absolute path on the card's FAT32 partition. Data: the
  *           file.
+ *   kind 4: like kind 1, plus the SHA-256 of the entire fallback header sector at 172. A trial must be the only record.
+ *           Verify the fallback on the live card before staging or accepting a replay. Leave the shared files untouched.
  * A slot's header is the slot header (docs/boot-slots.md); the monitor's is the first sector of the TOC1 package.
  *
  * The order keeps the board recoverable to FEL at every step (docs/designs/card-boot.md, "Failure modes"):
@@ -40,7 +42,7 @@
  * decodes it. */
 #include "sunstone_app.h"
 #include "a733_card_layout.h"
-#include "a733_storage_digest.h"
+#include "a733_card_trial.h"
 #include "fat32_rw.h"
 #include <string.h>
 
@@ -53,7 +55,7 @@ void card_install_init(void);
 #define MAX_RECORDS 16u
 #define TAG UINT64_C(0x4c4c54534e494453)   /* "SDINSTLL" */
 
-enum { KIND_BOOT = 1, KIND_FILE = 2, KIND_NETWORK = 3 };
+enum { KIND_BOOT = 1, KIND_FILE = 2, KIND_NETWORK = 3, KIND_TRIAL = 4 };
 enum { DONE_EQUAL = 1, DONE_WRITTEN = 2 };
 enum { OK = 0, E_INPUT = 1, E_MEMORY = 2, E_OPEN = 3, E_READ = 4, E_CHANGED = 5, E_MOUNT = 6, E_FILE = 7, E_WINDOW = 8,
        E_WRITE = 9, E_MISMATCH = 10, E_UNMOUNT = 11, E_READ_ONLY = 12 };
@@ -89,13 +91,7 @@ struct record { const uint8_t *head, *data; };
 static struct record records[MAX_RECORDS];
 static uint32_t boot_unit;
 
-static void digest(const void *p, size_t n, uint8_t out[32])
-{
-    struct storage_digest d;
-    storage_digest_init(&d);
-    (void)storage_digest_add(&d, p, n);
-    storage_digest_end(&d, out);
-}
+static int boot_kind(uint32_t kind) { return kind == KIND_BOOT || kind == KIND_TRIAL; }
 
 /* Split the input into records and check each against its digest and the rules above. */
 static unsigned parse(const uint8_t *in, uint64_t bytes)
@@ -109,19 +105,25 @@ static unsigned parse(const uint8_t *in, uint64_t bytes)
         if (memcmp(h, "SSINST02", 8) || size > bytes - at - SECTOR || round_up(size) > bytes - at - SECTOR) finish(E_INPUT, 2);
         records[n] = (struct record){h, h + SECTOR};
         uint8_t sha[32];
-        if (le32(h + 8) == KIND_BOOT) {
+        const uint32_t kind = le32(h + 8);
+        if (boot_kind(kind)) {
             const uint32_t target = le32(h + 12);
             const uint64_t first = le64(h + 24), sectors = le64(h + 32);
             if (target > SS_CARD_MONITOR || !sectors || sectors > UINT32_MAX || size != (sectors + 1) * SECTOR) finish(E_INPUT, 3);
-            digest(h + SECTOR, sectors * SECTOR, sha);
+            const uint8_t *header = h + SECTOR + sectors * SECTOR;
+            if (kind == KIND_TRIAL) {
+                if (n || bytes != SECTOR + size || target == SS_CARD_MONITOR) finish(E_INPUT, 9);
+            } else if (target != SS_CARD_MONITOR && (le32(header + offsetof(struct slot_header, flags)) & SLOT_FLAG_PENDING))
+                finish(E_INPUT, 9);
+            storage_digest_bytes(h + SECTOR, sectors * SECTOR, sha);
             if (memcmp(sha, h + 40, 32)) finish(E_INPUT, 4);
-            digest(h + SECTOR + sectors * SECTOR, SECTOR, sha);
+            storage_digest_bytes(header, SECTOR, sha);
             if (memcmp(sha, h + 104, 32)) finish(E_INPUT, 5);
-            r.each[n] = (struct record_result){.kind = KIND_BOOT, .target = target, .bytes = size, .first = first};
-        } else if (le32(h + 8) == KIND_FILE) {
+            r.each[n] = (struct record_result){.kind = kind, .target = target, .bytes = size, .first = first};
+        } else if (kind == KIND_FILE) {
             const uint32_t path = le32(h + 24);
             if (le32(h + 12) || !path || path > FWR_NAME_MAX || h[64] != '/' || memchr(h + 64, 0, path) || h[64 + path]) finish(E_INPUT, 6);
-            digest(h + SECTOR, size, sha);
+            storage_digest_bytes(h + SECTOR, size, sha);
             if (memcmp(sha, h + 32, 32)) finish(E_INPUT, 7);
             r.each[n] = (struct record_result){.kind = KIND_FILE, .bytes = size};
         } else finish(E_INPUT, 8);
@@ -139,20 +141,65 @@ static int card_read(uint64_t sector, uint32_t count, uint8_t *out)
     r.read_sectors += count;
     return device.read(device.context, sector, count, out) == 1;
 }
-/* The SHA-256 of sectors [first, first + count) as the card holds them. */
-static void card_digest(uint64_t first, uint64_t count, uint8_t out[32])
+/* Slot extent digests omit the padding in the final sector. */
+static void card_digest(uint64_t first, uint64_t bytes, uint8_t out[32])
 {
     struct storage_digest d;
     storage_digest_init(&d);
-    const uint32_t piece = REGION_BYTES / SECTOR;  /* the SD owner splits reads at the controller limit */
-    for (uint64_t done = 0; done < count;) {
-        const uint32_t n = count - done < piece ? (uint32_t)(count - done) : piece;
-        if (!card_read(first + done, n, region)) finish(E_READ, first + done);
-        (void)storage_digest_add(&d, region, (size_t)n * SECTOR);
-        done += n;
+    while (bytes) {
+        const size_t n = bytes < REGION_BYTES ? bytes : REGION_BYTES;
+        const uint32_t sectors = (n + SECTOR - 1) / SECTOR;
+        if (!card_read(first, sectors, region)) finish(E_READ, first);
+        (void)storage_digest_add(&d, region, n);
+        first += sectors;
+        bytes -= n;
         ss_progress();
     }
     storage_digest_end(&d, out);
+}
+
+static int trial_header(const struct slot_header *h, unsigned slot, unsigned flags)
+{
+    uint8_t sha[32];
+    storage_digest_bytes(h, offsetof(struct slot_header, sha256), sha);
+    return h->magic == SLOT_MAGIC && h->version == SLOT_VERSION && h->slot == slot && h->flags == flags &&
+           h->generation && h->inverse_generation == ~h->generation && h->count && h->count <= SLOT_EXTENTS &&
+           !memcmp(sha, h->sha256, sizeof sha);
+}
+
+static void trial_check(const struct record *record)
+{
+    const uint8_t *h = record->head;
+    const unsigned slot = le32(h + 12), peer = slot ^ 1;
+    const uint64_t first = le64(h + 24), sectors = le64(h + 32);
+    const struct slot_header *candidate = (const void *)(record->data + sectors * SECTOR);
+    if (!trial_header(candidate, slot, SLOT_FLAG_AUTONOMOUS | SLOT_FLAG_PENDING)) finish(E_INPUT, 10);
+    for (unsigned i = 0; i < candidate->count; ++i) {
+        const struct slot_extent *e = &candidate->extent[i];
+        const uint64_t offset = e->first_sector - first;
+        if (offset >= sectors || !e->bytes || e->bytes > (sectors - offset) * SECTOR) finish(E_INPUT, 11);
+    }
+
+    struct slot_header fallback;
+    uint8_t sha[32];
+    const uint32_t at = a733_card_header(boot_unit, peer);
+    if (!card_read(at, 1, region)) finish(E_READ, at);
+    memcpy(&fallback, region, sizeof fallback);
+    storage_digest_bytes(&fallback, sizeof fallback, sha);
+    if (memcmp(sha, h + 172, 32) || !trial_header(&fallback, peer, SLOT_FLAG_AUTONOMOUS) ||
+        fallback.generation >= candidate->generation) finish(E_CHANGED, 3);
+    /* Legacy slots share a payload area. Keep the entire write window,
+     * including its alignment gaps, out of every fallback allocation unit. */
+    const uint64_t mask = ~(uint64_t)(boot_unit - 1);
+    for (unsigned i = 0; i < fallback.count; ++i) {
+        const struct slot_extent *e = &fallback.extent[i];
+        const uint64_t n = round_up(e->bytes) / SECTOR;
+        if (!a733_card_payload_valid(boot_unit, peer, e->first_sector, n) ||
+            ((first & mask) < e->first_sector + n && (e->first_sector & mask) < first + sectors))
+            finish(E_WINDOW, peer);
+        card_digest(e->first_sector, e->bytes, sha);
+        if (memcmp(sha, e->sha256, 32)) finish(E_CHANGED, 4);
+    }
 }
 
 /* Step 2 for one boot target: 1 when the card already holds it, 0 when it must be written; refuses a changed card. */
@@ -161,11 +208,12 @@ static int boot_check(unsigned i)
     const uint8_t *h = records[i].head;
     static const uint8_t zero_sector[SECTOR];
     uint8_t zeros[32], header[32], payload[32];
-    digest(zero_sector, SECTOR, zeros);
-    card_digest(a733_card_header(boot_unit, le32(h + 12)), 1, header);
+    storage_digest_bytes(zero_sector, SECTOR, zeros);
+    card_digest(a733_card_header(boot_unit, le32(h + 12)), SECTOR, header);
     const int header_new = !memcmp(header, h + 104, 32), header_zero = !memcmp(header, zeros, 32);
     if (!header_new && !header_zero && memcmp(header, h + 136, 32)) { r.record = i; finish(E_CHANGED, 1); }
-    card_digest(le64(h + 24), le64(h + 32), payload);
+    if (r.each[i].kind == KIND_TRIAL) trial_check(&records[i]);
+    card_digest(le64(h + 24), le64(h + 32) * SECTOR, payload);
     const int payload_new = !memcmp(payload, h + 40, 32);
     if (!header_zero && !payload_new && memcmp(payload, h + 72, 32)) { r.record = i; finish(E_CHANGED, 2); }
     return header_new && payload_new;
@@ -355,6 +403,10 @@ void card_install_main(void)
     (void)ss_file_close(fd);
     const unsigned n = parse(in, bytes);
     const int has_network = ss_card_network(network);
+    if (has_network && r.each[0].kind == KIND_TRIAL) {
+        wipe(network, sizeof network);
+        finish(E_INPUT, 9);
+    }
     if (has_network < 0) finish(E_INPUT, 0x100 | (uint64_t)-has_network);
     if (has_network) r.each[n] = (struct record_result){.kind = KIND_NETWORK, .bytes = sizeof network};
     r.records = n + (unsigned)has_network;
@@ -370,7 +422,7 @@ void card_install_main(void)
     boot_unit = ss_card_boot_unit();
     int monitor = 0, has_slot = 0;
     for (unsigned i = 0; i < n; ++i)
-        if (r.each[i].kind == KIND_BOOT) {
+        if (boot_kind(r.each[i].kind)) {
             const uint8_t *h = records[i].head;
             r.record = i;
             if (le32(h + 168) != boot_unit ||
@@ -404,11 +456,11 @@ void card_install_main(void)
         if (rc) finish(E_UNMOUNT, (uint64_t)-rc);
     }
     for (unsigned i = 0; i < n; ++i)
-        if (r.each[i].kind == KIND_BOOT && !r.each[i].done) boot_install(i);
+        if (boot_kind(r.each[i].kind) && !r.each[i].done) boot_install(i);
     for (unsigned i = 0; i < n; ++i)
-        if (r.each[i].kind == KIND_BOOT) {
+        if (boot_kind(r.each[i].kind)) {
             const uint8_t *h = records[i].head;
-            card_digest(le64(h + 24), le64(h + 32), r.each[i].sha256);   /* the payload as the card now holds it */
+            card_digest(le64(h + 24), le64(h + 32) * SECTOR, r.each[i].sha256);
             if (memcmp(r.each[i].sha256, h + 40, 32)) { r.record = i; finish(E_MISMATCH, 1); }
         }
     r.record = 0;

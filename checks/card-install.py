@@ -186,6 +186,77 @@ def boot_area(card):
     return sectors(card, 0, FLOOR)
 
 
+def trial(work, model, wide, allocation, network):
+    """Stage A:3 on B:2. The same ordinary slot update measures the cost of protecting B."""
+    runtime = work / 'candidate.bin'
+    runtime.write_bytes(pattern(3 << 20 | 300, 10))
+    batch = work / 'stage.bin'
+    card = work / 'stage.img'
+    def stage(name, compatible):
+        plan = work / name
+        slots.plan(SimpleNamespace(allocation=allocation, card_image=wide, image='%s@0x41000000' % runtime,
+                                   entry=0x41000000, elf=None, build_id=b'C' * 32, asset=[], area=None,
+                                   container=None, compatible_with=compatible, output=plan))
+        data, _ = card_tool.install_input(None, plan, wide)
+        batch.write_bytes(data)
+        code, result, writes = model.run(copy(wide, card), batch, unit=16384)
+        assert code == 0 and result['status'] == 'ok' and result['records'][0]['done'] == 'written', result
+        return data, result, writes
+
+    ordinary, baseline, commands = stage('ordinary', None)
+    data, result, writes = stage('trial', 'B:2')
+    n = len(data) // 512 - 2
+    peer = sectors(wide, 16384, 1)
+    state, fallback = slots.check_header(peer, 'B', CARD, unit=16384)
+    assert state == 'valid' and data[172:204].hex() == sha(peer)
+    f = sum(slots.sectors(e['bytes']) for e in fallback['extents'])
+    assert len(data) == len(ordinary) and writes == commands
+    assert result['written_sectors'] == baseline['written_sectors'] == n + 2
+    assert baseline['read_sectors'] == 3 * n + 4 and result['read_sectors'] == baseline['read_sectors'] + f + 1
+    assert result['records'][0]['kind'] == 'trial' and result['records'][0]['target'] == 'slot A'
+    assert sectors(card, 49152, 1) == data[-512:]
+    assert slots.verify(SimpleNamespace(card_image=card, allocation_unit_sectors=16384))['selected'] == 'B'
+    passed('trial-%d-bytes-%d-write-commands-%d-sectors-written-%d-ordinary-reads-%d-trial-reads' %
+           (len(data), writes, n + 2, baseline['read_sectors'], result['read_sectors']))
+
+    def no_writes(status, unit=16384, network=None):
+        code, reply, commands = model.run(card, batch, unit=unit, network=network)
+        assert code == 0 and reply['status_code'] == status and commands == 0, reply
+
+    no_writes(0)
+    # Verify the live fallback even when the target is already in place.
+    extent = fallback['extents'][-1]
+    last = extent['first_sector'] + slots.sectors(extent['bytes']) - 1
+    put(card, last, bytes(512))
+    no_writes(5)
+    put(card, last, sectors(wide, last, 1))
+    put(card, 49152, ordinary[-512:])  # confirmed A:3
+    no_writes(5)
+
+    # A different but valid B:2 must fail at both packaging and installation.
+    copy(wide, card)
+    put(card, 16384, slots.pack_header('B', 2, fallback['entry'], fallback['extents'], b'X' * 32, slots.AUTONOMOUS))
+    try: card_tool.install_input(None, work / 'trial', card)
+    except ValueError as error: assert 'fallback' in str(error), error
+    else: raise AssertionError('Packaged a different fallback')
+    no_writes(5)
+    copy(wide, card)
+    no_writes(1, network=network)
+    batch.write_bytes(card_tool.install_input({'boot.txt': b'x'})[0] + data)
+    no_writes(1)
+    batch.write_bytes(data[:8] + struct.pack('<I', card_tool.INSTALL_BOOT) + data[12:])
+    no_writes(1)
+
+    # Legacy slot B starts just beyond the proposed write, still in A's last allocation unit.
+    peer = slots.pack_header('B', 2, fallback['entry'], [dict(extent, first_sector=65536 + n, bytes=1,
+                             sha256=sha(bytes(1)))], b'B' * 32, slots.AUTONOMOUS)
+    put(card, 16384, peer)
+    batch.write_bytes(data[:136] + hashlib.sha256(sectors(card, 8192, 1)).digest() +
+                      struct.pack('<I', 8192) + hashlib.sha256(peer).digest() + data[204:])
+    no_writes(8, unit=8192)
+    passed('trial-replay-rechecks-fallback-and-refuses-confirmation-mixed-inputs-and-shared-allocation-units')
+
+
 def admission(root):
     """The runner's admission of an OS image that opens the card (tools/storage_bounds.py admit_os)."""
     root.mkdir()
@@ -269,6 +340,12 @@ def main():
         assert slots.verify(SimpleNamespace(card_image=wide, allocation_unit_sectors=16384))['selected'] == name
         assert sectors(wide, 49152 if name == 'A' else 16384, 1) == (output / 'header.bin').read_bytes()
         assert sectors(wide, 8192, 1) == previous
+    credential = module('install_wifi', 'tools/wifi-credential.py')
+    network_record = credential.card_file({'ssid': 'check network', 'pmk': hashlib.sha256(b'an invented key').digest(),
+                                           'password': 'an invented passphrase'})
+    network = work / 'network'
+    network.write_bytes(network_record)
+    trial(work, model, wide, alloc, network)
     rollback = args.output / 'wide-rollback'
     slots.rollback(SimpleNamespace(card_image=wide, allocation=alloc, output=rollback))
     slots.apply(SimpleNamespace(card_image=wide, plan=rollback / 'plan.json', stop_after=None))
@@ -320,17 +397,13 @@ def main():
     passed('a-second-run-finds-everything-in-place-and-writes-nothing')
 
     # The run's Wi-Fi network, beside the input's records: an invented one, installed on a card that holds the rest.
-    credential = module('install_wifi', 'tools/wifi-credential.py')
-    record = credential.card_file({'ssid': 'check network', 'pmk': hashlib.sha256(b'an invented key').digest(), 'password': 'an invented passphrase'})
-    network = work / 'network'
-    network.write_bytes(record)
     card = copy(installed, work / 'network.img')
     code, result, _ = model.run(card, install, network=network)
     assert code == 0 and result['status'] == 'ok', result
     assert result['records'][-1] == {'kind': 'wifi network', 'target': None, 'done': 'written', 'recoveries': 0, 'bytes': 260,
                                      'first_sector': None, 'sha256': None}, result['records'][-1]
     assert all(r['done'] == 'already on the card' for r in result['records'][:-1]), result['records']
-    assert sectors(card, FLOOR, PARTITION).count(record) == 1      # read back by its path in the installer
+    assert sectors(card, FLOOR, PARTITION).count(network_record) == 1
     fsck(card)
     passed('a-run-with-a-wifi-network-installs-it-reports-no-digest-and-leaves-its-key-in-no-buffer')
 
