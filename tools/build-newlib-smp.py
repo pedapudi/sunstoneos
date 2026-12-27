@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Build pinned newlib with dynamic task state and retargetable locks."""
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -9,37 +8,23 @@ import shutil
 import subprocess
 import sys
 
+from newlib_smp import digest, distribution, flags, options, patch
+
 root = Path(__file__).resolve().parents[1]
 cache = Path.home() / ".cache/sunstoneos"
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--toolchain", type=Path, default=cache / "host/arm-gnu-toolchain-14.3.rel1-x86_64-aarch64-none-elf")
+lock = json.loads((root / "sources.lock.json").read_text())
+parser.add_argument("--toolchain", type=Path, default=cache / "host" / lock["aarch64-newlib-toolchain"]["directory"])
 parser.add_argument("--jobs", type=int, default=8)
 args = parser.parse_args()
 if args.jobs < 1:
     parser.error("jobs must be positive")
 source = Path(subprocess.check_output([sys.executable, str(root / "tools/fetch-sources.py"), "newlib"], text=True).strip())
 
-
-def digest(path):
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
-
-
-flags = "-O2 -g -march=armv8-a -mstrict-align -ffunction-sections -fdata-sections -D__DYNAMIC_REENT__ -DREENTRANT_SYSCALLS_PROVIDED"
-patch = root / "patches/newlib-reclaim.patch"
-options = ["--target=aarch64-none-elf", "--disable-multilib", "--disable-libgloss",
-           "--disable-newlib-supplied-syscalls", "--enable-newlib-multithread",
-           "--enable-newlib-retargetable-locking", "--enable-newlib-reent-check-verify",
-           "--enable-newlib-io-long-long", "--enable-newlib-io-c99-formats",
-           "--enable-newlib-register-fini", "--enable-newlib-mb"]
-# Source content and tools identify this build independently of Git commits.
-identity = {"source": {str(p.relative_to(source)): digest(p) for p in sorted(source.rglob("*")) if p.is_file()},
-            "tools": {name: digest(args.toolchain / "bin" / ("aarch64-none-elf-" + name))
-                      for name in ("gcc", "as", "ar", "ranlib")},
-            "cc1": digest(args.toolchain / "libexec/gcc/aarch64-none-elf/14.3.1/cc1"),
-            "flags": flags, "options": options, "builder": digest(__file__), "patch": digest(patch)}
-key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:16]
-build = cache / "build/newlib-smp" / key
-prefix = cache / "host" / ("newlib-smp-" + key)
+try:
+    prefix, build, identity = distribution(cache, source, args.toolchain)
+except OSError as error:
+    sys.exit(str(error))
 build.mkdir(parents=True, exist_ok=True)
 patched = build / "source"
 # Where the build ran, and where the toolchain lives, must not reach libc.a and libm.a through debug information and __FILE__:

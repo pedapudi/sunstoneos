@@ -1,20 +1,16 @@
 #!/usr/bin/env python3
-"""The pinned sources and host tools that the board and OS images need, in one place.
+"""Resolve image inputs for tools/configure.py and clean builds.
 
-An image configures against the sources that sources.lock.json pins (FreeRTOS, TinyUSB, FreeRTOS+TCP, wpa_supplicant, the freestanding
-toolchain and its C headers, the GPU firmware), the host linker, the SMP C and C++ runtime that tools/build-newlib-smp.py builds and the Zephyr
-BR/EDR security sources. This module derives every path from the lock file's revisions and directories, never from a second copy of a hash, and
-names the command that fetches or builds whatever is missing. tools/configure.py and the checks that build an image from a clean tree take the
-CMake arguments from here.
-
-    python3 checks/image_dependencies.py            print the -D arguments, one per line
-    from image_dependencies import cmake_arguments  the same, as a list
-    from image_dependencies import missing          what is absent, each with the command that provides it
+Run this module to print the CMake options, one per line.
 """
 import json
 from pathlib import Path
+import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'tools'))
+import newlib_smp
+
 CACHE = Path.home() / '.cache/sunstoneos'
 LOCK = ROOT / 'sources.lock.json'
 LLVM_BIN = 'host/usr/lib/llvm-21/bin'
@@ -24,58 +20,64 @@ class MissingDependency(FileNotFoundError):
     """One or more image dependencies are absent; the message names each with the command that provides it."""
 
 
-def _lock():
-    return json.loads(LOCK.read_text())
+def _runtime(cache, source, toolchain):
+    build = 'python3 tools/build-newlib-smp.py'
+    try:
+        prefix, _, identity = newlib_smp.distribution(cache, source, toolchain)
+    except OSError as error:
+        return error.filename or source, False, build
+
+    # The installer creates the directory before it writes the build record.
+    try:
+        record = json.loads((prefix / 'build.json').read_text())
+        target = prefix / 'aarch64-none-elf'
+        ready = record['identity'] == identity and all(
+            (target / part).is_file() for part in ('lib/libc.a', 'lib/libm.a', 'include/newlib.h'))
+    except (OSError, ValueError, TypeError, KeyError):
+        ready = False
+    return prefix, ready, build
 
 
-def _newest(directories):
-    return next(iter(sorted((d for d in directories if d.is_dir()), key=lambda d: d.stat().st_mtime, reverse=True)), None)
-
-
-def locations(cache=CACHE):
-    """name -> (directory or file, kind, the command that provides it); the path is only a location, it may not exist."""
+def locations(cache=CACHE, skip=()):
+    """Map each required input to its path, availability and installation command."""
     cache = Path(cache)
-    lock = _lock()
+    lock = json.loads(LOCK.read_text())
     sources = cache / 'sources'
-    stacks = sources / 'radio/stacks'
     toolchain = cache / 'host' / lock['aarch64-newlib-toolchain']['directory']
     fetch = 'python3 tools/fetch-sources.py '
-    return {
-        'freertos': (sources / lock['freertos']['directory'], 'directory', fetch + 'freertos'),
-        'tinyusb': (sources / lock['tinyusb']['directory'], 'directory', fetch + 'tinyusb'),
-        # The radio's supplicant is fetched as an archive (the lock names no directory for it) and extracted next to it.
-        'rsn': (stacks / ('wpa_supplicant-' + lock['wpa-supplicant']['revision']), 'directory',
-                fetch + 'wpa-supplicant  # then extract %s in %s' % (lock['wpa-supplicant']['archive'], stacks)),
-        'newlib': (toolchain, 'directory', fetch + 'aarch64-newlib-toolchain'),
-        'headers': (toolchain / 'aarch64-none-elf/include', 'directory', fetch + 'aarch64-newlib-toolchain'),
-        # The OS kit's SMP C and C++ runtime: the most recently built distribution (its name is a hash of the builder and sources).
-        'newlib_smp': (_newest((cache / 'host').glob('newlib-smp-*')) or cache / 'host/newlib-smp-<key>', 'directory',
-                       'python3 tools/build-newlib-smp.py'),
-        'lld': (cache / LLVM_BIN / 'ld.lld', 'file',
-                'the host LLVM 21 tools live under %s (docs/build.md)' % (cache / 'host/usr')),
-        'gpu_firmware': (sources / lock['gpu-firmware']['archive'], 'file', fetch + 'gpu-firmware'),
-        # No lock entry pins these Zephyr files; the directory's own sources.json names each file's URL and SHA-256.
-        'bt_security': (sources / 'bluetooth-security-zephyr-v4.2.1', 'directory',
-                        'populate %s from the files in its sources.json' % (sources / 'bluetooth-security-zephyr-v4.2.1')),
-        # The pinned libsbc of the HFP gateway's mSBC codec (drivers/bluetooth/bt_msbc.c); drivers/bluetooth/msbc-source.json names each file's SHA-256.
-        'bt_sbc': (sources / 'bluetooth-msbc', 'directory',
-                   'populate %s from the files in drivers/bluetooth/msbc-source.json' % (sources / 'bluetooth-msbc')),
-    }
+    install = fetch + '--cache ~/.cache/sunstoneos/host aarch64-newlib-toolchain'
+    inputs = {}
+
+    def add(name, path, command, *, file=False):
+        if OPTIONS[name] not in skip:
+            inputs[name] = path, path.is_file() if file else path.is_dir(), command
+
+    for name in ('freertos', 'tinyusb'):
+        add(name, sources / lock[name]['directory'], fetch + name)
+    add('rsn', sources / 'radio/stacks' / ('wpa_supplicant-' + lock['wpa-supplicant']['revision']), fetch + 'wpa-supplicant')
+    add('newlib', toolchain, install)
+    add('headers', toolchain / 'aarch64-none-elf/include', install)
+    add('lld', cache / LLVM_BIN / 'ld.lld', 'install LLVM 21 or pass -DSUNSTONE_LLD=/path/to/ld.lld', file=True)
+    add('gpu_firmware', sources / lock['gpu-firmware']['archive'], fetch + 'gpu-firmware', file=True)
+    add('bt_security', sources / 'bluetooth-security-zephyr-v4.2.1', fetch + 'bluetooth-security')
+    add('bt_sbc', sources / 'bluetooth-msbc', fetch + 'bluetooth-msbc')
+    if OPTIONS['newlib_smp'] not in skip:
+        inputs['newlib_smp'] = _runtime(cache, sources / lock['newlib']['directory'], toolchain)
+    return inputs
 
 
 def missing(cache=CACHE):
-    """[(name, path, command)] for every dependency that is not present."""
-    return [(name, path, command) for name, (path, kind, command) in locations(cache).items()
-            if not (path.is_dir() if kind == 'directory' else path.is_file())]
+    """List missing inputs and the commands to install them."""
+    return [(name, path, command) for name, (path, ready, command) in locations(cache).items() if not ready]
 
 
-def paths(cache=CACHE):
-    """The dependency paths, each checked to exist; raises MissingDependency (a FileNotFoundError) naming every missing one."""
-    absent = missing(cache)
+def paths(cache=CACHE, skip=()):
+    found = locations(cache, skip)
+    absent = ['  %s: %s\n    provide it with: %s' % (name, path, command)
+              for name, (path, ready, command) in found.items() if not ready]
     if absent:
-        raise MissingDependency('image dependencies missing under %s:\n%s' % (
-            cache, '\n'.join('  %s: %s\n    provide it with: %s' % (name, path, command) for name, path, command in absent)))
-    return {name: path for name, (path, _, _) in locations(cache).items()}
+        raise MissingDependency('image dependencies missing under %s:\n%s' % (cache, '\n'.join(absent)))
+    return {name: path for name, (path, _, _) in found.items()}
 
 
 # CMake cache variable of each dependency.
@@ -87,13 +89,7 @@ OPTIONS = {'freertos': 'FREERTOS_DIR', 'tinyusb': 'TINYUSB_DIR', 'rsn': 'SUNSTON
 
 def cmake_arguments(cache=CACHE, skip=()):
     """Return pinned build options. Skip dependencies supplied by the caller."""
-    wanted = {name: option for name, option in OPTIONS.items() if option not in skip}
-    found = locations(cache)
-    absent = [(n, found[n][0], found[n][2]) for n in wanted if not (found[n][0].is_dir() if found[n][1] == 'directory' else found[n][0].is_file())]
-    if absent:
-        raise MissingDependency('image dependencies missing under %s:\n%s' % (
-            cache, '\n'.join('  %s: %s\n    provide it with: %s' % item for item in absent)))
-    return ['-D%s=%s' % (option, found[name][0]) for name, option in wanted.items()]
+    return ['-D%s=%s' % (OPTIONS[name], path) for name, path in paths(cache, skip).items()]
 
 
 def host_path(cache=CACHE):
@@ -102,4 +98,7 @@ def host_path(cache=CACHE):
 
 
 if __name__ == '__main__':
-    print('\n'.join(cmake_arguments()))
+    try:
+        print('\n'.join(cmake_arguments()))
+    except MissingDependency as error:
+        sys.exit(str(error))
