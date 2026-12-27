@@ -89,8 +89,8 @@ void os_gpu_client_memory(void) {}
 unsigned os_gpu_queue_state(void) { return 0; }
 int os_gpu_queue_quiesce(void) { return 1; }
 int os_gpu_retire(void) { return 1; }
-int gpu_queue_wait(struct gpu_queue_context c, struct gpu_queue_record *out, uint32_t ticks)
-{ (void)c; (void)out; (void)ticks; return GPU_QUEUE_REFUSED; }
+int gpu_queue_wait_until(struct gpu_queue_context c, struct gpu_queue_record *out, uint64_t until_us)
+{ (void)c; (void)out; (void)until_us; return GPU_QUEUE_REFUSED; }
 int os_gpu_perf_owner(void) { return 0; }
 int os_gpu_perf_ready(void) { return 0; }
 enum a733_perf_status os_gpu_perf_action(enum a733_perf_action a, uint32_t v, uint64_t d, int s, struct a733_perf_point *p)
