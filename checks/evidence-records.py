@@ -24,13 +24,8 @@ class Check(unittest.TestCase):
         (self.root / 'docs/status').mkdir()
 
     def test_queue_verdict(self):
-        run = self.root / 'entries' / 'fixture' / 'run'
-        run.mkdir(parents=True)
-        (run.parent / 'entry.json').write_text('{}')
-
         def verdict(outcome, **fields):
-            (run / 'result.json').write_text(json.dumps(dict(fields, outcome=outcome)))
-            return evidence.queue_record(self.root, 'fixture', 'storage')['verdict']
+            return evidence.default_verdict(outcome, fields)
 
         boot = {'passed': True}
         self.assertEqual(verdict('left-running', boot_once=boot), 'failed')
@@ -38,9 +33,55 @@ class Check(unittest.TestCase):
         self.assertEqual(verdict('left-running', boot_once=boot), 'failed')
         boot['usb0_run']['passed'] = True
         self.assertEqual(verdict('left-running', boot_once=boot), 'passed')
-        self.assertEqual(verdict('returned', normal_return=True, decoder_failures=['job failed']), 'failed')
-        self.assertEqual(verdict('returned', normal_return=True, decode_error={'decoded': 'invalid'}), 'inconclusive')
-        self.assertEqual(verdict('returned', normal_return=True), 'passed')
+        self.assertEqual(verdict('returned', decoded={'passed': True}), 'passed')
+        self.assertEqual(verdict('returned', decoded={'passed': False}), 'failed')
+        self.assertEqual(verdict('returned', decoded={'passed': True}, decoder_failures=['bad job']), 'failed')
+        self.assertEqual(verdict('returned', decoded={'passed': True}, decode_error={'failures': 'invalid'}), 'inconclusive')
+        self.assertEqual(verdict('returned', decoded={'stage': 1}, decoder_failures=[]), 'inconclusive')
+        self.assertEqual(verdict('returned', normal_return=True), 'inconclusive')
+
+    def test_add_queue_results(self):
+        prediction = 'The adapter enumerates and echoes all 16 bytes.'
+        result = dict(image_sha256='a' * 64, git_revision='b' * 40, port='3-1', durations={'total': 1})
+
+        def submit(number, **fields):
+            identifier = f'1793513595977482947-{number:08x}'
+            run = self.root / 'entries' / identifier / 'run'
+            run.mkdir(parents=True)
+            (run.parent / 'entry.json').write_text(json.dumps(dict(hypothesis=prediction, session_revision='c' * 40)))
+            (run / 'result.json').write_text(json.dumps(dict(result, **fields)))
+            return ['--queue', str(self.root), '--root', str(self.root), 'add', identifier, '--subsystem', 'usb']
+
+        upload = submit(1, outcome='upload-fault', launch_attempted=False)
+        evidence.main(upload)
+        with self.assertRaisesRegex(SystemExit, 'inconclusive'):
+            evidence.main(upload + ['--replace', '--verdict', 'passed', '--measure', 'bytes=16'])
+        refused = submit(2, outcome='refused-before-launch', port='any', git_revision=None,
+                         launch_attempted=False, first_failure={'site': 'queue'})
+        evidence.main(refused)
+        returned = submit(3, outcome='returned', normal_return=True)
+        with self.assertRaisesRegex(SystemExit, '--measure'):
+            evidence.main(returned + ['--verdict', 'passed'])
+        evidence.main(returned + ['--verdict', 'passed', '--measure', 'echo_bytes=16'])
+        uncertain = submit(4, outcome='refused-before-launch', git_revision=None, first_failure={'site': 'queue'})
+        with self.assertRaisesRegex(SystemExit, 'git_revision'):
+            evidence.main(uncertain)
+        interrupted = submit(5, outcome='host-error', git_revision=None, first_failure={'site': 'runner-process'})
+        evidence.main(interrupted)
+        self.assertEqual(evidence.validate_records(self.root, self.root), [])
+        fault, refusal, checked, host = evidence.load_all(self.root)['usb']
+        self.assertEqual((fault['outcome'], fault['verdict']), ('upload-fault', 'inconclusive'))
+        self.assertEqual(refusal['verdict'], 'inconclusive')
+        self.assertIsNone(refusal['port'])
+        self.assertIsNone(refusal['git_revision'])
+        self.assertEqual(refusal['conditions'], dict(requested_port='any', session_revision='c' * 40))
+        self.assertEqual(checked['hypothesis'], prediction)
+        self.assertNotIn('prediction', checked)
+        self.assertEqual(checked['verdict'], 'passed')
+        self.assertEqual((host['image_sha256'], host['port'], host['git_revision']), ('a' * 64, '3-1', None))
+        self.assertEqual(host['conditions'], dict(host_failure_site='runner-process', session_revision='c' * 40))
+        host['conditions']['host_failure_site'] = 'host-stop'
+        self.assertIn('host_failure_site', evidence.queue_disagreements(host, self.root, 'host')[0])
 
     def test_archived_result(self):
         entry = self.root / 'entries/fixture'
@@ -48,7 +89,7 @@ class Check(unittest.TestCase):
         result = {'outcome': 'returned', 'normal_return': True, 'port': '3-1'}
         (entry / 'entry.json').write_text(json.dumps({'state': 'done', 'result': result}))
         record = evidence.queue_record(self.root, 'fixture', 'storage')
-        self.assertEqual(record['verdict'], 'passed')
+        self.assertEqual(record['verdict'], 'inconclusive')
         self.assertTrue(record['evidence'][0].endswith('/fixture/entry.json'))
         record['port'] = '3-3'
         self.assertIn('entry.json', evidence.queue_disagreements(record, self.root, 'fixture')[0])
