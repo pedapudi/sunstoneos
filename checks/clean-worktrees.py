@@ -91,6 +91,12 @@ def main():
             assert any('six hours' in reason for row in rows if row['path'] == str(path) for reason in row['reasons'])
         cases.append('recent worktree protected')
         tool.RECENT_OK = True
+        pending = tool.CACHE / 'land-queue/queue.json'
+        pending.parent.mkdir()
+        pending.write_text(json.dumps([dict(id=3, worktree=str(done), state='queued')]))
+        held = tool.clean_worktrees(main_tree, root, names=['codex/done'], apply=True)
+        assert not held['removed'] and 'pending landing 3' in held['worktrees'][0]['reasons'][0]
+        pending.write_text('[]')
         plan = tool.clean_worktrees(main_tree, root, report=out / 'dry-run.json')
         by_name = {row['name']: row for row in plan['worktrees']}
         assert {name for name, row in by_name.items() if not row['reasons']} == {'done', 'codex/done'}

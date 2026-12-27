@@ -116,8 +116,8 @@ def main():
     assert not (build / 'fresh').exists(), text
     passed.append('a recent path is refused unless --recent')
     code, text = run(home, 'worktrees', '--recent')
-    assert code == 2 and '--recent is not supported for worktrees' in text, text
-    passed.append('worktree cleanup always enforces the recent-work safeguard')
+    assert code == 2 and '--recent requires explicit worktree names' in text, text
+    passed.append('bulk cleanup always protects recent worktrees')
     # stale-builds holds the same rule: days small enough to reach a build in use select it, and the 6 hours still protect it
     make(build / 'fresh-stale', old=False)
     code, text = run(home, 'stale-builds', '0', '--apply')

@@ -18,8 +18,8 @@ build directories that evidence records or board queue entries name.
   clean-generated.py evidence DAYS             # uncited evidence directories untouched for DAYS (cited_evidence)
   clean-generated.py worktrees                 # list all eligible checkouts
   clean-generated.py worktrees NAME codex/NAME # select flat and nested checkouts by name or full path
-Worktree cleanup protects checkouts changed within the last 6 hours.
-Only generated-file modes accept --recent to override this limit.
+Worktree cleanup protects checkouts changed within the last 6 hours. After a
+worker hands off, --recent can retire explicitly named, otherwise eligible trees.
 For build, stale-builds, path, trash and evidence, the estimated footprint counts
 allocated file blocks once across targets. Hard links outside the targets can
 keep those blocks allocated after deletion.
@@ -130,11 +130,18 @@ def worktree_references(repository, root):
         for job in json.loads(queue.read_text()).get('jobs', []):
             if job.get('state') != 'done':
                 visit(job, 'unfinished queue entry ' + str(job.get('id')))
+    queue = CACHE / 'land-queue/queue.json'
+    if queue.exists():
+        for entry in json.loads(queue.read_text()):
+            if entry['state'] in ('queued', 'landing'):
+                visit(entry['worktree'], 'pending landing ' + str(entry['id']))
     return references
 
 
 def worktree_dirty(path):
-    flags = worktree_git(path, 'ls-files', '-v', '-z')
+    flags = worktree_git(path, 'ls-files', '-v', '--stage', '-z')
+    if any(entry[2:9] == '160000 ' for entry in flags.split('\0')):
+        return 'contains a nested repository'
     if any(entry[0].islower() or entry[0] == 'S' for entry in flags.split('\0') if entry):
         return 'index flags can hide local changes'
     if worktree_git(path, 'status', '--porcelain=v1', '--untracked-files=all', '-z'):
@@ -631,14 +638,14 @@ def main():
     parser.add_argument("--report", type=Path, help="write the worktree cleanup inventory as JSON")
     args = parser.parse_args()
     global RECENT_OK
+    RECENT_OK = args.recent
     if args.mode == 'worktrees':
-        if args.recent:
-            parser.error('--recent is not supported for worktrees')
+        if args.recent and not args.items:
+            parser.error('--recent requires explicit worktree names')
         clean_worktrees(names=args.items, apply=args.apply, report=args.report)
         return
     if args.report:
         parser.error('--report is only supported for worktrees')
-    RECENT_OK = args.recent
     # Only resolved build paths need the evidence and queue scan. Share it
     # within this invocation, including mixed scratch and build requests.
     references = functools.cache(referenced_builds)

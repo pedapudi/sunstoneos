@@ -239,7 +239,9 @@ in a design or status document.
   for `~/git/sunstoneos-worktrees/NAME` or use `codex/NAME` for
   `~/.codex/worktrees/NAME/sunstoneos`. Omit names to preview all.
   Add `--apply` to remove eligible checkouts through Git. Keep their
-  branches and unlink the reported paths from chat if attached.
+  branches and unlink the reported paths from chat if attached. Within six
+  hours of activity, use `--recent` only for named trees after confirming
+  the worker has finished. Bulk cleanup always protects recent work.
 - Work on your own branch and preserve other workers' changes. Never pipe
   `git merge`; before committing, check for unmerged paths and conflict markers.
   Never use bare `git stash`; set work aside in a temporary commit.
