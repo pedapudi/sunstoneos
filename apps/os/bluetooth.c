@@ -226,7 +226,7 @@ static struct {
     /* The ring: the owner writes head, the reader tail. data_pushed counts data events queued, data_taken those taken. */
     struct ss_ble_event *ring;
     unsigned capacity, data_limit, data_pushed;
-    atomic_uint head, tail, data_taken, blocked;
+    atomic_uint head, tail, data_taken, blocked, reader_wake;
     _Atomic(TaskHandle_t) reader;
     /* Owner only: advertising reports dropped since the last queued event; something waits for the reader; an event
      * was queued this pass. */
@@ -2379,6 +2379,13 @@ static int event_reader(void)
     if(!reader)return atomic_compare_exchange_strong(&ble.reader,&reader,self);
     return reader==self;
 }
+void ss_ble_event_wake(void)
+{
+    /* Publish before looking up the reader, even if it has yet to register.
+     * The predicate may run twice. Only the returning wait consumes this bit. */
+    if(!atomic_exchange_explicit(&ble.reader_wake,1,memory_order_seq_cst))
+        os_application_wake_task(atomic_load_explicit(&ble.reader,memory_order_seq_cst));
+}
 static int event_ready(void *context)
 {
     (void)context;
@@ -2386,7 +2393,8 @@ static int event_ready(void *context)
     /* FAILED follows the last scan completion. Drain it before reporting the failure. */
     const int failed=ble_ready()<0;
     if(atomic_load_explicit(&ble.head,memory_order_seq_cst)!=atomic_load_explicit(&ble.tail,memory_order_relaxed))return 1;
-    return failed?-1:0;
+    if(failed)return -1;
+    return atomic_load_explicit(&ble.reader_wake,memory_order_seq_cst)?SS_BLE_WAKE_LOCAL:0;
 }
 int ss_ble_event_wait_until(uint64_t until_us)
 {
@@ -2394,6 +2402,7 @@ int ss_ble_event_wait_until(uint64_t until_us)
     for(;;){
         const int expired=sunstone_deadline_now_us()>=until_us;
         const int ready=event_ready(NULL);
+        if(ready==SS_BLE_WAKE_LOCAL)atomic_exchange_explicit(&ble.reader_wake,0,memory_order_acquire);
         if(ready||expired)return ready;
         if(os_application_wait_ready(until_us,event_ready,NULL)==SUNSTONE_DEADLINE_ERROR)return -1;
     }

@@ -327,7 +327,8 @@ Images with no `thread_local` variables pay zero stack overhead.
   with `ss_rtc_wait()`, then check `ss_rtc_alarm()` before rearming.
 - **Bluetooth events.** Use one reader task for the lifetime of the
   Bluetooth LE queue, calling `ss_ble_event_wait_until()` followed by
-  `ss_ble_event()`. Classic Bluetooth uses `ss_classic_event_wait_until()`
+  `ss_ble_event()`. Use `ss_ble_event_wake()` when another task queues
+  local work for the reader. Classic Bluetooth uses `ss_classic_event_wait_until()`
   followed by a borrow-and-release pair. Always let workers exit their
   waits before deleting them. See
   [notification indices and recipients](notifications.md).

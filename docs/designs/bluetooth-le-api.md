@@ -40,7 +40,10 @@ fixed-size ring buffer.
   `ss_ble_event_wait_until` or `ss_ble_event` owns the ring across controller
   restarts. Both the main task and worker tasks can sleep on
   `ss_ble_event_wait_until(until_us)` using an absolute microsecond deadline.
-  It returns `1` while an event is queued, `0` on timeout, and `-1` on wrong
+  Another task can publish local work and call `ss_ble_event_wake()`.
+  The reader gets `SS_BLE_WAKE_LOCAL` once for a group of pending signals,
+  even if they arrived just before registration. The wait returns `1` while
+  a radio event is queued, `0` on timeout, and `-1` on wrong
   reader, observed shutdown, or terminal controller failure after the queue
   drains. `ss_ble_event(&event)` copies and removes the oldest record,
   returning `1` on success or `0` when empty or called by another task.

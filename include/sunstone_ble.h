@@ -261,9 +261,15 @@ struct ss_ble_gatt_op {
 };
 int ss_ble_gatt(unsigned link, const struct ss_ble_gatt_op *op);
 
+/* Signal local work to the single LE reader from an application task.
+ * Signals coalesce and survive a signal just before the reader waits.
+ * Store the work in application memory before calling. No event slot is used. */
+void ss_ble_event_wake(void);
+enum { SS_BLE_WAKE_LOCAL = 2 };
 /* The first task to wait or read after LE declaration owns the queue across controller restarts.
  * Wait until an absolute deadline in microseconds as for ss_wait_until. Return 1 with the event
- * still queued, 0 on timeout or -1 for another reader, failure or observed shutdown.
+ * still queued, SS_BLE_WAKE_LOCAL for local work, 0 on timeout or -1 for another reader,
+ * failure or observed shutdown. Check both work sources after each wake.
  * Use finite deadlines to stop a worker. Finishing main does not wake it. */
 int ss_ble_event_wait_until(uint64_t until_us);
 /* Copy and remove the oldest event. Return 1 on success or 0 if empty or called by another task. */

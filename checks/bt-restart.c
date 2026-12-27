@@ -30,7 +30,7 @@ uint64_t sunstone_deadline_now_us(void){++timer_reads;return now;}
 uint64_t a733_counter_time_us(uint64_t t){return t;}
 void os_application_wake_main(void){}
 void os_classic_failed(void){assert(!bt.classic);}
-static unsigned worker,wakes;
+static unsigned worker,wakes,local_post;
 static TaskHandle_t current=&now;
 int os_application_live(void){return 1;}
 void os_application_wake_task(TaskHandle_t t){assert(t==current);++wakes;}
@@ -297,6 +297,13 @@ static void stop_scan_during_setup(void)
     current=&worker;
     assert(ss_ble_event_wait_until(now)==1);
     assert(!scan_commands&&ss_ble_event(&e)==1&&e.type==SS_BLE_EVENT_SCAN_DONE&&!e.status);
+    ss_ble_event_wake();
+    ss_ble_event_wake();
+    assert(wakes==2&&ss_ble_event_wait_until(now)==SS_BLE_WAKE_LOCAL);
+    assert(ss_ble_event_wait_until(now)==0);
+    local_post=1;
+    assert(ss_ble_event_wait_until(now+1000)==SS_BLE_WAKE_LOCAL&&wakes==3&&!local_post);
+    assert(ss_ble_event_wait_until(now)==0);
     assert(!ss_ble_event(&e));
 
     /* A fresh scan can start. Stop it while Set Scan Parameters is in flight. */
@@ -395,8 +402,8 @@ void ss_wait_until(uint64_t until)
 int os_application_wait_ready(uint64_t until,int (*ready)(void *),void *context)
 {
     if(current==&worker){
-        /* The owner completes the cancelled scan just before the wait registers. */
-        os_bluetooth_poll();
+        if(local_post){local_post=0;ss_ble_event_wake();}
+        else os_bluetooth_poll(); /* A scan completes just before the wait registers. */
         assert(ready(context));
     }else if(!ready(context))ss_wait_until(until);
     return SUNSTONE_DEADLINE_NOTIFIED;
