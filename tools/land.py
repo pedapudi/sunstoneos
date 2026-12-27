@@ -342,35 +342,94 @@ def affected_checks(args, tree, records):
     if done.returncode:
         raise Refused('the affected-check selection failed:\n%s' % (done.stderr or done.stdout).strip()[-1500:])
     results = json.loads(done.stdout)
-    if len(results) != len(records):
-        raise Refused('the affected-check selection returned the wrong number of comparisons')
+    if (not isinstance(results, list) or len(results) != len(records) or
+            not all(isinstance(row, list) and all(isinstance(n, str) for n in row) for row in results)):
+        raise Refused('the affected-check selection returned invalid comparisons')
     return [set(names) for names in results]
 
 
-def retry_passes(args, tree, branch, base, tip, protected):
-    """Only the last failed landing, followed by a host repair on the same branch and main."""
+def previous_attempt(cache, tree, branch, base, tip):
+    """Group successive attempts on the same branch and main, even when a repair precludes reuse."""
     try:
-        last = json.loads((args.cache / 'land-retry.json').read_text())
-        if last['branch'] != branch or last['base'] != base or not re.fullmatch(r'land-[\w.-]+', last['label']):
-            return None
-        output = args.cache / 'build' / ('gate-' + last['label'])
+        last = json.loads((cache / 'land-retry.json').read_text())
+        if (last['branch'] == branch and last['base'] == base and re.fullmatch('[0-9a-f]{40}', last['tip'])
+                and all(re.fullmatch(r'land-[\w.-]+', label) for label in [*last.get('history', []), last['label']])
+                and is_ancestor(tree, last['tip'], tip)):
+            return last
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
+def retry_passes(cache, tree, last, tip, protected, commands):
+    """A changed product or gate command invalidates the shortcut for the entire attempt."""
+    if not last or last.get('commands') != commands:
+        return None
+    try:
+        output = cache / 'build' / ('gate-' + last['label'])
         record = json.loads((output / 'host-passes.json').read_text())
         old, passed = last['tip'], record['checks']
-        if (record['revision'] != old or record['base'] != base or not re.fullmatch('[0-9a-f]{40}', old)
+        if (record['revision'] != old or record['base'] != last['base']
                 or not isinstance(passed, list) or not all(isinstance(n, str) for n in passed)
-                or not gate_failures(output / 'summary.txt') or not is_ancestor(tree, old, tip)):
+                or not gate_failures(output / 'summary.txt')):
             return None
         paths = changed_paths(tree, old, tip)
-        other = [p for p in paths if not re.fullmatch(r'(checks|tools)/[^/]+\.py', p)]
-        if not paths or not docs_only(other) or protected_hits(paths, protected):
+        # Test sources, headers and data can live beside the check or in the virtual OS.
+        # Gate helpers can change commands or selection independently of the check's own inputs.
+        unsafe = {'checks/harness.py', 'tools/build_graph.py', 'tools/gate_images.py', 'tools/gate_slots.py',
+                  'tools/host_evidence.py', 'tools/host_priority.py', 'tools/host_space.py', 'tools/clean-generated.py'}
+        if not paths or unsafe.intersection(paths) or protected_hits(paths, protected):
             return None
-        return (output.name, old, paths), set(passed)
+        fixtures = [p for p in paths if not docs_only([p])]
+        if not all(p.startswith(('checks/', 'platform/qemu-os/')) or re.fullmatch(r'tools/[^/]+\.py', p)
+                   for p in fixtures):
+            return None
+        return (output.name, old, paths), set(passed), fixtures
     except (OSError, ValueError, KeyError, TypeError, Refused):
         return None
 
 
+def validation_totals(cache, labels):
+    """Count executed steps. A cached build has a verdict but no timing entry."""
+    totals = dict(gates=labels, seconds=0, steps=0, repeated_steps=0, repeated_passes=0,
+                  reused_host_checks=0, cached_images=0, cached_configures=0, write_bytes=0, cancelled_write_bytes=0)
+    seen, passed = set(), set()
+    for label in labels:
+        directory = cache / 'build' / ('gate-' + label)
+        try:
+            summary = (directory / 'summary.txt').read_text(errors='replace')
+            steps = {line.split()[1] for line in (directory / 'timing.txt').read_text().splitlines()}
+            seconds = re.search(r'^steps: .*; (\d+) s$', summary, re.M)
+            reuse = directory / 'reused-host.json'
+            reused = len(json.loads(reuse.read_text())['checks']) if reuse.exists() else 0
+            if not seconds or not steps:
+                raise ValueError
+        except (OSError, IndexError, ValueError, KeyError, TypeError):
+            totals.setdefault('missing', []).append(label)
+            continue
+        totals['seconds'] += int(seconds[1])
+        totals['steps'] += len(steps)
+        totals['repeated_steps'] += len(seen & steps)
+        totals['repeated_passes'] += len(passed & steps)
+        totals['reused_host_checks'] += reused
+        for name in re.findall(r'^CACHED ((?:img|os)-[^: ]+):', summary, re.M):
+            totals['cached_configures' if name.endswith('-configure') else 'cached_images'] += 1
+        seen.update(steps)
+        passed.update(re.findall(r'^PASS (\S+)$', summary, re.M))
+        io = re.search(r'^host I/O write_bytes=(\d+) cancelled_write_bytes=(\d+)$', summary, re.M)
+        for key, value in zip(('write_bytes', 'cancelled_write_bytes'), io.groups() if io else (None, None)):
+            totals[key] = totals[key] + int(value) if value and totals[key] is not None else None
+    if 'missing' in totals:
+        print('missing gate measurements for ' + ', '.join(totals['missing']))
+    print(('validation over %d attempts, ' % len(labels)) +
+          ('{seconds} s, {steps} executed steps ({repeated_steps} repeated, {repeated_passes} previously passed), '
+           '{reused_host_checks} host checks reused, {cached_images} cached images, {cached_configures} cached configurations, '
+           '{write_bytes} write bytes, {cancelled_write_bytes} cancelled write bytes').format(**totals))
+    return totals
+
+
 def verify(args, worktree, branch, base, tip, names, label, protected):
-    """Run the checks that the diff earns. Returns the gate label, or 'docs-only' when no gate ran."""
+    """Run the checks that the diff earns and return the label and any gate measurements."""
     if docs_only(set(names) - DATA_INPUTS):
         run_step('tools/evidence.py validate', args.evidence_command + ['validate'], worktree)
         run_step('checks/docs-links.py', args.links_command, worktree)
@@ -381,7 +440,7 @@ def verify(args, worktree, branch, base, tip, names, label, protected):
             check = 'checks/hw-facts.py'
             with tempfile.TemporaryDirectory() as scratch:
                 run_step(check, [sys.executable, '-B', check, '--output', str(Path(scratch) / 'facts')], worktree)
-        return 'docs-only'
+        return 'docs-only', None
     tree = integration_tree(args, tip)
     # Links span files, so a heading renamed in one changed file can break a link in an unchanged one. The check reads
     # every document in seconds, so every landing runs it on the merged tree (a DE352 rename broke three links, 2026-12-11).
@@ -394,30 +453,42 @@ def verify(args, worktree, branch, base, tip, names, label, protected):
     records = prior_records(args, worktree, tip)
     scope = ['--affected', '%s..%s' % (base, tip)]
     receipt = None
+    last = previous_attempt(args.cache, tree, branch, base, tip)
+    history = [*last.get('history', []), last['label']] if last else []
+    commands = [gate_argv(args, tree), args.affected_command, args.registry_command]
     if records:
         name, _, paths = records[0]
         # A record of the tip's own tree drops every other one; it leaves nothing to select.
         baseline = not any(docs_only(paths) for _, _, paths in records)
-        retry = retry_passes(args, tree, branch, base, tip, protected) if baseline else None
-        comparisons = records + ([retry[0]] if retry else [])
+        retry = retry_passes(args.cache, tree, last, tip, protected, commands) if baseline else None
+        comparisons = records.copy()
+        if retry:
+            # Compare both endpoints once. Additional current-only rows use the same index
+            # and rule out fixtures with no known consumer. A removed check owns its old file.
+            prior, passed, fixtures = retry
+            comparisons.append(prior)
+            comparisons.extend(('', None, [p]) for p in fixtures)
         selections = affected_checks(args, tree, comparisons) if paths else []
         checks = set.intersection(*selections[:len(records)]) if paths else set()
         if retry:
-            reused = (checks & retry[1]) - selections[-1]
+            affected, *consumers = selections[len(records):]
+            scripts = {'checks/' + name for name in affected}
+            known = all(row - {'docs-links.py'} or p in scripts for p, row in zip(fixtures, consumers))
+            reused = (checks & passed) - affected if known else set()
             checks -= reused
-            receipt = {'gate': retry[0][0], 'revision': retry[0][1], 'checks': sorted(reused)}
+            receipt = {'gate': prior[0], 'revision': prior[1], 'checks': sorted(reused)}
             print('reusing %d unchanged host checks from %s' % (len(reused), receipt['gate']))
         if not checks and not baseline:
             run_step('checks/gate-inputs.py', registry, tree)
             print('reusing gate %s: no check has inputs that differ from every one of %d recorded trees' % (name, len(records)))
-            return 'reused-' + name
+            return 'reused-' + name, validation_totals(args.cache, history) if history else None
         # The pass becomes a record that later landings compare with: its evidence starts at the main commit merged here.
         scope = ['--changed', *paths, '--record-base', base, '--only', *sorted(checks)]
         print('%d checks remain after comparison with %d recorded trees (closest: gate %s); they run with the OS baseline'
               % (len(checks), len(records), name))
     # The gate starts beside the registry check, which refuses in seconds what the gate would refuse at its
     # end. If the registry check refuses, the gate is stopped by its own process group.
-    command = gate_argv(args, tree) + [str(tree), label, '--reason', args.reason, '--keep-going', *scope]
+    command = commands[0] + [str(tree), label, '--reason', args.reason, '--keep-going', *scope]
     log = args.cache / 'build' / ('land-%s-gate.log' % label)
     with log.open('w') as output:
         # A landing goes ahead of waiting worker gates and may take the slot that only landings use (tools/gate_slots.py).
@@ -429,10 +500,12 @@ def verify(args, worktree, branch, base, tip, names, label, protected):
         summary = args.cache / 'build' / ('gate-' + label) / 'summary.txt'
         if receipt and summary.is_file():
             (summary.parent / 'reused-host.json').write_text(json.dumps(receipt) + '\n')
+        totals = validation_totals(args.cache, [*history, label])
         if not gate_passes(summary) or gate.returncode:
             if gate.returncode == 1:
                 (args.cache / 'land-retry.json').write_text(json.dumps({
-                    'branch': branch, 'base': base, 'tip': tip, 'label': label}) + '\n')
+                    'branch': branch, 'base': base, 'tip': tip, 'label': label,
+                    'commands': commands, 'history': history}) + '\n')
             tail = '\n'.join(log.read_text(errors='replace').splitlines()[-30:])
             raise Refused('the gate did not pass (exit %s); read %s%s\n%s\nlast 30 lines of %s:\n%s' % (
                 gate.returncode, summary, '' if summary.is_file() else ' (the gate wrote no summary)',
@@ -441,7 +514,7 @@ def verify(args, worktree, branch, base, tip, names, label, protected):
         if gate.poll() is None:
             os.killpg(gate.pid, signal.SIGTERM)
             gate.wait()
-    return label
+    return label, totals
 
 
 def land(args):
@@ -485,7 +558,7 @@ def land(args):
             if stale:
                 raise Refused('the landing would restore older versions of files; land a deliberate revert with --restores PATH:\n'
                               + '\n'.join('%s restores the version of %s' % (n, c[:12]) for n, c in sorted(stale.items())))
-            label = verify(args, worktree, branch, base, tip, names, label_for(args, branch), patterns)
+            label, validation = verify(args, worktree, branch, base, tip, names, label_for(args, branch), patterns)
             require_clean(worktree, 'the worktree after the checks')
             if out(worktree, 'rev-parse', 'HEAD') != tip:
                 raise Refused('the branch moved during the checks')
@@ -502,6 +575,8 @@ def land(args):
             record = {'time': datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds'),
                       'branch': branch, 'tip': tip, 'gate': label, 'reason': args.reason,
                       'approved_by': args.approved_by}
+            if validation is not None:
+                record['validation'] = validation
             with open(cache / 'landings.jsonl', 'a') as log:
                 log.write(json.dumps(record) + '\n')
             print('landed %s (%s) on main; gate %s' % (tip, branch, label))

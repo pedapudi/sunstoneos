@@ -57,10 +57,19 @@ if (cache / "record-on").exists() and ("--affected" in sys.argv or "--record-bas
         (cache / "gate-records").mkdir(exist_ok=True)
         (cache / "gate-records" / ("gate-" + label + ".json")).write_text(json.dumps({**record, "output": str(output)}))
 failed = (cache / "gate-fail").exists() or (Path(worktree) / "bad.txt").exists()
-if failed and (cache / "retry").exists():
-    (output / "host-passes.json").write_text(json.dumps({
-        "base": base, "revision": git("rev-parse", "HEAD"), "checks": ["input-good.py", "input-edited.py"]}))
 summary = "FAIL kernel\\n" if failed else "PASS selected\\n"
+if (cache / "retry").exists():
+    checks = sys.argv[sys.argv.index("--only") + 1:]
+    steps = ["os-sup-build"] + ["indexed-" + Path(name).stem for name in checks]
+    if failed:
+        (output / "host-passes.json").write_text(json.dumps({
+            "base": base, "revision": git("rev-parse", "HEAD"),
+            "checks": [name for name in checks if name != "input-failed.py"]}))
+    (output / "timing.txt").write_text("".join("1.0 " + name + "\\n" for name in steps))
+    summary += "".join("PASS " + name + "\\n" for name in steps if not (failed and name == "indexed-input-failed"))
+    summary += "steps: %d passed, %d failed; 7 s\\n" % (len(steps) - failed, failed)
+    summary += "CACHED img-one: already built\\nCACHED img-two-configure: reuse\\n"
+    summary += "host I/O write_bytes=400 cancelled_write_bytes=25\\n"
 (output / "summary.txt").write_text(summary)
 advance = cache / "advance"
 if advance.exists():
@@ -79,7 +88,11 @@ AFFECTED = '''import json, sys
 from pathlib import Path
 assert sys.argv[1:] == ["--comparisons"]
 print(json.dumps([sorted({Path(p).stem + ".py" for p in paths if p.startswith("tools/input")} |
-                         {"pair.py" for p in paths if p.startswith("tools/pair/")}) for tree, paths in json.load(sys.stdin)]))
+                         {"pair.py" for p in paths if p.startswith("tools/pair/")} |
+                         {"input-model.py" for p in paths if p == "platform/qemu-os/absent.c"} |
+                         {"input-host.py" for p in paths if p == "checks/input-host.c"} |
+                         {"retired.py" for p in paths if p == "checks/retired.py" and tree})
+                  for tree, paths in json.load(sys.stdin)]))
 '''
 
 
@@ -457,22 +470,29 @@ def reuse_gate(fx):
     passed('a landing gate records the landed tree: the next landing reruns only the checks its own files affect')
 
     retry = fx.worker('retry')
-    for name in ('good', 'edited', 'failed'):
+    for name in ('good', 'edited', 'failed', 'model', 'host'):
         commit(retry, 'tools/input-' + name + '.py', 'x\n', name)
+    commit(retry, 'checks/retired.py', 'old fixture\n', 'add a check')
     (fx.cache / 'retry').touch()
     (fx.cache / 'gate-fail').touch()
     result = fx.land(retry)
     assert result.returncode and 'gate did not pass' in result.stderr, result.stderr
-    assert only(fx.gate_args()[-1]) == ['input-edited.py', 'input-failed.py', 'input-good.py']
+    rerun = ['input-edited.py', 'input-failed.py', 'input-host.py', 'input-model.py']
+    assert only(fx.gate_args()[-1]) == sorted([*rerun, 'input-good.py', 'retired.py'])
     (fx.cache / 'gate-fail').unlink()
-    (fx.cache / 'retry').unlink()
+    git(retry, 'mv', 'checks/retired.py', 'checks/input-host.c')
     commit(retry, 'tools/input-edited.py', 'y\n', 'repair')
+    commit(retry, 'platform/qemu-os/absent.c', 'fixture\n', 'repair the virtual board')
     result = fx.land(retry)
     assert result.returncode == 0, result.stderr
-    assert only(fx.gate_args()[-1]) == ['input-edited.py', 'input-failed.py'], fx.gate_args()[-1]
+    (fx.cache / 'retry').unlink()
+    assert only(fx.gate_args()[-1]) == rerun, fx.gate_args()[-1]
+    measured = fx.records()[-1]['validation']
+    assert len(measured.pop('gates')) == 2 and measured == dict(seconds=14, steps=12, repeated_steps=5, repeated_passes=4,
+        reused_host_checks=1, cached_images=2, cached_configures=2, write_bytes=800, cancelled_write_bytes=50), measured
     receipt = fx.cache / 'build' / ('gate-' + fx.records()[-1]['gate']) / 'reused-host.json'
     assert json.loads(receipt.read_text())['checks'] == ['input-good.py']
-    passed('a host repair keeps the baseline and reruns the changed and failed checks')
+    passed('a fixture repair reruns affected and failed checks and counts both attempts')
 
 
 def verify_reuse_records(fx):
@@ -491,6 +511,18 @@ def verify_reuse_records(fx):
     output.mkdir(parents=True)
     tip = git(fx.main, 'rev-parse', 'main')
     tree = git(fx.main, 'rev-parse', 'main^{tree}')
+    last = json.loads((fx.cache / 'land-retry.json').read_text())
+
+    def retry(cache=fx.cache, protected=(), commands=last['commands'], revision=tip):
+        return land.retry_passes(cache, fx.main, last, revision, protected, commands)
+
+    assert retry()
+    assert not retry(cache=cache), 'missing host passes'
+    assert not retry(commands=[['other-gate.py']]), 'changed gate command'
+    assert not retry(protected=['checks/input-host.c']), 'protected input'
+    commit(fx.root / 'retry', 'apps/os/model.c', 'code\n', 'repair a shipping source')
+    assert not retry(revision=git(fx.root / 'retry', 'rev-parse', 'HEAD')), 'product repair'
+    passed('host reuse requires the original commands, matching records and a test-only repair')
     record = {'tree': tree, 'base': tip, 'checks': {}, 'scope': 'affected'}
     (cache / 'landings.jsonl').write_text(json.dumps({'tip': tip}) + '\n')
     ticket.write_text(json.dumps({'tree': tree, 'base': tip, 'output': str(output)}))
