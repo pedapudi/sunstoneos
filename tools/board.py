@@ -2556,8 +2556,12 @@ def result_summary(result, limit=1500):
              'first failure: ' + (short(result['first_failure']) if result.get('first_failure') else 'none')]
     if 'boot_once' in result and result.get('expected_reset'):
         lines.append('expected card boot reset')
+    elif result.get('expected_reset') and 'rearm_expiry' in result:
+        software = result['rearm_expiry']['variant'] == 'srst'
+        lines.append('expected software reset' if software else 'expected watchdog expiry')
     elif result.get('expected_reset'):
-        lines.append('expected resident stop: RTC EL3_STOP 0x5000; DRAM lost')
+        value = resident_stop_value(OS_STOP_REBOOT_USB)
+        lines.append(f'expected resident stop: RTC EL3_STOP {value:#06x}; DRAM lost')
     if 'decoded' in result:
         decoded = result['decoded']
         if isinstance(decoded, dict) and 'passed' in decoded:

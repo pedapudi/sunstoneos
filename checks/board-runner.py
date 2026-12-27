@@ -768,6 +768,7 @@ def resident_cases(out):
                        for c in model.calls[model.calls.index(['exe', '0x52000'])+1:])
         if expected:
             assert result['first_failure'] is None and not owner.armed and not model.quarantined
+            assert 'RTC EL3_STOP 0x6003' in ' '.join(board.result_summary(result))
         if variant=='resident-cleanup':
             assert result['breadcrumbs']['last']['stage']==board.crumbs.EL3_STOP
             assert result['breadcrumbs']['last']['value']==0x6003 and result['cleanup_failure']
