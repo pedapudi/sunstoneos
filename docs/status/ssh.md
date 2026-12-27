@@ -31,6 +31,13 @@ TCP FIN still lets the engine drain trailing input bytes. The
 [admission host check](../../checks/ssh-admission.c) exercises the production
 service loop, shared socket rings, and a simulated engine with pending output.
 
+On 3-1 a test image deliberately disconnected the Wi-Fi station while an
+SSH session was active. That session closed. The client rediscovered the
+board and authenticated a fresh command with the same host key, boot ID
+and address. The reconnect count rose from zero to one. The 2.619 s
+interval includes discovery, login and command execution
+([record 1798330958709436153-3d0e6c8b](../evidence/ssh.jsonl)).
+
 A host replay interrupted an SFTP overwrite after the server acknowledged
 16,000 bytes. A simulated Wi-Fi disconnect caused the [network driver](../../drivers/net/aic8800_netdev.c)
 to withdraw the lease and wake the [SSH service](../../apps/os/ssh.c).

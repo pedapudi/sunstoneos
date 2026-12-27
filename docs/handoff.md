@@ -56,13 +56,12 @@ camera, PCIe with NVMe and deinterlacing at build or boot. The build can
 also omit Bluetooth alone, the shared radio, GPU or NPU. All default on.
 Port 3-3 ran [hello-compute](status/application.md) from RAM with all eight
 groups omitted. Its 1 MiB input produced the expected checksum, and the board
-returned to FEL. Port 3-1 verified `disable=display` on a RAM boot. QEMU verified that
-disabling the four boot-selectable groups removes four tasks. Use `lsdev`
-to check boot policy, service activation and instance admission separately.
-The [device model](os-device-services.md#device-model) explains what each
-field means. Host checks cover that output. Reading `boot.txt` from a physical card
-remains untested. Plan how to remove a temporary file first. The local
-USB console has no filesystem binding.
+returned to FEL. Port 3-1 verified `disable=display` in RAM and on the
+[replacement card](status/storage.md). Slot B skipped the display task,
+kept the camera task and wrote no sectors on a repeated locale setting.
+The temporary files are gone. QEMU verified that disabling all four
+boot-selectable groups removes four tasks. Use `lsdev` to distinguish
+[boot policy, activation and instance admission](os-device-services.md#device-model).
 
 ## Device integration
 
@@ -95,9 +94,11 @@ Keep `SUNSTONE_RADIO=ON` for the shared stack. Use a CDC ECM adapter,
 check its address with `net`, reconnect that adapter and verify DHCP and
 a fresh SSH command. On Wi-Fi, verify that a failed saved profile yields
 to another visible network. Both paths have host coverage only for these
-recovery cases. In a separate host check, losing the connection before
-SFTP close preserved the old file and released the writer. Verify a fresh
-SSH command after address renewal. The [inventory](hardware.md#subsystem-expansion) links the issues.
+recovery cases. On 3-1 a deliberate station disconnect ended SSH. A
+[fresh command](status/ssh.md) succeeded in the same boot after 2.619 s.
+The host replay also preserved an interrupted SFTP target. A real access
+point outage and an interrupted transfer on hardware remain open.
+The [inventory](hardware.md#subsystem-expansion) links the issues.
 
 ## Host checks awaiting hardware
 
@@ -108,9 +109,9 @@ SSH command after address renewal. The [inventory](hardware.md#subsystem-expansi
   Destroy those contexts before closing the primary. NPU shutdown reaps
   only jobs the device queue accepted. Exercise these paths on hardware.
 - HDMI checks for disconnect after a page flip latches. Keep both frames
-  alive until shutdown succeeds. [ISP0](camera-isp0.md) distinguishes reset
-  failure from missing parameter feedback in the host model. Prove both
-  memory paths have stopped before connecting replay to the camera owner.
+  alive until shutdown succeeds. [ISP0](camera-isp0.md) checks cold state before attaching
+  DMA and checks both memory paths for faults on completion. Prove that
+  outstanding writes and page walks drain before connecting replay to the OS.
 - NVMe rejects stale queued requests after reopen. Test with an endpoint.
   [Boot trials](boot-slots.md#try-a-candidate-on-a-working-image) run on offline images only.
   The installed loader rejects pending headers. A software reset
@@ -378,7 +379,7 @@ stops on card removal even after interrupt masking. The camera model
 retains mappings if the final write never completes. Verify both devices
 during physical DMA faults.
 
-1. **Recover SSH after Wi-Fi loss.** Use a controlled access point and
+1. **Recover SSH after external access point loss.** Use a controlled access point and
    an image with `SUNSTONE_MANAGEMENT=ssh` and an existing login. Observe
    `wifi status` and `net` over USB during loss and return. Run a fresh
    SSH command at the reacquired address. A listener can outlive the

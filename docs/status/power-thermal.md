@@ -12,7 +12,7 @@ remain open.
 | --- | --- | --- | --- |
 | PMIC provider and rail leases | Host-checked with returning board observations | `S_TWI0` owner serializes transactions and borrows rail leases until reap. Selector readbacks cover enabled `DCDC1` (3.3 V), `DCDC2` (800 mV), and `CLDO3` (1.8 V). | [PMIC](../pmic-runtime.md), [access records](../evidence/pmic-access.jsonl) |
 | Shared clocks, resets, and power domains | Host-checked with board adoption | PCK600 owner verifies and pins supplies before publishing ON across domains 0, 1, 2, 3, 4, 5, and 10. Board records cover supply snapshots and read-only adoption of domain 1. | [Power domains](../power-domains.md), [domain records](../evidence/power-domains.jsonl) |
-| Finite thermal acquisition and normal return | Board-demonstrated | Both boards return from finite acquisition. The thermal owner samples all five factory-calibrated channels every 25 ms and on alarm or critical IRQ 71. Data-ready IRQ stays disabled. | [Thermal monitoring](../thermal.md), [owner records](../evidence/thermal-owner-events.jsonl) |
+| Finite thermal acquisition and normal return | Board-demonstrated | Both boards return from finite acquisition. The thermal owner samples all five factory-calibrated channels every 25 ms. The interrupt path remains unverified. Production disables data-ready interrupts. | [Thermal monitoring](../thermal.md), [owner records](../evidence/thermal-owner-events.jsonl) |
 | One minute of mixed CPU, GPU, and NPU load | Board-demonstrated at NORMAL | All five channels stayed fresh across 481 records, with CPU-L peaking at 54.374 °C. CPU owner reported top points across application execution and boot rates at return. | [Latency record](../evidence/latency.jsonl) `1797899990885859274-de5a7821` |
 | Vulkan rendering with NPU speech inference | Board-demonstrated at NORMAL | Port 3-3 recorded 758 fresh rows in 94.654 s (peaks of CPU-B 46.9 °C, DDR 47.1 °C, NPU 49.2 °C, CPU-L 47.2 °C, and GPU 46.9 °C). All 21,600 frames and 10,800 inferences matched. | [Vulkan record](../evidence/gpu-vulkan-on-board.jsonl) `1797958268248691137-d95583cd` |
 | CPU cooling between Vulkan draw pairs | Board-demonstrated at 44 °C test trip | On port 3-3 CPU-L reached 44.082 °C, CPU domains stepped to 1196, 1404, and 910 MHz, NPU finished one matching inference under throttling, and rendering resumed after top points returned. | [Cooling record](../evidence/gpu-vulkan-on-board.jsonl) `1797967938495681619-e7e0ee5b` |
@@ -33,11 +33,18 @@ sensor loss after halt and critical trips during halt, reboot and core parking.
 When a trip interrupts halt, the supervisor waits for modeled DMA and CPU
 clock retirement before it authorizes sensor shutdown.
 
+On 3-1 the CPU cluster B code was 2265 (34.53 °C) with a test alarm at
+2433 (24.12 °C) and hysteresis at 2514. Before acknowledgement, the alarm
+and interrupt controller were enabled but neither hot nor pending was
+set. A separate data-ready enable in the same run produced no observed
+interrupt. All 195 waits ended on a timer. The board returned normally
+([record 1798331217240143058-72a3b167](../evidence/thermal-owner-events.jsonl)).
+
 ## Open work
 
 1. Qualify physical sensor accuracy and GIC INTID 71 alarm delivery.
-   First establish whether the sensor asserts its hot status while the
-   sample exceeds the programmed limit ([alarm evidence](../evidence/thermal-owner-events.jsonl)).
+   Verify the data-ready source and interrupt route independently before
+   attributing the missing notification to the temperature comparator.
    Then demonstrate bounded workload retirement and board return using a reviewed
    lower `SUNSTONE_THERMAL_TEST_CRITICAL_MC` trip. Floor transitions, thermal
    equilibrium, and production trips remain open.

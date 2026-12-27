@@ -36,6 +36,16 @@ became ready 6.088 s after a requested card boot, and slot B answered console
 commands and returned to FEL. Physical fallback from slot B to slot A remains
 open.
 
+On the same slot B, `/sunstone/boot.txt` with `disable=display` suppressed
+the display task. The console reported `boot=disabled` for display and the
+camera task still ran. Setting the locale to `en`, repeating it and clearing
+it wrote 12, 0 and 8 sectors respectively. These are host writes to the
+card. Internal flash wear is unknown. The temporary policy took nine sectors
+to create and eight to remove. A read-only remount confirmed the policy,
+locale and staging files were absent. See [storage records](../evidence/storage.jsonl)
+`1798330733568214975-ac718f70`, `1798330792298623818-92e38023` and
+`1798330818257312131-66113746`.
+
 ## Runtime architecture and ownership
 
 On a card boot, the storage worker mounts the card's FAT32 data partition over
