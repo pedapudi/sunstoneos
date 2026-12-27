@@ -43,7 +43,7 @@ extern "C" {
 #endif
 void ss_time_status(struct ss_time_status *status);
 /* Wait until the status generation differs from generation, or until CLOCK_MONOTONIC reaches until_us microseconds.
- * Returns 1 when it differs, 0 at until_us. A task that subscribes to steps waits here and compares steps. */
+ * Return 1 on change or 0 on timeout or wait failure. Compare steps to detect a clock step. */
 int ss_time_wait(uint64_t generation, uint64_t until_us);
 #ifdef __cplusplus
 }
