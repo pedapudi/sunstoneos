@@ -294,13 +294,13 @@ int ss_npu_queue_submit_until(struct ss_npu_queue *q,ss_npu_handle handle,struct
        !ss_accel_priority_valid(priority))return SS_NPU_QUEUE_INVALID;
     struct ss_npu_lane *lane=&q->lane[priority];
     const uint64_t tail=atomic_load_explicit(&lane->published,memory_order_relaxed);
+    const uint64_t released=atomic_load_explicit(&lane->released,memory_order_acquire);
     if(!lane->depth||tail==UINT64_MAX||
        (after.value?(after.queue!=q||after.priority!=priority||after.value>tail||
-                     tail-after.value>=lane->depth):after.queue!=NULL))return SS_NPU_QUEUE_INVALID;
+                     after.value<=released):after.queue!=NULL))return SS_NPU_QUEUE_INVALID;
     /* Registration can still merge two groups until the producer collects it. */
     const unsigned registration=atomic_load_explicit(&q->registration,memory_order_acquire);
-    if(registration==1||registration==2||
-       tail-atomic_load_explicit(&lane->released,memory_order_acquire)>=lane->depth)return 0;
+    if(registration==1||registration==2||tail-released>=lane->depth)return 0;
     struct ss_npu_queue_group *g=&q->group[q->handle[handle-1].group];
     if(g->device_owned&&g->priority!=priority)return SS_NPU_QUEUE_INVALID;
     if(not_after_us&&ss_now_us()>=not_after_us)return SS_NPU_QUEUE_EXPIRED;
