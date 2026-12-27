@@ -3,11 +3,9 @@
 **Status** — Implemented.
 
 The sensor and display classes keep device protocols independent of board
-wiring. The Camera Serial Interface (CSI) service implements the shared
-camera mode and borrowed-frame contract (`include/sunstone_camera.h`), and
-the USB Video Class (UVC) adapter implements that same contract in host
-checks. Native USB webcam applications use the separate `ss_usb_camera_*`
-API returning borrowed frame payload slices.
+wiring. The Camera Serial Interface (CSI) service and USB Video Class
+(UVC) adapter share camera mode and frame definitions. Applications use
+`ss_usb_camera_*` to borrow USB frames as read-only spans.
 [Camera interface](../../include/sunstone_camera.h) ·
 [USB application API](../../include/sunstone_app.h)
 

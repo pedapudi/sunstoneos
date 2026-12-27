@@ -39,7 +39,7 @@ def main():
     record={'result':'PASS','hardware_access':False,
             'cases':args.cases,
             'inputs':{path:hashlib.sha256((root/path).read_bytes()).hexdigest() for path in paths},
-            'scope':'Shared camera lifecycle and retained UVC spans; existing UVC protocol and public descriptor facts'}
+            'scope':'Camera mode conversion and borrowed spans, UVC protocol and public descriptors'}
     (out/'result.json').write_text(json.dumps(record,indent=2)+'\n')
     print(record['result']+': '+record['scope'])
 

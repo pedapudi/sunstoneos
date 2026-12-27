@@ -434,8 +434,8 @@ static int serial_prepare(unsigned i)
 static int camera_prepare(unsigned i)
 {
     struct ss_usb_camera_frame *v=&camera[i].value;size_t total=0;
-    if(!v->slices||!v->slice_count||v->slice_count>SUNSTONE_UVC_SLICES||!v->bytes)return 0;
-    for(size_t n=0;n<v->slice_count;++n){const struct ss_usb_frame_slice *slice=&v->slices[n];
+    if(!v->generation||!v->slices||!v->slice_count||v->slice_count>SUNSTONE_UVC_SLICES||!v->bytes)return 0;
+    for(size_t n=0;n<v->slice_count;++n){const struct sunstone_camera_span *slice=&v->slices[n];
         if(!slice->data||!slice->bytes||slice->bytes>v->bytes-total)return 0;
         total+=slice->bytes;
     }

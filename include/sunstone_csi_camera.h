@@ -1,8 +1,8 @@
 #ifndef SUNSTONE_CSI_CAMERA_H
 #define SUNSTONE_CSI_CAMERA_H
 /* The board's MIPI CSI-2 cameras through the OS camera service (apps/os/camera.c, docs/os-device-services.md). An
- * application opens a camera connector here and then drives it through the shared camera contract
- * (include/sunstone_camera.h), the same operations a USB camera offers: enumerate, start, next, release and stop.
+ * application opens a connector here and uses the enumerate, start, next, release and stop operations in
+ * sunstone_camera.h. USB webcams use ss_usb_camera_* in sunstone_app.h.
  *
  * The service identifies the sensor on the connector's I2C bus by chip ID at open:
  * - OV5640 (0x5640 at 7-bit address 0x3c, YUV 4:2:2): two data lanes -> combo PHY and packet port -> parser ->

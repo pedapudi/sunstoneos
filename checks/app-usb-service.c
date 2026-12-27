@@ -470,8 +470,8 @@ int main(void)
     atomic_store(&client_states[0],3);
     os_usb_service_dispatch();
     assert(camera_releases==0);
-    const struct ss_usb_frame_slice slice={(void *)bytes,3};
-    const struct ss_usb_camera_frame frame={.token=1,.sequence=2,.slices=&slice,.slice_count=1,.bytes=3};
+    const struct sunstone_camera_span slice={(void *)bytes,3};
+    const struct ss_usb_camera_frame frame={.token=1,.generation=1,.sequence=2,.slices=&slice,.slice_count=1,.bytes=3};
     struct ss_usb_camera_frame camera;
     assert(os_usb_service_frame(&frame)==1);assert(ss_usb_camera_acquire(&camera)==1);
     assert(camera.slices==&slice&&camera.slices[0].data==(void *)bytes);
