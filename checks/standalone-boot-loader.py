@@ -483,6 +483,12 @@ def main():
             cpu.mmio_map(WDT0, 0x1000, wdt_read, None, wdt_write, None)
             cpu.mmio_map(0x07050000, 0x1000, lambda u, o, sz, d: 0, None, None, None)
         cpu.mem_write(0x47000000, inherited)
+        # A previous result and the pending trial must coexist in the report.
+        # The OS reads words 24..39 before rotating fault slots (fault-capture.py).
+        previous = bytes(128)
+        if handoff and gate['handoff']:
+            previous = struct.pack('<16Q', 0x415337334f535231, *range(1, 16))
+            cpu.mem_write(0x42000000, previous)
         canaries={e['load']+e['bytes']:0xa7 for e in headers['B']['extents']}
         for address,value in canaries.items(): cpu.mem_write(address,bytes([value]))
         cpu.mem_write(0x47008000, b'\xa5' * (table['a733_stage2_stack_top'] - 0x47008000))
@@ -583,6 +589,7 @@ def main():
                       or SDC0 <= address and end <= SDC0 + 0x1000
                       or address in (SMHC0_CLK, PF_CFG0, PF_PUL0) and size == 4
                       or marks_rule.allowed(address, size)
+                      or handoff and gate['handoff'] and address == 0x42000000 and size == 8 and value == 0
                       or handoff and 0x42004000 <= address and end <= 0x42004000 + 224
                       or gate is not None and size == 4 and (WDT0 <= address < WDT0 + 0x1000 or address == GP2)
                       or any(lo <= address and end <= hi for lo, hi in allowed)):
@@ -660,6 +667,8 @@ def main():
         if handoff:
             assert entered and not card.owner and not card.dma, name
             report = bytes(cpu.mem_read(0x47008200, 512))
+            assert struct.unpack_from('<4Q', report) == (REPORT_MAGIC, 1, 512, 6)
+            assert report[192:320] == previous and not any(cpu.mem_read(0x42000000, 8)), name
             contract = struct.unpack('<28Q', cpu.mem_read(0x42004000, 224))
             order = [s for n, s in steps if n == 8]
             status, entry, selected, generation = struct.unpack_from('<4Q', report, 24)

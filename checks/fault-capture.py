@@ -50,7 +50,7 @@ STAGE2 = 0x47008200
 TCB = 0x41f80000
 EL1_STACK = 0x41f90000
 SENTINEL = 0x41fff000
-RESIDENT_RESULT_MAGIC = 0x415337334f525231
+OS_RESULT_MAGIC = 0x415337334f535231
 REGS = [UC_ARM64_REG_X0 + i for i in range(29)] + [UC_ARM64_REG_X29, UC_ARM64_REG_LR]
 
 
@@ -394,7 +394,8 @@ def rotation(image, captured):
     rows = []
     for copied in (True, False):
         uc = image.machine()
-        result = [RESIDENT_RESULT_MAGIC, 0xe90c, 7, 5, 5, 3, 100, 0, 200] + [0] * 7
+        result = [OS_RESULT_MAGIC, 0xe90c, 7, 5, 5, 3, 100, 0, 200] + [0] * 7
+        # The linked loader test checks the producer of this same 40-word prefix.
         report = [0x4153373353544732 if copied else 0, 1, 512, 6] + [0] * 20 + result
         uc.mem_write(STAGE2, struct.pack('<40Q', *report))
         slots = bytearray(1024)
@@ -496,18 +497,6 @@ def line_format(work):
     return dict(lines=lines.splitlines(), longest_bytes=longest)
 
 
-def sources():
-    """Constants shared with the stage-2 loader."""
-    loader = (ROOT / 'boot/a733/stage2/loader.c').read_text()
-    header = (ROOT / 'include/a733_fault.h').read_text()
-    magic = re.search(r'#define REPORT_MAGIC UINT64_C\((0x[0-9a-f]+)\)', loader).group(1)
-    assert f'A733_FAULT_STAGE2_MAGIC UINT64_C({magic})' in header
-    assert 'ENTERED = 6' in loader and 'A733_FAULT_STAGE2_ENTERED 6u' in header
-    assert re.search(r'struct \{ uint64_t header, generation, load, extent; \} slot\[2\];\s+uint64_t reserved1\[40\];',
-                     loader), 'stage-2 report layout changed'
-    return dict(stage2_magic=magic)
-
-
 def baseline_path(image):
     """EL3 report from entry to publication for a deliberate exit."""
     uc = image.machine()
@@ -547,7 +536,7 @@ def main():
         max_entry_to_publication=max(r['entry_to_publication'] for r in rows if r['entry_to_publication']),
         cases=rows, synchronous_entry=synchronous_entry(image), irq_entry=irq_entry(image), name_bounds=name_bounds(image),
         rotation=rotation(image, captured), privileged_exit=privileged_exit(image),
-        supervisor=supervisor(image, baseline), line=None, sources=sources(),
+        supervisor=supervisor(image, baseline), line=None,
         sizes={n: image.sizes.get(n) for n in ('a733_fault_capture', 'a733_fault_boot', 'a733_fault_previous',
                                               'a733_fault_pending', 'board_resident_renew')},
         limit='Modeled system registers, memory and SMC entry; no cache, timing or board behavior.')
