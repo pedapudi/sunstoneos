@@ -98,7 +98,11 @@ static int install(struct os_iommu_space *s, uint16_t masters, const struct a733
 
 int os_iommu_space_attach(struct os_iommu_space *s, uint16_t masters, const struct a733_iommu_span *spans, unsigned count)
 {
-    return install(s, masters, spans, count, 1);
+    if(s->owner.state == A733_IOMMU_OWNER_FAULT) return -1;
+    const int result = install(s, masters, spans, count, 1);
+    /* A later attach can fault after publishing leaves to a live directory
+     * but before touching the new masters or setting their attached bits. */
+    return s->owner.state == A733_IOMMU_OWNER_FAULT ? OS_IOMMU_ATTACH_RETAINED : result;
 }
 
 int os_iommu_space_map(struct os_iommu_space *s, uint16_t masters, const struct a733_iommu_span *spans, unsigned count)
@@ -115,9 +119,9 @@ int os_iommu_space_detach(struct os_iommu_space *s, uint16_t masters, int requir
         const int result = a733_iommu_owner_detach(&s->owner, masters, require_clean);
         if(result != 1) return result;
     }
-    /* An incomplete update can leave entries even for a master whose attach failed. A fault retires
-     * the address space for this IOMMU lifetime, including ranges left linked after partial detach. */
-    if(s->owner.state == A733_IOMMU_OWNER_FAULT && (s->owner.directory || s->owner.clock_held)) return 1;
+    /* Even after bypass, peers can still walk a failed update. Keep the
+     * ranges and their backing until the last detach retires the tables. */
+    if(s->owner.state == A733_IOMMU_OWNER_FAULT && (s->owner.directory || s->owner.clock_held)) return -1;
     struct os_iommu_iova **slot = &s->ranges;
     while(*slot) {
         struct os_iommu_iova *r = *slot;

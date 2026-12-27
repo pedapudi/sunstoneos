@@ -12,15 +12,15 @@
  * Attach or map publishes a whole-page prefix at the reserved address. */
 int os_iommu_iova(uint64_t bytes, uint64_t align, uint64_t *iova, struct os_iommu_iova *,
                   uint16_t masters, uint64_t guard);
-/* An attach can fail after recording ownership. Its caller must drain and
- * detach those masters before releasing the backing pages. */
-enum { OS_IOMMU_ATTACH_RETAINED = -2 };
+/* OS_IOMMU_ATTACH_RETAINED means the shared tables or hardware may have
+ * changed. Keep the backing pages until drain and successful detach. */
 int os_iommu_attach(uint16_t masters, const struct a733_iommu_span *, unsigned count);
 int os_iommu_map(const struct a733_iommu_span *, unsigned count, uint16_t masters);
 /* Retire a drained mapping while keeping its address reserved for new backing pages. */
 int os_iommu_unmap(struct os_iommu_iova *);
 /* Cancel an unpublished reservation, or unmap and release a published one once its masters have drained. */
 int os_iommu_release(struct os_iommu_iova *);
+/* Keep the backing pages on failure. A peer may still use the directory. */
 int os_iommu_detach(uint16_t masters);
 /* Detach one drained master only if the detach scan is clean. Returns 1 on success, 0 with the recorded
  * fault and mappings still attached, or -1 on error. Keep the backing unless the call succeeds. */

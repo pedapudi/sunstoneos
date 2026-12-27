@@ -286,9 +286,34 @@ static void space_churn(void)
     CHECK(os_iommu_space_reserve(&space, page, page, &unused, &pending, g2d_master, 0) == -1);
     stuck_offset = UINT32_MAX;
     CHECK(os_iommu_space_detach(&space, g2d_master, 1) == -1 && (space.owner.attached & g2d_master));
-    CHECK(os_iommu_space_detach(&space, g2d_master, 0) == 1 && region.masters == g2d_master);
+    CHECK(os_iommu_space_detach(&space, g2d_master, 0) == -1 && region.masters == g2d_master);
     CHECK(walks(6, &decode, 1));
     CHECK(os_iommu_space_detach(&space, decoder_masters, 0) == 1 && !clock_held && releases == allocations);
+}
+
+/* G2D can walk the new leaf before either camera master leaves bypass. */
+static void partial_camera_attach(void)
+{
+    struct os_iommu_space space = {0};
+    const uint16_t cameras = (1u << 1) | (1u << 2), g2d = 1u << 10;
+    struct os_iommu_iova peer = {0}, frames = {0};
+    struct a733_iommu_span command = {0, 0x54000000, 4096, A733_IOMMU_READ};
+    struct a733_iommu_span output = {0, 0x53000000, 4096, A733_IOMMU_WRITE};
+    arena_used = traced = 0;
+    memset(regs, 0, sizeof(regs));
+    regs[0x604 / 4] = regs[0x804 / 4] = 1;
+    CHECK(a733_iommu_owner_init(&space.owner, &ops, NULL) == 1);
+    CHECK(os_iommu_space_reserve(&space, 4096, 4096, &command.iova, &peer, g2d, 0) == 1);
+    CHECK(os_iommu_space_attach(&space, g2d, &command, 1) == 1);
+    CHECK(os_iommu_space_reserve(&space, 4096, 4096, &output.iova, &frames, cameras, 4096) == 1);
+    stuck_offset = 0x1006c; stuck_value = 1; /* Page-walk cache invalidation fails to clear. */
+    CHECK(os_iommu_space_attach(&space, cameras, &output, 1) == OS_IOMMU_ATTACH_RETAINED);
+    stuck_offset = UINT32_MAX;
+    CHECK(space.owner.attached == g2d && !wrote(0x604, 0) && !wrote(0x804, 0) && walks(10, &output, 1));
+    CHECK(os_iommu_space_release(&space, &frames) == -1);
+    CHECK(os_iommu_space_detach(&space, cameras, 0) == -1 && frames.masters == cameras);
+    CHECK(os_iommu_space_detach(&space, g2d, 0) == 1 && !clock_held && releases == allocations);
+    CHECK(os_iommu_space_detach(&space, cameras, 0) == 1 && !space.ranges);
 }
 
 /* A fault can arrive after a clean scan. The detach scan or another master scanning the shared bank
@@ -542,6 +567,7 @@ int main(void)
         CHECK(a733_iommu_owner_detach(&q, 1u << 10, 0) == 1 && !clock_held && releases == allocations);
     }
 
+    if(!failures) partial_camera_attach();
     if(!failures) camera_detach(0);
     if(!failures) camera_detach(1);
     if(!failures) space_churn();

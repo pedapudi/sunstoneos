@@ -1037,7 +1037,7 @@ static int do_close(void)
             return fail(VE_STEP_CLOSE_DETACH,1);}
         ve.attached=0;
     }
-    /* A faulted IOMMU can keep reservations linked even after detach. */
+    /* Keep the work buffers while any encoder range still refers to them. */
     if(has_ranges())return fail(VE_STEP_CLOSE_DETACH,2);
     for(unsigned i=0;ve.work&&i<VE_WORK_SLOTS;++i){
         struct ve_slot *f=&ve.work[i];

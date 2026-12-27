@@ -639,8 +639,7 @@ static int do_close(void)
             return fail(VD_STEP_CLOSE_DETACH,1);}
         vd.attached=0;
     }
-    /* A faulted IOMMU can retain ranges even after a successful detach.
-     * Only allow reopen once all reservations are gone. */
+    /* Reopen requires every decoder reservation to have retired. */
     if(has_ranges())return fail(VD_STEP_CLOSE_DETACH,3);
     RECORD(vd.info.fault_closed=faulted;
         if(!read_words(vd.info.closed)){copy_record();return fail(VD_STEP_CLOSED_WORDS,0);}

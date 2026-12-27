@@ -21,6 +21,7 @@ struct os_iommu_space {
 };
 
 /* Serialized by the OS IOMMU mutex. The host register and table-walk model drives the same operations. */
+enum { OS_IOMMU_ATTACH_RETAINED = -2 };
 int os_iommu_space_reserve(struct os_iommu_space *, uint64_t bytes, uint64_t align, uint64_t *iova,
                            struct os_iommu_iova *, uint16_t masters, uint64_t guard);
 int os_iommu_space_unmap(struct os_iommu_space *, struct os_iommu_iova *);

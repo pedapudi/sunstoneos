@@ -126,9 +126,7 @@ int os_iommu_iova(uint64_t bytes, uint64_t align, uint64_t *iova, struct os_iomm
 int os_iommu_attach(uint16_t masters, const struct a733_iommu_span *s, unsigned count)
 {
     if(!enter()) return -1;
-    const uint16_t prior = iommu.space.owner.attached;
-    int r = os_iommu_space_attach(&iommu.space, masters, s, count);
-    if(r < 0 && (iommu.space.owner.attached & masters & ~prior)) r = OS_IOMMU_ATTACH_RETAINED;
+    const int r = os_iommu_space_attach(&iommu.space, masters, s, count);
     leave();
     return r;
 }
