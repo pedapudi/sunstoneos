@@ -26,7 +26,7 @@ CHECK_INPUTS = ['apps/os/application.c', 'runtime/deadline.c', 'drivers/gpu/gpu_
 APP = '/apps/os/application.c'
 TYPES = {'ss_application', 'pvr_compute_fast_entry',
          'pvr_gpu_service', 'pvr_gpu_service_config', 'pvr_compute_queue', 'pvr_compute_fast', 'fast_call',
-         'pvr_mips_buffer', 'pvr_fw_buffer', 'pvr_compute_queue_client', 'gpu_peer'}
+         'pvr_mips_buffer', 'pvr_fw_buffer', 'pvr_compute_queue_client', 'gpu_peer', 'ss_gpu_share_set', 'ss_gpu_share'}
 
 
 @lru_cache(maxsize=None)
@@ -67,7 +67,11 @@ def run(path, case, ready_index=None, completion_index=None, own=False):
         put(image.address('gpu_peers', APP), peer_state)
         put(image.address('gpu_peer_count', APP), 1, 4)
         put(field(peer_state, 'gpu_peer', 'task'), peer)
-        put(field(peer_state, 'gpu_peer', 'declaration'), image.address('ss_gpu_share'))
+        shares = image.address('ss_gpu_shares')
+        assert get(field(shares, 'ss_gpu_share_set', 'count'), 4) == 1
+        declaration = get(field(shares, 'ss_gpu_share_set', 'peers'))
+        assert get(field(declaration, 'ss_gpu_share', 'main')) == image.address('gpu_queue_peer_main')
+        put(field(peer_state, 'gpu_peer', 'declaration'), declaration)
         put(field(queue, 'pvr_compute_queue', 'clients'), submitters)
         put(field(queue, 'pvr_compute_queue', 'client_count'), 2, 4)
     else:

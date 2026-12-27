@@ -224,7 +224,7 @@ class Image:
         self.sites = resolved
         self.stop = set(create)
         self.register = {a for name in REGISTER for a in self.byname.get(name, ())}
-        self.peer_entries = self.gpu_peer_entries()
+        self.peer_entries = self.gpu_peer_entries(objects)
         # The OS calls these entries through the immutable linked application declarations.
         main = struct.unpack('<3Q', self.read(self.symbols['ss_application']['st_value'], 24))[2]
         for entry in self.byname.get('main_entry', ()):
@@ -309,18 +309,16 @@ class Image:
             rows.append((text[:text.index(0)].decode(), start))
         return rows
 
-    def gpu_peer_entries(self):
-        """The main callbacks in the image's ss_gpu_shares or ss_gpu_share declaration."""
+    def gpu_peer_entries(self, objects):
+        """Read every declared peer callback from the linked record array."""
         share = self.symbols.get('ss_gpu_shares')
-        if share and share['st_value']:
-            records, count = struct.unpack('<QI', self.read(share['st_value'], 12))
-        else:
-            share = self.symbols.get('ss_gpu_share')
-            records = share['st_value'] if share else 0
-            count = int(bool(records))
-        if not count:
+        if not share or not share['st_value']:
             return []
+        header = struct.Struct('<QI4x')  # struct ss_gpu_share_set
+        assert share['st_size'] == header.size, 'invalid GPU peer set size'
+        records, count = header.unpack(self.read(share['st_value'], header.size))
         layout = struct.Struct('<QIIQQ')  # struct ss_gpu_share, include/sunstone_app.h
+        assert count and count * layout.size <= objects.get(records, 0), 'invalid GPU peer array or count'
         raw = self.read(records, count * layout.size)
         assert len(raw) == count * layout.size, 'GPU peer declarations span more than linked application data'
         return [row[3] for row in layout.iter_unpack(raw)]

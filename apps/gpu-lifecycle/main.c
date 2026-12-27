@@ -24,7 +24,10 @@
 /* The fixed peer application is linked only into the sharing image. */
 #if GPU_LIFECYCLE_PEER
 #include "peer.h"
-GPU_QUEUE_PEER_COMPOSITION(gpu_queue_program);
+static const struct ss_gpu_share peer = {
+    "gpu-queue-peer", 2u, 65536u, gpu_queue_peer_main, &gpu_queue_program
+};
+const struct ss_gpu_share_set ss_gpu_shares = { &peer, 1 };
 #endif
 
 void gpu_lifecycle_main(void);

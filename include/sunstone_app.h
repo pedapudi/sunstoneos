@@ -73,9 +73,8 @@ struct ss_gpu_share_set {
     const struct ss_gpu_share *peers;
     unsigned count;
 };
+/* Omit when there are no peers. Otherwise supply one record per task. */
 extern const struct ss_gpu_share_set ss_gpu_shares;
-/* A single peer can still be declared with the original symbol. */
-extern const struct ss_gpu_share ss_gpu_share;
 
 /* Trusted application tasks call the OS directly at EL1 in the kernel address space. */
 /* ss_main_core reports the main task's placement, or SS_MAIN_CORE_ANY for a multi-core mask.

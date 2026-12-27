@@ -345,10 +345,13 @@ application name and linked services.
 
 ## Trusted GPU peers share the application's GPU context
 
-An application can declare additional GPU submitter tasks through
-`ss_gpu_shares` (or a single peer via `ss_gpu_share`), naming each peer's
-task name, priority, stack size, entry `void (*)(void)`, and shared compute
-program. The OS places each peer on its own core outside main's affinity
+To add GPU submitter tasks, define `ss_gpu_shares` with a pointer to
+the peer records and their count. Omit the declaration for zero peers.
+Each record supplies a task name, priority, stack size, entry
+`void (*)(void)` and shared compute program. See the
+[one-peer example](../../apps/gpu-lifecycle/main.c).
+
+The OS places each peer on its own core outside main's affinity
 and any real-time core reservation, preferring application A55 cores, then
 A76 cores, then service or dedicated cores for an A55-only main task. A
 peer can therefore receive an A76 core even when `ss_worker_cores()` returns
