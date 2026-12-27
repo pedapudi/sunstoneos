@@ -107,7 +107,7 @@ PROSE_CHECKS = {
 }
 # Only measured wall time or a short real process deadline needs the host timing lock.
 # A hang backstop on an instruction-counted model does not.
-SERIAL_CHECKS = frozenset({'cpu-pmu-smp.py', 'gpu-conformance.py', 'board-runner.py', 'latency-npu.py'})
+SERIAL_CHECKS = frozenset({'gpu-conformance.py', 'board-runner.py', 'latency-npu.py'})
 # Top-level ~/.cache/sunstoneos area named by a path literal or by a CACHE/cache variable.
 CACHE_AREA = re.compile(r"""(?:\.cache/sunstoneos['"]?\s*/\s*['"]?|\b(?i:cache)\s*/\s*['"])([a-z][a-z0-9-]*)""")
 SIBLING = re.compile(r"""with_name\(\s*['"]([\w.-]+\.py)['"]|['"]checks/([\w.-]+\.py)['"]""")

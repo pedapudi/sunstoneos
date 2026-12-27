@@ -217,9 +217,10 @@ def case_timing_lock(home):
     spec.loader.exec_module(index)
     serial = index.SERIAL_CHECKS
     assert gate_slots.is_timing_step('check-soak8', None, serial)
-    for script in ('cpu-pmu-smp.py', 'latency-npu.py', 'gpu-conformance.py', 'board-runner.py'):
+    for script in ('latency-npu.py', 'gpu-conformance.py', 'board-runner.py'):
         assert gate_slots.is_timing_step('indexed-' + Path(script).stem, script, serial), script
-    for script in ('scheduler-control-linked.py', 'smp-ticket-lock.py', 'tick-footprint-budget.py', 'land.py', 'submit-wait.py'):
+    for script in ('cpu-pmu-smp.py', 'scheduler-control-linked.py', 'smp-ticket-lock.py', 'tick-footprint-budget.py',
+                   'land.py', 'submit-wait.py'):
         assert not gate_slots.is_timing_step('image-' + Path(script).stem, script, serial), script
 
 
