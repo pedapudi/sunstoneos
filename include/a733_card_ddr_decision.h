@@ -85,6 +85,15 @@
 
 #define A733_STAGE2_REPORT_MAGIC   UINT64_C(0x4153373353544732) /* "AS73STG2" */
 
+/* A retained report belongs to this boot only if stage 2 entered the
+ * admitted generation at this watchdog restart tick. */
+static inline int a733_stage2_entered(const volatile uint64_t *report, uint64_t generation, uint64_t epoch)
+{
+    return report[0] == A733_STAGE2_REPORT_MAGIC && report[1] == 1 && report[2] == 512 &&
+           report[3] == A733_STAGE2_STATUS_ENTERED && report[5] < 2 &&
+           report[6] == generation && report[14] == epoch;
+}
+
 #define A733_CARD_DDR_STEP_COUNT 7u
 #define A733_CARD_DDR_STEP_NAMES \
     "none", "policy_gate", "selector", "sd0_state", "capacity", "helper_crc", "record_select"

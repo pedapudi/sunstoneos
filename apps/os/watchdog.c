@@ -35,9 +35,14 @@ static int mappings(void)
                                i<6?&writable:&readable))return 0;
     return 1;
 }
-/* GP2 holds the policy word for the next WDT0 reset (os_watchdog_policy): zero (the card gate's warm path, FEL) or the
- * running value (the card again); never the vendor FEL request or a boot-once value while renewal runs. */
-static uint32_t policy;
+/* Before the first policy change a trial still has its one reset to
+ * the previous default. A thermal stop can precede the first reload. */
+static uint32_t policy=UINT32_MAX;
+static uint32_t current_policy(void)
+{
+    if(policy==UINT32_MAX)policy=os_boot()->trial.attempt?A733_CARD_FEL_BOOT_ONCE:0;
+    return policy;
+}
 /* S_WDG is armed at the first renewal of each epoch (backstop_arm()); later renewals restart it. */
 static int backstop;
 /* Armed in either mode, reset output, no ROM redirect, and GP2 holding the policy word this unit last wrote. */
@@ -48,7 +53,7 @@ static int armed(void)
     return (mode==0x41||mode==0xb1)&&configuration==1&&
         (a733_mmio_read32_dsb_sy_both(0x02050018)&0xffff)==2&&
         !a733_mmio_read32_dsb_sy_both(0x070501c0)&&!a733_mmio_read32_dsb_sy_both(0x070501c4)&&
-        !a733_mmio_read32_dsb_sy_both(0x070501d4)&&a733_mmio_read32_dsb_sy_both(GP2)==policy;
+        !a733_mmio_read32_dsb_sy_both(0x070501d4)&&a733_mmio_read32_dsb_sy_both(GP2)==current_policy();
 }
 /* S_WDG armed for a whole-system reset in its 16 s mode, counted on the RTC 32 kHz clock. */
 static int backstop_armed(void)
@@ -116,7 +121,7 @@ int os_watchdog_policy(void *supervisor,int running)
         }
     }
 #endif
-    if(word==policy)return 1;
+    if(word==current_policy())return 1;
     uint64_t now;
     if(!a733_maintenance_hw_task(supervisor)||!mappings()||
        a733_counter_clock_now(&providers.shared.counter,&now)!=1||

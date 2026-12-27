@@ -6,6 +6,9 @@
  * or a volume range that the image itself occupies. */
 #include "os-boot.h"
 #include "a733_board_application.h"
+#include "a733_card_ddr_decision.h"
+#include "a733_card_fel_gate.h"
+#include "a733_card_layout.h"
 #include "a733_admission_refusal.h"
 #include "a733_cpu_coherence.h"
 #include "boot.h"
@@ -67,13 +70,19 @@ unsigned a733_smp_contract_refusal(const struct a733_smp_contract *c,uint64_t no
     if(c->startup_deadline!=c->armed_at+A733_SMP_COUNTER_HZ||now>=c->startup_deadline)
         return A733_REFUSAL(A733_REFUSAL_TIMING,A733_TIMING_STARTUP);
     if(c->expires_at!=c->armed_at+window)return A733_REFUSAL(A733_REFUSAL_TIMING,A733_TIMING_EXPIRY);
+    /* A pending slot gets one reset to the previous default even if it
+     * never reaches its first renewal. No bench boot gets that policy. */
+    const int trial=card&&c->fel_flag==A733_CARD_FEL_BOOT_ONCE;
     if(c->watchdog_mode!=(card?0xb1u:0x41u)||c->watchdog_configuration!=1||c->watchdog_output!=2||
-       c->fel_flag||c->redirect_flag||c->redirect_entry||c->alternate_flag)
+       (c->fel_flag&&!trial)||c->redirect_flag||c->redirect_entry||c->alternate_flag)
         return A733_REFUSAL(A733_REFUSAL_TIMING,A733_TIMING_WATCHDOG_FIELDS);
     /* The volume: the card's FAT32 partition from the card, and from the bench the image the runner placed in DRAM. */
     if(card?(c->volume_base||c->volume_bytes):!volume_placed(c->volume_base,c->volume_bytes))
         return A733_REFUSAL(A733_REFUSAL_CONTRACT_FIELD,0);
-    if(card&&(c->reserved[3]||c->reserved[4]||c->reserved[5]))return A733_REFUSAL(A733_REFUSAL_CONTRACT_FIELD,0);
+    if(trial){
+        if(c->epoch!=c->armed_at||!c->reserved[3]||c->reserved[4]>1||c->reserved[5]!=~c->reserved[3])
+            return A733_REFUSAL(A733_REFUSAL_CONTRACT_FIELD,A733_FIELD_IDENTITY);
+    }else if(card&&(c->reserved[3]||c->reserved[4]||c->reserved[5]))return A733_REFUSAL(A733_REFUSAL_CONTRACT_FIELD,0);
     return 0;
 }
 /* What the last admission check decided, for the stop that follows it (a733_smp_refusal_detail). The monitor
@@ -123,6 +132,23 @@ int os_boot_prepare(const struct a733_smp_contract *c)
     const int valid_proof=c->boot_source==A733_BOOT_SOURCE_BENCH&&proof->sectors&&
         (id[0]|id[1]|id[2]|id[3])&&(id[0]&id[1]&id[2]&id[3])!=UINT32_MAX;
     r->bench_sd_write=valid_proof?*proof:(struct a733_bench_sd_write){0};
+    r->slot=r->card_sectors=0;
+    r->trial=(struct a733_card_trial){0};
+    if(c->boot_source==A733_BOOT_SOURCE_CARD){
+        const volatile uint64_t *report=(const void *)(uintptr_t)A733_STAGE2_REPORT_ADDR;
+        const volatile struct a733_card_trial *trial=(const void *)(uintptr_t)(A733_STAGE2_REPORT_ADDR+A733_STAGE2_TRIAL_OFFSET);
+        if(a733_stage2_entered(report,c->generation,c->epoch)&&c->epoch==c->armed_at&&
+           trial->attempt==c->reserved[3]&&trial->unit<=A733_CARD_WIDE_UNIT&&a733_card_header(trial->unit,report[5])){
+            r->slot=report[5];
+            r->card_sectors=report[7];
+            r->trial=*trial;
+        }
+        if(c->fel_flag){
+            const uint64_t gate=A733_CARD_FEL_STAGE<<16|A733_CARD_FEL_RECORD_COLD|
+                (c->reserved[4]?A733_CARD_FEL_RECORD_TRIAL_B:A733_CARD_FEL_RECORD_TRIAL_A);
+            if(!r->trial.attempt||r->slot!=c->reserved[4]||(report[46]&~UINT64_C(0xff))!=gate)return 0;
+        }
+    }
 #ifdef __aarch64__
     __asm__ volatile("dsb sy":::"memory");
 #endif

@@ -146,7 +146,7 @@ def one_image(path):
                     'watchdog_mode': 0xb1 if source == 'card' else 0x41,
                     'volume_base': 0 if source == 'card' else VOLUME[0],
                     'volume_bytes': 0 if source == 'card' else VOLUME[1], 'ready': 1,
-                    'bench_sd_write': (0, 0, 0, 0, 0)}
+                    'bench_sd_write': (0, 0, 0, 0, 0), 'slot': 0, 'card_sectors': 0, 'trial': 0}
         assert boot == expected, (source, boot)
         assert a.m.call('os_boot_prepare', CONTRACT) == 0, (source, 'a second prepare')
         cases[f'{source}-admitted-and-recorded'] = True
@@ -166,6 +166,29 @@ def one_image(path):
     timing = lambda sub: refusal('A733_REFUSAL_TIMING', sub)
     field = refusal('A733_REFUSAL_CONTRACT_FIELD')
     identity = refusal('A733_REFUSAL_CONTRACT_FIELD', 'A733_FIELD_IDENTITY')
+    # Only a trial binds the boot-once policy to a particular pending
+    # header. A report left by an earlier attempt must not admit it.
+    once = 0xb0070c02
+    attempt = 0x0123456789abcdef
+    for reported in (attempt, attempt - 1):
+        a = Admission(image)
+        trial = struct.pack('<QQ4I64s', reported, 16384, 1, 2, 3, 4, bytes(range(64)))
+        report = bytearray(512)
+        struct.pack_into('<8Q', report, 0, 0x4153373353544732, 1, 512, 6, 0, 1, 22, 200000)
+        struct.pack_into('<Q', report, 14 * 8, ARMED)
+        struct.pack_into('<Q', report, 46 * 8, 0x0c028541)
+        report[400:400 + len(trial)] = trial
+        a.m.uc.mem_write(0x47008200, bytes(report))
+        contract = a.contract('card', epoch=ARMED, fel_flag=once,
+                              bench_sd_write=(attempt & 0xffffffff, attempt >> 32, 1, 0, NO_DEADLINE ^ attempt))
+        assert a.admit(contract) == 0
+        assert a.m.call('os_boot_prepare', CONTRACT) == (reported == attempt)
+        if reported == attempt:
+            a.m.uc.mem_write(0x47008200, bytes(512))
+            assert a.boot()['slot'] == 1 and a.boot()['card_sectors'] == 200000
+            start = image.record[0] + image.layouts['os_boot']['trial']
+            assert a.m.uc.mem_read(start, len(trial)) == trial
+    cases['trial-binds-the-current-attempt'] = True
     app_start = image.address('__app_image_start')
     refused = [
         ('magic', 'bench', {'magic': CONTRACT_MAGIC ^ 1}, NOW, magic('A733_MAGIC_MAGIC')),
@@ -188,6 +211,8 @@ def one_image(path):
         ('configuration', 'bench', {'watchdog_configuration': 0}, NOW, timing('A733_TIMING_WATCHDOG_FIELDS')),
         ('output', 'bench', {'watchdog_output': 1}, NOW, timing('A733_TIMING_WATCHDOG_FIELDS')),
         ('fel-flag', 'card', {'fel_flag': 0x5aa5a55a}, NOW, timing('A733_TIMING_WATCHDOG_FIELDS')),
+        ('trial-missing-attempt', 'card', {'epoch': ARMED, 'fel_flag': once}, NOW, identity),
+        ('trial-on-bench', 'bench', {'fel_flag': once}, NOW, timing('A733_TIMING_WATCHDOG_FIELDS')),
         ('redirect', 'bench', {'redirect_flag': 1}, NOW, timing('A733_TIMING_WATCHDOG_FIELDS')),
         ('volume-below-floor', 'bench', {'volume_base': 0x46000000}, NOW, field),
         ('volume-unaligned', 'bench', {'volume_base': VOLUME[0] + 0x1000}, NOW, field),

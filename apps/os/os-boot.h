@@ -1,6 +1,6 @@
 #ifndef SUNSTONE_OS_BOOT_H
 #define SUNSTONE_OS_BOOT_H
-#define OS_BOOT_RECORD_BYTES 88
+#define OS_BOOT_RECORD_BYTES 200
 #ifndef __ASSEMBLER__
 /* The boot record: the words of the admitted contract that the OS reads after EL3 (apps/os/admission.c). EL3 writes it
  * once, into the image's read-only data block, and flushes it; EL1 can read it and cannot write it.
@@ -12,13 +12,18 @@
  *   from the card's gate; 0x41, 4 s, from the runner). The OS never re-arms WDT0 (docs/designs/card-boot.md, rule 2), so
  *   the supervisor's first renewal is due before armed_at plus that interval.
  * - volume_base, volume_bytes: the bench boot's FAT32 image in DRAM; zero from the card.
- * - bench_sd_write: the runner's approved CID and capacity, or zero when no BENCH write was approved. */
+ * - bench_sd_write: the runner's approved CID and capacity, or zero when no BENCH write was approved.
+ * - slot, card_sectors, trial: stage 2's card identity and verified slot headers.
+ *   A zero unit disables trial requests. A zero attempt disables confirmation. */
 #include <stdint.h>
 #include "boot.h"
+#include "a733_card_trial.h"
 struct os_boot {
     uint64_t boot_source, epoch, generation, armed_at, watchdog_mode, volume_base, volume_bytes;
     uint64_t ready;
     struct a733_bench_sd_write bench_sd_write;
+    uint64_t slot, card_sectors;
+    struct a733_card_trial trial;
 };
 _Static_assert(sizeof(struct os_boot) == OS_BOOT_RECORD_BYTES, "boot record flush size");
 /* The record. EL3 admission writes every word before any EL1 code runs, so nothing here reads it earlier. The loaders write
