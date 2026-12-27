@@ -58,7 +58,7 @@
 #define CFLR(n) (PWM0+0x118+0x40u*(n))
 #define BIT(n) (UINT32_C(1)<<(n))
 
-enum phase { CLOSED, OPENING, GPIO_OPEN, PWM_OPEN, FAULT };
+enum phase { CLOSED, OPENING, GPIO_OPEN, PWM_OPEN, FAULT, PWM_DISABLED };
 enum op { OP_OPEN_GPIO, OP_OPEN_PWM, OP_CLOSE, OP_READ, OP_WRITE, OP_PULL, OP_PWM_SET, OP_PWM_INFO, OP_PWM_CAPTURE, OP_WATCH, OP_COUNT, OP_INFO };
 enum fault_step { F_NONE, F_MEMORY=1, F_PINS, F_CLOCK, F_GATE, F_CONTROLLER, F_PWM, F_GIC, F_CLOSE_PINS, F_CLOSE_CLOCK, F_CLOSE_GATE,
                   F_CLOSE_PWM, F_IRQ, F_PULL, F_OUTPUT };
@@ -358,14 +358,21 @@ static int period_ready(unsigned n)
     for(unsigned t=0;t<100;++t){if(!(rd(PCR(n))&BIT(11)))return 1;delay_us(5);}
     return 0;
 }
+static void pwm_controller_close(struct slot *s,int gate)
+{
+    if(atomic_load_explicit(&pwm_users,memory_order_acquire))return;
+    if(gate&&!os_owner_update(BGR,BGR_ON,0)){fail(s,F_CLOSE_GATE,0);return;}
+    if(!os_owner_clock_release(&pwm_clock))fail(s,F_CLOSE_CLOCK,0);
+}
 static int pwm_controller_open(struct slot *s)
 {
     if(atomic_load_explicit(&pwm_users,memory_order_acquire))return 1;
-    if(!os_owner_clock(OWNER_BASE,A733_CLOCK_FABRIC|A733_CLOCK_REF|A733_CLOCK_OSC,A733_CLOCK_PWM0,&pwm_clock)){
-        note(s,F_CLOCK,0);atomic_store_explicit(&s->phase,CLOSED,memory_order_release);return 0;}
+    /* A queued open must not replace a lease retained after failed cleanup. */
+    if(pwm_clock.id||!os_owner_clock(OWNER_BASE,A733_CLOCK_FABRIC|A733_CLOCK_REF|A733_CLOCK_OSC,A733_CLOCK_PWM0,&pwm_clock)){
+        note(s,F_CLOCK,0);return 0;}
     /* The controller must be unused: gate and reset closed, and every control register at its reset value. */
     const uint32_t found=rd(BGR);
-    if(found&BGR_ON){note(s,F_GATE,found);goto release;}
+    if(found&BGR_ON){note(s,F_GATE,found);pwm_controller_close(s,0);return 0;}
     if(!os_owner_update(BGR,BGR_GATE,BGR_GATE)){note(s,F_GATE,1);goto off;}
     delay_us(10);
     if(!os_owner_update(BGR,BGR_RESET,BGR_RESET)){note(s,F_GATE,2);goto off;}
@@ -374,36 +381,32 @@ static int pwm_controller_open(struct slot *s)
         note(s,F_CONTROLLER,rd(PER)|rd(PCGR)<<8);goto off;}
     return 1;
 off:
-    (void)os_owner_update(BGR,BGR_ON,0);
-release:
-    (void)os_owner_clock_release(&pwm_clock);
-    atomic_store_explicit(&s->phase,CLOSED,memory_order_release);
+    pwm_controller_close(s,1);
     return 0;
 }
-static void pwm_controller_close(struct slot *s)
+static int pwm_program(struct slot *s,int running,uint32_t prescale,uint32_t period,uint32_t active)
 {
-    if(atomic_load_explicit(&pwm_users,memory_order_acquire))return;
-    if(!os_owner_update(BGR,BGR_ON,0)){fail(s,F_CLOSE_GATE,0);return;}
-    if(!os_owner_clock_release(&pwm_clock)){fail(s,F_CLOSE_CLOCK,0);return;}
-}
-static int pwm_program(struct slot *s,unsigned ch,int running)
-{
-    uint32_t pcr=(s->pwm.flags&SS_PWM_ACTIVE_HIGH?BIT(8):0)|(s->prescale-1u);
+    const unsigned ch=s->pin->pwm_channel;
+    const uint32_t pcr=(s->pwm.flags&SS_PWM_ACTIVE_HIGH?BIT(8):0)|(prescale-1u);
+    const uint32_t ppr=((period-1u)<<16)|active;
     if(!period_ready(ch))return 0;
     wr(PCR(ch),pcr);
     if(!running)wr(PCGR,rd(PCGR)|BIT(ch));      /* the period registers are written once the channel's clock gate is open */
     if(!period_ready(ch))return 0;
-    wr(PPR(ch),((s->period_ticks-1u)<<16)|s->active_ticks);
-    return (rd(PCR(ch))&~BIT(11))==pcr&&rd(PPR(ch))==(((s->period_ticks-1u)<<16)|s->active_ticks);
+    wr(PPR(ch),ppr);
+    if((rd(PCR(ch))&~BIT(11))!=pcr||rd(PPR(ch))!=ppr)return 0;
+    s->prescale=prescale;s->period_ticks=period;s->active_ticks=active;
+    return 1;
 }
 static void open_pwm(struct slot *s,size_t index,const struct ss_pwm_config *c)
 {
+    uint32_t k,period,active;
+    if(!plan(c->period_ns,c->duty_ns,&k,&period,&active))return;
     atomic_store_explicit(&s->phase,OPENING,memory_order_release);
     const unsigned ch=s->pin->pwm_channel;
     s->pwm=*c;
-    if(!plan(c->period_ns,c->duty_ns,&s->prescale,&s->period_ticks,&s->active_ticks)){atomic_store_explicit(&s->phase,CLOSED,memory_order_release);return;}
-    if(!pwm_controller_open(s))return;
-    if(!pwm_program(s,ch,0)){note(s,F_PWM,1);goto unwind;}
+    if(!pwm_controller_open(s))goto done;
+    if(!pwm_program(s,0,k,period,active)){note(s,F_PWM,1);goto unwind;}
     /* The pad takes the PWM function with the channel still disabled, then the channel starts. */
     if(!acquire_pin(s,index,s->pin->pwm_function,0,1,0,0))goto unwind;
     atomic_fetch_add_explicit(&pwm_users,1,memory_order_acq_rel);
@@ -418,7 +421,8 @@ static void open_pwm(struct slot *s,size_t index,const struct ss_pwm_config *c)
     return;
 unwind:
     wr(PCGR,rd(PCGR)&~BIT(ch));
-    pwm_controller_close(s);
+    pwm_controller_close(s,1);
+done:
     if(atomic_load_explicit(&s->phase,memory_order_acquire)!=FAULT)atomic_store_explicit(&s->phase,CLOSED,memory_order_release);
 }
 static void close_pwm(struct slot *s)
@@ -430,7 +434,7 @@ static void close_pwm(struct slot *s)
     wr(PCGR,rd(PCGR)&~BIT(ch));
     if(rd(PER)&BIT(ch)){fail(s,F_CLOSE_PWM,1);return;}
     atomic_fetch_sub_explicit(&pwm_users,1,memory_order_acq_rel);
-    pwm_controller_close(s);
+    pwm_controller_close(s,1);
     if(atomic_load_explicit(&s->phase,memory_order_acquire)!=FAULT)atomic_store_explicit(&s->phase,CLOSED,memory_order_release);
 }
 
@@ -464,8 +468,9 @@ static int run(unsigned op,const struct call *c)
         return atomic_load_explicit(&s->phase,memory_order_acquire)==PWM_OPEN?1:-1;
     case OP_CLOSE:
         if(phase==CLOSED)return 1;
-        if(!open)return -1;
-        if(phase==GPIO_OPEN)close_gpio(s);else close_pwm(s);
+        if(c->a==GPIO_OPEN&&phase==GPIO_OPEN)close_gpio(s);
+        else if(c->a==PWM_OPEN&&(phase==PWM_OPEN||phase==PWM_DISABLED))close_pwm(s);
+        else return -1;
         return atomic_load_explicit(&s->phase,memory_order_acquire)==CLOSED?1:-1;
     case OP_READ:
         if(!open)return -1;
@@ -487,13 +492,22 @@ static int run(unsigned op,const struct call *c)
         const unsigned ch=s->pin->pwm_channel;
         const int restart=k!=s->prescale;
         if(restart)wr(PER,rd(PER)&~BIT(ch));
-        s->prescale=k;s->period_ticks=period;s->active_ticks=active;
-        const int ok=pwm_program(s,ch,1);
+        if(!pwm_program(s,1,k,period,active)){
+            /* A partial update leaves the pin and clock leased until close. */
+            if(!restart)wr(PER,rd(PER)&~BIT(ch));
+            if(rd(PER)&BIT(ch)){
+                /* The enable bit did not clear. Gate only this channel. */
+                wr(PCGR,rd(PCGR)&~BIT(ch));
+                fail(s,F_CLOSE_PWM,1);
+            }else{
+                note(s,F_PWM,2);
+                atomic_store_explicit(&s->phase,PWM_DISABLED,memory_order_release);
+            }
+            return -1;
+        }
         if(restart)wr(PER,rd(PER)|BIT(ch));
-        /* A failed update may have changed only part of the waveform. */
-        s->pwm.period_ns=ok?c->a:0;
-        s->pwm.duty_ns=c->b;
-        return ok?1:-1;}
+        s->pwm.period_ns=c->a;s->pwm.duty_ns=c->b;
+        return 1;}
     case OP_PWM_INFO:{
         if(phase!=PWM_OPEN)return -1;
         const unsigned ch=s->pin->pwm_channel;
@@ -599,7 +613,7 @@ static void observe_slot(unsigned i)
     if(i>=slot_count)return;
     struct slot *s=&slots[i];
     unsigned phase=atomic_load_explicit(&s->phase,memory_order_acquire);
-    os_obs_port_state(&s->obs,phase==PWM_OPEN?GPIO_OPEN:phase);
+    os_obs_port_state(&s->obs,phase==PWM_OPEN?GPIO_OPEN:phase==PWM_DISABLED?FAULT:phase);
 }
 int os_hio_obs_start(void)
 {
@@ -628,7 +642,7 @@ static int close_all(void)
     for(size_t i=0;i<slot_count;++i){
         struct slot *s=&slots[i];
         const unsigned phase=atomic_load_explicit(&s->phase,memory_order_acquire);
-        if(phase==GPIO_OPEN)close_gpio(s);else if(phase==PWM_OPEN)close_pwm(s);
+        if(phase==GPIO_OPEN)close_gpio(s);else if(phase==PWM_OPEN||phase==PWM_DISABLED)close_pwm(s);
 #ifdef SUNSTONE_SYSINFO
         observe_slot((unsigned)i);
 #endif
@@ -752,18 +766,18 @@ int ss_gpio_info(unsigned header,struct ss_gpio_info *info)
     if(!info||!slot_of(header,&i))return -1;
     return call(OP_INFO,(struct call){.slot=i,.out=info});
 }
-int ss_gpio_close(unsigned header)
+static int pin_close(unsigned header,enum phase expected)
 {
     size_t i;
     if(!slot_of(header,&i))return -1;
-    return call(OP_CLOSE,(struct call){.slot=i});
+    return call(OP_CLOSE,(struct call){.slot=i,.a=expected});
 }
+int ss_gpio_close(unsigned header){return pin_close(header,GPIO_OPEN);}
+int ss_pwm_close(unsigned header){return pin_close(header,PWM_OPEN);}
 int ss_pwm_open(unsigned header,const struct ss_pwm_config *c)
 {
     size_t i;
     if(!c||!slot_of(header,&i)||slots[i].pin->pwm_channel==UINT8_MAX||(c->flags&~(SS_PWM_ACTIVE_HIGH|SS_PWM_CAPTURE)))return -1;
-    uint32_t k,p,a;
-    if(!plan(c->period_ns,c->duty_ns,&k,&p,&a))return -1;
     return call(OP_OPEN_PWM,(struct call){.slot=i,.in=c});
 }
 int ss_pwm_set(unsigned header,uint32_t period_ns,uint32_t duty_ns)
@@ -784,7 +798,6 @@ int ss_pwm_capture(unsigned header,struct ss_pwm_capture *capture,uint32_t timeo
     if(!capture||!timeout_ticks||!slot_of(header,&i))return -1;
     return call(OP_PWM_CAPTURE,(struct call){.slot=i,.a=timeout_ticks,.out=capture});
 }
-int ss_pwm_close(unsigned header){return ss_gpio_close(header);}
 uint32_t ss_pin_events(void){return atomic_load_explicit(&event_seq,memory_order_acquire);}
 static int changed(void *seen){return ss_pin_events()!=*(const uint32_t *)seen;}
 void ss_pin_wait(uint32_t seen,uint32_t wait_us)

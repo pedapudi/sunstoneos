@@ -109,10 +109,30 @@ void os_owner_sleep_us(uint64_t us){ticks+=us*TICKS_PER_US;}
 static int rearm=1,armed;
 int gicv3_spi_mask(const struct gicv3_spi *g){assert(g->intid==PIO_INTID);armed=0;return 1;}
 int gicv3_spi_rearm(const struct gicv3_spi *g){assert(g->intid==PIO_INTID&&!armed);armed=rearm==1;return rearm;}
+static uint32_t bgr,per,pcgr,pcr,ppr;
+static unsigned pwm_reads,pwm_writes;
+static int gate_stuck,clock_stuck,enable_stuck;
 int os_owner_clock(uint64_t owner_id,a733_clock_mask_t shared,a733_clock_mask_t exclusive,struct a733_clock_token *token)
-{(void)owner_id;(void)shared;(void)exclusive;(void)token;abort();}
-int os_owner_clock_release(struct a733_clock_token *token){(void)token;abort();}
-int os_owner_update(uintptr_t a,uint32_t mask,uint32_t value){(void)a;(void)mask;(void)value;abort();}
+{
+    assert(owner_id==OWNER_BASE&&(shared&A733_CLOCK_OSC)&&exclusive==A733_CLOCK_PWM0&&!token->id);
+    token->id=1;
+    return 1;
+}
+int os_owner_clock_release(struct a733_clock_token *token)
+{
+    assert(token->id&&!gate_stuck);
+    if(clock_stuck)return 0;
+    token->id=0;
+    return 1;
+}
+int os_owner_update(uintptr_t a,uint32_t mask,uint32_t value)
+{
+    assert(a==BGR&&pwm_clock.id);
+    if(gate_stuck&&mask==BGR_ON)return 0;
+    bgr=(bgr&~mask)|value;
+    if(!bgr)per=pcgr=pcr=ppr=0;
+    return 1;
+}
 /* Another task is inside the pin manager for this many calls. */
 static unsigned busy_pins, leases;
 static int release_error;
@@ -173,9 +193,12 @@ enum a733_pins_result a733_pins_set_pull_banked(struct a733_pins *pins,const str
     unsigned bank,unsigned pin,unsigned pull,uint64_t t)
 {(void)pins;(void)lease;(void)bank;(void)pin;(void)pull;(void)t;abort();}
 
-static uint32_t pcr,ppr;
 uint32_t os_owner_rd(uintptr_t a)
 {
+    if(a==BGR)return bgr;
+    if(a>=PWM0&&a<PWM0+0x1000)++pwm_reads;
+    if(a==PER)return per;
+    if(a==PCGR)return pcgr;
     if(a==bank_base(A733_PIN_D)+0x54)return pending;
     if(a==bank_base(A733_PIN_D)+0x10)return ticks>=gpio_rise?BIT(9):0;
     if(a==PCR(0))return pcr;
@@ -192,7 +215,10 @@ uint32_t os_owner_rd(uintptr_t a)
 }
 void os_owner_wr(uintptr_t a,uint32_t v)
 {
-    if(a==PCR(0))pcr=v;
+    if(a>=PWM0&&a<PWM0+0x1000)++pwm_writes;
+    if(a==PER)per=enable_stuck?per:v;
+    else if(a==PCGR)pcgr=v;
+    else if(a==PCR(0))pcr=v;
     else if(a==PPR(0))ppr=v;
     else if(a==CER)cer=v;
     else if(a==CIER)cier=v;
@@ -362,10 +388,15 @@ int main(void)
     cfg.events=UINT32_MAX;
     assert(ss_gpio_open(10,&cfg)==-1&&edge_bytes==(uint64_t)cfg.events*sizeof(event));
 
-    atomic_store(&slots[0].phase,PWM_OPEN);
-    slots[0].pwm.flags=SS_PWM_CAPTURE;
     const struct ss_pwm_config wave={85000000,42500000,SS_PWM_CAPTURE};
-    assert(ss_pwm_set(1,wave.period_ns,wave.duty_ns)==1&&slots[0].prescale==32);
+    assert(ss_pwm_open(1,&wave)==1&&slots[0].prescale==32&&per==1&&pcgr==1);
+    const struct ss_gpio_config input={.mode=SS_GPIO_INPUT};
+    assert(ss_gpio_open(1,&input)==-1&&ss_gpio_close(1)==-1);
+    struct ss_pwm_info info;
+    assert(ss_pwm_info(1,&info)==1&&info.period_ns==wave.period_ns&&info.per==1&&leases==1);
+    pwm_reads=pwm_writes=0;
+    assert(ss_pwm_set(1,10,20)==-1&&!pwm_reads&&!pwm_writes);
+    assert(ss_pwm_set(1,wave.period_ns,wave.duty_ns)==1&&pwm_reads==4&&pwm_writes==2);
     assert(ss_pwm_open(1,&wave)==1);
     assert(ss_pwm_open(1,&(struct ss_pwm_config){wave.period_ns,wave.duty_ns+1,wave.flags})==-1);
     assert(ss_pwm_open(1,&(struct ss_pwm_config){wave.period_ns,wave.duty_ns,0})==-1);
@@ -374,12 +405,21 @@ int main(void)
     assert(ss_pwm_capture(1,&result,700000)==1&&result.status==0&&result.low_lock==3125&&!result.cier);
     /* A capture waits for a falling and then a rising edge, each for the ticks it gave. */
     assert(last_extra==2u*700000u/24u);
-    slots[0].prescale=1;
+    /* A busy period register must not restart the output at a new divider. */
+    pcr|=BIT(11);
+    assert(ss_pwm_set(1,1000000,500000)==-1&&!per&&ppr==info.ppr&&leases==1&&pwm_clock.id);
+    assert(ss_pwm_info(1,&info)==-1&&ss_pwm_capture(1,&result,700000)==-1);
+    assert(ss_pwm_open(1,&wave)==-1&&ss_gpio_close(1)==-1&&ss_pwm_close(1)==1);
+    assert(!leases&&!pwm_clock.id&&!bgr&&ss_pwm_open(1,&wave)==1);
+    pwm_reads=pwm_writes=0;
+    assert(ss_pwm_set(1,1000000,500000)==1&&per==1&&pwm_reads==6&&pwm_writes==4);
     ticks=0;
     assert(ss_pwm_capture(1,&result,700000)==1&&result.status==2&&!result.cier&&ticks<rise_at);
     /* A capture whose own bound ends before the fall. */
     ticks=0;
     assert(ss_pwm_capture(1,&result,20000)==1&&result.status==1&&!result.cier&&ticks<fall_at);
+    pcr|=BIT(11);
+    assert(ss_pwm_set(1,1000000,200000)==-1&&!per&&close_all()==1&&!pwm_clock.id);
     /* Run the real owner without any further calls until its timer disarms. */
     ticks=100*TICKS_PER_US;
     struct ss_gpio_config output={.mode=SS_GPIO_OUTPUT,.level=1};
@@ -398,12 +438,29 @@ int main(void)
     assert(ss_gpio_write_until(6,0,900)==1&&ss_gpio_close(6)==1);
     assert(levels_out==BIT(5)&&expire_outputs()==OS_NO_DEADLINE_US);
     /* A pin that cannot be given back is this device's fault: reported once, and the service then offers no pin. */
-    const struct ss_gpio_config input={.mode=SS_GPIO_INPUT};
     assert(!faults&&ss_gpio_open(5,&input)==1);
+    assert(ss_pwm_close(5)==-1&&leases==1);
     release_error=1;
     assert(ss_gpio_close(5)==-1&&faults==1&&fault_step==slots[4].fault);
     release_error=0;
     assert(ss_gpio_open(6,&input)==-1);
+    /* Independent startup faults. Leave an inherited gate alone. Retain
+     * the clock on release failure or if our own gate cannot be closed. */
+    faults=0;bgr=BGR_GATE;clock_stuck=1;
+    assert(ss_pwm_open(SS_PWM_FAN,&wave)==-1&&faults&&pwm_clock.id&&bgr==BGR_GATE);
+    assert(run(OP_OPEN_PWM,&(struct call){.slot=0,.in=&wave})==-1&&pwm_clock.id);
+    faults=0;pwm_clock.id=0;bgr=clock_stuck=0;
+    per=1;gate_stuck=1;
+    assert(ss_pwm_open(1,&wave)==-1&&faults&&pwm_clock.id&&bgr==BGR_ON);
+    assert(atomic_load(&slots[0].phase)==FAULT&&close_all()==-1&&pwm_clock.id);
+    /* A stuck channel enable leaves both leases held, with its local clock gated. */
+    faults=0;pwm_clock.id=0;bgr=per=gate_stuck=0;
+    atomic_store(&slots[0].phase,CLOSED);
+    const unsigned held=leases;
+    assert(ss_pwm_open(1,&wave)==1&&per&&pcgr);
+    pcr|=BIT(11);enable_stuck=1;
+    assert(ss_pwm_set(1,1000000,500000)==-1&&faults&&per&&!pcgr);
+    assert(ss_pwm_close(1)==-1&&pwm_clock.id&&leases==held+1);
     assert(munmap(slots,header_bytes)==0);
     puts("Header I/O: ten declared pins, 65,537 GPIO events, edge and overflow wake-ups, motion indicator expiry, long watch and PWM capture, duration and timer limits, full-duty PWM periods passed");
     return 0;
