@@ -12,12 +12,13 @@ def calibration(graph):
     count, = struct.unpack_from('<I', graph, 56)
     sections = {kind: graph[start:start + size] for kind, start, _, size, *_ in
                 struct.iter_unpack('<11I', graph[60:60 + 44 * count])}
-    xfl, = struct.unpack_from('<i', sections[1], 40)
-    yfl, = struct.unpack_from('<i', sections[2], 40)
+    # Read DFP ports in graph order. The context residual input uses floating point.
+    fractions = [fl for kind in (1, 2) for quant, fl in
+                 struct.iter_unpack('<36xIi68x', sections[kind]) if quant == 1]
     descriptors = list(struct.iter_unpack('<48I', sections[7]))
     coefficients = [sections[24][start:start + size] for start, size in
                     struct.iter_unpack('<II', sections[23])]
-    return xfl, yfl, descriptors, coefficients
+    return *fractions, descriptors, coefficients
 
 
 def second_shift(desc):
