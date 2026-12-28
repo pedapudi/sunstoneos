@@ -26,6 +26,13 @@ def second_shift(desc):
     return ((desc[23] >> 25) | ((desc[27] >> 31) << 7)) - 127
 
 
+def dictionary(coeff):
+    """Expand the coefficient header into 18 run lengths and eight ranks."""
+    runs = [x + 1 for x in coeff[2:2 + coeff[1]]]
+    ranks = bytes((x >> shift) & 15 for x in coeff[20:24] for shift in (0, 4))
+    return struct.pack('<18H', *runs, *([0] * (18 - len(runs)))) + ranks
+
+
 def dequantize(weight):
     codes, steps = weight[3:]
     return codes * steps.astype(np.float32)[:, None]
@@ -96,4 +103,7 @@ def compare(description, operation, slots, parameters):
         args.output.mkdir(parents=True, exist_ok=True)
         for slot, built in matched:
             (args.output / f'{slot}.nb').write_bytes(built)
-    print(f'Matched all {len(slots)} Mimus {operation} graphs')
+    if len(slots) == 1:
+        print(f'Matched the Mimus {operation} graph')
+    else:
+        print(f'Matched all {len(slots)} Mimus {operation} graphs')
