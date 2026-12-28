@@ -11,6 +11,8 @@ struct npu_subsample_kernel {
     struct npu_depthwise_dict dict;
 };
 
+uint32_t npu_subsample_weights(enum npu_subsample_stage stage);
+
 /* Decode borrows caller storage. Compare a full re-encoding before use. */
 int npu_subsample_encode(enum npu_subsample_stage stage, const struct npu_subsample_kernel *kernel,
                          uint8_t *coeff, uint32_t capacity, uint32_t *bytes);

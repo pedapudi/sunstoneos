@@ -322,6 +322,11 @@ static int decode_kernels(const struct geometry *g, const uint8_t *coeff, u32 by
     return 1;
 }
 
+u32 npu_subsample_weights(enum npu_subsample_stage stage)
+{
+    return (unsigned)stage <= NPU_SUB_PROJ ? C * spatial[stage].taps : 0;
+}
+
 int npu_subsample_encode(enum npu_subsample_stage stage, const struct npu_subsample_kernel *kernel,
                          uint8_t *coeff, u32 capacity, u32 *bytes)
 {

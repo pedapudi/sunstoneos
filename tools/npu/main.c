@@ -151,8 +151,29 @@ static size_t temporal(struct npu_buffer b, char **a)
     return npu_temporal(b, &t);
 }
 
+static size_t subsample(struct npu_buffer b)
+{
+    static int16_t weights[NPU_SUB_WEIGHTS];
+    int32_t bias[3][176];
+    struct npu_subsample_kernel stages[3];
+    int16_t *w = weights;
+    for (unsigned i = 0; i < 3; ++i) {
+        struct npu_depthwise_dict *dict = &stages[i].dict;
+        size_t count = npu_subsample_weights(i);
+        stages[i].weights = w;
+        stages[i].bias = bias[i];
+        if (fread(dict->runs, sizeof dict->runs, 1, stdin) != 1 ||
+            fread(dict->lengths, sizeof dict->lengths, 1, stdin) != 1 ||
+            fread(w, sizeof *w, count, stdin) != count ||
+            fread(bias[i], sizeof bias[i], 1, stdin) != 1) return 0;
+        w += count;
+    }
+    return fgetc(stdin) == EOF && !ferror(stdin) ? npu_subsample(b, stages) : 0;
+}
+
 static size_t compile(struct npu_buffer b, int n, char **a)
 {
+    if (n == 1 && !strcmp(a[0], "subsample")) return subsample(b);
     if (n == 22 && !strcmp(a[0], "attention")) {
         int v[21];
         for (unsigned i = 0; i < 21; ++i) {
@@ -361,6 +382,7 @@ int main(int argc, char **argv)
               "npucc compile resize|pad W H CHANNELS\n"
               "npucc compile layernorm ROWS COLS [IN_FL OUT_FL] < beta-gamma\n"
               "npucc compile matmul B R K C A_FL B_FL Y_FL\n"
+              "npucc compile subsample < parameters\n"
               "npucc compile attention <21 fractional positions in attention.h order>\n"
               "npucc compile entry X_FL NORM_FL UP_FL SWISH_FL DOWN_FL RESIDUAL_FL ATTN_FL Q_FL K_FL V_FL < parameters\n"
               "npucc compile context X_FL PROJECT_FL RESIDUAL_FL NORM_FL GATE_FL Y_FL < parameters\n"

@@ -4,7 +4,8 @@
 #include "attention.h"
 #include "shader.h"
 #include "linear.h"
-#include "depthwise.h"
+#include "subsample.h"
+#include "subsample_eval.h"
 #include <stddef.h>
 
 enum npu_op { NPU_RELU, NPU_ADD, NPU_SUB, NPU_MUL, NPU_CONV,
@@ -95,10 +96,16 @@ struct npu_entry {
 };
 size_t npu_entry(struct npu_buffer, const struct npu_entry *);
 
-/* The entry profile has 26,896 fixed bytes and three aligned tables.
- * Each feed-forward cache fits in three planes. The three attention
- * projections share the same scratch space at different times. */
-enum { NPU_GRAPH_BYTES = 26896 + 3 * 4160 + (6 + 4 + 4 + 6) * 128 * 176 * 2 };
+size_t npu_subsample(struct npu_buffer, const struct npu_subsample_kernel stages[3]);
+
+/* The subsampler is the largest graph. Each of its three kernels
+ * stores groups of nine INT16 taps, at most 21 bits per symbol. Allow
+ * 64-byte alignment per core and separate headers and bias planes. */
+enum {
+    NPU_SUB_WEIGHTS = 176 * (20 + 1584 + 3520),
+    NPU_GRAPH_BYTES = 6480 + 192 + 1664 + 3 * (64 + 1088 + 8 * 128)
+                      + 176 * (27 + 1584 + 3528) * 21 / 8
+};
 
 /* Emulator scratch is separate from compilation. Keep it off task stacks. */
 struct npu_workspace {
@@ -128,6 +135,10 @@ struct npu_workspace {
         struct {
             int16_t score[256 * 128], relative[256 * 190], scratch[256 * 191];
         } attention;
+        struct {
+            int16_t weights[NPU_SUB_WEIGHTS], scratch[NPU_SUBSAMPLE_SCRATCH];
+            int32_t bias[3][176];
+        } subsample;
     };
 };
 

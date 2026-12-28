@@ -5,6 +5,7 @@
 #include "sp.h"
 #include "transpose.h"
 #include "heads.h"
+#include "subsample_layout.h"
 #include "attn_dot.h"
 #include "attn_reduce.h"
 #include "attn_rescale.h"
@@ -1113,5 +1114,36 @@ size_t npu_attention(struct npu_buffer out, const struct npu_attention *f)
     g.ranges[2*DIV+3] = SHADER_DIVISION_STATE_BYTES;
     if (g.ranges[2*DIV+2] + SHADER_DIVISION_STATE_BYTES != g.ranges[2*DIV+4] ||
         !shader_division(256, f->sum, g.coeff, state + g.ranges[2*DIV+2]/4)) return 0;
+    return seal(&g);
+}
+
+size_t npu_subsample(struct npu_buffer out, const struct npu_subsample_kernel stages[3])
+{
+    struct graph g = {0};
+    struct layout l = {2,1,7,9,SUBSAMPLE_STEPS,SUBSAMPLE_PATCHES,SUBSAMPLE_STATE_BYTES,5,0,0,0,1};
+    if (!stages || !begin(&g, out, "f_NCHW", l) ||
+        g.capacity < SUBSAMPLE_PAD_BYTES + SUBSAMPLE_SHIFT_BYTES) return 0;
+    u32 offset = SUBSAMPLE_PAD_BYTES;
+    for (u32 i = 0; i < 3; ++i) {
+        u32 size;
+        if (!npu_subsample_encode(i, stages + i, (uint8_t *)g.coeff + offset,
+                                   g.capacity - offset - SUBSAMPLE_SHIFT_BYTES, &size)) return 0;
+        g.coeff_range[2*i+2] = offset;
+        g.coeff_range[2*i+3] = size;
+        offset += size;
+    }
+    u32 *state = states(&g, offset + SUBSAMPLE_SHIFT_BYTES);
+    if (!state || !subsample_layout(g.descriptor, g.operation, g.patch, g.ranges, state,
+                                    g.coeff, g.coeff_range, g.sram, g.pool)) return 0;
+    tensor(g.input, 80, 515, 1, 5, 1, 12, 0, "input/output[0]");
+    tensor(g.input+28, 41, 258, 1, 5, 1, 12, 0, "input/output[1]");
+    tensor(g.output, 176, 128, 0, 5, 1, (u32)-1, 0, "uid_1_out_0");
+    layer(&g, 0, "TensorPadOperation2", 13, 1, 12);
+    layer(&g, 1, "TensorTranspose", 14, 2, 10);
+    layer(&g, 2, "TensorCopy", 16, 1, 8);
+    layer(&g, 3, "ConvolutionReluPoolingLayer2", 25, 1, 6);
+    layer(&g, 4, "ConvolutionReluPoolingLayer2", 26, 1, 4);
+    layer(&g, 5, "ConvolutionReluPoolingLayer2", 27, 1, 3);
+    layer(&g, 6, "TensorTranspose", 22, 2, 2);
     return seal(&g);
 }
