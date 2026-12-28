@@ -10,6 +10,10 @@ endif()
 # No graph is linked into the OS image: the list the vectors tool takes for linked models is empty.
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/npu-graphs-linked.json" "{\"npu_models\": []}\n")
 set(npu_graph_runtime_option --runtime-models "${SUNSTONE_NPU_GRAPHS_MODELS}")
+set(SUNSTONE_NPU_GRAPHS_QUEUE OFF CACHE BOOL "Run the EL0 queue backpressure study instead of the synchronous loop")
+if(NOT SUNSTONE_NPU_GRAPHS_QUEUE)
+  list(APPEND npu_graph_runtime_option --corpus)
+endif()
 option(SUNSTONE_NPU_GRAPHS_COMPILE "Recompile and compare each graph before registration" OFF)
 if(SUNSTONE_NPU_GRAPHS_COMPILE)
   list(APPEND npu_graph_runtime_option --compile-cache "${SUNSTONE_SOURCE_CACHE}/..")
@@ -26,7 +30,6 @@ execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/../ve
 # and the 64 in-flight jobs that select the ring (npu-queue.json; npu-joined.json adds the joined sequence). The study's main
 # task runs on a Cortex-A55 core, the one-run-each loop's on a Cortex-A76 core (npu_graphs_init). The chain study
 # (NPU_GRAPHS_CHAIN) reads its records from /input/chain (chain.h).
-set(SUNSTONE_NPU_GRAPHS_QUEUE OFF CACHE BOOL "Run the EL0 queue backpressure study instead of the one-run-each loop")
 add_sunstone_application(npu-graphs
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/../main.c" "${npu_graph_vectors}"
   INCLUDE_DIRECTORIES "${CMAKE_CURRENT_LIST_DIR}/.." "${SUNSTONE_SOURCE_ROOT}/apps/cpu-npu-concurrency"

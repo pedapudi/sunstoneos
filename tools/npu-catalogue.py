@@ -4,7 +4,9 @@
 `add` records one compiled model with its reference input and output tensor
 files: identities, tensor descriptors and the native assembly plan computed by
 a host build of the repository decoder and assembler. Only reviewed compiler
-output belongs in the catalogue.
+output belongs in the catalogue. Use --samples for a batch of test
+vectors of a single-input, single-output graph. Each file holds the
+samples back to back, without changing the graph's logical dimensions.
 
 `application_models` resolves the model lists of applications, JSON objects
 {"npu_models": [catalogue names]}, to catalogue entries in list order with
@@ -92,10 +94,12 @@ def add(args):
     outputs = native.tensors(1, header.output_count)
     if len(args.inputs) != len(inputs) or len(args.references) != len(outputs):
         raise ValueError('one reference file is required per tensor')
+    if args.samples < 1 or (args.samples > 1 and (len(inputs) != 1 or len(outputs) != 1)):
+        raise ValueError('a corpus requires one input and one output')
     tensors = []
     for tensor, path in zip(inputs + outputs, args.inputs + args.references):
-        if Path(path).stat().st_size != tensor['logical_bytes']:
-            raise ValueError(f'{path} does not hold {tensor["logical_bytes"]} bytes')
+        if Path(path).stat().st_size != args.samples * tensor['logical_bytes']:
+            raise ValueError(f'{path} does not hold {args.samples * tensor["logical_bytes"]} bytes')
         tensors.append(dict(tensor, reference=identity(path)))
     entry = dict(name=args.name, model=identity(args.model), inputs=tensors[:len(inputs)],
                  outputs=tensors[len(inputs):], vip_sram_bytes=header.vip_sram_bytes,
@@ -103,6 +107,8 @@ def add(args):
                  nn_operations=layout.nn_operations, descriptor_patches=layout.descriptor_patches,
                  state_patches=layout.state_patches, command_body_bytes=layout.command_body_bytes,
                  compiler=args.compiler)
+    if args.samples > 1:
+        entry['samples'] = args.samples
     catalogue = json.loads(CATALOGUE.read_text()) if CATALOGUE.exists() else dict(
         compiler_lock='tools/npu-compiler.lock.json', models=[])
     if any(m['name'] == args.name or m['model']['sha256'] == entry['model']['sha256']
@@ -139,6 +145,7 @@ def main():
     a.add_argument('--native', type=Path, required=True)
     a.add_argument('--inputs', type=Path, nargs='+', required=True)
     a.add_argument('--references', type=Path, nargs='+', required=True)
+    a.add_argument('--samples', type=int, default=1, help='number of input and output examples in each file')
     a.add_argument('--compiler', required=True, help='fixture generator and quantizer that produced the model')
     args = ap.parse_args()
     add(args)

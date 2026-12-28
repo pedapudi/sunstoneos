@@ -17,6 +17,7 @@ struct npu_graph_runtime {
     struct npu_graph_vector vector;
     const uint8_t *model;
     size_t model_bytes;
+    size_t samples; /* The synchronous loop compares one concatenated corpus per registration. */
 };
 struct npu_graph_receipt;
 const void *compile_checked(const struct npu_graph_runtime *graph, struct npu_graph_receipt *receipt, unsigned i);

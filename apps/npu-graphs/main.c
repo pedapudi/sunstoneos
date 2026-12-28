@@ -759,6 +759,8 @@ void npu_graphs_main(void)
         /* The service can still hold the result pointer on a registration timeout. */
         static unsigned model;
         struct ss_npu_model info;
+        const size_t samples = at_run_time ? npu_graph_runtime[i - npu_graph_count].samples : 1;
+        const size_t in_size = v->input_bytes / samples, out_size = v->reference_bytes / samples;
         r->index = i; r->input_bytes = v->input_bytes; r->output_bytes = v->reference_bytes; r->status = NPU_GRAPH_NOT_RUN;
         if (failed) continue;
         if (at_run_time) {
@@ -783,9 +785,19 @@ void npu_graphs_main(void)
             v->reference_bytes > sizeof(output)) fault(STAGE_CATALOGUE, i, model);
         memset(output, 0xa5, v->reference_bytes);
         const uint64_t t0 = ss_counter_ticks();
+        /* Keep each input and output stable across a pending call. A
+         * receipt covers all samples and reports the first differing byte. */
+        size_t sample = 0;
+        uint64_t started = t0;
         for (;;) {
-            const int ran = ss_npu_run(model, v->input, v->input_bytes, output, v->reference_bytes, 1000000);
+            const int ran = ss_npu_run(model, v->input + sample * in_size, in_size,
+                                       output + sample * out_size, out_size, 1000000);
             if (ran == 1) {
+                if (++sample < samples) {
+                    started = ss_counter_ticks();
+                    ss_progress();
+                    continue;
+                }
                 r->ticks = ss_counter_ticks() - t0;
                 r->status = NPU_GRAPH_MATCH;
                 for (size_t b = 0; b < v->reference_bytes; ++b)
@@ -817,7 +829,7 @@ void npu_graphs_main(void)
             }
             if (ran == -2) { r->status = NPU_GRAPH_REFUSED; break; }
             if (ran < 0) { r->status = NPU_GRAPH_FAILED; failed = 1; break; }
-            if ((ss_counter_ticks() - t0) / 24 > GRAPH_TIMEOUT_US) { r->status = NPU_GRAPH_TIMEOUT; failed = 1; break; }
+            if ((ss_counter_ticks() - started) / 24 > GRAPH_TIMEOUT_US) { r->status = NPU_GRAPH_TIMEOUT; failed = 1; break; }
             ss_progress();
             vTaskDelay(1);
         }

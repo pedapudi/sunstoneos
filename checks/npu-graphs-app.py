@@ -22,6 +22,7 @@ faults the same way, and one that guards on the graphs the OS image links (none)
 """
 import argparse
 import importlib.util
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -75,7 +76,8 @@ def image(case, names, database, bounds, queue, main=None, defines=()):
     (out / 'list.json').write_text(json.dumps({'npu_models': names}) + '\n')
     env = dict(os.environ, SUNSTONE_NPU_MODEL_DB=str(database))
     run([sys.executable, str(APP / 'vectors.py'), '--artifacts', str(database.parent / 'artifacts.json'), '--models',
-         str(out / 'linked.json'), '--runtime-models', str(out / 'list.json'), '--output', str(out / 'vectors.c')], env=env)
+         str(out / 'linked.json'), '--runtime-models', str(out / 'list.json'), '--output', str(out / 'vectors.c'),
+         *([] if queue else ['--corpus'])], env=env)
     entries = {m['name']: m for m in json.loads(database.read_text())['models']}
     table = json.loads((database.parent / 'artifacts.json').read_text())
     layout = npu_graph_layout.regions([table[n]['model'] for n in names])
@@ -212,19 +214,29 @@ link = host.decode(raw, queue=True)['queue'][-1]
 assert link['link'] and link['status'] == 'mismatch', link
 print('queue image of graph-add: the link pair mismatches (%d wrong bytes), as expected' % link['wrong_output_bytes'])
 
-# The one-run-each image: graph-add and graph-relu with the default declaration.
+# Register ReLU once and compare two distinct inputs in one receipt.
+# The second sample is all zero, so replaying the first job cannot pass.
 plain = a.output / 'plain'
 plain.mkdir(exist_ok=True)
+relu = next(m for m in fixtures['models'] if m['name'] == 'graph-relu')
+relu['samples'] = 2
+for kind, key in [('inputs', 'inputs'), ('outputs', 'references')]:
+    sample = Path(artifacts['graph-relu'][key][0]).read_bytes()
+    data = sample + bytes(len(sample))
+    path = plain / (key + '.bin')
+    path.write_bytes(data)
+    artifacts['graph-relu'][key] = [str(path)]
+    relu[kind][0]['reference'] = dict(bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
 (plain / 'models.json').write_text(json.dumps(fixtures))
 (plain / 'artifacts.json').write_text(json.dumps(artifacts))
 pair = ['graph-add', 'graph-relu']
 status, text, raw = image('plain', pair, plain / 'models.json', APP / 'npu.json', False)
 assert status == 0 and raw, text
 entries = {m['name']: m for m in fixtures['models']}
-sizes = [tuple(sum(t['logical_bytes'] for t in entries[n][f]) for f in ('inputs', 'outputs')) for n in pair]
+sizes = [tuple(sum(t['reference']['bytes'] for t in entries[n][f]) for f in ('inputs', 'outputs')) for n in pair]
 result = host.decode(raw, pair, sizes)
 assert result['passed'] and result['matched'] == 2, result
-print('one-run-each image: graph-add and graph-relu match')
+print('synchronous image: add and two ReLU inputs match')
 
 # Mutations of main.c, each the defect of the main.c before registration (fa2e0c13 to this series): the queue image opens the
 # ring without registering a graph, and the one-run-each image guards on the graphs the OS image links, which are none.

@@ -62,6 +62,7 @@ p.add_argument('--artifacts', type=Path, required=True)
 p.add_argument('--models', type=Path, required=True)
 p.add_argument('--output', type=Path, required=True)
 p.add_argument('--runtime-models', type=Path, help='a model list whose graphs the application registers at run time')
+p.add_argument('--corpus', action='store_true', help='allow multiple examples in the synchronous graph loop')
 p.add_argument('--compile-cache', type=Path, help='source parameters for the on-board compiler check')
 a = p.parse_args()
 spec = importlib.util.spec_from_file_location('graph_catalogue', ROOT / 'tools/npu-catalogue.py')
@@ -71,25 +72,34 @@ spec.loader.exec_module(catalogue)
 entries = catalogue.application_models([a.models]) if json.loads(a.models.read_text()).get('npu_models') else []
 artifacts = json.loads(a.artifacts.read_text())
 text = '#include "vectors.h"\n'
-rows = []
-for number, entry in enumerate(entries):
+
+def vectors(entry, label, samples=1):
     files = artifacts[entry['name']]
-    blobs = {}
-    for kind, paths, tensors in (('input', files['inputs'], entry['inputs']), ('reference', files['references'], entry['outputs'])):
+    arrays = []
+    for kind, paths, tensors in (('input', files['inputs'], entry['inputs']),
+                                 ('reference', files['references'], entry['outputs'])):
         if len(paths) != len(tensors):
             raise ValueError(entry['name'] + ': vector tensor count differs')
-        data = b''
+        data = bytearray()
         for path, tensor in zip(paths, tensors):
             raw = Path(path).read_bytes()
             expected = tensor['reference']
-            if len(raw) != expected['bytes'] or hashlib.sha256(raw).hexdigest() != expected['sha256']:
+            if (len(raw) != samples * tensor['logical_bytes'] or len(raw) != expected['bytes']
+                    or hashlib.sha256(raw).hexdigest() != expected['sha256']):
                 raise ValueError(entry['name'] + ': vector differs from its authenticated catalogue data')
-            data += raw
+            data.extend(raw)
         if not 0 < len(data) <= 1024 * 1024:
             raise ValueError(entry['name'] + ': vector size outside the SDK window')
-        blobs[kind] = data
-        text += f'static const uint8_t {kind}_{number}[{len(data)}]={{' + ','.join(map(str, data)) + '};\n'
-    rows.append(f'{{{json.dumps(entry["name"])},input_{number},sizeof(input_{number}),reference_{number},sizeof(reference_{number})}}')
+        arrays.append(f'static const uint8_t {kind}_{label}[{len(data)}]={{' + ','.join(map(str, data)) + '};\n')
+    row = f'{{{json.dumps(entry["name"])},input_{label},sizeof(input_{label}),reference_{label},sizeof(reference_{label})}}'
+    return ''.join(arrays), row
+
+
+rows = []
+for number, entry in enumerate(entries):
+    source, row = vectors(entry, number)
+    text += source
+    rows.append(row)
 text += 'const struct npu_graph_vector npu_graph_vectors[]={' + ','.join(rows) + '};\n'
 text += f'const unsigned npu_graph_count={len(entries)}u;\n'
 # Graphs for run-time registration: the model bytes are embedded too (the OS image links no entry for them).
@@ -110,19 +120,13 @@ if a.runtime_models:
         model_number = model_numbers.setdefault(entry['model']['sha256'], number)
         if model_number == number:
             text += f'static const uint8_t runtime_model_{number}[{len(model)}]={{' + ','.join(map(str, model)) + '};\n'
-        data = {}
-        for kind, paths, tensors in (('input', files['inputs'], entry['inputs']), ('reference', files['references'], entry['outputs'])):
-            if len(paths) != len(tensors):
-                raise ValueError(entry['name'] + ': vector tensor count differs')
-            data[kind] = b''
-            for path, tensor in zip(paths, tensors):
-                raw = Path(path).read_bytes()
-                if len(raw) != tensor['reference']['bytes'] or hashlib.sha256(raw).hexdigest() != tensor['reference']['sha256']:
-                    raise ValueError(entry['name'] + ': vector differs from its authenticated catalogue data')
-                data[kind] += raw
-            text += f'static const uint8_t runtime_{kind}_{number}[{len(data[kind])}]={{' + ','.join(map(str, data[kind])) + '};\n'
-        runtime_rows.append('{{%s,runtime_input_%d,sizeof(runtime_input_%d),runtime_reference_%d,sizeof(runtime_reference_%d)},runtime_model_%d,sizeof(runtime_model_%d)}' % (
-            json.dumps(entry['name']), number, number, number, number, model_number, model_number))
+        samples = entry.get('samples', 1)
+        if samples != 1 and (not a.corpus or not isinstance(samples, int) or samples < 1
+                             or len(entry['inputs']) != 1 or len(entry['outputs']) != 1):
+            raise ValueError('a corpus requires the synchronous loop with one input and one output')
+        source, row = vectors(entry, f'runtime_{number}', samples)
+        text += source
+        runtime_rows.append(f'{{{row},runtime_model_{model_number},sizeof(runtime_model_{model_number}),{samples}}}')
 text += 'const struct npu_graph_runtime npu_graph_runtime[]={' + (','.join(runtime_rows) or '{{0}}') + '};\n'
 text += f'const unsigned npu_graph_runtime_count={len(runtime_rows)}u;\n'
 if a.compile_cache:
