@@ -37,14 +37,22 @@ int npu_layernorm_lower(uint32_t rows, uint32_t cols, uint32_t *descriptors,
                         uint32_t *states, uint32_t *coeff, uint32_t *sram,
                         unsigned input_fl, unsigned output_fl);
 
-/* The 128 x 176 feed-forward graph has 29 descriptors, 30 operations
- * and ranges, 126 patches and 2928 state bytes. Pass each section base
- * and one NPU_LN_COEFF buffer per call. With residual=0 emit setup and
- * descriptors 0..9. With residual=1 emit descriptors 19..28 after addition.
- * Input codes represent code * 2^-input_fl, with input_fl in [-15,15]. */
-int npu_layernorm_ffn(int residual, int input_fl, unsigned output_fl,
-                      uint32_t *descriptors, uint32_t *operations, uint32_t *patches,
-                      uint32_t *ranges, uint32_t *states, uint32_t *coeff);
+/* Each 128 x 176 normalization uses ten descriptors, ten operations
+ * and ranges, 38 patches, 1264 state bytes and one NPU_LN_COEFF buffer.
+ * Setup adds one operation, range and patch plus 40 state bytes.
+ * Pass the graph section bases, the local coefficient buffer and the
+ * exclusive SRAM limit. Input codes represent code * 2^-input_fl with
+ * input_fl in [-15,15]. */
+enum npu_ln_site {
+    NPU_LN_INPUT,  /* Emit setup and descriptors 0..9 from graph input 0. */
+    NPU_LN_OUTPUT, /* Descriptors 19..28 from SRAM to graph output 0. */
+    NPU_LN_QKV,    /* Descriptors 19..28 from output 0 to the QKV projections. */
+    NPU_LN_GLU     /* Descriptors 20..29 from output 0 to the GLU projection. */
+};
+
+int npu_layernorm_embedded(enum npu_ln_site site, uint32_t sram_end, int input_fl, unsigned output_fl,
+                           uint32_t *descriptors, uint32_t *operations, uint32_t *patches,
+                           uint32_t *ranges, uint32_t *states, uint32_t *coeff);
 
 /* Canonical table and one binary32 offset and gain per column.
  * Packed inputs (Q-15 to Q15) and outputs (Q1 to Q15) may be unaligned. For nearly constant

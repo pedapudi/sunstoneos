@@ -207,6 +207,7 @@ enum { BASE = 96 * 1024, NO_RING = (1 << 26) - 1 };
 struct layout {
     u32 rows, cols, block, group, output_fl;
     float step;
+    enum npu_ln_site site;
     /* Zero denotes an external input or output. The two scratch planes
      * hold binary32 values before and after normalization. */
     u32 input, output, moments, normalized, image_limit, parameter_cache;
@@ -261,10 +262,10 @@ static void descriptor(u32 *d, enum stage stage, u32 slot, const struct layout *
         if (external) {
             d[14] = l->image_limit;
             d[13] = d[14] - ((x * y * 2 + 255) & ~255u);
-        } else {
-            /* Wait for the residual sum before the first SRAM read. */
-            d[31] |= (row ? 12u : 14u) << 11;
         }
+        /* The residual sum feeds this pass through SRAM or graph output 0. */
+        if (l->site != NPU_LN_INPUT)
+            d[31] |= (row ? 12u : 14u) << 11;
         d[27] |= scale & (1u << 30); /* High exponent bit. */
         d[15] |= 1u << 20;
         d[20] |= 15u << 26;
@@ -272,7 +273,7 @@ static void descriptor(u32 *d, enum stage stage, u32 slot, const struct layout *
         d[20] |= 13u << 26;
         d[23] = 127u << 25 | 2;
         d[7] = row * 4;
-        d[31] |= (row || l->input ? 12u : 15u) << 11;
+        d[31] |= (row || l->site != NPU_LN_INPUT ? 12u : 15u) << 11;
     } else if (stage == NORMALIZE) {
         d[20] |= 15u << 26;
     } else if (stage == PARAMETERS) {
@@ -292,7 +293,7 @@ static void descriptor(u32 *d, enum stage stage, u32 slot, const struct layout *
     }
 }
 
-static int lower(const struct layout l, int residual, u32 *descriptors, u32 *operations,
+static int lower(const struct layout l, u32 *descriptors, u32 *operations,
                  u32 *patches, u32 *ranges, u32 *states, u32 *coeff)
 {
     u32 rows = l.rows, cols = l.cols, group = l.group;
@@ -305,16 +306,29 @@ static int lower(const struct layout l, int residual, u32 *descriptors, u32 *ope
     const u32 setup[] = {0xffff,0xffff,last,0,0,1,0,last};
     const u32 base[7] = {1,20,8,last};
     u32 start = sizeof init, slot = 0, patch = 1, index = 0, layer = 0, function = 0;
-    if (residual) {
+    u32 param = 0, table = 0;
+    if (l.site == NPU_LN_GLU) {
+        /* Four heads, four load tiles per head, then transpose,
+         * projection, transpose and a six-pair SP residual add. */
+        const u32 loads = 4 * 4;
+        index = loads + 4;
+        layer = function = 1 + 4;
+        patch += loads * 4 + 5 + 6 + 5 + 5;
+        slot = 6;
+        start += index * 32 + 8 + slot * 16;
+        table = 1;
+    } else if (l.site != NPU_LN_INPUT) {
         /* Four transposes, two projections, activation, scale and add
-         * separate the two norms. Only scale adds an SP program. Each
-         * operation needs five patches plus a coefficient or addend
-         * for both projections, activation and addition. */
+         * separate the two norms. Only scale adds an SP program.
+         * Both projections and activation need a coefficient patch.
+         * An SRAM sum also needs a patch for the ring end. */
         const u32 middle = 4 + 2 + 1 + 1 + 1;
         index = steps + middle;
         layer = 1 + middle;
         function = 5 + middle;
-        patch = npu_layernorm_patches(rows, cols) + npu_layernorm_groups(cols) + middle * 5 + 4;
+        patch = npu_layernorm_patches(rows, cols) + npu_layernorm_groups(cols) + middle * 5 + 3 + !!l.input;
+        param = 2;
+        table = 4;
         start = npu_layernorm_states(rows, cols) + middle * 32 + 8 + 4 * 16;
         slot = blocks * (5 + 8 + 4) + npu_layernorm_groups(cols) * (5 + 5) + 4;
     } else {
@@ -324,6 +338,7 @@ static int lower(const struct layout l, int residual, u32 *descriptors, u32 *ope
         ranges[0] = 0;
         ranges[1] = sizeof init;
     }
+    u32 source = l.input ? 8 : l.site == NPU_LN_INPUT ? 1 : 2;
     const u32 first = 3 * blocks; /* Start of column passes. */
     for (u32 i = 0; i < steps; ++i, ++index) {
         enum stage stage = i < first ? i % 3 : PARAMETERS + (i - first) % 2;
@@ -346,12 +361,11 @@ static int lower(const struct layout l, int residual, u32 *descriptors, u32 *ope
          * byte offsets within the group's source and destination planes. */
         const u32 address[7] = {0,prefix + 20,0,0,0,1};
         memcpy(patches + patch * 7, address, sizeof address);
-        u32 param = residual ? 2 : 0;
         const u32 relocations[][4][7] = {
-            [MOMENTS] = {{1,24,l.input ? 8 : 1,l.input ? last : 0,l.input + plane / 2},
+            [MOMENTS] = {{1,24,source,l.input ? last : 0,l.input + plane / 2},
                          {!!l.input,84,8,last,l.input + ring / 2,1},
                          {1,28,8,last,l.moments + plane},{1,76,8,last,l.moments + ring,1}},
-            [STATS] = {{1,20,5,residual ? 4 : 0,0,1}},
+            [STATS] = {{1,20,5,table,0,1}},
             [NORMALIZE] = {{1,24,8,last,l.moments + plane},{1,84,8,last,l.moments + ring,1},
                            {1,28,8,last,l.normalized + plane},{1,76,8,last,l.normalized + ring,1}},
             [PARAMETERS] = {{1,136,6,param,offset},{1,24,6,param + 1,offset}},
@@ -385,34 +399,35 @@ int npu_layernorm_lower(u32 rows, u32 cols, u32 *descriptors, u32 *operations,
     u32 cache = blocks > 1 ? params : 0;
     u32 ring = rows * cols * 4, middle = BASE + ring + cache, end = middle + ring;
     const struct layout l = {
-        rows, cols, rows / blocks, group, output_fl, input_step(input_fl),
+        rows, cols, rows / blocks, group, output_fl, input_step(input_fl), NPU_LN_INPUT,
         0, 0, BASE, middle, cache ? middle : end,
         cache ? BASE + ring : group == cols ? BASE : BASE + ring - params
     };
-    if (!lower(l, 0, descriptors, operations, patches, ranges, states, coeff)) return 0;
+    if (!lower(l, descriptors, operations, patches, ranges, states, coeff)) return 0;
     *sram = end;
     return 1;
 }
 
-int npu_layernorm_ffn(int residual, int input_fl, unsigned output_fl,
-                      u32 *descriptors, u32 *operations, u32 *patches,
-                      u32 *ranges, u32 *states, u32 *coeff)
+int npu_layernorm_embedded(enum npu_ln_site site, u32 end, int input_fl, unsigned output_fl,
+                           u32 *descriptors, u32 *operations, u32 *patches,
+                           u32 *ranges, u32 *states, u32 *coeff)
 {
-    if ((residual != 0 && residual != 1) || input_fl < -15 || input_fl > 15 ||
+    if ((unsigned)site > NPU_LN_GLU || input_fl < -15 || input_fl > 15 ||
         !valid_fraction(output_fl)) return 0;
-    /* Two 4x hidden INT16 planes set peak SRAM use. The first norm
-     * writes the low end. Addition leaves the residual at the high end.
-     * Fit the float planes against the live boundaries and use the gap
-     * for input tiles and parameter vectors. */
-    enum { rows = 128, cols = 176, plane = rows * cols * 2, end = BASE + 8 * plane };
-    u32 normalized = residual ? BASE : end - 2 * plane;
+    /* Place the two float planes at opposite ends and keep cache space
+     * between them. Only a graph ending in normalization needs an extra
+     * INT16 plane at the high end for the incoming residual. */
+    enum { rows = 128, cols = 176, plane = rows * cols * 2 };
+    int final = site == NPU_LN_OUTPUT;
     u32 group = cols / npu_layernorm_groups(cols);
     u32 cache = (group * 4 + 255) & ~255u; /* Also fits a 127 x 2 input tile. */
+    if (end % 256 || end > 512 * 1024 || end < BASE + (4 + final) * plane + cache) return 0;
+    u32 high = end - (2 + final) * plane;
     const struct layout l = {
-        rows, cols, rows / npu_layernorm_blocks(rows), group, output_fl, input_step(input_fl),
-        residual ? end - plane : 0, residual ? 0 : BASE,
-        residual ? end - 3 * plane : BASE, normalized, BASE + 2 * plane + cache,
-        residual ? BASE + 2 * plane : normalized - cache
+        rows, cols, rows / npu_layernorm_blocks(rows), group, output_fl, input_step(input_fl), site,
+        final ? end - plane : 0, final ? 0 : BASE,
+        final ? high : BASE, final ? BASE : high, BASE + 2 * plane + cache,
+        final ? BASE + 2 * plane : high - cache
     };
-    return lower(l, residual, descriptors, operations, patches, ranges, states, coeff);
+    return lower(l, descriptors, operations, patches, ranges, states, coeff);
 }
