@@ -33,8 +33,8 @@ int npu_layernorm_lower(uint32_t rows, uint32_t cols, uint32_t *descriptors,
                         uint32_t *states, uint32_t *coeff, uint32_t *sram);
 
 /* Canonical table and one binary32 offset and gain per column.
- * The packed Q13 input and output buffers may be unaligned. The model
- * approximates the sum engine. Near-constant rows can differ substantially. */
+ * The packed Q13 input and output buffers may be unaligned. For nearly
+ * constant rows, rounding in E[x*x] - E[x]^2 can invert the gain. */
 int npu_layernorm_evaluate(uint32_t rows, uint32_t cols, const uint32_t *coeff,
                            const float *beta, const float *gamma,
                            const void *input, void *output);

@@ -69,6 +69,34 @@ static float product(float a, float b)
     return result;
 }
 
+/* The sum engine reduces adjacent pairs in groups of 16 and adds the
+ * group results in order. A tile boundary starts a fresh group. This is
+ * observable by combining a unit square with two half-ulp squares (Q13
+ * codes 8192, 2 and 2). At columns 64, 127 and 128 the sum retains one
+ * ulp. At columns 64, 126 and 127 it loses both halves. */
+static float moments(const unsigned char *src, u32 cols, float *mean)
+{
+    float sum = 0, squares = 0;
+    for (u32 tile = 0; tile < cols; tile += 127) {
+        u32 end = tile + 127 < cols ? tile + 127 : cols;
+        for (u32 start = tile; start < end; start += 16) {
+            float lanes[16] = {0};
+            for (u32 i = 0; i < 16 && start + i < end; ++i) {
+                float x = read_q13(src + 2 * (start + i));
+                sum += x; /* Q13 sums over these widths are exact. */
+                lanes[i] = product(x, x);
+            }
+            for (u32 stride = 1; stride < 16; stride *= 2)
+                for (u32 j = 0; j < 16; j += 2 * stride)
+                    lanes[j] += lanes[j + stride];
+            squares += lanes[0];
+        }
+    }
+    float scale = 1.0f / cols;
+    *mean = sum * scale;
+    return product(squares, scale) - product(*mean, *mean);
+}
+
 int npu_layernorm_evaluate(u32 rows, u32 cols, const u32 *coeff, const float *beta,
                            const float *gamma, const void *input, void *output)
 {
@@ -76,28 +104,18 @@ int npu_layernorm_evaluate(u32 rows, u32 cols, const u32 *coeff, const float *be
         !npu_layernorm_parameters(cols, beta, gamma)) return 0;
     const unsigned char *src = input;
     unsigned char *dst = output;
-    float scale = 1.0f / cols;
     for (u32 r = 0; r < rows; ++r, src += 2 * cols, dst += 2 * cols) {
-        /* Q13 sums are exact in binary32 over a row. Sum the binary32
-         * squares exactly and round at the vector register. The hardware
-         * reduction order is unknown. For almost constant rows, cancellation
-         * in E[x*x] - E[x]^2 can amplify differences in the low bits. */
-        float sum = 0;
-        double squares = 0;
-        for (u32 j = 0; j < cols; ++j) {
-            float x = read_q13(src + 2 * j);
-            sum += x;
-            squares += product(x, x);
-        }
-        float mean = sum * scale;
-        float variance = product((float)squares, scale) - product(mean, mean);
-        /* Truncate the PWL input to 24 bits. The ten magnitude bits
-         * above the residual select the lower knot. */
-        u32 word = variance > 0 ? bits(variance) >> 8 : 0;
+        float mean;
+        float variance = moments(src, cols, &mean);
+        /* The PWL profile uses 24 input bits. The ten high magnitude bits
+         * select the lower knot. Cancellation can make the computed
+         * variance negative. The SP restores its sign after interpolation. */
+        u32 word = (bits(variance) & 0x7fffffff) >> 8;
         u32 i = word >> 13;
         float fraction = (word & 8191) * 0x1p-13f;
         float a = value(coeff[i] << 11), b = value(coeff[i + 1] << 11);
         float gain = a + product(b - a, fraction);
+        if (variance < 0) gain = -gain;
         for (u32 j = 0; j < cols; ++j) {
             float z = (read_q13(src + 2 * j) - mean) * gain;
             int16_t code = npu_output_code(product(z, gamma[j] * 8192) + beta[j] * 8192);
