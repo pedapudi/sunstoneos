@@ -11,6 +11,7 @@ DEEP = ('Mul', 'Add', 'Mul', 'Relu')
 FORMATS = {
     ('Sigmoid',): ('f16,q15',),
     ('Tanh',): ('f16,f16',),
+    ('Floor',): ('f16,f16',),
     ('Sigmoid', 'Mul'): ('q13,q13',),
     ('Relu',): ('q12,q12', 'q13,q13'),
     ('Add',): ('f16,f16,q12',),
