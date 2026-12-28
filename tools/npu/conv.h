@@ -4,15 +4,20 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* One NCHW image, UINT8 affine codes, valid 3x3 cross-correlation at stride 1.
+/* One NCHW image, valid 3x3 cross-correlation at stride 1.
  * One tile covers 3..16 pixels per input axis, 1..4 input and 1..8 output
- * channels. Weights are OIHW. Bias is in units of input_scale * weight_scale. */
+ * channels. Weights are OIHW. Bias units are input scale times weight scale.
+ * UINT8 uses weight_scale and offsets from weight_zero in [-128,128].
+ * For INT8, pass one positive weight scale per output in channel_scale,
+ * set weight_zero and weight_scale to zero and supply signed codes and
+ * tensor zero points as their raw bytes. */
 struct npu_conv {
     uint32_t width, height, inputs, outputs;
     float input_scale, weight_scale, output_scale;
     uint8_t input_zero, weight_zero, output_zero;
     const uint8_t *weights;
     const int32_t *bias;
+    const float *channel_scale;
 };
 
 /* One 64-byte stream per core, plus header and bias blocks. */
@@ -28,10 +33,11 @@ int npu_conv_lower(const struct npu_conv *conv, struct npu_conv_code *code);
 int npu_conv_run(const struct npu_conv *conv, const uint8_t *input, uint8_t *output);
 
 /* Supply the tensor dimensions, scales and zero points in conv. Decode the
- * unpatched descriptor and coefficient block into caller-owned scratch. On
- * success conv borrows both arrays. The descriptor stores only the combined
- * scale, so weight_scale becomes that multiplier and both tensor scales
- * become one. Keep the original tensor metadata for serialization. */
+ * unpatched descriptor and coefficients into caller-owned scratch. Pass
+ * channel_scale scratch for INT8 and NULL for UINT8. On success conv borrows
+ * the arrays and contains combined multipliers as weight scales. Both
+ * tensor scales become one. Keep the original metadata for serialization. */
 int npu_conv_decode(const uint32_t descriptor[48], const uint8_t *coeff, uint32_t coeff_bytes,
-                    struct npu_conv *conv, uint8_t weights[288], int32_t bias[8]);
+                    struct npu_conv *conv, uint8_t weights[288], int32_t bias[8],
+                    float channel_scale[8]);
 #endif
