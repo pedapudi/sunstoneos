@@ -21,11 +21,19 @@ int npu_transpose_load_tile(uint32_t descriptor[48], uint32_t rows, uint32_t col
                             uint32_t sram_offset, uint32_t scratch_bytes,
                             uint32_t tile, uint32_t *first_row);
 
+/* Merge four attention heads [4][128][44] into frames [128][176].
+ * Add src_offset to the external input and dst_offset to sram_offset.
+ * The read window starts immediately after the 45056-byte output. */
+enum { NPU_TRANSPOSE_HEAD_TILES = 16 };
+int npu_transpose_head_tile(uint32_t descriptor[48], uint32_t sram_offset,
+                            uint32_t tile, uint32_t *src_offset, uint32_t *dst_offset);
+
 /* The graph writer patches two disjoint SRAM rings for this pass. */
 int npu_transpose_sram(uint32_t descriptor[48], uint32_t rows, uint32_t cols);
 
 /* After verifying the unpatched graph, pass the first descriptor for the
- * entire transpose. Supply disjoint buffers of rows * cols * 2 bytes. */
+ * entire transpose. Supply disjoint buffers of two bytes per INT16 value.
+ * The buffers may be unaligned. */
 int npu_transpose_run(const uint32_t descriptor[48], const void *input, void *output);
 
 #endif
