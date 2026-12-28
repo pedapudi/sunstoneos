@@ -30,42 +30,84 @@ static float scale(const char *s)
     return *end ? 0 : value;
 }
 
+static unsigned zero_point(const char *s, int i8)
+{
+    if (!i8) return number(s);
+    int negative = *s == '-';
+    unsigned v = number(s + negative);
+    if (v > (negative ? 128u : 127u)) return UINT32_MAX;
+    return (uint8_t)(negative ? -v : v);
+}
+
+static size_t convolution(struct npu_buffer b, char **a, int branches, int i8)
+{
+    int stride = i8 ? 8 : 10;
+    struct npu_conv c[2];
+    uint8_t weights[2][288];
+    int32_t bias[2][8];
+    float scales[2][8];
+    for (int i = 0; i < branches; ++i, a += stride) {
+        unsigned inputs = number(a[3]), outputs = number(a[4]);
+        unsigned x = zero_point(a[6], i8), w = i8 ? 0 : number(a[8]), y = zero_point(a[stride], i8);
+        if (!inputs || inputs > 4 || !outputs || outputs > 8 || (x | w | y) > 255 ||
+            fread(weights[i], 9, inputs * outputs, stdin) != inputs * outputs ||
+            fread(bias[i], sizeof *bias[i], outputs, stdin) != outputs ||
+            (i8 && fread(scales[i], sizeof *scales[i], outputs, stdin) != outputs)) return 0;
+        c[i] = (struct npu_conv){number(a[1]), number(a[2]), inputs, outputs,
+                                 scale(a[5]), i8 ? 0 : scale(a[7]), scale(a[stride - 1]),
+                                 x, w, y, weights[i], bias[i], i8 ? scales[i] : NULL};
+    }
+    if (fgetc(stdin) != EOF || ferror(stdin)) return 0;
+    return branches == 1 ? npu_convolution(b, c) : npu_dual(b, c);
+}
+
 static size_t compile(struct npu_buffer b, int n, char **a)
 {
-    static const char *const names[] = {
-        [NPU_RELU]="relu", [NPU_ADD]="add", [NPU_SUB]="sub", [NPU_MUL]="mul",
-        [NPU_MUL_ADD]="mul-add", [NPU_MUL_ADD_RHS]="mul-add-rhs", [NPU_ADD_MUL_RHS]="add-mul-rhs",
-        [NPU_SIGMOID]="sigmoid", [NPU_TANH]="tanh", [NPU_SWISH]="swish"
-    };
-    for (unsigned i = 0; i < sizeof names / sizeof *names; ++i) {
-        if (!names[i] || n != (i == NPU_RELU ? 4 : 3) || strcmp(a[0], names[i])) continue;
-        unsigned fraction = i == NPU_RELU ? number(a[3]) : i == NPU_ADD_MUL_RHS ? 11 :
-                            i == NPU_TANH ? 0 : i == NPU_SIGMOID ? 15 : i == NPU_SWISH ? 13 : 12;
-        return npu_matrix(b, i, number(a[1]), number(a[2]), fraction);
-    }
+    if (n == 8 && !strcmp(a[0], "matmul"))
+        return npu_matmul(b, number(a[1]), number(a[2]), number(a[3]), number(a[4]),
+                          number(a[5]), number(a[6]), number(a[7]));
     if (n == 6 && !strcmp(a[0], "linear")) {
-        enum { F = NPU_LINEAR_FEATURES };
-        static int8_t weights[F * F];
-        int32_t bias[F];
-        float scales[F];
+        static int8_t weights[NPU_LINEAR_WEIGHTS];
+        int32_t bias[NPU_LINEAR_FEATURES];
+        float scales[NPU_LINEAR_FEATURES];
         struct npu_linear l = {number(a[1]), number(a[2]), number(a[3]), scale(a[4]), scale(a[5]),
                                weights, bias, scales};
-        if (l.rows != NPU_LINEAR_ROWS || l.inputs != F || l.outputs != F ||
-            fread(weights, sizeof weights, 1, stdin) != 1 || fread(bias, sizeof bias, 1, stdin) != 1 ||
-            !exact(stdin, scales, sizeof scales)) return 0;
+        if (l.rows != NPU_LINEAR_ROWS || !l.outputs || l.outputs > NPU_LINEAR_FEATURES ||
+            !l.inputs || l.inputs > NPU_LINEAR_FEATURES || l.inputs > NPU_LINEAR_WEIGHTS / l.outputs ||
+            fread(weights, l.inputs, l.outputs, stdin) != l.outputs ||
+            fread(bias, sizeof *bias, l.outputs, stdin) != l.outputs ||
+            !exact(stdin, scales, l.outputs * sizeof *scales)) return 0;
         return npu_projection(b, &l);
     }
-    if (n != 11 || strcmp(a[0], "conv")) return 0;
-    unsigned inputs = number(a[3]), outputs = number(a[4]);
-    unsigned x = number(a[6]), w = number(a[8]), y = number(a[10]);
-    uint8_t weights[288];
-    int32_t bias[8];
-    if (!inputs || inputs > 4 || !outputs || outputs > 8 || (x | w | y) > 255 ||
-        fread(weights, inputs * outputs * 9, 1, stdin) != 1 ||
-        !exact(stdin, bias, outputs * 4)) return 0;
-    struct npu_conv c = {number(a[1]), number(a[2]), inputs, outputs,
-                         scale(a[5]), scale(a[7]), scale(a[9]), x, w, y, weights, bias};
-    return npu_convolution(b, &c);
+    if (n == 11 && !strcmp(a[0], "conv")) return convolution(b, a, 1, 0);
+    if (n == 21 && !strcmp(a[0], "dual-u8")) return convolution(b, a, 2, 0);
+    if (n == 17 && !strcmp(a[0], "dual-i8")) return convolution(b, a, 2, 1);
+    if (n != 3 && n != 4) return 0;
+
+    unsigned rows = number(a[1]), cols = number(a[2]);
+    if (n == 4) {
+        if (!strcmp(a[0], "glu")) return npu_glu(b, rows, cols, number(a[3]));
+        if (!strcmp(a[0], "relu")) return npu_matrix(b, NPU_RELU, rows, cols, number(a[3]));
+        return 0;
+    }
+    if (!strcmp(a[0], "softmax")) return npu_softmax(b, rows, cols);
+    if (!strcmp(a[0], "deep")) return npu_deep(b, rows, cols);
+    if (!strcmp(a[0], "floor")) return npu_floor(b, rows, cols);
+    if (!strcmp(a[0], "layernorm")) {
+        float beta[176], gamma[176];
+        if ((cols != 64 && cols != 176) || fread(beta, sizeof *beta, cols, stdin) != cols ||
+            !exact(stdin, gamma, cols * sizeof *gamma)) return 0;
+        return npu_layernorm(b, rows, cols, beta, gamma);
+    }
+    static const struct { const char *name; enum npu_op op; unsigned fraction; } matrix[] = {
+        {"add", NPU_ADD, 12}, {"sub", NPU_SUB, 12}, {"mul", NPU_MUL, 12},
+        {"mul-add", NPU_MUL_ADD, 12}, {"mul-add-rhs", NPU_MUL_ADD_RHS, 12},
+        {"add-mul-rhs", NPU_ADD_MUL_RHS, 11}, {"sigmoid", NPU_SIGMOID, 15},
+        {"tanh", NPU_TANH, 0}, {"swish", NPU_SWISH, 13}
+    };
+    for (unsigned i = 0; i < sizeof matrix / sizeof *matrix; ++i)
+        if (!strcmp(a[0], matrix[i].name)) return npu_matrix(b, matrix[i].op, rows, cols, matrix[i].fraction);
+    return 0;
 }
 
 /* Match the actual OS loader, including checksum and relocation validation.
@@ -141,17 +183,24 @@ static int inspect(const struct nbg_model *m)
     return !fflush(stdout) && !ferror(stdout);
 }
 
+static size_t tensor_bytes(const struct nbg_model *m, enum nbg_section_id section, unsigned count)
+{
+    size_t total = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        struct nbg_tensor t;
+        if (!nbg_model_tensor(m, section, i, &t) || t.logical_bytes > 2u * 8191 * 8191 ||
+            t.logical_bytes > SIZE_MAX - total) return 0;
+        total += t.logical_bytes;
+    }
+    return total;
+}
+
 static int evaluate(const struct nbg_model *m)
 {
-    struct nbg_tensor t;
-    if (m->bytes > NPU_PROJECTION_BYTES || m->header.input_count > 3 ||
-        m->header.output_count != 1 || !nbg_model_tensor(m, NBG_OUTPUT, 0, &t) ||
-        t.logical_bytes > 2u * 8191 * 8191) return 0;
-    size_t out_bytes = t.logical_bytes, in_bytes = 0;
-    for (unsigned i = 0; i < m->header.input_count; ++i) {
-        if (!nbg_model_tensor(m, NBG_INPUT, i, &t) || t.logical_bytes > 2u * 8191 * 8191) return 0;
-        in_bytes += t.logical_bytes;
-    }
+    if (m->bytes > NPU_PROJECTION_BYTES || m->header.input_count > 3 || m->header.output_count > 2) return 0;
+    size_t in_bytes = tensor_bytes(m, NBG_INPUT, m->header.input_count);
+    size_t out_bytes = tensor_bytes(m, NBG_OUTPUT, m->header.output_count);
+    if (!in_bytes || !out_bytes) return 0;
     void *input = malloc(in_bytes), *output = malloc(out_bytes);
     static struct npu_workspace scratch;
     int ok = input && output && exact(stdin, input, in_bytes) &&
@@ -185,10 +234,16 @@ int main(int argc, char **argv)
         fclose(f);
     } else {
         fputs("npucc compile relu ROWS COLS 12|13\n"
+              "npucc compile glu ROWS COLS F\n"
+              "npucc compile softmax|deep|floor ROWS COLS\n"
+              "npucc compile layernorm ROWS COLS < beta-gamma\n"
+              "npucc compile matmul B R K C A_FL B_FL Y_FL\n"
               "npucc compile linear ROWS K N XS YS < weights-bias-scales\n"
               "npucc compile sigmoid|tanh|swish|add|sub|mul|mul-add|mul-add-rhs|add-mul-rhs ROWS COLS\n"
               "npucc compile conv W H IN OUT XS XZ WS WZ YS YZ < weights-and-bias\n"
-              "npucc inspect graph.nb|models.region\nnpucc emulate graph.nb < inputs > output\n", stderr);
+              "npucc compile dual-u8 (W H IN OUT XS XZ WS WZ YS YZ) x2 < weights-bias-per-branch\n"
+              "npucc compile dual-i8 (W H IN OUT XS XZ YS YZ) x2 < weights-bias-scales-per-branch\n"
+              "npucc inspect graph.nb|models.region\nnpucc emulate graph.nb < inputs > outputs\n", stderr);
         return 2;
     }
     if (!ok) fputs("Unsupported graph, invalid parameters or tensor I/O error.\n", stderr);
