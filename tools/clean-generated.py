@@ -9,6 +9,7 @@ It keeps every directory that a committed file or a kept evidence directory
 names. The tool protects sources, host toolchains, checkpoints, inputs,
 queue databases and tokens. Runners verify files by hash, so it also keeps
 build directories that evidence records or board queue entries name.
+Configured and full-suite builds stay reusable. A retired slot must be idle.
 
   clean-generated.py trash                     # discard trash except linked worktrees
   clean-generated.py build NAME [NAME...]      # named build directories
@@ -25,6 +26,8 @@ allocated file blocks once across targets. Hard links outside the targets can
 keep those blocks allocated after deletion.
 By default the tool reports what it would delete. Add --apply to delete."""
 import argparse
+from contextlib import ExitStack
+import fcntl
 import functools
 import json
 import os
@@ -682,8 +685,8 @@ def main():
         print(f"{'Freed' if args.apply else 'Estimated file footprint'} {total / 2**30:.1f} GiB across {len(gates)} gate directories"
               f"{'' if args.apply else ' (dry run; add --apply)'}")
         return
-    seen = set()
     if args.mode == "evidence":
+        seen = set()
         days = float(args.items[0]) if args.items else 7
         kept = cited_evidence()
         targets = [p for p in sorted(EVIDENCE.iterdir()) if p.is_dir() and not p.is_symlink() and p.name not in kept
@@ -696,28 +699,65 @@ def main():
         print(f"{'Deleted' if args.apply else 'Would delete'} {len(targets)} uncited evidence directories, estimated footprint {total / 2**30:.1f} GiB"
               f"{'' if args.apply else ' (dry run; add --apply)'}; {len(kept)} cited directories kept")
         return
-    if args.mode == "trash":
-        targets = list(TRASH.iterdir()) if TRASH.exists() else []
-    elif args.mode == "build":
-        targets = [BUILD / name for name in args.items]
-    elif args.mode == "path":
-        targets = [Path(item) for item in args.items]
-    else:
-        days = float(args.items[0]) if args.items else 7
-        cutoff = time.time() - days * 86400
-        # Keep reusable configurations and gate records. slim-gates handles disposable evidence.
-        targets = [p for p in BUILD.iterdir() if p.name not in references()
-                   and not re.fullmatch(r"gate-.+-(?:slot[0-9]+|full)", p.name)
-                   and next(gate_runs(p.resolve() if p.is_symlink() else p, "gate-record.json"), None) is None
-                   and next(gate_runs(p, "summary.txt"), None) is None
-                   and older_than(p, cutoff)]
-    kept = []
-    for target in targets:
+    with ExitStack() as locks:
+        clean_paths(args, references, locks)
+
+
+def clean_paths(args, references, locks):
+    import gate_slots
+    slots = gate_slots.SlotQueue(CACHE)
+
+    @functools.cache
+    def available(index):
+        # Older checkouts can still use a retired slot. Keep its lock through deletion.
+        if index < slots.slots:
+            return False
+        path = slots.slot_path(index)
         try:
-            kept.append(check(target, references))
+            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+            fd = os.open(path, flags | (os.O_CREAT if args.apply else 0), 0o600)
+            locks.callback(os.close, fd)
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return False
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except FileNotFoundError:
+            return not args.apply
+        except OSError:
+            return False
+        return True
+
+    if args.mode == "trash":
+        paths = TRASH.iterdir() if TRASH.exists() else ()
+    elif args.mode == "build":
+        paths = (BUILD / name for name in args.items)
+    elif args.mode == "path":
+        paths = map(Path, args.items)
+    else:
+        cutoff = time.time() - float(args.items[0] if args.items else 7) * 86400
+        paths = BUILD.iterdir()
+
+    targets = []
+    for target in paths:
+        path = target.absolute()
+        if not path.exists() and not path.is_symlink():
+            continue
+        if path != BUILD and path.is_relative_to(BUILD):
+            item = BUILD / path.relative_to(BUILD).parts[0]
+            slot = re.fullmatch(r"gate-.+-(?:slot([0-9]+)|full)", item.name)
+            if slot and (slot[1] is None or not available(int(slot[1]))):
+                if args.mode != "stale-builds":
+                    print(f"Refused: {item} belongs to a configured or busy gate slot")
+                continue
+        if args.mode == "stale-builds":
+            # Keep records even when a gate label happens to end in a retired slot number.
+            if (target.name in references() or next(gate_runs(target, "gate-record.json"), None)
+                    or next(gate_runs(target, "summary.txt"), None) or not older_than(target, cutoff)):
+                continue
+        try:
+            targets.append(check(target, references))
         except SystemExit as refusal:
             print(refusal)
-    targets = kept
+    seen = set()
     total = count = 0
     for target in targets:
         if not target.exists() and not target.is_symlink():

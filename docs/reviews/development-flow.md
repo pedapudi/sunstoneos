@@ -1,27 +1,64 @@
 # Development flow and host writes
 
-**21 December 2026.** Reuse a compatible incremental build directory for
-ordinary edits, choose fresh builds or sustained trials only when the claim
-needs them, and let `tools/land.py` integrate the combined change once. See
-[landing and reuse](../landing.md#integration-evidence),
-[integration gate and retention](../validation.md#select-the-integration-gate-explicitly)
-and [device priorities](robotics-and-inference.md) for the active rules.
+Use [one landing check](../landing.md#integration-evidence) for the combined
+change. The [validation guide](../validation.md#select-the-integration-gate-explicitly)
+covers selection and the [device review](robotics-and-inference.md) covers
+hardware priorities.
 
-## What the gate should keep
+## What survives a run
 
-| Work | Keep | Release |
+A build directory is safe to reuse only if another run may overwrite it.
+Anything needed to diagnose a failure, verify a board result or recover a
+device must survive that overwrite. Give each output one owner and release
+it when its last consumer finishes.
+
+| Owner | What to keep | When to release it |
 | --- | --- | --- |
-| Compiler and linker | One incremental build per slot and configuration | Per-step RAM scratch when the step ends |
-| Gate decisions | Tested tree, base, scope, selected inputs, verdicts and timings | Duplicate record copies in lookup indexes |
-| Power bundles | One manifest receipt per passing variant, full inputs/outputs on failure | Passing host-only intermediates after consumers finish |
-| Board work | Exact submitted bytes, admission and recovery records | Only unreferenced outputs after checking owners |
+| Experiment or check | Command, result and any unique inputs or observations | Discard scratch after exporting the result. Use [`configure.py --once`](../build.md#reuse-compatible-host-builds) for a single image. Keep it until the board queue freezes it. |
+| Gate slot | One incremental tree per configuration used by that slot | Reuse across revisions. Retire a disused configuration as a unit under the slot lock. Removing just the dependency files can hide header changes. |
+| Gate run | Tested tree, base, selection, commands, verdicts, logs, timings and image hashes | Release passing scratch after its consumers finish. Preserve failed or inconclusive output until diagnosis. |
+| Board runner | [Frozen inputs, measurements and recovery records](../board-runner.md#retain-board-evidence) | Share identical inputs by hash. Retire generated transfers only under the runner's rules. Keep archived readbacks. |
 
-Preview cleanup with `tools/clean-generated.py stale-builds DAYS` before
-passing `--apply`. The sweep skips active slot builds and gate records.
+Use RAM for short-lived work that fits. If it would force swapping, use a
+private temporary directory on disk and remove it on exit. Compress debug
+data before freezing the image. Rewriting it later changes its identity.
+
+### Cleanup order
+
+1. **Stop accumulation at the producer.** Use the [gate's existing scratch
+   and failure handling](../validation.md#temporary-files-and-retained-evidence).
+   A successful repeat should update compatible builds and add a small run
+   record. Count bytes written separately from bytes left on disk.
+2. **Separate inputs from generated files.** Move durable test inputs to
+   `inputs/` and recovery sets to `checkpoints/` under `~/.cache/sunstoneos/`. Update
+   and verify each reader before retiring the old copy. Some legacy tools
+   still load NPU inputs and DRAM recovery helpers from build directories.
+3. **Release resolved failures.** Keep the first useful reproducer, its
+   input identities, the observed failure and the check that verified the fix.
+   Verify any archive before removing duplicates. Preserve the originals
+   if the failure remains unexplained or the archive cannot reproduce it.
+4. **Retire unused builds.** The cleaner can retire disabled slots today.
+   It protects configured slots and the independent full suite. For future
+   cleanup within those slots, use existing gate commands and timings to
+   find configurations that see little reuse. Keep frequently used builds to avoid
+   rewriting them from scratch.
+
+### References and deletion
+
+For new work, keep one record per run. Refer to the run by ID and identify
+each required input by path and hash. A command log can show where a build
+ran even after that directory has been reused. Preserve the bytes for active
+inputs, unique observations, recovery and unresolved investigations.
+
+The cleaner still treats ambiguous legacy references as dependencies.
+Check each reader before narrowing a reference to individual files.
+If a copy fails, retain the source and report its location. The landing
+tool's search window limits lookup time and cannot establish that an older
+result is disposable.
 
 ## Measurements
 
-All figures below are host-only. Device counters for December 13–14 recorded
+The December 2026 measurements below cover the host. Device counters for December 13–14 recorded
 about 2.86 TB of host writes across the machine (process attribution and NAND
 wear cannot be inferred). Swap-out stayed unchanged across the two gates below.
 

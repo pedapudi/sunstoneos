@@ -18,6 +18,7 @@ It runs here with HOME set to a scratch directory that holds a miniature cache, 
 Usage: clean-generated.py --output DIR
 """
 import argparse
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -31,8 +32,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import harness
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'tools'))
+import gate_slots
+
 TOOL = ROOT / 'tools/clean-generated.py'
-CHECK_INPUTS = ['tools/clean-generated.py']
+CHECK_INPUTS = ['tools/clean-generated.py', 'tools/gate_slots.py', 'tools/gate-slots.json']
 GATE_RUNS = [['--output', '{output}']]
 OLD = time.time() - 30 * 86400
 
@@ -171,7 +175,19 @@ def main():
     for name in ('cited', 'queued', 'sunxi-a733', 'a733-ddr', 'qemu-virt'):
         code, text = run(home, 'build', name, '--apply')
         assert (build / name).exists() and 'is referenced' in text, (name, text)
-    code, text = run(home, 'stale-builds', '7', '--apply')
+    slots = gate_slots.SlotQueue(store)
+    retired = make(build / f'gate-old-slot{slots.slots}')
+    busy = make(build / f'gate-busy-slot{slots.slots + 1}')
+    code, text = run(home, 'build', retired.name)
+    assert code == 0 and 'would delete' in text and not slots.slot_path(slots.slots).exists(), text
+    with slots.slot_path(slots.slots + 1).open('a+') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        code, text = run(home, 'path', str(busy / 'file.bin'), str(build / 'gate-os-sup-slot0'),
+                         str(build / 'gate-img-a-full'), '--recent', '--apply')
+        assert code == 0 and 'Deleted 0 items' in text and (busy / 'file.bin').exists(), text
+        code, text = run(home, 'stale-builds', '7', '--apply')
+        assert code == 0 and not retired.exists() and busy.exists(), text
+    passed.append('retired slots become disposable only when idle, including through explicit paths')
     assert all((build / n).exists() for n in ('cited', 'queued', 'sunxi-a733', 'a733-ddr', 'qemu-virt')), text
     assert marker.exists() and 'external Git worktree' in text, text
     assert (build / '_from+md').exists() and (build / '_from+jsonl').exists(), text

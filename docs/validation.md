@@ -104,14 +104,15 @@ reads the gate summary and receipt. It never needs a copy of the build tree.
   Inspect `evidence/kept-builds/kept.json` for the archive and rerun command.
   Extract into a separate directory. Use this mode when the exact failed
   build matters. Warnings retain diagnostic records in either mode.
-- **Cleanup** starts with a dry run of `tools/clean-generated.py stale-builds DAYS`.
-  It preserves gate summaries, reusable slots and known references. Review
-  scripts, model artifacts and runtime library dependencies before adding `--apply`.
-  Check external applications such as Mimus separately. Their build
-  references may be absent from this repository. Build and trash cleanup
-  skip external Git worktree pointers. Save unique measurements in the
-  [evidence record](evidence.md) and keep recovery files under
-  `~/.cache/sunstoneos/checkpoints/` outside the build tree.
+- **Cleanup** starts with `tools/clean-generated.py stale-builds DAYS`.
+  The preview excludes configured slots, full-suite builds, gate records,
+  known references and linked Git checkouts. An older checkout may still
+  use a retired slot. The cleaner takes its gate lock before deleting any
+  of its builds. Even an explicit path with `--recent` respects slot ownership.
+  Check [what must survive](reviews/development-flow.md#what-survives-a-run)
+  before adding `--apply`. Review external consumers such as Mimus separately.
+  Record unique measurements in the [evidence record](evidence.md) and keep
+  recovery files under `~/.cache/sunstoneos/checkpoints/`.
 
 ### The gate keeps its temporary files off /tmp
 
