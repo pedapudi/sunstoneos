@@ -37,6 +37,15 @@ The NPU runs both Conv/ReLU stages. Channel sums and the final decision
 are host postprocessing. The training and evaluation sets contain only
 zeros and ones. This does not qualify a general vision network.
 
+**Whole encoder on the board.** In [run 1798499054462256626-a9730653](../evidence/npu.jsonl)
+a SunstoneOS application on CPU6 compiled all 81 Mimus graphs using
+[`npu_encoder_block`](../../tools/npu/encoder.c). All 15,618,192 payload bytes
+matched the deployed pack. The host prepared quantized tensors and formats.
+The application reused 1,805,892 input bytes and 2,389,084 output bytes,
+plus a 64 KiB comparison buffer and a 64 KiB task stack. The compiler calls
+took 1,019.384 ms in total, with a maximum of 87.502 ms. The timer excluded
+file reads and comparison. [A separate run](mimus.md) executed these graphs.
+
 **Whole encoder on the host.** With the deployed calibration, recompiling
 from the Mimus weights reproduced both layouts of the graph pack (16,490,496
 and 15,769,600 bytes) and the 16 KiB layer table exactly. The smaller pack has

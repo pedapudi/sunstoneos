@@ -14,8 +14,15 @@ from the recordings, and generated a 15,798,272-byte pack. In 3,439.654 ms
 for 260.504 s of audio (0.01320×), the board matched the new emulator on
 all 32 feature and log-probability checksums, saturation counts, text,
 punctuation, capitalization and formatting. All 9,858 NPU jobs completed.
-Clips 10, 14, 23 and 30 differed from the CPU. This compares implementations,
-not accuracy against human transcripts. The deployed pack remains unchanged.
+Clips 10, 14, 23 and 30 differed from the CPU. Human transcripts were
+outside this comparison. The deployed pack remains unchanged.
+
+The [deployed run 1798479020149146525-96c59035](../evidence/mimus.jsonl)
+used the identical image, base model, overlay and recordings. It took
+3,432.660 ms, 6.994 ms less than fresh calibration. Both runs reported
+1,794 MHz on the little cores and 2,002 MHz on the big cores during
+recognition. This single pair lacks an NPU clock trace and cannot establish
+a sustained performance difference.
 
 **Why the reciprocal changed.** The initial fresh pack
 (`1798494708382829829-a4e3c4b1`) missed 29 probability checksums.
