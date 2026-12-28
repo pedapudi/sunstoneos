@@ -23,4 +23,8 @@ int sp_evaluate(enum sp_op op, uint16_t a, uint16_t b, int16_t *out);
  * Return 1 on success and 0 for unsupported arguments. */
 int sp_chain_evaluate(enum sp_op first, uint16_t a, uint16_t b, uint16_t c, int16_t *out);
 
+uint32_t sp_unit(uint32_t op, uint32_t dst, uint32_t a, uint32_t b);
+void sp_pair(uint32_t *p, uint32_t lo, uint32_t hi);
+float sp_half(uint16_t h);
+
 #endif

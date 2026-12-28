@@ -18,7 +18,7 @@ static uint32_t bits(float f)
 
 /* The SP reads three control pairs, then one 64-bit word per cycle.
  * Each load-state packet writes one half of the pair, low word first. */
-static void pair(uint32_t *p, uint32_t lo, uint32_t hi)
+void sp_pair(uint32_t *p, uint32_t lo, uint32_t hi)
 {
     p[0] = 0x08010e5c;
     p[1] = lo;
@@ -28,7 +28,7 @@ static void pair(uint32_t *p, uint32_t lo, uint32_t hi)
 
 /* Each arithmetic unit selects an operation, destination and two sources.
  * The SP register numbers and unit operations follow VX/vx_spinst.h. */
-static uint32_t unit(uint32_t op, uint32_t dst, uint32_t a, uint32_t b)
+uint32_t sp_unit(uint32_t op, uint32_t dst, uint32_t a, uint32_t b)
 {
     return op << 12 | dst << 8 | a << 4 | b;
 }
@@ -40,19 +40,19 @@ static void add_program(uint32_t *p, int subtract)
     enum { INIT = 1, LOOP = 2, DELAY = 3, FLUSH = DELAY * LOOP };
     p[0] = 0x08010e5b;
     p[1] = 0; /* First program slot. */
-    pair(p + 2, INIT | LOOP << 16, 1u << 17); /* Interleave A and B. */
-    pair(p + 6, DELAY | FLUSH << 8, 0);
-    pair(p + 10, 1u << 10, 0); /* Scalar loop control. */
+    sp_pair(p + 2, INIT | LOOP << 16, 1u << 17); /* Interleave A and B. */
+    sp_pair(p + 6, DELAY | FLUSH << 8, 0);
+    sp_pair(p + 10, 1u << 10, 0); /* Scalar loop control. */
 
     /* The immediate's high byte occupies the move unit's source fields.
      * Combining the negated input zero points gives -0 + (-0) or -0 - (-0). */
     float bias = subtract ? 0.0f : -0.0f;
-    pair(p + 14, 0, unit(MOVE_IMMEDIATE, OFFSET, 0, 0) | (bits(bias) >> 24));
+    sp_pair(p + 14, 0, sp_unit(MOVE_IMMEDIATE, OFFSET, 0, 0) | (bits(bias) >> 24));
 
     /* The multiplier consumes alternating inputs. In parallel the adder
      * combines the preceding products, then adds the offset and writes IO. */
-    pair(p + 18, unit(MULTIPLY_CLAMP, A, SCALE_A, IO) << 16 | unit(ADD, B, B, A), 0);
-    pair(p + 22, unit(MULTIPLY, B, IO, SCALE_B) << 16 | unit(ADD, IO, B, OFFSET), 0);
+    sp_pair(p + 18, sp_unit(MULTIPLY_CLAMP, A, SCALE_A, IO) << 16 | sp_unit(ADD, B, B, A), 0);
+    sp_pair(p + 22, sp_unit(MULTIPLY, B, IO, SCALE_B) << 16 | sp_unit(ADD, IO, B, OFFSET), 0);
 }
 
 int sp_descriptor(enum sp_op op, uint32_t rows, uint32_t cols,
@@ -118,7 +118,7 @@ static int finite_half(uint16_t h)
 
 /* Rebase the binary16 exponent and widen the fraction. The SP flushes
  * subnormal inputs to zero before scaling, even beside a rounding tie. */
-static float half(uint16_t h)
+float sp_half(uint16_t h)
 {
     if (!(h & 0x7c00)) return 0;
     uint32_t word = (uint32_t)(h & 0x8000) << 16 |
@@ -155,7 +155,7 @@ int sp_evaluate(enum sp_op op, uint16_t a, uint16_t b, int16_t *out)
     } else {
         if (op != SP_ADD && op != SP_SUB) return 0;
         if (!finite_half(a) || !finite_half(b)) return 0;
-        *out = npu_output_code((half(a) + (op == SP_SUB ? -half(b) : half(b))) * (1 << OUT_FL));
+        *out = npu_output_code((sp_half(a) + (op == SP_SUB ? -sp_half(b) : sp_half(b))) * (1 << OUT_FL));
     }
     return 1;
 }
@@ -168,7 +168,7 @@ int sp_chain_evaluate(enum sp_op first, uint16_t a, uint16_t b, uint16_t c, int1
         !sp_evaluate(first, a, b, &intermediate)) return 0;
     if (first == SP_MUL) {
         if (!finite_half(c)) return 0;
-        *out = npu_output_code(intermediate + half(c) * (1 << OUT_FL));
+        *out = npu_output_code(intermediate + sp_half(c) * (1 << OUT_FL));
     } else {
         *out = product((int16_t)c, intermediate, 11);
     }

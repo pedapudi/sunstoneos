@@ -13,7 +13,7 @@ static u32 bits(float x)
 
 /* A table value has one sign bit, five exponent bits and fifteen fraction
  * bits. Round the binary32 magnitude up on ties and flush denormals. */
-static u32 pack(float x)
+u32 activation_pack(float x)
 {
     u32 word = bits(x);
     u32 sign = (word >> 31) << 20;
@@ -23,7 +23,7 @@ static u32 pack(float x)
     return sign | ((mag >> 8) - (112u << 15));
 }
 
-static float unpack(u32 value)
+float activation_unpack(u32 value)
 {
     if (!(value & 0xfffff)) return 0;
     u32 word = ((value & 0xfffff) << 8) + (112u << 23);
@@ -35,7 +35,7 @@ static float unpack(u32 value)
 /* exp(-x) for x >= 0, without a platform math library. Reduce to [0,1/2]
  * where the degree-14 Taylor remainder is at most 2^-15 / 15!. Beyond
  * 32 even the Q15-scaled exponential is below the table's normal range. */
-static double decay(double x)
+double activation_decay(double x)
 {
     if (x >= 32) return 0;
     unsigned shifts = 0;
@@ -78,12 +78,12 @@ void activation_table(enum npu_op op, u32 table[ACT_WORDS])
                    (step * (op == NPU_SIGMOID ? 128 : 32768));
         int neg = i >= 512;
         if (op == NPU_TANH) {
-            double e = decay(2 * x);
-            table[i] = pack((1 - e) / (1 + e));
+            double e = activation_decay(2 * x);
+            table[i] = activation_pack((1 - e) / (1 + e));
         } else {
-            double e = decay(op == NPU_SWISH ? x / 8192 : x);
+            double e = activation_decay(op == NPU_SWISH ? x / 8192 : x);
             double sigmoid = (neg ? e : 1) / (1 + e);
-            table[i] = pack(sigmoid * (op == NPU_SIGMOID ? 32768 : neg ? -x : x));
+            table[i] = activation_pack(sigmoid * (op == NPU_SIGMOID ? 32768 : neg ? -x : x));
         }
     }
 }
@@ -133,7 +133,7 @@ int activation_evaluate(enum npu_op op, const u32 table[ACT_WORDS], uint16_t inp
     /* Wrap within each sign's grid. Tanh stores a single unsigned grid. */
     unsigned mask = op == NPU_TANH ? 1023 : 511;
     unsigned next = ((index + 1) & mask) | (index & ~mask);
-    float a = unpack(table[index]), b = unpack(table[next]);
+    float a = activation_unpack(table[index]), b = activation_unpack(table[next]);
     float value = a + (b - a) * ((float)rem / step);
     if (op == NPU_TANH) {
         /* All nonzero results are normal. Round the fraction to ten bits,
