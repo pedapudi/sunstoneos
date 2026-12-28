@@ -45,20 +45,26 @@ static void variance_table(u32 *table)
     memset(table + 1027, 0, NPU_LN_COEFF - NPU_LN_TABLE);
 }
 
-int npu_layernorm_parameters(u32 cols, const float *beta, const float *gamma)
+static int valid_fraction(unsigned fl)
 {
-    if (!beta || !gamma || !npu_layernorm_steps(NPU_LN_ROWS, cols)) return 0;
+    return fl >= 1 && fl <= 15;
+}
+
+int npu_layernorm_parameters(u32 cols, const float *beta, const float *gamma, unsigned output_fl)
+{
+    if (!beta || !gamma || !valid_fraction(output_fl) || (cols != 64 && cols != 176)) return 0;
+    float scale = 1u << output_fl;
     /* The parameter program scales both vectors before the affine pass. */
     for (u32 j = 0; j < cols; ++j)
-        if (!__builtin_isfinite(beta[j] * 8192) || !__builtin_isfinite(gamma[j] * 8192)) return 0;
+        if (!__builtin_isfinite(beta[j] * scale) || !__builtin_isfinite(gamma[j] * scale)) return 0;
     return 1;
 }
 
-static float read_q13(const unsigned char *p)
+static float read_code(const unsigned char *p, float step)
 {
     int16_t x;
     memcpy(&x, p, sizeof x);
-    return x * 0x1p-13f;
+    return x * step;
 }
 
 /* Multiplier and adder are separate units. Round each product before
@@ -74,7 +80,7 @@ static float product(float a, float b)
  * observable by combining a unit square with two half-ulp squares (Q13
  * codes 8192, 2 and 2). At columns 64, 127 and 128 the sum retains one
  * ulp. At columns 64, 126 and 127 it loses both halves. */
-static float moments(const unsigned char *src, u32 cols, float *mean)
+static float moments(const unsigned char *src, u32 cols, float step, float *mean)
 {
     float sum = 0, squares = 0;
     for (u32 tile = 0; tile < cols; tile += 127) {
@@ -82,8 +88,8 @@ static float moments(const unsigned char *src, u32 cols, float *mean)
         for (u32 start = tile; start < end; start += 16) {
             float lanes[16] = {0};
             for (u32 i = 0; i < 16 && start + i < end; ++i) {
-                float x = read_q13(src + 2 * (start + i));
-                sum += x; /* Q13 sums over these widths are exact. */
+                float x = read_code(src + 2 * (start + i), step);
+                sum += x; /* Fixed-point sums over these widths are exact. */
                 lanes[i] = product(x, x);
             }
             squares += sp_sum16(lanes);
@@ -95,15 +101,17 @@ static float moments(const unsigned char *src, u32 cols, float *mean)
 }
 
 int npu_layernorm_evaluate(u32 rows, u32 cols, const u32 *coeff, const float *beta,
-                           const float *gamma, const void *input, void *output)
+                           const float *gamma, const void *input, void *output,
+                           unsigned input_fl, unsigned output_fl)
 {
-    if (!input || !output || !coeff || rows != NPU_LN_ROWS ||
-        !npu_layernorm_parameters(cols, beta, gamma)) return 0;
+    if (!input || !output || !coeff || !npu_layernorm_steps(rows, cols) ||
+        !valid_fraction(input_fl) || !npu_layernorm_parameters(cols, beta, gamma, output_fl)) return 0;
+    float step = 1.0f / (1u << input_fl), scale = 1u << output_fl;
     const unsigned char *src = input;
     unsigned char *dst = output;
     for (u32 r = 0; r < rows; ++r, src += 2 * cols, dst += 2 * cols) {
         float mean;
-        float variance = moments(src, cols, &mean);
+        float variance = moments(src, cols, step, &mean);
         /* The PWL profile uses 24 input bits. The ten high magnitude bits
          * select the lower knot. Cancellation can make the computed
          * variance negative. The SP restores its sign after interpolation. */
@@ -114,8 +122,8 @@ int npu_layernorm_evaluate(u32 rows, u32 cols, const u32 *coeff, const float *be
         float gain = a + product(b - a, fraction);
         if (variance < 0) gain = -gain;
         for (u32 j = 0; j < cols; ++j) {
-            float z = (read_q13(src + 2 * j) - mean) * gain;
-            int16_t code = npu_output_code(product(z, gamma[j] * 8192) + beta[j] * 8192);
+            float z = (read_code(src + 2 * j, step) - mean) * gain;
+            int16_t code = npu_output_code(product(z, gamma[j] * scale) + beta[j] * scale);
             memcpy(dst + 2 * j, &code, sizeof code);
         }
     }
@@ -191,29 +199,38 @@ static u32 program(u32 *p, enum stage stage, u32 slot)
 
 enum { BASE = 96 * 1024, NO_RING = (1 << 26) - 1 };
 
-static void descriptor(u32 *d, enum stage stage, u32 slot, u32 cols, u32 group, u32 offset)
+struct layout {
+    u32 rows, cols, block, group, cache, input_fl, output_fl;
+};
+
+static void descriptor(u32 *d, enum stage stage, u32 slot, const struct layout *l, u32 row, u32 offset)
 {
-    u32 ring = NPU_LN_ROWS * cols * 4;
-    u32 width = stage >= PARAMETERS ? group : stage == STATS ? 1 : cols;
-    u32 height = stage == PARAMETERS ? 1 : NPU_LN_ROWS;
+    u32 cols = l->cols, ring = l->rows * cols * 4;
+    u32 width = stage >= PARAMETERS ? l->group : stage == STATS ? 1 : cols;
+    u32 height = stage == PARAMETERS ? 1 : stage == AFFINE ? l->rows : l->block;
     u32 shape = height << 19 | width << 6;
-    u32 x = stage >= PARAMETERS ? group : cols < 127 ? cols : 127;
+    u32 x = stage >= PARAMETERS ? l->group : cols < 127 ? cols : 127;
     u32 y = stage >= PARAMETERS ? 1 : 320 / x;
     u32 src = stage == MOMENTS ? cols * 2 : stage == STATS ? 4 : cols * 4;
-    u32 dst = stage == PARAMETERS ? group * 4 : stage == AFFINE ? cols * 2 : width * 4;
-    int external = stage == MOMENTS || stage == PARAMETERS;
+    u32 dst = stage == AFFINE ? cols * 2 : width * 4;
+    /* Splitting the row range changes the height and start address,
+     * while each full matrix retains its original plane stride. */
+    u32 src_plane = src * (stage == STATS || stage == PARAMETERS ? 1 : l->rows);
     int store = stage == MOMENTS || stage == NORMALIZE;
+    u32 dst_plane = dst * (store ? l->rows : height);
+    int external = stage == MOMENTS || stage == PARAMETERS;
     int load = stage == NORMALIZE || stage == AFFINE;
-    u32 scale = bits(stage == MOMENTS ? 0x1p-13f : stage == STATS ? 1.0f / cols : 1);
+    float step = 1.0f / (1u << l->input_fl);
+    u32 scale = bits(stage == MOMENTS ? step : stage == STATS ? 1.0f / cols : 1);
     memset(d, 0, 192);
     d[0] = 0x80100046;
     d[1] = shape | (stage == MOMENTS ? 0 : 3);
     d[2] = (scale >> 23) << 27 | (scale & 1) << 26;
     d[3] = shape | (stage == MOMENTS ? 0 : 4);
     d[4] = y << 25 | x << 18 | 0x4001;
-    d[8] = (height * dst << 16) | 0x1000 | external;
+    d[8] = (dst_plane << 16) | 0x1000 | external;
     d[15] = (scale & (3u << 28)) | ((scale >> 1 & 63) << 22) | (1u << 19);
-    d[16] = (stage == STATS ? src : src * height) << 16 | src;
+    d[16] = src_plane << 16 | src;
     d[17] = (scale >> 7) << 24 | dst;
     d[18] = 1u << 28 | (store ? ring / 64 : 0);
     d[19] = (store ? 0 : NO_RING | ((height * dst % 64 == 0) << 27)) |
@@ -221,35 +238,34 @@ static void descriptor(u32 *d, enum stage stage, u32 slot, u32 cols, u32 group, 
     d[20] = load ? ring / 64 : 0;
     d[21] = load ? 0 : NO_RING;
     d[22] = ((scale >> 15 & 255) << 18) | 1u << 17;
+    d[26] = (dst_plane & 0xffff0000u) | (src_plane >> 16);
     /* Stats and parameters write only the vector registers. */
     d[27] = 0x15000 | slot << 4 | (stage == STATS || stage == PARAMETERS ? 8 : 0);
     d[28] = (stage == PARAMETERS ? 7u : 5u) << 26;
-    d[29] = stage == MOMENTS ? bits(INT16_MAX * 0x1p-13f) : 0x7f800000;
-    d[30] = stage == MOMENTS ? bits(INT16_MIN * 0x1p-13f) : 0xff800000;
+    d[29] = stage == MOMENTS ? bits(INT16_MAX * step) : 0x7f800000;
+    d[30] = stage == MOMENTS ? bits(INT16_MIN * step) : 0xff800000;
     d[31] = 0x8000;
     d[35] = NO_RING | 1u << 26;
     if (stage == MOMENTS) {
-        /* Place the input tile cache in the unused end of the second ring. */
-        d[14] = BASE + 2 * ring;
+        d[14] = l->cache ? BASE + ring + l->cache : BASE + 2 * ring;
         d[13] = d[14] - ((x * y * 2 + 255) & ~255u);
         d[15] |= 1u << 20;
         d[20] |= 15u << 26;
     } else if (stage == STATS) {
         d[20] |= 13u << 26;
         d[23] = 127u << 25 | 2;
-        d[31] |= 15u << 11;
+        d[7] = row * 4;
+        d[31] |= (row ? 12u : 15u) << 11;
     } else if (stage == NORMALIZE) {
         d[20] |= 15u << 26;
     } else if (stage == PARAMETERS) {
-        /* Reuse the first ring after normalization. Place the split
-         * schedule's tile cache at the upper end of that ring. */
-        u32 cache = (group * 4 + 255) & ~255u;
+        u32 cache = (l->group * 4 + 255) & ~255u;
         d[7] = offset;
-        d[13] = group == cols ? BASE : BASE + ring - cache;
+        d[13] = l->cache ? BASE + ring : l->group == cols ? BASE : BASE + ring - cache;
         d[14] = d[13] + cache;
         d[20] |= 1u << 26;
-        d[23] = (127u + 13) << 25;
-        d[27] |= 1u << 31;
+        d[23] = (127u + l->output_fl) << 25;
+        d[27] |= 1u << 31; /* Exponent bit 7 for positive fractional lengths. */
         d[32] = d[16];
         d[33] = 1;
         d[35] |= 1u << 31;
@@ -260,15 +276,21 @@ static void descriptor(u32 *d, enum stage stage, u32 slot, u32 cols, u32 group, 
 }
 
 int npu_layernorm_lower(u32 rows, u32 cols, u32 *descriptors, u32 *operations,
-                        u32 *patches, u32 *ranges, u32 *states, u32 *coeff, u32 *sram)
+                        u32 *patches, u32 *ranges, u32 *states, u32 *coeff, u32 *sram,
+                        unsigned input_fl, unsigned output_fl)
 {
     u32 steps = npu_layernorm_steps(rows, cols);
-    if (!steps || !descriptors || !operations || !patches || !ranges ||
-        !states || !coeff || !sram) return 0;
-    /* The affine programs share column partitions. The two SRAM rings
-     * hold the complete input and normalized matrices in binary32. */
-    u32 group = cols / ((steps - 3) / 2);
-    u32 middle = BASE + rows * cols * 4, end = middle + rows * cols * 4;
+    if (!steps || !valid_fraction(input_fl) || !valid_fraction(output_fl) || !descriptors ||
+        !operations || !patches || !ranges || !states || !coeff || !sram) return 0;
+    /* With one row block each cache can borrow space in an unused
+     * ring. A second block needs the first block's normalized data to
+     * stay live, so reserve a shared cache between the two planes. */
+    u32 blocks = npu_layernorm_blocks(rows), group = cols / npu_layernorm_groups(cols);
+    /* For the split schedule the 127 by 2 input tile and 88 binary32
+     * parameters each occupy two 256-byte cache bursts. */
+    u32 cache = blocks > 1 ? (group * 4 + 255) & ~255u : 0;
+    const struct layout l = {rows, cols, rows / blocks, group, cache, input_fl, output_fl};
+    u32 limit = BASE + rows * cols * 4, middle = limit + cache, end = middle + rows * cols * 4;
     *sram = end;
     variance_table(coeff);
 
@@ -282,10 +304,13 @@ int npu_layernorm_lower(u32 rows, u32 cols, u32 *descriptors, u32 *operations,
     ranges[0] = 0;
     ranges[1] = sizeof init;
     u32 start = sizeof init, slot = 0, patch = 1;
+    const u32 first = 3 * blocks; /* Start of column passes. */
     for (u32 i = 0; i < steps; ++i) {
-        enum stage stage = i < PARAMETERS ? i : PARAMETERS + (i - PARAMETERS) % 2;
-        u32 offset = i < PARAMETERS ? 0 : (i - PARAMETERS) / 2 * group * 4;
-        descriptor(descriptors + i * 48, stage, slot, cols, group, offset);
+        enum stage stage = i < first ? i % 3 : PARAMETERS + (i - first) % 2;
+        u32 row = i < first ? i / 3 * l.block : 0;
+        u32 offset = i < first ? 0 : (i - first) / 2 * group * 4;
+        u32 plane = row * cols * 4;
+        descriptor(descriptors + i * 48, stage, slot, &l, row, offset);
         u32 *p = states + start / 4;
         u32 count = program(p, stage, slot);
         slot += count;
@@ -302,10 +327,10 @@ int npu_layernorm_lower(u32 rows, u32 cols, u32 *descriptors, u32 *operations,
         const u32 address[7] = {0,prefix + 20,0,0,0,1};
         memcpy(patches + patch * 7, address, sizeof address);
         const u32 relocations[][4][7] = {
-            [MOMENTS] = {{1,24,1},{1,28,8,last,BASE},{1,76,8,last,middle,1}},
+            [MOMENTS] = {{1,24,1,0,plane / 2},{1,28,8,last,BASE + plane},{1,76,8,last,limit,1}},
             [STATS] = {{1,20,5,0,0,1}},
-            [NORMALIZE] = {{1,24,8,last,BASE},{1,84,8,last,middle,1},
-                           {1,28,8,last,middle},{1,76,8,last,end,1}},
+            [NORMALIZE] = {{1,24,8,last,BASE + plane},{1,84,8,last,limit,1},
+                           {1,28,8,last,middle + plane},{1,76,8,last,end,1}},
             [PARAMETERS] = {{1,136,6,0,offset},{1,24,6,1,offset}},
             [AFFINE] = {{1,24,8,last,middle + offset},{1,84,8,last,end,1},{1,28,2,0,offset / 2}}
         };
