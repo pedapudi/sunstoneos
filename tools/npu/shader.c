@@ -15,9 +15,14 @@ enum { INPUT = 0, OUTPUT = 2, SCALE = 4, UNPACK_LOW = 4, UNPACK_HIGH = 8,
        PACK = 13, UNIFORMS = 17 };
 enum { LOG2_E = 0x3fb8aa3b, INV_PI = 0x3ea2f983 };
 
+static int is_sine(enum shader_op op)
+{
+    return op == SHADER_SIN || op == SHADER_SIN_RNE;
+}
+
 u32 shader_code_bytes(enum shader_op op)
 {
-    u32 count = op == SHADER_FLOOR ? 13 : op == SHADER_EXP ? 21 : op == SHADER_SIN ? 25 : 0;
+    u32 count = op == SHADER_FLOOR ? 13 : op == SHADER_EXP ? 21 : is_sine(op) ? 25 : 0;
     return count * 16;
 }
 
@@ -103,8 +108,9 @@ static void affine(u32 *p, u32 dst, u32 src, u32 scale, u32 offset)
 /* Base-2 exponential takes x log2(e). The two-component SIN takes
  * x/pi and returns two factors per lane (Mesa etnaviv_nir.c).
  * Multiply even and odd components into each pair of output lanes. */
-static u32 *transcendental(u32 *p, u32 src, int sine)
+static u32 *transcendental(u32 *p, u32 src, enum shader_op op)
 {
+    int sine = is_sine(op);
     shader_instruction(p, MUL, F32, src, 15);
     shader_source(p, 0, TEMP, src, XYZW);
     scalar(p, 1, sine ? UNIFORMS * 4 + 2 : SCALE * 4);
@@ -112,7 +118,7 @@ static u32 *transcendental(u32 *p, u32 src, int sine)
     for (u32 i = 0; i < 4; ++i) {
         u32 tmp = sine && i >= 2 ? 4 : src + 1;
         shader_instruction(p, sine ? SIN : EXP2, F32, tmp, sine ? 3u << (2 * (i % 2)) : 1u << i);
-        if (sine) p[1] |= 1; /* round toward zero */
+        if (sine) p[1] |= op == SHADER_SIN_RNE ? 2u : 1u;
         shader_source(p, 2, TEMP, src, i * 0x55);
         p += 4;
         if (sine && i % 2) {
@@ -143,7 +149,7 @@ static void program(enum shader_op op, u32 *p, u32 scale)
             shader_instruction(p, FLOOR, F32, r, 15);
             shader_source(p, 2, TEMP, r, XYZW);
             p += 4;
-        } else p = transcendental(p, r, op == SHADER_SIN);
+        } else p = transcendental(p, r, op);
     }
     u32 low = op == SHADER_FLOOR ? 2 : 1, high = 3 - low;
     u32 offset = extra ? PACK * 4 : scale + 3;
@@ -211,7 +217,7 @@ int shader_elementwise(enum shader_op op, u32 elements, u32 *code, u32 *state)
         } else p = shader_uniform(p, i * 4, uniform + i * 4);
     }
     p = shader_setup(p);
-    if (op == SHADER_SIN) {
+    if (is_sine(op)) {
         *p++ = 0x0801d800 + UNIFORMS * 4 + 2;
         *p++ = INV_PI;
     }
@@ -298,11 +304,10 @@ static float transcendental_value(enum shader_op op, float input)
     }
     double x = fraction * 3.14159265358979323846;
     for (int i = 17; i > 1; i -= 2) y = 1 - x * x * y / (i * (i - 1));
-    /* SIN encodes round-toward-zero. A cast can round away from
-     * zero at a half-way boundary for the later binary16 conversion. */
     double result = n % 2 ? -x * y : x * y;
     float rounded = (float)result;
-    if (result < 0 ? rounded < result : rounded > result) {
+    /* Only the SDK profile truncates to binary32 before narrowing to half. */
+    if (op == SHADER_SIN && (result < 0 ? rounded < result : rounded > result)) {
         u32 bits;
         memcpy(&bits, &rounded, 4);
         rounded = from_bits(bits - 1);
@@ -314,7 +319,7 @@ int shader_evaluate(enum shader_op op, uint16_t input, int16_t *out)
 {
     unsigned exponent = (input >> 10) & 31, negative = input >> 15;
     if (!out || exponent == 31) return 0;
-    if (op == SHADER_EXP || op == SHADER_SIN) {
+    if (op == SHADER_EXP || is_sine(op)) {
         u32 mag = exponent ? ((input & 0x7fff) + (112u << 10)) << 13 : 0;
         float x = from_bits(mag | negative << 31);
         float value = transcendental_value(op, x);

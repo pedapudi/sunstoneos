@@ -3,7 +3,9 @@
 
 #include <stdint.h>
 
-enum shader_op { SHADER_FLOOR, SHADER_EXP, SHADER_SIN };
+/* The SDK Sin rounds the SIN instruction toward zero. The RNE variant
+ * rounds it to nearest even. Both narrow the final result to nearest. */
+enum shader_op { SHADER_FLOOR, SHADER_EXP, SHADER_SIN, SHADER_SIN_RNE };
 
 /* A program table names only the instructions. The program section
  * includes padding to a 256-byte fetch boundary. State excludes graph init. */
