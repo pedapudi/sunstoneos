@@ -7,7 +7,8 @@
 
 typedef uint32_t u32;
 enum { INPUT_FL = 13, INIT = 1, LOOP = 5,
-       PREFIX_WORDS = 2 + 4 * (3 + INIT + LOOP) };
+       PREFIX_WORDS = NPU_GLU_PREFIX_WORDS };
+_Static_assert(PREFIX_WORDS == 2 + 4 * (3 + INIT + LOOP), "GLU program length");
 
 static int supported(u32 rows, u32 cols, u32 fraction)
 {
@@ -17,15 +18,15 @@ static int supported(u32 rows, u32 cols, u32 fraction)
 }
 
 /* The stream processor interleaves B and A. One multiplier scales and
- * clamps B in Q13, then scales A into output units. The piecewise linear
+ * clamps B, then scales A into output units. The piecewise linear
  * unit supplies the two terms of sigmoid(B) for the next iterations. */
-static void program(u32 *p, u32 fraction)
+static void program(u32 *p, u32 slot, u32 input_fl, u32 output_fl)
 {
     enum { IO, SLOPE, ARG, SCALE, OFFSET, GAIN, PRODUCT = 8, GATE, V11 = 11, V12, PWL = 15 };
     enum { ADD = 1, SUB = 2, MUL = 1, CLAMP = 2, MOVE = 1, IMM = 4, SIGMOID = 2 };
     enum { DELAY = 3, FLUSH = LOOP * DELAY + 1 };
     p[0] = 0x08010e5b;
-    p[1] = 0;
+    p[1] = slot;
     sp_pair(p + 2, INIT | LOOP << 16, 1u << 17);
     /* Ignore the initial scalar and vector writes until the pipeline
      * fills, then drain V11 and V12 during the flush cycles. */
@@ -34,7 +35,7 @@ static void program(u32 *p, u32 fraction)
     sp_pair(p + 10, 3u << 4 | 1u << 10, 1u << 16 | 1u << 24);
 
     /* Split a binary32 power of two across the immediate fields. */
-    u32 gain = (127 + fraction - INPUT_FL) << 23;
+    u32 gain = (127 + output_fl - input_fl) << 23;
     sp_pair(p + 14, (gain & 0xffffff) << 4, sp_unit(IMM, GAIN, 0, 0) | (gain >> 24));
     sp_pair(p + 18, sp_unit(CLAMP, ARG, SCALE, IO) << 16 | sp_unit(SUB, V12, OFFSET, ARG), 0);
     sp_pair(p + 22, sp_unit(MUL, SLOPE, PWL, PWL) << 16 | sp_unit(SUB, ARG, PWL, PWL),
@@ -42,6 +43,62 @@ static void program(u32 *p, u32 fraction)
     sp_pair(p + 26, sp_unit(MUL, ARG, GAIN, IO) << 16 | sp_unit(ADD, GATE, PRODUCT, V11), 0);
     sp_pair(p + 30, sp_unit(MUL, IO, V12, GATE) << 16, SIGMOID << 16 | ARG);
     sp_pair(p + 34, sp_unit(MUL, PRODUCT, ARG, SLOPE) << 16, 0);
+}
+
+static u32 bits(float x)
+{
+    u32 word;
+    memcpy(&word, &x, sizeof word);
+    return word;
+}
+
+/* Two independent SRAM rings for standalone GLU, or two views into
+ * one projected matrix. Only the latter retains the full row pitch. */
+static int descriptor(u32 rows, u32 cols, u32 input_fl, u32 slot, int shared, u32 *d)
+{
+    if (!sp_descriptor(SP_MUL, rows, cols / 2, d, NULL)) return 0;
+    u32 pitch = shared ? 2 * cols : cols, plane = rows * pitch;
+    /* Exponents 112..127 share SP_MUL's upper exponent bits. */
+    u32 scale = 127 - input_fl;
+    d[2] = (scale & 31) << 27;
+    d[8] &= ~1u;
+    d[13] = d[14] = 0;
+    d[16] = d[32] = plane << 16 | pitch;
+    d[19] &= ~(1u << 26);
+    d[20] = plane / 64;
+    d[21] = 0;
+    d[26] = (d[26] & 0xffff0000) | (plane >> 16);
+    d[27] |= slot << 4;
+    d[28] = 3u << 26;
+    d[29] = bits((float)INT16_MAX / (1u << input_fl));
+    d[30] = bits((float)INT16_MIN / (1u << input_fl));
+    d[31] |= (shared ? 15u : 2u) << 11;
+    d[33] = plane / 32;
+    d[35] = 17u << 26;
+    d[36] = plane & 0xffff0000;
+    return 1;
+}
+
+static int projection(u32 rows, u32 cols, unsigned input_fl, unsigned output_fl)
+{
+    return rows && rows <= 8191 && cols && cols <= 8191 && !(cols % 16) &&
+           !(rows * cols % 256) && 2 * rows * cols <= (512 - 96) * 1024 &&
+           input_fl <= 15 && output_fl <= 15;
+}
+
+int npu_glu_projection(u32 rows, u32 cols, unsigned input_fl, unsigned output_fl,
+                       u32 slot, u32 d[48], u32 prefix[NPU_GLU_PREFIX_WORDS])
+{
+    if (!prefix || slot > 255 || !projection(rows, cols, input_fl, output_fl) ||
+        !descriptor(rows, cols, input_fl, slot, 1, d)) return 0;
+    program(prefix, slot, input_fl, output_fl);
+    return 1;
+}
+
+int npu_glu_projection_fl(const u32 d[48])
+{
+    unsigned exponent = d[2] >> 27 | ((d[15] >> 28) & 3) << 5 | ((d[27] >> 30) & 1) << 7;
+    return 127 - (int)exponent;
 }
 
 int npu_glu_lower(u32 rows, u32 cols, u32 fraction, u32 d[144], u32 operations[32],
@@ -56,19 +113,7 @@ int npu_glu_lower(u32 rows, u32 cols, u32 fraction, u32 d[144], u32 operations[3
     memcpy(d + 48, d, 48 * sizeof(*d));
     *sram = end + NPU_TRANSPOSE_SCRATCH;
 
-    /* Reuse pointwise multiplication's Q13 first-operand scale and
-     * clamp. Both operands now come from SRAM, bypassing the image cache. */
-    u32 *sp = d + 96;
-    if (!sp_descriptor(SP_MUL, rows, cols / 2, sp, NULL)) return 0;
-    sp[8] &= ~1u;
-    sp[13] = sp[14] = 0;
-    sp[19] &= ~(1u << 26);
-    sp[20] = plane / 64;
-    sp[21] = 0;
-    sp[28] = 3u << 26;
-    sp[31] |= 2u << 11; /* Dependency mode after the two NT passes. */
-    sp[33] = plane / 32;
-    sp[35] = 17u << 26;
+    if (!descriptor(rows, cols, INPUT_FL, 0, 0, d + 96)) return 0;
 
     const u32 last = UINT32_MAX;
     const u32 ops[][8] = {
@@ -94,7 +139,7 @@ int npu_glu_lower(u32 rows, u32 cols, u32 fraction, u32 d[144], u32 operations[3
     for (u32 i = 1; i <= 3; ++i) {
         ranges[2 * i] = off;
         if (i == 3) {
-            program(states + off / 4, fraction);
+            program(states + off / 4, 0, INPUT_FL, fraction);
             off += 4 * PREFIX_WORDS;
         }
         memcpy(states + off / 4, execute, sizeof execute);
@@ -107,19 +152,19 @@ int npu_glu_lower(u32 rows, u32 cols, u32 fraction, u32 d[144], u32 operations[3
 
 static float knot(int mag, int negative)
 {
-    double e = activation_decay(mag * 0x1p-13);
+    double e = activation_decay(mag * 0x1p-15);
     return activation_unpack(activation_pack((negative ? e : 1) / (1 + e)));
 }
 
-/* Use the sigmoid grid's five fraction bits directly on the Q13 codes.
+/* Use the sigmoid grid's five fraction bits directly on a Q15 grid.
  * Below 2^-7 the linear segment has slope 1/4. The fused instruction
  * multiplies by the interpolated value before rounding the output. */
 static float sigmoid(int code)
 {
     int mag = code < 0 ? -code : code;
-    if (mag < 64) return 0.5f + code * 0x1p-15f;
+    if (mag < 256) return 0.5f + code * 0x1p-17f;
     int step = 1;
-    while (mag >= 64 * step) step *= 2;
+    while (step <= mag / 64) step *= 2;
     int rem = mag % step;
     float a = knot(mag - rem, code < 0);
     if (!rem) return a;
@@ -127,9 +172,12 @@ static float sigmoid(int code)
     return a + (b - a) * ((float)rem / step);
 }
 
-int npu_glu_evaluate(u32 rows, u32 cols, u32 fraction, const void *input, void *output)
+static int evaluate(u32 rows, u32 cols, unsigned input_fl, unsigned output_fl,
+                    const void *input, void *output)
 {
-    if (!supported(rows, cols, fraction) || !input || !output) return 0;
+    if (!input || !output) return 0;
+    float gain = (float)(1u << output_fl) / (1u << input_fl);
+    int grid = 1 << (15 - input_fl);
     const unsigned char *src = input;
     unsigned char *dst = output;
     for (u32 r = 0; r < rows; ++r) {
@@ -137,11 +185,24 @@ int npu_glu_evaluate(u32 rows, u32 cols, u32 fraction, const void *input, void *
             int16_t a, b;
             memcpy(&a, src + c, 2);
             memcpy(&b, src + cols + c, 2);
-            int16_t y = npu_output_code(a * (1 << (fraction - INPUT_FL)) * sigmoid(b));
+            int16_t y = npu_output_code(a * gain * sigmoid(b * grid));
             memcpy(dst + c, &y, 2);
         }
         src += 2 * cols;
         dst += cols;
     }
     return 1;
+}
+
+int npu_glu_evaluate(u32 rows, u32 cols, u32 fraction, const void *input, void *output)
+{
+    return supported(rows, cols, fraction) &&
+           evaluate(rows, cols, INPUT_FL, fraction, input, output);
+}
+
+int npu_glu_projection_run(u32 rows, u32 cols, unsigned input_fl, unsigned output_fl,
+                           const void *input, void *output)
+{
+    return projection(rows, cols, input_fl, output_fl) &&
+           evaluate(rows, cols, input_fl, output_fl, input, output);
 }
