@@ -3,6 +3,35 @@
 import numpy as np
 from onnx import helper, numpy_helper
 
+from quantize import _array
+
+
+def _affine(values):
+    lo = float(values.min(initial=0))
+    hi = float(values.max(initial=0))
+    scale = np.float32((hi - lo) / 255)
+    if not np.isfinite(scale) or scale <= 0:
+        raise ValueError('Conv calibration requires a finite nonzero range for each tensor')
+    # Use the stored binary32 scale, but round the zero point directly
+    # to an integer. Rounding the quotient to binary32 can create a tie.
+    return scale, round(-lo / float(scale))
+
+
+def _forward(images, weights, bias, chain):
+    if chain:
+        images = np.pad(images, ((0, 0), (0, 0), (1, 1), (1, 1)))
+    patches = np.lib.stride_tricks.sliding_window_view(images, (3, 3), axis=(2, 3))
+    if chain:
+        patches = patches[:, :, ::2, ::2]
+    # Fix the float32 reduction order across host BLAS implementations.
+    batch, channels, height, width = patches.shape[:4]
+    result = np.zeros((batch, len(weights), height, width), dtype=np.float32)
+    with np.errstate(over='raise', invalid='raise'):
+        for y, x, c in np.ndindex(3, 3, channels):
+            result += patches[:, None, c, :, :, y, x] * weights[:, c, y, x, None, None]
+        result += bias[:, None, None]
+    return np.maximum(result, 0) if chain else result
+
 
 def _parameters(weights, bias, affine, signed):
     scales = list(map(np.float32, affine[::2]))
@@ -28,8 +57,6 @@ def _parameters(weights, bias, affine, signed):
     if (offsets < low - wz - .5).any() or (offsets > high - wz + .5).any():
         raise ValueError('Conv weights exceed the quantized range')
     codes = (np.rint(offsets) + wz).clip(low, high)
-    if (np.abs(codes - wz) > 128).any():
-        raise ValueError('Conv weight offsets must be within 128 of the zero point')
     if (bias < -2**31).any() or (bias >= 2**31).any():
         raise ValueError('quantized bias exceeds int32')
     data = codes.astype('i1' if signed else 'u1').tobytes() + bias.astype('<i4').tobytes()
@@ -41,15 +68,17 @@ def _parameters(weights, bias, affine, signed):
     return args, data
 
 
-def convolution(graph, shapes, affine, signed=False, chain=False):
+def convolution(graph, shapes, affine, chain=False, calibration=None):
     """Use one input, weight and output affine per UINT8 branch.
+    For one input, calibration images can supply all UINT8 ranges.
     INT8 branches need input and output affines. Derive one symmetric
     weight scale from the peak magnitude of each output kernel.
     """
     nodes = graph.node[::2] if chain else graph.node
     count = len(nodes)
+    signed = not chain and affine is not None and len(affine) == 4 * count
     step = 4 if signed else 6
-    if count not in (1, 2) or len(affine) != count * step:
+    if count not in (1, 2) or (affine is not None and len(affine) != count * step):
         raise ValueError('expected one set of affine parameters per Conv')
     params = {t.name: t for t in graph.initializer}
     pairs = 1 if chain else count
@@ -70,6 +99,14 @@ def convolution(graph, shapes, affine, signed=False, chain=False):
         targets = [relu.input[0], final.input[0]]
         shapes = [shapes[0], (1, 2, 4, 4), (1, 2, 4, 4), shapes[1]]
     expected = dict(defaults, strides=[2, 2], pads=[1]*4) if chain else defaults
+    if calibration is not None:
+        if pairs != 1 or affine is not None:
+            raise ValueError('Conv calibration requires one image input and no explicit affines')
+        images = _array(calibration)
+        if (images.dtype != np.float32 or not images.size or images.shape[1:] != shapes[0][1:]
+                or not np.isfinite(images).all()):
+            raise ValueError('expected finite float32 calibration images [N,C,H,W] matching the Conv input')
+        source = _affine(images)
     data = b''
     for i, node in enumerate(nodes):
         attrs = defaults | {a.name: helper.get_attribute_value(a) for a in node.attribute}
@@ -87,7 +124,14 @@ def convolution(graph, shapes, affine, signed=False, chain=False):
         weights, bias = numpy_helper.to_array(kernel), numpy_helper.to_array(offset)
         if not np.isfinite(weights).all() or not np.isfinite(bias).all():
             raise ValueError('Conv weights and bias must be finite')
-        args, payload = _parameters(weights, bias, affine[i * step:(i + 1) * step], signed)
+        if calibration is not None:
+            images = _forward(images, weights, bias, chain)
+            target = _affine(images)
+            layer = source + _affine(weights) + target
+            source = target
+        else:
+            layer = affine[i * step:(i + 1) * step]
+        args, payload = _parameters(weights, bias, layer, signed)
         command.extend((str(width), str(height), str(channels), str(outputs), *args))
         data += payload
     return command, data

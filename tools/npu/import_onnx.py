@@ -174,8 +174,10 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
            or (not remap and t.data_type != dtype) for t in graph.initializer):
         raise ValueError('expected inline constants of the operator parameter type')
     if conv:
-        if not affine:
-            raise ValueError('Conv requires --affine parameters for each branch')
+        if not affine and calibration is None:
+            raise ValueError('Conv requires --affine or --calibrate FILE')
+        if weight_scales is not None:
+            raise ValueError('--weight-scales applies only to MatMul-Add')
     elif dense:
         if calibration is None:
             raise ValueError('MatMul-Add requires --calibrate FILE')
@@ -208,8 +210,7 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
         for value in graph.value_info:
             if shape(value) != intermediate.pop(value.name, None):
                 raise ValueError('unexpected Conv intermediate')
-        return convolution(graph, shapes, affine, signed=not chain and len(affine) == 4 * len(graph.node),
-                           chain=chain)
+        return convolution(graph, shapes, affine, chain=chain, calibration=calibration)
     if len(graph.output) != 1 or list(graph.node[-1].output) != [graph.output[0].name]:
         raise ValueError('final result must match the graph output')
     if ops == RELATIVE:
@@ -294,9 +295,10 @@ def main():
                             'For INT8 Conv supply XS XZ YS YZ per node. '
                             'S is the scale and Z the zero point for input X, weights W and output Y.')
     quant.add_argument('--calibrate', type=Path, metavar='FILE',
-                       help='MatMul-Add float32 calibration rows [M,K] in a .npy file.')
+                       help='Float32 .npy samples. Use rows [M,K] for MatMul-Add or images [N,C,H,W] '
+                            'for one UINT8 Conv or two Conv-ReLU stages.')
     parser.add_argument('--weight-scales', type=Path, metavar='FILE',
-                        help='Float32 scales [N] in a .npy file for --calibrate (default per-channel max/127).')
+                        help='MatMul-Add float32 scales [N] in a .npy file (default per-channel max/127).')
     parser.add_argument('--compiler', default=CACHE / 'build/npu-toolkit/npucc',
                         help='path to npucc (default %(default)s)')
     args = parser.parse_args()
