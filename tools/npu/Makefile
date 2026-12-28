@@ -4,7 +4,7 @@ CFLAGS ?= -O2
 CFLAGS += -std=c11 -Wall -Wextra -Werror -MMD -MP
 CPPFLAGS += -I../../include -I../../apps/os
 vpath %.c ../../drivers/npu ../../apps/os
-core := $(addprefix $(BUILD)/,npucc.o sp.o conv.o subsample2.o activation.o linear.o transpose.o matmul.o deep.o softmax.o layernorm.o glu.o slice.o heads.o attn_dot.o attn_reduce.o attn_rescale.o attn_finish.o shader.o gather.o relative.o resize.o division.o pad.o depthwise.o subsample_eval.o subsample_layout.o silu.o emulate.o)
+core := $(addprefix $(BUILD)/,npucc.o encoder.o sp.o conv.o subsample2.o activation.o linear.o transpose.o matmul.o deep.o softmax.o layernorm.o glu.o slice.o heads.o attn_dot.o attn_reduce.o attn_rescale.o attn_finish.o shader.o gather.o relative.o resize.o division.o pad.o depthwise.o subsample_eval.o subsample_layout.o silu.o emulate.o)
 loader := $(addprefix $(BUILD)/,nbg_model.o nbg_assembly.o nbg_relocation.o nbg_checksum.o npu-graph-index.o)
 objects := $(core) $(loader) $(BUILD)/main.o
 

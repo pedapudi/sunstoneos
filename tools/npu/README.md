@@ -173,17 +173,25 @@ regions together after checking the hashes in `npu.json`. See the
 ## Embedding and validation
 
 `make -C tools/npu lib` builds a static library. [npucc.h](npucc.h) declares
-the buffer API. Supply word-aligned storage. `NPU_GRAPH_BYTES` (2,389,080)
+the buffer API. Supply word-aligned storage. `NPU_GRAPH_BYTES` (2,389,084)
 covers the subsampler, `NPU_PROJECTION_BYTES` (205,480) covers a dense
 projection and `NPU_SMALL_BYTES` (11,744) covers the small board examples.
 A zero return means there is no usable graph. The emulator reuses one
-`npu_workspace` (4,247,288 bytes on the tested host). Keep these buffers disjoint and off small task stacks. Keep the compiled
+`npu_workspace` (4,247,292 bytes on the tested host). Keep these buffers disjoint and off small task stacks. Keep the compiled
 graph and index alive across pending `ss_npu_register_graph` calls until
 the OS accepts or rejects it. A local timeout does not release either one.
 See [the registration contract](../../include/sunstone_app.h).
 Use one build directory per active compiler configuration. Pass `BUILD=...`
 for another architecture, checkout or set of flags. Keep the warm default
 directory for subsequent edits.
+
+Call `npu_encoder_block` to compile the same quantized encoder inputs as the
+CLI without stdio. Supply the operation name, fractional positions in CLI
+order and one word-aligned parameter span from `stage.inputs` in
+[mimus.py](mimus.py). The function borrows the span until it returns.
+Attention takes no tensor bytes. Reuse the same graph buffer after the
+caller finishes consuming each result. The subsampler determines the
+largest parameter span (`NPU_ENCODER_INPUT_BYTES`, 1,805,892 bytes).
 
 The functional emulator checks a canonical encoding before it evaluates
 the operation. It decodes convolution weights, biases and the stored

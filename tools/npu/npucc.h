@@ -109,8 +109,15 @@ size_t npu_subsample(struct npu_buffer, const struct npu_subsample_kernel stages
 enum {
     NPU_SUB_WEIGHTS = 176 * (20 + 1584 + 3520),
     NPU_GRAPH_BYTES = 6480 + 192 + 1664 + 3 * (64 + 1088 + 8 * 128)
-                      + 176 * (27 + 1584 + 3528) * 21 / 8
+                      + (176 * (27 + 1584 + 3528) * 21 + 31) / 32 * 4,
+    NPU_ENCODER_INPUT_BYTES = 3 * (44 + 176 * 4) + NPU_SUB_WEIGHTS * 2
 };
+
+/* Compile one encoder block from its CLI name, fractional positions and
+ * exact little-endian parameter bytes. The word-aligned span is borrowed only
+ * during this call. The largest input contains three subsampler kernels. */
+size_t npu_encoder_block(struct npu_buffer, const char *name, const int *fractions, size_t count,
+                         const void *data, size_t bytes);
 
 /* Emulator scratch is separate from compilation. Keep it off task stacks. */
 struct npu_workspace {

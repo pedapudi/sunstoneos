@@ -160,6 +160,8 @@ assert run('emulate', graph, data=raw) == struct.pack('<h', 1024)*176*128
 
 # Compressible projections still need room for the normalization workspace.
 params = bytes(2*176*4) + b''.join(bytes(n*(176+4)) + struct.pack('<f', 0.5)*n for n in (176, 352))
+for bad in (params[:-1], params + b'\0'):
+    run('compile', 'context', 10, 10, 10, 10, 10, 10, data=bad, reject=True)
 graph.write_bytes(run('compile', 'context', 10, 10, 10, 10, 10, 10, data=params))
 raw = bytes(2*128*176) + struct.pack('<e', 1)*128*176
 assert run('emulate', graph, data=raw) == struct.pack('<h', 1024)*128*176 + bytes(2*128*176)

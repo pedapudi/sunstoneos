@@ -71,128 +71,23 @@ static int fraction(const char *s)
     return negative ? -(int)v : (int)v;
 }
 
-/* The CLI stages parameters separately from the generated graph.
- * The largest block needs two feed-forward matrices and three heads. */
-struct parameters {
-    int8_t weights[2 * NPU_LINEAR_WEIGHTS + 176 * (352 + 180 + 176)];
-    int32_t bias[704 + 176 + 352 + 180 + 176];
-    float scales[704 + 176 + 352 + 180 + 176];
-    unsigned channel, weight;
-};
-
-static int read_projection(struct parameters *p, struct npu_linear *l,
-                           unsigned inputs, unsigned outputs, unsigned x, int y)
-{
-    unsigned n = inputs * outputs, start = p->channel;
-    if (x > 16 || y < -16 || y > 16 ||
-        n > sizeof p->weights - p->weight || outputs > sizeof p->bias / sizeof *p->bias - start ||
-        fread(p->weights + p->weight, 1, n, stdin) != n ||
-        fread(p->bias + start, sizeof *p->bias, outputs, stdin) != outputs ||
-        fread(p->scales + start, sizeof *p->scales, outputs, stdin) != outputs) return 0;
-    float scale = y < 0 ? (float)(1u << -y) : 1.0f / (1u << y);
-    *l = (struct npu_linear){128, inputs, outputs, 1.0f / (1u << x), scale,
-                             p->weights + p->weight, p->bias + start, p->scales + start};
-    p->channel += outputs;
-    p->weight += n;
-    return 1;
-}
-
-static size_t block(struct npu_buffer b, char **a, int context, int entry)
-{
-    enum { C = 176, H = 4 * C };
-    static struct parameters p;
-    float affine[4 * C];
-    if (fread(affine, sizeof(float) * C, context ? 2 : 4, stdin) != (context ? 2u : 4u)) return 0;
-    if (context) {
-        struct npu_context c = {
-            .input_fl=number(a[1]), .project_fl=number(a[2]), .residual_fl=fraction(a[3]),
-            .norm_fl=number(a[4]), .gate_fl=number(a[5]), .output_fl=number(a[6]), .affine=affine
-        };
-        if (!read_projection(&p, &c.project, C, C, c.input_fl, c.project_fl) ||
-            !read_projection(&p, &c.gate, C, 2*C, c.norm_fl, c.gate_fl) ||
-            fgetc(stdin) != EOF || ferror(stdin)) return 0;
-        return npu_context(b, &c);
-    }
-    struct npu_feedforward f = {
-        .input_fl=fraction(a[1]), .norm_fl=number(a[2]), .linear1_fl=number(a[3]),
-        .swish_fl=number(a[4]), .linear2_fl=fraction(a[5]), .residual_fl=fraction(a[6]),
-        .output_fl=number(a[7]), .affine=affine
-    };
-    if (!read_projection(&p, &f.up, C, H, f.norm_fl, f.linear1_fl) ||
-        !read_projection(&p, &f.down, H, C, f.swish_fl, f.linear2_fl)) return 0;
-    if (!entry) return fgetc(stdin) == EOF && !ferror(stdin) ? npu_feedforward(b, &f) : 0;
-    struct npu_entry e = {.ff=f, .q_fl=number(a[8]), .k_fl=number(a[9]), .v_fl=number(a[10])};
-    if (!read_projection(&p, &e.q, C, 2*C, f.output_fl, e.q_fl) ||
-        !read_projection(&p, &e.v, C, C+4, f.output_fl, e.v_fl) ||
-        !read_projection(&p, &e.k, C, C, f.output_fl, e.k_fl) ||
-        fgetc(stdin) != EOF || ferror(stdin)) return 0;
-    return npu_entry(b, &e);
-}
-
-static size_t temporal(struct npu_buffer b, char **a)
-{
-    enum { C = NPU_DW_CHANNELS };
-    static int16_t kernel[NPU_DW_WEIGHTS];
-    static int8_t weights[C * C];
-    int32_t offsets[2 * C];
-    float scales[C];
-    struct npu_temporal t = {
-        .depth = {.weights=kernel,.bias=offsets,.input_fl=number(a[1]),.weight_fl=number(a[2]),
-                  .pre_fl=number(a[3]),.output_fl=number(a[4])},
-        .weights=weights,.bias=offsets+C,.scales=scales,.point_fl=number(a[5]),
-        .output_fl=fraction(a[6])
-    };
-    struct npu_depthwise_dict *dict = &t.depth.dict;
-    if (fread(dict->runs, sizeof dict->runs, 1, stdin) != 1 ||
-        fread(dict->lengths, sizeof dict->lengths, 1, stdin) != 1 ||
-        fread(kernel, sizeof kernel, 1, stdin) != 1 ||
-        fread(offsets, sizeof *offsets, C, stdin) != C ||
-        fread(weights, sizeof weights, 1, stdin) != 1 ||
-        fread(offsets + C, sizeof *offsets, C, stdin) != C ||
-        !exact(stdin, scales, sizeof scales)) return 0;
-    return npu_temporal(b, &t);
-}
-
-static size_t subsample(struct npu_buffer b)
-{
-    static int16_t weights[NPU_SUB_WEIGHTS];
-    int32_t bias[3][176];
-    struct npu_subsample_kernel stages[3];
-    int16_t *w = weights;
-    for (unsigned i = 0; i < 3; ++i) {
-        struct npu_depthwise_dict *dict = &stages[i].dict;
-        size_t count = npu_subsample_weights(i);
-        stages[i].weights = w;
-        stages[i].bias = bias[i];
-        if (fread(dict->runs, sizeof dict->runs, 1, stdin) != 1 ||
-            fread(dict->lengths, sizeof dict->lengths, 1, stdin) != 1 ||
-            fread(w, sizeof *w, count, stdin) != count ||
-            fread(bias[i], sizeof bias[i], 1, stdin) != 1) return 0;
-        w += count;
-    }
-    return fgetc(stdin) == EOF && !ferror(stdin) ? npu_subsample(b, stages) : 0;
-}
-
 static size_t compile(struct npu_buffer b, int n, char **a)
 {
-    if (n == 1 && !strcmp(a[0], "subsample")) return subsample(b);
-    if (n == 22 && (!strcmp(a[0], "attention") || !strcmp(a[0], "attention-rounded"))) {
+    int attention = !strcmp(a[0], "attention") || !strcmp(a[0], "attention-rounded");
+    if (attention || !strcmp(a[0], "subsample") || !strcmp(a[0], "temporal") || !strcmp(a[0], "context") ||
+        !strcmp(a[0], "entry") || !strcmp(a[0], "feedforward")) {
         int v[21];
-        for (unsigned i = 0; i < 21; ++i) {
-            v[i] = fraction(a[1+i]);
-            if (v[i] == INT32_MAX) return 0;
-        }
-        const struct npu_attention f = {
-            v[0],v[1],v[2],v[3],v[4],v[5],v[6],v[7],v[8],v[9],v[10],
-            v[11],v[12],v[13],v[14],v[15],v[16],v[17],v[18],v[19],v[20],
-            !strcmp(a[0], "attention-rounded")
-        };
-        return npu_attention(b, &f);
+        if (n > 22) return 0;
+        for (int i = 1; i < n; ++i) v[i-1] = fraction(a[i]);
+        if (attention) return npu_encoder_block(b, a[0], v, n-1, NULL, 0);
+        void *data = malloc(NPU_ENCODER_INPUT_BYTES);
+        if (!data) return 0;
+        size_t bytes = fread(data, 1, NPU_ENCODER_INPUT_BYTES, stdin);
+        size_t result = fgetc(stdin) == EOF && !ferror(stdin) ?
+            npu_encoder_block(b, a[0], v, n-1, data, bytes) : 0;
+        free(data);
+        return result;
     }
-    if (n == 8 && !strcmp(a[0], "feedforward")) return block(b, a, 0, 0);
-    if (n == 11 && !strcmp(a[0], "entry")) return block(b, a, 0, 1);
-    if (n == 7 && !strcmp(a[0], "context")) return block(b, a, 1, 0);
-    if (n == 7 && !strcmp(a[0], "temporal")) return temporal(b, a);
     if (n == 8 && !strcmp(a[0], "matmul"))
         return npu_matmul(b, number(a[1]), number(a[2]), number(a[3]), number(a[4]),
                           number(a[5]), number(a[6]), number(a[7]));
