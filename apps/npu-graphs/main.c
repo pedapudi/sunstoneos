@@ -1,4 +1,4 @@
-/* Runs every graph of the OS NPU catalogue once through the NPU service and compares the output with the simulator's. */
+/* Compare each graph on its authenticated examples through the NPU service. */
 #include "sunstone_app.h"
 #include "FreeRTOS.h"
 #include "task.h"

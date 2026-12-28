@@ -9,6 +9,7 @@ import hashlib
 import json
 from pathlib import Path
 import runpy
+import signal
 import struct
 import subprocess
 from tempfile import TemporaryDirectory
@@ -158,32 +159,37 @@ def validate(graphs):
 
 
 def build(npucc, model, graphs):
-    slots = [None] * 97 + SPARES
+    # Append in registration order. Only the second attention slot can
+    # need a prior payload. A zero length identifies an alias by slot.
+    region = bytearray(PAGE)
+    region[:16] = HEADER
+
+    def put(slot, payload):
+        if isinstance(payload, int):
+            struct.pack_into('<QQ', region, 16 + 16 * slot, payload, 0)
+        else:
+            struct.pack_into('<QQ', region, 16 + 16 * slot, len(region), len(payload))
+            region.extend(payload)
+            region.extend(bytes(-len(payload) % PAGE))
+
     for (slot, stage), graph in zip(stages(), graphs):
         formats = graph['formats']
         data = stage.inputs(model, slot // 6, formats, graph['steps'], graph['dictionaries'])
         name = 'attention-rounded' if graph.get('check_midpoint') else stage.__name__
         command = [npucc, 'compile', name, *map(str, formats)]
         try:
-            slots[slot] = subprocess.check_output(command, input=data)
+            payload = subprocess.check_output(command, input=data)
         except subprocess.CalledProcessError as error:
             raise ValueError(f'compiler rejected slot {slot} ({stage.__name__})') from error
-        if not slots[slot]:
+        if not payload:
             raise ValueError(f'compiler returned an empty graph for slot {slot}')
+        put(slot, payload)
         if stage is attention:
-            slots[slot + 4] = slot if graph['alias'] else slots[slot]
-
-    # Copy entries use the original slot number in place of a byte offset.
-    region = bytearray(PAGE)
-    region[:16] = HEADER
-    for slot, data in enumerate(slots):
-        if isinstance(data, int):
-            offset, size = data, 0
-        else:
-            offset, size = len(region), len(data)
-            region.extend(data)
-            region.extend(bytes(-size % PAGE))
-        struct.pack_into('<QQ', region, 16 + 16 * slot, offset, size)
+            repeat = slot if graph['alias'] else payload
+        if stage is feedforward:
+            put(slot + 1, repeat)
+    for slot, source in enumerate(SPARES, start=97):
+        put(slot, source)
     return region
 
 
@@ -231,8 +237,11 @@ def main():
         mode.add_argument('--loader', type=Path, required=True, help='trusted Mimus npu-mimus-linear.py')
         mode.add_argument('--models', type=Path, required=True, nargs='+')
     for mode in (read, train, write):
-        mode.add_argument('--output', required=True, type=Path, help='package directory' if mode == write else 'calibration JSON')
+        mode.add_argument('--output', required=True, type=Path, help='new package directory' if mode == write else 'calibration JSON')
     args = parser.parse_args()
+    if args.mode == 'build' and args.output.exists() and (
+            not args.output.is_dir() or any(args.output.iterdir())):
+        parser.error('choose a new package directory')
 
     with np.errstate(over='raise', invalid='raise', divide='raise'):
         if args.mode == 'extract':
@@ -250,11 +259,11 @@ def main():
         with TemporaryDirectory(dir=args.output.parent) as tmp:
             root = Path(tmp)
             if args.mode == 'build':
-                package(root, args.npucc, model, graphs)
-                args.output.mkdir(exist_ok=True)
-                # Publish the hashes last. A reader can detect interruption.
-                for name in ('npu_graphs.region', 'npu_layers.region', 'npu.json'):
-                    (root / name).replace(args.output / name)
+                # Publish both regions and their manifest in one rename.
+                out = root / 'package'
+                out.mkdir(mode=0o700)
+                package(out, args.npucc, model, graphs)
+                out.rename(args.output)
             else:
                 result = root / 'calibration.json'
                 result.write_text(json.dumps(graphs, separators=(',', ':'), allow_nan=False))
@@ -263,8 +272,12 @@ def main():
 
 
 if __name__ == '__main__':
+    # Unwind the temporary package and stop an active compiler child.
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
         main()
+    except KeyboardInterrupt:
+        raise SystemExit(130)
     except (ValueError, KeyError, OverflowError, FloatingPointError, struct.error, OSError,
             subprocess.CalledProcessError) as error:
         raise SystemExit(str(error))

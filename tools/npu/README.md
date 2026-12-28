@@ -159,7 +159,9 @@ python3 tools/npu/mimus.py build --npucc "$cc" --loader "$loader" \
 "$cc" inspect package/npu_graphs.region
 ```
 
-The build reads no reference executable. The exported calibration contains
+Choose a new output directory. The builder publishes both regions
+and their manifest in a single rename after inspection. An interrupted host
+build leaves an existing package intact. The build reads no reference executable. The exported calibration contains
 formats, channel steps, compression dictionaries, mask constants and slot
 sharing choices. It also records the attention reciprocal variant. Fresh
 calibration uses `attention-rounded` to check a nonnegative denominator
@@ -207,6 +209,12 @@ The receipt records the shared output capacity and each graph's size and
 compilation time, including dispatch and quantization. It excludes the
 comparison, registration and execution. The buffer size excludes the stack
 and source tensors.
+
+To compare several examples with one registration, use
+`tools/npu-catalogue.py add --samples N` for a single-input,
+single-output graph. Supply N inputs and N expected outputs concatenated
+in the same order. The synchronous test application compares all bytes.
+Its per-graph time includes every example and intervening task delays.
 
 The [reference tools](../../docs/npu-compiler.md) still cover unsupported
 models and provide independent comparisons. [Issue 12](https://github.com/pedapudi/sunstoneos/issues/12)

@@ -73,6 +73,7 @@ entries = catalogue.application_models([a.models]) if json.loads(a.models.read_t
 artifacts = json.loads(a.artifacts.read_text())
 text = '#include "vectors.h"\n'
 
+
 def vectors(entry, label, samples=1):
     files = artifacts[entry['name']]
     arrays = []
@@ -88,8 +89,10 @@ def vectors(entry, label, samples=1):
                     or hashlib.sha256(raw).hexdigest() != expected['sha256']):
                 raise ValueError(entry['name'] + ': vector differs from its authenticated catalogue data')
             data.extend(raw)
-        if not 0 < len(data) <= 1024 * 1024:
-            raise ValueError(entry['name'] + ': vector size outside the SDK window')
+        # The synchronous loop stores all results in main.c's 64 KiB buffer.
+        limit = 65536 if a.corpus and kind == 'reference' else 1024 * 1024
+        if not 0 < len(data) <= limit:
+            raise ValueError(entry['name'] + f': {kind} must occupy 1 to {limit} bytes')
         arrays.append(f'static const uint8_t {kind}_{label}[{len(data)}]={{' + ','.join(map(str, data)) + '};\n')
     row = f'{{{json.dumps(entry["name"])},input_{label},sizeof(input_{label}),reference_{label},sizeof(reference_{label})}}'
     return ''.join(arrays), row
@@ -121,8 +124,8 @@ if a.runtime_models:
         if model_number == number:
             text += f'static const uint8_t runtime_model_{number}[{len(model)}]={{' + ','.join(map(str, model)) + '};\n'
         samples = entry.get('samples', 1)
-        if samples != 1 and (not a.corpus or not isinstance(samples, int) or samples < 1
-                             or len(entry['inputs']) != 1 or len(entry['outputs']) != 1):
+        if type(samples) is not int or samples < 1 or (samples > 1 and (
+                not a.corpus or len(entry['inputs']) != 1 or len(entry['outputs']) != 1)):
             raise ValueError('a corpus requires the synchronous loop with one input and one output')
         source, row = vectors(entry, f'runtime_{number}', samples)
         text += source

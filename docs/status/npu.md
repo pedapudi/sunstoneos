@@ -19,8 +19,23 @@ In `1798491221515787897-84aaa63f` all six shader binaries matched. Exp,
 Floor, Gather, Resize and Pad agreed on every output. At Sin element 628
 (input −0.1591796875) the NPU gave `0xb113` and both simulators gave
 `0xb112`. Silicon gives the closer value to sin(x) for this input.
-The emulator models the SDK result. All three
-runs closed the service and returned normally.
+The emulator models the SDK result. Changing the paired Sin instruction
+to mode 2 matched the simulator but failed on 2,037 of 2,048 bytes on 3-1
+(`1798497594210822864-ed547b96`). We withdrew that mode. In the same
+run the two-stage convolution and ten other graphs matched. The application
+spent 3.340 ms compiling all twelve, including 2.176 ms on the projection.
+The largest binary used 34,248 of 52,104 reserved output bytes. This excludes
+stack and source tensors. All four runs closed and returned normally.
+
+**Handwritten digits.** On 3-1 (`1798497870954915259-292d9547`) two
+source-built 8×8 classifiers each matched 968 simulator bytes for 121
+held-out images. The 2,720-byte graph matched the pinned compiler exactly
+with explicit scales. Native calibration differed by one binary32 step in
+the output scale. The emulator and hardware still matched every output.
+Both variants and the floating-point model classified 115 images correctly.
+The NPU runs both Conv/ReLU stages. Channel sums and the final decision
+are host postprocessing. The training and evaluation sets contain only
+zeros and ones. This does not qualify a general vision network.
 
 **Whole encoder on the host.** With the deployed calibration, recompiling
 from the Mimus weights reproduced both layouts of the graph pack (16,490,496
