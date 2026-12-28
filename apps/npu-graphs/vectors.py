@@ -38,6 +38,25 @@ def projection(cache, entry):
             '(const float[]){' + ','.join(w.hex() + 'f' for w in ws) + '}}')
 
 
+def layernorm(width):
+    """Replay tools/npu-graph-variants.py and verify the two ONNX initializers."""
+    import numpy as np
+    # Draws skipped in tools/npu-fixtures.json and SHA-256 of the original
+    # fragment.onnx beta followed by gamma, both little-endian float32.
+    skip, digest = {
+        64: (3168, '497bd63318624849d80f7502ee9950c60172a9de6f1eba3d33d57717ca08a3fa'),
+        176: (0, '48eb71b1f98727e1b79d44ceb84f60ce3bbe0718de77a05902e1efb1241ef5f7'),
+    }[width]
+    rng = np.random.default_rng(7)
+    rng.standard_normal(skip)
+    gamma = 1 + 0.1 * rng.standard_normal(width)
+    beta = 0.1 * rng.standard_normal(width)
+    values = np.concatenate((beta, gamma)).astype('<f4')
+    if hashlib.sha256(values.tobytes()).hexdigest() != digest:
+        raise ValueError(f'ln{width}: parameters differ from the pinned source')
+    return '{' + ','.join(float(x).hex() + 'f' for x in values) + '}'
+
+
 p = argparse.ArgumentParser(description=__doc__)
 p.add_argument('--artifacts', type=Path, required=True)
 p.add_argument('--models', type=Path, required=True)
@@ -77,8 +96,10 @@ text += f'const unsigned npu_graph_count={len(entries)}u;\n'
 runtime_rows = []
 model_numbers = {}
 parameters = '{0}'
+runtime_names = set()
 if a.runtime_models:
     for number, entry in enumerate(catalogue.application_models([a.runtime_models])):
+        runtime_names.add(entry['name'])
         files = artifacts[entry['name']]
         if a.compile_cache and entry['name'] == 'linear-i16-per-row':
             parameters = projection(a.compile_cache, entry)
@@ -106,4 +127,7 @@ text += 'const struct npu_graph_runtime npu_graph_runtime[]={' + (','.join(runti
 text += f'const unsigned npu_graph_runtime_count={len(runtime_rows)}u;\n'
 if a.compile_cache:
     text += '#include "linear.h"\nconst struct npu_linear npu_graph_projection = ' + parameters + ';\n'
+    for width in (64, 176):
+        values = layernorm(width) if f'graph-ln{width}' in runtime_names else '{0}'
+        text += f'const float npu_graph_ln{width}[] = {values};\n'
 a.output.write_text(text)
