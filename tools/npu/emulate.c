@@ -7,6 +7,9 @@
 #include "layernorm.h"
 #include "matmul.h"
 #include "shader.h"
+#include "pad.h"
+#include "resize.h"
+#include "gather.h"
 #include "softmax.h"
 #include "nbg_model.h"
 #include <string.h>
@@ -195,6 +198,14 @@ int npu_emulate(struct npu_workspace *work, const void *graph, size_t bytes, con
 
     unsigned rows = r.x[0].sizes[1], cols = r.x[0].sizes[0], fraction = r.y[0].fixed_position;
     if (r.x[0].format == 2 || r.x[0].format == 3) return convolution(&r);
+    if (r.x[0].dimensions == 4) {
+        unsigned channels = r.x[0].sizes[2];
+        if (op.kind == 1)
+            return matches(&r, npu_resize(r.canonical, cols, rows, channels)) &&
+                   shader_resize_evaluate(cols, rows, channels, input, output);
+        return matches(&r, npu_pad(r.canonical, cols, rows, channels)) &&
+               npu_pad_evaluate(cols, rows, channels, input, output);
+    }
     if (r.x[0].dimensions == 3) return matmul(&r);
     if (r.x[0].dimensions != 2) return 0;
     if (op.kind == 8) {
@@ -207,10 +218,20 @@ int npu_emulate(struct npu_workspace *work, const void *graph, size_t bytes, con
         return matches(&r, npu_deep(r.canonical, rows, cols)) &&
                npu_deep_evaluate(rows, cols, words(&r, NBG_COEFF), input, output);
     if (op.kind == 1) {
-        if (!matches(&r, npu_floor(r.canonical, rows, cols))) return 0;
+        struct nbg_span span;
+        if (r.model.sections[NBG_COEFF_TABLE].bytes) {
+            unsigned count = r.y[0].sizes[1];
+            return nbg_model_table(&r.model, NBG_COEFF_TABLE, 0, &span) && span.bytes == 4ULL * count &&
+                   matches(&r, npu_gather(r.canonical, rows, cols, count, span.data)) &&
+                   shader_gather_run(rows, cols, count, span.data, input, output);
+        }
+        if (!nbg_model_table(&r.model, NBG_PPU_INSTR_TABLE, 0, &span)) return 0;
+        enum shader_op op = span.bytes == shader_code_bytes(SHADER_FLOOR) ? SHADER_FLOOR :
+                            span.bytes == shader_code_bytes(SHADER_EXP) ? SHADER_EXP : SHADER_SIN;
+        if (!matches(&r, npu_unary(r.canonical, op, rows, cols))) return 0;
         for (size_t i = 0; i < out_bytes; i += 2) {
             int16_t result;
-            if (!shader_floor_evaluate(code(r.input + i), &result)) return 0;
+            if (!shader_evaluate(op, code(r.input + i), &result)) return 0;
             memcpy(r.output + i, &result, 2);
         }
         return 1;

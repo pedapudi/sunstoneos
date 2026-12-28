@@ -196,7 +196,7 @@ static float channel_scale(const struct npu_linear *l, float m, float descriptor
     double product = (double)l->input_scale * w;
     float actual = (float)(product / l->output_scale);
     if (actual == m && descriptor) {
-        actual = product > FLT_MAX ? FLT_MAX : (float)product / l->output_scale;
+        actual = (product > FLT_MAX ? FLT_MAX : (float)product) / l->output_scale;
         m = descriptor;
     }
     uint32_t bits;

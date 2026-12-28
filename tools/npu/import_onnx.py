@@ -168,7 +168,7 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
         from conv_onnx import convolution
         if graph.value_info:
             raise ValueError('independent Conv nodes have no intermediates')
-        return convolution(graph, shapes, affine, signed=len(affine) == 8)
+        return convolution(graph, shapes, affine, signed=len(affine) == 4 * len(graph.node))
     if len(graph.output) != 1 or list(graph.node[-1].output) != [graph.output[0].name]:
         raise ValueError('final result must match the graph output')
     # All supported intermediates have the final output's shape, including both Split halves.

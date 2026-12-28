@@ -1,6 +1,7 @@
 #ifndef SUNSTONE_NPUCC_H
 #define SUNSTONE_NPUCC_H
 #include "conv.h"
+#include "shader.h"
 #include "linear.h"
 #include <stddef.h>
 
@@ -35,7 +36,12 @@ size_t npu_deep(struct npu_buffer, uint32_t rows, uint32_t cols);
 size_t npu_glu(struct npu_buffer, uint32_t rows, uint32_t cols, unsigned fraction);
 size_t npu_softmax(struct npu_buffer, uint32_t rows, uint32_t cols);
 size_t npu_layernorm(struct npu_buffer, uint32_t rows, uint32_t cols, const float *beta, const float *gamma);
-size_t npu_floor(struct npu_buffer, uint32_t rows, uint32_t cols);
+size_t npu_unary(struct npu_buffer, enum shader_op, uint32_t rows, uint32_t cols);
+/* Binary16 row selection with signed INT32 selectors, packed little endian. */
+size_t npu_gather(struct npu_buffer, uint32_t rows, uint32_t cols, uint32_t count, const void *indices);
+/* NCHW, batch one. Double both spatial dimensions (half) or zero-pad by one (Q13). */
+size_t npu_resize(struct npu_buffer, uint32_t width, uint32_t height, uint32_t channels);
+size_t npu_pad(struct npu_buffer, uint32_t width, uint32_t height, uint32_t channels);
 
 /* Emulator scratch is separate from compilation. Keep it off task stacks. */
 struct npu_workspace {
