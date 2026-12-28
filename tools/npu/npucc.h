@@ -60,9 +60,26 @@ struct npu_temporal {
 };
 size_t npu_temporal(struct npu_buffer, const struct npu_temporal *);
 
+/* A 128-frame residual block expands 176 channels to 704, applies Swish
+ * and projects back. The two LayerNorms use beta, gamma, beta, gamma in
+ * that order. Projections take the activation scales in their own structs.
+ * Use unit scales when the channel gains already include the ratio. */
+struct npu_feedforward {
+    int input_fl, residual_fl, linear2_fl;
+    unsigned norm_fl, linear1_fl, swish_fl, output_fl;
+    const float *affine;
+    struct npu_linear up, down;
+};
+size_t npu_feedforward(struct npu_buffer, const struct npu_feedforward *);
+
+/* The 128 x 704 profile has 18,160 fixed bytes and three aligned tables.
+ * Each kernel cache fits between one 176-wide and one 704-wide plane
+ * in the two-plane SRAM arena, leaving at most three 176-wide planes. */
+enum { NPU_GRAPH_BYTES = 18160 + 3 * 4160 + 2 * (3 * 128 * 176 * 2) };
+
 /* Emulator scratch is separate from compilation. Keep it off task stacks. */
 struct npu_workspace {
-    uint32_t canonical[NPU_PROJECTION_BYTES / 4];
+    uint32_t canonical[NPU_GRAPH_BYTES / 4];
     union {
         struct {
             int8_t weights[NPU_LINEAR_WEIGHTS];
@@ -78,6 +95,12 @@ struct npu_workspace {
             int16_t low[NPU_DW_CHANNELS * (NPU_LINEAR_DFP_ROWS + NPU_DW_TAPS - 1)];
             int16_t high[NPU_DW_CHANNELS * NPU_LINEAR_DFP_ROWS];
         } temporal;
+        struct {
+            int8_t weights[2][NPU_LINEAR_WEIGHTS];
+            int32_t bias[704 + 176];
+            float scales[704 + 176], affine[4 * 176];
+            int16_t low[128 * 176], high[128 * 704];
+        } ffn;
     };
 };
 
