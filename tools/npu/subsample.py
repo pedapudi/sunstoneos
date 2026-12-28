@@ -29,7 +29,7 @@ def inputs(model, layer, formats, steps, books):
     # The fixed graph sets input and weight fractional bits for each convolution.
     layers = (('conv.0', 12, 13), ('conv.2', 11, 9), ('out', 7, 7))
     data = bytearray()
-    for (name, input_fl, wfl), book in zip(layers, books):
+    for i, (name, input_fl, wfl) in enumerate(layers):
         prefix = f'encoder.pre_encode.{name}'
         weights = dequantize(model[prefix + '.weight'])
         bias = model[prefix + '.bias'][3]
@@ -46,6 +46,6 @@ def inputs(model, layer, formats, steps, books):
         b = np.rint(np.ldexp(bias, input_fl + wfl))
         if not np.isfinite(b).all() or b.min() < -2**31 or b.max() >= 2**31:
             raise ValueError(f'{name} bias exceeds int32')
-        data += pack_dictionary(book)
+        data += pack_dictionary(books[i] if books else None)
         data += w.astype('<i2').tobytes() + b.astype('<i4').tobytes()
     return data

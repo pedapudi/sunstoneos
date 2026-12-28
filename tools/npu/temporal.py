@@ -28,4 +28,5 @@ def inputs(model, layer, formats, steps, books):
         raise ValueError(f'layer {layer} exceeds the calibrated range')
     pw = projection(steps[0], dequantize(tensor('pointwise_conv2.weight')),
                     tensor('pointwise_conv2.bias')[3], silu)
-    return pack_dictionary(books[0]) + dw.astype('<i2').tobytes() + db.astype('<i4').tobytes() + pw
+    book = pack_dictionary(books[0] if books else None)
+    return book + dw.astype('<i2').tobytes() + db.astype('<i4').tobytes() + pw

@@ -62,8 +62,11 @@ def dictionary(coeff):
 
 
 def pack_dictionary(book):
+    layout = struct.Struct('<18H8B')
+    if book is None:  # Let the native encoder select the dictionary.
+        return bytes(layout.size)
     runs = book['runs']
-    return struct.pack('<18H8B', *runs, *([0] * (18 - len(runs))), *book['ranks'])
+    return layout.pack(*runs, *([0] * (18 - len(runs))), *book['ranks'])
 
 
 def scales(coeff, channels, xfl, yfl):

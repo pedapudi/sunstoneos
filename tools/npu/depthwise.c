@@ -33,14 +33,7 @@ struct book {
  * A missing magnitude class falls back to a literal. */
 static int codebook(struct book *b, const struct npu_depthwise_dict *d, int diagonal)
 {
-    static const struct npu_depthwise_dict standard = {
-        {256, (BLOCK - 1) * GROUP, 1,2,4,8,16,32,64,128}, {0,1,2,3,4,5,8,7}
-    };
-    /* Default runs span one full group of idle kernels and use
-     * binary decomposition for any remaining gap. */
-    static const struct npu_depthwise_dict empty = {0};
-    b->dict = diagonal && !memcmp(d, &empty, sizeof empty) ? &standard : d;
-    d = b->dict;
+    b->dict = d;
     unsigned n = d->runs[10] ? 18 : d->runs[4] ? 10 : d->runs[0] ? 4 : 0;
     b->count = n;
     if (diagonal && (n < 10 || d->runs[0] != 256 || d->runs[2] != 1)) return 0;
@@ -135,14 +128,43 @@ static void emit(struct stream *s, unsigned k, unsigned sign, unsigned value, un
     if (++*n % 2 == 0) cycle(s);
 }
 
+static unsigned magnitude_bits(unsigned high)
+{
+    unsigned length = 0;
+    while (high) {
+        ++length;
+        high >>= 1;
+    }
+    return length;
+}
+
+/* Dense spatial kernels encode every tap, including padding. Rank the
+ * signed high-byte lengths by frequency so common values need fewer
+ * prefix bits. All eight lengths have codes, including unseen ones. */
+static void dense_dictionary(struct npu_depthwise_dict *d, const struct geometry *g, const int16_t *w)
+{
+    unsigned counts[8] = {CORES + C * (g->pad - g->taps)};
+    for (unsigned i = 0; i < C * g->taps; ++i) {
+        int v = w[i];
+        ++counts[magnitude_bits((v < 0 ? ~v : v) >> 8)];
+    }
+    for (unsigned i = 0; i < 8; ++i) {
+        unsigned j = i;
+        while (j && counts[i] > counts[d->lengths[j-1]]) {
+            d->lengths[j] = d->lengths[j-1];
+            --j;
+        }
+        d->lengths[j] = i;
+    }
+}
+
 static void emit_value(struct stream *s, int value, unsigned *n)
 {
     unsigned hi = (value < 0 ? ~value : value) >> 8;
     /* Without runs all eight classes describe high-byte lengths.
      * Run mode reserves classes 0 and 7 for zeros and literals. */
     if (s->book->count) ++hi;
-    unsigned length = 0;
-    for (unsigned x = hi; x; x >>= 1) ++length;
+    unsigned length = magnitude_bits(hi);
     if (s->book->count && (!value || length >= 7 || s->book->rank[length] == 8))
         emit(s, 7, value & 1, (uint16_t)value, n);
     else emit(s, length, value < 0, (hi << 8) | (value & 255), n);
@@ -260,8 +282,19 @@ static int encode_kernels(const struct geometry *g, const struct npu_subsample_k
                           uint8_t *coeff, u32 capacity, u32 *bytes)
 {
     struct book b;
-    if (!p || !p->weights || !p->bias || !coeff || !bytes || capacity < LINE + BIASES ||
-        !codebook(&b, &p->dict, g->diagonal)) return 0;
+    if (!p || !p->weights || !p->bias || !coeff || !bytes || capacity < LINE + BIASES) return 0;
+    /* Temporal runs span one group of idle kernels. Powers of two
+     * cover the remaining gap. Dense kernels use the tap histogram. */
+    static const struct npu_depthwise_dict standard = {
+        {256, (BLOCK - 1) * GROUP, 1,2,4,8,16,32,64,128}, {0,1,2,3,4,5,8,7}
+    };
+    struct npu_depthwise_dict dense = {0};
+    const struct npu_depthwise_dict *dict = &p->dict;
+    if (!memcmp(dict, &dense, sizeof dense)) {
+        if (!g->diagonal) dense_dictionary(&dense, g, p->weights);
+        dict = g->diagonal ? &standard : &dense;
+    }
+    if (!codebook(&b, dict, g->diagonal)) return 0;
     memset(coeff, 0, LINE);
     coeff[0] = 1u << 4 | 1u << 1; /* Version one, INT16. */
     coeff[1] = b.count;

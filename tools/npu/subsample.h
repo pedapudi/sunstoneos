@@ -8,7 +8,7 @@ enum npu_subsample_stage { NPU_SUB_FOLD, NPU_SUB_CONV, NPU_SUB_PROJ };
 struct npu_subsample_kernel {
     const int16_t *weights;  /* OIHW, 176 outputs with 20, 1584 or 3520 taps each */
     const int32_t *bias;     /* 176 entries in input times weight units */
-    struct npu_depthwise_dict dict;
+    struct npu_depthwise_dict dict;  /* Zero selects dense codes ranked by tap frequency. */
 };
 
 uint32_t npu_subsample_weights(enum npu_subsample_stage stage);
