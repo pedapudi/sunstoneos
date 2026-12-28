@@ -60,7 +60,7 @@ static u32 *section(u32 *b, u32 *entry, enum nbg_section_id id, u32 offset, u32 
  * The directory keeps all three counts separately. */
 struct layout {
     u32 inputs, outputs, layers, operations, steps, patches;
-    u32 state_bytes, coefficients, constant_bytes, shader;
+    u32 state_bytes, coefficients, constant_bytes, shader, constants;
 };
 
 static int begin(struct graph *g, struct npu_buffer dst, const char *name, struct layout l)
@@ -72,7 +72,7 @@ static int begin(struct graph *g, struct npu_buffer dst, const char *name, struc
     u32 *b = dst.words;
     u32 pos = (HEADER + count * ENTRY) * 4;
     /* The emulator rebuilds into this same maximum span. */
-    if (dst.bytes > NPU_PROJECTION_BYTES) dst.bytes = NPU_PROJECTION_BYTES;
+    if (dst.bytes > NPU_GRAPH_BYTES) dst.bytes = NPU_GRAPH_BYTES;
     if (!b || dst.bytes < pos) return 0;
     memset(b, 0, pos);
     memcpy(b, header, sizeof header);
@@ -89,7 +89,7 @@ static int begin(struct graph *g, struct npu_buffer dst, const char *name, struc
         {NBG_COEFF_TABLE,l.coefficients,8,&g->coeff_range},
         {NBG_PPU_INSTR_TABLE,l.shader,8,&g->shader_range},
         {NBG_LOAD_STATES_TABLE,steps + 1,8,&g->ranges},
-        {NBG_DYNA_IO_TABLE,l.constant_bytes ? (l.shader ? 1 : 2) : 0,8,&g->constant_range}
+        {NBG_DYNA_IO_TABLE,l.constants,8,&g->constant_range}
     };
     u32 *entry = b + HEADER;
     for (unsigned i = 0; i < sizeof fields / sizeof fields[0]; ++i) {
@@ -298,7 +298,7 @@ static size_t emit(struct npu_buffer out, enum npu_op op, u32 rows, u32 cols,
     const u32 ring = (rows * cols * 2 + 255) & ~255u;
     struct graph g = {0};
     struct layout layout = {inputs,1,steps,steps,steps,chain ? 11 : 5,
-                            40 + steps * 32 + extra + next_extra,!binary,0,0};
+                            40 + steps * 32 + extra + next_extra,!binary,0,0,0};
     if (!begin(&g, out, c ? "conv3x3_NCHW" : "f_NCHW", layout)) return 0;
     int sign = c && c->channel_scale;
     if (c) {
@@ -420,7 +420,7 @@ size_t npu_projection(struct npu_buffer out, const struct npu_linear *l)
 {
     if (!l) return 0;
     u32 loads = npu_transpose_loads(l->inputs), steps = loads + 2;
-    struct layout layout = {1,1,3,3,steps,4 * loads + 11,40 + 32 * steps,1,0,0};
+    struct layout layout = {1,1,3,3,steps,4 * loads + 11,40 + 32 * steps,1,0,0,0};
     struct graph g = {0};
     if (!loads || !begin(&g, out, "linear_NCHW", layout)) return 0;
     u32 *d = g.descriptor, bytes;
@@ -465,7 +465,7 @@ size_t npu_matmul(struct npu_buffer out, u32 batch, u32 rows, u32 inner, u32 col
      * directory rows. Reject excessive counts before section arithmetic. */
     if (!batch || batch > 8191 || left > 15 || right > 15 || result > 15) return 0;
     struct graph g = {0};
-    struct layout layout = {2,1,1,1,batch,1 + 4 * batch,48 + 24 * batch,0,0,0};
+    struct layout layout = {2,1,1,1,batch,1 + 4 * batch,48 + 24 * batch,0,0,0,0};
     if (!begin(&g, out, "f_NCHW", layout) ||
         !npu_matmul_lower(g.descriptor, rows, inner, cols, left + right - result)) return 0;
     matrix(g.input, inner, rows, left, "input/output[0]");
@@ -490,7 +490,7 @@ size_t npu_reencode_dual(struct npu_buffer out, const struct npu_conv c[2],
                          const u32 input[2], const u32 output[2])
 {
     struct graph g = {0};
-    struct layout layout = {2,2,2,2,2,9,96,2,0,0};
+    struct layout layout = {2,2,2,2,2,9,96,2,0,0,0};
     if (!c || !input || !output || !!c[0].channel_scale != !!c[1].channel_scale ||
         !begin(&g, out, "dual_NCHW", layout)) return 0;
     int sign = c[0].channel_scale != NULL;
@@ -530,7 +530,7 @@ size_t npu_dual(struct npu_buffer out, const struct npu_conv c[2])
 size_t npu_deep(struct npu_buffer out, u32 rows, u32 cols)
 {
     struct graph g = {0};
-    struct layout layout = {3,1,4,4,4,23,144,1,0,0};
+    struct layout layout = {3,1,4,4,4,23,144,1,0,0,0};
     if (!begin(&g, out, "f_NCHW", layout) || g.capacity < 4160 ||
         !npu_deep_lower(rows, cols, g.descriptor, g.patch, g.coeff, g.sram)) return 0;
     matrix(g.input, cols, rows, 13, "input/output[0]");
@@ -548,7 +548,7 @@ size_t npu_deep(struct npu_buffer out, u32 rows, u32 cols)
 size_t npu_glu(struct npu_buffer out, u32 rows, u32 cols, unsigned fraction)
 {
     struct graph g = {0};
-    struct layout layout = {1,1,3,3,3,15,288,0,0,0};
+    struct layout layout = {1,1,3,3,3,15,288,0,0,0,0};
     if (!begin(&g, out, "f_NCHW", layout) ||
         !npu_glu_lower(rows, cols, fraction, g.descriptor, g.operation, g.patch, g.ranges,
                        g.coeff, g.sram)) return 0;
@@ -563,7 +563,7 @@ size_t npu_glu(struct npu_buffer out, u32 rows, u32 cols, unsigned fraction)
 size_t npu_softmax(struct npu_buffer out, u32 rows, u32 cols)
 {
     struct graph g = {0};
-    struct layout layout = {1,1,1,5,5,15,40 + 32*5 + SOFTMAX_PROGRAM_BYTES,2,0,0};
+    struct layout layout = {1,1,1,5,5,15,40 + 32*5 + SOFTMAX_PROGRAM_BYTES,2,0,0,0};
     if (!begin(&g, out, "f_NCHW", layout) || g.capacity < SOFTMAX_COEFF_BYTES ||
         !softmax_lower(rows, cols, g.descriptor, g.coeff, g.sram)) return 0;
     matrix(g.input, cols, rows, -1, "input/output[0]");
@@ -592,7 +592,7 @@ size_t npu_layernorm(struct npu_buffer out, u32 rows, u32 cols, const float *bet
     u32 steps = npu_layernorm_steps(rows, cols);
     if (!steps || !npu_layernorm_parameters(cols, beta, gamma, output_fl)) return 0;
     struct layout layout = {1,1,1,5,steps,npu_layernorm_patches(rows, cols),
-                            npu_layernorm_states(rows, cols),1,cols*8,0};
+                            npu_layernorm_states(rows, cols),1,cols*8,0,2};
     if (!begin(&g, out, "f_NCHW", layout)) return 0;
     u32 *state = states(&g, NPU_LN_COEFF);
     if (!state || !npu_layernorm_lower(rows, cols, g.descriptor, g.operation, g.patch, g.ranges,
@@ -610,7 +610,7 @@ size_t npu_layernorm(struct npu_buffer out, u32 rows, u32 cols, const float *bet
 size_t npu_pad(struct npu_buffer out, u32 width, u32 height, u32 channels)
 {
     struct graph g = {0};
-    struct layout layout = {1,1,1,1,1,5,72,1,0,0};
+    struct layout layout = {1,1,1,1,1,5,72,1,0,0,0};
     if (!channels || channels > 8 || !begin(&g, out, "f_NCHW", layout)) return 0;
     u32 bytes = 64 * (channels + 2);
     if (g.capacity < bytes ||
@@ -631,7 +631,7 @@ static u32 *shader_graph(struct graph *g, struct npu_buffer out, const char *nam
                          const void *constants, u32 length, u32 division)
 {
     const u32 table = !!length;
-    struct layout layout = {1,1,1,1,1,4 + table + division,40 + state_bytes,table,64 * division,1};
+    struct layout layout = {1,1,1,1,1,4 + table + division,40 + state_bytes,table,64 * division,1,division};
     if (!code_bytes || !begin(g, out, "f_NCHW", layout)) return NULL;
     if (table) {
         u32 pos = (u32)(g->coeff - g->base) * 4;
@@ -722,7 +722,7 @@ size_t npu_temporal(struct npu_buffer out, const struct npu_temporal *t)
     if (!t || t->depth.output_fl > 30 || t->point_fl > 30 ||
         npu_transpose_tiles(H, C, SCRATCH) != LOADS) return 0;
     struct graph g = {0};
-    struct layout layout = {2,1,7,7,STEPS,49,40 + STEPS * 32 + 104,2,0,0};
+    struct layout layout = {2,1,7,7,STEPS,49,40 + STEPS * 32 + 104,2,0,0,0};
     if (!begin(&g, out, "f_NCHW", layout)) return 0;
     u32 *d = g.descriptor, *dw = d + LOADS * 48, *pw = dw + 3 * 48;
     u32 first, second;
@@ -786,4 +786,114 @@ size_t npu_temporal(struct npu_buffer out, const struct npu_temporal *t)
     const u32 add[][7] = {{0,124,0,0,0,1},{1,136,8,last,high},{1,140,8,last,limit,1},{1,24,1,1},{1,28,2}};
     memcpy(g.patch + patch * 7, add, sizeof add);
     return finish(&g, first + second, TEMPORAL, prefix, STEPS - 1);
+}
+
+/* Project into a low SRAM ring. Compression determines the cache size,
+ * so allocate it from the high input ring down once the stream is known. */
+static int project_down(struct graph *g, const struct npu_linear *l, u32 *d, u32 index,
+                        u32 offset, u32 input, u32 *size)
+{
+    if (offset > g->capacity || !npu_linear_dfp_lower(l, d, (uint8_t *)g->coeff + offset,
+                                                     g->capacity - offset, size, SRAM_BASE)) return 0;
+    u32 cache = d[12] - d[11];
+    if (SRAM_BASE + 2 * l->rows * l->outputs + cache > input) return 0;
+    d[11] = input - cache;
+    d[12] = input;
+    g->coeff_range[index * 2] = offset;
+    g->coeff_range[index * 2 + 1] = *size;
+    return 1;
+}
+
+size_t npu_feedforward(struct npu_buffer out, const struct npu_feedforward *f)
+{
+    enum { N = 128, C = 176, H = 4 * C, PLANE = 2 * N * C, WIDE = 2 * N * H,
+           END = SRAM_BASE + 2 * WIDE, STAGES = 9, HALF = 7, ADD = 8 };
+    if (!f || !f->affine || f->up.rows != N || f->up.inputs != C || f->up.outputs != H ||
+        f->down.rows != N || f->down.inputs != H || f->down.outputs != C ||
+        !npu_layernorm_parameters(C, f->affine, f->affine + C, f->norm_fl) ||
+        !npu_layernorm_parameters(C, f->affine + 2*C, f->affine + 3*C, f->output_fl)) return 0;
+    u32 norm = npu_layernorm_steps(N, C), init = npu_layernorm_states(N, C);
+    u32 patch = npu_layernorm_patches(N, C) + npu_layernorm_groups(C);
+    u32 prefix[18];
+    struct layout layout = {1,1,11,19,2 * norm + STAGES,2 * patch + STAGES * 5 + 3,
+                            2 * init - 40 + STAGES * 32 + sizeof prefix,5,4*C*4,0,4};
+    struct graph g = {0};
+    if (!begin(&g, out, "f_NCHW", layout) || g.capacity < 3 * NPU_LN_COEFF) return 0;
+    *g.sram = END;
+    tensor(g.input, C, N, 0, 5, 1, f->input_fl, 0, "input/output[0]");
+    matrix(g.output, C, N, f->output_fl, "uid_1_out_0");
+    memcpy(g.constants, f->affine, 4 * C * sizeof(float));
+    for (u32 i = 0; i < 4; ++i) {
+        g.constant_range[2*i] = i * C * 4;
+        g.constant_range[2*i+1] = C * 4;
+    }
+
+    /* The two normalized tensors each feed one consumer. Alternate the
+     * low and high rings and reuse the intervening space for coefficients. */
+    u32 *d = g.descriptor + norm * 48, up, down;
+    if (!project_down(&g, &f->up, d + 48, 1, NPU_LN_COEFF, END - PLANE, &up) ||
+        !project_down(&g, &f->down, d + 5*48, 3, 2*NPU_LN_COEFF + up, END - WIDE, &down)) return 0;
+    const u32 tables[] = {0, NPU_LN_COEFF + up, 2*NPU_LN_COEFF + up + down};
+    u32 *state = states(&g, tables[2] + NPU_LN_COEFF);
+    if (!state) return 0;
+    for (u32 i = 0; i < 3; ++i) {
+        g.coeff_range[4*i] = tables[i];
+        g.coeff_range[4*i+1] = NPU_LN_TABLE;
+        memset(g.coeff + tables[i]/4, 0, NPU_LN_COEFF);
+    }
+    if (!npu_layernorm_ffn(0, f->input_fl, f->norm_fl, g.descriptor, g.operation,
+                            g.patch, g.ranges, state, g.coeff) ||
+        !npu_layernorm_ffn(1, f->residual_fl, f->output_fl, g.descriptor, g.operation,
+                            g.patch, g.ranges, state, g.coeff + tables[2]/4) ||
+        !npu_transpose_sram(d, N, C) || !npu_transpose_sram(d + 2*48, H, N) ||
+        !activation_swish_lower(N, H, f->linear1_fl, f->swish_fl, d + 3*48, g.coeff + tables[1]/4) ||
+        !npu_transpose_sram(d + 4*48, N, H) || !npu_transpose_sram(d + 6*48, C, N) ||
+        !activation_half_lower(N, C, 54, d + HALF*48, prefix) ||
+        !activation_residual_lower(N, C, f->input_fl, f->linear2_fl, f->residual_fl,
+                                   SRAM_BASE + PLANE, 1, d + ADD*48)) return 0;
+
+    /* IDs and source nodes describe the exported graph before splitting
+     * projections into layout changes and kernels. UINT32_MAX is synthetic. */
+    const u32 last = UINT32_MAX;
+    layer(&g, 0, "LayerNormalizationLayer_SP", 7, 5, 9);
+    layer(&g, 1, "TensorTranspose", 14, 1, last);
+    layer(&g, 2, "ConvolutionReluPoolingLayer2", 16, 1, last);
+    layer(&g, 3, "TensorTranspose", 15, 1, 7);
+    layer(&g, 4, "ActivationLayer", 9, 1, 6);
+    layer(&g, 5, "TensorTranspose", 17, 1, last);
+    layer(&g, 6, "ConvolutionReluPoolingLayer2", 19, 1, last);
+    layer(&g, 7, "TensorTranspose", 18, 1, 4);
+    layer(&g, 8, "TensorMul_SP", 11, 1, 3);
+    layer(&g, 9, "TensorAdd", 12, 1, 2);
+    layer(&g, 10, "LayerNormalizationLayer_SP", 13, 5, 1);
+
+    const u32 width[] = {PLANE, PLANE, WIDE, WIDE, WIDE, WIDE, PLANE, PLANE, PLANE, PLANE};
+    u32 offset = init;
+    for (u32 i = 0; i < STAGES; ++i) {
+        u32 index = norm + i, in = i % 2 ? END - width[i] : SRAM_BASE;
+        u32 dest = i % 2 ? SRAM_BASE : END - width[i+1];
+        u32 kernel = i == 1 || i == 3 || i == 5;
+        u32 kind = i == 3 ? 7 : i == HALF ? 6 : kernel || i == ADD ? 2 : 8;
+        u32 count = 5 + kernel + (i == ADD);
+        operation(&g, index, i + 1, kind, patch, count, i + 5);
+        u32 program = i == HALF ? sizeof prefix : 0;
+        const u32 transfer[][7] = {
+            {0,20+program,0,0,0,1}, {1,24,8,last,in}, {1,84,8,last,in+width[i],1},
+            {1,28,8,last,dest}, {1,76,8,last,dest+width[i+1],1}, {1,20,5,(i+1)/2,0,1}
+        };
+        const u32 residual[][7] = {
+            {0,20,0,0,0,1}, {1,136,8,last,in}, {1,140,8,last,in+PLANE,1},
+            {1,24,1,0}, {1,28,8,last,dest}, {1,76,8,last,END,1}
+        };
+        memcpy(g.patch + patch * 7, i == ADD ? residual : transfer, count * 28);
+        patch += count;
+        g.ranges[2*index+2] = offset;
+        g.ranges[2*index+3] = program + 32;
+        if (program) memcpy(state + offset/4, prefix, program);
+        const u32 run[] = {0x08010e4c,i == ADD ? 0x04b3f040 : 0x04b3e040,
+                           0x08010e5a,0x00451440,0x08010428,0,0x08010429,0};
+        memcpy(state + (offset + program)/4, run, sizeof run);
+        offset += program + sizeof run;
+    }
+    return seal(&g);
 }

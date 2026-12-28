@@ -61,6 +61,42 @@ static size_t convolution(struct npu_buffer b, char **a, int branches, int i8)
     return branches == 1 ? npu_convolution(b, c) : npu_dual(b, c);
 }
 
+static int fraction(const char *s)
+{
+    int negative = *s == '-';
+    unsigned v = number(s + negative);
+    if (v > 126) return INT32_MAX;
+    return negative ? -(int)v : (int)v;
+}
+
+static size_t feedforward(struct npu_buffer b, char **a)
+{
+    enum { N = 128, C = 176, H = 4 * C };
+    static int8_t weights[2][H * C];
+    int32_t bias[H + C];
+    float scales[H + C], affine[4 * C];
+    struct npu_feedforward f = {
+        .input_fl=fraction(a[1]), .norm_fl=number(a[2]), .linear1_fl=number(a[3]),
+        .swish_fl=number(a[4]), .linear2_fl=fraction(a[5]), .residual_fl=fraction(a[6]),
+        .output_fl=number(a[7]), .affine=affine
+    };
+    if (f.norm_fl > 15 || f.linear1_fl > 15 || f.swish_fl > 15 ||
+        f.linear2_fl < -15 || f.linear2_fl > 15 ||
+        fread(affine, sizeof affine, 1, stdin) != 1) return 0;
+    for (int i = 0; i < 2; ++i) {
+        unsigned start = i ? H : 0, count = i ? C : H;
+        if (fread(weights[i], sizeof weights[i], 1, stdin) != 1 ||
+            fread(bias + start, sizeof *bias, count, stdin) != count ||
+            fread(scales + start, sizeof *scales, count, stdin) != count) return 0;
+    }
+    if (fgetc(stdin) != EOF || ferror(stdin)) return 0;
+    float y = f.linear2_fl < 0 ? (float)(1u << -f.linear2_fl) : 1.0f / (1u << f.linear2_fl);
+    f.up = (struct npu_linear){N,C,H,1.0f / (1u << f.norm_fl),1.0f / (1u << f.linear1_fl),
+                               weights[0],bias,scales};
+    f.down = (struct npu_linear){N,H,C,1.0f / (1u << f.swish_fl),y,weights[1],bias+H,scales+H};
+    return npu_feedforward(b, &f);
+}
+
 static size_t temporal(struct npu_buffer b, char **a)
 {
     enum { C = NPU_DW_CHANNELS };
@@ -68,14 +104,11 @@ static size_t temporal(struct npu_buffer b, char **a)
     static int8_t weights[C * C];
     int32_t offsets[2 * C];
     float scales[C];
-    int negative = a[6][0] == '-';
-    unsigned magnitude = number(a[6] + negative);
-    if (magnitude > 126) return 0;
     struct npu_temporal t = {
         .depth = {.weights=kernel,.bias=offsets,.input_fl=number(a[1]),.weight_fl=number(a[2]),
                   .pre_fl=number(a[3]),.output_fl=number(a[4])},
         .weights=weights,.bias=offsets+C,.scales=scales,.point_fl=number(a[5]),
-        .output_fl=negative ? -(int)magnitude : (int)magnitude
+        .output_fl=fraction(a[6])
     };
     struct npu_depthwise_dict *dict = &t.depth.dict;
     if (fread(dict->runs, sizeof dict->runs, 1, stdin) != 1 ||
@@ -90,6 +123,7 @@ static size_t temporal(struct npu_buffer b, char **a)
 
 static size_t compile(struct npu_buffer b, int n, char **a)
 {
+    if (n == 8 && !strcmp(a[0], "feedforward")) return feedforward(b, a);
     if (n == 7 && !strcmp(a[0], "temporal")) return temporal(b, a);
     if (n == 8 && !strcmp(a[0], "matmul"))
         return npu_matmul(b, number(a[1]), number(a[2]), number(a[3]), number(a[4]),
@@ -240,7 +274,7 @@ static size_t tensor_bytes(const struct nbg_model *m, enum nbg_section_id sectio
 
 static int evaluate(const struct nbg_model *m)
 {
-    if (m->bytes > NPU_PROJECTION_BYTES || m->header.input_count > 3 || m->header.output_count > 2) return 0;
+    if (m->bytes > NPU_GRAPH_BYTES || m->header.input_count > 3 || m->header.output_count > 2) return 0;
     size_t in_bytes = tensor_bytes(m, NBG_INPUT, m->header.input_count);
     size_t out_bytes = tensor_bytes(m, NBG_OUTPUT, m->header.output_count);
     if (!in_bytes || !out_bytes) return 0;
@@ -259,7 +293,7 @@ int main(int argc, char **argv)
     struct nbg_model model;
     int ok = 0;
     if (argc > 2 && !strcmp(argv[1], "compile")) {
-        static uint32_t b[NPU_PROJECTION_BYTES / 4];
+        static uint32_t b[NPU_GRAPH_BYTES / 4];
         size_t bytes = compile((struct npu_buffer){b, sizeof b}, argc - 2, argv + 2);
         ok = bytes && admit(b, bytes, &model) && write_all(b, bytes);
     } else if (argc == 3 && (!strcmp(argv[1], "emulate") || !strcmp(argv[1], "inspect"))) {
@@ -283,6 +317,7 @@ int main(int argc, char **argv)
               "npucc compile resize|pad W H CHANNELS\n"
               "npucc compile layernorm ROWS COLS [IN_FL OUT_FL] < beta-gamma\n"
               "npucc compile matmul B R K C A_FL B_FL Y_FL\n"
+              "npucc compile feedforward X_FL NORM_FL UP_FL SWISH_FL DOWN_FL RESIDUAL_FL Y_FL < parameters\n"
               "npucc compile temporal X_FL W_FL PRE_FL SILU_FL PW_FL Y_FL < parameters\n"
               "npucc compile linear ROWS K N XS YS < weights-bias-scales\n"
               "npucc compile sigmoid|tanh|swish|add|sub|mul|mul-add|mul-add-rhs|add-mul-rhs ROWS COLS\n"
