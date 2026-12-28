@@ -48,7 +48,7 @@ def convolution(graph, shapes, affine, signed=False):
     """
     count = len(graph.node)
     step = 4 if signed else 6
-    if count not in (1, 2) or (signed and count != 2) or len(affine) != count * step:
+    if count not in (1, 2) or len(affine) != count * step:
         raise ValueError('expected one set of affine parameters per Conv')
     params = {t.name: t for t in graph.initializer}
     if (len(graph.input) != count or len(graph.output) != count or len(params) != 2 * count
@@ -56,7 +56,8 @@ def convolution(graph, shapes, affine, signed=False):
         raise ValueError('each Conv requires one image input, constant weights and bias, and one output')
     defaults = dict(kernel_shape=[3, 3], strides=[1, 1], pads=[0, 0, 0, 0],
                     dilations=[1, 1], group=1, auto_pad=b'NOTSET')
-    command = ['compile', 'conv' if count == 1 else 'dual-i8' if signed else 'dual-u8']
+    names = ('conv-i8', 'dual-i8') if signed else ('conv', 'dual-u8')
+    command = ['compile', names[count - 1]]
     data = b''
     for i, node in enumerate(graph.node):
         if any(a.name not in defaults or helper.get_attribute_value(a) != defaults[a.name]
