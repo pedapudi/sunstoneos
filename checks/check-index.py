@@ -11,10 +11,11 @@ build output, and no required argument other than a new output path.
   check-index.py --json                  print the index as JSON
   check-index.py --verify                fail when a check cannot be classified or the index is tracked
   check-index.py --changed PATH...       list checks whose text or fixtures name a changed path
-  check-index.py --changed PATH... --run --output DIR
+  check-index.py --changed PATH... --run [--output DIR]
                                          also run the selected pure-host checks
-  check-index.py --check NAME.py --run --output DIR
+  check-index.py --check NAME.py --run [--output DIR]
                                          run one named pure-host check
+  Omit --output to discard successful runs and keep failures under the printed path.
 
 A few checks match the device-access scan by text but open no device; HOST_ONLY lists
 them. PROSE_CHECKS marks checks whose failure may be documentation prose alone, and
@@ -648,10 +649,12 @@ def ram_directory():
             kind = subprocess.check_output(
                 ['findmnt', '-n', '-o', 'FSTYPE', '-T', str(directory)], text=True, stderr=subprocess.DEVNULL)
             flags = os.statvfs(directory).f_flag
+            available = host_space.volume(directory)
         except (OSError, subprocess.CalledProcessError):
             continue
-        if kind.strip() == 'tmpfs' and not flags & (os.ST_NOEXEC | os.ST_RDONLY) and os.access(
-                directory, os.W_OK | os.X_OK):
+        if (kind.strip() == 'tmpfs' and not flags & (os.ST_NOEXEC | os.ST_RDONLY)
+                and os.access(directory, os.W_OK | os.X_OK)
+                and all(free >= floor for free, floor in zip(available, host_space.TMP_MINIMUM))):
             return directory
     return None
 
@@ -660,10 +663,8 @@ def graph_scratch():
     """Keep a cold checkout and one CMake reply in the step's scratch, preserving the host's free-space reserve."""
     ram = ram_directory()
     if ram == Path('/dev/shm'):
-        available = host_space.volume(ram)
-        if all(free >= floor for free, floor in zip(available, host_space.TMP_MINIMUM)):
-            temporary = Path(tempfile.gettempdir())
-            return temporary if temporary.is_relative_to(ram) else ram
+        temporary = Path(tempfile.gettempdir())
+        return temporary if temporary.is_relative_to(ram) else ram
     return build_graph.GRAPHS
 
 
@@ -702,25 +703,23 @@ def execute_check(command, environment, timeout, log):
             return 124
 
 
-def run_check(name, option, out, timeout, full_output, ram, cleaner):
-    """Run one check with private scratch and retain its output and log."""
+def run_check(name, option, output, timeout, full_output, ram, cleaner, disposable):
+    """Keep failures even when the caller needs no passing record."""
     stem = Path(name).stem
     try:
-        scratch = Path(tempfile.mkdtemp(prefix=f'sunstoneos-check-{stem}-', dir=ram or out))
+        scratch = Path(tempfile.mkdtemp(prefix=f'sunstoneos-check-{stem}-', dir=ram or output()))
     except OSError:
         if ram is None:
             raise
-        scratch = Path(tempfile.mkdtemp(prefix=f'sunstoneos-check-{stem}-', dir=out))
-    destination = out / stem
-    artifact = destination if full_output else scratch / stem
-    log_path = out / (stem + '.log')
+        scratch = Path(tempfile.mkdtemp(prefix=f'sunstoneos-check-{stem}-', dir=output()))
+    artifact = (output() if full_output else scratch) / stem
     temporary = scratch / 'tmp'
     temporary.mkdir(mode=0o700)
     environment = dict(run_environment(), TMPDIR=str(temporary), TMP=str(temporary), TEMP=str(temporary))
     command = [sys.executable, str(ROOT / 'checks' / name)]
     if option:
         command += output_arguments(option, artifact)
-    scratch_log = scratch / log_path.name
+    scratch_log = scratch / (stem + '.log')
     result = {'command': command, 'output': None}
     try:
         with scratch_log.open('wb') as log:
@@ -729,7 +728,12 @@ def run_check(name, option, out, timeout, full_output, ram, cleaner):
             except OSError as error:
                 log.write((str(error) + '\n').encode())
                 result['exit'] = 1
-        with scratch_log.open('rb') as source, log_path.open('xb') as log:
+        if disposable and result['exit'] == 0:
+            cleaner.remove(scratch)
+            return result
+        out = output()
+        destination = out / stem
+        with scratch_log.open('rb') as source, (out / scratch_log.name).open('xb') as log:
             shutil.copyfileobj(source, log)
         if artifact.exists() or artifact.is_symlink():
             if not full_output:
@@ -744,8 +748,8 @@ def run_check(name, option, out, timeout, full_output, ram, cleaner):
         result.setdefault('exit', 1)
         result['retention_error'] = str(error)
         result['recovery'] = str(scratch)
-        if full_output and (destination.exists() or destination.is_symlink()):
-            result['output'] = str(destination)
+        if full_output and (artifact.exists() or artifact.is_symlink()):
+            result['output'] = str(artifact)
         print(f'Could not retain checks/{name} output ({error}). Recover it from {scratch}.', file=sys.stderr)
     except KeyboardInterrupt:
         print(f'Interrupted checks/{name}. Recover its scratch files from {scratch}.', file=sys.stderr)
@@ -761,7 +765,7 @@ def main():
     action.add_argument('--changed', nargs='+', metavar='PATH')
     action.add_argument('--check', metavar='NAME.py', help='select one check by filename')
     parser.add_argument('--run', action='store_true', help='run the selected pure-host checks')
-    parser.add_argument('--output', type=Path, help='new directory for --run results')
+    parser.add_argument('--output', type=Path, help='keep passing records too, in a new directory')
     parser.add_argument('--keep-full-output', action='store_true', help='retain all files created in each check output directory')
     parser.add_argument('--timeout', type=int, default=900, help='seconds per check')
     args = parser.parse_args()
@@ -799,21 +803,38 @@ def main():
         return
     if args.check and not runnable:
         parser.error(f'checks/{args.check} requires inputs beyond a new output path')
-    if args.output is None:
-        parser.error('--run requires --output')
-    out = args.output.resolve()
-    out.mkdir(parents=True, exist_ok=False)
+    if args.keep_full_output and args.output is None:
+        parser.error('--keep-full-output requires --output')
+
+    out = args.output.resolve() if args.output is not None else None
+    if out is not None:
+        out.mkdir(parents=True, exist_ok=False)
+
+    def output():
+        # A passing run in RAM needs no directory on disk.
+        nonlocal out
+        if out is None:
+            root = harness.CACHE / 'build'
+            root.mkdir(parents=True, exist_ok=True)
+            out = Path(tempfile.mkdtemp(prefix='check-run-', dir=root))
+        return out
+
     ram = ram_directory()
     spec = importlib.util.spec_from_file_location('clean_generated', ROOT / 'tools/clean-generated.py')
     cleaner = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(cleaner)
     results = {}
     for name in runnable:
-        result = results[name] = run_check(name, index[name]['output_option'], out, args.timeout, args.keep_full_output,
-                                           ram, cleaner)
+        result = results[name] = run_check(name, index[name]['output_option'], output, args.timeout, args.keep_full_output,
+                                           ram, cleaner, args.output is None)
         print(f'{"FAIL" if result["exit"] or "retention_error" in result else "PASS"} checks/{name}')
-    harness.save(out / 'results.json', {'changed': args.changed, 'selected': chosen, 'ran': results})
-    if any(r['exit'] or 'retention_error' in r for r in results.values()):
+    failed = any(r['exit'] or 'retention_error' in r for r in results.values())
+    if args.output is None and not failed:
+        if out is not None:
+            out.rmdir()
+        return
+    harness.save(output() / 'results.json', {'changed': args.changed, 'selected': chosen, 'ran': results})
+    if failed:
         raise SystemExit('one or more selected checks failed; logs are under ' + str(out))
 
 

@@ -21,14 +21,14 @@ ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = ('drivers/npu',
                 'tools/npu-app-image.py', 'tools/npu-external-pack.py', 'tools/npu_graph_layout.py', 'tools/npu_graph_layout.c',
                 'drivers/npu/nbg_model.c', 'drivers/npu/nbg_assembly.c', 'apps/cpu-npu-concurrency/npu.json')
-GATE_RUNS = [['--output', '{output}', '--graphs', '{fixture:npu-graphs}', '--catalogue', '{cache}/build/npu-board/session-artifacts.json']]
+GATE_RUNS = [['--output', '{output}', '--graphs', '{fixture:npu-graphs}', '--catalogue', '{cache}/inputs/npu-board/session-artifacts.json']]
 PAGE = 4096
 CACHE = Path.home() / '.cache/sunstoneos'
 
 p = argparse.ArgumentParser(description=__doc__)
 p.add_argument('--output', type=Path, required=True)
 p.add_argument('--graphs', type=Path, default=CACHE / 'build/npu-graph-variants', help='the test graphs (artifacts.json)')
-p.add_argument('--catalogue', type=Path, default=CACHE / 'build/npu-board/session-artifacts.json',
+p.add_argument('--catalogue', type=Path, default=CACHE / 'inputs/npu-board/session-artifacts.json',
                help='the artifacts of shufflenet-v2-published')
 a = p.parse_args()
 a.output.mkdir(parents=True, exist_ok=True)

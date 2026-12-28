@@ -28,20 +28,25 @@ data before freezing the image. Rewriting it later changes its identity.
 1. **Stop accumulation at the producer.** Use the [gate's existing scratch
    and failure handling](../validation.md#temporary-files-and-retained-evidence).
    A successful repeat should update compatible builds and add a small run
-   record. Count bytes written separately from bytes left on disk.
+   record. For a [manual check](../validation.md#find-the-checks-that-cover-a-change),
+   omit `--output` to keep only failures. Count bytes written separately
+   from bytes left on disk.
 2. **Separate inputs from generated files.** Move durable test inputs to
    `inputs/` and recovery sets to `checkpoints/` under `~/.cache/sunstoneos/`. Update
-   and verify each reader before retiring the old copy. Some legacy tools
-   still load NPU inputs and DRAM recovery helpers from build directories.
+   and verify each reader before retiring the old copy. The NPU catalogue
+   lives at `inputs/npu-board/session-artifacts.json`. Keep its model, input
+   and reference files together and update absolute paths when moving them.
+   The card layout is in `checkpoints/card33-layout/`. Preserve the original
+   captures and recovery scripts in `build/el1-apps-1214/card33/` and the
+   DRAM helpers used by the board runner.
 3. **Release resolved failures.** Keep the first useful reproducer, its
    input identities, the observed failure and the check that verified the fix.
    Verify any archive before removing duplicates. Preserve the originals
    if the failure remains unexplained or the archive cannot reproduce it.
 4. **Retire unused builds.** The cleaner can retire disabled slots today.
-   It protects configured slots and the independent full suite. For future
-   cleanup within those slots, use existing gate commands and timings to
-   find configurations that see little reuse. Keep frequently used builds to avoid
-   rewriting them from scratch.
+   It protects configured slots and the independent full suite. Check
+   commands and timings before retiring an obsolete configuration under
+   its gate lock. Cache hits can leave every file timestamp unchanged.
 
 ### References and deletion
 

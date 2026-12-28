@@ -11,7 +11,7 @@ temperature-stamped qualification ([memory qualification](../memory-qualificatio
 
 This runbook gives the coordinator commands to back up port 3-3's boot area and
 training-record extents, reconcile against the coordinator's card model
-(`~/.cache/sunstoneos/build/el1-apps-1214/card33/`), write the paired helper,
+(`~/.cache/sunstoneos/checkpoints/card33-layout/`), write the paired helper,
 training record and composed first stage into unused space with the bench-only
 boot-area writer probe (`apps/sd-boot-write-probe/`) without moving either boot
 slot, measure the boot-time reduction by comparing `boot_once.usb0_run.os_device_s`
@@ -32,7 +32,7 @@ manifest of the live resident slot already installed on port 3-3.
 PY="$HOME/.cache/sunstoneos/venv/bin/python3"
 BOARD="$PY -B tools/board.py"
 WORK="$HOME/.cache/sunstoneos/build/card-dram-restore-run"
-CARD33="$HOME/.cache/sunstoneos/build/el1-apps-1214/card33"
+CARD33="$HOME/.cache/sunstoneos/checkpoints/card33-layout"
 BOOT0="$HOME/.cache/sunstoneos/sources/board-boot/boot0_sdcard_orangepizero3w.fex"
 RSET="$HOME/.cache/sunstoneos/evidence/dram-restore-v6-1208/restore-set-v6.json"
 REC33="$HOME/.cache/sunstoneos/evidence/dram-restore-v6-1208/records/record-3-3-session-27.bin"
@@ -60,17 +60,12 @@ $PY -B tools/boot-slots.py verify --allocation-unit-sectors 8192 --card-image "$
 
 ## Card layout and basis of parameters
 
-Port 3-3's allocation (`$CARD33/allocation.json`, 4 MiB SD allocation units of
-8,192 sectors) assigns AUs 5–10 (`40960..90111`, 24 MiB) to Slot A and
-AUs 11–16 (`90112..139263`, 24 MiB) to Slot B, with FAT32 starting at sector
-`139264` (AU 17). In `$CARD33/model.img` (`plan80` / `plan79`), live Slot A
-gen 73 occupies `40960..61466` (10.01 MiB, AUs 5–7) and live Slot B gen 72
-occupies `90112..110618` (10.01 MiB, AUs 11–13); the largest historical resident
-slot on port 3-3 (`1797223908942700433-93010a8e`, compose-measure gen 12:
-runtime, inputs, session and application area) occupied `90112..124095`
-(16.59 MiB, 33,984 sectors, AUs 11–15). Both **AU 10 (`81920..90111`)** and
-**AU 16 (`131072..139263`)** are all zero in `$CARD33/model.img` and lie beyond
-both current and historical 16.59 MiB slot payloads.
+The read-only checkpoint contains a sparse layout model and its allocation.
+It records generations 83 and 84. Step 1 checks the live card before any write.
+The FAT32 partition begins at sector `139264` (AU 17). The model reserves
+AU 10 and AU 16 for training records. Both are zero in the checkpoint.
+The largest recorded payload on port 3-3 used 33,984 sectors (16.59 MiB)
+in AUs 11–15 (`1797223908942700433-93010a8e`).
 
 The **20 + 4 + 20 + 4 MiB** layout keeps both live slot start sectors (`40960`
 and `90112`), MBR (sector 0), TOC1 (`32800..32895`) and FAT32
@@ -198,8 +193,7 @@ if diffs:
 
 **When the live card differs from `$CARD33/model.img`:**
 1. **Stop before any write.** Determine which board-queue install or uncommitted
-   change explains each differing region (for example, a newer slot plan after
-   `plan80`).
+   change explains each differing region.
 2. If `slot-A-hdr` or `slot-B-hdr` differs, confirm its extents fit inside
    `40960:40960` (Slot A) and `90112:40960` (Slot B) and do not touch
    `81920:8192` or `131072:8192`. Capture the differing slot's payload sectors
@@ -238,6 +232,7 @@ PATH="$HOME/.cache/sunstoneos/host/usr/lib/llvm-21/bin:$PATH" \
 
 ```sh
 cp --sparse=always "$CARD33/model.img" "$WORK/card-model.img"
+chmod u+w "$WORK/card-model.img"
 $PY -B -c "
 import struct
 from pathlib import Path

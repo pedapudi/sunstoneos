@@ -34,7 +34,7 @@ Configure with `tools/configure.py` under `~/.cache/sunstoneos/build/` and build
 tools/configure.py SRC BUILD -DPython3_EXECUTABLE=$HOME/.cache/sunstoneos/venv/bin/python3 \
   -DSUNSTONE_EXTERNAL_APPLICATIONS= -DSUNSTONE_A733_OS=ON -DSUNSTONE_IRQ_FP_UNSAVED=ON \
   -DSUNSTONE_APPLICATION=all-services \
-  -DSUNSTONE_COMPOSE_ARTIFACTS=$HOME/.cache/sunstoneos/build/npu-board/session-artifacts.json
+  -DSUNSTONE_COMPOSE_ARTIFACTS=$HOME/.cache/sunstoneos/inputs/npu-board/session-artifacts.json
 cmake --build BUILD --target sunstone-a733-os-all-services -j8
 checks/all-services.py
 ```

@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -150,13 +151,18 @@ def submit(image, args, authorized, seconds):
                   f'The runner sends `reboot usb` {run_s} s after launch if the login has not ended.')
     if args.hypothesis:
         hypothesis = args.hypothesis.read_text().strip() + '\n' + hypothesis
-    (work / 'hypothesis.txt').write_text(hypothesis + '\n')
     result = run(tool('board.py', 'submit', *plan, '--worker', 'sunstone-ssh', '--hypothesis', hypothesis, '--no-wait'),
                  'Submitting the shell run', output=subprocess.PIPE)
     lines = result.splitlines()
     if not lines or not Path(lines[-1]).is_absolute() or Path(lines[-1]).name != 'result.json':
         raise SSHError('Board runner did not return the queued result path.')
-    return Entry(lines[-1])
+    entry = Entry(lines[-1])
+    # The queue froze both inputs before reporting the entry. Preserve scratch on admission failure.
+    try:
+        shutil.rmtree(work)
+    except OSError as error:
+        print(f'Could not remove {work}: {error}', file=sys.stderr)
+    return entry
 
 
 def ssh(args):

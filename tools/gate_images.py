@@ -37,8 +37,8 @@ IMAGES = {
     # apps/all-services/cmake/application.cmake refuses to configure.
     'os-all-services': {'configure': [
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
-        '-DSUNSTONE_A733_OS=ON', '-DSUNSTONE_APPLICATION=all-services',
-        '-DSUNSTONE_COMPOSE_ARTIFACTS={cache}/build/npu-board/session-artifacts.json',
+        '-DSUNSTONE_APPLICATION=all-services',
+        '-DSUNSTONE_COMPOSE_ARTIFACTS={cache}/inputs/npu-board/session-artifacts.json',
     ], 'target': 'sunstone-a733-os-all-services', 'elf': 'sunstone-a733-os-all-services.elf'},
     'card-fel-recovery': {'configure': [
         '-DSUNSTONE_A733_CARD_FEL_RECOVERY=ON',
@@ -46,7 +46,7 @@ IMAGES = {
     # Card boot and USB ledger checks share the hello-compute image with all 127 USB addresses.
     'card-profile': {'configure': [
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
-        '-DSUNSTONE_A733_OS=ON', '-DSUNSTONE_APPLICATION=hello-compute',
+        '-DSUNSTONE_APPLICATION=hello-compute',
         '-DSUNSTONE_USB_HOST_DEVICES=127',
     ], 'target': 'sunstone-a733-os-hello', 'elf': 'sunstone-a733-os-hello.elf'},
     # the NPU image of apps/cpu-npu-concurrency (apps/cpu-npu-concurrency/README.md). Its artifacts map
@@ -57,7 +57,7 @@ IMAGES = {
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
         '-DSUNSTONE_APPLICATION=cpu-npu-load',
         '-DSUNSTONE_APPLICATION_cpu-npu-load_ROOT={source}/apps/cpu-npu-concurrency',
-        '-DSUNSTONE_CPU_NPU_ARTIFACTS={cache}/build/npu-board/session-artifacts.json',
+        '-DSUNSTONE_CPU_NPU_ARTIFACTS={cache}/inputs/npu-board/session-artifacts.json',
     ], 'target': 'sunstone-a733-os', 'elf': 'sunstone-a733-os.elf'},
     # the GPU image of apps/gpu-lifecycle (apps/gpu-lifecycle/README.md)
     'ret-gpu': {'configure': [
@@ -215,7 +215,7 @@ IMAGES = {
                   'latency-partitioned-pmu-model'], 'elf': 'latency-partitioned-pmu-model.elf'},
     # standalone model projects beside the top-level one: 'project' is the CMake source directory, configured with the toolchain file
     # and the pinned kernel only (no cfg.sh, which configures the top-level project)
-    'latency-cost-model': {'project': 'apps/latency-cost', 'configure': ['-DCMAKE_EXPORT_COMPILE_COMMANDS=ON'],
+    'latency-cost-model': {'project': 'apps/latency-cost', 'configure': [],
                            'target': 'latency-cost-model', 'elf': 'latency-cost-model.elf'},
     # the image that links the services a core option selects: the invalidation task, whose deadline owners
     # checks/deadline-owners.py derives with the other OS images'. It is built and read, never run.

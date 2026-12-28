@@ -26,8 +26,9 @@ OS_TARGET_PREFIX = 'sunstone-a733-os'
 SOURCE_SUFFIXES = ('.c', '.cc', '.cpp', '.S', '.s')
 
 
-def flags(recipe, source):
-    return [value.replace('{source}', str(source)).replace('{cache}', str(CACHE)) for value in recipe['configure']]
+def os_option(recipe):
+    enabled = any(name.startswith(OS_TARGET_PREFIX) for name in targets_of(recipe))
+    return '-DSUNSTONE_A733_OS=' + ('ON' if enabled else 'OFF')
 
 
 def key(cmake_texts, recipe):
@@ -36,6 +37,8 @@ def key(cmake_texts, recipe):
         digest.update(name.encode() + b'\0' + cmake_texts[name] + b'\0')
     if 'project' in recipe:
         digest.update(json.dumps([recipe['project'], bool(recipe.get('board_project'))]).encode())
+    else:
+        digest.update(os_option(recipe).encode())
     digest.update(json.dumps([recipe['configure'], recipe['target']], sort_keys=True).encode())
     return digest.hexdigest()[:24]
 
@@ -78,14 +81,16 @@ def target_sources(graph, source, targets):
 def configure_command(source, recipe, build, cache=CACHE):
     """Configure a standalone model with CMake and a standalone board image with the pinned board dependencies."""
     python = cache / 'venv/bin/python'
+    flags = [value.replace('{source}', str(source)).replace('{cache}', str(cache)) for value in recipe['configure']]
+    flags.insert(0, '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON')
     if recipe.get('board_project'):
         return [str(python), '-B', str(source / 'tools/configure.py'), str(source / recipe['project']), str(build),
-                '-DCMAKE_TOOLCHAIN_FILE=' + str(source / 'cmake/aarch64-clang.cmake'), *flags(recipe, source)]
+                '-DCMAKE_TOOLCHAIN_FILE=' + str(source / 'cmake/aarch64-clang.cmake'), *flags]
     if 'project' in recipe:
         extra = [value.replace('{source}', str(source)) for value in gate_images.project_flags(cache)]
-        return ['cmake', '-S', str(source / recipe['project']), '-B', str(build), *extra, *flags(recipe, source)]
+        return ['cmake', '-S', str(source / recipe['project']), '-B', str(build), *extra, *flags]
     return [str(cache / 'bin/cfg.sh'), str(source), str(build), '-DPython3_EXECUTABLE=' + str(python),
-            '-DSUNSTONE_EXTERNAL_APPLICATIONS=', '-DSUNSTONE_A733_OS=ON', *flags(recipe, source)]
+            '-DSUNSTONE_EXTERNAL_APPLICATIONS=', os_option(recipe), *flags]
 
 
 def configure(source, recipe, build):

@@ -439,6 +439,16 @@ with open(sys.argv[1], 'w') as handle:
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(product.read_text(), 'linked')
 
+    def test_external_catalogue_reverified_even_at_same_revision(self):
+        self.env['GATE_TEST_DECLARED'] = json.dumps({'fixture.py': {
+            'pure_host': True, 'gate': {'runs': [['--image', '{elf:ret-npu-load}']]}}})
+        self.full_catalogue()
+        for label in ('initial', 'repeat'):
+            result = self.run_gate('--changed', 'declared', label=label)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        flag = '-DSUNSTONE_CPU_NPU_ARTIFACTS=' + str(self.sandbox / 'inputs/npu-board/session-artifacts.json')
+        self.assertEqual(sum(flag in call for call in self.records() if call[0] == 'cfg.sh'), 2)
+
     def test_cache_requires_every_model(self):
         self.env['GATE_TEST_DECLARED'] = json.dumps({'models.py': {
             'pure_host': True, 'gate': {'runs': [['--build', '{build:scheduler-control-models}']]}}})
@@ -447,6 +457,8 @@ with open(sys.argv[1], 'w') as handle:
         secondary = directory / 'scheduler-lend-qemu.elf'
         result = self.run_gate('--changed', 'declared')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        configure = next(call for call in self.records() if call[0] == 'cfg.sh' and str(directory) in call)
+        self.assertIn('-DSUNSTONE_A733_OS=OFF', configure)
         secondary.unlink()
         self.assertTrue(marker.is_file())
         self.env['GATE_TEST_OMIT'] = secondary.stem
@@ -700,9 +712,7 @@ with open(sys.argv[1], 'w') as handle:
                         'commit', '-qm', 'Change ' + name], cwd=self.source, check=True, capture_output=True)
 
     def test_full_hook_fixture_uses_explicit_changed_inputs(self):
-        catalogue = self.sandbox / 'build/npu-board/session-artifacts.json'
-        catalogue.parent.mkdir(parents=True, exist_ok=True)
-        catalogue.write_text('{}\n')
+        self.full_catalogue()
         for number, (changed, expected) in enumerate((('drivers/ordinary.c', False),
                                                      ('tools/git-hooks/pre-push', True),
                                                      ('checks/harness.py', True),
@@ -718,9 +728,7 @@ with open(sys.argv[1], 'w') as handle:
                 self.assertEqual(len(runs), 8 + int(expected))
 
     def test_full_hook_fixture_default_scope_and_explicit_range(self):
-        catalogue = self.sandbox / 'build/npu-board/session-artifacts.json'
-        catalogue.parent.mkdir(parents=True, exist_ok=True)
-        catalogue.write_text('{}\n')
+        self.full_catalogue()
         # Without a scope of its own a full run takes every tracked file, whatever the latest commit changed.
         for label, changed, expected, explicit in (('root', None, True, False),
                                                   ('driver', 'drivers/ordinary.c', True, False),
@@ -750,9 +758,7 @@ with open(sys.argv[1], 'w') as handle:
         app['checks']['focused'] = app['checks'].pop('example-smp')
         app['checks']['focused'][1][-1] = '{evidence}/focused'
         record.write_text(json.dumps(app))
-        catalogue = self.sandbox / 'build/npu-board/session-artifacts.json'
-        catalogue.parent.mkdir(parents=True, exist_ok=True)
-        catalogue.write_text('{}\n')
+        self.full_catalogue()
         for label, selection in (('affected', ['--affected', 'HEAD~1..HEAD', '--check', 'focused']),
                                  ('full', ['--full'])):
             with self.subTest(selection=label):
@@ -893,9 +899,7 @@ with open(sys.argv[1], 'w') as handle:
 
     def test_explicit_full_suite_and_declared_trials(self):
         self.enable_example()
-        catalogue = self.sandbox / 'build/npu-board/session-artifacts.json'
-        catalogue.parent.mkdir(parents=True, exist_ok=True)
-        catalogue.write_text('{}\n')
+        self.full_catalogue()
         result = self.run_gate('--reason', 'Shared toolchain changed', '--full', '--trials', '2')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         calls = self.records()
@@ -916,9 +920,7 @@ with open(sys.argv[1], 'w') as handle:
         self.assertEqual(soak[soak.index('--trials') + 1], '2')
 
     def test_full_without_example_builds_only_os(self):
-        catalogue = self.sandbox / 'build/npu-board/session-artifacts.json'
-        catalogue.parent.mkdir(parents=True, exist_ok=True)
-        catalogue.write_text('{}\n')
+        self.full_catalogue()
         result = self.run_gate('--reason', 'Independent OS milestone', '--full')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         calls = self.records()
@@ -944,7 +946,7 @@ with open(sys.argv[1], 'w') as handle:
 
 
     def full_catalogue(self):
-        catalogue = self.sandbox / 'build/npu-board/session-artifacts.json'
+        catalogue = self.sandbox / 'inputs/npu-board/session-artifacts.json'
         catalogue.parent.mkdir(parents=True, exist_ok=True)
         catalogue.write_text('{}\n')
 

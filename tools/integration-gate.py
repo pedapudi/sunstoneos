@@ -997,10 +997,7 @@ def main(argv=None):
             def complete():
                 return all(p.is_file() and p.stat().st_size for p in products)
 
-            flags = [value.replace('{source}', str(source)).replace('{cache}', str(cache)) for value in recipe['configure']]
-            configure_command = ([cfg, source, directory, *core_options, '-DSUNSTONE_A733_OS=ON',
-                                  '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON', *flags] if 'project' not in recipe else
-                                 build_graph.configure_command(source, recipe, directory, cache))
+            configure_command = build_graph.configure_command(source, recipe, directory, cache)
             # Record the last successful configuration and revision per recipe. Different images in one slot
             # can be many commits apart. A configure command can also change without a new checkout.
             key = hashlib.sha256(json.dumps([configure_command, targets], default=str).encode())
@@ -1015,7 +1012,8 @@ def main(argv=None):
             # Configure regenerates a missing compilation database. It also authenticates mutable
             # artifacts and the files they reference, which can change independently of the checkout.
             reusable = (compatible and database.is_file() and database.stat().st_size and
-                        not any('{cache}/build/' in option for option in recipe['configure']))
+                        not any(prefix in option for option in recipe['configure']
+                                for prefix in ('{cache}/inputs/', '{cache}/build/')))
             if reusable and previous == revision and complete():
                 results[step + '-configure'] = results[step + '-build'] = 'PASS'
                 note('CACHED ' + step + ': built for this revision (' + revision + ')')

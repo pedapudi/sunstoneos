@@ -49,8 +49,6 @@ DEFINITION = re.compile(r'(?:/\*(?:(?!\*/).)*?\*/\n)?void \*%s\(.*?\n\}\n' % SYM
 def build_control(image, build, env):
     recipe = gate_images.IMAGES[image]
     configure = build_graph.configure_command(ROOT, recipe, build)
-    if 'project' not in recipe:
-        configure.append('-DCMAKE_EXPORT_COMPILE_COMMANDS=ON')
     with build.with_suffix('.log').open('w') as log:
         subprocess.run(configure, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
         subprocess.run(['cmake', '--build', str(build), '--target', recipe['target'], '-j', '12'],

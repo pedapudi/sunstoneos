@@ -124,6 +124,11 @@ class CLI(unittest.TestCase):
         invocations = []
 
         def run(command, stage, **kwargs):
+            first = command.index('--input')
+            name, _, path = command[first + 1].partition('=')
+            self.assertEqual((name, Path(path).read_bytes()), ('authorized_keys', self.authorized))
+            name, _, path = command[command.index('--input', first + 1) + 1].partition('=')
+            self.assertEqual((name, Path(path).read_bytes()), ('mode', b'bench-v1'))
             invocations.append(command)
             if 'submit' in command:
                 return str(self.entry / 'run/result.json') + '\n'
@@ -141,11 +146,6 @@ class CLI(unittest.TestCase):
                                             '--image', str(self.image), '--state', str(self.prepared),
                                             '--minutes', '2', '--wait', '1']), 0)
         check, submit = invocations
-        first = check.index('--input')
-        name, _, path = check[first + 1].partition('=')
-        self.assertEqual((name, Path(path).read_bytes()), ('authorized_keys', self.authorized))
-        name, _, path = check[check.index('--input', first + 1) + 1].partition('=')
-        self.assertEqual((name, Path(path).read_bytes()), ('mode', b'bench-v1'))
         # The runner's limit covers OS setup, radio startup, the login, the address fence and radio cleanup; check and
         # submit carry the same plan.
         for command in (check, submit):
@@ -157,7 +157,8 @@ class CLI(unittest.TestCase):
         self.assertIn('--no-wait', submit)
         self.assertEqual(submit[submit.index('--wifi') + 1], 'test-profile')
         work = Path(check[check.index('--evidence') + 1]).parent
-        self.assertEqual((work / 'hypothesis.txt').read_text().strip(), submit[submit.index('--hypothesis') + 1])
+        self.assertFalse(work.exists())
+        self.assertIn('120 s for login', submit[submit.index('--hypothesis') + 1])
         executable, command = execute.call_args.args
         self.assertEqual(executable, 'ssh')
         self.assertEqual(command[-1], 'board@sunstone-1.local')

@@ -65,13 +65,14 @@ for [`checks/check-index.py`](../checks/check-index.py) and
 - **Supplied (`GATE_RUNS`).** Argument lists using `{output}`, `{cache}/...`,
   `{elf:NAME}`, `{build:NAME}` (from `VARIANTS` or [`tools/gate_images.py`](../tools/gate_images.py))
   and `{fixture:NAME}` (such as `npu-graphs` via [`tools/npu-graph-build.py`](../tools/npu-graph-build.py)).
-  Checks share one build of each requested image. Within a slot, an exact
+  Checks share one build of each requested image. Model-only builds skip
+  OS image configuration. Within a slot, an exact
   repeat can reuse the complete build. After edits to existing compiler inputs,
   check scripts or [known prose paths](../tools/land.py), the gate runs `cmake --build` on
   the requested targets. CMake follows compiler depfiles and configure
   dependencies, including checks that supply model code or run at configure
   time. Other changes rerun the configure command first. Recipes that read
-  mutable artifacts under `{cache}/build/` always configure to verify them.
+  external artifacts under `{cache}/inputs/` or `{cache}/build/` always configure to verify them.
   A new commit alone leaves the link revision intact.
 - **Board (`GATE_BOARD`).** Reported as `BOARD` without refusing.
 - **Waived (`GATE_WAIVED = 'category | reason'`).** Recorded in `waived.txt`,
@@ -282,12 +283,13 @@ python3 checks/check-index.py --json
 python3 checks/check-index.py --verify
 python3 checks/check-index.py --changed drivers/rtc include/a733_rtc.h
 ~/.cache/sunstoneos/venv/bin/python checks/check-index.py --check rtc-alarm-ownership.py \
-  --run --output /absolute/new/directory
+  --run
 ```
 
-`--run` executes selected pure-host checks in RAM scratch when available, keeps
-compact passing records (pass `--keep-full-output` to keep build outputs) and
-retains failed outputs in full.
+`--run` uses RAM scratch when available and discards successful results.
+Failures keep their logs and outputs under the printed directory. Supply
+`--output /absolute/new/directory` to keep compact passing records too.
+Add `--keep-full-output` to retain their build products.
 
 ## Scan outgoing commits before a push
 

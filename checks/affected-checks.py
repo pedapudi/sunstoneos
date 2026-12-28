@@ -113,6 +113,20 @@ if case == "fail":
 raise SystemExit(17 if case == "fail" else 0)
 ''')
     (source / 'checks/unselected.py').write_text('print("unselected")\n')
+    cache = out / 'scratch-cache'
+    for case in ('pass', 'fail'):
+        completed = subprocess.run([sys.executable, '-B', 'checks/check-index.py', '--check', path.name, '--run'],
+                                   cwd=source, capture_output=True, text=True,
+                                   env={**env, 'SUNSTONE_CACHE': str(cache), 'PRODUCER_CASE': case,
+                                        'PRODUCER_DESTINATION': str(out)})
+        runs = list((cache / 'build').glob('check-run-*'))
+        if case == 'pass':
+            assert completed.returncode == 0 and not runs, completed
+        else:
+            (failed,) = runs
+            assert completed.returncode == 1 and str(failed) in completed.stderr, completed
+            assert (failed / 'producer/build/fixture.bin').is_file()
+            assert 'producer diagnostic' in (failed / 'producer.log').read_text()
     conflicts = ('existing-file', 'existing-directory', 'log-symlink')
     cases = (('pass', 0, []), ('fail', 17, []), ('timeout', 124, ['--timeout', '2']),
              ('full', 0, ['--keep-full-output']), *((case, 0, []) for case in conflicts))
