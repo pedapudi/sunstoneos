@@ -4,7 +4,8 @@
 #include <stdint.h>
 
 /* One NCHW image, UINT8 affine codes, valid 3x3 cross-correlation at stride 1.
- * Weights are OIHW. Bias is in units of input_scale * weight_scale. */
+ * One tile covers 3..16 pixels per input axis, 1..4 input and 1..8 output
+ * channels. Weights are OIHW. Bias is in units of input_scale * weight_scale. */
 struct npu_conv {
     uint32_t width, height, inputs, outputs;
     float input_scale, weight_scale, output_scale;
@@ -24,5 +25,13 @@ struct npu_conv_code {
  * biases and outputs are caller-owned, disjoint and sized to the dimensions. */
 int npu_conv_lower(const struct npu_conv *conv, struct npu_conv_code *code);
 int npu_conv_run(const struct npu_conv *conv, const uint8_t *input, uint8_t *output);
+
+/* Supply the tensor dimensions, scales and zero points in conv. Decode the
+ * unpatched descriptor and coefficient block into caller-owned scratch. On
+ * success conv borrows both arrays. The descriptor stores only the combined
+ * scale, so weight_scale becomes that multiplier and both tensor scales
+ * become one. Keep the original tensor metadata for serialization. */
+int npu_conv_decode(const uint32_t descriptor[48], const uint8_t *coeff, uint32_t coeff_bytes,
+                    struct npu_conv *conv, uint8_t weights[288], int32_t bias[8]);
 
 #endif

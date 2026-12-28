@@ -14,7 +14,7 @@ import harness
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = ('checks/affected.py', 'checks/check-index.py', 'checks/harness.py', 'tools/build_graph.py',
-                'tools/gate_images.py', 'tools/clean-generated.py')
+                'tools/gate_images.py', 'tools/check_output.py')
 
 
 def current_inputs():
@@ -23,6 +23,8 @@ def current_inputs():
     indexer = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(indexer)
     expected = {
+        'integration-gate.py': ('tools/check_output.py',),
+        'current-tcb-lines.py': ('include/sunstone_current_tcb.h',),
         'owner-static-memory.py': ('drivers/usb/host', 'apps/os/usb-can.c'),
         'ssh.py': ('apps/os/console.c', 'apps/os/volume.h', 'network/ssh/ssh_transport.c',
                    'drivers/storage/fat32_rw.c', 'checks/harness.py'),
@@ -47,7 +49,9 @@ def current_inputs():
         assert land.document_checks([path]) == {check}
         assert index[check]['pure_host'] and not index[check]['gate'], check
         assert check in indexer.select(index, [path]), (path, check)
-    index.update(indexer.generate(only=set(expected)))
+    # The source scan covers whole directories. Verify selection on a file within one.
+    scan = 'current-tcb-sources'
+    index.update(indexer.generate(only={*expected, scan + '.py'}))
     assert 'owner-static-memory.py' in indexer.select(index, ['drivers/usb/host/ecm.c'])
     assert 'ssh.py' not in indexer.select(index, ['apps/os/camera.c', 'apps/os/quiesce.h',
                                                  'checks/guest_run.py', 'checks/elf_segments.py'])
@@ -56,7 +60,9 @@ def current_inputs():
     for name in ('apps/esp-flash/cmake/application.cmake', 'apps/esp-flash/component.cmake'):
         assert linked.isdisjoint(indexer.select(index, [name])), name
     # A host console change cannot change exception instructions or the set of unsaved-FP images.
-    assert 'irq-general-regs.py' not in indexer.select(index, ['tools/usb0_console.py'])
+    console = indexer.select(index, ['tools/usb0_console.py'])
+    assert scan + '.py' in console and 'current-tcb-lines.py' not in console, console
+    assert 'irq-general-regs.py' not in console
     assert 'vendor-firmware-sources.py' not in indexer.select(index, ['README.md'])
     selections = {}
     for name, paths in expected.items():
@@ -211,8 +217,7 @@ def main():
     for name in ('affected.py', 'check-index.py', 'harness.py'):
         shutil.copyfile(ROOT / 'checks' / name, source / 'checks' / name)
     (source / 'tools').mkdir()
-    for name in ('build_graph.py', 'gate_images.py', 'clean-generated.py', 'land.py',
-                 'host_evidence.py', 'host_space.py', 'host_priority.py'):
+    for name in ('build_graph.py', 'gate_images.py', 'check_output.py', 'host_evidence.py', 'host_space.py'):
         shutil.copyfile(ROOT / 'tools' / name, source / 'tools' / name)
     env = {**harness.environment(), 'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_CONFIG_NOSYSTEM': '1'}
 
@@ -321,12 +326,15 @@ def main():
     # when a later checkout removes that dependency and declares no extra inputs.
     write('drivers/retired-input.c', 'original\n')
     write('checks/legacy-consumer.py', 'open("drivers/retired-input.c").read()\n')
-    consumer_base = commit('Historical native consumer')
+    write('checks/legacy-fixture.py', 'print("fixture")\n')
+    write('checks/check-index.py', "COMPLETE_INPUTS = {'legacy-fixture.py': ('drivers/retired-input.c',)}\n")
+    consumer_base = commit('Historical native consumer and fixture declaration')
     write('drivers/retired-input.c', 'changed\n')
     consumer_head = commit('Change a historical native input')
     write('checks/legacy-consumer.py', 'CHECK_INPUTS = ()\nprint("no current input")\n')
+    shutil.copyfile(ROOT / 'checks/check-index.py', source / 'checks/check-index.py')
     consumer = select(consumer_base + '..' + consumer_head)
-    assert 'legacy-consumer.py' in {check['check'] for check in consumer['checks']}
+    assert {'legacy-consumer.py', 'legacy-fixture.py'} <= {check['check'] for check in consumer['checks']}
     # A check whose gate runs build an image covers each CMake file the configure step reads, through include() and
     # add_subdirectory(), under any option. A check that names only a fixture does not.
     write('CMakeLists.txt', 'include(cmake/one.cmake)\nif(OPTION)\n  add_subdirectory(apps/sub)\nendif()\n')

@@ -4,8 +4,12 @@
  * stride and cache fields below refer to target 0x1000003b. */
 #include "conv.h"
 
+#include <float.h>
 #include <math.h>
 #include <string.h>
+
+_Static_assert(sizeof(float) == 4 && FLT_RADIX == 2 && FLT_MANT_DIG == 24 && FLT_MAX_EXP == 128,
+               "NN multipliers use binary32");
 
 enum { CORES = 8, KERNEL = 3, TAPS = KERNEL * KERNEL, MAX_INPUTS = 4,
        MAX_CODES = 2 + TAPS * MAX_INPUTS, BLOCK = 64 };
@@ -15,15 +19,20 @@ enum { CORES = 8, KERNEL = 3, TAPS = KERNEL * KERNEL, MAX_INPUTS = 4,
  * Two final pairs of three-bit prefixes drain the decoder. */
 _Static_assert(MAX_CODES * 13 + 12 <= BLOCK * 8, "one coefficient block per core");
 
+static int valid_tensors(const struct npu_conv *c)
+{
+    return c && c->inputs && c->inputs <= MAX_INPUTS && c->outputs && c->outputs <= CORES &&
+           c->width >= KERNEL && c->width <= 16 && c->height >= KERNEL && c->height <= 16 &&
+           isfinite(c->input_scale) && c->input_scale > 0 &&
+           isfinite(c->output_scale) && c->output_scale > 0;
+}
+
 static uint32_t multiplier(const struct npu_conv *c)
 {
-    if (!c || !c->weights || !c->bias || !c->inputs || c->inputs > MAX_INPUTS ||
-        !c->outputs || c->outputs > CORES || c->width < KERNEL || c->height < KERNEL ||
-        c->width > 16 || c->height > 16 || !(c->input_scale > 0) ||
-        !(c->weight_scale > 0) || !(c->output_scale > 0)) return 0;
+    if (!valid_tensors(c) || !c->weights || !c->bias) return 0;
     /* The descriptor carries a seven-bit exponent and no sign bit. */
     float scale = (c->input_scale * c->weight_scale) / c->output_scale;
-    if (!isnormal(scale) || scale >= 2) return 0;
+    if (!isnormal(scale) || scale <= 0 || scale >= 2) return 0;
     uint32_t bits;
     memcpy(&bits, &scale, sizeof bits);
     return bits;
@@ -75,6 +84,11 @@ static void put_bits(uint8_t *data, unsigned *offset, unsigned value, unsigned c
 
 struct code { unsigned prefix, extra, value, bits; };
 
+static unsigned payload_bits(unsigned length)
+{
+    return length == 7 ? 8 : length ? length : 1;
+}
+
 static struct code encode(struct symbol s, unsigned index)
 {
     /* The two shortest codes carry bit zero in the prefix. Symbol 5
@@ -83,8 +97,7 @@ static struct code encode(struct symbol s, unsigned index)
     unsigned split = index < 2 || index == 5;
     unsigned head = prefix[index] | (index < 2 ? (s.value & 1) << 2 : 0);
     unsigned ext = index == 5 ? 1 | ((s.value & 1) << 1) : index == 6 ? 2 : 0;
-    unsigned bits = s.length == 7 ? 8 : s.length ? s.length : 1;
-    return (struct code){head, ext, s.value >> split, bits - split};
+    return (struct code){head, ext, s.value >> split, payload_bits(s.length) - split};
 }
 
 static unsigned stream(const struct npu_conv *c, unsigned o, const unsigned index[8], uint8_t *out)
@@ -127,12 +140,12 @@ static void coefficients(const struct npu_conv *c, const int32_t bias[CORES], ui
     out[4] = 1;
     out[5] = 2;
 
-    /* Assign the most frequent lengths to the short prefixes. Give the
-     * reserved length 8 one vote so it precedes unused lengths. */
+    /* Assign common lengths to the short prefixes. Rank the reserved
+     * length 8 between unused lengths and lengths that occur once. */
     unsigned count[9] = {[8] = 1}, order[9], index[8] = {0};
     unsigned n = 2 + c->inputs * TAPS;
     for (unsigned o = 0; o < c->outputs; o++)
-        for (unsigned i = 0; i < n + (n & 1); i++) count[symbol(c, o, i).length]++;
+        for (unsigned i = 0; i < n + (n & 1); i++) count[symbol(c, o, i).length] += 2;
     for (unsigned i = 0; i < 9; i++) order[i] = i;
     for (unsigned i = 0; i < 8; i++) {
         unsigned best = i;
@@ -142,10 +155,6 @@ static void coefficients(const struct npu_conv *c, const int32_t bias[CORES], ui
         order[best] = order[i];
         order[i] = v;
     }
-    /* A dense histogram needs all eight slots for actual lengths. */
-    if (order[8] < 8 && count[order[8]])
-        for (unsigned i = 0; i < 8; i++)
-            if (order[i] == 8) order[i] = order[8];
     for (unsigned i = 0; i < 8; i++) {
         if (order[i] < 8) index[order[i]] = i;
         out[20 + i / 2] |= order[i] << (4 * (i & 1));
@@ -191,7 +200,8 @@ int npu_conv_lower(const struct npu_conv *c, struct npu_conv_code *code)
     d[16] = (x * y << 16) | x;
     d[17] = ((scale >> 7) << 24) | u;
     d[18] = 1u << 28;
-    /* Disabled rings. Bits 26 and 27 flag complete input and output cache lines. */
+    /* Disabled rings. In the UINT8 fixtures, bits 26 and 27 track complete
+     * cache lines in the input and output tensors respectively. */
     const uint32_t disabled = (1u << 26) - 1;
     d[19] = disabled | ((in % 64 == 0) << 26) | ((out % 64 == 0) << 27);
     d[21] = disabled;
@@ -239,5 +249,88 @@ int npu_conv_run(const struct npu_conv *c, const uint8_t *input, uint8_t *output
             }
         }
     }
+    return 1;
+}
+
+static uint32_t read_word(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static unsigned get_bits(const uint8_t *p, unsigned *offset, unsigned count)
+{
+    unsigned value = 0;
+    for (unsigned i = 0; i < count; i++, (*offset)++)
+        value |= ((p[*offset / 8] >> (*offset % 8)) & 1u) << i;
+    return value;
+}
+
+/* The number of pairs comes from the input depth. Even a malformed stream
+ * can consume at most MAX_CODES * 13 + 12 bits in its 64-byte block. */
+static int decode_stream(const uint8_t *coeff, unsigned o, unsigned taps, uint8_t data[MAX_CODES])
+{
+    const uint8_t *p = coeff + (o + 1) * BLOCK;
+    uint32_t map = read_word(coeff + 20);
+    unsigned n = 2 + taps + (taps & 1), at = 0;
+    unsigned prefix[MAX_CODES + 4];
+    for (unsigned i = 0; i < n + 4; i += 2) {
+        for (unsigned j = i; j < i + 2; j++) prefix[j] = get_bits(p, &at, 3);
+        if (i >= 2 && i <= n)
+            for (unsigned j = i - 2; j < i; j++)
+                if (prefix[j] == 2) prefix[j] |= get_bits(p, &at, 2) << 3;
+        if (i < 4) continue;
+        for (unsigned j = i - 4; j < i - 2; j++) {
+            static const unsigned base[8] = {0, 1, 7, 3, 0, 1, 4, 2};
+            unsigned h = prefix[j], index = base[h & 7];
+            if ((h & 7) == 2 && (h >> 3)) index = (h & 8) ? 5 : 6;
+            unsigned length = (map >> (4 * index)) & 15;
+            if (length > 7) return 0;
+            unsigned split = index < 2 || index == 5;
+            unsigned v = get_bits(p, &at, payload_bits(length) - split);
+            if (split) v = (v << 1) | (h >> (index == 5 ? 4 : 2));
+            if (length && length < 7) {
+                int mag = (1 << (length - 1)) | (v >> 1);
+                data[j] = (uint8_t)((v & 1) ? -mag : mag);
+            } else data[j] = (uint8_t)v;
+        }
+    }
+    return at == read_word(coeff + 28 + 4 * o);
+}
+
+int npu_conv_decode(const uint32_t d[48], const uint8_t *coeff, uint32_t coeff_bytes,
+                    struct npu_conv *c, uint8_t weights[288], int32_t bias[8])
+{
+    if (!valid_tensors(c) || !d || !coeff || !weights || !bias ||
+        coeff_bytes != (c->outputs + 2) * BLOCK) return 0;
+    struct npu_conv result = *c;
+    result.weights = weights;
+    result.bias = bias;
+    result.weight_zero = (uint8_t)d[22];
+    result.input_scale = result.output_scale = 1;
+    uint32_t scale = (d[15] & (3u << 28)) | ((d[2] >> 27) << 23) |
+                     (((d[22] >> 18) & 255) << 15) | ((d[17] >> 24) << 7) |
+                     (((d[15] >> 22) & 63) << 1) | ((d[2] >> 26) & 1);
+    memcpy(&result.weight_scale, &scale, sizeof scale);
+
+    unsigned taps = TAPS * c->inputs;
+    for (unsigned o = 0; o < c->outputs; o++) {
+        uint8_t data[MAX_CODES];
+        if (!decode_stream(coeff, o, taps, data)) return 0;
+        uint32_t stored = read_word(coeff + BLOCK * (c->outputs + 1) + 4 * o);
+        int64_t b = (int64_t)stored - ((int64_t)(stored >> 31) << 32);
+        for (unsigned k = 0; k < taps; k++) {
+            uint8_t weight = data[2 + k] + result.weight_zero;
+            weights[o * taps + k] = weight;
+            b -= (128 - c->input_zero) * (weight - result.weight_zero);
+        }
+        if (b < INT32_MIN || b > INT32_MAX) return 0;
+        bias[o] = (int32_t)b;
+    }
+    /* Match the complete descriptor and coefficient stream, including the
+     * tensor geometry, zero points, mode bits, run table and padding. */
+    struct npu_conv_code code;
+    if (!npu_conv_lower(&result, &code) || memcmp(code.descriptor, d, sizeof code.descriptor) ||
+        memcmp(code.coeff, coeff, coeff_bytes)) return 0;
+    *c = result;
     return 1;
 }
