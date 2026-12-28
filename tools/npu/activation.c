@@ -51,8 +51,8 @@ double activation_decay(double x)
 
 /* The index starts at 2 and wraps at the exponent sign bit. Tanh uses
  * odd symmetry so both halves store positive arguments. Sigmoid trades
- * one exponent bit for an extra fraction bit. Swish uses Q13 code units. */
-void activation_table(enum npu_op op, u32 table[ACT_WORDS])
+ * one exponent bit for an extra fraction bit. Swish indexes raw codes. */
+static void build_table(enum npu_op op, unsigned input_fl, unsigned output_fl, u32 table[ACT_WORDS])
 {
     /* Trailing parameters of the signed, sigmoid and odd profiles. */
     table[1024] = bits(op == NPU_TANH ? 0x1p-53f : op == NPU_SIGMOID ? 0x1p-23f : 0x1p-21f);
@@ -80,12 +80,113 @@ void activation_table(enum npu_op op, u32 table[ACT_WORDS])
         if (op == NPU_TANH) {
             double e = activation_decay(2 * x);
             table[i] = activation_pack((1 - e) / (1 + e));
+        } else if (op == NPU_SIGMOID) {
+            double e = activation_decay(x);
+            table[i] = activation_pack(32768 * (neg ? e : 1) / (1 + e));
         } else {
-            double e = activation_decay(op == NPU_SWISH ? x / 8192 : x);
-            double sigmoid = (neg ? e : 1) / (1 + e);
-            table[i] = activation_pack(sigmoid * (op == NPU_SIGMOID ? 32768 : neg ? -x : x));
+            /* Like fused SiLU, round the exponential to binary32 and
+             * flush tiny results before packing the fraction. */
+            x /= 1u << input_fl;
+            double e = (float)activation_decay(x);
+            float y = (1u << output_fl) * x * (neg ? e : 1) / (1 + e);
+            table[i] = (u32)neg << 20 | (y < 0x1p-14f ? 0 : activation_pack(y));
         }
     }
+    if (op == NPU_SWISH) {
+        /* The central segment joins the two knots at +/- 2^-15. */
+        float span = activation_unpack(table[256]) - activation_unpack(table[768]);
+        table[1026] = bits(span * 0x1p14f) >> 8;
+    }
+}
+
+void activation_table(enum npu_op op, u32 table[ACT_WORDS])
+{
+    build_table(op, 13, 13, table);
+}
+
+/* The transpose and unary pass exchange whole, disjoint SRAM planes.
+ * Bypass the image cache and let the loader patch both ring ends. */
+static int unary(u32 rows, u32 cols, u32 d[48])
+{
+    if (!sp_descriptor(SP_MUL, rows, cols, d, NULL)) return 0;
+    u32 plane = 2 * rows * cols;
+    if (plane % 256 || plane > (512 - 96) * 1024 / 2) return 0;
+    d[2] = 31u << 27; /* Unit input scale, exponent 127. */
+    d[8] &= ~1u;
+    d[13] = d[14] = 0;
+    d[18] |= plane / 64;
+    d[19] = d[21] = 0;
+    d[20] = 3u << 27 | plane / 64;
+    d[31] |= 15u << 11;
+    d[32] = d[33] = d[36] = 0;
+    d[35] = 0x07ffffff;
+    return 1;
+}
+
+int activation_swish_lower(u32 rows, u32 cols, unsigned input_fl, unsigned output_fl,
+                           u32 d[48], u32 table[ACT_WORDS])
+{
+    if (!table || input_fl > 15 || output_fl > 15 || !unary(rows, cols, d)) return 0;
+    d[23] = 2; /* Signed lookup. */
+    d[29] = 0x7f800000;
+    d[30] = 0xff800000;
+    build_table(NPU_SWISH, input_fl, output_fl, table);
+    return 1;
+}
+
+int activation_half_lower(u32 rows, u32 cols, u32 slot, u32 d[48], u32 p[18])
+{
+    enum { IO, PRODUCT, SCALE = 3, OFFSET, ADD = 1, CLAMP = 2, DELAY = 3 };
+    if (!p || slot > 255 || !unary(rows, cols, d)) return 0;
+    d[20] |= 1u << 29;
+    d[27] |= slot << 4;
+    d[29] = bits(INT16_MAX);
+    d[30] = bits(INT16_MIN);
+    p[0] = 0x08010e5b;
+    p[1] = slot;
+    sp_pair(p + 2, 1u << 16, 0); /* One loop cycle. */
+    sp_pair(p + 6, DELAY | DELAY << 8, 0);
+    sp_pair(p + 10, 1u << 10, 0);
+    sp_pair(p + 14, sp_unit(CLAMP, PRODUCT, SCALE, IO) << 16 | sp_unit(ADD, IO, OFFSET, PRODUCT), 0);
+    return 1;
+}
+
+int activation_residual_lower(u32 rows, u32 cols, int input_fl, int linear2_fl,
+                              int sum_fl, u32 cache_base, int store_sram, u32 d[48])
+{
+    /* A half-scale projection has one extra fractional bit. Both
+     * exponent fields stay in the 96..127 bin for these right shifts. */
+    int64_t a = (int64_t)input_fl - sum_fl, b = (int64_t)linear2_fl + 1 - sum_fl;
+    if (a < 0 || a > 31 || b < 0 || b > 31 ||
+        !sp_descriptor(SP_MUL, rows, cols, d, NULL)) return 0;
+    u32 plane = 2 * rows * cols, cache = d[14] - d[13];
+    if (plane % 256 || cache_base % 256 || cache_base < 96 * 1024 + plane ||
+        cache_base > 512 * 1024 - cache ||
+        (store_sram && plane > 512 * 1024 - cache_base - cache)) return 0;
+    d[2] = (31u - (u32)a) << 27;
+    d[13] = cache_base;
+    d[14] = cache_base + cache;
+    if (store_sram) {
+        d[18] |= plane / 64;
+        d[19] = 1u << 26;
+    }
+    d[20] = 1u << 27; /* Pointwise addition. */
+    d[23] = (127u - (u32)b) << 25;
+    d[29] = bits((float)INT16_MAX / (1u << a));
+    d[30] = bits((float)INT16_MIN / (1u << a));
+    d[31] |= 8u << 11;
+    d[33] = plane / 32;
+    d[35] = 17u << 26;
+    d[40] = bits(-0.0f);
+    return 1;
+}
+
+int16_t activation_residual_evaluate(int input_fl, int linear2_fl, int sum_fl,
+                                     int16_t input, int16_t linear2)
+{
+    u32 a = (u32)input_fl - (u32)sum_fl, b = (u32)linear2_fl + 1 - (u32)sum_fl;
+    if (a > 31 || b > 31) return 0;
+    return npu_output_code((float)input / (1u << a) + (float)linear2 / (1u << b));
 }
 
 int activation_evaluate(enum npu_op op, const u32 table[ACT_WORDS], uint16_t input, int16_t *out)
