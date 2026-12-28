@@ -142,6 +142,19 @@ static uint16_t code(const uint8_t *p)
     return value;
 }
 
+/* The temporal and context projections add the second input (binary16)
+ * and store the quantized result as the first output. */
+static int add_residual(const struct run *r, const int16_t *data, int point_fl, int output_fl)
+{
+    const uint8_t *residual = r->input + r->x[0].logical_bytes;
+    for (unsigned i = 0; i < r->y[0].logical_bytes / 2; ++i) {
+        int16_t result;
+        if (!sp_residual_evaluate(point_fl, output_fl, data[i], code(residual + 2 * i), &result)) return 0;
+        memcpy(r->output + 2 * i, &result, 2);
+    }
+    return 1;
+}
+
 /* Rebuild the two kernel streams before trusting any descriptor, scratch
  * span, or tensor shape. The two middle transposes cancel in the emulator. */
 static int temporal(const struct run *r)
@@ -175,13 +188,62 @@ static int temporal(const struct run *r)
     int16_t *low = w->temporal.low, *high = w->temporal.high;
     if (!npu_transpose_run(nn, r->input, low) || !npu_depthwise_run(&t.depth, table, low, high) ||
         !npu_linear_run(&l, high, low) || !npu_transpose_run(nn + 8 * 48, low, high)) return 0;
-    const uint8_t *residual = r->input + r->x[0].logical_bytes;
-    for (unsigned i = 0; i < N * C; ++i) {
-        int16_t result;
-        if (!sp_residual_evaluate(point, t.output_fl, high[i], code(residual + 2 * i), &result)) return 0;
-        memcpy(r->output + 2 * i, &result, 2);
-    }
-    return 1;
+    return add_residual(r, high, point, t.output_fl);
+}
+
+/* The first projection produces one channel per input of the second.
+ * Pack their biases and gains consecutively. Encoded gains already
+ * include both tensor scales. */
+static int fused_linear(struct npu_workspace *w, struct npu_linear *l, unsigned second,
+                        const uint8_t *descriptor, struct nbg_span coeff)
+{
+    uint32_t d[48];
+    memcpy(d, descriptor, sizeof d);
+    l->input_scale = l->output_scale = 1;
+    unsigned offset = second ? l->inputs : 0;
+    return npu_linear_decode(d, coeff.data, coeff.bytes, l, w->ffn.weights[second],
+                             w->ffn.bias + offset, w->ffn.scales + offset);
+}
+
+static int context(const struct run *r)
+{
+    enum { N = NPU_LINEAR_DFP_ROWS, C = 176, H = 2 * C };
+    struct npu_workspace *w = r->work;
+    struct npu_context c = {
+        .input_fl=r->x[0].fixed_position,.output_fl=r->y[1].fixed_position,.affine=w->ffn.affine,
+        .project={.rows=N,.inputs=C,.outputs=C},.gate={.rows=N,.inputs=C,.outputs=H}
+    };
+    struct nbg_span desc, params, project, gate;
+    uint32_t d[48];
+    if (!nbg_model_section(&r->model, NBG_NN, &desc) || desc.bytes != 34 * sizeof d ||
+        !nbg_model_section(&r->model, NBG_DYNA_IO, &params) || params.bytes != 2 * C * sizeof(float) ||
+        !nbg_model_table(&r->model, NBG_COEFF_TABLE, 0, &project) ||
+        !nbg_model_table(&r->model, NBG_COEFF_TABLE, 2, &gate)) return 0;
+    memcpy(w->ffn.affine, params.data, params.bytes);
+    memcpy(d, desc.data + 19 * sizeof d, sizeof d);
+    int point;
+    if (!sp_residual_fractions(d, &point, &c.residual_fl) || point < 0) return 0;
+    c.project_fl = point;
+    memcpy(d, desc.data + 28 * sizeof d, sizeof d);
+    c.norm_fl = 1 + (d[23] >> 25);
+    memcpy(d, desc.data + 33 * sizeof d, sizeof d);
+    c.gate_fl = npu_glu_projection_fl(d);
+    if (!fused_linear(w, &c.project, 0, desc.data + 17 * sizeof d, project) ||
+        !fused_linear(w, &c.gate, 1, desc.data + 31 * sizeof d, gate) ||
+        !matches(r, npu_context(r->canonical, &c))) return 0;
+
+    const uint32_t *nn = words(r, NBG_NN), *variance = words(r, NBG_COEFF) + project.bytes / 4;
+    int16_t *low = w->ffn.low, *high = w->ffn.high;
+    /* The 704-channel scratch plane holds both layouts of the paired gate. */
+    int16_t *paired = high + N * H;
+    return npu_transpose_run(nn, r->input, low) && npu_transpose_run(nn + 16 * 48, low, high) &&
+           npu_linear_run(&c.project, high, low) && npu_transpose_run(nn + 18 * 48, low, high) &&
+           add_residual(r, high, point, c.residual_fl) &&
+           npu_layernorm_evaluate(N, C, variance, c.affine, c.affine + C, r->output, high,
+                                   c.residual_fl, c.norm_fl) &&
+           npu_transpose_run(nn + 30 * 48, high, low) && npu_linear_run(&c.gate, low, high) &&
+           npu_transpose_run(nn + 32 * 48, high, paired) &&
+           npu_glu_projection_run(N, H, c.gate_fl, c.output_fl, paired, r->output + r->y[0].logical_bytes);
 }
 
 static int feedforward(const struct run *r)
@@ -190,9 +252,7 @@ static int feedforward(const struct run *r)
     struct npu_workspace *w = r->work;
     struct npu_feedforward f = {
         .input_fl=r->x[0].fixed_position,.output_fl=r->y[0].fixed_position,.affine=w->ffn.affine,
-        /* The encoded multipliers already include both tensor scales. */
-        .up={.rows=N,.inputs=C,.outputs=H,.input_scale=1,.output_scale=1},
-        .down={.rows=N,.inputs=H,.outputs=C,.input_scale=1,.output_scale=1}
+        .up={.rows=N,.inputs=C,.outputs=H},.down={.rows=N,.inputs=H,.outputs=C}
     };
     struct nbg_span desc, params, up, swish, down;
     uint32_t d[48];
@@ -211,12 +271,8 @@ static int feedforward(const struct run *r)
     f.residual_fl = f.input_fl - (31 - (int)(d[2] >> 27));
     f.linear2_fl = f.residual_fl + (127 - (int)(d[23] >> 25)) - 1;
     if (!activation_swish_fractions(swish.data, &f.linear1_fl, &f.swish_fl)) return 0;
-    memcpy(d, desc.data + 11 * sizeof d, sizeof d);
-    if (!npu_linear_decode(d, up.data, up.bytes, &f.up, w->ffn.weights[0], w->ffn.bias, w->ffn.scales))
-        return 0;
-    memcpy(d, desc.data + 15 * sizeof d, sizeof d);
-    if (!npu_linear_decode(d, down.data, down.bytes, &f.down, w->ffn.weights[1],
-                           w->ffn.bias + H, w->ffn.scales + H) ||
+    if (!fused_linear(w, &f.up, 0, desc.data + 11 * sizeof d, up) ||
+        !fused_linear(w, &f.down, 1, desc.data + 15 * sizeof d, down) ||
         !matches(r, npu_feedforward(r->canonical, &f))) return 0;
 
     const uint32_t *nn = words(r, NBG_NN), *variance = words(r, NBG_COEFF);
@@ -303,7 +359,7 @@ int npu_emulate(struct npu_workspace *work, const void *graph, size_t bytes, con
         return matches(&r, npu_pad(r.canonical, cols, rows, channels)) &&
                npu_pad_evaluate(cols, rows, channels, input, output);
     }
-    if (r.x[0].dimensions == 3) return matmul(&r);
+    if (r.x[0].dimensions == 3) return op.kind == 8 ? context(&r) : matmul(&r);
     if (r.x[0].dimensions != 2) return 0;
     if (op.kind == 8) {
         if (h->input_count == 2) return temporal(&r);
