@@ -18,4 +18,17 @@ int npu_glu_lower(uint32_t rows, uint32_t cols, uint32_t fraction,
 int npu_glu_evaluate(uint32_t rows, uint32_t cols, uint32_t fraction,
                      const void *input, void *output);
 
+/* Projection rows hold A then B in one SRAM ring. Patch the second
+ * operand at the ring base and the first at base + cols bytes. Both
+ * share the same end. cols includes both halves and is a multiple
+ * of 16. The output is external, in whole 256-byte blocks.
+ * Fractional positions range from 0 through 15. */
+enum { NPU_GLU_PREFIX_WORDS = 38 };
+int npu_glu_projection(uint32_t rows, uint32_t cols, unsigned input_fl, unsigned output_fl,
+                       uint32_t slot, uint32_t descriptor[48], uint32_t prefix[NPU_GLU_PREFIX_WORDS]);
+/* Decode the input fraction before checking the rebuilt graph. */
+int npu_glu_projection_fl(const uint32_t descriptor[48]);
+int npu_glu_projection_run(uint32_t rows, uint32_t cols, unsigned input_fl, unsigned output_fl,
+                           const void *input, void *output);
+
 #endif
