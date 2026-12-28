@@ -7,7 +7,7 @@
 #include <string.h>
 
 enum {
-    CORES = 8, GROUP = 9, LINE = 64, ROWS = NPU_LINEAR_ROWS,
+    CORES = 8, GROUP = NPU_COEFF_GROUP, LINE = 64, ROWS = NPU_LINEAR_ROWS,
     /* Each kernel needs at most eight pad bytes. The stream begins
      * with the number of kernels assigned to the core, little endian. */
     STREAM = 2 + (NPU_LINEAR_WEIGHTS + (GROUP - 1) * NPU_LINEAR_FEATURES) / CORES,
@@ -68,20 +68,32 @@ static unsigned kernels_per_block(unsigned per_core)
 
 /* Each core handles consecutive outputs in a superblock. Within the core,
  * store the first nine taps of every kernel, then the next nine, and so on. */
-static void interleave(unsigned core, unsigned inputs, unsigned per_core,
-                       uint8_t stream[STREAM], const int8_t *src, int8_t *dst)
+struct kernel_stream {
+    unsigned core, inputs, per_core, kernels;
+    const int8_t *src;
+    int8_t *dst;
+    unsigned base, k, j;
+};
+
+static void interleave(void *context, uint8_t taps[GROUP])
 {
-    unsigned at = 2, kernels = kernels_per_block(per_core);
-    for (unsigned base = 0; base < per_core; base += kernels) {
-        unsigned count = per_core - base < kernels ? per_core - base : kernels;
-        unsigned first = base * CORES + core * count;
-        for (unsigned k = 0; k < inputs; k += GROUP) {
-            unsigned n = inputs - k < GROUP ? inputs - k : GROUP;
-            for (unsigned j = 0; j < count; j++, at += GROUP) {
-                unsigned pos = (first + j) * inputs + k;
-                if (src) memcpy(stream + at, src + pos, n);
-                else memcpy(dst + pos, stream + at, n);
-            }
+    struct kernel_stream *s = context;
+    unsigned remaining = s->per_core - s->base;
+    unsigned count = remaining < s->kernels ? remaining : s->kernels;
+    unsigned first = s->base * CORES + s->core * count;
+    unsigned pos = (first + s->j) * s->inputs + s->k;
+    unsigned n = s->inputs - s->k < GROUP ? s->inputs - s->k : GROUP;
+    if (s->src) {
+        memcpy(taps, s->src + pos, n);
+        memset(taps + n, 0, GROUP - n);
+    } else memcpy(s->dst + pos, taps, n);
+
+    if (++s->j == count) {
+        s->j = 0;
+        s->k += GROUP;
+        if (s->k >= s->inputs) {
+            s->k = 0;
+            s->base += count;
         }
     }
 }
@@ -121,12 +133,11 @@ int npu_linear_lower(const struct npu_linear *l, uint32_t d[48],
     npu_coeff_map(count, index, coeff);
 
     unsigned pos = LINE;
-    uint8_t data[STREAM];
-    memset(data, 0, stream);
-    data[0] = per_core;
+    uint8_t data[2] = {per_core, 0};
     for (unsigned core = 0; core < CORES; core++) {
-        interleave(core, inputs, per_core, data, l->weights, NULL);
-        unsigned bits = npu_coeff_encode(data, stream, index, 0, coeff + pos, capacity - pos);
+        struct kernel_stream s = {core, inputs, per_core, kernels_per_block(per_core), .src=l->weights};
+        const struct npu_coeff_groups groups = {interleave, &s};
+        unsigned bits = npu_coeff_encode(data, stream, index, &groups, coeff + pos, capacity - pos);
         unsigned size = aligned_bytes((bits + 7) / 8);
         if (!bits || size + params > capacity - pos) return 0;
         memcpy(coeff + 28 + 4 * core, &bits, 4);
@@ -214,15 +225,16 @@ int npu_linear_decode(const uint32_t d[48], const uint8_t *coeff, uint32_t bytes
     memcpy(&map, coeff + 20, 4);
     unsigned pos = LINE;
     for (unsigned core = 0; core < CORES; core++) {
-        uint8_t data[STREAM];
+        uint8_t data[2];
+        struct kernel_stream s = {core, inputs, per_core, kernels_per_block(per_core), .dst=weights};
+        const struct npu_coeff_groups groups = {interleave, &s};
         unsigned bits;
         memcpy(&bits, coeff + 28 + 4 * core, 4);
         if (bits > stream * 12 + 12) return 0;
         unsigned size = aligned_bytes((bits + 7) / 8);
         if (size > bytes - pos ||
-            !npu_coeff_decode(coeff + pos, bits, map, 0, data, stream) ||
+            !npu_coeff_decode(coeff + pos, bits, map, &groups, data, stream) ||
             data[0] != per_core || data[1]) return 0;
-        interleave(core, inputs, per_core, data, NULL, weights);
         pos += size;
     }
     if (bytes - pos != params) return 0;

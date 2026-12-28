@@ -134,8 +134,10 @@ static struct code encode(struct symbol s, unsigned index, int runs)
 }
 
 unsigned npu_coeff_encode(const uint8_t *data, unsigned n, const unsigned index[8],
-                          int runs, uint8_t *out, unsigned capacity)
+                          const struct npu_coeff_groups *groups, uint8_t *out, unsigned capacity)
 {
+    int runs = !groups;
+    uint8_t taps[NPU_COEFF_GROUP];
     /* Each cycle supplies the next pair of prefixes, extensions for the
      * previous pair, then payloads for the pair two cycles back. */
     struct code codes[6];
@@ -146,7 +148,13 @@ unsigned npu_coeff_encode(const uint8_t *data, unsigned n, const unsigned index[
         for (unsigned j = i; j < i + 2; j++) {
             struct code c = {.prefix = pad << 2};
             if (j < n + pad) {
-                struct symbol s = symbol(j < n ? data[j] : 0, j, n, runs);
+                uint8_t byte;
+                if (groups && j >= 2) {
+                    unsigned k = (j - 2) % NPU_COEFF_GROUP;
+                    if (!k) groups->transfer(groups->context, taps);
+                    byte = taps[k];
+                } else byte = j < n ? data[j] : 0;
+                struct symbol s = symbol(byte, j, n, runs);
                 c = encode(s, index[s.length], runs);
             }
             codes[j % 6] = c;
@@ -212,7 +220,7 @@ static void coefficients(const struct npu_conv *c, const int32_t bias[CORES],
     }
     npu_coeff_map(count, index, out);
     for (unsigned o = 0; o < c->outputs; o++) {
-        unsigned bits = npu_coeff_encode(data[o], n, index, 1, out + BLOCK * (o + 1), BLOCK);
+        unsigned bits = npu_coeff_encode(data[o], n, index, NULL, out + BLOCK * (o + 1), BLOCK);
         word(out + 28 + 4 * o, bits);
         uint8_t *p = out + BLOCK * (c->outputs + 1) + (c->channel_scale ? 8 : 4) * o;
         word(p, (uint32_t)bias[o]);
@@ -325,10 +333,12 @@ static unsigned get_bits(const uint8_t *p, unsigned *offset, unsigned bits, unsi
     return value;
 }
 
-int npu_coeff_decode(const uint8_t *p, unsigned bits, uint32_t map, int runs,
-                     uint8_t *data, unsigned n)
+int npu_coeff_decode(const uint8_t *p, unsigned bits, uint32_t map,
+                     const struct npu_coeff_groups *groups, uint8_t *data, unsigned n)
 {
     if (n & 1) return 0;
+    int runs = !groups;
+    uint8_t taps[NPU_COEFF_GROUP];
     unsigned prefix[6], at = 0;
     for (unsigned i = 0; i < n + 4; i += 2) {
         for (unsigned j = i; j < i + 2; j++) prefix[j % 6] = get_bits(p, &at, bits, 3);
@@ -345,10 +355,16 @@ int npu_coeff_decode(const uint8_t *p, unsigned bits, uint32_t map, int runs,
             unsigned split = index < 2 || index == 5;
             unsigned v = get_bits(p, &at, bits, payload_bits(length, runs) - split);
             if (split) v = (v << 1) | (h >> (index == 5 ? 4 : 2));
+            uint8_t byte;
             if (length && (!runs || length < 7)) {
                 int mag = (1 << (length - 1)) | (v >> 1);
-                data[j] = (uint8_t)((v & 1) ? -mag - !runs : mag);
-            } else data[j] = (uint8_t)(runs ? v : -v);
+                byte = (uint8_t)((v & 1) ? -mag - !runs : mag);
+            } else byte = (uint8_t)(runs ? v : -v);
+            if (groups && j >= 2) {
+                unsigned k = (j - 2) % NPU_COEFF_GROUP;
+                taps[k] = byte;
+                if (k + 1 == NPU_COEFF_GROUP) groups->transfer(groups->context, taps);
+            } else data[j] = byte;
         }
     }
     return at == bits;
@@ -377,7 +393,7 @@ int npu_conv_decode(const uint32_t d[48], const uint8_t *coeff, uint32_t coeff_b
         uint8_t data[MAX_CODES];
         unsigned bits = read_word(coeff + 28 + 4 * o);
         if (bits > BLOCK * 8 || !npu_coeff_decode(coeff + (o + 1) * BLOCK, bits,
-            read_word(coeff + 20), 1, data, 2 + taps + (taps & 1))) return 0;
+            read_word(coeff + 20), NULL, data, 2 + taps + (taps & 1))) return 0;
         const uint8_t *p = coeff + BLOCK * (c->outputs + 1) + (channel_scale ? 8 : 4) * o;
         uint32_t stored = read_word(p);
         if (channel_scale) {
