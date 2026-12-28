@@ -103,6 +103,17 @@ graph.write_bytes(nb)
 output = run('emulate', graph, data=bytes(x ^ 128 for x in samples))
 assert hashlib.sha256(output).hexdigest() == 'dcc52ce899cfb0b708d6816b15cf8a83db796e78559b2a2b74196fe3f9a4081e'
 
+# The two-stage fixture starts with the same image and weight pattern.
+# Use binary32 for the second stage's half-step ties.
+ws = np.float32(.75/255)
+second = np.rint((np.arange(36, dtype='f4') % 7 - 3) / 8 / ws) + 127
+params = weights[:18] + bias + second.clip(0, 255).astype('u1').tobytes() + struct.pack('<ii', 3941, -1970)
+nb = run('compile', 'subsample2', 8, 8, 1, 2, xs, 127, .5/255, 127, 1.375/255, 0,
+         4, 4, 2, 2, 1.375/255, 0, ws, 127, .576171875/255, 0, data=params)
+assert hashlib.sha256(nb).hexdigest() == '6110a0d5a6146cd31473c217060ec2ae875025f25a39fa993476c5912d6a8544'
+graph.write_bytes(nb)
+assert run('emulate', graph, data=samples[:64]) == bytes([0, 255, 57, 0, 35, 0, 0, 96])
+
 # The reciprocal shader saturates at zero and rounds a binary32 quotient.
 graph.write_bytes(run('compile', 'reciprocal', 1, 32, 10))
 x = (0, 1024, -1024, 2048, 16380, -16380, 8191, -8191)

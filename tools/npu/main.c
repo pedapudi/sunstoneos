@@ -41,6 +41,7 @@ static unsigned zero_point(const char *s, int i8)
 
 static size_t convolution(struct npu_buffer b, char **a, int branches, int i8)
 {
+    int chain = !strcmp(a[0], "subsample2");
     int stride = i8 ? 8 : 10;
     struct npu_conv c[2];
     uint8_t weights[2][288];
@@ -58,6 +59,7 @@ static size_t convolution(struct npu_buffer b, char **a, int branches, int i8)
                                  x, w, y, weights[i], bias[i], i8 ? scales[i] : NULL};
     }
     if (fgetc(stdin) != EOF || ferror(stdin)) return 0;
+    if (chain) return npu_subsample2(b, c);
     return branches == 1 ? npu_convolution(b, c) : npu_dual(b, c);
 }
 
@@ -208,7 +210,7 @@ static size_t compile(struct npu_buffer b, int n, char **a)
     }
     if (n == 9 && !strcmp(a[0], "conv-i8")) return convolution(b, a, 1, 1);
     if (n == 11 && !strcmp(a[0], "conv")) return convolution(b, a, 1, 0);
-    if (n == 21 && !strcmp(a[0], "dual-u8")) return convolution(b, a, 2, 0);
+    if (n == 21 && (!strcmp(a[0], "dual-u8") || !strcmp(a[0], "subsample2"))) return convolution(b, a, 2, 0);
     if (n == 17 && !strcmp(a[0], "dual-i8")) return convolution(b, a, 2, 1);
     if (n != 3 && n != 4 && !(n == 5 && !strcmp(a[0], "layernorm"))) return 0;
 
@@ -405,7 +407,7 @@ int main(int argc, char **argv)
               "npucc compile sigmoid|tanh|swish|add|sub|mul|mul-add|mul-add-rhs|add-mul-rhs ROWS COLS\n"
               "npucc compile conv W H IN OUT XS XZ WS WZ YS YZ < weights-and-bias\n"
               "npucc compile conv-i8 W H IN OUT XS XZ YS YZ < weights-bias-scales\n"
-              "npucc compile dual-u8 (W H IN OUT XS XZ WS WZ YS YZ) x2 < weights-bias-per-branch\n"
+              "npucc compile dual-u8|subsample2 (W H IN OUT XS XZ WS WZ YS YZ) x2 < weights-bias-per-branch\n"
               "npucc compile dual-i8 (W H IN OUT XS XZ YS YZ) x2 < weights-bias-scales-per-branch\n"
               "npucc inspect graph.nb|models.region\nnpucc emulate graph.nb < inputs > outputs\n", stderr);
         return 2;
