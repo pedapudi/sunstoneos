@@ -19,7 +19,11 @@ struct npu_graph_receipt {
     /* Over the whole output: the number of differing bytes and the largest difference of 16-bit signed elements.
      * For a fault: the service's progress marks and the reply wait window in milliseconds. */
     uint32_t differing_bytes[NPU_GRAPHS_MAX], max_error[NPU_GRAPHS_MAX];
-    uint8_t padding[NPU_GRAPHS_BYTES - 16 * 8 - NPU_GRAPHS_MAX * 64 - 2 * 4 * NPU_GRAPHS_MAX];
+    union {
+        uint8_t padding[NPU_GRAPHS_BYTES - 16 * 8 - NPU_GRAPHS_MAX * 64 - 2 * 4 * NPU_GRAPHS_MAX];
+        /* Compile images put the shared buffer capacity in reserved[6]. */
+        struct { uint64_t ticks, bytes; } compile[NPU_GRAPHS_MAX];
+    };
 };
 _Static_assert(sizeof(struct npu_graph_record) == 64, "graph record");
 _Static_assert(sizeof(struct npu_graph_receipt) == NPU_GRAPHS_BYTES, "graph receipt");

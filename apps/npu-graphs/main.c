@@ -765,7 +765,7 @@ void npu_graphs_main(void)
             /* A graph that no list of the OS image names: hand its bytes to the OS, which admits them and gives the index. */
             const struct npu_graph_runtime *g = &npu_graph_runtime[i - npu_graph_count];
 #ifdef NPU_GRAPHS_COMPILE
-            const void *graph = compile_checked(g);
+            const void *graph = compile_checked(g, &receipt, i);
             if (!graph) { r->status = NPU_GRAPH_FAILED; failed = 1; continue; }
 #else
             const void *graph = g->model;
