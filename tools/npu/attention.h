@@ -11,6 +11,6 @@ struct npu_attention {
     int q, k, position, v, context, previous_sum;
     int maximum, sum, output;
     int content, relative, combined, mask, diff, weight, weighted;
-    int delta, prior_delta, gain;
+    int delta, prior_delta, gain, numerator, history;
 };
 #endif
