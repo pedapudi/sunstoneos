@@ -7,6 +7,8 @@ from pathlib import Path
 import struct
 import subprocess
 
+import numpy as np
+
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = ('tools/npu', 'tools/npu-fixtures.json', 'apps/os/npu-graph-index.c', 'apps/os/npu-graph-index.h',
                 'drivers/npu/nbg_model.c', 'drivers/npu/nbg_checksum.c', 'drivers/npu/nbg_relocation.c',
@@ -33,22 +35,45 @@ def run(*command, data=b'', reject=False):
 
 fixtures = json.loads((ROOT / 'tools/npu-fixtures.json').read_text())
 for case in fixtures['graphs']:
-    name = case['name']
-    if case['kind'] == 'chain':
-        op = (case.get('first', 'Mul') + '-' + case.get('second', 'Add')).lower()
-        if case.get('swap'):
-            op += '-rhs'
-    elif case.get('op') in ('Add', 'Sub', 'Mul', 'Relu', 'Sigmoid', 'Tanh', 'Swish') and case['kind'] in ('un', 'bin'):
-        op = case['op'].lower()
-    else:
-        continue
+    name, kind = case['name'], case['kind']
     folder = args.graphs / name
-    fraction = [13 if name == 'relu' else 12] if op == 'relu' else []
-    nb = run('compile', op, case['rows'], case['width'], *fraction)
+    params = b''
+    if kind == 'mm':
+        command = ['matmul', case['batch'], case['rows'], case['inner'], case['cols'], 13, 12, 10]
+    elif kind == 'gather':
+        # Gather, Pad and Resize use the defaults in tools/npu-shader-variants.py.
+        command = [kind, 32, 64, 4]
+        params = struct.pack('<4i', 3, 1, 7, 5)
+    elif kind in ('pad', 'resize'):
+        command = [kind, 8, 8, 4]
+    else:
+        if kind == 'chain':
+            op = (case.get('first', 'Mul') + '-' + case.get('second', 'Add')).lower()
+            if case.get('swap'):
+                op += '-rhs'
+        else:
+            op = case.get('op', kind).lower()
+            op = {'sm': 'softmax', 'ln': 'layernorm'}.get(op, op)
+        command = [op, case['rows'], case['width']]
+        if op in ('relu', 'glu'):
+            command.append(13 if name in ('relu', 'glu') else 12)
+        if kind == 'ln':
+            # Replay tools/npu-graph-variants.py. The compiler takes beta before gamma.
+            rng = np.random.default_rng(7)
+            rng.standard_normal(case.get('skip', 0))
+            gamma = 1 + 0.1 * rng.standard_normal(case['width'])
+            beta = 0.1 * rng.standard_normal(case['width'])
+            params = np.concatenate((beta, gamma)).astype('<f4').tobytes()
+    nb = run('compile', *command, data=params)
     assert nb == (folder / 'export_nbg_unify/network_binary.nb').read_bytes(), name
     graph.write_bytes(nb)
     inputs = b''.join(p.read_bytes() for p in sorted(folder.glob('input*.bin')))
     assert run('emulate', graph, data=inputs) == (folder / 'reference0.bin').read_bytes(), name
+    if name == 'sm64':
+        # Reduction order changes the rounding of the second probability.
+        row = [-17/65536, -15/65536] + [0]*30 + [-9.015625]*12 + [-16]*20
+        result = run('emulate', graph, data=struct.pack('<64e', *row)*16)
+        assert struct.unpack('<1024H', result)[1::64] == (0x2800,)*16
 
 # A generated UINT8 convolution and tensor. Check both against published hashes
 # without requiring a private session directory or a compiler container.
