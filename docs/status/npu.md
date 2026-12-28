@@ -158,8 +158,8 @@ A joined job exposes only one fence and cannot switch at this boundary.
 5. **Speech recognition parity and live peripherals.** Investigate the operations
    behind the five [transcript differences](mimus.md#transcript-differences),
    qualify paced NPU replay and live microphone/headset concurrency when
-   accessories are attached, and retain the external host compiler until
-   hardware and performance tuning complete ([compiler record](../npu-compiler.md)).
+   accessories are attached, and compare native compilation against the
+   pinned tools before migrating a workload ([compiler record](../npu-compiler.md)).
 6. **Concurrent memory-bandwidth contention.** Measure speech recognition
    latency under concurrent GPU and CPU memory traffic. The combined benchmark
    loses 54% of its `relu` job rate when five CPU workers stream 6.5 GB/s. In

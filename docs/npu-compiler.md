@@ -1,6 +1,8 @@
 # Host NPU compiler and numerical fixtures
 
-The neural processing unit (NPU) runs graphs compiled offline on an x86-64 Linux host.
+The [source-built toolkit](../tools/npu/README.md) emits single-operation graphs
+for the neural processing unit (NPU) from memory on a host or on the board.
+Full models still use the pinned offline compiler on x86-64 Linux.
 The board runs the [native loader and driver](status/npu.md) under FreeRTOS.
 The loader [decodes](nbg-model.md), [checks](nbg-checksum.md) and
 [assembles](nbg-assembly.md) each graph.
@@ -75,4 +77,4 @@ For `dual-i8`, the container header records one scale and zero point per input a
 - **Output conformance.** [npu-conformance.md](npu-conformance.md) runs multi-vector simulator checks against independent references for `conv8`, `dual-u8`, `dual-i8` and the mimus linear layer.
 - **Container format and native loading.** [nbg-directory.md](nbg-directory.md) documents the `0x20000` wire layout, and [nbg-conv-loader.md](nbg-conv-loader.md) records the SDK's preparation buffers for `conv8`. The Python inspector (`tools/inspect-nbg.py`) remains limited to `0x1001e` and refuses `0x20000`.
 - **Linear-layer precision study.** [npu-mimus-linear.md](npu-mimus-linear.md) evaluates INT16 and base-16 digit linear layers compiled in the same image.
-- **Open toolkit item.** Replacing the external compiler with a native NPU toolchain is deferred until hardware qualification and performance tuning complete ([issue 12](https://github.com/pedapudi/sunstoneos/issues/9)).
+- **Source-built compiler.** The [native toolkit](../tools/npu/README.md) compiles and emulates individual operations. [Issue 12](https://github.com/pedapudi/sunstoneos/issues/12) tracks model coverage, hardware checks and retirement of the external tools.

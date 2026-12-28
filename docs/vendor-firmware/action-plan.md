@@ -466,9 +466,9 @@ host by the vendor's ACUITY 6.30.22 container ([NPU compiler](../npu-compiler.md
   (`VIP9000NANODI_PLUS`, product `0x1000003b`, eight neural cores, 512 KiB
   SRAM) is not established. An open compiler would need SRAM tiling, weight
   layouts, quantization, and transpose generation verified against the vendor
-  compiler. Feasibility is medium to low, so `AGENTS.md` defers it under
-  [issue 12](https://github.com/pedapudi/sunstoneos/issues/12) while the host
-  container remains adequate.
+  compiler. The [source-built toolkit](../../tools/npu/README.md) is active under
+  [issue 12](https://github.com/pedapudi/sunstoneos/issues/12). The pinned container
+  remains a comparison tool and supplies the full model compiler.
 
 ### GPU firmware
 

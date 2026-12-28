@@ -80,9 +80,9 @@ without changing the model or sacrificing accuracy.
 ## Keep the system minimal and continue autonomously
 
 Prefer existing services, fixed configuration and adequate open-source
-components. Track [dependencies](sources.md). Defer replacing opaque tools
-and building a native NPU development toolkit until hardware functionality and
-performance warrant it. Follow the [working rules](../AGENTS.md) for design,
+components. Track [dependencies](sources.md). The v0.1 evidence supports developing the [native NPU toolkit](../tools/npu/README.md)
+alongside hardware work. Retain the reference tools until replacement criteria in
+[issue 12](https://github.com/pedapudi/sunstoneos/issues/12) are met. Follow the [working rules](../AGENTS.md) for design,
 review, validation, publication and evidence.
 
 Local commits, issue updates and integration into `main` are authorized. The
