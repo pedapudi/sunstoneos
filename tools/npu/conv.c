@@ -370,7 +370,7 @@ int npu_coeff_decode(const uint8_t *p, unsigned bits, uint32_t map,
     return at == bits;
 }
 
-int npu_conv_decode(const uint32_t d[48], const uint8_t *coeff, uint32_t coeff_bytes,
+int npu_conv_unpack(const uint32_t d[48], const uint8_t *coeff, uint32_t coeff_bytes,
                     struct npu_conv *c, uint8_t weights[288], int32_t bias[8],
                     float channel_scale[8])
 {
@@ -409,6 +409,17 @@ int npu_conv_decode(const uint32_t d[48], const uint8_t *coeff, uint32_t coeff_b
         if (b < INT32_MIN || b > INT32_MAX) return 0;
         bias[o] = (int32_t)b;
     }
+    *c = result;
+    return 1;
+}
+
+int npu_conv_decode(const uint32_t d[48], const uint8_t *coeff, uint32_t coeff_bytes,
+                    struct npu_conv *c, uint8_t weights[288], int32_t bias[8],
+                    float channel_scale[8])
+{
+    if (!c) return 0;
+    struct npu_conv result = *c;
+    if (!npu_conv_unpack(d, coeff, coeff_bytes, &result, weights, bias, channel_scale)) return 0;
     /* Match the complete descriptor and coefficient stream, including the
      * tensor geometry, zero points, mode bits, run table and padding. */
     struct npu_conv_code code;

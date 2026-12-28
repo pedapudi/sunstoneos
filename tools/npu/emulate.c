@@ -1,4 +1,5 @@
 #include "encoding.h"
+#include "subsample2.h"
 #include "attn_dot.h"
 #include "attn_reduce.h"
 #include "attn_rescale.h"
@@ -83,10 +84,19 @@ static int convolution(const struct run *r)
     uint32_t xs[2], ys[2], d[48];
     unsigned count = r->model.header.output_count;
     struct nbg_span desc;
-    if (count != r->model.header.input_count || !nbg_model_section(&r->model, NBG_NN, &desc) ||
-        desc.bytes != count * sizeof d) return 0;
-    for (unsigned i = 0; i < count; ++i) {
+    if (count != r->model.header.input_count || !nbg_model_section(&r->model, NBG_NN, &desc)) return 0;
+    /* With one external pair and two kernels, the intermediate stays in
+     * SRAM. Each decoded multiplier already includes its scale. */
+    int chain = count == 1 && desc.bytes == 2 * sizeof d;
+    unsigned kernels = chain ? 2 : count;
+    if (desc.bytes != kernels * sizeof d) return 0;
+    const struct nbg_tensor hidden = {.sizes={4,4,2},.scale_bits=0x3f800000};
+    for (unsigned i = 0; i < kernels; ++i) {
         const struct nbg_tensor *x = r->x + i, *y = r->y + i;
+        if (chain) {
+            x = i ? &hidden : r->x;
+            y = i ? r->y : &hidden;
+        }
         struct nbg_span coeff;
         if (!nbg_model_table(&r->model, NBG_COEFF_TABLE, i, &coeff)) return 0;
         c[i] = (struct npu_conv){.width=x->sizes[0],.height=x->sizes[1],.inputs=x->sizes[2],
@@ -96,9 +106,11 @@ static int convolution(const struct run *r)
         memcpy(&c[i].input_scale, xs + i, 4);
         memcpy(&c[i].output_scale, ys + i, 4);
         memcpy(d, desc.data + i * sizeof d, sizeof d);
-        if (!npu_conv_decode(d, coeff.data, coeff.bytes, c + i, (uint8_t *)w->weights + 288 * i,
+        if (!npu_conv_unpack(d, coeff.data, coeff.bytes, c + i, (uint8_t *)w->weights + 288 * i,
                              w->bias + 8 * i, x->format == 3 ? w->scales + 8 * i : NULL)) return 0;
     }
+    if (chain) return matches(r, npu_reencode_subsample2(r->canonical, c, xs[0], ys[1])) &&
+                      npu_subsample2_run(c, r->input, r->output);
     size_t bytes = count == 1 ? npu_reencode_conv(r->canonical, c, xs[0], ys[0]) :
                                 npu_reencode_dual(r->canonical, c, xs, ys);
     return matches(r, bytes) && npu_conv_run(c, r->input, r->output) &&

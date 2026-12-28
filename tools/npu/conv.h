@@ -40,4 +40,9 @@ int npu_conv_run(const struct npu_conv *conv, const uint8_t *input, uint8_t *out
 int npu_conv_decode(const uint32_t descriptor[48], const uint8_t *coeff, uint32_t coeff_bytes,
                     struct npu_conv *conv, uint8_t weights[288], int32_t bias[8],
                     float channel_scale[8]);
+/* Unpack only the kernel and multiplier. The caller must re-encode and
+ * compare the complete graph for the chosen padding and stride. */
+int npu_conv_unpack(const uint32_t descriptor[48], const uint8_t *coeff, uint32_t coeff_bytes,
+                    struct npu_conv *conv, uint8_t weights[288], int32_t bias[8],
+                    float channel_scale[8]);
 #endif

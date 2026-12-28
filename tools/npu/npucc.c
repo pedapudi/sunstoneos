@@ -2,6 +2,7 @@
  * and docs/hardware/npu-command-formats.md. No templates read from binaries. */
 #include "npucc.h"
 #include "encoding.h"
+#include "subsample2.h"
 #include "sp.h"
 #include "transpose.h"
 #include "heads.h"
@@ -493,6 +494,33 @@ size_t npu_matmul(struct npu_buffer out, u32 batch, u32 rows, u32 inner, u32 col
         memcpy(g.patch + 7 * (1 + 4 * i), patches, sizeof patches);
     }
     return finish(&g, 0, BATCH, NULL, 0);
+}
+
+size_t npu_reencode_subsample2(struct npu_buffer out, const struct npu_conv c[2],
+                               u32 input, u32 output)
+{
+    struct graph g = {0};
+    struct layout layout = {1,1,2,2,2,11,96,2,0,0,0,0};
+    if (!begin(&g, out, "conv3x3_NCHW", layout) || g.capacity < 512 ||
+        !npu_subsample2_lower(c, g.descriptor, (uint8_t *)g.coeff, g.sram)) return 0;
+    tensor(g.input, 8, 8, 1, 2, 2, input, c[0].input_zero, "input/output[0]");
+    tensor(g.output, 2, 2, 2, 2, 2, output, 0, "uid_1_out_0");
+    pass(&g, 0, "ConvolutionReluPoolingLayer2", 8, 3, 2, 1, 5);
+    pass(&g, 1, "ConvolutionReluPoolingLayer2", 9, 1, 2, 6, 5);
+    const u32 last = UINT32_MAX, start = SRAM_BASE, end = start + SUBSAMPLE2_RING;
+    const u32 patches[][7] = {
+        {1,20,8,last},
+        {0,20,0,0,0,1},{1,24,1},{1,28,8,last,start},{1,76,8,last,end,1},{1,20,5,0,0,1},
+        {0,20,0,0,0,1},{1,24,8,last,start},{1,84,8,last,end,1},{1,28,2},{1,20,5,1,0,1}
+    };
+    memcpy(g.patch, patches, sizeof patches);
+    memcpy(g.coeff_range, (u32[]){0,256,256,256}, 16);
+    return finish(&g, 512, BATCH, NULL, 0);
+}
+
+size_t npu_subsample2(struct npu_buffer out, const struct npu_conv c[2])
+{
+    return c ? npu_reencode_subsample2(out, c, bits(c[0].input_scale), bits(c[1].output_scale)) : 0;
 }
 
 size_t npu_reencode_dual(struct npu_buffer out, const struct npu_conv c[2],

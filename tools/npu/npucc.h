@@ -28,6 +28,9 @@ size_t npu_matrix(struct npu_buffer out, enum npu_op op,
                   uint32_t rows, uint32_t cols, unsigned fraction);
 size_t npu_convolution(struct npu_buffer out, const struct npu_conv *conv);
 
+/* Two padded 3x3 stride-two ReLU stages, UINT8 1x8x8 -> 2x4x4 -> 2x2x2.
+ * Both output zero points must be zero. */
+size_t npu_subsample2(struct npu_buffer, const struct npu_conv stages[2]);
 size_t npu_projection(struct npu_buffer out, const struct npu_linear *linear);
 
 /* The dense batch product has two runtime operands. Fraction counts

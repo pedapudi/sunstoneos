@@ -1,4 +1,4 @@
-"""Quantize one or two independent 3x3 convolutions from checked ONNX."""
+"""Quantize independent 3x3 convolutions or two stride-two ReLU stages from checked ONNX."""
 
 import numpy as np
 from onnx import helper, numpy_helper
@@ -41,36 +41,47 @@ def _parameters(weights, bias, affine, signed):
     return args, data
 
 
-def convolution(graph, shapes, affine, signed=False):
+def convolution(graph, shapes, affine, signed=False, chain=False):
     """Use one input, weight and output affine per UINT8 branch.
     INT8 branches need input and output affines. Derive one symmetric
     weight scale from the peak magnitude of each output kernel.
     """
-    count = len(graph.node)
+    nodes = graph.node[::2] if chain else graph.node
+    count = len(nodes)
     step = 4 if signed else 6
     if count not in (1, 2) or len(affine) != count * step:
         raise ValueError('expected one set of affine parameters per Conv')
     params = {t.name: t for t in graph.initializer}
-    if (len(graph.input) != count or len(graph.output) != count or len(params) != 2 * count
-            or {name for node in graph.node for name in node.input[1:]} != params.keys()):
+    pairs = 1 if chain else count
+    if (len(graph.input) != pairs or len(graph.output) != pairs or len(params) != 2 * count
+            or {name for node in nodes for name in node.input[1:]} != params.keys()):
         raise ValueError('each Conv requires one image input, constant weights and bias, and one output')
     defaults = dict(kernel_shape=[3, 3], strides=[1, 1], pads=[0, 0, 0, 0],
                     dilations=[1, 1], group=1, auto_pad=b'NOTSET')
     names = ('conv-i8', 'dual-i8') if signed else ('conv', 'dual-u8')
-    command = ['compile', names[count - 1]]
+    command = ['compile', 'subsample2' if chain else names[count - 1]]
+    sources = [v.name for v in graph.input]
+    targets = [v.name for v in graph.output]
+    if chain:
+        relu, final = graph.node[1::2]
+        if shapes != [(1, 1, 8, 8), (1, 2, 2, 2)] or final.output[0] != targets[0]:
+            raise ValueError('expected two stride-two Conv-ReLU stages from 1x8x8 to 2x2x2')
+        sources.append(relu.output[0])
+        targets = [relu.input[0], final.input[0]]
+        shapes = [shapes[0], (1, 2, 4, 4), (1, 2, 4, 4), shapes[1]]
+    expected = dict(defaults, strides=[2, 2], pads=[1]*4) if chain else defaults
     data = b''
-    for i, node in enumerate(graph.node):
-        if any(a.name not in defaults or helper.get_attribute_value(a) != defaults[a.name]
-               for a in node.attribute):
-            raise ValueError('expected a 3x3 Conv with unit strides and dilation, one group and zero padding')
-        if (len(node.input) != 3 or node.input[0] != graph.input[i].name
-                or list(node.output) != [graph.output[i].name]):
-            raise ValueError('expected independent Conv nodes in graph input and output order')
+    for i, node in enumerate(nodes):
+        attrs = defaults | {a.name: helper.get_attribute_value(a) for a in node.attribute}
+        if attrs != expected:
+            raise ValueError('unexpected Conv attributes for this topology')
+        if len(node.input) != 3 or node.input[0] != sources[i] or list(node.output) != [targets[i]]:
+            raise ValueError('unexpected Conv operand order')
         batch, channels, height, width = shapes[i]
         output = shapes[count + i]
         outputs = output[1]
         kernel, offset = (params[name] for name in node.input[1:])
-        if (batch != 1 or output != (1, outputs, height - 2, width - 2)
+        if (batch != 1 or (not chain and output != (1, outputs, height - 2, width - 2))
                 or tuple(kernel.dims) != (outputs, channels, 3, 3) or tuple(offset.dims) != (outputs,)):
             raise ValueError('expected one NCHW image, 3x3 OIHW weights and one bias per output channel')
         weights, bias = numpy_helper.to_array(kernel), numpy_helper.to_array(offset)
