@@ -134,6 +134,43 @@ int activation_swish_lower(u32 rows, u32 cols, unsigned input_fl, unsigned outpu
     return 1;
 }
 
+static u32 entry(const void *table, unsigned index)
+{
+    u32 word;
+    memcpy(&word, (const unsigned char *)table + 4 * index, sizeof word);
+    return word;
+}
+
+int activation_swish_fractions(const void *table, unsigned *input_fl, unsigned *output_fl)
+{
+    if (!table || !input_fl || !output_fl) return 0;
+    u32 profile = entry(table, 1024);
+    if ((profile != bits(0x1p-21f) && profile != bits(0x1p-19f)) || entry(table, 1025)) return 0;
+    /* The fused grid uses one extra exponent bit for the accumulator,
+     * whose fractional bits combine input and weight fractions. */
+    int fused = profile == bits(0x1p-19f);
+    unsigned step = fused ? 8 : 16;
+    /* Swish(x) / -Swish(-x) = exp(x). The first power of two at which
+     * the ratio exceeds 2 represents x=1. The exponent grid starts at 2. */
+    unsigned lo = 0, hi = fused ? 30 : 15;
+    while (lo < hi) {
+        unsigned k = (lo + hi) / 2, i = ((k - 1) * step) & 511;
+        float a = activation_unpack(entry(table, i));
+        float b = activation_unpack(entry(table, i + 512));
+        if (a > -2 * b) hi = k;
+        else lo = k + 1;
+    }
+    /* Swish(1) - Swish(-1) = 1. Recover its exponent after removing
+     * the table's quantization error by rounding the significand. */
+    unsigned i = ((lo - 1) * step) & 511;
+    float one = activation_unpack(entry(table, i)) - activation_unpack(entry(table, i + 512));
+    unsigned output = ((bits(one) + (1u << 22)) >> 23) - 127;
+    if (output > 15) return 0;
+    *input_fl = lo;
+    *output_fl = output;
+    return 1;
+}
+
 int activation_half_lower(u32 rows, u32 cols, u32 slot, u32 d[48], u32 p[18])
 {
     enum { IO, PRODUCT, SCALE = 3, OFFSET, ADD = 1, CLAMP = 2, DELAY = 3 };

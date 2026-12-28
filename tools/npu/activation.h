@@ -16,6 +16,11 @@ int activation_evaluate(enum npu_op op, const uint32_t table[ACT_WORDS],
 int activation_swish_lower(uint32_t rows, uint32_t cols, unsigned input_fl, unsigned output_fl,
                            uint32_t descriptor[48], uint32_t table[ACT_WORDS]);
 
+/* Recover candidate fractions from ACT_WORDS possibly unaligned words.
+ * Swish uses a 0..15 input fraction, fused SiLU a 0..30 accumulator fraction.
+ * Compare the entire regenerated record before evaluating the table. */
+int activation_swish_fractions(const void *table, unsigned *input_fl, unsigned *output_fl);
+
 /* Halving increments the fractional bit count by one. The SP copies the
  * signed codes unchanged, so the emulator can reuse the input buffer. */
 int activation_half_lower(uint32_t rows, uint32_t cols, uint32_t slot,
