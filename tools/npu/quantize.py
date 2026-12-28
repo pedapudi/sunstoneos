@@ -87,25 +87,50 @@ def _array(path):
         return np.lib.format.read_array(f, allow_pickle=False)
 
 
-def linear(graph, shapes, calibration, weight_scales=None):
-    """Import a checked float32 ONNX MatMul followed by a channel bias Add."""
-    from onnx import numpy_helper
+def linear(graph, shapes, shape, calibration, weight_scales=None):
+    """Fold a constant weight transpose into an eight-row projection."""
+    from onnx import helper, numpy_helper
 
-    matmul, add = graph.node
     params = {t.name: t for t in graph.initializer}
-    if (len(graph.input) != 1 or len(params) != 2 or matmul.input[0] != graph.input[0].name
-            or matmul.input[1] not in params or matmul.output[0] not in add.input):
-        raise ValueError('expected input times constant matrix followed by a bias Add')
-    kernel = params.pop(matmul.input[1])
-    offset = next(iter(params.values()))
-    if offset.name not in add.input:
-        raise ValueError('expected Add with a constant bias')
+    if len(graph.input) != 1 or len(params) != 2:
+        raise ValueError('expected one activation matrix and constant weights and bias')
     (rows, width), (out_rows, outputs) = shapes
-    if rows != out_rows or tuple(kernel.dims) != (width, outputs) or tuple(offset.dims) != (outputs,):
-        raise ValueError('expected input [R,K], weights [K,N], bias [N] and output [R,N]')
-
+    node = graph.node[0]
+    attrs = {a.name: helper.get_attribute_value(a) for a in node.attribute}
+    transpose = False
+    intermediate = {}
+    if node.op_type == 'Gemm':
+        transpose = attrs.pop('transB', 0)
+        if (len(node.input) != 3 or transpose not in (0, 1) or attrs.get('transA', 0)
+                or attrs.get('alpha', 1) != 1 or attrs.get('beta', 1) != 1):
+            raise ValueError('expected Gemm with bias, transA=0 and unit alpha and beta')
+        x, weights, bias = node.input
+    else:
+        product, add = graph.node[-2:]
+        x, weights = product.input
+        if node.op_type == 'Transpose':
+            if attrs.get('perm', [1, 0]) != [1, 0] or weights != node.output[0]:
+                raise ValueError('expected a matrix transpose feeding the constant weight input')
+            intermediate[weights] = (width, outputs)
+            weights = node.input[0]
+            transpose = True
+        result = product.output[0]
+        intermediate[result] = (rows, outputs)
+        if result not in add.input:
+            raise ValueError('expected the matrix product to feed the bias Add')
+        bias = add.input[1] if add.input[0] == result else add.input[0]
+    if x != graph.input[0].name or {weights, bias} != params.keys():
+        raise ValueError('expected input times constant matrix plus constant bias')
+    for value in graph.value_info:
+        if shape(value) != intermediate.pop(value.name, None):
+            raise ValueError('unexpected projection intermediate')
+    kernel, offset = params[weights], params[bias]
+    dims = (outputs, width) if transpose else (width, outputs)
+    if rows != out_rows or tuple(kernel.dims) != dims or tuple(offset.dims) not in ((outputs,), (1, outputs)):
+        raise ValueError('expected [R,K] times [K,N] and one bias per output')
+    w = numpy_helper.to_array(kernel)
     scales = _array(weight_scales) if weight_scales is not None else None
-    xs, ys, data = calibrate(_array(calibration), numpy_helper.to_array(kernel).T,
-                             numpy_helper.to_array(offset), scales)
+    xs, ys, data = calibrate(_array(calibration), w if transpose else w.T,
+                             numpy_helper.to_array(offset).reshape(-1), scales)
     return ['compile', 'linear', str(rows), str(width), str(outputs),
             format(xs, '.9g'), format(ys, '.9g')], data

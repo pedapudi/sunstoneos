@@ -18,9 +18,9 @@ cc="${SUNSTONE_CACHE:-$HOME/.cache/sunstoneos}/build/npu-toolkit/npucc"
 The compiler and emulator need no container. The optional [ONNX importer](import_onnx.py)
 uses Python, NumPy and ONNX (tested with ONNX 1.24.0). For example, run
 `python3 tools/npu/import_onnx.py fragment.onnx --formats f16,f16,q12 > sum.nb`.
-Use static float32 tensors in the default domain. Dense layers with constant
-weights, 3×3 convolutions and relative shift use IR 7, opset 11. The other paths use IR 8,
-opset 17. See `--help` for accepted format tuples. The compiler rejects
+Use static float32 tensors in the default domain. 3×3 convolutions and relative shift use IR 7, opset 11.
+Matrix projections accept that version or IR 8, opset 17. The other paths
+use IR 8, opset 17. See `--help` for accepted format tuples. The compiler rejects
 unknown graphs. The caller supplies input codes in the chosen format.
 
 ## Supported inputs
@@ -84,7 +84,11 @@ kernel. The CLI takes parameters on stdin in this order.
 3. One positive binary32 weight scale per output. The combined multiplier
    XS × channel scale / YS must round to a normal binary32 value below 2.
 
-The host accepts a float32 MatMul followed by a bias Add (IR 7, opset 11).
+The host accepts float32 MatMul followed by a bias Add, or Gemm with
+unit alpha and beta and an untransposed input. Supply one constant bias
+per output as [N] or [1,N]. For constant weights stored as [N,K], use a
+Transpose before MatMul or set Gemm transB to 1. Both layouts compile
+to the same projection with no runtime weight transpose.
 Use `--calibrate rows.npy` with float32 samples shaped [M, K]. Supply
 `--weight-scales scales.npy` to preserve the original channel steps.
 Otherwise [calibration](quantize.py) derives them from per-channel peaks.

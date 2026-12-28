@@ -158,13 +158,14 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
     ops = tuple(node.op_type for node in graph.node)
     chain = ops == ('Conv', 'Relu', 'Conv', 'Relu')
     conv = chain or ops in (('Conv',), ('Conv', 'Conv'))
-    dense = ops == ('MatMul', 'Add')
+    dense = ops in (('MatMul', 'Add'), ('Transpose', 'MatMul', 'Add'), ('Gemm',))
     image = ops in (('Pad',), ('Resize',))
     remap = image or ops in (('Gather',), RELATIVE)
     if (model.functions or model.training_info or graph.sparse_initializer or graph.quantization_annotation
             or not (conv or dense or ops in FORMATS)):
         raise ValueError('unsupported ONNX graph')
-    ir, opset = (7, 11) if conv or dense or ops == RELATIVE else (8, 17)
+    # Dense projections have the same float32 semantics in both supported exports.
+    ir, opset = (7, 11) if conv or ops == RELATIVE or (dense and model.ir_version == 7) else (8, 17)
     if (any(node.domain for node in graph.node) or model.ir_version != ir
             or [(o.domain, o.version) for o in model.opset_import] != [('', opset)]):
         raise ValueError(f'expected ONNX IR {ir} with the default opset {opset} only')
@@ -177,10 +178,10 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
         if not affine and calibration is None:
             raise ValueError('Conv requires --affine or --calibrate FILE')
         if weight_scales is not None:
-            raise ValueError('--weight-scales applies only to MatMul-Add')
+            raise ValueError('--weight-scales applies only to dense projections')
     elif dense:
         if calibration is None:
-            raise ValueError('MatMul-Add requires --calibrate FILE')
+            raise ValueError('a dense projection requires --calibrate FILE')
     elif ops == ('LayerNormalization',):
         parts = (formats or '').split(',')
         if len(parts) != 2 or not all(q in {f'q{i}' for i in range(1, 16)} for q in parts):
@@ -215,6 +216,9 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
         raise ValueError('final result must match the graph output')
     if ops == RELATIVE:
         return relative_shift(graph, shapes)
+    if dense:
+        from quantize import linear
+        return linear(graph, shapes, shape, calibration, weight_scales)
     # All supported intermediates have the final output's shape, including both Split halves.
     intermediates = {name for node in graph.node[:-1] for name in node.output}
     for value in graph.value_info:
@@ -228,9 +232,6 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
     # Split defaults to axis 0. Softmax and LayerNormalization default to the last axis.
     if attrs.get('axis', 0 if ops == GLU else -1) not in (-1, 1):
         raise ValueError('expected operation over the final axis')
-    if dense:
-        from quantize import linear
-        return linear(graph, shapes, calibration, weight_scales)
 
     # The compiler binds by position. Swapping operands changes Sub and the scales of Mul.
     if ops == ('MatMul',):
@@ -283,7 +284,8 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('model', type=Path, nargs='?',
-                        help='ONNX float32 tensors (IR 8, opset 17) or Conv, MatMul-Add and relative shift (IR 7, opset 11)')
+                        help='ONNX float32 tensors (IR 8, opset 17) or Conv and relative shift '
+                             '(IR 7, opset 11). Dense projections accept both.')
     quant = parser.add_mutually_exclusive_group(required=True)
     quant.add_argument('--formats', metavar='IN[,IN[,IN]],OUT',
                        help='Target formats in graph order. f16 is IEEE binary16. '
@@ -295,10 +297,10 @@ def main():
                             'For INT8 Conv supply XS XZ YS YZ per node. '
                             'S is the scale and Z the zero point for input X, weights W and output Y.')
     quant.add_argument('--calibrate', type=Path, metavar='FILE',
-                       help='Float32 .npy samples. Use rows [M,K] for MatMul-Add or images [N,C,H,W] '
+                       help='Float32 .npy samples. Use rows [M,K] for MatMul-Add or Gemm, or images [N,C,H,W] '
                             'for one UINT8 Conv or two Conv-ReLU stages.')
     parser.add_argument('--weight-scales', type=Path, metavar='FILE',
-                        help='MatMul-Add float32 scales [N] in a .npy file (default per-channel max/127).')
+                        help='Dense float32 scales [N] in a .npy file (default per-channel max/127).')
     parser.add_argument('--compiler', default=CACHE / 'build/npu-toolkit/npucc',
                         help='path to npucc (default %(default)s)')
     args = parser.parse_args()
