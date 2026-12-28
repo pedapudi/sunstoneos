@@ -27,35 +27,59 @@ static int valid_tensors(const struct npu_conv *c)
            __builtin_isfinite(c->output_scale) && c->output_scale > 0;
 }
 
-static uint32_t multiplier(const struct npu_conv *c)
+/* Offset signed tensor codes by 128 to share the UINT8 arithmetic. */
+static int tensor_code(const struct npu_conv *c, uint8_t byte)
 {
-    if (!valid_tensors(c) || !c->weights || !c->bias) return 0;
+    return c->channel_scale ? byte ^ 128 : byte;
+}
+
+static int weight(const struct npu_conv *c, uint8_t byte)
+{
+    return c->channel_scale ? (byte ^ 128) - 128 : byte - c->weight_zero;
+}
+
+static uint32_t multiplier(const struct npu_conv *c, unsigned o)
+{
+    float scale;
+    if (c->channel_scale) {
+        /* Per-channel scaling rounds once after the division. */
+        double m = (double)c->input_scale * c->channel_scale[o] / c->output_scale;
+        if (!(m > 0 && m < 2)) return 0;
+        scale = (float)m;
+    } else {
+        /* A subnormal intermediate can lose significand bits even if
+         * division brings the multiplier back into the normal range. */
+        float product = c->input_scale * c->weight_scale;
+        if (!__builtin_isnormal(product)) return 0;
+        scale = product / c->output_scale;
+    }
     /* The descriptor carries a seven-bit exponent and no sign bit. */
-    /* A subnormal intermediate can lose significand bits even if dividing
-     * by a tiny output scale would bring it back into the normal range. */
-    float product = c->input_scale * c->weight_scale;
-    if (!__builtin_isnormal(product)) return 0;
-    float scale = product / c->output_scale;
     if (!__builtin_isnormal(scale) || scale <= 0 || scale >= 2) return 0;
     uint32_t bits;
     memcpy(&bits, &scale, sizeof bits);
     return bits;
 }
 
-/* The core subtracts 128 from each input code. Fold the difference from the
- * tensor zero point into the bias. Bound every partial sum for any UINT8 input. */
-static int biases(const struct npu_conv *c, int32_t corrected[CORES])
+/* The core subtracts 128 from unsigned inputs and zero from signed inputs.
+ * Fold the difference from the tensor zero point into the bias. */
+static int parameters(const struct npu_conv *c, int32_t corrected[CORES], uint32_t scale[CORES])
 {
+    if (!valid_tensors(c) || !c->weights || !c->bias ||
+        (c->channel_scale && (c->weight_zero || c->weight_scale != 0))) return 0;
+    int zero = tensor_code(c, c->input_zero);
     unsigned n = c->inputs * TAPS;
     for (unsigned o = 0; o < c->outputs; o++) {
+        scale[o] = multiplier(c, o);
+        if (!scale[o]) return 0;
         int64_t b = c->bias[o], low = b, high = b;
         for (unsigned k = 0; k < n; k++) {
-            int w = c->weights[o * n + k] - c->weight_zero;
-            /* Only one byte is available for the centered coefficient. */
-            if (w < INT8_MIN || w > INT8_MAX) return 0;
-            b += (128 - c->input_zero) * w;
-            low += ((w < 0 ? 255 : 0) - c->input_zero) * w;
-            high += ((w < 0 ? 0 : 255) - c->input_zero) * w;
+            int w = weight(c, c->weights[o * n + k]);
+            /* Both endpoints encode as 0x80. Only +128 can occur for a
+             * UINT8 zero point below 128, only -128 otherwise. */
+            if (w < -128 || w > 128) return 0;
+            b += (128 - zero) * w;
+            low += ((w < 0 ? 255 : 0) - zero) * w;
+            high += ((w < 0 ? 0 : 255) - zero) * w;
         }
         if (low < INT32_MIN || high > INT32_MAX) return 0;
         corrected[o] = (int32_t)b;
@@ -176,7 +200,8 @@ void npu_coeff_map(unsigned count[9], unsigned index[8], uint8_t *out)
     }
 }
 
-static void coefficients(const struct npu_conv *c, const int32_t bias[CORES], uint8_t *out)
+static void coefficients(const struct npu_conv *c, const int32_t bias[CORES],
+                         const uint32_t scale[CORES], uint8_t *out)
 {
     out[0] = 1 << 4;  /* Header version 1, byte coefficients */
     out[1] = 4;       /* Run-length table for single zeros */
@@ -197,27 +222,30 @@ static void coefficients(const struct npu_conv *c, const int32_t bias[CORES], ui
     for (unsigned o = 0; o < c->outputs; o++) {
         unsigned bits = npu_coeff_encode(data[o], n, index, NULL, out + BLOCK * (o + 1), BLOCK);
         word(out + 28 + 4 * o, bits);
-        word(out + BLOCK * (c->outputs + 1) + 4 * o, (uint32_t)bias[o]);
+        uint8_t *p = out + BLOCK * (c->outputs + 1) + (c->channel_scale ? 8 : 4) * o;
+        word(p, (uint32_t)bias[o]);
+        if (c->channel_scale) word(p + 4, scale[o]);
     }
 }
 
 int npu_conv_lower(const struct npu_conv *c, struct npu_conv_code *code)
 {
-    uint32_t scale = multiplier(c);
+    uint32_t scales[CORES];
     int32_t bias[CORES];
-    if (!code || !scale || !biases(c, bias)) return 0;
+    if (!code || !parameters(c, bias, scales)) return 0;
     memset(code, 0, sizeof *code);
-    coefficients(c, bias, code->coeff);
+    coefficients(c, bias, scales, code->coeff);
+    uint32_t scale = scales[0];
     code->coeff_bytes = BLOCK * (c->outputs + 2);
 
     unsigned x = c->width, y = c->height, u = x - 2, v = y - 2;
     unsigned in = x * y * c->inputs, out = u * v * c->outputs;
     uint32_t *d = code->descriptor;
     /* One tile and one kernel per core. The loader patches words 5 to 7.
-     * Fixed mode bits in words 0 (bit 30), 18, 27 and 35 are shared by
-     * the UINT8 convolution graphs. Their individual effects are unknown. */
+     * The descriptor uses the first output multiplier in both modes.
+     * INT8 sets three type fields and enables per-channel parameters. */
     d[0] = (7u << 29) | (1u << 20) | (c->inputs << 6) | (KERNEL << 2) | 2u;
-    d[1] = (y << 19) | (x << 6);
+    d[1] = (y << 19) | (x << 6) | (c->channel_scale ? 0x2a : 0);
     d[2] = ((scale >> 23) << 27) | ((scale & 1) << 26);
     d[3] = (v << 19) | (u << 6) | (1u << 3);
     d[4] = (v << 25) | (u << 18) | (1u << 14) | c->outputs;
@@ -234,13 +262,13 @@ int npu_conv_lower(const struct npu_conv *c, struct npu_conv_code *code)
     d[15] = (scale & (3u << 28)) | (((scale >> 1) & 63) << 22) | ((unsigned)c->input_zero << 2);
     d[16] = (x * y << 16) | x;
     d[17] = ((scale >> 7) << 24) | u;
-    d[18] = 1u << 28;
-    /* Disabled rings. In the UINT8 fixtures, bits 26 and 27 track complete
+    d[18] = (1u << 28) | (c->channel_scale ? 1u << 26 : 0);
+    /* Disabled rings. In the 8-bit fixtures, bits 26 and 27 track complete
      * cache lines in the input and output tensors respectively. */
     const uint32_t disabled = (1u << 26) - 1;
     d[19] = disabled | ((in % 64 == 0) << 26) | ((out % 64 == 0) << 27);
     d[21] = disabled;
-    d[22] = (((scale >> 15) & 255) << 18) | ((unsigned)c->output_zero << 8) | c->weight_zero;
+    d[22] = (((scale >> 15) & 255) << 18) | (tensor_code(c, c->output_zero) << 8) | c->weight_zero;
     d[27] = 0x15000;
     d[29] = 0x7f800000; /* Unbounded clamp */
     d[30] = 0xff800000;
@@ -249,12 +277,12 @@ int npu_conv_lower(const struct npu_conv *c, struct npu_conv_code *code)
 }
 
 /* Multiply by the 24-bit significand and round once, nearest with ties to
- * even. The largest linear accumulator has 32 magnitude bits,
- * hence the product has at most 56. */
+ * even. A linear accumulator is bounded by 704 * 2^22 + 2^31 in magnitude.
+ * Its 33 magnitude bits give a product of at most 57 bits. */
 int64_t npu_rescale(int64_t acc, uint32_t scale)
 {
     unsigned shift = 127 + 23 - (scale >> 23);
-    if (shift > 56) return 0;
+    if (shift > 57) return 0;
     uint64_t p = (uint64_t)(acc < 0 ? -acc : acc) * ((scale & 0x7fffff) | 0x800000);
     uint64_t q = p >> shift;
     uint64_t half = UINT64_C(1) << (shift - 1);
@@ -265,9 +293,9 @@ int64_t npu_rescale(int64_t acc, uint32_t scale)
 
 int npu_conv_run(const struct npu_conv *c, const uint8_t *input, uint8_t *output)
 {
-    uint32_t scale = multiplier(c);
+    uint32_t scales[CORES];
     int32_t bias[CORES];
-    if (!input || !output || !scale || !biases(c, bias)) return 0;
+    if (!input || !output || !parameters(c, bias, scales)) return 0;
     unsigned width = c->width, height = c->height;
     for (unsigned o = 0; o < c->outputs; o++) {
         for (unsigned y = 0; y < height - 2; y++) {
@@ -278,10 +306,10 @@ int npu_conv_run(const struct npu_conv *c, const uint8_t *input, uint8_t *output
                     const uint8_t *p = input + (i * height + y) * width + x;
                     for (unsigned r = 0; r < KERNEL; r++)
                         for (unsigned s = 0; s < KERNEL; s++)
-                            acc += (p[r * width + s] - 128) * (*w++ - c->weight_zero);
+                            acc += (tensor_code(c, p[r * width + s]) - 128) * weight(c, *w++);
                 }
-                int64_t value = npu_rescale(acc, scale) + c->output_zero;
-                *output++ = value < 0 ? 0 : value > 255 ? 255 : (uint8_t)value;
+                int64_t value = npu_rescale(acc, scales[o]) + tensor_code(c, c->output_zero);
+                *output++ = tensor_code(c, value < 0 ? 0 : value > 255 ? 255 : (uint8_t)value);
             }
         }
     }
@@ -343,19 +371,22 @@ int npu_coeff_decode(const uint8_t *p, unsigned bits, uint32_t map,
 }
 
 int npu_conv_decode(const uint32_t d[48], const uint8_t *coeff, uint32_t coeff_bytes,
-                    struct npu_conv *c, uint8_t weights[288], int32_t bias[8])
+                    struct npu_conv *c, uint8_t weights[288], int32_t bias[8],
+                    float channel_scale[8])
 {
     if (!valid_tensors(c) || !d || !coeff || !weights || !bias ||
         coeff_bytes != (c->outputs + 2) * BLOCK) return 0;
     struct npu_conv result = *c;
     result.weights = weights;
     result.bias = bias;
+    result.channel_scale = channel_scale;
     result.weight_zero = (uint8_t)d[22];
     result.input_scale = result.output_scale = 1;
     uint32_t scale = (d[15] & (3u << 28)) | ((d[2] >> 27) << 23) |
                      (((d[22] >> 18) & 255) << 15) | ((d[17] >> 24) << 7) |
                      (((d[15] >> 22) & 63) << 1) | ((d[2] >> 26) & 1);
-    memcpy(&result.weight_scale, &scale, sizeof scale);
+    if (channel_scale) result.weight_scale = 0;
+    else memcpy(&result.weight_scale, &scale, sizeof scale);
 
     unsigned taps = TAPS * c->inputs;
     for (unsigned o = 0; o < c->outputs; o++) {
@@ -363,12 +394,17 @@ int npu_conv_decode(const uint32_t d[48], const uint8_t *coeff, uint32_t coeff_b
         unsigned bits = read_word(coeff + 28 + 4 * o);
         if (bits > BLOCK * 8 || !npu_coeff_decode(coeff + (o + 1) * BLOCK, bits,
             read_word(coeff + 20), NULL, data, 2 + taps + (taps & 1))) return 0;
-        uint32_t stored = read_word(coeff + BLOCK * (c->outputs + 1) + 4 * o);
+        const uint8_t *p = coeff + BLOCK * (c->outputs + 1) + (channel_scale ? 8 : 4) * o;
+        uint32_t stored = read_word(p);
+        if (channel_scale) {
+            scale = read_word(p + 4);
+            memcpy(channel_scale + o, &scale, sizeof scale);
+        }
         int64_t b = (int64_t)stored - ((int64_t)(stored >> 31) << 32);
         for (unsigned k = 0; k < taps; k++) {
-            uint8_t weight = data[2 + k] + result.weight_zero;
-            weights[o * taps + k] = weight;
-            b -= (128 - c->input_zero) * (weight - result.weight_zero);
+            uint8_t byte = data[2 + k] + result.weight_zero;
+            weights[o * taps + k] = byte;
+            b -= (128 - tensor_code(&result, c->input_zero)) * weight(&result, byte);
         }
         if (b < INT32_MIN || b > INT32_MAX) return 0;
         bias[o] = (int32_t)b;
