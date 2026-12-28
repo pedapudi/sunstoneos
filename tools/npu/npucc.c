@@ -4,6 +4,7 @@
 #include "encoding.h"
 #include "sp.h"
 #include "transpose.h"
+#include "heads.h"
 #include "activation.h"
 #include "matmul.h"
 #include "layernorm.h"
@@ -804,7 +805,8 @@ static int project_down(struct graph *g, const struct npu_linear *l, u32 *d, u32
     return 1;
 }
 
-size_t npu_feedforward(struct npu_buffer out, const struct npu_feedforward *f)
+static size_t feedforward(struct npu_buffer out, const struct npu_feedforward *f,
+                          const struct npu_entry *entry)
 {
     enum { N = 128, C = 176, H = 4 * C, PLANE = 2 * N * C, WIDE = 2 * N * H,
            END = SRAM_BASE + 2 * WIDE, STAGES = 9, HALF = 7, ADD = 8 };
@@ -818,10 +820,20 @@ size_t npu_feedforward(struct npu_buffer out, const struct npu_feedforward *f)
     struct layout layout = {1,1,11,19,2 * norm + STAGES,2 * patch + STAGES * 5 + 3,
                             2 * init - 40 + STAGES * 32 + sizeof prefix,5,4*C*4,0,4};
     struct graph g = {0};
+    if (entry) {
+        if (entry->q_fl > 16 || entry->k_fl > 16 || entry->v_fl > 16) return 0;
+        layout = (struct layout){1,4,23,31,48,213,3536,8,4*C*4,0,4};
+    }
     if (!begin(&g, out, "f_NCHW", layout) || g.capacity < 3 * NPU_LN_COEFF) return 0;
     *g.sram = END;
     tensor(g.input, C, N, 0, 5, 1, f->input_fl, 0, "input/output[0]");
-    matrix(g.output, C, N, f->output_fl, "uid_1_out_0");
+    if (entry) {
+        tensor(g.output, C, N, 0, 5, 1, f->residual_fl, 0, "uid_7_out_0");
+        tensor(g.output+28, 44, N, 8, 5, 1, entry->q_fl, 0, "uid_6_out_0");
+        tensor(g.output+56, N, 44, 4, 5, 1, entry->k_fl, 0, "uid_5_out_0");
+        tensor(g.output+84, 45, N, 4, 5, 1, entry->v_fl, 0, "uid_4_out_0");
+        g.output[28] = g.output[56] = g.output[84] = 3;
+    } else matrix(g.output, C, N, f->output_fl, "uid_1_out_0");
     memcpy(g.constants, f->affine, 4 * C * sizeof(float));
     for (u32 i = 0; i < 4; ++i) {
         g.constant_range[2*i] = i * C * 4;
@@ -834,8 +846,12 @@ size_t npu_feedforward(struct npu_buffer out, const struct npu_feedforward *f)
     if (!project_down(&g, &f->up, d + 48, 1, NPU_LN_COEFF, END - PLANE, &up) ||
         !project_down(&g, &f->down, d + 5*48, 3, 2*NPU_LN_COEFF + up, END - WIDE, &down)) return 0;
     const u32 tables[] = {0, NPU_LN_COEFF + up, 2*NPU_LN_COEFF + up + down};
-    u32 *state = states(&g, tables[2] + NPU_LN_COEFF);
+    u32 bytes = tables[2] + NPU_LN_COEFF;
+    if (entry) bytes = npu_heads_lower(g.descriptor, g.operation, g.patch, g.ranges,
+        &entry->q, &entry->v, &entry->k, g.coeff, g.coeff_range, bytes, g.capacity);
+    u32 *state = states(&g, bytes);
     if (!state) return 0;
+    if (entry) npu_heads_states(state);
     for (u32 i = 0; i < 3; ++i) {
         g.coeff_range[4*i] = tables[i];
         g.coeff_range[4*i+1] = NPU_LN_TABLE;
@@ -843,29 +859,40 @@ size_t npu_feedforward(struct npu_buffer out, const struct npu_feedforward *f)
     }
     if (!npu_layernorm_embedded(NPU_LN_INPUT, END, f->input_fl, f->norm_fl, g.descriptor, g.operation,
                             g.patch, g.ranges, state, g.coeff) ||
-        !npu_layernorm_embedded(NPU_LN_OUTPUT, END, f->residual_fl, f->output_fl, g.descriptor, g.operation,
+        !npu_layernorm_embedded(entry ? NPU_LN_QKV : NPU_LN_OUTPUT, END, f->residual_fl, f->output_fl, g.descriptor, g.operation,
                             g.patch, g.ranges, state, g.coeff + tables[2]/4) ||
         !npu_transpose_sram(d, N, C) || !npu_transpose_sram(d + 2*48, H, N) ||
         !activation_swish_lower(N, H, f->linear1_fl, f->swish_fl, d + 3*48, g.coeff + tables[1]/4) ||
         !npu_transpose_sram(d + 4*48, N, H) || !npu_transpose_sram(d + 6*48, C, N) ||
         !activation_half_lower(N, C, 54, d + HALF*48, prefix) ||
         !activation_residual_lower(N, C, f->input_fl, f->linear2_fl, f->residual_fl,
-                                   SRAM_BASE + PLANE, 1, d + ADD*48)) return 0;
+                                   entry ? END - 512 : SRAM_BASE + PLANE, !entry, d + ADD*48)) return 0;
 
     /* IDs and source nodes describe the exported graph before splitting
      * projections into layout changes and kernels. UINT32_MAX is synthetic. */
     const u32 last = UINT32_MAX;
-    layer(&g, 0, "LayerNormalizationLayer_SP", 7, 5, 9);
-    layer(&g, 1, "TensorTranspose", 14, 1, last);
-    layer(&g, 2, "ConvolutionReluPoolingLayer2", 16, 1, last);
-    layer(&g, 3, "TensorTranspose", 15, 1, 7);
-    layer(&g, 4, "ActivationLayer", 9, 1, 6);
-    layer(&g, 5, "TensorTranspose", 17, 1, last);
-    layer(&g, 6, "ConvolutionReluPoolingLayer2", 19, 1, last);
-    layer(&g, 7, "TensorTranspose", 18, 1, 4);
-    layer(&g, 8, "TensorMul_SP", 11, 1, 3);
-    layer(&g, 9, "TensorAdd", 12, 1, 2);
-    layer(&g, 10, "LayerNormalizationLayer_SP", 13, 5, 1);
+    /* The same computation sits at different source nodes in each block. */
+    static const char *const names[] = {
+        "LayerNormalizationLayer_SP", "TensorTranspose", "ConvolutionReluPoolingLayer2",
+        "TensorTranspose", "ActivationLayer", "TensorTranspose", "ConvolutionReluPoolingLayer2",
+        "TensorTranspose", "TensorMul_SP", "TensorAdd", "LayerNormalizationLayer_SP"
+    };
+    const u32 source[][11] = {{9,last,last,7,6,last,last,4,3,2,1},
+                              {22,last,last,21,18,last,last,16,12,7,15}};
+    const u32 id[] = {7,14,16,15,9,17,19,18,11,12,13};
+    for (u32 i = 0; i < 11; ++i)
+        layer(&g, i, names[i], id[i] + (entry ? i >= 1 && i <= 7 && i != 4 ? 15 : 9 : 0),
+              i == 0 || i == 10 ? 5 : 1, source[!!entry][i]);
+    if (entry) {
+        const u32 tail[] = {11,6,13,4,19,5};
+        for (u32 i = 0; i < 3; ++i) {
+            u32 index = 11 + 4*i, node = 35 + 3*i;
+            layer(&g, index, "TensorTranspose", node, 1, last);
+            layer(&g, index+1, "ConvolutionReluPoolingLayer2", node+2, 1, last);
+            layer(&g, index+2, "TensorTranspose", node+1, 1, tail[2*i]);
+            layer(&g, index+3, "TensorTranspose", 26+i, 1, tail[2*i+1]);
+        }
+    }
 
     const u32 width[] = {PLANE, PLANE, WIDE, WIDE, WIDE, WIDE, PLANE, PLANE, PLANE, PLANE};
     u32 offset = init;
@@ -874,7 +901,7 @@ size_t npu_feedforward(struct npu_buffer out, const struct npu_feedforward *f)
         u32 dest = i % 2 ? SRAM_BASE : END - width[i+1];
         u32 kernel = i == 1 || i == 3 || i == 5;
         u32 kind = i == 3 ? 7 : i == HALF ? 6 : kernel || i == ADD ? 2 : 8;
-        u32 count = 5 + kernel + (i == ADD);
+        u32 count = 5 + kernel + (i == ADD && !entry);
         operation(&g, index, i + 1, kind, patch, count, i + 5);
         u32 program = i == HALF ? sizeof prefix : 0;
         const u32 transfer[][7] = {
@@ -883,7 +910,7 @@ size_t npu_feedforward(struct npu_buffer out, const struct npu_feedforward *f)
         };
         const u32 residual[][7] = {
             {0,20,0,0,0,1}, {1,136,8,last,in}, {1,140,8,last,in+PLANE,1},
-            {1,24,1,0}, {1,28,8,last,dest}, {1,76,8,last,END,1}
+            {1,24,1,0}, {1,28,entry ? 2 : 8,entry ? 0 : last,entry ? 0 : dest}, {1,76,8,last,END,1}
         };
         memcpy(g.patch + patch * 7, i == ADD ? residual : transfer, count * 28);
         patch += count;
@@ -896,6 +923,16 @@ size_t npu_feedforward(struct npu_buffer out, const struct npu_feedforward *f)
         offset += program + sizeof run;
     }
     return seal(&g);
+}
+
+size_t npu_feedforward(struct npu_buffer out, const struct npu_feedforward *f)
+{
+    return feedforward(out, f, NULL);
+}
+
+size_t npu_entry(struct npu_buffer out, const struct npu_entry *e)
+{
+    return e ? feedforward(out, &e->ff, e) : 0;
 }
 
 /* These two projections form one pipeline. The larger projection sets

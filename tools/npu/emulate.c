@@ -18,7 +18,7 @@
 
 struct run {
     struct nbg_model model;
-    struct nbg_tensor x[3], y[2];
+    struct nbg_tensor x[3], y[4];
     struct npu_workspace *work;
     struct npu_buffer canonical;
     const uint8_t *input;
@@ -246,7 +246,33 @@ static int context(const struct run *r)
            npu_glu_projection_run(N, H, c.gate_fl, c.output_fl, paired, r->output + r->y[0].logical_bytes);
 }
 
-static int feedforward(const struct run *r)
+/* The NN writes [head, channel, frame]. Q and V export each head
+ * with frames first. K already has the required layout. */
+static int export_heads(const int16_t *src, uint8_t *dst, unsigned heads, unsigned width)
+{
+    uint32_t d[48];
+    if (!npu_transpose_sram(d, width, 128)) return 0;
+    for (unsigned h = 0; h < heads; ++h) {
+        unsigned offset = h * width * 128;
+        if (!npu_transpose_run(d, src + offset, dst + 2 * offset)) return 0;
+    }
+    return 1;
+}
+
+static int project_qkv(const uint32_t *nn, const struct npu_linear *q, const struct npu_linear *v,
+                       const struct npu_linear *k, int16_t *low, int16_t *high, uint8_t *output)
+{
+    /* All three projections read the same normalized rows. */
+    enum { K = 2 * 128 * 352, V = K + 2 * 128 * 176 };
+    if (!npu_transpose_run(nn + 29 * 48, high, low) ||
+        !npu_linear_run(q, low, high) || !export_heads(high, output, 8, 44) ||
+        !npu_linear_run(v, low, high) || !export_heads(high, output + V, 4, 45) ||
+        !npu_linear_run(k, low, high)) return 0;
+    memcpy(output + K, high, V - K);
+    return 1;
+}
+
+static int feedforward(const struct run *r, int entry)
 {
     enum { N = NPU_LINEAR_DFP_ROWS, C = 176, H = 4 * C };
     struct npu_workspace *w = r->work;
@@ -257,7 +283,7 @@ static int feedforward(const struct run *r)
     struct nbg_span desc, params, up, swish, down;
     uint32_t d[48];
     if (f.input_fl < -15 || f.input_fl > 15 ||
-        !nbg_model_section(&r->model, NBG_NN, &desc) || desc.bytes != 29 * sizeof d ||
+        !nbg_model_section(&r->model, NBG_NN, &desc) || desc.bytes != (entry ? 48 : 29) * sizeof d ||
         !nbg_model_section(&r->model, NBG_DYNA_IO, &params) || params.bytes != sizeof w->ffn.affine ||
         !nbg_model_table(&r->model, NBG_COEFF_TABLE, 1, &up) ||
         !nbg_model_table(&r->model, NBG_COEFF_TABLE, 2, &swish) || swish.bytes != 4 * ACT_WORDS ||
@@ -272,8 +298,28 @@ static int feedforward(const struct run *r)
     f.linear2_fl = f.residual_fl + (127 - (int)(d[23] >> 25)) - 1;
     if (!activation_swish_fractions(swish.data, &f.linear1_fl, &f.swish_fl)) return 0;
     if (!fused_linear(w, &f.up, 0, desc.data + 11 * sizeof d, up) ||
-        !fused_linear(w, &f.down, 1, desc.data + 15 * sizeof d, down) ||
-        !matches(r, npu_feedforward(r->canonical, &f))) return 0;
+        !fused_linear(w, &f.down, 1, desc.data + 15 * sizeof d, down)) return 0;
+    struct npu_entry e;
+    if (entry) {
+        memcpy(d, desc.data + 27 * sizeof d, sizeof d);
+        f.output_fl = 1 + (d[23] >> 25);
+        e = (struct npu_entry){.ff=f, .q_fl=r->y[1].fixed_position, .k_fl=r->y[2].fixed_position,
+                               .v_fl=r->y[3].fixed_position};
+        struct npu_linear *heads[] = {&e.q, &e.v, &e.k};
+        const unsigned widths[] = {2*C, C+4, C}, indices[] = {30,37,42};
+        unsigned offset = 0;
+        for (unsigned i = 0; i < 3; ++i) {
+            struct nbg_span coeff;
+            *heads[i] = (struct npu_linear){.rows=N, .inputs=C, .outputs=widths[i],
+                                            .input_scale=1, .output_scale=1};
+            memcpy(d, desc.data + indices[i] * sizeof d, sizeof d);
+            if (!nbg_model_table(&r->model, NBG_COEFF_TABLE, 5+i, &coeff) ||
+                !npu_linear_decode(d, coeff.data, coeff.bytes, heads[i], w->ffn.heads + C * offset,
+                                   w->ffn.bias + H+C+offset, w->ffn.scales + H+C+offset)) return 0;
+            offset += widths[i];
+        }
+    }
+    if (!matches(r, entry ? npu_entry(r->canonical, &e) : npu_feedforward(r->canonical, &f))) return 0;
 
     const uint32_t *nn = words(r, NBG_NN), *variance = words(r, NBG_COEFF);
     const uint32_t *table = variance + (NPU_LN_COEFF + up.bytes) / 4;
@@ -288,8 +334,12 @@ static int feedforward(const struct run *r)
     for (unsigned i = 0; i < N * C; ++i)
         high[i] = activation_residual_evaluate(f.input_fl, f.linear2_fl, f.residual_fl,
                                                 code(r->input + 2 * i), high[i]);
-    return npu_layernorm_evaluate(N, C, variance, f.affine + 2 * C, f.affine + 3 * C,
-                                   high, r->output, f.residual_fl, f.output_fl);
+    if (entry) memcpy(r->output, high, 2*N*C);
+    if (!npu_layernorm_evaluate(N, C, variance, f.affine + 2 * C, f.affine + 3 * C,
+                                entry ? (const void *)r->output : high, entry ? high : (void *)r->output,
+                                f.residual_fl, f.output_fl)) return 0;
+    if (!entry) return 1;
+    return project_qkv(nn, &e.q, &e.v, &e.k, low, high, r->output + 2*N*C);
 }
 
 static int elementwise(const struct run *r, unsigned op)
@@ -344,12 +394,14 @@ int npu_emulate(struct npu_workspace *work, const void *graph, size_t bytes, con
     const struct nbg_model_header *h = &r.model.header;
     struct nbg_operation op;
     if (nbg_model_open(graph, bytes, &r.model) != NBG_DECODE_OK ||
-        !h->input_count || h->input_count > 3 || !h->output_count || h->output_count > 2 ||
+        !h->input_count || h->input_count > 3 || !h->output_count || h->output_count > 4 ||
         !tensors(&r.model, NBG_INPUT, r.x, h->input_count, in_bytes) ||
         !tensors(&r.model, NBG_OUTPUT, r.y, h->output_count, out_bytes) ||
         !nbg_model_operation(&r.model, 1, &op)) return 0;
 
     unsigned rows = r.x[0].sizes[1], cols = r.x[0].sizes[0], fraction = r.y[0].fixed_position;
+    if (h->output_count > 2)
+        return h->output_count == 4 && h->input_count == 1 && feedforward(&r, 1);
     if (r.x[0].format == 2 || r.x[0].format == 3) return convolution(&r);
     if (r.x[0].dimensions == 4) {
         unsigned channels = r.x[0].sizes[2];
@@ -368,7 +420,7 @@ int npu_emulate(struct npu_workspace *work, const void *graph, size_t bytes, con
                npu_glu_evaluate(rows, cols, fraction, input, output);
     }
     if (op.kind == 6 && h->input_count == 1)
-        return h->operation_count == 30 ? feedforward(&r) : normalize(&r, rows, cols);
+        return h->operation_count == 30 ? feedforward(&r, 0) : normalize(&r, rows, cols);
     if (op.kind == 2 && h->input_count == 3 && h->operation_count == 5)
         return matches(&r, npu_deep(r.canonical, rows, cols)) &&
                npu_deep_evaluate(rows, cols, words(&r, NBG_COEFF), input, output);

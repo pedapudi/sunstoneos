@@ -82,10 +82,20 @@ struct npu_feedforward {
 };
 size_t npu_feedforward(struct npu_buffer, const struct npu_feedforward *);
 
-/* The 128 x 704 profile has 18,160 fixed bytes and three aligned tables.
- * Each kernel cache fits between one 176-wide and one 704-wide plane
- * in the two-plane SRAM arena, leaving at most three 176-wide planes. */
-enum { NPU_GRAPH_BYTES = 18160 + 3 * 4160 + 2 * (3 * 128 * 176 * 2) };
+/* Feed-forward with a second normalization driving three heads. The
+ * residual is output 0, followed by Q, K, V. Q has two positional biases.
+ * Each value head has a constant channel for attention normalization. */
+struct npu_entry {
+    struct npu_feedforward ff;
+    unsigned q_fl, k_fl, v_fl;
+    struct npu_linear q, v, k;
+};
+size_t npu_entry(struct npu_buffer, const struct npu_entry *);
+
+/* The entry profile has 26,896 fixed bytes and three aligned tables.
+ * Each feed-forward cache fits in three planes. The three attention
+ * projections share the same scratch space at different times. */
+enum { NPU_GRAPH_BYTES = 26896 + 3 * 4160 + (6 + 4 + 4 + 6) * 128 * 176 * 2 };
 
 /* Emulator scratch is separate from compilation. Keep it off task stacks. */
 struct npu_workspace {
@@ -107,8 +117,9 @@ struct npu_workspace {
         } temporal;
         struct {
             int8_t weights[2][NPU_LINEAR_WEIGHTS];
-            int32_t bias[704 + 176];
-            float scales[704 + 176], affine[4 * 176];
+            int8_t heads[176 * (352 + 180 + 176)];
+            int32_t bias[704 + 176 + 352 + 180 + 176];
+            float scales[704 + 176 + 352 + 180 + 176], affine[4 * 176];
             int16_t low[128 * 176], high[128 * 704];
         } ffn;
     };

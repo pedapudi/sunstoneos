@@ -39,7 +39,7 @@ if(SUNSTONE_NPU_GRAPHS_COMPILE)
   target_sources(npu-graphs PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../compile.c"
     "${cc_dir}/npucc.c" "${cc_dir}/conv.c" "${cc_dir}/sp.c"
     "${cc_dir}/activation.c" "${cc_dir}/linear.c" "${cc_dir}/transpose.c"
-    "${cc_dir}/matmul.c" "${cc_dir}/deep.c" "${cc_dir}/glu.c" "${cc_dir}/slice.c"
+    "${cc_dir}/matmul.c" "${cc_dir}/deep.c" "${cc_dir}/glu.c" "${cc_dir}/slice.c" "${cc_dir}/heads.c"
     "${cc_dir}/softmax.c" "${cc_dir}/layernorm.c" "${cc_dir}/shader.c"
     "${cc_dir}/gather.c" "${cc_dir}/resize.c" "${cc_dir}/division.c" "${cc_dir}/pad.c"
     "${cc_dir}/depthwise.c" "${cc_dir}/silu.c")

@@ -95,7 +95,7 @@ static int read_projection(struct parameters *p, struct npu_linear *l,
     return 1;
 }
 
-static size_t block(struct npu_buffer b, char **a, int context)
+static size_t block(struct npu_buffer b, char **a, int context, int entry)
 {
     enum { C = 176, H = 4 * C };
     static struct parameters p;
@@ -117,9 +117,14 @@ static size_t block(struct npu_buffer b, char **a, int context)
         .output_fl=number(a[7]), .affine=affine
     };
     if (!read_projection(&p, &f.up, C, H, f.norm_fl, f.linear1_fl) ||
-        !read_projection(&p, &f.down, H, C, f.swish_fl, f.linear2_fl) ||
+        !read_projection(&p, &f.down, H, C, f.swish_fl, f.linear2_fl)) return 0;
+    if (!entry) return fgetc(stdin) == EOF && !ferror(stdin) ? npu_feedforward(b, &f) : 0;
+    struct npu_entry e = {.ff=f, .q_fl=number(a[8]), .k_fl=number(a[9]), .v_fl=number(a[10])};
+    if (!read_projection(&p, &e.q, C, 2*C, f.output_fl, e.q_fl) ||
+        !read_projection(&p, &e.v, C, C+4, f.output_fl, e.v_fl) ||
+        !read_projection(&p, &e.k, C, C, f.output_fl, e.k_fl) ||
         fgetc(stdin) != EOF || ferror(stdin)) return 0;
-    return npu_feedforward(b, &f);
+    return npu_entry(b, &e);
 }
 
 static size_t temporal(struct npu_buffer b, char **a)
@@ -148,8 +153,9 @@ static size_t temporal(struct npu_buffer b, char **a)
 
 static size_t compile(struct npu_buffer b, int n, char **a)
 {
-    if (n == 8 && !strcmp(a[0], "feedforward")) return block(b, a, 0);
-    if (n == 7 && !strcmp(a[0], "context")) return block(b, a, 1);
+    if (n == 8 && !strcmp(a[0], "feedforward")) return block(b, a, 0, 0);
+    if (n == 11 && !strcmp(a[0], "entry")) return block(b, a, 0, 1);
+    if (n == 7 && !strcmp(a[0], "context")) return block(b, a, 1, 0);
     if (n == 7 && !strcmp(a[0], "temporal")) return temporal(b, a);
     if (n == 8 && !strcmp(a[0], "matmul"))
         return npu_matmul(b, number(a[1]), number(a[2]), number(a[3]), number(a[4]),
@@ -300,7 +306,7 @@ static size_t tensor_bytes(const struct nbg_model *m, enum nbg_section_id sectio
 
 static int evaluate(const struct nbg_model *m)
 {
-    if (m->bytes > NPU_GRAPH_BYTES || m->header.input_count > 3 || m->header.output_count > 2) return 0;
+    if (m->bytes > NPU_GRAPH_BYTES || m->header.input_count > 3 || m->header.output_count > 4) return 0;
     size_t in_bytes = tensor_bytes(m, NBG_INPUT, m->header.input_count);
     size_t out_bytes = tensor_bytes(m, NBG_OUTPUT, m->header.output_count);
     if (!in_bytes || !out_bytes) return 0;
@@ -343,6 +349,7 @@ int main(int argc, char **argv)
               "npucc compile resize|pad W H CHANNELS\n"
               "npucc compile layernorm ROWS COLS [IN_FL OUT_FL] < beta-gamma\n"
               "npucc compile matmul B R K C A_FL B_FL Y_FL\n"
+              "npucc compile entry X_FL NORM_FL UP_FL SWISH_FL DOWN_FL RESIDUAL_FL ATTN_FL Q_FL K_FL V_FL < parameters\n"
               "npucc compile context X_FL PROJECT_FL RESIDUAL_FL NORM_FL GATE_FL Y_FL < parameters\n"
               "npucc compile feedforward X_FL NORM_FL UP_FL SWISH_FL DOWN_FL RESIDUAL_FL Y_FL < parameters\n"
               "npucc compile temporal X_FL W_FL PRE_FL SILU_FL PW_FL Y_FL < parameters\n"
