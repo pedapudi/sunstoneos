@@ -3,21 +3,21 @@
 
 #include <stdint.h>
 
+enum shader_op { SHADER_FLOOR, SHADER_EXP, SHADER_SIN };
+
 /* A program table names only the instructions. The program section
  * includes padding to a 256-byte fetch boundary. State excludes graph init. */
-enum {
-    SHADER_FLOOR_CODE_BYTES = 13 * 16,
-    SHADER_FLOOR_PROGRAM_WORDS = 256 / 4,
-    SHADER_FLOOR_STATE_BYTES = 760,
-    SHADER_FLOOR_PATCH_PROGRAM = 484
-};
+uint32_t shader_code_bytes(enum shader_op op);
+uint32_t shader_program_words(enum shader_op op);
+uint32_t shader_state_bytes(enum shader_op op);
+uint32_t shader_patch_program(enum shader_op op);
 
 /* One flat row of binary16, four threads of eight values per group.
- * The evaluator takes and returns binary16 bits. Both functions return
- * zero on unsupported inputs. */
-int shader_floor(uint32_t elements, uint32_t program[SHADER_FLOOR_PROGRAM_WORDS],
-                 uint32_t state[SHADER_FLOOR_STATE_BYTES / 4]);
-int shader_floor_evaluate(uint16_t input, int16_t *out);
+ * Provide shader_program_words words and shader_state_bytes bytes.
+ * The evaluator takes and returns binary16 bits. Transcendental results
+ * can differ in rounding from the hardware. Zero means unsupported. */
+int shader_elementwise(enum shader_op op, uint32_t elements, uint32_t *code, uint32_t *state);
+int shader_evaluate(enum shader_op op, uint16_t input, int16_t *out);
 
 /* Internal encoding for validated static kernels. A destination of
  * UINT32_MAX means no writeback. Uniform offsets count words from d800.

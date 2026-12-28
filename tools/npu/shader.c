@@ -6,12 +6,39 @@ typedef uint32_t u32;
 /* The 128-bit ALU layout, split opcode and operand fields follow Mesa
  * src/etnaviv/isa/etnaviv.xml. The lane converter and image mode fields
  * are inferred for this target's eight-half image operations only. */
-enum { MAD = 2, FLOOR = 0x25, LANES = 0x45, CONVERT = 0x72,
+enum { MAD = 2, MUL = 3, EXP2 = 0x11, SIN = 0x22, FLOOR = 0x25, LANES = 0x45, CONVERT = 0x72,
        IMAGE_LOAD = 0x79, IMAGE_STORE = 0x7a };
 enum { TEMP = 0, UNIFORM = 2, CONTROL = 4, IMMEDIATE = 7 };
 enum { XYZW = 0xe4, XYYY = 0x54, F32 = 0, F16 = 4, I16 = 5 };
-enum { INPUT = 0, OUTPUT = 2, UNPACK_LOW = 4, UNPACK_HIGH = 8,
-       AFFINE = 12, PACK = 13, UNIFORMS = 17 };
+/* Uniform vector indices. Exp inserts a scale before the lane maps. */
+enum { INPUT = 0, OUTPUT = 2, SCALE = 4, UNPACK_LOW = 4, UNPACK_HIGH = 8,
+       PACK = 13, UNIFORMS = 17 };
+enum { LOG2_E = 0x3fb8aa3b, INV_PI = 0x3ea2f983 };
+
+u32 shader_code_bytes(enum shader_op op)
+{
+    u32 count = op == SHADER_FLOOR ? 13 : op == SHADER_EXP ? 21 : op == SHADER_SIN ? 25 : 0;
+    return count * 16;
+}
+
+u32 shader_program_words(enum shader_op op)
+{
+    return ((shader_code_bytes(op) + 255) / 256) * 64;
+}
+
+u32 shader_state_bytes(enum shader_op op)
+{
+    if (!shader_code_bytes(op)) return 0;
+    /* An extra scalar uniform for log2(e) or 1/pi adds two words. */
+    return (6 + 6 * UNIFORMS + 8 + 74 + 2 * (op != SHADER_FLOOR)) * 4;
+}
+
+u32 shader_patch_program(enum shader_op op)
+{
+    /* The program pointer follows the first five words of dispatch. */
+    u32 bytes = shader_state_bytes(op);
+    return bytes ? bytes - (74 - 5) * 4 : 0;
+}
 
 void shader_instruction(u32 *p, u32 op, u32 type, u32 dst, u32 mask)
 {
@@ -48,53 +75,89 @@ static void image(u32 *p, int store)
     }
 }
 
-static void lanes(u32 *p, u32 dst, u32 control)
+static void lanes(u32 *p, u32 dst, u32 control, u32 low, u32 high)
 {
-    int pack = control == PACK;
+    int pack = low != high;
     shader_instruction(p, LANES, pack ? F16 : F32, dst, 0);
     p[0] |= (pack ? 23u : 19u) << 27 | (pack ? 3u : 2u) << 13;
     if (pack) p[0] |= 1u << 11;
     p[1] |= 1u << 5;
-    shader_source(p, 0, TEMP, pack ? 2 : 1, 0);
-    shader_source(p, 1, TEMP, 1, XYZW);
+    shader_source(p, 0, TEMP, low, 0);
+    shader_source(p, 1, TEMP, high, XYZW);
     shader_source(p, 2, CONTROL, control, XYZW);
 }
 
-static void affine(u32 *p, u32 component)
+static void scalar(u32 *p, unsigned slot, u32 word)
 {
-    /* Replicate a uniform component over xyzw. Each pair holds scale
-     * and offset, in input and output order. */
-    for (u32 r = 2; r; --r, p += 4) {
-        shader_instruction(p, MAD, F32, r, 15);
-        shader_source(p, 0, TEMP, r, XYZW);
-        shader_source(p, 1, UNIFORM, AFFINE, 0x55 * component);
-        shader_source(p, 2, UNIFORM, AFFINE, 0x55 * (component + 1));
-    }
+    shader_source(p, slot, UNIFORM, word / 4, 0x55 * (word % 4));
 }
 
-static void program(u32 *p)
+static void affine(u32 *p, u32 dst, u32 src, u32 scale, u32 offset)
+{
+    shader_instruction(p, MAD, F32, dst, 15);
+    shader_source(p, 0, TEMP, src, XYZW);
+    scalar(p, 1, scale);
+    scalar(p, 2, offset);
+}
+
+/* Base-2 exponential takes x log2(e). The two-component SIN takes
+ * x/pi and returns two factors per lane (Mesa etnaviv_nir.c).
+ * Multiply even and odd components into each pair of output lanes. */
+static u32 *transcendental(u32 *p, u32 src, int sine)
+{
+    shader_instruction(p, MUL, F32, src, 15);
+    shader_source(p, 0, TEMP, src, XYZW);
+    scalar(p, 1, sine ? UNIFORMS * 4 + 2 : SCALE * 4);
+    p += 4;
+    for (u32 i = 0; i < 4; ++i) {
+        u32 tmp = sine && i >= 2 ? 4 : src + 1;
+        shader_instruction(p, sine ? SIN : EXP2, F32, tmp, sine ? 3u << (2 * (i % 2)) : 1u << i);
+        if (sine) p[1] |= 1; /* round toward zero */
+        shader_source(p, 2, TEMP, src, i * 0x55);
+        p += 4;
+        if (sine && i % 2) {
+            shader_instruction(p, MUL, F32, src + 1, 3u << (i - 1));
+            shader_source(p, 0, TEMP, tmp, i == 1 ? 0xa8 : 0x80);
+            shader_source(p, 1, TEMP, tmp, i == 1 ? 0xfd : 0xd5);
+            p += 4;
+        }
+    }
+    return p;
+}
+
+static void program(enum shader_op op, u32 *p, u32 scale)
 {
     /* Load eight half codes into t1. Extract the low four into t2
-     * before reusing t1 for the high four. Interleave the independent
-     * vectors at each stage to keep the ALU pipeline busy. */
+     * before reusing t1 for the high four. The in-place Floor keeps
+     * that order. The scalar instructions instead write t3 and t2,
+     * so we can reclaim t1 for the low result at the output scale. */
+    u32 extra = op == SHADER_EXP;
     image(p, 0);
-    lanes(p + 4, 2, UNPACK_LOW);
-    lanes(p + 8, 1, UNPACK_HIGH);
-    affine(p + 12, 0);
+    lanes(p + 4, 2, UNPACK_LOW + extra, 1, 1);
+    lanes(p + 8, 1, UNPACK_HIGH + extra, 1, 1);
+    affine(p + 12, 2, 2, scale, scale + 1);
+    affine(p + 16, 1, 1, scale, scale + 1);
     p += 20;
-    for (u32 r = 2; r; --r, p += 4) {
-        shader_instruction(p, FLOOR, F32, r, 15);
-        shader_source(p, 2, TEMP, r, XYZW);
+    for (u32 r = 2; r; --r) {
+        if (op == SHADER_FLOOR) {
+            shader_instruction(p, FLOOR, F32, r, 15);
+            shader_source(p, 2, TEMP, r, XYZW);
+            p += 4;
+        } else p = transcendental(p, r, op == SHADER_SIN);
     }
-    affine(p, 2);
+    u32 low = op == SHADER_FLOOR ? 2 : 1, high = 3 - low;
+    u32 offset = extra ? PACK * 4 : scale + 3;
+    affine(p, low, op == SHADER_FLOOR ? 2 : 3, scale + 2, offset);
+    affine(p + 4, high, op == SHADER_FLOOR ? 1 : 2, scale + 2, offset);
     p += 8;
-    for (u32 r = 2; r; --r, p += 4) {
+    for (u32 i = 0; i < 2; ++i, p += 4) {
+        u32 r = i ? high : low;
         shader_instruction(p, CONVERT, F16, r, 15);
         shader_source(p, 0, TEMP, r, XYZW);
         shader_source(p, 1, IMMEDIATE, 0, 0);
         p[2] |= 4u << 27; /* unsigned zero */
     }
-    lanes(p, 1, PACK);
+    lanes(p, 1, PACK + extra, low, high);
     image(p + 4, 1);
 }
 
@@ -114,14 +177,18 @@ static void mapping(u32 *m, u32 start, int pack)
     }
 }
 
-int shader_floor(u32 elements, u32 code[SHADER_FLOOR_PROGRAM_WORDS],
-                 u32 state[SHADER_FLOOR_STATE_BYTES / 4])
+int shader_elementwise(enum shader_op op, u32 elements, u32 *code, u32 *state)
 {
-    if (!code || !state || !elements || elements >= 65536 || elements % 32) return 0;
-    memset(code, 0, SHADER_FLOOR_PROGRAM_WORDS * sizeof *code);
-    program(code);
+    u32 bytes = shader_code_bytes(op);
+    if (!bytes || !code || !state || !elements || elements >= 65536 || elements % 32) return 0;
+    /* Exp places log2(e) beside the input scale, so the fourth
+     * affine constant travels in a separate scalar packet. */
+    u32 extra = op == SHADER_EXP;
+    u32 scale = extra ? SCALE * 4 + 1 : (PACK - 1) * 4;
+    memset(code, 0, shader_program_words(op) * sizeof *code);
+    program(op, code, scale);
 
-    u32 uniform[UNIFORMS * 4] = {0};
+    u32 uniform[(UNIFORMS + 1) * 4] = {0};
     for (u32 i = INPUT; i <= OUTPUT; i += 2) {
         u32 *d = uniform + 4 * i;
         d[1] = d[4] = elements * 2;
@@ -130,14 +197,26 @@ int shader_floor(u32 elements, u32 code[SHADER_FLOOR_PROGRAM_WORDS],
         d[5] = 1;
         d[6] = 0x10dd10b0;
     }
-    mapping(uniform + 4 * UNPACK_LOW, 0, 0);
-    mapping(uniform + 4 * UNPACK_HIGH, 4, 0);
-    uniform[4 * AFFINE] = uniform[4 * AFFINE + 2] = 0x3f800000; /* unit scales */
-    mapping(uniform + 4 * PACK, 0, 1);
+    if (extra) uniform[SCALE * 4] = LOG2_E;
+    mapping(uniform + 4 * (UNPACK_LOW + extra), 0, 0);
+    mapping(uniform + 4 * (UNPACK_HIGH + extra), 4, 0);
+    uniform[scale] = uniform[scale + 2] = 0x3f800000;
+    mapping(uniform + 4 * (PACK + extra), 0, 1);
 
     u32 *p = shader_prologue(state);
-    for (u32 i = 0; i < UNIFORMS; ++i) p = shader_uniform(p, i * 4, uniform + i * 4);
-    shader_dispatch(shader_setup(p), SHADER_FLOOR_CODE_BYTES / 16, 3, 1, elements / 32, 1, 1);
+    for (u32 i = 0; i < UNIFORMS + extra; ++i) {
+        if (extra && i == PACK) {
+            *p++ = 0x0801d800 + i * 4;
+            *p++ = 0;
+        } else p = shader_uniform(p, i * 4, uniform + i * 4);
+    }
+    p = shader_setup(p);
+    if (op == SHADER_SIN) {
+        *p++ = 0x0801d800 + UNIFORMS * 4 + 2;
+        *p++ = INV_PI;
+    }
+    u32 temps = op == SHADER_FLOOR ? 3 : op == SHADER_EXP ? 4 : 5;
+    shader_dispatch(p, bytes / 16, temps, 1, elements / 32, 1, 1);
     return 1;
 }
 
@@ -186,10 +265,64 @@ void shader_dispatch(u32 *p, u32 count, u32 temps, u32 dimensions, u32 gx, u32 g
     memcpy(p, setup, sizeof setup);
 }
 
-int shader_floor_evaluate(uint16_t input, int16_t *out)
+static float from_bits(u32 bits)
+{
+    float x;
+    memcpy(&x, &bits, 4);
+    return x;
+}
+
+/* Model the mathematical scalar operations after the shader's binary32
+ * scale. No native approximation coefficients are assumed. Reduce to
+ * +/- half a unit so the tail of each Taylor series is below 1e-12. */
+static float transcendental_value(enum shader_op op, float input)
+{
+    float scaled = input * from_bits(op == SHADER_EXP ? LOG2_E : INV_PI);
+    if (op == SHADER_EXP) {
+        if (scaled >= 16) return 65504;
+        if (scaled < -14) return 0;
+    }
+    int n = (int)(scaled + (scaled < 0 ? -0.5 : 0.5));
+    double fraction = (double)scaled - n;
+    double y = 1;
+    if (op == SHADER_EXP) {
+        double x = fraction * 0.69314718055994530942;
+        for (int i = 12; i; --i) y = 1 + x * y / i;
+        return (float)(y * from_bits((u32)(n + 127) << 23));
+    }
+    double x = fraction * 3.14159265358979323846;
+    for (int i = 17; i > 1; i -= 2) y = 1 - x * x * y / (i * (i - 1));
+    /* SIN encodes round-toward-zero. A cast can round away from
+     * zero at a half-way boundary for the later binary16 conversion. */
+    double result = n % 2 ? -x * y : x * y;
+    float rounded = (float)result;
+    if (result < 0 ? rounded < result : rounded > result) {
+        u32 bits;
+        memcpy(&bits, &rounded, 4);
+        rounded = from_bits(bits - 1);
+    }
+    return rounded;
+}
+
+int shader_evaluate(enum shader_op op, uint16_t input, int16_t *out)
 {
     unsigned exponent = (input >> 10) & 31, negative = input >> 15;
     if (!out || exponent == 31) return 0;
+    if (op == SHADER_EXP || op == SHADER_SIN) {
+        u32 mag = exponent ? ((input & 0x7fff) + (112u << 10)) << 13 : 0;
+        float x = from_bits(mag | negative << 31);
+        float value = transcendental_value(op, x);
+        /* Narrow to half, ties to even. The lane converter saturates
+         * overflow and flushes both input and output subnormals. */
+        u32 bits;
+        memcpy(&bits, &value, 4);
+        mag = bits & 0x7fffffff;
+        mag = (mag + 4095 + ((mag >> 13) & 1)) >> 13;
+        *out = mag < (113u << 10) ? 0 : mag >= (143u << 10) ? 0x7bff :
+               (int16_t)((mag - (112u << 10)) | ((bits >> 31) << 15));
+        return 1;
+    }
+    if (op != SHADER_FLOOR) return 0;
     /* The lane converter flushes subnormals, and the zero offsets
      * normalize both signed zeros. Above 2^10 every half is integral. */
     if (exponent < 15) input = exponent && negative ? 0xbc00 : 0;
