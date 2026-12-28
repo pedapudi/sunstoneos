@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Compile an ONNX matrix graph, dense projection or convolution to an A733 network binary on stdout."""
+"""Compile a float32 ONNX graph to an A733 network binary on stdout."""
 import argparse
 import os
 from pathlib import Path
 import subprocess
 
 CACHE = Path(os.environ.get('SUNSTONE_CACHE', '~/.cache/sunstoneos')).expanduser()
+GLU = ('Split', 'Sigmoid', 'Mul')
+DEEP = ('Mul', 'Add', 'Mul', 'Relu')
 FORMATS = {
     ('Sigmoid',): ('f16,q15',),
     ('Tanh',): ('f16,f16',),
@@ -16,88 +18,85 @@ FORMATS = {
     ('Mul',): ('q13,q12,q12',),
     ('Mul', 'Add'): ('q13,q12,f16,q12',),
     ('Add', 'Mul'): ('f16,f16,q13,q11',),
+    ('MatMul',): ('q13,q12,q10', 'q13,q13,q10'),
+    ('Softmax',): ('f16,f16',),
+    ('LayerNormalization',): ('q13,q13',),
+    GLU: ('q13,q13', 'q13,q14'),
+    DEEP: ('q13,q12,q13,q10',),
 }
 
 
-def convolution(graph, shapes, affine):
+def layernorm(graph, cols, attrs):
     import numpy as np
-    from onnx import helper, numpy_helper
+    from onnx import numpy_helper
 
     node = graph.node[0]
-    defaults = dict(kernel_shape=[3, 3], strides=[1, 1], pads=[0, 0, 0, 0],
-                    dilations=[1, 1], group=1, auto_pad=b'NOTSET')
-    if any(a.name not in defaults or helper.get_attribute_value(a) != defaults[a.name]
-           for a in node.attribute):
-        raise ValueError('expected a 3x3 Conv with unit strides and dilation, one group and zero padding')
+    epsilon = float(np.float32(1e-5))
+    if attrs.get('epsilon', epsilon) != epsilon or attrs.get('stash_type', 1) != 1:
+        raise ValueError('LayerNormalization requires epsilon 1e-5 and float32 statistics')
     params = {t.name: t for t in graph.initializer}
-    if (len(graph.input) != 1 or len(params) != 2 or node.input[0] != graph.input[0].name
-            or set(node.input[1:]) != params.keys()):
-        raise ValueError('Conv requires one image input and constant weights and bias')
-    (batch, channels, height, width), output = shapes
-    outputs = output[1]
-    # Check the declared dimensions before NumPy can infer a size for a negative axis.
-    kernel, offset = (params[name] for name in node.input[1:])
-    if (batch != 1 or output != (1, outputs, height - 2, width - 2)
-            or tuple(kernel.dims) != (outputs, channels, 3, 3) or tuple(offset.dims) != (outputs,)):
-        raise ValueError('expected one NCHW image, 3x3 OIHW weights and one bias per output channel')
-    weights, bias = numpy_helper.to_array(kernel), numpy_helper.to_array(offset)
-    if not np.isfinite(weights).all() or not np.isfinite(bias).all():
-        raise ValueError('Conv weights and bias must be finite')
+    if (len(graph.input) != 1 or node.input[0] != graph.input[0].name
+            or len(params) != 2 or set(node.input[1:]) != params.keys()
+            or any(tuple(t.dims) != (cols,) for t in params.values())):
+        raise ValueError('expected LayerNormalization with constant scale and bias vectors of length COLS')
+    # ONNX takes gamma then beta. The compiler reads beta first.
+    vectors = [numpy_helper.to_array(params[name]) for name in reversed(node.input[1:])]
+    if not all(np.isfinite(v).all() for v in vectors):
+        raise ValueError('LayerNormalization scale and bias must be finite')
+    return b''.join(v.astype('<f4').tobytes() for v in vectors)
 
-    xs, ws, ys = map(np.float32, affine[::2])
-    xz, wz, yz = map(int, affine[1::2])
-    if (not all(np.isfinite(s) and s > 0 for s in (xs, ws, ys))
-            or not all(0 <= z <= 255 for z in (xz, wz, yz))):
-        raise ValueError('expected positive finite scales and UINT8 zero points')
-    # Round in binary32 before adding the zero point. Bias uses the accumulator scale.
-    with np.errstate(over='raise', invalid='raise', divide='raise'):
-        weights = np.rint(weights / ws)
-        bias = np.rint(bias / (xs * ws))
-    if (weights < max(-128, -wz)).any() or (weights > min(127, 255 - wz)).any():
-        raise ValueError('Conv requires UINT8 weight codes with signed INT8 offsets from the zero point')
-    if (bias < -2**31).any() or (bias >= 2**31).any():
-        raise ValueError('quantized bias exceeds int32')
-    data = (weights + wz).astype('u1').tobytes() + bias.astype('<i4').tobytes()
-    command = ['compile', 'conv', str(width), str(height), str(channels), str(outputs)]
-    for scale, zero in ((xs, xz), (ws, wz), (ys, yz)):
-        command.extend((format(scale, '.9g'), str(zero)))
-    return command, data
+
+def check_glu(graph, shapes):
+    from onnx import numpy_helper
+
+    split, sigmoid, mul = graph.node
+    (rows, cols), output = shapes
+    if (cols % 2 or output != (rows, cols // 2) or len(split.output) != 2
+            or split.input[0] != graph.input[0].name or list(sigmoid.input) != [split.output[1]]
+            or set(mul.input) != {split.output[0], sigmoid.output[0]}):
+        raise ValueError('expected GLU a * Sigmoid(b) with two equal column halves a and b')
+    # Split without a sizes input divides the columns equally.
+    if len(split.input) == 1 and not graph.initializer:
+        return
+    if len(graph.initializer) != 1 or list(split.input[1:]) != [graph.initializer[0].name]:
+        raise ValueError('expected one constant Split sizes vector')
+    sizes = graph.initializer[0]
+    if tuple(sizes.dims) != (2,) or numpy_helper.to_array(sizes).tolist() != [cols // 2, cols // 2]:
+        raise ValueError('expected two constant split sizes of COLS/2')
 
 
 def compile_args(model, formats, affine=None, calibration=None, weight_scales=None):
     import onnx
 
     graph = model.graph
-    if (model.functions or model.training_info or len(graph.node) not in (1, 2) or graph.sparse_initializer
-            or graph.quantization_annotation):
-        raise ValueError('expected one or two nodes with graph inputs and inline constants')
     ops = tuple(node.op_type for node in graph.node)
-    conv = ops == ('Conv',)
+    conv = ops in (('Conv',), ('Conv', 'Conv'))
     dense = ops == ('MatMul', 'Add')
+    if (model.functions or model.training_info or graph.sparse_initializer or graph.quantization_annotation
+            or not (conv or dense or ops in FORMATS)):
+        raise ValueError('unsupported ONNX graph')
     ir, opset = (7, 11) if conv or dense else (8, 17)
     if (any(node.domain for node in graph.node) or model.ir_version != ir
             or [(o.domain, o.version) for o in model.opset_import] != [('', opset)]):
         raise ValueError(f'expected ONNX IR {ir} with the default opset {opset} only')
-    if any(t.data_type != onnx.TensorProto.FLOAT or t.data_location or t.external_data
-           or t.HasField('segment') for t in graph.initializer):
-        raise ValueError('expected inline float32 constants')
-    if not conv and any(node.attribute for node in graph.node):
-        raise ValueError('only Conv accepts attributes')
+    inputs = [v.name for v in graph.input]
+    dtype = onnx.TensorProto.INT64 if ops == GLU else onnx.TensorProto.FLOAT
+    if any(t.data_type != dtype or t.data_location or t.external_data
+           or t.HasField('segment') or t.name in inputs for t in graph.initializer):
+        raise ValueError('expected inline constants of the operator parameter type')
     if conv:
         if not affine:
-            raise ValueError('Conv requires --affine XS XZ WS WZ YS YZ')
+            raise ValueError('Conv requires --affine parameters for each branch')
     elif dense:
         if calibration is None:
             raise ValueError('MatMul-Add requires --calibrate FILE')
-    elif graph.initializer or ops not in FORMATS:
-        raise ValueError('unsupported ONNX graph')
     elif formats not in FORMATS[ops]:
         raise ValueError(f"{'-'.join(ops)} requires --formats {' or '.join(FORMATS[ops])}")
+    elif graph.initializer and ops not in (GLU, ('LayerNormalization',)):
+        raise ValueError('expected graph inputs without constants')
 
     onnx.checker.check_model(model)
-    if len(graph.output) != 1 or list(graph.node[-1].output) != [graph.output[0].name]:
-        raise ValueError('final result must match the graph output')
-    rank = 4 if conv else 2
+    rank = 4 if conv else 3 if ops == ('MatMul',) else 2
 
     def shape(value):
         tensor = value.type.tensor_type
@@ -107,40 +106,70 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
         return dims
 
     shapes = [shape(v) for v in (*graph.input, *graph.output)]
-    # Every supported two-node graph preserves the intermediate shape at its output.
-    if graph.value_info:
-        if (len(ops) != 2 or len(graph.value_info) != 1
-                or graph.value_info[0].name != graph.node[0].output[0]
-                or shape(graph.value_info[0]) != shapes[-1]):
+    if conv:
+        from conv_onnx import convolution
+        if graph.value_info:
+            raise ValueError('independent Conv nodes have no intermediates')
+        return convolution(graph, shapes, affine, signed=len(affine) == 8)
+    if len(graph.output) != 1 or list(graph.node[-1].output) != [graph.output[0].name]:
+        raise ValueError('final result must match the graph output')
+    # All supported intermediates have the final output's shape, including both Split halves.
+    intermediates = {name for node in graph.node[:-1] for name in node.output}
+    for value in graph.value_info:
+        if value.name not in intermediates or shape(value) != shapes[-1]:
             raise ValueError('expected an intermediate with the output shape and type')
+        intermediates.remove(value.name)
+    first = graph.node[0]
+    attrs = {a.name: onnx.helper.get_attribute_value(a) for a in first.attribute}
+    # Split defaults to axis 0. Softmax and LayerNormalization default to the last axis.
+    if attrs.get('axis', 0 if ops == GLU else -1) not in (-1, 1):
+        raise ValueError('expected operation over the final axis')
     if dense:
         from quantize import linear
         return linear(graph, shapes, calibration, weight_scales)
-    if conv:
-        return convolution(graph, shapes, affine)
 
     # The compiler binds by position. Swapping operands changes Sub and the scales of Mul.
-    inputs = [v.name for v in graph.input]
+    if ops == ('MatMul',):
+        (batch, rows, inner), right, output = shapes
+        cols = right[2]
+        if list(first.input) != inputs or right != (batch, inner, cols) or output != (batch, rows, cols):
+            raise ValueError('expected MatMul [B,R,K] @ [B,K,C] in graph order with output [B,R,C]')
+        return ['compile', 'matmul', str(batch), str(rows), str(inner), str(cols),
+                *(f[1:] for f in formats.split(','))], None
+
+    rows, cols = shapes[0]
+    if ops == GLU:
+        check_glu(graph, shapes)
+        return ['compile', 'glu', str(rows), str(cols), formats.split(',')[1][1:]], None
+    if len(set(shapes)) != 1:
+        raise ValueError('all tensor shapes must match without broadcasting')
+    if ops == ('LayerNormalization',):
+        return ['compile', 'layernorm', str(rows), str(cols)], layernorm(graph, cols, attrs)
+
     op = '-'.join(ops).lower()
     if ops == ('Sigmoid', 'Mul'):
-        if len(inputs) != 1 or set(graph.node[1].input) != {inputs[0], graph.node[0].output[0]}:
+        if len(inputs) != 1 or set(graph.node[1].input) != {inputs[0], first.output[0]}:
             raise ValueError('expected Swish x * Sigmoid(x)')
         op = 'swish'
+    elif ops == DEEP:
+        _, add, mul, relu = graph.node
+        if (len(inputs) != 3 or list(add.input) != [first.output[0], inputs[2]]
+                or list(mul.input) != [inputs[2], add.output[0]] or list(relu.input) != [mul.output[0]]):
+            raise ValueError('expected Relu(w * ((x * z) + w)) in input order x, z, w')
+        inputs.pop()
+        op = 'deep'
     elif len(ops) == 2:
         if len(inputs) != 3:
             raise ValueError('a chain requires three graph inputs')
         extra = inputs.pop()
-        intermediate = graph.node[0].output[0]
+        intermediate = first.output[0]
         operands = list(graph.node[1].input)
         if operands == [extra, intermediate]:
             op += '-rhs'
         elif ops != ('Mul', 'Add') or operands != [intermediate, extra]:
             raise ValueError('expected (x * z) + w, w + (x * z) or w * (x + z) in input order x, z, w')
-    if list(graph.node[0].input) != inputs:
+    if list(first.input) != inputs:
         raise ValueError('node operands must match graph inputs in order')
-    if len(set(shapes)) != 1:
-        raise ValueError('all tensor shapes must match without broadcasting')
-    rows, cols = shapes[0]
     args = ['compile', op, str(rows), str(cols)]
     if op == 'relu':
         args.append(formats.split(',')[0][1:])
@@ -149,18 +178,18 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('model', type=Path,
+    parser.add_argument('model', type=Path, nargs='?',
                         help='ONNX float32 matrices (IR 8, opset 17) or Conv and MatMul-Add (IR 7, opset 11)')
     quant = parser.add_mutually_exclusive_group(required=True)
     quant.add_argument('--formats', metavar='IN[,IN[,IN]],OUT',
-                       help='Target formats in graph order. Relu uses q12,q12 or q13,q13, '
-                            'Sigmoid uses f16,q15, Tanh uses f16,f16 and Swish uses q13,q13. '
-                            'Add and Sub use f16,f16,q12, and Mul uses q13,q12,q12. '
-                            'Mul-Add uses q13,q12,f16,q12 and Add-Mul uses f16,f16,q13,q11. '
-                            'Both chains store the intermediate result in q12. '
-                            'f16 is IEEE binary16. qN represents signed int16 times 2^-N.')
-    quant.add_argument('--affine', nargs=6, metavar=('XS', 'XZ', 'WS', 'WZ', 'YS', 'YZ'),
-                       help='Conv UINT8 scale and zero point for input, weights and output in order.')
+                       help='Target formats in graph order. f16 is IEEE binary16. '
+                            'qN represents signed int16 times 2^-N. '
+                            + '. '.join(f"{'-'.join(ops)} uses {' or '.join(options)}"
+                                        for ops, options in FORMATS.items()) + '.')
+    quant.add_argument('--affine', nargs='+', metavar='VALUE',
+                       help='Supply XS XZ WS WZ YS YZ per UINT8 Conv in graph order. '
+                            'For two INT8 Conv nodes supply XS XZ YS YZ per node. '
+                            'S is the scale and Z the zero point for input X, weights W and output Y.')
     quant.add_argument('--calibrate', type=Path, metavar='FILE',
                        help='MatMul-Add float32 calibration rows [M,K] in a .npy file.')
     parser.add_argument('--weight-scales', type=Path, metavar='FILE',
@@ -168,6 +197,11 @@ def main():
     parser.add_argument('--compiler', default=CACHE / 'build/npu-toolkit/npucc',
                         help='path to npucc (default %(default)s)')
     args = parser.parse_args()
+    # --affine consumes a trailing model path along with its scale/zero pairs.
+    if args.model is None:
+        if not args.affine or len(args.affine) % 2 == 0:
+            parser.error('expected an ONNX model')
+        args.model = Path(args.affine.pop())
     if args.weight_scales and not args.calibrate:
         parser.error('--weight-scales requires --calibrate')
     try:
