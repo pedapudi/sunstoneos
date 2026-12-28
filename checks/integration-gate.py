@@ -39,15 +39,24 @@ OS_VARIANTS = len(_gate.VARIANTS)
 class GateTests(unittest.TestCase):
     def setUp(self):
         self.sandbox = Path(tempfile.mkdtemp(prefix='gate-', dir=OUTPUT))
+        # Copy the committed repository, including .git, so cases never share refs or worktrees.
+        shutil.copytree(self.fixture, self.sandbox, dirs_exist_ok=True)
+        self.source = self.sandbox / 'source'
+        self.tree = self.sandbox / 'gate-trees' / WORKER_SLOT
         self.calls = self.sandbox / 'calls.jsonl'
         self.env = dict(os.environ, GATE_TEST_CALLS=str(self.calls), GATE_TEST_TIMES=str(self.sandbox / 'times.jsonl'),
                         PYTHONDONTWRITEBYTECODE='1', SUNSTONE_GATE_PRIORITY='worker', SUNSTONE_HOST_SPACE='off')   # a sandbox in a scratch directory (tools/host_space.py)
         self.env.pop('SUNSTONE_EXTERNAL_APPLICATIONS', None)
-        # These tools only record arguments. No build, emulator or device is used.
-        stub = '''#!/usr/bin/env python3
-import json, os, pathlib, sys, time
+
+    @classmethod
+    def setUpClass(cls):
+        cls.fixture = OUTPUT / 'fixture'
+        # Most tool invocations only log arguments. Skip site packages and load
+        # the filesystem helpers only when the fake tool has files to produce.
+        stub = '''#!/usr/bin/env -S python3 -S
+import json, os, sys, time
 program, *args = sys.argv
-name = pathlib.Path(program).name
+name = os.path.basename(program)
 with open(os.environ['GATE_TEST_CALLS'], 'a') as f:
     f.write(json.dumps([name, *args]) + '\\n')
 began = time.time()
@@ -61,7 +70,8 @@ if os.environ.get('GATE_TEST_BUILD_SLEEP') and args[:1] == ['--build'] and 'help
         f.write(json.dumps([args[1], began, time.time()]) + '\\n')
 if '--target' in args and 'help' in args:
     print('... all\\n... clean\\n... kernel-check\\n... other-image\\n... ignored.o')
-if args[:1] == ['--build'] and pathlib.Path(args[1]).name.startswith(('gate-os-', 'gate-img-')):
+if args[:1] == ['--build'] and os.path.basename(args[1]).startswith(('gate-os-', 'gate-img-')):
+    import pathlib
     build = pathlib.Path(args[1])
     (build / 'CMakeFiles').mkdir(parents=True, exist_ok=True)
     for path in ('CMakeCache.txt', 'Makefile', 'CMakeFiles/Makefile.cmake', 'compile_commands.json'):
@@ -75,7 +85,7 @@ if args[:1] == ['--build'] and pathlib.Path(args[1]).name.startswith(('gate-os-'
                 for path in ('build-id.txt', 'source-revision.o', 'image.map', 'link-check.json'):
                     (out / path).write_text('linked')
 if 'apps/board-bundles-power/build-opp.py' in args:
-    import hashlib, subprocess
+    import hashlib, pathlib, subprocess
     out = pathlib.Path(args[args.index('--evidence') + 1])
     (out / 'build').mkdir(parents=True, exist_ok=True)
     (out / 'build/probe.elf').write_bytes(b'linked')
@@ -97,8 +107,10 @@ if 'apps/board-bundles-power/build-opp.py' in args:
     record['platform_build'] = {'provider_closure': record['provider_compiler_inputs']}
     (out / 'input-identities.json').write_text(json.dumps(record))
 if os.environ.get('GATE_TEST_TOUCH'):
+    import pathlib
     pathlib.Path(os.environ['GATE_TEST_TOUCH']).write_text('written during a step\\n')
 if os.environ.get('GATE_TEST_EVIDENCE'):
+    import pathlib
     # An outer gate may also put the checkout and all input images under /dev/shm.
     for flag, value in zip(args, args[1:]):
         if flag in ('--output', '--out', '--evidence') and value.startswith('/dev/shm/sunstoneos-gate-'):
@@ -119,16 +131,11 @@ if any(x in args for x in os.environ.get('GATE_TEST_INCONCLUSIVE', '').split(','
     sys.exit(75)
 '''
         for relative in ('bin/cfg.sh', 'venv/bin/python', 'host/usr/lib/llvm-21/bin/cmake'):
-            path = self.sandbox / relative
+            path = cls.fixture / relative
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(stub)
             path.chmod(0o755)
-        self.source = self.checkout('source')
-        self.tree = self.sandbox / 'gate-trees' / WORKER_SLOT     # where a worker gate builds the source's commit
-
-    def checkout(self, name):
-        """A committed scratch checkout; the gate only reads its Git state."""
-        source = self.sandbox / name
+        source = cls.fixture / 'source'
         source.mkdir()
         (source / 'CMakeLists.txt').write_text('project(gate-test)\n')
         selector = source / 'checks/affected.py'
@@ -175,12 +182,14 @@ def plan(value=None, changed=None, index=None, *, only=None):
         hook.parent.mkdir(parents=True)
         hook.write_text('# fake hook\n')
         git = ['git', '-c', 'user.name=gate', '-c', 'user.email=gate@example.invalid']
-        for command in (['init', '-q'], ['add', '.'], ['commit', '-q', '-m', 'Gate test']):
+        for command in (['init', '-q', '--template='], ['add', '.'], ['commit', '-q', '-m', 'Gate test']):
             subprocess.run(git + command, cwd=source, check=True, capture_output=True)
-        return source
+
+    def checkout(self, name):
+        return shutil.copytree(self.fixture / 'source', self.sandbox / name)
 
     def run_gate(self, *args, label='case', source=None):
-        return subprocess.run([sys.executable, str(GATE), str(source or self.source), label, '--cache', str(self.sandbox),
+        return subprocess.run([sys.executable, '-S', str(GATE), str(source or self.source), label, '--cache', str(self.sandbox),
                                '--min-available-gb', '0', '--max-load', '1e9', *args], env=self.env, capture_output=True, text=True)
 
     def build(self, kind, slot=WORKER_SLOT):
@@ -1216,7 +1225,8 @@ with open(sys.argv[1], 'w') as handle:
 
     def test_memory_guard_starts_no_check_while_memory_is_low(self):
         self.full_catalogue()
-        result = self.run_gate('--reason', 'Low memory', '--full', '--min-available-gb', '1000000', '--memory-wait', '1')
+        # Exercise refusal at the deadline without sleeping once per blocked step.
+        result = self.run_gate('--reason', 'Low memory', '--full', '--min-available-gb', '1000000', '--memory-wait', '0')
         self.assertEqual(result.returncode, 1)
         summary = (self.sandbox / 'build/gate-case/summary.txt').read_text()
         self.assertIn('WAIT ', summary)
@@ -1227,7 +1237,7 @@ with open(sys.argv[1], 'w') as handle:
     def test_load_guard_holds_only_wall_time_steps(self):
         self.full_catalogue()
         self.env['GATE_TEST_SERIAL'] = 'focused.py'
-        result = self.run_gate('--reason', 'Busy host', '--full', '--max-load', '0', '--memory-wait', '1')
+        result = self.run_gate('--reason', 'Busy host', '--full', '--max-load', '0', '--memory-wait', '0')
         self.assertEqual(result.returncode, 1)
         summary = (self.sandbox / 'build/gate-case/summary.txt').read_text()
         self.assertIn('1-minute load average', summary)
