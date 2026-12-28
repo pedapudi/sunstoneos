@@ -2,104 +2,218 @@
 #include "transpose.h"
 #include "sp.h"
 #include "activation.h"
+#include "deep.h"
+#include "glu.h"
+#include "layernorm.h"
+#include "matmul.h"
+#include "shader.h"
+#include "softmax.h"
 #include "nbg_model.h"
 #include <string.h>
 
-/* Rebuild the complete encoding before evaluating it. This checks table
- * contents, instruction selection and state that a valid CRC cannot identify.
- * No graph-supplied address is dereferenced. */
-int npu_emulate(struct npu_workspace *work, const void *graph, size_t bytes, const void *input, size_t in_bytes,
-                void *output, size_t out_bytes)
-{
-    struct nbg_model m;
-    struct nbg_tensor x, y;
-    struct nbg_operation op;
-    if (!work || !input || !output || !bytes || bytes > sizeof work->canonical ||
-        nbg_model_open(graph, bytes, &m) != NBG_DECODE_OK ||
-        m.header.output_count != 1 ||
-        !nbg_model_operation(&m, 1, &op) ||
-        !nbg_model_tensor(&m, NBG_INPUT, 0, &x) ||
-        !nbg_model_tensor(&m, NBG_OUTPUT, 0, &y) || out_bytes != y.logical_bytes) return 0;
+struct run {
+    struct nbg_model model;
+    struct nbg_tensor x[3], y[2];
+    struct npu_workspace *work;
+    struct npu_buffer canonical;
+    const uint8_t *input;
+    uint8_t *output;
+};
 
-    struct npu_buffer canonical = {work->canonical, sizeof work->canonical};
-    if (m.header.operation_count == 4) {
-        struct nbg_span coeff, desc;
-        uint32_t d[3][48];
-        if (op.kind != 8 || m.header.input_count != 1 || in_bytes != sizeof work->input ||
-            out_bytes != sizeof work->output || x.logical_bytes != in_bytes ||
-            !nbg_model_section(&m, NBG_COEFF, &coeff) ||
-            !nbg_model_section(&m, NBG_NN, &desc) || desc.bytes != sizeof d) return 0;
-        struct npu_linear l = {.rows=x.sizes[1],.inputs=x.sizes[0],.outputs=y.sizes[0]};
-        memcpy(d, desc.data, sizeof d);
-        if (!npu_linear_decode(d[1], coeff.data, coeff.bytes, &l, work->weights, work->bias, work->scales) ||
-            npu_reencode_linear(canonical, &l, x.scale_bits, y.scale_bits) != bytes ||
-            memcmp(canonical.words, graph, bytes)) return 0;
-        return npu_transpose_run(d[0], input, work->input) &&
-               npu_linear_run(&l, work->input, work->output) &&
-               npu_transpose_run(d[2], work->output, output);
+static int tensors(const struct nbg_model *m, enum nbg_section_id id,
+                   struct nbg_tensor *t, unsigned count, size_t bytes)
+{
+    for (unsigned i = 0; i < count; ++i) {
+        if (!nbg_model_tensor(m, id, i, t + i) || t[i].logical_bytes > bytes) return 0;
+        bytes -= t[i].logical_bytes;
     }
-    if (m.header.operation_count != 2 && m.header.operation_count != 3) return 0;
-    if (x.format == 2) {
-        struct nbg_span coeff, desc;
-        uint32_t d[48];
-        if (x.zero_point < 0 || x.zero_point > 255 || y.zero_point < 0 || y.zero_point > 255 ||
-            in_bytes != x.logical_bytes || !nbg_model_section(&m, NBG_COEFF, &coeff) ||
-            !nbg_model_section(&m, NBG_NN, &desc) || desc.bytes != sizeof d) return 0;
-        struct npu_conv c = {.width=x.sizes[0],.height=x.sizes[1],.inputs=x.sizes[2],
-                             .outputs=y.sizes[2],.input_zero=x.zero_point,.output_zero=y.zero_point};
-        memcpy(&c.input_scale, &x.scale_bits, 4);
-        memcpy(&c.output_scale, &y.scale_bits, 4);
-        memcpy(d, desc.data, sizeof d);
-        if (!npu_conv_decode(d, coeff.data, coeff.bytes, &c, (uint8_t *)work->weights, work->bias) ||
-            npu_reencode_conv(canonical, &c, x.scale_bits, y.scale_bits) != bytes ||
-            memcmp(canonical.words, graph, bytes)) return 0;
-        return npu_conv_run(&c, input, output);
+    return !bytes;
+}
+
+/* Rebuild the complete graph before evaluation. This checks table contents,
+ * instructions and state that a valid CRC cannot identify. Only after a match
+ * can we use the aligned descriptors and tables in the regenerated graph. */
+static int matches(const struct run *r, size_t bytes)
+{
+    return bytes == r->model.bytes && !memcmp(r->canonical.words, r->model.data, bytes);
+}
+
+static const uint32_t *words(const struct run *r, enum nbg_section_id id)
+{
+    return r->canonical.words + r->model.sections[id].offset / 4;
+}
+
+static int projection(const struct run *r)
+{
+    struct npu_workspace *w = r->work;
+    const struct nbg_tensor *x = r->x, *y = r->y;
+    struct npu_linear l = {.rows=x->sizes[1],.inputs=x->sizes[0],.outputs=y->sizes[0]};
+    unsigned loads = npu_transpose_loads(l.inputs);
+    struct nbg_span coeff, desc;
+    uint32_t d[48];
+    if (!loads || x->logical_bytes > sizeof w->input || y->logical_bytes > sizeof w->output ||
+        !nbg_model_section(&r->model, NBG_COEFF, &coeff) ||
+        !nbg_model_section(&r->model, NBG_NN, &desc) || desc.bytes != (loads + 2) * sizeof d) return 0;
+    memcpy(d, desc.data + loads * sizeof d, sizeof d);
+    memcpy(&l.input_scale, &x->scale_bits, 4);
+    memcpy(&l.output_scale, &y->scale_bits, 4);
+    if (!npu_linear_decode(d, coeff.data, coeff.bytes, &l, w->weights, w->bias, w->scales) ||
+        !matches(r, npu_projection(r->canonical, &l))) return 0;
+    /* Split load tiles describe one contiguous external matrix. */
+    const uint32_t *nn = words(r, NBG_NN);
+    return npu_transpose_run(nn, r->input, w->input) &&
+           npu_linear_run(&l, w->input, w->output) &&
+           npu_transpose_run(nn + 48 * (loads + 1), w->output, r->output);
+}
+
+static int convolution(const struct run *r)
+{
+    struct npu_workspace *w = r->work;
+    struct npu_conv c[2];
+    uint32_t xs[2], ys[2], d[48];
+    unsigned count = r->model.header.output_count;
+    struct nbg_span desc;
+    if (count != r->model.header.input_count || !nbg_model_section(&r->model, NBG_NN, &desc) ||
+        desc.bytes != count * sizeof d) return 0;
+    for (unsigned i = 0; i < count; ++i) {
+        const struct nbg_tensor *x = r->x + i, *y = r->y + i;
+        struct nbg_span coeff;
+        if (!nbg_model_table(&r->model, NBG_COEFF_TABLE, i, &coeff)) return 0;
+        c[i] = (struct npu_conv){.width=x->sizes[0],.height=x->sizes[1],.inputs=x->sizes[2],
+                                 .outputs=y->sizes[2],.input_zero=x->zero_point,.output_zero=y->zero_point};
+        xs[i] = x->scale_bits;
+        ys[i] = y->scale_bits;
+        memcpy(&c[i].input_scale, xs + i, 4);
+        memcpy(&c[i].output_scale, ys + i, 4);
+        memcpy(d, desc.data + i * sizeof d, sizeof d);
+        if (!npu_conv_decode(d, coeff.data, coeff.bytes, c + i, (uint8_t *)w->weights + 288 * i,
+                             w->bias + 8 * i, x->format == 3 ? w->scales + 8 * i : NULL)) return 0;
     }
+    size_t bytes = count == 1 ? npu_reencode_conv(r->canonical, c, xs[0], ys[0]) :
+                                npu_reencode_dual(r->canonical, c, xs, ys);
+    return matches(r, bytes) && npu_conv_run(c, r->input, r->output) &&
+           (count == 1 || npu_conv_run(c + 1, r->input + r->x[0].logical_bytes,
+                                       r->output + r->y[0].logical_bytes));
+}
+
+static int matmul(const struct run *r)
+{
+    const struct nbg_tensor *a = r->x, *b = a + 1, *y = r->y;
+    unsigned batch = a->sizes[2];
+    if (r->model.header.input_count != 2 ||
+        !matches(r, npu_matmul(r->canonical, batch, a->sizes[1], a->sizes[0], b->sizes[0],
+                               a->fixed_position, b->fixed_position, y->fixed_position))) return 0;
+    size_t left = a->logical_bytes / batch, right = b->logical_bytes / batch, result = y->logical_bytes / batch;
+    for (unsigned i = 0; i < batch; ++i)
+        if (!npu_matmul_run(words(r, NBG_NN) + i * 48, r->input + i * left,
+                            r->input + a->logical_bytes + i * right, r->output + i * result)) return 0;
+    return 1;
+}
+
+static int normalize(const struct run *r, unsigned rows, unsigned cols)
+{
+    if (r->x[0].format == 1) {
+        if (!matches(r, npu_softmax(r->canonical, rows, cols))) return 0;
+        size_t stride = 2 * cols;
+        for (unsigned i = 0; i < rows; ++i)
+            if (!softmax_evaluate(words(r, NBG_COEFF), cols, r->input + i * stride,
+                                  r->output + i * stride)) return 0;
+        return 1;
+    }
+    struct nbg_span params;
+    if (!npu_layernorm_steps(rows, cols) || !nbg_model_section(&r->model, NBG_DYNA_IO, &params) ||
+        params.bytes != 2 * cols * sizeof(float) || params.bytes > sizeof r->work->scales) return 0;
+    float *beta = r->work->scales, *gamma = beta + cols;
+    memcpy(beta, params.data, params.bytes);
+    return matches(r, npu_layernorm(r->canonical, rows, cols, beta, gamma)) &&
+           npu_layernorm_evaluate(rows, cols, words(r, NBG_COEFF), beta, gamma, r->input, r->output);
+}
+
+static uint16_t code(const uint8_t *p)
+{
+    uint16_t value;
+    memcpy(&value, p, 2);
+    return value;
+}
+
+static int elementwise(const struct run *r, unsigned op)
+{
+    const struct nbg_model *m = &r->model;
+    unsigned rows = r->x[0].sizes[1], cols = r->x[0].sizes[0];
     enum npu_op kind;
-    const uint32_t *table = NULL;
-    int chain = m.header.operation_count == 3;
+    int chain = m->header.operation_count == 3;
     if (chain) {
         struct nbg_patch read;
-        if (!nbg_model_patch(&m, 7, &read)) return 0;
-        kind = op.kind == 6 ? NPU_ADD_MUL_RHS : read.source == 8 ? NPU_MUL_ADD_RHS : NPU_MUL_ADD;
-    } else if (op.kind == 7) {
+        if (!nbg_model_patch(m, 7, &read)) return 0;
+        kind = op == 6 ? NPU_ADD_MUL_RHS : read.source == 8 ? NPU_MUL_ADD_RHS : NPU_MUL_ADD;
+    } else if (op == 7) {
         struct nbg_span coeff;
-        if (!nbg_model_section(&m, NBG_COEFF, &coeff) || coeff.bytes < ACT_WORDS * 4) return 0;
+        if (!nbg_model_section(m, NBG_COEFF, &coeff) || coeff.bytes < ACT_WORDS * 4) return 0;
         /* ReLU and Swish share a descriptor. Their values at +2 differ. */
         uint32_t first;
         memcpy(&first, coeff.data, sizeof first);
-        kind = x.format == 1 ? (y.format == 1 ? NPU_TANH : NPU_SIGMOID) :
+        kind = r->x[0].format == 1 ? (r->y[0].format == 1 ? NPU_TANH : NPU_SIGMOID) :
                first == (16u << 15) ? NPU_RELU : NPU_SWISH;
-        table = canonical.words + (coeff.data - (const unsigned char *)graph) / 4;
-    } else if (op.kind == 2) kind = NPU_MUL;
-    else if (op.kind == 6) {
+    } else if (op == 2) kind = NPU_MUL;
+    else if (op == 6) {
         struct nbg_span desc;
-        if (!nbg_model_section(&m, NBG_NN, &desc) || desc.bytes != 192) return 0;
+        if (!nbg_model_section(m, NBG_NN, &desc) || desc.bytes != 192) return 0;
         /* Bit 29 of word 27 selects the second input's sign. */
         kind = desc.data[27 * 4 + 3] & 0x20 ? NPU_SUB : NPU_ADD;
     } else return 0;
-    if (in_bytes != (table ? 1 : 2 + chain) * out_bytes ||
-        npu_matrix(canonical, kind, x.sizes[1], x.sizes[0], y.fixed_position) != bytes ||
-        memcmp(canonical.words, graph, bytes)) return 0;
-    const unsigned char *src = input;
-    unsigned char *dst = output;
-    for (size_t i = 0; i < out_bytes; i += 2) {
-        uint16_t a, b;
+    if (!matches(r, npu_matrix(r->canonical, kind, rows, cols, r->y[0].fixed_position))) return 0;
+    size_t plane = r->y[0].logical_bytes;
+    for (size_t i = 0; i < plane; i += 2) {
+        const uint8_t *p = r->input + i;
         int16_t result;
-        memcpy(&a, src + i, 2);
-        if (table) {
-            if (!activation_evaluate(kind, table, a, &result)) return 0;
+        if (op == 7) {
+            if (!activation_evaluate(kind, words(r, NBG_COEFF), code(p), &result)) return 0;
         } else if (chain) {
-            uint16_t c;
-            memcpy(&b, src + out_bytes + i, 2);
-            memcpy(&c, src + 2 * out_bytes + i, 2);
-            if (!sp_chain_evaluate(kind == NPU_ADD_MUL_RHS ? SP_ADD : SP_MUL, a, b, c, &result)) return 0;
+            enum sp_op first = kind == NPU_ADD_MUL_RHS ? SP_ADD : SP_MUL;
+            if (!sp_chain_evaluate(first, code(p), code(p + plane), code(p + 2 * plane), &result)) return 0;
         } else {
             enum sp_op mode = kind == NPU_MUL ? SP_MUL : kind == NPU_ADD ? SP_ADD : SP_SUB;
-            memcpy(&b, src + out_bytes + i, 2);
-            if (!sp_evaluate(mode, a, b, &result)) return 0;
+            if (!sp_evaluate(mode, code(p), code(p + plane), &result)) return 0;
         }
-        memcpy(dst + i, &result, 2);
+        memcpy(r->output + i, &result, 2);
     }
     return 1;
+}
+
+int npu_emulate(struct npu_workspace *work, const void *graph, size_t bytes, const void *input, size_t in_bytes,
+                void *output, size_t out_bytes)
+{
+    if (!work || !input || !output || bytes > sizeof work->canonical) return 0;
+    struct run r = {.work=work,.canonical={work->canonical, sizeof work->canonical},.input=input,.output=output};
+    const struct nbg_model_header *h = &r.model.header;
+    struct nbg_operation op;
+    if (nbg_model_open(graph, bytes, &r.model) != NBG_DECODE_OK ||
+        !h->input_count || h->input_count > 3 || !h->output_count || h->output_count > 2 ||
+        !tensors(&r.model, NBG_INPUT, r.x, h->input_count, in_bytes) ||
+        !tensors(&r.model, NBG_OUTPUT, r.y, h->output_count, out_bytes) ||
+        !nbg_model_operation(&r.model, 1, &op)) return 0;
+
+    unsigned rows = r.x[0].sizes[1], cols = r.x[0].sizes[0], fraction = r.y[0].fixed_position;
+    if (r.x[0].format == 2 || r.x[0].format == 3) return convolution(&r);
+    if (r.x[0].dimensions == 3) return matmul(&r);
+    if (r.x[0].dimensions != 2) return 0;
+    if (op.kind == 8) {
+        if (r.x[0].quantization == 2) return projection(&r);
+        return matches(&r, npu_glu(r.canonical, rows, cols, fraction)) &&
+               npu_glu_evaluate(rows, cols, fraction, input, output);
+    }
+    if (op.kind == 6 && h->input_count == 1) return normalize(&r, rows, cols);
+    if (op.kind == 2 && h->input_count == 3 && h->operation_count == 5)
+        return matches(&r, npu_deep(r.canonical, rows, cols)) &&
+               npu_deep_evaluate(rows, cols, words(&r, NBG_COEFF), input, output);
+    if (op.kind == 1) {
+        if (!matches(&r, npu_floor(r.canonical, rows, cols))) return 0;
+        for (size_t i = 0; i < out_bytes; i += 2) {
+            int16_t result;
+            if (!shader_floor_evaluate(code(r.input + i), &result)) return 0;
+            memcpy(r.output + i, &result, 2);
+        }
+        return 1;
+    }
+    return elementwise(&r, op.kind);
 }
