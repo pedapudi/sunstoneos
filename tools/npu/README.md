@@ -18,9 +18,10 @@ cc="${SUNSTONE_CACHE:-$HOME/.cache/sunstoneos}/build/npu-toolkit/npucc"
 The compiler and emulator need no container. The optional [ONNX importer](import_onnx.py)
 uses Python, NumPy and ONNX (tested with ONNX 1.24.0). For example, run
 `python3 tools/npu/import_onnx.py fragment.onnx --formats f16,f16,q12 > sum.nb`.
-The matrix path accepts the matrix operations below in the default domain
-(IR 8, opset 17, float32). The inputs and output must have identical static shapes. Choose the target formats explicitly. Supply raw codes to the
-generated graph. Quantizing a floating-point model can change its results.
+Use static float32 tensors in the default domain. Dense layers with constant
+weights and 3×3 convolutions use IR 7, opset 11. The other paths use IR 8,
+opset 17. See `--help` for accepted format tuples. The compiler rejects
+unknown graphs. The caller supplies input codes in the chosen format.
 
 ## Supported inputs
 
@@ -34,7 +35,16 @@ generated graph. Quantizing a floating-point model can change its results.
 | `sigmoid ROWS COLS` | Finite binary16 | Signed Q15 |
 | `tanh ROWS COLS` | Finite binary16 | Binary16 |
 | `swish ROWS COLS` | Signed Q13 | Signed Q13 |
-| `linear 8 176 176 XS YS` | Signed INT16, scale XS | Signed INT16, scale YS |
+| `deep R C` | Q13, Q12, Q13 | Q10 ReLU of w × (x × z + w) |
+| `softmax 16 32` or `softmax 16 64` | Binary16 rows | Binary16 probabilities |
+| `layernorm R C IN_FL OUT_FL` | Signed fixed point, beta then gamma as binary32 on compiler stdin | Signed fixed point |
+| `glu R C F` | Q13 split along columns | QF with half as many columns |
+| `matmul B R K C AF BF YF` | Two batched signed matrices [B,R,K] and [B,K,C] | Signed [B,R,C] |
+| `floor R C`, `exp R C`, `sin R C` | Binary16 | Binary16 |
+| `gather R C N` | Binary16, N constant INT32 row indices on compiler stdin | N rows |
+| `resize W H C`, `pad W H C` | NCHW image, binary16 or Q13 respectively | Double both dimensions or zero-pad one pixel per side |
+| `reciprocal R C F` | Signed QF | Saturated Q15 |
+| `linear 8 K N XS YS` | Signed INT16, scale XS | Signed INT16, scale YS |
 | `conv W H IN OUT XS XZ WS WZ YS YZ` | One NCHW image of affine UINT8 codes | UINT8, OUT channels, (H−2) × (W−2) |
 
 The CLI reads exact little-endian tensor bytes. Q12 means a signed 16-bit
@@ -64,16 +74,18 @@ The board application supplies quantized weights and scales to
 `npu_projection`. The library emits two hardware transposes around a 1×1
 kernel. The CLI takes parameters on stdin in this order.
 
-1. INT8 weights in 176 output rows of 176 input features each.
+1. INT8 weights in N output rows of K input features each.
 2. One INT32 bias per output, in units of XS × channel scale.
 3. One positive binary32 weight scale per output. The combined multiplier
    XS × channel scale / YS must round to a normal binary32 value below 2.
 
 The host accepts a float32 MatMul followed by a bias Add (IR 7, opset 11).
-Use `--calibrate rows.npy` with float32 samples shaped [M, 176]. Supply
-`--weight-scales scales.npy` to preserve the 176 original channel steps.
+Use `--calibrate rows.npy` with float32 samples shaped [M, K]. Supply
+`--weight-scales scales.npy` to preserve the original channel steps.
 Otherwise [calibration](quantize.py) derives them from per-channel peaks.
-Only the 8 × 176 input and 176 × 176 weight tile is supported. Inspect the
+The eight-row profile supports K × N of 176 × 176, 176 × 352, 176 × 704 and 704 × 176.
+The separate batched MatMul accepts square outputs of width 8 or 16,
+K up to 64 and whole 64-byte operand planes. Inspect the
 compiled tensor scales before encoding new inputs.
 
 ### Convolution
@@ -89,13 +101,62 @@ offsets outside signed INT8. For ONNX Conv, use IR 7, opset 11 and
 `--affine XS XZ WS WZ YS YZ` with [inline float32 weights and biases](../npu-conv-fixture.py).
 The importer rounds to nearest even and rejects unrepresentable codes.
 
+For INT8 use `--affine XS XZ YS YZ`. The importer derives a symmetric
+weight scale per output. For two independent convolutions supply both sets
+of arguments in graph order. The CLI uses `conv-i8`, `dual-i8` and `dual-u8`.
+
+## Compile the Mimus encoder
+
+[mimus.py](mimus.py) emits `npu_graphs.region`, `npu_layers.region` and
+`npu.json` for [the pinned Mimus application](../../apps/mimus/source.json).
+The CPU still handles feature extraction, positions, the output head and
+decoding. The compiler emits 16 layers of entry projections, streaming
+attention, output projection and gate, temporal convolution and final
+feed-forward blocks, plus a folded subsampler. Each attention graph runs
+twice per query tile. Slots share read-only graph bytes.
+
+Set `MIMUS` to the trusted Mimus checkout. Supply the original base and
+overlay model files. Choose **one** way to obtain calibration.
+
+```sh
+loader="$MIMUS/sunstoneos/tools/npu-mimus-linear.py"
+python3 tools/npu/mimus.py extract --npucc "$cc" --pack npu_graphs.region \
+  --layers npu_layers.region --output calibration.json
+
+# Or measure fresh ranges from training data alone.
+python3 tools/npu/mimus.py calibrate --loader "$loader" --models base.mimus overlay.mimus \
+  --window inputs.npy positions.npy --output calibration.json
+```
+
+Each `--window` supplies two float32 arrays. Save the valid input rows
+before each Mimus encoder layer as [16,T,176]. Save that layer's projected
+relative position table as [16,4,44,2T−1], centered on zero. Repeat the
+option for additional utterances. The first 128-row tile determines the
+weight steps. All windows contribute to activation ranges and attention
+mask constants. Include long speech so the running attention sum sees
+multiple tiles. Subsampling uses the deployed fixed-point formats.
+
+```sh
+python3 tools/npu/mimus.py build --npucc "$cc" --loader "$loader" \
+  --models base.mimus overlay.mimus --calibration calibration.json --output package
+"$cc" inspect package/npu_graphs.region
+```
+
+The build reads no reference executable. The exported calibration contains
+formats, channel steps, compression dictionaries, mask constants and slot
+sharing choices. Fresh calibration generates compression codes from the
+weights. It can change probabilities and words. Deploy the two matching
+regions together after checking the hashes in `npu.json`. See the
+[comparisons and limits](../../docs/status/npu.md).
+
 ## Embedding and validation
 
 `make -C tools/npu lib` builds a static library. [npucc.h](npucc.h) declares
-the buffer API. Supply a word-aligned `npu_buffer` of `NPU_PROJECTION_BYTES`
-(52,104 bytes) for a projection or `NPU_SMALL_BYTES` (5,832 bytes) otherwise.
-A zero return means there is no usable graph. The emulator needs a separate
-`npu_workspace`. Keep these buffers disjoint and off small task stacks. Keep the compiled
+the buffer API. Supply word-aligned storage. `NPU_GRAPH_BYTES` (2,389,080)
+covers the subsampler, `NPU_PROJECTION_BYTES` (205,480) covers a dense
+projection and `NPU_SMALL_BYTES` (11,744) covers the small board examples.
+A zero return means there is no usable graph. The emulator reuses one
+`npu_workspace` (4,247,288 bytes on the tested host). Keep these buffers disjoint and off small task stacks. Keep the compiled
 graph and index alive across pending `ss_npu_register_graph` calls until
 the OS accepts or rejects it. A local timeout does not release either one.
 See [the registration contract](../../include/sunstone_app.h).
@@ -113,7 +174,9 @@ This checks the OS index and admits each stored graph, counting aliases
 separately from payloads. Admission cannot establish numerical accuracy.
 
 Enable `SUNSTONE_NPU_GRAPHS_COMPILE` in the [graph application](../../apps/npu-graphs/cmake/application.cmake)
-with its [12 cases](../../apps/npu-graphs/models-compile.json). Set
+with [basic operations](../../apps/npu-graphs/models-compile.json),
+[additional operators](../../apps/npu-graphs/models-operators.json) or
+[shaders](../../apps/npu-graphs/models-shr.json). Set
 `SUNSTONE_NPU_GRAPHS_ARTIFACTS` to the combined graph variants, conv8 and
 linear-i16-per-row artifact map and `SUNSTONE_NPU_GRAPHS_MODELS` to that
 case list. The projection uses the [pinned source parameters](../npu-conformance-references.json)
@@ -123,7 +186,7 @@ each graph and compares every byte before registration. The receipt checks
 the actual NPU results against the simulator and records shutdown.
 Keep the build identity with the receipt to distinguish the two modes.
 
-The [reference tools](../../docs/npu-compiler.md) remain necessary for full
-models and independent comparison. [Issue 12](https://github.com/pedapudi/sunstoneos/issues/12)
-tracks the missing operations, quantization, multi-operation scheduling,
-hardware parity and performance. No implicit CPU fallback is available.
+The [reference tools](../../docs/npu-compiler.md) still cover unsupported
+models and provide independent comparisons. [Issue 12](https://github.com/pedapudi/sunstoneos/issues/12)
+tracks broader lowering, numerical differences, hardware qualification
+and performance. No implicit CPU fallback is available.
