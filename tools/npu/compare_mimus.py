@@ -26,10 +26,17 @@ def second_shift(desc):
     return ((desc[23] >> 25) | ((desc[27] >> 31) << 7)) - 127
 
 
+def dequantize(weight):
+    codes, steps = weight[3:]
+    return codes * steps.astype(np.float32)[:, None]
+
+
 def projection(coeff, weight, bias, *, xfl=None, yfl=None):
     """Quantize source weights and bias using the calibrated channel gains."""
-    codes, steps = weight[3:]
-    weights = codes * steps.astype(np.float32)[:, None]
+    return quantize_projection(coeff, dequantize(weight), bias, xfl=xfl, yfl=yfl)
+
+
+def quantize_projection(coeff, weights, bias, *, xfl=None, yfl=None):
     channels = len(weights)
     # Each channel ends in a six-byte bias and a binary32 multiplier.
     params = (channels * 10 + 63) & ~63
