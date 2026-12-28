@@ -25,7 +25,8 @@ def main():
     spec = importlib.util.spec_from_file_location('worktree_cleaner', ROOT / 'tools/clean-generated.py')
     tool = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(tool)
-    tool.CACHE = out / 'cache'
+    sandbox = out / 'cache'
+    tool.CACHE = sandbox
     tool.CODEX_WORKTREES = out / '.codex/worktrees'
     root = out / 'worktrees'
     main_tree = root / 'main'
@@ -57,8 +58,9 @@ def main():
     git('worktree', 'add', '-b', 'codex/link', link)
     link.parent.rename(out / 'moved')
     link.parent.symlink_to(out / 'moved')
-    cache = trees['done'] / '__pycache__'
-    cache.mkdir(); (cache / 'module.pyc').write_bytes(b'bytecode')
+    bytecode = trees['done'] / '__pycache__'
+    bytecode.mkdir()
+    (bytecode / 'module.pyc').write_bytes(b'bytecode')
     (trees['unique'] / 'feature').write_text('unique committed work\n')
     git('add', '.', cwd=trees['unique']); git('commit', '-m', 'Unique work', cwd=trees['unique'])
     git('worktree', 'add', '--detach', nested('unique'), 'work/unique')
@@ -73,7 +75,7 @@ def main():
     evidence = main_tree / 'docs/evidence'
     evidence.mkdir(parents=True)
     (evidence / 'record.json').write_text(json.dumps({'input': str(trees['referenced'] / 'README')}))
-    queue = tool.CACHE / 'board-queue'
+    queue = sandbox / 'board-queue'
     queue.mkdir(parents=True)
     (queue / 'state.json').write_text(json.dumps({'jobs': [
         {'id': 'queued-fixture', 'state': 'queued', 'options': {'host_tree': str(trees['queued'])}}
@@ -91,7 +93,7 @@ def main():
             assert any('six hours' in reason for row in rows if row['path'] == str(path) for reason in row['reasons'])
         cases.append('recent worktree protected')
         tool.RECENT_OK = True
-        pending = tool.CACHE / 'land-queue/queue.json'
+        pending = sandbox / 'land-queue/queue.json'
         pending.parent.mkdir()
         pending.write_text(json.dumps([dict(id=3, worktree=str(done), state='queued')]))
         held = tool.clean_worktrees(main_tree, root, names=['codex/done'], apply=True)

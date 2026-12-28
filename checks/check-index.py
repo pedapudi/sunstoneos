@@ -45,7 +45,6 @@ import argparse
 import ast
 import errno
 import functools
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -63,6 +62,7 @@ import build_graph
 import gate_images
 import harness
 import host_space
+from check_output import remove, slim_directory
 from host_evidence import copy_evidence
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -77,7 +77,6 @@ HOST_ONLY = {
     'gate-inputs.py': '--output',        # reads USB check declarations without opening a device
     'integration-gate.py': '--output',   # scratch git repos and stub executables, including the simulated USB checks
     'board-runner.py': '--out',           # fake FEL and board under the output directory
-    'clean-worktrees.py': '--output',     # fake Git trees, evidence and queues under the output directory
     'usb-disconnect.py': '--output',      # sysfs metadata fixtures; no device is opened
     'usb-access-discover.py': '--output', # fixture sysfs tree; no device is opened
     'board-npu-on-admission.py': '--out',        # offline admission with a model of the runner
@@ -154,7 +153,7 @@ COMPLETE_INPUTS = {
     # The gate fixture runs the gate and its helpers against a scratch checkout.
     # It reads one real declaration and replaces the selector, builds and checks with stubs.
     'integration-gate.py': ('tools/integration-gate.py', 'tools/build_graph.py', 'tools/gate_images.py',
-                            'tools/gate_slots.py', 'tools/gate-slots.json', 'tools/clean-generated.py', 'tools/land.py',
+                            'tools/gate_slots.py', 'tools/gate-slots.json', 'tools/check_output.py', 'tools/land.py',
                             'tools/host_evidence.py', 'tools/host_priority.py', 'tools/host_space.py',
                             'checks/returning-watchdog.py'),
 }
@@ -320,6 +319,11 @@ class Tree:
                     self.suffixes.setdefault('/'.join(parts[at:]), []).append(name)
         self.texts, self.reader = {}, None
         self.archive = None
+        # A fixture can use different helpers at the two ends of a comparison.
+        self.complete_inputs = COMPLETE_INPUTS
+        if revision and 'checks/check-index.py' in self.names:
+            index = parse(self.text('checks/check-index.py'))
+            self.complete_inputs = literals(index, 'COMPLETE_INPUTS').get('COMPLETE_INPUTS', {})
 
     def graph_source(self):
         """Share one lazy checkout across all cold configurations of a historical tree."""
@@ -601,8 +605,8 @@ def used(name, tree, words, places, inputs):
     folder, base = os.path.split(name)
     if not name.endswith('.py'):
         return ()
-    if folder == 'checks' and base in COMPLETE_INPUTS:
-        inputs.update(tree.declared(name), COMPLETE_INPUTS[base])
+    if folder == 'checks' and base in tree.complete_inputs:
+        inputs.update(tree.declared(name), tree.complete_inputs[base])
         return ()
     named, modules, lists, configures = tree.names_in(name)
     # A script finds its neighbours first; checks and tools import from each other. A tool that names a check in a
@@ -703,7 +707,7 @@ def execute_check(command, environment, timeout, log):
             return 124
 
 
-def run_check(name, option, output, timeout, full_output, ram, cleaner, disposable):
+def run_check(name, option, output, timeout, full_output, ram, disposable):
     """Keep failures even when the caller needs no passing record."""
     stem = Path(name).stem
     try:
@@ -729,7 +733,7 @@ def run_check(name, option, output, timeout, full_output, ram, cleaner, disposab
                 log.write((str(error) + '\n').encode())
                 result['exit'] = 1
         if disposable and result['exit'] == 0:
-            cleaner.remove(scratch)
+            remove(scratch)
             return result
         out = output()
         destination = out / stem
@@ -738,11 +742,11 @@ def run_check(name, option, output, timeout, full_output, ram, cleaner, disposab
         if artifact.exists() or artifact.is_symlink():
             if not full_output:
                 if result['exit'] == 0 and artifact.is_dir() and not artifact.is_symlink():
-                    cleaner.slim_directory(artifact)
+                    slim_directory(artifact)
                 publish_output(artifact, destination)
             result['output'] = str(destination)
         for path in scratch.iterdir():
-            cleaner.remove(path)
+            remove(path)
         scratch.rmdir()
     except OSError as error:
         result.setdefault('exit', 1)
@@ -820,13 +824,10 @@ def main():
         return out
 
     ram = ram_directory()
-    spec = importlib.util.spec_from_file_location('clean_generated', ROOT / 'tools/clean-generated.py')
-    cleaner = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(cleaner)
     results = {}
     for name in runnable:
         result = results[name] = run_check(name, index[name]['output_option'], output, args.timeout, args.keep_full_output,
-                                           ram, cleaner, args.output is None)
+                                           ram, args.output is None)
         print(f'{"FAIL" if result["exit"] or "retention_error" in result else "PASS"} checks/{name}')
     failed = any(r['exit'] or 'retention_error' in r for r in results.values())
     if args.output is None and not failed:

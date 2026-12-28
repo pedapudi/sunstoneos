@@ -37,6 +37,7 @@ import hashlib
 import importlib.util
 import json
 from pathlib import Path
+from check_output import slim_directory
 from host_evidence import copy_evidence, gate_records, unique_directory
 import host_priority
 import build_graph
@@ -639,9 +640,6 @@ def main(argv=None):
     scratch = unnamed.with_name('sunstoneos-gate-%s-%s' % (args.label, unnamed.name[-8:]))
     os.rename(unnamed, scratch)
     atexit.register(shutil.rmtree, scratch, True)
-    spec = importlib.util.spec_from_file_location('clean_generated', Path(__file__).with_name('clean-generated.py'))
-    cleaner = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(cleaner)
 
     def scratch_evidence(name, command):
         """The command with its evidence paths moved into the step's own RAM directory, and that directory (None when the step
@@ -660,7 +658,7 @@ def main(argv=None):
                 for directory in ([d for d in sorted(top.iterdir()) if d.is_dir() and not d.is_symlink()]
                                   if top.name in ('images', 'indexed') and top.is_dir() else [top]):
                     if directory.is_dir() and not directory.is_symlink():
-                        cleaner.slim_directory(directory)
+                        slim_directory(directory)
         # Parallel copies can both try to create the same parent directory.
         with evidence_lock:
             copy_evidence(root, evidence, pass_fds=(scratch_lock,))

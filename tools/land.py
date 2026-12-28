@@ -395,7 +395,7 @@ def retry_passes(cache, tree, last, tip, protected, commands):
         # Test sources, headers and data can live beside the check or in the virtual OS.
         # Gate helpers can change commands or selection independently of the check's own inputs.
         unsafe = {'checks/harness.py', 'tools/build_graph.py', 'tools/gate_images.py', 'tools/gate_slots.py',
-                  'tools/host_evidence.py', 'tools/host_priority.py', 'tools/host_space.py', 'tools/clean-generated.py'}
+                  'tools/host_evidence.py', 'tools/host_priority.py', 'tools/host_space.py', 'tools/check_output.py'}
         if not paths or unsafe.intersection(paths) or protected_hits(paths, protected):
             return None
         other = [p for p in paths if not p.startswith(('checks/', 'platform/qemu-os/'))
