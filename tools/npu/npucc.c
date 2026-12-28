@@ -2,6 +2,7 @@
  * and docs/hardware/npu-command-formats.md. No templates read from binaries. */
 #include "npucc.h"
 #include "sp.h"
+#include "activation.h"
 #include "nbg_model.h"
 #include <string.h>
 
@@ -10,7 +11,7 @@
 #endif
 
 typedef uint32_t u32;
-enum { HEADER = 15, ENTRY = 11, ACT_BYTES = (1024 + 3) * 4, SRAM_BASE = 96 * 1024 };
+enum { HEADER = 15, ENTRY = 11, ACT_BYTES = ACT_WORDS * 4, SRAM_BASE = 96 * 1024 };
 struct writer { u32 *base, *entry, *next; };
 
 /* Each record is word sized. The only stricter alignment is the coefficient
@@ -38,23 +39,6 @@ static u32 crc32(const void *data, size_t bytes)
             crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
     }
     return ~crc;
-}
-
-/* One sign bit, five exponent bits and fifteen fraction bits. The grid
- * samples the four most significant fraction bits. Clamp the reserved top
- * exponent to the largest finite value and flush denormals. Negative inputs
- * map to signed zero. The final three parameters and alignment follow the
- * observed equal-scale activation profile. */
-static void relu_table(u32 *table)
-{
-    for (u32 i = 0; i < 512; ++i) {
-        u32 exponent = (i >> 4) ^ 16u;
-        u32 fraction = (i & 15u) << 11;
-        table[i] = exponent == 0 ? 0 : exponent == 31 ? (31u << 15) - 1
-                                                         : (exponent << 15) | fraction;
-        table[i + 512] = 1u << 20;
-    }
-    table[1024] = 0x35000000; /* 2^-21 in binary32 */
 }
 
 static void tensor(u32 *p, u32 cols, u32 rows, u32 channels, u32 scale, u32 zero,
@@ -119,11 +103,13 @@ static size_t emit(struct npu_binary *out, enum npu_op op, u32 rows, u32 cols,
 {
     static const char *const layers[] = {"ActivationLayer","TensorAdd_SP","TensorSub_SP",
                                          "TensorMul","ConvolutionReluPoolingLayer2"};
-    const u32 chain = op >= NPU_MUL_ADD, steps = 1 + chain;
+    const u32 chain = op >= NPU_MUL_ADD && op <= NPU_ADD_MUL_RHS, steps = 1 + chain;
     const int rhs = op != NPU_MUL_ADD;
     const enum npu_op second = op == NPU_ADD_MUL_RHS ? NPU_MUL : NPU_ADD;
     if (chain) op = second == NPU_MUL ? NPU_ADD : NPU_MUL;
-    const u32 binary = op != NPU_RELU && !c, stream = op == NPU_ADD || op == NPU_SUB;
+    const int activation = op == NPU_RELU || op >= NPU_SIGMOID;
+    const int half_input = op == NPU_SIGMOID || op == NPU_TANH;
+    const u32 binary = !activation && !c, stream = op == NPU_ADD || op == NPU_SUB;
     const u32 inputs = 1 + binary + chain, count = binary ? 11 : 13;
     const u32 extra = stream ? 104 : 0, next_extra = chain && !stream ? 104 : 0;
     /* Reserve whole 256-byte SRAM bursts. External strides stay unpadded. */
@@ -144,14 +130,14 @@ static size_t emit(struct npu_binary *out, enum npu_op op, u32 rows, u32 cols,
     u32 *checks = section(&w, NBG_SECTION_CHECKSUM, (3 - binary) * 8, 8);
     u32 *in = section(&w, NBG_INPUT, 112 * inputs, 112);
     u32 *output = section(&w, NBG_OUTPUT, 112, 112);
-    tensor(in, cols, rows, c ? c->inputs : 0, c ? in_scale : stream ? 0 :
+    tensor(in, cols, rows, c ? c->inputs : 0, c ? in_scale : stream || half_input ? 0 :
            op == NPU_MUL ? 13 : fraction, c ? c->input_zero : 0, "input/output[0]");
     if (binary) tensor(in + 28, cols, rows, 0, stream ? 0 : 12, 0, "input/output[1]");
     if (chain) tensor(in + 56, cols, rows, 0, stream ? 13 : 0, 0, "input/output[2]");
     tensor(output, c ? cols - 2 : cols, c ? rows - 2 : rows, c ? c->outputs : 0,
            c ? out_scale : fraction, c ? c->output_zero : 0, "uid_1_out_0");
     u32 *layer = section(&w, NBG_LAYER, 76 * steps, 76);
-    strcpy((char *)layer, layers[op]);
+    strcpy((char *)layer, layers[activation ? NPU_RELU : op]);
     layer[16] = c ? 2 : steps;
     layer[17] = 1;
     layer[18] = steps;
@@ -162,7 +148,7 @@ static size_t emit(struct npu_binary *out, enum npu_op op, u32 rows, u32 cols,
     }
     const u32 last = UINT32_MAX;
     const u32 ops[] = {0xffff,0xffff,last,0,0,1,0,last,
-                       op == NPU_RELU ? 7 : stream ? 6 : 2,0,0,1,1,4 + chain,0,0,
+                       activation ? 7 : stream ? 6 : 2,0,0,1,1,4 + chain,0,0,
                        second == NPU_MUL ? 2 : 6,1,1,2,6,5,0,1};
     memcpy(section(&w, NBG_OPERATION, 32 * (steps + 1), 32), ops, 32 * (steps + 1));
     u32 *d = section(&w, NBG_NN, 192 * steps, 192);
@@ -208,15 +194,17 @@ static size_t emit(struct npu_binary *out, enum npu_op op, u32 rows, u32 cols,
         range[1] = ACT_BYTES;
         coeff_bytes = (ACT_BYTES + 63) & ~63u;
         coeff = section(&w, NBG_COEFF, coeff_bytes, 1);
-        relu_table(coeff);
+        activation_table(op, coeff);
         const u32 pitch = cols * 2, plane = rows * pitch;
         const u32 tx = cols < 127 ? cols : 127;
         const u32 ty = rows < 320 / tx ? rows : 320 / tx;
         const u32 shape = (rows << 19) | (cols << 6);
         const u32 act[48] = {
-            [0]=0x80100046, [1]=shape, [2]=0xf8000000, [3]=shape,
+            [0]=0x80100046, [1]=shape | (half_input ? 5 : 0) | (op == NPU_TANH ? 16 : 0),
+            [2]=0xf8000000, [3]=shape | (half_input ? 4 : 0),
             [4]=(ty<<25)|(tx<<18)|0x4001, [8]=(plane<<16)|0x1000,
-            [15]=0x30380000, [16]=(plane<<16)|pitch, [17]=pitch,
+            [15]=op == NPU_TANH ? 0x30000000 : half_input ? 0x30200000 : 0x30380000,
+            [16]=(plane<<16)|pitch, [17]=pitch,
             [18]=0x10000000, [19]=plane%64 ? 0x03ffffff : 0x0fffffff,
             [20]=0x18000000, [21]=0x03ffffff, [22]=0x20000, [23]=2,
             [26]=(plane & 0xffff0000u)|(plane>>16), [27]=0x15000, [28]=0x4000000,
@@ -249,9 +237,11 @@ static size_t emit(struct npu_binary *out, enum npu_op op, u32 rows, u32 cols,
 
 size_t npu_matrix(struct npu_binary *out, enum npu_op op, u32 rows, u32 cols, unsigned fraction)
 {
-    if (!out || (unsigned)op > NPU_ADD_MUL_RHS || op == NPU_CONV ||
+    if (!out || (unsigned)op > NPU_SWISH || op == NPU_CONV ||
         !rows || !cols || rows >= 8192 || cols >= 8192) return 0;
-    if (fraction != (op == NPU_ADD_MUL_RHS ? 11u : 12u) && !(fraction == 13 && op == NPU_RELU)) return 0;
+    unsigned expected = op == NPU_ADD_MUL_RHS ? 11 : op == NPU_SIGMOID ? 15 :
+                        op == NPU_TANH ? 0 : op == NPU_SWISH ? 13 : 12;
+    if (fraction != expected && !(fraction == 13 && op == NPU_RELU)) return 0;
     return emit(out, op, rows, cols, fraction, NULL, 0, 0);
 }
 
