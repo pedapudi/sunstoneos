@@ -4,13 +4,13 @@
 #include <stdint.h>
 
 enum {
-    NPU_LINEAR_ROWS = 8, NPU_LINEAR_FEATURES = 704,
+    NPU_LINEAR_ROWS = 8, NPU_LINEAR_DFP_ROWS = 128, NPU_LINEAR_FEATURES = 704,
     NPU_LINEAR_WEIGHTS = 176 * NPU_LINEAR_FEATURES, NPU_LINEAR_COEFF_MAX = 201664
 };
 
 /* Signed INT16 activations and signed INT8 weights [outputs, inputs].
  * Each output has one weight scale and one bias in accumulator units.
- * Each tile covers eight rows. Supported input by output widths are
+ * The eight-row projection supports input by output widths of
  * 176 by 176, 352 or 704 and 704 by 176. */
 struct npu_linear {
     uint32_t rows, inputs, outputs;
@@ -23,6 +23,17 @@ struct npu_linear {
 /* Caller-owned disjoint buffers. Return one on success, zero on error. */
 int npu_linear_lower(const struct npu_linear *, uint32_t descriptor[48],
                      uint8_t *coeff, uint32_t capacity, uint32_t *bytes, uint32_t *sram);
+
+/* The 128-row fixed-point pass consumes and produces transposed SRAM
+ * matrices. It also supports 176 by 180. Input and output scales are
+ * positive normal powers of two. For fused channel multipliers, supply
+ * them as weight_scale and use unit input and output scales.
+ *
+ * The caller places both tensor rings and provides a 256-byte aligned
+ * exclusive cache end in SRAM. The descriptor returns the cache start
+ * in word 11. Keep both rings outside the cache during this pass. */
+int npu_linear_dfp_lower(const struct npu_linear *, uint32_t descriptor[48],
+                         uint8_t *coeff, uint32_t capacity, uint32_t *bytes, uint32_t cache_end);
 
 /* Supply dimensions and tensor scales in linear, inputs * outputs weights,
  * and outputs elements each for the bias and weight scale arrays. On success,
