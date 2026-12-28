@@ -113,13 +113,13 @@ if case == "fail":
 raise SystemExit(17 if case == "fail" else 0)
 ''')
     (source / 'checks/unselected.py').write_text('print("unselected")\n')
-    cache = out / 'scratch-cache'
+    sandbox = out / 'scratch-cache'
     for case in ('pass', 'fail'):
         completed = subprocess.run([sys.executable, '-B', 'checks/check-index.py', '--check', path.name, '--run'],
                                    cwd=source, capture_output=True, text=True,
-                                   env={**env, 'SUNSTONE_CACHE': str(cache), 'PRODUCER_CASE': case,
+                                   env={**env, 'SUNSTONE_CACHE': str(sandbox), 'PRODUCER_CASE': case,
                                         'PRODUCER_DESTINATION': str(out)})
-        runs = list((cache / 'build').glob('check-run-*'))
+        runs = list((sandbox / 'build').glob('check-run-*'))
         if case == 'pass':
             assert completed.returncode == 0 and not runs, completed
         else:
