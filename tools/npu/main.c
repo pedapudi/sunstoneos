@@ -239,7 +239,6 @@ static size_t compile(struct npu_buffer b, int n, char **a)
     if (!strcmp(a[0], "floor")) return npu_unary(b, SHADER_FLOOR, rows, cols);
     if (!strcmp(a[0], "exp")) return npu_unary(b, SHADER_EXP, rows, cols);
     if (!strcmp(a[0], "sin")) return npu_unary(b, SHADER_SIN, rows, cols);
-    if (!strcmp(a[0], "sin-rne")) return npu_unary(b, SHADER_SIN_RNE, rows, cols);
     if (!strcmp(a[0], "layernorm")) {
         float beta[176], gamma[176];
         if ((cols != 64 && cols != 176) || fread(beta, sizeof *beta, cols, stdin) != cols ||
@@ -408,7 +407,7 @@ int main(int argc, char **argv)
     } else {
         fputs("npucc compile relu ROWS COLS 12|13\n"
               "npucc compile glu|reciprocal ROWS COLS F\n"
-              "npucc compile softmax|deep|floor|exp|sin|sin-rne ROWS COLS\n"
+              "npucc compile softmax|deep|floor|exp|sin ROWS COLS\n"
               "npucc compile gather ROWS COLS COUNT < int32-indices\n"
               "npucc compile relative-shift 4 128 (host only, FP32)\n"
               "npucc compile resize|pad W H CHANNELS\n"

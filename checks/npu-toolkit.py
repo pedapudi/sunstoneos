@@ -70,11 +70,6 @@ for case in fixtures['graphs']:
     graph.write_bytes(nb)
     inputs = b''.join(p.read_bytes() for p in sorted(folder.glob('input*.bin')))
     assert run('emulate', graph, data=inputs) == (folder / 'reference0.bin').read_bytes(), name
-    if name == 'sh-sin':
-        # Only element 628 differs between the two SIN rounding modes here.
-        graph.write_bytes(run('compile', 'sin-rne', case['rows'], case['width']))
-        expected = np.sin(np.frombuffer(inputs, '<f2').astype('f8')).astype('<f2')
-        assert run('emulate', graph, data=inputs) == expected.tobytes()
     if name == 'sm64':
         # Reduction order changes the rounding of the second probability.
         row = [-17/65536, -15/65536] + [0]*30 + [-9.015625]*12 + [-16]*20

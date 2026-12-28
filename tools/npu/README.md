@@ -40,17 +40,13 @@ unknown graphs. The caller supplies input codes in the chosen format.
 | `layernorm R C IN_FL OUT_FL` | Signed fixed point, beta then gamma as binary32 on compiler stdin | Signed fixed point |
 | `glu R C F` | Q13 split along columns | QF with half as many columns |
 | `matmul B R K C AF BF YF` | Two batched signed matrices [B,R,K] and [B,K,C] | Signed [B,R,C] |
-| `floor R C`, `exp R C`, `sin R C`, `sin-rne R C` | Binary16 | Binary16 |
+| `floor R C`, `exp R C`, `sin R C` | Binary16 | Binary16 |
 | `gather R C N` | Binary16, N constant INT32 row indices on compiler stdin | N rows |
 | `resize W H C`, `pad W H C` | NCHW image, binary16 or Q13 respectively | Double both dimensions or zero-pad one pixel per side |
 | `relative-shift 4 128` | FP32 [4,128,255] | FP32 [4,128,128], host only |
 | `reciprocal R C F` | Signed QF | Saturated Q15 |
 | `linear 8 K N XS YS` | Signed INT16, scale XS | Signed INT16, scale YS |
 | `conv W H IN OUT XS XZ WS WZ YS YZ` | One NCHW image of affine UINT8 codes | UINT8, OUT channels, (H−2) × (W−2) |
-
-`sin` preserves the reference compiler's round-toward-zero instruction.
-`sin-rne` requests round-to-nearest-even inside the instruction. Both
-narrow the final result to binary16 using round-to-nearest-even.
 
 The CLI reads exact little-endian tensor bytes. Q12 means a signed 16-bit
 integer multiplied by 2⁻¹². Concatenate dense row-major operands in input

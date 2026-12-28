@@ -536,14 +536,8 @@ int npu_emulate(struct npu_workspace *work, const void *graph, size_t bytes, con
                    shader_gather_run(rows, cols, count, span.data, input, output);
         }
         if (!nbg_model_table(&r.model, NBG_PPU_INSTR_TABLE, 0, &span)) return 0;
-        enum shader_op op;
-        if (span.bytes == shader_code_bytes(SHADER_FLOOR)) op = SHADER_FLOOR;
-        else if (span.bytes == shader_code_bytes(SHADER_EXP)) op = SHADER_EXP;
-        else if (span.bytes == shader_code_bytes(SHADER_SIN)) {
-            /* The first SIN follows load, two unpacks, two affine maps and
-             * scaling by 1/pi. Read its rounding mode, then verify all lanes. */
-            op = (span.data[6*16 + 4] & 3) == 2 ? SHADER_SIN_RNE : SHADER_SIN;
-        } else return 0;
+        enum shader_op op = span.bytes == shader_code_bytes(SHADER_FLOOR) ? SHADER_FLOOR :
+                            span.bytes == shader_code_bytes(SHADER_EXP) ? SHADER_EXP : SHADER_SIN;
         if (!matches(&r, npu_unary(r.canonical, op, rows, cols))) return 0;
         for (size_t i = 0; i < out_bytes; i += 2) {
             int16_t result;
