@@ -13,16 +13,16 @@ enum { XYZW = 0xe4, XYYY = 0x54, F32 = 0, F16 = 4, I16 = 5 };
 enum { INPUT = 0, OUTPUT = 2, UNPACK_LOW = 4, UNPACK_HIGH = 8,
        AFFINE = 12, PACK = 13, UNIFORMS = 17 };
 
-static void instruction(u32 *p, u32 op, u32 type, u32 dst)
+void shader_instruction(u32 *p, u32 op, u32 type, u32 dst, u32 mask)
 {
-    u32 mask = op == MAD || op == FLOOR || op == CONVERT ? 15 : 0;
-    p[0] = (op & 63) | (dst ? 1u << 12 : 0) | dst << 16 | mask << 23;
+    p[0] = (op & 63) | mask << 23;
+    if (dst != UINT32_MAX) p[0] |= 1u << 12 | dst << 16;
     p[1] = (op == CONVERT ? 2u : 4u) | (type >> 2) << 21; /* nearest-even conversion */
     p[2] = (op >> 6) << 16 | (type & 3) << 30;
     p[3] = 0;
 }
 
-static void source(u32 *p, unsigned slot, u32 group, u32 reg, u32 swizzle)
+void shader_source(u32 *p, unsigned slot, u32 group, u32 reg, u32 swizzle)
 {
     if (slot == 0) {
         p[1] |= 1u << 11 | reg << 12 | swizzle << 22;
@@ -37,13 +37,13 @@ static void source(u32 *p, unsigned slot, u32 group, u32 reg, u32 swizzle)
 
 static void image(u32 *p, int store)
 {
-    instruction(p, store ? IMAGE_STORE : IMAGE_LOAD, I16, store ? 0 : 1);
+    shader_instruction(p, store ? IMAGE_STORE : IMAGE_LOAD, I16, store ? UINT32_MAX : 1, 0);
     p[0] |= 7u << 27 | (store ? 1u << 11 : 0);
-    source(p, 0, UNIFORM, store ? OUTPUT : INPUT, XYZW);
-    source(p, 1, TEMP, 0, XYYY); /* dispatch coordinates */
-    if (store) source(p, 2, TEMP, 1, XYZW);
+    shader_source(p, 0, UNIFORM, store ? OUTPUT : INPUT, XYZW);
+    shader_source(p, 1, TEMP, 0, XYYY); /* dispatch coordinates */
+    if (store) shader_source(p, 2, TEMP, 1, XYZW);
     else {
-        source(p, 2, IMMEDIATE, 0, 0);
+        shader_source(p, 2, IMMEDIATE, 0, 0);
         p[3] |= 2u << 25; /* signed zero */
     }
 }
@@ -51,13 +51,13 @@ static void image(u32 *p, int store)
 static void lanes(u32 *p, u32 dst, u32 control)
 {
     int pack = control == PACK;
-    instruction(p, LANES, pack ? F16 : F32, dst);
+    shader_instruction(p, LANES, pack ? F16 : F32, dst, 0);
     p[0] |= (pack ? 23u : 19u) << 27 | (pack ? 3u : 2u) << 13;
     if (pack) p[0] |= 1u << 11;
     p[1] |= 1u << 5;
-    source(p, 0, TEMP, pack ? 2 : 1, 0);
-    source(p, 1, TEMP, 1, XYZW);
-    source(p, 2, CONTROL, control, XYZW);
+    shader_source(p, 0, TEMP, pack ? 2 : 1, 0);
+    shader_source(p, 1, TEMP, 1, XYZW);
+    shader_source(p, 2, CONTROL, control, XYZW);
 }
 
 static void affine(u32 *p, u32 component)
@@ -65,10 +65,10 @@ static void affine(u32 *p, u32 component)
     /* Replicate a uniform component over xyzw. Each pair holds scale
      * and offset, in input and output order. */
     for (u32 r = 2; r; --r, p += 4) {
-        instruction(p, MAD, F32, r);
-        source(p, 0, TEMP, r, XYZW);
-        source(p, 1, UNIFORM, AFFINE, 0x55 * component);
-        source(p, 2, UNIFORM, AFFINE, 0x55 * (component + 1));
+        shader_instruction(p, MAD, F32, r, 15);
+        shader_source(p, 0, TEMP, r, XYZW);
+        shader_source(p, 1, UNIFORM, AFFINE, 0x55 * component);
+        shader_source(p, 2, UNIFORM, AFFINE, 0x55 * (component + 1));
     }
 }
 
@@ -83,15 +83,15 @@ static void program(u32 *p)
     affine(p + 12, 0);
     p += 20;
     for (u32 r = 2; r; --r, p += 4) {
-        instruction(p, FLOOR, F32, r);
-        source(p, 2, TEMP, r, XYZW);
+        shader_instruction(p, FLOOR, F32, r, 15);
+        shader_source(p, 2, TEMP, r, XYZW);
     }
     affine(p, 2);
     p += 8;
     for (u32 r = 2; r; --r, p += 4) {
-        instruction(p, CONVERT, F16, r);
-        source(p, 0, TEMP, r, XYZW);
-        source(p, 1, IMMEDIATE, 0, 0);
+        shader_instruction(p, CONVERT, F16, r, 15);
+        shader_source(p, 0, TEMP, r, XYZW);
+        shader_source(p, 1, IMMEDIATE, 0, 0);
         p[2] |= 4u << 27; /* unsigned zero */
     }
     lanes(p, 1, PACK);
@@ -135,37 +135,55 @@ int shader_floor(u32 elements, u32 code[SHADER_FLOOR_PROGRAM_WORDS],
     uniform[4 * AFFINE] = uniform[4 * AFFINE + 2] = 0x3f800000; /* unit scales */
     mapping(uniform + 4 * PACK, 0, 1);
 
-    /* Register order and pinned sync values follow the loader's shader
-     * grammar. Each vec4 uniform packet ends with one alignment word. */
-    enum { NOP = 0x18000000, STALL = 0x48000000, TOKEN = 0x701,
-           COUNT = SHADER_FLOOR_CODE_BYTES / 16 };
+    u32 *p = shader_prologue(state);
+    for (u32 i = 0; i < UNIFORMS; ++i) p = shader_uniform(p, i * 4, uniform + i * 4);
+    shader_dispatch(shader_setup(p), SHADER_FLOOR_CODE_BYTES / 16, 3, 1, elements / 32, 1, 1);
+    return 1;
+}
+
+/* Register order and pinned sync values follow the loader's shader
+ * grammar. Each vec4 uniform packet ends with one alignment word. */
+enum { NOP = 0x18000000, STALL = 0x48000000, TOKEN = 0x701 };
+
+u32 *shader_prologue(u32 *p)
+{
     const u32 prologue[] = {0x08015580,2,0x08010e02,TOKEN,STALL,TOKEN};
-    memcpy(state, prologue, sizeof prologue);
-    u32 *p = state + sizeof prologue / 4;
-    for (u32 i = 0; i < UNIFORMS; ++i) {
-        *p++ = 0x0804d800 + i * 4;
-        memcpy(p, uniform + 4 * i, 16);
-        p += 4;
-        *p++ = NOP;
-    }
-    _Static_assert(sizeof prologue + UNIFORMS * 24 + 13 * 4 == SHADER_FLOOR_PATCH_PROGRAM,
-                   "program address follows six register writes and its header");
+    memcpy(p, prologue, sizeof prologue);
+    return p + sizeof prologue / 4;
+}
+
+u32 *shader_uniform(u32 *p, u32 offset, const u32 data[4])
+{
+    p[0] = 0x0804d800 + offset;
+    memcpy(p + 1, data, 16);
+    p[5] = NOP;
+    return p + 6;
+}
+
+u32 *shader_setup(u32 *p)
+{
+    const u32 setup[] = {0x080102a4,0, 0x08010420,0, 0x08010416,0, 0x08010409,0};
+    memcpy(p, setup, sizeof setup);
+    return p + sizeof setup / 4;
+}
+
+void shader_dispatch(u32 *p, u32 count, u32 temps, u32 dimensions, u32 gx, u32 gy, u32 gz)
+{
+    u32 y = dimensions > 1 ? 4 : 1, z = dimensions > 2 ? 4 : 1;
     const u32 setup[] = {
-        0x080102a4,0, 0x08010420,0, 0x08010416,0, 0x08010409,0, 0x0801021f,0,
-        0x08010424,COUNT, 0x0801040a,0, 0x08015580,2, 0x0801021a,1,
-        0x08010425,COUNT-1, 0x08010427,0, 0x08030402,0x1f01,3,0xf00,
+        0x0801021f,0,
+        0x08010424,count, 0x0801040a,0, 0x08015580,2, 0x0801021a,1,
+        0x08010425,count-1, 0x08010427,0, 0x08030402,0x1f01,temps,0xf00,
         0x08010228,0, 0x0801028c,0x100, 0x08010e07,0, 0x0801040c,0,
         0x0801020c,0x0f3f0000, 0x08010201,1, 0x080102aa,0, 0x08010e22,0x007f0000,
         0x08010412,0, 0x08010e27,0, 0x08010240,0x03000003, 0x08010249,0,
-        0x0801022e,0x80, 0x08010247,1, 0x0801024b,0, 0x0801024d,0, 0x0801024f,0,
+        0x0801022e,0x80, 0x08010247,y * z, 0x0801024b,0, 0x0801024d,0, 0x0801024f,0,
         0x08010256,8, 0x08010257,1, 0x08010258,1,
-        0x08060250,elements / 32 - 1,0,0,3,0,0,NOP,
+        0x08060250,gx - 1,gy - 1,gz - 1,3,y - 1,z - 1,NOP,
         0x08010248,0xbadabeeb, 0x08010e03,0x24, 0x08010e02,TOKEN, STALL,TOKEN
     };
-    _Static_assert(sizeof prologue + UNIFORMS * 24 + sizeof setup == SHADER_FLOOR_STATE_BYTES,
-                   "shader state size");
+    _Static_assert(sizeof setup == 74 * sizeof *p, "shader dispatch size");
     memcpy(p, setup, sizeof setup);
-    return 1;
 }
 
 int shader_floor_evaluate(uint16_t input, int16_t *out)
