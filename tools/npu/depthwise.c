@@ -219,7 +219,7 @@ static int decode(struct stream *s, unsigned core, int16_t *w)
             ++pos;
         }
     }
-    return s->at == s->limit && pos >= PAD * PER_CORE;
+    return count && s->at == s->limit && pos >= PAD * PER_CORE;
 }
 
 static int64_t correction(const int16_t *w)
@@ -290,7 +290,7 @@ int npu_depthwise_decode(const uint8_t *coeff, u32 bytes, struct npu_depthwise *
                          int16_t *weights, int32_t *bias)
 {
     if (!coeff || !weights || !bias || !out || bytes > SRAM || bytes < LINE + TAIL ||
-        (coeff[1] != 10 && coeff[1] != 18)) return 0;
+        coeff[0] != 0x12 || (coeff[1] != 10 && coeff[1] != 18)) return 0;
     struct npu_depthwise p = {.input_fl=out->input_fl, .weights=weights, .bias=bias};
     for (unsigned i = 0; i < coeff[1]; i++) p.dict.runs[i] = 1u + coeff[2+i];
     for (unsigned i = 0; i < 8; i++) p.dict.lengths[i] = (coeff[20+i/2] >> (i%2 * 4)) & 15;

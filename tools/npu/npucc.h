@@ -60,6 +60,16 @@ struct npu_temporal {
 };
 size_t npu_temporal(struct npu_buffer, const struct npu_temporal *);
 
+/* Attention heads [4,128,44], half residual [128,176]. Publish the
+ * projected sum and the normalized, gated convolution input. */
+struct npu_context {
+    unsigned input_fl, project_fl, norm_fl, gate_fl, output_fl;
+    int residual_fl;
+    const float *affine; /* beta, gamma */
+    struct npu_linear project, gate;
+};
+size_t npu_context(struct npu_buffer, const struct npu_context *);
+
 /* A 128-frame residual block expands 176 channels to 704, applies Swish
  * and projects back. The two LayerNorms use beta, gamma, beta, gamma in
  * that order. Projections take the activation scales in their own structs.
