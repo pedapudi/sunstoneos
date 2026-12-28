@@ -1,6 +1,8 @@
 #include "transpose.h"
 #include <string.h>
 
+enum { SRAM_BASE = 96 * 1024, SRAM_END = 512 * 1024, NO_RING = 0x03ffffff };
+
 /* Word 9 or 10 gives the scratch pitch. The 704-feature references
  * reserve an extra 32 bytes there. The tensor strides stay packed. */
 static uint32_t pitch(uint32_t features)
@@ -8,14 +10,29 @@ static uint32_t pitch(uint32_t features)
     return 2 * features + (features == 704 ? 32 : 0);
 }
 
+static uint32_t ring(uint32_t rows, uint32_t cols)
+{
+    if (!rows || !cols || rows > 8191 || cols > 8191) return 0;
+    return (2 * rows * cols + 255) & ~255u;
+}
+
+unsigned npu_transpose_tiles(uint32_t rows, uint32_t cols, uint32_t scratch)
+{
+    uint32_t bytes = ring(rows, cols);
+    if (!bytes || cols % 16 || (cols > 176 && cols != 704) || scratch % 256 ||
+        scratch < NPU_TRANSPOSE_SCRATCH || scratch > SRAM_END - SRAM_BASE ||
+        bytes > SRAM_END - SRAM_BASE - scratch) return 0;
+
+    /* Divide along the frame axis until two of the largest tiles fit.
+     * Each load then reads one contiguous external submatrix. */
+    unsigned tiles = 1;
+    while (2 * ((rows + tiles - 1) / tiles) * pitch(cols) > scratch) tiles *= 2;
+    return tiles;
+}
+
 unsigned npu_transpose_loads(uint32_t inputs)
 {
-    if (!inputs || inputs % 16 || (inputs > 176 && inputs != 704)) return 0;
-    /* Keep two tiles in the 8 KiB read window. Split only along the
-     * frame axis so each load reads a contiguous external submatrix. */
-    unsigned loads = 1;
-    while (2 * (8 / loads) * pitch(inputs) > NPU_TRANSPOSE_SCRATCH) loads *= 2;
-    return loads;
+    return npu_transpose_tiles(8, inputs, NPU_TRANSPOSE_SCRATCH);
 }
 
 uint32_t npu_transpose_scratch(uint32_t rows, uint32_t cols)
@@ -27,47 +44,71 @@ uint32_t npu_transpose_scratch(uint32_t rows, uint32_t cols)
     return bytes < NPU_TRANSPOSE_SCRATCH ? NPU_TRANSPOSE_SCRATCH : bytes;
 }
 
-int npu_transpose_lower(uint32_t d[48], uint32_t rows, uint32_t cols, uint32_t sram_offset)
+static void transpose(uint32_t *d, uint32_t rows, uint32_t cols, uint32_t tile_rows)
 {
-    const uint32_t scratch = npu_transpose_scratch(rows, cols);
-    if (!d || !scratch) return 0;
-    const int load = rows == 8;
+    /* Split loads retain the full plane and row strides. NT puts
+     * the upper depth-stride bits in words 11 and 12, starting at bit 12. */
     const uint32_t plane = 2 * rows * cols;
-    if (sram_offset % 256 || sram_offset < 96 * 1024 + (load ? 0 : scratch) ||
-        sram_offset > 512 * 1024 - plane - (load ? scratch : 0)) return 0;
-
-    /* Only the tile dimensions shrink for a split load. Both depth
-     * strides and the SRAM ring still cover the full matrix. */
-    const uint32_t tile = load ? rows / npu_transpose_loads(cols) : rows;
     memset(d, 0, 48 * sizeof(*d));
     d[0] = 1u << 31;
-    d[1] = tile << 19 | cols << 6;
-    d[3] = cols << 19 | tile << 6 | 8u;
+    d[1] = tile_rows << 19 | cols << 6;
+    d[3] = cols << 19 | tile_rows << 6 | 8u;
     d[4] = 1;
     d[5] = 2;
     d[8] = plane << 16;
+    d[11] = d[12] = (plane >> 16) << 12;
     d[16] = plane << 16 | 2 * cols;
     d[17] = 2 * rows;
     d[27] = 0x15000; /* Shared A733 engine mode. */
     d[31] = 2; /* NT mode. */
+}
 
-    /* Only the SRAM side has a ring, in 64-byte units. The loader
-     * patches its end. Read windows count 16-byte units, writes bytes. */
-    const uint32_t no_ring = 0x03ffffff;
-    if (load) {
-        d[9] = pitch(cols);
-        d[18] = plane / 64;
-        d[21] = no_ring;
-        d[13] = (sram_offset + plane) / 16;
-        d[14] = d[13] + scratch / 16;
-    } else {
-        d[10] = pitch(rows);
-        d[19] = no_ring;
-        d[20] = plane / 64;
-        d[24] = sram_offset - scratch;
-        d[25] = sram_offset;
-        d[31] |= 3u << 11; /* Dependency mode following the NN pass. */
+int npu_transpose_load_tile(uint32_t d[48], uint32_t rows, uint32_t cols, uint32_t sram_offset,
+                            uint32_t scratch, uint32_t tile, uint32_t *first_row)
+{
+    uint32_t tiles = npu_transpose_tiles(rows, cols, scratch), bytes = ring(rows, cols);
+    if (!d || !first_row || tile >= tiles || sram_offset % 256 || sram_offset < SRAM_BASE ||
+        sram_offset > SRAM_END - bytes - scratch) return 0;
+
+    /* Share the remainder among the leading tiles. */
+    uint32_t base = rows / tiles, extra = rows % tiles;
+    *first_row = tile * base + (tile < extra ? tile : extra);
+    transpose(d, rows, cols, base + (tile < extra));
+    d[9] = pitch(cols);
+    d[13] = (sram_offset + bytes) / 16; /* Read windows count 16-byte units, writes bytes. */
+    d[14] = d[13] + scratch / 16;
+    d[18] = bytes / 64;
+    d[21] = NO_RING;
+    return 1;
+}
+
+int npu_transpose_sram(uint32_t d[48], uint32_t rows, uint32_t cols)
+{
+    uint32_t bytes = ring(rows, cols);
+    if (!d || !bytes || 2 * bytes > SRAM_END - SRAM_BASE) return 0;
+    transpose(d, rows, cols, rows);
+    d[18] = d[20] = bytes / 64;
+    d[31] |= 3u << 11; /* Depend on the preceding SRAM producer. */
+    return 1;
+}
+
+int npu_transpose_lower(uint32_t d[48], uint32_t rows, uint32_t cols, uint32_t sram_offset)
+{
+    if (rows == 8) {
+        uint32_t first;
+        return npu_transpose_load_tile(d, rows, cols, sram_offset, NPU_TRANSPOSE_SCRATCH, 0, &first);
     }
+    uint32_t scratch = npu_transpose_scratch(rows, cols), bytes = ring(rows, cols);
+    if (!d || !scratch || sram_offset % 256 || sram_offset < SRAM_BASE + scratch ||
+        sram_offset > SRAM_END - bytes) return 0;
+
+    transpose(d, rows, cols, rows);
+    d[10] = pitch(rows);
+    d[19] = NO_RING;
+    d[20] = bytes / 64;
+    d[24] = sram_offset - scratch;
+    d[25] = sram_offset;
+    d[31] |= 3u << 11;
     return 1;
 }
 
@@ -75,10 +116,13 @@ int npu_transpose_run(const uint32_t d[48], const void *input, void *output)
 {
     if (!d || !input || !output) return 0;
     uint32_t tile = d[1] >> 19, cols = (d[1] >> 6) & 8191u;
-    uint32_t rows = tile * (cols == 8 ? 1 : npu_transpose_loads(cols));
-    uint32_t src_stride = d[16] & 0xffffu, dst_stride = d[17];
-    if (!npu_transpose_scratch(rows, cols) || d[5] != 2 || src_stride != 2 * cols ||
-        dst_stride != 2 * rows || d[3] != (cols << 19 | tile << 6 | 8u)) return 0;
+    /* The first tile alone cannot determine the full height for uneven splits. */
+    uint32_t src_stride = d[16] & 0xffffu, dst_stride = d[17], rows = dst_stride / 2;
+    uint32_t bytes = ring(rows, cols), plane = 2 * rows * cols;
+    if (!bytes || bytes > SRAM_END - SRAM_BASE || !tile || tile > rows || d[5] != 2 ||
+        src_stride != 2 * cols || dst_stride != 2 * rows || d[8] != plane << 16 ||
+        d[16] >> 16 != (plane & 0xffff) || d[11] != (plane >> 16) << 12 ||
+        d[12] != d[11] || d[3] != (cols << 19 | tile << 6 | 8u)) return 0;
     const unsigned char *src = input;
     unsigned char *dst = output;
     for (uint32_t r = 0; r < rows; ++r)
