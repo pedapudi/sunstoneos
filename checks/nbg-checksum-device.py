@@ -4,22 +4,26 @@
 Admission verified each graph's checksum with a table-driven CRC that took 783 of its 816 ms for 13.8 MB at 494 MHz (two passes
 over the graph, 28 cycles a byte). The update now uses the CRC32 instructions (A733 ID_AA64ISAR0_EL1.CRC32 is 1 on every core,
 docs/hardware/a733-facts.json) and keeps the table-driven update for other targets. This check builds the file for AArch64,
-runs nbg_checksum_verify in Unicorn on every compiled test graph and on corrupted copies of each, and requires the verdict and
-the computed CRC to equal what the host's software path (the same source built for x86) gives; the stored checksum and the
-whole-file CRC must also equal zlib's CRC-32 of the graph with its checksum words zeroed, the standard polynomial.
+runs nbg_checksum_verify in Unicorn on up to twelve compiled test graphs and on corrupted copies of each, and requires the verdict and
+the computed CRC to equal the host software path. For packed directory graphs, independently rebuild the primary and
+section checksums with zlib.
 """
 import argparse
 import json
 from pathlib import Path
 import struct
 import subprocess
-import zlib
+import sys
 
 from unicorn import UC_HOOK_CODE, Uc, UC_ARCH_ARM64, UC_MODE_ARM, UcError
 from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_PC, UC_ARM64_REG_SP, UC_ARM64_REG_LR, UC_ARM64_REG_CPACR_EL1
 
 ROOT = Path(__file__).resolve().parents[1]
-CHECK_INPUTS = ('drivers/npu/nbg_checksum.c', 'checks/nbg-checksum-device.c', 'checks/nbg-checksum-device.py')
+sys.path.insert(0, str(ROOT / 'tools'))
+from nbg_fixture import rewrite
+
+CHECK_INPUTS = ('drivers/npu/nbg_checksum.c', 'drivers/npu/nbg_model.c', 'include/nbg_crc.h',
+                'include/nbg_checksum.h', 'include/nbg_model.h', 'tools/nbg_fixture.py', 'checks/nbg-checksum-device.c', 'checks/nbg-checksum-device.py')
 GATE_RUNS = [['--output', '{output}', '--graphs', '{fixture:npu-graphs}']]
 CODE, DATA, STACK, REQUEST = 0x100000, 0x400000, 0x300000, 0x200000
 INVALID, MATCH, MISMATCH = 0, 1, 2
@@ -104,8 +108,8 @@ for f in models[:12]:
     want = software(graph)
     got = device(graph)
     assert got == want and got[0] == MATCH, (f.name, got, want)
-    # standard CRC-32 over the whole file is not what the directory format checks, but the whole-file value the verifier
-    # computes must equal the software path's, which the clean verdict above already says; corrupt copies must agree too.
+    if graph[:8] == b'VPMN\0\0\x02\0':
+        assert rewrite(graph, lambda _: None) == graph, f
     for at in (len(graph) - 1, len(graph) // 2, 1000, 100):
         bad = bytearray(graph)
         bad[at] ^= 0x10

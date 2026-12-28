@@ -12,7 +12,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = ('tools/npu', 'tools/npu-fixtures.json', 'tools/npu-models.json',
                 'apps/os/npu-graph-index.c', 'apps/os/npu-graph-index.h',
-                'drivers/npu/nbg_model.c', 'drivers/npu/nbg_checksum.c', 'drivers/npu/nbg_relocation.c',
+                'drivers/npu/nbg_model.c', 'drivers/npu/nbg_checksum.c', 'include/nbg_crc.h', 'drivers/npu/nbg_relocation.c',
                 'drivers/npu/nbg_assembly.c', 'drivers/npu/nbg_command.h', 'include/nbg_model.h',
                 'include/nbg_assembly.h', 'include/nbg_checksum.h', 'include/nbg_relocation.h',
                 'apps/npu-graphs/compile.c', 'apps/npu-graphs/models-compile.json')

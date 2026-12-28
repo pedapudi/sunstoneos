@@ -24,6 +24,7 @@
 #include "gather.h"
 #include "relative.h"
 #include "nbg_model.h"
+#include "nbg_crc.h"
 #include <string.h>
 
 #if !defined(__BYTE_ORDER__) || __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
@@ -42,17 +43,6 @@ struct graph {
     u32 capacity, steps, state_bytes;
     int shader;
 };
-
-static u32 crc_update(u32 crc, const void *data, size_t bytes)
-{
-    const unsigned char *s = data;
-    while (bytes--) {
-        crc ^= *s++;
-        for (int i = 0; i < 8; ++i)
-            crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
-    }
-    return crc;
-}
 
 static u32 *section(u32 *b, u32 *entry, enum nbg_section_id id, u32 offset, u32 length, u32 stride)
 {
@@ -187,12 +177,12 @@ static size_t seal(struct graph *g)
     }
     u32 crc = UINT32_MAX;
     for (u32 *entry = b + HEADER; entry <= g->tail; entry += ENTRY)
-        crc = crc_update(crc, b + entry[1] / 4, entry[3]);
+        crc = nbg_crc_update(crc, b + entry[1] / 4, entry[3]);
     b[3] = ~crc;
     u32 *check = g->checks;
     for (u32 *entry = b + HEADER; entry <= g->tail && check < checks; entry += ENTRY) {
         if (*check != entry[0]) continue;
-        check[1] = ~crc_update(UINT32_MAX, b + entry[1] / 4, entry[3]);
+        check[1] = ~nbg_crc_update(UINT32_MAX, b + entry[1] / 4, entry[3]);
         check += 2;
     }
     return b[4];
