@@ -205,19 +205,12 @@ verifies its digest before generating the tables.
 
 ### Shared helper for returning-platform builds
 
-`tools/returning_build.py` provides `ReturningPlatform` for builders that
-link new translation units against prebuilt platform objects (monitor, boot,
-I2C, FreeRTOS, and power management integrated circuit (PMIC) provider units
-matching `a733-power-probe` and `checks/pmic-provider-probe`). When reusing
-accepted objects from earlier evidence (defaulting to
-`pmic-provider-probe-20261018`), `ReturningPlatform` checks every recorded
-header dependency against the current checkout and refuses to link if any
-header changed or still points into another Git worktree, because reused
-objects retain their original struct layouts. Passing
-`--platform-build <dir>` against a central build directory configured from
-this checkout with `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON` builds
-`a733-power-probe` and compiles the provider units from current source with
-`-Werror`, removing any dependence on earlier evidence. The older standalone
+The returning image builder uses `--platform-build <dir>` to select a
+central build configured from this checkout with
+`-DCMAKE_EXPORT_COMPILE_COMMANDS=ON`. [ReturningPlatform](../tools/returning_build.py)
+builds `a733-power-probe` and compiles its provider units with `-Werror`.
+It checks header dependencies for any additional prebuilt objects because
+they retain their original struct layouts. The older standalone
 `apps/*-returning` and `apps/npu-finite` builder scripts have been retired
 in favor of the integrated OS image.
 

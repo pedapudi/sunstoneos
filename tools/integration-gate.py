@@ -24,7 +24,7 @@ before checks start. The gate runs independent checks in parallel (--jobs
 workers) while MemAvailable stays above --min-available-gb. Serial checks
 follow the parallel group. Wall-time checks take the timing lock. Every check
 runs with the environment recorded in environment.txt.
-Broad selections keep step logs and receipts. Use --keep-step-output for
+All selections keep step logs and receipts. Use --keep-step-output for
 diagnostics, including a snapshot of mutable builds on failure. Documentation-link and
 status-record checks report WARN lines and do not fail the gate unless
 --strict-docs is given.
@@ -399,7 +399,7 @@ def main(argv=None):
     parser.add_argument('--cache', type=Path, default=Path(os.environ.get('SUNSTONE_CACHE', Path.home() / '.cache/sunstoneos')))
     parser.add_argument('--build-root', type=Path, help='build and gate evidence directory; defaults to CACHE/build')
     parser.add_argument('--keep-step-output', action='store_true',
-                        help='keep passing check records and full failure artifacts, as for a focused gate')
+                        help='keep passing check records and full failure artifacts')
     parser.add_argument('--application', type=Path, action='append', default=[],
                         help='external checkout with sunstoneos/gate.json; repeat to add applications')
     parser.add_argument('--trials', type=int, default=1, help='predeclared soak8 trials, not failure retries (default: 1)')
@@ -612,9 +612,8 @@ def main(argv=None):
     qemu = cache / 'host/usr/bin/qemu-system-aarch64'
     evidence = output / 'evidence'
     evidence_lock = threading.Lock()
-    # A broad gate can run hundreds of checks. Reuse depends on gate-record.json and
-    # summary.txt, never on a private copy of every successful check's output.
-    detailed = args.keep_step_output or not (args.full or args.affected or args.changed)
+    # Reuse needs the receipt and summary. Keep extra passing records only on request.
+    detailed = args.keep_step_output
     # Checks write their evidence directories in RAM. See keep_evidence for what reaches disk. The checks'
     # build trees, disk images and copies are scratch that no later gate reuses, and writing them to disk and deleting them
     # at the gate's end was most of a gate's disk writes (9.3 GB of 18.6 GB in a gate of the 283 selection). The existing

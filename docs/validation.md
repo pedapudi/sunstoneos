@@ -96,11 +96,11 @@ keeps the command, verdict, log and timing for each step. It records the
 revision and hashes the OS images that built successfully. Landing reuse
 reads the gate summary and receipt. It never needs a copy of the build tree.
 
-- **Routine runs** (`--full`, `--affected` or `--changed`, including landings)
+- **All selections** (including focused runs)
   discard passing check directories in RAM. They keep failed and inconclusive
   check output and failed power bundles. The next gate can overwrite the
   shared build slot. Save any unique inputs before reusing it.
-- **Focused runs** and `tools/integration-gate.py --keep-step-output` retain passing
+- **Diagnostics** with `tools/integration-gate.py --keep-step-output` retain passing
   results and logs, plus snapshots of shared builds involved in a failure.
   Inspect `evidence/kept-builds/kept.json` for the archive and rerun command.
   Extract into a separate directory. Use this mode when the exact failed

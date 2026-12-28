@@ -49,7 +49,8 @@ data before freezing the image. Rewriting it later changes its identity.
    [cleaner](../validation.md#temporary-files-and-retained-evidence) in
    `retired-images` mode. It can remove that recipe's complete builds
    without disabling a slot. Use `stale-builds` for disabled slots.
-   Cache hits can leave every file timestamp unchanged.
+   When the build layout changes, check both slots for obsolete configurations
+   under the slot lock. Cache hits can leave every file timestamp unchanged.
 
 ### References and deletion
 

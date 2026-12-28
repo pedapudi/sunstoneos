@@ -13,7 +13,7 @@ catalogue name (graph-NAME) to its model, input and reference files.
 The build is idempotent. A graph is skipped when its directory holds build.json with the digest of its specification, the
 three tools above and the compiler image. Every result is checked against the reviewed identity in
 tools/npu-fixtures.json (model size and SHA-256, SHA-256 of each input and output tensor); a graph that differs is not
-installed. Staging happens in OUTPUT/.staging (a failed graph stays there for inspection); a replaced directory moves to CACHE/trash.
+installed. Staging happens in OUTPUT/.staging (a failed graph stays there for inspection); successful builds discard staging and the prior generated graph.
 
 Usage: npu-graph-build.py [--output DIR] [--jobs N] [--memory 12g] [--cpus N] [GRAPH ...]
 """
@@ -22,13 +22,14 @@ import concurrent.futures
 import fcntl
 import hashlib
 import json
-import os
 import re
 import shutil
 import subprocess
 import sys
 import time
 from pathlib import Path
+
+from npu_container import sdk_command
 
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = Path.home() / '.cache/sunstoneos'
@@ -85,14 +86,11 @@ def build_one(entry, output, image, memory, cpus, token):
     work = staging / name
     work.mkdir()
     item = {k: v for k, v in entry.items() if k not in ('tool', 'simulator_input')}
-    uid, gid = os.getuid(), os.getgid()
-    inside = ('trap "chown -R %d:%d /work" EXIT; chown -R 0:0 /work; cd /work && '
-              'python3 /tools/%s /work %s && bash /tools/npu-graph-compile.sh /work/%s && bash /tools/npu-graph-simulate.sh /work/%s'
-              % (uid, gid, GENERATORS[entry['tool']], shlex_quote(json.dumps([item])), name, name))
-    # The graph directory is mounted as /work/NAME's parent: the generator creates NAME under /work.
-    command = ['docker', 'run', '--rm', '--network', 'none', '--memory', memory, '--memory-swap', memory, '--cpus', str(cpus),
-               '--pids-limit', '512', '--cap-drop', 'ALL', '--cap-add', 'CHOWN', '-e', 'NPU_SIM_INPUT=' + entry.get('simulator_input', 'half'),
-               '-v', '%s:/work' % staging, '-v', '%s:/tools:ro' % (ROOT / 'tools'), image, 'bash', '-c', inside]
+    inside = ('python3 /tools/%s /work %s && bash /tools/npu-graph-compile.sh /work/%s && bash /tools/npu-graph-simulate.sh /work/%s'
+              % (GENERATORS[entry['tool']], shlex_quote(json.dumps([item])), name, name))
+    command = sdk_command(image, staging, memory, 'bash', '-c', inside,
+                          options=['--cpus', str(cpus), '--pids-limit', '512',
+                                   '-e', 'NPU_SIM_INPUT=' + entry.get('simulator_input', 'half')])
     started = time.monotonic()
     done = subprocess.run(command, capture_output=True, text=True)
     (staging / 'container.log').write_text(done.stdout + done.stderr)
@@ -109,12 +107,19 @@ def build_one(entry, output, image, memory, cpus, token):
     if differences:
         return name, 'differs from the reviewed identity (kept in %s): %s' % (work, '; '.join(differences)), 0
     (work / 'build.json').write_text(json.dumps({'stamp': token, 'seconds': round(time.monotonic() - started, 1)}) + '\n')
-    trash = CACHE / 'trash'
-    if output.joinpath(name).exists():
-        trash.mkdir(parents=True, exist_ok=True)
-        output.joinpath(name).rename(trash / ('%s-%d' % (name, time.time_ns())))
-    output.mkdir(parents=True, exist_ok=True)
-    work.rename(output / name)
+    target = output / name
+    previous = staging / 'previous'
+    if target.is_symlink() or target.exists():
+        if not build_stamp(target):
+            return name, 'refusing to replace unrecognized directory %s' % target, 0
+        target.rename(previous)
+    try:
+        work.rename(target)
+    except OSError:
+        if previous.exists():
+            previous.rename(target)
+        raise
+    shutil.rmtree(staging)
     return name, None, time.monotonic() - started
 
 
@@ -122,13 +127,30 @@ def shlex_quote(text):
     return "'" + text.replace("'", "'\\''") + "'"
 
 
+def build_stamp(d):
+    marker = d / 'build.json'
+    if d.is_symlink() or marker.is_symlink() or not marker.is_file():
+        return None
+    try:
+        record = json.loads(marker.read_text())
+        if (isinstance(record, dict) and set(record) == {'stamp', 'seconds'}
+                and isinstance(record['seconds'], (int, float)) and re.fullmatch('[0-9a-f]{64}', str(record['stamp']))
+                and (d / 'fragment.onnx').is_file() and (d / 'inputs.json').is_file()):
+            return record['stamp']
+    except (OSError, ValueError):
+        pass
+    return None
+
+
 def built(output, name, token):
     d = output / name
-    try:
-        recorded = json.loads((d / 'build.json').read_text())['stamp']
-    except (OSError, ValueError, KeyError):
+    if build_stamp(d) != token:
         return False
-    return recorded == token and (d / 'export_nbg_unify/network_binary.nb').is_file() and (d / 'input0.bin').is_file() and (d / 'reference0.bin').is_file()
+    try:
+        return (all((d / path).is_file() for path in ('export_nbg_unify/network_binary.nb', 'input0.bin', 'reference0.bin'))
+                and not verify(name, d))
+    except OSError:
+        return False
 
 
 def write_artifacts(output, entries):
@@ -161,8 +183,6 @@ def main():
         sys.exit('unknown graphs: ' + ' '.join(unknown))
     lock = json.loads((ROOT / 'tools/npu-compiler.lock.json').read_text())
     image = lock['loaded_image_id']
-    if subprocess.run(['docker', 'image', 'inspect', image], capture_output=True).returncode != 0:
-        sys.exit('the compiler image %s is not loaded (tools/npu-compiler.lock.json)' % image)
     output.mkdir(parents=True, exist_ok=True)
     with (output / '.build.lock').open('w') as guard:
         fcntl.flock(guard, fcntl.LOCK_EX)
@@ -170,6 +190,12 @@ def main():
         wanted = [e for e in entries if not args.graphs or e['name'] in args.graphs]
         todo = [e for e in wanted if not built(output, e['name'], tokens[e['name']])]
         print('%d graphs, %d built already, %d to build' % (len(wanted), len(wanted) - len(todo), len(todo)), flush=True)
+        for entry in todo:
+            target = output / entry['name']
+            if target.is_symlink() or (target.exists() and not build_stamp(target)):
+                sys.exit('refusing to replace unrecognized directory %s' % target)
+        if todo and subprocess.run(['docker', 'image', 'inspect', image], capture_output=True).returncode != 0:
+            sys.exit('the compiler image %s is not loaded (tools/npu-compiler.lock.json)' % image)
         failures = []
         started = time.monotonic()
         with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:

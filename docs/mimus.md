@@ -38,6 +38,12 @@ The [pinned build](status/mimus.md) reproduced the CPU, NPU and checked GPU resu
 
 The external Mimus gate declares recognition and NPU host checks in `sunstoneos/gate.json`. Pass `--application CHECKOUT` to the SunstoneOS integration gate to include them. In Mimus, `check-ss.py`, `check-keyboard.py`, `check-web.py`, and `check-remote.py` test the modeled device paths on the host.
 
+The CPU stage check reads `inputs/mimus-bench` and `inputs/mimus-stages`
+under the cache root. Keep the four WAVs and matching simulator tensors
+together. See `docs/design/npu-recognition.md` in the application checkout
+for the clip lengths and reference engine. No old build or board run directory
+is needed to run the check.
+
 ## Physical evidence and remaining work
 
 [Application acceptance](status/mimus.md) records the board results and timing boundaries. On port 3-1, earlier builds with eight CPU workers and with NPU assistance transcribed the 512-frame recording. The NPU run requires `npu_graphs.region` and `npu_layers.region` alongside `base.mimus`, `overlay.mimus`, and `recording.wav`. Compare `TIMING total_us` and both transcripts, require `verify_crc=1`, and match the log-probability CRC to the selected backend. For this 145-graph pack, also require 772 NPU jobs and 90,112 subsampling values because the transcript alone cannot prove that the NPU executed.

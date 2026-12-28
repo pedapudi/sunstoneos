@@ -6,9 +6,9 @@
  },
  "models": {
   "conv8": {
-   "nbg": "evidence/npu-compiler-20261016/work/conv3x3/export_nbg_unify/network_binary.nb",
+   "nbg": "inputs/npu-board/session-fixtures/fixture_0_model_0.bin",
    "inputs": [
-    "evidence/npu-compiler-20261016/work/conv3x3/export_nbg_unify/input_0.dat"
+    "inputs/npu-board/session-fixtures/fixture_0_input_0.bin"
    ],
    "one_vector_limit": 120,
    "per_vector_seconds": 0.01,
@@ -16,29 +16,29 @@
     "kind": "compiler",
     "files": {
      "model.json": {
-      "path": "evidence/npu-compiler-20261016/work/conv3x3/conv3x3.json",
+      "path": "inputs/npu-conformance/conv8/model.json",
       "sha256": "52ae907228fe54f2a8073c785435b857bfbe19f40035d7fbd89258f46071f0cf"
      },
      "model.data": {
-      "path": "evidence/npu-compiler-20261016/work/conv3x3/conv3x3.data",
+      "path": "inputs/npu-conformance/conv8/model.data",
       "sha256": "e3fc5210c8b1bbf31cd2f09251b2c83978e256d9a45cd3497eb49083542bd925"
      },
      "model.quantize": {
-      "path": "evidence/npu-compiler-20261016/work/conv3x3/conv3x3_uint8.quantize",
+      "path": "inputs/npu-conformance/conv8/model.quantize",
       "sha256": "c4f0eae63d6993eec3ff799684fb6f3ba1bc8592d0951b2477fb459a86569eb7"
      },
      "inputmeta.yml": {
-      "path": "evidence/npu-compiler-20261016/work/conv3x3/inputmeta.yml",
+      "path": "inputs/npu-conformance/conv8/inputmeta.yml",
       "sha256": "8297f3d356eb3ac5801f64ca033d7a1738e8916114866d6e85f811e80b95cab9"
      }
     }
    }
   },
   "dual-u8": {
-   "nbg": "build/audit-npu-runtime/compiler/work/dual-u8/export_nbg_unify/network_binary.nb",
+   "nbg": "inputs/npu-board/session-fixtures/fixture_1_model_0.bin",
    "inputs": [
-    "build/audit-npu-runtime/compiler/work/dual-u8/export_nbg_unify/input_0.dat",
-    "build/audit-npu-runtime/compiler/work/dual-u8/export_nbg_unify/input_1.dat"
+    "inputs/npu-board/session-fixtures/fixture_1_input_0.bin",
+    "inputs/npu-board/session-fixtures/fixture_1_input_1.bin"
    ],
    "one_vector_limit": 120,
    "per_vector_seconds": 0.01,
@@ -46,29 +46,29 @@
     "kind": "compiler",
     "files": {
      "model.json": {
-      "path": "build/audit-npu-runtime/compiler/work/dual-u8/dual.json",
+      "path": "inputs/npu-conformance/dual-u8/model.json",
       "sha256": "da0fd00b8697e53db279a3715e9e366c4e8644a6eef19a7846ee8a9f6d4e66bd"
      },
      "model.data": {
-      "path": "build/audit-npu-runtime/compiler/work/dual-u8/dual.data",
+      "path": "inputs/npu-conformance/dual-u8/model.data",
       "sha256": "d3c3e6f0e72ddbf50b011cc1102186f38d51450d8f081ec6b23e510e95349087"
      },
      "model.quantize": {
-      "path": "build/audit-npu-runtime/compiler/work/dual-u8/dual.quantize",
+      "path": "inputs/npu-conformance/dual-u8/model.quantize",
       "sha256": "d860055bf143206278ab0d87ebbd9e5e3b36dde31b3c62a68b5fcb5a8c43940b"
      },
      "inputmeta.yml": {
-      "path": "build/audit-npu-runtime/compiler/work/dual-u8/inputmeta.yml",
+      "path": "inputs/npu-conformance/dual-u8/inputmeta.yml",
       "sha256": "41e99011d93959ba5807f3dd70c51303091521241398858c3c3aa5063f218694"
      }
     }
    }
   },
   "dual-i8": {
-   "nbg": "build/audit-npu-runtime/compiler/work/dual-i8/export_nbg_unify/network_binary.nb",
+   "nbg": "inputs/npu-board/session-fixtures/fixture_2_model_0.bin",
    "inputs": [
-    "build/audit-npu-runtime/compiler/work/dual-i8/export_nbg_unify/input_0.dat",
-    "build/audit-npu-runtime/compiler/work/dual-i8/export_nbg_unify/input_1.dat"
+    "inputs/npu-board/session-fixtures/fixture_2_input_0.bin",
+    "inputs/npu-board/session-fixtures/fixture_2_input_1.bin"
    ],
    "one_vector_limit": 120,
    "per_vector_seconds": 0.01,
@@ -76,28 +76,28 @@
     "kind": "compiler",
     "files": {
      "model.json": {
-      "path": "build/audit-npu-runtime/compiler/work/dual-i8/dual.json",
+      "path": "inputs/npu-conformance/dual-i8/model.json",
       "sha256": "da0fd00b8697e53db279a3715e9e366c4e8644a6eef19a7846ee8a9f6d4e66bd"
      },
      "model.data": {
-      "path": "build/audit-npu-runtime/compiler/work/dual-i8/dual.data",
+      "path": "inputs/npu-conformance/dual-i8/model.data",
       "sha256": "d3c3e6f0e72ddbf50b011cc1102186f38d51450d8f081ec6b23e510e95349087"
      },
      "model.quantize": {
-      "path": "build/audit-npu-runtime/compiler/work/dual-i8/dual.quantize",
+      "path": "inputs/npu-conformance/dual-i8/model.quantize",
       "sha256": "3f1383863999d1c8750f53dd3434ea6bc5595ce89a4b7648d235032c2ae840eb"
      },
      "inputmeta.yml": {
-      "path": "build/audit-npu-runtime/compiler/work/dual-i8/inputmeta.yml",
+      "path": "inputs/npu-conformance/dual-i8/inputmeta.yml",
       "sha256": "41e99011d93959ba5807f3dd70c51303091521241398858c3c3aa5063f218694"
      }
     }
    }
   },
   "shufflenet-v2-published": {
-   "nbg": "sources/npu/ai-sdk-fc90006d0f6569da2f6726c2d8395877686f5aca/examples/vpm_run/operator/v3/network_binary.nb",
+   "nbg": "inputs/npu-board/session-fixtures/fixture_3_model_0.bin",
    "inputs": [
-    "evidence/npu-complete-nn-20261019/sdk-reuse/published-input.dat"
+    "inputs/npu-board/session-fixtures/fixture_3_input_0.bin"
    ],
    "one_vector_limit": 600,
    "per_vector_seconds": 8.5,
@@ -105,9 +105,9 @@
    "reference": null
   },
   "linear-i16-per-row": {
-   "nbg": "build/audit-npu-runtime/compiler/work/mimus-encoder.layers.0.self_attn.linear_q/export_nbg_unify/network_binary.nb",
+   "nbg": "inputs/npu-board/session-fixtures/fixture_4_model_0.bin",
    "inputs": [
-    "build/audit-npu-runtime/compiler/work/mimus-encoder.layers.0.self_attn.linear_q/x.i16"
+    "inputs/npu-board/session-fixtures/fixture_4_input_0.bin"
    ],
    "one_vector_limit": 600,
    "per_vector_seconds": 0.1,
@@ -116,33 +116,27 @@
     "layer": "encoder.layers.0.self_attn.linear_q",
     "files": {
      "w.i8": {
-      "path": "build/audit-npu-runtime/compiler/work/mimus-encoder.layers.0.self_attn.linear_q/w.i8",
-      "sha256": "c2650d74579d1d04b11b12a508353f8ee643f2c0838d1fa1f9b80e12e09272c7",
-      "comment": "Application example: historical mimus layer cache path retained to preserve pinned bytes."
+      "path": "inputs/npu-conformance/linear-i16-per-row/w.i8",
+      "sha256": "c2650d74579d1d04b11b12a508353f8ee643f2c0838d1fa1f9b80e12e09272c7"
      },
      "ws.f32": {
-      "path": "build/audit-npu-runtime/compiler/work/mimus-encoder.layers.0.self_attn.linear_q/ws.f32",
-      "sha256": "735b43aa148bcdcdee9788613019c07e4781cd6b7fea3f8f2deab9bf1652dde7",
-      "comment": "Application example: historical mimus layer cache path retained to preserve pinned bytes."
+      "path": "inputs/npu-conformance/linear-i16-per-row/ws.f32",
+      "sha256": "735b43aa148bcdcdee9788613019c07e4781cd6b7fea3f8f2deab9bf1652dde7"
      },
      "bias.f32": {
-      "path": "build/audit-npu-runtime/compiler/work/mimus-encoder.layers.0.self_attn.linear_q/bias.f32",
-      "sha256": "c6d286bc859801f45508135ca10806b303f52085a93ed47a465a31f44f4ee789",
-      "comment": "Application example: historical mimus layer cache path retained to preserve pinned bytes."
+      "path": "inputs/npu-conformance/linear-i16-per-row/bias.f32",
+      "sha256": "c6d286bc859801f45508135ca10806b303f52085a93ed47a465a31f44f4ee789"
      },
      "meta.json": {
-      "path": "build/audit-npu-runtime/compiler/work/mimus-encoder.layers.0.self_attn.linear_q/meta.json",
-      "sha256": "04c5f4ecf2e1e5d9b32fe5a73bc3bd10260249a742379207bee72732f3a7592b",
-      "comment": "Application example: historical mimus layer cache path retained to preserve pinned bytes."
+      "path": "inputs/npu-conformance/linear-i16-per-row/meta.json",
+      "sha256": "c238ec332ebb3ae9f6a7384303f74b4b75e77523c7731192c6a51bd833d028c5"
      },
      "model.quantize": {
-      "path": "build/audit-npu-runtime/compiler/work/mimus-encoder.layers.0.self_attn.linear_q/linear.quantize",
-      "sha256": "1bd79bf6119bf529063adcc866787e3bd5b43d8d444fe0a087c0ad3477282a81",
-      "comment": "Application example: historical mimus layer cache path retained to preserve pinned bytes."
+      "path": "inputs/npu-conformance/linear-i16-per-row/model.quantize",
+      "sha256": "1bd79bf6119bf529063adcc866787e3bd5b43d8d444fe0a087c0ad3477282a81"
      }
     }
-   },
-   "comment": "Application example: the pinned mimus linear layer retains its historical cache paths; the generic catalogue name does not rename cached files."
+   }
   }
  }
 }

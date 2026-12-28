@@ -73,4 +73,4 @@ input0=$(ls ../quantized-reference/iter_0_input0_*.qnt.tensor)
 input1=$(ls ../quantized-reference/iter_0_input1_*.qnt.tensor)
 timeout 120 ./dual network_binary.nb "$input0" "$input1" > ../simulator.log 2>&1
 cd ..
-python3 "$fixture_source/checks/npu-dual-reference.py" . reference-check.json
+python3 "$fixture_source/tools/npu-conv-reference.py" . reference-check.json

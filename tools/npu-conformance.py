@@ -26,6 +26,7 @@ import concurrent.futures
 import hashlib
 import json
 import os
+import shutil
 from pathlib import Path
 import re
 import resource
@@ -241,16 +242,20 @@ def line_coverage(model, sequence):
 
 def int32_bias(x, rows, k, weights, n, weight_scales, bias, input_scale, scale, zero, low, high):
     """Compute dense outputs with an exact integer
-    accumulator, the bias added as an int32 code in units of input_scale * ws[n],
-    and one rounding (half to even) of the result to the output type."""
+    accumulator, a bias in accumulator units and the compiled binary32
+    multiplier. Round the scaled integer once, to nearest with ties to even."""
+    # The NN post-multiplier is encoded at single precision. Applying the
+    # unrounded ratio instead can put the product on the other side of a tie.
+    bias_scales = [float32(ws * input_scale) for ws in weight_scales]
+    offsets = [round(b / s) for b, s in zip(bias, bias_scales)]
+    multipliers = [float32(s / float32(scale)) for s in bias_scales]
     out = []
     for r in range(rows):
         row = x[r * k:(r + 1) * k]
         for j in range(n):
             total = sum(a * b for a, b in zip(row, weights[j * k:(j + 1) * k]))
-            bias_scale = weight_scales[j] * input_scale
-            accumulated = (total + round(bias[j] / bias_scale)) * bias_scale
-            out.append(min(max(round(accumulated / scale) + zero, low), high))
+            code = round((total + offsets[j]) * multipliers[j]) + zero
+            out.append(min(max(code, low), high))
     return out
 
 
@@ -396,24 +401,19 @@ def stage(work, root=ROOT, cache=CACHE):
 
 def run(args):
     out = args.output.resolve()
-    out=_evidence.unique_directory(out)
-    # Only the host user can enter OUT, so the world-writable work directory
-    # and the files the container creates in it are closed to other users.
+    out = _evidence.unique_directory(out)
     out.chmod(0o700)
     work = out / 'work'
     lock = load('tools/npu-compiler.lock.json')
     plan = stage(work)
     (work / 'plan.json').write_text(json.dumps(plan, indent=1) + '\n')
-    # The container runs as its root without capabilities, so it needs write
-    # permission on work; the SDK under /root cannot be read as another user.
-    work.chmod(0o777)
+    from npu_container import sdk_command
     limit = container_limit(plan)
     name = 'npu-conformance-%d-%d' % (int(time.time()), os.getpid())
-    command = ['docker', 'run', '--name', name, '--network', 'none', '--cpus', str(WORKERS),
-               '--memory', MEMORY_LIMIT, '--memory-swap', MEMORY_LIMIT, '--pids-limit', '1024',
-               '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '-v', '%s:/source:ro' % ROOT,
-               '-v', '%s:/work' % work, '-v', '%s:/work/inputs:ro' % (work / 'inputs'), lock['loaded_image_id'],
-               'nice', '-n', '10', 'python3', '/source/tools/npu-conformance.py', 'worker', '/work']
+    command = sdk_command(lock['loaded_image_id'], work, MEMORY_LIMIT, 'nice', '-n', '10', 'python3',
+                          '/source/tools/npu-conformance.py', 'worker', '/work',
+                          options=['--name', name, '--cpus', str(WORKERS), '--pids-limit', '1024',
+                                   '-v', '%s:/source:ro' % ROOT, '-v', '%s:/work/inputs:ro' % (work / 'inputs')])
     failure = None
     start = time.monotonic()
     with open(str(out / 'container.log'), 'w') as log:
@@ -421,14 +421,19 @@ def run(args):
             status = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, timeout=limit).returncode
             if status:
                 failure = 'the container exited with status %d' % status
-        except subprocess.TimeoutExpired:
-            subprocess.run(['docker', 'kill', name], stdout=log, stderr=subprocess.STDOUT)
+        except (subprocess.TimeoutExpired, KeyboardInterrupt) as error:
+            # Killing the Docker client can leave the worker writing to the mount.
+            try:
+                subprocess.run(['docker', 'rm', '-f', name], stdout=log, stderr=subprocess.STDOUT,
+                               timeout=15, check=True)
+            except (OSError, subprocess.SubprocessError) as cleanup:
+                print(f'Check container {name} before reusing {work}: {cleanup}', file=sys.stderr)
+            if isinstance(error, KeyboardInterrupt):
+                raise
             failure = 'the container exceeded %d s' % limit
-        finally:
-            subprocess.run(['docker', 'rm', '-f', name], stdout=log, stderr=subprocess.STDOUT)
     wall = time.monotonic() - start
     report_path = work / 'report.json'
-    report = json.loads(report_path.read_text()) if report_path.exists() else dict(result='fail', models={})
+    report = json.loads(report_path.read_text()) if not failure and report_path.exists() else dict(result='fail', models={})
     if failure:
         report['result'] = 'fail'
         report.setdefault('failures', []).append(failure)
@@ -441,7 +446,10 @@ def run(args):
     for line in report.get('failures', []):
         print('run:', line)
     print('%s in %.1f s; report %s' % (report['result'].upper(), wall, out / 'report.json'))
-    return 0 if report['result'] == 'pass' else 1
+    if report['result'] != 'pass':
+        return 1
+    shutil.rmtree(work)
+    return 0
 
 
 # ---------------------------------------------------------------- worker
@@ -611,7 +619,7 @@ def dense_reference(work, name, entry, base):
     scales = struct.unpack('<%df' % n, scales)
     biases = struct.unpack('<%df' % n, biases)
     return [(pack(output, int32_bias(codes(tensor, vector[0]), meta['rows'], k, weights, n, scales, biases,
-                                           meta['input_scale'], q['scale'], q['zero_point'], low, high)),)
+                                           tensor_scale(tensor), tensor_scale(output), q['zero_point'], low, high)),)
             for _, vector in base]
 
 
@@ -636,7 +644,6 @@ def memory_peak():
 
 
 def worker(args):
-    os.umask(0)
     work = args.work
     plan = json.loads((work / 'plan.json').read_text())
     processes = Processes()

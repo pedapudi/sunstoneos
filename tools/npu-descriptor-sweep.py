@@ -20,15 +20,16 @@ not predicted.
 """
 import argparse
 import json
-import os
 import shutil
+import tempfile
 import struct
 import subprocess
 import sys
 from pathlib import Path
 
+from npu_container import sdk_command
+
 ROOT = Path(__file__).resolve().parents[1]
-CACHE = Path.home() / '.cache/sunstoneos'
 SDK = '/root/Vivante_IDE/VivanteIDE5.11.0/cmdtools'
 
 # (word, name, lowest bit, bits), from Mesa's struct etna_nn_params
@@ -68,11 +69,8 @@ def image():
 
 
 def container(work, inside, memory='12g'):
-    uid, gid = os.getuid(), os.getgid()
-    command = ['docker', 'run', '--rm', '--network', 'none', '--memory', memory, '--memory-swap', memory, '--cpus', '3',
-               '--pids-limit', '512', '--cap-drop', 'ALL', '--cap-add', 'CHOWN', '-v', '%s:/work' % work,
-               '-v', '%s:/tools:ro' % (ROOT / 'tools'), image(), 'bash', '-c',
-               'trap "chown -R %d:%d /work" EXIT; chown -R 0:0 /work; cd /work && %s' % (uid, gid, inside)]
+    command = sdk_command(image(), work, memory, 'bash', '-c', inside,
+                          options=['--cpus', '3', '--pids-limit', '512'])
     return subprocess.run(command, capture_output=True, text=True)
 
 
@@ -188,17 +186,12 @@ def run_mutation(work, lib, source, name, changes):
     top = work / 'mutations' / name
     out = top / 'out.dat'
     if not out.is_file():
-        if top.exists():
-            trash = CACHE / 'trash'
-            trash.mkdir(parents=True, exist_ok=True)
-            top.rename(trash / ('npu-descriptor-%s-%d' % (name, os.getpid())))
-        top.mkdir(parents=True)
-        shutil.copytree(source, top / 'g', symlinks=True)
-        export = top / 'g/export_nbg_unify'
-        old = top / 'old-output'
-        old.mkdir()
+        top.mkdir(parents=True, exist_ok=True)
+        scratch = Path(tempfile.mkdtemp(dir=top))
+        shutil.copytree(source, scratch / 'g', symlinks=True)
+        export = scratch / 'g/export_nbg_unify'
         for f in export.glob('output0_*.dat'):
-            f.rename(old / f.name)
+            f.unlink()
         command = [sys.executable, '-B', str(ROOT / 'tools/npu-nbg-mutate.py'), str(source / 'export_nbg_unify/network_binary.nb'),
                    str(export / 'network_binary.nb'), '--native', str(lib)]
         for word, value in changes:
@@ -206,12 +199,13 @@ def run_mutation(work, lib, source, name, changes):
         subprocess.run(command, check=True, capture_output=True)
         inside = ('cd /work/g/export_nbg_unify && export LD_LIBRARY_PATH=%s/vsimulator/lib:%s/common/lib VSIMULATOR_SHADER_CORE_COUNT=1 '
                   'VSIMULATOR_CONFIG=VIP9000NANODI_PLUS_PID0X1000003B && timeout 900 ./f network_binary.nb sim-input0.qnt.tensor' % (SDK, SDK))
-        done = container(top, inside, '8g')
-        (top / 'sim.log').write_text(done.stdout + done.stderr)
+        done = container(scratch, inside, '8g')
+        (scratch / 'sim.log').write_text(done.stdout + done.stderr)
         produced = sorted(export.glob('output0_*.dat'))
         if done.returncode or not produced:
-            sys.exit('%s: simulation failed; log %s' % (name, top / 'sim.log'))
-        shutil.copyfile(produced[0], out)
+            sys.exit('%s: simulation failed; log %s' % (name, scratch / 'sim.log'))
+        produced[0].replace(out)
+        shutil.rmtree(scratch)
     return np.fromfile(out, dtype='<i2').astype(np.int64)
 
 

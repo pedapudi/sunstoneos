@@ -13,9 +13,21 @@ PYTHONDONTWRITEBYTECODE=1 ~/.cache/sunstoneos/venv/bin/python \
     tools/npu-conformance.py run ~/.cache/sunstoneos/build/npu-conformance/RUN
 ```
 
-The command prints each model status and exits with code 0 only when every model passes. `RUN/report.json` holds the full machine-readable verdict. `RUN/work/` stores the staged inputs, every job input, output, and input read-back file, reference dumps, and container logs.
+The command prints each model status and exits with code 0 only when every model passes. `RUN/report.json` holds the full machine-readable verdict. The host keeps the report and container log after success. On failure,
+`RUN/work/` also holds the staged inputs, job files and reference dumps.
 
-The container runs as its internal root user with all Linux capabilities dropped, six CPUs, and a 14 GiB memory limit with swap disabled. The SDK inside the image sits under `/root`, which only root can read. Staged inputs in `RUN/work/inputs` are mounted read-only, `RUN/work` is writable for simulator outputs, and `RUN` itself is created with mode `0700` so other local users cannot read the run files.
+The [offline launcher](../tools/npu_container.py) starts the simulator as
+the invoking user with six CPUs and a 14 GiB memory limit with swap disabled.
+It mounts staged inputs read-only and restricts `RUN` to its owner.
+
+The five graphs and base inputs share the board session fixtures under
+`inputs/npu-board`. Keep the compiler reference files under `inputs/npu-conformance`.
+[The reference list](../tools/npu-conformance-references.json) pins each file.
+Use the [fixture pipelines](npu-compiler.md#deterministic-convolution-and-variant-fixtures)
+for the convolution models. The linear fixture uses the generator at `9985d1579`,
+the benchmark base model, and `encoder.layers.0.self_attn.linear_q`.
+Only the metadata hash changed when regenerating it. The weight codes, scales,
+bias, quantization file, graph and input bytes still match their original pins.
 
 ## Models and references
 
@@ -30,7 +42,7 @@ The harness tests five models listed in [npu-conformance-references.json](../too
 | Published ShuffleNetV2 (`shufflenet-v2-published`) | UINT8 | None | None |
 
 - **Compiler quantized CPU inference.** For each base vector, the harness converts raw integer codes to floats using the catalogue scale and zero point, runs the compiler's quantized CPU inference, and requires the compiler's quantized input dump to equal the raw vector. The scale, zero point, data type, and shape in the pinned quantize and input-description files must match the catalogue.
-- **Exact int32-bias rule.** For `linear-i16-per-row`, the harness applies `mimus_int32_bias` in [npu-conformance.py](../tools/npu-conformance.py), which matches the rule studied in [npu-mimus-linear.md](npu-mimus-linear.md). It computes the exact integer dot product of the INT16 input codes and int8 weight codes, adds the bias encoded as a signed 32-bit integer in units of input scale times row weight scale, and rounds once (half to even) to INT16. Because the rule sums raw codes directly, the harness requires an input zero point of 0 and an input scale matching the pinned study metadata. The pinned weight codes, weight scales, and bias equal the layer extracted from the mimus model whose SHA-256 is recorded in `meta.json`.
+- **INT32 bias.** [The dense reference](../tools/npu-conformance.py) uses an integer dot product and bias in accumulator units. For this simulator fixture it computes the per-channel multiplier in binary32 before multiplying the biased sum and rounding to nearest with ties to even. The distinction matters at row 3, column 54 of the seeded input. The unrounded ratio predicts −10,306 and the simulator gives −10,307.
 - **Published ShuffleNetV2.** An external compiler produced this binary and no source model or quantize file exists. The harness runs it through the simulator and records its outputs, supporting repeatability checks without an arithmetic reference.
 
 For every model's catalogued input vector, the simulator output must also match the output identity stored in [npu-fixtures.json](../tools/npu-fixtures.json). For `linear-i16-per-row`, that vector is the saved input from the linear-layer study.

@@ -2,7 +2,7 @@
 """Run deadline C sanitizers and count executed AArch64 helper instructions.
 
 Run with the SunstoneOS cache virtualenv Python (Unicorn and pyelftools).
-Artifacts stay in --build-dir. Counts cover this isolated helper, excluding
+Pass --build-dir to keep artifacts. Counts cover this isolated helper, excluding
 owner IRQ exclusion, object arbitration, compare programming and hardware cost.
 """
 import argparse
@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import struct
 import subprocess
+import tempfile
 from elftools.elf.elffile import ELFFile
 from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_HOOK_CODE
 from unicorn.arm64_const import UC_ARM64_REG_PC, UC_ARM64_REG_SP, UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2, UC_ARM64_REG_X3, UC_ARM64_REG_X4, UC_ARM64_REG_X30
@@ -22,17 +23,23 @@ def run(command, env):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--build-dir', type=Path, default=Path.home()/'.cache/sunstoneos/build/scheduler-rt-1101/deadline-build')
+    parser.add_argument('--build-dir', type=Path)
     parser.add_argument('--skip-host', action='store_true', help='Reuse unchanged successful host evidence')
     args = parser.parse_args()
+    if args.build_dir:
+        return check(args.build_dir.resolve(), args.skip_host)
+    with tempfile.TemporaryDirectory() as scratch:
+        return check(Path(scratch), args.skip_host)
+
+
+def check(build, skip_host):
     root = Path(__file__).resolve().parents[1]
-    build = args.build_dir.resolve()
     build.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, TMPDIR=str(build))
     source = root/'kernel/scheduler/deadline.c'
     common = ['clang-21', '-std=c11', '-Wall', '-Wextra', '-Werror', '-I'+str(source.parent)]
     host = build/'deadline-sanitized'
-    if not args.skip_host:
+    if not skip_host:
         run(common + ['-pthread', '-O1', '-g', '-fsanitize=address,undefined', '-fno-omit-frame-pointer', source, root/'checks/scheduler-deadline.c', '-o', host], env)
         run([host], env)
     obj, elf = build/'deadline.o', build/'deadline.elf'

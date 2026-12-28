@@ -10,13 +10,17 @@ compiled and simulated first with tools/npu-graph-compile.sh and tools/npu-graph
   npu-shader-probe.py --specs                                  print the model specifications as JSON
   npu-shader-probe.py --work WORK --native LIB [--image IMG] [--only NAME ...]
 
-WORK holds frags/GRAPH/export_nbg_unify (the compile and simulate results) and receives the mutants under WORK/m.
+WORK holds frags/GRAPH/export_nbg_unify (the compile and simulate results) and keeps failed runs in WORK/mutants-*.
 LIB is the decoder library that tools/npu-nbg-census.py or tools/npu-shader-state.py builds. IMG is the compiler image
 (default ubuntu-npu:v2.0.10.2); simulator runs use --network none and --memory 6g (measured peak 4.3 GB), one container per mutant, three at a time.
 """
 import argparse, concurrent.futures as cf, importlib.util, json, struct, subprocess, sys
 from pathlib import Path
+
+from npu_container import sdk_command
 import numpy as np
+import shutil
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 def _load(name, path):
@@ -42,7 +46,7 @@ f16 = lambda v: np.asarray(v, dtype=np.float32).astype(np.float16).astype(np.flo
 class Lab:
     def __init__(self, work, native, image):
         self.work, self.native, self.image = work.resolve(), native.resolve(), image
-        (self.work / 'm').mkdir(exist_ok=True); self.count = 0
+        self.scratch = Path(tempfile.mkdtemp(dir=self.work, prefix='mutants-'))
 
     def graph(self, g):
         n = nm.Native(self.native, (self.work / 'frags' / g / 'export_nbg_unify/network_binary.nb').read_bytes())
@@ -56,11 +60,13 @@ class Lab:
             name, path = item
             out = path.parent / ('out-' + path.stem)
             out.mkdir(exist_ok=True)
-            script = ('%s; mkdir -p /work/m/%s/out-%s; cd /work/m/%s/out-%s; timeout 60 /work/frags/%s/export_nbg_unify/f %s %s > sim.log 2>&1; '
-                      'chmod -R a+rwX /work/m' % (SIM_ENV, g, path.stem, g, path.stem, g, '/work/m/%s/%s' % (g, path.name), inputs))
-            subprocess.run(['docker', 'run', '--rm', '--network', 'none', '--memory', '6g', '--memory-swap', '6g', '-v', '%s:/work' % self.work,
-                            self.image, 'bash', '-c', script], capture_output=True)
-            found = sorted(out.glob('output*.dat'))
+            case = path.parent.relative_to(self.work)
+            script = ('%s; cd /work/%s/out-%s && timeout 60 /work/frags/%s/export_nbg_unify/f /work/%s/%s %s > sim.log 2>&1'
+                      % (SIM_ENV, case, path.stem, g, case, path.name, inputs))
+            result = subprocess.run(sdk_command(self.image, self.work, '6g', 'bash', '-c', script), capture_output=True)
+            if result.returncode in (125, 126, 127) or not (out / 'sim.log').exists():
+                sys.exit('cannot launch simulator: %s' % result.stderr.decode(errors='replace'))
+            found = sorted(out.glob('output*.dat')) if not result.returncode else []
             log = (out / 'sim.log').read_text(errors='replace') if (out / 'sim.log').exists() else ''
             return name, (np.fromfile(found[0], dtype=np.float16) if found else None, log)
         with cf.ThreadPoolExecutor(3) as ex:
@@ -100,7 +106,7 @@ class Graph:
     def opfield(self, i, field, v): return self.sec(3, i * 32 + field * 4, v)       # operation table entry
 
     def run(self, mutants):
-        d = self.lab.work / 'm' / self.g; d.mkdir(parents=True, exist_ok=True)
+        d = Path(tempfile.mkdtemp(dir=self.lab.scratch, prefix=self.g + '-'))
         files = {}
         src = self.lab.work / 'frags' / self.g / 'export_nbg_unify/network_binary.nb'
         (d / 'base.nb').write_bytes(src.read_bytes()); files['base'] = d / 'base.nb'
@@ -110,7 +116,7 @@ class Graph:
                                capture_output=True, text=True)
             if r.returncode: raise SystemExit('mutation %s failed: %s%s' % (name, r.stdout, r.stderr))
             files[name] = out
-        subprocess.run(['docker', 'run', '--rm', '--network', 'none', '--memory', '1g', '-v', '%s:/work' % self.lab.work, self.lab.image, 'chmod', '-R', 'a+rwX', '/work/m'], capture_output=True)
+
         return self.lab.simulate(self.g, files)
 
 
@@ -321,7 +327,11 @@ def main():
         print('==', name)
         EXPERIMENTS[name](lab)
     print('%d checks, %d failed' % (len(RESULTS), RESULTS.count(False)))
-    return 1 if False in RESULTS else 0
+    if False in RESULTS:
+        print('Simulator evidence in %s' % lab.scratch)
+        return 1
+    shutil.rmtree(lab.scratch)
+    return 0
 
 
 if __name__ == '__main__':

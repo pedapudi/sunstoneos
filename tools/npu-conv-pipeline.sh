@@ -71,4 +71,4 @@ export LD_LIBRARY_PATH="$fixture_sdk/vsimulator/lib:$fixture_sdk/common/lib"
 timeout 120 ./conv3x3 network_binary.nb \
     ../quantized-reference/iter_0_input_*.qnt.tensor > ../simulator.log 2>&1
 cd ..
-python3 "$fixture_source/checks/npu-conv-reference.py" . reference-check.json
+python3 "$fixture_source/tools/npu-conv-reference.py" . reference-check.json

@@ -6,9 +6,7 @@ the structure layouts and constants of the headers they were compiled with. A
 header that has changed since then gives the image two different layouts for
 one type, so the builders refuse to link until the reused objects are rebuilt.
 
-ReturningPlatform provides the platform those builders link against: either
-the accepted objects of the PMIC provider probe evidence, or the same units
-built from the current tree by the central CMake build.
+ReturningPlatform uses the platform objects from the central CMake build.
 """
 import hashlib
 import json
@@ -217,24 +215,10 @@ CENTRAL_PLATFORM = ('platform/a733/monitor.S', 'platform/a733/monitor.c', 'platf
 class ReturningPlatform:
     """The returning platform objects, compile flags and tools of one image build.
 
-    With a baseline evidence directory, the platform is the twelve accepted
-    monitor, boot and kernel objects plus the named accepted provider objects
-    of the PMIC provider probe. The baseline's source snapshot and host tools
-    are copied into the evidence directory and each reused object's headers
-    must match the current tree. New units compile with the baseline's
-    recorded flags, mapped from the recording checkout to this repository.
-
-    With a central build directory, the units come from the current tree and
-    no earlier evidence: the platform objects are those of the
-    a733-power-probe target, which since the EL1 table flush also include
-    platform/a733/cpu_coherence.S (CENTRAL_PLATFORM), and the provider units compile with that
-    target's flags, the provider probe's FreeRTOS configuration and -Werror,
-    as the provider probe built them.
+    Build the provider units against the current a733-power-probe target.
     """
 
-    def __init__(self, evidence, baseline=None, build=None):
-        if (baseline is None) == (build is None):
-            raise SystemExit('Select either an accepted baseline or a central build directory')
+    def __init__(self, evidence, *, build):
         self.evidence = Path(evidence)
         self.objects_dir = self.evidence / 'build/objects'
         self.objects_dir.mkdir(parents=True, exist_ok=True)
@@ -242,28 +226,8 @@ class ReturningPlatform:
         self.objects = []
         self.reused = []
         self.headers = {}
-        self.baseline = baseline and Path(baseline)
-        self.build = build and Path(build)
-        if self.baseline:
-            self._accepted_baseline()
-        else:
-            self._central_build()
-
-    def _accepted_baseline(self):
-        base, e = self.baseline, self.evidence
-        # Preserve the baseline source records, unchanged host tools and
-        # runtime-hashed assembly inputs. These files provide provenance, not
-        # physical admission.
-        shutil.copytree(base / 'snapshot', e / 'baseline-snapshot', dirs_exist_ok=True)
-        shutil.copytree(base / 'host', e / 'host', dirs_exist_ok=True)
-        self.accepted = json.loads((base / 'input-identities.json').read_text())
-        manifest = json.loads((e / 'baseline-snapshot/manifest.json').read_text())
-        for item in list(manifest['sources'].values()) + manifest['artifacts']:
-            assert digest(e / 'baseline-snapshot' / item['snapshot']) == item['sha256'], item['snapshot']
-        old = json.loads((base / 'commands.json').read_text())
-        recorded = old[0][:old[0].index('-MMD')]
-        self.flags = [x.replace(manifest['repository'], str(ROOT)) for x in recorded]
-        self.compiler, self.linker, self.objcopy = old[-2][0], old[-2][2], old[-1][0]
+        self.build = Path(build)
+        self._central_build()
 
     def _central_build(self):
         build = self.build
@@ -302,8 +266,6 @@ class ReturningPlatform:
 
     def replace_platform_object(self, unit, obj):
         """Link obj in place of the central build's object of one CENTRAL_PLATFORM unit."""
-        if not self.build:
-            raise SystemExit('Only a central platform build can replace a platform object')
         self.platform_objects[CENTRAL_PLATFORM.index(unit)] = Path(obj)
 
     def compile(self, sources, flags=(), linked=True, prefix='new'):
@@ -324,23 +286,14 @@ class ReturningPlatform:
         object digest to its recorded header closure when the object has no
         dependency file of its own.
         """
-        if self.build:
-            for obj in self.platform_objects:
-                self._copy(obj, digest(obj))
-            units = [PROVIDER_UNITS[name] for name in names]
-            self.provider_objects = self.compile([self.freertos / x[9:] if x.startswith('FREERTOS/') else ROOT / x
-                                                  for x in units], prefix='provider')
-            # Further accepted objects, such as the TinyUSB objects that exist
-            # only in evidence, still need headers that match the current tree.
-            self._reuse_accepted(list(extra), closures)
-            return
-        base = self.baseline
-        items = json.loads((base / 'reused-objects.json').read_text())
-        for name in names:
-            source = base / 'build/objects' / (name + '.obj')
-            pin = next(x for x in self.accepted['new_objects'] if x['path'] == str(source))
-            items.append({'path': str(source), 'sha256': pin['sha256'], 'original': str(source)})
-        self._reuse_accepted(items + list(extra), closures)
+        for obj in self.platform_objects:
+            self._copy(obj, digest(obj))
+        units = [PROVIDER_UNITS[name] for name in names]
+        self.provider_objects = self.compile([self.freertos / x[9:] if x.startswith('FREERTOS/') else ROOT / x
+                                              for x in units], prefix='provider')
+        # Further accepted objects, such as the TinyUSB objects that exist
+        # only in evidence, still need headers that match the current tree.
+        self._reuse_accepted(list(extra), closures)
 
     def _reuse_accepted(self, items, closures):
         # Accepted objects keep the layouts of the headers they were compiled with.
@@ -386,42 +339,19 @@ class ReturningPlatform:
             for value in command[:3]:
                 path = Path(value.split('=', 1)[-1])
                 if path.is_absolute() and path.is_file() and (value.startswith('--ld-path=') or value == command[0]):
-                    if self.baseline:
-                        assert digest(path) == self.accepted['tools'][str(path)]['sha256'], path
                     tools[str(path)] = {'sha256': digest(path), 'resolved': str(path.resolve())}
         record = {'repository_revision_at_build': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
                   'new_compiler_inputs': closure, 'toolchain': tools, 'reused_object_headers': self.headers}
-        if self.baseline:
-            record.update(baseline_input_records_sha256=digest(self.baseline / 'input-identities.json'),
-                          baseline_snapshot_manifest_sha256=digest(self.baseline / 'snapshot/manifest.json'))
-            shutil.copy2(self.baseline / 'input-identities.json', e / 'baseline-input-identities.json')
-        else:
-            record['platform_build'] = {'directory': str(self.build),
-                                        'platform_objects': {str(x): digest(x) for x in self.platform_objects},
-                                        'provider_closure': copy_closure(e, [Path(str(x) + '.d') for x in self.provider_objects],
-                                                                         directory='provider-inputs')}
-            # Power bundles expose the same snapshot at both paths for existing readers.
-            if extra and 'bundle' in extra:
-                record['provider_compiler_inputs'] = record['platform_build']['provider_closure']
+        record['platform_build'] = {'directory': str(self.build),
+                                    'platform_objects': {str(x): digest(x) for x in self.platform_objects},
+                                    'provider_closure': copy_closure(e, [Path(str(x) + '.d') for x in self.provider_objects],
+                                                                     directory='provider-inputs')}
+        # Power bundles expose the same snapshot at both paths for existing readers.
+        if extra and 'bundle' in extra:
+            record['provider_compiler_inputs'] = record['platform_build']['provider_closure']
         record.update(elf_sha256=digest(e / 'build/probe.elf'), binary_sha256=digest(e / 'probe.bin'))
         record.update(extra or {})
         record['physical_access'] = False
         save(e, 'input-identities.json', record)
         from board_readme import write
         write(e/'input-identities.json')
-
-
-def platform_arguments(parser):
-    """Add the platform selection arguments shared by the returning builders."""
-    group = parser.add_mutually_exclusive_group()
-    group.add_argument('--baseline', type=Path,
-                       help='accepted PMIC provider probe evidence (the default)')
-    group.add_argument('--platform-build', type=Path,
-                       help='central CMake build directory whose a733-power-probe target supplies the platform')
-
-
-def platform_from(args, evidence):
-    if args.platform_build:
-        return ReturningPlatform(evidence, build=args.platform_build.resolve())
-    baseline = args.baseline or Path.home() / '.cache/sunstoneos/evidence/pmic-provider-probe-20261018'
-    return ReturningPlatform(evidence, baseline=baseline.resolve())

@@ -44,19 +44,16 @@ with archive.open("rb") as source:
 PY
 ```
 
-Pass `loaded_image_id` from the lock as `LOADED_IMAGE_ID` below.
-Mount the source read-only and use a writable directory for the results.
+The host uses Docker for the pinned compiler and its simulator. QEMU runs
+the OS on a virtual Arm machine. The simulator supplies reference tensors
+for NPU checks. Only the physical board can demonstrate device execution.
 
-```sh
-docker run --rm --network none --cpus 4 --memory 8g --pids-limit 256 \
-  --cap-drop ALL --cap-add CHOWN \
-  -v "$PWD:/source:ro" -v "/path/to/work:/work" \
-  LOADED_IMAGE_ID bash /source/tools/npu-conv-pipeline.sh /work/conv3x3
-```
-
-The software development kit lives under `/root`, so the container runs as
-root. It needs `CHOWN` to adjust and restore ownership of `/work`. Keep host
-devices and interprocess communication namespaces isolated.
+Run `python3 tools/npu-graph-build.py add` as your normal user to prepare
+one graph. A cache hit needs only the local files. On a miss,
+[the launcher](../tools/npu_container.py) allows traversal of the SDK's
+parent directory inside the disposable container and switches to the
+caller's UID and GID before starting the tool. The container has no network.
+Use a user-owned work directory. Do not run the builder with sudo.
 
 ## Deterministic convolution and variant fixtures
 

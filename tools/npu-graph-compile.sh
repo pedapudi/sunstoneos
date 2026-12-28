@@ -1,10 +1,6 @@
 #!/bin/bash
 # Compile one graph directory from tools/npu-graph-variants.py to a network binary with the pinned compiler, quantizing
-# every tensor to 16-bit dynamic fixed point. Run inside the pinned compiler image, offline:
-#
-#   docker run --rm --network none --memory 12g --memory-swap 12g -v WORK:/work -v $PWD/tools:/tools:ro IMAGE \
-#       bash /tools/npu-graph-compile.sh /work/frags/NAME
-#
+# every tensor to 16-bit dynamic fixed point. Use tools/npu-graph-build.py on the host.
 # Environment NPU_TARGET (default VIP9000NANODI_PLUS_PID0X1000003B) and NPU_SHADER_CORES (default 1) select the simulated target;
 # pass them to the container with docker run -e. Each stage logs into the graph directory; a failing stage ends the script with its name on the last line.
 set -uo pipefail

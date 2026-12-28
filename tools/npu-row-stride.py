@@ -22,15 +22,16 @@ DIR for --source is a graph directory built by tools/npu-graph-build.py (relu-w1
 import argparse
 import hashlib
 import json
-import os
 import shutil
+import tempfile
 import struct
 import subprocess
 import sys
 from pathlib import Path
 
+from npu_container import sdk_command
+
 ROOT = Path(__file__).resolve().parents[1]
-CACHE = Path.home() / '.cache/sunstoneos'
 SDK = '/root/Vivante_IDE/VivanteIDE5.11.0/cmdtools'
 PATTERN = 0xa5
 NBG_OUTPUT = 1                      # include/nbg_model.h, enum nbg_section_id
@@ -100,10 +101,8 @@ def graph(a):
     lib = native(a.out / '.native')
     name = a.source.name + '-s%d' % a.stride
     top = a.out / name
-    if top.exists():
-        trash = CACHE / 'trash'
-        trash.mkdir(parents=True, exist_ok=True)
-        top.rename(trash / ('%s-%d' % (name, os.getpid())))
+    if top.exists() or top.is_symlink():
+        sys.exit('choose a fresh output directory, already present: %s' % top)
     (top / 'export_nbg_unify').mkdir(parents=True)
     words, record = shape(lib, a.source / 'export_nbg_unify/network_binary.nb')
     width, height = change(lib, a.source / 'export_nbg_unify/network_binary.nb', top / 'export_nbg_unify/network_binary.nb',
@@ -117,7 +116,10 @@ def graph(a):
     entries = json.loads(artifacts.read_text()) if artifacts.is_file() else {}
     entries['graph-' + name] = {'model': str(top / 'export_nbg_unify/network_binary.nb'), 'inputs': [str(top / 'input0.bin')],
                                 'references': [str(top / 'reference0.bin')]}
-    artifacts.write_text(json.dumps(entries, indent=1) + '\n')
+    with tempfile.NamedTemporaryFile(mode='w', dir=a.out, delete=False) as tmp:
+        json.dump(entries, tmp, indent=1)
+        tmp.write('\n')
+    Path(tmp.name).replace(artifacts)
     for f in ('export_nbg_unify/network_binary.nb', 'input0.bin', 'reference0.bin'):
         print('%s %s %d bytes sha256 %s' % (name, f, (top / f).stat().st_size, hashlib.sha256((top / f).read_bytes()).hexdigest()))
     return 0
@@ -137,18 +139,12 @@ def simulate(a):
     lib = native(work)
     if a.window % a.stride:
         sys.exit('the window must be a whole number of rows')
-    top = work / ('sim-s%d' % a.stride)
-    if top.exists():
-        trash = CACHE / 'trash'
-        trash.mkdir(parents=True, exist_ok=True)
-        top.rename(trash / ('npu-row-stride-%s-%d' % (top.name, os.getpid())))
+    top = Path(tempfile.mkdtemp(prefix='sim-s%d-' % a.stride, dir=work))
     shutil.copytree(a.source, top / 'g', symlinks=True)
     export = top / 'g/export_nbg_unify'
-    old = top / 'old-build'
-    old.mkdir()
     for f in list(export.glob('output0_*.dat')) + list(export.glob('*.o')) + [export / 'f']:
         if f.exists():
-            f.rename(old / f.name)
+            f.unlink()
     rows = a.window // a.stride
     width, height = change(lib, a.source / 'export_nbg_unify/network_binary.nb', export / 'network_binary.nb', a.stride, rows)
     # The harness declares the output tensor; widen it to the window and prefill it with the pattern before the run.
@@ -167,14 +163,13 @@ def simulate(a):
                '        memset(b, 0x%02x, n);\n        if (vsi_nn_CopyDataToTensor(graph, o, b) != VSI_SUCCESS) { printf("prefill failed\\n"); return -1; }\n'
                '        free(b);\n        printf("prefilled %%zu bytes\\n", n);\n    }\n' % PATTERN)
     (export / 'main.c').write_text(main.replace(run, prefill + run))
-    command = ['docker', 'run', '--rm', '--network', 'none', '--memory', '8g', '--memory-swap', '8g', '--cpus', '3',
-               '--pids-limit', '512', '--cap-drop', 'ALL', '--cap-add', 'CHOWN', '-v', '%s:/work' % top,
-               '-v', '%s:/tools:ro' % (ROOT / 'tools'), image(), 'bash', '-c',
-               'trap "chown -R %d:%d /work" EXIT; chown -R 0:0 /work; cd /work/g/export_nbg_unify && '
+    inside = ('cd /work/g/export_nbg_unify && '
                'make -f makefile.linux USE_IDE_LIB=1 VIVANTE_SDK_DIR=%s/vsimulator > /work/build.log 2>&1 && '
                'export LD_LIBRARY_PATH=%s/vsimulator/lib:%s/common/lib VSIMULATOR_SHADER_CORE_COUNT=1 '
                'VSIMULATOR_CONFIG=VIP9000NANODI_PLUS_PID0X1000003B && timeout 900 ./f network_binary.nb sim-input0.qnt.tensor'
-               % (os.getuid(), os.getgid(), SDK, SDK, SDK)]
+               % (SDK, SDK, SDK))
+    command = sdk_command(image(), top, '8g', 'bash', '-c', inside,
+                          options=['--cpus', '3', '--pids-limit', '512'])
     done = subprocess.run(command, capture_output=True, text=True)
     (top / 'sim.log').write_text(done.stdout + done.stderr)
     produced = sorted(export.glob('output0_*.dat'))
@@ -203,7 +198,11 @@ def simulate(a):
     check('no byte past stride x %d rows changed' % height, bool((tail == PATTERN).all()),
           '%d of %d bytes changed' % (int((tail != PATTERN).sum()), tail.size))
     print('PASS all checks' if all(results) else 'FAIL %d checks' % results.count(False))
-    return 0 if all(results) else 1
+    if all(results):
+        shutil.rmtree(top)
+        return 0
+    print('Simulator evidence in %s' % top)
+    return 1
 
 
 def main():

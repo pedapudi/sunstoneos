@@ -216,7 +216,7 @@ def plan(value=None, changed=None, index=None, *, only=None):
 
     def test_a_check_writes_its_evidence_in_ram_and_the_disk_keeps_its_records(self):
         self.env['GATE_TEST_EVIDENCE'] = '1'
-        result = self.run_gate('--check', 'shared-helpers')
+        result = self.run_gate('--check', 'shared-helpers', '--keep-step-output')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         ran = json.loads(self.calls.read_text().splitlines()[0])
         self.assertTrue(ran[-1].startswith('/dev/shm/sunstoneos-gate-case-'), ran)
@@ -230,6 +230,9 @@ def plan(value=None, changed=None, index=None, *, only=None):
         temporary = json.loads(self.calls.read_text().splitlines()[1])[1]
         self.assertTrue(temporary.startswith('/dev/shm/sunstoneos-gate-case-'), temporary)   # the step's TMPDIR is in RAM
         self.assertFalse(Path(temporary).exists())                        # and is removed with the step
+        result = self.run_gate('--check', 'shared-helpers', label='compact')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse((self.sandbox / 'build/gate-compact/evidence/shared-helpers').exists())
         self.env['GATE_TEST_FAIL'] = 'checks/shared-helpers.py'
         result = self.run_gate('--check', 'shared-helpers', label='failing')
         self.assertNotEqual(result.returncode, 0)
@@ -1047,7 +1050,7 @@ with open(sys.argv[1], 'w') as handle:
             image.write(b'x')
         self.env['TAR_OPTIONS'] = '--exclude=product.elf'
         self.env['GATE_TEST_FAIL'] = 'kernel-check'
-        result = self.run_gate('--reason', 'Central build fails', '--target', 'kernel-check', '--check', 'kernel')
+        result = self.run_gate('--keep-step-output', '--reason', 'Central build fails', '--target', 'kernel-check', '--check', 'kernel')
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         kept_root = self.sandbox / 'build/gate-case/evidence/kept-builds'
         kept = kept_root / central.name
@@ -1093,7 +1096,7 @@ with open(sys.argv[1], 'w') as handle:
         broken.write_text('#!/bin/sh\nexit 1\n')
         broken.chmod(0o755)
         self.env.update(PATH=str(self.sandbox) + os.pathsep + self.env['PATH'], GATE_TEST_FAIL='kernel-check')
-        result = self.run_gate('--target', 'kernel-check')
+        result = self.run_gate('--keep-step-output', '--target', 'kernel-check')
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         root = self.sandbox / 'build/gate-case/evidence/kept-builds'
         self.assertFalse(list(root.glob('builds.tar.*')))
