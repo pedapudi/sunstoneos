@@ -95,6 +95,26 @@ run('compile', 'conv', 3, 3, 1, 1, 1, 0, 1, 0, 1, 0, data=bytes([255])*9 + bytes
 graph.write_bytes(nb[:-1] + bytes([nb[-1] ^ 1]))
 run('emulate', graph, data=samples, reject=True)
 
+# Same fixture, per-channel symmetric INT8 weights and affine activations.
+signed = bytes([129, 192, 0, 64, 127] * 11)[:54] + struct.pack('<2i2f', 8096, -16192, 0.25/127, 0.25/127)
+nb = run('compile', 'conv-i8', 8, 8, 3, 2, 4/255, -1, 0.02028186246752739, -20, data=signed)
+assert hashlib.sha256(nb).hexdigest() == '4696cd51979477ce1c0c17dcdb40290a4973deaaa1c92e2958d5ae44525984e9'
+graph.write_bytes(nb)
+output = run('emulate', graph, data=bytes(x ^ 128 for x in samples))
+assert hashlib.sha256(output).hexdigest() == 'dcc52ce899cfb0b708d6816b15cf8a83db796e78559b2a2b74196fe3f9a4081e'
+
+# The reciprocal shader saturates at zero and rounds a binary32 quotient.
+graph.write_bytes(run('compile', 'reciprocal', 1, 32, 10))
+x = (0, 1024, -1024, 2048, 16380, -16380, 8191, -8191)
+y = (32767, 32767, -32768, 16384, 2049, -2049, 4096, -4096)
+assert run('emulate', graph, data=struct.pack('<8h', *x)*4) == struct.pack('<8h', *y)*4
+
+# Zero filters leave only the half-precision residual, converted to Q10.
+params = bytes(44 + 176*(31*2 + 4 + 176 + 4)) + struct.pack('<f', 1)*176
+graph.write_bytes(run('compile', 'temporal', 8, 8, 15, 13, 9, 10, data=params))
+raw = bytes(2*176*158) + struct.pack('<e', 1)*176*128
+assert run('emulate', graph, data=raw) == struct.pack('<h', 1024)*176*128
+
 # A signed permutation with varying channel gains distinguishes the two
 # transpose directions, per-output bias, scale and row order.
 cols = range(176)

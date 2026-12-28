@@ -20,7 +20,7 @@ static unsigned number(const char *s)
 {
     if (!*s || strspn(s, "0123456789") != strlen(s)) return UINT32_MAX;
     unsigned long v = strtoul(s, NULL, 10);
-    return v < 8192 ? (unsigned)v : UINT32_MAX;
+    return v < UINT32_MAX ? (unsigned)v : UINT32_MAX;
 }
 
 static float scale(const char *s)
@@ -231,7 +231,7 @@ static size_t tensor_bytes(const struct nbg_model *m, enum nbg_section_id sectio
     size_t total = 0;
     for (unsigned i = 0; i < count; ++i) {
         struct nbg_tensor t;
-        if (!nbg_model_tensor(m, section, i, &t) || t.logical_bytes > 2u * 8191 * 8191 ||
+        if (!nbg_model_tensor(m, section, i, &t) ||
             t.logical_bytes > SIZE_MAX - total) return 0;
         total += t.logical_bytes;
     }
@@ -244,10 +244,10 @@ static int evaluate(const struct nbg_model *m)
     size_t in_bytes = tensor_bytes(m, NBG_INPUT, m->header.input_count);
     size_t out_bytes = tensor_bytes(m, NBG_OUTPUT, m->header.output_count);
     if (!in_bytes || !out_bytes) return 0;
-    void *input = malloc(in_bytes), *output = malloc(out_bytes);
+    void *input = malloc(in_bytes);
+    void *output = input && exact(stdin, input, in_bytes) ? malloc(out_bytes) : NULL;
     static struct npu_workspace scratch;
-    int ok = input && output && exact(stdin, input, in_bytes) &&
-             npu_emulate(&scratch, m->data, m->bytes, input, in_bytes, output, out_bytes) &&
+    int ok = output && npu_emulate(&scratch, m->data, m->bytes, input, in_bytes, output, out_bytes) &&
              write_all(output, out_bytes);
     free(input);
     free(output);

@@ -28,10 +28,11 @@ def activation_scales(table, accumulator_fl):
         magnitude = math.ldexp(1 + (word & 32767) / 32768, ((word >> 15) & 31) - 15)
         return -magnitude if word & 0x100000 else magnitude
 
-    # At accumulator codes ±2^17, SiLU(x) - SiLU(-x) = x. At the
+    # At x = 1, SiLU(x) - SiLU(-x) = 1. At the
     # positive limit SiLU reaches the pre-activation clamp. If the
     # table saturates, choose the smallest shift that reaches its limit.
-    silu = accumulator_fl - 17 + round(math.log2(value(128) - value(640)))
+    i = ((accumulator_fl - 1) & 63) * 8
+    silu = round(math.log2(value(i) - value(i + 512)))
     pre = silu - math.ceil(math.log2(value(255) / 32767))
     return pre, silu
 
@@ -43,8 +44,8 @@ def parameters(graph, model, layer):
     xfl, = struct.unpack_from('<i', sections[1], 40)
     yfl, = struct.unpack_from('<i', sections[2], 40)
     # The residual adder scales the pointwise result by 2^(yfl - point).
-    add, = struct.unpack_from('<I', sections[7], -192 + 4 * 23)
-    point = yfl + 127 - (add >> 25)
+    add, _, _, _, high = struct.unpack_from('<5I', sections[7], -192 + 4 * 23)
+    point = yfl + 127 - ((add >> 25) | ((high >> 31) << 7))
     (do, dn), (po, pn) = struct.iter_unpack('<II', sections[23])
     depth = sections[24][do:do + dn]
     pointwise = sections[24][po:po + pn]
@@ -63,10 +64,14 @@ def parameters(graph, model, layer):
     params = (176 * 10 + 63) & ~63
     gains = np.ndarray((176,), '<f4', pointwise, pn - params + 6, (10,))
     scales = np.ldexp(gains, silu - point)
+    if not np.all(np.isfinite(scales) & (scales > 0)):
+        raise ValueError(f'invalid channel scale in layer {layer}')
     codes, steps = tensor('pointwise_conv2.weight')[3:]
     weights = codes * steps.astype(np.float32)[:, None]
     pw = np.rint(weights / scales[:, None])
     pb = np.rint(np.ldexp(tensor('pointwise_conv2.bias')[3], silu) / scales)
+    if not all(np.isfinite(v).all() for v in (dw, db, pw, pb)):
+        raise ValueError(f'non-finite parameters in layer {layer}')
     if (np.abs(pw).max() > 127 or min(db.min(), pb.min()) < -2**31
             or max(db.max(), pb.max()) >= 2**31):
         raise ValueError(f'layer {layer} exceeds the calibrated range')
@@ -93,8 +98,7 @@ def main():
     pack = memoryview(args.pack.read_bytes())
     if pack[:4] != b'NMDL' or struct.unpack_from('<Q', pack, 8)[0] <= SLOTS[-1]:
         parser.error('expected a Mimus pack containing slots 3 through 93')
-    if args.output:
-        args.output.mkdir(parents=True, exist_ok=True)
+    matched = []
     for layer, slot in enumerate(SLOTS):
         offset, size = struct.unpack_from('<QQ', pack, 16 + 16 * slot)
         graph = pack[offset:offset + size]
@@ -105,6 +109,10 @@ def main():
         if built != graph:
             raise SystemExit(f'slot {slot} differs from the reference graph')
         if args.output:
+            matched.append((slot, built))
+    if args.output:
+        args.output.mkdir(parents=True, exist_ok=True)
+        for slot, built in matched:
             (args.output / f'{slot}.nb').write_bytes(built)
     print('Matched all 16 Mimus temporal graphs')
 
