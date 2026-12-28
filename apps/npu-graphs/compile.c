@@ -3,6 +3,8 @@
  * The service copies the graph on acceptance, so one buffer suffices. */
 #include "npucc.h"
 #include "vectors.h"
+#include "receipt.h"
+#include "sunstone_app.h"
 #include <string.h>
 
 extern const struct npu_linear npu_graph_projection;
@@ -12,12 +14,15 @@ extern const float npu_graph_ln64[], npu_graph_ln176[];
 static uint32_t words[(2496 + 49472 + 136) / 4];
 static const struct npu_buffer binary = {words, sizeof words};
 
-static size_t convolution(unsigned branches, int i8)
+enum conv_kind { CONV8, DUAL_U8, DUAL_I8, SUBSAMPLE2 };
+static size_t convolution(enum conv_kind kind)
 {
+    const unsigned branches = kind == CONV8 ? 1 : 2;
+    const int i8 = kind == DUAL_I8, chain = kind == SUBSAMPLE2;
     /* The single convolution in tools/npu-conv-fixture.py is also the first
      * branch of tools/npu-dual-fixture.py. Both kernels in a branch reach
      * the same peak magnitude, so their signed scales coincide. */
-    const float offsets[2][2] = {{0.25f, -0.5f}, {-0.125f, 0.375f}};
+    const float offsets[2][2] = {{0.25f, -0.5f}, {chain ? 0.0625f : -0.125f, chain ? -0.03125f : 0.375f}};
     uint8_t weights[2][54];
     int32_t bias[2][2];
     float scales[2][2];
@@ -27,6 +32,14 @@ static size_t convolution(unsigned branches, int i8)
         int peak = i ? 3 : 2;
         float xs = (i ? 3.5f : 4.0f) / 255;
         float ys = (i ? 2.375f : 5.171875f) / 255;
+        if (chain) {
+            /* tools/npu-two-stage-fixture.py reuses the weight patterns
+             * with a smaller first input and a second stride-two stage. */
+            size = 8 >> i;
+            channels = i + 1;
+            if (i) xs = c[0].output_scale;
+            ys = (i ? 0.576171875f : 1.375f) / 255;
+        }
         float ws = (peak / 8.0f) / (i8 ? 127 : 127.5f);
         uint8_t wz = i8 ? 0 : 127;
         for (unsigned j = 0; j < 2 * channels * 9; ++j) {
@@ -40,12 +53,14 @@ static size_t convolution(unsigned branches, int i8)
             bias[i][j] = (int32_t)__builtin_roundevenf(offsets[i][j] / (xs * ws));
         }
         c[i] = (struct npu_conv){size, size, channels, 2, xs, i8 ? 0 : ws, ys,
-            i8 ? 255 : 127, wz, (i ? 99 : 108) - 128 * i8, weights[i], bias[i], i8 ? scales[i] : NULL};
+            chain && i ? 0 : i8 ? 255 : 127, wz, chain ? 0 : (i ? 99 : 108) - 128 * i8,
+            weights[i], bias[i], i8 ? scales[i] : NULL};
     }
+    if (chain) return npu_subsample2(binary, c);
     return branches == 1 ? npu_convolution(binary, c) : npu_dual(binary, c);
 }
 
-const void *compile_checked(const struct npu_graph_runtime *g)
+const void *compile_checked(const struct npu_graph_runtime *g, struct npu_graph_receipt *receipt, unsigned index)
 {
     static const struct { const char *name; enum npu_op op; unsigned fraction; } cases[] = {
         {"graph-relu", NPU_RELU, 13}, {"graph-add", NPU_ADD, 12},
@@ -57,9 +72,13 @@ const void *compile_checked(const struct npu_graph_runtime *g)
     };
     const char *name = g->vector.name;
     size_t n = 0;
-    if (!strcmp(name, "conv8")) n = convolution(1, 0);
-    else if (!strcmp(name, "dual-u8")) n = convolution(2, 0);
-    else if (!strcmp(name, "dual-i8")) n = convolution(2, 1);
+    /* Include dispatch and source quantization. Stop before comparison,
+     * registration and execution, even when compilation fails. */
+    const uint64_t start = ss_counter_ticks();
+    if (!strcmp(name, "conv8")) n = convolution(CONV8);
+    else if (!strcmp(name, "dual-u8")) n = convolution(DUAL_U8);
+    else if (!strcmp(name, "dual-i8")) n = convolution(DUAL_I8);
+    else if (!strcmp(name, "subsample2")) n = convolution(SUBSAMPLE2);
     else if (!strcmp(name, "graph-mm")) n = npu_matmul(binary, 4, 16, 44, 16, 13, 12, 10);
     else if (!strcmp(name, "graph-deep")) n = npu_deep(binary, 16, 176);
     else if (!strcmp(name, "graph-glu")) n = npu_glu(binary, 16, 176, 13);
@@ -81,5 +100,8 @@ const void *compile_checked(const struct npu_graph_runtime *g)
         n = npu_matrix(binary, cases[i].op, 16, 176, cases[i].fraction);
         break;
     }
+    receipt->compile[index].ticks = ss_counter_ticks() - start;
+    receipt->compile[index].bytes = n;
+    receipt->reserved[6] = sizeof words;
     return n && n == g->model_bytes && !memcmp(words, g->model, n) ? words : NULL;
 }

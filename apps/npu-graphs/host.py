@@ -49,6 +49,14 @@ def decode(raw, names=None, sizes=None, faults=(), queue=False, sequence=False):
     result = {'count': count, 'completed': completed, 'matched': matched, 'sdk_closed': closed,
               'elapsed_us': (stop - start) / 24, 'graphs': graphs}
     require(completed <= count and matched <= completed, 'The receipt counts disagree.')
+    if words[15] and not (queue or sequence):
+        for i, row in enumerate(graphs):
+            ticks, emitted = struct.unpack_from('<QQ', raw, 1280 + 16 * i)
+            require(emitted <= words[15], 'Compiled graph exceeds the shared buffer.')
+            row.update(compile_us=ticks / 24, compiled_bytes=emitted)
+        result['compiler'] = {'buffer_bytes': words[15],
+                              'largest_graph_bytes': max(g['compiled_bytes'] for g in graphs),
+                              'total_us': sum(g['compile_us'] for g in graphs)}
     if sequence:
         result['sequence'] = sequence_of(result, raw)
         result['clock'] = clock_of(words[9:16])
@@ -72,8 +80,9 @@ ANY = {'min': 0, 'max': 4294967295}
 CANARY_CRC = 0x4696ca8e
 
 
-def expectation(sizes, faults=None):
-    """The queue expectation as u32 words: every word exact, except the times (start, stop, per-graph ticks).
+def expectation(sizes, faults=None, compile_bytes=None):
+    """Check each word except the measured times. For compile images, supply the authenticated graph lengths
+    in list order as compile_bytes.
 
     faults maps the index of a graph that must fail with an NPU MMU exception to its expected faulting address: that
     record holds status 6, the address, any MMU status, the CRC-32 of the unchanged canary and any marks and window."""
@@ -89,6 +98,12 @@ def expectation(sizes, faults=None):
     words = []
     for value in words64:
         words += [ANY, ANY] if value is None else [value & 0xffffffff, value >> 32]
+    if compile_bytes is not None:
+        require(len(compile_bytes) == len(sizes), 'Expected one compiled length per graph.')
+        words[30] = 2496 + 49472 + 136  # compile.c, 8 x 176 projection bound
+        for i, length in enumerate(compile_bytes):
+            pos = 1280 // 4 + 4 * i
+            words[pos:pos+4] = [ANY, ANY, length, 0]
     for i in faults:  # the marks and the window are measured, not predicted
         words[1152 // 4 + i] = ANY
         words[1216 // 4 + i] = ANY

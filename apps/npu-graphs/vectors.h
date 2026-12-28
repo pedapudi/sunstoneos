@@ -18,7 +18,8 @@ struct npu_graph_runtime {
     const uint8_t *model;
     size_t model_bytes;
 };
-const void *compile_checked(const struct npu_graph_runtime *graph);
+struct npu_graph_receipt;
+const void *compile_checked(const struct npu_graph_runtime *graph, struct npu_graph_receipt *receipt, unsigned i);
 extern const struct npu_graph_runtime npu_graph_runtime[];
 extern const unsigned npu_graph_runtime_count;
 #endif
