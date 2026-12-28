@@ -3,6 +3,7 @@
  * (Tomeu Vizoso, Philipp Zabel, revision 45b86c99242b). The 9.2 scale,
  * stride and cache fields below refer to target 0x1000003b. */
 #include "conv.h"
+#include "coeff.h"
 
 #include <float.h>
 #include <string.h>
@@ -62,21 +63,24 @@ static int biases(const struct npu_conv *c, int32_t corrected[CORES])
 
 struct symbol { unsigned length, value; };
 
+unsigned npu_coeff_length(uint8_t value)
+{
+    unsigned bits = 0;
+    for (unsigned m = value < 128 ? value : 255u - value; m; m >>= 1) bits++;
+    return bits;
+}
+
 /* A zero run of length one uses symbol length 0. The final zero, kernel
  * count high byte and odd-lane padding use literal bytes. Length 7 also
  * carries every value too large for a compact sign and magnitude. */
-static struct symbol symbol(const struct npu_conv *c, unsigned o, unsigned i)
+static struct symbol symbol(uint8_t byte, unsigned i, unsigned n, int runs)
 {
-    if (!i) return (struct symbol){1, 0};  /* One kernel */
-    unsigned n = c->inputs * TAPS;
-    if (i == 1 || i >= 2 + n) return (struct symbol){7, 0};
-    uint8_t byte = c->weights[o * n + i - 2] - c->weight_zero;
-    unsigned mag = byte < 128 ? byte : 256u - byte;
-    if (mag >= 64 || (!mag && i == n + 1)) return (struct symbol){7, byte};
-    unsigned length = 0;
-    for (unsigned m = mag; m; m >>= 1) length++;
-    /* The bit length implies the leading 1. Bit zero carries the sign. */
-    return (struct symbol){length, ((mag << 1) | (byte >> 7)) & ((1u << length) - 1)};
+    unsigned mag = byte < 128 ? byte : (runs ? 256u : 255u) - byte;
+    if (runs && (mag >= 64 || (!mag && (i == 1 || i + 1 >= n))))
+        return (struct symbol){7, byte};
+    unsigned length = npu_coeff_length(mag);
+    /* Length zero is 0 or −1 without runs. Both need only a sign. */
+    return (struct symbol){length, ((mag << 1) | (byte >> 7)) & ((1u << (length ? length : 1)) - 1)};
 }
 
 static void put_bits(uint8_t *data, unsigned *offset, unsigned value, unsigned count)
@@ -87,12 +91,12 @@ static void put_bits(uint8_t *data, unsigned *offset, unsigned value, unsigned c
 
 struct code { unsigned prefix, extra, value, bits; };
 
-static unsigned payload_bits(unsigned length)
+static unsigned payload_bits(unsigned length, int runs)
 {
-    return length == 7 ? 8 : length ? length : 1;
+    return runs && length == 7 ? 8 : length ? length : 1;
 }
 
-static struct code encode(struct symbol s, unsigned index)
+static struct code encode(struct symbol s, unsigned index, int runs)
 {
     /* The two shortest codes carry bit zero in the prefix. Symbol 5
      * carries it in the extension. All fields go least significant bit first. */
@@ -100,31 +104,38 @@ static struct code encode(struct symbol s, unsigned index)
     unsigned split = index < 2 || index == 5;
     unsigned head = prefix[index] | (index < 2 ? (s.value & 1) << 2 : 0);
     unsigned ext = index == 5 ? 1 | ((s.value & 1) << 1) : index == 6 ? 2 : 0;
-    return (struct code){head, ext, s.value >> split, payload_bits(s.length) - split};
+    return (struct code){head, ext, s.value >> split, payload_bits(s.length, runs) - split};
 }
 
-static unsigned stream(const struct npu_conv *c, unsigned o, const unsigned index[8], uint8_t *out)
+unsigned npu_coeff_encode(const uint8_t *data, unsigned n, const unsigned index[8],
+                          int runs, uint8_t *out, unsigned capacity)
 {
-    unsigned n = 2 + c->inputs * TAPS;
-    struct code codes[MAX_CODES + 4];
-    unsigned pad = n & 1;
-    n += pad;
-    for (unsigned i = 0; i < n; i++) {
-        struct symbol s = symbol(c, o, i);
-        codes[i] = encode(s, index[s.length]);
-    }
-    for (unsigned i = n; i < n + 4; i++) codes[i] = (struct code){.prefix = pad << 2};
-
     /* Each cycle supplies the next pair of prefixes, extensions for the
      * previous pair, then payloads for the pair two cycles back. */
-    unsigned at = 0;
-    for (unsigned i = 0; i < n + 4; i += 2) {
-        for (unsigned j = i; j < i + 2; j++) put_bits(out, &at, codes[j].prefix, 3);
+    struct code codes[6];
+    unsigned at = 0, pad = n & 1;
+    for (unsigned i = 0; i < n + pad + 4; i += 2) {
+        /* At most six prefix, four extension and sixteen payload bits. */
+        if (at + 26 > capacity * 8) return 0;
+        for (unsigned j = i; j < i + 2; j++) {
+            struct code c = {.prefix = pad << 2};
+            if (j < n + pad) {
+                struct symbol s = symbol(j < n ? data[j] : 0, j, n, runs);
+                c = encode(s, index[s.length], runs);
+            }
+            codes[j % 6] = c;
+            put_bits(out, &at, c.prefix, 3);
+        }
         if (i >= 2)
-            for (unsigned j = i - 2; j < i; j++)
-                if (codes[j].prefix == 2) put_bits(out, &at, codes[j].extra, 2);
+            for (unsigned j = i - 2; j < i; j++) {
+                struct code c = codes[j % 6];
+                if (c.prefix == 2) put_bits(out, &at, c.extra, 2);
+            }
         if (i >= 4)
-            for (unsigned j = i - 4; j < i - 2; j++) put_bits(out, &at, codes[j].value, codes[j].bits);
+            for (unsigned j = i - 4; j < i - 2; j++) {
+                struct code c = codes[j % 6];
+                put_bits(out, &at, c.value, c.bits);
+            }
     }
     return at;
 }
@@ -134,21 +145,12 @@ static void word(uint8_t *dest, uint32_t value)
     for (unsigned i = 0; i < 4; i++) dest[i] = value >> (8 * i);
 }
 
-static void coefficients(const struct npu_conv *c, const int32_t bias[CORES], uint8_t *out)
+/* Rank reserved length 8 between unused lengths and those occurring once. */
+void npu_coeff_map(unsigned count[9], unsigned index[8], uint8_t *out)
 {
-    out[0] = 1 << 4;  /* Header version 1, byte coefficients */
-    out[1] = 4;       /* Run-length table for single zeros */
-    out[2] = 0;
-    out[3] = 1;
-    out[4] = 1;
-    out[5] = 2;
-
-    /* Assign common lengths to the short prefixes. Rank the reserved
-     * length 8 between unused lengths and lengths that occur once. */
-    unsigned count[9] = {[8] = 1}, order[9], index[8] = {0};
-    unsigned n = 2 + c->inputs * TAPS;
-    for (unsigned o = 0; o < c->outputs; o++)
-        for (unsigned i = 0; i < n + (n & 1); i++) count[symbol(c, o, i).length] += 2;
+    unsigned order[9];
+    count[8] = 1;
+    for (unsigned i = 0; i < 8; i++) count[i] *= 2;
     for (unsigned i = 0; i < 9; i++) order[i] = i;
     for (unsigned i = 0; i < 8; i++) {
         unsigned best = i;
@@ -162,8 +164,28 @@ static void coefficients(const struct npu_conv *c, const int32_t bias[CORES], ui
         if (order[i] < 8) index[order[i]] = i;
         out[20 + i / 2] |= order[i] << (4 * (i & 1));
     }
+}
+
+static void coefficients(const struct npu_conv *c, const int32_t bias[CORES], uint8_t *out)
+{
+    out[0] = 1 << 4;  /* Header version 1, byte coefficients */
+    out[1] = 4;       /* Run-length table for single zeros */
+    out[2] = 0;
+    out[3] = 1;
+    out[4] = 1;
+    out[5] = 2;
+
+    unsigned count[9] = {0}, index[8] = {0};
+    unsigned n = 2 + c->inputs * TAPS;
+    uint8_t data[CORES][MAX_CODES] = {0};
     for (unsigned o = 0; o < c->outputs; o++) {
-        unsigned bits = stream(c, o, index, out + BLOCK * (o + 1));
+        data[o][0] = 1;
+        for (unsigned i = 2; i < n; i++) data[o][i] = c->weights[o * (n - 2) + i - 2] - c->weight_zero;
+        for (unsigned i = 0; i < n + (n & 1); i++) count[symbol(data[o][i], i, n, 1).length]++;
+    }
+    npu_coeff_map(count, index, out);
+    for (unsigned o = 0; o < c->outputs; o++) {
+        unsigned bits = npu_coeff_encode(data[o], n, index, 1, out + BLOCK * (o + 1), BLOCK);
         word(out + 28 + 4 * o, bits);
         word(out + BLOCK * (c->outputs + 1) + 4 * o, (uint32_t)bias[o]);
     }
@@ -217,11 +239,12 @@ int npu_conv_lower(const struct npu_conv *c, struct npu_conv_code *code)
 }
 
 /* Multiply by the 24-bit significand and round once, nearest with ties to
- * even. The signed product fits in 55 magnitude bits. */
-static int64_t rescale(int64_t acc, uint32_t scale)
+ * even. The largest linear accumulator has 32 magnitude bits,
+ * hence the product has at most 56. */
+int64_t npu_rescale(int64_t acc, uint32_t scale)
 {
     unsigned shift = 127 + 23 - (scale >> 23);
-    if (shift > 55) return 0;
+    if (shift > 56) return 0;
     uint64_t p = (uint64_t)(acc < 0 ? -acc : acc) * ((scale & 0x7fffff) | 0x800000);
     uint64_t q = p >> shift;
     uint64_t half = UINT64_C(1) << (shift - 1);
@@ -247,7 +270,7 @@ int npu_conv_run(const struct npu_conv *c, const uint8_t *input, uint8_t *output
                         for (unsigned s = 0; s < KERNEL; s++)
                             acc += (p[r * width + s] - 128) * (*w++ - c->weight_zero);
                 }
-                int64_t value = rescale(acc, scale) + c->output_zero;
+                int64_t value = npu_rescale(acc, scale) + c->output_zero;
                 *output++ = value < 0 ? 0 : value > 255 ? 255 : (uint8_t)value;
             }
         }
@@ -260,44 +283,45 @@ static uint32_t read_word(const uint8_t *p)
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
-static unsigned get_bits(const uint8_t *p, unsigned *offset, unsigned count)
+static unsigned get_bits(const uint8_t *p, unsigned *offset, unsigned bits, unsigned count)
 {
     unsigned value = 0;
+    if (*offset + count > bits) {
+        *offset = bits + 1;
+        return 0;
+    }
     for (unsigned i = 0; i < count; i++, (*offset)++)
         value |= ((p[*offset / 8] >> (*offset % 8)) & 1u) << i;
     return value;
 }
 
-/* The number of pairs comes from the input depth. Even a malformed stream
- * can consume at most MAX_CODES * 13 + 12 bits in its 64-byte block. */
-static int decode_stream(const uint8_t *coeff, unsigned o, unsigned taps, uint8_t data[MAX_CODES])
+int npu_coeff_decode(const uint8_t *p, unsigned bits, uint32_t map, int runs,
+                     uint8_t *data, unsigned n)
 {
-    const uint8_t *p = coeff + (o + 1) * BLOCK;
-    uint32_t map = read_word(coeff + 20);
-    unsigned n = 2 + taps + (taps & 1), at = 0;
-    unsigned prefix[MAX_CODES + 4];
+    if (n & 1) return 0;
+    unsigned prefix[6], at = 0;
     for (unsigned i = 0; i < n + 4; i += 2) {
-        for (unsigned j = i; j < i + 2; j++) prefix[j] = get_bits(p, &at, 3);
+        for (unsigned j = i; j < i + 2; j++) prefix[j % 6] = get_bits(p, &at, bits, 3);
         if (i >= 2 && i <= n)
             for (unsigned j = i - 2; j < i; j++)
-                if (prefix[j] == 2) prefix[j] |= get_bits(p, &at, 2) << 3;
+                if (prefix[j % 6] == 2) prefix[j % 6] |= get_bits(p, &at, bits, 2) << 3;
         if (i < 4) continue;
         for (unsigned j = i - 4; j < i - 2; j++) {
             static const unsigned base[8] = {0, 1, 7, 3, 0, 1, 4, 2};
-            unsigned h = prefix[j], index = base[h & 7];
+            unsigned h = prefix[j % 6], index = base[h & 7];
             if ((h & 7) == 2 && (h >> 3)) index = (h & 8) ? 5 : 6;
             unsigned length = (map >> (4 * index)) & 15;
             if (length > 7) return 0;
             unsigned split = index < 2 || index == 5;
-            unsigned v = get_bits(p, &at, payload_bits(length) - split);
+            unsigned v = get_bits(p, &at, bits, payload_bits(length, runs) - split);
             if (split) v = (v << 1) | (h >> (index == 5 ? 4 : 2));
-            if (length && length < 7) {
+            if (length && (!runs || length < 7)) {
                 int mag = (1 << (length - 1)) | (v >> 1);
-                data[j] = (uint8_t)((v & 1) ? -mag : mag);
-            } else data[j] = (uint8_t)v;
+                data[j] = (uint8_t)((v & 1) ? -mag - !runs : mag);
+            } else data[j] = (uint8_t)(runs ? v : -v);
         }
     }
-    return at == read_word(coeff + 28 + 4 * o);
+    return at == bits;
 }
 
 int npu_conv_decode(const uint32_t d[48], const uint8_t *coeff, uint32_t coeff_bytes,
@@ -318,7 +342,9 @@ int npu_conv_decode(const uint32_t d[48], const uint8_t *coeff, uint32_t coeff_b
     unsigned taps = TAPS * c->inputs;
     for (unsigned o = 0; o < c->outputs; o++) {
         uint8_t data[MAX_CODES];
-        if (!decode_stream(coeff, o, taps, data)) return 0;
+        unsigned bits = read_word(coeff + 28 + 4 * o);
+        if (bits > BLOCK * 8 || !npu_coeff_decode(coeff + (o + 1) * BLOCK, bits,
+            read_word(coeff + 20), 1, data, 2 + taps + (taps & 1))) return 0;
         uint32_t stored = read_word(coeff + BLOCK * (c->outputs + 1) + 4 * o);
         int64_t b = (int64_t)stored - ((int64_t)(stored >> 31) << 32);
         for (unsigned k = 0; k < taps; k++) {
