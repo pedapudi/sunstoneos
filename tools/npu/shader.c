@@ -248,7 +248,13 @@ u32 *shader_setup(u32 *p)
 
 void shader_dispatch(u32 *p, u32 count, u32 temps, u32 dimensions, u32 gx, u32 gy, u32 gz)
 {
-    u32 y = dimensions > 1 ? 4 : 1, z = dimensions > 2 ? 4 : 1;
+    shader_dispatch_group(p, count, temps, 8, dimensions > 1 ? 4 : 1, dimensions > 2 ? 4 : 1,
+                          gx, gy, gz);
+}
+
+void shader_dispatch_group(u32 *p, u32 count, u32 temps, u32 lanes, u32 y, u32 z,
+                           u32 gx, u32 gy, u32 gz)
+{
     const u32 setup[] = {
         0x0801021f,0,
         0x08010424,count, 0x0801040a,0, 0x08015580,2, 0x0801021a,1,
@@ -257,7 +263,7 @@ void shader_dispatch(u32 *p, u32 count, u32 temps, u32 dimensions, u32 gx, u32 g
         0x0801020c,0x0f3f0000, 0x08010201,1, 0x080102aa,0, 0x08010e22,0x007f0000,
         0x08010412,0, 0x08010e27,0, 0x08010240,0x03000003, 0x08010249,0,
         0x0801022e,0x80, 0x08010247,y * z, 0x0801024b,0, 0x0801024d,0, 0x0801024f,0,
-        0x08010256,8, 0x08010257,1, 0x08010258,1,
+        0x08010256,lanes, 0x08010257,1, 0x08010258,1,
         0x08060250,gx - 1,gy - 1,gz - 1,3,y - 1,z - 1,NOP,
         0x08010248,0xbadabeeb, 0x08010e03,0x24, 0x08010e02,TOKEN, STALL,TOKEN
     };

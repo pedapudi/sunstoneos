@@ -10,7 +10,8 @@ import subprocess
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
-CHECK_INPUTS = ('tools/npu', 'tools/npu-fixtures.json', 'apps/os/npu-graph-index.c', 'apps/os/npu-graph-index.h',
+CHECK_INPUTS = ('tools/npu', 'tools/npu-fixtures.json', 'tools/npu-models.json',
+                'apps/os/npu-graph-index.c', 'apps/os/npu-graph-index.h',
                 'drivers/npu/nbg_model.c', 'drivers/npu/nbg_checksum.c', 'drivers/npu/nbg_relocation.c',
                 'drivers/npu/nbg_assembly.c', 'drivers/npu/nbg_command.h', 'include/nbg_model.h',
                 'include/nbg_assembly.h', 'include/nbg_checksum.h', 'include/nbg_relocation.h',
@@ -102,6 +103,18 @@ assert hashlib.sha256(nb).hexdigest() == '4696cd51979477ce1c0c17dcdb40290a4973de
 graph.write_bytes(nb)
 output = run('emulate', graph, data=bytes(x ^ 128 for x in samples))
 assert hashlib.sha256(output).hexdigest() == 'dcc52ce899cfb0b708d6816b15cf8a83db796e78559b2a2b74196fe3f9a4081e'
+
+# The FP32 low bits distinguish a pure shift from a binary16 round trip.
+models = json.loads((ROOT / 'tools/npu-models.json').read_text())['models']
+shift = next(m for m in models if m['name'] == 'relative-shift128')
+nb = run('compile', 'relative-shift', 4, 128)
+assert hashlib.sha256(nb).hexdigest() == shift['model']['sha256']
+graph.write_bytes(nb)
+assert run('inspect', graph).count(b'format=0') == 2
+x = ((np.arange(4*128*255) * 37 % 251 - 125) / 16 + 2**-15).astype('<f4').tobytes()
+assert hashlib.sha256(x).hexdigest() == shift['input']['sha256']
+assert hashlib.sha256(run('emulate', graph, data=x)).hexdigest() == shift['reference']['sha256']
+run('compile', 'relative-shift', 4, 64, reject=True)
 
 # The reciprocal shader saturates at zero and rounds a binary32 quotient.
 graph.write_bytes(run('compile', 'reciprocal', 1, 32, 10))

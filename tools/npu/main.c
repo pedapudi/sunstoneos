@@ -230,6 +230,7 @@ static size_t compile(struct npu_buffer b, int n, char **a)
         if (!strcmp(a[0], "relu")) return npu_matrix(b, NPU_RELU, rows, cols, number(a[3]));
         return 0;
     }
+    if (!strcmp(a[0], "relative-shift")) return npu_relative_shift(b, rows, cols);
     if (!strcmp(a[0], "softmax")) return npu_softmax(b, rows, cols);
     if (!strcmp(a[0], "deep")) return npu_deep(b, rows, cols);
     if (!strcmp(a[0], "floor")) return npu_unary(b, SHADER_FLOOR, rows, cols);
@@ -254,9 +255,8 @@ static size_t compile(struct npu_buffer b, int n, char **a)
 
 /* Match the actual OS loader, including checksum and relocation validation.
  * No allocation from the model's requested device pool and no submission. */
-static int admit(const void *data, size_t bytes, struct nbg_model *m, uint64_t *tensor_bytes)
+static int admit(const struct nbg_model *m, uint64_t *tensor_bytes)
 {
-    if (nbg_model_open(data, bytes, m) != NBG_DECODE_OK) return 0;
     size_t count = nbg_assembly_layout_entries(m);
     if (!count || count > UINT32_MAX) return 0;
     struct nbg_assembly_layout layout = {.capacity=count,.buffers=calloc(count, sizeof *layout.buffers)};
@@ -274,6 +274,19 @@ static int admit(const void *data, size_t bytes, struct nbg_model *m, uint64_t *
     return valid;
 }
 
+/* The OS refuses FP32 ports. For a standalone host graph only, accept
+ * the complete canonical relative shift, including its shader and patches. */
+static int standalone(const void *data, size_t bytes, struct nbg_model *m)
+{
+    struct nbg_tensor x;
+    if (nbg_model_open(data, bytes, m) != NBG_DECODE_OK ||
+        !nbg_model_tensor(m, NBG_INPUT, 0, &x)) return 0;
+    if (x.format != 0) return admit(m, NULL);
+    uint32_t canonical[NPU_SMALL_BYTES / 4];
+    size_t n = npu_relative_shift((struct npu_buffer){canonical, sizeof canonical}, x.sizes[2], x.sizes[1]);
+    return n == bytes && !memcmp(data, canonical, bytes);
+}
+
 /* Inspect a complete application pack without unpacking files. Count each
  * stored graph once and report aliases as registrations only. */
 static int inspect_pack(const uint8_t *data, size_t n)
@@ -289,7 +302,7 @@ static int inspect_pack(const uint8_t *data, size_t n)
         os_npu_index_entry(data, i, &offset, &bytes);
         if (!bytes) continue;
         struct nbg_model m;
-        if (!admit(data + offset, bytes, &m, &tensor_bytes)) {
+        if (nbg_model_open(data + offset, bytes, &m) != NBG_DECODE_OK || !admit(&m, &tensor_bytes)) {
             fprintf(stderr, "Loader refused graph %u.\n", i);
             return 0;
         }
@@ -326,6 +339,7 @@ static int inspect(const struct nbg_model *m)
             if (!nbg_model_tensor(m, output ? NBG_OUTPUT : NBG_INPUT, i, &t)) return 0;
             printf("%s[%u] format=%u bytes=%u", output ? "output" : "input", i,
                    t.format, t.logical_bytes);
+            if (!t.format) printf(" host-only");
             if (t.quantization == 1) printf(" fraction=%d", t.fixed_position);
             if (t.quantization == 2) {
                 float value;
@@ -373,7 +387,7 @@ int main(int argc, char **argv)
     if (argc > 2 && !strcmp(argv[1], "compile")) {
         static uint32_t b[NPU_GRAPH_BYTES / 4];
         size_t bytes = compile((struct npu_buffer){b, sizeof b}, argc - 2, argv + 2);
-        ok = bytes && admit(b, bytes, &model, NULL) && write_all(b, bytes);
+        ok = bytes && standalone(b, bytes, &model) && write_all(b, bytes);
     } else if (argc == 3 && (!strcmp(argv[1], "emulate") || !strcmp(argv[1], "inspect"))) {
         FILE *f = fopen(argv[2], "rb");
         if (!f) { perror(argv[2]); return 1; }
@@ -382,7 +396,7 @@ int main(int argc, char **argv)
         if (data && !fseek(f, 0, SEEK_SET) && exact(f, data, n)) {
             if (!strcmp(argv[1], "inspect") && n >= 4 && !memcmp(data, "NMDL", 4))
                 ok = inspect_pack(data, n);
-            else if (admit(data, n, &model, NULL))
+            else if (standalone(data, n, &model))
                 ok = !strcmp(argv[1], "inspect") ? inspect(&model) : evaluate(&model);
         }
         free(data);
@@ -392,6 +406,7 @@ int main(int argc, char **argv)
               "npucc compile glu|reciprocal ROWS COLS F\n"
               "npucc compile softmax|deep|floor|exp|sin ROWS COLS\n"
               "npucc compile gather ROWS COLS COUNT < int32-indices\n"
+              "npucc compile relative-shift 4 128 (host only, FP32)\n"
               "npucc compile resize|pad W H CHANNELS\n"
               "npucc compile layernorm ROWS COLS [IN_FL OUT_FL] < beta-gamma\n"
               "npucc compile matmul B R K C A_FL B_FL Y_FL\n"

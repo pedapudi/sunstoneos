@@ -8,7 +8,9 @@ import subprocess
 CACHE = Path(os.environ.get('SUNSTONE_CACHE', '~/.cache/sunstoneos')).expanduser()
 GLU = ('Split', 'Sigmoid', 'Mul')
 DEEP = ('Mul', 'Add', 'Mul', 'Relu')
+RELATIVE = ('Pad', 'Reshape', 'Slice', 'Reshape', 'Slice')
 FORMATS = {
+    RELATIVE: ('f32,f32',),
     ('Sigmoid',): ('f16,q15',),
     ('Tanh',): ('f16,f16',),
     ('Reciprocal',): tuple(f'q{i},q15' for i in range(16)),
@@ -72,6 +74,33 @@ def check_glu(graph, shapes):
         raise ValueError('expected two constant split sizes of COLS/2')
 
 
+def relative_shift(graph, shapes):
+    """Check the zero-left-pad and two crops of the FP32 score plane."""
+    from onnx import TensorProto, helper, numpy_helper
+
+    if len(graph.input) != 1 or graph.value_info:
+        raise ValueError('expected one relative-shift input and no intermediate annotations')
+    (heads, frames, width), output = shapes
+    if width != 2 * frames - 1 or output != (heads, frames, frames):
+        raise ValueError('expected relative shift [H,T,2T-1] to [H,T,T]')
+    params = {t.name: t for t in graph.initializer}
+    expected = (([0, 0, 1, 0, 0, 0], 0.), ([heads, 2 * frames, frames],),
+                ([1], [2 * frames], [1]), ([heads, frames, width],), ([0], [frames], [2]))
+    source = graph.input[0].name
+    for node, values in zip(graph.node, expected):
+        attrs = {a.name: helper.get_attribute_value(a) for a in node.attribute}
+        if (attrs and (node.op_type != 'Pad' or attrs != {'mode': b'constant'})
+                or len(node.input) != 1 + len(values) or node.input[0] != source):
+            raise ValueError('expected consecutive relative-shift operations')
+        for name, value in zip(node.input[1:], values):
+            tensor = params.get(name)
+            dtype = TensorProto.FLOAT if isinstance(value, float) else TensorProto.INT64
+            if tensor is None or tensor.data_type != dtype or numpy_helper.to_array(tensor).tolist() != value:
+                raise ValueError(f'unexpected {node.op_type} parameter {name!r}')
+        source = node.output[0]
+    return ['compile', 'relative-shift', str(heads), str(frames)], None
+
+
 def reindex(graph, shapes, attrs):
     from onnx import TensorProto, numpy_helper
 
@@ -130,11 +159,11 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
     conv = ops in (('Conv',), ('Conv', 'Conv'))
     dense = ops == ('MatMul', 'Add')
     image = ops in (('Pad',), ('Resize',))
-    remap = image or ops == ('Gather',)
+    remap = image or ops in (('Gather',), RELATIVE)
     if (model.functions or model.training_info or graph.sparse_initializer or graph.quantization_annotation
             or not (conv or dense or ops in FORMATS)):
         raise ValueError('unsupported ONNX graph')
-    ir, opset = (7, 11) if conv or dense else (8, 17)
+    ir, opset = (7, 11) if conv or dense or ops == RELATIVE else (8, 17)
     if (any(node.domain for node in graph.node) or model.ir_version != ir
             or [(o.domain, o.version) for o in model.opset_import] != [('', opset)]):
         raise ValueError(f'expected ONNX IR {ir} with the default opset {opset} only')
@@ -159,7 +188,7 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
         raise ValueError('expected graph inputs without constants')
 
     onnx.checker.check_model(model)
-    rank = 4 if conv or image else 3 if ops == ('MatMul',) else 2
+    rank = 4 if conv or image else 3 if ops in (('MatMul',), RELATIVE) else 2
 
     def shape(value):
         tensor = value.type.tensor_type
@@ -176,6 +205,8 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
         return convolution(graph, shapes, affine, signed=len(affine) == 4 * len(graph.node))
     if len(graph.output) != 1 or list(graph.node[-1].output) != [graph.output[0].name]:
         raise ValueError('final result must match the graph output')
+    if ops == RELATIVE:
+        return relative_shift(graph, shapes)
     # All supported intermediates have the final output's shape, including both Split halves.
     intermediates = {name for node in graph.node[:-1] for name in node.output}
     for value in graph.value_info:
@@ -244,7 +275,7 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('model', type=Path, nargs='?',
-                        help='ONNX float32 tensors (IR 8, opset 17) or Conv and MatMul-Add (IR 7, opset 11)')
+                        help='ONNX float32 tensors (IR 8, opset 17) or Conv, MatMul-Add and relative shift (IR 7, opset 11)')
     quant = parser.add_mutually_exclusive_group(required=True)
     quant.add_argument('--formats', metavar='IN[,IN[,IN]],OUT',
                        help='Target formats in graph order. f16 is IEEE binary16. '

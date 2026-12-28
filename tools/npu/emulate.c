@@ -16,6 +16,7 @@
 #include "pad.h"
 #include "resize.h"
 #include "gather.h"
+#include "relative.h"
 #include "softmax.h"
 #include "nbg_model.h"
 #include <string.h>
@@ -487,6 +488,11 @@ int npu_emulate(struct npu_workspace *work, const void *graph, size_t bytes, con
                    shader_resize_evaluate(cols, rows, channels, input, output);
         return matches(&r, npu_pad(r.canonical, cols, rows, channels)) &&
                npu_pad_evaluate(cols, rows, channels, input, output);
+    }
+    if (r.x[0].format == 0) {
+        unsigned heads = r.x[0].sizes[2];
+        return matches(&r, npu_relative_shift(r.canonical, heads, rows)) &&
+               relative_run(heads, rows, input, output);
     }
     if (r.x[0].dimensions == 3) return op.kind == 8 ? context(&r) : matmul(&r);
     if (r.x[0].dimensions != 2) return 0;

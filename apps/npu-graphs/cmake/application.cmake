@@ -43,7 +43,7 @@ if(SUNSTONE_NPU_GRAPHS_COMPILE)
     "${cc_dir}/subsample_layout.c"
     "${cc_dir}/attn_dot.c" "${cc_dir}/attn_reduce.c" "${cc_dir}/attn_rescale.c" "${cc_dir}/attn_finish.c"
     "${cc_dir}/softmax.c" "${cc_dir}/layernorm.c" "${cc_dir}/shader.c"
-    "${cc_dir}/gather.c" "${cc_dir}/resize.c" "${cc_dir}/division.c" "${cc_dir}/pad.c"
+    "${cc_dir}/gather.c" "${cc_dir}/relative.c" "${cc_dir}/resize.c" "${cc_dir}/division.c" "${cc_dir}/pad.c"
     "${cc_dir}/depthwise.c" "${cc_dir}/silu.c")
   target_include_directories(npu-graphs PRIVATE "${cc_dir}")
   target_compile_definitions(npu-graphs PRIVATE NPU_GRAPHS_COMPILE=1)

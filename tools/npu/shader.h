@@ -32,4 +32,10 @@ uint32_t *shader_setup(uint32_t *p); /* 8 words, before any late uniforms */
 void shader_dispatch(uint32_t *p, uint32_t instructions, uint32_t temps, uint32_t dimensions,
                      uint32_t gx, uint32_t gy, uint32_t gz);
 
+/* Custom workgroups have four threads in x, with the given y and z
+ * extents. Each thread advances by lanes elements along a row. */
+void shader_dispatch_group(uint32_t *p, uint32_t instructions, uint32_t temps,
+                           uint32_t lanes, uint32_t y, uint32_t z,
+                           uint32_t gx, uint32_t gy, uint32_t gz);
+
 #endif

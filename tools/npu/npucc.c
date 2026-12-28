@@ -21,6 +21,7 @@
 #include "pad.h"
 #include "resize.h"
 #include "gather.h"
+#include "relative.h"
 #include "nbg_model.h"
 #include <string.h>
 
@@ -704,6 +705,47 @@ size_t npu_gather(struct npu_buffer out, u32 rows, u32 cols, u32 count, const vo
     if (!state || !shader_gather(rows, cols, count, indices, g.coeff, state)) return 0;
     matrix(g.input, cols, rows, -1, "input/output[0]");
     matrix(g.output, cols, count, -1, "uid_1_out_0");
+    return seal(&g);
+}
+
+size_t npu_relative_shift(struct npu_buffer out, u32 heads, u32 frames)
+{
+    struct graph g = {0};
+    struct layout layout = {1,1,3,3,4,13,40 + RELATIVE_STATE_BYTES + 3*32,0,0,1,0,1};
+    if (!begin(&g, out, "conv3x3_NCHW", layout)) return 0;
+    u32 *state = states(&g, RELATIVE_PROGRAM_WORDS * 4);
+    if (!state || !relative_lower(heads, frames, g.coeff, state + 10, g.descriptor)) return 0;
+    tensor(g.input, 2*frames - 1, frames, heads, 0, 0, 0x3f800000, 0, "input/output[0]");
+    tensor(g.output, frames, frames, heads, 0, 0, 0x3f800000, 0, "uid_1_sub_uid_1_out_0");
+    g.input[0] = g.output[0] = 3;
+    *g.sram = 512 * 1024;
+    /* Both crops use external memory. Skip the first T floats of each
+     * padded plane and split the remaining 2T-1 rows over two launches. */
+    const u32 row = 4 * frames, half = row * frames, padded = 256;
+    const u32 cropped = padded + heads * 2 * half;
+    *g.pool = cropped + heads * (2 * half - row) + 1024; /* 1 KiB external tail as in subsample. */
+    pass(&g, 0, "TensorPadOperation2", 5, 5, 1, 1, 3);
+    layer(&g, 1, "TensorStrideSlice", 6, 1, 3);
+    layer(&g, 2, "TensorStrideSlice", 7, 1, 1);
+    g.shader_range[1] = RELATIVE_CODE_BYTES;
+    g.ranges[2] = 40;
+    g.ranges[3] = RELATIVE_STATE_BYTES;
+    const u32 pad[][7] = {{1,20,8,UINT32_MAX},{0,RELATIVE_PATCH_PROGRAM,0,UINT32_MAX},
+                         {0,28,1},{0,124,3,UINT32_MAX,padded}};
+    memcpy(g.patch, pad, sizeof pad);
+    for (u32 i = 0; i < 3; ++i) {
+        u32 final = i == 2, first = 4 + 3*i, src = final ? cropped : padded + row + i*half;
+        operation(&g, i+1, 1+final, 8, first, 3, 1+final);
+        g.operation[(i+2)*8+1] = i; /* The shader has its own descriptor table. */
+        const u32 patch[][7] = {{0,20,0,0,0,1},{1,24,3,UINT32_MAX,src},
+                               {1,28,final ? 2 : 3,final ? 0 : UINT32_MAX,final ? 0 : cropped + i*half}};
+        memcpy(g.patch + 7*first, patch, sizeof patch);
+        const u32 run[] = {0x08010e4c,0x0493e040,0x08010e5a,0x00451440,0x08010428,0,0x08010429,0};
+        u32 off = 40 + RELATIVE_STATE_BYTES + i * sizeof run;
+        g.ranges[4+2*i] = off;
+        g.ranges[5+2*i] = sizeof run;
+        memcpy(state + off / 4, run, sizeof run);
+    }
     return seal(&g);
 }
 

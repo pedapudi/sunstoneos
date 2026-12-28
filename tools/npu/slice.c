@@ -1,4 +1,5 @@
 #include "slice.h"
+#include "relative.h"
 #include "transpose.h"
 #include <string.h>
 
@@ -7,9 +8,8 @@ enum { SRAM_BASE = 96 * 1024, SRAM_END = 512 * 1024 };
 
 /* Transpose a single column of blocks into a packed row. NT splits the
  * row and plane pitches between words 16-17, 8 and 11-12. */
-static void blocks(u32 *d, u32 planes, u32 rows, u32 bytes, u32 pitch)
+static void tile(u32 *d, u32 planes, u32 rows, u32 bytes, u32 pitch, u32 src, u32 dst)
 {
-    u32 src = rows * pitch, dst = rows * bytes;
     memset(d, 0, 48 * sizeof *d);
     d[0] = 1u << 31;
     d[1] = rows << 19 | 1u << 6;
@@ -21,9 +21,14 @@ static void blocks(u32 *d, u32 planes, u32 rows, u32 bytes, u32 pitch)
     d[12] = (dst >> 16) << 12 | (dst >> 16);
     d[16] = src << 16 | pitch;
     d[17] = dst & 0xffff;
-    d[18] = planes * dst / 64;
     d[27] = 0x15000;
     d[31] = 2;
+}
+
+static void blocks(u32 *d, u32 planes, u32 rows, u32 bytes, u32 pitch)
+{
+    tile(d, planes, rows, bytes, pitch, rows * pitch, rows * bytes);
+    d[18] = planes * rows * bytes / 64;
 }
 
 static void window(u32 *d, u32 start, u32 scratch)
@@ -70,6 +75,27 @@ int npu_slice_shift(u32 d[48], u32 heads, u32 rows, u32 positions)
     d[20] = heads * pitch / 64;
     d[31] |= 3u << 11;
     return 1;
+}
+
+void relative_slices(u32 heads, u32 frames, u32 d[3 * 48])
+{
+    /* Cropping the first row from [H,2T,T] leaves 2T-1 blocks per head.
+     * Bisect that axis to double-buffer the longest tile in each SRAM
+     * half. The last crop reads T columns from each row of [H,T,2T-1]. */
+    const u32 bytes = 4 * frames, padded = 2 * frames * bytes;
+    const u32 cropped = padded - bytes, scratch = (SRAM_END - SRAM_BASE) / 2;
+    for (u32 i = 0; i < 3; ++i, d += 48) {
+        u32 rows = i == 1 ? frames - 1 : frames;
+        u32 pitch = i == 2 ? 4 * (2 * frames - 1) : bytes;
+        tile(d, heads, rows, bytes, pitch, i == 2 ? cropped : padded,
+             i == 2 ? frames * bytes : cropped);
+        window(d, SRAM_BASE, scratch);
+        d[10] = rows * bytes;
+        d[19] = d[21]; /* Both endpoints are external. */
+        d[24] = SRAM_BASE + scratch;
+        d[25] = SRAM_END;
+        if (i != 1) d[31] |= 3u << 11; /* Start a new slice. */
+    }
 }
 
 int npu_slice_run(const u32 d[48], const void *input, void *output)
