@@ -107,3 +107,54 @@ def calibrate_layer(model, layer, x, position, *, first=True):
         'feedforward': ff(x3.astype('f4'), 'feed_forward2', 'norm_out', steps['feedforward']),
     }
     return steps if first else {}, activations
+
+
+def calibrate(model, windows):
+    """Use measured peak magnitudes and preserve the encoder's shift directions."""
+    from mimus_calibration import fraction
+
+    samples = []
+    for inputs, tables in windows:
+        x, p = (np.load(path, mmap_mode='r', allow_pickle=False) for path in (inputs, tables))
+        if (x.ndim != 3 or x.shape[0] != 16 or x.shape[2] != 176 or not x.shape[1]
+                or p.shape != (16, 4, 44, 2*x.shape[1]-1)
+                or any(a.dtype != np.float32 or not np.isfinite(a).all() for a in (x, p))):
+            raise ValueError('expected float32 X[16,T,176] and positions[16,4,44,2T-1]')
+        samples.append((x, p))
+
+    graphs = []
+    previous = -1  # fixed subsampler output
+    for layer in range(16):
+        maxima, scores = {}, []
+        for i, (x, p) in enumerate(samples):
+            learned, acts = calibrate_layer(model, layer, x[layer], p[layer], first=i == 0)
+            if not i:
+                steps = learned
+            scores.append(acts.pop('attention'))
+            for name, tensors in acts.items():
+                peaks = [np.abs(t).max() for t in tensors]
+                maxima[name] = np.maximum(maxima.get(name, 0.), peaks)
+        peaks, mask, initial = attention.aggregate(scores)
+        formats = {k: [fraction(v, 16 if k == 'entry' and j >= 7 else 15)
+                       for j, v in enumerate(row)] for k, row in maxima.items()}
+        entry, ctx, conv, ff = (formats[k] for k in ('entry', 'context', 'temporal', 'feedforward'))
+        # Each receiver may round right. A left shift could clip a producer's
+        # valid codes. The residual adds half the down-projection.
+        entry[0] = min(entry[0], previous)
+        attn = attention.formats(peaks)
+        for j, slot in enumerate((0, 1, 3)):
+            attn[slot] = min(attn[slot], entry[7+j])
+        ctx[0] = min(ctx[0], attn[8])
+        conv[0] = min(conv[0], ctx[-1])
+        ff[0] = min(ff[0], conv[-1])
+        for block in (entry, ff):
+            block[5] = min(block[5], block[0], block[4]+1)
+        previous = ff[-1]
+        formats['attention'] = attn
+        for name in ('entry', 'attention', 'context', 'temporal', 'feedforward'):
+            graph = dict(stage=name, formats=formats[name], steps=steps.get(name, []), dictionaries=[])
+            if name == 'attention':
+                graph.update(alias=True, mask=[mask, initial])
+            graphs.append(graph)
+    graphs.append(dict(stage='subsample', formats=[], steps=[], dictionaries=[]))
+    return graphs

@@ -120,14 +120,18 @@ def aggregate(windows):
     # Mimus leaves 25 log units below the weakest winning score
     # (exp(-25) < 1e-10), plus 25% for unseen speech. The largest padded
     # score and weakest winner can come from different windows.
-    high = max(pad_high)
+    high, bottom, difference = max(pad_high), min(pad_low), min(pad_delta)
+    if high == -math.inf:
+        # All windows ended on a tile boundary. A future padded key has
+        # zero content but still contributes its relative score.
+        high = peaks[10]
+        bottom, difference = -high, -high - peaks[6]
     mask = -max(20, 8 * math.ceil(1.25 * (max(high, 0.) - min(row_min) + 25) / 8))
     initial = min(-20, 4 * math.floor(1.25 * (min(low) - 25) / 4))
     # Apply those offsets only to padded keys and first-tile differences.
     masked, diff, delta, prior_delta = 12, 13, 16, 17  # attention.h order
-    if high != -math.inf:
-        peaks[masked] = max(peaks[masked], abs(min(pad_low) + mask), abs(high + mask))
-        peaks[delta] = max(peaks[delta], -min(pad_delta) - mask)
+    peaks[masked] = max(peaks[masked], abs(bottom + mask), abs(high + mask))
+    peaks[delta] = max(peaks[delta], -difference - mask)
     first = max(first_high) - initial
     peaks[diff] = max(peaks[diff], first)
     peaks[prior_delta] = max(peaks[prior_delta], first)

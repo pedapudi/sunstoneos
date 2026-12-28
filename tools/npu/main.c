@@ -254,13 +254,22 @@ static size_t compile(struct npu_buffer b, int n, char **a)
 
 /* Match the actual OS loader, including checksum and relocation validation.
  * No allocation from the model's requested device pool and no submission. */
-static int admit(const void *data, size_t bytes, struct nbg_model *m)
+static int admit(const void *data, size_t bytes, struct nbg_model *m, uint64_t *tensor_bytes)
 {
     if (nbg_model_open(data, bytes, m) != NBG_DECODE_OK) return 0;
     size_t count = nbg_assembly_layout_entries(m);
     if (!count || count > UINT32_MAX) return 0;
     struct nbg_assembly_layout layout = {.capacity=count,.buffers=calloc(count, sizeof *layout.buffers)};
     int valid = layout.buffers && nbg_assembly_layout(m, &layout);
+    if (valid && tensor_bytes) {
+        uint64_t read = 0, write = layout.buffers[NBG_ALLOC_POOL].allocation_bytes;
+        for (unsigned i = 0; i < layout.inputs; ++i)
+            read += layout.buffers[NBG_ALLOC_INPUT + i].allocation_bytes;
+        for (unsigned i = 0; i < layout.outputs; ++i)
+            write += layout.buffers[NBG_ALLOC_INPUT + layout.inputs + i].allocation_bytes;
+        if (read > *tensor_bytes) *tensor_bytes = read;
+        if (write > *tensor_bytes) *tensor_bytes = write;
+    }
     free(layout.buffers);
     return valid;
 }
@@ -270,6 +279,7 @@ static int admit(const void *data, size_t bytes, struct nbg_model *m)
 static int inspect_pack(const uint8_t *data, size_t n)
 {
     uint64_t count, operations = 0, payloads = 0, engines[9] = {0};
+    uint64_t graph_bytes = 0, tensor_bytes = 0;
     if (n < 16) return 0;
     memcpy(&count, data + 8, sizeof count);
     if (count > UINT32_MAX || os_npu_index_check(data, n, count, 0) != OS_NPU_INDEX_OK)
@@ -279,10 +289,11 @@ static int inspect_pack(const uint8_t *data, size_t n)
         os_npu_index_entry(data, i, &offset, &bytes);
         if (!bytes) continue;
         struct nbg_model m;
-        if (!admit(data + offset, bytes, &m)) {
+        if (!admit(data + offset, bytes, &m, &tensor_bytes)) {
             fprintf(stderr, "Loader refused graph %u.\n", i);
             return 0;
         }
+        if (bytes > graph_bytes) graph_bytes = bytes;
         ++payloads;
         for (unsigned k = 0; k < m.header.operation_count; ++k) {
             struct nbg_operation op;
@@ -295,8 +306,10 @@ static int inspect_pack(const uint8_t *data, size_t n)
     }
     return printf("registrations=%" PRIu64 " payloads=%" PRIu64 " operations=%" PRIu64
                   " nn=%" PRIu64 " transpose=%" PRIu64 " stream=%" PRIu64
-                  " activation=%" PRIu64 " shader=%" PRIu64 "\n",
-                  count,payloads,operations,engines[2],engines[8],engines[6],engines[7],engines[1]) > 0 &&
+                  " activation=%" PRIu64 " shader=%" PRIu64
+                  " graph_bytes=%" PRIu64 " tensor_bytes=%" PRIu64 "\n",
+                  count,payloads,operations,engines[2],engines[8],engines[6],engines[7],engines[1],
+                  graph_bytes,tensor_bytes) > 0 &&
            !fflush(stdout);
 }
 
@@ -360,7 +373,7 @@ int main(int argc, char **argv)
     if (argc > 2 && !strcmp(argv[1], "compile")) {
         static uint32_t b[NPU_GRAPH_BYTES / 4];
         size_t bytes = compile((struct npu_buffer){b, sizeof b}, argc - 2, argv + 2);
-        ok = bytes && admit(b, bytes, &model) && write_all(b, bytes);
+        ok = bytes && admit(b, bytes, &model, NULL) && write_all(b, bytes);
     } else if (argc == 3 && (!strcmp(argv[1], "emulate") || !strcmp(argv[1], "inspect"))) {
         FILE *f = fopen(argv[2], "rb");
         if (!f) { perror(argv[2]); return 1; }
@@ -369,7 +382,7 @@ int main(int argc, char **argv)
         if (data && !fseek(f, 0, SEEK_SET) && exact(f, data, n)) {
             if (!strcmp(argv[1], "inspect") && n >= 4 && !memcmp(data, "NMDL", 4))
                 ok = inspect_pack(data, n);
-            else if (admit(data, n, &model))
+            else if (admit(data, n, &model, NULL))
                 ok = !strcmp(argv[1], "inspect") ? inspect(&model) : evaluate(&model);
         }
         free(data);

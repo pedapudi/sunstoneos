@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Extract calibration from a Mimus NMDL pack or build a pack from source tensors.
+"""Calibrate a Mimus encoder, import an existing calibration or compile a release pack.
 
-Extract reads only the pack. Build reads only the JSON calibration, a trusted
-Mimus tensor loader and the base and overlay .mimus files. Compare the resulting
-region with the original separately if byte identity is required.
+Build reads the calibration and source tensors, never the reference binaries.
+The loader is a trusted Python file from the matching Mimus checkout.
 """
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import runpy
@@ -21,6 +21,7 @@ import entry
 import feedforward
 import subsample
 import temporal
+from mimus_calibration import ports, sections_of
 
 # Each encoder layer registers five computations and a second attention slot.
 # The subsampler follows, then three spare registrations per layer.
@@ -48,7 +49,31 @@ def stages():
     yield 96, subsample
 
 
-def extract(pack):
+def layer_header(pack, graphs):
+    """Derive the version 4 Mimus layer header from the compiled ports and masks."""
+    header = bytearray(16384)
+    struct.pack_into('<11I', header, 0, 0x59414c4e, 4, 0, 128, 64, 4, 44, 176, 15, 0, 16)
+    for (slot, stage), graph in zip(stages(), graphs):
+        layer, index = divmod(slot, 6)
+        offset, size = struct.unpack_from('<QQ', pack, 16 + slot*16)
+        inputs, outputs = ports(sections_of(memoryview(pack)[offset:offset + size]))
+        base = 72 + 656*layer
+        if stage is subsample:
+            struct.pack_into('<4I', header, base, 128, 515, 257, 80)
+            groups = (inputs + outputs,)
+        else:
+            if stage is attention:
+                struct.pack_into('<2e', header, base+8, *graph['mask'])
+            groups = (inputs, outputs)
+        for side, tensors in enumerate(groups):
+            for i, spec in enumerate(tensors):
+                struct.pack_into('<ii', header, base+16+128*index+64*side+8*i, *spec)
+    return header
+
+
+def extract(pack, layers):
+    if len(layers) != 16384:
+        raise ValueError('expected a 16 KiB Mimus layer region')
     if pack[:16] != HEADER:
         raise ValueError('expected a 145-slot Mimus version 2 pack')
     index = list(struct.iter_unpack('<QQ', pack[16:16 + 16 * COUNT]))
@@ -68,7 +93,10 @@ def extract(pack):
             same = pack[start:start + length] == graph if length else start == slot
             if not same:
                 raise ValueError(f'attention slots {slot} and {slot + 4} differ')
-            graphs[-1]['alias'] = not length
+            mask = list(struct.unpack_from('<2e', layers, 80 + 656*(slot//6)))
+            graphs[-1].update(alias=not length, mask=mask)
+    if layer_header(pack, graphs) != layers:
+        raise ValueError('Mimus layer metadata disagrees with the compiled graph ports')
     return graphs
 
 
@@ -84,13 +112,18 @@ def validate(graphs):
         count, channels, books = SCHEMA[stage]
         keys = {'stage', 'formats', 'steps', 'dictionaries'}
         if stage is attention:
-            keys.add('alias')
+            keys.update(('alias', 'mask'))
         if (type(graph) is not dict or graph.keys() != keys or graph['stage'] != stage.__name__
                 or (stage is attention and type(graph['alias']) is not bool)
                 or not integers(graph['formats'], count, -126, 126)
                 or type(graph['steps']) is not list or len(graph['steps']) != len(channels)
-                or type(graph['dictionaries']) is not list or len(graph['dictionaries']) != books):
+                or type(graph['dictionaries']) is not list or len(graph['dictionaries']) not in (0, books)):
             raise ValueError(f'invalid calibration for slot {slot}')
+        if stage is attention:
+            mask = graph['mask']
+            if (type(mask) is not list or len(mask) != 2
+                    or any(type(x) not in (int, float) or not -65504 <= x < 0 for x in mask)):
+                raise ValueError(f'invalid mask or initial maximum in slot {slot}')
         for steps, width in zip(graph['steps'], channels):
             if (type(steps) is not list or len(steps) != width
                     or any(type(x) is not float for x in steps)):
@@ -106,13 +139,28 @@ def validate(graphs):
                 raise ValueError(f'invalid compression dictionary in slot {slot}')
 
 
+    # Mimus rejects left shifts between signed fixed-point ports. The
+    # residuals entering context and temporal are half, so they can rescale.
+    previous = -1
+    for i in range(16):
+        e, a, c, t, f = [g['formats'] for g in graphs[5*i:5*i+5]]
+        outputs = (previous, e[7], e[8], e[9], a[8], a[8], c[5], t[5])
+        inputs = (e[0], a[0], a[1], a[3], a[4], c[0], t[0], f[0])
+        if any(x > y for x, y in zip(inputs, outputs)):
+            raise ValueError(f'layer {i} would shift a fixed-point input left')
+        previous = f[6]
+
+
 def build(npucc, model, graphs):
     slots = [None] * 97 + SPARES
     for (slot, stage), graph in zip(stages(), graphs):
         formats = graph['formats']
         data = stage.inputs(model, slot // 6, formats, graph['steps'], graph['dictionaries'])
         command = [npucc, 'compile', stage.__name__, *map(str, formats)]
-        slots[slot] = subprocess.check_output(command, input=data)
+        try:
+            slots[slot] = subprocess.check_output(command, input=data)
+        except subprocess.CalledProcessError as error:
+            raise ValueError(f'compiler rejected slot {slot} ({stage.__name__})') from error
         if not slots[slot]:
             raise ValueError(f'compiler returned an empty graph for slot {slot}')
         if stage is attention:
@@ -132,47 +180,84 @@ def build(npucc, model, graphs):
     return region
 
 
+def inspect(compiler, path):
+    report = subprocess.check_output([compiler, 'inspect', path], text=True)
+    return {k: int(v) for k, v in (field.split('=') for field in report.split())}
+
+
+def package(directory, compiler, model, graphs):
+    data = build(compiler, model, graphs)
+    layers = layer_header(data, graphs)
+    files = {'npu_graphs': data, 'npu_layers': layers}
+    regions = []
+    for name, contents in files.items():
+        path = directory / (name + '.region')
+        path.write_bytes(contents)
+        regions.append(dict(name=name, file=path.name, bytes=len(contents),
+                            sha256=hashlib.sha256(contents).hexdigest()))
+    sizes = inspect(compiler, directory / 'npu_graphs.region')
+    # layers.c links matching temporal and final formats in both queue slots.
+    links = int(graphs[0]['formats'][0] == -1)
+    for i in range(16):
+        dw, ff = graphs[5*i+3:5*i+5]
+        links += 2 * (dw['formats'][-1] == ff['formats'][0])
+    npu = dict(slots=COUNT, in_flight=64, graphs=COUNT, links=links, graph_region='npu_graphs')
+    for key in ('graph_bytes', 'tensor_bytes'):
+        npu[key] = (sizes[key] + PAGE - 1) // PAGE * PAGE
+    (directory / 'npu.json').write_text(json.dumps(dict(npu=npu, regions=regions), indent=2) + '\n')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(required=True, dest='mode')
-    read = modes.add_parser('extract', help='extract calibration from a version 2 pack')
-    write = modes.add_parser('build', help='compile 81 graphs and assemble the graph region')
+    read = modes.add_parser('extract', help='import the calibration of a deployed encoder')
+    train = modes.add_parser('calibrate', help='derive calibration from real encoder inputs')
+    write = modes.add_parser('build', help='compile both regions and the application manifest')
+    read.add_argument('--pack', required=True, type=Path)
+    read.add_argument('--layers', required=True, type=Path)
+    train.add_argument('--window', action='append', metavar=('X', 'POSITIONS'), type=Path,
+                       nargs=2, required=True, help='float32 .npy pair, repeat for independent windows')
+    write.add_argument('--calibration', type=Path, required=True)
     for mode in (read, write):
         mode.add_argument('--npucc', required=True)
-        mode.add_argument('--output', required=True, type=Path)
-    read.add_argument('--pack', required=True, type=Path)
-    write.add_argument('--calibration', type=Path, required=True)
-    write.add_argument('--loader', type=Path, required=True, help='trusted Mimus npu-mimus-linear.py')
-    write.add_argument('--models', type=Path, required=True, nargs='+')
+    for mode in (train, write):
+        mode.add_argument('--loader', type=Path, required=True, help='trusted Mimus npu-mimus-linear.py')
+        mode.add_argument('--models', type=Path, required=True, nargs='+')
+    for mode in (read, train, write):
+        mode.add_argument('--output', required=True, type=Path, help='package directory' if mode == write else 'calibration JSON')
     args = parser.parse_args()
-
-    def inspect(path):
-        subprocess.run([args.npucc, 'inspect', path], check=True, stdout=subprocess.DEVNULL)
 
     with np.errstate(over='raise', invalid='raise', divide='raise'):
         if args.mode == 'extract':
-            inspect(args.pack)
-            graphs = extract(memoryview(args.pack.read_bytes()))
-            validate(graphs)
-            result = json.dumps(graphs, separators=(',', ':'), allow_nan=False).encode()
+            inspect(args.npucc, args.pack)
+            graphs = extract(memoryview(args.pack.read_bytes()), args.layers.read_bytes())
         else:
-            graphs = json.loads(args.calibration.read_bytes())
-            validate(graphs)
             tensors = runpy.run_path(str(args.loader))['tensors']
             model = {k: v for path in args.models for k, v in tensors(path).items()}
-            result = build(args.npucc, model, graphs)
-
-    with TemporaryDirectory(dir=args.output.parent) as directory:
-        output = Path(directory) / 'result'
-        output.write_bytes(result)
-        if args.mode == 'build':
-            inspect(output)
-        output.replace(args.output)
-    print(f'{args.output} ({len(result)} bytes)')
+            if args.mode == 'calibrate':
+                from calibrate_mimus import calibrate
+                graphs = calibrate(model, args.window)
+            else:
+                graphs = json.loads(args.calibration.read_bytes())
+        validate(graphs)
+        with TemporaryDirectory(dir=args.output.parent) as tmp:
+            root = Path(tmp)
+            if args.mode == 'build':
+                package(root, args.npucc, model, graphs)
+                args.output.mkdir(exist_ok=True)
+                # Publish the hashes last. A reader can detect interruption.
+                for name in ('npu_graphs.region', 'npu_layers.region', 'npu.json'):
+                    (root / name).replace(args.output / name)
+            else:
+                result = root / 'calibration.json'
+                result.write_text(json.dumps(graphs, separators=(',', ':'), allow_nan=False))
+                result.replace(args.output)
+    print(args.output)
 
 
 if __name__ == '__main__':
     try:
         main()
-    except (ValueError, FloatingPointError, struct.error, OSError, subprocess.CalledProcessError) as error:
+    except (ValueError, KeyError, OverflowError, FloatingPointError, struct.error, OSError,
+            subprocess.CalledProcessError) as error:
         raise SystemExit(str(error))

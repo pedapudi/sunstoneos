@@ -5,13 +5,36 @@ import struct
 import numpy as np
 
 
-def calibration(graph):
+def fraction(peak, limit=15):
+    """Signed INT16 power-of-two quantization used by the encoder."""
+    if not math.isfinite(peak) or peak < 0:
+        raise ValueError('expected a finite activation magnitude')
+    return min(limit, 15 - math.ceil(math.log2(peak))) if peak else limit
+
+
+def sections_of(graph):
     count, = struct.unpack_from('<I', graph, 56)
-    sections = {kind: graph[start:start + size] for kind, start, _, size, *_ in
-                struct.iter_unpack('<11I', graph[60:60 + 44 * count])}
+    return {kind: graph[start:start + size] for kind, start, _, size, *_ in
+            struct.iter_unpack('<11I', graph[60:60 + 44 * count])}
+
+
+def ports(sections):
+    """External tensors in layer.h order. Kind 1 is fixed, 2 is half."""
+    for kind in (1, 2):
+        tensors = []
+        for quant, fl in struct.iter_unpack('<36xIi68x', sections[kind]):
+            if quant not in (0, 1):
+                raise ValueError('expected fixed-point or half tensors')
+            tensors.append((1, fl) if quant else (2, 0))
+        if not 1 <= len(tensors) <= 8:
+            raise ValueError('invalid tensor count')
+        yield tensors
+
+
+def calibration(graph):
+    sections = sections_of(graph)
     # Read DFP ports in graph order. The context residual input uses floating point.
-    fractions = [fl for kind in (1, 2) for quant, fl in
-                 struct.iter_unpack('<36xIi68x', sections[kind]) if quant == 1]
+    fractions = [fl for tensors in ports(sections) for kind, fl in tensors if kind == 1]
     descriptors = list(struct.iter_unpack('<48I', sections[7]))
     coefficients = [sections[24][start:start + size] for start, size in
                     struct.iter_unpack('<II', sections[23])]

@@ -253,7 +253,7 @@ def main():
                                         for ops, options in FORMATS.items()) + '.')
     quant.add_argument('--affine', nargs='+', metavar='VALUE',
                        help='Supply XS XZ WS WZ YS YZ per UINT8 Conv in graph order. '
-                            'For two INT8 Conv nodes supply XS XZ YS YZ per node. '
+                            'For INT8 Conv supply XS XZ YS YZ per node. '
                             'S is the scale and Z the zero point for input X, weights W and output Y.')
     quant.add_argument('--calibrate', type=Path, metavar='FILE',
                        help='MatMul-Add float32 calibration rows [M,K] in a .npy file.')

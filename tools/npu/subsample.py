@@ -46,6 +46,15 @@ def inputs(model, layer, formats, steps, books):
         b = np.rint(np.ldexp(bias, input_fl + wfl))
         if not np.isfinite(b).all() or b.min() < -2**31 or b.max() >= 2**31:
             raise ValueError(f'{name} bias exceeds int32')
+        if name == 'conv.0':
+            # At most one live feature row reaches a removed output row.
+            # Its two parity channels and the bias must lose to the mask
+            # even for worst-case INT16 features (Mimus npu_fold_margin.py).
+            taps = w[:, :2, 0].astype(np.float64)
+            bound = np.maximum(32767*taps, -32768*taps).sum(axis=(1, 2), dtype=np.float64)
+            mask = 32767 * w[:, 4, 0].sum(axis=1, dtype=np.float64)
+            if (mask + bound + b >= 0).any():
+                raise ValueError('folded mask cannot suppress all removed rows')
         data += pack_dictionary(books[i] if books else None)
         data += w.astype('<i2').tobytes() + b.astype('<i4').tobytes()
     return data
