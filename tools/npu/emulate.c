@@ -1,4 +1,8 @@
 #include "encoding.h"
+#include "attn_dot.h"
+#include "attn_reduce.h"
+#include "attn_rescale.h"
+#include "attn_finish.h"
 #include "transpose.h"
 #include "sp.h"
 #include "silu.h"
@@ -18,7 +22,7 @@
 
 struct run {
     struct nbg_model model;
-    struct nbg_tensor x[3], y[4];
+    struct nbg_tensor x[8], y[4];
     struct npu_workspace *work;
     struct npu_buffer canonical;
     const uint8_t *input;
@@ -113,6 +117,60 @@ static int matmul(const struct run *r)
         if (!npu_matmul_run(words(r, NBG_NN) + i * 48, r->input + i * left,
                             r->input + a->logical_bytes + i * right, r->output + i * result)) return 0;
     return 1;
+}
+
+/* The first multiplier's binary32 exponent is split over three words.
+ * Read only their high bytes so an unaligned graph is safe to decode. */
+static int attention_shift(const uint8_t *nn, unsigned index)
+{
+    const uint8_t *top = nn + 192 * index + 3;
+    int exponent = (top[2*4] >> 3) | ((top[15*4] >> 4) & 3) << 5 | ((top[27*4] >> 6) & 1) << 7;
+    return exponent - 127;
+}
+
+static int attention(const struct run *r)
+{
+    const struct nbg_tensor *x = r->x, *y = r->y;
+    struct npu_attention f = {
+        .q=x[0].fixed_position,.k=x[1].fixed_position,.position=x[2].fixed_position,
+        .v=x[4].fixed_position,.context=x[5].fixed_position,.previous_sum=x[7].fixed_position,
+        .maximum=y[0].fixed_position,.sum=y[1].fixed_position,.output=y[2].fixed_position
+    };
+    struct nbg_span desc;
+    /* Bound the two port fractions used in arithmetic before rebuilding. */
+    if ((unsigned)f.maximum > 15 || (unsigned)f.v > 16 ||
+        !nbg_model_section(&r->model, NBG_NN, &desc) || desc.bytes != 57 * 192) return 0;
+    const uint8_t *d = desc.data;
+    /* Undo each addition's shifts into the common result units. */
+    f.mask = attention_shift(d, 12);
+    f.combined = f.mask - attention_shift(d, 13);
+    f.content = f.combined - attention_shift(d, 11);
+    const uint8_t *add = d + 11 * 192 + 3;
+    int second = (add[23*4] >> 1) | (add[27*4] & 128);
+    f.relative = f.combined - (second - 127);
+    f.diff = attention_shift(d, 18);
+    f.delta = f.maximum + attention_shift(d, 21);
+    f.weight = attention_shift(d, 30);
+    f.weighted = f.weight + f.v + attention_shift(d, 31);
+    f.prior_delta = attention_shift(d, 35);
+    f.gain = attention_shift(d, 37);
+    f.numerator = -attention_shift(d, 50);
+    f.history = f.numerator - attention_shift(d, 47);
+    if (!matches(r, npu_attention(r->canonical, &f))) return 0;
+
+    const uint8_t *input[8] = {r->input};
+    for (unsigned i = 1; i < 8; ++i) input[i] = input[i-1] + x[i-1].logical_bytes;
+    uint8_t *maximum = r->output, *sum = maximum + y[0].logical_bytes;
+    const uint32_t *nn = words(r, NBG_NN);
+    int16_t *score = r->work->attention.score, *relative = r->work->attention.relative;
+    /* After the relative shift the raw scores are dead. Keep the 256
+     * history gains there alongside the weighted value rows. */
+    int16_t *gain = r->work->attention.scratch, *weighted = gain + 256;
+    return attn_scores_run(nn, input[0], input[1], input[2], score, relative, gain) &&
+           attn_reduce_evaluate(&f, score, relative, input[3], input[6], score, maximum) &&
+           attn_rescale_evaluate(&f, words(r, NBG_COEFF), score, maximum, input[6], score, gain) &&
+           attn_weighted_run(nn, score, input[4], weighted) &&
+           attn_finish_run(&f, weighted, gain, input[5], input[7], sum, sum + y[1].logical_bytes);
 }
 
 static int normalize(const struct run *r, unsigned rows, unsigned cols)
@@ -394,12 +452,14 @@ int npu_emulate(struct npu_workspace *work, const void *graph, size_t bytes, con
     const struct nbg_model_header *h = &r.model.header;
     struct nbg_operation op;
     if (nbg_model_open(graph, bytes, &r.model) != NBG_DECODE_OK ||
-        !h->input_count || h->input_count > 3 || !h->output_count || h->output_count > 4 ||
+        !h->input_count || !h->output_count || h->output_count > 4 ||
+        (h->input_count > 3 && (h->input_count != 8 || h->output_count != 3)) ||
         !tensors(&r.model, NBG_INPUT, r.x, h->input_count, in_bytes) ||
         !tensors(&r.model, NBG_OUTPUT, r.y, h->output_count, out_bytes) ||
         !nbg_model_operation(&r.model, 1, &op)) return 0;
 
     unsigned rows = r.x[0].sizes[1], cols = r.x[0].sizes[0], fraction = r.y[0].fixed_position;
+    if (h->input_count == 8) return attention(&r);
     if (h->output_count > 2)
         return h->output_count == 4 && h->input_count == 1 && feedforward(&r, 1);
     if (r.x[0].format == 2 || r.x[0].format == 3) return convolution(&r);
