@@ -129,7 +129,7 @@ static float half(uint16_t h)
 }
 
 /* Saturation and nearest-even conversion to the signed output code. */
-static int16_t output_code(float code)
+int16_t npu_output_code(float code)
 {
     if (code >= INT16_MAX) return INT16_MAX;
     if (code <= INT16_MIN) return INT16_MIN;
@@ -144,7 +144,7 @@ static int16_t product(int16_t a, int16_t b, unsigned out_fl)
 {
     /* Round through binary32. For example, the product of input codes
      * 16385 and 4097 rounds to 8194.5 in Q12 units. */
-    return output_code((float)a * (float)b / (1 << (MUL_A_FL + MUL_B_FL - out_fl)));
+    return npu_output_code((float)a * (float)b / (1 << (MUL_A_FL + MUL_B_FL - out_fl)));
 }
 
 int sp_evaluate(enum sp_op op, uint16_t a, uint16_t b, int16_t *out)
@@ -155,7 +155,7 @@ int sp_evaluate(enum sp_op op, uint16_t a, uint16_t b, int16_t *out)
     } else {
         if (op != SP_ADD && op != SP_SUB) return 0;
         if (!finite_half(a) || !finite_half(b)) return 0;
-        *out = output_code((half(a) + (op == SP_SUB ? -half(b) : half(b))) * (1 << OUT_FL));
+        *out = npu_output_code((half(a) + (op == SP_SUB ? -half(b) : half(b))) * (1 << OUT_FL));
     }
     return 1;
 }
@@ -168,7 +168,7 @@ int sp_chain_evaluate(enum sp_op first, uint16_t a, uint16_t b, uint16_t c, int1
         !sp_evaluate(first, a, b, &intermediate)) return 0;
     if (first == SP_MUL) {
         if (!finite_half(c)) return 0;
-        *out = output_code(intermediate + half(c) * (1 << OUT_FL));
+        *out = npu_output_code(intermediate + half(c) * (1 << OUT_FL));
     } else {
         *out = product((int16_t)c, intermediate, 11);
     }

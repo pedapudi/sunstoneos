@@ -4,11 +4,14 @@
 #include <stddef.h>
 
 enum npu_op { NPU_RELU, NPU_ADD, NPU_SUB, NPU_MUL, NPU_CONV,
-              NPU_MUL_ADD, NPU_MUL_ADD_RHS, NPU_ADD_MUL_RHS };
+              NPU_MUL_ADD, NPU_MUL_ADD_RHS, NPU_ADD_MUL_RHS,
+              NPU_SIGMOID, NPU_TANH, NPU_SWISH };
 
 /* RHS puts the Q12 intermediate on the right of the second operation.
  * Mul-Add takes Q13, Q12, half and emits Q12. Add-Mul takes half, half,
  * Q13 and emits Q11. All planes have the same shape.
+ * For sigmoid (half to Q15), tanh (half to half) and Swish (Q13 to Q13),
+ * pass the output fraction 15, 0 and 13 respectively.
  * Emit a native graph. Zero means unsupported, otherwise the result
  * is the byte length of the graph in out->words. Inputs and output must be disjoint.
  * The largest profile includes a 4 KiB activation table. */

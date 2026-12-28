@@ -1,5 +1,6 @@
 #include "npucc.h"
 #include "sp.h"
+#include "activation.h"
 #include "nbg_model.h"
 #include <string.h>
 
@@ -39,20 +40,29 @@ int npu_emulate(const void *graph, size_t bytes, const void *input, size_t in_by
         return npu_conv_run(&c, input, output);
     }
     enum npu_op kind;
+    const uint32_t *table = NULL;
     int chain = m.header.operation_count == 3;
     if (chain) {
         struct nbg_patch read;
         if (!nbg_model_patch(&m, 7, &read)) return 0;
         kind = op.kind == 6 ? NPU_ADD_MUL_RHS : read.source == 8 ? NPU_MUL_ADD_RHS : NPU_MUL_ADD;
-    } else if (op.kind == 7) kind = NPU_RELU;
-    else if (op.kind == 2) kind = NPU_MUL;
+    } else if (op.kind == 7) {
+        struct nbg_span coeff;
+        if (!nbg_model_section(&m, NBG_COEFF, &coeff) || coeff.bytes < ACT_WORDS * 4) return 0;
+        /* ReLU and Swish share a descriptor. Their values at +2 differ. */
+        uint32_t first;
+        memcpy(&first, coeff.data, sizeof first);
+        kind = x.format == 1 ? (y.format == 1 ? NPU_TANH : NPU_SIGMOID) :
+               first == (16u << 15) ? NPU_RELU : NPU_SWISH;
+        table = canonical.words + (coeff.data - (const unsigned char *)graph) / 4;
+    } else if (op.kind == 2) kind = NPU_MUL;
     else if (op.kind == 6) {
         struct nbg_span desc;
         if (!nbg_model_section(&m, NBG_NN, &desc) || desc.bytes != 192) return 0;
         /* Bit 29 of word 27 selects the second input's sign. */
         kind = desc.data[27 * 4 + 3] & 0x20 ? NPU_SUB : NPU_ADD;
     } else return 0;
-    if (in_bytes != (kind == NPU_RELU ? 1 : 2 + chain) * out_bytes ||
+    if (in_bytes != (table ? 1 : 2 + chain) * out_bytes ||
         npu_matrix(&canonical, kind, x.sizes[1], x.sizes[0], y.fixed_position) != bytes ||
         memcmp(&canonical, graph, bytes)) return 0;
     const unsigned char *src = input;
@@ -61,8 +71,8 @@ int npu_emulate(const void *graph, size_t bytes, const void *input, size_t in_by
         uint16_t a, b;
         int16_t result;
         memcpy(&a, src + i, 2);
-        if (kind == NPU_RELU) {
-            result = a > INT16_MAX ? 0 : (int16_t)a;
+        if (table) {
+            if (!activation_evaluate(kind, table, a, &result)) return 0;
         } else if (chain) {
             uint16_t c;
             memcpy(&b, src + out_bytes + i, 2);

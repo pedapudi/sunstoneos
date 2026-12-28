@@ -5,6 +5,9 @@
 
 enum sp_op { SP_ADD, SP_SUB, SP_MUL };
 
+/* Saturate a binary32 value to signed 16-bit codes, rounding ties to even. */
+int16_t npu_output_code(float code);
+
 /* Two packed planes of equal shape. Add/sub take finite binary16 inputs.
  * Mul takes signed codes with 13 and 12 fractional bits respectively.
  * All three produce signed 16-bit codes with 12 fractional bits.
