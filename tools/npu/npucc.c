@@ -841,9 +841,9 @@ size_t npu_feedforward(struct npu_buffer out, const struct npu_feedforward *f)
         g.coeff_range[4*i+1] = NPU_LN_TABLE;
         memset(g.coeff + tables[i]/4, 0, NPU_LN_COEFF);
     }
-    if (!npu_layernorm_ffn(0, f->input_fl, f->norm_fl, g.descriptor, g.operation,
+    if (!npu_layernorm_embedded(NPU_LN_INPUT, END, f->input_fl, f->norm_fl, g.descriptor, g.operation,
                             g.patch, g.ranges, state, g.coeff) ||
-        !npu_layernorm_ffn(1, f->residual_fl, f->output_fl, g.descriptor, g.operation,
+        !npu_layernorm_embedded(NPU_LN_OUTPUT, END, f->residual_fl, f->output_fl, g.descriptor, g.operation,
                             g.patch, g.ranges, state, g.coeff + tables[2]/4) ||
         !npu_transpose_sram(d, N, C) || !npu_transpose_sram(d + 2*48, H, N) ||
         !activation_swish_lower(N, H, f->linear1_fl, f->swish_fl, d + 3*48, g.coeff + tables[1]/4) ||
