@@ -17,6 +17,7 @@ int activation_swish_lower(uint32_t rows, uint32_t cols, unsigned input_fl, unsi
                            uint32_t descriptor[48], uint32_t table[ACT_WORDS]);
 
 /* Recover candidate fractions from ACT_WORDS possibly unaligned words.
+ * Swish uses a 0..15 input fraction, fused SiLU a 0..30 accumulator fraction.
  * Compare the entire regenerated record before evaluating the table. */
 int activation_swish_fractions(const void *table, unsigned *input_fl, unsigned *output_fl);
 

@@ -53,29 +53,14 @@ static u32 entry(const void *table, unsigned i)
 int silu_decode(const void *table, unsigned *accumulator_fl, unsigned *pre_fl, unsigned *output_fl)
 {
     if (!table || !accumulator_fl || !pre_fl || !output_fl) return 0;
-    if (entry(table, 1024) != bits(0x1p-19f) || entry(table, 1025) || entry(table, 1026)) return 0;
-    /* SiLU(x) / -SiLU(-x) = exp(x). The first power of two at which
-     * that ratio exceeds 2 is x=1, or 2^accumulator_fl in raw codes. */
-    unsigned lo = 0, hi = 30;
-    while (lo < hi) {
-        unsigned k = (lo + hi) / 2, i = ((k - 1) & 63) * 8;
-        float a = activation_unpack(entry(table, i));
-        float b = activation_unpack(entry(table, i + 512));
-        if (a > -2 * b) hi = k;
-        else lo = k + 1;
-    }
-    unsigned i = ((lo - 1) & 63) * 8;
-    /* SiLU(1) - SiLU(-1) = 1. Round this code difference to the
-     * nearest power of two to remove the table's quantization error. */
-    float one = activation_unpack(entry(table, i)) - activation_unpack(entry(table, i + 512));
-    unsigned output = ((bits(one) + (1u << 22)) >> 23) - 127;
-    if (output > 15) return 0;
+    unsigned acc, output;
+    if (entry(table, 1024) != bits(0x1p-19f) || entry(table, 1026) ||
+        !activation_swish_fractions(table, &acc, &output)) return 0;
     /* Find the first power of two at which both signed values
      * reach their plateaus. The negative input clips at exactly
      * 2^(accumulator_fl + 15 - pre_fl). An unreachable clip can be
      * replaced by 2^33, just beyond this 64-exponent grid. */
-    unsigned acc = lo;
-    hi = 33;
+    unsigned lo = acc, hi = 33;
     while (lo < hi) {
         unsigned k = (lo + hi) / 2, j = ((k - 1) & 63) * 8;
         if (entry(table, j) == entry(table, 255) &&
