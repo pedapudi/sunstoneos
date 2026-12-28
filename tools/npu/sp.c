@@ -1,4 +1,4 @@
-/* Two-input arithmetic for the A733. Add/sub run on the stream processor.
+/* Matrix arithmetic for the A733. Add/sub run on the stream processor.
  * Fixed-point multiplication uses the neural engine's pointwise mode. */
 #include "sp.h"
 #include <float.h>
@@ -111,6 +111,11 @@ int sp_descriptor(enum sp_op op, uint32_t rows, uint32_t cols,
     return 1;
 }
 
+static int finite_half(uint16_t h)
+{
+    return (h & 0x7c00) != 0x7c00;
+}
+
 /* Rebase the binary16 exponent and widen the fraction. The SP flushes
  * subnormal inputs to zero before scaling, even beside a rounding tie. */
 static float half(uint16_t h)
@@ -123,28 +128,49 @@ static float half(uint16_t h)
     return f;
 }
 
+/* Saturation and nearest-even conversion to the signed output code. */
+static int16_t output_code(float code)
+{
+    if (code >= INT16_MAX) return INT16_MAX;
+    if (code <= INT16_MIN) return INT16_MIN;
+    float magnitude = code < 0 ? -code : code;
+    int q = (int)magnitude;
+    float remainder = magnitude - (float)q;
+    if (remainder > 0.5f || (remainder == 0.5f && (q & 1))) ++q;
+    return (int16_t)(code < 0 ? -q : q);
+}
+
+static int16_t product(int16_t a, int16_t b, unsigned out_fl)
+{
+    /* Round through binary32. For example, the product of input codes
+     * 16385 and 4097 rounds to 8194.5 in Q12 units. */
+    return output_code((float)a * (float)b / (1 << (MUL_A_FL + MUL_B_FL - out_fl)));
+}
+
 int sp_evaluate(enum sp_op op, uint16_t a, uint16_t b, int16_t *out)
 {
     if (!out) return 0;
-    /* Round to binary32 before converting to Q12. For example, the product
-     * of input codes 16385 and 4097 rounds to 8194.5 in output units. */
-    float code;
     if (op == SP_MUL) {
-        code = (float)(int16_t)a * (float)(int16_t)b / (1 << (MUL_A_FL + MUL_B_FL - OUT_FL));
+        *out = product((int16_t)a, (int16_t)b, OUT_FL);
     } else {
         if (op != SP_ADD && op != SP_SUB) return 0;
-        if ((a & 0x7c00) == 0x7c00 || (b & 0x7c00) == 0x7c00) return 0;
-        code = (half(a) + (op == SP_SUB ? -half(b) : half(b))) * (1 << OUT_FL);
+        if (!finite_half(a) || !finite_half(b)) return 0;
+        *out = output_code((half(a) + (op == SP_SUB ? -half(b) : half(b))) * (1 << OUT_FL));
     }
-    /* Saturation and nearest-even conversion to the signed output code. */
-    if (code >= INT16_MAX) *out = INT16_MAX;
-    else if (code <= INT16_MIN) *out = INT16_MIN;
-    else {
-        float magnitude = code < 0 ? -code : code;
-        int q = (int)magnitude;
-        float remainder = magnitude - (float)q;
-        if (remainder > 0.5f || (remainder == 0.5f && (q & 1))) ++q;
-        *out = (int16_t)(code < 0 ? -q : q);
+    return 1;
+}
+
+int sp_chain_evaluate(enum sp_op first, uint16_t a, uint16_t b, uint16_t c, int16_t *out)
+{
+    /* The first operation stores a rounded, saturated Q12 intermediate. */
+    int16_t intermediate;
+    if (!out || (first != SP_MUL && first != SP_ADD) ||
+        !sp_evaluate(first, a, b, &intermediate)) return 0;
+    if (first == SP_MUL) {
+        if (!finite_half(c)) return 0;
+        *out = output_code(intermediate + half(c) * (1 << OUT_FL));
+    } else {
+        *out = product((int16_t)c, intermediate, 11);
     }
     return 1;
 }

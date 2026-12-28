@@ -32,10 +32,15 @@ static float scale(const char *s)
 
 static size_t compile(struct npu_binary *b, int n, char **a)
 {
-    static const char *const names[] = {"relu","add","sub","mul"};
-    for (unsigned i = 0; i < 4; ++i)
-        if (n == (i ? 3 : 4) && !strcmp(a[0], names[i]))
-            return npu_matrix(b, i, number(a[1]), number(a[2]), i ? 12 : number(a[3]));
+    static const char *const names[] = {
+        [NPU_RELU]="relu", [NPU_ADD]="add", [NPU_SUB]="sub", [NPU_MUL]="mul",
+        [NPU_MUL_ADD]="mul-add", [NPU_MUL_ADD_RHS]="mul-add-rhs", [NPU_ADD_MUL_RHS]="add-mul-rhs"
+    };
+    for (unsigned i = 0; i < sizeof names / sizeof *names; ++i) {
+        if (!names[i] || n != (i == NPU_RELU ? 4 : 3) || strcmp(a[0], names[i])) continue;
+        unsigned fraction = i == NPU_RELU ? number(a[3]) : i == NPU_ADD_MUL_RHS ? 11 : 12;
+        return npu_matrix(b, i, number(a[1]), number(a[2]), fraction);
+    }
     if (n != 11 || strcmp(a[0], "conv")) return 0;
     unsigned inputs = number(a[3]), outputs = number(a[4]);
     unsigned x = number(a[6]), w = number(a[8]), y = number(a[10]);
@@ -100,7 +105,7 @@ static int inspect_pack(const uint8_t *data, size_t n)
 static int evaluate(const struct nbg_model *m)
 {
     struct nbg_tensor t;
-    if (m->bytes > sizeof(struct npu_binary) || m->header.input_count > 2 ||
+    if (m->bytes > sizeof(struct npu_binary) || m->header.input_count > 3 ||
         m->header.output_count != 1 || !nbg_model_tensor(m, NBG_OUTPUT, 0, &t) ||
         t.logical_bytes > 2u * 8191 * 8191) return 0;
     size_t out_bytes = t.logical_bytes, in_bytes = 0;
@@ -146,7 +151,7 @@ int main(int argc, char **argv)
         fclose(f);
     } else {
         fputs("npucc compile relu ROWS COLS 12|13\n"
-              "npucc compile add|sub|mul ROWS COLS\n"
+              "npucc compile add|sub|mul|mul-add|mul-add-rhs|add-mul-rhs ROWS COLS\n"
               "npucc compile conv W H IN OUT XS XZ WS WZ YS YZ < weights-and-bias\n"
               "npucc inspect graph.nb|models.region\nnpucc emulate graph.nb < inputs > output\n", stderr);
         return 2;

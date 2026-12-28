@@ -178,7 +178,7 @@ The native loader admits supported profiles of NBG versions `0x1001e` and
 `0x20000` and verifies their checksums, while the older TIM-VX parser supplies
 format reference through `0x10014` and the Python inspector below covers
 `0x1001e` ([SDK provenance](sources.md),
-[native checksum handling](nbg-checksum.md)). The [native compiler and emulator](../tools/npu/README.md) cover a subset of single-operation graphs. Keep the host SDK for comparison and full models
+[native checksum handling](nbg-checksum.md)). The [native compiler and emulator](../tools/npu/README.md) cover a subset of single operations and two-stage matrix graphs. Keep the host SDK for comparison and full models
 ([issue 12](https://github.com/pedapudi/sunstoneos/issues/12)).
 
 ## Structural inspection is implemented

@@ -1,6 +1,6 @@
 # Host NPU compiler and numerical fixtures
 
-The [source-built toolkit](../tools/npu/README.md) emits single-operation graphs
+The [source-built toolkit](../tools/npu/README.md) emits single operations and two-stage matrix graphs
 for the neural processing unit (NPU) from memory on a host or on the board.
 Full models still use the pinned offline compiler on x86-64 Linux.
 The board runs the [native loader and driver](status/npu.md) under FreeRTOS.

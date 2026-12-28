@@ -33,9 +33,15 @@ def run(*command, data=b'', reject=False):
 
 fixtures = json.loads((ROOT / 'tools/npu-fixtures.json').read_text())
 for case in fixtures['graphs']:
-    if case.get('op') not in ('Add', 'Sub', 'Mul', 'Relu') or case['kind'] not in ('un', 'bin'):
+    name = case['name']
+    if case['kind'] == 'chain':
+        op = (case.get('first', 'Mul') + '-' + case.get('second', 'Add')).lower()
+        if case.get('swap'):
+            op += '-rhs'
+    elif case.get('op') in ('Add', 'Sub', 'Mul', 'Relu') and case['kind'] in ('un', 'bin'):
+        op = case['op'].lower()
+    else:
         continue
-    name, op = case['name'], case['op'].lower()
     folder = args.graphs / name
     fraction = [13 if name == 'relu' else 12] if op == 'relu' else []
     nb = run('compile', op, case['rows'], case['width'], *fraction)
@@ -73,6 +79,11 @@ for op, a, b, expected in [('mul', 16385, 4097, 8194), ('add', 0x4000, 0x0801, 8
 run('emulate', graph, data=raw[:-1], reject=True)
 run('emulate', graph, data=raw + b'x', reject=True)
 run('emulate', graph, data=b'\x00\x7c' + raw[2:], reject=True)
+run('compile', 'mul-add', 1024, 256, reject=True)  # No room for the intermediate after SRAM setup.
+# An odd plane needs a padded SRAM ring and unpadded external strides.
+# Hash from the pinned compiler for the same topology and fixed-point positions.
+assert hashlib.sha256(run('compile', 'mul-add-rhs', 17, 173)).hexdigest() == (
+    '9231814c8103c3937fff1285997872212a98bda005a035ea7efe0b02fcefd2a4')
 run('compile', 'relu', 8192, 1, 12, reject=True)
 run('compile', 'relu', 1, 1, 14, reject=True)
 run('emulate', args.graphs / 'swish/export_nbg_unify/network_binary.nb', data=bytes(5632), reject=True)

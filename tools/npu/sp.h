@@ -14,4 +14,10 @@ int sp_descriptor(enum sp_op op, uint32_t rows, uint32_t cols,
                   uint32_t descriptor[48], uint32_t prefix[26]);
 int sp_evaluate(enum sp_op op, uint16_t a, uint16_t b, int16_t *out);
 
+/* Apply sp_evaluate to a and b, then combine its Q12 result with c.
+ * After SP_MUL, add finite binary16 c in either order and write Q12.
+ * After SP_ADD, multiply by signed Q13 c and write Q11.
+ * Return 1 on success and 0 for unsupported arguments. */
+int sp_chain_evaluate(enum sp_op first, uint16_t a, uint16_t b, uint16_t c, int16_t *out);
+
 #endif

@@ -15,7 +15,7 @@ int npu_emulate(const void *graph, size_t bytes, const void *input, size_t in_by
     struct npu_binary canonical;
     if (!input || !output || !bytes || bytes > sizeof canonical ||
         nbg_model_open(graph, bytes, &m) != NBG_DECODE_OK ||
-        m.header.operation_count != 2 || m.header.output_count != 1 ||
+        (m.header.operation_count != 2 && m.header.operation_count != 3) || m.header.output_count != 1 ||
         !nbg_model_operation(&m, 1, &op) ||
         !nbg_model_tensor(&m, NBG_INPUT, 0, &x) ||
         !nbg_model_tensor(&m, NBG_OUTPUT, 0, &y) || out_bytes != y.logical_bytes) return 0;
@@ -39,7 +39,12 @@ int npu_emulate(const void *graph, size_t bytes, const void *input, size_t in_by
         return npu_conv_run(&c, input, output);
     }
     enum npu_op kind;
-    if (op.kind == 7) kind = NPU_RELU;
+    int chain = m.header.operation_count == 3;
+    if (chain) {
+        struct nbg_patch read;
+        if (!nbg_model_patch(&m, 7, &read)) return 0;
+        kind = op.kind == 6 ? NPU_ADD_MUL_RHS : read.source == 8 ? NPU_MUL_ADD_RHS : NPU_MUL_ADD;
+    } else if (op.kind == 7) kind = NPU_RELU;
     else if (op.kind == 2) kind = NPU_MUL;
     else if (op.kind == 6) {
         struct nbg_span desc;
@@ -47,7 +52,7 @@ int npu_emulate(const void *graph, size_t bytes, const void *input, size_t in_by
         /* Bit 29 of word 27 selects the second input's sign. */
         kind = desc.data[27 * 4 + 3] & 0x20 ? NPU_SUB : NPU_ADD;
     } else return 0;
-    if (in_bytes != (kind == NPU_RELU ? 1 : 2) * out_bytes ||
+    if (in_bytes != (kind == NPU_RELU ? 1 : 2 + chain) * out_bytes ||
         npu_matrix(&canonical, kind, x.sizes[1], x.sizes[0], y.fixed_position) != bytes ||
         memcmp(&canonical, graph, bytes)) return 0;
     const unsigned char *src = input;
@@ -58,6 +63,11 @@ int npu_emulate(const void *graph, size_t bytes, const void *input, size_t in_by
         memcpy(&a, src + i, 2);
         if (kind == NPU_RELU) {
             result = a > INT16_MAX ? 0 : (int16_t)a;
+        } else if (chain) {
+            uint16_t c;
+            memcpy(&b, src + out_bytes + i, 2);
+            memcpy(&c, src + 2 * out_bytes + i, 2);
+            if (!sp_chain_evaluate(kind == NPU_ADD_MUL_RHS ? SP_ADD : SP_MUL, a, b, c, &result)) return 0;
         } else {
             enum sp_op mode = kind == NPU_MUL ? SP_MUL : kind == NPU_ADD ? SP_ADD : SP_SUB;
             memcpy(&b, src + out_bytes + i, 2);

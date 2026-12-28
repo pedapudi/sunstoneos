@@ -18,8 +18,8 @@ cc="${SUNSTONE_CACHE:-$HOME/.cache/sunstoneos}/build/npu-toolkit/npucc"
 The compiler and emulator need no container. The optional [ONNX importer](import_onnx.py)
 uses Python with ONNX (tested with 1.12.0). For example, run
 `python3 tools/npu/import_onnx.py fragment.onnx --formats f16,f16,q12 > sum.nb`.
-The matrix path accepts one default-domain IR 8, opset 17 float32 matrix operation with static
-equal shapes. Choose the target formats explicitly. Supply raw codes to the
+The matrix path accepts the matrix operations below in the default domain
+(IR 8, opset 17, float32). The inputs and output must have identical static shapes. Choose the target formats explicitly. Supply raw codes to the
 generated graph. Quantizing a floating-point model can change its results.
 
 ## Supported inputs
@@ -29,16 +29,27 @@ generated graph. Quantizing a floating-point model can change its results.
 | `relu ROWS COLS F` | Signed Q12 or Q13, selected by F | Same scale |
 | `add ROWS COLS`, `sub ROWS COLS` | Two finite binary16 matrices | Signed Q12 |
 | `mul ROWS COLS` | Signed Q13 followed by signed Q12 | Signed Q12 |
+| `mul-add ROWS COLS`, `mul-add-rhs ROWS COLS` | Q13, Q12, finite binary16 | Signed Q12 |
+| `add-mul-rhs ROWS COLS` | Two finite binary16 matrices, Q13 | Signed Q11 |
 | `conv W H IN OUT XS XZ WS WZ YS YZ` | One NCHW image of affine UINT8 codes | UINT8, OUT channels, (H−2) × (W−2) |
 
 The CLI reads exact little-endian tensor bytes. Q12 means a signed 16-bit
 integer multiplied by 2⁻¹². Concatenate dense row-major operands in input
-order. The two-input profiles flush half subnormals and round through
+order. The matrix operations flush half subnormals and round through
 binary32 before nearest-even conversion and saturation. The descriptor
 reserves 13 bits per positive dimension and 7 per tile dimension. The
 current tile rule takes up to 127 columns and fills up to 320 elements.
 It refuses a tile taller than 127. Encodable dimensions alone do not
 establish that a given shape has run on a board.
+
+For inputs x, z, w the chains compute (x × z) + w, w + (x × z) and
+w × (x + z), respectively. The intermediate rounds and saturates to Q12
+before the second operation. Its position changes the SRAM address fields.
+The compiler rounds the intermediate allocation up to 256 bytes, keeping
+logical strides unchanged. It rejects chains that cannot fit the intermediate,
+the 96 KiB reserved region and the image cache in 512 KiB of on-chip SRAM.
+For ONNX pass `--formats q13,q12,f16,q12` or `--formats f16,f16,q13,q11`
+according to input and output order.
 
 Convolution uses stride one, a valid 3×3 kernel and one tile. W and H range
 from 3 through 16, IN from 1 through 4 and OUT from 1 through 8. Pass each
@@ -73,7 +84,7 @@ This checks the OS index and admits each stored graph, counting aliases
 separately from payloads. Admission cannot establish numerical accuracy.
 
 Enable `SUNSTONE_NPU_GRAPHS_COMPILE` in the [graph application](../../apps/npu-graphs/cmake/application.cmake)
-with its [five cases](../../apps/npu-graphs/models-compile.json). Set
+with its [eight cases](../../apps/npu-graphs/models-compile.json). Set
 `SUNSTONE_NPU_GRAPHS_ARTIFACTS` to the combined graph variants and conv8
 artifact map and `SUNSTONE_NPU_GRAPHS_MODELS` to that case list. Leave the
 queue study disabled. The build authenticates each expected graph and

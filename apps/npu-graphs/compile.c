@@ -24,13 +24,19 @@ static size_t conv8(void)
 
 const void *compile_checked(const struct npu_graph_runtime *g)
 {
+    static const struct { const char *name; enum npu_op op; unsigned fraction; } cases[] = {
+        {"graph-relu", NPU_RELU, 13}, {"graph-add", NPU_ADD, 12},
+        {"graph-sub", NPU_SUB, 12}, {"graph-mul", NPU_MUL, 12},
+        {"graph-chainA", NPU_MUL_ADD, 12}, {"graph-chainB", NPU_MUL_ADD_RHS, 12},
+        {"graph-chainC", NPU_ADD_MUL_RHS, 11}
+    };
     const char *name = g->vector.name;
     size_t n = 0;
     if (!strcmp(name, "conv8")) n = conv8();
-    else {
-        static const char *const ops[] = {"graph-relu","graph-add","graph-sub","graph-mul"};
-        for (unsigned i = 0; i < sizeof ops / sizeof *ops; ++i)
-            if (!strcmp(name, ops[i])) n = npu_matrix(&binary, i, 16, 176, i ? 12 : 13);
+    else for (unsigned i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        if (strcmp(name, cases[i].name)) continue;
+        n = npu_matrix(&binary, cases[i].op, 16, 176, cases[i].fraction);
+        break;
     }
     return n && n == g->model_bytes && !memcmp(&binary, g->model, n) ? &binary : NULL;
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compile one ONNX elementwise operation or convolution to an A733 network binary on stdout."""
+"""Compile an ONNX elementwise graph or convolution to an A733 network binary on stdout."""
 import argparse
 import os
 from pathlib import Path
@@ -7,10 +7,12 @@ import subprocess
 
 CACHE = Path(os.environ.get('SUNSTONE_CACHE', '~/.cache/sunstoneos')).expanduser()
 FORMATS = {
-    'Relu': ('q12,q12', 'q13,q13'),
-    'Add': ('f16,f16,q12',),
-    'Sub': ('f16,f16,q12',),
-    'Mul': ('q13,q12,q12',),
+    ('Relu',): ('q12,q12', 'q13,q13'),
+    ('Add',): ('f16,f16,q12',),
+    ('Sub',): ('f16,f16,q12',),
+    ('Mul',): ('q13,q12,q12',),
+    ('Mul', 'Add'): ('q13,q12,f16,q12',),
+    ('Add', 'Mul'): ('f16,f16,q13,q11',),
 }
 
 
@@ -56,33 +58,32 @@ def compile_args(model, formats, affine=None):
     import onnx
 
     graph = model.graph
-    if (model.functions or model.training_info or len(graph.node) != 1 or graph.sparse_initializer
+    if (model.functions or model.training_info or len(graph.node) not in (1, 2) or graph.sparse_initializer
             or graph.quantization_annotation or graph.value_info):
-        raise ValueError('expected one node with only graph inputs, constants and outputs')
-    node = graph.node[0]
-    op = node.op_type
-    conv = op == 'Conv'
+        raise ValueError('expected one or two nodes with only graph inputs, constants and outputs')
+    ops = tuple(node.op_type for node in graph.node)
+    conv = ops == ('Conv',)
     ir, opset = (7, 11) if conv else (8, 17)
-    if (node.domain or model.ir_version != ir
+    if (any(node.domain for node in graph.node) or model.ir_version != ir
             or [(o.domain, o.version) for o in model.opset_import] != [('', opset)]):
         raise ValueError(f'expected ONNX IR {ir} with the default opset {opset} only')
     if conv:
         if not affine:
             raise ValueError('Conv requires --affine XS XZ WS WZ YS YZ')
-        attrs = {a.name: list(a.ints) for a in node.attribute}
+        attrs = {a.name: list(a.ints) for a in graph.node[0].attribute}
         if attrs != dict(kernel_shape=[3, 3], strides=[1, 1], pads=[0, 0, 0, 0]):
             raise ValueError('expected a 3x3 Conv with unit strides and zero padding')
         if any(t.data_type != onnx.TensorProto.FLOAT or t.data_location or t.external_data
                or t.HasField('segment') for t in graph.initializer):
             raise ValueError('expected inline float32 constants')
-    elif node.attribute or graph.initializer or op not in FORMATS:
-        raise ValueError('expected Relu, Add, Sub or Mul without attributes, or a 3x3 Conv')
-    elif formats not in FORMATS[op]:
-        raise ValueError(f"{op} requires --formats {' or '.join(FORMATS[op])}")
+    elif any(node.attribute for node in graph.node) or graph.initializer or ops not in FORMATS:
+        raise ValueError('expected Relu, Add, Sub, Mul, Mul-Add or Add-Mul without attributes, or a 3x3 Conv')
+    elif formats not in FORMATS[ops]:
+        raise ValueError(f"{'-'.join(ops)} requires --formats {' or '.join(FORMATS[ops])}")
 
     onnx.checker.check_model(model)
-    if list(node.output) != [v.name for v in graph.output]:
-        raise ValueError('node result must match the graph output')
+    if list(graph.node[-1].output) != [v.name for v in graph.output]:
+        raise ValueError('final result must match the graph output')
     rank = 4 if conv else 2
     shapes = []
     for value in (*graph.input, *graph.output):
@@ -95,13 +96,25 @@ def compile_args(model, formats, affine=None):
         return convolution(graph, shapes, affine)
 
     # The compiler binds by position. Swapping operands changes Sub and the scales of Mul.
-    if list(node.input) != [v.name for v in graph.input]:
+    inputs = [v.name for v in graph.input]
+    op = '-'.join(ops).lower()
+    if len(ops) == 2:
+        if len(inputs) != 3:
+            raise ValueError('a chain requires three graph inputs')
+        extra = inputs.pop()
+        intermediate = graph.node[0].output[0]
+        operands = list(graph.node[1].input)
+        if operands == [extra, intermediate]:
+            op += '-rhs'
+        elif ops != ('Mul', 'Add') or operands != [intermediate, extra]:
+            raise ValueError('expected (x * z) + w, w + (x * z) or w * (x + z) in input order x, z, w')
+    if list(graph.node[0].input) != inputs:
         raise ValueError('node operands must match graph inputs in order')
     if len(set(shapes)) != 1:
         raise ValueError('all tensor shapes must match without broadcasting')
     rows, cols = shapes[0]
-    args = ['compile', op.lower(), str(rows), str(cols)]
-    if op == 'Relu':
+    args = ['compile', op, str(rows), str(cols)]
+    if op == 'relu':
         args.append(formats.split(',')[0][1:])
     return args, None
 
@@ -110,9 +123,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('model', type=Path, help='ONNX float32 matrices (IR 8, opset 17) or Conv (IR 7, opset 11)')
     quant = parser.add_mutually_exclusive_group(required=True)
-    quant.add_argument('--formats', metavar='IN[,IN],OUT',
+    quant.add_argument('--formats', metavar='IN[,IN[,IN]],OUT',
                        help='Target formats in graph order. Relu uses q12,q12 or q13,q13, '
                             'Add and Sub use f16,f16,q12, and Mul uses q13,q12,q12. '
+                            'Mul-Add uses q13,q12,f16,q12 and Add-Mul uses f16,f16,q13,q11. '
+                            'Both chains store the intermediate result in q12. '
                             'f16 is IEEE binary16. qN represents signed int16 times 2^-N.')
     quant.add_argument('--affine', nargs=6, metavar=('XS', 'XZ', 'WS', 'WZ', 'YS', 'YZ'),
                        help='Conv UINT8 scale and zero point for input, weights and output in order.')

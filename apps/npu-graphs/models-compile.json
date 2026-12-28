@@ -1,3 +1,4 @@
 {
- "npu_models": ["graph-relu", "graph-add", "graph-sub", "graph-mul", "conv8"]
+ "npu_models": ["graph-relu", "graph-add", "graph-sub", "graph-mul", "conv8",
+                "graph-chainA", "graph-chainB", "graph-chainC"]
 }
