@@ -42,8 +42,8 @@ static int dictionary(struct tensors *t, struct npu_depthwise_dict *d)
     return 1;
 }
 
-size_t npu_encoder_block(struct npu_buffer b, const char *name, const int *v, size_t count,
-                         const void *data, size_t bytes)
+static size_t encode(struct npu_buffer b, const char *name, const int *v, size_t count,
+                     const void *data, size_t bytes, const struct npu_cancel *cancel)
 {
     if (!name || (count && !v) || count > 21 || (bytes && (!data || ((uintptr_t)data & 3)))) return 0;
     for (size_t i = 0; i < count; ++i)
@@ -57,7 +57,7 @@ size_t npu_encoder_block(struct npu_buffer b, const char *name, const int *v, si
             s[i].bias = take(&t, C * sizeof *s[i].bias);
             if (!s[i].weights || !s[i].bias) return 0;
         }
-        return t.left ? 0 : npu_subsample(b, s);
+        return t.left ? 0 : npu_subsample(b, s, cancel);
     }
     if (count == 21 && !bytes && (!strcmp(name, "attention") || !strcmp(name, "attention-rounded"))) {
         const struct npu_attention f = {
@@ -104,4 +104,12 @@ size_t npu_encoder_block(struct npu_buffer b, const char *name, const int *v, si
         !projection(&t, &e.v, C, C+4, v[6], v[9]) ||
         !projection(&t, &e.k, C, C, v[6], v[8]) || t.left) return 0;
     return npu_entry(b, &e);
+}
+
+size_t npu_encoder_block(struct npu_buffer b, const char *name, const int *v, size_t count,
+                         const void *data, size_t bytes, const struct npu_cancel *cancel)
+{
+    if (npu_cancelled(cancel)) return 0;
+    size_t n = encode(b, name, v, count, data, bytes, cancel);
+    return n && !npu_cancelled(cancel) ? n : 0;
 }

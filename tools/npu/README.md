@@ -208,6 +208,16 @@ Attention takes no tensor bytes. Reuse the same graph buffer after the
 caller finishes consuming each result. The subsampler determines the
 largest parameter span (`NPU_ENCODER_INPUT_BYTES`, 1,805,892 bytes).
 
+Pass `NULL` as the last argument of `npu_encoder_block` or `npu_emulate`
+to run uninterrupted. For cooperative cancellation, pass a borrowed
+`struct npu_cancel` with a callback and context. A nonzero callback result
+stops the call and returns zero. Discard the output and reuse the buffers
+after return. Calls check on entry and before reporting success. The
+subsampler also checks between kernels and during each emulated frame.
+Other blocks may run to completion before noticing a request. A callback
+can read a deadline or a synchronized flag. This affects CPU work only.
+The service still owns any graph already submitted to the NPU.
+
 The functional emulator checks a canonical encoding before it evaluates
 the operation. It decodes convolution weights, biases and the stored
 multiplier. It cannot recover the individual weight scale. It models

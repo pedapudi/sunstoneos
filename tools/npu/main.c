@@ -79,12 +79,12 @@ static size_t compile(struct npu_buffer b, int n, char **a)
         int v[21];
         if (n > 22) return 0;
         for (int i = 1; i < n; ++i) v[i-1] = fraction(a[i]);
-        if (attention) return npu_encoder_block(b, a[0], v, n-1, NULL, 0);
+        if (attention) return npu_encoder_block(b, a[0], v, n-1, NULL, 0, NULL);
         void *data = malloc(NPU_ENCODER_INPUT_BYTES);
         if (!data) return 0;
         size_t bytes = fread(data, 1, NPU_ENCODER_INPUT_BYTES, stdin);
         size_t result = fgetc(stdin) == EOF && !ferror(stdin) ?
-            npu_encoder_block(b, a[0], v, n-1, data, bytes) : 0;
+            npu_encoder_block(b, a[0], v, n-1, data, bytes, NULL) : 0;
         free(data);
         return result;
     }
@@ -271,7 +271,7 @@ static int evaluate(const struct nbg_model *m)
     void *input = malloc(in_bytes);
     void *output = input && exact(stdin, input, in_bytes) ? malloc(out_bytes) : NULL;
     static struct npu_workspace scratch;
-    int ok = output && npu_emulate(&scratch, m->data, m->bytes, input, in_bytes, output, out_bytes) &&
+    int ok = output && npu_emulate(&scratch, m->data, m->bytes, input, in_bytes, output, out_bytes, NULL) &&
              write_all(output, out_bytes);
     free(input);
     free(output);

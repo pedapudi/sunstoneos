@@ -101,7 +101,8 @@ struct npu_entry {
 };
 size_t npu_entry(struct npu_buffer, const struct npu_entry *);
 
-size_t npu_subsample(struct npu_buffer, const struct npu_subsample_kernel stages[3]);
+size_t npu_subsample(struct npu_buffer, const struct npu_subsample_kernel stages[3],
+                     const struct npu_cancel *cancel);
 
 /* The subsampler is the largest graph. Each of its three kernels
  * stores groups of nine INT16 taps, at most 21 bits per symbol. Allow
@@ -113,11 +114,16 @@ enum {
     NPU_ENCODER_INPUT_BYTES = 3 * (44 + 176 * 4) + NPU_SUB_WEIGHTS * 2
 };
 
+/* Pass NULL for uninterrupted operation. npu_encoder_block and npu_emulate
+ * check before starting and before returning success. The subsampler also
+ * checks between kernels and emulated frames. Cancellation returns zero.
+ * Discard partial output. Reuse buffers only after the call returns. */
+
 /* Compile one encoder block from its CLI name, fractional positions and
  * exact little-endian parameter bytes. The word-aligned span is borrowed only
  * during this call. The largest input contains three subsampler kernels. */
 size_t npu_encoder_block(struct npu_buffer, const char *name, const int *fractions, size_t count,
-                         const void *data, size_t bytes);
+                         const void *data, size_t bytes, const struct npu_cancel *cancel);
 
 /* Emulator scratch is separate from compilation. Keep it off task stacks. */
 struct npu_workspace {
@@ -158,5 +164,5 @@ struct npu_workspace {
  * unpatched graphs and raw codes, with exact byte counts. Discard the output
  * on error. All buffers must be disjoint. */
 int npu_emulate(struct npu_workspace *work, const void *graph, size_t bytes, const void *input, size_t in_bytes,
-                void *output, size_t out_bytes);
+                void *output, size_t out_bytes, const struct npu_cancel *cancel);
 #endif

@@ -46,7 +46,7 @@ static void fold(const struct npu_subsample_kernel *k, const uint8_t *input, uns
 }
 
 int npu_subsample_evaluate(const struct npu_subsample_kernel stages[3],
-                           const void *input, void *output, int16_t *scratch)
+                           const void *input, void *output, int16_t *scratch, const struct npu_cancel *cancel)
 {
     if (!stages || !input || !output || !scratch) return 0;
     for (unsigned i = 0; i < 3; ++i)
@@ -57,6 +57,7 @@ int npu_subsample_evaluate(const struct npu_subsample_kernel stages[3],
      * and Q0. Only the first two stages apply ReLU. */
     fold(stages, input, 0, scratch);
     for (unsigned t = 0; t < 128; ++t) {
+        if (npu_cancelled(cancel)) return 0;
         /* Stride two shares one folded row between consecutive frames. */
         if (t) memcpy(scratch, scratch + 2 * ROW, ROW * sizeof *scratch);
         fold(stages, input, 2 * t + 1, scratch + ROW);

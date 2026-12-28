@@ -460,24 +460,24 @@ static int elementwise(const struct run *r, unsigned op)
     return 1;
 }
 
-static int subsample(const struct run *r)
+static int subsample(const struct run *r, const struct npu_cancel *cancel)
 {
     struct npu_workspace *w = r->work;
     struct npu_subsample_kernel stages[3];
     int16_t *weights = w->subsample.weights;
     for (unsigned i = 0; i < 3; ++i) {
         struct nbg_span coeff;
-        if (!nbg_model_table(&r->model, NBG_COEFF_TABLE, i+1, &coeff) ||
+        if (npu_cancelled(cancel) || !nbg_model_table(&r->model, NBG_COEFF_TABLE, i+1, &coeff) ||
             !npu_subsample_decode(i, coeff.data, coeff.bytes, &stages[i],
                                   weights, w->subsample.bias[i])) return 0;
         weights += npu_subsample_weights(i);
     }
-    return matches(r, npu_subsample(r->canonical, stages)) &&
-           npu_subsample_evaluate(stages, r->input, r->output, w->subsample.scratch);
+    return matches(r, npu_subsample(r->canonical, stages, cancel)) &&
+           npu_subsample_evaluate(stages, r->input, r->output, w->subsample.scratch, cancel);
 }
 
-int npu_emulate(struct npu_workspace *work, const void *graph, size_t bytes, const void *input, size_t in_bytes,
-                void *output, size_t out_bytes)
+static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, const void *input, size_t in_bytes,
+                void *output, size_t out_bytes, const struct npu_cancel *cancel)
 {
     if (!work || !input || !output || bytes > sizeof work->canonical) return 0;
     struct run r = {.work=work,.canonical={work->canonical, sizeof work->canonical},.input=input,.output=output};
@@ -496,7 +496,7 @@ int npu_emulate(struct npu_workspace *work, const void *graph, size_t bytes, con
         return h->output_count == 4 && h->input_count == 1 && feedforward(&r, 1);
     if (r.x[0].format == 2 || r.x[0].format == 3) return convolution(&r);
     if (r.x[0].dimensions == 4) {
-        if (h->input_count == 2) return subsample(&r);
+        if (h->input_count == 2) return subsample(&r, cancel);
         unsigned channels = r.x[0].sizes[2];
         if (op.kind == 1)
             return matches(&r, npu_resize(r.canonical, cols, rows, channels)) &&
@@ -547,4 +547,12 @@ int npu_emulate(struct npu_workspace *work, const void *graph, size_t bytes, con
         return 1;
     }
     return elementwise(&r, op.kind);
+}
+
+int npu_emulate(struct npu_workspace *work, const void *graph, size_t bytes, const void *input, size_t in_bytes,
+                void *output, size_t out_bytes, const struct npu_cancel *cancel)
+{
+    return !npu_cancelled(cancel) &&
+           emulate(work, graph, bytes, input, in_bytes, output, out_bytes, cancel) &&
+           !npu_cancelled(cancel);
 }

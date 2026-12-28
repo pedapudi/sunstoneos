@@ -1181,17 +1181,19 @@ size_t npu_attention(struct npu_buffer out, const struct npu_attention *f)
     return seal(&g);
 }
 
-size_t npu_subsample(struct npu_buffer out, const struct npu_subsample_kernel stages[3])
+size_t npu_subsample(struct npu_buffer out, const struct npu_subsample_kernel stages[3],
+                     const struct npu_cancel *cancel)
 {
     struct graph g = {0};
     struct layout l = {2,1,7,9,SUBSAMPLE_STEPS,SUBSAMPLE_PATCHES,SUBSAMPLE_STATE_BYTES,5,0,0,0,1};
-    if (!stages || !begin(&g, out, "f_NCHW", l) ||
+    if (!stages || npu_cancelled(cancel) || !begin(&g, out, "f_NCHW", l) ||
         g.capacity < SUBSAMPLE_PAD_BYTES + SUBSAMPLE_SHIFT_BYTES) return 0;
     u32 offset = SUBSAMPLE_PAD_BYTES;
     for (u32 i = 0; i < 3; ++i) {
         u32 size;
         if (!npu_subsample_encode(i, stages + i, (uint8_t *)g.coeff + offset,
-                                   g.capacity - offset - SUBSAMPLE_SHIFT_BYTES, &size)) return 0;
+                                   g.capacity - offset - SUBSAMPLE_SHIFT_BYTES, &size) ||
+            npu_cancelled(cancel)) return 0;
         g.coeff_range[2*i+2] = offset;
         g.coeff_range[2*i+3] = size;
         offset += size;
