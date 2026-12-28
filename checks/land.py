@@ -16,6 +16,21 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+# Complete inputs. The scratch origin supplies its own boot evidence, status
+# pages and product code. Only the fixtures below read from this checkout.
+CHECK_INPUTS = (
+    'tools/land.py', 'tools/land-queue.py', 'tools/land-protected.txt', 'tools/full-gate.py',
+    'tools/integration-gate.py', 'tools/gate_slots.py', 'tools/gate-slots.json',
+    'tools/build_graph.py', 'tools/gate_images.py', 'tools/check_output.py',
+    'tools/host_evidence.py', 'tools/host_priority.py', 'tools/host_space.py',
+    'tools/evidence.py', 'docs/evidence/schema.json', '.gitattributes',
+    # default_gate copies these checks and supplies malformed data in scratch.
+    'checks/vendor-firmware-sources.py', 'checks/harness.py', 'checks/usb-serial-capture.py',
+    'checks/card-boot-chain.py', 'checks/gpu-conformance.py', 'tools/boot_chain.py',
+    'tools/fetch-vendor-firmware.py', 'tools/gpu-conformance.py',
+    'apps/gpu-render/draw.py', 'apps/gpu-render/texture.py',
+    'docs/vendor-firmware/sources.json', 'docs/usb-serial-traffic-sources.json', 'docs/gpu-conformance.md',
+)
 GATE_RUNS = [['--output', '{output}']]
 
 if not __debug__:

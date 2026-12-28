@@ -34,9 +34,8 @@ those CMake files).
 A name that the code puts together from variables is not found, so an empty selection is not proof that no check covers
 a change; such a check declares its files in CHECK_INPUTS.
 CHECK_INPUTS supplies supplementary literal repository paths; a directory stands for every file below it and the headers
-of its sources. The hook fixture
-uses its complete declared inventory plus the hook, harness and fixture itself,
-matching the pre-push hook's conditional fixture policy.
+of its sources. For fixtures listed in COMPLETE_INPUTS,
+the declared paths and that entry replace inference from synthetic files.
 GATE_RUNS, GATE_BOARD and GATE_WAIVED are the check's own answer to tools/integration-gate.py (checks/gate-inputs.py):
 the argument lists of the runs the gate makes ({output}, {cache}/..., {elf:IMAGE}, {build:IMAGE},
 {bundle:NAME}); a reason the check needs a board; or "category | reason" for a helper module the gate never runs.
@@ -150,6 +149,10 @@ REQUALIFICATION = {
 # harness helpers do not add fixture inputs; this matches pre-push.fixture_selection.
 COMPLETE_INPUTS = {
     'pre-push-hook.py': ('tools/git-hooks/pre-push', 'checks/harness.py'),
+    # The scratch repositories supply their own evidence and boot logs.
+    # Their fixtures list the real inputs alongside the code that reads them.
+    'clean-worktrees.py': (),
+    'land.py': (),
     # The gate fixture runs the gate and its helpers against a scratch checkout.
     # It reads one real declaration and replaces the selector, builds and checks with stubs.
     'integration-gate.py': ('tools/integration-gate.py', 'tools/build_graph.py', 'tools/gate_images.py',

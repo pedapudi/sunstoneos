@@ -13,7 +13,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from harness import save
 
 ROOT = Path(__file__).resolve().parents[1]
-CHECK_INPUTS = ['tools/clean-generated.py']
+# Complete inputs. All repository contents used for cleanup are synthetic.
+CHECK_INPUTS = ('checks/harness.py', 'tools/clean-generated.py', 'tools/land.py', 'tools/check_output.py',
+                'tools/host_evidence.py', 'tools/host_priority.py', 'tools/host_space.py')
 GATE_RUNS = [['--output', '{output}']]
 
 

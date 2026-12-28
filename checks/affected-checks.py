@@ -24,6 +24,9 @@ def current_inputs():
     spec.loader.exec_module(indexer)
     expected = {
         'integration-gate.py': ('tools/check_output.py',),
+        'land.py': ('tools/land-protected.txt', 'tools/boot_chain.py', 'tools/check_output.py',
+                    'docs/evidence/schema.json', 'tools/fetch-vendor-firmware.py'),
+        'clean-worktrees.py': ('tools/clean-generated.py', 'tools/host_evidence.py'),
         'current-tcb-lines.py': ('include/sunstone_current_tcb.h', 'tools/gate_images.py'),
         'owner-static-memory.py': ('drivers/usb/host', 'apps/os/usb-can.c'),
         'ssh.py': ('apps/os/console.c', 'apps/os/volume.h', 'network/ssh/ssh_transport.c',
@@ -43,15 +46,17 @@ def current_inputs():
     }
     # The short documentation path must agree with the real index used for mixed edits and retries.
     import land
-    index = indexer.generate(only=set(land.DOCUMENT_INPUTS.values()))
+    scan = 'current-tcb-sources'
+    index = indexer.generate(only={*land.DOCUMENT_INPUTS.values(), *expected, scan + '.py'})
     for pattern, check in land.DOCUMENT_INPUTS.items():
         path = pattern.replace('*', 'sample')
         assert land.document_checks([path]) == {check}
         assert index[check]['pure_host'] and not index[check]['gate'], check
-        assert check in indexer.select(index, [path]), (path, check)
+        selected = indexer.select(index, [path])
+        assert check in selected, (path, check)
+        if pattern.endswith('*.jsonl'):  # Scratch repositories supply their own evidence.
+            assert {'land.py', 'clean-worktrees.py'}.isdisjoint(selected), selected
     # The source scan covers whole directories. Verify selection on a file within one.
-    scan = 'current-tcb-sources'
-    index.update(indexer.generate(only={*expected, scan + '.py'}))
     assert 'owner-static-memory.py' in indexer.select(index, ['drivers/usb/host/ecm.c'])
     assert 'ssh.py' not in indexer.select(index, ['apps/os/camera.c', 'apps/os/quiesce.h',
                                                  'checks/guest_run.py', 'checks/elf_segments.py'])
