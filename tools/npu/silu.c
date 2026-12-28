@@ -97,14 +97,16 @@ int16_t silu_evaluate(const void *table, int64_t accumulator)
 {
     if (!accumulator) return 0;
     unsigned side = accumulator < 0 ? 512 : 0;
-    float x = accumulator < 0 ? -(float)accumulator : (float)accumulator;
-    /* Like the Softmax setup unit, SiLU drops the low byte of the
-     * binary32 argument before interpolation. */
-    u32 word = bits(x) & ~255u;
+    uint64_t x = accumulator < 0 ? 0 - (uint64_t)accumulator : (uint64_t)accumulator;
     /* The last grid point at (1 + 7/8) * 2^32 has no successor. */
-    if (x >= 0x1.ep32f) return npu_output_code(activation_unpack(entry(table, side + 255)));
-    unsigned i = (word >> 20) & 511;
+    if (x >= (UINT64_C(15) << 29)) return npu_output_code(activation_unpack(entry(table, side + 255)));
+    /* Truncate the accumulator directly to 16 significant bits.
+     * Rounding through binary32 first can carry into the next interval.
+     * Three fraction bits select the entry, twelve interpolate. */
+    unsigned exponent = 63u - (unsigned)__builtin_clzll(x);
+    u32 fraction = ((x << 15) >> exponent) & 0x7fff;
+    unsigned i = ((exponent - 1) & 63) * 8 + (fraction >> 12);
     float a = activation_unpack(entry(table, side + i));
     float b = activation_unpack(entry(table, side + ((i + 1) & 511)));
-    return npu_output_code(a + (b - a) * ((word & 0xfffff) * 0x1p-20f));
+    return npu_output_code(a + (b - a) * ((fraction & 0xfff) * 0x1p-12f));
 }
