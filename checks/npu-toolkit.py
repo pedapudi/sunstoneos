@@ -97,7 +97,12 @@ assert hashlib.sha256(output).hexdigest() == fixture['outputs'][0]['reference'][
 run('compile', 'conv', 3, 3, 1, 1, '0x1p-126', 0, '0x1.8p-24', 0, '0x1p-126', 0,
     data=bytes(9) + struct.pack('<i', 33554432), reject=True)
 run('compile', 'conv', 3, 3, 1, 1, 1, 0, 1, 0, 1, 0, data=bytes([127])*9 + struct.pack('<i', 2**31-1), reject=True)
-run('compile', 'conv', 3, 3, 1, 1, 1, 0, 1, 0, 1, 0, data=bytes([255])*9 + bytes(4), reject=True)
+# The encoded weight is (code - zero) modulo 256. Both endpoints
+# are valid offsets even though neither fits in a signed byte.
+for weight, zero, pixel in [(255, 0, 2), (0, 255, 0)]:
+    graph.write_bytes(run('compile', 'conv', 3, 3, 1, 1, 1, 1, 1, zero, 9, 0,
+                          data=bytes([weight])*9 + bytes(4)))
+    assert run('emulate', graph, data=bytes([pixel])*9) == b'\xff'
 graph.write_bytes(nb[:-1] + bytes([nb[-1] ^ 1]))
 run('emulate', graph, data=samples, reject=True)
 

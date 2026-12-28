@@ -74,9 +74,6 @@ static int parameters(const struct npu_conv *c, int32_t corrected[CORES], uint32
         int64_t b = c->bias[o], low = b, high = b;
         for (unsigned k = 0; k < n; k++) {
             int w = weight(c, c->weights[o * n + k]);
-            /* Both endpoints encode as 0x80. Only +128 can occur for a
-             * UINT8 zero point below 128, only -128 otherwise. */
-            if (w < -128 || w > 128) return 0;
             b += (128 - zero) * w;
             low += ((w < 0 ? 255 : 0) - zero) * w;
             high += ((w < 0 ? 0 : 255) - zero) * w;
@@ -134,9 +131,8 @@ static struct code encode(struct symbol s, unsigned index, int runs)
 }
 
 unsigned npu_coeff_encode(const uint8_t *data, unsigned n, const unsigned index[8],
-                          const struct npu_coeff_groups *groups, uint8_t *out, unsigned capacity)
+                          int runs, const struct npu_coeff_groups *groups, uint8_t *out, unsigned capacity)
 {
-    int runs = !groups;
     uint8_t taps[NPU_COEFF_GROUP];
     /* Each cycle supplies the next pair of prefixes, extensions for the
      * previous pair, then payloads for the pair two cycles back. */
@@ -179,11 +175,12 @@ static void word(uint8_t *dest, uint32_t value)
     for (unsigned i = 0; i < 4; i++) dest[i] = value >> (8 * i);
 }
 
-/* Rank reserved length 8 between unused lengths and those occurring once. */
-void npu_coeff_map(unsigned count[9], unsigned index[8], uint8_t *out)
+/* Only a run table needs a reserved symbol. Rank it between unused
+ * lengths and those occurring once. */
+void npu_coeff_map(unsigned count[9], unsigned index[8], int runs, uint8_t *out)
 {
     unsigned order[9];
-    count[8] = 1;
+    count[8] = runs;
     for (unsigned i = 0; i < 8; i++) count[i] *= 2;
     for (unsigned i = 0; i < 9; i++) order[i] = i;
     for (unsigned i = 0; i < 8; i++) {
@@ -204,11 +201,15 @@ static void coefficients(const struct npu_conv *c, const int32_t bias[CORES],
                          const uint32_t scale[CORES], uint8_t *out)
 {
     out[0] = 1 << 4;  /* Header version 1, byte coefficients */
-    out[1] = 4;       /* Run-length table for single zeros */
-    out[2] = 0;
-    out[3] = 1;
-    out[4] = 1;
-    out[5] = 2;
+    /* A run table costs a payload bit on large coefficients. Omit
+     * it entirely for dense kernels with no zero weights. */
+    int runs = memchr(c->weights, c->weight_zero, c->outputs * c->inputs * TAPS) != NULL;
+    if (runs) {
+        out[1] = 4;
+        out[3] = 1;
+        out[4] = 1;
+        out[5] = 2;
+    }
 
     unsigned count[9] = {0}, index[8] = {0};
     unsigned n = 2 + c->inputs * TAPS;
@@ -216,11 +217,13 @@ static void coefficients(const struct npu_conv *c, const int32_t bias[CORES],
     for (unsigned o = 0; o < c->outputs; o++) {
         data[o][0] = 1;
         for (unsigned i = 2; i < n; i++) data[o][i] = c->weights[o * (n - 2) + i - 2] - c->weight_zero;
-        for (unsigned i = 0; i < n + (n & 1); i++) count[symbol(data[o][i], i, n, 1).length]++;
+        /* A run table encodes an odd lane's padding as a literal. */
+        for (unsigned i = 0; i < n + (runs && (n & 1)); i++)
+            count[symbol(data[o][i], i, n, runs).length]++;
     }
-    npu_coeff_map(count, index, out);
+    npu_coeff_map(count, index, runs, out);
     for (unsigned o = 0; o < c->outputs; o++) {
-        unsigned bits = npu_coeff_encode(data[o], n, index, NULL, out + BLOCK * (o + 1), BLOCK);
+        unsigned bits = npu_coeff_encode(data[o], n, index, runs, NULL, out + BLOCK * (o + 1), BLOCK);
         word(out + 28 + 4 * o, bits);
         uint8_t *p = out + BLOCK * (c->outputs + 1) + (c->channel_scale ? 8 : 4) * o;
         word(p, (uint32_t)bias[o]);
@@ -334,10 +337,9 @@ static unsigned get_bits(const uint8_t *p, unsigned *offset, unsigned bits, unsi
 }
 
 int npu_coeff_decode(const uint8_t *p, unsigned bits, uint32_t map,
-                     const struct npu_coeff_groups *groups, uint8_t *data, unsigned n)
+                     int runs, const struct npu_coeff_groups *groups, uint8_t *data, unsigned n)
 {
     if (n & 1) return 0;
-    int runs = !groups;
     uint8_t taps[NPU_COEFF_GROUP];
     unsigned prefix[6], at = 0;
     for (unsigned i = 0; i < n + 4; i += 2) {
@@ -393,7 +395,7 @@ int npu_conv_unpack(const uint32_t d[48], const uint8_t *coeff, uint32_t coeff_b
         uint8_t data[MAX_CODES];
         unsigned bits = read_word(coeff + 28 + 4 * o);
         if (bits > BLOCK * 8 || !npu_coeff_decode(coeff + (o + 1) * BLOCK, bits,
-            read_word(coeff + 20), NULL, data, 2 + taps + (taps & 1))) return 0;
+            read_word(coeff + 20), coeff[1] != 0, NULL, data, 2 + taps + (taps & 1))) return 0;
         const uint8_t *p = coeff + BLOCK * (c->outputs + 1) + (channel_scale ? 8 : 4) * o;
         uint32_t stored = read_word(p);
         if (channel_scale) {
@@ -402,6 +404,8 @@ int npu_conv_unpack(const uint32_t d[48], const uint8_t *coeff, uint32_t coeff_b
         }
         int64_t b = (int64_t)stored - ((int64_t)(stored >> 31) << 32);
         for (unsigned k = 0; k < taps; k++) {
+            /* Coefficients store (code - zero) modulo 256. The descriptor's
+             * zero point recovers the full UINT8 code before signed widening. */
             uint8_t byte = data[2 + k] + result.weight_zero;
             weights[o * taps + k] = byte;
             b -= (128 - tensor_code(&result, c->input_zero)) * weight(&result, byte);

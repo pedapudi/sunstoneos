@@ -157,7 +157,7 @@ static int lower(const struct npu_linear *l, uint32_t d[48], uint8_t *coeff,
     for (unsigned core = 0; core < CORES; ++core)
         count[npu_coeff_length(assigned(outputs, core))]++;
     for (unsigned i = 0; i < inputs * outputs; i++) count[npu_coeff_length(l->weights[i])]++;
-    npu_coeff_map(count, index, coeff);
+    npu_coeff_map(count, index, 0, coeff);
 
     unsigned pos = LINE;
     for (unsigned core = 0; core < CORES; core++) {
@@ -165,7 +165,7 @@ static int lower(const struct npu_linear *l, uint32_t d[48], uint8_t *coeff,
         uint8_t data[2] = {per_core, 0};
         struct kernel_stream s = {core, inputs, outputs, kernels, .src=l->weights};
         const struct npu_coeff_groups groups = {interleave, &s};
-        unsigned bits = npu_coeff_encode(data, 2 + padded(inputs) * per_core, index,
+        unsigned bits = npu_coeff_encode(data, 2 + padded(inputs) * per_core, index, 0,
                                          &groups, coeff + pos, capacity - pos);
         unsigned size = aligned_bytes((bits + 7) / 8);
         if (!bits || size + params > capacity - pos) return 0;
@@ -284,7 +284,7 @@ int npu_linear_decode(const uint32_t d[48], const uint8_t *coeff, uint32_t bytes
         if (bits > stream * 12 + 12) return 0;
         unsigned size = aligned_bytes((bits + 7) / 8);
         if (size > bytes - pos ||
-            !npu_coeff_decode(coeff + pos, bits, map, &groups, data, stream) ||
+            !npu_coeff_decode(coeff + pos, bits, map, 0, &groups, data, stream) ||
             data[0] != per_core || data[1]) return 0;
         pos += size;
     }

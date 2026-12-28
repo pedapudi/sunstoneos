@@ -7,7 +7,7 @@
 /* One NCHW image, valid 3x3 cross-correlation at stride 1.
  * One tile covers 3..16 pixels per input axis, 1..4 input and 1..8 output
  * channels. Weights are OIHW. Bias units are input scale times weight scale.
- * UINT8 uses weight_scale and offsets from weight_zero in [-128,128].
+ * UINT8 uses one weight_scale and weight_zero for the whole kernel bank.
  * For INT8, pass one positive weight scale per output in channel_scale,
  * set weight_zero and weight_scale to zero and supply signed codes and
  * tensor zero points as their raw bytes. */
