@@ -36,9 +36,11 @@ data before freezing the image. Rewriting it later changes its identity.
    and verify each reader before retiring the old copy. The NPU catalogue
    lives at `inputs/npu-board/session-artifacts.json`. Keep its model, input
    and reference files together and update absolute paths when moving them.
-   The card layout is in `checkpoints/card33-layout/`. Preserve the original
-   captures and recovery scripts in `build/el1-apps-1214/card33/` and the
-   DRAM helpers used by the board runner.
+   The offline card model in `checkpoints/card33-layout/` is separate from
+   [recovery data for physical cards](../goal.md#preserve-recovery-and-storage).
+   Keep current recovery ranges with their card identities. Release old
+   captures when the owner clears them. Keep the runner's
+   [DRAM helpers](../board-runbooks/dram-restore-records.md#one-time-setup-on-the-host).
 3. **Release resolved failures.** Keep the first useful reproducer, its
    input identities, the observed failure and the check that verified the fix.
    Verify any archive before removing duplicates. Preserve the originals
