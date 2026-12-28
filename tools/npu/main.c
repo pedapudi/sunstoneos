@@ -69,31 +69,56 @@ static int fraction(const char *s)
     return negative ? -(int)v : (int)v;
 }
 
-static size_t feedforward(struct npu_buffer b, char **a)
+/* The CLI stages parameters separately from the generated graph.
+ * The largest block needs two feed-forward matrices and three heads. */
+struct parameters {
+    int8_t weights[2 * NPU_LINEAR_WEIGHTS + 176 * (352 + 180 + 176)];
+    int32_t bias[704 + 176 + 352 + 180 + 176];
+    float scales[704 + 176 + 352 + 180 + 176];
+    unsigned channel, weight;
+};
+
+static int read_projection(struct parameters *p, struct npu_linear *l,
+                           unsigned inputs, unsigned outputs, unsigned x, int y)
 {
-    enum { N = 128, C = 176, H = 4 * C };
-    static int8_t weights[2][H * C];
-    int32_t bias[H + C];
-    float scales[H + C], affine[4 * C];
+    unsigned n = inputs * outputs, start = p->channel;
+    if (x > 16 || y < -16 || y > 16 ||
+        n > sizeof p->weights - p->weight || outputs > sizeof p->bias / sizeof *p->bias - start ||
+        fread(p->weights + p->weight, 1, n, stdin) != n ||
+        fread(p->bias + start, sizeof *p->bias, outputs, stdin) != outputs ||
+        fread(p->scales + start, sizeof *p->scales, outputs, stdin) != outputs) return 0;
+    float scale = y < 0 ? (float)(1u << -y) : 1.0f / (1u << y);
+    *l = (struct npu_linear){128, inputs, outputs, 1.0f / (1u << x), scale,
+                             p->weights + p->weight, p->bias + start, p->scales + start};
+    p->channel += outputs;
+    p->weight += n;
+    return 1;
+}
+
+static size_t block(struct npu_buffer b, char **a, int context)
+{
+    enum { C = 176, H = 4 * C };
+    static struct parameters p;
+    float affine[4 * C];
+    if (fread(affine, sizeof(float) * C, context ? 2 : 4, stdin) != (context ? 2u : 4u)) return 0;
+    if (context) {
+        struct npu_context c = {
+            .input_fl=number(a[1]), .project_fl=number(a[2]), .residual_fl=fraction(a[3]),
+            .norm_fl=number(a[4]), .gate_fl=number(a[5]), .output_fl=number(a[6]), .affine=affine
+        };
+        if (!read_projection(&p, &c.project, C, C, c.input_fl, c.project_fl) ||
+            !read_projection(&p, &c.gate, C, 2*C, c.norm_fl, c.gate_fl) ||
+            fgetc(stdin) != EOF || ferror(stdin)) return 0;
+        return npu_context(b, &c);
+    }
     struct npu_feedforward f = {
         .input_fl=fraction(a[1]), .norm_fl=number(a[2]), .linear1_fl=number(a[3]),
         .swish_fl=number(a[4]), .linear2_fl=fraction(a[5]), .residual_fl=fraction(a[6]),
         .output_fl=number(a[7]), .affine=affine
     };
-    if (f.norm_fl > 15 || f.linear1_fl > 15 || f.swish_fl > 15 ||
-        f.linear2_fl < -15 || f.linear2_fl > 15 ||
-        fread(affine, sizeof affine, 1, stdin) != 1) return 0;
-    for (int i = 0; i < 2; ++i) {
-        unsigned start = i ? H : 0, count = i ? C : H;
-        if (fread(weights[i], sizeof weights[i], 1, stdin) != 1 ||
-            fread(bias + start, sizeof *bias, count, stdin) != count ||
-            fread(scales + start, sizeof *scales, count, stdin) != count) return 0;
-    }
-    if (fgetc(stdin) != EOF || ferror(stdin)) return 0;
-    float y = f.linear2_fl < 0 ? (float)(1u << -f.linear2_fl) : 1.0f / (1u << f.linear2_fl);
-    f.up = (struct npu_linear){N,C,H,1.0f / (1u << f.norm_fl),1.0f / (1u << f.linear1_fl),
-                               weights[0],bias,scales};
-    f.down = (struct npu_linear){N,H,C,1.0f / (1u << f.swish_fl),y,weights[1],bias+H,scales+H};
+    if (!read_projection(&p, &f.up, C, H, f.norm_fl, f.linear1_fl) ||
+        !read_projection(&p, &f.down, H, C, f.swish_fl, f.linear2_fl) ||
+        fgetc(stdin) != EOF || ferror(stdin)) return 0;
     return npu_feedforward(b, &f);
 }
 
@@ -123,7 +148,8 @@ static size_t temporal(struct npu_buffer b, char **a)
 
 static size_t compile(struct npu_buffer b, int n, char **a)
 {
-    if (n == 8 && !strcmp(a[0], "feedforward")) return feedforward(b, a);
+    if (n == 8 && !strcmp(a[0], "feedforward")) return block(b, a, 0);
+    if (n == 7 && !strcmp(a[0], "context")) return block(b, a, 1);
     if (n == 7 && !strcmp(a[0], "temporal")) return temporal(b, a);
     if (n == 8 && !strcmp(a[0], "matmul"))
         return npu_matmul(b, number(a[1]), number(a[2]), number(a[3]), number(a[4]),
@@ -317,6 +343,7 @@ int main(int argc, char **argv)
               "npucc compile resize|pad W H CHANNELS\n"
               "npucc compile layernorm ROWS COLS [IN_FL OUT_FL] < beta-gamma\n"
               "npucc compile matmul B R K C A_FL B_FL Y_FL\n"
+              "npucc compile context X_FL PROJECT_FL RESIDUAL_FL NORM_FL GATE_FL Y_FL < parameters\n"
               "npucc compile feedforward X_FL NORM_FL UP_FL SWISH_FL DOWN_FL RESIDUAL_FL Y_FL < parameters\n"
               "npucc compile temporal X_FL W_FL PRE_FL SILU_FL PW_FL Y_FL < parameters\n"
               "npucc compile linear ROWS K N XS YS < weights-bias-scales\n"

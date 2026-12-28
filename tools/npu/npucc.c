@@ -897,3 +897,107 @@ size_t npu_feedforward(struct npu_buffer out, const struct npu_feedforward *f)
     }
     return seal(&g);
 }
+
+/* These two projections form one pipeline. The larger projection sets
+ * the high ring's address. Its cache is free during the first projection. */
+size_t npu_context(struct npu_buffer out, const struct npu_context *c)
+{
+    enum { C = 176, N = 128, PLANE = 2*N*C, LOADS = NPU_TRANSPOSE_HEAD_TILES };
+    if (!c || c->input_fl > 15 || c->project_fl > 15 ||
+        c->project.rows != N || c->project.inputs != C || c->project.outputs != C ||
+        c->gate.rows != N || c->gate.inputs != C || c->gate.outputs != 2*C ||
+        !c->affine || !npu_layernorm_parameters(C, c->affine, c->affine+C, c->norm_fl)) return 0;
+    struct graph g = {0};
+    struct layout l = {2,2,10,14,34,146,2328,3,2*C*4,0,2};
+    if (!begin(&g, out, "f_NCHW", l)) return 0;
+    u32 *d = g.descriptor, *first = d + (LOADS+1)*48, *second = d + 31*48;
+    u32 a, b;
+    if (!npu_linear_dfp_lower(&c->project, first, (uint8_t *)g.coeff, g.capacity, &a, SRAM_BASE) ||
+        a + NPU_LN_COEFF > g.capacity) return 0;
+    u32 offset = a + NPU_LN_COEFF;
+    if (!npu_linear_dfp_lower(&c->gate, second, (uint8_t *)g.coeff + offset,
+                              g.capacity - offset, &b, SRAM_BASE + 2*PLANE)) return 0;
+    u32 high = second[12], size = first[12] - first[11], end = high + PLANE;
+    if (end > 512*1024 || SRAM_BASE + PLANE + size > high) return 0;
+    first[11] = high - size;
+    first[12] = high;
+    *g.sram = end;
+    const u32 coeffs[] = {0,a,a,NPU_LN_TABLE,offset,b};
+    memcpy(g.coeff_range, coeffs, sizeof coeffs);
+    g.constant_range[1] = g.constant_range[2] = g.constant_range[3] = C*4;
+    memcpy(g.constants, c->affine, 2*C*4);
+    tensor(g.input, 44, N, 4, 5, 1, c->input_fl, 0, "input/output[0]");
+    g.input[0] = 3; /* heads, frames, channels */
+    matrix(g.input+28, C, N, -1, "input/output[1]");
+    tensor(g.output, C, N, 0, 5, 1, c->residual_fl, 0, "uid_3_out_0");
+    matrix(g.output+28, C, N, c->output_fl, "uid_2_out_0");
+    const u32 last = UINT32_MAX;
+    layer(&g, 0, "TensorTranspose", 10, 1, 10);
+    layer(&g, 1, "TensorTranspose", 17, 1, last);
+    layer(&g, 2, "ConvolutionReluPoolingLayer2", 19, 1, last);
+    layer(&g, 3, "TensorTranspose", 18, 1, 6);
+    layer(&g, 4, "TensorAdd_SP", 12, 1, 3);
+    layer(&g, 5, "LayerNormalizationLayer_SP", 13, 5, 9);
+    layer(&g, 6, "TensorTranspose", 20, 1, last);
+    layer(&g, 7, "ConvolutionReluPoolingLayer2", 22, 1, last);
+    layer(&g, 8, "TensorTranspose", 21, 1, 7);
+    layer(&g, 9, "MultiStreamProcessor_SP", 23, 1, last);
+    u32 *state = states(&g, offset + b), add[26], glu[NPU_GLU_PREFIX_WORDS];
+    memset(g.coeff + a/4, 0, NPU_LN_COEFF);
+    if (!state || !npu_layernorm_embedded(NPU_LN_GLU, end, c->residual_fl, c->norm_fl,
+            d, g.operation, g.patch, g.ranges, state, g.coeff + a/4) ||
+        !sp_residual_descriptor(N, C, c->project_fl, c->residual_fl, high, first + 96, add) ||
+        !npu_glu_projection(N, 2*C, c->gate_fl, c->output_fl, 60, second + 96, glu)) return 0;
+
+    const u32 base[] = {1,20,8,last};
+    memcpy(g.patch, base, sizeof base);
+    for (u32 i = 0; i < LOADS; ++i) {
+        u32 src, dst;
+        if (!npu_transpose_head_tile(d + 48*i, SRAM_BASE, i, &src, &dst)) return 0;
+        operation(&g, i, 0, 8, 1 + 4*i, 4, 0);
+        const u32 load[][7] = {{0,20,0,0,0,1},{1,24,1,0,src},
+                               {1,28,8,last,SRAM_BASE + dst},{1,76,8,last,SRAM_BASE + PLANE,1}};
+        memcpy(g.patch + (1 + 4*i)*7, load, sizeof load);
+    }
+    /* Both projections transpose into the high ring, convolve into
+     * the low ring, then transpose back before the stream processor. */
+    for (u32 i = 0; i < 2; ++i) {
+        u32 start = i ? 30 : LOADS, layer_id = i ? 6 : 1, fn = i ? 10 : 1;
+        u32 row = i ? 124 : 1 + LOADS * 4;
+        u32 width = (i+1) * PLANE, dest = end - width;
+        if (!npu_transpose_sram(d + start*48, N, C) ||
+            !npu_transpose_sram(d + (start+2)*48, (i+1)*C, N)) return 0;
+        for (u32 j = 0; j < 3; ++j) {
+            u32 count = j == 1 ? 6 : 5;
+            operation(&g, start+j, layer_id+j, j == 1 ? 2 : 8, row, count, fn+j);
+            const u32 move[][7] = {
+                {0,20,0,0,0,1},{1,24,8,last,j == 1 ? high : SRAM_BASE},
+                {1,84,8,last,j == 1 ? end : SRAM_BASE + (j ? width : PLANE),1},
+                {1,28,8,last,j == 1 ? SRAM_BASE : j ? dest : high},
+                {1,76,8,last,j == 1 ? SRAM_BASE + width : end,1},{1,20,5,2*i,0,1}
+            };
+            memcpy(g.patch + row*7, move, count * 28);
+            row += count;
+        }
+        operation(&g, start+3, layer_id+3, 6, row, 5+i, fn+3);
+        const u32 sum[][7] = {{0,20+sizeof add,0,0,0,1},{1,136,8,last,high},
+                              {1,140,8,last,end,1},{1,24,1,1},{1,28,2}};
+        const u32 gate[][7] = {{0,20+sizeof glu,0,0,0,1},{1,136,8,last,dest},
+                               {1,140,8,last,end,1},{1,24,8,last,dest + 2*C},
+                               {1,84,8,last,end,1},{1,28,2,1}};
+        memcpy(g.patch + row*7, i ? gate : sum, i ? sizeof gate : sizeof sum);
+    }
+    u32 pos = 40;
+    for (u32 i = 0; i < g.steps; ++i) {
+        if (i >= 20 && i < 30) { pos += g.ranges[2*i+3]; continue; }
+        u32 prefix = i == 19 ? sizeof add : i == 33 ? sizeof glu : 0;
+        g.ranges[2*i+2] = pos;
+        g.ranges[2*i+3] = prefix + 32;
+        if (prefix) memcpy(state + pos/4, i == 19 ? add : glu, prefix);
+        const u32 run[] = {0x08010e4c,prefix ? 0x04b3f040 : 0x04b3e040,
+                           0x08010e5a,0x00451440,0x08010428,0,0x08010429,0};
+        memcpy(state + (pos + prefix)/4, run, sizeof run);
+        pos += prefix + sizeof run;
+    }
+    return pos == g.state_bytes ? seal(&g) : 0;
+}
