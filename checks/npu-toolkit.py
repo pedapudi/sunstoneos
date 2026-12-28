@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""Compare source-built graphs and raw outputs with existing independent references."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import struct
+import subprocess
+
+ROOT = Path(__file__).resolve().parents[1]
+CHECK_INPUTS = ('tools/npu', 'tools/npu-fixtures.json', 'apps/os/npu-graph-index.c', 'apps/os/npu-graph-index.h',
+                'drivers/npu/nbg_model.c', 'drivers/npu/nbg_checksum.c', 'drivers/npu/nbg_relocation.c',
+                'drivers/npu/nbg_assembly.c', 'drivers/npu/nbg_command.h', 'include/nbg_model.h',
+                'include/nbg_assembly.h', 'include/nbg_checksum.h', 'include/nbg_relocation.h',
+                'apps/npu-graphs/compile.c', 'apps/npu-graphs/models-compile.json')
+GATE_RUNS = [['--output', '{output}', '--graphs', '{fixture:npu-graphs}']]
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--output', required=True, type=Path)
+parser.add_argument('--graphs', required=True, type=Path)
+args = parser.parse_args()
+work = args.output.resolve()
+subprocess.run(['make', '-s', '-C', str(ROOT / 'tools/npu'), 'BUILD=' + str(work)], check=True)
+graph = work / 'test.nb'
+
+
+def run(*command, data=b'', reject=False):
+    r = subprocess.run([work / 'npucc', *map(str, command)], input=data, capture_output=True)
+    assert r.returncode == int(reject), (command, r.stderr)
+    if reject:
+        assert not r.stdout, command
+    return r.stdout
+
+
+fixtures = json.loads((ROOT / 'tools/npu-fixtures.json').read_text())
+for case in fixtures['graphs']:
+    if case.get('op') not in ('Add', 'Sub', 'Mul', 'Relu') or case['kind'] not in ('un', 'bin'):
+        continue
+    name, op = case['name'], case['op'].lower()
+    folder = args.graphs / name
+    fraction = [13 if name == 'relu' else 12] if op == 'relu' else []
+    nb = run('compile', op, case['rows'], case['width'], *fraction)
+    assert nb == (folder / 'export_nbg_unify/network_binary.nb').read_bytes(), name
+    graph.write_bytes(nb)
+    inputs = b''.join(p.read_bytes() for p in sorted(folder.glob('input*.bin')))
+    assert run('emulate', graph, data=inputs) == (folder / 'reference0.bin').read_bytes(), name
+
+# A generated UINT8 convolution and tensor. Check both against published hashes
+# without requiring a private session directory or a compiler container.
+fixture = next(m for m in fixtures['models'] if m['name'] == 'conv8')
+weights = bytes([0, 63, 127, 191, 254] * 11)[:54]
+bias = struct.pack('<ii', 8128, -16256)
+nb = run('compile', 'conv', 8, 8, 3, 2, 4/255, 127, .5/255, 127, 5.171875/255, 108, data=weights+bias)
+assert hashlib.sha256(nb).hexdigest() == fixture['model']['sha256']
+graph.write_bytes(nb)
+xs, = struct.unpack('<f', struct.pack('<I', fixture['inputs'][0]['scale_bits']))
+samples = bytes(127 + round(((7*i) % 33 - 16) / 8 / xs) for i in range(192))
+assert hashlib.sha256(samples).hexdigest() == fixture['inputs'][0]['reference']['sha256']
+output = run('emulate', graph, data=samples)
+assert hashlib.sha256(output).hexdigest() == fixture['outputs'][0]['reference']['sha256']
+run('compile', 'conv', 3, 3, 1, 1, '0x1p-126', 0, '0x1.8p-24', 0, '0x1p-126', 0,
+    data=bytes(9) + struct.pack('<i', 33554432), reject=True)
+run('compile', 'conv', 3, 3, 1, 1, 1, 0, 1, 0, 1, 0, data=bytes([255])*9 + struct.pack('<i', 2**31-1), reject=True)
+graph.write_bytes(nb[:-1] + bytes([nb[-1] ^ 1]))
+run('emulate', graph, data=samples, reject=True)
+
+# Distinguish binary32 intermediate rounding, half subnormal flushing and
+# operand order. All are observable on the pinned simulator.
+for op, a, b, expected in [('mul', 16385, 4097, 8194), ('add', 0x4000, 0x0801, 8192),
+                           ('add', 0x0800, 0x03ff, 0), ('sub', 0x3800, 0x3c00, -2048)]:
+    graph.write_bytes(run('compile', op, 3, 17))
+    raw = struct.pack('<H', a)*51 + struct.pack('<H', b)*51
+    assert run('emulate', graph, data=raw) == struct.pack('<h', expected)*51
+run('emulate', graph, data=raw[:-1], reject=True)
+run('emulate', graph, data=raw + b'x', reject=True)
+run('emulate', graph, data=b'\x00\x7c' + raw[2:], reject=True)
+run('compile', 'relu', 8192, 1, 12, reject=True)
+run('compile', 'relu', 1, 1, 14, reject=True)
+run('emulate', args.graphs / 'swish/export_nbg_unify/network_binary.nb', data=bytes(5632), reject=True)
+print('Matched native NBG graphs, reference outputs and arithmetic boundaries. Invalid inputs refused.')

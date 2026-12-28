@@ -2,6 +2,15 @@
 
 **Recorded speech works on the board.** Port 3-1 ran the [pinned Mimus application](../../apps/mimus/source.json) (`d68b38932`) on SunstoneOS `2cea4abaa` with eight workers. CPU and NPU runs used the same 32 recordings. The checked GPU path used one 20.46 s clip. Live microphone input and Bluetooth delivery remain unverified.
 
+[Run 1798479020149146525-96c59035](../evidence/mimus.jsonl) changed only the
+graph pack from run `1798352996039277303-e6fbba92`. Sharing 16 identical
+attention graphs reduced storage by 704 KiB, from 16,490,496 to 15,769,600
+bytes. All 145 slot identities remained distinct. All 32 NPU records matched
+the baseline on both checksums, text, formatting and saturation counts
+across 9,858 jobs. The old decoder counted the idle line as an extra report.
+The same five clips still differ from the CPU. These graphs came from
+the reference compiler. The comparison establishes storage savings only.
+
 ## Recorded speech on the board
 
 Real-time factor (RTF) is the ratio of recognition time to audio duration. Lower values are faster, and the accepted warm target is at most 0.05×.
