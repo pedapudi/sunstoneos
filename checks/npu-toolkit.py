@@ -76,6 +76,16 @@ for case in fixtures['graphs']:
         result = run('emulate', graph, data=struct.pack('<64e', *row)*16)
         assert struct.unpack('<1024H', result)[1::64] == (0x2800,)*16
 
+# Pinned compiler, ONNX Concat(axis=1) on [1,2,8,16] and [1,3,8,16].
+# A copy must preserve every payload bit, including non-numeric half codes.
+nb = run('compile', 'concat', 16, 8, 2, 3)
+assert hashlib.sha256(nb).hexdigest() == '77feef987549192a8a1e7220207341c015030dd79101a9f6d58e15625a5871fd'
+graph.write_bytes(nb)
+planes = (np.arange(640, dtype='<u2') * 127).tobytes()
+assert run('emulate', graph, data=planes) == planes
+run('compile', 'concat', 16, 8, 0, 3, reject=True)
+run('compile', 'concat', 16, 8, 1, 4294967295, reject=True)
+
 # A generated UINT8 convolution and tensor. Check both against published hashes
 # without requiring a private session directory or a compiler container.
 fixture = next(m for m in fixtures['models'] if m['name'] == 'conv8')

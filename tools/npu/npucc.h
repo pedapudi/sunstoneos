@@ -48,6 +48,8 @@ size_t npu_reciprocal(struct npu_buffer, uint32_t rows, uint32_t cols, unsigned 
 size_t npu_unary(struct npu_buffer, enum shader_op, uint32_t rows, uint32_t cols);
 /* Binary16 row selection with signed INT32 selectors, packed little endian. */
 size_t npu_gather(struct npu_buffer, uint32_t rows, uint32_t cols, uint32_t count, const void *indices);
+/* Concatenate two batch-one binary16 NCHW tensors along the channel axis. */
+size_t npu_concat(struct npu_buffer out, uint32_t width, uint32_t height, uint32_t left, uint32_t right);
 /* Host-only FP32 score alignment. The OS loader does not accept FP32 ports. */
 size_t npu_relative_shift(struct npu_buffer, uint32_t heads, uint32_t frames);
 /* NCHW, batch one. Double both spatial dimensions (half) or zero-pad by one (Q13). */

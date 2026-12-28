@@ -77,23 +77,29 @@ int npu_slice_shift(u32 d[48], u32 heads, u32 rows, u32 positions)
     return 1;
 }
 
+void npu_slice_external(u32 d[48], u32 planes, u32 rows, u32 bytes, u32 pitch, u32 src, u32 dst)
+{
+    const u32 scratch = (SRAM_END - SRAM_BASE) / 2;
+    tile(d, planes, rows, bytes, pitch, src, dst);
+    window(d, SRAM_BASE, scratch);
+    d[10] = rows * bytes;
+    d[19] = d[21]; /* Both endpoints are external. */
+    d[24] = SRAM_BASE + scratch;
+    d[25] = SRAM_END;
+}
+
 void relative_slices(u32 heads, u32 frames, u32 d[3 * 48])
 {
     /* Cropping the first row from [H,2T,T] leaves 2T-1 blocks per head.
      * Bisect that axis to double-buffer the longest tile in each SRAM
      * half. The last crop reads T columns from each row of [H,T,2T-1]. */
     const u32 bytes = 4 * frames, padded = 2 * frames * bytes;
-    const u32 cropped = padded - bytes, scratch = (SRAM_END - SRAM_BASE) / 2;
+    const u32 cropped = padded - bytes;
     for (u32 i = 0; i < 3; ++i, d += 48) {
         u32 rows = i == 1 ? frames - 1 : frames;
         u32 pitch = i == 2 ? 4 * (2 * frames - 1) : bytes;
-        tile(d, heads, rows, bytes, pitch, i == 2 ? cropped : padded,
-             i == 2 ? frames * bytes : cropped);
-        window(d, SRAM_BASE, scratch);
-        d[10] = rows * bytes;
-        d[19] = d[21]; /* Both endpoints are external. */
-        d[24] = SRAM_BASE + scratch;
-        d[25] = SRAM_END;
+        npu_slice_external(d, heads, rows, bytes, pitch, i == 2 ? cropped : padded,
+                           i == 2 ? frames * bytes : cropped);
         if (i != 1) d[31] |= 3u << 11; /* Start a new slice. */
     }
 }

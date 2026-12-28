@@ -496,6 +496,14 @@ static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, 
         return h->output_count == 4 && h->input_count == 1 && feedforward(&r, 1);
     if (r.x[0].format == 2 || r.x[0].format == 3) return convolution(&r);
     if (r.x[0].dimensions == 4) {
+        if (h->input_count == 2 && r.x[0].format == 1) {
+            /* Batch-one NCHW channels follow one another in the caller's
+             * input. Verify both copy descriptors and offsets before use. */
+            if (in_bytes != out_bytes ||
+                !matches(&r, npu_concat(r.canonical, cols, rows, r.x[0].sizes[2], r.x[1].sizes[2]))) return 0;
+            memcpy(output, input, out_bytes);
+            return 1;
+        }
         if (h->input_count == 2) return subsample(&r, cancel);
         unsigned channels = r.x[0].sizes[2];
         if (op.kind == 1)

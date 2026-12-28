@@ -5,6 +5,7 @@
 #include "subsample2.h"
 #include "sp.h"
 #include "transpose.h"
+#include "slice.h"
 #include "heads.h"
 #include "subsample_layout.h"
 #include "attn_dot.h"
@@ -188,7 +189,7 @@ static size_t seal(struct graph *g)
     return b[4];
 }
 
-enum dispatch { STANDARD, BATCH, DEEP, SOFTMAX, TEMPORAL };
+enum dispatch { STANDARD, BATCH, DEEP, SOFTMAX, TEMPORAL, EXTERNAL_COPY };
 
 static size_t finish(struct graph *g, u32 bytes, enum dispatch mode, const u32 *prefix, u32 program_step)
 {
@@ -204,7 +205,7 @@ static size_t finish(struct graph *g, u32 bytes, enum dispatch mode, const u32 *
         }
         /* In a batch the final command drains the preceding launches. */
         int more = i + 1 < g->steps && (mode == BATCH || mode == DEEP);
-        u32 flags = bytes ? 0x0493e040 : 0x04b3f040;
+        u32 flags = bytes || mode == EXTERNAL_COPY ? 0x0493e040 : 0x04b3f040;
         if (mode == TEMPORAL) flags = i + 1 < g->steps ? 0x04b3e040 : 0x04b3f040;
         if (mode == DEEP) flags = more ? 0x04b3f040 : 0x04b3e040;
         const u32 execute[] = {0x08010e4c,flags,0x08010e5a,0x00451440,0x08010428,more,0x08010429,0};
@@ -724,6 +725,32 @@ size_t npu_gather(struct npu_buffer out, u32 rows, u32 cols, u32 count, const vo
     matrix(g.input, cols, rows, -1, "input/output[0]");
     matrix(g.output, cols, count, -1, "uid_1_out_0");
     return seal(&g);
+}
+
+size_t npu_concat(struct npu_buffer out, u32 width, u32 height, u32 left, u32 right)
+{
+    /* One complete channel per tile. Double-buffer it in each half of
+     * the external NT scratch area. */
+    const u32 end = 512 * 1024;
+    if (!width || width > 8191 || !height || height > 8191 ||
+        !left || left > 8191 || !right || right > 8191 - left) return 0;
+    const u32 row = 2 * width, plane = row * height;
+    struct graph g = {0};
+    struct layout layout = {2,1,2,2,2,7,40 + 2*32,0,0,0,0,0};
+    if (plane > (end - SRAM_BASE) / 4 || !begin(&g, out, "f_NCHW", layout)) return 0;
+    *g.sram = end;
+    tensor(g.output, width, height, left + right, 1, 0, 0x3f800000, 0, "uid_1_out_0");
+    memcpy(g.patch, (u32[7]){1,20,8,UINT32_MAX}, 28);
+    for (u32 i = 0; i < 2; ++i) {
+        u32 channels = i ? right : left, first = 1 + 3*i;
+        tensor(g.input + 28*i, width, height, channels, 1, 0, 0x3f800000, 0,
+               i ? "input/output[1]" : "input/output[0]");
+        pass(&g, i, "TensorCopy", i + 1, 1, 8, first, 3);
+        npu_slice_external(g.descriptor + 48*i, channels, height, row, row, plane, plane);
+        const u32 patches[][7] = {{0,20,0,0,0,1},{1,24,1,i},{1,28,2,0,i * left * plane}};
+        memcpy(g.patch + 7*first, patches, sizeof patches);
+    }
+    return finish(&g, 0, EXTERNAL_COPY, NULL, 0);
 }
 
 size_t npu_relative_shift(struct npu_buffer out, u32 heads, u32 frames)

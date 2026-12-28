@@ -19,6 +19,11 @@ void npu_slice_half(uint32_t descriptor[48], uint32_t rows, uint32_t half_bytes,
  * The packed destination has positions - 1 columns. */
 int npu_slice_shift(uint32_t descriptor[48], uint32_t heads, uint32_t rows, uint32_t positions);
 
+/* External NT copy for a validated tile. A row is one block. The caller
+ * supplies source and destination plane strides and patches both bases. */
+void npu_slice_external(uint32_t descriptor[48], uint32_t planes, uint32_t rows,
+                        uint32_t bytes, uint32_t pitch, uint32_t src, uint32_t dst);
+
 /* Execute a verified slice using disjoint buffers at the patched starts. */
 int npu_slice_run(const uint32_t descriptor[48], const void *input, void *output);
 

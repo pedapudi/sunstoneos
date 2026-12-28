@@ -88,6 +88,8 @@ static size_t compile(struct npu_buffer b, int n, char **a)
         free(data);
         return result;
     }
+    if (n == 5 && !strcmp(a[0], "concat"))
+        return npu_concat(b, number(a[1]), number(a[2]), number(a[3]), number(a[4]));
     if (n == 8 && !strcmp(a[0], "matmul"))
         return npu_matmul(b, number(a[1]), number(a[2]), number(a[3]), number(a[4]),
                           number(a[5]), number(a[6]), number(a[7]));
@@ -305,6 +307,7 @@ int main(int argc, char **argv)
               "npucc compile softmax|deep|floor|exp|sin ROWS COLS\n"
               "npucc compile gather ROWS COLS COUNT < int32-indices\n"
               "npucc compile relative-shift 4 128 (host only, FP32)\n"
+              "npucc compile concat W H LEFT_CHANNELS RIGHT_CHANNELS\n"
               "npucc compile resize|pad W H CHANNELS\n"
               "npucc compile layernorm ROWS COLS [IN_FL OUT_FL] < beta-gamma\n"
               "npucc compile matmul B R K C A_FL B_FL Y_FL\n"

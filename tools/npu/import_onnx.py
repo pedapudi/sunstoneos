@@ -19,6 +19,7 @@ FORMATS = {
     ('Sin',): ('f16,f16',),
     ('Gather',): ('f16,f16',),
     ('Resize',): ('f16,f16',),
+    ('Concat',): ('f16,f16,f16',),
     ('Pad',): ('q13,q13',),
     ('Sigmoid', 'Mul'): ('q13,q13',),
     ('Relu',): ('q12,q12', 'q13,q13'),
@@ -192,7 +193,7 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
         raise ValueError('expected graph inputs without constants')
 
     onnx.checker.check_model(model)
-    rank = 4 if conv or image else 3 if ops in (('MatMul',), RELATIVE) else 2
+    rank = 4 if conv or image or ops == ('Concat',) else 3 if ops in (('MatMul',), RELATIVE) else 2
 
     def shape(value):
         tensor = value.type.tensor_type
@@ -227,6 +228,14 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
         intermediates.remove(value.name)
     first = graph.node[0]
     attrs = {a.name: onnx.helper.get_attribute_value(a) for a in first.attribute}
+    if ops == ('Concat',):
+        if len(inputs) != 2 or list(first.input) != inputs or attrs.get('axis') not in (1, -3):
+            raise ValueError('expected two Concat inputs in channel order')
+        (batch, left, height, width), other, output = shapes
+        right = other[1]
+        if batch != 1 or other != (1, right, height, width) or output != (1, left + right, height, width):
+            raise ValueError('expected NCHW Concat with batch one and matching spatial dimensions')
+        return ['compile', 'concat', str(width), str(height), str(left), str(right)], None
     if remap:
         return reindex(graph, shapes, attrs)
     # Split defaults to axis 0. Softmax and LayerNormalization default to the last axis.

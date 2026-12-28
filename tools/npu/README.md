@@ -43,6 +43,7 @@ unknown graphs. The caller supplies input codes in the chosen format.
 | `floor R C`, `exp R C`, `sin R C` | Binary16 | Binary16 |
 | `gather R C N` | Binary16, N constant INT32 row indices on compiler stdin | N rows |
 | `resize W H C`, `pad W H C` | NCHW image, binary16 or Q13 respectively | Double both dimensions or zero-pad one pixel per side |
+| `concat W H LEFT RIGHT` | Two binary16 NCHW images, batch one, LEFT and RIGHT channels | One image with LEFT + RIGHT channels |
 | `relative-shift 4 128` | FP32 [4,128,255] | FP32 [4,128,128], host only |
 | `reciprocal R C F` | Signed QF | Saturated Q15 |
 | `linear 8 K N XS YS` | Signed INT16, scale XS | Signed INT16, scale YS |
@@ -68,6 +69,13 @@ according to input and output order.
 
 For ONNX Sigmoid, Tanh and Swish use `--formats f16,q15`, `f16,f16` and
 `q13,q13` respectively. Express Swish as x × Sigmoid(x).
+
+For ONNX Concat use `--formats f16,f16,f16` and channel axis 1 or −3.
+The inputs must have equal height and width and follow graph input order.
+The two copy commands put the right channels directly after the left ones.
+Width, height and the combined channel count use 13 bits. Each half of
+the 416 KiB scratch space holds two channel planes, so a plane can occupy
+at most 106,496 bytes in this lowering.
 
 The [relative shift](../npu-relative-shift-fixture.py) takes `--formats f32,f32`.
 Only the standalone host accepts this canonical FP32 graph. Pack and device

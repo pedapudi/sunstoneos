@@ -79,6 +79,7 @@ const void *compile_checked(const struct npu_graph_runtime *g, struct npu_graph_
     else if (!strcmp(name, "dual-u8")) n = convolution(DUAL_U8);
     else if (!strcmp(name, "dual-i8")) n = convolution(DUAL_I8);
     else if (!strcmp(name, "subsample2")) n = convolution(SUBSAMPLE2);
+    else if (!strcmp(name, "graph-concat")) n = npu_concat(binary, 16, 8, 2, 3);
     else if (!strcmp(name, "graph-mm")) n = npu_matmul(binary, 4, 16, 44, 16, 13, 12, 10);
     else if (!strcmp(name, "graph-deep")) n = npu_deep(binary, 16, 176);
     else if (!strcmp(name, "graph-glu")) n = npu_glu(binary, 16, 176, 13);
