@@ -16,9 +16,9 @@ enum npu_op { NPU_RELU, NPU_ADD, NPU_SUB, NPU_MUL, NPU_CONV,
  * Emit a native graph. Zero means unsupported, otherwise the result
  * is the byte length of the graph in out->words. Inputs and output must be disjoint.
  * Storage belongs to the caller. Discard partial contents on failure.
- * A projection uses 2496 header and descriptor bytes, compressed
- * coefficients and 136 command bytes. Other graphs fit in 5832 bytes. */
-enum { NPU_SMALL_BYTES = 5832, NPU_PROJECTION_BYTES = 2496 + NPU_LINEAR_COEFF_MAX + 136 };
+ * Size for the largest table-based operation or for a projection with
+ * up to six passes, compressed weights and an unpadded command stream. */
+enum { NPU_SMALL_BYTES = 11744, NPU_PROJECTION_BYTES = 3584 + NPU_LINEAR_COEFF_MAX + 232 };
 struct npu_buffer { uint32_t *words; size_t bytes; };
 size_t npu_matrix(struct npu_buffer out, enum npu_op op,
                   uint32_t rows, uint32_t cols, unsigned fraction);
@@ -26,10 +26,21 @@ size_t npu_convolution(struct npu_buffer out, const struct npu_conv *conv);
 
 size_t npu_projection(struct npu_buffer out, const struct npu_linear *linear);
 
+/* The dense batch product has two runtime operands. Fraction counts
+ * denote signed INT16 fixed-point codes, in left, right and result order. */
+size_t npu_matmul(struct npu_buffer, uint32_t batch, uint32_t rows, uint32_t inner, uint32_t cols,
+                  unsigned left, unsigned right, unsigned result);
+size_t npu_dual(struct npu_buffer, const struct npu_conv branches[2]);
+size_t npu_deep(struct npu_buffer, uint32_t rows, uint32_t cols);
+size_t npu_glu(struct npu_buffer, uint32_t rows, uint32_t cols, unsigned fraction);
+size_t npu_softmax(struct npu_buffer, uint32_t rows, uint32_t cols);
+size_t npu_layernorm(struct npu_buffer, uint32_t rows, uint32_t cols, const float *beta, const float *gamma);
+size_t npu_floor(struct npu_buffer, uint32_t rows, uint32_t cols);
+
 /* Emulator scratch is separate from compilation. Keep it off task stacks. */
 struct npu_workspace {
     uint32_t canonical[NPU_PROJECTION_BYTES / 4];
-    int8_t weights[NPU_LINEAR_FEATURES * NPU_LINEAR_FEATURES];
+    int8_t weights[NPU_LINEAR_WEIGHTS];
     int32_t bias[NPU_LINEAR_FEATURES];
     float scales[NPU_LINEAR_FEATURES];
     int16_t input[NPU_LINEAR_FEATURES * NPU_LINEAR_ROWS], output[NPU_LINEAR_FEATURES * NPU_LINEAR_ROWS];
