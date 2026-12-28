@@ -184,6 +184,58 @@ static int temporal(const struct run *r)
     return 1;
 }
 
+static int feedforward(const struct run *r)
+{
+    enum { N = NPU_LINEAR_DFP_ROWS, C = 176, H = 4 * C };
+    struct npu_workspace *w = r->work;
+    struct npu_feedforward f = {
+        .input_fl=r->x[0].fixed_position,.output_fl=r->y[0].fixed_position,.affine=w->ffn.affine,
+        /* The encoded multipliers already include both tensor scales. */
+        .up={.rows=N,.inputs=C,.outputs=H,.input_scale=1,.output_scale=1},
+        .down={.rows=N,.inputs=H,.outputs=C,.input_scale=1,.output_scale=1}
+    };
+    struct nbg_span desc, params, up, swish, down;
+    uint32_t d[48];
+    if (f.input_fl < -15 || f.input_fl > 15 ||
+        !nbg_model_section(&r->model, NBG_NN, &desc) || desc.bytes != 29 * sizeof d ||
+        !nbg_model_section(&r->model, NBG_DYNA_IO, &params) || params.bytes != sizeof w->ffn.affine ||
+        !nbg_model_table(&r->model, NBG_COEFF_TABLE, 1, &up) ||
+        !nbg_model_table(&r->model, NBG_COEFF_TABLE, 2, &swish) || swish.bytes != 4 * ACT_WORDS ||
+        !nbg_model_table(&r->model, NBG_COEFF_TABLE, 3, &down)) return 0;
+    memcpy(w->ffn.affine, params.data, params.bytes);
+    memcpy(d, desc.data + 8 * sizeof d, sizeof d);
+    f.norm_fl = 1 + (d[23] >> 25);
+    memcpy(d, desc.data + 18 * sizeof d, sizeof d);
+    /* Undo the two right shifts into residual units. Halving the second
+     * projection leaves its codes unchanged and adds one fractional bit. */
+    f.residual_fl = f.input_fl - (31 - (int)(d[2] >> 27));
+    f.linear2_fl = f.residual_fl + (127 - (int)(d[23] >> 25)) - 1;
+    if (!activation_swish_fractions(swish.data, &f.linear1_fl, &f.swish_fl)) return 0;
+    memcpy(d, desc.data + 11 * sizeof d, sizeof d);
+    if (!npu_linear_decode(d, up.data, up.bytes, &f.up, w->ffn.weights[0], w->ffn.bias, w->ffn.scales))
+        return 0;
+    memcpy(d, desc.data + 15 * sizeof d, sizeof d);
+    if (!npu_linear_decode(d, down.data, down.bytes, &f.down, w->ffn.weights[1],
+                           w->ffn.bias + H, w->ffn.scales + H) ||
+        !matches(r, npu_feedforward(r->canonical, &f))) return 0;
+
+    const uint32_t *nn = words(r, NBG_NN), *variance = words(r, NBG_COEFF);
+    const uint32_t *table = variance + (NPU_LN_COEFF + up.bytes) / 4;
+    int16_t *low = w->ffn.low, *high = w->ffn.high;
+    if (!npu_layernorm_evaluate(N, C, variance, f.affine, f.affine + C, r->input, high,
+                                 f.input_fl, f.norm_fl) ||
+        !npu_transpose_run(nn + 10 * 48, high, low) || !npu_linear_run(&f.up, low, high)) return 0;
+    /* Pointwise Swish commutes with the two inverse transposes. */
+    for (unsigned i = 0; i < N * H; ++i)
+        if (!activation_evaluate(NPU_SWISH, table, high[i], high + i)) return 0;
+    if (!npu_linear_run(&f.down, high, low) || !npu_transpose_run(nn + 16 * 48, low, high)) return 0;
+    for (unsigned i = 0; i < N * C; ++i)
+        high[i] = activation_residual_evaluate(f.input_fl, f.linear2_fl, f.residual_fl,
+                                                code(r->input + 2 * i), high[i]);
+    return npu_layernorm_evaluate(N, C, variance, f.affine + 2 * C, f.affine + 3 * C,
+                                   high, r->output, f.residual_fl, f.output_fl);
+}
+
 static int elementwise(const struct run *r, unsigned op)
 {
     const struct nbg_model *m = &r->model;
@@ -259,7 +311,8 @@ int npu_emulate(struct npu_workspace *work, const void *graph, size_t bytes, con
         return matches(&r, npu_glu(r.canonical, rows, cols, fraction)) &&
                npu_glu_evaluate(rows, cols, fraction, input, output);
     }
-    if (op.kind == 6 && h->input_count == 1) return normalize(&r, rows, cols);
+    if (op.kind == 6 && h->input_count == 1)
+        return h->operation_count == 30 ? feedforward(&r) : normalize(&r, rows, cols);
     if (op.kind == 2 && h->input_count == 3 && h->operation_count == 5)
         return matches(&r, npu_deep(r.canonical, rows, cols)) &&
                npu_deep_evaluate(rows, cols, words(&r, NBG_COEFF), input, output);
