@@ -3,12 +3,7 @@
 import numpy as np
 
 
-def calibrate(samples, weights, bias, weight_scales=None):
-    """Return the input scale, output scale and stdin bytes for npucc compile linear.
-
-    Supply float32 calibration rows [M,K], weights [N,K] and bias [N].
-    Optional scales [N] preserve the channel steps of a quantized model.
-    """
+def _validate(samples, weights, bias):
     if samples.ndim != 2 or weights.ndim != 2 or not samples.size or not weights.size:
         raise ValueError('expected nonempty calibration and weight matrices')
     outputs, width = weights.shape
@@ -16,6 +11,43 @@ def calibrate(samples, weights, bias, weight_scales=None):
         raise ValueError('expected calibration rows [M,K], weights [N,K] and bias [N]')
     if any(a.dtype != np.float32 or not np.isfinite(a).all() for a in (samples, weights, bias)):
         raise ValueError('expected finite float32 samples, weights and bias')
+
+
+def dfp_weight_scales(first_sample, weights, bias):
+    """Derive Mimus channel steps from a projection's first float32 input tile.
+
+    The mixed DFP export retains weights from the initial INT8 pass. That
+    pass converts each channel step to bias units and back in float32.
+    Later tiles expand activation ranges without changing these steps.
+    """
+    _validate(first_sample, weights, bias)
+    with np.errstate(over='raise', invalid='raise', divide='raise'):
+        lo = min(first_sample.min(), np.float32(0))
+        hi = max(first_sample.max(), np.float32(0))
+        step = (hi - lo) / np.float32(255)
+        if step == 0:
+            raise ValueError('first input tile must span a nonzero range')
+        peak = np.abs(weights).max(axis=1)
+        bias_step = (peak / np.float32(127)) * step
+        # An all-zero row produces a constant, such as the extra V output
+        # in each attention head. Use the signed 16-bit range for its bias.
+        zero = peak == 0
+        bias_step[zero] = np.abs(bias[zero]) / np.float32(32767)
+        bias_step[zero & (bias == 0)] = step
+        scales = bias_step / step
+        if (scales <= 0).any():
+            raise ValueError('channel scale underflow')
+        return scales
+
+
+def calibrate(samples, weights, bias, weight_scales=None):
+    """Return the input scale, output scale and stdin bytes for npucc compile linear.
+
+    Supply float32 calibration rows [M,K], weights [N,K] and bias [N].
+    Optional scales [N] preserve the channel steps of a quantized model.
+    """
+    _validate(samples, weights, bias)
+    outputs = weights.shape[0]
 
     ws = weight_scales
     if ws is None:
