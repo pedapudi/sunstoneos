@@ -12,6 +12,11 @@ FORMATS = {
     ('Sigmoid',): ('f16,q15',),
     ('Tanh',): ('f16,f16',),
     ('Floor',): ('f16,f16',),
+    ('Exp',): ('f16,f16',),
+    ('Sin',): ('f16,f16',),
+    ('Gather',): ('f16,f16',),
+    ('Resize',): ('f16,f16',),
+    ('Pad',): ('q13,q13',),
     ('Sigmoid', 'Mul'): ('q13,q13',),
     ('Relu',): ('q12,q12', 'q13,q13'),
     ('Add',): ('f16,f16,q12',),
@@ -66,6 +71,56 @@ def check_glu(graph, shapes):
         raise ValueError('expected two constant split sizes of COLS/2')
 
 
+def reindex(graph, shapes, attrs):
+    from onnx import TensorProto, numpy_helper
+
+    node = graph.node[0]
+    params = {t.name: t for t in graph.initializer}
+    if (len(graph.input) != 1 or node.input[0] != graph.input[0].name
+            or params.keys() != {name for name in node.input[1:] if name}):
+        raise ValueError(f'{node.op_type} requires one data input and constant parameters')
+
+    def constant(position, dims, *types):
+        tensor = params.get(node.input[position]) if position < len(node.input) else None
+        if tensor is None or tensor.data_type not in types or tuple(tensor.dims) != dims:
+            dtype = ' or '.join(TensorProto.DataType.Name(t) for t in types)
+            raise ValueError(f'expected constant {dtype} of shape {dims} at {node.op_type} input {position}')
+        return numpy_helper.to_array(tensor)
+
+    source, output = shapes
+    if node.op_type == 'Gather':
+        rows, cols = source
+        count = output[0]
+        if attrs.get('axis', 0) not in (0, -2) or output[1] != cols:
+            raise ValueError('expected Gather of complete rows')
+        indices = constant(1, (count,), TensorProto.INT64, TensorProto.INT32)
+        # Preserve negative ONNX indices. Check the range before narrowing to int32.
+        limit = min(rows, 2**31)
+        if (indices < -limit).any() or (indices >= limit).any():
+            raise ValueError('Gather indices must fit signed int32 and select valid rows')
+        return ['compile', 'gather', str(rows), str(cols), str(count)], indices.astype('<i4').tobytes()
+
+    batch, channels, height, width = source
+    if batch != 1:
+        raise ValueError('expected one NCHW image')
+    if node.op_type == 'Pad':
+        if (attrs.get('mode', b'constant') != b'constant'
+                or constant(1, (8,), TensorProto.INT64).tolist() != [0, 0, 1, 1] * 2
+                or (len(node.input) == 3 and node.input[2] and constant(2, (), TensorProto.FLOAT) != 0)
+                or output != (1, channels, height + 2, width + 2)):
+            raise ValueError('expected a one-pixel zero border on all four sides')
+    else:
+        attrs.setdefault('mode', b'nearest')
+        if (attrs != dict(mode=b'nearest', coordinate_transformation_mode=b'asymmetric', nearest_mode=b'floor')
+                or len(node.input) != 3
+                or constant(2, (4,), TensorProto.FLOAT).tolist() != [1, 1, 2, 2]
+                or output != (1, channels, height * 2, width * 2)):
+            raise ValueError('expected 2x nearest Resize with asymmetric coordinates and floor rounding')
+        if node.input[1]:
+            constant(1, (0,), TensorProto.FLOAT)
+    return ['compile', node.op_type.lower(), str(width), str(height), str(channels)], None
+
+
 def compile_args(model, formats, affine=None, calibration=None, weight_scales=None):
     import onnx
 
@@ -73,6 +128,8 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
     ops = tuple(node.op_type for node in graph.node)
     conv = ops in (('Conv',), ('Conv', 'Conv'))
     dense = ops == ('MatMul', 'Add')
+    image = ops in (('Pad',), ('Resize',))
+    remap = image or ops == ('Gather',)
     if (model.functions or model.training_info or graph.sparse_initializer or graph.quantization_annotation
             or not (conv or dense or ops in FORMATS)):
         raise ValueError('unsupported ONNX graph')
@@ -82,8 +139,8 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
         raise ValueError(f'expected ONNX IR {ir} with the default opset {opset} only')
     inputs = [v.name for v in graph.input]
     dtype = onnx.TensorProto.INT64 if ops == GLU else onnx.TensorProto.FLOAT
-    if any(t.data_type != dtype or t.data_location or t.external_data
-           or t.HasField('segment') or t.name in inputs for t in graph.initializer):
+    if any(t.data_location or t.external_data or t.HasField('segment') or t.name in inputs
+           or (not remap and t.data_type != dtype) for t in graph.initializer):
         raise ValueError('expected inline constants of the operator parameter type')
     if conv:
         if not affine:
@@ -93,11 +150,11 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
             raise ValueError('MatMul-Add requires --calibrate FILE')
     elif formats not in FORMATS[ops]:
         raise ValueError(f"{'-'.join(ops)} requires --formats {' or '.join(FORMATS[ops])}")
-    elif graph.initializer and ops not in (GLU, ('LayerNormalization',)):
+    elif graph.initializer and not remap and ops not in (GLU, ('LayerNormalization',)):
         raise ValueError('expected graph inputs without constants')
 
     onnx.checker.check_model(model)
-    rank = 4 if conv else 3 if ops == ('MatMul',) else 2
+    rank = 4 if conv or image else 3 if ops == ('MatMul',) else 2
 
     def shape(value):
         tensor = value.type.tensor_type
@@ -122,6 +179,8 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
         intermediates.remove(value.name)
     first = graph.node[0]
     attrs = {a.name: onnx.helper.get_attribute_value(a) for a in first.attribute}
+    if remap:
+        return reindex(graph, shapes, attrs)
     # Split defaults to axis 0. Softmax and LayerNormalization default to the last axis.
     if attrs.get('axis', 0 if ops == GLU else -1) not in (-1, 1):
         raise ValueError('expected operation over the final axis')
@@ -180,7 +239,7 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('model', type=Path, nargs='?',
-                        help='ONNX float32 matrices (IR 8, opset 17) or Conv and MatMul-Add (IR 7, opset 11)')
+                        help='ONNX float32 tensors (IR 8, opset 17) or Conv and MatMul-Add (IR 7, opset 11)')
     quant = parser.add_mutually_exclusive_group(required=True)
     quant.add_argument('--formats', metavar='IN[,IN[,IN]],OUT',
                        help='Target formats in graph order. f16 is IEEE binary16. '
