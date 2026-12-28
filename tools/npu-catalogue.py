@@ -5,8 +5,8 @@
 files: identities, tensor descriptors and the native assembly plan computed by
 a host build of the repository decoder and assembler. Only reviewed compiler
 output belongs in the catalogue. Use --samples for a batch of test
-vectors of a single-input, single-output graph. Each file holds the
-samples back to back, without changing the graph's logical dimensions.
+vectors. Supply one file per tensor, each with the same number of
+samples in the same order. The logical tensor dimensions stay fixed.
 
 `application_models` resolves the model lists of applications, JSON objects
 {"npu_models": [catalogue names]}, to catalogue entries in list order with
@@ -94,8 +94,8 @@ def add(args):
     outputs = native.tensors(1, header.output_count)
     if len(args.inputs) != len(inputs) or len(args.references) != len(outputs):
         raise ValueError('one reference file is required per tensor')
-    if args.samples < 1 or (args.samples > 1 and (len(inputs) != 1 or len(outputs) != 1)):
-        raise ValueError('a corpus requires one input and one output')
+    if args.samples < 1:
+        raise ValueError('sample count must be positive')
     tensors = []
     for tensor, path in zip(inputs + outputs, args.inputs + args.references):
         if Path(path).stat().st_size != args.samples * tensor['logical_bytes']:

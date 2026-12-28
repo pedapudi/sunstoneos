@@ -11,7 +11,7 @@ struct npu_graph_record {
     uint64_t index, input_bytes, output_bytes, status;
     uint64_t first_difference; /* byte offset of the first differing output byte (mismatch only); the faulting address (fault) */
     uint64_t observed, expected; /* those two bytes; the MMU status and the canary CRC-32 (fault) */
-    uint64_t ticks;            /* counter ticks from the first ss_npu_run call to its completion */
+    uint64_t ticks;            /* sum of per-sample ticks from first ss_npu_run call to completion */
 };
 struct npu_graph_receipt {
     uint64_t magic, version, bytes, count, completed, matched, sdk_closed, start, stop, reserved[7];

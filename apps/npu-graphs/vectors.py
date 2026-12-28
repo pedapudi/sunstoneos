@@ -81,18 +81,22 @@ def vectors(entry, label, samples=1):
                                  ('reference', files['references'], entry['outputs'])):
         if len(paths) != len(tensors):
             raise ValueError(entry['name'] + ': vector tensor count differs')
-        data = bytearray()
+        planes = []
         for path, tensor in zip(paths, tensors):
             raw = Path(path).read_bytes()
             expected = tensor['reference']
             if (len(raw) != samples * tensor['logical_bytes'] or len(raw) != expected['bytes']
                     or hashlib.sha256(raw).hexdigest() != expected['sha256']):
                 raise ValueError(entry['name'] + ': vector differs from its authenticated catalogue data')
-            data.extend(raw)
-        # The synchronous loop stores all results in main.c's 64 KiB buffer.
-        limit = 65536 if a.corpus and kind == 'reference' else 1024 * 1024
-        if not 0 < len(data) <= limit:
-            raise ValueError(entry['name'] + f': {kind} must occupy 1 to {limit} bytes')
+            planes.append((raw, tensor['logical_bytes']))
+        # Files are per tensor. Each call to ss_npu_run takes one sample
+        # containing all the tensor planes in declaration order.
+        size = sum(width for _, width in planes)
+        if not size or size * samples > 1024 * 1024:
+            raise ValueError(entry['name'] + f': {kind} data must occupy 1 to 1048576 bytes')
+        if a.corpus and kind == 'reference' and size > 65536:
+            raise ValueError(entry['name'] + ': one result exceeds the 64 KiB output buffer')
+        data = b''.join(raw[i*w:(i+1)*w] for i in range(samples) for raw, w in planes)
         arrays.append(f'static const uint8_t {kind}_{label}[{len(data)}]={{' + ','.join(map(str, data)) + '};\n')
     row = f'{{{json.dumps(entry["name"])},input_{label},sizeof(input_{label}),reference_{label},sizeof(reference_{label})}}'
     return ''.join(arrays), row
@@ -124,9 +128,8 @@ if a.runtime_models:
         if model_number == number:
             text += f'static const uint8_t runtime_model_{number}[{len(model)}]={{' + ','.join(map(str, model)) + '};\n'
         samples = entry.get('samples', 1)
-        if type(samples) is not int or samples < 1 or (samples > 1 and (
-                not a.corpus or len(entry['inputs']) != 1 or len(entry['outputs']) != 1)):
-            raise ValueError('a corpus requires the synchronous loop with one input and one output')
+        if type(samples) is not int or samples < 1 or (samples > 1 and not a.corpus):
+            raise ValueError('a corpus requires the synchronous loop and a positive sample count')
         source, row = vectors(entry, f'runtime_{number}', samples)
         text += source
         runtime_rows.append(f'{{{row},runtime_model_{model_number},sizeof(runtime_model_{model_number}),{samples}}}')

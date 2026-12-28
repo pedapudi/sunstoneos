@@ -11,7 +11,7 @@ The application is built with the vectors, its NPU declaration and the model lis
 - the queue image: graph-relu under 31 names (apps/npu-graphs/queue-aliases.py) with the bounds of apps/npu-graphs/npu-queue.json.
   Its receipt must equal the board expectation (apps/npu-graphs/host.py queue_expectation for k = 1 to 128, 1,000 jobs, and
   the link), with no refusal for k up to 64 and refusals for k = 128;
-- the one-run-each image: graph-add and graph-relu with the bounds of apps/npu-graphs/npu.json. Both graphs must match.
+- the synchronous image: batches of graph-add and graph-relu with the bounds of apps/npu-graphs/npu.json. Both graphs must match.
 - the chain rescale converts signed 16-bit codes across fractional positions, including shifts that saturate or round to
   zero. The undefined-behavior sanitizer covers the arithmetic.
 The joined image's three idle gaps each last 20 ms although the model ends every other wait early, as the OS may
@@ -32,7 +32,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = Path.home() / '.cache/sunstoneos'
-CHECK_INPUTS = ('drivers/npu', 'tools/nbg_fixture.py',
+CHECK_INPUTS = ('drivers/npu', 'tools/nbg_fixture.py', 'tools/npu-catalogue.py', 'include/nbg_crc.h',
                 'apps/npu-graphs/main.c', 'apps/npu-graphs/vectors.py', 'apps/npu-graphs/host.py', 'apps/npu-graphs/receipt.h',
                 'apps/npu-graphs/vectors.h', 'apps/npu-graphs/queue-aliases.py', 'apps/npu-graphs/npu-queue.json', 'apps/npu-graphs/npu-joined.json',
                 'apps/npu-graphs/npu.json', 'apps/cpu-npu-concurrency/input.h', 'include/sunstone_app.h', 'include/sunstone_npu_queue.h',
@@ -214,19 +214,21 @@ link = host.decode(raw, queue=True)['queue'][-1]
 assert link['link'] and link['status'] == 'mismatch', link
 print('queue image of graph-add: the link pair mismatches (%d wrong bytes), as expected' % link['wrong_output_bytes'])
 
-# Register ReLU once and compare two distinct inputs in one receipt.
-# The second sample is all zero, so replaying the first job cannot pass.
+# Add has two input planes. A tensor-major concatenation would pair each
+# operand with zero. ReLU exceeds the shared output buffer across the batch.
 plain = a.output / 'plain'
 plain.mkdir(exist_ok=True)
-relu = next(m for m in fixtures['models'] if m['name'] == 'graph-relu')
-relu['samples'] = 2
-for kind, key in [('inputs', 'inputs'), ('outputs', 'references')]:
-    sample = Path(artifacts['graph-relu'][key][0]).read_bytes()
-    data = sample + bytes(len(sample))
-    path = plain / (key + '.bin')
-    path.write_bytes(data)
-    artifacts['graph-relu'][key] = [str(path)]
-    relu[kind][0]['reference'] = dict(bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
+for name, samples in [('graph-add', 2), ('graph-relu', 12)]:
+    entry = next(m for m in fixtures['models'] if m['name'] == name)
+    entry['samples'] = samples
+    for kind, key in [('inputs', 'inputs'), ('outputs', 'references')]:
+        for i, tensor in enumerate(entry[kind]):
+            sample = Path(artifacts[name][key][i]).read_bytes()
+            data = sample + bytes(len(sample) * (samples - 1))
+            path = plain / f'{name}-{key}-{i}.bin'
+            path.write_bytes(data)
+            artifacts[name][key][i] = str(path)
+            tensor['reference'] = dict(bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
 (plain / 'models.json').write_text(json.dumps(fixtures))
 (plain / 'artifacts.json').write_text(json.dumps(artifacts))
 pair = ['graph-add', 'graph-relu']
@@ -236,7 +238,10 @@ entries = {m['name']: m for m in fixtures['models']}
 sizes = [tuple(sum(t['reference']['bytes'] for t in entries[n][f]) for f in ('inputs', 'outputs')) for n in pair]
 result = host.decode(raw, pair, sizes)
 assert result['passed'] and result['matched'] == 2, result
-print('synchronous image: add and two ReLU inputs match')
+# The host service completes every job after one pending call of equal duration.
+add, relu = result['graphs']
+assert relu['us'] == 6 * add['us'] > 0, result
+print('synchronous image: two Add and twelve ReLU inputs match')
 
 # Mutations of main.c, each the defect of the main.c before registration (fa2e0c13 to this series): the queue image opens the
 # ring without registering a graph, and the one-run-each image guards on the graphs the OS image links, which are none.

@@ -779,39 +779,40 @@ void npu_graphs_main(void)
                 ss_progress(); vTaskDelay(1);
             }
             if (registered != 1) { r->status = registered == -2 ? NPU_GRAPH_REFUSED : NPU_GRAPH_FAILED; failed = registered != -2; continue; }
-            if (v->reference_bytes > sizeof(output)) fault(STAGE_CATALOGUE, i, model);
+            if (out_size > sizeof(output)) fault(STAGE_CATALOGUE, i, model);
         } else if (ss_npu_model_find(v->name, &model) != 1 || ss_npu_model_info(model, &info) != 1 ||
             info.input_bytes != v->input_bytes || info.output_bytes != v->reference_bytes ||
             v->reference_bytes > sizeof(output)) fault(STAGE_CATALOGUE, i, model);
-        memset(output, 0xa5, v->reference_bytes);
-        const uint64_t t0 = ss_counter_ticks();
-        /* Keep each input and output stable across a pending call. A
-         * receipt covers all samples and reports the first differing byte. */
+        /* Reuse one output only after completion. The input, output and
+         * deadline stay unchanged while the service owns a pending call. */
         size_t sample = 0;
-        uint64_t started = t0;
+        memset(output, 0xa5, out_size);
+        uint64_t started = ss_counter_ticks();
         for (;;) {
             const int ran = ss_npu_run(model, v->input + sample * in_size, in_size,
-                                       output + sample * out_size, out_size, 1000000);
+                                       output, out_size, 1000000);
             if (ran == 1) {
-                if (++sample < samples) {
-                    started = ss_counter_ticks();
-                    ss_progress();
-                    continue;
-                }
-                r->ticks = ss_counter_ticks() - t0;
-                r->status = NPU_GRAPH_MATCH;
-                for (size_t b = 0; b < v->reference_bytes; ++b)
-                    if (output[b] != v->reference[b]) {
+                r->ticks += ss_counter_ticks() - started;
+                const uint8_t *expected = v->reference + sample * out_size;
+                if (!sample) r->status = NPU_GRAPH_MATCH;
+                for (size_t b = 0; b < out_size; ++b)
+                    if (output[b] != expected[b]) {
                         if (r->status == NPU_GRAPH_MATCH) {
-                            r->status = NPU_GRAPH_MISMATCH; r->first_difference = b;
-                            r->observed = output[b]; r->expected = v->reference[b];
+                            r->status = NPU_GRAPH_MISMATCH; r->first_difference = sample * out_size + b;
+                            r->observed = output[b]; r->expected = expected[b];
                         }
                         ++receipt.differing_bytes[i];
                     }
-                for (size_t b = 0; b + 1 < v->reference_bytes; b += 2) {
-                    const int a = (int16_t)(output[b] | output[b + 1] << 8), e = (int16_t)(v->reference[b] | v->reference[b + 1] << 8);
+                for (size_t b = 0; b + 1 < out_size; b += 2) {
+                    const int a = (int16_t)(output[b] | output[b + 1] << 8), e = (int16_t)(expected[b] | expected[b + 1] << 8);
                     const uint32_t d = (uint32_t)(a > e ? a - e : e - a);
                     if (d > receipt.max_error[i]) receipt.max_error[i] = d;
+                }
+                if (++sample < samples) {
+                    ss_progress();
+                    memset(output, 0xa5, out_size);
+                    started = ss_counter_ticks();
+                    continue;
                 }
                 ++receipt.completed;
                 if (r->status == NPU_GRAPH_MATCH) ++receipt.matched;
@@ -820,7 +821,7 @@ void npu_graphs_main(void)
             if (ran == -3) {
                 /* An NPU MMU exception failed this job; the NPU was reset and the application goes on. */
                 struct ss_npu_fault_info f;
-                r->status = NPU_GRAPH_FAULT; r->ticks = ss_counter_ticks() - t0;
+                r->status = NPU_GRAPH_FAULT; r->ticks += ss_counter_ticks() - started;
                 if (ss_npu_last_fault(&f) == 1) {
                     r->first_difference = f.mmu_address; r->observed = f.mmu_status; r->expected = f.canary_crc;
                     receipt.differing_bytes[i] = f.marks; receipt.max_error[i] = f.window_ms;
