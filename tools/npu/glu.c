@@ -1,5 +1,6 @@
 #include "glu.h"
 #include "activation.h"
+#include "slice.h"
 #include "sp.h"
 #include "transpose.h"
 #include <string.h>
@@ -13,29 +14,6 @@ static int supported(u32 rows, u32 cols, u32 fraction)
     return rows && rows <= 8191 && cols && cols <= 8191 && cols % 16 == 0 &&
            rows * cols % 256 == 0 && 2 * rows * cols <= UINT16_MAX &&
            (fraction == 13 || fraction == 14);
-}
-
-/* The NT engine transposes a column of rows, treating a half row as
- * one element. Advancing by the full input pitch skips the other half.
- * Both slices use the same scratch window above the two SRAM rings. */
-static void slice(u32 *d, u32 rows, u32 pitch, u32 scratch)
-{
-    u32 plane = rows * pitch;
-    memset(d, 0, 48 * sizeof(*d));
-    d[0] = 1u << 31;
-    d[1] = rows << 19 | 1u << 6;
-    d[3] = 1u << 19 | rows << 6 | 8u;
-    d[4] = 1;
-    d[5] = d[9] = pitch;
-    d[8] = plane << 16;
-    d[13] = scratch / 16;
-    d[14] = (scratch + NPU_TRANSPOSE_SCRATCH) / 16;
-    d[16] = (2 * plane) << 16 | 2 * pitch;
-    d[17] = plane;
-    d[18] = plane / 64;
-    d[21] = 0x03ffffff;
-    d[27] = 0x15000;
-    d[31] = 2;
 }
 
 /* The stream processor interleaves B and A. One multiplier scales and
@@ -74,7 +52,7 @@ int npu_glu_lower(u32 rows, u32 cols, u32 fraction, u32 d[144], u32 operations[3
 
     /* Two bytes per value make the half-row pitch equal to cols. */
     const u32 plane = rows * cols, a = 96 * 1024, b = a + plane, end = b + plane;
-    slice(d, rows, cols, end);
+    npu_slice_half(d, rows, cols, end);
     memcpy(d + 48, d, 48 * sizeof(*d));
     *sram = end + NPU_TRANSPOSE_SCRATCH;
 
