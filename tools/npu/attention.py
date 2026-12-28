@@ -149,6 +149,9 @@ def formats(peaks):
     combined = min(combined, content, relative)
     mask = min(mask, combined)
     maximum = min(maximum, diff)
+    # The reciprocal shader tests the exact half-code midpoint against
+    # 2^(15+total). Binary32 represents all half integers below 2^23.
+    total = min(total, 8)
     history = min(history, context + previous_sum)
     result = [q, k, position, v, context, previous_sum, maximum, min(total, previous_sum), output,
               content, relative, combined, mask, diff, weight, min(weighted, weight + v),

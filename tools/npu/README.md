@@ -1,8 +1,8 @@
 # Compile and emulate A733 graphs
 
 The compiler builds an unpatched network binary graph (NBG) in caller memory.
-The host CLI validates it with the same decoder, checksum code and assembler
-as the OS. Registration repeats admission on an OS-owned copy. Only the
+The host CLI validates deployable graphs with the same decoder, checksum
+code and assembler as the OS. Registration repeats admission on an OS-owned copy. Only the
 application may choose to submit a graph. Compiling or inspecting opens no device.
 
 From the repository root, use a little-endian host with Make and a C11 compiler.
@@ -19,7 +19,7 @@ The compiler and emulator need no container. The optional [ONNX importer](import
 uses Python, NumPy and ONNX (tested with ONNX 1.24.0). For example, run
 `python3 tools/npu/import_onnx.py fragment.onnx --formats f16,f16,q12 > sum.nb`.
 Use static float32 tensors in the default domain. Dense layers with constant
-weights and 3×3 convolutions use IR 7, opset 11. The other paths use IR 8,
+weights, 3×3 convolutions and relative shift use IR 7, opset 11. The other paths use IR 8,
 opset 17. See `--help` for accepted format tuples. The compiler rejects
 unknown graphs. The caller supplies input codes in the chosen format.
 
@@ -43,6 +43,7 @@ unknown graphs. The caller supplies input codes in the chosen format.
 | `floor R C`, `exp R C`, `sin R C` | Binary16 | Binary16 |
 | `gather R C N` | Binary16, N constant INT32 row indices on compiler stdin | N rows |
 | `resize W H C`, `pad W H C` | NCHW image, binary16 or Q13 respectively | Double both dimensions or zero-pad one pixel per side |
+| `relative-shift 4 128` | FP32 [4,128,255] | FP32 [4,128,128], host only |
 | `reciprocal R C F` | Signed QF | Saturated Q15 |
 | `linear 8 K N XS YS` | Signed INT16, scale XS | Signed INT16, scale YS |
 | `conv W H IN OUT XS XZ WS WZ YS YZ` | One NCHW image of affine UINT8 codes | UINT8, OUT channels, (H−2) × (W−2) |
@@ -68,6 +69,10 @@ according to input and output order.
 For ONNX Sigmoid, Tanh and Swish use `--formats f16,q15`, `f16,f16` and
 `q13,q13` respectively. Express Swish as x × Sigmoid(x).
 
+The [relative shift](../npu-relative-shift-fixture.py) takes `--formats f32,f32`.
+Only the standalone host accepts this canonical FP32 graph. Pack and device
+admission still exclude FP32 ports.
+
 ### Dense projection
 
 The board application supplies quantized weights and scales to
@@ -90,7 +95,7 @@ compiled tensor scales before encoding new inputs.
 
 ### Convolution
 
-Convolution uses stride one, a valid 3×3 kernel and one tile. W and H range
+The single convolution uses stride one, a valid 3×3 kernel and one tile. W and H range
 from 3 through 16, IN from 1 through 4 and OUT from 1 through 8. Pass each
 scale and zero point in input, weight, output order. Feed `compile conv`
 OIHW bytes followed by one little-endian int32 bias per output in units of
@@ -104,6 +109,12 @@ The importer rounds to nearest even and rejects unrepresentable codes.
 For INT8 use `--affine XS XZ YS YZ`. The importer derives a symmetric
 weight scale per output. For two independent convolutions supply both sets
 of arguments in graph order. The CLI uses `conv-i8`, `dual-i8` and `dual-u8`.
+
+For the [two-stage fixture](../npu-two-stage-fixture.py) use `subsample2`
+with the same two argument sets as `dual-u8`. The padded stride-2 stages
+apply ReLU and feed the first output directly into the second convolution.
+Shapes are 1×8×8 → 2×4×4 → 2×2×2. Both output zero points must be zero
+and the shared tensor must have the same scale on both sides.
 
 ## Compile the Mimus encoder
 

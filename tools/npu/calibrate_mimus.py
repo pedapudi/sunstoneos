@@ -154,7 +154,7 @@ def calibrate(model, windows):
         for name in ('entry', 'attention', 'context', 'temporal', 'feedforward'):
             graph = dict(stage=name, formats=formats[name], steps=steps.get(name, []), dictionaries=[])
             if name == 'attention':
-                graph.update(alias=True, mask=[mask, initial])
+                graph.update(alias=True, mask=[mask, initial], check_midpoint=True)
             graphs.append(graph)
     graphs.append(dict(stage='subsample', formats=[], steps=[], dictionaries=[]))
     return graphs

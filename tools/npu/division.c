@@ -4,7 +4,7 @@
 #include <string.h>
 
 typedef uint32_t u32;
-enum { ADD = 1, MAD = 2, MUL = 3, MOV = 9, F2IRND = 0x2f, LOAD = 0x32,
+enum { ADD = 1, MAD = 2, MUL = 3, MOV = 9, SELECT = 15, SET = 16, FLOOR = 0x25, F2IRND = 0x2f, LOAD = 0x32,
        IMAGE_LOAD = 0x34, IMAGE_STORE = 0x35, CLAMP = 0x36,
        LANES = 0x45, IMADLO = 0x4c, DIV = 0x64 };
 enum { F32 = 0, I32 = 1, I16 = 5, TEMP = 0, UNIFORM = 2, CONTROL = 4, IMMEDIATE = 7 };
@@ -85,7 +85,35 @@ static void divide4(u32 *p, u32 numerator, u32 denominator, u32 result)
     }
 }
 
-static void program(u32 *p)
+/* A733 DIV can put a value just above a rounding midpoint on the
+ * midpoint itself. Given k = floor(approx(N/d)), compare (k+.5)*d
+ * directly with N = 2^(15+fraction). For positive integral d a tie
+ * would require (2k+1)*d = 2N, impossible here. With fraction <= 8
+ * each half-integer below N is representable in binary32. Rounding
+ * down to N from above still fails the strict comparison. The test
+ * tolerates a quotient error less than half a code even across k.
+ * t0.w holds N, t6 is free after the two-component divisions. */
+static u32 *round_mass(u32 *p, u32 k, u32 d)
+{
+    shader_instruction(p, FLOOR, F32, k, 15);
+    shader_source(p, 2, TEMP, k, XYZW);
+    shader_instruction(p + 4, ADD, F32, 6, 15);
+    shader_source(p + 4, 0, TEMP, k, XYZW);
+    shader_source(p + 4, 2, UNIFORM, SCALE, WWWW);
+    shader_instruction(p + 8, MUL, F32, 6, 15);
+    shader_source(p + 8, 0, TEMP, 6, XYZW);
+    shader_source(p + 8, 1, TEMP, d, XYZW);
+    shader_instruction(p + 12, SET, F32, 6, 15);
+    p[12] |= 2u << 6; /* LT */
+    shader_source(p + 12, 0, TEMP, 6, XYZW);
+    shader_source(p + 12, 1, TEMP, 0, WWWW);
+    shader_instruction(p + 16, ADD, F32, k, 15);
+    shader_source(p + 16, 0, TEMP, k, XYZW);
+    shader_source(p + 16, 2, TEMP, 6, XYZW);
+    return p + 20;
+}
+
+static void program(u32 *p, int check_midpoint)
 {
     image(p, NUMERATOR, 1);
     image(p + 20, DENOMINATOR, 2);
@@ -110,19 +138,48 @@ static void program(u32 *p)
         shader_source(p, 0, TEMP, half ? 1 : 4, XYZW);
         shader_source(p, 1, TEMP, 0, WWWW);
     }
-    divide4(p, 3, 5, 4);
-    divide4(p + 24, 1, 2, 3);
-    p += 48;
-    for (u32 r = 1; r <= 2; ++r, p += 4) {
-        shader_instruction(p, MAD, F32, r, 15);
-        shader_source(p, 0, TEMP, 5 - r, XYZW);
+    if (check_midpoint) {
+        /* Zero mass saturates. A half-code floor avoids division by
+         * zero and leaves all positive integer denominators intact. */
+        for (u32 d = 2; d <= 5; d += 3, p += 4) {
+            shader_instruction(p, SELECT, F32, d, 15);
+            p[0] |= 2u << 6;
+            shader_source(p, 0, TEMP, d, XYZW);
+            shader_source(p, 1, UNIFORM, SCALE, WWWW);
+            shader_source(p, 2, TEMP, d, XYZW);
+        }
+    }
+    if (check_midpoint) {
+        shader_instruction(p, MUL, F32, 0, 8);
+        shader_source(p, 0, TEMP, 0, WWWW);
         shader_source(p, 1, UNIFORM, SCALE, ZZZZ);
-        shader_source(p, 2, UNIFORM, SCALE, WWWW);
+        p += 4;
+    }
+    /* Round the low half before the high division reuses t5 (low d).
+     * Leave the high numerator t1 live until both halves are finished. */
+    for (u32 r = 1; r <= 2; ++r) {
+        u32 d = r == 1 ? 5 : 2, q = 5 - r;
+        divide4(p, r == 1 ? 3 : 1, d, q);
+        p += 24;
+        if (check_midpoint) {
+            shader_instruction(p, MUL, F32, q, 15);
+            shader_source(p, 0, TEMP, q, XYZW);
+            shader_source(p, 1, UNIFORM, SCALE, ZZZZ);
+            p = round_mass(p + 4, q, d);
+        }
+    }
+    if (!check_midpoint) {
+        for (u32 r = 1; r <= 2; ++r, p += 4) {
+            shader_instruction(p, MAD, F32, r, 15);
+            shader_source(p, 0, TEMP, 5 - r, XYZW);
+            shader_source(p, 1, UNIFORM, SCALE, ZZZZ);
+            shader_source(p, 2, UNIFORM, SCALE, WWWW);
+        }
     }
     for (u32 r = 1; r <= 2; ++r, p += 4) {
         shader_instruction(p, F2IRND, I32, r, 15);
         p[1] |= 2; /* nearest even */
-        shader_source(p, 0, TEMP, r, XYZW);
+        shader_source(p, 0, TEMP, check_midpoint ? 5 - r : r, XYZW);
     }
     shader_instruction(p, LANES, I16, 1, 0);
     p[0] |= 23u << 27 | 3u << 13 | 1u << 11;
@@ -173,17 +230,20 @@ static int valid(u32 elements, unsigned fraction)
     return elements && elements <= UINT16_MAX && !(elements % 32) && fraction <= 15;
 }
 
-int shader_division(u32 elements, unsigned fraction, u32 code[SHADER_DIVISION_PROGRAM_WORDS],
+int shader_division(u32 elements, unsigned fraction, int check_midpoint, u32 *code,
                     u32 state[SHADER_DIVISION_STATE_BYTES / 4])
 {
     if (!code || !state || !valid(elements, fraction)) return 0;
-    memset(code, 0, SHADER_DIVISION_PROGRAM_WORDS * sizeof *code);
-    program(code);
+    if (check_midpoint && fraction > 8) return 0;
+    u32 words = check_midpoint ? SHADER_MASS_PROGRAM_WORDS : SHADER_DIVISION_PROGRAM_WORDS;
+    u32 bytes = check_midpoint ? SHADER_MASS_CODE_BYTES : SHADER_DIVISION_CODE_BYTES;
+    memset(code, 0, words * sizeof *code);
+    program(code, check_midpoint);
     u32 *p = shader_prologue(state);
     p = tensor(p, NUMERATOR, 1);
     p = tensor(p, DENOMINATOR, elements);
     p = tensor(p, RESULT, elements);
-    const u32 scales[] = {0, (127u + fraction) << 23, (127u + 15) << 23, 0};
+    const u32 scales[] = {0, (127u + fraction) << 23, (127u + 15) << 23, check_midpoint ? 0x3f000000 : 0};
     p = shader_uniform(p, SCALE * 4, scales);
     *p++ = 0x0801d800 + HALF_ZERO * 4;
     *p++ = 0;
@@ -192,7 +252,7 @@ int shader_division(u32 elements, unsigned fraction, u32 code[SHADER_DIVISION_PR
     *p++ = 0x0801d800 + INT_ZERO * 4;
     *p++ = 0;
     p = mapping(p, PACK);
-    shader_dispatch(shader_setup(p), SHADER_DIVISION_CODE_BYTES / 16, 7, 1, elements / 32, 1, 1);
+    shader_dispatch(shader_setup(p), bytes / 16, 7, 1, elements / 32, 1, 1);
     return 1;
 }
 

@@ -176,7 +176,7 @@ static size_t subsample(struct npu_buffer b)
 static size_t compile(struct npu_buffer b, int n, char **a)
 {
     if (n == 1 && !strcmp(a[0], "subsample")) return subsample(b);
-    if (n == 22 && !strcmp(a[0], "attention")) {
+    if (n == 22 && (!strcmp(a[0], "attention") || !strcmp(a[0], "attention-rounded"))) {
         int v[21];
         for (unsigned i = 0; i < 21; ++i) {
             v[i] = fraction(a[1+i]);
@@ -184,7 +184,8 @@ static size_t compile(struct npu_buffer b, int n, char **a)
         }
         const struct npu_attention f = {
             v[0],v[1],v[2],v[3],v[4],v[5],v[6],v[7],v[8],v[9],v[10],
-            v[11],v[12],v[13],v[14],v[15],v[16],v[17],v[18],v[19],v[20]
+            v[11],v[12],v[13],v[14],v[15],v[16],v[17],v[18],v[19],v[20],
+            !strcmp(a[0], "attention-rounded")
         };
         return npu_attention(b, &f);
     }
@@ -413,7 +414,7 @@ int main(int argc, char **argv)
               "npucc compile layernorm ROWS COLS [IN_FL OUT_FL] < beta-gamma\n"
               "npucc compile matmul B R K C A_FL B_FL Y_FL\n"
               "npucc compile subsample < parameters\n"
-              "npucc compile attention <21 fractional positions in attention.h order>\n"
+              "npucc compile attention|attention-rounded <21 fractional positions in attention.h order>\n"
               "npucc compile entry X_FL NORM_FL UP_FL SWISH_FL DOWN_FL RESIDUAL_FL ATTN_FL Q_FL K_FL V_FL < parameters\n"
               "npucc compile context X_FL PROJECT_FL RESIDUAL_FL NORM_FL GATE_FL Y_FL < parameters\n"
               "npucc compile feedforward X_FL NORM_FL UP_FL SWISH_FL DOWN_FL RESIDUAL_FL Y_FL < parameters\n"

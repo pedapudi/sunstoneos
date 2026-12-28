@@ -12,5 +12,8 @@ struct npu_attention {
     int maximum, sum, output;
     int content, relative, combined, mask, diff, weight, weighted;
     int delta, prior_delta, gain, numerator, history;
+    /* The reference shader rounds the approximate hardware quotient.
+     * For fresh graphs, check the midpoint against the original mass. */
+    int check_midpoint;
 };
 #endif

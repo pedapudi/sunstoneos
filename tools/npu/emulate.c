@@ -169,6 +169,9 @@ static int attention(const struct run *r)
     f.gain = attention_shift(d, 37);
     f.numerator = -attention_shift(d, 50);
     f.history = f.numerator - attention_shift(d, 47);
+    struct nbg_span program;
+    if (!nbg_model_table(&r->model, NBG_PPU_INSTR_TABLE, 0, &program)) return 0;
+    f.check_midpoint = program.bytes == SHADER_MASS_CODE_BYTES;
     if (!matches(r, npu_attention(r->canonical, &f))) return 0;
 
     const uint8_t *input[8] = {r->input};

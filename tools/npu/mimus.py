@@ -94,7 +94,12 @@ def extract(pack, layers):
             if not same:
                 raise ValueError(f'attention slots {slot} and {slot + 4} differ')
             mask = list(struct.unpack_from('<2e', layers, 80 + 656*(slot//6)))
-            graphs[-1].update(alias=not length, mask=mask)
+            # One division program. Rebuild its arithmetic from the
+            # profile without carrying over any program words.
+            start, size = struct.unpack('<II', sections_of(graph)[25])
+            if start or size not in (42*16, 55*16):
+                raise ValueError('unknown attention reciprocal program')
+            graphs[-1].update(alias=not length, mask=mask, check_midpoint=size == 55*16)
     if layer_header(pack, graphs) != layers:
         raise ValueError('Mimus layer metadata disagrees with the compiled graph ports')
     return graphs
@@ -112,9 +117,10 @@ def validate(graphs):
         count, channels, books = SCHEMA[stage]
         keys = {'stage', 'formats', 'steps', 'dictionaries'}
         if stage is attention:
-            keys.update(('alias', 'mask'))
+            keys.update(('alias', 'mask', 'check_midpoint'))
         if (type(graph) is not dict or graph.keys() != keys or graph['stage'] != stage.__name__
-                or (stage is attention and type(graph['alias']) is not bool)
+                or (stage is attention and (type(graph['alias']) is not bool
+                                            or type(graph['check_midpoint']) is not bool))
                 or not integers(graph['formats'], count, -126, 126)
                 or type(graph['steps']) is not list or len(graph['steps']) != len(channels)
                 or type(graph['dictionaries']) is not list or len(graph['dictionaries']) not in (0, books)):
@@ -156,7 +162,8 @@ def build(npucc, model, graphs):
     for (slot, stage), graph in zip(stages(), graphs):
         formats = graph['formats']
         data = stage.inputs(model, slot // 6, formats, graph['steps'], graph['dictionaries'])
-        command = [npucc, 'compile', stage.__name__, *map(str, formats)]
+        name = 'attention-rounded' if graph.get('check_midpoint') else stage.__name__
+        command = [npucc, 'compile', name, *map(str, formats)]
         try:
             slots[slot] = subprocess.check_output(command, input=data)
         except subprocess.CalledProcessError as error:

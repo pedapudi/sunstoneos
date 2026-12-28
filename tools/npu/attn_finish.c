@@ -20,7 +20,7 @@ static int valid(const struct npu_attention *f)
         (unsigned)f->context > 15 || (unsigned)f->previous_sum > 15 ||
         (unsigned)f->history > 15 || (unsigned)f->numerator > 15 ||
         (unsigned)f->sum > 15 || (unsigned)f->output > 15) return 0;
-    return f->history <= f->context + f->previous_sum &&
+    return (!f->check_midpoint || f->sum <= 8) && f->history <= f->context + f->previous_sum &&
            f->history >= f->numerator && f->sum <= f->previous_sum;
 }
 
@@ -236,7 +236,15 @@ int attn_finish_run(const struct npu_attention *f, const int16_t weighted[COUNT 
                             weighted[r * (WIDTH + 1) + WIDTH] * unit(f->weighted - f->sum));
         memcpy(total + 2 * r, &denom, 2);
     }
-    if (!shader_division_run(COUNT, f->sum, sum, reciprocal)) return 0;
+    if (f->check_midpoint) {
+        for (u32 r = 0; r < COUNT; ++r) {
+            int16_t d;
+            memcpy(&d, total + 2 * r, 2);
+            int n = 1 << (15 + f->sum);
+            int q = d > 0 ? (n + d / 2) / d : INT16_MAX;
+            reciprocal[r] = q > INT16_MAX ? INT16_MAX : (int16_t)q;
+        }
+    } else if (!shader_division_run(COUNT, f->sum, sum, reciprocal)) return 0;
     /* Each multiply stores an INT16 result before the following add.
      * Keep both quantization boundaries even when the scales cancel. */
     for (u32 r = 0; r < COUNT; ++r) {

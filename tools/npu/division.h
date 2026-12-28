@@ -6,6 +6,8 @@
 enum {
     SHADER_DIVISION_CODE_BYTES = 42 * 16,
     SHADER_DIVISION_PROGRAM_WORDS = 768 / 4,
+    SHADER_MASS_CODE_BYTES = 55 * 16,
+    SHADER_MASS_PROGRAM_WORDS = 1024 / 4,
     SHADER_DIVISION_STATE_BYTES = 824,
     SHADER_DIVISION_PATCH_PROGRAM = 548
 };
@@ -15,9 +17,11 @@ enum {
  * binary32 one respectively. State excludes graph initialization.
  * Four threads process eight values each. Elements must be a multiple
  * of 32 that fits a 16-bit width. Fraction is the input binary point
- * from 0 to 15. Both functions return 1 on success and 0 on error. */
-int shader_division(uint32_t elements, unsigned fraction,
-                    uint32_t program[SHADER_DIVISION_PROGRAM_WORDS],
+ * from 0 to 15. Use SHADER_DIVISION_PROGRAM_WORDS, or SHADER_MASS_PROGRAM_WORDS
+ * with check_midpoint for nonnegative attention mass with 0..8 fractional
+ * bits. Both functions return 1 on success and 0 on error. */
+int shader_division(uint32_t elements, unsigned fraction, int check_midpoint,
+                    uint32_t *code,
                     uint32_t state[SHADER_DIVISION_STATE_BYTES / 4]);
 
 /* Supply disjoint packed INT16 tensors of elements codes.

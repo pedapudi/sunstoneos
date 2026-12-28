@@ -703,7 +703,7 @@ size_t npu_reciprocal(struct npu_buffer out, u32 rows, u32 cols, unsigned fracti
     const uint16_t one = 0x3c00;
     u32 *state = shader_graph(&g, out, "TensorDiv", 1, SHADER_DIVISION_STATE_BYTES,
                               SHADER_DIVISION_CODE_BYTES, SHADER_DIVISION_PATCH_PROGRAM, &one, sizeof one, 1);
-    if (!state || !shader_division(rows * cols, fraction, g.coeff, state)) return 0;
+    if (!state || !shader_division(rows * cols, fraction, 0, g.coeff, state)) return 0;
     g.constant_range[1] = 4;
     g.constants[0] = 0x3f800000;
     matrix(g.input, cols, rows, fraction, "input/output[0]");
@@ -1141,8 +1141,8 @@ size_t npu_attention(struct npu_buffer out, const struct npu_attention *f)
     memcpy(g.coeff_range, tables, sizeof tables);
     g.constants[0] = 0x3f800000;
     g.constant_range[1] = 4;
-    g.shader_range[1] = SHADER_DIVISION_CODE_BYTES;
-    u32 *state = states(&g, SHADER_DIVISION_PROGRAM_WORDS * 4);
+    g.shader_range[1] = f->check_midpoint ? SHADER_MASS_CODE_BYTES : SHADER_DIVISION_CODE_BYTES;
+    u32 *state = states(&g, (f->check_midpoint ? SHADER_MASS_PROGRAM_WORDS : SHADER_DIVISION_PROGRAM_WORDS) * 4);
     if (!state) return 0;
     *g.sram = SRAM_BASE + (4 * 64 * (190 + 191 + 128) * 2);
     const u32 init[] = {1,20,8,UINT32_MAX};
@@ -1187,7 +1187,7 @@ size_t npu_attention(struct npu_buffer out, const struct npu_attention *f)
     g.ranges[2*DIV+2] = g.ranges[2*DIV] + g.ranges[2*DIV+1];
     g.ranges[2*DIV+3] = SHADER_DIVISION_STATE_BYTES;
     if (g.ranges[2*DIV+2] + SHADER_DIVISION_STATE_BYTES != g.ranges[2*DIV+4] ||
-        !shader_division(256, f->sum, g.coeff, state + g.ranges[2*DIV+2]/4)) return 0;
+        !shader_division(256, f->sum, f->check_midpoint, g.coeff, state + g.ranges[2*DIV+2]/4)) return 0;
     return seal(&g);
 }
 
