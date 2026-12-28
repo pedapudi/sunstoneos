@@ -188,7 +188,7 @@ static size_t seal(struct graph *g)
     return b[4];
 }
 
-enum dispatch { STANDARD, BATCH, DEEP, SOFTMAX };
+enum dispatch { STANDARD, BATCH, DEEP, SOFTMAX, TEMPORAL };
 
 static size_t finish(struct graph *g, u32 bytes, enum dispatch mode, const u32 *prefix, u32 program_step)
 {
@@ -205,6 +205,7 @@ static size_t finish(struct graph *g, u32 bytes, enum dispatch mode, const u32 *
         /* In a batch the final command drains the preceding launches. */
         int more = i + 1 < g->steps && (mode == BATCH || mode == DEEP);
         u32 flags = bytes ? 0x0493e040 : 0x04b3f040;
+        if (mode == TEMPORAL) flags = i + 1 < g->steps ? 0x04b3e040 : 0x04b3f040;
         if (mode == DEEP) flags = more ? 0x04b3f040 : 0x04b3e040;
         const u32 execute[] = {0x08010e4c,flags,0x08010e5a,0x00451440,0x08010428,more,0x08010429,0};
         u32 size = more ? 24 : 32;
@@ -707,4 +708,82 @@ size_t npu_resize(struct npu_buffer out, u32 width, u32 height, u32 channels)
     tensor(g.input, width, height, channels, 1, 0, 0x3f800000, 0, "input/output[0]");
     tensor(g.output, width * 2, height * 2, channels, 1, 0, 0x3f800000, 0, "uid_1_out_0");
     return seal(&g);
+}
+
+/* Separable temporal convolution. Four loads share the low ring, followed
+ * by a diagonal 31-tap convolution + SiLU, a pair of layout changes, a 1x1
+ * projection, a final transpose and a mixed-precision residual add. Each
+ * consumer releases its input ring for the next result. */
+size_t npu_temporal(struct npu_buffer out, const struct npu_temporal *t)
+{
+    enum { C = NPU_DW_CHANNELS, N = NPU_LINEAR_DFP_ROWS, H = N + NPU_DW_TAPS - 1,
+           PLANE = 2 * C * N, WINDOW = (2 * C * H + 255) & ~255,
+           SCRATCH = 36 * 1024, LOADS = 4, STEPS = LOADS + 6 };
+    if (!t || t->depth.output_fl > 30 || t->point_fl > 30 ||
+        npu_transpose_tiles(H, C, SCRATCH) != LOADS) return 0;
+    struct graph g = {0};
+    struct layout layout = {2,1,7,7,STEPS,49,40 + STEPS * 32 + 104,2,0,0};
+    if (!begin(&g, out, "f_NCHW", layout)) return 0;
+    u32 *d = g.descriptor, *dw = d + LOADS * 48, *pw = dw + 3 * 48;
+    u32 first, second;
+    if (!npu_depthwise_lower(&t->depth, dw, (uint8_t *)g.coeff, g.capacity, &first) ||
+        first > g.capacity || (first & 63)) return 0;
+    struct npu_linear linear = {N,C,C,1.0f / (1u << t->depth.output_fl),1.0f / (1u << t->point_fl),
+                                t->weights,t->bias,t->scales};
+    const u32 low = SRAM_BASE, end = low + PLANE;
+    if (!npu_linear_dfp_lower(&linear, pw, (uint8_t *)g.coeff + first, g.capacity - first, &second, end))
+        return 0;
+    /* The same gap holds each convolution's kernel cache at different times.
+     * The load scratch area is free before the high ring becomes live. */
+    u32 high = pw[12] > dw[12] ? pw[12] : dw[12];
+    u32 limit = high + PLANE;
+    if (limit > 512 * 1024 || dw[11] < low + WINDOW) return 0;
+    *g.sram = limit > low + WINDOW + SCRATCH ? limit : low + WINDOW + SCRATCH;
+    g.coeff_range[1] = g.coeff_range[2] = first;
+    g.coeff_range[3] = second;
+    u32 prefix[26];
+    if (!npu_transpose_sram(dw + 48, C, N) || !npu_transpose_sram(dw + 96, N, C) ||
+        !npu_transpose_sram(pw + 48, C, N) ||
+        !sp_residual_descriptor(N, C, t->point_fl, t->output_fl, high, pw + 96, prefix)) return 0;
+    matrix(g.input, C, H, t->depth.input_fl, "input/output[0]");
+    matrix(g.input + 28, C, N, -1, "input/output[1]");
+    tensor(g.output, C, N, 0, 5, 1, (u32)t->output_fl, 0, "uid_1_out_0");
+
+    /* Preserve the exported source-layer identities even when one operation
+     * is split into four launches or has no corresponding input node. */
+    const u32 last = UINT32_MAX;
+    layer(&g, 0, "TensorTranspose", 8, 1, 9);
+    layer(&g, 1, "ConvolutionReluPoolingLayer2", 18, 1, 5);
+    layer(&g, 2, "TensorTranspose", 11, 1, 15);
+    layer(&g, 3, "TensorTranspose", 14, 1, last);
+    layer(&g, 4, "ConvolutionReluPoolingLayer2", 16, 1, last);
+    layer(&g, 5, "TensorTranspose", 15, 1, 2);
+    layer(&g, 6, "TensorAdd_SP", 13, 1, 1);
+    memcpy(g.patch, (u32[7]){1,20,8,last}, 28);
+    u32 patch = 1;
+    for (u32 i = 0; i < LOADS; ++i) {
+        u32 row;
+        if (!npu_transpose_load_tile(d + i * 48, H, C, low, SCRATCH, i, &row)) return 0;
+        operation(&g, i, 0, 8, patch, 4, 0);
+        const u32 load[][7] = {{0,20,0,0,0,1},{1,24,1,0,row * 2 * C},
+                               {1,28,8,last,low + row * 2},{1,76,8,last,low + WINDOW,1}};
+        memcpy(g.patch + patch * 7, load, sizeof load);
+        patch += 4;
+    }
+    for (u32 i = 0; i < 5; i++) {
+        u32 src = i % 2 ? high : low, dst = i % 2 ? low : high;
+        u32 kind = i == 0 ? 7 : i == 3 ? 2 : 8;
+        u32 count = kind == 8 ? 5 : 6;
+        operation(&g, LOADS + i, i + 1, kind, patch, count, i + 1);
+        const u32 transfer[][7] = {
+            {0,20,0,0,0,1},{1,24,8,last,src},{1,84,8,last,src + (i ? PLANE : WINDOW),1},
+            {1,28,8,last,dst},{1,76,8,last,dst + PLANE,1},{1,20,5,i == 3,0,1}
+        };
+        memcpy(g.patch + patch * 7, transfer, count * sizeof *transfer);
+        patch += count;
+    }
+    operation(&g, STEPS - 1, 6, 6, patch, 5, 6);
+    const u32 add[][7] = {{0,124,0,0,0,1},{1,136,8,last,high},{1,140,8,last,limit,1},{1,24,1,1},{1,28,2}};
+    memcpy(g.patch + patch * 7, add, sizeof add);
+    return finish(&g, first + second, TEMPORAL, prefix, STEPS - 1);
 }

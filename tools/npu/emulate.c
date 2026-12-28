@@ -1,6 +1,7 @@
 #include "encoding.h"
 #include "transpose.h"
 #include "sp.h"
+#include "silu.h"
 #include "activation.h"
 #include "deep.h"
 #include "glu.h"
@@ -141,6 +142,48 @@ static uint16_t code(const uint8_t *p)
     return value;
 }
 
+/* Rebuild the two kernel streams before trusting any descriptor, scratch
+ * span, or tensor shape. The two middle transposes cancel in the emulator. */
+static int temporal(const struct run *r)
+{
+    enum { C = NPU_DW_CHANNELS, N = NPU_LINEAR_DFP_ROWS };
+    struct npu_temporal t = {.depth.input_fl = r->x[0].fixed_position};
+    struct nbg_span desc, dw, pw;
+    uint32_t d[48];
+    int point;
+    if (!nbg_model_section(&r->model, NBG_NN, &desc) || desc.bytes != 10 * sizeof d ||
+        !nbg_model_table(&r->model, NBG_COEFF_TABLE, 0, &dw) || dw.bytes < 4 * SILU_WORDS ||
+        !nbg_model_table(&r->model, NBG_COEFF_TABLE, 1, &pw)) return 0;
+    memcpy(d, desc.data + 9 * sizeof d, sizeof d);
+    if (!sp_residual_fractions(d, &point, &t.output_fl) || point < 0 || point > 30) return 0;
+    t.point_fl = point;
+    struct npu_workspace *w = r->work;
+    if (!npu_depthwise_decode(dw.data, dw.bytes, &t.depth, w->temporal.kernel, w->temporal.offsets) ||
+        t.depth.output_fl > 30) return 0;
+    struct npu_linear l = {.rows=N,.inputs=C,.outputs=C,
+                           .input_scale=1.0f / (1u << t.depth.output_fl),
+                           .output_scale=1.0f / (1u << point)};
+    memcpy(d, desc.data + 7 * sizeof d, sizeof d);
+    if (!npu_linear_decode(d, pw.data, pw.bytes, &l, w->temporal.point, w->temporal.offsets + C,
+                           w->temporal.steps)) return 0;
+    t.weights = l.weights;
+    t.bias = l.bias;
+    t.scales = l.weight_scale;
+    if (!matches(r, npu_temporal(r->canonical, &t))) return 0;
+    const uint32_t *nn = words(r, NBG_NN);
+    const uint32_t *table = words(r, NBG_COEFF) + dw.bytes / 4 - SILU_WORDS;
+    int16_t *low = w->temporal.low, *high = w->temporal.high;
+    if (!npu_transpose_run(nn, r->input, low) || !npu_depthwise_run(&t.depth, table, low, high) ||
+        !npu_linear_run(&l, high, low) || !npu_transpose_run(nn + 8 * 48, low, high)) return 0;
+    const uint8_t *residual = r->input + r->x[0].logical_bytes;
+    for (unsigned i = 0; i < N * C; ++i) {
+        int16_t result;
+        if (!sp_residual_evaluate(point, t.output_fl, high[i], code(residual + 2 * i), &result)) return 0;
+        memcpy(r->output + 2 * i, &result, 2);
+    }
+    return 1;
+}
+
 static int elementwise(const struct run *r, unsigned op)
 {
     const struct nbg_model *m = &r->model;
@@ -211,6 +254,7 @@ int npu_emulate(struct npu_workspace *work, const void *graph, size_t bytes, con
     if (r.x[0].dimensions == 3) return matmul(&r);
     if (r.x[0].dimensions != 2) return 0;
     if (op.kind == 8) {
+        if (h->input_count == 2) return temporal(&r);
         if (r.x[0].quantization == 2) return projection(&r);
         return matches(&r, npu_glu(r.canonical, rows, cols, fraction)) &&
                npu_glu_evaluate(rows, cols, fraction, input, output);

@@ -61,8 +61,36 @@ static size_t convolution(struct npu_buffer b, char **a, int branches, int i8)
     return branches == 1 ? npu_convolution(b, c) : npu_dual(b, c);
 }
 
+static size_t temporal(struct npu_buffer b, char **a)
+{
+    enum { C = NPU_DW_CHANNELS };
+    static int16_t kernel[NPU_DW_WEIGHTS];
+    static int8_t weights[C * C];
+    int32_t offsets[2 * C];
+    float scales[C];
+    int negative = a[6][0] == '-';
+    unsigned magnitude = number(a[6] + negative);
+    if (magnitude > 126) return 0;
+    struct npu_temporal t = {
+        .depth = {.weights=kernel,.bias=offsets,.input_fl=number(a[1]),.weight_fl=number(a[2]),
+                  .pre_fl=number(a[3]),.output_fl=number(a[4])},
+        .weights=weights,.bias=offsets+C,.scales=scales,.point_fl=number(a[5]),
+        .output_fl=negative ? -(int)magnitude : (int)magnitude
+    };
+    struct npu_depthwise_dict *dict = &t.depth.dict;
+    if (fread(dict->runs, sizeof dict->runs, 1, stdin) != 1 ||
+        fread(dict->lengths, sizeof dict->lengths, 1, stdin) != 1 ||
+        fread(kernel, sizeof kernel, 1, stdin) != 1 ||
+        fread(offsets, sizeof *offsets, C, stdin) != C ||
+        fread(weights, sizeof weights, 1, stdin) != 1 ||
+        fread(offsets + C, sizeof *offsets, C, stdin) != C ||
+        !exact(stdin, scales, sizeof scales)) return 0;
+    return npu_temporal(b, &t);
+}
+
 static size_t compile(struct npu_buffer b, int n, char **a)
 {
+    if (n == 7 && !strcmp(a[0], "temporal")) return temporal(b, a);
     if (n == 8 && !strcmp(a[0], "matmul"))
         return npu_matmul(b, number(a[1]), number(a[2]), number(a[3]), number(a[4]),
                           number(a[5]), number(a[6]), number(a[7]));
@@ -255,6 +283,7 @@ int main(int argc, char **argv)
               "npucc compile resize|pad W H CHANNELS\n"
               "npucc compile layernorm ROWS COLS [IN_FL OUT_FL] < beta-gamma\n"
               "npucc compile matmul B R K C A_FL B_FL Y_FL\n"
+              "npucc compile temporal X_FL W_FL PRE_FL SILU_FL PW_FL Y_FL < parameters\n"
               "npucc compile linear ROWS K N XS YS < weights-bias-scales\n"
               "npucc compile sigmoid|tanh|swish|add|sub|mul|mul-add|mul-add-rhs|add-mul-rhs ROWS COLS\n"
               "npucc compile conv W H IN OUT XS XZ WS WZ YS YZ < weights-and-bias\n"

@@ -3,6 +3,7 @@
 #include "conv.h"
 #include "shader.h"
 #include "linear.h"
+#include "depthwise.h"
 #include <stddef.h>
 
 enum npu_op { NPU_RELU, NPU_ADD, NPU_SUB, NPU_MUL, NPU_CONV,
@@ -46,13 +47,38 @@ size_t npu_gather(struct npu_buffer, uint32_t rows, uint32_t cols, uint32_t coun
 size_t npu_resize(struct npu_buffer, uint32_t width, uint32_t height, uint32_t channels);
 size_t npu_pad(struct npu_buffer, uint32_t width, uint32_t height, uint32_t channels);
 
+/* One temporal window [158,176] and a binary16 residual [128,176].
+ * The projection consumes the quantized SiLU result. Pointwise weights
+ * are [176,176] INT8 with one bias and one scale per output channel. */
+struct npu_temporal {
+    struct npu_depthwise depth;
+    const int8_t *weights;
+    const int32_t *bias;
+    const float *scales;
+    unsigned point_fl;
+    int output_fl;
+};
+size_t npu_temporal(struct npu_buffer, const struct npu_temporal *);
+
 /* Emulator scratch is separate from compilation. Keep it off task stacks. */
 struct npu_workspace {
     uint32_t canonical[NPU_PROJECTION_BYTES / 4];
-    int8_t weights[NPU_LINEAR_WEIGHTS];
-    int32_t bias[NPU_LINEAR_FEATURES];
-    float scales[NPU_LINEAR_FEATURES];
-    int16_t input[NPU_LINEAR_FEATURES * NPU_LINEAR_ROWS], output[NPU_LINEAR_FEATURES * NPU_LINEAR_ROWS];
+    union {
+        struct {
+            int8_t weights[NPU_LINEAR_WEIGHTS];
+            int32_t bias[NPU_LINEAR_FEATURES];
+            float scales[NPU_LINEAR_FEATURES];
+            int16_t input[NPU_LINEAR_FEATURES * NPU_LINEAR_ROWS], output[NPU_LINEAR_FEATURES * NPU_LINEAR_ROWS];
+        };
+        struct {
+            int16_t kernel[NPU_DW_WEIGHTS];
+            int8_t point[NPU_DW_CHANNELS * NPU_DW_CHANNELS];
+            int32_t offsets[2 * NPU_DW_CHANNELS];
+            float steps[NPU_DW_CHANNELS];
+            int16_t low[NPU_DW_CHANNELS * (NPU_LINEAR_DFP_ROWS + NPU_DW_TAPS - 1)];
+            int16_t high[NPU_DW_CHANNELS * NPU_LINEAR_DFP_ROWS];
+        } temporal;
+    };
 };
 
 /* Matrix inputs are concatenated in operand order. The emulator reads

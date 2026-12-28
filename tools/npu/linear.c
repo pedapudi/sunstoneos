@@ -136,7 +136,7 @@ static unsigned aligned_bytes(unsigned bytes)
 }
 
 static int lower(const struct npu_linear *l, uint32_t d[48], uint8_t *coeff,
-                 uint32_t capacity, uint32_t *bytes, uint32_t cache_end)
+                 uint32_t capacity, uint32_t *bytes, uint32_t cache_start)
 {
     if (!valid(l) || !d || !coeff || !bytes) return 0;
     unsigned scale = 0;
@@ -193,16 +193,16 @@ static int lower(const struct npu_linear *l, uint32_t d[48], uint8_t *coeff,
     d[8] = (stride << 16) | (1u << 12) | 4u;
     /* Allow up to three extra lines for a four-line burst. The
      * eight-row graph shares the cache with the transposes. In a
-     * larger graph, allocate down from the caller's free SRAM limit. */
+     * larger graph, place the cache just above the caller's low ring. */
     unsigned cache = (*bytes + 3 * LINE + 255u) & ~255u;
     if (l->rows == ROWS) {
         unsigned scratch = npu_transpose_scratch(outputs, ROWS);
         d[11] = 96 * 1024 + inputs * stride;
         d[12] = d[11] + (cache < scratch ? scratch : cache);
     } else {
-        if (cache_end < 96 * 1024 + cache) return 0;
-        d[11] = cache_end - cache;
-        d[12] = cache_end;
+        if (cache_start < 96 * 1024 || cache_start > 512 * 1024 - cache) return 0;
+        d[11] = cache_start;
+        d[12] = cache_start + cache;
     }
     d[15] = (scale & (3u << 28)) | (((scale >> 1) & 63) << 22) | (3u << 20);
     d[16] = (stride << 16) | stride;
@@ -227,11 +227,11 @@ int npu_linear_lower(const struct npu_linear *l, uint32_t d[48],
 }
 
 int npu_linear_dfp_lower(const struct npu_linear *l, uint32_t d[48],
-                         uint8_t *coeff, uint32_t capacity, uint32_t *bytes, uint32_t cache_end)
+                         uint8_t *coeff, uint32_t capacity, uint32_t *bytes, uint32_t cache_start)
 {
-    if (!l || l->rows != NPU_LINEAR_DFP_ROWS || cache_end % 256 || cache_end > 512 * 1024)
+    if (!l || l->rows != NPU_LINEAR_DFP_ROWS || cache_start % 256 || cache_start > 512 * 1024)
         return 0;
-    return lower(l, d, coeff, capacity, bytes, cache_end);
+    return lower(l, d, coeff, capacity, bytes, cache_start);
 }
 
 /* Inverting the rounded multiplier gives a channel scale within one
