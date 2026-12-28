@@ -53,8 +53,9 @@ def activate(qu, qv, k, v, table):
     cols = rows - 1 - np.arange(rows)[:, None] + np.arange(keys)
     content = relative = combined = diff = delta = prior_delta = 0.
     context = maximum = total = weighted = numerator = 0.
-    pad_high = pad_low = pad_delta = low = 0.
-    row_min = math.inf
+    low = 0.
+    pad_high = -math.inf
+    pad_low = pad_delta = row_min = math.inf
     m, mass, num = -math.inf, 0., 0.
     for j in range(0, frames, keys):
         key = k[:, j:j + keys]
@@ -102,23 +103,35 @@ def activate(qu, qv, k, v, table):
         context = max(context, peak(out))
         numerator = max(numerator, peak(num))
 
-    # Mimus mask policy leaves 25 log units below the weakest winning
-    # score (exp(-25) < 1e-10), plus 25% for unseen speech. Apply it to
-    # the padded extrema only. Padded keys never enter the float context.
-    mask = -max(20, 8 * math.ceil(1.25 * (max(pad_high, 0.) - row_min + 25) / 8))
-    initial = min(-20, 4 * math.floor(1.25 * (low - 25) / 4))
-    masked = combined
-    if frames % keys:
-        masked = max(masked, abs(pad_low + mask), abs(pad_high + mask))
-        delta = max(delta, -pad_delta - mask)
-    diff = max(diff, first_high - initial)
-    prior_delta = max(prior_delta, first_high - initial)
     # State outputs become the next inputs, even if this window contains
     # only one key tile. V's last column is one for the running sum.
     peaks = np.array([max(peak(qu), peak(qv)), peak(k), peak(table), max(1., peak(v)),
                       context, total, maximum, total, context, content, relative, combined,
-                      masked, diff, 1., weighted, delta, prior_delta, 1., numerator, numerator])
-    return out, (peaks, mask, initial)
+                      combined, diff, 1., weighted, delta, prior_delta, 1., numerator, numerator])
+    return out, (peaks, row_min, low, first_high, pad_high, pad_low, pad_delta)
+
+
+def aggregate(windows):
+    """Derive one layer's peaks and runtime mask constants across independent windows."""
+    if not windows:
+        raise ValueError('expected at least one attention window')
+    samples, row_min, low, first_high, pad_high, pad_low, pad_delta = zip(*windows)
+    peaks = np.max(samples, axis=0)
+    # Mimus leaves 25 log units below the weakest winning score
+    # (exp(-25) < 1e-10), plus 25% for unseen speech. The largest padded
+    # score and weakest winner can come from different windows.
+    high = max(pad_high)
+    mask = -max(20, 8 * math.ceil(1.25 * (max(high, 0.) - min(row_min) + 25) / 8))
+    initial = min(-20, 4 * math.floor(1.25 * (min(low) - 25) / 4))
+    # Apply those offsets only to padded keys and first-tile differences.
+    masked, diff, delta, prior_delta = 12, 13, 16, 17  # attention.h order
+    if high != -math.inf:
+        peaks[masked] = max(peaks[masked], abs(min(pad_low) + mask), abs(high + mask))
+        peaks[delta] = max(peaks[delta], -min(pad_delta) - mask)
+    first = max(first_high) - initial
+    peaks[diff] = max(peaks[diff], first)
+    peaks[prior_delta] = max(peaks[prior_delta], first)
+    return peaks, mask, initial
 
 
 def formats(peaks):
