@@ -1,6 +1,7 @@
 #ifndef SUNSTONE_NPUCC_H
 #define SUNSTONE_NPUCC_H
 #include "conv.h"
+#include "attention.h"
 #include "shader.h"
 #include "linear.h"
 #include "depthwise.h"
@@ -59,6 +60,8 @@ struct npu_temporal {
     int output_fl;
 };
 size_t npu_temporal(struct npu_buffer, const struct npu_temporal *);
+
+size_t npu_attention(struct npu_buffer, const struct npu_attention *);
 
 /* Attention heads [4,128,44], half residual [128,176]. Publish the
  * projected sum and the normalized, gated convolution input. */
@@ -122,6 +125,9 @@ struct npu_workspace {
             float scales[704 + 176 + 352 + 180 + 176], affine[4 * 176];
             int16_t low[128 * 176], high[128 * 704];
         } ffn;
+        struct {
+            int16_t score[256 * 128], relative[256 * 190], scratch[256 * 191];
+        } attention;
     };
 };
 
