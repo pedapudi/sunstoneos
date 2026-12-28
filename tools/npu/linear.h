@@ -3,11 +3,15 @@
 
 #include <stdint.h>
 
-enum { NPU_LINEAR_ROWS = 8, NPU_LINEAR_FEATURES = 176, NPU_LINEAR_COEFF_MAX = 49472 };
+enum {
+    NPU_LINEAR_ROWS = 8, NPU_LINEAR_FEATURES = 704,
+    NPU_LINEAR_WEIGHTS = 176 * NPU_LINEAR_FEATURES, NPU_LINEAR_COEFF_MAX = 201664
+};
 
 /* Signed INT16 activations and signed INT8 weights [outputs, inputs].
  * Each output has one weight scale and one bias in accumulator units.
- * One tile covers 8 rows of a 176 by 176 projection. */
+ * Each tile covers eight rows. Supported input by output widths are
+ * 176 by 176, 352 or 704 and 704 by 176. */
 struct npu_linear {
     uint32_t rows, inputs, outputs;
     float input_scale, output_scale;
@@ -20,9 +24,10 @@ struct npu_linear {
 int npu_linear_lower(const struct npu_linear *, uint32_t descriptor[48],
                      uint8_t *coeff, uint32_t capacity, uint32_t *bytes, uint32_t *sram);
 
-/* Supply dimensions in linear and scratch arrays sized as above. On success,
- * linear borrows the scratch arrays. The scales become 1, 1 and the decoded
- * multipliers. Re-encode with the original tensor metadata to check the graph. */
+/* Supply dimensions and tensor scales in linear, inputs * outputs weights,
+ * and outputs elements each for the bias and weight scale arrays. On success,
+ * linear borrows the scratch arrays. Multiple channel scales can give the
+ * same multiplier. Re-encode and compare before using the result. */
 int npu_linear_decode(const uint32_t descriptor[48], const uint8_t *coeff, uint32_t bytes,
                       struct npu_linear *linear, int8_t *weights, int32_t *bias, float *weight_scale);
 
