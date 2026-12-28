@@ -24,7 +24,7 @@ from current_tcb import scan
 ROOT = Path(__file__).resolve().parents[1]
 HEADER = ROOT / 'include/sunstone_current_tcb.h'
 # The model build graph omits includes from the generated FreeRTOS sources.
-CHECK_INPUTS = ['kernel/scheduler/freertos.c', 'checks/scheduler-partitioned-qemu-config/FreeRTOSConfig.h',
+CHECK_INPUTS = ['tools/gate_images.py', 'kernel/scheduler/freertos.c', 'checks/scheduler-partitioned-qemu-config/FreeRTOSConfig.h',
                 'platform/a733-smp-cached/FreeRTOSConfig.h', 'platform/a733-smp-cached/freertos_tasks_c_additions.h']
 GATE_RUNS = [['--clang', '/usr/lib/llvm-21/bin/clang', '--linker', '{cache}/host/usr/lib/llvm-21/bin/ld.lld',
               '--build', '{build:latency-cause-model}', '--build', '{build:scheduler-control-models}',

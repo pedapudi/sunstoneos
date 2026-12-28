@@ -24,7 +24,7 @@ def current_inputs():
     spec.loader.exec_module(indexer)
     expected = {
         'integration-gate.py': ('tools/check_output.py',),
-        'current-tcb-lines.py': ('include/sunstone_current_tcb.h',),
+        'current-tcb-lines.py': ('include/sunstone_current_tcb.h', 'tools/gate_images.py'),
         'owner-static-memory.py': ('drivers/usb/host', 'apps/os/usb-can.c'),
         'ssh.py': ('apps/os/console.c', 'apps/os/volume.h', 'network/ssh/ssh_transport.c',
                    'drivers/storage/fat32_rw.c', 'checks/harness.py'),
