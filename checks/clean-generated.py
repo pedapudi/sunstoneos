@@ -36,7 +36,7 @@ sys.path.insert(0, str(ROOT / 'tools'))
 import gate_slots
 
 TOOL = ROOT / 'tools/clean-generated.py'
-CHECK_INPUTS = ['tools/clean-generated.py', 'tools/gate_slots.py', 'tools/gate-slots.json']
+CHECK_INPUTS = ['tools/clean-generated.py', 'tools/gate_images.py', 'tools/gate_slots.py', 'tools/gate-slots.json']
 GATE_RUNS = [['--output', '{output}']]
 OLD = time.time() - 30 * 86400
 
@@ -50,8 +50,8 @@ def make(path, old=True, size=1000):
     return path
 
 
-def run(home, *arguments):
-    done = subprocess.run([sys.executable, '-B', str(TOOL), *arguments], env=dict(os.environ, HOME=str(home)),
+def run(home, *arguments, **env):
+    done = subprocess.run([sys.executable, '-B', str(TOOL), *arguments], env=dict(os.environ, HOME=str(home), **env),
                           capture_output=True, text=True)
     return done.returncode, done.stdout + done.stderr
 
@@ -188,6 +188,7 @@ def main():
         code, text = run(home, 'stale-builds', '7', '--apply')
         assert code == 0 and not retired.exists() and busy.exists(), text
     passed.append('retired slots become disposable only when idle, including through explicit paths')
+
     assert all((build / n).exists() for n in ('cited', 'queued', 'sunxi-a733', 'a733-ddr', 'qemu-virt')), text
     assert marker.exists() and 'external Git worktree' in text, text
     assert (build / '_from+md').exists() and (build / '_from+jsonl').exists(), text
@@ -198,6 +199,46 @@ def main():
     assert (build / 'gate-failed/summary.txt').is_file(), text
     passed.append('stale-builds keeps reusable builds and both passing and failing records')
     passed.append('builds that evidence or a queue database names, and the pinned builds, are refused')
+    # Use a private main so a recipe change can pass its own pre-merge gate.
+    repo = home / 'gate'
+    (repo / 'tools').mkdir(parents=True)
+    recipes = 'tools/gate_images.py'
+    (repo / recipes).write_bytes((ROOT / recipes).read_bytes())
+    for command in (['init', '-q', '-b', 'main'], ['add', recipes],
+                    ['-c', 'user.name=test', '-c', 'user.email=test@localhost', 'commit', '-qm', 'recipes']):
+        subprocess.run(['git', '-C', repo, *command], check=True)
+
+    def retire(*args):
+        return run(home, 'retired-images', *args, GIT_DIR=str(repo / '.git'))
+
+    def image(recipe, slot, key='a' * 16):
+        path = make(build / f'gate-img-{recipe}-{slot}')
+        (path / '.gate-tree-key').write_text(key)
+        (path / 'CMakeCache.txt').write_text(
+            f'CMAKE_CACHEFILE_DIR:INTERNAL={path}\nCMAKE_HOME_DIRECTORY:INTERNAL={store}/gate-trees/{slot}/checks/model\n')
+        for item in [path, *path.iterdir()]:
+            os.utime(item, (OLD, OLD))
+        return path
+
+    import gate_images
+    current = image(next(iter(gate_images.IMAGES)), 'slot0')
+    obsolete = image('removed', 'slot0')
+    full = image('removed', 'full', '1' * 40 + ' ' + 'b' * 64)
+    unknown = image('bad-key', 'slot0', 'not a gate image')
+    history = image('history', 'slot0')
+    (history / '20261221T000000.000000Z-abcdefgh').mkdir()
+    cited = image('cited', 'slot0')
+    (store / 'evidence/run1/image.json').write_text(json.dumps({'image': str(cited / 'test.elf')}))
+    code, text = retire()
+    assert code == 0 and 'Would delete 2 items' in text and obsolete.exists() and full.exists(), text
+    with (store / 'gate-full.lock').open('a+') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        code, text = retire('--apply', '--recent')
+        assert code == 0 and not obsolete.exists() and full.exists(), text
+    code, text = retire('--apply', '--recent')
+    assert code == 0 and not full.exists() and all(p.exists() for p in (current, unknown, history, cited)), text
+    passed.append('retire whole idle image builds only after their recipes disappear, preserving run evidence')
+
     # Use a miniature repository so that pruning a historical log from the real
     # documentation doesn't invalidate the fixture.
     import importlib.util

@@ -9,11 +9,12 @@ It keeps every directory that a committed file or a kept evidence directory
 names. The tool protects sources, host toolchains, checkpoints, inputs,
 queue databases and tokens. Runners verify files by hash, so it also keeps
 build directories that evidence records or board queue entries name.
-Configured and full-suite builds stay reusable. A retired slot must be idle.
+Only retired-images may reclaim a build in a configured slot. The slot must be idle.
 
   clean-generated.py trash                     # discard trash except linked worktrees
   clean-generated.py build NAME [NAME...]      # named build directories
   clean-generated.py stale-builds DAYS         # unreferenced builds untouched for DAYS
+  clean-generated.py retired-images           # builds of recipes removed from the gate
   clean-generated.py path PATH [PATH...]       # files or directories under an allowed root
   clean-generated.py slim-gates                # passing steps and shared QEMU builds of successful gates
   clean-generated.py evidence DAYS             # uncited evidence directories untouched for DAYS (cited_evidence)
@@ -21,7 +22,7 @@ Configured and full-suite builds stay reusable. A retired slot must be idle.
   clean-generated.py worktrees NAME codex/NAME # select flat and nested checkouts by name or full path
 Worktree cleanup protects checkouts changed within the last 6 hours. After a
 worker hands off, --recent can retire explicitly named, otherwise eligible trees.
-For build, stale-builds, path, trash and evidence, the estimated footprint counts
+For build, stale-builds, retired-images, path, trash and evidence, the estimated footprint counts
 allocated file blocks once across targets. Hard links outside the targets can
 keep those blocks allocated after deletion.
 By default the tool reports what it would delete. Add --apply to delete."""
@@ -658,7 +659,7 @@ def slim_gate(gate, references, apply, pointers):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("mode", choices=("trash", "build", "stale-builds", "path", "slim-gates", "evidence", "worktrees"))
+    parser.add_argument("mode", choices=("trash", "build", "stale-builds", "retired-images", "path", "slim-gates", "evidence", "worktrees"))
     parser.add_argument("items", nargs="*")
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--recent", action="store_true", help="allow paths changed within the last 6 hours")
@@ -671,6 +672,8 @@ def main():
             parser.error('--recent requires explicit worktree names')
         clean_worktrees(names=args.items, apply=args.apply, report=args.report)
         return
+    if args.mode == "retired-images" and args.items:
+        parser.error("retired-images takes no paths")
     if args.report:
         parser.error('--report is only supported for worktrees')
     # Only resolved build paths need the evidence and queue scan. Share it
@@ -703,16 +706,47 @@ def main():
         clean_paths(args, references, locks)
 
 
+def retired_images(references, available):
+    """Only the gate writes a successful image key in its own CMake build directory."""
+    import gate_images
+    # A stale checkout must not declare a newer recipe obsolete.
+    recipes = 'tools/gate_images.py'
+    main = land.git(ROOT, 'show', f'{land.BRANCH}:{recipes}', check=False)
+    if main.returncode or main.stdout != (ROOT / recipes).read_text():
+        raise SystemExit(f'Use a checkout with {recipes} matching local {land.BRANCH}')
+    for path in sorted(BUILD.glob('gate-img-*')):
+        match = re.fullmatch(r'gate-img-([a-zA-Z0-9_.+-]+)-(slot(0|[1-9][0-9]*)|full)', path.name)
+        if not match or match[1] in gate_images.IMAGES or path.is_symlink() or not path.is_dir():
+            continue
+        # Scan references before taking the first slot lock. Old checkouts can still build retired images.
+        if path.name in references() or not available(int(match[3]) if match[3] else None):
+            continue
+        key, config = path / '.gate-tree-key', path / 'CMakeCache.txt'
+        if any(p.is_symlink() or not p.is_file() for p in (key, config)):
+            continue
+        if not re.fullmatch(r'[0-9a-f]{16}|[0-9a-f]{40} [0-9a-f]{64}', key.read_text(errors='replace')):
+            continue
+        entries = config.read_text(errors='replace').splitlines()
+        home = CACHE / 'gate-trees' / match[2]
+        sources = [Path(line.split('=', 1)[1]) for line in entries if line.startswith('CMAKE_HOME_DIRECTORY:INTERNAL=')]
+        if (f'CMAKE_CACHEFILE_DIR:INTERNAL={path}' not in entries or len(sources) != 1
+                or '..' in sources[0].parts or not sources[0].is_relative_to(home)):
+            continue
+        # A repeated gate label can put a run, including an interrupted one, inside a build.
+        if any((path / name).exists() for name in ('summary.txt', 'gate-record.json', 'commands.txt')) or any(
+                path.glob('????????T??????.??????Z-*')):
+            continue
+        yield path
+
+
 def clean_paths(args, references, locks):
     import gate_slots
     slots = gate_slots.SlotQueue(CACHE)
 
     @functools.cache
     def available(index):
-        # Older checkouts can still use a retired slot. Keep its lock through deletion.
-        if index < slots.slots:
-            return False
-        path = slots.slot_path(index)
+        # Hold the lock through deletion, including when a previous checkout still uses the slot.
+        path = slots.slot_path(index) if index is not None else CACHE / 'gate-full.lock'
         try:
             flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
             fd = os.open(path, flags | (os.O_CREAT if args.apply else 0), 0o600)
@@ -726,7 +760,9 @@ def clean_paths(args, references, locks):
             return False
         return True
 
-    if args.mode == "trash":
+    if args.mode == "retired-images":
+        paths = retired_images(references, available)
+    elif args.mode == "trash":
         paths = TRASH.iterdir() if TRASH.exists() else ()
     elif args.mode == "build":
         paths = (BUILD / name for name in args.items)
@@ -741,10 +777,10 @@ def clean_paths(args, references, locks):
         path = target.absolute()
         if not path.exists() and not path.is_symlink():
             continue
-        if path != BUILD and path.is_relative_to(BUILD):
+        if args.mode != "retired-images" and path != BUILD and path.is_relative_to(BUILD):
             item = BUILD / path.relative_to(BUILD).parts[0]
             slot = re.fullmatch(r"gate-.+-(?:slot([0-9]+)|full)", item.name)
-            if slot and (slot[1] is None or not available(int(slot[1]))):
+            if slot and (slot[1] is None or int(slot[1]) < slots.slots or not available(int(slot[1]))):
                 if args.mode != "stale-builds":
                     print(f"Refused: {item} belongs to a configured or busy gate slot")
                 continue

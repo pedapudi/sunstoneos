@@ -45,10 +45,11 @@ data before freezing the image. Rewriting it later changes its identity.
    input identities, the observed failure and the check that verified the fix.
    Verify any archive before removing duplicates. Preserve the originals
    if the failure remains unexplained or the archive cannot reproduce it.
-4. **Retire unused builds.** The cleaner can retire disabled slots today.
-   It protects configured slots and the independent full suite. Check
-   commands and timings before retiring an obsolete configuration under
-   its gate lock. Cache hits can leave every file timestamp unchanged.
+4. **Retire unused builds.** After removing an image recipe, run the
+   [cleaner](../validation.md#temporary-files-and-retained-evidence) in
+   `retired-images` mode. It can remove that recipe's complete builds
+   without disabling a slot. Use `stale-builds` for disabled slots.
+   Cache hits can leave every file timestamp unchanged.
 
 ### References and deletion
 

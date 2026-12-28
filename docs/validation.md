@@ -110,6 +110,9 @@ reads the gate summary and receipt. It never needs a copy of the build tree.
   known references and linked Git checkouts. An older checkout may still
   use a retired slot. The cleaner takes its gate lock before deleting any
   of its builds. Even an explicit path with `--recent` respects slot ownership.
+  After removing an image recipe, preview `tools/clean-generated.py retired-images`
+  from an up-to-date checkout. It checks the recipe list against local `main`
+  and can retire whole image builds in idle slots, including the full suite.
   Check [what must survive](reviews/development-flow.md#what-survives-a-run)
   before adding `--apply`. Review external consumers such as Mimus separately.
   Record unique measurements in the [evidence record](evidence.md) and keep
