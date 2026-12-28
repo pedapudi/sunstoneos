@@ -6,6 +6,7 @@
  },
  "models": {
   "conv8": {
+   "corpus_sha256": "f2c969808d8312a0880171ab7717a53693f2efb793d2715378d84ae000ec0654",
    "nbg": "inputs/npu-board/session-fixtures/fixture_0_model_0.bin",
    "inputs": [
     "inputs/npu-board/session-fixtures/fixture_0_input_0.bin"
@@ -35,6 +36,7 @@
    }
   },
   "dual-u8": {
+   "corpus_sha256": "219a1d52872adcedd5ea343808e204d2a57b721c665e8ec2a2f796486b365ae4",
    "nbg": "inputs/npu-board/session-fixtures/fixture_1_model_0.bin",
    "inputs": [
     "inputs/npu-board/session-fixtures/fixture_1_input_0.bin",
@@ -65,6 +67,7 @@
    }
   },
   "dual-i8": {
+   "corpus_sha256": "36fe949191d00dc502fb6cf6d57fca28bde12067012ab13a1f4a193c376464d6",
    "nbg": "inputs/npu-board/session-fixtures/fixture_2_model_0.bin",
    "inputs": [
     "inputs/npu-board/session-fixtures/fixture_2_input_0.bin",
@@ -105,6 +108,7 @@
    "reference": null
   },
   "linear-i16-per-row": {
+   "corpus_sha256": "c9428ca79c3291603a6532797616ad4a2f73d39957959e3cb7596da3f2256d6b",
    "nbg": "inputs/npu-board/session-fixtures/fixture_4_model_0.bin",
    "inputs": [
     "inputs/npu-board/session-fixtures/fixture_4_input_0.bin"

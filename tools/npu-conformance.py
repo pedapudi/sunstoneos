@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Compare NPU outputs from the SDK simulator with independent references.
 
+  replay       Run the source emulator against the pinned SDK corpus digests
+               without a compiler container or stored output tensors.
   run OUT      On the host: verify every pinned identity, stage the inputs in
                OUT/work, run one container from the pinned compiler image and
                write a report. An existing OUT keeps its earlier results in place.
@@ -357,6 +359,36 @@ def pinned(path, digest, what):
     if sha256(data) != digest:
         raise ValueError('%s changed: %s' % (what, path))
     return data
+
+
+def replay(args):
+    """Hash the same input and output bytes the application consumes, in job order."""
+    refs = load(REFERENCES)['models']
+    models = {m['name']: m for m in load(CATALOGUE)['models']}
+    for name, entry in refs.items():
+        if not entry['reference']:
+            continue
+        model = models[name]
+        if len(entry['inputs']) != len(model['inputs']):
+            raise ValueError(name + ': expected one file per input')
+        path = CACHE / entry['nbg']
+        pinned(path, model['model']['sha256'], name + ' NBG')
+        base = [pinned(CACHE / file, tensor['reference']['sha256'], name + ' input')
+                for file, tensor in zip(entry['inputs'], model['inputs'])]
+        jobs = plan_jobs(model, base, True, entry.get('repeat', 'seeded'))
+        size = sum(t['logical_bytes'] for t in model['outputs'])
+        digest = hashlib.sha256()
+        for job in jobs:
+            data = b''.join(job['vector'])
+            result = subprocess.run([args.compiler, 'emulate', path], input=data, stdout=subprocess.PIPE)
+            if result.returncode or len(result.stdout) != size:
+                raise ValueError('%s: emulation failed on %s' % (name, job['label']))
+            digest.update(data)
+            digest.update(result.stdout)
+        if digest.hexdigest() != entry['corpus_sha256']:
+            raise ValueError('%s: corpus differs from the SDK simulator' % name)
+        print('%s: %d jobs, %d output bytes matched' % (name, len(jobs), size * len(jobs)))
+    return 0
 
 
 def stage(work, root=ROOT, cache=CACHE):
@@ -728,7 +760,7 @@ def worker(args):
         physical_access=False, models=models,
         layers=dict(simulator_against_reference=sorted(compared), uncovered=sorted(every - compared),
                     unknown=sorted(n for n, m in models.items() if not m['inventory']['layers'])),
-        board='pending: no board capture exists',
+        board='offline comparison only',
         counters=dict(
             simulator_jobs=sum(len(j) for j in jobs.values()),
             base_vectors=sum(j['kind'] == 'base' for js in jobs.values() for j in js),
@@ -749,11 +781,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest='command')
     sub.required = True
+    replay_parser = sub.add_parser('replay')
+    replay_parser.add_argument('--compiler', type=Path, default=CACHE / 'build/npu-toolkit/npucc')
     r = sub.add_parser('run')
     r.add_argument('output', type=Path, help='new output directory')
     w = sub.add_parser('worker')
     w.add_argument('work', type=Path)
     args = parser.parse_args()
+    if args.command == 'replay':
+        return replay(args)
     return run(args) if args.command == 'run' else worker(args)
 
 

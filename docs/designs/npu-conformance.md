@@ -1,6 +1,6 @@
 # Design rationale for NPU output conformance
 
-**Status.** Host simulator conformance against independent references is implemented and host-tested. Board capture comparison against stored simulator outputs remains open.
+**Status.** The host emulator and the physical NPU match the SDK outputs for the 79 jobs with source-backed graphs. The [board comparison](../npu-conformance.md#physical-comparison-and-remaining-work) records aggregate results.
 
 The operational specification, command syntax, model inventory, vector plan and failure rules live in [npu-conformance.md](../npu-conformance.md). This document records the architectural constraints and trade-offs behind [tools/npu-conformance.py](../../tools/npu-conformance.py). Evidence records are in [npu-conformance.jsonl](../evidence/npu-conformance.jsonl).
 
@@ -51,5 +51,5 @@ On hardware, `a733_npu_memory_publish` cleans and invalidates output buffers bef
 
 ## Open work
 
-1. **Board capture producer and comparator.** Implement a board application that runs the canonical job order, writes `capture.json` and `output<i>.bin` files, and verifies interrupt completion and byte equality against stored simulator outputs (`npu-conformance-board-comparison`).
+1. **Interrupt attribution.** The graph application compares every output on the board. Its receipt does not count interrupts for each job (`npu-conformance-board-comparison`).
 2. **Reference coverage for `ConcatLayer` and `TensorCopy`.** Add a pinned-compiler catalogue model that uses both layers alongside an independent reference.

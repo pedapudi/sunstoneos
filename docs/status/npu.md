@@ -50,12 +50,25 @@ plus a 64 KiB comparison buffer and a 64 KiB task stack. The compiler calls
 took 1,019.384 ms in total, with a maximum of 87.502 ms. The timer excluded
 file reads and comparison. [A separate run](mimus.md) executed these graphs.
 
+[Run 1798500311975092226-49f39abb](../evidence/npu.jsonl) used the same
+application, tensors and reference pack with the [shared CRC](../../include/nbg_crc.h).
+All bytes matched again. Compiler time was 723.220 ms with a 60.878 ms
+maximum, 29.1% less total time in this pair. The result concerns compilation
+only. On [79 inference jobs](../npu-conformance.md#physical-comparison-and-remaining-work)
+the NPU and source emulator both matched the pinned SDK.
+
 **Emulation on the board.** In [run 1798499744478386434-87b820b4](../evidence/npu.jsonl)
 a separate application on CPU6 called `npu_emulate` for 97 SDK input/output
 pairs, including 16 aliases. All 7,303,168 output bytes matched. Calls took
 4,859.879 ms in total, excluding reads and comparisons. The application
 reused 7,316,216 bytes including graph, workspace and comparison buffers.
 It submitted no work to the NPU.
+
+**Cooperative cancellation.** In [run 1798500544314276988-12498621](../evidence/npu.jsonl)
+the application stopped compilation after a kernel write and emulation after
+one frame. Both calls returned zero. Retrying in the same buffers matched
+all 1,363,088 graph bytes and 45,056 output bytes. The application released
+its memory and returned. This checks CPU work before submission.
 
 **Whole encoder on the host.** With the deployed calibration, recompiling
 from the Mimus weights reproduced both layouts of the graph pack (16,490,496

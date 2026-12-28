@@ -1,8 +1,27 @@
 # NPU output conformance with the SDK simulator
 
-The host conformance harness is **implemented and passing**. For each catalogued model in [npu-conformance-references.json](../tools/npu-conformance-references.json), [npu-conformance.py](../tools/npu-conformance.py) runs a deterministic sequence of input vectors through the pinned SDK simulator of the A733 neural processing unit (NPU, Vivante revision 9.2 engine pinned in [npu-compiler.md](npu-compiler.md)) and compares every output byte with an independent reference. All four models built by the pinned compiler match their references bit for bit on every vector. Comparing board output against the stored simulator output remains **pending** because no board capture producer writes the capture format yet.
+The SunstoneOS emulator and the physical A733 NPU each matched all 79
+simulator jobs for four source-backed graphs. These include 20 base cases
+with independent arithmetic checks, 55 single-line changes and four repeats.
+ShuffleNetV2 adds five simulator-only jobs to the host suite.
 
-The harness verifies every pinned input file on the host, then starts one isolated Docker container from the compiler image with no network and no device access. Inside the container it compiles and runs [npu-conformance-runner.c](../tools/npu-conformance-runner.c). [The conformance design](designs/npu-conformance.md) explains the vector selection, isolation choices, and resource budgets. The harness never contacts USB devices or the board.
+## Replay without Docker
+
+With the [board fixtures](../tools/npu-conformance-references.json) installed,
+build the source compiler and run the offline comparison.
+
+```sh
+make -C tools/npu
+python3 tools/npu-conformance.py replay
+```
+
+For each model, `corpus_sha256` pins the SDK inputs and outputs in job order.
+Concatenate all input tensors followed by all output tensors for each job,
+in declaration order, with no padding. The replay checks graph and input
+hashes, generates the same vectors and hashes the emulator's results.
+The [pinned SDK](npu-compiler.md) produced the reference bytes independently.
+
+The full SDK run verifies every pinned input file on the host, then starts one isolated Docker container from the compiler image with no network and no device access. Inside the container it compiles and runs [npu-conformance-runner.c](../tools/npu-conformance-runner.c). [The conformance design](designs/npu-conformance.md) explains the vector selection, isolation choices, and resource budgets. The harness never contacts USB devices or the board.
 
 ## Running the harness
 
@@ -132,13 +151,25 @@ Per-step time limits bound every phase.
 
 The offline host unit test [checks/npu-conformance.py](../checks/npu-conformance.py) runs without Docker or the cache and verifies the 84-job plan, 55 input-line vectors, seeded-byte generation, line-coverage detection, the int32-bias rule (half-to-even rounding and clamping), failure verdicts, runner bindings and lane scheduling, timeouts, and pinned-file tamper refusal.
 
-## Planned board capture contract and remaining work
+## Physical comparison and remaining work
 
-A board capture session will write one directory containing `capture.json` and output files named `output<i>.bin` to match the simulator outputs. `capture.json` will record the image SHA-256, source hashes for the NPU runtime, service, and driver, and the cache maintenance form (whole buffer or written range), plus one row per job with model name, network binary graph (NBG) SHA-256, input SHA-256, output SHA-256 and byte length, job order, completion mode, interrupt count, and session fault state.
+On 3-1, [run 1798500859117426371-704969b1](evidence/npu.jsonl) compiled
+`conv8`, `dual-u8`, `dual-i8` and `linear-i16-per-row` inside the
+[graph application](../apps/npu-graphs/main.c). It checked each binary
+before registration. The physical NPU matched 648, 1,040, 1,040 and
+140,800 output bytes respectively. The service closed and the board returned.
 
-Board conformance will hold when every board output matches the stored simulator output in the board job order, every job completes via the interrupt path with one NPU interrupt, and no session retains a fault. Because `a733_npu_memory_publish` and `a733_npu_memory_finish` both invalidate the output buffer, a job pair detects the loss of both invalidations or a wrong memory attribute, while per-operation cache coverage comes from [checks/npu-memory.c](../checks/npu-memory.c).
+To reproduce the job order, supply one file per input and output tensor to
+`npu-catalogue.py add --samples N`, with jobs concatenated in each file.
+Use a private catalogue via `SUNSTONE_NPU_MODEL_DB`. Enable
+`SUNSTONE_NPU_GRAPHS_COMPILE` and use the synchronous loop. The application
+compares each result before reusing its 64 KiB buffer. Its receipt gives
+aggregate times and the first differing byte across all samples per graph.
 
-Remaining gaps are tracked in the [conformance evidence record](evidence/npu-conformance.jsonl).
-
-- **Board capture producer and reader.** No board application currently writes `capture.json` and output binaries in the board job order, and the capture comparator awaits that producer.
-- **Operator reference gaps.** Adding a pinned-compiler catalogue graph containing `ConcatLayer` and `TensorCopy` with a reference would close the remaining simulator layer gap.
+This run found no stale data with the tested cache maintenance. It cannot
+distinguish the two output invalidations or certify one interrupt per job.
+[Cache checks](../checks/npu-memory.c) cover the individual operations.
+Per-job interrupt tracing and raw capture remain separate from this
+numerical comparison. ShuffleNetV2 lacks matching source and calibration.
+The four graphs leave `ConcatLayer` and `TensorCopy` without independent
+operator references in this suite.
