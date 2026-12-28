@@ -1,0 +1,24 @@
+#ifndef SUNSTONE_NPU_SOFTMAX_H
+#define SUNSTONE_NPU_SOFTMAX_H
+
+#include <stdint.h>
+
+enum {
+    SOFTMAX_STEPS = 5,
+    SOFTMAX_PROGRAM_BYTES = 408,
+    SOFTMAX_TABLE_BYTES = 4160, /* 1,027 words rounded up to 64 bytes. */
+    SOFTMAX_COEFF_BYTES = 2 * SOFTMAX_TABLE_BYTES
+};
+
+/* Last-axis Softmax on 16 rows of 32 or 64 finite binary16 values.
+ * Supply five 48-word descriptors and space for both padded tables. */
+int softmax_lower(uint32_t rows, uint32_t cols, uint32_t *descriptor,
+                  uint32_t *coeff, uint32_t *sram);
+
+/* Write one SP prefix before the execute packets. Return its byte count. */
+uint32_t softmax_program(uint32_t *state, uint32_t step);
+
+/* Evaluate a single row with the canonical tables. Both rows may be unaligned. */
+int softmax_evaluate(const uint32_t *coeff, uint32_t cols, const void *input, void *output);
+
+#endif
