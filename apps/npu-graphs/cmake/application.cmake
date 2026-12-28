@@ -38,17 +38,9 @@ if(SUNSTONE_NPU_GRAPHS_COMPILE)
   if(SUNSTONE_NPU_GRAPHS_QUEUE)
     message(FATAL_ERROR "On-board compilation uses the synchronous loop")
   endif()
-  set(cc_dir "${SUNSTONE_SOURCE_ROOT}/tools/npu")
-  target_sources(npu-graphs PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../compile.c"
-    "${cc_dir}/npucc.c" "${cc_dir}/conv.c" "${cc_dir}/subsample2.c" "${cc_dir}/sp.c"
-    "${cc_dir}/activation.c" "${cc_dir}/linear.c" "${cc_dir}/transpose.c"
-    "${cc_dir}/matmul.c" "${cc_dir}/deep.c" "${cc_dir}/glu.c" "${cc_dir}/slice.c" "${cc_dir}/heads.c"
-    "${cc_dir}/subsample_layout.c"
-    "${cc_dir}/attn_dot.c" "${cc_dir}/attn_reduce.c" "${cc_dir}/attn_rescale.c" "${cc_dir}/attn_finish.c"
-    "${cc_dir}/softmax.c" "${cc_dir}/layernorm.c" "${cc_dir}/shader.c"
-    "${cc_dir}/gather.c" "${cc_dir}/relative.c" "${cc_dir}/resize.c" "${cc_dir}/division.c" "${cc_dir}/pad.c"
-    "${cc_dir}/depthwise.c" "${cc_dir}/silu.c")
-  target_include_directories(npu-graphs PRIVATE "${cc_dir}")
+  target_sources(npu-graphs PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../compile.c")
+  include("${SUNSTONE_SOURCE_ROOT}/tools/npu/application.cmake")
+  sunstone_npu_compiler(npu-graphs)
   target_compile_definitions(npu-graphs PRIVATE NPU_GRAPHS_COMPILE=1)
 endif()
 set(SUNSTONE_NPU_GRAPHS_QUEUE_DEFS "" CACHE STRING "Definitions for the queue study: QUEUE_JOBS=n, QUEUE_KMAX=n, NPU_GRAPHS_QUEUE_NO_LINK=1")

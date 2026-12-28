@@ -189,6 +189,17 @@ Use one build directory per active compiler configuration. Pass `BUILD=...`
 for another architecture, checkout or set of flags. Keep the warm default
 directory for subsequent edits.
 
+To use the library in a SunstoneOS application, add these lines after
+`add_sunstone_application(my-app ...)` in its CMake file.
+
+```cmake
+include("${SUNSTONE_SOURCE_ROOT}/tools/npu/application.cmake")
+sunstone_npu_compiler(my-app EMULATOR)
+```
+
+Omit `EMULATOR` for compilation alone. Both paths run in the application
+and need no NPU service until the application submits a graph.
+
 Call `npu_encoder_block` to compile the same quantized encoder inputs as the
 CLI without stdio. Supply the operation name, fractional positions in CLI
 order and one word-aligned parameter span from `stage.inputs` in

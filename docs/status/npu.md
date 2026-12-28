@@ -19,7 +19,11 @@ In `1798491221515787897-84aaa63f` all six shader binaries matched. Exp,
 Floor, Gather, Resize and Pad agreed on every output. At Sin element 628
 (input −0.1591796875) the NPU gave `0xb113` and both simulators gave
 `0xb112`. Silicon gives the closer value to sin(x) for this input.
-The emulator models the SDK result. Changing the paired Sin instruction
+The emulator models the SDK result. After scaling the input by the stored
+binary32 reciprocal of π, truncating the sine to binary32 lands at magnitude
+2597/16384, halfway between these half codes. Ties round to `0xb112`.
+The difference is 2⁻¹³ here. The two factors produced by the hardware Sin
+instruction remain unobserved. Changing the paired Sin instruction
 to mode 2 matched the simulator but failed on 2,037 of 2,048 bytes on 3-1
 (`1798497594210822864-ed547b96`). We withdrew that mode. In the same
 run the two-stage convolution and ten other graphs matched. The application
@@ -45,6 +49,13 @@ The application reused 1,805,892 input bytes and 2,389,084 output bytes,
 plus a 64 KiB comparison buffer and a 64 KiB task stack. The compiler calls
 took 1,019.384 ms in total, with a maximum of 87.502 ms. The timer excluded
 file reads and comparison. [A separate run](mimus.md) executed these graphs.
+
+**Emulation on the board.** In [run 1798499744478386434-87b820b4](../evidence/npu.jsonl)
+a separate application on CPU6 called `npu_emulate` for 97 SDK input/output
+pairs, including 16 aliases. All 7,303,168 output bytes matched. Calls took
+4,859.879 ms in total, excluding reads and comparisons. The application
+reused 7,316,216 bytes including graph, workspace and comparison buffers.
+It submitted no work to the NPU.
 
 **Whole encoder on the host.** With the deployed calibration, recompiling
 from the Mimus weights reproduced both layouts of the graph pack (16,490,496
