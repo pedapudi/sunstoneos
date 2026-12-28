@@ -7,7 +7,7 @@ work. See [follow-ups](#development-follow-ups) for open tests and blockers.
 The [subsystem index](#subsystem-status) links to current limits and evidence.
 
 [Issue 38](https://github.com/pedapudi/sunstoneos/issues/38) records the published v0.1 source.
-The [native NPU compiler](status/npu.md) passed five individual operations on 3-1.
+The [native NPU compiler](status/npu.md) passed five individual operations and three two-stage graphs on 3-1.
 [Issue 12](https://github.com/pedapudi/sunstoneos/issues/12) covers full-model parity.
 
 The [v0.1 developer checklist](v0.1.md) is complete. On 3-1 the
