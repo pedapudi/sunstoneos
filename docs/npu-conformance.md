@@ -1,7 +1,7 @@
 # NPU output conformance with the SDK simulator
 
-The physical A733 NPU matched all 84 SDK simulator jobs. The SunstoneOS
-compiler and emulator cover 79 jobs across four graphs with source.
+The physical A733 NPU and source emulator each matched all 84 SDK simulator
+jobs. The SunstoneOS compiler rebuilt the four graphs used for 79 of them.
 These include 20 base cases with independent arithmetic checks, 55 single-line
 changes and four repeats. The other five used a published ShuffleNetV2 binary.
 
@@ -118,7 +118,9 @@ The pinned SDK inspector `nbinfo` 2.0.0.b7fb7b62 extracts the layer table of all
 | `linear-i16-per-row` | ConvolutionReluPoolingLayer2, TensorTranspose | Init, NN, NT |
 | ShuffleNetV2 | ConcatLayer, ConvolutionReluPoolingLayer2, TensorCopy, TensorTranspose | Init, NN |
 
-Simulator-versus-reference checks cover `ConvolutionReluPoolingLayer2` and `TensorTranspose` across UINT8, INT8, and INT16 tensors. `ConcatLayer` and `TensorCopy` appear only in ShuffleNetV2 and currently have no reference model.
+Independent arithmetic checks cover `ConvolutionReluPoolingLayer2` and
+`TensorTranspose` across UINT8, INT8 and INT16 tensors. A separate binary16
+test below covers `TensorCopy`. Only ShuffleNetV2 uses `ConcatLayer`.
 
 ## Execution cost and failure handling
 
@@ -173,10 +175,30 @@ its repeat. The service closed and the board returned. For this image use
 one slot, one graph, one in-flight job, 966,656 graph bytes and 1,097,728
 tensor bytes. These are the page-rounded graph and largest tensor region.
 
+[Run 1798502292575627910-c584cc8c](evidence/npu.jsonl) ran the
+[source emulator](../tools/npu/legacy.c) on CPU6 inside a SunstoneOS
+application. Maximum and reference matched both the NPU and the simulator.
+Both calls together took 4.149 s. The application reused 6,786,908 bytes
+including the graph and input/output buffers. The emulator also matched
+four additional host cases. All four saturated. Only the maximum input
+in this experiment gives evidence away from the clamp limits.
+
 The runs found no stale data with the tested cache maintenance. They cannot
 distinguish the two output invalidations or certify one interrupt per job.
 [Cache checks](../checks/npu-memory.c) cover the individual operations.
 Per-job interrupt tracing and raw capture remain separate from this
 numerical comparison. ShuffleNetV2 lacks matching source and calibration.
-The four graphs leave `ConcatLayer` and `TensorCopy` without independent
-operator references in this suite.
+
+## Channel concatenation
+
+For [run 1798501770396677518-63ed5f57](evidence/npu.jsonl), the pinned
+compiler lowered ONNX Concat along axis 1 to two `TensorCopy` operations.
+The inputs have shape [1, 2, 8, 16] and [1, 3, 8, 16]. For flat index i
+in each input, use 1 + i/512 on the left and −(1 + i/512) on the right.
+These values have exact binary16 representations. The expected output
+contains all left channels followed by all right channels.
+
+The application reproduced all 2,076 graph bytes. The emulator, simulator
+and NPU matched all 1,280 output bytes. The second transfer starts at
+offset 512 in the output. This separate test does not exercise the
+older `ConcatLayer` encoding.

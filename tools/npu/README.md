@@ -227,13 +227,23 @@ can read a deadline or a synchronized flag. This affects CPU work only.
 The service still owns any graph already submitted to the NPU.
 
 The functional emulator checks a canonical encoding before it evaluates
-the operation. It decodes convolution weights, biases and the stored
+a source-built graph. It decodes convolution weights, biases and the stored
 multiplier. It cannot recover the individual weight scale. It models
 output codes, not device timing, arbitrary instruction streams or memory
 faults. `inspect` can admit a wider range of existing graphs than the
 emulator executes. For a whole graph pack, run `"$cc" inspect models.region`.
 This checks the OS index and admits each stored graph, counting aliases
 separately from payloads. Admission cannot establish numerical accuracy.
+
+The [legacy interpreter](legacy.c) also executes the published UINT8
+ShuffleNetV2 graph. It verifies the [catalogue](../npu-fixtures.json)
+SHA-256 because some older command flags are still unknown. It reads the
+actual coefficients and descriptors, checks the order of reads and writes
+in the memory pool and circular SRAM, then evaluates the graph using the
+same workspace. It polls for cancellation between operations and output
+channels. Other legacy binaries are rejected. For the container-free
+[84-job comparison](../../docs/npu-conformance.md), run
+`python3 tools/npu-conformance.py replay` from the repository root.
 
 Enable `SUNSTONE_NPU_GRAPHS_COMPILE` in the [graph application](../../apps/npu-graphs/cmake/application.cmake)
 with [basic operations](../../apps/npu-graphs/models-compile.json),

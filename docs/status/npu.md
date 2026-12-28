@@ -54,8 +54,11 @@ file reads and comparison. [A separate run](mimus.md) executed these graphs.
 application, tensors and reference pack with the [shared CRC](../../include/nbg_crc.h).
 All bytes matched again. Compiler time was 723.220 ms with a 60.878 ms
 maximum, 29.1% less total time in this pair. The result concerns compilation
-only. On [79 inference jobs](../npu-conformance.md#physical-comparison-and-remaining-work)
-the NPU and source emulator both matched the pinned SDK.
+only. The NPU and source emulator matched the pinned SDK on
+[84 jobs](../npu-conformance.md#physical-comparison-and-remaining-work).
+The application rebuilt four of the five graphs. The source emulator also
+ran all 125 operations in the published ShuffleNetV2 graph on CPU6. Its
+original floating-point weights and calibration are unavailable.
 
 **Emulation on the board.** In [run 1798499744478386434-87b820b4](../evidence/npu.jsonl)
 a separate application on CPU6 called `npu_emulate` for 97 SDK input/output
