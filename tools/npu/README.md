@@ -18,7 +18,7 @@ cc="${SUNSTONE_CACHE:-$HOME/.cache/sunstoneos}/build/npu-toolkit/npucc"
 The compiler and emulator need no container. The optional [ONNX importer](import_onnx.py)
 uses Python with ONNX (tested with 1.12.0). For example, run
 `python3 tools/npu/import_onnx.py fragment.onnx --formats f16,f16,q12 > sum.nb`.
-It accepts one default-domain IR 8, opset 17 float32 matrix operation with static
+The matrix path accepts one default-domain IR 8, opset 17 float32 matrix operation with static
 equal shapes. Choose the target formats explicitly. Supply raw codes to the
 generated graph. Quantizing a floating-point model can change its results.
 
@@ -47,7 +47,10 @@ OIHW bytes followed by one little-endian int32 bias per output in units of
 XS × WS. All scales are positive. The binary32 product must be normal and
 the combined multiplier (XS × WS) / YS must be normal and below 2. The
 encoder rejects kernels that could overflow the accumulator. Convolution
-uses the C or CLI interface. ONNX convolution import remains open.
+uses the C or CLI interface. For ONNX Conv, use IR 7, opset 11 and
+`--affine XS XZ WS WZ YS YZ` with [explicit kernel shape, strides,
+padding and inline float32 weights and biases](../npu-conv-fixture.py).
+The importer rounds weights and biases to nearest even and clamps weight codes.
 
 ## Embedding and validation
 
@@ -65,7 +68,9 @@ the operation. It decodes convolution weights, biases and the stored
 multiplier. It cannot recover the individual weight scale. It models
 output codes, not device timing, arbitrary instruction streams or memory
 faults. `inspect` can admit a wider range of existing graphs than the
-emulator executes. Admission cannot establish numerical accuracy.
+emulator executes. For a whole graph pack, run `"$cc" inspect models.region`.
+This checks the OS index and admits each stored graph, counting aliases
+separately from payloads. Admission cannot establish numerical accuracy.
 
 Enable `SUNSTONE_NPU_GRAPHS_COMPILE` in the [graph application](../../apps/npu-graphs/cmake/application.cmake)
 with its [five cases](../../apps/npu-graphs/models-compile.json). Set

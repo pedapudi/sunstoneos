@@ -7,7 +7,9 @@ a file of the bench volume (/input/NAME, tools/board.py --input NAME=PATH) that 
 byte offset from the start of the pack and its length (two little-endian u64). The graphs follow, each on a page. An
 artifact entry {"copy_of": NAME} is a second registration of the earlier graph NAME: its index entry has length 0 and holds
 NAME's position in the list instead of an offset, the pack holds no second copy of the graph, and the index is version 2.
-Without copies the index is version 1.
+An explicit copy opts into the resident queue format. Its other identical graphs also share storage.
+Keep every ordinary graph's vectors in order, even if its immutable graph bytes are shared.
+Without explicit copies the index stays version 1 for synchronous applications.
 
   npu-external-pack.py --artifacts ARTIFACTS.json --models LIST.json --output DIR
 
@@ -36,17 +38,31 @@ def align(n):
 index_bytes = align(16 + 16 * len(names))
 models, vectors = bytearray(index_bytes), bytearray()
 index = []
+# Copies are legal only on the resident queue. One registered slot still
+# exists per name, with independent input, output, descriptors and fences.
+queued = any('copy_of' in paths[name] for name in names)
+first = {}
 for i, name in enumerate(names):
     files = paths[name]
     if 'copy_of' in files:
         original = names.index(files['copy_of'])
-        assert original < i and 'copy_of' not in paths[names[original]], (name, 'a copy names an earlier graph')
-        index.append((original, 0))
+        if original >= i or 'copy_of' in paths[names[original]]:
+            raise ValueError(f'{name} must copy an earlier graph')
+        # An earlier equal graph may have become an alias. Flatten the
+        # index because the loader accepts only one level of indirection.
+        offset, length = index[original]
+        index.append((original if length else offset, 0))
         continue
     blob = Path(files['model']).read_bytes()
-    models += bytes(align(len(models)) - len(models))
-    index.append((len(models), len(blob)))
-    models += blob
+    if not blob:
+        raise ValueError(f'{name} has an empty model')
+    original = first.setdefault(blob, i) if queued else i
+    if original != i:
+        index.append((original, 0))
+    else:
+        models += bytes(align(len(models)) - len(models))
+        index.append((len(models), len(blob)))
+        models += blob
     for key in ('inputs', 'references'):
         data = b''.join(Path(f).read_bytes() for f in files[key])
         vectors += bytes(align(len(vectors)) - len(vectors))

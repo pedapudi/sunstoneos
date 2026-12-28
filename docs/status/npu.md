@@ -8,6 +8,13 @@ transitions, Generic Interrupt Controller (GIC) interrupt ID 97, and fault
 retention. The [NPU implementation](../npu.md) details both programming
 interfaces and the offline host compiler and simulator dependencies.
 
+**Native compilation.** On 3-1, [run 1798478543493252613-6ae68b4b](../evidence/npu.jsonl)
+used the [source compiler](../../tools/npu/README.md) under FreeRTOS to rebuild
+ReLU, Add, Sub, Mul and a UINT8 convolution. The application checked each
+binary against its authenticated reference before registering it. All
+22,600 output bytes matched and the service closed. Full models, including
+Mimus, still need the external compiler.
+
 **Implemented.** The synchronous API copies concatenated logical tensors and
 supports local stop and restart after `CLOSE`. The resident queue uses shared
 tensor buffers and [three priority FIFOs](../designs/scheduler-dispatch.md#npu-ordering).

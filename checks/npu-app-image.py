@@ -108,3 +108,21 @@ assert '--freeze-image' in lines[2] and '--mode 1' in lines[2] and '--decoder-ou
 assert '--decoder ' + frozen in lines[3], lines[3]
 (app / 'host.py').write_text('# decoder\n')
 print('PASS NPU application image tool: index, data, declaration, recipe and sensitivity to the graphs and the data')
+# A duplicate can have different test inputs and its own later alias.
+# Only the queue format can share the immutable graph storage.
+artifacts['same'] = dict(artifacts['g0'], inputs=artifacts['g1']['inputs'])
+artifacts['alias'] = {'copy_of': 'same'}
+(graphs / 'artifacts.json').write_text(json.dumps(artifacts))
+for version, order in ((1, ['g0', 'same']), (2, ['g0', 'same', 'alias'])):
+    dest = a.output / f'sharing-{version}'
+    (graphs / 'list.json').write_text(json.dumps({'npu_models': order}))
+    subprocess.run([sys.executable, str(ROOT / 'tools/npu-external-pack.py'),
+                    '--artifacts', str(graphs / 'artifacts.json'), '--models', str(graphs / 'list.json'),
+                    '--output', str(dest)], check=True)
+    packed = (dest / 'models.region').read_bytes()
+    assert struct.unpack_from('<4sIQ', packed) == (b'NMDL', version, len(order))
+    assert len(packed) == PAGE * (4 - version)  # graph-add fits one page
+    assert struct.unpack_from('<QQ', packed, 32) == ((2 * PAGE, sizes[0]) if version == 1 else (0, 0))
+    if version == 2:
+        assert struct.unpack_from('<QQ', packed, 48) == (0, 0)
+        assert (dest / 'vectors.region').read_bytes() == (a.output / 'sharing-1/vectors.region').read_bytes()

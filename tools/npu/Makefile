@@ -2,10 +2,10 @@ SUNSTONE_CACHE ?= $(HOME)/.cache/sunstoneos
 BUILD ?= $(SUNSTONE_CACHE)/build/npu-toolkit
 CFLAGS ?= -O2
 CFLAGS += -std=c11 -Wall -Wextra -Werror -MMD -MP
-CPPFLAGS += -I../../include
-vpath %.c ../../drivers/npu
+CPPFLAGS += -I../../include -I../../apps/os
+vpath %.c ../../drivers/npu ../../apps/os
 core := $(addprefix $(BUILD)/,npucc.o sp.o conv.o emulate.o)
-loader := $(addprefix $(BUILD)/,nbg_model.o nbg_assembly.o nbg_relocation.o nbg_checksum.o)
+loader := $(addprefix $(BUILD)/,nbg_model.o nbg_assembly.o nbg_relocation.o nbg_checksum.o npu-graph-index.o)
 objects := $(core) $(loader) $(BUILD)/main.o
 
 $(BUILD)/npucc: $(objects)

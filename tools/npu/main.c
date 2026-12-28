@@ -1,5 +1,7 @@
 #include "npucc.h"
 #include "nbg_assembly.h"
+#include "npu-graph-index.h"
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -60,6 +62,41 @@ static int admit(const void *data, size_t bytes, struct nbg_model *m)
     return valid;
 }
 
+/* Inspect a complete application pack without unpacking files. Count each
+ * stored graph once and report aliases as registrations only. */
+static int inspect_pack(const uint8_t *data, size_t n)
+{
+    uint64_t count, operations = 0, payloads = 0, engines[9] = {0};
+    if (n < 16) return 0;
+    memcpy(&count, data + 8, sizeof count);
+    if (count > UINT32_MAX || os_npu_index_check(data, n, count, 0) != OS_NPU_INDEX_OK)
+        return 0;
+    for (unsigned i = 0; i < count; ++i) {
+        uint64_t offset, bytes;
+        os_npu_index_entry(data, i, &offset, &bytes);
+        if (!bytes) continue;
+        struct nbg_model m;
+        if (!admit(data + offset, bytes, &m)) {
+            fprintf(stderr, "Loader refused graph %u.\n", i);
+            return 0;
+        }
+        ++payloads;
+        for (unsigned k = 0; k < m.header.operation_count; ++k) {
+            struct nbg_operation op;
+            if (!nbg_model_operation(&m, k, &op)) return 0;
+            if (op.kind == 0xffff) continue; /* INIT */
+            if (op.kind >= 9) return 0;
+            ++engines[op.kind];
+            ++operations;
+        }
+    }
+    return printf("registrations=%" PRIu64 " payloads=%" PRIu64 " operations=%" PRIu64
+                  " nn=%" PRIu64 " transpose=%" PRIu64 " stream=%" PRIu64
+                  " activation=%" PRIu64 " shader=%" PRIu64 "\n",
+                  count,payloads,operations,engines[2],engines[8],engines[6],engines[7],engines[1]) > 0 &&
+           !fflush(stdout);
+}
+
 static int evaluate(const struct nbg_model *m)
 {
     struct nbg_tensor t;
@@ -93,13 +130,17 @@ int main(int argc, char **argv)
         if (!f) { perror(argv[2]); return 1; }
         long n = fseek(f, 0, SEEK_END) ? -1 : ftell(f);
         void *data = n > 0 && (unsigned long)n <= UINT32_MAX ? malloc(n) : NULL;
-        if (data && !fseek(f, 0, SEEK_SET) && exact(f, data, n) && admit(data, n, &model)) {
-            const struct nbg_model_header *h = &model.header;
-            if (!strcmp(argv[1], "inspect"))
-                ok = printf("target=%08x inputs=%u outputs=%u operations=%u pool=%u sram=%u\n",
-                            h->target,h->input_count,h->output_count,h->operation_count,
-                            h->pool_bytes,h->vip_sram_bytes) > 0 && !fflush(stdout);
-            else ok = evaluate(&model);
+        if (data && !fseek(f, 0, SEEK_SET) && exact(f, data, n)) {
+            if (!strcmp(argv[1], "inspect") && n >= 4 && !memcmp(data, "NMDL", 4))
+                ok = inspect_pack(data, n);
+            else if (admit(data, n, &model)) {
+                const struct nbg_model_header *h = &model.header;
+                if (!strcmp(argv[1], "inspect"))
+                    ok = printf("target=%08x inputs=%u outputs=%u operations=%u pool=%u sram=%u\n",
+                                h->target,h->input_count,h->output_count,h->operation_count,
+                                h->pool_bytes,h->vip_sram_bytes) > 0 && !fflush(stdout);
+                else ok = evaluate(&model);
+            }
         }
         free(data);
         fclose(f);
@@ -107,7 +148,7 @@ int main(int argc, char **argv)
         fputs("npucc compile relu ROWS COLS 12|13\n"
               "npucc compile add|sub|mul ROWS COLS\n"
               "npucc compile conv W H IN OUT XS XZ WS WZ YS YZ < weights-and-bias\n"
-              "npucc inspect graph.nb\nnpucc emulate graph.nb < inputs > output\n", stderr);
+              "npucc inspect graph.nb|models.region\nnpucc emulate graph.nb < inputs > output\n", stderr);
         return 2;
     }
     if (!ok) fputs("Unsupported graph, invalid parameters or tensor I/O error.\n", stderr);
