@@ -1,0 +1,304 @@
+#include "layernorm.h"
+#include "sp.h"
+#include <string.h>
+
+typedef uint32_t u32;
+
+static u32 bits(float x)
+{
+    u32 word;
+    memcpy(&word, &x, sizeof word);
+    return word;
+}
+
+static float value(u32 word)
+{
+    float x;
+    memcpy(&x, &word, sizeof x);
+    return x;
+}
+
+/* Positive normal inputs only. Start at the next power of two above
+ * sqrt(x). The initial ratio is at most two, so six Newton steps give
+ * more than enough precision for a binary32 result without libm. */
+static double inverse_root(float x)
+{
+    int exponent = (int)(bits(x) >> 23) - 127;
+    double y = value((u32)((exponent + 254) / 2 + 1) << 23);
+    for (int i = 0; i < 6; ++i) y = (y + x / y) * 0.5;
+    return 1 / y;
+}
+
+static void variance_table(u32 *table)
+{
+    /* Four knots per exponent. Unlike the activation engine, this SP
+     * profile keeps all eight exponent bits and twelve fraction bits.
+     * The reserved exponent repeats the upper endpoint. */
+    const float epsilon = 1e-5f;
+    for (u32 i = 0; i < 1024; ++i) {
+        float x = value(i < 255 * 4 ? i << 21 : 0x7f7fffffu);
+        table[i] = (bits(inverse_root(x + epsilon)) + 1024) >> 11;
+    }
+    table[1024] = bits(0x1p-110f); /* Small-argument cutoff. */
+    /* Magnitude of the tangent slope at zero. */
+    table[1025] = table[1026] = bits(inverse_root(epsilon) / (2 * epsilon)) >> 8;
+    memset(table + 1027, 0, NPU_LN_COEFF - NPU_LN_TABLE);
+}
+
+int npu_layernorm_parameters(u32 cols, const float *beta, const float *gamma)
+{
+    if (!beta || !gamma || !npu_layernorm_steps(NPU_LN_ROWS, cols)) return 0;
+    /* The parameter program scales both vectors before the affine pass. */
+    for (u32 j = 0; j < cols; ++j)
+        if (!__builtin_isfinite(beta[j] * 8192) || !__builtin_isfinite(gamma[j] * 8192)) return 0;
+    return 1;
+}
+
+static float read_q13(const unsigned char *p)
+{
+    int16_t x;
+    memcpy(&x, p, sizeof x);
+    return x * 0x1p-13f;
+}
+
+/* Multiplier and adder are separate units. Round each product before
+ * adding, including when the host compiler can contract the operations. */
+static float product(float a, float b)
+{
+    volatile float result = a * b;
+    return result;
+}
+
+int npu_layernorm_evaluate(u32 rows, u32 cols, const u32 *coeff, const float *beta,
+                           const float *gamma, const void *input, void *output)
+{
+    if (!input || !output || !coeff || rows != NPU_LN_ROWS ||
+        !npu_layernorm_parameters(cols, beta, gamma)) return 0;
+    const unsigned char *src = input;
+    unsigned char *dst = output;
+    float scale = 1.0f / cols;
+    for (u32 r = 0; r < rows; ++r, src += 2 * cols, dst += 2 * cols) {
+        /* Q13 sums are exact in binary32 over a row. Sum the binary32
+         * squares exactly and round at the vector register. The hardware
+         * reduction order is unknown. For almost constant rows, cancellation
+         * in E[x*x] - E[x]^2 can amplify differences in the low bits. */
+        float sum = 0;
+        double squares = 0;
+        for (u32 j = 0; j < cols; ++j) {
+            float x = read_q13(src + 2 * j);
+            sum += x;
+            squares += product(x, x);
+        }
+        float mean = sum * scale;
+        float variance = product((float)squares, scale) - product(mean, mean);
+        /* Truncate the PWL input to 24 bits. The ten magnitude bits
+         * above the residual select the lower knot. */
+        u32 word = variance > 0 ? bits(variance) >> 8 : 0;
+        u32 i = word >> 13;
+        float fraction = (word & 8191) * 0x1p-13f;
+        float a = value(coeff[i] << 11), b = value(coeff[i + 1] << 11);
+        float gain = a + product(b - a, fraction);
+        for (u32 j = 0; j < cols; ++j) {
+            float z = (read_q13(src + 2 * j) - mean) * gain;
+            int16_t code = npu_output_code(product(z, gamma[j] * 8192) + beta[j] * 8192);
+            memcpy(dst + 2 * j, &code, sizeof code);
+        }
+    }
+    return 1;
+}
+
+enum stage { MOMENTS, STATS, NORMALIZE, PARAMETERS, AFFINE };
+
+/* Each loop starts with three control pairs. Unit operations and register
+ * numbers follow VX/vx_spinst.h. The controls encode the observed pipeline
+ * delays and vector access modes for these five schedules. */
+static u32 program(u32 *p, enum stage stage, u32 slot)
+{
+    enum { IO, R1, R2, SCALE, OFFSET, R5, R6, R7, R8, R9, R10, V11, V12, PWL = 15, SUM = 15 };
+    enum { ADD = 1, SUB = 2, MUL = 1, CLAMP = 2, MOVE = 1, SETUP = 1 };
+    enum { INTERLEAVE = 1, VECTOR_PAIR = 3, RESET_VECTORS = 3 << 4, POP_ROWS = 3 << 6,
+           SCALAR = 1 << 10, TWO_SUMS = 0x1d060000 };
+    p[0] = 0x08010e5b;
+    p[1] = slot;
+    p += 2;
+    switch (stage) {
+    case MOMENTS:
+        /* Scale to float, forward x to SRAM and accumulate x and x*x. */
+        sp_pair(p, 2 << 16, 0);
+        sp_pair(p + 4, 3 | 7 << 8, 0);
+        sp_pair(p + 8, TWO_SUMS | SCALAR | RESET_VECTORS, 0);
+        sp_pair(p + 12, sp_unit(CLAMP, R1, SCALE, IO) << 16 | sp_unit(ADD, SUM, OFFSET, R2),
+                sp_unit(MOVE, IO, R2, 0));
+        sp_pair(p + 16, sp_unit(MUL, SUM, R2, R2) << 16, sp_unit(MOVE, R2, R1, 0));
+        return 5;
+    case STATS:
+        /* V11 and V12 hold the sums. Multiply both by 1/cols. The
+         * subtraction forms the variance from the preceding products.
+         * PWL supplies the base value and interpolation operands. */
+        sp_pair(p, 5 << 16, VECTOR_PAIR << 17);
+        sp_pair(p + 4, 22 << 8 | 4 << 24, 0);
+        sp_pair(p + 8, SCALAR | 2 << 2 | 2, 1 << 16 | 5 << 24);
+        sp_pair(p + 12, sp_unit(MUL, R5, SCALE, V11) << 16, 0);
+        sp_pair(p + 16, sp_unit(MUL, R5, SCALE, V12) << 16 | sp_unit(SUB, R6, OFFSET, R5),
+                sp_unit(MOVE, R10, R1, 0));
+        sp_pair(p + 20, sp_unit(MUL, R9, PWL, PWL) << 16 | sp_unit(SUB, R7, PWL, PWL), 0);
+        sp_pair(p + 24, sp_unit(MUL, OFFSET, R5, R5) << 16 | sp_unit(ADD, V12, R10, R8),
+                sp_unit(MOVE, V11, R5, 0));
+        sp_pair(p + 28, sp_unit(MUL, R8, R7, R9) << 16, SETUP << 16 | R6);
+        return 8;
+    case NORMALIZE:
+        /* Broadcast one mean and reciprocal standard deviation per row. */
+        sp_pair(p, 1 << 16, 0);
+        sp_pair(p + 4, 3 | 3 << 8, 0);
+        sp_pair(p + 8, SCALAR | POP_ROWS, 0);
+        sp_pair(p + 12, sp_unit(MUL, IO, R2, R1) << 16 | sp_unit(SUB, R1, V11, IO),
+                sp_unit(MOVE, R2, V12, 0));
+        return 4;
+    case PARAMETERS:
+        /* Interleave gamma and beta, converting both to output units. */
+        sp_pair(p, 2 << 16, INTERLEAVE << 17);
+        sp_pair(p + 4, 0, 0);
+        sp_pair(p + 8, SCALAR | RESET_VECTORS, 0);
+        sp_pair(p + 12, sp_unit(MUL, V11, OFFSET, IO) << 16, 0);
+        sp_pair(p + 16, sp_unit(MUL, V12, OFFSET, IO) << 16, 0);
+        return 5;
+    case AFFINE:
+        /* Keep the vectors live across rows for gamma*z + beta. */
+        sp_pair(p, 2 << 16, 0);
+        sp_pair(p + 4, 1 | 3 << 8 | 1 << 24, 1 << 8 | 2 << 24);
+        sp_pair(p + 8, SCALAR, 2 << 24);
+        sp_pair(p + 12, sp_unit(MUL, R1, V11, IO) << 16, sp_unit(MOVE, V11, V11, 0));
+        sp_pair(p + 16, sp_unit(ADD, IO, V12, R1), sp_unit(MOVE, V12, V12, 0));
+        return 5;
+    }
+    return 0;
+}
+
+enum { BASE = 96 * 1024, NO_RING = (1 << 26) - 1 };
+
+static void descriptor(u32 *d, enum stage stage, u32 slot, u32 cols, u32 group, u32 offset)
+{
+    u32 ring = NPU_LN_ROWS * cols * 4;
+    u32 width = stage >= PARAMETERS ? group : stage == STATS ? 1 : cols;
+    u32 height = stage == PARAMETERS ? 1 : NPU_LN_ROWS;
+    u32 shape = height << 19 | width << 6;
+    u32 x = stage >= PARAMETERS ? group : cols < 127 ? cols : 127;
+    u32 y = stage >= PARAMETERS ? 1 : 320 / x;
+    u32 src = stage == MOMENTS ? cols * 2 : stage == STATS ? 4 : cols * 4;
+    u32 dst = stage == PARAMETERS ? group * 4 : stage == AFFINE ? cols * 2 : width * 4;
+    int external = stage == MOMENTS || stage == PARAMETERS;
+    int store = stage == MOMENTS || stage == NORMALIZE;
+    int load = stage == NORMALIZE || stage == AFFINE;
+    u32 scale = bits(stage == MOMENTS ? 0x1p-13f : stage == STATS ? 1.0f / cols : 1);
+    memset(d, 0, 192);
+    d[0] = 0x80100046;
+    d[1] = shape | (stage == MOMENTS ? 0 : 3);
+    d[2] = (scale >> 23) << 27 | (scale & 1) << 26;
+    d[3] = shape | (stage == MOMENTS ? 0 : 4);
+    d[4] = y << 25 | x << 18 | 0x4001;
+    d[8] = (height * dst << 16) | 0x1000 | external;
+    d[15] = (scale & (3u << 28)) | ((scale >> 1 & 63) << 22) | (1u << 19);
+    d[16] = (stage == STATS ? src : src * height) << 16 | src;
+    d[17] = (scale >> 7) << 24 | dst;
+    d[18] = 1u << 28 | (store ? ring / 64 : 0);
+    d[19] = (store ? 0 : NO_RING | ((height * dst % 64 == 0) << 27)) |
+            (!load ? 1u << 26 : 0) | (stage == MOMENTS ? 0 : 1u << 31);
+    d[20] = load ? ring / 64 : 0;
+    d[21] = load ? 0 : NO_RING;
+    d[22] = ((scale >> 15 & 255) << 18) | 1u << 17;
+    /* Stats and parameters write only the vector registers. */
+    d[27] = 0x15000 | slot << 4 | (stage == STATS || stage == PARAMETERS ? 8 : 0);
+    d[28] = (stage == PARAMETERS ? 7u : 5u) << 26;
+    d[29] = stage == MOMENTS ? bits(INT16_MAX * 0x1p-13f) : 0x7f800000;
+    d[30] = stage == MOMENTS ? bits(INT16_MIN * 0x1p-13f) : 0xff800000;
+    d[31] = 0x8000;
+    d[35] = NO_RING | 1u << 26;
+    if (stage == MOMENTS) {
+        /* Place the input tile cache in the unused end of the second ring. */
+        d[14] = BASE + 2 * ring;
+        d[13] = d[14] - ((x * y * 2 + 255) & ~255u);
+        d[15] |= 1u << 20;
+        d[20] |= 15u << 26;
+    } else if (stage == STATS) {
+        d[20] |= 13u << 26;
+        d[23] = 127u << 25 | 2;
+        d[31] |= 15u << 11;
+    } else if (stage == NORMALIZE) {
+        d[20] |= 15u << 26;
+    } else if (stage == PARAMETERS) {
+        /* Reuse the first ring after normalization. Place the split
+         * schedule's tile cache at the upper end of that ring. */
+        u32 cache = (group * 4 + 255) & ~255u;
+        d[7] = offset;
+        d[13] = group == cols ? BASE : BASE + ring - cache;
+        d[14] = d[13] + cache;
+        d[20] |= 1u << 26;
+        d[23] = (127u + 13) << 25;
+        d[27] |= 1u << 31;
+        d[32] = d[16];
+        d[33] = 1;
+        d[35] |= 1u << 31;
+    } else {
+        d[15] |= 1u << 21;
+        d[20] |= 14u << 26;
+    }
+}
+
+int npu_layernorm_lower(u32 rows, u32 cols, u32 *descriptors, u32 *operations,
+                        u32 *patches, u32 *ranges, u32 *states, u32 *coeff, u32 *sram)
+{
+    u32 steps = npu_layernorm_steps(rows, cols);
+    if (!steps || !descriptors || !operations || !patches || !ranges ||
+        !states || !coeff || !sram) return 0;
+    /* The affine programs share column partitions. The two SRAM rings
+     * hold the complete input and normalized matrices in binary32. */
+    u32 group = cols / ((steps - 3) / 2);
+    u32 middle = BASE + rows * cols * 4, end = middle + rows * cols * 4;
+    *sram = end;
+    variance_table(coeff);
+
+    const u32 last = UINT32_MAX;
+    const u32 init[] = {0x0801028a,0x11,0x08010e13,2,0x08010e4e,0,0x08010e4f,0,0x08010e50,0};
+    const u32 setup[] = {0xffff,0xffff,last,0,0,1,0,last};
+    const u32 base[7] = {1,20,8,last};
+    memcpy(states, init, sizeof init);
+    memcpy(operations, setup, sizeof setup);
+    memcpy(patches, base, sizeof base);
+    ranges[0] = 0;
+    ranges[1] = sizeof init;
+    u32 start = sizeof init, slot = 0, patch = 1;
+    for (u32 i = 0; i < steps; ++i) {
+        enum stage stage = i < PARAMETERS ? i : PARAMETERS + (i - PARAMETERS) % 2;
+        u32 offset = i < PARAMETERS ? 0 : (i - PARAMETERS) / 2 * group * 4;
+        descriptor(descriptors + i * 48, stage, slot, cols, group, offset);
+        u32 *p = states + start / 4;
+        u32 count = program(p, stage, slot);
+        slot += count;
+        u32 prefix = 8 + 16 * count;
+        const u32 run[] = {0x08010e4c, stage == PARAMETERS ? 0x04b3f040 : 0x04b3e040,
+                           0x08010e5a,0x00451440,0x08010428,0,0x08010429,0};
+        memcpy(p + prefix / 4, run, sizeof run);
+        ranges[2 * i + 2] = start;
+        ranges[2 * i + 3] = prefix + sizeof run;
+        start += prefix + sizeof run;
+
+        /* All descriptors belong to the same layer. Patches refer to
+         * byte offsets within the group's source and destination planes. */
+        const u32 address[7] = {0,prefix + 20,0,0,0,1};
+        memcpy(patches + patch * 7, address, sizeof address);
+        const u32 relocations[][4][7] = {
+            [MOMENTS] = {{1,24,1},{1,28,8,last,BASE},{1,76,8,last,middle,1}},
+            [STATS] = {{1,20,5,0,0,1}},
+            [NORMALIZE] = {{1,24,8,last,BASE},{1,84,8,last,middle,1},
+                           {1,28,8,last,middle},{1,76,8,last,end,1}},
+            [PARAMETERS] = {{1,136,6,0,offset},{1,24,6,1,offset}},
+            [AFFINE] = {{1,24,8,last,middle + offset},{1,84,8,last,end,1},{1,28,2,0,offset / 2}}
+        };
+        static const u32 n[] = {3,1,4,2,3};
+        memcpy(patches + (patch + 1) * 7, relocations[stage], n[stage] * 28);
+        const u32 op[] = {6,i,0,i + 1,patch,n[stage] + 1,0,stage};
+        memcpy(operations + 8 * (i + 1), op, sizeof op);
+        patch += n[stage] + 1;
+    }
+    return 1;
+}
