@@ -88,6 +88,7 @@ const void *compile_checked(const struct npu_graph_runtime *g, struct npu_graph_
     else if (!strcmp(name, "graph-sm64")) n = npu_softmax(binary, 16, 64);
     else if (!strcmp(name, "graph-sh-floor")) n = npu_unary(binary, SHADER_FLOOR, 16, 64);
     else if (!strcmp(name, "graph-sh-exp")) n = npu_unary(binary, SHADER_EXP, 16, 64);
+    else if (!strcmp(name, "graph-sh-sin-rne")) n = npu_unary(binary, SHADER_SIN_RNE, 16, 64);
     else if (!strcmp(name, "graph-sh-sin")) n = npu_unary(binary, SHADER_SIN, 16, 64);
     else if (!strcmp(name, "graph-sh-resize")) n = npu_resize(binary, 8, 8, 4);
     else if (!strcmp(name, "graph-sh-pad")) n = npu_pad(binary, 8, 8, 4);

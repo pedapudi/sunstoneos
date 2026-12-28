@@ -40,13 +40,17 @@ unknown graphs. The caller supplies input codes in the chosen format.
 | `layernorm R C IN_FL OUT_FL` | Signed fixed point, beta then gamma as binary32 on compiler stdin | Signed fixed point |
 | `glu R C F` | Q13 split along columns | QF with half as many columns |
 | `matmul B R K C AF BF YF` | Two batched signed matrices [B,R,K] and [B,K,C] | Signed [B,R,C] |
-| `floor R C`, `exp R C`, `sin R C` | Binary16 | Binary16 |
+| `floor R C`, `exp R C`, `sin R C`, `sin-rne R C` | Binary16 | Binary16 |
 | `gather R C N` | Binary16, N constant INT32 row indices on compiler stdin | N rows |
 | `resize W H C`, `pad W H C` | NCHW image, binary16 or Q13 respectively | Double both dimensions or zero-pad one pixel per side |
 | `relative-shift 4 128` | FP32 [4,128,255] | FP32 [4,128,128], host only |
 | `reciprocal R C F` | Signed QF | Saturated Q15 |
 | `linear 8 K N XS YS` | Signed INT16, scale XS | Signed INT16, scale YS |
 | `conv W H IN OUT XS XZ WS WZ YS YZ` | One NCHW image of affine UINT8 codes | UINT8, OUT channels, (H−2) × (W−2) |
+
+`sin` preserves the reference compiler's round-toward-zero instruction.
+`sin-rne` requests round-to-nearest-even inside the instruction. Both
+narrow the final result to binary16 using round-to-nearest-even.
 
 The CLI reads exact little-endian tensor bytes. Q12 means a signed 16-bit
 integer multiplied by 2⁻¹². Concatenate dense row-major operands in input
@@ -101,10 +105,16 @@ scale and zero point in input, weight, output order. Feed `compile conv`
 OIHW bytes followed by one little-endian int32 bias per output in units of
 XS × WS. All scales are positive. The binary32 product must be normal and
 the combined multiplier (XS × WS) / YS must be normal and below 2. The
-encoder rejects kernels that could overflow the accumulator and weight
-offsets outside signed INT8. For ONNX Conv, use IR 7, opset 11 and
+encoder rejects kernels that could overflow the accumulator. UINT8 weight
+offsets wrap modulo 256 in the compressed stream. The zero point recovers the
+original unsigned codes. For ONNX Conv, use IR 7, opset 11 and
 `--affine XS XZ WS WZ YS YZ` with [inline float32 weights and biases](../npu-conv-fixture.py).
 The importer rounds to nearest even and rejects unrepresentable codes.
+For a single UINT8 convolution or the two-stage network, use
+`--calibrate images.npy` to derive tensor scales from finite float32
+NCHW training images. Each range includes zero. The importer sums products
+in height, width, channel order in binary32. Other reduction orders can
+change the last bits of a scale. Use explicit scales to reproduce a deployment.
 
 For INT8 use `--affine XS XZ YS YZ`. The importer derives a symmetric
 weight scale per output. For two independent convolutions supply both sets
@@ -197,7 +207,10 @@ under the cache root alongside `sources/`. Leave the queue study disabled. The b
 tensor against [the catalogue](../npu-fixtures.json). The application calls the library to generate
 each graph and compares every byte before registration. The receipt checks
 the actual NPU results against the simulator and records shutdown.
-Keep the build identity with the receipt to distinguish the two modes.
+The receipt records the shared output capacity and each graph's size and
+compilation time, including dispatch and quantization. It excludes the
+comparison, registration and execution. The buffer size excludes the stack
+and source tensors.
 
 The [reference tools](../../docs/npu-compiler.md) still cover unsupported
 models and provide independent comparisons. [Issue 12](https://github.com/pedapudi/sunstoneos/issues/12)
