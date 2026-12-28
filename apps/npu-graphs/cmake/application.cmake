@@ -38,7 +38,9 @@ if(SUNSTONE_NPU_GRAPHS_COMPILE)
   set(cc_dir "${SUNSTONE_SOURCE_ROOT}/tools/npu")
   target_sources(npu-graphs PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../compile.c"
     "${cc_dir}/npucc.c" "${cc_dir}/conv.c" "${cc_dir}/sp.c"
-    "${cc_dir}/activation.c" "${cc_dir}/linear.c" "${cc_dir}/transpose.c")
+    "${cc_dir}/activation.c" "${cc_dir}/linear.c" "${cc_dir}/transpose.c"
+    "${cc_dir}/matmul.c" "${cc_dir}/deep.c" "${cc_dir}/glu.c"
+    "${cc_dir}/softmax.c" "${cc_dir}/layernorm.c" "${cc_dir}/shader.c")
   target_include_directories(npu-graphs PRIVATE "${cc_dir}")
   target_compile_definitions(npu-graphs PRIVATE NPU_GRAPHS_COMPILE=1)
 endif()

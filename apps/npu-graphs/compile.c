@@ -6,22 +6,43 @@
 #include <string.h>
 
 extern const struct npu_linear npu_graph_projection;
-static uint32_t words[NPU_PROJECTION_BYTES / 4];
+extern const float npu_graph_ln64[], npu_graph_ln176[];
+/* Reserve the 8 x 176 query projection bound (header, coefficients, commands).
+ * Wider projection profiles use more space and are absent from both lists. */
+static uint32_t words[(2496 + 49472 + 136) / 4];
 static const struct npu_buffer binary = {words, sizeof words};
 
-static size_t conv8(void)
+static size_t convolution(unsigned branches, int i8)
 {
-    /* The dyadic weights and biases in tools/npu-conv-fixture.py have
-     * no half-code ties after division by the rounded binary32 scale. */
-    const float xs = 4.0f/255, ws = 0.5f/255;
-    uint8_t weights[54];
-    for (unsigned i = 0; i < sizeof weights; ++i) {
-        float q = ((int)(i % 5) - 2) / 8.0f / ws;
-        weights[i] = 127 + (int)(q + (q < 0 ? -0.5f : 0.5f));
+    /* The single convolution in tools/npu-conv-fixture.py is also the first
+     * branch of tools/npu-dual-fixture.py. Both kernels in a branch reach
+     * the same peak magnitude, so their signed scales coincide. */
+    const float offsets[2][2] = {{0.25f, -0.5f}, {-0.125f, 0.375f}};
+    uint8_t weights[2][54];
+    int32_t bias[2][2];
+    float scales[2][2];
+    struct npu_conv c[2];
+    for (unsigned i = 0; i < branches; ++i) {
+        unsigned size = i ? 6 : 8, channels = i ? 1 : 3;
+        int peak = i ? 3 : 2;
+        float xs = (i ? 3.5f : 4.0f) / 255;
+        float ys = (i ? 2.375f : 5.171875f) / 255;
+        float ws = (peak / 8.0f) / (i8 ? 127 : 127.5f);
+        uint8_t wz = i8 ? 0 : 127;
+        for (unsigned j = 0; j < 2 * channels * 9; ++j) {
+            float w = ((int)j % (2 * peak + 1) - peak) / 8.0f;
+            int q = (int)__builtin_roundevenf(w / ws) + wz;
+            /* The UINT8 negative endpoint can round to -1. */
+            weights[i][j] = !i8 && q < 0 ? 0 : (uint8_t)q;
+        }
+        for (unsigned j = 0; j < 2; ++j) {
+            scales[i][j] = ws;
+            bias[i][j] = (int32_t)__builtin_roundevenf(offsets[i][j] / (xs * ws));
+        }
+        c[i] = (struct npu_conv){size, size, channels, 2, xs, i8 ? 0 : ws, ys,
+            i8 ? 255 : 127, wz, (i ? 99 : 108) - 128 * i8, weights[i], bias[i], i8 ? scales[i] : NULL};
     }
-    const int32_t bias[] = {(int)(0.25f/(xs*ws) + 0.5f), (int)(-0.5f/(xs*ws) - 0.5f)};
-    const struct npu_conv c = {8,8,3,2,xs,ws,5.171875f/255,127,127,108,weights,bias};
-    return npu_convolution(binary, &c);
+    return branches == 1 ? npu_convolution(binary, c) : npu_dual(binary, c);
 }
 
 const void *compile_checked(const struct npu_graph_runtime *g)
@@ -36,7 +57,17 @@ const void *compile_checked(const struct npu_graph_runtime *g)
     };
     const char *name = g->vector.name;
     size_t n = 0;
-    if (!strcmp(name, "conv8")) n = conv8();
+    if (!strcmp(name, "conv8")) n = convolution(1, 0);
+    else if (!strcmp(name, "dual-u8")) n = convolution(2, 0);
+    else if (!strcmp(name, "dual-i8")) n = convolution(2, 1);
+    else if (!strcmp(name, "graph-mm")) n = npu_matmul(binary, 4, 16, 44, 16, 13, 12, 10);
+    else if (!strcmp(name, "graph-deep")) n = npu_deep(binary, 16, 176);
+    else if (!strcmp(name, "graph-glu")) n = npu_glu(binary, 16, 176, 13);
+    else if (!strcmp(name, "graph-ln64")) n = npu_layernorm(binary, 16, 64, npu_graph_ln64, npu_graph_ln64 + 64);
+    else if (!strcmp(name, "graph-ln176")) n = npu_layernorm(binary, 16, 176, npu_graph_ln176, npu_graph_ln176 + 176);
+    else if (!strcmp(name, "graph-sm32")) n = npu_softmax(binary, 16, 32);
+    else if (!strcmp(name, "graph-sm64")) n = npu_softmax(binary, 16, 64);
+    else if (!strcmp(name, "graph-sh-floor")) n = npu_floor(binary, 16, 64);
     else if (!strcmp(name, "linear-i16-per-row")) n = npu_projection(binary, &npu_graph_projection);
     else for (unsigned i = 0; i < sizeof cases / sizeof *cases; ++i) {
         if (strcmp(name, cases[i].name)) continue;

@@ -1,0 +1,5 @@
+{
+ "npu_models": ["graph-mm", "graph-deep", "graph-glu", "graph-ln64", "graph-ln176",
+                "graph-sm32", "graph-sm64", "linear-i16-per-row", "dual-u8", "dual-i8",
+                "graph-sh-floor"]
+}
