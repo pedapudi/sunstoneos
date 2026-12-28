@@ -27,4 +27,17 @@ uint32_t sp_unit(uint32_t op, uint32_t dst, uint32_t a, uint32_t b);
 void sp_pair(uint32_t *p, uint32_t lo, uint32_t hi);
 float sp_half(uint16_t h);
 
+/* The SP reduces adjacent pairs in each 16-lane group before adding
+ * group results in order. Zero-pad the last group of each tile. */
+static inline float sp_sum16(const float lanes[16])
+{
+    float pairs[8];
+    for (unsigned i = 0; i < 8; ++i)
+        pairs[i] = lanes[2 * i] + lanes[2 * i + 1];
+    for (unsigned stride = 1; stride < 8; stride *= 2)
+        for (unsigned i = 0; i < 8; i += 2 * stride)
+            pairs[i] += pairs[i + stride];
+    return pairs[0];
+}
+
 #endif
