@@ -1,6 +1,6 @@
 # Design rationale for NPU output conformance
 
-**Status.** The host emulator and the physical NPU match the SDK outputs for the 79 jobs with source-backed graphs. The [board comparison](../npu-conformance.md#physical-comparison-and-remaining-work) records aggregate results.
+**Status.** The A733 matched the SDK output for every one of the 84 jobs. The source emulator matches the 79 jobs with source-backed graphs. The [board comparison](../npu-conformance.md#physical-comparison-and-remaining-work) records aggregate results.
 
 The operational specification, command syntax, model inventory, vector plan and failure rules live in [npu-conformance.md](../npu-conformance.md). This document records the architectural constraints and trade-offs behind [tools/npu-conformance.py](../../tools/npu-conformance.py). Evidence records are in [npu-conformance.jsonl](../evidence/npu-conformance.jsonl).
 
@@ -9,9 +9,9 @@ The operational specification, command syntax, model inventory, vector plan and 
 The Vivante revision 9.2 NPU arithmetic is proprietary, so the pinned SDK simulator inside the [host compiler image](../npu-compiler.md) is the project's arithmetic oracle. Conformance splits verification into two independent links.
 
 - **Simulator against an independent reference (implemented).** Confirms that each compiled Network Binary Graph (NBG) built by the pinned compiler computes the expected quantized arithmetic on raw tensor codes.
-- **Board against the simulator (open).** Confirms that the physical NPU, memory mappings, cache maintenance and interrupt completion reproduce those exact simulator output bytes on hardware.
+- **Board against the simulator.** The application compares each output byte before it reuses the buffer. Per-job interrupt counts remain open.
 
-Every comparison requires bit-for-bit equality. An output whose codes all sit at the integer clamp limits is marked **saturated** and excluded from arithmetic coverage because many broken computations can produce clamped values.
+The [source emulator](../../tools/npu/README.md) replays the four reproducible graphs against hashes of the SDK corpus without running a container. Every comparison requires bit-for-bit equality. An output whose codes all sit at the integer clamp limits is marked **saturated** and excluded from arithmetic coverage because many broken computations can produce clamped values.
 
 ## Container scheduling and memory budget
 
@@ -43,7 +43,6 @@ On hardware, `a733_npu_memory_publish` cleans and invalidates output buffers bef
 ## Deliberate exclusions
 
 - **QEMU arithmetic checks.** QEMU models register transport and page-table plumbing and does not compute NPU arithmetic.
-- **Host reimplementation of NPU arithmetic.** A custom software emulator would duplicate the SDK simulator and require independent qualification.
 - **ShuffleNetV2 input-line sweep.** Covering all 2,352 input lines at 8.5 s per simulated job would add roughly 5.5 hours per run.
 - **Unsaturating input search for ShuffleNetV2.** Its class mapping is undocumented, so no stopping rule exists.
 - **Synthetic graphs for ShuffleNetV2-only layers.** Compiling a new graph containing `ConcatLayer` or `TensorCopy` would not prove that the published ShuffleNetV2 binary from an older compiler encodes those descriptors identically.

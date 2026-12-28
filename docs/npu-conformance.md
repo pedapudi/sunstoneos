@@ -1,9 +1,9 @@
 # NPU output conformance with the SDK simulator
 
-The SunstoneOS emulator and the physical A733 NPU each matched all 79
-simulator jobs for four source-backed graphs. These include 20 base cases
-with independent arithmetic checks, 55 single-line changes and four repeats.
-ShuffleNetV2 adds five simulator-only jobs to the host suite.
+The physical A733 NPU matched all 84 SDK simulator jobs. The SunstoneOS
+compiler and emulator cover 79 jobs across four graphs with source.
+These include 20 base cases with independent arithmetic checks, 55 single-line
+changes and four repeats. The other five used a published ShuffleNetV2 binary.
 
 ## Replay without Docker
 
@@ -108,7 +108,7 @@ The recorded host run used the files pinned at this revision. Every output compa
 The runner's first `RunGraph` call completes graph preparation, so first-job latency is reported separately from later jobs (graph setup and verification before the first call take 5 to 6 ms). Runner start-up and release equals wall time minus all measured in-runner timings.
 
 - **mimus query projection.** The exact int32-bias rule matches all 1,408 INT16 output codes on every base vector, including inputs pinned to the INT16 limits.
-- **ShuffleNetV2.** Outputs are `[0, 255]` on the catalogued input, `[255, 0]` on zero and seeded inputs, and `[251, 5]` on the maximum input and its repeat. Because `[251, 5]` is unsaturated, a board capture of that vector tests unclamped execution across ShuffleNetV2's layers.
+- **ShuffleNetV2.** Outputs are `[0, 255]` on the catalogued input, `[255, 0]` on zero and seeded inputs, and `[251, 5]` on the maximum input and its repeat. Only the maximum input gives an unsaturated output.
 
 The pinned SDK inspector `nbinfo` 2.0.0.b7fb7b62 extracts the layer table of all five binaries, including ShuffleNetV2's format `0x1001e`.
 
@@ -166,7 +166,14 @@ Use a private catalogue via `SUNSTONE_NPU_MODEL_DB`. Enable
 compares each result before reusing its 64 KiB buffer. Its receipt gives
 aggregate times and the first differing byte across all samples per graph.
 
-This run found no stale data with the tested cache maintenance. It cannot
+[Run 1798501356427894701-e04b860b](evidence/npu.jsonl) on 3-1 registered
+the published ShuffleNetV2 binary with compilation disabled. Its five jobs
+matched all ten SDK output bytes, including `[251, 5]` on maximum and
+its repeat. The service closed and the board returned. For this image use
+one slot, one graph, one in-flight job, 966,656 graph bytes and 1,097,728
+tensor bytes. These are the page-rounded graph and largest tensor region.
+
+The runs found no stale data with the tested cache maintenance. They cannot
 distinguish the two output invalidations or certify one interrupt per job.
 [Cache checks](../checks/npu-memory.c) cover the individual operations.
 Per-job interrupt tracing and raw capture remain separate from this
