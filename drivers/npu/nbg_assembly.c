@@ -1021,7 +1021,7 @@ int nbg_assembly_requirements(const struct nbg_model *m, struct nbg_assembly_pla
     return 1;
 }
 
-int nbg_assemble(const struct nbg_model *m, const struct nbg_assembly_buffer *b,
+int nbg_assemble(const struct nbg_model *m, const struct nbg_assembly_buffer b[NBG_ALLOCATION_COUNT],
                  struct nbg_assembly_plan *out)
 {
     struct nbg_allocation_requirement table[NBG_LAYOUT_ENTRIES(1, 1)];

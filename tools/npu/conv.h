@@ -1,6 +1,7 @@
 #ifndef NPU_CONV_H
 #define NPU_CONV_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 /* One NCHW image, UINT8 affine codes, valid 3x3 cross-correlation at stride 1.
@@ -34,4 +35,6 @@ int npu_conv_run(const struct npu_conv *conv, const uint8_t *input, uint8_t *out
 int npu_conv_decode(const uint32_t descriptor[48], const uint8_t *coeff, uint32_t coeff_bytes,
                     struct npu_conv *conv, uint8_t weights[288], int32_t bias[8]);
 
+struct npu_binary;
+size_t npu_reencode_conv(struct npu_binary *, const struct npu_conv *, uint32_t in_scale, uint32_t out_scale);
 #endif

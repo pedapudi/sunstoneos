@@ -1,0 +1,3 @@
+{
+ "npu_models": ["graph-relu", "graph-add", "graph-sub", "graph-mul", "conv8"]
+}

@@ -1,0 +1,26 @@
+SUNSTONE_CACHE ?= $(HOME)/.cache/sunstoneos
+BUILD ?= $(SUNSTONE_CACHE)/build/npu-toolkit
+CFLAGS ?= -O2
+CFLAGS += -std=c11 -Wall -Wextra -Werror -MMD -MP
+CPPFLAGS += -I../../include
+vpath %.c ../../drivers/npu
+core := $(addprefix $(BUILD)/,npucc.o sp.o conv.o emulate.o)
+loader := $(addprefix $(BUILD)/,nbg_model.o nbg_assembly.o nbg_relocation.o nbg_checksum.o)
+objects := $(core) $(loader) $(BUILD)/main.o
+
+$(BUILD)/npucc: $(objects)
+	$(CC) $(LDFLAGS) -o $@ $^
+
+.PHONY: lib
+lib: $(BUILD)/libnpucc.a
+
+$(BUILD)/libnpucc.a: $(core) $(BUILD)/nbg_model.o
+	$(AR) rcs $@ $^
+
+$(BUILD)/%.o: %.c Makefile | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c -o $@ $<
+
+$(BUILD):
+	mkdir -p $@
+
+-include $(objects:.o=.d)

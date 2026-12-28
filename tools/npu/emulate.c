@@ -1,0 +1,69 @@
+#include "npucc.h"
+#include "sp.h"
+#include "nbg_model.h"
+#include <string.h>
+
+/* Rebuild the complete encoding before evaluating it. This checks table
+ * contents, instruction selection and state that a valid CRC cannot identify.
+ * No graph-supplied address is dereferenced. */
+int npu_emulate(const void *graph, size_t bytes, const void *input, size_t in_bytes,
+                void *output, size_t out_bytes)
+{
+    struct nbg_model m;
+    struct nbg_tensor x, y;
+    struct nbg_operation op;
+    struct npu_binary canonical;
+    if (!input || !output || !bytes || bytes > sizeof canonical ||
+        nbg_model_open(graph, bytes, &m) != NBG_DECODE_OK ||
+        m.header.operation_count != 2 || m.header.output_count != 1 ||
+        !nbg_model_operation(&m, 1, &op) ||
+        !nbg_model_tensor(&m, NBG_INPUT, 0, &x) ||
+        !nbg_model_tensor(&m, NBG_OUTPUT, 0, &y) || out_bytes != y.logical_bytes) return 0;
+
+    if (x.format == 2) {
+        struct nbg_span coeff, desc;
+        uint32_t d[48];
+        if (x.zero_point < 0 || x.zero_point > 255 || y.zero_point < 0 || y.zero_point > 255 ||
+            in_bytes != x.logical_bytes || !nbg_model_section(&m, NBG_COEFF, &coeff) ||
+            !nbg_model_section(&m, NBG_NN, &desc) || desc.bytes != sizeof d) return 0;
+        struct npu_conv c = {.width=x.sizes[0],.height=x.sizes[1],.inputs=x.sizes[2],
+                             .outputs=y.sizes[2],.input_zero=x.zero_point,.output_zero=y.zero_point};
+        memcpy(&c.input_scale, &x.scale_bits, 4);
+        memcpy(&c.output_scale, &y.scale_bits, 4);
+        memcpy(d, desc.data, sizeof d);
+        uint8_t weights[288];
+        int32_t bias[8];
+        if (!npu_conv_decode(d, coeff.data, coeff.bytes, &c, weights, bias) ||
+            npu_reencode_conv(&canonical, &c, x.scale_bits, y.scale_bits) != bytes ||
+            memcmp(&canonical, graph, bytes)) return 0;
+        return npu_conv_run(&c, input, output);
+    }
+    enum npu_op kind;
+    if (op.kind == 7) kind = NPU_RELU;
+    else if (op.kind == 2) kind = NPU_MUL;
+    else if (op.kind == 6) {
+        struct nbg_span desc;
+        if (!nbg_model_section(&m, NBG_NN, &desc) || desc.bytes != 192) return 0;
+        /* Bit 29 of word 27 selects the second input's sign. */
+        kind = desc.data[27 * 4 + 3] & 0x20 ? NPU_SUB : NPU_ADD;
+    } else return 0;
+    if (in_bytes != (kind == NPU_RELU ? 1 : 2) * out_bytes ||
+        npu_matrix(&canonical, kind, x.sizes[1], x.sizes[0], y.fixed_position) != bytes ||
+        memcmp(&canonical, graph, bytes)) return 0;
+    const unsigned char *src = input;
+    unsigned char *dst = output;
+    for (size_t i = 0; i < out_bytes; i += 2) {
+        uint16_t a, b;
+        int16_t result;
+        memcpy(&a, src + i, 2);
+        if (kind == NPU_RELU) {
+            result = a > INT16_MAX ? 0 : (int16_t)a;
+        } else {
+            enum sp_op mode = kind == NPU_MUL ? SP_MUL : kind == NPU_ADD ? SP_ADD : SP_SUB;
+            memcpy(&b, src + out_bytes + i, 2);
+            if (!sp_evaluate(mode, a, b, &result)) return 0;
+        }
+        memcpy(dst + i, &result, 2);
+    }
+    return 1;
+}

@@ -5,7 +5,6 @@
 #include "conv.h"
 
 #include <float.h>
-#include <math.h>
 #include <string.h>
 
 _Static_assert(sizeof(float) == 4 && FLT_RADIX == 2 && FLT_MANT_DIG == 24 && FLT_MAX_EXP == 128,
@@ -23,16 +22,20 @@ static int valid_tensors(const struct npu_conv *c)
 {
     return c && c->inputs && c->inputs <= MAX_INPUTS && c->outputs && c->outputs <= CORES &&
            c->width >= KERNEL && c->width <= 16 && c->height >= KERNEL && c->height <= 16 &&
-           isfinite(c->input_scale) && c->input_scale > 0 &&
-           isfinite(c->output_scale) && c->output_scale > 0;
+           __builtin_isfinite(c->input_scale) && c->input_scale > 0 &&
+           __builtin_isfinite(c->output_scale) && c->output_scale > 0;
 }
 
 static uint32_t multiplier(const struct npu_conv *c)
 {
     if (!valid_tensors(c) || !c->weights || !c->bias) return 0;
     /* The descriptor carries a seven-bit exponent and no sign bit. */
-    float scale = (c->input_scale * c->weight_scale) / c->output_scale;
-    if (!isnormal(scale) || scale <= 0 || scale >= 2) return 0;
+    /* A subnormal intermediate can lose significand bits even if dividing
+     * by a tiny output scale would bring it back into the normal range. */
+    float product = c->input_scale * c->weight_scale;
+    if (!__builtin_isnormal(product)) return 0;
+    float scale = product / c->output_scale;
+    if (!__builtin_isnormal(scale) || scale <= 0 || scale >= 2) return 0;
     uint32_t bits;
     memcpy(&bits, &scale, sizeof bits);
     return bits;

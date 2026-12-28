@@ -23,6 +23,17 @@ add_sunstone_application(npu-graphs
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/../main.c" "${npu_graph_vectors}"
   INCLUDE_DIRECTORIES "${CMAKE_CURRENT_LIST_DIR}/.." "${SUNSTONE_SOURCE_ROOT}/apps/cpu-npu-concurrency"
   INPUTS "${CMAKE_CURRENT_LIST_DIR}/../vectors.py" "${CMAKE_CURRENT_LIST_DIR}/../vectors.h" "${CMAKE_CURRENT_LIST_DIR}/../receipt.h")
+option(SUNSTONE_NPU_GRAPHS_COMPILE "Recompile and compare each graph before registration" OFF)
+if(SUNSTONE_NPU_GRAPHS_COMPILE)
+  if(SUNSTONE_NPU_GRAPHS_QUEUE)
+    message(FATAL_ERROR "On-board compilation uses the one-run-each loop")
+  endif()
+  set(cc_dir "${SUNSTONE_SOURCE_ROOT}/tools/npu")
+  target_sources(npu-graphs PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../compile.c"
+    "${cc_dir}/npucc.c" "${cc_dir}/conv.c" "${cc_dir}/sp.c")
+  target_include_directories(npu-graphs PRIVATE "${cc_dir}")
+  target_compile_definitions(npu-graphs PRIVATE NPU_GRAPHS_COMPILE=1)
+endif()
 set(SUNSTONE_NPU_GRAPHS_QUEUE_DEFS "" CACHE STRING "Definitions for the queue study: QUEUE_JOBS=n, QUEUE_KMAX=n, NPU_GRAPHS_QUEUE_NO_LINK=1")
 if(SUNSTONE_NPU_GRAPHS_QUEUE)
   target_compile_definitions(npu-graphs PRIVATE NPU_GRAPHS_QUEUE=1 ${SUNSTONE_NPU_GRAPHS_QUEUE_DEFS})

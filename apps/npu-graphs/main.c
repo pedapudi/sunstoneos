@@ -756,16 +756,23 @@ void npu_graphs_main(void)
         const int at_run_time = i >= npu_graph_count;
         const struct npu_graph_vector *v = at_run_time ? &npu_graph_runtime[i - npu_graph_count].vector : &npu_graph_vectors[i];
         struct npu_graph_record *r = &receipt.graph[i];
-        unsigned model;
+        /* The service can still hold the result pointer on a registration timeout. */
+        static unsigned model;
         struct ss_npu_model info;
         r->index = i; r->input_bytes = v->input_bytes; r->output_bytes = v->reference_bytes; r->status = NPU_GRAPH_NOT_RUN;
         if (failed) continue;
         if (at_run_time) {
             /* A graph that no list of the OS image names: hand its bytes to the OS, which admits them and gives the index. */
             const struct npu_graph_runtime *g = &npu_graph_runtime[i - npu_graph_count];
+#ifdef NPU_GRAPHS_COMPILE
+            const void *graph = compile_checked(g);
+            if (!graph) { r->status = NPU_GRAPH_FAILED; failed = 1; continue; }
+#else
+            const void *graph = g->model;
+#endif
             int registered;
             const uint64_t t = ss_counter_ticks();
-            while ((registered = ss_npu_register_graph(g->model, g->model_bytes, &model)) == 0) {
+            while ((registered = ss_npu_register_graph(graph, g->model_bytes, &model)) == 0) {
                 if ((ss_counter_ticks() - t) / 24 > GRAPH_TIMEOUT_US) { registered = -1; break; }
                 ss_progress(); vTaskDelay(1);
             }
