@@ -8,15 +8,15 @@ transitions, Generic Interrupt Controller (GIC) interrupt ID 97, and fault
 retention. The [NPU implementation](../npu.md) details both programming
 interfaces and the offline host compiler and simulator dependencies.
 
-**Native compilation.** On 3-1, the [source compiler](../../tools/npu/README.md)
-ran in a FreeRTOS task. [Five individual graphs](../evidence/npu.jsonl)
-passed in run `1798478543493252613-6ae68b4b`. Run
-`1798480103271616274-1a87ea9a` added three 16 × 176 chains, with a Q12
-intermediate in NPU SRAM. The application checked each binary against its
-authenticated reference before registration. All 39,496 output bytes across
-the eight graphs matched and the service closed. Other shapes, including
-padded intermediates, have host comparisons only. Full models, including
-Mimus, still need the external compiler.
+**Native compilation.** On 3-1 the [graph application](../../apps/npu-graphs/compile.c)
+called the [compiler library](../../tools/npu/README.md) under FreeRTOS in
+[run `1798489468912256318-aa427c37`](../evidence/npu.jsonl). It verified all 12
+binaries before registration. The NPU matched all 59,208 simulator output
+bytes and the service closed cleanly. This adds 16 × 176 Sigmoid, Tanh and
+Swish, and the first Mimus query projection (8 rows, 176 features, signed
+16-bit activations and per-channel 8-bit weights). The host also reproduced
+the key projection binary and its 1,408 output codes. Full models still need
+the external compiler.
 
 **Implemented.** The synchronous API copies concatenated logical tensors and
 supports local stop and restart after `CLOSE`. The resident queue uses shared

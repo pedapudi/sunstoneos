@@ -116,6 +116,31 @@ static int inspect_pack(const uint8_t *data, size_t n)
            !fflush(stdout);
 }
 
+static int inspect(const struct nbg_model *m)
+{
+    const struct nbg_model_header *h = &m->header;
+    if (printf("target=%08x inputs=%u outputs=%u operations=%u pool=%u sram=%u\n",
+               h->target,h->input_count,h->output_count,h->operation_count,
+               h->pool_bytes,h->vip_sram_bytes) < 0) return 0;
+    for (unsigned output = 0; output < 2; ++output) {
+        unsigned count = output ? h->output_count : h->input_count;
+        for (unsigned i = 0; i < count; ++i) {
+            struct nbg_tensor t;
+            if (!nbg_model_tensor(m, output ? NBG_OUTPUT : NBG_INPUT, i, &t)) return 0;
+            printf("%s[%u] format=%u bytes=%u", output ? "output" : "input", i,
+                   t.format, t.logical_bytes);
+            if (t.quantization == 1) printf(" fraction=%d", t.fixed_position);
+            if (t.quantization == 2) {
+                float value;
+                memcpy(&value, &t.scale_bits, sizeof value);
+                printf(" scale=%.9g zero=%d", value, t.zero_point);
+            }
+            putchar('\n');
+        }
+    }
+    return !fflush(stdout) && !ferror(stdout);
+}
+
 static int evaluate(const struct nbg_model *m)
 {
     struct nbg_tensor t;
@@ -153,14 +178,8 @@ int main(int argc, char **argv)
         if (data && !fseek(f, 0, SEEK_SET) && exact(f, data, n)) {
             if (!strcmp(argv[1], "inspect") && n >= 4 && !memcmp(data, "NMDL", 4))
                 ok = inspect_pack(data, n);
-            else if (admit(data, n, &model)) {
-                const struct nbg_model_header *h = &model.header;
-                if (!strcmp(argv[1], "inspect"))
-                    ok = printf("target=%08x inputs=%u outputs=%u operations=%u pool=%u sram=%u\n",
-                                h->target,h->input_count,h->output_count,h->operation_count,
-                                h->pool_bytes,h->vip_sram_bytes) > 0 && !fflush(stdout);
-                else ok = evaluate(&model);
-            }
+            else if (admit(data, n, &model))
+                ok = !strcmp(argv[1], "inspect") ? inspect(&model) : evaluate(&model);
         }
         free(data);
         fclose(f);

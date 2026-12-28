@@ -112,6 +112,11 @@ assert coverage == dict(input_lines=3, output_lines=2, uncovered_input_lines=[(0
 # -10306.500159..., while an unrounded scale ratio gives -10306.499973...
 assert tool.int32_bias([-14192866], 1, 1, [1], 1, [0.0027904510498046875], [0.02446303702890873],
                        0.00012207403779029846, 0.00046671690669455434, 0, -32768, 32767) == [-10307]
+# At binary32 spacing near one, rounding the intermediate product would
+# raise the multiplier to 1/2. The bias quotient below rounds up to 1.5.
+eps = 2**-23
+assert tool.int32_bias([3], 1, 1, [1], 1, [1 + eps], [0], 1.5, 3 + 4*eps, 0, -8, 8) == [1]
+assert tool.int32_bias([0], 1, 1, [1], 1, [1 + 3*eps], [1.5 + 4*eps], 1, 1, 0, -8, 8) == [2]
 # The int32-bias rule: exact sums, the bias rounded once to accumulator units
 # (half to even), one rounding of the result, then the clamp.
 assert tool.int32_bias([3, -2], 1, 2, [5, 7], 1, [0.5], [0.1875], 0.25, 0.25, 0, -8, 8) == [2]

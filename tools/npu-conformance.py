@@ -247,8 +247,10 @@ def int32_bias(x, rows, k, weights, n, weight_scales, bias, input_scale, scale, 
     # The NN post-multiplier is encoded at single precision. Applying the
     # unrounded ratio instead can put the product on the other side of a tie.
     bias_scales = [float32(ws * input_scale) for ws in weight_scales]
-    offsets = [round(b / s) for b, s in zip(bias, bias_scales)]
-    multipliers = [float32(s / float32(scale)) for s in bias_scales]
+    # Bias quantization rounds the product and quotient in binary32.
+    # The channel multiplier rounds only after the division.
+    offsets = [round(float32(b / s)) for b, s in zip(bias, bias_scales)]
+    multipliers = [float32(ws * input_scale / scale) for ws in weight_scales]
     out = []
     for r in range(rows):
         row = x[r * k:(r + 1) * k]

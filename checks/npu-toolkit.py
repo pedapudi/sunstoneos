@@ -76,6 +76,7 @@ cols = range(176)
 weights = bytes(255 if k == (5 * o + 7) % 176 else 0 for o in cols for k in cols)
 params = weights + struct.pack('<176i', *(2 * i for i in cols)) + struct.pack('<176f', *((1 + i % 2) / 2 for i in cols))
 graph.write_bytes(run('compile', 'linear', 8, 176, 176, 1, 1, data=params))
+assert run('inspect', graph).count(b'bytes=2816 scale=1 zero=0') == 2
 sample = list(range(-1408, 1408, 2))
 expected = [(o - sample[r * 176 + (5 * o + 7) % 176] // 2) * (1 + o % 2) for r in range(8) for o in cols]
 assert run('emulate', graph, data=struct.pack('<1408h', *sample)) == struct.pack('<1408h', *expected)

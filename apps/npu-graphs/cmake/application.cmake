@@ -13,7 +13,11 @@ set(npu_graph_runtime_option --runtime-models "${SUNSTONE_NPU_GRAPHS_MODELS}")
 option(SUNSTONE_NPU_GRAPHS_COMPILE "Recompile and compare each graph before registration" OFF)
 if(SUNSTONE_NPU_GRAPHS_COMPILE)
   list(APPEND npu_graph_runtime_option --compile-cache "${SUNSTONE_SOURCE_CACHE}/..")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${SUNSTONE_SOURCE_ROOT}/tools/npu-conformance-references.json")
 endif()
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+  "${SUNSTONE_NPU_GRAPHS_MODELS}" "${SUNSTONE_NPU_GRAPHS_ARTIFACTS}" "${CMAKE_CURRENT_LIST_DIR}/../vectors.py"
+  "${SUNSTONE_SOURCE_ROOT}/tools/npu-catalogue.py" "${SUNSTONE_SOURCE_ROOT}/tools/npu-fixtures.json")
 execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/../vectors.py"
   --artifacts "${SUNSTONE_NPU_GRAPHS_ARTIFACTS}" --models "${CMAKE_CURRENT_BINARY_DIR}/npu-graphs-linked.json" --output "${npu_graph_vectors}"
   ${npu_graph_runtime_option}
