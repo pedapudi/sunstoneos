@@ -1,12 +1,9 @@
-#!/usr/bin/env python3
-"""Rebuild the Mimus subsampler from base model tensors and pack dictionaries."""
+"""Fold the feature mask and embedding gain into the Mimus subsampler."""
 import math
 
 import numpy as np
 
-from compare_mimus import calibration, compare, dequantize, dictionary
-
-SLOTS = (96,)
+from mimus_calibration import calibration, dequantize, dictionary, pack_dictionary
 
 
 def fold(weights):
@@ -21,14 +18,18 @@ def fold(weights):
     return kernel
 
 
-def parameters(graph, model, layer):
+def extract(graph):
     xfl, mask, yfl, _, (_, first, second, output, _) = calibration(graph)
     if (xfl, mask, yfl) != (12, 12, -1):
         raise ValueError('unexpected subsampler port scales')
-    # The fixed graph sets the input and weight fractional bits of each convolution.
-    layers = (('conv.0', first, xfl, 13), ('conv.2', second, 11, 9), ('out', output, 7, 7))
+    return [], [], [dictionary(c) for c in (first, second, output)]
+
+
+def inputs(model, layer, formats, steps, books):
+    # The fixed graph sets input and weight fractional bits for each convolution.
+    layers = (('conv.0', 12, 13), ('conv.2', 11, 9), ('out', 7, 7))
     data = bytearray()
-    for name, coeff, input_fl, wfl in layers:
+    for (name, input_fl, wfl), book in zip(layers, books):
         prefix = f'encoder.pre_encode.{name}'
         weights = dequantize(model[prefix + '.weight'])
         bias = model[prefix + '.bias'][3]
@@ -45,10 +46,6 @@ def parameters(graph, model, layer):
         b = np.rint(np.ldexp(bias, input_fl + wfl))
         if not np.isfinite(b).all() or b.min() < -2**31 or b.max() >= 2**31:
             raise ValueError(f'{name} bias exceeds int32')
-        data += dictionary(coeff)
+        data += pack_dictionary(book)
         data += w.astype('<i2').tobytes() + b.astype('<i4').tobytes()
-    return (), data
-
-
-if __name__ == '__main__':
-    compare(__doc__, 'subsample', SLOTS, parameters)
+    return data

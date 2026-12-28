@@ -1,42 +1,38 @@
-#!/usr/bin/env python3
-"""Rebuild and compare the second feed-forward stage in all 16 Mimus encoder layers.
-
-The base and overlay .mimus files supply both layer normalizations and
-both linear projections. The graph pack supplies fixed-point positions
-and channel scales.
-"""
-from compare_mimus import calibration, compare, projection, second_shift
-
-SLOTS = range(4, 96, 6)
+"""The two Mimus feed-forward blocks share the same residual computation."""
+from mimus_calibration import (calibration, dequantize, first_shift, projection,
+                               scales, second_shift, swish)
 
 
-def feedforward(model, layer, block, final_norm, desc, coeffs, residual):
-    _, first, _, second, _ = coeffs
+def feedforward_scales(desc, coeffs, residual):
+    _, first, activation, second, _ = coeffs
     norm = second_shift(desc[8])
+    linear1, silu = swish(activation, 16)
     # The residual adder aligns x and half the second projection.
     linear2 = residual - second_shift(desc[18]) - 1
+    steps = [scales(first, 704, norm, linear1), scales(second, 176, silu, linear2)]
+    return (norm, linear1, silu, linear2), steps
 
+
+def feedforward(model, layer, block, final_norm, formats, steps):
     def tensor(name):
         return model[f'encoder.layers.{layer}.{name}']
 
     data = b''.join(tensor(f'{name}.{field}')[3].astype('<f4').tobytes()
                     for name in (f'norm_{block}', final_norm)
                     for field in ('bias', 'weight'))
-    _, linear1, up = projection(first, tensor(f'{block}.linear1.weight'),
-                                tensor(f'{block}.linear1.bias')[3], xfl=norm)
-    swish, _, down = projection(second, tensor(f'{block}.linear2.weight'),
-                                tensor(f'{block}.linear2.bias')[3], yfl=linear2)
-    return (norm, linear1, swish, linear2), data + up + down
+    for i in (0, 1):
+        name = f'{block}.linear{i + 1}'
+        data += projection(steps[i], dequantize(tensor(name + '.weight')),
+                           tensor(name + '.bias')[3], formats[1 + 2 * i])
+    return data
 
 
-def parameters(graph, model, layer):
+def extract(graph):
     xfl, yfl, desc, coeffs = calibration(graph)
-    add = desc[18]
-    shift = (add[2] >> 27) | ((add[15] >> 28 & 3) << 5) | ((add[27] >> 30 & 1) << 7)
-    residual = xfl + shift - 127
-    formats, data = feedforward(model, layer, 'feed_forward2', 'norm_out', desc, coeffs, residual)
-    return (xfl, *formats, residual, yfl), data
+    residual = xfl + first_shift(desc[18])
+    formats, steps = feedforward_scales(desc, coeffs, residual)
+    return [xfl, *formats, residual, yfl], steps, []
 
 
-if __name__ == '__main__':
-    compare(__doc__, 'feedforward', SLOTS, parameters)
+def inputs(model, layer, formats, steps, books):
+    return feedforward(model, layer, 'feed_forward2', 'norm_out', formats, steps)
