@@ -1,7 +1,9 @@
 /* Directory format and command fields are described in docs/nbg-directory.md
  * and docs/hardware/npu-command-formats.md. No templates read from binaries. */
 #include "npucc.h"
+#include "encoding.h"
 #include "sp.h"
+#include "transpose.h"
 #include "activation.h"
 #include "nbg_model.h"
 #include <string.h>
@@ -12,45 +14,158 @@
 
 typedef uint32_t u32;
 enum { HEADER = 15, ENTRY = 11, ACT_BYTES = ACT_WORDS * 4, SRAM_BASE = 96 * 1024 };
-struct writer { u32 *base, *entry, *next; };
+/* The encoder lays out every fixed section before lowering directly into
+ * the caller's buffer. Only the compressed coefficient length can change.
+ * All offsets and lengths on the wire are byte counts. */
+struct graph {
+    u32 *base, *input, *output, *layer, *operation, *descriptor, *patch;
+    u32 *sram, *checks, *ranges, *coeff_range, *coeff, *tail;
+    u32 capacity, steps, state_bytes;
+};
 
-/* Each record is word sized. The only stricter alignment is the coefficient
- * block, already aligned for the one-input, 13-section directory. */
-static u32 *section(struct writer *w, enum nbg_section_id id, u32 bytes, u32 stride)
-{
-    u32 *p = w->next;
-    w->entry[0] = id + 1;
-    w->entry[1] = (u32)(p - w->base) * 4;
-    w->entry[3] = bytes;
-    w->entry[7] = id == NBG_COEFF ? 64 : 0;
-    w->entry[8] = stride;
-    w->entry += ENTRY;
-    w->next += bytes / 4;
-    return p;
-}
-
-static u32 crc32(const void *data, size_t bytes)
+static u32 crc_update(u32 crc, const void *data, size_t bytes)
 {
     const unsigned char *s = data;
-    u32 crc = UINT32_MAX;
     while (bytes--) {
         crc ^= *s++;
         for (int i = 0; i < 8; ++i)
             crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
     }
-    return ~crc;
+    return crc;
 }
 
-static void tensor(u32 *p, u32 cols, u32 rows, u32 channels, u32 scale, u32 zero,
-                   const char *name)
+static u32 *section(u32 *b, u32 *entry, enum nbg_section_id id, u32 offset, u32 length, u32 stride)
+{
+    entry[0] = id + 1;
+    entry[1] = offset;
+    entry[3] = length;
+    entry[7] = id == NBG_COEFF ? 64 : 0;
+    entry[8] = stride;
+    return b + offset / 4;
+}
+
+static int begin(struct graph *g, struct npu_buffer dst, const char *name, u32 inputs,
+                 u32 steps, u32 patches, int coefficients, u32 program_bytes)
+{
+    /* Counts are internal to the lowering functions, never from graph data. */
+    const u32 count = coefficients ? 13 : 11;
+    const u32 header[] = {0x4e4d5056,NBG_MODEL_DIRECTORY_VERSION,0x1000003b,0,0,0,
+                          48,12,1,0,0,0,60,ENTRY * 4,count};
+    u32 *b = dst.words;
+    u32 pos = (HEADER + count * ENTRY) * 4;
+    if (!b || dst.bytes < pos || dst.bytes > UINT32_MAX) return 0;
+    memset(b, 0, pos);
+    memcpy(b, header, sizeof header);
+    u32 *net;
+    struct field { enum nbg_section_id id; u32 rows, stride; u32 **address; };
+    const struct field fields[] = {
+        {NBG_NETWORK_INFO,1,220,&net}, {NBG_VIP_SRAM,1,4,&g->sram},
+        {NBG_SECTION_CHECKSUM,2 + coefficients,8,&g->checks},
+        {NBG_INPUT,inputs,112,&g->input}, {NBG_OUTPUT,1,112,&g->output},
+        {NBG_LAYER,steps,76,&g->layer}, {NBG_OPERATION,steps + 1,32,&g->operation},
+        {NBG_NN,steps,192,&g->descriptor}, {NBG_PATCH,patches,28,&g->patch},
+        {NBG_COEFF_TABLE,coefficients,8,&g->coeff_range},
+        {NBG_LOAD_STATES_TABLE,steps + 1,8,&g->ranges}
+    };
+    u32 *entry = b + HEADER;
+    for (unsigned i = 0; i < sizeof fields / sizeof fields[0]; ++i) {
+        const struct field *f = fields + i;
+        if (!f->rows) continue;
+        u32 bytes = f->stride * f->rows;
+        if (bytes > dst.bytes - pos) return 0;
+        *f->address = section(b, entry, f->id, pos, bytes, f->stride);
+        memset(*f->address, 0, bytes);
+        entry += ENTRY;
+        pos += bytes;
+    }
+    g->steps = steps;
+    g->state_bytes = 40 + steps * 32 + program_bytes;
+    u32 aligned = coefficients ? (pos + 63) & ~63u : pos;
+    if (aligned + g->state_bytes > dst.bytes) return 0;
+    memset(b + pos / 4, 0, aligned - pos);
+    g->base = b;
+    g->tail = entry;
+    g->coeff = b + aligned / 4;
+    g->capacity = dst.bytes - aligned - g->state_bytes;
+    strcpy((char *)net, name);
+    const u32 props[] = {inputs,1,steps,steps,4 + steps,1,32,10};
+    memcpy(net + 16, props, sizeof props);
+    const u32 init[] = {0xffff,0xffff,UINT32_MAX,0,0,1,0,UINT32_MAX};
+    memcpy(g->operation, init, sizeof init);
+    return 1;
+}
+
+static void pass(struct graph *g, u32 i, const char *name, u32 id, u32 source,
+                 u32 kind, u32 first_patch, u32 patches)
+{
+    u32 *layer = g->layer + 19 * i;
+    strcpy((char *)layer, name);
+    layer[16] = id;
+    layer[17] = 1;
+    layer[18] = source;
+    const u32 record[] = {kind,i,i,i + 1,first_patch,patches,0,i};
+    memcpy(g->operation + 8 * (i + 1), record, sizeof record);
+}
+
+static size_t finish(struct graph *g, u32 bytes, const u32 *prefix, u32 program_step)
+{
+    if (bytes > g->capacity || bytes % 4 || !!bytes != !!g->coeff_range) return 0;
+    u32 *b = g->base;
+    u32 pos = (u32)(g->coeff - b) * 4;
+    if (bytes) {
+        section(b, g->tail, NBG_COEFF, pos, bytes, 1);
+        g->tail += ENTRY;
+        pos += bytes;
+    }
+    u32 *state = section(b, g->tail, NBG_LOAD_STATES, pos, g->state_bytes, 1);
+    const u32 init[] = {0x0801028a,0x11,0x08010e13,2,0x08010e4e,0,0x08010e4f,0,0x08010e50,0};
+    const u32 execute[] = {0x08010e4c,bytes ? 0x0493e040 : 0x04b3f040,
+                           0x08010e5a,0x00451440,0x08010428,0,0x08010429,0};
+    memcpy(state, init, sizeof init);
+    g->ranges[1] = sizeof init;
+    u32 off = sizeof init;
+    for (u32 i = 0; i < g->steps; ++i) {
+        g->ranges[2 * i + 2] = off;
+        if (prefix && i == program_step) {
+            memcpy(state + off / 4, prefix, 104);
+            off += 104;
+        }
+        memcpy(state + off / 4, execute, sizeof execute);
+        off += sizeof execute;
+        g->ranges[2 * i + 3] = off - g->ranges[2 * i + 2];
+    }
+    b[4] = pos + off;
+    u32 *checks = g->checks;
+    checks[0] = NBG_NN + 1;
+    if (bytes) checks[2] = NBG_COEFF + 1;
+    checks[bytes ? 4 : 2] = NBG_LOAD_STATES + 1;
+    /* Exclude alignment gaps. CRC entries are still zero for this pass. */
+    u32 crc = UINT32_MAX;
+    for (u32 *entry = b + HEADER; entry <= g->tail; entry += ENTRY)
+        crc = crc_update(crc, b + entry[1] / 4, entry[3]);
+    b[3] = ~crc;
+    checks[1] = ~crc_update(UINT32_MAX, g->descriptor, 192 * g->steps);
+    if (bytes) checks[3] = ~crc_update(UINT32_MAX, g->coeff, bytes);
+    checks[bytes ? 5 : 3] = ~crc_update(UINT32_MAX, state, off);
+    return b[4];
+}
+
+static void tensor(u32 *p, u32 cols, u32 rows, u32 channels, u32 format,
+                   u32 quant, u32 scale, u32 zero, const char *name)
 {
     const u32 dims[] = {channels ? 4 : 2,cols,rows,channels ? channels : 1,1,1,1};
     memcpy(p, dims, sizeof dims);
-    p[7] = channels ? 2 : scale ? 5 : 1;  /* UINT8, INT16 or FLOAT16 */
-    p[9] = channels ? 2 : scale ? 1 : 0;
-    p[10] = scale ? scale : 0x3f800000;
+    p[7] = format;
+    p[9] = quant;
+    p[10] = scale;
     p[11] = zero;
     strcpy((char *)(p + 12), name);
+}
+
+static void matrix(u32 *p, u32 cols, u32 rows, int fraction, const char *name)
+{
+    if (fraction < 0) tensor(p, cols, rows, 0, 1, 0, 0x3f800000, 0, name);
+    else tensor(p, cols, rows, 0, 5, 1, fraction, 0, name);
 }
 
 /* A whole intermediate lives from the producer store to the consumer
@@ -98,7 +213,7 @@ static u32 intermediate(u32 *src, u32 *dst, u32 bytes, int rhs, int mul)
     return src[14];
 }
 
-static size_t emit(struct npu_binary *out, enum npu_op op, u32 rows, u32 cols,
+static size_t emit(struct npu_buffer out, enum npu_op op, u32 rows, u32 cols,
                    u32 fraction, const struct npu_conv *c, u32 in_scale, u32 out_scale)
 {
     static const char *const layers[] = {"ActivationLayer","TensorAdd_SP","TensorSub_SP",
@@ -110,53 +225,33 @@ static size_t emit(struct npu_binary *out, enum npu_op op, u32 rows, u32 cols,
     const int activation = op == NPU_RELU || op >= NPU_SIGMOID;
     const int half_input = op == NPU_SIGMOID || op == NPU_TANH;
     const u32 binary = !activation && !c, stream = op == NPU_ADD || op == NPU_SUB;
-    const u32 inputs = 1 + binary + chain, count = binary ? 11 : 13;
+    const u32 inputs = 1 + binary + chain;
     const u32 extra = stream ? 104 : 0, next_extra = chain && !stream ? 104 : 0;
     /* Reserve whole 256-byte SRAM bursts. External strides stay unpadded. */
     const u32 ring = (rows * cols * 2 + 255) & ~255u;
-    const u32 state_bytes = 40 + 32 * steps + extra + next_extra;
-    u32 *b = out->words;
-    const u32 header[] = {0x4e4d5056,NBG_MODEL_DIRECTORY_VERSION,0x1000003b,0,0,0,
-                          48,12,1,0,0,0,60,ENTRY * 4,count};
-    memset(out, 0, sizeof *out);
-    memcpy(b, header, sizeof header);
-    u32 *start = b + HEADER + count * ENTRY;
-    struct writer w = {b,b + HEADER,start};
-    u32 *net = section(&w, NBG_NETWORK_INFO, 220, 220);
-    strcpy((char *)net, c ? "conv3x3_NCHW" : "f_NCHW");
-    const u32 props[] = {inputs,1,steps,steps,4 + steps,1,32,10};
-    memcpy(net + 16, props, sizeof props);
-    u32 *sram = section(&w, NBG_VIP_SRAM, 4, 4);
-    u32 *checks = section(&w, NBG_SECTION_CHECKSUM, (3 - binary) * 8, 8);
-    u32 *in = section(&w, NBG_INPUT, 112 * inputs, 112);
-    u32 *output = section(&w, NBG_OUTPUT, 112, 112);
-    tensor(in, cols, rows, c ? c->inputs : 0, c ? in_scale : stream || half_input ? 0 :
-           op == NPU_MUL ? 13 : fraction, c ? c->input_zero : 0, "input/output[0]");
-    if (binary) tensor(in + 28, cols, rows, 0, stream ? 0 : 12, 0, "input/output[1]");
-    if (chain) tensor(in + 56, cols, rows, 0, stream ? 13 : 0, 0, "input/output[2]");
-    tensor(output, c ? cols - 2 : cols, c ? rows - 2 : rows, c ? c->outputs : 0,
-           c ? out_scale : fraction, c ? c->output_zero : 0, "uid_1_out_0");
-    u32 *layer = section(&w, NBG_LAYER, 76 * steps, 76);
-    strcpy((char *)layer, layers[activation ? NPU_RELU : op]);
-    layer[16] = c ? 2 : steps;
-    layer[17] = 1;
-    layer[18] = steps;
-    if (chain) {
-        strcpy((char *)(layer + 19), layers[second]);
-        layer[35] = 3;
-        layer[36] = layer[37] = 1;
+    struct graph g = {0};
+    if (!begin(&g, out, c ? "conv3x3_NCHW" : "f_NCHW", inputs, steps, chain ? 11 : 5,
+               !binary, extra + next_extra)) return 0;
+    if (c) {
+        tensor(g.input, cols, rows, c->inputs, 2, 2, in_scale, c->input_zero, "input/output[0]");
+        tensor(g.output, cols - 2, rows - 2, c->outputs, 2, 2, out_scale, c->output_zero, "uid_1_out_0");
+    } else {
+        int input = stream || half_input ? -1 : op == NPU_MUL ? 13 : (int)fraction;
+        matrix(g.input, cols, rows, input, "input/output[0]");
+        if (binary) matrix(g.input + 28, cols, rows, stream ? -1 : 12, "input/output[1]");
+        if (chain) matrix(g.input + 56, cols, rows, stream ? 13 : -1, "input/output[2]");
+        matrix(g.output, cols, rows, op == NPU_TANH ? -1 : (int)fraction, "uid_1_out_0");
     }
+    pass(&g, 0, layers[activation ? NPU_RELU : op], c ? 2 : steps, steps,
+         activation ? 7 : stream ? 6 : 2, 1, 4 + chain);
+    if (chain) pass(&g, 1, layers[second], 3, 1, second == NPU_MUL ? 2 : 6, 6, 5);
     const u32 last = UINT32_MAX;
-    const u32 ops[] = {0xffff,0xffff,last,0,0,1,0,last,
-                       activation ? 7 : stream ? 6 : 2,0,0,1,1,4 + chain,0,0,
-                       second == NPU_MUL ? 2 : 6,1,1,2,6,5,0,1};
-    memcpy(section(&w, NBG_OPERATION, 32 * (steps + 1), 32), ops, 32 * (steps + 1));
-    u32 *d = section(&w, NBG_NN, 192 * steps, 192);
+    u32 *d = g.descriptor;
     /* Patch the SRAM base and descriptor, optional second input, first
      * input, output and (for unary operations only) coefficient address. */
     const u32 patches[][7] = {{1,20,8,last},{0,20 + extra,0,0,0,1},
                               {1,136,1,1},{1,24,1},{1,28,2},{1,20,5,0,0,1}};
-    u32 *patch = section(&w, NBG_PATCH, chain ? 308 : 140, 28);
+    u32 *patch = g.patch;
     memcpy(patch, patches, 56);
     if (chain) {
         const u32 base = SRAM_BASE, end = base + ring;
@@ -169,32 +264,30 @@ static size_t emit(struct npu_binary *out, enum npu_op op, u32 rows, u32 cols,
         memcpy(patch + 49, read + (rhs ? 0 : 3), 84);
         memcpy(patch + 70, patches + 4, 28);
     } else memcpy(patch + 14, patches + (binary ? 2 : 3), 84);
-    u32 *range = binary ? NULL : section(&w, NBG_COEFF_TABLE, 8, 8);
-    const u32 ranges[] = {0,40,40,32 + extra,72 + extra,32 + next_extra};
-    memcpy(section(&w, NBG_LOAD_STATES_TABLE, 8 * (steps + 1), 8), ranges, 8 * (steps + 1));
-    u32 *coeff = NULL, coeff_bytes = 0, prefix[26];
+    u32 coeff_bytes = 0, prefix[26];
     if (c) {
         struct npu_conv_code code;
         if (!npu_conv_lower(c, &code)) return 0;
         memcpy(d, code.descriptor, sizeof code.descriptor);
-        *sram = code.sram_bytes;
-        range[1] = coeff_bytes = code.coeff_bytes;
-        coeff = section(&w, NBG_COEFF, coeff_bytes, 1);
-        memcpy(coeff, code.coeff, coeff_bytes);
+        *g.sram = code.sram_bytes;
+        g.coeff_range[1] = coeff_bytes = code.coeff_bytes;
+        if (coeff_bytes > g.capacity) return 0;
+        memcpy(g.coeff, code.coeff, coeff_bytes);
     } else if (binary) {
         enum sp_op sp = op == NPU_MUL ? SP_MUL : op == NPU_ADD ? SP_ADD : SP_SUB;
         if (!sp_descriptor(sp, rows, cols, d, prefix)) return 0;
         if (chain) {
             if (!sp_descriptor(second == NPU_MUL ? SP_MUL : SP_ADD, rows, cols, d + 48, prefix)) return 0;
-            *sram = intermediate(d, d + 48, ring, rhs, second == NPU_MUL);
-            if (!*sram) return 0;
-        } else *sram = d[14] + (stream ? 0xa00 : 0);
+            *g.sram = intermediate(d, d + 48, ring, rhs, second == NPU_MUL);
+            if (!*g.sram) return 0;
+        } else *g.sram = d[14] + (stream ? 0xa00 : 0);
     } else {
-        *sram = SRAM_BASE;
-        range[1] = ACT_BYTES;
+        *g.sram = SRAM_BASE;
+        g.coeff_range[1] = ACT_BYTES;
         coeff_bytes = (ACT_BYTES + 63) & ~63u;
-        coeff = section(&w, NBG_COEFF, coeff_bytes, 1);
-        activation_table(op, coeff);
+        if (coeff_bytes > g.capacity) return 0;
+        activation_table(op, g.coeff);
+        memset(g.coeff + ACT_WORDS, 0, coeff_bytes - ACT_BYTES);
         const u32 pitch = cols * 2, plane = rows * pitch;
         const u32 tx = cols < 127 ? cols : 127;
         const u32 ty = rows < 320 / tx ? rows : 320 / tx;
@@ -213,31 +306,12 @@ static size_t emit(struct npu_binary *out, enum npu_op op, u32 rows, u32 cols,
         if (ty > 127) return 0;
         memcpy(d, act, sizeof act);
     }
-    u32 *state = section(&w, NBG_LOAD_STATES, state_bytes, 1);
-    const u32 init[] = {0x0801028a,0x11,0x08010e13,2,0x08010e4e,0,0x08010e4f,0,0x08010e50,0};
-    const u32 execute[] = {0x08010e4c,binary ? 0x04b3f040 : 0x0493e040,
-                            0x08010e5a,0x00451440,0x08010428,0,0x08010429,0};
-    memcpy(state, init, sizeof init);
-    if (extra) memcpy(state + 10, prefix, extra);
-    memcpy(state + 10 + extra / 4, execute, sizeof execute);
-    if (chain) {
-        if (next_extra) memcpy(state + 18 + extra / 4, prefix, next_extra);
-        memcpy(state + state_bytes / 4 - 8, execute, sizeof execute);
-    }
-    checks[0] = NBG_NN + 1;
-    if (coeff) checks[2] = NBG_COEFF + 1;
-    checks[coeff ? 4 : 2] = NBG_LOAD_STATES + 1;
-    b[4] = (u32)(w.next - b) * 4;
-    b[3] = crc32(start, (size_t)(w.next - start) * 4);
-    checks[1] = crc32(d, 192 * steps);
-    if (coeff) checks[3] = crc32(coeff, coeff_bytes);
-    checks[coeff ? 5 : 3] = crc32(state, state_bytes);
-    return b[4];
+    return finish(&g, coeff_bytes, stream || next_extra ? prefix : NULL, next_extra != 0);
 }
 
-size_t npu_matrix(struct npu_binary *out, enum npu_op op, u32 rows, u32 cols, unsigned fraction)
+size_t npu_matrix(struct npu_buffer out, enum npu_op op, u32 rows, u32 cols, unsigned fraction)
 {
-    if (!out || (unsigned)op > NPU_SWISH || op == NPU_CONV ||
+    if ((unsigned)op > NPU_SWISH || op == NPU_CONV ||
         !rows || !cols || rows >= 8192 || cols >= 8192) return 0;
     unsigned expected = op == NPU_ADD_MUL_RHS ? 11 : op == NPU_SIGMOID ? 15 :
                         op == NPU_TANH ? 0 : op == NPU_SWISH ? 13 : 12;
@@ -245,9 +319,9 @@ size_t npu_matrix(struct npu_binary *out, enum npu_op op, u32 rows, u32 cols, un
     return emit(out, op, rows, cols, fraction, NULL, 0, 0);
 }
 
-size_t npu_convolution(struct npu_binary *out, const struct npu_conv *c)
+size_t npu_convolution(struct npu_buffer out, const struct npu_conv *c)
 {
-    if (!out || !c) return 0;
+    if (!c) return 0;
     u32 input, output;
     memcpy(&input, &c->input_scale, 4);
     memcpy(&output, &c->output_scale, 4);
@@ -255,8 +329,50 @@ size_t npu_convolution(struct npu_binary *out, const struct npu_conv *c)
 }
 
 /* Reconstruct the stored scales after decoding the fused multiplier. */
-size_t npu_reencode_conv(struct npu_binary *out, const struct npu_conv *c,
+size_t npu_reencode_conv(struct npu_buffer out, const struct npu_conv *c,
                          u32 in_scale, u32 out_scale)
 {
+    if (!c) return 0;
     return emit(out, NPU_CONV, c->height, c->width, 0, c, in_scale, out_scale);
+}
+
+/* Two NT passes move the feature dimension around the 1x1 NN pass.
+ * Both transposes reuse part of the kernel cache for scratch. */
+size_t npu_reencode_linear(struct npu_buffer out, const struct npu_linear *l,
+                           u32 in_scale, u32 out_scale)
+{
+    struct graph g = {0};
+    if (!l || !begin(&g, out, "linear_NCHW", 1, 3, 15, 1, 0)) return 0;
+    u32 *d = g.descriptor, bytes;
+    if (!npu_linear_lower(l, d + 48, (uint8_t *)g.coeff, g.capacity, &bytes, g.sram)) return 0;
+    g.coeff_range[1] = bytes;
+    const u32 start = SRAM_BASE, next = start + 2 * l->inputs * l->rows;
+    const u32 end = *g.sram, result = end - 2 * l->outputs * l->rows;
+    if (result < next + NPU_TRANSPOSE_SCRATCH ||
+        !npu_transpose_lower(d, l->rows, l->inputs, start) ||
+        !npu_transpose_lower(d + 96, l->outputs, l->rows, result)) return 0;
+    tensor(g.input, l->inputs, l->rows, 0, 5, 2, in_scale, 0, "input/output[0]");
+    tensor(g.output, l->outputs, l->rows, 0, 5, 2, out_scale, 0, "uid_1_out_0");
+    const u32 last = UINT32_MAX;
+    pass(&g, 0, "TensorTranspose", 2, last, 8, 1, 4);
+    pass(&g, 1, "ConvolutionReluPoolingLayer2", 4, last, 2, 5, 6);
+    pass(&g, 2, "TensorTranspose", 3, 1, 8, 11, 4);
+    const u32 patches[][7] = {
+        {1,20,8,last},
+        {0,20,0,0,0,1},{1,24,1},{1,28,8,last,start},{1,76,8,last,next,1},
+        {0,20,0,0,0,1},{1,24,8,last,start},{1,84,8,last,next,1},
+        {1,28,8,last,result},{1,76,8,last,end,1},{1,20,5,0,0,1},
+        {0,20,0,0,0,1},{1,24,8,last,result},{1,84,8,last,end,1},{1,28,2}
+    };
+    memcpy(g.patch, patches, sizeof patches);
+    return finish(&g, bytes, NULL, 0);
+}
+
+size_t npu_projection(struct npu_buffer out, const struct npu_linear *l)
+{
+    if (!l) return 0;
+    u32 input, output;
+    memcpy(&input, &l->input_scale, 4);
+    memcpy(&output, &l->output_scale, 4);
+    return npu_reencode_linear(out, l, input, output);
 }

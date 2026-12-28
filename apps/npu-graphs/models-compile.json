@@ -1,4 +1,5 @@
 {
  "npu_models": ["graph-relu", "graph-add", "graph-sub", "graph-mul", "conv8",
-                "graph-chainA", "graph-chainB", "graph-chainC"]
+                "graph-chainA", "graph-chainB", "graph-chainC", "graph-sig", "graph-tanh",
+                "graph-swish", "linear-i16-per-row"]
 }

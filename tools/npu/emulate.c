@@ -1,4 +1,5 @@
-#include "npucc.h"
+#include "encoding.h"
+#include "transpose.h"
 #include "sp.h"
 #include "activation.h"
 #include "nbg_model.h"
@@ -7,20 +8,37 @@
 /* Rebuild the complete encoding before evaluating it. This checks table
  * contents, instruction selection and state that a valid CRC cannot identify.
  * No graph-supplied address is dereferenced. */
-int npu_emulate(const void *graph, size_t bytes, const void *input, size_t in_bytes,
+int npu_emulate(struct npu_workspace *work, const void *graph, size_t bytes, const void *input, size_t in_bytes,
                 void *output, size_t out_bytes)
 {
     struct nbg_model m;
     struct nbg_tensor x, y;
     struct nbg_operation op;
-    struct npu_binary canonical;
-    if (!input || !output || !bytes || bytes > sizeof canonical ||
+    if (!work || !input || !output || !bytes || bytes > sizeof work->canonical ||
         nbg_model_open(graph, bytes, &m) != NBG_DECODE_OK ||
-        (m.header.operation_count != 2 && m.header.operation_count != 3) || m.header.output_count != 1 ||
+        m.header.output_count != 1 ||
         !nbg_model_operation(&m, 1, &op) ||
         !nbg_model_tensor(&m, NBG_INPUT, 0, &x) ||
         !nbg_model_tensor(&m, NBG_OUTPUT, 0, &y) || out_bytes != y.logical_bytes) return 0;
 
+    struct npu_buffer canonical = {work->canonical, sizeof work->canonical};
+    if (m.header.operation_count == 4) {
+        struct nbg_span coeff, desc;
+        uint32_t d[3][48];
+        if (op.kind != 8 || m.header.input_count != 1 || in_bytes != sizeof work->input ||
+            out_bytes != sizeof work->output || x.logical_bytes != in_bytes ||
+            !nbg_model_section(&m, NBG_COEFF, &coeff) ||
+            !nbg_model_section(&m, NBG_NN, &desc) || desc.bytes != sizeof d) return 0;
+        struct npu_linear l = {.rows=x.sizes[1],.inputs=x.sizes[0],.outputs=y.sizes[0]};
+        memcpy(d, desc.data, sizeof d);
+        if (!npu_linear_decode(d[1], coeff.data, coeff.bytes, &l, work->weights, work->bias, work->scales) ||
+            npu_reencode_linear(canonical, &l, x.scale_bits, y.scale_bits) != bytes ||
+            memcmp(canonical.words, graph, bytes)) return 0;
+        return npu_transpose_run(d[0], input, work->input) &&
+               npu_linear_run(&l, work->input, work->output) &&
+               npu_transpose_run(d[2], work->output, output);
+    }
+    if (m.header.operation_count != 2 && m.header.operation_count != 3) return 0;
     if (x.format == 2) {
         struct nbg_span coeff, desc;
         uint32_t d[48];
@@ -32,11 +50,9 @@ int npu_emulate(const void *graph, size_t bytes, const void *input, size_t in_by
         memcpy(&c.input_scale, &x.scale_bits, 4);
         memcpy(&c.output_scale, &y.scale_bits, 4);
         memcpy(d, desc.data, sizeof d);
-        uint8_t weights[288];
-        int32_t bias[8];
-        if (!npu_conv_decode(d, coeff.data, coeff.bytes, &c, weights, bias) ||
-            npu_reencode_conv(&canonical, &c, x.scale_bits, y.scale_bits) != bytes ||
-            memcmp(&canonical, graph, bytes)) return 0;
+        if (!npu_conv_decode(d, coeff.data, coeff.bytes, &c, (uint8_t *)work->weights, work->bias) ||
+            npu_reencode_conv(canonical, &c, x.scale_bits, y.scale_bits) != bytes ||
+            memcmp(canonical.words, graph, bytes)) return 0;
         return npu_conv_run(&c, input, output);
     }
     enum npu_op kind;
@@ -63,8 +79,8 @@ int npu_emulate(const void *graph, size_t bytes, const void *input, size_t in_by
         kind = desc.data[27 * 4 + 3] & 0x20 ? NPU_SUB : NPU_ADD;
     } else return 0;
     if (in_bytes != (table ? 1 : 2 + chain) * out_bytes ||
-        npu_matrix(&canonical, kind, x.sizes[1], x.sizes[0], y.fixed_position) != bytes ||
-        memcmp(&canonical, graph, bytes)) return 0;
+        npu_matrix(canonical, kind, x.sizes[1], x.sizes[0], y.fixed_position) != bytes ||
+        memcmp(canonical.words, graph, bytes)) return 0;
     const unsigned char *src = input;
     unsigned char *dst = output;
     for (size_t i = 0; i < out_bytes; i += 2) {

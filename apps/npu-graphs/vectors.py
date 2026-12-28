@@ -4,14 +4,46 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import struct
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def projection(cache, entry):
+    """Prepare source parameters independently of the compiled reference graph."""
+    refs = json.loads((ROOT / 'tools/npu-conformance-references.json').read_text())
+    files = refs['models'][entry['name']]['reference']['files']
+
+    def read(name, fmt):
+        raw = (cache / files[name]['path']).read_bytes()
+        if hashlib.sha256(raw).hexdigest() != files[name]['sha256']:
+            raise ValueError(name + ': projection data differs from the pinned source')
+        return struct.unpack('<' + fmt, raw)
+
+    def scale(key):
+        return struct.unpack('<f', struct.pack('<I', entry[key][0]['scale_bits']))[0]
+
+    def f32(x):
+        return struct.unpack('<f', struct.pack('<f', x))[0]
+
+    xs, ys = scale('inputs'), scale('outputs')
+    weights = read('w.i8', '30976b')
+    ws = read('ws.f32', '176f')
+    # Each rounding step occurs in binary32, as in the ONNX importer.
+    bias = [round(f32(b / f32(xs * w))) for b, w in zip(read('bias.f32', '176f'), ws)]
+    return (f'{{8,176,176,{xs.hex()}f,{ys.hex()}f,'
+            '(const int8_t[]){' + ','.join(map(str, weights)) + '},'
+            '(const int32_t[]){' + ','.join(map(str, bias)) + '},'
+            '(const float[]){' + ','.join(w.hex() + 'f' for w in ws) + '}}')
+
+
 p = argparse.ArgumentParser(description=__doc__)
 p.add_argument('--artifacts', type=Path, required=True)
 p.add_argument('--models', type=Path, required=True)
 p.add_argument('--output', type=Path, required=True)
 p.add_argument('--runtime-models', type=Path, help='a model list whose graphs the application registers at run time')
+p.add_argument('--compile-cache', type=Path, help='source parameters for the on-board compiler check')
 a = p.parse_args()
 spec = importlib.util.spec_from_file_location('graph_catalogue', ROOT / 'tools/npu-catalogue.py')
 catalogue = importlib.util.module_from_spec(spec)
@@ -44,9 +76,12 @@ text += f'const unsigned npu_graph_count={len(entries)}u;\n'
 # Graphs for run-time registration: the model bytes are embedded too (the OS image links no entry for them).
 runtime_rows = []
 model_numbers = {}
+parameters = '{0}'
 if a.runtime_models:
     for number, entry in enumerate(catalogue.application_models([a.runtime_models])):
         files = artifacts[entry['name']]
+        if a.compile_cache and entry['name'] == 'linear-i16-per-row':
+            parameters = projection(a.compile_cache, entry)
         model = Path(files['model']).read_bytes()
         if len(model) != entry['model']['bytes'] or hashlib.sha256(model).hexdigest() != entry['model']['sha256']:
             raise ValueError(entry['name'] + ': model differs from its catalogue data')
@@ -69,4 +104,6 @@ if a.runtime_models:
             json.dumps(entry['name']), number, number, number, number, model_number, model_number))
 text += 'const struct npu_graph_runtime npu_graph_runtime[]={' + (','.join(runtime_rows) or '{{0}}') + '};\n'
 text += f'const unsigned npu_graph_runtime_count={len(runtime_rows)}u;\n'
+if a.compile_cache:
+    text += '#include "linear.h"\nconst struct npu_linear npu_graph_projection = ' + parameters + ';\n'
 a.output.write_text(text)

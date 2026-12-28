@@ -1,6 +1,7 @@
 #ifndef SUNSTONE_NPUCC_H
 #define SUNSTONE_NPUCC_H
 #include "conv.h"
+#include "linear.h"
 #include <stddef.h>
 
 enum npu_op { NPU_RELU, NPU_ADD, NPU_SUB, NPU_MUL, NPU_CONV,
@@ -14,15 +15,29 @@ enum npu_op { NPU_RELU, NPU_ADD, NPU_SUB, NPU_MUL, NPU_CONV,
  * pass the output fraction 15, 0 and 13 respectively.
  * Emit a native graph. Zero means unsupported, otherwise the result
  * is the byte length of the graph in out->words. Inputs and output must be disjoint.
- * The largest profile includes a 4 KiB activation table. */
-struct npu_binary { uint32_t words[1458]; };
-size_t npu_matrix(struct npu_binary *out, enum npu_op op,
+ * Storage belongs to the caller. Discard partial contents on failure.
+ * A projection uses 2496 header and descriptor bytes, compressed
+ * coefficients and 136 command bytes. Other graphs fit in 5832 bytes. */
+enum { NPU_SMALL_BYTES = 5832, NPU_PROJECTION_BYTES = 2496 + NPU_LINEAR_COEFF_MAX + 136 };
+struct npu_buffer { uint32_t *words; size_t bytes; };
+size_t npu_matrix(struct npu_buffer out, enum npu_op op,
                   uint32_t rows, uint32_t cols, unsigned fraction);
-size_t npu_convolution(struct npu_binary *out, const struct npu_conv *conv);
+size_t npu_convolution(struct npu_buffer out, const struct npu_conv *conv);
+
+size_t npu_projection(struct npu_buffer out, const struct npu_linear *linear);
+
+/* Emulator scratch is separate from compilation. Keep it off task stacks. */
+struct npu_workspace {
+    uint32_t canonical[NPU_PROJECTION_BYTES / 4];
+    int8_t weights[NPU_LINEAR_FEATURES * NPU_LINEAR_FEATURES];
+    int32_t bias[NPU_LINEAR_FEATURES];
+    float scales[NPU_LINEAR_FEATURES];
+    int16_t input[NPU_LINEAR_FEATURES * NPU_LINEAR_ROWS], output[NPU_LINEAR_FEATURES * NPU_LINEAR_ROWS];
+};
 
 /* Matrix inputs are concatenated in operand order. The emulator reads
  * unpatched graphs and raw codes, with exact byte counts. Discard the output
  * on error. All buffers must be disjoint. */
-int npu_emulate(const void *graph, size_t bytes, const void *input, size_t in_bytes,
+int npu_emulate(struct npu_workspace *work, const void *graph, size_t bytes, const void *input, size_t in_bytes,
                 void *output, size_t out_bytes);
 #endif

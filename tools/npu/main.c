@@ -30,16 +30,30 @@ static float scale(const char *s)
     return *end ? 0 : value;
 }
 
-static size_t compile(struct npu_binary *b, int n, char **a)
+static size_t compile(struct npu_buffer b, int n, char **a)
 {
     static const char *const names[] = {
         [NPU_RELU]="relu", [NPU_ADD]="add", [NPU_SUB]="sub", [NPU_MUL]="mul",
-        [NPU_MUL_ADD]="mul-add", [NPU_MUL_ADD_RHS]="mul-add-rhs", [NPU_ADD_MUL_RHS]="add-mul-rhs"
+        [NPU_MUL_ADD]="mul-add", [NPU_MUL_ADD_RHS]="mul-add-rhs", [NPU_ADD_MUL_RHS]="add-mul-rhs",
+        [NPU_SIGMOID]="sigmoid", [NPU_TANH]="tanh", [NPU_SWISH]="swish"
     };
     for (unsigned i = 0; i < sizeof names / sizeof *names; ++i) {
         if (!names[i] || n != (i == NPU_RELU ? 4 : 3) || strcmp(a[0], names[i])) continue;
-        unsigned fraction = i == NPU_RELU ? number(a[3]) : i == NPU_ADD_MUL_RHS ? 11 : 12;
+        unsigned fraction = i == NPU_RELU ? number(a[3]) : i == NPU_ADD_MUL_RHS ? 11 :
+                            i == NPU_TANH ? 0 : i == NPU_SIGMOID ? 15 : i == NPU_SWISH ? 13 : 12;
         return npu_matrix(b, i, number(a[1]), number(a[2]), fraction);
+    }
+    if (n == 6 && !strcmp(a[0], "linear")) {
+        enum { F = NPU_LINEAR_FEATURES };
+        static int8_t weights[F * F];
+        int32_t bias[F];
+        float scales[F];
+        struct npu_linear l = {number(a[1]), number(a[2]), number(a[3]), scale(a[4]), scale(a[5]),
+                               weights, bias, scales};
+        if (l.rows != NPU_LINEAR_ROWS || l.inputs != F || l.outputs != F ||
+            fread(weights, sizeof weights, 1, stdin) != 1 || fread(bias, sizeof bias, 1, stdin) != 1 ||
+            !exact(stdin, scales, sizeof scales)) return 0;
+        return npu_projection(b, &l);
     }
     if (n != 11 || strcmp(a[0], "conv")) return 0;
     unsigned inputs = number(a[3]), outputs = number(a[4]);
@@ -105,7 +119,7 @@ static int inspect_pack(const uint8_t *data, size_t n)
 static int evaluate(const struct nbg_model *m)
 {
     struct nbg_tensor t;
-    if (m->bytes > sizeof(struct npu_binary) || m->header.input_count > 3 ||
+    if (m->bytes > NPU_PROJECTION_BYTES || m->header.input_count > 3 ||
         m->header.output_count != 1 || !nbg_model_tensor(m, NBG_OUTPUT, 0, &t) ||
         t.logical_bytes > 2u * 8191 * 8191) return 0;
     size_t out_bytes = t.logical_bytes, in_bytes = 0;
@@ -114,8 +128,9 @@ static int evaluate(const struct nbg_model *m)
         in_bytes += t.logical_bytes;
     }
     void *input = malloc(in_bytes), *output = malloc(out_bytes);
+    static struct npu_workspace scratch;
     int ok = input && output && exact(stdin, input, in_bytes) &&
-             npu_emulate(m->data, m->bytes, input, in_bytes, output, out_bytes) &&
+             npu_emulate(&scratch, m->data, m->bytes, input, in_bytes, output, out_bytes) &&
              write_all(output, out_bytes);
     free(input);
     free(output);
@@ -127,9 +142,9 @@ int main(int argc, char **argv)
     struct nbg_model model;
     int ok = 0;
     if (argc > 2 && !strcmp(argv[1], "compile")) {
-        struct npu_binary b;
-        size_t bytes = compile(&b, argc - 2, argv + 2);
-        ok = bytes && admit(&b, bytes, &model) && write_all(&b, bytes);
+        static uint32_t b[NPU_PROJECTION_BYTES / 4];
+        size_t bytes = compile((struct npu_buffer){b, sizeof b}, argc - 2, argv + 2);
+        ok = bytes && admit(b, bytes, &model) && write_all(b, bytes);
     } else if (argc == 3 && (!strcmp(argv[1], "emulate") || !strcmp(argv[1], "inspect"))) {
         FILE *f = fopen(argv[2], "rb");
         if (!f) { perror(argv[2]); return 1; }
@@ -151,7 +166,8 @@ int main(int argc, char **argv)
         fclose(f);
     } else {
         fputs("npucc compile relu ROWS COLS 12|13\n"
-              "npucc compile add|sub|mul|mul-add|mul-add-rhs|add-mul-rhs ROWS COLS\n"
+              "npucc compile linear ROWS K N XS YS < weights-bias-scales\n"
+              "npucc compile sigmoid|tanh|swish|add|sub|mul|mul-add|mul-add-rhs|add-mul-rhs ROWS COLS\n"
               "npucc compile conv W H IN OUT XS XZ WS WZ YS YZ < weights-and-bias\n"
               "npucc inspect graph.nb|models.region\nnpucc emulate graph.nb < inputs > output\n", stderr);
         return 2;

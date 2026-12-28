@@ -10,6 +10,10 @@ endif()
 # No graph is linked into the OS image: the list the vectors tool takes for linked models is empty.
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/npu-graphs-linked.json" "{\"npu_models\": []}\n")
 set(npu_graph_runtime_option --runtime-models "${SUNSTONE_NPU_GRAPHS_MODELS}")
+option(SUNSTONE_NPU_GRAPHS_COMPILE "Recompile and compare each graph before registration" OFF)
+if(SUNSTONE_NPU_GRAPHS_COMPILE)
+  list(APPEND npu_graph_runtime_option --compile-cache "${SUNSTONE_SOURCE_CACHE}/..")
+endif()
 execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/../vectors.py"
   --artifacts "${SUNSTONE_NPU_GRAPHS_ARTIFACTS}" --models "${CMAKE_CURRENT_BINARY_DIR}/npu-graphs-linked.json" --output "${npu_graph_vectors}"
   ${npu_graph_runtime_option}
@@ -23,14 +27,14 @@ add_sunstone_application(npu-graphs
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/../main.c" "${npu_graph_vectors}"
   INCLUDE_DIRECTORIES "${CMAKE_CURRENT_LIST_DIR}/.." "${SUNSTONE_SOURCE_ROOT}/apps/cpu-npu-concurrency"
   INPUTS "${CMAKE_CURRENT_LIST_DIR}/../vectors.py" "${CMAKE_CURRENT_LIST_DIR}/../vectors.h" "${CMAKE_CURRENT_LIST_DIR}/../receipt.h")
-option(SUNSTONE_NPU_GRAPHS_COMPILE "Recompile and compare each graph before registration" OFF)
 if(SUNSTONE_NPU_GRAPHS_COMPILE)
   if(SUNSTONE_NPU_GRAPHS_QUEUE)
     message(FATAL_ERROR "On-board compilation uses the one-run-each loop")
   endif()
   set(cc_dir "${SUNSTONE_SOURCE_ROOT}/tools/npu")
   target_sources(npu-graphs PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../compile.c"
-    "${cc_dir}/npucc.c" "${cc_dir}/conv.c" "${cc_dir}/sp.c")
+    "${cc_dir}/npucc.c" "${cc_dir}/conv.c" "${cc_dir}/sp.c"
+    "${cc_dir}/activation.c" "${cc_dir}/linear.c" "${cc_dir}/transpose.c")
   target_include_directories(npu-graphs PRIVATE "${cc_dir}")
   target_compile_definitions(npu-graphs PRIVATE NPU_GRAPHS_COMPILE=1)
 endif()

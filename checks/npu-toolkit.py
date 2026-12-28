@@ -38,7 +38,7 @@ for case in fixtures['graphs']:
         op = (case.get('first', 'Mul') + '-' + case.get('second', 'Add')).lower()
         if case.get('swap'):
             op += '-rhs'
-    elif case.get('op') in ('Add', 'Sub', 'Mul', 'Relu') and case['kind'] in ('un', 'bin'):
+    elif case.get('op') in ('Add', 'Sub', 'Mul', 'Relu', 'Sigmoid', 'Tanh', 'Swish') and case['kind'] in ('un', 'bin'):
         op = case['op'].lower()
     else:
         continue
@@ -65,9 +65,21 @@ output = run('emulate', graph, data=samples)
 assert hashlib.sha256(output).hexdigest() == fixture['outputs'][0]['reference']['sha256']
 run('compile', 'conv', 3, 3, 1, 1, '0x1p-126', 0, '0x1.8p-24', 0, '0x1p-126', 0,
     data=bytes(9) + struct.pack('<i', 33554432), reject=True)
-run('compile', 'conv', 3, 3, 1, 1, 1, 0, 1, 0, 1, 0, data=bytes([255])*9 + struct.pack('<i', 2**31-1), reject=True)
+run('compile', 'conv', 3, 3, 1, 1, 1, 0, 1, 0, 1, 0, data=bytes([127])*9 + struct.pack('<i', 2**31-1), reject=True)
+run('compile', 'conv', 3, 3, 1, 1, 1, 0, 1, 0, 1, 0, data=bytes([255])*9 + bytes(4), reject=True)
 graph.write_bytes(nb[:-1] + bytes([nb[-1] ^ 1]))
 run('emulate', graph, data=samples, reject=True)
+
+# A signed permutation with varying channel gains distinguishes the two
+# transpose directions, per-output bias, scale and row order.
+cols = range(176)
+weights = bytes(255 if k == (5 * o + 7) % 176 else 0 for o in cols for k in cols)
+params = weights + struct.pack('<176i', *(2 * i for i in cols)) + struct.pack('<176f', *((1 + i % 2) / 2 for i in cols))
+graph.write_bytes(run('compile', 'linear', 8, 176, 176, 1, 1, data=params))
+sample = list(range(-1408, 1408, 2))
+expected = [(o - sample[r * 176 + (5 * o + 7) % 176] // 2) * (1 + o % 2) for r in range(8) for o in cols]
+assert run('emulate', graph, data=struct.pack('<1408h', *sample)) == struct.pack('<1408h', *expected)
+run('compile', 'linear', 8, 176, 176, 1, 1, data=params[:-1], reject=True)
 
 # Distinguish binary32 intermediate rounding, half subnormal flushing and
 # operand order. All are observable on the pinned simulator.
@@ -86,5 +98,5 @@ assert hashlib.sha256(run('compile', 'mul-add-rhs', 17, 173)).hexdigest() == (
     '9231814c8103c3937fff1285997872212a98bda005a035ea7efe0b02fcefd2a4')
 run('compile', 'relu', 8192, 1, 12, reject=True)
 run('compile', 'relu', 1, 1, 14, reject=True)
-run('emulate', args.graphs / 'swish/export_nbg_unify/network_binary.nb', data=bytes(5632), reject=True)
+run('emulate', args.graphs / 'sm32/export_nbg_unify/network_binary.nb', data=bytes(5632), reject=True)
 print('Matched native NBG graphs, reference outputs and arithmetic boundaries. Invalid inputs refused.')

@@ -51,6 +51,8 @@ static int biases(const struct npu_conv *c, int32_t corrected[CORES])
         int64_t b = c->bias[o], low = b, high = b;
         for (unsigned k = 0; k < n; k++) {
             int w = c->weights[o * n + k] - c->weight_zero;
+            /* Only one byte is available for the centered coefficient. */
+            if (w < INT8_MIN || w > INT8_MAX) return 0;
             b += (128 - c->input_zero) * w;
             low += ((w < 0 ? 255 : 0) - c->input_zero) * w;
             high += ((w < 0 ? 0 : 255) - c->input_zero) * w;
