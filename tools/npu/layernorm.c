@@ -86,10 +86,7 @@ static float moments(const unsigned char *src, u32 cols, float *mean)
                 sum += x; /* Q13 sums over these widths are exact. */
                 lanes[i] = product(x, x);
             }
-            for (u32 stride = 1; stride < 16; stride *= 2)
-                for (u32 j = 0; j < 16; j += 2 * stride)
-                    lanes[j] += lanes[j + stride];
-            squares += lanes[0];
+            squares += sp_sum16(lanes);
         }
     }
     float scale = 1.0f / cols;

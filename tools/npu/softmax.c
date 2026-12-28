@@ -204,11 +204,12 @@ int softmax_evaluate(const u32 *coeff, u32 cols, const void *input, void *output
         row[i] = sp_half(h);
         if (row[i] > maximum) maximum = row[i];
     }
-    float sum = 0;
-    for (u32 i = 0; i < cols; ++i) {
+    for (u32 i = 0; i < cols; ++i)
         row[i] = exponential(coeff, maximum - row[i]);
-        sum += row[i];
-    }
+    /* Both widths fit one tile. A one-ulp change in the sum can cross
+     * a reciprocal interpolation boundary when the SP drops its low byte. */
+    float sum = 0;
+    for (u32 i = 0; i < cols; i += 16) sum += sp_sum16(row + i);
     float scale = reciprocal(coeff + TABLE_STRIDE, sum);
     for (u32 i = 0; i < cols; ++i) {
         /* Round to nearest even, flushing binary16 subnormals. */
