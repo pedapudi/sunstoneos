@@ -17,9 +17,6 @@ EVIDENCE = CACHE / 'evidence'
 FEL = CACHE / 'build/sunxi-a733/sunxi-fel'
 
 
-CONTROL_IMAGE = CACHE / 'build/mimus-split-1031/control-hello/sunstone-a733-os-hello.elf'
-
-
 RAIL_HELPER = EVIDENCE / 'rails-both-1031/helper/probe.bin'
 
 

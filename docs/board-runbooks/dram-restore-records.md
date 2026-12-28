@@ -43,8 +43,14 @@ fallback) to pass as `--ddr-evidence`. `run.json` (`session.json` before
 
 ## One-time setup on the host
 
-Rebuild both wrappers after pulling DRAM changes (older builds lacking the CPU
-clock return or post-`init_DRAM` clocked readback are refused).
+Build the wrappers separately from the OS image. The repository supplies
+the wrapper sources and pins the boot0 firmware by hash. Keep the firmware,
+the restore set and per-chip training records outside Git. The runner needs
+both build directories for the fast path and full-training fallback.
+
+Once the restore set is available, run these commands. The builder refuses an
+existing output directory. When testing DRAM changes, use fresh paths with
+`--output` and verify the manifests. The runner rejects builds without the CPU clock return or final DRAM readback.
 
 ```sh
 PY=~/.cache/sunstoneos/venv/bin/python
@@ -53,6 +59,13 @@ $PY tools/prepare-ddr.py
 $PY tools/prepare-ddr.py --variant restore --restore-set $SET \
   --output ~/.cache/sunstoneos/build/a733-ddr-restore
 ```
+
+To rebuild the helper for the [November 2 board run](../evidence/memory-dma.jsonl)
+(`1793604795633560445-80bc01fb`), run the commands from revision
+`42ae21f45`. Its restore helper has SHA-256
+`364ba9f1dd62f203beeb1e9f6245254c7583c79a0aaf53b42fb0fe3871d98cf0`.
+Later changes to the shared card and USB restore source can change that
+binary even with the same boot0 and training records.
 
 Install the pre-built 2026-10-25 room-temperature records by SID.
 
