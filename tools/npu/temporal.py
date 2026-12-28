@@ -12,7 +12,7 @@ import struct
 
 import numpy as np
 
-from compare_mimus import calibration, compare, projection, second_shift
+from compare_mimus import calibration, compare, dictionary, projection, second_shift
 
 SLOTS = range(3, 96, 6)  # One temporal graph per encoder layer.
 
@@ -55,9 +55,7 @@ def parameters(graph, model, layer):
     _, _, pw = projection(pointwise, tensor('pointwise_conv2.weight'),
                           tensor('pointwise_conv2.bias')[3], xfl=silu, yfl=point)
 
-    runs = [x + 1 for x in depth[2:2 + depth[1]]]
-    ranks = bytes((x >> shift) & 15 for x in depth[20:24] for shift in (0, 4))
-    data = struct.pack('<18H', *runs, *([0] * (18 - len(runs)))) + ranks
+    data = dictionary(depth)
     data += dw.astype('<i2').tobytes() + db.astype('<i4').tobytes()
     return (xfl, wfl, pre, silu, point, yfl), data + pw
 
