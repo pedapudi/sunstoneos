@@ -153,6 +153,18 @@ static size_t temporal(struct npu_buffer b, char **a)
 
 static size_t compile(struct npu_buffer b, int n, char **a)
 {
+    if (n == 22 && !strcmp(a[0], "attention")) {
+        int v[21];
+        for (unsigned i = 0; i < 21; ++i) {
+            v[i] = fraction(a[1+i]);
+            if (v[i] == INT32_MAX) return 0;
+        }
+        const struct npu_attention f = {
+            v[0],v[1],v[2],v[3],v[4],v[5],v[6],v[7],v[8],v[9],v[10],
+            v[11],v[12],v[13],v[14],v[15],v[16],v[17],v[18],v[19],v[20]
+        };
+        return npu_attention(b, &f);
+    }
     if (n == 8 && !strcmp(a[0], "feedforward")) return block(b, a, 0, 0);
     if (n == 11 && !strcmp(a[0], "entry")) return block(b, a, 0, 1);
     if (n == 7 && !strcmp(a[0], "context")) return block(b, a, 1, 0);
@@ -306,7 +318,7 @@ static size_t tensor_bytes(const struct nbg_model *m, enum nbg_section_id sectio
 
 static int evaluate(const struct nbg_model *m)
 {
-    if (m->bytes > NPU_GRAPH_BYTES || m->header.input_count > 3 || m->header.output_count > 4) return 0;
+    if (m->bytes > NPU_GRAPH_BYTES || m->header.input_count > 8 || m->header.output_count > 4) return 0;
     size_t in_bytes = tensor_bytes(m, NBG_INPUT, m->header.input_count);
     size_t out_bytes = tensor_bytes(m, NBG_OUTPUT, m->header.output_count);
     if (!in_bytes || !out_bytes) return 0;
@@ -349,6 +361,7 @@ int main(int argc, char **argv)
               "npucc compile resize|pad W H CHANNELS\n"
               "npucc compile layernorm ROWS COLS [IN_FL OUT_FL] < beta-gamma\n"
               "npucc compile matmul B R K C A_FL B_FL Y_FL\n"
+              "npucc compile attention <21 fractional positions in attention.h order>\n"
               "npucc compile entry X_FL NORM_FL UP_FL SWISH_FL DOWN_FL RESIDUAL_FL ATTN_FL Q_FL K_FL V_FL < parameters\n"
               "npucc compile context X_FL PROJECT_FL RESIDUAL_FL NORM_FL GATE_FL Y_FL < parameters\n"
               "npucc compile feedforward X_FL NORM_FL UP_FL SWISH_FL DOWN_FL RESIDUAL_FL Y_FL < parameters\n"
