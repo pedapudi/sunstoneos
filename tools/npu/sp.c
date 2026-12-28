@@ -55,8 +55,8 @@ static void add_program(uint32_t *p, int subtract)
     sp_pair(p + 22, sp_unit(MULTIPLY, B, IO, SCALE_B) << 16 | sp_unit(ADD, IO, B, OFFSET), 0);
 }
 
-int sp_descriptor(enum sp_op op, uint32_t rows, uint32_t cols,
-                  uint32_t d[48], uint32_t prefix[26])
+static int descriptor(enum sp_op op, uint32_t rows, uint32_t cols, uint32_t first,
+                      uint32_t second, uint32_t d[48], uint32_t prefix[26])
 {
     int mul = op == SP_MUL;
     if (!d || !rows || !cols || rows > 8191 || cols > 8191) return 0;
@@ -94,21 +94,64 @@ int sp_descriptor(enum sp_op op, uint32_t rows, uint32_t cols,
     d[33] = aligned;
     d[36] = high;
 
-    /* Both scales are powers of two. Their binary32 exponent is split
-     * between the post-shift fields. The SP also scales its second input.
-     * Keep the remaining mode bits fixed for this pair of tensor formats. */
-    uint32_t exponent = 127 + OUT_FL - (mul ? MUL_A_FL + MUL_B_FL : 0);
-    d[2] = (exponent & 31) << 27;
-    d[15] = ((exponent >> 5) & 3) << 28 | (mul ? 0x380000u : 0x200000u);
+    /* Only the exponents of the power-of-two multipliers are stored.
+     * Word 27 carries bit 7 of each exponent in operand order. */
+    d[2] = (first & 31) << 27;
+    d[15] = ((first >> 5) & 3) << 28 | (mul ? 0x380000u : 0x200000u);
     d[20] = mul ? 1u << 29 : 0;
-    d[23] = mul ? 0 : (exponent & 127) << 25;
-    d[27] = 0x15000u | (mul ? 0u : 3u << 30) | (op == SP_SUB ? 1u << 29 : 0);
+    d[23] = (second & 127) << 25;
+    d[27] = 0x15000u | (first >> 7) << 30 | (second >> 7) << 31 | (op == SP_SUB ? 1u << 29 : 0);
     d[28] = (mul ? 1u : 3u) << 26;
     d[29] = mul ? bits((float)INT16_MAX / (1 << MUL_A_FL)) : 0x7f800000u;
     d[30] = mul ? bits((float)INT16_MIN / (1 << MUL_A_FL)) : 0xff800000u;
     d[35] = no_ring | (mul ? 17u : 5u) << 26;
     if (!mul) add_program(prefix, op == SP_SUB);
     return 1;
+}
+
+int sp_descriptor(enum sp_op op, uint32_t rows, uint32_t cols,
+                  uint32_t d[48], uint32_t prefix[26])
+{
+    uint32_t exponent = 127 + OUT_FL;
+    if (op == SP_MUL)
+        return descriptor(op, rows, cols, exponent - MUL_A_FL - MUL_B_FL, 0, d, prefix);
+    return descriptor(op, rows, cols, exponent, exponent, d, prefix);
+}
+
+/* Keep both scales normal and the sum finite in binary32. The largest
+ * half magnitude is below 2^16 and the largest INT16 magnitude is 2^15. */
+static int residual_scales(int point, int output)
+{
+    return output >= -126 && output <= 111 && point >= output - 111 && point <= output + 126;
+}
+
+int sp_residual_descriptor(uint32_t rows, uint32_t cols, int point_fraction,
+                           int output_fraction, uint32_t point_sram,
+                           uint32_t d[48], uint32_t prefix[26])
+{
+    if (!residual_scales(point_fraction, output_fraction) ||
+        !descriptor(SP_ADD, rows, cols, 127 + output_fraction, 127 + output_fraction - point_fraction,
+                    d, prefix)) return 0;
+
+    uint32_t plane = rows * cols * 2;
+    if (plane % 64 || point_sram % 256 || point_sram < d[14] ||
+        point_sram > 512 * 1024 || plane > 512 * 1024 - point_sram) return 0;
+    d[13] += point_sram - d[14];
+    d[14] = point_sram;
+    d[31] |= 12u << 11; /* Read after the transpose. */
+    d[33] = plane / 32; /* Second operand ring size in 32-byte units. */
+    d[35] = 17u << 26; /* The loader patches the ring end. */
+    return 1;
+}
+
+int sp_residual_fractions(const uint32_t d[48], int *point_fraction, int *output_fraction)
+{
+    if (!d || !point_fraction || !output_fraction) return 0;
+    int first = d[2] >> 27 | ((d[15] >> 28) & 3) << 5 | ((d[27] >> 30) & 1) << 7;
+    int second = d[23] >> 25 | (d[27] >> 31) << 7;
+    *output_fraction = first - 127;
+    *point_fraction = first - second;
+    return residual_scales(*point_fraction, *output_fraction);
 }
 
 static int finite_half(uint16_t h)
@@ -140,6 +183,24 @@ int16_t npu_output_code(float code)
     return (int16_t)(code < 0 ? -q : q);
 }
 
+static float power_of_two(int exponent)
+{
+    uint32_t word = (uint32_t)(127 + exponent) << 23;
+    float value;
+    memcpy(&value, &word, sizeof value);
+    return value;
+}
+
+int sp_residual_evaluate(int point_fraction, int output_fraction, int16_t point,
+                         uint16_t residual, int16_t *out)
+{
+    if (!out || !finite_half(residual) || !residual_scales(point_fraction, output_fraction)) return 0;
+    float a = sp_half(residual) * power_of_two(output_fraction);
+    float b = point * power_of_two(output_fraction - point_fraction);
+    *out = npu_output_code(a + b);
+    return 1;
+}
+
 static int16_t product(int16_t a, int16_t b, unsigned out_fl)
 {
     /* Round through binary32. For example, the product of input codes
@@ -167,10 +228,8 @@ int sp_chain_evaluate(enum sp_op first, uint16_t a, uint16_t b, uint16_t c, int1
     if (!out || (first != SP_MUL && first != SP_ADD) ||
         !sp_evaluate(first, a, b, &intermediate)) return 0;
     if (first == SP_MUL) {
-        if (!finite_half(c)) return 0;
-        *out = npu_output_code(intermediate + sp_half(c) * (1 << OUT_FL));
-    } else {
-        *out = product((int16_t)c, intermediate, 11);
+        return sp_residual_evaluate(OUT_FL, OUT_FL, intermediate, c, out);
     }
+    *out = product((int16_t)c, intermediate, 11);
     return 1;
 }
