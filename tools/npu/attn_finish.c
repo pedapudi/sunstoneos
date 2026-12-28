@@ -131,7 +131,8 @@ static void broadcast(u32 *d, u32 *p, u32 slot, u32 head, int load, int final, u
 
 int attn_finish_lower(struct attn_sections *s, const struct npu_attention *f)
 {
-    if (!s || !valid(f)) return 0;
+    if (!s || !s->d || !s->operations || !s->patches || !s->ranges ||
+        !s->states || !valid(f)) return 0;
     /* The prefix has 186 patches, 2680 command bytes and 84 SP slots. */
     u32 patch = 186, offset = 2680, slot = FIRST_SLOT;
     const u32 last = UINT32_MAX;

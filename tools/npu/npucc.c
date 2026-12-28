@@ -942,8 +942,7 @@ size_t npu_entry(struct npu_buffer out, const struct npu_entry *e)
     return e ? feedforward(out, &e->ff, e) : 0;
 }
 
-/* These two projections form one pipeline. The larger projection sets
- * the high ring's address. Its cache is free during the first projection. */
+/* The projections and normalization reuse the same scratch space. */
 size_t npu_context(struct npu_buffer out, const struct npu_context *c)
 {
     enum { C = 176, N = 128, PLANE = 2*N*C, LOADS = NPU_TRANSPOSE_HEAD_TILES };
@@ -961,8 +960,13 @@ size_t npu_context(struct npu_buffer out, const struct npu_context *c)
     u32 offset = a + NPU_LN_COEFF;
     if (!npu_linear_dfp_lower(&c->gate, second, (uint8_t *)g.coeff + offset,
                               g.capacity - offset, &b, SRAM_BASE + 2*PLANE)) return 0;
-    u32 high = second[12], size = first[12] - first[11], end = high + PLANE;
-    if (end > 512*1024 || SRAM_BASE + PLANE + size > high) return 0;
+    /* Compression can make either cache smaller than the space needed
+     * for normalization's two float planes and 128 row statistics. */
+    u32 size = first[12] - first[11], high = SRAM_BASE + PLANE + size;
+    if (high < second[12]) high = second[12];
+    if (high < SRAM_BASE + 3*PLANE + 4*N) high = SRAM_BASE + 3*PLANE + 4*N;
+    u32 end = high + PLANE;
+    if (end > 512*1024) return 0;
     first[11] = high - size;
     first[12] = high;
     *g.sram = end;
