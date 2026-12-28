@@ -11,6 +11,7 @@ DEEP = ('Mul', 'Add', 'Mul', 'Relu')
 FORMATS = {
     ('Sigmoid',): ('f16,q15',),
     ('Tanh',): ('f16,f16',),
+    ('Reciprocal',): tuple(f'q{i},q15' for i in range(16)),
     ('Floor',): ('f16,f16',),
     ('Exp',): ('f16,f16',),
     ('Sin',): ('f16,f16',),
@@ -26,7 +27,7 @@ FORMATS = {
     ('Add', 'Mul'): ('f16,f16,q13,q11',),
     ('MatMul',): ('q13,q12,q10', 'q13,q13,q10'),
     ('Softmax',): ('f16,f16',),
-    ('LayerNormalization',): ('q13,q13',),
+    ('LayerNormalization',): (),
     GLU: ('q13,q13', 'q13,q14'),
     DEEP: ('q13,q12,q13,q10',),
 }
@@ -148,6 +149,10 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
     elif dense:
         if calibration is None:
             raise ValueError('MatMul-Add requires --calibrate FILE')
+    elif ops == ('LayerNormalization',):
+        parts = (formats or '').split(',')
+        if len(parts) != 2 or not all(q in {f'q{i}' for i in range(1, 16)} for q in parts):
+            raise ValueError('LayerNormalization requires two fixed-point formats between q1 and q15')
     elif formats not in FORMATS[ops]:
         raise ValueError(f"{'-'.join(ops)} requires --formats {' or '.join(FORMATS[ops])}")
     elif graph.initializer and not remap and ops not in (GLU, ('LayerNormalization',)):
@@ -204,7 +209,7 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
     if len(set(shapes)) != 1:
         raise ValueError('all tensor shapes must match without broadcasting')
     if ops == ('LayerNormalization',):
-        return ['compile', 'layernorm', str(rows), str(cols)], layernorm(graph, cols, attrs)
+        return ['compile', 'layernorm', str(rows), str(cols), *(f[1:] for f in formats.split(','))], layernorm(graph, cols, attrs)
 
     op = '-'.join(ops).lower()
     if ops == ('Sigmoid', 'Mul'):
@@ -231,7 +236,7 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
     if list(first.input) != inputs:
         raise ValueError('node operands must match graph inputs in order')
     args = ['compile', op, str(rows), str(cols)]
-    if op == 'relu':
+    if op in ('relu', 'reciprocal'):
         args.append(formats.split(',')[0][1:])
     return args, None
 

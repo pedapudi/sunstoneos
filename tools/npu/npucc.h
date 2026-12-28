@@ -35,7 +35,10 @@ size_t npu_dual(struct npu_buffer, const struct npu_conv branches[2]);
 size_t npu_deep(struct npu_buffer, uint32_t rows, uint32_t cols);
 size_t npu_glu(struct npu_buffer, uint32_t rows, uint32_t cols, unsigned fraction);
 size_t npu_softmax(struct npu_buffer, uint32_t rows, uint32_t cols);
-size_t npu_layernorm(struct npu_buffer, uint32_t rows, uint32_t cols, const float *beta, const float *gamma);
+size_t npu_layernorm(struct npu_buffer, uint32_t rows, uint32_t cols, const float *beta, const float *gamma,
+                     unsigned input_fl, unsigned output_fl);
+/* Signed Qf denominators, fixed numerator one, saturated Q15 result. */
+size_t npu_reciprocal(struct npu_buffer, uint32_t rows, uint32_t cols, unsigned fraction);
 size_t npu_unary(struct npu_buffer, enum shader_op, uint32_t rows, uint32_t cols);
 /* Binary16 row selection with signed INT32 selectors, packed little endian. */
 size_t npu_gather(struct npu_buffer, uint32_t rows, uint32_t cols, uint32_t count, const void *indices);

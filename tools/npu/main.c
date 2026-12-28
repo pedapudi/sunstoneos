@@ -83,7 +83,7 @@ static size_t compile(struct npu_buffer b, int n, char **a)
     if (n == 11 && !strcmp(a[0], "conv")) return convolution(b, a, 1, 0);
     if (n == 21 && !strcmp(a[0], "dual-u8")) return convolution(b, a, 2, 0);
     if (n == 17 && !strcmp(a[0], "dual-i8")) return convolution(b, a, 2, 1);
-    if (n != 3 && n != 4) return 0;
+    if (n != 3 && n != 4 && !(n == 5 && !strcmp(a[0], "layernorm"))) return 0;
 
     unsigned rows = number(a[1]), cols = number(a[2]);
     if (n == 4) {
@@ -98,6 +98,7 @@ static size_t compile(struct npu_buffer b, int n, char **a)
             free(indices);
             return nbytes;
         }
+        if (!strcmp(a[0], "reciprocal")) return npu_reciprocal(b, rows, cols, number(a[3]));
         if (!strcmp(a[0], "glu")) return npu_glu(b, rows, cols, number(a[3]));
         if (!strcmp(a[0], "relu")) return npu_matrix(b, NPU_RELU, rows, cols, number(a[3]));
         return 0;
@@ -111,7 +112,7 @@ static size_t compile(struct npu_buffer b, int n, char **a)
         float beta[176], gamma[176];
         if ((cols != 64 && cols != 176) || fread(beta, sizeof *beta, cols, stdin) != cols ||
             !exact(stdin, gamma, cols * sizeof *gamma)) return 0;
-        return npu_layernorm(b, rows, cols, beta, gamma);
+        return npu_layernorm(b, rows, cols, beta, gamma, n == 5 ? number(a[3]) : 13, n == 5 ? number(a[4]) : 13);
     }
     static const struct { const char *name; enum npu_op op; unsigned fraction; } matrix[] = {
         {"add", NPU_ADD, 12}, {"sub", NPU_SUB, 12}, {"mul", NPU_MUL, 12},
@@ -248,11 +249,11 @@ int main(int argc, char **argv)
         fclose(f);
     } else {
         fputs("npucc compile relu ROWS COLS 12|13\n"
-              "npucc compile glu ROWS COLS F\n"
+              "npucc compile glu|reciprocal ROWS COLS F\n"
               "npucc compile softmax|deep|floor|exp|sin ROWS COLS\n"
               "npucc compile gather ROWS COLS COUNT < int32-indices\n"
               "npucc compile resize|pad W H CHANNELS\n"
-              "npucc compile layernorm ROWS COLS < beta-gamma\n"
+              "npucc compile layernorm ROWS COLS [IN_FL OUT_FL] < beta-gamma\n"
               "npucc compile matmul B R K C A_FL B_FL Y_FL\n"
               "npucc compile linear ROWS K N XS YS < weights-bias-scales\n"
               "npucc compile sigmoid|tanh|swish|add|sub|mul|mul-add|mul-add-rhs|add-mul-rhs ROWS COLS\n"

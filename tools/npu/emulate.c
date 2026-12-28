@@ -7,6 +7,7 @@
 #include "layernorm.h"
 #include "matmul.h"
 #include "shader.h"
+#include "division.h"
 #include "pad.h"
 #include "resize.h"
 #include "gather.h"
@@ -128,8 +129,9 @@ static int normalize(const struct run *r, unsigned rows, unsigned cols)
         params.bytes != 2 * cols * sizeof(float) || params.bytes > sizeof r->work->scales) return 0;
     float *beta = r->work->scales, *gamma = beta + cols;
     memcpy(beta, params.data, params.bytes);
-    return matches(r, npu_layernorm(r->canonical, rows, cols, beta, gamma)) &&
-           npu_layernorm_evaluate(rows, cols, words(r, NBG_COEFF), beta, gamma, r->input, r->output);
+    unsigned x = r->x[0].fixed_position, y = r->y[0].fixed_position;
+    return matches(r, npu_layernorm(r->canonical, rows, cols, beta, gamma, x, y)) &&
+           npu_layernorm_evaluate(rows, cols, words(r, NBG_COEFF), beta, gamma, r->input, r->output, x, y);
 }
 
 static uint16_t code(const uint8_t *p)
@@ -219,6 +221,11 @@ int npu_emulate(struct npu_workspace *work, const void *graph, size_t bytes, con
                npu_deep_evaluate(rows, cols, words(&r, NBG_COEFF), input, output);
     if (op.kind == 1) {
         struct nbg_span span;
+        if (r.model.sections[NBG_DYNA_IO].bytes) {
+            unsigned x = r.x[0].fixed_position;
+            return matches(&r, npu_reciprocal(r.canonical, rows, cols, x)) &&
+                   shader_division_run(rows * cols, x, input, output);
+        }
         if (r.model.sections[NBG_COEFF_TABLE].bytes) {
             unsigned count = r.y[0].sizes[1];
             return nbg_model_table(&r.model, NBG_COEFF_TABLE, 0, &span) && span.bytes == 4ULL * count &&

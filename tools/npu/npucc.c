@@ -11,6 +11,7 @@
 #include "glu.h"
 #include "deep.h"
 #include "shader.h"
+#include "division.h"
 #include "pad.h"
 #include "resize.h"
 #include "gather.h"
@@ -88,7 +89,7 @@ static int begin(struct graph *g, struct npu_buffer dst, const char *name, struc
         {NBG_COEFF_TABLE,l.coefficients,8,&g->coeff_range},
         {NBG_PPU_INSTR_TABLE,l.shader,8,&g->shader_range},
         {NBG_LOAD_STATES_TABLE,steps + 1,8,&g->ranges},
-        {NBG_DYNA_IO_TABLE,l.constant_bytes ? 2 : 0,8,&g->constant_range}
+        {NBG_DYNA_IO_TABLE,l.constant_bytes ? (l.shader ? 1 : 2) : 0,8,&g->constant_range}
     };
     u32 *entry = b + HEADER;
     for (unsigned i = 0; i < sizeof fields / sizeof fields[0]; ++i) {
@@ -583,19 +584,20 @@ size_t npu_softmax(struct npu_buffer out, u32 rows, u32 cols)
     return finish(&g, SOFTMAX_COEFF_BYTES, SOFTMAX, NULL, 0);
 }
 
-size_t npu_layernorm(struct npu_buffer out, u32 rows, u32 cols, const float *beta, const float *gamma)
+size_t npu_layernorm(struct npu_buffer out, u32 rows, u32 cols, const float *beta, const float *gamma,
+                     unsigned input_fl, unsigned output_fl)
 {
     struct graph g = {0};
     u32 steps = npu_layernorm_steps(rows, cols);
-    if (!steps || !npu_layernorm_parameters(cols, beta, gamma)) return 0;
-    struct layout layout = {1,1,1,5,steps,npu_layernorm_patches(steps),
-                            npu_layernorm_states(steps),1,cols*8,0};
+    if (!steps || !npu_layernorm_parameters(cols, beta, gamma, output_fl)) return 0;
+    struct layout layout = {1,1,1,5,steps,npu_layernorm_patches(rows, cols),
+                            npu_layernorm_states(rows, cols),1,cols*8,0};
     if (!begin(&g, out, "f_NCHW", layout)) return 0;
     u32 *state = states(&g, NPU_LN_COEFF);
     if (!state || !npu_layernorm_lower(rows, cols, g.descriptor, g.operation, g.patch, g.ranges,
-                                       state, g.coeff, g.sram)) return 0;
-    matrix(g.input, cols, rows, 13, "input/output[0]");
-    matrix(g.output, cols, rows, 13, "uid_1_out_0");
+                                       state, g.coeff, g.sram, input_fl, output_fl)) return 0;
+    matrix(g.input, cols, rows, input_fl, "input/output[0]");
+    matrix(g.output, cols, rows, output_fl, "uid_1_out_0");
     layer(&g, 0, "LayerNormalizationLayer_SP", 1, 5, 1);
     g.coeff_range[1] = NPU_LN_TABLE;
     g.constant_range[1] = g.constant_range[2] = g.constant_range[3] = cols * 4;
@@ -625,10 +627,10 @@ size_t npu_pad(struct npu_buffer out, u32 width, u32 height, u32 channels)
  * 64-byte blocks. Its program begins at the next 256-byte boundary. */
 static u32 *shader_graph(struct graph *g, struct npu_buffer out, const char *name, u32 id,
                          u32 state_bytes, u32 code_bytes, u32 patch_offset,
-                         const void *constants, u32 length)
+                         const void *constants, u32 length, u32 division)
 {
     const u32 table = !!length;
-    struct layout layout = {1,1,1,1,1,4 + table,40 + state_bytes,table,0,1};
+    struct layout layout = {1,1,1,1,1,4 + table + division,40 + state_bytes,table,64 * division,1};
     if (!code_bytes || !begin(g, out, "f_NCHW", layout)) return NULL;
     if (table) {
         u32 pos = (u32)(g->coeff - g->base) * 4;
@@ -645,15 +647,30 @@ static u32 *shader_graph(struct graph *g, struct npu_buffer out, const char *nam
     }
     u32 *state = states(g, (code_bytes + 255) & ~255u);
     if (!state) return NULL;
-    pass(g, 0, name, id, 1, 1, 1, 3 + table);
+    pass(g, 0, name, id, 1, 1, 1, 3 + table + division);
     *g->sram = SRAM_BASE;
     g->ranges[2] = 40;
     g->ranges[3] = state_bytes;
     g->shader_range[1] = code_bytes;
-    const u32 patch[][7] = {{1,20,8,UINT32_MAX},{0,patch_offset,0,UINT32_MAX},{0,28,1},
-                            {0,76,table ? 5 : 2},{0,124,2}};
-    memcpy(g->patch, patch, (4 + table) * sizeof *patch);
+    const u32 patch[][7] = {{1,20,8,UINT32_MAX},{0,patch_offset,0,UINT32_MAX},{0,28,division ? 5 : 1},
+                            {0,76,division ? 1 : table ? 5 : 2},{0,124,2},{0,172,6}};
+    memcpy(g->patch, patch, (4 + table + division) * sizeof *patch);
     return state + 10;
+}
+
+size_t npu_reciprocal(struct npu_buffer out, u32 rows, u32 cols, unsigned fraction)
+{
+    if (!rows || !cols || rows > UINT16_MAX / cols) return 0;
+    struct graph g = {0};
+    const uint16_t one = 0x3c00;
+    u32 *state = shader_graph(&g, out, "TensorDiv", 1, SHADER_DIVISION_STATE_BYTES,
+                              SHADER_DIVISION_CODE_BYTES, SHADER_DIVISION_PATCH_PROGRAM, &one, sizeof one, 1);
+    if (!state || !shader_division(rows * cols, fraction, g.coeff, state)) return 0;
+    g.constant_range[1] = 4;
+    g.constants[0] = 0x3f800000;
+    matrix(g.input, cols, rows, fraction, "input/output[0]");
+    matrix(g.output, cols, rows, 15, "uid_1_out_0");
+    return seal(&g);
 }
 
 size_t npu_unary(struct npu_buffer out, enum shader_op op, u32 rows, u32 cols)
@@ -662,7 +679,7 @@ size_t npu_unary(struct npu_buffer out, enum shader_op op, u32 rows, u32 cols)
     if (!rows || !cols || rows > UINT32_MAX / cols || !shader_code_bytes(op)) return 0;
     int activation = op != SHADER_FLOOR;
     u32 *state = shader_graph(&g, out, activation ? "ActivationLayer" : "TensorRounding", activation,
-                              shader_state_bytes(op), shader_code_bytes(op), shader_patch_program(op), NULL, 0);
+                              shader_state_bytes(op), shader_code_bytes(op), shader_patch_program(op), NULL, 0, 0);
     if (!state || !shader_elementwise(op, rows * cols, g.coeff, state)) return 0;
     matrix(g.input, cols, rows, -1, "input/output[0]");
     matrix(g.output, cols, rows, -1, "uid_1_out_0");
@@ -674,7 +691,7 @@ size_t npu_gather(struct npu_buffer out, u32 rows, u32 cols, u32 count, const vo
     if (!count || count > UINT16_MAX) return 0;
     struct graph g = {0};
     u32 *state = shader_graph(&g, out, "TensorGather", 1, SHADER_GATHER_STATE_BYTES,
-                              SHADER_GATHER_CODE_BYTES, SHADER_GATHER_PATCH_PROGRAM, indices, count * 4);
+                              SHADER_GATHER_CODE_BYTES, SHADER_GATHER_PATCH_PROGRAM, indices, count * 4, 0);
     if (!state || !shader_gather(rows, cols, count, indices, g.coeff, state)) return 0;
     matrix(g.input, cols, rows, -1, "input/output[0]");
     matrix(g.output, cols, count, -1, "uid_1_out_0");
@@ -685,7 +702,7 @@ size_t npu_resize(struct npu_buffer out, u32 width, u32 height, u32 channels)
 {
     struct graph g = {0};
     u32 *state = shader_graph(&g, out, "TensorScale", 1, SHADER_RESIZE_STATE_BYTES,
-                              SHADER_RESIZE_CODE_BYTES, SHADER_RESIZE_PATCH_PROGRAM, NULL, 0);
+                              SHADER_RESIZE_CODE_BYTES, SHADER_RESIZE_PATCH_PROGRAM, NULL, 0, 0);
     if (!state || !shader_resize(width, height, channels, g.coeff, state)) return 0;
     tensor(g.input, width, height, channels, 1, 0, 0x3f800000, 0, "input/output[0]");
     tensor(g.output, width * 2, height * 2, channels, 1, 0, 0x3f800000, 0, "uid_1_out_0");
