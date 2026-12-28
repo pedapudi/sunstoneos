@@ -16,8 +16,18 @@ void npu_coeff_map(unsigned count[9], unsigned index[8], int runs, uint8_t *head
 unsigned npu_coeff_length(uint8_t value);
 unsigned npu_coeff_encode(const uint8_t *data, unsigned n, const unsigned index[8],
                           int runs, const struct npu_coeff_groups *groups, uint8_t *out, unsigned capacity);
-int npu_coeff_decode(const uint8_t *data, unsigned bits, uint32_t map,
-                     int runs, const struct npu_coeff_groups *groups, uint8_t *out, unsigned n);
+/* Decode one core stream. n excludes the optional final zero lane. */
+int npu_coeff_decode(const uint8_t *data, unsigned bits, const uint8_t header[64],
+                     const struct npu_coeff_groups *groups, uint8_t *out, unsigned n);
+
+/* The descriptor splits the unsigned binary32 multiplier across four words. */
+static inline uint32_t npu_coeff_multiplier(const uint32_t d[48])
+{
+    return (d[15] & (3u << 28)) | ((d[2] >> 27) << 23) |
+           (((d[22] >> 18) & 255) << 15) | ((d[17] >> 24) << 7) |
+           (((d[15] >> 22) & 63) << 1) | ((d[2] >> 26) & 1);
+}
+
 int64_t npu_rescale(int64_t acc, uint32_t scale);
 
 #endif

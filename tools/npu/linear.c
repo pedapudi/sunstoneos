@@ -265,14 +265,11 @@ int npu_linear_decode(const uint32_t d[48], const uint8_t *coeff, uint32_t bytes
     if (bytes < LINE + params) return 0;
     if (((d[0] >> 6) & 0x3fff) != inputs || (d[4] & 0x3fff) != outputs ||
         ((d[1] >> 6) & 0x1fff) != l->rows) return 0;
-    uint32_t first = (d[15] & (3u << 28)) | ((d[2] >> 27) << 23) |
-                     (((d[22] >> 18) & 255) << 15) | ((d[17] >> 24) << 7) |
-                     (((d[15] >> 22) & 63) << 1) | ((d[2] >> 26) & 1);
+    uint32_t first = npu_coeff_multiplier(d);
     float descriptor;
     memcpy(&descriptor, &first, 4);
     if (l->rows == ROWS ? !scale_bits(descriptor) : first != 0) return 0;
-    uint32_t map;
-    memcpy(&map, coeff + 20, 4);
+    if (coeff[1]) return 0;
     unsigned pos = LINE;
     for (unsigned core = 0; core < CORES; core++) {
         uint8_t data[2];
@@ -284,7 +281,7 @@ int npu_linear_decode(const uint32_t d[48], const uint8_t *coeff, uint32_t bytes
         if (bits > stream * 12 + 12) return 0;
         unsigned size = aligned_bytes((bits + 7) / 8);
         if (size > bytes - pos ||
-            !npu_coeff_decode(coeff + pos, bits, map, 0, &groups, data, stream) ||
+            !npu_coeff_decode(coeff + pos, bits, coeff, &groups, data, stream) ||
             data[0] != per_core || data[1]) return 0;
         pos += size;
     }

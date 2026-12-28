@@ -366,8 +366,6 @@ def replay(args):
     refs = load(REFERENCES)['models']
     models = {m['name']: m for m in load(CATALOGUE)['models']}
     for name, entry in refs.items():
-        if not entry['reference']:
-            continue
         model = models[name]
         if len(entry['inputs']) != len(model['inputs']):
             raise ValueError(name + ': expected one file per input')
@@ -375,7 +373,7 @@ def replay(args):
         pinned(path, model['model']['sha256'], name + ' NBG')
         base = [pinned(CACHE / file, tensor['reference']['sha256'], name + ' input')
                 for file, tensor in zip(entry['inputs'], model['inputs'])]
-        jobs = plan_jobs(model, base, True, entry.get('repeat', 'seeded'))
+        jobs = plan_jobs(model, base, entry['reference'] is not None, entry.get('repeat', 'seeded'))
         size = sum(t['logical_bytes'] for t in model['outputs'])
         digest = hashlib.sha256()
         for job in jobs:

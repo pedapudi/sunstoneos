@@ -1,4 +1,5 @@
 #include "encoding.h"
+#include "legacy.h"
 #include "subsample2.h"
 #include "attn_dot.h"
 #include "attn_reduce.h"
@@ -490,6 +491,7 @@ static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, 
         !tensors(&r.model, NBG_OUTPUT, r.y, h->output_count, out_bytes) ||
         !nbg_model_operation(&r.model, 1, &op)) return 0;
 
+    if (h->version == NBG_MODEL_VERSION) return npu_legacy(work, &r.model, input, output, cancel);
     unsigned rows = r.x[0].sizes[1], cols = r.x[0].sizes[0], fraction = r.y[0].fixed_position;
     if (h->input_count == 8) return attention(&r);
     if (h->output_count > 2)

@@ -98,6 +98,7 @@
    }
   },
   "shufflenet-v2-published": {
+   "corpus_sha256": "a64e1a77c1b8e17158555b2cece4a0e0e753534d2ef183cc6ddf15b46a6da055",
    "nbg": "inputs/npu-board/session-fixtures/fixture_3_model_0.bin",
    "inputs": [
     "inputs/npu-board/session-fixtures/fixture_3_input_0.bin"

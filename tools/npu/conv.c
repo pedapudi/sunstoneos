@@ -336,15 +336,21 @@ static unsigned get_bits(const uint8_t *p, unsigned *offset, unsigned bits, unsi
     return value;
 }
 
-int npu_coeff_decode(const uint8_t *p, unsigned bits, uint32_t map,
-                     int runs, const struct npu_coeff_groups *groups, uint8_t *data, unsigned n)
+int npu_coeff_decode(const uint8_t *p, unsigned bits, const uint8_t header[64],
+                     const struct npu_coeff_groups *groups, uint8_t *data, unsigned n)
 {
-    if (n & 1) return 0;
+    if (n < 2 || bits > UINT32_MAX - 32 || (groups && (n - 2) % NPU_COEFF_GROUP)) return 0;
+    uint32_t map = read_word(header + 20);
+    unsigned runs = header[1], pos = 0;
+    /* Class 0 selects the first two zero runs. Class 8 indexes the
+     * remaining entries. Each table byte stores the run length minus one. */
+    unsigned extra = runs == 4 ? 1 : runs == 6 ? 2 : runs == 10 ? 3 : runs == 18 ? 4 : 0;
+    if (runs && !extra) return 0;
     uint8_t taps[NPU_COEFF_GROUP];
     unsigned prefix[6], at = 0;
-    for (unsigned i = 0; i < n + 4; i += 2) {
+    for (unsigned i = 0; at < bits; i += 2) {
         for (unsigned j = i; j < i + 2; j++) prefix[j % 6] = get_bits(p, &at, bits, 3);
-        if (i >= 2 && i <= n)
+        if (i >= 2)
             for (unsigned j = i - 2; j < i; j++)
                 if (prefix[j % 6] == 2) prefix[j % 6] |= get_bits(p, &at, bits, 2) << 3;
         if (i < 4) continue;
@@ -353,23 +359,33 @@ int npu_coeff_decode(const uint8_t *p, unsigned bits, uint32_t map,
             unsigned h = prefix[j % 6], index = base[h & 7];
             if ((h & 7) == 2 && (h >> 3)) index = (h & 8) ? 5 : 6;
             unsigned length = (map >> (4 * index)) & 15;
-            if (length > 7) return 0;
+            if (length > (runs ? 8u : 7u)) return 0;
             unsigned split = index < 2 || index == 5;
-            unsigned v = get_bits(p, &at, bits, payload_bits(length, runs) - split);
+            unsigned width = length == 8 ? extra : payload_bits(length, runs);
+            unsigned v = get_bits(p, &at, bits, width - split);
+            if (at > bits) return 0;
             if (split) v = (v << 1) | (h >> (index == 5 ? 4 : 2));
             uint8_t byte;
-            if (length && (!runs || length < 7)) {
+            unsigned count = 1;
+            if (runs && (length == 0 || length == 8)) {
+                count = 1u + header[2 + (length ? 2 : 0) + v];
+                byte = 0;
+            } else if (length && (!runs || length < 7)) {
                 int mag = (1 << (length - 1)) | (v >> 1);
                 byte = (uint8_t)((v & 1) ? -mag - !runs : mag);
             } else byte = (uint8_t)(runs ? v : -v);
-            if (groups && j >= 2) {
-                unsigned k = (j - 2) % NPU_COEFF_GROUP;
-                taps[k] = byte;
-                if (k + 1 == NPU_COEFF_GROUP) groups->transfer(groups->context, taps);
-            } else data[j] = byte;
+            if (pos == n) return (j & 1) && !byte && count == 1 && at == bits;
+            if (count > n - pos) return 0;
+            for (; count; --count, ++pos) {
+                if (groups && pos >= 2) {
+                    unsigned k = (pos - 2) % NPU_COEFF_GROUP;
+                    taps[k] = byte;
+                    if (k + 1 == NPU_COEFF_GROUP) groups->transfer(groups->context, taps);
+                } else data[pos] = byte;
+            }
         }
     }
-    return at == bits;
+    return pos == n && at == bits;
 }
 
 int npu_conv_unpack(const uint32_t d[48], const uint8_t *coeff, uint32_t coeff_bytes,
@@ -384,9 +400,7 @@ int npu_conv_unpack(const uint32_t d[48], const uint8_t *coeff, uint32_t coeff_b
     result.channel_scale = channel_scale;
     result.weight_zero = (uint8_t)d[22];
     result.input_scale = result.output_scale = 1;
-    uint32_t scale = (d[15] & (3u << 28)) | ((d[2] >> 27) << 23) |
-                     (((d[22] >> 18) & 255) << 15) | ((d[17] >> 24) << 7) |
-                     (((d[15] >> 22) & 63) << 1) | ((d[2] >> 26) & 1);
+    uint32_t scale = npu_coeff_multiplier(d);
     if (channel_scale) result.weight_scale = 0;
     else memcpy(&result.weight_scale, &scale, sizeof scale);
 
@@ -395,7 +409,7 @@ int npu_conv_unpack(const uint32_t d[48], const uint8_t *coeff, uint32_t coeff_b
         uint8_t data[MAX_CODES];
         unsigned bits = read_word(coeff + 28 + 4 * o);
         if (bits > BLOCK * 8 || !npu_coeff_decode(coeff + (o + 1) * BLOCK, bits,
-            read_word(coeff + 20), coeff[1] != 0, NULL, data, 2 + taps + (taps & 1))) return 0;
+            coeff, NULL, data, 2 + taps)) return 0;
         const uint8_t *p = coeff + BLOCK * (c->outputs + 1) + (channel_scale ? 8 : 4) * o;
         uint32_t stored = read_word(p);
         if (channel_scale) {
