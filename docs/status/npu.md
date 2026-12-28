@@ -8,15 +8,27 @@ transitions, Generic Interrupt Controller (GIC) interrupt ID 97, and fault
 retention. The [NPU implementation](../npu.md) details both programming
 interfaces and the offline host compiler and simulator dependencies.
 
-**Native compilation.** On 3-1 the [graph application](../../apps/npu-graphs/compile.c)
-called the [compiler library](../../tools/npu/README.md) under FreeRTOS in
-[run `1798489468912256318-aa427c37`](../evidence/npu.jsonl). It verified all 12
-binaries before registration. The NPU matched all 59,208 simulator output
-bytes and the service closed cleanly. This adds 16 × 176 Sigmoid, Tanh and
-Swish, and the first Mimus query projection (8 rows, 176 features, signed
-16-bit activations and per-channel 8-bit weights). The host also reproduced
-the key projection binary and its 1,408 output codes. Full models still need
-the external compiler.
+**Native compilation.** The [SunstoneOS graph application](../../apps/npu-graphs/compile.c)
+calls the [C library](../../tools/npu/README.md) under FreeRTOS. It checks
+each binary before registration. On 3-1 the [basic and extended runs](../evidence/npu.jsonl)
+(`1798489468912256318-aa427c37`, `1798490809866191032-a1f970a9`) matched
+all 85,528 simulator bytes across 23 graphs including the first Mimus
+query projection. The key projection has host evidence only.
+
+In `1798491221515787897-84aaa63f` all six shader binaries matched. Exp,
+Floor, Gather, Resize and Pad agreed on every output. At Sin element 628
+(input −0.1591796875) the NPU gave `0xb113` and both simulators gave
+`0xb112`. Silicon gives the closer value to sin(x) for this input.
+The emulator models the SDK result. All three
+runs closed the service and returned normally.
+
+**Whole encoder on the host.** With the deployed calibration, recompiling
+from the Mimus weights reproduced both layouts of the graph pack (16,490,496
+and 15,769,600 bytes) and the 16 KiB layer table exactly. The smaller pack has
+145 slots, 81 payloads and 2,876 operations. One reused emulator workspace
+matched 7,303,168 reference bytes across 97 non-spare slots in the older
+layout. See [speech comparisons](mimus.md) for independently calibrated graphs.
+The library covers specific profiles. It cannot compile arbitrary ONNX graphs.
 
 **Implemented.** The synchronous API copies concatenated logical tensors and
 supports local stop and restart after `CLOSE`. The resident queue uses shared

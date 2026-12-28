@@ -2,6 +2,32 @@
 
 **Recorded speech works on the board.** Port 3-1 ran the [pinned Mimus application](../../apps/mimus/source.json) (`d68b38932`) on SunstoneOS `2cea4abaa` with eight workers. CPU and NPU runs used the same 32 recordings. The checked GPU path used one 20.46 s clip. Live microphone input and Bluetooth delivery remain unverified.
 
+**Source-built encoder.** [The toolkit](../../tools/npu/README.md) rebuilt
+the current graph pack and layer table byte for byte from the two source
+models and exported calibration. Replaying the 32 recordings through Mimus
+with the host emulator matched the deployed board run below, including the
+five differences from the CPU.
+
+[Run 1798496320835958096-c8f24d54](../evidence/mimus.jsonl) kept that OS,
+application and audio. Fresh calibration used nine training windows, separate
+from the recordings, and generated a 15,798,272-byte pack. In 3,439.654 ms
+for 260.504 s of audio (0.01320×), the board matched the new emulator on
+all 32 feature and log-probability checksums, saturation counts, text,
+punctuation, capitalization and formatting. All 9,858 NPU jobs completed.
+Clips 10, 14, 23 and 30 differed from the CPU. This compares implementations,
+not accuracy against human transcripts. The deployed pack remains unchanged.
+
+**Why the reciprocal changed.** The initial fresh pack
+(`1798494708382829829-a4e3c4b1`) missed 29 probability checksums.
+On clip 28, `1798495291618616061-5f03b4b2` isolated the first mismatch
+to job 12. [One attention job](../evidence/npu.jsonl)
+(`1798495445109528111-19bdb748`) reproduced it. Only 24 context codes
+in one row differed. For the row sum 819 in Q8, 2²³/819 is 10242.50061.
+The [new shader](../../tools/npu/division.c) compares the midpoint times
+the denominator with the numerator. All 16 revised graphs matched the SDK
+and emulator on live tiles (376,832 bytes). They use the same number of
+pack pages and temporaries as before.
+
 [Run 1798479020149146525-96c59035](../evidence/mimus.jsonl) changed only the
 graph pack from run `1798352996039277303-e6fbba92`. Sharing 16 identical
 attention graphs reduced storage by 704 KiB, from 16,490,496 to 15,769,600

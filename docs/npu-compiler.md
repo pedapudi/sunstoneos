@@ -1,8 +1,11 @@
 # Host NPU compiler and numerical fixtures
 
-The [source-built toolkit](../tools/npu/README.md) emits individual operations, matrix chains and an INT16 dense projection
-for the neural processing unit (NPU) from memory on a host or on the board.
-Full models still use the pinned offline compiler on x86-64 Linux.
+The [source-built toolkit](../tools/npu/README.md) compiles and emulates
+individual operations, connected graphs and the Mimus encoder. A SunstoneOS
+application can call the C library on the board. The host handles ONNX import,
+model calibration and package construction. Keep the pinned x86-64 tools as
+an independent reference and for models outside the supported profiles.
+
 The board runs the [native loader and driver](status/npu.md) under FreeRTOS.
 The loader [decodes](nbg-model.md), [checks](nbg-checksum.md) and
 [assembles](nbg-assembly.md) each graph.

@@ -170,7 +170,7 @@ The hardware doorbell `+0x3a4` encodes fetch length in 16 bits of 8-byte units, 
 
 ### Limits
 
-- **Opaque shader instructions.** The 16-byte instruction encoding is proprietary and absent from Mesa. Hardware MMU containment has been verified on port 3-1 for compiler-generated shader data descriptors and program fetches (`1793605718512399089-e43229a0`), while hostile custom shader instructions remain untested.
+- **Shader instructions.** [Mesa’s Etnaviv ISA](../sources.md) describes common arithmetic fields. Image transfers and lane selection follow the [tested shader profiles](../../tools/npu/shader.c). Hardware MMU containment has been verified on port 3-1 for compiler-generated shader data descriptors and program fetches (`1793605718512399089-e43229a0`), while hostile custom shader instructions remain untested.
 - **Unmodeled configuration registers.** Simulator-insensitive shader registers classified as Unknown may still affect physical silicon.
 - **Unexamined profiles.** Dynamic-shape shader parameter sections, general second-input linear extents and non-`{0, 14}` shader `transformed` flags remain refused until tested fixtures require them.
 

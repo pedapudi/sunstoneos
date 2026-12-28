@@ -155,8 +155,10 @@ python3 tools/npu/mimus.py build --npucc "$cc" --loader "$loader" \
 
 The build reads no reference executable. The exported calibration contains
 formats, channel steps, compression dictionaries, mask constants and slot
-sharing choices. Fresh calibration generates compression codes from the
-weights. It can change probabilities and words. Deploy the two matching
+sharing choices. It also records the attention reciprocal variant. Fresh
+calibration uses `attention-rounded` to check a nonnegative denominator
+against the rounding midpoint with up to eight fractional bits. It generates
+compression codes from the weights. It can change probabilities and words. Deploy the two matching
 regions together after checking the hashes in `npu.json`. See the
 [comparisons and limits](../../docs/status/npu.md).
 

@@ -133,6 +133,20 @@ x = (0, 1024, -1024, 2048, 16380, -16380, 8191, -8191)
 y = (32767, 32767, -32768, 16384, 2049, -2049, 4096, -4096)
 assert run('emulate', graph, data=struct.pack('<8h', *x)*4) == struct.pack('<8h', *y)*4
 
+# The A733 can round 2^23/819 down at the half-code boundary. Set the
+# previous mass to 819 everywhere with no new value contribution. Compare
+# the whole shader encoding independently of the functional emulator.
+fmt = [15, 10, 11, 8, 9, 8, 8, 8, 9, 11, 11, 10, 8, 8, 15, 4, 8, 8, 15, 3, 3]
+nb = run('compile', 'attention-rounded', *fmt)
+assert hashlib.sha256(nb).hexdigest() == 'fdea24da2e3a8968ee2e32cab83518af6f7786e0b5a66811799f7a1e70c22f93'
+graph.write_bytes(nb)
+context = struct.pack('<h', -2000) * (256 * 44)
+mass = struct.pack('<h', 819) * 256
+raw = bytes(45056*2 + 67232 + 256 + 46080) + context + bytes(512) + mass
+assert run('emulate', graph, data=raw) == bytes(512) + mass + struct.pack('<h', -2001) * (256 * 44)
+fmt[5] = fmt[7] = 9  # Larger midpoints need more than 24 significant bits.
+run('compile', 'attention-rounded', *fmt, reject=True)
+
 # Zero filters leave only the half-precision residual, converted to Q10.
 params = bytes(44 + 176*(31*2 + 4 + 176 + 4)) + struct.pack('<f', 1)*176
 graph.write_bytes(run('compile', 'temporal', 8, 8, 15, 13, 9, 10, data=params))

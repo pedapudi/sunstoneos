@@ -105,7 +105,10 @@ Vendor clock suspend (`vip_drv_pm.c`) writes `+0x000` with bits 0 and 9 set, cle
 
 ### Test graphs through the OS NPU service
 
-The 17 single-operation and chain fixtures (`add`, `sub`, `mul`, `relu`, `sig`, `tanh`, `swish`, `sm32`, `sm64`, `chainA`–`chainC`, `deep`, `mm`, `glu`, `ln176`, `ln64`) plus 6 shader fixtures (`sh-exp`, `sh-floor`, `sh-sin`, `sh-gather`, `sh-resize`, `sh-pad`) are defined in [tools/npu-fixtures.json](../tools/npu-fixtures.json), host-checked in [checks/os-npu-graphs.py](../checks/os-npu-graphs.py) and board-verified byte-for-byte against the SDK simulator on port 3-1 (`1793599785143842348-e58c3f38`, `1793599845892192862-30dc9323`, `1793602347321241109-498efad0`, `1793605718512399089-e43229a0`).
+[Fixture definitions](../tools/npu-fixtures.json) and the [host check](../checks/os-npu-graphs.py)
+cover operator chains and shaders. Run `1793605718512399089-e43229a0`
+deliberately faulted shader operations to exercise containment. For ordinary
+execution, see the [six-shader comparison and Sin discrepancy](status/npu.md).
 
 ### Predictions
 

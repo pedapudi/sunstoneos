@@ -7,9 +7,12 @@ work. See [follow-ups](#development-follow-ups) for open tests and blockers.
 The [subsystem index](#subsystem-status) links to current limits and evidence.
 
 [Issue 38](https://github.com/pedapudi/sunstoneos/issues/38) records the published v0.1 source.
-On 3-1 the [graph application](status/npu.md) compiled and ran 12 graphs,
-including the Mimus query projection. The key projection passed host comparison only.
-[Issue 12](https://github.com/pedapudi/sunstoneos/issues/12) covers full-model parity.
+The [graph application](status/npu.md) compiled 29 binaries on 3-1. Sin differs
+by one half-precision step at one output. The host rebuilds the complete
+[Mimus pack](status/mimus.md) from source tensors and deployed calibration.
+[Issue 12](https://github.com/pedapudi/sunstoneos/issues/12) tracks remaining compiler
+coverage. With fresh calibration and corrected reciprocal rounding, all
+32 recordings matched the emulator on 3-1. Four still differ from CPU output.
 
 The [v0.1 developer checklist](v0.1.md) is complete. On 3-1 the
 [candidate in slot A](status/storage.md) started after a physical power
