@@ -60,6 +60,11 @@ int npu_layernorm_parameters(u32 cols, const float *beta, const float *gamma, un
     return 1;
 }
 
+static float input_step(int fl)
+{
+    return value((u32)(127 - fl) << 23);
+}
+
 static float read_code(const unsigned char *p, float step)
 {
     int16_t x;
@@ -102,11 +107,11 @@ static float moments(const unsigned char *src, u32 cols, float step, float *mean
 
 int npu_layernorm_evaluate(u32 rows, u32 cols, const u32 *coeff, const float *beta,
                            const float *gamma, const void *input, void *output,
-                           unsigned input_fl, unsigned output_fl)
+                           int input_fl, unsigned output_fl)
 {
     if (!input || !output || !coeff || !npu_layernorm_steps(rows, cols) ||
-        !valid_fraction(input_fl) || !npu_layernorm_parameters(cols, beta, gamma, output_fl)) return 0;
-    float step = 1.0f / (1u << input_fl), scale = 1u << output_fl;
+        input_fl < -15 || input_fl > 15 || !npu_layernorm_parameters(cols, beta, gamma, output_fl)) return 0;
+    float step = input_step(input_fl), scale = 1u << output_fl;
     const unsigned char *src = input;
     unsigned char *dst = output;
     for (u32 r = 0; r < rows; ++r, src += 2 * cols, dst += 2 * cols) {
@@ -200,7 +205,11 @@ static u32 program(u32 *p, enum stage stage, u32 slot)
 enum { BASE = 96 * 1024, NO_RING = (1 << 26) - 1 };
 
 struct layout {
-    u32 rows, cols, block, group, cache, input_fl, output_fl;
+    u32 rows, cols, block, group, output_fl;
+    float step;
+    /* Zero denotes an external input or output. The two scratch planes
+     * hold binary32 values before and after normalization. */
+    u32 input, output, moments, normalized, image_limit, parameter_cache;
 };
 
 static void descriptor(u32 *d, enum stage stage, u32 slot, const struct layout *l, u32 row, u32 offset)
@@ -218,9 +227,11 @@ static void descriptor(u32 *d, enum stage stage, u32 slot, const struct layout *
     u32 src_plane = src * (stage == STATS || stage == PARAMETERS ? 1 : l->rows);
     int store = stage == MOMENTS || stage == NORMALIZE;
     u32 dst_plane = dst * (store ? l->rows : height);
-    int external = stage == MOMENTS || stage == PARAMETERS;
+    int external = (stage == MOMENTS && !l->input) || stage == PARAMETERS;
     int load = stage == NORMALIZE || stage == AFFINE;
-    float step = 1.0f / (1u << l->input_fl);
+    u32 read_ring = load ? ring : stage == MOMENTS && l->input ? ring / 2 : 0;
+    u32 write_ring = store ? ring : stage == AFFINE && l->output ? ring / 2 : 0;
+    float step = l->step;
     u32 scale = bits(stage == MOMENTS ? step : stage == STATS ? 1.0f / cols : 1);
     memset(d, 0, 192);
     d[0] = 0x80100046;
@@ -232,11 +243,11 @@ static void descriptor(u32 *d, enum stage stage, u32 slot, const struct layout *
     d[15] = (scale & (3u << 28)) | ((scale >> 1 & 63) << 22) | (1u << 19);
     d[16] = src_plane << 16 | src;
     d[17] = (scale >> 7) << 24 | dst;
-    d[18] = 1u << 28 | (store ? ring / 64 : 0);
-    d[19] = (store ? 0 : NO_RING | ((height * dst % 64 == 0) << 27)) |
-            (!load ? 1u << 26 : 0) | (stage == MOMENTS ? 0 : 1u << 31);
-    d[20] = load ? ring / 64 : 0;
-    d[21] = load ? 0 : NO_RING;
+    d[18] = 1u << 28 | write_ring / 64;
+    d[19] = (write_ring ? 0 : NO_RING | ((height * dst % 64 == 0) << 27)) |
+            (!read_ring ? 1u << 26 : 0) | (stage == MOMENTS ? 0 : 1u << 31);
+    d[20] = read_ring / 64;
+    d[21] = read_ring ? 0 : NO_RING;
     d[22] = ((scale >> 15 & 255) << 18) | 1u << 17;
     d[26] = (dst_plane & 0xffff0000u) | (src_plane >> 16);
     /* Stats and parameters write only the vector registers. */
@@ -247,21 +258,27 @@ static void descriptor(u32 *d, enum stage stage, u32 slot, const struct layout *
     d[31] = 0x8000;
     d[35] = NO_RING | 1u << 26;
     if (stage == MOMENTS) {
-        d[14] = l->cache ? BASE + ring + l->cache : BASE + 2 * ring;
-        d[13] = d[14] - ((x * y * 2 + 255) & ~255u);
+        if (external) {
+            d[14] = l->image_limit;
+            d[13] = d[14] - ((x * y * 2 + 255) & ~255u);
+        } else {
+            /* Wait for the residual sum before the first SRAM read. */
+            d[31] |= (row ? 12u : 14u) << 11;
+        }
+        d[27] |= scale & (1u << 30); /* High exponent bit. */
         d[15] |= 1u << 20;
         d[20] |= 15u << 26;
     } else if (stage == STATS) {
         d[20] |= 13u << 26;
         d[23] = 127u << 25 | 2;
         d[7] = row * 4;
-        d[31] |= (row ? 12u : 15u) << 11;
+        d[31] |= (row || l->input ? 12u : 15u) << 11;
     } else if (stage == NORMALIZE) {
         d[20] |= 15u << 26;
     } else if (stage == PARAMETERS) {
         u32 cache = (l->group * 4 + 255) & ~255u;
         d[7] = offset;
-        d[13] = l->cache ? BASE + ring : l->group == cols ? BASE : BASE + ring - cache;
+        d[13] = l->parameter_cache;
         d[14] = d[13] + cache;
         d[20] |= 1u << 26;
         d[23] = (127u + l->output_fl) << 25;
@@ -275,42 +292,45 @@ static void descriptor(u32 *d, enum stage stage, u32 slot, const struct layout *
     }
 }
 
-int npu_layernorm_lower(u32 rows, u32 cols, u32 *descriptors, u32 *operations,
-                        u32 *patches, u32 *ranges, u32 *states, u32 *coeff, u32 *sram,
-                        unsigned input_fl, unsigned output_fl)
+static int lower(const struct layout l, int residual, u32 *descriptors, u32 *operations,
+                 u32 *patches, u32 *ranges, u32 *states, u32 *coeff)
 {
-    u32 steps = npu_layernorm_steps(rows, cols);
-    if (!steps || !valid_fraction(input_fl) || !valid_fraction(output_fl) || !descriptors ||
-        !operations || !patches || !ranges || !states || !coeff || !sram) return 0;
-    /* With one row block each cache can borrow space in an unused
-     * ring. A second block needs the first block's normalized data to
-     * stay live, so reserve a shared cache between the two planes. */
-    u32 blocks = npu_layernorm_blocks(rows), group = cols / npu_layernorm_groups(cols);
-    /* For the split schedule the 127 by 2 input tile and 88 binary32
-     * parameters each occupy two 256-byte cache bursts. */
-    u32 cache = blocks > 1 ? (group * 4 + 255) & ~255u : 0;
-    const struct layout l = {rows, cols, rows / blocks, group, cache, input_fl, output_fl};
-    u32 limit = BASE + rows * cols * 4, middle = limit + cache, end = middle + rows * cols * 4;
-    *sram = end;
+    u32 rows = l.rows, cols = l.cols, group = l.group;
+    u32 steps = npu_layernorm_steps(rows, cols), blocks = npu_layernorm_blocks(rows);
+    u32 ring = rows * cols * 4;
+    if (!descriptors || !operations || !patches || !ranges || !states || !coeff) return 0;
     variance_table(coeff);
-
     const u32 last = UINT32_MAX;
     const u32 init[] = {0x0801028a,0x11,0x08010e13,2,0x08010e4e,0,0x08010e4f,0,0x08010e50,0};
     const u32 setup[] = {0xffff,0xffff,last,0,0,1,0,last};
     const u32 base[7] = {1,20,8,last};
-    memcpy(states, init, sizeof init);
-    memcpy(operations, setup, sizeof setup);
-    memcpy(patches, base, sizeof base);
-    ranges[0] = 0;
-    ranges[1] = sizeof init;
-    u32 start = sizeof init, slot = 0, patch = 1;
+    u32 start = sizeof init, slot = 0, patch = 1, index = 0, layer = 0, function = 0;
+    if (residual) {
+        /* Four transposes, two projections, activation, scale and add
+         * separate the two norms. Only scale adds an SP program. Each
+         * operation needs five patches plus a coefficient or addend
+         * for both projections, activation and addition. */
+        const u32 middle = 4 + 2 + 1 + 1 + 1;
+        index = steps + middle;
+        layer = 1 + middle;
+        function = 5 + middle;
+        patch = npu_layernorm_patches(rows, cols) + npu_layernorm_groups(cols) + middle * 5 + 4;
+        start = npu_layernorm_states(rows, cols) + middle * 32 + 8 + 4 * 16;
+        slot = blocks * (5 + 8 + 4) + npu_layernorm_groups(cols) * (5 + 5) + 4;
+    } else {
+        memcpy(states, init, sizeof init);
+        memcpy(operations, setup, sizeof setup);
+        memcpy(patches, base, sizeof base);
+        ranges[0] = 0;
+        ranges[1] = sizeof init;
+    }
     const u32 first = 3 * blocks; /* Start of column passes. */
-    for (u32 i = 0; i < steps; ++i) {
+    for (u32 i = 0; i < steps; ++i, ++index) {
         enum stage stage = i < first ? i % 3 : PARAMETERS + (i - first) % 2;
         u32 row = i < first ? i / 3 * l.block : 0;
         u32 offset = i < first ? 0 : (i - first) / 2 * group * 4;
         u32 plane = row * cols * 4;
-        descriptor(descriptors + i * 48, stage, slot, &l, row, offset);
+        descriptor(descriptors + index * 48, stage, slot, &l, row, offset);
         u32 *p = states + start / 4;
         u32 count = program(p, stage, slot);
         slot += count;
@@ -318,27 +338,81 @@ int npu_layernorm_lower(u32 rows, u32 cols, u32 *descriptors, u32 *operations,
         const u32 run[] = {0x08010e4c, stage == PARAMETERS ? 0x04b3f040 : 0x04b3e040,
                            0x08010e5a,0x00451440,0x08010428,0,0x08010429,0};
         memcpy(p + prefix / 4, run, sizeof run);
-        ranges[2 * i + 2] = start;
-        ranges[2 * i + 3] = prefix + sizeof run;
+        ranges[2 * index + 2] = start;
+        ranges[2 * index + 3] = prefix + sizeof run;
         start += prefix + sizeof run;
 
         /* All descriptors belong to the same layer. Patches refer to
          * byte offsets within the group's source and destination planes. */
         const u32 address[7] = {0,prefix + 20,0,0,0,1};
         memcpy(patches + patch * 7, address, sizeof address);
+        u32 param = residual ? 2 : 0;
         const u32 relocations[][4][7] = {
-            [MOMENTS] = {{1,24,1,0,plane / 2},{1,28,8,last,BASE + plane},{1,76,8,last,limit,1}},
-            [STATS] = {{1,20,5,0,0,1}},
-            [NORMALIZE] = {{1,24,8,last,BASE + plane},{1,84,8,last,limit,1},
-                           {1,28,8,last,middle + plane},{1,76,8,last,end,1}},
-            [PARAMETERS] = {{1,136,6,0,offset},{1,24,6,1,offset}},
-            [AFFINE] = {{1,24,8,last,middle + offset},{1,84,8,last,end,1},{1,28,2,0,offset / 2}}
+            [MOMENTS] = {{1,24,l.input ? 8 : 1,l.input ? last : 0,l.input + plane / 2},
+                         {!!l.input,84,8,last,l.input + ring / 2,1},
+                         {1,28,8,last,l.moments + plane},{1,76,8,last,l.moments + ring,1}},
+            [STATS] = {{1,20,5,residual ? 4 : 0,0,1}},
+            [NORMALIZE] = {{1,24,8,last,l.moments + plane},{1,84,8,last,l.moments + ring,1},
+                           {1,28,8,last,l.normalized + plane},{1,76,8,last,l.normalized + ring,1}},
+            [PARAMETERS] = {{1,136,6,param,offset},{1,24,6,param + 1,offset}},
+            [AFFINE] = {{1,24,8,last,l.normalized + offset},{1,84,8,last,l.normalized + ring,1},
+                        {1,28,l.output ? 8 : 2,l.output ? last : 0,l.output + offset / 2},
+                        {!!l.output,76,8,last,l.output + ring / 2,1}}
         };
-        static const u32 n[] = {3,1,4,2,3};
-        memcpy(patches + (patch + 1) * 7, relocations[stage], n[stage] * 28);
-        const u32 op[] = {6,i,0,i + 1,patch,n[stage] + 1,0,stage};
-        memcpy(operations + 8 * (i + 1), op, sizeof op);
-        patch += n[stage] + 1;
+        u32 begin = patch++;
+        for (u32 j = 0; j < 4; ++j)
+            if (relocations[stage][j][0])
+                memcpy(patches + patch++ * 7, relocations[stage][j], 28);
+        const u32 op[] = {6,index,layer,index + 1,begin,patch - begin,0,function + stage};
+        memcpy(operations + 8 * (index + 1), op, sizeof op);
     }
     return 1;
+}
+
+int npu_layernorm_lower(u32 rows, u32 cols, u32 *descriptors, u32 *operations,
+                        u32 *patches, u32 *ranges, u32 *states, u32 *coeff, u32 *sram,
+                        unsigned input_fl, unsigned output_fl)
+{
+    u32 steps = npu_layernorm_steps(rows, cols);
+    if (!steps || !valid_fraction(input_fl) || !valid_fraction(output_fl) || !sram) return 0;
+    /* With one row block each cache can borrow space in an unused
+     * ring. A second block needs the first block's normalized data to
+     * stay live, so reserve a shared cache between the two planes. */
+    u32 blocks = npu_layernorm_blocks(rows), group = cols / npu_layernorm_groups(cols);
+    /* For the split schedule the 127 by 2 input tile and 88 binary32
+     * parameters each occupy two 256-byte cache bursts. */
+    u32 params = (group * 4 + 255) & ~255u;
+    u32 cache = blocks > 1 ? params : 0;
+    u32 ring = rows * cols * 4, middle = BASE + ring + cache, end = middle + ring;
+    const struct layout l = {
+        rows, cols, rows / blocks, group, output_fl, input_step(input_fl),
+        0, 0, BASE, middle, cache ? middle : end,
+        cache ? BASE + ring : group == cols ? BASE : BASE + ring - params
+    };
+    if (!lower(l, 0, descriptors, operations, patches, ranges, states, coeff)) return 0;
+    *sram = end;
+    return 1;
+}
+
+int npu_layernorm_ffn(int residual, int input_fl, unsigned output_fl,
+                      u32 *descriptors, u32 *operations, u32 *patches,
+                      u32 *ranges, u32 *states, u32 *coeff)
+{
+    if ((residual != 0 && residual != 1) || input_fl < -15 || input_fl > 15 ||
+        !valid_fraction(output_fl)) return 0;
+    /* Two 4x hidden INT16 planes set peak SRAM use. The first norm
+     * writes the low end. Addition leaves the residual at the high end.
+     * Fit the float planes against the live boundaries and use the gap
+     * for input tiles and parameter vectors. */
+    enum { rows = 128, cols = 176, plane = rows * cols * 2, end = BASE + 8 * plane };
+    u32 normalized = residual ? BASE : end - 2 * plane;
+    u32 group = cols / npu_layernorm_groups(cols);
+    u32 cache = (group * 4 + 255) & ~255u; /* Also fits a 127 x 2 input tile. */
+    const struct layout l = {
+        rows, cols, rows / npu_layernorm_blocks(rows), group, output_fl, input_step(input_fl),
+        residual ? end - plane : 0, residual ? 0 : BASE,
+        residual ? end - 3 * plane : BASE, normalized, BASE + 2 * plane + cache,
+        residual ? BASE + 2 * plane : normalized - cache
+    };
+    return lower(l, residual, descriptors, operations, patches, ranges, states, coeff);
 }
