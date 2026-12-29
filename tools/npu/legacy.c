@@ -527,6 +527,14 @@ struct vision_reader {
     unsigned step, bank;
 };
 
+static int vision_add(const struct vision_reader *r, unsigned step)
+{
+    uint32_t word;
+    if (step >= r->desc.bytes / 192) return 0;
+    memcpy(&word, r->desc.data + step*192, sizeof word);
+    return word == 0x80100046;
+}
+
 static int read_vision(void *context, struct npu_vision_step *s)
 {
     struct vision_reader *r = context;
@@ -555,6 +563,7 @@ static int read_vision(void *context, struct npu_vision_step *s)
     if (op.kind != 2 || !nbg_model_table(m, NBG_COEFF_TABLE, r->bank++, &coeff)) return 0;
     s->encoded = 1;
     s->halo = (x.source == 1 ? VISION_INPUT : 0) | (y.source == 2 ? VISION_OUTPUT : 0);
+    if (vision_add(r, r->step)) s->halo |= VISION_PROJECTION;
     s->src_pitch = (d[16] >> 16) | (d[26] << 16);
     s->dst_pitch = (d[8] >> 16) | (d[26] & 0xffff0000);
     s->coeff = coeff.data;
@@ -570,10 +579,13 @@ static int canonical_vision(struct npu_workspace *w, struct npu_buffer graph, co
     if (!nbg_model_section(m, NBG_NN, &r.desc) || r.desc.bytes != (uint64_t)steps * 192) return 0;
     unsigned kernels = m->sections[NBG_COEFF_TABLE].bytes / 8;
     unsigned patches = m->sections[NBG_PATCH].bytes / 28, base = 1 + 3*steps + kernels;
-    /* Each SRAM pair contributes two ends. A terminal Add contributes
-     * one more patch for the skip input. */
-    if (patches < base) return 0;
-    uint32_t residual = (patches - base) % 2 ? (uint32_t)y->zero_point + 1 : 0;
+    /* Each SRAM pair contributes two ends. Each Add adds one skip patch. */
+    unsigned adds = 0;
+    for (unsigned i = 0; i < steps; ++i) adds += vision_add(&r, i);
+    if (adds && adds + kernels != steps) return 0;
+    base += adds;
+    if (patches < base || (patches - base) % 2) return 0;
+    uint32_t residual = adds ? (uint32_t)y->zero_point + 1 : 0;
     struct npu_vision_layout layout = {steps, kernels, (patches-base)/2, x->scale_bits,
                                        y->scale_bits, y->dimensions, residual};
     size_t bytes = npu_vision(graph, &w->decoded, layout, read_vision, &r);
@@ -673,18 +685,23 @@ static int images(struct npu_workspace *work, const struct nbg_model *model,
                 op.index != i-1) return 0;
             memcpy(d, desc.data + (i-1)*sizeof d, sizeof d);
             if (!sdk && op.kind == 2 && d[0] == 0x80100046) {
-                /* The loader and canonical encoder establish a full, contiguous
-                 * ring. Check the producer populated it before reading a code. */
-                struct nbg_patch p;
-                unsigned n = mem.size[2];
-                if (i + 1 != h->operation_count || n != mem.size[1] || n > mem.size[8] ||
+                /* Only the primary operand is compact. Advance one full
+                 * plane per channel on the two external images. */
+                struct nbg_patch p, dst;
+                unsigned pitch = x.sizes[0]*x.sizes[1], plane = x.sizes[0]*(d[1] >> 19);
+                uint64_t n = (uint64_t)plane*x.sizes[2];
+                if (!plane || plane > pitch || !n || n > mem.size[8] || mem.size[2] != mem.size[1] ||
+                    (uint64_t)pitch*x.sizes[2] != mem.size[1] ||
                     !nbg_model_patch(model, op.first_patch+1, &p) || p.source != 8 ||
-                    p.source_offset > mem.size[8] - n) return 0;
+                    !nbg_model_patch(model, op.first_patch+2, &dst) || dst.source != 2 ||
+                    dst.source_offset > pitch-plane || p.source_offset > mem.size[8] - n) return 0;
                 uint8_t *primary = mem.region[8] + p.source_offset;
-                if (check) {
-                    if (memchr(primary, 0, n)) return 0;
-                    memset(mem.region[2], 1, n);
-                } else npu_add_image(d, primary, mem.region[1], mem.region[2], n);
+                if (check && memchr(primary, 0, n)) return 0;
+                for (unsigned c = 0; c < x.sizes[2]; ++c) {
+                    unsigned at = dst.source_offset + c*pitch;
+                    if (check) memset(mem.region[2] + at, 1, plane);
+                    else npu_add_image(d, primary + c*plane, mem.region[1] + at, mem.region[2] + at, plane);
+                }
                 continue;
             }
             if (softmax && h->operation_count - i == SOFTMAX_STEPS) {

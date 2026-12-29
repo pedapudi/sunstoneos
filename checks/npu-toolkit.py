@@ -636,6 +636,31 @@ run('compile', 'vision', data=start + center(6, 5, 2, ring, 0), reject=True)
 flagged = bytearray(start)
 flagged[len(pair) + 28 + 2*4 + 3] |= 1
 run('compile', 'vision', data=flagged + center(5, 5, 2, ring, 0), reject=True)
+
+# Two unequal residual bands. The primary input advances by one band
+# per channel, the skip and output by a full plane. Exercise both paths
+# with a small tensor independent of the device cache capacity.
+from vision import Layer, Vision
+identity = sections_of(run('compile', 'conv', 9, 7, 2, 2, 1, 0, 1, 0, 1, 0,
+                           1, 0, 1, data=bytes([1, 0, 0, 1]) + bytes(8)))
+skip = sections_of(run('compile', 'add-u8', 9, 7, 2, 1, 0, 1, 0, 1, 0))
+bands = Vision()
+bands._bands([Layer(identity)] * 2, 4, 0, 0, True, True, skip)
+nb = bands.compile(work / 'npucc', 0x3f800000, 0x3f800000, 4)
+graph.write_bytes(nb)
+pixels = bytes(range(126))
+assert run('emulate', graph, data=pixels) == bytes(2*x for x in pixels)
+def skip_first_row(sections):
+    # Both ports move together. Each band is still locally in bounds.
+    for patch in (14, 16):
+        struct.pack_into('<I', sections[nbg_fixture.PATCH], patch*28+16, 9)
+
+graph.write_bytes(nbg_fixture.rewrite(nb, skip_first_row))
+run('inspect', graph, reject=True)
+graph.write_bytes(nbg_fixture.rewrite(nb, lambda s: struct.pack_into(
+    '<I', s[nbg_fixture.NN], 2*192 + 32*4, 36 << 16 | 9)))
+run('inspect', graph, reject=True)
+
 start = struct.pack('<3IffII', 3, 2, 0, 1, 1, 4, 0) + center(7, 3, 0, 0, 0)
 # The CLI must size its external pool independently of the embedded workspace.
 far = (1 << 22) + 32

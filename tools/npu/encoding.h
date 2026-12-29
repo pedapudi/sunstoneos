@@ -2,12 +2,12 @@
 #define SUNSTONE_NPU_ENCODING_H
 #include "npucc.h"
 
-enum { VISION_INPUT = 4, VISION_OUTPUT = 8 };
+enum { VISION_INPUT = 4, VISION_OUTPUT = 8, VISION_PROJECTION = 16 };
 struct npu_vision_step {
     uint32_t src, dst, bytes;
     /* Zero pitches mean packed planes. A strip only overrides the
      * vertical extent. Bits 0/1 retain top/bottom padding, bits 2/3
-     * select external ports for repeated input or output strips. */
+     * select external ports. Bit 4 preserves the projection shape for Add. */
     uint32_t src_pitch, dst_pitch, height, halo;
     int encoded; /* The decoder compares the entire placed graph at the end. */
     uint32_t words[48];
@@ -15,7 +15,7 @@ struct npu_vision_step {
 };
 struct npu_vision_layout {
     uint32_t steps, kernels, links, input_scale, output_scale, output_rank;
-    uint32_t residual; /* Terminal Add output zero + 1, or zero for no Add. */
+    uint32_t residual; /* Add output zero + 1. All nonfilters then add a band. */
 };
 size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *, struct npu_vision_layout layout,
                   int (*next)(void *, struct npu_vision_step *), void *);

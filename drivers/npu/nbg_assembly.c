@@ -247,7 +247,13 @@ static int profile(const struct nbg_model *m, struct nbg_assembly_layout *p, int
 /* Each scratch descriptor is private. A later operation's refusal therefore
  * cannot leave an earlier caller-owned descriptor partially assembled. */
 /* nn_slot: the index of the operation's descriptor in the descriptor section, UINT32_MAX for a shader operation. */
-struct operation_image { unsigned char nn[192], command[MAX_STATE_BYTES]; uint32_t command_bytes, nn_slot; };
+struct operation_image {
+    unsigned char nn[192], command[MAX_STATE_BYTES];
+    uint32_t command_bytes, nn_slot;
+    /* A linked Add partitions the output plane. Other writers cannot mix with it. */
+    uint32_t band_start, band_bytes;
+    int writes_output;
+};
 
 /* Slots identify the observed pointer fields, not arbitrary patch destinations.
  * Circular sizes and ends are in 64-byte units in both the Mesa NN layout and
@@ -588,20 +594,19 @@ static uint64_t linear_span(const unsigned char *d, unsigned field, int transpos
     return (uint64_t)(planes - 1) * plane + tile;
 }
 
-/* A residual reads one complete rounded image written by the preceding
+/* A residual reads one complete rounded band written by the preceding
  * convolution. Its two live images and kernel cache must be disjoint. */
-static int projection(const struct nbg_model *m, const struct nbg_tensor *out,
+static int projection(const struct nbg_model *m, uint32_t n, const struct nbg_tensor *out,
                       uint32_t start, uint32_t end, uint32_t *zero)
 {
     struct nbg_operation op;
     struct nbg_patch p[4], weights;
     struct nbg_span cmd, bank;
-    uint32_t n = m->header.operation_count - 2;
     /* All linked producers must request two-input capacity before Add.
      * A 32-byte command ends the previous group. */
     for (uint32_t i = n; i; --i) {
         if (!nbg_model_table(m, NBG_LOAD_STATES_TABLE, i, &cmd)) return 0;
-        if (i < n && cmd.bytes != 24) break;
+        if (i + 1 < n && cmd.bytes != 24) break;
         if (cmd.bytes != 24 || word(cmd.data + 4) != 0x04b3e040) return 0;
     }
     if (n < 2 || out->logical_bytes > VIP_SRAM_BYTES - 96*1024 ||
@@ -615,6 +620,17 @@ static int projection(const struct nbg_model *m, const struct nbg_tensor *out,
             p[i].destination != (uint32_t[]){24,28,84,76}[i]) return 0;
     }
     uint32_t input = p[0].source_offset, limit = p[2].source_offset;
+    /* The projection itself reads an SRAM edge. A broken link here
+     * would let it read a previous band's contents. */
+    struct nbg_operation feeder;
+    struct nbg_patch dst, stop;
+    if (!nbg_model_operation(m, n-1, &feeder) || feeder.kind != 2 ||
+        (feeder.patch_count != 5 && feeder.patch_count != 6) ||
+        !nbg_model_patch(m, feeder.first_patch + 2, &dst) ||
+        !nbg_model_patch(m, feeder.first_patch + feeder.patch_count - 2, &stop) ||
+        dst.kind != 1 || dst.destination != 28 || dst.source != 8 || dst.source_offset != input ||
+        stop.kind != 1 || stop.destination != 76 || stop.source != 8 || stop.source_offset != limit)
+        return 0;
     if (p[1].source_offset != start || p[3].source_offset != end ||
         input < 96*1024 || start < 96*1024 || ((input | start | limit | end) & 255) ||
         end > m->header.vip_sram_bytes || limit > m->header.vip_sram_bytes ||
@@ -623,6 +639,7 @@ static int projection(const struct nbg_model *m, const struct nbg_tensor *out,
     memcpy(d, m->data + m->sections[NBG_NN].offset + op.index*192, sizeof d);
     unsigned w = out->sizes[0], h = out->sizes[1], step = 1 + (d[20] >> 30 & 1);
     if ((d[0] & 0xf8000003) != 0xe0000002 || (d[1] & 63) || d[24] || d[25] ||
+        d[28] || memcmp(d + 40, (uint32_t[8]){0}, 32) ||
         d[13] || d[14] || d[19] || d[21] || d[31] != 15u << 11 || (d[8] & 1) ||
         (d[18] & (1u << 26)) || (d[20] & ~(1u << 30)) != (limit-input)/64 ||
         (d[18] & 0x03ffffff) != (end-start)/64 || ((d[11] | d[12]) & 255) ||
@@ -637,7 +654,7 @@ static int projection(const struct nbg_model *m, const struct nbg_tensor *out,
 
 /* Recover arithmetic fields only. Both sources, the output and every
  * packed stride must match the canonical layout. */
-static int image_add(const struct nbg_model *m, const unsigned char *d,
+static int image_add(const struct nbg_model *m, const unsigned char *d, uint32_t number,
                      const struct nbg_tensor *left, const struct nbg_tensor *right,
                      struct nbg_relocation *a, struct nbg_relocation *b, struct nbg_relocation *y,
                      uint32_t end)
@@ -645,20 +662,35 @@ static int image_add(const struct nbg_model *m, const unsigned char *d,
     struct nbg_tensor out;
     if (!nbg_model_tensor(m, NBG_OUTPUT, 0, &out) || right->format != 2 || right->quantization != 2 ||
         out.format != 2 || out.quantization != 2 || (uint32_t)right->zero_point > 255 ||
-        b->source_offset || y->source_offset || right->dimensions != 4 || out.dimensions != 4 ||
+        b->source_offset != y->source_offset || right->dimensions != 4 || out.dimensions != 4 ||
         out.sizes[3] != 1 || memcmp(right->sizes, out.sizes, 16)) return 0;
     uint32_t zero, actual[48], expected[48];
+    memcpy(actual, d, sizeof actual);
+    uint32_t width = out.sizes[0], pitch = width*out.sizes[1];
     if (left) {
-        if (m->header.operation_count != 2 || left->dimensions != 4 || a->source_offset ||
+        if (m->header.operation_count != 2 || left->dimensions != 4 || a->source_offset || y->source_offset ||
             memcmp(left->sizes, out.sizes, 16)) return 0;
         zero = left->zero_point;
-    } else if (!projection(m, &out, a->source_offset, end, &zero)) return 0;
-    memcpy(actual, d, sizeof actual);
+    } else {
+        uint32_t rows = actual[1] >> 19, start = y->source_offset;
+        if (!width || width >= 8192 || !rows || rows > out.sizes[1] || out.sizes[1] >= 8192 ||
+            start % width || start > pitch - rows*width ||
+            (number + 1 == m->header.operation_count) != (start + rows*width == pitch)) return 0;
+        out.sizes[1] = rows;
+        out.logical_bytes = width*rows*out.sizes[2];
+        if (!projection(m, number-1, &out, a->source_offset, end, &zero)) return 0;
+    }
     uint32_t bytes = nbg_restore_add(expected, actual, out.sizes, zero, out.zero_point);
     if (!bytes || m->header.vip_sram_bytes < bytes) return 0;
-    if (!left) nbg_link_primary(expected, end - a->source_offset);
+    if (!left) {
+        nbg_add_pitch(expected, pitch);
+        nbg_link_primary(expected, end - a->source_offset);
+    }
     if (memcmp(actual, expected, sizeof expected)) return 0;
-    a->referenced_bytes = b->referenced_bytes = y->referenced_bytes = out.logical_bytes;
+    uint64_t span = (uint64_t)(out.sizes[2]-1)*pitch + width*out.sizes[1];
+    if (y->source_offset + span > right->logical_bytes) return 0;
+    a->referenced_bytes = out.logical_bytes;
+    b->referenced_bytes = y->referenced_bytes = span;
     return 1;
 }
 
@@ -739,6 +771,8 @@ static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
      * use the same 192-byte descriptor and pointer fields (kind 8 without coefficients); kind 6, a
      * stream-processor step, precedes the same tail with a program (docs/designs/npu-encoder-loader.md). */
     if (!nbg_model_operation(m, number, &op)) return 0;
+    image->band_bytes = 0;
+    image->writes_output = op.kind == 1;
     if (op.kind == 1)
         return directory && shader_operation(m, number, first, buffers, plan, &op, image, count, command_out, command_room);
     /* The descriptor of an engine operation is numbered among the engine operations: shader operations have none. The
@@ -758,6 +792,7 @@ static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
         struct nbg_patch q;
         if (!nbg_model_patch(m, first + i, &q)) return 0;
         if (q.kind == 1 && q.destination == 136) second = 1;
+        if (q.kind == 1 && q.destination == 28 && q.source == 2) image->writes_output = 1;
     }
     const int row = op.kind == 6 && !second && m->header.layer_count == 1 &&
                     plan->inputs == 2 && plan->outputs == 1;
@@ -967,18 +1002,22 @@ static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
     int pair = second && m->header.layer_count == 1 && m->header.input_count == 2 &&
                m->header.output_count == 1 && (op.kind == 2 || op.kind == 6);
     if ((pair || (matrix && m->header.layer_count == 1)) && !external_pair) return 0;
-    /* A linked UINT8 Add consumes a complete image in SRAM and the
+    /* A linked UINT8 Add consumes a complete band in SRAM and the
      * original graph input. The host-only packed SDK reader handles
      * its own fused projection inside the scratch evaluator. */
     if (second && !offline_packed && directory && m->header.input_count == 1 && op.kind == 2) {
         struct nbg_tensor x;
         if (!nbg_model_tensor(m, NBG_INPUT, 0, &x)) return 0;
-        if (x.format == 2 && (!last || m->header.output_count != 1 || nn_count != 4 ||
+        if (x.format == 2 && (image->command_bytes != 32 || m->header.output_count != 1 || nn_count != 4 ||
             slot[INPUT] == UINT32_MAX || source[slot[INPUT]] != 8 ||
             slot[INPUT_END] == UINT32_MAX || source[slot[INPUT_END]] != 8 ||
             slot[OUTPUT] == UINT32_MAX || source[slot[OUTPUT]] != 2 || source[slot[INPUT2]] != 1 ||
-            !image_add(m, image->nn, NULL, &x, &nn[slot[INPUT]], &nn[slot[INPUT2]],
+            !image_add(m, image->nn, number, NULL, &x, &nn[slot[INPUT]], &nn[slot[INPUT2]],
                        &nn[slot[OUTPUT]], nn[slot[INPUT_END]].source_offset))) return 0;
+        if (x.format == 2) {
+            image->band_start = nn[slot[OUTPUT]].source_offset;
+            image->band_bytes = x.sizes[0] * (word(image->nn + 4) >> 19);
+        }
     }
     if (external_pair) {
         struct nbg_tensor a, b;
@@ -995,7 +1034,7 @@ static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
             if (!pair || nn_count != 3 || slot[OUTPUT] == UINT32_MAX || source[slot[OUTPUT]] != 2 ||
                 tensor_index[slot[INPUT]] != 0 || tensor_index[slot[INPUT2]] != 1) return 0;
             if (a.format == 2) {
-                if (!directory || op.kind != 2 || !image_add(m, image->nn, &a, &b, &nn[slot[INPUT]],
+                if (!directory || op.kind != 2 || !image_add(m, image->nn, number, &a, &b, &nn[slot[INPUT]],
                                                &nn[slot[INPUT2]], &nn[slot[OUTPUT]], 0)) return 0;
             } else if (!broadcast_pair(m, image->nn, number - 1, &a, &b, &nn[slot[INPUT]],
                                        &nn[slot[INPUT2]], &nn[slot[OUTPUT]], op.kind == 6)) return 0;
@@ -1052,11 +1091,19 @@ static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
 static int inspect(const struct nbg_model *m, const struct nbg_assembly_buffer *b,
                    struct nbg_assembly_layout *p, int *offline_packed)
 {
-    uint32_t first = 1, slot = 0;
+    uint32_t first = 1, slot = 0, produced = 0;
+    int other_writer = 0;
     for (uint32_t i = 1; i <= p->nn_operations; ++i) {
         struct operation_image scratch;
         uint32_t count;
         if (!operation(m, i, first, b, p, &scratch, &count, NULL, 0, slot, offline_packed)) return 0;
+        if (scratch.band_bytes) {
+            if (other_writer || scratch.band_start != produced) return 0;
+            produced += scratch.band_bytes;
+        } else {
+            if (scratch.writes_output) other_writer = 1;
+            if (produced && (other_writer || i == p->nn_operations)) return 0;
+        }
         first += count;
         if (scratch.nn_slot != UINT32_MAX) ++slot;
     }

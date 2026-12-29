@@ -53,22 +53,18 @@ class Vision:
                 dst = align(src + a.image)
             if len(a.fields[7]) != 192:
                 self.channels(a.fields, src, dst)
-            elif (final and add and not height and len(group) > 1 and
-                  not b.pooled and
-                  align(b.image) + align(b.size) + b.cache <= SPACE):
-                # Keep the rounded projection until Add reads it. Its
-                # other operand remains the original graph input.
-                self._bands(group, 0, src, RING, not first, False)
-                self.program.extend(struct.pack('<7I', RING, 0, 0, 0, 0, 0, 0))
-                self.program.extend(add[7])
-                self.residual = 1 + struct.unpack_from('<I', add[2], 44)[0]
-                self.steps += 1
-                self.links += 1
             else:
-                self._bands(group, height, src, dst, not first, final)
+                # A residual needs the projection's input and rounded
+                # result together, only for the rows of the current band.
+                merge = final and add and len(group) > 1 and not b.pooled
+                if merge:
+                    rows = height or b.rows
+                    span = min(b.height, (rows - 1) * b.stride + b.kernel) if height else b.height
+                    merge = align(span * b.input_row) + align(rows * b.output_row) + b.cache <= SPACE
+                self._bands(group, height, src, dst, not first, final, add if merge else None)
             src = dst
 
-    def _bands(self, layers, height, src, dst, external_input, external_output):
+    def _bands(self, layers, height, src, dst, external_input, external_output, add=None):
         tail = layers[-1]
         # Zero keeps the original descriptors. A single clipped band
         # can produce every row when the last stride skips an input row.
@@ -85,15 +81,22 @@ class Vision:
             tiled = bool(height)
             for j, (layer, (span, halo)) in enumerate(zip(layers, reversed(steps))):
                 first, last = j == 0, j + 1 == len(layers)
+                write = last and not add
                 self._emit(src + lo * layer.width if first else RING,
-                           dst + begin * tail.cols if last else RING,
+                           dst + begin * tail.cols if write else RING,
                            layer.fields[7], layer.fields[24],
                            src_pitch=layer.width * layer.height if first and tiled else 0,
-                           dst_pitch=tail.cols * tail.rows if last and tiled else 0,
+                           dst_pitch=tail.cols * tail.rows if write and tiled else 0,
                            height=span if tiled else 0,
                            halo=(halo if tiled else 0) | (4 if first and external_input else 0)
-                                | (8 if last and external_output else 0))
-                self.links += not last
+                                | (8 if write and external_output else 0)
+                                | (16 if last and add else 0))
+                self.links += not write
+            if add:
+                self.program.extend(struct.pack('<7I', RING, begin * tail.cols, 0, 0, 0, 0, 0))
+                self.program.extend(add[7])
+                self.residual = 1 + struct.unpack_from('<I', add[2], 44)[0]
+                self.steps += 1
 
     def strips(self, point, depth, src, dst):
         """The two-filter downsampling branch in a shuffled image."""

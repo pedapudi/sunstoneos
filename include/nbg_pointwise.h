@@ -133,6 +133,18 @@ static inline uint32_t nbg_restore_add(uint32_t d[48], const uint32_t p[48],
                               p[36] & 65535, p[29], p[30]);
 }
 
+/* Only the rounded projection is compact. The skip input and output
+ * keep their original channel pitch even when processing fewer rows. */
+static inline void nbg_add_pitch(uint32_t d[48], uint32_t pitch)
+{
+    d[8] = (d[8] & 65535) | pitch << 16;
+    d[26] = (d[26] & 65535) | (pitch & 0xffff0000);
+    d[32] = (d[32] & 65535) | pitch << 16;
+    d[36] = (d[36] & 65535) | (pitch & 0xffff0000);
+    d[33] = pitch % 64 == 0;
+    d[19] = (d[19] & ~(1u << 27)) | d[33] << 27;
+}
+
 /* The primary SRAM input depends on the previous NN store. Word 21
  * shares its address field with the high bits of the Add correction. */
 static inline void nbg_link_primary(uint32_t d[48], uint32_t bytes)

@@ -7,13 +7,15 @@
       "observations": [
         ["vxnneExecutionLayer_GenerateCommands", "0x3f2378-0x3f238e", "The layer computes trigger parameters once before dependency analysis."],
         ["vxnneTriggerCommand_paramter", "0x41720b-0x4172f8,0x4173d0-0x4173e5,0x417420", "The field at +0x110e4 starts at one and takes the maximum input count across NN operations. The dependence walk at 0x416558-0x4165c0 uses +0x3a8 to index the input array at +0x3a0."],
-        ["vxnneCommandBuffer_ExecuteCommands", "0x415410-0x415432,0x4b31b0-0x4b31fb", "The group field is argument 11 to gcfVX_Accel."]
+        ["vxnneCommandBuffer_ExecuteCommands", "0x415410-0x415432,0x4b31b0-0x4b31fb", "The group field is argument 11 to gcfVX_Accel."],
+        ["vxnneCommandBuffer_GenerateCommands", "0x499439-0x499461,0x49b374,0x498cf6-0x498d25", "For single-lane external images, the secondary input and output pad flags test divisibility of the plane pitch by 64. The start offset does not enter either test."]
       ]
     },
     "libGAL.so": {
       "sha256": "2fc0f16cdb15ca6be72585b2d7f5dcc1b175c0981265ac1a85875276abb25e2d",
       "observations": [
         ["Secondary input", "0x1e4b90-0x1e4bf1", "Word 34 holds the base in bytes. Word 33 stores the number of 64-byte SRAM lines above a separate low flag."],
+        ["Plane alignment", "0x1e4b64-0x1e4b7e,0x1e46c2-0x1e46d2", "The secondary input and output pad flags occupy word 33 bit 0 and word 19 bit 27 respectively."],
         ["gcoVX_TriggerAccelerator", "0x89d50-0x89dd4", "Inserting the hardware argument moves the group field to argument 12."],
         ["gcoHARDWAREVX_TriggerAccelerator", "0x1e1ea0-0x1e1eb7,0x1e1fcc,0x1e21ae-0x1e2250", "The group operand at rsp+0xd8 supplies ((count-1)&1)<<21 to register 0x3930. Bit 12 varies independently. In SDK MobileNetV2 all 65 transitions to a two-input operation change 0x04b3e040 to 0x04b3f040."]
       ]
