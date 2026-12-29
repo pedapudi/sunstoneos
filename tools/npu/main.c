@@ -350,7 +350,7 @@ static size_t compile(struct npu_buffer b, int n, char **a)
     }
     int relu = !strcmp(a[0], "relu");
     int formats = n >= 4 && (*a[n-1] == 'q' || !strcmp(a[n-1], "f16"));
-    int rank = n - 1 - relu - 2 * formats;
+    int rank = n - 1 - (formats ? 2 : relu);
     if (rank > 0 && rank <= 6) {
         uint32_t sizes[6];
         for (int i = 0; i < rank; ++i) sizes[i] = number(a[rank-i]);
@@ -640,7 +640,7 @@ int main(int argc, char **argv)
               "npucc compile feedforward X_FL NORM_FL UP_FL SWISH_FL DOWN_FL RESIDUAL_FL Y_FL < parameters\n"
               "npucc compile temporal X_FL W_FL PRE_FL SILU_FL PW_FL Y_FL < parameters\n"
               "npucc compile linear|linear-q ROWS K N XS YS < weights-bias-scales\n"
-              "npucc compile convert DIMS... IN_FORMAT OUT_FORMAT\n"
+              "npucc compile convert|relu DIMS... IN_FORMAT OUT_FORMAT\n"
               "npucc compile sigmoid|tanh|swish DIMS... [IN_FORMAT OUT_FORMAT]\n"
               "npucc compile add-u8 W H C AS AZ BS BZ YS YZ\n"
               "npucc compile add|sub DIMS... [x DIMS...] [qY]\n"

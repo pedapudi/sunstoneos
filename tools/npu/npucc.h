@@ -34,7 +34,8 @@ struct npu_buffer { uint32_t *words; size_t bytes; };
 size_t npu_pointwise(struct npu_buffer, enum npu_op, unsigned rank, const uint32_t *sizes, int fraction);
 /* Swish, Sigmoid and Tanh accept independent Q0..Q15 positions.
  * Sigmoid and Tanh also accept binary16 input with binary16 or
- * fixed output. Use -1 for binary16. */
+ * fixed output. ReLU accepts the same conversions as npu_convert.
+ * Use -1 for binary16. */
 size_t npu_activation(struct npu_buffer, enum npu_op, unsigned rank, const uint32_t *sizes,
                       int input, int output);
 /* Convert between binary16 (-1) and signed 16-bit fixed point.

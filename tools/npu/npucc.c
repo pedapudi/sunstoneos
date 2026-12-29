@@ -598,7 +598,7 @@ size_t npu_binary(struct npu_buffer out, enum npu_op op, unsigned na, const u32 
     return emit(out, op, na, a, nb, b, f, NULL, 0, 0);
 }
 
-size_t npu_convert(struct npu_buffer out, unsigned rank, const u32 *sizes, int input, int output)
+static size_t convert(struct npu_buffer out, unsigned rank, const u32 *sizes, int input, int output, int relu)
 {
     struct nbg_pointwise p;
     /* Keep 2^-input normal and 65504 * 2^output finite in binary32. */
@@ -621,14 +621,22 @@ size_t npu_convert(struct npu_buffer out, unsigned rank, const u32 *sizes, int i
         memcpy(g.patch + 7*first, patch, sizeof patch);
         u32 *d = g.descriptor + i*48;
         sp_convert(p.rows, p.cols, p.channels, input, output, d);
+        /* The converter already clamps the scaled value before rounding. */
+        if (relu) d[30] = 0;
         d[27] |= ((4*i) & 255) << 4;
     }
     return finish(&g, 0, CONVERT, NULL, 0);
 }
 
+size_t npu_convert(struct npu_buffer out, unsigned rank, const u32 *sizes, int input, int output)
+{
+    return convert(out, rank, sizes, input, output, 0);
+}
+
 size_t npu_activation(struct npu_buffer out, enum npu_op op, unsigned rank, const u32 *sizes,
                       int input, int output)
 {
+    if (op == NPU_RELU) return convert(out, rank, sizes, input, output, 1);
     if (op < NPU_SIGMOID || op > NPU_SWISH || input < -1 || input > 15 ||
         output < -1 || output > 15 || (op == NPU_SWISH && input < 0) ||
         (input >= 0 && output < 0)) return 0;

@@ -12,10 +12,8 @@ from graph_pack import PAGE, inspect, pack, sections_of
 from vision import Layer, SPACE, Vision, partition
 
 
-def stages(graph, formats, conversions=()):
+def stages(graph, formats, conversions, uses):
     # Do not erase an observable value or move an intermediate rounding point.
-    uses = Counter(x for n in graph.node for x in n.input)
-    uses.update(v.name for v in graph.output)
     constants = {t.name for t in graph.initializer}
     i = 0
     while i < len(graph.node):
@@ -450,6 +448,8 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
     produced, commands, ports = set(), [], []
 
     def convert(x):
+        if x in relu_inputs:
+            return
         # Publish one converted output for all readers, including graph outputs.
         dims = [str(d.dim_value) for d in values[x].type.tensor_type.shape.dim]
         commands.append((['compile', 'convert', *dims, dtype[x], converted[x]], None))
@@ -460,10 +460,14 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
     def reader(x):
         return (x,) if x in converted else x
 
-    groups = list(stages(graph, dtype, converted))
     readers = Counter(x for node in graph.node for x in node.input)
     readers.update(v.name for v in graph.output)
-    for nodes in groups:
+    # A private converted input can be clamped before rounding. Keep
+    # shared codes (including graph outputs) unchanged for other readers.
+    relu_inputs = {n.input[0] for n in graph.node if n.op_type == 'Relu'
+                   and n.input[0] in converted and readers[n.input[0]] == 1
+                   and converted[n.input[0]] == dtype[n.output[0]] != 'f16'}
+    for nodes in stages(graph, dtype, converted, readers):
         local = {x for n in nodes for x in n.output}
         args = [x for n in nodes for x in n.input if x and x not in local]
         operands = [x for x in args if x not in constants]
@@ -494,6 +498,15 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
             cmd, data = _encoded(fragment, values)
         elif dtype is not None:
             stage_formats = [converted.get(x, dtype[x]) for x in operands] + [dtype[y]]
+            if (len(nodes) == 1 and nodes[0].op_type == 'Relu'
+                    and stage_formats[0] == stage_formats[-1] != 'f16'):
+                x = operands[0]
+                if x in relu_inputs:
+                    stage_formats[0] = dtype[x]
+                    ports[-1][0] = x
+                elif y in converted:
+                    stage_formats[-1] = converted[y]
+                    ports[-1][-1] = reader(y)
             cmd, data = compile_args(fragment, ','.join(stage_formats))
         else:
             if nodes[-1].op_type == 'Softmax' and remaining[y]:
@@ -505,7 +518,7 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
                     del samples[name]
         commands.append((cmd, data))
         produced.add(y)
-        if y in converted:
+        if y in converted and ports[-1][-1] == y:
             convert(y)
 
     if any(v.name not in produced for v in graph.output):

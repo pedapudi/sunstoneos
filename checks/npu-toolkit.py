@@ -98,6 +98,11 @@ assert run('emulate', graph, data=half) == struct.pack('<8h', -32768, -2, 0, 0, 
 graph.write_bytes(run('compile', 'convert', 6, 'q16', 'f16'))
 fixed = struct.pack('<6h', -1, 1, 4, 2049, 2051, 32767)
 assert run('emulate', graph, data=fixed) == struct.pack('<6e', -0., 0., 4/65536, 2048/65536, 2052/65536, .5)
+clamped = run('compile', 'relu', 6, 'q16', 'f16')
+graph.write_bytes(clamped)
+assert run('emulate', graph, data=fixed) == struct.pack('<6e', 0., 0., 4/65536, 2048/65536, 2052/65536, .5)
+graph.write_bytes(nbg_fixture.rewrite(clamped, lambda s: struct.pack_into('<f', s[nbg_fixture.NN], 30*4, -1)))
+run('emulate', graph, data=fixed, reject=True)
 run('compile', 'convert', 1, 'f16', 'q113', reject=True)
 
 # Compare signed activation knots at -1, 0 and +1 across two scales.
@@ -648,8 +653,10 @@ bands = Vision()
 bands._bands([Layer(identity)] * 2, 4, 0, 0, True, True, skip)
 nb = bands.compile(work / 'npucc', 0x3f800000, 0x3f800000, 4)
 graph.write_bytes(nb)
-pixels = bytes(range(126))
-assert run('emulate', graph, data=pixels) == bytes(2*x for x in pixels)
+codes = bytes(range(126))
+assert run('emulate', graph, data=codes) == bytes(2*x for x in codes)
+
+
 def skip_first_row(sections):
     # Both ports move together. Each band is still locally in bounds.
     for patch in (14, 16):
@@ -746,8 +753,8 @@ else:
         x, u = bytes(16), np.ones(8, '<f2').tobytes()
         assert emulate(d / 'concat', work / 'npucc', dict(x=x, u=u))['y'] == x + u + x
 
-        # Two consumers share the converted maxima. Only the positive
-        # branch converts back to half before leaving the sequence.
+        # Keep the shared signed maxima intact. Absorb ReLU into the
+        # outgoing half conversion, or the incoming scale if private.
         image = helper.make_tensor_value_info('x', 1, [1, 2, 4, 4])
         relu = helper.make_tensor_value_info('positive', 1, [1, 2, 2, 2])
         mean = helper.make_tensor_value_info('mean', 1, [1, 2, 1, 1])
@@ -757,12 +764,22 @@ else:
         model = helper.make_model(helper.make_graph(nodes, 'mixed', [image], [relu, mean]))
         compile_sequence(model, 'f16,f16>q12,q12>f16,q12', work / 'npucc', d / 'mixed')
         plan = json.loads((d / 'mixed/plan.json').read_text())
-        assert plan['edges'] == [[0, 0, 1, 0], [1, 0, 2, 0], [2, 0, 3, 0], [1, 0, 4, 0]]
+        assert plan['edges'] == [[0, 0, 1, 0], [1, 0, 2, 0], [1, 0, 3, 0]]
         pixels = (np.arange(-16, 16) / 8192).astype('<f2')
         peak = np.rint(pixels.reshape(2, 2, 2, 2, 2).max(axis=(2, 4)) * 4096).astype('<i2')
         result = emulate(d / 'mixed', work / 'npucc', dict(x=pixels.tobytes()))
         assert result['positive'] == (np.maximum(peak, 0) / 4096).astype('<f2').tobytes()
         assert result['mean'] == np.rint(peak.mean(axis=(1, 2))).astype('<i2').tobytes()
+
+        model = helper.make_model(helper.make_graph(nodes[:2], 'private', [image], [relu]))
+        compile_sequence(model, 'f16,f16>q12,q12', work / 'npucc', d / 'private')
+        assert json.loads((d / 'private/plan.json').read_text())['edges'] == [[0, 0, 1, 0]]
+        result = emulate(d / 'private', work / 'npucc', dict(x=pixels.tobytes()))
+        assert result['positive'] == np.maximum(peak, 0).tobytes()
+        single = helper.make_model(helper.make_graph(
+            [helper.make_node('Relu', ['x'], ['y'])], 'clamp', [image],
+            [helper.make_tensor_value_info('y', 1, [1, 2, 4, 4])]))
+        assert compile_args(single, 'f16,q12') == (['compile', 'relu', '1', '2', '4', '4', 'f16', 'q12'], None)
 
         # The SDK's 2x2 mean uses a tap of 255 with step 1/1020.
         # Binary32 scaling places nominal half steps just above the tie.

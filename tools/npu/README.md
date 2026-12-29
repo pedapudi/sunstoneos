@@ -47,7 +47,9 @@ consumer, including graph outputs. Quote the argument to protect `>` from
 the shell. For example, `--formats 'f16,f16>q12,q12>f16,q12'` takes a
 binary16 image, converts the MaxPool result to Q12 for both ReLU and
 GlobalAveragePool, then returns the ReLU result in binary16 and the mean
-in Q12. On a graph input, `before` specifies the application buffer format.
+in Q12. The second conversion clamps at zero in the same pass. The first
+can do so only when ReLU is its sole reader. On a graph input, `before`
+specifies the application buffer format.
 
 To calibrate a network from float32 samples, run
 
@@ -130,7 +132,7 @@ are dictionaries of raw tensor bytes by name.
 | Compile arguments | Raw input | Raw output |
 | --- | --- | --- |
 | `convert DIMS... IN OUT` | Finite binary16 (`f16`) or signed `q0`–`q126` | Signed `q0`–`q112` from binary16, or `f16` from signed codes |
-| `relu DIMS... F` | Signed QF | Same scale |
+| `relu DIMS... F` or `relu DIMS... IN OUT` | Signed QF or a `convert` input | Same scale or a `convert` output |
 | `add DIMS... [x DIMS...] [qY]`, `sub DIMS... [x DIMS...] [qY]` | Two finite binary16 tensors | Signed QY, default Q12 |
 | `mul DIMS... [x DIMS...] [qA qB qY]` | Signed QA and QB | Signed QY, defaults 13, 12, 12 |
 | `mul-add ROWS COLS`, `mul-add-rhs ROWS COLS` | Q13, Q12, finite binary16 | Signed Q12 |

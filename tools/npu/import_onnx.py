@@ -28,7 +28,7 @@ FORMATS = {
     ('Resize',): ('f16,f16',),
     ('Concat',): ('f16 per input and output',),
     ('Pad',): ('qF,qF for equal positions',),
-    ('Relu',): ('qF,qF for equal positions',),
+    ('Relu',): ('qF,qF for equal positions', 'f16,qO', 'qI,f16'),
     ('Add',): ('f16,f16,qY',),
     ('Sub',): ('f16,f16,qY',),
     ('Mul',): ('qA,qB,qY',),
@@ -377,9 +377,15 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
             raise ValueError('AveragePool requires two fixed-point positions')
     elif ops in (('Relu',), ('Pad',)):
         parts = (formats or '').split(',')
-        if (len(parts) != 2 or parts[0] != parts[1] or not parts[0].startswith('q')
-                or (graph.initializer and not remap)
-                or not -2**31 <= int(parts[0][1:]) < 2**31):
+        if ops == ('Relu',) and len(parts) == 2 and parts.count('f16') == 1:
+            side = parts.index('f16')
+            fixed = parts[1 - side]
+            if (graph.initializer or not fixed.startswith('q') or
+                    not 0 <= int(fixed[1:]) <= (126 if side else 112)):
+                raise ValueError('ReLU needs a supported binary16 conversion')
+        elif (len(parts) != 2 or parts[0] != parts[1] or not parts[0].startswith('q')
+              or (graph.initializer and not remap)
+              or not -2**31 <= int(parts[0][1:]) < 2**31):
             raise ValueError(f'{ops[0]} requires matching signed 32-bit fixed-point positions')
     elif ops in SWISH + HALF_ACT:
         parts = (formats or '').split(',')
@@ -554,9 +560,9 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
     if list(first.input) != inputs:
         raise ValueError('node operands must match graph inputs in order')
     args = ['compile', op, *map(str, shapes[0])]
-    if ops in SWISH + HALF_ACT:
+    if ops in SWISH + HALF_ACT or (op == 'relu' and 'f16' in parts):
         args.extend(parts)
-    if op in ('relu', 'reciprocal'):
+    elif op in ('relu', 'reciprocal'):
         args.append('f16' if formats == 'f16,f16' else formats.split(',')[0][1:])
     return args, None
 

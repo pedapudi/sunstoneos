@@ -687,13 +687,21 @@ static int convert(const struct run *r)
 {
     int src = r->x[0].format == 1 ? -1 : r->x[0].fixed_position;
     int dst = r->y[0].format == 1 ? -1 : r->y[0].fixed_position;
-    if (!matches(r, npu_convert(r->canonical, r->x[0].dimensions, r->x[0].sizes, src, dst))) return 0;
+    struct nbg_span desc;
+    if (!nbg_model_section(&r->model, NBG_NN, &desc) || desc.bytes < 192) return 0;
+    uint32_t lower;
+    memcpy(&lower, desc.data + 30 * 4, sizeof lower);
+    const struct nbg_tensor *input = r->x;
+    size_t bytes = lower ? npu_convert(r->canonical, input->dimensions, input->sizes, src, dst) :
+        npu_activation(r->canonical, NPU_RELU, input->dimensions, input->sizes, src, dst);
+    if (!matches(r, bytes)) return 0;
     uint32_t bits = (127u + (src < 0 ? dst : -src)) << 23;
     float scale;
     memcpy(&scale, &bits, sizeof scale);
     for (size_t i = 0; i < r->x[0].logical_bytes; i += 2) {
         uint16_t x = code(r->input + i);
         if (src < 0 && (x & 0x7c00) == 0x7c00) return 0;
+        if (!lower && (x & 0x8000)) x = 0;
         int16_t result = src < 0 ? npu_output_code(sp_half(x) * scale) :
                          shader_narrow((int16_t)x * scale);
         /* SP stores preserve the sign when flushing tiny halves. */
