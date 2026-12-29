@@ -46,6 +46,12 @@ The NPU runs both Conv/ReLU stages. Channel sums and the final decision
 are host postprocessing. The training and evaluation sets contain only
 zeros and ones. This does not qualify a general vision network.
 
+A [ten-class network](../npu-conformance.md#larger-graphs-and-connected-stages)
+ran both convolutions and the classifier on 3-1 with a CPU conversion
+between them. It classified 345 of 360 held-out images correctly, matching
+the floating-point accuracy. A separate matrix chain passed its intermediate
+directly between NPU stages.
+
 **Whole encoder on the board.** In [run 1798499054462256626-a9730653](../evidence/npu.jsonl)
 a SunstoneOS application on CPU6 compiled all 81 Mimus graphs using
 [`npu_encoder_block`](../../tools/npu/encoder.c). All 15,618,192 payload bytes

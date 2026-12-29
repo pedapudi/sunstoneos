@@ -229,3 +229,43 @@ between signed integer encodings. The measured bound applies to this graph,
 device and lane assignment. It gives no general tolerance for other shapes,
 chained operations or nonfinite inputs. The [earlier Sin experiment](status/npu.md)
 explains why the compiler keeps the original instruction.
+
+## Larger graphs and connected stages
+
+The [3-1 results](evidence/npu.jsonl) distinguish three comparisons. A matching
+binary checks the encoding. Simulator output checks the numerical model.
+A device run also checks alignment, transfers and synchronization.
+
+* **Vision.** Two stride-two Conv/ReLU stages processed 360 held-out
+  scikit-learn digits resized to 28×32. Training used the other 1,437 images.
+  The CPU widened the 448 unsigned features per image to signed 16-bit.
+  The NPU projected batches of eight onto ten classes with six zero lanes.
+  All 161,280 feature bytes and 11,520 score bytes matched the integer
+  reference. Host argmax and the floating-point baseline each classified
+  345/360 correctly (`1798505498640950206-f8b7e6c8`). The first trial
+  failed at byte 56. Alignment in word 19 depends on the channel stride,
+  even when the entire tensor ends on a cache line.
+* **Connected products.** A fused MatMul/ReLU fed a second MatMul through
+  a resident link in one submission. Inputs were [2,8,32], [2,32,16] and
+  [2,16,12] at Q13. All 256 intermediate Q10 and 192 final Q9 codes matched
+  the SDK (`1798506813185435781-e2d0f060`).
+* **Other shapes.** A 265-channel Pad and rectangular products matched
+  53,512 bytes. Batched Gather, RGB Resize and binary16 reciprocal matched
+  3,260 bytes. A three-head, 64-frame relative shift matched 49,152 bytes.
+  The simulator runner must preserve FP32 inputs for this comparison.
+
+### Broadcast matrix offsets
+
+For [2,1,8,32] × [1,3,32,16], the first input repeats across the inner
+batch axis. The second repeats across the outer one. Expected byte offsets
+are [0,0,0,512,512,512] and [0,1024,2048,0,1024,2048]. The pinned export
+used [0,512,1024,512,1024,1536] and [0,1024,2048,3072,4096,5120].
+Both exceed the respective input buffers of 1,024 and 3,072 bytes.
+The loader rejected that export. Only the source-built binary ran on 3-1.
+
+With signed Q13 operands, accumulate in signed 64-bit, divide by 65,536,
+round ties to even and saturate to signed Q10. All 768 codes agreed
+between this calculation, the emulator and the device. The SDK simulator
+differed on 640. A shared left operand gave two one-code SDK differences.
+A shared right operand matched exactly. The three native cases matched
+all 1,280 codes (`1798507175050967823-31465c9f`).

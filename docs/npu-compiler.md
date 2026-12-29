@@ -19,6 +19,14 @@ image ID. Use target `VIP9000NANODI_PLUS_PID0X1000003B` and
 [directory-format graphs](nbg-directory.md) (`0x20000`) despite the
 version file advertising `0x10020`.
 
+The OpenVX target query returns customer ID `0x1000003b` and EVIS2.
+The ONNX rule generator exposes 294 patterns over 130 source aliases.
+The runtime library has 109 type tables and 158 registered kernel names.
+These sets overlap, include fused patterns and CPU paths, and omit some
+compiled importers. Use [target graph comparisons](npu-conformance.md)
+to judge coverage. A registered operator alone says little about which
+shapes, formats or execution engines the compiler selects.
+
 ## Loading and running the compiler container
 
 Keep the original ZIP from the [published setup guide](https://docs.radxa.com/en/cubie/a7s/app-dev/npu-dev/cubie-acuity-env)

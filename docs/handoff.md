@@ -7,8 +7,9 @@ work. See [follow-ups](#development-follow-ups) for open tests and blockers.
 The [subsystem index](#subsystem-status) links to current limits and evidence.
 
 [Issue 38](https://github.com/pedapudi/sunstoneos/issues/38) records the published v0.1 source.
-The [graph application](status/npu.md) compiled 29 binaries on 3-1. Sin differs
-by one half-precision step at one output. The host rebuilds the complete
+The [graph application](status/npu.md) compiled 29 binaries on 3-1. [Broader checks](npu-conformance.md)
+found single-code differences for Sin and Exp. A linked matrix chain
+and a ten-class digit model ran on the NPU. The host rebuilds the complete
 [Mimus pack](status/mimus.md) from source tensors and deployed calibration.
 [Issue 12](https://github.com/pedapudi/sunstoneos/issues/12) tracks remaining compiler
 coverage. With fresh calibration and corrected reciprocal rounding, all
