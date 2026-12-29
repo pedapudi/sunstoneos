@@ -519,31 +519,35 @@ choose different layouts, tiling and arithmetic.
 Use the [Inception v1 input](sources.md#image-classifier-references),
 the three [MobileNet images](#mobilenet), `--keep-rgb` and `--fuse`.
 Nine four-way branches write adjacent channel planes. The native pack
-(`3020b7b82f42667f712aca59f66944563896c63973762dad0b0f33630d73168c`)
-has 74 image operations and a linked five-pass Softmax under one submission.
+at `4d35f9bce` (`a24241f2fe7025bd8e1957e44e472a2f01aa34c85909ef3b68acd5047e57b1ac`)
+has 81 image operations and a linked five-pass Softmax under one submission.
 The SDK graph (`1d49a0123eea625af2caa0f0bf5d9c66088eb2852dda60b26c9b02511b0506af`)
 has 105 image operations and five Softmax passes. All 58 weight and bias
 arrays matched the TFLite input. The SDK rounded 21 bias scales by one
 binary32 step.
 
-On [3-1](evidence/npu.jsonl) (`1798565787864205374-c014bb37`) each compiler
+On [3-1](evidence/npu.jsonl) (`1798570959386451444-9202bbb0`) each compiler
 ran 96 frames in four blocks, half with concurrent input preparation.
 Both matched all 1,001 SDK probability codes on every frame. Against
 TensorFlow Lite 2.7.3 `BUILTIN_REF`, maximum absolute differences were
 1, 1 and 8 codes. Both compilers preserved each set of top-scoring classes.
 These synthetic images check execution and layout. General accuracy needs real data.
 
-| Per frame | Native | SDK |
-| --- | ---: | ---: |
-| Wall time, µs | 3,868.23 | 2,582.76 |
-| Device busy, µs | 3,812.20 | 2,526.32 |
-| Read counter | 908,237 | 492,496 |
-| Write counter | 622,856 | 66,784 |
-| External pool, bytes | 1,004,544 | 728,576 |
+| Per frame | Before | Five strips | Paired SDK |
+| --- | ---: | ---: | ---: |
+| Wall time, µs | 3,868.23 | 2,860.40 | 2,582.43 |
+| Device busy, µs | 3,812.20 | 2,804.15 | 2,526.10 |
+| Read counter | 908,237 | 665,276 | 492,496 |
+| Write counter | 622,856 | 132,068 | 66,784 |
+| External pool, bytes | 1,004,544 | 728,576 | 728,576 |
 
-The counters are raw events. The first two native convolution results
-fed to MaxPool occupy 802,816 and 602,112 bytes. The SDK keeps a strip
-of the first in SRAM and fuses the second with pooling. Its simulator
+The counters are raw events. The [earlier run](evidence/npu.jsonl)
+(`1798565787864205374-c014bb37`) wrote 802,816 and 602,112 bytes to DRAM
+before the first two maxima. The new schedule keeps the first image in
+strips, assembles 12 + 12 + 12 + 12 + 8 pooled rows in SRAM and combines
+the second convolution with a 3×3 maximum. The 74-operation baseline
+was slower even though it launched fewer commands. Both MobileNet
+packs stayed byte-identical. The SDK simulator
 also warned about `[0x18000,0x18400)` near the final logits. No explicit
 input and output rings overlapped in the decoded pairs. The cause of
 the warning remains unresolved.
@@ -565,6 +569,28 @@ into 64 and 13 rows with 257 and 256 outputs also matched. A previous
 The simulators agreed on 513×176 LayerNormalization, 103×2,048 Softmax
 and 513×514 GLU. GLU reads the two halves directly. These checks cover
 new memory layouts on the host. Device timing and traffic remain open.
+
+## Signed image classifier
+
+Translate [VWW4](sources.md#image-classifier-references) with
+`import_tflite.py` and use `import_onnx.py --sequence` on the result.
+The 128×128 INT8 model produced 73 linked stages and a 573,440-byte pack
+(`8ee4b903220f279a933c05217a5b34f4d9196384e95fe9b944e1d560a53a4809`).
+Independent arithmetic reproduced the native stage outputs on the
+first input. The pinned simulator checked individual filters, residuals,
+channel padding and the last classifier. This is host evidence.
+
+| Signed input codes | Native logits | TFLite Runtime 2.14 BUILTIN_REF |
+| --- | --- | --- |
+| NumPy default_rng(0), uniform INT8 | 14, −70 | 14, −71 |
+| Real zero (−70) | −23, −4 | −29, 4 |
+| Horizontal ramp from −128 through 126 in steps of 2 | 3, −50 | 4, −51 |
+
+The first filter differed at column 20 on the random input. The
+accumulator was 3,180. A single scale and rounding step took 6.499562
+to 6. TFLite rounded the intermediate to 1,664, then divided by 256
+and rounded 6.5 to 7. The difference can grow across layers. These
+inputs establish neither an error bound nor classification accuracy.
 
 ## Encoder layout
 

@@ -87,6 +87,10 @@ and test vectors go to the board.
 * [Mesa Teflon test data](https://gitlab.freedesktop.org/mesa/mesa/-/tree/86c7176d2dd0065555521bf8c61f208bf53c75d6/src/gallium/targets/teflon/tests)
   `models/inception/inception_v1_224_quant.tflite`
   `ab998b9bdb1b28c3c69274c0d590b538f4c8aaf6814c5eb69da55d34f53e3415`.
+* The same test tree supplied the [signed classifier](npu-conformance.md#signed-image-classifier)
+  `models/vww4/vww4_128_128_INT8.tflite`
+  `5e76364e80c45776b735563679d45f611cab7ce7fef2ec4e2db088afe009ccae`.
+  The host comparison used [TFLite Runtime 2.14.0](https://pypi.org/project/tflite-runtime/2.14.0/).
 
 ## Subsystem source provenance
 
