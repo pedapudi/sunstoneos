@@ -282,7 +282,9 @@ the same input and output, assembling 262,248 bytes per slot so each graph fits
 in one fetch while joining both requires a forward `LINK` across the 524,280-byte
 fetch boundary. Applying ReLU twice yields the same reference output.
 
-Export `SUNSTONE_NPU_MODEL_DB=DIR/models.json` before configuring the image.
+Set `SUNSTONE_NPU_MODEL_DB=DIR/models.json` only for this image's configure,
+build and board commands. A shell-wide export also redirects integration
+checks away from their standard catalogue.
 From the repository root, pass `-DSUNSTONE_A733_OS=ON`,
 `-DSUNSTONE_APPLICATION=npu-graphs`, and
 `"-DSUNSTONE_APPLICATION_npu-graphs_ROOT=$PWD/apps/npu-graphs"` to

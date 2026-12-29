@@ -582,9 +582,8 @@ static uint64_t nt_span(const unsigned char *d, unsigned field)
     return (uint64_t)(planes - 1) * plane + tile;
 }
 
-/* A broadcast walks contiguous slices of both inputs. Only a singleton
- * axis may repeat. Verify the packed descriptor strides and the complete
- * span of all three patches, even for a slice smaller than one cache line. */
+/* A broadcast walks contiguous slices of both inputs. Verify the packed
+ * strides and full span of each patch, even for a sub-cache-line slice. */
 static int broadcast_pair(const struct nbg_model *m, const unsigned char *d, uint32_t index,
                           const struct nbg_tensor *left, const struct nbg_tensor *right,
                           struct nbg_relocation *a, struct nbg_relocation *b, struct nbg_relocation *y,
@@ -596,8 +595,11 @@ static int broadcast_pair(const struct nbg_model *m, const unsigned char *d, uin
         !nbg_model_tensor(m, NBG_OUTPUT, 0, &out) || !dynamic_fixed_point(&out) ||
         (stream ? left->format != 1 || left->quantization : !dynamic_fixed_point(left)) ||
         !nbg_pointwise(&p, left->dimensions, left->sizes, right->dimensions, right->sizes) ||
-        p.count != m->header.operation_count - 1 || index >= p.count || p.rank != out.dimensions ||
-        memcmp(p.sizes, out.sizes, p.rank * sizeof(uint32_t))) return 0;
+        p.rank != out.dimensions || memcmp(p.sizes, out.sizes, p.rank * sizeof(uint32_t))) return 0;
+    /* A complete tensor operation may repeat on the same buffers. A
+     * sliced operation must visit each output slice exactly once. */
+    if (p.count == 1) index = 0;
+    else if (p.count != m->header.operation_count - 1 || index >= p.count) return 0;
     uint32_t extent = p.rows << 19 | p.cols << 6, row = p.cols * 2, plane = row * p.rows;
     uint32_t high = plane & 0xffff0000u;
     if (word(d) != 0x80100046 || word(d + 4) != (extent | (stream ? 5u : 0u)) ||
