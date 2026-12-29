@@ -3,14 +3,14 @@
 
 enum { SRAM_BASE = 96 * 1024, SRAM_END = 512 * 1024, NO_RING = 0x03ffffff };
 
-/* NT scratch uses an extra 32 bytes on 128-byte pitch boundaries.
+/* Keep the scratch pitch clear of the first bank of each 128-byte line.
  * The tensor strides stay packed. */
 static uint32_t pitch(uint32_t features)
 {
-    return 2 * features + (features % 64 ? 0 : 32);
+    return features >= 64 && features % 64 < 16 ? 2 * (features / 64 * 64 + 16) : 2 * features;
 }
 
-static uint32_t ring(uint32_t rows, uint32_t cols)
+uint32_t npu_transpose_ring(uint32_t rows, uint32_t cols)
 {
     if (!rows || !cols || rows > 8191 || cols > 8191) return 0;
     return (2 * rows * cols + 255) & ~255u;
@@ -18,36 +18,38 @@ static uint32_t ring(uint32_t rows, uint32_t cols)
 
 unsigned npu_transpose_tiles(uint32_t rows, uint32_t cols, uint32_t scratch)
 {
-    uint32_t bytes = ring(rows, cols);
-    if (!bytes || cols % 16 || 2 * pitch(cols) > scratch || scratch % 256 ||
+    uint32_t bytes = npu_transpose_ring(rows, cols);
+    if (!bytes || scratch % 256 ||
         scratch < NPU_TRANSPOSE_SCRATCH || scratch > SRAM_END - SRAM_BASE ||
         bytes > SRAM_END - SRAM_BASE - scratch) return 0;
 
     /* Double-buffer whole pitched rows. A half-window can hold
      * three rows, for example, so eight rows take 3 + 3 + 2. */
     uint32_t per_tile = scratch / (2 * pitch(cols));
-    return (rows + per_tile - 1) / per_tile;
+    if (per_tile) return (rows + per_tile - 1) / per_tile;
+    /* A wider row needs consecutive column tiles. The half-window
+     * ends on a 128-byte boundary, so reserve the last bank. */
+    uint32_t width = scratch / 4 - 16;
+    return rows * ((cols + width - 1) / width);
 }
 
-unsigned npu_transpose_loads(uint32_t inputs)
+/* Limit a store tile to 1024 rows and 8192 INT16 values before
+ * pitch padding. This keeps the same window as the eight-column
+ * transpose as the width increases. */
+unsigned npu_transpose_stores(uint32_t rows, uint32_t cols)
 {
-    return npu_transpose_tiles(8, inputs, NPU_TRANSPOSE_SCRATCH);
-}
-
-/* The SDK uses a 1024-row store window. Split wider outputs into
- * equal tiles, retaining the full window for their shared scratch. */
-enum { STORE_ROWS = 1024 };
-
-unsigned npu_transpose_stores(uint32_t outputs)
-{
-    if (!outputs || outputs % 16 || outputs > 2 * STORE_ROWS) return 0;
-    return outputs > STORE_ROWS ? 2 : 1;
+    if (!npu_transpose_ring(rows, cols)) return 0;
+    uint32_t limit = 8192 / cols;
+    if (limit > 1024) limit = 1024;
+    return (rows + limit - 1) / limit;
 }
 
 uint32_t npu_transpose_scratch(uint32_t rows, uint32_t cols)
 {
-    if (cols != 8 || !npu_transpose_stores(rows)) return 0;
-    uint32_t bytes = 2 * cols * pitch(rows < STORE_ROWS ? rows : STORE_ROWS);
+    unsigned tiles = npu_transpose_stores(rows, cols);
+    if (!tiles) return 0;
+    uint32_t width = pitch((rows + tiles - 1) / tiles);
+    uint32_t bytes = (2 * cols * width + 255) & ~255u;
     return bytes < NPU_TRANSPOSE_SCRATCH ? NPU_TRANSPOSE_SCRATCH : bytes;
 }
 
@@ -101,25 +103,36 @@ int npu_transpose_head_tile(uint32_t d[48], uint32_t sram_offset, uint32_t tile,
     return 1;
 }
 
-int npu_transpose_load_tile(uint32_t d[48], uint32_t rows, uint32_t cols, uint32_t sram_offset,
-                            uint32_t scratch, uint32_t tile, uint32_t *first_row)
+/* Share the remainder among the leading tiles. */
+static uint32_t split(uint32_t n, uint32_t tiles, uint32_t tile, uint32_t *first)
 {
-    uint32_t tiles = npu_transpose_tiles(rows, cols, scratch), bytes = ring(rows, cols);
-    if (!d || !first_row || tile >= tiles || sram_offset % 256 || sram_offset < SRAM_BASE ||
+    uint32_t base = n / tiles, extra = n % tiles;
+    *first = tile * base + (tile < extra ? tile : extra);
+    return base + (tile < extra);
+}
+
+int npu_transpose_load_tile(uint32_t d[48], uint32_t rows, uint32_t cols, uint32_t sram_offset,
+                            uint32_t scratch, uint32_t tile, uint32_t *src_offset, uint32_t *dst_offset)
+{
+    uint32_t tiles = npu_transpose_tiles(rows, cols, scratch), bytes = npu_transpose_ring(rows, cols);
+    if (!d || !src_offset || !dst_offset || tile >= tiles || sram_offset % 256 || sram_offset < SRAM_BASE ||
         sram_offset > SRAM_END - bytes - scratch) return 0;
 
-    /* Share the remainder among the leading tiles. */
-    uint32_t base = rows / tiles, extra = rows % tiles;
-    *first_row = tile * base + (tile < extra ? tile : extra);
-    transpose(d, rows, cols, base + (tile < extra), cols, 2);
-    d[9] = pitch(cols);
+    uint32_t across = 2 * pitch(cols) > scratch ? tiles / rows : 1;
+    uint32_t row, col;
+    uint32_t height = split(rows, tiles / across, tile / across, &row);
+    uint32_t width = split(cols, across, tile % across, &col);
+    *src_offset = 2 * (row * cols + col);
+    *dst_offset = 2 * (col * rows + row);
+    transpose(d, rows, cols, height, width, 2);
+    d[9] = pitch(width);
     read_window(d, sram_offset, bytes, scratch);
     return 1;
 }
 
 int npu_transpose_sram(uint32_t d[48], uint32_t rows, uint32_t cols)
 {
-    uint32_t bytes = ring(rows, cols);
+    uint32_t bytes = npu_transpose_ring(rows, cols);
     if (!d || !bytes || 2 * bytes > SRAM_END - SRAM_BASE) return 0;
     transpose(d, rows, cols, rows, cols, 2);
     d[18] = d[20] = bytes / 64;
@@ -127,20 +140,22 @@ int npu_transpose_sram(uint32_t d[48], uint32_t rows, uint32_t cols)
     return 1;
 }
 
-int npu_transpose_lower(uint32_t d[48], uint32_t rows, uint32_t cols, uint32_t sram_offset)
+int npu_transpose_store_tile(uint32_t d[48], uint32_t rows, uint32_t cols, uint32_t sram_offset,
+                             uint32_t tile, uint32_t *first_row)
 {
-    uint32_t scratch = npu_transpose_scratch(rows, cols), bytes = ring(rows, cols);
-    if (!d || !scratch || cols != 8 || sram_offset % 256 || sram_offset < SRAM_BASE + scratch ||
-        sram_offset > SRAM_END - bytes) return 0;
+    uint32_t scratch = npu_transpose_scratch(rows, cols), bytes = npu_transpose_ring(rows, cols);
+    uint32_t tiles = npu_transpose_stores(rows, cols);
+    if (!d || !first_row || tile >= tiles || sram_offset % 256 || sram_offset < SRAM_BASE + scratch ||
+        bytes > SRAM_END || sram_offset > SRAM_END - bytes) return 0;
 
-    uint32_t tile = rows / npu_transpose_stores(rows);
-    transpose(d, rows, cols, tile, cols, 2);
-    d[10] = pitch(tile);
+    uint32_t count = split(rows, tiles, tile, first_row);
+    transpose(d, rows, cols, count, cols, 2);
+    d[10] = pitch(count);
     d[19] = NO_RING;
     d[20] = bytes / 64;
     d[24] = sram_offset - scratch;
     d[25] = sram_offset;
-    d[31] |= 3u << 11;
+    if (!tile) d[31] |= 3u << 11; /* Only the first store waits for the NN. */
     return 1;
 }
 
@@ -157,8 +172,9 @@ int npu_transpose_run(const uint32_t d[48], const void *input, void *output)
     } else {
         if (cell != 2) return 0;
         rows = dst_stride / 2;
-        cols = tile_cols;
-        uint32_t bytes = ring(rows, cols);
+        cols = src_stride / 2;
+        if (!tile_cols || tile_cols > cols) return 0;
+        uint32_t bytes = npu_transpose_ring(rows, cols);
         if (!bytes || bytes > SRAM_END - SRAM_BASE || !tile_rows || tile_rows > rows) return 0;
     }
     uint32_t plane = cell * rows * cols;

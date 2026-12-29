@@ -101,7 +101,7 @@ def _array(path):
 
 
 def linear(graph, shapes, shape, calibration, weight_scales=None):
-    """Fold a constant weight transpose into an eight-row projection."""
+    """Fold a constant weight transpose into a dense projection."""
     from onnx import helper, numpy_helper
 
     params = {t.name: t for t in graph.initializer}

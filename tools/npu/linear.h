@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 enum {
-    NPU_LINEAR_ROWS = 8, NPU_LINEAR_DFP_ROWS = 128, NPU_LINEAR_FEATURES = 2048,
+    NPU_LINEAR_DFP_ROWS = 128, NPU_LINEAR_FEATURES = 8191,
     /* Even a zero weight has a three-bit prefix. This bounds the
      * decoder's destination before looking at the encoded stream. */
     NPU_LINEAR_COEFF_MAX = (512 - 96) * 1024,
@@ -13,11 +13,9 @@ enum {
 
 /* Signed INT16 activations and signed INT8 weights [outputs, inputs].
  * Each output has one weight scale and one bias in accumulator units.
- * Eight rows require multiples of 16 features for 256-byte tensor rings.
- * Two input rows must fit the 8 KiB transpose window including pitch
- * padding (at most 2032 inputs). Two store tiles cover up to 2048 outputs.
- * The actual encoded weights, bias and scale records, burst padding
- * and both rings must fit in 416 KiB of SRAM. */
+ * Standalone projections use packed matrices. The 8 KiB read window
+ * double-buffers pitched tiles. The compressed coefficients, burst
+ * padding and two 256-byte aligned rings must fit in 416 KiB. */
 struct npu_linear {
     uint32_t rows, inputs, outputs;
     float input_scale, output_scale;

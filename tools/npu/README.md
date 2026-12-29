@@ -80,8 +80,8 @@ are dictionaries of raw tensor bytes by name.
 | `concat W H LEFT RIGHT` | Two binary16 NCHW images, batch one, LEFT and RIGHT channels | One image with LEFT + RIGHT channels |
 | `relative-shift H T` | FP32 [H,T,2T−1] | FP32 [H,T,T] |
 | `reciprocal DIMS... F` or `reciprocal DIMS... f16` | Signed Q0–Q15 or binary16 | Saturated Q15 or binary16 |
-| `linear 8 K N XS YS` | Signed INT16, scale XS | Signed INT16, scale YS |
-| `conv W H IN OUT XS XZ WS WZ YS YZ` | One NCHW image of affine UINT8 codes | UINT8, OUT channels, (H−2) × (W−2) |
+| `linear R K N XS YS` | Signed INT16, scale XS | Signed INT16, scale YS |
+| `conv W H IN OUT XS XZ WS WZ YS YZ [K PAD STRIDE]` | One NCHW image of affine UINT8 codes | UINT8, OUT channels |
 
 The CLI reads exact little-endian tensor bytes. Q12 means a signed 16-bit
 integer multiplied by 2⁻¹². Concatenate dense row-major operands in input
@@ -160,10 +160,12 @@ to the same projection with no runtime weight transpose.
 Use `--calibrate rows.npy` with float32 samples shaped [M, K]. Supply
 `--weight-scales scales.npy` to preserve the original channel steps.
 Otherwise [calibration](quantize.py) derives them from per-channel peaks.
-This projection handles eight rows. K and N are multiples of 16 up to
-2,032 and 2,048 respectively. The 8 KiB transpose window limits K. The
-encoder checks the actual compressed coefficients, bias and scales against
-the space left by the input and output rings in 416 KiB of SRAM.
+The transpose descriptors allow 1 through 8,191 for each of R, K and N.
+The two packed INT16 matrices each occupy a ring rounded up to 256 bytes.
+Both rings and the larger of the transpose scratch space or compressed
+kernel cache must fit in 416 KiB of SRAM. The compiler checks the encoded
+size including bias, scales and burst padding. The 8 KiB load window
+splits wide rows into column tiles when it cannot double-buffer a full row.
 The 8×512 by 512×512 projection uses three load tiles of 3, 3 and 2 rows.
 
 For two runtime operands use `matmul [A ...] R K x [B ...] K C AF BF YF`
@@ -178,9 +180,16 @@ left matrices into one operation when they share a right operand.
 
 ### Convolution
 
-The single convolution uses stride one, a valid 3×3 kernel and tiled output.
-W and H range from 3 through 8,191, IN from 1 through 4 and OUT from 1
-through 8. The full input and 2,560-byte kernel cache must fit 416 KiB. Pass each
+For a single convolution, append `K PAD STRIDE` to `conv` or `conv-i8`.
+The defaults are `3 0 1`. Use a square kernel of size 1, 3, 5 or 7,
+equal zero padding on all sides up to half the kernel width, and stride
+1 or 2. Each output extent is ⌊(input + 2 × PAD − K) / STRIDE⌋ + 1.
+The input and the output before stride reduction each use 13-bit axes.
+The compiler accepts up to 16,383 inputs and 256 outputs, subject to
+the weight scratch limit in [conv.h](conv.h). The full input and the
+compressed kernel cache must fit together in 416 KiB.
+
+Pass each
 scale and zero point in input, weight, output order. Feed `compile conv`
 OIHW bytes followed by one little-endian int32 bias per output in units of
 XS × WS. All scales are positive. The binary32 product must be normal and
@@ -197,7 +206,7 @@ in height, width, channel order in binary32. Other reduction orders can
 change the last bits of a scale. Use explicit scales to reproduce a deployment.
 
 For INT8 use `--affine XS XZ YS YZ`. The importer derives a symmetric
-weight scale per output. For two independent convolutions supply both sets
+weight scale per output. For two independent valid 3×3 convolutions supply both sets
 of arguments in graph order. The CLI uses `conv-i8`, `dual-i8` and `dual-u8`.
 
 For the [two-stage fixture](../npu-two-stage-fixture.py) use `subsample2`

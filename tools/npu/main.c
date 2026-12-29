@@ -44,19 +44,27 @@ static size_t convolution(struct npu_buffer b, char **a, int branches, int i8)
     int chain = !strcmp(a[0], "subsample2");
     int stride = i8 ? 8 : 10;
     struct npu_conv c[2];
-    uint8_t weights[2][288];
-    int32_t bias[2][8];
-    float scales[2][8];
+    static uint8_t weights[2][NPU_CONV_WEIGHTS];
+    int32_t bias[2][NPU_CONV_OUTPUTS];
+    float scales[2][NPU_CONV_OUTPUTS];
+    unsigned k = 3, pad = 0, step = 1;
+    if (branches == 1 && a[stride + 1]) {
+        k = number(a[stride + 1]);
+        pad = number(a[stride + 2]);
+        step = number(a[stride + 3]);
+        if (!k || k > 7 || !step) return 0;
+    }
     for (int i = 0; i < branches; ++i, a += stride) {
         unsigned inputs = number(a[3]), outputs = number(a[4]);
         unsigned x = zero_point(a[6], i8), w = i8 ? 0 : number(a[8]), y = zero_point(a[stride], i8);
-        if (!inputs || inputs > 4 || !outputs || outputs > 8 || (x | w | y) > 255 ||
-            fread(weights[i], 9, inputs * outputs, stdin) != inputs * outputs ||
+        if (!inputs || !outputs || outputs > NPU_CONV_OUTPUTS || (x | w | y) > 255 ||
+            inputs > NPU_CONV_WEIGHTS / outputs / (k*k) ||
+            fread(weights[i], k*k, inputs * outputs, stdin) != inputs * outputs ||
             fread(bias[i], sizeof *bias[i], outputs, stdin) != outputs ||
             (i8 && fread(scales[i], sizeof *scales[i], outputs, stdin) != outputs)) return 0;
         c[i] = (struct npu_conv){number(a[1]), number(a[2]), inputs, outputs,
                                  scale(a[5]), i8 ? 0 : scale(a[7]), scale(a[stride - 1]),
-                                 x, w, y, weights[i], bias[i], i8 ? scales[i] : NULL};
+                                 x, w, y, weights[i], bias[i], i8 ? scales[i] : NULL, k, pad, step};
     }
     if (fgetc(stdin) != EOF || ferror(stdin)) return 0;
     if (chain) return npu_subsample2(b, c);
@@ -151,15 +159,15 @@ static size_t compile(struct npu_buffer b, int n, char **a)
         float scales[NPU_LINEAR_FEATURES];
         struct npu_linear l = {number(a[1]), number(a[2]), number(a[3]), scale(a[4]), scale(a[5]),
                                weights, bias, scales};
-        if (l.rows != NPU_LINEAR_ROWS || !l.outputs || l.outputs > NPU_LINEAR_FEATURES ||
+        if (!l.outputs || l.outputs > NPU_LINEAR_FEATURES ||
             !l.inputs || l.inputs > NPU_LINEAR_FEATURES || l.inputs > NPU_LINEAR_WEIGHTS / l.outputs ||
             fread(weights, l.inputs, l.outputs, stdin) != l.outputs ||
             fread(bias, sizeof *bias, l.outputs, stdin) != l.outputs ||
             !exact(stdin, scales, l.outputs * sizeof *scales)) return 0;
         return npu_projection(b, &l);
     }
-    if (n == 9 && !strcmp(a[0], "conv-i8")) return convolution(b, a, 1, 1);
-    if (n == 11 && !strcmp(a[0], "conv")) return convolution(b, a, 1, 0);
+    if ((n == 9 || n == 12) && !strcmp(a[0], "conv-i8")) return convolution(b, a, 1, 1);
+    if ((n == 11 || n == 14) && !strcmp(a[0], "conv")) return convolution(b, a, 1, 0);
     if (n == 21 && (!strcmp(a[0], "dual-u8") || !strcmp(a[0], "subsample2"))) return convolution(b, a, 2, 0);
     if (n == 17 && !strcmp(a[0], "dual-i8")) return convolution(b, a, 2, 1);
     static const struct { const char *name; enum npu_op op; int fraction; } matrix[] = {
@@ -403,8 +411,8 @@ int main(int argc, char **argv)
               "npucc compile add|sub DIMS... [x DIMS...] [qY]\n"
               "npucc compile mul DIMS... [x DIMS...] [qA qB qY]\n"
               "npucc compile mul-add|mul-add-rhs|add-mul-rhs ROWS COLS\n"
-              "npucc compile conv W H IN OUT XS XZ WS WZ YS YZ < weights-and-bias\n"
-              "npucc compile conv-i8 W H IN OUT XS XZ YS YZ < weights-bias-scales\n"
+              "npucc compile conv W H IN OUT XS XZ WS WZ YS YZ [K PAD STRIDE] < weights-and-bias\n"
+              "npucc compile conv-i8 W H IN OUT XS XZ YS YZ [K PAD STRIDE] < weights-bias-scales\n"
               "npucc compile dual-u8|subsample2 (W H IN OUT XS XZ WS WZ YS YZ) x2 < weights-bias-per-branch\n"
               "npucc compile dual-i8 (W H IN OUT XS XZ YS YZ) x2 < weights-bias-scales-per-branch\n"
               "npucc inspect graph.nb|models.region\nnpucc emulate graph.nb < inputs > outputs\n", stderr);

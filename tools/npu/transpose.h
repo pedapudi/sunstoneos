@@ -3,25 +3,23 @@
 
 #include <stdint.h>
 
-/* The eight-row projection shares NT scratch with the NN kernel cache.
- * Supply the full INT16 shape and a 256-byte aligned SRAM base.
- * For a split store, offset both patches and clear the NN dependency
- * on the second descriptor. The full matrix strides stay unchanged. */
+/* The projection shares NT scratch with the NN kernel cache.
+ * Packed INT16 tensor strides exclude the final ring padding. */
 enum { NPU_TRANSPOSE_SCRATCH = 8192 };
-unsigned npu_transpose_loads(uint32_t inputs);
-unsigned npu_transpose_stores(uint32_t outputs);
+uint32_t npu_transpose_ring(uint32_t rows, uint32_t cols);
+unsigned npu_transpose_stores(uint32_t rows, uint32_t cols);
 uint32_t npu_transpose_scratch(uint32_t rows, uint32_t cols);
-int npu_transpose_lower(uint32_t descriptor[48], uint32_t rows, uint32_t cols,
-                        uint32_t sram_offset);
+int npu_transpose_store_tile(uint32_t descriptor[48], uint32_t rows, uint32_t cols,
+                             uint32_t sram_offset, uint32_t tile, uint32_t *first_row);
 
 /* Split a packed load to fit the read window after the SRAM ring.
- * For tile i, add 2*first_row*cols to the external input patch and
- * 2*first_row to the output patch. All tiles share the full matrix
- * ring, rounded up to 256 bytes. Unsupported shapes return zero. */
+ * Apply the returned byte offsets to the input and output patches.
+ * All tiles share the full matrix ring, rounded up to 256 bytes.
+ * Unsupported shapes return zero. */
 unsigned npu_transpose_tiles(uint32_t rows, uint32_t cols, uint32_t scratch_bytes);
 int npu_transpose_load_tile(uint32_t descriptor[48], uint32_t rows, uint32_t cols,
                             uint32_t sram_offset, uint32_t scratch_bytes,
-                            uint32_t tile, uint32_t *first_row);
+                            uint32_t tile, uint32_t *src_offset, uint32_t *dst_offset);
 
 /* Merge four attention heads [4][128][44] into frames [128][176].
  * Add src_offset to the external input and dst_offset to sram_offset.

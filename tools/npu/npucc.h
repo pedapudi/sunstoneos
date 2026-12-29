@@ -21,9 +21,10 @@ enum npu_op { NPU_RELU, NPU_ADD, NPU_SUB, NPU_MUL, NPU_CONV,
  * Emit a native graph. Zero means unsupported, otherwise the result
  * is the byte length of the graph in out->words. Inputs and output must be disjoint.
  * Storage belongs to the caller. Discard partial contents on failure.
- * Size for one table-based block or for a projection with
- * up to eight load tiles, one NN pass and two store tiles. The fixed
- * sections and commands for eleven passes occupy 5248 and 392 bytes. */
+ * For a projection the eleven-pass allocation includes 5248 bytes
+ * before coefficients and 392 after. Each further transpose pass costs
+ * 376 bytes. Splitting requires at least 1 KiB of tensor data per
+ * extra tile, already subtracted from the coefficient budget. */
 enum { NPU_SMALL_BYTES = 11744, NPU_PROJECTION_BYTES = 5248 + NPU_LINEAR_COEFF_MAX + 392 };
 struct npu_buffer { uint32_t *words; size_t bytes; };
 /* Extents are innermost first, like the NBG ports. Add/Sub take two
@@ -149,7 +150,7 @@ struct npu_decode_workspace {
             int8_t weights[NPU_LINEAR_WEIGHTS];
             int32_t bias[NPU_LINEAR_FEATURES];
             float scales[NPU_LINEAR_FEATURES];
-            int16_t input[NPU_LINEAR_FEATURES * NPU_LINEAR_ROWS], output[NPU_LINEAR_FEATURES * NPU_LINEAR_ROWS];
+            int16_t rings[NPU_LINEAR_COEFF_MAX / 2];
         };
         struct {
             int16_t kernel[NPU_DW_WEIGHTS];

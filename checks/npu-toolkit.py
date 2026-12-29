@@ -219,6 +219,20 @@ graph.write_bytes(nb)
 output = run('emulate', graph, data=bytes(x ^ 128 for x in samples))
 assert hashlib.sha256(output).hexdigest() == 'dcc52ce899cfb0b708d6816b15cf8a83db796e78559b2a2b74196fe3f9a4081e'
 
+# Padded stride two with a partial second group of output kernels.
+image = np.arange(5*7*9).reshape(5, 7, 9) % 13 - 6
+filters = np.arange(37*5*5*5).reshape(37, 5, 5, 5) % 7 - 3
+params = (filters + 123).astype('u1').tobytes() + bytes(37*4)
+conv_args = ('compile', 'conv', 9, 7, 5, 37, 1, 101, 1, 123, 8, 130, 5)
+graph.write_bytes(run(*conv_args, 2, 2, data=params))
+windows = np.lib.stride_tricks.sliding_window_view(np.pad(image, ((0, 0), (2, 2), (2, 2))),
+                                                  (5, 5), axis=(1, 2))
+sums = np.einsum('ihwrs,oirs->ohw', windows[:, ::2, ::2], filters)
+expected = (np.rint(sums / 8) + 130).clip(0, 255).astype('u1')
+assert run('emulate', graph, data=(image + 101).astype('u1').tobytes()) == expected.tobytes()
+run(*conv_args, 3, 2, data=params, reject=True)
+run(*conv_args, 2, 3, data=params, reject=True)
+
 # The FP32 low bits distinguish a pure shift from a binary16 round trip.
 models = json.loads((ROOT / 'tools/npu-models.json').read_text())['models']
 shift = next(m for m in models if m['name'] == 'relative-shift128')
@@ -302,21 +316,25 @@ expected = [(o - sample[r * 176 + (5 * o + 7) % 176] // 2) * (1 + o % 2) for r i
 assert run('emulate', graph, data=struct.pack('<1408h', *sample)) == struct.pack('<1408h', *expected)
 run('compile', 'linear', 8, 176, 176, 1, 1, data=params[:-1], reject=True)
 
-# Exercise split stores and uneven load tiles against the pinned compiler
-# and simulator. The second matrix exceeds the old worst-case size estimate.
-for k, n, binary, result in [
-    (96, 2048, 'e8e17ab2026dde0604bc501020b940779366cfb31b4ef968d1e1d284be4ff2cf',
+# Compare load and store tiling with the pinned simulator. Only the
+# eight-row cases also share the SDK's choice of scratch window sizes.
+for rows, k, n, binary, result in [
+    (7, 2304, 11, None, '7a43f1069981c85932dd44ced9101d595dfbe6aef5fbbc544814a35f7a9fa22e'),
+    (128, 176, 180, None, '536b794b999e76647f89c817fe010e4dca9d41b25c09707fc4b4af49e42b8af9'),
+    (257, 129, 193, None, '8ea19d159f421b5803110c62672a61f9d402d69a5918ce180d1d15ae3b5d4c28'),
+    (8, 96, 2048, 'e8e17ab2026dde0604bc501020b940779366cfb31b4ef968d1e1d284be4ff2cf',
      '58ed638b55a0bf99945eb2c58c3fbaff317d15d6c5862cfe68b3991b50c8b2a5'),
-    (512, 512, 'b4e503b6b918a928741302ca13fe60c544800b9391f6e92298a505afca1d44de',
+    (8, 512, 512, 'b4e503b6b918a928741302ca13fe60c544800b9391f6e92298a505afca1d44de',
      '42fdfa3471536e69f3df84c0ea4316584ff07500e9bee7f426a00fbf963236cc'),
 ]:
     rng = np.random.default_rng(192)
     weights = rng.integers(-127, 128, (n, k), dtype=np.int8)
     bias = rng.integers(-1024, 1024, n, dtype='<i4')
-    sample = rng.integers(-512, 512, (8, k), dtype='<i2')
+    sample = rng.integers(-512, 512, (rows, k), dtype='<i2')
     params = weights.tobytes() + bias.tobytes() + struct.pack('<f', 1/64) * n
-    nb = run('compile', 'linear', 8, k, n, 1, 1, data=params)
-    assert hashlib.sha256(nb).hexdigest() == binary
+    nb = run('compile', 'linear', rows, k, n, 1, 1, data=params)
+    if binary:
+        assert hashlib.sha256(nb).hexdigest() == binary
     graph.write_bytes(nb)
     raw = run('emulate', graph, data=sample.tobytes())
     assert hashlib.sha256(raw).hexdigest() == result

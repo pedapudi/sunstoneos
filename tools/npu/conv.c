@@ -11,19 +11,27 @@
 _Static_assert(sizeof(float) == 4 && FLT_RADIX == 2 && FLT_MANT_DIG == 24 && FLT_MAX_EXP == 128,
                "NN multipliers use binary32");
 
-enum { CORES = 8, KERNEL = 3, TAPS = KERNEL * KERNEL, MAX_INPUTS = 4,
-       MAX_CODES = 2 + TAPS * MAX_INPUTS, BLOCK = 64 };
+enum { CORES = 8, BLOCK = 64, CACHE = 512 * 1024, BASE = 96 * 1024 };
 
-/* One output kernel per NN core. Two bytes for the kernel count and up to
- * 36 weights each need at most five prefix bits and eight payload bits.
- * Two final pairs of three-bit prefixes drain the decoder. */
-_Static_assert(MAX_CODES * 13 + 12 <= BLOCK * 8, "one coefficient block per core");
+static unsigned kernel(const struct npu_conv *c) { return c->kernel ? c->kernel : 3; }
+static unsigned stride(const struct npu_conv *c) { return c->stride ? c->stride : 1; }
+static unsigned taps(const struct npu_conv *c) { return c->inputs * kernel(c) * kernel(c); }
+
+unsigned npu_conv_extent(const struct npu_conv *c, unsigned input)
+{
+    unsigned total = input + 2 * c->pad;
+    return total < kernel(c) ? 0 : 1 + (total - kernel(c)) / stride(c);
+}
 
 static int valid_tensors(const struct npu_conv *c)
 {
-    return c && c->inputs && c->inputs <= MAX_INPUTS && c->outputs && c->outputs <= CORES &&
-           c->width >= KERNEL && c->width < 8192 && c->height >= KERNEL && c->height < 8192 &&
-           c->width * c->height * c->inputs <= 512 * 1024 - 96 * 1024 - 2560 &&
+    if (!c || !c->inputs || c->inputs >= 16384 || !c->outputs || c->outputs > NPU_CONV_OUTPUTS ||
+        !c->width || c->width >= 8192 || !c->height || c->height >= 8192 ||
+        kernel(c) > 7 || !(kernel(c) & 1) || c->pad > kernel(c)/2 || stride(c) > 2 ||
+        taps(c) > NPU_CONV_WEIGHTS / c->outputs ||
+        c->width * c->height > (CACHE - BASE - 2560) / c->inputs) return 0;
+    unsigned x = npu_conv_extent(c, c->width), y = npu_conv_extent(c, c->height);
+    return x && y && x * stride(c) < 8192 && y * stride(c) < 8192 &&
            __builtin_isfinite(c->input_scale) && c->input_scale > 0 &&
            __builtin_isfinite(c->output_scale) && c->output_scale > 0;
 }
@@ -63,12 +71,12 @@ static uint32_t multiplier(const struct npu_conv *c, unsigned o)
 
 /* The core subtracts 128 from unsigned inputs and zero from signed inputs.
  * Fold the difference from the tensor zero point into the bias. */
-static int parameters(const struct npu_conv *c, int32_t corrected[CORES], uint32_t scale[CORES])
+static int parameters(const struct npu_conv *c, int32_t *corrected, uint32_t *scale)
 {
     if (!valid_tensors(c) || !c->weights || !c->bias ||
         (c->channel_scale && (c->weight_zero || c->weight_scale != 0))) return 0;
     int zero = tensor_code(c, c->input_zero);
-    unsigned n = c->inputs * TAPS;
+    unsigned n = taps(c);
     for (unsigned o = 0; o < c->outputs; o++) {
         scale[o] = multiplier(c, o);
         if (!scale[o]) return 0;
@@ -97,10 +105,10 @@ unsigned npu_coeff_length(uint8_t value)
 /* A zero run of length one uses symbol length 0. The final zero, kernel
  * count high byte and odd-lane padding use literal bytes. Length 7 also
  * carries every value too large for a compact sign and magnitude. */
-static struct symbol symbol(uint8_t byte, unsigned i, unsigned n, int runs)
+static struct symbol symbol(uint8_t byte, int literal_zero, int runs)
 {
     unsigned mag = byte < 128 ? byte : (runs ? 256u : 255u) - byte;
-    if (runs && (mag >= 64 || (!mag && (i == 1 || i + 1 >= n))))
+    if (runs && (mag >= 64 || (!mag && literal_zero)))
         return (struct symbol){7, byte};
     unsigned length = npu_coeff_length(mag);
     /* Length zero is 0 or −1 without runs. Both need only a sign. */
@@ -146,12 +154,12 @@ unsigned npu_coeff_encode(const uint8_t *data, unsigned n, const unsigned index[
             struct code c = {.prefix = pad << 2};
             if (j < n + pad) {
                 uint8_t byte;
-                if (groups && j >= 2) {
+                if (groups && j >= 2 && j < n) {
                     unsigned k = (j - 2) % NPU_COEFF_GROUP;
                     if (!k) groups->transfer(groups->context, taps);
                     byte = taps[k];
                 } else byte = j < n ? data[j] : 0;
-                struct symbol s = symbol(byte, j, n, runs);
+                struct symbol s = symbol(byte, j == 1 || j + 1 >= n, runs);
                 c = encode(s, index[s.length], runs);
             }
             codes[j % 6] = c;
@@ -198,83 +206,120 @@ void npu_coeff_map(unsigned count[9], unsigned index[8], int runs, uint8_t *out)
     }
 }
 
-static void coefficients(const struct npu_conv *c, const int32_t bias[CORES],
-                         const uint32_t scale[CORES], uint8_t *out)
+static unsigned aligned(unsigned n) { return (n + BLOCK - 1) & ~(BLOCK - 1); }
+
+/* A full 32x16 tile with four kernels per core spans 2048 accumulators.
+ * Larger output banks repeat the tile in groups of up to 32 channels. */
+static unsigned kernels(const struct npu_conv *c)
 {
-    out[0] = 1 << 4;  /* Header version 1, byte coefficients */
-    /* A run table costs a payload bit on large coefficients. Omit
-     * it entirely for dense kernels with no zero weights. */
-    int runs = memchr(c->weights, c->weight_zero, c->outputs * c->inputs * TAPS) != NULL;
+    unsigned n = assigned(c->outputs, 0);
+    return n < 4 ? n : 4;
+}
+
+static unsigned coefficients(const struct npu_conv *c, const int32_t *bias,
+                             const uint32_t *scale, uint8_t *out, unsigned capacity)
+{
+    unsigned step = c->channel_scale ? 8 : 4, params = aligned(step * c->outputs);
+    unsigned n = taps(c), cores = c->outputs < CORES ? c->outputs : CORES;
+    if (capacity < BLOCK + params) return 0;
+    /* Two count bytes, up to one odd lane, at most thirteen bits per
+     * symbol and twelve bits to drain the decoder. */
+    unsigned symbols = 3 + assigned(c->outputs, 0) * padded(n);
+    unsigned limit = BLOCK + params + cores * aligned((symbols*13 + 12 + 7)/8);
+    if (capacity > limit) capacity = limit;
+    memset(out, 0, capacity);
+    out[0] = 1 << 4;
+    int runs = memchr(c->weights, c->weight_zero, c->outputs * n) != NULL;
     if (runs) {
         out[1] = 4;
-        out[3] = 1;
-        out[4] = 1;
+        out[3] = out[4] = 1;
         out[5] = 2;
     }
 
     unsigned count[9] = {0}, index[8] = {0};
-    unsigned n = 2 + c->inputs * TAPS;
-    uint8_t data[CORES][MAX_CODES] = {0};
-    for (unsigned o = 0; o < c->outputs; o++) {
-        data[o][0] = 1;
-        for (unsigned i = 2; i < n; i++) data[o][i] = c->weights[o * (n - 2) + i - 2] - c->weight_zero;
-        /* A run table encodes an odd lane's padding as a literal. */
-        for (unsigned i = 0; i < n + (runs && (n & 1)); i++)
-            count[symbol(data[o][i], i, n, runs).length]++;
+    for (unsigned i = 0; i < c->outputs*n; ++i)
+        count[symbol(c->weights[i] - c->weight_zero, 0, runs).length]++;
+    count[0] += c->outputs * (padded(n) - n);
+    for (unsigned i = 0; i < cores; ++i) {
+        unsigned num = assigned(c->outputs, i);
+        count[symbol(num, 0, runs).length]++;
+        count[runs ? 7 : 0]++;
+        if (runs && (num * padded(n) & 1)) count[7]++;
     }
     npu_coeff_map(count, index, runs, out);
-    for (unsigned o = 0; o < c->outputs; o++) {
-        unsigned bits = npu_coeff_encode(data[o], n, index, runs, NULL, out + BLOCK * (o + 1), BLOCK);
-        word(out + 28 + 4 * o, bits);
-        uint8_t *p = out + BLOCK * (c->outputs + 1) + (c->channel_scale ? 8 : 4) * o;
+    unsigned pos = BLOCK;
+    for (unsigned i = 0; i < cores; ++i) {
+        unsigned num = assigned(c->outputs, i);
+        uint8_t data[2] = {num, 0};
+        struct kernel_stream s = {i, n, c->outputs, kernels(c), .src=(const int8_t *)c->weights,
+                                   .zero=c->weight_zero};
+        const struct npu_coeff_groups groups = {interleave, &s};
+        unsigned bits = npu_coeff_encode(data, 2 + num*padded(n), index, runs, &groups,
+                                         out + pos, capacity - pos);
+        unsigned size = aligned((bits + 7) / 8);
+        if (!bits || size > capacity - pos) return 0;
+        word(out + 28 + 4*i, bits);
+        pos += size;
+    }
+    if (params > capacity - pos) return 0;
+    for (unsigned o = 0; o < c->outputs; ++o) {
+        uint8_t *p = out + pos + step*o;
         word(p, (uint32_t)bias[o]);
         if (c->channel_scale) word(p + 4, scale[o]);
     }
+    return pos + params;
 }
 
 /* The A733 SDK uses 32 by 16 pre-pooling tiles for a 32-wide
  * stride-two 3x3 layer. Keep that footprint for larger images. */
-uint32_t npu_conv_tile(unsigned width, unsigned height)
+static uint32_t npu_conv_tile(unsigned width, unsigned height)
 {
     unsigned x = width < 32 ? width : 32, y = height < 16 ? height : 16;
     return y << 25 | x << 18;
 }
 
-int npu_conv_lower(const struct npu_conv *c, struct npu_conv_code *code)
+uint32_t npu_conv_lower(const struct npu_conv *c, uint32_t d[48], uint8_t *coeff,
+                        uint32_t capacity, uint32_t *sram)
 {
-    uint32_t scales[CORES];
-    int32_t bias[CORES];
-    if (!code || !parameters(c, bias, scales)) return 0;
-    memset(code, 0, sizeof *code);
-    coefficients(c, bias, scales, code->coeff);
+    uint32_t scales[NPU_CONV_OUTPUTS];
+    int32_t bias[NPU_CONV_OUTPUTS];
+    if (!d || !coeff || !sram || !parameters(c, bias, scales)) return 0;
+    unsigned bytes = coefficients(c, bias, scales, coeff, capacity);
+    if (!bytes) return 0;
     uint32_t scale = scales[0];
-    code->coeff_bytes = BLOCK * (c->outputs + 2);
-
-    unsigned x = c->width, y = c->height, u = x - 2, v = y - 2;
-    unsigned in = x * y * c->inputs;
-    uint32_t *d = code->descriptor;
-    /* One kernel per core. The loader patches words 5 to 7.
+    unsigned x = c->width, y = c->height, u = npu_conv_extent(c, x), v = npu_conv_extent(c, y);
+    unsigned in = x * y * c->inputs, step = stride(c), offset = -c->pad & 7;
+    memset(d, 0, 48 * sizeof *d);
+    /* The loader patches words 5 to 7.
      * The descriptor uses the first output multiplier in both modes.
      * INT8 sets three type fields and enables per-channel parameters. */
-    d[0] = (7u << 29) | (1u << 20) | (c->inputs << 6) | (KERNEL << 2) | 2u;
+    d[0] = (7u << 29) | (kernels(c) << 20) | (c->inputs << 6) | (kernel(c) << 2) | 2u;
     d[1] = (y << 19) | (x << 6) | (c->channel_scale ? 0x2a : 0);
-    d[2] = ((scale >> 23) << 27) | ((scale & 1) << 26);
-    d[3] = (v << 19) | (u << 6) | (1u << 3);
-    d[4] = npu_conv_tile(u, v) | (1u << 14) | c->outputs;
-    d[8] = (u * v << 16) | (KERNEL << 12) | 5u; /* Full image and kernel caches */
+    d[2] = ((scale >> 23) << 27) | ((scale & 1) << 26) | offset << 3 | offset;
+    /* First-pixel pooling picks the top left result of each stride-two pair. */
+    d[3] = (v*step << 19) | (u*step << 6) | (1u << 3);
+    /* The border fields describe the halo, independently of pooling. */
+    d[4] = npu_conv_tile(u*step, v*step) | (1u << 14) | c->outputs;
+    if (c->pad) d[4] |= 3u << 16;
+    d[8] = (u * v << 16) | (kernel(c) << 12) | 5u; /* Full image and kernel caches */
 
     /* SRAM offsets for this profile. Keep the first 96 KiB reserved,
-     * allocate the image in 256-byte bursts, then the 2560-byte kernel cache. */
-    d[13] = 96 * 1024;
+     * allocate the image in 256-byte bursts, then the kernel cache.
+     * Reserve three trailing cache lines for a four-line burst. */
+    d[13] = BASE;
     d[14] = d[13] + ((in + 255u) & ~255u);
     d[11] = d[14];
-    d[12] = d[11] + 2560;
-    code->sram_bytes = d[12];
+    unsigned cache = (bytes + 3*BLOCK + 255) & ~255u;
+    d[12] = d[11] + (cache < 2560 ? 2560 : cache);
+    if (d[12] > CACHE) return 0;
+    *sram = d[12];
 
     d[15] = (scale & (3u << 28)) | (((scale >> 1) & 63) << 22) | ((unsigned)c->input_zero << 2);
     d[16] = (x * y << 16) | x;
     d[17] = ((scale >> 7) << 24) | u;
     d[18] = (1u << 28) | (c->channel_scale ? 1u << 26 : 0);
+    if (c->pad) d[18] |= 3u << 29;
+    if (step == 2) d[20] = 1u << 30;
     /* Disabled rings. In the 8-bit fixtures, bits 26 and 27 track complete
      * cache lines per channel. An aligned total can hide short planes. */
     const uint32_t disabled = (1u << 26) - 1;
@@ -286,12 +331,12 @@ int npu_conv_lower(const struct npu_conv *c, struct npu_conv_code *code)
     d[29] = 0x7f800000; /* Unbounded clamp */
     d[30] = 0xff800000;
     d[35] = disabled | (1u << 26);
-    return 1;
+    return bytes;
 }
 
 /* Multiply by the 24-bit significand and round once, nearest with ties to
- * even. A linear accumulator is bounded by 2032 * 2^22 + 2^31 in magnitude.
- * Its 34 magnitude bits give a product of at most 58 bits. */
+ * even. A linear accumulator is bounded by 8191 * 2^22 + 2^31 in magnitude.
+ * Its 36 magnitude bits give a product of at most 60 bits. */
 int64_t npu_rescale(int64_t acc, uint32_t scale)
 {
     unsigned shift = 127 + 23 - (scale >> 23);
@@ -304,22 +349,22 @@ int64_t npu_rescale(int64_t acc, uint32_t scale)
     return acc < 0 ? -(int64_t)q : (int64_t)q;
 }
 
-static int evaluate(const struct npu_conv *c, const uint8_t *input, uint8_t *output, unsigned pad)
+int npu_conv_run(const struct npu_conv *c, const uint8_t *input, uint8_t *output)
 {
-    uint32_t scales[CORES];
-    int32_t bias[CORES];
+    uint32_t scales[NPU_CONV_OUTPUTS];
+    int32_t bias[NPU_CONV_OUTPUTS];
     if (!input || !output || !parameters(c, bias, scales)) return 0;
     unsigned width = c->width, height = c->height;
-    unsigned stride = 1 + pad;
+    unsigned step = stride(c), pad = c->pad, k = kernel(c);
     for (unsigned o = 0; o < c->outputs; o++) {
-        for (unsigned y = 0; y < height + 2*pad - 2; y += stride) {
-            for (unsigned x = 0; x < width + 2*pad - 2; x += stride) {
+        for (unsigned y = 0; y < height + 2*pad + 1 - k; y += step) {
+            for (unsigned x = 0; x < width + 2*pad + 1 - k; x += step) {
                 int64_t acc = bias[o];
-                const uint8_t *w = c->weights + o * c->inputs * TAPS;
+                const uint8_t *w = c->weights + o * taps(c);
                 for (unsigned i = 0; i < c->inputs; i++) {
                     const uint8_t *p = input + i * height * width;
-                    for (unsigned r = 0; r < KERNEL; r++)
-                        for (unsigned s = 0; s < KERNEL; s++) {
+                    for (unsigned r = 0; r < k; r++)
+                        for (unsigned s = 0; s < k; s++) {
                             unsigned u = x + s - pad, v = y + r - pad;
                             uint8_t a = u < width && v < height ? p[v * width + u] : c->input_zero;
                             acc += (tensor_code(c, a) - 128) * weight(c, *w++);
@@ -331,16 +376,6 @@ static int evaluate(const struct npu_conv *c, const uint8_t *input, uint8_t *out
         }
     }
     return 1;
-}
-
-int npu_conv_run(const struct npu_conv *c, const uint8_t *input, uint8_t *output)
-{
-    return evaluate(c, input, output, 0);
-}
-
-int npu_conv_subsample(const struct npu_conv *c, const uint8_t *input, uint8_t *output)
-{
-    return evaluate(c, input, output, 1);
 }
 
 static uint32_t read_word(const uint8_t *p)
@@ -413,11 +448,9 @@ int npu_coeff_decode(const uint8_t *p, unsigned bits, const uint8_t header[64],
 }
 
 int npu_conv_unpack(const uint32_t d[48], const uint8_t *coeff, uint32_t coeff_bytes,
-                    struct npu_conv *c, uint8_t weights[288], int32_t bias[8],
-                    float channel_scale[8])
+                    struct npu_conv *c, uint8_t *weights, int32_t *bias, float *channel_scale)
 {
-    if (!valid_tensors(c) || !d || !coeff || !weights || !bias ||
-        coeff_bytes != (c->outputs + 2) * BLOCK) return 0;
+    if (!valid_tensors(c) || !d || !coeff || !weights || !bias || coeff_bytes < BLOCK) return 0;
     struct npu_conv result = *c;
     result.weights = weights;
     result.bias = bias;
@@ -428,45 +461,35 @@ int npu_conv_unpack(const uint32_t d[48], const uint8_t *coeff, uint32_t coeff_b
     if (channel_scale) result.weight_scale = 0;
     else memcpy(&result.weight_scale, &scale, sizeof scale);
 
-    unsigned taps = TAPS * c->inputs;
+    unsigned n = taps(c), pos = BLOCK, step = channel_scale ? 8 : 4;
+    for (unsigned i = 0; i < CORES && i < c->outputs; ++i) {
+        unsigned num = assigned(c->outputs, i), length = 2 + num*padded(n);
+        uint8_t data[2];
+        unsigned bits = read_word(coeff + 28 + 4*i);
+        if (bits > (length + 1)*13 + 12) return 0;
+        unsigned size = aligned((bits + 7) / 8);
+        struct kernel_stream s = {i, n, c->outputs, kernels(c), .dst=(int8_t *)weights,
+                                  .zero=result.weight_zero};
+        const struct npu_coeff_groups groups = {interleave, &s};
+        if (size > coeff_bytes - pos ||
+            !npu_coeff_decode(coeff + pos, bits, coeff, &groups, data, length) ||
+            data[0] != num || data[1]) return 0;
+        pos += size;
+    }
+    if (coeff_bytes - pos != aligned(step*c->outputs)) return 0;
     for (unsigned o = 0; o < c->outputs; o++) {
-        uint8_t data[MAX_CODES];
-        unsigned bits = read_word(coeff + 28 + 4 * o);
-        if (bits > BLOCK * 8 || !npu_coeff_decode(coeff + (o + 1) * BLOCK, bits,
-            coeff, NULL, data, 2 + taps)) return 0;
-        const uint8_t *p = coeff + BLOCK * (c->outputs + 1) + (channel_scale ? 8 : 4) * o;
+        const uint8_t *p = coeff + pos + step*o;
         uint32_t stored = read_word(p);
         if (channel_scale) {
             scale = read_word(p + 4);
             memcpy(channel_scale + o, &scale, sizeof scale);
         }
         int64_t b = (int64_t)stored - ((int64_t)(stored >> 31) << 32);
-        for (unsigned k = 0; k < taps; k++) {
-            /* Coefficients store (code - zero) modulo 256. The descriptor's
-             * zero point recovers the full UINT8 code before signed widening. */
-            uint8_t byte = data[2 + k] + result.weight_zero;
-            weights[o * taps + k] = byte;
-            b -= (128 - tensor_code(&result, c->input_zero)) * weight(&result, byte);
-        }
+        for (unsigned k = 0; k < n; k++)
+            b -= (128 - tensor_code(&result, c->input_zero)) * weight(&result, weights[o*n + k]);
         if (b < INT32_MIN || b > INT32_MAX) return 0;
         bias[o] = (int32_t)b;
     }
-    *c = result;
-    return 1;
-}
-
-int npu_conv_decode(const uint32_t d[48], const uint8_t *coeff, uint32_t coeff_bytes,
-                    struct npu_conv *c, uint8_t weights[288], int32_t bias[8],
-                    float channel_scale[8])
-{
-    if (!c) return 0;
-    struct npu_conv result = *c;
-    if (!npu_conv_unpack(d, coeff, coeff_bytes, &result, weights, bias, channel_scale)) return 0;
-    /* Match the complete descriptor and coefficient stream, including the
-     * tensor geometry, zero points, mode bits, run table and padding. */
-    struct npu_conv_code code;
-    if (!npu_conv_lower(&result, &code) || memcmp(code.descriptor, d, sizeof code.descriptor) ||
-        memcmp(code.coeff, coeff, coeff_bytes)) return 0;
     *c = result;
     return 1;
 }

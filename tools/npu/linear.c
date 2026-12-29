@@ -6,7 +6,7 @@
 #include <float.h>
 #include <string.h>
 
-enum { CORES = 8, GROUP = NPU_COEFF_GROUP, LINE = 64, ROWS = NPU_LINEAR_ROWS };
+enum { CORES = 8, GROUP = NPU_COEFF_GROUP, LINE = 64 };
 
 static int power_of_two(float x)
 {
@@ -19,9 +19,13 @@ static int tensors(const struct npu_linear *l)
 {
     if (!l || !(l->input_scale > 0) || !__builtin_isfinite(l->input_scale) ||
         !(l->output_scale > 0) || !__builtin_isfinite(l->output_scale)) return 0;
-    if (l->rows == ROWS)
-        return npu_transpose_loads(l->inputs) && npu_transpose_stores(l->outputs) &&
-               l->inputs * l->outputs <= NPU_LINEAR_WEIGHTS;
+    return l->rows && l->rows <= 8191 && l->inputs && l->inputs <= NPU_LINEAR_FEATURES &&
+           l->outputs && l->outputs <= NPU_LINEAR_FEATURES &&
+           l->inputs * l->outputs <= NPU_LINEAR_WEIGHTS;
+}
+
+static int encoder_shape(const struct npu_linear *l)
+{
     if (l->rows != NPU_LINEAR_DFP_ROWS || !power_of_two(l->input_scale) ||
         !power_of_two(l->output_scale)) return 0;
     return (l->inputs == 176 && (l->outputs == 176 || l->outputs == 180 ||
@@ -45,16 +49,11 @@ static uint32_t scale_bits(double m)
 }
 
 /* The NN uses a single rounding for the per-channel multiplier. The
- * eight-row descriptor also records channel zero with the product rounded first. */
+ * standalone descriptor also records channel zero with the product rounded first. */
 static uint32_t multiplier(const struct npu_linear *l, unsigned o)
 {
     double product = (double)l->input_scale * l->weight_scale[o];
     return scale_bits(product / l->output_scale);
-}
-
-static unsigned padded(unsigned inputs)
-{
-    return (inputs + GROUP - 1) / GROUP * GROUP;
 }
 
 /* Each core processes a group of output kernels per superblock. The
@@ -62,58 +61,17 @@ static unsigned padded(unsigned inputs)
  * 112-wide tile with six kernels per core. */
 static unsigned kernels_per_block(const struct npu_linear *l)
 {
-    if (l->rows == NPU_LINEAR_DFP_ROWS) return 6;
     /* For the smaller tile, spread the outputs over the fewest
      * superblocks that fit six ninths of the accumulator depth
      * (Mesa etnaviv_ml_nn_v8.c). */
-    unsigned per_core = l->outputs / CORES;
-    const unsigned limit = 32 * 6 / 9;
+    unsigned per_core = (l->outputs + CORES - 1) / CORES;
+    const unsigned limit = l->rows > 64 ? 6 : 32 * 6 / 9;
     unsigned blocks = (per_core + limit - 1) / limit;
     return (per_core + blocks - 1) / blocks;
 }
 
-/* Give any remainder to the first cores of the final superblock. */
-static unsigned assigned(unsigned outputs, unsigned core)
-{
-    return outputs / CORES + (core < outputs % CORES);
-}
-
-/* Each core handles consecutive outputs in a superblock. Within the core,
- * store the first nine taps of every kernel, then the next nine, and so on. */
-struct kernel_stream {
-    unsigned core, inputs, outputs, kernels;
-    const int8_t *src;
-    int8_t *dst;
-    unsigned base, k, j;
-};
-
-static void interleave(void *context, uint8_t taps[GROUP])
-{
-    struct kernel_stream *s = context;
-    unsigned block = s->outputs - s->base;
-    if (block > CORES * s->kernels) block = CORES * s->kernels;
-    unsigned count = assigned(block, s->core);
-    unsigned extra = block % CORES;
-    unsigned first = s->base + s->core * (block / CORES) + (s->core < extra ? s->core : extra);
-    unsigned pos = (first + s->j) * s->inputs + s->k;
-    unsigned n = s->inputs - s->k < GROUP ? s->inputs - s->k : GROUP;
-    if (s->src) {
-        memcpy(taps, s->src + pos, n);
-        memset(taps + n, 0, GROUP - n);
-    } else memcpy(s->dst + pos, taps, n);
-
-    if (++s->j == count) {
-        s->j = 0;
-        s->k += GROUP;
-        if (s->k >= s->inputs) {
-            s->k = 0;
-            s->base += block;
-        }
-    }
-}
-
 /* The NN subtracts 128 at the input. Its signed 48-bit bias includes the
- * compensation. The sum fits even with 2048 terms and INT32_MIN. */
+ * compensation. The sum fits even with 8191 terms and INT32_MIN. */
 static int64_t correction(const int8_t *w, unsigned inputs)
 {
     int sum = 0;
@@ -126,34 +84,45 @@ static unsigned aligned_bytes(unsigned bytes)
     return (bytes + LINE - 1) / LINE * LINE;
 }
 
+/* Pair the final symbol with a literal zero if needed. At most 12 bits
+ * per byte and two trailing prefix pairs drain the coefficient decoder. */
+static unsigned stream_bits(unsigned n)
+{
+    return (n + (n & 1)) * 12 + 12;
+}
+
 static int lower(const struct npu_linear *l, uint32_t d[48], uint8_t *coeff,
                  uint32_t capacity, uint32_t *bytes, uint32_t cache_start)
 {
     if (!valid(l) || !d || !coeff || !bytes) return 0;
     unsigned scale = 0;
-    if (l->rows == ROWS) {
+    if (!cache_start) {
         float product = l->input_scale * l->weight_scale[0];
         scale = scale_bits(product / l->output_scale);
         if (!scale) return 0;
     }
     unsigned inputs = l->inputs, outputs = l->outputs, kernels = kernels_per_block(l);
+    unsigned cores = outputs < CORES ? outputs : CORES;
     unsigned params = aligned_bytes(10 * outputs), stream = 2 + padded(inputs) * assigned(outputs, 0);
     /* A projection holds the weight cache between the input and
      * output rings. Reserve the three trailing lines of a burst before
      * writing any stream. Both rings occupy whole 256-byte bursts. */
-    if (l->rows == ROWS) {
-        unsigned room = NPU_LINEAR_COEFF_MAX - (inputs + outputs) * ROWS * 2 - 3 * LINE;
+    if (!cache_start) {
+        unsigned rings = npu_transpose_ring(l->rows, inputs) + npu_transpose_ring(outputs, l->rows);
+        if (rings + 3 * LINE > NPU_LINEAR_COEFF_MAX) return 0;
+        unsigned room = NPU_LINEAR_COEFF_MAX - rings - 3 * LINE;
         if (capacity > room) capacity = room;
     }
     if (capacity < LINE + params) return 0;
-    unsigned bound = LINE + CORES * aligned_bytes((stream * 12 + 12 + 7) / 8) + params;
+    unsigned bound = LINE + cores * aligned_bytes((stream_bits(stream) + 7) / 8) + params;
     if (capacity > bound) capacity = bound;
     memset(coeff, 0, capacity);
     coeff[0] = 1 << 4; /* Byte coefficients, no run-length table */
     unsigned count[9] = {0}, index[8] = {0};
     count[0] = (padded(inputs) - inputs) * outputs;
-    for (unsigned core = 0; core < CORES; ++core) {
+    for (unsigned core = 0; core < cores; ++core) {
         unsigned n = assigned(outputs, core);
+        count[0] += (padded(inputs) * n) & 1;
         count[npu_coeff_length(n)]++;
         count[npu_coeff_length(n >> 8)]++;
     }
@@ -161,7 +130,7 @@ static int lower(const struct npu_linear *l, uint32_t d[48], uint8_t *coeff,
     npu_coeff_map(count, index, 0, coeff);
 
     unsigned pos = LINE;
-    for (unsigned core = 0; core < CORES; core++) {
+    for (unsigned core = 0; core < cores; core++) {
         unsigned per_core = assigned(outputs, core);
         uint8_t data[2] = {per_core, per_core >> 8};
         struct kernel_stream s = {core, inputs, outputs, kernels, .src=l->weights};
@@ -190,15 +159,15 @@ static int lower(const struct npu_linear *l, uint32_t d[48], uint8_t *coeff,
     d[1] = (1u << 19) | (l->rows << 6) | 2;
     d[2] = ((scale >> 23) << 27) | ((scale & 1) << 26);
     d[3] = (1u << 19) | (l->rows << 6) | (1u << 3);
-    d[4] = (1u << 25) | ((l->rows == ROWS ? ROWS : 112u) << 18) | (1u << 14) | outputs;
+    d[4] = (1u << 25) | ((l->rows < 112 ? l->rows : 112u) << 18) | (1u << 14) | outputs;
     d[8] = (stride << 16) | (1u << 12) | 4u;
     /* Allow up to three extra lines for a four-line burst. The
-     * eight-row graph shares the cache with the transposes. In a
+     * standalone graph shares the cache with the transposes. In a
      * larger graph, place the cache just above the caller's low ring. */
     unsigned cache = (*bytes + 3 * LINE + 255u) & ~255u;
-    if (l->rows == ROWS) {
-        unsigned scratch = npu_transpose_scratch(outputs, ROWS);
-        d[11] = 96 * 1024 + inputs * stride;
+    if (!cache_start) {
+        unsigned scratch = npu_transpose_scratch(outputs, l->rows);
+        d[11] = 96 * 1024 + npu_transpose_ring(l->rows, inputs);
         d[12] = d[11] + (cache < scratch ? scratch : cache);
     } else {
         if (cache_start < 96 * 1024 || cache_start > 512 * 1024 - cache) return 0;
@@ -208,13 +177,13 @@ static int lower(const struct npu_linear *l, uint32_t d[48], uint8_t *coeff,
     d[15] = (scale & (3u << 28)) | (((scale >> 1) & 63) << 22) | (3u << 20);
     d[16] = (stride << 16) | stride;
     d[17] = ((scale >> 7) << 24) | stride;
-    d[18] = (1u << 28) | (1u << 26) | (outputs * stride / LINE);
-    d[20] = inputs * stride / LINE;
+    d[18] = (1u << 28) | (1u << 26) | (npu_transpose_ring(outputs, l->rows) / LINE);
+    d[20] = npu_transpose_ring(l->rows, inputs) / LINE;
     d[22] = ((scale >> 15) & 255) << 18;
     d[27] = 0x15000;
     d[29] = 0x7f800000;
     d[30] = 0xff800000;
-    d[31] = l->rows == ROWS ? 0x7800 : 0x7000; /* Observed dependency modes. */
+    d[31] = cache_start ? 0x7000 : 0x7800; /* Observed dependency modes. */
     d[35] = (1u << 27) - 1;
     return 1;
 }
@@ -222,15 +191,17 @@ static int lower(const struct npu_linear *l, uint32_t d[48], uint8_t *coeff,
 int npu_linear_lower(const struct npu_linear *l, uint32_t d[48],
                      uint8_t *coeff, uint32_t capacity, uint32_t *bytes, uint32_t *sram)
 {
-    if (!l || l->rows != ROWS || !sram || !lower(l, d, coeff, capacity, bytes, 0)) return 0;
-    *sram = d[12] + l->outputs * ROWS * 2;
+    if (!l || !sram || !npu_transpose_tiles(l->rows, l->inputs, NPU_TRANSPOSE_SCRATCH) ||
+        !lower(l, d, coeff, capacity, bytes, 0)) return 0;
+    *sram = d[12] + npu_transpose_ring(l->outputs, l->rows);
+    if (*sram > 512 * 1024) return 0;
     return 1;
 }
 
 int npu_linear_dfp_lower(const struct npu_linear *l, uint32_t d[48],
                          uint8_t *coeff, uint32_t capacity, uint32_t *bytes, uint32_t cache_start)
 {
-    if (!l || l->rows != NPU_LINEAR_DFP_ROWS || cache_start % 256 || cache_start > 512 * 1024)
+    if (!l || !encoder_shape(l) || !cache_start || cache_start % 256 || cache_start > 512 * 1024)
         return 0;
     return lower(l, d, coeff, capacity, bytes, cache_start);
 }
@@ -262,6 +233,7 @@ int npu_linear_decode(const uint32_t d[48], const uint8_t *coeff, uint32_t bytes
 {
     if (!tensors(l) || !d || !coeff || !weights || !bias || !ws) return 0;
     unsigned inputs = l->inputs, outputs = l->outputs, kernels = kernels_per_block(l);
+    unsigned cores = outputs < CORES ? outputs : CORES;
     unsigned params = aligned_bytes(10 * outputs);
     if (bytes < LINE + params) return 0;
     if (((d[0] >> 6) & 0x3fff) != inputs || (d[4] & 0x3fff) != outputs ||
@@ -269,17 +241,17 @@ int npu_linear_decode(const uint32_t d[48], const uint8_t *coeff, uint32_t bytes
     uint32_t first = npu_coeff_multiplier(d);
     float descriptor;
     memcpy(&descriptor, &first, 4);
-    if (l->rows == ROWS ? !scale_bits(descriptor) : first != 0) return 0;
+    if (first ? !scale_bits(descriptor) : !encoder_shape(l)) return 0;
     if (coeff[1]) return 0;
     unsigned pos = LINE;
-    for (unsigned core = 0; core < CORES; core++) {
+    for (unsigned core = 0; core < cores; core++) {
         uint8_t data[2];
         unsigned per_core = assigned(outputs, core), stream = 2 + padded(inputs) * per_core;
         struct kernel_stream s = {core, inputs, outputs, kernels, .dst=weights};
         const struct npu_coeff_groups groups = {interleave, &s};
         unsigned bits;
         memcpy(&bits, coeff + 28 + 4 * core, 4);
-        if (bits > stream * 12 + 12) return 0;
+        if (bits > stream_bits(stream)) return 0;
         unsigned size = aligned_bytes((bits + 7) / 8);
         if (size > bytes - pos ||
             !npu_coeff_decode(coeff + pos, bits, coeff, &groups, data, stream) ||

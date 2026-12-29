@@ -341,7 +341,7 @@ static size_t emit(struct npu_buffer out, enum npu_op op, unsigned na, const u32
     if (c) {
         tensor(g.input, cols, rows, c->inputs, 2 + sign, 2, in_scale,
                sign ? (int8_t)c->input_zero : c->input_zero, sign ? "uid_30000_out_0" : "input/output[0]");
-        tensor(g.output, cols - 2, rows - 2, c->outputs, 2 + sign, 2, out_scale,
+        tensor(g.output, npu_conv_extent(c, cols), npu_conv_extent(c, rows), c->outputs, 2 + sign, 2, out_scale,
                sign ? (int8_t)c->output_zero : c->output_zero, sign ? "uid_1_out_0ut_0" : "uid_1_out_0");
     } else {
         if (stream || half_input) matrix(g.input, cols, rows, -1, "input/output[0]");
@@ -379,13 +379,9 @@ static size_t emit(struct npu_buffer out, enum npu_op op, unsigned na, const u32
     } else memcpy(patch + 14, patches + (binary ? 2 : 3), 84);
     u32 coeff_bytes = 0, prefix[26];
     if (c) {
-        struct npu_conv_code code;
-        if (!npu_conv_lower(c, &code)) return 0;
-        memcpy(d, code.descriptor, sizeof code.descriptor);
-        *g.sram = code.sram_bytes;
-        g.coeff_range[1] = coeff_bytes = code.coeff_bytes;
-        if (coeff_bytes > g.capacity) return 0;
-        memcpy(g.coeff, code.coeff, coeff_bytes);
+        coeff_bytes = npu_conv_lower(c, d, (uint8_t *)g.coeff, g.capacity, g.sram);
+        if (!coeff_bytes) return 0;
+        g.coeff_range[1] = coeff_bytes;
     } else if (binary) {
         enum sp_op sp = op == NPU_MUL ? SP_MUL : op == NPU_ADD ? SP_ADD : SP_SUB;
         if (chain) {
@@ -486,7 +482,8 @@ static u32 bits(float x)
 size_t npu_projection(struct npu_buffer out, const struct npu_linear *l)
 {
     if (!l) return 0;
-    u32 loads = npu_transpose_loads(l->inputs), stores = npu_transpose_stores(l->outputs);
+    u32 loads = npu_transpose_tiles(l->rows, l->inputs, NPU_TRANSPOSE_SCRATCH);
+    u32 stores = npu_transpose_stores(l->outputs, l->rows);
     u32 steps = loads + 1 + stores;
     struct layout layout = {1,1,3,3,steps,4 * steps + 3,40 + 32 * steps,1,0,0,0,0};
     struct graph g = {0};
@@ -494,10 +491,8 @@ size_t npu_projection(struct npu_buffer out, const struct npu_linear *l)
     u32 *d = g.descriptor, bytes;
     if (!npu_linear_lower(l, d + 48 * loads, (uint8_t *)g.coeff, g.capacity, &bytes, g.sram)) return 0;
     g.coeff_range[1] = bytes;
-    const u32 start = SRAM_BASE, next = start + 2 * l->inputs * l->rows;
-    const u32 end = *g.sram, result = end - 2 * l->outputs * l->rows;
-    if (result < next + npu_transpose_scratch(l->outputs, l->rows) ||
-        !npu_transpose_lower(d + 48 * (loads + 1), l->outputs, l->rows, result)) return 0;
+    const u32 start = SRAM_BASE, next = start + npu_transpose_ring(l->rows, l->inputs);
+    const u32 end = *g.sram, result = end - npu_transpose_ring(l->outputs, l->rows);
     tensor(g.input, l->inputs, l->rows, 0, 5, 2, bits(l->input_scale), 0, "input/output[0]");
     tensor(g.output, l->outputs, l->rows, 0, 5, 2, bits(l->output_scale), 0, "uid_1_out_0");
     const u32 last = UINT32_MAX;
@@ -507,13 +502,12 @@ size_t npu_projection(struct npu_buffer out, const struct npu_linear *l)
     memcpy(g.patch, (u32[7]){1,20,8,last}, 28);
     u32 patch = 1;
     for (u32 i = 0; i < loads; i++, patch += 4) {
-        u32 row;
+        u32 src, dst;
         if (!npu_transpose_load_tile(d + 48 * i, l->rows, l->inputs, start,
-                                     NPU_TRANSPOSE_SCRATCH, i, &row)) return 0;
+                                     NPU_TRANSPOSE_SCRATCH, i, &src, &dst)) return 0;
         operation(&g, i, 0, 8, patch, 4, 0);
-        u32 offset = 2 * row;
-        const u32 load[][7] = {{0,20,0,0,0,1},{1,24,1,0,offset * l->inputs},
-                               {1,28,8,last,start + offset},{1,76,8,last,next,1}};
+        const u32 load[][7] = {{0,20,0,0,0,1},{1,24,1,0,src},
+                               {1,28,8,last,start + dst},{1,76,8,last,next,1}};
         memcpy(g.patch + patch * 7, load, sizeof load);
     }
     operation(&g, loads, 1, 2, patch, 6, 1);
@@ -525,12 +519,10 @@ size_t npu_projection(struct npu_buffer out, const struct npu_linear *l)
     patch += 6;
     for (u32 i = 0; i < stores; i++, patch += 4) {
         u32 index = loads + 1 + i;
-        if (i) {
-            memcpy(d + 48 * index, d + 48 * (index - 1), 192);
-            d[48 * index + 31] = 2; /* Only the first tile waits for the NN. */
-        }
+        u32 row;
+        if (!npu_transpose_store_tile(d + 48 * index, l->outputs, l->rows, result, i, &row)) return 0;
         operation(&g, index, 2, 8, patch, 4, 2);
-        u32 offset = i * 2 * (l->outputs / stores);
+        u32 offset = 2 * row;
         const u32 store[][7] = {{0,20,0,0,0,1},{1,24,8,last,result + offset * l->rows},
                                 {1,84,8,last,end,1},{1,28,2,0,offset}};
         memcpy(g.patch + patch * 7, store, sizeof store);
@@ -610,23 +602,22 @@ size_t npu_reencode_dual(struct npu_buffer out, const struct npu_conv c[2],
     memcpy(g.patch, (u32[7]){1,20,8,UINT32_MAX}, 28);
     for (u32 i = 0; i < 2; i++) {
         const struct npu_conv *v = c + i;
-        struct npu_conv_code code;
-        if (!npu_conv_lower(v, &code) || code.coeff_bytes > g.capacity - bytes) return 0;
+        u32 sram, size = npu_conv_lower(v, g.descriptor + 48*i, (uint8_t *)g.coeff + bytes,
+                                        g.capacity - bytes, &sram);
+        if (!size) return 0;
         const char *x[] = {"input/output[0]","input/output[1]","uid_30000_out_0","uid_30001_out_0"};
         const char *y[] = {"uid_3_out_0","uid_2_out_0","uid_3_out_0ut_0","uid_2_out_0ut_0"};
         tensor(g.input + 28*i, v->width, v->height, v->inputs, 2 + sign, 2, input[i],
                sign ? (int8_t)v->input_zero : v->input_zero, x[i + 2*sign]);
-        tensor(g.output + 28*i, v->width - 2, v->height - 2, v->outputs, 2 + sign, 2, output[i],
+        tensor(g.output + 28*i, npu_conv_extent(v, v->width), npu_conv_extent(v, v->height), v->outputs, 2 + sign, 2, output[i],
                sign ? (int8_t)v->output_zero : v->output_zero, y[i + 2*sign]);
         pass(&g, i, "ConvolutionReluPoolingLayer2", (sign ? 12 : 4) + i, 3 - i, 2, 1 + 4*i, 4);
         const u32 patches[][7] = {{0,20,0,0,0,1},{1,24,1,i},{1,28,2,i},{1,20,5,i,0,1}};
         memcpy(g.patch + 7 * (1 + 4*i), patches, sizeof patches);
-        memcpy(g.descriptor + 48*i, code.descriptor, sizeof code.descriptor);
-        if (*g.sram < code.sram_bytes) *g.sram = code.sram_bytes;
+        if (*g.sram < sram) *g.sram = sram;
         g.coeff_range[2*i] = bytes;
-        g.coeff_range[2*i + 1] = code.coeff_bytes;
-        memcpy(g.coeff + bytes / 4, code.coeff, code.coeff_bytes);
-        bytes += code.coeff_bytes;
+        g.coeff_range[2*i + 1] = size;
+        bytes += size;
     }
     return finish(&g, bytes, BATCH, NULL, 0);
 }
@@ -976,11 +967,11 @@ size_t npu_temporal(struct npu_buffer out, const struct npu_temporal *t)
     memcpy(g.patch, (u32[7]){1,20,8,last}, 28);
     u32 patch = 1;
     for (u32 i = 0; i < LOADS; ++i) {
-        u32 row;
-        if (!npu_transpose_load_tile(d + i * 48, H, C, low, SCRATCH, i, &row)) return 0;
+        u32 src, dst;
+        if (!npu_transpose_load_tile(d + i * 48, H, C, low, SCRATCH, i, &src, &dst)) return 0;
         operation(&g, i, 0, 8, patch, 4, 0);
-        const u32 load[][7] = {{0,20,0,0,0,1},{1,24,1,0,row * 2 * C},
-                               {1,28,8,last,low + row * 2},{1,76,8,last,low + WINDOW,1}};
+        const u32 load[][7] = {{0,20,0,0,0,1},{1,24,1,0,src},
+                               {1,28,8,last,low + dst},{1,76,8,last,low + WINDOW,1}};
         memcpy(g.patch + patch * 7, load, sizeof load);
         patch += 4;
     }
