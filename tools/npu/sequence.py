@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from pathlib import Path
 
 from graph_pack import PAGE, inspect, pack, sections_of
-from vision import Layer, SPACE, Vision, branches, partition, try_encode
+from vision import Layer, SPACE, Vision, branches, image_regions, partition, try_encode
 
 
 def _matrix_pair(nodes, i, values, conversions):
@@ -56,8 +56,8 @@ def _schedule(nodes, uses, formats, conversions):
 
     # A private producer can move to its sole reader without crossing a
     # dependency. At joins keep the last incoming chain next to the join.
-    # Both dequantizations belong to Add, so leave their image producers
-    # in separate chains and keep the two port scales in source order.
+    # Keep both dequantizations with the join, but leave their image
+    # producers in separate chains.
     end = list(range(len(nodes)))
     for i in reversed(range(len(nodes))):
         node = nodes[i]
@@ -75,6 +75,7 @@ def _schedule(nodes, uses, formats, conversions):
 
 
 def stages(graph, formats, conversions, uses, values, fuse):
+    from conv_onnx import q31_rounding
     # Do not erase an observable value or move an intermediate rounding point.
     constants = {t.name for t in graph.initializer}
     outputs = {v.name for v in graph.output}
@@ -85,6 +86,19 @@ def stages(graph, formats, conversions, uses, values, fuse):
         x = node.output[0]
         i += 1
         if formats is None:
+            if node.op_type == 'Cast' and uses[x] == 1 and i < len(nodes):
+                if nodes[i].op_type == 'Gather' and nodes[i].input[1] == x:
+                    yield [node, nodes[i]]
+                    i += 1
+                    continue
+                # TFLite rounds half codes away from zero. All intermediate
+                # values, including the two reads of Resize, must be private.
+                group = nodes[i-1:i+5]
+                if ([n.op_type for n in group[1:]] == ['Resize', 'Sign', 'Mul', 'Add', 'Cast']
+                        and [uses[n.output[0]] for n in group[:-1]] == [1, 2, 1, 1, 1]):
+                    yield group
+                    i += 5
+                    continue
             # Explicit quantization boundaries are observable. A private
             # DQ -> Softmax -> Q sequence can be lowered as one SP graph.
             row = node.op_type in ('Flatten', 'Reshape')
@@ -97,12 +111,13 @@ def stages(graph, formats, conversions, uses, values, fuse):
                     i += len(group) - 1
                     continue
             if node.op_type == 'DequantizeLinear':
-                if uses[x] == 1 and i < len(nodes) and nodes[i].input[0] == x:
+                # Follow one private value up to the next rounding boundary.
+                # Its position matters for operations such as scalar minus tensor.
+                if uses[x] == 1:
                     q = i
-                    while (q < len(nodes) and nodes[q].op_type in
-                           ('Sigmoid', 'HardSwish', 'LeakyRelu', 'Relu', 'Clip', 'Mul', 'Add', 'GlobalAveragePool')
-                           and uses[nodes[q].output[0]] == 1 and nodes[q].input[0] == nodes[q-1].output[0]
-                           and all(k in constants for k in nodes[q].input[1:] if k)):
+                    while (q < len(nodes) and nodes[q].op_type not in ('QuantizeLinear', 'DequantizeLinear')
+                           and uses[nodes[q].output[0]] == 1
+                           and [k for k in nodes[q].input if k and k not in constants] == [nodes[q-1].output[0]]):
                         q += 1
                     if (q < len(nodes) and nodes[q].op_type == 'QuantizeLinear'
                             and nodes[q].input[0] == nodes[q-1].output[0]):
@@ -115,16 +130,21 @@ def stages(graph, formats, conversions, uses, values, fuse):
                         and all(uses[n.output[0]] == 1 for n in group[:3])
                         and {n.output[0] for n in group[:2]} == set(group[2].input)
                         and group[2].output[0] == group[3].input[0]):
-                    # The channel multiplier occupies the second device port.
-                    # Move its DQ with it so the scale always follows the data.
-                    if (group[2].op_type == 'Mul'
-                            and values[group[0].output[0]].type.tensor_type.shape
-                            != values[group[2].output[0]].type.tensor_type.shape):
+                    # Add rounds its two ports differently. Take port order
+                    # from the reader, independent of the DQ schedule. A
+                    # broadcast multiplier must occupy the second port.
+                    op = group[2]
+                    first = group[0].output[0]
+                    swap = first != op.input[0]
+                    if op.op_type == 'Mul':
+                        swap = values[first].type.tensor_type.shape != values[op.output[0]].type.tensor_type.shape
+                    if swap:
                         group = [group[1], group[0], *group[2:]]
                     yield group
                     i += 3
                     continue
-            if node.op_type == 'QLinearConv' and uses[x] == 1 and i < len(nodes):
+            if (node.op_type == 'QLinearConv' and uses[x] == 1 and i < len(nodes)
+                    and not q31_rounding(node, values[x].type.tensor_type.elem_type)):
                 flat = nodes[i]
                 if (flat.op_type == 'Flatten' and flat.input[0] == x
                         and flat.output[0] in outputs and uses[flat.output[0]] == 1):
@@ -172,7 +192,8 @@ def stages(graph, formats, conversions, uses, values, fuse):
             after = nodes[i]
             if ((node.op_type == 'MatMul' and after.op_type == 'Relu' and list(after.input) == [x]
                  and formats[x] == formats[after.output[0]])
-                    or (fuse and formats[x].startswith('q') and _matrix_pair(nodes, i, values, conversions))):
+                    or (fuse and formats[x].startswith('q') and formats[after.output[0]].startswith('q')
+                        and _matrix_pair(nodes, i, values, conversions))):
                 yield [node, after]
                 i += 1
                 continue
@@ -215,8 +236,10 @@ def _softmax(fragment, samples, *, half=False, propagate=False):
     op = graph.node[-2 if encoded else -1]
     version = fragment.opset_import[0].version
     axis = next((a.i for a in op.attribute if a.name == 'axis'), 1 if version < 13 else -1)
-    dtype = TensorProto.UINT8 if encoded else TensorProto.FLOAT
-    if (source.type.tensor_type.elem_type != dtype or graph.output[0].type.tensor_type.elem_type != dtype
+    dtype = source.type.tensor_type.elem_type
+    signed = dtype == TensorProto.INT8
+    allowed = (TensorProto.UINT8, TensorProto.INT8) if encoded else (TensorProto.FLOAT,)
+    if (dtype not in allowed or graph.output[0].type.tensor_type.elem_type != dtype
             or not dims or min(dims) <= 0 or result != ((1, math.prod(dims)) if row else dims)):
         raise ValueError('expected Softmax preserving the logits or a single contiguous row')
     cols = softmax_width(result, axis, version)
@@ -229,11 +252,11 @@ def _softmax(fragment, samples, *, half=False, propagate=False):
             if (len(node.input) != 3 or any(x not in constants for x in node.input[1:])
                     or any(a.name != 'axis' for a in node.attribute)):
                 raise ValueError('expected fixed scalar Softmax quantization')
-            return scalar_affine(*(constants[x] for x in node.input[1:]))
+            return scalar_affine(*(constants[x] for x in node.input[1:]), dtype=dtype)
 
         scale, zero = affine(graph.node[-3])
-        if affine(graph.node[-1]) != (1/256, 0):
-            raise ValueError('expected Softmax probability codes with scale 1/256 and zero point 0')
+        if affine(graph.node[-1]) != (1/256, -128 if signed else 0):
+            raise ValueError('expected Softmax probability codes with scale 1/256 and the lowest code as zero point')
     elif not half:
         scale, zero = _affine(samples[source.name])
     if propagate:
@@ -244,13 +267,132 @@ def _softmax(fragment, samples, *, half=False, propagate=False):
         exp = np.exp(logits - logits.max(axis=1, keepdims=True))
         probabilities = exp / exp.sum(axis=1, keepdims=True)
         samples[graph.output[0].name] = probabilities.reshape(-1, *result[1:])
-    cmd = ['compile', 'softmax' if half else 'softmax-u8', *map(str, dims)]
+    byte = 'i8' if signed else 'u8'
+    cmd = ['compile', 'softmax' if half else 'softmax-' + byte, *map(str, dims)]
     if not half:
         cmd.extend((format(scale, '.9g'), str(zero)))
     cmd.append('row' if row else f'cols={cols}')
     if encoded:
-        cmd.append('u8')
+        cmd.append(byte)
     return cmd, None
+
+
+def _split_joins(graph, constants, values, formats):
+    """Reduce wide joins in order so the planner sees the same typed subtrees."""
+    from import_onnx import CONCAT_INPUTS
+    from onnx import helper
+
+    for i in reversed(range(len(graph.node))):
+        n = graph.node[i]
+        if n.op_type != 'Concat' or len(n.input) <= CONCAT_INPUTS:
+            continue
+        axis = next((a.i for a in n.attribute if a.name == 'axis'), 1)
+        y = n.output[0]
+        out = values[y].type.tensor_type
+        shape = [d.dim_value for d in out.shape.dim]
+        if not -len(shape) <= axis < len(shape) or any(x in constants for x in n.input):
+            raise ValueError('expected a valid axis and runtime Concat inputs')
+        inputs, parts = list(n.input), []
+        while len(inputs) > CONCAT_INPUTS:
+            # Each full group eliminates N-1 ports. Stop as soon as
+            # the next join can read all remaining inputs directly.
+            level = []
+            pos = 0
+            while pos+1 < len(inputs) and len(level) + len(inputs) - pos > CONCAT_INPUTS:
+                extra = len(level) + len(inputs) - pos - CONCAT_INPUTS
+                group = inputs[pos:pos+min(CONCAT_INPUTS, extra+1)]
+                pos += len(group)
+                name = f'{y}_join{len(parts)}'
+                while name in values or name in constants:
+                    name += '_'
+                shape[axis] = sum(values[x].type.tensor_type.shape.dim[axis].dim_value for x in group)
+                values[name] = helper.make_tensor_value_info(name, out.elem_type, shape)
+                if formats is not None:
+                    formats[name] = formats[y]
+                parts.append(helper.make_node('Concat', group, [name], axis=axis))
+                level.append(name)
+            inputs = level + inputs[pos:]
+        n.input[:] = inputs
+        for part in reversed(parts):
+            graph.node.insert(i, part)
+
+
+def _image_slices(graph, constants, values):
+    """Normalize byte Split and Slice to single-result reads before scheduling."""
+    from onnx import helper, numpy_helper
+
+    if not any(n.op_type in ('Split', 'Slice') for n in graph.node):
+        return
+
+    def shape(name):
+        if name not in values:
+            raise ValueError('expected a runtime image')
+        dims = [d.dim_value for d in values[name].type.tensor_type.shape.dim]
+        if len(dims) != 4 or dims[0] != 1 or min(dims) <= 0:
+            raise ValueError('expected one static NCHW image')
+        return dims
+
+    nodes = []
+    for n in graph.node:
+        if n.op_type not in ('Split', 'Slice'):
+            nodes.append(n)
+            continue
+        x = n.input[0]
+        src = shape(x)
+        attrs = {a.name: helper.get_attribute_value(a) for a in n.attribute}
+        keys = ('split',) if n.op_type == 'Split' else ('starts', 'ends', 'axes', 'steps')
+        for key, name in zip(keys, n.input[1:]):
+            if name:
+                if name not in constants or len(constants[name].dims) != 1:
+                    raise ValueError('expected constant slice vectors')
+                attrs[key] = numpy_helper.to_array(constants[name]).tolist()
+        if n.op_type == 'Split':
+            axis = attrs.get('axis', 0)
+            if not -4 <= axis < 4:
+                raise ValueError('split axis outside image')
+            # Inference handles equal parts and a shorter final part. Check
+            # explicit lengths too, since constants may have been aliased.
+            sizes = [shape(y)[axis] for y in n.output]
+            if sum(sizes) != src[axis] or attrs.get('split', sizes) != sizes:
+                raise ValueError('split outputs must partition the input axis')
+            start = [0]*4
+            for y, size in zip(n.output, sizes):
+                dst = src.copy()
+                dst[axis] = size
+                if dst != shape(y):
+                    raise ValueError('split changed a non-split axis')
+                nodes.append(helper.make_node('Slice', [x], [y], starts=start, steps=[1]*4))
+                start[axis] += size
+            continue
+
+        starts, ends = attrs['starts'], attrs['ends']
+        axes = attrs.get('axes', range(len(starts)))
+        steps = attrs.get('steps', [1] * len(starts))
+        if (not len(starts) == len(ends) == len(axes) == len(steps)
+                or any(a < -4 or a >= 4 for a in axes) or len({a % 4 for a in axes}) != len(axes)
+                or any(s <= 0 for s in steps)):
+            raise ValueError('expected a positive-stride slice on distinct axes')
+        y = n.output[0]
+        indices = [range(d) for d in src]
+        for a, lo, hi, step in zip(axes, starts, ends, steps):
+            indices[a] = indices[a][lo:hi:step]
+        dst = shape(y)
+        if dst != list(map(len, indices)) or indices[1].step != 1:
+            raise ValueError('expected a slice of contiguous channels matching the output')
+        start = [r.start for r in indices]
+        stride = [r.step for r in indices]
+        if src[1] != dst[1] and src[2:] != dst[2:]:
+            # Copy only the selected planes before sampling their pixels.
+            tmp = y + '_channels'
+            while tmp in values or tmp in constants:
+                tmp += '_'
+            values[tmp] = helper.make_tensor_value_info(tmp, values[x].type.tensor_type.elem_type,
+                                                        [1, dst[1], *src[2:]])
+            nodes.append(helper.make_node('Slice', [x], [tmp], starts=[0, start[1], 0, 0], steps=[1]*4))
+            x, start[1] = tmp, 0
+        nodes.append(helper.make_node('Slice', [x], [y], starts=start, steps=stride))
+    del graph.node[:]
+    graph.node.extend(nodes)
 
 
 def _code_ranges(graph, constants, values):
@@ -272,6 +414,11 @@ def _code_ranges(graph, constants, values):
             raise ValueError(f'conflicting quantization on {name!r}')
 
     for n in graph.node:
+        if n.op_type in ('Cast', 'Gather'):
+            # Input and output codes may have independent affines.
+            if n.op_type == 'Cast':
+                links.setdefault(n.input[0], [])
+            links.setdefault(n.output[0], [])
         if n.op_type in ('MaxPool', 'Concat', 'Flatten', 'Reshape', 'Pad', 'Transpose', 'Resize', 'Slice'):
             for x in n.input if n.op_type == 'Concat' else n.input[:1]:
                 links.setdefault(x, []).append(n.output[0])
@@ -301,7 +448,79 @@ def _code_ranges(graph, constants, values):
     return scales
 
 
-def _byte_unary(graph):
+def _image_pad(node, params, dtype):
+    from onnx import helper, numpy_helper
+
+    attrs = {a.name: helper.get_attribute_value(a) for a in node.attribute}
+    if (attrs.pop('mode', b'constant') != b'constant' or attrs
+            or len(node.input) not in (2, 3) or any(x and x not in params for x in node.input[1:])):
+        raise ValueError('expected constant image padding')
+    pads = numpy_helper.to_array(params[node.input[1]])
+    fill = params.get(node.input[2]) if len(node.input) == 3 else None
+    if (pads.shape != (8,) or pads[[0, 4]].any()
+            or (fill is not None and (fill.dims or fill.data_type != dtype))):
+        raise ValueError('expected channel or spatial padding and a scalar code')
+    return [int(p) for p in pads], 0 if fill is None else numpy_helper.to_array(fill).item()
+
+
+def _fold_image_padding(graph, constants, values, ranges):
+    """A private border of real zeros can be part of the filter's read window."""
+    from conv_onnx import _padding
+    from onnx import helper
+
+    pads = {n.output[0]: n for n in graph.node if n.op_type == 'Pad'}
+    if not pads:
+        return
+    reads = Counter(x for n in graph.node for x in n.input)
+    reads.update(v.name for v in graph.output)
+    removed = set()
+    for conv in graph.node:
+        if conv.op_type != 'QLinearConv' or conv.input[0] not in pads:
+            continue
+        name = conv.input[0]
+        pad = pads[name]
+        if reads[name] != 1 or conv.input[3] not in constants:
+            continue
+        x = values[name].type.tensor_type
+        widths, code = _image_pad(pad, constants, x.elem_type)
+        if widths[1] or widths[5] or min(widths) < 0 or code != ranges[name][1]:
+            continue
+        attrs = {a.name: helper.get_attribute_value(a) for a in conv.attribute}
+        steps = attrs.get('strides', [1, 1])
+        shape = [d.dim_value for d in x.shape.dim]
+        kernel = constants[conv.input[3]].dims
+        if (len(shape) != 4 or len(kernel) != 4 or len(steps) != 2 or min(steps) <= 0
+                or attrs.get('dilations', [1, 1]) != [1, 1]):
+            continue
+        border = _padding(attrs, shape[2:], kernel[2:], steps)
+        if len(border) != 4 or 'pads' in attrs or min(border) < 0:
+            continue
+        combined = [a + widths[i] for a, i in zip(border, (2, 3, 6, 7))]
+        if max(combined) > min(kernel[2:]) // 2:
+            continue
+        conv.input[0] = pad.input[0]
+        del conv.attribute[:]
+        conv.attribute.extend(helper.make_attribute(k, v) for k, v in dict(attrs, pads=combined).items())
+        removed.add(name)
+    if removed:
+        kept = [n for n in graph.node if n.output[0] not in removed]
+        del graph.node[:]
+        graph.node.extend(kept)
+
+
+# ONNX has no locality flag. Even a shape-preserving unary operation
+# can read other elements (Hardmax) or generate random values.
+_POINTWISE = {
+    'Abs', 'Acos', 'Acosh', 'Add', 'Asin', 'Asinh', 'Atan', 'Atanh', 'Ceil', 'Celu',
+    'Clip', 'Cos', 'Cosh', 'Div', 'Elu', 'Erf', 'Exp', 'Expm1', 'Floor', 'Gelu',
+    'HardSigmoid', 'HardSwish', 'LeakyRelu', 'Log', 'Log1p', 'Max', 'Mean', 'Min',
+    'Mish', 'Mul', 'Neg', 'Pow', 'PRelu', 'Reciprocal', 'Relu', 'Round', 'Selu',
+    'Shrink', 'Sigmoid', 'Sign', 'Sin', 'Sinh', 'Softplus', 'Softsign', 'Sqrt',
+    'Sub', 'Sum', 'Swish', 'Tan', 'Tanh', 'ThresholdedRelu',
+}
+
+
+def _byte_unary(graph, version):
     """Lower one quantization interval, retaining every observed rounding boundary."""
     import numpy as np
     from onnx import TensorProto, helper, numpy_helper
@@ -318,15 +537,6 @@ def _byte_unary(graph):
         s, z = scalar_affine(*(const[v] for v in node.input[1:]), dtype=t.elem_type)
         return ('i8' if t.elem_type == TensorProto.INT8 else 'u8'), [format(s, '.9g'), str(z)]
 
-    def scalar(name):
-        t = const[name]
-        if t.data_type != TensorProto.FLOAT or t.dims or t.data_location or t.external_data or t.HasField('segment'):
-            raise ValueError('expected a scalar float32 constant')
-        v = numpy_helper.to_array(t).item()
-        if not math.isfinite(v):
-            raise ValueError('expected a finite constant')
-        return v
-
     if len(graph.input) != 1:
         raise ValueError('expected one byte input')
     src, dst = [[d.dim_value for d in p.type.tensor_type.shape.dim] for p in (graph.input[0], graph.output[0])]
@@ -336,7 +546,14 @@ def _byte_unary(graph):
     if len(ops) == 1 and ops[0].op_type == 'GlobalAveragePool':
         if len(src) != 4 or src[0] != 1 or dst != [*src[:2], 1, 1] or x != y or ops[0].attribute:
             raise ValueError('expected a global mean on one byte image')
+        rounding = [p.value for p in ops[0].metadata_props if p.key == 'sunstone.rounding']
+        if rounding:
+            if rounding != ['away'] or x != 'i8' or before != after:
+                raise ValueError('expected signed average pooling with equal quantization')
+            return ['compile', 'avgpool-i8', *map(str, src[:0:-1]), *before], None
         return ['compile', 'mean-'+x, *map(str, src[:0:-1]), *before, *after], None
+    if any(p.key == 'sunstone.rounding' for n in graph.node for p in n.metadata_props):
+        raise ValueError('expected ONNX rounding in a byte expression')
     if src != dst or not src or min(src) <= 0:
         raise ValueError('expected a shape-preserving quantization interval')
     if x == y and not ops:
@@ -349,28 +566,31 @@ def _byte_unary(graph):
     # raw byte, then round once at QuantizeLinear. No samples are needed.
     v = np.arange(256, dtype='u1').view('i1' if x == 'i8' else 'u1').astype('f4')
     v = (v - int(before[1])) * np.float32(before[0])
-    for op in ops:
-        attrs = {a.name: helper.get_attribute_value(a) for a in op.attribute}
-        if op.op_type == 'HardSwish':
-            # ONNX HardSigmoid multiplies by its binary32 alpha before adding beta.
-            v = v * np.clip(v * np.float32(1/6) + .5, 0, 1)
-        elif op.op_type == 'LeakyRelu':
-            v = np.where(v >= 0, v, v * attrs.pop('alpha', .01))
-        elif op.op_type == 'Relu':
-            v = np.maximum(v, 0)
-        elif op.op_type == 'Clip':
-            lo, hi = [scalar(k) if k else None for k in [*op.input[1:], '', ''][:2]]
-            v = np.clip(v, lo, hi)
-        elif op.op_type in ('Add', 'Mul'):
-            k = scalar(op.input[1])
-            v = v + k if op.op_type == 'Add' else v * k
-        elif op.op_type == 'Sigmoid':
-            e = np.exp(-np.abs(v))
-            v = np.where(v < 0, e, 1) / (1+e)
-        else:
-            raise ValueError(f'unsupported byte operation {op.op_type}')
-        if attrs or not np.isfinite(v).all():
-            raise ValueError('unsupported attribute or nonfinite byte expression')
+    if ops:
+        from onnx.reference import ReferenceEvaluator
+
+        feeds = {graph.node[0].output[0]: v}
+        for op in ops:
+            if op.op_type not in _POINTWISE or op.domain:
+                raise ValueError(f'unsupported byte operation {op.op_type}')
+            if op.op_type in ('Clip', 'PRelu') and op.input[0] in const:
+                raise ValueError(f'expected runtime data as the first input of {op.op_type}')
+            for name in op.input:
+                if name in const:
+                    t = const[name]
+                    if t.data_type != TensorProto.FLOAT or math.prod(t.dims) != 1:
+                        raise ValueError('expected a scalar float32 constant')
+                    feeds[name] = numpy_helper.to_array(t).reshape(())
+        if any(not np.isfinite(a).all() for a in feeds.values()):
+            raise ValueError('expected finite byte expression inputs')
+        # A standalone NodeProto uses the latest opset, which would lose
+        # older semantics such as Clip bounds supplied as attributes.
+        expr = helper.make_graph(ops, 'pointwise', [], [])
+        with np.errstate(all='ignore'):
+            results = ReferenceEvaluator(expr, opsets={'': version}).run([n.output[0] for n in ops], feeds)
+        if any(a.shape != (256,) or a.dtype != np.float32 or not np.isfinite(a).all() for a in results):
+            raise ValueError('expected a finite float32 value per byte')
+        v = results[-1]
     lower = -128 if y == 'i8' else 0
     codes = np.clip(np.rint(v / np.float32(after[0])) + int(after[1]), lower, lower+255)
     data = codes.astype('i1' if y == 'i8' else 'u1').tobytes()
@@ -378,8 +598,7 @@ def _byte_unary(graph):
 
 
 def _byte_transform(graph, ranges):
-    """A packed reshape preserves order. A rotation of contiguous axes
-    transposes one matrix, ignoring unit dimensions on either side."""
+    """Rotate adjacent groups of packed axes, fixing the order left to right."""
     from onnx import TensorProto
 
     if len(graph.input) != 1:
@@ -390,23 +609,94 @@ def _byte_transform(graph, ranges):
     if (not (signed or x.elem_type == TensorProto.UINT8) or y.elem_type != x.elem_type
             or not src or not dst or min(*src, *dst) <= 0 or math.prod(src) != math.prod(dst)):
         raise ValueError('expected static byte tensors of equal size and type')
-    suffix = '-i8' if signed else '-u8'
+    scale, zero = ranges.get(graph.output[0].name, (1, 0))
+    op = ['compile', 'transpose-i8' if signed else 'transpose-u8', format(scale, '.9g'), str(zero)]
     first = graph.node[0]
-    cols = 1
+    axes = [i for i, n in enumerate(src) if n != 1]
+    order = axes
     if first.op_type == 'Transpose':
-        perm = next((a.ints for a in first.attribute if a.name == 'perm'), range(len(src)-1, -1, -1))
+        perm = next((a.ints for a in first.attribute if a.name == 'perm'), reversed(range(len(src))))
+        perm = list(perm)
         if sorted(perm) != list(range(len(src))):
             raise ValueError('expected one entry per transpose axis')
-        axes = [i for i, n in enumerate(src) if n != 1]
         order = [i for i in perm if src[i] != 1]
-        if order != axes:
-            split = axes.index(order[0])
-            if order != axes[split:] + axes[:split]:
-                raise ValueError('expected a transpose of two contiguous groups of axes')
-            cols = math.prod(src[order[0]:])
-    scale, zero = ranges.get(graph.output[0].name, (1, 0))
-    return ['compile', 'transpose'+suffix, format(scale, '.9g'), str(zero),
-            str(cols), str(len(src)), *map(str, src + dst)], None
+
+    def extent(group):
+        return math.prod(src[i] for i in group)
+
+    commands = []
+    before = src
+    for i, axis in enumerate(order):
+        if axes[i] == axis:
+            continue
+        # Move the longest consecutive run requested here as one group.
+        # The prefix repeats the matrix. An unchanged suffix travels in
+        # each cell. If it exceeds the scratch pitch, rotate to the end
+        # instead. Either rotation fixes at least the next axis.
+        start = axes.index(axis)
+        end = start + 1
+        while end < len(axes) and axes[end] == order[i + end - start]:
+            end += 1
+        if extent(axes[end:]) > 65535:
+            end = len(axes)
+        planes, cols, cell = extent(axes[:i]), extent(axes[start:end]), extent(axes[end:])
+        axes[i:end] = axes[start:end] + axes[i:start]
+        after = dst if axes == order else [src[j] for j in axes]
+        cmd = [*op, str(cols), str(len(before)), *map(str, before + after)]
+        if planes != 1 or cell != 1:
+            cmd.extend(['blocks', str(planes), str(cell)])
+        commands.append(cmd)
+        before = after
+    # A packed reshape or a move of unit axes only needs a copy.
+    return commands or [[*op, '1', str(len(src)), *map(str, src + dst)]]
+
+
+def _byte_cast(graph, ranges):
+    from conv_onnx import _codes_fit
+    from onnx import TensorProto, helper, numpy_helper
+
+    def attrs(n):
+        return {a.name: helper.get_attribute_value(a) for a in n.attribute}
+
+    def byte(v):
+        t = v.type.tensor_type
+        if t.elem_type not in (TensorProto.INT8, TensorProto.UINT8):
+            raise ValueError('expected a byte tensor')
+        scale, zero = ranges.get(v.name, (1, 0))
+        return ['i8' if t.elem_type == TensorProto.INT8 else 'u8', format(scale, '.9g'), str(zero)]
+
+    if len(graph.input) != 1:
+        raise ValueError('expected one runtime byte input')
+    x, y = graph.input[0], graph.output[0]
+    before, after = byte(x), byte(y)
+    src, dst = [[d.dim_value for d in v.type.tensor_type.shape.dim] for v in (x, y)]
+    params = {t.name: t for t in graph.initializer}
+    first, second = graph.node[:2]
+    if second.op_type == 'Gather':
+        # ONNX negative indices select the last 128 entries in a 256-entry
+        # table. The raw byte bit pattern already gives the correct index.
+        table = params.get(second.input[0])
+        if (not src or min(src) <= 0 or src != dst or table is None or list(table.dims) != [256]
+                or not _codes_fit(table, y.type.tensor_type.elem_type)
+                or attrs(first).get('to') not in (TensorProto.INT32, TensorProto.INT64)
+                or attrs(second).get('axis', 0) not in (0, -1)):
+            raise ValueError('expected a 256-entry byte table indexed by input codes')
+        return ['compile', 'lookup', *before, *after, *map(str, src)], numpy_helper.to_array(table).tobytes()
+
+    # sign(r)*0.5 followed by truncation preserves both positive and
+    # negative ties, including those far from the quantization zero.
+    cast, resize, sign, mul, add, out = graph.node
+    half = params.get(mul.input[1])
+    if (len(src) != 4 or src[0] != 1 or min(src) <= 0 or dst != [1, src[1], 2*src[2], 2*src[3]]
+            or before != after or attrs(cast).get('to') != TensorProto.FLOAT
+            or attrs(resize) != dict(axes=[2, 3], mode=b'linear', coordinate_transformation_mode=b'half_pixel')
+            or len(resize.input) != 4 or list(resize.input[:3]) != [cast.output[0], '', '']
+            or resize.input[3] not in params or numpy_helper.to_array(params[resize.input[3]]).tolist() != dst[2:]
+            or list(sign.input) != list(resize.output) or mul.input[0] != sign.output[0]
+            or half is None or half.dims or numpy_helper.to_array(half).item() != 0.5
+            or list(add.input) != [resize.output[0], mul.output[0]] or out.input[0] != add.output[0]):
+        raise ValueError('expected a 2x half-pixel resize with ties away from zero')
+    return ['compile', 'bilinear-'+before[0], *map(str, src[:0:-1]+dst[:1:-1]), *before[1:]], None
 
 
 def _encoded(fragment, values, ranges):
@@ -415,30 +705,26 @@ def _encoded(fragment, values, ranges):
 
     graph = fragment.graph
     node = graph.node[0]
-    if node.op_type in ('Transpose', 'Reshape', 'Flatten') and graph.node[-1].op_type != 'QuantizeLinear':
-        return _byte_transform(graph, ranges)
+    if node.op_type == 'Cast' and len(graph.node) > 1:
+        return _byte_cast(graph, ranges)
     if node.op_type == 'Pad' and len(graph.node) == 1:
-        from onnx import numpy_helper
         x = graph.input[0].type.tensor_type
         dims = [d.dim_value for d in x.shape.dim]
-        args = {t.name: t for t in graph.initializer}
-        attrs = {a.name: helper.get_attribute_value(a) for a in node.attribute}
         if (len(graph.input) != 1 or len(dims) != 4 or dims[0] != 1 or min(dims) <= 0
-                or x.elem_type not in (TensorProto.INT8, TensorProto.UINT8)
-                or attrs.pop('mode', b'constant') != b'constant' or attrs
-                or len(node.input) not in (2, 3) or node.input[1] not in args
-                or (len(node.input) == 3 and node.input[2] and node.input[2] not in args)):
-            raise ValueError('expected a constant channel pad on a byte image')
-        pads = numpy_helper.to_array(args[node.input[1]])
-        fill = args.get(node.input[2]) if len(node.input) == 3 else None
-        if (pads.shape != (8,) or (pads < 0).any() or pads[[0,2,3,4,6,7]].any()
-                or (fill is not None and (fill.dims or fill.data_type != x.elem_type))):
-            raise ValueError('expected nonnegative channel padding and a scalar code')
+                or x.elem_type not in (TensorProto.INT8, TensorProto.UINT8)):
+            raise ValueError('expected one byte image')
+        pads, value = _image_pad(node, {t.name: t for t in graph.initializer}, x.elem_type)
         scale, zero = ranges.get(node.output[0], (1, 0))
-        value = 0 if fill is None else numpy_helper.to_array(fill).item()
-        cmd = 'channels-i8' if x.elem_type == TensorProto.INT8 else 'channels-u8'
-        return ['compile', cmd, *map(str, dims[:0:-1]), str(pads[1]), str(pads[5]),
-                format(scale, '.9g'), str(zero), str(value)], None
+        suffix = '-i8' if x.elem_type == TensorProto.INT8 else '-u8'
+        _, c, h, w = dims
+        if not pads[1] and not pads[5]:
+            cmd = 'windows'
+            shape = (w, h, c, w+pads[3]+pads[7], h+pads[2]+pads[6], 1, 1, 1, 1, pads[3], pads[2])
+        elif not any(pads[2:4]+pads[6:]) and min(pads) >= 0:
+            cmd, shape = 'channels', (w, h, c, pads[1], pads[5])
+        else:
+            raise ValueError('expected spatial or nonnegative channel padding')
+        return ['compile', cmd+suffix, *map(str, shape), format(scale, '.9g'), str(zero), str(value)], None
     if node.op_type == 'Concat' and len(graph.node) == 1:
         from import_onnx import concat_args
         return concat_args(graph, fragment.opset_import[0].version, None, ranges.get(node.output[0], (1, 0)))
@@ -457,31 +743,14 @@ def _encoded(fragment, values, ranges):
         q = [format(scale, '.9g'), str(zero)]
         attrs = {a.name: helper.get_attribute_value(a) for a in node.attribute}
         if node.op_type == 'Slice':
-            from onnx import numpy_helper
-            args = {t.name: numpy_helper.to_array(t) for t in graph.initializer}
-            for key, name in zip(('starts', 'ends', 'axes', 'steps'), node.input[1:]):
-                if name:
-                    if name not in args or args[name].ndim != 1:
-                        raise ValueError('expected constant slice vectors')
-                    attrs[key] = args[name].tolist()
-            starts, ends = attrs.get('starts', []), attrs.get('ends', [])
-            axes = attrs.get('axes', range(len(starts)))
-            steps = attrs.get('steps', [1] * len(starts))
-            if (dims[0][0] != 1 or not len(starts) == len(ends) == len(axes) == len(steps)
-                    or any(a < -4 or a >= 4 for a in axes) or len({a % 4 for a in axes}) != len(axes)
-                    or any(s != 1 for s in steps)):
-                raise ValueError('expected a unit-stride slice on one image')
             _, c, h, w = dims[0]
-            start, count = 0, c
-            for a, lo, hi in zip(axes, starts, ends):
-                lo, hi, _ = slice(lo, hi).indices(dims[0][a])
-                if a % 4 == 1:
-                    start, count = lo, hi - lo
-                elif lo or hi != dims[0][a]:
-                    raise ValueError('expected full spatial and batch axes')
-            if dims[1] != (1, count, h, w):
-                raise ValueError('slice does not match the output')
-            return ['compile', 'slice'+suffix, *map(str, (w, h, c, start, count)), *q], None
+            _, count, oh, ow = dims[1]
+            _, start, top, left = attrs['starts']
+            if (h, w) == (oh, ow):
+                return ['compile', 'slice'+suffix, *map(str, (w, h, c, start, count)), *q], None
+            _, _, sy, sx = attrs['steps']
+            shape = (w, h, c, ow, oh, 1, 1, sx, sy, -left, -top)
+            return ['compile', 'windows'+suffix, *map(str, shape), *q, str(zero)], None
         if node.op_type == 'Resize':
             from import_onnx import reindex
             cmd, _ = reindex(graph, dims, attrs)
@@ -498,16 +767,17 @@ def _encoded(fragment, values, ranges):
         return ['compile', 'maxpool'+suffix, str(w), str(h), str(c), str(kernel[0]), str(strides[0]),
                 str(int(pad == b'SAME_UPPER')), *q], None
     if graph.node[-1].op_type == 'QuantizeLinear':
-        if len(graph.node) >= 3 and graph.node[-2].op_type == 'Softmax':
+        if (len(graph.node) >= 3 and graph.node[-3].op_type == 'DequantizeLinear'
+                and graph.node[-2].op_type == 'Softmax'):
             return _softmax(fragment, None)
         if len(graph.node) == 4 and graph.node[1].op_type == 'DequantizeLinear':
             return compile_args(fragment, None)
         if node.op_type == 'DequantizeLinear':
-            return _byte_unary(graph)
+            return _byte_unary(graph, fragment.opset_import[0].version)
     if graph.node[0].op_type != 'QLinearConv':
         raise ValueError('expected a quantized image model, --formats or --calibrate')
     if len(graph.node) == 1:
-        return compile_args(fragment, None)
+        return compile_args(fragment, None, packed=True)
     # A terminal Flatten may expose the logits of a pointwise projection
     # as a vector. Retain the original NCHW storage at the incoming link.
     target = graph.output[0].type.tensor_type
@@ -525,7 +795,7 @@ def _encoded(fragment, values, ranges):
     return ['compile', 'classifier-i8' if signed else 'classifier', *cmd[2:end]], data
 
 
-def _calibrated(fragment, operands, samples, positions, storage, propagate):
+def _calibrated(fragment, operands, samples, positions, storage, propagate, half_output):
     """Return the command and the input and output storage kinds of the stage."""
     import numpy as np
     from conv_onnx import _affine
@@ -544,7 +814,7 @@ def _calibrated(fragment, operands, samples, positions, storage, propagate):
     if op in ('Flatten', 'Conv', 'AveragePool', 'GlobalAveragePool'):
         return compile_args(fragment, None, calibration=samples), 'u8', 'u8'
     for x in operands:
-        if op != 'Add' and x not in positions:
+        if op not in ('Add', 'Sub') and x not in positions:
             positions[x] = fraction(samples[x])
     if op in ('Gemm', 'Transpose') or (op == 'MatMul' and len(operands) == 1):
         return compile_args(fragment, None, calibration=samples, positions=positions), 'q', 'q'
@@ -552,7 +822,7 @@ def _calibrated(fragment, operands, samples, positions, storage, propagate):
         x = operands[0]
         samples[y] = np.maximum(samples[x], 0)
         positions[y] = positions[x]
-    elif op in ('MatMul', 'Mul', 'Add') and len(operands) == 2:
+    elif op in ('MatMul', 'Mul', 'Add', 'Sub') and len(operands) == 2:
         a, b = operands
         left, right = samples[a], samples[b]
         # Calibration concatenates examples along axis zero. Restore their
@@ -568,7 +838,7 @@ def _calibrated(fragment, operands, samples, positions, storage, propagate):
             return data.reshape(-1, *padding, count, *data.shape[1:])
 
         with np.errstate(over='raise', invalid='raise'):
-            operation = {'MatMul': np.matmul, 'Mul': np.multiply, 'Add': np.add}[op]
+            operation = {'MatMul': np.matmul, 'Mul': np.multiply, 'Add': np.add, 'Sub': np.subtract}[op]
             # Independent rows need no complete batch when paired one to
             # one or multiplied by a single shared matrix.
             paired = (left.ndim == right.ndim and rows[0] == rows[1] and len(left) == len(right)
@@ -578,16 +848,22 @@ def _calibrated(fragment, operands, samples, positions, storage, propagate):
             else:
                 result = operation(examples(left, rows[0]), examples(right, rows[1]))
                 samples[y] = result.reshape(-1, *result.shape[2:])
-        if op == 'Add':
+        if op in ('Add', 'Sub'):
             # A residual between byte images can stay on the native Add path.
             dims = [tuple(d.dim_value for d in v.type.tensor_type.shape.dim) for v in graph.input]
-            if (dims[0] == dims[1] and len(dims[0]) == 4 and dims[0][0] == 1
+            if (op == 'Add' and dims[0] == dims[1] and len(dims[0]) == 4 and dims[0][0] == 1
                     and any(storage.get(x) == 'u8' for x in operands)):
                 cmd = ['compile', 'add-u8', *map(str, dims[0][:0:-1])]
                 for x in (a, b, y):
                     scale, zero = _affine(samples[x])
                     cmd.extend((format(scale, '.9g'), str(zero)))
                 return (cmd, None), 'u8', 'u8'
+            # A large negative mask must not determine the precision of
+            # every unmasked score. Softmax accepts the half sum directly.
+            if any(np.abs(samples[x]).max() >= 65520 for x in ((a, b, y) if half_output else (a, b))):
+                raise ValueError(f'{op} calibration exceeds finite binary16 range')
+            if half_output:
+                return compile_args(fragment, 'f16,f16,f16'), 'f16', 'f16'
             positions[y] = fraction(samples[y])
             return compile_args(fragment, f'f16,f16,q{positions[y]}'), 'f16', 'q'
         positions[y] = fraction(samples[y])
@@ -798,28 +1074,22 @@ def _lower(compiler, stages, ports, uses, fuse, rgb):
     merged, names = [], []
     # Placement is optional. Try each image region once, after constructing
     # and validating the unfused graph, so a visible branch remains usable.
-    region_end = covered = 0
+    regions = image_regions(stages, ports, chains, uses, banks) if fuse else {}
+    covered = 0
     chains = iter(chains)
     for start, end in chains:
         if start < covered:
             continue
-        if fuse and start >= region_end:
-            region_end = start
-            images = ('conv', 'conv-i8', 'maxpool-u8', 'concat-u8', 'concat-i8')
-            while region_end < len(stages) and stages[region_end][0][1] in images:
-                region_end += 1
-            region = slice(start, region_end)
-            if (region_end > end and any(cmd[1] not in ('conv', 'conv-i8') for cmd, _ in stages[region])
-                    and not any(start <= i < region_end for i in banks)
-                    and (region_end == len(stages) or stages[region_end][0][1] not in ('classifier', 'classifier-i8'))):
-                x, y = ports[start][0], ports[region_end-1][-1]
-                result = branches(compiler, payloads[region], stages[region], ports[region],
-                                  tensors, uses, x in rgb)
-                if result is not None:
-                    names.append(_external(compiler, result, tensors, x, y, rgb))
-                    merged.append(result)
-                    covered = region_end
-                    continue
+        if start in regions:
+            region = slice(start, regions[start])
+            x, y = ports[start][0], ports[region.stop-1][-1]
+            result = branches(compiler, payloads[region], stages[region], ports[region],
+                              tensors, uses, x in rgb)
+            if result is not None:
+                names.append(_external(compiler, result, tensors, x, y, rgb))
+                merged.append(result)
+                covered = region.stop
+                continue
         # A filter bank can write a pool slice inside a graph. Keep split
         # boundary stages as their own graphs with full external ports.
         left, right = start, end
@@ -845,7 +1115,7 @@ def _lower(compiler, stages, ports, uses, fuse, rgb):
         add = None
         if right == end < len(stages) and uses[y] == 1 and stages[end][0][1] in ('add-u8', 'add-i8'):
             operands = ports[end][:-1]
-            if operands == [y, x] or (operands == [x, y] and stages[end][0][1] == 'add-i8'):
+            if operands in ([y, x], [x, y]):
                 add = ports[end][-1], sections_of(payloads[end]), operands[1] == y
         result, output = _fuse(compiler, payloads[left:right], ports[left:right], tensors, x, y,
                                compact, add, stages[left:right], x in rgb)
@@ -903,6 +1173,8 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
     if directory.exists():
         raise ValueError('choose a new sequence directory')
     graph = checked_graph(model, infer=True)
+    if any(t.data_location or t.external_data or t.HasField('segment') for t in graph.initializer):
+        raise ValueError('sequence compilation requires inline constants')
     if graph.quantization_annotation and (formats is not None or calibration is not None):
         raise ValueError('cannot override annotated image formats')
     constants = {t.name: t for t in graph.initializer}
@@ -910,7 +1182,7 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
     if constants.keys() & inputs.keys():
         raise ValueError('overridable initializers are unsupported')
     if formats is None and calibration is None:
-        from conv_onnx import fold_qdq_convs
+        from conv_onnx import fold_qdq_convs, lower_windows
         fold_qdq_convs(graph, constants)
     values = {v.name: v for v in (*graph.input, *graph.value_info, *graph.output)}
     names = list(inputs) + [x for n in graph.node for x in n.output]
@@ -942,6 +1214,7 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
 
         positions, storage = {}, {}
         remaining = Counter(x for node in graph.node for x in node.input)
+        logits = {n.input[0] for n in graph.node if n.op_type == 'Softmax'}
 
         def bind(x, kind):
             # Preserve the producer's native port for every other reader,
@@ -983,6 +1256,14 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
     def reader(x):
         return (x,) if x in converted else x
 
+    ranges = {}
+    if calibration is None:
+        _split_joins(graph, constants, values, dtype)
+    if dtype is None and calibration is None:
+        _image_slices(graph, constants, values)
+        ranges = _code_ranges(graph, constants, values)
+        if ranges:
+            _fold_image_padding(graph, constants, values, ranges)
     readers = Counter(x for node in graph.node for x in node.input)
     readers.update(v.name for v in graph.output)
     # A private converted input can be clamped before rounding. Keep
@@ -990,7 +1271,6 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
     relu_inputs = {n.input[0] for n in graph.node if n.op_type == 'Relu'
                    and n.input[0] in converted and readers[n.input[0]] == 1
                    and converted[n.input[0]] == dtype[n.output[0]] != 'f16'}
-    ranges = _code_ranges(graph, constants, values) if dtype is None and calibration is None else {}
     rgb = {}
     conv_inputs = {n.input[0] for n in graph.node if n.op_type == 'QLinearConv'}
     for nodes in stages(graph, dtype, converted, readers, values, fuse):
@@ -1029,7 +1309,21 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
         if calibration is None:
             ports.append([reader(x) for x in operands] + [y])
         if calibration is None and dtype is None:
-            cmd, data = _encoded(fragment, values, ranges)
+            if n.op_type in ('Transpose', 'Reshape', 'Flatten') and nodes[-1].op_type != 'QuantizeLinear':
+                *prepares, cmd = _byte_transform(fragment.graph, ranges)
+                data = None
+            else:
+                prepares = lower_windows(fragment.graph)
+                cmd, data = _encoded(fragment, values, ranges)
+            for prepare in prepares:
+                source = ports[-1][0]
+                if source in rgb:
+                    raise ValueError('gathered filters require planar input')
+                intermediate = (y, len(commands))
+                commands.append((prepare, None))
+                ports[-1][0] = intermediate
+                ports.insert(-1, [source, intermediate])
+                readers[intermediate] = 1
         elif dtype is not None:
             stage_formats = [converted.get(x, dtype[x]) for x in operands] + [dtype[y]]
             if len(nodes) == 2 and nodes[0].op_type in ('Mul', 'Add'):
@@ -1046,7 +1340,7 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
             cmd, data = compile_args(fragment, ','.join(stage_formats))
         else:
             (cmd, data), kind, storage[y] = _calibrated(fragment, operands, samples, positions,
-                                                         storage, remaining[y])
+                                                        storage, remaining[y], y in logits)
             ports.append([bind(x, kind) for x in operands] + [y])
             for name in operands:
                 remaining[name] -= 1

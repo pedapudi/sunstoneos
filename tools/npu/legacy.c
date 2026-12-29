@@ -597,6 +597,7 @@ static int read_vision(void *context, struct npu_vision_step *s)
     }
     struct npu_pool2d p;
     if (op.kind == 2 && npu_decode_maxpool_bytes(d, &p)) {
+        s->encoded = 1;
         if (x.source != 8) s->ring_bytes = retained(r);
         s->src_pitch = (d[16] >> 16) | (d[26] << 16);
         s->dst_pitch = (d[8] >> 16) | (d[26] & 0xffff0000);
@@ -700,7 +701,7 @@ static int classifier(const struct nbg_model *m, const struct memory *mem, unsig
             bank.bytes != SOFTMAX_TABLE_WORDS * sizeof(uint32_t)) return 0;
         memcpy(tables + i * (SOFTMAX_TABLE_BYTES / 4), bank.data, bank.bytes);
     }
-    return softmax_evaluate(tables, cols, logits, mem->region[2], scale, d[15] >> 2 & 255, 0);
+    return softmax_evaluate(tables, cols, logits, mem->region[2], scale, d[15] >> 2 & 255, 0, 0);
 }
 
 static int images(struct npu_workspace *work, const struct nbg_model *model,

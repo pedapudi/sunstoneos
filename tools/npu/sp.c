@@ -462,6 +462,21 @@ int sp_residual_evaluate(int point_fraction, int output_fraction, int16_t point,
     return 1;
 }
 
+int sp_half_sum(enum sp_op op, uint16_t a, uint16_t b, int16_t *out)
+{
+    if (!out || (op != SP_ADD && op != SP_SUB) || !finite_half(a) || !finite_half(b)) return 0;
+    float sum = sp_half(a) + (op == SP_SUB ? -sp_half(b) : sp_half(b));
+    /* sp_half drops the sign of flushed inputs. Only Add's -0 offset
+     * preserves -0 when both operands are negative zeros. */
+    if (op == SP_ADD && (a & b & 0x8000) && sum == 0) sum = -0.0f;
+    /* Round to nearest even. Preserve the sign on flush and overflow. */
+    uint32_t word = bits(sum), mag = word & 0x7fffffffu;
+    mag = (mag + 4095 + ((mag >> 13) & 1)) >> 13;
+    mag = mag < (113u << 10) ? 0 : mag >= (143u << 10) ? 0x7c00 : mag - (112u << 10);
+    *out = (int16_t)(mag | (word >> 31) << 15);
+    return 1;
+}
+
 int sp_scaled_evaluate(enum sp_op op, struct sp_fractions f, uint16_t a, uint16_t b, int16_t *out)
 {
     int exponent = scale_exponent(op, f);

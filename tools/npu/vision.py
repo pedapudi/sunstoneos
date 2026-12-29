@@ -201,51 +201,94 @@ def allocate(live, size):
     for start, length in sorted(live.items()):
         if base + size <= start:
             break
-        base = align(start + length)
+        base = max(base, align(start + length))
     live[base] = size
     return base
+
+
+def image_regions(stages, ports, chains, uses, banks):
+    """Find closed regions without cutting an existing private chain."""
+    # A value used outside the run can end a region or start the next
+    # one. Count local readers before considering it as a private edge.
+    candidates, readers = [], Counter()
+    for start, end in reversed(chains):
+        cmd = stages[start][0]
+        conv = cmd[1] in ('conv', 'conv-i8')
+        join = cmd[1] in ('concat-u8', 'concat-i8') and cmd[4:6] == ['1', '4']
+        args, y = ports[start][:-1], ports[end-1][-1]
+        pool = cmd[1] in ('maxpool-u8', 'maxpool-i8')
+        if (not (conv or join or pool) or stages[end-1][0][1] != cmd[1]
+                or any(i in banks for i in range(start, end))):
+            readers.clear()
+            continue
+        candidates.append((start, end, conv, args, y, readers.pop(y, None) == uses[y]))
+        readers.update(args)
+
+    regions, live = {}, Counter()
+    for start, end, conv, args, y, private in reversed(candidates):
+        if not live or any(x not in live for x in args):
+            live.clear()
+            if not conv:
+                continue
+            first, begin, branched = args[0], start, False
+            live[first] = 0  # The public input can always be read again.
+        for x in args:
+            if x != first:
+                live[x] -= 1
+                if not live[x]:
+                    del live[x]
+        # The output may escape. Every earlier result must be private.
+        branched |= not conv
+        if conv and branched and len(live) == 1:
+            regions[begin] = end
+        if private:
+            live[y] = uses[y]
+        else:
+            live.clear()
+    return regions
 
 
 def branches(compiler, payloads, stages, ports, tensors, uses, rgb):
     """Place private writers in their joint output. Keep other DAGs as linked jobs."""
     first, last = ports[0][0], ports[-1][-1]
-    conv = stages[0][0][1]
-    if (conv not in ('conv', 'conv-i8') or stages[-1][0][1] != conv or uses[first] != 1
-            or len(stages) < 3):
-        return None
-    # Every edge has already passed the linked-job shape and affine checks.
-    # A single device job can expose just its first input and last result.
-    reads = Counter(x for names in ports for x in names[:-1])
-    filters, slices, written = {}, {}, {first}
-    for (cmd, _), (*args, y), payload in zip(stages, ports, payloads):
-        if (not written.issuperset(args) or (y != last and (not reads[y] or reads[y] != uses[y]))
-                or tensors[y]['rank'] != '4'):
+    # image_regions has checked every use at the chain boundaries.
+    # The linked jobs already agree on tensor shapes and quantization.
+    filters, joins = {}, {}
+    slices = {first: (first, 0)}
+    for (cmd, _), (*args, y), payload in zip(stages, ports, payloads, strict=True):
+        if tensors[y]['rank'] != '4':
             return None
-        written.add(y)
-        if cmd[1] in (conv, 'maxpool-u8'):
-            filters[y] = sections_of(payload)
-        elif cmd[1] in ('concat-u8', 'concat-i8'):
-            if cmd[4:6] != ['1', '4']:
-                return None
-            offset = 0
-            for x in args:
-                if uses[x] != 1 or x not in filters:
-                    return None
-                slices[x] = y, offset
-                offset += int(tensors[x]['bytes'])
+        slices[y] = y, 0
+        if cmd[1] in ('concat-u8', 'concat-i8'):
+            if first in args:
+                return None  # A copy inside the graph needs two pool operands.
+            joins[y] = args
         else:
-            return None
+            filters[y] = sections_of(payload)
 
-    program = Vision()
-    live, address = {}, {first: 0, last: 0}
+    # Resolve nested joins from the outside in. Each writer can fill one
+    # slice directly, even if a later filter also reads that slice. Only
+    # repeated appearances in joins require actual copies.
+    copies = {}
+    for y in reversed(joins):
+        root, offset = slices[y]
+        for x in joins[y]:
+            if slices[x][0] == x:
+                slices[x] = root, offset
+            else:
+                copies.setdefault(y, []).append((x, offset))
+            offset += int(tensors[x]['bytes'])
+
+    # Collapse private chains before assigning addresses. Their intermediate
+    # images use SRAM or scratch space local to a single chain.
+    plan = []
     i = 0
     while i < len(ports):
         x, y = ports[i][0], ports[i][-1]
         i += 1
-        if y not in filters:
+        if y in joins:
+            plan.append((joins[y], y, None))
             continue
-        # Fan-out and joins delimit private chains. Give them the same
-        # band planner and the same live allocations as a linear graph.
         layers = [Layer(filters[y])]
         while i < len(ports) and uses[y] == 1 and ports[i][:-1] == [y] and ports[i][-1] in filters:
             y = ports[i][-1]
@@ -254,14 +297,47 @@ def branches(compiler, payloads, stages, ports, tensors, uses, rgb):
         if ((x == first and len(layers[0].fields[7]) != 192) or
                 (y == last and len(layers[-1].fields[7]) != 192)):
             return None
-        parent, offset = slices.get(y, (y, 0))
-        if parent not in address:
-            address[parent] = allocate(live, int(tensors[parent]['bytes']))
-        program.chain(layers, src=address[x], result=address[parent] + offset, live=live,
-                      external_input=x == first, external_output=y == last)
-        reads[x] -= 1
-        if not reads[x] and x != first:
-            del live[address.pop(x)]
+        plan.append(([x], y, layers))
+
+    # A joined image lives from the first write to any slice through
+    # the last read of any slice. Inputs and outputs coexist at a step.
+    start, stop = {}, {}
+    for i, (args, y, _) in enumerate(plan):
+        if y != last:
+            start.setdefault(slices[y][0], i)
+        for x in args:
+            stop[slices[x][0]] = i
+    sizes = {x: int(tensors[x]['bytes']) for x in start}
+
+    # Place large images first to limit fragmentation. Two images with
+    # disjoint lifetimes may overlap in memory. For each occupied base
+    # keep the largest span needed during the new image's lifetime.
+    address = {first: 0, last: 0}
+    live = [Counter() for _ in plan]
+    for x in sorted(sizes, key=sizes.get, reverse=True):
+        steps = live[start[x]:stop[x]+1]
+        busy = Counter()
+        for step in steps:
+            busy |= step
+        address[x] = allocate(busy, sizes[x])
+        for step in steps:
+            step[address[x]] = sizes[x]
+
+    def source(x):
+        root, offset = slices[x]
+        return address[root] + offset
+
+    program = Vision()
+    for i, (args, y, layers) in enumerate(plan):
+        if layers:
+            x, = args
+            program.chain(layers, src=source(x), result=source(y), live=live[i],
+                          external_input=x == first, external_output=y == last)
+        else:
+            for arg, offset in copies.get(y, ()):
+                width, height, channels, *_ = map(int, tensors[arg]['sizes'].split(','))
+                dst = address[slices[y][0]] + offset
+                program.copy(source(arg), dst, channels, width * height, width * height)
     input_scale, = struct.unpack_from('<I', filters[ports[0][-1]][1], 40)
     output_scale, = struct.unpack_from('<I', filters[last][2], 40)
     return program.compile(compiler, input_scale, output_scale, 4, rgb=rgb, optional=True)

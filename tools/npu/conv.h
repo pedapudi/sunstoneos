@@ -63,7 +63,7 @@ uint32_t npu_conv_lower(const struct npu_conv *, uint32_t descriptor[48],
                         uint8_t *coeff, uint32_t capacity, uint32_t *sram);
 /* Retain the filter stream when only the image geometry changes. */
 int npu_conv_layout(const struct npu_conv *, uint32_t descriptor[48], uint32_t bytes, uint32_t *sram);
-/* Guaranteed UINT8 channels per independent bank, or zero. */
+/* Guaranteed output channels per independent bank, or zero. */
 unsigned npu_conv_block(const struct npu_conv *);
 unsigned npu_conv_width(const struct npu_conv *);
 unsigned npu_conv_height(const struct npu_conv *);

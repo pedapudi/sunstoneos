@@ -46,7 +46,13 @@ Although the simulator's assertion strings list twelve NN data types including I
 - **Type field only.** Codes 0, 1, 2, 5, 6, and 7 ran and matched none of the 1,408 sums. Code 3 aborted the simulator with `"Don't support U16 in NN"`, identifying code 3 as UINT16.
 - **Type with 32-bit layout.** Codes 1 through 7 with doubled output strides and buffer size, transpose element word 2, 3, or 4 with doubled strides and buffer, and doubled INT16 output count still returned no INT32 sums (code 3 again triggered the U16 assertion).
 
-Because INT8 and UINT8 share code 0 and twelve types exceed three bits, any fourth type bit remains unlocated. Comparing FP16 and BF16 output descriptors against INT16 would locate additional type bits. Patched binaries are simulator-only probe artifacts and never enter the catalogue or run on hardware.
+The [fourth output type bit](vendor-firmware/data/npu-image-schedule.json)
+is word 20 bit 26. For signed 8-bit convolutions, type 9 with per-channel
+scaling disabled preserved the biased INT32 sums in the pinned simulator.
+On the board, this mode clipped sums to 16 bits and left part of the
+output unwritten. The loader rejects it. The [integer shader](npu-conformance.md#integer-convolution)
+keeps the sum in registers through both rounding steps. The patched
+projection probes above were simulator-only artifacts.
 
 ## Base-16 digit partial sums are exact
 

@@ -114,6 +114,17 @@ for op, y in [('sigmoid', sig), ('swish', x * sig), ('tanh', np.tanh(x))]:
     assert actual == np.rint(8192 * y).astype('<i2').tobytes()
 run('compile', 'swish', 3, 'q11', 'q16', reject=True)
 
+# Share a rounded product across two branches. A product just below
+# the smallest normal rounds up at the midpoint. Overflow keeps its sign.
+x = np.array([2**-14, 2**-14, 65504, -1 - 2**-10, -1.125, 2**-15, -0., .75, 0], dtype='<f2')
+y = np.array([1-2**-11, 1-2**-10, -2., 1-2**-11, 2.25, 4., -1., -3.25, 7], dtype='<f2')
+graph.write_bytes(run('compile', 'expression', 2, 1, len(x),
+                      'mul', 0, 1, 'sub', 2, 0, 'max', 2, 3))
+assert b'operations=2 pool=0' in run('inspect', graph)  # INIT and one shader.
+expected = struct.pack('<9e', 2**-14, 0., -65504, 2**-10, -1.40625, 0., 0., -2.4375, 0.)
+assert run('emulate', graph, data=x.tobytes() + y.tobytes()) == expected
+run('compile', 'expression', 2, 1, 8, 'add', 0, 2, reject=True)
+
 # All finite half codes in unsigned order, including both zeros. The SDK
 # ran 62 batches of 1024 per op. The emulator can handle them in one call.
 codes = np.arange(65536, dtype='<u2')
@@ -157,6 +168,36 @@ run('compile', 'resize', 13, 9, 3, 65536, 6, reject=True)
 graph.write_bytes(run('compile', 'resize', 4, 2, 1, 2, 4))
 pixels = np.arange(8, dtype='<f2').reshape(2, 4)
 assert run('emulate', graph, data=pixels.tobytes()) == pixels.repeat(2, axis=0)[:, ::2].tobytes()
+# Half-pixel samples at -0.5 and 0.5 round away from zero.
+graph.write_bytes(run('compile', 'bilinear-i8', 2, 1, 1, 4, 2, 1, 0))
+assert run('emulate', graph, data=b'\xff\x01') == b'\xff\xff\x01\x01' * 2
+
+# Signed pooling rounds raw codes away at half ties. Test the adjacent
+# sums at the area bound, with a nonzero input and output zero point.
+graph.write_bytes(run('compile', 'avgpool-i8', 128, 128, 6, .25, -122))
+planes = (126 + (np.arange(16384) < np.arange(8191, 8194)[:, None])).astype('i1')
+assert run('emulate', graph, data=planes.tobytes()+(-planes).tobytes()) == struct.pack(
+    '<6b', 126, 127, 127, -126, -127, -127)
+run('compile', 'avgpool-i8', 128, 129, 1, 1, 0, reject=True)
+
+# The first product rounds ties up, then division rounds ties away
+# from zero. One low multiplier bit changes the result for -1.
+def dot_row(w, multiplier, shift, bias):
+    return w.ljust((len(w)+15) & ~15, b'\0') + struct.pack('<4i', multiplier, shift, bias, 0)
+
+table = b''.join(dot_row(b'\1', q, e, 0) for q, e in [(2**30, -1), (2**30+1, -1), (2**30, 1)])
+graph.write_bytes(run('compile', 'dot-i8', 5, 1, 1, 3, 3, 1, 0, 1, -3, data=table))
+pixels = struct.pack('<5b', -9, -1, 1, 5, 17) * 3
+expected = [-5, -3, -2, -1, 2, -6, -4, -2, -1, 2, -12, -4, -2, 2, 14]
+assert run('emulate', graph, data=pixels) == struct.pack('<15b', *expected)
+
+# Cancellation after a sum above the precision of binary32. A clipped
+# intermediate, or a missing partial block, cannot recover the answer.
+pixels = bytes([128])*1025
+dot = ('compile', 'dot-i8', 1, 1, 1025, 1, 1, 1, 0, 1, 0)
+graph.write_bytes(run(*dot, data=dot_row(pixels, 2**30, 0, 1-1025*128**2)))
+assert run('emulate', graph, data=pixels) == b'\1'
+run(*dot, data=dot_row(pixels, 2**30, 7, 0), reject=True)
 
 # Gather a matrix of signed indices from each batch. The final vector is partial.
 indices = np.array([[-7, -1], [1, 1], [3, -7]], dtype='<i4')
@@ -299,6 +340,14 @@ for offset, value in ((2 * 28 + 12, 0), (6 * 28 + 16, 0)):
         '<I', s[nbg_fixture.PATCH], offset, value)))
     run('inspect', graph, reject=True)
 run('compile', 'mul', 2, 7, 'x', 3, 7, reject=True)
+nb = run('compile', 'sub', *a.shape, 'x', *b.shape, 'f16')
+graph.write_bytes(nb)
+run('inspect', graph)
+assert run('emulate', graph, data=a.tobytes() + b.tobytes()) == (a - b).astype('<f2').tobytes()
+# The other output type bit cannot select fixed point on a half port.
+graph.write_bytes(nbg_fixture.rewrite(nb, lambda s: struct.pack_into(
+    '<I', s[nbg_fixture.NN], 15*4, 0x30200000)))
+run('inspect', graph, reject=True)
 
 # A rank-four result retains its axes when linked into another stage.
 nb = run('compile', 'softmax', 2, 3, 4, 32)
@@ -406,6 +455,13 @@ graph.write_bytes(run('compile', 'concat-q', -1, 2, 3, 2, 3, 5, 2, 3, 7, 2, 3, 2
 reject_shifted_output(2)
 run('compile', 'concat-axis', 2, 3, 2, 3, 5, 2, 4, 7, reject=True)
 
+# Plane strides are wider than row strides. Check the two fields
+# without allocating a half-gigabyte activation for one border row.
+nb = run('compile', 'windows-u8', 8192, 32768, 2, 8192, 32769, 1, 1, 1, 1, 0, 1, 1, 0, 0)
+desc = struct.unpack_from('<48I', sections_of(nb)[7])
+assert (desc[8] >> 16 | desc[12] >> 12 << 16) == 8192*32769
+assert (desc[17] & 65535 | (desc[12] & 4095) << 16) == 8192
+
 # A generated UINT8 convolution and tensor. Check both against published hashes
 # without requiring a private session directory or a compiler container.
 fixture = next(m for m in fixtures['models'] if m['name'] == 'conv8')
@@ -458,6 +514,16 @@ assert hashlib.sha256(nb).hexdigest() == '4696cd51979477ce1c0c17dcdb40290a4973de
 graph.write_bytes(nb)
 output = run('emulate', graph, data=bytes(x ^ 128 for x in samples))
 assert hashlib.sha256(output).hexdigest() == 'dcc52ce899cfb0b708d6816b15cf8a83db796e78559b2a2b74196fe3f9a4081e'
+
+# Mode 9 does not produce 32-bit accumulators on A733 silicon.
+def clipped(s):
+    d = memoryview(s[nbg_fixture.NN]).cast('I')
+    d[1] = d[1] & ~48 | 16
+    d[15] &= ~(1 << 21)
+    d[20] |= 1 << 26
+
+graph.write_bytes(nbg_fixture.rewrite(nb, clipped))
+run('inspect', graph, reject=True)
 
 # Eight cores split 2051 filters into groups of 256 and 257. The last
 # padded tap is a literal zero even when the high count byte is nonzero.
@@ -682,6 +748,11 @@ graph.write_bytes(run('compile', 'softmax-u8', 1, 10, 1/32, 104))
 raw = run('emulate', graph, data=bytes([239, 43, 124, 48, 36, 129, 128, 72, 122, 122]))
 assert hashlib.sha256(raw).hexdigest() == 'f04f81168ed0df83e40df9e23e81c103103ce3166b8634d8ffb666e18e6a50f8'
 run('compile', 'softmax-u8', 10, 0, 104, reject=True)
+
+# With odds of 65 to 2, the leading probability rounds to 248.
+# Sixteen reciprocal knots per octave round it up to 249.
+graph.write_bytes(run('compile', 'softmax-i8', 1, 2, np.log(65/2), 0, 'i8'))
+assert run('emulate', graph, data=bytes([1, 0])) == struct.pack('bb', 248-128, 8-128)
 
 # Multiple softmax blocks on a non-power-of-two row. SDK simulator output.
 graph.write_bytes(run('compile', 'softmax', 128, 176))
@@ -928,6 +999,54 @@ else:
 
     with TemporaryDirectory(dir=work) as tmp:
         d = Path(tmp)
+        # The exported shape expression reads only metadata. Keep both byte
+        # views visible, including the singleton axis on the first output.
+        from onnx.reference import ReferenceEvaluator
+        from import_onnx import checked_graph
+        node, info = helper.make_node, helper.make_tensor_value_info
+        x = np.arange(-12, 12, dtype='i1').reshape(1, 2, 3, 4)
+        nodes = [node('Shape', ['x'], ['dims']), node('Size', ['x'], ['size']),
+                 node('Constant', [], ['zero'], value_ints=[0]),
+                 node('Constant', [], ['one'], value_ints=[1]),
+                 node('Constant', [], ['last'], value_int=-1),
+                 node('Slice', ['dims', 'zero', 'one'], ['batch']),
+                 node('Gather', ['dims', 'last'], ['cols']),
+                 node('Div', ['size', 'cols'], ['rows']),
+                 node('Unsqueeze', ['rows', 'zero'], ['r']),
+                 node('Unsqueeze', ['cols', 'zero'], ['c']),
+                 node('Concat', ['batch', 'r', 'c'], ['target'], axis=0),
+                 node('Reshape', ['x', 'target'], ['view']),
+                 node('Squeeze', ['view', 'zero'], ['y'])]
+        outputs = [info('view', 3, [1, 6, 4]), info('y', 3, [6, 4])]
+        model = helper.make_model(helper.make_graph(nodes, 'shape', [info('x', 3, x.shape)], outputs))
+        annotation = model.graph.quantization_annotation.add(tensor_name='x')
+        for key, data in [('SCALE_TENSOR', np.float32(.25)), ('ZERO_POINT_TENSOR', np.int8(-2))]:
+            annotation.quant_parameter_tensor_names.add(key=key, value=key)
+            model.graph.initializer.append(numpy_helper.from_array(np.asarray(data), key))
+        expected = ReferenceEvaluator(model).run(None, dict(x=x))
+        path = d / 'shape'
+        compile_sequence(model, None, work / 'npucc', path)
+        assert emulate(path, work / 'npucc', dict(x=x.tobytes())) == dict(
+            view=expected[0].tobytes(), y=expected[1].tobytes())
+        ports = json.loads((path / 'plan.json').read_text())['output_formats']
+        assert [ports[k]['rank'] for k in ('view', 'y')] == ['3', '2']
+        assert all(float(v['scale']) == .25 and int(v['zero']) == -2 for v in ports.values())
+        # An overridable initializer changes the view at runtime.
+        model.graph.input.append(info('last', 7, []))
+        model.graph.initializer.append(helper.make_tensor('last', 7, [], [-1]))
+        del model.graph.node[4]
+        with np.testing.assert_raises_regex(ValueError, 'overridable'):
+            checked_graph(model, infer=True)
+
+        # Reading one dimension needs no image allocation. A wrapped
+        # int32 would silently select row zero in this Gather.
+        nodes = [node('Shape', ['x'], ['cols'], start=1),
+                 node('Cast', ['cols'], ['index'], to=6),
+                 node('Gather', ['x', 'index'], ['y'])]
+        wide_graph = helper.make_graph(nodes, 'wide', [info('x', 1, [1, 2**32])], [info('y', 1, [1, 2**32])])
+        with np.testing.assert_raises_regex(ValueError, 'invalid Cast'):
+            checked_graph(helper.make_model(wide_graph), infer=True)
+
         # Both x samples multiply the entire two-row u. The peak is 10000.
         mul = network(helper.make_node('Mul', ['x', 'u'], ['y']), [1, 1], [2, 1], [2, 1])
         np.savez(d / 'rows.npz', x=np.array([[1], [100]], 'f'), u=np.array([[100], [1]], 'f'))
@@ -957,6 +1076,38 @@ else:
         assert out['z'] == np.rint(p * 32768).astype('<i2').tobytes()
         assert out['r'] == np.rint((x + p) * 8192).astype('<i2').tobytes()
 
+        # Signed logits cross zero. The second row saturates the winning probability.
+        x = np.array([[-8, -4, 0, 4], [-128, 127, 0, -1]], 'i1')
+        params = dict(xs=np.float32(.25), xz=np.int8(-25), ps=np.float32(1/256), pz=np.int8(-128))
+        tensors = [numpy_helper.from_array(np.asarray(v), k) for k, v in params.items()]
+        nodes = [node('DequantizeLinear', ['x', 'xs', 'xz'], ['logits']),
+                 node('Softmax', ['logits'], ['mass'], axis=-1),
+                 node('QuantizeLinear', ['mass', 'ps', 'pz'], ['p'])]
+        g = helper.make_graph(nodes, 'scores', [info('x', 3, x.shape)], [info('p', 3, x.shape)], tensors)
+        compile_sequence(helper.make_model(g), None, work / 'npucc', d / 'scores')
+        mass = np.exp((x.astype(float) + 25) / 4)
+        expected = np.rint(256 * mass / mass.sum(axis=1, keepdims=True)).clip(0, 255) - 128
+        assert emulate(d / 'scores', work / 'npucc', dict(x=x.tobytes()))['p'] == expected.astype('i1').tobytes()
+
+        # The unequal split exposes both parts. One also feeds a strided crop.
+        x = np.arange(5*6*7, dtype='i1').reshape(1, 5, 6, 7)
+        bounds = dict(sizes=[2, 3], starts=[1, 1, -6], ends=[3, 6, 7], axes=[1, 2, 3], steps=[1, 2, 3])
+        tensors = [numpy_helper.from_array(np.asarray(v, 'i8'), k) for k, v in bounds.items()]
+        nodes = [node('Split', ['x', 'sizes'], ['a', 'b'], axis=-3),
+                 node('Slice', ['b', 'starts', 'ends', 'axes', 'steps'], ['crop'])]
+        expected = dict(crop=x[:, 3:, 1::2, 1::3], b=x[:, 2:], a=x[:, :2])
+        outputs = [info(k, 3, v.shape) for k, v in expected.items()]
+        g = helper.make_graph(nodes, 'split', [info('x', 3, x.shape)], outputs, tensors)
+        annotation = g.quantization_annotation.add(tensor_name='a')
+        for key, value in [('SCALE_TENSOR', np.float32(.25)), ('ZERO_POINT_TENSOR', np.int8(-7))]:
+            g.initializer.append(numpy_helper.from_array(np.asarray(value), key))
+            annotation.quant_parameter_tensor_names.add(key=key, value=key)
+        compile_sequence(helper.make_model(g), None, work / 'npucc', d / 'split', fuse=True)
+        result = emulate(d / 'split', work / 'npucc', dict(x=x.tobytes()))
+        assert result == {k: v.tobytes() for k, v in expected.items()}
+        crop = json.loads((d / 'split/plan.json').read_text())['output_formats']['crop']
+        assert (crop['scale'], crop['zero']) == ('0.25', '-7')
+
         concat = network(helper.make_node('Concat', ['x', 'u', 'x'], ['y'], axis=0), [1, 8], [1, 8], [3, 8])
         compile_sequence(concat, 'f16,f16,f16', work / 'npucc', d / 'concat')
         x, u = bytes(16), np.ones(8, '<f2').tobytes()
@@ -979,13 +1130,13 @@ else:
         plan = json.loads((d / 'concat-i8/plan.json').read_text())
         for port in (*plan['input_formats'].values(), plan['output_formats']['y']):
             assert (port['format'], port['scale'], port['zero']) == ('3', '0.25', '-7')
-        # A visible result may also feed two disjoint ports of a later job.
-        concat.graph.node.append(helper.make_node('Concat', ['y', 'y'], ['twice'], axis=1))
-        concat.graph.output.append(helper.make_tensor_value_info('twice', 3, [3, 16]))
+        # A visible result feeds more disjoint ports than one job can bind.
+        concat.graph.node.append(helper.make_node('Concat', ['y']*9, ['wide'], axis=-1))
+        concat.graph.output.append(helper.make_tensor_value_info('wide', 3, [3, 72]))
         compile_sequence(concat, None, work / 'npucc', d / 'repeated', fuse=True)
         row = x + u + x
         actual = emulate(d / 'repeated', work / 'npucc', dict(x=x, u=u))
-        assert actual == dict(y=row, twice=x+x+u+u+x+x)
+        assert actual == dict(y=row, wide=x*9+u*9+x*9)
         concat.graph.initializer[-1].CopyFrom(numpy_helper.from_array(np.asarray(7, 'u1'), 'ZERO_POINT_TENSOR'))
         with np.testing.assert_raises(ValueError):
             compile_sequence(concat, None, work / 'npucc', d / 'concat-bad-zero')
@@ -1102,6 +1253,10 @@ else:
                           wz=np.uint8(13), ys=np.float32(.25), yz=np.uint8(7))
             if group == 1:
                 params['b'] = b
+            else:
+                # A uniform per-filter vector has the scalar encoding.
+                params['ws'] = np.repeat(params['ws'], 2)
+                params['wz'] = np.repeat(params['wz'], 2)
             conv = helper.make_node('QLinearConv', ['x', *params], ['y'], group=group,
                                     strides=[2, 2], auto_pad='SAME_UPPER')
             tensors = [numpy_helper.from_array(np.asarray(v), k) for k, v in params.items()]
@@ -1112,9 +1267,23 @@ else:
             assert data == w.tobytes() + b.tobytes()
         with np.testing.assert_raises(ValueError):
             compile_args(model, None, calibration={})
-        model.graph.initializer[3].dims.append(1)
+        model.graph.initializer[3].CopyFrom(numpy_helper.from_array(np.array([.125, .25], 'f'), 'ws'))
         with np.testing.assert_raises(ValueError):
             compile_args(model, None)
+
+        # 3/8 rounds ±1 to zero in one step. The TFLite high product
+        # rounds 3/4 first, then divides by two with ties away from zero.
+        image = helper.make_tensor_value_info('x', 3, [1, 1, 1, 4])
+        result = helper.make_tensor_value_info('y', 3, [1, 1, 1, 4])
+        params = dict(s=np.float32(1), z=np.int8(0), ws=np.float32(.375), w=np.ones((1, 1, 1, 1), 'i1'))
+        conv = helper.make_node('QLinearConv', ['x', 's', 'z', 'w', 'ws', 'z', 's', 'z'], ['y'])
+        conv.metadata_props.add(key='sunstone.rounding', value='q31')
+        tensors = [numpy_helper.from_array(np.asarray(v), k) for k, v in params.items()]
+        model = helper.make_model(helper.make_graph([conv], 'round', [image], [result], tensors))
+        path = d / 'round'
+        compile_sequence(model, None, work / 'npucc', path, fuse=True)
+        codes = struct.pack('<4b', -8, -1, 1, 8)
+        assert emulate(path, work / 'npucc', dict(x=codes))['y'] == struct.pack('<4b', -3, -1, 1, 3)
 
         # The same two INT8 filters read one shared plane or one plane each.
         result = helper.make_tensor_value_info('y', 3, [1, 2, 1, 4])
@@ -1188,6 +1357,27 @@ else:
             assert emulate(path, work / 'npucc', inputs) == dict(
                 j=codes.astype('u1').tobytes(), p=probs.astype('u1').tobytes())
 
+        # One lookup for a private float expression. Reverse subtraction
+        # checks the operand order. Hardmax reads other elements.
+        shape = (1, 256)
+        image, result = info('x', 3, shape), info('y', 2, shape)
+        params = dict(xs=np.float32(.0625), xz=np.int8(1), ys=np.float32(.03125), yz=np.uint8(103),
+                      k=np.float32(.5), gain=np.float32(.25))
+        tensors = [numpy_helper.from_array(np.asarray(v), k) for k, v in params.items()]
+        nodes = [node('DequantizeLinear', ['x', 'xs', 'xz'], ['a']),
+                 node('Sub', ['k', 'a'], ['b']), node('Tanh', ['b'], ['c']),
+                 node('Div', ['c', 'gain'], ['d']), node('QuantizeLinear', ['d', 'ys', 'yz'], ['y'])]
+        model = helper.make_model(helper.make_graph(nodes, 'pointwise', [image], [result], tensors))
+        path = d / 'pointwise'
+        compile_sequence(model, None, work / 'npucc', path)
+        assert json.loads((path / 'npu.json').read_text())['graphs'] == 1
+        x = np.arange(-128, 128, dtype='i1')
+        y = np.rint(128 * np.tanh(.5 - (x.astype(float) - 1) / 16)) + 103
+        assert emulate(path, work / 'npucc', dict(x=x.tobytes()))['y'] == y.clip(0, 255).astype('u1').tobytes()
+        model.graph.node[2].op_type = 'Hardmax'
+        with np.testing.assert_raises(ValueError):
+            compile_sequence(model, None, work / 'npucc', d / 'nonlocal')
+
         # The gate DQ occurs before the image DQ. Port order must follow
         # the broadcast, preserving the scales and every intermediate Q.
         shape = (1, 2, 3, 3)
@@ -1219,6 +1409,20 @@ else:
         resized = scaled[:, :, np.arange(5)*3//5, :][:, :, :, np.arange(4)*3//4]
         assert emulate(path, work / 'npucc', dict(x=x.tobytes())) == dict(
             h=h.astype('i1').tobytes(), y=resized.astype('i1').tobytes())
+
+        # The first swap exchanges two batched axes with a 4199-byte
+        # suffix and a split row tile. The second moves two axes together.
+        x = np.random.default_rng(7).integers(-128, 128, (2, 3, 11, 13, 17, 19), dtype='i1')
+        order = [0, 2, 4, 5, 1, 3]
+        y = x.transpose(order)
+        nodes = [node('Transpose', ['x'], ['y'], perm=order)]
+        model = helper.make_model(helper.make_graph(nodes, 'permute', [info('x', 3, x.shape)],
+                                                     [info('y', 3, y.shape)]))
+        path = d / 'permute'
+        compile_sequence(model, None, work / 'npucc', path, fuse=True)
+        assert json.loads((path/'npu.json').read_text())['graphs'] == 2
+        assert emulate(path, work / 'npucc', dict(x=x.tobytes()))['y'] == y.tobytes()
+        run('compile', 'transpose-u8', 1, 0, 3, 1, 42, 42, 'blocks', 2, 4, reject=True)
 
         # A pair of identity filters sees planar values through the input
         # transpose. No host deinterleaving or extra graph is needed.
@@ -1266,6 +1470,46 @@ else:
             assert (json.loads((directory / 'npu.json').read_text())['graphs'] == 1) == (not visible)
             if visible:
                 assert actual['right'] == planes.tobytes()
+
+        # Concat's first slice stays live after the joined tensor's last
+        # read. The final Add reads x again across a queue boundary.
+        shape = [1, 1, 3, 5]
+        params = dict(s=np.float32(1), z=np.int8(0), w=np.ones((1, 1, 1, 1), 'i1'),
+                      twice=np.full((1, 1, 1, 1), 2, 'i1'), pair=np.ones((1, 2, 1, 1), 'i1'),
+                      join=np.ones((1, 4, 1, 1), 'i1'))
+        tensors = [numpy_helper.from_array(np.asarray(v), k) for k, v in params.items()]
+        nodes = [node('Concat', ['x', 'x'], ['xx'], axis=1),
+                 identity('xx', 'a', 'pair'), identity('xx', 'b', 'pair'),
+                 node('Concat', ['a', 'b'], ['ab'], axis=1), identity('ab', 'p', 'pair'),
+                 identity('p', 'q'), identity('p', 'r', 'twice'), identity('a', 't'),
+                 node('Concat', ['q', 'r'], ['qr'], axis=1),
+                 node('Concat', ['qr', 't', 't'], ['k'], axis=1), identity('k', 'out', 'join'),
+                 node('DequantizeLinear', ['out', 's', 'z'], ['left']),
+                 node('DequantizeLinear', ['x', 's', 'z'], ['right']),
+                 node('Add', ['left', 'right'], ['sum']), node('QuantizeLinear', ['sum', 's', 'z'], ['y'])]
+        shared = helper.make_graph(nodes, 'shared', [info('x', 3, shape)], [info('y', 3, shape)], tensors)
+        model = helper.make_model(shared)
+        path = d / 'signed-branches'
+        compile_sequence(model, None, work / 'npucc', path, fuse=True)
+        x = np.arange(-7, 8, dtype='i1')
+        assert json.loads((path / 'npu.json').read_text())['graphs'] == 3
+        assert emulate(path, work / 'npucc', dict(x=x.tobytes()))['y'] == (17*x).tobytes()
+
+        # A public tap can feed a private chain. Padded windows retain
+        # negative maxima when every real sample is negative.
+        nodes = [identity('x', 'tap'), identity('tap', 'a'),
+                 node('MaxPool', ['a'], ['m'], kernel_shape=[2, 2], auto_pad='SAME_UPPER'),
+                 identity('m', 'y')]
+        outputs = [info(name, 3, shape) for name in ('tap', 'y')]
+        model = helper.make_model(helper.make_graph(nodes, 'pool', [info('x', 3, shape)], outputs, tensors))
+        path = d / 'signed-pool'
+        compile_sequence(model, None, work / 'npucc', path, fuse=True)
+        assert json.loads((path / 'npu.json').read_text())['graphs'] == 2
+        codes = x.reshape(3, 5)[::-1]
+        padded = np.pad(codes, ((0, 1), (0, 1)), constant_values=-128)
+        expected = np.lib.stride_tricks.sliding_window_view(padded, (2, 2)).max((2, 3))
+        assert emulate(path, work / 'npucc', dict(x=codes.tobytes())) == dict(
+            tap=codes.tobytes(), y=expected.tobytes())
 
         # Each projection doubles the signal, so the residual is 4x + 2x.
         # The second projection also halves its code scale, leaving the skip unchanged.

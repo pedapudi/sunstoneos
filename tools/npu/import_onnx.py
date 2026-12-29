@@ -29,8 +29,8 @@ FORMATS = {
     ('Concat',): ('the same f16 or qN on every port',),
     ('Pad',): ('qF,qF for equal positions',),
     ('Relu',): ('qF,qF for equal positions', 'f16,qO', 'qI,f16'),
-    ('Add',): ('f16,f16,qY',),
-    ('Sub',): ('f16,f16,qY',),
+    ('Add',): ('f16,f16,qY', 'f16,f16,f16'),
+    ('Sub',): ('f16,f16,qY', 'f16,f16,f16'),
     ('Mul',): ('qA,qB,qY',),
     ('Mul', 'Add'): ('qX,qZ,f16,qM,qY',),
     ('Add', 'Mul'): ('f16,f16,qW,qM,qY',),
@@ -237,6 +237,13 @@ def _canonical_graph(graph):
             node.input[i] = aliases.get(name, name)
         if node.op_type == 'Identity':
             aliases[node.output[0]] = node.input[0]
+        elif (node.op_type == 'Constant' and len(node.attribute) == 1
+              and node.attribute[0].name in ('value_int', 'value_ints')):
+            from onnx import TensorProto, helper
+            attr = node.attribute[0]
+            data = [attr.i] if attr.name == 'value_int' else attr.ints
+            dims = [] if attr.name == 'value_int' else [len(data)]
+            graph.initializer.append(helper.make_tensor(node.output[0], TensorProto.INT64, dims, data))
         elif node.op_type == 'Constant' and len(node.attribute) == 1 and node.attribute[0].name == 'value':
             tensor = graph.initializer.add()
             tensor.CopyFrom(node.attribute[0].t)
@@ -249,11 +256,150 @@ def _canonical_graph(graph):
     graph.node.extend(nodes)
     for value in graph.output:
         value.name = aliases.get(value.name, value.name)
+    for annotation in graph.quantization_annotation:
+        annotation.tensor_name = aliases.get(annotation.tensor_name, annotation.tensor_name)
+        for parameter in annotation.quant_parameter_tensor_names:
+            parameter.value = aliases.get(parameter.value, parameter.value)
     outputs = {v.name for v in graph.output}
     keep = [v for v in graph.value_info if v.name not in removed and v.name not in outputs]
     del graph.value_info[:]
     graph.value_info.extend(keep)
     return graph
+
+
+def _fold_shapes(model, graph):
+    """Evaluate signed index expressions without reading runtime tensors."""
+    from collections import Counter
+    import numpy as np
+    from onnx import TensorProto, defs, helper, numpy_helper, shape_inference
+
+    version = model.opset_import[0].version
+    views = {'Squeeze', 'Unsqueeze', 'Flatten', 'Reshape'}
+    arithmetic = {'Add': np.add, 'Sub': np.subtract, 'Mul': np.multiply}
+    expressions = views | arithmetic.keys() | {'Gather', 'Slice', 'Concat', 'Cast', 'Div'}
+    signed = (TensorProto.INT32, TensorProto.INT64)
+    constants = {t.name: t for t in graph.initializer}
+    integers = {x for x, t in constants.items() if t.data_type in signed}
+    if version < 7 or not any(n.op_type in views | {'Shape', 'Size'}
+                              or (n.op_type in expressions and n.input[0] in integers)
+                              for n in graph.node):
+        return graph
+    if (len(constants) != len(graph.initializer) or constants.keys() & {v.name for v in graph.input}
+            or any(t.data_location or t.external_data or t.HasField('segment') for t in constants.values())):
+        raise ValueError('shape folding requires unique inline, non-overridable constants')
+    types = {v.name: v.type for v in (*graph.input, *graph.value_info, *graph.output)}
+    types.update({x: helper.make_tensor_type_proto(t.data_type, t.dims) for x, t in constants.items()})
+
+    def shape(name):
+        if name in types:
+            t = types[name].tensor_type
+            if t.HasField('shape') and all(d.HasField('dim_value') and d.dim_value >= 0 for d in t.shape.dim):
+                return tuple(d.dim_value for d in t.shape.dim)
+
+    # A broadcast, Gather or repeated Concat can otherwise expand a few
+    # dimensions into a tensor much larger than all supplied shape data.
+    capacity = sum(len(t.tensor_type.shape.dim) for t in types.values()) + len(graph.node)
+    capacity += sum(min(math.prod(constants[x].dims), constants[x].ByteSize()) for x in integers)
+    remaining = capacity
+    uses = Counter(k for n in graph.node for k in n.input)
+    public = {v.name for v in graph.output}
+    for a in graph.quantization_annotation:
+        public.add(a.tensor_name)
+        public.update(p.value for p in a.quant_parameter_tensor_names)
+    # The dense and pointwise convolution lowerings consume Flatten directly.
+    classifiers = {n.input[0] for n in graph.node if n.op_type in ('Gemm', 'MatMul')}
+    projections = {n.output[0] for n in graph.node if n.op_type == 'QLinearConv'}
+    names = set(types) | {x for n in graph.node for x in n.output}
+    nodes, folded = [], set()
+    changed = False
+    for node in graph.node:
+        op, y = node.op_type, node.output[0]
+        args = [x for x in node.input if x]
+        x = args[0] if args else None
+        known = all(k in constants and constants[k].data_type in signed for k in args)
+        expression = op in expressions and known and y not in public
+        metadata = op in ('Shape', 'Size') and y not in public
+        if op in views or (expression and op == 'Slice'):
+            if shape(x) is None or any(k not in constants or len(constants[k].dims) != 1 for k in args[1:]):
+                raise ValueError(f'{op} requires static input dimensions and constant vectors')
+            if op == 'Squeeze':
+                axes = (numpy_helper.to_array(constants[args[1]]) if len(args) == 2 else
+                        next((a.ints for a in node.attribute if a.name == 'axes'), ()))
+                rank = len(shape(x))
+                if any(not -rank <= i < rank for i in axes) or len({i % rank for i in axes}) != len(axes):
+                    raise ValueError('expected distinct Squeeze axes within the input rank')
+        # Folded arguments can resolve this shape before the next Shape node.
+        if (expression or op in views or shape(y) is None) and all(k in types for k in args):
+            types.update(shape_inference.infer_node_outputs(
+                defs.get_schema(op, version), node, {k: types[k] for k in args}, constants))
+        dims = shape(y)
+        if op in views and (dims is None or math.prod(dims) != math.prod(shape(x))):
+            raise ValueError(f'{op} must preserve the element count')
+        if metadata:
+            source = shape(x)
+            if source is None:
+                raise ValueError(f'{op} requires static input dimensions')
+            attrs = {a.name: a.i for a in node.attribute}
+            data = math.prod(source) if op == 'Size' else source[attrs.get('start'):attrs.get('end')]
+            if op == 'Size' and data > np.iinfo(np.int64).max:
+                raise ValueError('Size exceeds signed int64')
+            result = np.asarray(data, dtype=np.int64)
+        elif expression and dims is not None and types[y].tensor_type.elem_type in signed:
+            if math.prod(dims) > capacity:
+                raise ValueError('index expression exceeds the supplied shape data')
+            feeds = {k: numpy_helper.to_array(constants[k]) for k in args}
+            dtype = helper.tensor_dtype_to_np_dtype(types[y].tensor_type.elem_type)
+            try:
+                # NumPy integer arithmetic and narrowing casts silently wrap.
+                if op in arithmetic or op == 'Cast':
+                    a = feeds[x].astype(object)
+                    wide = a if op == 'Cast' else arithmetic[op](a, feeds[args[1]].astype(object))
+                    bounds = np.iinfo(dtype)
+                    if np.any(wide < bounds.min) or np.any(wide > bounds.max):
+                        raise OverflowError()
+                    result = np.asarray(wide, dtype=dtype)
+                else:
+                    from onnx.reference import ReferenceEvaluator
+                    expr = helper.make_graph([node], op, [], [])
+                    with np.errstate(all='raise'):
+                        result, = ReferenceEvaluator(expr, opsets={'': version}).run([y], feeds)
+            except (IndexError, OverflowError, FloatingPointError, TypeError, RuntimeError) as exc:
+                raise ValueError(f'invalid {op} index expression') from exc
+            if result.shape != dims or result.dtype != dtype:
+                raise ValueError(f'unexpected {op} index shape or type')
+        else:
+            if (op in views and op != 'Reshape' and dims and min(dims) > 0
+                    and not (op == 'Flatten' and (y in classifiers or x in projections))):
+                name = y + '_shape'
+                while name in names:
+                    name += '_'
+                names.add(name)
+                constants[name] = numpy_helper.from_array(np.asarray(dims, dtype=np.int64), name)
+                node = helper.make_node('Reshape', [x, name], [y], name=node.name)
+                changed = True
+            nodes.append(node)
+            continue
+        for k in args:
+            uses[k] -= 1
+            if k in folded and not uses[k]:
+                remaining += math.prod(constants.pop(k).dims)
+        remaining -= result.size
+        if remaining < 0:
+            raise ValueError('live index tensors exceed the supplied shape data')
+        constants[y] = numpy_helper.from_array(np.asarray(result), y)
+        types[y] = helper.make_tensor_type_proto(constants[y].data_type, constants[y].dims)
+        folded.add(y)
+
+    if not folded and not changed:
+        return graph
+    needed = public | {k for n in nodes for k in n.input}
+    rewritten = helper.make_model(graph, ir_version=model.ir_version, opset_imports=model.opset_import)
+    result = rewritten.graph
+    del result.node[:], result.initializer[:], result.value_info[:]
+    result.node.extend(nodes)
+    result.initializer.extend(t for k, t in constants.items() if k in needed)
+    result.value_info.extend(v for v in graph.value_info if v.name not in folded)
+    return shape_inference.infer_shapes(rewritten, check_type=True, strict_mode=True).graph
 
 
 def checked_graph(model, infer=False):
@@ -271,7 +417,7 @@ def checked_graph(model, infer=False):
     onnx.checker.check_model(model, full_check=not infer)
     if infer:
         graph = onnx.shape_inference.infer_shapes(model, check_type=True, strict_mode=True).graph
-    return _canonical_graph(graph)
+    return _fold_shapes(model, _canonical_graph(graph))
 
 
 def softmax_width(shape, axis, version):
@@ -288,7 +434,7 @@ def softmax_width(shape, axis, version):
 
 def quantized_binary(graph, shapes, dtype):
     from onnx import TensorProto
-    from conv_onnx import scalar_affine
+    from conv_onnx import q31_rounding, scalar_affine
 
     a, b, binary, out = graph.node
     # The Add descriptor centers its two ports differently.
@@ -308,6 +454,8 @@ def quantized_binary(graph, shapes, dtype):
         raise ValueError('expected compatible byte images, private dequantizations, Add or Mul and quantization')
     _, c, h, w = shapes[0]
     kind = binary.op_type.lower() + ('-i8' if dtype == TensorProto.INT8 else '-u8')
+    if q31_rounding(binary, dtype):
+        kind += '-q31'
     args = ['compile', kind, str(w), str(h), str(c)]
     for node in (a, b, out):
         s, z = scalar_affine(*(params[name] for name in node.input[1:]), dtype=dtype)
@@ -317,13 +465,16 @@ def quantized_binary(graph, shapes, dtype):
     return args, b''
 
 
+CONCAT_INPUTS = 8  # One native command, NPU_CONCAT_INPUTS in npucc.h.
+
+
 def concat_args(graph, version, formats, affine=(1, 0)):
     from onnx import TensorProto
 
     node = graph.node[0]
-    if (graph.initializer or not 1 <= len(graph.input) <= 8 or len(graph.output) != 1
+    if (graph.initializer or not 1 <= len(graph.input) <= CONCAT_INPUTS or len(graph.output) != 1
             or list(node.input) != [v.name for v in graph.input] or node.output[0] != graph.output[0].name):
-        raise ValueError('expected one to eight runtime Concat inputs in graph order and one output')
+        raise ValueError('expected one to eight Concat inputs in order and one output, use --sequence for wider joins')
     ports = [v.type.tensor_type for v in (*graph.input, *graph.output)]
     dtype = ports[0].elem_type
     if any(v.elem_type != dtype for v in ports):
@@ -355,7 +506,7 @@ def concat_args(graph, version, formats, affine=(1, 0)):
             *(str(d) for shape in shapes[:-1] for d in shape)], None
 
 
-def compile_args(model, formats, affine=None, calibration=None, weight_scales=None, *, positions=None):
+def compile_args(model, formats, affine=None, calibration=None, weight_scales=None, *, positions=None, packed=False):
     import onnx
 
     graph = checked_graph(model)
@@ -410,12 +561,12 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
             raise ValueError('MatMul requires a normal binary32 multiplier no greater than one')
     elif binary or arithmetic:
         parts = (formats or '').split(',')
-        expected = FORMATS[ops][0].split(',')
+        expected = (formats if formats in FORMATS[ops] else FORMATS[ops][0]).split(',')
         fixed = [q for q, fmt in zip(parts, expected) if fmt != 'f16']
         if (len(parts) != len(expected) or graph.initializer or len(graph.input) != len(ops) + 1
                 or any(q != 'f16' for q, fmt in zip(parts, expected) if fmt == 'f16')
                 or any(not q.startswith('q') or not -2**31 <= int(q[1:]) < 2**31 for q in fixed)):
-            raise ValueError(f"{'-'.join(ops)} requires --formats {FORMATS[ops][0]}")
+            raise ValueError(f"{'-'.join(ops)} requires --formats {' or '.join(FORMATS[ops])}")
     elif average and calibration is not None:
         if formats is not None or affine is not None or weight_scales is not None:
             raise ValueError('calibrated AveragePool takes only image samples')
@@ -494,7 +645,7 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
         return quantized_binary(graph, shapes, element)
     if conv:
         from conv_onnx import convolution
-        return convolution(graph, shapes, affine, shape, chain=chain, calibration=calibration)
+        return convolution(graph, shapes, affine, shape, chain=chain, calibration=calibration, packed=packed)
     if len(graph.output) != 1 or list(graph.node[-1].output) != [graph.output[0].name]:
         raise ValueError('final result must match the graph output')
     if ops == RELATIVE:
@@ -519,7 +670,7 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
         args = ['compile', first.op_type.lower(), *map(str, left)]
         if left != right:
             args.extend(['x', *map(str, right)])
-        return args + fixed, None
+        return args + (parts if ops == ('Mul',) else parts[-1:]), None
     if pool:
         if len(inputs) != 1 or list(first.input) != inputs or graph.initializer:
             raise ValueError('pooling requires one runtime image')
@@ -628,7 +779,7 @@ def main():
                         help='Dense float32 scales [N] in a .npy file (default per-channel max/127).')
     parser.add_argument('--sequence', type=Path, metavar='DIR',
                         help='Emit a resident pack, queue edges and NPU declaration. List formats of '
-                             'inputs followed by every node output after Identity and Constant removal, '
+                             'inputs followed by every remaining node output after constant folding, '
                              'use --calibrate with .npy samples or .npz arrays by input name, or omit flags for a quantized model. '
                              'Quote f16>qN or qN>f16 in --formats to convert a value for all consumers.')
     parser.add_argument('--fuse', action='store_true',

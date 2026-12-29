@@ -1,37 +1,57 @@
 #!/usr/bin/env python3
-"""Translate a static UINT8 or INT8 TFLite image graph to ONNX.
+"""Compile a UINT8 or INT8 TFLite graph to an A733 pack or export ONNX.
 
 Requires NumPy, ONNX and the optional tflite schema package (tested with
-tflite 2.18.0 and flatbuffers 26.12.11). Feed the original codes
-transposed to NCHW or use --keep-rgb for interleaved input. Target requantization can differ from TFLite's
-fixed-point rounding. Use --cpu-detection to split a supported detector
-into a byte-output graph and a CPU decoder configuration.
+tflite 2.18.0 and flatbuffers 26.12.11). A variable batch is fixed at
+one. Feed vectors and sequences in their original order. Transpose images
+to NCHW or use --keep-rgb for interleaved input. Target requantization
+can differ from TFLite's fixed-point rounding. Use --cpu-detection to
+split a supported detector into a byte-output graph and a CPU decoder
+configuration.
 """
 import argparse
 import math
 from pathlib import Path
 import struct
+import subprocess
 
 import numpy as np
 import onnx
 from onnx import helper, numpy_helper
 import tflite as tf
 
+from quantize import q31
+
 
 OP = tf.BuiltinOperator
 BYTES = {tf.TensorType.INT8: np.int8, tf.TensorType.UINT8: np.uint8}
+BINARY = (OP.ADD, OP.MUL, OP.SUB)
+RELU_LIMITS = {OP.RELU: (0, None), OP.RELU6: (0, 6), OP.RELU_N1_TO_1: (-1, 1), OP.RELU_0_TO_1: (0, 1)}
+ACT = tf.ActivationFunctionType
+FUSED = {ACT.RELU: OP.RELU, ACT.RELU6: OP.RELU6, ACT.RELU_N1_TO_1: OP.RELU_N1_TO_1}
+UNARY = {
+    **dict.fromkeys(RELU_LIMITS),
+    OP.ABS: tf.AbsOptions, OP.RSQRT: None, OP.EXP: tf.ExpOptions, OP.ELU: None,
+    OP.LOGISTIC: None, OP.TANH: None, OP.GELU: tf.GeluOptions,
+    OP.HARD_SWISH: tf.HardSwishOptions, OP.LEAKY_RELU: tf.LeakyReluOptions,
+}
+IMAGE = (OP.CONV_2D, OP.DEPTHWISE_CONV_2D, OP.AVERAGE_POOL_2D, OP.MAX_POOL_2D)
 OPTIONS = {
+    OP.CAST: (tf.CastOptions, 1),
+    OP.SUB: (tf.SubOptions, 2),
+    OP.SCATTER_ND: (tf.ScatterNdOptions, 3),
     OP.ADD: (tf.AddOptions, 2),
     OP.MUL: (tf.MulOptions, 2),
-    OP.HARD_SWISH: (tf.HardSwishOptions, 1),
-    OP.LEAKY_RELU: (tf.LeakyReluOptions, 1),
+    **{k: (cls, 1) for k, cls in UNARY.items()},
+    OP.PRELU: (None, 2),
+    OP.RESIZE_BILINEAR: (tf.ResizeBilinearOptions, 2),
     OP.RESIZE_NEAREST_NEIGHBOR: (tf.ResizeNearestNeighborOptions, 2),
+    OP.FULLY_CONNECTED: (tf.FullyConnectedOptions, 3),
     OP.CONV_2D: (tf.Conv2DOptions, 3),
     OP.DEPTHWISE_CONV_2D: (tf.DepthwiseConv2DOptions, 3),
     OP.AVERAGE_POOL_2D: (tf.Pool2DOptions, 1),
     OP.MAX_POOL_2D: (tf.Pool2DOptions, 1),
     OP.CONCATENATION: (tf.ConcatenationOptions, None),
-    OP.LOGISTIC: (None, 1),
     OP.PAD: (tf.PadOptions, 2),
     OP.QUANTIZE: (tf.QuantizeOptions, 1),
     OP.RESHAPE: (tf.ReshapeOptions, 2),
@@ -71,19 +91,25 @@ def read_model(data):
         raise ValueError('expected a single TFLite v3 subgraph')
     g = model.Subgraphs(0)
     if not g.InputsLength() or not g.OutputsLength() or not g.OperatorsLength():
-        raise ValueError('expected image inputs and outputs')
+        raise ValueError('expected inputs and outputs')
     return model
 
 
-def dense(model, i, dtype, *, scalar=False):
+def dense(model, i, dtype, *, scalar=False, batch_one=False):
     g = model.Subgraphs(0)
     if not 0 <= i < g.TensorsLength():
         raise ValueError('invalid tensor index')
     t = g.Tensors(i)
+    # Specialize a variable batch to one only on runtime tensors.
+    # Constants and all other axes must have fixed dimensions.
+    dims = shape(t)
+    if t.ShapeSignatureLength():
+        signature = tuple(t.ShapeSignatureAsNumpy())
+        if signature != dims and not (batch_one and dims[:1] == (1,) and signature == (-1, *dims[1:])):
+            raise ValueError(f'expected fixed tensor dimensions at {i}')
     if (t.Type() != dtype or t.IsVariable() or t.Sparsity() or not scalar and not t.ShapeLength()
-            or any(d <= 0 for d in shape(t)) or t.Buffer() >= model.BuffersLength()
-            or model.Buffers(t.Buffer()).Offset() or model.Buffers(t.Buffer()).Size()
-            or (t.ShapeSignatureLength() and tuple(t.ShapeSignatureAsNumpy()) != shape(t))):
+            or any(d <= 0 for d in dims) or t.Buffer() >= model.BuffersLength()
+            or model.Buffers(t.Buffer()).Offset() or model.Buffers(t.Buffer()).Size()):
         raise ValueError(f'expected a static dense tensor of the required type at {i}')
     return t
 
@@ -199,7 +225,201 @@ static const struct npu_detector npu_detection_model = {{
     return [boxes, scores], header
 
 
-def convert(data, *, keep_rgb=False, output_tensors=None):
+def scatter_span(indices, before, after):
+    """Prove that every update goes to the same translated tensor interval."""
+    depth = indices.shape[-1]
+    axes = [i for i, (a, b) in enumerate(zip(before, after)) if a != b]
+    if (len(before) != 4 or len(after) != 4 or not 1 <= depth <= 4
+            or indices.shape[:-1] + after[depth:] != before or len(axes) != 1):
+        raise ValueError('expected a scatter into one larger tensor axis')
+    axis, = axes
+    start = int(indices.flat[axis])
+    end = after[axis] - start - before[axis]
+    if min(start, end) < 0:
+        raise ValueError('scatter span exceeds the output')
+    for i, n in enumerate(before[:depth]):
+        grid = np.arange(n).reshape((1,) * i + (n,) + (1,) * (depth-i-1))
+        if (indices[..., i] != grid + (start if i == axis else 0)).any():
+            raise ValueError('expected contiguous scatter indices in update order')
+    return axis, start, end
+
+
+def rounded_shift(v, bits):
+    """Round ties away from zero when dividing by a power of two."""
+    return (v + (1 << (bits-1)) - (v < 0)) >> bits if bits else v
+
+
+def fixed_mul(v, scale, *, fractional_bits=0):
+    """TFLite reference integer multiply. Round the high product before the right shift."""
+    v = np.asarray(v, dtype='i8')
+    q, shift = q31(scale)
+    shift -= fractional_bits
+    if shift < -31:
+        raise ValueError('fixed-point right shift exceeds signed accumulator width')
+    if (np.abs(v) > 0x7fffffff >> max(shift, 0)).any():
+        raise ValueError('fixed-point multiplier would overflow a signed accumulator')
+    high = ((v << max(shift, 0)) * q + (1 << 30)) >> 31
+    return rounded_shift(high, max(-shift, 0))
+
+
+def hard_swish(v, xs, ys):
+    """TFLite byte HardSwish uses a Q15 gate and seven extra input bits."""
+
+    def multiplier(unit):
+        q, shift = q31(np.float32(xs / 128) / np.float32(unit))
+        return min((q + 32768) >> 16, 32767), shift
+
+    gain, shift = multiplier(ys)
+    slope, exponent = multiplier(3 / 32768)
+    if shift > 0:
+        raise ValueError('expected a nonpositive HardSwish output exponent')
+    v = v << 7
+    scaled = (v * gain + 16384) >> 15
+
+    # Scale to [-1, 1] with saturation. Keep the final left shift
+    # after the rounded high product so the slope can reach both limits.
+    gate = np.clip(v << max(exponent - 1, 0), -32768, 32767)
+    gate = (gate * slope + 16384) >> 15
+    gate = np.clip(gate * 2, -32768, 32767) if exponent > 0 else rounded_shift(gate, -exponent)
+    gate = (gate + 32768) >> 1
+
+    # Truncate the gated product toward zero before the output shift.
+    product = np.sign(scaled) * ((np.abs(scaled) * gate) >> 15)
+    return rounded_shift(product, -shift)
+
+
+def rsqrt(v, xs, ys):
+    """TFLite 2.14 RsqrtEvalQuantized on nonnegative INT8 inputs."""
+    if (v < 0).any():
+        raise ValueError('Rsqrt requires a nonnegative input domain')
+
+    # GetInvSqrtQuantizedMultiplierExp normalizes each positive integer
+    # by powers of four, then performs five Newton steps with 28 fraction bits.
+    def high(a, b):
+        return (a * b + (1 << 30)) >> 31
+
+    n = np.maximum(v, 1)
+    pairs = (29 - np.frexp(n)[1]) // 2
+    quarter = n << (2 * pairs - 2)
+    x = np.full_like(n, 1 << 28)
+    for _ in range(5):
+        cube = np.minimum(high(high(x, x), x) << 6, 0x7fffffff)
+        x = (high(3 << 27, x) - high(quarter, cube)) << 3
+    # Fold the normalization exponent into the shift to Q20.
+    shift = 31 - 20 + (11 - pairs)
+    q20 = (high(x, q31(math.sqrt(.5))[0]) + (1 << (shift - 1))) >> shift
+    q20[n == 1] = 1 << 20
+    gain = np.float64(1) / (np.sqrt(np.float32(xs)) * np.float32(ys))
+    return fixed_mul(q20, gain, fractional_bits=20)
+
+
+def libm(name, values):
+    # TFLite fills byte tables with the scalar binary32 functions.
+    # NumPy SIMD approximations can move a result across a rounding tie.
+    import ctypes
+    fn = getattr(ctypes.CDLL(None), name)
+    fn.argtypes, fn.restype = [ctypes.c_float], ctypes.c_float
+    return np.fromiter(map(fn, values), 'f4', count=len(values))
+
+
+def round_codes(v):
+    # Widen after scaling so the addition cannot create a halfway case.
+    q = np.copysign(np.floor(np.abs(v).astype('f8') + .5), v)
+    if not (np.abs(q) < 2**31).all():
+        raise ValueError('activation exceeds signed quantization range')
+    return q.astype('i8')
+
+
+def relu_limits(kind, y):
+    # QuantizedReluX and CalculateActivationRangeQuantized round the
+    # endpoints in output units before adding the zero point.
+    scale, zero = affine(y)
+    low = np.iinfo(BYTES[y.Type()]).min
+    a, b = RELU_LIMITS[kind]
+
+    def code(value):
+        with np.errstate(over='ignore'):
+            return int(round_codes(np.float32(value / scale))) + zero
+
+    return max(low, code(a)), low + 255 if b is None else min(low + 255, code(b))
+
+
+def unary_codes(kind, x, y, opts):
+    (xs, xz), (ys, yz) = affine(x), affine(y)
+    dtype = BYTES[x.Type()]
+    low = np.iinfo(dtype).min
+    v = np.arange(256, dtype='u1').view(dtype).astype('i8') - xz
+    if kind in (OP.ABS, OP.RSQRT, OP.EXP, OP.ELU) and dtype != np.int8:
+        raise ValueError('expected signed byte input for this unary operation')
+    if kind == OP.HARD_SWISH:
+        v = hard_swish(v, xs, ys)
+    elif kind == OP.RSQRT:
+        q = rsqrt(v, xs, ys)
+        v = np.where(v == 0, 127 - yz, q)
+    elif kind in RELU_LIMITS or kind in (OP.ABS, OP.LEAKY_RELU):
+        # QuantizedReluX rounds the rescaled input and the real bounds
+        # separately, with all ratios computed in binary32.
+        if kind == OP.ABS:
+            v = np.abs(v)
+        if kind == OP.LEAKY_RELU:
+            neg = v < 0
+            v[neg] = fixed_mul(v[neg], np.float32(xs * opts.Alpha()) / np.float32(ys))
+            v[~neg] = fixed_mul(v[~neg], np.float32(xs / ys))
+        else:
+            v = fixed_mul(v, np.float32(xs / ys))
+        if kind in RELU_LIMITS:
+            return np.clip(v + yz, *relu_limits(kind, y)).astype(dtype)
+    else:
+        # LUTPopulateInt8 multiplies by a rounded reciprocal before
+        # rounding ties away from zero, then adds the output zero point.
+        v = v.astype('f4') * np.float32(xs)
+        if kind == OP.TANH:
+            if (ys, yz) != (1/128, low + 128):
+                raise ValueError('expected Tanh output in units of 1/128 about the midpoint')
+            v = libm('tanhf', v)
+        elif kind == OP.LOGISTIC:
+            if (ys, yz) != (1/256, low):
+                raise ValueError('expected Logistic output in units of 1/256 from zero')
+            v = 1 / (1 + libm('expf', -v))
+        elif kind == OP.ELU:
+            v[v < 0] = libm('expm1f', v[v < 0])
+        elif kind == OP.EXP:
+            v = libm('expf', v)
+        elif opts.Approximate():
+            u = np.float32(math.sqrt(2/math.pi)) * (v + np.float32(.044715) * v * v * v)
+            v = .5 * v * (1 + libm('tanhf', u))
+        else:
+            v = .5 * v * libm('erfcf', v * np.float32(-math.sqrt(.5)))
+        v = round_codes(v * np.float32(1 / ys))
+    return np.clip(v + yz, low, low+255).astype(dtype)
+
+
+def binary_codes(kind, x, left, k, right, y, limits):
+    """Use the same integer arithmetic for constants and runtime byte tables."""
+    (xs, xz), (ks, kz), (ys, yz) = map(affine, (x, k, y))
+    dtype = BYTES[x.Type()]
+    a, b = np.asarray(left, 'i8') - xz, np.asarray(right, 'i8') - kz
+    if kind == OP.PRELU:
+        # Alpha is a quantized operand, so its centered code participates
+        # in the integer product before the negative branch is rescaled.
+        neg = a < 0
+        v = np.empty_like(a)
+        v[~neg] = fixed_mul(a[~neg], np.float32(xs / ys))
+        v[neg] = fixed_mul(a[neg] * b, np.float32(xs * ks) / np.float32(ys))
+    elif kind == OP.MUL:
+        # TFLite 2.14 forms the product and ratio in binary32.
+        v = fixed_mul(a*b, np.float32(xs) * np.float32(ks) / np.float32(ys))
+    else:
+        # ADD and SUB align both inputs with twenty fractional bits
+        # before summing, using a common scale to keep the sum in range.
+        unit = 2 * max(xs, ks)
+        a = fixed_mul(a << 20, xs/unit)
+        b = fixed_mul(b << 20, ks/unit)
+        v = fixed_mul(a+b if kind == OP.ADD else a-b, unit/((1 << 20)*ys))
+    return np.clip(v + yz, *limits).astype(dtype)
+
+
+def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, int8_rounding=False):
     model = read_model(data)
     g = model.Subgraphs(0)
     outputs = list(g.OutputsAsNumpy() if output_tensors is None else output_tensors)
@@ -211,17 +431,26 @@ def convert(data, *, keep_rgb=False, output_tensors=None):
     # from the requested tensors, retaining every producer at a branch.
     operations = range(g.OperatorsLength())
     inputs = list(g.InputsAsNumpy())
-    if output_tensors is not None:
+    if input_tensors is not None or output_tensors is not None:
+        # Explicit inputs replace the entire interface. Stop traversal there
+        # so callers can supply the original byte codes after preprocessing.
+        if input_tensors is not None:
+            inputs = list(input_tensors)
+        boundary = set(inputs)
         needed, selected = set(outputs), []
         for i in reversed(operations):
             op = g.Operators(i)
-            if any(op.Outputs(j) in needed for j in range(op.OutputsLength())):
+            if any(op.Outputs(j) in needed and op.Outputs(j) not in boundary
+                   for j in range(op.OutputsLength())):
                 selected.append(i)
                 needed.update(op.Inputs(j) for j in range(op.InputsLength()))
         operations = reversed(selected)
-        inputs = [i for i in inputs if i in needed]
+        if input_tensors is None:
+            inputs = [i for i in inputs if i in needed]
+        elif not boundary <= needed or (set(g.InputsAsNumpy()) & needed) - boundary:
+            raise ValueError('supply exactly the inputs needed by the requested outputs')
     if not inputs or set(outputs).intersection(inputs):
-        raise ValueError('expected outputs computed from image inputs')
+        raise ValueError('expected outputs computed from inputs')
     nodes, tensors, values = [], [], []
 
     def tensor(i, dtype):
@@ -233,6 +462,11 @@ def convert(data, *, keep_rgb=False, output_tensors=None):
             raise ValueError('expected an inline constant')
         dtype = '<i4' if t.Type() == tf.TensorType.INT32 else BYTES[t.Type()]
         return buf.DataAsNumpy().view(dtype).reshape(shape(t))
+
+    folded = {}
+
+    def codes(i, t):
+        return folded[i] if i in folded else constant(t)
 
     def store(name, arr):
         tensors.append(numpy_helper.from_array(np.asarray(arr), name))
@@ -248,16 +482,60 @@ def convert(data, *, keep_rgb=False, output_tensors=None):
                       helper.make_node('QuantizeLinear', [real, *yq], [dst])])
         return dst
 
-    def runtime_value(i, name, *, rgb=False):
+    def table_nodes(src, dst, table):
+        # Negative INT8 indices wrap to the same raw bytes at the end.
+        indices = dst + '_indices'
+        return [helper.make_node('Cast', [src], [indices], to=onnx.TensorProto.INT32),
+                helper.make_node('Gather', [store(dst + '_table', table), indices], [dst])]
+
+    def constant_binary(kind, source, k, codes, reverse, index, limits):
+        # A scalar map applies to every raw input code. Its arithmetic
+        # and rounding must be independent of the preceding producer.
+        x, src, _ = runtime[source]
+        y, dst, _ = runtime[index]
+        domain = np.arange(256, dtype='u1').view(BYTES[x.Type()])
+
+        def table(v):
+            if reverse:
+                return binary_codes(kind, k, v, x, domain, y, limits)
+            return binary_codes(kind, x, domain, k, v, y, limits)
+
+        if (codes == codes.flat[0]).all():
+            lookup(index, source, table(codes.flat[0]))
+            return
+        if len(shape(y)) != 4 or shape(y)[0] != 1:
+            raise ValueError('expected channel constants on a single image')
+        planes = np.moveaxis(codes.reshape((1,)*(4-codes.ndim) + codes.shape), layout.index(1), 0)
+        vals = planes[:, 0, 0, 0]
+        if (vals[:, None, None, None] != planes).any():
+            raise ValueError('expected a scalar or one constant per channel')
+        annotated.update((source, index))
+        ends = [0, *(np.flatnonzero(vals[1:] != vals[:-1]) + 1), len(vals)]
+        parts = []
+        for a, b in zip(ends, ends[1:]):
+            part = f'{dst}_part{a}'
+            bounds = [store(part + name, np.array([value], 'i8'))
+                      for name, value in (('_start', a), ('_end', b), ('_axis', 1))]
+            nodes.append(helper.make_node('Slice', [src, *bounds], [part + '_slice']))
+            nodes.extend(table_nodes(part + '_slice', part, table(vals[a])))
+            parts.append(part)
+        nodes.append(helper.make_node('Concat', parts, [dst], axis=1))
+
+    def byte_tensor(i, *, scalar=False, batch_one=False):
         if not 0 <= i < g.TensorsLength() or g.Tensors(i).Type() not in BYTES:
             raise ValueError(f'expected an INT8 or UINT8 tensor at {i}')
-        t = tensor(i, g.Tensors(i).Type())
+        return dense(model, i, g.Tensors(i).Type(), scalar=scalar, batch_one=batch_one)
+
+    def runtime_value(i, name, *, rgb=False):
+        t = byte_tensor(i, batch_one=True)
         dims = shape(t)
         if model.Buffers(t.Buffer()).DataLength():
             raise ValueError('expected a runtime tensor')
+        if i in inputs and not rgb and len(dims) in (2, 3) and dims[0] == 1:
+            rows.add(i)
         if i not in rows:
             if len(dims) != 4 or dims[0] != 1:
-                raise ValueError('expected a single runtime image')
+                raise ValueError('expected a batch of one vector, sequence or image')
             if not rgb:
                 dims = (1, dims[3], dims[1], dims[2])
         onnx_type = onnx.TensorProto.INT8 if t.Type() == tf.TensorType.INT8 else onnx.TensorProto.UINT8
@@ -266,12 +544,31 @@ def convert(data, *, keep_rgb=False, output_tensors=None):
 
     # Every runtime tensor has its own affine, including skip connections.
     runtime = {}
-    rows = set()  # Reshape and Transpose results keep TFLite order, even at rank four.
+    raw, casts, tables, annotated = set(), {}, {}, set()
+
+    def lookup(index, source, table):
+        # Compose in raw byte order. Each incoming table already includes
+        # that operation's quantization, including rounding and saturation.
+        if source in tables:
+            _, source, prior = tables[source]
+            table = table[prior.view('u1')]
+        tables[index] = len(nodes), source, table
+
+    def publish():
+        runtime[index] = y, output, yq
+        if dst != output:
+            # A private pre-clamp value has an ONNX name but no TFLite
+            # index. Make its table composable with subsequent unary ops.
+            runtime[dst] = y, dst, yq
+            domain = np.arange(256, dtype='u1').view(code_type)
+            lookup(index, dst, np.clip(domain, *limits).astype(code_type))
+
+    rows = set()  # Tensors in TFLite order, even at rank four.
     for i, index in enumerate(inputs):
         name = f'x{i}' if i else 'x'
         t = runtime_value(index, name, rgb=keep_rgb)
         if index in runtime:
-            raise ValueError('expected distinct NHWC inputs')
+            raise ValueError('expected distinct inputs')
         if keep_rgb:
             if shape(t)[3] != 3:
                 raise ValueError('expected an RGB input')
@@ -279,76 +576,130 @@ def convert(data, *, keep_rgb=False, output_tensors=None):
             # compiler folds this transpose into the first convolution.
             nodes.append(helper.make_node('Transpose', [name], [name + '_planes'], perm=[0, 3, 1, 2]))
             name += '_planes'
-        runtime[index] = t, name, pair(name, affine(t), t.Type())
+        q = t.Quantization()
+        if t.Type() == tf.TensorType.UINT8 and not (q and (q.DetailsType() or q.ScaleLength() or q.ZeroPointLength())):
+            raw.add(index)
+        runtime[index] = t, name, pair(name, (1, 0) if index in raw else affine(t), t.Type())
     for i in operations:
         op = g.Operators(i)
         if op.OpcodeIndex() >= model.OperatorCodesLength():
             raise ValueError('invalid opcode index')
         code = model.OperatorCodes(op.OpcodeIndex())
         kind = code.BuiltinCode()
-        if not op.InputsLength() or op.Inputs(0) not in runtime:
-            raise ValueError(f'expected a computed image at operator {i}')
-        x, src, xq = runtime[op.Inputs(0)]
+        if kind not in OPTIONS:
+            raise ValueError(f'unsupported builtin or version at operator {i}')
+        cls, count = OPTIONS[kind]
+        if not op.InputsLength() or (count is not None and op.InputsLength() != count):
+            raise ValueError(f'invalid input count at operator {i}')
+        binary = kind in BINARY or kind == OP.PRELU
+        # Only data operands participate in layout and affine checks.
+        if binary or kind == OP.CONCATENATION:
+            args = list(op.InputsAsNumpy())
+        else:
+            args = [op.Inputs(1 if kind == OP.SCATTER_ND else 0)]
+        if raw.intersection(args) and kind != OP.CAST:
+            raise ValueError('expected CAST of unquantized input bytes')
+        cast = kind == OP.QUANTIZE and args[0] in casts
+        if cast:
+            args = [casts[args[0]]]
+        sources = [j for j in args if j in runtime]
+        if kind == OP.PRELU and sources != [args[0]]:
+            raise ValueError('expected PReLU with constant slope')
+        if len(sources) != len(args) and not (binary or kind == OP.SCATTER_ND):
+            raise ValueError(f'expected a computed input at operator {i}')
+        if sources:
+            x, src, xq = runtime[sources[0]]
+        else:
+            x = byte_tensor(args[0], scalar=binary)
         signed = x.Type() == tf.TensorType.INT8
         code_type = BYTES[x.Type()]
         lowest = np.iinfo(code_type).min
         version = 1
-        if signed and kind not in (OP.RESHAPE, OP.HARD_SWISH, OP.LEAKY_RELU):
-            version = 3 if kind in (OP.CONV_2D, OP.DEPTHWISE_CONV_2D) else 2
-        versions = (1, version) if kind == OP.QUANTIZE else (version,)
-        if kind not in OPTIONS or code.Version() not in versions:
+        if kind == OP.RESIZE_BILINEAR:
+            version = 3  # Half-pixel centers on byte input.
+        elif kind in (OP.RELU, OP.GELU):
+            version = 2  # Both byte types.
+        elif signed and kind not in (OP.RESHAPE, OP.HARD_SWISH, OP.SCATTER_ND, OP.ELU,
+                                     OP.PRELU, OP.RELU_0_TO_1, OP.RELU_N1_TO_1):
+            version = {OP.CONV_2D: 3, OP.DEPTHWISE_CONV_2D: 3, OP.FULLY_CONNECTED: 4}.get(kind, 2)
+        versions = (1, version) if kind in (OP.QUANTIZE, OP.LEAKY_RELU) else (version,)
+        if code.Version() not in versions:
             raise ValueError(f'unsupported builtin or version at operator {i}')
-        cls, count = OPTIONS[kind]
         tab = op.BuiltinOptions()
         if tab:
             valid_options = cls and op.BuiltinOptionsType() == getattr(tf.BuiltinOptions, cls.__name__)
         else:
-            valid_options = (kind in (OP.RESHAPE, OP.QUANTIZE, OP.LOGISTIC, OP.HARD_SWISH, OP.TRANSPOSE)
-                             and not op.BuiltinOptionsType())
-        binary = kind in (OP.ADD, OP.MUL)
-        sources = op.InputsLength() if kind == OP.CONCATENATION else 1
-        if binary and op.InputsLength() == 2 and op.Inputs(1) in runtime:
-            sources = 2
-        if ((count is not None and op.InputsLength() != count) or not sources
-                or any(op.Inputs(j) not in runtime for j in range(sources)) or op.OutputsLength() != 1
-                or op.Outputs(0) in runtime or op.CustomOptionsLength() or op.LargeCustomOptionsSize()
+            valid_options = (not op.BuiltinOptionsType() and (cls is None or kind in (
+                OP.CAST, OP.RESHAPE, OP.QUANTIZE, OP.ABS, OP.EXP, OP.HARD_SWISH, OP.TRANSPOSE)))
+        if (op.OutputsLength() != 1 or op.Outputs(0) in runtime or op.Outputs(0) in folded or op.Outputs(0) in casts
+                or op.CustomOptionsLength() or op.LargeCustomOptionsSize()
                 or not valid_options
                 or op.MutatingVariableInputsLength() or op.BuiltinOptions2Type()):
             raise ValueError(f'expected static dataflow with standard options at operator {i}')
+        opts = None
         if tab:
             opts = cls()
             opts.Init(tab.Bytes, tab.Pos)
         index = op.Outputs(0)
+        if kind == OP.CAST:
+            t = dense(model, index, tf.TensorType.FLOAT32, batch_one=True)
+            if (sources[0] not in raw or shape(t) != shape(x) or model.Buffers(t.Buffer()).DataLength()
+                    or tab and (opts.InDataType() != x.Type() or opts.OutDataType() != t.Type())):
+                raise ValueError('expected raw UINT8 input cast to float32')
+            casts[index] = sources[0]
+            continue
         dst = names.get(index, f'v{i}')
-        logical = op.Inputs(0) in rows
-        if (any((op.Inputs(j) in rows) != logical for j in range(1, sources))
-                or logical and kind not in (OP.RESHAPE, OP.CONCATENATION, OP.QUANTIZE, OP.LOGISTIC, OP.SOFTMAX,
-                                            OP.STRIDED_SLICE, OP.TRANSPOSE)):
+        logical = bool(sources) and sources[0] in rows
+        if logical and kind in IMAGE:
+            if len(shape(x)) != 4 or shape(x)[0] != 1:
+                raise ValueError('expected a single image after reshape')
+            nodes.append(helper.make_node('Transpose', [src], [dst + '_planes'], perm=[0, 3, 1, 2]))
+            src = dst + '_planes'
+            logical = False
+        elif (any((j in rows) != logical for j in sources)
+                or logical and not binary and kind not in UNARY and kind not in (
+                    OP.RESHAPE, OP.CONCATENATION, OP.QUANTIZE, OP.SOFTMAX, OP.FULLY_CONNECTED,
+                    OP.SCATTER_ND, OP.STRIDED_SLICE, OP.TRANSPOSE)):
             raise ValueError('incompatible image and reshaped tensor layouts')
-        if logical or kind in (OP.RESHAPE, OP.TRANSPOSE):
+        if logical or kind in (OP.RESHAPE, OP.TRANSPOSE, OP.FULLY_CONNECTED, OP.SOFTMAX):
             rows.add(index)
-        y = runtime_value(index, dst)
+        if sources:
+            y = runtime_value(index, dst)
+        else:
+            y = dense(model, index, x.Type(), scalar=binary)
+            if model.Buffers(y.Buffer()).DataLength():
+                raise ValueError('expected an output without inline data')
         before, after = shape(x), shape(y)
         # Map a TFLite axis to the ONNX tensor's storage order.
         layout = range(len(before)) if logical else (0, 2, 3, 1)
-        if kind != OP.QUANTIZE and any(runtime[op.Inputs(j)][0].Type() != y.Type() for j in range(sources)):
+        if kind != OP.QUANTIZE and any(runtime[j][0].Type() != y.Type() for j in sources):
             raise ValueError('only Quantize may change the image code type')
-        unchanged = kind in (OP.PAD, OP.RESHAPE, OP.MAX_POOL_2D, OP.RESIZE_NEAREST_NEIGHBOR,
-                             OP.STRIDED_SLICE, OP.TRANSPOSE)
+        unchanged = kind in (OP.PAD, OP.RESHAPE, OP.MAX_POOL_2D, OP.RESIZE_BILINEAR,
+                             OP.RESIZE_NEAREST_NEIGHBOR, OP.SCATTER_ND, OP.STRIDED_SLICE, OP.TRANSPOSE)
         if unchanged and affine(x) != affine(y):
             raise ValueError('expected a code-preserving image operation')
-        reuse = unchanged or kind == OP.CONCATENATION and affine(x) == affine(y)
-        yq = xq if reuse else pair(dst, affine(y), y.Type())
-        # Output saturation covers a fused clamp when its endpoints reach
-        # both limiting codes. Other clamps need a separate computation.
-        if binary or kind in (OP.CONV_2D, OP.DEPTHWISE_CONV_2D, OP.AVERAGE_POOL_2D, OP.MAX_POOL_2D):
+        if sources:
+            reuse = unchanged or kind == OP.CONCATENATION and affine(x) == affine(y)
+            yq = xq if reuse else pair(dst, affine(y), y.Type())
+        output = dst
+        limits = lowest, lowest + 255
+        if kind in BINARY or kind in IMAGE or kind == OP.FULLY_CONNECTED:
             activation = opts.FusedActivationFunction()
-            scale, zero = affine(y)
-            if (zero == lowest and (activation == tf.ActivationFunctionType.RELU or
-                    activation == tf.ActivationFunctionType.RELU6 and 6 / scale >= 255 - 0.5)):
-                activation = tf.ActivationFunctionType.NONE
+            if activation != ACT.NONE:
+                if activation not in FUSED:
+                    raise ValueError('unsupported fused activation')
+                limits = relu_limits(FUSED[activation], y)
+                # Scalar and channel constants fold the clamp into their
+                # own tables. Byte saturation already handles full ranges.
+                if limits != (lowest, lowest + 255) and not (binary and len(sources) < 2):
+                    dst += '_unclamped'
+        # TFLite flattens NHWC storage and normalizes contiguous rows.
+        flatten = kind in (OP.RESHAPE, OP.FULLY_CONNECTED) and before[1:3] != (1, 1)
+        if not logical and (kind == OP.SOFTMAX or flatten):
+            nodes.append(helper.make_node('Transpose', [src], [dst + '_nhwc'], perm=[0, 2, 3, 1]))
+            src = dst + '_nhwc'
         if kind == OP.CONCATENATION:
-            parts = [runtime[op.Inputs(j)] for j in range(sources)]
+            parts = [runtime[j] for j in sources]
             axis = opts.Axis()
             if (not -len(before) <= axis < len(before)
                     or opts.FusedActivationFunction() != tf.ActivationFunctionType.NONE
@@ -362,7 +713,22 @@ def convert(data, *, keep_rgb=False, output_tensors=None):
         elif kind == OP.QUANTIZE:
             if before != after:
                 raise ValueError('expected equal requantization shapes')
-            requantize(src, xq, dst, yq)
+            if cast:
+                # CAST is exact for all bytes. The reference QUANTIZE rounds
+                # positive halfway values up, unlike ONNX QuantizeLinear.
+                scale, zero = affine(y)
+                vals = np.arange(256, dtype='f4') / np.float32(scale)
+                low = np.iinfo(BYTES[y.Type()]).min
+                q = np.floor(vals.astype('f8') + .5) + zero
+                lookup(index, sources[0], np.clip(q, low, low+255).astype(BYTES[y.Type()]))
+            elif int8_rounding and signed and y.Type() == x.Type():
+                # QUANTIZE computes the scale ratio in binary64 before Q31 conversion.
+                (xs, xz), (ys, yz) = affine(x), affine(y)
+                v = np.arange(256, dtype='u1').view('i1').astype('i8') - xz
+                table = np.clip(fixed_mul(v, xs / ys) + yz, -128, 127).astype('i1')
+                lookup(index, sources[0], table)
+            else:
+                requantize(src, xq, dst, yq)
         elif kind == OP.TRANSPOSE:
             perm = constant(tensor(op.Inputs(1), tf.TensorType.INT32))
             if (perm.shape != (len(before),) or sorted(perm) != list(range(len(before)))
@@ -388,15 +754,33 @@ def convert(data, *, keep_rgb=False, output_tensors=None):
             args = [store(dst + key, a.astype('i8')) for key, a in
                     (('_starts', start), ('_ends', end), ('_axes', axes))]
             nodes.append(helper.make_node('Slice', [src, *args], [dst]))
-        elif kind == OP.RESIZE_NEAREST_NEIGHBOR:
+        elif kind in (OP.RESIZE_NEAREST_NEIGHBOR, OP.RESIZE_BILINEAR):
             size = constant(tensor(op.Inputs(1), tf.TensorType.INT32))
+            linear = kind == OP.RESIZE_BILINEAR
             if (size.shape != (2,) or tuple(size) != after[1:3] or before[::3] != after[::3]
-                    or opts.AlignCorners() or opts.HalfPixelCenters()):
-                raise ValueError('expected asymmetric spatial nearest resize')
+                    or opts.AlignCorners() or opts.HalfPixelCenters() != linear):
+                raise ValueError('expected asymmetric nearest or half-pixel bilinear resize')
             sizes = store(dst + '_size', size.astype('i8'))
-            nodes.append(helper.make_node('Resize', [src, '', '', sizes], [dst], axes=[2, 3],
-                                          mode='nearest', coordinate_transformation_mode='asymmetric',
-                                          nearest_mode='floor'))
+            if linear:
+                if after[1:3] != tuple(2*n for n in before[1:3]):
+                    raise ValueError('expected twofold bilinear upsampling')
+                # Half-pixel weights are exact quarters here. TFLite rounds
+                # raw codes away from zero on ties, while Cast truncates.
+                f, r, sign, bias, v = (dst + k for k in ('_f', '_r', '_sign', '_bias', '_v'))
+                half = store(dst + '_half', np.float32(.5))
+                dtype = onnx.TensorProto.INT8 if signed else onnx.TensorProto.UINT8
+                nodes.extend([helper.make_node('Cast', [src], [f], to=onnx.TensorProto.FLOAT),
+                              helper.make_node('Resize', [f, '', '', sizes], [r], axes=[2, 3],
+                                               mode='linear', coordinate_transformation_mode='half_pixel'),
+                              helper.make_node('Sign', [r], [sign]),
+                              helper.make_node('Mul', [sign, half], [bias]),
+                              helper.make_node('Add', [r, bias], [v]),
+                              helper.make_node('Cast', [v], [dst], to=dtype)])
+                annotated.update((sources[0], index))
+            else:
+                nodes.append(helper.make_node('Resize', [src, '', '', sizes], [dst], axes=[2, 3],
+                                              mode='nearest', coordinate_transformation_mode='asymmetric',
+                                              nearest_mode='floor'))
         elif kind == OP.PAD:
             pads = constant(tensor(op.Inputs(1), tf.TensorType.INT32))
             if (len(before) != 4 or pads.shape != (4, 2) or (pads < 0).any()
@@ -405,24 +789,55 @@ def convert(data, *, keep_rgb=False, output_tensors=None):
             # TFLite pads with real zero, represented by the input zero point.
             widths = pads[[0, 3, 1, 2]].T.flatten().astype('i8')
             nodes.append(helper.make_node('Pad', [src, store(dst + '_pads', widths), xq[1]], [dst]))
+        elif kind == OP.SCATTER_ND:
+            indices, dims = [constant(tensor(op.Inputs(j), tf.TensorType.INT32)) for j in (0, 2)]
+            if dims.shape != (len(after),) or tuple(dims) != after:
+                raise ValueError('expected a constant scatter output shape')
+            axis, start, end = scatter_span(indices, before, after)
+            # ScatterND initializes untouched bytes to raw zero, even
+            # when the zero point for the tensor is nonzero.
+            if not sources:
+                pads = [(0, 0)] * 4
+                pads[axis] = (start, end)
+                folded[index] = np.pad(codes(args[0], x), pads)
+                continue
+            if layout[axis] != 1:
+                raise ValueError('expected a scatter into consecutive image channels')
+            widths = np.array([0, start, 0, 0, 0, end, 0, 0], 'i8')
+            nodes.append(helper.make_node('Pad', [src, store(dst + '_pads', widths)], [dst]))
         elif binary:
-            if before != after or activation != tf.ActivationFunctionType.NONE:
-                raise ValueError('expected a byte image with a clamp covered by saturation')
-            left, right, total = dst + '_left', dst + '_right', dst + '_result'
-            nodes.append(helper.make_node('DequantizeLinear', [src, *xq], [left]))
-            if sources == 2:
-                skip, other, oq = runtime[op.Inputs(1)]
-                if shape(skip) != after and (kind != OP.MUL or shape(skip) != (1, 1, 1, after[-1])):
-                    raise ValueError('expected equal images or one multiplier per channel')
-                nodes.append(helper.make_node('DequantizeLinear', [other, *oq], [right]))
+            if not sources:
+                other = dense(model, args[1], x.Type(), scalar=True)
+                if np.broadcast_shapes(before, shape(other)) != after:
+                    raise ValueError('expected broadcastable constants')
+                folded[index] = binary_codes(kind, x, codes(args[0], x), other, codes(args[1], other), y, limits)
+                continue
+            if len(sources) == 1:
+                reverse = args[0] != sources[0]
+                j = args[0 if reverse else 1]
+                k = dense(model, j, x.Type(), scalar=True)
+                if before != after or np.broadcast_shapes(shape(k), after) != after:
+                    raise ValueError('expected a constant broadcast over an image')
+                runtime[index] = y, dst, yq
+                constant_binary(kind, sources[0], k, codes(j, k), reverse, index, limits)
+                continue
             else:
-                k = dense(model, op.Inputs(1), x.Type(), scalar=True)
-                if math.prod(shape(k)) != 1:
-                    raise ValueError('expected a scalar constant')
-                scale, zero = affine(k)
-                store(right, np.float32((constant(k).item() - zero) * scale))
-            nodes.extend([helper.make_node('Add' if kind == OP.ADD else 'Mul', [left, right], [total]),
-                          helper.make_node('QuantizeLinear', [total, *yq], [dst])])
+                if kind == OP.SUB or len(after) != 4:
+                    raise ValueError('expected Add or Mul on two byte images')
+                if before != after:
+                    sources.reverse()
+                    x, src, xq = runtime[sources[0]]
+                skip, other, oq = runtime[sources[1]]
+                gate = tuple(d if a == 1 else 1 for d, a in zip(after, layout))
+                if shape(x) != after or (shape(skip) != after and (kind != OP.MUL or shape(skip) != gate)):
+                    raise ValueError('expected equal images or one multiplier per channel')
+                left, right, total = dst + '_left', dst + '_right', dst + '_result'
+                join = helper.make_node('Add' if kind == OP.ADD else 'Mul', [left, right], [total])
+                if int8_rounding and signed:
+                    join.metadata_props.add(key='sunstone.rounding', value='q31')
+                nodes.extend([helper.make_node('DequantizeLinear', [src, *xq], [left]),
+                              helper.make_node('DequantizeLinear', [other, *oq], [right]),
+                              join, helper.make_node('QuantizeLinear', [total, *yq], [dst])])
         elif kind == OP.RESHAPE:
             dims = constant(tensor(op.Inputs(1), tf.TensorType.INT32))
             if (dims.shape != (len(after),) or math.prod(before) != math.prod(after)
@@ -431,57 +846,71 @@ def convert(data, *, keep_rgb=False, output_tensors=None):
             if not logical and before[1:3] == (1, 1) and after == (1, before[-1]):
                 nodes.append(helper.make_node('Flatten', [src], [dst], axis=1))
             else:
-                if not logical and before[1:3] != (1, 1):
-                    nodes.append(helper.make_node('Transpose', [src], [dst + '_nhwc'], perm=[0, 2, 3, 1]))
-                    src = dst + '_nhwc'
                 target = store(dst + '_shape', np.asarray(after, dtype='i8'))
                 nodes.append(helper.make_node('Reshape', [src, target], [dst]))
-        elif kind in (OP.SOFTMAX, OP.LOGISTIC, OP.HARD_SWISH, OP.LEAKY_RELU):
-            if after != before:
+        elif kind in UNARY:
+            if before != after:
                 raise ValueError('expected an activation with unchanged shape')
+            try:
+                with np.errstate(over='raise', invalid='raise', divide='raise'):
+                    lookup(index, sources[0], unary_codes(kind, x, y, opts))
+            except FloatingPointError as exc:
+                raise ValueError('invalid activation scale or range') from exc
+        elif kind == OP.SOFTMAX:
+            if before != after or index not in names or opts.Beta() != 1 or affine(y) != (1/256, lowest):
+                raise ValueError('expected final unit-temperature Softmax')
             logits, scores = dst + '_logits', dst + '_scores'
-            if kind == OP.SOFTMAX:
-                if index not in names or opts.Beta() != 1 or len(before) != 2 or affine(y) != (1/256, lowest):
-                    raise ValueError('expected final unit-temperature Softmax')
-                activation = helper.make_node('Softmax', [logits], [scores], axis=1)
-            elif kind == OP.HARD_SWISH:
-                activation = helper.make_node('HardSwish', [logits], [scores])
-            elif kind == OP.LEAKY_RELU:
-                activation = helper.make_node('LeakyRelu', [logits], [scores], alpha=opts.Alpha())
-            else:
-                activation = helper.make_node('Sigmoid', [logits], [scores])
             nodes.extend([helper.make_node('DequantizeLinear', [src, *xq], [logits]),
-                          activation,
+                          helper.make_node('Softmax', [logits], [scores], axis=-1),
                           helper.make_node('QuantizeLinear', [scores, *yq], [dst])])
         else:
-            stride, pad = opts.StrideH(), opts.Padding()
-            if (len(before) != 4 or len(after) != 4 or stride <= 0 or stride != opts.StrideW()
-                    or (kind != OP.AVERAGE_POOL_2D and stride > 2)
-                    or pad not in (tf.Padding.SAME, tf.Padding.VALID)
-                    or activation != tf.ActivationFunctionType.NONE):
-                raise ValueError('expected supported image geometry and activation implied by the output range')
-            _, h, w, channels = before
+            projection = kind == OP.FULLY_CONNECTED
+            if projection:
+                if (opts.WeightsFormat() != tf.FullyConnectedOptionsWeightsFormat.DEFAULT
+                        or opts.AsymmetricQuantizeInputs() or opts.KeepNumDims() or opts.QuantizedBiasType()
+                        or before[0] != 1 or len(after) != 2 or after[0] != 1):
+                    raise ValueError('expected a single dense projection with standard weights')
+                # One dot product per output is a 1x1 convolution with
+                # one input channel per feature in TFLite storage order.
+                channels = math.prod(before)
+                target = store(dst + '_shape', np.array([1, channels, 1, 1], 'i8'))
+                nodes.append(helper.make_node('Reshape', [src, target], [dst + '_features']))
+                src = dst + '_features'
+                strides, pad = [1, 1], tf.Padding.VALID
+                axes = (0, 1)
+            else:
+                strides, pad = [opts.StrideH(), opts.StrideW()], opts.Padding()
+                if (len(before) != 4 or len(after) != 4 or min(strides) <= 0
+                        or (kind == OP.MAX_POOL_2D and max(strides) > 2)
+                        or pad not in (tf.Padding.SAME, tf.Padding.VALID)):
+                    raise ValueError('expected supported image geometry')
+                _, h, w, channels = before
+                axes = (0, 3, 1, 2) if kind == OP.CONV_2D else (3, 0, 1, 2)
             padding = dict(auto_pad='SAME_UPPER' if pad == tf.Padding.SAME else 'VALID')
             if kind == OP.MAX_POOL_2D:
                 k = opts.FilterHeight()
                 if k not in (2, 3) or k != opts.FilterWidth():
                     raise ValueError('expected a square 2 or 3 pixel max pool')
                 nodes.append(helper.make_node('MaxPool', [src], [dst], kernel_shape=[k]*2,
-                                              strides=[stride]*2, **padding))
-                runtime[index] = y, dst, yq
+                                              strides=strides, **padding))
+                publish()
                 continue
-            group = channels if kind != OP.CONV_2D else 1
+            group = channels if kind in (OP.DEPTHWISE_CONV_2D, OP.AVERAGE_POOL_2D) else 1
             if kind == OP.AVERAGE_POOL_2D:
-                if ((pad == tf.Padding.SAME and stride < max(h, w)) or after != (1, 1, 1, channels)
-                        or (opts.FilterHeight(), opts.FilterWidth()) != (h, w)):
+                if ((pad == tf.Padding.SAME and (strides[0] < h or strides[1] < w))
+                        or after != (1, 1, 1, channels) or (opts.FilterHeight(), opts.FilterWidth()) != (h, w)):
                     raise ValueError('expected a global mean')
-                # Only synthesize filters if the NN can encode the channel count.
-                if h != w or h > 7 or channels >= 1 << 14 or affine(x) != affine(y):
+                away = int8_rounding and signed
+                if away and (affine(x) != affine(y) or h*w > 16384):
+                    raise ValueError('signed integer average requires equal affines and at most 16384 pixels')
+                if away or h != w or h > 7 or channels >= 1 << 14 or affine(x) != affine(y):
                     real, mean = dst + '_real', dst + '_mean'
-                    nodes.extend([helper.make_node('DequantizeLinear', [src, *xq], [real]),
-                                  helper.make_node('GlobalAveragePool', [real], [mean]),
+                    pool = helper.make_node('GlobalAveragePool', [real], [mean])
+                    if away:
+                        pool.metadata_props.add(key='sunstone.rounding', value='away')
+                    nodes.extend([helper.make_node('DequantizeLinear', [src, *xq], [real]), pool,
                                   helper.make_node('QuantizeLinear', [mean, *yq], [dst])])
-                    runtime[index] = y, dst, yq
+                    publish()
                     continue
                 # An even window fits the next odd kernel with zero trailing taps.
                 k = h | 1
@@ -491,14 +920,16 @@ def convert(data, *, keep_rgb=False, output_tensors=None):
                 wparams = (1 / (h*w*tap), 0)
                 padding = dict(auto_pad='VALID') if k == h else dict(pads=[0, 0, k-h, k-w])
                 bias = np.zeros(channels, 'i4')
-                stride = 1  # A full valid window has only one origin.
+                strides = [1, 1]  # A full valid window has only one origin.
             else:
                 kernel, offset = tensor(op.Inputs(1), x.Type()), tensor(op.Inputs(2), tf.TensorType.INT32)
-                if (opts.DilationHFactor() != 1 or opts.DilationWFactor() != 1
-                        or (kind == OP.DEPTHWISE_CONV_2D and opts.DepthMultiplier() != 1)):
-                    raise ValueError('expected unit dilation and one depthwise filter per channel')
-                axes = (0, 3, 1, 2) if kind == OP.CONV_2D else (3, 0, 1, 2)
+                if kind == OP.DEPTHWISE_CONV_2D and opts.DepthMultiplier() != 1:
+                    raise ValueError('expected one depthwise filter per channel')
+                if not projection and (opts.DilationHFactor(), opts.DilationWFactor()) != (1, 1):
+                    padding['dilations'] = [opts.DilationHFactor(), opts.DilationWFactor()]
                 weights, bias = constant(kernel).transpose(axes), constant(offset)
+                if projection:
+                    weights = weights[:, :, None, None]
                 wparams = affine(kernel, axes[0] if signed else None)
                 bs, bz = affine(offset, 0 if signed else None)
                 if signed and (np.any(wparams[1]) or (weights == -128).any()):
@@ -510,27 +941,52 @@ def convert(data, *, keep_rgb=False, output_tensors=None):
                 # UINT8 checks the product, allowing for binary32 rounding.
                 if not signed and not np.isclose(bs, affine(x)[0] * wparams[0], rtol=3 * 2**-24, atol=0):
                     raise ValueError('expected int32 bias in accumulator units')
-            outputs, planes, kh, kw = weights.shape
-            if (kh != kw or kh not in (1, 3, 5, 7) or planes != channels // group
-                    or (kind != OP.CONV_2D and outputs != channels) or bias.shape != (outputs,)):
+            # Keep both spatial extents and strides. The ONNX compiler
+            # checks which filter geometries the device can execute.
+            outputs, planes, _, _ = weights.shape
+            if (planes != channels // group or (kind == OP.DEPTHWISE_CONV_2D and outputs != channels)
+                    or outputs != after[-1] or bias.shape != (outputs,)):
                 raise ValueError('unsupported image kernel or bias shape')
             args = [src, *xq, store(dst + '_w', weights), *pair(dst + '_w', wparams, x.Type()),
                     *yq, store(dst + '_b', bias)]
-            nodes.append(helper.make_node('QLinearConv', args, [dst], group=group, strides=[stride]*2,
-                                          **padding))
-        runtime[index] = y, dst, yq
+            result = dst + '_codes' if projection else dst
+            conv = helper.make_node('QLinearConv', args, [result], group=group, strides=strides, **padding)
+            if int8_rounding and signed:
+                conv.metadata_props.add(key='sunstone.rounding', value='q31')
+            nodes.append(conv)
+            if projection:
+                nodes.append(helper.make_node('Flatten', [result], [dst], axis=1))
+        publish()
     if not runtime.keys() >= names.keys():
         raise ValueError('missing output producer')
     info = {v.name: v for v in values[len(inputs):]}
+    # Emit a lookup only for an observed intermediate or a table result
+    # consumed outside its scalar chain. Insert backwards to keep positions valid.
+    used = set(names.values()) | {v for node in nodes for v in node.input}
+    unused = set()
+    for index, (pos, source, table) in reversed(tables.items()):
+        _, dst, params = runtime[index]
+        if dst not in used:
+            del info[dst]
+            unused.update(params)
+            continue
+        src = runtime[source][1]
+        annotated.update((source, index))
+        nodes[pos:pos] = table_nodes(src, dst, table)
+    # A private pre-clamp value shares the output's affine. Its
+    # producer may still need it even when the clamp has no readers.
+    unused.difference_update(used)
+    for index in annotated.union(inputs):
+        unused.difference_update(runtime[index][2])
+    tensors = [t for t in tensors if t.name not in unused]
     results = [info.pop(name) for name in names.values()]
     graph = helper.make_graph(nodes, 'image', values[:len(inputs)], results, tensors, value_info=info.values())
     # A graph may consist entirely of code-preserving operations. Its
     # inputs still have physical units even without a neighbouring QLinearConv.
     copies = ('MaxPool', 'Concat', 'Pad', 'Reshape', 'Flatten', 'Transpose', 'Resize', 'Slice')
     preserved = {x for n in nodes if n.op_type in copies for x in n.input}
-    for index in inputs:
-        _, name, params = runtime[index]
-        if name in preserved:
+    for index, (_, name, params) in runtime.items():
+        if index in annotated or (index in inputs and name in preserved):
             annotation = graph.quantization_annotation.add(tensor_name=name)
             for key, value in zip(('SCALE_TENSOR', 'ZERO_POINT_TENSOR'), params):
                 annotation.quant_parameter_tensor_names.add(key=key, value=value)
@@ -540,28 +996,50 @@ def convert(data, *, keep_rgb=False, output_tensors=None):
 
 
 def main():
+    from import_onnx import CACHE
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('source', type=Path)
-    parser.add_argument('output', type=Path)
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument('output', nargs='?', type=Path, help='write the intermediate ONNX model')
+    target.add_argument('--sequence', type=Path, metavar='DIR', help='compile directly to a fused device pack')
+    parser.add_argument('--compiler', type=Path, help='path to npucc for --sequence')
     parser.add_argument('--keep-rgb', action='store_true', help='keep NHWC input for fused RGB convolutions')
+    parser.add_argument('--int8-rounding', action='store_true',
+                        help='use TFLite integer rounding for INT8 filters, Add, Mul, Quantize and global averages')
+    parser.add_argument('--input-tensors', type=int, nargs='+', metavar='INDEX',
+                        help='replace the model inputs with these byte tensors, in input order')
     group = parser.add_mutually_exclusive_group()
     group.add_argument('--cpu-detection', metavar='HEADER', type=Path,
                        help='export byte box and score rows and write a CPU fast NMS header')
     group.add_argument('--output-tensors', type=int, nargs='+', metavar='INDEX',
                        help='compile only the producers of these TFLite tensors, in output order')
     args = parser.parse_args()
+    if args.compiler and not args.sequence:
+        parser.error('--compiler requires --sequence')
+    target = args.output or args.sequence
+    if args.source.resolve() == target.resolve():
+        parser.error('choose separate paths for input and output')
     try:
         data = args.source.read_bytes()
         outputs = args.output_tensors
         if args.cpu_detection:
-            if len({p.resolve() for p in (args.cpu_detection, args.source, args.output)}) < 3:
+            if args.cpu_detection.resolve() in (args.source.resolve(), target.resolve()):
                 parser.error('use separate paths for the source, graph and detector header')
+            if args.sequence and args.cpu_detection.resolve().is_relative_to(target.resolve()):
+                parser.error('keep the header outside the generated sequence directory')
             outputs, header = detector(data)
-        model = convert(data, keep_rgb=args.keep_rgb, output_tensors=outputs)
+        model = convert(data, keep_rgb=args.keep_rgb, input_tensors=args.input_tensors, output_tensors=outputs,
+                        int8_rounding=args.int8_rounding)
+        if args.sequence:
+            from sequence import compile_sequence
+            compile_sequence(model, None, args.compiler or CACHE / 'build/npu-toolkit/npucc',
+                             args.sequence, fuse=True)
+        else:
+            args.output.write_bytes(model.SerializeToString())
         if args.cpu_detection:
             args.cpu_detection.write_text(header)
-        args.output.write_bytes(model.SerializeToString())
-    except (OSError, ValueError, IndexError, struct.error, onnx.checker.ValidationError,
+    except (OSError, ValueError, IndexError, struct.error, subprocess.CalledProcessError, onnx.checker.ValidationError,
             onnx.shape_inference.InferenceError) as error:
         parser.error(str(error))
 

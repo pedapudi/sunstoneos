@@ -8,7 +8,7 @@ function(sunstone_npu_compiler target)
   set(src "${CMAKE_CURRENT_FUNCTION_LIST_DIR}")
   set(files npucc encoder sp conv subsample2 activation linear transpose matmul deep softmax
       layernorm glu slice heads attn_dot attn_reduce attn_rescale attn_finish shader gather
-      relative resize division pad depthwise subsample_layout silu)
+      relative resize requantize division pad depthwise subsample_layout silu)
   if(NPU_EMULATOR)
     list(APPEND files emulate subsample_eval legacy)
     # The OS has a separate reader. Keep calls within the application.

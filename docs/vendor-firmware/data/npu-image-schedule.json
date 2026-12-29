@@ -1,5 +1,5 @@
 {
-  "scope": "A733 UINT8 image scheduling, residual arithmetic, INT16 by INT8 projections and attention row factors. Host observations from the pinned SDK. No bus or hardware prefetch measurements.",
+  "scope": "Pinned SDK observations on image scheduling, residual arithmetic, INT16 by INT8 projections and attention row factors. The simulated INT32 convolution output failed on A733 hardware. No bus or hardware prefetch measurements.",
   "linked_inputs": {
     "offset_kind": "ELF virtual addresses, pinned host SDK",
     "libOpenVX.so": {
@@ -146,6 +146,16 @@
         "TensorAdd_FL22",
         "0x14f22c,0x14f24f,0x14f266,0x14f27f,0x14f29f,0x10b2e9-0x10b35c,0x10b53a-0x10b549,0x10b1ac-0x10b1d3",
         "Promote the SE5M9 offset. Subtracting a smaller operand with discarded bits borrows one significand unit. Preserve sticky through normalization. Equal opposite operands with equal sticky cancel."
+      ],
+      [
+        "SetDataTypeInfo, NnSanityCheck, DoPostProcess, ClampAccumData, DoFmtCvtOutput",
+        "0x14ce5a-0x14ce84,0x149d7d-0x149d89,0x1722f3-0x17231e,0x16dab6-0x16dae1,0x171670-0x17169a",
+        "The NN output type is w1[5:4] | w15[21]<<2 | w20[26]<<3. With w18[26]=0 and NBG format 8 the simulator stores a signed INT32 biased sum for type 9. Signed 1x1 and stride-two depthwise 3x3 simulator outputs preserved sums beyond the exact integer range of binary32. The A733 clipped at 16 bits and wrote only part of the output (1798581658120287845-0209fc05). The loader rejects this mode."
+      ],
+      [
+        "GetNnInst, DoPostMultShift, GetRoundMode, FormatConvert_InputSE8M23, SI9F0_From_SE8M23",
+        "0x158d55-0x158d72,0x16d2e6,0x16d3b4,0x16dde4-0x16de64,0x170faf-0x170fb6,0x17101d,0x117bfb",
+        "Ordinary byte convolution applies one binary32 multiplier before integer rounding. With w20[31] clear, w4[15:14] selects nearest with ties away from zero (0), nearest with ties to even (1), truncation (2) or floor (3)."
       ],
       [
         "Integer conversion",

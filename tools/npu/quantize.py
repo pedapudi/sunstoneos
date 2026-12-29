@@ -1,8 +1,23 @@
-"""Calibrate an INT16 projection with symmetric INT8 weights per output."""
+"""Fixed-point scaling and calibration for quantized projections."""
 
 import math
 
 import numpy as np
+
+
+def q31(scale):
+    """Represent a multiplier as a signed Q31 significand and a binary exponent."""
+    if not math.isfinite(scale):
+        raise ValueError('expected a finite fixed-point multiplier')
+    m, shift = math.frexp(abs(scale))
+    q = math.floor(m * (1 << 31) + .5)
+    if q == 1 << 31:
+        q, shift = q >> 1, shift + 1
+    if shift < -31:
+        return 0, 0
+    if shift > 30:
+        raise ValueError('fixed-point shift exceeds signed accumulator width')
+    return (-q if scale < 0 else q), shift
 
 
 def _validate(samples, weights, bias):

@@ -13,11 +13,11 @@ uint32_t npu_transpose_scratch(uint32_t rows, uint32_t cols);
 int npu_transpose_store_tile(uint32_t descriptor[48], uint32_t rows, uint32_t cols,
                              uint32_t sram_offset, uint32_t tile, uint32_t *first_row);
 
-/* Transpose one packed byte matrix between disjoint external buffers.
- * For NCHW to NHWC, rows = channels and cols = height * width.
- * Patch each base with its byte offset. Invalid shapes return zero. */
-uint32_t npu_transpose_byte_tiles(uint32_t rows, uint32_t cols);
-int npu_transpose_byte_tile(uint32_t descriptor[48], uint32_t rows, uint32_t cols,
+/* Each plane is a packed matrix of cell-byte blocks. Transpose each
+ * plane independently between disjoint external buffers. */
+struct npu_byte_matrix { uint32_t planes, rows, cols, cell; };
+uint32_t npu_transpose_byte_tiles(struct npu_byte_matrix m);
+int npu_transpose_byte_tile(uint32_t descriptor[48], struct npu_byte_matrix m,
                             uint32_t tile, uint32_t *src_offset, uint32_t *dst_offset);
 
 /* Split a packed load to fit the read window after the SRAM ring.

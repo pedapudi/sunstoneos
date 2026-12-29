@@ -2,6 +2,7 @@
 #define SUNSTONE_NPU_SHADER_H
 
 #include <stdint.h>
+#include <stddef.h>
 
 /* The reference modes reproduce SDK instructions for binary comparisons.
  * Use SHADER_EXP and SHADER_SIN for accurate finite binary16 arithmetic. */
@@ -21,6 +22,16 @@ uint32_t shader_patch_program(enum shader_op op);
  * can differ in rounding from the hardware. Zero means unsupported. */
 int shader_elementwise(enum shader_op op, uint32_t width, uint32_t rows, uint32_t *code, uint32_t *state);
 int shader_evaluate(enum shader_op op, uint16_t input, int16_t *out, enum npu_sin_mode mode);
+
+/* Validate and size the node list before encoding. The input and
+ * result indices are bytes, giving 256 values in program order. */
+enum expression_op { EX_ADD, EX_SUB, EX_MUL, EX_MIN, EX_MAX, EX_FLOOR, EX_NEG, EX_ABS, EX_RELU };
+struct shader_node { uint8_t op, a, b; };
+uint32_t shader_expression_bytes(unsigned inputs, unsigned count, const struct shader_node *nodes);
+unsigned shader_decode_expression(unsigned inputs, const uint8_t *program, size_t bytes,
+                                  struct shader_node nodes[256]);
+int shader_expression(unsigned inputs, unsigned count, const struct shader_node *nodes,
+                      uint32_t width, uint32_t rows, uint32_t *code, uint32_t *state);
 
 /* Internal encoding for validated static kernels. A destination of
  * UINT32_MAX means no writeback. Uniform offsets count words from d800.

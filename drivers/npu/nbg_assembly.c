@@ -703,7 +703,7 @@ static int image_add(const struct nbg_model *m, const unsigned char *d, uint32_t
         if (!projection(m, number-1, &out, a->source_offset, end, &zero)) return 0;
     }
     uint32_t input = secondary ? (uint8_t)right->zero_point : zero;
-    int correction = secondary ? (int8_t)zero : right->zero_point;
+    uint8_t correction = secondary ? zero : (uint8_t)right->zero_point;
     uint32_t bytes = nbg_restore_add(expected, actual, out.sizes, input, out.zero_point + bias,
                                      bias != 0, correction);
     if (!bytes || m->header.vip_sram_bytes < bytes) return 0;
@@ -724,25 +724,37 @@ static int image_add(const struct nbg_model *m, const unsigned char *d, uint32_t
 
 /* A broadcast walks contiguous slices of both inputs. Verify the packed
  * strides and full span of each patch, even for a sub-cache-line slice. */
-static int broadcast_pair(const struct nbg_model *m, const unsigned char *d, uint32_t index,
+static int broadcast_pair(const struct nbg_model *m, const struct operation_image *image, uint32_t index,
                           const struct nbg_tensor *left, const struct nbg_tensor *right,
                           struct nbg_relocation *a, struct nbg_relocation *b, struct nbg_relocation *y,
                           int stream)
 {
     struct nbg_tensor out;
     struct nbg_pointwise p;
+    const unsigned char *d = image->nn;
     if (m->header.layer_count != 1 || m->header.input_count != 2 || m->header.output_count != 1 ||
-        !nbg_model_tensor(m, NBG_OUTPUT, 0, &out) || !dynamic_fixed_point(&out) ||
+        !nbg_model_tensor(m, NBG_OUTPUT, 0, &out) ||
         (stream ? left->format != 1 || left->quantization : !dynamic_fixed_point(left)) ||
         !nbg_pointwise(&p, left->dimensions, left->sizes, right->dimensions, right->sizes) ||
         p.rank != out.dimensions || memcmp(p.sizes, out.sizes, p.rank * sizeof(uint32_t))) return 0;
+    int half = stream && out.format == 1 && !out.quantization;
+    if (half) {
+        /* Both ports retain their two-byte pitches. The half store has
+         * unit input scales and selects the six-pair program just loaded. */
+        uint32_t position = (6 * index) & 255;
+        if (image->command_bytes != 136 || word(image->command + 4) != position ||
+            word(d + 2*4) != 0xf8000000 || word(d + 15*4) != 0x30000000 ||
+            word(d + 23*4) != 0xfe000000 || (word(d + 27*4) & ~(1u << 29)) != (0x15000 | position << 4) ||
+            word(d + 28*4) != 0x0c000000 || word(d + 29*4) != 0x7f800000 ||
+            word(d + 30*4) != 0xff800000 || word(d + 35*4) != 0x17ffffff) return 0;
+    } else if (!dynamic_fixed_point(&out)) return 0;
     /* A complete tensor operation may repeat on the same buffers. A
      * sliced operation must visit each output slice exactly once. */
     if (p.count == 1) index = 0;
     else if (p.count != m->header.operation_count - 1 || index >= p.count) return 0;
     uint32_t extent = p.rows << 19 | p.cols << 6, row = p.cols * 2, plane = row * p.rows;
     uint32_t high = plane & 0xffff0000u;
-    if (word(d) != 0x80100046 || word(d + 4) != (extent | (stream ? 5u : 0u)) ||
+    if (word(d) != 0x80100046 || word(d + 4) != (extent | (half ? 21u : stream ? 5u : 0u)) ||
         word(d + 12) != (extent | (stream ? 4u : 0u)) || (word(d + 16) & 0x3ffff) != (0x4000 | p.channels) ||
         word(d + 32) != (plane << 16 | 0x1001) || word(d + 64) != (plane << 16 | row) ||
         word(d + 68) != row || word(d + 88) != 1u << 17 || word(d + 104) != (high | high >> 16) ||
@@ -1284,6 +1296,10 @@ static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
         !word(image->nn + 24*4) && !word(image->nn + 25*4) &&
         nbg_image_maximum(word(image->nn), word(image->nn + 28*4), word(image->nn + 31*4)) &&
         !max_transfers(image->nn, plan, nn, slot, source, tensor_index)) return 0;
+    /* The simulator preserves 32-bit convolution sums in mode 9. The
+     * A733 clips them to 16 bits. Refuse this mode even on a byte port. */
+    if (op.kind == 2 && (types & 48) == 16 && !(word(image->nn + 60) & (1u << 21)) &&
+        (word(image->nn + 80) & (1u << 26))) return 0;
     int matrix = op.kind == 2 && !max_pool && (word(image->nn) & 0xe000003fu) == 0xa0000006u;
     int external_pair = slot[INPUT] != UINT32_MAX && slot[INPUT2] != UINT32_MAX &&
                         source[slot[INPUT]] == 1 && source[slot[INPUT2]] == 1;
@@ -1300,7 +1316,7 @@ static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
         int internal = slot[INPUT] != UINT32_MAX && source[slot[INPUT]] == 8 &&
                        source[slot[INPUT2]] == 8 && slot[OUTPUT] != UINT32_MAX && source[slot[OUTPUT]] == 8;
         if (x.format == 2 || (x.format == 3 && !internal)) {
-            int secondary = x.format == 3 && source[slot[INPUT2]] == 8;
+            int secondary = source[slot[INPUT2]] == 8;
             uint32_t projected = slot[secondary ? INPUT2 : INPUT], skip = slot[secondary ? INPUT : INPUT2];
             uint32_t end = slot[secondary ? INPUT2_END : INPUT_END];
             if (image->command_bytes != 32 || m->header.output_count != 1 || nn_count != 4 ||
@@ -1336,7 +1352,7 @@ static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
             if (a.format == 2 || a.format == 3) {
                 if (!directory || op.kind != 2 || !image_add(m, image->nn, number, &a, &b, &nn[slot[INPUT]],
                                                &nn[slot[INPUT2]], &nn[slot[OUTPUT]], 0, 0)) return 0;
-            } else if (!broadcast_pair(m, image->nn, number - 1, &a, &b, &nn[slot[INPUT]],
+            } else if (!broadcast_pair(m, image, number - 1, &a, &b, &nn[slot[INPUT]],
                                        &nn[slot[INPUT2]], &nn[slot[OUTPUT]], op.kind == 6)) return 0;
         } else if (a.logical_bytes != b.logical_bytes) return 0;
     }

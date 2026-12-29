@@ -16,6 +16,7 @@
 #include "shader.h"
 #include "division.h"
 #include "pad.h"
+#include "requantize.h"
 #include "resize.h"
 #include "gather.h"
 #include "relative.h"
@@ -126,7 +127,8 @@ static int decode_bank(const void *context, unsigned i, struct npu_conv *c)
         !nbg_model_table(&r->model, NBG_COEFF_TABLE, i, &coeff)) return 0;
     memcpy(d, desc.data + i * sizeof d, sizeof d);
     return npu_conv_max_pool(d) == (int)c->max_pool &&
-           npu_conv_unpack(d, coeff.data, coeff.bytes, c, bank->weights, sizeof bank->weights, bank->bias, NULL);
+           npu_conv_unpack(d, coeff.data, coeff.bytes, c, bank->weights, sizeof bank->weights,
+                           bank->bias, c->channel_scale ? bank->scales : NULL);
 }
 
 static struct npu_conv conv_shape(const struct nbg_tensor *x, const struct nbg_tensor *y, int flat)
@@ -145,6 +147,7 @@ static int banked(const struct run *r, struct nbg_span desc)
     int flat = y->dimensions == 2;
     struct npu_conv c = conv_shape(x, y, flat);
     c.input_scale = c.output_scale = 1;
+    if (x->format == 3) c.channel_scale = r->work->conv->scales;
     c.max_pool = npu_conv_max_pool(d);
     npu_conv_geometry(&c, d);
     if (!matches(r, npu_conv_banks(r->canonical, &c, x->scale_bits, y->scale_bits,
@@ -329,7 +332,7 @@ static int normalize(const struct run *r)
 {
     const struct nbg_tensor *x0 = r->x;
     unsigned cols = x0->sizes[0];
-    if (x0->format == 1 || x0->format == 2) {
+    if (x0->format == 1 || x0->format == 2 || x0->format == 3) {
         /* The logical port can have trailing singleton axes or a contiguous
          * row view. Recover the reduction width, then verify the full graph. */
         struct nbg_span span;
@@ -339,17 +342,16 @@ static int normalize(const struct run *r)
         cols = word >> 6 & 8191;
         if (!cols) return 0;
         int row = r->y->dimensions == 2 && r->y->sizes[1] == 1 && cols == r->y->sizes[0];
-        unsigned stride = (x0->format == 2 ? 1 : 2) * cols;
+        int half = x0->format == 1, sign = x0->format == 3, codes = r->y->format != 1;
+        unsigned stride = (half ? 2 : 1) * cols;
         unsigned rows = x0->logical_bytes / stride;
-        float scale = 0;
-        if (x0->format == 2) memcpy(&scale, &x0->scale_bits, 4);
-        int u8 = r->y->format == 2;
+        struct npu_affine q = half ? (struct npu_affine){0} : affine(x0);
         size_t bytes = npu_encode_softmax(r->canonical, x0->dimensions, x0->sizes,
-                                         scale, x0->zero_point, cols, row, u8);
+                                         half ? NULL : &q, sign, cols, row, codes);
         if (!matches(r, bytes)) return 0;
         for (unsigned i = 0; i < rows; ++i)
             if (!softmax_evaluate(words(r, NBG_COEFF), cols, r->input + i * stride,
-                                  r->output + i * (u8 ? 1 : 2) * cols, scale, x0->zero_point, u8)) return 0;
+                                  r->output + i * (codes ? 1 : 2) * cols, q.scale, q.zero, sign, codes)) return 0;
         return 1;
     }
     if (!cols || cols > NPU_LN_MAX_AXIS) return 0;
@@ -372,6 +374,45 @@ static uint16_t code(const uint8_t *p)
     uint16_t value;
     memcpy(&value, p, 2);
     return value;
+}
+
+static int expression(const struct run *r)
+{
+    struct shader_node nodes[256];
+    struct nbg_span program;
+    if (!nbg_model_table(&r->model, NBG_PPU_INSTR_TABLE, 0, &program)) return 0;
+    unsigned inputs = r->model.header.input_count;
+    unsigned count = shader_decode_expression(inputs, program.data, program.bytes, nodes);
+    if (!matches(r, npu_expression(r->canonical, r->x->dimensions, r->x->sizes, inputs, count, nodes)))
+        return 0;
+    size_t bytes = r->y->logical_bytes;
+    for (size_t j = 0; j < bytes; j += 2) {
+        uint16_t value[256];
+        for (unsigned i = 0; i < inputs; ++i) {
+            value[i] = code(r->input + i*bytes + j);
+            if ((value[i] & 0x7c00) == 0x7c00) return 0;
+        }
+        for (unsigned i = 0; i < count; ++i) {
+            struct shader_node n = nodes[i];
+            float x = sp_half(value[n.a]), y = sp_half(value[n.b]);
+            float z;
+            switch (n.op) {
+            case EX_ADD: z = x + y; break;
+            case EX_SUB: z = x - y; break;
+            case EX_MUL: z = x * y; break;
+            case EX_MIN: z = x < y ? x : y; break;
+            case EX_MAX: z = x > y ? x : y; break;
+            case EX_NEG: z = -x; break;
+            case EX_ABS: z = x < 0 ? -x : x; break;
+            case EX_RELU: z = x < 0 ? 0 : x; break;
+            case EX_FLOOR: z = (int)x - (x < (int)x); break;
+            default: return 0;
+            }
+            value[inputs+i] = shader_narrow(z);
+        }
+        memcpy(r->output + j, value + inputs + count - 1, 2);
+    }
+    return 1;
 }
 
 /* The temporal and context projections add the second input (binary16)
@@ -597,6 +638,15 @@ static int feedforward(const struct run *r, int entry)
                        r->output + 2*N*C);
 }
 
+static int64_t scale_i32(uint32_t x, struct q31_factor f)
+{
+    int left = f.shift > 0 ? f.shift : 0;
+    int64_t d = 1ll << (left - f.shift);
+    int64_t product = (int64_t)(int32_t)(x << left) * f.multiplier;
+    int64_t y = (product + (1ll << 30)) >> 31;
+    return (y + (y < 0 ? -d/2 : d/2)) / d;
+}
+
 static int binary_image(const struct run *r, int shader)
 {
     struct npu_affine q[] = {affine(r->x), affine(r->x + 1), affine(r->y)};
@@ -608,7 +658,13 @@ static int binary_image(const struct run *r, int shader)
         return 1;
     }
     int channel = r->x[1].logical_bytes != count;
-    if (!matches(r, npu_encode_mul(r->canonical, r->x[0].sizes, q, sign, channel))) return 0;
+    struct nbg_span layer;
+    if (!nbg_model_section(&r->model, NBG_LAYER, &layer) || layer.bytes < 7) return 0;
+    enum image_arithmetic mode = !memcmp(layer.data, "AddQ31", 7) ? ADD_Q31 :
+                                 !memcmp(layer.data, "MulQ31", 7) ? MUL_Q31 : MUL_FLOAT;
+    if (!matches(r, npu_encode_image(r->canonical, r->x[0].sizes, q, sign, channel, mode))) return 0;
+    struct binary_q31 s;
+    if (mode != MUL_FLOAT && !binary_scales(q, mode == ADD_Q31, &s)) return 0;
     unsigned plane = r->x[0].sizes[0] * r->x[0].sizes[1];
     float scale = npu_mul_scale(q);
     const uint8_t *rhs = r->input + count;
@@ -616,7 +672,14 @@ static int binary_image(const struct run *r, int shader)
     for (unsigned i = 0; i < count; ++i) {
         int x = (r->input[i] ^ bias) - bias - q[0].zero;
         int z = (rhs[channel ? i / plane : i] ^ bias) - bias - q[1].zero;
-        int y = npu_output_code((x * z) * scale) + q[2].zero + bias;
+        int64_t y;
+        if (mode == MUL_FLOAT) y = npu_output_code((x * z) * scale);
+        else if (mode == MUL_Q31) y = scale_i32(x * z, s.output);
+        else {
+            int large = s.large ? z : x, small = s.large ? x : z;
+            y = scale_i32(large * (1 << 19) + scale_i32(small * (1 << 20), s.input), s.output);
+        }
+        y += q[2].zero + bias;
         r->output[i] = (y < 0 ? 0 : y > 255 ? 255 : y) ^ bias;
     }
     return 1;
@@ -683,20 +746,24 @@ static int elementwise(const struct run *r, unsigned op)
     unsigned rank = r->x[0].dimensions;
     const uint32_t *sizes = r->x[0].sizes;
     if (op != 7) {
-        if (!matches(r, npu_binary(r->canonical, kind, rank, sizes, r->x[1].dimensions,
-                                   r->x[1].sizes, f.left, f.right, f.output))) return 0;
+        int half = r->y[0].format == 1;
+        const struct nbg_tensor *rhs = r->x + 1;
+        size_t bytes = half ? npu_half_binary(r->canonical, kind, rank, sizes, rhs->dimensions, rhs->sizes) :
+            npu_binary(r->canonical, kind, rank, sizes, rhs->dimensions, rhs->sizes, f.left, f.right, f.output);
+        if (!matches(r, bytes)) return 0;
         enum sp_op mode = kind == NPU_MUL ? SP_MUL : kind == NPU_ADD ? SP_ADD : SP_SUB;
         /* Logical slices are independent of the engine's launch grouping. */
         struct nbg_pointwise p;
-        if (!nbg_pointwise(&p, rank, sizes, r->x[1].dimensions, r->x[1].sizes)) return 0;
+        if (!nbg_pointwise(&p, rank, sizes, rhs->dimensions, rhs->sizes)) return 0;
         const uint8_t *right = r->input + r->x[0].logical_bytes;
         for (uint32_t i = 0; i < p.count; ++i) {
             uint32_t a, b;
             nbg_pointwise_offsets(&p, i, &a, &b);
             for (uint32_t j = 0; j < p.bytes; j += 2) {
                 int16_t result;
-                if (!sp_scaled_evaluate(mode, f, code(r->input + a + j),
-                                        code(right + b + j), &result)) return 0;
+                uint16_t x = code(r->input + a + j), z = code(right + b + j);
+                if (!(half ? sp_half_sum(mode, x, z, &result) :
+                             sp_scaled_evaluate(mode, f, x, z, &result))) return 0;
                 memcpy(r->output + i * p.bytes + j, &result, 2);
             }
         }
@@ -731,6 +798,41 @@ static int subsample(const struct run *r, const struct npu_cancel *cancel)
     }
     return matches(r, npu_subsample(r->canonical, stages, cancel)) &&
            npu_subsample_evaluate(stages, r->input, r->output, w->subsample.scratch, cancel);
+}
+
+static int dot_i8(struct run *r)
+{
+    struct nbg_span state, table;
+    uint32_t w = r->y->sizes[0], h = r->y->sizes[1], c = r->y->sizes[2];
+    if (!w || !h || !c || w > UINT16_MAX || h > UINT16_MAX || c > UINT16_MAX ||
+        (uint64_t)w*h*c != r->y->logical_bytes ||
+        !nbg_model_table(&r->model, NBG_LOAD_STATES_TABLE, 1, &state) || state.bytes != DOT_STATE_BYTES ||
+        !nbg_model_table(&r->model, NBG_COEFF_TABLE, 0, &table)) return 0;
+    /* The input image pitch is K. Several group layouts can have the
+     * same external shape, especially when one axis is a singleton. */
+    uint32_t k;
+    memcpy(&k, state.data + 8*4, 4);
+    uint32_t points = w*h;
+    uint32_t groups = k ? r->x->logical_bytes / points / k : 0;
+    uint32_t pitch = dot_pitch(k);
+    if ((uint64_t)pitch*c != table.bytes ||
+        !matches(r, npu_dot_i8(r->canonical, w, h, k, c, groups, affine(r->x), affine(r->y), table.data)))
+        return 0;
+    for (uint32_t filter = 0; filter < c; ++filter) {
+        const int8_t *row = (const int8_t *)table.data + pitch*filter;
+        const int8_t *x = (const int8_t *)r->input + (groups == 1 ? 0 : filter*points*k);
+        struct q31_factor f;
+        int32_t bias;
+        memcpy(&f, row + pitch-16, 8);
+        memcpy(&bias, row + pitch-8, 4);
+        for (uint32_t i = 0; i < points; ++i, x += k) {
+            int32_t sum = 0;
+            for (uint32_t j = 0; j < k; ++j) sum += x[j]*row[j];
+            int64_t y = scale_i32(sum + bias, f) + r->y->zero_point;
+            r->output[filter*points+i] = y < INT8_MIN ? INT8_MIN : y > INT8_MAX ? INT8_MAX : y;
+        }
+    }
+    return 1;
 }
 
 static int gather(struct run *r)
@@ -811,6 +913,30 @@ static int convert(const struct run *r)
     return 1;
 }
 
+static int windows_bytes(const struct run *r)
+{
+    const struct nbg_tensor *x = r->x, *y = r->y;
+    struct nbg_span row;
+    struct npu_sampling s;
+    if (x->dimensions != 4 || y->dimensions != 4 ||
+        !nbg_model_table(&r->model, NBG_DYNA_IO_TABLE, 0, &row) || row.bytes < sizeof s) return 0;
+    memcpy(&s, row.data + row.bytes - sizeof s, sizeof s);
+    unsigned w = y->sizes[0], h = y->sizes[1], fill = row.bytes == sizeof s ? 0 : row.data[0];
+    if (!matches(r, npu_windows_bytes(r->canonical, x->sizes, w, h, s, affine(x), x->format == 3, fill)))
+        return 0;
+    const uint32_t *d = words(r, NBG_NN), *patch = words(r, NBG_PATCH) + 7;
+    for (unsigned k = 0; k < r->model.sections[NBG_NN].bytes/192; ++k, d += 48, patch += 21) {
+        const uint8_t *src = (patch[9] == 6 ? row.data : r->input) + patch[11];
+        uint8_t *dst = r->output + patch[18];
+        unsigned in = (d[16] >> 16) | (d[11] >> 12 << 16);
+        unsigned out = (d[8] >> 16) | (d[12] >> 12 << 16);
+        for (unsigned c = 0; c < d[4]; ++c)
+            for (unsigned i = 0; i < d[1] >> 19; ++i)
+                memcpy(dst + c*out + i*d[5], src + c*in + i*(d[16] & 65535), d[5]);
+    }
+    return 1;
+}
+
 static int slice_channels(const struct run *r)
 {
     const struct nbg_tensor *x = r->x, *y = r->y;
@@ -845,22 +971,22 @@ static int pad_channels(const struct run *r)
     return 1;
 }
 
-static int mean_bytes(const struct run *r)
+static int mean_bytes(const struct run *r, int away)
 {
     const struct nbg_tensor *x = r->x, *y = r->y;
     int sign = x->format == 3;
-    if (!matches(r, npu_mean_bytes(r->canonical, x->sizes, affine(x), affine(y), sign))) return 0;
+    if (!matches(r, npu_mean_bytes(r->canonical, x->sizes, affine(x), affine(y), sign, away))) return 0;
     unsigned area = x->sizes[0]*x->sizes[1];
     /* The store pass packs its scale in the same fields as Add input A. */
     uint32_t multiplier = nbg_add_left(words(r, NBG_NN) + 48);
     float gain;
     memcpy(&gain, &multiplier, sizeof gain);
     const uint8_t *src = r->input;
-    int mask = 128*sign;
+    int mask = 128*sign, xz = away ? 0 : x->zero_point, yz = away ? 0 : y->zero_point;
     for (unsigned c = 0; c < x->sizes[2]; ++c) {
         int sum = 0;
-        for (unsigned i = 0; i < area; ++i) sum += (*src++ ^ mask) - mask - x->zero_point;
-        int value = npu_output_code(sum * gain) + y->zero_point + mask;
+        for (unsigned i = 0; i < area; ++i) sum += (*src++ ^ mask) - mask - xz;
+        int value = npu_output_code(sum * gain) + yz + mask;
         r->output[c] = (value < 0 ? 0 : value > 255 ? 255 : value) ^ mask;
     }
     return 1;
@@ -872,15 +998,23 @@ static int transpose_bytes(const struct run *r)
     uint32_t d[17];
     if (!nbg_model_section(&r->model, NBG_NN, &nn) || nn.bytes < sizeof d) return 0;
     memcpy(d, nn.data, sizeof d);
-    /* The source pitch is the width of the whole matrix, even when the
-     * first descriptor covers only a subset of its rows and columns. */
-    uint32_t cols = (d[16] & 65535) | ((d[11] & 4095) << 16);
+    /* Every tile records the row and plane strides of the full matrix. */
+    uint32_t src = (d[16] & 65535) | ((d[11] & 4095) << 16);
+    uint32_t plane = (d[16] >> 16) | (d[11] >> 12 << 16), cell = d[5];
     const struct nbg_tensor *x = r->x, *y = r->y;
-    if (!matches(r, npu_transpose_bytes(r->canonical, x->dimensions, x->sizes, cols,
-                                        y->dimensions, y->sizes, affine(x), x->format == 3))) return 0;
-    uint32_t rows = x->logical_bytes / cols;
-    for (uint32_t i = 0; i < rows; ++i)
-        for (uint32_t j = 0; j < cols; ++j) r->output[j*rows+i] = r->input[i*cols+j];
+    if (!plane || x->logical_bytes % plane || !cell || src % cell ||
+        !matches(r, npu_transpose_blocks(r->canonical, x->dimensions, x->sizes,
+                                         x->logical_bytes / plane, src / cell, cell,
+                                         y->dimensions, y->sizes, affine(x), x->format == 3))) return 0;
+    const uint32_t *tile = words(r, NBG_NN), *patch = words(r, NBG_PATCH) + 7;
+    for (unsigned k = 0; k < nn.bytes/192; ++k, tile += 48, patch += 21) {
+        uint32_t dst = (tile[17] & 65535) | ((tile[12] & 4095) << 16);
+        for (uint32_t p = 0; p < tile[4]; ++p)
+            for (uint32_t i = 0; i < tile[1] >> 19; ++i)
+                for (uint32_t j = 0; j < ((tile[1] >> 6) & 8191); ++j)
+                    memcpy(r->output + patch[18] + p*plane + j*dst + i*cell,
+                           r->input + patch[11] + p*plane + i*src + j*cell, cell);
+    }
     return 1;
 }
 
@@ -957,13 +1091,15 @@ static int concat(const struct run *r)
     return 1;
 }
 
-static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, const void *input, size_t in_bytes,
-                   void *output, size_t out_bytes, const struct npu_cancel *cancel, enum npu_sin_mode mode)
+int npu_emulate_buffer(struct npu_workspace *work, struct npu_buffer canonical,
+                       const void *graph, size_t bytes, const void *input, size_t in_bytes,
+                       void *output, size_t out_bytes, const struct npu_cancel *cancel, enum npu_sin_mode mode)
 {
-    if (!work || !input || !output || bytes > sizeof work->standalone) return 0;
+    if (!work || !input || !output || !canonical.words) return 0;
     struct npu_buffer standalone = {work->standalone, sizeof work->standalone};
-    struct run r = {.work=&work->decoded,.canonical={work->decoded.canonical, sizeof work->decoded.canonical},
-                    .input=input,.output=output};
+    if (canonical.bytes > standalone.bytes) standalone = canonical;
+    if (bytes > standalone.bytes) return 0;
+    struct run r = {.work=&work->decoded,.canonical=canonical,.input=input,.output=output};
     const struct nbg_model_header *h = &r.model.header;
     struct nbg_operation op;
     if (npu_emulator_open(graph, bytes, &r.model) != NBG_DECODE_OK ||
@@ -978,18 +1114,26 @@ static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, 
     if (h->version == NBG_MODEL_DIRECTORY_VERSION && h->output_count == 1 &&
         nbg_model_section(&r.model, NBG_NETWORK_INFO, &network) && network.bytes >= 16) {
         r.canonical = standalone;
+        struct nbg_span layer;
+        if (op.kind == 1 && nbg_model_section(&r.model, NBG_LAYER, &layer) &&
+            layer.bytes >= sizeof "Expression" && !memcmp(layer.data, "Expression", sizeof "Expression"))
+            return expression(&r);
         if (!memcmp(network.data, "concat_NCHW", sizeof "concat_NCHW")) return concat(&r);
+        if (h->input_count == 1 && !memcmp(network.data, "windows_NCHW", sizeof "windows_NCHW"))
+            return windows_bytes(&r);
         if (h->input_count == 1 && !memcmp(network.data, "slice_NCHW", sizeof "slice_NCHW"))
             return slice_channels(&r);
         if (h->input_count == 1 && !memcmp(network.data, "transpose_NCHW", sizeof "transpose_NCHW"))
             return transpose_bytes(&r);
         if (h->input_count == 1 && !memcmp(network.data, "mean_NCHW", sizeof "mean_NCHW"))
-            return mean_bytes(&r);
+            return mean_bytes(&r, 0);
+        if (h->input_count == 1 && !memcmp(network.data, "avgpool_NCHW", sizeof "avgpool_NCHW"))
+            return mean_bytes(&r, 1);
         if (h->input_count == 1 && !memcmp(network.data, "sigmoid_NCHW", sizeof "sigmoid_NCHW"))
             return unary_bytes(&r, 0);
         if (h->input_count == 1 && !memcmp(network.data, "lookup_NCHW", sizeof "lookup_NCHW"))
             return unary_bytes(&r, 1);
-        r.canonical = (struct npu_buffer){work->decoded.canonical, sizeof work->decoded.canonical};
+        r.canonical = canonical;
     }
     /* An external NT copy patches the command and two pointers. GLU
      * and projection loads also patch an SRAM ring end. */
@@ -1016,10 +1160,11 @@ static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, 
     if (op.kind == 6 && h->input_count == 1 && h->layer_count == 1) {
         /* Softmax may need multiple blocks. LayerNorm also needs the
          * coefficient scratch that overlaps the larger standalone span. */
-        if (r.x[0].format != r.y[0].format || r.x[0].format == 1 || r.x[0].format == 2) r.canonical = standalone;
-        if (((r.x->format == 2 || r.x->format == 3) && r.y->format == 5) ||
+        int bytes = r.x->format == 2 || r.x->format == 3;
+        if (r.x->format != r.y->format || r.x->format == 1 || bytes) r.canonical = standalone;
+        if ((bytes && r.y->format == 5) ||
             ((r.y->format == 2 || r.y->format == 3) && r.x->format == 5)) return convert_bytes(&r);
-        if (r.x[0].format != r.y[0].format && r.x[0].format != 2) return convert(&r);
+        if (r.x->format != r.y->format && !bytes) return convert(&r);
         return normalize(&r);
     }
     /* A resize may preserve the pixel count. Distinguish it by layer
@@ -1027,13 +1172,23 @@ static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, 
     if (op.kind == 1 && h->input_count == 1 && r.x->dimensions == 4) {
         struct nbg_span layer;
         if (!nbg_model_section(&r.model, NBG_LAYER, &layer) || layer.bytes < 12) return 0;
-        if (!memcmp(layer.data, "TensorScale", 12)) {
+        if (!memcmp(layer.data, "DotProduct", sizeof "DotProduct")) {
+            r.canonical = standalone;
+            return dot_i8(&r);
+        }
+        int bilinear = !memcmp(layer.data, "Bilinear2x", sizeof "Bilinear2x");
+        if (bilinear || !memcmp(layer.data, "TensorScale", 12)) {
             unsigned channels = r.x->sizes[2], ow = r.y->sizes[0], oh = r.y->sizes[1];
             int half = r.x->format == 1;
-            size_t bytes = half ? npu_resize_to(r.canonical, cols, rows, channels, ow, oh) :
-                npu_resize_bytes(r.canonical, cols, rows, channels, ow, oh, affine(r.x), r.x->format == 3);
+            int sign = r.x->format == 3;
+            enum resize_mode mode = bilinear ? (sign ? BILINEAR_I8 : BILINEAR_U8) :
+                                    half ? NEAREST_HALF : NEAREST_BYTE;
+            size_t bytes = bilinear ?
+                npu_bilinear_bytes(r.canonical, cols, rows, channels, ow, oh, affine(r.x), sign) :
+                half ? npu_resize_to(r.canonical, cols, rows, channels, ow, oh) :
+                npu_resize_bytes(r.canonical, cols, rows, channels, ow, oh, affine(r.x), sign);
             return matches(&r, bytes) &&
-                   shader_resize_evaluate(cols, rows, channels, ow, oh, half ? 2 : 1, input, output);
+                   shader_resize_evaluate(cols, rows, channels, ow, oh, mode, input, output);
         }
     }
     if ((r.x[0].format == 2 || r.x[0].format == 3) && h->input_count == 2 &&
@@ -1125,8 +1280,10 @@ int npu_emulate_with_sin(struct npu_workspace *work, const void *graph, size_t b
                          const void *input, size_t in_bytes, void *output, size_t out_bytes,
                          const struct npu_cancel *cancel, enum npu_sin_mode mode)
 {
+    if (!work) return 0;
+    struct npu_buffer canonical = {work->decoded.canonical, sizeof work->decoded.canonical};
     return (mode == NPU_SIN_SDK || mode == NPU_SIN_DEVICE) && !npu_cancelled(cancel) &&
-           emulate(work, graph, bytes, input, in_bytes, output, out_bytes, cancel, mode) &&
+           npu_emulate_buffer(work, canonical, graph, bytes, input, in_bytes, output, out_bytes, cancel, mode) &&
            !npu_cancelled(cancel);
 }
 

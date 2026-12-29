@@ -32,6 +32,7 @@ The [hardware matrix](hardware.md) records what ran on the board.
 | [Etnaviv instruction fields](https://gitlab.freedesktop.org/mesa/mesa/-/blob/86c7176d2dd0065555521bf8c61f208bf53c75d6/src/etnaviv/isa/etnaviv.xml) | MIT, public source. SHA-256 `b697fe0f60964ac7135502946fd458ce24953e88ec8ba8c0d1c2da9ef6e1bcd7`. Host reference for common ALU fields in the source-built shader encoder. The host and application use the C encoder without Mesa at runtime. |
 | [Etnaviv tensor processor](https://gitlab.freedesktop.org/mesa/mesa/-/blob/86c7176d2dd0065555521bf8c61f208bf53c75d6/src/gallium/drivers/etnaviv/etnaviv_ml_tp.c) | MIT. SHA-256 `632e456878ab0945592b1279182cebd3bad9e681e719627250620af70315c2c8` | FP21 layout reference for [activation tables](../tools/npu/npucc.c). |
 | [Stream instruction header](https://github.com/VeriSilicon/TIM-VX/blob/702715d714277376d7ff466b7b72833ff57564c1/prebuilt-sdk/x86_64_linux/include/VX/vx_spinst.h) | MIT. SHA-256 `239aedee418bbb67507ae6df795821e1bfa1b60f21830311db8fa009a69a7c76` | Public operation definitions used to design [stream generation](../tools/npu/sp.c). None of these three references is linked on the host or board. |
+| [TIM-VX matrix product](https://github.com/VeriSilicon/TIM-VX/blob/702715d714277376d7ff466b7b72833ff57564c1/src/tim/vx/internal/src/kernel/evis/matrixmul_evis.c#L555) | MIT. SHA-256 `c681750a183d05d707215943b4577ba5b6500d6b3fc1ed9870216400aa9cdab8` | Signed byte dot products in [integer shaders](../tools/npu/requantize.c). Also consulted the pinned VivanteIDE 5.11 `cmdtools/vsimulator/include/CL/cl_viv_vx_ext.h` (`d9223d3527347569162fabfefc08763c21a5941b5ebcd5f4d6b3f84f208967ed`). Neither dependency is linked. |
 | [OpenSSL](https://github.com/openssl/openssl/releases/tag/openssl-3.5.9) | 3.5.9, Apache-2.0 | Minimal static `libcrypto` for [Wi-Fi security](radio-security.md#openssl-supplies-the-elliptic-curve-arithmetic) in images with WPA3 SAE |
 | [Monocypher](https://monocypher.org/download/monocypher-4.0.2.tar.gz) | 4.0.2, BSD-2-Clause or CC0-1.0. SunstoneOS uses BSD-2-Clause. | X25519, Ed25519 with SHA-512, ChaCha20 and Poly1305 in the [SSH service](designs/ssh.md) |
 | [libcrux ML-KEM-768](https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/openssh-10.2p1.tar.gz) | `libcrux_mlkem768_sha3.h` from OpenSSH 10.2p1 (archive SHA-256 `ccc42c0419937959263fa1dbd16dafc18c56b984c03562d2937ce56a60f798b2`), extracted by OpenSSH from libcrux revision `84c5d87b3092c59294345aa269ceefe0eb97cc35`, file SHA-256 `c567fa102ccf59ddda657b2bb328b73ff98d0071fcea382b3a997ae430ed7bf9`, MIT (parts MIT or Apache-2.0, SunstoneOS takes MIT) | Post-quantum ML-KEM-768 encapsulation for the SSH server's `mlkem768x25519-sha256` key exchange ([the SSH design](designs/ssh.md)), copied unchanged into `third_party/libcrux-mlkem768` with its license |
@@ -91,6 +92,9 @@ and test vectors go to the board.
   `models/vww4/vww4_128_128_INT8.tflite`
   `5e76364e80c45776b735563679d45f611cab7ce7fef2ec4e2db088afe009ccae`.
   The host comparison used [TFLite Runtime 2.14.0](https://pypi.org/project/tflite-runtime/2.14.0/).
+  The [TensorFlow 2.14 kernels](https://github.com/tensorflow/tensorflow/tree/v2.14.0/tensorflow/lite/kernels)
+  (Apache-2.0) define the rounding of byte activations, fused clamps and
+  fixed-point scaling used by the [LiteRT importer](../tools/npu/import_tflite.py).
 * The same tree supplied two [detectors](npu-conformance.md#object-detection),
   `models/ssdmobilenetv2/ssd_mobilenet_v2_coco_quant_postprocess.tflite`
   (`42fb3d70ffb7bb37dd518f730f7be784b831c2078f30c497d0019cc2e987fa26`)
@@ -98,6 +102,19 @@ and test vectors go to the board.
   (`90bb33a634e041914cc1819aa5df99818e6c396c4d2db952c0fd7a9cffc4724f`).
   The SDK environment supplied `skimage/data/chelsea.png`
   (`596aa1e7cb875eb79f437e310381d26b338a81c2da23439704a73c4651e8c4bb`).
+
+Additional local Teflon inputs for [integer arithmetic](npu-conformance.md#integer-convolution),
+detection and image layout checks follow. The digest covers each TFLite file.
+
+| File | SHA-256 |
+| --- | --- |
+| `ds_cnn_l_quantized.tflite` | `fc40799238db5112dbf53c7fa23f5d7c197de83b0ff9de7f40ce0d8073306756` |
+| `wav2letter_int8.tflite` | `81ed9280856ca6b2b3db3f822ec7375fd71f89b9c3c7903409d5e7857caf11a7` |
+| `yolox_nano_full_integer_quant.tflite` | `278e2e1840174c4d26ae102c2ffeeefa40182fcd32919618488cbe0c4457c8ce` |
+| `efficientdet_tflite_lite0_int8_v1.tflite` | `33a3b622c7cac0762f96089353cd61495f3e993968d133af7871bfc2d5396704` |
+| `ssd_mobilenet_v3_int8.tflite` | `673978b17406e6b204ea8a0f2dac814f8b31ec1e9ddf13caa17362359a616fd2` |
+| `movenet_single_pose_lightning_ptq.tflite` | `cd7cc22fa946e5d146a7b98d496853e1923e22828d3972d579973f27f91bb105` |
+| `movenet_single_pose_thunder_ptq.tflite` | `b72fed22707cd6fb94b5a248b9bddb9c062b9f445471b4fa263407cf6d222011` |
 
 ## Subsystem source provenance
 

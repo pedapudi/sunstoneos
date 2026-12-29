@@ -22,9 +22,9 @@ static float number(u32 word)
 }
 
 /* The exponential grid uses a sign bit, four exponent bits and five
- * fraction bits. The reciprocal grid needs only positive arguments and
- * uses six exponent bits and four fraction bits. Both start at 2. */
-static void tables(u32 *coeff, float gain)
+ * fraction bits. The positive reciprocal grid has ten bits to divide
+ * between exponent and fraction. Both grids start at 2. */
+static void tables(u32 *coeff, float gain, int fine)
 {
     u32 *inverse = coeff + TABLE_STRIDE;
     memset(coeff, 0, SOFTMAX_COEFF_BYTES);
@@ -34,8 +34,10 @@ static void tables(u32 *coeff, float gain)
         coeff[i] = activation_pack(x >= 16 ? 65535 : (float)(1 / decay));
         coeff[i + 512] = activation_pack((float)decay);
     }
+    u32 exponent = fine ? 4 : 6;
+    float xmin = fine ? 0x1p-7f : 0x1p-31f;
     for (u32 i = 0; i < 1024; ++i) {
-        float x = number(bits(0x1p-31f) + ((i ^ 512) << 19));
+        float x = number(bits(xmin) + ((i ^ 512) << (13 + exponent)));
         /* Keep the binary32 exponent and round to 12 fraction bits. */
         inverse[i] = (bits(gain / x) + 1024) >> 11;
     }
@@ -43,11 +45,10 @@ static void tables(u32 *coeff, float gain)
      * for extrapolation, each truncated to the high 24 bits of binary32. */
     coeff[1024] = (0x34u << 24) | (0x7f800000u >> 8);
     coeff[1026] = bits(1) >> 8;
-    /* The reciprocal grid spans 2^-31 through (31/16) * 2^32.
-     * The magnitude of its endpoint derivative is 1 / x^2. */
-    float xmax = 0x1.fp32f;
-    inverse[1024] = (6u << 24) | (bits(-gain / (xmax * xmax)) >> 8);
-    inverse[1025] = bits(gain * 0x1p62f) >> 8;
+    /* The magnitude of the endpoint derivative is gain / x^2. */
+    float xmax = fine ? 508 : 0x1.fp32f;
+    inverse[1024] = (exponent << 24) | (bits(-gain / (xmax * xmax)) >> 8);
+    inverse[1025] = bits(gain / (xmin * xmin)) >> 8;
     inverse[1026] = bits(-0.25f * gain) >> 8;
 }
 
@@ -124,7 +125,7 @@ u32 softmax_blocks(u32 rows, u32 cols, int affine)
 {
     if (!rows || !cols || cols > MAX_COLS || rows > UINT32_MAX / 2 / cols) return 0;
     /* Only wide rows can exhaust SRAM before the 64-entry vector.
-     * Their 127 by 2 input tile needs one 256-byte burst for UINT8
+     * Their 127 by 2 input tile needs one 256-byte burst for bytes
      * or two for binary16. Each exponential occupies four bytes. */
     u32 cache = affine ? 256 : 512;
     u32 height = (SRAM - BASE - cache) / (4 * cols);
@@ -134,12 +135,12 @@ u32 softmax_blocks(u32 rows, u32 cols, int affine)
     return blocks <= UINT32_MAX / (SOFTMAX_STEPS * 192) ? blocks : 0;
 }
 
-int softmax_lower(u32 rows, u32 cols, float scale, unsigned zero, int u8, u32 *descriptor,
-                  u32 *patch, u32 *coeff, u32 *sram)
+int softmax_lower(u32 rows, u32 cols, float scale, int zero, int sign, int codes,
+                  u32 *descriptor, u32 *patch, u32 *coeff, u32 *sram)
 {
     const u32 blocks = softmax_blocks(rows, cols, scale != 0);
     if (!descriptor || !coeff || !sram || !patch || !blocks) return 0;
-    const u32 cell = scale ? 1 : 2, out = u8 ? 1 : 2;
+    const u32 cell = scale ? 1 : 2, out = codes ? 1 : 2;
     const u32 x = cols < TILE ? cols : TILE;
     const u32 max_height = (rows + blocks - 1) / blocks;
     const u32 tile_rows = max_height < 320 / x ? max_height : 320 / x;
@@ -151,7 +152,10 @@ int softmax_lower(u32 rows, u32 cols, float scale, unsigned zero, int u8, u32 *d
     *sram = end + cache;
     /* Fold the probability code scale into the reciprocal grid. A power
      * of two shifts only the exponent, including during interpolation. */
-    tables(coeff, u8 ? 256 : 1);
+    /* A row sum is at most cols * (1 + 2^-15). Below 508 columns
+     * the four-bit exponent covers every sum, leaving 64 instead
+     * of 16 knots per octave to reduce probability rounding errors. */
+    tables(coeff, codes ? 256 : 1, codes && cols < 508);
     const u32 last = UINT32_MAX, setup[7] = {1,20,8,last};
     memcpy(patch, setup, sizeof setup);
     memset(descriptor, 0, blocks * SOFTMAX_STEPS * 192);
@@ -180,7 +184,10 @@ int softmax_lower(u32 rows, u32 cols, float scale, unsigned zero, int u8, u32 *d
             u32 src = input * (external ? rows : scalar ? 1 : height);
             u32 dst = output * (i == NORMALIZE ? rows : height);
             d[0] = 0x80100046;
-            d[1] = extent | (external ? 5 : 3) | (i == NORMALIZE && !u8 ? 16 : 0);
+            d[1] = extent | (external ? 5 : 3);
+            /* Signed stores add a biased zero point, so both byte
+             * probability formats use a zero offset in word 22. */
+            if (i == NORMALIZE) d[1] |= codes ? sign << 5 : 16;
             d[2] = 0xf8000000;
             d[3] = extent | 4;
             d[4] = y << 25 | x << 18 | 0x4001;
@@ -214,16 +221,17 @@ int softmax_lower(u32 rows, u32 cols, float scale, unsigned zero, int u8, u32 *d
             if (scale && external) {
                 /* Maximum and Exp both consume the same affine codes.
                  * SP carries the high exponent bit in word 27. */
-                u32 s = bits(scale);
-                d[1] = d[3] = extent;
+                u32 s = bits(scale), raw = (uint8_t)zero;
+                d[1] = extent | sign << 3;
+                d[3] = extent;
                 d[2] = (s >> 23) << 27 | (s & 1) << 26;
-                d[15] = (s & 0x30000000) | (s >> 1 & 63) << 22 | zero << 2;
+                d[15] = (s & 0x30000000) | (s >> 1 & 63) << 22 | raw << 2;
                 d[17] |= (s >> 7) << 24;
-                d[22] |= (s >> 15 & 255) << 18 | zero;
+                d[22] |= (s >> 15 & 255) << 18 | raw;
                 d[27] = (d[27] & ~1u) | (s & (1u << 30));
                 if (i == MAXIMUM) {
-                    d[29] = bits((255 - zero) * scale);
-                    d[30] = bits(-(float)zero * scale);
+                    d[29] = bits((255 - 128*sign - zero) * scale);
+                    d[30] = bits(-(float)(128*sign + zero) * scale);
                 }
             }
         }
@@ -252,10 +260,12 @@ static float exponential(const u32 *table, float distance)
 static float reciprocal(const u32 *table, float sum)
 {
     u32 x = bits(sum) & ~255u;
-    u32 i = (x >> 19) & 1023;
+    u32 shift = (table[1024] >> 24) == 4 ? 17 : 19;
+    u32 i = (x >> shift) & 1023;
     float a = number(table[i] << 11);
     float b = number(table[(i + 1) & 1023] << 11);
-    return a + (b - a) * ((x & 0x7ffff) * 0x1p-19f);
+    u32 step = 1u << shift;
+    return a + (b - a) * ((float)(x & (step - 1)) / step);
 }
 
 static uint16_t read_half(const void *input, u32 i)
@@ -265,20 +275,23 @@ static uint16_t read_half(const void *input, u32 i)
     return h;
 }
 
-static float logit(const void *input, u32 i, float scale, int zero)
+static float logit(const void *input, u32 i, float scale, int zero, int sign)
 {
-    if (scale) return (((const uint8_t *)input)[i] - zero) * scale;
+    if (scale) {
+        int code = ((const uint8_t *)input)[i];
+        return ((sign ? (int8_t)code : code) - zero) * scale;
+    }
     return sp_half(read_half(input, i));
 }
 
 static int evaluate(const u32 *coeff, u32 cols, const void *input, void *output,
-                    float input_scale, int zero, int u8, u32 width)
+                    float input_scale, int zero, int sign, int codes, u32 width)
 {
     if (!coeff || !input || !output || !cols || cols > MAX_COLS) return 0;
     float maximum = input_scale ? -255 * input_scale : -65504;
     for (u32 i = 0; i < cols; ++i) {
         if (!input_scale && (read_half(input, i) & 0x7c00) == 0x7c00) return 0;
-        float value = logit(input, i, input_scale, zero);
+        float value = logit(input, i, input_scale, zero, sign);
         if (value > maximum) maximum = value;
     }
     /* Restart the reduction tree at tile boundaries. Recompute the
@@ -289,15 +302,16 @@ static int evaluate(const u32 *coeff, u32 cols, const void *input, void *output,
         for (u32 start = tile; start < end; start += 16) {
             float lanes[16] = {0};
             for (u32 i = 0; i < 16 && start + i < end; ++i)
-                lanes[i] = exponential(coeff, maximum - logit(input, start + i, input_scale, zero));
+                lanes[i] = exponential(coeff, maximum - logit(input, start + i, input_scale, zero, sign));
             sum += sp_sum16(lanes);
         }
     }
     float scale = reciprocal(coeff + TABLE_STRIDE, sum);
     for (u32 i = 0; i < cols; ++i) {
-        float value = exponential(coeff, maximum - logit(input, i, input_scale, zero)) * scale;
-        if (u8) {
-            ((uint8_t *)output)[i] = value >= 255 ? 255 : npu_output_code(value);
+        float value = exponential(coeff, maximum - logit(input, i, input_scale, zero, sign)) * scale;
+        if (codes) {
+            int code = value >= 255 ? 255 : npu_output_code(value);
+            ((uint8_t *)output)[i] = code - 128*sign;
             continue;
         }
         /* Round to nearest even, flushing binary16 subnormals. */
@@ -310,9 +324,9 @@ static int evaluate(const u32 *coeff, u32 cols, const void *input, void *output,
 }
 
 int softmax_evaluate(const u32 *coeff, u32 cols, const void *input, void *output,
-                     float input_scale, int zero, int u8)
+                     float input_scale, int zero, int sign, int codes)
 {
-    return evaluate(coeff, cols, input, output, input_scale, zero, u8, TILE);
+    return evaluate(coeff, cols, input, output, input_scale, zero, sign, codes, TILE);
 }
 
 #ifdef NBG_MODEL_OFFLINE
@@ -327,13 +341,13 @@ int softmax_sdk(const struct nbg_model *m, u32 first, u32 src, u32 cols, float s
                 u32 zero, u32 tile, u32 *coeff, const uint8_t *logits, uint8_t *output)
 {
     if (!tile || tile > cols) return 0;
-    if (output) return evaluate(coeff, cols, logits, output, scale, zero, 1, tile);
+    if (output) return evaluate(coeff, cols, logits, output, scale, zero, 0, 1, tile);
     u32 d[SOFTMAX_STEPS][48], p[1+SOFTMAX_PATCHES][7], sram;
     if (!__builtin_isnormal(scale) || scale <= 0 || !__builtin_isfinite(scale * 255) ||
-        !softmax_lower(1, cols, scale, zero, 1, *d, *p, coeff, &sram)) return 0;
+        !softmax_lower(1, cols, scale, zero, 0, 1, *d, *p, coeff, &sram)) return 0;
     u32 ring = (cols + 255) & ~255u, end = src + ring;
     if ((src & 255) || end > m->header.vip_sram_bytes || src < d[EXP_SUM][13]) return 0;
-    tables(coeff, 1);
+    tables(coeff, 1, 0);
     u32 banks = m->sections[NBG_COEFF_TABLE].bytes / 8;
     if (banks < 3) return 0;
     for (unsigned i = 0; i < 2; ++i) {
@@ -392,7 +406,7 @@ int softmax_sdk(const struct nbg_model *m, u32 first, u32 src, u32 cols, float s
             if (memcmp(patch, logits && k == 2 ? limit : p[j++], 28)) return 0;
         }
     }
-    tables(coeff, 256);
+    tables(coeff, 256, 0);
     return 1;
 }
 #endif

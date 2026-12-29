@@ -343,9 +343,10 @@ static unsigned input_cache(const struct npu_conv *c, struct tile *tile, unsigne
  * count bytes, one odd lane (13 bits each), 12 drain bits and alignment. */
 unsigned npu_conv_block(const struct npu_conv *c)
 {
-    if (!valid_shape(c) || c->groups > 1 || c->channel_scale) return 0;
+    if (!valid_shape(c) || c->groups > 1) return 0;
     unsigned fixed = 4*BLOCK + (BLOCK - 1) + CORES*((3*13 + 12 + 7)/8 + BLOCK - 1);
-    unsigned each = 4 + (13*padded(taps(c)) + 7)/8;
+    /* INT8 stores a multiplier alongside every bias. */
+    unsigned each = (c->channel_scale ? 8 : 4) + (13*padded(taps(c)) + 7)/8;
     unsigned minimum = (fixed + each + 255) & ~255u;
     if (minimum < 2560) minimum = 2560;
     if (minimum >= CACHE - BASE) return 0;

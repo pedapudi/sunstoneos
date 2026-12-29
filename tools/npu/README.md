@@ -90,15 +90,25 @@ classifier, keep the original interleaved pixels through the first
 convolution with `--keep-rgb`.
 
 ```sh
-python3 tools/npu/import_tflite.py --keep-rgb model.tflite model.onnx
-python3 tools/npu/import_onnx.py model.onnx --sequence classifier --fuse
+python3 tools/npu/import_tflite.py --keep-rgb model.tflite --sequence classifier
 ```
+
+The compiler builds the ONNX graph in memory. Replace `--sequence classifier`
+with `model.onnx` to inspect or edit the intermediate model instead.
 
 This emits an ONNX input transpose with permutation `[0,3,1,2]`.
 The compiler folds it into a private UINT8 input convolution.
 Feed NHWC bytes when the input dimensions in `plan.json` start with
 `3,width,height` (fastest first). Omit `--keep-rgb` for planar NCHW input.
 See [device measurements](../../docs/npu-conformance.md#interleaved-rgb).
+
+For a signed model, pass `--int8-rounding` to `import_tflite.py` to keep
+the integer rounding of filters, Add, Mul, Quantize and global averages.
+Keep the `sunstone.rounding=q31` metadata when editing the graph.
+The filter shader holds signed 32-bit sums in
+registers until it has applied both rounding steps. The default native
+path rounds once and allows more fusion. The [comparison](../../docs/npu-conformance.md#integer-convolution)
+separates the effects of rounding from agreement with the device.
 
 By default the translator requires all model outputs. To compile a subgraph,
 pass `--output-tensors` followed by the TFLite tensor indices in the desired
@@ -126,14 +136,16 @@ The first `count` records contain unclipped corners, scores and zero-based
 foreground categories in descending score order.
 
 Both byte types support ordinary and depthwise convolution, global means,
-2×2 and 3×3 MaxPool, asymmetric nearest resize, channel padding and
-contiguous channel slices. INT8 uses planar input and symmetric filters
+2×2 and 3×3 MaxPool, asymmetric nearest resize, 2× half-pixel bilinear
+resize, channel padding and contiguous channel slices. INT8 uses planar input and symmetric filters
 with one scale or a scale per output channel. Saturation can implement
-a fused ReLU or ReLU6 when the output range matches the clamp.
+a fused ReLU, ReLU6 or ReLU_N1_TO_1 when the output range matches the
+clamp. Otherwise a lookup clips the rounded codes.
 Add and Mul accept equal images. Mul can also take one gain per channel.
-The compiler evaluates private scalar expressions such as HardSwish
-over all 256 input codes and rounds at each explicit quantization.
-UINT8 also supports a final Softmax.
+Private chains of pointwise operations with scalar constants between
+dequantization and quantization use a single 256-entry lookup. Each
+explicit quantization still rounds. A visible intermediate ends the chain.
+Both byte types support Softmax with the same type on both ports.
 The translator rescales differing Concat inputs before the join. A private
 conversion can write directly into a contiguous slice of the result.
 When all inputs to a
@@ -204,7 +216,7 @@ are dictionaries of raw tensor bytes by name.
 | `convert DIMS... IN OUT` | Finite binary16 (`f16`) or signed `q0`–`q126` | Signed `q0`–`q112` from binary16, or `f16` from signed codes |
 | `convert DIMS... u8 SCALE ZERO qF` | Affine byte or signed QF, either direction | Swap the formats for the reverse conversion. Use `i8` for signed bytes |
 | `relu DIMS... F` or `relu DIMS... IN OUT` | Signed QF or a `convert` input | Same scale or a `convert` output |
-| `add DIMS... [x DIMS...] [qY]`, `sub DIMS... [x DIMS...] [qY]` | Two finite binary16 tensors | Signed QY, default Q12 |
+| `add` or `sub` followed by `DIMS... [x DIMS...] [qY\|f16]` | Two finite binary16 tensors | Signed QY (default Q12) or binary16 |
 | `mul DIMS... [x DIMS...] [qA qB qY]` | Signed QA and QB | Signed QY, defaults 13, 12, 12 |
 | `mul-add` or `mul-add-rhs` followed by `DIMS... [qX qZ f16 qM qY]` | QX, QZ, finite binary16 | QY via QM, defaults X=13, Z=M=Y=12 |
 | `add-mul-rhs DIMS... [f16 f16 qW qM qY]` | Two finite binary16 tensors, QW | QY via QM, defaults W=13, M=12, Y=11 |
@@ -212,8 +224,10 @@ are dictionaries of raw tensor bytes by name.
 | `tanh DIMS... [IN OUT]` | Finite binary16 (default) or QI | QO or binary16 for binary16 input (default) |
 | `swish DIMS... [qI qO]` | QI (default Q13) | QO (default Q13) |
 | `deep R C` | Q13, Q12, Q13 | Q10 ReLU of w × (x × z + w) |
+| `expression INPUTS RANK DIMS... OP A [B] ...` | Equal-shaped finite binary16 tensors, operands numbered from zero | Last operation's binary16 result |
 | `softmax DIMS... [cols=N\|row]` | Binary16 rows | Binary16 probabilities |
-| `softmax-u8 DIMS... XS XZ [cols=N\|row]` | Affine UINT8 rows | Binary16 probabilities |
+| `softmax-u8 DIMS... XS XZ [cols=N\|row] [u8]` | Affine UINT8 rows | Binary16 or UINT8 probabilities (scale 1/256, zero point 0) |
+| `softmax-i8 DIMS... XS XZ [cols=N\|row] [i8]` | Affine INT8 rows | Binary16 or INT8 probabilities (scale 1/256, zero point −128) |
 | `layernorm DIMS... IN_FL OUT_FL` | Signed fixed point, beta then gamma as binary32 on compiler stdin | Signed fixed point |
 | `glu R C [I] O` | QI split along columns (default Q13) | QO with half as many columns |
 | `matmul [B ...] R K C AF BF YF` | Two batched signed matrices [B,R,K] and [B,K,C] | Signed [B,R,C] |
@@ -228,13 +242,17 @@ are dictionaries of raw tensor bytes by name.
 | `resize-u8 W H C OUT_W OUT_H SCALE ZERO` | Byte image | Nearest neighbor with floor rounding |
 | `slice-u8 W H C START COUNT SCALE ZERO` | Byte image | COUNT planes from zero-based START |
 | `mul-u8 W H C AS AZ BS BZ YS YZ [channel]` | Two images or one image and C gains | Rescaled products |
+| `add-i8-q31 W H C AS AZ BS BZ YS YZ` | Two signed images | Integer rescaled sums |
+| `mul-i8-q31 W H C AS AZ BS BZ YS YZ [channel]` | Two signed images or one image and C gains | Integer rescaled products |
+| `avgpool-i8 W H C SCALE ZERO` | Signed image | One rounded mean per plane |
+| `dot-i8 W H K OUT GROUPS XS XZ YS YZ` | K signed bytes per point, GROUPS is 1 or OUT | OUT signed planes |
 | `lookup X XS XZ Y YS YZ DIMS...` | X and Y each `u8` or `i8` | Read 256 output codes from stdin in raw byte order |
 | `avgpool W H C KW KH S I O` | Signed QI, NCHW batch one | Signed QO means in KW × KH windows |
 | `concat-axis AXIS RANK DIMS... [DIMS...]` | One to eight binary16 tensors of equal rank | Join along the selected axis |
 | `concat-u8 SCALE ZERO AXIS RANK DIMS... [DIMS...]` | Byte tensors with a common scale and zero point | Join along the selected axis, preserving codes |
 | `join-u8 YS YZ AXIS RANK XS XZ DIMS... [XS XZ DIMS...]` | One affine per source | Convert and join contiguous ranges |
 | `sigmoid-u8 SCALE ZERO DIMS...` | Byte codes | Probabilities in steps of 1/256 |
-| `transpose-u8 SCALE ZERO COLS RANK DIMS... OUT_DIMS...` | Byte matrix with COLS columns | Transpose, then expose the requested shape |
+| `transpose-u8 SCALE ZERO COLS RANK DIMS... OUT_DIMS... [blocks PLANES CELL]` | PLANES matrices with COLS columns of CELL bytes each. PLANES and CELL default to 1 | Transpose each matrix, then expose the requested shape |
 | `concat W H LEFT RIGHT` | Two binary16 NCHW images, batch one, LEFT and RIGHT channels | One image with LEFT + RIGHT channels |
 | `relative-shift H T` | FP32 [H,T,2T−1] | FP32 [H,T,T] |
 | `reciprocal DIMS... F` or `reciprocal DIMS... f16` | Signed Q0–Q15 or binary16 | Saturated Q15 or binary16 |
@@ -248,9 +266,36 @@ order. Use one to six positive extents for `DIMS...`, outermost
 first on the CLI and innermost first in C. Pointwise kernels use 13-bit
 width and height, 14-bit channels and one operation per higher-dimensional
 slice. Their tiles hold at most 320 elements, with 7 bits per axis. ReLU
-preserves the signed 32-bit scale position. For Add and Sub, Y must lie in
-[−126,111]. For Mul the corresponding range for Y − A − B is [−126,112].
+preserves the signed 32-bit scale position. For fixed-point Add and Sub
+outputs, Y must lie in [−126,111]. For Mul the corresponding range for
+Y − A − B is [−126,112].
 These bounds keep scale and clamp calculations representable in binary32.
+
+The ONNX sequence compiler accepts any axis order on packed byte tensors
+of rank one to six. Each transpose exchanges two adjacent groups of axes.
+Leading axes count independent matrices and trailing axes form one cell.
+For example, swapping the two middle axes of [2,3,5,7] uses two matrices
+of 3×5 cells, each seven bytes wide. More complex permutations need at most
+rank minus one linked transposes. Each row pitch must fit 28 bits.
+
+For binary16 sums and differences, use `f16,f16,f16` in ONNX. The stream
+processor rounds ties to even and flushes subnormals to signed zero.
+Magnitudes of 65520 or more round to infinity. Keep results below that
+threshold when the next operation requires finite inputs.
+
+`expression` runs one shader. Use `add sub mul min max` with two operands
+or `floor neg abs relu` with one. Number the results consecutively after
+the inputs. For example, `expression 2 1 1024 mul 0 1 abs 2` computes
+the absolute product of two vectors. Every value must contribute to the
+result. Each step rounds to binary16 with ties to even, flushes subnormals
+and zeros to positive zero and saturates at ±65504. The instruction
+encoder accepts eight inputs, ten live values and 256 value indices.
+
+`dot-i8` reads OUT filter rows from stdin. Pad K signed weights to a
+multiple of 16 bytes with zeros. Append four little-endian INT32 words
+to each row, in order, for the Q31 multiplier, signed shift, bias minus
+XZ times the sum of the weights, and a reserved zero. The compiler
+checks the accumulator range including the shift before emitting code.
 
 The stream processor converts between binary16 and signed codes with one
 power-of-two scale. It rounds ties to even, saturates signed results and
@@ -270,9 +315,9 @@ the image shader reads column zero and reuses its first lane across
 each vector. Both operand orders work. The same shader broadcasts across
 adjacent crossed axes in one launch per outer slice. The shader converts
 through signed INT32, so Add and Sub require Y ≤ 14 and Mul requires
-Y − A − B ≤ 0 on this path. Other shapes and scales use a launch per
-common contiguous slice, down to one element for a broadcast on the
-innermost axis. All paths read packed inputs without expanding them.
+Y − A − B ≤ 0 on this path. Binary16 outputs and other shapes and
+scales use a launch per common contiguous slice, down to one element for a
+broadcast on the innermost axis. All paths read packed inputs without expanding them.
 
 Floor, Exp, Sin and Reciprocal pack elements into an image with 16-bit
 width and height. A second dispatch handles a short final row when needed.
@@ -367,9 +412,11 @@ All dimensions outside the selected axis must match. Use the same
 `f16` or `qN` format for every floating-point port. Byte tensors must
 agree on signedness, scale and zero point. The compiler
 copies each contiguous run directly to its output offset and advances by
-the full output stride between runs. The destination pitch must fit 28
-bits. The compiler splits long runs and groups of more than 8,191 planes
-into multiple launches. The short CLI form joins two NCHW images along
+the full output stride between runs. A row pitch has 28 bits. The
+single-row copy can use all 32 bits of the plane stride. The compiler
+splits long runs and groups of more than 8,191 planes into multiple
+launches. The ONNX sequence planner splits wide joins into ordered
+groups. The short CLI form joins two NCHW images along
 the channel axis.
 
 The [relative shift](../npu-relative-shift-fixture.py) takes `--formats f32,f32`.

@@ -6,7 +6,7 @@ typedef uint32_t u32;
 /* The 128-bit ALU layout, split opcode and operand fields follow Mesa
  * src/etnaviv/isa/etnaviv.xml. The lane converter and image mode fields
  * are inferred for this target's eight-half image operations only. */
-enum { ADD = 1, MAD = 2, MUL = 3, SELECT = 15, OR = 0x5c, EXP2 = 0x11, SIN = 0x22, FLOOR = 0x25, LANES = 0x45, CONVERT = 0x72,
+enum { ADD = 1, MAD = 2, MUL = 3, MOV = 9, SELECT = 15, OR = 0x5c, EXP2 = 0x11, SIN = 0x22, FLOOR = 0x25, LANES = 0x45, CONVERT = 0x72,
        IMAGE_LOAD = 0x79, IMAGE_STORE = 0x7a };
 enum { TEMP = 0, UNIFORM = 2, CONTROL = 4, IMMEDIATE = 7 };
 enum { XYZW = 0xe4, XYYY = 0x54, F32 = 0, I32 = 1, F16 = 4, I16 = 5 };
@@ -64,13 +64,13 @@ void shader_source(u32 *p, unsigned slot, u32 group, u32 reg, u32 swizzle)
     }
 }
 
-static void image(u32 *p, int store)
+static void image(u32 *p, int store, u32 port, u32 reg)
 {
-    shader_instruction(p, store ? IMAGE_STORE : IMAGE_LOAD, I16, store ? UINT32_MAX : 1, 0);
+    shader_instruction(p, store ? IMAGE_STORE : IMAGE_LOAD, I16, store ? UINT32_MAX : reg, 0);
     p[0] |= 7u << 27 | (store ? 1u << 11 : 0);
-    shader_source(p, 0, UNIFORM, store ? OUTPUT : INPUT, XYZW);
+    shader_source(p, 0, UNIFORM, port, XYZW);
     shader_source(p, 1, TEMP, 0, XYYY); /* dispatch coordinates */
-    if (store) shader_source(p, 2, TEMP, 1, XYZW);
+    if (store) shader_source(p, 2, TEMP, reg, XYZW);
     else {
         shader_source(p, 2, IMMEDIATE, 0, 0);
         p[3] |= 2u << 25; /* signed zero */
@@ -250,7 +250,7 @@ static void program(enum shader_op op, u32 *p, u32 scale)
      * that order. The scalar instructions instead write t3 and t2,
      * so we can reclaim t1 for the low result at the output scale. */
     u32 extra = op == SHADER_REFERENCE_EXP || op == SHADER_EXP;
-    image(p, 0);
+    image(p, 0, INPUT, 1);
     lanes(p + 4, 2, UNPACK_LOW + extra, 1, 1);
     lanes(p + 8, 1, UNPACK_HIGH + extra, 1, 1);
     p += 12;
@@ -277,7 +277,7 @@ static void program(enum shader_op op, u32 *p, u32 scale)
         shader_convert_half(p, r);
     }
     lanes(p, 1, PACK + extra, low, high);
-    image(p + 4, 1);
+    image(p + 4, 1, OUTPUT, 1);
 }
 
 /* Each lane selects one half and multiplies it by binary16 one.
@@ -294,6 +294,143 @@ void shader_half_mapping(u32 *m, u32 start, int pack)
         m[4] |= 2u << (4 * slot);
         m[8 + slot] = 0x3c00;
     }
+}
+
+/* t0 holds coordinates, t1..t3 hold the operands. The largest
+ * temporary count observed in A733 binaries is 14 (state 0x0403). */
+enum { FIRST_VALUE = 4, TEMPS = 14 };
+
+static unsigned expression_length(int binary)
+{
+    /* For each half, unpack, compute and convert. Pack both halves once. */
+    return 2 * (3 + binary) + 1;
+}
+
+/* Keep each value in one packed register. Unpack both sources into
+ * t1/t2 or t3, then round and pack before the next operation. This
+ * preserves the binary16 boundaries even when a branch reuses a value. */
+static void alu(u32 *p, unsigned op, u32 r)
+{
+    if (op == EX_MUL) vector(p, MUL, r, r, 3, 0);
+    else if (op == EX_ADD || op == EX_SUB) vector(p, ADD, r, r, 0, op == EX_ADD ? 3 : -3);
+    else if (op == EX_MIN || op == EX_MAX)
+        vector(p, SELECT | (op == EX_MIN ? 1 : 2) << 6, r, r, 3, r);
+    else if (op == EX_RELU) {
+        vector(p, SELECT | 2 << 6, r, r, 0, r);
+        shader_source(p, 1, IMMEDIATE, 0, 0);
+    } else {
+        vector(p, op == EX_FLOOR ? FLOOR : MOV, r, 0, 0, op == EX_NEG ? -(int)r : (int)r);
+        if (op == EX_ABS) p[3] |= 1u << 23;
+    }
+}
+
+u32 shader_expression_bytes(unsigned inputs, unsigned count, const struct shader_node *nodes)
+{
+    if (!inputs || inputs > 8 || !count || count > 256 - inputs || !nodes) return 0;
+    u32 instructions = inputs + 1;
+    for (unsigned i = 0; i < count; ++i) {
+        struct shader_node n = nodes[i];
+        if (n.op > EX_RELU || n.a >= inputs + i || n.b >= inputs + i ||
+            (n.op > EX_MAX && n.b != n.a)) return 0;
+        instructions += expression_length(n.op <= EX_MAX);
+    }
+    return instructions * 16;
+}
+
+int shader_expression(unsigned inputs, unsigned count, const struct shader_node *nodes,
+                      u32 width, u32 rows, u32 *code, u32 *state)
+{
+    /* Recycle packed registers after their last read. */
+    uint8_t last[256] = {0}, reg[256];
+    for (unsigned i = 0; i < count; ++i) {
+        last[nodes[i].a] = inputs + i;
+        last[nodes[i].b] = inputs + i;
+    }
+    u32 *p = code, used = 0, temps = FIRST_VALUE;
+    u32 low = 2 * (inputs + 1);
+    for (unsigned i = 0; i < inputs + count; ++i) {
+        if (!last[i] && i + 1 != inputs + count) return 0;
+        if (i >= inputs) {
+            struct shader_node n = nodes[i - inputs];
+            for (u32 r = 1; r <= 2; ++r) {
+                lanes(p, r, low + 4*(r-1), reg[n.a], reg[n.a]);
+                p += 4;
+                if (n.op <= EX_MAX) {
+                    lanes(p, 3, low + 4*(r-1), reg[n.b], reg[n.b]);
+                    p += 4;
+                }
+                alu(p, n.op, r);
+                shader_convert_half(p + 4, r);
+                p += 8;
+            }
+            if (last[n.a] == i) used &= ~(1u << reg[n.a]);
+            if (last[n.b] == i) used &= ~(1u << reg[n.b]);
+        }
+        unsigned dst = FIRST_VALUE;
+        while (used & (1u << dst)) ++dst;
+        if (dst == TEMPS) return 0;
+        used |= 1u << dst;
+        reg[i] = dst;
+        if (temps <= dst) temps = dst + 1;
+        if (i < inputs) image(p, 0, 2*i, dst);
+        else lanes(p, dst, low + 8, 1, 2);
+        p += 4;
+    }
+    image(p, 1, 2*inputs, reg[inputs+count-1]);
+    u32 instructions = (p - code) / 4 + 1;
+    memset(p + 4, 0, (-instructions & 15) * 16);
+
+    p = shader_prologue(state);
+    const u32 d[] = {0, 2*width, rows << 16 | width, 0x44404071 | (rows > 1 ? 0x1000 : 0),
+                     2*width*rows, 1, 0x10dd10b0, 0};
+    for (u32 i = 0; i < low; ++i) p = shader_uniform(p, 4*i, d + 4*(i%2));
+    for (u32 i = 0; i < 3; ++i) {
+        u32 m[16] = {0};
+        shader_half_mapping(m, 4*i, i == 2);
+        for (u32 j = 0; j < 16; j += 4) p = shader_uniform(p, 4*low + 16*i + j, m + j);
+    }
+    u32 y = shader_group(rows);
+    shader_dispatch_group(shader_setup(p), instructions, temps, 8, y, 1, (width+31)/32, rows/y, 1);
+    return 1;
+}
+
+/* Recover only the operands and operation for a canonical rebuild.
+ * Each low half starts with one or two unpacks and ends at the ALU.
+ * The final pack names the register that holds this result. */
+unsigned shader_decode_expression(unsigned inputs, const uint8_t *program, size_t bytes,
+                                  struct shader_node nodes[256])
+{
+    if (inputs > 8 || bytes < 16*(inputs+1)) return 0;
+    uint8_t value[16] = {0};
+    for (unsigned i = 0; i < inputs; ++i) value[FIRST_VALUE+i] = i;
+    program += 16*inputs;
+    bytes -= 16*(inputs+1);
+    unsigned count = 0;
+    while (bytes) {
+        if (bytes < expression_length(0)*16 || count == 256-inputs) return 0;
+        u32 p[12], pack;
+        memcpy(p, program, sizeof p);
+        int binary = (p[4] & 63) == (LANES & 63);
+        unsigned length = expression_length(binary)*16;
+        if (bytes < length) return 0;
+        u32 *a = p + (binary ? 8 : 4);
+        unsigned kind;
+        switch (a[0] & 63) {
+        case MUL: kind = EX_MUL; break;
+        case ADD: kind = a[3] >> 22 & 1 ? EX_SUB : EX_ADD; break;
+        case SELECT: kind = !binary ? EX_RELU : a[0] >> 6 & 1 ? EX_MIN : EX_MAX; break;
+        case FLOOR: kind = EX_FLOOR; break;
+        case MOV: kind = a[3] >> 22 & 1 ? EX_NEG : EX_ABS; break;
+        default: return 0;
+        }
+        unsigned x = value[p[1] >> 12 & 15], y = binary ? value[p[5] >> 12 & 15] : x;
+        nodes[count] = (struct shader_node){kind,x,y};
+        bytes -= length;
+        program += length;
+        memcpy(&pack, program - 16, sizeof pack);
+        value[pack >> 16 & 15] = inputs + count++;
+    }
+    return count;
 }
 
 int shader_elementwise(enum shader_op op, u32 width, u32 rows, u32 *code, u32 *state)
@@ -495,9 +632,13 @@ int16_t shader_narrow(float value)
     u32 bits;
     memcpy(&bits, &value, 4);
     u32 mag = bits & 0x7fffffff;
+    /* The last half subnormal is one 2^-24 step below 2^-14.
+     * The midpoint rounds up to the even smallest normal. */
+    if (mag < (113u << 23) - (1u << 13)) return 0;
+    if (mag < (113u << 23)) mag = 113u << 23;
     mag = (mag + 4095 + ((mag >> 13) & 1)) >> 13;
-    return mag < (113u << 10) ? 0 : mag >= (143u << 10) ? 0x7bff :
-           (int16_t)((mag - (112u << 10)) | ((bits >> 31) << 15));
+    mag = mag >= (143u << 10) ? 0x7bff : mag - (112u << 10);
+    return (int16_t)(mag | ((bits >> 31) << 15));
 }
 
 int shader_evaluate(enum shader_op op, uint16_t input, int16_t *out, enum npu_sin_mode mode)

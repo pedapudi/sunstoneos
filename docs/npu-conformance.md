@@ -601,6 +601,50 @@ to 6. TFLite rounded the intermediate to 1,664, then divided by 256
 and rounded 6.5 to 7. The difference can grow across layers. These
 inputs establish neither an error bound nor classification accuracy.
 
+## Integer convolution
+
+The default NN command rounds once. On signed inputs the TFLite importer
+can request `--int8-rounding`. A shader computes the exact INT32
+sum including bias, multiplies it by a Q31 significand, rounds
+the high product with ties toward positive infinity and rounds division
+by a power of two with ties away from zero. It stores only the final byte.
+The simulator also offered a type 9 convolution output. On hardware it
+clipped the sum and left part of the output unwritten
+(`1798581658120287845-0209fc05`). The loader now rejects this mode.
+
+For each [speech input](sources.md#image-classifier-references), start
+NumPy's `default_rng(300)` afresh and draw `integers(-128,128,shape,dtype='i1')`
+in the original TFLite layout. The reference is TFLite Runtime 2.14
+with `BUILTIN_REF`. The columns count unequal output codes in emulation.
+The default column records the earlier single-round comparison.
+
+| Graph | Default | Integer rounding | Largest remaining difference |
+| --- | ---: | ---: | ---: |
+| DS-CNN | 1 / 12 | 0 / 12 | 0 |
+| Wav2Letter | 577 / 4,292 | 0 / 4,292 | 0 |
+
+All Wav2Letter codes now agree after Softmax on these 148 synthetic frames.
+On [3-1](evidence/npu.jsonl) DS-CNN and four dot products including
+cancellation beyond 2²⁴ matched all 1,405 bytes (`1798583291493675316-b94b2eaf`).
+Three multi-filter projections, a six-axis permutation and a binary16
+expression with a one-element tail matched 411,320 bytes
+(`1798584459547595754-f106bbbd`). These checks test arithmetic only.
+
+For SSD MobileNetV3, the planar photo input had SHA-256
+`a7952307fa48b9dbd0cf1f10d0233db43ac0d9070c867547dfbed94de4e90a60`.
+The board matched all 193,230 reference bytes before detection decoding.
+Sharing each input load across two or four filters reduced the time for
+one joined submission of 260 jobs and 284 links from 147,406 to 134,791 µs
+(`1798583669307005951-f0b42174`, `1798584548890230275-0ac6dde0`).
+One pair of runs cannot establish sustained performance.
+
+On [3-1](evidence/npu.jsonl) (`1798579569407056605-09fade2e`), one
+submission ran both default graphs and YOLOX. All 305,969 output bytes
+matched the emulator. The SDK simulator agreed at all 13,336,628 stage
+output bytes. A later planner change combined private pooling and filter
+jobs. YOLOX went from 91 jobs and 114 links to 83 and 103. Its 301,665
+emulated output bytes stayed identical.
+
 ## Object detection
 
 Translate [MobileDet](sources.md#image-classifier-references) with
@@ -624,6 +668,15 @@ The SDK also changed the pre-sigmoid scale and zero point from 0.0485784
 and 220 to 0.0313735 and 201. All three chose class 16 first, scoring
 0.7461 (TFLite), 0.7500 (SDK) and 0.7539 (native). One photo cannot
 establish detection accuracy.
+
+For EfficientDet Lite0, [3-1](evidence/npu.jsonl)
+(`1798577516770920077-8bf144bb`) ran 131 jobs and the application decoder.
+All 76,824 box and 1,728,540 score bytes matched the emulator. The SDK
+simulator matched the native graph at all 10,091,192 stage output bytes.
+On the same tensors the application and TFLite agreed on all 25 classes
+and scores, with corner errors below 0.000001. On the photo, native and
+TFLite chose class 16 at 0.73828125. A separate SDK compilation changed
+the quantization and scored it at 0.7421875.
 
 ## Encoder layout
 

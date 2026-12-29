@@ -5,7 +5,7 @@ from collections import Counter
 import numpy as np
 from onnx import TensorProto, helper, numpy_helper
 
-from quantize import _array
+from quantize import _array, q31
 
 
 def _affine(values):
@@ -19,7 +19,7 @@ def _affine(values):
     return scale, min(255, round(-lo / float(scale)))
 
 
-def _padding(attrs, shape, k, stride):
+def _padding(attrs, shape, kernel, strides):
     mode = attrs.pop('auto_pad', b'NOTSET')
     if mode == b'NOTSET':
         return attrs.pop('pads', [0]*4)
@@ -29,9 +29,86 @@ def _padding(attrs, shape, k, stride):
         raise ValueError('unknown Conv padding mode')
     # SAME produces ceil(input / stride) windows. Put an odd extra
     # pixel at the end for UPPER or at the beginning for LOWER.
-    total = [max(0, ((d-1) // stride)*stride + k - d) for d in shape]
+    total = [max(0, ((d-1) // s)*s + k - d) for d, k, s in zip(shape, kernel, strides)]
     before = [(n + (mode == b'SAME_LOWER')) // 2 for n in total]
     return before + [n - b for n, b in zip(total, before)]
+
+
+def q31_rounding(node, dtype):
+    rounding = [p.value for p in node.metadata_props if p.key == 'sunstone.rounding']
+    if rounding and (dtype != TensorProto.INT8 or rounding != ['q31']):
+        raise ValueError('expected Q31 rounding on signed byte inputs')
+    return bool(rounding)
+
+
+def lower_windows(graph):
+    """Expose one packed input per filter tap before a single dot product.
+    Preserve the direct NN path when its spatial fields can express the read.
+    Only the private fragment changes. Weight scales and biases stay put.
+    """
+    node = graph.node[0]
+    if node.op_type != 'QLinearConv' or len(graph.input) != 1:
+        return []
+    params = {t.name: t for t in graph.initializer}
+    x = graph.input[0].type.tensor_type
+    kernel = params.get(node.input[3])
+    if kernel is None or not all(name in params for name in node.input[1:3]):
+        raise ValueError('expected constant filters, input scale and zero point')
+    dims = [d.dim_value for d in x.shape.dim]
+    attrs = {a.name: helper.get_attribute_value(a) for a in node.attribute}
+    strides = attrs.pop('strides', [1, 1])
+    dilation = attrs.pop('dilations', [1, 1])
+    if (len(dims) != 4 or dims[0] != 1 or len(kernel.dims) != 4
+            or len(strides) != 2 or len(dilation) != 2 or min(*strides, *dilation) < 1):
+        raise ValueError('expected one NCHW image and positive 2D filter steps')
+    _, c, h, w = dims
+    out, planes, kh, kw = kernel.dims
+    sy, sx = strides
+    dy, dx = dilation
+    extents = [(kh-1)*dy+1, (kw-1)*dx+1]
+    pads = _padding(attrs, (h, w), extents, strides)
+    if (len(pads) != 4 or min(pads) < 0 or min(c,h,w,out,kh,kw) < 1
+            or attrs.pop('kernel_shape', [kh, kw]) != [kh, kw]):
+        raise ValueError('invalid convolution kernel or padding')
+    exact = q31_rounding(node, x.elem_type)
+    if (not exact and kh == kw and kh in (1, 3, 5, 7) and sy == sx and sy <= 2
+            and dx == dy == 1 and max(pads) <= kh//2):
+        return []
+    groups = attrs.pop('group', 1)
+    if groups != 1 and not (exact and groups == c == out):
+        raise ValueError('gathered filters require ungrouped or Q31 depthwise convolution')
+    if (attrs or c != groups * planes
+            or kernel.data_location or kernel.external_data or kernel.HasField('segment')
+            or not _codes_fit(kernel, x.elem_type)
+            or x.elem_type not in (TensorProto.INT8, TensorProto.UINT8)):
+        raise ValueError('gathered filters need byte weights in OIHW order')
+    oh, ow = (1 + (d+a+b-k)//s for d, a, b, k, s in zip((h,w), pads, pads[2:], extents, strides))
+    if min(oh, ow) <= 0:
+        raise ValueError('empty convolution window')
+    scale, zero = scalar_affine(params[node.input[1]], params[node.input[2]], x.elem_type)
+    commands = []
+    if kh != 1 or kw != 1 or sx != 1 or sy != 1 or any(pads):
+        cmd = 'windows-i8' if x.elem_type == TensorProto.INT8 else 'windows-u8'
+        window = (w, h, c, ow, oh, kw, kh, sx, sy, pads[1], pads[0])
+        commands.append(['compile', cmd, *map(str, window), format(scale, '.9g'), str(zero),
+                         str(zero), str(dx), str(dy)])
+    # The gather writes KY, KX, C planes. For depthwise filters each
+    # channel belongs to a different group and moves with the pixels.
+    taps = kh*kw*planes
+    src = [1, groups*taps, oh, ow]
+    cols = groups*oh*ow
+    if exact and taps > 1 and cols > 1:
+        commands.append(['compile', 'transpose-i8', format(scale, '.9g'), str(zero),
+                         str(cols), '4', *map(str, src + [groups, oh, ow, taps])])
+    # Keep a logical NCHW pointwise convolution for ONNX validation.
+    if kh != 1 or kw != 1:
+        weights = numpy_helper.to_array(kernel).transpose(0, 2, 3, 1)
+        kernel.CopyFrom(numpy_helper.from_array(weights.reshape(out, taps, 1, 1), kernel.name))
+    del node.attribute[:]
+    if groups != 1:
+        node.attribute.append(helper.make_attribute('group', groups))
+    graph.input[0].CopyFrom(helper.make_tensor_value_info(node.input[0], x.elem_type, src))
+    return commands
 
 
 def _forward(images, weights, bias, relu, stride, pads):
@@ -152,9 +229,13 @@ def _qlinear(node, params, dtype, outputs):
     x = scalar_affine(params[node.input[1]], params[node.input[2]], dtype)
     y = scalar_affine(params[node.input[6]], params[node.input[7]], dtype)
     scale, zero = (params[name] for name in node.input[4:6])
-    if dtype == TensorProto.UINT8:
-        return x + scalar_affine(scale, zero) + y, None
     step, code = _quantization(scale, zero, dtype)
+    if dtype == TensorProto.UINT8:
+        # A uniform per-output vector and a scalar encode the same filter.
+        if (not step.size or step.shape not in ((), (outputs,))
+                or np.any(step != step.flat[0]) or np.any(code != code.flat[0])):
+            raise ValueError('UINT8 filters need one common scale and zero point')
+        return x + (step.flat[0].item(), code.flat[0].item()) + y, None
     if step.shape not in ((), (outputs,)) or code.any():
         raise ValueError('INT8 weights require symmetric per-tensor or per-output quantization')
     return x + y, np.broadcast_to(step, (outputs,))
@@ -227,7 +308,28 @@ def average_pool(node, shape, kh, kw, stride, calibration):
             str(k), ','.join(map(str, pads)), str(stride), str(channels)], payload
 
 
-def convolution(graph, shapes, affine, shape, chain=False, calibration=None):
+def _dot(weights, bias, affine, scales, groups, spatial):
+    xs, xz, ys, yz = affine
+    outputs, taps = weights.shape[:2]
+    w = weights.reshape(outputs, taps)
+    # The shader reads raw codes. Center the input in the bias once,
+    # keeping the correction wide until the INT32 table entry is checked.
+    corrected = bias - xz*w.sum(axis=1, dtype=np.int64)
+    if (corrected < -2**31).any() or (corrected >= 2**31).any():
+        raise ValueError('corrected Conv bias exceeds int32')
+    padded = (taps + 15) & ~15
+    table = np.zeros((outputs, padded + 16), dtype='i1')
+    table[:, :taps] = w
+    params = table[:, padded:].view('<i4')
+    # Form the Q31 multiplier directly from the declared scales. An
+    # intermediate binary32 gain can change the rounded high product.
+    params[:, :2] = [q31(xs*float(scale)/ys) for scale in scales]
+    params[:, 2] = corrected
+    return ['compile', 'dot-i8', *map(str, (*spatial[::-1], taps, outputs, groups)),
+            format(xs, '.9g'), str(xz), format(ys, '.9g'), str(yz)], table.tobytes()
+
+
+def convolution(graph, shapes, affine, shape, chain=False, calibration=None, packed=False):
     """Use one input, weight and output affine per UINT8 branch.
     For one input, calibration images can supply all UINT8 ranges.
     INT8 branches use symmetric weights. For floating-point Conv,
@@ -250,6 +352,9 @@ def convolution(graph, shapes, affine, shape, chain=False, calibration=None):
     if encoded:
         dtype = graph.input[0].type.tensor_type.elem_type
         affine, channel_scales = _qlinear(nodes[0], params, dtype, shapes[1][1])
+    exact = encoded and q31_rounding(nodes[0], dtype)
+    if exact and not packed:
+        raise ValueError('Q31 rounding requires an INT8 convolution and --sequence')
     signed = not chain and affine is not None and len(affine) == 4 * count
     step = 4 if signed else 6
     if count not in (1, 2) or (affine is not None and len(affine) != count * step):
@@ -310,13 +415,18 @@ def convolution(graph, shapes, affine, shape, chain=False, calibration=None):
         stride = attrs['strides'][0] if attrs['strides'] else 0
         if k not in (1, 3, 5, 7) or stride not in (1, 2):
             raise ValueError('unsupported Conv geometry')
-        pads = _padding(attrs, (height, width), k, stride)
+        pads = _padding(attrs, (height, width), (k, k), (stride, stride))
         if len(pads) != 4 or any(not 0 <= p <= k // 2 for p in pads):
             raise ValueError('unsupported Conv padding')
         if count != 1 and (k, pads, stride) != (3, [int(chain)]*4, 1 + chain):
             raise ValueError('unexpected paired Conv geometry')
         groups = attrs['group']
-        if groups != 1 and (groups != channels or outputs != channels or count != 1):
+        if exact:
+            # lower_windows has already checked the original group count.
+            if (groups not in (1, outputs) or channels % groups or
+                    (k, pads, stride) != (1, [0]*4, 1)):
+                raise ValueError('expected packed Q31 pointwise groups')
+        elif groups != 1 and (groups != channels or outputs != channels or count != 1):
             raise ValueError('expected a single depthwise Conv with one filter per channel')
         if (attrs.pop('kernel_shape', [k]*2) != [k]*2
                 or attrs != dict(defaults, group=groups, strides=[stride]*2)):
@@ -356,6 +466,9 @@ def convolution(graph, shapes, affine, shape, chain=False, calibration=None):
         # UINT8 saturation implements ReLU only when code zero means zero.
         if relu and int(layer[-1]) != 0:
             raise ValueError('fused Relu requires UINT8 output zero point zero')
+        if exact:
+            command, data = _dot(weights, bias, layer, channel_scales, groups, spatial)
+            continue
         args, payload = _parameters(weights, bias, layer, signed, encoded)
         command.extend((str(width), str(height), str(channels), str(outputs), *args))
         if count == 1 and (pool or groups != 1 or (k, pads, stride) != (3, [0]*4, 1)):

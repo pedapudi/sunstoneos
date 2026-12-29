@@ -30,7 +30,7 @@
 
 struct npu_conformance_tensor {
     uint32_t rank;
-    vsi_size_t size[4];
+    vsi_size_t size[6];
     vsi_nn_type_e type;
     float scale;
     int32_t zero_point;
@@ -176,7 +176,8 @@ int main(int argc, char **argv)
         memcpy(attr.size, t->size, sizeof(t->size));
         attr.dim_num = t->rank;
         attr.dtype.vx_type = t->type;
-        attr.dtype.qnt_type = VSI_NN_QNT_TYPE_AFFINE_ASYMMETRIC;
+        attr.dtype.qnt_type = t->type == VSI_NN_TYPE_FLOAT16 ? VSI_NN_QNT_TYPE_NONE
+                                                             : VSI_NN_QNT_TYPE_AFFINE_ASYMMETRIC;
         attr.dtype.scale = t->scale;
         attr.dtype.zero_point = t->zero_point;
         ids[i] = vsi_nn_AddTensor(graph, VSI_NN_TENSOR_ID_AUTO, &attr, NULL);

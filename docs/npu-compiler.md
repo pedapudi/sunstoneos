@@ -28,6 +28,22 @@ private chain. Within each chain the same planner follows each output
 strip back through the filters and pooling windows to the exact input
 rows. A partial strip sees padding only at the original image boundary.
 
+The planner counts reads of each value, including repeated operands.
+It places the largest images first and reuses a span after its last
+read. A requested output stays live. A large channel join can be
+split into smaller joins, in order, to fit the device's operand fields.
+For a rectangular or dilated filter the importer can gather the sampled
+positions into planes and apply a pointwise projection. This preserves
+the integer sum across channels and kernel positions before rounding.
+
+The source operation also sets the rounding boundary. The fast path
+rounds a convolution once. For [TFLite integer rounding](npu-conformance.md#integer-convolution),
+a shader accumulates blocks of 16 signed products and the bias in
+32-bit registers. Two or four filters can share an input load. The shader
+rounds each channel's high product and the following division before
+storing the output byte. This can cost extra layout conversions but
+keeps the full sum on the device without writing an intermediate tensor.
+
 The [target configuration](vendor-firmware/data/npu-image-schedule.json)
 leaves 416 KiB of the NPU's on-chip SRAM for explicit use after a 96 KiB
 image-stream reservation. Board DRAM holds complete tensors. For a

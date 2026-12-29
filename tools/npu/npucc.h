@@ -48,8 +48,8 @@ size_t npu_binary(struct npu_buffer, enum npu_op, unsigned na, const uint32_t *a
  * positions (both binary16). RHS places the intermediate on the right. */
 size_t npu_chain(struct npu_buffer, enum npu_op, unsigned rank, const uint32_t *sizes,
                  int x, int z, int w, int middle, int output);
-/* Ordinary UINT8 convolution may use several launches. Supply all
- * OIHW weights and biases, including when they exceed one decode bank. */
+/* Ordinary convolution may use several launches. Supply the full OIHW
+ * weights, biases and any per-output scales across all banks. */
 size_t npu_convolution(struct npu_buffer out, const struct npu_conv *conv);
 
 /* Two padded 3x3 stride-two ReLU stages, UINT8 NCHW.
@@ -87,15 +87,21 @@ size_t npu_gather_axis(struct npu_buffer, unsigned rank, const uint32_t *sizes, 
  * are innermost first. The emulator has eight input slots. */
 enum { NPU_CONCAT_INPUTS = 8 };
 struct npu_affine { float scale; int zero; };
+/* Last-axis Softmax on UINT8 (sign=0) or INT8 (sign=1). By default
+ * probabilities are binary16. With codes=1 they share the input type
+ * and have scale 1/256 and the lowest code as zero point. */
+size_t npu_softmax_bytes(struct npu_buffer, unsigned rank, const uint32_t *sizes,
+                         struct npu_affine x, int sign, int codes);
 /* Byte tensors use the same signedness on both sides. For a join, q
  * holds each input's affine in order and then the output's affine.
  * Shapes and axis count from the fastest dimension. */
 size_t npu_concat_affine(struct npu_buffer, unsigned rank, unsigned axis, unsigned count,
                          const uint32_t *shapes, const struct npu_affine *q, int sign);
-/* Transpose a packed matrix of the given row width into the output shape.
- * A one-row matrix preserves byte order across a reshape. */
-size_t npu_transpose_bytes(struct npu_buffer, unsigned rank, const uint32_t *shape, uint32_t cols,
-                           unsigned out_rank, const uint32_t *result, struct npu_affine q, int sign);
+/* Interpret the same bytes as [planes, rows, cols, cell] with rows
+ * inferred from the tensor size. Exchange rows and columns. */
+size_t npu_transpose_blocks(struct npu_buffer, unsigned rank, const uint32_t *shape,
+                            uint32_t planes, uint32_t cols, uint32_t cell,
+                            unsigned out_rank, const uint32_t *result, struct npu_affine q, int sign);
 /* codes[raw input byte] is the raw output byte, including for signed
  * ports. Each sign flag is 0 for UINT8 or 1 for INT8. */
 size_t npu_lookup_bytes(struct npu_buffer, unsigned rank, const uint32_t *shape,
@@ -126,6 +132,10 @@ size_t npu_resize_to(struct npu_buffer, uint32_t width, uint32_t height, uint32_
 /* Same sampling on packed bytes. The two ports share a single affine. */
 size_t npu_resize_bytes(struct npu_buffer, uint32_t width, uint32_t height, uint32_t channels,
                         uint32_t out_width, uint32_t out_height, struct npu_affine q, int sign);
+/* Double both axes with half-pixel coordinates, clamped borders and
+ * nearest rounding of the interpolated code, ties away from zero. */
+size_t npu_bilinear_bytes(struct npu_buffer, uint32_t width, uint32_t height, uint32_t channels,
+                          uint32_t out_width, uint32_t out_height, struct npu_affine q, int sign);
 size_t npu_pool2d(struct npu_buffer, struct npu_pool2d);
 /* Equal affine parameters on both ports. Use NPU_MAX_POOL_U8 or
  * NPU_MAX_POOL_I8 and set the missing samples on each edge. */

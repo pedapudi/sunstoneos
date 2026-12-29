@@ -129,8 +129,9 @@ static inline uint32_t nbg_add_right(const uint32_t d[48])
  * image, even when a standalone Add would refill one tile at a time. */
 static inline uint32_t nbg_restore_add(uint32_t d[48], const uint32_t p[48],
                                       const uint32_t size[3], uint32_t input_zero, uint32_t output_zero,
-                                      int sign, int right_zero)
+                                      int sign, uint8_t right)
 {
+    int right_zero = sign ? (int8_t)right : right;
     uint32_t zero = p[22] >> 8 & 255;
     if (output_zero > 255 || (right_zero < 0 ? zero < output_zero : zero > output_zero) ||
         ((output_zero - zero) & 1)) return 0;
