@@ -1,7 +1,6 @@
 """Lower static ONNX dataflow to existing SunstoneOS queue edges."""
 from collections import Counter
 import json
-import math
 import struct
 import subprocess
 from tempfile import TemporaryDirectory
@@ -14,6 +13,7 @@ def stages(graph, formats):
     # Do not erase an observable value or move an intermediate rounding point.
     uses = Counter(x for n in graph.node for x in n.input)
     uses.update(v.name for v in graph.output)
+    constants = {t.name for t in graph.initializer}
     i = 0
     while i < len(graph.node):
         node = graph.node[i]
@@ -21,6 +21,27 @@ def stages(graph, formats):
             raise ValueError(f'expected a single result from {node.op_type}')
         x = node.output[0]
         i += 1
+        if formats is None:
+            group = [node]
+            if node.op_type in ('Flatten', 'Transpose') and uses[x] == 1 and i < len(graph.node):
+                product = graph.node[i]
+                if ((node.op_type == 'Flatten' and product.op_type in ('Gemm', 'MatMul')
+                     and product.input[0] == x and product.input[1] in constants)
+                    or (node.op_type == 'Transpose' and node.input[0] in constants
+                        and product.op_type == 'MatMul' and product.input[1] == x)):
+                    group.append(product)
+                    i += 1
+                    node, x = product, product.output[0]
+            if i < len(graph.node) and uses[x] == 1:
+                after = graph.node[i]
+                if ((node.op_type == 'Conv' and after.op_type == 'Relu' and after.input[0] == x)
+                        or (node.op_type == 'MatMul' and (node.input[1] in constants or len(group) == 2)
+                            and after.op_type == 'Add' and x in after.input
+                            and any(name in constants for name in after.input))):
+                    group.append(after)
+                    i += 1
+            yield group
+            continue
         if node.op_type == 'MatMul' and i < len(graph.node) and uses[x] == 1:
             relu = graph.node[i]
             if (relu.op_type == 'Relu' and list(relu.input) == [x]
@@ -31,7 +52,79 @@ def stages(graph, formats):
         yield [node]
 
 
-def compile_sequence(model, formats, compiler, directory):
+def _samples(path, inputs):
+    import numpy as np
+
+    data = np.load(path, allow_pickle=False)
+    if isinstance(data, np.ndarray):
+        if len(inputs) != 1:
+            raise ValueError('supply an .npz archive keyed by ONNX input name')
+        arrays = {next(iter(inputs)): data}
+    else:
+        with data:
+            if set(data.files) != set(inputs):
+                raise ValueError('expected one calibration array per input')
+            arrays = {name: data[name] for name in inputs}
+    if any(x.dtype != np.float32 or not x.size or not np.isfinite(x).all() for x in arrays.values()):
+        raise ValueError('expected finite float32 calibration samples')
+    return arrays
+
+
+def _calibrated(fragment, operands, samples, positions):
+    import numpy as np
+    from import_onnx import compile_args
+    from quantize import fraction
+
+    graph = fragment.graph
+    op = graph.node[0].op_type
+    y = graph.output[0].name
+    if not operands:
+        raise ValueError('expected a runtime operand')
+    if op in ('Flatten', 'Conv'):
+        # UINT8 saturation at zero implements a private ReLU when calibration
+        # uses only the nonnegative part of the convolution output.
+        relu = op == 'Conv' and len(graph.node) == 2
+        if relu:
+            graph.node[0].output[0] = y
+            del graph.node[1]
+        return compile_args(fragment, None, calibration=samples, relu=relu)
+    for x in operands:
+        if x not in positions:
+            positions[x] = fraction(samples[x])
+    if op in ('Gemm', 'Transpose') or (op == 'MatMul' and len(operands) == 1):
+        return compile_args(fragment, None, calibration=samples, positions=positions)
+    if op == 'Relu':
+        x = operands[0]
+        samples[y] = np.maximum(samples[x], 0)
+        positions[y] = positions[x]
+    elif op in ('MatMul', 'Mul') and len(operands) == 2:
+        a, b = operands
+        with np.errstate(over='raise', invalid='raise'):
+            samples[y] = (np.matmul if op == 'MatMul' else np.multiply)(samples[a], samples[b])
+        positions[y] = fraction(samples[y])
+        if op == 'MatMul':
+            positions[y] = min(positions[y], positions[a] + positions[b])
+    else:
+        raise ValueError(f'unsupported calibrated stage {op}')
+    return compile_args(fragment, ','.join(f'q{positions[x]}' for x in operands + [y]))
+
+
+def _ports(compiler, payloads, operands):
+    """Compare every named tensor as the runtime does, ignoring local port names."""
+    tensors = {}
+    with TemporaryDirectory() as tmp:
+        path = Path(tmp) / 'stage.nb'
+        for payload, names in zip(payloads, operands, strict=True):
+            path.write_bytes(payload)
+            report = subprocess.check_output([compiler, 'inspect', path], text=True)
+            for name, line in zip(names, report.splitlines()[1:], strict=True):
+                fields = dict(field.split('=') for field in line.split()[1:])
+                if 'allocation' not in fields or tensors.setdefault(name, fields) != fields:
+                    raise ValueError(f'incompatible device tensor for {name!r}')
+    return tensors
+
+
+def compile_sequence(model, formats, compiler, directory, calibration=None):
     from onnx import helper
     from import_onnx import checked_graph, compile_args
 
@@ -46,13 +139,24 @@ def compile_sequence(model, formats, compiler, directory):
     names = list(inputs) + [x for n in graph.node for x in n.output]
     if not graph.node or any(x not in values for x in names):
         raise ValueError('expected statically inferred sequence tensors')
-    parts = formats.split(',')
-    if len(parts) != len(names):
-        raise ValueError('expected a format for each tensor in order ' + ', '.join(names))
-    dtype = dict(zip(names, parts))
-    produced, edges, payloads = {}, [], []
+    dtype = None
+    if calibration is None:
+        parts = formats.split(',')
+        if len(parts) != len(names):
+            raise ValueError('expected a format for each tensor in order ' + ', '.join(names))
+        dtype = dict(zip(names, parts))
+    else:
+        samples = _samples(calibration, inputs)
+        for name, data in samples.items():
+            shape = tuple(d.dim_value for d in values[name].type.tensor_type.shape.dim)
+            if not data.ndim or data.shape[1:] != shape[1:]:
+                raise ValueError(f'calibration shape does not match {name!r}')
+        positions = {}
+        remaining = Counter(x for node in graph.node for x in node.input)
+    produced, edges, payloads, ports = {}, [], [], []
     for slot, nodes in enumerate(stages(graph, dtype)):
-        args = [x for x in nodes[0].input if x]
+        local = {x for n in nodes for x in n.output}
+        args = [x for n in nodes for x in n.input if x and x not in local]
         operands = [x for x in args if x not in constants]
         y = nodes[-1].output[0]
         for port, x in enumerate(operands):
@@ -73,17 +177,28 @@ def compile_sequence(model, formats, compiler, directory):
                 alias += '_'
             part.input[1].name = part.node[0].input[1] = alias
         fragment = helper.make_model(part, ir_version=model.ir_version, opset_imports=model.opset_import)
-        cmd, data = compile_args(fragment, ','.join(dtype[x] for x in operands + [y]))
+        ports.append(operands + [y])
+        if calibration is None:
+            cmd, data = compile_args(fragment, ','.join(dtype[x] for x in ports[-1]))
+        else:
+            cmd, data = _calibrated(fragment, operands, samples, positions)
+            for name in operands:
+                remaining[name] -= 1
+                if not remaining[name]:
+                    del samples[name]
         payloads.append(subprocess.check_output([compiler, *cmd], input=data))
         produced[y] = slot
 
     if any(v.name not in produced for v in graph.output):
         raise ValueError('sequence outputs must come from a compiled stage')
     outputs = {v.name: [produced[y.name], 0] for v, y in zip(model.graph.output, graph.output)}
-    # The queue accepts binary16 and signed 16-bit fixed point on these paths.
-    sizes = {x: 2 * math.prod(d.dim_value for d in values[x].type.tensor_type.shape.dim)
-             for x in inputs}
-    plan = dict(inputs=inputs, input_bytes=sizes, outputs=outputs, edges=edges)
+    tensors = _ports(compiler, payloads, ports)
+    if any(not bindings for bindings in inputs.values()):
+        raise ValueError('expected every sequence input to have a consumer')
+    sizes = {x: int(tensors[x]['bytes']) for x in inputs}
+    plan = dict(inputs=inputs, input_bytes=sizes, outputs=outputs, edges=edges,
+                input_formats={x: tensors[x] for x in inputs},
+                output_formats={v.name: tensors[y.name] for v, y in zip(model.graph.output, graph.output)})
     count = len(payloads)
     with TemporaryDirectory(dir=directory.parent) as tmp:
         root = Path(tmp)

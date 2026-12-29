@@ -1,4 +1,4 @@
-#include "npucc.h"
+#include "encoding.h"
 #include "nbg_assembly.h"
 #include "npu-graph-index.h"
 #include <inttypes.h>
@@ -42,12 +42,14 @@ static unsigned zero_point(const char *s, int i8)
 static size_t convolution(struct npu_buffer b, char **a, int branches, int i8)
 {
     int chain = !strcmp(a[0], "subsample2");
+    int flat = !strcmp(a[0], "classifier");
+    unsigned shape[4] = {number(a[1]), number(a[2]), number(a[3]), 1};
     int stride = i8 ? 8 : 10;
     struct npu_conv c[2];
     static uint8_t weights[2][NPU_CONV_WEIGHTS];
     int32_t bias[2][NPU_CONV_OUTPUTS];
     float scales[2][NPU_CONV_OUTPUTS];
-    unsigned k = 3, pad = 0, step = 1;
+    unsigned k = flat ? 1 : 3, pad = 0, step = 1;
     if (branches == 1 && a[stride + 1]) {
         k = number(a[stride + 1]);
         pad = number(a[stride + 2]);
@@ -56,6 +58,10 @@ static size_t convolution(struct npu_buffer b, char **a, int branches, int i8)
     }
     for (int i = 0; i < branches; ++i, a += stride) {
         unsigned inputs = number(a[3]), outputs = number(a[4]);
+        if (flat) {
+            if (!shape[0] || !shape[1] || inputs > 16383 / shape[0] / shape[1]) return 0;
+            inputs *= shape[0] * shape[1];
+        }
         unsigned x = zero_point(a[6], i8), w = i8 ? 0 : number(a[8]), y = zero_point(a[stride], i8);
         if (!inputs || !outputs || outputs > NPU_CONV_OUTPUTS || (x | w | y) > 255 ||
             inputs > NPU_CONV_WEIGHTS / outputs / (k*k) ||
@@ -67,6 +73,13 @@ static size_t convolution(struct npu_buffer b, char **a, int branches, int i8)
                                  x, w, y, weights[i], bias[i], i8 ? scales[i] : NULL, k, pad, step};
     }
     if (fgetc(stdin) != EOF || ferror(stdin)) return 0;
+    if (flat) {
+        c->width = c->height = 1;
+        uint32_t xs, ys;
+        memcpy(&xs, &c->input_scale, 4);
+        memcpy(&ys, &c->output_scale, 4);
+        return npu_reencode_conv(b, c, xs, ys, shape);
+    }
     if (chain) return npu_subsample2(b, c);
     return branches == 1 ? npu_convolution(b, c) : npu_dual(b, c);
 }
@@ -153,7 +166,7 @@ static size_t compile(struct npu_buffer b, int n, char **a)
         if (!position(a[end], &left) || !position(a[end+1], &right) || !position(a[end+2], &result)) return 0;
         return npu_matmul(b, na, x, nb, z, left, right, result, matmul_relu);
     }
-    if (n == 6 && !strcmp(a[0], "linear")) {
+    if (n == 6 && (!strcmp(a[0], "linear") || !strcmp(a[0], "linear-q"))) {
         static int8_t weights[NPU_LINEAR_WEIGHTS];
         int32_t bias[NPU_LINEAR_FEATURES];
         float scales[NPU_LINEAR_FEATURES];
@@ -164,9 +177,10 @@ static size_t compile(struct npu_buffer b, int n, char **a)
             fread(weights, l.inputs, l.outputs, stdin) != l.outputs ||
             fread(bias, sizeof *bias, l.outputs, stdin) != l.outputs ||
             !exact(stdin, scales, l.outputs * sizeof *scales)) return 0;
-        return npu_projection(b, &l);
+        return npu_encode_projection(b, &l, !strcmp(a[0], "linear-q"));
     }
     if ((n == 9 || n == 12) && !strcmp(a[0], "conv-i8")) return convolution(b, a, 1, 1);
+    if (n == 11 && !strcmp(a[0], "classifier")) return convolution(b, a, 1, 0);
     if ((n == 11 || n == 14) && !strcmp(a[0], "conv")) return convolution(b, a, 1, 0);
     if (n == 21 && (!strcmp(a[0], "dual-u8") || !strcmp(a[0], "subsample2"))) return convolution(b, a, 2, 0);
     if (n == 17 && !strcmp(a[0], "dual-i8")) return convolution(b, a, 2, 1);
@@ -259,9 +273,11 @@ static size_t compile(struct npu_buffer b, int n, char **a)
     return 0;
 }
 
+static int inspect(const struct nbg_model *m, const struct nbg_assembly_layout *layout);
+
 /* Match the actual OS loader, including checksum and relocation validation.
  * No allocation from the model's requested device pool and no submission. */
-static int admit(const struct nbg_model *m, uint64_t *tensor_bytes)
+static int admit(const struct nbg_model *m, uint64_t *tensor_bytes, int report)
 {
     size_t count = nbg_assembly_layout_entries(m);
     if (!count || count > UINT32_MAX) return 0;
@@ -276,13 +292,14 @@ static int admit(const struct nbg_model *m, uint64_t *tensor_bytes)
         if (read > *tensor_bytes) *tensor_bytes = read;
         if (write > *tensor_bytes) *tensor_bytes = write;
     }
+    if (valid && report) valid = inspect(m, &layout);
     free(layout.buffers);
     return valid;
 }
 
-static int standalone(const void *data, size_t bytes, struct nbg_model *m)
+static int standalone(const void *data, size_t bytes, struct nbg_model *m, int report)
 {
-    return nbg_model_open(data, bytes, m) == NBG_DECODE_OK && admit(m, NULL);
+    return nbg_model_open(data, bytes, m) == NBG_DECODE_OK && admit(m, NULL, report);
 }
 
 /* Inspect a complete application pack without unpacking files. Count each
@@ -300,7 +317,7 @@ static int inspect_pack(const uint8_t *data, size_t n)
         os_npu_index_entry(data, i, &offset, &bytes);
         if (!bytes) continue;
         struct nbg_model m;
-        if (nbg_model_open(data + offset, bytes, &m) != NBG_DECODE_OK || !admit(&m, &tensor_bytes)) {
+        if (nbg_model_open(data + offset, bytes, &m) != NBG_DECODE_OK || !admit(&m, &tensor_bytes, 0)) {
             fprintf(stderr, "Loader refused graph %u.\n", i);
             return 0;
         }
@@ -324,7 +341,7 @@ static int inspect_pack(const uint8_t *data, size_t n)
            !fflush(stdout);
 }
 
-static int inspect(const struct nbg_model *m)
+static int inspect(const struct nbg_model *m, const struct nbg_assembly_layout *layout)
 {
     const struct nbg_model_header *h = &m->header;
     if (printf("target=%08x inputs=%u outputs=%u operations=%u pool=%u sram=%u\n",
@@ -343,7 +360,10 @@ static int inspect(const struct nbg_model *m)
                 memcpy(&value, &t.scale_bits, sizeof value);
                 printf(" scale=%.9g zero=%d", value, t.zero_point);
             }
-            putchar('\n');
+            unsigned index = NBG_ALLOC_INPUT + (output ? h->input_count : 0) + i;
+            printf(" rank=%u sizes=%u,%u,%u,%u,%u,%u buffer=%u allocation=%u\n",
+                   t.dimensions, t.sizes[0], t.sizes[1], t.sizes[2], t.sizes[3],
+                   t.sizes[4], t.sizes[5], t.buffer_type, layout->buffers[index].allocation_bytes);
         }
     }
     return !fflush(stdout) && !ferror(stdout);
@@ -387,7 +407,7 @@ int main(int argc, char **argv)
     if (argc > 2 && !strcmp(argv[1], "compile")) {
         uint32_t *b = scratch.standalone;
         size_t bytes = compile((struct npu_buffer){b, sizeof scratch.standalone}, argc - 2, argv + 2);
-        ok = bytes && standalone(b, bytes, &model) && write_all(b, bytes);
+        ok = bytes && standalone(b, bytes, &model, 0) && write_all(b, bytes);
     } else if (device_sin || (argc == 3 && (!strcmp(argv[1], "emulate") || !strcmp(argv[1], "inspect")))) {
         const char *path = argv[argc - 1];
         FILE *f = fopen(path, "rb");
@@ -395,11 +415,11 @@ int main(int argc, char **argv)
         long n = fseek(f, 0, SEEK_END) ? -1 : ftell(f);
         void *data = n > 0 && (unsigned long)n <= UINT32_MAX ? malloc(n) : NULL;
         if (data && !fseek(f, 0, SEEK_SET) && exact(f, data, n)) {
-            if (!strcmp(argv[1], "inspect") && n >= 4 && !memcmp(data, "NMDL", 4))
+            int report = !strcmp(argv[1], "inspect");
+            if (report && n >= 4 && !memcmp(data, "NMDL", 4))
                 ok = inspect_pack(data, n);
-            else if (standalone(data, n, &model))
-                ok = !strcmp(argv[1], "inspect") ? inspect(&model) :
-                     evaluate(&model, device_sin ? NPU_SIN_DEVICE : NPU_SIN_SDK);
+            else if (standalone(data, n, &model, report))
+                ok = report || evaluate(&model, device_sin ? NPU_SIN_DEVICE : NPU_SIN_SDK);
         }
         free(data);
         fclose(f);
@@ -427,11 +447,12 @@ int main(int argc, char **argv)
               "npucc compile context X_FL PROJECT_FL RESIDUAL_FL NORM_FL GATE_FL Y_FL < parameters\n"
               "npucc compile feedforward X_FL NORM_FL UP_FL SWISH_FL DOWN_FL RESIDUAL_FL Y_FL < parameters\n"
               "npucc compile temporal X_FL W_FL PRE_FL SILU_FL PW_FL Y_FL < parameters\n"
-              "npucc compile linear ROWS K N XS YS < weights-bias-scales\n"
+              "npucc compile linear|linear-q ROWS K N XS YS < weights-bias-scales\n"
               "npucc compile sigmoid|tanh|swish DIMS...\n"
               "npucc compile add|sub DIMS... [x DIMS...] [qY]\n"
               "npucc compile mul DIMS... [x DIMS...] [qA qB qY]\n"
               "npucc compile mul-add|mul-add-rhs|add-mul-rhs ROWS COLS\n"
+              "npucc compile classifier W H IN OUT XS XZ WS WZ YS YZ < weights-and-bias\n"
               "npucc compile conv W H IN OUT XS XZ WS WZ YS YZ [K PAD STRIDE] < weights-and-bias\n"
               "npucc compile conv-i8 W H IN OUT XS XZ YS YZ [K PAD STRIDE] < weights-bias-scales\n"
               "npucc compile dual-u8|subsample2 (W H IN OUT XS XZ WS WZ YS YZ) x2 < weights-bias-per-branch\n"

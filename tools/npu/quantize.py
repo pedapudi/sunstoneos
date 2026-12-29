@@ -1,5 +1,7 @@
 """Calibrate an INT16 projection with symmetric INT8 weights per output."""
 
+import math
+
 import numpy as np
 
 
@@ -40,12 +42,24 @@ def dfp_weight_scales(first_sample, weights, bias):
         return scales
 
 
+def fraction(values):
+    """Largest Q position whose symmetric INT16 range covers the samples."""
+    peak = float(np.abs(values).max())
+    if not math.isfinite(peak) or not peak:
+        raise ValueError('fixed-point calibration requires a finite nonzero range')
+    return min(126, math.floor(math.log2(32767 / peak)))
+
+
 def calibrate(samples, weights, bias, weight_scales=None):
     """Return the input scale, output scale and stdin bytes for npucc compile linear.
 
     Supply float32 calibration rows [M,K], weights [N,K] and bias [N].
     Optional scales [N] preserve the channel steps of a quantized model.
     """
+    return _calibrate(samples, weights, bias, weight_scales)[:3]
+
+
+def _calibrate(samples, weights, bias, weight_scales, input_fl=None):
     _validate(samples, weights, bias)
     outputs = weights.shape[0]
 
@@ -59,7 +73,8 @@ def calibrate(samples, weights, bias, weight_scales=None):
             or not np.isfinite(ws).all() or (ws <= 0).any()):
         raise ValueError('expected one finite positive float32 scale per output')
 
-    xs = np.abs(samples).max() / np.float32(32767)
+    xs = (np.abs(samples).max() / np.float32(32767) if input_fl is None
+          else np.float32(2.0 ** -input_fl))
     if xs == 0:
         raise ValueError('calibration rows must span a nonzero input range')
     with np.errstate(over='raise', invalid='raise', divide='raise'):
@@ -74,7 +89,8 @@ def calibrate(samples, weights, bias, weight_scales=None):
         sums = x.astype(np.int64) @ w.astype(np.int64).T
         reference = sums.astype(np.float32) * ws * xs + bias
         # Match the output headroom in the Mimus linear simulator study.
-        ys = np.float32(float(np.abs(reference).max()) * 1.0001 / 32767)
+        ys = (np.float32(float(np.abs(reference).max()) * 1.0001 / 32767) if input_fl is None
+              else np.float32(2.0 ** -fraction(reference)))
         if ys == 0:
             raise ValueError('calibration rows must span a nonzero output range')
 
@@ -92,7 +108,7 @@ def calibrate(samples, weights, bias, weight_scales=None):
         b = np.rint(bias / step)
         if (b < -2**31).any() or (b >= 2**31).any():
             raise ValueError('quantized bias exceeds int32')
-    return xs, ys, w.astype('i1').tobytes() + b.astype('<i4').tobytes() + ws.astype('<f4').tobytes()
+    return xs, ys, w.astype('i1').tobytes() + b.astype('<i4').tobytes() + ws.astype('<f4').tobytes(), reference
 
 
 def _array(path):
@@ -100,15 +116,28 @@ def _array(path):
         return np.lib.format.read_array(f, allow_pickle=False)
 
 
-def linear(graph, shapes, shape, calibration, weight_scales=None):
-    """Fold a constant weight transpose into a dense projection."""
+def linear(graph, shapes, shape, calibration, weight_scales=None, positions=None):
+    """Fold a constant weight transpose into a projection."""
     from onnx import helper, numpy_helper
 
     params = {t.name: t for t in graph.initializer}
     if len(graph.input) != 1:
         raise ValueError('expected one activation matrix')
-    (rows, width), (out_rows, outputs) = shapes
-    node = graph.node[0]
+    nodes = graph.node
+    source, (out_rows, outputs) = shapes
+    x_name = graph.input[0].name
+    flat = nodes[0].op_type == 'Flatten'
+    if flat:
+        batch, channels, height, cols = source
+        axis = next((a.i for a in nodes[0].attribute if a.name == 'axis'), 1)
+        if batch != 1 or axis not in (1, -3) or len(nodes) < 2 or nodes[0].input[0] != x_name:
+            raise ValueError('expected Flatten of one NCHW image along axis 1')
+        rows, width = 1, channels * height * cols
+        x_name = nodes[0].output[0]
+        nodes = nodes[1:]
+    else:
+        rows, width = source
+    node = nodes[0]
     attrs = {a.name: helper.get_attribute_value(a) for a in node.attribute}
     alpha = beta = 1
     transpose = False
@@ -121,8 +150,8 @@ def linear(graph, shapes, shape, calibration, weight_scales=None):
         x, weights = node.input[:2]
         bias = node.input[2] if len(node.input) == 3 else ''
     else:
-        add = graph.node[-1] if graph.node[-1].op_type == 'Add' else None
-        product = graph.node[-2] if add is not None else graph.node[-1]
+        add = nodes[-1] if nodes[-1].op_type == 'Add' else None
+        product = nodes[-2] if add is not None else nodes[-1]
         x, weights = product.input
         if node.op_type == 'Transpose':
             if attrs.get('perm', [1, 0]) != [1, 0] or weights != node.output[0]:
@@ -137,7 +166,7 @@ def linear(graph, shapes, shape, calibration, weight_scales=None):
             if result not in add.input:
                 raise ValueError('expected the matrix product to feed the bias Add')
             bias = add.input[1] if add.input[0] == result else add.input[0]
-    if x != graph.input[0].name or {weights, bias} - {''} != params.keys():
+    if x != x_name or {weights, bias} - {''} != params.keys():
         raise ValueError('expected input times constant matrix with optional constant bias')
     for value in graph.value_info:
         if shape(value) != intermediate.pop(value.name, None):
@@ -156,6 +185,23 @@ def linear(graph, shapes, shape, calibration, weight_scales=None):
             raise ValueError('expected a scalar or one bias per output')
         offset[:] = value.reshape(-1) * beta
     scales = _array(weight_scales) if weight_scales is not None else None
-    xs, ys, data = calibrate(_array(calibration), w if transpose else w.T, offset, scales)
-    return ['compile', 'linear', str(rows), str(width), str(outputs),
+    weights = w if transpose else w.T
+    if flat:
+        from conv_onnx import _affine, _parameters
+        images = calibration[graph.input[0].name]
+        if images.shape[1:] != source[1:] or not np.isfinite(weights).all() or not np.isfinite(offset).all():
+            raise ValueError('expected matching image calibration and finite classifier parameters')
+        with np.errstate(over='raise', invalid='raise'):
+            scores = images.reshape(-1, width) @ weights.T + offset
+        calibration[graph.output[0].name] = scores
+        affine = _affine(images) + _affine(weights) + _affine(scores)
+        args, data = _parameters(weights, offset, affine, False)
+        return ['compile', 'classifier', *map(str, (cols, height, channels, outputs)), *args], data
+    if positions is None:
+        xs, ys, data = calibrate(_array(calibration), weights, offset, scales)
+    else:
+        y = graph.output[0].name
+        xs, ys, data, calibration[y] = _calibrate(calibration[x], weights, offset, scales, positions[x])
+        positions[y] = -int(math.log2(ys))
+    return ['compile', 'linear' if positions is None else 'linear-q', str(rows), str(width), str(outputs),
             format(xs, '.9g'), format(ys, '.9g')], data

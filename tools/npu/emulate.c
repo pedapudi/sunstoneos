@@ -69,10 +69,18 @@ static int projection(const struct run *r)
         !nbg_model_section(&r->model, NBG_COEFF, &coeff) ||
         !nbg_model_section(&r->model, NBG_NN, &desc) || desc.bytes != (loads + 1 + stores) * sizeof d) return 0;
     memcpy(d, desc.data + loads * sizeof d, sizeof d);
-    memcpy(&l.input_scale, &x->scale_bits, 4);
-    memcpy(&l.output_scale, &y->scale_bits, 4);
+    int fixed = x->quantization == 1;
+    uint32_t xs = x->scale_bits, ys = y->scale_bits;
+    if (fixed) {
+        if (x->fixed_position < -127 || x->fixed_position > 126 ||
+            y->fixed_position < -127 || y->fixed_position > 126) return 0;
+        xs = (127u - x->fixed_position) << 23;
+        ys = (127u - y->fixed_position) << 23;
+    }
+    memcpy(&l.input_scale, &xs, 4);
+    memcpy(&l.output_scale, &ys, 4);
     if (!npu_linear_decode(d, coeff.data, coeff.bytes, &l, w->weights, w->bias, w->scales) ||
-        !matches(r, npu_projection(r->canonical, &l))) return 0;
+        !matches(r, npu_encode_projection(r->canonical, &l, fixed))) return 0;
     /* Each tiled transpose describes a contiguous external matrix. */
     const uint32_t *nn = words(r, NBG_NN);
     int16_t *input = w->rings, *output = input + l.rows * l.inputs;
@@ -95,6 +103,7 @@ static int convolution(const struct run *r)
      * SRAM. Each decoded multiplier already includes its scale. */
     int chain = count == 1 && desc.bytes == 2 * sizeof d;
     unsigned kernels = chain ? 2 : count;
+    int flat = !chain && count == 1 && r->y->dimensions == 2;
     if (desc.bytes != kernels * sizeof d) return 0;
     struct nbg_tensor hidden = {.scale_bits=0x3f800000};
     if (chain) {
@@ -113,6 +122,11 @@ static int convolution(const struct run *r)
         if (!nbg_model_table(&r->model, NBG_COEFF_TABLE, i, &coeff)) return 0;
         c[i] = (struct npu_conv){.width=x->sizes[0],.height=x->sizes[1],.inputs=x->sizes[2],
                                  .outputs=y->sizes[2],.input_zero=x->zero_point,.output_zero=y->zero_point};
+        if (flat) {
+            c->width = c->height = 1;
+            c->inputs = x->logical_bytes;
+            c->outputs = y->sizes[0];
+        }
         xs[i] = x->scale_bits;
         ys[i] = y->scale_bits;
         memcpy(&c[i].input_scale, xs + i, 4);
@@ -136,7 +150,7 @@ static int convolution(const struct run *r)
         return c[1].width * c[1].height * c[1].inputs <= sizeof w->canonical &&
                npu_conv_run(c, r->input, mid) && npu_conv_run(c + 1, mid, r->output);
     }
-    size_t bytes = count == 1 ? npu_reencode_conv(r->canonical, c, xs[0], ys[0]) :
+    size_t bytes = count == 1 ? npu_reencode_conv(r->canonical, c, xs[0], ys[0], flat ? r->x->sizes : NULL) :
                                 npu_reencode_dual(r->canonical, c, xs, ys);
     return matches(r, bytes) && npu_conv_run(c, r->input, r->output) &&
            (count == 1 || npu_conv_run(c + 1, r->input + r->x[0].logical_bytes,
@@ -672,7 +686,7 @@ static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, 
     if (r.x[0].dimensions != 2) return 0;
     if (op.kind == 8) {
         if (h->input_count == 2) return temporal(&r);
-        if (r.x[0].quantization == 2) return projection(&r);
+        if (r.model.sections[NBG_COEFF_TABLE].bytes) return projection(&r);
         return matches(&r, npu_glu(r.canonical, rows, cols, r.x[0].fixed_position, fraction)) &&
                npu_glu_evaluate(rows, cols, r.x[0].fixed_position, fraction, input, output);
     }

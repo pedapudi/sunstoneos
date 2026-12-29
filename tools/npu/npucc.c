@@ -340,8 +340,13 @@ static size_t emit(struct npu_buffer out, enum npu_op op, unsigned na, const u32
     if (c) {
         tensor(g.input, cols, rows, c->inputs, 2 + sign, 2, in_scale,
                sign ? (int8_t)c->input_zero : c->input_zero, sign ? "uid_30000_out_0" : "input/output[0]");
-        tensor(g.output, npu_conv_extent(c, cols), npu_conv_extent(c, rows), c->outputs, 2 + sign, 2, out_scale,
-               sign ? (int8_t)c->output_zero : c->output_zero, sign ? "uid_1_out_0ut_0" : "uid_1_out_0");
+        if (a) {
+            extents(g.input, na, a);
+            tensor(g.output, c->outputs, 1, 0, 2, 2, out_scale, c->output_zero, "uid_1_out_0");
+        } else {
+            tensor(g.output, npu_conv_extent(c, cols), npu_conv_extent(c, rows), c->outputs, 2 + sign, 2, out_scale,
+                   sign ? (int8_t)c->output_zero : c->output_zero, sign ? "uid_1_out_0ut_0" : "uid_1_out_0");
+        }
     } else {
         if (stream || half_input) matrix(g.input, cols, rows, -1, "input/output[0]");
         else tensor(g.input, cols, rows, 0, 5, 1, f.left, 0, "input/output[0]");
@@ -566,10 +571,14 @@ size_t npu_convolution(struct npu_buffer out, const struct npu_conv *c)
 
 /* Reconstruct the stored scales after decoding the fused multiplier. */
 size_t npu_reencode_conv(struct npu_buffer out, const struct npu_conv *c,
-                         u32 in_scale, u32 out_scale)
+                         u32 in_scale, u32 out_scale, const u32 *shape)
 {
     if (!c) return 0;
-    return emit(out, NPU_CONV, 0, NULL, 0, NULL, (struct sp_fractions){0}, c, in_scale, out_scale);
+    /* A batch-one NCHW tensor is also a contiguous vector of C*H*W channels.
+     * Keep the image shape at the queue link. Only the NN sees a single pixel. */
+    if (shape && (c->width != 1 || c->height != 1 || c->kernel != 1 || c->pad || c->stride != 1 ||
+                  c->channel_scale || shape[3] != 1 || elements(4, shape) != c->inputs)) return 0;
+    return emit(out, NPU_CONV, 4, shape, 0, NULL, (struct sp_fractions){0}, c, in_scale, out_scale);
 }
 
 static u32 bits(float x)
@@ -581,7 +590,7 @@ static u32 bits(float x)
 
 /* NT loads successive frame groups into the same transposed input ring.
  * The NN consumes the whole ring before the final NT stores the result. */
-size_t npu_projection(struct npu_buffer out, const struct npu_linear *l)
+size_t npu_encode_projection(struct npu_buffer out, const struct npu_linear *l, int fixed)
 {
     if (!l) return 0;
     u32 loads = npu_transpose_tiles(l->rows, l->inputs, NPU_TRANSPOSE_SCRATCH);
@@ -595,8 +604,15 @@ size_t npu_projection(struct npu_buffer out, const struct npu_linear *l)
     g.coeff_range[1] = bytes;
     const u32 start = SRAM_BASE, next = start + npu_transpose_ring(l->rows, l->inputs);
     const u32 end = *g.sram, result = end - npu_transpose_ring(l->outputs, l->rows);
-    tensor(g.input, l->inputs, l->rows, 0, 5, 2, bits(l->input_scale), 0, "input/output[0]");
-    tensor(g.output, l->outputs, l->rows, 0, 5, 2, bits(l->output_scale), 0, "uid_1_out_0");
+    u32 x = bits(l->input_scale), y = bits(l->output_scale);
+    if (fixed) {
+        /* Q ports use the same NN multiplier. Admit only exact normal powers of two. */
+        if (((x | y) & 0x7fffff) || !(x >> 23) || !(y >> 23)) return 0;
+        x = 127 - (x >> 23);
+        y = 127 - (y >> 23);
+    }
+    tensor(g.input, l->inputs, l->rows, 0, 5, fixed ? 1 : 2, x, 0, "input/output[0]");
+    tensor(g.output, l->outputs, l->rows, 0, 5, fixed ? 1 : 2, y, 0, "uid_1_out_0");
     const u32 last = UINT32_MAX;
     layer(&g, 0, "TensorTranspose", 2, 1, last);
     layer(&g, 1, "ConvolutionReluPoolingLayer2", 4, 1, last);
@@ -630,6 +646,11 @@ size_t npu_projection(struct npu_buffer out, const struct npu_linear *l)
         memcpy(g.patch + patch * 7, store, sizeof store);
     }
     return finish(&g, bytes, STANDARD, NULL, 0);
+}
+
+size_t npu_projection(struct npu_buffer out, const struct npu_linear *l)
+{
+    return npu_encode_projection(out, l, 0);
 }
 
 size_t npu_matmul(struct npu_buffer out, unsigned na, const u32 *a, unsigned nb, const u32 *b,

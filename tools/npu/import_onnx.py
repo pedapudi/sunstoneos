@@ -272,14 +272,16 @@ def checked_graph(model, infer=False):
     return _canonical_graph(graph)
 
 
-def compile_args(model, formats, affine=None, calibration=None, weight_scales=None):
+def compile_args(model, formats, affine=None, calibration=None, weight_scales=None, *, positions=None, relu=False):
     import onnx
 
     graph = checked_graph(model)
     ops = tuple(node.op_type for node in graph.node)
     chain = ops == ('Conv', 'Relu', 'Conv', 'Relu')
     conv = chain or ops in (('Conv',), ('Conv', 'Conv'))
-    dense = (ops in (('MatMul', 'Add'), ('Transpose', 'MatMul', 'Add'), ('Gemm',))
+    classifier = isinstance(calibration, dict) and ops in (
+        ('Flatten', 'Gemm'), ('Flatten', 'MatMul'), ('Flatten', 'MatMul', 'Add'))
+    dense = (classifier or ops in (('MatMul', 'Add'), ('Transpose', 'MatMul', 'Add'), ('Gemm',))
              or (ops in (('MatMul',), ('Transpose', 'MatMul')) and len(graph.input) == 1))
     product = not dense and ops in (('MatMul',), ('MatMul', 'Relu'))
     binary = ops in (('Add',), ('Sub',), ('Mul',))
@@ -360,6 +362,8 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
         tensor = value.type.tensor_type
         dims = tuple(d.dim_value for d in tensor.shape.dim)
         valid_rank = 2 <= len(dims) <= 6 if product else len(dims) == rank
+        if classifier and value.name == inputs[0]:
+            valid_rank = len(dims) == 4
         if binary or ops == ('Gather',):
             valid_rank = 1 <= len(dims) <= 6
         if tensor.elem_type != onnx.TensorProto.FLOAT or not valid_rank or min(dims) <= 0:
@@ -370,14 +374,14 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
     shapes = [shape(v) for v in (*graph.input, *graph.output)]
     if conv:
         from conv_onnx import convolution
-        return convolution(graph, shapes, affine, shape, chain=chain, calibration=calibration)
+        return convolution(graph, shapes, affine, shape, chain=chain, calibration=calibration, relu=relu)
     if len(graph.output) != 1 or list(graph.node[-1].output) != [graph.output[0].name]:
         raise ValueError('final result must match the graph output')
     if ops == RELATIVE:
         return relative_shift(graph, shapes)
     if dense:
         from quantize import linear
-        return linear(graph, shapes, shape, calibration, weight_scales)
+        return linear(graph, shapes, shape, calibration, weight_scales, positions)
     # All supported intermediates have the final output's shape, including both Split halves.
     intermediates = {name for node in graph.node[:-1] for name in node.output}
     for value in graph.value_info:
@@ -500,7 +504,8 @@ def main():
                         help='Dense float32 scales [N] in a .npy file (default per-channel max/127).')
     parser.add_argument('--sequence', type=Path, metavar='DIR',
                         help='Emit a resident pack, queue edges and NPU declaration. List formats of '
-                             'inputs followed by every node output after Identity and Constant removal.')
+                             'inputs followed by every node output after Identity and Constant removal, '
+                             'or use --calibrate with .npy samples or .npz arrays by input name.')
     parser.add_argument('--compiler', default=CACHE / 'build/npu-toolkit/npucc',
                         help='path to npucc (default %(default)s)')
     args = parser.parse_args()
@@ -519,10 +524,10 @@ def main():
     try:
         model = onnx.load_model_from_string(args.model.read_bytes())
         if args.sequence is not None:
-            if not args.formats:
-                parser.error('--sequence requires --formats')
+            if args.affine or args.weight_scales:
+                parser.error('--sequence takes --formats or --calibrate without --weight-scales')
             from sequence import compile_sequence
-            compile_sequence(model, args.formats, args.compiler, args.sequence)
+            compile_sequence(model, args.formats, args.compiler, args.sequence, args.calibrate)
             return 0
         command, data = compile_args(model, args.formats, args.affine, args.calibrate, args.weight_scales)
         return subprocess.run([args.compiler, *command], input=data).returncode

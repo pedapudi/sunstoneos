@@ -38,11 +38,37 @@ In this example the first product and ReLU both emit Q10. The compiler
 fuses them only when the ReLU is the product's sole consumer and the
 product is private. The second product reads the Q10 output directly.
 The [sequence compiler](sequence.py) accepts branches and several named
-outputs. Each stage currently needs a single result and an explicit
-`--formats` lowering. Calibrated projections and convolutions use the
-separate paths below. A repeated external input gets separate bindings.
+outputs. Each stage needs one result. A repeated external input gets separate bindings.
 The loader requires disjoint inputs within a stage, so the same internal
 output cannot feed both of its operands.
+
+To calibrate a network from float32 samples, run
+
+```sh
+python3 tools/npu/import_onnx.py classifier.onnx --sequence classifier --calibrate train.npy
+```
+
+Use rows or NCHW images for one input. For several inputs, supply an
+`.npz` archive keyed by ONNX input name. The compiler propagates samples
+through each stage. Dense projections, runtime MatMul, Mul and ReLU
+share signed INT16 fixed-point tensors. The `linear-q` command takes
+the same arguments as `linear` and requires normal power-of-two scales.
+
+Convolutions share affine UINT8 tensors. A private, adjacent ReLU
+sets the output zero point to zero so that saturation clips negative
+values. A private Flatten along axis 1 followed by constant-weight
+Gemm or MatMul can consume the final image directly. The `classifier`
+command takes the same dimensions and affine parameters as `conv`.
+Its 1×1 kernel reads all C × H × W bytes of one image as channels and
+produces one UINT8 score per output. This requires fewer than 16,384
+input bytes and the usual convolution weight and SRAM limits.
+
+The compiler compares tensor shapes, formats, quantization and allocation
+sizes before publishing a sequence. It rejects incompatible links.
+Read `input_formats` and `output_formats` in `plan.json` for the external
+ports. For format 5 multiply each signed INT16 code by 2 to the power
+of minus `fraction`. For format 2 subtract `zero` from each UINT8 code
+and multiply by `scale`.
 
 Give the application `models.region` and use `npu.json` as its declaration.
 Compile the generated `edges.c` when present, or pass the edges from
