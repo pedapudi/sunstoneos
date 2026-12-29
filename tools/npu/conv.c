@@ -213,12 +213,21 @@ void npu_coeff_map(unsigned count[9], unsigned index[8], int runs, uint8_t *out)
 
 static unsigned aligned(unsigned n) { return (n + BLOCK - 1) & ~(BLOCK - 1); }
 
-/* A full 32x16 tile with four kernels per core spans 2048 accumulators.
- * Larger output banks repeat the tile in groups of up to 32 channels. */
+/* Pointwise filters have no halo. Use up to 64 adjacent pixels per
+ * accumulator row, interleaving two or four short rows as in Etnaviv v8.
+ * A budget of 32 rows preserves the proven 2048 accumulators per core.
+ * Reserve at least two rows per filter and balance the last two groups. */
+static int pointwise(const struct npu_conv *c)
+{
+    return kernel(c) == 1 && stride(c) == 1 && c->groups <= 1 && !c->channel_scale;
+}
+
 static unsigned kernels(const struct npu_conv *c)
 {
     unsigned n = assigned(c->outputs, 0);
-    return n < 4 ? n : 4;
+    if (!pointwise(c)) return n < 4 ? n : 4;
+    unsigned groups = (n + 15) / 16;
+    return (n + groups - 1) / groups;
 }
 
 static struct kernel_stream kernel_stream(const struct npu_conv *c, unsigned core)
@@ -294,9 +303,16 @@ static unsigned coefficients(const struct npu_conv *c, uint32_t *first_scale,
 
 /* The A733 SDK uses 32 by 16 pre-pooling tiles for a 32-wide
  * stride-two 3x3 layer. Keep that footprint for larger images. */
-static uint32_t npu_conv_tile(unsigned width, unsigned height)
+static uint32_t npu_conv_tile(const struct npu_conv *c, unsigned width, unsigned height)
 {
     unsigned x = width < 32 ? width : 32, y = height < 16 ? height : 16;
+    if (pointwise(c)) {
+        unsigned rows = width <= 16 ? 4 : width <= 32 ? 2 : 1;
+        x = width < 64 ? width : 64;
+        y = (32 / kernels(c)) * rows;
+        if (y > 127) y = 127; /* Seven-bit tile height. */
+        if (y > height) y = height;
+    }
     return y << 25 | x << 18;
 }
 
@@ -323,7 +339,7 @@ uint32_t npu_conv_lower(const struct npu_conv *c, uint32_t d[48], uint8_t *coeff
     /* First-pixel pooling picks the top left result of each stride-two pair. */
     d[3] = (v*step << 19) | (u*step << 6) | (1u << 3);
     /* The border fields describe the halo, independently of pooling. */
-    d[4] = npu_conv_tile(u*step, v*step) | (1u << 14) | c->outputs;
+    d[4] = npu_conv_tile(c, u*step, v*step) | (1u << 14) | c->outputs;
     if (pad) d[4] |= 3u << 16;
     d[8] = (u * v << 16) | (k << 12) | 5u; /* Full image and kernel caches */
 
@@ -497,7 +513,7 @@ int npu_conv_unpack(const uint32_t d[48], const uint8_t *coeff, uint32_t coeff_b
         unsigned bits = read_word(coeff + 28 + 4*i);
         if (bits > (length + 1)*13 + 12) return 0;
         unsigned size = aligned((bits + 7) / 8);
-        struct kernel_stream s = {i, n, c->outputs, kernels(c), .dst=(int8_t *)weights,
+        struct kernel_stream s = {i, n, c->outputs, kernels(&result), .dst=(int8_t *)weights,
                                   .zero=result.weight_zero, .depthwise=c->groups > 1};
         const struct npu_coeff_groups groups = {interleave, &s};
         if (size > coeff_bytes - pos ||

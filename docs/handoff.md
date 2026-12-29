@@ -8,7 +8,9 @@ The [subsystem index](#subsystem-status) links to current limits and evidence.
 
 [Issue 38](https://github.com/pedapudi/sunstoneos/issues/38) records the published v0.1 source.
 The [graph application](status/npu.md) compiled 29 binaries on 3-1. A host rebuild
-of ShuffleNetV2 ran there in 61 graphs with CPU channel rearrangement.
+of [ShuffleNetV2](npu-conformance.md#rebuilt-shufflenetv2) ran in one graph
+with all channel shuffles on the NPU. Five scores matched at 4.49 ms per
+image against 2.95 ms for the published model.
 [Device Sin](npu-conformance.md#finite-binary16-inputs) matched all finite
 half inputs. Four Exp results still differ by one code from the SDK. The host rebuilds the complete
 [Mimus pack](status/mimus.md) from source tensors and deployed calibration.

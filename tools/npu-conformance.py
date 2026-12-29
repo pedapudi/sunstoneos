@@ -371,8 +371,9 @@ def replay(args):
             raise ValueError(name + ': expected one file per input')
         path = CACHE / entry['nbg']
         if args.shuffle_stages and name == 'shufflenet-v2-published':
-            command = [sys.executable, ROOT / 'tools/npu/shufflenet.py', '--compiler', args.compiler,
-                       'emulate', args.shuffle_stages]
+            compiler = ([sys.executable, ROOT / 'tools/npu/shufflenet.py', '--compiler', args.compiler]
+                        if args.shuffle_stages.is_dir() else [args.compiler])
+            command = [*compiler, 'emulate', args.shuffle_stages]
         else:
             pinned(path, model['model']['sha256'], name + ' NBG')
             command = [args.compiler, 'emulate', path]
@@ -786,7 +787,7 @@ def main():
     sub.required = True
     replay_parser = sub.add_parser('replay')
     replay_parser.add_argument('--shuffle-stages', type=Path,
-                               help='run recompiled ShuffleNetV2 stages instead of the published graph')
+                               help='use a rebuilt ShuffleNetV2 graph or stage directory')
     replay_parser.add_argument('--compiler', type=Path, default=CACHE / 'build/npu-toolkit/npucc')
     r = sub.add_parser('run')
     r.add_argument('output', type=Path, help='new output directory')

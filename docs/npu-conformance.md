@@ -195,16 +195,35 @@ numerical comparison.
 The [rebuild recipe](../tools/npu/README.md#rebuilding-the-published-shufflenetv2-filters)
 extracts 60 quantized filter banks, including two requantizations. The
 compiler generates commands and SRAM assignments from those parameters.
-The CPU handles channel splits, joins and shuffles. The first version
-used 67 graphs per image (`1798512229845430083-c879af06`). Supporting
+The first version used CPU channel splits, joins and shuffles with
+67 graphs per image (`1798512229845430083-c879af06`). Supporting
 1,024 output channels reduced this to 61 and the pack from 1,196,032
 to 1,163,264 bytes. One depthwise stage still needs two slices.
 
 On the seeded input the host compared all 7,020,962 intermediate bytes.
 On 3-1 (`1798513179330852909-9e083471`), 305 graph calls matched the five
-score pairs and all 60 seeded stage checksums. This establishes agreement
-on those inputs. We lack the original floating-point weights, calibration
-data and a paired end-to-end timing comparison.
+score pairs and all 60 seeded stage checksums.
+
+The compiler now emits one 959,112-byte graph with 61 convolutions and 34
+device copies. It uses a 1,286,912-byte external pool. The application timed
+each resident path from copying the input through reading the scores. After
+one warmup per path it used the five inputs twice, reversing path order
+on the second pass. The [3-1 records](evidence/npu.jsonl) show no throttling.
+
+| Schedule | Mean per image | Published graph in same run | Run |
+| --- | ---: | ---: | --- |
+| 61 linked submissions | 8.703 ms | 2.962 ms | 1798514648463348284-ac2a4556 |
+| 26 submissions with joined sequences | 8.066 ms | 2.962 ms | 1798514648463348284-ac2a4556 |
+| One graph, external intermediates | 5.638 ms | 2.951 ms | 1798515670664539896-59759839 |
+| 17 adjacent pairs in SRAM | 5.133 ms | 2.952 ms | 1798516312063235982-1e1a2d18 |
+| SRAM pairs and wider 1×1 tiles | 4.492 ms | 2.952 ms | 1798516754997659941-fa212217 |
+
+The last graph matched all five score pairs in the source emulator and
+on hardware. The pinned simulator also checked the seeded input. The graph
+still took 52% longer than the published model. The SDK uses tiled SRAM
+chains across several filters. The native compiler uses disjoint pairs.
+These measurements cover short runs. Five score pairs cannot establish
+general accuracy. Original floating weights and calibration remain unavailable.
 
 ## Channel concatenation
 

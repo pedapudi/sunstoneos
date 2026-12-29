@@ -419,10 +419,10 @@ tool=tools/npu/shufflenet.py
 fixture="${SUNSTONE_CACHE:-$HOME/.cache/sunstoneos}/inputs/npu-board/session-fixtures/fixture_3"
 python3 "$tool" extract "${fixture}_model_0.bin" filters.npz
 python3 "$tool" compile filters.npz stages
-python3 "$tool" emulate stages < "${fixture}_input_0.bin" > result
+python3 "$tool" fuse stages classifier.nb
+npucc emulate classifier.nb < "${fixture}_input_0.bin" > result
 cmp result "${fixture}_reference_1.bin"
-python3 "$tool" pack stages models.region
-python3 tools/npu-conformance.py replay --shuffle-stages stages
+python3 tools/npu-conformance.py replay --shuffle-stages classifier.nb
 ```
 
 Put `npucc` on PATH or pass `--compiler PATH` before each subcommand.
@@ -432,12 +432,17 @@ input, weight and output zero points. `multiplieri` stores the combined
 binary32 scale. Many scales give the same ratio. The original training
 weights and calibration samples remain unknown.
 
-The rebuild produces 61 graphs from 60 banks. One depthwise layer
-needs two slices to fit the image cache. The CPU splits, joins and
-shuffles channels between graph calls. On [3-1](../../docs/npu-conformance.md#rebuilt-shufflenetv2)
-the NPU executed the new commands and SRAM layout for all five inputs.
-The last command checks the same vectors on the host. It uses the default
-compiler cache path unless you pass `--compiler PATH` to `replay`.
+The 60 banks produce 61 stages because one depthwise filter needs two
+slices. `fuse` emits one graph. It reuses freed memory, pairs adjacent
+single-use tensors in SRAM when both images and the larger kernel cache
+fit, and uses device copies to interleave the branches. The C compiler
+rebuilds every descriptor and checks reads against earlier writes. See
+[board comparisons](../../docs/npu-conformance.md#rebuilt-shufflenetv2).
+
+For per-stage debugging, pass the directory to `replay --shuffle-stages`
+or use `python3 "$tool" pack stages models.region` for separate submissions.
+The latter needs application code to rearrange channels. Rebuild the
+directory when the compiler changes how filters are grouped.
 
 The [legacy interpreter](legacy.c) also executes the published UINT8
 ShuffleNetV2 graph. It verifies the [catalogue](../npu-fixtures.json)

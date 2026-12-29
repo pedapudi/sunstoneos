@@ -73,8 +73,9 @@ The application rebuilt four of the five graphs. The source emulator also
 ran all 125 operations in the published ShuffleNetV2 graph on CPU6. Its
 original floating-point weights and calibration are unavailable. The host
 [rebuilt all quantized filters](../../tools/npu/README.md#rebuilding-the-published-shufflenetv2-filters).
-The NPU ran the resulting 61 graphs on all five inputs, with CPU channel
-rearrangement. End-to-end speed versus the published graph remains open.
+One graph now runs the filters and shuffles on the NPU. All five scores
+matched. The [paired comparison](../npu-conformance.md#rebuilt-shufflenetv2)
+took 4.49 ms per image versus 2.95 ms for the published model.
 
 **Emulation on the board.** In [run 1798499744478386434-87b820b4](../evidence/npu.jsonl)
 a separate application on CPU6 called `npu_emulate` for 97 SDK input/output
