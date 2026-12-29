@@ -101,8 +101,8 @@
   },
   {
    "constant": "+0x040 +0x044",
-   "location": "vip2/task/vip_drv_task_debug.c:272-273",
-   "meaning": "total read/write byte counters (profiling)",
+   "location": "vip2/task/vip_drv_task_debug.c:272-273,347-350,424-425",
+   "meaning": "total read/write counters (profiling returns raw differences)",
    "label": "source"
   },
   {

@@ -87,10 +87,10 @@ struct ss_npu_queue {
     /* Completions whose event came before all NPU units were idle: how many, the counter ticks waited in all and at most, and
      * the idle-word bits seen busy. EL1 only adds to these; the application may clear them while no job is in flight. */
     struct ss_npu_queue_idle_wait { uint64_t waits, ticks, max_ticks; uint32_t busy_bits, reserved; } idle_wait;
-    /* In an image built with SUNSTONE_NPU_TRAFFIC_COUNTERS: the jobs measured from doorbell to completion and their NPU bus
-     * reads and writes (units of 8 bytes), cycles and idle cycles in all (struct npu_runtime_queue, traffic). EL1 only adds
-     * to these; the application may clear them while no job is in flight. */
-    struct ss_npu_queue_traffic { uint64_t jobs, read8, write8, cycles, idle_cycles; } traffic;
+    /* With SUNSTONE_NPU_TRAFFIC_COUNTERS, EL1 sums the counters from doorbell to completion.
+     * Read and write counts have no established byte scale.
+     * Total NPU cycles include idle cycles. The application may clear the sums only when no job is in flight. */
+    struct ss_npu_queue_traffic { uint64_t jobs, reads, writes, cycles, idle_cycles; } traffic;
     /* In an image built with SUNSTONE_NPU_OP_TIMING: the application asks that the jobs of slot slot_plus_one - 1 run the graph's
      * first operations operations only (0, or the graph's count or more: all of them). At the start of each job of that slot
      * EL1 writes the graph's operation count and the command bytes the job runs when it was cut (0 when it was not). */

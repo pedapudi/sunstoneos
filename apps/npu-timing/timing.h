@@ -44,14 +44,14 @@ struct npu_timing_result {
     uint64_t idle_wait_ticks[NPU_TIMING_GRAPHS];
     /* For each graph, over its warm-up and single jobs: the queue's traffic record (struct ss_npu_queue_traffic), all zero
      * unless the OS was built with SUNSTONE_NPU_TRAFFIC_COUNTERS. */
-    struct npu_timing_traffic { uint64_t jobs, read8, write8, cycles, idle_cycles; } traffic[NPU_TIMING_GRAPHS];
+    struct npu_timing_traffic { uint64_t jobs, reads, writes, cycles, idle_cycles; } traffic[NPU_TIMING_GRAPHS];
     /* Each graph's prefix records: prefix_count of them from prefix_first, for k = 1 .. prefix_count. */
     uint32_t prefix_first[NPU_TIMING_GRAPHS], prefix_count[NPU_TIMING_GRAPHS];
     /* One prefix: the median and least job time in counter ticks, its jobs, what EL1 reported at the last of them (the graph's
      * operations, the command bytes run, 0 when the job ran whole) and the queue's traffic record over its jobs. */
     struct npu_timing_prefix {
         uint32_t p50, min, jobs, slot_operations, cut_bytes, reserved;
-        uint64_t cycles, read8, write8;
+        uint64_t cycles, reads, writes;
     } prefix[NPU_TIMING_PREFIXES];
 };
 _Static_assert(sizeof(struct npu_timing_result) == 27072, "the result fills the output limit");

@@ -84,11 +84,12 @@ static void time_graph(unsigned g, const uint8_t *region, const struct npu_timin
     struct npu_timing_graph_result *r = &result.graph[g];
     current = g;
     if (!d->jobs || d->jobs > NPU_TIMING_JOBS || d->depth > DEPTH) fault(0x30, g);
-    queue->idle_wait = (struct ss_npu_queue_idle_wait){0};     /* no job is in flight here */
-    queue->traffic = (struct ss_npu_queue_traffic){0};
     write_inputs(g, region + d->input_offset, d->input_bytes);
     r->input_bytes = d->input_bytes;
     if (d->prefixes) time_prefixes(g, d);
+    /* No job is in flight. Exclude partial runs from both totals. */
+    queue->idle_wait = (struct ss_npu_queue_idle_wait){0};
+    queue->traffic = (struct ss_npu_queue_traffic){0};
     for (unsigned job = 0; job < 3; ++job) { struct ss_npu_fence f; submit(g, &f, job); finish(f, job); }   /* warm-up */
     for (unsigned job = 0; job < d->jobs; ++job) {
         struct ss_npu_fence f;
@@ -101,7 +102,7 @@ static void time_graph(unsigned g, const uint8_t *region, const struct npu_timin
         ss_progress();      /* outside the timed span: a subsampling job takes 15 ms, and the progress window is 1 s */
     }
     const struct ss_npu_queue_traffic t = queue->traffic;     /* the single jobs only: no job is in flight here */
-    result.traffic[g] = (struct npu_timing_traffic){t.jobs, t.read8, t.write8, t.cycles, t.idle_cycles};
+    result.traffic[g] = (struct npu_timing_traffic){t.jobs, t.reads, t.writes, t.cycles, t.idle_cycles};
     uint64_t sum = 0;
     for (unsigned job = 0; job < d->jobs; ++job) sum += ticks[job];
     sort(ticks, d->jobs);
@@ -157,7 +158,7 @@ static void time_prefixes(unsigned g, const struct npu_timing_graph_desc *d)
         sort(ticks, d->prefix_jobs);
         const struct ss_npu_queue_traffic t = queue->traffic;
         *p = (struct npu_timing_prefix){ticks[d->prefix_jobs / 2], ticks[0], d->prefix_jobs, queue->cut.slot_operations,
-                                        queue->cut.cut_bytes, 0, t.cycles, t.read8, t.write8};
+                                        queue->cut.cut_bytes, 0, t.cycles, t.reads, t.writes};
     }
     queue->cut = (struct ss_npu_queue_cut){0};
 }

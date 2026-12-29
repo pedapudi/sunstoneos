@@ -965,7 +965,7 @@
    "dispatch_case": "vip2/vip_drv_interface.c:1177",
    "kernel_call": "vipdrv_task_profile_query (vip_drv_interface.c:846)",
    "compile_guard": "vpmdENABLE_TASK_PROFILE",
-   "kernel_action": "Return per-core cycle, idle-cycle, read/write and OCB byte counters and inference time for a subtask.",
+   "kernel_action": "Return per-core cycle, idle-cycle, read/write and OCB counters and inference time for a subtask.",
    "issued_by_libVIPhal": [
     {
      "function": "viphal_query_profiling",

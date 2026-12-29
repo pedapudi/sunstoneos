@@ -38,10 +38,10 @@ struct npu_runtime_queue {
     /* The last completion's wait for full idle after its event (0: none was needed) and the units seen busy meanwhile. */
     uint64_t idle_wait_ticks;
     uint32_t idle_busy_bits;
-    /* A build with SUNSTONE_NPU_TRAFFIC_COUNTERS reads the NPU's counters of bus traffic and cycles (+0x040 reads and +0x044
-     * writes, in units of 8 bytes; +0x078 cycles, +0x07c idle cycles; vip_drv_task_debug.c, vipdrv_task_profile_start) at each
-     * doorbell and completion. traffic_start holds them at the doorbell of the job in flight, armed says one is, and traffic
-     * holds the last completed job's differences while traffic_ready is set. */
+    /* SUNSTONE_NPU_TRAFFIC_COUNTERS samples reads (+0x040), writes (+0x044), total NPU cycles (+0x078)
+     * and idle cycles (+0x07c). vip_drv_task_debug.c returns the raw differences without a byte scale.
+     * traffic_armed marks the pre-doorbell sample in traffic_start. While traffic_ready is set,
+     * traffic holds the completed job's deltas modulo 2^32. */
     uint32_t traffic_start[4], traffic[4];
     unsigned traffic_armed, traffic_ready;
     /* A build with SUNSTONE_NPU_OP_TIMING: the application's request (struct ss_npu_queue_cut, four words), and the command

@@ -411,7 +411,7 @@ profiling paths read additional registers (source).
 | Offset | Use |
 | --- | --- |
 | `+0x078`, `+0x07c` | Total and idle cycle counters |
-| `+0x040`, `+0x044` | Read and write byte counters |
+| `+0x040`, `+0x044` | Read and write counts. The profiler returns raw differences without specifying bytes per count. |
 | `+0x5c0`, `+0x5d0` | OCB read and write counters |
 | `+0x438`, `+0x45c` | Memory-controller and shader cycle counters, for hang dumps |
 | `+0x660`–`+0x66c`, `+0x450` | Front-end DMA state and command address, for hang dumps |
