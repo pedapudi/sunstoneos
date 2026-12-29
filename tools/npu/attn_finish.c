@@ -139,7 +139,8 @@ static void product(struct attn_sections *s, const struct npu_attention *f, int 
     if (s->direct) {
         u32 *d = s->d;
         sp_descriptor(SP_MUL, WIDTH, 1, d, NULL);
-        sp_row_factor(d, COUNT);
+        d[4] = (d[4] & ~0x3fffu) | COUNT;
+        d[32] = 2u << 16; /* A zero row stride is valid for an SRAM ring. */
         scale(d, shift);
         d[33] = SUM / 32;
         d[35] = 17u << 26;

@@ -30,9 +30,10 @@ int shader_division(uint32_t width, uint32_t rows, int fraction, int check_midpo
 int shader_division_run(uint32_t elements, int fraction, const void *input, void *output);
 
 /* The image arithmetic kernels share reciprocal's register layout.
- * Each input spans the full width and one of the two outer axes. */
+ * A single column broadcasts across X in a one-plane dispatch. */
+struct shader_operand { uint32_t width, rows, planes; };
 enum { SHADER_BINARY_CODE_BYTES = 28 * 16, SHADER_BINARY_PROGRAM_BYTES = 512 };
-void shader_binary(enum sp_op op, int shift, uint32_t width, uint32_t rows, uint32_t planes,
-                   int left_rows, uint32_t *code, uint32_t *state);
+void shader_binary(enum sp_op op, int shift, struct shader_operand a, struct shader_operand b,
+                   uint32_t *code, uint32_t *state);
 
 #endif

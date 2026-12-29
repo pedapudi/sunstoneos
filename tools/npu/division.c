@@ -8,18 +8,18 @@ enum { ADD = 1, MAD = 2, MUL = 3, MOV = 9, SELECT = 15, SET = 16, FLOOR = 0x25, 
        IMAGE_LOAD = 0x34, IMAGE_STORE = 0x35, CLAMP = 0x36,
        LANES = 0x45, IMADLO = 0x4c, DIV = 0x64 };
 enum { F32 = 0, I32 = 1, F16 = 4, I16 = 5, TEMP = 0, UNIFORM = 2, CONTROL = 4, IMMEDIATE = 7 };
-enum { XXXX = 0, XYYY = 0x54, YYYY = 0x55, XYZZ = 0xa4, ZZZZ = 0xaa, XYZW = 0xe4, WWWW = 0xff };
+enum { XXXX = 0, XYYY = 0x54, ZYYY = 0x56, YYYY = 0x55, XYZZ = 0xa4, ZZZZ = 0xaa, XYZW = 0xe4, WWWW = 0xff };
 enum { NUMERATOR = 0, DENOMINATOR = 2, RESULT = 4, SCALE = 6, HALF_ZERO = 7,
        LOW = 8, HIGH = 12, DENOM_ZERO = 16, PACK = 17 };
 
 /* Preserve t0.xy for subsequent loads. The image instruction needs a
  * plane address in the Z coordinate. Clamp the thread plane against
  * depth - 1 before computing base + plane * byte_stride. */
-static void image(u32 *p, u32 descriptor, u32 coords)
+static void image(u32 *p, u32 descriptor, u32 coords, u32 xy)
 {
     int store = descriptor == RESULT;
     shader_instruction(p, MOV, I32, coords, 3);
-    shader_source(p, 2, TEMP, 0, XYYY);
+    shader_source(p, 2, TEMP, 0, xy);
     p += 4;
     shader_instruction(p, ADD, I32, 0, 8);
     shader_source(p, 0, UNIFORM, descriptor + 1, YYYY);
@@ -122,13 +122,13 @@ static void pack_result(u32 *p, int fp16)
     shader_source(p, 0, TEMP, 1, XXXX);
     shader_source(p, 1, TEMP, 2, XYZW);
     shader_source(p, 2, CONTROL, PACK, XYZW);
-    image(p + 4, RESULT, 2);
+    image(p + 4, RESULT, 2, XYYY);
 }
 
 static void program(u32 *p, int check_midpoint, int fp16)
 {
-    image(p, NUMERATOR, 1);
-    image(p + 20, DENOMINATOR, 2);
+    image(p, NUMERATOR, 1, XYYY);
+    image(p + 20, DENOMINATOR, 2, XYYY);
     p += 40;
     /* Scale the broadcast half numerator by the dynamic scalar and
      * inverse denominator scale, keeping t0.w live across both unpacks. */
@@ -249,23 +249,29 @@ static u32 *arithmetic(u32 *p, const u32 scales[4], int fp16)
     return p;
 }
 
-void shader_binary(enum sp_op op, int shift, u32 width, u32 rows, u32 planes,
-                   int left_rows, u32 *code, u32 *state)
+void shader_binary(enum sp_op op, int shift, struct shader_operand a, struct shader_operand b,
+                   u32 *code, u32 *state)
 {
-    int mul = op == SP_MUL;
+    u32 width = a.width > b.width ? a.width : b.width;
+    u32 rows = a.rows > b.rows ? a.rows : b.rows;
+    u32 planes = a.planes > b.planes ? a.planes : b.planes;
+    int mul = op == SP_MUL, left = a.width < width, right = b.width < width;
     memset(code, 0, SHADER_BINARY_PROGRAM_BYTES);
-    image(code, NUMERATOR, 1);
-    image(code + 20, DENOMINATOR, 2);
+    /* For a column broadcast the dispatch has one plane, so t0.z is
+     * zero. Read column zero and reuse its first lane for both halves.
+     * Keep each input in its original position, including for Sub. */
+    image(code, NUMERATOR, 1, left ? ZYYY : XYYY);
+    image(code + 20, DENOMINATOR, 2, right ? ZYYY : XYYY);
     unpack(code + 40, 1, HALF_ZERO, mul);
     unpack(code + 52, 2, DENOM_ZERO, mul);
     /* t4,t5 hold the low lanes and t1,t2 the high lanes. Compute
      * the high result in t2 before packing the low result into t1. */
     u32 *p = code + 64;
-    for (u32 a = 1; a <= 4; a += 3, p += 12) {
-        u32 dst = a == 1 ? 2 : 1;
+    for (u32 src = 1; src <= 4; src += 3, p += 12) {
+        u32 dst = src == 1 ? 2 : 1;
         shader_instruction(p, mul ? MUL : ADD, F32, dst, 15);
-        shader_source(p, 0, TEMP, a, XYZW);
-        shader_source(p, mul ? 1 : 2, TEMP, a + 1, XYZW);
+        shader_source(p, 0, TEMP, left ? 4 : src, left ? XXXX : XYZW);
+        shader_source(p, mul ? 1 : 2, TEMP, right ? 5 : src + 1, right ? XXXX : XYZW);
         if (op == SP_SUB) p[3] |= 1u << 22; /* negate source two */
         shader_instruction(p + 4, MUL, F32, dst, 15);
         shader_source(p + 4, 0, TEMP, dst, XYZW);
@@ -279,8 +285,8 @@ void shader_binary(enum sp_op op, int shift, u32 width, u32 rows, u32 planes,
     /* The image sampler clamps Y to a singleton row. The image
      * instruction sequence clamps Z before adding the plane offset. */
     p = shader_prologue(state);
-    p = tensor(p, NUMERATOR, width, left_rows ? rows : 1, left_rows ? 1 : planes, !mul);
-    p = tensor(p, DENOMINATOR, width, left_rows ? 1 : rows, left_rows ? planes : 1, !mul);
+    p = tensor(p, NUMERATOR, a.width, a.rows, a.planes, !mul);
+    p = tensor(p, DENOMINATOR, b.width, b.rows, b.planes, !mul);
     p = tensor(p, RESULT, width, rows, planes, 0);
     const u32 scales[] = {(127u + shift) << 23, 0, 0, 0};
     p = arithmetic(p, scales, 0);

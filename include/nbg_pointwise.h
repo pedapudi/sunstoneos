@@ -44,39 +44,6 @@ static inline int nbg_pointwise(struct nbg_pointwise *p, unsigned na, const uint
     return p->cols < 8192 && p->rows < 8192 && p->channels < 16384;
 }
 
-/* Collapse consecutive inner axes with one shared factor into the
- * rows of a width-one plane. Each outer index advances both inputs. */
-static inline int nbg_row_factor(struct nbg_pointwise *p)
-{
-    if (p->bytes != 2) return 0;
-    uint32_t repeat = 1;
-    for (unsigned i = 0; i < p->rank; ++i) {
-        if (p->sizes[i] == 1) continue;
-        if (!p->left[i]) return 0;
-        if (!p->right[i]) {
-            /* A shared outer axis would separate the repeated elements. */
-            if (p->left[i] != 2 * repeat) return 0;
-            repeat *= p->sizes[i];
-        }
-    }
-    uint32_t groups = p->count / repeat;
-    if (repeat < 2 || repeat >= 8192 || groups >= 16384) return 0;
-    p->rows = repeat;
-    p->channels = groups;
-    p->bytes *= p->count;
-    p->count = 1;
-    return 1;
-}
-
-/* Cache a tile of every plane together. Leave the SP workspace above
- * the cache for Add/Sub. The tile height field is seven bits wide. */
-static inline uint32_t nbg_factor_height(const struct nbg_pointwise *p, int stream)
-{
-    uint32_t capacity = ((512 - 96) * 1024 - (stream ? 0xa00 : 0)) / (2 * p->channels);
-    uint32_t rows = p->rows < 127 ? p->rows : 127;
-    return rows < capacity ? rows : capacity;
-}
-
 static inline void nbg_pointwise_offsets(const struct nbg_pointwise *p, uint32_t i,
                                         uint32_t *left, uint32_t *right)
 {

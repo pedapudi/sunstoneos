@@ -662,8 +662,8 @@ static int image_add(const struct nbg_model *m, const unsigned char *d,
     return 1;
 }
 
-/* A broadcast walks contiguous slices or repeats a scalar within each
- * plane. Verify the distinct byte spans, including sub-line slices. */
+/* A broadcast walks contiguous slices of both inputs. Verify the packed
+ * strides and full span of each patch, even for a sub-cache-line slice. */
 static int broadcast_pair(const struct nbg_model *m, const unsigned char *d, uint32_t index,
                           const struct nbg_tensor *left, const struct nbg_tensor *right,
                           struct nbg_relocation *a, struct nbg_relocation *b, struct nbg_relocation *y,
@@ -676,7 +676,6 @@ static int broadcast_pair(const struct nbg_model *m, const unsigned char *d, uin
         (stream ? left->format != 1 || left->quantization : !dynamic_fixed_point(left)) ||
         !nbg_pointwise(&p, left->dimensions, left->sizes, right->dimensions, right->sizes) ||
         p.rank != out.dimensions || memcmp(p.sizes, out.sizes, p.rank * sizeof(uint32_t))) return 0;
-    int factor = m->header.operation_count == 2 && nbg_row_factor(&p);
     /* A complete tensor operation may repeat on the same buffers. A
      * sliced operation must visit each output slice exactly once. */
     if (p.count == 1) index = 0;
@@ -687,29 +686,7 @@ static int broadcast_pair(const struct nbg_model *m, const unsigned char *d, uin
         word(d + 12) != (extent | (stream ? 4u : 0u)) || (word(d + 16) & 0x3ffff) != (0x4000 | p.channels) ||
         word(d + 32) != (plane << 16 | 0x1001) || word(d + 64) != (plane << 16 | row) ||
         word(d + 68) != row || word(d + 88) != 1u << 17 || word(d + 104) != (high | high >> 16) ||
-        word(d + 128) != (factor ? 2u << 16 : plane << 16 | row) || word(d + 144) != high) return 0;
-    if (factor) {
-        uint32_t height = nbg_factor_height(&p, stream);
-        uint32_t cache_end = 96*1024 + ((2 * height * p.channels + 255) & ~255u);
-        /* The span calculation requires an unpacked, unpadded plane.
-         * Only the arithmetic fields may vary with the binary points. */
-        if ((word(d + 8) & 0x07ffffff) || word(d + 16) >> 18 != (height << 7 | 1) ||
-            word(d + 52) != 96*1024 || word(d + 56) != cache_end ||
-            cache_end + (stream ? 0xa00 : 0) > m->header.vip_sram_bytes ||
-            (word(d + 60) & ~0x30000000u) != (stream ? 0x200000u : 0x380000u) ||
-            word(d + 72) != 1u << 28 || word(d + 76) != (plane % 64 ? 0x03ffffffu : 0x0fffffffu) ||
-            word(d + 80) != (stream ? 0 : 1u << 29) || word(d + 84) != 0x03ffffff ||
-            (word(d + 92) & 0x01ffffff) || word(d + 96) || word(d + 100) ||
-            (word(d + 108) & 0x1fffffff) != 0x15000 ||
-            word(d + 112) != (stream ? 3u : 1u) << 26 || word(d + 124) != 1u << 15 ||
-            word(d + 132) || word(d + 140) != (stream ? 0x17ffffffu : 0x47ffffffu) || word(d + 184) ||
-            a->source_offset || b->source_offset || y->source_offset ||
-            left->logical_bytes != p.bytes || out.logical_bytes != p.bytes ||
-            right->logical_bytes != 2 * p.channels) return 0;
-        a->referenced_bytes = y->referenced_bytes = p.bytes;
-        b->referenced_bytes = right->logical_bytes;
-        return 1;
-    }
+        word(d + 128) != (plane << 16 | row) || word(d + 144) != high) return 0;
     uint32_t x, z;
     nbg_pointwise_offsets(&p, index, &x, &z);
     a->referenced_bytes = b->referenced_bytes = y->referenced_bytes = p.bytes;

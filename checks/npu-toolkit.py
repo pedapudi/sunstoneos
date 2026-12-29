@@ -244,25 +244,17 @@ assert b' operations=3 ' in run('inspect', graph)
 assert run('emulate', graph, data=a.tobytes() + b.tobytes()) == (a - b).astype('<i2').tobytes()
 reject_shifted_output(2)
 
-# Each scalar repeats over two inner axes. Aligned 64-byte planes
-# still have a two-byte secondary pitch. Use enough groups to require
-# a shorter tile and enough codes to exceed the old descriptor budget.
-a = np.arange(4 * 2048 * 32, dtype=np.int32).reshape(4, 2048, 4, 8) % 101 - 50
-b = np.arange(4 * 2048, dtype=np.int32).reshape(4, 2048, 1, 1) % 17 - 8
-for op, dtype, scales, values in [('mul', '<i2', ('q2', 'q1', 'q2'), a * b / 2),
-                                 ('sub', '<f2', ('q0',), a - b)]:
-    nb = run('compile', op, *a.shape, 'x', *b.shape, *scales)
-    graph.write_bytes(nb)
-    d = struct.unpack('<48I', sections_of(nb)[nbg_fixture.NN])
-    assert d[32] == 2 << 16 and d[33] == 0 and d[4] >> 25 < 32
-    inputs = a.astype(dtype).tobytes() + b.astype(dtype).tobytes()
-    assert run('emulate', graph, data=inputs) == np.rint(values).astype('<i2').tobytes()
-for field, value in ((24, 1), (25, 1), (32, 2 << 16 | 2), (46, 1)):
-    graph.write_bytes(nbg_fixture.rewrite(nb, lambda s: struct.pack_into(
-        '<I', s[nbg_fixture.NN], field * 4, value)))
-    run('inspect', graph, reject=True)
-graph.write_bytes(nb)
-reject_shifted_output(2)
+# Collapse the two inner dimensions into one row. X must return to zero
+# on the scalar side even when a row spans multiple 32-code groups.
+a = (np.arange(3 * 5 * 4 * 11) % 49 - 24).reshape(3, 5, 4, 11)
+b = np.arange(15).reshape(3, 5, 1, 1) - 7
+for op, x, z, dtype, scales, values in [
+        ('mul', a, b, '<i2', ('q2', 'q1', 'q2'), np.rint(a * b / 2)),
+        ('sub', b, a, '<f2', ('q0',), b - a)]:
+    graph.write_bytes(run('compile', op, *x.shape, 'x', *z.shape, *scales))
+    assert b' operations=2 ' in run('inspect', graph)
+    data = x.astype(dtype).tobytes() + z.astype(dtype).tobytes()
+    assert run('emulate', graph, data=data) == values.astype('<i2').tobytes()
 
 # Adjacent crossed axes fit one shader dispatch per outer sample.
 a = np.arange(96, dtype='<f2').reshape(2, 1, 3, 16)
