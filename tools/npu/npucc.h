@@ -4,6 +4,7 @@
 #include "attention.h"
 #include "shader.h"
 #include "linear.h"
+#include "layernorm.h"
 #include "subsample.h"
 #include "subsample_eval.h"
 #include <stddef.h>
@@ -26,8 +27,12 @@ enum npu_op { NPU_RELU, NPU_ADD, NPU_SUB, NPU_MUL, NPU_CONV,
  * budget for fewer than 192 inputs, which fit one load. */
 enum { NPU_SMALL_BYTES = 11744, NPU_PROJECTION_BYTES = 4928 + NPU_LINEAR_COEFF_MAX + 360 };
 struct npu_buffer { uint32_t *words; size_t bytes; };
-/* Extents are innermost first, like the NBG ports. */
+/* Extents are innermost first, like the NBG ports. Add/Sub take two
+ * binary16 inputs. Mul defaults to Q13 and Q12 inputs. For all three,
+ * fraction is the signed output position. */
 size_t npu_pointwise(struct npu_buffer, enum npu_op, unsigned rank, const uint32_t *sizes, int fraction);
+size_t npu_multiply(struct npu_buffer, unsigned rank, const uint32_t *sizes,
+                    int left, int right, int output);
 size_t npu_convolution(struct npu_buffer out, const struct npu_conv *conv);
 
 /* Two padded 3x3 stride-two ReLU stages, UINT8 NCHW.
@@ -134,6 +139,7 @@ size_t npu_encoder_block(struct npu_buffer, const char *name, const int *fractio
 struct npu_decode_workspace {
     uint32_t canonical[NPU_GRAPH_BYTES / 4];
     union {
+        float layernorm[2 * NPU_LN_MAX_AXIS];
         struct {
             int8_t weights[NPU_LINEAR_WEIGHTS];
             int32_t bias[NPU_LINEAR_FEATURES];

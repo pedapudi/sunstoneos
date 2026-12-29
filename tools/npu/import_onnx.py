@@ -23,14 +23,14 @@ FORMATS = {
     ('Pad',): ('q13,q13',),
     ('Sigmoid', 'Mul'): ('q13,q13',),
     ('Relu',): ('qF,qF for equal positions',),
-    ('Add',): ('f16,f16,q12',),
-    ('Sub',): ('f16,f16,q12',),
-    ('Mul',): ('q13,q12,q12',),
+    ('Add',): ('f16,f16,qY',),
+    ('Sub',): ('f16,f16,qY',),
+    ('Mul',): ('qA,qB,qY',),
     ('Mul', 'Add'): ('q13,q12,f16,q12',),
     ('Add', 'Mul'): ('f16,f16,q13,q11',),
     ('MatMul',): ('qA,qB,qY (0–15, Y <= A + B)',),
     ('Softmax',): ('f16,f16',),
-    ('LayerNormalization',): ('qI,qO from q1 through q15',),
+    ('LayerNormalization',): ('qI,qO with I from 1 to 15 and O from 1 to 31',),
     GLU: ('qI,qO from q0 through q15',),
     DEEP: ('q13,q12,q13,q10',),
 }
@@ -46,11 +46,14 @@ def layernorm(graph, cols, attrs):
         raise ValueError('LayerNormalization requires epsilon 1e-5 and float32 statistics')
     params = {t.name: t for t in graph.initializer}
     if (len(graph.input) != 1 or node.input[0] != graph.input[0].name
-            or len(params) != 2 or set(node.input[1:]) != params.keys()
+            or set(filter(None, node.input[1:])) != params.keys()
             or any(tuple(t.dims) != (cols,) for t in params.values())):
         raise ValueError('expected LayerNormalization with constant scale and bias vectors of length COLS')
     # ONNX takes gamma then beta. The compiler reads beta first.
-    vectors = [numpy_helper.to_array(params[name]) for name in reversed(node.input[1:])]
+    gamma = numpy_helper.to_array(params[node.input[1]])
+    beta = (numpy_helper.to_array(params[node.input[2]]) if len(node.input) > 2 and node.input[2]
+            else np.zeros_like(gamma))
+    vectors = [beta, gamma]
     if not all(np.isfinite(v).all() for v in vectors):
         raise ValueError('LayerNormalization scale and bias must be finite')
     return b''.join(v.astype('<f4').tobytes() for v in vectors)
@@ -157,25 +160,66 @@ def reindex(graph, shapes, attrs):
     return ['compile', node.op_type.lower(), str(width), str(height), str(channels)], None
 
 
+def _canonical_graph(graph):
+    """Inline tensor constants and propagate aliases without changing the caller's model."""
+    if not any(n.op_type in ('Constant', 'Identity') for n in graph.node):
+        return graph
+    from copy import deepcopy
+    graph = deepcopy(graph)
+    aliases = {}
+    removed = set()
+    nodes = []
+    for node in graph.node:
+        for i, name in enumerate(node.input):
+            node.input[i] = aliases.get(name, name)
+        if node.op_type == 'Identity':
+            aliases[node.output[0]] = node.input[0]
+        elif node.op_type == 'Constant' and len(node.attribute) == 1 and node.attribute[0].name == 'value':
+            tensor = graph.initializer.add()
+            tensor.CopyFrom(node.attribute[0].t)
+            tensor.name = node.output[0]
+        else:
+            nodes.append(node)
+            continue
+        removed.add(node.output[0])
+    del graph.node[:]
+    graph.node.extend(nodes)
+    for value in graph.output:
+        value.name = aliases.get(value.name, value.name)
+    outputs = {v.name for v in graph.output}
+    keep = [v for v in graph.value_info if v.name not in removed and v.name not in outputs]
+    del graph.value_info[:]
+    graph.value_info.extend(keep)
+    return graph
+
+
 def compile_args(model, formats, affine=None, calibration=None, weight_scales=None):
     import onnx
 
     graph = model.graph
+    if (model.functions or model.training_info or graph.sparse_initializer or graph.quantization_annotation
+            or len(model.opset_import) != 1 or model.opset_import[0].domain or any(n.domain for n in graph.node)
+            or not 1 <= model.opset_import[0].version <= onnx.defs.onnx_opset_version()):
+        raise ValueError('expected a static graph in a known default ONNX opset')
+    if not graph.input or not graph.output:
+        raise ValueError('expected runtime inputs and outputs')
+    # Validate names and inferred types before eliminating aliases or rewriting constants.
+    onnx.checker.check_model(model, full_check=True)
+    graph = _canonical_graph(graph)
     ops = tuple(node.op_type for node in graph.node)
     chain = ops == ('Conv', 'Relu', 'Conv', 'Relu')
     conv = chain or ops in (('Conv',), ('Conv', 'Conv'))
-    dense = ops in (('MatMul', 'Add'), ('Transpose', 'MatMul', 'Add'), ('Gemm',))
+    dense = (ops in (('MatMul', 'Add'), ('Transpose', 'MatMul', 'Add'), ('Gemm',))
+             or (ops in (('MatMul',), ('Transpose', 'MatMul')) and len(graph.input) == 1))
     image = ops in (('Pad',), ('Resize',))
     remap = image or ops in (('Gather',), RELATIVE)
-    if (model.functions or model.training_info or graph.sparse_initializer or graph.quantization_annotation
-            or not (conv or dense or ops in FORMATS)):
-        raise ValueError('unsupported ONNX graph')
-    # Validate operator schemas independently of the exporter’s IR version.
-    if (len(model.opset_import) != 1 or model.opset_import[0].domain or any(n.domain for n in graph.node)
-            or not 11 <= model.opset_import[0].version <= onnx.defs.onnx_opset_version()):
-        raise ValueError('expected a known default ONNX opset with input-form Pad and Slice')
-    if not graph.input or not graph.output:
-        raise ValueError('expected runtime inputs and outputs')
+    if not (conv or dense or ops in FORMATS):
+        raise ValueError(f"unsupported ONNX graph: {' → '.join(ops)}")
+    # Early Add, Mul, Sub and Gemm use explicit broadcasting attributes.
+    # The Pad and Resize lowerings consume the later input-form parameters.
+    version = model.opset_import[0].version
+    if (version < 7 and set(ops) & {'Add', 'Sub', 'Mul', 'Gemm'}) or (version < 11 and 'Pad' in ops):
+        raise ValueError('unsupported legacy broadcasting or padding schema')
     inputs = [v.name for v in graph.input]
     dtype = onnx.TensorProto.INT64 if ops == GLU else onnx.TensorProto.FLOAT
     if any(t.data_location or t.external_data or t.HasField('segment') or t.name in inputs
@@ -195,6 +239,13 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
             raise ValueError('MatMul requires three fixed-point formats between q0 and q15')
         if int(parts[2][1:]) > int(parts[0][1:]) + int(parts[1][1:]):
             raise ValueError('MatMul output fraction cannot exceed the sum of input fractions')
+    elif ops in (('Add',), ('Sub',), ('Mul',)):
+        parts = (formats or '').split(',')
+        fixed = parts if ops == ('Mul',) else parts[2:]
+        if (len(parts) != 3 or graph.initializer or len(graph.input) != 2
+                or (ops != ('Mul',) and parts[:2] != ['f16', 'f16'])
+                or any(not q.startswith('q') or not -2**31 <= int(q[1:]) < 2**31 for q in fixed)):
+            raise ValueError(f"{ops[0]} requires --formats {FORMATS[ops][0]}")
     elif ops == ('Relu',):
         parts = (formats or '').split(',')
         if (len(parts) != 2 or parts[0] != parts[1] or not parts[0].startswith('q') or graph.initializer
@@ -202,18 +253,18 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
             raise ValueError('ReLU requires matching signed 32-bit fixed-point positions')
     elif ops in (GLU, ('LayerNormalization',)):
         parts = (formats or '').split(',')
-        first_fl = 0 if ops == GLU else 1
-        if len(parts) != 2 or not all(q in {f'q{i}' for i in range(first_fl, 16)} for q in parts):
-            raise ValueError(f'expected two fixed-point formats between q{first_fl} and q15')
+        lo, hi = (0, 15) if ops == GLU else (1, 31)
+        if (len(parts) != 2 or parts[0] not in {f'q{i}' for i in range(lo, 16)}
+                or parts[1] not in {f'q{i}' for i in range(lo, hi + 1)}):
+            raise ValueError(f'expected input q{lo}..q15 and output q{lo}..q{hi}')
     elif formats not in FORMATS[ops]:
         raise ValueError(f"{'-'.join(ops)} requires --formats {' or '.join(FORMATS[ops])}")
     elif graph.initializer and not remap and ops not in (GLU, ('LayerNormalization',)):
         raise ValueError('expected graph inputs without constants')
 
-    onnx.checker.check_model(model, full_check=True)
     rank = 4 if conv or image or ops == ('Concat',) else 3 if ops == RELATIVE else 2
 
-    if ops == ('MatMul',):
+    if ops == ('MatMul',) and not dense:
         if len(inputs) != 2 or graph.initializer:
             raise ValueError('MatMul requires two runtime operands')
         rank = len(graph.input[0].type.tensor_type.shape.dim)
@@ -266,8 +317,8 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
     if attrs.get('axis', 0 if ops == GLU else -1) not in (-1, 1):
         raise ValueError('expected operation over the final axis')
 
-    # The compiler binds by position. Swapping operands changes Sub and the scales of Mul.
-    if ops == ('MatMul',):
+    # Tensor positions refer to graph inputs even for commutative nodes.
+    if ops == ('MatMul',) and not dense:
         left, right, output = shapes
         if (list(first.input) != inputs or left[:-2] != right[:-2] or left[-1] != right[-2]
                 or output != left[:-1] + right[-1:]):
@@ -307,13 +358,14 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
             op += '-rhs'
         elif ops != ('Mul', 'Add') or operands != [intermediate, extra]:
             raise ValueError('expected (x * z) + w, w + (x * z) or w * (x + z) in input order x, z, w')
-    if ops == ('Add',) and list(first.input) == inputs[::-1]:
-        inputs.reverse()
-    if list(first.input) != inputs:
+    if (list(first.input) != inputs and
+            (ops not in (('Add',), ('Mul',)) or list(first.input) != inputs[::-1])):
         raise ValueError('node operands must match graph inputs in order')
     args = ['compile', op, *map(str, shapes[0])]
     if op in ('relu', 'reciprocal'):
         args.append(formats.split(',')[0][1:])
+    elif op in ('add', 'sub', 'mul'):
+        args.extend(fixed)
     return args, None
 
 

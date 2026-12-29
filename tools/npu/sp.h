@@ -8,6 +8,13 @@ enum sp_op { SP_ADD, SP_SUB, SP_MUL };
 /* Saturate a binary32 value to signed 16-bit codes, rounding ties to even. */
 int16_t npu_output_code(float code);
 
+/* Add/Sub scale binary16 inputs by 2^output. Mul scales the signed
+ * code product by 2^(output-left-right). */
+struct sp_fractions { int left, right, output; };
+int sp_scaled_descriptor(enum sp_op op, uint32_t rows, uint32_t cols, struct sp_fractions f,
+                         uint32_t descriptor[48], uint32_t prefix[26]);
+int sp_scaled_evaluate(enum sp_op op, struct sp_fractions f, uint16_t a, uint16_t b, int16_t *out);
+
 /* Two packed planes of equal shape. Add/sub take finite binary16 inputs.
  * Mul takes signed codes with 13 and 12 fractional bits respectively.
  * All three produce signed 16-bit codes with 12 fractional bits.

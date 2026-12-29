@@ -304,7 +304,8 @@ static void extents(u32 *p, unsigned rank, const u32 *sizes)
 }
 
 static size_t emit(struct npu_buffer out, enum npu_op op, u32 rows, u32 cols,
-                   unsigned rank, const u32 *sizes, u32 batch, int fraction, const struct npu_conv *c, u32 in_scale, u32 out_scale)
+                   unsigned rank, const u32 *sizes, u32 batch, struct sp_fractions f,
+                   const struct npu_conv *c, u32 in_scale, u32 out_scale)
 {
     static const char *const layers[] = {"ActivationLayer","TensorAdd_SP","TensorSub_SP",
                                          "TensorMul","ConvolutionReluPoolingLayer2"};
@@ -332,13 +333,13 @@ static size_t emit(struct npu_buffer out, enum npu_op op, u32 rows, u32 cols,
         tensor(g.output, cols - 2, rows - 2, c->outputs, 2 + sign, 2, out_scale,
                sign ? (int8_t)c->output_zero : c->output_zero, sign ? "uid_1_out_0ut_0" : "uid_1_out_0");
     } else {
-        int input = stream || half_input ? -1 : op == NPU_MUL ? 13 : (int)fraction;
-        if (op == NPU_RELU) input = 0; /* Equal signed scales cancel, including negative positions. */
-        matrix(g.input, cols, rows, input, "input/output[0]");
-        if (binary) matrix(g.input + 28, cols, rows, stream ? -1 : 12, "input/output[1]");
+        if (stream || half_input) matrix(g.input, cols, rows, -1, "input/output[0]");
+        else tensor(g.input, cols, rows, 0, 5, 1, f.left, 0, "input/output[0]");
+        if (stream) matrix(g.input + 28, cols, rows, -1, "input/output[1]");
+        else if (binary) tensor(g.input + 28, cols, rows, 0, 5, 1, f.right, 0, "input/output[1]");
         if (chain) matrix(g.input + 56, cols, rows, stream ? 13 : -1, "input/output[2]");
-        matrix(g.output, cols, rows, op == NPU_TANH ? -1 : op == NPU_RELU ? 0 : fraction, "uid_1_out_0");
-        if (op == NPU_RELU) g.input[10] = g.output[10] = fraction;
+        if (op == NPU_TANH) matrix(g.output, cols, rows, -1, "uid_1_out_0");
+        else tensor(g.output, cols, rows, 0, 5, 1, f.output, 0, "uid_1_out_0");
         for (u32 i = 0; i < inputs; ++i) extents(g.input + 28 * i, rank, sizes);
         extents(g.output, rank, sizes);
     }
@@ -375,12 +376,13 @@ static size_t emit(struct npu_buffer out, enum npu_op op, u32 rows, u32 cols,
         memcpy(g.coeff, code.coeff, coeff_bytes);
     } else if (binary) {
         enum sp_op sp = op == NPU_MUL ? SP_MUL : op == NPU_ADD ? SP_ADD : SP_SUB;
-        if (!sp_descriptor(sp, rows, cols, d, prefix)) return 0;
         if (chain) {
+            if (!sp_descriptor(sp, rows, cols, d, prefix)) return 0;
             if (!sp_descriptor(second == NPU_MUL ? SP_MUL : SP_ADD, rows, cols, d + 48, prefix)) return 0;
             *g.sram = intermediate(d, d + 48, ring, rhs, second == NPU_MUL);
             if (!*g.sram) return 0;
         } else {
+            if (!sp_scaled_descriptor(sp, rows, cols, f, d, prefix)) return 0;
             u32 tile = (d[4] >> 25) * ((d[4] >> 18) & 127);
             d[4] = (d[4] & ~0x3fffu) | channels;
             d[14] = d[13] + ((2 * tile * channels + 255) & ~255u);
@@ -428,7 +430,8 @@ static size_t emit(struct npu_buffer out, enum npu_op op, u32 rows, u32 cols,
     return finish(&g, coeff_bytes, mode, stream || next_extra ? prefix : NULL, next_extra != 0);
 }
 
-size_t npu_pointwise(struct npu_buffer out, enum npu_op op, unsigned rank, const u32 *sizes, int fraction)
+static size_t pointwise(struct npu_buffer out, enum npu_op op, unsigned rank, const u32 *sizes,
+                        struct sp_fractions f)
 {
     u32 count = elements(rank, sizes);
     if (!count || (unsigned)op > NPU_SWISH || op == NPU_CONV) return 0;
@@ -439,8 +442,19 @@ size_t npu_pointwise(struct npu_buffer out, enum npu_op op, unsigned rank, const
         (rank != 2 && op >= NPU_MUL_ADD && op <= NPU_ADD_MUL_RHS)) return 0;
     int expected = op == NPU_ADD_MUL_RHS ? 11 : op == NPU_SIGMOID ? 15 :
                    op == NPU_TANH ? 0 : op == NPU_SWISH ? 13 : 12;
-    if (op != NPU_RELU && fraction != expected) return 0;
-    return emit(out, op, rows, cols, rank, sizes, batch, fraction, NULL, 0, 0);
+    if (op > NPU_MUL && f.output != expected) return 0;
+    return emit(out, op, rows, cols, rank, sizes, batch, f, NULL, 0, 0);
+}
+
+size_t npu_pointwise(struct npu_buffer out, enum npu_op op, unsigned rank, const u32 *sizes, int fraction)
+{
+    int left = op == NPU_MUL || op == NPU_MUL_ADD || op == NPU_MUL_ADD_RHS ? 13 : fraction;
+    return pointwise(out, op, rank, sizes, (struct sp_fractions){left, 12, fraction});
+}
+
+size_t npu_multiply(struct npu_buffer out, unsigned rank, const u32 *sizes, int left, int right, int output)
+{
+    return pointwise(out, NPU_MUL, rank, sizes, (struct sp_fractions){left, right, output});
 }
 
 size_t npu_convolution(struct npu_buffer out, const struct npu_conv *c)
@@ -449,7 +463,7 @@ size_t npu_convolution(struct npu_buffer out, const struct npu_conv *c)
     u32 input, output;
     memcpy(&input, &c->input_scale, 4);
     memcpy(&output, &c->output_scale, 4);
-    return emit(out, NPU_CONV, c->height, c->width, 0, NULL, 1, 0, c, input, output);
+    return emit(out, NPU_CONV, c->height, c->width, 0, NULL, 1, (struct sp_fractions){0}, c, input, output);
 }
 
 /* Reconstruct the stored scales after decoding the fused multiplier. */
@@ -457,7 +471,7 @@ size_t npu_reencode_conv(struct npu_buffer out, const struct npu_conv *c,
                          u32 in_scale, u32 out_scale)
 {
     if (!c) return 0;
-    return emit(out, NPU_CONV, c->height, c->width, 0, NULL, 1, 0, c, in_scale, out_scale);
+    return emit(out, NPU_CONV, c->height, c->width, 0, NULL, 1, (struct sp_fractions){0}, c, in_scale, out_scale);
 }
 
 static u32 bits(float x)
@@ -688,8 +702,10 @@ size_t npu_layernorm(struct npu_buffer out, u32 rows, u32 cols, const float *bet
     struct graph g = {0};
     u32 steps = npu_layernorm_steps(rows, cols);
     if (!steps || !npu_layernorm_parameters(cols, beta, gamma, output_fl)) return 0;
+    /* The two dynamic inputs start on separate 64-byte boundaries. */
+    u32 stride = (cols * 4 + 63) & ~63u;
     struct layout layout = {1,1,1,5,steps,npu_layernorm_patches(rows, cols),
-                            npu_layernorm_states(rows, cols),1,cols*8,0,2,0};
+                            npu_layernorm_states(rows, cols),1,2*stride,0,2,0};
     if (!begin(&g, out, "f_NCHW", layout)) return 0;
     u32 *state = states(&g, NPU_LN_COEFF);
     if (!state || !npu_layernorm_lower(rows, cols, g.descriptor, g.operation, g.patch, g.ranges,
@@ -698,9 +714,10 @@ size_t npu_layernorm(struct npu_buffer out, u32 rows, u32 cols, const float *bet
     matrix(g.output, cols, rows, output_fl, "uid_1_out_0");
     layer(&g, 0, "LayerNormalizationLayer_SP", 1, 5, 1);
     g.coeff_range[1] = NPU_LN_TABLE;
-    g.constant_range[1] = g.constant_range[2] = g.constant_range[3] = cols * 4;
+    g.constant_range[1] = g.constant_range[3] = cols * 4;
+    g.constant_range[2] = stride;
     memcpy(g.constants, beta, cols * 4);
-    memcpy(g.constants + cols, gamma, cols * 4);
+    memcpy(g.constants + stride / 4, gamma, cols * 4);
     return seal(&g);
 }
 

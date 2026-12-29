@@ -211,11 +211,14 @@ static int normalize(const struct run *r, unsigned rows, unsigned cols)
                                   r->output + i * stride)) return 0;
         return 1;
     }
-    struct nbg_span params;
-    if (!npu_layernorm_steps(rows, cols) || !nbg_model_section(&r->model, NBG_DYNA_IO, &params) ||
-        params.bytes != 2 * cols * sizeof(float) || params.bytes > sizeof r->work->scales) return 0;
-    float *beta = r->work->scales, *gamma = beta + cols;
-    memcpy(beta, params.data, params.bytes);
+    if (!npu_layernorm_steps(rows, cols)) return 0;
+    float *beta = r->work->layernorm, *gamma = beta + cols;
+    for (unsigned i = 0; i < 2; ++i) {
+        struct nbg_span vector;
+        if (!nbg_model_table(&r->model, NBG_DYNA_IO_TABLE, i, &vector) ||
+            vector.bytes != cols * sizeof(float)) return 0;
+        memcpy(beta + i * cols, vector.data, vector.bytes);
+    }
     unsigned x = r->x[0].fixed_position, y = r->y[0].fixed_position;
     return matches(r, npu_layernorm(r->canonical, rows, cols, beta, gamma, x, y)) &&
            npu_layernorm_evaluate(rows, cols, words(r, NBG_COEFF), beta, gamma, r->input, r->output, x, y);
@@ -452,8 +455,12 @@ static int elementwise(const struct run *r, unsigned op)
         /* Bit 29 of word 27 selects the second input's sign. */
         kind = desc.data[27 * 4 + 3] & 0x20 ? NPU_SUB : NPU_ADD;
     } else return 0;
-    if (!matches(r, npu_pointwise(r->canonical, kind, r->x[0].dimensions, r->x[0].sizes,
-                                     r->y[0].fixed_position))) return 0;
+    struct sp_fractions f = {r->x[0].fixed_position, r->x[1].fixed_position, r->y[0].fixed_position};
+    unsigned rank = r->x[0].dimensions;
+    const uint32_t *sizes = r->x[0].sizes;
+    size_t bytes = kind == NPU_MUL ? npu_multiply(r->canonical, rank, sizes, f.left, f.right, f.output) :
+                                    npu_pointwise(r->canonical, kind, rank, sizes, f.output);
+    if (!matches(r, bytes)) return 0;
     size_t plane = r->y[0].logical_bytes;
     for (size_t i = 0; i < plane; i += 2) {
         const uint8_t *p = r->input + i;
@@ -465,7 +472,7 @@ static int elementwise(const struct run *r, unsigned op)
             if (!sp_chain_evaluate(first, code(p), code(p + plane), code(p + 2 * plane), &result)) return 0;
         } else {
             enum sp_op mode = kind == NPU_MUL ? SP_MUL : kind == NPU_ADD ? SP_ADD : SP_SUB;
-            if (!sp_evaluate(mode, code(p), code(p + plane), &result)) return 0;
+            if (!sp_scaled_evaluate(mode, f, code(p), code(p + plane), &result)) return 0;
         }
         memcpy(r->output + i, &result, 2);
     }
@@ -567,7 +574,7 @@ static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, 
                npu_glu_evaluate(rows, cols, r.x[0].fixed_position, fraction, input, output);
     }
     if (op.kind == 6 && h->input_count == 1) {
-        if (h->operation_count == 30) return feedforward(&r, 0);
+        if (h->layer_count > 1) return h->operation_count == 30 && feedforward(&r, 0);
         if (r.x[0].format == 1) r.canonical = standalone;
         return normalize(&r, rows, cols);
     }

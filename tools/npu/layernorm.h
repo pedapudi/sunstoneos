@@ -2,17 +2,19 @@
 #define SUNSTONE_NPU_LAYERNORM_H
 #include <stdint.h>
 
-enum { NPU_LN_TABLE = 4108, NPU_LN_COEFF = 4160 };
+enum { NPU_LN_MAX_AXIS = 8191, NPU_LN_TABLE = 4108, NPU_LN_COEFF = 4160 };
 
 /* Each block of up to 64 rows runs moments, statistics and normalization.
- * The parameter and affine passes split columns into equal groups that
+ * The parameter and affine passes split columns into groups that
  * each fit the seven-bit tile width. */
 static inline unsigned npu_layernorm_blocks(uint32_t rows) { return (rows + 63) / 64; }
 static inline unsigned npu_layernorm_groups(uint32_t cols) { return (cols + 126) / 127; }
 
 static inline unsigned npu_layernorm_steps(uint32_t rows, uint32_t cols)
 {
-    if (!(rows == 16 && (cols == 64 || cols == 176)) && !(rows == 128 && cols == 176)) return 0;
+    /* Both axes must fit their 13-bit fields. Check the padded SRAM
+     * allocation, including the shared image cache, during lowering. */
+    if (!rows || !cols || rows > NPU_LN_MAX_AXIS || cols > NPU_LN_MAX_AXIS) return 0;
     return 3 * npu_layernorm_blocks(rows) + 2 * npu_layernorm_groups(cols);
 }
 
@@ -23,13 +25,15 @@ static inline unsigned npu_layernorm_patches(uint32_t rows, uint32_t cols)
 
 static inline unsigned npu_layernorm_states(uint32_t rows, uint32_t cols)
 {
-    return 40 + (120 + 168 + 104) * npu_layernorm_blocks(rows) + 2 * 120 * npu_layernorm_groups(cols);
+    return 40 + (120 + 168 + 104) * npu_layernorm_blocks(rows) + 2 * 120 * npu_layernorm_groups(cols)
+           + 16 * ((cols <= 16) + (cols <= 32));
 }
 
 /* Each beta and gamma must remain finite in output code units. */
 int npu_layernorm_parameters(uint32_t cols, const float *beta, const float *gamma, unsigned output_fl);
 
-/* After checking steps, pass disjoint sections sized for steps descriptors,
+/* Standalone input Q1 to Q15, output Q1 to Q31.
+ * After checking steps, pass disjoint sections sized for steps descriptors,
  * steps + 1 operations and state ranges, the patch count and state bytes
  * above, NPU_LN_COEFF bytes of coefficients and one SRAM size word. */
 int npu_layernorm_lower(uint32_t rows, uint32_t cols, uint32_t *descriptors,
@@ -55,7 +59,7 @@ int npu_layernorm_embedded(enum npu_ln_site site, uint32_t sram_end, int input_f
                            uint32_t *ranges, uint32_t *states, uint32_t *coeff);
 
 /* Canonical table and one binary32 offset and gain per column.
- * Packed inputs (Q-15 to Q15) and outputs (Q1 to Q15) may be unaligned. For nearly constant
+ * Packed inputs (Q-15 to Q15) and outputs (Q1 to Q31) may be unaligned. For nearly constant
  * rows, rounding in E[x*x] - E[x]^2 can invert the gain. */
 int npu_layernorm_evaluate(uint32_t rows, uint32_t cols, const uint32_t *coeff,
                            const float *beta, const float *gamma,

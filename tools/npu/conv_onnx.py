@@ -82,9 +82,9 @@ def convolution(graph, shapes, affine, shape, chain=False, calibration=None):
         raise ValueError('expected one set of affine parameters per Conv')
     params = {t.name: t for t in graph.initializer}
     pairs = 1 if chain else count
-    if (len(graph.input) != pairs or len(graph.output) != pairs or len(params) != 2 * count
-            or {name for node in nodes for name in node.input[1:]} != params.keys()):
-        raise ValueError('each Conv requires one image input, constant weights and bias, and one output')
+    if (len(graph.input) != pairs or len(graph.output) != pairs or any(len(n.input) not in (2, 3) for n in nodes)
+            or {name for node in nodes for name in node.input[1:] if name} != params.keys()):
+        raise ValueError('each Conv requires one image, constant weights, optional bias and one output')
     defaults = dict(kernel_shape=[3, 3], strides=[1, 1], pads=[0, 0, 0, 0],
                     dilations=[1, 1], group=1, auto_pad=b'NOTSET')
     names = ('conv-i8', 'dual-i8') if signed else ('conv', 'dual-u8')
@@ -94,7 +94,7 @@ def convolution(graph, shapes, affine, shape, chain=False, calibration=None):
     intermediate = {}
     if chain:
         relu, final = graph.node[1::2]
-        if final.output[0] != targets[0] or len(nodes[0].input) != 3:
+        if final.output[0] != targets[0]:
             raise ValueError('expected two stride-two Conv-ReLU stages')
         _, _, height, width = shapes[0]
         kernel = params[nodes[0].input[1]]
@@ -122,17 +122,20 @@ def convolution(graph, shapes, affine, shape, chain=False, calibration=None):
         attrs = defaults | {a.name: helper.get_attribute_value(a) for a in node.attribute}
         if attrs != expected:
             raise ValueError('unexpected Conv attributes for this topology')
-        if len(node.input) != 3 or node.input[0] != sources[i] or list(node.output) != [targets[i]]:
+        if node.input[0] != sources[i] or list(node.output) != [targets[i]]:
             raise ValueError('unexpected Conv operand order')
         batch, channels, height, width = shapes[i]
         output = shapes[count + i]
         outputs = output[1]
-        kernel, offset = (params[name] for name in node.input[1:])
+        kernel = params[node.input[1]]
+        offset = params[node.input[2]] if len(node.input) == 3 and node.input[2] else None
         spatial = ((height + 1) // 2, (width + 1) // 2) if chain else (height - 2, width - 2)
         if (batch != 1 or output != (1, outputs, *spatial)
-                or tuple(kernel.dims) != (outputs, channels, 3, 3) or tuple(offset.dims) != (outputs,)):
+                or tuple(kernel.dims) != (outputs, channels, 3, 3) or
+                (offset is not None and tuple(offset.dims) != (outputs,))):
             raise ValueError('expected one NCHW image, 3x3 OIHW weights and one bias per output channel')
-        weights, bias = numpy_helper.to_array(kernel), numpy_helper.to_array(offset)
+        weights = numpy_helper.to_array(kernel)
+        bias = numpy_helper.to_array(offset) if offset is not None else np.zeros(outputs, dtype=np.float32)
         if not np.isfinite(weights).all() or not np.isfinite(bias).all():
             raise ValueError('Conv weights and bias must be finite')
         if calibration is not None:

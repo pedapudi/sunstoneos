@@ -121,7 +121,8 @@ def linear(graph, shapes, shape, calibration, weight_scales=None):
         x, weights = node.input[:2]
         bias = node.input[2] if len(node.input) == 3 else ''
     else:
-        product, add = graph.node[-2:]
+        add = graph.node[-1] if graph.node[-1].op_type == 'Add' else None
+        product = graph.node[-2] if add is not None else graph.node[-1]
         x, weights = product.input
         if node.op_type == 'Transpose':
             if attrs.get('perm', [1, 0]) != [1, 0] or weights != node.output[0]:
@@ -130,10 +131,12 @@ def linear(graph, shapes, shape, calibration, weight_scales=None):
             weights = node.input[0]
             transpose = True
         result = product.output[0]
-        intermediate[result] = (rows, outputs)
-        if result not in add.input:
-            raise ValueError('expected the matrix product to feed the bias Add')
-        bias = add.input[1] if add.input[0] == result else add.input[0]
+        bias = ''
+        if add is not None:
+            intermediate[result] = (rows, outputs)
+            if result not in add.input:
+                raise ValueError('expected the matrix product to feed the bias Add')
+            bias = add.input[1] if add.input[0] == result else add.input[0]
     if x != graph.input[0].name or {weights, bias} - {''} != params.keys():
         raise ValueError('expected input times constant matrix with optional constant bias')
     for value in graph.value_info:

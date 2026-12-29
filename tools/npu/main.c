@@ -63,6 +63,16 @@ static size_t convolution(struct npu_buffer b, char **a, int branches, int i8)
     return branches == 1 ? npu_convolution(b, c) : npu_dual(b, c);
 }
 
+/* A signed fixed-point position is metadata, independent of tensor dimensions. */
+static int position(const char *s, int *out)
+{
+    char *end;
+    int64_t value = strtoll(s, &end, 10);
+    if (end == s || *end || value < INT32_MIN || value > INT32_MAX) return 0;
+    *out = (int)value;
+    return 1;
+}
+
 static int fraction(const char *s)
 {
     int negative = *s == '-';
@@ -125,19 +135,23 @@ static size_t compile(struct npu_buffer b, int n, char **a)
     };
     static const char *const shaders[] = {[SHADER_FLOOR]="floor", [SHADER_EXP]="exp", [SHADER_SIN]="sin"};
     int relu = !strcmp(a[0], "relu");
-    int rank = n - 1 - relu;
+    int scaled = a[n-1][0] == 'q' ? (!strcmp(a[0], "mul") ? 3 :
+                  !strcmp(a[0], "add") || !strcmp(a[0], "sub")) : 0;
+    int rank = n - 1 - relu - scaled;
     if (rank > 0 && rank <= 6) {
         uint32_t sizes[6];
         for (int i = 0; i < rank; ++i) sizes[i] = number(a[rank-i]);
         for (unsigned i = 0; i < sizeof matrix / sizeof *matrix; ++i)
             if (!strcmp(a[0], matrix[i].name)) {
                 int f = matrix[i].fraction;
-                if (relu) {
-                    char *end;
-                    int64_t position = strtoll(a[n-1], &end, 10);
-                    if (end == a[n-1] || *end || position < INT32_MIN || position > INT32_MAX) return 0;
-                    f = (int)position;
+                int q[3];
+                for (int j = 0; j < scaled + relu; ++j) {
+                    const char *arg = a[rank+1+j];
+                    if (scaled && *arg++ != 'q') return 0;
+                    if (!position(arg, q + j)) return 0;
                 }
+                if (scaled == 3) return npu_multiply(b, rank, sizes, q[0], q[1], q[2]);
+                if (scaled || relu) f = q[0];
                 return npu_pointwise(b, matrix[i].op, rank, sizes, f);
             }
         for (unsigned i = 0; i < sizeof shaders / sizeof *shaders; ++i)
@@ -165,10 +179,14 @@ static size_t compile(struct npu_buffer b, int n, char **a)
     if (!strcmp(a[0], "softmax")) return npu_softmax(b, rows, cols);
     if (!strcmp(a[0], "deep")) return npu_deep(b, rows, cols);
     if (!strcmp(a[0], "layernorm")) {
-        float beta[176], gamma[176];
-        if ((cols != 64 && cols != 176) || fread(beta, sizeof *beta, cols, stdin) != cols ||
-            !exact(stdin, gamma, cols * sizeof *gamma)) return 0;
-        return npu_layernorm(b, rows, cols, beta, gamma, n == 5 ? number(a[3]) : 13, n == 5 ? number(a[4]) : 13);
+        if (!npu_layernorm_steps(rows, cols)) return 0;
+        size_t bytes = 2 * cols * sizeof(float);
+        float *params = malloc(bytes);
+        size_t nbytes = params && exact(stdin, params, bytes) ?
+            npu_layernorm(b, rows, cols, params, params + cols,
+                          n == 5 ? number(a[3]) : 13, n == 5 ? number(a[4]) : 13) : 0;
+        free(params);
+        return nbytes;
     }
     return 0;
 }
@@ -341,7 +359,9 @@ int main(int argc, char **argv)
               "npucc compile feedforward X_FL NORM_FL UP_FL SWISH_FL DOWN_FL RESIDUAL_FL Y_FL < parameters\n"
               "npucc compile temporal X_FL W_FL PRE_FL SILU_FL PW_FL Y_FL < parameters\n"
               "npucc compile linear ROWS K N XS YS < weights-bias-scales\n"
-              "npucc compile sigmoid|tanh|swish|add|sub|mul DIMS...\n"
+              "npucc compile sigmoid|tanh|swish DIMS...\n"
+              "npucc compile add|sub DIMS... [qY]\n"
+              "npucc compile mul DIMS... [qA qB qY]\n"
               "npucc compile mul-add|mul-add-rhs|add-mul-rhs ROWS COLS\n"
               "npucc compile conv W H IN OUT XS XZ WS WZ YS YZ < weights-and-bias\n"
               "npucc compile conv-i8 W H IN OUT XS XZ YS YZ < weights-bias-scales\n"

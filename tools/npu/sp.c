@@ -55,6 +55,14 @@ static void add_program(uint32_t *p, int subtract)
     sp_pair(p + 22, sp_unit(MULTIPLY, B, IO, SCALE_B) << 16 | sp_unit(ADD, IO, B, OFFSET), 0);
 }
 
+static float power_of_two(int exponent)
+{
+    uint32_t word = (uint32_t)(127 + exponent) << 23;
+    float value;
+    memcpy(&value, &word, sizeof value);
+    return value;
+}
+
 static int descriptor(enum sp_op op, uint32_t rows, uint32_t cols, uint32_t first,
                       uint32_t second, uint32_t d[48], uint32_t prefix[26])
 {
@@ -102,20 +110,39 @@ static int descriptor(enum sp_op op, uint32_t rows, uint32_t cols, uint32_t firs
     d[23] = (second & 127) << 25;
     d[27] = 0x15000u | (first >> 7) << 30 | (second >> 7) << 31 | (op == SP_SUB ? 1u << 29 : 0);
     d[28] = (mul ? 1u : 3u) << 26;
-    d[29] = mul ? bits((float)INT16_MAX / (1 << MUL_A_FL)) : 0x7f800000u;
-    d[30] = mul ? bits((float)INT16_MIN / (1 << MUL_A_FL)) : 0xff800000u;
+    d[29] = mul ? bits((float)INT16_MAX * power_of_two((int)first - 127)) : 0x7f800000u;
+    d[30] = mul ? bits((float)INT16_MIN * power_of_two((int)first - 127)) : 0xff800000u;
     d[35] = no_ring | (mul ? 17u : 5u) << 26;
     if (!mul) add_program(prefix, op == SP_SUB);
     return 1;
 }
 
+/* The scale must be normal and the scaled clamp bounds finite.
+ * Mul clamps the first signed input (magnitude <= 2^15). Two halves
+ * sum to less than 2^17. */
+static int scale_exponent(enum sp_op op, struct sp_fractions f)
+{
+    if (op == SP_MUL) {
+        int64_t shift = (int64_t)f.output - f.left - f.right;
+        return shift >= -126 && shift <= 112 ? 127 + (int)shift : 0;
+    }
+    return (op == SP_ADD || op == SP_SUB) && f.output >= -126 && f.output <= 111 ?
+           127 + f.output : 0;
+}
+
+int sp_scaled_descriptor(enum sp_op op, uint32_t rows, uint32_t cols, struct sp_fractions f,
+                         uint32_t d[48], uint32_t prefix[26])
+{
+    int exponent = scale_exponent(op, f);
+    return exponent && descriptor(op, rows, cols, exponent, op == SP_MUL ? 0 : exponent, d, prefix);
+}
+
+static const struct sp_fractions defaults = {MUL_A_FL, MUL_B_FL, OUT_FL};
+
 int sp_descriptor(enum sp_op op, uint32_t rows, uint32_t cols,
                   uint32_t d[48], uint32_t prefix[26])
 {
-    uint32_t exponent = 127 + OUT_FL;
-    if (op == SP_MUL)
-        return descriptor(op, rows, cols, exponent - MUL_A_FL - MUL_B_FL, 0, d, prefix);
-    return descriptor(op, rows, cols, exponent, exponent, d, prefix);
+    return sp_scaled_descriptor(op, rows, cols, defaults, d, prefix);
 }
 
 /* Keep both scales normal and the sum finite in binary32. The largest
@@ -183,14 +210,6 @@ int16_t npu_output_code(float code)
     return (int16_t)(code < 0 ? -q : q);
 }
 
-static float power_of_two(int exponent)
-{
-    uint32_t word = (uint32_t)(127 + exponent) << 23;
-    float value;
-    memcpy(&value, &word, sizeof value);
-    return value;
-}
-
 int sp_residual_evaluate(int point_fraction, int output_fraction, int16_t point,
                          uint16_t residual, int16_t *out)
 {
@@ -201,24 +220,24 @@ int sp_residual_evaluate(int point_fraction, int output_fraction, int16_t point,
     return 1;
 }
 
-static int16_t product(int16_t a, int16_t b, unsigned out_fl)
+int sp_scaled_evaluate(enum sp_op op, struct sp_fractions f, uint16_t a, uint16_t b, int16_t *out)
 {
-    /* Round through binary32. For example, the product of input codes
-     * 16385 and 4097 rounds to 8194.5 in Q12 units. */
-    return npu_output_code((float)a * (float)b / (1 << (MUL_A_FL + MUL_B_FL - out_fl)));
+    int exponent = scale_exponent(op, f);
+    if (!out || !exponent) return 0;
+    float scale = power_of_two(exponent - 127);
+    if (op == SP_MUL) {
+        /* Round the product through binary32 before converting to codes. */
+        *out = npu_output_code((float)(int16_t)a * (float)(int16_t)b * scale);
+    } else {
+        if (!finite_half(a) || !finite_half(b)) return 0;
+        *out = npu_output_code((sp_half(a) + (op == SP_SUB ? -sp_half(b) : sp_half(b))) * scale);
+    }
+    return 1;
 }
 
 int sp_evaluate(enum sp_op op, uint16_t a, uint16_t b, int16_t *out)
 {
-    if (!out) return 0;
-    if (op == SP_MUL) {
-        *out = product((int16_t)a, (int16_t)b, OUT_FL);
-    } else {
-        if (op != SP_ADD && op != SP_SUB) return 0;
-        if (!finite_half(a) || !finite_half(b)) return 0;
-        *out = npu_output_code((sp_half(a) + (op == SP_SUB ? -sp_half(b) : sp_half(b))) * (1 << OUT_FL));
-    }
-    return 1;
+    return sp_scaled_evaluate(op, defaults, a, b, out);
 }
 
 int sp_chain_evaluate(enum sp_op first, uint16_t a, uint16_t b, uint16_t c, int16_t *out)
@@ -230,6 +249,5 @@ int sp_chain_evaluate(enum sp_op first, uint16_t a, uint16_t b, uint16_t c, int1
     if (first == SP_MUL) {
         return sp_residual_evaluate(OUT_FL, OUT_FL, intermediate, c, out);
     }
-    *out = product((int16_t)c, intermediate, 11);
-    return 1;
+    return sp_scaled_evaluate(SP_MUL, (struct sp_fractions){MUL_A_FL, OUT_FL, 11}, c, intermediate, out);
 }
