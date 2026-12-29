@@ -23,11 +23,10 @@ unsigned npu_transpose_tiles(uint32_t rows, uint32_t cols, uint32_t scratch)
         scratch < NPU_TRANSPOSE_SCRATCH || scratch > SRAM_END - SRAM_BASE ||
         bytes > SRAM_END - SRAM_BASE - scratch) return 0;
 
-    /* Divide along the frame axis until two of the largest tiles fit.
-     * Each load then reads one contiguous external submatrix. */
-    unsigned tiles = 1;
-    while (2 * ((rows + tiles - 1) / tiles) * pitch(cols) > scratch) tiles *= 2;
-    return tiles <= rows ? tiles : 0;
+    /* Double-buffer whole pitched rows. A half-window can hold
+     * three rows, for example, so eight rows take 3 + 3 + 2. */
+    uint32_t per_tile = scratch / (2 * pitch(cols));
+    return (rows + per_tile - 1) / per_tile;
 }
 
 unsigned npu_transpose_loads(uint32_t inputs)
@@ -47,7 +46,6 @@ unsigned npu_transpose_stores(uint32_t outputs)
 
 uint32_t npu_transpose_scratch(uint32_t rows, uint32_t cols)
 {
-    if (rows == 8 && npu_transpose_loads(cols)) return NPU_TRANSPOSE_SCRATCH;
     if (cols != 8 || !npu_transpose_stores(rows)) return 0;
     uint32_t bytes = 2 * cols * pitch(rows < STORE_ROWS ? rows : STORE_ROWS);
     return bytes < NPU_TRANSPOSE_SCRATCH ? NPU_TRANSPOSE_SCRATCH : bytes;
@@ -131,12 +129,8 @@ int npu_transpose_sram(uint32_t d[48], uint32_t rows, uint32_t cols)
 
 int npu_transpose_lower(uint32_t d[48], uint32_t rows, uint32_t cols, uint32_t sram_offset)
 {
-    if (rows == 8) {
-        uint32_t first;
-        return npu_transpose_load_tile(d, rows, cols, sram_offset, NPU_TRANSPOSE_SCRATCH, 0, &first);
-    }
     uint32_t scratch = npu_transpose_scratch(rows, cols), bytes = ring(rows, cols);
-    if (!d || !scratch || sram_offset % 256 || sram_offset < SRAM_BASE + scratch ||
+    if (!d || !scratch || cols != 8 || sram_offset % 256 || sram_offset < SRAM_BASE + scratch ||
         sram_offset > SRAM_END - bytes) return 0;
 
     uint32_t tile = rows / npu_transpose_stores(rows);

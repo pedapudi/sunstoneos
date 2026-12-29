@@ -155,8 +155,9 @@ Use `--calibrate rows.npy` with float32 samples shaped [M, K]. Supply
 Otherwise [calibration](quantize.py) derives them from per-channel peaks.
 This projection handles eight rows. K and N are multiples of 16 up to
 2,032 and 2,048 respectively. The 8 KiB transpose window limits K. The
-compiler reserves enough room for worst-case compressed weights by
-limiting K × N to 196,608.
+encoder checks the actual compressed coefficients, bias and scales against
+the space left by the input and output rings in 416 KiB of SRAM.
+The 8×512 by 512×512 projection uses three load tiles of 3, 3 and 2 rows.
 
 For two runtime operands use `matmul [A ...] R K x [B ...] K C AF BF YF`
 or `matmul-relu` with the same arguments. The compact form in the table
@@ -253,7 +254,7 @@ regions together after checking the hashes in `npu.json`. See the
 
 `make -C tools/npu lib` builds a static library. [npucc.h](npucc.h) declares
 the buffer API. Supply word-aligned storage. `NPU_GRAPH_BYTES` (2,389,084)
-covers the subsampler, `NPU_PROJECTION_BYTES` (345,832) covers a dense
+covers the subsampler, `NPU_PROJECTION_BYTES` (431,624) covers a dense
 projection and `NPU_SMALL_BYTES` (11,744) covers the small board examples.
 A zero return means there is no usable graph. The emulator reuses one
 `npu_workspace` (4,247,292 bytes on the tested host). Keep these buffers disjoint and off small task stacks. Keep the compiled

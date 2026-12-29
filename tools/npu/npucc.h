@@ -22,10 +22,9 @@ enum npu_op { NPU_RELU, NPU_ADD, NPU_SUB, NPU_MUL, NPU_CONV,
  * is the byte length of the graph in out->words. Inputs and output must be disjoint.
  * Storage belongs to the caller. Discard partial contents on failure.
  * Size for one table-based block or for a projection with
- * up to ten passes, compressed weights and an unpadded command stream.
- * Eight loads need only one store. Two stores leave room in the weight
- * budget for fewer than 192 inputs, which fit one load. */
-enum { NPU_SMALL_BYTES = 11744, NPU_PROJECTION_BYTES = 4928 + NPU_LINEAR_COEFF_MAX + 360 };
+ * up to eight load tiles, one NN pass and two store tiles. The fixed
+ * sections and commands for eleven passes occupy 5248 and 392 bytes. */
+enum { NPU_SMALL_BYTES = 11744, NPU_PROJECTION_BYTES = 5248 + NPU_LINEAR_COEFF_MAX + 392 };
 struct npu_buffer { uint32_t *words; size_t bytes; };
 /* Extents are innermost first, like the NBG ports. Add/Sub take two
  * binary16 inputs. Mul defaults to Q13 and Q12 inputs. For all three,

@@ -6,23 +6,7 @@
 #include <float.h>
 #include <string.h>
 
-enum {
-    CORES = 8, GROUP = NPU_COEFF_GROUP, LINE = 64, ROWS = NPU_LINEAR_ROWS,
-    /* Each kernel needs at most eight pad bytes. The stream begins
-     * with the number of kernels assigned to the core, little endian. */
-    STREAM = 2 + (NPU_LINEAR_WEIGHTS + (GROUP - 1) * NPU_LINEAR_FEATURES) / CORES,
-    PARAMS = (10 * NPU_LINEAR_FEATURES + LINE - 1) / LINE * LINE,
-};
-
-/* Each symbol has up to five prefix and seven payload bits. Two pairs
- * of prefixes drain the pipeline. Each stream fills whole 64-byte lines. */
-_Static_assert(LINE + CORES * ((STREAM * 12 + 12 + LINE * 8 - 1) / (LINE * 8)) * LINE +
-               PARAMS == NPU_LINEAR_COEFF_MAX, "projection coefficient bound");
-
-/* Both eight-row tensor rings and the cache share 416 KiB. The
- * cache includes three burst lines and rounds up to 256 bytes. */
-_Static_assert(4 * ROWS * NPU_LINEAR_FEATURES + ((NPU_LINEAR_COEFF_MAX + 3 * LINE + 255) & ~255u)
-               <= (512 - 96) * 1024, "projection SRAM bound");
+enum { CORES = 8, GROUP = NPU_COEFF_GROUP, LINE = 64, ROWS = NPU_LINEAR_ROWS };
 
 static int power_of_two(float x)
 {
@@ -154,6 +138,13 @@ static int lower(const struct npu_linear *l, uint32_t d[48], uint8_t *coeff,
     }
     unsigned inputs = l->inputs, outputs = l->outputs, kernels = kernels_per_block(l);
     unsigned params = aligned_bytes(10 * outputs), stream = 2 + padded(inputs) * assigned(outputs, 0);
+    /* A projection holds the weight cache between the input and
+     * output rings. Reserve the three trailing lines of a burst before
+     * writing any stream. Both rings occupy whole 256-byte bursts. */
+    if (l->rows == ROWS) {
+        unsigned room = NPU_LINEAR_COEFF_MAX - (inputs + outputs) * ROWS * 2 - 3 * LINE;
+        if (capacity > room) capacity = room;
+    }
     if (capacity < LINE + params) return 0;
     unsigned bound = LINE + CORES * aligned_bytes((stream * 12 + 12 + 7) / 8) + params;
     if (capacity > bound) capacity = bound;

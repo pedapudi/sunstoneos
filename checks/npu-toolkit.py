@@ -278,18 +278,28 @@ expected = [(o - sample[r * 176 + (5 * o + 7) % 176] // 2) * (1 + o % 2) for r i
 assert run('emulate', graph, data=struct.pack('<1408h', *sample)) == struct.pack('<1408h', *expected)
 run('compile', 'linear', 8, 176, 176, 1, 1, data=params[:-1], reject=True)
 
-# Two store tiles, 256 kernels per core. Compare both the native graph
-# and the signed output codes with the pinned compiler and simulator.
-rng = np.random.default_rng(192)
-weights = rng.integers(-127, 128, (2048, 96), dtype=np.int8)
-bias = rng.integers(-1024, 1024, 2048, dtype='<i4')
-sample = rng.integers(-512, 512, (8, 96), dtype='<i2')
-params = weights.tobytes() + bias.tobytes() + struct.pack('<f', 1/64) * 2048
-nb = run('compile', 'linear', 8, 96, 2048, 1, 1, data=params)
-assert hashlib.sha256(nb).hexdigest() == 'e8e17ab2026dde0604bc501020b940779366cfb31b4ef968d1e1d284be4ff2cf'
-graph.write_bytes(nb)
-raw = run('emulate', graph, data=sample.tobytes())
-assert hashlib.sha256(raw).hexdigest() == '58ed638b55a0bf99945eb2c58c3fbaff317d15d6c5862cfe68b3991b50c8b2a5'
+# Exercise split stores and uneven load tiles against the pinned compiler
+# and simulator. The second matrix exceeds the old worst-case size estimate.
+for k, n, binary, result in [
+    (96, 2048, 'e8e17ab2026dde0604bc501020b940779366cfb31b4ef968d1e1d284be4ff2cf',
+     '58ed638b55a0bf99945eb2c58c3fbaff317d15d6c5862cfe68b3991b50c8b2a5'),
+    (512, 512, 'b4e503b6b918a928741302ca13fe60c544800b9391f6e92298a505afca1d44de',
+     '42fdfa3471536e69f3df84c0ea4316584ff07500e9bee7f426a00fbf963236cc'),
+]:
+    rng = np.random.default_rng(192)
+    weights = rng.integers(-127, 128, (n, k), dtype=np.int8)
+    bias = rng.integers(-1024, 1024, n, dtype='<i4')
+    sample = rng.integers(-512, 512, (8, k), dtype='<i2')
+    params = weights.tobytes() + bias.tobytes() + struct.pack('<f', 1/64) * n
+    nb = run('compile', 'linear', 8, k, n, 1, 1, data=params)
+    assert hashlib.sha256(nb).hexdigest() == binary
+    graph.write_bytes(nb)
+    raw = run('emulate', graph, data=sample.tobytes())
+    assert hashlib.sha256(raw).hexdigest() == result
+
+# Doubling the same weights exceeds the space left between the two rings.
+params = weights.tobytes() * 2 + bias.tobytes() * 2 + struct.pack('<f', 1/64) * 1024
+run('compile', 'linear', 8, 512, 1024, 1, 1, data=params, reject=True)
 
 # A 2032-term dot product can round up even when the final shift is 58.
 params = b'\x80' * (2032 * 16) + struct.pack('<i', 2**31 - 1) * 16 + struct.pack('<f', 0xF / 2**38) * 16

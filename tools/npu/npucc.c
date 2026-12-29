@@ -497,7 +497,6 @@ size_t npu_projection(struct npu_buffer out, const struct npu_linear *l)
     const u32 start = SRAM_BASE, next = start + 2 * l->inputs * l->rows;
     const u32 end = *g.sram, result = end - 2 * l->outputs * l->rows;
     if (result < next + npu_transpose_scratch(l->outputs, l->rows) ||
-        !npu_transpose_lower(d, l->rows, l->inputs, start) ||
         !npu_transpose_lower(d + 48 * (loads + 1), l->outputs, l->rows, result)) return 0;
     tensor(g.input, l->inputs, l->rows, 0, 5, 2, bits(l->input_scale), 0, "input/output[0]");
     tensor(g.output, l->outputs, l->rows, 0, 5, 2, bits(l->output_scale), 0, "uid_1_out_0");
@@ -508,9 +507,11 @@ size_t npu_projection(struct npu_buffer out, const struct npu_linear *l)
     memcpy(g.patch, (u32[7]){1,20,8,last}, 28);
     u32 patch = 1;
     for (u32 i = 0; i < loads; i++, patch += 4) {
-        if (i) memcpy(d + 48 * i, d, 192);
+        u32 row;
+        if (!npu_transpose_load_tile(d + 48 * i, l->rows, l->inputs, start,
+                                     NPU_TRANSPOSE_SCRATCH, i, &row)) return 0;
         operation(&g, i, 0, 8, patch, 4, 0);
-        u32 offset = i * 2 * (l->rows / loads);
+        u32 offset = 2 * row;
         const u32 load[][7] = {{0,20,0,0,0,1},{1,24,1,0,offset * l->inputs},
                                {1,28,8,last,start + offset},{1,76,8,last,next,1}};
         memcpy(g.patch + patch * 7, load, sizeof load);

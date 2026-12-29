@@ -5,7 +5,10 @@
 
 enum {
     NPU_LINEAR_ROWS = 8, NPU_LINEAR_DFP_ROWS = 128, NPU_LINEAR_FEATURES = 2048,
-    NPU_LINEAR_WEIGHTS = 192 * 1024, NPU_LINEAR_COEFF_MAX = 340544
+    /* Even a zero weight has a three-bit prefix. This bounds the
+     * decoder's destination before looking at the encoded stream. */
+    NPU_LINEAR_COEFF_MAX = (512 - 96) * 1024,
+    NPU_LINEAR_WEIGHTS = NPU_LINEAR_COEFF_MAX * 8 / 3
 };
 
 /* Signed INT16 activations and signed INT8 weights [outputs, inputs].
@@ -13,8 +16,8 @@ enum {
  * Eight rows require multiples of 16 features for 256-byte tensor rings.
  * Two input rows must fit the 8 KiB transpose window including pitch
  * padding (at most 2032 inputs). Two store tiles cover up to 2048 outputs.
- * Limit inputs * outputs to NPU_LINEAR_WEIGHTS so even the longest
- * coefficient codes fit SRAM alongside both rings. */
+ * The actual encoded weights, bias and scale records, burst padding
+ * and both rings must fit in 416 KiB of SRAM. */
 struct npu_linear {
     uint32_t rows, inputs, outputs;
     float input_scale, output_scale;

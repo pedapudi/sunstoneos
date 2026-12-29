@@ -4,8 +4,7 @@
 #include <stdint.h>
 
 /* The eight-row projection shares NT scratch with the NN kernel cache.
- * Supply the full INT16 shape and a 256-byte aligned SRAM base. Equal
- * load tiles share the first descriptor with distinct patch offsets.
+ * Supply the full INT16 shape and a 256-byte aligned SRAM base.
  * For a split store, offset both patches and clear the NN dependency
  * on the second descriptor. The full matrix strides stay unchanged. */
 enum { NPU_TRANSPOSE_SCRATCH = 8192 };
