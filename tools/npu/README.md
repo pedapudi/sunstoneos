@@ -97,10 +97,14 @@ preserves the signed 32-bit scale position. For Add and Sub, Y must lie in
 These bounds keep scale and clamp calculations representable in binary32.
 
 For Add, Sub and Mul, specify both shapes separated by `x` when they
-differ. Missing and singleton dimensions broadcast from the right. Each
-launch processes the common contiguous inner axes, up to three. If the
-last axis broadcasts, each element needs its own launch. The graph must
-fit the output buffer. Neither operand needs an expanded copy.
+differ. Missing and singleton dimensions broadcast from the right. A row that fits one
+seven-bit tile can be loaded once into the stream processor and reused
+for the entire image. For adjacent crossed axes, a shader broadcasts
+across rows and planes, one launch per outer slice. The shader converts
+through signed INT32, so Add and Sub require Y ≤ 14 and Mul requires
+Y − A − B ≤ 0 on this path. Other shapes and scales use a launch per
+common contiguous slice, down to one element for a broadcast on the
+innermost axis. All paths read packed inputs without expanding them.
 
 The unary image shaders flatten up to 65,535 elements into a 16-bit row.
 Gather uses a separate row for each index and batch. The flattened width,

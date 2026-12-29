@@ -439,6 +439,22 @@ static size_t emit(struct npu_buffer out, enum npu_op op, unsigned na, const u32
     return finish(&g, coeff_bytes, mode, stream || next_extra ? prefix : NULL, next_extra != 0);
 }
 
+static void binary_ports(struct graph *g, enum npu_op op, unsigned na, const u32 *a,
+                         unsigned nb, const u32 *b, struct sp_fractions f, const struct nbg_pointwise *p)
+{
+    if (op == NPU_MUL) {
+        tensor(g->input, 1, 1, 0, 5, 1, f.left, 0, "input/output[0]");
+        tensor(g->input + 28, 1, 1, 0, 5, 1, f.right, 0, "input/output[1]");
+    } else {
+        matrix(g->input, 1, 1, -1, "input/output[0]");
+        matrix(g->input + 28, 1, 1, -1, "input/output[1]");
+    }
+    tensor(g->output, 1, 1, 0, 5, 1, f.output, 0, "uid_1_out_0");
+    extents(g->input, na, a);
+    extents(g->input + 28, nb, b);
+    extents(g->output, p->rank, p->sizes);
+}
+
 /* Flatten the shared contiguous prefix into one row. Adjacent
  * broadcast axes select rows and planes. Only outer axes need
  * separate launches, all referencing the same instruction image. */
@@ -455,17 +471,7 @@ static size_t crossed(struct npu_buffer out, enum npu_op op, unsigned na, const 
     u32 *state = states(&g, SHADER_BINARY_PROGRAM_BYTES);
     if (!state) return 0;
     *g.sram = SRAM_BASE;
-    if (op == NPU_MUL) {
-        tensor(g.input, 1, 1, 0, 5, 1, left, 0, "input/output[0]");
-        tensor(g.input + 28, 1, 1, 0, 5, 1, right, 0, "input/output[1]");
-    } else {
-        matrix(g.input, 1, 1, -1, "input/output[0]");
-        matrix(g.input + 28, 1, 1, -1, "input/output[1]");
-    }
-    tensor(g.output, 1, 1, 0, 5, 1, output, 0, "uid_1_out_0");
-    extents(g.input, na, a);
-    extents(g.input + 28, nb, b);
-    extents(g.output, p->rank, p->sizes);
+    binary_ports(&g, op, na, a, nb, b, (struct sp_fractions){left,right,output}, p);
     layer(&g, 0, op == NPU_MUL ? "TensorMul" : op == NPU_SUB ? "TensorSub" : "TensorAdd", 1, 1, 1);
     enum sp_op mode = op == NPU_MUL ? SP_MUL : op == NPU_ADD ? SP_ADD : SP_SUB;
     shader_binary(mode, shift, p->bytes / 2, rows, planes, !!p->left[axis], g.coeff, state + 10);
@@ -488,6 +494,37 @@ static size_t crossed(struct npu_buffer out, enum npu_op op, unsigned na, const 
     return seal(&g);
 }
 
+/* A repeated row fits in the SP vector file. The other input follows
+ * packed row and channel strides. Keep both port ranks visible to links. */
+static size_t row_binary(struct npu_buffer out, enum npu_op op, unsigned na, const u32 *a,
+                         unsigned nb, const u32 *b, struct sp_fractions f,
+                         const struct nbg_pointwise *p, unsigned vector)
+{
+    struct graph g = {0};
+    u32 desc[96], commands[(80 + 16 * 12) / 4];
+    enum sp_op mode = op == NPU_MUL ? SP_MUL : op == NPU_SUB ? SP_SUB : SP_ADD;
+    u32 rows = p->sizes[1];
+    u32 bytes = sp_row(mode, f, vector, p->cols, rows, p->count / rows, desc, commands);
+    if (!bytes || !begin(&g, out, "f_NCHW", (struct layout){2,1,1,2,2,6,40+bytes,0,0,0,0,0})) return 0;
+    binary_ports(&g, op, na, a, nb, b, f, p);
+    layer(&g, 0, op == NPU_MUL ? "TensorMul_SP" : op == NPU_SUB ? "TensorSub_SP" : "TensorAdd_SP", 1, 2, 1);
+    operation(&g, 0, 0, 6, 1, 2, 0);
+    operation(&g, 1, 0, 6, 3, 3, 1);
+    const u32 patch[][7] = {{1,20,8,UINT32_MAX},{0,92,0,0,0,1},{1,24,1,vector},
+                            {0,bytes-104-12,0,0,0,1},{1,24,1,!vector},{1,28,2}};
+    memcpy(g.patch, patch, sizeof patch);
+    memcpy(g.descriptor, desc, sizeof desc);
+    *g.sram = desc[14] + 0xa00;
+    u32 *state = states(&g, 0);
+    if (!state) return 0;
+    memcpy(state + 10, commands, bytes);
+    g.ranges[2] = 40;
+    g.ranges[3] = 104;
+    g.ranges[4] = 144;
+    g.ranges[5] = bytes - 104;
+    return seal(&g);
+}
+
 size_t npu_binary(struct npu_buffer out, enum npu_op op, unsigned na, const u32 *a,
                   unsigned nb, const u32 *b, int left, int right, int output)
 {
@@ -495,6 +532,11 @@ size_t npu_binary(struct npu_buffer out, enum npu_op op, unsigned na, const u32 
     struct nbg_pointwise p;
     if (!nbg_pointwise(&p, na, a, nb, b)) return 0;
     u32 i = p.first;
+    if (i == 1 && p.count > 2 && p.cols <= 127 && p.sizes[1] <= 8191 && p.count / p.sizes[1] <= 16383) {
+        u32 x = elements(na, a), z = elements(nb, b);
+        if (x == p.cols || z == p.cols)
+            return row_binary(out, op, na, a, nb, b, (struct sp_fractions){left, right, output}, &p, z == p.cols);
+    }
     /* Bound the scaled result before conversion to signed 32-bit.
      * A half sum is below 2^17. A signed code product reaches 2^30. */
     int64_t shift = op == NPU_MUL ? (int64_t)output - left - right : output;

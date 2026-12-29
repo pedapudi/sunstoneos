@@ -146,6 +146,14 @@ y = np.rint((a.astype('i8') @ b) / 2**14).astype('<i2')
 assert run('emulate', graph, data=a.tobytes() + b.tobytes()) == y.tobytes()
 run('compile', 'matmul', 2, 5, 7, 'x', 3, 7, 11, 13, 13, 12, reject=True)
 
+# Subtract a matrix from a row. The stream processor loads V11 once
+# and negates the matrix in the second pass, even with two lane groups.
+a = np.arange(24, dtype='<f2')
+b = np.arange(384, dtype='<f2').reshape(2, 8, 24)
+graph.write_bytes(run('compile', 'sub', 24, 'x', 2, 8, 24, 'q0'))
+assert b' operations=3 ' in run('inspect', graph)
+assert run('emulate', graph, data=a.tobytes() + b.tobytes()) == (a - b).astype('<i2').tobytes()
+
 # Adjacent crossed axes fit one shader dispatch per outer sample.
 a = np.arange(96, dtype='<f2').reshape(2, 1, 3, 16)
 b = np.arange(64, dtype='<f2').reshape(1, 4, 1, 16)

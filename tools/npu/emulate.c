@@ -477,8 +477,11 @@ static int elementwise(const struct run *r, unsigned op)
     else if (op == 6) {
         struct nbg_span desc;
         if (!nbg_model_section(m, NBG_NN, &desc) || desc.bytes < 192) return 0;
-        /* Bit 29 of word 27 selects the second input's sign. */
-        kind = desc.data[27 * 4 + 3] & 0x20 ? NPU_SUB : NPU_ADD;
+        /* In a two-pass row broadcast, either single-input pass can
+         * negate its source. Paired reads negate the second input. */
+        unsigned sign = desc.data[27 * 4 + 3] & 0x30;
+        if (desc.bytes == 384) sign |= desc.data[192 + 27 * 4 + 3] & 0x10;
+        kind = r->x[0].format == 5 ? NPU_MUL : sign ? NPU_SUB : NPU_ADD;
     } else return 0;
     struct sp_fractions f = {r->x[0].fixed_position, r->x[1].fixed_position, r->y[0].fixed_position};
     unsigned rank = r->x[0].dimensions;

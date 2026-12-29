@@ -63,19 +63,9 @@ static float power_of_two(int exponent)
     return value;
 }
 
-static int descriptor(enum sp_op op, uint32_t rows, uint32_t cols, uint32_t first,
-                      uint32_t second, uint32_t d[48], uint32_t prefix[26])
+static void packed_plane(uint32_t *d, uint32_t rows, uint32_t cols, uint32_t y, uint32_t x,
+                         int mul, uint32_t first)
 {
-    int mul = op == SP_MUL;
-    if (!d || !rows || !cols || rows > 8191 || cols > 8191) return 0;
-    if (!mul && (!prefix || (op != SP_ADD && op != SP_SUB))) return 0;
-
-    /* Packed single-plane tensors. Each tile dimension has seven bits.
-     * The 16-bit engine holds at most 320 elements per tile and reserves
-     * image cache in 256-byte units immediately above its 96 KiB workspace. */
-    uint32_t x = cols < 127 ? cols : 127;
-    uint32_t y = rows < 320 / x ? rows : 320 / x;
-    if (y > 127) y = 127;
     uint32_t extent = rows << 19 | cols << 6;
     uint32_t row = cols * 2, plane = row * rows;
     uint32_t high = plane & 0xffff0000u;
@@ -107,12 +97,29 @@ static int descriptor(enum sp_op op, uint32_t rows, uint32_t cols, uint32_t firs
     d[2] = (first & 31) << 27;
     d[15] = ((first >> 5) & 3) << 28 | (mul ? 0x380000u : 0x200000u);
     d[20] = mul ? 1u << 29 : 0;
-    d[23] = (second & 127) << 25;
-    d[27] = 0x15000u | (first >> 7) << 30 | (second >> 7) << 31 | (op == SP_SUB ? 1u << 29 : 0);
-    d[28] = (mul ? 1u : 3u) << 26;
+    d[27] = 0x15000u | (first >> 7) << 30;
     d[29] = mul ? bits((float)INT16_MAX * power_of_two((int)first - 127)) : 0x7f800000u;
     d[30] = mul ? bits((float)INT16_MIN * power_of_two((int)first - 127)) : 0xff800000u;
-    d[35] = no_ring | (mul ? 17u : 5u) << 26;
+}
+
+static int descriptor(enum sp_op op, uint32_t rows, uint32_t cols, uint32_t first,
+                      uint32_t second, uint32_t d[48], uint32_t prefix[26])
+{
+    int mul = op == SP_MUL;
+    if (!d || !rows || !cols || rows > 8191 || cols > 8191) return 0;
+    if (!mul && (!prefix || (op != SP_ADD && op != SP_SUB))) return 0;
+
+    /* Packed single-plane tensors. Each tile dimension has seven bits.
+     * The 16-bit engine holds at most 320 elements per tile and reserves
+     * image cache in 256-byte units immediately above its 96 KiB workspace. */
+    uint32_t x = cols < 127 ? cols : 127;
+    uint32_t y = rows < 320 / x ? rows : 320 / x;
+    if (y > 127) y = 127;
+    packed_plane(d, rows, cols, y, x, mul, first);
+    d[23] = (second & 127) << 25;
+    d[27] |= (second >> 7) << 31 | (op == SP_SUB ? 1u << 29 : 0);
+    d[28] = (mul ? 1u : 3u) << 26;
+    d[35] = 0x03ffffffu | (mul ? 17u : 5u) << 26;
     if (!mul) add_program(prefix, op == SP_SUB);
     return 1;
 }
@@ -135,6 +142,97 @@ int sp_scaled_descriptor(enum sp_op op, uint32_t rows, uint32_t cols, struct sp_
 {
     int exponent = scale_exponent(op, f);
     return exponent && descriptor(op, rows, cols, exponent, op == SP_MUL ? 0 : exponent, d, prefix);
+}
+
+/* Load the repeated operand into V11 once, then stream the other operand.
+ * Program size in pairs includes the three control words. One or two
+ * 16-lane groups can live in R1 and R2. Longer rows cycle through V11. */
+static unsigned row_program(uint32_t *p, enum sp_op op, unsigned width, int load)
+{
+    enum { IO, A, B, SCALE, OFFSET, V = 11, ADD = 1, MUL = 1, CLAMP = 2, MOVE = 1, SCALAR = 1 << 10 };
+    if (load) {
+        sp_pair(p, 1 << 16, 0);
+        sp_pair(p + 4, 0, 0);
+        sp_pair(p + 8, SCALAR | 1 << 4, 0);
+        sp_pair(p + 12, sp_unit(CLAMP, V, SCALE, IO) << 16, 0);
+        return 4;
+    }
+    const uint32_t copy = sp_unit(MOVE, B, V, 0);
+    const uint32_t sum = sp_unit(ADD, IO, B, A);
+    const uint32_t scale = sp_unit(CLAMP, A, SCALE, IO) << 16;
+    sp_pair(p + 8, SCALAR, 0);
+    if (op == SP_MUL) {
+        sp_pair(p + 4, 0, 0);
+        if (width > 32) {
+            sp_pair(p, 2 << 16, 0);
+            sp_pair(p + 12, sp_unit(MUL, IO, V, IO) << 16, sp_unit(MOVE, V, V, 0));
+            sp_pair(p + 16, 0, 0);
+            return 5;
+        }
+        int two = width > 16;
+        sp_pair(p, (1 + two) << 16 | 3, 0);
+        sp_pair(p + 12, 0, two ? sp_unit(MOVE, A, V, 0) : copy);
+        sp_pair(p + 16, 0, two ? copy : 0);
+        sp_pair(p + 20, 0, 0);
+        if (two) sp_pair(p + 24, sp_unit(MUL, IO, A, IO) << 16, 0);
+        sp_pair(p + 24 + two * 4, sp_unit(MUL, IO, B, IO) << 16, 0);
+        return 7 + two;
+    }
+    if (width <= 16) {
+        sp_pair(p, 1 << 16 | 1, 0);
+        sp_pair(p + 4, 3 | 3 << 8, 0);
+        sp_pair(p + 12, 0, copy);
+        sp_pair(p + 16, scale | sum, 0);
+        return 5;
+    }
+    unsigned cycles = width <= 32 ? 3 : 2;
+    sp_pair(p, cycles << 16, 0);
+    sp_pair(p + 4, 1 | (cycles + 1) << 8, 0);
+    sp_pair(p + 12, scale | sp_unit(ADD, V, OFFSET, V), copy);
+    sp_pair(p + 16, sum, 0);
+    if (cycles == 3) sp_pair(p + 20, 0, 0);
+    return 3 + cycles;
+}
+
+unsigned sp_row(enum sp_op op, struct sp_fractions f, unsigned vector, uint32_t width,
+                uint32_t rows, uint32_t planes, uint32_t *d, uint32_t *commands)
+{
+    int exponent = scale_exponent(op, f);
+    if (!exponent) return 0;
+    unsigned slot = 0;
+    for (unsigned pass = 0; pass < 2; ++pass, d += 48) {
+        int load = !pass;
+        int source = vector ^ pass;
+        /* Mul incorporates the entire shift when loading V11. The
+         * streaming loop uses the other operand directly, without SCALE. */
+        int fl = source ? f.right : f.left;
+        int e = !load && op == SP_MUL && fl >= -112 && fl <= 126 ? 127 - fl : exponent;
+        uint32_t height = load ? 1 : rows;
+        packed_plane(d, height, width, 1, width, op == SP_MUL, e);
+        if (!load) d[4] += planes - 1;
+        if (load) {
+            uint32_t stride = 4 * width;
+            d[8] = stride << 16 | 0x1001;
+            d[17] = stride;
+            d[19] = (d[19] & ~(1u << 27)) | (stride % 64 == 0) << 27;
+            d[15] &= ~(1u << 21);
+        }
+        d[20] = load ? 0x3c000000 : 0x38000000;
+        d[27] |= slot << 4 | (load ? 8 : 0) | (op == SP_SUB && source ? 1u << 28 : 0);
+        d[28] = 5u << 26;
+        d[31] = load ? 0x8000 : 0xf800;
+        d[32] = d[33] = d[36] = 0;
+        d[35] = 0x07ffffff;
+        commands[0] = 0x08010e5b;
+        commands[1] = slot;
+        unsigned pairs = row_program(commands + 2, op, width, load);
+        slot += pairs;
+        commands += 2 + 4 * pairs;
+        const uint32_t run[] = {0x08010e4c,0x0493e040,0x08010e5a,0x00451440,0x08010428,0,0x08010429,0};
+        memcpy(commands, run, sizeof run);
+        commands += 8;
+    }
+    return 80 + 16 * slot;
 }
 
 static const struct sp_fractions defaults = {MUL_A_FL, MUL_B_FL, OUT_FL};

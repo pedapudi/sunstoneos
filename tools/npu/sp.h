@@ -11,6 +11,9 @@ int16_t npu_output_code(float code);
 /* Add/Sub scale binary16 inputs by 2^output. Mul scales the signed
  * code product by 2^(output-left-right). */
 struct sp_fractions { int left, right, output; };
+/* Two 48-word descriptors and at most 12 program pairs plus two command tails. */
+unsigned sp_row(enum sp_op op, struct sp_fractions f, unsigned vector, uint32_t width,
+                uint32_t rows, uint32_t planes, uint32_t *d, uint32_t *commands);
 int sp_scaled_descriptor(enum sp_op op, uint32_t rows, uint32_t cols, struct sp_fractions f,
                          uint32_t descriptor[48], uint32_t prefix[26]);
 int sp_scaled_evaluate(enum sp_op op, struct sp_fractions f, uint16_t a, uint16_t b, int16_t *out);
