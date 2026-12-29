@@ -1,10 +1,20 @@
 {
-  "scope": "A733 UINT8 image scheduling and residual arithmetic. Host observations from the pinned SDK. No bus or hardware prefetch measurements.",
+  "scope": "A733 UINT8 image scheduling, residual arithmetic and INT16 by INT8 pointwise projections. Host observations from the pinned SDK. No bus or hardware prefetch measurements.",
   "simulator": {
     "file": "libEmulator.so",
     "sha256": "2d102725286968ffa4b011dfb7f92ca9f4434a71fd19920beaf4045923bbac6a",
     "offset_kind": "ELF virtual addresses, cmoNeuralNetV92, zero-based 32-bit descriptor words",
     "observations": [
+      [
+        "SetDataTypeInfo",
+        "0x14ce1c-0x14ce53,0x14ceb2-0x14cee5,0x1d2930[4]->0x14cf81,0x1d29c0[2]->0x14d14f",
+        "The encoder pointwise pass uses 16-bit activations and 8-bit fixed weights. It has a different accumulator footprint from dynamic INT16 by INT16 MatMul."
+      ],
+      [
+        "CalculateInterleaveModeV9",
+        "0x153794-0x1537a2,0x1539e3-0x153a89",
+        "For this unpooled 1x1 pass, 128 positions require four groups of 32 per filter. Six filters occupy 24 of 32 entries. A 64 by 2 tile keeps this grouping and removes the second horizontal tile."
+      ],
       [
         "GetNnInst",
         "0x15843b,0x15847c,0x1584aa-0x158509",

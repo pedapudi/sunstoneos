@@ -3,14 +3,19 @@ from mimus_calibration import (calibration, dequantize, first_shift, projection,
                                scales, second_shift, swish)
 
 
-def feedforward_scales(desc, coeffs, residual):
+def feedforward_scales(desc, coeffs, xfl):
+    # The two layouts place the sum immediately before the final ten
+    # normalization steps. The native layout has no transposes around Swish.
+    if len(desc) not in (27, 29):
+        raise ValueError('unknown feed-forward layout')
+    residual = xfl + first_shift(desc[-11])
     _, first, activation, second, _ = coeffs
     norm = second_shift(desc[8])
     linear1, silu = swish(activation, 16)
     # The residual adder aligns x and half the second projection.
-    linear2 = residual - second_shift(desc[18]) - 1
+    linear2 = residual - second_shift(desc[-11]) - 1
     steps = [scales(first, 704, norm, linear1), scales(second, 176, silu, linear2)]
-    return (norm, linear1, silu, linear2), steps
+    return (norm, linear1, silu, linear2, residual), steps
 
 
 def feedforward(model, layer, block, final_norm, formats, steps):
@@ -29,9 +34,8 @@ def feedforward(model, layer, block, final_norm, formats, steps):
 
 def extract(graph):
     xfl, yfl, desc, coeffs = calibration(graph)
-    residual = xfl + first_shift(desc[18])
-    formats, steps = feedforward_scales(desc, coeffs, residual)
-    return [xfl, *formats, residual, yfl], steps, []
+    formats, steps = feedforward_scales(desc, coeffs, xfl)
+    return [xfl, *formats, yfl], steps, []
 
 
 def inputs(model, layer, formats, steps, books):

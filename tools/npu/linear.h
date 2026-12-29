@@ -28,6 +28,10 @@ struct npu_linear {
 int npu_linear_lower(const struct npu_linear *, uint32_t descriptor[48],
                      uint8_t *coeff, uint32_t capacity, uint32_t *bytes, uint32_t *sram);
 
+/* The reference layout reproduces deployed command streams. Both layouts
+ * use the same tensor order, quantization and coefficient grouping. */
+enum npu_encoder_layout { NPU_ENCODER_NATIVE, NPU_ENCODER_REFERENCE };
+
 /* The 128-row fixed-point pass consumes and produces transposed SRAM
  * matrices in the encoder blocks (176 inputs to 176, 180, 352 or 704
  * outputs, or 704 to 176). Input and output scales are positive normal
@@ -38,7 +42,8 @@ int npu_linear_lower(const struct npu_linear *, uint32_t descriptor[48],
  * cache start in SRAM. The descriptor returns the exclusive cache end
  * in word 12. Keep both rings outside the cache during this pass. */
 int npu_linear_dfp_lower(const struct npu_linear *, uint32_t descriptor[48],
-                         uint8_t *coeff, uint32_t capacity, uint32_t *bytes, uint32_t cache_start);
+                         uint8_t *coeff, uint32_t capacity, uint32_t *bytes, uint32_t cache_start,
+                         enum npu_encoder_layout);
 
 /* Supply dimensions and tensor scales in linear, inputs * outputs weights,
  * and outputs elements each for the bias and weight scale arrays. On success,

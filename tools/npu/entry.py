@@ -7,12 +7,14 @@ from feedforward import feedforward, feedforward_scales
 
 def extract(graph):
     xfl, residual, qfl, kfl, vfl, desc, coeffs = calibration(graph)
-    formats, steps = feedforward_scales(desc, coeffs[:5], residual)
-    attention = second_shift(desc[27])
+    formats, steps = feedforward_scales(desc[:-19], coeffs[:5], xfl)
+    if formats[-1] != residual:
+        raise ValueError('entry residual scale disagrees with its output')
+    attention = second_shift(desc[-21])
     query, value, key = coeffs[5:]
     steps.extend([scales(query, 352, attention, qfl), scales(value, 180, attention, vfl),
                   scales(key, 176, attention, kfl)])
-    return [xfl, *formats, residual, attention, qfl, kfl, vfl], steps, []
+    return [xfl, *formats, attention, qfl, kfl, vfl], steps, []
 
 
 def qvk(model, layer):

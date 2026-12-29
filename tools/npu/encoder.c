@@ -42,9 +42,10 @@ static int dictionary(struct tensors *t, struct npu_depthwise_dict *d)
     return 1;
 }
 
-static size_t encode(struct npu_buffer b, const char *name, const int *v, size_t count,
-                     const void *data, size_t bytes, const struct npu_cancel *cancel)
+static size_t encode(struct npu_buffer b, enum npu_encoder_layout layout, const char *name,
+                     const int *v, size_t count, const void *data, size_t bytes, const struct npu_cancel *cancel)
 {
+    if ((unsigned)layout > NPU_ENCODER_REFERENCE) return 0;
     if (!name || (count && !v) || count > 21 || (bytes && (!data || ((uintptr_t)data & 3)))) return 0;
     for (size_t i = 0; i < count; ++i)
         if (v[i] < -126 || v[i] > 126) return 0;
@@ -69,6 +70,7 @@ static size_t encode(struct npu_buffer b, const char *name, const int *v, size_t
     }
     if (count == 6 && !strcmp(name, "temporal")) {
         struct npu_temporal p = {
+            .layout=layout,
             .depth = {.input_fl=v[0],.weight_fl=v[1],.pre_fl=v[2],.output_fl=v[3]},
             .point_fl=v[4],.output_fl=v[5]
         };
@@ -83,6 +85,7 @@ static size_t encode(struct npu_buffer b, const char *name, const int *v, size_t
     }
     if (count == 6 && !strcmp(name, "context")) {
         struct npu_context c = {
+            .layout=layout,
             .input_fl=v[0],.project_fl=v[1],.residual_fl=v[2],.norm_fl=v[3],.gate_fl=v[4],.output_fl=v[5],
             .affine=take(&t, 2*C*sizeof(float))
         };
@@ -93,6 +96,7 @@ static size_t encode(struct npu_buffer b, const char *name, const int *v, size_t
     int entry = count == 10 && !strcmp(name, "entry");
     if (!entry && !(count == 7 && !strcmp(name, "feedforward"))) return 0;
     struct npu_feedforward f = {
+        .layout=layout,
         .input_fl=v[0],.norm_fl=v[1],.linear1_fl=v[2],.swish_fl=v[3],
         .linear2_fl=v[4],.residual_fl=v[5],.output_fl=v[6],.affine=take(&t, 4*C*sizeof(float))
     };
@@ -106,10 +110,11 @@ static size_t encode(struct npu_buffer b, const char *name, const int *v, size_t
     return npu_entry(b, &e);
 }
 
-size_t npu_encoder_block(struct npu_buffer b, const char *name, const int *v, size_t count,
+size_t npu_encoder_block(struct npu_buffer b, enum npu_encoder_layout layout, const char *name,
+                         const int *v, size_t count,
                          const void *data, size_t bytes, const struct npu_cancel *cancel)
 {
     if (npu_cancelled(cancel)) return 0;
-    size_t n = encode(b, name, v, count, data, bytes, cancel);
+    size_t n = encode(b, layout, name, v, count, data, bytes, cancel);
     return n && !npu_cancelled(cancel) ? n : 0;
 }

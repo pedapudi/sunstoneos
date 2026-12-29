@@ -340,7 +340,7 @@ static int add_residual(const struct run *r, const int16_t *data, int point_fl, 
 }
 
 /* Rebuild the two kernel streams before trusting any descriptor, scratch
- * span, or tensor shape. The two middle transposes cancel in the emulator. */
+ * span, or tensor shape. The reference layout's middle transposes cancel. */
 static int temporal(const struct run *r)
 {
     enum { C = NPU_DW_CHANNELS, N = NPU_LINEAR_DFP_ROWS };
@@ -348,10 +348,13 @@ static int temporal(const struct run *r)
     struct nbg_span desc, dw, pw;
     uint32_t d[48];
     int point;
-    if (!nbg_model_section(&r->model, NBG_NN, &desc) || desc.bytes != 10 * sizeof d ||
+    if (!nbg_model_section(&r->model, NBG_NN, &desc) ||
+        (desc.bytes != 8 * sizeof d && desc.bytes != 10 * sizeof d) ||
         !nbg_model_table(&r->model, NBG_COEFF_TABLE, 0, &dw) || dw.bytes < 4 * SILU_WORDS ||
         !nbg_model_table(&r->model, NBG_COEFF_TABLE, 1, &pw)) return 0;
-    memcpy(d, desc.data + 9 * sizeof d, sizeof d);
+    const unsigned steps = desc.bytes / sizeof d;
+    t.layout = steps == 8 ? NPU_ENCODER_NATIVE : NPU_ENCODER_REFERENCE;
+    memcpy(d, desc.data + (steps - 1) * sizeof d, sizeof d);
     if (!sp_residual_fractions(d, &point, &t.output_fl) || point < 0 || point > 30) return 0;
     t.point_fl = point;
     struct npu_decode_workspace *w = r->work;
@@ -360,7 +363,7 @@ static int temporal(const struct run *r)
     struct npu_linear l = {.rows=N,.inputs=C,.outputs=C,
                            .input_scale=1.0f / (1u << t.depth.output_fl),
                            .output_scale=1.0f / (1u << point)};
-    memcpy(d, desc.data + 7 * sizeof d, sizeof d);
+    memcpy(d, desc.data + (steps - 3) * sizeof d, sizeof d);
     if (!npu_linear_decode(d, pw.data, pw.bytes, &l, w->temporal.point, w->temporal.offsets + C,
                            w->temporal.steps)) return 0;
     t.weights = l.weights;
@@ -371,7 +374,7 @@ static int temporal(const struct run *r)
     const uint32_t *table = words(r, NBG_COEFF) + dw.bytes / 4 - SILU_WORDS;
     int16_t *low = w->temporal.low, *high = w->temporal.high;
     if (!npu_transpose_run(nn, r->input, low) || !npu_depthwise_run(&t.depth, table, low, high) ||
-        !npu_linear_run(&l, high, low) || !npu_transpose_run(nn + 8 * 48, low, high)) return 0;
+        !npu_linear_run(&l, high, low) || !npu_transpose_run(nn + (steps - 2) * 48, low, high)) return 0;
     return add_residual(r, high, point, t.output_fl);
 }
 
@@ -404,6 +407,10 @@ static int context(const struct run *r)
         !nbg_model_table(&r->model, NBG_COEFF_TABLE, 0, &project) ||
         !nbg_model_table(&r->model, NBG_COEFF_TABLE, 2, &gate)) return 0;
     memcpy(w->ffn.affine, params.data, params.bytes);
+    /* Both layouts have 34 steps. Pick the candidate by the first
+     * projection's width, then verify the entire graph with matches(). */
+    memcpy(d, desc.data + 17 * sizeof d, sizeof d);
+    c.layout = ((d[1] >> 6) & 8191) == 64 ? NPU_ENCODER_NATIVE : NPU_ENCODER_REFERENCE;
     memcpy(d, desc.data + 19 * sizeof d, sizeof d);
     int point;
     if (!sp_residual_fractions(d, &point, &c.residual_fl) || point < 0) return 0;
@@ -448,7 +455,7 @@ static int project_qkv(const uint32_t *nn, const struct npu_linear *q, const str
 {
     /* All three projections read the same normalized rows. */
     enum { K = 2 * 128 * 352, V = K + 2 * 128 * 176 };
-    if (!npu_transpose_run(nn + 29 * 48, high, low) ||
+    if (!npu_transpose_run(nn, high, low) ||
         !npu_linear_run(q, low, high) || !export_heads(high, output, 8, 44) ||
         !npu_linear_run(v, low, high) || !export_heads(high, output + V, 4, 45) ||
         !npu_linear_run(k, low, high)) return 0;
@@ -466,37 +473,44 @@ static int feedforward(const struct run *r, int entry)
     };
     struct nbg_span desc, params, up, swish, down;
     uint32_t d[48];
+    const unsigned reference = entry ? 48 : 29;
     if (f.input_fl < -15 || f.input_fl > 15 ||
-        !nbg_model_section(&r->model, NBG_NN, &desc) || desc.bytes != (entry ? 48 : 29) * sizeof d ||
+        !nbg_model_section(&r->model, NBG_NN, &desc) ||
+        (desc.bytes != reference * sizeof d && desc.bytes != (reference - 2) * sizeof d) ||
         !nbg_model_section(&r->model, NBG_DYNA_IO, &params) || params.bytes != sizeof w->ffn.affine ||
         !nbg_model_table(&r->model, NBG_COEFF_TABLE, 1, &up) ||
         !nbg_model_table(&r->model, NBG_COEFF_TABLE, 2, &swish) || swish.bytes != 4 * ACT_WORDS ||
         !nbg_model_table(&r->model, NBG_COEFF_TABLE, 3, &down)) return 0;
+    /* The native layout omits the inverse transposes around Swish.
+     * Everything from the down projection onwards keeps its relative order. */
+    f.layout = desc.bytes == reference * sizeof d ? NPU_ENCODER_REFERENCE : NPU_ENCODER_NATIVE;
+    const unsigned qkv = desc.bytes / sizeof d - (entry ? 19 : 0);
+    const unsigned down_step = qkv - 14;
     memcpy(w->ffn.affine, params.data, params.bytes);
     memcpy(d, desc.data + 8 * sizeof d, sizeof d);
     f.norm_fl = 1 + (d[23] >> 25);
-    memcpy(d, desc.data + 18 * sizeof d, sizeof d);
+    memcpy(d, desc.data + (down_step + 3) * sizeof d, sizeof d);
     /* Undo the two right shifts into residual units. Halving the second
      * projection leaves its codes unchanged and adds one fractional bit. */
     f.residual_fl = f.input_fl - (31 - (int)(d[2] >> 27));
     f.linear2_fl = f.residual_fl + (127 - (int)(d[23] >> 25)) - 1;
     if (!activation_swish_fractions(swish.data, &f.linear1_fl, &f.swish_fl)) return 0;
     if (!fused_linear(w, &f.up, 0, desc.data + 11 * sizeof d, up) ||
-        !fused_linear(w, &f.down, 1, desc.data + 15 * sizeof d, down)) return 0;
+        !fused_linear(w, &f.down, 1, desc.data + down_step * sizeof d, down)) return 0;
     struct npu_entry e;
     if (entry) {
-        memcpy(d, desc.data + 27 * sizeof d, sizeof d);
+        memcpy(d, desc.data + (qkv - 2) * sizeof d, sizeof d);
         f.output_fl = 1 + (d[23] >> 25);
         e = (struct npu_entry){.ff=f, .q_fl=r->y[1].fixed_position, .k_fl=r->y[2].fixed_position,
                                .v_fl=r->y[3].fixed_position};
         struct npu_linear *heads[] = {&e.q, &e.v, &e.k};
-        const unsigned widths[] = {2*C, C+4, C}, indices[] = {30,37,42};
+        const unsigned widths[] = {2*C, C+4, C}, indices[] = {1,8,13};
         unsigned offset = 0;
         for (unsigned i = 0; i < 3; ++i) {
             struct nbg_span coeff;
             *heads[i] = (struct npu_linear){.rows=N, .inputs=C, .outputs=widths[i],
                                             .input_scale=1, .output_scale=1};
-            memcpy(d, desc.data + indices[i] * sizeof d, sizeof d);
+            memcpy(d, desc.data + (qkv + indices[i]) * sizeof d, sizeof d);
             if (!nbg_model_table(&r->model, NBG_COEFF_TABLE, 5+i, &coeff) ||
                 !npu_linear_decode(d, coeff.data, coeff.bytes, heads[i], w->ffn.heads + C * offset,
                                    w->ffn.bias + H+C+offset, w->ffn.scales + H+C+offset)) return 0;
@@ -514,7 +528,7 @@ static int feedforward(const struct run *r, int entry)
     /* Pointwise Swish commutes with the two inverse transposes. */
     for (unsigned i = 0; i < N * H; ++i)
         if (!activation_evaluate(NPU_SWISH, f.swish_fl, table, high[i], high + i)) return 0;
-    if (!npu_linear_run(&f.down, high, low) || !npu_transpose_run(nn + 16 * 48, low, high)) return 0;
+    if (!npu_linear_run(&f.down, high, low) || !npu_transpose_run(nn + (down_step + 1) * 48, low, high)) return 0;
     for (unsigned i = 0; i < N * C; ++i)
         high[i] = activation_residual_evaluate(f.input_fl, f.linear2_fl, f.residual_fl,
                                                 code(r->input + 2 * i), high[i]);
@@ -523,7 +537,7 @@ static int feedforward(const struct run *r, int entry)
                                 entry ? (const void *)r->output : high, entry ? high : (void *)r->output,
                                 f.residual_fl, f.output_fl)) return 0;
     if (!entry) return 1;
-    return project_qkv(nn, &e.q, &e.v, &e.k, low, high, r->output + 2*N*C);
+    return project_qkv(nn + qkv * 48, &e.q, &e.v, &e.k, low, high, r->output + 2*N*C);
 }
 
 static int add_u8(const struct run *r)
@@ -837,7 +851,7 @@ static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, 
                npu_glu_evaluate(rows, cols, r.x[0].fixed_position, fraction, input, output);
     }
     if (op.kind == 6 && h->input_count == 1)
-        return h->operation_count == 30 && feedforward(&r, 0);
+        return (h->operation_count == 28 || h->operation_count == 30) && feedforward(&r, 0);
     if (op.kind == 2 && h->input_count == 3 && h->operation_count == 5)
         return matches(&r, npu_deep(r.canonical, rows, cols)) &&
                npu_deep_evaluate(rows, cols, words(&r, NBG_COEFF), input, output);

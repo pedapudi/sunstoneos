@@ -158,17 +158,20 @@ def validate(graphs):
         previous = f[6]
 
 
-def build(npucc, model, graphs):
-    return pack(COUNT, payloads(npucc, model, graphs))
+def build(npucc, model, graphs, reference_layout=False):
+    return pack(COUNT, payloads(npucc, model, graphs, reference_layout))
 
 
-def payloads(npucc, model, graphs):
+def payloads(npucc, model, graphs, reference_layout=False):
     # The slot after each feedforward is a second registration of attention.
     for (slot, stage), graph in zip(stages(), graphs):
         formats = graph['formats']
         data = stage.inputs(model, slot // 6, formats, graph['steps'], graph['dictionaries'])
         name = 'attention-rounded' if graph.get('check_midpoint') else stage.__name__
-        command = [npucc, 'compile', name, *map(str, formats)]
+        command = [npucc, 'compile']
+        if reference_layout:
+            command.append('--reference-layout')
+        command.extend((name, *map(str, formats)))
         try:
             payload = subprocess.check_output(command, input=data)
         except subprocess.CalledProcessError as error:
@@ -181,8 +184,8 @@ def payloads(npucc, model, graphs):
     yield from SPARES
 
 
-def package(directory, compiler, model, graphs):
-    data = build(compiler, model, graphs)
+def package(directory, compiler, model, graphs, reference_layout=False):
+    data = build(compiler, model, graphs, reference_layout)
     layers = layer_header(data, graphs)
     files = {'npu_graphs': data, 'npu_layers': layers}
     regions = []
@@ -213,6 +216,8 @@ def main():
     read.add_argument('--layers', required=True, type=Path)
     train.add_argument('--window', action='append', metavar=('X', 'POSITIONS'), type=Path,
                        nargs=2, required=True, help='float32 .npy pair, repeat for independent windows')
+    write.add_argument('--reference-layout', action='store_true',
+                       help='reproduce the deployed layout for byte comparisons')
     write.add_argument('--calibration', type=Path, required=True)
     for mode in (read, write):
         mode.add_argument('--npucc', required=True)
@@ -245,7 +250,7 @@ def main():
                 # Publish both regions and their manifest in one rename.
                 out = root / 'package'
                 out.mkdir(mode=0o700)
-                package(out, args.npucc, model, graphs)
+                package(out, args.npucc, model, graphs, args.reference_layout)
                 out.rename(args.output)
             else:
                 result = root / 'calibration.json'

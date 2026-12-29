@@ -112,6 +112,7 @@ struct npu_temporal {
     const float *scales;
     unsigned point_fl;
     int output_fl;
+    enum npu_encoder_layout layout;
 };
 size_t npu_temporal(struct npu_buffer, const struct npu_temporal *);
 
@@ -124,6 +125,7 @@ struct npu_context {
     int residual_fl;
     const float *affine; /* beta, gamma */
     struct npu_linear project, gate;
+    enum npu_encoder_layout layout;
 };
 size_t npu_context(struct npu_buffer, const struct npu_context *);
 
@@ -136,6 +138,7 @@ struct npu_feedforward {
     unsigned norm_fl, linear1_fl, swish_fl, output_fl;
     const float *affine;
     struct npu_linear up, down;
+    enum npu_encoder_layout layout;
 };
 size_t npu_feedforward(struct npu_buffer, const struct npu_feedforward *);
 
@@ -170,7 +173,8 @@ enum {
 /* Compile one encoder block from its CLI name, fractional positions and
  * exact little-endian parameter bytes. The word-aligned span is borrowed only
  * during this call. The largest input contains three subsampler kernels. */
-size_t npu_encoder_block(struct npu_buffer, const char *name, const int *fractions, size_t count,
+size_t npu_encoder_block(struct npu_buffer, enum npu_encoder_layout, const char *name,
+                         const int *fractions, size_t count,
                          const void *data, size_t bytes, const struct npu_cancel *cancel);
 
 /* Emulator scratch is separate from compilation. Keep it off task stacks. */

@@ -6,7 +6,6 @@ typedef uint32_t u32;
 enum {
     ROWS = NPU_LINEAR_DFP_ROWS, C = 176, PLANE = 2 * ROWS * C,
     BASE = 96 * 1024, END = BASE + 8 * PLANE, INPUT = END - PLANE,
-    FIRST = 29, FIRST_PATCH = 125, FIRST_STATE = 2928,
     QUERY = 1, KEY = 2, VALUE = 3
 };
 
@@ -35,7 +34,7 @@ static int store(u32 *d, u32 channels, u32 width, u32 rows, u32 first)
 u32 npu_heads_lower(u32 *descriptors, u32 *operations, u32 *patches, u32 *ranges,
                     const struct npu_linear *q, const struct npu_linear *v,
                     const struct npu_linear *k, u32 *coeff, u32 *coeff_range,
-                    u32 start, u32 capacity)
+                    u32 start, u32 capacity, struct npu_head_site site)
 {
     if (!descriptors || !operations || !patches || !ranges || !coeff || !coeff_range ||
         !q || !v || !k || start % 64 || start > capacity) return 0;
@@ -43,7 +42,7 @@ u32 npu_heads_lower(u32 *descriptors, u32 *operations, u32 *patches, u32 *ranges
         const struct npu_linear *linear;
         u32 output, channels, width, tile;
     } pass[] = {{q, QUERY, 2*C, 44, 32}, {v, VALUE, C+4, 45, 64}, {k, KEY, C, 1, 32}};
-    u32 index = FIRST, patch = FIRST_PATCH;
+    u32 index = site.step, patch = site.patch;
     for (u32 i = 0; i < 3; ++i) {
         const struct npu_linear *l = pass[i].linear;
         u32 n = pass[i].channels, rows = pass[i].tile, bytes = 2 * ROWS * n;
@@ -54,7 +53,7 @@ u32 npu_heads_lower(u32 *descriptors, u32 *operations, u32 *patches, u32 *ranges
         u32 low = i == 2 ? BASE : BASE + PLANE, high = END - bytes;
         u32 *load = descriptors + 48 * index, *nn = load + 48, size;
         if (!npu_transpose_sram(load, ROWS, C) ||
-            !npu_linear_dfp_lower(l, nn, (uint8_t *)coeff + start, capacity - start, &size, BASE) ||
+            !npu_linear_dfp_lower(l, nn, (uint8_t *)coeff + start, capacity - start, &size, BASE, site.layout) ||
             !npu_transpose_sram(nn + 48, n, ROWS)) return 0;
         if (i) load[31] = 2; /* Only Q waits for normalization. */
         u32 cache = nn[12] - nn[11];
@@ -71,11 +70,11 @@ u32 npu_heads_lower(u32 *descriptors, u32 *operations, u32 *patches, u32 *ranges
             u32 external = step >= 3, first = external ? (step - 3) * rows : 0;
             /* Four layers per projection. Tile operations share the store
              * layer and its logical operation ID. */
-            u32 owner = 11 + 4 * i + (external ? 3 : step);
+            u32 owner = site.layer + 4 * i + (external ? 3 : step);
             u32 count = external ? 4 : 5 + (step == 1);
             const u32 op[] = {step == 1 ? 2 : 8,index,owner,index+1,patch,count,0,owner+8};
             memcpy(operations + 8 * (index + 1), op, sizeof op);
-            ranges[2 * (index + 1)] = FIRST_STATE + 32 * (index - FIRST);
+            ranges[2 * (index + 1)] = site.state_bytes + 32 * (index - site.step);
             ranges[2 * (index + 1) + 1] = 32;
 
             u32 in = external ? high + 2 * first * n : src[step];
@@ -98,6 +97,6 @@ u32 npu_heads_lower(u32 *descriptors, u32 *operations, u32 *patches, u32 *ranges
 void npu_heads_states(u32 *states)
 {
     const u32 run[] = {0x08010e4c,0x04b3e040,0x08010e5a,0x00451440,0x08010428,0,0x08010429,0};
-    for (u32 i = FIRST; i < 48; ++i)
-        memcpy(states + FIRST_STATE / 4 + 8 * (i - FIRST), run, sizeof run);
+    for (u32 i = 0; i < NPU_HEAD_STEPS; ++i)
+        memcpy(states + 8 * i, run, sizeof run);
 }

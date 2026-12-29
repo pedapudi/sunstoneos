@@ -391,8 +391,8 @@ and the shared tensor must have the same scale on both sides.
 The CPU still handles feature extraction, positions, the output head and
 decoding. The compiler emits 16 layers of entry projections, streaming
 attention, output projection and gate, temporal convolution and final
-feed-forward blocks, plus a folded subsampler. Each attention graph runs
-twice per query tile. Slots share read-only graph bytes.
+feed-forward blocks, plus a folded subsampler. Only query blocks with at least one
+valid row run attention. Slots share read-only graph bytes.
 
 Set `MIMUS` to the trusted Mimus checkout. Supply the original base and
 overlay model files. Choose **one** way to obtain calibration.
@@ -422,6 +422,14 @@ python3 tools/npu/mimus.py build --npucc "$cc" --loader "$loader" \
   --models base.mimus overlay.mimus --calibration calibration.json --output package
 "$cc" inspect package/npu_graphs.region
 ```
+
+The default schedule keeps channel-major data through elementwise Swish
+and straight from the temporal filter into the projection. Each pointwise
+filter sees 64 by 2 positions in one tile. The inputs, outputs, coefficient
+order and rounding stay the same. For a byte comparison against the deployed
+pack, pass `--reference-layout` to `mimus.py build` or directly after
+`npucc compile` for an encoder block. The emulator checks the entire
+regenerated graph in either layout.
 
 Choose a new output directory. The builder publishes both regions
 and their manifest in a single rename after inspection. An interrupted host
@@ -463,7 +471,9 @@ Omit `EMULATOR` for compilation alone. Both paths run in the application
 and need no NPU service until the application submits a graph.
 
 Call `npu_encoder_block` to compile the same quantized encoder inputs as the
-CLI without stdio. Supply the operation name, fractional positions in CLI
+CLI without stdio. After the output buffer, pass `NPU_ENCODER_NATIVE` for
+normal use or `NPU_ENCODER_REFERENCE` for the deployed layout. Then supply
+the operation name, fractional positions in CLI
 order and one word-aligned parameter span from `stage.inputs` in
 [mimus.py](mimus.py). The function borrows the span until it returns.
 Attention takes no tensor bytes. Reuse the same graph buffer after the

@@ -192,21 +192,25 @@ done:
 
 static size_t compile(struct npu_buffer b, int n, char **a)
 {
+    int reference = n > 1 && !strcmp(a[0], "--reference-layout");
+    if (reference) { ++a; --n; }
     int attention = !strcmp(a[0], "attention") || !strcmp(a[0], "attention-rounded");
     if (attention || !strcmp(a[0], "subsample") || !strcmp(a[0], "temporal") || !strcmp(a[0], "context") ||
         !strcmp(a[0], "entry") || !strcmp(a[0], "feedforward")) {
+        enum npu_encoder_layout layout = reference ? NPU_ENCODER_REFERENCE : NPU_ENCODER_NATIVE;
         int v[21];
         if (n > 22) return 0;
         for (int i = 1; i < n; ++i) v[i-1] = fraction(a[i]);
-        if (attention) return npu_encoder_block(b, a[0], v, n-1, NULL, 0, NULL);
+        if (attention) return npu_encoder_block(b, layout, a[0], v, n-1, NULL, 0, NULL);
         void *data = malloc(NPU_ENCODER_INPUT_BYTES);
         if (!data) return 0;
         size_t bytes = fread(data, 1, NPU_ENCODER_INPUT_BYTES, stdin);
         size_t result = fgetc(stdin) == EOF && !ferror(stdin) ?
-            npu_encoder_block(b, a[0], v, n-1, data, bytes, NULL) : 0;
+            npu_encoder_block(b, layout, a[0], v, n-1, data, bytes, NULL) : 0;
         free(data);
         return result;
     }
+    if (reference) return 0;
     if ((n == 4 || n == 5) && !strcmp(a[0], "glu"))
         return npu_glu(b, number(a[1]), number(a[2]), n == 5 ? number(a[3]) : 13, number(a[n-1]));
     int gather = n == 4 && !strcmp(a[0], "gather");
@@ -628,6 +632,7 @@ int main(int argc, char **argv)
               "npucc compile layernorm DIMS... IN_FL OUT_FL < beta-gamma\n"
               "npucc compile matmul|matmul-relu [B ...] R K C A_FL B_FL Y_FL\n"
               "npucc compile matmul|matmul-relu [A ...] R K x [B ...] K C A_FL B_FL Y_FL\n"
+              "Use compile --reference-layout for deployed encoder blocks.\n"
               "npucc compile subsample < parameters\n"
               "npucc compile attention|attention-rounded <21 fractional positions in attention.h order>\n"
               "npucc compile entry X_FL NORM_FL UP_FL SWISH_FL DOWN_FL RESIDUAL_FL ATTN_FL Q_FL K_FL V_FL < parameters\n"

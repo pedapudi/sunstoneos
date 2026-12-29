@@ -13,6 +13,8 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 import nbg_fixture
+sys.path.insert(0, str(ROOT / 'tools/npu'))
+from graph_pack import sections_of
 
 CHECK_INPUTS = ('tools/npu', 'tools/nbg_fixture.py', 'tools/npu-fixtures.json', 'tools/npu-models.json',
                 'apps/os/npu-graph-index.c', 'apps/os/npu-graph-index.h',
@@ -499,6 +501,28 @@ graph.write_bytes(run('compile', 'context', 10, 10, 10, 10, 10, 10, data=params)
 raw = bytes(2*128*176) + struct.pack('<e', 1)*128*176
 assert run('emulate', graph, data=raw) == struct.pack('<h', 1024)*128*176 + bytes(2*128*176)
 
+# The reference entry changes layout on both sides of Swish. The native
+# entry keeps the expanded plane in place and folds all five projections.
+def projection(inputs, outputs):
+    return (np.eye(outputs, inputs, dtype=np.int8).tobytes() + bytes(outputs * 4)
+            + struct.pack('<f', .5) * outputs)
+
+
+params = norm_params(176) * 2 + projection(176, 704) + projection(704, 176)
+params += b''.join(projection(176, n) for n in (352, 180, 176))
+raw = np.arange(-11264, 11264, dtype='<i2').tobytes()
+outputs = []
+for flags in ((), ('--reference-layout',)):
+    nb = run('compile', *flags, 'entry', *([10] * 10), data=params)
+    graph.write_bytes(nb)
+    outputs.append(run('emulate', graph, data=raw))
+    # The physical descriptor counts are distinct even for the same arithmetic.
+    nn = sections_of(nb)[nbg_fixture.NN]
+    assert len(nn) == (48 if flags else 46) * 192
+    width, = struct.unpack_from('<I', nn, 11 * 192 + 4)
+    assert (width >> 6 & 8191, width >> 19) == ((128, 1) if flags else (64, 2))
+assert outputs[0] == outputs[1] and any(outputs[0][45056:])
+
 # A signed permutation with varying channel gains distinguishes the two
 # transpose directions, per-output bias, scale and row order.
 cols = range(176)
@@ -565,10 +589,6 @@ assert hashlib.sha256(raw).hexdigest() == 'eb70448dc622c4704ea314cb1b5c4c33a2ed4
 
 # A cropped 3x3 center tap followed by a padded 5x5 center tap. Compare a
 # direct SRAM edge with an external plane copy and a gap in the producer.
-sys.path.insert(0, str(ROOT / 'tools/npu'))
-from graph_pack import sections_of
-
-
 def center(width, k, pad, src, dst):
     taps = bytearray(k*k + 4)
     taps[k*k//2] = 1

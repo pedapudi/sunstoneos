@@ -331,7 +331,7 @@ static void descriptor(u32 *d, enum stage stage, u32 slot, const struct layout *
     }
 }
 
-static int lower(const struct layout l, u32 *descriptors, u32 *operations,
+static int lower(const struct layout l, u32 middle, u32 *descriptors, u32 *operations,
                  u32 *patches, u32 *ranges, u32 *states, u32 *coeff)
 {
     u32 rows = l.rows, cols = l.cols, group = l.group;
@@ -356,11 +356,10 @@ static int lower(const struct layout l, u32 *descriptors, u32 *operations,
         start += index * 32 + 8 + slot * 16;
         table = 1;
     } else if (l.site != NPU_LN_INPUT) {
-        /* Four transposes, two projections, activation, scale and add
+        /* Two or four transposes, two projections, activation, scale and add
          * separate the two norms. Only scale adds an SP program.
          * Both projections and activation need a coefficient patch.
          * An SRAM sum also needs a patch for the ring end. */
-        const u32 middle = 4 + 2 + 1 + 1 + 1;
         index = steps + middle;
         layer = 1 + middle;
         function = 5 + middle;
@@ -446,15 +445,16 @@ int npu_layernorm_lower(u32 rows, u32 cols, u32 *descriptors, u32 *operations,
         0, 0, BASE, middle, cache ? middle : end,
         group == cols ? BASE : cache ? BASE + ring : BASE + ring - params
     };
-    if (!lower(l, descriptors, operations, patches, ranges, states, coeff)) return 0;
+    if (!lower(l, 0, descriptors, operations, patches, ranges, states, coeff)) return 0;
     *sram = end;
     return 1;
 }
 
-int npu_layernorm_embedded(enum npu_ln_site site, u32 end, int input_fl, unsigned output_fl,
+int npu_layernorm_embedded(enum npu_ln_site site, unsigned middle, u32 end, int input_fl, unsigned output_fl,
                            u32 *descriptors, u32 *operations, u32 *patches,
                            u32 *ranges, u32 *states, u32 *coeff)
 {
+    if ((site == NPU_LN_OUTPUT || site == NPU_LN_QKV) && middle != 7 && middle != 9) return 0;
     if ((unsigned)site > NPU_LN_GLU || input_fl < -15 || input_fl > 15 ||
         !output_fl || output_fl > 15) return 0;
     /* Place the two float planes at opposite ends and keep cache space
@@ -472,5 +472,5 @@ int npu_layernorm_embedded(enum npu_ln_site site, u32 end, int input_fl, unsigne
         final ? high : BASE, final ? BASE : high, BASE + 2 * plane + cache,
         final ? BASE + 2 * plane : high - cache
     };
-    return lower(l, descriptors, operations, patches, ranges, states, coeff);
+    return lower(l, middle, descriptors, operations, patches, ranges, states, coeff);
 }

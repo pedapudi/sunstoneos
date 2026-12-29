@@ -1,4 +1,4 @@
-/* The NN treats the transposed matrix as a one-pixel-high image with
+/* The NN treats the transposed matrix as an image with
  * one channel per feature. Its 1x1 kernels are the rows of the weight matrix. */
 #include "linear.h"
 #include "coeff.h"
@@ -57,8 +57,7 @@ static uint32_t multiplier(const struct npu_linear *l, unsigned o)
 }
 
 /* Each core processes a group of output kernels per superblock. The
- * last group can be short. All 128-row encoder projections use a
- * 112-wide tile with six kernels per core. */
+ * last group can be short. Count positions per channel before folding. */
 static unsigned kernels_per_block(const struct npu_linear *l)
 {
     /* For the smaller tile, spread the outputs over the fewest
@@ -92,7 +91,8 @@ static unsigned stream_bits(unsigned n)
 }
 
 static int lower(const struct npu_linear *l, uint32_t d[48], uint8_t *coeff,
-                 uint32_t capacity, uint32_t *bytes, uint32_t cache_start)
+                 uint32_t capacity, uint32_t *bytes, uint32_t cache_start,
+                 enum npu_encoder_layout layout)
 {
     if (!valid(l) || !d || !coeff || !bytes) return 0;
     unsigned scale = 0;
@@ -153,13 +153,18 @@ static int lower(const struct npu_linear *l, uint32_t d[48], uint8_t *coeff,
     *bytes = pos + params;
 
     /* INT16 depth strides count bytes. Both tensor rings count cache lines. */
-    unsigned stride = l->rows * 2;
+    /* A 1x1 pass has no spatial neighbours. Fold 128 positions into two
+     * 64-wide rows to fit one tile instead of a 112-wide tile and a tail.
+     * Only row strides change. A channel is still one contiguous plane. */
+    unsigned height = cache_start && layout == NPU_ENCODER_NATIVE ? 2 : 1;
+    unsigned width = l->rows / height;
+    unsigned stride = l->rows * 2, row = width * 2;
     memset(d, 0, 48 * sizeof *d);
     d[0] = (7u << 29) | (kernels << 20) | (inputs << 6) | (1u << 2) | 2;
-    d[1] = (1u << 19) | (l->rows << 6) | 2;
+    d[1] = (height << 19) | (width << 6) | 2;
     d[2] = ((scale >> 23) << 27) | ((scale & 1) << 26);
-    d[3] = (1u << 19) | (l->rows << 6) | (1u << 3);
-    d[4] = (1u << 25) | ((l->rows < 112 ? l->rows : 112u) << 18) | (1u << 14) | outputs;
+    d[3] = (height << 19) | (width << 6) | (1u << 3);
+    d[4] = (height << 25) | ((width < 112 ? width : 112u) << 18) | (1u << 14) | outputs;
     d[8] = (stride << 16) | (1u << 12) | 4u;
     /* Allow up to three extra lines for a four-line burst. The
      * standalone graph shares the cache with the transposes. In a
@@ -175,8 +180,8 @@ static int lower(const struct npu_linear *l, uint32_t d[48], uint8_t *coeff,
         d[12] = cache_start + cache;
     }
     d[15] = (scale & (3u << 28)) | (((scale >> 1) & 63) << 22) | (3u << 20);
-    d[16] = (stride << 16) | stride;
-    d[17] = ((scale >> 7) << 24) | stride;
+    d[16] = (stride << 16) | row;
+    d[17] = ((scale >> 7) << 24) | row;
     d[18] = (1u << 28) | (1u << 26) | (npu_transpose_ring(outputs, l->rows) / LINE);
     d[20] = npu_transpose_ring(l->rows, inputs) / LINE;
     d[22] = ((scale >> 15) & 255) << 18;
@@ -192,18 +197,20 @@ int npu_linear_lower(const struct npu_linear *l, uint32_t d[48],
                      uint8_t *coeff, uint32_t capacity, uint32_t *bytes, uint32_t *sram)
 {
     if (!l || !sram || !npu_transpose_tiles(l->rows, l->inputs, NPU_TRANSPOSE_SCRATCH) ||
-        !lower(l, d, coeff, capacity, bytes, 0)) return 0;
+        !lower(l, d, coeff, capacity, bytes, 0, NPU_ENCODER_NATIVE)) return 0;
     *sram = d[12] + npu_transpose_ring(l->outputs, l->rows);
     if (*sram > 512 * 1024) return 0;
     return 1;
 }
 
 int npu_linear_dfp_lower(const struct npu_linear *l, uint32_t d[48],
-                         uint8_t *coeff, uint32_t capacity, uint32_t *bytes, uint32_t cache_start)
+                         uint8_t *coeff, uint32_t capacity, uint32_t *bytes, uint32_t cache_start,
+                         enum npu_encoder_layout layout)
 {
+    if ((unsigned)layout > NPU_ENCODER_REFERENCE) return 0;
     if (!l || !encoder_shape(l) || !cache_start || cache_start % 256 || cache_start > 512 * 1024)
         return 0;
-    return lower(l, d, coeff, capacity, bytes, cache_start);
+    return lower(l, d, coeff, capacity, bytes, cache_start, layout);
 }
 
 /* Inverting the rounded multiplier gives a channel scale within one
@@ -236,8 +243,10 @@ int npu_linear_decode(const uint32_t d[48], const uint8_t *coeff, uint32_t bytes
     unsigned cores = outputs < CORES ? outputs : CORES;
     unsigned params = aligned_bytes(10 * outputs);
     if (bytes < LINE + params) return 0;
-    if (((d[0] >> 6) & 0x3fff) != inputs || (d[4] & 0x3fff) != outputs ||
-        ((d[1] >> 6) & 0x1fff) != l->rows) return 0;
+    if (((d[0] >> 6) & 0x3fff) != inputs || (d[4] & 0x3fff) != outputs) return 0;
+    unsigned width = (d[1] >> 6) & 8191, height = d[1] >> 19;
+    if (!(width == l->rows && height == 1) &&
+        !(width == 64 && height == 2 && encoder_shape(l))) return 0;
     uint32_t first = npu_coeff_multiplier(d);
     float descriptor;
     memcpy(&descriptor, &first, 4);
