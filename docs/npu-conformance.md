@@ -277,3 +277,15 @@ between this calculation, the emulator and the device. The SDK simulator
 differed on 640. A shared left operand gave two one-code SDK differences.
 A shared right operand matched exactly. The three native cases matched
 all 1,280 codes (`1798507175050967823-31465c9f`).
+
+### Broadcast arithmetic and higher-rank reductions
+
+Port 3-1 matched all 3,296 SDK output bytes and returned to FEL
+(`1798510095788011040-e266dffd`). The emulator matched the same bytes.
+Add and Mul combined [2,1,3,16] with [1,4,1,16]. Sub reused [7] across
+[2,8,7]. The native compiler emitted 24, 24 and 16 operations respectively.
+The SDK used two each. The native graphs keep the original input storage
+but have more command overhead. Softmax on [2,3,4,32] took five operations
+versus ten in the SDK. These counts exclude initialization. Each graph
+retains the original port shapes for device links. Operation counts alone
+do not establish performance parity.
