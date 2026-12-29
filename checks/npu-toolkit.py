@@ -110,6 +110,21 @@ for op, digest in (
     expected = '55d2ea18fea42da2814d45558a0085084b385c390036a2555fd7fae7683fdd8d' if op == 'sin' else digest
     assert hashlib.sha256(run('emulate', '--device-sin', graph, data=finite)).hexdigest() == expected, op
 
+# Pinned SDK graphs for two packed rows and for an odd row pitch.
+for command, digest in (
+    (('floor', 256, 256), 'c53275943f3b72a988076b6ab81941e54309d52411d59a2eec6f14936e911002'),
+    (('sin', 257, 263), 'a8871b7961943a92f5927d418b13691ebf317f631e3f0543f126571209b20418'),
+):
+    assert hashlib.sha256(run('compile', *command)).hexdigest() == digest
+
+# The prime count needs a second dispatch. The SDK simulator ran this
+# native graph with a single half remaining at byte offset 131072.
+graph.write_bytes(run('compile', 'floor', 65537))
+assert hashlib.sha256(graph.read_bytes()).hexdigest() == '7381dc1175c2772af5793c240a48f58be12a5bf42b5f59ac435354fea54950fe'
+x = ((np.arange(65537) * 123 % 2047 - 1023) / 8).astype('<f2')
+assert run('emulate', graph, data=x.tobytes()) == np.floor(x).tobytes()
+run('compile', 'exp', 65536, 32768, reject=True)  # Byte count exceeds the directory field.
+
 # Resize one axis up and the other down. The last group writes one pixel.
 nb = run('compile', 'resize', 13, 9, 3, 17, 6)
 assert hashlib.sha256(nb).hexdigest() == 'a819d294b6f92e9a56c0ac7f700d5350f296866baec7b4f2e145ccc3ce06e485'
@@ -330,11 +345,11 @@ run(*conv_args, 2, 3, data=params, reject=True)
 image = np.arange(13*6, dtype='u1').reshape(13, 6)
 gains = np.arange(13) - 6
 params = (gains + 121).astype('u1').tobytes() + gains.astype('<i4').tobytes()
-args = ('compile', 'conv', 3, 2, 13, 13, 1, 37, 1, 121, 2, 128, 1, 0, 1)
-graph.write_bytes(run(*args, 13, data=params))
+conv_args = ('compile', 'conv', 3, 2, 13, 13, 1, 37, 1, 121, 2, 128, 1, 0, 1)
+graph.write_bytes(run(*conv_args, 13, data=params))
 expected = np.rint((image.astype(int) - 36) * gains[:, None] / 2) + 128
 assert run('emulate', graph, data=image.tobytes()) == expected.astype('u1').tobytes()
-run(*args, 2, data=params, reject=True)
+run(*conv_args, 2, data=params, reject=True)
 
 # The FP32 low bits distinguish a pure shift from a binary16 round trip.
 models = json.loads((ROOT / 'tools/npu-models.json').read_text())['models']

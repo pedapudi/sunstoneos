@@ -13,11 +13,11 @@ uint32_t shader_program_words(enum shader_op op);
 uint32_t shader_state_bytes(enum shader_op op);
 uint32_t shader_patch_program(enum shader_op op);
 
-/* One flat row of binary16, four threads of eight values per group.
+/* Packed binary16. Each group covers 32 columns and up to four rows.
  * Provide shader_program_words words and shader_state_bytes bytes.
  * The evaluator takes and returns binary16 bits. Transcendental results
  * can differ in rounding from the hardware. Zero means unsupported. */
-int shader_elementwise(enum shader_op op, uint32_t elements, uint32_t *code, uint32_t *state);
+int shader_elementwise(enum shader_op op, uint32_t width, uint32_t rows, uint32_t *code, uint32_t *state);
 int shader_evaluate(enum shader_op op, uint16_t input, int16_t *out, enum npu_sin_mode mode);
 
 /* Internal encoding for validated static kernels. A destination of

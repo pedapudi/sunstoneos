@@ -955,10 +955,40 @@ size_t npu_unary(struct npu_buffer out, enum shader_op op, unsigned rank, const 
     struct graph g = {0};
     u32 count = elements(rank, sizes);
     if (!count || !shader_code_bytes(op)) return 0;
+    /* A packed row and its row count each occupy 16 bits. Prefer the
+     * fewest rows, then coalesce complete inner axes when they divide
+     * the tensor more naturally. A 2^15-wide strip covers any remaining
+     * 31-bit element count with at most one final short row. */
+    u32 rows = (count - 1) / UINT16_MAX + 1;
+    if (count % rows) {
+        rows = 1;
+        for (unsigned i = rank; i && count / rows > UINT16_MAX; --i) rows *= sizes[i - 1];
+    }
+    u32 width = rows <= UINT16_MAX ? count / rows : 1u << 15;
+    rows = count / width;
+    u32 tail = count % width, steps = 1 + !!tail;
+    u32 bytes = shader_state_bytes(op);
+    struct layout layout = {1,1,1,1,steps,1 + 3*steps,40 + bytes*steps,0,0,steps,0,0};
+    if (!begin(&g, out, "f_NCHW", layout)) return 0;
+    u32 *state = states(&g, shader_program_words(op) * 4);
+    if (!state) return 0;
+    *g.sram = SRAM_BASE;
     int activation = op != SHADER_FLOOR;
-    u32 *state = shader_graph(&g, out, activation ? "ActivationLayer" : "TensorRounding", activation,
-                              shader_state_bytes(op), shader_code_bytes(op), shader_patch_program(op), NULL, 0, 0);
-    if (!state || !shader_elementwise(op, count, g.coeff, state)) return 0;
+    layer(&g, 0, activation ? "ActivationLayer" : "TensorRounding", activation, 1, 1);
+    memcpy(g.patch, (u32[7]){1,20,8,UINT32_MAX}, 28);
+    for (u32 i = 0; i < steps; ++i) {
+        u32 first = 1 + 3*i, offset = i * width * rows * 2;
+        operation(&g, i, 0, 1, first, 3, 0);
+        g.shader_rows[2*i] = i;
+        g.shader_range[2*i+1] = shader_code_bytes(op);
+        g.ranges[2*i+2] = 40 + i*bytes;
+        g.ranges[2*i+3] = bytes;
+        const u32 patch[][7] = {{0,shader_patch_program(op),0,UINT32_MAX},
+                                {0,28,1,0,offset},{0,76,2,0,offset}};
+        memcpy(g.patch + 7*first, patch, sizeof patch);
+        if (!shader_elementwise(op, i ? tail : width, i ? 1 : rows,
+                                g.coeff, state + 10 + i*bytes/4)) return 0;
+    }
     matrix(g.input, 1, 1, -1, "input/output[0]");
     matrix(g.output, 1, 1, -1, "uid_1_out_0");
     extents(g.input, rank, sizes);

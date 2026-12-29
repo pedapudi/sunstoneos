@@ -654,7 +654,7 @@ static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, 
     }
     if (op.kind == 1 && h->input_count == 1 && r.model.sections[NBG_COEFF_TABLE].bytes &&
         !r.model.sections[NBG_DYNA_IO].bytes) return gather(&r);
-    if (op.kind == 1 && h->input_count == 1) {
+    if (op.kind == 1 && h->input_count == 1 && r.x[0].format == 1) {
         /* A resize may preserve the total number of pixels. Distinguish
          * it by layer before checking the whole canonical graph. */
         struct nbg_span layer;

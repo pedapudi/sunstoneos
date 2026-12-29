@@ -182,10 +182,11 @@ void shader_half_mapping(u32 *m, u32 start, int pack)
     }
 }
 
-int shader_elementwise(enum shader_op op, u32 elements, u32 *code, u32 *state)
+int shader_elementwise(enum shader_op op, u32 width, u32 rows, u32 *code, u32 *state)
 {
     u32 bytes = shader_code_bytes(op);
-    if (!bytes || !code || !state || !elements || elements >= 65536) return 0;
+    if (!bytes || !code || !state || !width || !rows || width > UINT16_MAX ||
+        rows > UINT16_MAX || width * rows > UINT32_MAX / 2) return 0;
     /* Exp places log2(e) beside the input scale, so the fourth
      * affine constant travels in a separate scalar packet. */
     u32 extra = op == SHADER_EXP;
@@ -196,9 +197,10 @@ int shader_elementwise(enum shader_op op, u32 elements, u32 *code, u32 *state)
     u32 uniform[(UNIFORMS + 1) * 4] = {0};
     for (u32 i = INPUT; i <= OUTPUT; i += 2) {
         u32 *d = uniform + 4 * i;
-        d[1] = d[4] = elements * 2;
-        d[2] = (1u << 16) | elements;
-        d[3] = 0x44404071; /* single row of half codes */
+        d[1] = width * 2;
+        d[2] = rows << 16 | width;
+        d[3] = 0x44404071 | (rows > 1 ? 1u << 12 : 0);
+        d[4] = d[1] * rows;
         d[5] = 1;
         d[6] = 0x10dd10b0;
     }
@@ -221,7 +223,9 @@ int shader_elementwise(enum shader_op op, u32 elements, u32 *code, u32 *state)
         *p++ = INV_PI;
     }
     u32 temps = op == SHADER_FLOOR ? 3 : op == SHADER_EXP ? 4 : 5;
-    shader_dispatch(p, bytes / 16, temps, 1, (elements + 31) / 32, 1, 1);
+    /* The image width masks a partial vector. Issue only complete row groups. */
+    u32 y = rows % 4 == 0 ? 4 : rows % 2 == 0 ? 2 : 1;
+    shader_dispatch_group(p, bytes / 16, temps, 8, y, 1, (width + 31) / 32, rows / y, 1);
     return 1;
 }
 

@@ -141,7 +141,11 @@ Y − A − B ≤ 0 on this path. Other shapes and scales use a launch per
 common contiguous slice, down to one element for a broadcast on the
 innermost axis. All paths read packed inputs without expanding them.
 
-The unary image shaders flatten up to 65,535 elements into a 16-bit row.
+Floor, Exp and Sin pack contiguous elements into an image with 16-bit
+width and height. A second dispatch handles a short final row when needed.
+Both ports keep the original shape. The tensor byte count must fit 32 bits,
+and the device must have room for the page-rounded allocations.
+
 By default, `emulate` and `npu_emulate` reproduce SDK rounding. Use
 `npucc emulate --device-sin graph.nb` or pass `NPU_SIN_DEVICE` to
 `npu_emulate_with_sin` to predict Sin on the A733. This rounds the two
