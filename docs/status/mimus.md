@@ -44,6 +44,7 @@ valid-row calibration and 260.504 s of audio on 3-1.
 | Key reuse | 9,858 | 3,432.775 ms | 488.118 ms | 1798530097987848851-0c8b155c |
 | Skip empty queries | 9,330 | 3,305.090 ms | 415.062 ms | 1798530773911908584-9e0f54a2 |
 | Same application, [native layout](../npu-conformance.md#encoder-layout) | 9,330 | 3,115.847 ms | 414.563 ms | 1798534419265515898-03e5a4b0 |
+| Shared projection input and direct head transfers | 9,330 | 3,026.096 ms | 414.733 ms | 1798540026056471103-558019f5 |
 
 Key reuse freed 47,104 static bytes. Its 6.715 ms difference from the
 original schedule is too small to establish a speedup. Skipping 528 jobs
@@ -51,10 +52,12 @@ saved 127.685 ms over key reuse alone. All 13 affected recordings ran
 faster, accounting for 124.759 ms of that difference. All 32 probability
 checksums, saturation counts and formatted results stayed identical.
 The compiler then removed redundant transposes and folded pointwise
-tiles, saving 189.243 ms at the same job count. All 32 recordings ran
-faster with the same checksums, saturation counts and formatted text.
-The combined improvement was 323.643 ms (9.4%), giving a real-time factor
-of 0.01196 excluding model load and preparation.
+tiles, saving 189.243 ms at the same job count. Keeping the normalized
+input in SRAM across all three attention projections and changing head
+layout during transfers saved a further 89.751 ms. Each change made all
+32 recordings faster with identical checksums, saturation counts and
+formatted text. Together the changes saved 413.394 ms (12.0%), giving a
+real-time factor of 0.01162 excluding model load and preparation.
 The fresh and deployed packs both made 62 word errors on 551 development
 words, despite their different levels of agreement with CPU text.
 

@@ -406,8 +406,21 @@ matched the reference simulator. There was no thermal throttling.
 | Both | 1,090.28 µs |
 
 For 1,056 layer tiles the stage timings predicted 203 ms saved.
-[Full recognition](status/mimus.md) saved 189 ms. The experiment
-excludes model preparation and leaves attention and subsampling unchanged.
+[Full recognition](status/mimus.md) saved 189 ms.
+
+All three attention projections read the same normalized matrix. Transpose
+it once and keep it live through the last projection. The matrix engine
+already emits K in the order the next graph reads. For Q and V, transpose
+each head as it leaves SRAM. Apply the inverse layout change when reading
+context. This removes 316,416 bytes of intermediate results per layer tile
+without changing external tensor sizes or arithmetic.
+
+[Run 1798539952465124199-e9a6876d](evidence/npu.jsonl) used the same
+two-pass comparison. Entry fell from 452.92 to 377.87 µs and context
+from 223.59 to 212.26 µs. The six outputs matched the independent
+simulator byte for byte. The predicted saving was 91.23 ms across
+1,056 layer tiles. Recognition saved 89.75 ms. Both comparisons exclude
+model preparation and leave the attention update and subsampling unchanged.
 
 ## Channel concatenation
 

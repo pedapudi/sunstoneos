@@ -22,7 +22,7 @@ independent math on every finite half input. The host rebuilds the deployed
 unused tile rows. All 32 recordings matched the emulator on 3-1, including
 the three that differ from CPU text. Skipping 528 padded query blocks
 and [removing redundant transposes](npu-conformance.md#encoder-layout)
-cut recognition from 3.439 to 3.116 s for 260.504 s of recorded speech.
+cut recognition from 3.439 to 3.026 s for 260.504 s of recorded speech.
 
 The [v0.1 developer checklist](v0.1.md) is complete. On 3-1 the
 [candidate in slot A](status/storage.md) started after a physical power
