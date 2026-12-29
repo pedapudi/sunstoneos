@@ -558,24 +558,32 @@ static int shader_operation(const struct nbg_model *m, uint32_t number, uint32_t
     return 1;
 }
 
-/* Linear NT endpoints transpose a rectangle of byte blocks. Words
- * 11 and 12 extend the row and plane pitches (tools/npu/legacy.c).
- * A launch may cover only part of each plane. Count intervening gaps,
- * but no padding after the last block. */
-static uint64_t nt_span(const unsigned char *d, unsigned field)
+/* A tiled transfer includes the gaps between rows and planes, but
+ * no padding after the last element. NT transposes blocks of bytes.
+ * Each pass of an SP row broadcast transfers 16-bit elements. */
+static uint64_t linear_span(const unsigned char *d, unsigned field, int transpose)
 {
     if (field != INPUT && field != OUTPUT) return 0;
     const uint32_t in = word(d + 4), out = word(d + 12);
-    const uint32_t planes = word(d + 16), cell = word(d + 20);
     const uint32_t shape = field == INPUT ? in : out;
     const uint32_t width = (shape >> 6) & 8191, height = shape >> 19;
-    const uint32_t high = word(d + (field == INPUT ? 44 : 48));
-    if (word(d) != (1u << 31) || (word(d + 124) & 3) != 2 || (in & 63) ||
-        out != (((in >> 6 & 8191) << 19) | ((in >> 19) << 6) | 8u) ||
-        !planes || planes > 8191 || !cell || !width || !height || high >> 28) return 0;
-
-    const uint32_t row = ((high & 4095) << 16) | (word(d + (field == INPUT ? 64 : 68)) & 65535);
-    const uint32_t plane = ((high >> 12) << 16) | (word(d + (field == INPUT ? 64 : 32)) >> 16);
+    uint32_t planes = word(d + 16), cell = 2;
+    uint32_t row = word(d + (field == INPUT ? 64 : 68)) & 65535;
+    uint32_t plane = word(d + (field == INPUT ? 64 : 32)) >> 16;
+    if (transpose) {
+        cell = word(d + 20);
+        const uint32_t high = word(d + (field == INPUT ? 44 : 48));
+        if (word(d) != (1u << 31) || (word(d + 124) & 3) != 2 || (in & 63) ||
+            out != (((in >> 6 & 8191) << 19) | ((in >> 19) << 6) | 8u) ||
+            planes > 8191 || high >> 28) return 0;
+        row |= (high & 4095) << 16;
+        plane |= (high >> 12) << 16;
+    } else {
+        planes &= 0x3fff;
+        const uint32_t high = word(d + 104);
+        plane |= field == INPUT ? high << 16 : high & 0xffff0000u;
+    }
+    if (!planes || !cell || !width || !height) return 0;
     const uint64_t line = (uint64_t)width * cell;
     const uint64_t tile = (uint64_t)(height - 1) * row + line;
     if (line > row || tile > plane) return 0;
@@ -678,6 +686,8 @@ static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
         if (!nbg_model_patch(m, first + i, &q)) return 0;
         if (q.kind == 1 && q.destination == 136) second = 1;
     }
+    const int row = op.kind == 6 && !second && m->header.layer_count == 1 &&
+                    plan->inputs == 2 && plan->outputs == 1;
     uint32_t tail = 0, command_destination = 20;
     if (op.kind == 6) {
         /* Program: 0x08010e5b and its operand, then alternating 0x08010e5c and 0x08010e5d words,
@@ -781,12 +791,12 @@ static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
                 id = NBG_ALLOC_INPUT + (uint32_t)p.index + (p.source == 1 ? 0 : plan->inputs);
                 r.source_device = buffers ? buffers[id].device : 0x1000;
                 r.source_bytes = plan->buffers[id].minimum_bytes;
-                if (op.kind == 8) {
+                if (op.kind == 8 || row) {
                     struct nbg_tensor t;
                     if (!nbg_model_tensor(m, p.source == 1 ? NBG_INPUT : NBG_OUTPUT, (uint32_t)p.index, &t)) return 0;
-                    if (t.format == 0) {
+                    if (row || t.format == 0 || t.format == 1) {
                         r.source_bytes = t.logical_bytes;
-                        r.referenced_bytes = nt_span(image->nn, field);
+                        r.referenced_bytes = linear_span(image->nn, field, op.kind == 8);
                         if (!r.referenced_bytes) return 0;
                     }
                 }

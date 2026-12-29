@@ -161,6 +161,19 @@ y = np.rint((a.astype('i8') @ b) / 2**14).astype('<i2')
 assert run('emulate', graph, data=a.tobytes() + b.tobytes()) == y.tobytes()
 run('compile', 'matmul', 2, 5, 7, 'x', 3, 7, 11, 13, 13, 12, reject=True)
 
+
+def reject_shifted_output(delta):
+    # The shifted write starts inside the tensor but ends in allocation padding.
+    def shift(sections):
+        patches = sections[nbg_fixture.PATCH]
+        offset, = struct.unpack_from('<I', patches, -28 + 16)
+        struct.pack_into('<I', patches, -28 + 16, offset + amount)
+    nb = graph.read_bytes()
+    for amount in (0, delta):
+        graph.write_bytes(nbg_fixture.rewrite(nb, shift))
+        run('inspect', graph, reject=bool(amount))
+
+
 # Subtract a matrix from a row. The stream processor loads V11 once
 # and negates the matrix in the second pass, even with two lane groups.
 a = np.arange(24, dtype='<f2')
@@ -168,6 +181,7 @@ b = np.arange(384, dtype='<f2').reshape(2, 8, 24)
 graph.write_bytes(run('compile', 'sub', 24, 'x', 2, 8, 24, 'q0'))
 assert b' operations=3 ' in run('inspect', graph)
 assert run('emulate', graph, data=a.tobytes() + b.tobytes()) == (a - b).astype('<i2').tobytes()
+reject_shifted_output(2)
 
 # Adjacent crossed axes fit one shader dispatch per outer sample.
 a = np.arange(96, dtype='<f2').reshape(2, 1, 3, 16)
@@ -261,6 +275,7 @@ assert hashlib.sha256(nb).hexdigest() == 'df9b281e7f595f163d6783b2a5d400230fc586
 graph.write_bytes(nb)
 xs = [np.arange(6 * w, dtype='<u2').reshape(2, 3, w) for w in (5, 7, 2)]
 assert run('emulate', graph, data=b''.join(x.tobytes() for x in xs)) == np.concatenate(xs, 2).tobytes()
+reject_shifted_output(2)
 run('compile', 'concat-axis', 2, 3, 2, 3, 5, 2, 4, 7, reject=True)
 
 # A generated UINT8 convolution and tensor. Check both against published hashes
@@ -320,11 +335,7 @@ assert run('inspect', graph).count(b'format=0') == 2
 x = ((np.arange(4*128*255) * 37 % 251 - 125) / 16 + 2**-15).astype('<f4').tobytes()
 assert hashlib.sha256(x).hexdigest() == shift['input']['sha256']
 assert hashlib.sha256(run('emulate', graph, data=x)).hexdigest() == shift['reference']['sha256']
-# The last NT store crosses the logical end even when the rounded allocation has room.
-for delta in (0, 4):
-    graph.write_bytes(nbg_fixture.rewrite(nb, lambda s: struct.pack_into(
-        '<I', s[nbg_fixture.PATCH], -28 + 16, delta)))
-    run('inspect', graph, reject=bool(delta))
+reject_shifted_output(4)
 graph.write_bytes(run('compile', 'relative-shift', 3, 64))
 x = np.arange(3*64*127, dtype='<f4').reshape(3, 64, 127)
 y = np.pad(x, ((0,0), (0,0), (1,0))).reshape(3,128,64)[:,1:].reshape(x.shape)[:,:,:64]
