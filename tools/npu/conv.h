@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 /* One NCHW image, valid 3x3 cross-correlation at stride 1.
- * One tile covers 3..16 pixels per input axis, 1..4 input and 1..8 output
+ * Full-image cache, 13-bit axes, 1..4 input and 1..8 output
  * channels. Weights are OIHW. Bias units are input scale times weight scale.
  * UINT8 uses one weight_scale and weight_zero for the whole kernel bank.
  * For INT8, pass one positive weight scale per output in channel_scale,
@@ -31,6 +31,9 @@ struct npu_conv_code {
  * biases and outputs are caller-owned, disjoint and sized to the dimensions. */
 int npu_conv_lower(const struct npu_conv *conv, struct npu_conv_code *code);
 int npu_conv_run(const struct npu_conv *conv, const uint8_t *input, uint8_t *output);
+uint32_t npu_conv_tile(unsigned width, unsigned height);
+/* Subsampling uses one cell of zero padding and stride two. */
+int npu_conv_subsample(const struct npu_conv *conv, const uint8_t *input, uint8_t *output);
 
 /* Supply the tensor dimensions, scales and zero points in conv. Decode the
  * unpatched descriptor and coefficients into caller-owned scratch. Pass

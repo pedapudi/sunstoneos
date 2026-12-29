@@ -22,7 +22,8 @@ _Static_assert(MAX_CODES * 13 + 12 <= BLOCK * 8, "one coefficient block per core
 static int valid_tensors(const struct npu_conv *c)
 {
     return c && c->inputs && c->inputs <= MAX_INPUTS && c->outputs && c->outputs <= CORES &&
-           c->width >= KERNEL && c->width <= 16 && c->height >= KERNEL && c->height <= 16 &&
+           c->width >= KERNEL && c->width < 8192 && c->height >= KERNEL && c->height < 8192 &&
+           c->width * c->height * c->inputs <= 512 * 1024 - 96 * 1024 - 2560 &&
            __builtin_isfinite(c->input_scale) && c->input_scale > 0 &&
            __builtin_isfinite(c->output_scale) && c->output_scale > 0;
 }
@@ -231,6 +232,14 @@ static void coefficients(const struct npu_conv *c, const int32_t bias[CORES],
     }
 }
 
+/* The A733 SDK uses 32 by 16 pre-pooling tiles for a 32-wide
+ * stride-two 3x3 layer. Keep that footprint for larger images. */
+uint32_t npu_conv_tile(unsigned width, unsigned height)
+{
+    unsigned x = width < 32 ? width : 32, y = height < 16 ? height : 16;
+    return y << 25 | x << 18;
+}
+
 int npu_conv_lower(const struct npu_conv *c, struct npu_conv_code *code)
 {
     uint32_t scales[CORES];
@@ -244,14 +253,14 @@ int npu_conv_lower(const struct npu_conv *c, struct npu_conv_code *code)
     unsigned x = c->width, y = c->height, u = x - 2, v = y - 2;
     unsigned in = x * y * c->inputs, out = u * v * c->outputs;
     uint32_t *d = code->descriptor;
-    /* One tile and one kernel per core. The loader patches words 5 to 7.
+    /* One kernel per core. The loader patches words 5 to 7.
      * The descriptor uses the first output multiplier in both modes.
      * INT8 sets three type fields and enables per-channel parameters. */
     d[0] = (7u << 29) | (1u << 20) | (c->inputs << 6) | (KERNEL << 2) | 2u;
     d[1] = (y << 19) | (x << 6) | (c->channel_scale ? 0x2a : 0);
     d[2] = ((scale >> 23) << 27) | ((scale & 1) << 26);
     d[3] = (v << 19) | (u << 6) | (1u << 3);
-    d[4] = (v << 25) | (u << 18) | (1u << 14) | c->outputs;
+    d[4] = npu_conv_tile(u, v) | (1u << 14) | c->outputs;
     d[8] = (u * v << 16) | (KERNEL << 12) | 5u; /* Full image and kernel caches */
 
     /* SRAM offsets for this profile. Keep the first 96 KiB reserved,
@@ -272,6 +281,7 @@ int npu_conv_lower(const struct npu_conv *c, struct npu_conv_code *code)
     d[19] = disabled | ((in % 64 == 0) << 26) | ((out % 64 == 0) << 27);
     d[21] = disabled;
     d[22] = (((scale >> 15) & 255) << 18) | (tensor_code(c, c->output_zero) << 8) | c->weight_zero;
+    d[26] = (x * y >> 16) | ((u * v) & 0xffff0000);
     d[27] = 0x15000;
     d[29] = 0x7f800000; /* Unbounded clamp */
     d[30] = 0xff800000;
@@ -280,12 +290,12 @@ int npu_conv_lower(const struct npu_conv *c, struct npu_conv_code *code)
 }
 
 /* Multiply by the 24-bit significand and round once, nearest with ties to
- * even. A linear accumulator is bounded by 704 * 2^22 + 2^31 in magnitude.
- * Its 33 magnitude bits give a product of at most 57 bits. */
+ * even. A linear accumulator is bounded by 2032 * 2^22 + 2^31 in magnitude.
+ * Its 34 magnitude bits give a product of at most 58 bits. */
 int64_t npu_rescale(int64_t acc, uint32_t scale)
 {
     unsigned shift = 127 + 23 - (scale >> 23);
-    if (shift > 57) return 0;
+    if (shift >= 64) return 0;
     uint64_t p = (uint64_t)(acc < 0 ? -acc : acc) * ((scale & 0x7fffff) | 0x800000);
     uint64_t q = p >> shift;
     uint64_t half = UINT64_C(1) << (shift - 1);
@@ -294,22 +304,26 @@ int64_t npu_rescale(int64_t acc, uint32_t scale)
     return acc < 0 ? -(int64_t)q : (int64_t)q;
 }
 
-int npu_conv_run(const struct npu_conv *c, const uint8_t *input, uint8_t *output)
+static int evaluate(const struct npu_conv *c, const uint8_t *input, uint8_t *output, unsigned pad)
 {
     uint32_t scales[CORES];
     int32_t bias[CORES];
     if (!input || !output || !parameters(c, bias, scales)) return 0;
     unsigned width = c->width, height = c->height;
+    unsigned stride = 1 + pad;
     for (unsigned o = 0; o < c->outputs; o++) {
-        for (unsigned y = 0; y < height - 2; y++) {
-            for (unsigned x = 0; x < width - 2; x++) {
+        for (unsigned y = 0; y < height + 2*pad - 2; y += stride) {
+            for (unsigned x = 0; x < width + 2*pad - 2; x += stride) {
                 int64_t acc = bias[o];
                 const uint8_t *w = c->weights + o * c->inputs * TAPS;
                 for (unsigned i = 0; i < c->inputs; i++) {
-                    const uint8_t *p = input + (i * height + y) * width + x;
+                    const uint8_t *p = input + i * height * width;
                     for (unsigned r = 0; r < KERNEL; r++)
-                        for (unsigned s = 0; s < KERNEL; s++)
-                            acc += (tensor_code(c, p[r * width + s]) - 128) * weight(c, *w++);
+                        for (unsigned s = 0; s < KERNEL; s++) {
+                            unsigned u = x + s - pad, v = y + r - pad;
+                            uint8_t a = u < width && v < height ? p[v * width + u] : c->input_zero;
+                            acc += (tensor_code(c, a) - 128) * weight(c, *w++);
+                        }
                 }
                 int64_t value = npu_rescale(acc, scales[o]) + tensor_code(c, c->output_zero);
                 *output++ = tensor_code(c, value < 0 ? 0 : value > 255 ? 255 : (uint8_t)value);
@@ -317,6 +331,16 @@ int npu_conv_run(const struct npu_conv *c, const uint8_t *input, uint8_t *output
         }
     }
     return 1;
+}
+
+int npu_conv_run(const struct npu_conv *c, const uint8_t *input, uint8_t *output)
+{
+    return evaluate(c, input, output, 0);
+}
+
+int npu_conv_subsample(const struct npu_conv *c, const uint8_t *input, uint8_t *output)
+{
+    return evaluate(c, input, output, 1);
 }
 
 static uint32_t read_word(const uint8_t *p)

@@ -57,18 +57,20 @@ static const u32 cycles[SOFTMAX_STEPS] = {1, 1, 3, 2, 1};
 
 static u32 slot(u32 step)
 {
-    u32 start = 0;
+    u32 start = step / SOFTMAX_STEPS * SOFTMAX_SLOTS;
+    step %= SOFTMAX_STEPS;
     for (u32 i = 0; i < step; ++i) start += 3 + cycles[i];
-    return start;
+    return start & 255;
 }
 
 u32 softmax_program(u32 *p, u32 step)
 {
     enum { IO, A, B, SCALE, C, D, E, F, G, H, J, V11, V12, PWL = 15 };
     enum { ADD = 1, SUB = 2, MUL = 1, MUL_CLAMP = 2, MOVE = 1, SETUP = 1u << 16 };
-    if (!p || step >= SOFTMAX_STEPS) return 0;
+    if (!p) return 0;
     p[0] = 0x08010e5b;
     p[1] = slot(step);
+    step %= SOFTMAX_STEPS;
     int vector = step == BROADCAST || step == RECIPROCAL;
     sp_pair(p + 2, cycles[step] << 16, vector ? 2u << 17 : 0);
     /* Pipeline latency, flush cycles and vector read/write delays. */
@@ -115,54 +117,91 @@ u32 softmax_program(u32 *p, u32 step)
     return 8 + 16 * (3 + cycles[step]);
 }
 
-int softmax_lower(u32 rows, u32 cols, u32 *descriptor, u32 *coeff, u32 *sram)
+enum { BASE = 96 * 1024, SRAM = 512 * 1024, TILE = 127, MAX_COLS = 8191 };
+
+u32 softmax_blocks(u32 rows, u32 cols)
 {
-    if (!descriptor || !coeff || !sram || rows != 16 || (cols != 32 && cols != 64)) return 0;
-    const u32 base = 96 * 1024, ring = rows * cols * 4;
-    const u32 tile_rows = 320 / cols;
-    const u32 cache = (2 * cols * tile_rows + 255) & ~255u;
-    *sram = base + ring + cache;
+    if (!cols || cols > MAX_COLS || rows > (SRAM - BASE) / (4 * cols)) return 0;
+    return (rows + 63) / 64;
+}
+
+int softmax_lower(u32 rows, u32 cols, u32 *descriptor, u32 *patch, u32 *coeff, u32 *sram)
+{
+    const u32 blocks = softmax_blocks(rows, cols);
+    if (!descriptor || !coeff || !sram || !patch || !blocks) return 0;
+    const u32 ring = (rows * cols * 4 + 255) & ~255u;
+    const u32 x = cols < TILE ? cols : TILE;
+    const u32 max_height = (rows + blocks - 1) / blocks;
+    const u32 tile_rows = max_height < 320 / x ? max_height : 320 / x;
+    const u32 cache = (2 * x * tile_rows + 255) & ~255u;
+    /* A single block can reuse the maximum pass's cache for the ring.
+     * Later blocks need that cache while the ring is still live. */
+    const u32 start = BASE + (blocks > 1 ? cache : 0), end = start + ring;
+    if (end + cache > SRAM) return 0;
+    *sram = end + cache;
     tables(coeff);
-    memset(descriptor, 0, SOFTMAX_STEPS * 192);
-    for (u32 i = 0; i < SOFTMAX_STEPS; ++i) {
-        u32 *d = descriptor + i * 48;
-        /* Vector passes operate on one value per row but retain the
-         * original tile dimensions to keep row boundaries aligned. */
-        int scalar = i == BROADCAST || i == RECIPROCAL;
-        u32 external = i == MAXIMUM || i == EXP_SUM;
-        u32 width = scalar ? 1 : cols;
-        u32 extent = rows << 19 | width << 6;
-        u32 input = width * (external ? 2 : 4), output = width * (i == NORMALIZE ? 2 : 4);
-        d[0] = 0x80100046;
-        d[1] = extent | (external ? 5 : 3) | (i == NORMALIZE ? 16 : 0);
-        d[2] = 0xf8000000;
-        d[3] = extent | 4;
-        d[4] = tile_rows << 25 | cols << 18 | 0x4001;
-        d[8] = (output * rows) << 16 | 0x1000 | external;
-        if (external) {
-            d[13] = base + (i == EXP_SUM ? ring : 0);
-            d[14] = d[13] + cache;
+    const u32 last = UINT32_MAX, setup[7] = {1,20,8,last};
+    memcpy(patch, setup, sizeof setup);
+    memset(descriptor, 0, blocks * SOFTMAX_STEPS * 192);
+    u32 row = 0;
+    for (u32 block = 0; block < blocks; ++block) {
+        u32 height = rows / blocks + (block < rows % blocks);
+        u32 y = height < tile_rows ? height : tile_rows;
+        u32 offset = 2 * row * cols, addr = start + 2 * offset;
+        const u32 patches[SOFTMAX_PATCHES][7] = {
+            {0,92,0,0,0,1},{1,24,1,0,offset},{0,92,0,0,0,1},
+            {0,124,0,0,0,1},{1,24,1,0,offset},{1,28,8,last,addr},{1,76,8,last,end,1},
+            {1,20,5,0,0,1},{0,108,0,0,0,1},{1,20,5,1,0,1},
+            {0,92,0,0,0,1},{1,24,8,last,addr},{1,84,8,last,end,1},{1,28,2,0,offset}
+        };
+        memcpy(patch + 7 * (1 + block * SOFTMAX_PATCHES), patches, sizeof patches);
+        for (u32 i = 0; i < SOFTMAX_STEPS; ++i) {
+            u32 step = block * SOFTMAX_STEPS + i;
+            u32 *d = descriptor + step * 48;
+            /* Vector passes operate on one value per row but retain the
+             * original tile dimensions to keep row boundaries aligned. */
+            int scalar = i == BROADCAST || i == RECIPROCAL;
+            u32 external = i == MAXIMUM || i == EXP_SUM;
+            u32 width = scalar ? 1 : cols;
+            u32 extent = height << 19 | width << 6;
+            u32 input = width * (external ? 2 : 4), output = width * (i == NORMALIZE ? 2 : 4);
+            u32 src = input * (scalar ? 1 : rows);
+            u32 dst = output * (scalar || i == MAXIMUM ? height : rows);
+            d[0] = 0x80100046;
+            d[1] = extent | (external ? 5 : 3) | (i == NORMALIZE ? 16 : 0);
+            d[2] = 0xf8000000;
+            d[3] = extent | 4;
+            d[4] = y << 25 | x << 18 | 0x4001;
+            if (scalar || i == MAXIMUM) d[7] = output * row;
+            d[8] = dst << 16 | 0x1000 | external;
+            if (external) {
+                d[13] = i == EXP_SUM ? end : BASE;
+                d[14] = d[13] + cache;
+            }
+            d[15] = external ? 0x30000000 : 0x30080000;
+            d[16] = src << 16 | input;
+            d[17] = output;
+            /* The exponential pass stores a full binary32 plane. The
+             * normalization pass reads that ring in the same tile order. */
+            d[18] = 1u << 28 | (i == EXP_SUM ? ring / 64 : 0);
+            d[19] = i == EXP_SUM ? 0 : 0x03ffffff | ((dst % 64 == 0) << 27);
+            if (scalar || (external && src % 64 == 0)) d[19] |= 1u << 26;
+            d[20] = scalar ? 0x30000000 : 0x38000000;
+            if (!external) d[19] |= 1u << 31; /* Binary32 input. */
+            if (i != NORMALIZE) d[20] |= 1u << 26; /* Binary32 output. */
+            else d[20] |= ring / 64;
+            d[21] = i == NORMALIZE ? 0 : 0x03ffffff;
+            d[22] = 1u << 17;
+            d[23] = i == EXP_SUM || i == RECIPROCAL ? 2 : 0;
+            d[26] = (dst & 0xffff0000u) | (src >> 16);
+            d[27] = 0x15000 | slot(step) << 4 | (scalar ? 8 : i == MAXIMUM ? 9 : 0);
+            d[28] = 5u << 26;
+            d[29] = 0x7f800000;
+            d[30] = 0xff800000;
+            d[31] = i == BROADCAST && !row ? 0xf800 : scalar ? 0xe000 : 0x8000;
+            d[35] = 0x07ffffff;
         }
-        d[15] = external ? 0x30000000 : 0x30080000;
-        d[16] = (input * (scalar ? 1 : rows)) << 16 | input;
-        d[17] = output;
-        /* The exponential pass stores a full binary32 plane. The
-         * normalization pass reads that ring in the same tile order. */
-        d[18] = 1u << 28 | (i == EXP_SUM ? ring / 64 : 0);
-        d[19] = i == EXP_SUM ? 0x04000000 : i == NORMALIZE ? 0x0bffffff : 0x0fffffff;
-        d[20] = scalar ? 0x30000000 : 0x38000000;
-        if (!external) d[19] |= 1u << 31; /* Binary32 input. */
-        if (i != NORMALIZE) d[20] |= 1u << 26; /* Binary32 output. */
-        else d[20] |= ring / 64;
-        d[21] = i == NORMALIZE ? 0 : 0x03ffffff;
-        d[22] = 1u << 17;
-        d[23] = i == EXP_SUM || i == RECIPROCAL ? 2 : 0;
-        d[27] = 0x15000 | slot(i) << 4 | (scalar ? 8 : i == MAXIMUM ? 9 : 0);
-        d[28] = 5u << 26;
-        d[29] = 0x7f800000;
-        d[30] = 0xff800000;
-        d[31] = i == BROADCAST ? 0xf800 : i == RECIPROCAL ? 0xe000 : 0x8000;
-        d[35] = 0x07ffffff;
+        row += height;
     }
     return 1;
 }
@@ -193,27 +232,39 @@ static float reciprocal(const u32 *table, float sum)
     return a + (b - a) * ((x & 0x7ffff) * 0x1p-19f);
 }
 
+static uint16_t read_half(const void *input, u32 i)
+{
+    uint16_t h;
+    memcpy(&h, (const unsigned char *)input + 2 * i, sizeof h);
+    return h;
+}
+
 int softmax_evaluate(const u32 *coeff, u32 cols, const void *input, void *output)
 {
-    if (!coeff || !input || !output || (cols != 32 && cols != 64)) return 0;
-    float row[64], maximum = -65504;
+    if (!coeff || !input || !output || !cols || cols > MAX_COLS) return 0;
+    float maximum = -65504;
     for (u32 i = 0; i < cols; ++i) {
-        uint16_t h;
-        memcpy(&h, (const unsigned char *)input + 2 * i, sizeof h);
+        uint16_t h = read_half(input, i);
         if ((h & 0x7c00) == 0x7c00) return 0;
-        row[i] = sp_half(h);
-        if (row[i] > maximum) maximum = row[i];
+        float value = sp_half(h);
+        if (value > maximum) maximum = value;
     }
-    for (u32 i = 0; i < cols; ++i)
-        row[i] = exponential(coeff, maximum - row[i]);
-    /* Both widths fit one tile. A one-ulp change in the sum can cross
-     * a reciprocal interpolation boundary when the SP drops its low byte. */
+    /* Restart the reduction tree at tile boundaries. Recompute the
+     * exponentials during normalization to keep scratch space constant. */
     float sum = 0;
-    for (u32 i = 0; i < cols; i += 16) sum += sp_sum16(row + i);
+    for (u32 tile = 0; tile < cols; tile += TILE) {
+        u32 end = tile + TILE < cols ? tile + TILE : cols;
+        for (u32 start = tile; start < end; start += 16) {
+            float lanes[16] = {0};
+            for (u32 i = 0; i < 16 && start + i < end; ++i)
+                lanes[i] = exponential(coeff, maximum - sp_half(read_half(input, start + i)));
+            sum += sp_sum16(lanes);
+        }
+    }
     float scale = reciprocal(coeff + TABLE_STRIDE, sum);
     for (u32 i = 0; i < cols; ++i) {
         /* Round to nearest even, flushing binary16 subnormals. */
-        u32 word = bits(row[i] * scale);
+        u32 word = bits(exponential(coeff, maximum - sp_half(read_half(input, i))) * scale);
         u32 rounded = (word + 4095 + ((word >> 13) & 1)) >> 13;
         uint16_t h = rounded < (113u << 10) ? 0 : (uint16_t)(rounded - (112u << 10));
         memcpy((unsigned char *)output + 2 * i, &h, sizeof h);

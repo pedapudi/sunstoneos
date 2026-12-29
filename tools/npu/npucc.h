@@ -20,16 +20,18 @@ enum npu_op { NPU_RELU, NPU_ADD, NPU_SUB, NPU_MUL, NPU_CONV,
  * Emit a native graph. Zero means unsupported, otherwise the result
  * is the byte length of the graph in out->words. Inputs and output must be disjoint.
  * Storage belongs to the caller. Discard partial contents on failure.
- * Size for the largest table-based operation or for a projection with
- * up to six passes, compressed weights and an unpadded command stream. */
-enum { NPU_SMALL_BYTES = 11744, NPU_PROJECTION_BYTES = 3584 + NPU_LINEAR_COEFF_MAX + 232 };
+ * Size for one table-based block or for a projection with
+ * up to ten passes, compressed weights and an unpadded command stream.
+ * Eight loads need only one store. Two stores leave room in the weight
+ * budget for fewer than 192 inputs, which fit one load. */
+enum { NPU_SMALL_BYTES = 11744, NPU_PROJECTION_BYTES = 4928 + NPU_LINEAR_COEFF_MAX + 360 };
 struct npu_buffer { uint32_t *words; size_t bytes; };
 size_t npu_matrix(struct npu_buffer out, enum npu_op op,
                   uint32_t rows, uint32_t cols, unsigned fraction);
 size_t npu_convolution(struct npu_buffer out, const struct npu_conv *conv);
 
-/* Two padded 3x3 stride-two ReLU stages, UINT8 1x8x8 -> 2x4x4 -> 2x2x2.
- * Both output zero points must be zero. */
+/* Two padded 3x3 stride-two ReLU stages, UINT8 NCHW.
+ * Each stage halves both axes, rounding up. Both output zero points must be zero. */
 size_t npu_subsample2(struct npu_buffer, const struct npu_conv stages[2]);
 size_t npu_projection(struct npu_buffer out, const struct npu_linear *linear);
 
@@ -146,7 +148,7 @@ struct npu_workspace {
             int16_t high[NPU_DW_CHANNELS * NPU_LINEAR_DFP_ROWS];
         } temporal;
         struct {
-            int8_t weights[2][NPU_LINEAR_WEIGHTS];
+            int8_t weights[2][176 * 704];
             int8_t heads[176 * (352 + 180 + 176)];
             int32_t bias[704 + 176 + 352 + 180 + 176];
             float scales[704 + 176 + 352 + 180 + 176], affine[4 * 176];

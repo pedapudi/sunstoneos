@@ -5,9 +5,12 @@
 
 /* The eight-row projection shares NT scratch with the NN kernel cache.
  * Supply the full INT16 shape and a 256-byte aligned SRAM base. Equal
- * load tiles can share the first descriptor with distinct patch offsets. */
+ * load tiles share the first descriptor with distinct patch offsets.
+ * For a split store, offset both patches and clear the NN dependency
+ * on the second descriptor. The full matrix strides stay unchanged. */
 enum { NPU_TRANSPOSE_SCRATCH = 8192 };
 unsigned npu_transpose_loads(uint32_t inputs);
+unsigned npu_transpose_stores(uint32_t outputs);
 uint32_t npu_transpose_scratch(uint32_t rows, uint32_t cols);
 int npu_transpose_lower(uint32_t descriptor[48], uint32_t rows, uint32_t cols,
                         uint32_t sram_offset);

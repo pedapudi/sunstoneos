@@ -201,6 +201,37 @@ expected = [(o - sample[r * 176 + (5 * o + 7) % 176] // 2) * (1 + o % 2) for r i
 assert run('emulate', graph, data=struct.pack('<1408h', *sample)) == struct.pack('<1408h', *expected)
 run('compile', 'linear', 8, 176, 176, 1, 1, data=params[:-1], reject=True)
 
+# Two store tiles, 256 kernels per core. Compare both the native graph
+# and the signed output codes with the pinned compiler and simulator.
+rng = np.random.default_rng(192)
+weights = rng.integers(-127, 128, (2048, 96), dtype=np.int8)
+bias = rng.integers(-1024, 1024, 2048, dtype='<i4')
+sample = rng.integers(-512, 512, (8, 96), dtype='<i2')
+params = weights.tobytes() + bias.tobytes() + struct.pack('<f', 1/64) * 2048
+nb = run('compile', 'linear', 8, 96, 2048, 1, 1, data=params)
+assert hashlib.sha256(nb).hexdigest() == 'e8e17ab2026dde0604bc501020b940779366cfb31b4ef968d1e1d284be4ff2cf'
+graph.write_bytes(nb)
+raw = run('emulate', graph, data=sample.tobytes())
+assert hashlib.sha256(raw).hexdigest() == '58ed638b55a0bf99945eb2c58c3fbaff317d15d6c5862cfe68b3991b50c8b2a5'
+
+# A 2032-term dot product can round up even when the final shift is 58.
+params = b'\x80' * (2032 * 16) + struct.pack('<i', 2**31 - 1) * 16 + struct.pack('<f', 0xF / 2**38) * 16
+graph.write_bytes(run('compile', 'linear', 8, 2032, 16, 1, 1, data=params))
+assert run('emulate', graph, data=struct.pack('<h', -32768) * (2032 * 8)) == struct.pack('<h', 1) * 128
+
+# Multiple softmax blocks on a non-power-of-two row. SDK simulator output.
+graph.write_bytes(run('compile', 'softmax', 128, 176))
+sample = np.random.default_rng(7).standard_normal((128, 176)).astype('<f4').astype('<f2')
+raw = run('emulate', graph, data=sample.tobytes())
+assert hashlib.sha256(raw).hexdigest() == '1588058662bf6f02a24620460d1f59cfa73d70bf716d0efe7617d2122ee4645f'
+
+# Odd RGB image. Independent integer convolution, with both strides rounded up.
+params = b''.join(bytes(128 + 7*i%11 - 5 for i in range(9*c*k)) + bytes(k*4) for c,k in [(3,4), (4,7)])
+graph.write_bytes(run('compile', 'subsample2', 37, 29, 3, 4, 1, 121, .0625, 128, 1, 0,
+                      19, 15, 4, 7, 1, 0, .0625, 128, 1, 0, data=params))
+raw = run('emulate', graph, data=bytes(i*31%251 for i in range(37*29*3)))
+assert hashlib.sha256(raw).hexdigest() == 'eb70448dc622c4704ea314cb1b5c4c33a2ed4ef927bf7ac16c2734e84534810a'
+
 # Distinguish binary32 intermediate rounding, half subnormal flushing and
 # operand order. All are observable on the pinned simulator.
 for op, a, b, expected in [('mul', 16385, 4097, 8194), ('add', 0x4000, 0x0801, 8192),

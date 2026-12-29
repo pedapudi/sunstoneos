@@ -205,14 +205,7 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
     shapes = [shape(v) for v in (*graph.input, *graph.output)]
     if conv:
         from conv_onnx import convolution
-        intermediate = {}
-        if chain:
-            for node, extent in zip(graph.node, (4, 4, 2)):
-                intermediate[node.output[0]] = (1, 2, extent, extent)
-        for value in graph.value_info:
-            if shape(value) != intermediate.pop(value.name, None):
-                raise ValueError('unexpected Conv intermediate')
-        return convolution(graph, shapes, affine, chain=chain, calibration=calibration)
+        return convolution(graph, shapes, affine, shape, chain=chain, calibration=calibration)
     if len(graph.output) != 1 or list(graph.node[-1].output) != [graph.output[0].name]:
         raise ValueError('final result must match the graph output')
     if ops == RELATIVE:

@@ -4,14 +4,17 @@
 #include <stdint.h>
 
 enum {
-    NPU_LINEAR_ROWS = 8, NPU_LINEAR_DFP_ROWS = 128, NPU_LINEAR_FEATURES = 704,
-    NPU_LINEAR_WEIGHTS = 176 * NPU_LINEAR_FEATURES, NPU_LINEAR_COEFF_MAX = 201664
+    NPU_LINEAR_ROWS = 8, NPU_LINEAR_DFP_ROWS = 128, NPU_LINEAR_FEATURES = 2048,
+    NPU_LINEAR_WEIGHTS = 192 * 1024, NPU_LINEAR_COEFF_MAX = 340544
 };
 
 /* Signed INT16 activations and signed INT8 weights [outputs, inputs].
  * Each output has one weight scale and one bias in accumulator units.
- * The eight-row projection supports input by output widths of
- * 176 by 176, 352 or 704 and 704 by 176. */
+ * Eight rows require multiples of 16 features for 256-byte tensor rings.
+ * Two input rows must fit the 8 KiB transpose window including pitch
+ * padding (at most 2032 inputs). Two store tiles cover up to 2048 outputs.
+ * Limit inputs * outputs to NPU_LINEAR_WEIGHTS so even the longest
+ * coefficient codes fit SRAM alongside both rings. */
 struct npu_linear {
     uint32_t rows, inputs, outputs;
     float input_scale, output_scale;
@@ -25,8 +28,9 @@ int npu_linear_lower(const struct npu_linear *, uint32_t descriptor[48],
                      uint8_t *coeff, uint32_t capacity, uint32_t *bytes, uint32_t *sram);
 
 /* The 128-row fixed-point pass consumes and produces transposed SRAM
- * matrices. It also supports 176 by 180. Input and output scales are
- * positive normal powers of two. For fused channel multipliers, supply
+ * matrices in the encoder blocks (176 inputs to 176, 180, 352 or 704
+ * outputs, or 704 to 176). Input and output scales are positive normal
+ * powers of two. For fused channel multipliers, supply
  * them as weight_scale and use unit input and output scales.
  *
  * The caller places both tensor rings and provides a 256-byte aligned

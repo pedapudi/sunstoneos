@@ -19,6 +19,11 @@ enum {
 _Static_assert(LINE + CORES * ((STREAM * 12 + 12 + LINE * 8 - 1) / (LINE * 8)) * LINE +
                PARAMS == NPU_LINEAR_COEFF_MAX, "projection coefficient bound");
 
+/* Both eight-row tensor rings and the cache share 416 KiB. The
+ * cache includes three burst lines and rounds up to 256 bytes. */
+_Static_assert(4 * ROWS * NPU_LINEAR_FEATURES + ((NPU_LINEAR_COEFF_MAX + 3 * LINE + 255) & ~255u)
+               <= (512 - 96) * 1024, "projection SRAM bound");
+
 static int power_of_two(float x)
 {
     uint32_t bits;
@@ -30,11 +35,13 @@ static int tensors(const struct npu_linear *l)
 {
     if (!l || !(l->input_scale > 0) || !__builtin_isfinite(l->input_scale) ||
         !(l->output_scale > 0) || !__builtin_isfinite(l->output_scale)) return 0;
-    if (l->rows == NPU_LINEAR_DFP_ROWS) {
-        if (!power_of_two(l->input_scale) || !power_of_two(l->output_scale)) return 0;
-        if (l->inputs == 176 && l->outputs == 180) return 1;
-    } else if (l->rows != ROWS) return 0;
-    return (l->inputs == 176 && (l->outputs == 176 || l->outputs == 352 || l->outputs == 704)) ||
+    if (l->rows == ROWS)
+        return npu_transpose_loads(l->inputs) && npu_transpose_stores(l->outputs) &&
+               l->inputs * l->outputs <= NPU_LINEAR_WEIGHTS;
+    if (l->rows != NPU_LINEAR_DFP_ROWS || !power_of_two(l->input_scale) ||
+        !power_of_two(l->output_scale)) return 0;
+    return (l->inputs == 176 && (l->outputs == 176 || l->outputs == 180 ||
+                                 l->outputs == 352 || l->outputs == 704)) ||
            (l->inputs == 704 && l->outputs == 176);
 }
 
@@ -122,7 +129,7 @@ static void interleave(void *context, uint8_t taps[GROUP])
 }
 
 /* The NN subtracts 128 at the input. Its signed 48-bit bias includes the
- * compensation. The sum fits even with 704 terms and INT32_MIN. */
+ * compensation. The sum fits even with 2048 terms and INT32_MIN. */
 static int64_t correction(const int8_t *w, unsigned inputs)
 {
     int sum = 0;
@@ -153,16 +160,19 @@ static int lower(const struct npu_linear *l, uint32_t d[48], uint8_t *coeff,
     memset(coeff, 0, capacity);
     coeff[0] = 1 << 4; /* Byte coefficients, no run-length table */
     unsigned count[9] = {0}, index[8] = {0};
-    count[0] = CORES + (padded(inputs) - inputs) * outputs;
-    for (unsigned core = 0; core < CORES; ++core)
-        count[npu_coeff_length(assigned(outputs, core))]++;
+    count[0] = (padded(inputs) - inputs) * outputs;
+    for (unsigned core = 0; core < CORES; ++core) {
+        unsigned n = assigned(outputs, core);
+        count[npu_coeff_length(n)]++;
+        count[npu_coeff_length(n >> 8)]++;
+    }
     for (unsigned i = 0; i < inputs * outputs; i++) count[npu_coeff_length(l->weights[i])]++;
     npu_coeff_map(count, index, 0, coeff);
 
     unsigned pos = LINE;
     for (unsigned core = 0; core < CORES; core++) {
         unsigned per_core = assigned(outputs, core);
-        uint8_t data[2] = {per_core, 0};
+        uint8_t data[2] = {per_core, per_core >> 8};
         struct kernel_stream s = {core, inputs, outputs, kernels, .src=l->weights};
         const struct npu_coeff_groups groups = {interleave, &s};
         unsigned bits = npu_coeff_encode(data, 2 + padded(inputs) * per_core, index, 0,
@@ -282,7 +292,7 @@ int npu_linear_decode(const uint32_t d[48], const uint8_t *coeff, uint32_t bytes
         unsigned size = aligned_bytes((bits + 7) / 8);
         if (size > bytes - pos ||
             !npu_coeff_decode(coeff + pos, bits, coeff, &groups, data, stream) ||
-            data[0] != per_core || data[1]) return 0;
+            (data[0] | (unsigned)data[1] << 8) != per_core) return 0;
         pos += size;
     }
     if (bytes - pos != params) return 0;

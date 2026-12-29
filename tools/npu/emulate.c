@@ -1,6 +1,5 @@
 #include "encoding.h"
 #include "legacy.h"
-#include "subsample2.h"
 #include "attn_dot.h"
 #include "attn_reduce.h"
 #include "attn_rescale.h"
@@ -60,18 +59,18 @@ static int projection(const struct run *r)
     struct npu_workspace *w = r->work;
     const struct nbg_tensor *x = r->x, *y = r->y;
     struct npu_linear l = {.rows=x->sizes[1],.inputs=x->sizes[0],.outputs=y->sizes[0]};
-    unsigned loads = npu_transpose_loads(l.inputs);
+    unsigned loads = npu_transpose_loads(l.inputs), stores = npu_transpose_stores(l.outputs);
     struct nbg_span coeff, desc;
     uint32_t d[48];
-    if (!loads || x->logical_bytes > sizeof w->input || y->logical_bytes > sizeof w->output ||
+    if (!loads || !stores || x->logical_bytes > sizeof w->input || y->logical_bytes > sizeof w->output ||
         !nbg_model_section(&r->model, NBG_COEFF, &coeff) ||
-        !nbg_model_section(&r->model, NBG_NN, &desc) || desc.bytes != (loads + 2) * sizeof d) return 0;
+        !nbg_model_section(&r->model, NBG_NN, &desc) || desc.bytes != (loads + 1 + stores) * sizeof d) return 0;
     memcpy(d, desc.data + loads * sizeof d, sizeof d);
     memcpy(&l.input_scale, &x->scale_bits, 4);
     memcpy(&l.output_scale, &y->scale_bits, 4);
     if (!npu_linear_decode(d, coeff.data, coeff.bytes, &l, w->weights, w->bias, w->scales) ||
         !matches(r, npu_projection(r->canonical, &l))) return 0;
-    /* Split load tiles describe one contiguous external matrix. */
+    /* Each tiled transpose describes a contiguous external matrix. */
     const uint32_t *nn = words(r, NBG_NN);
     return npu_transpose_run(nn, r->input, w->input) &&
            npu_linear_run(&l, w->input, w->output) &&
@@ -91,7 +90,13 @@ static int convolution(const struct run *r)
     int chain = count == 1 && desc.bytes == 2 * sizeof d;
     unsigned kernels = chain ? 2 : count;
     if (desc.bytes != kernels * sizeof d) return 0;
-    const struct nbg_tensor hidden = {.sizes={4,4,2},.scale_bits=0x3f800000};
+    struct nbg_tensor hidden = {.scale_bits=0x3f800000};
+    if (chain) {
+        memcpy(d, desc.data, sizeof d);
+        hidden.sizes[0] = (r->x->sizes[0] + 1) / 2;
+        hidden.sizes[1] = (r->x->sizes[1] + 1) / 2;
+        hidden.sizes[2] = d[4] & 0x3fff;
+    }
     for (unsigned i = 0; i < kernels; ++i) {
         const struct nbg_tensor *x = r->x + i, *y = r->y + i;
         if (chain) {
@@ -110,8 +115,14 @@ static int convolution(const struct run *r)
         if (!npu_conv_unpack(d, coeff.data, coeff.bytes, c + i, (uint8_t *)w->weights + 288 * i,
                              w->bias + 8 * i, x->format == 3 ? w->scales + 8 * i : NULL)) return 0;
     }
-    if (chain) return matches(r, npu_reencode_subsample2(r->canonical, c, xs[0], ys[1])) &&
-                      npu_subsample2_run(c, r->input, r->output);
+    if (chain) {
+        /* Reuse the canonical buffer for the SRAM tensor after verification.
+         * Saturation at output code zero implements both ReLUs. */
+        uint8_t *mid = (uint8_t *)w->canonical;
+        return matches(r, npu_reencode_subsample2(r->canonical, c, xs[0], ys[1])) &&
+               c[1].width * c[1].height * c[1].inputs <= sizeof w->canonical &&
+               npu_conv_subsample(c, r->input, mid) && npu_conv_subsample(c + 1, mid, r->output);
+    }
     size_t bytes = count == 1 ? npu_reencode_conv(r->canonical, c, xs[0], ys[0]) :
                                 npu_reencode_dual(r->canonical, c, xs, ys);
     return matches(r, bytes) && npu_conv_run(c, r->input, r->output) &&

@@ -3,11 +3,11 @@
 
 enum { SRAM_BASE = 96 * 1024, SRAM_END = 512 * 1024, NO_RING = 0x03ffffff };
 
-/* Word 9 or 10 gives the scratch pitch. The 704-feature references
- * reserve an extra 32 bytes there. The tensor strides stay packed. */
+/* NT scratch uses an extra 32 bytes on 128-byte pitch boundaries.
+ * The tensor strides stay packed. */
 static uint32_t pitch(uint32_t features)
 {
-    return 2 * features + (features == 704 ? 32 : 0);
+    return 2 * features + (features % 64 ? 0 : 32);
 }
 
 static uint32_t ring(uint32_t rows, uint32_t cols)
@@ -19,7 +19,7 @@ static uint32_t ring(uint32_t rows, uint32_t cols)
 unsigned npu_transpose_tiles(uint32_t rows, uint32_t cols, uint32_t scratch)
 {
     uint32_t bytes = ring(rows, cols);
-    if (!bytes || cols % 16 || (cols > 176 && cols != 704) || scratch % 256 ||
+    if (!bytes || cols % 16 || 2 * pitch(cols) > scratch || scratch % 256 ||
         scratch < NPU_TRANSPOSE_SCRATCH || scratch > SRAM_END - SRAM_BASE ||
         bytes > SRAM_END - SRAM_BASE - scratch) return 0;
 
@@ -27,7 +27,7 @@ unsigned npu_transpose_tiles(uint32_t rows, uint32_t cols, uint32_t scratch)
      * Each load then reads one contiguous external submatrix. */
     unsigned tiles = 1;
     while (2 * ((rows + tiles - 1) / tiles) * pitch(cols) > scratch) tiles *= 2;
-    return tiles;
+    return tiles <= rows ? tiles : 0;
 }
 
 unsigned npu_transpose_loads(uint32_t inputs)
@@ -35,12 +35,21 @@ unsigned npu_transpose_loads(uint32_t inputs)
     return npu_transpose_tiles(8, inputs, NPU_TRANSPOSE_SCRATCH);
 }
 
+/* The SDK uses a 1024-row store window. Split wider outputs into
+ * equal tiles, retaining the full window for their shared scratch. */
+enum { STORE_ROWS = 1024 };
+
+unsigned npu_transpose_stores(uint32_t outputs)
+{
+    if (!outputs || outputs % 16 || outputs > 2 * STORE_ROWS) return 0;
+    return outputs > STORE_ROWS ? 2 : 1;
+}
+
 uint32_t npu_transpose_scratch(uint32_t rows, uint32_t cols)
 {
     if (rows == 8 && npu_transpose_loads(cols)) return NPU_TRANSPOSE_SCRATCH;
-    if (cols != 8 || !rows || rows % 16 || (rows > 176 && rows != 352 && rows != 704)) return 0;
-    /* The store uses one tile. Reserve both scratch planes. */
-    uint32_t bytes = 2 * cols * pitch(rows);
+    if (cols != 8 || !npu_transpose_stores(rows)) return 0;
+    uint32_t bytes = 2 * cols * pitch(rows < STORE_ROWS ? rows : STORE_ROWS);
     return bytes < NPU_TRANSPOSE_SCRATCH ? NPU_TRANSPOSE_SCRATCH : bytes;
 }
 
@@ -130,8 +139,9 @@ int npu_transpose_lower(uint32_t d[48], uint32_t rows, uint32_t cols, uint32_t s
     if (!d || !scratch || sram_offset % 256 || sram_offset < SRAM_BASE + scratch ||
         sram_offset > SRAM_END - bytes) return 0;
 
-    transpose(d, rows, cols, rows, cols, 2);
-    d[10] = pitch(rows);
+    uint32_t tile = rows / npu_transpose_stores(rows);
+    transpose(d, rows, cols, tile, cols, 2);
+    d[10] = pitch(tile);
     d[19] = NO_RING;
     d[20] = bytes / 64;
     d[24] = sram_offset - scratch;

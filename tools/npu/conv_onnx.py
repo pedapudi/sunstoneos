@@ -68,7 +68,7 @@ def _parameters(weights, bias, affine, signed):
     return args, data
 
 
-def convolution(graph, shapes, affine, chain=False, calibration=None):
+def convolution(graph, shapes, affine, shape, chain=False, calibration=None):
     """Use one input, weight and output affine per UINT8 branch.
     For one input, calibration images can supply all UINT8 ranges.
     INT8 branches need input and output affines. Derive one symmetric
@@ -91,13 +91,23 @@ def convolution(graph, shapes, affine, chain=False, calibration=None):
     command = ['compile', 'subsample2' if chain else names[count - 1]]
     sources = [v.name for v in graph.input]
     targets = [v.name for v in graph.output]
+    intermediate = {}
     if chain:
         relu, final = graph.node[1::2]
-        if shapes != [(1, 1, 8, 8), (1, 2, 2, 2)] or final.output[0] != targets[0]:
-            raise ValueError('expected two stride-two Conv-ReLU stages from 1x8x8 to 2x2x2')
+        if final.output[0] != targets[0] or len(nodes[0].input) != 3:
+            raise ValueError('expected two stride-two Conv-ReLU stages')
+        _, _, height, width = shapes[0]
+        kernel = params[nodes[0].input[1]]
+        if len(kernel.dims) != 4:
+            raise ValueError('expected OIHW Conv weights')
+        hidden = (1, kernel.dims[0], (height + 1) // 2, (width + 1) // 2)
+        intermediate = {relu.input[0]: hidden, relu.output[0]: hidden, final.input[0]: shapes[1]}
         sources.append(relu.output[0])
         targets = [relu.input[0], final.input[0]]
-        shapes = [shapes[0], (1, 2, 4, 4), (1, 2, 4, 4), shapes[1]]
+        shapes = [shapes[0], hidden, hidden, shapes[1]]
+    for value in graph.value_info:
+        if shape(value) != intermediate.pop(value.name, None):
+            raise ValueError('unexpected Conv intermediate')
     expected = dict(defaults, strides=[2, 2], pads=[1]*4) if chain else defaults
     if calibration is not None:
         if pairs != 1 or affine is not None:
@@ -118,7 +128,8 @@ def convolution(graph, shapes, affine, chain=False, calibration=None):
         output = shapes[count + i]
         outputs = output[1]
         kernel, offset = (params[name] for name in node.input[1:])
-        if (batch != 1 or (not chain and output != (1, outputs, height - 2, width - 2))
+        spatial = ((height + 1) // 2, (width + 1) // 2) if chain else (height - 2, width - 2)
+        if (batch != 1 or output != (1, outputs, *spatial)
                 or tuple(kernel.dims) != (outputs, channels, 3, 3) or tuple(offset.dims) != (outputs,)):
             raise ValueError('expected one NCHW image, 3x3 OIHW weights and one bias per output channel')
         weights, bias = numpy_helper.to_array(kernel), numpy_helper.to_array(offset)

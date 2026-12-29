@@ -420,10 +420,11 @@ static u32 bits(float x)
 size_t npu_projection(struct npu_buffer out, const struct npu_linear *l)
 {
     if (!l) return 0;
-    u32 loads = npu_transpose_loads(l->inputs), steps = loads + 2;
-    struct layout layout = {1,1,3,3,steps,4 * loads + 11,40 + 32 * steps,1,0,0,0,0};
+    u32 loads = npu_transpose_loads(l->inputs), stores = npu_transpose_stores(l->outputs);
+    u32 steps = loads + 1 + stores;
+    struct layout layout = {1,1,3,3,steps,4 * steps + 3,40 + 32 * steps,1,0,0,0,0};
     struct graph g = {0};
-    if (!loads || !begin(&g, out, "linear_NCHW", layout)) return 0;
+    if (!loads || !stores || !begin(&g, out, "linear_NCHW", layout)) return 0;
     u32 *d = g.descriptor, bytes;
     if (!npu_linear_lower(l, d + 48 * loads, (uint8_t *)g.coeff, g.capacity, &bytes, g.sram)) return 0;
     g.coeff_range[1] = bytes;
@@ -449,13 +450,24 @@ size_t npu_projection(struct npu_buffer out, const struct npu_linear *l)
         memcpy(g.patch + patch * 7, load, sizeof load);
     }
     operation(&g, loads, 1, 2, patch, 6, 1);
-    operation(&g, loads + 1, 2, 8, patch + 6, 4, 2);
-    const u32 tail[][7] = {
+    const u32 nn[][7] = {
         {0,20,0,0,0,1},{1,24,8,last,start},{1,84,8,last,next,1},
-        {1,28,8,last,result},{1,76,8,last,end,1},{1,20,5,0,0,1},
-        {0,20,0,0,0,1},{1,24,8,last,result},{1,84,8,last,end,1},{1,28,2}
+        {1,28,8,last,result},{1,76,8,last,end,1},{1,20,5,0,0,1}
     };
-    memcpy(g.patch + patch * 7, tail, sizeof tail);
+    memcpy(g.patch + patch * 7, nn, sizeof nn);
+    patch += 6;
+    for (u32 i = 0; i < stores; i++, patch += 4) {
+        u32 index = loads + 1 + i;
+        if (i) {
+            memcpy(d + 48 * index, d + 48 * (index - 1), 192);
+            d[48 * index + 31] = 2; /* Only the first tile waits for the NN. */
+        }
+        operation(&g, index, 2, 8, patch, 4, 2);
+        u32 offset = i * 2 * (l->outputs / stores);
+        const u32 store[][7] = {{0,20,0,0,0,1},{1,24,8,last,result + offset * l->rows},
+                                {1,84,8,last,end,1},{1,28,2,0,offset}};
+        memcpy(g.patch + patch * 7, store, sizeof store);
+    }
     return finish(&g, bytes, STANDARD, NULL, 0);
 }
 
@@ -492,21 +504,21 @@ size_t npu_reencode_subsample2(struct npu_buffer out, const struct npu_conv c[2]
 {
     struct graph g = {0};
     struct layout layout = {1,1,2,2,2,11,96,2,0,0,0,0};
-    if (!begin(&g, out, "conv3x3_NCHW", layout) || g.capacity < 512 ||
-        !npu_subsample2_lower(c, g.descriptor, (uint8_t *)g.coeff, g.sram)) return 0;
-    tensor(g.input, 8, 8, 1, 2, 2, input, c[0].input_zero, "input/output[0]");
-    tensor(g.output, 2, 2, 2, 2, 2, output, 0, "uid_1_out_0");
+    if (!begin(&g, out, "conv3x3_NCHW", layout)) return 0;
+    u32 ring = npu_subsample2_lower(c, g.descriptor, (uint8_t *)g.coeff, g.capacity, g.coeff_range, g.sram);
+    if (!ring) return 0;
+    tensor(g.input, c[0].width, c[0].height, c[0].inputs, 2, 2, input, c[0].input_zero, "input/output[0]");
+    tensor(g.output, (c[1].width+1)/2, (c[1].height+1)/2, c[1].outputs, 2, 2, output, 0, "uid_1_out_0");
     pass(&g, 0, "ConvolutionReluPoolingLayer2", 8, 3, 2, 1, 5);
     pass(&g, 1, "ConvolutionReluPoolingLayer2", 9, 1, 2, 6, 5);
-    const u32 last = UINT32_MAX, start = SRAM_BASE, end = start + SUBSAMPLE2_RING;
+    const u32 last = UINT32_MAX, start = SRAM_BASE, end = start + ring;
     const u32 patches[][7] = {
         {1,20,8,last},
         {0,20,0,0,0,1},{1,24,1},{1,28,8,last,start},{1,76,8,last,end,1},{1,20,5,0,0,1},
         {0,20,0,0,0,1},{1,24,8,last,start},{1,84,8,last,end,1},{1,28,2},{1,20,5,1,0,1}
     };
     memcpy(g.patch, patches, sizeof patches);
-    memcpy(g.coeff_range, (u32[]){0,256,256,256}, 16);
-    return finish(&g, 512, BATCH, NULL, 0);
+    return finish(&g, g.coeff_range[2] + g.coeff_range[3], BATCH, NULL, 0);
 }
 
 size_t npu_subsample2(struct npu_buffer out, const struct npu_conv c[2])
@@ -591,23 +603,20 @@ size_t npu_glu(struct npu_buffer out, u32 rows, u32 cols, unsigned fraction)
 size_t npu_softmax(struct npu_buffer out, u32 rows, u32 cols)
 {
     struct graph g = {0};
-    struct layout layout = {1,1,1,5,5,15,40 + 32*5 + SOFTMAX_PROGRAM_BYTES,2,0,0,0,0};
-    if (!begin(&g, out, "f_NCHW", layout) || g.capacity < SOFTMAX_COEFF_BYTES ||
-        !softmax_lower(rows, cols, g.descriptor, g.coeff, g.sram)) return 0;
+    u32 blocks = softmax_blocks(rows, cols), steps = blocks * SOFTMAX_STEPS;
+    struct layout layout = {1,1,1,SOFTMAX_STEPS,steps,1 + blocks * SOFTMAX_PATCHES,
+                            40 + 32 * steps + blocks * SOFTMAX_PROGRAM_BYTES,2,0,0,0,0};
+    if (!blocks || !begin(&g, out, "f_NCHW", layout) || g.capacity < SOFTMAX_COEFF_BYTES ||
+        !softmax_lower(rows, cols, g.descriptor, g.patch, g.coeff, g.sram)) return 0;
     matrix(g.input, cols, rows, -1, "input/output[0]");
     matrix(g.output, cols, rows, -1, "uid_1_sub_uid_1_out_0");
-    layer(&g, 0, "Softmax2Layer_SP", 1, 5, 1);
+    layer(&g, 0, "Softmax2Layer_SP", 1, SOFTMAX_STEPS, 1);
     const u32 counts[] = {2,1,5,2,4};
-    for (u32 i = 0, first = 1; i < SOFTMAX_STEPS; first += counts[i++])
-        operation(&g, i, 0, 6, first, counts[i], i);
-    const u32 last = UINT32_MAX, start = SRAM_BASE, end = start + rows * cols * 4;
-    const u32 patches[][7] = {
-        {1,20,8,last},{0,92,0,0,0,1},{1,24,1},{0,92,0,0,0,1},
-        {0,124,0,0,0,1},{1,24,1},{1,28,8,last,start},{1,76,8,last,end,1},
-        {1,20,5,0,0,1},{0,108,0,0,0,1},{1,20,5,1,0,1},
-        {0,92,0,0,0,1},{1,24,8,last,start},{1,84,8,last,end,1},{1,28,2}
-    };
-    memcpy(g.patch, patches, sizeof patches);
+    for (u32 i = 0, first = 1; i < steps; ++i) {
+        u32 step = i % SOFTMAX_STEPS;
+        operation(&g, i, 0, 6, first, counts[step], step);
+        first += counts[step];
+    }
     g.coeff_range[1] = g.coeff_range[3] = ACT_BYTES;
     g.coeff_range[2] = SOFTMAX_TABLE_BYTES;
     return finish(&g, SOFTMAX_COEFF_BYTES, SOFTMAX, NULL, 0);
