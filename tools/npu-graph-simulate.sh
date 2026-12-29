@@ -20,7 +20,7 @@ for index, (name, spec) in enumerate(meta['Inputs'].items()):
     else:
         # The device takes the half-precision values; give the simulator exactly those values, not its own rounding of them.
         # NPU_SIM_INPUT=text gives it the float values and lets it round them, as the shader graphs of the catalogue were made.
-        if os.environ.get('NPU_SIM_INPUT', 'half') != 'text':
+        if spec.get('dtype') == 'float16' and os.environ.get('NPU_SIM_INPUT', 'half') != 'text':
             x = x.astype(np.float16).astype(np.float64)
         Path('sim-input%d.tensor' % index).write_text('\n'.join(repr(float(v)) for v in x.ravel()) + '\n')
 PY

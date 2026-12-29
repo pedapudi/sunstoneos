@@ -78,7 +78,7 @@ are dictionaries of raw tensor bytes by name.
 | `gather-axis AXIS RANK DIMS... [INDEX_DIMS...]` | Binary16, constant INT32 indices on stdin | Replace the selected axis with the index shape |
 | `resize W H C`, `pad W H C [F]` | NCHW image, binary16 or signed QF (default Q13) respectively | Double both dimensions or zero-pad one pixel per side |
 | `concat W H LEFT RIGHT` | Two binary16 NCHW images, batch one, LEFT and RIGHT channels | One image with LEFT + RIGHT channels |
-| `relative-shift 4 128` | FP32 [4,128,255] | FP32 [4,128,128], host only |
+| `relative-shift H T` | FP32 [H,T,2T−1] | FP32 [H,T,T] |
 | `reciprocal DIMS... F` or `reciprocal DIMS... f16` | Signed Q0–Q15 or binary16 | Saturated Q15 or binary16 |
 | `linear 8 K N XS YS` | Signed INT16, scale XS | Signed INT16, scale YS |
 | `conv W H IN OUT XS XZ WS WZ YS YZ` | One NCHW image of affine UINT8 codes | UINT8, OUT channels, (H−2) × (W−2) |
@@ -129,8 +129,10 @@ the 416 KiB scratch space holds two channel planes, so a plane can occupy
 at most 106,496 bytes in this lowering.
 
 The [relative shift](../npu-relative-shift-fixture.py) takes `--formats f32,f32`.
-Only the standalone host accepts this canonical FP32 graph. Pack and device
-admission still exclude FP32 ports.
+The pad shader uses groups of four columns by two rows. T must be even.
+Two copies of a T × T tile must fit in each half of 416 KiB of SRAM.
+H must fit the transpose plane field, and pool offsets must fit 32 bits.
+Unquantized FP32 ports are available for shader and transpose graphs.
 
 ### Dense projection
 

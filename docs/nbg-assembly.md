@@ -20,7 +20,7 @@ Every one-call requirements or assembly call verifies the container checksum fir
 - **Shader operations (SH, kind 1).** Carry no 192-byte descriptor. Their command stream is validated packet by packet against the register allowlist, uniform bank, and descriptor bounds in [npu-command-formats.md](hardware/npu-command-formats.md#loader-specification-shader-operations), and their binary program comes from `NBG_PPU_INSTR`.
 - **Refused operation kinds.** Tensor-processor (TP, kind 3) and software (SW, kind 4) operations are refused.
 
-The general layout interface accepts affine-quantized (`quantization == 2`) UINT8 (format 2), INT8 (format 3), and INT16 (format 5) tensors, dynamic-fixed-point (`quantization == 1`) INT16 tensors, and unquantized FP16 (`quantization == 0`, format 1) tensors. FP32 (format 0) tensors are refused. Per-channel weight scales live inside the compiled coefficient bytes copied verbatim by the assembler.
+The general layout interface accepts affine-quantized (`quantization == 2`) UINT8 (format 2), INT8 (format 3), and INT16 (format 5) tensors, dynamic-fixed-point (`quantization == 1`) INT16 tensors, and unquantized FP16 (`quantization == 0`, format 1) tensors. Directory graphs containing only shader and neural-transpose operations also accept unquantized FP32 (format 0) ports. The assembler checks byte extents and packet grammar. It does not interpret shader instructions. Per-channel weight scales live inside the compiled coefficient bytes copied verbatim by the assembler.
 
 ## General layout, dynamic allocation, and six-slot wrappers
 

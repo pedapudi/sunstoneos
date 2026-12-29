@@ -9,7 +9,7 @@ enum {
     RELATIVE_PATCH_PROGRAM = 236
 };
 
-/* The FP32 pad and two crops for [4,128,255] -> [4,128,128].
+/* The FP32 pad and two crops for [H,T,2T-1] -> [H,T,T].
  * State is the shader state alone, excluding init and NT packets. */
 int relative_lower(uint32_t heads, uint32_t frames, uint32_t code[RELATIVE_PROGRAM_WORDS],
                    uint32_t state[RELATIVE_STATE_BYTES / 4], uint32_t descriptors[3 * 48]);

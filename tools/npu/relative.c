@@ -114,10 +114,21 @@ static u32 *image(u32 *p, u32 slot, u32 width, u32 height, u32 heads)
     return shader_uniform(p, slot * 4 + 4, data + 4);
 }
 
+static int supported(u32 heads, u32 frames)
+{
+    /* The shader writes four columns by two rows per group. NT double
+     * buffers a T by T tile in each half of the 416 KiB working SRAM.
+     * The pool holds 256 bytes of prefix, two planes per head and a
+     * 1 KiB tail. Limit the plane count to the NT field. */
+    if (!heads || heads > 8191 || !frames || frames % 2 || frames > 8191 ||
+        4 * frames * frames > (512 - 96) * 1024 / 4) return 0;
+    return heads <= (UINT32_MAX - 1280) / (4 * frames * (4 * frames - 1));
+}
+
 int relative_lower(u32 heads, u32 frames, u32 code[RELATIVE_PROGRAM_WORDS],
                    u32 state[RELATIVE_STATE_BYTES / 4], u32 descriptors[3 * 48])
 {
-    if (!code || !state || !descriptors || heads != 4 || frames != 128) return 0;
+    if (!code || !state || !descriptors || !supported(heads, frames)) return 0;
     memset(code, 0, RELATIVE_PROGRAM_WORDS * sizeof *code);
     program(code);
     u32 width = 2 * frames - 1;
@@ -137,7 +148,7 @@ int relative_lower(u32 heads, u32 frames, u32 code[RELATIVE_PROGRAM_WORDS],
 
 int relative_run(u32 heads, u32 frames, const void *input, void *output)
 {
-    if (!input || !output || heads != 4 || frames != 128) return 0;
+    if (!input || !output || !supported(heads, frames)) return 0;
     const uint8_t *src = input;
     uint8_t *dst = output;
     /* Skip T padded elements and then advance 2T-1 per query. Relative

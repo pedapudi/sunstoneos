@@ -191,7 +191,11 @@ assert run('inspect', graph).count(b'format=0') == 2
 x = ((np.arange(4*128*255) * 37 % 251 - 125) / 16 + 2**-15).astype('<f4').tobytes()
 assert hashlib.sha256(x).hexdigest() == shift['input']['sha256']
 assert hashlib.sha256(run('emulate', graph, data=x)).hexdigest() == shift['reference']['sha256']
-run('compile', 'relative-shift', 4, 64, reject=True)
+graph.write_bytes(run('compile', 'relative-shift', 3, 64))
+x = np.arange(3*64*127, dtype='<f4').reshape(3, 64, 127)
+y = np.pad(x, ((0,0), (0,0), (1,0))).reshape(3,128,64)[:,1:].reshape(x.shape)[:,:,:64]
+assert run('emulate', graph, data=x.tobytes()) == y.tobytes()
+run('compile', 'relative-shift', 4, 164, reject=True)
 
 # The two-stage fixture starts with the same image and weight pattern.
 # Use binary32 for the second stage's half-step ties.

@@ -1,6 +1,9 @@
 # FP32 relative-attention shift fixture and retired single-core profile
 
-**Status.** Fixture generator ([tools/npu-relative-shift-fixture.py](../tools/npu-relative-shift-fixture.py)) and catalogue entry (`relative-shift128` in [tools/npu-models.json](../tools/npu-models.json)) remain in the repository. The standalone single-core USB image (`apps/npu-convolution-single-core`) and legacy `nbg_sh_nt.c` assembler documented below have been retired. Current OS shader and transpose execution runs through [drivers/npu/nbg_assembly.c](../drivers/npu/nbg_assembly.c) for 8-bit and 16-bit tensor formats ([designs/npu-loader-admission.md](designs/npu-loader-admission.md)). FP32 tensors (format 0) are currently excluded by `nbg_assembly.c`.
+**Status.** The [source compiler](../tools/npu/README.md) emits FP32
+score alignment using a pad shader and three neural-transpose commands.
+The [current loader](nbg-assembly.md) admits unquantized FP32 ports for
+shader and transpose graphs. The single-core USB profile below is historical.
 
 ## Compiled fixture and zero-TP hardware corroboration
 
@@ -24,4 +27,5 @@ The retired large-tensor USB profile (`bcdDevice 0x0105`, serial `sunstoneos-a73
 4. **READ.** Returns up to 512 output bytes per chunk, advancing the cursor only after the USB transmit callback finishes.
 5. **FINISH and CLOSE.** FINISH releases the output buffer after all bytes are delivered. CLOSE requires an idle mailbox and a healthy NPU stop receipt. Any stale ID, offset gap, premature completion or timeout retains a fault.
 
-Host simulation and offline linked checks (covering all six assembled allocations, 707 page-table mappings, 13 assembler refusals and two bit-exact FP32 simulator inputs) are archived under `~/.cache/sunstoneos/evidence/npu-relative-shift-20261019/`.
+The original offline checks covered six allocations, 707 page-table mappings,
+13 assembler refusals and two bit-exact FP32 simulator inputs.

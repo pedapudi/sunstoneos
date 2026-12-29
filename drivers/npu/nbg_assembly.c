@@ -98,10 +98,15 @@ static int dynamic_fixed_point(const struct nbg_tensor *t)
 {
     return t->quantization == 1 && t->format == 5;
 }
-/* A 16-bit floating-point tensor without quantization (the compiler keeps some graph inputs in this form). */
-static int half_float(const struct nbg_tensor *t)
+/* Shader and NT graph ports use byte pitches. The assembler checks
+ * their extents, not the arithmetic inside a shader program. */
+static int tensor_format(const struct nbg_tensor *t, int shader_nt)
 {
-    return t->quantization == 0 && t->format == 1 && !t->fixed_position && !t->zero_point && !t->scale_bits;
+    if (!t->quantization)
+        return (t->format == 1 || (t->format == 0 && shader_nt)) &&
+               !t->fixed_position && !t->zero_point && !t->scale_bits;
+    return dynamic_fixed_point(t) || (t->quantization == 2 &&
+           (t->format == 1 || t->format == 2 || t->format == 3 || t->format == 5));
 }
 static int patch_fields(const struct nbg_patch *p)
 {
@@ -153,10 +158,12 @@ static int profile(const struct nbg_model *m, struct nbg_assembly_layout *p, int
     p->nn_operations = h->operation_count - 1;
     /* Shader operations (kind 1) have no neural-network record: they take their program from the shader table. */
     uint32_t shaders = 0;
+    int shader_nt = directory;
     for (uint32_t i = 1; i <= p->nn_operations; ++i) {
         struct nbg_operation q;
         if (!nbg_model_operation(m, i, &q)) return 0;
         if (q.kind == 1) ++shaders;
+        else if (q.kind != 8) shader_nt = 0;
     }
     if (m->sections[NBG_NN].bytes != (uint64_t)(p->nn_operations - shaders) * 192 ||
         m->sections[NBG_LOAD_STATES_TABLE].bytes != h->operation_count * 8) return 0;
@@ -192,13 +199,12 @@ static int profile(const struct nbg_model *m, struct nbg_assembly_layout *p, int
                      (uint64_t)m->sections[NBG_COEFF].bytes + 128)) ||
         (h->pool_bytes && !requirement(&p->buffers[NBG_ALLOC_POOL], h->pool_bytes, h->pool_bytes)) ||
         !requirement(&p->buffers[NBG_ALLOC_COMMAND], command_bytes, fetch)) return 0;
-    /* Affine UINT8, INT8 and INT16 tensors, in model order: inputs, then outputs. */
+    /* Allocate from the decoded byte count in input then output order. */
     for (uint32_t i = 0; i < p->inputs + p->outputs; ++i) {
         struct nbg_tensor t;
         int output = i >= p->inputs;
         if (!nbg_model_tensor(m, output ? NBG_OUTPUT : NBG_INPUT, output ? i - p->inputs : i, &t) ||
-            (t.format != 1 && t.format != 2 && t.format != 3 && t.format != 5) || t.buffer_type != 0 ||
-            (t.quantization != 2 && !dynamic_fixed_point(&t) && !half_float(&t)) ||
+            t.buffer_type != 0 || !tensor_format(&t, shader_nt) ||
             !requirement(&p->buffers[NBG_ALLOC_INPUT + i], t.logical_bytes,
                          (((uint64_t)t.logical_bytes + 63) & ~UINT64_C(63)) + 64)) return 0;
     }
