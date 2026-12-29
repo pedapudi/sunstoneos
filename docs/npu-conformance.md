@@ -573,24 +573,57 @@ new memory layouts on the host. Device timing and traffic remain open.
 ## Signed image classifier
 
 Translate [VWW4](sources.md#image-classifier-references) with
-`import_tflite.py` and use `import_onnx.py --sequence` on the result.
-The 128×128 INT8 model produced 73 linked stages and a 573,440-byte pack
-(`8ee4b903220f279a933c05217a5b34f4d9196384e95fe9b944e1d560a53a4809`).
-Independent arithmetic reproduced the native stage outputs on the
-first input. The pinned simulator checked individual filters, residuals,
-channel padding and the last classifier. This is host evidence.
+`import_tflite.py` and use `import_onnx.py --sequence DIR --fuse` on the result.
+Fusion reduced 73 jobs to 34 and 560 KiB to 448 KiB
+(`d70cc028e3be50dbb4f0f21c67b00ecade1ab41b1b8824c159cfafda6f6057aa`).
+The pinned simulator matched all 174,338 intermediate and final bytes on
+the random input. The native compiler retained the original filter scales.
+The SDK recomputed them as bias scale divided by input scale. This changed
+665 of 5,346 by one binary32 step. Weight and bias codes were identical.
 
-| Signed input codes | Native logits | TFLite Runtime 2.14 BUILTIN_REF |
-| --- | --- | --- |
-| NumPy default_rng(0), uniform INT8 | 14, −70 | 14, −71 |
-| Real zero (−70) | −23, −4 | −29, 4 |
-| Horizontal ramp from −128 through 126 in steps of 2 | 3, −50 | 4, −51 |
+| Signed input codes | Native | SDK | TFLite Runtime 2.14 BUILTIN_REF |
+| --- | --- | --- | --- |
+| NumPy default_rng(0), uniform INT8 | 14, −70 | 13, −69 | 14, −71 |
+| Real zero (−70) | −23, −4 | −24, −4 | −29, 4 |
+| Horizontal ramp from −128 through 126 in steps of 2 | 3, −50 | 3, −50 | 4, −51 |
+
+On [3-1](evidence/npu.jsonl) (`1798575601285779137-2816f914`), each compiler
+matched its own simulated logits across 24 serial frames. After one warmup
+each, the application ran four 12-frame blocks in SDK, native, native, SDK
+order. Native took 225.51 µs per frame against 162.59 µs. Device time
+was 209.63 versus 147.77 µs. Native ran 81 operations across 34 jobs.
+The SDK ran 68 operations in one job. Raw read and write counters were
+38,164 and 10,900 per native frame versus 22,348 and 4 for the SDK.
 
 The first filter differed at column 20 on the random input. The
 accumulator was 3,180. A single scale and rounding step took 6.499562
 to 6. TFLite rounded the intermediate to 1,664, then divided by 256
 and rounded 6.5 to 7. The difference can grow across layers. These
 inputs establish neither an error bound nor classification accuracy.
+
+## Object detection
+
+Translate [MobileDet](sources.md#image-classifier-references) with
+`--keep-rgb --cpu-detection boxes.h` and compile the ONNX with `--sequence DIR --fuse`.
+Convert the photo to RGB and resize it to 320×320 with Pillow bilinear
+sampling. The NHWC bytes hash to
+`43276f7631df5606001ba41ae2b1fd8b56207c8e6b99eec2de81e71ef62202b3`.
+Folding 11 private conversions into two joins removed 376,860 bytes of
+intermediate reads and writes. Both outputs were unchanged.
+
+The pinned simulator matched all 1,809,976 bytes from 53 native jobs.
+On [3-1](evidence/npu.jsonl) (`1798574865145127972-910827cf`), all 8,136 box
+and 185,094 score bytes matched the native emulator. The application
+decoder matched TFLite's final operator on the host for all ten detections
+and all 20 from SSD MobileNet V2 when given the same output tensors.
+
+On the original input, TFLite and native differed at 4,360 box and 13,687
+score positions, by up to 10 and 18 codes respectively. Supplying the same
+12 feature tensors to both detector tails eliminated the differences.
+The SDK also changed the pre-sigmoid scale and zero point from 0.0485784
+and 220 to 0.0313735 and 201. All three chose class 16 first, scoring
+0.7461 (TFLite), 0.7500 (SDK) and 0.7539 (native). One photo cannot
+establish detection accuracy.
 
 ## Encoder layout
 

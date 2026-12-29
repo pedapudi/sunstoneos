@@ -4,7 +4,8 @@
 Requires NumPy, ONNX and the optional tflite schema package (tested with
 tflite 2.18.0 and flatbuffers 26.12.11). Feed the original codes
 transposed to NCHW or use --keep-rgb for interleaved input. Target requantization can differ from TFLite's
-fixed-point rounding. This tool only produces a graph.
+fixed-point rounding. Use --cpu-detection to split a supported detector
+into a byte-output graph and a CPU decoder configuration.
 """
 import argparse
 import math
@@ -55,7 +56,7 @@ def affine(t, axis=None):
     return s, z
 
 
-def convert(data, *, keep_rgb=False, output_tensors=None):
+def read_model(data):
     if not tf.Model.ModelBufferHasIdentifier(data, 0):
         raise ValueError('expected a TFL3 file')
     model = tf.Model.GetRootAs(data)
@@ -64,6 +65,124 @@ def convert(data, *, keep_rgb=False, output_tensors=None):
     g = model.Subgraphs(0)
     if not g.InputsLength() or not g.OutputsLength() or not g.OperatorsLength():
         raise ValueError('expected image inputs and outputs')
+    return model
+
+
+def dense(model, i, dtype):
+    g = model.Subgraphs(0)
+    if not 0 <= i < g.TensorsLength():
+        raise ValueError('invalid tensor index')
+    t = g.Tensors(i)
+    if (t.Type() != dtype or t.IsVariable() or t.Sparsity() or not t.ShapeLength()
+            or min(shape(t)) <= 0 or t.Buffer() >= model.BuffersLength()
+            or model.Buffers(t.Buffer()).Offset() or model.Buffers(t.Buffer()).Size()
+            or (t.ShapeSignatureLength() and tuple(t.ShapeSignatureAsNumpy()) != shape(t))):
+        raise ValueError(f'expected a static dense tensor of the required type at {i}')
+    return t
+
+
+def detector(data):
+    """Return the byte outputs to compile and an application CPU decoder configuration."""
+    from flatbuffers import flexbuffers
+    model = read_model(data)
+    g = model.Subgraphs(0)
+    last = g.Operators(g.OperatorsLength() - 1)
+    if (last.OpcodeIndex() >= model.OperatorCodesLength() or last.InputsLength() != 3
+            or last.OutputsLength() != 4 or last.MutatingVariableInputsLength()
+            or any(not 0 <= i < g.TensorsLength() for i in (*last.InputsAsNumpy(), *last.OutputsAsNumpy()))):
+        raise ValueError('invalid detection operator')
+    code = model.OperatorCodes(last.OpcodeIndex())
+    if (code.BuiltinCode() != OP.CUSTOM or code.Version() != 1
+            or code.CustomCode() != b'TFLite_Detection_PostProcess'
+            or last.CustomOptionsFormat() != tf.CustomOptionsFormat.FLEXBUFFERS
+            or not last.CustomOptionsLength() or last.LargeCustomOptionsSize()
+            or list(last.OutputsAsNumpy()) != list(g.OutputsAsNumpy())
+            or any(g.Tensors(i).Type() != tf.TensorType.FLOAT32 for i in g.OutputsAsNumpy())):
+        raise ValueError('expected final TFLite_Detection_PostProcess with four float outputs')
+    opts = flexbuffers.Loads(last.CustomOptionsAsNumpy().tobytes())
+    if not isinstance(opts, dict):
+        raise ValueError('expected detection options')
+    limit, classes = opts.get('max_detections'), opts.get('num_classes')
+    scales = [opts.get(k + '_scale') for k in 'yxhw']
+    threshold, iou = opts.get('nms_score_threshold'), opts.get('nms_iou_threshold')
+    if (opts.get('use_regular_nms') or opts.get('max_classes_per_detection') != 1
+            or not all(type(v) is int and v > 0 for v in (limit, classes))
+            or not all(type(v) in (int, float) and math.isfinite(v) for v in (*scales, threshold, iou))
+            or min(scales) <= 0 or not 0 < iou <= 1):
+        raise ValueError('expected fast NMS with one class per detection and valid scales and thresholds')
+
+    # Some exports dequantize both inputs immediately before detection.
+    # Keep the byte producers on the device and decode the same codes here.
+    boxes, scores, anchor = map(int, last.InputsAsNumpy())
+    dtype = g.Tensors(anchor).Type()
+    if dtype not in (tf.TensorType.FLOAT32, tf.TensorType.UINT8):
+        raise ValueError('expected float or UINT8 anchors')
+    a = dense(model, anchor, dtype)
+    if len(shape(a)) != 2 or shape(a)[1] != 4:
+        raise ValueError('expected one (y,x,h,w) anchor per box')
+    count = shape(a)[0]
+    buf = model.Buffers(a.Buffer())
+    producers = {op.Outputs(j): op for op in map(g.Operators, range(g.OperatorsLength() - 1))
+                 for j in range(op.OutputsLength())}
+    if not buf.DataLength() or anchor in g.InputsAsNumpy() or anchor in producers:
+        raise ValueError('expected inline anchors')
+    raw = buf.DataAsNumpy()
+    if dtype == tf.TensorType.FLOAT32:
+        anchors = raw.view('<f4')
+
+        def before_dequant(i):
+            op = producers.get(i)
+            if not op or op.OpcodeIndex() >= model.OperatorCodesLength():
+                raise ValueError('missing detection input producer')
+            code = model.OperatorCodes(op.OpcodeIndex())
+            if (code.BuiltinCode() != OP.DEQUANTIZE or code.Version() != 1 or op.InputsLength() != 1
+                    or op.OutputsLength() != 1 or op.CustomOptionsLength() or op.MutatingVariableInputsLength()
+                    or shape(dense(model, op.Inputs(0), tf.TensorType.UINT8)) != shape(dense(model, i, dtype))):
+                raise ValueError('expected UINT8 inputs to float detection through DEQUANTIZE')
+            return op.Inputs(0)
+
+        boxes, scores = map(before_dequant, (boxes, scores))
+    else:
+        scale, zero = affine(a)
+        anchors = (raw.astype('f4') - zero) * scale
+    anchors = anchors.reshape(count, 4)
+    b, s = (dense(model, i, tf.TensorType.UINT8) for i in (boxes, scores))
+    width = shape(s)[-1]
+    if (shape(b) != (1, count, 4) or shape(s) != (1, count, width)
+            or width - classes not in (0, 1) or not np.isfinite(anchors).all()
+            or (anchors[:, 2:] <= 0).any()):
+        raise ValueError('expected matching box, score and anchor rows with optional background')
+    bs, bz = affine(b)
+    ss, sz = affine(s)
+    # The four coordinates each have only 256 possible input codes.
+    # Precompute centre offsets and half extents so the device needs no exp().
+    codes = (np.arange(256, dtype='f4') - bz) * bs
+    decode = codes[:, None].astype('f8') / np.asarray(scales, dtype='f4')
+    decode[:, 2:] = np.exp(decode[:, 2:]) * 0.5
+    if not np.isfinite(decode).all():
+        raise ValueError('invalid box scale')
+
+    def rows(values):
+        return ''.join('    {' + ', '.join(float(x).hex() for x in row) + '},\n' for row in values)
+
+    header = f'''#pragma once
+#include "npu_detection.h"
+enum {{ NPU_DETECTION_WORK = {count} + 256, NPU_MAX_DETECTIONS = {min(count, limit)} }};
+static const float npu_anchors[][4] = {{
+{rows(anchors)}}};
+static const double npu_decode[][4] = {{
+{rows(decode)}}};
+static const struct npu_detector npu_detection_model = {{
+    {count}, {width}, {width - classes}, NPU_MAX_DETECTIONS,
+    {threshold}, {iou}, {ss}, {sz}, npu_anchors, npu_decode
+}};
+'''
+    return [boxes, scores], header
+
+
+def convert(data, *, keep_rgb=False, output_tensors=None):
+    model = read_model(data)
+    g = model.Subgraphs(0)
     outputs = list(g.OutputsAsNumpy() if output_tensors is None else output_tensors)
     if (not outputs or len(set(outputs)) != len(outputs)
             or any(not 0 <= i < g.TensorsLength() for i in outputs)):
@@ -97,15 +216,7 @@ def convert(data, *, keep_rgb=False, output_tensors=None):
     lowest = np.iinfo(code_type).min
 
     def tensor(i, dtype=image_type):
-        if not 0 <= i < g.TensorsLength():
-            raise ValueError('invalid tensor index')
-        t = g.Tensors(i)
-        if (t.Type() != dtype or t.IsVariable() or t.Sparsity() or not t.ShapeLength()
-                or min(shape(t)) <= 0 or t.Buffer() >= model.BuffersLength()
-                or model.Buffers(t.Buffer()).Offset() or model.Buffers(t.Buffer()).Size()
-                or (t.ShapeSignatureLength() and tuple(t.ShapeSignatureAsNumpy()) != shape(t))):
-            raise ValueError(f'expected a static dense tensor of the required type at {i}')
-        return t
+        return dense(model, i, dtype)
 
     def constant(t):
         buf = model.Buffers(t.Buffer())
@@ -313,10 +424,12 @@ def convert(data, *, keep_rgb=False, output_tensors=None):
                 bs, bz = affine(offset, 0 if signed else None)
                 if signed and (np.any(wparams[1]) or (weights == -128).any()):
                     raise ValueError('expected symmetric INT8 weights')
-                # Input, weight and product may each have been rounded to binary32.
-                units = affine(x)[0] * np.asarray(wparams[0], dtype=np.float64)
-                if (np.any(bz) or np.shape(bs) != units.shape
-                        or not np.allclose(bs, units, rtol=3 * 2**-24, atol=0)):
+                if np.any(bz) or np.shape(bs) != np.shape(wparams[0]):
+                    raise ValueError('expected symmetric bias quantization matching the filters')
+                # INT8 kernels add raw bias codes before scaling by xs * ws / ys.
+                # A shared bias can have scale metadata from a different layer.
+                # UINT8 checks the product, allowing for binary32 rounding.
+                if not signed and not np.isclose(bs, affine(x)[0] * wparams[0], rtol=3 * 2**-24, atol=0):
                     raise ValueError('expected int32 bias in accumulator units')
             outputs, planes, kh, kw = weights.shape
             if (kh != kw or kh not in (1, 3, 5, 7) or planes != channels // group
@@ -352,11 +465,22 @@ def main():
     parser.add_argument('source', type=Path)
     parser.add_argument('output', type=Path)
     parser.add_argument('--keep-rgb', action='store_true', help='keep NHWC input for fused RGB convolutions')
-    parser.add_argument('--output-tensors', type=int, nargs='+', metavar='INDEX',
-                        help='compile only the producers of these TFLite tensors, in output order')
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument('--cpu-detection', metavar='HEADER', type=Path,
+                       help='export UINT8 box and score rows and write a CPU fast NMS header')
+    group.add_argument('--output-tensors', type=int, nargs='+', metavar='INDEX',
+                       help='compile only the producers of these TFLite tensors, in output order')
     args = parser.parse_args()
     try:
-        model = convert(args.source.read_bytes(), keep_rgb=args.keep_rgb, output_tensors=args.output_tensors)
+        data = args.source.read_bytes()
+        outputs = args.output_tensors
+        if args.cpu_detection:
+            if len({p.resolve() for p in (args.cpu_detection, args.source, args.output)}) < 3:
+                parser.error('use separate paths for the source, graph and detector header')
+            outputs, header = detector(data)
+        model = convert(data, keep_rgb=args.keep_rgb, output_tensors=outputs)
+        if args.cpu_detection:
+            args.cpu_detection.write_text(header)
         args.output.write_bytes(model.SerializeToString())
     except (OSError, ValueError, IndexError, struct.error, onnx.checker.ValidationError,
             onnx.shape_inference.InferenceError) as error:

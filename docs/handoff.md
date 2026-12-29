@@ -16,8 +16,9 @@ graph. With [interleaved RGB](npu-conformance.md#interleaved-rgb) MobileNetV1
 took 1.370 ms versus 1.421 ms for the SDK, with identical scores. MobileNetV2
 took 1.371 ms versus 1.536 ms. Each matched its own emulator. Residual
 rounding differs between compilers. [Inception](npu-conformance.md#inception)
-matched all scores but took 3.868 ms versus 2.583 ms. The largest remaining
-transfers are between the early convolutions and pooling stages.
+matched all scores in 2.860 ms versus 2.582 ms. The [signed classifier](npu-conformance.md#signed-image-classifier)
+took 226 µs versus 163 µs. Both [MobileDet](npu-conformance.md#object-detection)
+outputs matched native emulation on a photo. The final CPU decoder has host evidence.
 [Sin and Exp](npu-conformance.md#finite-binary16-inputs) matched
 independent math on every finite half input. The host rebuilds the deployed
 [Mimus pack](status/mimus.md) byte for byte. Fresh calibration now ignores

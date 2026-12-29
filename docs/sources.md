@@ -91,6 +91,13 @@ and test vectors go to the board.
   `models/vww4/vww4_128_128_INT8.tflite`
   `5e76364e80c45776b735563679d45f611cab7ce7fef2ec4e2db088afe009ccae`.
   The host comparison used [TFLite Runtime 2.14.0](https://pypi.org/project/tflite-runtime/2.14.0/).
+* The same tree supplied two [detectors](npu-conformance.md#object-detection),
+  `models/ssdmobilenetv2/ssd_mobilenet_v2_coco_quant_postprocess.tflite`
+  (`42fb3d70ffb7bb37dd518f730f7be784b831c2078f30c497d0019cc2e987fa26`)
+  and `models/mobiledet/ssdlite_mobiledet_coco_qat_postprocess.tflite`
+  (`90bb33a634e041914cc1819aa5df99818e6c396c4d2db952c0fd7a9cffc4724f`).
+  The SDK environment supplied `skimage/data/chelsea.png`
+  (`596aa1e7cb875eb79f437e310381d26b338a81c2da23439704a73c4651e8c4bb`).
 
 ## Subsystem source provenance
 

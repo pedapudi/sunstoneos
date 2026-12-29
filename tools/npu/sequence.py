@@ -528,12 +528,12 @@ def _images(compiler, stages, start, encoded):
         if start + i in encoded:
             payloads.append(encoded.pop(start + i))
             continue
-        if cmd[1] != 'conv' or cmd[-1] in ('maxpool', 'maxpool3'):
+        if cmd[1] not in ('conv', 'conv-i8') or cmd[-1] in ('maxpool', 'maxpool3'):
             payloads.append(subprocess.check_output([compiler, *cmd], input=data))
             continue
         height = int(cmd[3])
-        kernel = int(cmd[12]) if len(cmd) > 12 else 3
-        stride = int(cmd[14]) if len(cmd) > 14 else 1
+        geometry = cmd[10 if cmd[1] == 'conv-i8' else 12:]
+        kernel, stride = (int(geometry[0]), int(geometry[2])) if geometry else (3, 1)
         model = try_encode(compiler, cmd, data)
         if kernel in (1, 3) and kernel >= stride and (not model or len(sections_of(model)[7]) > 192):
             # Remove only whole strides, retaining the real bottom pad.
@@ -593,10 +593,10 @@ def _ports(compiler, payloads, operands, banks=()):
 def _fuse(compiler, payloads, ports, tensors, x, y, banks, add, stages, rgb):
     """Keep a single image chain inside the device. No value may escape early."""
     previous = x
+    fmt = tensors[x]['format']
     for names in ports:
-        if (names[:-1] != [previous] or tensors[previous]['format'] != '2'
-                or tensors[names[-1]]['format'] != '2'):
-            raise ValueError('fusion requires a linear chain of UINT8 image stages')
+        if names[:-1] != [previous] or fmt not in ('2', '3') or tensors[names[-1]]['format'] != fmt:
+            raise ValueError('fusion requires a linear chain of images with the same byte type')
         previous = names[-1]
     if previous != y:
         raise ValueError('fusion requires the final stage to be the model output')
@@ -647,8 +647,10 @@ def _lower(compiler, stages, ports, uses, fuse, rgb):
     start = 0
     while start < len(stages):
         end = start + 1
-        if fuse and stages[start][0][1] == 'conv':
-            while (end < len(stages) and stages[end][0][1] in ('conv', 'classifier')
+        kind = stages[start][0][1]
+        if fuse and kind in ('conv', 'conv-i8'):
+            classifier = 'classifier' if kind == 'conv' else 'classifier-i8'
+            while (end < len(stages) and stages[end][0][1] in (kind, classifier)
                    and uses[ports[end-1][-1]] == 1 and ports[end][0] == ports[end-1][-1]):
                 end += 1
         if end == start + 1 and start in encoded:
@@ -673,13 +675,13 @@ def _lower(compiler, stages, ports, uses, fuse, rgb):
             continue
         if fuse and start >= region_end:
             region_end = start
-            while (region_end < len(stages)
-                   and stages[region_end][0][1] in ('conv', 'maxpool-u8', 'concat-u8')):
+            images = ('conv', 'conv-i8', 'maxpool-u8', 'concat-u8', 'concat-i8')
+            while region_end < len(stages) and stages[region_end][0][1] in images:
                 region_end += 1
             region = slice(start, region_end)
-            if (region_end > end and any(cmd[1] != 'conv' for cmd, _ in stages[region])
+            if (region_end > end and any(cmd[1] not in ('conv', 'conv-i8') for cmd, _ in stages[region])
                     and not any(start <= i < region_end for i in banks)
-                    and (region_end == len(stages) or stages[region_end][0][1] != 'classifier')):
+                    and (region_end == len(stages) or stages[region_end][0][1] not in ('classifier', 'classifier-i8'))):
                 x, y = ports[start][0], ports[region_end-1][-1]
                 result = branches(compiler, payloads[region], stages[region], ports[region],
                                   tensors, uses, x in rgb)

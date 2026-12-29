@@ -22,7 +22,7 @@ int npu_host_vision(struct npu_workspace *, const struct nbg_model *, const uint
 
 int npu_published_model(const struct nbg_model *);
 
-/* CPU evaluation of native and pinned legacy UINT8 image graphs. The caller checks
+/* CPU evaluation of native image graphs and pinned legacy UINT8 graphs. The caller checks
  * exact external tensor sizes and disjoint buffers before entry. */
 int npu_legacy(struct npu_workspace *work, const struct nbg_model *model,
                const uint8_t *input, uint8_t *output, const struct npu_cancel *cancel);

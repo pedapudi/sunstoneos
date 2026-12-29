@@ -676,9 +676,9 @@ static int evaluate(const struct nbg_model *m, enum npu_sin_mode mode)
     int ok = 0;
     struct nbg_operation first, last;
     int image = m->header.version == NBG_MODEL_DIRECTORY_VERSION &&
-                nbg_model_tensor(m, NBG_INPUT, 0, &x) && x.format == 2;
+                nbg_model_tensor(m, NBG_INPUT, 0, &x) && (x.format == 2 || x.format == 3);
     int sdk = 0;
-    if (image && nbg_model_operation(m, 1, &first) && first.kind == 2 &&
+    if (image && x.format == 2 && nbg_model_operation(m, 1, &first) && first.kind == 2 &&
         nbg_model_operation(m, m->header.operation_count-1, &last)) {
         struct nbg_span desc;
         if (last.kind == 6) sdk = NPU_SDK_SOFTMAX;

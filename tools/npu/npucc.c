@@ -2295,17 +2295,24 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
             projected_rows = 0;
             if (last) tensor(g.output, width, h, c, 2, 2, layout.output_scale, oz, "uid_1_out_0");
         } else if (s.bytes) {
-            if (ci >= kernels) return 0;
+            /* All three type fields must agree across the image graph.
+             * INT8 stores the input zero as a raw byte and biases only
+             * the output zero by 128. */
+            u32 sign = (p[1] & 63) == 0x2a;
+            if (ci >= kernels || (i && g.input[7] != 2 + sign) ||
+                (sign && (layout.rgb || residual))) return 0;
             u32 channels = p[4] & 16383, groups = p[22] & (1u << 17) ? channels : 1;
             struct npu_conv c = {.width=p[1] >> 6 & 8191,.height=p[1] >> 19,
                 .inputs=groups > 1 ? channels : p[0] >> 6 & 16383,.outputs=channels,
-                .input_zero=p[15] >> 2,.output_zero=p[22] >> 8,.input_scale=1,.output_scale=1,
-                .groups=groups};
+                .input_zero=p[15] >> 2,.output_zero=(p[22] >> 8) ^ (sign * 128),
+                .input_scale=1,.output_scale=1,.groups=groups};
             npu_conv_geometry(&c, p);
             u32 sram;
             uint8_t *banks = (uint8_t *)g.coeff, *dst = banks + off;
-            if (!npu_conv_unpack(p, s.coeff, s.bytes, &c, w->single.weights,
-                                 sizeof w->single.weights, w->single.bias, NULL)) return 0;
+            struct npu_conv_bank *b = w->conv;
+            if (!npu_conv_unpack(p, s.coeff, s.bytes, &c, sign ? b->weights : w->single.weights,
+                                 sign ? sizeof b->weights : sizeof w->single.weights,
+                                 sign ? b->bias : w->single.bias, sign ? b->scales : NULL)) return 0;
             if (s.ring_bytes && (c.kernel != 1 || c.stride != 1 || c.max_pool || groups != 1))
                 return 0;
             if (!s.encoded && (npu_conv_lower(&c, d, dst, g.capacity - off, &sram) != s.bytes ||
@@ -2393,12 +2400,13 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
             /* A pitched port retains its full shape. Input strips may
              * overlap at halos. Output strips must partition every plane. */
             if (input) {
+                u32 zero = sign ? (int8_t)c.input_zero : c.input_zero;
                 if (input_pitch % c.width || s.src % c.width || s.src > input_pitch - area ||
                     (!i && s.src) || (i && !store)) return 0;
-                if (!i) tensor(g.input, c.width, input_pitch / c.width, c.inputs, 2, 2,
-                               layout.input_scale, c.input_zero, "input/output[0]");
+                if (!i) tensor(g.input, c.width, input_pitch / c.width, c.inputs, 2 + sign, 2,
+                               layout.input_scale, zero, "input/output[0]");
                 else if (g.input[1] != c.width || g.input[2] != input_pitch / c.width ||
-                         g.input[3] != c.inputs || g.input[11] != c.input_zero) return 0;
+                         g.input[3] != c.inputs || g.input[11] != zero) return 0;
                 if (layout.rgb) {
                     /* Plan bands in pixels. A single RGB group has a byte
                      * offset and pitch, but the row stride counts pixels. */
@@ -2413,15 +2421,16 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
             d[26] = (d[26] & 0xffff0000) | (input_pitch >> 16);
             if (!load && (input_pitch | s.src) % 64) d[19] &= ~(1u << 26);
             if (output) {
+                u32 zero = sign ? (int8_t)c.output_zero : c.output_zero;
                 int flat = layout.output_rank == 2;
                 if (s.dst != produced || pitch % width || produced > pitch - plane ||
                     (pitch != plane && !load) || last != (produced + plane == pitch) ||
                     (flat ? (pitch != 1) : layout.output_rank != 4)) return 0;
                 if (!produced) tensor(g.output, flat ? c.outputs : width, pitch / width,
-                                      flat ? 0 : c.outputs, 2, 2, layout.output_scale,
-                                      c.output_zero, "uid_1_out_0");
+                                      flat ? 0 : c.outputs, 2 + sign, 2, layout.output_scale,
+                                      zero, "uid_1_out_0");
                 else if (g.output[1] != width || g.output[2] != pitch / width ||
-                         g.output[3] != c.outputs || g.output[11] != c.output_zero) return 0;
+                         g.output[3] != c.outputs || g.output[11] != zero) return 0;
                 produced += plane;
             }
         } else if (pool) {
@@ -2433,7 +2442,7 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
                 window.edges.top = top;
                 window.edges.bottom = bottom;
             }
-            if (input || output ||
+            if (input || output || g.input[7] != 2 ||
                 !npu_window_lower(window, NULL, d, NULL, &sram, &bytes, &width, &height)) return 0;
             if (sram > *g.sram) *g.sram = sram;
             u32 area = window.width * window.height, plane = width * height;

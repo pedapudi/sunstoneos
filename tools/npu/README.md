@@ -40,9 +40,9 @@ product is private. The second product reads the Q10 output directly.
 The [sequence compiler](sequence.py) accepts branches and several named
 outputs. It assigns formats in source order, then schedules private producers
 beside their readers so independent branches do not interrupt fusion.
-Each stage needs one result. A repeated external input gets separate bindings.
-The loader requires disjoint inputs within a stage, so the same internal
-output cannot feed both of its operands.
+Each stage needs one result. The loader requires disjoint inputs within a
+stage. Repeated application inputs get separate bindings. For a repeated
+internal operand the compiler emits a device copy and shares it across users.
 
 Use `before>after` to convert a named tensor once on the device for every
 consumer, including graph outputs. Quote the argument to protect `>` from
@@ -100,22 +100,56 @@ Feed NHWC bytes when the input dimensions in `plan.json` start with
 `3,width,height` (fastest first). Omit `--keep-rgb` for planar NCHW input.
 See [device measurements](../../docs/npu-conformance.md#interleaved-rgb).
 
+By default the translator requires all model outputs. To compile a subgraph,
+pass `--output-tensors` followed by the TFLite tensor indices in the desired
+order, after the two paths. The resulting ports are `y`, `y1`, and so on.
+Only operators needed to produce those tensors are translated.
+
+For a detector ending in `TFLite_Detection_PostProcess`, use
+`--cpu-detection boxes.h` in place of `--output-tensors`. The NPU graph
+ends at the UINT8 box and score rows (`y` and `y1`). The application CPU
+decodes boxes and runs fast non-maximum suppression with one class per
+box. The importer supports inline UINT8 anchors or float anchors with
+both input rows produced by Dequantize.
+
+Add `tools/npu` to the include path and include the generated `boxes.h`.
+After completion, keep both outputs readable until the call returns.
+Give each concurrent call separate scratch and output arrays.
+
+```c
+static unsigned work[NPU_DETECTION_WORK];
+struct npu_detection hits[NPU_MAX_DETECTIONS];
+unsigned count = npu_detect(&npu_detection_model, y, y1, work, hits);
+```
+
+The first `count` records contain unclipped corners, scores and zero-based
+foreground categories in descending score order.
+
 For INT8, use planar input. Ordinary and depthwise convolutions take
 symmetric weights with one scale or a scale per output channel. The
 compiler also supports channel padding, equal-shaped signed Add, global
-averages and a final row of logits. Each signed stage runs as a linked
-job. Only fold ReLU or ReLU6 when saturation at the output code limits
+averages and a final row of logits. With `--fuse`, adjacent convolutions
+can share device memory while preserving the rounding between layers.
+Only fold ReLU or ReLU6 when saturation at the output code limits
 already implements that clamp.
 
 For UINT8 the translator accepts ordinary or depthwise convolution, global average
 pooling, 2×2 and 3×3 MaxPool, channel concatenation, equal-shaped Add,
-reshaping 1×1 logits to a row and final Softmax. MaxPool and Concat preserve
-codes and require matching scales and zero points. When all inputs to a
+reshaping 1×1 logits to a row and final Softmax. MaxPool preserves codes.
+The translator rescales differing Concat inputs before the join. A private
+conversion can write directly into a contiguous slice of the result.
+When all inputs to a
 channel join are private filter outputs, `--fuse` can place their planes
 directly in the result. Asking for an intermediate keeps it accessible
 through a linked job. See [Inception](../../docs/npu-conformance.md#inception).
-The ONNX path consumes QLinearConv, plus DequantizeLinear → Add or Softmax
-→ QuantizeLinear. For probabilities use zero point 0 and scale 1/256.
+ONNX accepts QLinearConv and Conv between DequantizeLinear and QuantizeLinear
+with explicit byte zero points, constant filters and optional INT32 bias
+in accumulator units. Both forms use integer convolution. A float32
+interpreter can round differently, especially when the bias nearly cancels
+the sum. The TFLite INT8 path uses the original weight scales and raw bias
+codes. ONNX dequantization instead requires the bias scale to equal the
+input scale times the weight scale. Sigmoid outputs use scale 1/256 and
+zero point 0 for UINT8 or −128 for INT8.
 The A733 rounds at different points from TFLite. See the
 [MobileNet comparison](../../docs/npu-conformance.md#mobilenet).
 
@@ -189,13 +223,18 @@ are dictionaries of raw tensor bytes by name.
 | `maxpool-u8 W H C K S SAME SCALE ZERO` | UINT8, NCHW batch one | Maxima for valid windows (0) or SAME_UPPER (1), preserving codes |
 | `avgpool W H C KW KH S I O` | Signed QI, NCHW batch one | Signed QO means in KW × KH windows |
 | `concat-axis AXIS RANK DIMS... [DIMS...]` | One to eight binary16 tensors of equal rank | Join along the selected axis |
-| `concat-u8 SCALE ZERO AXIS RANK DIMS... [DIMS...]` | UINT8 tensors with a common scale and zero point | Join along the selected axis, preserving codes |
+| `concat-u8 SCALE ZERO AXIS RANK DIMS... [DIMS...]` | Byte tensors with a common scale and zero point | Join along the selected axis, preserving codes |
+| `join-u8 YS YZ AXIS RANK XS XZ DIMS... [XS XZ DIMS...]` | One affine per source | Convert and join contiguous ranges |
+| `sigmoid-u8 SCALE ZERO DIMS...` | Byte codes | Probabilities in steps of 1/256 |
+| `transpose-u8 SCALE ZERO COLS RANK DIMS... OUT_DIMS...` | Byte matrix with COLS columns | Transpose, then expose the requested shape |
 | `concat W H LEFT RIGHT` | Two binary16 NCHW images, batch one, LEFT and RIGHT channels | One image with LEFT + RIGHT channels |
 | `relative-shift H T` | FP32 [H,T,2T−1] | FP32 [H,T,T] |
 | `reciprocal DIMS... F` or `reciprocal DIMS... f16` | Signed Q0–Q15 or binary16 | Saturated Q15 or binary16 |
 | `linear R K N XS YS` | Signed INT16, scale XS | Signed INT16, scale YS |
 | `conv W H IN OUT XS XZ WS WZ YS YZ [K PAD STRIDE [GROUPS [maxpool]]]` | One NCHW image of affine UINT8 codes | UINT8, OUT channels |
 
+The byte Concat, Join, Sigmoid and Transpose commands also take `-i8`
+instead of `-u8` for signed codes.
 The CLI reads exact little-endian tensor bytes. Q12 means a signed 16-bit
 integer multiplied by 2⁻¹². Concatenate dense row-major operands in input
 order. Use one to six positive extents for `DIMS...`, outermost

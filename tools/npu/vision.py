@@ -208,7 +208,8 @@ def allocate(live, size):
 def branches(compiler, payloads, stages, ports, tensors, uses, rgb):
     """Place private writers in their joint output. Keep other DAGs as linked jobs."""
     first, last = ports[0][0], ports[-1][-1]
-    if (stages[0][0][1] != 'conv' or stages[-1][0][1] != 'conv' or uses[first] != 1
+    conv = stages[0][0][1]
+    if (conv not in ('conv', 'conv-i8') or stages[-1][0][1] != conv or uses[first] != 1
             or len(stages) < 3):
         return None
     # Every edge has already passed the linked-job shape and affine checks.
@@ -220,9 +221,9 @@ def branches(compiler, payloads, stages, ports, tensors, uses, rgb):
                 or tensors[y]['rank'] != '4'):
             return None
         written.add(y)
-        if cmd[1] in ('conv', 'maxpool-u8'):
+        if cmd[1] in (conv, 'maxpool-u8'):
             filters[y] = sections_of(payload)
-        if cmd[1] == 'concat-u8':
+        elif cmd[1] in ('concat-u8', 'concat-i8'):
             if cmd[4:6] != ['1', '4']:
                 return None
             offset = 0
@@ -231,6 +232,8 @@ def branches(compiler, payloads, stages, ports, tensors, uses, rgb):
                     return None
                 slices[x] = y, offset
                 offset += int(tensors[x]['bytes'])
+        else:
+            return None
 
     program = Vision()
     live, address = {}, {first: 0, last: 0}

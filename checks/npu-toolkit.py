@@ -1093,6 +1093,16 @@ else:
             path = d / f'qdq{group}'
             compile_sequence(qdq, None, work / 'npucc', path, fuse=True)
             assert emulate(path, work / 'npucc', dict(x=x[:group].tobytes()))['y'] == expected.T.tobytes()
+        # A signed chain keeps the intermediate zero point and rounding step.
+        conv.output[0] = 'middle'
+        second = node('QLinearConv', ['middle', 'ys', 'yz', 'w', 'ws', 'wz', 'xs', 'xz', 'b'], ['y'], group=2)
+        chain = helper.make_model(helper.make_graph([conv, second], 'chain', [image], [result], tensors[:-1]))
+        path = d / 'signed-chain'
+        compile_sequence(chain, None, work / 'npucc', path, fuse=True)
+        assert struct.unpack_from('<Q', (path / 'models.region').read_bytes(), 8)[0] == 1
+        sums = (expected.astype(int) + 7) * w.ravel() + b
+        y = (np.rint(sums * ws) - 3).clip(-128, 127).astype('i1')
+        assert emulate(path, work / 'npucc', dict(x=x.tobytes()))['y'] == y.T.tobytes()
         model.graph.initializer[4].raw_data = bytes([0, 1])
         with np.testing.assert_raises(ValueError):
             compile_args(model, None)

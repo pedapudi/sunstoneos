@@ -1,4 +1,4 @@
-/* Resolve UINT8 image addresses only within emulator scratch. Verify
+/* Resolve image addresses only within emulator scratch. Verify
  * command and cache controls by canonical reconstruction for native
  * programs and by digest for the published legacy models. The SDK
  * classifier path adds semantic checks after host assembly. */
@@ -22,7 +22,7 @@ struct image {
 struct memory {
     uint8_t *region[9];
     unsigned size[9];
-    int sdk;
+    int sdk, i8;
 };
 
 /* Channel groups are adjacent in each pixel. Plane pitch is the
@@ -93,7 +93,7 @@ static int ready(const struct image *a, unsigned cell, int write)
  * with descending channel order across the active cores of each group. */
 static const uint8_t *filters(uint8_t *weights, unsigned capacity, struct nbg_span coeff,
                               unsigned outputs, unsigned taps, unsigned block,
-                              unsigned zero, int depthwise)
+                              unsigned zero, int depthwise, unsigned params)
 {
     unsigned padded = (taps + GROUP - 1) / GROUP * GROUP;
     const uint8_t *h = coeff.data;
@@ -133,7 +133,7 @@ static const uint8_t *filters(uint8_t *weights, unsigned capacity, struct nbg_sp
             }
         }
     }
-    if (coeff.bytes - offset != (outputs*4 + 63)/64*64) return NULL;
+    if (coeff.bytes - offset != (outputs*params + 63)/64*64) return NULL;
     return h + offset;
 }
 
@@ -239,7 +239,9 @@ static int operation(struct npu_workspace *work, const struct nbg_model *model, 
         .channels=outputs, .row=d[17] & 65535, .plane=d[8] >> 16, .ring=(d[18] & NO_RING)*64};
     struct npu_pool2d window;
     int max = op->kind == 2 && !coeff.data && npu_decode_maxpool_u8(d, &window);
-    if ((d[1] & 63) || (d[3] & 63) != (max ? 0 : 8) || (d[19] & NO_RING) != (y.ring ? 0 : NO_RING) ||
+    int i8 = mem->i8 && !transpose;
+    if ((d[1] & 63) != (i8 ? 0x2a : 0) || (d[3] & 63) != (max ? 0 : 8) ||
+        (d[19] & NO_RING) != (y.ring ? 0 : NO_RING) ||
         (d[21] & NO_RING) != (x.ring ? 0 : NO_RING)) return 0;
     /* Keep the actual convolution span before converting to stored dimensions. */
     unsigned width = y.width / step, height = y.height / step;
@@ -264,7 +266,7 @@ static int operation(struct npu_workspace *work, const struct nbg_model *model, 
         y.plane |= (d[12] >> 12) << 16;
     } else {
         if (!coeff.data || (!pool && (d[0] & 0xf8000003) != 0xe0000002) || (d[4] & 0xc000) != 0x4000 ||
-            (d[18] & (1u << 26)) || (d[15] & 0x003ffc03) || (d[2] & 0x02ffffc0) ||
+            !!(d[18] & (1u << 26)) != i8 || (d[15] & 0x003ffc03) || (d[2] & 0x02ffffc0) ||
             (!fused && (d[29] != 0x7f800000 || d[30] != 0xff800000)) ||
             y.width % step || y.height % step) return 0;
         x.plane |= d[26] << 16;
@@ -347,18 +349,23 @@ static int operation(struct npu_workspace *work, const struct nbg_model *model, 
     unsigned iz = d[15] >> 2 & 255, oz = d[22] >> 8 & 255;
     unsigned scale = npu_coeff_multiplier(d);
     if (!kw || kw != kh || (depthwise && inputs != 1) ||
-        (legacy && (px > 1 || py > 1)) || scale < 0x00800000 || scale >= 0x40000000 ||
+        (legacy && (px > 1 || py > 1)) ||
         !extent(x.width, width, kw, step, px, legacy, pool) || !extent(x.height, height, kh, step, py, legacy, pool)) return 0;
-    /* Keep quantized weights as bytes until the multiply. filters()
-     * fits the current byte stream into the unused tail. */
+    /* Convert signed codes to offset binary for the same multiply and
+     * clamp. Word 22 already holds the offset output zero. INT8 stores
+     * a multiplier beside each corrected bias. */
+    int mask = i8 ? 128 : 0, wz = i8 ? 128 : (int)(d[22] & 255);
+    unsigned params = i8 ? 8 : 4;
     uint8_t *weights = (uint8_t *)work->decoded.subsample.weights;
     const uint8_t *bias = filters(weights, sizeof work->decoded.subsample.weights, coeff, outputs, taps,
-                                  d[0] >> 20 & 127, d[22] & 255, depthwise);
+                                  d[0] >> 20 & 127, wz, depthwise, params);
     if (!bias) return 0;
     for (unsigned o = 0; o < outputs; ++o) {
         if (npu_cancelled(cancel)) return 0;
         int32_t b;
-        memcpy(&b, bias + 4*o, 4);
+        memcpy(&b, bias + params*o, 4);
+        if (i8) memcpy(&scale, bias + params*o + 4, 4);
+        if (scale < 0x00800000 || scale >= 0x40000000) return 0;
         /* Accumulate a short row at a time. Reuse each weight across
          * adjacent pixels and keep the input stride inside the plane. */
         enum { TILE = 32 }; /* 256 bytes of stack */
@@ -374,16 +381,16 @@ static int operation(struct npu_workspace *work, const struct nbg_model *model, 
                         unsigned row = v*step + r - py;
                         for (unsigned s = 0; s < kw; ++s) {
                             unsigned col = u*step + s - px;
-                            int weight = *w++ - (int)(d[22] & 255);
+                            int weight = *w++ - wz;
                             if (row < x.height && col < x.width && col + (n-1)*step < x.width) {
                                 unsigned pos = plane + (row*x.row + col)*x.lanes;
                                 for (unsigned i = 0; i < n; ++i)
-                                    sum[i] += (x.data[address(&x, pos + i*step*x.lanes)] - 128) * weight;
+                                    sum[i] += ((x.data[address(&x, pos + i*step*x.lanes)] ^ mask) - 128) * weight;
                             } else {
                                 for (unsigned i = 0; i < n; ++i, col += step) {
                                     int pixel = row < x.height && col < x.width ?
                                         x.data[address(&x, plane + (row*x.row + col)*x.lanes)] : iz;
-                                    sum[i] += (pixel - 128) * weight;
+                                    sum[i] += ((pixel ^ mask) - 128) * weight;
                                 }
                             }
                         }
@@ -406,7 +413,7 @@ static int operation(struct npu_workspace *work, const struct nbg_model *model, 
                     if ((d[2] & (1u << 24)) && value < oz) value = oz;
                     uint8_t code = value < 0 ? 0 : value > 255 ? 255 : value;
                     if (!pool) {
-                        y.data[address(&y, channel(&y,o) + (v*y.row + u+i)*y.lanes)] = code;
+                        y.data[address(&y, channel(&y,o) + (v*y.row + u+i)*y.lanes)] = code ^ mask;
                         continue;
                     }
                     struct npu_windows a = npu_windows(u+i, width, pool);
@@ -498,7 +505,7 @@ size_t npu_legacy_parameters(struct npu_workspace *work, const struct nbg_model 
             if ((d[2] & (1u << 24)) && yz) return 0; /* UINT8 clamp supplies ReLU at zero. */
             uint8_t *weights = (uint8_t *)work->decoded.subsample.weights;
             const uint8_t *bias = filters(weights, sizeof work->decoded.subsample.weights, coeff, outputs, taps,
-                                          (d[0] >> 20) & 127, wz, depthwise);
+                                          (d[0] >> 20) & 127, wz, depthwise, 4);
             if (npu_extended_model(model)) {
                 uint32_t image[] = {d[1] >> 6 & 8191, d[1] >> 19, npu_conv_max_pool(d)};
                 if (sizeof image > sizeof work->decoded.canonical - used) return 0;
@@ -702,9 +709,10 @@ static int images(struct npu_workspace *work, const struct nbg_model *model,
     if (h->target != 0x1000003b || h->nn_bytes != 192 ||
         h->input_count != 1 || h->output_count != 1 || h->operation_count < 2 ||
         !nbg_model_tensor(model, NBG_INPUT, 0, &x) || !nbg_model_tensor(model, NBG_OUTPUT, 0, &y) ||
-        !x.logical_bytes || !y.logical_bytes || x.format != 2 || x.quantization != 2 ||
+        !x.logical_bytes || !y.logical_bytes || x.quantization != 2 ||
+        (x.format != 2 && (x.format != 3 || sdk || h->version != NBG_MODEL_DIRECTORY_VERSION)) ||
         (extended ? (y.format != 1 || y.quantization || h->operation_count <= SOFTMAX_STEPS) :
-                    (y.format != 2 || y.quantization != 2)) ||
+                    (y.format != x.format || y.quantization != 2)) ||
         !nbg_model_section(model, NBG_NN, &desc) || desc.bytes / 192 != h->operation_count - 1)
         return 0;
     if (sdk) {
@@ -723,7 +731,7 @@ static int images(struct npu_workspace *work, const struct nbg_model *model,
     /* Relocation sources 1/2 are the ports, 3 is the external pool and 8
      * is VIP SRAM. Reconstruction has finished, so its buffer is free now. */
     uint8_t *base = (uint8_t *)graph.words;
-    struct memory mem = {.sdk=sdk,.size={[1]=x.logical_bytes,[2]=y.logical_bytes,
+    struct memory mem = {.sdk=sdk,.i8=x.format == 3,.size={[1]=x.logical_bytes,[2]=y.logical_bytes,
                                 [3]=h->pool_bytes,[8]=h->vip_sram_bytes}};
     size_t bytes = 0;
     for (unsigned i = 0; i < 9; ++i) {
