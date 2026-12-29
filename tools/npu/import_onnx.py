@@ -143,9 +143,20 @@ def reindex(graph, shapes, attrs):
     if batch != 1:
         raise ValueError('expected one NCHW image')
     if node.op_type == 'Pad':
+        axes = list(range(4))
+        if len(node.input) >= 4 and node.input[3]:
+            dims = tuple(params[node.input[3]].dims)
+            if len(dims) != 1:
+                raise ValueError('expected a vector of Pad axes')
+            axes = constant(3, dims, TensorProto.INT32, TensorProto.INT64).tolist()
+            if any(i < -4 or i >= 4 for i in axes):
+                raise ValueError('invalid Pad axis')
+            axes = [i % 4 for i in axes]
+        pads = constant(1, (2 * len(axes),), TensorProto.INT64).tolist()
         if (attrs.get('mode', b'constant') != b'constant'
-                or constant(1, (8,), TensorProto.INT64).tolist() != [0, 0, 1, 1] * 2
-                or (len(node.input) == 3 and node.input[2] and constant(2, (), TensorProto.FLOAT) != 0)
+                or len(set(axes)) != len(axes) or not {2, 3}.issubset(axes)
+                or pads != [int(i >= 2) for i in axes] * 2
+                or (len(node.input) >= 3 and node.input[2] and constant(2, (), TensorProto.FLOAT) != 0)
                 or output != (1, channels, height + 2, width + 2)):
             raise ValueError('expected a one-pixel zero border on all four sides')
     else:

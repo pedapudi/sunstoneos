@@ -15,7 +15,7 @@ CHECK_INPUTS = ('tools/npu', 'tools/npu-fixtures.json', 'tools/npu-models.json',
                 'drivers/npu/nbg_model.c', 'drivers/npu/nbg_checksum.c', 'include/nbg_crc.h', 'drivers/npu/nbg_relocation.c',
                 'drivers/storage/storage_digest.c', 'include/a733_storage_digest.h',
                 'drivers/npu/nbg_assembly.c', 'drivers/npu/nbg_command.h', 'include/nbg_model.h',
-                'include/nbg_assembly.h', 'include/nbg_checksum.h', 'include/nbg_relocation.h',
+                'include/nbg_assembly.h', 'include/nbg_matmul.h', 'include/nbg_checksum.h', 'include/nbg_relocation.h',
                 'apps/npu-graphs/compile.c', 'apps/npu-graphs/models-compile.json')
 GATE_RUNS = [['--output', '{output}', '--graphs', '{fixture:npu-graphs}']]
 parser = argparse.ArgumentParser(description=__doc__)
@@ -33,6 +33,15 @@ def run(*command, data=b'', reject=False):
     if reject:
         assert not r.stdout, command
     return r.stdout
+
+
+def norm_params(cols, skip=0):
+    # Same drawing order as npu-graph-variants.py. The compiler takes beta first.
+    rng = np.random.default_rng(7)
+    rng.standard_normal(skip)
+    gamma = 1 + 0.1 * rng.standard_normal(cols)
+    beta = 0.1 * rng.standard_normal(cols)
+    return np.concatenate((beta, gamma)).astype('<f4').tobytes()
 
 
 fixtures = json.loads((ROOT / 'tools/npu-fixtures.json').read_text())
@@ -60,12 +69,7 @@ for case in fixtures['graphs']:
         if op in ('relu', 'glu'):
             command.append(13 if name in ('relu', 'glu') else 12)
         if kind == 'ln':
-            # Replay tools/npu-graph-variants.py. The compiler takes beta before gamma.
-            rng = np.random.default_rng(7)
-            rng.standard_normal(case.get('skip', 0))
-            gamma = 1 + 0.1 * rng.standard_normal(case['width'])
-            beta = 0.1 * rng.standard_normal(case['width'])
-            params = np.concatenate((beta, gamma)).astype('<f4').tobytes()
+            params = norm_params(case['width'], case.get('skip', 0))
     nb = run('compile', *command, data=params)
     assert nb == (folder / 'export_nbg_unify/network_binary.nb').read_bytes(), name
     graph.write_bytes(nb)
@@ -89,6 +93,20 @@ for op, digest in (
     graph.write_bytes(run('compile', op, 62, 1024))
     assert hashlib.sha256(run('emulate', graph, data=finite)).hexdigest() == digest, op
 
+# Unequal, unaligned batch slices require independent input and output offsets.
+nb = run('compile', 'matmul', 2, 5, 7, 11, 13, 13, 12)
+assert hashlib.sha256(nb).hexdigest() == '9f3ce3caeb9bb0c52c560f672b3d0a4ad2f63ba253425d9ccddd59b682292bd5'
+graph.write_bytes(nb)
+a = (np.arange(70, dtype='<i2') - 30).reshape(2, 5, 7) * 71
+b = (np.arange(154, dtype='<i2') - 80).reshape(2, 7, 11) * 39
+y = np.rint((a.astype('i8') @ b) / 2**14).astype('<i2')
+assert run('emulate', graph, data=a.tobytes() + b.tobytes()) == y.tobytes()
+run('compile', 'matmul', 8, 16384, 11, 13, 13, 12, reject=True)
+
+# Both the reduction and the parameter loads end in a partial tile.
+nb = run('compile', 'layernorm', 65, 129, 12, 12, data=norm_params(129))
+assert hashlib.sha256(nb).hexdigest() == 'c563505803b7ed80e0a89be7a5627261c952e8779703ee617801f7caf0234397'
+
 # Pinned Pad with multiple tiles and unequal kernel counts across the eight cores.
 nb = run('compile', 'pad', 24, 24, 11, 11)
 assert hashlib.sha256(nb).hexdigest() == 'e3f3b67981c64c0f2ae5703475d2edad731c1692d1f1fcde7d3bff16c4a5f776'
@@ -96,7 +114,10 @@ graph.write_bytes(nb)
 image = np.arange(11*24*24, dtype='<i2').reshape(11, 24, 24) - 3000
 assert run('emulate', graph, data=image.tobytes()) == np.pad(image, ((0,0),(1,1),(1,1))).tobytes()
 run('compile', 'pad', 8190, 1, 1, reject=True)
-run('compile', 'pad', 1, 1, 265, reject=True)
+# Multi-line core streams with the image too large for the remaining SRAM.
+nb = run('compile', 'pad', 28, 28, 1024, 11)
+assert hashlib.sha256(nb).hexdigest() == 'fe868628ad3f4080dcd1a2c6b21be958c9ddaafd6d74a79aec533a06996fbc9a'
+run('compile', 'pad', 1, 1, 8 * 255 + 1, reject=True)
 
 # Pinned compiler, ONNX Concat(axis=1) on [1,2,8,16] and [1,3,8,16].
 # A copy must preserve every payload bit, including non-numeric half codes.

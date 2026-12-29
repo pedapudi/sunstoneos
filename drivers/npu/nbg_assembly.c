@@ -1,4 +1,5 @@
 #include "nbg_assembly.h"
+#include "nbg_matmul.h"
 #include "nbg_relocation.h"
 #include "nbg_checksum.h"
 #include "a733_npu_controller.h"
@@ -548,6 +549,40 @@ static int shader_operation(const struct nbg_model *m, uint32_t number, uint32_t
     return 1;
 }
 
+/* Unlike pointwise pairs, a dynamic 1x1 kernel and its image need not
+ * have equal sizes. Rebuild the descriptor from the declared [R,K],
+ * [K,C], [R,C] tensors and bind each patch to exactly its batch slice. */
+static int matrix_product(const struct nbg_model *m, const unsigned char *descriptor, uint32_t index,
+                          const struct nbg_tensor *left, const struct nbg_tensor *right,
+                          struct nbg_relocation *a, struct nbg_relocation *b, struct nbg_relocation *y)
+{
+    struct nbg_tensor output;
+    if (m->header.input_count != 2 || m->header.output_count != 1 ||
+        !nbg_model_tensor(m, NBG_OUTPUT, 0, &output) ||
+        !dynamic_fixed_point(left) || !dynamic_fixed_point(right) || !dynamic_fixed_point(&output) ||
+        left->dimensions < 2 || left->dimensions != right->dimensions || left->dimensions != output.dimensions ||
+        left->sizes[0] != right->sizes[1] || left->sizes[1] != output.sizes[1] ||
+        right->sizes[0] != output.sizes[0]) return 0;
+    for (unsigned i = 2; i < left->dimensions; ++i)
+        if (left->sizes[i] != right->sizes[i] || left->sizes[i] != output.sizes[i]) return 0;
+    int64_t shift = (int64_t)left->fixed_position + right->fixed_position - output.fixed_position;
+    if (shift < 0 || shift > 30) return 0;
+    uint32_t r = left->sizes[1], k = left->sizes[0], c = right->sizes[0], expected[48];
+    uint32_t bytes = nbg_matmul_descriptor(expected, r, k, c, (unsigned)shift);
+    if (!bytes || m->header.vip_sram_bytes < bytes || memcmp(descriptor, expected, sizeof expected)) return 0;
+    /* Tensor decoding already checks the complete products for overflow. */
+    a->referenced_bytes = 2 * r * k;
+    b->referenced_bytes = 2 * k * c;
+    y->referenced_bytes = 2 * r * c;
+    uint32_t batch = m->header.operation_count - 1;
+    return batch * a->referenced_bytes == left->logical_bytes &&
+           batch * b->referenced_bytes == right->logical_bytes &&
+           batch * y->referenced_bytes == output.logical_bytes &&
+           index * a->referenced_bytes == a->source_offset &&
+           index * b->referenced_bytes == b->source_offset &&
+           index * y->referenced_bytes == y->source_offset;
+}
+
 static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
                      const struct nbg_assembly_buffer *buffers,
                      const struct nbg_assembly_layout *plan, struct operation_image *image,
@@ -748,8 +783,8 @@ static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
         end->encoding = NBG_ADDRESS_END_SHIFT6;
     }
     /* An input taken from a graph input names no more bytes than the tensor holds (word 16 for the first
-     * input, word 32 for the second: the byte count in the upper half). Two graph inputs of one operation
-     * agree in type and size; their fixed-point positions may differ. */
+     * input, word 32 for the second: the byte count in the upper half). Pointwise inputs agree in type
+     * and size. Matrix products use independent plane strides. */
     for (unsigned which = 0; which < 2; ++which) {
         const unsigned field = which ? INPUT2 : INPUT, word_index = which ? 32 : 16;
         if (slot[field] == UINT32_MAX || source[slot[field]] != 1) continue;
@@ -760,10 +795,17 @@ static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
     if (slot[INPUT] != UINT32_MAX && slot[INPUT2] != UINT32_MAX && source[slot[INPUT]] == 1 &&
         source[slot[INPUT2]] == 1) {
         struct nbg_tensor a, b;
+        int matrix = op.kind == 2 && (word(image->nn) & 0xe000003fu) == 0xa0000006u;
         if (!nbg_model_tensor(m, NBG_INPUT, (uint32_t)tensor_index[slot[INPUT]], &a) ||
             !nbg_model_tensor(m, NBG_INPUT, (uint32_t)tensor_index[slot[INPUT2]], &b) ||
             a.format != b.format || a.quantization != b.quantization ||
-            a.logical_bytes != b.logical_bytes) return 0;
+            (matrix && nn_count != 3)) return 0;
+        if (matrix) {
+            if (slot[OUTPUT] == UINT32_MAX || source[slot[OUTPUT]] != 2 ||
+                tensor_index[slot[INPUT2]] != 0 || tensor_index[slot[INPUT]] != 1 ||
+                !matrix_product(m, image->nn, number - 1, &b, &a, &nn[slot[INPUT2]],
+                                &nn[slot[INPUT]], &nn[slot[OUTPUT]])) return 0;
+        } else if (a.logical_bytes != b.logical_bytes) return 0;
     }
     if ((slot[WEIGHTS] == UINT32_MAX && word(image->nn + 20) >= NBG_ASSEMBLY_LOW_RESERVED) ||
         (slot[INPUT2] == UINT32_MAX && word(image->nn + 136) >= NBG_ASSEMBLY_LOW_RESERVED)) return 0;

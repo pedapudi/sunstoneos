@@ -13,7 +13,7 @@
 #include "attn_rescale.h"
 #include "attn_finish.h"
 #include "activation.h"
-#include "matmul.h"
+#include "nbg_matmul.h"
 #include "layernorm.h"
 #include "softmax.h"
 #include "glu.h"
@@ -551,9 +551,10 @@ size_t npu_matmul(struct npu_buffer out, unsigned axes, const uint32_t *sizes,
     }
     struct graph g = {0};
     struct layout layout = {2,1,1,1,batch,1 + 4 * batch,48 + 24 * batch,0,0,0,0,0};
-    if (!begin(&g, out, "f_NCHW", layout) ||
-        !npu_matmul_lower(g.descriptor, rows, inner, cols, left + right - result) ||
-        batch > UINT32_MAX / (2 * rows * inner) || batch > UINT32_MAX / (2 * rows * cols)) return 0;
+    if (!begin(&g, out, "f_NCHW", layout)) return 0;
+    *g.sram = nbg_matmul_descriptor(g.descriptor, rows, inner, cols, left + right - result);
+    if (!*g.sram || batch > UINT32_MAX / (2 * rows * inner) ||
+        batch > UINT32_MAX / (2 * inner * cols) || batch > UINT32_MAX / (2 * rows * cols)) return 0;
     matrix(g.input, inner, rows, left, "input/output[0]");
     matrix(g.input + 28, cols, inner, right, "input/output[1]");
     matrix(g.output, cols, rows, result, "uid_1_out_0");
@@ -561,7 +562,6 @@ size_t npu_matmul(struct npu_buffer out, unsigned axes, const uint32_t *sizes,
     for (unsigned i = 0; i < axes; ++i)
         g.input[3+i] = g.input[31+i] = g.output[3+i] = sizes[i];
     layer(&g, 0, "BatchGemm", 1, 1, 1);
-    *g.sram = SRAM_BASE + 0xb00; /* Batched kernel cache for one tile. */
     memcpy(g.patch, (u32[7]){1,20,8,UINT32_MAX}, 28);
     for (u32 i = 0; i < batch; ++i) {
         if (i) memcpy(g.descriptor + i * 48, g.descriptor, 192);

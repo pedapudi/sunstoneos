@@ -4,19 +4,22 @@
 typedef uint32_t u32;
 enum { KERNEL = 3, LINE = 64, CORES = 8 };
 
-static u32 stream_bits(u32 count)
+static u32 stream_bytes(u32 count)
 {
     /* Count and taps each have eight payload bits. One prefix pair
      * per tap, a final run/literal pair, then two drain pairs. */
-    return 8 * (count + 1) + 6 * (count + 3) + 16;
+    u32 bits = 8 * (count + 1) + 6 * (count + 3) + 16;
+    return (bits + 8 * LINE - 1) / (8 * LINE) * LINE;
 }
 
 u32 npu_pad_coeff_bytes(u32 channels)
 {
-    if (!channels || channels > 0x3fff || stream_bits((channels + CORES - 1) / CORES) > LINE * 8)
-        return 0;
-    u32 cores = channels < CORES ? channels : CORES;
-    return LINE * (1 + cores) + ((6 * channels + LINE - 1) & ~(LINE - 1u));
+    /* The count is an eight-bit payload. Each core starts on a new line. */
+    if (!channels || channels > CORES * UINT8_MAX) return 0;
+    u32 bytes = LINE;
+    for (u32 c = 0; c < CORES && c < channels; ++c)
+        bytes += stream_bytes((channels + CORES - 1 - c) / CORES);
+    return bytes + ((6 * channels + LINE - 1) & ~(LINE - 1u));
 }
 
 static int supported(u32 w, u32 h, u32 channels)
@@ -49,10 +52,9 @@ static void identity(uint8_t *header, u32 channels)
      * successive kernels. A literal zero fills the last odd lane.
      * Prefixes precede the corresponding payloads by two cycles. */
     enum { SMALL = 0, RUN = 1, LITERAL = 3, DRAIN = 4 };
-    u32 cores = channels < CORES ? channels : CORES;
-    for (u32 c = 0; c < cores; ++c) {
+    uint8_t *stream = header + LINE;
+    for (u32 c = 0; c < CORES && c < channels; ++c) {
         u32 count = (channels + CORES - 1 - c) / CORES, at = 0;
-        uint8_t *stream = header + LINE * (1 + c);
         for (u32 i = 0; i <= count + 2; ++i) {
             put(stream, &at, i > count ? DRAIN : i ? RUN : SMALL, 3);
             put(stream, &at, i > count ? DRAIN : i == count ? LITERAL : SMALL, 3);
@@ -60,10 +62,11 @@ static void identity(uint8_t *header, u32 channels)
             if (i >= 2) put(stream, &at, i == count + 2 ? 0 : 1, i == count + 2 ? 16 : 8);
         }
         memcpy(header + 28 + 4 * c, &at, 4);
+        stream += stream_bytes(count);
     }
     /* Each signed 48-bit bias compensates the NN's input offset. */
     for (u32 c = 0; c < channels; ++c)
-        header[LINE * (1 + cores) + 6 * c] = 128;
+        stream[6 * c] = 128;
 }
 
 int npu_pad_lower(u32 w, u32 h, u32 channels, u32 d[48], u32 *coeff, u32 *sram)
@@ -73,13 +76,19 @@ int npu_pad_lower(u32 w, u32 h, u32 channels, u32 d[48], u32 *coeff, u32 *sram)
     const u32 in = 2 * w * h, out = 2 * x * y;
     /* A 3x3 tile needs two extra columns of input. Keep its rows
      * within 320 INT16 slots and its outputs within 512 accumulators
-     * across one or two simultaneous kernels per core. */
-    const u32 block = channels > CORES ? 2 : 1;
+     * for the first two kernels per core when available. */
+    const u32 per_core = (channels + CORES - 1) / CORES;
     const u32 tx = x < 126 ? x : 126; /* Leave two input columns in a 128-wide row. */
     u32 ty = 320 / (tx + 2);
-    const u32 rows = 512 / (block * tx);
+    const u32 rows = 512 / ((per_core > 1 ? 2 : 1) * tx);
     if (ty > rows) ty = rows;
     if (ty > y) ty = y;
+    /* Pack whole 16-value accumulator rows, balancing the kernels over
+     * the fewest blocks as in linear.c. */
+    u32 limit = 32 / ((tx * ty + 15) / 16);
+    if (limit > 32 * 6 / 9) limit = 32 * 6 / 9;
+    u32 blocks = (per_core + limit - 1) / limit;
+    u32 block = (per_core + blocks - 1) / blocks;
     u32 image = 2 * (tx + 2) * ty * channels;
     if (image > in * channels) image = in * channels;
     /* Depthwise 3x3 with only the top left tap set. The two signed
@@ -91,10 +100,20 @@ int npu_pad_lower(u32 w, u32 h, u32 channels, u32 d[48], u32 *coeff, u32 *sram)
     d[2] = (127u & 31) << 27 | 7u << 3 | 7u;
     d[3] = y << 19 | x << 6 | 1u << 3;
     d[4] = ty << 25 | tx << 18 | 3u << 16 | 1u << 14 | channels;
-    d[8] = out << 16 | 5; /* Image and kernel caches. */
-    d[13] = 96 * 1024;
-    d[11] = d[14] = d[13] + ((image + 255) & ~255u);
-    *sram = d[12] = d[11] + 2560;
+    /* The kernel cache takes priority. As in depthwise.c, allow a
+     * four-line burst at its end. Stream input if the image won't fit. */
+    u32 cache = (npu_pad_coeff_bytes(channels) + 3 * LINE + 255) & ~255u;
+    if (cache < 2560) cache = 2560;
+    image = (image + 255) & ~255u;
+    d[8] = out << 16 | 4;
+    d[11] = 96 * 1024;
+    if (d[11] + image + cache <= 512 * 1024) {
+        d[8] |= 1;
+        d[13] = d[11];
+        d[11] += image;
+        d[14] = d[11];
+    }
+    *sram = d[12] = d[11] + cache;
     d[15] = 3u << 28 | 7u << 19; /* Unit multiplier, three INT16 formats. */
     d[16] = in << 16 | (2 * w);
     d[17] = 2 * x;
