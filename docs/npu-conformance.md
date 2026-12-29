@@ -248,7 +248,11 @@ A device run also checks alignment, transfers and synchronization.
 * **Connected products.** A fused MatMul/ReLU fed a second MatMul through
   a resident link in one submission. Inputs were [2,8,32], [2,32,16] and
   [2,16,12] at Q13. All 256 intermediate Q10 and 192 final Q9 codes matched
-  the SDK (`1798506813185435781-e2d0f060`).
+  the SDK with runtime links (`1798506813185435781-e2d0f060`). The generated
+  `edges.c` and depth-two declaration also matched with the application
+  calling `ss_npu_queue_open` (`1798508473922454686-7bffe766`).
+  A separate [2,8,32] × [2,32,16] product with Q21 and Q−3 operands
+  and Q2 output matched both the SDK binary and all 256 simulator codes.
 * **Other shapes.** A 265-channel Pad and rectangular products matched
   53,512 bytes. Batched Gather, RGB Resize and binary16 reciprocal matched
   3,260 bytes. A three-head, 64-frame relative shift matched 49,152 bytes.
