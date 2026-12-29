@@ -539,7 +539,7 @@ size_t npu_projection(struct npu_buffer out, const struct npu_linear *l)
 
 size_t npu_matmul(struct npu_buffer out, unsigned axes, const uint32_t *sizes,
                   uint32_t rows, uint32_t inner, uint32_t cols,
-                  unsigned left, unsigned right, unsigned result)
+                  unsigned left, unsigned right, unsigned result, int relu)
 {
     /* Each batch adds a descriptor, four patches, a command and two
      * directory rows. Reject excessive counts before section arithmetic. */
@@ -552,7 +552,7 @@ size_t npu_matmul(struct npu_buffer out, unsigned axes, const uint32_t *sizes,
     struct graph g = {0};
     struct layout layout = {2,1,1,1,batch,1 + 4 * batch,48 + 24 * batch,0,0,0,0,0};
     if (!begin(&g, out, "f_NCHW", layout)) return 0;
-    *g.sram = nbg_matmul_descriptor(g.descriptor, rows, inner, cols, left + right - result);
+    *g.sram = nbg_matmul_descriptor(g.descriptor, rows, inner, cols, left + right - result, relu);
     if (!*g.sram || batch > UINT32_MAX / (2 * rows * inner) ||
         batch > UINT32_MAX / (2 * inner * cols) || batch > UINT32_MAX / (2 * rows * cols)) return 0;
     matrix(g.input, inner, rows, left, "input/output[0]");
@@ -561,7 +561,8 @@ size_t npu_matmul(struct npu_buffer out, unsigned axes, const uint32_t *sizes,
     g.input[0] = g.input[28] = g.output[0] = 2 + axes;
     for (unsigned i = 0; i < axes; ++i)
         g.input[3+i] = g.input[31+i] = g.output[3+i] = sizes[i];
-    layer(&g, 0, "BatchGemm", 1, 1, 1);
+    if (relu) layer(&g, 0, "BatchGemmReluPooling", NBG_MATMUL_RELU_ID, 1, 1);
+    else layer(&g, 0, "BatchGemm", 1, 1, 1);
     memcpy(g.patch, (u32[7]){1,20,8,UINT32_MAX}, 28);
     for (u32 i = 0; i < batch; ++i) {
         if (i) memcpy(g.descriptor + i * 48, g.descriptor, 192);

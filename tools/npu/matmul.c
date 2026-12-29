@@ -9,7 +9,7 @@ static int attention(uint32_t inner, uint32_t cols)
 int npu_matmul_head(uint32_t d[48], uint32_t inner, uint32_t cols, unsigned shift)
 {
     const uint32_t rows = 64, heads = 4;
-    if (!attention(inner, cols) || !nbg_matmul_descriptor(d, rows, inner, cols, shift)) return 0;
+    if (!attention(inner, cols) || !nbg_matmul_descriptor(d, rows, inner, cols, shift, 0)) return 0;
     d[18] |= 2 * heads * rows * cols / 64;
     d[19] = 0;
     d[31] = ((d[1] >> 19) == 2 ? 15u : 8u) << 11;
@@ -39,6 +39,7 @@ int npu_matmul_run(const uint32_t d[48], const void *left, const void *right, vo
                 memcpy(&z, b + 2 * (k * cols + c), 2);
                 sum += x * z;
             }
+            if ((d[2] & NBG_MATMUL_RELU_BIT) && sum < 0) sum = 0;
             /* Round the power-of-two scaling directly. Multiplying by
              * a binary32 significand first would overflow for large K. */
             uint64_t magnitude = sum < 0 ? -sum : sum;

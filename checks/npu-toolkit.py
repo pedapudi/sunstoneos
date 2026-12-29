@@ -101,6 +101,8 @@ a = (np.arange(70, dtype='<i2') - 30).reshape(2, 5, 7) * 71
 b = (np.arange(154, dtype='<i2') - 80).reshape(2, 7, 11) * 39
 y = np.rint((a.astype('i8') @ b) / 2**14).astype('<i2')
 assert run('emulate', graph, data=a.tobytes() + b.tobytes()) == y.tobytes()
+graph.write_bytes(run('compile', 'matmul-relu', 2, 5, 7, 11, 13, 13, 12))
+assert run('emulate', graph, data=a.tobytes() + b.tobytes()) == np.maximum(y, 0).tobytes()
 run('compile', 'matmul', 8, 16384, 11, 13, 13, 12, reject=True)
 
 # Both the reduction and the parameter loads end in a partial tile.

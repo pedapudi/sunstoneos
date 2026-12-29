@@ -29,6 +29,7 @@ FORMATS = {
     ('Mul', 'Add'): ('q13,q12,f16,q12',),
     ('Add', 'Mul'): ('f16,f16,q13,q11',),
     ('MatMul',): ('qA,qB,qY (0–15, Y <= A + B)',),
+    ('MatMul', 'Relu'): ('qA,qB,qY (0–15, Y <= A + B)',),
     ('Softmax',): ('f16,f16',),
     ('LayerNormalization',): ('qI,qO with I from 1 to 15 and O from 1 to 31',),
     GLU: ('qI,qO from q0 through q15',),
@@ -204,7 +205,7 @@ def _canonical_graph(graph):
     return graph
 
 
-def compile_args(model, formats, affine=None, calibration=None, weight_scales=None):
+def checked_graph(model):
     import onnx
 
     graph = model.graph
@@ -216,12 +217,19 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
         raise ValueError('expected runtime inputs and outputs')
     # Validate names and inferred types before eliminating aliases or rewriting constants.
     onnx.checker.check_model(model, full_check=True)
-    graph = _canonical_graph(graph)
+    return _canonical_graph(graph)
+
+
+def compile_args(model, formats, affine=None, calibration=None, weight_scales=None):
+    import onnx
+
+    graph = checked_graph(model)
     ops = tuple(node.op_type for node in graph.node)
     chain = ops == ('Conv', 'Relu', 'Conv', 'Relu')
     conv = chain or ops in (('Conv',), ('Conv', 'Conv'))
     dense = (ops in (('MatMul', 'Add'), ('Transpose', 'MatMul', 'Add'), ('Gemm',))
              or (ops in (('MatMul',), ('Transpose', 'MatMul')) and len(graph.input) == 1))
+    product = not dense and ops in (('MatMul',), ('MatMul', 'Relu'))
     image = ops in (('Pad',), ('Resize',))
     remap = image or ops in (('Gather',), RELATIVE)
     if not (conv or dense or ops in FORMATS):
@@ -244,7 +252,7 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
     elif dense:
         if calibration is None:
             raise ValueError('a dense projection requires --calibrate FILE')
-    elif ops == ('MatMul',):
+    elif product:
         parts = (formats or '').split(',')
         if len(parts) != 3 or not all(q in {f'q{i}' for i in range(16)} for q in parts):
             raise ValueError('MatMul requires three fixed-point formats between q0 and q15')
@@ -276,7 +284,7 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
 
     rank = 4 if conv or image or ops == ('Concat',) else 3 if ops == RELATIVE else 2
 
-    if ops == ('MatMul',) and not dense:
+    if product:
         if len(inputs) != 2 or graph.initializer:
             raise ValueError('MatMul requires two runtime operands')
         rank = len(graph.input[0].type.tensor_type.shape.dim)
@@ -333,12 +341,13 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
         raise ValueError('expected operation over the final axis')
 
     # Tensor positions refer to graph inputs even for commutative nodes.
-    if ops == ('MatMul',) and not dense:
+    if product:
         left, right, output = shapes
-        if (list(first.input) != inputs or left[:-2] != right[:-2] or left[-1] != right[-2]
+        if ((len(ops) == 2 and list(graph.node[1].input) != [first.output[0]])
+                or list(first.input) != inputs or left[:-2] != right[:-2] or left[-1] != right[-2]
                 or output != left[:-1] + right[-1:]):
             raise ValueError('expected MatMul in graph order with matching batch dimensions')
-        return ['compile', 'matmul', *map(str, left), str(right[-1]),
+        return ['compile', 'matmul-relu' if len(ops) == 2 else 'matmul', *map(str, left), str(right[-1]),
                 *(f[1:] for f in formats.split(','))], None
 
     if ops == GLU:

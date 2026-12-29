@@ -4,10 +4,12 @@
 #include <stdint.h>
 #include <string.h>
 
+enum { NBG_MATMUL_RELU_ID = 4, NBG_MATMUL_RELU_BIT = 1u << 24 };
+
 /* Build the entire unpatched external-memory descriptor from tensor
  * metadata. Return the SRAM reservation in bytes, or zero on failure. */
 static inline uint32_t nbg_matmul_descriptor(uint32_t d[48], uint32_t rows, uint32_t inner,
-                                             uint32_t cols, unsigned shift)
+                                             uint32_t cols, unsigned shift, int relu)
 {
     /* Channels have 14 bits. The packed column stride has 16 bits.
      * Fold even widths toward the 64-position row of a 1x1 tile
@@ -49,7 +51,7 @@ static inline uint32_t nbg_matmul_descriptor(uint32_t d[48], uint32_t rows, uint
     /* INT16 operands and result. The multiplier is a power of two, so
      * only the split binary32 exponent needs to be encoded. */
     uint32_t exponent = 127 - shift;
-    d[2] = (exponent & 31) << 27;
+    d[2] = (exponent & 31) << 27 | (relu ? NBG_MATMUL_RELU_BIT : 0);
     d[15] = (exponent >> 5) << 28 | 7u << 19;
     d[29] = 0x7f800000;
     d[30] = 0xff800000;

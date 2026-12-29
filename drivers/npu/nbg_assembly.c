@@ -568,7 +568,11 @@ static int matrix_product(const struct nbg_model *m, const unsigned char *descri
     int64_t shift = (int64_t)left->fixed_position + right->fixed_position - output.fixed_position;
     if (shift < 0 || shift > 30) return 0;
     uint32_t r = left->sizes[1], k = left->sizes[0], c = right->sizes[0], expected[48];
-    uint32_t bytes = nbg_matmul_descriptor(expected, r, k, c, (unsigned)shift);
+    /* The layer ID after the 64-byte name selects the same activation
+     * for every batch member. Check each descriptor against that ID. */
+    int relu = m->header.layer_count == 1 &&
+               word(m->data + m->sections[NBG_LAYER].offset + 64) == NBG_MATMUL_RELU_ID;
+    uint32_t bytes = nbg_matmul_descriptor(expected, r, k, c, (unsigned)shift, relu);
     if (!bytes || m->header.vip_sram_bytes < bytes || memcmp(descriptor, expected, sizeof expected)) return 0;
     /* Tensor decoding already checks the complete products for overflow. */
     a->referenced_bytes = 2 * r * k;

@@ -133,9 +133,12 @@ static int convolution(const struct run *r)
 static int matmul(const struct run *r)
 {
     const struct nbg_tensor *a = r->x, *b = a + 1, *y = r->y;
+    struct nbg_span nn;
+    if (!nbg_model_section(&r->model, NBG_NN, &nn) || nn.bytes < 192) return 0;
+    int relu = nn.data[2 * 4 + 3] & 1; /* Word 2, bit 24. */
     if (!matches(r, npu_matmul(r->canonical, a->dimensions - 2, a->sizes + 2,
                                a->sizes[1], a->sizes[0], b->sizes[0],
-                               a->fixed_position, b->fixed_position, y->fixed_position))) return 0;
+                               a->fixed_position, b->fixed_position, y->fixed_position, relu))) return 0;
     unsigned batch = r->model.header.operation_count - 1;
     size_t left = a->logical_bytes / batch, right = b->logical_bytes / batch, result = y->logical_bytes / batch;
     for (unsigned i = 0; i < batch; ++i)

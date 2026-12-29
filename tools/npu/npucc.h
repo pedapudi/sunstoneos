@@ -44,7 +44,7 @@ size_t npu_projection(struct npu_buffer out, const struct npu_linear *linear);
  * denote signed INT16 fixed-point codes, in left, right and result order. */
 size_t npu_matmul(struct npu_buffer, unsigned axes, const uint32_t *sizes,
                   uint32_t rows, uint32_t inner, uint32_t cols,
-                  unsigned left, unsigned right, unsigned result);
+                  unsigned left, unsigned right, unsigned result, int relu);
 size_t npu_dual(struct npu_buffer, const struct npu_conv branches[2]);
 size_t npu_deep(struct npu_buffer, uint32_t rows, uint32_t cols);
 size_t npu_glu(struct npu_buffer, uint32_t rows, uint32_t cols, unsigned input_fl, unsigned output_fl);
