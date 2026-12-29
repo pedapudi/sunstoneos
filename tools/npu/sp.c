@@ -1,6 +1,7 @@
 /* Matrix arithmetic for the A733. Add/sub run on the stream processor.
  * Fixed-point multiplication uses the neural engine's pointwise mode. */
 #include "sp.h"
+#include "npucc.h"
 #include "nbg_pointwise.h"
 #include <float.h>
 #include <string.h>
@@ -125,13 +126,20 @@ void sp_scale_program(uint32_t p[18], uint32_t slot)
     sp_pair(p + 14, sp_unit(CLAMP, PRODUCT, SCALE, IO) << 16 | sp_unit(ADD, IO, OFFSET, PRODUCT), 0);
 }
 
-/* The SP multiplies by 2^output for half input or 2^-input
- * for signed codes. The output port rounds once on writeback. */
-void sp_convert(uint32_t rows, uint32_t cols, uint32_t channels, int input, int output, uint32_t d[48])
+/* Scale between fixed codes and a half or affine byte port. The byte
+ * load subtracts the raw zero, the store adds a biased zero after rounding. */
+int sp_convert(uint32_t rows, uint32_t cols, uint32_t channels, int fraction, int from_fixed,
+               const struct npu_affine *q, int sign, uint32_t d[48])
 {
-    tiled_plane(d, rows, cols, input >= 0, 127 + (input < 0 ? output : -input));
-    if (output < 0) {
-        d[1] |= 1u << 4;
+    if (fraction < -126 || fraction > 126) return 0;
+    float step = power_of_two(-fraction), other = q ? q->scale : 1;
+    float gain = from_fixed ? step / other : other / step;
+    if (!__builtin_isnormal(gain) || !__builtin_isfinite(gain * (from_fixed ? 32768 : q ? 255 : 65504)))
+        return 0;
+    uint32_t s = bits(gain);
+    tiled_plane(d, rows, cols, from_fixed, s >> 23);
+    if (from_fixed) {
+        if (!q) d[1] |= 1u << 4;
         d[15] &= ~(1u << 21);
     }
     d[4] += channels - 1;
@@ -141,6 +149,25 @@ void sp_convert(uint32_t rows, uint32_t cols, uint32_t channels, int input, int 
     d[28] = 1u << 26;
     d[32] = d[33] = d[36] = 0;
     d[35] = 0x07ffffff;
+    if (q) {
+        uint32_t area = rows * cols;
+        uint32_t src = from_fixed ? 2*area : area, dst = from_fixed ? area : 2*area;
+        uint32_t x = from_fixed ? 0 : (uint8_t)q->zero, y = from_fixed ? q->zero + 128*sign : 0;
+        d[3] = rows << 19 | cols << 6;
+        d[1] = d[3] | sign << (from_fixed ? 5 : 3);
+        /* The tile already has the exponent. Add the 23 significand bits. */
+        d[2] |= (s & 1) << 26;
+        d[8] = dst << 16 | 0x1000;
+        d[15] |= (s >> 1 & 63) << 22 | x << 2;
+        d[16] = src << 16 | (from_fixed ? 2*cols : cols);
+        d[17] = (s >> 7) << 24 | (from_fixed ? cols : 2*cols);
+        d[19] = 0x03ffffff | (src%64==0) << 26 | (dst%64==0) << 27;
+        d[22] |= (s >> 15 & 255) << 18 | y << 8 | x;
+        d[26] = (dst & 0xffff0000u) | src >> 16;
+        d[29] = bits((from_fixed ? INT16_MAX : 255-128*sign-q->zero) * gain);
+        d[30] = bits((from_fixed ? INT16_MIN : -128*sign-q->zero) * gain);
+    }
+    return 1;
 }
 
 static int descriptor(enum sp_op op, uint32_t rows, uint32_t cols, int fixed, uint32_t first,

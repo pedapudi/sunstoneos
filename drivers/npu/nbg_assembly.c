@@ -595,6 +595,20 @@ static uint64_t linear_span(const unsigned char *d, unsigned field, int transpos
     return (uint64_t)(planes - 1) * plane + tile;
 }
 
+/* Each active core consumes one line-rounded stream. Signed filters
+ * include a scale next to each bias. */
+static int image_bank(struct nbg_span bank, uint32_t channels, int sign)
+{
+    if (bank.bytes < 64 || (word(bank.data) & 255) != 16) return 0;
+    uint64_t bytes = 64 + (((sign ? 8 : 4) * channels + 63) & ~63u);
+    for (unsigned core = 0; core < 8; ++core) {
+        uint64_t bits = word(bank.data + 28 + 4*core);
+        if (!!bits != (core < channels)) return 0;
+        bytes += (bits + 511) / 512 * 64;
+    }
+    return bytes == bank.bytes;
+}
+
 /* A residual reads one complete rounded band written by the preceding
  * convolution. Its two live images and kernel cache must be disjoint. */
 static int projection(const struct nbg_model *m, uint32_t n, const struct nbg_tensor *out,
@@ -639,15 +653,18 @@ static int projection(const struct nbg_model *m, uint32_t n, const struct nbg_te
     uint32_t d[48];
     memcpy(d, m->data + m->sections[NBG_NN].offset + op.index*192, sizeof d);
     unsigned w = out->sizes[0], h = out->sizes[1], step = 1 + (d[20] >> 30 & 1);
-    if ((d[0] & 0xf8000003) != 0xe0000002 || (d[1] & 63) || d[24] || d[25] ||
+    unsigned sign = out->format == 3;
+    if ((d[0] & 0xf8000003) != 0xe0000002 || (d[1] & 63) != (sign ? 0x2a : 0) || d[24] || d[25] ||
+        (d[15] & 0x003ffc03) || (sign && ((d[22] & 255) || (d[8] & 4095) != 4)) ||
+        !image_bank(bank, d[4] & 16383, sign) ||
         d[28] || memcmp(d + 40, (uint32_t[8]){0}, 32) ||
         d[13] || d[14] || d[19] || d[21] || d[31] != 15u << 11 || (d[8] & 1) ||
-        (d[18] & (1u << 26)) || (d[20] & ~(1u << 30)) != (limit-input)/64 ||
+        (d[18] >> 26 & 7) != 4 + sign || (d[20] & ~(1u << 30)) != (limit-input)/64 ||
         (d[18] & 0x03ffffff) != (end-start)/64 || ((d[11] | d[12]) & 255) ||
         d[11] >= d[12] || d[12]-d[11] < 2560 ||
         ((d[8] & 4) && bank.bytes > d[12]-d[11]-192) ||
         (!(limit <= d[11] && d[12] <= start) && !(end <= d[11] && d[12] <= input))) return 0;
-    *zero = d[22] >> 8 & 255;
+    *zero = (d[22] >> 8 & 255) ^ (sign * 128);
     return w < 8192/step && h < 8192/step && d[3] == ((h*step << 19) | (w*step << 6) | 8) &&
            (d[17] & 65535) == w && ((d[8] >> 16) | (d[26] & 0xffff0000)) == w*h &&
            (d[4] & 16383) == out->sizes[2];
@@ -658,10 +675,12 @@ static int projection(const struct nbg_model *m, uint32_t n, const struct nbg_te
 static int image_add(const struct nbg_model *m, const unsigned char *d, uint32_t number,
                      const struct nbg_tensor *left, const struct nbg_tensor *right,
                      struct nbg_relocation *a, struct nbg_relocation *b, struct nbg_relocation *y,
-                     uint32_t end)
+                     uint32_t end, int secondary)
 {
     struct nbg_tensor out;
-    uint32_t bias = left && right->format == 3 ? 128 : 0;
+    uint32_t bias = right->format == 3 ? 128 : 0;
+    /* a is the compact projection, b the external skip. Keep declared
+     * operand order when restoring the two different arithmetic paths. */
     if (!nbg_model_tensor(m, NBG_OUTPUT, 0, &out) || (right->format != 2 && !bias) || right->quantization != 2 ||
         out.format != right->format || out.quantization != 2 || right->zero_point + bias > 255 ||
         b->source_offset != y->source_offset || right->dimensions != 4 || out.dimensions != 4 ||
@@ -683,10 +702,15 @@ static int image_add(const struct nbg_model *m, const unsigned char *d, uint32_t
         out.logical_bytes = width*rows*out.sizes[2];
         if (!projection(m, number-1, &out, a->source_offset, end, &zero)) return 0;
     }
-    uint32_t bytes = nbg_restore_add(expected, actual, out.sizes, zero, out.zero_point + bias,
-                                     bias != 0, right->zero_point);
+    uint32_t input = secondary ? (uint8_t)right->zero_point : zero;
+    int correction = secondary ? (int8_t)zero : right->zero_point;
+    uint32_t bytes = nbg_restore_add(expected, actual, out.sizes, input, out.zero_point + bias,
+                                     bias != 0, correction);
     if (!bytes || m->header.vip_sram_bytes < bytes) return 0;
-    if (!left) {
+    if (secondary) {
+        if (!nbg_link_secondary_add(expected, pitch, a->source_offset, end - a->source_offset) ||
+            expected[14] > m->header.vip_sram_bytes) return 0;
+    } else if (!left) {
         nbg_add_pitch(expected, pitch);
         nbg_link_primary(expected, end - a->source_offset);
     }
@@ -829,16 +853,10 @@ static int image_step(struct residual_group *g, const struct operation_image *op
      * resident banks retain the SDK three-line cache allowance. */
     const struct nbg_relocation *coeff = &nn[slot[WEIGHTS]];
     struct nbg_span filters;
-    if (coeff->source_offset || !nbg_model_table(m, NBG_COEFF_TABLE, bank, &filters) || filters.bytes < 64 ||
-        (word(filters.data) & 255) != 16 || ((d[8] & 8) == 0 && (uint64_t)d[11] + filters.bytes + 192 > d[12]))
+    if (coeff->source_offset || !nbg_model_table(m, NBG_COEFF_TABLE, bank, &filters) ||
+        co < 8 || !image_bank(filters, co, 0) ||
+        ((d[8] & 8) == 0 && (uint64_t)d[11] + filters.bytes + 192 > d[12]))
         return 0;
-    uint64_t bytes = 64 + ((4 * co + 63) & ~63u);
-    for (unsigned core = 0; core < 8; ++core) {
-        uint64_t bits = word(filters.data + 28 + 4 * core);
-        if (!bits) return 0;
-        bytes += (bits + 511) / 512 * 64;
-    }
-    if (bytes != filters.bytes) return 0;
     struct image_write x = {
         .ring = window_of(nn, slot[INPUT_END]), .at = nn[slot[INPUT]].source_offset,
         .pixels = wi * hi, .pitch = (d[16] >> 16) | (d[26] << 16), .channels = ci};
@@ -1261,7 +1279,8 @@ static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
      * a depthwise identity stream (bit 27) without a kernel operand. */
     int max_pool = !second && slot[WEIGHTS] == UINT32_MAX && m->header.input_count == 1 &&
                    word(image->nn) == 0xa8100046u && (word(image->nn + 88) & (1u << 17));
-    if (op.kind == 2 && !second && slot[WEIGHTS] == UINT32_MAX && !(word(image->nn + 4) & 63) &&
+    uint32_t types = word(image->nn + 4) & 63;
+    if (op.kind == 2 && !second && slot[WEIGHTS] == UINT32_MAX && (types == 0 || types == 0x2a) &&
         !word(image->nn + 24*4) && !word(image->nn + 25*4) &&
         nbg_image_maximum(word(image->nn), word(image->nn + 28*4), word(image->nn + 31*4)) &&
         !max_transfers(image->nn, plan, nn, slot, source, tensor_index)) return 0;
@@ -1273,18 +1292,29 @@ static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
     int pair = second && m->header.layer_count == 1 && m->header.input_count == 2 &&
                m->header.output_count == 1 && (op.kind == 2 || op.kind == 6);
     if ((pair || (matrix && m->header.layer_count == 1)) && !external_pair) return 0;
-    /* A linked UINT8 Add consumes a complete band in SRAM and the
-     * original graph input. */
+    /* A terminal image Add consumes a complete projection band in SRAM
+     * and the original graph input. Internal SDK skips can stay in SRAM. */
     if (second && !fused && directory && m->header.input_count == 1 && op.kind == 2) {
         struct nbg_tensor x;
         if (!nbg_model_tensor(m, NBG_INPUT, 0, &x)) return 0;
-        if (x.format == 2 && (image->command_bytes != 32 || m->header.output_count != 1 || nn_count != 4 ||
-            slot[INPUT] == UINT32_MAX || source[slot[INPUT]] != 8 ||
-            slot[INPUT_END] == UINT32_MAX || source[slot[INPUT_END]] != 8 ||
-            slot[OUTPUT] == UINT32_MAX || source[slot[OUTPUT]] != 2 || source[slot[INPUT2]] != 1 ||
-            !image_add(m, image->nn, number, NULL, &x, &nn[slot[INPUT]], &nn[slot[INPUT2]],
-                       &nn[slot[OUTPUT]], nn[slot[INPUT_END]].source_offset))) return 0;
-        if (x.format == 2) {
+        int internal = slot[INPUT] != UINT32_MAX && source[slot[INPUT]] == 8 &&
+                       source[slot[INPUT2]] == 8 && slot[OUTPUT] != UINT32_MAX && source[slot[OUTPUT]] == 8;
+        if (x.format == 2 || (x.format == 3 && !internal)) {
+            int secondary = x.format == 3 && source[slot[INPUT2]] == 8;
+            uint32_t projected = slot[secondary ? INPUT2 : INPUT], skip = slot[secondary ? INPUT : INPUT2];
+            uint32_t end = slot[secondary ? INPUT2_END : INPUT_END];
+            if (image->command_bytes != 32 || m->header.output_count != 1 || nn_count != 4 ||
+                projected == UINT32_MAX || source[projected] != 8 || skip == UINT32_MAX || source[skip] != 1 ||
+                end == UINT32_MAX || source[end] != 8 || slot[OUTPUT] == UINT32_MAX ||
+                source[slot[OUTPUT]] != 2) return 0;
+            uint32_t limit = nn[end].source_offset;
+            if (secondary) {
+                /* Unlike INPUT_END, the second ring is already normalized. */
+                if (nn[projected].source_offset != limit) return 0;
+                limit += nn[end].referenced_bytes;
+            }
+            if (!image_add(m, image->nn, number, NULL, &x, &nn[projected], &nn[skip],
+                           &nn[slot[OUTPUT]], limit, secondary)) return 0;
             image->band_start = nn[slot[OUTPUT]].source_offset;
             image->band_bytes = x.sizes[0] * (word(image->nn + 4) >> 19);
         }
@@ -1305,7 +1335,7 @@ static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
                 tensor_index[slot[INPUT]] != 0 || tensor_index[slot[INPUT2]] != 1) return 0;
             if (a.format == 2 || a.format == 3) {
                 if (!directory || op.kind != 2 || !image_add(m, image->nn, number, &a, &b, &nn[slot[INPUT]],
-                                               &nn[slot[INPUT2]], &nn[slot[OUTPUT]], 0)) return 0;
+                                               &nn[slot[INPUT2]], &nn[slot[OUTPUT]], 0, 0)) return 0;
             } else if (!broadcast_pair(m, image->nn, number - 1, &a, &b, &nn[slot[INPUT]],
                                        &nn[slot[INPUT2]], &nn[slot[OUTPUT]], op.kind == 6)) return 0;
         } else if (a.logical_bytes != b.logical_bytes) return 0;

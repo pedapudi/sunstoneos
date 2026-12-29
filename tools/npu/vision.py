@@ -50,7 +50,8 @@ class Vision:
         self.steps += 1
         self.kernels += bool(coeff)
 
-    def chain(self, layers, add=None, *, src=0, result=0, live=None, external_input=True, external_output=True):
+    def chain(self, layers, add=None, *, secondary=False, src=0, result=0, live=None,
+              external_input=True, external_output=True):
         """Emit each private band in order. Only its two ends touch DRAM."""
         self.previous = None
         if live is None:
@@ -87,13 +88,14 @@ class Vision:
                             align(b.size) + align(following.size) + following.cache <= SPACE):
                         ends = retain(group, height)
                 self._bands(group, height, RING if resident else src, RING if ends else dst,
-                            not first and external_input, final and external_output, add if merge else None, ends)
+                            not first and external_input, final and external_output, add if merge else None, ends,
+                            secondary=secondary)
                 resident = bool(ends)
             if first:
                 del live[src]
             src = dst
 
-    def _bands(self, layers, height, src, dst, external_input, external_output, add=None, ends=None):
+    def _bands(self, layers, height, src, dst, external_input, external_output, add=None, ends=None, *, secondary=False):
         tail = layers[-1]
         # Zero keeps the original descriptors. A single clipped band
         # can produce every row when the last stride skips an input row.
@@ -136,10 +138,9 @@ class Vision:
             if ends and stop == tail.rows:
                 self.links += 1
             if add:
-                self.program.extend(struct.pack('<7I', RING, begin * tail.cols, 0, 0, 0, 0, 0))
-                self.program.extend(add[7])
-                self.residual = 1 + struct.unpack_from('<I', add[2], 44)[0]
-                self.steps += 1
+                self._emit(RING, begin * tail.cols, add[7], b'', flags=16 if secondary else 0)
+                fmt, zero = struct.unpack_from('<I12xi', add[2], 28)
+                self.residual = 1 + zero + (128 if fmt == 3 else 0)
             begin = stop
 
     def strips(self, point, depth, src, dst):

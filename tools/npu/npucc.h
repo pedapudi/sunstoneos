@@ -96,6 +96,11 @@ size_t npu_concat_affine(struct npu_buffer, unsigned rank, unsigned axis, unsign
  * A one-row matrix preserves byte order across a reshape. */
 size_t npu_transpose_bytes(struct npu_buffer, unsigned rank, const uint32_t *shape, uint32_t cols,
                            unsigned out_rank, const uint32_t *result, struct npu_affine q, int sign);
+/* codes[raw input byte] is the raw output byte, including for signed
+ * ports. Each sign flag is 0 for UINT8 or 1 for INT8. */
+size_t npu_lookup_bytes(struct npu_buffer, unsigned rank, const uint32_t *shape,
+                        struct npu_affine x, int x_signed, struct npu_affine y, int y_signed,
+                        const uint8_t codes[256]);
 /* The probability output has scale 1/256 and the lowest code as zero. */
 size_t npu_sigmoid_bytes(struct npu_buffer, unsigned rank, const uint32_t *shape,
                          struct npu_affine q, int sign);
@@ -118,10 +123,14 @@ size_t npu_relative_shift(struct npu_buffer, uint32_t heads, uint32_t frames);
 size_t npu_resize(struct npu_buffer, uint32_t width, uint32_t height, uint32_t channels);
 size_t npu_resize_to(struct npu_buffer, uint32_t width, uint32_t height, uint32_t channels,
                      uint32_t out_width, uint32_t out_height);
+/* Same sampling on packed bytes. The two ports share a single affine. */
+size_t npu_resize_bytes(struct npu_buffer, uint32_t width, uint32_t height, uint32_t channels,
+                        uint32_t out_width, uint32_t out_height, struct npu_affine q, int sign);
 size_t npu_pool2d(struct npu_buffer, struct npu_pool2d);
-/* Equal affine parameters on both ports. Use NPU_MAX_POOL_U8 for
- * valid windows or set the missing samples on each edge explicitly. */
+/* Equal affine parameters on both ports. Use NPU_MAX_POOL_U8 or
+ * NPU_MAX_POOL_I8 and set the missing samples on each edge. */
 struct npu_border npu_pool_same(struct npu_pool2d);
+size_t npu_maxpool_bytes(struct npu_buffer, struct npu_pool2d, struct npu_affine q);
 size_t npu_maxpool_u8(struct npu_buffer, struct npu_pool2d, float scale, unsigned zero);
 /* Zero-pad by one (signed QF). */
 size_t npu_pad(struct npu_buffer, uint32_t width, uint32_t height, uint32_t channels, int32_t position);

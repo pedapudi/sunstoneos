@@ -6,11 +6,25 @@
 typedef uint32_t u32;
 enum { ADD = 1, MAD = 2, MUL = 3, MOV = 9, SELECT = 15, SET = 16, FLOOR = 0x25, F2IRND = 0x2f, LOAD = 0x32,
        IMAGE_LOAD = 0x34, IMAGE_STORE = 0x35, CLAMP = 0x36,
-       LANES = 0x45, IMADLO = 0x4c, DIV = 0x64 };
-enum { F32 = 0, I32 = 1, F16 = 4, I16 = 5, TEMP = 0, UNIFORM = 2, CONTROL = 4, IMMEDIATE = 7 };
+       LANES = 0x45, IMADLO = 0x4c, XOR = 0x5e, DIV = 0x64 };
+enum { F32 = 0, I32 = 1, F16 = 4, I16 = 5, U8 = 7, TEMP = 0, UNIFORM = 2, CONTROL = 4, IMMEDIATE = 7 };
 enum { XXXX = 0, XYYY = 0x54, ZYYY = 0x56, YYYY = 0x55, XYZZ = 0xa4, ZZZZ = 0xaa, XYZW = 0xe4, WWWW = 0xff };
 enum { NUMERATOR = 0, DENOMINATOR = 2, RESULT = 4, SCALE = 6, HALF_ZERO = 7,
        LOW = 8, HIGH = 12, DENOM_ZERO = 16, PACK = 17 };
+
+static void image_io(u32 *p, u32 descriptor, u32 coords, u32 type)
+{
+    int store = descriptor == RESULT;
+    shader_instruction(p, store ? IMAGE_STORE : IMAGE_LOAD, type, store ? UINT32_MAX : coords, 0);
+    p[0] |= 7u << 27 | (store ? 1u << 11 : 0);
+    shader_source(p, 0, UNIFORM, descriptor, XYZW);
+    shader_source(p, 1, TEMP, coords, XYZZ);
+    if (store) shader_source(p, 2, TEMP, 1, XYZW);
+    else {
+        shader_source(p, 2, IMMEDIATE, 0, 0);
+        p[3] |= 2u << 25;
+    }
+}
 
 /* Preserve t0.xy for subsequent loads. The image instruction needs a
  * plane address in the Z coordinate. Clamp the thread plane against
@@ -36,20 +50,12 @@ static void image(u32 *p, u32 descriptor, u32 coords, u32 xy)
     shader_source(p, 1, UNIFORM, descriptor + 1, XXXX);
     shader_source(p, 2, UNIFORM, descriptor, XXXX);
     p += 4;
-    shader_instruction(p, store ? IMAGE_STORE : IMAGE_LOAD, I16, store ? UINT32_MAX : coords, 0);
-    p[0] |= 7u << 27 | (store ? 1u << 11 : 0);
-    shader_source(p, 0, UNIFORM, descriptor, XYZW);
-    shader_source(p, 1, TEMP, coords, XYZZ);
-    if (store) shader_source(p, 2, TEMP, 1, XYZW);
-    else {
-        shader_source(p, 2, IMMEDIATE, 0, 0);
-        p[3] |= 2u << 25;
-    }
+    image_io(p, descriptor, coords, I16);
 }
 
 /* Expand two groups of four codes to floats. t3 holds the zero point.
  * The high group can reuse the source register once the low group is read. */
-static void unpack(u32 *p, u32 src, u32 zero, int integer)
+static void unpack(u32 *p, u32 src, u32 zero, u32 type)
 {
     shader_instruction(p, MOV, I32, 3, 1);
     shader_source(p, 2, UNIFORM, zero, XXXX);
@@ -57,7 +63,7 @@ static void unpack(u32 *p, u32 src, u32 zero, int integer)
         p += 4;
         shader_instruction(p, LANES, F32, half ? src : src + 3, 0);
         p[0] |= 19u << 27 | 2u << 13;
-        p[1] |= 11u << 5 | (integer ? 8u : 0);
+        p[1] |= type << 3 | (type == U8 ? U8 : I16) << 6;
         shader_source(p, 0, TEMP, src, XXXX);
         shader_source(p, 1, TEMP, 3, XXXX);
         shader_source(p, 2, CONTROL, half ? HIGH : LOW, XYZW);
@@ -113,16 +119,15 @@ static u32 *round_mass(u32 *p, u32 k, u32 d)
     return p + 20;
 }
 
-static void pack_result(u32 *p, int fp16)
+static void pack_result(u32 *p, u32 type)
 {
-    shader_instruction(p, LANES, fp16 ? F16 : I16, 1, 0);
+    shader_instruction(p, LANES, type, 1, 0);
     p[0] |= 23u << 27 | 3u << 13 | 1u << 11;
-    if (fp16) p[1] |= 17u << 5; /* Pack the low half of each converted word. */
+    if (type == F16) p[1] |= 17u << 5; /* Pack the low half of each converted word. */
     else p[1] = 1u << 21 | 9u << 6 | 8u;
     shader_source(p, 0, TEMP, 1, XXXX);
     shader_source(p, 1, TEMP, 2, XYZW);
     shader_source(p, 2, CONTROL, PACK, XYZW);
-    image(p + 4, RESULT, 2, XYYY);
 }
 
 static void program(u32 *p, int check_midpoint, int fp16)
@@ -142,8 +147,8 @@ static void program(u32 *p, int check_midpoint, int fp16)
     shader_source(p, 0, TEMP, 0, WWWW);
     shader_source(p, 1, UNIFORM, SCALE, YYYY);
     p += 4;
-    unpack(p, 1, HALF_ZERO, 0);
-    unpack(p + 12, 2, DENOM_ZERO, !fp16);
+    unpack(p, 1, HALF_ZERO, F16);
+    unpack(p + 12, 2, DENOM_ZERO, fp16 ? F16 : I16);
     p += 24;
     for (u32 half = 0; half < 2; ++half, p += 4) {
         shader_instruction(p, MUL, F32, half ? 1 : 3, 15);
@@ -197,7 +202,8 @@ static void program(u32 *p, int check_midpoint, int fp16)
         p[1] |= 2; /* nearest even */
         shader_source(p, 0, TEMP, check_midpoint ? 5 - r : r, XYZW);
     }
-    pack_result(p, fp16);
+    pack_result(p, fp16 ? F16 : I16);
+    image(p + 4, RESULT, 2, XYYY);
 }
 
 static u32 *tensor(u32 *p, u32 slot, u32 width, u32 rows, u32 planes, int half)
@@ -236,16 +242,44 @@ static u32 *mapping(u32 *p, u32 slot, int fp16)
     return p;
 }
 
-static u32 *arithmetic(u32 *p, const u32 scales[4], int fp16)
+static u32 *arithmetic(u32 *p, const u32 scales[4], int fp16, u32 left, u32 right)
 {
     p = shader_uniform(p, SCALE * 4, scales);
     *p++ = 0x0801d800 + HALF_ZERO * 4;
-    *p++ = 0;
+    *p++ = left;
     p = mapping(p, LOW, fp16);
     p = mapping(p, HIGH, fp16);
     *p++ = 0x0801d800 + DENOM_ZERO * 4;
-    *p++ = 0;
+    *p++ = right;
     p = mapping(p, PACK, fp16);
+    return p;
+}
+
+static u32 *binary_alu(u32 *p, enum sp_op op, int left, int right, int affine)
+{
+    /* t4,t5 hold the low lanes and t1,t2 the high lanes. Compute
+     * the high result in t2 before packing the low result into t1. */
+    int mul = op == SP_MUL;
+    for (u32 src = 1; src <= 4; src += 3) {
+        u32 dst = src == 1 ? 2 : 1;
+        shader_instruction(p, mul ? MUL : ADD, F32, dst, 15);
+        shader_source(p, 0, TEMP, left ? 4 : src, left ? XXXX : XYZW);
+        shader_source(p, mul ? 1 : 2, TEMP, right ? 5 : src + 1, right ? XXXX : XYZW);
+        if (op == SP_SUB) p[3] |= 1u << 22; /* negate source two */
+        shader_instruction(p + 4, MUL, F32, dst, 15);
+        shader_source(p + 4, 0, TEMP, dst, XYZW);
+        shader_source(p + 4, 1, UNIFORM, SCALE, XXXX);
+        shader_instruction(p + 8, F2IRND, I32, dst, 15);
+        p[9] |= 2; /* nearest even */
+        shader_source(p + 8, 0, TEMP, dst, XYZW);
+        p += 12;
+        if (affine) {
+            shader_instruction(p, ADD, I32, dst, 15);
+            shader_source(p, 0, TEMP, dst, XYZW);
+            shader_source(p, 2, UNIFORM, SCALE, YYYY);
+            p += 4;
+        }
+    }
     return p;
 }
 
@@ -262,25 +296,11 @@ void shader_binary(enum sp_op op, int shift, struct shader_operand a, struct sha
      * Keep each input in its original position, including for Sub. */
     image(code, NUMERATOR, 1, left ? ZYYY : XYYY);
     image(code + 20, DENOMINATOR, 2, right ? ZYYY : XYYY);
-    unpack(code + 40, 1, HALF_ZERO, mul);
-    unpack(code + 52, 2, DENOM_ZERO, mul);
-    /* t4,t5 hold the low lanes and t1,t2 the high lanes. Compute
-     * the high result in t2 before packing the low result into t1. */
-    u32 *p = code + 64;
-    for (u32 src = 1; src <= 4; src += 3, p += 12) {
-        u32 dst = src == 1 ? 2 : 1;
-        shader_instruction(p, mul ? MUL : ADD, F32, dst, 15);
-        shader_source(p, 0, TEMP, left ? 4 : src, left ? XXXX : XYZW);
-        shader_source(p, mul ? 1 : 2, TEMP, right ? 5 : src + 1, right ? XXXX : XYZW);
-        if (op == SP_SUB) p[3] |= 1u << 22; /* negate source two */
-        shader_instruction(p + 4, MUL, F32, dst, 15);
-        shader_source(p + 4, 0, TEMP, dst, XYZW);
-        shader_source(p + 4, 1, UNIFORM, SCALE, XXXX);
-        shader_instruction(p + 8, F2IRND, I32, dst, 15);
-        p[9] |= 2; /* nearest even */
-        shader_source(p + 8, 0, TEMP, dst, XYZW);
-    }
-    pack_result(p, 0);
+    unpack(code + 40, 1, HALF_ZERO, mul ? I16 : F16);
+    unpack(code + 52, 2, DENOM_ZERO, mul ? I16 : F16);
+    u32 *p = binary_alu(code + 64, op, left, right, 0);
+    pack_result(p, I16);
+    image(p + 4, RESULT, 2, XYYY);
 
     /* The image sampler clamps Y to a singleton row. The image
      * instruction sequence clamps Z before adding the plane offset. */
@@ -289,10 +309,67 @@ void shader_binary(enum sp_op op, int shift, struct shader_operand a, struct sha
     p = tensor(p, DENOMINATOR, b.width, b.rows, b.planes, !mul);
     p = tensor(p, RESULT, width, rows, planes, 0);
     const u32 scales[] = {(127u + shift) << 23, 0, 0, 0};
-    p = arithmetic(p, scales, 0);
+    p = arithmetic(p, scales, 0, 0, 0);
     u32 y = shader_group(rows), z = shader_group(planes);
     shader_dispatch_group(shader_setup(p), SHADER_BINARY_CODE_BYTES / 16, 6, 8, y, z,
                           (width + 31) / 32, rows / y, planes / z);
+}
+
+/* All three images have one plane per channel. The dispatch covers
+ * exactly that depth, so base + z * stride needs no clamp. A channel
+ * vector reads (0,0) and broadcasts its first byte to both groups. */
+static void byte_image(u32 *p, u32 slot, u32 reg, int channel)
+{
+    shader_instruction(p, MOV, I32, reg, 3);
+    if (channel) {
+        shader_source(p, 2, IMMEDIATE, 0, 0);
+        p[3] |= 2u << 25;
+    } else shader_source(p, 2, TEMP, 0, XYYY);
+    shader_instruction(p + 4, IMADLO, I32, reg, 4);
+    shader_source(p + 4, 0, TEMP, 0, ZZZZ);
+    shader_source(p + 4, 1, UNIFORM, slot + 1, XXXX);
+    shader_source(p + 4, 2, UNIFORM, slot, XXXX);
+    image_io(p + 8, slot, reg, U8);
+}
+
+static void rebase(u32 *p, u32 reg)
+{
+    shader_instruction(p, XOR, I32, reg, 3);
+    shader_source(p, 0, TEMP, reg, XYZW);
+    shader_source(p, 2, UNIFORM, SCALE, ZZZZ);
+}
+
+void shader_product(struct shader_operand a, struct shader_operand b, u32 multiplier,
+                    const u32 zero[3], int sign, u32 *code, u32 *state)
+{
+    int channel = b.width != a.width || b.rows != a.rows;
+    memset(code, 0, SHADER_BINARY_PROGRAM_BYTES);
+    byte_image(code, NUMERATOR, 1, 0);
+    byte_image(code + 12, DENOMINATOR, 2, channel);
+    rebase(code + 24, 1);
+    rebase(code + 28, 2);
+    unpack(code + 32, 1, HALF_ZERO, U8);
+    unpack(code + 44, 2, DENOM_ZERO, U8);
+    /* The centered integer product fits exactly in binary32. Apply
+     * the combined scale once and round before adding the output zero. */
+    u32 *p = binary_alu(code + 56, SP_MUL, 0, channel, 1);
+    pack_result(p, U8);
+    rebase(p + 4, 1);
+    byte_image(p + 8, RESULT, 2, 0);
+
+    p = shader_prologue(state);
+    for (u32 slot = NUMERATOR; slot <= RESULT; slot += 2) {
+        struct shader_operand im = slot == DENOMINATOR ? b : a;
+        const u32 desc[] = {0, im.width, im.rows << 16 | im.width, 0x444051f0,
+                            im.width * im.rows, im.planes, 0x10da10b0, 0};
+        p = shader_uniform(p, slot * 4, desc);
+        p = shader_uniform(p, slot * 4 + 4, desc + 4);
+    }
+    const u32 scales[] = {multiplier, zero[2], sign ? 0x80808080 : 0, 0};
+    p = arithmetic(p, scales, 0, zero[0], zero[1]);
+    u32 y = shader_group(a.rows), z = shader_group(a.planes);
+    shader_dispatch_group(shader_setup(p), SHADER_PRODUCT_CODE_BYTES / 16, 6, 8, y, z,
+                          (a.width + 31) / 32, a.rows / y, a.planes / z);
 }
 
 static int valid(u32 elements, int fraction)
@@ -317,7 +394,7 @@ int shader_division(u32 width, u32 rows, int fraction, int check_midpoint, u32 *
     p = tensor(p, RESULT, width, rows, 1, fp16);
     const u32 scales[] = {0, (127u + (fp16 ? 0 : fraction)) << 23,
                           (127u + (fp16 ? 0 : 15)) << 23, check_midpoint ? 0x3f000000 : 0};
-    p = arithmetic(p, scales, fp16);
+    p = arithmetic(p, scales, fp16, 0, 0);
     u32 y = shader_group(rows);
     shader_dispatch_group(shader_setup(p), bytes / 16, 7, 8, y, 1, (width + 31) / 32, rows / y, 1);
     return 1;

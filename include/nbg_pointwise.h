@@ -150,6 +150,26 @@ static inline void nbg_add_pitch(uint32_t d[48], uint32_t pitch)
     d[19] = (d[19] & ~(1u << 27)) | d[33] << 27;
 }
 
+/* Add(skip, projection) must retain the original arithmetic order.
+ * Refill the external skip opposite the live projection ring. */
+static inline int nbg_link_secondary_add(uint32_t d[48], uint32_t pitch, uint32_t start, uint32_t bytes)
+{
+    const uint32_t base = 96*1024;
+    if (start == base) {
+        if (bytes > 512*1024 - d[14]) return 0;
+        d[13] += bytes;
+        d[14] += bytes;
+    } else if (d[14] > start) return 0;
+    d[8] = (d[8] & 65535) | pitch << 16;
+    d[16] = (d[16] & 65535) | pitch << 16;
+    d[26] = pitch >> 16 | (pitch & 0xffff0000);
+    d[19] = 0x03ffffff | (pitch % 64 ? 0 : 3u << 26);
+    d[31] |= 15u << 11;
+    d[33] = bytes / 32;
+    d[35] &= ~0x03ffffffu;
+    return 1;
+}
+
 /* The primary SRAM input depends on the previous NN store. Word 21
  * shares its address field with the high bits of the Add correction. */
 static inline void nbg_link_primary(uint32_t d[48], uint32_t bytes)

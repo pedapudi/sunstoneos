@@ -36,4 +36,9 @@ enum { SHADER_BINARY_CODE_BYTES = 28 * 16, SHADER_BINARY_PROGRAM_BYTES = 512 };
 void shader_binary(enum sp_op op, int shift, struct shader_operand a, struct shader_operand b,
                    uint32_t *code, uint32_t *state);
 
+/* Three packed byte images share the lane maps and patch offsets above.
+ * Zero points are in unsigned code space. Flip bit 7 for signed ports. */
+enum { SHADER_PRODUCT_CODE_BYTES = 27 * 16 };
+void shader_product(struct shader_operand a, struct shader_operand b, uint32_t multiplier,
+                    const uint32_t zero[3], int sign, uint32_t *code, uint32_t *state);
 #endif

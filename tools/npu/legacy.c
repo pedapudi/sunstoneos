@@ -238,7 +238,7 @@ static int operation(struct npu_workspace *work, const struct nbg_model *model, 
     struct image y = {.width=d[3] >> 6 & 8191, .height=d[3] >> 19,
         .channels=outputs, .row=d[17] & 65535, .plane=d[8] >> 16, .ring=(d[18] & NO_RING)*64};
     struct npu_pool2d window;
-    int max = op->kind == 2 && !coeff.data && npu_decode_maxpool_u8(d, &window);
+    int max = op->kind == 2 && !coeff.data && npu_decode_maxpool_bytes(d, &window);
     int i8 = mem->i8 && !transpose;
     if ((d[1] & 63) != (i8 ? 0x2a : 0) || (d[3] & 63) != (max ? 0 : 8) ||
         (d[19] & NO_RING) != (y.ring ? 0 : NO_RING) ||
@@ -564,7 +564,7 @@ static uint32_t retained(const struct vision_reader *r)
         uint32_t step = 1 + (d[20] >> 30 & 1);
         uint32_t plane = ((d[3] >> 6 & 8191) / step) * ((d[3] >> 19) / step);
         struct npu_pool2d window;
-        if (npu_decode_maxpool_u8(d, &window)) {
+        if (npu_decode_maxpool_bytes(d, &window)) {
             uint32_t rows = (d[3] >> 19) + window.edges.top + window.edges.bottom;
             if (rows < window.kernel_height) return 0;
             plane = (d[17] & 65535) * (1 + (rows - window.kernel_height) / window.stride);
@@ -596,7 +596,7 @@ static int read_vision(void *context, struct npu_vision_step *s)
         return 1;
     }
     struct npu_pool2d p;
-    if (op.kind == 2 && npu_decode_maxpool_u8(d, &p)) {
+    if (op.kind == 2 && npu_decode_maxpool_bytes(d, &p)) {
         if (x.source != 8) s->ring_bytes = retained(r);
         s->src_pitch = (d[16] >> 16) | (d[26] << 16);
         s->dst_pitch = (d[8] >> 16) | (d[26] & 0xffff0000);
@@ -604,6 +604,10 @@ static int read_vision(void *context, struct npu_vision_step *s)
     }
     struct nbg_span coeff;
     if (op.kind == 2 && d[0] == 0x80100046) {
+        if (x.source == 1) {
+            s->src = UINT32_MAX;
+            s->halo = VISION_INPUT;
+        }
         s->encoded = 1;
         return 1;
     }
@@ -643,13 +647,14 @@ static int canonical_vision(struct npu_workspace *w, struct npu_buffer graph, co
     for (unsigned i = 0; i < steps; ++i) {
         uint32_t word;
         memcpy(&word, r.desc.data + i*192 + 20*4, 4);
-        links += !!(word & NO_RING);
-        adds += vision_add(&r, i);
+        int add = vision_add(&r, i);
+        links += add || (word & NO_RING);
+        adds += add;
     }
     if (adds && adds + kernels != steps) return 0;
     base += adds;
     if (patches < base + 2*links) return 0;
-    uint32_t residual = adds ? (uint32_t)y->zero_point + 1 : 0;
+    uint32_t residual = adds ? (uint32_t)y->zero_point + (y->format == 3 ? 128 : 0) + 1 : 0;
     uint32_t lanes;
     if (!steps) return 0;
     memcpy(&lanes, r.desc.data + 24*4, 4);
@@ -753,22 +758,26 @@ static int images(struct npu_workspace *work, const struct nbg_model *model,
                 op.index != i-1) return 0;
             memcpy(d, desc.data + (i-1)*sizeof d, sizeof d);
             if (!sdk && op.kind == 2 && d[0] == 0x80100046) {
-                /* Only the primary operand is compact. Advance one full
+                /* Only the projected operand is compact. Advance one full
                  * plane per channel on the two external images. */
                 struct nbg_patch p, dst;
+                int secondary = d[33] > 1;
                 unsigned pitch = x.sizes[0]*x.sizes[1], plane = x.sizes[0]*(d[1] >> 19);
                 uint64_t n = (uint64_t)plane*x.sizes[2];
                 if (!plane || plane > pitch || !n || n > mem.size[8] || mem.size[2] != mem.size[1] ||
                     (uint64_t)pitch*x.sizes[2] != mem.size[1] ||
-                    !nbg_model_patch(model, op.first_patch+1, &p) || p.source != 8 ||
+                    !nbg_model_patch(model, op.first_patch + (secondary ? 4 : 1), &p) || p.source != 8 ||
                     !nbg_model_patch(model, op.first_patch+2, &dst) || dst.source != 2 ||
                     dst.source_offset > pitch-plane || p.source_offset > mem.size[8] - n) return 0;
-                uint8_t *primary = mem.region[8] + p.source_offset;
-                if (check && memchr(primary, 0, n)) return 0;
+                uint8_t *projected = mem.region[8] + p.source_offset;
+                if (check && memchr(projected, 0, n)) return 0;
                 for (unsigned c = 0; c < x.sizes[2]; ++c) {
                     unsigned at = dst.source_offset + c*pitch;
                     if (check) memset(mem.region[2] + at, 1, plane);
-                    else npu_add_image(d, primary + c*plane, mem.region[1] + at, mem.region[2] + at, plane);
+                    else {
+                        const uint8_t *a = projected + c*plane, *b = mem.region[1] + at;
+                        npu_add_image(d, secondary ? b : a, secondary ? a : b, mem.region[2] + at, plane);
+                    }
                 }
                 continue;
             }

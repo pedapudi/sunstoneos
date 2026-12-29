@@ -286,29 +286,34 @@ def softmax_width(shape, axis, version):
     return math.prod(shape[axis:])
 
 
-def quantized_add(graph, shapes, dtype):
+def quantized_binary(graph, shapes, dtype):
     from onnx import TensorProto
     from conv_onnx import scalar_affine
 
-    a, b, add, out = graph.node
-    # Add commutes, but the descriptor centers its two ports differently.
+    a, b, binary, out = graph.node
+    # The Add descriptor centers its two ports differently.
     # Keep each affine with its declared input even if the DQs are reversed.
     if len(graph.input) == 2 and a.input and a.input[0] != graph.input[0].name:
         a, b = b, a
     params = {t.name: t for t in graph.initializer}
-    if (len(graph.input) != 2 or len(graph.output) != 1 or len(set(shapes)) != 1 or shapes[0][0] != 1
+    channel = binary.op_type == 'Mul' and shapes[1] == (*shapes[0][:2], 1, 1) and shapes[1] != shapes[0]
+    if (len(graph.input) != 2 or len(graph.output) != 1 or shapes[0] != shapes[-1] or shapes[0][0] != 1
+            or (not channel and shapes[1] != shapes[0])
             or any(n.attribute for n in graph.node)
             or any(len(n.input) != 3 for n in (a, b, out))
             or [a.input[0], b.input[0]] != [t.name for t in graph.input]
-            or set(add.input) != {a.output[0], b.output[0]}
-            or out.input[0] != add.output[0] or out.output[0] != graph.output[0].name
+            or set(binary.input) != {a.output[0], b.output[0]}
+            or out.input[0] != binary.output[0] or out.output[0] != graph.output[0].name
             or {name for node in (a, b, out) for name in node.input[1:]} != params.keys()):
-        raise ValueError('expected two equal byte images, private dequantizations, Add and quantization')
+        raise ValueError('expected compatible byte images, private dequantizations, Add or Mul and quantization')
     _, c, h, w = shapes[0]
-    args = ['compile', 'add-i8' if dtype == TensorProto.INT8 else 'add-u8', str(w), str(h), str(c)]
+    kind = binary.op_type.lower() + ('-i8' if dtype == TensorProto.INT8 else '-u8')
+    args = ['compile', kind, str(w), str(h), str(c)]
     for node in (a, b, out):
         s, z = scalar_affine(*(params[name] for name in node.input[1:]), dtype=dtype)
         args.extend((format(s, '.9g'), str(z)))
+    if channel:
+        args.append('channel')
     return args, b''
 
 
@@ -356,9 +361,10 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
     graph = checked_graph(model)
     ops = tuple(node.op_type for node in graph.node)
     chain = ops == ('Conv', 'Relu', 'Conv', 'Relu')
-    qadd = ops == ('DequantizeLinear', 'DequantizeLinear', 'Add', 'QuantizeLinear')
+    qbinary = (len(ops) == 4 and ops[:2] == ('DequantizeLinear', 'DequantizeLinear')
+               and ops[2] in ('Add', 'Mul') and ops[3] == 'QuantizeLinear')
     qlinear = ops == ('QLinearConv',)
-    quantized = qlinear or qadd
+    quantized = qlinear or qbinary
     conv = qlinear or chain or ops in (('Conv',), ('Conv', 'Conv'), ('Conv', 'Relu'),
                             ('Conv', 'MaxPool'), ('Conv', 'Relu', 'MaxPool'))
     classifier = isinstance(calibration, dict) and ops in (
@@ -372,7 +378,7 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
     pool = average or ops in (('MaxPool',), ('GlobalMaxPool',))
     image = ops in (('Pad',), ('Resize',))
     remap = image or ops in (('Gather',), RELATIVE)
-    if not (qadd or conv or dense or ops in FORMATS):
+    if not (qbinary or conv or dense or ops in FORMATS):
         raise ValueError(f"unsupported ONNX graph: {' → '.join(ops)}")
     # Early Add, Mul, Sub and Gemm use explicit broadcasting attributes.
     # The Pad and Resize lowerings consume the later input-form parameters.
@@ -451,7 +457,7 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
     elif graph.initializer and not remap and ops not in (GLU, ('LayerNormalization',)):
         raise ValueError('expected graph inputs without constants')
 
-    rank = 4 if qadd or conv or pool or image else 3 if ops == RELATIVE else 2
+    rank = 4 if qbinary or conv or pool or image else 3 if ops == RELATIVE else 2
 
     if product:
         if len(inputs) != 2 or graph.initializer:
@@ -484,8 +490,8 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
         return dims
 
     shapes = [shape(v) for v in (*graph.input, *graph.output)]
-    if qadd:
-        return quantized_add(graph, shapes, element)
+    if qbinary:
+        return quantized_binary(graph, shapes, element)
     if conv:
         from conv_onnx import convolution
         return convolution(graph, shapes, affine, shape, chain=chain, calibration=calibration)

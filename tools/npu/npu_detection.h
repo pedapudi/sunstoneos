@@ -11,6 +11,7 @@ struct npu_detector {
     int zero;
     const float (*anchors)[4];
     const double (*decode)[4];
+    int score_xor; /* 128 for INT8, 0 for UINT8. The zero point uses the resulting bucket order. */
 };
 
 struct npu_detection {
@@ -28,7 +29,7 @@ static inline int npu_suppresses(struct npu_detection a, struct npu_detection b,
     return h * w / (area - h * w) > iou;
 }
 
-/* Pass completed UINT8 outputs y [count,4] and y1 [count,width].
+/* Pass the raw bytes of completed UINT8 or INT8 outputs y [count,4] and y1 [count,width].
  * Supply count + 256 unsigned words of scratch and limit output records.
  * All buffers are disjoint and borrowed only until return. */
 static inline unsigned npu_detect(const struct npu_detector *m, const uint8_t *boxes,
@@ -41,10 +42,12 @@ static inline unsigned npu_detect(const struct npu_detector *m, const uint8_t *b
         head[q] = m->count;
     for (unsigned i = m->count; i--;) {
         const uint8_t *row = scores + (size_t)i * m->width;
-        unsigned best = row[m->background];
-        for (unsigned j = m->background + 1; j < m->width; ++j)
-            if (row[j] > best)
-                best = row[j];
+        int best = 0;
+        for (unsigned j = m->background; j < m->width; ++j) {
+            int q = row[j] ^ m->score_xor;
+            if (q > best)
+                best = q;
+        }
         work[i] = head[best];
         head[best] = i;
     }
@@ -65,7 +68,7 @@ static inline unsigned npu_detect(const struct npu_detector *m, const uint8_t *b
             if (j < n)
                 continue;
             const uint8_t *row = scores + (size_t)i * m->width + m->background;
-            while (row[hit.category] != q)
+            while (row[hit.category] != (q ^ m->score_xor))
                 ++hit.category;
             out[n++] = hit;
             if (n == m->limit)

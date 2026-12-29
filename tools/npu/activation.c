@@ -106,7 +106,7 @@ void activation_table(enum npu_op op, int input_fl, int output_fl, u32 table[ACT
  * it selects knot (127 & 3) * 256 + byte without interpolation. */
 enum { BYTE_GRID = 3 * 256 };
 
-void activation_sigmoid8_program(u32 p[18])
+void activation_byte_program(u32 p[18])
 {
     enum { IO, VALUE, SUM, OFFSET = 4, ARG, SCALE };
     enum { ADD = 1, MUL = 1, MOVE = 1, SETUP = 1u << 16, DELAY = 9 };
@@ -119,27 +119,31 @@ void activation_sigmoid8_program(u32 p[18])
             SETUP | sp_unit(MOVE, IO, VALUE, ARG));
 }
 
-int activation_sigmoid8_lower(u32 rows, u32 cols, float scale, int zero, int sign,
-                              u32 d[48], u32 table[ACT_WORDS])
+static uint8_t sigmoid8(int i, struct npu_affine q, int sign)
 {
-    if (!d || !table || !rows || rows > 8191 || !cols || cols > 8191 ||
-        !(scale > 0 && __builtin_isfinite(scale)) || (unsigned)sign > 1 ||
-        zero < -128 * sign || zero > 255 - 128 * sign) return 0;
-    /* Both ports carry raw bytes. Fold signedness and both zero points
-     * into the knots so the stream processor always indexes unsigned. */
+    int offset = sign * 128;
+    int x = (i ^ offset) - offset - q.zero;
+    double e = activation_decay((double)(x < 0 ? -x : x) * q.scale);
+    double y = 256 * (x < 0 ? e : 1) / (1 + e);
+    /* Round once to nearest even before packing. Packing the real
+     * value first can turn a near tie into an exact half code. */
+    int code = (int)y;
+    if (y - code > 0.5 || (y - code == 0.5 && (code & 1))) ++code;
+    return (code > 255 ? 255 : code) ^ offset;
+}
+
+void activation_byte_table(u32 table[ACT_WORDS], const uint8_t *codes, struct npu_affine q, int sign)
+{
+    /* Both ports carry raw bytes. The knots include the signedness
+     * and zero points, so the stream processor always indexes unsigned. */
     memset(table, 0, ACT_WORDS * sizeof *table);
     table[1024] = 0x22u << 24;
-    int offset = sign * 128;
-    for (int i = 0; i < 256; ++i) {
-        int x = (i ^ offset) - offset - zero;
-        double e = activation_decay((double)(x < 0 ? -x : x) * scale);
-        double y = 256 * (x < 0 ? e : 1) / (1 + e);
-        /* Round once to nearest even before packing. Packing the real
-         * value first can turn a near tie into an exact half code. */
-        int q = (int)y;
-        if (y - q > 0.5 || (y - q == 0.5 && (q & 1))) ++q;
-        table[BYTE_GRID + i] = activation_pack((q > 255 ? 255 : q) ^ offset);
-    }
+    for (int i = 0; i < 256; ++i)
+        table[BYTE_GRID + i] = activation_pack(codes ? codes[i] : sigmoid8(i, q, sign));
+}
+
+void activation_byte_descriptor(u32 rows, u32 cols, u32 d[48])
+{
     u32 plane = rows * cols, shape = rows << 19 | cols << 6;
     /* The same 640-byte tile as 320 halfwords, with seven bits per axis. */
     u32 tx = cols < 127 ? cols : 127, ty = rows < 640 / tx ? rows : 640 / tx;
@@ -156,12 +160,6 @@ int activation_sigmoid8_lower(u32 rows, u32 cols, float scale, int zero, int sig
         [29]=bits(0x1p-8f), [30]=0xff800000, [31]=0x8000, [35]=0x07ffffff
     };
     memcpy(d, desc, sizeof desc);
-    return 1;
-}
-
-uint8_t activation_sigmoid8_evaluate(const u32 table[ACT_WORDS], uint8_t input)
-{
-    return (uint8_t)activation_unpack(table[BYTE_GRID + input]);
 }
 
 /* The transpose and unary pass exchange whole, disjoint SRAM planes.
@@ -199,6 +197,16 @@ static u32 entry(const void *table, unsigned index)
     u32 word;
     memcpy(&word, (const unsigned char *)table + 4 * index, sizeof word);
     return word;
+}
+
+int activation_byte_decode(const void *table, uint8_t codes[256])
+{
+    for (int i = 0; i < 256; ++i) {
+        float code = activation_unpack(entry(table, BYTE_GRID + i));
+        if (!(code >= 0 && code <= 255)) return 0;
+        codes[i] = (uint8_t)code;
+    }
+    return 1;
 }
 
 enum npu_op activation_kind(const void *table, int half, int input_fl)

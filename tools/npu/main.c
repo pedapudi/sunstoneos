@@ -243,6 +243,15 @@ static size_t compile(struct npu_buffer b, int n, char **a)
         free(indices);
         return len;
     }
+    if (n >= 8 && n <= 13 && !strcmp(a[0], "lookup")) {
+        int xs = !strcmp(a[1], "i8"), ys = !strcmp(a[4], "i8");
+        uint8_t codes[256];
+        uint32_t shape[6];
+        if ((!xs && strcmp(a[1], "u8")) || (!ys && strcmp(a[4], "u8")) ||
+            !exact(stdin, codes, sizeof codes)) return 0;
+        for (int i = 0; i < n-7; ++i) shape[i] = number(a[n-1-i]);
+        return npu_lookup_bytes(b, n-7, shape, affine(a+2, xs), xs, affine(a+5, ys), ys, codes);
+    }
     if (n >= 4 && n <= 9 && (!strcmp(a[0], "sigmoid-u8") || !strcmp(a[0], "sigmoid-i8"))) {
         int sign = !strcmp(a[0], "sigmoid-i8");
         uint32_t shape[6];
@@ -275,13 +284,16 @@ static size_t compile(struct npu_buffer b, int n, char **a)
         }
         return npu_concat_affine(b, rank, rank-1-axis, count, shapes, q, sign);
     }
+    if (n == 8 && (!strcmp(a[0], "slice-u8") || !strcmp(a[0], "slice-i8"))) {
+        int sign = !strcmp(a[0], "slice-i8");
+        uint32_t size[] = {number(a[1]), number(a[2]), number(a[3])};
+        return npu_slice_channels(b, size, number(a[4]), number(a[5]), affine(a+6, sign), sign);
+    }
     if (n == 9 && (!strcmp(a[0], "channels-u8") || !strcmp(a[0], "channels-i8"))) {
         int sign = !strcmp(a[0], "channels-i8");
         uint32_t size[] = {number(a[1]), number(a[2]), number(a[3])};
-        unsigned z = zero_point(a[7], sign);
-        if (z > 255) return 0;
-        struct npu_affine q = {scale(a[6]), sign ? (int8_t)z : (int)z};
-        return npu_pad_channels(b, size, number(a[4]), number(a[5]), q, sign, zero_point(a[8], sign));
+        return npu_pad_channels(b, size, number(a[4]), number(a[5]), affine(a+6, sign), sign,
+                                zero_point(a[8], sign));
     }
     int concat_i8 = !strcmp(a[0], "concat-i8"), concat_u8 = !strcmp(a[0], "concat-u8");
     int concat_q = !strcmp(a[0], "concat-q");
@@ -393,16 +405,13 @@ static size_t compile(struct npu_buffer b, int n, char **a)
         if (strcmp(a[n-1], "f16") && (!position(a[n-1], &f) || f < 0)) return 0;
         return npu_reciprocal(b, n - 2, sizes, f);
     }
-    if (n == 10 && (!strcmp(a[0], "add-u8") || !strcmp(a[0], "add-i8"))) {
-        int sign = !strcmp(a[0], "add-i8");
+    int add = !strcmp(a[0], "add-u8") || !strcmp(a[0], "add-i8");
+    int mul = !strcmp(a[0], "mul-u8") || !strcmp(a[0], "mul-i8");
+    if (((add || mul) && n == 10) || (mul && n == 11 && !strcmp(a[10], "channel"))) {
+        int sign = a[0][4] == 'i';
         uint32_t size[] = {number(a[1]), number(a[2]), number(a[3])};
-        struct npu_affine q[3];
-        for (unsigned i = 0; i < 3; ++i) {
-            unsigned zero = zero_point(a[5+2*i], sign);
-            if (zero > 255) return 0;
-            q[i] = (struct npu_affine){scale(a[4+2*i]), sign ? (int8_t)zero : (int)zero};
-        }
-        return npu_encode_add(b, size, q, sign);
+        struct npu_affine q[] = {affine(a+4, sign), affine(a+6, sign), affine(a+8, sign)};
+        return mul ? npu_encode_mul(b, size, q, sign, n == 11) : npu_encode_add(b, size, q, sign);
     }
     enum npu_op binary = !strcmp(a[0], "add") ? NPU_ADD : !strcmp(a[0], "sub") ? NPU_SUB :
                          !strcmp(a[0], "mul") ? NPU_MUL : 0;
@@ -441,6 +450,16 @@ static size_t compile(struct npu_buffer b, int n, char **a)
         if (affine && !step) return 0;
         return npu_encode_softmax(b, rank, sizes, step, affine ? number(a[n-1]) : 0, cols, row, u8);
     }
+    if (n >= 6 && n <= 11 && !strcmp(a[0], "convert") && (*a[n-4] == 'q' || *a[n-4] == 'i' || *a[n-4] == 'u')) {
+        int narrow = *a[n-4] == 'q';
+        char **byte = a+n-4+narrow;
+        const char *fixed = narrow ? a[n-4] : a[n-1];
+        int sign = !strcmp(*byte, "i8"), f;
+        if ((!sign && strcmp(*byte, "u8")) || *fixed != 'q' || !position(fixed+1, &f)) return 0;
+        uint32_t sizes[6];
+        for (int i = 0; i < n-5; ++i) sizes[i] = number(a[n-5-i]);
+        return npu_convert_bytes(b, n-5, sizes, affine(byte+1, sign), sign, f, narrow);
+    }
     int relu = !strcmp(a[0], "relu");
     int formats = n >= 4 && (*a[n-1] == 'q' || !strcmp(a[n-1], "f16"));
     int rank = n - 1 - (formats ? 2 : relu);
@@ -467,8 +486,14 @@ static size_t compile(struct npu_buffer b, int n, char **a)
         for (unsigned i = 0; i < sizeof shaders / sizeof *shaders; ++i)
             if (!strcmp(a[0], shaders[i])) return npu_unary(b, i, rank, sizes);
     }
+    if (n == 8 && (!strcmp(a[0], "mean-u8") || !strcmp(a[0], "mean-i8"))) {
+        int sign = a[0][5] == 'i';
+        unsigned size[] = {number(a[1]), number(a[2]), number(a[3])};
+        return npu_mean_bytes(b, size, affine(a+4, sign), affine(a+6, sign), sign);
+    }
     int average = n == 9 && !strcmp(a[0], "avgpool");
-    if (average || (n == 6 && !strcmp(a[0], "maxpool")) || (n == 9 && !strcmp(a[0], "maxpool-u8"))) {
+    int i8 = n == 9 && !strcmp(a[0], "maxpool-i8");
+    if (average || i8 || (n == 6 && !strcmp(a[0], "maxpool")) || (n == 9 && !strcmp(a[0], "maxpool-u8"))) {
         struct npu_pool2d p = {average ? NPU_AVERAGE_POOL : NPU_MAX_POOL,
                              number(a[1]),number(a[2]),number(a[3]),number(a[4]),
                              number(a[4 + average]),number(a[5 + average]),0,0,{0}};
@@ -477,9 +502,9 @@ static size_t compile(struct npu_buffer b, int n, char **a)
         } else if (n == 9) {
             unsigned same = number(a[6]);
             if (same > 1) return 0;
-            p.kind = NPU_MAX_POOL_U8;
+            p.kind = i8 ? NPU_MAX_POOL_I8 : NPU_MAX_POOL_U8;
             if (same) p.edges = npu_pool_same(p);
-            return npu_maxpool_u8(b, p, scale(a[7]), number(a[8]));
+            return npu_maxpool_bytes(b, p, affine(a + 7, i8));
         }
         return npu_pool2d(b, p);
     }
@@ -507,6 +532,11 @@ static size_t compile(struct npu_buffer b, int n, char **a)
             npu_layernorm(b, dims, sizes, params, params + cols, number(a[n-2]), number(a[n-1])) : 0;
         free(params);
         return nbytes;
+    }
+    if (n == 8 && (!strcmp(a[0], "resize-u8") || !strcmp(a[0], "resize-i8"))) {
+        int sign = !strcmp(a[0], "resize-i8");
+        return npu_resize_bytes(b, number(a[1]), number(a[2]), number(a[3]), number(a[4]), number(a[5]),
+                                affine(a+6, sign), sign);
     }
     if (n == 6 && !strcmp(a[0], "resize"))
         return npu_resize_to(b, number(a[1]), number(a[2]), number(a[3]), number(a[4]), number(a[5]));
@@ -757,12 +787,16 @@ int main(int argc, char **argv)
               "npucc compile concat-u8|concat-i8 SCALE ZERO AXIS RANK DIMS... [DIMS...]\n"
               "npucc compile join-u8|join-i8 YS YZ AXIS RANK XS XZ DIMS... [XS XZ DIMS...]\n"
               "npucc compile transpose-u8|transpose-i8 SCALE ZERO COLS RANK DIMS... OUT_DIMS...\n"
+              "npucc compile lookup u8|i8 XS XZ u8|i8 YS YZ DIMS... < 256-codes\n"
               "npucc compile sigmoid-u8|sigmoid-i8 SCALE ZERO DIMS...\n"
+              "npucc compile slice-u8|slice-i8 W H C START COUNT SCALE ZERO\n"
               "npucc compile channels-u8|channels-i8 W H C BEFORE AFTER SCALE ZERO VALUE\n"
               "npucc compile concat W H LEFT_CHANNELS RIGHT_CHANNELS\n"
               "npucc compile resize W H CHANNELS [OUT_W OUT_H]\n"
+              "npucc compile resize-u8|resize-i8 W H CHANNELS OUT_W OUT_H SCALE ZERO\n"
               "npucc compile maxpool W H CHANNELS K STRIDE\n"
-              "npucc compile maxpool-u8 W H CHANNELS K STRIDE SAME SCALE ZERO\n"
+              "npucc compile maxpool-u8|maxpool-i8 W H CHANNELS K STRIDE SAME SCALE ZERO\n"
+              "npucc compile mean-u8|mean-i8 W H CHANNELS XS XZ YS YZ\n"
               "npucc compile avgpool W H CHANNELS KW KH STRIDE IN_FL OUT_FL\n"
               "npucc compile pad W H CHANNELS [F [TOP LEFT BOTTOM RIGHT [CODE]]]\n"
               "npucc compile layernorm DIMS... IN_FL OUT_FL < beta-gamma\n"
@@ -777,7 +811,9 @@ int main(int argc, char **argv)
               "npucc compile temporal X_FL W_FL PRE_FL SILU_FL PW_FL Y_FL < parameters\n"
               "npucc compile linear|linear-q ROWS K N XS YS < weights-bias-scales\n"
               "npucc compile convert|relu DIMS... IN_FORMAT OUT_FORMAT\n"
+              "npucc compile convert DIMS... u8|i8 SCALE ZERO qF (or qF u8|i8 SCALE ZERO)\n"
               "npucc compile sigmoid|tanh|swish DIMS... [IN_FORMAT OUT_FORMAT]\n"
+              "npucc compile mul-u8|mul-i8 W H C AS AZ BS BZ YS YZ [channel]\n"
               "npucc compile add-u8|add-i8 W H C AS AZ BS BZ YS YZ\n"
               "npucc compile add|sub DIMS... [x DIMS...] [qY]\n"
               "npucc compile mul DIMS... [x DIMS...] [qA qB qY]\n"

@@ -75,6 +75,7 @@ uint32_t npu_conv_link(uint32_t descriptors[96], uint32_t bytes, int high,
 
     a[18] |= ring / 64;
     a[19] &= 1u << 26;
-    nbg_link_primary(b, ring);
+    /* A linked secondary already owns the ring. The primary still refills. */
+    if (b[33] <= 1) nbg_link_primary(b, ring);
     return ring;
 }

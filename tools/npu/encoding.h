@@ -22,10 +22,28 @@ struct npu_vision_layout {
 size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *, struct npu_vision_layout layout,
                   int (*next)(void *, struct npu_vision_step *), void *);
 
+/* One byte port and one fixed INT16 port. Narrowing puts bytes at the output. */
+size_t npu_convert_bytes(struct npu_buffer, unsigned rank, const uint32_t *sizes,
+                         struct npu_affine q, int sign, int fraction, int narrow);
 int npu_affine_gain(float src, float dst, int sign, uint32_t *weight, uint32_t *gain);
 size_t npu_pad_channels(struct npu_buffer, const uint32_t size[3], uint32_t before, uint32_t after,
                         struct npu_affine q, int sign, unsigned fill);
+size_t npu_slice_channels(struct npu_buffer, const uint32_t size[3], uint32_t first, uint32_t count,
+                          struct npu_affine q, int sign);
+size_t npu_mean_bytes(struct npu_buffer, const uint32_t size[3], struct npu_affine input,
+                      struct npu_affine output, int sign);
 size_t npu_encode_add(struct npu_buffer, const uint32_t size[3], const struct npu_affine q[3], int sign);
+
+size_t npu_encode_mul(struct npu_buffer, const uint32_t size[3], const struct npu_affine q[3],
+                      int sign, int channel);
+
+/* Beyond 256 every nonzero integer product saturates. Bound the
+ * multiplier there to keep conversion and output-zero addition in range. */
+static inline float npu_mul_scale(const struct npu_affine q[3])
+{
+    double scale = (double)q[0].scale * q[1].scale / q[2].scale;
+    return scale >= 256 ? 256 : (float)scale;
+}
 
 size_t npu_reencode_projection(struct npu_buffer, const struct npu_linear *, int fixed,
                                int (*decode)(const void *, unsigned, unsigned, struct npu_linear *),
@@ -50,7 +68,7 @@ size_t npu_reencode_dual(struct npu_buffer, const struct npu_conv branches[2],
 int npu_window_lower(struct npu_pool2d p, const struct npu_border *border,
                      uint32_t descriptor[48], uint32_t *coeff, uint32_t *sram,
                      uint32_t *bytes, uint32_t *width, uint32_t *height);
-int npu_decode_maxpool_u8(const uint32_t descriptor[48], struct npu_pool2d *p);
+int npu_decode_maxpool_bytes(const uint32_t descriptor[48], struct npu_pool2d *p);
 int npu_pool_evaluate(struct npu_pool2d p, const void *input, void *output);
 int npu_pad_evaluate(uint32_t width, uint32_t height, uint32_t channels, struct npu_border border,
                      const void *input, void *output);

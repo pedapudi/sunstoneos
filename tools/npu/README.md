@@ -65,7 +65,7 @@ and fit. An explicit conversion or another reader keeps the intermediate
 visible. Add after Mul needs a binary16 conversion of the product when
 the two operations run as separate stages.
 
-For UINT8 convolution, `--fuse` keeps private chains in one device graph.
+For UINT8 and INT8 convolution, `--fuse` keeps private chains in one device graph.
 The encoder counts each core's bytes with and without a zero symbol,
 including padding, and writes the smaller bank. Regenerate native graphs
 when the compiler changes their layout. The emulator checks canonical
@@ -75,9 +75,9 @@ bytes agree, including bias and kernel order. Each band still reads it.
 A visible result or a second reader ends the chain. When the next
 group reads a whole image, the planner can assemble it in SRAM from
 successive bands. It charges for extra filter reads and repeated rows
-before deciding whether to avoid a round trip to DRAM. If the chain ends
-in `Add(projection, original_input)`, the compiler can keep a rounded
-projection in SRAM until Add consumes it. Each band reads the matching
+before deciding whether to avoid a round trip to DRAM. If a final Add
+combines the projection with the original input, in either order, the
+compiler can keep the rounded projection in SRAM. Each band reads the matching
 rows of the original input. If the two live bands and filters cannot
 fit, the graphs exchange the same codes through linked ports.
 Calibrated convolution can absorb private ReLU and 2×2 or 3×3 MaxPool. AveragePool
@@ -107,10 +107,10 @@ Only operators needed to produce those tensors are translated.
 
 For a detector ending in `TFLite_Detection_PostProcess`, use
 `--cpu-detection boxes.h` in place of `--output-tensors`. The NPU graph
-ends at the UINT8 box and score rows (`y` and `y1`). The application CPU
+ends at the byte box and score rows (`y` and `y1`). The application CPU
 decodes boxes and runs fast non-maximum suppression with one class per
-box. The importer supports inline UINT8 anchors or float anchors with
-both input rows produced by Dequantize.
+box. Use UINT8 anchors with UINT8 rows, or float anchors with both
+rows produced by dequantizing INT8 or UINT8 codes.
 
 Add `tools/npu` to the include path and include the generated `boxes.h`.
 After completion, keep both outputs readable until the call returns.
@@ -125,17 +125,15 @@ unsigned count = npu_detect(&npu_detection_model, y, y1, work, hits);
 The first `count` records contain unclipped corners, scores and zero-based
 foreground categories in descending score order.
 
-For INT8, use planar input. Ordinary and depthwise convolutions take
-symmetric weights with one scale or a scale per output channel. The
-compiler also supports channel padding, equal-shaped signed Add, global
-averages and a final row of logits. With `--fuse`, adjacent convolutions
-can share device memory while preserving the rounding between layers.
-Only fold ReLU or ReLU6 when saturation at the output code limits
-already implements that clamp.
-
-For UINT8 the translator accepts ordinary or depthwise convolution, global average
-pooling, 2×2 and 3×3 MaxPool, channel concatenation, equal-shaped Add,
-reshaping 1×1 logits to a row and final Softmax. MaxPool preserves codes.
+Both byte types support ordinary and depthwise convolution, global means,
+2×2 and 3×3 MaxPool, asymmetric nearest resize, channel padding and
+contiguous channel slices. INT8 uses planar input and symmetric filters
+with one scale or a scale per output channel. Saturation can implement
+a fused ReLU or ReLU6 when the output range matches the clamp.
+Add and Mul accept equal images. Mul can also take one gain per channel.
+The compiler evaluates private scalar expressions such as HardSwish
+over all 256 input codes and rounds at each explicit quantization.
+UINT8 also supports a final Softmax.
 The translator rescales differing Concat inputs before the join. A private
 conversion can write directly into a contiguous slice of the result.
 When all inputs to a
@@ -155,10 +153,14 @@ The A733 rounds at different points from TFLite. See the
 
 Use rows or NCHW images for one input. For several inputs, supply an
 `.npz` archive keyed by ONNX input name. Stack complete input tensors
-along axis zero when calibrating runtime Mul or MatMul. Pair examples
+along axis zero when calibrating runtime Add, Mul or MatMul. Pair examples
 in order or share one tensor across all examples of the other operand.
 The compiler propagates samples through each stage. Dense projections,
-runtime MatMul, Mul and ReLU share signed INT16 fixed-point tensors.
+runtime MatMul, Mul and ReLU use signed INT16 fixed-point tensors.
+Softmax emits binary16 and can feed later operations. Add accepts
+binary16 operands or equal byte images. The compiler shares each needed
+conversion among its readers. An exposed intermediate keeps its original
+format. The first reader determines the format of a shared graph input.
 The `linear-q` command takes
 the same arguments as `linear` and requires normal power-of-two scales.
 
@@ -200,6 +202,7 @@ are dictionaries of raw tensor bytes by name.
 | Compile arguments | Raw input | Raw output |
 | --- | --- | --- |
 | `convert DIMS... IN OUT` | Finite binary16 (`f16`) or signed `q0`–`q126` | Signed `q0`–`q112` from binary16, or `f16` from signed codes |
+| `convert DIMS... u8 SCALE ZERO qF` | Affine byte or signed QF, either direction | Swap the formats for the reverse conversion. Use `i8` for signed bytes |
 | `relu DIMS... F` or `relu DIMS... IN OUT` | Signed QF or a `convert` input | Same scale or a `convert` output |
 | `add DIMS... [x DIMS...] [qY]`, `sub DIMS... [x DIMS...] [qY]` | Two finite binary16 tensors | Signed QY, default Q12 |
 | `mul DIMS... [x DIMS...] [qA qB qY]` | Signed QA and QB | Signed QY, defaults 13, 12, 12 |
@@ -221,6 +224,11 @@ are dictionaries of raw tensor bytes by name.
 | `pad W H C [F [TOP LEFT BOTTOM RIGHT [CODE]]]` | Signed QF NCHW image (default Q13) | Crop or fill a constant border |
 | `maxpool W H C K S` | Finite binary16, NCHW batch one | Binary16 maxima in K × K windows |
 | `maxpool-u8 W H C K S SAME SCALE ZERO` | UINT8, NCHW batch one | Maxima for valid windows (0) or SAME_UPPER (1), preserving codes |
+| `mean-u8 W H C XS XZ YS YZ` | Byte image | One mean per plane, with exact centered integer sum up to 2²⁴ |
+| `resize-u8 W H C OUT_W OUT_H SCALE ZERO` | Byte image | Nearest neighbor with floor rounding |
+| `slice-u8 W H C START COUNT SCALE ZERO` | Byte image | COUNT planes from zero-based START |
+| `mul-u8 W H C AS AZ BS BZ YS YZ [channel]` | Two images or one image and C gains | Rescaled products |
+| `lookup X XS XZ Y YS YZ DIMS...` | X and Y each `u8` or `i8` | Read 256 output codes from stdin in raw byte order |
 | `avgpool W H C KW KH S I O` | Signed QI, NCHW batch one | Signed QO means in KW × KH windows |
 | `concat-axis AXIS RANK DIMS... [DIMS...]` | One to eight binary16 tensors of equal rank | Join along the selected axis |
 | `concat-u8 SCALE ZERO AXIS RANK DIMS... [DIMS...]` | Byte tensors with a common scale and zero point | Join along the selected axis, preserving codes |
@@ -233,8 +241,7 @@ are dictionaries of raw tensor bytes by name.
 | `linear R K N XS YS` | Signed INT16, scale XS | Signed INT16, scale YS |
 | `conv W H IN OUT XS XZ WS WZ YS YZ [K PAD STRIDE [GROUPS [maxpool]]]` | One NCHW image of affine UINT8 codes | UINT8, OUT channels |
 
-The byte Concat, Join, Sigmoid and Transpose commands also take `-i8`
-instead of `-u8` for signed codes.
+These byte commands also accept `-i8` for signed codes where shown with `-u8`.
 The CLI reads exact little-endian tensor bytes. Q12 means a signed 16-bit
 integer multiplied by 2⁻¹². Concatenate dense row-major operands in input
 order. Use one to six positive extents for `DIMS...`, outermost

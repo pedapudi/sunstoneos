@@ -3,7 +3,7 @@
 
 #include <stdint.h>
 
-/* A 2x2 or 3x3 maximum over a planar UINT8 identity stream.
+/* A 2x2 or 3x3 maximum over a planar byte identity stream.
  * The kernel size is encoded in bit 29. No weights are fetched. */
 static inline int nbg_image_maximum(uint32_t mode, uint32_t data, uint32_t options)
 {

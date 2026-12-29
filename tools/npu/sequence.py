@@ -66,7 +66,7 @@ def _schedule(nodes, uses, formats, conversions):
             continue
         if node.op_type == 'DequantizeLinear' and nodes[parents[0]].op_type not in ('Flatten', 'Reshape'):
             continue
-        if node.op_type == 'Add' and all(nodes[j].op_type == 'DequantizeLinear' for j in parents):
+        if node.op_type in ('Add', 'Mul') and all(nodes[j].op_type == 'DequantizeLinear' for j in parents):
             for j in parents:
                 end[j] = end[i]
         else:
@@ -98,17 +98,29 @@ def stages(graph, formats, conversions, uses, values, fuse):
                     continue
             if node.op_type == 'DequantizeLinear':
                 if uses[x] == 1 and i < len(nodes) and nodes[i].input[0] == x:
-                    q = i + (nodes[i].op_type == 'Sigmoid' and uses[nodes[i].output[0]] == 1)
+                    q = i
+                    while (q < len(nodes) and nodes[q].op_type in
+                           ('Sigmoid', 'HardSwish', 'LeakyRelu', 'Relu', 'Clip', 'Mul', 'Add', 'GlobalAveragePool')
+                           and uses[nodes[q].output[0]] == 1 and nodes[q].input[0] == nodes[q-1].output[0]
+                           and all(k in constants for k in nodes[q].input[1:] if k)):
+                        q += 1
                     if (q < len(nodes) and nodes[q].op_type == 'QuantizeLinear'
                             and nodes[q].input[0] == nodes[q-1].output[0]):
                         yield nodes[i-1:q+1]
                         i = q+1
                         continue
                 group = nodes[i-1:i+3]
-                if ([n.op_type for n in group[1:]] == ['DequantizeLinear', 'Add', 'QuantizeLinear']
+                if (len(group) == 4 and group[1].op_type == 'DequantizeLinear'
+                        and group[2].op_type in ('Add', 'Mul') and group[3].op_type == 'QuantizeLinear'
                         and all(uses[n.output[0]] == 1 for n in group[:3])
                         and {n.output[0] for n in group[:2]} == set(group[2].input)
                         and group[2].output[0] == group[3].input[0]):
+                    # The channel multiplier occupies the second device port.
+                    # Move its DQ with it so the scale always follows the data.
+                    if (group[2].op_type == 'Mul'
+                            and values[group[0].output[0]].type.tensor_type.shape
+                            != values[group[2].output[0]].type.tensor_type.shape):
+                        group = [group[1], group[0], *group[2:]]
                     yield group
                     i += 3
                     continue
@@ -185,7 +197,7 @@ def _samples(path, inputs):
     return arrays
 
 
-def _softmax(fragment, samples):
+def _softmax(fragment, samples, *, half=False, propagate=False):
     from conv_onnx import _affine, scalar_affine
     from import_onnx import softmax_width
     from onnx import TensorProto
@@ -222,9 +234,19 @@ def _softmax(fragment, samples):
         scale, zero = affine(graph.node[-3])
         if affine(graph.node[-1]) != (1/256, 0):
             raise ValueError('expected Softmax probability codes with scale 1/256 and zero point 0')
-    else:
+    elif not half:
         scale, zero = _affine(samples[source.name])
-    cmd = ['compile', 'softmax-u8', *map(str, dims), format(scale, '.9g'), str(zero)]
+    if propagate:
+        import numpy as np
+        # Axis zero can contain multiple examples. Normalize each contiguous
+        # reduction independently, retaining the ONNX output shape per example.
+        logits = samples[source.name].reshape(-1, cols)
+        exp = np.exp(logits - logits.max(axis=1, keepdims=True))
+        probabilities = exp / exp.sum(axis=1, keepdims=True)
+        samples[graph.output[0].name] = probabilities.reshape(-1, *result[1:])
+    cmd = ['compile', 'softmax' if half else 'softmax-u8', *map(str, dims)]
+    if not half:
+        cmd.extend((format(scale, '.9g'), str(zero)))
     cmd.append('row' if row else f'cols={cols}')
     if encoded:
         cmd.append('u8')
@@ -250,7 +272,7 @@ def _code_ranges(graph, constants, values):
             raise ValueError(f'conflicting quantization on {name!r}')
 
     for n in graph.node:
-        if n.op_type in ('MaxPool', 'Concat', 'Flatten', 'Reshape', 'Pad', 'Transpose'):
+        if n.op_type in ('MaxPool', 'Concat', 'Flatten', 'Reshape', 'Pad', 'Transpose', 'Resize', 'Slice'):
             for x in n.input if n.op_type == 'Concat' else n.input[:1]:
                 links.setdefault(x, []).append(n.output[0])
                 links.setdefault(n.output[0], []).append(x)
@@ -279,11 +301,86 @@ def _code_ranges(graph, constants, values):
     return scales
 
 
+def _byte_unary(graph):
+    """Lower one quantization interval, retaining every observed rounding boundary."""
+    import numpy as np
+    from onnx import TensorProto, helper, numpy_helper
+    from conv_onnx import scalar_affine
+
+    const = {t.name: t for t in graph.initializer}
+
+    def port(value, node):
+        t = value.type.tensor_type
+        if (t.elem_type not in (TensorProto.UINT8, TensorProto.INT8)
+                or len(node.input) != 3 or any(a.name != 'axis' for a in node.attribute)
+                or any(v not in const for v in node.input[1:])):
+            raise ValueError('expected byte tensors with constant scalar quantization')
+        s, z = scalar_affine(*(const[v] for v in node.input[1:]), dtype=t.elem_type)
+        return ('i8' if t.elem_type == TensorProto.INT8 else 'u8'), [format(s, '.9g'), str(z)]
+
+    def scalar(name):
+        t = const[name]
+        if t.data_type != TensorProto.FLOAT or t.dims or t.data_location or t.external_data or t.HasField('segment'):
+            raise ValueError('expected a scalar float32 constant')
+        v = numpy_helper.to_array(t).item()
+        if not math.isfinite(v):
+            raise ValueError('expected a finite constant')
+        return v
+
+    if len(graph.input) != 1:
+        raise ValueError('expected one byte input')
+    src, dst = [[d.dim_value for d in p.type.tensor_type.shape.dim] for p in (graph.input[0], graph.output[0])]
+    x, before = port(graph.input[0], graph.node[0])
+    y, after = port(graph.output[0], graph.node[-1])
+    ops = graph.node[1:-1]
+    if len(ops) == 1 and ops[0].op_type == 'GlobalAveragePool':
+        if len(src) != 4 or src[0] != 1 or dst != [*src[:2], 1, 1] or x != y or ops[0].attribute:
+            raise ValueError('expected a global mean on one byte image')
+        return ['compile', 'mean-'+x, *map(str, src[:0:-1]), *before, *after], None
+    if src != dst or not src or min(src) <= 0:
+        raise ValueError('expected a shape-preserving quantization interval')
+    if x == y and not ops:
+        return ['compile', 'join-'+x, *after, '0', str(len(src)), *before, *map(str, src)], None
+    if (len(ops) == 1 and ops[0].op_type == 'Sigmoid' and x == y
+            and after == ['0.00390625', '-128' if y == 'i8' else '0']):
+        return ['compile', 'sigmoid-'+x, *before, *map(str, src)], None
+
+    # A byte has a finite domain. Compile the actual expression for each
+    # raw byte, then round once at QuantizeLinear. No samples are needed.
+    v = np.arange(256, dtype='u1').view('i1' if x == 'i8' else 'u1').astype('f4')
+    v = (v - int(before[1])) * np.float32(before[0])
+    for op in ops:
+        attrs = {a.name: helper.get_attribute_value(a) for a in op.attribute}
+        if op.op_type == 'HardSwish':
+            # ONNX HardSigmoid multiplies by its binary32 alpha before adding beta.
+            v = v * np.clip(v * np.float32(1/6) + .5, 0, 1)
+        elif op.op_type == 'LeakyRelu':
+            v = np.where(v >= 0, v, v * attrs.pop('alpha', .01))
+        elif op.op_type == 'Relu':
+            v = np.maximum(v, 0)
+        elif op.op_type == 'Clip':
+            lo, hi = [scalar(k) if k else None for k in [*op.input[1:], '', ''][:2]]
+            v = np.clip(v, lo, hi)
+        elif op.op_type in ('Add', 'Mul'):
+            k = scalar(op.input[1])
+            v = v + k if op.op_type == 'Add' else v * k
+        elif op.op_type == 'Sigmoid':
+            e = np.exp(-np.abs(v))
+            v = np.where(v < 0, e, 1) / (1+e)
+        else:
+            raise ValueError(f'unsupported byte operation {op.op_type}')
+        if attrs or not np.isfinite(v).all():
+            raise ValueError('unsupported attribute or nonfinite byte expression')
+    lower = -128 if y == 'i8' else 0
+    codes = np.clip(np.rint(v / np.float32(after[0])) + int(after[1]), lower, lower+255)
+    data = codes.astype('i1' if y == 'i8' else 'u1').tobytes()
+    return ['compile', 'lookup', x, *before, y, *after, *map(str, src)], data
+
+
 def _byte_transform(graph, ranges):
     """A packed reshape preserves order. A rotation of contiguous axes
     transposes one matrix, ignoring unit dimensions on either side."""
     from onnx import TensorProto
-    from conv_onnx import scalar_affine
 
     if len(graph.input) != 1:
         raise ValueError('expected one runtime byte tensor')
@@ -295,23 +392,6 @@ def _byte_transform(graph, ranges):
         raise ValueError('expected static byte tensors of equal size and type')
     suffix = '-i8' if signed else '-u8'
     first = graph.node[0]
-    if first.op_type == 'DequantizeLinear':
-        const = {t.name: t for t in graph.initializer}
-
-        def affine(n):
-            if (len(n.input) != 3 or any(a.name != 'axis' for a in n.attribute)
-                    or any(v not in const for v in n.input[1:])):
-                raise ValueError('expected constant scalar quantization')
-            s, z = scalar_affine(*(const[v] for v in n.input[1:]), dtype=x.elem_type)
-            return [format(s, '.9g'), str(z)]
-
-        before, after = affine(first), affine(graph.node[-1])
-        if len(graph.node) == 3:
-            if after != ['0.00390625', '-128' if signed else '0']:
-                raise ValueError('expected probability scale 1/256 and zero at the lowest code')
-            return ['compile', 'sigmoid'+suffix, *before, *map(str, src)], None
-        return ['compile', 'join'+suffix, *after, '0', str(len(src)), *before, *map(str, src)], None
-
     cols = 1
     if first.op_type == 'Transpose':
         perm = next((a.ints for a in first.attribute if a.name == 'perm'), range(len(src)-1, -1, -1))
@@ -335,9 +415,7 @@ def _encoded(fragment, values, ranges):
 
     graph = fragment.graph
     node = graph.node[0]
-    if (node.op_type in ('Transpose', 'Reshape', 'Flatten') and graph.node[-1].op_type != 'QuantizeLinear'
-            or node.op_type == 'DequantizeLinear' and graph.node[-1].op_type == 'QuantizeLinear'
-            and (len(graph.node) == 2 or len(graph.node) == 3 and graph.node[1].op_type == 'Sigmoid')):
+    if node.op_type in ('Transpose', 'Reshape', 'Flatten') and graph.node[-1].op_type != 'QuantizeLinear':
         return _byte_transform(graph, ranges)
     if node.op_type == 'Pad' and len(graph.node) == 1:
         from onnx import numpy_helper
@@ -364,16 +442,50 @@ def _encoded(fragment, values, ranges):
     if node.op_type == 'Concat' and len(graph.node) == 1:
         from import_onnx import concat_args
         return concat_args(graph, fragment.opset_import[0].version, None, ranges.get(node.output[0], (1, 0)))
-    if node.op_type == 'MaxPool' and len(graph.node) == 1:
-        dims = [tuple(d.dim_value for d in v.type.tensor_type.shape.dim) for v in graph.input]
-        if (graph.initializer or not dims or any(v.type.tensor_type.elem_type != TensorProto.UINT8
-                                               for v in [*graph.input, *graph.output])
-                or any(not d or min(d) <= 0 for d in dims)):
-            raise ValueError('expected statically shaped UINT8 tensors')
+    if node.op_type in ('MaxPool', 'Resize', 'Slice') and len(graph.node) == 1:
+        dims = [tuple(d.dim_value for d in v.type.tensor_type.shape.dim) for v in (*graph.input, *graph.output)]
+        if len(graph.input) != 1 or node.input[0] != graph.input[0].name:
+            raise ValueError('expected one runtime image')
+        dtype = graph.input[0].type.tensor_type.elem_type
+        if (len(dims) != 2 or dtype not in (TensorProto.INT8, TensorProto.UINT8)
+                or graph.output[0].type.tensor_type.elem_type != dtype
+                or any(len(d) != 4 or min(d) <= 0 for d in dims)):
+            raise ValueError('expected statically shaped byte images')
+        suffix = '-i8' if dtype == TensorProto.INT8 else '-u8'
         # Raw ONNX integer tensors have no implicit rescaling.
         scale, zero = ranges.get(node.output[0], (1, 0))
         q = [format(scale, '.9g'), str(zero)]
         attrs = {a.name: helper.get_attribute_value(a) for a in node.attribute}
+        if node.op_type == 'Slice':
+            from onnx import numpy_helper
+            args = {t.name: numpy_helper.to_array(t) for t in graph.initializer}
+            for key, name in zip(('starts', 'ends', 'axes', 'steps'), node.input[1:]):
+                if name:
+                    if name not in args or args[name].ndim != 1:
+                        raise ValueError('expected constant slice vectors')
+                    attrs[key] = args[name].tolist()
+            starts, ends = attrs.get('starts', []), attrs.get('ends', [])
+            axes = attrs.get('axes', range(len(starts)))
+            steps = attrs.get('steps', [1] * len(starts))
+            if (dims[0][0] != 1 or not len(starts) == len(ends) == len(axes) == len(steps)
+                    or any(a < -4 or a >= 4 for a in axes) or len({a % 4 for a in axes}) != len(axes)
+                    or any(s != 1 for s in steps)):
+                raise ValueError('expected a unit-stride slice on one image')
+            _, c, h, w = dims[0]
+            start, count = 0, c
+            for a, lo, hi in zip(axes, starts, ends):
+                lo, hi, _ = slice(lo, hi).indices(dims[0][a])
+                if a % 4 == 1:
+                    start, count = lo, hi - lo
+                elif lo or hi != dims[0][a]:
+                    raise ValueError('expected full spatial and batch axes')
+            if dims[1] != (1, count, h, w):
+                raise ValueError('slice does not match the output')
+            return ['compile', 'slice'+suffix, *map(str, (w, h, c, start, count)), *q], None
+        if node.op_type == 'Resize':
+            from import_onnx import reindex
+            cmd, _ = reindex(graph, dims, attrs)
+            return ['compile', 'resize'+suffix, *cmd[2:], *q], None
         kernel = attrs.pop('kernel_shape', [])
         strides = attrs.pop('strides', [1, 1])
         pad = attrs.pop('auto_pad', b'NOTSET')
@@ -381,15 +493,17 @@ def _encoded(fragment, values, ranges):
                 or strides not in ([1, 1], [2, 2]) or pad not in (b'NOTSET', b'VALID', b'SAME_UPPER')
                 or attrs.pop('pads', [0]*4) != [0]*4 or attrs.pop('ceil_mode', 0)
                 or attrs.pop('dilations', [1, 1]) != [1, 1] or attrs.pop('storage_order', 0) or attrs):
-            raise ValueError('expected a square UINT8 max pool with stride one or two')
+            raise ValueError('expected a square byte max pool with stride one or two')
         _, c, h, w = dims[0]
-        return ['compile', 'maxpool-u8', str(w), str(h), str(c), str(kernel[0]), str(strides[0]),
+        return ['compile', 'maxpool'+suffix, str(w), str(h), str(c), str(kernel[0]), str(strides[0]),
                 str(int(pad == b'SAME_UPPER')), *q], None
     if graph.node[-1].op_type == 'QuantizeLinear':
         if len(graph.node) >= 3 and graph.node[-2].op_type == 'Softmax':
             return _softmax(fragment, None)
-        if len(graph.node) == 4 and graph.node[-2].op_type == 'Add':
+        if len(graph.node) == 4 and graph.node[1].op_type == 'DequantizeLinear':
             return compile_args(fragment, None)
+        if node.op_type == 'DequantizeLinear':
+            return _byte_unary(graph)
     if graph.node[0].op_type != 'QLinearConv':
         raise ValueError('expected a quantized image model, --formats or --calibrate')
     if len(graph.node) == 1:
@@ -411,8 +525,10 @@ def _encoded(fragment, values, ranges):
     return ['compile', 'classifier-i8' if signed else 'classifier', *cmd[2:end]], data
 
 
-def _calibrated(fragment, operands, samples, positions):
+def _calibrated(fragment, operands, samples, positions, storage, propagate):
+    """Return the command and the input and output storage kinds of the stage."""
     import numpy as np
+    from conv_onnx import _affine
     from import_onnx import compile_args
     from quantize import fraction
 
@@ -422,19 +538,21 @@ def _calibrated(fragment, operands, samples, positions):
     if not operands:
         raise ValueError('expected a runtime operand')
     if graph.node[-1].op_type == 'Softmax':
-        return _softmax(fragment, samples)
+        half = storage.get(operands[0], 'u8') != 'u8'
+        stage = _softmax(fragment, samples, half=half, propagate=propagate)
+        return stage, 'f16' if half else 'u8', 'f16'
     if op in ('Flatten', 'Conv', 'AveragePool', 'GlobalAveragePool'):
-        return compile_args(fragment, None, calibration=samples)
+        return compile_args(fragment, None, calibration=samples), 'u8', 'u8'
     for x in operands:
-        if x not in positions:
+        if op != 'Add' and x not in positions:
             positions[x] = fraction(samples[x])
     if op in ('Gemm', 'Transpose') or (op == 'MatMul' and len(operands) == 1):
-        return compile_args(fragment, None, calibration=samples, positions=positions)
+        return compile_args(fragment, None, calibration=samples, positions=positions), 'q', 'q'
     if op == 'Relu':
         x = operands[0]
         samples[y] = np.maximum(samples[x], 0)
         positions[y] = positions[x]
-    elif op in ('MatMul', 'Mul') and len(operands) == 2:
+    elif op in ('MatMul', 'Mul', 'Add') and len(operands) == 2:
         a, b = operands
         left, right = samples[a], samples[b]
         # Calibration concatenates examples along axis zero. Restore their
@@ -450,22 +568,34 @@ def _calibrated(fragment, operands, samples, positions):
             return data.reshape(-1, *padding, count, *data.shape[1:])
 
         with np.errstate(over='raise', invalid='raise'):
-            operation = np.matmul if op == 'MatMul' else np.multiply
+            operation = {'MatMul': np.matmul, 'Mul': np.multiply, 'Add': np.add}[op]
             # Independent rows need no complete batch when paired one to
             # one or multiplied by a single shared matrix.
             paired = (left.ndim == right.ndim and rows[0] == rows[1] and len(left) == len(right)
-                      and (op == 'Mul' or rank > 2))
+                      and (op != 'MatMul' or rank > 2))
             if paired or (op == 'MatMul' and right.ndim == 2 and len(right) == rows[1]):
                 samples[y] = operation(left, right)
             else:
                 result = operation(examples(left, rows[0]), examples(right, rows[1]))
                 samples[y] = result.reshape(-1, *result.shape[2:])
+        if op == 'Add':
+            # A residual between byte images can stay on the native Add path.
+            dims = [tuple(d.dim_value for d in v.type.tensor_type.shape.dim) for v in graph.input]
+            if (dims[0] == dims[1] and len(dims[0]) == 4 and dims[0][0] == 1
+                    and any(storage.get(x) == 'u8' for x in operands)):
+                cmd = ['compile', 'add-u8', *map(str, dims[0][:0:-1])]
+                for x in (a, b, y):
+                    scale, zero = _affine(samples[x])
+                    cmd.extend((format(scale, '.9g'), str(zero)))
+                return (cmd, None), 'u8', 'u8'
+            positions[y] = fraction(samples[y])
+            return compile_args(fragment, f'f16,f16,q{positions[y]}'), 'f16', 'q'
         positions[y] = fraction(samples[y])
         if op == 'MatMul':
             positions[y] = min(positions[y], positions[a] + positions[b])
     else:
         raise ValueError(f'unsupported calibrated stage {op}')
-    return compile_args(fragment, ','.join(f'q{positions[x]}' for x in operands + [y]))
+    return compile_args(fragment, ','.join(f'q{positions[x]}' for x in operands + [y])), 'q', 'q'
 
 
 def _combine(compiler, stages, ports, uses):
@@ -611,7 +741,7 @@ def _fuse(compiler, payloads, ports, tensors, x, y, banks, add, stages, rgb):
     if len(layers) == 1:
         program.conv(layers[0].fields, 0, 0)
     else:
-        program.chain(layers, add and add[1])
+        program.chain(layers, add and add[1], secondary=bool(add and add[2]))
     if program.residual:
         y = add[0]
     input_scale, = struct.unpack_from('<I', layers[0].fields[1], 40)
@@ -710,12 +840,13 @@ def _lower(compiler, stages, ports, uses, fuse, rgb):
         names.extend(ports[start:left])
         x, y = ports[left][0], ports[right-1][-1]
         compact = {i-left for i in banks if left <= i < right}
-        # An ordered residual, Add(projection, original), can consume
-        # the projection in SRAM if no other reader needs the value.
+        # The two Add ports use different correction fields. Consume a
+        # private projection in place, preserving its original port.
         add = None
-        if (right == end < len(stages) and stages[end][0][1] == 'add-u8'
-                and ports[end][:-1] == [y, x] and uses[y] == 1):
-            add = ports[end][-1], sections_of(payloads[end])
+        if right == end < len(stages) and uses[y] == 1 and stages[end][0][1] in ('add-u8', 'add-i8'):
+            operands = ports[end][:-1]
+            if operands == [y, x] or (operands == [x, y] and stages[end][0][1] == 'add-i8'):
+                add = ports[end][-1], sections_of(payloads[end]), operands[1] == y
         result, output = _fuse(compiler, payloads[left:right], ports[left:right], tensors, x, y,
                                compact, add, stages[left:right], x in rgb)
         if result is None:
@@ -806,8 +937,37 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
             shape = tuple(d.dim_value for d in values[name].type.tensor_type.shape.dim)
             if not shape or not data.ndim or data.shape[1:] != shape[1:]:
                 raise ValueError(f'calibration shape does not match {name!r}')
-        positions = {}
+        from conv_onnx import _affine
+        from quantize import fraction
+
+        positions, storage = {}, {}
         remaining = Counter(x for node in graph.node for x in node.input)
+
+        def bind(x, kind):
+            # Preserve the producer's native port for every other reader,
+            # including graph outputs. Convert once per requested representation.
+            source = storage.setdefault(x, kind)
+            if kind == source:
+                return x
+            alias = (x, kind)
+            if alias not in produced:
+                # Only fixed point connects to both half and affine bytes.
+                via = x
+                if 'q' not in (source, kind):
+                    via, source = bind(x, 'q'), 'q'
+                if x not in positions:
+                    positions[x] = fraction(samples[x])
+                fixed = [f'q{positions[x]}']
+                other = ['f16']
+                if 'u8' in (source, kind):
+                    scale, zero = _affine(samples[x])
+                    other = ['u8', format(scale, '.9g'), str(zero)]
+                dims = [str(d.dim_value) for d in values[x].type.tensor_type.shape.dim]
+                args = fixed + other if source == 'q' else other + fixed
+                commands.append((['compile', 'convert', *dims, *args], None))
+                ports.append([via, alias])
+                produced.add(alias)
+            return alias
     produced, commands, ports = set(), [], []
 
     def convert(x):
@@ -866,7 +1026,8 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
                 alias += '_'
             part.input[port].name = node.input[i] = alias
         fragment = helper.make_model(part, ir_version=model.ir_version, opset_imports=model.opset_import)
-        ports.append([reader(x) for x in operands] + [y])
+        if calibration is None:
+            ports.append([reader(x) for x in operands] + [y])
         if calibration is None and dtype is None:
             cmd, data = _encoded(fragment, values, ranges)
         elif dtype is not None:
@@ -884,9 +1045,9 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
                     ports[-1][-1] = reader(y)
             cmd, data = compile_args(fragment, ','.join(stage_formats))
         else:
-            if nodes[-1].op_type == 'Softmax' and remaining[y]:
-                raise ValueError('calibrated Softmax must be a terminal stage')
-            cmd, data = _calibrated(fragment, operands, samples, positions)
+            (cmd, data), kind, storage[y] = _calibrated(fragment, operands, samples, positions,
+                                                         storage, remaining[y])
+            ports.append([bind(x, kind) for x in operands] + [y])
             for name in operands:
                 remaining[name] -= 1
                 if not remaining[name]:

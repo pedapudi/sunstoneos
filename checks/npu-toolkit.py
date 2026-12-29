@@ -363,16 +363,17 @@ run('compile', 'maxpool', 11, 7, 5, 4, 2, reject=True)
 
 # All windows on the right and bottom edges use SAME_UPPER padding.
 # Neither the logical input nor the output may borrow its allocation tail.
-nb = run('compile', 'maxpool-u8', 129, 9, 5, 2, 1, 1, 1, 0)
-graph.write_bytes(nb)
 image = np.random.default_rng(29).integers(0, 256, (5, 9, 129), 'u1')
-windows = np.lib.stride_tricks.sliding_window_view(np.pad(image, ((0, 0), (0, 1), (0, 1))),
-                                                   (2, 2), axis=(1, 2))
-assert run('emulate', graph, data=image.tobytes()) == windows.max((3, 4)).tobytes()
-for patch in (2, 3):
-    graph.write_bytes(nbg_fixture.rewrite(nb, lambda s: struct.pack_into(
-        '<I', s[nbg_fixture.PATCH], patch*28+16, 1)))
-    run('inspect', graph, reject=True)
+for op, dtype, zero in [('maxpool-u8', 'u1', 0), ('maxpool-i8', 'i1', -37)]:
+    nb = run('compile', op, 129, 9, 5, 2, 1, 1, 1, zero)
+    graph.write_bytes(nb)
+    padded = np.pad(image.view(dtype), ((0, 0), (0, 1), (0, 1)), constant_values=np.iinfo(dtype).min)
+    windows = np.lib.stride_tricks.sliding_window_view(padded, (2, 2), axis=(1, 2))
+    assert run('emulate', graph, data=image.tobytes()) == windows.max((3, 4)).tobytes()
+    for patch in (2, 3):
+        graph.write_bytes(nbg_fixture.rewrite(nb, lambda s: struct.pack_into(
+            '<I', s[nbg_fixture.PATCH], patch*28+16, 1)))
+        run('inspect', graph, reject=True)
 
 # Non-dyadic global average. The pinned depthwise kernel stores 84/4096
 # per tap. Q13 to Q16 therefore rounds the weighted sum after nine bits.
@@ -756,6 +757,35 @@ graph.write_bytes(nbg_fixture.rewrite(nb, lambda s: struct.pack_into(
     '<I', s[nbg_fixture.NN], 2*192 + 32*4, 36 << 16 | 9)))
 run('inspect', graph, reject=True)
 
+# A skip on port A and a projected band on B. Swapping them would change
+# the rounding of B's correction. The projected input uses compact planes.
+def signed_filter(scale, zero, matrix):
+    data = np.array(matrix, 'i1').tobytes() + struct.pack('<3i3f', 0, 0, 0, *[scale * 2]*3)
+    return Layer(sections_of(run('compile', 'conv-i8', 8, 8, 3, 3, .5, 0, scale, zero, 1, 0, 1, data=data)))
+
+
+scale = 263 / 512
+layers = [signed_filter(.5, 0, np.eye(3)), signed_filter(scale, -65, [[0,0,0], [1,0,0], [0,1,0]])]
+skip = sections_of(run('compile', 'add-i8', 8, 8, 3, .5, 0, scale, -65, 1, 127))
+bands = Vision()
+bands._bands(layers, 5, 0, 0, True, True, skip, secondary=True)
+signed = bands.compile(work / 'npucc', 0x3f000000, 0x3f800000, 4)
+graph.write_bytes(signed)
+x = np.arange(-64, 128).reshape(3, 64)
+z = np.clip(np.vstack([np.zeros(64), x[:2]]) - 65, -128, 127)
+y = np.rint(.5*x + scale*z + 33.375) + 127
+assert run('emulate', graph, data=x.astype('i1').tobytes()) == y.clip(-128, 127).astype('i1').tobytes()
+
+
+def move_secondary(sections):
+    patches = sections[nbg_fixture.PATCH]
+    start = struct.unpack_from('<I', patches, 16*28+16)[0]
+    struct.pack_into('<I', patches, 16*28+16, start+1)
+
+
+graph.write_bytes(nbg_fixture.rewrite(signed, move_secondary))
+run('inspect', graph, reject=True)
+
 # Each bank reads both channels but writes just one of them.
 def point(outputs, matrix):
     return sections_of(run('compile', 'conv', 16, 16, 2, outputs, 1, 0, 1, 0, 1, 0,
@@ -904,6 +934,29 @@ else:
         compile_sequence(mul, None, work / 'npucc', d / 'mul', d / 'rows.npz')
         plan = json.loads((d / 'mul/plan.json').read_text())
         assert int(plan['output_formats']['y']['fraction']) == 1
+
+        # Keep each observable rounding boundary as the residual crosses
+        # from fixed-point scores to half probabilities and back.
+        x = np.array([[1, -1, 2, 0]], 'f')
+        eye = np.eye(4, dtype='f')
+        np.savez(d / 'residual.npz', x=x, w=eye, v=eye)
+        info, node = helper.make_tensor_value_info, helper.make_node
+        nodes = [node('MatMul', ['x', 'w'], ['a']), node('Softmax', ['a'], ['p']),
+                 node('MatMul', ['p', 'v'], ['z']), node('Add', ['a', 'z'], ['r'])]
+        args = [info(k, 1, a.shape) for k, a in zip('xwv', (x, eye, eye))]
+        outputs = [info(k, 1, x.shape) for k in 'apzr']
+        model = helper.make_model(helper.make_graph(nodes, 'residual', args, outputs))
+        path = d / 'residual'
+        compile_sequence(model, None, work / 'npucc', path, d / 'residual.npz', fuse=True)
+        w = (eye * 16384).astype('<i2').tobytes()
+        scores = (x * 8192).astype('<i2').tobytes()
+        out = emulate(path, work / 'npucc', dict(x=scores, w=w, v=w))
+        assert out['a'] == scores
+        p = np.frombuffer(out['p'], '<f2').astype('f').reshape(x.shape)
+        np.testing.assert_allclose(p, np.exp(x)/np.exp(x).sum(), atol=.00025)
+        assert out['z'] == np.rint(p * 32768).astype('<i2').tobytes()
+        assert out['r'] == np.rint((x + p) * 8192).astype('<i2').tobytes()
+
         concat = network(helper.make_node('Concat', ['x', 'u', 'x'], ['y'], axis=0), [1, 8], [1, 8], [3, 8])
         compile_sequence(concat, 'f16,f16,f16', work / 'npucc', d / 'concat')
         x, u = bytes(16), np.ones(8, '<f2').tobytes()
@@ -1134,6 +1187,38 @@ else:
             assert json.loads((path/'npu.json').read_text())['graphs'] == 4 - fused
             assert emulate(path, work / 'npucc', inputs) == dict(
                 j=codes.astype('u1').tobytes(), p=probs.astype('u1').tobytes())
+
+        # The gate DQ occurs before the image DQ. Port order must follow
+        # the broadcast, preserving the scales and every intermediate Q.
+        shape = (1, 2, 3, 3)
+        image = info('x', 2, shape)
+        params = dict(xs=np.float32(.25), xz=np.uint8(128), hs=np.float32(1/12),
+                      hz=np.int8(0), gs=np.float32(.125), gz=np.int8(-4), size=np.array([5, 4], 'i8'))
+        tensors = [numpy_helper.from_array(np.asarray(v), k) for k, v in params.items()]
+        nodes = [node('DequantizeLinear', ['x', 'xs', 'xz'], ['u']),
+                 node('HardSwish', ['u'], ['swish']),
+                 node('QuantizeLinear', ['swish', 'hs', 'hz'], ['h']),
+                 node('DequantizeLinear', ['h', 'hs', 'hz'], ['a']),
+                 node('GlobalAveragePool', ['a'], ['avg']),
+                 node('QuantizeLinear', ['avg', 'gs', 'gz'], ['g']),
+                 node('DequantizeLinear', ['g', 'gs', 'gz'], ['gate']),
+                 node('DequantizeLinear', ['h', 'hs', 'hz'], ['b']),
+                 node('Mul', ['gate', 'b'], ['product']),
+                 node('QuantizeLinear', ['product', 'gs', 'gz'], ['scaled']),
+                 node('Resize', ['scaled', '', '', 'size'], ['y'], axes=[2, 3],
+                      mode='nearest', coordinate_transformation_mode='asymmetric', nearest_mode='floor')]
+        outputs = [info('h', 3, shape), info('y', 3, [1, 2, 5, 4])]
+        model = helper.make_model(helper.make_graph(nodes, 'gated', [image], outputs, tensors))
+        path = d / 'gated'
+        compile_sequence(model, None, work / 'npucc', path, fuse=True)
+        x = np.arange(118, 154, 2, dtype='u1').reshape(shape)
+        u = (x.astype('f') - 128) / 4
+        h = np.rint(u * np.clip(u * np.float32(1/6) + .5, 0, 1) / params['hs'])
+        gate = np.rint(h.mean((2, 3), keepdims=True) * params['hs'] * 8)
+        scaled = (np.rint(h * params['hs'] * gate) - 4).clip(-128, 127)
+        resized = scaled[:, :, np.arange(5)*3//5, :][:, :, :, np.arange(4)*3//4]
+        assert emulate(path, work / 'npucc', dict(x=x.tobytes())) == dict(
+            h=h.astype('i1').tobytes(), y=resized.astype('i1').tobytes())
 
         # A pair of identity filters sees planar values through the input
         # transpose. No host deinterleaving or extra graph is needed.

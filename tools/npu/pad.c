@@ -113,7 +113,8 @@ int npu_window_lower(struct npu_pool2d p, const struct npu_border *border,
     u32 w = p.width, h = p.height, channels = p.channels;
     u32 kw = p.kernel_width, kh = p.kernel_height, step = p.stride;
     int half = p.kind == NPU_MAX_POOL;
-    int byte = p.kind == NPU_MAX_POOL_U8;
+    int i8 = p.kind == NPU_MAX_POOL_I8;
+    int byte = p.kind == NPU_MAX_POOL_U8 || i8;
     int max = half || byte;
     if ((step != 1 && step != 2) || !kw || !kh || kw > 15 || kh > 15) return 0;
     if (max) {
@@ -172,7 +173,7 @@ int npu_window_lower(struct npu_pool2d p, const struct npu_border *border,
     u32 extra = byte ? overlap : max && step == 2 && p.kernel_width == 3;
     u32 image = size * (tx + kw - 1 + extra) * (ty + (border ? 0 : kh - 1) + extra) * channels;
     /* For binary16 a horizontal seam can revisit earlier input rows.
-     * UINT8 uses the overlapping identity window budget above. */
+     * Byte pooling uses the overlapping identity window budget above. */
     if ((half && tx + extra < u) || image > in * channels) image = in * channels;
     /* Pad translates its unit tap by (-left, -top). Words 2, 4 and
      * 18 split each signed five-bit offset after bits two and three.
@@ -187,7 +188,7 @@ int npu_window_lower(struct npu_pool2d p, const struct npu_border *border,
     memset(d, 0, 48 * sizeof *d);
     u32 mode = max ? (p.kernel_width + 2) << 29 | 1u << 27 : 7u << 29;
     d[0] = mode | block << 20 | 1u << 6 | kw << 2 | 2;
-    d[1] = h << 19 | w << 6 | (half ? 0x15 : 0);
+    d[1] = h << 19 | w << 6 | (half ? 0x15 : i8 ? 0x2a : 0);
     d[2] = (scale >> 23) << 27 | (dy & 7) << 3 | (dx & 7);
     /* A complete identity reduction must drain at the end. Bit 3
      * (no_flush) is for nonfinal strips of a continued max pool. */
@@ -219,7 +220,8 @@ int npu_window_lower(struct npu_pool2d p, const struct npu_border *border,
     d[21] = (1u << 26) - 1;
     d[19] = d[21] | ((in % LINE == 0) << 26) | ((out % LINE == 0) << 27);
     if (!max && step == 2) d[20] = 1u << 30;
-    d[22] = 1u << 17; /* Depthwise. */
+    /* The signed store uses offset binary. Encode zero as 128 for identity. */
+    d[22] = 1u << 17 | (i8 ? 128u << 8 : 0); /* Depthwise. */
     d[26] = (in >> 16) | (out & 0xffff0000u);
     d[27] = (max ? 0 : 1u << 21) | 0x15000;
     if (max) d[28] = 1u << 26;
@@ -233,11 +235,13 @@ int npu_window_lower(struct npu_pool2d p, const struct npu_border *border,
 
 /* Standalone MaxPool bypasses the filter bank. Its stride and
  * edge padding belong to the reduction, not the identity filter. */
-int npu_decode_maxpool_u8(const uint32_t d[48], struct npu_pool2d *p)
+int npu_decode_maxpool_bytes(const uint32_t d[48], struct npu_pool2d *p)
 {
     if (!nbg_image_maximum(d[0], d[28], d[31])) return 0;
     unsigned k = 2 + (d[0] >> 29 & 1);
-    *p = (struct npu_pool2d){NPU_MAX_POOL_U8, d[1] >> 6 & 8191, d[1] >> 19,
+    unsigned type = d[1] & 63;
+    if (type != 0 && type != 0x2a) return 0;
+    *p = (struct npu_pool2d){type ? NPU_MAX_POOL_I8 : NPU_MAX_POOL_U8, d[1] >> 6 & 8191, d[1] >> 19,
                              d[4] & 16383, k, k, 1 + (d[31] >> 2 & 1), 0, 0,
                              {d[31] >> 5 & 3, d[31] >> 3 & 3, d[31] >> 9 & 3, d[31] >> 7 & 3, 0}};
     return 1;
@@ -249,7 +253,9 @@ int npu_pool_evaluate(struct npu_pool2d p, const void *input, void *output)
     u32 kw = p.kernel_width, kh = p.kernel_height, w = p.width, h = p.height;
     const uint8_t *src = input;
     uint8_t *dst = output;
-    if (p.kind == NPU_MAX_POOL_U8) {
+    if (p.kind == NPU_MAX_POOL_U8 || p.kind == NPU_MAX_POOL_I8) {
+        /* Flipping the sign bit orders INT8 codes as unsigned bytes. */
+        uint8_t mask = p.kind == NPU_MAX_POOL_I8 ? 128 : 0;
         struct npu_border b = p.edges;
         for (u32 c = 0; c < p.channels; ++c, src += w * h)
             for (u32 y = 0; y + kh <= h + b.top + b.bottom; y += p.stride)
@@ -258,10 +264,10 @@ int npu_pool_evaluate(struct npu_pool2d p, const void *input, void *output)
                     for (u32 j = y; j < y + kh; ++j)
                         for (u32 i = x; i < x + kw; ++i) {
                             if (j - b.top >= h || i - b.left >= w) continue;
-                            uint8_t sample = src[(j - b.top) * w + i - b.left];
+                            uint8_t sample = src[(j - b.top) * w + i - b.left] ^ mask;
                             if (sample > best) best = sample;
                         }
-                    *dst++ = best;
+                    *dst++ = best ^ mask;
                 }
         return 1;
     }

@@ -8,14 +8,14 @@ typedef uint32_t u32;
  * of the w component for plane addresses are inferred for this target. */
 enum { ADD = 1, MOV = 9, SWIZZLE = 0x2b, LOAD = 0x34, STORE = 0x35,
        IMULHI = 0x40, IMAD = 0x4c, LSHIFT = 0x59 };
-enum { TEMP = 0, UNIFORM = 2, IMMEDIATE = 7, S32 = 1, S16 = 5, U32 = 6 };
+enum { TEMP = 0, UNIFORM = 2, IMMEDIATE = 7, S32 = 1, S16 = 5, U32 = 6, U8 = 7 };
 enum { XYZW = 0xe4, XYYY = 0x54, XYWW = 0xf4, YYYY = 0x55, ZZZZ = 0xaa };
 enum { INPUT = 0, OUTPUT = 2, STEP = 4, LANES = 8 };
 
-static int supported(u32 w, u32 h, u32 c)
+static int supported(u32 w, u32 h, u32 c, u32 cell)
 {
-    return w && h && c &&
-           w <= UINT16_MAX && h <= UINT16_MAX && c <= UINT32_MAX / 2 / w / h;
+    return (cell == 1 || cell == 2) && w && h && c &&
+           w <= UINT16_MAX && h <= UINT16_MAX && c <= UINT32_MAX / cell / w / h;
 }
 
 /* Put base + channel * plane stride in the address vector's w lane. */
@@ -35,11 +35,11 @@ static void immediate(u32 *p, u32 value, int is_unsigned)
     p[3] |= (is_unsigned ? 4u : 2u) << 25;
 }
 
-/* Image mode with a per-plane address in w and 16-bit lanes.
+/* Image mode with a per-plane address in w.
  * The load overwrites its address vector. The stores reuse theirs. */
-static void image(u32 *p, int store, u32 data, u32 lanes)
+static void image(u32 *p, int store, u32 data, u32 type, u32 lanes)
 {
-    shader_instruction(p, store ? STORE : LOAD, S16, store ? UINT32_MAX : data, 0);
+    shader_instruction(p, store ? STORE : LOAD, type, store ? UINT32_MAX : data, 0);
     p[0] |= (lanes - 1u) << 27 | (store ? 1u << 11 : 0);
     shader_source(p, 0, UNIFORM, store ? OUTPUT : INPUT, XYZW);
     shader_source(p, 1, TEMP, store ? 2 : 1, XYWW);
@@ -54,7 +54,7 @@ static void double_image(u32 *p)
     shader_instruction(p, MOV, U32, 1, 3);
     shader_source(p, 2, TEMP, 0, XYYY);
     plane(p + 4, 1, INPUT);
-    image(p + 8, 0, 1, LANES);
+    image(p + 8, 0, 1, S16, LANES);
     shader_instruction(p + 12, LSHIFT, S32, 2, 3);
     shader_source(p + 12, 0, TEMP, 0, XYYY);
     immediate(p + 12, 1, 0);
@@ -78,11 +78,11 @@ static void double_image(u32 *p)
             shader_source(p, 2, UNIFORM, STEP, XYYY);
             p += 4;
         }
-        image(p, 1, half, LANES);
+        image(p, 1, half, S16, LANES);
         shader_instruction(p + 4, ADD, S32, 2, 2);
         shader_source(p + 4, 0, TEMP, 2, YYYY);
         immediate(p + 4, 1, 0);
-        image(p + 8, 1, half, LANES);
+        image(p + 8, 1, half, S16, LANES);
         p += 12;
     }
 }
@@ -95,7 +95,7 @@ static u32 fraction(u32 input, u32 output)
     return (u32)((((uint64_t)(input % output) << 32) + output - 1) / output);
 }
 
-static void nearest(u32 *p)
+static void nearest(u32 *p, u32 type)
 {
     /* One output pixel per thread. Integer products are scalar. Compute
      * each coordinate as high(x * fraction) + x * whole. */
@@ -110,28 +110,32 @@ static void nearest(u32 *p)
         shader_source(p + 4, 2, TEMP, 1, coord);
     }
     plane(p, 1, INPUT);
-    image(p + 4, 0, 1, 1);
+    image(p + 4, 0, 1, type, 1);
     shader_instruction(p + 8, MOV, U32, 2, 3);
     shader_source(p + 8, 2, TEMP, 0, XYYY);
     plane(p + 12, 2, OUTPUT);
-    image(p + 16, 1, 1, 1);
+    image(p + 16, 1, 1, type, 1);
 }
 
-int shader_resize(u32 w, u32 h, u32 c, u32 ow, u32 oh, u32 code[SHADER_RESIZE_PROGRAM_WORDS],
+int shader_resize(u32 w, u32 h, u32 c, u32 ow, u32 oh, u32 cell,
+                  u32 code[SHADER_RESIZE_PROGRAM_WORDS],
                   u32 state[SHADER_RESIZE_STATE_BYTES / 4])
 {
-    if (!code || !state || !supported(w, h, c) || !supported(ow, oh, c)) return 0;
+    if (!code || !state || !supported(w, h, c, cell) || !supported(ow, oh, c, cell)) return 0;
     memset(code, 0, SHADER_RESIZE_PROGRAM_WORDS * sizeof *code);
     u32 *p = shader_prologue(state);
     for (u32 i = 0; i < 2; ++i) {
         u32 width = i ? ow : w, height = i ? oh : h;
-        u32 d[] = {0,2 * width,height << 16 | width,0x44405071,
-                   2 * width * height,c,0x10dd10b0,0};
+        /* Byte transfers use the unsigned image format for either sign.
+         * The shader only moves codes, without conversion or arithmetic. */
+        u32 pitch = cell * width;
+        u32 d[] = {0,pitch,height << 16 | width,cell == 1 ? 0x444051f0 : 0x44405071,
+                   pitch * height,c,cell == 1 ? 0x10da10b0 : 0x10dd10b0,0};
         p = shader_uniform(p, i * 8, d);
         p = shader_uniform(p, i * 8 + 4, d + 4);
     }
 
-    u32 step[4] = {0}, lanes, bytes = shader_resize_bytes(w, h, ow, oh);
+    u32 step[4] = {0}, lanes, bytes = shader_resize_bytes(w, h, ow, oh, cell);
     if (bytes == SHADER_DOUBLE_CODE_BYTES) {
         double_image(code);
         lanes = LANES;
@@ -142,7 +146,7 @@ int shader_resize(u32 w, u32 h, u32 c, u32 ow, u32 oh, u32 code[SHADER_RESIZE_PR
         for (u32 lane = 0; lane < 2 * LANES; ++lane)
             step[2 + lane / LANES] |= (lane / 2) << (4 * (lane % LANES));
     } else {
-        nearest(code);
+        nearest(code, cell == 1 ? U8 : S16);
         lanes = 1;
         step[0] = fraction(w, ow);
         step[1] = fraction(h, oh);
@@ -160,20 +164,21 @@ int shader_resize(u32 w, u32 h, u32 c, u32 ow, u32 oh, u32 code[SHADER_RESIZE_PR
     return 1;
 }
 
-int shader_resize_evaluate(u32 w, u32 h, u32 c, u32 ow, u32 oh, const void *input, void *output)
+int shader_resize_evaluate(u32 w, u32 h, u32 c, u32 ow, u32 oh, u32 cell,
+                           const void *input, void *output)
 {
-    if (!input || !output || !supported(w, h, c) || !supported(ow, oh, c)) return 0;
+    if (!input || !output || !supported(w, h, c, cell) || !supported(ow, oh, c, cell)) return 0;
     const unsigned char *src = input;
     unsigned char *dst = output;
     for (u32 plane = 0; plane < c; ++plane) {
         for (u32 y = 0; y < oh; ++y) {
-            const unsigned char *row = src + 2 * w * (y * h / oh);
+            const unsigned char *row = src + cell * w * (y * h / oh);
             for (u32 x = 0; x < ow; ++x) {
-                memcpy(dst, row + 2 * (x * w / ow), 2);
-                dst += 2;
+                memcpy(dst, row + cell * (x * w / ow), cell);
+                dst += cell;
             }
         }
-        src += 2 * w * h;
+        src += cell * w * h;
     }
     return 1;
 }
