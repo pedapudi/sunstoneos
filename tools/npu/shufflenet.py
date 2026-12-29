@@ -9,6 +9,8 @@ from pathlib import Path
 
 import numpy as np
 
+from graph_pack import pack
+
 
 def extract(compiler, graph, archive):
     """Recover codes and effective scales. Original floating scales are unknown."""
@@ -64,10 +66,13 @@ def lower(compiler, folder, params, layout, x):
     if ((groups != 1 and (groups != outputs or inputs != 1)) or channels != groups*inputs
             or kw != k or b.shape != (outputs,) or w.dtype != 'u1' or b.dtype != '<i4'):
         raise ValueError(f'invalid filter bank {i}')
-    # Split outputs at the compiler's per-bank limit. Depthwise
-    # slices consume only their own planes. Leave the minimum 2560-byte
-    # kernel cache. The compiler checks the actual compressed bank.
-    block = min(256, (416*1024 - 2560) // (height*width)) if groups > 1 else 256
+    # Only depthwise filters can split the input planes. Reserve the
+    # minimum kernel cache and let the compiler check compressed sizes.
+    block = outputs
+    if groups > 1:
+        block = min(outputs, (416*1024 - 2560) // (height*width))
+        if not block:
+            raise ValueError(f'input plane exceeds the image cache in bank {i}')
     for start in range(0, outputs, block):
         weights = w[start:start+block]
         n = len(weights)
@@ -92,6 +97,9 @@ def main():
     build = commands.add_parser('compile')
     build.add_argument('archive', type=Path)
     build.add_argument('folder', type=Path)
+    region = commands.add_parser('pack', help='write a resident graph index in execution order')
+    region.add_argument('folder', type=Path)
+    region.add_argument('output', type=Path)
     replay = commands.add_parser('emulate')
     replay.add_argument('folder', type=Path)
     args = parser.parse_args()
@@ -107,7 +115,16 @@ def main():
         (args.folder / 'layout.json').write_text(json.dumps(layout))
         return
 
-    banks = enumerate(json.loads((args.folder / 'layout.json').read_text()))
+    layout = json.loads((args.folder / 'layout.json').read_text())
+    if len(layout) != 60:
+        raise ValueError('expected 60 filter banks')
+    if args.action == 'pack':
+        files = [args.folder / f'{i}-{start}.nb'
+                 for i, (shape, block, _) in enumerate(layout)
+                 for start in range(0, shape[0], block)]
+        args.output.write_bytes(pack(len(files), (p.read_bytes() for p in files)))
+        return
+    banks = enumerate(layout)
 
     def conv(x):
         i, (shape, block, groups) = next(banks)

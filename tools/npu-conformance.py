@@ -370,7 +370,12 @@ def replay(args):
         if len(entry['inputs']) != len(model['inputs']):
             raise ValueError(name + ': expected one file per input')
         path = CACHE / entry['nbg']
-        pinned(path, model['model']['sha256'], name + ' NBG')
+        if args.shuffle_stages and name == 'shufflenet-v2-published':
+            command = [sys.executable, ROOT / 'tools/npu/shufflenet.py', '--compiler', args.compiler,
+                       'emulate', args.shuffle_stages]
+        else:
+            pinned(path, model['model']['sha256'], name + ' NBG')
+            command = [args.compiler, 'emulate', path]
         base = [pinned(CACHE / file, tensor['reference']['sha256'], name + ' input')
                 for file, tensor in zip(entry['inputs'], model['inputs'])]
         jobs = plan_jobs(model, base, entry['reference'] is not None, entry.get('repeat', 'seeded'))
@@ -378,7 +383,7 @@ def replay(args):
         digest = hashlib.sha256()
         for job in jobs:
             data = b''.join(job['vector'])
-            result = subprocess.run([args.compiler, 'emulate', path], input=data, stdout=subprocess.PIPE)
+            result = subprocess.run(command, input=data, stdout=subprocess.PIPE)
             if result.returncode or len(result.stdout) != size:
                 raise ValueError('%s: emulation failed on %s' % (name, job['label']))
             digest.update(data)
@@ -780,6 +785,8 @@ def main():
     sub = parser.add_subparsers(dest='command')
     sub.required = True
     replay_parser = sub.add_parser('replay')
+    replay_parser.add_argument('--shuffle-stages', type=Path,
+                               help='run recompiled ShuffleNetV2 stages instead of the published graph')
     replay_parser.add_argument('--compiler', type=Path, default=CACHE / 'build/npu-toolkit/npucc')
     r = sub.add_parser('run')
     r.add_argument('output', type=Path, help='new output directory')
