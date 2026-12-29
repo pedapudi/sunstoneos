@@ -153,9 +153,9 @@ struct symbol { unsigned length, value; };
 
 unsigned npu_coeff_length(uint8_t value)
 {
-    unsigned bits = 0;
-    for (unsigned m = value < 128 ? value : 255u - value; m; m >>= 1) bits++;
-    return bits;
+    unsigned magnitude = value < 128 ? value : 255u - value;
+    /* A low sentinel gives zero its correct length without clz(0). */
+    return 31u - __builtin_clz((magnitude << 1) | 1u);
 }
 
 /* A zero run of length one uses symbol length 0. The final zero, kernel
@@ -171,41 +171,45 @@ static struct symbol symbol(uint8_t byte, int literal_zero, int runs)
     return (struct symbol){length, ((mag << 1) | (byte >> 7)) & ((1u << (length ? length : 1)) - 1)};
 }
 
-static void put_bits(uint8_t *data, unsigned *offset, unsigned value, unsigned count)
+/* A cycle appends at most 26 bits after up to seven carried bits. */
+static void put_bits(uint64_t *pending, unsigned *used, unsigned value, unsigned count)
 {
-    for (unsigned i = 0; i < count; i++, (*offset)++)
-        data[*offset / 8] |= ((value >> i) & 1) << (*offset % 8);
+    *pending |= (uint64_t)value << *used;
+    *used += count;
 }
 
-struct code { unsigned prefix, extra, value, bits; };
+struct code { uint8_t prefix, extra, split, bits, value; };
 
 static unsigned payload_bits(unsigned length, int runs)
 {
     return runs && length == 7 ? 8 : length ? length : 1;
 }
 
-static struct code encode(struct symbol s, unsigned index, int runs)
-{
-    /* The two shortest codes carry bit zero in the prefix. Symbol 5
-     * carries it in the extension. All fields go least significant bit first. */
-    static const unsigned prefix[] = {0, 1, 7, 3, 6, 2, 2, 2};
-    unsigned split = index < 2 || index == 5;
-    unsigned head = prefix[index] | (index < 2 ? (s.value & 1) << 2 : 0);
-    unsigned ext = index == 5 ? 1 | ((s.value & 1) << 1) : index == 6 ? 2 : 0;
-    return (struct code){head, ext, s.value >> split, payload_bits(s.length, runs) - split};
-}
-
 unsigned npu_coeff_encode(const uint8_t *data, unsigned n, const unsigned index[8],
                           int runs, const struct npu_coeff_groups *groups, uint8_t *out, unsigned capacity)
 {
+    /* The two shortest prefixes and extension 5 carry the low bit.
+     * The dictionary is fixed for the stream. Index by length and sign. */
+    static const unsigned prefix[] = {0,1,7,3,6,2,2,2};
+    struct code table[8][2];
+    for (unsigned len = 0; len < 8; ++len) {
+        unsigned r = index[len], split = r < 2 || r == 5;
+        if (r >= 8) return 0;
+        for (unsigned sign = 0; sign < 2; ++sign)
+            table[len][sign] = (struct code){
+                prefix[r] | (r < 2 ? sign << 2 : 0),
+                r == 5 ? 1 | (sign << 1) : r == 6 ? 2 : 0,
+                split, payload_bits(len, runs) - split, 0};
+    }
     uint8_t taps[NPU_COEFF_GROUP];
     /* Each cycle supplies the next pair of prefixes, extensions for the
      * previous pair, then payloads for the pair two cycles back. */
     struct code codes[6];
-    unsigned at = 0, pad = n & 1;
+    uint64_t pending = 0;
+    unsigned used = 0, bytes = 0, pad = n & 1;
     for (unsigned i = 0; i < n + pad + 4; i += 2) {
         /* At most six prefix, four extension and sixteen payload bits. */
-        if (at + 26 > capacity * 8) return 0;
+        if ((used + 26 + 7) / 8 > capacity - bytes) return 0;
         for (unsigned j = i; j < i + 2; j++) {
             struct code c = {.prefix = pad << 2};
             if (j < n + pad) {
@@ -216,23 +220,30 @@ unsigned npu_coeff_encode(const uint8_t *data, unsigned n, const unsigned index[
                     byte = taps[k];
                 } else byte = j < n ? data[j] : 0;
                 struct symbol s = symbol(byte, j == 1 || j + 1 >= n, runs);
-                c = encode(s, index[s.length], runs);
+                c = table[s.length][s.value & 1];
+                c.value = s.value >> c.split;
             }
             codes[j % 6] = c;
-            put_bits(out, &at, c.prefix, 3);
+            put_bits(&pending, &used, c.prefix, 3);
         }
         if (i >= 2)
             for (unsigned j = i - 2; j < i; j++) {
                 struct code c = codes[j % 6];
-                if (c.prefix == 2) put_bits(out, &at, c.extra, 2);
+                if (c.prefix == 2) put_bits(&pending, &used, c.extra, 2);
             }
         if (i >= 4)
             for (unsigned j = i - 4; j < i - 2; j++) {
                 struct code c = codes[j % 6];
-                put_bits(out, &at, c.value, c.bits);
+                put_bits(&pending, &used, c.value, c.bits);
             }
+        while (used >= 8) {
+            out[bytes++] |= pending;
+            pending >>= 8;
+            used -= 8;
+        }
     }
-    return at;
+    if (used) out[bytes] |= pending;
+    return bytes * 8 + used;
 }
 
 static void word(uint8_t *dest, uint32_t value)
@@ -512,14 +523,17 @@ static uint32_t read_word(const uint8_t *p)
 
 static unsigned get_bits(const uint8_t *p, unsigned *offset, unsigned bits, unsigned count)
 {
-    unsigned value = 0;
     if (*offset + count > bits) {
         *offset = bits + 1;
         return 0;
     }
-    for (unsigned i = 0; i < count; i++, (*offset)++)
-        value |= ((p[*offset / 8] >> (*offset % 8)) & 1u) << i;
-    return value;
+    if (!count) return 0;
+    unsigned shift = *offset % 8;
+    p += *offset / 8;
+    unsigned value = p[0] >> shift;
+    if (shift + count > 8) value |= (unsigned)p[1] << (8 - shift);
+    *offset += count;
+    return value & ((1u << count) - 1);
 }
 
 int npu_coeff_decode(const uint8_t *p, unsigned bits, const uint8_t header[64],
