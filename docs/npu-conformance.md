@@ -336,6 +336,12 @@ the SDK. Device time accounts for 63.4 of the 70.1 µs difference.
 Overlapping band edges add 20,124,160 multiply-accumulates over the SDK,
 all in the first twelve filter banks.
 
+Sharing identical filter spans across bands later removed 156,096 bytes
+from V1 (28 repeats) and 52,352 from the 17-graph V2 pack (27 repeats).
+The host compared every descriptor, command and referenced byte against
+the previous packs and replayed each changed graph on the seeded image.
+This saves storage. The device still fetches the filters for each band.
+
 [Run 1798541510297089520-82ba9f42](evidence/npu.jsonl) kept two
 28×28×256 images in SRAM by streaming the projection filters over two
 spatial tiles. That saved 4,652,032 multiply-accumulates and 111,104

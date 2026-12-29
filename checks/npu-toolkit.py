@@ -892,6 +892,13 @@ else:
         values = np.random.default_rng(9).integers(256, size=(1, 4, 88, 100), dtype='u1')
         np.save(d / 'input.npy', values.astype('f') - 121)
         compile_sequence(model, None, work / 'npucc', d / 'strips', d / 'input.npy', fuse=True)
+        # Bands with the same encoded weights and biases share one span.
+        pack = (d / 'strips/models.region').read_bytes()
+        offset, count = struct.unpack_from('<QQ', pack, 16)
+        fields = sections_of(pack[offset:offset+count])
+        spans = list(struct.iter_unpack('<2I', fields[23]))
+        assert len(set(spans)) < len(spans)
+        assert sum(n for _, n in set(spans)) == len(fields[24])
         channels = np.arange(64)
         expected = values[0, channels % 4]
         rows, cols = np.divmod(channels % 9, 3)

@@ -56,6 +56,8 @@ python3 tools/npu/import_onnx.py classifier.onnx --sequence classifier --calibra
 ```
 
 Add `--fuse` to keep private UINT8 convolution chains in one device graph.
+A filter bank used by several bands occupies one span when the packed
+bytes agree, including bias and kernel order. Each band still reads it.
 A visible result or a second reader ends the chain. If the chain ends
 in `Add(projection, original_input)`, the compiler can keep the complete
 rounded projection in SRAM through Add. Otherwise the graphs exchange

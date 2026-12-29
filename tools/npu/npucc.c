@@ -1910,7 +1910,7 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
             d[14] = d[13] + ((pending + 255) & ~255u);
             tensor(g.output, width, h, c, 2, 2, layout.output_scale, oz, "uid_1_out_0");
         } else if (s.bytes) {
-            if (ci >= kernels || s.bytes > g.capacity - off) return 0;
+            if (ci >= kernels) return 0;
             u32 channels = p[4] & 16383, groups = p[22] & (1u << 17) ? channels : 1;
             struct npu_conv c = {.width=p[1] >> 6 & 8191,.height=p[1] >> 19,
                 .inputs=groups > 1 ? channels : p[0] >> 6 & 16383,.outputs=channels,
@@ -1918,12 +1918,11 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
                 .groups=groups};
             npu_conv_geometry(&c, p);
             u32 sram;
-            uint8_t *dst = (uint8_t *)g.coeff + off;
+            uint8_t *banks = (uint8_t *)g.coeff, *dst = banks + off;
             if (!npu_conv_unpack(p, s.coeff, s.bytes, &c, w->single.weights,
-                                 sizeof w->single.weights, w->single.bias, NULL) ||
-                npu_conv_lower(&c, d, dst, g.capacity - off, &sram) != s.bytes ||
-                memcmp(dst, s.coeff, s.bytes) ||
-                (!s.encoded && memcmp(d, p, sizeof s.words))) return 0;
+                                 sizeof w->single.weights, w->single.bias, NULL)) return 0;
+            if (!s.encoded && (npu_conv_lower(&c, d, dst, g.capacity - off, &sram) != s.bytes ||
+                               memcmp(dst, s.coeff, s.bytes) || memcmp(d, p, sizeof s.words))) return 0;
             if (s.height >= 8192 || s.halo > 3 || (s.halo && !s.height)) return 0;
             if (s.height) {
                 /* The chain supplies real rows at internal seams. Only
@@ -1950,17 +1949,34 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
             }
             /* Reshaping a pointwise plane may change its kernel group
              * and thus the interleaving of its coefficient stream. */
-            if (s.height || c.width != (p[1] >> 6 & 8191)) {
+            if (!s.encoded && (s.height || c.width != (p[1] >> 6 & 8191))) {
                 if (!npu_conv_layout(&c, d, s.bytes, &sram)) return 0;
                 if (groups == 1 && d[0] != p[0]) {
                     s.bytes = npu_conv_lower(&c, d, dst, g.capacity - off, &sram);
                     if (!s.bytes) return 0;
                 }
             }
+            /* Bands can share the final packed filters. On replay the
+             * input already has that layout. Rebuild in the matching
+             * span so even a final duplicate needs no extra space. */
+            const uint8_t *packed = s.encoded ? s.coeff : dst;
+            u32 pos = off;
+            for (u32 j = 0; j < ci; ++j) {
+                u32 prior = g.coeff_range[2*j];
+                if (g.coeff_range[2*j+1] == s.bytes && !memcmp(banks + prior, packed, s.bytes)) {
+                    pos = prior;
+                    break;
+                }
+            }
+            if (s.encoded) {
+                if (s.bytes > g.capacity - pos ||
+                    npu_conv_lower(&c, d, banks + pos, s.bytes, &sram) != s.bytes ||
+                    memcmp(banks + pos, packed, s.bytes)) return 0;
+            }
             if (*g.sram < sram) *g.sram = sram;
-            g.coeff_range[2*ci] = off;
+            g.coeff_range[2*ci] = pos;
             g.coeff_range[2*ci+1] = s.bytes;
-            off += s.bytes;
+            if (pos == off) off += s.bytes;
             /* A strip reads a subrange of each external plane. */
             u32 input_pitch = s.src_pitch ? s.src_pitch : area;
             if (input_pitch != area) {
