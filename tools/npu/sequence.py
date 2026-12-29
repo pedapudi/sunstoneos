@@ -42,14 +42,46 @@ def _matrix_pair(nodes, i, values, conversions):
     return 2 * rows * cols <= SPACE - ((2 * width * height + 255) & ~255)
 
 
+def _schedule(nodes, uses, formats, conversions):
+    """Delay private chains until their consumer, keeping shared values in source order."""
+    producer = {}
+    for i, node in enumerate(nodes):
+        if len(node.output) != 1:
+            raise ValueError(f'expected a single result from {node.op_type}')
+        x = node.output[0]
+        # Explicit arithmetic fusion needs the unconverted fixed-point
+        # operand next to its reader, even if the half operand came later.
+        if uses[x] == 1 and (formats is None or (x not in conversions and formats[x].startswith('q'))):
+            producer[x] = i
+
+    # A private producer can move to its sole reader without crossing a
+    # dependency. At joins keep the last incoming chain next to the join.
+    # Both dequantizations belong to Add, so leave their image producers
+    # in separate chains and keep the two port scales in source order.
+    end = list(range(len(nodes)))
+    for i in reversed(range(len(nodes))):
+        node = nodes[i]
+        parents = [producer[x] for x in node.input if x in producer]
+        if not parents:
+            continue
+        if node.op_type == 'DequantizeLinear' and nodes[parents[0]].op_type not in ('Flatten', 'Reshape'):
+            continue
+        if node.op_type == 'Add' and all(nodes[j].op_type == 'DequantizeLinear' for j in parents):
+            for j in parents:
+                end[j] = end[i]
+        else:
+            end[max(parents)] = end[i]
+    return [nodes[i] for i in sorted(range(len(nodes)), key=end.__getitem__)]
+
+
 def stages(graph, formats, conversions, uses, values, fuse):
     # Do not erase an observable value or move an intermediate rounding point.
     constants = {t.name for t in graph.initializer}
+    outputs = {v.name for v in graph.output}
+    nodes = _schedule(graph.node, uses, formats, conversions)
     i = 0
-    while i < len(graph.node):
-        node = graph.node[i]
-        if len(node.output) != 1:
-            raise ValueError(f'expected a single result from {node.op_type}')
+    while i < len(nodes):
+        node = nodes[i]
         x = node.output[0]
         i += 1
         if formats is None:
@@ -57,7 +89,7 @@ def stages(graph, formats, conversions, uses, values, fuse):
             # DQ -> Softmax -> Q sequence can be lowered as one SP graph.
             row = node.op_type in ('Flatten', 'Reshape')
             if row or node.op_type == 'DequantizeLinear':
-                group = graph.node[i-1:i+2+row]
+                group = nodes[i-1:i+2+row]
                 if ([n.op_type for n in group[row:]] == ['DequantizeLinear', 'Softmax', 'QuantizeLinear']
                         and all(uses[a.output[0]] == 1 and a.output[0] == b.input[0]
                                 for a, b in zip(group, group[1:]))):
@@ -65,7 +97,7 @@ def stages(graph, formats, conversions, uses, values, fuse):
                     i += len(group) - 1
                     continue
             if node.op_type == 'DequantizeLinear':
-                group = graph.node[i-1:i+3]
+                group = nodes[i-1:i+3]
                 if ([n.op_type for n in group[1:]] == ['DequantizeLinear', 'Add', 'QuantizeLinear']
                         and all(uses[n.output[0]] == 1 for n in group[:3])
                         and {n.output[0] for n in group[:2]} == set(group[2].input)
@@ -73,15 +105,16 @@ def stages(graph, formats, conversions, uses, values, fuse):
                     yield group
                     i += 3
                     continue
-            if node.op_type == 'QLinearConv' and uses[x] == 1 and i + 1 == len(graph.node):
-                flat = graph.node[i]
-                if flat.op_type == 'Flatten' and flat.input[0] == x:
+            if node.op_type == 'QLinearConv' and uses[x] == 1 and i < len(nodes):
+                flat = nodes[i]
+                if (flat.op_type == 'Flatten' and flat.input[0] == x
+                        and flat.output[0] in outputs and uses[flat.output[0]] == 1):
                     yield [node, flat]
                     i += 1
                     continue
             group = [node]
-            if node.op_type in ('Flatten', 'Reshape', 'Transpose') and uses[x] == 1 and i < len(graph.node):
-                product = graph.node[i]
+            if node.op_type in ('Flatten', 'Reshape', 'Transpose') and uses[x] == 1 and i < len(nodes):
+                product = nodes[i]
                 if node.op_type != 'Transpose' and product.op_type == 'Softmax' and product.input[0] == x:
                     yield [node, product]
                     i += 1
@@ -95,15 +128,15 @@ def stages(graph, formats, conversions, uses, values, fuse):
                     node, x = product, product.output[0]
             if node.op_type == 'Conv':
                 for op in ('Relu', 'MaxPool'):
-                    if i == len(graph.node) or uses[x] != 1:
+                    if i == len(nodes) or uses[x] != 1:
                         break
-                    after = graph.node[i]
+                    after = nodes[i]
                     if after.op_type == op and after.input[0] == x:
                         group.append(after)
                         x = after.output[0]
                         i += 1
-            elif node.op_type == 'MatMul' and i < len(graph.node) and uses[x] == 1:
-                after = graph.node[i]
+            elif node.op_type == 'MatMul' and i < len(nodes) and uses[x] == 1:
+                after = nodes[i]
                 if ((node.input[1] in constants or len(group) == 2)
                         and after.op_type == 'Add' and x in after.input
                         and any(name in constants for name in after.input)):
@@ -111,11 +144,11 @@ def stages(graph, formats, conversions, uses, values, fuse):
                     i += 1
             yield group
             continue
-        if i < len(graph.node) and uses[x] == 1 and x not in conversions:
-            after = graph.node[i]
+        if i < len(nodes) and uses[x] == 1 and x not in conversions:
+            after = nodes[i]
             if ((node.op_type == 'MatMul' and after.op_type == 'Relu' and list(after.input) == [x]
                  and formats[x] == formats[after.output[0]])
-                    or (fuse and formats[x].startswith('q') and _matrix_pair(graph.node, i, values, conversions))):
+                    or (fuse and formats[x].startswith('q') and _matrix_pair(nodes, i, values, conversions))):
                 yield [node, after]
                 i += 1
                 continue

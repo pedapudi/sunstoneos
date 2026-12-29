@@ -486,7 +486,7 @@ static int feedforward(const struct run *r, int entry)
     struct nbg_span desc, params, up, swish, down;
     uint32_t d[48];
     const unsigned reference = 29 + (entry ? NPU_HEAD_REFERENCE_STEPS : 0);
-    const unsigned native = 27 + (entry ? NPU_HEAD_STEPS : 0);
+    const unsigned native = 26 + (entry ? NPU_HEAD_STEPS : 0);
     if (f.input_fl < -15 || f.input_fl > 15 ||
         !nbg_model_section(&r->model, NBG_NN, &desc) ||
         (desc.bytes != reference * sizeof d && desc.bytes != native * sizeof d) ||
@@ -494,15 +494,15 @@ static int feedforward(const struct run *r, int entry)
         !nbg_model_table(&r->model, NBG_COEFF_TABLE, 1, &up) ||
         !nbg_model_table(&r->model, NBG_COEFF_TABLE, 2, &swish) || swish.bytes != 4 * ACT_WORDS ||
         !nbg_model_table(&r->model, NBG_COEFF_TABLE, 3, &down)) return 0;
-    /* The native layout omits the inverse transposes around Swish.
-     * Everything from the down projection onwards keeps its relative order. */
+    /* The native layout omits both inverse transposes around Swish
+     * and the identity pass between the down projection and the add. */
     f.layout = desc.bytes == reference * sizeof d ? NPU_ENCODER_REFERENCE : NPU_ENCODER_NATIVE;
-    const unsigned qkv = f.layout == NPU_ENCODER_REFERENCE ? 29 : 27;
-    const unsigned down_step = qkv - 14;
+    const unsigned qkv = f.layout == NPU_ENCODER_REFERENCE ? 29 : 26;
+    const unsigned down_step = f.layout == NPU_ENCODER_REFERENCE ? 15 : 13;
     memcpy(w->ffn.affine, params.data, params.bytes);
     memcpy(d, desc.data + 8 * sizeof d, sizeof d);
     f.norm_fl = 1 + (d[23] >> 25);
-    memcpy(d, desc.data + (down_step + 3) * sizeof d, sizeof d);
+    memcpy(d, desc.data + (qkv - 11) * sizeof d, sizeof d);
     /* Undo the two right shifts into residual units. Halving the second
      * projection leaves its codes unchanged and adds one fractional bit. */
     f.residual_fl = f.input_fl - (31 - (int)(d[2] >> 27));

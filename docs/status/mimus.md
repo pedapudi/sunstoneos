@@ -49,6 +49,13 @@ valid-row calibration and 260.504 s of audio on 3-1.
 | Overlap the last entry transfer with attention | 9,330 | 2,736.210 ms | 430.261 ms | 1798544290415947915-e66b2eaf |
 | Keep the rounded maximum in SRAM | 9,330 | 2,705.925 ms | 429.043 ms | 1798546106909517492-55ca888d |
 | Reuse tile buffers after the last reader | 9,330 | 2,689.963 ms | 421.626 ms | 1798555582739721534-93309b10 |
+| [Keep all query kernels resident and remove unit-scale copies](../npu-conformance.md#matching-matrix-tiles-to-the-accumulator) | 9,330 | 2,601.253 ms | 420.517 ms | 1798560671093345419-693f6a5b |
+
+The last change saved 88.710 ms across 32 recordings. Every recording
+was faster with identical feature and probability checksums, saturation
+counts and formatted text. Warm recognition took 0.009985× audio duration
+in aggregate. Thirteen clips exceeded 0.01×, with a worst case of
+0.01281×. Loading took 184.608 ms separately.
 
 On a [second development batch](../evidence/npu.jsonl) (`1798547991285485277-5877fa52`),
 32 different speakers supplied 284.655 s of uncut 6–16 s recordings.
@@ -123,7 +130,7 @@ Real-time factor (RTF) is the ratio of recognition time to audio duration. Lower
 | NPU, 1,024 frames | After a 90-frame warmup, 40.92 s of audio took 737.111 ms from WAV parsing through formatting (0.01801×). One model load took 184.553 ms separately. The clip repeats the 512-frame recording twice. Text, punctuation, capitalization, and both checksums matched. | [Record](../evidence/mimus.jsonl) `1797922275709117299-090b2107` |
 | GPU linear layers | Recognition took 2,666.900 ms (0.13035×) for 512 frames with CPU verification. Model load took 184.648 ms. All 336 jobs completed with 109,552 verified rows and no fallback. Text and both checksums matched CPU recognition. | [Record](../evidence/mimus.jsonl) `1798352936805835046-66ababbf` |
 
-The [0.05× performance goal](../goal.md#run-mimus) covers warm recognition from audio parsing through formatted text. Both CPU and NPU met 0.05× on every clip in the 260.504 s batch, while the NPU stayed above the 0.01× stretch target. Batch totals exclude model loading and graph preparation, paced replay reports compute only, and none of these runs measures live end-of-speech latency.
+The [0.05× performance goal](../goal.md#run-mimus) covers warm recognition from audio parsing through formatted text. Both CPU and NPU met 0.05× on every clip in the 260.504 s batch. Batch totals exclude model loading and graph preparation, paced replay reports compute only, and none of these runs measures live end-of-speech latency.
 
 ### Reusing attention queries
 

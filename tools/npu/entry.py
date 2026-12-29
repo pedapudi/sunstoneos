@@ -8,7 +8,7 @@ from feedforward import feedforward, feedforward_scales
 def extract(graph):
     xfl, residual, qfl, kfl, vfl, desc, coeffs = calibration(graph)
     # The reference expands each projection into several transpose tiles.
-    end = {48: 29, 33: 27}.get(len(desc))
+    end = {48: 29, 32: 26}.get(len(desc))
     if not end:
         raise ValueError('unknown entry layout')
     formats, steps = feedforward_scales(desc[:end], coeffs[:5], xfl)

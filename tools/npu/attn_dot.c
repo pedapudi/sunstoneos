@@ -20,7 +20,7 @@ static int batch(struct attn_sections *s, u32 layer,
 {
     if (shift < 0 || shift > 30) return 0;
     for (u32 h = 0; h < HEADS; ++h) {
-        if (!npu_matmul_head(s->d, inner, cols, (unsigned)shift)) return 0;
+        if (!npu_matmul_head(s->d, inner, cols, (unsigned)shift, s->direct)) return 0;
         const u32 p[][7] = {
             {0,20,0,0,0,1},
             {1,136,8,UINT32_MAX,LOW + 2 * h * ROWS * inner},
@@ -70,8 +70,9 @@ static int run(const u32 *d, u32 inner, u32 cols, const unsigned char *left,
                const unsigned char *right, unsigned char *output)
 {
     for (u32 h = 0; h < HEADS; ++h)
-        if (!npu_matmul_run(d + h * 48, left + 2 * h * ROWS * inner,
-                            right + 2 * h * inner * cols, output + 2 * h * ROWS * cols))
+        if (!npu_matmul_window(d + h * 48, left + 2 * h * ROWS * inner,
+                               right + 2 * h * inner * cols, output + 2 * h * ROWS * cols,
+                               cols == POSITIONS ? KEYS : 0))
             return 0;
     return 1;
 }

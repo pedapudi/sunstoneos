@@ -358,8 +358,7 @@ static int lower(const struct layout l, u32 middle, u32 *descriptors, u32 *opera
         start += index * 32 + 8 + slot * 16;
         table = 1;
     } else if (l.site != NPU_LN_INPUT) {
-        /* Two or four transposes, two projections, activation, scale and add
-         * separate the two norms. Only scale adds an SP program.
+        /* Only the reference stream has a separate scale program.
          * Both projections and activation need a coefficient patch.
          * An SRAM sum also needs a patch for the ring end. */
         index = steps + middle;
@@ -368,8 +367,12 @@ static int lower(const struct layout l, u32 middle, u32 *descriptors, u32 *opera
         patch = npu_layernorm_patches(rows, cols) + npu_layernorm_groups(cols) + middle * 5 + 3 + !!l.input;
         param = 2;
         table = 4;
-        start = npu_layernorm_states(rows, cols) + middle * 32 + 8 + 4 * 16;
-        slot = blocks * (5 + 8 + 4) + npu_layernorm_groups(cols) * (5 + 5) + 4;
+        start = npu_layernorm_states(rows, cols) + middle * 32;
+        slot = blocks * (5 + 8 + 4) + npu_layernorm_groups(cols) * (5 + 5);
+        if (middle == 9) {
+            start += 8 + 4 * 16;
+            slot += 4;
+        }
     } else {
         memcpy(states, init, sizeof init);
         memcpy(operations, setup, sizeof setup);
@@ -456,7 +459,7 @@ int npu_layernorm_embedded(enum npu_ln_site site, unsigned middle, u32 end, int 
                            u32 *descriptors, u32 *operations, u32 *patches,
                            u32 *ranges, u32 *states, u32 *coeff)
 {
-    if ((site == NPU_LN_OUTPUT || site == NPU_LN_QKV) && middle != 7 && middle != 9) return 0;
+    if ((site == NPU_LN_OUTPUT || site == NPU_LN_QKV) && middle != 6 && middle != 9) return 0;
     if ((unsigned)site > NPU_LN_GLU || input_fl < -15 || input_fl > 15 ||
         !output_fl || output_fl > 15) return 0;
     /* Place the two float planes at opposite ends and keep cache space

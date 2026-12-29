@@ -74,9 +74,9 @@ static int valid_tensors(const struct npu_conv *c)
     return taps(c) <= capacity / c->outputs;
 }
 
-/* Keep the whole input, then fit independent output filters. Bound the
- * stream as in coefficients(): one header, three read-ahead lines, bias
- * alignment, and up to 51 fixed bits and one alignment gap per core. */
+/* Keep the whole input, then fit independent output filters. Budget
+ * one header, three read-ahead lines, bias alignment and per core two
+ * count bytes, one odd lane (13 bits each), 12 drain bits and alignment. */
 unsigned npu_conv_block(const struct npu_conv *c)
 {
     if (!valid_shape(c) || c->groups > 1 || c->channel_scale) return 0;
@@ -185,6 +185,8 @@ static unsigned payload_bits(unsigned length, int runs)
     return runs && length == 7 ? 8 : length ? length : 1;
 }
 
+static unsigned split_bit(unsigned rank) { return rank < 2 || rank == 5; }
+
 unsigned npu_coeff_encode(const uint8_t *data, unsigned n, const unsigned index[8],
                           int runs, const struct npu_coeff_groups *groups, uint8_t *out, unsigned capacity)
 {
@@ -193,7 +195,7 @@ unsigned npu_coeff_encode(const uint8_t *data, unsigned n, const unsigned index[
     static const unsigned prefix[] = {0,1,7,3,6,2,2,2};
     struct code table[8][2];
     for (unsigned len = 0; len < 8; ++len) {
-        unsigned r = index[len], split = r < 2 || r == 5;
+        unsigned r = index[len], split = split_bit(r);
         if (r >= 8) return 0;
         for (unsigned sign = 0; sign < 2; ++sign)
             table[len][sign] = (struct code){
@@ -320,57 +322,90 @@ static struct kernel_stream kernel_stream(const struct npu_conv *c, unsigned cor
                                   .depthwise=c->groups > 1};
 }
 
+struct dictionary {
+    unsigned count[CORES][8], index[8];
+    uint8_t header[24];
+};
+
+static void tally(struct dictionary table[2], unsigned core, uint8_t byte, int literal_zero)
+{
+    table[0].count[core][npu_coeff_length(byte)]++;
+    table[1].count[core][symbol(byte, literal_zero, 1).length]++;
+}
+
+/* The dictionary is shared but each core drains and aligns independently.
+ * Price the prefixes, extensions and payloads before emitting either mode. */
+static unsigned stream_bytes(struct dictionary *table, unsigned cores, int runs)
+{
+    unsigned total[9] = {0}, bytes = 0;
+    for (unsigned i = 0; i < cores; ++i)
+        for (unsigned l = 0; l < 8; ++l)
+            total[l] += table->count[i][l];
+    npu_coeff_map(total, table->index, runs, table->header);
+    for (unsigned i = 0; i < cores; ++i) {
+        unsigned bits = 12;
+        for (unsigned l = 0; l < 8; ++l) {
+            unsigned rank = table->index[l];
+            unsigned cost = 3 + 2*(rank >= 5) + payload_bits(l, runs) - split_bit(rank);
+            bits += table->count[i][l] * cost;
+        }
+        bytes += aligned((bits + 7) / 8);
+    }
+    return bytes;
+}
+
 static unsigned coefficients(const struct npu_conv *c, uint8_t *out, unsigned capacity)
 {
     unsigned step = c->channel_scale ? 8 : 4, params = aligned(step * c->outputs);
     unsigned n = taps(c), cores = c->outputs < CORES ? c->outputs : CORES;
     if (capacity < BLOCK + params) return 0;
-    /* Two count bytes, up to one odd lane, at most thirteen bits per
-     * symbol and twelve bits to drain the decoder. */
-    unsigned symbols = 3 + assigned(c->outputs, 0) * padded(n);
-    unsigned limit = BLOCK + params + cores * aligned((symbols*13 + 12 + 7)/8);
-    if (capacity > limit) capacity = limit;
-    memset(out, 0, capacity);
+    struct dictionary table[2] = {0};
+    /* Count symbols in stream order. A zero at the end of a core's
+     * final group is a literal, even if it came from kernel padding. */
+    for (unsigned i = 0; i < cores; ++i) {
+        unsigned num = assigned(c->outputs, i);
+        tally(table, i, num, 0);
+        tally(table, i, num >> 8, 1);
+        unsigned length = num * padded(n);
+        struct kernel_stream stream = kernel_stream(c, i);
+        uint8_t group[NPU_COEFF_GROUP] = {0};
+        for (unsigned j = 0; j < length; j += NPU_COEFF_GROUP) {
+            interleave(&stream, group);
+            for (unsigned k = 0; k < NPU_COEFF_GROUP; ++k)
+                tally(table, i, group[k], j + k + 1 == length);
+        }
+        if (length & 1) tally(table, i, 0, 1);
+    }
+    unsigned plain = stream_bytes(&table[0], cores, 0);
+    unsigned with_runs = stream_bytes(&table[1], cores, 1);
+    int runs = with_runs < plain;
+    /* Preserve the original mode on ties. */
+    if (with_runs == plain)
+        runs = (c->groups > 1 && n == 1) || memchr(c->weights, c->weight_zero, c->outputs * n);
+    unsigned bytes = BLOCK + params + (runs ? with_runs : plain);
+    if (bytes > capacity) return 0;
+    memset(out, 0, bytes);
     out[0] = 1 << 4;
-    int runs = (c->groups > 1 && n == 1) || memchr(c->weights, c->weight_zero, c->outputs * n) != NULL;
     if (runs) {
         out[1] = 4;
         out[3] = out[4] = 1;
         out[5] = 2;
     }
-
-    unsigned count[9] = {0}, index[8] = {0};
-    /* Count symbols in stream order. A zero at the end of a core's
-     * final group is a literal, even if it came from kernel padding. */
-    for (unsigned i = 0; i < cores; ++i) {
-        unsigned num = assigned(c->outputs, i);
-        count[symbol(num, 0, runs).length]++;
-        count[symbol(num >> 8, 1, runs).length]++;
-        unsigned length = num * padded(n);
-        struct kernel_stream stream = kernel_stream(c, i);
-        for (unsigned j = 0; j < length; j += NPU_COEFF_GROUP) {
-            uint8_t group[NPU_COEFF_GROUP];
-            interleave(&stream, group);
-            for (unsigned k = 0; k < NPU_COEFF_GROUP; ++k)
-                count[symbol(group[k], j + k + 1 == length, runs).length]++;
-        }
-        if (runs && (length & 1)) count[7]++;
-    }
-    npu_coeff_map(count, index, runs, out);
+    memcpy(out + 20, table[runs].header + 20, 4);
     unsigned pos = BLOCK;
     for (unsigned i = 0; i < cores; ++i) {
         unsigned num = assigned(c->outputs, i);
         uint8_t data[2] = {num, num >> 8};
         struct kernel_stream s = kernel_stream(c, i);
         const struct npu_coeff_groups groups = {interleave, &s};
-        unsigned bits = npu_coeff_encode(data, 2 + num*padded(n), index, runs, &groups,
-                                         out + pos, capacity - pos);
+        unsigned bits = npu_coeff_encode(data, 2 + num*padded(n), table[runs].index, runs, &groups,
+                                         out + pos, bytes - pos);
         unsigned size = aligned((bits + 7) / 8);
-        if (!bits || size > capacity - pos) return 0;
+        if (!bits || size > bytes - pos) return 0;
         word(out + 28 + 4*i, bits);
         pos += size;
     }
-    if (params > capacity - pos) return 0;
+    if (params != bytes - pos) return 0;
     for (unsigned o = 0; o < c->outputs; ++o) {
         uint8_t *p = out + pos + step*o;
         int32_t bias;
@@ -379,7 +414,7 @@ static unsigned coefficients(const struct npu_conv *c, uint8_t *out, unsigned ca
         word(p, (uint32_t)bias);
         if (c->channel_scale) word(p + 4, scale);
     }
-    return pos + params;
+    return bytes;
 }
 
 uint32_t npu_conv_lower(const struct npu_conv *c, uint32_t d[48], uint8_t *coeff,
@@ -560,7 +595,7 @@ int npu_coeff_decode(const uint8_t *p, unsigned bits, const uint8_t header[64],
             if ((h & 7) == 2 && (h >> 3)) index = (h & 8) ? 5 : 6;
             unsigned length = (map >> (4 * index)) & 15;
             if (length > (runs ? 8u : 7u)) return 0;
-            unsigned split = index < 2 || index == 5;
+            unsigned split = split_bit(index);
             unsigned width = length == 8 ? extra : payload_bits(length, runs);
             unsigned v = get_bits(p, &at, bits, width - split);
             if (at > bits) return 0;

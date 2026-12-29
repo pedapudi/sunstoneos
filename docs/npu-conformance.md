@@ -404,6 +404,16 @@ and with concurrent preparation 1,416.99 versus 1,397.12 µs. The 48%
 reduction in logical image bytes saved 0.5% of device time. The count
 excludes filters, cache refills and command traffic.
 
+### Dense filter storage
+
+A single zero used to select the zero-run dictionary for an entire
+filter bank. Both dictionaries now share one histogram pass. Count each
+core's prefix, payload, drain and alignment costs before writing the
+smaller bank. Across 144 distinct banks, 88 shrank and none grew.
+The MobileNetV1, MobileNetV2 and ShuffleNetV2 artifacts shrank by
+36,864, 24,576 and 20,616 bytes respectively. One input per model
+gave identical emulator output. These are storage measurements.
+
 ### Rounding and residuals
 
 V1 and the SDK agree with one another but differ from TensorFlow Lite 2.7.3
@@ -544,6 +554,33 @@ With the same history and mask, [run 1798545847347421186-ff301030](evidence/npu.
 matched all 23,552 simulator bytes on 3-1. The paired means were 190.61
 and 184.52 µs, 16 calls each. Across 5,040 updates that predicts 30.69 ms.
 The [full application](status/mimus.md) saved 30.29 ms.
+
+### Matching matrix tiles to the accumulator
+
+Each of eight arrays holds 32 accumulator lines. One line covers 16
+INT16 positions per kernel. For 64 queries, keep eight kernels on each
+array and process 64 positions at once. The key product uses two rows
+of 64 positions. The position product covers 191 columns in three
+tiles. Both read the right operand in one kernel group. The previous
+schedule needed two groups for each product.
+
+[Run 1798560297288093921-86eb7eed](evidence/npu.jsonl) kept the mask,
+history and all buffer pitches unchanged. All 23,552 output bytes
+agreed with the SDK simulator. Across 16 jobs per schedule on 3-1,
+mean submit-to-release time fell from 185.44 to 167.53 µs. That predicts
+90.27 ms saved over 5,040 attention updates.
+
+The residual adder already halves its second input by interpreting the
+same codes with one more fractional bit. Transposing directly into its
+input removes a unit-scale pass in each entry and feed-forward block.
+The SDK simulator matched all 271,360 bytes of the two saved block
+outputs. The [combined run](status/mimus.md) saved 88.71 ms. That
+comparison does not isolate the effect of the unit-scale pass.
+
+The host emulator also computes adjacent columns together and skips the
+63 unused position scores in each row. A single host comparison of 32
+calls on the same graph and input reduced process CPU time from 3.699
+to 2.596 ms per update.
 
 ## Row broadcasts
 

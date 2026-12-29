@@ -1475,13 +1475,14 @@ static size_t feedforward(struct npu_buffer out, const struct npu_feedforward *f
     /* Swish is elementwise, so retain the up projection's layout through
      * the activation. Physical stage order selects the ring, while source
      * stage IDs select parameters and preserve layer identities. */
-    static const uint8_t native[] = {0,1,2,4,6,7,8,9,10};
-    const u32 layers = f->layout == NPU_ENCODER_REFERENCE ? 11 : sizeof native;
+    static const uint8_t native[] = {0,1,2,4,6,7,9,10};
+    const int reference = f->layout == NPU_ENCODER_REFERENCE;
+    const u32 layers = reference ? 11 : sizeof native;
     const u32 stages = layers - 2;
-    const u32 down_at = stages - 4, swish_at = (down_at + 1) / 2;
+    const u32 down_at = reference ? 5 : 3, swish_at = (down_at + 1) / 2;
     u32 prefix[18];
     struct layout layout = {1,1,layers,stages + 10,2 * norm + stages,2 * patch + stages * 5 + 3,
-                            2 * init - 40 + stages * 32 + sizeof prefix,5,4*C*4,0,4,0};
+                            2 * init - 40 + stages * 32 + (reference ? sizeof prefix : 0),5,4*C*4,0,4,0};
     struct npu_head_site site = {layers, layout.steps, layout.patches - 1, layout.state_bytes, f->layout};
     struct graph g = {0};
     if (entry) {
@@ -1535,11 +1536,11 @@ static size_t feedforward(struct npu_buffer out, const struct npu_feedforward *f
         !npu_layernorm_embedded(entry ? NPU_LN_QKV : NPU_LN_OUTPUT, stages, END, f->residual_fl, f->output_fl, g.descriptor, g.operation,
                             g.patch, g.ranges, state, g.coeff + tables[2]/4) ||
         !npu_transpose_sram(d, N, C) ||
-        (f->layout == NPU_ENCODER_REFERENCE &&
+        (reference &&
          (!npu_transpose_sram(d + 2*48, H, N) || !npu_transpose_sram(d + 4*48, N, H))) ||
         !activation_swish_lower(N, H, f->linear1_fl, f->swish_fl, d + swish_at*48, g.coeff + tables[1]/4) ||
         !npu_transpose_sram(d + (down_at + 1)*48, C, N) ||
-        !activation_half_lower(N, C, 54, d + (stages - 2)*48, prefix) ||
+        (reference && !activation_half_lower(N, C, 54, d + (stages - 2)*48, prefix)) ||
         !activation_residual_lower(N, C, f->input_fl, f->linear2_fl, f->residual_fl,
                                    entry ? END - 512 : SRAM_BASE + PLANE, !entry, d + (stages - 1)*48)) return 0;
 
@@ -1556,7 +1557,7 @@ static size_t feedforward(struct npu_buffer out, const struct npu_feedforward *f
                               {22,last,last,21,18,last,last,16,12,7,15}};
     const u32 id[] = {7,14,16,15,9,17,19,18,11,12,13};
     for (u32 index = 0; index < layers; ++index) {
-        u32 i = f->layout == NPU_ENCODER_REFERENCE ? index : native[index];
+        u32 i = reference ? index : native[index];
         layer(&g, index, names[i], id[i] + (entry ? i >= 1 && i <= 7 && i != 4 ? 15 : 9 : 0),
               i == 0 || i == 10 ? 5 : 1, source[!!entry][i]);
     }
@@ -1576,9 +1577,18 @@ static size_t feedforward(struct npu_buffer out, const struct npu_feedforward *f
     const u32 width[] = {PLANE, PLANE, WIDE, WIDE, WIDE, WIDE, PLANE, PLANE, PLANE, PLANE};
     u32 offset = init;
     for (u32 pos = 0; pos < stages; ++pos) {
-        u32 i = f->layout == NPU_ENCODER_REFERENCE ? pos : native[pos + 1] - 1u;
+        u32 i = reference ? pos : native[pos + 1] - 1u;
         u32 index = norm + pos, in = pos % 2 ? END - width[i] : SRAM_BASE;
         u32 dest = pos % 2 ? SRAM_BASE : END - width[i+1];
+        /* Halving changes the binary point only. The adder already
+         * applies it. Transpose straight into a free plane between
+         * its low input cache and the high residual destination. */
+        const u32 transposed = SRAM_BASE + 2 * PLANE;
+        if (!reference && i == HALF - 1) dest = transposed;
+        if (!reference && i == ADD) {
+            in = transposed;
+            dest = END - PLANE;
+        }
         u32 kernel = i == 1 || i == 3 || i == 5;
         u32 kind = i == 3 ? 7 : i == HALF ? 6 : kernel || i == ADD ? 2 : 8;
         u32 count = 5 + kernel + (i == ADD && !entry);

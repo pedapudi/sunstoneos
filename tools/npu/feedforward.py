@@ -6,7 +6,7 @@ from mimus_calibration import (calibration, dequantize, first_shift, projection,
 def feedforward_scales(desc, coeffs, xfl):
     # The two layouts place the sum immediately before the final ten
     # normalization steps. The native layout has no transposes around Swish.
-    if len(desc) not in (27, 29):
+    if len(desc) not in (26, 29):
         raise ValueError('unknown feed-forward layout')
     residual = xfl + first_shift(desc[-11])
     _, first, activation, second, _ = coeffs

@@ -23,7 +23,7 @@ independent math on every finite half input. The host rebuilds the deployed
 unused tile rows. All 32 recordings matched the emulator on 3-1, including
 the three that differ from CPU text. Skipping 528 padded query blocks
 and [reusing on-chip tensors](npu-conformance.md#encoder-layout)
-cut recognition from 3.439 to 2.690 s for 260.504 s of speech. A second
+cut recognition from 3.439 to 2.601 s for 260.504 s of speech. A second
 32-clip panel took 2.820 s for 284.655 s. All its transcripts matched
 the CPU. Both panels use development recordings.
 
@@ -223,7 +223,7 @@ passed all of them. Host models check software behavior. Only the
 | [PCIe and NVMe](status/pcie.md) | 3-3 passed the supply check, locked the PHY and closed cleanly after a link timeout. Host tests verify lease retention after a failed stop | Link training with an endpoint, NVMe transfers and containment on failure |
 | [Security](status/security.md) | Trusted EL1 application, stack guards, identity and bring-up entropy | Crypto Engine ownership and known answers, production entropy qualification |
 | [Applications](status/application.md) and [QEMU boot](status/qemu-os-boot.md) | Integrated images, bench execution and modeled startup | Check the intended image, boot path and resources on the board |
-| [Mimus](status/mimus.md) and [CPU corpus](status/mimus-cpu.md) | The native pack processed 260.504 s in 2.690 s and matched CPU text on 29/32 clips. The deployed pack matched 27/32. GPU recognition took 2.667 s on a 20.46 s clip with no fallback. | Check how the remaining quantization differences affect recognition accuracy. Improve GPU throughput and qualify live end-of-speech latency |
+| [Mimus](status/mimus.md) and [CPU corpus](status/mimus-cpu.md) | The native pack processed 260.504 s in 2.601 s and matched CPU text on 29/32 clips. The deployed pack matched 27/32. GPU recognition took 2.667 s on a 20.46 s clip with no fallback. | Check how the remaining quantization differences affect recognition accuracy. Improve GPU throughput and qualify live end-of-speech latency |
 
 ## Decisions for the owner
 

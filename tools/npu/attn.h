@@ -26,8 +26,8 @@ void attn_broadcast(uint32_t *d, unsigned cols, unsigned shift);
 int attn_weighted_lower(struct attn_sections *s, const struct npu_attention *f);
 int attn_finish_lower(struct attn_sections *s, const struct npu_attention *f);
 
-/* Four 64-query heads. The packed products retain all 128 content and
- * 191 position columns. Scratch first holds 256 rows of 44 query codes. */
+/* Four 64-query heads. Each row reads 128 position scores at a 191-code
+ * pitch. Scratch first holds 256 rows of 44 query codes. */
 int attn_scores_run(const uint32_t *d, const void *query, const void *key,
                     const void *position, void *content, void *relative, void *scratch);
 int attn_weighted_run(const uint32_t *d, const void *weight, const void *v, void *weighted);

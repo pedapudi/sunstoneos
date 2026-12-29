@@ -38,7 +38,9 @@ In this example the first product and ReLU both emit Q10. The compiler
 fuses them only when the ReLU is the product's sole consumer and the
 product is private. The second product reads the Q10 output directly.
 The [sequence compiler](sequence.py) accepts branches and several named
-outputs. Each stage needs one result. A repeated external input gets separate bindings.
+outputs. It assigns formats in source order, then schedules private producers
+beside their readers so independent branches do not interrupt fusion.
+Each stage needs one result. A repeated external input gets separate bindings.
 The loader requires disjoint inputs within a stage, so the same internal
 output cannot feed both of its operands.
 
@@ -64,6 +66,10 @@ visible. Add after Mul needs a binary16 conversion of the product when
 the two operations run as separate stages.
 
 For UINT8 convolution, `--fuse` keeps private chains in one device graph.
+The encoder counts each core's bytes with and without a zero symbol,
+including padding, and writes the smaller bank. Regenerate native graphs
+when the compiler changes their layout. The emulator checks canonical
+encoding before executing a graph.
 A filter bank used by several bands occupies one span when the packed
 bytes agree, including bias and kernel order. Each band still reads it.
 A visible result or a second reader ends the chain. When the next

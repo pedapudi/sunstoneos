@@ -556,7 +556,7 @@ for flags in ((), ('--reference-layout',)):
     outputs.append(run('emulate', graph, data=raw))
     # The physical descriptor counts are distinct even for the same arithmetic.
     nn = sections_of(nb)[nbg_fixture.NN]
-    assert len(nn) == (48 if flags else 33) * 192
+    assert len(nn) == (48 if flags else 32) * 192
     width, = struct.unpack_from('<I', nn, 11 * 192 + 4)
     assert (width >> 6 & 8191, width >> 19) == ((128, 1) if flags else (64, 2))
 assert outputs[0] == outputs[1] and any(outputs[0][45056:])
@@ -953,7 +953,10 @@ else:
                  node('DequantizeLinear', ['row', 's', 'z'], ['scores']),
                  node('Softmax', ['scores'], ['mass']),
                  node('QuantizeLinear', ['mass', 'p', 'zero'], ['prob'])]
-        model = helper.make_model(helper.make_graph(nodes, 'skip', [image], [logits, prob], tensors))
+        # The skip decoder can run before the independent projection. Both
+        # decoders still belong to the same quantized Add.
+        order = [nodes[0], nodes[3], nodes[1], nodes[2], *nodes[4:]]
+        model = helper.make_model(helper.make_graph(order, 'skip', [image], [logits, prob], tensors))
         compile_sequence(model, None, work / 'npucc', d / 'skip', fuse=True)
         for x in (np.zeros(4, int), np.array([-4, 0, 12, 4])):
             actual = emulate(d / 'skip', work / 'npucc', dict(x=(128 + x).astype('u1').tobytes()))
