@@ -8,12 +8,14 @@ import subprocess
 
 CACHE = Path(os.environ.get('SUNSTONE_CACHE', '~/.cache/sunstoneos')).expanduser()
 GLU = ('Split', 'Sigmoid', 'Mul')
+SWISH = (('Sigmoid', 'Mul'), ('Swish',))
+HALF_ACT = (('Sigmoid',), ('Tanh',))
 DEEP = ('Mul', 'Add', 'Mul', 'Relu')
 RELATIVE = ('Pad', 'Reshape', 'Slice', 'Reshape', 'Slice')
 FORMATS = {
     RELATIVE: ('f32,f32',),
-    ('Sigmoid',): ('f16,q15',),
-    ('Tanh',): ('f16,f16',),
+    **dict.fromkeys(HALF_ACT, ('f16,f16', 'f16,qO', 'qI,qO with positions 0..15')),
+    **dict.fromkeys(SWISH, ('qI,qO with positions 0..15',)),
     ('Reciprocal',): ('f16,f16', *(f'q{i},q15' for i in range(16))),
     ('Floor',): ('f16,f16',),
     ('Exp',): ('f16,f16',),
@@ -26,7 +28,6 @@ FORMATS = {
     ('Resize',): ('f16,f16',),
     ('Concat',): ('f16 per input and output',),
     ('Pad',): ('qF,qF for equal positions',),
-    ('Sigmoid', 'Mul'): ('q13,q13',),
     ('Relu',): ('qF,qF for equal positions',),
     ('Add',): ('f16,f16,qY',),
     ('Sub',): ('f16,f16,qY',),
@@ -333,6 +334,13 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
                 or (graph.initializer and not remap)
                 or not -2**31 <= int(parts[0][1:]) < 2**31):
             raise ValueError(f'{ops[0]} requires matching signed 32-bit fixed-point positions')
+    elif ops in SWISH + HALF_ACT:
+        parts = (formats or '').split(',')
+        fixed = {f'q{i}' for i in range(16)}
+        if (graph.initializer or len(parts) != 2 or
+                not (set(parts) <= fixed or (ops in HALF_ACT and parts[0] == 'f16'
+                                             and parts[1] in fixed | {'f16'}))):
+            raise ValueError(f"expected {' or '.join(FORMATS[ops])}")
     elif ops in (GLU, ('LayerNormalization',)):
         parts = (formats or '').split(',')
         lo, hi = (0, 15) if ops == GLU else (1, 31)
@@ -355,7 +363,7 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
         rank = None
 
     if ops in (('Softmax',), ('LayerNormalization',), ('Concat',),
-                ('Relu',), ('Sigmoid',), ('Tanh',), ('Sigmoid', 'Mul'),
+                ('Relu',), *HALF_ACT, *SWISH,
                 ('Add',), ('Sub',), ('Mul',), ('Floor',), ('Exp',), ('Sin',), ('Reciprocal',)):
         rank = len(graph.input[0].type.tensor_type.shape.dim)
         if not 1 <= rank <= 6:
@@ -461,6 +469,8 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
         return args, layernorm(graph, shapes[0], attrs)
 
     op = '-'.join(ops).lower()
+    if ops == ('Swish',) and attrs.get('alpha', 1) != 1:
+        raise ValueError('expected Swish with alpha=1')
     if ops == ('Sigmoid', 'Mul'):
         if len(inputs) != 1 or set(graph.node[1].input) != {inputs[0], first.output[0]}:
             raise ValueError('expected Swish x * Sigmoid(x)')
@@ -485,6 +495,8 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
     if list(first.input) != inputs:
         raise ValueError('node operands must match graph inputs in order')
     args = ['compile', op, *map(str, shapes[0])]
+    if ops in SWISH + HALF_ACT:
+        args.extend(parts)
     if op in ('relu', 'reciprocal'):
         args.append('f16' if formats == 'f16,f16' else formats.split(',')[0][1:])
     return args, None

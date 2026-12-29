@@ -86,6 +86,15 @@ for case in fixtures['graphs']:
         result = run('emulate', graph, data=struct.pack('<64e', *row)*16)
         assert struct.unpack('<1024H', result)[1::64] == (0x2800,)*16
 
+# Compare signed activation knots at -1, 0 and +1 across two scales.
+x = np.arange(-1, 2, dtype=np.float64)
+sig = 1 / (1 + np.exp(-x))
+for op, y in [('sigmoid', sig), ('swish', x * sig), ('tanh', np.tanh(x))]:
+    graph.write_bytes(run('compile', op, 3, 'q11', 'q13'))
+    actual = run('emulate', graph, data=(2048 * x).astype('<i2').tobytes())
+    assert actual == np.rint(8192 * y).astype('<i2').tobytes()
+run('compile', 'swish', 3, 'q11', 'q16', reject=True)
+
 # All finite half codes in unsigned order, including both zeros. The SDK
 # ran 62 batches of 1024 per op. The emulator can handle them in one call.
 codes = np.arange(65536, dtype='<u2')
@@ -109,6 +118,9 @@ pixels = np.arange(3 * 9 * 13, dtype='<u2').reshape(3, 9, 13)
 expected = pixels[:, np.arange(6) * 9 // 6, :][:, :, np.arange(17) * 13 // 17]
 assert run('emulate', graph, data=pixels.tobytes()) == expected.tobytes()
 run('compile', 'resize', 13, 9, 3, 65536, 6, reject=True)
+graph.write_bytes(run('compile', 'resize', 4, 2, 1, 2, 4))
+pixels = np.arange(8, dtype='<f2').reshape(2, 4)
+assert run('emulate', graph, data=pixels.tobytes()) == pixels.repeat(2, axis=0)[:, ::2].tobytes()
 
 # Gather a matrix of signed indices from each batch. The final vector is partial.
 indices = np.array([[-7, -1], [1, 1], [3, -7]], dtype='<i4')

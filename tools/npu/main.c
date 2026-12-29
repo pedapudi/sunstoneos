@@ -228,16 +228,27 @@ static size_t compile(struct npu_buffer b, int n, char **a)
         return npu_binary(b, binary, na, x, nb, z, q[0], q[1], q[2]);
     }
     int relu = !strcmp(a[0], "relu");
-    int rank = n - 1 - relu;
+    int formats = n >= 4 && (*a[n-1] == 'q' || !strcmp(a[n-1], "f16"));
+    int rank = n - 1 - relu - 2 * formats;
     if (rank > 0 && rank <= 6) {
         uint32_t sizes[6];
         for (int i = 0; i < rank; ++i) sizes[i] = number(a[rank-i]);
+        int fl[2] = {-1, -1};
+        if (formats) {
+            for (int i = 0; i < 2; ++i) {
+                const char *s = a[n-2+i];
+                if (strcmp(s, "f16") && (*s != 'q' || !position(s + 1, fl + i) || fl[i] < 0))
+                    return 0;
+            }
+        }
         for (unsigned i = 0; i < sizeof matrix / sizeof *matrix; ++i)
             if (!strcmp(a[0], matrix[i].name)) {
+                if (formats) return npu_activation(b, matrix[i].op, rank, sizes, fl[0], fl[1]);
                 int f = matrix[i].fraction;
                 if (relu && !position(a[n-1], &f)) return 0;
                 return npu_pointwise(b, matrix[i].op, rank, sizes, f);
             }
+        if (formats) return 0;
         if (!strcmp(a[0], "softmax")) return npu_softmax(b, rank, sizes);
         for (unsigned i = 0; i < sizeof shaders / sizeof *shaders; ++i)
             if (!strcmp(a[0], shaders[i])) return npu_unary(b, i, rank, sizes);
@@ -460,7 +471,7 @@ int main(int argc, char **argv)
               "npucc compile feedforward X_FL NORM_FL UP_FL SWISH_FL DOWN_FL RESIDUAL_FL Y_FL < parameters\n"
               "npucc compile temporal X_FL W_FL PRE_FL SILU_FL PW_FL Y_FL < parameters\n"
               "npucc compile linear|linear-q ROWS K N XS YS < weights-bias-scales\n"
-              "npucc compile sigmoid|tanh|swish DIMS...\n"
+              "npucc compile sigmoid|tanh|swish DIMS... [IN_FORMAT OUT_FORMAT]\n"
               "npucc compile add|sub DIMS... [x DIMS...] [qY]\n"
               "npucc compile mul DIMS... [x DIMS...] [qA qB qY]\n"
               "npucc compile mul-add|mul-add-rhs|add-mul-rhs ROWS COLS\n"

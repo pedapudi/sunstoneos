@@ -452,7 +452,7 @@ static int feedforward(const struct run *r, int entry)
         !npu_transpose_run(nn + 10 * 48, high, low) || !npu_linear_run(&f.up, low, high)) return 0;
     /* Pointwise Swish commutes with the two inverse transposes. */
     for (unsigned i = 0; i < N * H; ++i)
-        if (!activation_evaluate(NPU_SWISH, table, high[i], high + i)) return 0;
+        if (!activation_evaluate(NPU_SWISH, f.swish_fl, table, high[i], high + i)) return 0;
     if (!npu_linear_run(&f.down, high, low) || !npu_transpose_run(nn + 16 * 48, low, high)) return 0;
     for (unsigned i = 0; i < N * C; ++i)
         high[i] = activation_residual_evaluate(f.input_fl, f.linear2_fl, f.residual_fl,
@@ -477,11 +477,7 @@ static int elementwise(const struct run *r, unsigned op)
     } else if (op == 7) {
         struct nbg_span coeff;
         if (!nbg_model_section(m, NBG_COEFF, &coeff) || coeff.bytes < ACT_WORDS * 4) return 0;
-        /* ReLU and Swish share a descriptor. Their values at +2 differ. */
-        uint32_t first;
-        memcpy(&first, coeff.data, sizeof first);
-        kind = r->x[0].format == 1 ? (r->y[0].format == 1 ? NPU_TANH : NPU_SIGMOID) :
-               first == (16u << 15) ? NPU_RELU : NPU_SWISH;
+        kind = activation_kind(coeff.data, r->x[0].format == 1, r->x[0].fixed_position);
     } else if (op == 1) {
         struct nbg_span layer;
         if (!nbg_model_section(m, NBG_LAYER, &layer) || layer.bytes < 10) return 0;
@@ -520,13 +516,17 @@ static int elementwise(const struct run *r, unsigned op)
         }
         return 1;
     }
-    if (!matches(r, npu_pointwise(r->canonical, kind, rank, sizes, f.output))) return 0;
+    if (kind >= NPU_SIGMOID) {
+        if (r->x[0].format == 1) f.left = -1;
+        if (r->y[0].format == 1) f.output = -1;
+        if (!matches(r, npu_activation(r->canonical, kind, rank, sizes, f.left, f.output))) return 0;
+    } else if (!matches(r, npu_pointwise(r->canonical, kind, rank, sizes, f.output))) return 0;
     size_t plane = r->y[0].logical_bytes;
     for (size_t i = 0; i < plane; i += 2) {
         const uint8_t *p = r->input + i;
         int16_t result;
         if (op == 7) {
-            if (!activation_evaluate(kind, words(r, NBG_COEFF), code(p), &result)) return 0;
+            if (!activation_evaluate(kind, f.output, words(r, NBG_COEFF), code(p), &result)) return 0;
         } else {
             enum sp_op first = kind == NPU_ADD_MUL_RHS ? SP_ADD : SP_MUL;
             if (!sp_chain_evaluate(first, code(p), code(p + plane), code(p + 2 * plane), &result)) return 0;
@@ -652,8 +652,18 @@ static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, 
     }
     if (op.kind == 1 && h->input_count == 1 && r.model.sections[NBG_COEFF_TABLE].bytes &&
         !r.model.sections[NBG_DYNA_IO].bytes) return gather(&r);
-    if (op.kind == 1 && h->input_count == 1 && in_bytes == out_bytes &&
-        !r.model.sections[NBG_DYNA_IO].bytes && !r.model.sections[NBG_COEFF_TABLE].bytes) {
+    if (op.kind == 1 && h->input_count == 1) {
+        /* A resize may preserve the total number of pixels. Distinguish
+         * it by layer before checking the whole canonical graph. */
+        struct nbg_span layer;
+        if (!nbg_model_section(&r.model, NBG_LAYER, &layer) || layer.bytes < 12) return 0;
+        if (r.x[0].dimensions == 4 && !memcmp(layer.data, "TensorScale", 12)) {
+            unsigned channels = r.x[0].sizes[2];
+            unsigned ow = r.y[0].sizes[0], oh = r.y[0].sizes[1];
+            return matches(&r, npu_resize_to(r.canonical, cols, rows, channels, ow, oh)) &&
+                   shader_resize_evaluate(cols, rows, channels, ow, oh, input, output);
+        }
+        if (in_bytes != out_bytes) return 0;
         struct nbg_span span;
         if (!nbg_model_table(&r.model, NBG_PPU_INSTR_TABLE, 0, &span)) return 0;
         enum shader_op op = span.bytes == shader_code_bytes(SHADER_FLOOR) ? SHADER_FLOOR :
@@ -673,11 +683,6 @@ static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, 
     if (r.x[0].dimensions == 4) {
         if (h->input_count == 2) return subsample(&r, cancel);
         unsigned channels = r.x[0].sizes[2];
-        if (op.kind == 1) {
-            unsigned ow = r.y[0].sizes[0], oh = r.y[0].sizes[1];
-            return matches(&r, npu_resize_to(r.canonical, cols, rows, channels, ow, oh)) &&
-                   shader_resize_evaluate(cols, rows, channels, ow, oh, input, output);
-        }
         struct nbg_span desc;
         uint32_t d[48];
         if (!nbg_model_section(&r.model, NBG_NN, &desc) || desc.bytes != sizeof d) return 0;

@@ -91,9 +91,9 @@ are dictionaries of raw tensor bytes by name.
 | `mul DIMS... [x DIMS...] [qA qB qY]` | Signed QA and QB | Signed QY, defaults 13, 12, 12 |
 | `mul-add ROWS COLS`, `mul-add-rhs ROWS COLS` | Q13, Q12, finite binary16 | Signed Q12 |
 | `add-mul-rhs ROWS COLS` | Two finite binary16 matrices, Q13 | Signed Q11 |
-| `sigmoid DIMS...` | Finite binary16 | Signed Q15 |
-| `tanh DIMS...` | Finite binary16 | Binary16 |
-| `swish DIMS...` | Signed Q13 | Signed Q13 |
+| `sigmoid DIMS... [IN OUT]` | Finite binary16 (default) or QI | QO (default Q15) or binary16 for binary16 input |
+| `tanh DIMS... [IN OUT]` | Finite binary16 (default) or QI | QO or binary16 for binary16 input (default) |
+| `swish DIMS... [qI qO]` | QI (default Q13) | QO (default Q13) |
 | `deep R C` | Q13, Q12, Q13 | Q10 ReLU of w × (x × z + w) |
 | `softmax DIMS...` | Binary16 rows | Binary16 probabilities |
 | `layernorm DIMS... IN_FL OUT_FL` | Signed fixed point, beta then gamma as binary32 on compiler stdin | Signed fixed point |
@@ -122,6 +122,11 @@ slice. Their tiles hold at most 320 elements, with 7 bits per axis. ReLU
 preserves the signed 32-bit scale position. For Add and Sub, Y must lie in
 [−126,111]. For Mul the corresponding range for Y − A − B is [−126,112].
 These bounds keep scale and clamp calculations representable in binary32.
+
+For Sigmoid, Tanh and Swish, fixed-point input and output positions
+are independent from 0 through 15. For example, `sigmoid 16 176 f16 q12`
+takes binary16 and `swish 16 176 q11 q13` takes signed Q11.
+The ONNX importer accepts Swish with unit alpha or `x * Sigmoid(x)`.
 
 For Add, Sub and Mul, specify both shapes separated by `x` when they
 differ. Missing and singleton dimensions broadcast from the right. A row that fits one

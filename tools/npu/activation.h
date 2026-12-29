@@ -6,9 +6,11 @@
 enum { ACT_WORDS = 1024 + 3 };
 
 /* Build the 1,024 interpolation values and three profile words.
+ * Use -1 for binary16. ReLU ignores both positions.
  * Evaluation takes the canonical table and one raw 16-bit input. */
-void activation_table(enum npu_op op, uint32_t table[ACT_WORDS]);
-int activation_evaluate(enum npu_op op, const uint32_t table[ACT_WORDS],
+void activation_table(enum npu_op op, int input_fl, int output_fl, uint32_t table[ACT_WORDS]);
+enum npu_op activation_kind(const void *table, int half, int input_fl);
+int activation_evaluate(enum npu_op op, int output_fl, const uint32_t table[ACT_WORDS],
                         uint16_t input, int16_t *out);
 
 /* Unary passes between two whole SRAM rings after a transpose. Evaluate

@@ -144,7 +144,7 @@ int attn_reduce_lower(struct attn_sections *s, const struct npu_attention *f)
 {
     if (!s || !s->d || !s->operations || !s->patches || !s->ranges ||
         !s->states || !s->coeff || !valid(f)) return 0;
-    activation_table(NPU_RELU, s->coeff);
+    activation_table(NPU_RELU, 0, 0, s->coeff);
     /* Three slices and two four-head products precede the score sum.
      * Each product shares its first three completion packets. */
     u32 start = 40 + 3 * 32 + 2 * (3 * 24 + 32);

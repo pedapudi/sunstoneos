@@ -49,7 +49,7 @@ Activation descriptor shape and stride fields follow Mesa's `struct etna_nn_para
 | 4, bits 18–24 and 25–31 | 7 | Inferred | Output tile $x$ and $y$ dimensions ($\min(\text{width}, 127)$ by $\min(\text{rows}, \lfloor 320 / \text{tile}_x \rfloor)$ in 16-bit graphs) |
 | 8 bits 16–31, 26 bits 16–31 | 7 | **Confirmed** | Output plane stride in bytes (low 16 bits in word 8, high 16 bits in word 26) |
 | 15, bit 21 (bit 20 Inferred) | 7 | **Confirmed** | Output (and input) element type bit 2, set for 16-bit elements and clear for 8-bit |
-| 15 | 7 | Inferred | Activation class (`0x30200000` sigmoid, `0x30000000` tanh, `0x30380000` ReLU and Swish) |
+| 15 | 7 | Inferred | Conversion (`0x30200000` half to fixed, `0x30000000` half to half, `0x30380000` fixed to fixed). The table selects the function. |
 | 16 bits 0–15 | 7 (2, 6, 8 Inferred) | **Confirmed** | Input row stride in bytes |
 | 16 bits 16–31, 26 bits 0–15 | 7 (2, 6, 8 Inferred) | **Confirmed** | Input plane stride in bytes (low 16 bits in word 16, high 16 bits in word 26) |
 | 17 bits 0–15 | 7 (2, 6, 8 Inferred) | **Confirmed** | Output row stride in bytes |

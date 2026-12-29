@@ -49,15 +49,17 @@ double activation_decay(double x)
     return y;
 }
 
-/* The index starts at 2 and wraps at the exponent sign bit. Tanh uses
- * odd symmetry so both halves store positive arguments. Sigmoid trades
- * one exponent bit for an extra fraction bit. Swish indexes raw codes. */
-static void build_table(enum npu_op op, unsigned input_fl, unsigned output_fl, u32 table[ACT_WORDS])
+/* The index starts at 2 and wraps at the exponent sign bit. For half
+ * input, Tanh uses odd symmetry and Sigmoid trades one exponent bit
+ * for an extra fraction bit. Fixed inputs index raw signed codes. */
+void activation_table(enum npu_op op, int input_fl, int output_fl, u32 table[ACT_WORDS])
 {
     /* Trailing parameters of the signed, sigmoid and odd profiles. */
-    table[1024] = bits(op == NPU_TANH ? 0x1p-53f : op == NPU_SIGMOID ? 0x1p-23f : 0x1p-21f);
-    table[1025] = op == NPU_TANH ? bits(-1) >> 8 : 0;
-    table[1026] = op == NPU_SIGMOID ? bits(8192) >> 8 : table[1025];
+    int fixed = op == NPU_RELU || input_fl >= 0;
+    table[1024] = bits(fixed ? 0x1p-21f : op == NPU_TANH ? 0x1p-53f : 0x1p-23f);
+    table[1025] = !fixed && op == NPU_TANH ? bits(-1) >> 8 : 0;
+    float scale = op == NPU_RELU || output_fl < 0 ? 1 : 1u << output_fl;
+    table[1026] = op == NPU_SIGMOID ? bits(scale * 0.25f) >> 8 : table[1025];
     if (op == NPU_RELU) {
         /* Positive arguments already have the result's exponent and
          * fraction. Clamp the reserved exponent and flush denormals. */
@@ -68,40 +70,35 @@ static void build_table(enum npu_op op, unsigned input_fl, unsigned output_fl, u
         }
         return;
     }
-    unsigned frac = op == NPU_SWISH ? 4 : 5;
-    unsigned half = op == NPU_TANH ? 512 : 256;
+    unsigned frac = fixed ? 4 : 5;
+    unsigned half = !fixed && op == NPU_TANH ? 512 : 256;
     for (unsigned i = 0; i < 1024; ++i) {
         unsigned j = (i ^ half) & (2 * half - 1);
         unsigned exponent = j >> frac;
         unsigned step = 1u << frac;
         double x = (double)(1u << exponent) * (step + j % step) /
-                   (step * (op == NPU_SIGMOID ? 128 : 32768));
+                   (step * (!fixed && op == NPU_SIGMOID ? 128 : 32768));
         int neg = i >= 512;
+        if (fixed) x /= 1u << input_fl;
         if (op == NPU_TANH) {
             double e = activation_decay(2 * x);
-            table[i] = activation_pack((1 - e) / (1 + e));
+            table[i] = activation_pack(scale * (fixed && neg ? e - 1 : 1 - e) / (1 + e));
         } else if (op == NPU_SIGMOID) {
             double e = activation_decay(x);
-            table[i] = activation_pack(32768 * (neg ? e : 1) / (1 + e));
+            table[i] = activation_pack(scale * (neg ? e : 1) / (1 + e));
         } else {
             /* Like fused SiLU, round the exponential to binary32 and
              * flush tiny results before packing the fraction. */
-            x /= 1u << input_fl;
             double e = (float)activation_decay(x);
-            float y = (1u << output_fl) * x * (neg ? e : 1) / (1 + e);
+            float y = scale * x * (neg ? e : 1) / (1 + e);
             table[i] = (u32)neg << 20 | (y < 0x1p-14f ? 0 : activation_pack(y));
         }
     }
-    if (op == NPU_SWISH) {
+    if (fixed) {
         /* The central segment joins the two knots at +/- 2^-15. */
         float span = activation_unpack(table[256]) - activation_unpack(table[768]);
         table[1026] = bits(span * 0x1p14f) >> 8;
     }
-}
-
-void activation_table(enum npu_op op, u32 table[ACT_WORDS])
-{
-    build_table(op, 13, 13, table);
 }
 
 /* The transpose and unary pass exchange whole, disjoint SRAM planes.
@@ -130,7 +127,7 @@ int activation_swish_lower(u32 rows, u32 cols, unsigned input_fl, unsigned outpu
     d[23] = 2; /* Signed lookup. */
     d[29] = 0x7f800000;
     d[30] = 0xff800000;
-    build_table(NPU_SWISH, input_fl, output_fl, table);
+    activation_table(NPU_SWISH, input_fl, output_fl, table);
     return 1;
 }
 
@@ -139,6 +136,19 @@ static u32 entry(const void *table, unsigned index)
     u32 word;
     memcpy(&word, (const unsigned char *)table + 4 * index, sizeof word);
     return word;
+}
+
+enum npu_op activation_kind(const void *table, int half, int input_fl)
+{
+    if (half) return entry(table, 1024) == bits(0x1p-53f) ? NPU_TANH : NPU_SIGMOID;
+    if ((unsigned)input_fl > 15) return NPU_RELU;
+    /* At x=-1 only ReLU is zero and only sigmoid is positive.
+     * Of the two remaining functions, only Tanh is odd. */
+    unsigned i = ((input_fl - 1u) * 16) & 511;
+    float y = activation_unpack(entry(table, i + 512));
+    if (!y) return NPU_RELU;
+    if (y > 0) return NPU_SIGMOID;
+    return -y == activation_unpack(entry(table, i)) ? NPU_TANH : NPU_SWISH;
 }
 
 int activation_swish_fractions(const void *table, unsigned *input_fl, unsigned *output_fl)
@@ -226,7 +236,7 @@ int16_t activation_residual_evaluate(int input_fl, int linear2_fl, int sum_fl,
     return npu_output_code((float)input / (1u << a) + (float)linear2 / (1u << b));
 }
 
-int activation_evaluate(enum npu_op op, const u32 table[ACT_WORDS], uint16_t input, int16_t *out)
+int activation_evaluate(enum npu_op op, int output_fl, const u32 table[ACT_WORDS], uint16_t input, int16_t *out)
 {
     if (op == NPU_RELU) {
         *out = input > INT16_MAX ? 0 : (int16_t)input;
@@ -234,28 +244,27 @@ int activation_evaluate(enum npu_op op, const u32 table[ACT_WORDS], uint16_t inp
     }
     unsigned neg = input >> 15;
     unsigned mag = input & 0x7fff;
-    if (op != NPU_SWISH && mag >= 0x7c00) return 0;
-    if (op == NPU_SIGMOID && mag < 0x2000) {
-        /* Below 2^-7, interpolate from the midpoint with slope 2^13.
-         * Scale the half input by adjusting its binary exponent. */
-        unsigned e = mag >> 10;
-        float delta = e ? (1024 + mag % 1024) * (1u << e) / 4096.0f : 0;
-        *out = npu_output_code(16384 + (neg ? -delta : delta));
+    int fixed = table[1024] == bits(0x1p-21f);
+    if (!fixed && mag >= 0x7c00) return 0;
+    if (!fixed && op == NPU_SIGMOID && (mag < 0x2000 || mag >= 0x5c00)) {
+        /* The central segment uses sigmoid(0) and its derivative.
+         * Beyond the exponent grid the limits are zero and one. */
+        float unit = output_fl < 0 ? 1 : 1u << output_fl;
+        float y = mag < 0x2000 ? 0.5f + sp_half(input) * 0.25f : neg ? 0 : 1;
+        *out = output_fl < 0 ? shader_narrow(y) : npu_output_code(unit * y);
         return 1;
     }
-    if (op == NPU_SIGMOID && mag >= 0x5c00) {
-        *out = neg ? 0 : INT16_MAX;
-        return 1;
-    }
-    if (op == NPU_TANH && mag < 0x400) {
+    if (!fixed && op == NPU_TANH && mag < 0x400) {
         /* Flush half subnormals as for Add. The simulator reverses zero's sign. */
-        *out = neg ? 0 : INT16_MIN;
+        *out = neg || output_fl >= 0 ? 0 : INT16_MIN;
         return 1;
     }
     unsigned index, rem, step;
-    if (op == NPU_SWISH) {
+    if (fixed) {
         if (!input) {
-            *out = 0;
+            /* The midpoint of the two central knots. */
+            *out = npu_output_code((activation_unpack(table[256]) +
+                                    activation_unpack(table[768])) * 0.5f);
             return 1;
         }
         u32 word = bits(neg ? 65536 - input : input);
@@ -268,17 +277,12 @@ int activation_evaluate(enum npu_op op, const u32 table[ACT_WORDS], uint16_t inp
         step = 32;
         rem = mag % step;
     }
-    /* Wrap within each sign's grid. Tanh stores a single unsigned grid. */
-    unsigned mask = op == NPU_TANH ? 1023 : 511;
+    /* Only half-input Tanh has one unsigned grid. */
+    unsigned mask = !fixed && op == NPU_TANH ? 1023 : 511;
     unsigned next = ((index + 1) & mask) | (index & ~mask);
     float a = activation_unpack(table[index]), b = activation_unpack(table[next]);
     float value = a + (b - a) * ((float)rem / step);
-    if (op == NPU_TANH) {
-        /* All nonzero results are normal. Round the fraction to ten bits,
-         * ties to even, then restore the odd function's sign. */
-        u32 word = bits(value);
-        u32 half = ((word + 4095 + ((word >> 13) & 1)) >> 13) - (112u << 10);
-        *out = (int16_t)(half | (neg << 15));
-    } else *out = npu_output_code(value);
+    if (!fixed && op == NPU_TANH && neg) value = -value;
+    *out = output_fl < 0 ? shader_narrow(value) : npu_output_code(value);
     return 1;
 }

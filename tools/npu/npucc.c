@@ -313,9 +313,8 @@ static size_t emit(struct npu_buffer out, enum npu_op op, unsigned na, const u32
         if ((unsigned)op > NPU_SWISH || op == NPU_CONV || !nbg_pointwise(&plan, na, a, nb, b) ||
             plan.count > out.bytes / 192 || plan.count > UINT32_MAX / 192 ||
             (na != 2 && op >= NPU_MUL_ADD && op <= NPU_ADD_MUL_RHS)) return 0;
-        int expected = op == NPU_ADD_MUL_RHS ? 11 : op == NPU_SIGMOID ? 15 :
-                       op == NPU_TANH ? 0 : op == NPU_SWISH ? 13 : 12;
-        if (op > NPU_MUL && f.output != expected) return 0;
+        if (op >= NPU_MUL_ADD && op <= NPU_ADD_MUL_RHS &&
+            f.output != (op == NPU_ADD_MUL_RHS ? 11 : 12)) return 0;
     }
     const u32 rows = c ? c->height : plan.rows, cols = c ? c->width : plan.cols;
     const u32 batch = c ? 1 : plan.count;
@@ -325,7 +324,8 @@ static size_t emit(struct npu_buffer out, enum npu_op op, unsigned na, const u32
     const enum npu_op second = op == NPU_ADD_MUL_RHS ? NPU_MUL : NPU_ADD;
     if (chain) op = second == NPU_MUL ? NPU_ADD : NPU_MUL;
     const int activation = op == NPU_RELU || op >= NPU_SIGMOID;
-    const int half_input = op == NPU_SIGMOID || op == NPU_TANH;
+    const int half_input = op >= NPU_SIGMOID && f.left < 0;
+    const int half_output = half_input && f.output < 0;
     const u32 binary = !activation && !c, stream = op == NPU_ADD || op == NPU_SUB;
     const u32 inputs = 1 + binary + chain;
     const u32 extra = stream ? 104 : 0, next_extra = chain && !stream ? 104 : 0;
@@ -353,7 +353,7 @@ static size_t emit(struct npu_buffer out, enum npu_op op, unsigned na, const u32
         if (stream) matrix(g.input + 28, cols, rows, -1, "input/output[1]");
         else if (binary) tensor(g.input + 28, cols, rows, 0, 5, 1, f.right, 0, "input/output[1]");
         if (chain) matrix(g.input + 56, cols, rows, stream ? 13 : -1, "input/output[2]");
-        if (op == NPU_TANH) matrix(g.output, cols, rows, -1, "uid_1_out_0");
+        if (half_output) matrix(g.output, cols, rows, -1, "uid_1_out_0");
         else tensor(g.output, cols, rows, 0, 5, 1, f.output, 0, "uid_1_out_0");
         extents(g.input, na, a);
         if (binary) extents(g.input + 28, nb, b);
@@ -406,18 +406,20 @@ static size_t emit(struct npu_buffer out, enum npu_op op, unsigned na, const u32
         g.coeff_range[1] = ACT_BYTES;
         coeff_bytes = (ACT_BYTES + 63) & ~63u;
         if (coeff_bytes > g.capacity) return 0;
-        activation_table(op, g.coeff);
+        activation_table(op, f.left, f.output, g.coeff);
         memset(g.coeff + ACT_WORDS, 0, coeff_bytes - ACT_BYTES);
         const u32 pitch = cols * 2, plane = rows * pitch;
         const u32 tx = cols < 127 ? cols : 127;
         u32 ty = rows < 320 / tx ? rows : 320 / tx;
         if (ty > 127) ty = 127;
         const u32 shape = (rows << 19) | (cols << 6);
+        /* Words 1 and 15 jointly select the output element type.
+         * The table selects the function for each type pair. */
         const u32 act[48] = {
-            [0]=0x80100046, [1]=shape | (half_input ? 5 : 0) | (op == NPU_TANH ? 16 : 0),
+            [0]=0x80100046, [1]=shape | (half_input ? 5 : 0) | (half_output ? 16 : 0),
             [2]=0xf8000000, [3]=shape | (half_input ? 4 : 0),
             [4]=(ty<<25)|(tx<<18)|0x4000|channels, [8]=(plane<<16)|0x1000,
-            [15]=op == NPU_TANH ? 0x30000000 : half_input ? 0x30200000 : 0x30380000,
+            [15]=half_output ? 0x30000000 : half_input ? 0x30200000 : 0x30380000,
             [16]=(plane<<16)|pitch, [17]=pitch,
             [18]=0x10000000, [19]=plane%64 ? 0x03ffffff : 0x0fffffff,
             [20]=0x18000000, [21]=0x03ffffff, [22]=0x20000, [23]=2,
@@ -554,8 +556,20 @@ size_t npu_binary(struct npu_buffer out, enum npu_op op, unsigned na, const u32 
     return emit(out, op, na, a, nb, b, (struct sp_fractions){left, right, output}, NULL, 0, 0);
 }
 
+size_t npu_activation(struct npu_buffer out, enum npu_op op, unsigned rank, const u32 *sizes,
+                      int input, int output)
+{
+    if (op < NPU_SIGMOID || op > NPU_SWISH || input < -1 || input > 15 ||
+        output < -1 || output > 15 || (op == NPU_SWISH && input < 0) ||
+        (input >= 0 && output < 0)) return 0;
+    return emit(out, op, rank, sizes, rank, sizes, (struct sp_fractions){input, 0, output}, NULL, 0, 0);
+}
+
 size_t npu_pointwise(struct npu_buffer out, enum npu_op op, unsigned rank, const u32 *sizes, int fraction)
 {
+    if (op >= NPU_SIGMOID)
+        return npu_activation(out, op, rank, sizes, op == NPU_SWISH ? fraction : -1,
+                              op == NPU_TANH && !fraction ? -1 : fraction);
     int left = op == NPU_MUL || op == NPU_MUL_ADD || op == NPU_MUL_ADD_RHS ? 13 : fraction;
     return emit(out, op, rank, sizes, rank, sizes, (struct sp_fractions){left, 12, fraction}, NULL, 0, 0);
 }

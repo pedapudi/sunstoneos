@@ -64,7 +64,7 @@ int npu_deep_lower(u32 rows, u32 cols, u32 descriptors[4 * 48],
     relu[31] |= 14u << 11;
     relu[32] = relu[33] = relu[36] = 0;
     relu[35] = 1u << 26 | no_ring;
-    activation_table(NPU_RELU, coeff);
+    activation_table(NPU_RELU, 0, 0, coeff);
     memset(coeff + ACT_WORDS, 0, (1040 - ACT_WORDS) * sizeof(u32));
 
     /* Each operation patches its descriptor address, then its operands
@@ -96,7 +96,7 @@ int npu_deep_evaluate(u32 rows, u32 cols, const u32 *coeff, const void *input, v
         if (!sp_evaluate(SP_MUL, x, z, &xz)) return 0;
         int16_t sum = npu_output_code(xz + 0.5f * w);
         int16_t product = npu_output_code((float)w * sum / (1 << (13 + 12 - 10)));
-        if (!activation_evaluate(NPU_RELU, coeff, product, &y)) return 0;
+        if (!activation_evaluate(NPU_RELU, 0, coeff, product, &y)) return 0;
         memcpy((unsigned char *)output + i, &y, 2);
     }
     return 1;
