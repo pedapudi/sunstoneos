@@ -566,7 +566,7 @@ static int gather(struct run *r)
 }
 
 static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, const void *input, size_t in_bytes,
-                void *output, size_t out_bytes, const struct npu_cancel *cancel)
+                   void *output, size_t out_bytes, const struct npu_cancel *cancel, enum npu_sin_mode mode)
 {
     if (!work || !input || !output || bytes > sizeof work->standalone) return 0;
     struct npu_buffer standalone = {work->standalone, sizeof work->standalone};
@@ -615,7 +615,7 @@ static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, 
         if (!matches(&r, npu_unary(r.canonical, op, r.x[0].dimensions, r.x[0].sizes))) return 0;
         for (size_t i = 0; i < out_bytes; i += 2) {
             int16_t result;
-            if (!shader_evaluate(op, code(r.input + i), &result)) return 0;
+            if (!shader_evaluate(op, code(r.input + i), &result, mode)) return 0;
             memcpy(r.output + i, &result, 2);
         }
         return 1;
@@ -685,10 +685,17 @@ static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, 
     return elementwise(&r, op.kind);
 }
 
+int npu_emulate_with_sin(struct npu_workspace *work, const void *graph, size_t bytes,
+                         const void *input, size_t in_bytes, void *output, size_t out_bytes,
+                         const struct npu_cancel *cancel, enum npu_sin_mode mode)
+{
+    return (mode == NPU_SIN_SDK || mode == NPU_SIN_DEVICE) && !npu_cancelled(cancel) &&
+           emulate(work, graph, bytes, input, in_bytes, output, out_bytes, cancel, mode) &&
+           !npu_cancelled(cancel);
+}
+
 int npu_emulate(struct npu_workspace *work, const void *graph, size_t bytes, const void *input, size_t in_bytes,
                 void *output, size_t out_bytes, const struct npu_cancel *cancel)
 {
-    return !npu_cancelled(cancel) &&
-           emulate(work, graph, bytes, input, in_bytes, output, out_bytes, cancel) &&
-           !npu_cancelled(cancel);
+    return npu_emulate_with_sin(work, graph, bytes, input, in_bytes, output, out_bytes, cancel, NPU_SIN_SDK);
 }

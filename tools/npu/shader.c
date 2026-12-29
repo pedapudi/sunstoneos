@@ -286,7 +286,7 @@ static float from_bits(u32 bits)
 /* Model the mathematical scalar operations after the shader's binary32
  * scale. No native approximation coefficients are assumed. Reduce to
  * +/- half a unit so the tail of each Taylor series is below 1e-12. */
-static float transcendental_value(enum shader_op op, float input)
+static float transcendental_value(enum shader_op op, float input, enum npu_sin_mode mode)
 {
     float scaled = input * from_bits(op == SHADER_EXP ? LOG2_E : INV_PI);
     if (op == SHADER_EXP) {
@@ -301,9 +301,20 @@ static float transcendental_value(enum shader_op op, float input)
         for (int i = 12; i; --i) y = 1 + x * y / i;
         return (float)(y * from_bits((u32)(n + 127) << 23));
     }
-    double x = fraction * 3.14159265358979323846;
+    const double pi = 3.14159265358979323846;
+    double x = fraction * pi;
     for (int i = 17; i > 1; i -= 2) y = 1 - x * x * y / (i * (i - 1));
-    /* SIN encodes round-toward-zero. A cast can round away from
+    if (mode == NPU_SIN_DEVICE) {
+        /* The paired SIN returns a signed gain and twice the distance
+         * to the nearest integer. For r = |fraction|, the gain magnitude
+         * is sin(pi*r)/(2*r) = pi/2 times the sinc series above.
+         * Keep the sign of the fraction on the second operand.
+         * The gain can differ in its low bit before half conversion. */
+        float gain = (float)((pi / 2) * y);
+        float twice = (float)(2 * fraction);
+        return (n % 2 ? -gain : gain) * twice;
+    }
+    /* SDK SIN encodes round-toward-zero. A cast can round away from
      * zero at a half-way boundary for the later binary16 conversion. */
     double result = n % 2 ? -x * y : x * y;
     float rounded = (float)result;
@@ -327,14 +338,14 @@ int16_t shader_narrow(float value)
            (int16_t)((mag - (112u << 10)) | ((bits >> 31) << 15));
 }
 
-int shader_evaluate(enum shader_op op, uint16_t input, int16_t *out)
+int shader_evaluate(enum shader_op op, uint16_t input, int16_t *out, enum npu_sin_mode mode)
 {
     unsigned exponent = (input >> 10) & 31, negative = input >> 15;
     if (!out || exponent == 31) return 0;
     if (op == SHADER_EXP || op == SHADER_SIN) {
         u32 mag = exponent ? ((input & 0x7fff) + (112u << 10)) << 13 : 0;
         float x = from_bits(mag | negative << 31);
-        float value = transcendental_value(op, x);
+        float value = transcendental_value(op, x, mode);
         *out = shader_narrow(value);
         return 1;
     }

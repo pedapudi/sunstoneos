@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 enum shader_op { SHADER_FLOOR, SHADER_EXP, SHADER_SIN };
+enum npu_sin_mode { NPU_SIN_SDK, NPU_SIN_DEVICE };
 
 /* A program table names only the instructions. The program section
  * includes padding to a 256-byte fetch boundary. State excludes graph init. */
@@ -17,7 +18,7 @@ uint32_t shader_patch_program(enum shader_op op);
  * The evaluator takes and returns binary16 bits. Transcendental results
  * can differ in rounding from the hardware. Zero means unsupported. */
 int shader_elementwise(enum shader_op op, uint32_t elements, uint32_t *code, uint32_t *state);
-int shader_evaluate(enum shader_op op, uint16_t input, int16_t *out);
+int shader_evaluate(enum shader_op op, uint16_t input, int16_t *out, enum npu_sin_mode mode);
 
 /* Internal encoding for validated static kernels. A destination of
  * UINT32_MAX means no writeback. Uniform offsets count words from d800.

@@ -363,7 +363,7 @@ static size_t tensor_bytes(const struct nbg_model *m, enum nbg_section_id sectio
 
 static struct npu_workspace scratch;
 
-static int evaluate(const struct nbg_model *m)
+static int evaluate(const struct nbg_model *m, enum npu_sin_mode mode)
 {
     if (m->bytes > sizeof scratch.standalone || m->header.input_count > 8 || m->header.output_count > 4) return 0;
     size_t in_bytes = tensor_bytes(m, NBG_INPUT, m->header.input_count);
@@ -371,7 +371,8 @@ static int evaluate(const struct nbg_model *m)
     if (!in_bytes || !out_bytes) return 0;
     void *input = malloc(in_bytes);
     void *output = input && exact(stdin, input, in_bytes) ? malloc(out_bytes) : NULL;
-    int ok = output && npu_emulate(&scratch, m->data, m->bytes, input, in_bytes, output, out_bytes, NULL) &&
+    int ok = output && npu_emulate_with_sin(&scratch, m->data, m->bytes, input, in_bytes,
+                                            output, out_bytes, NULL, mode) &&
              write_all(output, out_bytes);
     free(input);
     free(output);
@@ -381,21 +382,24 @@ static int evaluate(const struct nbg_model *m)
 int main(int argc, char **argv)
 {
     struct nbg_model model;
+    int device_sin = argc == 4 && !strcmp(argv[1], "emulate") && !strcmp(argv[2], "--device-sin");
     int ok = 0;
     if (argc > 2 && !strcmp(argv[1], "compile")) {
         uint32_t *b = scratch.standalone;
         size_t bytes = compile((struct npu_buffer){b, sizeof scratch.standalone}, argc - 2, argv + 2);
         ok = bytes && standalone(b, bytes, &model) && write_all(b, bytes);
-    } else if (argc == 3 && (!strcmp(argv[1], "emulate") || !strcmp(argv[1], "inspect"))) {
-        FILE *f = fopen(argv[2], "rb");
-        if (!f) { perror(argv[2]); return 1; }
+    } else if (device_sin || (argc == 3 && (!strcmp(argv[1], "emulate") || !strcmp(argv[1], "inspect")))) {
+        const char *path = argv[argc - 1];
+        FILE *f = fopen(path, "rb");
+        if (!f) { perror(path); return 1; }
         long n = fseek(f, 0, SEEK_END) ? -1 : ftell(f);
         void *data = n > 0 && (unsigned long)n <= UINT32_MAX ? malloc(n) : NULL;
         if (data && !fseek(f, 0, SEEK_SET) && exact(f, data, n)) {
             if (!strcmp(argv[1], "inspect") && n >= 4 && !memcmp(data, "NMDL", 4))
                 ok = inspect_pack(data, n);
             else if (standalone(data, n, &model))
-                ok = !strcmp(argv[1], "inspect") ? inspect(&model) : evaluate(&model);
+                ok = !strcmp(argv[1], "inspect") ? inspect(&model) :
+                     evaluate(&model, device_sin ? NPU_SIN_DEVICE : NPU_SIN_SDK);
         }
         free(data);
         fclose(f);
@@ -432,7 +436,7 @@ int main(int argc, char **argv)
               "npucc compile conv-i8 W H IN OUT XS XZ YS YZ [K PAD STRIDE] < weights-bias-scales\n"
               "npucc compile dual-u8|subsample2 (W H IN OUT XS XZ WS WZ YS YZ) x2 < weights-bias-per-branch\n"
               "npucc compile dual-i8 (W H IN OUT XS XZ YS YZ) x2 < weights-bias-scales-per-branch\n"
-              "npucc inspect graph.nb|models.region\nnpucc emulate graph.nb < inputs > outputs\n", stderr);
+              "npucc inspect graph.nb|models.region\nnpucc emulate [--device-sin] graph.nb < inputs > outputs\n", stderr);
         return 2;
     }
     if (!ok) fputs("Unsupported graph, invalid parameters or tensor I/O error.\n", stderr);

@@ -97,6 +97,9 @@ for op, digest in (
 ):
     graph.write_bytes(run('compile', op, 62, 1024))
     assert hashlib.sha256(run('emulate', graph, data=finite)).hexdigest() == digest, op
+    # Board 3-1, 62 jobs of 1024 values. Only Sin selects device arithmetic.
+    expected = '55d2ea18fea42da2814d45558a0085084b385c390036a2555fd7fae7683fdd8d' if op == 'sin' else digest
+    assert hashlib.sha256(run('emulate', '--device-sin', graph, data=finite)).hexdigest() == expected, op
 
 # Resize one axis up and the other down. The last group writes one pixel.
 nb = run('compile', 'resize', 13, 9, 3, 17, 6)

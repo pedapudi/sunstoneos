@@ -202,4 +202,9 @@ struct npu_workspace {
  * on error. All buffers must be disjoint. */
 int npu_emulate(struct npu_workspace *work, const void *graph, size_t bytes, const void *input, size_t in_bytes,
                 void *output, size_t out_bytes, const struct npu_cancel *cancel);
+/* npu_emulate uses NPU_SIN_SDK. NPU_SIN_DEVICE changes only the Sin
+ * arithmetic, leaving Exp and the other graphs unchanged. */
+int npu_emulate_with_sin(struct npu_workspace *work, const void *graph, size_t bytes,
+                         const void *input, size_t in_bytes, void *output, size_t out_bytes,
+                         const struct npu_cancel *cancel, enum npu_sin_mode mode);
 #endif

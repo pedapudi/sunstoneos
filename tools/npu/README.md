@@ -107,6 +107,15 @@ common contiguous slice, down to one element for a broadcast on the
 innermost axis. All paths read packed inputs without expanding them.
 
 The unary image shaders flatten up to 65,535 elements into a 16-bit row.
+By default, `emulate` and `npu_emulate` reproduce SDK rounding. Use
+`npucc emulate --device-sin graph.nb` or pass `NPU_SIN_DEVICE` to
+`npu_emulate_with_sin` to predict Sin on the A733. This rounds the two
+Sin factors separately before multiplication. The [finite binary16
+comparison](../../docs/npu-conformance.md#finite-binary16-inputs) on
+3-1 matched all 63,488 half results in 62 jobs of 16 × 64 values.
+The model targets the final half result. Individual binary32 factors
+can differ. Exp still uses SDK rounding.
+
 Gather uses a separate row for each index and batch. The flattened width,
 the input row count times the batch count and the output row count times
 the batch count must each fit 16 bits. The CLI accepts zero-based axes and
