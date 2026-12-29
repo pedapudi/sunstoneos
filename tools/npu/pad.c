@@ -69,8 +69,8 @@ int npu_pad_lower(u32 w, u32 h, u32 channels, u32 d[48], u32 *coeff, u32 *sram)
     d[17] = 2 * x;
     d[18] = 7u << 28;
     d[21] = (1u << 26) - 1;
-    d[19] = d[21] | ((in * channels % LINE == 0) << 26) |
-                    ((out * channels % LINE == 0) << 27);
+    d[19] = d[21] | ((in % LINE == 0) << 26) |
+                    ((out % LINE == 0) << 27);
     d[22] = 1u << 17; /* Depthwise. */
     d[27] = 1u << 21 | 0x15000;
     d[29] = 0x7f800000;

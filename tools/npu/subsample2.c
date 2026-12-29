@@ -48,7 +48,7 @@ uint32_t npu_subsample2_lower(const struct npu_conv c[2], uint32_t descriptors[9
             d[11] = descriptors[11];
             d[12] = descriptors[12];
             d[13] = d[14] = 0;
-            d[19] = 0x03ffffff | ((w*h*c[i].outputs % 64 == 0) << 27);
+            d[19] = 0x03ffffff | ((w*h % 64 == 0) << 27);
             d[20] |= ring / 64;
             d[21] = 0;
             d[31] = 15 << 11;

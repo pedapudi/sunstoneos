@@ -251,7 +251,7 @@ int npu_conv_lower(const struct npu_conv *c, struct npu_conv_code *code)
     code->coeff_bytes = BLOCK * (c->outputs + 2);
 
     unsigned x = c->width, y = c->height, u = x - 2, v = y - 2;
-    unsigned in = x * y * c->inputs, out = u * v * c->outputs;
+    unsigned in = x * y * c->inputs;
     uint32_t *d = code->descriptor;
     /* One kernel per core. The loader patches words 5 to 7.
      * The descriptor uses the first output multiplier in both modes.
@@ -276,9 +276,9 @@ int npu_conv_lower(const struct npu_conv *c, struct npu_conv_code *code)
     d[17] = ((scale >> 7) << 24) | u;
     d[18] = (1u << 28) | (c->channel_scale ? 1u << 26 : 0);
     /* Disabled rings. In the 8-bit fixtures, bits 26 and 27 track complete
-     * cache lines in the input and output tensors respectively. */
+     * cache lines per channel. An aligned total can hide short planes. */
     const uint32_t disabled = (1u << 26) - 1;
-    d[19] = disabled | ((in % 64 == 0) << 26) | ((out % 64 == 0) << 27);
+    d[19] = disabled | ((x * y % 64 == 0) << 26) | ((u * v % 64 == 0) << 27);
     d[21] = disabled;
     d[22] = (((scale >> 15) & 255) << 18) | (tensor_code(c, c->output_zero) << 8) | c->weight_zero;
     d[26] = (x * y >> 16) | ((u * v) & 0xffff0000);
