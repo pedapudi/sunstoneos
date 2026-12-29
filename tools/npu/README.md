@@ -80,10 +80,10 @@ in `Add(projection, original_input)`, the compiler can keep a rounded
 projection in SRAM until Add consumes it. Each band reads the matching
 rows of the original input. If the two live bands and filters cannot
 fit, the graphs exchange the same codes through linked ports.
-Calibrated convolution can absorb private ReLU and 2×2 MaxPool. AveragePool
+Calibrated convolution can absorb private ReLU and 2×2 or 3×3 MaxPool. AveragePool
 and GlobalAveragePool can lower to depthwise filters.
 
-For a static per-tensor UINT8 classifier, keep the model's scales. The
+For a static UINT8 or INT8 classifier, keep the model's scales. The
 [optional TFLite translator](import_tflite.py) uses the Python packages
 `tflite` and `flatbuffers` in addition to NumPy and ONNX. For an RGB
 classifier, keep the original interleaved pixels through the first
@@ -100,7 +100,14 @@ Feed NHWC bytes when the input dimensions in `plan.json` start with
 `3,width,height` (fastest first). Omit `--keep-rgb` for planar NCHW input.
 See [device measurements](../../docs/npu-conformance.md#interleaved-rgb).
 
-The translator accepts ordinary or depthwise convolution, global average
+For INT8, use planar input. Ordinary and depthwise convolutions take
+symmetric weights with one scale or a scale per output channel. The
+compiler also supports channel padding, equal-shaped signed Add, global
+averages and a final row of logits. Each signed stage runs as a linked
+job. Only fold ReLU or ReLU6 when saturation at the output code limits
+already implements that clamp.
+
+For UINT8 the translator accepts ordinary or depthwise convolution, global average
 pooling, 2×2 and 3×3 MaxPool, channel concatenation, equal-shaped Add,
 reshaping 1×1 logits to a row and final Softmax. MaxPool and Concat preserve
 codes and require matching scales and zero points. When all inputs to a
@@ -383,7 +390,8 @@ DRAM, including the filter halo on every channel. A private result passed
 through an SRAM ring needs room for every live byte. [The planner](vision.py) chooses where a chain writes
 out an intermediate. It compares the read and write cost with reloading
 filters and recomputing the rows shared by neighboring bands. It keeps
-the cheapest plan up to each cut. For 1×1 and 3×3 filters, each band
+the cheapest plan up to each cut. For filters through 7×7 and standalone
+maxima in a private chain, including a chain inside a branch, each band
 works backwards from the final rows through the stride and receptive field.
 Only image edges receive padding. If both images fit but a private
 pointwise filter bank does not, the planner can keep the images whole.
@@ -394,11 +402,12 @@ images and each group of filters fit before publishing the result.
 For UINT8 convolution followed by 2×2 max pooling, append `K PAD 1 1 maxpool`.
 The NN computes every convolution result, then keeps the largest code
 in each non-overlapping 2×2 window. An odd final row or column drops out.
-Convolution stride two alone keeps the upper left result of each window.
+For an overlapping 3×3 maximum, use `maxpool3` instead. Its stride is
+two and SAME_UPPER extends the trailing edges first. Convolution stride
+two alone keeps the upper left result of each window.
 
 For ONNX, follow a stride-one ungrouped UINT8 Conv with optional Relu
-and MaxPool. Use a 2×2 window, stride two, no pooling padding and floor
-output sizing. Calibration derives the output range from complete pooled
+and MaxPool. Use either pooling mode above. Calibration derives the output range from pooled
 windows. With `--affine`, Relu needs an output zero point of zero so that
 UINT8 saturation clips negative results. Only private intermediates can
 be folded into the same operation.

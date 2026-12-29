@@ -8,7 +8,8 @@ enum sp_op { SP_ADD, SP_SUB, SP_MUL };
 /* Saturate a binary32 value to signed 16-bit codes, rounding ties to even. */
 int16_t npu_output_code(float code);
 
-/* NN UINT8 Add, before restoring the zero point and clamping to a byte. */
+/* NN Add narrows each product to SE6M15 before cancellation. */
+#define NPU_SE6M15_MAX 0x1.fffep31
 int npu_residual_code(double left, double right, float correction);
 void npu_add_image(const uint32_t d[48], const uint8_t *x, const uint8_t *skip,
                    uint8_t *y, unsigned count);

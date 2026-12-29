@@ -48,29 +48,42 @@ def _forward(images, weights, bias, relu, stride, pads):
     return np.maximum(result, 0) if relu else result
 
 
-def scalar_affine(scale, zero):
-    if (scale.dims or zero.dims or scale.data_type != TensorProto.FLOAT
-            or zero.data_type != TensorProto.UINT8
-            or any(t.data_location or t.external_data or t.HasField('segment') for t in (scale, zero))
-            or any(not 0 <= v <= 255 for v in zero.int32_data)):
-        raise ValueError('expected scalar float32 scale and uint8 zero point')
-    step = numpy_helper.to_array(scale).item()
-    if not np.isfinite(step) or step <= 0:
-        raise ValueError('expected a positive finite scale')
-    return step, numpy_helper.to_array(zero).item()
+def _codes_fit(tensor, dtype):
+    # ONNX narrows typed int32_data modulo 256 when converting it to an array.
+    lo, hi = (-128, 127) if dtype == TensorProto.INT8 else (0, 255)
+    return tensor.data_type == dtype and all(lo <= v <= hi for v in tensor.int32_data)
 
 
-def _qlinear(node, params):
-    if params[node.input[3]].data_type != TensorProto.UINT8 or (
+def _quantization(scale, zero, dtype):
+    if (scale.dims != zero.dims or scale.data_type != TensorProto.FLOAT or not _codes_fit(zero, dtype)
+            or any(t.data_location or t.external_data or t.HasField('segment') for t in (scale, zero))):
+        raise ValueError('expected matching float32 scales and zero points of the tensor type')
+    step = numpy_helper.to_array(scale)
+    if not np.isfinite(step).all() or (step <= 0).any():
+        raise ValueError('expected positive finite scales')
+    return step, numpy_helper.to_array(zero)
+
+
+def scalar_affine(scale, zero, dtype=TensorProto.UINT8):
+    if scale.dims:
+        raise ValueError('expected a scalar scale and zero point')
+    step, code = _quantization(scale, zero, dtype)
+    return step.item(), code.item()
+
+
+def _qlinear(node, params, dtype, outputs):
+    if not _codes_fit(params[node.input[3]], dtype) or (
             len(node.input) == 9 and node.input[8] and params[node.input[8]].data_type != TensorProto.INT32):
-        raise ValueError('QLinearConv requires uint8 weights and int32 bias')
-    # In typed (non-raw) protobuf data, ONNX narrows int32 to uint8 modulo 256.
-    if any(not 0 <= v <= 255 for v in params[node.input[3]].int32_data):
-        raise ValueError('QLinearConv codes must fit uint8')
-    affine = []
-    for i in (1, 4, 6):  # input, kernel and output scale/zero pairs
-        affine.extend(scalar_affine(*(params[name] for name in node.input[i:i+2])))
-    return affine
+        raise ValueError('QLinearConv requires weights of the image type and int32 bias')
+    x = scalar_affine(params[node.input[1]], params[node.input[2]], dtype)
+    y = scalar_affine(params[node.input[6]], params[node.input[7]], dtype)
+    scale, zero = (params[name] for name in node.input[4:6])
+    if dtype == TensorProto.UINT8:
+        return x + scalar_affine(scale, zero) + y, None
+    step, code = _quantization(scale, zero, dtype)
+    if step.shape not in ((), (outputs,)) or code.any():
+        raise ValueError('INT8 weights require symmetric per-tensor or per-output quantization')
+    return x + y, np.broadcast_to(step, (outputs,))
 
 
 def _parameters(weights, bias, affine, signed, encoded=False):
@@ -143,8 +156,8 @@ def average_pool(node, shape, kh, kw, stride, calibration):
 def convolution(graph, shapes, affine, shape, chain=False, calibration=None):
     """Use one input, weight and output affine per UINT8 branch.
     For one input, calibration images can supply all UINT8 ranges.
-    INT8 branches need input and output affines. Derive one symmetric
-    weight scale from the peak magnitude of each output kernel.
+    INT8 branches use symmetric weights. For floating-point Conv,
+    derive one scale from the peak magnitude of each output kernel.
     """
     encoded = graph.node[0].op_type == 'QLinearConv'
     weight_index, bias_index = (3, 8) if encoded else (1, 2)
@@ -152,19 +165,21 @@ def convolution(graph, shapes, affine, shape, chain=False, calibration=None):
     count = len(nodes)
     tail = graph.node[1:] if count == 1 else []
     relu = any(node.op_type == 'Relu' for node in tail)
-    pool = graph.node[-1].op_type == 'MaxPool'
-    signed = not chain and affine is not None and len(affine) == 4 * count
-    step = 4 if signed else 6
-    if count not in (1, 2) or (affine is not None and len(affine) != count * step):
-        raise ValueError('expected one set of affine parameters per Conv')
+    pool = 0
     params = {t.name: t for t in graph.initializer}
     pairs = 1 if chain else count
     if (len(graph.input) != pairs or len(graph.output) != pairs
             or any(len(n.input) not in (bias_index, bias_index + 1) for n in nodes)
             or {name for node in nodes for name in node.input[1:] if name} != params.keys()):
         raise ValueError('each Conv requires one image, constant weights, optional bias and one output')
+    channel_scales = None
     if encoded:
-        affine = _qlinear(nodes[0], params)
+        dtype = graph.input[0].type.tensor_type.elem_type
+        affine, channel_scales = _qlinear(nodes[0], params, dtype, shapes[1][1])
+    signed = not chain and affine is not None and len(affine) == 4 * count
+    step = 4 if signed else 6
+    if count not in (1, 2) or (affine is not None and len(affine) != count * step):
+        raise ValueError('expected one set of affine parameters per Conv')
     defaults = dict(strides=[1, 1], dilations=[1, 1], group=1)
     names = ('conv-i8', 'dual-i8') if signed else ('conv', 'dual-u8')
     command = ['compile', 'subsample2' if chain else names[count - 1]]
@@ -175,13 +190,15 @@ def convolution(graph, shapes, affine, shape, chain=False, calibration=None):
         if signed or tail[-1].output[0] != targets[0] or any(
                 list(b.input) != list(a.output) or len(b.output) != 1 for a, b in zip(graph.node, tail)):
             raise ValueError('expected a single UINT8 Conv feeding optional Relu and MaxPool')
-        if pool:
+        if tail[-1].op_type == 'MaxPool':
             attrs = {a.name: helper.get_attribute_value(a) for a in tail[-1].attribute}
-            if (attrs.get('kernel_shape') != [2, 2] or attrs.get('strides') != [2, 2]
-                    or attrs.get('auto_pad', b'NOTSET') not in (b'NOTSET', b'VALID')
+            mode = attrs.get('auto_pad', b'NOTSET')
+            pool = 3 if mode == b'SAME_UPPER' else 2
+            if (attrs.get('kernel_shape') != [pool, pool] or attrs.get('strides') != [2, 2]
+                    or mode not in (b'NOTSET', b'VALID', b'SAME_UPPER')
                     or any(attrs.get('pads', [])) or attrs.get('ceil_mode', 0)
                     or attrs.get('dilations', [1, 1]) != [1, 1] or attrs.get('storage_order', 0)):
-                raise ValueError('expected valid 2x2 MaxPool with stride two and floor output size')
+                raise ValueError('expected stride-two MaxPool with 2x2 VALID or 3x3 SAME_UPPER')
     if chain:
         hidden_relu, final = graph.node[1::2]
         if final.output[0] != targets[0]:
@@ -225,8 +242,8 @@ def convolution(graph, shapes, affine, shape, chain=False, calibration=None):
         if count != 1 and (k, pads, stride) != (3, [int(chain)]*4, 1 + chain):
             raise ValueError('unexpected paired Conv geometry')
         groups = attrs['group']
-        if groups != 1 and (groups != channels or outputs != channels or signed or count != 1):
-            raise ValueError('expected a single UINT8 depthwise Conv with one filter per channel')
+        if groups != 1 and (groups != channels or outputs != channels or count != 1):
+            raise ValueError('expected a single depthwise Conv with one filter per channel')
         if (attrs.pop('kernel_shape', [k]*2) != [k]*2
                 or attrs != dict(defaults, group=groups, strides=[stride]*2)):
             raise ValueError('unexpected Conv attributes for this topology')
@@ -236,7 +253,7 @@ def convolution(graph, shapes, affine, shape, chain=False, calibration=None):
         if pool:
             if stride != 1 or groups != 1:
                 raise ValueError('fused MaxPool requires ungrouped Conv with stride one')
-            spatial = tuple(d // 2 for d in spatial)
+            spatial = tuple((d + (pool == 3)) // 2 for d in spatial)
         if (batch != 1 or output != (1, outputs, *spatial)
                 or tuple(kernel.dims) != (outputs, channels // groups, k, k) or
                 (offset is not None and tuple(offset.dims) != (outputs,))):
@@ -250,8 +267,10 @@ def convolution(graph, shapes, affine, shape, chain=False, calibration=None):
             images = _forward(images, weights, bias, chain or relu, stride, pads)
             if pool:
                 # Max commutes with positive affine quantization and saturation.
-                # Calibrate only complete windows, including for odd extents.
-                windows = np.lib.stride_tricks.sliding_window_view(images, (2, 2), axis=(2, 3))
+                if pool == 3:
+                    padding = tuple((d % 2, 1) for d in images.shape[-2:])
+                    images = np.pad(images, ((0, 0), (0, 0), *padding), constant_values=-np.inf)
+                windows = np.lib.stride_tricks.sliding_window_view(images, (pool, pool), axis=(2, 3))
                 images = windows[:, :, ::2, ::2].max(axis=(-2, -1))
             if isinstance(calibration, dict):
                 calibration[targets[i]] = images
@@ -271,8 +290,10 @@ def convolution(graph, shapes, affine, shape, chain=False, calibration=None):
         if pool or groups != 1:
             command.append(str(groups))
         if pool:
-            command.append('maxpool')
+            command.append('maxpool3' if pool == 3 else 'maxpool')
         data += payload
+        if channel_scales is not None:
+            data += channel_scales.astype('<f4', copy=False).tobytes()
     for value in graph.value_info:
         if shape(value) != intermediate.pop(value.name, None):
             raise ValueError('unexpected Conv intermediate')

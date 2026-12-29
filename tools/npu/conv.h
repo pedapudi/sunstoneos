@@ -8,10 +8,11 @@ struct npu_conv_pads { uint32_t top, left, bottom, right; };
 
 /* One NCHW image, square kernel and zero padding up to half its size per side.
  * Zero kernel or stride selects 3 or 1 respectively.
- * Zero or one group selects ordinary convolution. For depthwise UINT8
+ * Zero or one group selects ordinary convolution. For depthwise convolution
  * set groups = inputs = outputs and supply [outputs,1,K,K] weights.
  * Set max_pool = 1 for ordinary UINT8 convolution with stride one
  * followed by non-overlapping 2x2 maxima. Drop incomplete windows.
+ * Set max_pool = 3 for 3x3 maxima with stride two and SAME_UPPER padding.
  * Weights are OIHW. Bias units are input scale times weight scale.
  * UINT8 uses one weight_scale and weight_zero for the whole kernel bank.
  * For INT8, pass one positive weight scale per output in channel_scale,
@@ -29,11 +30,24 @@ struct npu_conv {
     uint32_t stride, groups, max_pool;
 };
 
-/* NN word 0 selects max pooling (bits 27–28 = 1) with a 2x2
- * window (bit 29 clear). Word 31 bit 2 selects its two-pixel step. */
+/* Word 0 bit 29 selects the larger max window. Word 31 bit 2
+ * selects a two-pixel step. */
 static inline int npu_conv_max_pool(const uint32_t d[48])
 {
-    return (d[0] & 0xf8000003) == 0xc8000002 && (d[31] & 4);
+    if ((d[0] & 0xd8000003) != 0xc8000002 || !(d[31] & 4)) return 0;
+    return d[0] & (1u << 29) ? 3 : 1;
+}
+
+/* Stride-two windows containing pixel i. In a 3x3 pool an even
+ * padded coordinate also finishes the preceding window. Only the
+ * first real pixel of a window initializes its maximum. */
+struct npu_windows { unsigned first, last, start; };
+static inline struct npu_windows npu_windows(unsigned i, unsigned size, unsigned pool)
+{
+    unsigned p = i + (pool == 3 && (size & 1));
+    unsigned last = p / 2;
+    unsigned first = last - (pool == 3 && p && !(p & 1));
+    return (struct npu_windows){first, last, !i || !(p & 1) ? last : UINT32_MAX};
 }
 
 /* Descriptor word 4 has 14 output bits. Keep two weight banks in

@@ -11,11 +11,12 @@ struct npu_border {
 
 /* NCHW pooling, batch one. Average uses signed fixed point. Maximum
  * preserves binary16 or affine UINT8 codes and takes zero positions.
- * SAME uses SAME_UPPER. Other modes discard incomplete windows. */
+ * A clipped maximum can retain only part of the original padding. */
 struct npu_pool2d {
-    enum { NPU_MAX_POOL, NPU_AVERAGE_POOL, NPU_MAX_POOL_U8, NPU_MAX_POOL_U8_SAME } kind;
+    enum { NPU_MAX_POOL, NPU_AVERAGE_POOL, NPU_MAX_POOL_U8 } kind;
     uint32_t width, height, channels, kernel_width, kernel_height, stride;
     int32_t input_fl, output_fl;
+    struct npu_border edges;
 };
 
 #endif

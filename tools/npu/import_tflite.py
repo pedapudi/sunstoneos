@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Translate a static UINT8 TFLite image classifier to ONNX.
+"""Translate a static UINT8 or INT8 TFLite image classifier to ONNX.
 
 Requires NumPy, ONNX and the optional tflite schema package (tested with
-tflite 2.18.0 and flatbuffers 26.12.11). Feed the original UINT8 codes
+tflite 2.18.0 and flatbuffers 26.12.11). Feed the original codes
 transposed to NCHW or use --keep-rgb for interleaved input. Target requantization can differ from TFLite's
 fixed-point rounding. This tool only produces a graph.
 """
@@ -25,6 +25,7 @@ OPTIONS = {
     OP.AVERAGE_POOL_2D: (tf.Pool2DOptions, 1),
     OP.MAX_POOL_2D: (tf.Pool2DOptions, 1),
     OP.CONCATENATION: (tf.ConcatenationOptions, None),
+    OP.PAD: (tf.PadOptions, 2),
     OP.RESHAPE: (tf.ReshapeOptions, 2),
     OP.SOFTMAX: (tf.SoftmaxOptions, 1),
 }
@@ -34,12 +35,20 @@ def shape(t):
     return tuple(map(int, t.ShapeAsNumpy()))
 
 
-def affine(t):
+def affine(t, axis=None):
     q = t.Quantization()
-    if not q or q.DetailsType() or q.ScaleLength() != 1 or q.ZeroPointLength() != 1:
-        raise ValueError('expected per-tensor quantization')
+    if not q or q.DetailsType() or not q.ScaleLength() or q.ScaleLength() != q.ZeroPointLength():
+        raise ValueError('expected matching scales and zero points')
+    if q.ScaleLength() > 1:
+        if axis is None or q.QuantizedDimension() != axis or q.ScaleLength() != shape(t)[axis]:
+            raise ValueError('expected one scale per output channel')
+        s, z = q.ScaleAsNumpy(), q.ZeroPointAsNumpy()
+        if not np.isfinite(s).all() or (s <= 0).any() or z.any():
+            raise ValueError('expected symmetric channel quantization')
+        return s, z
+    low = -128 if t.Type() == tf.TensorType.INT8 else 0
     s, z = q.Scale(0), q.ZeroPoint(0)
-    if not (math.isfinite(s) and s > 0 and 0 <= z <= 255):
+    if not (math.isfinite(s) and s > 0 and low <= z <= low + 255):
         raise ValueError('invalid quantization parameters')
     return s, z
 
@@ -55,7 +64,17 @@ def convert(data, *, keep_rgb=False):
         raise ValueError('expected image inputs and one output')
     nodes, tensors, values = [], [], []
 
-    def tensor(i, dtype=tf.TensorType.UINT8):
+    if not 0 <= g.Inputs(0) < g.TensorsLength():
+        raise ValueError('invalid input tensor index')
+    image_type = g.Tensors(g.Inputs(0)).Type()
+    if image_type not in (tf.TensorType.UINT8, tf.TensorType.INT8):
+        raise ValueError('expected UINT8 or INT8 images')
+    signed = image_type == tf.TensorType.INT8
+    code_type = np.int8 if signed else np.uint8
+    onnx_type = onnx.TensorProto.INT8 if signed else onnx.TensorProto.UINT8
+    lowest = np.iinfo(code_type).min
+
+    def tensor(i, dtype=image_type):
         if not 0 <= i < g.TensorsLength():
             raise ValueError('invalid tensor index')
         t = g.Tensors(i)
@@ -70,7 +89,7 @@ def convert(data, *, keep_rgb=False):
         buf = model.Buffers(t.Buffer())
         if not buf.DataLength():
             raise ValueError('expected an inline constant')
-        dtype = '<i4' if t.Type() == tf.TensorType.INT32 else 'u1'
+        dtype = '<i4' if t.Type() == tf.TensorType.INT32 else code_type
         return buf.DataAsNumpy().view(dtype).reshape(shape(t))
 
     def store(name, arr):
@@ -79,7 +98,7 @@ def convert(data, *, keep_rgb=False):
 
     def pair(name, params):
         s, z = params
-        return [store(name + '_s', np.float32(s)), store(name + '_z', np.uint8(z))]
+        return [store(name + '_s', np.float32(s)), store(name + '_z', code_type(z))]
 
     def image(i, name, *, rgb=False):
         t = tensor(i)
@@ -91,7 +110,7 @@ def convert(data, *, keep_rgb=False):
                 raise ValueError('too many image channels')
             if not rgb:
                 dims = (1, dims[3], dims[1], dims[2])
-        values.append(helper.make_tensor_value_info(name, onnx.TensorProto.UINT8, dims))
+        values.append(helper.make_tensor_value_info(name, onnx_type, dims))
         return t
 
     # Every runtime tensor has its own affine, including skip connections.
@@ -117,7 +136,10 @@ def convert(data, *, keep_rgb=False):
             raise ValueError('invalid opcode index')
         code = model.OperatorCodes(op.OpcodeIndex())
         kind = code.BuiltinCode()
-        if kind not in OPTIONS or code.Version() != 1:
+        version = 1
+        if signed and kind != OP.RESHAPE:
+            version = 3 if kind in (OP.CONV_2D, OP.DEPTHWISE_CONV_2D) else 2
+        if kind not in OPTIONS or code.Version() != version:
             raise ValueError(f'unsupported builtin or version at operator {i}')
         cls, count = OPTIONS[kind]
         tab = op.BuiltinOptions()
@@ -138,7 +160,7 @@ def convert(data, *, keep_rgb=False):
         dst = 'y' if i + 1 == g.OperatorsLength() else f'v{i}'
         y = image(index, dst)
         before, after = shape(x), shape(y)
-        unchanged = kind in (OP.RESHAPE, OP.MAX_POOL_2D, OP.CONCATENATION)
+        unchanged = kind in (OP.PAD, OP.RESHAPE, OP.MAX_POOL_2D, OP.CONCATENATION)
         if unchanged and affine(x) != affine(y):
             raise ValueError('expected a code-preserving image operation')
         yq = xq if unchanged else pair(dst, affine(y))
@@ -150,6 +172,14 @@ def convert(data, *, keep_rgb=False):
                     or after != (*before[:-1], sum(shape(t)[-1] for t, _, _ in parts))):
                 raise ValueError('expected channel concatenation with identical quantization')
             nodes.append(helper.make_node('Concat', [name for _, name, _ in parts], [dst], axis=1))
+        elif kind == OP.PAD:
+            pads = constant(tensor(op.Inputs(1), tf.TensorType.INT32))
+            if (len(before) != 4 or pads.shape != (4, 2) or (pads < 0).any()
+                    or tuple(pads.sum(axis=1) + before) != after):
+                raise ValueError('expected static image padding')
+            # TFLite pads with real zero, represented by the input zero point.
+            widths = pads[[0, 3, 1, 2]].T.flatten().astype('i8')
+            nodes.append(helper.make_node('Pad', [src, store(dst + '_pads', widths), xq[1]], [dst]))
         elif kind == OP.ADD:
             skip, other, oq = runtime[op.Inputs(1)]
             if (len(before) != 4 or before != after or shape(skip) != after
@@ -168,38 +198,47 @@ def convert(data, *, keep_rgb=False):
             nodes.append(helper.make_node('Flatten', [src], [dst], axis=1))
         elif kind == OP.SOFTMAX:
             if (dst != 'y' or opts.Beta() != 1 or after != before or len(before) != 2
-                    or affine(y) != (1/256, 0)):
-                raise ValueError('expected final unit-temperature UINT8 Softmax')
+                    or affine(y) != (1/256, lowest)):
+                raise ValueError('expected final unit-temperature Softmax')
             nodes.extend([helper.make_node('DequantizeLinear', [src, *xq], ['logits']),
                           helper.make_node('Softmax', ['logits'], ['scores'], axis=1),
                           helper.make_node('QuantizeLinear', ['scores', *yq], [dst])])
         else:
             stride, pad = opts.StrideH(), opts.Padding()
-            # With zero point 0 the UINT8 output already clamps to real zero.
+            # Saturation implements ReLU6 if zero maps to the lowest code
+            # and six reaches the last rounding bin, 255 steps above it.
             activation = opts.FusedActivationFunction()
-            if (len(before) != 4 or len(after) != 4 or stride not in (1, 2) or stride != opts.StrideW()
+            scale, zero = affine(y)
+            implied = zero == lowest and (
+                activation == tf.ActivationFunctionType.RELU
+                or activation == tf.ActivationFunctionType.RELU6 and 6 / scale >= 255 - 0.5)
+            if (len(before) != 4 or len(after) != 4 or stride <= 0 or stride != opts.StrideW()
+                    or (kind != OP.AVERAGE_POOL_2D and stride > 2)
                     or pad not in (tf.Padding.SAME, tf.Padding.VALID)
-                    or (activation != tf.ActivationFunctionType.NONE and
-                        (activation != tf.ActivationFunctionType.RELU or affine(y)[1] != 0))):
-                raise ValueError('expected unit or double stride and activation implied by the output range')
+                    or (activation != tf.ActivationFunctionType.NONE and not implied)):
+                raise ValueError('expected supported image geometry and activation implied by the output range')
             _, h, w, channels = before
-            auto = 'SAME_UPPER' if pad == tf.Padding.SAME else 'VALID'
+            padding = dict(auto_pad='SAME_UPPER' if pad == tf.Padding.SAME else 'VALID')
             if kind == OP.MAX_POOL_2D:
                 k = opts.FilterHeight()
                 if k not in (2, 3) or k != opts.FilterWidth():
                     raise ValueError('expected a square 2 or 3 pixel max pool')
                 nodes.append(helper.make_node('MaxPool', [src], [dst], kernel_shape=[k]*2,
-                                              strides=[stride]*2, auto_pad=auto))
+                                              strides=[stride]*2, **padding))
                 runtime[index] = y, dst, yq
                 continue
             group = channels if kind != OP.CONV_2D else 1
             if kind == OP.AVERAGE_POOL_2D:
-                if (h != w or h not in (1, 3, 5, 7) or pad != tf.Padding.VALID or affine(x) != affine(y)
-                        or (opts.FilterHeight(), opts.FilterWidth()) != (h, w)):
-                    raise ValueError('expected a valid global mean with unchanged quantization')
-                # The entire odd window contributes equally. No border or half-code ties.
-                weights = np.full((channels, 1, h, w), 255, 'u1')
-                wparams = (1 / (h*w*255), 0)
+                if (h != w or h > 7 or (pad == tf.Padding.SAME and stride < h)
+                        or affine(x) != affine(y) or (opts.FilterHeight(), opts.FilterWidth()) != (h, w)):
+                    raise ValueError('expected a global mean with unchanged quantization')
+                # An even window fits the next odd kernel with zero trailing taps.
+                k = h | 1
+                tap = 1 if signed else 255
+                weights = np.zeros((channels, 1, k, k), code_type)
+                weights[:, :, :h, :w] = tap
+                wparams = (1 / (h*w*tap), 0)
+                padding = dict(auto_pad='VALID') if k == h else dict(pads=[0, 0, k-h, k-w])
                 bias = np.zeros(channels, 'i4')
                 stride = 1  # A full valid window has only one origin.
             else:
@@ -209,10 +248,14 @@ def convert(data, *, keep_rgb=False):
                     raise ValueError('expected unit dilation and one depthwise filter per channel')
                 axes = (0, 3, 1, 2) if kind == OP.CONV_2D else (3, 0, 1, 2)
                 weights, bias = constant(kernel).transpose(axes), constant(offset)
-                wparams = affine(kernel)
-                bs, bz = affine(offset)
+                wparams = affine(kernel, axes[0] if signed else None)
+                bs, bz = affine(offset, 0 if signed else None)
+                if signed and (np.any(wparams[1]) or (weights == -128).any()):
+                    raise ValueError('expected symmetric INT8 weights')
                 # Input, weight and product may each have been rounded to binary32.
-                if bz or not math.isclose(bs, affine(x)[0]*wparams[0], rel_tol=3 * 2**-24):
+                units = affine(x)[0] * np.asarray(wparams[0], dtype=np.float64)
+                if (np.any(bz) or np.shape(bs) != units.shape
+                        or not np.allclose(bs, units, rtol=3 * 2**-24, atol=0)):
                     raise ValueError('expected int32 bias in accumulator units')
             outputs, planes, kh, kw = weights.shape
             if (kh != kw or kh not in (1, 3, 5, 7) or planes != channels // group
@@ -221,14 +264,14 @@ def convert(data, *, keep_rgb=False):
             args = [src, *xq, store(dst + '_w', weights), *pair(dst + '_w', wparams),
                     *yq, store(dst + '_b', bias)]
             nodes.append(helper.make_node('QLinearConv', args, [dst], group=group, strides=[stride]*2,
-                                          auto_pad=auto))
+                                          **padding))
         runtime[index] = y, dst, yq
     if index != g.Outputs(0):
         raise ValueError('expected the final operator to produce the graph output')
     graph = helper.make_graph(nodes, 'image', values[:inputs], values[-1:], tensors, value_info=values[inputs:-1])
     # A graph may consist entirely of code-preserving operations. Its
     # inputs still have physical units even without a neighbouring QLinearConv.
-    preserved = {x for n in nodes if n.op_type in ('MaxPool', 'Concat') for x in n.input}
+    preserved = {x for n in nodes if n.op_type in ('MaxPool', 'Concat', 'Pad') for x in n.input}
     for i in range(inputs):
         _, name, params = runtime[g.Inputs(i)]
         if name in preserved:

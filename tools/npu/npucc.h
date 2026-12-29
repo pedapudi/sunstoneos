@@ -102,7 +102,8 @@ size_t npu_resize_to(struct npu_buffer, uint32_t width, uint32_t height, uint32_
                      uint32_t out_width, uint32_t out_height);
 size_t npu_pool2d(struct npu_buffer, struct npu_pool2d);
 /* Equal affine parameters on both ports. Use NPU_MAX_POOL_U8 for
- * valid windows or NPU_MAX_POOL_U8_SAME for SAME_UPPER padding. */
+ * valid windows or set the missing samples on each edge explicitly. */
+struct npu_border npu_pool_same(struct npu_pool2d);
 size_t npu_maxpool_u8(struct npu_buffer, struct npu_pool2d, float scale, unsigned zero);
 /* Zero-pad by one (signed QF). */
 size_t npu_pad(struct npu_buffer, uint32_t width, uint32_t height, uint32_t channels, int32_t position);

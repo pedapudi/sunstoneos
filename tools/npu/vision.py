@@ -19,10 +19,9 @@ class Vision:
         self.residual = 0
 
     def conv(self, fields, src, dst, *, consume=True, whole=True, pitch=0):
-        """Connect whole adjacent images in a branch with fixed pool offsets."""
-        layer = Layer(fields)
         if len(fields[7]) != 192 or not fields[24]:
             raise ValueError('expected a single convolution')
+        layer = Layer(fields)
         if self.previous and consume and whole:
             offset, output, previous, incoming = self.previous
             if (output == src and previous.size == layer.image and
@@ -40,22 +39,20 @@ class Vision:
         self.program.extend(descriptor)
         self.program.extend(coeff)
         self.steps += 1
-        self.kernels += 1
+        self.kernels += bool(coeff)
 
-    def chain(self, layers, add=None):
+    def chain(self, layers, add=None, *, src=0, result=0, live=None, external_input=True, external_output=True):
         """Emit each private band in order. Only its two ends touch DRAM."""
         self.previous = None
-        src = 0
+        if live is None:
+            live = {}
         paths = partition(layers)
         resident = False
         for index, (first, last, height) in enumerate(paths):
             group = layers[first:last]
             a, b = group[0], group[-1]
             final = last == len(layers)
-            # Reuse the space below the input if the result fits there.
-            dst = 0
-            if first and not final and b.size > src:
-                dst = align(src + a.image)
+            dst = result if final else allocate(live, b.size)
             if len(a.fields[7]) != 192:
                 self.channels(a.fields, src, dst)
             else:
@@ -75,11 +72,16 @@ class Vision:
                 if height and not final:
                     _, end, next_height = paths[index+1]
                     following = layers[last]
-                    if not next_height and end > last+1 and fits(b.size, following, layers[last+1]):
+                    # The final reader of the assembled image frees that
+                    # high ring before the next kernel needs its filters.
+                    if (not next_height and end > last+1 and
+                            align(b.size) + align(following.size) + following.cache <= SPACE):
                         ends = retain(group, height)
                 self._bands(group, height, RING if resident else src, RING if ends else dst,
-                            not first, final, add if merge else None, ends)
+                            not first and external_input, final and external_output, add if merge else None, ends)
                 resident = bool(ends)
+            if first:
+                del live[src]
             src = dst
 
     def _bands(self, layers, height, src, dst, external_input, external_output, add=None, ends=None):
@@ -98,29 +100,29 @@ class Vision:
                 left = lo * layer.stride - layer.pad
                 right = (hi - 1) * layer.stride - layer.pad + layer.kernel
                 lo, hi = max(0, left), min(layer.height, right)
-                steps.append((hi - lo, (lo - left) | ((right - hi) << 1)))
+                steps.append((hi - lo, (lo - left) | ((right - hi) << 2)))
             tiled = bool(height)
             for j, (layer, (span, halo)) in enumerate(zip(layers, reversed(steps))):
                 first, last = j == 0, j + 1 == len(layers)
                 if layer.groups and not (tiled or first or last):
                     for fields in layer.groups:
-                        # All banks write one ring. Bits above the five
+                        # All banks write one ring. Bits above the seven
                         # band flags hold its full size in 256-byte units.
                         self._emit(RING, RING, fields[7], fields[24],
-                                   flags=align(layer.size) // 256 << 5)
+                                   flags=align(layer.size) // 256 << 7)
                         self.links += 1
                     continue
                 write = last and not add
                 self._emit(src + lo * layer.width if first else RING,
                            dst + begin * tail.cols if write and dst != RING else RING,
-                           layer.fields[7], layer.fields[24],
+                           layer.fields[7], layer.fields.get(24, b''),
                            src_pitch=layer.width * layer.height if first and tiled else 0,
                            dst_pitch=tail.cols * tail.rows if write and tiled else 0,
                            height=span if tiled else 0,
-                           flags=(halo if tiled else 0) | (4 if first and external_input else 0)
-                                | (8 if write and external_output else 0)
-                                | (16 if last and add else 0)
-                                | (align(tail.size) // 256 << 5 if first and ends else 0))
+                           flags=(halo if tiled else 0) | (16 if first and external_input else 0)
+                                | (32 if write and external_output else 0)
+                                | (64 if last and add else 0)
+                                | (align(tail.size) // 256 << 7 if first and ends else 0))
                 self.links += not write
             if ends and stop == tail.rows:
                 self.links += 1
@@ -162,13 +164,7 @@ class Vision:
 
     def copy(self, src, dst, count, plane, pitch):
         self.previous = None
-        self.program.extend(struct.pack('<7I', src, dst, 0, count, plane, plane, pitch))
-        self.steps += 1
-
-    def maximum(self, src, dst, width, height, channels, kernel, stride, same):
-        self.previous = None
-        self.program.extend(struct.pack('<7I', src, dst, 0, 0, width | height << 16, channels,
-                                        kernel | stride << 8 | same << 16))
+        self.program.extend(struct.pack('<7I', src, dst, 0xffffffff, count, plane, plane, pitch))
         self.steps += 1
 
     def compile(self, compiler, input_scale, output_scale, output_rank, *, rgb=False):
@@ -212,7 +208,7 @@ def branches(compiler, payloads, stages, ports, tensors, uses, rgb):
                 or tensors[y]['rank'] != '4'):
             return None
         written.add(y)
-        if cmd[1] == 'conv':
+        if cmd[1] in ('conv', 'maxpool-u8'):
             filters[y] = sections_of(payload)
         if cmd[1] == 'concat-u8':
             if cmd[4:6] != ['1', '4']:
@@ -226,23 +222,27 @@ def branches(compiler, payloads, stages, ports, tensors, uses, rgb):
 
     program = Vision()
     live, address = {}, {first: 0, last: 0}
-    for (cmd, _), (x, *_, y) in zip(stages, ports):
-        if cmd[1] == 'concat-u8':
+    i = 0
+    while i < len(ports):
+        x, y = ports[i][0], ports[i][-1]
+        i += 1
+        if y not in filters:
             continue
+        # Fan-out and joins delimit private chains. Give them the same
+        # band planner and the same live allocations as a linear graph.
+        layers = [Layer(filters[y])]
+        while i < len(ports) and uses[y] == 1 and ports[i][:-1] == [y] and ports[i][-1] in filters:
+            y = ports[i][-1]
+            layers.append(Layer(filters[y]))
+            i += 1
+        if ((x == first and len(layers[0].fields[7]) != 192) or
+                (y == last and len(layers[-1].fields[7]) != 192)):
+            return None
         parent, offset = slices.get(y, (y, 0))
         if parent not in address:
             address[parent] = allocate(live, int(tensors[parent]['bytes']))
-        src, dst = address[x], address[parent] + offset
-        if cmd[1] == 'maxpool-u8':
-            program.maximum(src, dst, *map(int, cmd[2:8]))
-        elif len(filters[y][7]) == 192:
-            program.conv(filters[y], src, dst, consume=uses[x] == 1)
-        elif x != first and y != last:
-            program.channels(filters[y], src, dst)
-        else:
-            return None
-        if y in slices:
-            program.previous = None
+        program.chain(layers, src=address[x], result=address[parent] + offset, live=live,
+                      external_input=x == first, external_output=y == last)
         reads[x] -= 1
         if not reads[x] and x != first:
             del live[address.pop(x)]
@@ -257,7 +257,7 @@ def branches(compiler, payloads, stages, ports, tensors, uses, rgb):
 
 
 class Layer:
-    """Geometry of a convolution before placing it in device memory."""
+    """Geometry of an image operation before placing it in device memory."""
     def __init__(self, fields, height=None):
         self.fields = fields
         self.groups = ()
@@ -268,11 +268,12 @@ class Layer:
         self.height = height or rows
         self.short = self.height != rows
         d = struct.unpack_from('<48I', fields[7])
-        self.kernel = d[0] >> 2 & 15
-        self.pad = -(d[2] >> 3) & 7
-        self.stride = 1 + (d[20] >> 30 & 1)
-        self.pooled = bool(d[31] & 4)
-        self.band = self.kernel in (1, 3) and self.kernel >= self.stride and not self.pooled
+        self.maximum = 24 not in fields
+        self.kernel = 2 + (d[0] >> 29 & 1) if self.maximum else d[0] >> 2 & 15
+        self.pad = (d[31] >> 5 & 3) if self.maximum else -(d[2] >> 3) & 7
+        self.stride = 1 + ((d[31] >> 2 if self.maximum else d[20] >> 30) & 1)
+        self.pooled = not self.maximum and bool(d[31] & 4)
+        self.band = self.kernel >= self.stride and not self.pooled
         if height:
             if (height - rows) % self.stride or height < rows or not self.band:
                 raise ValueError('short filter bank changed stride or padding')
@@ -285,11 +286,11 @@ class Layer:
         # A one-row coefficient seed can grow to several spatial tiles.
         if self.short:
             self.cache = max(self.cache, align(len(fields[24]) + 3 * 64))
-        self.cost = len(fields[24]) + len(fields[7])
+        self.cost = len(fields.get(24, b'')) + len(fields[7])
         self.work = self.output_row * self.kernel**2 * (d[0] >> 6 & 16383)
         self.refill = self.image if self.short else min(self.image, d[14] - d[13])
-        if not self.short and inputs == (d[0] >> 6 & 16383) and self.width * self.height > 256:
-            k = self.kernel - 1
+        if not self.short and 24 in fields and inputs == (d[0] >> 6 & 16383) and self.width * self.height > 256:
+            k = self.kernel - 1 + (self.pooled and d[0] >> 29 == 7)
             area = ((d[4] >> 18 & 127) + k) * ((d[4] >> 25) + k)
             if not k:
                 area = max(area, 64 * (32 // (d[0] >> 20 & 127)))

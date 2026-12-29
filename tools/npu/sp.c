@@ -362,8 +362,8 @@ static struct fp22 narrow22(double x, int sticky)
 {
     /* A byte times a binary32 scale fits exactly in binary64. Truncate
      * directly to 15 fraction bits, avoiding a rounded binary32 step. */
-    if (x > 0x1.fffep31) return (struct fp22){0x1.fffep31f, 1};
-    if (x < -0x1.fffep31) return (struct fp22){-0x1.fffep31f, 1};
+    if (x > NPU_SE6M15_MAX) return (struct fp22){NPU_SE6M15_MAX, 1};
+    if (x < -NPU_SE6M15_MAX) return (struct fp22){-NPU_SE6M15_MAX, 1};
     if (x > -0x1p-30 && x < 0x1p-30) return (struct fp22){0, sticky || x != 0};
     uint64_t bits;
     memcpy(&bits, &x, sizeof bits);
@@ -413,14 +413,15 @@ void npu_add_image(const uint32_t d[48], const uint8_t *x, const uint8_t *skip,
     memcpy(&right, &b, 4);
     memcpy(&high, d + 29, 4);
     memcpy(&low, d + 30, 4);
-    float correction = sp_half((d[36] & 65535) << 1);
-    int iz = d[22] & 255, oz = d[22] >> 8 & 255;
+    float correction = (d[40] ? 1 : -1) * sp_half((d[36] & 65535) << 1);
+    int mask = d[1] & 8 ? 128 : 0;
+    int iz = (d[22] & 255) ^ mask, oz = d[22] >> 8 & 255;
     for (unsigned i = 0; i < count; ++i) {
-        double term = (x[i] - iz) * (double)left;
+        double term = ((x[i] ^ mask) - iz) * (double)left;
         if (term < low) term = low;
         if (term > high) term = high;
-        int value = npu_residual_code(term, skip[i] * (double)right, correction) + oz;
-        y[i] = value < 0 ? 0 : value > 255 ? 255 : value;
+        int value = npu_residual_code(term, ((skip[i] ^ mask) - mask) * (double)right, correction) + oz;
+        y[i] = (value < 0 ? 0 : value > 255 ? 255 : value) ^ mask;
     }
 }
 

@@ -98,9 +98,10 @@ static int supported(u32 w, u32 h, u32 channels, struct npu_border b, u32 size, 
 
 /* SAME_UPPER starts the last window at the final stride boundary.
  * Split the missing samples across both edges, trailing edge first. */
-static struct npu_border pool_border(struct npu_pool2d p)
+struct npu_border npu_pool_same(struct npu_pool2d p)
 {
-    if (p.kind != NPU_MAX_POOL_U8_SAME) return (struct npu_border){0};
+    if (!p.stride || p.stride > p.kernel_width || p.stride > p.kernel_height)
+        return (struct npu_border){0};
     u32 x = p.kernel_width - 1 - (p.width - 1) % p.stride;
     u32 y = p.kernel_height - 1 - (p.height - 1) % p.stride;
     return (struct npu_border){y / 2, x / 2, y - y / 2, x - x / 2, 0};
@@ -112,7 +113,7 @@ int npu_window_lower(struct npu_pool2d p, const struct npu_border *border,
     u32 w = p.width, h = p.height, channels = p.channels;
     u32 kw = p.kernel_width, kh = p.kernel_height, step = p.stride;
     int half = p.kind == NPU_MAX_POOL;
-    int byte = p.kind == NPU_MAX_POOL_U8 || p.kind == NPU_MAX_POOL_U8_SAME;
+    int byte = p.kind == NPU_MAX_POOL_U8;
     int max = half || byte;
     if ((step != 1 && step != 2) || !kw || !kh || kw > 15 || kh > 15) return 0;
     if (max) {
@@ -121,7 +122,9 @@ int npu_window_lower(struct npu_pool2d p, const struct npu_border *border,
     u32 size = byte ? 1 : 2;
     struct npu_border b = border ? *border : (struct npu_border){0};
     if (!supported(w, h, channels, b, size, max)) return 0;
-    if (max) b = pool_border(p);
+    if (byte) b = p.edges;
+    if (max && ((unsigned)b.left > 1 || (unsigned)b.right > 1 || (unsigned)b.top > 1 ||
+                (unsigned)b.bottom > 1 || b.code)) return 0;
     u32 px = w + b.left + b.right, py = h + b.top + b.bottom;
     if (!border && (kw > px || kh > py)) return 0;
     u32 x = *width = border ? px : 1 + (px - kw) / step;
@@ -234,8 +237,9 @@ int npu_decode_maxpool_u8(const uint32_t d[48], struct npu_pool2d *p)
 {
     if (!nbg_image_maximum(d[0], d[28], d[31])) return 0;
     unsigned k = 2 + (d[0] >> 29 & 1);
-    *p = (struct npu_pool2d){d[31] & 0x7f8 ? NPU_MAX_POOL_U8_SAME : NPU_MAX_POOL_U8,
-                             d[1] >> 6 & 8191, d[1] >> 19, d[4] & 16383, k, k, 1 + (d[31] >> 2 & 1), 0, 0};
+    *p = (struct npu_pool2d){NPU_MAX_POOL_U8, d[1] >> 6 & 8191, d[1] >> 19,
+                             d[4] & 16383, k, k, 1 + (d[31] >> 2 & 1), 0, 0,
+                             {d[31] >> 5 & 3, d[31] >> 3 & 3, d[31] >> 9 & 3, d[31] >> 7 & 3, 0}};
     return 1;
 }
 
@@ -245,8 +249,8 @@ int npu_pool_evaluate(struct npu_pool2d p, const void *input, void *output)
     u32 kw = p.kernel_width, kh = p.kernel_height, w = p.width, h = p.height;
     const uint8_t *src = input;
     uint8_t *dst = output;
-    if (p.kind == NPU_MAX_POOL_U8 || p.kind == NPU_MAX_POOL_U8_SAME) {
-        struct npu_border b = pool_border(p);
+    if (p.kind == NPU_MAX_POOL_U8) {
+        struct npu_border b = p.edges;
         for (u32 c = 0; c < p.channels; ++c, src += w * h)
             for (u32 y = 0; y + kh <= h + b.top + b.bottom; y += p.stride)
                 for (u32 x = 0; x + kw <= w + b.left + b.right; x += p.stride) {

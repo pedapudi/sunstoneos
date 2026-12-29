@@ -661,8 +661,9 @@ static int image_add(const struct nbg_model *m, const unsigned char *d, uint32_t
                      uint32_t end)
 {
     struct nbg_tensor out;
-    if (!nbg_model_tensor(m, NBG_OUTPUT, 0, &out) || right->format != 2 || right->quantization != 2 ||
-        out.format != 2 || out.quantization != 2 || (uint32_t)right->zero_point > 255 ||
+    uint32_t bias = left && right->format == 3 ? 128 : 0;
+    if (!nbg_model_tensor(m, NBG_OUTPUT, 0, &out) || (right->format != 2 && !bias) || right->quantization != 2 ||
+        out.format != right->format || out.quantization != 2 || right->zero_point + bias > 255 ||
         b->source_offset != y->source_offset || right->dimensions != 4 || out.dimensions != 4 ||
         out.sizes[3] != 1 || memcmp(right->sizes, out.sizes, 16)) return 0;
     uint32_t zero, actual[48], expected[48];
@@ -671,7 +672,8 @@ static int image_add(const struct nbg_model *m, const unsigned char *d, uint32_t
     if (left) {
         if (m->header.operation_count != 2 || left->dimensions != 4 || a->source_offset || y->source_offset ||
             memcmp(left->sizes, out.sizes, 16)) return 0;
-        zero = left->zero_point;
+        if (left->zero_point + bias > 255) return 0;
+        zero = (uint8_t)left->zero_point;
     } else {
         uint32_t rows = actual[1] >> 19, start = y->source_offset;
         if (!width || width >= 8192 || !rows || rows > out.sizes[1] || out.sizes[1] >= 8192 ||
@@ -681,7 +683,8 @@ static int image_add(const struct nbg_model *m, const unsigned char *d, uint32_t
         out.logical_bytes = width*rows*out.sizes[2];
         if (!projection(m, number-1, &out, a->source_offset, end, &zero)) return 0;
     }
-    uint32_t bytes = nbg_restore_add(expected, actual, out.sizes, zero, out.zero_point);
+    uint32_t bytes = nbg_restore_add(expected, actual, out.sizes, zero, out.zero_point + bias,
+                                     bias != 0, right->zero_point);
     if (!bytes || m->header.vip_sram_bytes < bytes) return 0;
     if (!left) {
         nbg_add_pitch(expected, pitch);
@@ -1108,7 +1111,7 @@ static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
                 /* A graph input, the pool, a dynamic input, VIP SRAM, or a graph output that an earlier operation wrote and a
                  * later one reads again (source 2: a tensor that is both an intermediate and a result of the graph). */
                 if ((p.source != 1 && p.source != 2 && p.source != 3 && p.source != 6 && p.source != 8) || p.transformed) return 0;
-                if (p.source == 6 && op.kind != 6) return 0;
+                if (p.source == 6 && op.kind != 6 && op.kind != 8) return 0;
                 field = INPUT; break;
             case 28:
                 if ((p.source != 2 && p.source != 3 && p.source != 8) || p.transformed) return 0;
@@ -1135,7 +1138,7 @@ static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
                 if (op.kind == 8 || row) {
                     struct nbg_tensor t;
                     if (!nbg_model_tensor(m, p.source == 1 ? NBG_INPUT : NBG_OUTPUT, (uint32_t)p.index, &t)) return 0;
-                    if (row || t.format == 0 || t.format == 1 || t.format == 2) {
+                    if (row || t.format == 0 || t.format == 1 || t.format == 2 || t.format == 3) {
                         r.source_bytes = t.logical_bytes;
                         r.referenced_bytes = linear_span(image->nn, field, op.kind == 8);
                         if (!r.referenced_bytes) return 0;
@@ -1166,6 +1169,10 @@ static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
                 if (base + offset > UINT32_MAX) return 0;
                 r.source_device = (uint32_t)(base + offset);
                 r.source_bytes = span.bytes;
+                if (op.kind == 8) {
+                    r.referenced_bytes = linear_span(image->nn, field, 1);
+                    if (!r.referenced_bytes) return 0;
+                }
                 break;
             }
             case 8:
@@ -1292,7 +1299,7 @@ static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
         } else if (pair || a.format == 2) {
             if (!pair || nn_count != 3 || slot[OUTPUT] == UINT32_MAX || source[slot[OUTPUT]] != 2 ||
                 tensor_index[slot[INPUT]] != 0 || tensor_index[slot[INPUT2]] != 1) return 0;
-            if (a.format == 2) {
+            if (a.format == 2 || a.format == 3) {
                 if (!directory || op.kind != 2 || !image_add(m, image->nn, number, &a, &b, &nn[slot[INPUT]],
                                                &nn[slot[INPUT2]], &nn[slot[OUTPUT]], 0)) return 0;
             } else if (!broadcast_pair(m, image->nn, number - 1, &a, &b, &nn[slot[INPUT]],

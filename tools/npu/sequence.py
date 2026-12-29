@@ -222,18 +222,22 @@ def _softmax(fragment, samples):
 def _code_ranges(graph, constants):
     """A code-preserving operation unifies the affines on all its edges."""
     from conv_onnx import scalar_affine
+    from onnx import TensorProto
 
     links, scales = {}, {}
 
     def bind(name, params):
         if len(params) != 2 or not all(t in constants for t in params):
             raise ValueError(f'expected constant image quantization on {name!r}')
-        pair = scalar_affine(*(constants[t] for t in params))
+        scale, zero = (constants[t] for t in params)
+        if zero.data_type not in (TensorProto.UINT8, TensorProto.INT8):
+            raise ValueError(f'expected a byte zero point on {name!r}')
+        pair = scalar_affine(scale, zero, zero.data_type)
         if scales.setdefault(name, pair) != pair:
-            raise ValueError(f'conflicting UINT8 quantization on {name!r}')
+            raise ValueError(f'conflicting quantization on {name!r}')
 
     for n in graph.node:
-        if n.op_type in ('MaxPool', 'Concat', 'Flatten', 'Reshape'):
+        if n.op_type in ('MaxPool', 'Concat', 'Flatten', 'Reshape', 'Pad'):
             for x in n.input if n.op_type == 'Concat' else n.input[:1]:
                 links.setdefault(x, []).append(n.output[0])
                 links.setdefault(n.output[0], []).append(x)
@@ -268,6 +272,28 @@ def _encoded(fragment, values, ranges):
 
     graph = fragment.graph
     node = graph.node[0]
+    if node.op_type == 'Pad' and len(graph.node) == 1:
+        from onnx import numpy_helper
+        x = graph.input[0].type.tensor_type
+        dims = [d.dim_value for d in x.shape.dim]
+        args = {t.name: t for t in graph.initializer}
+        attrs = {a.name: helper.get_attribute_value(a) for a in node.attribute}
+        if (len(graph.input) != 1 or len(dims) != 4 or dims[0] != 1 or min(dims) <= 0
+                or x.elem_type not in (TensorProto.INT8, TensorProto.UINT8)
+                or attrs.pop('mode', b'constant') != b'constant' or attrs
+                or len(node.input) not in (2, 3) or node.input[1] not in args
+                or (len(node.input) == 3 and node.input[2] and node.input[2] not in args)):
+            raise ValueError('expected a constant channel pad on a byte image')
+        pads = numpy_helper.to_array(args[node.input[1]])
+        fill = args.get(node.input[2]) if len(node.input) == 3 else None
+        if (pads.shape != (8,) or (pads < 0).any() or pads[[0,2,3,4,6,7]].any()
+                or (fill is not None and (fill.dims or fill.data_type != x.elem_type))):
+            raise ValueError('expected nonnegative channel padding and a scalar code')
+        scale, zero = ranges.get(node.output[0], (1, 0))
+        value = 0 if fill is None else numpy_helper.to_array(fill).item()
+        cmd = 'channels-i8' if x.elem_type == TensorProto.INT8 else 'channels-u8'
+        return ['compile', cmd, *map(str, dims[:0:-1]), str(pads[1]), str(pads[5]),
+                format(scale, '.9g'), str(zero), str(value)], None
     if node.op_type in ('MaxPool', 'Concat') and len(graph.node) == 1:
         dims = [tuple(d.dim_value for d in v.type.tensor_type.shape.dim) for v in graph.input]
         if (graph.initializer or not dims or any(v.type.tensor_type.elem_type != TensorProto.UINT8
@@ -315,9 +341,11 @@ def _encoded(fragment, values, ranges):
     del graph.node[-1]
     graph.output[0].CopyFrom(logits)
     cmd, data = compile_args(fragment, None)
-    if cmd[2:4] != ['1', '1'] or cmd[12:] != ['1', '0', '1']:
+    signed = cmd[1] == 'conv-i8'
+    end = 10 if signed else 12
+    if cmd[2:4] != ['1', '1'] or cmd[end:] != ['1', '0', '1']:
         raise ValueError('expected a pointwise projection of a single pixel')
-    return ['compile', 'classifier', *cmd[2:12]], data
+    return ['compile', 'classifier-i8' if signed else 'classifier', *cmd[2:end]], data
 
 
 def _calibrated(fragment, operands, samples, positions):
@@ -377,29 +405,57 @@ def _calibrated(fragment, operands, samples, positions):
     return compile_args(fragment, ','.join(f'q{positions[x]}' for x in operands + [y]))
 
 
-def _images(compiler, stages):
-    """Prefer a single launch, then a shared row band over channel splits."""
-    def encode(cmd, data):
-        # npucc returns 1 when the requested layout cannot be encoded.
-        result = subprocess.run([compiler, *cmd], input=data, capture_output=True)
-        if result.returncode == 1:
-            return None
-        result.check_returncode()
-        return result.stdout
+def _try_encode(compiler, cmd, data):
+    # Exit 1 means an unsupported layout. Propagate process failures.
+    result = subprocess.run([compiler, *cmd], input=data, capture_output=True)
+    if result.returncode == 1:
+        return None
+    result.check_returncode()
+    return result.stdout
 
+
+def _pool(compiler, stages, ports, uses):
+    """A positive affine preserves order through rounding and saturation.
+    Keep separate stages if a larger halo rules out the fused instruction.
+    """
+    result, names, encoded = [], [], {}
+    for (cmd, data), args in zip(stages, ports):
+        if (cmd[1] == 'maxpool-u8' and result and names[-1][-1] == args[0]
+                and uses[args[0]] == 1 and result[-1][0][1] == 'conv'):
+            previous, weights = result[-1]
+            mode = {('2', '2', '0'): 'maxpool', ('3', '2', '1'): 'maxpool3'}.get(tuple(cmd[5:8]))
+            if mode and (len(previous) == 12 or len(previous) == 15 and previous[14] == '1'):
+                geometry = previous[12:] or ['3', '0', '1']
+                candidate = [*previous[:12], *geometry, '1', mode]
+                model = _try_encode(compiler, candidate, weights)
+                if model:
+                    result[-1] = (candidate, weights)
+                    names[-1] = [names[-1][0], args[-1]]
+                    encoded[len(result)-1] = model
+                    continue
+        result.append((cmd, data))
+        names.append(args)
+    return result, names, encoded
+
+
+def _images(compiler, stages, start, encoded):
+    """Prefer a single launch, then a shared row band over channel splits."""
     payloads, banks, splits = [], {}, {}
     for i, (cmd, data) in enumerate(stages):
-        if cmd[1] != 'conv' or cmd[-1] == 'maxpool':
+        if start + i in encoded:
+            payloads.append(encoded.pop(start + i))
+            continue
+        if cmd[1] != 'conv' or cmd[-1] in ('maxpool', 'maxpool3'):
             payloads.append(subprocess.check_output([compiler, *cmd], input=data))
             continue
         height = int(cmd[3])
         kernel = int(cmd[12]) if len(cmd) > 12 else 3
         stride = int(cmd[14]) if len(cmd) > 14 else 1
-        model = encode(cmd, data)
+        model = _try_encode(compiler, cmd, data)
         if kernel in (1, 3) and kernel >= stride and (not model or len(sections_of(model)[7]) > 192):
             # Remove only whole strides, retaining the real bottom pad.
             rows = kernel + (height - kernel) % stride
-            short = rows < height and encode([*cmd[:3], str(rows), *cmd[4:]], data)
+            short = rows < height and _try_encode(compiler, [*cmd[:3], str(rows), *cmd[4:]], data)
             if short and len(sections_of(short)[7]) == 192:
                 if model:
                     splits[i] = model
@@ -500,6 +556,9 @@ def _external(compiler, result, tensors, x, y, rgb):
 
 def _lower(compiler, stages, ports, uses, fuse, rgb):
     """Join only private image edges. Preserve fan-out and typed queue ports."""
+    encoded = {}
+    if fuse:
+        stages, ports, encoded = _pool(compiler, stages, ports, uses)
     payloads, banks, chains = [], {}, []
     start = 0
     while start < len(stages):
@@ -508,11 +567,13 @@ def _lower(compiler, stages, ports, uses, fuse, rgb):
             while (end < len(stages) and stages[end][0][1] in ('conv', 'classifier')
                    and uses[ports[end-1][-1]] == 1 and ports[end][0] == ports[end-1][-1]):
                 end += 1
-        if end == start + 1:
+        if end == start + 1 and start in encoded:
+            payloads.append(encoded.pop(start))
+        elif end == start + 1:
             cmd, data = stages[start]
             payloads.append(subprocess.check_output([compiler, *cmd], input=data))
         else:
-            models, compact = _images(compiler, stages[start:end])
+            models, compact = _images(compiler, stages[start:end], start, encoded)
             payloads.extend(models)
             banks.update((start+i, size) for i, size in compact.items())
         chains.append((start, end))

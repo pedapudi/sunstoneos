@@ -23,16 +23,20 @@ The image planner verifies the links before trying to merge jobs.
 A private producer may write directly into a slice of a channel join.
 A caller requesting that producer's value still receives a separate
 output. Placement can change transfer cost. It must preserve the declared
-rounding points, tensor extents and lifetimes.
+rounding points, tensor extents and lifetimes. A fork or join ends a
+private chain. Within each chain the same planner follows each output
+strip back through the filters and pooling windows to the exact input
+rows. A partial strip sees padding only at the original image boundary.
 
 The [target configuration](vendor-firmware/data/npu-image-schedule.json)
 leaves 416 KiB of the NPU's on-chip SRAM for explicit use after a 96 KiB
 image-stream reservation. Board DRAM holds complete tensors. For a
 convolution that reads DRAM, two tiles including their filter halos can
 replace a full image cache. A consumer reading a private ring needs the
-full live result, even when its own input cache would be smaller.
-The [comparison](npu-conformance.md#inception) shows how the SDK uses
-overlapping lifetimes and row strips to reduce transfers further.
+full live result, even when its own input cache would be smaller. A
+producer can assemble that result one strip at a time. After the last
+read, another filter can reuse the space. The [Inception comparison](npu-conformance.md#inception)
+shows the effect of these choices on a complete graph.
 
 ## Pinned host compiler image
 

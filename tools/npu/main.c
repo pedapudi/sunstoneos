@@ -47,7 +47,7 @@ static size_t convolution(char **a, int branches, int i8)
 {
     struct npu_buffer b = {scratch.decoded.canonical, sizeof scratch.decoded.canonical};
     int chain = !strcmp(a[0], "subsample2");
-    int flat = !strcmp(a[0], "classifier");
+    int flat = !strcmp(a[0], i8 ? "classifier-i8" : "classifier");
     unsigned pool = 0;
     unsigned shape[4] = {number(a[1]), number(a[2]), number(a[3]), 1};
     int stride = i8 ? 8 : 10;
@@ -66,8 +66,9 @@ static size_t convolution(char **a, int branches, int i8)
         if (a[stride + 4]) {
             groups = number(a[stride + 4]);
             if (a[stride + 5]) {
-                if (strcmp(a[stride + 5], "maxpool")) return 0;
-                pool = 1;
+                if (!strcmp(a[stride + 5], "maxpool")) pool = 1;
+                else if (!strcmp(a[stride + 5], "maxpool3")) pool = 3;
+                else return 0;
             }
         }
         if (!groups || !k || k > 7 || !step) return 0;
@@ -140,17 +141,17 @@ static int read_vision(void *context, struct npu_vision_step *s)
     p->bytes -= sizeof h;
     s->src = h[0];
     s->dst = h[1];
-    s->bytes = h[2];
-    if (!s->bytes && s->src != UINT32_MAX) { /* Only Add reads a ring without coefficients. */
+    if (h[2] == UINT32_MAX) { /* Only a plane copy has no descriptor. */
         memcpy(s->words, h + 3, 16);
         return 1;
     }
+    s->bytes = h[2];
     s->src_pitch = h[3];
     s->dst_pitch = h[4];
     s->height = h[5];
-    s->halo = h[6] & 31;
-    if (h[6] >> 5 > (512-96)*4) return 0;
-    s->ring_bytes = (h[6] >> 5) * 256;
+    s->halo = h[6] & 127;
+    if (h[6] >> 7 > (512-96)*4) return 0;
+    s->ring_bytes = (h[6] >> 7) * 256;
     if (p->bytes < sizeof s->words || s->bytes > p->bytes - sizeof s->words) return 0;
     memcpy(s->words, p->data, sizeof s->words);
     s->coeff = p->data + sizeof s->words;
@@ -235,6 +236,14 @@ static size_t compile(struct npu_buffer b, int n, char **a)
         free(indices);
         return len;
     }
+    if (n == 9 && (!strcmp(a[0], "channels-u8") || !strcmp(a[0], "channels-i8"))) {
+        int sign = !strcmp(a[0], "channels-i8");
+        uint32_t size[] = {number(a[1]), number(a[2]), number(a[3])};
+        unsigned z = zero_point(a[7], sign);
+        if (z > 255) return 0;
+        struct npu_affine q = {scale(a[6]), sign ? (int8_t)z : (int)z};
+        return npu_pad_channels(b, size, number(a[4]), number(a[5]), q, sign, zero_point(a[8], sign));
+    }
     int concat_u8 = !strcmp(a[0], "concat-u8");
     if (concat_u8 || !strcmp(a[0], "concat-axis")) {
         int first = concat_u8 ? 5 : 3;
@@ -294,8 +303,9 @@ static size_t compile(struct npu_buffer b, int n, char **a)
         free(bias);
         return size;
     }
-    if ((n == 9 || n == 12) && !strcmp(a[0], "conv-i8")) return convolution(a, 1, 1);
+    if ((n == 9 || n == 12 || n == 13) && !strcmp(a[0], "conv-i8")) return convolution(a, 1, 1);
     if (n == 11 && !strcmp(a[0], "classifier")) return convolution(a, 1, 0);
+    if (n == 9 && !strcmp(a[0], "classifier-i8")) return convolution(a, 1, 1);
     if ((n == 11 || n == 14 || n == 15 || n == 16) && !strcmp(a[0], "conv")) return convolution(a, 1, 0);
     if (n == 21 && (!strcmp(a[0], "dual-u8") || !strcmp(a[0], "subsample2"))) return convolution(a, 2, 0);
     if (n == 17 && !strcmp(a[0], "dual-i8")) return convolution(a, 2, 1);
@@ -333,12 +343,16 @@ static size_t compile(struct npu_buffer b, int n, char **a)
         if (strcmp(a[n-1], "f16") && (!position(a[n-1], &f) || f < 0)) return 0;
         return npu_reciprocal(b, n - 2, sizes, f);
     }
-    if (n == 10 && !strcmp(a[0], "add-u8")) {
+    if (n == 10 && (!strcmp(a[0], "add-u8") || !strcmp(a[0], "add-i8"))) {
+        int sign = !strcmp(a[0], "add-i8");
         uint32_t size[] = {number(a[1]), number(a[2]), number(a[3])};
         struct npu_affine q[3];
-        for (unsigned i = 0; i < 3; ++i)
-            q[i] = (struct npu_affine){scale(a[4+2*i]), number(a[5+2*i])};
-        return npu_encode_add(b, size, q);
+        for (unsigned i = 0; i < 3; ++i) {
+            unsigned zero = zero_point(a[5+2*i], sign);
+            if (zero > 255) return 0;
+            q[i] = (struct npu_affine){scale(a[4+2*i]), sign ? (int8_t)zero : (int)zero};
+        }
+        return npu_encode_add(b, size, q, sign);
     }
     enum npu_op binary = !strcmp(a[0], "add") ? NPU_ADD : !strcmp(a[0], "sub") ? NPU_SUB :
                          !strcmp(a[0], "mul") ? NPU_MUL : 0;
@@ -407,13 +421,14 @@ static size_t compile(struct npu_buffer b, int n, char **a)
     if (average || (n == 6 && !strcmp(a[0], "maxpool")) || (n == 9 && !strcmp(a[0], "maxpool-u8"))) {
         struct npu_pool2d p = {average ? NPU_AVERAGE_POOL : NPU_MAX_POOL,
                              number(a[1]),number(a[2]),number(a[3]),number(a[4]),
-                             number(a[4 + average]),number(a[5 + average]),0,0};
+                             number(a[4 + average]),number(a[5 + average]),0,0,{0}};
         if (average) {
             if (!position(a[7], &p.input_fl) || !position(a[8], &p.output_fl)) return 0;
         } else if (n == 9) {
             unsigned same = number(a[6]);
             if (same > 1) return 0;
-            p.kind = same ? NPU_MAX_POOL_U8_SAME : NPU_MAX_POOL_U8;
+            p.kind = NPU_MAX_POOL_U8;
+            if (same) p.edges = npu_pool_same(p);
             return npu_maxpool_u8(b, p, scale(a[7]), number(a[8]));
         }
         return npu_pool2d(b, p);
@@ -689,6 +704,7 @@ int main(int argc, char **argv)
               "npucc compile relative-shift HEADS FRAMES (FP32)\n"
               "npucc compile concat-axis AXIS RANK DIMS... [DIMS...]\n"
               "npucc compile concat-u8 SCALE ZERO AXIS RANK DIMS... [DIMS...]\n"
+              "npucc compile channels-u8|channels-i8 W H C BEFORE AFTER SCALE ZERO VALUE\n"
               "npucc compile concat W H LEFT_CHANNELS RIGHT_CHANNELS\n"
               "npucc compile resize W H CHANNELS [OUT_W OUT_H]\n"
               "npucc compile maxpool W H CHANNELS K STRIDE\n"
@@ -708,15 +724,16 @@ int main(int argc, char **argv)
               "npucc compile linear|linear-q ROWS K N XS YS < weights-bias-scales\n"
               "npucc compile convert|relu DIMS... IN_FORMAT OUT_FORMAT\n"
               "npucc compile sigmoid|tanh|swish DIMS... [IN_FORMAT OUT_FORMAT]\n"
-              "npucc compile add-u8 W H C AS AZ BS BZ YS YZ\n"
+              "npucc compile add-u8|add-i8 W H C AS AZ BS BZ YS YZ\n"
               "npucc compile add|sub DIMS... [x DIMS...] [qY]\n"
               "npucc compile mul DIMS... [x DIMS...] [qA qB qY]\n"
               "npucc compile mul-add|mul-add-rhs DIMS... [qX qZ f16 qM qY]\n"
               "npucc compile add-mul-rhs DIMS... [f16 f16 qW qM qY]\n"
               "npucc compile classifier W H IN OUT XS XZ WS WZ YS YZ < weights-and-bias\n"
-              "npucc compile conv W H IN OUT XS XZ WS WZ YS YZ [K PAD STRIDE [GROUPS [maxpool]]] < weights-and-bias\n"
+              "npucc compile classifier-i8 W H IN OUT XS XZ YS YZ < weights-bias-scales\n"
+              "npucc compile conv W H IN OUT XS XZ WS WZ YS YZ [K PAD STRIDE [GROUPS [maxpool|maxpool3]]] < weights-and-bias\n"
               "  PAD is one value or TOP,LEFT,BOTTOM,RIGHT\n"
-              "npucc compile conv-i8 W H IN OUT XS XZ YS YZ [K PAD STRIDE] < weights-bias-scales\n"
+              "npucc compile conv-i8 W H IN OUT XS XZ YS YZ [K PAD STRIDE [GROUPS]] < weights-bias-scales\n"
               "npucc compile dual-u8|subsample2 (W H IN OUT XS XZ WS WZ YS YZ) x2 < weights-bias-per-branch\n"
               "npucc compile dual-i8 (W H IN OUT XS XZ YS YZ) x2 < weights-bias-scales-per-branch\n"
               "npucc extract-conv published.nb > banks\n"

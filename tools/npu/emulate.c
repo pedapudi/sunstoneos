@@ -591,7 +591,7 @@ static int feedforward(const struct run *r, int entry)
                        r->output + 2*N*C);
 }
 
-static int add_u8(const struct run *r)
+static int add_image(const struct run *r)
 {
     struct npu_affine q[3];
     for (unsigned i = 0; i < 3; ++i) {
@@ -599,7 +599,7 @@ static int add_u8(const struct run *r)
         memcpy(&q[i].scale, &t->scale_bits, 4);
         q[i].zero = t->zero_point;
     }
-    if (!matches(r, npu_encode_add(r->canonical, r->x[0].sizes, q))) return 0;
+    if (!matches(r, npu_encode_add(r->canonical, r->x[0].sizes, q, r->x[0].format == 3))) return 0;
     unsigned count = r->x[0].logical_bytes;
     npu_add_image(words(r, NBG_NN), r->input, r->input + count, r->output, count);
     return 1;
@@ -771,6 +771,27 @@ static int convert(const struct run *r)
     return 1;
 }
 
+static int pad_channels(const struct run *r)
+{
+    const struct nbg_tensor *x = r->x, *y = r->y;
+    struct nbg_span row;
+    struct nbg_patch dst;
+    if (r->model.header.input_count != 1 || x->dimensions != 4 || y->dimensions != 4 ||
+        x->sizes[3] != 1 || !x->logical_bytes || y->sizes[2] < x->sizes[2] ||
+        !nbg_model_table(&r->model, NBG_DYNA_IO_TABLE, 0, &row) || !row.bytes ||
+        !nbg_model_patch(&r->model, 3, &dst)) return 0;
+    uint32_t plane = x->sizes[0] * x->sizes[1], extra = y->sizes[2] - x->sizes[2];
+    if (!plane || dst.source_offset / plane > extra) return 0;
+    uint32_t before = dst.source_offset / plane;
+    struct npu_affine q = {.zero = x->zero_point};
+    memcpy(&q.scale, &x->scale_bits, 4);
+    if (!matches(r, npu_pad_channels(r->canonical, x->sizes, before, extra-before, q,
+                                     x->format == 3, row.data[0]))) return 0;
+    memset(r->output, row.data[0], y->logical_bytes);
+    memcpy(r->output + dst.source_offset, r->input, x->logical_bytes);
+    return 1;
+}
+
 static int concat(const struct run *r)
 {
     const struct nbg_tensor *y = r->y;
@@ -819,8 +840,9 @@ static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, 
         !nbg_model_operation(&r.model, 1, &op)) return 0;
 
     if (h->version == NBG_MODEL_DIRECTORY_VERSION && op.kind == 8 &&
-        h->output_count == 1 && (r.x[0].format == 1 || r.x[0].format == 2)) {
+        h->output_count == 1 && (r.x[0].format == 1 || r.x[0].format == 2 || r.x[0].format == 3)) {
         r.canonical = standalone;
+        if (r.model.sections[NBG_DYNA_IO].bytes) return pad_channels(&r);
         return concat(&r);
     }
     if (h->input_count > 3 && (h->input_count != 8 || h->output_count != 3)) return 0;
@@ -843,8 +865,9 @@ static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, 
         if (r.x[0].format != r.y[0].format && r.x[0].format != 2) return convert(&r);
         return normalize(&r);
     }
-    if (r.x[0].format == 2 && h->input_count == 2 && h->output_count == 1 && h->layer_count == 1)
-        return add_u8(&r);
+    if ((r.x[0].format == 2 || r.x[0].format == 3) && h->input_count == 2 &&
+        h->output_count == 1 && h->layer_count == 1)
+        return add_image(&r);
     if (r.x[0].format == 2 || r.x[0].format == 3) return convolution(&r);
     if (h->input_count == 3 && h->operation_count == 3) return arithmetic_chain(&r, op.kind);
     if (h->layer_count == 1 && (op.kind == 7 ||
@@ -905,7 +928,7 @@ static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, 
             struct npu_pool2d p = {max ? NPU_MAX_POOL : NPU_AVERAGE_POOL,cols,rows,channels,
                                  max ? k : d[0] >> 2 & 15, max ? k : d[8] >> 12 & 15,
                                  1 + (max ? d[31] >> 2 & 1 : d[20] >> 30 & 1),
-                                 r.x[0].fixed_position, r.y[0].fixed_position};
+                                 r.x[0].fixed_position, r.y[0].fixed_position, {0}};
             return matches(&r, npu_pool2d(r.canonical, p)) && npu_pool_evaluate(p, input, output);
         }
         struct npu_border b = {

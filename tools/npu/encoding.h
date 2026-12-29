@@ -2,12 +2,11 @@
 #define SUNSTONE_NPU_ENCODING_H
 #include "npucc.h"
 
-enum { VISION_INPUT = 4, VISION_OUTPUT = 8, VISION_PROJECTION = 16 };
+enum { VISION_INPUT = 16, VISION_OUTPUT = 32, VISION_PROJECTION = 64 };
 struct npu_vision_step {
     uint32_t src, dst, bytes;
-    /* Zero pitches mean packed planes. A strip only overrides the
-     * vertical extent. Bits 0/1 retain top/bottom padding, bits 2/3
-     * select external ports. Bit 4 preserves the projection shape for Add. */
+    /* Zero pitches mean packed planes. The low four bits hold two
+     * row counts, top then bottom, for clipped kernels up to 7x7. */
     uint32_t src_pitch, dst_pitch, height, halo;
     uint32_t ring_bytes; /* Shared allocation for channel banks or the result of several strips. */
     int encoded; /* The decoder compares the entire placed graph at the end. */
@@ -23,8 +22,10 @@ struct npu_vision_layout {
 size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *, struct npu_vision_layout layout,
                   int (*next)(void *, struct npu_vision_step *), void *);
 
-struct npu_affine { float scale; unsigned zero; };
-size_t npu_encode_add(struct npu_buffer, const uint32_t size[3], const struct npu_affine q[3]);
+struct npu_affine { float scale; int zero; };
+size_t npu_pad_channels(struct npu_buffer, const uint32_t size[3], uint32_t before, uint32_t after,
+                        struct npu_affine q, int sign, unsigned fill);
+size_t npu_encode_add(struct npu_buffer, const uint32_t size[3], const struct npu_affine q[3], int sign);
 
 size_t npu_reencode_projection(struct npu_buffer, const struct npu_linear *, int fixed,
                                int (*decode)(const void *, unsigned, unsigned, struct npu_linear *),

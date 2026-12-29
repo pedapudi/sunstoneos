@@ -58,12 +58,12 @@ static inline void nbg_pointwise_offsets(const struct nbg_pointwise *p, uint32_t
     *right = b;
 }
 
-/* Rebuild a standalone UINT8 residual descriptor from its declared
+/* Rebuild a standalone byte residual descriptor from its declared
  * geometry and arithmetic fields. Return the required SRAM in bytes. */
 static inline uint32_t nbg_add_descriptor(uint32_t d[48], const uint32_t size[3],
                                           uint32_t input_zero, uint32_t output_zero,
                                           uint32_t a, uint32_t b, uint32_t offset,
-                                          uint32_t high, uint32_t low)
+                                          uint32_t high, uint32_t low, int sign, int right_zero)
 {
     const uint32_t base = 96*1024, w = size[0], h = size[1], c = size[2];
     if (!w || !h || !c || w >= 8192 || h >= 8192 || c >= 16384 || w*h > UINT32_MAX / c ||
@@ -82,7 +82,10 @@ static inline uint32_t nbg_add_descriptor(uint32_t d[48], const uint32_t size[3]
     uint32_t plane = w*h, aligned = plane % 64 == 0;
     memset(d, 0, 48 * sizeof *d);
     d[0] = 0x80100046;
-    d[1] = d[3] = h << 19 | w << 6;
+    /* Both input codes retain their signedness. Only the output
+     * zero is encoded in the biased [0,255] domain. */
+    d[3] = h << 19 | w << 6;
+    d[1] = d[3] | (sign ? 0x28 : 0);
     d[2] = (a >> 23) << 27 | (a & 1) << 26;
     d[4] = y << 25 | x << 18 | 1u << 14 | c;
     d[8] = plane << 16 | 0x1001;
@@ -104,9 +107,9 @@ static inline uint32_t nbg_add_descriptor(uint32_t d[48], const uint32_t size[3]
     d[30] = low;
     d[31] = 1u << 15;
     d[33] = aligned;
-    d[35] = 0x07ffffff;
+    d[35] = 0x07ffffff | (sign ? 2u << 28 : 0);
     d[36] = (plane & 0xffff0000) | offset;
-    d[40] = 1u << 31;
+    d[40] = right_zero < 0 ? 0 : 1u << 31; /* Sign of the added correction. */
     return sram;
 }
 
@@ -125,12 +128,14 @@ static inline uint32_t nbg_add_right(const uint32_t d[48])
 /* Recover arithmetic only. A private input occupies the complete preceding
  * image, even when a standalone Add would refill one tile at a time. */
 static inline uint32_t nbg_restore_add(uint32_t d[48], const uint32_t p[48],
-                                      const uint32_t size[3], uint32_t input_zero, uint32_t output_zero)
+                                      const uint32_t size[3], uint32_t input_zero, uint32_t output_zero,
+                                      int sign, int right_zero)
 {
     uint32_t zero = p[22] >> 8 & 255;
-    if (output_zero > 255 || zero > output_zero || ((output_zero - zero) & 1)) return 0;
+    if (output_zero > 255 || (right_zero < 0 ? zero < output_zero : zero > output_zero) ||
+        ((output_zero - zero) & 1)) return 0;
     return nbg_add_descriptor(d, size, input_zero, zero, nbg_add_left(p), nbg_add_right(p),
-                              p[36] & 65535, p[29], p[30]);
+                              p[36] & 65535, p[29], p[30], sign, right_zero);
 }
 
 /* Only the rounded projection is compact. The skip input and output

@@ -286,7 +286,8 @@ def softmax_width(shape, axis, version):
     return math.prod(shape[axis:])
 
 
-def quantized_add(graph, shapes):
+def quantized_add(graph, shapes, dtype):
+    from onnx import TensorProto
     from conv_onnx import scalar_affine
 
     a, b, add, out = graph.node
@@ -302,11 +303,11 @@ def quantized_add(graph, shapes):
             or set(add.input) != {a.output[0], b.output[0]}
             or out.input[0] != add.output[0] or out.output[0] != graph.output[0].name
             or {name for node in (a, b, out) for name in node.input[1:]} != params.keys()):
-        raise ValueError('expected two equal UINT8 images, private dequantizations, Add and quantization')
+        raise ValueError('expected two equal byte images, private dequantizations, Add and quantization')
     _, c, h, w = shapes[0]
-    args = ['compile', 'add-u8', str(w), str(h), str(c)]
+    args = ['compile', 'add-i8' if dtype == TensorProto.INT8 else 'add-u8', str(w), str(h), str(c)]
     for node in (a, b, out):
-        s, z = scalar_affine(*(params[name] for name in node.input[1:]))
+        s, z = scalar_affine(*(params[name] for name in node.input[1:]), dtype=dtype)
         args.extend((format(s, '.9g'), str(z)))
     return args, b''
 
@@ -347,7 +348,7 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
         raise ValueError('expected inline constants of the operator parameter type')
     if quantized:
         if any(v is not None for v in (formats, affine, calibration, weight_scales)):
-            raise ValueError('UINT8 graph uses the quantization parameters in the model')
+            raise ValueError('quantized graph uses the quantization parameters in the model')
     elif conv:
         if not affine and calibration is None:
             raise ValueError('Conv requires --affine or --calibrate FILE')
@@ -426,6 +427,8 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
             raise ValueError('expected a tensor with one to six NBG dimensions')
 
     element = onnx.TensorProto.UINT8 if quantized else onnx.TensorProto.FLOAT
+    if quantized and graph.input[0].type.tensor_type.elem_type == onnx.TensorProto.INT8:
+        element = onnx.TensorProto.INT8
 
     def shape(value):
         tensor = value.type.tensor_type
@@ -437,13 +440,13 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
             valid_rank = 1 <= len(dims) <= 6
         if tensor.elem_type != element or not valid_rank or min(dims) <= 0:
             expected = 'rank 2 to 6' if product else 'rank 1 to 6' if binary or ops == ('Gather',) else f'rank {rank}'
-            kind = 'uint8' if quantized else 'float32'
+            kind = onnx.TensorProto.DataType.Name(element).lower() if quantized else 'float32'
             raise ValueError(f'expected a static {expected} {kind} tensor for {value.name!r}')
         return dims
 
     shapes = [shape(v) for v in (*graph.input, *graph.output)]
     if qadd:
-        return quantized_add(graph, shapes)
+        return quantized_add(graph, shapes, element)
     if conv:
         from conv_onnx import convolution
         return convolution(graph, shapes, affine, shape, chain=chain, calibration=calibration)
@@ -573,7 +576,7 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('model', type=Path, nargs='?',
-                        help='static ONNX graph (UINT8 QLinearConv needs no quantization flags)')
+                        help='static ONNX graph (QLinearConv needs no quantization flags)')
     quant = parser.add_mutually_exclusive_group()
     quant.add_argument('--formats', metavar='IN[,...],[MID,]OUT',
                        help='Target formats in graph order. f16 is IEEE binary16. '

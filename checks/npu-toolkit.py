@@ -246,6 +246,18 @@ graph.write_bytes(run('compile', 'add-u8', 4, 1, 1, 2 + 2**-15, 1, 1.5 + 2**-16,
 assert run('emulate', graph, data=bytes([0, 1, 1, 2, 1, 3, 0, 1])) == bytes([10, 15, 10, 14])
 
 
+# A negative skip zero needs a positive fractional correction. Exercise
+# both signed limits and an output zero near the top of the code range.
+a = np.array([-30, -29, -128, 127, -127], 'i1')
+b = np.array([-33, -33, -128, 127, 35], 'i1')
+graph.write_bytes(run('compile', 'add-i8', 5, 1, 1, .5, -30, 1.5, -33, 1, 117))
+expect = np.rint((a.astype(int) + 30) * .5 + (b.astype(int) + 33) * 1.5) + 117
+assert run('emulate', graph, data=a.tobytes() + b.tobytes()) == expect.clip(-128, 127).astype('i1').tobytes()
+reject_shifted_output(1)
+graph.write_bytes(run('compile', 'add-i8', 3, 1, 1, 2**26, 0, 2**26, 0, 1, 0))
+assert run('emulate', graph, data=bytes([127, 127, 126, 130, 129, 129])) == bytes([127, 0, 128])
+
+
 # Subtract a matrix from a row. The stream processor loads V11 once
 # and negates the matrix in the second pass, even with two lane groups.
 a = np.arange(24, dtype='<f2')
@@ -780,12 +792,31 @@ assert run('emulate', graph, data=plane + plane[::-1]) == plane + plane[::-1]
 graph.write_bytes(nbg_fixture.rewrite(stored, lambda s: overlap(s, 1+5+2, 1+5+6+5+2)))
 run('emulate', graph, data=plane + plane[::-1], reject=True)
 
+# The second band still needs two rows of the 7x7 top padding. Only
+# the first and last maxima see a padded edge. Assemble both planes
+# with their full pitch before the pointwise consumer reads them.
+taps = np.zeros((2, 2, 7, 7), dtype='u1')
+taps[0, 0, 3, 3] = taps[1, 1, 3, 3] = 1
+wide = Layer(sections_of(run('compile', 'conv', 17, 17, 2, 2, 1, 0, 1, 0, 1, 0,
+                            7, 3, 1, data=taps.tobytes() + bytes(8))))
+maximum = Layer(sections_of(run('compile', 'maxpool-u8', 17, 17, 2, 3, 2, 1, 1, 0)))
+tail = Layer(sections_of(run('compile', 'conv', 9, 9, 2, 2, 1, 0, 1, 0, 1, 0,
+                            1, 0, 1, data=bytes([1, 0, 0, 1]) + bytes(8))))
+stack = Vision()
+stack._bands([wide, maximum], 4, 0, ring, True, False, ends=[1, 5, 9])
+stack._bands([tail], 0, ring, 0, False, True)
+graph.write_bytes(stack.compile(work / 'npucc', 0x3f800000, 0x3f800000, 4))
+image = np.random.default_rng(31).integers(0, 256, (2, 17, 17), 'u1')
+windows = np.lib.stride_tricks.sliding_window_view(np.pad(image, ((0, 0), (1, 1), (1, 1))),
+                                                  (3, 3), axis=(1, 2))
+assert run('emulate', graph, data=image.tobytes()) == windows[:, ::2, ::2].max(axis=(-2, -1)).tobytes()
+
 start = struct.pack('<3IffIIII', 3, 2, 0, 1, 1, 4, 0, 0, 0) + center(7, 3, 0, 0, 0)
 # The CLI must size its external pool independently of the embedded workspace.
 far = (1 << 22) + 32
 last = center(5, 5, 2, far, 0)
 for count, pitch in ((5, 5), (4, 5), (1, 1 << 28)):
-    copy = struct.pack('<7I', 0, far, 0, count, 5, 5, pitch)
+    copy = struct.pack('<7I', 0, far, 0xffffffff, count, 5, 5, pitch)
     result = run('compile', 'vision', data=start + copy + last, reject=count != 5)
     if result:
         graph.write_bytes(result)
@@ -999,6 +1030,27 @@ else:
         with np.testing.assert_raises(ValueError):
             compile_args(model, None, calibration={})
         model.graph.initializer[3].dims.append(1)
+        with np.testing.assert_raises(ValueError):
+            compile_args(model, None)
+
+        # The same two INT8 filters read one shared plane or one plane each.
+        result = helper.make_tensor_value_info('y', 3, [1, 2, 1, 4])
+        x = np.array([[-128, -4, 1, 127], [4, -3, 5, -10]], 'i1')
+        w = np.array([-4, 8], 'i1').reshape(2, 1, 1, 1)
+        b = np.array([6, -4], '<i4')
+        for group, ws in ((1, np.float32(.25)), (2, np.array([.5, .25], '<f4'))):
+            image = helper.make_tensor_value_info('x', 3, [1, group, 1, 4])
+            params = dict(xs=np.float32(.5), xz=np.int8(-3), w=w, ws=ws, wz=np.zeros_like(ws, 'i1'),
+                          ys=np.float32(.5), yz=np.int8(-7), b=b)
+            conv = helper.make_node('QLinearConv', ['x', *params], ['y'], group=group)
+            tensors = [numpy_helper.from_array(np.asarray(v), k) for k, v in params.items()]
+            model = helper.make_model(helper.make_graph([conv], 'signed', [image], [result], tensors))
+            cmd, data = compile_args(model, None)
+            graph.write_bytes(run(*cmd, data=data))
+            sums = (x[:group].T.astype(int) + 3) * w.ravel() + b
+            expected = (np.rint(sums * ws) - 7).clip(-128, 127).astype('i1')
+            assert run('emulate', graph, data=x[:group].tobytes()) == expected.T.tobytes()
+        model.graph.initializer[4].raw_data = bytes([0, 1])
         with np.testing.assert_raises(ValueError):
             compile_args(model, None)
 

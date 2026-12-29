@@ -38,33 +38,40 @@ uint32_t npu_conv_link(uint32_t descriptors[96], uint32_t bytes, int high,
      * The first producer instead caches its external input above the ring. */
     uint32_t *a = descriptors, *b = descriptors + 48;
     /* A refilled external cache can be much smaller than the live tensor. */
-    if (!bytes || b[13] > limit || bytes > limit - b[13]) return 0;
-    uint32_t ring = (bytes + 255) & ~255u, cache = a[12] - a[11];
-    if (cache < b[12] - b[11]) cache = b[12] - b[11];
-    uint32_t base = b[13], input = (a[20] & 0x03ffffff) * 64;
+    const uint32_t base = 96*1024;
+    if (!bytes || limit < base || bytes > limit - base) return 0;
+    uint32_t ring = (bytes + 255) & ~255u, producer = a[12] - a[11], consumer = b[12] - b[11];
+    uint32_t cache = producer > consumer ? producer : consumer;
+    uint32_t input = (a[20] & 0x03ffffff) * 64;
     uint32_t start = base + (high ? input : ring);
-    if (!input) {
+    if (!input && a[14]) {
         a[13] += ring;
         a[14] += ring;
         /* For ordinary vision filters, reserve two input tiles during
          * refill if the full external image would crowd out the ring.
          * Keep depthwise and the ReLU subsampler on their full caches. */
         if (a[14] + cache > limit && !(a[22] & (1u << 17)) && !(a[2] & (1u << 24))) {
-            uint32_t halo = ((a[0] >> 2) & 15) - 1;
+            uint32_t halo = ((a[0] >> 2) & 15) - 1 + (npu_conv_max_pool(a) == 3);
             uint32_t area = ((a[4] >> 18 & 127) + halo) * ((a[4] >> 25) + halo);
             uint32_t bytes = 2 * ((area + 15) & ~15u) * (a[0] >> 6 & 16383);
             a[14] = a[13] + ((bytes + 255) & ~255u);
         }
         start = a[14];
     }
-    a[11] = start;
-    a[12] = start + cache;
+    /* After the producer finishes, its high input ring is dead. The
+     * consumer's filter cache can extend into those addresses. */
+    if (start + cache + (high ? ring : input) <= limit) {
+        producer = consumer = cache;
+    } else if (high || start + producer + input > limit || start + consumer > limit) return 0;
+    if (a[12]) {
+        a[11] = start;
+        a[12] = start + producer;
+    }
     if (b[12]) { /* A coefficient-free consumer has no filter cache. */
         b[11] = start;
-        b[12] = start + cache;
+        b[12] = start + consumer;
     }
-    *sram = input ? limit : a[12];
-    if (a[12] + (high ? ring : input) > limit) return 0;
+    *sram = input ? limit : start + cache;
 
     a[18] |= ring / 64;
     a[19] &= 1u << 26;

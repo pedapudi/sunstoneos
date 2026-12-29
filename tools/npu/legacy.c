@@ -144,7 +144,7 @@ static int extent(unsigned input, unsigned output, unsigned kernel, unsigned ste
     unsigned end = (output - 1) * step + kernel;
     unsigned padded = input + pad + (legacy && kernel == 3);
     if (!legacy && end > padded) return end - padded <= kernel / 2;
-    return end <= padded && padded - end < step + pool; /* Drop an incomplete max-pool pair. */
+    return end <= padded && padded - end < step + (pool == 1); /* Drop an incomplete max-pool pair. */
 }
 
 #ifdef NBG_MODEL_OFFLINE
@@ -241,17 +241,20 @@ static int operation(struct npu_workspace *work, const struct nbg_model *model, 
     int max = op->kind == 2 && !coeff.data && npu_decode_maxpool_u8(d, &window);
     if ((d[1] & 63) || (d[3] & 63) != (max ? 0 : 8) || (d[19] & NO_RING) != (y.ring ? 0 : NO_RING) ||
         (d[21] & NO_RING) != (x.ring ? 0 : NO_RING)) return 0;
-    /* Max-pooling consumes all four pre-pool results. A stride of two
-     * instead selects only the upper left result of each 2x2 window. */
+    /* Keep the actual convolution span before converting to stored dimensions. */
+    unsigned width = y.width / step, height = y.height / step;
     int pool = npu_conv_max_pool(d);
     if (max) {
         /* The packed pitches describe the stored images. Word 3
          * excludes the unused trailing edge of a VALID input. */
-        if (mem->sdk || src.source != 3 || dst.source != 3 || x.ring || y.ring || !y.row) return 0;
+        if (mem->sdk || src.source != (x.ring ? 8u : 3u) ||
+            dst.source != (y.ring ? 8u : 3u) || !y.row) return 0;
         x.plane |= d[26] << 16;
         y.plane |= d[26] & 0xffff0000;
         y.width = y.row;
-        y.height = y.plane / y.row;
+        unsigned span = y.height + window.edges.top + window.edges.bottom;
+        if (span < window.kernel_height) return 0;
+        y.height = 1 + (span - window.kernel_height) / window.stride;
     } else if (transpose) {
         if (coeff.data || (d[31] & 3) != 2 || x.width != y.height || x.height != y.width ||
             (d[11] >> 28) || (d[12] >> 28) || d[27] != 0x15000) return 0;
@@ -266,9 +269,9 @@ static int operation(struct npu_workspace *work, const struct nbg_model *model, 
             y.width % step || y.height % step) return 0;
         x.plane |= d[26] << 16;
         y.plane |= d[26] & 0xffff0000;
-        if (pool && (step != 1 || (y.width | y.height) & 1)) return 0;
-        y.width /= pool ? 2 : step;
-        y.height /= pool ? 2 : step;
+        if ((pool && step != 1) || (pool == 1 && ((width | height) & 1))) return 0;
+        y.width = pool ? (width + (pool == 3)) / 2 : width;
+        y.height = pool ? (height + (pool == 3)) / 2 : height;
     }
     x.lanes = !transpose ? 1 + (d[24] & 63) : 1;
     y.lanes = !transpose ? 1 + (d[25] & 63) : 1;
@@ -312,10 +315,20 @@ static int operation(struct npu_workspace *work, const struct nbg_model *model, 
                   !bind_residual(&add, d, mem, &y, &skip, &skip_end) ||
                   (check && !ready(&add.skip, 1, 0)))) return 0;
 #endif
-    if (max && x.base < y.base + (uint64_t)y.plane*outputs &&
-        y.base < x.base + (uint64_t)x.plane*outputs) return 0;
+    if (max) {
+        /* A clipped band occupies a subrange of each plane, without wrapping. */
+        uint64_t xe = x.base + (uint64_t)x.plane*(outputs-1) + x.width*x.height;
+        uint64_t ye = y.base + (uint64_t)y.plane*(outputs-1) + y.width*y.height;
+        if (xe > x.end || ye > y.end || (x.data == y.data && x.base < ye && y.base < xe)) return 0;
+    }
     if (check) return ready(&x, cell, 0) && ready(&y, cell, 1);
-    if (max) return npu_pool_evaluate(window, x.data + x.base, y.data + y.base);
+    if (max) {
+        window.channels = 1;
+        for (unsigned c = 0; c < outputs; ++c)
+            if (!npu_pool_evaluate(window, x.data + x.base + (size_t)c*x.plane,
+                                  y.data + y.base + (size_t)c*y.plane)) return 0;
+        return 1;
+    }
     if (transpose) {
         for (unsigned c = 0; c < outputs; ++c)
             for (unsigned v = 0; v < x.height; ++v)
@@ -326,7 +339,6 @@ static int operation(struct npu_workspace *work, const struct nbg_model *model, 
         return 1;
     }
 
-    unsigned width = y.width << pool, height = y.height << pool;
     unsigned kw = d[0] >> 2 & 15, kh = d[8] >> 12 & 15;
     if (!kh && depthwise && kw == 3) kw = kh = 1; /* Scalar depthwise rescale. */
     unsigned taps = kw * kh * inputs;
@@ -392,9 +404,19 @@ static int operation(struct npu_workspace *work, const struct nbg_model *model, 
 #endif
                         value = npu_rescale(sum[i], scale) + oz;
                     if ((d[2] & (1u << 24)) && value < oz) value = oz;
-                    unsigned index = address(&y, channel(&y,o) + ((v >> pool)*y.row + ((u+i) >> pool))*y.lanes);
-                    if (!pool || !((v | (u+i)) & 1) || value > y.data[index])
-                        y.data[index] = value < 0 ? 0 : value > 255 ? 255 : value;
+                    uint8_t code = value < 0 ? 0 : value > 255 ? 255 : value;
+                    if (!pool) {
+                        y.data[address(&y, channel(&y,o) + (v*y.row + u+i)*y.lanes)] = code;
+                        continue;
+                    }
+                    struct npu_windows a = npu_windows(u+i, width, pool);
+                    struct npu_windows b = npu_windows(v, height, pool);
+                    for (unsigned row = b.first; row <= b.last; ++row)
+                        for (unsigned col = a.first; col <= a.last; ++col) {
+                            unsigned index = address(&y, channel(&y,o) + (row*y.row + col)*y.lanes);
+                            if ((row == b.start && col == a.start) || code > y.data[index])
+                                y.data[index] = code;
+                        }
                 }
             }
         }
@@ -534,6 +556,12 @@ static uint32_t retained(const struct vision_reader *r)
         if (!(d[18] & NO_RING) || (i >= r->step && !(d[20] & NO_RING))) break;
         uint32_t step = 1 + (d[20] >> 30 & 1);
         uint32_t plane = ((d[3] >> 6 & 8191) / step) * ((d[3] >> 19) / step);
+        struct npu_pool2d window;
+        if (npu_decode_maxpool_u8(d, &window)) {
+            uint32_t rows = (d[3] >> 19) + window.edges.top + window.edges.bottom;
+            if (rows < window.kernel_height) return 0;
+            plane = (d[17] & 65535) * (1 + (rows - window.kernel_height) / window.stride);
+        }
         uint32_t pitch = (d[8] >> 16) | (d[26] & 0xffff0000);
         if (pitch > plane && !npu_conv_max_pool(d)) return (d[18] & NO_RING) * 64;
     }
@@ -562,10 +590,9 @@ static int read_vision(void *context, struct npu_vision_step *s)
     }
     struct npu_pool2d p;
     if (op.kind == 2 && npu_decode_maxpool_u8(d, &p)) {
-        d[0] = 0;
-        d[1] = p.width | p.height << 16;
-        d[2] = p.channels;
-        d[3] = p.kernel_width | p.stride << 8 | (p.kind == NPU_MAX_POOL_U8_SAME) << 16;
+        if (x.source != 8) s->ring_bytes = retained(r);
+        s->src_pitch = (d[16] >> 16) | (d[26] << 16);
+        s->dst_pitch = (d[8] >> 16) | (d[26] & 0xffff0000);
         return 1;
     }
     struct nbg_span coeff;
