@@ -382,6 +382,14 @@ Mean device time fell from 1.395 to 1.372 ms. Mean wall time fell from
 The two schedules had distinct timeout limits for diagnosis. The first
 failure did not identify the stalled operation.
 
+The application reads only the final scores. After the [queue began
+deferring CPU cache maintenance](designs/npu-fast-path.md#the-application-kit-publishes-into-a-shared-ring)
+for private results, [run 1798546936326238405-744ce42a](evidence/npu.jsonl)
+repeated both packs and all 192 frames exactly. Acquisition and release
+fell from 16.73 to 0.64 µs on 17 graphs and from 22.14 to 0.70 µs on 26.
+Mean wall times fell to 1.432 and 1.456 ms. Device times changed by less
+than 0.5 µs.
+
 The host emulator decoded the SDK V2 graph directly. All 3,003 UINT8
 logits matched the SDK simulator. On the random image an independent
 reconstruction matched 659,904 intermediate bytes across 70 operations.
