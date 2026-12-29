@@ -524,14 +524,18 @@ for op, extra, digest in (
         assert run('emulate', graph, data=x.tobytes()) == np.maximum(x, 0).tobytes()
     else:
         assert run('emulate', graph, data=(x / 4096).astype('<f2').tobytes() + bytes(x.nbytes)) == x.tobytes()
-# An aligned total of 448 bytes hides the 56-byte channel stride.
+# An aligned total of 1792 bytes hides the 56-byte channel stride.
 # Silicon pads each plane if word 19 incorrectly advertises alignment.
-data = bytes((9+4)*4 + (36+4)*8)
-nb = run('compile', 'subsample2', 32, 28, 1, 4, 1, 0, .25, 0, 1, 0,
-         16, 14, 4, 8, 1, 0, .25, 0, 1, 0, data=data)
-nn = next(offset for section, offset in (struct.unpack_from('<II', nb, i)
-          for i in range(60, 60 + 44 * struct.unpack_from('<I', nb, 56)[0], 44)) if section == 7)
-assert not struct.unpack_from('<I', nb, nn + 192 + 19*4)[0] & (1 << 27)
+data = bytes((9+4)*16) + bytes([127])*(9*16*32) + bytes(4*32)
+nb = run('compile', 'subsample2', 32, 28, 1, 16, 1, 0, .25, 0, 1, 0,
+         16, 14, 16, 32, 1, 0, .25, 0, 1, 0, data=data)
+sections = dict(struct.unpack_from('<II', nb, i)
+                for i in range(60, 60 + 44 * struct.unpack_from('<I', nb, 56)[0], 44))
+first, second = (struct.unpack_from('<48I', nb, sections[7] + i*192) for i in range(2))
+assert not second[19] & (1 << 27)
+# Both stages need room for the larger second bank and three trailing cache lines.
+bank = struct.unpack_from('<I', nb, sections[23] + 12)[0]
+assert first[11:13] == second[11:13] and second[12] - second[11] >= bank + 3*64
 run('emulate', args.graphs / 'sm32/export_nbg_unify/network_binary.nb', data=bytes(5632), reject=True)
 print('Matched native NBG graphs, reference outputs and arithmetic boundaries. Invalid inputs refused.')
 

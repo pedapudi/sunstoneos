@@ -302,8 +302,8 @@ For the [two-stage fixture](../npu-two-stage-fixture.py) use `subsample2`
 with the same two argument sets as `dual-u8`. The padded stride-2 stages
 apply ReLU and feed the first output directly into the second convolution.
 Each stage halves width and height, rounding up. Each input needs at
-least three rows and columns. The intermediate has up to four channels.
-The first input and intermediate share SRAM with the kernel cache.
+least three rows and columns. The first input, intermediate and
+larger of the two kernel caches must fit together in 416 KiB.
 Both output zero points must be zero
 and the shared tensor must have the same scale on both sides.
 
