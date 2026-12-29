@@ -129,16 +129,20 @@ def reindex(graph, shapes, attrs):
 
     source, output = shapes
     if node.op_type == 'Gather':
-        rows, cols = source
-        count = output[0]
-        if attrs.get('axis', 0) not in (0, -2) or output[1] != cols:
-            raise ValueError('expected Gather of complete rows')
-        indices = constant(1, (count,), TensorProto.INT64, TensorProto.INT32)
+        axis = attrs.get('axis', 0)
+        if axis < 0:
+            axis += len(source)
+        dims = tuple(params[node.input[1]].dims)
+        if not 0 <= axis < len(source) or output != source[:axis] + dims + source[axis + 1:]:
+            raise ValueError('expected Gather to replace the selected axis with the index shape')
+        rows = source[axis]
+        indices = constant(1, dims, TensorProto.INT64, TensorProto.INT32)
         # Preserve negative ONNX indices. Check the range before narrowing to int32.
         limit = min(rows, 2**31)
         if (indices < -limit).any() or (indices >= limit).any():
             raise ValueError('Gather indices must fit signed int32 and select valid rows')
-        return ['compile', 'gather', str(rows), str(cols), str(count)], indices.astype('<i4').tobytes()
+        args = ['compile', 'gather-axis', str(axis), str(len(source)), *map(str, source + dims)]
+        return args, indices.astype('<i4').tobytes()
 
     batch, channels, height, width = source
     if batch != 1:
@@ -301,8 +305,10 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
         tensor = value.type.tensor_type
         dims = tuple(d.dim_value for d in tensor.shape.dim)
         valid_rank = 2 <= len(dims) <= 6 if product else len(dims) == rank
+        if ops == ('Gather',):
+            valid_rank = 1 <= len(dims) <= 6
         if tensor.elem_type != onnx.TensorProto.FLOAT or not valid_rank or min(dims) <= 0:
-            expected = 'rank 2 to 6' if product else f'rank {rank}'
+            expected = 'rank 2 to 6' if product else 'rank 1 to 6' if ops == ('Gather',) else f'rank {rank}'
             raise ValueError(f'expected a static {expected} float32 tensor for {value.name!r}')
         return dims
 

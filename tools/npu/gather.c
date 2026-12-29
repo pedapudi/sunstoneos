@@ -94,47 +94,49 @@ static u32 selected(const void *indices, u32 i, u32 rows)
     return (u32)index;
 }
 
-static int valid(u32 rows, u32 cols, u32 count, const void *indices)
+static int valid(u32 batch, u32 rows, u32 cols, u32 count, const void *indices)
 {
     /* Dimensions are 16-bit fields and plane strides count bytes in 32 bits. */
-    if (!indices || !rows || !cols || !count ||
-        rows > UINT16_MAX || cols > UINT16_MAX || count > UINT16_MAX ||
-        rows > UINT32_MAX / (2 * cols) || count > UINT32_MAX / (2 * cols)) return 0;
+    if (!indices || !batch || !rows || !cols || !count ||
+        cols > UINT16_MAX || rows > UINT16_MAX / batch || count > UINT16_MAX / batch ||
+        rows * batch > UINT32_MAX / (2 * cols) || count * batch > UINT32_MAX / (2 * cols)) return 0;
     for (u32 i = 0; i < count; ++i)
         if (selected(indices, i, rows) >= rows) return 0;
     return 1;
 }
 
-int shader_gather(u32 rows, u32 cols, u32 count, const void *indices,
+int shader_gather(u32 batch, u32 rows, u32 cols, u32 count, const void *indices,
                   u32 code[SHADER_GATHER_PROGRAM_WORDS], u32 state[SHADER_GATHER_STATE_BYTES / 4])
 {
-    if (!code || !state || !valid(rows, cols, count, indices)) return 0;
+    if (!code || !state || !valid(batch, rows, cols, count, indices)) return 0;
     memset(code, 0, SHADER_GATHER_PROGRAM_WORDS * sizeof *code);
     program(code);
     u32 *p = shader_prologue(state);
-    p = tensor(p, INPUT, cols, rows);
+    p = tensor(p, INPUT, cols, rows * batch);
     p = tensor(p, INDICES, count, 1);
-    p = tensor(p, OUTPUT, cols, count);
+    p = tensor(p, OUTPUT, cols, count * batch);
     *p++ = 0x0801d800 + 4 * HEIGHTS;
     *p++ = rows;
     *p++ = 0x0801d800 + 4 * HEIGHTS + 1;
     *p++ = count;
     /* The image width clips the last group of four eight-lane threads.
      * Each thread reads an index, so dispatch exactly count rows. */
-    u32 y = count % 4 == 0 ? 4 : count % 2 == 0 ? 2 : 1;
-    shader_dispatch_group(shader_setup(p), SHADER_GATHER_CODE_BYTES / 16, 4, 8, y, 1,
-                          (cols + 31) / 32, count / y, 1);
+    u32 y = shader_group(count), z = shader_group(batch);
+    shader_dispatch_group(shader_setup(p), SHADER_GATHER_CODE_BYTES / 16, 4, 8, y, z,
+                          (cols + 31) / 32, count / y, batch / z);
     return 1;
 }
 
-int shader_gather_run(u32 rows, u32 cols, u32 count, const void *indices,
+int shader_gather_run(u32 batch, u32 rows, u32 cols, u32 count, const void *indices,
                       const void *input, void *output)
 {
-    if (!input || !output || !valid(rows, cols, count, indices)) return 0;
+    if (!input || !output || !valid(batch, rows, cols, count, indices)) return 0;
     const unsigned char *src = input;
     unsigned char *dst = output;
     u32 stride = 2 * cols;
-    for (u32 i = 0; i < count; ++i)
-        memcpy(dst + i * stride, src + selected(indices, i, rows) * stride, stride);
+    for (u32 b = 0; b < batch; ++b)
+        for (u32 i = 0; i < count; ++i)
+            memcpy(dst + (b * count + i) * stride,
+                   src + (b * rows + selected(indices, i, rows)) * stride, stride);
     return 1;
 }

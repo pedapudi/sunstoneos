@@ -499,6 +499,33 @@ static int subsample(const struct run *r, const struct npu_cancel *cancel)
            npu_subsample_evaluate(stages, r->input, r->output, w->subsample.scratch, cancel);
 }
 
+static int gather(struct run *r)
+{
+    struct nbg_span table, state;
+    const struct nbg_tensor *x = r->x, *y = r->y;
+    if (!nbg_model_table(&r->model, NBG_COEFF_TABLE, 0, &table) || table.bytes % 4 ||
+        !nbg_model_table(&r->model, NBG_LOAD_STATES_TABLE, 1, &state) ||
+        state.bytes != SHADER_GATHER_STATE_BYTES || y->dimensions + 1 < x->dimensions) return 0;
+    /* The descriptor width and per-batch height distinguish the selected
+     * axis even when all port dimensions are unchanged. */
+    uint32_t image, rows;
+    memcpy(&image, state.data + 9 * 4, 4);
+    memcpy(&rows, state.data + 43 * 4, 4);
+    unsigned cols = image & UINT16_MAX, count = table.bytes / 4;
+    unsigned rank = y->dimensions + 1 - x->dimensions;
+    unsigned width = 1;
+    for (unsigned axis = 0; axis < x->dimensions; width *= x->sizes[axis++]) {
+        if (width != cols || x->sizes[axis] != rows ||
+            memcmp(x->sizes, y->sizes, axis * 4) ||
+            memcmp(x->sizes + axis + 1, y->sizes + axis + rank, (x->dimensions - axis - 1) * 4)) continue;
+        if (!matches(r, npu_gather_axis(r->canonical, x->dimensions, x->sizes, axis,
+                                        rank, y->sizes + axis, count, table.data))) return 0;
+        return shader_gather_run(x->logical_bytes / 2 / cols / rows, rows, cols, count,
+                                 table.data, r->input, r->output);
+    }
+    return 0;
+}
+
 static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, const void *input, size_t in_bytes,
                 void *output, size_t out_bytes, const struct npu_cancel *cancel)
 {
@@ -533,6 +560,8 @@ static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, 
         }
         return elementwise(&r, op.kind);
     }
+    if (op.kind == 1 && h->input_count == 1 && r.model.sections[NBG_COEFF_TABLE].bytes &&
+        !r.model.sections[NBG_DYNA_IO].bytes) return gather(&r);
     if (op.kind == 1 && h->input_count == 1 && in_bytes == out_bytes &&
         !r.model.sections[NBG_DYNA_IO].bytes && !r.model.sections[NBG_COEFF_TABLE].bytes) {
         struct nbg_span span;
@@ -585,19 +614,10 @@ static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, 
     if (op.kind == 2 && h->input_count == 3 && h->operation_count == 5)
         return matches(&r, npu_deep(r.canonical, rows, cols)) &&
                npu_deep_evaluate(rows, cols, words(&r, NBG_COEFF), input, output);
-    if (op.kind == 1) {
-        struct nbg_span span;
-        if (r.model.sections[NBG_DYNA_IO].bytes) {
-            unsigned x = r.x[0].fixed_position;
-            return matches(&r, npu_reciprocal(r.canonical, rows, cols, x)) &&
-                   shader_division_run(rows * cols, x, input, output);
-        }
-        if (r.model.sections[NBG_COEFF_TABLE].bytes) {
-            unsigned count = r.y[0].sizes[1];
-            return nbg_model_table(&r.model, NBG_COEFF_TABLE, 0, &span) && span.bytes == 4ULL * count &&
-                   matches(&r, npu_gather(r.canonical, rows, cols, count, span.data)) &&
-                   shader_gather_run(rows, cols, count, span.data, input, output);
-        }
+    if (op.kind == 1 && r.model.sections[NBG_DYNA_IO].bytes) {
+        unsigned x = r.x[0].fixed_position;
+        return matches(&r, npu_reciprocal(r.canonical, rows, cols, x)) &&
+               shader_division_run(rows * cols, x, input, output);
     }
     r.canonical = standalone;
     return elementwise(&r, op.kind);

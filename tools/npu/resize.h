@@ -11,7 +11,6 @@ enum {
 };
 
 /* Nearest-neighbor 2x enlargement of one packed binary16 NCHW image.
- * Width is a multiple of eight, height and channels multiples of four.
  * All counts are positive. Output width and height fit 16 bits each,
  * total output bytes fit 32 bits. State excludes graph initialization.
  * Both functions return zero for unsupported arguments. */

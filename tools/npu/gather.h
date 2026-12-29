@@ -10,15 +10,15 @@ enum {
     SHADER_GATHER_PATCH_PROGRAM = 236
 };
 
-/* Gather rows of a binary16 matrix. The constant table holds count signed
+/* Gather the same rows from each binary16 matrix. The constant table holds count signed
  * INT32 indices in [-rows, rows). State excludes the graph initialization commands. */
-int shader_gather(uint32_t rows, uint32_t cols, uint32_t count, const void *indices,
+int shader_gather(uint32_t batch, uint32_t rows, uint32_t cols, uint32_t count, const void *indices,
                   uint32_t program[SHADER_GATHER_PROGRAM_WORDS],
                   uint32_t state[SHADER_GATHER_STATE_BYTES / 4]);
 
 /* Supply disjoint packed buffers. The caller checks the graph encoding,
  * index table length and tensor byte counts. Both calls return 1 on success. */
-int shader_gather_run(uint32_t rows, uint32_t cols, uint32_t count, const void *indices,
+int shader_gather_run(uint32_t batch, uint32_t rows, uint32_t cols, uint32_t count, const void *indices,
                       const void *input, void *output);
 
 #endif

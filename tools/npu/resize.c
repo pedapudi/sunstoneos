@@ -14,9 +14,7 @@ enum { INPUT = 0, OUTPUT = 2, STEP = 4, LANES = 8 };
 
 static int supported(u32 w, u32 h, u32 c)
 {
-    /* Each thread handles eight columns. Dispatch complete groups
-     * along the row and channel axes to avoid excess plane accesses. */
-    return w && h && c && w % LANES == 0 && h % 4 == 0 && c % 4 == 0 &&
+    return w && h && c &&
            w <= UINT16_MAX / 2 && h <= UINT16_MAX / 2 && c <= UINT32_MAX / 8 / w / h;
 }
 
@@ -113,7 +111,10 @@ int shader_resize(u32 w, u32 h, u32 c, u32 code[SHADER_RESIZE_PROGRAM_WORDS],
         step[2 + lane / LANES] |= (lane / 2) << (4 * (lane % LANES));
     p = shader_uniform(shader_setup(p), 4 * STEP, step);
     p[-1] = 0xdeadbeef; /* Late uniform padding. The loader writes a NOP. */
-    shader_dispatch(p, SHADER_RESIZE_CODE_BYTES / 16, 3, 3, (w + 31) / 32, h / 4, c / 4);
+    /* The image width masks partial vectors in the last column group. */
+    u32 y = shader_group(h), z = shader_group(c);
+    shader_dispatch_group(p, SHADER_RESIZE_CODE_BYTES / 16, 3, LANES, y, z,
+                          (w + 31) / 32, h / y, c / z);
     return 1;
 }
 

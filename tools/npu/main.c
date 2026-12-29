@@ -100,6 +100,26 @@ static size_t compile(struct npu_buffer b, int n, char **a)
     }
     if ((n == 4 || n == 5) && !strcmp(a[0], "glu"))
         return npu_glu(b, number(a[1]), number(a[2]), n == 5 ? number(a[3]) : 13, number(a[n-1]));
+    int gather = n == 4 && !strcmp(a[0], "gather");
+    if (gather || (n >= 4 && n <= 10 && !strcmp(a[0], "gather-axis"))) {
+        unsigned axis = gather ? 0 : number(a[1]), rank = gather ? 2 : number(a[2]);
+        unsigned first = gather ? 1 : 3;
+        if (rank > 6 || axis >= rank || first + rank > (unsigned)n) return 0;
+        unsigned index_rank = n - first - rank;
+        uint32_t sizes[6], shape[6], count = 1;
+        for (unsigned i = 0; i < rank; ++i) sizes[i] = number(a[first+rank-1-i]);
+        for (unsigned i = 0; i < index_rank; ++i) {
+            shape[i] = number(a[n-1-i]);
+            if (!shape[i] || shape[i] > UINT16_MAX / count) return 0;
+            count *= shape[i];
+        }
+        size_t bytes = count * sizeof(int32_t);
+        int32_t *indices = malloc(bytes);
+        size_t len = indices && exact(stdin, indices, bytes) ?
+            npu_gather_axis(b, rank, sizes, rank-1-axis, index_rank, shape, count, indices) : 0;
+        free(indices);
+        return len;
+    }
     if (n == 5 && !strcmp(a[0], "concat"))
         return npu_concat(b, number(a[1]), number(a[2]), number(a[3]), number(a[4]));
     int matmul_relu = !strcmp(a[0], "matmul-relu");
@@ -180,15 +200,6 @@ static size_t compile(struct npu_buffer b, int n, char **a)
     unsigned rows = number(a[1]), cols = number(a[2]);
     if (n == 4) {
         if (!strcmp(a[0], "resize")) return npu_resize(b, rows, cols, number(a[3]));
-        if (!strcmp(a[0], "gather")) {
-            unsigned count = number(a[3]);
-            if (!count || count > UINT16_MAX) return 0;
-            size_t bytes = count * sizeof(int32_t);
-            int32_t *indices = malloc(bytes);
-            size_t nbytes = indices && exact(stdin, indices, bytes) ? npu_gather(b, rows, cols, count, indices) : 0;
-            free(indices);
-            return nbytes;
-        }
         if (!strcmp(a[0], "reciprocal")) return npu_reciprocal(b, rows, cols, number(a[3]));
         return 0;
     }
@@ -364,6 +375,7 @@ int main(int argc, char **argv)
               "npucc compile softmax|deep ROWS COLS\n"
               "npucc compile floor|exp|sin DIMS...\n"
               "npucc compile gather ROWS COLS COUNT < int32-indices\n"
+              "npucc compile gather-axis AXIS RANK DIMS... [INDEX_DIMS...] < int32-indices\n"
               "npucc compile relative-shift 4 128 (host only, FP32)\n"
               "npucc compile concat W H LEFT_CHANNELS RIGHT_CHANNELS\n"
               "npucc compile resize W H CHANNELS\n"

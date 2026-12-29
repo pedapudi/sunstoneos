@@ -32,6 +32,13 @@ uint32_t *shader_setup(uint32_t *p); /* 8 words, before any late uniforms */
 void shader_dispatch(uint32_t *p, uint32_t instructions, uint32_t temps, uint32_t dimensions,
                      uint32_t gx, uint32_t gy, uint32_t gz);
 
+/* Largest power-of-two group that covers a whole number of rows or
+ * planes. These axes have no lane mask for an incomplete final group. */
+static inline uint32_t shader_group(uint32_t extent)
+{
+    return extent % 4 == 0 ? 4 : extent % 2 == 0 ? 2 : 1;
+}
+
 /* Custom workgroups have four threads in x, with the given y and z
  * extents. Each thread advances by lanes elements along a row. */
 void shader_dispatch_group(uint32_t *p, uint32_t instructions, uint32_t temps,

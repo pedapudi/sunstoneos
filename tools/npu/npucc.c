@@ -803,13 +803,30 @@ size_t npu_unary(struct npu_buffer out, enum shader_op op, unsigned rank, const 
 
 size_t npu_gather(struct npu_buffer out, u32 rows, u32 cols, u32 count, const void *indices)
 {
-    if (!count || count > UINT16_MAX) return 0;
+    return npu_gather_axis(out, 2, (u32[]){cols, rows}, 1, 1, &count, count, indices);
+}
+
+size_t npu_gather_axis(struct npu_buffer out, unsigned rank, const u32 *sizes, unsigned axis,
+                       unsigned index_rank, const u32 *shape, u32 count, const void *indices)
+{
+    u32 total = elements(rank, sizes);
+    if (!total || axis >= rank || index_rank > 7 - rank || rank + index_rank < 2 ||
+        !count || count > UINT16_MAX || (index_rank ? elements(index_rank, shape) : 1) != count) return 0;
+    u32 cols = axis ? elements(axis, sizes) : 1;
+    u32 rows = sizes[axis], batch = total / cols / rows;
     struct graph g = {0};
     u32 *state = shader_graph(&g, out, "TensorGather", 1, SHADER_GATHER_STATE_BYTES,
                               SHADER_GATHER_CODE_BYTES, SHADER_GATHER_PATCH_PROGRAM, indices, count * 4, 0);
-    if (!state || !shader_gather(rows, cols, count, indices, g.coeff, state)) return 0;
-    matrix(g.input, cols, rows, -1, "input/output[0]");
-    matrix(g.output, cols, count, -1, "uid_1_out_0");
+    if (!state || !shader_gather(batch, rows, cols, count, indices, g.coeff, state)) return 0;
+    matrix(g.input, 1, 1, -1, "input/output[0]");
+    matrix(g.output, 1, 1, -1, "uid_1_out_0");
+    extents(g.input, rank, sizes);
+    /* Replace the selected axis with the entire index shape. */
+    u32 output[6];
+    memcpy(output, sizes, axis * sizeof(u32));
+    if (index_rank) memcpy(output + axis, shape, index_rank * sizeof(u32));
+    memcpy(output + axis + index_rank, sizes + axis + 1, (rank - axis - 1) * sizeof(u32));
+    extents(g.output, rank + index_rank - 1, output);
     return seal(&g);
 }
 

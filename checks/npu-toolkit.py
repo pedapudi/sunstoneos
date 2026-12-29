@@ -93,13 +93,14 @@ for op, digest in (
     graph.write_bytes(run('compile', op, 62, 1024))
     assert hashlib.sha256(run('emulate', graph, data=finite)).hexdigest() == digest, op
 
-# Gather with a partial final vector and repeated, signed row indices.
-indices = np.array([-7, -1, 1, 1, 3], dtype='<i4')
-nb = run('compile', 'gather', 7, 13, len(indices), data=indices.tobytes())
-assert hashlib.sha256(nb).hexdigest() == '0919596e94d1f8209f03796793d13add66ed63b97306c13017dcfdf977b49ab0'
+# Gather a matrix of signed indices from each batch. The final vector is partial.
+indices = np.array([[-7, -1], [1, 1], [3, -7]], dtype='<i4')
+nb = run('compile', 'gather-axis', 1, 3, 2, 7, 13, 3, 2, data=indices.tobytes())
+assert hashlib.sha256(nb).hexdigest() == 'ec7c34b524bbab31466c3d13f794f610c5d224d61824863de75d55e4cc4d7174'
 graph.write_bytes(nb)
-rows = np.arange(7 * 13, dtype='<u2').reshape(7, 13)
-assert run('emulate', graph, data=rows.tobytes()) == rows[indices].tobytes()
+rows = np.arange(2 * 7 * 13, dtype='<u2').reshape(2, 7, 13)
+assert run('emulate', graph, data=rows.tobytes()) == rows[:, indices].tobytes()
+run('compile', 'gather-axis', 1, 3, 2, 32768, 13, 3, 2, data=indices.tobytes(), reject=True)
 
 # Unequal, unaligned batch slices require independent input and output offsets.
 nb = run('compile', 'matmul', 2, 5, 7, 11, 13, 13, 12)
