@@ -287,6 +287,83 @@ and the OS reported no throttling. This run lacks energy and NPU frequency
 traces and is too short to establish thermal equilibrium. Accuracy beyond
 these vectors remains open. Original weights and calibration are unavailable.
 
+The later band planner keeps a complete downsampling result in SRAM when
+the next filter can use it. In [run 1798529593961567333-4f5be755](evidence/npu.jsonl),
+all 120 timed images passed. Overlapped time rose 0.36% from 2.647 to
+2.657 ms against the previous native graph. Fewer transferred bytes alone
+do not guarantee a faster schedule.
+
+## MobileNet
+
+Use the [two UINT8 models](sources.md#image-classifier-references) with the
+[translator and sequence compiler](../tools/npu/README.md#connected-graphs).
+Both take 224×224 RGB. Three synthetic images exercise rounding and layout.
+Use constant 128, NumPy `default_rng(29).integers(0, 256, (1,224,224,3), dtype='u1')`
+and `(row + 2*column + 32*channel) % 256`. Transpose NHWC to NCHW for
+the native graphs. The measured packs at `f79650a06` have SHA-256
+`26d4556375e51535123d11d5287fa94d30d4012f24d4ae511ad3492bf1f04f17`
+(V1) and `f965310708c179e3a11fec92b70e68bb9ca443c0451e84a6116457a9f8d683a0`
+(V2). These images do not measure classifier accuracy.
+
+### Traffic and time
+
+On 3-1 the V1 [baseline](evidence/npu.jsonl) `1798525099833768070-df12d841`
+and [planned run](evidence/npu.jsonl) `1798528555035832574-6f8c17f0`
+each paired the native compiler with the same SDK graph
+(`3f41aa0e9179b428d93396d91724169a03bf63acb9e67705318b04f25bf47340`).
+Both used the eight blocks above with 24 frames per block. All 1,001
+scores matched for every frame. The SDK serial means were 1.419 and
+1.420 ms. The highest sampled temperature was 33.67 °C.
+
+| Native V1 | Whole images | Planned bands |
+| --- | ---: | ---: |
+| Convolution descriptors | 41 | 57 |
+| Multiply-accumulates | 569,250,304 | 588,915,712 |
+| External image bytes | 6,135,785 | 501,641 |
+| Graph bytes before alignment | 3,142,416 | 3,298,072 |
+| Largest tensor allocation | 1,011,712 | 155,648 |
+| Device busy | 2.661 ms | 1.417 ms |
+| Serial per frame | 2.734 ms | 1.490 ms |
+| Overlapped per frame | 2.706 ms | 1.460 ms |
+
+Count the logical inputs and outputs of convolution descriptors that
+address external storage, including repeated rows. This excludes filter
+reads, Softmax, cache refills and bus alignment. The compiler trades extra
+work at band boundaries for fewer intermediate transfers. The
+[hardware cost model](vendor-firmware/data/npu-image-schedule.json) ranks
+cuts. It cannot predict elapsed time. Serial latency remains 4.9% above
+the SDK.
+
+### Rounding and residuals
+
+V1 and the SDK agree with one another but differ from TensorFlow Lite 2.7.3
+`BUILTIN_REF` on 36, 10 and 7 probability codes. The A733 uses one rounding
+step where the reference can use two. For example, in V2 the first filter
+has a centered product of 103.497873 for accumulator 9,176. It becomes 103
+directly, or 104 through the reference fixed-point intermediate.
+
+In [run 1798529170749470670-901bf138](evidence/npu.jsonl) V2 ran as a
+single sequence of 26 graphs with 35 links. All 1,719,963 bytes checked
+across the 78 graph outputs matched the source emulator. The three
+submissions took 1.474, 1.451 and 1.451 ms including input publication
+and output acquisition. The SDK model stays on the host. Its
+[packed residual](vendor-firmware/data/npu-image-schedule.json) addresses
+84,672 bytes for 75,264 logical bytes. Prefetch bounds remain unverified.
+
+The host emulator decoded the SDK V2 graph directly. All 3,003 UINT8
+logits matched the SDK simulator. On the random image an independent
+reconstruction matched 659,904 intermediate bytes across 70 operations.
+V2 returns logits, V1 returns probabilities.
+
+The first native/SDK difference occurs at a residual. The native path
+preserves the projection's quantization boundary. Adding before rounding
+as the SDK does changed 143,457 of 649,152 residual codes when holding
+the branch inputs and offset fixed. Separately, the A733 Add differed from ideal
+dequantize/add/requantize by one code at 403 of 649,152 positions.
+The native, SDK and TensorFlow Lite classifiers shared at least one
+highest scoring class on each input. Native and SDK final scores still
+differed by up to six codes. No device comparison with SDK V2 is claimed.
+
 ## Channel concatenation
 
 For [run 1798501770396677518-63ed5f57](evidence/npu.jsonl), the pinned

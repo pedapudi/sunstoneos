@@ -55,14 +55,28 @@ To calibrate a network from float32 samples, run
 python3 tools/npu/import_onnx.py classifier.onnx --sequence classifier --calibrate train.npy
 ```
 
-Add `--fuse` for a linear chain of UINT8 convolutions ending in an image
-or classifier output. Each convolution can include a private ReLU and
-2×2 MaxPool. AveragePool and GlobalAveragePool can also appear as
-individual UINT8 stages. The compiler keeps quantization boundaries, reuses SRAM and
-emits one image graph. An optional terminal Softmax uses a second graph
-linked to the exact logits buffer. A private Flatten or constant Reshape
-to one row can precede it. Use one input and one final result. Omit
-`--fuse` for branches or visible intermediate outputs.
+Add `--fuse` to keep private UINT8 convolution chains in one device graph.
+A visible result or a second reader ends the chain. Branches, residual
+adds and Softmax use linked graph ports that preserve the quantized codes.
+Calibrated convolution can absorb private ReLU and 2×2 MaxPool. AveragePool
+and GlobalAveragePool can lower to depthwise filters.
+
+For a static per-tensor UINT8 classifier, keep the model's scales. The
+[optional TFLite translator](import_tflite.py) uses the Python packages
+`tflite` and `flatbuffers` in addition to NumPy and ONNX. Supply the original
+pixel codes transposed from NHWC to NCHW.
+
+```sh
+python3 tools/npu/import_tflite.py model.tflite model.onnx
+python3 tools/npu/import_onnx.py model.onnx --sequence classifier --fuse
+```
+
+The translator accepts ordinary or depthwise convolution, global average
+pooling, equal-shaped Add, reshaping 1×1 logits to a row and final Softmax.
+The ONNX path consumes QLinearConv, plus DequantizeLinear → Add or Softmax
+→ QuantizeLinear. For probabilities use zero point 0 and scale 1/256.
+The A733 rounds at different points from TFLite. See the
+[MobileNet comparison](../../docs/npu-conformance.md#mobilenet).
 
 Use rows or NCHW images for one input. For several inputs, supply an
 `.npz` archive keyed by ONNX input name. Stack complete input tensors
@@ -312,12 +326,17 @@ resolves `VALID`, `SAME_UPPER` and `SAME_LOWER` independently on each axis.
 Each output extent is ⌊(input + before + after − K) / STRIDE⌋ + 1.
 The input and the output before stride reduction each use 13-bit axes.
 The compiler accepts up to 16,383 input and output channels, subject to
-the weight scratch limit in [conv.h](conv.h). The full input and the
-compressed kernel cache must fit together in 416 KiB. In a fused chain,
-an interior pointwise expansion feeding a padded 3×3 stride-two depthwise
-filter can exceed this limit. The compiler processes overlapping strips
-when each strip and its filters fit. It recomputes boundary rows from
-real pixels and pads only at image edges.
+per-bank storage in [conv.h](conv.h). Ordinary per-tensor UINT8 filters
+can split across output channels. A pointwise filter used on one spatial
+tile can stream coefficients through a small staging area.
+
+The A733 has 416 KiB for live images and filter caches after reserving
+96 KiB for commands. [The planner](vision.py) chooses where a chain writes
+out an intermediate. It compares the read and write cost with reloading
+filters and recomputing the rows shared by neighboring bands. It keeps
+the cheapest plan up to each cut. For 1×1 and 3×3 filters, each band
+works backwards from the final rows through the stride and receptive field.
+Only image edges receive padding. The C encoder checks the physical layout.
 
 For UINT8 convolution followed by 2×2 max pooling, append `K PAD 1 1 maxpool`.
 The NN computes every convolution result, then keeps the largest code
@@ -422,7 +441,9 @@ the buffer API. Supply word-aligned storage. `NPU_GRAPH_BYTES` (2,389,084)
 covers the subsampler, `NPU_PROJECTION_BYTES` (431,624) covers a dense
 projection and `NPU_SMALL_BYTES` (11,744) covers the small board examples.
 A zero return means there is no usable graph. The emulator reuses one
-`npu_workspace` (4,247,292 bytes on the tested host). Keep these buffers disjoint and off small task stacks. Keep the compiled
+`npu_workspace` (4,247,292 bytes on the tested host). For fused image graphs the CLI grows host scratch to fit the larger of
+the encoded graph and its live tensor storage. This does not enlarge
+the embedded workspace. Keep these buffers disjoint and off small task stacks. Keep the compiled
 graph and index alive across pending `ss_npu_register_graph` calls until
 the OS accepts or rejects it. A local timeout does not release either one.
 See [the registration contract](../../include/sunstone_app.h).
@@ -531,7 +552,10 @@ actual coefficients and descriptors, checks the order of reads and writes
 in the memory pool and circular SRAM, then evaluates the graph using the
 same workspace. It polls for cancellation between operations and output
 channels. The host build also emulates the pinned [LeNet classifier](../../docs/npu-conformance.md#lenet).
-Other legacy binaries are rejected. For the container-free
+The host also emulates the [two current SDK classifiers](../../docs/npu-conformance.md#mobilenet).
+A packed residual can pass numerical replay while failing device admission.
+Use `inspect` to check admission separately. Other legacy binaries are
+rejected. For the container-free
 [84-job comparison](../../docs/npu-conformance.md), run
 `python3 tools/npu-conformance.py replay` from the repository root.
 

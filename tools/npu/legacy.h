@@ -4,9 +4,13 @@
 #include "nbg_model.h"
 #include "npucc.h"
 
+enum { NPU_SDK_SOFTMAX = 1, NPU_SDK_LOGITS };
+
 /* Only the host emulator can read the extended fixed format. */
 #ifdef NBG_MODEL_OFFLINE
-/* Host only, after nbg_assembly_layout and exact port length checks. */
+/* After host inspection and exact port length checks. Reuse the graph
+ * reconstruction space for live tensors. NULL work checks only the
+ * initialized addresses of a freshly compiled native graph. */
 int npu_host_vision(struct npu_workspace *, const struct nbg_model *, const uint8_t *, uint8_t *,
                     struct npu_buffer graph, int sdk);
 #define npu_emulator_open nbg_model_inspect
@@ -18,8 +22,6 @@ int npu_host_vision(struct npu_workspace *, const struct nbg_model *, const uint
 
 int npu_published_model(const struct nbg_model *);
 
-/* Check the compiler's own output with NPU_GRAPH_BYTES of disjoint scratch. */
-int npu_vision_ready(const struct nbg_model *, uint8_t *memory);
 /* CPU evaluation of native and pinned legacy UINT8 image graphs. The caller checks
  * exact external tensor sizes and disjoint buffers before entry. */
 int npu_legacy(struct npu_workspace *work, const struct nbg_model *model,

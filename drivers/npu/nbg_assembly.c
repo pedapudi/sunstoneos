@@ -681,8 +681,12 @@ static int matrix_product(const struct nbg_model *m, const unsigned char *descri
 static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
                      const struct nbg_assembly_buffer *buffers,
                      const struct nbg_assembly_layout *plan, struct operation_image *image,
-                     uint32_t *count, unsigned char *command_out, size_t command_room, uint32_t nn_slot)
+                     uint32_t *count, unsigned char *command_out, size_t command_room, uint32_t nn_slot,
+                     int *offline_packed)
 {
+#ifndef NBG_MODEL_OFFLINE
+    (void)offline_packed;
+#endif
     struct nbg_operation op;
     struct nbg_span span;
     int directory = m->header.version == NBG_MODEL_DIRECTORY_VERSION;
@@ -873,6 +877,16 @@ static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
     if (second != (slot[INPUT2] != UINT32_MAX)) return 0;
     if (!second) {
         if (word(image->nn + 132)) return 0;
+#ifdef NBG_MODEL_OFFLINE
+    } else if (offline_packed && !buffers && !command_out && op.kind == 2 &&
+               source[slot[INPUT2]] == 3 && slot[INPUT2_END] == UINT32_MAX &&
+               slot[OUTPUT] != UINT32_MAX && source[slot[OUTPUT]] == 8 &&
+               word(image->nn + 132) > 1 && (word(image->nn + 132) & ~0x78000000u) == 1 &&
+               word(image->nn + 140) == 0x07ffffff) {
+        /* Numerical inspection only. The image evaluator checks each
+         * packed view in scratch before reading any logical channel. */
+        *offline_packed = 1;
+#endif
     } else if (source[slot[INPUT2]] != 8) {
         if (slot[INPUT2_END] != UINT32_MAX || word(image->nn + 132) > 1 ||
             (word(image->nn + 140) & 0x03ffffff) != 0x03ffffff) return 0;
@@ -979,13 +993,13 @@ static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
 }
 
 static int inspect(const struct nbg_model *m, const struct nbg_assembly_buffer *b,
-                   struct nbg_assembly_layout *p)
+                   struct nbg_assembly_layout *p, int *offline_packed)
 {
     uint32_t first = 1, slot = 0;
     for (uint32_t i = 1; i <= p->nn_operations; ++i) {
         struct operation_image scratch;
         uint32_t count;
-        if (!operation(m, i, first, b, p, &scratch, &count, NULL, 0, slot)) return 0;
+        if (!operation(m, i, first, b, p, &scratch, &count, NULL, 0, slot, offline_packed)) return 0;
         first += count;
         if (scratch.nn_slot != UINT32_MAX) ++slot;
     }
@@ -995,6 +1009,18 @@ static int inspect(const struct nbg_model *m, const struct nbg_assembly_buffer *
     p->descriptor_patches = first - 1 - p->state_patches;
     return 1;
 }
+
+#ifdef NBG_MODEL_OFFLINE
+int nbg_inspect_packed(const struct nbg_model *m)
+{
+    struct nbg_allocation_requirement buffers[NBG_LAYOUT_ENTRIES(1, 1)];
+    struct nbg_assembly_layout plan = {.buffers=buffers, .capacity=NBG_LAYOUT_ENTRIES(1, 1)};
+    int packed = 0;
+    return m->header.version == NBG_MODEL_DIRECTORY_VERSION &&
+           m->header.input_count == 1 && m->header.output_count == 1 &&
+           profile(m, &plan, 1) && inspect(m, NULL, &plan, &packed) && packed;
+}
+#endif
 
 size_t nbg_assembly_layout_entries(const struct nbg_model *m)
 {
@@ -1017,7 +1043,7 @@ int nbg_assembly_layout(const struct nbg_model *m, struct nbg_assembly_layout *o
     refusal_reason = NBG_REFUSED_NONE; refusal_operation = 0;
     if (!result_space(m, out, sizeof(*out)) || !table_space(m, out)) return 0;
     p.buffers = out->buffers; p.capacity = out->capacity;
-    if (!profile(m, &p, 1) || !inspect(m, NULL, &p)) return 0;
+    if (!profile(m, &p, 1) || !inspect(m, NULL, &p, NULL)) return 0;
     *out = p;
     return 1;
 }
@@ -1058,7 +1084,7 @@ int nbg_assemble_layout(const struct nbg_model *m, const struct nbg_assembly_buf
         !a733_span_excl_nonempty(b, metadata_bytes) || !separate(out, sizeof(*out), b, metadata_bytes) ||
         (p.buffers = out->buffers, p.capacity = out->capacity, 0) ||
         !profile(m, &p, 1) || count != buffer_count(&p) || !placed(m, b, count, &p, out, sizeof(*out)) ||
-        !inspect(m, b, &p)) return 0;
+        !inspect(m, b, &p, NULL)) return 0;
 
     /* All caller-visible failure paths precede mutation. Immutable input and
      * metadata make the repeated operation construction infallible here. */
@@ -1088,7 +1114,7 @@ int nbg_assemble_layout(const struct nbg_model *m, const struct nbg_assembly_buf
         const uint32_t at = (uint32_t)segment_place(offset, &segment, state_span.bytes);
         if (at != offset) write_link(commands, b[NBG_ALLOC_COMMAND].bytes, b[NBG_ALLOC_COMMAND].device, offset, at);
         offset = at;
-        (void)operation(m, i, first, b, &p, &scratch, &used, commands + offset, p.command_body_bytes - offset, slot);
+        (void)operation(m, i, first, b, &p, &scratch, &used, commands + offset, p.command_body_bytes - offset, slot, NULL);
         if (scratch.nn_slot != UINT32_MAX) { memcpy((unsigned char *)b[NBG_ALLOC_NN].cpu + scratch.nn_slot * 192, scratch.nn, 192); ++slot; }
         first += used;
         offset += scratch.command_bytes;
@@ -1140,7 +1166,7 @@ int nbg_assembly_next(const struct nbg_model *m, const struct nbg_assembly_buffe
         if (at != cursor->offset)
             write_link(commands, b[NBG_ALLOC_COMMAND].bytes, b[NBG_ALLOC_COMMAND].device, cursor->offset, (uint32_t)at);
         if (!operation(m, cursor->operation, cursor->patch, b, p, &scratch, &used, commands + at,
-                       p->command_body_bytes - at, cursor->slot)) return -1;
+                       p->command_body_bytes - at, cursor->slot, NULL)) return -1;
         if (scratch.nn_slot != UINT32_MAX) { memcpy((unsigned char *)b[NBG_ALLOC_NN].cpu + scratch.nn_slot * 192, scratch.nn, 192); ++cursor->slot; }
         cursor->patch += used; cursor->offset = (uint32_t)at + scratch.command_bytes; cursor->segment = (uint32_t)segment;
         ++cursor->operation;

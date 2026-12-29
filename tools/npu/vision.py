@@ -58,8 +58,11 @@ class Vision:
 
     def _bands(self, layers, height, src, dst, external_input, external_output):
         tail = layers[-1]
-        for begin in range(0, tail.rows, height):
-            lo, hi = begin, min(begin + height, tail.rows)
+        # Zero keeps the original descriptors. A single clipped band
+        # can produce every row when the last stride skips an input row.
+        step = height or tail.rows
+        for begin in range(0, tail.rows, step):
+            lo, hi = begin, min(begin + step, tail.rows)
             steps = []
             for layer in reversed(layers):
                 # Immediately preceding pixels that contribute to [lo, hi).
@@ -67,7 +70,7 @@ class Vision:
                 right = (hi - 1) * layer.stride - layer.pad + layer.kernel
                 lo, hi = max(0, left), min(layer.height, right)
                 steps.append((hi - lo, (lo - left) | ((right - hi) << 1)))
-            tiled = height < tail.rows
+            tiled = bool(height)
             for j, (layer, (span, halo)) in enumerate(zip(layers, reversed(steps))):
                 first, last = j == 0, j + 1 == len(layers)
                 self._emit(src + lo * layer.width if first else RING,
@@ -87,7 +90,7 @@ class Vision:
         plan = partition([a, b])
         # A whole pair can also feed its successor in SRAM. Leave it
         # on conv()'s normal path, which keeps that edge available.
-        if len(plan) != 1 or plan[0][2] == b.rows:
+        if len(plan) != 1 or not plan[0][2]:
             return False
         self.previous = None
         self._bands([a, b], plan[0][2], src, dst, False, False)
@@ -191,7 +194,8 @@ def partition(layers):
         if best[i] is None:
             continue
         limit = layer.height
-        tiled = True
+        bandable = True
+        clipped = False
         seam = 0
         marginal = layer.input_row * MAC_PER_BYTE
         for j in range(i, len(layers)):
@@ -199,11 +203,14 @@ def partition(layers):
             multiple = len(a.fields[7]) != 192
             if multiple and i != j:
                 break
-            tiled &= a.band
+            bandable &= a.band
+            clipped |= a.short or limit < a.height
+            if clipped and not bandable:
+                break
             # Only a complete image receives both its top and bottom pad.
             rows = a.rows
             if limit < a.height:
-                if not tiled or limit < a.kernel:
+                if limit < a.kernel:
                     break
                 rows = 1 + (limit - a.kernel) // a.stride
             # One extra output row needs stride more input rows. The
@@ -212,13 +219,13 @@ def partition(layers):
             seam += MAC_PER_BYTE * a.cost + overlap * marginal
             marginal = a.stride * marginal + a.work
             n = (a.rows + rows - 1) // rows
-            if not a.short or (j > i and n > 1):
+            if not a.short or j > i:
                 spill = 0 if j+1 == len(layers) else 2 * a.size
                 cost = (best[i][0] + MAC_PER_BYTE * spill + (n - 1) * seam,
                         best[i][1] + n * (j + 1 - i))
                 if best[j+1] is None or cost < best[j+1]:
                     best[j+1] = cost
-                    previous[j+1] = i, j+1, (a.rows + n - 1) // n
+                    previous[j+1] = i, j+1, (a.rows + n - 1) // n if clipped else 0
             if multiple or j+1 == len(layers):
                 break
             b = layers[j+1]
@@ -226,9 +233,9 @@ def partition(layers):
                 raise ValueError('mismatched convolution edge')
             # A refill window can suffice for a whole external input.
             # A band always budgets its entire clipped source and result.
-            if rows == a.rows and fits(a.refill if j == i else a.image, a, b):
+            if not clipped and fits(a.refill if j == i else a.image, a, b):
                 limit = a.rows
-            elif tiled:
+            elif bandable:
                 free = SPACE - max(a.cache, b.cache) - 2*255  # two rounded rings
                 limit = min(rows, (free - overlap * a.input_row) //
                             (a.stride * a.input_row + a.output_row))

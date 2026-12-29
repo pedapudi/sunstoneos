@@ -289,6 +289,10 @@ def quantized_add(graph, shapes):
     from conv_onnx import scalar_affine
 
     a, b, add, out = graph.node
+    # Add commutes, but the descriptor centers its two ports differently.
+    # Keep each affine with its declared input even if the DQs are reversed.
+    if len(graph.input) == 2 and a.input and a.input[0] != graph.input[0].name:
+        a, b = b, a
     params = {t.name: t for t in graph.initializer}
     if (len(graph.input) != 2 or len(graph.output) != 1 or len(set(shapes)) != 1 or shapes[0][0] != 1
             or any(n.attribute for n in graph.node)

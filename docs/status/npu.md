@@ -87,6 +87,13 @@ took 2.65 ms per image versus 2.95 ms for the published model.
 The advantage held over 1,000 timed frames with and without concurrent
 CPU preparation. Energy use and thermal equilibrium remain unmeasured.
 
+**Image classifiers.** [MobileNetV1](../npu-conformance.md#mobilenet)
+matched all 1,001 SDK scores per frame in 1.490 ms versus 1.420 ms.
+All 26 linked MobileNetV2 outputs matched the source emulator on three
+images. The host also reproduced the SDK's 3,003 logits. The SDK adds
+before rounding the projection, changing the result. Its packed-input
+graph remains outside device admission.
+
 **Emulation on the board.** In [run 1798499744478386434-87b820b4](../evidence/npu.jsonl)
 a separate application on CPU6 called `npu_emulate` for 97 SDK input/output
 pairs, including 16 aliases. All 7,303,168 output bytes matched. Calls took
@@ -258,7 +265,7 @@ A joined job exposes only one fence and cannot switch at this boundary.
    using an admitted graph pack ([resident NPU](../designs/resident-npu.md)).
 5. **Speech recognition parity and live peripherals.** Investigate the operations
    behind the [transcript differences](mimus.md#transcript-differences)
-   (five deployed, four with fresh calibration),
+   (five deployed, three with fresh calibration),
    qualify paced NPU replay and live microphone/headset concurrency when
    accessories are attached, and compare native compilation against the
    pinned tools before migrating a workload ([compiler record](../npu-compiler.md)).

@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from pathlib import Path
 
 from graph_pack import PAGE, inspect, pack, sections_of
-from vision import Layer, SPACE, Vision
+from vision import Layer, SPACE, Vision, partition
 
 
 def stages(graph, formats, conversions=()):
@@ -40,7 +40,7 @@ def stages(graph, formats, conversions=()):
                 group = graph.node[i-1:i+3]
                 if ([n.op_type for n in group[1:]] == ['DequantizeLinear', 'Add', 'QuantizeLinear']
                         and all(uses[n.output[0]] == 1 for n in group[:3])
-                        and [n.output[0] for n in group[:2]] == list(group[2].input)
+                        and {n.output[0] for n in group[:2]} == set(group[2].input)
                         and group[2].output[0] == group[3].input[0]):
                     yield group
                     i += 3
@@ -243,21 +243,50 @@ def _calibrated(fragment, operands, samples, positions):
 
 
 def _images(compiler, stages):
-    """Lower coefficients once. Oversized images need only a filter window."""
-    payloads, banks = [], {}
+    """Prefer a single launch, then a shared row band over channel splits."""
+    def encode(cmd, data):
+        # npucc returns 1 when the requested layout cannot be encoded.
+        result = subprocess.run([compiler, *cmd], input=data, capture_output=True)
+        if result.returncode == 1:
+            return None
+        result.check_returncode()
+        return result.stdout
+
+    payloads, banks, splits = [], {}, {}
     for i, (cmd, data) in enumerate(stages):
-        if cmd[1] == 'conv':
-            width, height, channels = map(int, cmd[2:5])
-            kernel = int(cmd[12]) if len(cmd) > 12 else 3
-            stride = int(cmd[14]) if len(cmd) > 14 else 1
-            if width * height * channels > SPACE - 2560:
-                # Remove only whole strides, retaining the real bottom pad.
-                rows = kernel + (height - kernel) % stride
-                if rows >= height or kernel not in (1, 3) or cmd[-1] == 'maxpool':
-                    raise ValueError('filter window exceeds the image cache')
-                cmd = [*cmd[:3], str(rows), *cmd[4:]]
+        if cmd[1] != 'conv' or cmd[-1] == 'maxpool':
+            payloads.append(subprocess.check_output([compiler, *cmd], input=data))
+            continue
+        width, height, channels = map(int, cmd[2:5])
+        kernel = int(cmd[12]) if len(cmd) > 12 else 3
+        stride = int(cmd[14]) if len(cmd) > 14 else 1
+        # The minimum staging space only excludes impossible full images.
+        # Actual compressed filter sizes can force splits below that limit.
+        model = encode(cmd, data) if width * height * channels <= SPACE - 2560 else None
+        if kernel in (1, 3) and kernel >= stride and (not model or len(sections_of(model)[7]) > 192):
+            # Remove only whole strides, retaining the real bottom pad.
+            rows = kernel + (height - kernel) % stride
+            short = rows < height and encode([*cmd[:3], str(rows), *cmd[4:]], data)
+            if short and len(sections_of(short)[7]) == 192:
+                if model:
+                    splits[i] = model
                 banks[i] = (height - rows, (height - rows) // stride)
-        payloads.append(subprocess.check_output([compiler, *cmd], input=data))
+                model = short
+        if not model:
+            raise ValueError('cannot encode convolution or its filter window')
+        payloads.append(model)
+
+    # A row bank needs a private neighbour. Keep the legal full-plane
+    # splits if no such partition exists, without re-encoding them.
+    if splits:
+        layers = [Layer(sections_of(p), int(stages[i][0][3]) if i in banks else None)
+                  for i, p in enumerate(payloads)]
+        try:
+            partition(layers)
+        except ValueError:
+            for i, full in splits.items():
+                payloads[i] = full
+                del banks[i]
     return payloads, banks
 
 

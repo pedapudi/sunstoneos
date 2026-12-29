@@ -1,0 +1,155 @@
+{
+  "scope": "A733 UINT8 image scheduling and residual arithmetic. Host observations from the pinned SDK. No bus or hardware prefetch measurements.",
+  "simulator": {
+    "file": "libEmulator.so",
+    "sha256": "2d102725286968ffa4b011dfb7f92ca9f4434a71fd19920beaf4045923bbac6a",
+    "offset_kind": "ELF virtual addresses, cmoNeuralNetV92, zero-based 32-bit descriptor words",
+    "observations": [
+      [
+        "GetNnInst",
+        "0x15843b,0x15847c,0x1584aa-0x158509",
+        "Extended descriptor. Mode w20[29:27] | w28[27]<<3. Mode 1 enables secondary input."
+      ],
+      [
+        "CalculatePoolingInputTileXYSize",
+        "0x16ada3,0x16af0c",
+        "w0[28:27]=0 uses unit divisor."
+      ],
+      [
+        "DoPostProcess",
+        "0x172386-0x1723e6",
+        "Secondary active and w27[20:18]=0 selects GetInputData sequence 1."
+      ],
+      [
+        "SetDataTypeInfo",
+        "0x14ce5a-0x14ceab,0x14d084-0x14d0bb,0x1d2990",
+        "Secondary type inherited from output or w35[31:28]. Type 0 has zero byte shift."
+      ],
+      [
+        "GetNnInst",
+        "0x15869c-0x1586ac,0x158d41",
+        "L=1+w33[30:27]. Bit 31 independently affects arithmetic."
+      ],
+      [
+        "SetVipSram",
+        "0x1581b0-0x1581d2",
+        "Ring bytes ((w33>>1)<<6) modulo 2^32, end w35[25:0]<<6. Candidate has zero ring bytes."
+      ],
+      [
+        "GetNnInst",
+        "0x158753-0x158793,0x158922-0x158a36,0x158d82,0x158e79-0x158f35",
+        "Base w34, R=w32[15:0], P=w32[31:16] | (w36 & 0xffff0000) without extensions. Check w40..47 for shape, row, batch and address overrides. w40[31] feeds arithmetic."
+      ],
+      [
+        "GetInputData",
+        "0x159ec6-0x159f04,0x159f47-0x159f77,0x159a0a-0x159a4f,0x159aab",
+        "Ordinary secondary byte address B+floor(c/L)*P+(y*R+x)*L+c%L."
+      ],
+      [
+        "GetNnInst",
+        "0x158629,0x1587d9,0x159207",
+        "Producer L=1+w25[3:0], R=w17[15:0], P=w8[31:16] | (w26 & 0xffff0000) without extensions."
+      ],
+      [
+        "OutputOne3DTile, GetTransOutAddress, IsValidTransOutput",
+        "0x170be4,0x170c7a,0x170c9a,0x170cde,0x170874,0x170b5a-0x170b97",
+        "Producer byte address B+group*P+y*R*L+packed_x. Validity bound rounds C up to a whole group."
+      ],
+      [
+        "GetNnInst",
+        "0x1586dc-0x15877b,0x158b14-0x158b43",
+        "w4 encodes the tile dimensions. Account for stride-two sampling before counting outputs."
+      ],
+      [
+        "CalculateInterleaveModeV9",
+        "0x1537a8-0x1537cc,0x1538e6-0x15391e",
+        "Up to four rows per line at width 16 or less, two up to 32, otherwise one. Accumulator lines per filter equal the rounded-up row count divided by interleave, doubled in 48-bit mode."
+      ],
+      [
+        "DoPostProcess, DoMultiShift",
+        "0x17248d,0x1724ca,0x16d9f9,0x16da82,0x16da39,0x16da58,0x16da71",
+        "Scale and clamp the primary product. Scale the secondary input at its own precision."
+      ],
+      [
+        "DoTensorAddRelu",
+        "0x16cf88,0x16cfa1,0x16d002,0x11857b,0x121390,0x10ce72,0x1cab74",
+        "Mode zero turns binary32 products into SE6M15, retaining a sticky bit. One input may already use this representation."
+      ],
+      [
+        "TensorAdd_FL22",
+        "0x14f22c,0x14f24f,0x14f266,0x14f27f,0x14f29f,0x10b2e9-0x10b35c,0x10b53a-0x10b549,0x10b1ac-0x10b1d3",
+        "Promote the SE5M9 offset. Subtracting a smaller operand with discarded bits borrows one significand unit. Preserve sticky through normalization. Equal opposite operands with equal sticky cancel."
+      ],
+      [
+        "Integer conversion",
+        "0x17101d,0x10ccea",
+        "Round to nearest even. A sticky bit beyond a half places the magnitude above the midpoint."
+      ],
+      [
+        "GetNnInst",
+        "0x1586dc-0x15870d,0x15871a-0x158733,0x154557-0x15457e",
+        "w28[31] extends tile width in w4[24:18]. Five 308 by 2 strips use 160 by 2 tiles. The larger w44 extension remains unsupported."
+      ],
+      [
+        "GetNnInst",
+        "0x159077-0x159099",
+        "Scale uses the top byte of w17. The host decoder requires bits 23 through 16 to be zero."
+      ],
+      [
+        "TensorAdd_FL22",
+        "0x10b075-0x10b0c7,0x10256b",
+        "A flushed tiny operand contributes sticky to the larger value. It does not cause a signed one-unit correction."
+      ]
+    ]
+  },
+  "fixture": {
+    "file": "MobileNetV2 SDK network_binary.nb",
+    "sha256": "0fa47a8158a14067bd2b33e585f1a4996d7789c1a626fd4c5e5d98833f0f55d6",
+    "offset_kind": "File bytes, INIT operation 0",
+    "descriptor_section": "0x30ec",
+    "producer": {
+      "op": 6,
+      "offset": "0x34ac",
+      "width": 64,
+      "height": 49,
+      "pool_offset": 0
+    },
+    "consumers": {
+      "count": 56,
+      "first_op": 11,
+      "first_offset": "0x386c",
+      "first_word33": "0x38f0",
+      "last_op": 174,
+      "last_offset": "0xb2ac",
+      "width": 56,
+      "height": 1,
+      "pool_offset": "504*j for j=0..55",
+      "word33": "0x40000001",
+      "word35": "0x07ffffff"
+    },
+    "channels": 24,
+    "lanes": 9,
+    "plane_bytes": 28224,
+    "logical_bytes": 75264,
+    "padded_end_exclusive": 84672,
+    "pool_writers_ops_6_through_174": [
+      6
+    ],
+    "limit": "Logical reach of producer and secondary inputs only. Physical prefetch remains unverified. Keep the external graph out of device admission."
+  },
+  "cost_model": {
+    "file": "libArchModelSw.so",
+    "sha256": "7ef4977f850b9ac8d2fccd6310e165ac8cb8ff31321648ddea764301e37d4830",
+    "chip_row_file_offset": "0x6c9c0",
+    "elf_virtual_addresses": [
+      "0x5bc8-0x5cb9",
+      "0x60a9",
+      "0x6352-0x63b6",
+      "0x9ccc-0x9d1d",
+      "0x75f6-0x761d",
+      "0x7990",
+      "0x77b2-0x7802"
+    ],
+    "meaning": "The utilization denominator models eight arrays, 64 MACs each and depth three. At one 16-byte bus beat per NN clock this gives a ranking weight of 96 MACs/byte. Neither achieved throughput nor clock ratio follows from this idealization."
+  }
+}

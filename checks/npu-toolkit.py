@@ -590,9 +590,11 @@ flagged = bytearray(start)
 flagged[len(pair) + 28 + 2*4 + 3] |= 1
 run('compile', 'vision', data=flagged + center(5, 5, 2, ring, 0), reject=True)
 start = struct.pack('<3IffI', 3, 2, 0, 1, 1, 4) + center(7, 3, 0, 0, 0)
-last = center(5, 5, 2, 256, 0)
+# The CLI must size its external pool independently of the embedded workspace.
+far = (1 << 22) + 32
+last = center(5, 5, 2, far, 0)
 for count, pitch in ((5, 5), (4, 5), (1, 1 << 28)):
-    copy = struct.pack('<7I', 0, 256, 0, count, 5, 5, pitch)
+    copy = struct.pack('<7I', 0, far, 0, count, 5, 5, pitch)
     result = run('compile', 'vision', data=start + copy + last, reject=count != 5)
     if result:
         graph.write_bytes(result)
@@ -777,7 +779,7 @@ else:
                  node('QLinearConv', ['skip', 's', 'z', 'w', 'ws', 'zero', 'half', 'z'], ['branch']),
                  node('DequantizeLinear', ['branch', 'half', 'z'], ['a']),
                  node('DequantizeLinear', ['skip', 's', 'z'], ['b']),
-                 node('Add', ['a', 'b'], ['sum']),
+                 node('Add', ['b', 'a'], ['sum']),  # Independent of DQ order.
                  node('QuantizeLinear', ['sum', 's', 'z'], ['codes']),
                  node('Flatten', ['codes'], ['row']),
                  node('DequantizeLinear', ['row', 's', 'z'], ['scores']),

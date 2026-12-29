@@ -1775,8 +1775,8 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
     u32 steps = layout.steps, kernels = layout.kernels, links = layout.links;
     if (layout.input_scale < 0x00800000 || layout.input_scale >= 0x7f800000 ||
         layout.output_scale < 0x00800000 || layout.output_scale >= 0x7f800000) return 0;
-    if (out.bytes > UINT32_MAX || kernels < 2 || kernels > steps || links >= kernels ||
-        steps > out.bytes / 192) return 0;
+    if (kernels < 2 || kernels > steps || links >= kernels ||
+        steps > UINT32_MAX / 192 || steps > out.bytes / 192) return 0;
     struct layout l = {1,1,steps,steps,steps,1+3*steps+kernels+2*links,40+32*steps-8*links,kernels,0,0,0,1};
     if (!begin(&g, out, "vision", l)) return 0;
     memcpy(g.patch, (u32[7]){1,20,8,UINT32_MAX}, 28);
@@ -1850,8 +1850,8 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
                 if (load || !store || input_pitch < area || c.max_pool) return 0;
                 d[16] = (d[16] & 65535) | input_pitch << 16;
                 d[26] = (d[26] & 0xffff0000) | (input_pitch >> 16);
-                if ((input_pitch | s.src) % 64) d[19] &= ~(1u << 26);
             }
+            if (!load && (input_pitch | s.src) % 64) d[19] &= ~(1u << 26);
             read = (uint64_t)(c.inputs - 1) * input_pitch + area;
             u32 width = npu_conv_width(&c), height = npu_conv_height(&c);
             /* A branch can write into alternating planes of an external
@@ -1861,14 +1861,14 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
             if (pitch != plane) {
                 d[8] = (d[8] & 65535) | pitch << 16;
                 d[26] = (d[26] & 65535) | (pitch & 0xffff0000);
-                if ((plane | pitch | s.dst) % 64) d[19] &= ~(1u << 27);
             }
+            if (!store && (pitch | s.dst) % 64) d[19] &= ~(1u << 27);
             written = (uint64_t)(c.outputs - 1) * pitch + plane;
             /* A pitched port retains its full shape. Input strips may
              * overlap at halos. Output strips must partition every plane. */
             if (input) {
                 if (input_pitch % c.width || s.src % c.width || s.src > input_pitch - area ||
-                    (!i && s.src) || (i && input_pitch == area)) return 0;
+                    (!i && s.src) || (i && !store)) return 0;
                 if (!i) tensor(g.input, c.width, input_pitch / c.width, c.inputs, 2, 2,
                                layout.input_scale, c.input_zero, "input/output[0]");
                 else if (g.input[1] != c.width || g.input[2] != input_pitch / c.width ||

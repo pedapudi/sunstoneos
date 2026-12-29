@@ -1,5 +1,6 @@
 #include "encoding.h"
 #include "legacy.h"
+#include "softmax.h"
 #include "nbg_assembly.h"
 #include "npu-graph-index.h"
 #include <inttypes.h>
@@ -174,10 +175,11 @@ static size_t compile_vision(struct npu_buffer *out)
     }
     /* The directory and fixed records fit in 2 KiB. Each 28-byte
      * step adds at most 516 bytes of records including six patches.
-     * Compressed payloads pass through at their original length. */
+     * Reshaping a pointwise bank can change the final symbol of each
+     * of eight streams. Allow one more 64-byte line per stream. */
     if (layout.kernels < 2 || layout.kernels > layout.steps || layout.links >= layout.kernels ||
         28ull * layout.steps + 192ull * layout.kernels > used) goto done;
-    uint64_t bound = 2048 + (uint64_t)used + 512ull * layout.steps;
+    uint64_t bound = 2048 + (uint64_t)used + 1024ull * layout.steps;
     out->bytes = bound < UINT32_MAX ? bound : UINT32_MAX;
     out->words = malloc(out->bytes);
     struct plan plan = {data, used};
@@ -518,7 +520,27 @@ static size_t tensor_bytes(const struct nbg_model *m, enum nbg_section_id sectio
     return total;
 }
 
-static int evaluate(const struct nbg_model *m, enum npu_sin_mode mode)
+/* The CLI can spill into host memory. An embedded caller retains
+ * its fixed, caller-owned workspace and never allocates here. */
+static int run_vision(const struct nbg_model *m, const uint8_t *input, uint8_t *output, int sdk)
+{
+    struct nbg_tensor x, y;
+    if (!nbg_model_tensor(m, NBG_INPUT, 0, &x) || !nbg_model_tensor(m, NBG_OUTPUT, 0, &y)) return 0;
+    uint64_t bytes = (uint64_t)x.logical_bytes + y.logical_bytes + m->header.pool_bytes + m->header.vip_sram_bytes;
+    if (sdk == NPU_SDK_SOFTMAX) bytes += SOFTMAX_COEFF_BYTES;
+    if (input && !sdk && bytes < m->bytes) bytes = m->bytes;
+    if (bytes > SIZE_MAX - 3) return 0;
+    struct npu_buffer b = {scratch.decoded.canonical, sizeof scratch.decoded.canonical};
+    if (bytes > b.bytes) {
+        b.bytes = (bytes + 3) & ~(size_t)3;
+        b.words = malloc(b.bytes);
+    }
+    int ok = b.words && npu_host_vision(input ? &scratch : NULL, m, input, output, b, sdk);
+    if (b.words != scratch.decoded.canonical) free(b.words);
+    return ok;
+}
+
+static int evaluate(const struct nbg_model *m, enum npu_sin_mode mode, int packed)
 {
     if (m->header.input_count > 8 || m->header.output_count > 4) return 0;
     size_t in_bytes = tensor_bytes(m, NBG_INPUT, m->header.input_count);
@@ -531,14 +553,14 @@ static int evaluate(const struct nbg_model *m, enum npu_sin_mode mode)
     struct nbg_operation first, last;
     int image = m->header.version == NBG_MODEL_DIRECTORY_VERSION &&
                 nbg_model_tensor(m, NBG_INPUT, 0, &x) && x.format == 2;
-    int sdk = image && nbg_model_operation(m, 1, &first) && first.kind == 2 &&
-              nbg_model_operation(m, m->header.operation_count-1, &last) && last.kind == 6;
-    if (output && (sdk || (image && m->sections[NBG_MEMORY_POOL].bytes))) {
-        struct npu_buffer graph = {scratch.decoded.canonical, sizeof scratch.decoded.canonical};
-        if (!sdk && m->bytes > graph.bytes) graph = (struct npu_buffer){malloc(m->bytes), m->bytes};
-        ok = graph.words && npu_host_vision(&scratch, m, input, output, graph, sdk);
-        if (graph.words != scratch.decoded.canonical) free(graph.words);
-    } else if (output)
+    int sdk = 0;
+    if (packed) sdk = NPU_SDK_LOGITS;
+    else if (image && nbg_model_operation(m, 1, &first) && first.kind == 2 &&
+             nbg_model_operation(m, m->header.operation_count-1, &last) && last.kind == 6)
+        sdk = NPU_SDK_SOFTMAX;
+    if (output && (sdk || (image && m->sections[NBG_MEMORY_POOL].bytes)))
+        ok = run_vision(m, input, output, sdk);
+    else if (output)
         ok = npu_emulate_with_sin(&scratch, m->data, m->bytes, input, in_bytes, output, out_bytes, NULL, mode);
     if (ok) ok = write_all(output, out_bytes);
     free(input);
@@ -558,7 +580,7 @@ int main(int argc, char **argv)
         size_t bytes = vision ? compile_vision(&b) : compile(b, argc - 2, argv + 2);
         ok = bytes && standalone(b.words, bytes, &model, 0);
         if (ok && vision)
-            ok = npu_vision_ready(&model, (uint8_t *)scratch.decoded.canonical);
+            ok = run_vision(&model, NULL, NULL, 0);
         if (ok) ok = write_all(b.words, bytes);
         if (vision) free(b.words);
     } else if (extract || device_sin || (argc == 3 && (!strcmp(argv[1], "emulate") || !strcmp(argv[1], "inspect")))) {
@@ -577,7 +599,10 @@ int main(int argc, char **argv)
                 if (extract) {
                     size_t bytes = npu_legacy_parameters(&scratch, &model);
                     ok = bytes && write_all(scratch.decoded.canonical, bytes);
-                } else ok = report || evaluate(&model, device_sin ? NPU_SIN_DEVICE : NPU_SIN_SDK);
+                } else ok = report || evaluate(&model, device_sin ? NPU_SIN_DEVICE : NPU_SIN_SDK, 0);
+            } else if (!report && !extract && npu_emulator_open(data, n, &model) == NBG_DECODE_OK &&
+                       nbg_inspect_packed(&model)) {
+                ok = evaluate(&model, NPU_SIN_SDK, 1);
             }
         }
         free(data);
