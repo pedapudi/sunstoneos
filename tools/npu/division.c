@@ -7,10 +7,10 @@ typedef uint32_t u32;
 enum { ADD = 1, MAD = 2, MUL = 3, MOV = 9, SELECT = 15, SET = 16, FLOOR = 0x25, F2IRND = 0x2f, LOAD = 0x32,
        IMAGE_LOAD = 0x34, IMAGE_STORE = 0x35, CLAMP = 0x36,
        LANES = 0x45, IMADLO = 0x4c, DIV = 0x64 };
-enum { F32 = 0, I32 = 1, I16 = 5, TEMP = 0, UNIFORM = 2, CONTROL = 4, IMMEDIATE = 7 };
+enum { F32 = 0, I32 = 1, F16 = 4, I16 = 5, TEMP = 0, UNIFORM = 2, CONTROL = 4, IMMEDIATE = 7 };
 enum { XXXX = 0, XYYY = 0x54, YYYY = 0x55, XYZZ = 0xa4, ZZZZ = 0xaa, XYZW = 0xe4, WWWW = 0xff };
 enum { NUMERATOR = 0, DENOMINATOR = 2, RESULT = 4, SCALE = 6, HALF_ZERO = 7,
-       LOW = 8, HIGH = 12, INT_ZERO = 16, PACK = 17 };
+       LOW = 8, HIGH = 12, DENOM_ZERO = 16, PACK = 17 };
 
 /* Preserve t0.xy for subsequent loads. The image instruction needs a
  * plane address in the Z coordinate. Clamp the thread plane against
@@ -49,7 +49,7 @@ static void image(u32 *p, u32 descriptor, u32 coords)
 
 /* Expand two groups of four codes to floats. t3 holds the zero point.
  * The high group can reuse the source register once the low group is read. */
-static void unpack(u32 *p, u32 src, u32 zero)
+static void unpack(u32 *p, u32 src, u32 zero, int integer)
 {
     shader_instruction(p, MOV, I32, 3, 1);
     shader_source(p, 2, UNIFORM, zero, XXXX);
@@ -57,7 +57,7 @@ static void unpack(u32 *p, u32 src, u32 zero)
         p += 4;
         shader_instruction(p, LANES, F32, half ? src : src + 3, 0);
         p[0] |= 19u << 27 | 2u << 13;
-        p[1] |= 11u << 5 | (zero == INT_ZERO ? 8u : 0);
+        p[1] |= 11u << 5 | (integer ? 8u : 0);
         shader_source(p, 0, TEMP, src, XXXX);
         shader_source(p, 1, TEMP, 3, XXXX);
         shader_source(p, 2, CONTROL, half ? HIGH : LOW, XYZW);
@@ -113,7 +113,7 @@ static u32 *round_mass(u32 *p, u32 k, u32 d)
     return p + 20;
 }
 
-static void program(u32 *p, int check_midpoint)
+static void program(u32 *p, int check_midpoint, int fp16)
 {
     image(p, NUMERATOR, 1);
     image(p + 20, DENOMINATOR, 2);
@@ -130,8 +130,8 @@ static void program(u32 *p, int check_midpoint)
     shader_source(p, 0, TEMP, 0, WWWW);
     shader_source(p, 1, UNIFORM, SCALE, YYYY);
     p += 4;
-    unpack(p, 1, HALF_ZERO);
-    unpack(p + 12, 2, INT_ZERO);
+    unpack(p, 1, HALF_ZERO, 0);
+    unpack(p + 12, 2, DENOM_ZERO, !fp16);
     p += 24;
     for (u32 half = 0; half < 2; ++half, p += 4) {
         shader_instruction(p, MUL, F32, half ? 1 : 3, 15);
@@ -177,22 +177,26 @@ static void program(u32 *p, int check_midpoint)
         }
     }
     for (u32 r = 1; r <= 2; ++r, p += 4) {
+        if (fp16) {
+            shader_convert_half(p, r);
+            continue;
+        }
         shader_instruction(p, F2IRND, I32, r, 15);
         p[1] |= 2; /* nearest even */
         shader_source(p, 0, TEMP, check_midpoint ? 5 - r : r, XYZW);
     }
-    shader_instruction(p, LANES, I16, 1, 0);
+    shader_instruction(p, LANES, fp16 ? F16 : I16, 1, 0);
     p[0] |= 23u << 27 | 3u << 13 | 1u << 11;
-    p[1] = 1u << 21 | 9u << 6 | 8u;
+    if (fp16) p[1] |= 17u << 5; /* Pack the low half of each converted word. */
+    else p[1] = 1u << 21 | 9u << 6 | 8u;
     shader_source(p, 0, TEMP, 1, XXXX);
     shader_source(p, 1, TEMP, 2, XYZW);
     shader_source(p, 2, CONTROL, PACK, XYZW);
     image(p + 4, RESULT, 2);
 }
 
-static u32 *tensor(u32 *p, u32 slot, u32 width)
+static u32 *tensor(u32 *p, u32 slot, u32 width, int half)
 {
-    int half = slot == NUMERATOR;
     const u32 image[] = {0, 2 * width, 1u << 16 | width, half ? 0x44404071 : 0x444040f1,
                          2 * width, 1, half ? 0x10dd10b0 : 0x10d810b0, 0};
     p = shader_uniform(p, slot * 4, image);
@@ -201,10 +205,11 @@ static u32 *tensor(u32 *p, u32 slot, u32 width)
 
 /* Unpacking pairs each source lane with a zero point and binary16 unit
  * multipliers. Packing takes four words from each register in order. */
-static u32 *mapping(u32 *p, u32 slot)
+static u32 *mapping(u32 *p, u32 slot, int fp16)
 {
     u32 m[16] = {0};
-    if (slot == PACK) {
+    if (slot == PACK && fp16) shader_half_mapping(m, 0, 1);
+    else if (slot == PACK) {
         for (u32 lane = 0; lane < 8; ++lane) {
             m[0] |= 3u << (4 * lane);
             m[1] |= (lane / 4) << (4 * lane);
@@ -225,38 +230,40 @@ static u32 *mapping(u32 *p, u32 slot)
     return p;
 }
 
-static int valid(u32 elements, unsigned fraction)
+static int valid(u32 elements, int fraction)
 {
-    return elements && elements <= UINT16_MAX && !(elements % 32) && fraction <= 15;
+    return elements && elements <= UINT16_MAX && fraction >= -1 && fraction <= 15;
 }
 
-int shader_division(u32 elements, unsigned fraction, int check_midpoint, u32 *code,
+int shader_division(u32 elements, int fraction, int check_midpoint, u32 *code,
                     u32 state[SHADER_DIVISION_STATE_BYTES / 4])
 {
     if (!code || !state || !valid(elements, fraction)) return 0;
-    if (check_midpoint && fraction > 8) return 0;
+    int fp16 = fraction == -1;
+    if (check_midpoint && (fp16 || fraction > 8)) return 0;
     u32 words = check_midpoint ? SHADER_MASS_PROGRAM_WORDS : SHADER_DIVISION_PROGRAM_WORDS;
     u32 bytes = check_midpoint ? SHADER_MASS_CODE_BYTES : SHADER_DIVISION_CODE_BYTES;
     memset(code, 0, words * sizeof *code);
-    program(code, check_midpoint);
+    program(code, check_midpoint, fp16);
     u32 *p = shader_prologue(state);
-    p = tensor(p, NUMERATOR, 1);
-    p = tensor(p, DENOMINATOR, elements);
-    p = tensor(p, RESULT, elements);
-    const u32 scales[] = {0, (127u + fraction) << 23, (127u + 15) << 23, check_midpoint ? 0x3f000000 : 0};
+    p = tensor(p, NUMERATOR, 1, 1);
+    p = tensor(p, DENOMINATOR, elements, fp16);
+    p = tensor(p, RESULT, elements, fp16);
+    const u32 scales[] = {0, (127u + (fp16 ? 0 : fraction)) << 23,
+                          (127u + (fp16 ? 0 : 15)) << 23, check_midpoint ? 0x3f000000 : 0};
     p = shader_uniform(p, SCALE * 4, scales);
     *p++ = 0x0801d800 + HALF_ZERO * 4;
     *p++ = 0;
-    p = mapping(p, LOW);
-    p = mapping(p, HIGH);
-    *p++ = 0x0801d800 + INT_ZERO * 4;
+    p = mapping(p, LOW, fp16);
+    p = mapping(p, HIGH, fp16);
+    *p++ = 0x0801d800 + DENOM_ZERO * 4;
     *p++ = 0;
-    p = mapping(p, PACK);
-    shader_dispatch(shader_setup(p), bytes / 16, 7, 1, elements / 32, 1, 1);
+    p = mapping(p, PACK, fp16);
+    shader_dispatch(shader_setup(p), bytes / 16, 7, 1, (elements + 31) / 32, 1, 1);
     return 1;
 }
 
-int shader_division_run(u32 elements, unsigned fraction, const void *input, void *output)
+int shader_division_run(u32 elements, int fraction, const void *input, void *output)
 {
     if (!input || !output || !valid(elements, fraction)) return 0;
     const unsigned char *src = input;
@@ -267,7 +274,12 @@ int shader_division_run(u32 elements, unsigned fraction, const void *input, void
         /* A zero denominator yields positive infinity before the signed
          * saturating conversion. The two-component DIV is modeled as a
          * binary32 quotient, followed by exact scaling by 2^15. */
-        int16_t code = d ? npu_output_code(((float)(1u << fraction) / d) * 32768.0f) : INT16_MAX;
+        int16_t code;
+        if (fraction == -1) {
+            if ((d & 0x7c00) == 0x7c00) return 0;
+            float x = sp_half(d);
+            code = x ? shader_narrow(1.0f / x) : 0x7c00;
+        } else code = d ? npu_output_code(((float)(1u << fraction) / d) * 32768.0f) : INT16_MAX;
         memcpy(dst + 2 * i, &code, 2);
     }
     return 1;

@@ -22,6 +22,9 @@ int shader_evaluate(enum shader_op op, uint16_t input, int16_t *out);
 /* Internal encoding for validated static kernels. A destination of
  * UINT32_MAX means no writeback. Uniform offsets count words from d800.
  * Each builder returns the first free word after its fixed-size packet. */
+void shader_convert_half(uint32_t *p, uint32_t reg);
+void shader_half_mapping(uint32_t *zeroed_map, uint32_t start, int pack);
+int16_t shader_narrow(float value);
 void shader_instruction(uint32_t *p, uint32_t op, uint32_t type, uint32_t dst, uint32_t mask);
 void shader_source(uint32_t *p, unsigned slot, uint32_t group, uint32_t reg, uint32_t swizzle);
 uint32_t *shader_prologue(uint32_t *p); /* 6 words */

@@ -167,6 +167,13 @@ static size_t compile(struct npu_buffer b, int n, char **a)
         {"tanh", NPU_TANH, 0}, {"swish", NPU_SWISH, 13}
     };
     static const char *const shaders[] = {[SHADER_FLOOR]="floor", [SHADER_EXP]="exp", [SHADER_SIN]="sin"};
+    if (n >= 3 && n <= 8 && !strcmp(a[0], "reciprocal")) {
+        uint32_t sizes[6];
+        for (int i = 0; i < n - 2; ++i) sizes[i] = number(a[n-2-i]);
+        int f = -1;
+        if (strcmp(a[n-1], "f16") && (!position(a[n-1], &f) || f < 0)) return 0;
+        return npu_reciprocal(b, n - 2, sizes, f);
+    }
     int relu = !strcmp(a[0], "relu");
     int scaled = a[n-1][0] == 'q' ? (!strcmp(a[0], "mul") ? 3 :
                   !strcmp(a[0], "add") || !strcmp(a[0], "sub")) : 0;
@@ -200,7 +207,6 @@ static size_t compile(struct npu_buffer b, int n, char **a)
     unsigned rows = number(a[1]), cols = number(a[2]);
     if (n == 4) {
         if (!strcmp(a[0], "resize")) return npu_resize(b, rows, cols, number(a[3]));
-        if (!strcmp(a[0], "reciprocal")) return npu_reciprocal(b, rows, cols, number(a[3]));
         return 0;
     }
     if (!strcmp(a[0], "relative-shift")) return npu_relative_shift(b, rows, cols);
@@ -371,7 +377,7 @@ int main(int argc, char **argv)
     } else {
         fputs("npucc compile relu DIMS... F\n"
               "npucc compile glu ROWS COLS [INPUT_F] OUTPUT_F\n"
-              "npucc compile reciprocal ROWS COLS F\n"
+              "npucc compile reciprocal DIMS... f16|F\n"
               "npucc compile softmax|deep ROWS COLS\n"
               "npucc compile floor|exp|sin DIMS...\n"
               "npucc compile gather ROWS COLS COUNT < int32-indices\n"

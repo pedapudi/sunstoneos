@@ -125,6 +125,14 @@ static u32 *transcendental(u32 *p, u32 src, int sine)
     return p;
 }
 
+void shader_convert_half(u32 *p, u32 r)
+{
+    shader_instruction(p, CONVERT, F16, r, 15);
+    shader_source(p, 0, TEMP, r, XYZW);
+    shader_source(p, 1, IMMEDIATE, 0, 0);
+    p[2] |= 4u << 27; /* unsigned zero */
+}
+
 static void program(enum shader_op op, u32 *p, u32 scale)
 {
     /* Load eight half codes into t1. Extract the low four into t2
@@ -152,10 +160,7 @@ static void program(enum shader_op op, u32 *p, u32 scale)
     p += 8;
     for (u32 i = 0; i < 2; ++i, p += 4) {
         u32 r = i ? high : low;
-        shader_instruction(p, CONVERT, F16, r, 15);
-        shader_source(p, 0, TEMP, r, XYZW);
-        shader_source(p, 1, IMMEDIATE, 0, 0);
-        p[2] |= 4u << 27; /* unsigned zero */
+        shader_convert_half(p, r);
     }
     lanes(p, 1, PACK + extra, low, high);
     image(p + 4, 1);
@@ -164,7 +169,7 @@ static void program(enum shader_op op, u32 *p, u32 scale)
 /* Each lane selects one half and multiplies it by binary16 one.
  * Widening uses alternating slots. Packing picks the low half of each
  * converted word, switching source vectors after four lanes. */
-static void mapping(u32 *m, u32 start, int pack)
+void shader_half_mapping(u32 *m, u32 start, int pack)
 {
     m[7] = 1u << 8;
     for (u32 lane = 0; lane < (pack ? 8u : 4u); ++lane) {
@@ -198,10 +203,10 @@ int shader_elementwise(enum shader_op op, u32 elements, u32 *code, u32 *state)
         d[6] = 0x10dd10b0;
     }
     if (extra) uniform[SCALE * 4] = LOG2_E;
-    mapping(uniform + 4 * (UNPACK_LOW + extra), 0, 0);
-    mapping(uniform + 4 * (UNPACK_HIGH + extra), 4, 0);
+    shader_half_mapping(uniform + 4 * (UNPACK_LOW + extra), 0, 0);
+    shader_half_mapping(uniform + 4 * (UNPACK_HIGH + extra), 4, 0);
     uniform[scale] = uniform[scale + 2] = 0x3f800000;
-    mapping(uniform + 4 * (PACK + extra), 0, 1);
+    shader_half_mapping(uniform + 4 * (PACK + extra), 0, 1);
 
     u32 *p = shader_prologue(state);
     for (u32 i = 0; i < UNIFORMS + extra; ++i) {
@@ -310,6 +315,18 @@ static float transcendental_value(enum shader_op op, float input)
     return rounded;
 }
 
+int16_t shader_narrow(float value)
+{
+    /* Narrow to half, ties to even. The lane converter saturates
+     * overflow and flushes both input and output subnormals. */
+    u32 bits;
+    memcpy(&bits, &value, 4);
+    u32 mag = bits & 0x7fffffff;
+    mag = (mag + 4095 + ((mag >> 13) & 1)) >> 13;
+    return mag < (113u << 10) ? 0 : mag >= (143u << 10) ? 0x7bff :
+           (int16_t)((mag - (112u << 10)) | ((bits >> 31) << 15));
+}
+
 int shader_evaluate(enum shader_op op, uint16_t input, int16_t *out)
 {
     unsigned exponent = (input >> 10) & 31, negative = input >> 15;
@@ -318,14 +335,7 @@ int shader_evaluate(enum shader_op op, uint16_t input, int16_t *out)
         u32 mag = exponent ? ((input & 0x7fff) + (112u << 10)) << 13 : 0;
         float x = from_bits(mag | negative << 31);
         float value = transcendental_value(op, x);
-        /* Narrow to half, ties to even. The lane converter saturates
-         * overflow and flushes both input and output subnormals. */
-        u32 bits;
-        memcpy(&bits, &value, 4);
-        mag = bits & 0x7fffffff;
-        mag = (mag + 4095 + ((mag >> 13) & 1)) >> 13;
-        *out = mag < (113u << 10) ? 0 : mag >= (143u << 10) ? 0x7bff :
-               (int16_t)((mag - (112u << 10)) | ((bits >> 31) << 15));
+        *out = shader_narrow(value);
         return 1;
     }
     if (op != SHADER_FLOOR) return 0;

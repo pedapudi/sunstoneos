@@ -770,18 +770,23 @@ static u32 *shader_graph(struct graph *g, struct npu_buffer out, const char *nam
     return state + 10;
 }
 
-size_t npu_reciprocal(struct npu_buffer out, u32 rows, u32 cols, unsigned fraction)
+size_t npu_reciprocal(struct npu_buffer out, unsigned rank, const u32 *sizes, int fraction)
 {
-    if (!rows || !cols || rows > UINT16_MAX / cols) return 0;
+    u32 count = elements(rank, sizes);
+    if (!count || count > UINT16_MAX) return 0;
     struct graph g = {0};
     const uint16_t one = 0x3c00;
     u32 *state = shader_graph(&g, out, "TensorDiv", 1, SHADER_DIVISION_STATE_BYTES,
                               SHADER_DIVISION_CODE_BYTES, SHADER_DIVISION_PATCH_PROGRAM, &one, sizeof one, 1);
-    if (!state || !shader_division(rows * cols, fraction, 0, g.coeff, state)) return 0;
+    if (!state || !shader_division(count, fraction, 0, g.coeff, state)) return 0;
     g.constant_range[1] = 4;
     g.constants[0] = 0x3f800000;
-    matrix(g.input, cols, rows, fraction, "input/output[0]");
-    matrix(g.output, cols, rows, 15, "uid_1_out_0");
+    matrix(g.input, 1, 1, fraction, "input/output[0]");
+    /* ONNX Reciprocal lowers to a constant one followed by Divide. */
+    if (fraction == -1) g.layer[18] = 2;
+    matrix(g.output, 1, 1, fraction == -1 ? -1 : 15, fraction == -1 ? "uid_2_out_0" : "uid_1_out_0");
+    extents(g.input, rank, sizes);
+    extents(g.output, rank, sizes);
     return seal(&g);
 }
 

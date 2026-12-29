@@ -204,6 +204,11 @@ assert hashlib.sha256(nb).hexdigest() == '6110a0d5a6146cd31473c217060ec2ae875025
 graph.write_bytes(nb)
 assert run('emulate', graph, data=samples[:64]) == bytes([0, 255, 57, 0, 35, 0, 0, 96])
 
+# The final shader workgroup has fewer than 32 elements.
+graph.write_bytes(run('compile', 'reciprocal', 2, 5, 7, 'f16'))
+x = np.arange(1, 71, dtype='<f2')
+assert run('emulate', graph, data=x.tobytes()) == (1 / x).tobytes()
+
 # The reciprocal shader saturates at zero and rounds a binary32 quotient.
 graph.write_bytes(run('compile', 'reciprocal', 1, 32, 10))
 x = (0, 1024, -1024, 2048, 16380, -16380, 8191, -8191)

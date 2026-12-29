@@ -18,45 +18,96 @@ cc="${SUNSTONE_CACHE:-$HOME/.cache/sunstoneos}/build/npu-toolkit/npucc"
 The compiler and emulator need no container. The optional [ONNX importer](import_onnx.py)
 uses Python, NumPy and ONNX (tested with ONNX 1.24.0). For example, run
 `python3 tools/npu/import_onnx.py fragment.onnx --formats f16,f16,q12 > sum.nb`.
-Use static float32 tensors in the default domain. 3×3 convolutions and relative shift use IR 7, opset 11.
-Matrix projections accept that version or IR 8, opset 17. The other paths
-use IR 8, opset 17. See `--help` for accepted format tuples. The compiler rejects
-unknown graphs. The caller supplies input codes in the chosen format.
+Use static float32 tensors in the default domain. The importer checks
+the model against the installed ONNX schemas before inlining tensor
+constants and resolving Identity aliases. It rejects unsupported operators,
+formats and shapes. See `--help` for format tuples.
+
+### Connected graphs
+
+For two runtime matrix products with an intervening ReLU, run
+
+```sh
+python3 tools/npu/import_onnx.py network.onnx --sequence network \
+  --formats q13,q13,q13,q10,q10,q9
+```
+
+Specify the formats of the three graph inputs in declaration order, then
+each node result in topological order after resolving constants and aliases.
+In this example the first product and ReLU both emit Q10. The compiler
+fuses them only when the ReLU is the product's sole consumer and the
+product is private. The second product reads the Q10 output directly.
+The [sequence compiler](sequence.py) accepts branches and several named
+outputs. Each stage currently needs a single result and an explicit
+`--formats` lowering. Calibrated projections and convolutions use the
+separate paths below. A repeated external input gets separate bindings.
+The loader requires disjoint inputs within a stage, so the same internal
+output cannot feed both of its operands.
+
+Give the application `models.region` and use `npu.json` as its declaration.
+Compile the generated `edges.c` when present, or pass the edges from
+`plan.json` to [ss_npu_queue_open_linked](../../include/sunstone_npu_queue.h).
+Register the slots in order and call `ss_npu_queue_register_sequence`
+for a multi-stage job. The minimum queued depth is two. Increase
+`in_flight` if the application needs more. The plan maps ONNX names
+to zero-based [slot, port] pairs. Supply every binding before submission
+and acquire the handles before reading the outputs. For host execution,
+put `tools/npu` on the Python path and call
+`sequence.emulate(Path('network'), compiler, inputs)`. Inputs and results
+are dictionaries of raw tensor bytes by name.
 
 ## Supported inputs
 
 | Compile arguments | Raw input | Raw output |
 | --- | --- | --- |
-| `relu ROWS COLS F` | Signed Q12 or Q13, selected by F | Same scale |
-| `add ROWS COLS`, `sub ROWS COLS` | Two finite binary16 matrices | Signed Q12 |
-| `mul ROWS COLS` | Signed Q13 followed by signed Q12 | Signed Q12 |
+| `relu DIMS... F` | Signed QF | Same scale |
+| `add DIMS... [qY]`, `sub DIMS... [qY]` | Two finite binary16 tensors | Signed QY, default Q12 |
+| `mul DIMS... [qA qB qY]` | Signed QA and QB | Signed QY, defaults 13, 12, 12 |
 | `mul-add ROWS COLS`, `mul-add-rhs ROWS COLS` | Q13, Q12, finite binary16 | Signed Q12 |
 | `add-mul-rhs ROWS COLS` | Two finite binary16 matrices, Q13 | Signed Q11 |
-| `sigmoid ROWS COLS` | Finite binary16 | Signed Q15 |
-| `tanh ROWS COLS` | Finite binary16 | Binary16 |
-| `swish ROWS COLS` | Signed Q13 | Signed Q13 |
+| `sigmoid DIMS...` | Finite binary16 | Signed Q15 |
+| `tanh DIMS...` | Finite binary16 | Binary16 |
+| `swish DIMS...` | Signed Q13 | Signed Q13 |
 | `deep R C` | Q13, Q12, Q13 | Q10 ReLU of w × (x × z + w) |
-| `softmax 16 32` or `softmax 16 64` | Binary16 rows | Binary16 probabilities |
+| `softmax R C` | Binary16 rows | Binary16 probabilities |
 | `layernorm R C IN_FL OUT_FL` | Signed fixed point, beta then gamma as binary32 on compiler stdin | Signed fixed point |
 | `glu R C [I] O` | QI split along columns (default Q13) | QO with half as many columns |
 | `matmul [B ...] R K C AF BF YF` | Two batched signed matrices [B,R,K] and [B,K,C] | Signed [B,R,C] |
-| `floor R C`, `exp R C`, `sin R C` | Binary16 | Binary16 |
+| `floor DIMS...`, `exp DIMS...`, `sin DIMS...` | Binary16 | Binary16 |
 | `gather R C N` | Binary16, N constant INT32 row indices on compiler stdin | N rows |
+| `gather-axis AXIS RANK DIMS... [INDEX_DIMS...]` | Binary16, constant INT32 indices on stdin | Replace the selected axis with the index shape |
 | `resize W H C`, `pad W H C [F]` | NCHW image, binary16 or signed QF (default Q13) respectively | Double both dimensions or zero-pad one pixel per side |
 | `concat W H LEFT RIGHT` | Two binary16 NCHW images, batch one, LEFT and RIGHT channels | One image with LEFT + RIGHT channels |
 | `relative-shift 4 128` | FP32 [4,128,255] | FP32 [4,128,128], host only |
-| `reciprocal R C F` | Signed QF | Saturated Q15 |
+| `reciprocal DIMS... F` or `reciprocal DIMS... f16` | Signed Q0–Q15 or binary16 | Saturated Q15 or binary16 |
 | `linear 8 K N XS YS` | Signed INT16, scale XS | Signed INT16, scale YS |
 | `conv W H IN OUT XS XZ WS WZ YS YZ` | One NCHW image of affine UINT8 codes | UINT8, OUT channels, (H−2) × (W−2) |
 
 The CLI reads exact little-endian tensor bytes. Q12 means a signed 16-bit
 integer multiplied by 2⁻¹². Concatenate dense row-major operands in input
-order. The matrix operations flush half subnormals and round through
-binary32 before nearest-even conversion and saturation. The descriptor
-reserves 13 bits per positive dimension and 7 per tile dimension. The
-current tile rule takes up to 127 columns and fills up to 320 elements.
-It refuses a tile taller than 127. Encodable dimensions alone do not
-establish that a given shape has run on a board.
+order. Use one to six positive extents for `DIMS...`, outermost
+first on the CLI and innermost first in C. Pointwise kernels use 13-bit
+width and height, 14-bit channels and one operation per higher-dimensional
+slice. Their tiles hold at most 320 elements, with 7 bits per axis. ReLU
+preserves the signed 32-bit scale position. For Add and Sub, Y must lie in
+[−126,111]. For Mul the corresponding range for Y − A − B is [−126,112].
+These bounds keep scale and clamp calculations representable in binary32.
+
+The unary image shaders flatten up to 65,535 elements into a 16-bit row.
+Gather uses a separate row for each index and batch. The flattened width,
+the input row count times the batch count and the output row count times
+the batch count must each fit 16 bits. The CLI accepts zero-based axes and
+scalar or shaped indices. Resize doubles each spatial axis using nearest
+neighbors and floor rounding. Pad adds a one-pixel zero border to a single
+image. Its eight cores encode up to 255 kernels each, or 2,040 channels.
+
+Softmax and LayerNormalization operate along the final axis and divide
+rows into blocks of at most 64. A row has at most 8,191 columns. Softmax
+needs four bytes per element for scratch. LayerNormalization needs two
+padded binary32 planes and accepts Q1–Q15 inputs and Q1–Q31 outputs.
+The scratch and image cache must fit 416 KiB. GLU uses Q0–Q15, a multiple
+of 16 columns, 256-byte half planes and a 16-bit input byte stride.
+See [measured coverage](../../docs/npu-conformance.md) for hardware results.
 
 For inputs x, z, w the chains compute (x × z) + w, w + (x × z) and
 w × (x + z), respectively. The intermediate rounds and saturates to Q12
@@ -92,32 +143,40 @@ kernel. The CLI takes parameters on stdin in this order.
 3. One positive binary32 weight scale per output. The combined multiplier
    XS × channel scale / YS must round to a normal binary32 value below 2.
 
-The host accepts float32 MatMul followed by a bias Add, or Gemm with
-unit alpha and beta and an untransposed input. Supply one constant bias
-per output as [N] or [1,N]. For constant weights stored as [N,K], use a
+The host accepts float32 MatMul with constant weights and an optional Add,
+or Gemm with an untransposed input. It folds alpha and beta into the
+parameters. Supply a scalar bias or one value per output. For constant weights stored as [N,K], use a
 Transpose before MatMul or set Gemm transB to 1. Both layouts compile
 to the same projection with no runtime weight transpose.
 Use `--calibrate rows.npy` with float32 samples shaped [M, K]. Supply
 `--weight-scales scales.npy` to preserve the original channel steps.
 Otherwise [calibration](quantize.py) derives them from per-channel peaks.
-The eight-row profile supports K × N of 176 × 176, 176 × 352, 176 × 704 and 704 × 176.
-Standalone MatMul accepts two runtime matrices with zero to four matching
-batch dimensions, without broadcasting. For ONNX use `--formats qA,qB,qY`
-with fractions 0 through 15 and Y ≤ A + B. Each product has square output of width 8 or 16,
-K up to 64 and whole 64-byte operand planes. Inspect the
-compiled tensor scales before encoding new inputs.
+This projection handles eight rows. K and N are multiples of 16 up to
+2,032 and 2,048 respectively. The 8 KiB transpose window limits K. The
+compiler reserves enough room for worst-case compressed weights by
+limiting K × N to 196,608.
+
+For two runtime operands use `matmul [A ...] R K x [B ...] K C AF BF YF`
+or `matmul-relu` with the same arguments. The compact form in the table
+uses matching batches. Up to four batch axes broadcast from the right.
+ONNX uses `--formats qA,qB,qY` with positions from 0 through 15 and
+Y ≤ A + B. The channel fields allow R and K through 16,383. The 16-bit
+byte stride allows C below 32,768 if folding the matrix into up to four
+equal rows brings the width below 8,192. The compiler can fold adjacent
+left matrices into one operation when they share a right operand.
 
 ### Convolution
 
-The single convolution uses stride one, a valid 3×3 kernel and one tile. W and H range
-from 3 through 16, IN from 1 through 4 and OUT from 1 through 8. Pass each
+The single convolution uses stride one, a valid 3×3 kernel and tiled output.
+W and H range from 3 through 8,191, IN from 1 through 4 and OUT from 1
+through 8. The full input and 2,560-byte kernel cache must fit 416 KiB. Pass each
 scale and zero point in input, weight, output order. Feed `compile conv`
 OIHW bytes followed by one little-endian int32 bias per output in units of
 XS × WS. All scales are positive. The binary32 product must be normal and
 the combined multiplier (XS × WS) / YS must be normal and below 2. The
 encoder rejects kernels that could overflow the accumulator. UINT8 weight
 offsets wrap modulo 256 in the compressed stream. The zero point recovers the
-original unsigned codes. For ONNX Conv, use IR 7, opset 11 and
+original unsigned codes. For ONNX Conv, use
 `--affine XS XZ WS WZ YS YZ` with [inline float32 weights and biases](../npu-conv-fixture.py).
 The importer rounds to nearest even and rejects unrepresentable codes.
 For a single UINT8 convolution or the two-stage network, use
@@ -133,7 +192,10 @@ of arguments in graph order. The CLI uses `conv-i8`, `dual-i8` and `dual-u8`.
 For the [two-stage fixture](../npu-two-stage-fixture.py) use `subsample2`
 with the same two argument sets as `dual-u8`. The padded stride-2 stages
 apply ReLU and feed the first output directly into the second convolution.
-Shapes are 1×8×8 → 2×4×4 → 2×2×2. Both output zero points must be zero
+Each stage halves width and height, rounding up. Each input needs at
+least three rows and columns. The intermediate has up to four channels.
+The first input and intermediate share SRAM with the kernel cache.
+Both output zero points must be zero
 and the shared tensor must have the same scale on both sides.
 
 ## Compile the Mimus encoder
@@ -188,7 +250,7 @@ regions together after checking the hashes in `npu.json`. See the
 
 `make -C tools/npu lib` builds a static library. [npucc.h](npucc.h) declares
 the buffer API. Supply word-aligned storage. `NPU_GRAPH_BYTES` (2,389,084)
-covers the subsampler, `NPU_PROJECTION_BYTES` (205,480) covers a dense
+covers the subsampler, `NPU_PROJECTION_BYTES` (345,832) covers a dense
 projection and `NPU_SMALL_BYTES` (11,744) covers the small board examples.
 A zero return means there is no usable graph. The emulator reuses one
 `npu_workspace` (4,247,292 bytes on the tested host). Keep these buffers disjoint and off small task stacks. Keep the compiled

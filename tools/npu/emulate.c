@@ -560,6 +560,11 @@ static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, 
         }
         return elementwise(&r, op.kind);
     }
+    if (op.kind == 1 && h->input_count == 1 && r.model.sections[NBG_DYNA_IO].bytes) {
+        int f = r.x[0].format == 1 ? -1 : r.x[0].fixed_position;
+        return matches(&r, npu_reciprocal(r.canonical, r.x[0].dimensions, r.x[0].sizes, f)) &&
+               shader_division_run(in_bytes / 2, f, input, output);
+    }
     if (op.kind == 1 && h->input_count == 1 && r.model.sections[NBG_COEFF_TABLE].bytes &&
         !r.model.sections[NBG_DYNA_IO].bytes) return gather(&r);
     if (op.kind == 1 && h->input_count == 1 && in_bytes == out_bytes &&
@@ -614,11 +619,6 @@ static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, 
     if (op.kind == 2 && h->input_count == 3 && h->operation_count == 5)
         return matches(&r, npu_deep(r.canonical, rows, cols)) &&
                npu_deep_evaluate(rows, cols, words(&r, NBG_COEFF), input, output);
-    if (op.kind == 1 && r.model.sections[NBG_DYNA_IO].bytes) {
-        unsigned x = r.x[0].fixed_position;
-        return matches(&r, npu_reciprocal(r.canonical, rows, cols, x)) &&
-               shader_division_run(rows * cols, x, input, output);
-    }
     r.canonical = standalone;
     return elementwise(&r, op.kind);
 }

@@ -13,7 +13,7 @@ FORMATS = {
     RELATIVE: ('f32,f32',),
     ('Sigmoid',): ('f16,q15',),
     ('Tanh',): ('f16,f16',),
-    ('Reciprocal',): tuple(f'q{i},q15' for i in range(16)),
+    ('Reciprocal',): ('f16,f16', *(f'q{i},q15' for i in range(16))),
     ('Floor',): ('f16,f16',),
     ('Exp',): ('f16,f16',),
     ('Sin',): ('f16,f16',),
@@ -296,7 +296,7 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
         rank = None
 
     if ops in (('Relu',), ('Sigmoid',), ('Tanh',), ('Sigmoid', 'Mul'),
-                ('Add',), ('Sub',), ('Mul',), ('Floor',), ('Exp',), ('Sin',)):
+                ('Add',), ('Sub',), ('Mul',), ('Floor',), ('Exp',), ('Sin',), ('Reciprocal',)):
         rank = len(graph.input[0].type.tensor_type.shape.dim)
         if not 1 <= rank <= 6:
             raise ValueError('pointwise tensors must fit the six NBG dimensions')
@@ -397,7 +397,7 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
         raise ValueError('node operands must match graph inputs in order')
     args = ['compile', op, *map(str, shapes[0])]
     if op in ('relu', 'reciprocal'):
-        args.append(formats.split(',')[0][1:])
+        args.append('f16' if formats == 'f16,f16' else formats.split(',')[0][1:])
     elif op in ('add', 'sub', 'mul'):
         args.extend(fixed)
     return args, None
