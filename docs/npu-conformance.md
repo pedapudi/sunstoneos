@@ -407,6 +407,15 @@ fell from 16.73 to 0.64 µs on 17 graphs and from 22.14 to 0.70 µs on 26.
 Mean wall times fell to 1.432 and 1.456 ms. Device times changed by less
 than 0.5 µs.
 
+The remaining 56×56×24 projection spans three bands of 19, 19 and
+18 rows. Add consumes each rounded band directly and reads the skip
+with the full 3,136-byte channel pitch. This removes another 150,528
+logical external bytes per frame. The SDK simulator agreed on the seeded
+image. On [3-1](evidence/npu.jsonl) (`1798549190682358443-21eab07c`),
+all 192 frames kept all 1,001 scores. The 17- and 16-graph schedules
+took 1,368.60 and 1,361.10 µs of device time, respectively. The 15
+graphs outside the residual are byte-identical.
+
 The host emulator decoded the SDK V2 graph directly. All 3,003 UINT8
 logits matched the SDK simulator. On the random image an independent
 reconstruction matched 659,904 intermediate bytes across 70 operations.
