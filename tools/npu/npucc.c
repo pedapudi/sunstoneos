@@ -1463,13 +1463,15 @@ static size_t feedforward(struct npu_buffer out, const struct npu_feedforward *f
     struct graph g = {0};
     if (entry) {
         if (entry->q_fl > 16 || entry->k_fl > 16 || entry->v_fl > 16) return 0;
+        int direct = f->layout == NPU_ENCODER_NATIVE;
+        u32 head_steps = direct ? NPU_HEAD_STEPS : NPU_HEAD_REFERENCE_STEPS;
         layout.outputs = 4;
-        layout.layers += 12;
-        layout.operations += 12;
-        layout.steps += NPU_HEAD_STEPS;
+        layout.layers += direct ? head_steps : 12;
+        layout.operations += direct ? head_steps : 12;
+        layout.steps += head_steps;
         /* Exporting the residual eliminates the SRAM ring-end patch. */
-        layout.patches = site.patch + NPU_HEAD_PATCHES;
-        layout.state_bytes += NPU_HEAD_STEPS * 32;
+        layout.patches = site.patch + (direct ? NPU_HEAD_PATCHES : NPU_HEAD_REFERENCE_PATCHES);
+        layout.state_bytes += head_steps * 32;
         layout.coefficients += 3;
     }
     if (!begin(&g, out, "f_NCHW", layout) || g.capacity < 3 * NPU_LN_COEFF) return 0;
@@ -1499,7 +1501,7 @@ static size_t feedforward(struct npu_buffer out, const struct npu_feedforward *f
         &entry->q, &entry->v, &entry->k, g.coeff, g.coeff_range, bytes, g.capacity, site);
     u32 *state = states(&g, bytes);
     if (!state) return 0;
-    if (entry) npu_heads_states(state + site.state_bytes / 4);
+    if (entry) npu_heads_states(state + site.state_bytes / 4, layout.steps - site.step);
     for (u32 i = 0; i < 3; ++i) {
         g.coeff_range[4*i] = tables[i];
         g.coeff_range[4*i+1] = NPU_LN_TABLE;
@@ -1537,12 +1539,14 @@ static size_t feedforward(struct npu_buffer out, const struct npu_feedforward *f
     }
     if (entry) {
         const u32 tail[] = {11,6,13,4,19,5};
+        u32 index = layers;
         for (u32 i = 0; i < 3; ++i) {
-            u32 index = layers + 4*i, node = 35 + 3*i;
-            layer(&g, index, "TensorTranspose", node, 1, last);
-            layer(&g, index+1, "ConvolutionReluPoolingLayer2", node+2, 1, last);
-            layer(&g, index+2, "TensorTranspose", node+1, 1, tail[2*i]);
-            layer(&g, index+3, "TensorTranspose", 26+i, 1, tail[2*i+1]);
+            u32 node = 35 + 3*i;
+            int direct = f->layout == NPU_ENCODER_NATIVE;
+            if (!direct || !i) layer(&g, index++, "TensorTranspose", node, 1, last);
+            layer(&g, index++, "ConvolutionReluPoolingLayer2", node+2, 1, direct && i == 2 ? tail[5] : last);
+            if (!direct) layer(&g, index++, "TensorTranspose", node+1, 1, tail[2*i]);
+            if (!direct || i != 2) layer(&g, index++, "TensorTranspose", 26+i, 1, tail[2*i+1]);
         }
     }
 
@@ -1591,15 +1595,23 @@ size_t npu_entry(struct npu_buffer out, const struct npu_entry *e)
 /* The projections and normalization reuse the same scratch space. */
 size_t npu_context(struct npu_buffer out, const struct npu_context *c)
 {
-    enum { C = 176, N = 128, PLANE = 2*N*C, LOADS = NPU_TRANSPOSE_HEAD_TILES };
+    enum { C = 176, N = 128, PLANE = 2*N*C };
     if (!c || c->input_fl > 15 || c->project_fl > 15 ||
         c->project.rows != N || c->project.inputs != C || c->project.outputs != C ||
         c->gate.rows != N || c->gate.inputs != C || c->gate.outputs != 2*C ||
         !c->affine || !npu_layernorm_parameters(C, c->affine, c->affine+C, c->norm_fl)) return 0;
     struct graph g = {0};
-    struct layout l = {2,2,10,14,34,146,2328,3,2*C*4,0,2,0};
+    int direct = c->layout == NPU_ENCODER_NATIVE;
+    u32 loads = direct ? 1 : NPU_TRANSPOSE_HEAD_TILES;
+    u32 project = loads + !direct, norm = project + 3;
+    u32 gate = norm + npu_layernorm_steps(N, C);
+    u32 patch = 1 + 4*loads + 5*!direct + 6 + 5 + 5;
+    u32 gate_patch = patch + npu_layernorm_patches(N, C) - 1 + npu_layernorm_groups(C);
+    u32 add[26], glu[NPU_GLU_PREFIX_WORDS];
+    u32 bytes = npu_layernorm_states(N, C) + (norm + 4) * 32 + sizeof add + sizeof glu;
+    struct layout l = {2,2,10-direct,14-direct,gate+4,gate_patch+22,bytes,3,2*C*4,0,2,0};
     if (!begin(&g, out, "f_NCHW", l)) return 0;
-    u32 *d = g.descriptor, *first = d + (LOADS+1)*48, *second = d + 31*48;
+    u32 *d = g.descriptor, *first = d + project*48, *second = d + (gate+1)*48;
     u32 a, b;
     if (!npu_linear_dfp_lower(&c->project, first, (uint8_t *)g.coeff, g.capacity, &a, SRAM_BASE, c->layout) ||
         a + NPU_LN_COEFF > g.capacity) return 0;
@@ -1626,42 +1638,45 @@ size_t npu_context(struct npu_buffer out, const struct npu_context *c)
     tensor(g.output, C, N, 0, 5, 1, c->residual_fl, 0, "uid_3_out_0");
     matrix(g.output+28, C, N, c->output_fl, "uid_2_out_0");
     const u32 last = UINT32_MAX;
-    layer(&g, 0, "TensorTranspose", 10, 1, 10);
-    layer(&g, 1, "TensorTranspose", 17, 1, last);
-    layer(&g, 2, "ConvolutionReluPoolingLayer2", 19, 1, last);
-    layer(&g, 3, "TensorTranspose", 18, 1, 6);
-    layer(&g, 4, "TensorAdd_SP", 12, 1, 3);
-    layer(&g, 5, "LayerNormalizationLayer_SP", 13, 5, 9);
-    layer(&g, 6, "TensorTranspose", 20, 1, last);
-    layer(&g, 7, "ConvolutionReluPoolingLayer2", 22, 1, last);
-    layer(&g, 8, "TensorTranspose", 21, 1, 7);
-    layer(&g, 9, "MultiStreamProcessor_SP", 23, 1, last);
-    u32 *state = states(&g, offset + b), add[26], glu[NPU_GLU_PREFIX_WORDS];
+    u32 index = 0;
+    layer(&g, index++, "TensorTranspose", 10, 1, 10);
+    if (!direct) layer(&g, index++, "TensorTranspose", 17, 1, last);
+    layer(&g, index++, "ConvolutionReluPoolingLayer2", 19, 1, last);
+    layer(&g, index++, "TensorTranspose", 18, 1, 6);
+    layer(&g, index++, "TensorAdd_SP", 12, 1, 3);
+    layer(&g, index++, "LayerNormalizationLayer_SP", 13, 5, 9);
+    layer(&g, index++, "TensorTranspose", 20, 1, last);
+    layer(&g, index++, "ConvolutionReluPoolingLayer2", 22, 1, last);
+    layer(&g, index++, "TensorTranspose", 21, 1, 7);
+    layer(&g, index++, "MultiStreamProcessor_SP", 23, 1, last);
+    u32 *state = states(&g, offset + b);
     memset(g.coeff + a/4, 0, NPU_LN_COEFF);
-    if (!state || !npu_layernorm_embedded(NPU_LN_GLU, 0, end, c->residual_fl, c->norm_fl,
-            d, g.operation, g.patch, g.ranges, state, g.coeff + a/4) ||
-        !sp_residual_descriptor(N, C, c->project_fl, c->residual_fl, high, first + 96, add) ||
+    if (!state || !sp_residual_descriptor(N, C, c->project_fl, c->residual_fl, high, first + 96, add) ||
         !npu_glu_projection(N, 2*C, c->gate_fl, c->output_fl, 60, second + 96, glu)) return 0;
 
     const u32 base[] = {1,20,8,last};
     memcpy(g.patch, base, sizeof base);
-    for (u32 i = 0; i < LOADS; ++i) {
-        u32 src, dst;
-        if (!npu_transpose_head_tile(d + 48*i, SRAM_BASE, i, &src, &dst)) return 0;
+    for (u32 i = 0; i < loads; ++i) {
+        u32 src = 0, dst = 0, at = direct ? high : SRAM_BASE;
+        if (direct) {
+            if (!npu_transpose_heads(d, 4, C/4, high, 0)) return 0;
+        } else if (!npu_transpose_head_tile(d + 48*i, at, i, &src, &dst)) return 0;
         operation(&g, i, 0, 8, 1 + 4*i, 4, 0);
         const u32 load[][7] = {{0,20,0,0,0,1},{1,24,1,0,src},
-                               {1,28,8,last,SRAM_BASE + dst},{1,76,8,last,SRAM_BASE + PLANE,1}};
+                               {1,28,8,last,at + dst},{1,76,8,last,at + PLANE,1}};
         memcpy(g.patch + (1 + 4*i)*7, load, sizeof load);
     }
-    /* Both projections transpose into the high ring, convolve into
-     * the low ring, then transpose back before the stream processor. */
+    /* The native head load already writes channel-major rows into the
+     * high ring. The normalized gate input still needs a transpose. */
     for (u32 i = 0; i < 2; ++i) {
-        u32 start = i ? 30 : LOADS, layer_id = i ? 6 : 1, fn = i ? 10 : 1;
-        u32 row = i ? 124 : 1 + LOADS * 4;
+        u32 start = i ? gate : project - 1, layer_id = (i ? 6 : 1) - direct;
+        u32 fn = i ? layer_id + 4 : layer_id;
+        u32 row = i ? gate_patch : 1 + loads * 4;
         u32 width = (i+1) * PLANE, dest = end - width;
-        if (!npu_transpose_sram(d + start*48, N, C) ||
+        u32 skip = !i && direct;
+        if ((!skip && !npu_transpose_sram(d + start*48, N, C)) ||
             !npu_transpose_sram(d + (start+2)*48, (i+1)*C, N)) return 0;
-        for (u32 j = 0; j < 3; ++j) {
+        for (u32 j = skip; j < 3; ++j) {
             u32 count = j == 1 ? 6 : 5;
             operation(&g, start+j, layer_id+j, j == 1 ? 2 : 8, row, count, fn+j);
             const u32 move[][7] = {
@@ -1676,18 +1691,20 @@ size_t npu_context(struct npu_buffer out, const struct npu_context *c)
         operation(&g, start+3, layer_id+3, 6, row, 5+i, fn+3);
         const u32 sum[][7] = {{0,20+sizeof add,0,0,0,1},{1,136,8,last,high},
                               {1,140,8,last,end,1},{1,24,1,1},{1,28,2}};
-        const u32 gate[][7] = {{0,20+sizeof glu,0,0,0,1},{1,136,8,last,dest},
+        const u32 gated[][7] = {{0,20+sizeof glu,0,0,0,1},{1,136,8,last,dest},
                                {1,140,8,last,end,1},{1,24,8,last,dest + 2*C},
                                {1,84,8,last,end,1},{1,28,2,1}};
-        memcpy(g.patch + row*7, i ? gate : sum, i ? sizeof gate : sizeof sum);
+        memcpy(g.patch + row*7, i ? gated : sum, i ? sizeof gated : sizeof sum);
     }
+    if (!npu_layernorm_embedded(NPU_LN_GLU, norm, end, c->residual_fl, c->norm_fl,
+            d, g.operation, g.patch, g.ranges, state, g.coeff + a/4)) return 0;
     u32 pos = 40;
     for (u32 i = 0; i < g.steps; ++i) {
-        if (i >= 20 && i < 30) { pos += g.ranges[2*i+3]; continue; }
-        u32 prefix = i == 19 ? sizeof add : i == 33 ? sizeof glu : 0;
+        if (i >= norm && i < gate) { pos += g.ranges[2*i+3]; continue; }
+        u32 prefix = i + 1 == norm ? sizeof add : i + 1 == g.steps ? sizeof glu : 0;
         g.ranges[2*i+2] = pos;
         g.ranges[2*i+3] = prefix + 32;
-        if (prefix) memcpy(state + pos/4, i == 19 ? add : glu, prefix);
+        if (prefix) memcpy(state + pos/4, i + 1 == norm ? add : glu, prefix);
         const u32 run[] = {0x08010e4c,prefix ? 0x04b3f040 : 0x04b3e040,
                            0x08010e5a,0x00451440,0x08010428,0,0x08010429,0};
         memcpy(state + (pos + prefix)/4, run, sizeof run);

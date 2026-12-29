@@ -5,6 +5,7 @@
 #include "attn_rescale.h"
 #include "attn_finish.h"
 #include "transpose.h"
+#include "heads.h"
 #include "sp.h"
 #include "silu.h"
 #include "activation.h"
@@ -402,63 +403,69 @@ static int context(const struct run *r)
     };
     struct nbg_span desc, params, project, gate;
     uint32_t d[48];
-    if (!nbg_model_section(&r->model, NBG_NN, &desc) || desc.bytes != 34 * sizeof d ||
+    if (!nbg_model_section(&r->model, NBG_NN, &desc) ||
+        (desc.bytes != 34 * sizeof d && desc.bytes != 18 * sizeof d) ||
         !nbg_model_section(&r->model, NBG_DYNA_IO, &params) || params.bytes != 2 * C * sizeof(float) ||
         !nbg_model_table(&r->model, NBG_COEFF_TABLE, 0, &project) ||
         !nbg_model_table(&r->model, NBG_COEFF_TABLE, 2, &gate)) return 0;
     memcpy(w->ffn.affine, params.data, params.bytes);
-    /* Both layouts have 34 steps. Pick the candidate by the first
-     * projection's width, then verify the entire graph with matches(). */
-    memcpy(d, desc.data + 17 * sizeof d, sizeof d);
-    c.layout = ((d[1] >> 6) & 8191) == 64 ? NPU_ENCODER_NATIVE : NPU_ENCODER_REFERENCE;
-    memcpy(d, desc.data + 19 * sizeof d, sizeof d);
+    /* The two schedules differ only up to the first projection. */
+    const unsigned steps = desc.bytes / sizeof d, first = steps - 17;
+    c.layout = first == 1 ? NPU_ENCODER_NATIVE : NPU_ENCODER_REFERENCE;
+    memcpy(d, desc.data + (first + 2) * sizeof d, sizeof d);
     int point;
     if (!sp_residual_fractions(d, &point, &c.residual_fl) || point < 0) return 0;
     c.project_fl = point;
-    memcpy(d, desc.data + 28 * sizeof d, sizeof d);
+    memcpy(d, desc.data + (steps - 6) * sizeof d, sizeof d);
     c.norm_fl = 1 + (d[23] >> 25);
-    memcpy(d, desc.data + 33 * sizeof d, sizeof d);
+    memcpy(d, desc.data + (steps - 1) * sizeof d, sizeof d);
     c.gate_fl = npu_glu_projection_fl(d);
-    if (!fused_linear(w, &c.project, 0, desc.data + 17 * sizeof d, project) ||
-        !fused_linear(w, &c.gate, 1, desc.data + 31 * sizeof d, gate) ||
+    if (!fused_linear(w, &c.project, 0, desc.data + first * sizeof d, project) ||
+        !fused_linear(w, &c.gate, 1, desc.data + (steps - 3) * sizeof d, gate) ||
         !matches(r, npu_context(r->canonical, &c))) return 0;
 
     const uint32_t *nn = words(r, NBG_NN), *variance = words(r, NBG_COEFF) + project.bytes / 4;
     int16_t *low = w->ffn.low, *high = w->ffn.high;
     /* The 704-channel scratch plane holds both layouts of the paired gate. */
     int16_t *paired = high + N * H;
-    return npu_transpose_run(nn, r->input, low) && npu_transpose_run(nn + 16 * 48, low, high) &&
-           npu_linear_run(&c.project, high, low) && npu_transpose_run(nn + 18 * 48, low, high) &&
+    if (c.layout == NPU_ENCODER_NATIVE) {
+        if (!npu_transpose_run(nn, r->input, high)) return 0;
+    } else if (!npu_transpose_run(nn, r->input, low) ||
+               !npu_transpose_run(nn + (first - 1)*48, low, high)) return 0;
+    return npu_linear_run(&c.project, high, low) && npu_transpose_run(nn + (first + 1)*48, low, high) &&
            add_residual(r, high, point, c.residual_fl) &&
            npu_layernorm_evaluate(N, C, variance, c.affine, c.affine + C, r->output, high,
                                    c.residual_fl, c.norm_fl) &&
-           npu_transpose_run(nn + 30 * 48, high, low) && npu_linear_run(&c.gate, low, high) &&
-           npu_transpose_run(nn + 32 * 48, high, paired) &&
+           npu_transpose_run(nn + (steps - 4)*48, high, low) && npu_linear_run(&c.gate, low, high) &&
+           npu_transpose_run(nn + (steps - 2)*48, high, paired) &&
            npu_glu_evaluate(N, H, c.gate_fl, c.output_fl, paired, r->output + r->y[0].logical_bytes);
 }
 
 /* The NN writes [head, channel, frame]. Q and V export each head
  * with frames first. K already has the required layout. */
-static int export_heads(const int16_t *src, uint8_t *dst, unsigned heads, unsigned width)
+static int export_heads(const uint32_t *store, const int16_t *src, uint8_t *dst,
+                        unsigned heads, unsigned width)
 {
+    if (store) return npu_transpose_run(store, src, dst);
+    /* In the reference schedule an intermediate transpose and several
+     * tiled stores together implement the same per-head transpose. */
     uint32_t d[48];
     if (!npu_transpose_sram(d, width, 128)) return 0;
-    for (unsigned h = 0; h < heads; ++h) {
-        unsigned offset = h * width * 128;
-        if (!npu_transpose_run(d, src + offset, dst + 2 * offset)) return 0;
-    }
-    return 1;
+    d[4] = heads;
+    return npu_transpose_run(d, src, dst);
 }
 
-static int project_qkv(const uint32_t *nn, const struct npu_linear *q, const struct npu_linear *v,
-                       const struct npu_linear *k, int16_t *low, int16_t *high, uint8_t *output)
+static int project_qkv(const uint32_t *nn, const struct npu_entry *e, int direct,
+                       int16_t *low, int16_t *high, uint8_t *output)
 {
     /* All three projections read the same normalized rows. */
     enum { K = 2 * 128 * 352, V = K + 2 * 128 * 176 };
     if (!npu_transpose_run(nn, high, low) ||
-        !npu_linear_run(q, low, high) || !export_heads(high, output, 8, 44) ||
-        !npu_linear_run(v, low, high) || !export_heads(high, output + V, 4, 45) ||
-        !npu_linear_run(k, low, high)) return 0;
+        !npu_linear_run(&e->q, low, high) ||
+        !export_heads(direct ? nn + 2*48 : NULL, high, output, 8, 44) ||
+        !npu_linear_run(&e->v, low, high) ||
+        !export_heads(direct ? nn + 4*48 : NULL, high, output + V, 4, 45) ||
+        !npu_linear_run(&e->k, low, high)) return 0;
     memcpy(output + K, high, V - K);
     return 1;
 }
@@ -473,10 +480,11 @@ static int feedforward(const struct run *r, int entry)
     };
     struct nbg_span desc, params, up, swish, down;
     uint32_t d[48];
-    const unsigned reference = entry ? 48 : 29;
+    const unsigned reference = 29 + (entry ? NPU_HEAD_REFERENCE_STEPS : 0);
+    const unsigned native = 27 + (entry ? NPU_HEAD_STEPS : 0);
     if (f.input_fl < -15 || f.input_fl > 15 ||
         !nbg_model_section(&r->model, NBG_NN, &desc) ||
-        (desc.bytes != reference * sizeof d && desc.bytes != (reference - 2) * sizeof d) ||
+        (desc.bytes != reference * sizeof d && desc.bytes != native * sizeof d) ||
         !nbg_model_section(&r->model, NBG_DYNA_IO, &params) || params.bytes != sizeof w->ffn.affine ||
         !nbg_model_table(&r->model, NBG_COEFF_TABLE, 1, &up) ||
         !nbg_model_table(&r->model, NBG_COEFF_TABLE, 2, &swish) || swish.bytes != 4 * ACT_WORDS ||
@@ -484,7 +492,7 @@ static int feedforward(const struct run *r, int entry)
     /* The native layout omits the inverse transposes around Swish.
      * Everything from the down projection onwards keeps its relative order. */
     f.layout = desc.bytes == reference * sizeof d ? NPU_ENCODER_REFERENCE : NPU_ENCODER_NATIVE;
-    const unsigned qkv = desc.bytes / sizeof d - (entry ? 19 : 0);
+    const unsigned qkv = f.layout == NPU_ENCODER_REFERENCE ? 29 : 27;
     const unsigned down_step = qkv - 14;
     memcpy(w->ffn.affine, params.data, params.bytes);
     memcpy(d, desc.data + 8 * sizeof d, sizeof d);
@@ -510,7 +518,8 @@ static int feedforward(const struct run *r, int entry)
             struct nbg_span coeff;
             *heads[i] = (struct npu_linear){.rows=N, .inputs=C, .outputs=widths[i],
                                             .input_scale=1, .output_scale=1};
-            memcpy(d, desc.data + (qkv + indices[i]) * sizeof d, sizeof d);
+            unsigned index = f.layout == NPU_ENCODER_REFERENCE ? indices[i] : 1 + 2*i;
+            memcpy(d, desc.data + (qkv + index) * sizeof d, sizeof d);
             if (!nbg_model_table(&r->model, NBG_COEFF_TABLE, 5+i, &coeff) ||
                 !npu_linear_decode(d, coeff.data, coeff.bytes, heads[i], w->ffn.heads + C * offset,
                                    w->ffn.bias + H+C+offset, w->ffn.scales + H+C+offset)) return 0;
@@ -537,7 +546,8 @@ static int feedforward(const struct run *r, int entry)
                                 entry ? (const void *)r->output : high, entry ? high : (void *)r->output,
                                 f.residual_fl, f.output_fl)) return 0;
     if (!entry) return 1;
-    return project_qkv(nn + qkv * 48, &e.q, &e.v, &e.k, low, high, r->output + 2*N*C);
+    return project_qkv(nn + qkv * 48, &e, f.layout == NPU_ENCODER_NATIVE, low, high,
+                       r->output + 2*N*C);
 }
 
 static int add_u8(const struct run *r)

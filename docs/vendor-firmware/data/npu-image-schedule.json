@@ -34,6 +34,11 @@
         "For this unpooled 1x1 pass, 128 positions require four groups of 32 per filter. Six filters occupy 24 of 32 entries. A 64 by 2 tile keeps this grouping and removes the second horizontal tile."
       ],
       [
+        "setTranspose2Info, GetTranspose2OutputAddress, doTransposePhase2",
+        "0x15430c-0x154794,0x14063c-0x1406a8,0x15c1aa-0x15c3d4",
+        "A transpose advances the plane independently of row and column. Use one plane per attention head. External and SRAM plane pitches are packed. The two scratch tiles alone use a padded line pitch."
+      ],
+      [
         "GetNnInst",
         "0x15843b,0x15847c,0x1584aa-0x158509",
         "Extended descriptor. Mode w20[29:27] | w28[27]<<3. Mode 1 enables secondary input."

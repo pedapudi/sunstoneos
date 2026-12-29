@@ -115,6 +115,36 @@ int npu_transpose_head_tile(uint32_t d[48], uint32_t sram_offset, uint32_t tile,
     return 1;
 }
 
+int npu_transpose_heads(uint32_t d[48], uint32_t heads, uint32_t features,
+                        uint32_t base, int store)
+{
+    /* Neither the plane pitch nor the external tensor includes the
+     * padding of the two 16-byte-aligned scratch tiles. */
+    if (!d || !heads || heads > 8191 || !features || features > 8192 / FRAMES) return 0;
+    const uint32_t stride = (2 * features + 15) & ~15u;
+    const uint32_t scratch = 2 * FRAMES * stride, plane = 2 * features * FRAMES;
+    if (base % 256 || base < SRAM_BASE + scratch || base > SRAM_END ||
+        heads > (SRAM_END - base) / plane) return 0;
+    uint32_t rows = store ? features : FRAMES, cols = store ? FRAMES : features;
+    transpose(d, rows, cols, rows, cols, 2);
+    d[4] = heads;
+    if (store) {
+        d[10] = stride;
+        d[19] = NO_RING;
+        d[20] = heads * plane / 64;
+        d[24] = base - scratch;
+        d[25] = base;
+        d[31] |= 3u << 11;
+    } else {
+        d[9] = stride;
+        d[13] = (base - scratch) / 16;
+        d[14] = base / 16;
+        d[18] = heads * plane / 64;
+        d[21] = NO_RING;
+    }
+    return 1;
+}
+
 /* Share the remainder among the leading tiles. */
 static uint32_t split(uint32_t n, uint32_t tiles, uint32_t tile, uint32_t *first)
 {
@@ -195,8 +225,11 @@ int npu_transpose_run(const uint32_t d[48], const void *input, void *output)
         d[12] != d[11] || d[3] != (tile_cols << 19 | tile_rows << 6 | 8u)) return 0;
     const unsigned char *src = input;
     unsigned char *dst = output;
-    for (uint32_t r = 0; r < rows; ++r)
-        for (uint32_t c = 0; c < cols; ++c)
-            memcpy(dst + c * dst_stride + cell * r, src + r * src_stride + cell * c, cell);
+    if (!d[4] || d[4] > (SRAM_END - SRAM_BASE) / plane) return 0;
+    for (uint32_t p = 0; p < d[4]; ++p)
+        for (uint32_t r = 0; r < rows; ++r)
+            for (uint32_t c = 0; c < cols; ++c)
+                memcpy(dst + p * plane + c * dst_stride + cell * r,
+                       src + p * plane + r * src_stride + cell * c, cell);
     return 1;
 }

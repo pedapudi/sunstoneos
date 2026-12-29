@@ -29,6 +29,11 @@ enum { NPU_TRANSPOSE_HEAD_TILES = 16 };
 int npu_transpose_head_tile(uint32_t descriptor[48], uint32_t sram_offset,
                             uint32_t tile, uint32_t *src_offset, uint32_t *dst_offset);
 
+/* Transpose packed INT16 matrices independently, keeping the head axis
+ * outermost. Use the free window immediately below the SRAM tensor. */
+int npu_transpose_heads(uint32_t descriptor[48], uint32_t heads, uint32_t features,
+                        uint32_t sram_offset, int store);
+
 /* The graph writer patches two disjoint SRAM rings for this pass. */
 int npu_transpose_sram(uint32_t descriptor[48], uint32_t rows, uint32_t cols);
 

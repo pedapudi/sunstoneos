@@ -4,9 +4,12 @@ from mimus_calibration import calibration, dequantize, first_shift, projection, 
 
 def extract(graph):
     xfl, residual, yfl, desc, (attention, _, pointwise) = calibration(graph)
-    project = residual - second_shift(desc[19])
-    norm = second_shift(desc[28])
-    gate = -first_shift(desc[33])
+    if len(desc) not in (18, 34):
+        raise ValueError('unknown context layout')
+    # Both layouts end with residual, normalization and the gate.
+    project = residual - second_shift(desc[-15])
+    norm = second_shift(desc[-6])
+    gate = -first_shift(desc[-1])
     steps = [scales(attention, 176, xfl, project), scales(pointwise, 352, norm, gate)]
     return [xfl, project, residual, norm, gate, yfl], steps, []
 

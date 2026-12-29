@@ -518,7 +518,7 @@ for flags in ((), ('--reference-layout',)):
     outputs.append(run('emulate', graph, data=raw))
     # The physical descriptor counts are distinct even for the same arithmetic.
     nn = sections_of(nb)[nbg_fixture.NN]
-    assert len(nn) == (48 if flags else 46) * 192
+    assert len(nn) == (48 if flags else 33) * 192
     width, = struct.unpack_from('<I', nn, 11 * 192 + 4)
     assert (width >> 6 & 8191, width >> 19) == ((128, 1) if flags else (64, 2))
 assert outputs[0] == outputs[1] and any(outputs[0][45056:])

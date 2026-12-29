@@ -427,8 +427,11 @@ python3 tools/npu/mimus.py build --npucc "$cc" --loader "$loader" \
 
 The default schedule keeps channel-major data through elementwise Swish
 and straight from the temporal filter into the projection. Each pointwise
-filter sees 64 by 2 positions in one tile. The inputs, outputs, coefficient
-order and rounding stay the same. For a byte comparison against the deployed
+filter sees 64 by 2 positions in one tile. The three attention projections
+share one normalized input. Q and V transpose each head during export.
+K already has the required frame order. The context projection reads each
+head in channel order during import. Tensor layout at graph boundaries,
+coefficient order and rounding stay the same. For a byte comparison against the deployed
 pack, pass `--reference-layout` to `mimus.py build` or directly after
 `npucc compile` for an encoder block. The emulator checks the entire
 regenerated graph in either layout.

@@ -7,10 +7,14 @@ from feedforward import feedforward, feedforward_scales
 
 def extract(graph):
     xfl, residual, qfl, kfl, vfl, desc, coeffs = calibration(graph)
-    formats, steps = feedforward_scales(desc[:-19], coeffs[:5], xfl)
+    # The reference expands each projection into several transpose tiles.
+    end = {48: 29, 33: 27}.get(len(desc))
+    if not end:
+        raise ValueError('unknown entry layout')
+    formats, steps = feedforward_scales(desc[:end], coeffs[:5], xfl)
     if formats[-1] != residual:
         raise ValueError('entry residual scale disagrees with its output')
-    attention = second_shift(desc[-21])
+    attention = second_shift(desc[end-2])
     query, value, key = coeffs[5:]
     steps.extend([scales(query, 352, attention, qfl), scales(value, 180, attention, vfl),
                   scales(key, 176, attention, kfl)])

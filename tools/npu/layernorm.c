@@ -346,12 +346,14 @@ static int lower(const struct layout l, u32 middle, u32 *descriptors, u32 *opera
     u32 start = sizeof init, slot = 0, patch = 1, index = 0, layer = 0, function = 0;
     u32 param = 0, table = 0;
     if (l.site == NPU_LN_GLU) {
-        /* Four heads, four load tiles per head, then transpose,
-         * projection, transpose and a six-pair SP residual add. */
-        const u32 loads = 4 * 4;
-        index = loads + 4;
-        layer = function = 1 + 4;
-        patch += loads * 4 + 5 + 6 + 5 + 5;
+        /* Continue from the residual add, independent of how its inputs
+         * were tiled. Operation zero is the graph setup. */
+        if (!middle) return 0;
+        const u32 *add = operations + 8 * middle;
+        index = middle;
+        layer = add[2] + 1;
+        function = add[7] + 1;
+        patch = add[4] + add[5];
         slot = 6;
         start += index * 32 + 8 + slot * 16;
         table = 1;
