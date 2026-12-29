@@ -1601,3 +1601,74 @@ size_t npu_subsample(struct npu_buffer out, const struct npu_subsample_kernel st
     layer(&g, 6, "TensorTranspose", 22, 2, 2);
     return seal(&g);
 }
+
+/* A vision program starts and ends at external tensor ports. All internal
+ * addresses are byte offsets into one reusable pool. Decode each instruction
+ * and regenerate it here so a recipe cannot smuggle in command words. */
+size_t npu_vision(struct npu_decode_workspace *w, u32 steps, u32 kernels,
+                  int (*next)(void *, struct npu_vision_step *), void *context)
+{
+    struct graph g = {0};
+    struct npu_buffer out = {w->canonical, sizeof w->canonical};
+    if (kernels < 2 || kernels > steps || steps > out.bytes / 192) return 0;
+    struct layout l = {1,1,steps,steps,steps,1+3*steps+kernels,40+32*steps,kernels,0,0,0,1};
+    if (!begin(&g, out, "vision", l)) return 0;
+    /* External quantizers belong to the published two-class image model.
+     * Intermediate filters already encode their combined multipliers. */
+    tensor(g.input, 224,224,3,2,2,0x3b808081,0, "input/output[0]");
+    tensor(g.output, 2,1,0,2,2,0x3ad50e53,128, "uid_1_out_0");
+    memcpy(g.patch, (u32[7]){1,20,8,UINT32_MAX}, 28);
+    u32 ci = 0, first = 1, off = 0, peak = 0;
+    for (u32 i = 0; i < steps; ++i) {
+        struct npu_vision_step s = {0};
+        if (!next(context, &s)) return 0;
+        u32 *d = g.descriptor + i*48, *p = s.words;
+        int last = i + 1 == steps;
+        uint64_t read, written;
+        if (s.bytes) {
+            if (ci >= kernels || s.bytes > g.capacity - off) return 0;
+            u32 channels = p[4] & 16383, groups = p[22] & (1u << 17) ? channels : 1;
+            struct npu_conv c = {.width=p[1] >> 6 & 8191,.height=p[1] >> 19,
+                .inputs=groups > 1 ? channels : p[0] >> 6 & 16383,.outputs=channels,
+                .input_zero=p[15] >> 2,.output_zero=p[22] >> 8,.input_scale=1,.output_scale=1,
+                .groups=groups,.kernel=p[0] >> 2 & 15,.pad=-p[2] & 7,.stride=1+(p[20] >> 30 & 1)};
+            struct npu_conv_bank *b = w->conv;
+            u32 sram;
+            uint8_t *dst = (uint8_t *)g.coeff + off;
+            if (!npu_conv_unpack(p, s.coeff, s.bytes, &c, b->weights, b->bias, NULL) ||
+                npu_conv_lower(&c, d, dst, g.capacity - off, &sram) != s.bytes ||
+                memcmp(d, p, sizeof s.words) || memcmp(dst, s.coeff, s.bytes)) return 0;
+            if (*g.sram < sram) *g.sram = sram;
+            g.coeff_range[2*ci] = off;
+            g.coeff_range[2*ci+1] = s.bytes;
+            off += s.bytes;
+            read = c.width*c.height*c.inputs;
+            written = npu_conv_extent(&c, c.width)*npu_conv_extent(&c, c.height)*c.outputs;
+            if ((!i && (s.src || c.width != 224 || c.height != 224 || c.inputs != 3 || c.input_zero)) ||
+                (last && (s.dst || written != 2 || c.outputs != 2 || c.output_zero != 128))) return 0;
+        } else {
+            u32 n = p[0], bytes = p[1], src = p[2], dst = p[3];
+            if (!i || last || !n || n > 8191 || !bytes || bytes > UINT16_MAX ||
+                src < bytes || dst < bytes || bytes > NPU_LINEAR_COEFF_MAX / n) return 0;
+            npu_slice_external(d, n, 1, bytes, bytes, src, dst);
+            *g.sram = 512*1024; /* NT divides the entire image cache into two windows. */
+            read = (uint64_t)(n-1)*src + bytes;
+            written = (uint64_t)(n-1)*dst + bytes;
+        }
+        uint64_t x = s.src + read, y = s.dst + written;
+        if (x > UINT32_MAX - 1024 || y > UINT32_MAX - 1024 ||
+            (i && !last && s.src < y && s.dst < x)) return 0;
+        if (i && x > peak) peak = x;
+        if (!last && y > peak) peak = y;
+        u32 count = s.bytes ? 4 : 3;
+        pass(&g, i, s.bytes ? "Convolution" : "TensorCopy", i+1, s.bytes ? 2 : 1,
+             s.bytes ? 2 : 8, first, count);
+        const u32 patches[][7] = {{0,20,0,0,0,1},{1,24,i ? 3 : 1,i ? UINT32_MAX : 0,s.src},
+            {1,28,last ? 2 : 3,last ? 0 : UINT32_MAX,s.dst},{1,20,5,ci,0,1}};
+        memcpy(g.patch + first*7, patches, count * sizeof patches[0]);
+        first += count;
+        ci += !!s.bytes;
+    }
+    *g.pool = peak + 1024; /* Same external access tail as the subsampler. */
+    return ci == kernels ? finish(&g, off, STANDARD, NULL, 0) : 0;
+}

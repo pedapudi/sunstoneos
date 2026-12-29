@@ -390,11 +390,11 @@ int ss_key_report(struct ss_key_report *report);
  *   graph_bytes   the longest graph ss_npu_register_graph will be given; tensor_bytes its largest input or output total,
  *                 with each tensor counted in whole 4 KiB pages. The graph's working memory counts with the outputs.
  *                 Both are needed unless a pack is given.
- *   pack, pack_bytes  optional, queue only: a graph pack (tools/npu-external-pack.py: an index, then the graphs), for
- *                 example a file read into memory. The open copies its graphs, registers graph i as model i and sizes
- *                 slot i from graph i alone (slots == graphs); no further graph can be registered. The buffer must stay
- *                 unchanged until the open returns nonzero. Without a pack every slot is sized by graph_bytes and
- *                 tensor_bytes and the application registers its graphs afterwards.
+ *   pack, pack_bytes  optional graph index and payloads (tools/npu-external-pack.py). Open copies the pack and
+ *                 registers each graph by index. The queue uses one slot per graph, with sizes taken from that graph.
+ *                 Synchronous runs reuse a slot sized for the largest graph. Aliases require the queue. Keep the buffer
+ *                 unchanged until open returns nonzero. Without a pack, size each slot with graph_bytes and tensor_bytes
+ *                 and register graphs after opening.
  * Call repeatedly with the same declaration until it completes: 0 while the NPU comes up (memory, layout, power and
  * clocks, about as long as laying out the graphs), 1 open, -1 failed: a declaration that does not fit, a second
  * declaration that differs (the NPU is one device), no NPU that answers, or a thermal policy that is not NORMAL. A

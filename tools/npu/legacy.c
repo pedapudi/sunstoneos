@@ -1,7 +1,8 @@
-/* Legacy NN operations address a shared external pool and a circular SRAM
- * window. Resolve offsets only within emulator scratch. Verify
- * the graph digest since command and cache controls are not emulated. */
+/* Resolve UINT8 image addresses only within emulator scratch. Verify
+ * command and cache controls by canonical reconstruction for native
+ * programs and by digest for the published legacy model. */
 #include "legacy.h"
+#include "encoding.h"
 #include "coeff.h"
 #include "a733_storage_digest.h"
 #include <string.h>
@@ -321,6 +322,49 @@ size_t npu_legacy_parameters(struct npu_workspace *work, const struct nbg_model 
     return bank == model->sections[NBG_COEFF_TABLE].bytes / 8 ? used : 0;
 }
 
+struct vision_reader {
+    const struct nbg_model *model;
+    struct nbg_span desc;
+    unsigned step, bank;
+};
+
+static int read_vision(void *context, struct npu_vision_step *s)
+{
+    struct vision_reader *r = context;
+    struct nbg_operation op;
+    struct nbg_patch x, y;
+    const struct nbg_model *m = r->model;
+    uint32_t *d = s->words;
+    memcpy(d, r->desc.data + r->step * sizeof s->words, sizeof s->words);
+    if (!nbg_model_operation(m, ++r->step, &op) ||
+        !nbg_model_patch(m, op.first_patch + 1, &x) ||
+        !nbg_model_patch(m, op.first_patch + 2, &y)) return 0;
+    s->src = x.source_offset;
+    s->dst = y.source_offset;
+    if (op.kind == 8) {
+        d[0] = d[4];
+        d[1] = d[5];
+        d[2] = (d[16] >> 16) | ((d[11] >> 12) << 16);
+        d[3] = (d[8] >> 16) | ((d[12] >> 12) << 16);
+        return 1;
+    }
+    struct nbg_span coeff;
+    if (op.kind != 2 || !nbg_model_table(m, NBG_COEFF_TABLE, r->bank++, &coeff)) return 0;
+    s->coeff = coeff.data;
+    s->bytes = coeff.bytes;
+    return 1;
+}
+
+static int canonical_vision(struct npu_workspace *w, const struct nbg_model *m)
+{
+    struct vision_reader r = {.model=m};
+    unsigned steps = m->header.operation_count - 1;
+    if (!nbg_model_section(m, NBG_NN, &r.desc) || r.desc.bytes != (uint64_t)steps * 192) return 0;
+    size_t bytes = npu_vision(&w->decoded, steps, m->sections[NBG_COEFF_TABLE].bytes / 8,
+                              read_vision, &r);
+    return bytes == m->bytes && !memcmp(w->decoded.canonical, m->data, bytes);
+}
+
 int npu_legacy(struct npu_workspace *work, const struct nbg_model *model,
                const uint8_t *input, uint8_t *output, const struct npu_cancel *cancel)
 {
@@ -328,14 +372,16 @@ int npu_legacy(struct npu_workspace *work, const struct nbg_model *model,
     const struct nbg_model_header *h = &model->header;
     struct nbg_span desc;
     struct nbg_tensor x, y;
-    if (h->version != NBG_MODEL_VERSION || h->target != 0x1000003b || h->nn_bytes != 192 ||
+    if (h->target != 0x1000003b || h->nn_bytes != 192 ||
         h->input_count != 1 || h->output_count != 1 || h->operation_count < 2 ||
         !nbg_model_tensor(model, NBG_INPUT, 0, &x) || !nbg_model_tensor(model, NBG_OUTPUT, 0, &y) ||
         !x.logical_bytes || !y.logical_bytes || x.format != 2 || y.format != 2 ||
         x.quantization != 2 || y.quantization != 2 ||
         !nbg_model_section(model, NBG_NN, &desc) || desc.bytes / 192 != h->operation_count - 1)
         return 0;
-    if (!published_model(model)) return 0;
+    if (h->version == NBG_MODEL_VERSION) {
+        if (!published_model(model)) return 0;
+    } else if (h->version != NBG_MODEL_DIRECTORY_VERSION || !canonical_vision(work, model)) return 0;
 
     /* Relocation sources 1/2 are the ports, 3 is the external pool and 8
      * is VIP SRAM. Reuse the canonical-graph buffer for their disjoint spans. */
@@ -356,7 +402,7 @@ int npu_legacy(struct npu_workspace *work, const struct nbg_model *model,
             struct nbg_operation op;
             uint32_t d[48];
             if (npu_cancelled(cancel) || !nbg_model_operation(model, i, &op) ||
-                op.kind != 2 || op.index != i-1) return 0;
+                (op.kind != 2 && op.kind != 8) || op.index != i-1) return 0;
             memcpy(d, desc.data + (i-1)*sizeof d, sizeof d);
             if (!operation(work, model, &mem, &op, d, check, cancel)) return 0;
         }

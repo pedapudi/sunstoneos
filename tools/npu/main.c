@@ -106,8 +106,31 @@ static int fraction(const char *s)
     return negative ? -(int)v : (int)v;
 }
 
+/* Read one lowered convolution or a strided plane copy at a time. The
+ * second decode bank holds the compressed input until re-encoding. */
+static int read_vision(void *context, struct npu_vision_step *s)
+{
+    FILE *f = context;
+    uint32_t h[3];
+    if (fread(h, sizeof h, 1, f) != 1) return 0;
+    s->src = h[0];
+    s->dst = h[1];
+    s->bytes = h[2];
+    if (!s->bytes) return fread(s->words, 16, 1, f) == 1;
+    struct npu_conv_bank *b = scratch.decoded.conv + 1;
+    s->coeff = (const uint8_t *)b;
+    return s->bytes <= sizeof *b && fread(s->words, sizeof s->words, 1, f) == 1 &&
+           fread(b, s->bytes, 1, f) == 1;
+}
+
 static size_t compile(struct npu_buffer b, int n, char **a)
 {
+    if (n == 1 && !strcmp(a[0], "vision")) {
+        uint32_t counts[2];
+        if (fread(counts, sizeof counts, 1, stdin) != 1) return 0;
+        size_t size = npu_vision(&scratch.decoded, counts[0], counts[1], read_vision, stdin);
+        return fgetc(stdin) == EOF && !ferror(stdin) ? size : 0;
+    }
     int attention = !strcmp(a[0], "attention") || !strcmp(a[0], "attention-rounded");
     if (attention || !strcmp(a[0], "subsample") || !strcmp(a[0], "temporal") || !strcmp(a[0], "context") ||
         !strcmp(a[0], "entry") || !strcmp(a[0], "feedforward")) {
@@ -453,7 +476,8 @@ int main(int argc, char **argv)
         free(data);
         fclose(f);
     } else {
-        fputs("npucc compile relu DIMS... F\n"
+        fputs("npucc compile vision < PLAN\n"
+              "npucc compile relu DIMS... F\n"
               "npucc compile glu ROWS COLS [INPUT_F] OUTPUT_F\n"
               "npucc compile reciprocal DIMS... f16|F\n"
               "npucc compile softmax DIMS...\n"

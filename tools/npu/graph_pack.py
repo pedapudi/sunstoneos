@@ -5,6 +5,12 @@ import subprocess
 PAGE = 4096
 
 
+def sections_of(graph):
+    count, = struct.unpack_from('<I', graph, 56)
+    return {kind: graph[start:start + size] for kind, start, _, size, *_ in
+            struct.iter_unpack('<11I', graph[60:60 + 44 * count])}
+
+
 def pack(count, payloads):
     region = bytearray(16 + 16 * count)
     region.extend(bytes(-len(region) % PAGE))

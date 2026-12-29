@@ -628,7 +628,8 @@ static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, 
         return concat(&r);
     }
     if (h->input_count > 3 && (h->input_count != 8 || h->output_count != 3)) return 0;
-    if (h->version == NBG_MODEL_VERSION) return npu_legacy(work, &r.model, input, output, cancel);
+    if (h->version == NBG_MODEL_VERSION || (r.x->format == 2 && h->pool_bytes && h->operation_count > 3))
+        return npu_legacy(work, &r.model, input, output, cancel);
     unsigned rows = r.x[0].sizes[1], cols = r.x[0].sizes[0], fraction = r.y[0].fixed_position;
     if (h->input_count == 8) return attention(&r);
     if (h->output_count > 2)

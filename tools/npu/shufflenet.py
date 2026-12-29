@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
-from graph_pack import pack
+from graph_pack import pack, sections_of
 
 
 def extract(compiler, graph, archive):
@@ -87,6 +87,83 @@ def lower(compiler, folder, params, layout, x):
     return np.zeros(shape, np.uint8)
 
 
+def fuse(compiler, folder, layout):
+    """Schedule the branches in a shared external pool. Release each tensor
+    after its final reader. A split only changes the starting address."""
+    live = {}
+    program = bytearray()
+    steps = kernels = bank = 0
+
+    def alloc(size):
+        base = 0
+        for start, length in sorted(live.items()):
+            if base + size <= start:
+                break
+            base = (start + length + 255) & ~255
+        live[base] = size
+        return base
+
+    def conv(src, *, keep=False, final=False):
+        nonlocal bank, steps, kernels
+        (channels, h, w), block, groups = layout[bank]
+        dst = 0 if final else alloc(channels * h * w)
+        if block <= 0 or (block < channels and groups != channels):
+            raise ValueError('only depthwise planes can split')
+        for start in range(0, channels, block):
+            fields = sections_of((folder / f'{bank}-{start}.nb').read_bytes())
+            width, height, inputs = struct.unpack_from('<3I', fields[1], 4)
+            shape = struct.unpack_from('<3I', fields[2], 4)
+            if shape != (w, h, min(block, channels-start)) or len(fields[7]) != 192:
+                raise ValueError(f'wrong shape in filter bank {bank}')
+            x = src + start * width * height
+            if bank and not any(a <= x and x + width * height * inputs <= a + n for a, n in live.items()):
+                raise ValueError(f'unallocated input to filter bank {bank}')
+            program.extend(struct.pack('<3I', x, dst + start*h*w, len(fields[24])))
+            program.extend(fields[7])
+            program.extend(fields[24])
+            steps += 1
+            kernels += 1
+        if bank and not keep:
+            del live[src]
+        bank += 1
+        return dst
+
+    def join(left, right, channels, plane, *, interleave):
+        nonlocal steps
+        out = alloc(2 * channels * plane)
+        pitch = 2 * plane if interleave else plane
+        second = out + (plane if interleave else channels * plane)
+        for src, dst in ((left, out), (right, second)):
+            program.extend(struct.pack('<7I', src, dst, 0, channels, plane, plane, pitch))
+            steps += 1
+        del live[left]
+        # After joint requantization the right branch is a view of the left allocation.
+        live.pop(right, None)
+        return out
+
+    x = conv(0)
+    for units in (4, 8, 4):
+        for unit in range(units):
+            if unit:
+                left, right = x, conv(x + half, keep=True)
+            else:
+                left = conv(conv(x, keep=True))
+                right = conv(x)
+            right = conv(conv(right))
+            (channels, h, w), _, _ = layout[bank-1]
+            half = channels * h * w
+            if units == 8 and unit == 2:
+                # Preserve both quantization boundaries before interleaving.
+                left = conv(join(conv(left), right, channels, h*w, interleave=False))
+                right = left + half
+            x = join(left, right, channels, h*w, interleave=True)
+    conv(conv(conv(x)), final=True)
+    if bank != len(layout) or live:
+        raise ValueError('incomplete schedule')
+    return subprocess.check_output([compiler, 'compile', 'vision'],
+                                   input=struct.pack('<II', steps, kernels) + program)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--compiler', default='npucc')
@@ -97,6 +174,9 @@ def main():
     build = commands.add_parser('compile')
     build.add_argument('archive', type=Path)
     build.add_argument('folder', type=Path)
+    link = commands.add_parser('fuse', help='run channel joins and shuffles on the NPU')
+    link.add_argument('folder', type=Path)
+    link.add_argument('output', type=Path)
     region = commands.add_parser('pack', help='write a resident graph index in execution order')
     region.add_argument('folder', type=Path)
     region.add_argument('output', type=Path)
@@ -118,6 +198,9 @@ def main():
     layout = json.loads((args.folder / 'layout.json').read_text())
     if len(layout) != 60:
         raise ValueError('expected 60 filter banks')
+    if args.action == 'fuse':
+        args.output.write_bytes(fuse(args.compiler, args.folder, layout))
+        return
     if args.action == 'pack':
         files = [args.folder / f'{i}-{start}.nb'
                  for i, (shape, block, _) in enumerate(layout)

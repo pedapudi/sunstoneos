@@ -22,8 +22,8 @@ import entry
 import feedforward
 import subsample
 import temporal
-from graph_pack import PAGE, inspect, pack
-from mimus_calibration import ports, sections_of
+from graph_pack import PAGE, inspect, pack, sections_of
+from mimus_calibration import ports
 
 # Each encoder layer registers five computations and a second attention slot.
 # The subsampler follows, then three spare registrations per layer.

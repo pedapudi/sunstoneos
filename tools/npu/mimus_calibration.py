@@ -4,18 +4,14 @@ import struct
 
 import numpy as np
 
+from graph_pack import sections_of
+
 
 def fraction(peak, limit=15):
     """Signed INT16 power-of-two quantization used by the encoder."""
     if not math.isfinite(peak) or peak < 0:
         raise ValueError('expected a finite activation magnitude')
     return min(limit, 15 - math.ceil(math.log2(peak))) if peak else limit
-
-
-def sections_of(graph):
-    count, = struct.unpack_from('<I', graph, 56)
-    return {kind: graph[start:start + size] for kind, start, _, size, *_ in
-            struct.iter_unpack('<11I', graph[60:60 + 44 * count])}
 
 
 def ports(sections):

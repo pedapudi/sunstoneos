@@ -2,6 +2,13 @@
 #define SUNSTONE_NPU_ENCODING_H
 #include "npucc.h"
 
+struct npu_vision_step {
+    uint32_t src, dst, bytes, words[48];
+    const uint8_t *coeff;
+};
+size_t npu_vision(struct npu_decode_workspace *, uint32_t steps, uint32_t kernels,
+                  int (*next)(void *, struct npu_vision_step *), void *);
+
 size_t npu_encode_projection(struct npu_buffer, const struct npu_linear *, int fixed);
 
 /* Only the fused multiplier survives coefficient encoding. The emulator
