@@ -8,10 +8,7 @@
 #include "slice.h"
 #include "heads.h"
 #include "subsample_layout.h"
-#include "attn_dot.h"
-#include "attn_reduce.h"
-#include "attn_rescale.h"
-#include "attn_finish.h"
+#include "attn.h"
 #include "activation.h"
 #include "nbg_matmul.h"
 #include "nbg_pointwise.h"
@@ -1718,22 +1715,53 @@ size_t npu_context(struct npu_buffer out, const struct npu_context *c)
     return pos == g.state_bytes ? seal(&g) : 0;
 }
 
+/* Each stage appends its descriptor, operand patches and completion packet
+ * in execution order. Only the reciprocal program has no NN descriptor. */
+void attn_emit(struct attn_sections *s, u32 owner, u32 sub, u32 kind,
+               const u32 data[][7], u32 count, u32 slots, int more)
+{
+    u32 i = ++s->step, shader = kind == 1;
+    u32 index = shader ? 0 : s->neural++;
+    const u32 op[] = {kind,index,s->layer[owner],i,s->patch,count,0,s->first[owner] + sub};
+    memcpy(s->operations + 8 * i, op, sizeof op);
+    memcpy(s->patches + s->patch * 7, data, count * sizeof *data);
+    s->patch += count;
+    u32 bytes = SHADER_DIVISION_STATE_BYTES;
+    if (!shader) {
+        u32 prefix = slots ? 8 + 16 * slots : 0;
+        u32 flags = data[1][1] == 136 ? 0x04b3f040 : 0x04b3e040;
+        const u32 run[] = {0x08010e4c,flags,0x08010e5a,0x00451440,0x08010428,more,0x08010429,0};
+        bytes = prefix + (more ? 24 : 32);
+        memcpy(s->states + (s->offset + prefix) / 4, run, bytes - prefix);
+        s->d += 48;
+        s->slot += slots;
+    }
+    s->ranges[2*i] = s->offset;
+    s->ranges[2*i+1] = bytes;
+    s->offset += bytes;
+}
+
 size_t npu_attention(struct npu_buffer out, const struct npu_attention *f)
 {
-    enum { TABLE = 4160, COEFF = 3 * TABLE + 64, DIV = 49, PATCH = 233 };
+    enum { TABLE = 4160, COEFF = 3 * TABLE + 64 };
+    if (!f || (unsigned)f->layout > NPU_ENCODER_REFERENCE) return 0;
+    int direct = f->layout == NPU_ENCODER_NATIVE;
     struct graph g = {0};
-    struct layout l = {8,3,24,29,58,266,5256,4,64,1,1,0};
-    if (!f || !begin(&g, out, "f_NCHW", l) || g.capacity < COEFF) return 0;
-    /* The 57 neural descriptors and one shader have separate indices and
-     * checksums. The scalar numerator follows three neural lookup tables. */
+    /* A direct relative-score view replaces one shift. Both row products
+     * replace four pairs of vector loads and per-head multiplications. */
+    struct layout l = direct ? (struct layout){8,3,23,26,ATTN_NATIVE_NN+1,217,3624,4,64,1,1,0}
+                             : (struct layout){8,3,24,29,ATTN_REFERENCE_NN+1,266,5256,4,64,1,1,0};
+    if (!begin(&g, out, "f_NCHW", l)) return 0;
     u32 *coeff = g.coeff;
     u32 pos = (u32)(coeff - g.base) * 4;
-    if ((pos + COEFF) % 256) return 0;
+    /* Shader instructions have stricter alignment than the tables. */
+    u32 bytes = COEFF + (-(pos + COEFF) & 255);
+    if (g.capacity < bytes) return 0;
     section(g.base, g.tail, NBG_COEFF, pos, COEFF, 1);
     g.tail += ENTRY;
-    g.capacity -= COEFF;
-    g.coeff += COEFF / 4;
-    memset(coeff, 0, COEFF);
+    g.capacity -= bytes;
+    g.coeff += bytes / 4;
+    memset(coeff, 0, bytes);
     coeff[3 * TABLE / 4] = 0x3c00;
     const u32 tables[] = {0,ACT_BYTES,TABLE,ACT_BYTES,2*TABLE,ACT_BYTES,3*TABLE,2};
     memcpy(g.coeff_range, tables, sizeof tables);
@@ -1769,23 +1797,23 @@ size_t npu_attention(struct npu_buffer out, const struct npu_attention *f)
     };
     static const u32 ids[] = {29,30,31,32,33,34,35,36,37,38,39,40,42,44,46,41,43,45,47,48,50,49,51,52};
     static const u32 nodes[] = {30,26,34,33,31,21,19,10,20,11,5,28,23,16,15,29,25,17,8,12,6,4,7,3};
-    for (u32 i = 0; i < 24; ++i)
-        layer(&g, i, names[i], ids[i], 1 + (i == 6 || i == 7 || i == 11 || i == 19 || i == 23), nodes[i]);
-
-    struct attn_sections s = {g.descriptor,g.operation,g.patch,g.ranges,state,coeff};
-    if (!attn_dot_lower(&s, f) || !attn_reduce_lower(&s, f) || !attn_rescale_lower(&s, f) ||
-        !attn_finish_lower(&s, f)) return 0;
-    operation(&g, DIV, 22, 1, PATCH, 5, 26);
-    g.operation[(DIV+1)*8+1] = 0; /* First shader. */
-    const u32 reciprocal[][7] = {
-        {0,SHADER_DIVISION_PATCH_PROGRAM,0,UINT32_MAX},{0,28,5,3},{0,76,2,1},
-        {0,124,8,UINT32_MAX,SRAM_BASE + 2*256*44},{0,172,6}
+    struct attn_sections s = {
+        .d=g.descriptor,.operations=g.operation,.patches=g.patch,.ranges=g.ranges,
+        .states=state,.coeff=coeff,.shader=g.coeff,.direct=direct,.patch=1,.offset=g.ranges[1]
     };
-    memcpy(g.patch + PATCH * 7, reciprocal, sizeof reciprocal);
-    g.ranges[2*DIV+2] = g.ranges[2*DIV] + g.ranges[2*DIV+1];
-    g.ranges[2*DIV+3] = SHADER_DIVISION_STATE_BYTES;
-    if (g.ranges[2*DIV+2] + SHADER_DIVISION_STATE_BYTES != g.ranges[2*DIV+4] ||
-        !shader_division(256, 1, f->sum, f->check_midpoint, g.coeff, state + g.ranges[2*DIV+2]/4)) return 0;
+    u32 layers = 0, ops = 0;
+    for (u32 i = 0; i < ATTN_LAYERS; ++i) {
+        if (direct && i == 4) continue;
+        int factor = i == 19 || i == 23;
+        u32 count = 1 + (i == 6 || i == 7 || i == 11 || (factor && !direct));
+        s.layer[i] = layers;
+        s.first[i] = ops;
+        layer(&g, layers++, factor && direct ? "TensorMul" : names[i], ids[i], count, nodes[i]);
+        ops += count;
+    }
+    if (layers != l.layers || ops != l.operations || !attn_dot_lower(&s, f) ||
+        !attn_reduce_lower(&s, f) || !attn_rescale_lower(&s, f) || !attn_finish_lower(&s, f) ||
+        s.step != l.steps || s.patch != l.patches || s.offset != l.state_bytes) return 0;
     return seal(&g);
 }
 

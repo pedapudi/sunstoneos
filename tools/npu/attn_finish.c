@@ -1,4 +1,4 @@
-#include "attn_finish.h"
+#include "attn.h"
 #include "division.h"
 #include "sp.h"
 #include <string.h>
@@ -11,7 +11,7 @@ enum {
      * from that same high address for the 45-column weighted values. */
     BASE = 96 * 1024, RECIP = BASE + VALUES, END = BASE + SUM * (128 + 190 + 191),
     WEIGHTED = END - VALUES - SUM, MASS = WEIGHTED - SUM, HISTORY = MASS - VALUES,
-    FIRST_SLOT = 84, SP_WORDS = 18
+    SP_WORDS = 18
 };
 
 static int valid(const struct npu_attention *f)
@@ -129,89 +129,95 @@ static void broadcast(u32 *d, u32 *p, u32 slot, u32 head, int load, int final, u
     sp_pair(p + 14, instruction << 16, 0);
 }
 
+/* Make each query a plane of WIDTH one-code rows. The factor advances
+ * only between planes. Keep its entire vector resident in SRAM. */
+static void product(struct attn_sections *s, const struct npu_attention *f, int final)
+{
+    const u32 layer = final ? 23 : 19, vec = final ? RECIP : MASS, last = UINT32_MAX;
+    const u32 shift = final ? f->numerator + 15 - f->output :
+                              f->previous_sum + f->context - f->history;
+    if (s->direct) {
+        u32 *d = s->d;
+        sp_descriptor(SP_MUL, WIDTH, 1, d, NULL);
+        sp_row_factor(d, COUNT);
+        scale(d, shift);
+        d[33] = SUM / 32;
+        d[35] = 17u << 26;
+        d[31] = final ? 0xe000 : 0xf000;
+        if (final) {
+            d[8] &= ~1u;
+            d[13] = d[14] = 0;
+            d[20] |= VALUES / 64;
+            d[21] = 0;
+        } else {
+            d[13] = HISTORY - VALUES;
+            d[14] = HISTORY;
+            d[18] |= VALUES / 64;
+            d[19] = 0;
+        }
+        const u32 restore[][7] = {
+            {0,20,0,0,0,1},{1,136,8,last,MASS},{1,140,8,last,WEIGHTED,1},
+            {1,24,1,5},{1,28,8,last,HISTORY},{1,76,8,last,MASS,1}
+        };
+        const u32 normalize[][7] = {
+            {0,20,0,0,0,1},{1,136,8,last,RECIP},{1,140,8,last,RECIP + SUM,1},
+            {1,24,8,last,BASE},{1,84,8,last,RECIP,1},{1,28,2,2}
+        };
+        attn_emit(s, layer, 0, 2, final ? normalize : restore, 6, 0, 0);
+        return;
+    }
+
+    /* Reproduce the two-step vector-register broadcast for old packs. */
+    for (u32 head = 0; head < HEADS; ++head) {
+        u32 matrix = head * MATRIX;
+        const u32 load[][7] = {
+            {0,20 + 4 * SP_WORDS,0,0,0,1},
+            {1,24,8,last,vec + head * VECTOR},{1,84,8,last,vec + SUM,1}
+        };
+        broadcast(s->d, s->states + s->offset/4, s->slot, head, 1, final, shift);
+        attn_emit(s, layer, 0, 6, load, 3, 4, 0);
+        const u32 restore[][7] = {
+            {0,20 + 4 * SP_WORDS,0,0,0,1},{1,24,1,5,matrix},
+            {1,28,8,last,HISTORY + matrix},{1,76,8,last,MASS,1}
+        };
+        const u32 normalize[][7] = {
+            {0,20 + 4 * SP_WORDS,0,0,0,1},{1,24,8,last,BASE + matrix},
+            {1,84,8,last,RECIP,1},{1,28,2,2,matrix}
+        };
+        broadcast(s->d, s->states + s->offset/4, s->slot, head, 0, final,
+                  final ? f->numerator : f->context);
+        attn_emit(s, layer, 1, 6, final ? normalize : restore, 4, 4, 0);
+    }
+}
+
 int attn_finish_lower(struct attn_sections *s, const struct npu_attention *f)
 {
-    if (!s || !s->d || !s->operations || !s->patches || !s->ranges ||
-        !s->states || !valid(f)) return 0;
-    /* The prefix has 186 patches, 2680 command bytes and 84 SP slots. */
-    u32 patch = 186, offset = 2680, slot = FIRST_SLOT;
+    if (!valid(f)) return 0;
     const u32 last = UINT32_MAX;
-    for (u32 i = 38; i < 58; ++i) {
-        if (i == 49) {
-            patch += 5;
-            offset += SHADER_DIVISION_STATE_BYTES;
-            continue;
-        }
-        u32 final = i > 49, index = i - final;
-        u32 *d = s->d + 48 * index, *p = s->states + offset / 4;
-        u32 *out = s->patches + 7 * patch, layer, fn, count;
-        int sp = (i >= 39 && i < 47) || final;
-        if (sp) {
-            u32 j = i - (final ? 50 : 39), head = j / 2;
-            int load = !(j % 2);
-            u32 shift = final ? f->numerator + 15 - f->output :
-                                f->previous_sum + f->context - f->history;
-            broadcast(d, p, slot, head, load, final,
-                      load ? shift : (u32)(final ? f->numerator : f->context));
-            slot += 4;
-            p += SP_WORDS;
-            layer = final ? 23 : 19;
-            fn = (final ? 27 : 22) + !load;
-            u32 vec = final ? RECIP : MASS;
-            u32 matrix = head * MATRIX;
-            count = load ? 3 : 4;
-            if (load) {
-                const u32 transfers[][7] = {
-                    {0,20 + 4 * SP_WORDS,0,0,0,1},
-                    {1,24,8,last,vec + head * VECTOR},{1,84,8,last,vec + SUM,1}
-                };
-                memcpy(out, transfers, sizeof transfers);
-            } else {
-                const u32 restore[][7] = {
-                    {0,20 + 4 * SP_WORDS,0,0,0,1},{1,24,1,5,matrix},
-                    {1,28,8,last,HISTORY + matrix},{1,76,8,last,MASS,1}
-                };
-                const u32 normalize[][7] = {
-                    {0,20 + 4 * SP_WORDS,0,0,0,1},{1,24,8,last,BASE + matrix},
-                    {1,84,8,last,RECIP,1},{1,28,2,2,matrix}
-                };
-                memcpy(out, final ? normalize : restore, sizeof restore);
-            }
-        } else if (i == 38) {
-            mass(d, f);
-            layer = 18;
-            fn = 21;
-            count = 6;
-            const u32 transfers[][7] = {
-                {0,20,0,0,0,1},{1,136,8,last,BASE},{1,140,8,last,BASE + SUM,1},
-                {1,24,1,7},{1,28,8,last,MASS},{1,76,8,last,WEIGHTED,1}
-            };
-            memcpy(out, transfers, sizeof transfers);
-        } else {
-            int sum = i == 48;
-            combine(d, f, sum);
-            layer = 20 + sum;
-            fn = 24 + sum;
-            count = 7 - sum;
-            const u32 transfers[][7] = {
-                {0,20,0,0,0,1},{1,136,8,last,WEIGHTED + sum * 2 * WIDTH},{1,140,8,last,END,1},
-                {1,24,8,last,sum ? MASS : HISTORY},{1,84,8,last,sum ? WEIGHTED : MASS,1},
-                {1,28,sum ? 2 : 8,sum ? 1 : last,sum ? 0 : BASE},{1,76,8,last,RECIP,1}
-            };
-            memcpy(out, transfers, count * sizeof *transfers);
-        }
-        const u32 op[] = {sp ? 6 : 2,index,layer,i+1,patch,count,0,fn};
-        memcpy(s->operations + 8 * (i + 1), op, sizeof op);
-        const u32 run[] = {0x08010e4c,sp ? 0x04b3e040 : 0x04b3f040,0x08010e5a,0x00451440,
-                           0x08010428,i == 47,0x08010429,0};
-        u32 bytes = sizeof run - (i == 47 ? 8 : 0);
-        memcpy(p, run, bytes);
-        u32 size = bytes + (sp ? 4 * SP_WORDS : 0);
-        s->ranges[2 * (i + 1)] = offset;
-        s->ranges[2 * (i + 1) + 1] = size;
-        offset += size;
-        patch += count;
+    mass(s->d, f);
+    const u32 data[][7] = {
+        {0,20,0,0,0,1},{1,136,8,last,BASE},{1,140,8,last,BASE + SUM,1},
+        {1,24,1,7},{1,28,8,last,MASS},{1,76,8,last,WEIGHTED,1}
+    };
+    attn_emit(s, 18, 0, 2, data, 6, 0, 0);
+    product(s, f, 0);
+    for (u32 sum = 0; sum <= 1; ++sum) {
+        combine(s->d, f, sum);
+        const u32 add[][7] = {
+            {0,20,0,0,0,1},{1,136,8,last,WEIGHTED + sum * 2 * WIDTH},{1,140,8,last,END,1},
+            {1,24,8,last,sum ? MASS : HISTORY},{1,84,8,last,sum ? WEIGHTED : MASS,1},
+            {1,28,sum ? 2 : 8,sum ? 1 : last,sum ? 0 : BASE},{1,76,8,last,RECIP,1}
+        };
+        attn_emit(s, 20+sum, 0, 2, add, 7-sum, 0, !sum);
     }
+    const u32 reciprocal[][7] = {
+        {0,SHADER_DIVISION_PATCH_PROGRAM,0,last},{0,28,5,3},{0,76,2,1},
+        {0,124,8,last,RECIP},{0,172,6}
+    };
+    if (!shader_division(COUNT, 1, f->sum, f->check_midpoint,
+                         s->shader, s->states + s->offset/4)) return 0;
+    attn_emit(s, 22, 0, 1, reciprocal, 5, 0, 0);
+    product(s, f, 1);
     return 1;
 }
 

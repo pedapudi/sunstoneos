@@ -1,9 +1,6 @@
 #include "encoding.h"
 #include "legacy.h"
-#include "attn_dot.h"
-#include "attn_reduce.h"
-#include "attn_rescale.h"
-#include "attn_finish.h"
+#include "attn.h"
 #include "transpose.h"
 #include "heads.h"
 #include "sp.h"
@@ -239,25 +236,30 @@ static int attention(const struct run *r)
         .maximum=y[0].fixed_position,.sum=y[1].fixed_position,.output=y[2].fixed_position
     };
     struct nbg_span desc;
-    /* Bound the two port fractions used in arithmetic before rebuilding. */
-    if ((unsigned)f.maximum > 15 || (unsigned)f.v > 16 ||
-        !nbg_model_section(&r->model, NBG_NN, &desc) || desc.bytes != 57 * 192) return 0;
-    const uint8_t *d = desc.data;
-    /* Undo each addition's shifts into the common result units. */
-    f.mask = attention_shift(d, 12);
-    f.combined = f.mask - attention_shift(d, 13);
-    f.content = f.combined - attention_shift(d, 11);
-    const uint8_t *add = d + 11 * 192 + 3;
-    int second = (add[23*4] >> 1) | (add[27*4] & 128);
+    /* Bound port fractions before undoing descriptor shifts. */
+    if ((unsigned)f.maximum > 15 || (unsigned)f.v > 16 || (unsigned)f.output > 15 ||
+        !nbg_model_section(&r->model, NBG_NN, &desc)) return 0;
+    if (desc.bytes == ATTN_NATIVE_NN * 192) f.layout = NPU_ENCODER_NATIVE;
+    else if (desc.bytes == ATTN_REFERENCE_NN * 192) f.layout = NPU_ENCODER_REFERENCE;
+    else return 0;
+    int direct = f.layout == NPU_ENCODER_NATIVE;
+    /* The direct sum follows the two batches without a shift copy. */
+    unsigned score_index = direct ? 10 : 11;
+    const uint8_t *d = desc.data + score_index * 192;
+    f.mask = attention_shift(d, 1);
+    f.combined = f.mask - attention_shift(d, 2);
+    f.content = f.combined - attention_shift(d, 0);
+    int second = (d[23*4+3] >> 1) | (d[27*4+3] & 128);
     f.relative = f.combined - (second - 127);
-    f.diff = attention_shift(d, 18);
-    f.delta = f.maximum + attention_shift(d, 21);
-    f.weight = attention_shift(d, 30);
-    f.weighted = f.weight + f.v + attention_shift(d, 31);
-    f.prior_delta = attention_shift(d, 35);
-    f.gain = attention_shift(d, 37);
-    f.numerator = -attention_shift(d, 50);
-    f.history = f.numerator - attention_shift(d, 47);
+    f.diff = attention_shift(d, 7);
+    f.delta = f.maximum + attention_shift(d, 10);
+    f.weight = attention_shift(d, 19);
+    f.weighted = f.weight + f.v + attention_shift(d, 20);
+    f.prior_delta = attention_shift(d, 24);
+    f.gain = attention_shift(d, 26);
+    /* The direct product includes the Q15 reciprocal's scale. */
+    f.numerator = direct ? f.output - 15 - attention_shift(d, 31) : -attention_shift(d, 39);
+    f.history = f.numerator - attention_shift(d, direct ? 29 : 36);
     struct nbg_span program;
     if (!nbg_model_table(&r->model, NBG_PPU_INSTR_TABLE, 0, &program)) return 0;
     f.check_midpoint = program.bytes == SHADER_MASS_CODE_BYTES;
@@ -268,13 +270,12 @@ static int attention(const struct run *r)
     uint8_t *maximum = r->output, *sum = maximum + y[0].logical_bytes;
     const uint32_t *nn = words(r, NBG_NN);
     int16_t *score = r->work->attention.score, *relative = r->work->attention.relative;
-    /* After the relative shift the raw scores are dead. Keep the 256
-     * history gains there alongside the weighted value rows. */
+    /* Reuse the query scratch for the history gains and weighted values. */
     int16_t *gain = r->work->attention.scratch, *weighted = gain + 256;
     return attn_scores_run(nn, input[0], input[1], input[2], score, relative, gain) &&
            attn_reduce_evaluate(&f, score, relative, input[3], input[6], score, maximum) &&
            attn_rescale_evaluate(&f, words(r, NBG_COEFF), score, maximum, input[6], score, gain) &&
-           attn_weighted_run(nn, score, input[4], weighted) &&
+           attn_weighted_run(nn + 48 * (score_index + 20), score, input[4], weighted) &&
            attn_finish_run(&f, weighted, gain, input[5], input[7], sum, sum + y[1].logical_bytes);
 }
 

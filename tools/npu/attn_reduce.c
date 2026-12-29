@@ -1,4 +1,4 @@
-#include "attn_reduce.h"
+#include "attn.h"
 #include "activation.h"
 #include "sp.h"
 #include <string.h>
@@ -10,9 +10,7 @@ enum { HEADS = 4, ROWS = 64, KEYS = 128, SPAN = KEYS + ROWS - 1, STRIDE = SPAN -
        PEAK = SCORES - VECTOR, POSITIVE = PEAK - VECTOR };
 enum pass { COMBINE, LOAD_MASK, APPLY_MASK, REDUCE, STORE, DIFFERENCE, RELU, MERGE };
 
-/* Zero SRAM addresses select vector registers or graph I/O. The shifted
- * relative matrix retains its full stride. After the sum, its storage
- * becomes available for the difference between the two maxima. */
+/* Zero SRAM addresses select vector registers or graph I/O. */
 struct transfer {
     u32 layer, mode, source, destination, second;
 };
@@ -77,7 +75,8 @@ static u32 program(enum pass pass, u32 slot, u32 *p)
     return 4;
 }
 
-static void descriptor(enum pass pass, u32 slot, u32 offset, const struct npu_attention *f, u32 *d)
+static void descriptor(enum pass pass, u32 slot, u32 offset, const struct npu_attention *f,
+                       u32 *d, int direct)
 {
     int mask = pass == LOAD_MASK, apply = pass == APPLY_MASK, reduce = pass == REDUCE;
     int store = pass == STORE, sub = pass == DIFFERENCE, add = pass == MERGE;
@@ -108,7 +107,7 @@ static void descriptor(enum pass pass, u32 slot, u32 offset, const struct npu_at
     if (mask) d[7] = offset * 2;
     d[8] = dst * rows << 16 | 0x1000 | (mask || sub);
     if (mask || sub) {
-        d[13] = mask ? COMBINED + MATRIX : BASE + VECTOR;
+        d[13] = mask ? (direct ? BASE : COMBINED) + MATRIX : BASE + VECTOR;
         d[14] = d[13] + (mask ? KEYS * 2 : VECTOR);
     }
     d[15] = (scale >> 5 & 3) << 28;
@@ -133,8 +132,9 @@ static void descriptor(enum pass pass, u32 slot, u32 offset, const struct npu_at
     d[35] = no_ring | 1u << 26;
     if (combine || sub || add) {
         u32 stride = combine ? STRIDE * 2 : 2;
-        d[32] = stride * ROWS << 16 | stride;
-        d[33] = stride * ROWS * HEADS / 32;
+        u32 pitch = combine && direct ? SPAN * 2 : stride;
+        d[32] = pitch * ROWS << 16 | stride;
+        d[33] = pitch * ROWS * HEADS / 32;
         d[35] = (sub ? 5u : 17u) << 26;
     }
     if (combine) d[40] = bits(-0.0f);
@@ -142,65 +142,53 @@ static void descriptor(enum pass pass, u32 slot, u32 offset, const struct npu_at
 
 int attn_reduce_lower(struct attn_sections *s, const struct npu_attention *f)
 {
-    if (!s || !s->d || !s->operations || !s->patches || !s->ranges ||
-        !s->states || !s->coeff || !valid(f)) return 0;
+    if (!valid(f)) return 0;
     activation_table(NPU_RELU, 0, 0, s->coeff);
-    /* Three slices and two four-head products precede the score sum.
-     * Each product shares its first three completion packets. */
-    u32 start = 40 + 3 * 32 + 2 * (3 * 24 + 32);
-    u32 patch = 1 + 4 + 4 + 5 + 2 * HEADS * 6, slot = 0;
     const enum pass schedule[] = { COMBINE, LOAD_MASK, APPLY_MASK, LOAD_MASK, APPLY_MASK,
                                    REDUCE, STORE, DIFFERENCE, RELU, MERGE };
     const u32 last = UINT32_MAX;
     for (u32 i = 0; i < sizeof schedule / sizeof *schedule; ++i) {
         enum pass pass = schedule[i];
-        u32 index = 11 + i;
         u32 offset = i == 3 || i == 4 ? KEYS : 0;
-        descriptor(pass, slot, offset, f, s->d + index * 48);
-        u32 *p = s->states + start / 4;
-        u32 count = program(pass, slot, p);
-        slot += count;
-        u32 prefix = count ? 8 + count * 16 : 0;
-        const struct transfer *t = transfers + pass;
-        const u32 run[] = {0x08010e4c,t->second ? 0x04b3f040 : 0x04b3e040,
-                           0x08010e5a,0x00451440,0x08010428,0,0x08010429,0};
-        memcpy(p + prefix / 4, run, sizeof run);
-        s->ranges[2 * (index + 1)] = start;
-        s->ranges[2 * (index + 1) + 1] = prefix + sizeof run;
-        start += prefix + sizeof run;
-
-        u32 begin = patch;
-        u32 *a = s->patches + patch++ * 7;
-        a[1] = prefix + 20;
-        a[5] = 1;
+        descriptor(pass, s->slot, offset, f, s->d, s->direct);
+        u32 slots = program(pass, s->slot, s->states + s->offset / 4);
+        struct transfer t = transfers[pass];
         u32 size = pass <= REDUCE ? MATRIX : VECTOR;
-        if (t->second) {
-            u32 end = t->second + (pass == COMBINE ? SHIFTED : VECTOR);
-            const u32 pair[][7] = {{1,136,8,last,t->second},{1,140,8,last,end,1}};
-            memcpy(s->patches + patch * 7, pair, sizeof pair);
+        u32 data[7][7] = {{0,slots ? 28 + slots * 16 : 20,0,0,0,1}}, patch = 1;
+        if (s->direct && pass == APPLY_MASK) t.source = BASE;
+        if (t.second) {
+            u32 end = t.second + (pass == COMBINE ? SHIFTED : VECTOR);
+            if (s->direct && pass == COMBINE) {
+                /* Query r begins at column 63-r. Successive rows advance
+                 * by 190 codes, but heads retain all 64*191 codes. */
+                t.second = COMBINED + 2 * (ROWS - 1);
+                end = SCORES;
+                t.destination = BASE;
+            }
+            const u32 pair[][7] = {{1,136,8,last,t.second},{1,140,8,last,end,1}};
+            memcpy(data + patch, pair, sizeof pair);
             patch += 2;
         }
-        if (t->source) {
-            const u32 input[][7] = {{1,24,8,last,t->source + offset},{1,84,8,last,t->source + size,1}};
-            memcpy(s->patches + patch * 7, input, sizeof input);
+        if (t.source) {
+            const u32 input[][7] = {{1,24,8,last,t.source + offset},{1,84,8,last,t.source + size,1}};
+            memcpy(data + patch, input, sizeof input);
             patch += 2;
         } else if (pass != STORE) {
             const u32 input[7] = {1,24,1,pass == LOAD_MASK ? 3 : 6,offset};
-            memcpy(s->patches + patch++ * 7, input, sizeof input);
+            memcpy(data[patch++], input, sizeof input);
         }
-        if (t->destination) {
-            const u32 output[][7] = {{1,28,8,last,t->destination + offset},
-                                     {1,76,8,last,t->destination + size,1},{1,20,5,0,0,1}};
+        if (t.destination) {
+            const u32 output[][7] = {{1,28,8,last,t.destination + offset},
+                                     {1,76,8,last,t.destination + size,1},{1,20,5,0,0,1}};
             u32 n = pass == RELU ? 3 : 2;
-            memcpy(s->patches + patch * 7, output, sizeof *output * n);
+            memcpy(data + patch, output, sizeof *output * n);
             patch += n;
         } else if (pass == MERGE) {
             const u32 output[7] = {1,28,2};
-            memcpy(s->patches + patch++ * 7, output, sizeof output);
+            memcpy(data[patch++], output, sizeof output);
         }
         u32 kind = pass == COMBINE ? 2 : pass == RELU ? 7 : 6;
-        const u32 op[] = {kind,index,t->layer,index + 1,begin,patch - begin,0,5 + pass};
-        memcpy(s->operations + (index + 1) * 8, op, sizeof op);
+        attn_emit(s, t.layer, pass == APPLY_MASK || pass == STORE, kind, data, patch, slots, 0);
     }
     return 1;
 }
@@ -230,10 +218,11 @@ int attn_reduce_evaluate(const struct npu_attention *f, const int16_t *content,
     for (u32 i = 0; i < HEADS * ROWS; ++i) {
         float prior;
         if (!half(previous, i, &prior)) return 0;
+        u32 start = (i / ROWS) * ROWS * SPAN + (i % ROWS) * STRIDE + ROWS - 1;
         int16_t peak = INT16_MIN;
         for (u32 j = 0; j < KEYS; ++j) {
             u32 k = i * KEYS + j;
-            int16_t sum = npu_output_code(a * content[k] + b * relative[i * STRIDE + j]);
+            int16_t sum = npu_output_code(a * content[k] + b * relative[start + j]);
             masked[k] = npu_output_code(sum * scale + bias[j]);
             if (masked[k] > peak) peak = masked[k];
         }

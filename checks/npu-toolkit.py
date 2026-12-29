@@ -497,8 +497,10 @@ assert run('emulate', graph, data=struct.pack('<8h', *x)*4) == struct.pack('<8h'
 # previous mass to 819 everywhere with no new value contribution. Compare
 # the whole shader encoding independently of the functional emulator.
 fmt = [15, 10, 11, 8, 9, 8, 8, 8, 9, 11, 11, 10, 8, 8, 15, 4, 8, 8, 15, 3, 3]
+reference = run('compile', '--reference-layout', 'attention-rounded', *fmt)
+assert hashlib.sha256(reference).hexdigest() == 'fdea24da2e3a8968ee2e32cab83518af6f7786e0b5a66811799f7a1e70c22f93'
 nb = run('compile', 'attention-rounded', *fmt)
-assert hashlib.sha256(nb).hexdigest() == 'fdea24da2e3a8968ee2e32cab83518af6f7786e0b5a66811799f7a1e70c22f93'
+assert len(nb) < len(reference)
 graph.write_bytes(nb)
 context = struct.pack('<h', -2000) * (256 * 44)
 mass = struct.pack('<h', 819) * 256

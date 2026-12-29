@@ -213,7 +213,7 @@ struct npu_decode_workspace {
             int16_t low[128 * 176], high[128 * 704];
         } ffn;
         struct {
-            int16_t score[256 * 128], relative[256 * 190], scratch[256 * 191];
+            int16_t score[256 * 128], relative[256 * 191], scratch[256 * 46];
         } attention;
         struct {
             int16_t weights[NPU_SUB_WEIGHTS], scratch[NPU_SUBSAMPLE_SCRATCH];
