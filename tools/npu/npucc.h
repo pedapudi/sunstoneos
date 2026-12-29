@@ -72,6 +72,7 @@ size_t npu_relative_shift(struct npu_buffer, uint32_t heads, uint32_t frames);
 size_t npu_resize(struct npu_buffer, uint32_t width, uint32_t height, uint32_t channels);
 size_t npu_resize_to(struct npu_buffer, uint32_t width, uint32_t height, uint32_t channels,
                      uint32_t out_width, uint32_t out_height);
+size_t npu_pool2d(struct npu_buffer, struct npu_pool2d);
 /* Zero-pad by one (signed QF). */
 size_t npu_pad(struct npu_buffer, uint32_t width, uint32_t height, uint32_t channels, int32_t position);
 

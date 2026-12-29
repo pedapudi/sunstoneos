@@ -201,6 +201,27 @@ nb = run('compile', 'pad', 28, 28, 1024, 11)
 assert hashlib.sha256(nb).hexdigest() == 'fe868628ad3f4080dcd1a2c6b21be958c9ddaafd6d74a79aec533a06996fbc9a'
 run('compile', 'pad', 1, 1, 8 * 255 + 1, reject=True)
 
+# SDK 3x3 MaxPool shares its upper opcode with MatMul. A unary matrix
+# descriptor still needs the missing operand and must fail admission.
+nb = run('compile', 'maxpool', 11, 7, 5, 3, 2)
+assert hashlib.sha256(nb).hexdigest() == 'd253d17eb6f09bb45e6e51792e8eeee138025614905e352d93e9674ff4c7b530'
+graph.write_bytes(nb)
+image = np.arange(-385, 0, dtype='<f2').reshape(5, 7, 11)
+assert run('emulate', graph, data=image.tobytes()) == image[:, 2::2, 2::2].tobytes()
+graph.write_bytes(nbg_fixture.rewrite(nb, lambda s: struct.pack_into('<I', s[nbg_fixture.NN], 0, 0xa0100046)))
+run('inspect', graph, reject=True)
+run('compile', 'maxpool', 11, 7, 5, 4, 2, reject=True)
+
+# Non-dyadic global average. The pinned depthwise kernel stores 84/4096
+# per tap. Q13 to Q16 therefore rounds the weighted sum after nine bits.
+nb = run('compile', 'avgpool', 7, 7, 16, 7, 7, 1, 13, 16)
+assert hashlib.sha256(nb).hexdigest() == 'd81ebb23e36b31db54da149e358274ae88301232754523106fc19dfea1abaf27'
+graph.write_bytes(nb)
+image = np.arange(-392, 392, dtype='<i2').reshape(16, 7, 7) * 13
+expected = np.rint(image.sum((1, 2)) * 84 / 512).clip(-32768, 32767).astype('<i2')
+assert run('emulate', graph, data=image.tobytes()) == expected.tobytes()
+run('compile', 'avgpool', 7, 7, 1, 2, 2, 2, 13, 16, reject=True)
+
 # Pinned compiler, ONNX Concat(axis=1) on [1,2,8,16] and [1,3,8,16].
 # A copy must preserve every payload bit, including non-numeric half codes.
 nb = run('compile', 'concat', 16, 8, 2, 3)

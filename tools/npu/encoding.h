@@ -8,4 +8,12 @@ size_t npu_reencode_conv(struct npu_buffer, const struct npu_conv *, uint32_t, u
 size_t npu_reencode_subsample2(struct npu_buffer, const struct npu_conv stages[2], uint32_t, uint32_t);
 size_t npu_reencode_dual(struct npu_buffer, const struct npu_conv branches[2],
                          const uint32_t input[2], const uint32_t output[2]);
+/* Shared depthwise window encoder for Pad and pooling. On entry bytes
+ * is the coefficient capacity. Evaluation follows a canonical rebuild. */
+int npu_window_lower(struct npu_pool2d p, const struct npu_border *border,
+                     uint32_t descriptor[48], uint32_t *coeff, uint32_t *sram,
+                     uint32_t *bytes, uint32_t *width, uint32_t *height);
+int npu_pool_evaluate(struct npu_pool2d p, const void *input, void *output);
+int npu_pad_evaluate(uint32_t width, uint32_t height, uint32_t channels, struct npu_border border,
+                     const void *input, void *output);
 #endif

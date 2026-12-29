@@ -785,23 +785,36 @@ size_t npu_pad(struct npu_buffer out, u32 width, u32 height, u32 channels, int32
     return npu_pad_edges(out, width, height, channels, position, (struct npu_border){1,1,1,1,0});
 }
 
+static size_t window(struct npu_buffer out, struct npu_pool2d p, const struct npu_border *border)
+{
+    struct graph g = {0};
+    const u32 fixed = border || p.kind == NPU_AVERAGE_POOL;
+    struct layout layout = {1,1,1,1,1,4+fixed,72,fixed,0,0,0,0};
+    if (!begin(&g, out, "f_NCHW", layout)) return 0;
+    u32 bytes = g.capacity, width, height;
+    if (!npu_window_lower(p, border, g.descriptor, g.coeff, g.sram, &bytes, &width, &height)) return 0;
+    if (fixed) g.coeff_range[1] = bytes;
+    tensor(g.input, p.width, p.height, p.channels, fixed ? 5 : 1, fixed,
+           fixed ? (u32)p.input_fl : 0x3f800000, 0, "input/output[0]");
+    tensor(g.output, width, height, p.channels, fixed ? 5 : 1, fixed,
+           fixed ? (u32)p.output_fl : 0x3f800000, 0, "uid_1_out_0");
+    const char *name = border ? "TensorPadOperation2" : fixed ? "ConvolutionReluPoolingLayer2" : "Max Pooling";
+    pass(&g, 0, name, fixed && !border ? 3 : 1, 1, 2, 1, 3+fixed);
+    const u32 patch[][7] = {{1,20,8,UINT32_MAX},{0,20,0,0,0,1},{1,24,1},{1,28,2},{1,20,5,0,0,1}};
+    memcpy(g.patch, patch, layout.patches * sizeof *patch);
+    return finish(&g, bytes, EXTERNAL_COPY, NULL, 0);
+}
+
+size_t npu_pool2d(struct npu_buffer out, struct npu_pool2d p)
+{
+    return window(out, p, NULL);
+}
+
 size_t npu_pad_edges(struct npu_buffer out, u32 width, u32 height, u32 channels,
                      int32_t position, struct npu_border b)
 {
-    struct graph g = {0};
-    struct layout layout = {1,1,1,1,1,5,72,1,0,0,0,0};
-    u32 bytes = npu_pad_coeff_bytes(channels);
-    if (!bytes || !begin(&g, out, "f_NCHW", layout)) return 0;
-    if (g.capacity < bytes ||
-        !npu_pad_lower(width, height, channels, b, g.descriptor, g.coeff, g.sram)) return 0;
-    g.coeff_range[1] = bytes;
-    tensor(g.input, width, height, channels, 5, 1, position, 0, "input/output[0]");
-    tensor(g.output, width + b.left + b.right, height + b.top + b.bottom, channels,
-           5, 1, position, 0, "uid_1_out_0");
-    pass(&g, 0, "TensorPadOperation2", 1, 1, 2, 1, 4);
-    const u32 patch[][7] = {{1,20,8,UINT32_MAX},{0,20,0,0,0,1},{1,24,1},{1,28,2},{1,20,5,0,0,1}};
-    memcpy(g.patch, patch, sizeof patch);
-    return finish(&g, bytes, STANDARD, NULL, 0);
+    struct npu_pool2d p = {NPU_AVERAGE_POOL,width,height,channels,3,3,1,position,position};
+    return window(out, p, &b);
 }
 
 /* A shader can also read a constant table. Constants are fetched in

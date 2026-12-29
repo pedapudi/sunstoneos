@@ -217,6 +217,13 @@ static size_t compile(struct npu_buffer b, int n, char **a)
         for (unsigned i = 0; i < sizeof shaders / sizeof *shaders; ++i)
             if (!strcmp(a[0], shaders[i])) return npu_unary(b, i, rank, sizes);
     }
+    if ((n == 6 && !strcmp(a[0], "maxpool")) || (n == 9 && !strcmp(a[0], "avgpool"))) {
+        struct npu_pool2d p = {n == 6 ? NPU_MAX_POOL : NPU_AVERAGE_POOL,
+                             number(a[1]),number(a[2]),number(a[3]),number(a[4]),
+                             number(a[n == 6 ? 4 : 5]),number(a[n == 6 ? 5 : 6]),0,0};
+        if (n == 9 && (!position(a[7], &p.input_fl) || !position(a[8], &p.output_fl))) return 0;
+        return npu_pool2d(b, p);
+    }
     if ((n == 4 || n == 5 || n == 9 || n == 10) && !strcmp(a[0], "pad")) {
         int f = 13;
         struct npu_border border = {1,1,1,1,0};
@@ -404,6 +411,8 @@ int main(int argc, char **argv)
               "npucc compile relative-shift HEADS FRAMES (FP32)\n"
               "npucc compile concat W H LEFT_CHANNELS RIGHT_CHANNELS\n"
               "npucc compile resize W H CHANNELS [OUT_W OUT_H]\n"
+              "npucc compile maxpool W H CHANNELS K STRIDE\n"
+              "npucc compile avgpool W H CHANNELS KW KH STRIDE IN_FL OUT_FL\n"
               "npucc compile pad W H CHANNELS [F [TOP LEFT BOTTOM RIGHT [CODE]]]\n"
               "npucc compile layernorm DIMS... IN_FL OUT_FL < beta-gamma\n"
               "npucc compile matmul|matmul-relu [B ...] R K C A_FL B_FL Y_FL\n"

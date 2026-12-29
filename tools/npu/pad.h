@@ -9,10 +9,12 @@ struct npu_border {
     int16_t code;
 };
 
-/* Supply npu_pad_coeff_bytes(channels) bytes. Zero indicates failure. */
-uint32_t npu_pad_coeff_bytes(uint32_t channels);
-int npu_pad_lower(uint32_t width, uint32_t height, uint32_t channels, struct npu_border border,
-                  uint32_t descriptor[48], uint32_t *coeff, uint32_t *sram);
-int npu_pad_evaluate(uint32_t width, uint32_t height, uint32_t channels, struct npu_border border,
-                     const void *input, void *output);
+/* Valid NCHW pooling, batch one. Maximum uses binary16 (both positions
+ * zero). Average uses signed fixed point. Global pooling spans one plane. */
+struct npu_pool2d {
+    enum { NPU_MAX_POOL, NPU_AVERAGE_POOL } kind;
+    uint32_t width, height, channels, kernel_width, kernel_height, stride;
+    int32_t input_fl, output_fl;
+};
+
 #endif

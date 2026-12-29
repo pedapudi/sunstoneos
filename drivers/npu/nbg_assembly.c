@@ -862,7 +862,11 @@ static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
         if (!nbg_model_tensor(m, NBG_INPUT, (uint32_t)tensor_index[slot[field]], &t) ||
             (word(image->nn + word_index * 4) >> 16) > t.logical_bytes) return 0;
     }
-    int matrix = op.kind == 2 && (word(image->nn) & 0xe000003fu) == 0xa0000006u;
+    /* A 3x3 max reduction shares the 1x1 matrix opcode. It uses
+     * a depthwise identity stream (bit 27) without a kernel operand. */
+    int max_pool = !second && slot[WEIGHTS] == UINT32_MAX && m->header.input_count == 1 &&
+                   word(image->nn) == 0xa8100046u && (word(image->nn + 88) & (1u << 17));
+    int matrix = op.kind == 2 && !max_pool && (word(image->nn) & 0xe000003fu) == 0xa0000006u;
     int external_pair = slot[INPUT] != UINT32_MAX && slot[INPUT2] != UINT32_MAX &&
                         source[slot[INPUT]] == 1 && source[slot[INPUT2]] == 1;
     /* A standalone binary descriptor takes both graph inputs. The SDK

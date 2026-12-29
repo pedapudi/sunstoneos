@@ -641,6 +641,15 @@ static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, 
         uint32_t d[48];
         if (!nbg_model_section(&r.model, NBG_NN, &desc) || desc.bytes != sizeof d) return 0;
         memcpy(d, desc.data, sizeof d);
+        if (r.x[0].format == 1 || (d[8] >> 12 & 15)) {
+            int max = r.x[0].format == 1;
+            unsigned k = 2 + (d[0] >> 29 & 1);
+            struct npu_pool2d p = {max ? NPU_MAX_POOL : NPU_AVERAGE_POOL,cols,rows,channels,
+                                 max ? k : d[0] >> 2 & 15, max ? k : d[8] >> 12 & 15,
+                                 1 + (max ? d[31] >> 2 & 1 : d[20] >> 30 & 1),
+                                 r.x[0].fixed_position, r.y[0].fixed_position};
+            return matches(&r, npu_pool2d(r.canonical, p)) && npu_pool_evaluate(p, input, output);
+        }
         struct npu_border b = {
             .left = (int)(d[18] >> 29 & 1) * 16 - (int)(d[4] >> 16 & 1) * 8 - (int)(d[2] & 7),
             .top = (int)(d[18] >> 30 & 1) * 16 - (int)(d[4] >> 17 & 1) * 8 - (int)(d[2] >> 3 & 7),

@@ -19,6 +19,10 @@ FORMATS = {
     ('Exp',): ('f16,f16',),
     ('Sin',): ('f16,f16',),
     ('Gather',): ('f16,f16',),
+    ('MaxPool',): ('f16,f16',),
+    ('GlobalMaxPool',): ('f16,f16',),
+    ('AveragePool',): ('qI,qO',),
+    ('GlobalAveragePool',): ('qI,qO',),
     ('Resize',): ('f16,f16',),
     ('Concat',): ('f16,f16,f16',),
     ('Pad',): ('qF,qF for equal positions',),
@@ -279,6 +283,8 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
              or (ops in (('MatMul',), ('Transpose', 'MatMul')) and len(graph.input) == 1))
     product = not dense and ops in (('MatMul',), ('MatMul', 'Relu'))
     binary = ops in (('Add',), ('Sub',), ('Mul',))
+    average = ops in (('AveragePool',), ('GlobalAveragePool',))
+    pool = average or ops in (('MaxPool',), ('GlobalMaxPool',))
     image = ops in (('Pad',), ('Resize',))
     remap = image or ops in (('Gather',), RELATIVE)
     if not (conv or dense or ops in FORMATS):
@@ -315,6 +321,10 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
                 or (ops != ('Mul',) and parts[:2] != ['f16', 'f16'])
                 or any(not q.startswith('q') or not -2**31 <= int(q[1:]) < 2**31 for q in fixed)):
             raise ValueError(f"{ops[0]} requires --formats {FORMATS[ops][0]}")
+    elif average:
+        parts = (formats or '').split(',')
+        if len(parts) != 2 or any(not q.startswith('q') or not -2**31 <= int(q[1:]) < 2**31 for q in parts):
+            raise ValueError('AveragePool requires two fixed-point positions')
     elif ops in (('Relu',), ('Pad',)):
         parts = (formats or '').split(',')
         if (len(parts) != 2 or parts[0] != parts[1] or not parts[0].startswith('q')
@@ -332,7 +342,7 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
     elif graph.initializer and not remap and ops not in (GLU, ('LayerNormalization',)):
         raise ValueError('expected graph inputs without constants')
 
-    rank = 4 if conv or image or ops == ('Concat',) else 3 if ops == RELATIVE else 2
+    rank = 4 if conv or pool or image or ops == ('Concat',) else 3 if ops == RELATIVE else 2
 
     if product:
         if len(inputs) != 2 or graph.initializer:
@@ -386,6 +396,22 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
         if left != right:
             args.extend(['x', *map(str, right)])
         return args + fixed, None
+    if pool:
+        if len(inputs) != 1 or list(first.input) != inputs or graph.initializer:
+            raise ValueError('pooling requires one runtime image')
+        (batch, channels, h, w), output = shapes
+        kh, kw = (h, w) if ops[0].startswith('Global') else attrs['kernel_shape']
+        sh, sw = attrs.get('strides', [1, 1])
+        if (batch != 1 or not 1 <= kw <= w or not 1 <= kh <= h or sh != sw or sh not in (1, 2)
+                or attrs.get('auto_pad', b'NOTSET') not in (b'NOTSET', b'VALID')
+                or any(attrs.get('pads', [])) or attrs.get('ceil_mode', 0)
+                or attrs.get('dilations', [1, 1]) != [1, 1]
+                or output != (1, channels, 1 + (h - kh) // sh, 1 + (w - kw) // sw)):
+            raise ValueError('expected valid NCHW pooling with equal spatial strides and floor output size')
+        if not average and (kw != kh or kw not in (2, 3)):
+            raise ValueError('MaxPool requires a 2x2 or 3x3 kernel')
+        params = [kw, kh, sw, *(q[1:] for q in parts)] if average else [kw, sw]
+        return ['compile', 'avgpool' if average else 'maxpool', *map(str, (w, h, channels, *params))], None
     if ops == ('Concat',):
         if len(inputs) != 2 or list(first.input) != inputs or attrs.get('axis') not in (1, -3):
             raise ValueError('expected two Concat inputs in channel order')

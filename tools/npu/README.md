@@ -78,6 +78,8 @@ are dictionaries of raw tensor bytes by name.
 | `gather-axis AXIS RANK DIMS... [INDEX_DIMS...]` | Binary16, constant INT32 indices on stdin | Replace the selected axis with the index shape |
 | `resize W H C [OUT_W OUT_H]` | Binary16 NCHW image | Nearest neighbors, default 2× |
 | `pad W H C [F [TOP LEFT BOTTOM RIGHT [CODE]]]` | Signed QF NCHW image (default Q13) | Crop or fill a constant border |
+| `maxpool W H C K S` | Finite binary16, NCHW batch one | Binary16 maxima in K × K windows |
+| `avgpool W H C KW KH S I O` | Signed QI, NCHW batch one | Signed QO means in KW × KH windows |
 | `concat W H LEFT RIGHT` | Two binary16 NCHW images, batch one, LEFT and RIGHT channels | One image with LEFT + RIGHT channels |
 | `relative-shift H T` | FP32 [H,T,2T−1] | FP32 [H,T,T] |
 | `reciprocal DIMS... F` or `reciprocal DIMS... f16` | Signed Q0–Q15 or binary16 | Saturated Q15 or binary16 |
@@ -137,6 +139,22 @@ according to input and output order.
 
 For ONNX Sigmoid, Tanh and Swish use `--formats f16,q15`, `f16,f16` and
 `q13,q13` respectively. Express Swish as x × Sigmoid(x).
+
+For ONNX MaxPool use `--formats f16,f16` and a 2×2 or 3×3 window.
+AveragePool takes `--formats qI,qO` and a window up to 15 per axis
+with at most 192 taps including padding to groups of nine. Both use
+stride one or two on both axes, no image padding, unit dilation and
+floor output sizes. GlobalMaxPool and GlobalAveragePool use the full
+image as the window under the same limits. Request only the pooled
+values. MaxPool indices are unavailable.
+
+AveragePool rounds the reciprocal of the window area to a signed byte
+with up to twelve fractional bits. Powers of two use a unit tap with
+an exact shift. The combined right shift I + tap position − O must
+be between 0 and 126. The device rounds the sum once to nearest even
+and saturates to INT16. For example, a 3×3 average uses 114/1024 per
+tap. Both pooling operations take up to 2,040 channels. Each spatial
+axis must fit 13 bits. The coefficient cache must fit 416 KiB.
 
 For ONNX Concat use `--formats f16,f16,f16` and channel axis 1 or −3.
 The inputs must have equal height and width and follow graph input order.
