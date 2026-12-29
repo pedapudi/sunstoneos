@@ -99,8 +99,30 @@ def _calibrated(fragment, operands, samples, positions):
         positions[y] = positions[x]
     elif op in ('MatMul', 'Mul') and len(operands) == 2:
         a, b = operands
+        left, right = samples[a], samples[b]
+        # Calibration concatenates examples along axis zero. Restore their
+        # boundaries before broadcasting, keeping the sample axis outermost
+        # even when ONNX right-aligns operands of different ranks.
+        rank = max(left.ndim, right.ndim)
+        rows = [v.type.tensor_type.shape.dim[0].dim_value for v in graph.input]
+
+        def examples(data, count):
+            if not count or len(data) % count:
+                raise ValueError(f'{op} calibration needs complete tensors')
+            padding = (1,) * (rank - data.ndim)
+            return data.reshape(-1, *padding, count, *data.shape[1:])
+
         with np.errstate(over='raise', invalid='raise'):
-            samples[y] = (np.matmul if op == 'MatMul' else np.multiply)(samples[a], samples[b])
+            operation = np.matmul if op == 'MatMul' else np.multiply
+            # Independent rows need no complete batch when paired one to
+            # one or multiplied by a single shared matrix.
+            paired = (left.ndim == right.ndim and rows[0] == rows[1] and len(left) == len(right)
+                      and (op == 'Mul' or rank > 2))
+            if paired or (op == 'MatMul' and right.ndim == 2 and len(right) == rows[1]):
+                samples[y] = operation(left, right)
+            else:
+                result = operation(examples(left, rows[0]), examples(right, rows[1]))
+                samples[y] = result.reshape(-1, *result.shape[2:])
         positions[y] = fraction(samples[y])
         if op == 'MatMul':
             positions[y] = min(positions[y], positions[a] + positions[b])
@@ -149,7 +171,7 @@ def compile_sequence(model, formats, compiler, directory, calibration=None):
         samples = _samples(calibration, inputs)
         for name, data in samples.items():
             shape = tuple(d.dim_value for d in values[name].type.tensor_type.shape.dim)
-            if not data.ndim or data.shape[1:] != shape[1:]:
+            if not shape or not data.ndim or data.shape[1:] != shape[1:]:
                 raise ValueError(f'calibration shape does not match {name!r}')
         positions = {}
         remaining = Counter(x for node in graph.node for x in node.input)
@@ -166,16 +188,21 @@ def compile_sequence(model, formats, compiler, directory, calibration=None):
                 edges.append([produced[x], 0, slot, port])
         # Runtime operands may repeat, but ONNX graph parameters must be unique.
         # Give each external port a separate binding. Device buffers within
-        # one graph cannot alias, so one internal edge cannot feed both ports.
+        # one graph cannot alias, so one internal edge cannot feed multiple ports.
         part = helper.make_graph(nodes, y, [values[x] for x in operands], [values[y]],
                                  [constants[x] for x in dict.fromkeys(args) if x in constants])
-        if len(set(operands)) < len(operands):
-            if len(operands) != 2 or operands[0] not in inputs:
-                raise ValueError('duplicate internal operand needs two disjoint device buffers')
-            alias = operands[0] + '_copy'
+        uses = ((n, i) for n in part.node for i, x in enumerate(n.input)
+                if x and x not in local and x not in constants)
+        for port, (node, i) in enumerate(uses):
+            x = operands[port]
+            if x not in operands[:port]:
+                continue
+            if x not in inputs:
+                raise ValueError('duplicate internal operand needs disjoint device buffers')
+            alias = f'{x}_copy{port}'
             while alias in values or alias in constants:
                 alias += '_'
-            part.input[1].name = part.node[0].input[1] = alias
+            part.input[port].name = node.input[i] = alias
         fragment = helper.make_model(part, ir_version=model.ir_version, opset_imports=model.opset_import)
         ports.append(operands + [y])
         if calibration is None:

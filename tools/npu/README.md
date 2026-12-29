@@ -49,9 +49,12 @@ python3 tools/npu/import_onnx.py classifier.onnx --sequence classifier --calibra
 ```
 
 Use rows or NCHW images for one input. For several inputs, supply an
-`.npz` archive keyed by ONNX input name. The compiler propagates samples
-through each stage. Dense projections, runtime MatMul, Mul and ReLU
-share signed INT16 fixed-point tensors. The `linear-q` command takes
+`.npz` archive keyed by ONNX input name. Stack complete input tensors
+along axis zero when calibrating runtime Mul or MatMul. Pair examples
+in order or share one tensor across all examples of the other operand.
+The compiler propagates samples through each stage. Dense projections,
+runtime MatMul, Mul and ReLU share signed INT16 fixed-point tensors.
+The `linear-q` command takes
 the same arguments as `linear` and requires normal power-of-two scales.
 
 Convolutions share affine UINT8 tensors. A private, adjacent ReLU

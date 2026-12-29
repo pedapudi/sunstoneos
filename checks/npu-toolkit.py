@@ -489,3 +489,32 @@ nn = next(offset for section, offset in (struct.unpack_from('<II', nb, i)
 assert not struct.unpack_from('<I', nb, nn + 192 + 19*4)[0] & (1 << 27)
 run('emulate', args.graphs / 'sm32/export_nbg_unify/network_binary.nb', data=bytes(5632), reject=True)
 print('Matched native NBG graphs, reference outputs and arithmetic boundaries. Invalid inputs refused.')
+
+# ONNX is optional for the native toolkit.
+try:
+    from onnx import helper
+except ModuleNotFoundError:
+    pass
+else:
+    from tempfile import TemporaryDirectory
+    sys.path.insert(0, str(ROOT / 'tools/npu'))
+    from sequence import compile_sequence, emulate
+
+    def network(node, x, u, y):
+        def value(name, shape):
+            return helper.make_tensor_value_info(name, 1, shape)
+        g = helper.make_graph([node], 'test', [value('x', x), value('u', u)], [value('y', y)])
+        return helper.make_model(g, opset_imports=[helper.make_opsetid('', 17)])
+
+    with TemporaryDirectory(dir=work) as tmp:
+        d = Path(tmp)
+        # Both x samples multiply the entire two-row u. The peak is 10000.
+        mul = network(helper.make_node('Mul', ['x', 'u'], ['y']), [1, 1], [2, 1], [2, 1])
+        np.savez(d / 'rows.npz', x=np.array([[1], [100]], 'f'), u=np.array([[100], [1]], 'f'))
+        compile_sequence(mul, None, work / 'npucc', d / 'mul', d / 'rows.npz')
+        plan = json.loads((d / 'mul/plan.json').read_text())
+        assert int(plan['output_formats']['y']['fraction']) == 1
+        concat = network(helper.make_node('Concat', ['x', 'u', 'x'], ['y'], axis=0), [1, 8], [1, 8], [3, 8])
+        compile_sequence(concat, 'f16,f16,f16', work / 'npucc', d / 'concat')
+        x, u = bytes(16), np.ones(8, '<f2').tobytes()
+        assert emulate(d / 'concat', work / 'npucc', dict(x=x, u=u))['y'] == x + u + x
