@@ -432,6 +432,38 @@ simulator byte for byte. The predicted saving was 91.23 ms across
 1,056 layer tiles. Recognition saved 89.75 ms. Both comparisons exclude
 model preparation and leave the attention update and subsampling unchanged.
 
+Each attention query needs 128 entries of a 191-column position matrix.
+Query `r` starts at column `63-r`, so the next row starts 190 codes
+later. Retaining the full 64×191 pitch between heads avoids copying
+97,280 bytes to another part of SRAM. The context update and normalization
+each need one scalar per query. Give each query its own plane of 44 rows
+and use a zero row stride for the scalar in SRAM. These two changes take
+the graph from 58 to 43 commands and preserve the intermediate rounding.
+
+[Run 1798541848224367594-fbb108ab](evidence/npu.jsonl) used nonzero prior
+state and 41 masked keys. All 23,552 output bytes matched the simulator.
+Across 16 calls per layout on 3-1, the original mean was 234.96 µs.
+The position view took 226.74 µs and both changes together took 190.89 µs.
+Over 5,040 updates that predicted a 222 ms reduction. The full recorded
+workload saved 228 ms.
+
+## Row broadcasts
+
+The on-chip scalar trick has a memory constraint. A candidate reading
+the maximum from an external output timed out on 3-1. A standalone
+multiply with two independent external inputs also timed out, even though
+both graphs passed the simulator. The watchdog restored FEL both times.
+See [runs 1798542319734382917-0dac4890 and 1798543121656826827-5f5f87fd](evidence/npu.jsonl).
+Keep external zero-stride NN reads disabled.
+
+For external data, the image shader reads the scalar at (0, row) and
+uses its first lane for both halves of each eight-code vector. A 256×44
+multiply now needs one dispatch in a 2,912-byte graph instead of 11,264
+single-code dispatches. [Run 1798543726973487436-c1f63456](evidence/npu.jsonl)
+also covered subtraction with the column on the right (2,015×32) and
+left (256×128). All 217,024 output bytes matched independent arithmetic,
+the source emulator and the pinned simulator.
+
 ## Channel concatenation
 
 For [run 1798501770396677518-63ed5f57](evidence/npu.jsonl), the pinned

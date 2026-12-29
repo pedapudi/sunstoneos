@@ -178,8 +178,10 @@ The ONNX importer accepts Swish with unit alpha or `x * Sigmoid(x)`.
 For Add, Sub and Mul, specify both shapes separated by `x` when they
 differ. Missing and singleton dimensions broadcast from the right. A row that fits one
 seven-bit tile can be loaded once into the stream processor and reused
-for the entire image. For adjacent crossed axes, a shader broadcasts
-across rows and planes, one launch per outer slice. The shader converts
+for the entire image. For [one scalar per row](../../docs/npu-conformance.md#row-broadcasts),
+the image shader reads column zero and reuses its first lane across
+each vector. Both operand orders work. The same shader broadcasts across
+adjacent crossed axes in one launch per outer slice. The shader converts
 through signed INT32, so Add and Sub require Y ≤ 14 and Mul requires
 Y − A − B ≤ 0 on this path. Other shapes and scales use a launch per
 common contiguous slice, down to one element for a broadcast on the
@@ -430,7 +432,9 @@ and straight from the temporal filter into the projection. Each pointwise
 filter sees 64 by 2 positions in one tile. The three attention projections
 share one normalized input. Q and V transpose each head during export.
 K already has the required frame order. The context projection reads each
-head in channel order during import. Tensor layout at graph boundaries,
+head in channel order during import. Attention reads the position matrix
+with a 190-code row step and uses one factor per query directly in SRAM.
+Tensor layout at graph boundaries,
 coefficient order and rounding stay the same. For a byte comparison against the deployed
 pack, pass `--reference-layout` to `mimus.py build` or directly after
 `npucc compile` for an encoder block. The emulator checks the entire

@@ -1,5 +1,5 @@
 {
-  "scope": "A733 UINT8 image scheduling, residual arithmetic and INT16 by INT8 pointwise projections. Host observations from the pinned SDK. No bus or hardware prefetch measurements.",
+  "scope": "A733 UINT8 image scheduling, residual arithmetic, INT16 by INT8 projections and attention row factors. Host observations from the pinned SDK. No bus or hardware prefetch measurements.",
   "linked_inputs": {
     "offset_kind": "ELF virtual addresses, pinned host SDK",
     "libOpenVX.so": {
@@ -13,6 +13,7 @@
     "libGAL.so": {
       "sha256": "2fc0f16cdb15ca6be72585b2d7f5dcc1b175c0981265ac1a85875276abb25e2d",
       "observations": [
+        ["Secondary input", "0x1e4b90-0x1e4bf1", "Word 34 holds the base in bytes. Word 33 stores the number of 64-byte SRAM lines above a separate low flag."],
         ["gcoVX_TriggerAccelerator", "0x89d50-0x89dd4", "Inserting the hardware argument moves the group field to argument 12."],
         ["gcoHARDWAREVX_TriggerAccelerator", "0x1e1ea0-0x1e1eb7,0x1e1fcc,0x1e21ae-0x1e2250", "The group operand at rsp+0xd8 supplies ((count-1)&1)<<21 to register 0x3930. Bit 12 varies independently. In SDK MobileNetV2 all 65 transitions to a two-input operation change 0x04b3e040 to 0x04b3f040."]
       ]
@@ -23,6 +24,16 @@
     "sha256": "2d102725286968ffa4b011dfb7f92ca9f4434a71fd19920beaf4045923bbac6a",
     "offset_kind": "ELF virtual addresses, cmoNeuralNetV92, zero-based 32-bit descriptor words",
     "observations": [
+      [
+        "GetNnInst, GetInputData, InputImageLocalReadBurst",
+        "0x158e79-0x158f35,0x159ec6-0x159f71,0x159a51-0x159a6b,0x159cd1-0x159cd4,0x154d43-0x154d77",
+        "The secondary operand advances by row and plane pitches assembled from w32, w36 and w46. The simulator handles a zero row pitch literally and bypasses the primary image cache. Only SRAM scalar reuse passed on the A733. External zero-stride secondary reads timed out."
+      ],
+      [
+        "GetNnInst, DoMultiShift, DoTensorAddRelu",
+        "0x158cff-0x158d4f,0x16da01-0x16da76,0x16cf4a-0x16d048",
+        "Bit 29 of w27 selects a negative second multiplier before addition. Software replay alone does not establish the hardware operand delivery path."
+      ],
       [
         "SetDataTypeInfo",
         "0x14ce1c-0x14ce53,0x14ceb2-0x14cee5,0x1d2930[4]->0x14cf81,0x1d29c0[2]->0x14d14f",

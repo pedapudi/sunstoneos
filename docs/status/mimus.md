@@ -45,6 +45,7 @@ valid-row calibration and 260.504 s of audio on 3-1.
 | Skip empty queries | 9,330 | 3,305.090 ms | 415.062 ms | 1798530773911908584-9e0f54a2 |
 | Same application, [native layout](../npu-conformance.md#encoder-layout) | 9,330 | 3,115.847 ms | 414.563 ms | 1798534419265515898-03e5a4b0 |
 | Shared projection input and direct head transfers | 9,330 | 3,026.096 ms | 414.733 ms | 1798540026056471103-558019f5 |
+| Direct position scores and row factors | 9,330 | 2,798.171 ms | 422.618 ms | 1798542878515646254-1bca8609 |
 
 Key reuse freed 47,104 static bytes. Its 6.715 ms difference from the
 original schedule is too small to establish a speedup. Skipping 528 jobs
@@ -54,10 +55,13 @@ checksums, saturation counts and formatted results stayed identical.
 The compiler then removed redundant transposes and folded pointwise
 tiles, saving 189.243 ms at the same job count. Keeping the normalized
 input in SRAM across all three attention projections and changing head
-layout during transfers saved a further 89.751 ms. Each change made all
-32 recordings faster with identical checksums, saturation counts and
-formatted text. Together the changes saved 413.394 ms (12.0%), giving a
-real-time factor of 0.01162 excluding model load and preparation.
+layout during transfers saved a further 89.751 ms. Reading position
+scores and row factors in place saved another 227.925 ms. Each compiler
+change made all 32 recordings faster with identical checksums, saturation
+counts and formatted text. Together the changes saved 641.319 ms (18.6%),
+giving a real-time factor of 0.01074 excluding model load and preparation.
+Copy time overlaps device execution. Adding it to device time would count
+some intervals twice.
 The fresh and deployed packs both made 62 word errors on 551 development
 words, despite their different levels of agreement with CPU text.
 
