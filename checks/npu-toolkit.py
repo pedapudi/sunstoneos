@@ -636,7 +636,7 @@ def center(width, k, pad, src, dst):
 
 
 ring = 0xffffffff
-pair = struct.pack('<3IffII', 2, 2, 1, 1, 1, 4, 0)
+pair = struct.pack('<3IffIII', 2, 2, 1, 1, 1, 4, 0, 0)
 start = pair + center(7, 3, 0, 0, ring)
 graph.write_bytes(run('compile', 'vision', data=start + center(5, 5, 2, ring, 0)))
 pixels = np.arange(49, dtype='u1').reshape(7, 7)
@@ -691,16 +691,28 @@ plane = bytes(range(256))
 assert run('emulate', graph, data=plane + plane[::-1]) == plane[::-1] + plane
 
 
-def overlap_bank(sections):
+def overlap(sections, first, second):
     patches = sections[nbg_fixture.PATCH]
-    start = struct.unpack_from('<I', patches, (1+5+2)*28 + 16)[0]
-    struct.pack_into('<I', patches, (1+5+6+2)*28 + 16, start)
+    start = struct.unpack_from('<I', patches, first*28 + 16)[0]
+    struct.pack_into('<I', patches, second*28 + 16, start)
 
 
-graph.write_bytes(nbg_fixture.rewrite(swapped, overlap_bank))
+graph.write_bytes(nbg_fixture.rewrite(swapped, lambda s: overlap(s, 1+5+2, 1+5+6+2)))
 run('emulate', graph, data=plane + plane[::-1], reject=True)
 
-start = struct.pack('<3IffII', 3, 2, 0, 1, 1, 4, 0) + center(7, 3, 0, 0, 0)
+# Three disjoint strips form one image. The next filter reads both planes.
+depth = Layer(sections_of(run('compile', 'conv', 16, 16, 2, 2, 1, 0, 1, 0, 1, 0,
+                              3, 1, 1, 2, data=(bytes(4)+b'\1'+bytes(4))*2+bytes(8))))
+stack = Vision()
+stack._bands([outer, depth], 6, 0, ring, True, False, ends=[6, 12, 16])
+stack._bands([outer, outer], 0, ring, 0, False, True)
+stored = stack.compile(work / 'npucc', 0x3f800000, 0x3f800000, 4)
+graph.write_bytes(stored)
+assert run('emulate', graph, data=plane + plane[::-1]) == plane + plane[::-1]
+graph.write_bytes(nbg_fixture.rewrite(stored, lambda s: overlap(s, 1+5+2, 1+5+6+5+2)))
+run('emulate', graph, data=plane + plane[::-1], reject=True)
+
+start = struct.pack('<3IffIII', 3, 2, 0, 1, 1, 4, 0, 0) + center(7, 3, 0, 0, 0)
 # The CLI must size its external pool independently of the embedded workspace.
 far = (1 << 22) + 32
 last = center(5, 5, 2, far, 0)

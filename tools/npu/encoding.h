@@ -9,7 +9,7 @@ struct npu_vision_step {
      * vertical extent. Bits 0/1 retain top/bottom padding, bits 2/3
      * select external ports. Bit 4 preserves the projection shape for Add. */
     uint32_t src_pitch, dst_pitch, height, halo;
-    uint32_t bank_ring; /* Shared output extent for consecutive private channel banks. */
+    uint32_t ring_bytes; /* Shared allocation for channel banks or the result of several strips. */
     int encoded; /* The decoder compares the entire placed graph at the end. */
     uint32_t words[48];
     const uint8_t *coeff;
@@ -17,6 +17,7 @@ struct npu_vision_step {
 struct npu_vision_layout {
     uint32_t steps, kernels, links, input_scale, output_scale, output_rank;
     uint32_t residual; /* Add output zero + 1. All nonfilters then add a band. */
+    uint32_t pieces; /* Partial SRAM stores without an immediate consumer. */
 };
 size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *, struct npu_vision_layout layout,
                   int (*next)(void *, struct npu_vision_step *), void *);

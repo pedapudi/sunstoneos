@@ -13,7 +13,7 @@ def elements(port):
 class Vision:
     def __init__(self):
         self.program = bytearray()
-        self.steps = self.kernels = self.links = 0
+        self.steps = self.kernels = self.links = self.pieces = 0
         self.previous = None
         self.residual = 0
 
@@ -45,7 +45,9 @@ class Vision:
         """Emit each private band in order. Only its two ends touch DRAM."""
         self.previous = None
         src = 0
-        for first, last, height in partition(layers):
+        paths = partition(layers)
+        resident = False
+        for index, (first, last, height) in enumerate(paths):
             group = layers[first:last]
             a, b = group[0], group[-1]
             final = last == len(layers)
@@ -66,16 +68,29 @@ class Vision:
                     rows = height or b.rows
                     span = min(b.height, (rows - 1) * b.stride + b.kernel) if height else b.height
                     merge = align(span * b.input_row) + align(rows * b.output_row) + b.cache <= SPACE
-                self._bands(group, height, src, dst, not first, final, add if merge else None)
+                # A tiled prefix can hand its entire result to the next
+                # group if the latter can consume a complete SRAM image.
+                ends = None
+                if height and not final:
+                    _, end, next_height = paths[index+1]
+                    following = layers[last]
+                    if not next_height and end > last+1 and fits(b.size, following, layers[last+1]):
+                        ends = retain(group, height)
+                self._bands(group, height, RING if resident else src, RING if ends else dst,
+                            not first, final, add if merge else None, ends)
+                resident = bool(ends)
             src = dst
 
-    def _bands(self, layers, height, src, dst, external_input, external_output, add=None):
+    def _bands(self, layers, height, src, dst, external_input, external_output, add=None, ends=None):
         tail = layers[-1]
         # Zero keeps the original descriptors. A single clipped band
         # can produce every row when the last stride skips an input row.
         step = height or tail.rows
-        for begin in range(0, tail.rows, step):
-            lo, hi = begin, min(begin + step, tail.rows)
+        begin = 0
+        if ends:
+            self.pieces += len(ends)-1
+        for stop in ends or range(step, tail.rows + step, step):
+            lo, hi = begin, min(stop, tail.rows)
             steps = []
             for layer in reversed(layers):
                 # Immediately preceding pixels that contribute to [lo, hi).
@@ -96,20 +111,24 @@ class Vision:
                     continue
                 write = last and not add
                 self._emit(src + lo * layer.width if first else RING,
-                           dst + begin * tail.cols if write else RING,
+                           dst + begin * tail.cols if write and dst != RING else RING,
                            layer.fields[7], layer.fields[24],
                            src_pitch=layer.width * layer.height if first and tiled else 0,
                            dst_pitch=tail.cols * tail.rows if write and tiled else 0,
                            height=span if tiled else 0,
                            flags=(halo if tiled else 0) | (4 if first and external_input else 0)
                                 | (8 if write and external_output else 0)
-                                | (16 if last and add else 0))
+                                | (16 if last and add else 0)
+                                | (align(tail.size) // 256 << 5 if first and ends else 0))
                 self.links += not write
+            if ends and stop == tail.rows:
+                self.links += 1
             if add:
                 self.program.extend(struct.pack('<7I', RING, begin * tail.cols, 0, 0, 0, 0, 0))
                 self.program.extend(add[7])
                 self.residual = 1 + struct.unpack_from('<I', add[2], 44)[0]
                 self.steps += 1
+            begin = stop
 
     def strips(self, point, depth, src, dst):
         """The two-filter downsampling branch in a shuffled image."""
@@ -146,8 +165,8 @@ class Vision:
         self.steps += 1
 
     def compile(self, compiler, input_scale, output_scale, output_rank):
-        header = struct.pack('<7I', self.steps, self.kernels, self.links,
-                             input_scale, output_scale, output_rank, self.residual)
+        header = struct.pack('<8I', self.steps, self.kernels, self.links,
+                             input_scale, output_scale, output_rank, self.residual, self.pieces)
         return subprocess.check_output([compiler, 'compile', 'vision'], input=header + self.program)
 
 
@@ -198,6 +217,12 @@ class Layer:
             if not k:
                 area = max(area, 64 * (32 // (d[0] >> 20 & 127)))
             self.refill = min(self.image, 2 * ((area + 15) & ~15) * inputs)
+
+    def extend_seam(self, seam, marginal):
+        """Cost of a new band boundary and of each additional output row."""
+        overlap = max(0, self.kernel - self.stride)
+        return (seam + self.cost * MAC_PER_BYTE + overlap * marginal,
+                self.stride * marginal + self.work)
 
     def split_filters(self, compiler, cmd, data):
         """Keep both whole planes if each natural input pass fits separately."""
@@ -270,6 +295,59 @@ def banked(layers, first):
 MAC_PER_BYTE = 8 * 64 * 3 // 16
 
 
+def retain(layers, height):
+    """Keep the result of a tiled chain above its temporary image rings.
+
+    Fix the first row and propagate the furthest legal end through each
+    convolution. The clipped first and last windows can fit more rows.
+    Every new seam repeats filters and halo work. Keep a spill if it costs less.
+    """
+    last = layers[-1]
+    space = SPACE - align(last.size)
+    # The writer needs one invariant coefficient stream. Pointwise
+    # filters can repack across strips as accumulator grouping changes.
+    if space <= 0 or len(layers) < 2 or last.kernel == 1:
+        return None
+    seam = 0
+    marginal = layers[0].input_row * MAC_PER_BYTE
+    for a in layers:
+        seam, marginal = a.extend_seam(seam, marginal)
+    n = (last.rows + height - 1) // height
+    ends = []
+    start = 0
+    while start < last.rows:
+        if (len(ends)+1-n)*seam >= 2*last.size*MAC_PER_BYTE:
+            return None
+        left = [start]
+        for a in reversed(layers):
+            left.append(max(0, left[-1]*a.stride - a.pad))
+        right = layers[0].height
+        for j, a in enumerate(layers):
+            lo, row = left[-1-j], left[-2-j]
+            # The full bottom edge alone can include trailing padding.
+            right = a.rows if right == a.height else (right+a.pad-a.kernel)//a.stride + 1
+            if j == len(layers)-1:
+                if align((min(a.height, (right-1)*a.stride-a.pad+a.kernel)-lo)*a.input_row) + a.cache > space:
+                    return None
+                break
+            free = space - max(a.cache, layers[j+1].cache)
+            # h output rows need h*stride + halo input rows.
+            halo = (row-1)*a.stride - a.pad + a.kernel - lo
+            if right == a.rows and align((a.height-lo)*a.input_row) + align((right-row)*a.output_row) <= free:
+                continue
+            h = (free - halo*a.input_row) // (a.stride*a.input_row + a.output_row)
+            if align((h*a.stride+halo)*a.input_row) + align(h*a.output_row) > free:
+                h = (free - 2*255 - halo*a.input_row) // (a.stride*a.input_row + a.output_row)
+            right = min(right, row+h)
+            if right <= row:
+                return None
+        if right <= start or (right == last.rows and not start):
+            return None
+        ends.append(right)
+        start = right
+    return ends
+
+
 def partition(layers):
     """Choose cuts through a private chain, retaining one best path per end.
 
@@ -315,9 +393,7 @@ def partition(layers):
                 rows = 1 + (limit - a.kernel) // a.stride
             # One extra output row needs stride more input rows. The
             # overlap between two bands repeats all upstream work.
-            overlap = max(0, a.kernel - a.stride)
-            seam += MAC_PER_BYTE * a.cost + overlap * marginal
-            marginal = a.stride * marginal + a.work
+            seam, marginal = a.extend_seam(seam, marginal)
             n = (a.rows + rows - 1) // rows
             if not a.short or j > i:
                 offer(j+1, (n-1)*seam, n*(j+1-i), (a.rows+n-1)//n if clipped else 0)
@@ -332,6 +408,7 @@ def partition(layers):
                 limit = a.rows
             elif bandable:
                 free = SPACE - max(a.cache, b.cache) - 2*255  # two rounded rings
+                overlap = a.kernel - a.stride
                 limit = min(rows, (free - overlap * a.input_row) //
                             (a.stride * a.input_row + a.output_row))
             else:

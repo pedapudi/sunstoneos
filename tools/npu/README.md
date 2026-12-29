@@ -66,7 +66,10 @@ the two operations run as separate stages.
 For UINT8 convolution, `--fuse` keeps private chains in one device graph.
 A filter bank used by several bands occupies one span when the packed
 bytes agree, including bias and kernel order. Each band still reads it.
-A visible result or a second reader ends the chain. If the chain ends
+A visible result or a second reader ends the chain. When the next
+group reads a whole image, the planner can assemble it in SRAM from
+successive bands. It charges for extra filter reads and repeated rows
+before deciding whether to avoid a round trip to DRAM. If the chain ends
 in `Add(projection, original_input)`, the compiler can keep a rounded
 projection in SRAM until Add consumes it. Each band reads the matching
 rows of the original input. If the two live bands and filters cannot

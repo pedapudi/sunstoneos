@@ -27,10 +27,10 @@ uint32_t npu_subsample2_lower(const struct npu_conv c[2], uint32_t descriptors[9
         d[2] |= 1u << 24; /* ReLU */
     }
 
-    return npu_conv_link(descriptors, 0, sram);
+    return npu_conv_link(descriptors, 0, 512 * 1024, sram);
 }
 
-uint32_t npu_conv_link(uint32_t descriptors[96], int high, uint32_t *sram)
+uint32_t npu_conv_link(uint32_t descriptors[96], int high, uint32_t limit, uint32_t *sram)
 {
     /* A full image survives until its sole consumer runs. Place the
      * two live images at opposite ends so the next one can change size.
@@ -46,7 +46,7 @@ uint32_t npu_conv_link(uint32_t descriptors[96], int high, uint32_t *sram)
         /* For ordinary vision filters, reserve two input tiles during
          * refill if the full external image would crowd out the ring.
          * Keep depthwise and the ReLU subsampler on their full caches. */
-        if (a[14] + cache > 512 * 1024 && !(a[22] & (1u << 17)) && !(a[2] & (1u << 24))) {
+        if (a[14] + cache > limit && !(a[22] & (1u << 17)) && !(a[2] & (1u << 24))) {
             uint32_t halo = ((a[0] >> 2) & 15) - 1;
             uint32_t area = ((a[4] >> 18 & 127) + halo) * ((a[4] >> 25) + halo);
             uint32_t bytes = 2 * ((area + 15) & ~15u) * (a[0] >> 6 & 16383);
@@ -60,8 +60,8 @@ uint32_t npu_conv_link(uint32_t descriptors[96], int high, uint32_t *sram)
         b[11] = start;
         b[12] = start + cache;
     }
-    *sram = input ? 512 * 1024 : a[12];
-    if (a[12] + (high ? ring : input) > 512 * 1024) return 0;
+    *sram = input ? limit : a[12];
+    if (a[12] + (high ? ring : input) > limit) return 0;
 
     a[18] |= ring / 64;
     a[19] &= 1u << 26;

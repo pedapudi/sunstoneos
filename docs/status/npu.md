@@ -95,7 +95,7 @@ The advantage held over 1,000 timed frames with and without concurrent
 CPU preparation. Energy use and thermal equilibrium remain unmeasured.
 
 **Image classifiers.** [MobileNetV1](../npu-conformance.md#mobilenet)
-matched all 1,001 SDK scores per frame in 1.453 ms versus 1.420 ms.
+matched all 1,001 SDK scores per frame in 1.445 ms versus 1.420 ms.
 Keeping ten rounded [MobileNetV2 projections](../npu-conformance.md#rounding-and-residuals)
 in SRAM reduced the sequence from 26 to 16 graphs. In a paired run
 with serial preparation the native sequence took 1.436 ms per frame

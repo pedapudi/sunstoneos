@@ -212,7 +212,8 @@ static size_t finish(struct graph *g, u32 bytes, enum dispatch mode, const u32 *
         if (mode == VISION && i >= group_end) {
             group_end = i;
             while (group_end + 1 < g->steps &&
-                   (g->descriptor[48*group_end + 18] & 0x03ffffff)) ++group_end;
+                   (g->descriptor[48*group_end + 18] & 0x03ffffff) &&
+                   (g->descriptor[48*(group_end+1) + 20] & 0x03ffffff)) ++group_end;
         }
         int linked = i < group_end;
         int more = i + 1 < g->steps && (mode == BATCH || mode == DEEP || linked);
@@ -1885,13 +1886,18 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
     u32 residual = layout.residual ? steps - kernels : 0;
     if (kernels < 2 || kernels > steps || layout.residual > 256 ||
         (layout.residual && !residual) || links >= kernels + residual ||
-        steps > UINT32_MAX / 192 || steps > out.bytes / 192) return 0;
-    struct layout l = {1,1,steps,steps,steps,1+3*steps+kernels+2*links+residual,
+        layout.pieces > steps || steps > UINT32_MAX / 192 || steps > out.bytes / 192) return 0;
+    struct layout l = {1,1,steps,steps,steps,1+3*steps+kernels+2*links+residual+layout.pieces,
                        40+32*steps-8*links,kernels,0,0,0,1};
     if (!begin(&g, out, "vision", l)) return 0;
     memcpy(g.patch, (u32[7]){1,20,8,UINT32_MAX}, 28);
     u32 produced = 0; /* Output bytes produced in each plane, in row order. */
     u32 bank_offset = 0, bank_ring = 0;
+    /* A strip chain can accumulate a complete image above its two
+     * temporary rings. The full consumer releases it after the last row. */
+    u32 held = 0, filled = 0, full_pitch = 0, writer = 0;
+    u32 full_width = 0, planes = 0, zero_point = 0;
+    int complete = 0;
     u32 ci = 0, first = 1, off = 0, peak = 0, pending = 0, address = 0, projected_rows = 0;
     for (u32 i = 0; i < steps; ++i) {
         struct npu_vision_step s = {0};
@@ -1907,9 +1913,17 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
         s.halo &= ~(VISION_INPUT | VISION_OUTPUT | VISION_PROJECTION);
         if (load != !!pending || (load && input) || (store && (!links || output)) ||
             ((load || store) && !s.bytes && !add)) return 0;
-        if (bank_offset && s.bank_ring != bank_ring) return 0;
-        if (s.bank_ring && (!load || !store || !s.bytes || projection || s.height ||
-                s.bank_ring % 256 || s.bank_ring > 512*1024 - SRAM_BASE)) return 0;
+        if (s.ring_bytes % 256 || s.ring_bytes > 512*1024 - SRAM_BASE) return 0;
+        if (!load) {
+            if (filled && s.ring_bytes != held) return 0;
+            held = s.ring_bytes;
+            s.ring_bytes = 0;
+        }
+        if (held && (!store || projection || !s.bytes || s.ring_bytes)) return 0;
+        if (complete && (projection || !s.bytes)) return 0;
+        if (bank_offset && s.ring_bytes != bank_ring) return 0;
+        if (s.ring_bytes && (!store || !s.bytes || projection || s.height || complete)) return 0;
+        u32 limit = 512 * 1024 - held, piece = 0;
         uint64_t read, written;
         if (add) {
             const u32 *shape = g.input + 1;
@@ -1941,7 +1955,7 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
             uint8_t *banks = (uint8_t *)g.coeff, *dst = banks + off;
             if (!npu_conv_unpack(p, s.coeff, s.bytes, &c, w->single.weights,
                                  sizeof w->single.weights, w->single.bias, NULL)) return 0;
-            if (s.bank_ring && (c.kernel != 1 || c.stride != 1 || c.max_pool || groups != 1))
+            if (s.ring_bytes && (c.kernel != 1 || c.stride != 1 || c.max_pool || groups != 1))
                 return 0;
             if (!s.encoded && (npu_conv_lower(&c, d, dst, g.capacity - off, &sram) != s.bytes ||
                                memcmp(dst, s.coeff, s.bytes) || memcmp(d, p, sizeof s.words))) return 0;
@@ -1960,7 +1974,7 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
             /* Independent pixels can form 64-lane rows. Interleave two
              * 32-wide or four 16-wide rows for shorter planes. */
             u32 area = c.width * c.height;
-            if (!input && !output && !projection && c.kernel == 1 && c.stride == 1 && groups == 1 &&
+            if (!input && !output && !projection && !(held && s.dst_pitch) && c.kernel == 1 && c.stride == 1 && groups == 1 &&
                 !c.max_pool && (area <= 64 || !(area % 16))) {
                 u32 width = area <= 64 ? area : area % 32 ? 16 : area % 64 ? 32 : 64;
                 if (area / width < 8192) {
@@ -2000,6 +2014,8 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
             if (pos == off) off += s.bytes;
             /* A strip reads a subrange of each external plane. */
             u32 input_pitch = s.src_pitch ? s.src_pitch : area;
+            if (complete && (area != full_pitch || c.inputs != planes || c.input_zero != zero_point ||
+                    (c.width != full_width && (c.kernel != 1 || c.stride != 1 || c.max_pool)))) return 0;
             if (input_pitch != area) {
                 if (load || !store || input_pitch < area || c.max_pool) return 0;
                 d[16] = (d[16] & 65535) | input_pitch << 16;
@@ -2016,7 +2032,19 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
             /* A branch can write into alternating planes of an external
              * tensor. The gap is neither written nor marked as ready. */
             u32 plane = width * height, pitch = s.dst_pitch ? s.dst_pitch : plane;
-            if (pitch < plane || (store && pitch != plane)) return 0;
+            if (pitch < plane || (store && pitch != plane && !held)) return 0;
+            if (held && pitch != plane) {
+                if (!load || c.max_pool || pitch % width || filled > pitch - plane ||
+                    (uint64_t)c.outputs*pitch > held || held - c.outputs*pitch >= 256) return 0;
+                if (filled && (full_pitch != pitch || full_width != width || planes != c.outputs ||
+                               zero_point != c.output_zero || writer != pos)) return 0;
+                full_pitch = pitch;
+                full_width = width;
+                planes = c.outputs;
+                zero_point = c.output_zero;
+                writer = pos;
+                piece = plane;
+            }
             if (pitch != plane) {
                 d[8] = (d[8] & 65535) | pitch << 16;
                 d[26] = (d[26] & 65535) | (pitch & 0xffff0000);
@@ -2062,7 +2090,15 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
             if (pending != read) return 0;
             s.src = address;
             read_end = address + ((pending + 255) & ~255u);
-            if (bank_offset) {
+            if (complete) {
+                /* The last writer already has its own cache below the
+                 * saved image. Only configure the whole consumer here. */
+                if (cache > address - SRAM_BASE) return 0;
+                d[11] = SRAM_BASE;
+                d[12] = SRAM_BASE + cache;
+                nbg_link_primary(d, read_end - address);
+                complete = 0;
+            } else if (bank_offset) {
                 /* All banks read the same image and store consecutive planes. */
                 const u32 *prior = d - 48;
                 if (d[1] != prior[1] || d[2] != prior[2] || d[3] != prior[3] ||
@@ -2070,12 +2106,12 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
                     d[22] != prior[22] || d[26] != prior[26]) return 0;
                 nbg_link_primary(d, read_end - address);
             } else {
-                if (!npu_conv_link(d - 48, address != SRAM_BASE, &used)) return 0;
+                if (!npu_conv_link(d - 48, address != SRAM_BASE, limit, &used)) return 0;
                 if (*g.sram < used) *g.sram = used;
                 if (store) d[12] = d[11] + cache;
             }
-            if (s.bank_ring) {
-                bank_ring = s.bank_ring;
+            if (s.ring_bytes) {
+                bank_ring = s.ring_bytes;
                 if (written > bank_ring - bank_offset || written + 255 >= bank_ring ||
                     bank_ring + cache > 512*1024 - SRAM_BASE - (read_end - address)) return 0;
                 d[11] = address == SRAM_BASE ? read_end : SRAM_BASE + bank_ring;
@@ -2085,10 +2121,26 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
                 *g.sram = 512*1024;
             } else pending = 0;
         }
-        if (store) {
-            if (written > 512 * 1024 - SRAM_BASE) return 0;
-            u32 size = s.bank_ring ? s.bank_ring : (written + 255) & ~255u;
-            u32 base = load && s.src == SRAM_BASE ? 512 * 1024 - size : SRAM_BASE;
+        if (piece) {
+            s.dst = limit + filled;
+            write_end = *g.sram = 512 * 1024;
+            d[18] |= held / 64;
+            d[19] = 0;
+            filled += piece;
+            if (filled == full_pitch) {
+                pending = full_pitch * (d[4] & 16383);
+                address = limit;
+                complete = 1;
+                held = filled = 0;
+                --links;
+            } else {
+                if (!layout.pieces) return 0;
+                --layout.pieces;
+            }
+        } else if (store) {
+            if (written > limit - SRAM_BASE) return 0;
+            u32 size = s.ring_bytes ? s.ring_bytes : (written + 255) & ~255u;
+            u32 base = load && s.src == SRAM_BASE ? limit - size : SRAM_BASE;
             s.dst = base + bank_offset;
             write_end = base + size;
             bank_offset += written;
@@ -2121,5 +2173,5 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
         ci += !!s.bytes;
     }
     *g.pool = peak ? peak + 1024 : 0; /* Same external access tail as the subsampler. */
-    return ci == kernels && !links && !pending ? finish(&g, off, VISION, NULL, 0) : 0;
+    return ci == kernels && !links && !pending && !held && !layout.pieces ? finish(&g, off, VISION, NULL, 0) : 0;
 }

@@ -387,6 +387,23 @@ those times to 1,423.83 and 1,396.60 µs. The first eight filters still
 repeat 15,472,128 multiply-accumulates. Their share of the remaining
 26.05 µs device difference is unknown.
 
+### Assembling a whole image from bands
+
+Keeping the 28×28×128 result in the last 100,352 bytes of SRAM leaves
+room for five bands of 6, 5, 5, 5 and 7 rows. Each writes its rows
+with a 784-byte plane stride. The next group reads the complete image
+once. This removes the 101,376-byte external pool. Logical external
+image traffic fell from 390,537 to 202,601 bytes. The extra band raised
+the command count from 54 to 62, added 5,157,376 multiply-accumulates and
+read 25,920 additional filter bytes.
+
+In [run 1798558780157078914-1d6606f8](evidence/npu.jsonl) all 192 frames
+matched all 1,001 scores. Serial device time fell to 1,371.96 µs versus
+1,353.19 µs for the SDK. Serial wall time was 1,445.37 versus 1,419.79 µs
+and with concurrent preparation 1,416.99 versus 1,397.12 µs. The 48%
+reduction in logical image bytes saved 0.5% of device time. The count
+excludes filters, cache refills and command traffic.
+
 ### Rounding and residuals
 
 V1 and the SDK agree with one another but differ from TensorFlow Lite 2.7.3

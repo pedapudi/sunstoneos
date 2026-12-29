@@ -511,6 +511,23 @@ static int vision_add(const struct vision_reader *r, unsigned step)
     return word == 0x80100046;
 }
 
+/* A pitched SRAM store at the end of a private chain retains a
+ * complete image. Read the descriptor geometry before placing its
+ * first temporary. No address patch is trusted for placement. */
+static uint32_t retained(const struct vision_reader *r)
+{
+    for (unsigned i = r->step-1; i < r->desc.bytes / 192; ++i) {
+        uint32_t d[48];
+        memcpy(d, r->desc.data + i*192, sizeof d);
+        if (!(d[18] & NO_RING) || (i >= r->step && !(d[20] & NO_RING))) break;
+        uint32_t step = 1 + (d[20] >> 30 & 1);
+        uint32_t plane = ((d[3] >> 6 & 8191) / step) * ((d[3] >> 19) / step);
+        uint32_t pitch = (d[8] >> 16) | (d[26] & 0xffff0000);
+        if (pitch > plane && !npu_conv_max_pool(d)) return (d[18] & NO_RING) * 64;
+    }
+    return 0;
+}
+
 static int read_vision(void *context, struct npu_vision_step *s)
 {
     struct vision_reader *r = context;
@@ -545,8 +562,9 @@ static int read_vision(void *context, struct npu_vision_step *s)
     /* A partial channel bank writes fewer planes than the ring owns.
      * Reconstruct the start from the preceding banks, never the patch. */
     uint64_t ring = (uint64_t)(d[18] & NO_RING)*64;
-    if (ring > (((uint64_t)s->dst_pitch * (d[4] & 16383) + 255u) & ~UINT64_C(255)))
-        s->bank_ring = ring;
+    if (x.source != 8) s->ring_bytes = retained(r);
+    else if (ring > (((uint64_t)s->dst_pitch * (d[4] & 16383) + 255u) & ~UINT64_C(255)))
+        s->ring_bytes = ring;
     s->coeff = coeff.data;
     s->bytes = coeff.bytes;
     return 1;
@@ -560,15 +578,21 @@ static int canonical_vision(struct npu_workspace *w, struct npu_buffer graph, co
     if (!nbg_model_section(m, NBG_NN, &r.desc) || r.desc.bytes != (uint64_t)steps * 192) return 0;
     unsigned kernels = m->sections[NBG_COEFF_TABLE].bytes / 8;
     unsigned patches = m->sections[NBG_PATCH].bytes / 28, base = 1 + 3*steps + kernels;
-    /* Each SRAM pair contributes two ends. Each Add adds one skip patch. */
-    unsigned adds = 0;
-    for (unsigned i = 0; i < steps; ++i) adds += vision_add(&r, i);
+    /* A partial store has an end patch but no consumer until the final
+     * strip. Count consumers independently of the number of stores. */
+    unsigned adds = 0, links = 0;
+    for (unsigned i = 0; i < steps; ++i) {
+        uint32_t word;
+        memcpy(&word, r.desc.data + i*192 + 20*4, 4);
+        links += !!(word & NO_RING);
+        adds += vision_add(&r, i);
+    }
     if (adds && adds + kernels != steps) return 0;
     base += adds;
-    if (patches < base || (patches - base) % 2) return 0;
+    if (patches < base + 2*links) return 0;
     uint32_t residual = adds ? (uint32_t)y->zero_point + 1 : 0;
-    struct npu_vision_layout layout = {steps, kernels, (patches-base)/2, x->scale_bits,
-                                       y->scale_bits, y->dimensions, residual};
+    struct npu_vision_layout layout = {steps, kernels, links, x->scale_bits,
+                                       y->scale_bits, y->dimensions, residual, patches-base-2*links};
     size_t bytes = npu_vision(graph, &w->decoded, layout, read_vision, &r);
     return bytes == m->bytes && !memcmp(graph.words, m->data, bytes);
 }
