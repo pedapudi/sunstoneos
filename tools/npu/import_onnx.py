@@ -412,6 +412,9 @@ def main():
                             'for one UINT8 Conv or two Conv-ReLU stages.')
     parser.add_argument('--weight-scales', type=Path, metavar='FILE',
                         help='Dense float32 scales [N] in a .npy file (default per-channel max/127).')
+    parser.add_argument('--sequence', type=Path, metavar='DIR',
+                        help='Emit a resident pack, queue edges and NPU declaration. List formats of '
+                             'inputs followed by every node output after Identity and Constant removal.')
     parser.add_argument('--compiler', default=CACHE / 'build/npu-toolkit/npucc',
                         help='path to npucc (default %(default)s)')
     args = parser.parse_args()
@@ -429,9 +432,15 @@ def main():
         parser.error(f'ONNX import requires the Python onnx package ({error})')
     try:
         model = onnx.load_model_from_string(args.model.read_bytes())
+        if args.sequence is not None:
+            if not args.formats:
+                parser.error('--sequence requires --formats')
+            from sequence import compile_sequence
+            compile_sequence(model, args.formats, args.compiler, args.sequence)
+            return 0
         command, data = compile_args(model, args.formats, args.affine, args.calibrate, args.weight_scales)
         return subprocess.run([args.compiler, *command], input=data).returncode
-    except (OSError, ValueError, FloatingPointError, DecodeError, onnx.checker.ValidationError, onnx.shape_inference.InferenceError) as error:
+    except (OSError, ValueError, subprocess.CalledProcessError, FloatingPointError, DecodeError, onnx.checker.ValidationError, onnx.shape_inference.InferenceError) as error:
         parser.error(str(error))
 
 

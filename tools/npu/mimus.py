@@ -22,6 +22,7 @@ import entry
 import feedforward
 import subsample
 import temporal
+from graph_pack import PAGE, inspect, pack
 from mimus_calibration import ports, sections_of
 
 # Each encoder layer registers five computations and a second attention slot.
@@ -30,7 +31,6 @@ STAGES = (entry, attention, context, temporal, feedforward)
 SPARES = [6 * layer + stage for layer in range(16) for stage in (0, 3, 4)]
 COUNT = 97 + len(SPARES)
 HEADER = struct.pack('<4sIQ', b'NMDL', 2, COUNT)
-PAGE = 4096
 
 # Format arguments, output channel counts in projection order, compression dictionaries.
 SCHEMA = {
@@ -159,19 +159,11 @@ def validate(graphs):
 
 
 def build(npucc, model, graphs):
-    # Append in registration order. Only the second attention slot can
-    # need a prior payload. A zero length identifies an alias by slot.
-    region = bytearray(PAGE)
-    region[:16] = HEADER
+    return pack(COUNT, payloads(npucc, model, graphs))
 
-    def put(slot, payload):
-        if isinstance(payload, int):
-            struct.pack_into('<QQ', region, 16 + 16 * slot, payload, 0)
-        else:
-            struct.pack_into('<QQ', region, 16 + 16 * slot, len(region), len(payload))
-            region.extend(payload)
-            region.extend(bytes(-len(payload) % PAGE))
 
+def payloads(npucc, model, graphs):
+    # The slot after each feedforward is a second registration of attention.
     for (slot, stage), graph in zip(stages(), graphs):
         formats = graph['formats']
         data = stage.inputs(model, slot // 6, formats, graph['steps'], graph['dictionaries'])
@@ -181,21 +173,12 @@ def build(npucc, model, graphs):
             payload = subprocess.check_output(command, input=data)
         except subprocess.CalledProcessError as error:
             raise ValueError(f'compiler rejected slot {slot} ({stage.__name__})') from error
-        if not payload:
-            raise ValueError(f'compiler returned an empty graph for slot {slot}')
-        put(slot, payload)
+        yield payload
         if stage is attention:
             repeat = slot if graph['alias'] else payload
         if stage is feedforward:
-            put(slot + 1, repeat)
-    for slot, source in enumerate(SPARES, start=97):
-        put(slot, source)
-    return region
-
-
-def inspect(compiler, path):
-    report = subprocess.check_output([compiler, 'inspect', path], text=True)
-    return {k: int(v) for k, v in (field.split('=') for field in report.split())}
+            yield repeat
+    yield from SPARES
 
 
 def package(directory, compiler, model, graphs):
