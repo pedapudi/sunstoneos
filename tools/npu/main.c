@@ -293,18 +293,20 @@ static size_t compile(struct npu_buffer b, int n, char **a)
                         !strcmp(a[0], "mul-add-rhs") ? NPU_MUL_ADD_RHS :
                         !strcmp(a[0], "add-mul-rhs") ? NPU_ADD_MUL_RHS : 0;
     if (chain) {
-        if (n != 3 && n != 8) return 0;
+        int scaled = *a[n-1] == 'q', rank = n - 1 - (scaled ? 5 : 0);
+        if (rank < 1 || rank > 6) return 0;
+        uint32_t sizes[6];
+        for (int i = 0; i < rank; ++i) sizes[i] = number(a[rank-i]);
         int add = chain == NPU_ADD_MUL_RHS;
-        uint32_t shape[] = {number(a[2]), number(a[1])};
-        if (n == 3) return npu_pointwise(b, chain, 2, shape, add ? 11 : 12);
+        if (!scaled) return npu_pointwise(b, chain, rank, sizes, add ? 11 : 12);
         int q[5] = {0};
         for (int i = 0; i < 5; ++i) {
-            const char *arg = a[3+i];
+            const char *arg = a[rank+1+i];
             if (add ? i < 2 : i == 2) {
                 if (strcmp(arg, "f16")) return 0;
             } else if (*arg != 'q' || !position(arg + 1, &q[i])) return 0;
         }
-        return npu_chain(b, chain, shape[1], shape[0], q[0], q[1], q[2], q[3], q[4]);
+        return npu_chain(b, chain, rank, sizes, q[0], q[1], q[2], q[3], q[4]);
     }
     static const struct { const char *name; enum npu_op op; int fraction; } matrix[] = {
         {"relu", NPU_RELU, 0}, {"sigmoid", NPU_SIGMOID, 15},
@@ -689,8 +691,8 @@ int main(int argc, char **argv)
               "npucc compile add-u8 W H C AS AZ BS BZ YS YZ\n"
               "npucc compile add|sub DIMS... [x DIMS...] [qY]\n"
               "npucc compile mul DIMS... [x DIMS...] [qA qB qY]\n"
-              "npucc compile mul-add|mul-add-rhs ROWS COLS [qX qZ f16 qM qY]\n"
-              "npucc compile add-mul-rhs ROWS COLS [f16 f16 qW qM qY]\n"
+              "npucc compile mul-add|mul-add-rhs DIMS... [qX qZ f16 qM qY]\n"
+              "npucc compile add-mul-rhs DIMS... [f16 f16 qW qM qY]\n"
               "npucc compile classifier W H IN OUT XS XZ WS WZ YS YZ < weights-and-bias\n"
               "npucc compile conv W H IN OUT XS XZ WS WZ YS YZ [K PAD STRIDE [GROUPS [maxpool]]] < weights-and-bias\n"
               "  PAD is one value or TOP,LEFT,BOTTOM,RIGHT\n"

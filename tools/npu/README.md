@@ -58,7 +58,7 @@ python3 tools/npu/import_onnx.py classifier.onnx --sequence classifier --calibra
 ```
 
 With explicit formats, `--fuse` keeps the intermediate of a private
-Mul-Add or Add-Mul pair in SRAM when the matrices have the same shape
+Mul-Add or Add-Mul pair in SRAM when the tensors have the same shape
 and fit. An explicit conversion or another reader keeps the intermediate
 visible. Add after Mul needs a binary16 conversion of the product when
 the two operations run as separate stages.
@@ -141,8 +141,8 @@ are dictionaries of raw tensor bytes by name.
 | `relu DIMS... F` or `relu DIMS... IN OUT` | Signed QF or a `convert` input | Same scale or a `convert` output |
 | `add DIMS... [x DIMS...] [qY]`, `sub DIMS... [x DIMS...] [qY]` | Two finite binary16 tensors | Signed QY, default Q12 |
 | `mul DIMS... [x DIMS...] [qA qB qY]` | Signed QA and QB | Signed QY, defaults 13, 12, 12 |
-| `mul-add` or `mul-add-rhs` followed by `ROWS COLS [qX qZ f16 qM qY]` | QX, QZ, finite binary16 | QY via QM, defaults X=13, Z=M=Y=12 |
-| `add-mul-rhs ROWS COLS [f16 f16 qW qM qY]` | Two finite binary16 matrices, QW | QY via QM, defaults W=13, M=12, Y=11 |
+| `mul-add` or `mul-add-rhs` followed by `DIMS... [qX qZ f16 qM qY]` | QX, QZ, finite binary16 | QY via QM, defaults X=13, Z=M=Y=12 |
+| `add-mul-rhs DIMS... [f16 f16 qW qM qY]` | Two finite binary16 tensors, QW | QY via QM, defaults W=13, M=12, Y=11 |
 | `sigmoid DIMS... [IN OUT]` | Finite binary16 (default) or QI | QO (default Q15) or binary16 for binary16 input |
 | `tanh DIMS... [IN OUT]` | Finite binary16 (default) or QI | QO or binary16 for binary16 input (default) |
 | `swish DIMS... [qI qO]` | QI (default Q13) | QO (default Q13) |
@@ -245,7 +245,9 @@ w × (x + z), respectively. The first operation rounds ties to even
 and saturates to signed QM before the second operation. Mul uses the
 same scale limits as a standalone Mul. For Add after Mul, both Y and
 Y − M must lie in [−126,111] so the two multipliers stay normal and
-the sum stays finite in binary32.
+the sum stays finite in binary32. The two passes use the last axis as
+columns and combine all outer axes into rows. Each count must fit 13 bits.
+The graph ports retain the original shape.
 The compiler rounds the intermediate allocation up to 256 bytes, keeping
 logical strides unchanged. It rejects chains that cannot fit the intermediate,
 the 96 KiB reserved region and the image cache in 512 KiB of on-chip SRAM.

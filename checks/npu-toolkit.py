@@ -798,8 +798,8 @@ else:
 
         # A private Q3 sum fits in SRAM. Exposing it requires a separate
         # stage. Both paths multiply the same stored codes by a Q-1 input.
-        x, z, w, mid, y = [helper.make_tensor_value_info(name, 1, [1, 5]) for name in ('x', 'z', 'w', 'mid', 'y')]
-        nodes = [helper.make_node('Add', ['x', 'z'], ['mid']), helper.make_node('Mul', ['w', 'mid'], ['y'])]
+        x, z, w, mid, y = [helper.make_tensor_value_info(name, 1, [1, 1, 1, 5]) for name in ('x', 'z', 'w', 'mid', 'y')]
+        nodes = [helper.make_node('Add', ['x', 'z'], ['mid']), helper.make_node('Mul', ['mid', 'w'], ['y'])]
         data = dict(x=struct.pack('<5e', 1/16, 3/16, -3/16, 8192, -8192), z=bytes(10), w=struct.pack('<h', 1)*5)
         for name, outputs in [('private-sum', [y]), ('visible-sum', [y, mid])]:
             model = helper.make_model(helper.make_graph(nodes, name, [x, z, w], outputs))

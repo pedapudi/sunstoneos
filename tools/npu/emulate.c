@@ -587,7 +587,7 @@ static int arithmetic_chain(const struct run *r, unsigned op)
     if (first == SP_MUL) middle += (int64_t)x + z;
     const uint32_t *sizes = r->x->sizes;
     if (middle < INT32_MIN || middle > INT32_MAX ||
-        !matches(r, npu_chain(r->canonical, kind, sizes[1], sizes[0], x, z, w, middle, y))) return 0;
+        !matches(r, npu_chain(r->canonical, kind, r->x->dimensions, sizes, x, z, w, middle, y))) return 0;
     struct sp_fractions input = {x, z, middle}, product = {w, middle, y};
     size_t plane = r->y->logical_bytes;
     for (size_t i = 0; i < plane; i += 2) {
@@ -607,7 +607,6 @@ static int elementwise(const struct run *r, unsigned op)
 {
     const struct nbg_model *m = &r->model;
     enum npu_op kind;
-    if (m->header.input_count == 3 && m->header.operation_count == 3) return arithmetic_chain(r, op);
     if (op == 7) {
         struct nbg_span coeff;
         if (!nbg_model_section(m, NBG_COEFF, &coeff) || coeff.bytes < ACT_WORDS * 4) return 0;
@@ -800,6 +799,7 @@ static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, 
     if (r.x[0].format == 2 && h->input_count == 2 && h->output_count == 1 && h->layer_count == 1)
         return add_u8(&r);
     if (r.x[0].format == 2 || r.x[0].format == 3) return convolution(&r);
+    if (h->input_count == 3 && h->operation_count == 3) return arithmetic_chain(&r, op.kind);
     if (h->layer_count == 1 && (op.kind == 7 ||
         (h->input_count == 2 && (op.kind == 1 || op.kind == 2 || op.kind == 6)))) {
         r.canonical = standalone;
@@ -889,8 +889,7 @@ static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, 
     if (op.kind == 2 && h->input_count == 3 && h->operation_count == 5)
         return matches(&r, npu_deep(r.canonical, rows, cols)) &&
                npu_deep_evaluate(rows, cols, words(&r, NBG_COEFF), input, output);
-    r.canonical = standalone;
-    return elementwise(&r, op.kind);
+    return 0;
 }
 
 int npu_emulate_with_sin(struct npu_workspace *work, const void *graph, size_t bytes,

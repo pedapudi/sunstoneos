@@ -19,7 +19,7 @@ def _matrix_pair(nodes, i, values, conversions):
     # mixed Add, so preserve that pairing even in Add -> Mul -> Add.
     if first.op_type == 'Mul':
         return second.op_type == 'Add' and x in second.input
-    if first.op_type != 'Add' or second.op_type != 'Mul' or second.input[1] != x:
+    if first.op_type != 'Add' or second.op_type != 'Mul' or x not in second.input:
         return False
     y = second.output[0]
     if (y not in conversions and i + 1 < len(nodes)
@@ -29,11 +29,13 @@ def _matrix_pair(nodes, i, values, conversions):
     # Add -> Mul can stay linked for broadcasts or when the ring
     # and one tile cannot fit. Match the 16-bit tile in sp.c.
     shape = values[x].type.tensor_type.shape
-    if (len(shape.dim) != 2 or any(a not in values or values[a].type.tensor_type.shape != shape
-                                   for a in (*first.input, second.input[0], y))):
+    if not 1 <= len(shape.dim) <= 6 or any(
+            a not in values or values[a].type.tensor_type.shape != shape
+            for a in (*first.input, *second.input, y)):
         return False
-    rows, cols = (d.dim_value for d in shape.dim)
-    if not rows or not cols:
+    *outer, cols = (d.dim_value for d in shape.dim)
+    rows = math.prod(outer)
+    if not 1 <= rows <= 8191 or not 1 <= cols <= 8191:
         return False
     width = min(cols, 127)
     height = min(rows, 127, 320 // width)

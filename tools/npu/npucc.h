@@ -44,10 +44,11 @@ size_t npu_convert(struct npu_buffer, unsigned rank, const uint32_t *sizes, int 
  * the two input positions. Supply each operand once in its original shape. */
 size_t npu_binary(struct npu_buffer, enum npu_op, unsigned na, const uint32_t *a,
                   unsigned nb, const uint32_t *b, int left, int right, int output);
-/* Positions for the three inputs and both rounded INT16 results.
+/* All three inputs and both rounded INT16 results have the same
+ * packed shape. The innermost axis selects columns.
  * Mul-Add ignores w's position (binary16). Add-Mul ignores x and z's
  * positions (both binary16). RHS places the intermediate on the right. */
-size_t npu_chain(struct npu_buffer, enum npu_op, uint32_t rows, uint32_t cols,
+size_t npu_chain(struct npu_buffer, enum npu_op, unsigned rank, const uint32_t *sizes,
                  int x, int z, int w, int middle, int output);
 /* Ordinary UINT8 convolution may use several launches. Supply all
  * OIHW weights and biases, including when they exceed one decode bank. */

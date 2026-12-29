@@ -417,9 +417,9 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
             raise ValueError('MatMul requires two runtime operands')
         rank = None
 
-    if ops in (('Softmax',), ('LayerNormalization',), ('Concat',),
-                ('Relu',), *HALF_ACT, *SWISH,
-                ('Add',), ('Sub',), ('Mul',), ('Floor',), ('Exp',), ('Sin',), ('Reciprocal',)):
+    if binary or arithmetic or ops in (
+            ('Softmax',), ('LayerNormalization',), ('Concat',), ('Relu',), *HALF_ACT, *SWISH,
+            ('Floor',), ('Exp',), ('Sin',), ('Reciprocal',)):
         rank = len(graph.input[0].type.tensor_type.shape.dim)
         if not 1 <= rank <= 6:
             raise ValueError('expected a tensor with one to six NBG dimensions')
@@ -553,10 +553,12 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
         extra = inputs.pop()
         intermediate = first.output[0]
         operands = list(graph.node[1].input)
-        if operands == [extra, intermediate]:
+        if operands not in ([extra, intermediate], [intermediate, extra]):
+            raise ValueError('expected the intermediate and third input as operands')
+        # Signed code multiplication is commutative. Always read the
+        # stored sum from the second input of the multiply descriptor.
+        if operands[0] == extra or ops[1] == 'Mul':
             op += '-rhs'
-        elif ops != ('Mul', 'Add') or operands != [intermediate, extra]:
-            raise ValueError('expected (x * z) + w, w + (x * z) or w * (x + z) in input order x, z, w')
     if list(first.input) != inputs:
         raise ValueError('node operands must match graph inputs in order')
     args = ['compile', op, *map(str, shapes[0])]
@@ -593,7 +595,7 @@ def main():
                              'use --calibrate with .npy samples or .npz arrays by input name, or omit flags for a quantized model. '
                              'Quote f16>qN or qN>f16 in --formats to convert a value for all consumers.')
     parser.add_argument('--fuse', action='store_true',
-                        help='Fuse private matrix arithmetic pairs or calibrated and prequantized image chains.')
+                        help='Fuse private pointwise arithmetic pairs or calibrated and prequantized image chains.')
     parser.add_argument('--compiler', default=CACHE / 'build/npu-toolkit/npucc',
                         help='path to npucc (default %(default)s)')
     args = parser.parse_args()

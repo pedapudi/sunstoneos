@@ -323,8 +323,15 @@ static size_t emit(struct npu_buffer out, enum npu_op op, unsigned na, const u32
                                          "TensorMul","ConvolutionReluPoolingLayer2"};
     struct nbg_pointwise plan;
     if (!c) {
-        if ((unsigned)op > NPU_SWISH || op == NPU_CONV || !nbg_pointwise(&plan, na, a, nb, b) ||
-            plan.count > out.bytes / 192 || plan.count > UINT32_MAX / 192) return 0;
+        if ((unsigned)op > NPU_SWISH || op == NPU_CONV || !nbg_pointwise(&plan, na, a, nb, b)) return 0;
+        if (next) {
+            /* Both passes visit every packed element in the same order.
+             * Fold all outer axes into rows only for the descriptors. */
+            plan.rows *= plan.channels * plan.count;
+            if (plan.rows > 8191) return 0;
+            plan.channels = plan.count = 1;
+        }
+        if (plan.count > out.bytes / 192 || plan.count > UINT32_MAX / 192) return 0;
     }
     const u32 rows = c ? c->height : plan.rows, cols = c ? c->width : plan.cols;
     const u32 batch = c ? 1 : plan.count;
@@ -360,6 +367,7 @@ static size_t emit(struct npu_buffer out, enum npu_op op, unsigned na, const u32
         else tensor(g.output, cols, rows, 0, 5, 1, chain ? next->output : f.output, 0, "uid_1_out_0");
         extents(g.input, na, a);
         if (binary) extents(g.input + 28, nb, b);
+        if (chain) extents(g.input + 56, na, a);
         extents(g.output, plan.rank, plan.sizes);
     }
     pass(&g, 0, layers[activation ? NPU_RELU : op], c ? (sign ? 6 : 2) : 1 + chain, 1 + chain,
@@ -578,13 +586,12 @@ size_t npu_binary(struct npu_buffer out, enum npu_op op, unsigned na, const u32 
     return emit(out, op, na, a, nb, b, f, NULL, NULL, 0, 0);
 }
 
-size_t npu_chain(struct npu_buffer out, enum npu_op op, u32 rows, u32 cols,
+size_t npu_chain(struct npu_buffer out, enum npu_op op, unsigned rank, const u32 *sizes,
                  int x, int z, int w, int middle, int output)
 {
     if (op < NPU_MUL_ADD || op > NPU_ADD_MUL_RHS) return 0;
-    const u32 shape[] = {cols, rows};
     struct sp_fractions first = {x, z, middle}, second = {w, middle, output};
-    return emit(out, op, 2, shape, 2, shape, first, &second, NULL, 0, 0);
+    return emit(out, op, rank, sizes, rank, sizes, first, &second, NULL, 0, 0);
 }
 
 static size_t convert(struct npu_buffer out, unsigned rank, const u32 *sizes, int input, int output, int relu)
@@ -638,7 +645,7 @@ size_t npu_pointwise(struct npu_buffer out, enum npu_op op, unsigned rank, const
         return npu_activation(out, op, rank, sizes, op == NPU_SWISH ? fraction : -1,
                               op == NPU_TANH && !fraction ? -1 : fraction);
     if (op >= NPU_MUL_ADD && op <= NPU_ADD_MUL_RHS)
-        return rank == 2 && sizes ? npu_chain(out, op, sizes[1], sizes[0], 13, 12, 13, 12, fraction) : 0;
+        return npu_chain(out, op, rank, sizes, 13, 12, 13, 12, fraction);
     struct sp_fractions f = {op == NPU_MUL ? 13 : fraction, 12, fraction};
     return emit(out, op, rank, sizes, rank, sizes, f, NULL, NULL, 0, 0);
 }
