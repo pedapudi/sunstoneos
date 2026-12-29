@@ -36,20 +36,25 @@ locate the error. The device still uses a piecewise linear approximation.
 
 **Skipping padded attention.** The [pinned application](../../apps/mimus/source.json)
 (`20e18ab95`) reuses keys across queries and skips blocks with no speech
-rows. The [two schedule runs](../evidence/mimus.jsonl) used the same fresh
+rows. The [schedule runs](../evidence/mimus.jsonl) used the same fresh
 valid-row calibration and 260.504 s of audio on 3-1.
 
 | Mimus | NPU jobs | Recognition | Time copying attention inputs | Run |
 | --- | ---: | ---: | ---: | --- |
 | Key reuse | 9,858 | 3,432.775 ms | 488.118 ms | 1798530097987848851-0c8b155c |
 | Skip empty queries | 9,330 | 3,305.090 ms | 415.062 ms | 1798530773911908584-9e0f54a2 |
+| Same application, [native layout](../npu-conformance.md#encoder-layout) | 9,330 | 3,115.847 ms | 414.563 ms | 1798534419265515898-03e5a4b0 |
 
 Key reuse freed 47,104 static bytes. Its 6.715 ms difference from the
 original schedule is too small to establish a speedup. Skipping 528 jobs
 saved 127.685 ms over key reuse alone. All 13 affected recordings ran
 faster, accounting for 124.759 ms of that difference. All 32 probability
 checksums, saturation counts and formatted results stayed identical.
-The total saving over the original was 134.400 ms (3.9%).
+The compiler then removed redundant transposes and folded pointwise
+tiles, saving 189.243 ms at the same job count. All 32 recordings ran
+faster with the same checksums, saturation counts and formatted text.
+The combined improvement was 323.643 ms (9.4%), giving a real-time factor
+of 0.01196 excluding model load and preparation.
 The fresh and deployed packs both made 62 word errors on 551 development
 words, despite their different levels of agreement with CPU text.
 

@@ -364,6 +364,35 @@ The native, SDK and TensorFlow Lite classifiers shared at least one
 highest scoring class on each input. Native and SDK final scores still
 differed by up to six codes. No device comparison with SDK V2 is claimed.
 
+## Encoder layout
+
+A 1×1 projection has no spatial dependencies. Viewing a channel of 128
+INT16 positions as two rows of 64 removes the 16-position tail after
+a 112-wide tile. It preserves the 256-byte channel stride and
+[filter grouping](vendor-firmware/data/npu-image-schedule.json). The
+depthwise output already has the order the next projection needs. Swish
+acts on each code independently, so the two inverse transposes around
+it cancel as well. A 128-frame tile across 16 layers drops 96 internal
+steps. Graph interfaces and quantization stay unchanged.
+
+[Run 1798533459774252898-4c31b919](evidence/npu.jsonl) compared the first
+entry, context, temporal and feed-forward blocks on 3-1. For each layout
+the times below sum four mean submit-to-release measurements. Each block
+had one warm-up and two passes of eight calls in opposite order. The
+same recorded inputs went to each block. All eight outputs (406,528 bytes)
+matched the reference simulator. There was no thermal throttling.
+
+| Layout | Four blocks |
+| --- | ---: |
+| Reference | 1,282.13 µs |
+| Retain channel order | 1,158.63 µs |
+| Fold tiles | 1,219.14 µs |
+| Both | 1,090.28 µs |
+
+For 1,056 layer tiles the stage timings predicted 203 ms saved.
+[Full recognition](status/mimus.md) saved 189 ms. The experiment
+excludes model preparation and leaves attention and subsampling unchanged.
+
 ## Channel concatenation
 
 For [run 1798501770396677518-63ed5f57](evidence/npu.jsonl), the pinned

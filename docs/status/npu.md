@@ -78,7 +78,9 @@ maximum, 29.1% less total time in this pair.
 [Run 1798532824494400823-574fd57d](../evidence/npu.jsonl) packed coefficients
 through a bit buffer. CPU6 compiled the same 81 graphs in 497.842 ms,
 another 31.2% reduction, with identical bytes. The slowest graph uses
-the separate 16-bit subsampler and still took 61.665 ms.
+the separate 16-bit subsampler and still took 61.665 ms. To reproduce
+these bytes use `NPU_ENCODER_REFERENCE`. The [native layout](../npu-conformance.md#encoder-layout)
+preserves the arithmetic and reduces recognition time.
 
 The NPU and source emulator matched the pinned SDK on
 [84 jobs](../npu-conformance.md#physical-comparison-and-remaining-work).
