@@ -13,7 +13,7 @@ uint32_t npu_subsample2_lower(const struct npu_conv c[2], uint32_t descriptors[9
     for (unsigned i = 0; i < 2; i++) {
         struct npu_conv stage = c[i];
         if ((stage.kernel && stage.kernel != 3) || stage.pad || stage.stride > 1 ||
-            stage.inputs > 4 || stage.outputs > 8 || stage.width < 3 || stage.height < 3) return 0;
+            stage.groups > 1 || stage.inputs > 4 || stage.outputs > 8 || stage.width < 3 || stage.height < 3) return 0;
         stage.pad = 1;
         stage.stride = 2;
         uint32_t *d = descriptors + i * 48, end;

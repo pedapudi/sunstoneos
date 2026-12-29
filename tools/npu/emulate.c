@@ -133,6 +133,7 @@ static int convolution(const struct run *r)
         memcpy(&c[i].output_scale, ys + i, 4);
         memcpy(d, desc.data + i * sizeof d, sizeof d);
         if (!chain) {
+            if (d[22] & (1u << 17)) c[i].groups = c[i].inputs;
             c[i].kernel = d[0] >> 2 & 15;
             c[i].pad = -d[2] & 7;
             c[i].stride = 1 + (d[20] >> 30 & 1);

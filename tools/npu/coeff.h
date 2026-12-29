@@ -29,22 +29,35 @@ struct kernel_stream {
     unsigned core, inputs, outputs, kernels;
     const int8_t *src;
     int8_t *dst;
-    unsigned base, k, j, zero;
+    unsigned base, k, j, zero, depthwise;
 };
 
 static inline void interleave(void *context, uint8_t taps[NPU_COEFF_GROUP])
 {
     struct kernel_stream *s = context;
     unsigned block = s->outputs - s->base;
-    if (block > NPU_CORES * s->kernels) block = NPU_CORES * s->kernels;
-    unsigned count = assigned(block, s->core);
-    unsigned extra = block % NPU_CORES;
-    unsigned first = s->base + s->core * (block / NPU_CORES) + (s->core < extra ? s->core : extra);
+    unsigned first, count;
+    if (s->depthwise) {
+        /* Reverse the active cores in each stripe. All nine-tap groups
+         * of the same filter stay together before the next stripe. */
+        if (block > NPU_CORES) block = NPU_CORES;
+        first = s->base + block - 1 - s->core;
+        count = 1;
+    } else {
+        if (block > NPU_CORES * s->kernels) block = NPU_CORES * s->kernels;
+        count = assigned(block, s->core);
+        unsigned extra = block % NPU_CORES;
+        first = s->base + s->core * (block / NPU_CORES) + (s->core < extra ? s->core : extra);
+    }
     unsigned pos = (first + s->j) * s->inputs + s->k;
     unsigned n = s->inputs - s->k < NPU_COEFF_GROUP ? s->inputs - s->k : NPU_COEFF_GROUP;
     if (s->src) {
         for (unsigned i = 0; i < n; ++i) taps[i] = s->src[pos+i] - s->zero;
         memset(taps + n, 0, NPU_COEFF_GROUP - n);
+        if (s->depthwise && s->inputs == 1) {
+            taps[4] = taps[0]; /* Scalar at the center of the 3x3 filter. */
+            taps[0] = 0;
+        }
     } else {
         for (unsigned i = 0; i < n; ++i) s->dst[pos+i] = taps[i] + s->zero;
     }

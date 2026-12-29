@@ -1,4 +1,5 @@
 #include "encoding.h"
+#include "legacy.h"
 #include "nbg_assembly.h"
 #include "npu-graph-index.h"
 #include <inttypes.h>
@@ -49,12 +50,13 @@ static size_t convolution(struct npu_buffer b, char **a, int branches, int i8)
     static uint8_t weights[2][NPU_CONV_WEIGHTS];
     int32_t bias[2][NPU_CONV_OUTPUTS];
     float scales[2][NPU_CONV_OUTPUTS];
-    unsigned k = flat ? 1 : 3, pad = 0, step = 1;
+    unsigned k = flat ? 1 : 3, pad = 0, step = 1, groups = 1;
     if (branches == 1 && a[stride + 1]) {
         k = number(a[stride + 1]);
         pad = number(a[stride + 2]);
         step = number(a[stride + 3]);
-        if (!k || k > 7 || !step) return 0;
+        if (a[stride + 4]) groups = number(a[stride + 4]);
+        if (!groups || !k || k > 7 || !step) return 0;
     }
     for (int i = 0; i < branches; ++i, a += stride) {
         unsigned inputs = number(a[3]), outputs = number(a[4]);
@@ -64,13 +66,14 @@ static size_t convolution(struct npu_buffer b, char **a, int branches, int i8)
         }
         unsigned x = zero_point(a[6], i8), w = i8 ? 0 : number(a[8]), y = zero_point(a[stride], i8);
         if (!inputs || !outputs || outputs > NPU_CONV_OUTPUTS || (x | w | y) > 255 ||
-            inputs > NPU_CONV_WEIGHTS / outputs / (k*k) ||
-            fread(weights[i], k*k, inputs * outputs, stdin) != inputs * outputs ||
+            (groups > 1 && (inputs != groups || outputs != groups)) ||
+            inputs/groups > NPU_CONV_WEIGHTS / outputs / (k*k) ||
+            fread(weights[i], k*k, inputs/groups * outputs, stdin) != inputs/groups * outputs ||
             fread(bias[i], sizeof *bias[i], outputs, stdin) != outputs ||
             (i8 && fread(scales[i], sizeof *scales[i], outputs, stdin) != outputs)) return 0;
         c[i] = (struct npu_conv){number(a[1]), number(a[2]), inputs, outputs,
                                  scale(a[5]), i8 ? 0 : scale(a[7]), scale(a[stride - 1]),
-                                 x, w, y, weights[i], bias[i], i8 ? scales[i] : NULL, k, pad, step};
+                                 x, w, y, weights[i], bias[i], i8 ? scales[i] : NULL, k, pad, step, groups};
     }
     if (fgetc(stdin) != EOF || ferror(stdin)) return 0;
     if (flat) {
@@ -192,7 +195,7 @@ static size_t compile(struct npu_buffer b, int n, char **a)
     }
     if ((n == 9 || n == 12) && !strcmp(a[0], "conv-i8")) return convolution(b, a, 1, 1);
     if (n == 11 && !strcmp(a[0], "classifier")) return convolution(b, a, 1, 0);
-    if ((n == 11 || n == 14) && !strcmp(a[0], "conv")) return convolution(b, a, 1, 0);
+    if ((n == 11 || n == 14 || n == 15) && !strcmp(a[0], "conv")) return convolution(b, a, 1, 0);
     if (n == 21 && (!strcmp(a[0], "dual-u8") || !strcmp(a[0], "subsample2"))) return convolution(b, a, 2, 0);
     if (n == 17 && !strcmp(a[0], "dual-i8")) return convolution(b, a, 2, 1);
     static const struct { const char *name; enum npu_op op; int fraction; } matrix[] = {
@@ -424,13 +427,14 @@ static int evaluate(const struct nbg_model *m, enum npu_sin_mode mode)
 int main(int argc, char **argv)
 {
     struct nbg_model model;
+    int extract = argc == 3 && !strcmp(argv[1], "extract-conv");
     int device_sin = argc == 4 && !strcmp(argv[1], "emulate") && !strcmp(argv[2], "--device-sin");
     int ok = 0;
     if (argc > 2 && !strcmp(argv[1], "compile")) {
         uint32_t *b = scratch.standalone;
         size_t bytes = compile((struct npu_buffer){b, sizeof scratch.standalone}, argc - 2, argv + 2);
         ok = bytes && standalone(b, bytes, &model, 0) && write_all(b, bytes);
-    } else if (device_sin || (argc == 3 && (!strcmp(argv[1], "emulate") || !strcmp(argv[1], "inspect")))) {
+    } else if (extract || device_sin || (argc == 3 && (!strcmp(argv[1], "emulate") || !strcmp(argv[1], "inspect")))) {
         const char *path = argv[argc - 1];
         FILE *f = fopen(path, "rb");
         if (!f) { perror(path); return 1; }
@@ -440,8 +444,12 @@ int main(int argc, char **argv)
             int report = !strcmp(argv[1], "inspect");
             if (report && n >= 4 && !memcmp(data, "NMDL", 4))
                 ok = inspect_pack(data, n);
-            else if (standalone(data, n, &model, report))
-                ok = report || evaluate(&model, device_sin ? NPU_SIN_DEVICE : NPU_SIN_SDK);
+            else if (standalone(data, n, &model, report)) {
+                if (extract) {
+                    size_t bytes = npu_legacy_parameters(&scratch, &model);
+                    ok = bytes && write_all(scratch.decoded.canonical, bytes);
+                } else ok = report || evaluate(&model, device_sin ? NPU_SIN_DEVICE : NPU_SIN_SDK);
+            }
         }
         free(data);
         fclose(f);
@@ -476,10 +484,11 @@ int main(int argc, char **argv)
               "npucc compile mul DIMS... [x DIMS...] [qA qB qY]\n"
               "npucc compile mul-add|mul-add-rhs|add-mul-rhs ROWS COLS\n"
               "npucc compile classifier W H IN OUT XS XZ WS WZ YS YZ < weights-and-bias\n"
-              "npucc compile conv W H IN OUT XS XZ WS WZ YS YZ [K PAD STRIDE] < weights-and-bias\n"
+              "npucc compile conv W H IN OUT XS XZ WS WZ YS YZ [K PAD STRIDE [GROUPS]] < weights-and-bias\n"
               "npucc compile conv-i8 W H IN OUT XS XZ YS YZ [K PAD STRIDE] < weights-bias-scales\n"
               "npucc compile dual-u8|subsample2 (W H IN OUT XS XZ WS WZ YS YZ) x2 < weights-bias-per-branch\n"
               "npucc compile dual-i8 (W H IN OUT XS XZ YS YZ) x2 < weights-bias-scales-per-branch\n"
+              "npucc extract-conv published.nb > banks\n"
               "npucc inspect graph.nb|models.region\nnpucc emulate [--device-sin] graph.nb < inputs > outputs\n", stderr);
         return 2;
     }

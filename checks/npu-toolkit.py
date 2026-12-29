@@ -325,6 +325,17 @@ assert run('emulate', graph, data=(image + 101).astype('u1').tobytes()) == expec
 run(*conv_args, 3, 2, data=params, reject=True)
 run(*conv_args, 2, 3, data=params, reject=True)
 
+# Depthwise scalar gains use the center tap of a spatial filter.
+# The final core stripe is short. Each channel has its own gain and bias.
+image = np.arange(13*6, dtype='u1').reshape(13, 6)
+gains = np.arange(13) - 6
+params = (gains + 121).astype('u1').tobytes() + gains.astype('<i4').tobytes()
+args = ('compile', 'conv', 3, 2, 13, 13, 1, 37, 1, 121, 2, 128, 1, 0, 1)
+graph.write_bytes(run(*args, 13, data=params))
+expected = np.rint((image.astype(int) - 36) * gains[:, None] / 2) + 128
+assert run('emulate', graph, data=image.tobytes()) == expected.astype('u1').tobytes()
+run(*args, 2, data=params, reject=True)
+
 # The FP32 low bits distinguish a pure shift from a binary16 round trip.
 models = json.loads((ROOT / 'tools/npu-models.json').read_text())['models']
 shift = next(m for m in models if m['name'] == 'relative-shift128')

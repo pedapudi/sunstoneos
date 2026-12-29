@@ -1,0 +1,127 @@
+"""Compile ShuffleNetV2 from recovered quantized filters and replay its stages."""
+
+import argparse
+import json
+import struct
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+
+
+def extract(compiler, graph, archive):
+    """Recover codes and effective scales. Original floating scales are unknown."""
+    data = subprocess.check_output([compiler, 'extract-conv', graph])
+    arrays = {}
+    offset = 0
+    for i in range(60):
+        o, c, k, groups, step, pad, xz, wz, yz, scale = struct.unpack_from('<9If', data, offset)
+        offset += 40
+        arrays[f'w{i}'] = np.frombuffer(data, 'u1', o*c*k*k, offset).reshape(o, c, k, k)
+        offset += o*c*k*k
+        arrays[f'b{i}'] = np.frombuffer(data, '<i4', o, offset)
+        offset += 4*o
+        arrays[f'conv{i}'] = np.array([groups, step, pad, xz, wz, yz], dtype='<i4')
+        arrays[f'multiplier{i}'] = np.float32(scale)
+    if offset != len(data):
+        raise ValueError('unexpected filter count')
+    with archive.open('wb') as f:
+        np.savez(f, **arrays)
+
+
+def stages(x, conv):
+    """Two branches per unit. Interleave whole planes after concatenation."""
+    x = conv(x)
+    for units in (4, 8, 4):
+        for unit in range(units):
+            if unit:
+                left, right = np.split(x, 2)
+            else:
+                left, right = conv(conv(x)), x
+            right = conv(conv(conv(right)))
+            if units == 8 and unit == 2:
+                # A quantized concat rescales the bypass, then both branches
+                # together. Both roundings precede the channel shuffle.
+                left = conv(left)
+                both = np.stack((left, right))
+                left, right = conv(both.reshape(2, len(left), -1)).reshape(both.shape)
+            x = np.stack((left, right), axis=1).reshape(-1, *left.shape[1:])
+    x = conv(conv(x))
+    return conv(x.reshape(-1, 1, 1))
+
+
+def lower(compiler, folder, params, layout, x):
+    i = len(layout)
+    w, b = params[f'w{i}'], params[f'b{i}']
+    groups, step, pad, xz, wz, yz = map(int, params[f'conv{i}'])
+    scale = float(params[f'multiplier{i}'])
+    if x.shape[1:] == (1, 1) and w.shape[2:] != (1, 1):
+        # The classifier consumes the same flattened codes as a 1x1 filter.
+        w = w.reshape(len(w), -1, 1, 1)
+    outputs, inputs, k, kw = w.shape
+    channels, height, width = x.shape
+    if ((groups != 1 and (groups != outputs or inputs != 1)) or channels != groups*inputs
+            or kw != k or b.shape != (outputs,) or w.dtype != 'u1' or b.dtype != '<i4'):
+        raise ValueError(f'invalid filter bank {i}')
+    # Split outputs at the compiler's per-bank limit. Depthwise
+    # slices consume only their own planes. Leave the minimum 2560-byte
+    # kernel cache. The compiler checks the actual compressed bank.
+    block = min(256, (416*1024 - 2560) // (height*width)) if groups > 1 else 256
+    for start in range(0, outputs, block):
+        weights = w[start:start+block]
+        n = len(weights)
+        count = n if groups > 1 else 1
+        # Unit activation steps leave the exact combined multiplier intact.
+        args = [width, height, inputs*count, n, 1, xz, scale, wz, 1, yz, k, pad, step, count]
+        binary = subprocess.check_output([compiler, 'compile', 'conv', *map(str, args)],
+                                         input=weights.tobytes() + b[start:start+n].tobytes())
+        (folder / f'{i}-{start}.nb').write_bytes(binary)
+    shape = (outputs, 1+(height+2*pad-k)//step, 1+(width+2*pad-k)//step)
+    layout.append([shape, block, groups])
+    return np.zeros(shape, np.uint8)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--compiler', default='npucc')
+    commands = parser.add_subparsers(dest='action', required=True)
+    export = commands.add_parser('extract')
+    export.add_argument('graph', type=Path)
+    export.add_argument('archive', type=Path)
+    build = commands.add_parser('compile')
+    build.add_argument('archive', type=Path)
+    build.add_argument('folder', type=Path)
+    replay = commands.add_parser('emulate')
+    replay.add_argument('folder', type=Path)
+    args = parser.parse_args()
+    if args.action == 'extract':
+        extract(args.compiler, args.graph, args.archive)
+        return
+    layout = []
+    if args.action == 'compile':
+        args.folder.mkdir()
+        with np.load(args.archive, allow_pickle=False) as params:
+            stages(np.zeros((3, 224, 224), np.uint8),
+                   lambda x: lower(args.compiler, args.folder, params, layout, x))
+        (args.folder / 'layout.json').write_text(json.dumps(layout))
+        return
+
+    banks = enumerate(json.loads((args.folder / 'layout.json').read_text()))
+
+    def conv(x):
+        i, (shape, block, groups) = next(banks)
+        results = []
+        for start in range(0, shape[0], block):
+            path = args.folder / f'{i}-{start}.nb'
+            data = x[start:start+block] if groups > 1 else x
+            raw = subprocess.check_output([args.compiler, 'emulate', path], input=data.tobytes())
+            results.append(np.frombuffer(raw, 'u1'))
+        return np.concatenate(results).reshape(shape)
+
+    data = np.frombuffer(sys.stdin.buffer.read(), 'u1').reshape(3, 224, 224)
+    sys.stdout.buffer.write(stages(data, conv).tobytes())
+
+
+if __name__ == '__main__':
+    main()

@@ -54,7 +54,7 @@ static size_t convolution(enum conv_kind kind)
         }
         c[i] = (struct npu_conv){size, size, channels, 2, xs, i8 ? 0 : ws, ys,
             chain && i ? 0 : i8 ? 255 : 127, wz, chain ? 0 : (i ? 99 : 108) - 128 * i8,
-            weights[i], bias[i], i8 ? scales[i] : NULL, 0, 0, 0};
+            weights[i], bias[i], i8 ? scales[i] : NULL, 0, 0, 0, 0};
     }
     if (chain) return npu_subsample2(binary, c);
     return branches == 1 ? npu_convolution(binary, c) : npu_dual(binary, c);

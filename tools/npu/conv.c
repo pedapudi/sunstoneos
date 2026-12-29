@@ -15,7 +15,8 @@ enum { CORES = 8, BLOCK = 64, CACHE = 512 * 1024, BASE = 96 * 1024 };
 
 static unsigned kernel(const struct npu_conv *c) { return c->kernel ? c->kernel : 3; }
 static unsigned stride(const struct npu_conv *c) { return c->stride ? c->stride : 1; }
-static unsigned taps(const struct npu_conv *c) { return c->inputs * kernel(c) * kernel(c); }
+static unsigned planes(const struct npu_conv *c) { return c->groups > 1 ? 1 : c->inputs; }
+static unsigned taps(const struct npu_conv *c) { return planes(c) * kernel(c) * kernel(c); }
 
 unsigned npu_conv_extent(const struct npu_conv *c, unsigned input)
 {
@@ -28,6 +29,7 @@ static int valid_tensors(const struct npu_conv *c)
     if (!c || !c->inputs || c->inputs >= 16384 || !c->outputs || c->outputs > NPU_CONV_OUTPUTS ||
         !c->width || c->width >= 8192 || !c->height || c->height >= 8192 ||
         kernel(c) > 7 || !(kernel(c) & 1) || c->pad > kernel(c)/2 || stride(c) > 2 ||
+        (c->groups > 1 && (c->groups != c->inputs || c->outputs != c->inputs || c->channel_scale)) ||
         taps(c) > NPU_CONV_WEIGHTS / c->outputs ||
         c->width * c->height > (CACHE - BASE - 2560) / c->inputs) return 0;
     unsigned x = npu_conv_extent(c, c->width), y = npu_conv_extent(c, c->height);
@@ -229,7 +231,7 @@ static unsigned coefficients(const struct npu_conv *c, const int32_t *bias,
     if (capacity > limit) capacity = limit;
     memset(out, 0, capacity);
     out[0] = 1 << 4;
-    int runs = memchr(c->weights, c->weight_zero, c->outputs * n) != NULL;
+    int runs = (c->groups > 1 && n == 1) || memchr(c->weights, c->weight_zero, c->outputs * n) != NULL;
     if (runs) {
         out[1] = 4;
         out[3] = out[4] = 1;
@@ -252,7 +254,7 @@ static unsigned coefficients(const struct npu_conv *c, const int32_t *bias,
         unsigned num = assigned(c->outputs, i);
         uint8_t data[2] = {num, 0};
         struct kernel_stream s = {i, n, c->outputs, kernels(c), .src=(const int8_t *)c->weights,
-                                   .zero=c->weight_zero};
+                                   .zero=c->weight_zero, .depthwise=c->groups > 1};
         const struct npu_coeff_groups groups = {interleave, &s};
         unsigned bits = npu_coeff_encode(data, 2 + num*padded(n), index, runs, &groups,
                                          out + pos, capacity - pos);
@@ -288,20 +290,24 @@ uint32_t npu_conv_lower(const struct npu_conv *c, uint32_t d[48], uint8_t *coeff
     if (!bytes) return 0;
     uint32_t scale = scales[0];
     unsigned x = c->width, y = c->height, u = npu_conv_extent(c, x), v = npu_conv_extent(c, y);
-    unsigned in = x * y * c->inputs, step = stride(c), offset = -c->pad & 7;
+    /* Depthwise mode requires a spatial filter. Put scalar gains at
+     * the center of a 3x3 filter and extend the halo by one pixel. */
+    unsigned scalar = c->groups > 1 && kernel(c) == 1;
+    unsigned k = scalar ? 3 : kernel(c), pad = c->pad + scalar;
+    unsigned in = x * y * c->inputs, step = stride(c), offset = -pad & 7;
     memset(d, 0, 48 * sizeof *d);
     /* The loader patches words 5 to 7.
      * The descriptor uses the first output multiplier in both modes.
      * INT8 sets three type fields and enables per-channel parameters. */
-    d[0] = (7u << 29) | (kernels(c) << 20) | (c->inputs << 6) | (kernel(c) << 2) | 2u;
+    d[0] = (7u << 29) | (kernels(c) << 20) | (planes(c) << 6) | (k << 2) | 2u;
     d[1] = (y << 19) | (x << 6) | (c->channel_scale ? 0x2a : 0);
     d[2] = ((scale >> 23) << 27) | ((scale & 1) << 26) | offset << 3 | offset;
     /* First-pixel pooling picks the top left result of each stride-two pair. */
     d[3] = (v*step << 19) | (u*step << 6) | (1u << 3);
     /* The border fields describe the halo, independently of pooling. */
     d[4] = npu_conv_tile(u*step, v*step) | (1u << 14) | c->outputs;
-    if (c->pad) d[4] |= 3u << 16;
-    d[8] = (u * v << 16) | (kernel(c) << 12) | 5u; /* Full image and kernel caches */
+    if (pad) d[4] |= 3u << 16;
+    d[8] = (u * v << 16) | (k << 12) | 5u; /* Full image and kernel caches */
 
     /* SRAM offsets for this profile. Keep the first 96 KiB reserved,
      * allocate the image in 256-byte bursts, then the kernel cache.
@@ -318,7 +324,7 @@ uint32_t npu_conv_lower(const struct npu_conv *c, uint32_t d[48], uint8_t *coeff
     d[16] = (x * y << 16) | x;
     d[17] = ((scale >> 7) << 24) | u;
     d[18] = (1u << 28) | (c->channel_scale ? 1u << 26 : 0);
-    if (c->pad) d[18] |= 3u << 29;
+    if (pad) d[18] |= 3u << 29;
     if (step == 2) d[20] = 1u << 30;
     /* Disabled rings. In the 8-bit fixtures, bits 26 and 27 track complete
      * cache lines per channel. An aligned total can hide short planes. */
@@ -328,6 +334,10 @@ uint32_t npu_conv_lower(const struct npu_conv *c, uint32_t d[48], uint8_t *coeff
     d[22] = (((scale >> 15) & 255) << 18) | (tensor_code(c, c->output_zero) << 8) | c->weight_zero;
     d[26] = (x * y >> 16) | ((u * v) & 0xffff0000);
     d[27] = 0x15000;
+    if (c->groups > 1) {
+        d[22] |= 1u << 17; /* One filter and one input plane per output. */
+        d[27] |= 1u << 21;
+    }
     d[29] = 0x7f800000; /* Unbounded clamp */
     d[30] = 0xff800000;
     d[35] = disabled | (1u << 26);
@@ -361,8 +371,8 @@ int npu_conv_run(const struct npu_conv *c, const uint8_t *input, uint8_t *output
             for (unsigned x = 0; x < width + 2*pad + 1 - k; x += step) {
                 int64_t acc = bias[o];
                 const uint8_t *w = c->weights + o * taps(c);
-                for (unsigned i = 0; i < c->inputs; i++) {
-                    const uint8_t *p = input + i * height * width;
+                for (unsigned i = 0; i < planes(c); i++) {
+                    const uint8_t *p = input + (c->groups > 1 ? o : i) * height * width;
                     for (unsigned r = 0; r < k; r++)
                         for (unsigned s = 0; s < k; s++) {
                             unsigned u = x + s - pad, v = y + r - pad;
@@ -469,7 +479,7 @@ int npu_conv_unpack(const uint32_t d[48], const uint8_t *coeff, uint32_t coeff_b
         if (bits > (length + 1)*13 + 12) return 0;
         unsigned size = aligned((bits + 7) / 8);
         struct kernel_stream s = {i, n, c->outputs, kernels(c), .dst=(int8_t *)weights,
-                                  .zero=result.weight_zero};
+                                  .zero=result.weight_zero, .depthwise=c->groups > 1};
         const struct npu_coeff_groups groups = {interleave, &s};
         if (size > coeff_bytes - pos ||
             !npu_coeff_decode(coeff + pos, bits, coeff, &groups, data, length) ||

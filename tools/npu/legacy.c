@@ -247,6 +247,80 @@ static int operation(struct npu_workspace *work, const struct nbg_model *model, 
     return 1;
 }
 
+static int published_model(const struct nbg_model *model)
+{
+    /* Only this published network has verified legacy dispatch flags.
+     * Its weights and operations are decoded from the graph itself. */
+    static const uint8_t published[32] = {
+        0xfc,0x0d,0x50,0xbd,0xc8,0x63,0xe4,0xdf,
+        0xc7,0x4e,0xef,0x6d,0xad,0x9d,0x34,0x65,
+        0x5c,0x56,0x0e,0x75,0x9a,0x2f,0x42,0x69,
+        0x79,0xa0,0x1c,0x50,0x5f,0xa9,0xb9,0x5f
+    };
+    uint8_t digest[32];
+    storage_digest_bytes(model->data, model->bytes, digest);
+    return !memcmp(digest, published, sizeof digest);
+}
+
+/* Tiles that share a coefficient table entry also share the filter
+ * geometry and quantization. The first use supplies the top padding.
+ * Recover the INT32 bias for (x - input_zero) * (w - weight_zero)
+ * by undoing the core's fixed subtraction of 128. */
+size_t npu_legacy_parameters(struct npu_workspace *work, const struct nbg_model *model)
+{
+    struct nbg_span desc;
+    if (!work || !model || !published_model(model) || !nbg_model_section(model, NBG_NN, &desc))
+        return 0;
+    uint8_t *out = (uint8_t *)work->decoded.canonical;
+    size_t used = 0;
+    unsigned bank = 0;
+    for (unsigned i = 1; i < model->header.operation_count; ++i) {
+        struct nbg_operation op;
+        if (!nbg_model_operation(model, i, &op)) return 0;
+        for (unsigned j = 0; j < op.patch_count; ++j) {
+            struct nbg_patch p;
+            if (!nbg_model_patch(model, op.first_patch + j, &p)) return 0;
+            if (p.source != 5 || p.index < (int)bank) continue;
+            uint32_t d[48];
+            struct nbg_span coeff;
+            if (p.index != (int)bank || op.index >= desc.bytes / sizeof d ||
+                !nbg_model_table(model, NBG_COEFF_TABLE, bank++, &coeff)) return 0;
+            memcpy(d, desc.data + op.index * sizeof d, sizeof d);
+            unsigned inputs = (d[0] >> 6) & 16383, outputs = d[4] & 16383;
+            unsigned k = (d[8] >> 12) & 15, depthwise = (d[22] >> 17) & 1;
+            if (!k && depthwise) k = 1;
+            unsigned taps = k * k * inputs;
+            unsigned xz = (d[15] >> 2) & 255, wz = d[22] & 255, yz = (d[22] >> 8) & 255;
+            if ((d[2] & (1u << 24)) && yz) return 0; /* UINT8 clamp supplies ReLU at zero. */
+            int16_t *weights = work->decoded.subsample.weights;
+            const uint8_t *bias = filters(weights, NPU_SUB_WEIGHTS, coeff, outputs, taps,
+                                          (d[0] >> 20) & 127, wz, depthwise);
+            const uint32_t header[] = {outputs, inputs, k, depthwise ? outputs : 1,
+                                       1 + ((d[20] >> 30) & 1), (d[2] & 7) == 7,
+                                       xz, wz, yz, npu_coeff_multiplier(d)};
+            if (!bias || sizeof header + (taps + 4) * outputs > sizeof work->decoded.canonical - used)
+                return 0;
+            memcpy(out + used, header, sizeof header);
+            used += sizeof header;
+            for (unsigned o = 0; o < outputs; ++o) {
+                int32_t b;
+                memcpy(&b, bias + 4*o, 4);
+                int64_t value = b;
+                for (unsigned t = 0; t < taps; ++t) {
+                    int w = weights[o*taps + t];
+                    out[used + o*taps + t] = w + wz;
+                    value -= (128 - (int)xz) * w;
+                }
+                if (value < INT32_MIN || value > INT32_MAX) return 0;
+                b = (int32_t)value;
+                memcpy(out + used + outputs*taps + 4*o, &b, 4);
+            }
+            used += outputs * (taps + 4);
+        }
+    }
+    return bank == model->sections[NBG_COEFF_TABLE].bytes / 8 ? used : 0;
+}
+
 int npu_legacy(struct npu_workspace *work, const struct nbg_model *model,
                const uint8_t *input, uint8_t *output, const struct npu_cancel *cancel)
 {
@@ -261,17 +335,7 @@ int npu_legacy(struct npu_workspace *work, const struct nbg_model *model,
         x.quantization != 2 || y.quantization != 2 ||
         !nbg_model_section(model, NBG_NN, &desc) || desc.bytes / 192 != h->operation_count - 1)
         return 0;
-    /* Only this published network has verified legacy dispatch flags.
-     * Its weights and operations are decoded from the graph itself. */
-    static const uint8_t published[32] = {
-        0xfc,0x0d,0x50,0xbd,0xc8,0x63,0xe4,0xdf,
-        0xc7,0x4e,0xef,0x6d,0xad,0x9d,0x34,0x65,
-        0x5c,0x56,0x0e,0x75,0x9a,0x2f,0x42,0x69,
-        0x79,0xa0,0x1c,0x50,0x5f,0xa9,0xb9,0x5f
-    };
-    uint8_t digest[32];
-    storage_digest_bytes(model->data, model->bytes, digest);
-    if (memcmp(digest, published, sizeof digest)) return 0;
+    if (!published_model(model)) return 0;
 
     /* Relocation sources 1/2 are the ports, 3 is the external pool and 8
      * is VIP SRAM. Reuse the canonical-graph buffer for their disjoint spans. */

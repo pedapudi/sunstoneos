@@ -26,8 +26,9 @@ def _forward(images, weights, bias, relu, stride, pad):
     batch, channels, height, width = patches.shape[:4]
     result = np.zeros((batch, len(weights), height, width), dtype=np.float32)
     with np.errstate(over='raise', invalid='raise'):
-        for y, x, c in np.ndindex(*weights.shape[2:], channels):
-            result += patches[:, None, c, :, :, y, x] * weights[:, c, y, x, None, None]
+        for y, x, c in np.ndindex(*weights.shape[2:], weights.shape[1]):
+            source = patches[:, :, :, :, y, x] if weights.shape[1] != channels else patches[:, None, c, :, :, y, x]
+            result += source * weights[:, c, y, x, None, None]
         result += bias[:, None, None]
     return np.maximum(result, 0) if relu else result
 
@@ -137,12 +138,15 @@ def convolution(graph, shapes, affine, shape, chain=False, calibration=None, rel
                 raise ValueError('unsupported Conv geometry')
         elif k != 3:
             raise ValueError('expected 3x3 kernels for paired Conv')
+        groups = attrs['group']
+        if groups != 1 and (groups != channels or outputs != channels or signed or count != 1):
+            raise ValueError('expected a single UINT8 depthwise Conv with one filter per channel')
         if (attrs.pop('kernel_shape', [k]*2) != [k]*2
-                or attrs != dict(defaults, pads=[pad]*4, strides=[stride]*2)):
+                or attrs != dict(defaults, group=groups, pads=[pad]*4, strides=[stride]*2)):
             raise ValueError('unexpected Conv attributes for this topology')
         spatial = tuple(1 + (d + 2*pad - k) // stride for d in (height, width))
         if (batch != 1 or output != (1, outputs, *spatial)
-                or tuple(kernel.dims) != (outputs, channels, k, k) or
+                or tuple(kernel.dims) != (outputs, channels // groups, k, k) or
                 (offset is not None and tuple(offset.dims) != (outputs,))):
             raise ValueError('expected one NCHW image, square OIHW weights and one bias per output channel')
         weights = numpy_helper.to_array(kernel)
@@ -160,7 +164,9 @@ def convolution(graph, shapes, affine, shape, chain=False, calibration=None, rel
             layer = affine[i * step:(i + 1) * step]
         args, payload = _parameters(weights, bias, layer, signed)
         command.extend((str(width), str(height), str(channels), str(outputs), *args))
-        if count == 1 and (k, pad, stride) != (3, 0, 1):
+        if count == 1 and (groups != 1 or (k, pad, stride) != (3, 0, 1)):
             command.extend(map(str, (k, pad, stride)))
+        if groups != 1:
+            command.append(str(groups))
         data += payload
     return command, data

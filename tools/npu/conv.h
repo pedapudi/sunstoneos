@@ -6,6 +6,8 @@
 
 /* One NCHW image, square kernel and symmetric padding.
  * Zero kernel or stride selects 3 or 1 respectively.
+ * Zero or one group selects ordinary convolution. For depthwise UINT8
+ * set groups = inputs = outputs and supply [outputs,1,K,K] weights.
  * Weights are OIHW. Bias units are input scale times weight scale.
  * UINT8 uses one weight_scale and weight_zero for the whole kernel bank.
  * For INT8, pass one positive weight scale per output in channel_scale,
@@ -18,7 +20,7 @@ struct npu_conv {
     const uint8_t *weights;
     const int32_t *bias;
     const float *channel_scale;
-    uint32_t kernel, pad, stride;
+    uint32_t kernel, pad, stride, groups;
 };
 
 /* Keep two branches in the projection decoder scratch and bound the

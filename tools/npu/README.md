@@ -114,7 +114,7 @@ are dictionaries of raw tensor bytes by name.
 | `relative-shift H T` | FP32 [H,T,2T−1] | FP32 [H,T,T] |
 | `reciprocal DIMS... F` or `reciprocal DIMS... f16` | Signed Q0–Q15 or binary16 | Saturated Q15 or binary16 |
 | `linear R K N XS YS` | Signed INT16, scale XS | Signed INT16, scale YS |
-| `conv W H IN OUT XS XZ WS WZ YS YZ [K PAD STRIDE]` | One NCHW image of affine UINT8 codes | UINT8, OUT channels |
+| `conv W H IN OUT XS XZ WS WZ YS YZ [K PAD STRIDE [GROUPS]]` | One NCHW image of affine UINT8 codes | UINT8, OUT channels |
 
 The CLI reads exact little-endian tensor bytes. Q12 means a signed 16-bit
 integer multiplied by 2⁻¹². Concatenate dense row-major operands in input
@@ -268,8 +268,13 @@ The compiler accepts up to 16,383 inputs and 256 outputs, subject to
 the weight scratch limit in [conv.h](conv.h). The full input and the
 compressed kernel cache must fit together in 416 KiB.
 
-Pass each
-scale and zero point in input, weight, output order. Feed `compile conv`
+For depthwise UINT8 append a group count equal to both channel counts,
+or set ONNX Conv `group` to that count. Supply [OUT, 1, K, K] weights.
+Each filter reads one input plane. The hardware requires a spatial
+filter in depthwise mode, so the compiler centers 1×1 filters in 3×3
+zero filters and pads the input by one pixel.
+
+Pass each scale and zero point in input, weight, output order. Feed `compile conv`
 OIHW bytes followed by one little-endian int32 bias per output in units of
 XS × WS. All scales are positive. The binary32 product must be normal and
 the combined multiplier (XS × WS) / YS must be normal and below 2. The
@@ -397,6 +402,33 @@ faults. `inspect` can admit a wider range of existing graphs than the
 emulator executes. For a whole graph pack, run `"$cc" inspect models.region`.
 This checks the OS index and admits each stored graph, counting aliases
 separately from payloads. Admission cannot establish numerical accuracy.
+
+### Rebuilding the published ShuffleNetV2 filters
+
+[ShuffleNetV2](shufflenet.py) can recover the 60 quantized filter banks
+from the pinned binary. Extraction checks the graph digest. Compilation
+then needs only the editable NumPy archive and the model recipe.
+
+```sh
+tool=tools/npu/shufflenet.py
+fixture="${SUNSTONE_CACHE:-$HOME/.cache/sunstoneos}/inputs/npu-board/session-fixtures/fixture_3"
+python3 "$tool" extract "${fixture}_model_0.bin" filters.npz
+python3 "$tool" compile filters.npz stages
+python3 "$tool" emulate stages < "${fixture}_input_0.bin" > result
+cmp result "${fixture}_reference_1.bin"
+```
+
+Put `npucc` on PATH or pass `--compiler PATH` before each subcommand.
+For bank i, `wi` stores UINT8 OIHW weights and `bi` stores INT32 bias in
+accumulator units. `convi` holds group count, stride, padding and the
+input, weight and output zero points. `multiplieri` stores the combined
+binary32 scale. Many scales give the same ratio. The original training
+weights and calibration samples remain unknown.
+
+The compiler emits separate graphs for channel slices that exceed one
+bank or the image cache. The host splits, joins and shuffles channels
+between emulator calls. This checks the reconstructed model arithmetic.
+The published graph still supplies the device schedule and SRAM placement.
 
 The [legacy interpreter](legacy.c) also executes the published UINT8
 ShuffleNetV2 graph. It verifies the [catalogue](../npu-fixtures.json)
