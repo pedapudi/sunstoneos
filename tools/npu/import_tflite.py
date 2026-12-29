@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Translate a static UINT8 TFLite image classifier to ONNX, with NCHW image ports.
+"""Translate a static UINT8 TFLite image classifier to ONNX.
 
 Requires NumPy, ONNX and the optional tflite schema package (tested with
 tflite 2.18.0 and flatbuffers 26.12.11). Feed the original UINT8 codes
-transposed from NHWC. Target requantization can differ from TFLite's
+transposed to NCHW or use --keep-rgb for interleaved input. Target requantization can differ from TFLite's
 fixed-point rounding. This tool only produces a graph.
 """
 import argparse
@@ -42,7 +42,7 @@ def affine(t):
     return s, z
 
 
-def convert(data):
+def convert(data, *, keep_rgb=False):
     if not tf.Model.ModelBufferHasIdentifier(data, 0):
         raise ValueError('expected a TFL3 file')
     model = tf.Model.GetRootAs(data)
@@ -79,7 +79,7 @@ def convert(data):
         s, z = params
         return [store(name + '_s', np.float32(s)), store(name + '_z', np.uint8(z))]
 
-    def image(i, name):
+    def image(i, name, *, rgb=False):
         t = tensor(i)
         dims = shape(t)
         if len(dims) not in (2, 4) or dims[0] != 1 or model.Buffers(t.Buffer()).DataLength():
@@ -87,7 +87,8 @@ def convert(data):
         if len(dims) == 4:
             if dims[3] >= 1 << 14:  # Check the descriptor field before allocating a mean kernel.
                 raise ValueError('too many image channels')
-            dims = (1, dims[3], dims[1], dims[2])
+            if not rgb:
+                dims = (1, dims[3], dims[1], dims[2])
         values.append(helper.make_tensor_value_info(name, onnx.TensorProto.UINT8, dims))
         return t
 
@@ -96,9 +97,16 @@ def convert(data):
     for i in range(g.InputsLength()):
         index = g.Inputs(i)
         name = f'x{i}' if i else 'x'
-        t = image(index, name)
+        t = image(index, name, rgb=keep_rgb)
         if index in runtime or len(shape(t)) != 4:
             raise ValueError('expected distinct NHWC inputs')
+        if keep_rgb:
+            if shape(t)[3] != 3:
+                raise ValueError('expected an RGB input')
+            # Represent the source tensor exactly in ONNX. The sequence
+            # compiler folds this transpose into the first convolution.
+            nodes.append(helper.make_node('Transpose', [name], [name + '_planes'], perm=[0, 3, 1, 2]))
+            name += '_planes'
         runtime[index] = t, name, pair(name, affine(t))
     inputs = len(values)
     for i in range(g.OperatorsLength()):
@@ -198,9 +206,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('source', type=Path)
     parser.add_argument('output', type=Path)
+    parser.add_argument('--keep-rgb', action='store_true', help='keep NHWC input for fused RGB convolutions')
     args = parser.parse_args()
     try:
-        model = convert(args.source.read_bytes())
+        model = convert(args.source.read_bytes(), keep_rgb=args.keep_rgb)
         args.output.write_bytes(model.SerializeToString())
     except (OSError, ValueError, IndexError, struct.error, onnx.checker.ValidationError,
             onnx.shape_inference.InferenceError) as error:

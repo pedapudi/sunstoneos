@@ -85,13 +85,20 @@ and GlobalAveragePool can lower to depthwise filters.
 
 For a static per-tensor UINT8 classifier, keep the model's scales. The
 [optional TFLite translator](import_tflite.py) uses the Python packages
-`tflite` and `flatbuffers` in addition to NumPy and ONNX. Supply the original
-pixel codes transposed from NHWC to NCHW.
+`tflite` and `flatbuffers` in addition to NumPy and ONNX. For an RGB
+classifier, keep the original interleaved pixels through the first
+convolution with `--keep-rgb`.
 
 ```sh
-python3 tools/npu/import_tflite.py model.tflite model.onnx
+python3 tools/npu/import_tflite.py --keep-rgb model.tflite model.onnx
 python3 tools/npu/import_onnx.py model.onnx --sequence classifier --fuse
 ```
+
+This emits an ONNX input transpose with permutation `[0,3,1,2]`.
+The compiler folds it into a private fused UINT8 input convolution.
+Feed NHWC bytes when the input dimensions in `plan.json` start with
+`3,width,height` (fastest first). Omit `--keep-rgb` for planar NCHW input.
+See [device measurements](../../docs/npu-conformance.md#interleaved-rgb).
 
 The translator accepts ordinary or depthwise convolution, global average
 pooling, equal-shaped Add, reshaping 1×1 logits to a row and final Softmax.

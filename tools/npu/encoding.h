@@ -18,6 +18,7 @@ struct npu_vision_layout {
     uint32_t steps, kernels, links, input_scale, output_scale, output_rank;
     uint32_t residual; /* Add output zero + 1. All nonfilters then add a band. */
     uint32_t pieces; /* Partial SRAM stores without an immediate consumer. */
+    uint32_t rgb; /* Interleave the three channels of the external input only. */
 };
 size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *, struct npu_vision_layout layout,
                   int (*next)(void *, struct npu_vision_step *), void *);

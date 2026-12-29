@@ -380,7 +380,7 @@ def _ports(compiler, payloads, operands, banks=()):
     return tensors
 
 
-def _fuse(compiler, payloads, ports, tensors, x, y, banks, add, stages):
+def _fuse(compiler, payloads, ports, tensors, x, y, banks, add, stages, rgb):
     """Keep a single image chain inside the device. No value may escape early."""
     previous = x
     for names in ports:
@@ -404,7 +404,11 @@ def _fuse(compiler, payloads, ports, tensors, x, y, banks, add, stages):
     input_scale, = struct.unpack_from('<I', layers[0].fields[1], 40)
     output = add[1] if program.residual else layers[-1].fields
     output_scale, = struct.unpack_from('<I', output[2], 40)
-    result = program.compile(compiler, input_scale, output_scale, int(tensors[y]['rank']))
+    result = program.compile(compiler, input_scale, output_scale, int(tensors[y]['rank']), rgb=rgb)
+    if rgb:
+        # The graph exposes NHWC. Inspect reports dimensions fastest first.
+        w, h, c, *rest = tensors[x]['sizes'].split(',')
+        tensors[x]['sizes'] = ','.join((c, w, h, *rest))
     for name, actual in _ports(compiler, [result], [[x, y]]).items():
         if not tensors[name].items() <= actual.items():
             raise ValueError('fusion changed the external image format')
@@ -412,7 +416,7 @@ def _fuse(compiler, payloads, ports, tensors, x, y, banks, add, stages):
     return result, y
 
 
-def _lower(compiler, stages, ports, uses, fuse):
+def _lower(compiler, stages, ports, uses, fuse, rgb):
     """Join only private image edges. Preserve fan-out and typed queue ports."""
     payloads, banks, chains = [], {}, []
     start = 0
@@ -460,13 +464,19 @@ def _lower(compiler, stages, ports, uses, fuse):
                 and ports[end][:-1] == [y, x] and uses[y] == 1):
             add = ports[end][-1], sections_of(payloads[end])
         result, output = _fuse(compiler, payloads[left:right], ports[left:right], tensors, x, y,
-                               compact, add, stages[left:right])
+                               compact, add, stages[left:right], x in rgb)
+        if x in rgb:
+            original = rgb.pop(x)
+            tensors[original] = tensors.pop(x)
+            x = original
         if output != y:
             next(chains)  # Add is now part of the preceding image graph.
         merged.append(result)
         names.append([x, output])
         merged.extend(payloads[right:end])
         names.extend(ports[right:end])
+    if rgb:
+        raise ValueError('packed RGB needs a fused input convolution')
     return merged, names, tensors
 
 
@@ -530,7 +540,16 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
     relu_inputs = {n.input[0] for n in graph.node if n.op_type == 'Relu'
                    and n.input[0] in converted and readers[n.input[0]] == 1
                    and converted[n.input[0]] == dtype[n.output[0]] != 'f16'}
+    rgb = {}
     for nodes in stages(graph, dtype, converted, readers, values, fuse):
+        # A private NHWC -> NCHW permutation can be absorbed into the
+        # first filter's source strides. Never change a shared tensor.
+        n = nodes[0]
+        if (fuse and formats is None and calibration is None and len(nodes) == 1 and n.op_type == 'Transpose'
+                and n.input[0] in inputs and readers[n.input[0]] == readers[n.output[0]] == 1
+                and any(a.name == 'perm' and list(a.ints) == [0, 3, 1, 2] for a in n.attribute)):
+            rgb[n.output[0]] = n.input[0]
+            continue
         local = {x for n in nodes for x in n.output}
         args = [x for n in nodes for x in n.input if x and x not in local]
         operands = [x for x in args if x not in constants]
@@ -588,7 +607,7 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
 
     if any(v.name not in produced for v in graph.output):
         raise ValueError('sequence outputs must come from a compiled stage')
-    payloads, ports, tensors = _lower(compiler, commands, ports, readers, fuse)
+    payloads, ports, tensors = _lower(compiler, commands, ports, readers, fuse, rgb)
     # Build links after fusion, preserving order for branches and shared inputs.
     sources, edges = {}, []
     for slot, (*args, y) in enumerate(ports):

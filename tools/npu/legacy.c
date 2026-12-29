@@ -66,9 +66,9 @@ static int bind_image(struct image *a, const struct memory *mem, const struct nb
     uint64_t span = (uint64_t)((a->channels - 1) / a->lanes) * a->plane +
                     ((uint64_t)(a->height - 1) * a->row + cell * a->width) * a->lanes;
     if (region <= 2) {
-        if (mem->sdk) return !a->base && span == a->end &&
-                             span * a->lanes == (uint64_t)a->plane * a->channels;
-        return a->end == (uint64_t)a->plane * a->channels && span <= a->end - a->base;
+        if (mem->sdk && (a->base || span != a->end)) return 0;
+        return (uint64_t)a->end * a->lanes == (uint64_t)a->plane * a->channels &&
+               span <= a->end - a->base;
     }
     if (a->lanes > 1 && a->ring) return 0;
     return span <= (a->ring ? a->ring : a->end - a->base);
@@ -260,12 +260,11 @@ static int operation(struct npu_workspace *work, const struct nbg_model *model, 
         y.width /= pool ? 2 : step;
         y.height /= pool ? 2 : step;
     }
-    x.lanes = y.lanes = 1;
+    x.lanes = !transpose ? 1 + (d[24] & 63) : 1;
+    y.lanes = !transpose ? 1 + (d[25] & 63) : 1;
 #ifdef NBG_MODEL_OFFLINE
     if (mem->sdk) {
         if (transpose || pool || !nbg_image_filter(d, fused)) return 0;
-        x.lanes += d[24] & 63;
-        y.lanes += d[25] & 63;
         /* A contiguous projection either returns logits directly or
          * supplies the entire row consumed by the five Softmax passes. */
         if (last) {
@@ -558,6 +557,11 @@ static int read_vision(void *context, struct npu_vision_step *s)
     s->halo = (x.source == 1 ? VISION_INPUT : 0) | (y.source == 2 ? VISION_OUTPUT : 0);
     if (vision_add(r, r->step)) s->halo |= VISION_PROJECTION;
     s->src_pitch = (d[16] >> 16) | (d[26] << 16);
+    if (x.source == 1 && d[24] == 2) {
+        if (s->src % 3 || s->src_pitch % 3) return 0;
+        s->src /= 3;
+        s->src_pitch /= 3;
+    }
     s->dst_pitch = (d[8] >> 16) | (d[26] & 0xffff0000);
     /* A partial channel bank writes fewer planes than the ring owns.
      * Reconstruct the start from the preceding banks, never the patch. */
@@ -591,8 +595,11 @@ static int canonical_vision(struct npu_workspace *w, struct npu_buffer graph, co
     base += adds;
     if (patches < base + 2*links) return 0;
     uint32_t residual = adds ? (uint32_t)y->zero_point + 1 : 0;
+    uint32_t lanes;
+    if (!steps) return 0;
+    memcpy(&lanes, r.desc.data + 24*4, 4);
     struct npu_vision_layout layout = {steps, kernels, links, x->scale_bits,
-                                       y->scale_bits, y->dimensions, residual, patches-base-2*links};
+                                       y->scale_bits, y->dimensions, residual, patches-base-2*links, lanes == 2};
     size_t bytes = npu_vision(graph, &w->decoded, layout, read_vision, &r);
     return bytes == m->bytes && !memcmp(graph.words, m->data, bytes);
 }

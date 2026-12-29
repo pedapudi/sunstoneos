@@ -412,7 +412,34 @@ core's prefix, payload, drain and alignment costs before writing the
 smaller bank. Across 144 distinct banks, 88 shrank and none grew.
 The MobileNetV1, MobileNetV2 and ShuffleNetV2 artifacts shrank by
 36,864, 24,576 and 20,616 bytes respectively. One input per model
-gave identical emulator output. These are storage measurements.
+gave identical emulator output. With the new encoding, planar V1
+[ran on 3-1](evidence/npu.jsonl) in 1,365.61 µs on the NPU and
+1,440.17 µs overall (`1798562212720013222-b11d2800`).
+
+### Interleaved RGB
+
+The first filter can read three adjacent codes per pixel. An explicit
+NHWC → NCHW input transpose then needs no CPU pass. The row stride counts
+pixels. The pitch and the start of each overlapping band count bytes.
+All five V1 and four V2 bands fit the original caches. No weights or
+downstream graphs changed. The SDK simulator reproduced the first graph
+of each sequence, and the source emulator matched the planar result on
+three images.
+
+On [3-1](evidence/npu.jsonl) each comparison ran 96 frames per compiler
+in alternating blocks with identical RGB preparation. Times in µs/frame
+include a serial run and a run preparing the next image concurrently.
+
+| Model and run | Compiler | Serial NPU | Serial wall | Concurrent wall |
+| --- | --- | ---: | ---: | ---: |
+| V1 `1798562917294352391-62661297` | SDK | 1,353.35 | 1,420.75 | 1,397.95 |
+| V1 | Native | 1,303.08 | 1,369.94 | 1,348.03 |
+| V2 `1798562987028399648-9b71590a` | SDK | 1,468.57 | 1,536.13 | 1,513.62 |
+| V2 | Native | 1,303.14 | 1,370.88 | 1,348.66 |
+
+V1 matched all 1,001 probabilities on every frame. Native read counts
+fell from 255,196 to 225,224 per frame compared with planar V1. V2
+matched each compiler's own logits. The rounding difference below remains.
 
 ### Rounding and residuals
 
@@ -569,6 +596,14 @@ history and all buffer pitches unchanged. All 23,552 output bytes
 agreed with the SDK simulator. Across 16 jobs per schedule on 3-1,
 mean submit-to-release time fell from 185.44 to 167.53 µs. That predicts
 90.27 ms saved over 5,040 attention updates.
+
+External kernels behave differently. At the same number of tile visits,
+eight kernels per array raised reads from 18,488 to 24,632 counts for a
+128×128 square product and from 23,268 to 35,272 for two 63×63 by 63×244
+products. Both ran slower in [run 1798561946594097122-0c125d35](evidence/npu.jsonl).
+Keep the wide external tile. Counted reads cannot be converted directly
+to payload bytes. Even the same 61,488-byte result took 3,848 or 6,804
+write counts depending on the tile.
 
 The residual adder already halves its second input by interpreting the
 same codes with one more fractional bit. Transposing directly into its

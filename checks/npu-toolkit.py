@@ -636,7 +636,7 @@ def center(width, k, pad, src, dst):
 
 
 ring = 0xffffffff
-pair = struct.pack('<3IffIII', 2, 2, 1, 1, 1, 4, 0, 0)
+pair = struct.pack('<3IffIIII', 2, 2, 1, 1, 1, 4, 0, 0, 0)
 start = pair + center(7, 3, 0, 0, ring)
 graph.write_bytes(run('compile', 'vision', data=start + center(5, 5, 2, ring, 0)))
 pixels = np.arange(49, dtype='u1').reshape(7, 7)
@@ -712,7 +712,7 @@ assert run('emulate', graph, data=plane + plane[::-1]) == plane + plane[::-1]
 graph.write_bytes(nbg_fixture.rewrite(stored, lambda s: overlap(s, 1+5+2, 1+5+6+5+2)))
 run('emulate', graph, data=plane + plane[::-1], reject=True)
 
-start = struct.pack('<3IffIII', 3, 2, 0, 1, 1, 4, 0, 0) + center(7, 3, 0, 0, 0)
+start = struct.pack('<3IffIIII', 3, 2, 0, 1, 1, 4, 0, 0, 0) + center(7, 3, 0, 0, 0)
 # The CLI must size its external pool independently of the embedded workspace.
 far = (1 << 22) + 32
 last = center(5, 5, 2, far, 0)
@@ -933,6 +933,27 @@ else:
         model.graph.initializer[3].dims.append(1)
         with np.testing.assert_raises(ValueError):
             compile_args(model, None)
+
+        # A pair of identity filters sees planar values through the input
+        # transpose. No host deinterleaving or extra graph is needed.
+        image = helper.make_tensor_value_info('pixels', 2, [1, 5, 7, 3])
+        result = helper.make_tensor_value_info('out', 2, [1, 3, 5, 7])
+        params = dict(s=np.float32(1), z=np.uint8(0), w=np.eye(3, dtype='u1')[:, :, None, None])
+        tensors = [numpy_helper.from_array(np.asarray(v), k) for k, v in params.items()]
+        nodes = [helper.make_node('Transpose', ['pixels'], ['planes'], perm=[0, 3, 1, 2])]
+        for src, dst in [('planes', 'middle'), ('middle', 'out')]:
+            nodes.append(helper.make_node('QLinearConv', [src, 's', 'z', 'w', 's', 'z', 's', 'z'], [dst]))
+        model = helper.make_model(helper.make_graph(nodes, 'rgb', [image], [result], tensors))
+        compile_sequence(model, None, work / 'npucc', d / 'rgb', fuse=True)
+        pixels = np.arange(105, dtype='u1').reshape(5, 7, 3)
+        actual = emulate(d / 'rgb', work / 'npucc', dict(pixels=pixels.tobytes()))
+        assert actual['out'] == pixels.transpose(2, 0, 1).tobytes()
+        pack = (d / 'rgb/models.region').read_bytes()
+        off, size = struct.unpack_from('<QQ', pack, 16)
+        # One extra row starts inside the allocation but ends past the tensor.
+        graph.write_bytes(nbg_fixture.rewrite(pack[off:off+size], lambda s: struct.pack_into(
+            '<I', s[nbg_fixture.PATCH], 2*28+16, 21)))
+        run('inspect', graph, reject=True)
 
         # Each projection doubles the signal, so the residual is 4x + 2x.
         # The second projection also halves its code scale, leaving the skip unchanged.

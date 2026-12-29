@@ -1895,6 +1895,7 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
         layout.output_scale < 0x00800000 || layout.output_scale >= 0x7f800000) return 0;
     u32 residual = layout.residual ? steps - kernels : 0;
     if (kernels < 2 || kernels > steps || layout.residual > 256 ||
+        layout.rgb > 1 || (layout.rgb && residual) ||
         (layout.residual && !residual) || links >= kernels + residual ||
         layout.pieces > steps || steps > UINT32_MAX / 192 || steps > out.bytes / 192) return 0;
     struct layout l = {1,1,steps,steps,steps,1+3*steps+kernels+2*links+residual+layout.pieces,
@@ -2026,12 +2027,7 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
             u32 input_pitch = s.src_pitch ? s.src_pitch : area;
             if (complete && (area != full_pitch || c.inputs != planes || c.input_zero != zero_point ||
                     (c.width != full_width && (c.kernel != 1 || c.stride != 1 || c.max_pool)))) return 0;
-            if (input_pitch != area) {
-                if (load || !store || input_pitch < area || c.max_pool) return 0;
-                d[16] = (d[16] & 65535) | input_pitch << 16;
-                d[26] = (d[26] & 0xffff0000) | (input_pitch >> 16);
-            }
-            if (!load && (input_pitch | s.src) % 64) d[19] &= ~(1u << 26);
+            if (input_pitch != area && (load || !store || input_pitch < area || c.max_pool)) return 0;
             read = (uint64_t)(c.inputs - 1) * input_pitch + area;
             u32 width = npu_conv_width(&c), height = npu_conv_height(&c);
             if (projection) {
@@ -2070,7 +2066,19 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
                                layout.input_scale, c.input_zero, "input/output[0]");
                 else if (g.input[1] != c.width || g.input[2] != input_pitch / c.width ||
                          g.input[3] != c.inputs || g.input[11] != c.input_zero) return 0;
+                if (layout.rgb) {
+                    /* Plan bands in pixels. A single RGB group has a byte
+                     * offset and pitch, but the row stride counts pixels. */
+                    if (c.inputs != 3 || input_pitch > UINT32_MAX/3) return 0;
+                    d[24] = 2;
+                    s.src *= 3;
+                    input_pitch *= 3;
+                    read = 3 * area;
+                }
             }
+            d[16] = (d[16] & 65535) | input_pitch << 16;
+            d[26] = (d[26] & 0xffff0000) | (input_pitch >> 16);
+            if (!load && (input_pitch | s.src) % 64) d[19] &= ~(1u << 26);
             if (output) {
                 int flat = layout.output_rank == 2;
                 if (s.dst != produced || pitch % width || produced > pitch - plane ||
@@ -2181,6 +2189,12 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
         if (add) memcpy(patch + (count-1)*7, (u32[7]){1,136,1,0,s.dst}, 28);
         first += count;
         ci += !!s.bytes;
+    }
+    if (layout.rgb) {
+        /* Port dimensions are fastest first, so (W,H,C) becomes (C,W,H). */
+        g.input[3] = g.input[2];
+        g.input[2] = g.input[1];
+        g.input[1] = 3;
     }
     *g.pool = peak ? peak + 1024 : 0; /* Same external access tail as the subsampler. */
     return ci == kernels && !links && !pending && !held && !layout.pieces ? finish(&g, off, VISION, NULL, 0) : 0;

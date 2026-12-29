@@ -1189,6 +1189,23 @@ static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
         struct nbg_tensor t;
         if (!nbg_model_tensor(m, NBG_INPUT, (uint32_t)tensor_index[slot[field]], &t) ||
             (word(image->nn + word_index * 4) >> 16) > t.logical_bytes) return 0;
+        if (!which && directory && op.kind == 2 && t.format == 2 && slot[WEIGHTS] != UINT32_MAX &&
+            (word(image->nn + 24*4) & 63) == 2) {
+            /* RGB filters consume whole pixel rows from one interleaved
+             * group. The group pitch spans the full input, even on a band. */
+            const unsigned char *d = image->nn;
+            uint32_t shape = word(d + 4), width = shape >> 6 & 8191;
+            uint32_t stride = word(d + 16*4), inputs = word(d) >> 6 & 16383;
+            int depthwise = word(d + 22*4) >> 17 & 1;
+            struct nbg_relocation *x = &nn[slot[INPUT]];
+            if (t.dimensions != 4 || t.sizes[0] != 3 || t.sizes[1] != width ||
+                t.sizes[3] != 1 || !width || (shape & 63) || word(d + 24*4) != 2 ||
+                (depthwise ? inputs != 1 || (word(d + 4*4) & 16383) != 3 : inputs != 3) ||
+                (stride & 65535) != width || ((stride >> 16) | (word(d + 26*4) << 16)) != t.logical_bytes ||
+                slot[INPUT_END] != UINT32_MAX || x->source_offset % (3 * width)) return 0;
+            x->source_bytes = t.logical_bytes;
+            x->referenced_bytes = 3 * width * (shape >> 19);
+        }
     }
     /* A 3x3 max reduction shares the 1x1 matrix opcode. It uses
      * a depthwise identity stream (bit 27) without a kernel operand. */

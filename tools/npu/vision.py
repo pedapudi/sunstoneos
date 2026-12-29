@@ -164,9 +164,9 @@ class Vision:
         self.program.extend(struct.pack('<7I', src, dst, 0, count, plane, plane, pitch))
         self.steps += 1
 
-    def compile(self, compiler, input_scale, output_scale, output_rank):
-        header = struct.pack('<8I', self.steps, self.kernels, self.links,
-                             input_scale, output_scale, output_rank, self.residual, self.pieces)
+    def compile(self, compiler, input_scale, output_scale, output_rank, *, rgb=False):
+        header = struct.pack('<9I', self.steps, self.kernels, self.links,
+                             input_scale, output_scale, output_rank, self.residual, self.pieces, rgb)
         return subprocess.check_output([compiler, 'compile', 'vision'], input=header + self.program)
 
 
