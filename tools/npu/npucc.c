@@ -343,9 +343,11 @@ static size_t emit(struct npu_buffer out, enum npu_op op, unsigned na, const u32
     static const char *const layers[] = {"ActivationLayer","TensorAdd_SP","TensorSub_SP",
                                          "TensorMul","ConvolutionReluPoolingLayer2"};
     struct nbg_pointwise plan;
+    int factor = 0;
     if (!c) {
-        if ((unsigned)op > NPU_SWISH || op == NPU_CONV || !nbg_pointwise(&plan, na, a, nb, b) ||
-            plan.count > out.bytes / 192 || plan.count > UINT32_MAX / 192 ||
+        if ((unsigned)op > NPU_SWISH || op == NPU_CONV || !nbg_pointwise(&plan, na, a, nb, b)) return 0;
+        if (op == NPU_ADD || op == NPU_SUB || op == NPU_MUL) factor = nbg_row_factor(&plan);
+        if (plan.count > out.bytes / 192 || plan.count > UINT32_MAX / 192 ||
             (na != 2 && op >= NPU_MUL_ADD && op <= NPU_ADD_MUL_RHS)) return 0;
         if (op >= NPU_MUL_ADD && op <= NPU_ADD_MUL_RHS &&
             f.output != (op == NPU_ADD_MUL_RHS ? 11 : 12)) return 0;
@@ -421,8 +423,11 @@ static size_t emit(struct npu_buffer out, enum npu_op op, unsigned na, const u32
             if (!*g.sram) return 0;
         } else {
             if (!sp_scaled_descriptor(sp, rows, cols, f, d, prefix)) return 0;
+            if (factor) {
+                d[4] = (d[4] & 0x01ffffff) | nbg_factor_height(&plan, stream) << 25;
+                sp_row_factor(d, channels);
+            } else d[4] = (d[4] & ~0x3fffu) | channels;
             u32 tile = (d[4] >> 25) * ((d[4] >> 18) & 127);
-            d[4] = (d[4] & ~0x3fffu) | channels;
             d[14] = d[13] + ((2 * tile * channels + 255) & ~255u);
             *g.sram = d[14] + (stream ? 0xa00 : 0);
             if (*g.sram > 512 * 1024) return 0;

@@ -23,6 +23,15 @@ int sp_scaled_descriptor(enum sp_op op, uint32_t rows, uint32_t cols, struct sp_
                          uint32_t descriptor[48], uint32_t prefix[26]);
 int sp_scaled_evaluate(enum sp_op op, struct sp_fractions f, uint16_t a, uint16_t b, int16_t *out);
 
+/* One secondary 16-bit scalar per plane, repeated down its rows. Its
+ * two-byte pitch clears secondary alignment even for aligned outputs. */
+static inline void sp_row_factor(uint32_t d[48], uint32_t groups)
+{
+    d[4] = (d[4] & ~0x3fffu) | groups;
+    d[32] = 2u << 16;
+    d[33] = d[36] = 0;
+}
+
 /* Two packed planes of equal shape. Add/sub take finite binary16 inputs.
  * Mul takes signed codes with 13 and 12 fractional bits respectively.
  * All three produce signed 16-bit codes with 12 fractional bits.
