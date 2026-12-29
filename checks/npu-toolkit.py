@@ -306,6 +306,14 @@ samples = bytes(127 + round(((7*i) % 33 - 16) / 8 / xs) for i in range(192))
 assert hashlib.sha256(samples).hexdigest() == fixture['inputs'][0]['reference']['sha256']
 output = run('emulate', graph, data=samples)
 assert hashlib.sha256(output).hexdigest() == fixture['outputs'][0]['reference']['sha256']
+
+# The second branch ends in a zero weight. Count that literal at the
+# end of its core's stream before allocating prefix codes.
+dual = next(m for m in fixtures['models'] if m['name'] == 'dual-u8')
+other = bytes([0, 42, 85, 127, 169, 212, 255] * 3)[:18] + struct.pack('<ii', -3096, 9289)
+pair = run('compile', 'dual-u8', 8, 8, 3, 2, 4/255, 127, .5/255, 127, 5.171875/255, 108,
+           6, 6, 1, 2, 3.5/255, 127, .75/255, 127, 2.375/255, 99, data=weights+bias+other)
+assert hashlib.sha256(pair).hexdigest() == dual['model']['sha256']
 run('compile', 'conv', 3, 3, 1, 1, '0x1p-126', 0, '0x1.8p-24', 0, '0x1p-126', 0,
     data=bytes(9) + struct.pack('<i', 33554432), reject=True)
 run('compile', 'conv', 3, 3, 1, 1, 1, 0, 1, 0, 1, 0, data=bytes([127])*9 + struct.pack('<i', 2**31-1), reject=True)

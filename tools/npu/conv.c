@@ -221,6 +221,13 @@ static unsigned kernels(const struct npu_conv *c)
     return n < 4 ? n : 4;
 }
 
+static struct kernel_stream kernel_stream(const struct npu_conv *c, unsigned core)
+{
+    return (struct kernel_stream){core, taps(c), c->outputs, kernels(c),
+                                  .src=(const int8_t *)c->weights, .zero=c->weight_zero,
+                                  .depthwise=c->groups > 1};
+}
+
 static unsigned coefficients(const struct npu_conv *c, uint32_t *first_scale,
                              uint8_t *out, unsigned capacity)
 {
@@ -242,25 +249,28 @@ static unsigned coefficients(const struct npu_conv *c, uint32_t *first_scale,
     }
 
     unsigned count[9] = {0}, index[8] = {0};
-    for (unsigned i = 0; i < c->outputs*n; ++i)
-        count[symbol(c->weights[i] - c->weight_zero, 0, runs).length]++;
-    count[0] += c->outputs * (padded(n) - n);
+    /* Count symbols in stream order. A zero at the end of a core's
+     * final group is a literal, even if it came from kernel padding. */
     for (unsigned i = 0; i < cores; ++i) {
         unsigned num = assigned(c->outputs, i);
         count[symbol(num, 0, runs).length]++;
         count[symbol(num >> 8, 1, runs).length]++;
-        if (runs && (num * padded(n) & 1)) count[7]++;
+        unsigned length = num * padded(n);
+        struct kernel_stream stream = kernel_stream(c, i);
+        for (unsigned j = 0; j < length; j += NPU_COEFF_GROUP) {
+            uint8_t group[NPU_COEFF_GROUP];
+            interleave(&stream, group);
+            for (unsigned k = 0; k < NPU_COEFF_GROUP; ++k)
+                count[symbol(group[k], j + k + 1 == length, runs).length]++;
+        }
+        if (runs && (length & 1)) count[7]++;
     }
-    /* A final zero is literal even when the count high byte is
-     * nonzero and the stream has no odd lane to supply that class. */
-    if (runs && !count[7]) count[7] = 1;
     npu_coeff_map(count, index, runs, out);
     unsigned pos = BLOCK;
     for (unsigned i = 0; i < cores; ++i) {
         unsigned num = assigned(c->outputs, i);
         uint8_t data[2] = {num, num >> 8};
-        struct kernel_stream s = {i, n, c->outputs, kernels(c), .src=(const int8_t *)c->weights,
-                                   .zero=c->weight_zero, .depthwise=c->groups > 1};
+        struct kernel_stream s = kernel_stream(c, i);
         const struct npu_coeff_groups groups = {interleave, &s};
         unsigned bits = npu_coeff_encode(data, 2 + num*padded(n), index, runs, &groups,
                                          out + pos, capacity - pos);
