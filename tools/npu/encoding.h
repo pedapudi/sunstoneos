@@ -7,7 +7,7 @@ struct npu_vision_step {
     const uint8_t *coeff;
 };
 struct npu_vision_layout {
-    uint32_t steps, kernels, pairs, input_scale, output_scale;
+    uint32_t steps, kernels, pairs, input_scale, output_scale, output_rank;
 };
 size_t npu_vision(struct npu_decode_workspace *, struct npu_vision_layout layout,
                   int (*next)(void *, struct npu_vision_step *), void *);

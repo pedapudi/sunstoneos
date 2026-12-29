@@ -6,7 +6,8 @@ import subprocess
 from tempfile import TemporaryDirectory
 from pathlib import Path
 
-from graph_pack import PAGE, inspect, pack
+from graph_pack import PAGE, inspect, pack, sections_of
+from vision import Vision
 
 
 def stages(graph, formats):
@@ -146,10 +147,48 @@ def _ports(compiler, payloads, operands):
     return tensors
 
 
-def compile_sequence(model, formats, compiler, directory, calibration=None):
+def _fuse(compiler, payloads, ports, tensors, graph):
+    """Keep a single image chain inside the device. No value may escape early."""
+    if len(graph.input) != 1 or len(graph.output) != 1:
+        raise ValueError('fusion requires one image input and one output')
+    x, y = graph.input[0].name, graph.output[0].name
+    previous = x
+    for names in ports:
+        if (names[:-1] != [previous] or tensors[previous]['format'] != '2'
+                or tensors[names[-1]]['format'] != '2'):
+            raise ValueError('fusion requires a linear chain of UINT8 image stages')
+        previous = names[-1]
+    if previous != y:
+        raise ValueError('fusion requires the final stage to be the model output')
+    if len(payloads) == 1:
+        return payloads[0]
+
+    # Only the immediate predecessor is live. Place the result before it
+    # when it fits, otherwise just after it. External ports are separate.
+    program = Vision()
+    src = 0
+    for i, payload in enumerate(payloads):
+        fields = sections_of(payload)
+        if not i:
+            input_scale, = struct.unpack_from('<I', fields[1], 40)
+        dst = 0
+        a, b = ports[i]
+        if i and i + 1 < len(payloads) and int(tensors[b]['bytes']) > src:
+            dst = (src + int(tensors[a]['bytes']) + 255) & ~255
+        src = program.conv(fields, src, dst, reuse=True)
+    output_scale, = struct.unpack_from('<I', fields[2], 40)
+    result = program.compile(compiler, input_scale, output_scale, int(tensors[y]['rank']))
+    if _ports(compiler, [result], [[x, y]]) != {x: tensors[x], y: tensors[y]}:
+        raise ValueError('fusion changed the external image format')
+    return result
+
+
+def compile_sequence(model, formats, compiler, directory, calibration=None, *, fuse=False):
     from onnx import helper
     from import_onnx import checked_graph, compile_args
 
+    if fuse and calibration is None:
+        raise ValueError('image fusion needs calibration samples')
     if directory.exists():
         raise ValueError('choose a new sequence directory')
     graph = checked_graph(model, infer=True)
@@ -222,6 +261,10 @@ def compile_sequence(model, formats, compiler, directory, calibration=None):
     tensors = _ports(compiler, payloads, ports)
     if any(not bindings for bindings in inputs.values()):
         raise ValueError('expected every sequence input to have a consumer')
+    if fuse:
+        payloads = [_fuse(compiler, payloads, ports, tensors, graph)]
+        edges = []
+        outputs = {model.graph.output[0].name: [0, 0]}
     sizes = {x: int(tensors[x]['bytes']) for x in inputs}
     plan = dict(inputs=inputs, input_bytes=sizes, outputs=outputs, edges=edges,
                 input_formats={x: tensors[x] for x in inputs},

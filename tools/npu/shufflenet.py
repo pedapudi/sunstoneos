@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 
 from graph_pack import pack, sections_of
+from vision import Vision
 
 
 def extract(compiler, graph, archive):
@@ -91,9 +92,8 @@ def fuse(compiler, folder, layout):
     """Schedule the branches in a shared external pool. Release each tensor
     after its final reader. A split only changes the starting address."""
     live = {}
-    program = bytearray()
-    steps = kernels = bank = pairs = 0
-    previous = None
+    program = Vision()
+    bank = 0
 
     def alloc(size):
         base = 0
@@ -105,7 +105,7 @@ def fuse(compiler, folder, layout):
         return base
 
     def conv(src, *, keep=False, final=False):
-        nonlocal bank, steps, kernels, pairs, previous
+        nonlocal bank
         (channels, h, w), block, groups = layout[bank]
         dst = 0 if final else alloc(channels * h * w)
         if block <= 0 or (block < channels and groups != channels):
@@ -119,38 +119,19 @@ def fuse(compiler, folder, layout):
             x = src + start * width * height
             if bank and not any(a <= x and x + width * height * inputs <= a + n for a, n in live.items()):
                 raise ValueError(f'unallocated input to filter bank {bank}')
-            # Keep a single-use intermediate on chip if both images and
-            # the larger of the two kernel caches fit at the same time.
-            cache_start, cache_end, base, end = struct.unpack_from('<4I', fields[7], 44)
-            cache = cache_end - cache_start
-            if previous and not keep and block == channels:
-                offset, prev_dst, prev_end, prev_cache = previous
-                if (prev_dst == src and live[src] == width * height * inputs and
-                        prev_end + end - base + max(cache, prev_cache) <= 512*1024):
-                    struct.pack_into('<I', program, offset + 4, 0xffffffff)
-                    x = 0xffffffff
-                    pairs += 1
-            previous = ((len(program), dst, end, cache)
-                        if block == channels and x != 0xffffffff else None)
-            program.extend(struct.pack('<3I', x, dst + start*h*w, len(fields[24])))
-            program.extend(fields[7])
-            program.extend(fields[24])
-            steps += 1
-            kernels += 1
+            program.conv(fields, x, dst + start*h*w, whole=block == channels,
+                         consume=not keep and bank and live[src] == width * height * inputs)
         if bank and not keep:
             del live[src]
         bank += 1
         return dst
 
     def join(left, right, channels, plane, *, interleave):
-        nonlocal steps, previous
-        previous = None
         out = alloc(2 * channels * plane)
         pitch = 2 * plane if interleave else plane
         second = out + (plane if interleave else channels * plane)
         for src, dst in ((left, out), (right, second)):
-            program.extend(struct.pack('<7I', src, dst, 0, channels, plane, plane, pitch))
-            steps += 1
+            program.copy(src, dst, channels, plane, pitch)
         del live[left]
         # After joint requantization the right branch is a view of the left allocation.
         live.pop(right, None)
@@ -177,8 +158,7 @@ def fuse(compiler, folder, layout):
         raise ValueError('incomplete schedule')
     # The recovered effective multipliers include all quantization steps.
     # Preserve the published external scales (pixels divided by 255 and scores).
-    header = struct.pack('<5I', steps, kernels, pairs, 0x3b808081, 0x3ad50e53)
-    return subprocess.check_output([compiler, 'compile', 'vision'], input=header + program)
+    return program.compile(compiler, 0x3b808081, 0x3ad50e53, 2)
 
 
 def main():

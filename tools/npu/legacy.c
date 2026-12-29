@@ -365,7 +365,7 @@ static int canonical_vision(struct npu_workspace *w, const struct nbg_model *m,
     unsigned kernels = m->sections[NBG_COEFF_TABLE].bytes / 8;
     unsigned patches = m->sections[NBG_PATCH].bytes / 28, base = 1 + 3*steps + kernels;
     if (patches < base || (patches - base) % 2) return 0;
-    struct npu_vision_layout layout = {steps, kernels, (patches-base)/2, x->scale_bits, y->scale_bits};
+    struct npu_vision_layout layout = {steps, kernels, (patches-base)/2, x->scale_bits, y->scale_bits, y->dimensions};
     size_t bytes = npu_vision(&w->decoded, layout, read_vision, &r);
     return bytes == m->bytes && !memcmp(w->decoded.canonical, m->data, bytes);
 }

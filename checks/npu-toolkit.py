@@ -518,13 +518,13 @@ def center(width, k, pad, src, dst):
 
 
 ring = 0xffffffff
-pair = struct.pack('<3Iff', 2, 2, 1, 1, 1)
+pair = struct.pack('<3IffI', 2, 2, 1, 1, 1, 4)
 start = pair + center(7, 3, 0, 0, ring)
 graph.write_bytes(run('compile', 'vision', data=start + center(5, 5, 2, ring, 0)))
 pixels = np.arange(49, dtype='u1').reshape(7, 7)
 assert run('emulate', graph, data=pixels.tobytes()) == pixels[1:-1, 1:-1].tobytes()
 run('compile', 'vision', data=start + center(6, 5, 2, ring, 0), reject=True)
-start = struct.pack('<3Iff', 3, 2, 0, 1, 1) + center(7, 3, 0, 0, 0)
+start = struct.pack('<3IffI', 3, 2, 0, 1, 1, 4) + center(7, 3, 0, 0, 0)
 last = center(5, 5, 2, 256, 0)
 for count, pitch in ((5, 5), (4, 5), (1, 1 << 28)):
     copy = struct.pack('<7I', 0, 256, 0, count, 5, 5, pitch)
@@ -605,3 +605,18 @@ else:
         compile_sequence(concat, 'f16,f16,f16', work / 'npucc', d / 'concat')
         x, u = bytes(16), np.ones(8, '<f2').tobytes()
         assert emulate(d / 'concat', work / 'npucc', dict(x=x, u=u))['y'] == x + u + x
+
+        # Spatial 1x1 still denotes an NCHW image. Only a classifier flattens it.
+        image = helper.make_tensor_value_info('x', 1, [1, 1, 5, 5])
+        result = helper.make_tensor_value_info('out', 1, [1, 1, 1, 1])
+        taps = helper.make_tensor('k', 1, [1, 1, 3, 3], [0]*4 + [1] + [0]*4)
+        filters = [helper.make_node('Conv', [x, 'k'], [y]) for x, y in [('x', 'h'), ('h', 'y')]]
+        alias = helper.make_node('Identity', ['y'], ['out'])
+        model = helper.make_model(helper.make_graph(filters + [alias], 'image', [image], [result], [taps]))
+        np.save(d / 'pixels.npy', np.arange(25, dtype='f4').reshape(1, 1, 5, 5))
+        for target in ('linked', 'fused'):
+            compile_sequence(model, None, work / 'npucc', d / target, d / 'pixels.npy', fuse=target == 'fused')
+        plan = json.loads((d / 'fused/plan.json').read_text())
+        assert not plan['edges'] and plan['output_formats']['out']['rank'] == '4'
+        pixels = dict(x=bytes(range(25)))
+        assert emulate(d / 'fused', work / 'npucc', pixels) == emulate(d / 'linked', work / 'npucc', pixels)

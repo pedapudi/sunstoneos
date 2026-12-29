@@ -1651,7 +1651,8 @@ size_t npu_vision(struct npu_decode_workspace *w, struct npu_vision_layout layou
             if (!i) tensor(g.input, c.width, c.height, c.inputs, 2, 2,
                            layout.input_scale, c.input_zero, "input/output[0]");
             if (last) {
-                int flat = width == 1 && height == 1;
+                int flat = layout.output_rank == 2;
+                if (flat ? (width != 1 || height != 1) : layout.output_rank != 4) return 0;
                 tensor(g.output, flat ? c.outputs : width, height, flat ? 0 : c.outputs,
                        2, 2, layout.output_scale, c.output_zero, "uid_1_out_0");
             }

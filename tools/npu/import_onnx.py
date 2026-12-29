@@ -525,6 +525,8 @@ def main():
                         help='Emit a resident pack, queue edges and NPU declaration. List formats of '
                              'inputs followed by every node output after Identity and Constant removal, '
                              'or use --calibrate with .npy samples or .npz arrays by input name.')
+    parser.add_argument('--fuse', action='store_true',
+                        help='Compile a calibrated image sequence into one NPU graph.')
     parser.add_argument('--compiler', default=CACHE / 'build/npu-toolkit/npucc',
                         help='path to npucc (default %(default)s)')
     args = parser.parse_args()
@@ -533,6 +535,8 @@ def main():
         if not args.affine or len(args.affine) % 2 == 0:
             parser.error('expected an ONNX model')
         args.model = Path(args.affine.pop())
+    if args.fuse and (args.sequence is None or args.calibrate is None):
+        parser.error('--fuse requires --sequence and --calibrate')
     if args.weight_scales and not args.calibrate:
         parser.error('--weight-scales requires --calibrate')
     try:
@@ -546,7 +550,7 @@ def main():
             if args.affine or args.weight_scales:
                 parser.error('--sequence takes --formats or --calibrate without --weight-scales')
             from sequence import compile_sequence
-            compile_sequence(model, args.formats, args.compiler, args.sequence, args.calibrate)
+            compile_sequence(model, args.formats, args.compiler, args.sequence, args.calibrate, fuse=args.fuse)
             return 0
         command, data = compile_args(model, args.formats, args.affine, args.calibrate, args.weight_scales)
         return subprocess.run([args.compiler, *command], input=data).returncode

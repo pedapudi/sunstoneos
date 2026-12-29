@@ -298,7 +298,13 @@ A device run also checks alignment, transfers and synchronization.
 * **Joined vision.** Keeping UINT8 features allowed a direct link through
   Flatten to the dense classifier. All 3,600 scores matched the emulator
   (`1798511636361240026-0cd8b92a`). This version classified 344/360
-  correctly, one fewer than the widened version.
+  correctly, one fewer than the widened version. With `--fuse` the same
+  ONNX model produced one 8,264-byte graph. A cached two-graph declaration
+  caused a refusal before execution (`1798517675565875951-9bc711e6`).
+  Scoping the declaration to the application fixed the mismatch. The
+  unchanged fused pack reproduced all 3,600 scores on 3-1
+  (`1798517821745075197-2d0d433e`). The paged pack shrank from 20 to 16 KiB,
+  while the graph and tensor allowances rose from 8 + 4 to 12 + 8 KiB.
 * **Connected products.** A fused MatMul/ReLU fed a second MatMul through
   a resident link in one submission. Inputs were [2,8,32], [2,32,16] and
   [2,16,12] at Q13. All 256 intermediate Q10 and 192 final Q9 codes matched

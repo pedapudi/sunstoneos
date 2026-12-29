@@ -48,6 +48,13 @@ To calibrate a network from float32 samples, run
 python3 tools/npu/import_onnx.py classifier.onnx --sequence classifier --calibrate train.npy
 ```
 
+Add `--fuse` for a linear chain of UINT8 convolutions with optional
+private ReLUs and a final image or classifier output. The compiler keeps
+the same quantization boundaries, pairs stages in SRAM when they fit,
+and issues one NPU graph. This requires one input and one final result.
+Use the linked sequence for branches, intermediate outputs or a graph
+that exceeds the compiler workspace.
+
 Use rows or NCHW images for one input. For several inputs, supply an
 `.npz` archive keyed by ONNX input name. Stack complete input tensors
 along axis zero when calibrating runtime Mul or MatMul. Pair examples
@@ -74,10 +81,15 @@ of minus `fraction`. For format 2 subtract `zero` from each UINT8 code
 and multiply by `scale`.
 
 Give the application `models.region` and use `npu.json` as its declaration.
+To override the application default in CMake, pass
+`-DSUNSTONE_APPLICATION_<name>_NPU_DECLARATION=/path/to/npu.json`.
+Clear the override with `-USUNSTONE_APPLICATION_<name>_NPU_DECLARATION`
+when switching back to that application's default.
 Compile the generated `edges.c` when present, or pass the edges from
 `plan.json` to [ss_npu_queue_open_linked](../../include/sunstone_npu_queue.h).
-Register the slots in order and call `ss_npu_queue_register_sequence`
-for a multi-stage job. The minimum queued depth is two. Increase
+Register the slots in order. Call `ss_npu_queue_register_sequence` only
+for a job spanning multiple slots. A fused graph opens the queue with zero
+sequences and submits its one handle. The minimum queued depth is two. Increase
 `in_flight` if the application needs more. The plan maps ONNX names
 to zero-based [slot, port] pairs. Supply every binding before submission
 and acquire the handles before reading the outputs. For host execution,
