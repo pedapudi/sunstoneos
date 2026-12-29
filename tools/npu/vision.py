@@ -14,93 +14,100 @@ class Vision:
         self.steps = self.kernels = self.links = 0
         self.previous = None
 
-    def conv(self, fields, src, dst, *, consume=True, whole=True, reuse=False, pitch=0):
-        descriptor, coeff = fields[7], fields[24]
-        if len(descriptor) != 192 or not coeff:
+    def conv(self, fields, src, dst, *, consume=True, whole=True, pitch=0):
+        """Connect whole adjacent images in a branch with fixed pool offsets."""
+        layer = Layer(fields)
+        if len(fields[7]) != 192 or not fields[24]:
             raise ValueError('expected a single convolution')
-        # A private edge can stay in SRAM if both images and the larger
-        # kernel cache fit together. The C encoder rechecks the placement.
-        lo, hi, base, end = struct.unpack_from('<4I', descriptor, 44)
         if self.previous and consume and whole:
-            offset, output, size, prev_end, cache = self.previous
-            # Flatten can change the view of the same bytes. A partial
-            # producer, such as one branch of a join, cannot feed a ring.
-            fits = prev_end + end - base + max(hi - lo, cache) <= 512 * 1024
-            if output == src and size == elements(fields[1]) and fits:
-                struct.pack_into('<I', self.program, offset + 4, 0xffffffff)
-                src = 0xffffffff
+            offset, output, previous, incoming = self.previous
+            if (output == src and previous.size == layer.image and
+                    fits(incoming, previous, layer)):
+                struct.pack_into('<I', self.program, offset + 4, RING)
+                src = RING
                 self.links += 1
-                if reuse:
-                    dst = 0
-        self.previous = ((len(self.program), dst, elements(fields[2]), end, hi - lo)
-                         if whole and not pitch else None)
-        self._emit(src, dst, descriptor, coeff, dst_pitch=pitch)
+        incoming = layer.image if src == RING else layer.refill
+        self.previous = ((len(self.program), dst, layer, incoming) if whole and not pitch else None)
+        self._emit(src, dst, fields[7], fields[24], dst_pitch=pitch)
         return dst
 
-    def _emit(self, src, dst, descriptor, coeff, *, src_pitch=0, dst_pitch=0, height=0, skip_top=False):
-        self.program.extend(struct.pack('<7I', src, dst, len(coeff), src_pitch, dst_pitch, height, skip_top))
+    def _emit(self, src, dst, descriptor, coeff, *, src_pitch=0, dst_pitch=0, height=0, halo=0):
+        self.program.extend(struct.pack('<7I', src, dst, len(coeff), src_pitch, dst_pitch, height, halo))
         self.program.extend(descriptor)
         self.program.extend(coeff)
         self.steps += 1
         self.kernels += 1
 
-    @staticmethod
-    def strip_size(point, depth, *, linear=False):
-        """Output rows per strip, or zero to keep whole images."""
-        width, height, inputs = struct.unpack_from('<3I', point[1], 4)
-        channels, = struct.unpack_from('<I', point[2], 12)
-        if (width | height) & 1:
-            return 0
-        if (struct.unpack_from('<3I', point[2], 4) != (width, height, channels)
-                or struct.unpack_from('<3I', depth[1], 4) not in
-                ((width, height, channels), (width, 3, channels))):
-            raise ValueError('mismatched pointwise and depthwise strip geometry')
-        # Two independent 256-byte allocations round up by at most 255 each.
-        caches = [hi - lo for lo, hi in
-                  (struct.unpack_from('<2I', f[7], 44) for f in (point, depth))]
-        space = 416*1024
-        rows = (space - max(caches) - 2*255) // (width * (inputs + channels))
-        hidden = width * height * channels
-        image = width * height * inputs
-        whole = ((image + 255) & ~255) + ((hidden + 255) & ~255)
-        if whole + max(caches) <= space or rows < 3:
-            return 0
-        outputs = height // 2
-        # Balance strips after reserving the extra row at each interior seam.
-        limit = (rows - 1) // 2
-        count = (outputs + limit - 1) // limit
-        if linear and hidden + caches[1] <= space:
-            # Strips trade one hidden write/read for up to two lost SRAM
-            # edges plus an extra halo read and filter reload per seam.
-            edges = image + hidden // 4
-            extra = width * inputs + len(point[24]) + len(depth[24])
-            if 2 * (hidden - edges) <= (count - 1) * extra:
-                return 0
-        return (outputs + count - 1) // count
+    def chain(self, layers):
+        """Emit each private band in order. Only its two ends touch DRAM."""
+        self.previous = None
+        src = 0
+        for first, last, height in partition(layers):
+            group = layers[first:last]
+            a, b = group[0], group[-1]
+            final = last == len(layers)
+            # Reuse the space below the input if the result fits there.
+            dst = 0
+            if first and not final and b.size > src:
+                dst = align(src + a.image)
+            if len(a.fields[7]) != 192:
+                self.channels(a.fields, src, dst)
+            else:
+                self._bands(group, height, src, dst, not first, final)
+            src = dst
+
+    def _bands(self, layers, height, src, dst, external_input, external_output):
+        tail = layers[-1]
+        for begin in range(0, tail.rows, height):
+            lo, hi = begin, min(begin + height, tail.rows)
+            steps = []
+            for layer in reversed(layers):
+                # Immediately preceding pixels that contribute to [lo, hi).
+                left = lo * layer.stride - layer.pad
+                right = (hi - 1) * layer.stride - layer.pad + layer.kernel
+                lo, hi = max(0, left), min(layer.height, right)
+                steps.append((hi - lo, (lo - left) | ((right - hi) << 1)))
+            tiled = height < tail.rows
+            for j, (layer, (span, halo)) in enumerate(zip(layers, reversed(steps))):
+                first, last = j == 0, j + 1 == len(layers)
+                self._emit(src + lo * layer.width if first else RING,
+                           dst + begin * tail.cols if last else RING,
+                           layer.fields[7], layer.fields[24],
+                           src_pitch=layer.width * layer.height if first and tiled else 0,
+                           dst_pitch=tail.cols * tail.rows if last and tiled else 0,
+                           height=span if tiled else 0,
+                           halo=(halo if tiled else 0) | (4 if first and external_input else 0)
+                                | (8 if last and external_output else 0))
+                self.links += not last
 
     def strips(self, point, depth, src, dst):
-        """Lower an internal pointwise expansion and 3x3 depthwise downsample.
-
-        The caller supplies stride two and one leading pad on each axis.
-        Each strip recomputes its upper halo so it needs no previous ring.
-        """
-        size = self.strip_size(point, depth)
-        if not size:
+        """The two-filter downsampling branch in a shuffled image."""
+        a = Layer(point)
+        b = Layer(depth, a.rows)
+        plan = partition([a, b])
+        # A whole pair can also feed its successor in SRAM. Leave it
+        # on conv()'s normal path, which keeps that edge available.
+        if len(plan) != 1 or plan[0][2] == b.rows:
             return False
-        width, height = struct.unpack_from('<2I', point[1], 4)
-        outputs = height // 2
-        # Output rows [a,b) read [max(0,2a-1),2b).
         self.previous = None
-        for start in range(0, outputs, size):
-            end = min(start + size, outputs)
-            top = max(0, 2*start - 1)
-            span = 2*end - top
-            self._emit(src + top*width, 0xffffffff, point[7], point[24],
-                       src_pitch=width*height, height=span)
-            self._emit(0xffffffff, dst + start*(width//2), depth[7], depth[24],
-                       dst_pitch=outputs*(width//2), height=span, skip_top=start != 0)
-            self.links += 1
+        self._bands([a, b], plan[0][2], src, dst, False, False)
         return True
+
+    def channels(self, fields, src, dst):
+        """Place a split convolution between two complete pool tensors."""
+        # No single launch consumes or produces an exclusive SRAM edge.
+        self.previous = None
+        width, height, channels = struct.unpack_from('<3I', fields[2], 4)
+        descriptors = struct.iter_unpack('192s', fields[7])
+        banks = struct.iter_unpack('<2I', fields[23])
+        first = 0
+        for (descriptor,), (offset, size) in zip(descriptors, banks, strict=True):
+            count = struct.unpack_from('<I', descriptor, 16)[0] & 16383
+            self._emit(src, dst + first * width * height, descriptor, fields[24][offset:offset+size])
+            first += count
+        if first != channels:
+            raise ValueError('incomplete convolution filter bank')
+        return dst
 
     def copy(self, src, dst, count, plane, pitch):
         self.previous = None
@@ -111,3 +118,127 @@ class Vision:
         header = struct.pack('<6I', self.steps, self.kernels, self.links,
                              input_scale, output_scale, output_rank)
         return subprocess.check_output([compiler, 'compile', 'vision'], input=header + self.program)
+
+
+# Native graphs reserve the low 96 KiB for the command processor.
+SPACE = (512 - 96) * 1024
+RING = 0xffffffff
+
+
+def align(n):
+    return (n + 255) & ~255
+
+
+class Layer:
+    """Geometry of a convolution before placing it in device memory."""
+    def __init__(self, fields, height=None):
+        self.fields = fields
+        self.width, rows, inputs = struct.unpack_from('<3I', fields[1], 4)
+        self.cols, self.rows, channels = struct.unpack_from('<3I', fields[2], 4)
+        if not channels:  # A flattened projection is a vector of channel codes.
+            self.cols, channels = 1, self.cols
+        self.height = height or rows
+        self.short = self.height != rows
+        d = struct.unpack_from('<48I', fields[7])
+        self.kernel = d[0] >> 2 & 15
+        self.pad = -(d[2] >> 3) & 7
+        self.stride = 1 + (d[20] >> 30 & 1)
+        self.band = self.kernel in (1, 3) and self.kernel >= self.stride and not d[31] & 4
+        if height:
+            if (height - rows) % self.stride or height < rows or not self.band:
+                raise ValueError('short filter bank changed stride or padding')
+            self.rows += (height - rows) // self.stride
+        self.input_row = self.width * inputs
+        self.output_row = self.cols * channels
+        self.image = self.input_row * self.height
+        self.size = self.output_row * self.rows
+        self.cache = d[12] - d[11]
+        # A one-row coefficient seed can grow to several spatial tiles.
+        if self.short:
+            self.cache = max(self.cache, align(len(fields[24]) + 3 * 64))
+        self.cost = len(fields[24]) + len(fields[7])
+        self.work = self.output_row * self.kernel**2 * (d[0] >> 6 & 16383)
+        self.refill = self.image
+        if not self.short and inputs == (d[0] >> 6 & 16383) and self.width * self.height > 256:
+            k = self.kernel - 1
+            area = ((d[4] >> 18 & 127) + k) * ((d[4] >> 25) + k)
+            if not k:
+                area = max(area, 64 * (32 // (d[0] >> 20 & 127)))
+            self.refill = min(self.image, 2 * ((area + 15) & ~15) * inputs)
+
+
+def fits(incoming, a, b):
+    """A live input and output occupy opposite ends of the image cache."""
+    return align(incoming) + align(a.size) + max(a.cache, b.cache) <= SPACE
+
+
+# Rank extra arithmetic against off-chip transfers at the architectural
+# peak ratio (eight arrays, 64 lanes, dot product of three, 16-byte bus).
+# This assumes one beat per NN clock. It does not predict elapsed time.
+MAC_PER_BYTE = 8 * 64 * 3 // 16
+
+
+def partition(layers):
+    """Choose cuts through a private chain, retaining one best path per end.
+
+    Extend each possible start through every feasible successor. Propagate
+    the largest full-width band through each receptive field. A cut costs
+    a write and read. Each seam reloads filters and repeats halo work.
+    """
+    best = [(0, 0)] + [None] * len(layers)
+    previous = [None] * len(best)
+    for i, layer in enumerate(layers):
+        if best[i] is None:
+            continue
+        limit = layer.height
+        tiled = True
+        seam = 0
+        marginal = layer.input_row * MAC_PER_BYTE
+        for j in range(i, len(layers)):
+            a = layers[j]
+            multiple = len(a.fields[7]) != 192
+            if multiple and i != j:
+                break
+            tiled &= a.band
+            # Only a complete image receives both its top and bottom pad.
+            rows = a.rows
+            if limit < a.height:
+                if not tiled or limit < a.kernel:
+                    break
+                rows = 1 + (limit - a.kernel) // a.stride
+            # One extra output row needs stride more input rows. The
+            # overlap between two bands repeats all upstream work.
+            overlap = max(0, a.kernel - a.stride)
+            seam += MAC_PER_BYTE * a.cost + overlap * marginal
+            marginal = a.stride * marginal + a.work
+            n = (a.rows + rows - 1) // rows
+            if not a.short or (j > i and n > 1):
+                spill = 0 if j+1 == len(layers) else 2 * a.size
+                cost = (best[i][0] + MAC_PER_BYTE * spill + (n - 1) * seam,
+                        best[i][1] + n * (j + 1 - i))
+                if best[j+1] is None or cost < best[j+1]:
+                    best[j+1] = cost
+                    previous[j+1] = i, j+1, (a.rows + n - 1) // n
+            if multiple or j+1 == len(layers):
+                break
+            b = layers[j+1]
+            if a.size != b.image:
+                raise ValueError('mismatched convolution edge')
+            # A refill window can suffice for a whole external input.
+            # A band always budgets its entire clipped source and result.
+            if rows == a.rows and fits(a.refill if j == i else a.image, a, b):
+                limit = a.rows
+            elif tiled:
+                free = SPACE - max(a.cache, b.cache) - 2*255  # two rounded rings
+                limit = min(rows, (free - overlap * a.input_row) //
+                            (a.stride * a.input_row + a.output_row))
+            else:
+                break
+    path = []
+    end = len(layers)
+    while end:
+        if not previous[end]:
+            raise ValueError('no row band fits the image cache')
+        path.append(previous[end])
+        end = previous[end][0]
+    return path[::-1]

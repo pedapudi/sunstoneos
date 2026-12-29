@@ -2,11 +2,13 @@
 #define SUNSTONE_NPU_ENCODING_H
 #include "npucc.h"
 
+enum { VISION_INPUT = 4, VISION_OUTPUT = 8 };
 struct npu_vision_step {
     uint32_t src, dst, bytes;
     /* Zero pitches mean packed planes. A strip only overrides the
-     * vertical extent and the leading halo of a convolution. */
-    uint32_t src_pitch, dst_pitch, height, skip_top;
+     * vertical extent. Bits 0/1 retain top/bottom padding, bits 2/3
+     * select external ports for repeated input or output strips. */
+    uint32_t src_pitch, dst_pitch, height, halo;
     int encoded; /* The decoder compares the entire placed graph at the end. */
     uint32_t words[48];
     const uint8_t *coeff;
@@ -14,17 +16,23 @@ struct npu_vision_step {
 struct npu_vision_layout {
     uint32_t steps, kernels, links, input_scale, output_scale, output_rank;
 };
-size_t npu_vision(struct npu_decode_workspace *, struct npu_vision_layout layout,
+size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *, struct npu_vision_layout layout,
                   int (*next)(void *, struct npu_vision_step *), void *);
+
+struct npu_affine { float scale; unsigned zero; };
+size_t npu_encode_add(struct npu_buffer, const uint32_t size[3], const struct npu_affine q[3]);
 
 size_t npu_encode_projection(struct npu_buffer, const struct npu_linear *, int fixed);
 
 /* cols selects a contiguous reduction. A row view flattens only the output. */
 size_t npu_encode_softmax(struct npu_buffer, unsigned rank, const uint32_t *sizes,
-                          float scale, unsigned zero, unsigned cols, int row);
+                          float scale, unsigned zero, unsigned cols, int row, int u8);
 
 /* Only the fused multiplier survives coefficient encoding. The emulator
  * preserves the original external scales when checking the decoded graph. */
+size_t npu_encode_conv(struct npu_buffer, const struct npu_conv *, const uint32_t *shape);
+size_t npu_conv_banks(struct npu_buffer, const struct npu_conv *, uint32_t, uint32_t, const uint32_t *shape,
+                      int (*decode)(const void *, unsigned, struct npu_conv *), const void *);
 size_t npu_reencode_conv(struct npu_buffer, const struct npu_conv *, uint32_t, uint32_t, const uint32_t *);
 size_t npu_reencode_subsample2(struct npu_buffer, const struct npu_conv stages[2], uint32_t, uint32_t);
 size_t npu_reencode_dual(struct npu_buffer, const struct npu_conv branches[2],

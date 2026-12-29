@@ -588,6 +588,33 @@ static uint64_t linear_span(const unsigned char *d, unsigned field, int transpos
     return (uint64_t)(planes - 1) * plane + tile;
 }
 
+/* Recover arithmetic fields only. The two input addresses, output
+ * address and every packed stride must match the canonical layout. */
+static int image_add(const struct nbg_model *m, const unsigned char *d,
+                     const struct nbg_tensor *left, const struct nbg_tensor *right,
+                     struct nbg_relocation *a, struct nbg_relocation *b, struct nbg_relocation *y)
+{
+    struct nbg_tensor out;
+    if (m->header.operation_count != 2 || !nbg_model_tensor(m, NBG_OUTPUT, 0, &out) ||
+        left->quantization != 2 || out.format != 2 || out.quantization != 2 ||
+        (uint32_t)left->zero_point > 255 || (uint32_t)right->zero_point > 255 ||
+        (uint32_t)out.zero_point > 255 || a->source_offset || b->source_offset || y->source_offset ||
+        left->dimensions != 4 || right->dimensions != 4 || out.dimensions != 4 || out.sizes[3] != 1 ||
+        memcmp(left->sizes, out.sizes, 16) || memcmp(right->sizes, out.sizes, 16)) return 0;
+    uint32_t first = (word(d + 8) >> 26 & 1) | (word(d + 60) >> 22 & 63) << 1 |
+                     (word(d + 68) >> 24) << 7 | (word(d + 88) >> 18 & 255) << 15 |
+                     (word(d + 8) >> 27) << 23 | (word(d + 60) & (3u << 28)) |
+                     (word(d + 108) & (1u << 30));
+    uint32_t second = word(d + 92) >> 2 | (word(d + 108) >> 31) << 30;
+    uint32_t zero = word(d + 88) >> 8 & 255, expected[48];
+    if (zero > (uint32_t)out.zero_point || ((out.zero_point - zero) & 1)) return 0;
+    uint32_t bytes = nbg_add_descriptor(expected, out.sizes, left->zero_point, zero, first, second,
+                                        word(d + 144) & 65535, word(d + 116), word(d + 120));
+    if (!bytes || m->header.vip_sram_bytes < bytes || memcmp(d, expected, sizeof expected)) return 0;
+    a->referenced_bytes = b->referenced_bytes = y->referenced_bytes = out.logical_bytes;
+    return 1;
+}
+
 /* A broadcast walks contiguous slices of both inputs. Verify the packed
  * strides and full span of each patch, even for a sub-cache-line slice. */
 static int broadcast_pair(const struct nbg_model *m, const unsigned char *d, uint32_t index,
@@ -893,12 +920,14 @@ static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
                 tensor_index[slot[INPUT2]] != 0 || tensor_index[slot[INPUT]] != 1 ||
                 !matrix_product(m, image->nn, number - 1, &b, &a, &nn[slot[INPUT2]],
                                 &nn[slot[INPUT]], &nn[slot[OUTPUT]])) return 0;
-        } else if (pair) {
-            if (nn_count != 3 ||
-                slot[OUTPUT] == UINT32_MAX || source[slot[OUTPUT]] != 2 ||
-                tensor_index[slot[INPUT]] != 0 || tensor_index[slot[INPUT2]] != 1 ||
-                !broadcast_pair(m, image->nn, number - 1, &a, &b, &nn[slot[INPUT]],
-                                &nn[slot[INPUT2]], &nn[slot[OUTPUT]], op.kind == 6)) return 0;
+        } else if (pair || a.format == 2) {
+            if (!pair || nn_count != 3 || slot[OUTPUT] == UINT32_MAX || source[slot[OUTPUT]] != 2 ||
+                tensor_index[slot[INPUT]] != 0 || tensor_index[slot[INPUT2]] != 1) return 0;
+            if (a.format == 2) {
+                if (!directory || op.kind != 2 || !image_add(m, image->nn, &a, &b, &nn[slot[INPUT]],
+                                               &nn[slot[INPUT2]], &nn[slot[OUTPUT]])) return 0;
+            } else if (!broadcast_pair(m, image->nn, number - 1, &a, &b, &nn[slot[INPUT]],
+                                       &nn[slot[INPUT2]], &nn[slot[OUTPUT]], op.kind == 6)) return 0;
         } else if (a.logical_bytes != b.logical_bytes) return 0;
     }
     if ((slot[WEIGHTS] == UINT32_MAX && word(image->nn + 20) >= NBG_ASSEMBLY_LOW_RESERVED) ||

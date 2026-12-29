@@ -342,6 +342,56 @@ int16_t npu_output_code(float code)
     return (int16_t)(code < 0 ? -q : q);
 }
 
+/* The NN residual path accumulates in SE6M15. Carry the discarded
+ * fraction as a sticky bit through both adds and the integer write. */
+struct fp22 { float value; int sticky; };
+
+static struct fp22 narrow22(double x, int sticky)
+{
+    /* A byte times a binary32 scale fits exactly in binary64. Truncate
+     * directly to 15 fraction bits, avoiding a rounded binary32 step. */
+    if (x > 0x1.fffep31) return (struct fp22){0x1.fffep31f, 1};
+    if (x < -0x1.fffep31) return (struct fp22){-0x1.fffep31f, 1};
+    if (x > -0x1p-30 && x < 0x1p-30) return (struct fp22){0, sticky || x != 0};
+    uint64_t bits;
+    memcpy(&bits, &x, sizeof bits);
+    const uint64_t discarded = (UINT64_C(1) << (52-15)) - 1;
+    sticky |= (bits & discarded) != 0;
+    bits &= ~discarded;
+    memcpy(&x, &bits, sizeof bits);
+    return (struct fp22){(float)x, sticky};
+}
+
+static struct fp22 sum22(struct fp22 a, struct fp22 b)
+{
+    /* Subtraction borrows the last retained bit of an inexact
+     * subtrahend. One SE6M15 step is 256 binary32 encodings. */
+    if (__builtin_fabsf(a.value) < __builtin_fabsf(b.value)) {
+        struct fp22 t = a;
+        a = b;
+        b = t;
+    }
+    if (a.value == -b.value && a.sticky == b.sticky) return (struct fp22){0};
+    if (a.value * b.value < 0 && a.value != -b.value && b.sticky) {
+        uint32_t bits;
+        memcpy(&bits, &b.value, 4);
+        bits += 256;
+        memcpy(&b.value, &bits, 4);
+    }
+    return narrow22((double)a.value + b.value, a.sticky || b.sticky);
+}
+
+int npu_residual_code(double left, double right, float correction)
+{
+    struct fp22 total = sum22(narrow22(left, 0), narrow22(right, 0));
+    total = sum22(total, (struct fp22){-correction, 0});
+    int n = npu_output_code(total.value);
+    /* A sticky half-way value lies beyond the tie in magnitude. */
+    if (total.sticky && total.value - n == .5f && n >= 0) ++n;
+    if (total.sticky && total.value - n == -.5f && n <= 0) --n;
+    return n;
+}
+
 int sp_residual_evaluate(int point_fraction, int output_fraction, int16_t point,
                          uint16_t residual, int16_t *out)
 {

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compile a float32 ONNX graph to an A733 network binary on stdout."""
+"""Compile a static ONNX graph to an A733 network binary on stdout."""
 import argparse
 import math
 import os
@@ -285,13 +285,37 @@ def softmax_width(shape, axis, version):
     return math.prod(shape[axis:])
 
 
+def quantized_add(graph, shapes):
+    from conv_onnx import scalar_affine
+
+    a, b, add, out = graph.node
+    params = {t.name: t for t in graph.initializer}
+    if (len(graph.input) != 2 or len(graph.output) != 1 or len(set(shapes)) != 1 or shapes[0][0] != 1
+            or any(n.attribute for n in graph.node)
+            or any(len(n.input) != 3 for n in (a, b, out))
+            or [a.input[0], b.input[0]] != [t.name for t in graph.input]
+            or set(add.input) != {a.output[0], b.output[0]}
+            or out.input[0] != add.output[0] or out.output[0] != graph.output[0].name
+            or {name for node in (a, b, out) for name in node.input[1:]} != params.keys()):
+        raise ValueError('expected two equal UINT8 images, private dequantizations, Add and quantization')
+    _, c, h, w = shapes[0]
+    args = ['compile', 'add-u8', str(w), str(h), str(c)]
+    for node in (a, b, out):
+        s, z = scalar_affine(*(params[name] for name in node.input[1:]))
+        args.extend((format(s, '.9g'), str(z)))
+    return args, b''
+
+
 def compile_args(model, formats, affine=None, calibration=None, weight_scales=None, *, positions=None):
     import onnx
 
     graph = checked_graph(model)
     ops = tuple(node.op_type for node in graph.node)
     chain = ops == ('Conv', 'Relu', 'Conv', 'Relu')
-    conv = chain or ops in (('Conv',), ('Conv', 'Conv'), ('Conv', 'Relu'),
+    qadd = ops == ('DequantizeLinear', 'DequantizeLinear', 'Add', 'QuantizeLinear')
+    qlinear = ops == ('QLinearConv',)
+    quantized = qlinear or qadd
+    conv = qlinear or chain or ops in (('Conv',), ('Conv', 'Conv'), ('Conv', 'Relu'),
                             ('Conv', 'MaxPool'), ('Conv', 'Relu', 'MaxPool'))
     classifier = isinstance(calibration, dict) and ops in (
         ('Flatten', 'Gemm'), ('Flatten', 'MatMul'), ('Flatten', 'MatMul', 'Add'))
@@ -303,7 +327,7 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
     pool = average or ops in (('MaxPool',), ('GlobalMaxPool',))
     image = ops in (('Pad',), ('Resize',))
     remap = image or ops in (('Gather',), RELATIVE)
-    if not (conv or dense or ops in FORMATS):
+    if not (qadd or conv or dense or ops in FORMATS):
         raise ValueError(f"unsupported ONNX graph: {' → '.join(ops)}")
     # Early Add, Mul, Sub and Gemm use explicit broadcasting attributes.
     # The Pad and Resize lowerings consume the later input-form parameters.
@@ -313,9 +337,12 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
     inputs = [v.name for v in graph.input]
     dtype = onnx.TensorProto.INT64 if ops == GLU else onnx.TensorProto.FLOAT
     if any(t.data_location or t.external_data or t.HasField('segment') or t.name in inputs
-           or (not remap and t.data_type != dtype) for t in graph.initializer):
+           or (not (remap or quantized) and t.data_type != dtype) for t in graph.initializer):
         raise ValueError('expected inline constants of the operator parameter type')
-    if conv:
+    if quantized:
+        if any(v is not None for v in (formats, affine, calibration, weight_scales)):
+            raise ValueError('UINT8 graph uses the quantization parameters in the model')
+    elif conv:
         if not affine and calibration is None:
             raise ValueError('Conv requires --affine or --calibrate FILE')
         if weight_scales is not None:
@@ -337,6 +364,9 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
                 or (ops != ('Mul',) and parts[:2] != ['f16', 'f16'])
                 or any(not q.startswith('q') or not -2**31 <= int(q[1:]) < 2**31 for q in fixed)):
             raise ValueError(f"{ops[0]} requires --formats {FORMATS[ops][0]}")
+    elif average and calibration is not None:
+        if formats is not None or affine is not None or weight_scales is not None:
+            raise ValueError('calibrated AveragePool takes only image samples')
     elif average:
         parts = (formats or '').split(',')
         if len(parts) != 2 or any(not q.startswith('q') or not -2**31 <= int(q[1:]) < 2**31 for q in parts):
@@ -368,7 +398,7 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
     elif graph.initializer and not remap and ops not in (GLU, ('LayerNormalization',)):
         raise ValueError('expected graph inputs without constants')
 
-    rank = 4 if conv or pool or image else 3 if ops == RELATIVE else 2
+    rank = 4 if qadd or conv or pool or image else 3 if ops == RELATIVE else 2
 
     if product:
         if len(inputs) != 2 or graph.initializer:
@@ -382,6 +412,8 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
         if not 1 <= rank <= 6:
             raise ValueError('expected a tensor with one to six NBG dimensions')
 
+    element = onnx.TensorProto.UINT8 if quantized else onnx.TensorProto.FLOAT
+
     def shape(value):
         tensor = value.type.tensor_type
         dims = tuple(d.dim_value for d in tensor.shape.dim)
@@ -390,12 +422,15 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
             valid_rank = len(dims) == 4
         if binary or ops == ('Gather',):
             valid_rank = 1 <= len(dims) <= 6
-        if tensor.elem_type != onnx.TensorProto.FLOAT or not valid_rank or min(dims) <= 0:
+        if tensor.elem_type != element or not valid_rank or min(dims) <= 0:
             expected = 'rank 2 to 6' if product else 'rank 1 to 6' if binary or ops == ('Gather',) else f'rank {rank}'
-            raise ValueError(f'expected a static {expected} float32 tensor for {value.name!r}')
+            kind = 'uint8' if quantized else 'float32'
+            raise ValueError(f'expected a static {expected} {kind} tensor for {value.name!r}')
         return dims
 
     shapes = [shape(v) for v in (*graph.input, *graph.output)]
+    if qadd:
+        return quantized_add(graph, shapes)
     if conv:
         from conv_onnx import convolution
         return convolution(graph, shapes, affine, shape, chain=chain, calibration=calibration)
@@ -436,6 +471,9 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
                 or attrs.get('dilations', [1, 1]) != [1, 1]
                 or output != (1, channels, 1 + (h - kh) // sh, 1 + (w - kw) // sw)):
             raise ValueError('expected valid NCHW pooling with equal spatial strides and floor output size')
+        if average and calibration is not None:
+            from conv_onnx import average_pool
+            return average_pool(first, shapes[0], kh, kw, sh, calibration)
         if not average and (kw != kh or kw not in (2, 3)):
             raise ValueError('MaxPool requires a 2x2 or 3x3 kernel')
         params = [kw, kh, sw, *(q[1:] for q in parts)] if average else [kw, sw]
@@ -522,8 +560,8 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('model', type=Path, nargs='?',
-                        help='static float32 ONNX graph in a supported default opset')
-    quant = parser.add_mutually_exclusive_group(required=True)
+                        help='static ONNX graph (UINT8 QLinearConv needs no quantization flags)')
+    quant = parser.add_mutually_exclusive_group()
     quant.add_argument('--formats', metavar='IN[,IN[,IN]],OUT',
                        help='Target formats in graph order. f16 is IEEE binary16. '
                             'qN represents signed int16 times 2^-N. '
@@ -535,16 +573,17 @@ def main():
                             'S is the scale and Z the zero point for input X, weights W and output Y.')
     quant.add_argument('--calibrate', type=Path, metavar='FILE',
                        help='Float32 .npy samples. Use rows [M,K] for MatMul-Add or Gemm, or images [N,C,H,W] '
-                            'for one UINT8 Conv with optional Relu and MaxPool, or two Conv-ReLU stages.')
+                            'for UINT8 AveragePool, GlobalAveragePool, one Conv with optional Relu and MaxPool, '
+                            'or two Conv-ReLU stages.')
     parser.add_argument('--weight-scales', type=Path, metavar='FILE',
                         help='Dense float32 scales [N] in a .npy file (default per-channel max/127).')
     parser.add_argument('--sequence', type=Path, metavar='DIR',
                         help='Emit a resident pack, queue edges and NPU declaration. List formats of '
                              'inputs followed by every node output after Identity and Constant removal, '
-                             'or use --calibrate with .npy samples or .npz arrays by input name. '
+                             'use --calibrate with .npy samples or .npz arrays by input name, or omit flags for a quantized model. '
                              'Quote f16>qN or qN>f16 in --formats to convert a value for all consumers.')
     parser.add_argument('--fuse', action='store_true',
-                        help='Fuse a calibrated image chain, keeping a final Softmax linked.')
+                        help='Fuse a calibrated or prequantized image chain, keeping the final Softmax linked.')
     parser.add_argument('--compiler', default=CACHE / 'build/npu-toolkit/npucc',
                         help='path to npucc (default %(default)s)')
     args = parser.parse_args()
@@ -553,8 +592,8 @@ def main():
         if not args.affine or len(args.affine) % 2 == 0:
             parser.error('expected an ONNX model')
         args.model = Path(args.affine.pop())
-    if args.fuse and (args.sequence is None or args.calibrate is None):
-        parser.error('--fuse requires --sequence and --calibrate')
+    if args.fuse and args.sequence is None:
+        parser.error('--fuse requires --sequence')
     if args.weight_scales and not args.calibrate:
         parser.error('--weight-scales requires --calibrate')
     try:

@@ -90,6 +90,54 @@ static int projection(const struct run *r)
            npu_transpose_run(nn + 48 * (loads + 1), output, r->output);
 }
 
+static int decode_bank(const void *context, unsigned i, struct npu_conv *c)
+{
+    const struct run *r = context;
+    struct nbg_span desc, coeff;
+    struct npu_conv_bank *bank = r->work->conv;
+    uint32_t d[48];
+    if (!nbg_model_section(&r->model, NBG_NN, &desc) || i >= desc.bytes / sizeof d ||
+        !nbg_model_table(&r->model, NBG_COEFF_TABLE, i, &coeff)) return 0;
+    memcpy(d, desc.data + i * sizeof d, sizeof d);
+    return npu_conv_max_pool(d) == (int)c->max_pool &&
+           npu_conv_unpack(d, coeff.data, coeff.bytes, c, bank->weights, sizeof bank->weights, bank->bias, NULL);
+}
+
+static struct npu_conv conv_shape(const struct nbg_tensor *x, const struct nbg_tensor *y, int flat)
+{
+    return (struct npu_conv){.width=flat ? 1 : x->sizes[0], .height=flat ? 1 : x->sizes[1],
+                             .inputs=flat ? x->logical_bytes : x->sizes[2],
+                             .outputs=flat ? y->sizes[0] : y->sizes[2],
+                             .input_zero=x->zero_point, .output_zero=y->zero_point};
+}
+
+static int banked(const struct run *r, struct nbg_span desc)
+{
+    const struct nbg_tensor *x = r->x, *y = r->y;
+    uint32_t d[48];
+    memcpy(d, desc.data, sizeof d);
+    int flat = y->dimensions == 2;
+    struct npu_conv c = conv_shape(x, y, flat);
+    c.input_scale = c.output_scale = 1;
+    c.max_pool = npu_conv_max_pool(d);
+    npu_conv_geometry(&c, d);
+    if (!matches(r, npu_conv_banks(r->canonical, &c, x->scale_bits, y->scale_bits,
+                                   flat ? x->sizes : NULL, decode_bank, r))) return 0;
+    unsigned plane = npu_conv_width(&c) * npu_conv_height(&c);
+    const uint32_t *nn = words(r, NBG_NN);
+    const uint32_t *patch = words(r, NBG_PATCH);
+    unsigned written = 0;
+    for (unsigned i = 0; i < desc.bytes / sizeof d; ++i) {
+        c.outputs = nn[48*i + 4] & 16383;
+        unsigned offset = patch[7*(3 + 4*i) + 4];
+        unsigned bytes = c.outputs * plane;
+        if (offset != written || bytes > y->logical_bytes - written ||
+            !decode_bank(r, i, &c) || !npu_conv_run(&c, r->input, r->output + offset)) return 0;
+        written += bytes;
+    }
+    return written == y->logical_bytes;
+}
+
 static int convolution(const struct run *r)
 {
     struct npu_decode_workspace *w = r->work;
@@ -98,6 +146,8 @@ static int convolution(const struct run *r)
     unsigned count = r->model.header.output_count;
     struct nbg_span desc;
     if (count != r->model.header.input_count || !nbg_model_section(&r->model, NBG_NN, &desc)) return 0;
+    if (count == 1 && desc.bytes >= 2 * sizeof d && r->model.header.layer_count == 1)
+        return banked(r, desc);
     /* With one external pair and two kernels, the intermediate stays in
      * SRAM. Each decoded multiplier already includes its scale. */
     int chain = count == 1 && desc.bytes == 2 * sizeof d;
@@ -119,13 +169,7 @@ static int convolution(const struct run *r)
         }
         struct nbg_span coeff;
         if (!nbg_model_table(&r->model, NBG_COEFF_TABLE, i, &coeff)) return 0;
-        c[i] = (struct npu_conv){.width=x->sizes[0],.height=x->sizes[1],.inputs=x->sizes[2],
-                                 .outputs=y->sizes[2],.input_zero=x->zero_point,.output_zero=y->zero_point};
-        if (flat) {
-            c->width = c->height = 1;
-            c->inputs = x->logical_bytes;
-            c->outputs = y->sizes[0];
-        }
+        c[i] = conv_shape(x, y, flat);
         xs[i] = x->scale_bits;
         ys[i] = y->scale_bits;
         memcpy(&c[i].input_scale, xs + i, 4);
@@ -136,8 +180,11 @@ static int convolution(const struct run *r)
             npu_conv_geometry(c + i, d);
         }
         struct npu_conv_bank *bank = w->conv + i;
-        if (!npu_conv_unpack(d, coeff.data, coeff.bytes, c + i, bank->weights, bank->bias,
-                             x->format == 3 ? bank->scales : NULL)) return 0;
+        int single = kernels == 1 && x->format == 2;
+        if (!npu_conv_unpack(d, coeff.data, coeff.bytes, c + i,
+                             single ? w->single.weights : bank->weights,
+                             single ? sizeof w->single.weights : sizeof bank->weights,
+                             single ? w->single.bias : bank->bias, x->format == 3 ? bank->scales : NULL)) return 0;
     }
     if (chain) {
         /* Reuse the canonical buffer for the SRAM tensor after verification.
@@ -248,12 +295,13 @@ static int normalize(const struct run *r)
         unsigned rows = x0->logical_bytes / stride;
         float scale = 0;
         if (x0->format == 2) memcpy(&scale, &x0->scale_bits, 4);
+        int u8 = r->y->format == 2;
         size_t bytes = npu_encode_softmax(r->canonical, x0->dimensions, x0->sizes,
-                                         scale, x0->zero_point, cols, row);
+                                         scale, x0->zero_point, cols, row, u8);
         if (!matches(r, bytes)) return 0;
         for (unsigned i = 0; i < rows; ++i)
             if (!softmax_evaluate(words(r, NBG_COEFF), cols, r->input + i * stride,
-                                  r->output + i * 2 * cols, scale, x0->zero_point)) return 0;
+                                  r->output + i * (u8 ? 1 : 2) * cols, scale, x0->zero_point, u8)) return 0;
         return 1;
     }
     if (!cols || cols > NPU_LN_MAX_AXIS) return 0;
@@ -478,6 +526,34 @@ static int feedforward(const struct run *r, int entry)
     return project_qkv(nn, &e.q, &e.v, &e.k, low, high, r->output + 2*N*C);
 }
 
+static int add_u8(const struct run *r)
+{
+    struct npu_affine q[3];
+    for (unsigned i = 0; i < 3; ++i) {
+        const struct nbg_tensor *t = i < 2 ? &r->x[i] : r->y;
+        memcpy(&q[i].scale, &t->scale_bits, 4);
+        q[i].zero = t->zero_point;
+    }
+    if (!matches(r, npu_encode_add(r->canonical, r->x[0].sizes, q))) return 0;
+    const uint32_t *d = words(r, NBG_NN);
+    unsigned offset = d[36] & 0xffff;
+    float correction = sp_half(offset << 1);
+    float high, low;
+    memcpy(&high, &d[29], 4);
+    memcpy(&low, &d[30], 4);
+    double left = q[0].scale / q[2].scale, right = q[1].scale / q[2].scale;
+    unsigned count = r->x[0].logical_bytes;
+    for (unsigned i = 0; i < count; ++i) {
+        double a = ((int)r->input[i] - (int)q[0].zero) * left;
+        if (a < low) a = low;
+        if (a > high) a = high;
+        double b = r->input[count+i] * right;
+        int value = npu_residual_code(a, b, correction) + (int)(d[22] >> 8 & 255);
+        r->output[i] = value < 0 ? 0 : value > 255 ? 255 : value;
+    }
+    return 1;
+}
+
 static int elementwise(const struct run *r, unsigned op)
 {
     const struct nbg_model *m = &r->model;
@@ -669,10 +745,12 @@ static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, 
     if (op.kind == 6 && h->input_count == 1 && h->layer_count == 1) {
         /* Softmax may need multiple blocks. LayerNorm also needs the
          * coefficient scratch that overlaps the larger standalone span. */
-        if (r.x[0].format != r.y[0].format || r.x[0].format == 1) r.canonical = standalone;
+        if (r.x[0].format != r.y[0].format || r.x[0].format == 1 || r.x[0].format == 2) r.canonical = standalone;
         if (r.x[0].format != r.y[0].format && r.x[0].format != 2) return convert(&r);
         return normalize(&r);
     }
+    if (r.x[0].format == 2 && h->input_count == 2 && h->output_count == 1 && h->layer_count == 1)
+        return add_u8(&r);
     if (r.x[0].format == 2 || r.x[0].format == 3) return convolution(&r);
     if (h->layer_count == 1 && (op.kind == 7 ||
         (h->input_count == 2 && (op.kind == 1 || op.kind == 2 || op.kind == 6)))) {

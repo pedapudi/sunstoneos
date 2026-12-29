@@ -6,6 +6,9 @@
 
 /* Only the host emulator can read the extended fixed format. */
 #ifdef NBG_MODEL_OFFLINE
+/* Host only, after nbg_assembly_layout and exact port length checks. */
+int npu_host_vision(struct npu_workspace *, const struct nbg_model *, const uint8_t *, uint8_t *,
+                    struct npu_buffer graph, int sdk);
 #define npu_emulator_open nbg_model_inspect
 #define npu_extended_model(m) ((m)->header.version == NBG_MODEL_EXTENDED_VERSION)
 #else

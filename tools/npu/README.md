@@ -57,7 +57,8 @@ python3 tools/npu/import_onnx.py classifier.onnx --sequence classifier --calibra
 
 Add `--fuse` for a linear chain of UINT8 convolutions ending in an image
 or classifier output. Each convolution can include a private ReLU and
-2×2 MaxPool. The compiler keeps quantization boundaries, reuses SRAM and
+2×2 MaxPool. AveragePool and GlobalAveragePool can also appear as
+individual UINT8 stages. The compiler keeps quantization boundaries, reuses SRAM and
 emits one image graph. An optional terminal Softmax uses a second graph
 linked to the exact logits buffer. A private Flatten or constant Reshape
 to one row can precede it. Use one input and one final result. Omit
@@ -230,7 +231,16 @@ floor output sizes. GlobalMaxPool and GlobalAveragePool use the full
 image as the window under the same limits. Request only the pooled
 values. MaxPool indices are unavailable.
 
-AveragePool rounds the reciprocal of the window area to a signed byte
+With `--calibrate images.npy`, AveragePool and GlobalAveragePool use
+affine UINT8 images. Each window axis can span 1 to 7 pixels. Stride,
+padding and dilation follow the rules above. A depthwise filter uses
+code 255 for every tap and zeros outside the window. The input image
+and compressed filters must fit the convolution cache. The compiler
+calibrates the actual means and quantizes each stage separately, even
+with `--fuse`. An SDK export that collapses consecutive averages into
+one reduction can skip intermediate rounding and saturation.
+
+With `--formats qI,qO`, AveragePool rounds the reciprocal of the window area to a signed byte
 with up to twelve fractional bits. Powers of two use a unit tap with
 an exact shift. The combined right shift I + tap position − O must
 be between 0 and 126. The device rounds the sum once to nearest even

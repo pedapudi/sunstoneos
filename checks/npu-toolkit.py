@@ -208,6 +208,31 @@ def reject_shifted_output(delta):
         run('inspect', graph, reject=bool(amount))
 
 
+# A UINT8 residual adds both centered products before rounding. A pair
+# of half-integers checks ties, and nonzero zeros exercise both offsets.
+a = np.array([7, 8, 10, 13, 255, 1], 'u1')
+b = np.array([5, 5, 5, 4, 255, 0], 'u1')
+nb = run('compile', 'add-u8', 3, 1, 2, .5, 7, 1.5, 5, 1, 73)
+graph.write_bytes(nb)
+expect = np.rint((a.astype(int) - 7) * .5 + (b.astype(int) - 5) * 1.5) + 73
+assert run('emulate', graph, data=a.tobytes() + b.tobytes()) == expect.clip(0, 255).astype('u1').tobytes()
+reject_shifted_output(1)
+# A correction of 16400 becomes 16384 in the immediate. Otherwise the
+# two zero points [0, 128] would produce code 16 instead of zero.
+run('compile', 'add-u8', 1, 1, 1, 1, 0, 128.125, 128, 1, 0, reject=True)
+# The upper half of word 36 extends the second input's plane pitch.
+graph.write_bytes(nbg_fixture.rewrite(nb, lambda s: struct.pack_into(
+    '<I', s[nbg_fixture.NN], 36 * 4, struct.unpack_from('<I', s[nbg_fixture.NN], 36 * 4)[0] | 1 << 16)))
+run('inspect', graph, reject=True)
+
+
+# The first pair cancels near -0.5. Truncating both products and
+# borrowing the second product's sticky bit puts it just above -0.5.
+# The second retains 4.5 plus a sticky bit, rounding to 5.
+graph.write_bytes(run('compile', 'add-u8', 4, 1, 1, 2 + 2**-15, 1, 1.5 + 2**-16, 0, 1, 10))
+assert run('emulate', graph, data=bytes([0, 1, 1, 2, 1, 3, 0, 1])) == bytes([10, 15, 10, 14])
+
+
 # Subtract a matrix from a row. The stream processor loads V11 once
 # and negates the matrix in the second pass, even with two lane groups.
 a = np.arange(24, dtype='<f2')
@@ -625,6 +650,7 @@ except ModuleNotFoundError:
     pass
 else:
     from tempfile import TemporaryDirectory
+    from import_onnx import compile_args
     from sequence import compile_sequence, emulate
 
     def network(node, x, u, y):
@@ -664,6 +690,35 @@ else:
         assert result['positive'] == (np.maximum(peak, 0) / 4096).astype('<f2').tobytes()
         assert result['mean'] == np.rint(peak.mean(axis=(1, 2))).astype('<i2').tobytes()
 
+        # The SDK's 2x2 mean uses a tap of 255 with step 1/1020.
+        # Binary32 scaling places nominal half steps just above the tie.
+        image = helper.make_tensor_value_info('x', 1, [1, 8, 7, 7])
+        mean = helper.make_tensor_value_info('y', 1, [1, 8, 3, 3])
+        pool = helper.make_node('AveragePool', ['x'], ['y'], kernel_shape=[2, 2], strides=[2, 2])
+        model = helper.make_model(helper.make_graph([pool], 'average', [image], [mean]))
+        values = np.zeros((1, 8, 7, 7), dtype='f')
+        values[0, 0], values[0, 1] = -31.5, 96
+        values[0, 2, 0, :2] = [-63, 192]  # Input step 1, output step 0.5, both zero points 63.
+        np.save(d / 'images.npy', values)
+        compile_sequence(model, None, work / 'npucc', d / 'avg', d / 'images.npy')
+        pixels = np.full(values.shape, 63, 'u1')
+        pixels[0, :, 0, 0] = np.arange(60, 68)
+        expected = np.full((8, 9), 63, 'u1')
+        expected[:, 0] = [61, 62, 62, 63, 64, 64, 65, 65]
+        assert emulate(d / 'avg', work / 'npucc', dict(x=pixels.tobytes()))['y'] == expected.tobytes()
+
+        # A projection followed by a 7x7 global mean. The pinned SDK
+        # changes the output zero point to 147 and saturates channel 4.
+        eye = np.eye(8, dtype='f')
+        mix = numpy_helper.from_array((eye - np.roll(eye, 1, axis=1))[:, :, None, None], 'mix')
+        nodes = [helper.make_node('Conv', ['x', 'mix'], ['a']),
+                 helper.make_node('GlobalAveragePool', ['a'], ['y'])]
+        mean = helper.make_tensor_value_info('y', 1, [1, 8, 1, 1])
+        model = helper.make_model(helper.make_graph(nodes, 'global', [image], [mean], [mix]))
+        compile_sequence(model, None, work / 'npucc', d / 'global', d / 'images.npy', fuse=True)
+        actual = emulate(d / 'global', work / 'npucc', dict(x=np.arange(392).astype('u1').tobytes()))
+        assert actual['y'] == bytes([91, 91, 91, 91, 255, 153, 91, 247])
+
         # Center taps select the lower-right pixel of each stride square for
         # SAME_UPPER on even axes and the upper-left for SAME_LOWER. The
         # explicit first halo leaves an odd column before 2x2 max pooling.
@@ -683,6 +738,84 @@ else:
         compile_sequence(model, None, work / 'npucc', d / 'pads', d / 'input.npy', fuse=True)
         peaks = values[:, :, 1:, :16].reshape(2, 6, 2, 8, 2).max(axis=(2, 4))
         assert emulate(d / 'pads', work / 'npucc', dict(x=values.tobytes()))['y'] == peaks[:, 1::4, 1::4].tobytes()
+
+        # QLinearConv already stores accumulator bias. The low bit in
+        # the first channel would be lost on a float32 round-trip.
+        image = helper.make_tensor_value_info('x', 2, [1, 2, 4, 6])
+        result = helper.make_tensor_value_info('y', 2, [1, 2, 2, 3])
+        for group in (1, 2):
+            w = np.arange(36 // group, dtype='u1').reshape(2, 2 // group, 3, 3)
+            b = np.array([-16777217, 37], '<i4') if group == 1 else np.zeros(2, '<i4')
+            params = dict(xs=np.float32(.5), xz=np.uint8(119), w=w, ws=np.float32(.125),
+                          wz=np.uint8(13), ys=np.float32(.25), yz=np.uint8(7))
+            if group == 1:
+                params['b'] = b
+            conv = helper.make_node('QLinearConv', ['x', *params], ['y'], group=group,
+                                    strides=[2, 2], auto_pad='SAME_UPPER')
+            tensors = [numpy_helper.from_array(np.asarray(v), k) for k, v in params.items()]
+            model = helper.make_model(helper.make_graph([conv], 'codes', [image], [result], tensors))
+            cmd, data = compile_args(model, None)
+            assert cmd == ('compile conv 6 4 2 2 0.5 119 0.125 13 0.25 7 3 0,0,1,1 2'.split()
+                           + (['2'] if group == 2 else []))
+            assert data == w.tobytes() + b.tobytes()
+        with np.testing.assert_raises(ValueError):
+            compile_args(model, None, calibration={})
+        model.graph.initializer[3].dims.append(1)
+        with np.testing.assert_raises(ValueError):
+            compile_args(model, None)
+
+        # Each projection doubles the signal, so the residual is 4x + 2x.
+        # The second projection also halves its code scale, leaving the skip unchanged.
+        image = helper.make_tensor_value_info('x', 2, [1, 4, 1, 1])
+        logits = helper.make_tensor_value_info('codes', 2, [1, 4, 1, 1])
+        prob = helper.make_tensor_value_info('prob', 2, [1, 4])
+        params = dict(w=8 * np.eye(4, dtype='u1')[:, :, None, None], ws=np.float32(.25), zero=np.uint8(0),
+                      s=np.float32(1/16), half=np.float32(1/32), z=np.uint8(128), p=np.float32(1/256))
+        tensors = [numpy_helper.from_array(np.asarray(v), k) for k, v in params.items()]
+        node = helper.make_node
+        nodes = [node('QLinearConv', ['x', 's', 'z', 'w', 'ws', 'zero', 's', 'z'], ['skip']),
+                 node('QLinearConv', ['skip', 's', 'z', 'w', 'ws', 'zero', 'half', 'z'], ['branch']),
+                 node('DequantizeLinear', ['branch', 'half', 'z'], ['a']),
+                 node('DequantizeLinear', ['skip', 's', 'z'], ['b']),
+                 node('Add', ['a', 'b'], ['sum']),
+                 node('QuantizeLinear', ['sum', 's', 'z'], ['codes']),
+                 node('Flatten', ['codes'], ['row']),
+                 node('DequantizeLinear', ['row', 's', 'z'], ['scores']),
+                 node('Softmax', ['scores'], ['mass']),
+                 node('QuantizeLinear', ['mass', 'p', 'zero'], ['prob'])]
+        model = helper.make_model(helper.make_graph(nodes, 'skip', [image], [logits, prob], tensors))
+        compile_sequence(model, None, work / 'npucc', d / 'skip', fuse=True)
+        for x in (np.zeros(4, int), np.array([-4, 0, 12, 4])):
+            actual = emulate(d / 'skip', work / 'npucc', dict(x=(128 + x).astype('u1').tobytes()))
+            assert actual['codes'] == (128 + 6 * x).astype('u1').tobytes()
+            mass = np.exp(6 * x / 16)
+            assert actual['prob'] == np.rint(256 * mass / mass.sum()).astype('u1').tobytes()
+        for index, field, value, error in [(-1, 2, 'z', 'probability codes'),
+                                            (-3, 1, 'half', 'incompatible device tensor')]:
+            bad = helper.make_model(model.graph)
+            bad.graph.node[index].input[field] = value
+            with np.testing.assert_raises_regex(ValueError, error):
+                compile_sequence(bad, None, work / 'npucc', d / 'bad', fuse=True)
+
+        # A complete OIHW bank is larger than the decoder's weight array.
+        # The final partial bank must retain its biases and NCHW offset.
+        rng = np.random.default_rng(12)
+        x = rng.integers(-3, 4, size=(256, 4, 5), dtype=np.int32)
+        weights = rng.integers(-2, 3, size=(259, 256, 3, 3), dtype=np.int32)
+        bias = np.arange(259, dtype=np.int32) - 129
+        image = helper.make_tensor_value_info('x', 1, [1, 256, 4, 5])
+        result = helper.make_tensor_value_info('y', 1, [1, 259, 2, 3])
+        conv = helper.make_node('Conv', ['x', 'w', 'b'], ['y'])
+        params = [numpy_helper.from_array(weights.astype('f'), 'w'), numpy_helper.from_array(bias.astype('f'), 'b')]
+        model = helper.make_model(helper.make_graph([conv], 'banks', [image], [result], params))
+        cmd, data = compile_args(model, None, [1, 119, 1, 123, 8, 111])
+        banked = d / 'banks.nb'
+        banked.write_bytes(run(*cmd, data=data))
+        raw = (x + 119).astype('u1').tobytes()
+        actual = run('emulate', banked, data=raw)
+        windows = np.lib.stride_tricks.sliding_window_view(x, (3, 3), axis=(1, 2))
+        sums = np.einsum('cyxij,ocij->oyx', windows, weights) + bias[:, None, None]
+        assert actual == (np.rint(sums / 8) + 111).clip(0, 255).astype('u1').tobytes()
 
         # A hidden 64x88x100 exceeds the entire image cache. The top
         # taps must see their actual preceding row at every strip seam.

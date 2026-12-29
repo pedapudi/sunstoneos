@@ -18,14 +18,23 @@ uint32_t softmax_blocks(uint32_t rows, uint32_t cols);
 
 /* Last-axis Softmax on UINT8 or finite binary16 (scale = 0) rows. Supply five 48-word descriptors
  * and 14 patches per block, one setup patch and both padded tables. */
-int softmax_lower(uint32_t rows, uint32_t cols, float scale, unsigned zero, uint32_t *descriptor,
+int softmax_lower(uint32_t rows, uint32_t cols, float scale, unsigned zero, int u8, uint32_t *descriptor,
                   uint32_t *patch, uint32_t *coeff, uint32_t *sram);
 
 /* Write one SP prefix before the execute packets. Return its byte count. */
 uint32_t softmax_program(uint32_t *state, uint32_t step);
 
+#ifdef NBG_MODEL_OFFLINE
+struct nbg_model;
+/* With output NULL, check the SDK program and prepare the two tables.
+ * With output supplied, evaluate the same graph using the prepared tables. */
+int softmax_sdk(const struct nbg_model *, uint32_t first, uint32_t src, uint32_t cols,
+                float scale, uint32_t zero, uint32_t tile, uint32_t *coeff,
+                const uint8_t *logits, uint8_t *output);
+#endif
+
 /* Either row may be unaligned. Input scale is positive for UINT8
- * logits and zero for binary16. The output is always binary16. */
+ * logits and zero for binary16. UINT8 output uses the 256/sum table. */
 int softmax_evaluate(const uint32_t *coeff, uint32_t cols, const void *input, void *output,
-                     float input_scale, int zero);
+                     float input_scale, int zero, int u8);
 #endif

@@ -42,6 +42,15 @@ uint32_t npu_conv_link(uint32_t descriptors[96], int high, uint32_t *sram)
     if (!input) {
         a[13] += ring;
         a[14] += ring;
+        /* For ordinary vision filters, reserve two input tiles during
+         * refill if the full external image would crowd out the ring.
+         * Keep depthwise and the ReLU subsampler on their full caches. */
+        if (a[14] + cache > 512 * 1024 && !(a[22] & (1u << 17)) && !(a[2] & (1u << 24))) {
+            uint32_t halo = ((a[0] >> 2) & 15) - 1;
+            uint32_t area = ((a[4] >> 18 & 127) + halo) * ((a[4] >> 25) + halo);
+            uint32_t bytes = 2 * ((area + 15) & ~15u) * (a[0] >> 6 & 16383);
+            a[14] = a[13] + ((bytes + 255) & ~255u);
+        }
         start = a[14];
     }
     a[11] = b[11] = start;

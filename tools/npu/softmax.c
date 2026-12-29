@@ -24,7 +24,7 @@ static float number(u32 word)
 /* The exponential grid uses a sign bit, four exponent bits and five
  * fraction bits. The reciprocal grid needs only positive arguments and
  * uses six exponent bits and four fraction bits. Both start at 2. */
-static void tables(u32 *coeff)
+static void tables(u32 *coeff, float gain)
 {
     u32 *inverse = coeff + TABLE_STRIDE;
     memset(coeff, 0, SOFTMAX_COEFF_BYTES);
@@ -37,7 +37,7 @@ static void tables(u32 *coeff)
     for (u32 i = 0; i < 1024; ++i) {
         float x = number(bits(0x1p-31f) + ((i ^ 512) << 19));
         /* Keep the binary32 exponent and round to 12 fraction bits. */
-        inverse[i] = (bits(1 / x) + 1024) >> 11;
+        inverse[i] = (bits(gain / x) + 1024) >> 11;
     }
     /* The top byte selects the grid. The other fields carry slopes
      * for extrapolation, each truncated to the high 24 bits of binary32. */
@@ -46,9 +46,9 @@ static void tables(u32 *coeff)
     /* The reciprocal grid spans 2^-31 through (31/16) * 2^32.
      * The magnitude of its endpoint derivative is 1 / x^2. */
     float xmax = 0x1.fp32f;
-    inverse[1024] = (6u << 24) | (bits(-1 / (xmax * xmax)) >> 8);
-    inverse[1025] = bits(0x1p62f) >> 8;
-    inverse[1026] = bits(-0.25f) >> 8;
+    inverse[1024] = (6u << 24) | (bits(-gain / (xmax * xmax)) >> 8);
+    inverse[1025] = bits(gain * 0x1p62f) >> 8;
+    inverse[1026] = bits(-0.25f * gain) >> 8;
 }
 
 /* One 64-bit instruction per cycle after three control pairs. The
@@ -63,10 +63,11 @@ static u32 slot(u32 step)
     return start & 255;
 }
 
+enum { IO, A, B, SCALE, C, D, E, F, G, H, J, V11, V12, PWL = 15 };
+enum { ADD = 1, SUB = 2, MUL = 1, MUL_CLAMP = 2, MOVE = 1, SETUP = 1u << 16 };
+
 u32 softmax_program(u32 *p, u32 step)
 {
-    enum { IO, A, B, SCALE, C, D, E, F, G, H, J, V11, V12, PWL = 15 };
-    enum { ADD = 1, SUB = 2, MUL = 1, MUL_CLAMP = 2, MOVE = 1, SETUP = 1u << 16 };
     if (!p) return 0;
     p[0] = 0x08010e5b;
     p[1] = slot(step);
@@ -125,12 +126,12 @@ u32 softmax_blocks(u32 rows, u32 cols)
     return (rows + 63) / 64;
 }
 
-int softmax_lower(u32 rows, u32 cols, float scale, unsigned zero, u32 *descriptor,
+int softmax_lower(u32 rows, u32 cols, float scale, unsigned zero, int u8, u32 *descriptor,
                   u32 *patch, u32 *coeff, u32 *sram)
 {
     const u32 blocks = softmax_blocks(rows, cols);
     if (!descriptor || !coeff || !sram || !patch || !blocks) return 0;
-    const u32 cell = scale ? 1 : 2;
+    const u32 cell = scale ? 1 : 2, out = u8 ? 1 : 2;
     const u32 ring = (rows * cols * 4 + 255) & ~255u;
     const u32 x = cols < TILE ? cols : TILE;
     const u32 max_height = (rows + blocks - 1) / blocks;
@@ -141,7 +142,9 @@ int softmax_lower(u32 rows, u32 cols, float scale, unsigned zero, u32 *descripto
     const u32 start = BASE + (blocks > 1 ? cache : 0), end = start + ring;
     if (end + cache > SRAM) return 0;
     *sram = end + cache;
-    tables(coeff);
+    /* Fold the probability code scale into the reciprocal grid. A power
+     * of two shifts only the exponent, including during interpolation. */
+    tables(coeff, u8 ? 256 : 1);
     const u32 last = UINT32_MAX, setup[7] = {1,20,8,last};
     memcpy(patch, setup, sizeof setup);
     memset(descriptor, 0, blocks * SOFTMAX_STEPS * 192);
@@ -154,7 +157,7 @@ int softmax_lower(u32 rows, u32 cols, float scale, unsigned zero, u32 *descripto
             {0,92,0,0,0,1},{1,24,1,0,offset},{0,92,0,0,0,1},
             {0,124,0,0,0,1},{1,24,1,0,offset},{1,28,8,last,addr},{1,76,8,last,end,1},
             {1,20,5,0,0,1},{0,108,0,0,0,1},{1,20,5,1,0,1},
-            {0,92,0,0,0,1},{1,24,8,last,addr},{1,84,8,last,end,1},{1,28,2,0,2 * row * cols}
+            {0,92,0,0,0,1},{1,24,8,last,addr},{1,84,8,last,end,1},{1,28,2,0,out * row * cols}
         };
         memcpy(patch + 7 * (1 + block * SOFTMAX_PATCHES), patches, sizeof patches);
         for (u32 i = 0; i < SOFTMAX_STEPS; ++i) {
@@ -166,11 +169,11 @@ int softmax_lower(u32 rows, u32 cols, float scale, unsigned zero, u32 *descripto
             u32 external = i == MAXIMUM || i == EXP_SUM;
             u32 width = scalar ? 1 : cols;
             u32 extent = height << 19 | width << 6;
-            u32 input = width * (external ? cell : 4), output = width * (i == NORMALIZE ? 2 : 4);
+            u32 input = width * (external ? cell : 4), output = width * (i == NORMALIZE ? out : 4);
             u32 src = input * (scalar ? 1 : rows);
             u32 dst = output * (scalar || i == MAXIMUM ? height : rows);
             d[0] = 0x80100046;
-            d[1] = extent | (external ? 5 : 3) | (i == NORMALIZE ? 16 : 0);
+            d[1] = extent | (external ? 5 : 3) | (i == NORMALIZE && !u8 ? 16 : 0);
             d[2] = 0xf8000000;
             d[3] = extent | 4;
             d[4] = y << 25 | x << 18 | 0x4001;
@@ -262,8 +265,8 @@ static float logit(const void *input, u32 i, float scale, int zero)
     return sp_half(read_half(input, i));
 }
 
-int softmax_evaluate(const u32 *coeff, u32 cols, const void *input, void *output,
-                     float input_scale, int zero)
+static int evaluate(const u32 *coeff, u32 cols, const void *input, void *output,
+                    float input_scale, int zero, int u8, u32 width)
 {
     if (!coeff || !input || !output || !cols || cols > MAX_COLS) return 0;
     float maximum = input_scale ? -255 * input_scale : -65504;
@@ -275,8 +278,8 @@ int softmax_evaluate(const u32 *coeff, u32 cols, const void *input, void *output
     /* Restart the reduction tree at tile boundaries. Recompute the
      * exponentials during normalization to keep scratch space constant. */
     float sum = 0;
-    for (u32 tile = 0; tile < cols; tile += TILE) {
-        u32 end = tile + TILE < cols ? tile + TILE : cols;
+    for (u32 tile = 0; tile < cols; tile += width) {
+        u32 end = tile + width < cols ? tile + width : cols;
         for (u32 start = tile; start < end; start += 16) {
             float lanes[16] = {0};
             for (u32 i = 0; i < 16 && start + i < end; ++i)
@@ -286,11 +289,104 @@ int softmax_evaluate(const u32 *coeff, u32 cols, const void *input, void *output
     }
     float scale = reciprocal(coeff + TABLE_STRIDE, sum);
     for (u32 i = 0; i < cols; ++i) {
+        float value = exponential(coeff, maximum - logit(input, i, input_scale, zero)) * scale;
+        if (u8) {
+            ((uint8_t *)output)[i] = value >= 255 ? 255 : npu_output_code(value);
+            continue;
+        }
         /* Round to nearest even, flushing binary16 subnormals. */
-        u32 word = bits(exponential(coeff, maximum - logit(input, i, input_scale, zero)) * scale);
+        u32 word = bits(value);
         u32 rounded = (word + 4095 + ((word >> 13) & 1)) >> 13;
         uint16_t h = rounded < (113u << 10) ? 0 : (uint16_t)(rounded - (112u << 10));
         memcpy((unsigned char *)output + 2 * i, &h, sizeof h);
     }
     return 1;
 }
+
+int softmax_evaluate(const u32 *coeff, u32 cols, const void *input, void *output,
+                     float input_scale, int zero, int u8)
+{
+    return evaluate(coeff, cols, input, output, input_scale, zero, u8, TILE);
+}
+
+#ifdef NBG_MODEL_OFFLINE
+#include "nbg_model.h"
+
+/* The SDK reads one row of logits from a circular SRAM buffer. Its
+ * reciprocal pass multiplies by 256 explicitly. Require that exact
+ * program, descriptor wiring and both tables before using the equivalent
+ * folded table of the native implementation. The CLI already validated
+ * command tails, relocation fields and device extents through assembly. */
+int softmax_sdk(const struct nbg_model *m, u32 first, u32 src, u32 cols, float scale,
+                u32 zero, u32 tile, u32 *coeff, const uint8_t *logits, uint8_t *output)
+{
+    if (!tile || tile > cols) return 0;
+    if (output) return evaluate(coeff, cols, logits, output, scale, zero, 1, tile);
+    u32 d[SOFTMAX_STEPS][48], p[1+SOFTMAX_PATCHES][7], sram;
+    if (!__builtin_isnormal(scale) || scale <= 0 || !__builtin_isfinite(scale * 255) ||
+        !softmax_lower(1, cols, scale, zero, 1, *d, *p, coeff, &sram)) return 0;
+    u32 ring = (cols + 255) & ~255u, end = src + ring;
+    if ((src & 255) || end > m->header.vip_sram_bytes || src < d[EXP_SUM][13]) return 0;
+    tables(coeff, 1);
+    u32 banks = m->sections[NBG_COEFF_TABLE].bytes / 8;
+    if (banks < 3) return 0;
+    for (unsigned i = 0; i < 2; ++i) {
+        struct nbg_span table;
+        if (!nbg_model_table(m, NBG_COEFF_TABLE, banks - 2 + i, &table) ||
+            table.bytes != SOFTMAX_TABLE_WORDS * 4 ||
+            memcmp(table.data, coeff + i * TABLE_STRIDE, table.bytes)) return 0;
+    }
+    /* Start the vector pipeline on the first operation of the tail. */
+    d[MAXIMUM][27] |= 1;
+    d[MAXIMUM][31] = 0xf800;
+    d[BROADCAST][31] = 0xe000;
+    d[RECIPROCAL][2] = 7u << 27;
+    d[RECIPROCAL][15] = 1u << 19;
+    d[RECIPROCAL][27] |= 1u << 30;
+    d[NORMALIZE][27] += 1u << 4;
+    /* The extra cycle shifts the reciprocal command pointer and
+     * the next program slot. Table patches index the last two banks. */
+    p[9][1] += 16;
+    p[8][3] = banks - 2;
+    p[10][3] = banks - 1;
+    const u32 counts[] = {2,1,5,2,4};
+    for (unsigned i = 0, j = 1; i < SOFTMAX_STEPS; ++i) {
+        struct nbg_operation op;
+        struct nbg_span state;
+        u32 program[26], bytes = softmax_program(program, i);
+        int logits = i == MAXIMUM || i == EXP_SUM;
+        if (logits) {
+            d[i][8] &= ~1u;
+            d[i][13] = d[i][14] = d[i][21] = 0;
+            d[i][20] |= ring / 64;
+            p[j+1][2] = 8;
+            p[j+1][3] = UINT32_MAX;
+            p[j+1][4] = src;
+        }
+        if (i == RECIPROCAL) {
+            sp_pair(program+2, 3u << 16, 2u << 17);
+            sp_pair(program+6, 14u << 8 | 4u << 16, 0);
+            sp_pair(program+14, sp_unit(MUL, D, PWL, PWL) << 16 | sp_unit(SUB, B, PWL, PWL),
+                    SETUP | sp_unit(MOVE, G, A, V11));
+            sp_pair(program+18, sp_unit(MUL, E, B, D) << 16 | sp_unit(ADD, F, E, C),
+                    sp_unit(MOVE, C, G, IO));
+            sp_pair(program+22, sp_unit(MUL, V11, SCALE, F) << 16, 0);
+            bytes += 16;
+        }
+        if (i == NORMALIZE) program[1]++;
+        d[i][4] = (1u << 25) | (tile << 18) | 0x4001;
+        if (!nbg_model_operation(m, first+i, &op) || op.kind != 6 || op.index != first+i-1 ||
+            op.patch_count != counts[i] + logits ||
+            !nbg_model_table(m, NBG_LOAD_STATES_TABLE, op.state, &state) ||
+            state.bytes != bytes + 32 || memcmp(state.data, program, bytes) ||
+            memcmp(m->data + m->sections[NBG_NN].offset + op.index*192, d[i], 192)) return 0;
+        const uint8_t *patch = m->data + m->sections[NBG_PATCH].offset + op.first_patch*28;
+        for (unsigned k = 0; k < op.patch_count; ++k, patch += 28) {
+            const u32 limit[7] = {1,84,8,UINT32_MAX,end,1};
+            if (memcmp(patch, logits && k == 2 ? limit : p[j++], 28)) return 0;
+        }
+    }
+    tables(coeff, 256);
+    return 1;
+}
+#endif

@@ -78,7 +78,7 @@ def lower(compiler, folder, params, layout, x):
     # Keep all depthwise filters together for spatial strips. A single
     # kernel window suffices to encode the coefficients for that layout.
     if block < outputs and (k, pad, step) == (3, 1, 2):
-        parts.append((0, outputs, k, 'rows'))
+        parts.append((0, outputs, k + (height % 2 == 0), 'rows'))
     for start, stop, rows, name in parts:
         weights = w[start:stop]
         n = len(weights)

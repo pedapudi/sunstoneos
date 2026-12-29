@@ -44,6 +44,8 @@ size_t npu_convert(struct npu_buffer, unsigned rank, const uint32_t *sizes, int 
  * the two input positions. Supply each operand once in its original shape. */
 size_t npu_binary(struct npu_buffer, enum npu_op, unsigned na, const uint32_t *a,
                   unsigned nb, const uint32_t *b, int left, int right, int output);
+/* Ordinary UINT8 convolution may use several launches. Supply all
+ * OIHW weights and biases, including when they exceed one decode bank. */
 size_t npu_convolution(struct npu_buffer out, const struct npu_conv *conv);
 
 /* Two padded 3x3 stride-two ReLU stages, UINT8 NCHW.
@@ -64,6 +66,9 @@ size_t npu_softmax(struct npu_buffer, unsigned rank, const uint32_t *sizes);
 /* Affine UINT8 input, binary16 probabilities, same last-axis reduction. */
 size_t npu_softmax_u8(struct npu_buffer, unsigned rank, const uint32_t *sizes,
                       float scale, unsigned zero);
+/* Same affine input, UINT8 probabilities with scale 1/256 and zero point 0. */
+size_t npu_softmax_u8_codes(struct npu_buffer, unsigned rank, const uint32_t *sizes,
+                            float scale, unsigned zero);
 size_t npu_layernorm(struct npu_buffer, unsigned rank, const uint32_t *sizes, const float *beta, const float *gamma,
                      unsigned input_fl, unsigned output_fl);
 /* Fraction -1 selects binary16 input and output. Otherwise Q0..Q15 to Q15. */
@@ -177,6 +182,10 @@ struct npu_decode_workspace {
             int32_t bias[NPU_CONV_OUTPUTS];
             float scales[NPU_CONV_OUTPUTS];
         } conv[2];
+        struct {
+            uint8_t weights[NPU_CONV_SINGLE];
+            int32_t bias[NPU_CONV_OUTPUTS];
+        } single;
         float layernorm[2 * NPU_LN_MAX_AXIS];
         struct {
             int8_t weights[NPU_LINEAR_WEIGHTS];

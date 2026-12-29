@@ -79,26 +79,34 @@ static size_t convolution(char **a, int branches, int i8)
             inputs *= shape[0] * shape[1];
         }
         unsigned x = zero_point(a[6], i8), w = i8 ? 0 : number(a[8]), y = zero_point(a[stride], i8);
-        if (!inputs || !outputs || outputs > NPU_CONV_OUTPUTS || (x | w | y) > 255 ||
-            (groups > 1 && (inputs != groups || outputs != groups)) ||
-            inputs/groups > NPU_CONV_WEIGHTS / outputs / (k*k) ||
-            fread(bank->weights, k*k, inputs/groups * outputs, stdin) != inputs/groups * outputs ||
-            fread(bank->bias, sizeof *bank->bias, outputs, stdin) != outputs ||
-            (i8 && fread(bank->scales, sizeof *bank->scales, outputs, stdin) != outputs)) return 0;
+        if (!inputs || inputs >= 16384 || !outputs || (x | w | y) > 255 ||
+            (groups > 1 && (inputs != groups || outputs != groups))) return 0;
         c[i] = (struct npu_conv){number(a[1]), number(a[2]), inputs, outputs,
                                  scale(a[5]), i8 ? 0 : scale(a[7]), scale(a[stride - 1]),
                                  x, w, y, bank->weights, bank->bias, i8 ? bank->scales : NULL, k, pads, step, groups, pool};
+        if (flat) c->width = c->height = 1;
+        uint64_t count = (uint64_t)(inputs/groups) * outputs * k * k;
+        if (count > NPU_CONV_WEIGHTS || outputs > NPU_CONV_OUTPUTS) {
+            /* Every tap needs at least a three-bit prefix, every bias a
+             * word. Only the host importer needs the complete raw bank. */
+            if (branches != 1 || i8 || 3*count + 32ull*outputs > 8*b.bytes) return 0;
+            int32_t *bias = malloc(count + outputs * sizeof *bias);
+            if (!bias) return 0;
+            uint8_t *weights = (uint8_t *)(bias + outputs);
+            c->weights = weights;
+            c->bias = bias;
+            size_t size = fread(weights, 1, count, stdin) == count &&
+                exact(stdin, bias, outputs * sizeof *bias) ? npu_encode_conv(b, c, flat ? shape : NULL) : 0;
+            free(bias);
+            return size;
+        }
+        if (fread(bank->weights, 1, count, stdin) != count ||
+            fread(bank->bias, sizeof *bank->bias, outputs, stdin) != outputs ||
+            (i8 && fread(bank->scales, sizeof *bank->scales, outputs, stdin) != outputs)) return 0;
     }
     if (fgetc(stdin) != EOF || ferror(stdin)) return 0;
-    if (flat) {
-        c->width = c->height = 1;
-        uint32_t xs, ys;
-        memcpy(&xs, &c->input_scale, 4);
-        memcpy(&ys, &c->output_scale, 4);
-        return npu_reencode_conv(b, c, xs, ys, shape);
-    }
     if (chain) return npu_subsample2(b, c);
-    return branches == 1 ? npu_convolution(b, c) : npu_dual(b, c);
+    return branches == 1 ? npu_encode_conv(b, c, flat ? shape : NULL) : npu_dual(b, c);
 }
 
 /* A signed fixed-point position is metadata, independent of tensor dimensions. */
@@ -119,13 +127,16 @@ static int fraction(const char *s)
     return negative ? -(int)v : (int)v;
 }
 
-/* Read one lowered convolution or a strided plane copy at a time. The
- * second decode bank holds the compressed input until re-encoding. */
+struct plan { const uint8_t *data; size_t bytes; };
+
 static int read_vision(void *context, struct npu_vision_step *s)
 {
-    FILE *f = context;
+    struct plan *p = context;
     uint32_t h[7];
-    if (fread(h, sizeof h, 1, f) != 1) return 0;
+    if (p->bytes < sizeof h) return 0;
+    memcpy(h, p->data, sizeof h);
+    p->data += sizeof h;
+    p->bytes -= sizeof h;
     s->src = h[0];
     s->dst = h[1];
     s->bytes = h[2];
@@ -136,21 +147,49 @@ static int read_vision(void *context, struct npu_vision_step *s)
     s->src_pitch = h[3];
     s->dst_pitch = h[4];
     s->height = h[5];
-    s->skip_top = h[6];
-    struct npu_conv_bank *b = scratch.decoded.conv + 1;
-    s->coeff = (const uint8_t *)b;
-    return s->bytes <= sizeof *b && fread(s->words, sizeof s->words, 1, f) == 1 &&
-           fread(b, s->bytes, 1, f) == 1;
+    s->halo = h[6];
+    if (p->bytes < sizeof s->words || s->bytes > p->bytes - sizeof s->words) return 0;
+    memcpy(s->words, p->data, sizeof s->words);
+    s->coeff = p->data + sizeof s->words;
+    p->data = s->coeff + s->bytes;
+    p->bytes -= sizeof s->words + s->bytes;
+    return 1;
+}
+
+static size_t compile_vision(struct npu_buffer *out)
+{
+    struct npu_vision_layout layout;
+    if (fread(&layout, sizeof layout, 1, stdin) != 1) return 0;
+    /* Size allocations from received bytes, never a claimed bank size. */
+    uint8_t *data = NULL;
+    size_t used = 0, size = 0;
+    while (!feof(stdin)) {
+        if (used == UINT32_MAX) goto done;
+        size_t cap = !used ? 65536 : used <= UINT32_MAX/2 ? 2*used : UINT32_MAX;
+        void *next = realloc(data, cap);
+        if (!next) goto done;
+        data = next;
+        used += fread(data + used, 1, cap - used, stdin);
+        if (ferror(stdin)) goto done;
+    }
+    /* The directory and fixed records fit in 2 KiB. Each 28-byte
+     * step adds at most 516 bytes of records including six patches.
+     * Compressed payloads pass through at their original length. */
+    if (layout.kernels < 2 || layout.kernels > layout.steps || layout.links >= layout.kernels ||
+        28ull * layout.steps + 192ull * layout.kernels > used) goto done;
+    uint64_t bound = 2048 + (uint64_t)used + 512ull * layout.steps;
+    out->bytes = bound < UINT32_MAX ? bound : UINT32_MAX;
+    out->words = malloc(out->bytes);
+    struct plan plan = {data, used};
+    if (out->words) size = npu_vision(*out, &scratch.decoded, layout, read_vision, &plan);
+    if (plan.bytes) size = 0;
+done:
+    free(data);
+    return size;
 }
 
 static size_t compile(struct npu_buffer b, int n, char **a)
 {
-    if (n == 1 && !strcmp(a[0], "vision")) {
-        struct npu_vision_layout layout;
-        if (fread(&layout, sizeof layout, 1, stdin) != 1) return 0;
-        size_t size = npu_vision(&scratch.decoded, layout, read_vision, stdin);
-        return fgetc(stdin) == EOF && !ferror(stdin) ? size : 0;
-    }
     int attention = !strcmp(a[0], "attention") || !strcmp(a[0], "attention-rounded");
     if (attention || !strcmp(a[0], "subsample") || !strcmp(a[0], "temporal") || !strcmp(a[0], "context") ||
         !strcmp(a[0], "entry") || !strcmp(a[0], "feedforward")) {
@@ -259,6 +298,13 @@ static size_t compile(struct npu_buffer b, int n, char **a)
         if (strcmp(a[n-1], "f16") && (!position(a[n-1], &f) || f < 0)) return 0;
         return npu_reciprocal(b, n - 2, sizes, f);
     }
+    if (n == 10 && !strcmp(a[0], "add-u8")) {
+        uint32_t size[] = {number(a[1]), number(a[2]), number(a[3])};
+        struct npu_affine q[3];
+        for (unsigned i = 0; i < 3; ++i)
+            q[i] = (struct npu_affine){scale(a[4+2*i]), number(a[5+2*i])};
+        return npu_encode_add(b, size, q);
+    }
     enum npu_op binary = !strcmp(a[0], "add") ? NPU_ADD : !strcmp(a[0], "sub") ? NPU_SUB :
                          !strcmp(a[0], "mul") ? NPU_MUL : 0;
     if (binary) {
@@ -278,7 +324,10 @@ static size_t compile(struct npu_buffer b, int n, char **a)
         return npu_binary(b, binary, na, x, nb, z, q[0], q[1], q[2]);
     }
     if (!strcmp(a[0], "softmax-u8") || !strcmp(a[0], "softmax")) {
-        int affine = !strcmp(a[0], "softmax-u8"), row = !strcmp(a[n-1], "row");
+        int affine = !strcmp(a[0], "softmax-u8");
+        int u8 = affine && !strcmp(a[n-1], "u8");
+        if (u8) --n;
+        int row = !strcmp(a[n-1], "row");
         uint32_t cols = 0;
         if (row) --n;
         else if (!strncmp(a[n-1], "cols=", 5)) {
@@ -291,7 +340,7 @@ static size_t compile(struct npu_buffer b, int n, char **a)
         for (int i = 0; i < rank; ++i) sizes[i] = number(a[rank-i]);
         float step = affine ? scale(a[n-2]) : 0;
         if (affine && !step) return 0;
-        return npu_encode_softmax(b, rank, sizes, step, affine ? number(a[n-1]) : 0, cols, row);
+        return npu_encode_softmax(b, rank, sizes, step, affine ? number(a[n-1]) : 0, cols, row, u8);
     }
     int relu = !strcmp(a[0], "relu");
     int formats = n >= 4 && (*a[n-1] == 'q' || !strcmp(a[n-1], "f16"));
@@ -471,15 +520,27 @@ static size_t tensor_bytes(const struct nbg_model *m, enum nbg_section_id sectio
 
 static int evaluate(const struct nbg_model *m, enum npu_sin_mode mode)
 {
-    if (m->bytes > sizeof scratch.standalone || m->header.input_count > 8 || m->header.output_count > 4) return 0;
+    if (m->header.input_count > 8 || m->header.output_count > 4) return 0;
     size_t in_bytes = tensor_bytes(m, NBG_INPUT, m->header.input_count);
     size_t out_bytes = tensor_bytes(m, NBG_OUTPUT, m->header.output_count);
     if (!in_bytes || !out_bytes) return 0;
     void *input = malloc(in_bytes);
     void *output = input && exact(stdin, input, in_bytes) ? malloc(out_bytes) : NULL;
-    int ok = output && npu_emulate_with_sin(&scratch, m->data, m->bytes, input, in_bytes,
-                                            output, out_bytes, NULL, mode) &&
-             write_all(output, out_bytes);
+    struct nbg_tensor x;
+    int ok = 0;
+    struct nbg_operation first, last;
+    int image = m->header.version == NBG_MODEL_DIRECTORY_VERSION &&
+                nbg_model_tensor(m, NBG_INPUT, 0, &x) && x.format == 2;
+    int sdk = image && nbg_model_operation(m, 1, &first) && first.kind == 2 &&
+              nbg_model_operation(m, m->header.operation_count-1, &last) && last.kind == 6;
+    if (output && (sdk || (image && m->sections[NBG_MEMORY_POOL].bytes))) {
+        struct npu_buffer graph = {scratch.decoded.canonical, sizeof scratch.decoded.canonical};
+        if (!sdk && m->bytes > graph.bytes) graph = (struct npu_buffer){malloc(m->bytes), m->bytes};
+        ok = graph.words && npu_host_vision(&scratch, m, input, output, graph, sdk);
+        if (graph.words != scratch.decoded.canonical) free(graph.words);
+    } else if (output)
+        ok = npu_emulate_with_sin(&scratch, m->data, m->bytes, input, in_bytes, output, out_bytes, NULL, mode);
+    if (ok) ok = write_all(output, out_bytes);
     free(input);
     free(output);
     return ok;
@@ -492,16 +553,14 @@ int main(int argc, char **argv)
     int device_sin = argc == 4 && !strcmp(argv[1], "emulate") && !strcmp(argv[2], "--device-sin");
     int ok = 0;
     if (argc > 2 && !strcmp(argv[1], "compile")) {
-        uint32_t *b = scratch.standalone;
-        size_t bytes = compile((struct npu_buffer){b, sizeof scratch.standalone}, argc - 2, argv + 2);
-        ok = bytes && standalone(b, bytes, &model, 0);
-        if (ok && !strcmp(argv[2], "vision")) {
-            /* Check that every read has a producer before publishing the graph. */
-            void *memory = malloc(NPU_GRAPH_BYTES);
-            ok = memory && npu_vision_ready(&model, memory);
-            free(memory);
-        }
-        if (ok) ok = write_all(b, bytes);
+        int vision = argc == 3 && !strcmp(argv[2], "vision");
+        struct npu_buffer b = {vision ? NULL : scratch.standalone, sizeof scratch.standalone};
+        size_t bytes = vision ? compile_vision(&b) : compile(b, argc - 2, argv + 2);
+        ok = bytes && standalone(b.words, bytes, &model, 0);
+        if (ok && vision)
+            ok = npu_vision_ready(&model, (uint8_t *)scratch.decoded.canonical);
+        if (ok) ok = write_all(b.words, bytes);
+        if (vision) free(b.words);
     } else if (extract || device_sin || (argc == 3 && (!strcmp(argv[1], "emulate") || !strcmp(argv[1], "inspect")))) {
         const char *path = argv[argc - 1];
         FILE *f = fopen(path, "rb");
@@ -529,7 +588,7 @@ int main(int argc, char **argv)
               "npucc compile glu ROWS COLS [INPUT_F] OUTPUT_F\n"
               "npucc compile reciprocal DIMS... f16|F\n"
               "npucc compile softmax DIMS... [cols=N|row]\n"
-              "npucc compile softmax-u8 DIMS... XS XZ [cols=N|row]\n"
+              "npucc compile softmax-u8 DIMS... XS XZ [cols=N|row] [u8]\n"
               "npucc compile deep ROWS COLS\n"
               "npucc compile floor|exp|sin|exp-reference|sin-reference DIMS...\n"
               "npucc compile gather ROWS COLS COUNT < int32-indices\n"
@@ -553,6 +612,7 @@ int main(int argc, char **argv)
               "npucc compile linear|linear-q ROWS K N XS YS < weights-bias-scales\n"
               "npucc compile convert DIMS... IN_FORMAT OUT_FORMAT\n"
               "npucc compile sigmoid|tanh|swish DIMS... [IN_FORMAT OUT_FORMAT]\n"
+              "npucc compile add-u8 W H C AS AZ BS BZ YS YZ\n"
               "npucc compile add|sub DIMS... [x DIMS...] [qY]\n"
               "npucc compile mul DIMS... [x DIMS...] [qA qB qY]\n"
               "npucc compile mul-add|mul-add-rhs|add-mul-rhs ROWS COLS\n"

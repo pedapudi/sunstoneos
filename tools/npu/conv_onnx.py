@@ -1,7 +1,7 @@
 """Quantize checked ONNX convolutions, including private ReLU and MaxPool stages."""
 
 import numpy as np
-from onnx import helper, numpy_helper
+from onnx import TensorProto, helper, numpy_helper
 
 from quantize import _array
 
@@ -48,13 +48,44 @@ def _forward(images, weights, bias, relu, stride, pads):
     return np.maximum(result, 0) if relu else result
 
 
-def _parameters(weights, bias, affine, signed):
+def scalar_affine(scale, zero):
+    if (scale.dims or zero.dims or scale.data_type != TensorProto.FLOAT
+            or zero.data_type != TensorProto.UINT8
+            or any(t.data_location or t.external_data or t.HasField('segment') for t in (scale, zero))
+            or any(not 0 <= v <= 255 for v in zero.int32_data)):
+        raise ValueError('expected scalar float32 scale and uint8 zero point')
+    step = numpy_helper.to_array(scale).item()
+    if not np.isfinite(step) or step <= 0:
+        raise ValueError('expected a positive finite scale')
+    return step, numpy_helper.to_array(zero).item()
+
+
+def _qlinear(node, params):
+    if params[node.input[3]].data_type != TensorProto.UINT8 or (
+            len(node.input) == 9 and node.input[8] and params[node.input[8]].data_type != TensorProto.INT32):
+        raise ValueError('QLinearConv requires uint8 weights and int32 bias')
+    # In typed (non-raw) protobuf data, ONNX narrows int32 to uint8 modulo 256.
+    if any(not 0 <= v <= 255 for v in params[node.input[3]].int32_data):
+        raise ValueError('QLinearConv codes must fit uint8')
+    affine = []
+    for i in (1, 4, 6):  # input, kernel and output scale/zero pairs
+        affine.extend(scalar_affine(*(params[name] for name in node.input[i:i+2])))
+    return affine
+
+
+def _parameters(weights, bias, affine, signed, encoded=False):
     scales = list(map(np.float32, affine[::2]))
     zeros = list(map(int, affine[1::2]))
     low, high = (-128, 127) if signed else (0, 255)
     if (not all(np.isfinite(s) and s > 0 for s in scales)
             or not all(low <= z <= high for z in zeros)):
         raise ValueError('expected positive finite scales and zero points in the tensor range')
+    args = []
+    for scale, zero in zip(scales, zeros):
+        args.extend((format(scale, '.9g'), str(zero)))
+    if encoded:
+        # Bias is already in accumulator units. A float32 round-trip can lose low bits.
+        return args, weights.tobytes() + bias.astype('<i4', copy=False).tobytes()
     xs = scales[0]
     if signed:
         ws = np.abs(weights).max(axis=(1, 2, 3)) / np.float32(127)
@@ -77,10 +108,37 @@ def _parameters(weights, bias, affine, signed):
     data = codes.astype('i1' if signed else 'u1').tobytes() + bias.astype('<i4').tobytes()
     if signed:
         data += ws.astype('<f4').tobytes()
-    args = []
-    for scale, zero in zip(scales, zeros):
-        args.extend((format(scale, '.9g'), str(zero)))
     return args, data
+
+
+def average_pool(node, shape, kh, kw, stride, calibration):
+    """Embed a valid mean window in the smallest supported depthwise kernel."""
+    _, channels, h, w = shape
+    k = max(kh, kw) | 1
+    # Screen impossible images before reducing the calibration set. The
+    # encoder checks the actual compressed bank against remaining SRAM.
+    if (k > 7 or max(h, w) >= 8192 or channels >= 16384
+            or h*w*channels > 416*1024 - 2560):
+        raise ValueError('AveragePool exceeds the UINT8 convolution geometry or image cache')
+    x = calibration[node.input[0]] if isinstance(calibration, dict) else _array(calibration)
+    if x.dtype != np.float32 or not x.size or x.shape[1:] != shape[1:] or not np.isfinite(x).all():
+        raise ValueError('expected finite float32 calibration images [N,C,H,W] matching AveragePool')
+    windows = np.lib.stride_tricks.sliding_window_view(x, (kh, kw), axis=(2, 3))
+    y = windows[:, :, ::stride, ::stride].mean(axis=(-2, -1), dtype=np.float64).astype(np.float32)
+    if isinstance(calibration, dict):
+        calibration[node.output[0]] = y
+
+    # Zero taps cancel the extra halo, so the denominator stays kh*kw.
+    # The SDK uses code 255 for each tap. The binary32 multiplier then
+    # controls rounding, including values very close to half a code.
+    top, left = (k - kh)//2, (k - kw)//2
+    pads = (top, left, k - kh - top, k - kw - left)
+    weights = np.zeros((channels, 1, k, k), dtype=np.float32)
+    weights[:, :, top:top+kh, left:left+kw] = 1 / (kh*kw)
+    args, payload = _parameters(weights, np.zeros(channels, dtype=np.float32),
+                                _affine(x) + _affine(weights) + _affine(y), False)
+    return ['compile', 'conv', str(w), str(h), str(channels), str(channels), *args,
+            str(k), ','.join(map(str, pads)), str(stride), str(channels)], payload
 
 
 def convolution(graph, shapes, affine, shape, chain=False, calibration=None):
@@ -89,7 +147,9 @@ def convolution(graph, shapes, affine, shape, chain=False, calibration=None):
     INT8 branches need input and output affines. Derive one symmetric
     weight scale from the peak magnitude of each output kernel.
     """
-    nodes = [node for node in graph.node if node.op_type == 'Conv']
+    encoded = graph.node[0].op_type == 'QLinearConv'
+    weight_index, bias_index = (3, 8) if encoded else (1, 2)
+    nodes = [node for node in graph.node if node.op_type in ('Conv', 'QLinearConv')]
     count = len(nodes)
     tail = graph.node[1:] if count == 1 else []
     relu = any(node.op_type == 'Relu' for node in tail)
@@ -100,9 +160,12 @@ def convolution(graph, shapes, affine, shape, chain=False, calibration=None):
         raise ValueError('expected one set of affine parameters per Conv')
     params = {t.name: t for t in graph.initializer}
     pairs = 1 if chain else count
-    if (len(graph.input) != pairs or len(graph.output) != pairs or any(len(n.input) not in (2, 3) for n in nodes)
+    if (len(graph.input) != pairs or len(graph.output) != pairs
+            or any(len(n.input) not in (bias_index, bias_index + 1) for n in nodes)
             or {name for node in nodes for name in node.input[1:] if name} != params.keys()):
         raise ValueError('each Conv requires one image, constant weights, optional bias and one output')
+    if encoded:
+        affine = _qlinear(nodes[0], params)
     defaults = dict(strides=[1, 1], dilations=[1, 1], group=1)
     names = ('conv-i8', 'dual-i8') if signed else ('conv', 'dual-u8')
     command = ['compile', 'subsample2' if chain else names[count - 1]]
@@ -149,8 +212,8 @@ def convolution(graph, shapes, affine, shape, chain=False, calibration=None):
         batch, channels, height, width = shapes[i]
         output = shapes[count + i]
         outputs = output[1]
-        kernel = params[node.input[1]]
-        offset = params[node.input[2]] if len(node.input) == 3 and node.input[2] else None
+        kernel = params[node.input[weight_index]]
+        offset = params.get(node.input[bias_index]) if len(node.input) > bias_index else None
         if len(kernel.dims) != 4:
             raise ValueError('expected OIHW Conv weights')
         k = kernel.dims[2]
@@ -180,8 +243,9 @@ def convolution(graph, shapes, affine, shape, chain=False, calibration=None):
                 (offset is not None and tuple(offset.dims) != (outputs,))):
             raise ValueError('expected one NCHW image, square OIHW weights and one bias per output channel')
         weights = numpy_helper.to_array(kernel)
-        bias = numpy_helper.to_array(offset) if offset is not None else np.zeros(outputs, dtype=np.float32)
-        if not np.isfinite(weights).all() or not np.isfinite(bias).all():
+        bias = (numpy_helper.to_array(offset) if offset is not None
+                else np.zeros(outputs, dtype=np.int32 if encoded else np.float32))
+        if not encoded and (not np.isfinite(weights).all() or not np.isfinite(bias).all()):
             raise ValueError('Conv weights and bias must be finite')
         if calibration is not None:
             images = _forward(images, weights, bias, chain or relu, stride, pads)
@@ -200,7 +264,7 @@ def convolution(graph, shapes, affine, shape, chain=False, calibration=None):
         # UINT8 saturation implements ReLU only when code zero means zero.
         if relu and int(layer[-1]) != 0:
             raise ValueError('fused Relu requires UINT8 output zero point zero')
-        args, payload = _parameters(weights, bias, layer, signed)
+        args, payload = _parameters(weights, bias, layer, signed, encoded)
         command.extend((str(width), str(height), str(channels), str(outputs), *args))
         if count == 1 and (pool or groups != 1 or (k, pads, stride) != (3, [0]*4, 1)):
             pad = str(pads[0]) if len(set(pads)) == 1 else ','.join(map(str, pads))

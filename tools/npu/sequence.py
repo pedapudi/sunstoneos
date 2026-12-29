@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from pathlib import Path
 
 from graph_pack import PAGE, inspect, pack, sections_of
-from vision import Vision
+from vision import Layer, SPACE, Vision
 
 
 def stages(graph, formats, conversions=()):
@@ -25,6 +25,32 @@ def stages(graph, formats, conversions=()):
         x = node.output[0]
         i += 1
         if formats is None:
+            # Explicit quantization boundaries are observable. A private
+            # DQ -> Softmax -> Q sequence can be lowered as one SP graph.
+            row = node.op_type in ('Flatten', 'Reshape')
+            if row or node.op_type == 'DequantizeLinear':
+                group = graph.node[i-1:i+2+row]
+                if ([n.op_type for n in group[row:]] == ['DequantizeLinear', 'Softmax', 'QuantizeLinear']
+                        and all(uses[a.output[0]] == 1 and a.output[0] == b.input[0]
+                                for a, b in zip(group, group[1:]))):
+                    yield group
+                    i += len(group) - 1
+                    continue
+            if node.op_type == 'DequantizeLinear':
+                group = graph.node[i-1:i+3]
+                if ([n.op_type for n in group[1:]] == ['DequantizeLinear', 'Add', 'QuantizeLinear']
+                        and all(uses[n.output[0]] == 1 for n in group[:3])
+                        and [n.output[0] for n in group[:2]] == list(group[2].input)
+                        and group[2].output[0] == group[3].input[0]):
+                    yield group
+                    i += 3
+                    continue
+            if node.op_type == 'QLinearConv' and uses[x] == 1 and i + 1 == len(graph.node):
+                flat = graph.node[i]
+                if flat.op_type == 'Flatten' and flat.input[0] == x:
+                    yield [node, flat]
+                    i += 1
+                    continue
             group = [node]
             if node.op_type in ('Flatten', 'Reshape', 'Transpose') and uses[x] == 1 and i < len(graph.node):
                 product = graph.node[i]
@@ -85,6 +111,80 @@ def _samples(path, inputs):
     return arrays
 
 
+def _softmax(fragment, samples):
+    from conv_onnx import _affine, scalar_affine
+    from import_onnx import softmax_width
+    from onnx import TensorProto
+
+    # A private Flatten or constant Reshape presents a single contiguous
+    # row. Keep the original shape on the incoming device link.
+    graph = fragment.graph
+    if len(graph.input) != 1:
+        raise ValueError('expected one logits tensor and constant parameters')
+    source = graph.input[0]
+    dims = tuple(d.dim_value for d in source.type.tensor_type.shape.dim)
+    result = tuple(d.dim_value for d in graph.output[0].type.tensor_type.shape.dim)
+    row = graph.node[0].op_type in ('Flatten', 'Reshape')
+    encoded = graph.node[-1].op_type == 'QuantizeLinear'
+    op = graph.node[-2 if encoded else -1]
+    version = fragment.opset_import[0].version
+    axis = next((a.i for a in op.attribute if a.name == 'axis'), 1 if version < 13 else -1)
+    dtype = TensorProto.UINT8 if encoded else TensorProto.FLOAT
+    if (source.type.tensor_type.elem_type != dtype or graph.output[0].type.tensor_type.elem_type != dtype
+            or not dims or min(dims) <= 0 or result != ((1, math.prod(dims)) if row else dims)):
+        raise ValueError('expected Softmax preserving the logits or a single contiguous row')
+    cols = softmax_width(result, axis, version)
+    if row and cols != result[1]:
+        raise ValueError('expected a reduction over the entire row')
+    if encoded:
+        constants = {t.name: t for t in graph.initializer}
+
+        def affine(node):
+            if (len(node.input) != 3 or any(x not in constants for x in node.input[1:])
+                    or any(a.name != 'axis' for a in node.attribute)):
+                raise ValueError('expected fixed scalar Softmax quantization')
+            return scalar_affine(*(constants[x] for x in node.input[1:]))
+
+        scale, zero = affine(graph.node[-3])
+        if affine(graph.node[-1]) != (1/256, 0):
+            raise ValueError('expected Softmax probability codes with scale 1/256 and zero point 0')
+    else:
+        scale, zero = _affine(samples[source.name])
+    cmd = ['compile', 'softmax-u8', *map(str, dims), format(scale, '.9g'), str(zero)]
+    cmd.append('row' if row else f'cols={cols}')
+    if encoded:
+        cmd.append('u8')
+    return cmd, None
+
+
+def _encoded(fragment, values):
+    from import_onnx import compile_args
+
+    graph = fragment.graph
+    if graph.node[-1].op_type == 'QuantizeLinear':
+        if len(graph.node) >= 3 and graph.node[-2].op_type == 'Softmax':
+            return _softmax(fragment, None)
+        if len(graph.node) == 4 and graph.node[-2].op_type == 'Add':
+            return compile_args(fragment, None)
+    if graph.node[0].op_type != 'QLinearConv':
+        raise ValueError('expected a quantized image model, --formats or --calibrate')
+    if len(graph.node) == 1:
+        return compile_args(fragment, None)
+    # A terminal Flatten may expose the logits of a pointwise projection
+    # as a vector. Retain the original NCHW storage at the incoming link.
+    target = graph.output[0].type.tensor_type
+    logits = values[graph.node[0].output[0]]
+    shape = [d.dim_value for d in logits.type.tensor_type.shape.dim]
+    if (shape[2:] != [1, 1] or [d.dim_value for d in target.shape.dim] != shape[:2]):
+        raise ValueError('expected one output vector of class codes')
+    del graph.node[-1]
+    graph.output[0].CopyFrom(logits)
+    cmd, data = compile_args(fragment, None)
+    if cmd[2:4] != ['1', '1'] or cmd[12:] != ['1', '0', '1']:
+        raise ValueError('expected a pointwise projection of a single pixel')
+    return ['compile', 'classifier', *cmd[2:12]], data
+
+
 def _calibrated(fragment, operands, samples, positions):
     import numpy as np
     from import_onnx import compile_args
@@ -96,31 +196,8 @@ def _calibrated(fragment, operands, samples, positions):
     if not operands:
         raise ValueError('expected a runtime operand')
     if graph.node[-1].op_type == 'Softmax':
-        from conv_onnx import _affine
-        from import_onnx import softmax_width
-        from onnx import TensorProto
-        # The queue link keeps the producer's shape and exact affine.
-        # An exclusive Flatten or constant Reshape can present its bytes
-        # as one row to the reduction without adding a copy.
-        if len(graph.input) != 1:
-            raise ValueError('expected one logits tensor and a constant shape')
-        source = graph.input[0]
-        dims = tuple(d.dim_value for d in source.type.tensor_type.shape.dim)
-        result = tuple(d.dim_value for d in graph.output[0].type.tensor_type.shape.dim)
-        row = op != 'Softmax'
-        default = 1 if fragment.opset_import[0].version < 13 else -1
-        axis = next((a.i for a in graph.node[-1].attribute if a.name == 'axis'), default)
-        if (source.type.tensor_type.elem_type != TensorProto.FLOAT or not dims or min(dims) <= 0
-                or result != ((1, math.prod(dims)) if row else dims)):
-            raise ValueError('expected Softmax preserving the logits or a single contiguous row')
-        cols = softmax_width(result, axis, fragment.opset_import[0].version)
-        if row and cols != result[1]:
-            raise ValueError('expected a reduction over the entire row')
-        scale, zero = _affine(samples[source.name])
-        cmd = ['compile', 'softmax-u8', *map(str, dims), format(scale, '.9g'), str(zero)]
-        cmd.append('row' if row else f'cols={cols}')
-        return cmd, None
-    if op in ('Flatten', 'Conv'):
+        return _softmax(fragment, samples)
+    if op in ('Flatten', 'Conv', 'AveragePool', 'GlobalAveragePool'):
         return compile_args(fragment, None, calibration=samples)
     for x in operands:
         if x not in positions:
@@ -165,15 +242,23 @@ def _calibrated(fragment, operands, samples, positions):
     return compile_args(fragment, ','.join(f'q{positions[x]}' for x in operands + [y]))
 
 
-def _downsample(point, depth):
-    # The calibrated Conv command has normalized pads and verified groups.
-    if (point[1] != 'conv' or point[12:] != ['1', '0', '1']
-            or depth[1] != 'conv' or len(depth) != 16 or depth[12] != '3'
-            or depth[14:] != ['2', depth[4]] or depth[4] == '1'
-            or depth[2:5] != [point[2], point[3], point[5]]):
-        return False
-    pad = depth[13].split(',')
-    return pad[:2] in (['1'], ['1', '1'])
+def _images(compiler, stages):
+    """Lower coefficients once. Oversized images need only a filter window."""
+    payloads, banks = [], {}
+    for i, (cmd, data) in enumerate(stages):
+        if cmd[1] == 'conv':
+            width, height, channels = map(int, cmd[2:5])
+            kernel = int(cmd[12]) if len(cmd) > 12 else 3
+            stride = int(cmd[14]) if len(cmd) > 14 else 1
+            if width * height * channels > SPACE - 2560:
+                # Remove only whole strides, retaining the real bottom pad.
+                rows = kernel + (height - kernel) % stride
+                if rows >= height or kernel not in (1, 3) or cmd[-1] == 'maxpool':
+                    raise ValueError('filter window exceeds the image cache')
+                cmd = [*cmd[:3], str(rows), *cmd[4:]]
+                banks[i] = (height - rows, (height - rows) // stride)
+        payloads.append(subprocess.check_output([compiler, *cmd], input=data))
+    return payloads, banks
 
 
 def _ports(compiler, payloads, operands, banks=()):
@@ -188,9 +273,9 @@ def _ports(compiler, payloads, operands, banks=()):
             for name, line in zip(names, report.splitlines()[1:], strict=True):
                 fields = dict(field.split('=') for field in line.split()[1:])
                 if i in banks:
-                    height = banks[i] if name == names[0] else banks[i] // 2
                     sizes = fields['sizes'].split(',')
-                    sizes[1] = str(height)
+                    # The source bank removed one stride per output row.
+                    sizes[1] = str(int(sizes[1]) + banks[i][name != names[0]])
                     fields['sizes'] = ','.join(sizes)
                     fields['bytes'] = str(math.prod(map(int, sizes)))
                     del fields['allocation']
@@ -201,7 +286,7 @@ def _ports(compiler, payloads, operands, banks=()):
     # A short depthwise bank supplies filters only. The adjacent full
     # tensors must still agree on every dimension and the exact affine.
     for name, fields in compact:
-        if not fields.items() <= tensors.get(name, {}).items():
+        if not fields.items() <= tensors.setdefault(name, fields).items():
             raise ValueError(f'incompatible strip tensor for {name!r}')
     return tensors
 
@@ -219,42 +304,76 @@ def _fuse(compiler, payloads, ports, tensors, x, y, banks):
     if len(payloads) == 1:
         return payloads[0]
 
-    # Only the immediate predecessor is live. Place the result before it
-    # when it fits, otherwise just after it. External ports are separate.
-    program = Vision()
-    src = 0
+    layers = []
     for i, payload in enumerate(payloads):
-        if i in banks:
-            continue
         fields = sections_of(payload)
-        if not i:
-            input_scale, = struct.unpack_from('<I', fields[1], 40)
-        dst = 0
-        a, b = ports[i]
-        depth = sections_of(payloads[i+1]) if i + 1 in banks else None
-        if depth:
-            b = ports[i+1][-1]
-        if i and i + 1 < len(payloads) and int(tensors[b]['bytes']) > src:
-            dst = (src + int(tensors[a]['bytes']) + 255) & ~255
-        if depth:
-            if not program.strips(fields, depth, src, dst):
-                raise ValueError('strip pair exceeds image cache')
-            src = dst
-        else:
-            src = program.conv(fields, src, dst, reuse=True)
-    output_scale, = struct.unpack_from('<I', fields[2], 40)
+        height = int(tensors[ports[i][0]]['sizes'].split(',')[1]) if i in banks else None
+        layers.append(Layer(fields, height))
+    program = Vision()
+    program.chain(layers)
+    input_scale, = struct.unpack_from('<I', layers[0].fields[1], 40)
+    output_scale, = struct.unpack_from('<I', layers[-1].fields[2], 40)
     result = program.compile(compiler, input_scale, output_scale, int(tensors[y]['rank']))
-    if _ports(compiler, [result], [[x, y]]) != {x: tensors[x], y: tensors[y]}:
-        raise ValueError('fusion changed the external image format')
+    for name, actual in _ports(compiler, [result], [[x, y]]).items():
+        if not tensors[name].items() <= actual.items():
+            raise ValueError('fusion changed the external image format')
+        tensors[name] = actual
     return result
+
+
+def _lower(compiler, stages, ports, uses, fuse):
+    """Join only private image edges. Preserve fan-out and typed queue ports."""
+    payloads, banks, chains = [], {}, []
+    start = 0
+    while start < len(stages):
+        end = start + 1
+        if fuse and stages[start][0][1] == 'conv':
+            while (end < len(stages) and stages[end][0][1] in ('conv', 'classifier')
+                   and uses[ports[end-1][-1]] == 1 and ports[end][0] == ports[end-1][-1]):
+                end += 1
+        if end == start + 1:
+            cmd, data = stages[start]
+            payloads.append(subprocess.check_output([compiler, *cmd], input=data))
+        else:
+            models, compact = _images(compiler, stages[start:end])
+            payloads.extend(models)
+            banks.update((start+i, size) for i, size in compact.items())
+        chains.append((start, end))
+        start = end
+    tensors = _ports(compiler, payloads, ports, banks)
+    merged, names = [], []
+    for start, end in chains:
+        # A filter bank can write a pool slice inside a graph. Keep split
+        # boundary stages as their own graphs with full external ports.
+        left, right = start, end
+        while left + 1 < right and len(sections_of(payloads[left])[7]) > 192:
+            left += 1
+        while left + 1 < right and len(sections_of(payloads[right-1])[7]) > 192:
+            right -= 1
+        if any(i in banks and not (left <= i < right and left + 1 < right)
+               for i in range(start, end)):
+            raise ValueError('a short filter bank needs a fused image chain')
+        if left + 1 >= right:
+            merged.extend(payloads[start:end])
+            names.extend(ports[start:end])
+            continue
+        merged.extend(payloads[start:left])
+        names.extend(ports[start:left])
+        x, y = ports[left][0], ports[right-1][-1]
+        compact = {i-left for i in banks if left <= i < right}
+        merged.append(_fuse(compiler, payloads[left:right], ports[left:right], tensors, x, y, compact))
+        names.append([x, y])
+        merged.extend(payloads[right:end])
+        names.extend(ports[right:end])
+    return merged, names, tensors
 
 
 def compile_sequence(model, formats, compiler, directory, calibration=None, *, fuse=False):
     from onnx import helper
     from import_onnx import checked_graph, compile_args
 
-    if fuse and calibration is None:
-        raise ValueError('image fusion needs calibration samples')
+    if fuse and formats is not None:
+        raise ValueError('image fusion needs calibrated or quantized images')
     if directory.exists():
         raise ValueError('choose a new sequence directory')
     graph = checked_graph(model, infer=True)
@@ -268,7 +387,9 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
         raise ValueError('expected statically inferred sequence tensors')
     dtype = None
     converted = {}
-    if calibration is None:
+    if formats is not None:
+        if calibration is not None:
+            raise ValueError('choose calibration samples or explicit formats')
         parts = formats.split(',')
         if len(parts) != len(names):
             raise ValueError('expected a format for each tensor in order ' + ', '.join(names))
@@ -279,7 +400,7 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
             if not re.fullmatch(r'f16>q[0-9]+|q[0-9]+>f16', fmt):
                 raise ValueError(f'expected f16>qN or qN>f16 for {x!r}')
             dtype[x], converted[x] = fmt.split('>')
-    else:
+    elif calibration is not None:
         samples = _samples(calibration, inputs)
         for name, data in samples.items():
             shape = tuple(d.dim_value for d in values[name].type.tensor_type.shape.dim)
@@ -287,32 +408,22 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
                 raise ValueError(f'calibration shape does not match {name!r}')
         positions = {}
         remaining = Counter(x for node in graph.node for x in node.input)
-    produced, edges, payloads, ports = {}, [], [], []
-
-    def connect(x, slot, port):
-        if x in produced:
-            edges.append([produced[x], 0, slot, port])
-        else:
-            inputs[x].append([slot, port])
+    produced, commands, ports = set(), [], []
 
     def convert(x):
         # Publish one converted output for all readers, including graph outputs.
-        slot = len(payloads)
-        connect(x, slot, 0)
         dims = [str(d.dim_value) for d in values[x].type.tensor_type.shape.dim]
-        payloads.append(subprocess.check_output([compiler, 'compile', 'convert', *dims, dtype[x], converted[x]]))
+        commands.append((['compile', 'convert', *dims, dtype[x], converted[x]], None))
         # A tuple cannot collide with an ONNX name during port checks.
         ports.append([x, (x,)])
-        produced[x] = slot
+        produced.add(x)
 
     def reader(x):
         return (x,) if x in converted else x
 
     groups = list(stages(graph, dtype, converted))
-    tail = graph.node[-1].op_type == 'Softmax'
-    end = len(groups) - tail
-    banks = {}
-    previous = None
+    readers = Counter(x for node in graph.node for x in node.input)
+    readers.update(v.name for v in graph.output)
     for nodes in groups:
         local = {x for n in nodes for x in n.output}
         args = [x for n in nodes for x in n.input if x and x not in local]
@@ -321,9 +432,6 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
         for x in operands:
             if x in converted and x not in produced:
                 convert(x)
-        slot = len(payloads)
-        for port, x in enumerate(operands):
-            connect(x, slot, port)
         # Runtime operands may repeat, but ONNX graph parameters must be unique.
         # Give each external port a separate binding. Device buffers within
         # one graph cannot alias, so one internal edge cannot feed multiple ports.
@@ -343,7 +451,9 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
             part.input[port].name = node.input[i] = alias
         fragment = helper.make_model(part, ir_version=model.ir_version, opset_imports=model.opset_import)
         ports.append([reader(x) for x in operands] + [y])
-        if calibration is None:
+        if calibration is None and dtype is None:
+            cmd, data = _encoded(fragment, values)
+        elif dtype is not None:
             stage_formats = [converted.get(x, dtype[x]) for x in operands] + [dtype[y]]
             cmd, data = compile_args(fragment, ','.join(stage_formats))
         else:
@@ -354,39 +464,26 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
                 remaining[name] -= 1
                 if not remaining[name]:
                     del samples[name]
-        # Only interior steps address the external scratch pool. Calibrate
-        # the entire image, then lower just one filter window for the bank.
-        payload = None
-        if fuse and 2 <= slot < end - 1 and _downsample(previous, cmd):
-            bank = subprocess.check_output([compiler, *cmd[:3], cmd[12], *cmd[4:]], input=data)
-            if Vision.strip_size(sections_of(payloads[-1]), sections_of(bank), linear=True):
-                banks[slot] = int(cmd[3])
-                payload = bank
-        previous = cmd
-        payloads.append(payload or subprocess.check_output([compiler, *cmd], input=data))
-        produced[y] = slot
+        commands.append((cmd, data))
+        produced.add(y)
         if y in converted:
             convert(y)
 
     if any(v.name not in produced for v in graph.output):
         raise ValueError('sequence outputs must come from a compiled stage')
-    outputs = {v.name: [produced[y.name], 0] for v, y in zip(model.graph.output, graph.output)}
-    tensors = _ports(compiler, payloads, ports, banks)
+    payloads, ports, tensors = _lower(compiler, commands, ports, readers, fuse)
+    # Build links after fusion, preserving order for branches and shared inputs.
+    sources, edges = {}, []
+    for slot, (*args, y) in enumerate(ports):
+        for port, x in enumerate(args):
+            if x in sources:
+                edges.append([sources[x], 0, slot, port])
+            else:
+                inputs[x].append([slot, port])
+        sources[y] = slot
     if any(not bindings for bindings in inputs.values()):
         raise ValueError('expected every sequence input to have a consumer')
-    if fuse:
-        if len(graph.input) != 1 or len(graph.output) != 1:
-            raise ValueError('fusion requires one image input and one output')
-        x, y = graph.input[0].name, graph.output[0].name
-        # The final SP reduction runs as a separate resident graph. Its
-        # input must be the exact logits port checked by _ports above.
-        if tail:
-            if not end or ports[-1] != [ports[end-1][-1], y]:
-                raise ValueError('fusion requires image logits feeding the final Softmax')
-            y = ports[-1][0]
-        payloads[:end] = [_fuse(compiler, payloads[:end], ports[:end], tensors, x, y, banks)]
-        edges = [[0, 0, 1, 0]] if tail else []
-        outputs = {model.graph.output[0].name: [int(tail), 0]}
+    outputs = {v.name: [sources[reader(y.name)], 0] for v, y in zip(model.graph.output, graph.output)}
     sizes = {x: int(tensors[x]['bytes']) for x in inputs}
     plan = dict(inputs=inputs, input_bytes=sizes, outputs=outputs, edges=edges,
                 input_formats={x: tensors[x] for x in inputs},

@@ -38,7 +38,10 @@ static inline int npu_conv_max_pool(const uint32_t d[48])
 
 /* Descriptor word 4 has 14 output bits. Keep two weight banks in
  * the projection decoder's weight budget. */
-enum { NPU_CONV_OUTPUTS = (1 << 14) - 1, NPU_CONV_WEIGHTS = (512 - 96) * 1024 * 4 / 3 };
+enum { NPU_CONV_OUTPUTS = (1 << 14) - 1, NPU_CONV_WEIGHTS = (512 - 96) * 1024 * 4 / 3,
+       /* A single UINT8 launch borrows both weight arrays, the unused
+        * bias array and both unused scale arrays. */
+       NPU_CONV_SINGLE = 2 * NPU_CONV_WEIGHTS + 3 * 4 * NPU_CONV_OUTPUTS };
 
 /* Return the coefficient byte count or zero. The descriptor and coefficients
  * go directly into the caller's graph. Discard partial results on failure. */
@@ -46,6 +49,8 @@ uint32_t npu_conv_lower(const struct npu_conv *, uint32_t descriptor[48],
                         uint8_t *coeff, uint32_t capacity, uint32_t *sram);
 /* Retain the filter stream when only the image geometry changes. */
 int npu_conv_layout(const struct npu_conv *, uint32_t descriptor[48], uint32_t bytes, uint32_t *sram);
+/* Guaranteed UINT8 channels per independent bank, or zero. */
+unsigned npu_conv_block(const struct npu_conv *);
 unsigned npu_conv_width(const struct npu_conv *);
 unsigned npu_conv_height(const struct npu_conv *);
 void npu_conv_geometry(struct npu_conv *, const uint32_t descriptor[48]);
@@ -54,5 +59,5 @@ int npu_conv_run(const struct npu_conv *, const uint8_t *input, uint8_t *output)
 /* Decode into caller-owned scratch. The caller must re-encode and compare
  * the complete graph before using the weights and combined multipliers. */
 int npu_conv_unpack(const uint32_t descriptor[48], const uint8_t *coeff, uint32_t coeff_bytes,
-                    struct npu_conv *, uint8_t *weights, int32_t *bias, float *channel_scale);
+                    struct npu_conv *, uint8_t *weights, size_t capacity, int32_t *bias, float *channel_scale);
 #endif
