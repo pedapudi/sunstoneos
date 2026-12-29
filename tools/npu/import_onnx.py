@@ -20,7 +20,7 @@ FORMATS = {
     ('Gather',): ('f16,f16',),
     ('Resize',): ('f16,f16',),
     ('Concat',): ('f16,f16,f16',),
-    ('Pad',): ('q13,q13',),
+    ('Pad',): ('qF,qF for equal positions',),
     ('Sigmoid', 'Mul'): ('q13,q13',),
     ('Relu',): ('qF,qF for equal positions',),
     ('Add',): ('f16,f16,qY',),
@@ -246,11 +246,12 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
                 or (ops != ('Mul',) and parts[:2] != ['f16', 'f16'])
                 or any(not q.startswith('q') or not -2**31 <= int(q[1:]) < 2**31 for q in fixed)):
             raise ValueError(f"{ops[0]} requires --formats {FORMATS[ops][0]}")
-    elif ops == ('Relu',):
+    elif ops in (('Relu',), ('Pad',)):
         parts = (formats or '').split(',')
-        if (len(parts) != 2 or parts[0] != parts[1] or not parts[0].startswith('q') or graph.initializer
+        if (len(parts) != 2 or parts[0] != parts[1] or not parts[0].startswith('q')
+                or (graph.initializer and not remap)
                 or not -2**31 <= int(parts[0][1:]) < 2**31):
-            raise ValueError('ReLU requires matching signed 32-bit fixed-point positions')
+            raise ValueError(f'{ops[0]} requires matching signed 32-bit fixed-point positions')
     elif ops in (GLU, ('LayerNormalization',)):
         parts = (formats or '').split(',')
         lo, hi = (0, 15) if ops == GLU else (1, 31)
@@ -312,7 +313,10 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
             raise ValueError('expected NCHW Concat with batch one and matching spatial dimensions')
         return ['compile', 'concat', str(width), str(height), str(left), str(right)], None
     if remap:
-        return reindex(graph, shapes, attrs)
+        args, data = reindex(graph, shapes, attrs)
+        if ops == ('Pad',):
+            args.append(parts[0][1:])
+        return args, data
     # Split defaults to axis 0. Softmax and LayerNormalization default to the last axis.
     if attrs.get('axis', 0 if ops == GLU else -1) not in (-1, 1):
         raise ValueError('expected operation over the final axis')

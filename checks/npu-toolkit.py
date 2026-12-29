@@ -89,6 +89,15 @@ for op, digest in (
     graph.write_bytes(run('compile', op, 62, 1024))
     assert hashlib.sha256(run('emulate', graph, data=finite)).hexdigest() == digest, op
 
+# Pinned Pad with multiple tiles and unequal kernel counts across the eight cores.
+nb = run('compile', 'pad', 24, 24, 11, 11)
+assert hashlib.sha256(nb).hexdigest() == 'e3f3b67981c64c0f2ae5703475d2edad731c1692d1f1fcde7d3bff16c4a5f776'
+graph.write_bytes(nb)
+image = np.arange(11*24*24, dtype='<i2').reshape(11, 24, 24) - 3000
+assert run('emulate', graph, data=image.tobytes()) == np.pad(image, ((0,0),(1,1),(1,1))).tobytes()
+run('compile', 'pad', 8190, 1, 1, reject=True)
+run('compile', 'pad', 1, 1, 265, reject=True)
+
 # Pinned compiler, ONNX Concat(axis=1) on [1,2,8,16] and [1,3,8,16].
 # A copy must preserve every payload bit, including non-numeric half codes.
 nb = run('compile', 'concat', 16, 8, 2, 3)

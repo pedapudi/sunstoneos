@@ -557,7 +557,7 @@ static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, 
         if (op.kind == 1)
             return matches(&r, npu_resize(r.canonical, cols, rows, channels)) &&
                    shader_resize_evaluate(cols, rows, channels, input, output);
-        return matches(&r, npu_pad(r.canonical, cols, rows, channels)) &&
+        return matches(&r, npu_pad(r.canonical, cols, rows, channels, r.x[0].fixed_position)) &&
                npu_pad_evaluate(cols, rows, channels, input, output);
     }
     if (r.x[0].format == 0) {

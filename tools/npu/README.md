@@ -42,7 +42,7 @@ unknown graphs. The caller supplies input codes in the chosen format.
 | `matmul [B ...] R K C AF BF YF` | Two batched signed matrices [B,R,K] and [B,K,C] | Signed [B,R,C] |
 | `floor R C`, `exp R C`, `sin R C` | Binary16 | Binary16 |
 | `gather R C N` | Binary16, N constant INT32 row indices on compiler stdin | N rows |
-| `resize W H C`, `pad W H C` | NCHW image, binary16 or Q13 respectively | Double both dimensions or zero-pad one pixel per side |
+| `resize W H C`, `pad W H C [F]` | NCHW image, binary16 or signed QF (default Q13) respectively | Double both dimensions or zero-pad one pixel per side |
 | `concat W H LEFT RIGHT` | Two binary16 NCHW images, batch one, LEFT and RIGHT channels | One image with LEFT + RIGHT channels |
 | `relative-shift 4 128` | FP32 [4,128,255] | FP32 [4,128,128], host only |
 | `reciprocal R C F` | Signed QF | Saturated Q15 |

@@ -60,9 +60,9 @@ size_t npu_gather(struct npu_buffer, uint32_t rows, uint32_t cols, uint32_t coun
 size_t npu_concat(struct npu_buffer out, uint32_t width, uint32_t height, uint32_t left, uint32_t right);
 /* Host-only FP32 score alignment. The OS loader does not accept FP32 ports. */
 size_t npu_relative_shift(struct npu_buffer, uint32_t heads, uint32_t frames);
-/* NCHW, batch one. Double both spatial dimensions (half) or zero-pad by one (Q13). */
+/* NCHW, batch one. Double both spatial dimensions (half) or zero-pad by one (signed QF). */
 size_t npu_resize(struct npu_buffer, uint32_t width, uint32_t height, uint32_t channels);
-size_t npu_pad(struct npu_buffer, uint32_t width, uint32_t height, uint32_t channels);
+size_t npu_pad(struct npu_buffer, uint32_t width, uint32_t height, uint32_t channels, int32_t position);
 
 /* One temporal window [158,176] and a binary16 residual [128,176].
  * The projection consumes the quantized SiLU result. Pointwise weights

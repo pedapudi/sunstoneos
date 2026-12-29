@@ -157,11 +157,15 @@ static size_t compile(struct npu_buffer b, int n, char **a)
         for (unsigned i = 0; i < sizeof shaders / sizeof *shaders; ++i)
             if (!strcmp(a[0], shaders[i])) return npu_unary(b, i, rank, sizes);
     }
+    if ((n == 4 || n == 5) && !strcmp(a[0], "pad")) {
+        int f = 13;
+        if (n == 5 && !position(a[4], &f)) return 0;
+        return npu_pad(b, number(a[1]), number(a[2]), number(a[3]), f);
+    }
     if (n != 3 && n != 4 && !(n == 5 && !strcmp(a[0], "layernorm"))) return 0;
 
     unsigned rows = number(a[1]), cols = number(a[2]);
     if (n == 4) {
-        if (!strcmp(a[0], "pad")) return npu_pad(b, rows, cols, number(a[3]));
         if (!strcmp(a[0], "resize")) return npu_resize(b, rows, cols, number(a[3]));
         if (!strcmp(a[0], "gather")) {
             unsigned count = number(a[3]);
@@ -349,7 +353,8 @@ int main(int argc, char **argv)
               "npucc compile gather ROWS COLS COUNT < int32-indices\n"
               "npucc compile relative-shift 4 128 (host only, FP32)\n"
               "npucc compile concat W H LEFT_CHANNELS RIGHT_CHANNELS\n"
-              "npucc compile resize|pad W H CHANNELS\n"
+              "npucc compile resize W H CHANNELS\n"
+              "npucc compile pad W H CHANNELS [F]\n"
               "npucc compile layernorm ROWS COLS [IN_FL OUT_FL] < beta-gamma\n"
               "npucc compile matmul [B ...] R K C A_FL B_FL Y_FL\n"
               "npucc compile subsample < parameters\n"

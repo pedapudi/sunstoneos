@@ -721,17 +721,17 @@ size_t npu_layernorm(struct npu_buffer out, u32 rows, u32 cols, const float *bet
     return seal(&g);
 }
 
-size_t npu_pad(struct npu_buffer out, u32 width, u32 height, u32 channels)
+size_t npu_pad(struct npu_buffer out, u32 width, u32 height, u32 channels, int32_t position)
 {
     struct graph g = {0};
     struct layout layout = {1,1,1,1,1,5,72,1,0,0,0,0};
-    if (!channels || channels > 8 || !begin(&g, out, "f_NCHW", layout)) return 0;
-    u32 bytes = 64 * (channels + 2);
+    u32 bytes = npu_pad_coeff_bytes(channels);
+    if (!bytes || !begin(&g, out, "f_NCHW", layout)) return 0;
     if (g.capacity < bytes ||
         !npu_pad_lower(width, height, channels, g.descriptor, g.coeff, g.sram)) return 0;
     g.coeff_range[1] = bytes;
-    tensor(g.input, width, height, channels, 5, 1, 13, 0, "input/output[0]");
-    tensor(g.output, width + 2, height + 2, channels, 5, 1, 13, 0, "uid_1_out_0");
+    tensor(g.input, width, height, channels, 5, 1, position, 0, "input/output[0]");
+    tensor(g.output, width + 2, height + 2, channels, 5, 1, position, 0, "uid_1_out_0");
     pass(&g, 0, "TensorPadOperation2", 1, 1, 2, 1, 4);
     const u32 patch[][7] = {{1,20,8,UINT32_MAX},{0,20,0,0,0,1},{1,24,1},{1,28,2},{1,20,5,0,0,1}};
     memcpy(g.patch, patch, sizeof patch);
