@@ -332,7 +332,17 @@ reads, Softmax, cache refills and bus alignment. The compiler trades extra
 work at band boundaries for fewer intermediate transfers. The
 [hardware cost model](vendor-firmware/data/npu-image-schedule.json) ranks
 cuts. It cannot predict elapsed time. Serial latency remains 4.9% above
-the SDK.
+the SDK. Device time accounts for 63.4 of the 70.1 µs difference.
+Overlapping band edges add 20,124,160 multiply-accumulates over the SDK,
+all in the first twelve filter banks.
+
+[Run 1798541510297089520-82ba9f42](evidence/npu.jsonl) kept two
+28×28×256 images in SRAM by streaming the projection filters over two
+spatial tiles. That saved 4,652,032 multiply-accumulates and 111,104
+external image bytes. But four filters per core instead of sixteen
+raised the number of passes over each on-chip input from two to eight.
+Device time rose from 1,417 to 1,426 µs while the SDK control stayed
+within 1 µs. The compiler retains the banded plan.
 
 ### Rounding and residuals
 
