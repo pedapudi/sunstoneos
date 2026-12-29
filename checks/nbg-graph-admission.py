@@ -218,7 +218,7 @@ def main():
             assert admit(lib, mutated.data), label + ': the loader without its rule still refused'
             entry['control_admits'] = True
         results.append(entry)
-        print('refused:', label, '(without its rule: admitted)' if control else '(refused by the relocation bound)')
+        print('refused:', label, '(without its rule: admitted)' if control else '')
     g = graphs
     NN, PATCH, INPUT, STATES = 6, 9, 0, 20
     PATCH_SECTION = PATCH
@@ -344,20 +344,23 @@ def main():
          [('nbg_assembly.c', 'if (!stride || !depth || plane % stride) return 0;', 'if (!stride || !depth) return 0;')])
     case('a shader descriptor whose height field disagrees with its channel stride', G,
          long_tensor(128, 0x00300040, 4096, 4096), WIDTH_RULE + DIMENSION_RULE)
-    # 8. The fixed position of a dynamic-fixed-point tensor is host-side metadata that nothing in the loader computes with; a
-    # tensor of large values has a negative one (-2 is a step of 4). No value is refused.
+    # 8. ReLU preserves the signed tensor codes at any fixed-point position.
     for position in (-2, -16, -100, 31, 100, -2 ** 31):
         admitted_case('a dynamic fixed point tensor with position %d' % position, 'relu', [(INPUT, 40, struct.pack('<i', position))])
     # 9. A graph output that a later operation reads again (a tensor that is both an intermediate and a result of the graph,
     # such as the residual stream the entry graph of a tiled layer exports): an input patched with source 2, the graph output.
-    # Mutations of graphs whose operation does not write that output (the first operation of `deep`, the second of `mm`).
+    # The first operation of deep writes SRAM. Both its operands fit the entire graph output.
+    # A matrix slice at offset 1,408 with length 1,408 would overrun mm's 2,048-byte output.
+    case('second matrix input redirected beyond the graph output', 'mm',
+         [(PATCH, g['mm'].patch_offset(2, 136) + 8, u32(2))], None)
     SOURCE2_OFF = [('nbg_assembly.c', '(p.source != 1 && p.source != 2 && p.source != 3 && p.source != 6 && p.source != 8) || p.transformed) return 0;',
                     '(p.source != 1 && p.source != 3 && p.source != 6 && p.source != 8) || p.transformed) return 0;'),
                    ('nbg_assembly.c', 'p.source != 8 && p.source != 1 && p.source != 2 && p.source != 3 &&', 'p.source != 8 && p.source != 1 && p.source != 3 &&')]
     old_rule = build(args.output, 'source2-off', SOURCE2_OFF)
-    for label, graph, op, destination in (('a first input read from a graph output (source 2)', 'deep', 1, 24),
-                                          ('a second input read from a graph output (source 2)', 'mm', 2, 136)):
-        edit = [(PATCH, g[graph].patch_offset(op, destination) + 8, u32(2))]
+    graph = 'deep'
+    for operand, destination in (('first', 24), ('second', 136)):
+        label = f'a {operand} input read from a graph output (source 2)'
+        edit = [(PATCH, g[graph].patch_offset(1, destination) + 8, u32(2) + u32(0))]
         admitted_case(label, graph, edit)
         mutated = g[graph]
         for section, offset, raw in edit:
