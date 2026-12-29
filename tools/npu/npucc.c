@@ -1939,12 +1939,12 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
                 .input_zero=p[15] >> 2,.output_zero=p[22] >> 8,.input_scale=1,.output_scale=1,
                 .groups=groups};
             npu_conv_geometry(&c, p);
-            if (s.bank_ring && (c.kernel != 1 || c.stride != 1 || c.max_pool || groups != 1))
-                return 0;
             u32 sram;
             uint8_t *banks = (uint8_t *)g.coeff, *dst = banks + off;
             if (!npu_conv_unpack(p, s.coeff, s.bytes, &c, w->single.weights,
                                  sizeof w->single.weights, w->single.bias, NULL)) return 0;
+            if (s.bank_ring && (c.kernel != 1 || c.stride != 1 || c.max_pool || groups != 1))
+                return 0;
             if (!s.encoded && (npu_conv_lower(&c, d, dst, g.capacity - off, &sram) != s.bytes ||
                                memcmp(dst, s.coeff, s.bytes) || memcmp(d, p, sizeof s.words))) return 0;
             if (s.height >= 8192 || s.halo > 3 || (s.halo && !s.height)) return 0;

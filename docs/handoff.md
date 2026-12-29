@@ -13,8 +13,9 @@ compiled 29 binaries. [LeNet](npu-conformance.md#lenet) ran with linked
 Softmax. [ShuffleNetV2](npu-conformance.md#rebuilt-shufflenetv2) matched
 five score pairs at 2.65 ms per image against 2.95 ms for the published
 graph. [MobileNetV1](npu-conformance.md#mobilenet) dropped from 2.734 to
-1.490 ms by keeping rows in SRAM. The 17-graph MobileNetV2 sequence kept
-nine projections in SRAM and matched the native emulator at 1.447 ms.
+1.453 ms by keeping rows in SRAM and splitting filters across existing
+input passes. The 16-graph MobileNetV2 sequence kept ten projections in
+SRAM and matched the native emulator at 1.421 ms.
 Residual rounding differs from the SDK.
 [Sin and Exp](npu-conformance.md#finite-binary16-inputs) matched
 independent math on every finite half input. The host rebuilds the deployed
@@ -22,7 +23,9 @@ independent math on every finite half input. The host rebuilds the deployed
 unused tile rows. All 32 recordings matched the emulator on 3-1, including
 the three that differ from CPU text. Skipping 528 padded query blocks
 and [reusing on-chip tensors](npu-conformance.md#encoder-layout)
-cut recognition from 3.439 to 2.798 s for 260.504 s of recorded speech.
+cut recognition from 3.439 to 2.706 s for 260.504 s of speech. A second
+32-clip panel took 2.820 s for 284.655 s. All its transcripts matched
+the CPU. Both panels use development recordings.
 
 The [v0.1 developer checklist](v0.1.md) is complete. On 3-1 the
 [candidate in slot A](status/storage.md) started after a physical power
@@ -206,7 +209,7 @@ passed all of them. Host models check software behavior. Only the
 | [Memory and DMA](status/memory-dma.md), [large regions](status/large-regions.md) | The GPU and media owners hold allocations in the ledger. Host checks cover late completion, early close and retained buffers. | Qualify buffer retirement and fault containment on each DMA master |
 | [Power and thermal](status/power-thermal.md) | The CPU recovered from a 44 °C test trip with both queues open. A separate 94.654 s Vulkan and speech run stayed at NORMAL across 758 readings. | Production trips, rail measurements and management firmware handoff |
 | [GPU](status/gpu.md) | 21,600 exact Vulkan frames on two queues alongside 10,800 matching speech tiles, compute, two-client restart after injected timeout and checked recognition | Recovery with active DMA and lower job latency |
-| [NPU](status/npu.md) | Resident inference during rendering, two-fetch Swish and multiply, backpressure, idle clock gating and clock changes across local stops | Five speech transcripts differ from CPU. Qualify production graphs across fetches and recovery under load. Clock gating leaves the power domain on |
+| [NPU](status/npu.md) | Resident inference during rendering, two-fetch Swish and multiply, backpressure, idle clock gating and clock changes across local stops | Qualify production graphs across fetches and recovery under load. Clock gating leaves the power domain on |
 | [Driver timing](status/driver-realtime-audit.md) and [device classes](status/device-classes.md) | Owners handle requests, interrupts and deadlines. Class APIs cover selected device families. | Bound time in queues, distinguish wait timeout from device retirement and report failures to callers |
 | [Buses and RTC](status/buses-rtc.md) | Internal UART loopback, SPI transfers, timers and immediate ADC reads. Port 3-3 also completed interrupt-driven fresh reads | External UART and SPI peers, signal measurements and recovery with real sensors |
 | [USB](status/usb.md) | USB0 exchange, host serial, keyboard and 1080p30 MJPEG capture. Host checks cover camera mode recovery and [USB and header CAN](can.md). | Concurrent camera and control timing, removal under load and additional devices |
@@ -220,7 +223,7 @@ passed all of them. Host models check software behavior. Only the
 | [PCIe and NVMe](status/pcie.md) | 3-3 passed the supply check, locked the PHY and closed cleanly after a link timeout. Host tests verify lease retention after a failed stop | Link training with an endpoint, NVMe transfers and containment on failure |
 | [Security](status/security.md) | Trusted EL1 application, stack guards, identity and bring-up entropy | Crypto Engine ownership and known answers, production entropy qualification |
 | [Applications](status/application.md) and [QEMU boot](status/qemu-os-boot.md) | Integrated images, bench execution and modeled startup | Check the intended image, boot path and resources on the board |
-| [Mimus](status/mimus.md) and [CPU corpus](status/mimus-cpu.md) | The pinned build processed 260.504 s of speech in 6.459 s on CPU and 3.434 s with the NPU. All 32 matched their respective backend references. CPU and NPU agreed on 27 transcripts. Checked GPU recognition took 2.667 s on the 20.46 s clip with no fallback. | The SDK reproduced all five differences. Input rounding alone preserved the CPU transcripts. Localize the encoder differences and improve GPU throughput. Qualify live end-of-speech latency |
+| [Mimus](status/mimus.md) and [CPU corpus](status/mimus-cpu.md) | The native pack processed 260.504 s in 2.706 s and matched CPU text on 29/32 clips. The deployed pack matched 27/32. GPU recognition took 2.667 s on a 20.46 s clip with no fallback. | Check how the remaining quantization differences affect recognition accuracy. Improve GPU throughput and qualify live end-of-speech latency |
 
 ## Decisions for the owner
 

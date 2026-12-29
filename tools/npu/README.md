@@ -345,7 +345,11 @@ out an intermediate. It compares the read and write cost with reloading
 filters and recomputing the rows shared by neighboring bands. It keeps
 the cheapest plan up to each cut. For 1×1 and 3×3 filters, each band
 works backwards from the final rows through the stride and receptive field.
-Only image edges receive padding. The C encoder checks the physical layout.
+Only image edges receive padding. If both images fit but a private
+pointwise filter bank does not, the planner can keep the images whole.
+It divides the output channels at the hardware's existing input passes.
+Each group writes separate planes. The C encoder checks that both live
+images and each group of filters fit before publishing the result.
 
 For UINT8 convolution followed by 2×2 max pooling, append `K PAD 1 1 maxpool`.
 The NN computes every convolution result, then keeps the largest code

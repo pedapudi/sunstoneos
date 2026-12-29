@@ -331,7 +331,7 @@ address external storage, including repeated rows. This excludes filter
 reads, Softmax, cache refills and bus alignment. The compiler trades extra
 work at band boundaries for fewer intermediate transfers. The
 [hardware cost model](vendor-firmware/data/npu-image-schedule.json) ranks
-cuts. It cannot predict elapsed time. Serial latency remains 4.9% above
+cuts. It cannot predict elapsed time. Serial latency here was 4.9% above
 the SDK. Device time accounts for 63.4 of the 70.1 µs difference.
 Overlapping band edges add 20,124,160 multiply-accumulates over the SDK,
 all in the first twelve filter banks.
@@ -348,7 +348,7 @@ spatial tiles. That saved 4,652,032 multiply-accumulates and 111,104
 external image bytes. But four filters per core instead of sixteen
 raised the number of passes over each on-chip input from two to eight.
 Device time rose from 1,417 to 1,426 µs while the SDK control stayed
-within 1 µs. The compiler retains the banded plan.
+within 1 µs. We dropped that schedule.
 
 With [concurrent GPU work](evidence/npu.jsonl) on 3-1
 (`1798548133527486047-d2aa0de3`), the V1 comparison used two ABBA
@@ -366,6 +366,26 @@ The device accounts for 60.96 µs of the 61.23 µs gap. No cooling
 occurred in 482 samples across five sensors. The hottest reading was
 46.44 °C. Temperatures were still rising, so this run establishes
 coexistence for one minute only. It does not establish thermal equilibrium.
+
+### Bank filters before splitting rows
+
+Two 28×28×256 images leave 24,576 bytes of usable SRAM. The projection
+needs 47,872 bytes for all its filters. The eight arrays already consume
+16 filters each per input pass. Keeping those 128-channel groups separate
+requires 24,064 and 24,320 bytes including read-ahead. Each pass reads
+the same complete input and writes its own half of the output. This
+preserves both passes and removes one external intermediate. The plan
+uses 54 convolution commands, 584,263,680 multiply-accumulates and
+390,537 logical external image bytes.
+
+In [run 1798553434874279133-cfe5d640](evidence/npu.jsonl) all 192
+frames matched all 1,001 scores. On 3-1, serial device time fell from
+1,416.92 to 1,379.23 µs against the earlier band run. The paired SDK
+controls were 1,353.54 and 1,353.18 µs. Serial wall time was 1,452.51 µs
+versus 1,419.59 µs for the SDK. Concurrent input preparation reduced
+those times to 1,423.83 and 1,396.60 µs. The first eight filters still
+repeat 15,472,128 multiply-accumulates. Their share of the remaining
+26.05 µs device difference is unknown.
 
 ### Rounding and residuals
 

@@ -34,8 +34,8 @@ class Vision:
         self._emit(src, dst, fields[7], fields[24], dst_pitch=pitch)
         return dst
 
-    def _emit(self, src, dst, descriptor, coeff, *, src_pitch=0, dst_pitch=0, height=0, halo=0):
-        self.program.extend(struct.pack('<7I', src, dst, len(coeff), src_pitch, dst_pitch, height, halo))
+    def _emit(self, src, dst, descriptor, coeff, *, src_pitch=0, dst_pitch=0, height=0, flags=0):
+        self.program.extend(struct.pack('<7I', src, dst, len(coeff), src_pitch, dst_pitch, height, flags))
         self.program.extend(descriptor)
         self.program.extend(coeff)
         self.steps += 1
@@ -88,8 +88,10 @@ class Vision:
                 first, last = j == 0, j + 1 == len(layers)
                 if layer.groups and not (tiled or first or last):
                     for fields in layer.groups:
+                        # All banks write one ring. Bits above the five
+                        # band flags hold its full size in 256-byte units.
                         self._emit(RING, RING, fields[7], fields[24],
-                                   halo=align(layer.size) // 256 << 5)
+                                   flags=align(layer.size) // 256 << 5)
                         self.links += 1
                     continue
                 write = last and not add
@@ -99,7 +101,7 @@ class Vision:
                            src_pitch=layer.width * layer.height if first and tiled else 0,
                            dst_pitch=tail.cols * tail.rows if write and tiled else 0,
                            height=span if tiled else 0,
-                           halo=(halo if tiled else 0) | (4 if first and external_input else 0)
+                           flags=(halo if tiled else 0) | (4 if first and external_input else 0)
                                 | (8 if write and external_output else 0)
                                 | (16 if last and add else 0))
                 self.links += not write
@@ -247,6 +249,8 @@ def banked(layers, first):
         a, b = layers[j:j+2]
         if a.short or b.short or len(a.fields[7]) != 192 or len(b.fields[7]) != 192:
             break
+        if a.size != b.image:
+            raise ValueError('mismatched convolution edge')
         free = SPACE - align(a.refill if j == first else a.image) - align(a.size)
         split = j > first and a.groups
         if (a.group_cache if split else a.cache) > free:

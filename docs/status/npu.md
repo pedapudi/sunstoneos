@@ -95,9 +95,10 @@ The advantage held over 1,000 timed frames with and without concurrent
 CPU preparation. Energy use and thermal equilibrium remain unmeasured.
 
 **Image classifiers.** [MobileNetV1](../npu-conformance.md#mobilenet)
-matched all 1,001 SDK scores per frame in 1.490 ms versus 1.420 ms.
-Keeping nine rounded [MobileNetV2 projections](../npu-conformance.md#rounding-and-residuals)
-in SRAM cut mean wall time from 1.477 to 1.447 ms. All 192 frames matched
+matched all 1,001 SDK scores per frame in 1.453 ms versus 1.420 ms.
+Keeping ten rounded [MobileNetV2 projections](../npu-conformance.md#rounding-and-residuals)
+in SRAM reduced the sequence from 26 to 16 graphs. Mean wall time
+was 1.421 ms with deferred handoff. All 192 frames matched
 the native emulator. The host also reproduced the SDK's 3,003 logits. The SDK adds
 before rounding the projection, changing the result. Its packed-input
 graph remains outside device admission.
