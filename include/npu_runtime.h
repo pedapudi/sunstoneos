@@ -277,16 +277,9 @@ int npu_runtime_bind(struct npu_runtime *, struct a733_npu_startup *, const Task
  * wait blocks on that notification until the caller's deadline. It returns zero on expiry or failure.
  * A refused wait leaves the slot and its storage with the runtime. Results are 1 loaded, 0 startup pending and -1 refused. */
 int npu_runtime_load_resident(struct npu_runtime *, unsigned slot, unsigned model, int (*wait)(void));
-/* Slow, pre-bind device-only edge between two loaded slots. Tensor shape,
- * representation and allocation size must agree. Reassembles the consumer's
- * resident addresses once; no copy or cache operation is needed between jobs.
- * Linked runtimes require bind_resident and refuse subsequent LOAD operations.
- * Submit the consumer after the producer's fence, or prepare one stream that
- * preserves their flush/stall boundary. CPU access waits for the final user. */
-int npu_runtime_link_tensor(struct npu_runtime *, unsigned producer, unsigned output,
-                            unsigned consumer, unsigned input);
-/* The same link after the scheduler has started, from the resident client task while every slot is loaded and idle and
- * before the direct queue is claimed (a queue open links, then claims). It re-assembles the consumer and cleans its caches. */
+/* The resident client links equal tensors once after loading all slots,
+ * while idle, before claiming the queue. The consumer reads the producer's
+ * output after its fence or a joined stream's flush and stall. */
 int npu_runtime_link_tensor_running(struct npu_runtime *, unsigned producer, unsigned output,
                                     unsigned consumer, unsigned input);
 int npu_runtime_bind_resident(struct npu_runtime *, struct a733_npu_startup *, TaskHandle_t,

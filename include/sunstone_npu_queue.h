@@ -14,7 +14,7 @@ extern "C" {
  * the declaration (docs/designs/npu-resources.md). Only the ring's depth is fixed (above): a full ring is backpressure. */
 /* Optional immutable image composition. Prepared-entry and tensor indices
  * are zero based. Every declared output/input pair has identical shape and
- * representation. Connected handles share one buffer lease. The OS copies and admits this table before scheduling. */
+ * representation. Connected handles share one buffer lease. The OS copies and admits this table when the queue opens. */
 struct ss_npu_queue_edge { uint32_t producer, output, consumer, input; };
 struct ss_npu_queue_edges { const struct ss_npu_queue_edge *edges; size_t count; };
 extern const struct ss_npu_queue_edges ss_npu_queue_edges;

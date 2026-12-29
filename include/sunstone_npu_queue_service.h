@@ -124,13 +124,13 @@ static inline size_t ss_npu_queue_tables_bytes(unsigned handles, size_t tensors,
 /* What the runtime reserves for the queue of handles handles (its slots and its joined sequences) holding tensors tensors in
  * all, with image_links edges in the image's constant table and links more the application may ask for. The ring's tables,
  * which EL0 writes by design, come from the pool (ss_npu_queue_tables_bytes). The adapter's edge table (image + requested),
- * the private copy of the requested edges, one hardware command record for each handle (at most 64 bytes: apps/os/npu-queue.c
+ * one hardware command record for each handle (at most 64 bytes: apps/os/npu-queue.c
  * checks it) and the private copy of a sequence's parts (a word for each handle) are trusted by EL1 and come from the metadata
  * allocator (ss_npu_queue_meta_bytes). */
 static inline size_t ss_npu_queue_meta_bytes(unsigned handles, size_t image_links, size_t links)
 {
     return (((image_links + links) * sizeof(struct ss_npu_queue_edge) + 63u) & ~(size_t)63) +
-           ((links * sizeof(struct ss_npu_queue_edge) + 63u) & ~(size_t)63) + (size_t)handles * 64u +
+           (size_t)handles * 64u +
            (((size_t)handles * 4u + 63u) & ~(size_t)63);
 }
 /* Prepare the handle, tensor, link and ring tables before binding.

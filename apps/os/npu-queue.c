@@ -34,36 +34,15 @@
 /* Applications may provide one constant edge table in their image. */
 __attribute__((weak)) const struct ss_npu_queue_edges ss_npu_queue_edges={0};
 /* The adapter's tables come from the runtime's reservation in the NPU pool (os_npu_queue_tables), sized by the declaration:
- * the image's constant edges and those the application may add, the private copy of the requested edges, the hardware
+ * the image's constant edges and those the application may add, the hardware
  * command record of each handle (the slots', then the joined sequences') and the private copy of a sequence's parts. */
-static struct ss_npu_queue_edge *edges,*requested_copy;
-static size_t edge_capacity,copy_capacity;
+static struct ss_npu_queue_edge *edges;
 static struct npu_queue_command *commands;
 static unsigned *sequence_slots;
 static unsigned sequences_built;   /* the joined sequences registered with the direct queue; handle slots + k + 1 is sequence k */
 _Static_assert(sizeof(struct npu_queue_command)<=64,"the runtime reserves 64 bytes for each handle's command record");
 static size_t edge_count;
 static unsigned edges_ready;
-static unsigned edges_prepared;
-int os_npu_queue_prepare_edges(struct npu_runtime *rt)
-{
-    if(!rt||edges_prepared||!edges_ready||ss_npu_queue_edges.count>edge_capacity||
-       (ss_npu_queue_edges.count&&!ss_npu_queue_edges.edges))return 0;
-    edge_count=ss_npu_queue_edges.count;
-    if(edge_count)memcpy(edges,ss_npu_queue_edges.edges,edge_count*sizeof(*edges));
-    for(size_t i=0;i<edge_count;++i){
-        const struct ss_npu_queue_edge *e=&edges[i];
-        if(e->producer>=rt->slots||e->consumer>=rt->slots||e->producer==e->consumer||
-           e->output>=rt->slot[e->producer].layout.outputs||e->input>=rt->slot[e->consumer].layout.inputs)return 0;
-        for(size_t j=0;j<i;++j)
-            if(edges[j].consumer==e->consumer&&edges[j].input==e->input)return 0;
-    }
-    for(size_t i=0;i<edge_count;++i){
-        const struct ss_npu_queue_edge *e=&edges[i];
-        if(!npu_runtime_link_tensor(rt,e->producer,e->output,e->consumer,e->input))return 0;
-    }
-    edges_prepared=1;return 1;
-}
 static struct ss_npu_queue ring;
 /* The open prepares these tables before exposing the ring. Its handles, groups and requested-edge slots are in the pool,
  * where EL0 reads and writes them by design. The edge tables and the command records are what EL1 trusts: they come from the
@@ -71,17 +50,15 @@ static struct ss_npu_queue ring;
 int os_npu_queue_tables(struct npu_runtime *rt)
 {
     if(!rt||!rt->queue_tables||!rt->queue_meta||edges_ready)return 0;
-    const size_t edge_bytes=((rt->queue_image_links+rt->queue_links)*sizeof(*edges)+63u)&~(size_t)63;
-    const size_t copy_bytes=(rt->queue_links*sizeof(*requested_copy)+63u)&~(size_t)63;
+    const size_t edge_bytes=(((size_t)rt->queue_image_links+rt->queue_links)*sizeof(*edges)+63u)&~(size_t)63;
     const unsigned handles=rt->slots+rt->sequences;
     if(ss_npu_queue_meta_bytes(handles,rt->queue_image_links,rt->queue_links)>rt->queue_meta_bytes||
        ss_npu_queue_tables_bytes(handles,rt->queue_tensors,rt->queue_links,rt->queue_depth)>rt->queue_bytes||
        !ss_npu_queue_service_tables(&ring,handles,rt->queue_tensors,rt->queue_links,rt->queue_depth,rt->queue_tables,
                                     rt->queue_bytes))return 0;
     uint8_t *at=rt->queue_meta;
-    edges=(void *)at;at+=edge_bytes;requested_copy=(void *)at;at+=copy_bytes;commands=(void *)at;
+    edges=(void *)at;at+=edge_bytes;commands=(void *)at;
     at+=(size_t)handles*64u;sequence_slots=(void *)at;
-    edge_capacity=rt->queue_image_links+rt->queue_links;copy_capacity=rt->queue_links;
     edges_ready=1;return 1;
 }
 static struct npu_runtime_queue direct;
@@ -203,29 +180,26 @@ static int mapped(struct npu_runtime_region r)
     return r.cpu&&r.bytes&&!((r.cpu|r.bytes)&63)&&
         a733_mapping_check_stride(aarch64_device_translate,r.cpu,r.physical,r.bytes,4096,&wb);
 }
-/* Tensor links the application chose at open, after the scheduler started (ss_npu_queue_open_linked). The table is copied
- * once from the queue, which the application can write; every edge is checked against the loaded graphs and against the
- * edges already made (the image's constant table), at most as many as the open declared, and linked while the runtime
- * is idle, before the handles are built and the direct queue is claimed. */
-static int link_requested(struct npu_runtime *rt)
+/* Snapshot image and application links in the private metadata allocation.
+ * Both arrive after binding. Check the whole table before changing a slot. */
+static int link_edges(struct npu_runtime *rt)
 {
-    const size_t asked=ring.requested_links;
-    if(!asked)return 1;
-    if(asked>os_npu_links()||asked>copy_capacity||asked>edge_capacity-edge_count)return 0;
-    memcpy(requested_copy,ring.requested,asked*sizeof(*requested_copy));
-    for(size_t i=0;i<asked;++i){
-        const struct ss_npu_queue_edge *e=&requested_copy[i];
+    const size_t fixed=ss_npu_queue_edges.count,asked=ring.requested_links;
+    if(fixed!=rt->queue_image_links||(fixed&&!ss_npu_queue_edges.edges)||
+       asked>rt->queue_links||asked>os_npu_links())return 0;
+    if(fixed)memcpy(edges,ss_npu_queue_edges.edges,fixed*sizeof(*edges));
+    if(asked)memcpy(edges+fixed,ring.requested,asked*sizeof(*edges));
+    edge_count=fixed+asked;
+    for(size_t i=0;i<edge_count;++i){
+        const struct ss_npu_queue_edge *e=&edges[i];
         if(e->producer>=rt->slots||e->consumer>=rt->slots||e->producer==e->consumer||
            e->output>=rt->slot[e->producer].layout.outputs||e->input>=rt->slot[e->consumer].layout.inputs)return 0;
-        for(size_t j=0;j<edge_count+i;++j){
-            const struct ss_npu_queue_edge *o=j<edge_count?&edges[j]:&requested_copy[j-edge_count];
-            if(o->consumer==e->consumer&&o->input==e->input)return 0;
-        }
+        for(size_t j=0;j<i;++j)
+            if(edges[j].consumer==e->consumer&&edges[j].input==e->input)return 0;
     }
-    for(size_t i=0;i<asked;++i){
-        const struct ss_npu_queue_edge *e=&requested_copy[i];
+    for(size_t i=0;i<edge_count;++i){
+        const struct ss_npu_queue_edge *e=&edges[i];
         if(!npu_runtime_link_tensor_running(rt,e->producer,e->output,e->consumer,e->input))return 0;
-        edges[edge_count++]=*e;
     }
     return 1;
 }
@@ -244,21 +218,15 @@ static int open_queue(void *unused,unsigned depth)
     if(admitted<0)return QFAIL(0x702);
     if(!admitted)return 0;
     struct npu_runtime *rt=os_npu_queue_runtime();
-    /* Slot i holds graph i of the image catalogue: load them now (the first open), then make the image's own links. */
-    if(rt&&edges_ready&&!edges_prepared){
-        for(unsigned i=0;i<rt->slots;++i){
-            if(os_npu_stopping()){os_npu_queue_end();return 0;}
-            const int r=npu_runtime_load_resident(rt,i,i,
-                os_npu_queue_load_wait);
-            if(r<0)return QFAIL(0x703);
-            if(!r){os_npu_queue_end();return 0;}
-        }
+    if(!rt||!edges_ready||aarch64_device_cache_stride()!=QUEUE_CACHE_LINE_BYTES)return QFAIL(0x705);
+    for(unsigned i=0;i<rt->slots;++i){
         if(os_npu_stopping()){os_npu_queue_end();return 0;}
-        if(!os_npu_queue_prepare_edges(rt))return QFAIL(0x704);
+        const int r=npu_runtime_load_resident(rt,i,i,os_npu_queue_load_wait);
+        if(r<0)return QFAIL(0x703);
+        if(!r){os_npu_queue_end();return 0;}
     }
-    if(!rt||!edges_prepared||
-       aarch64_device_cache_stride()!=QUEUE_CACHE_LINE_BYTES)return QFAIL(0x705);
-    if(!link_requested(rt))return QFAIL(0x706);
+    if(os_npu_stopping()){os_npu_queue_end();return 0;}
+    if(!link_edges(rt))return QFAIL(0x706);
     for(unsigned i=0;i<rt->slots;++i){
         struct npu_runtime_slot *s=&rt->slot[i];
         /* The tensors of the handle, staged in the runtime's scratch (as many as the slot's graph has). */

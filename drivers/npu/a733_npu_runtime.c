@@ -1351,16 +1351,7 @@ static int link_checked(struct npu_runtime *rt, unsigned producer, unsigned outp
     return maintain(rt, AARCH64_CACHE_CLEAN, s->constant.cpu, s->constant.bytes) &&
         maintain(rt, AARCH64_CACHE_CLEAN, s->command.cpu, s->command.bytes);
 }
-int npu_runtime_link_tensor(struct npu_runtime *rt, unsigned producer, unsigned output,
-                            unsigned consumer, unsigned input)
-{
-    if (!good(rt) || rt->bound || xTaskGetSchedulerState() != taskSCHEDULER_NOT_STARTED) return 0;
-    return link_checked(rt, producer, output, consumer, input);
-}
-/* Linking after the scheduler has started. The same re-assembly as before the start, allowed only while nothing can use
- * the slots: the runtime is bound for a resident client, the caller is its client task, the service is open and has no
- * request, no direct queue owner and no deferred work, the controller is idle, and every slot is loaded and idle. Those are
- * the conditions npu_runtime_queue_claim needs next, so a queue open links first and claims after. */
+/* Only the resident client may link slots, while idle, before claiming the direct queue. */
 int npu_runtime_link_tensor_running(struct npu_runtime *rt, unsigned producer, unsigned output,
                                     unsigned consumer, unsigned input)
 {
