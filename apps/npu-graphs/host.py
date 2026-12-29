@@ -62,6 +62,8 @@ def decode(raw, names=None, sizes=None, faults=(), queue=False, sequence=False):
         result['clock'] = clock_of(words[9:16])
     if queue:
         result['queue'] = queue_rows(result)
+        if words[15]:
+            result['pending_to_irq_us'] = words[15] / 24
         result['clock'] = clock_of(words[9:16])
         if latency_of(raw):
             result['latency'] = latency_of(raw)
@@ -226,7 +228,7 @@ def idle_of(raw, start):
     return {'groups': groups, 'gated_minus_ungated_p50_us': groups[2]['p50_us'] - groups[1]['p50_us'], 'phases': phases}
 
 
-def queue_expectation(depths, jobs, link=True, latency=0, engine_tolerance=None, joined=0):
+def queue_expectation(depths, jobs, link=True, latency=0, engine_tolerance=None, joined=0, drain=False):
     """The queue-mode receipt as u32 words: the counts and the output check are exact; the times and the refusals,
     which the study measures, are not.
 
@@ -249,6 +251,9 @@ def queue_expectation(depths, jobs, link=True, latency=0, engine_tolerance=None,
     words = []
     for value in words64:
         words += [ANY, ANY] if value is None else [value & 0xffffffff, value >> 32]
+    if drain:
+        require(joined, 'Drain requires the joined pair and IRQ wake timing.')
+        words[30] = {'min': 1, 'max': 24000000}  # pending through IRQ, within the job's one second
     if joined:  # the gap words: the marker and two measured job times
         words[LATENCY_AT + 1:LATENCY_AT + 4] = [GAPS_MARKER, ANY, ANY]
     if latency:

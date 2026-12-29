@@ -77,6 +77,33 @@ void npu_graphs_init(void)
 #define JOINED_GATED_GAP_US 20000u
 #endif
 static void queue_fault(unsigned stage, uint32_t value) { ss_fail_value((0xb0u << 8) | stage, value); }
+#ifdef NPU_GRAPHS_DRAIN
+#include "sunstone_npu_queue_service.h"
+/* The two-fetch ReLU pair takes about 61 ms. Dispatch the first job in
+ * the first millisecond and expire its queued repeat at the caller cutoff.
+ * Successful dispatch runs through the fetch write with IRQs masked on
+ * this core. A deferral past the first deadline would expire that job. */
+static uint64_t drain_joined(struct ss_npu_queue *q, ss_npu_handle joined, uint64_t previous)
+{
+    const uint64_t start = ss_now_us(), cutoff = start + 2000, limit = start + GRAPH_TIMEOUT_US;
+    const struct ss_npu_fence none = {0};
+    struct ss_npu_fence first, repeat, dependent;
+    if (ss_npu_queue_submit_until(q, joined, none, SS_ACCEL_NORMAL, start + 1000, QUEUE_TIMEOUT_US, &first) != 1 ||
+        ss_npu_queue_submit_until(q, joined, none, SS_ACCEL_NORMAL, cutoff, QUEUE_TIMEOUT_US, &repeat) != 1 ||
+        ss_npu_queue_submit(q, joined, repeat, QUEUE_TIMEOUT_US, &dependent) != 1 ||
+        first.value != previous + 1 || dependent.value != previous + 3) queue_fault(35, 1);
+    if (ss_now_us() >= cutoff || ss_npu_queue_wait_until(q, first, cutoff) != 0 ||
+        ss_now_us() < cutoff || ss_npu_queue_acquire_handle(q, joined) != 0) queue_fault(35, 2);
+    const uint64_t pending = ss_counter_ticks();
+    if (ss_npu_queue_wait_until(q, first, limit) != 1 || q->wake.irq <= pending) queue_fault(35, 3);
+    receipt.reserved[6] = q->wake.irq - pending;
+    if (ss_npu_queue_wait_until(q, dependent, limit) != SS_NPU_QUEUE_CANCELLED ||
+        ss_npu_queue_status(q, repeat) != SS_NPU_QUEUE_EXPIRED ||
+        !ss_npu_queue_release(q, first) || !ss_npu_queue_release(q, repeat) ||
+        !ss_npu_queue_release(q, dependent)) queue_fault(35, 4);
+    return dependent.value;
+}
+#endif
 /* Sleep until the counter reaches until_us. ss_wait_until may return early on a wake hint (include/sunstone_app.h); the OS
  * keeps a wake of the main task that arrives while it is not waiting and ends its next wait with it at once
  * (apps/os/application.c, main_wake_pending). A gap that must be idle for its full length therefore waits again. */
@@ -407,19 +434,27 @@ static __attribute__((unused)) _Noreturn void npu_graphs_queue_main(void)
                     !ss_npu_queue_dirty(q, h2, SS_NPU_OUTPUT, 0, 0, last.bytes)) queue_fault(25, round);
                 if (!round) sleep_until(ss_counter_ticks() / 24 + JOINED_GATED_GAP_US);
             }
-            struct ss_npu_fence fa, fb = {0};
             const uint64_t t1 = ss_counter_ticks();
-            if (ss_npu_queue_submit(q, pair ? h : joined, (struct ss_npu_fence){0}, QUEUE_TIMEOUT_US, &fa) != 1 ||
-                (pair && ss_npu_queue_submit(q, h2, fa, QUEUE_TIMEOUT_US, &fb) != 1)) queue_fault(26, round);
-            const struct ss_npu_fence end = pair ? fb : fa;
-            if (ss_npu_queue_wait(q, end) != 1) queue_fault(27, round);
-            const uint64_t took = ss_counter_ticks() - t1;
-            if (!round) j->ticks = took;
-            else if (pair) pair_ticks += took;
-            else if (!check) joined_ticks += took;
-            if (end.value != previous + (pair ? 2 : 1) ||
-                ss_npu_queue_release(q, fa) != 1 || (pair && ss_npu_queue_release(q, fb) != 1)) queue_fault(28, round);
-            previous = end.value;
+#ifdef NPU_GRAPHS_DRAIN
+            if (!round) {
+                previous = drain_joined(q, joined, previous);
+                j->ticks = ss_counter_ticks() - t1;
+            } else
+#endif
+            {
+                struct ss_npu_fence fa, fb = {0};
+                if (ss_npu_queue_submit(q, pair ? h : joined, (struct ss_npu_fence){0}, QUEUE_TIMEOUT_US, &fa) != 1 ||
+                    (pair && ss_npu_queue_submit(q, h2, fa, QUEUE_TIMEOUT_US, &fb) != 1)) queue_fault(26, round);
+                const struct ss_npu_fence end = pair ? fb : fa;
+                if (ss_npu_queue_wait(q, end) != 1) queue_fault(27, round);
+                const uint64_t took = ss_counter_ticks() - t1;
+                if (!round) j->ticks = took;
+                else if (pair) pair_ticks += took;
+                else if (!check) joined_ticks += took;
+                if (end.value != previous + (pair ? 2 : 1) ||
+                    ss_npu_queue_release(q, fa) != 1 || (pair && ss_npu_queue_release(q, fb) != 1)) queue_fault(28, round);
+                previous = end.value;
+            }
             if (check) {
                 if (ss_npu_queue_acquire_handle(q, h2) != 1) queue_fault(29, round);
                 struct ss_npu_tensor first, last;
