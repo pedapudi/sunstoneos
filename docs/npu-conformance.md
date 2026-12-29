@@ -577,6 +577,16 @@ Two rows of 32,768 elements left one value for a second dispatch.
 
 ## Larger graphs and connected stages
 
+A private ReLU and a binary16 conversion can share the converter's
+lower clamp. Scaling by a positive power of two and rounding both
+preserve order and zero. A shared input keeps its negative codes for
+the other readers. On [3-1](evidence/npu.jsonl)
+(`1798549756250659707-7863a19b`), the device, SDK simulator and source
+emulator agreed with independent arithmetic for every signed 16-bit
+input from Q16 to half and all finite binary16 inputs to Q12. This
+removes a graph, one write and one read per element in the
+[mixed precision example](../tools/npu/README.md#connected-graphs).
+
 The [3-1 results](evidence/npu.jsonl) distinguish three comparisons. A matching
 binary checks the encoding. Simulator output checks the numerical model.
 A device run also checks alignment, transfers and synchronization.

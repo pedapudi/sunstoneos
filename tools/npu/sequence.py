@@ -498,7 +498,7 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
             cmd, data = _encoded(fragment, values)
         elif dtype is not None:
             stage_formats = [converted.get(x, dtype[x]) for x in operands] + [dtype[y]]
-            if (len(nodes) == 1 and nodes[0].op_type == 'Relu'
+            if (len(nodes) == 1 and nodes[0].op_type == 'Relu' and len(operands) == 1
                     and stage_formats[0] == stage_formats[-1] != 'f16'):
                 x = operands[0]
                 if x in relu_inputs:
