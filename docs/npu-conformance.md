@@ -253,6 +253,10 @@ A device run also checks alignment, transfers and synchronization.
   calling `ss_npu_queue_open` (`1798508473922454686-7bffe766`).
   A separate [2,8,32] × [2,32,16] product with Q21 and Q−3 operands
   and Q2 output matched both the SDK binary and all 256 simulator codes.
+  It and an 8×512 by 512×512 projection also matched on 3-1
+  (`1798508916416210757-83585ba5`). The projection uses 3 + 3 + 2 input
+  rows per load. Its 278,272-byte cache and two 8,192-byte rings fit
+  in 416 KiB even though the old worst-case estimate rejected it.
 * **Other shapes.** A 265-channel Pad and rectangular products matched
   53,512 bytes. Batched Gather, RGB Resize and binary16 reciprocal matched
   3,260 bytes. A three-head, 64-frame relative shift matched 49,152 bytes.
