@@ -23,9 +23,9 @@ struct npu_conv {
     uint32_t kernel, pad, stride, groups;
 };
 
-/* Keep two branches in the projection decoder scratch and bound the
- * temporary bias and multiplier arrays to 2 KiB on the compiler stack. */
-enum { NPU_CONV_OUTPUTS = 256, NPU_CONV_WEIGHTS = (512 - 96) * 1024 * 4 / 3 };
+/* Descriptor word 4 has 14 output bits. Keep two weight banks in
+ * the projection decoder's weight budget. */
+enum { NPU_CONV_OUTPUTS = (1 << 14) - 1, NPU_CONV_WEIGHTS = (512 - 96) * 1024 * 4 / 3 };
 
 /* Return the coefficient byte count or zero. The descriptor and coefficients
  * go directly into the caller's graph. Discard partial results on failure. */

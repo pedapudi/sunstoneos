@@ -34,6 +34,7 @@ static int valid_tensors(const struct npu_conv *c)
         c->width * c->height > (CACHE - BASE - 2560) / c->inputs) return 0;
     unsigned x = npu_conv_extent(c, c->width), y = npu_conv_extent(c, c->height);
     return x && y && x * stride(c) < 8192 && y * stride(c) < 8192 &&
+           x * y <= UINT32_MAX / c->outputs &&
            __builtin_isfinite(c->input_scale) && c->input_scale > 0 &&
            __builtin_isfinite(c->output_scale) && c->output_scale > 0;
 }
@@ -71,27 +72,29 @@ static uint32_t multiplier(const struct npu_conv *c, unsigned o)
     return bits;
 }
 
+static int valid_parameters(const struct npu_conv *c)
+{
+    return valid_tensors(c) && c->weights && c->bias &&
+           (!c->channel_scale || (!c->weight_zero && c->weight_scale == 0));
+}
+
 /* The core subtracts 128 from unsigned inputs and zero from signed inputs.
  * Fold the difference from the tensor zero point into the bias. */
-static int parameters(const struct npu_conv *c, int32_t *corrected, uint32_t *scale)
+static int parameters(const struct npu_conv *c, unsigned o, int32_t *corrected, uint32_t *scale)
 {
-    if (!valid_tensors(c) || !c->weights || !c->bias ||
-        (c->channel_scale && (c->weight_zero || c->weight_scale != 0))) return 0;
+    *scale = multiplier(c, o);
+    if (!*scale) return 0;
     int zero = tensor_code(c, c->input_zero);
     unsigned n = taps(c);
-    for (unsigned o = 0; o < c->outputs; o++) {
-        scale[o] = multiplier(c, o);
-        if (!scale[o]) return 0;
-        int64_t b = c->bias[o], low = b, high = b;
-        for (unsigned k = 0; k < n; k++) {
-            int w = weight(c, c->weights[o * n + k]);
-            b += (128 - zero) * w;
-            low += ((w < 0 ? 255 : 0) - zero) * w;
-            high += ((w < 0 ? 0 : 255) - zero) * w;
-        }
-        if (low < INT32_MIN || high > INT32_MAX) return 0;
-        corrected[o] = (int32_t)b;
+    int64_t b = c->bias[o], low = b, high = b;
+    for (unsigned k = 0; k < n; k++) {
+        int w = weight(c, c->weights[o * n + k]);
+        b += (128 - zero) * w;
+        low += ((w < 0 ? 255 : 0) - zero) * w;
+        high += ((w < 0 ? 0 : 255) - zero) * w;
     }
+    if (low < INT32_MIN || high > INT32_MAX) return 0;
+    *corrected = (int32_t)b;
     return 1;
 }
 
@@ -218,8 +221,8 @@ static unsigned kernels(const struct npu_conv *c)
     return n < 4 ? n : 4;
 }
 
-static unsigned coefficients(const struct npu_conv *c, const int32_t *bias,
-                             const uint32_t *scale, uint8_t *out, unsigned capacity)
+static unsigned coefficients(const struct npu_conv *c, uint32_t *first_scale,
+                             uint8_t *out, unsigned capacity)
 {
     unsigned step = c->channel_scale ? 8 : 4, params = aligned(step * c->outputs);
     unsigned n = taps(c), cores = c->outputs < CORES ? c->outputs : CORES;
@@ -245,14 +248,17 @@ static unsigned coefficients(const struct npu_conv *c, const int32_t *bias,
     for (unsigned i = 0; i < cores; ++i) {
         unsigned num = assigned(c->outputs, i);
         count[symbol(num, 0, runs).length]++;
-        count[runs ? 7 : 0]++;
+        count[symbol(num >> 8, 1, runs).length]++;
         if (runs && (num * padded(n) & 1)) count[7]++;
     }
+    /* A final zero is literal even when the count high byte is
+     * nonzero and the stream has no odd lane to supply that class. */
+    if (runs && !count[7]) count[7] = 1;
     npu_coeff_map(count, index, runs, out);
     unsigned pos = BLOCK;
     for (unsigned i = 0; i < cores; ++i) {
         unsigned num = assigned(c->outputs, i);
-        uint8_t data[2] = {num, 0};
+        uint8_t data[2] = {num, num >> 8};
         struct kernel_stream s = {i, n, c->outputs, kernels(c), .src=(const int8_t *)c->weights,
                                    .zero=c->weight_zero, .depthwise=c->groups > 1};
         const struct npu_coeff_groups groups = {interleave, &s};
@@ -266,8 +272,12 @@ static unsigned coefficients(const struct npu_conv *c, const int32_t *bias,
     if (params > capacity - pos) return 0;
     for (unsigned o = 0; o < c->outputs; ++o) {
         uint8_t *p = out + pos + step*o;
-        word(p, (uint32_t)bias[o]);
-        if (c->channel_scale) word(p + 4, scale[o]);
+        int32_t bias;
+        uint32_t scale;
+        if (!parameters(c, o, &bias, &scale)) return 0;
+        if (!o) *first_scale = scale;
+        word(p, (uint32_t)bias);
+        if (c->channel_scale) word(p + 4, scale);
     }
     return pos + params;
 }
@@ -283,12 +293,10 @@ static uint32_t npu_conv_tile(unsigned width, unsigned height)
 uint32_t npu_conv_lower(const struct npu_conv *c, uint32_t d[48], uint8_t *coeff,
                         uint32_t capacity, uint32_t *sram)
 {
-    uint32_t scales[NPU_CONV_OUTPUTS];
-    int32_t bias[NPU_CONV_OUTPUTS];
-    if (!d || !coeff || !sram || !parameters(c, bias, scales)) return 0;
-    unsigned bytes = coefficients(c, bias, scales, coeff, capacity);
+    if (!d || !coeff || !sram || !valid_parameters(c)) return 0;
+    uint32_t scale = 0;
+    unsigned bytes = coefficients(c, &scale, coeff, capacity);
     if (!bytes) return 0;
-    uint32_t scale = scales[0];
     unsigned x = c->width, y = c->height, u = npu_conv_extent(c, x), v = npu_conv_extent(c, y);
     /* Depthwise mode requires a spatial filter. Put scalar gains at
      * the center of a 3x3 filter and extend the halo by one pixel. */
@@ -361,15 +369,16 @@ int64_t npu_rescale(int64_t acc, uint32_t scale)
 
 int npu_conv_run(const struct npu_conv *c, const uint8_t *input, uint8_t *output)
 {
-    uint32_t scales[NPU_CONV_OUTPUTS];
-    int32_t bias[NPU_CONV_OUTPUTS];
-    if (!input || !output || !parameters(c, bias, scales)) return 0;
+    if (!input || !output || !valid_parameters(c)) return 0;
     unsigned width = c->width, height = c->height;
     unsigned step = stride(c), pad = c->pad, k = kernel(c);
     for (unsigned o = 0; o < c->outputs; o++) {
+        int32_t bias;
+        uint32_t scale;
+        if (!parameters(c, o, &bias, &scale)) return 0;
         for (unsigned y = 0; y < height + 2*pad + 1 - k; y += step) {
             for (unsigned x = 0; x < width + 2*pad + 1 - k; x += step) {
-                int64_t acc = bias[o];
+                int64_t acc = bias;
                 const uint8_t *w = c->weights + o * taps(c);
                 for (unsigned i = 0; i < planes(c); i++) {
                     const uint8_t *p = input + (c->groups > 1 ? o : i) * height * width;
@@ -380,7 +389,7 @@ int npu_conv_run(const struct npu_conv *c, const uint8_t *input, uint8_t *output
                             acc += (tensor_code(c, a) - 128) * weight(c, *w++);
                         }
                 }
-                int64_t value = npu_rescale(acc, scales[o]) + tensor_code(c, c->output_zero);
+                int64_t value = npu_rescale(acc, scale) + tensor_code(c, c->output_zero);
                 *output++ = tensor_code(c, value < 0 ? 0 : value > 255 ? 255 : (uint8_t)value);
             }
         }
@@ -483,7 +492,7 @@ int npu_conv_unpack(const uint32_t d[48], const uint8_t *coeff, uint32_t coeff_b
         const struct npu_coeff_groups groups = {interleave, &s};
         if (size > coeff_bytes - pos ||
             !npu_coeff_decode(coeff + pos, bits, coeff, &groups, data, length) ||
-            data[0] != num || data[1]) return 0;
+            (data[0] | (unsigned)data[1] << 8) != num) return 0;
         pos += size;
     }
     if (coeff_bytes - pos != aligned(step*c->outputs)) return 0;

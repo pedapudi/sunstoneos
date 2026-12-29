@@ -326,6 +326,17 @@ graph.write_bytes(nb)
 output = run('emulate', graph, data=bytes(x ^ 128 for x in samples))
 assert hashlib.sha256(output).hexdigest() == 'dcc52ce899cfb0b708d6816b15cf8a83db796e78559b2a2b74196fe3f9a4081e'
 
+# Eight cores split 2051 filters into groups of 256 and 257. The last
+# padded tap is a literal zero even when the high count byte is nonzero.
+channels = np.arange(2051)
+gains = (channels % 64).astype('i1')
+offsets = (10 - channels % 23).astype('<i4')
+scales = np.where(channels % 2, .25, .5).astype('<f4')
+graph.write_bytes(run('compile', 'conv-i8', 1, 1, 10, len(channels), 1, -1, 1, 0, 1, 0, 1,
+                      data=gains.repeat(10).tobytes() + offsets.tobytes() + scales.tobytes()))
+expected = np.rint((offsets + 2 * gains) * scales).astype('i1')
+assert run('emulate', graph, data=b'\x01' + b'\xff' * 9) == expected.tobytes()
+
 # Padded stride two with a partial second group of output kernels.
 image = np.arange(5*7*9).reshape(5, 7, 9) % 13 - 6
 filters = np.arange(37*5*5*5).reshape(37, 5, 5, 5) % 7 - 3

@@ -93,8 +93,6 @@ static int projection(const struct run *r)
 static int convolution(const struct run *r)
 {
     struct npu_decode_workspace *w = r->work;
-    _Static_assert(2 * NPU_CONV_WEIGHTS <= sizeof w->weights &&
-                   2 * NPU_CONV_OUTPUTS <= NPU_LINEAR_FEATURES, "two convolution banks");
     struct npu_conv c[2];
     uint32_t xs[2], ys[2], d[48];
     unsigned count = r->model.header.output_count;
@@ -139,8 +137,9 @@ static int convolution(const struct run *r)
             c[i].pad = -d[2] & 7;
             c[i].stride = 1 + (d[20] >> 30 & 1);
         }
-        if (!npu_conv_unpack(d, coeff.data, coeff.bytes, c + i, (uint8_t *)w->weights + NPU_CONV_WEIGHTS * i,
-                             w->bias + NPU_CONV_OUTPUTS * i, x->format == 3 ? w->scales + NPU_CONV_OUTPUTS * i : NULL)) return 0;
+        struct npu_conv_bank *bank = w->conv + i;
+        if (!npu_conv_unpack(d, coeff.data, coeff.bytes, c + i, bank->weights, bank->bias,
+                             x->format == 3 ? bank->scales : NULL)) return 0;
     }
     if (chain) {
         /* Reuse the canonical buffer for the SRAM tensor after verification.

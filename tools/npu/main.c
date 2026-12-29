@@ -40,16 +40,16 @@ static unsigned zero_point(const char *s, int i8)
     return (uint8_t)(negative ? -v : v);
 }
 
-static size_t convolution(struct npu_buffer b, char **a, int branches, int i8)
+static struct npu_workspace scratch;
+
+static size_t convolution(char **a, int branches, int i8)
 {
+    struct npu_buffer b = {scratch.decoded.canonical, sizeof scratch.decoded.canonical};
     int chain = !strcmp(a[0], "subsample2");
     int flat = !strcmp(a[0], "classifier");
     unsigned shape[4] = {number(a[1]), number(a[2]), number(a[3]), 1};
     int stride = i8 ? 8 : 10;
     struct npu_conv c[2];
-    static uint8_t weights[2][NPU_CONV_WEIGHTS];
-    int32_t bias[2][NPU_CONV_OUTPUTS];
-    float scales[2][NPU_CONV_OUTPUTS];
     unsigned k = flat ? 1 : 3, pad = 0, step = 1, groups = 1;
     if (branches == 1 && a[stride + 1]) {
         k = number(a[stride + 1]);
@@ -59,6 +59,7 @@ static size_t convolution(struct npu_buffer b, char **a, int branches, int i8)
         if (!groups || !k || k > 7 || !step) return 0;
     }
     for (int i = 0; i < branches; ++i, a += stride) {
+        struct npu_conv_bank *bank = scratch.decoded.conv + i;
         unsigned inputs = number(a[3]), outputs = number(a[4]);
         if (flat) {
             if (!shape[0] || !shape[1] || inputs > 16383 / shape[0] / shape[1]) return 0;
@@ -68,12 +69,12 @@ static size_t convolution(struct npu_buffer b, char **a, int branches, int i8)
         if (!inputs || !outputs || outputs > NPU_CONV_OUTPUTS || (x | w | y) > 255 ||
             (groups > 1 && (inputs != groups || outputs != groups)) ||
             inputs/groups > NPU_CONV_WEIGHTS / outputs / (k*k) ||
-            fread(weights[i], k*k, inputs/groups * outputs, stdin) != inputs/groups * outputs ||
-            fread(bias[i], sizeof *bias[i], outputs, stdin) != outputs ||
-            (i8 && fread(scales[i], sizeof *scales[i], outputs, stdin) != outputs)) return 0;
+            fread(bank->weights, k*k, inputs/groups * outputs, stdin) != inputs/groups * outputs ||
+            fread(bank->bias, sizeof *bank->bias, outputs, stdin) != outputs ||
+            (i8 && fread(bank->scales, sizeof *bank->scales, outputs, stdin) != outputs)) return 0;
         c[i] = (struct npu_conv){number(a[1]), number(a[2]), inputs, outputs,
                                  scale(a[5]), i8 ? 0 : scale(a[7]), scale(a[stride - 1]),
-                                 x, w, y, weights[i], bias[i], i8 ? scales[i] : NULL, k, pad, step, groups};
+                                 x, w, y, bank->weights, bank->bias, i8 ? bank->scales : NULL, k, pad, step, groups};
     }
     if (fgetc(stdin) != EOF || ferror(stdin)) return 0;
     if (flat) {
@@ -193,11 +194,11 @@ static size_t compile(struct npu_buffer b, int n, char **a)
             !exact(stdin, scales, l.outputs * sizeof *scales)) return 0;
         return npu_encode_projection(b, &l, !strcmp(a[0], "linear-q"));
     }
-    if ((n == 9 || n == 12) && !strcmp(a[0], "conv-i8")) return convolution(b, a, 1, 1);
-    if (n == 11 && !strcmp(a[0], "classifier")) return convolution(b, a, 1, 0);
-    if ((n == 11 || n == 14 || n == 15) && !strcmp(a[0], "conv")) return convolution(b, a, 1, 0);
-    if (n == 21 && (!strcmp(a[0], "dual-u8") || !strcmp(a[0], "subsample2"))) return convolution(b, a, 2, 0);
-    if (n == 17 && !strcmp(a[0], "dual-i8")) return convolution(b, a, 2, 1);
+    if ((n == 9 || n == 12) && !strcmp(a[0], "conv-i8")) return convolution(a, 1, 1);
+    if (n == 11 && !strcmp(a[0], "classifier")) return convolution(a, 1, 0);
+    if ((n == 11 || n == 14 || n == 15) && !strcmp(a[0], "conv")) return convolution(a, 1, 0);
+    if (n == 21 && (!strcmp(a[0], "dual-u8") || !strcmp(a[0], "subsample2"))) return convolution(a, 2, 0);
+    if (n == 17 && !strcmp(a[0], "dual-i8")) return convolution(a, 2, 1);
     static const struct { const char *name; enum npu_op op; int fraction; } matrix[] = {
         {"relu", NPU_RELU, 0},
         {"mul-add", NPU_MUL_ADD, 12}, {"mul-add-rhs", NPU_MUL_ADD_RHS, 12},
@@ -405,8 +406,6 @@ static size_t tensor_bytes(const struct nbg_model *m, enum nbg_section_id sectio
     }
     return total;
 }
-
-static struct npu_workspace scratch;
 
 static int evaluate(const struct nbg_model *m, enum npu_sin_mode mode)
 {

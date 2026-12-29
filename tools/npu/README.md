@@ -269,7 +269,7 @@ The defaults are `3 0 1`. Use a square kernel of size 1, 3, 5 or 7,
 equal zero padding on all sides up to half the kernel width, and stride
 1 or 2. Each output extent is ⌊(input + 2 × PAD − K) / STRIDE⌋ + 1.
 The input and the output before stride reduction each use 13-bit axes.
-The compiler accepts up to 16,383 inputs and 256 outputs, subject to
+The compiler accepts up to 16,383 input and output channels, subject to
 the weight scratch limit in [conv.h](conv.h). The full input and the
 compressed kernel cache must fit together in 416 KiB.
 

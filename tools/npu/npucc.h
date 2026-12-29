@@ -166,6 +166,11 @@ size_t npu_encoder_block(struct npu_buffer, const char *name, const int *fractio
 struct npu_decode_workspace {
     uint32_t canonical[NPU_GRAPH_BYTES / 4];
     union {
+        struct npu_conv_bank {
+            uint8_t weights[NPU_CONV_WEIGHTS];
+            int32_t bias[NPU_CONV_OUTPUTS];
+            float scales[NPU_CONV_OUTPUTS];
+        } conv[2];
         float layernorm[2 * NPU_LN_MAX_AXIS];
         struct {
             int8_t weights[NPU_LINEAR_WEIGHTS];
