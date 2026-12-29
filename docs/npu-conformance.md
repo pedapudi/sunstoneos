@@ -350,6 +350,22 @@ and output acquisition. The SDK model stays on the host. Its
 [packed residual](vendor-firmware/data/npu-image-schedule.json) addresses
 84,672 bytes for 75,264 logical bytes. Prefetch bounds remain unverified.
 
+Keeping nine rounded projections in SRAM removes nine graph boundaries
+and 282,240 logical bytes of writes and reads per image. Both schedules
+use one submission. The first comparison [timed out](evidence/npu.jsonl)
+(`1798536840608559810-90021542`). Host simulation had passed. The SDK
+selects [input capacity](vendor-firmware/data/npu-image-schedule.json)
+at the start of each linked group. The compiler now sets it on all 27
+producers. The loader rejects a change partway through a residual.
+
+In [run 1798537789445105283-87a92ce1](evidence/npu.jsonl) the 17-graph
+pack (`3e247fef11f14cd3c84dcafd6036f9f877bfaa515ccbc39d68167b6f8abdab99`)
+and 26-graph control each matched all 1,001 logits on 96 timed frames.
+Mean device time fell from 1.395 to 1.372 ms. Mean wall time fell from
+1.477 to 1.447 ms, weighting serial and overlapped blocks equally.
+The two schedules had distinct timeout limits for diagnosis. The first
+failure did not identify the stalled operation.
+
 The host emulator decoded the SDK V2 graph directly. All 3,003 UINT8
 logits matched the SDK simulator. On the random image an independent
 reconstruction matched 659,904 intermediate bytes across 70 operations.

@@ -13,15 +13,16 @@ compiled 29 binaries. [LeNet](npu-conformance.md#lenet) ran with linked
 Softmax. [ShuffleNetV2](npu-conformance.md#rebuilt-shufflenetv2) matched
 five score pairs at 2.65 ms per image against 2.95 ms for the published
 graph. [MobileNetV1](npu-conformance.md#mobilenet) dropped from 2.734 to
-1.490 ms by keeping rows in SRAM. MobileNetV2 matched the source emulator
-at 26 linked outputs. Residual rounding differs from the SDK.
+1.490 ms by keeping rows in SRAM. The 17-graph MobileNetV2 sequence kept
+nine projections in SRAM and matched the native emulator at 1.447 ms.
+Residual rounding differs from the SDK.
 [Sin and Exp](npu-conformance.md#finite-binary16-inputs) matched
 independent math on every finite half input. The host rebuilds the deployed
 [Mimus pack](status/mimus.md) byte for byte. Fresh calibration now ignores
 unused tile rows. All 32 recordings matched the emulator on 3-1, including
 the three that differ from CPU text. Skipping 528 padded query blocks
-cut recognition from 3.439 to 3.305 s for 260.504 s of recorded speech
-with the same outputs.
+and [removing redundant transposes](npu-conformance.md#encoder-layout)
+cut recognition from 3.439 to 3.116 s for 260.504 s of recorded speech.
 
 The [v0.1 developer checklist](v0.1.md) is complete. On 3-1 the
 [candidate in slot A](status/storage.md) started after a physical power

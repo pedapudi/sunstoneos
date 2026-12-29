@@ -101,4 +101,4 @@ $$\text{NPU}(T) = 16\bigl(10\text{ }\mu\text{s}\cdot T_p + b\cdot T_p^2 + 0.025\
 
 1. **Measure copy pressure before implementing rebinding.** In the 512-frame recognition profile, step copies took 59.2 ms of CPU time and overlapped NPU execution ([status/npu.md](../status/npu.md)). Measure whether those copies increase memory contention under concurrent CPU and GPU load before adding the EL1 rebinding service.
 2. **Subsampling tile tuning.** Subsampling graphs of 32, 64 and 128 frames take 2.2 ms, 3.7 ms and 8.7 ms on hardware (`npu-tiled-execution-rebinding-tests`). Trade-offs against padding and pool size remain open.
-3. **Quantized transcript parity.** Localize and resolve the five transcript differences observed across the 32-recording NPU batch ([status/mimus.md](../status/mimus.md#transcript-differences)).
+3. **Quantized transcript quality.** Fresh calibration left [three CPU differences](../status/mimus.md#transcript-differences) across 32 recordings. Check word errors against independent transcripts before changing arithmetic to match the CPU.

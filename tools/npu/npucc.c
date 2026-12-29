@@ -190,13 +190,21 @@ static size_t seal(struct graph *g)
     return b[4];
 }
 
-enum dispatch { STANDARD, VISION, BATCH, STREAM_BATCH, DEEP, SOFTMAX, TEMPORAL, EXTERNAL_COPY, CONVERT };
+enum dispatch { STANDARD, VISION, RESIDUAL, BATCH, STREAM_BATCH, DEEP, SOFTMAX, TEMPORAL, EXTERNAL_COPY, CONVERT };
 
 static size_t finish(struct graph *g, u32 bytes, enum dispatch mode, const u32 *prefix, u32 program_step)
 {
     u32 *state = states(g, bytes);
     if (!state) return 0;
     u32 off = g->ranges[1];
+    /* Input capacity (bit 21) belongs to the linked group. Only the
+     * final Add selects a second input (bit 12) in its own command. */
+    u32 paired = g->steps;
+    if (mode == RESIDUAL) {
+        --paired;
+        while (paired && (g->descriptor[48*(paired-1)+18] & 0x03ffffff)) --paired;
+        mode = VISION;
+    }
     for (u32 i = 0; i < g->steps; ++i) {
         g->ranges[2 * i + 2] = off;
         if (mode == CONVERT) {
@@ -214,6 +222,7 @@ static size_t finish(struct graph *g, u32 bytes, enum dispatch mode, const u32 *
         int linked = mode == VISION && (g->descriptor[48*i + 18] & 0x03ffffff);
         int more = i + 1 < g->steps && (mode == BATCH || mode == DEEP || linked);
         u32 flags = bytes || mode == EXTERNAL_COPY ? 0x0493e040 : 0x04b3f040;
+        if (i >= paired) flags = i + 1 < g->steps ? 0x04b3e040 : 0x04b3f040;
         if (mode == CONVERT) flags = 0x04b3e040;
         if (mode == TEMPORAL) flags = i + 1 < g->steps ? 0x04b3e040 : 0x04b3f040;
         if (mode == DEEP) flags = more ? 0x04b3f040 : 0x04b3e040;
@@ -1801,9 +1810,12 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
     u32 steps = layout.steps, kernels = layout.kernels, links = layout.links;
     if (layout.input_scale < 0x00800000 || layout.input_scale >= 0x7f800000 ||
         layout.output_scale < 0x00800000 || layout.output_scale >= 0x7f800000) return 0;
-    if (kernels < 2 || kernels > steps || links >= kernels ||
+    u32 residual = !!layout.residual;
+    if (kernels < 2 || kernels > steps || layout.residual > 256 ||
+        residual > steps - kernels || links >= kernels + residual ||
         steps > UINT32_MAX / 192 || steps > out.bytes / 192) return 0;
-    struct layout l = {1,1,steps,steps,steps,1+3*steps+kernels+2*links,40+32*steps-8*links,kernels,0,0,0,1};
+    struct layout l = {1,1,steps,steps,steps,1+3*steps+kernels+2*links+residual,
+                       40+32*steps-8*links,kernels,0,0,0,1};
     if (!begin(&g, out, "vision", l)) return 0;
     memcpy(g.patch, (u32[7]){1,20,8,UINT32_MAX}, 28);
     u32 produced = 0; /* Output bytes produced in each plane, in row order. */
@@ -1813,13 +1825,28 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
         if (!next(context, &s)) return 0;
         u32 *d = g.descriptor + i*48, *p = s.words;
         int last = i + 1 == steps;
+        int add = residual && last;
         int load = s.src == UINT32_MAX, store = s.dst == UINT32_MAX;
         int input = !i || (s.halo & VISION_INPUT), output = last || (s.halo & VISION_OUTPUT);
         s.halo &= ~(VISION_INPUT | VISION_OUTPUT);
         if (load != !!pending || (load && input) || (store && (!links || output)) ||
-            ((load || store) && !s.bytes)) return 0;
+            ((load || store) && !s.bytes && !add)) return 0;
         uint64_t read, written;
-        if (s.bytes) {
+        if (add) {
+            /* The skip is the complete input. Keep the independent
+             * rounded projection until the pointwise sum consumes it. */
+            const u32 *shape = g.input + 1;
+            u32 width = shape[0], h = shape[1], c = shape[2], oz = layout.residual - 1;
+            const u32 *producer = d - 48;
+            if (!load || s.bytes || s.dst || produced || layout.output_rank != 4 ||
+                s.src_pitch || s.dst_pitch || s.height || s.halo ||
+                !nbg_restore_add(d, p, shape, producer[22] >> 8 & 255, oz) ||
+                (!s.encoded && memcmp(d, p, sizeof s.words))) return 0;
+            read = written = (uint64_t)width*h*c;
+            if (read != pending) return 0;
+            d[14] = d[13] + ((pending + 255) & ~255u);
+            tensor(g.output, width, h, c, 2, 2, layout.output_scale, oz, "uid_1_out_0");
+        } else if (s.bytes) {
             if (ci >= kernels || s.bytes > g.capacity - off) return 0;
             u32 channels = p[4] & 16383, groups = p[22] & (1u << 17) ? channels : 1;
             struct npu_conv c = {.width=p[1] >> 6 & 8191,.height=p[1] >> 19,
@@ -1849,7 +1876,8 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
             /* Independent pixels can form 64-lane rows. Interleave two
              * 32-wide or four 16-wide rows for shorter planes. */
             u32 area = c.width * c.height;
-            if (!input && !output && c.kernel == 1 && c.stride == 1 && groups == 1 &&
+            int projection = residual && i + 2 == steps;
+            if (!input && !output && !projection && c.kernel == 1 && c.stride == 1 && groups == 1 &&
                 !c.max_pool && (area <= 64 || !(area % 16))) {
                 u32 width = area <= 64 ? area : area % 32 ? 16 : area % 64 ? 32 : 64;
                 if (area / width < 8192) {
@@ -1880,6 +1908,8 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
             if (!load && (input_pitch | s.src) % 64) d[19] &= ~(1u << 26);
             read = (uint64_t)(c.inputs - 1) * input_pitch + area;
             u32 width = npu_conv_width(&c), height = npu_conv_height(&c);
+            if (projection && (!store || !load || width != g.input[1] || height != g.input[2] ||
+                               c.outputs != g.input[3] || s.height || c.max_pool)) return 0;
             /* A branch can write into alternating planes of an external
              * tensor. The gap is neither written nor marked as ready. */
             u32 plane = width * height, pitch = s.dst_pitch ? s.dst_pitch : plane;
@@ -1946,10 +1976,10 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
             (!input && !output && !load && !store && s.src < y && s.dst < x)) return 0;
         if (!input && !load && x > peak) peak = x;
         if (!output && !store && y > peak) peak = y;
-        u32 count = 3 + !!s.bytes + load + store;
+        u32 count = 3 + !!s.bytes + load + store + add;
         if (count > l.patches - first) return 0;
-        pass(&g, i, s.bytes ? "Convolution" : "TensorCopy", i+1, s.bytes ? 2 : 1,
-             s.bytes ? 2 : 8, first, count);
+        pass(&g, i, add ? "TensorAdd" : s.bytes ? "Convolution" : "TensorCopy",
+             i+1, s.bytes ? 2 : 1, s.bytes || add ? 2 : 8, first, count);
         const u32 patches[][7] = {{0,20,0,0,0,1},{1,24,load ? 8 : input ? 1 : 3,input ? 0 : UINT32_MAX,s.src},
             {1,28,store ? 8 : output ? 2 : 3,output ? 0 : UINT32_MAX,s.dst},
             {1,84,8,UINT32_MAX,read_end,1},{1,76,8,UINT32_MAX,write_end,1},{1,20,5,ci,0,1}};
@@ -1958,9 +1988,10 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
         if (load) memcpy(patch + 21, patches[3], sizeof patches[3]);
         if (store) memcpy(patch + (3+load)*7, patches[4], sizeof patches[4]);
         if (s.bytes) memcpy(patch + (count-1)*7, patches[5], sizeof patches[5]);
+        if (add) memcpy(patch + (count-1)*7, (u32[7]){1,136,1}, 28);
         first += count;
         ci += !!s.bytes;
     }
     *g.pool = peak ? peak + 1024 : 0; /* Same external access tail as the subsampler. */
-    return ci == kernels && !links && !pending ? finish(&g, off, VISION, NULL, 0) : 0;
+    return ci == kernels && !links && !pending ? finish(&g, off, residual ? RESIDUAL : VISION, NULL, 0) : 0;
 }

@@ -141,7 +141,7 @@ static int read_vision(void *context, struct npu_vision_step *s)
     s->src = h[0];
     s->dst = h[1];
     s->bytes = h[2];
-    if (!s->bytes) {
+    if (!s->bytes && s->src != UINT32_MAX) { /* Only Add reads a ring without coefficients. */
         memcpy(s->words, h + 3, 16);
         return 1;
     }
@@ -177,7 +177,7 @@ static size_t compile_vision(struct npu_buffer *out)
      * step adds at most 516 bytes of records including six patches.
      * Reshaping a pointwise bank can change the final symbol of each
      * of eight streams. Allow one more 64-byte line per stream. */
-    if (layout.kernels < 2 || layout.kernels > layout.steps || layout.links >= layout.kernels ||
+    if (layout.kernels < 2 || layout.kernels > layout.steps || layout.links >= layout.steps ||
         28ull * layout.steps + 192ull * layout.kernels > used) goto done;
     uint64_t bound = 2048 + (uint64_t)used + 1024ull * layout.steps;
     out->bytes = bound < UINT32_MAX ? bound : UINT32_MAX;

@@ -598,7 +598,7 @@ def center(width, k, pad, src, dst):
 
 
 ring = 0xffffffff
-pair = struct.pack('<3IffI', 2, 2, 1, 1, 1, 4)
+pair = struct.pack('<3IffII', 2, 2, 1, 1, 1, 4, 0)
 start = pair + center(7, 3, 0, 0, ring)
 graph.write_bytes(run('compile', 'vision', data=start + center(5, 5, 2, ring, 0)))
 pixels = np.arange(49, dtype='u1').reshape(7, 7)
@@ -609,7 +609,7 @@ run('compile', 'vision', data=start + center(6, 5, 2, ring, 0), reject=True)
 flagged = bytearray(start)
 flagged[len(pair) + 28 + 2*4 + 3] |= 1
 run('compile', 'vision', data=flagged + center(5, 5, 2, ring, 0), reject=True)
-start = struct.pack('<3IffI', 3, 2, 0, 1, 1, 4) + center(7, 3, 0, 0, 0)
+start = struct.pack('<3IffII', 3, 2, 0, 1, 1, 4, 0) + center(7, 3, 0, 0, 0)
 # The CLI must size its external pool independently of the embedded workspace.
 far = (1 << 22) + 32
 last = center(5, 5, 2, far, 0)
@@ -818,6 +818,28 @@ else:
             bad.graph.node[index].input[field] = value
             with np.testing.assert_raises_regex(ValueError, error):
                 compile_sequence(bad, None, work / 'npucc', d / 'bad', fuse=True)
+
+        # Move the skip to the graph input. Saturation happens before Add,
+        # and the branch's code scale differs from the skip's.
+        nodes[3].input[0] = 'x'
+        block = helper.make_model(helper.make_graph(nodes[:6], 'residual', [image], [logits], tensors))
+        compile_sequence(block, None, work / 'npucc', d / 'block', fuse=True)
+        assert not json.loads((d / 'block/plan.json').read_text())['edges']
+        codes = np.array([-32, -7, 9, 32])
+        got = emulate(d / 'block', work / 'npucc', dict(x=(128 + codes).astype('u1').tobytes()))
+        expected = 128 + codes + np.rint((8 * codes).clip(-128, 127) / 2)
+        assert got['codes'] == expected.astype('u1').tobytes()
+        pack = (d / 'block/models.region').read_bytes()
+        offset, count = struct.unpack_from('<QQ', pack, 16)
+        # Switching input capacity mid-group can stall the accelerator.
+        graph.write_bytes(nbg_fixture.rewrite(pack[offset:offset+count], lambda s: struct.pack_into(
+            '<I', s[nbg_fixture.STATES], 40 + 4, 0x0493e040)))
+        run('inspect', graph, reject=True)
+        # A different start within the same ring would consume stale bytes.
+        graph.write_bytes(nbg_fixture.rewrite(pack[offset:offset+count], lambda s: struct.pack_into(
+            '<I', s[nbg_fixture.PATCH], -4 * 28 + 16,
+            struct.unpack_from('<I', s[nbg_fixture.PATCH], -4 * 28 + 16)[0] + 1)))
+        run('inspect', graph, reject=True)
 
         # A complete OIHW bank is larger than the decoder's weight array.
         # The final partial bank must retain its biases and NCHW offset.

@@ -320,7 +320,7 @@ def _ports(compiler, payloads, operands, banks=()):
     return tensors
 
 
-def _fuse(compiler, payloads, ports, tensors, x, y, banks):
+def _fuse(compiler, payloads, ports, tensors, x, y, banks, add):
     """Keep a single image chain inside the device. No value may escape early."""
     previous = x
     for names in ports:
@@ -330,24 +330,24 @@ def _fuse(compiler, payloads, ports, tensors, x, y, banks):
         previous = names[-1]
     if previous != y:
         raise ValueError('fusion requires the final stage to be the model output')
-    if len(payloads) == 1:
-        return payloads[0]
-
     layers = []
     for i, payload in enumerate(payloads):
         fields = sections_of(payload)
         height = int(tensors[ports[i][0]]['sizes'].split(',')[1]) if i in banks else None
         layers.append(Layer(fields, height))
     program = Vision()
-    program.chain(layers)
+    program.chain(layers, add and add[1])
+    if program.residual:
+        y = add[0]
     input_scale, = struct.unpack_from('<I', layers[0].fields[1], 40)
-    output_scale, = struct.unpack_from('<I', layers[-1].fields[2], 40)
+    output = add[1] if program.residual else layers[-1].fields
+    output_scale, = struct.unpack_from('<I', output[2], 40)
     result = program.compile(compiler, input_scale, output_scale, int(tensors[y]['rank']))
     for name, actual in _ports(compiler, [result], [[x, y]]).items():
         if not tensors[name].items() <= actual.items():
             raise ValueError('fusion changed the external image format')
         tensors[name] = actual
-    return result
+    return result, y
 
 
 def _lower(compiler, stages, ports, uses, fuse):
@@ -371,6 +371,7 @@ def _lower(compiler, stages, ports, uses, fuse):
         start = end
     tensors = _ports(compiler, payloads, ports, banks)
     merged, names = [], []
+    chains = iter(chains)
     for start, end in chains:
         # A filter bank can write a pool slice inside a graph. Keep split
         # boundary stages as their own graphs with full external ports.
@@ -390,8 +391,17 @@ def _lower(compiler, stages, ports, uses, fuse):
         names.extend(ports[start:left])
         x, y = ports[left][0], ports[right-1][-1]
         compact = {i-left for i in banks if left <= i < right}
-        merged.append(_fuse(compiler, payloads[left:right], ports[left:right], tensors, x, y, compact))
-        names.append([x, y])
+        # An ordered residual, Add(projection, original), can consume
+        # the projection in SRAM if no other reader needs the value.
+        add = None
+        if (right == end < len(stages) and stages[end][0][1] == 'add-u8'
+                and ports[end][:-1] == [y, x] and uses[y] == 1):
+            add = ports[end][-1], sections_of(payloads[end])
+        result, output = _fuse(compiler, payloads[left:right], ports[left:right], tensors, x, y, compact, add)
+        if output != y:
+            next(chains)  # Add is now part of the preceding image graph.
+        merged.append(result)
+        names.append([x, output])
         merged.extend(payloads[right:end])
         names.extend(ports[right:end])
     return merged, names, tensors

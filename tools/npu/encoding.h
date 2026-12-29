@@ -15,6 +15,7 @@ struct npu_vision_step {
 };
 struct npu_vision_layout {
     uint32_t steps, kernels, links, input_scale, output_scale, output_rank;
+    uint32_t residual; /* Terminal Add output zero + 1, or zero for no Add. */
 };
 size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *, struct npu_vision_layout layout,
                   int (*next)(void *, struct npu_vision_step *), void *);

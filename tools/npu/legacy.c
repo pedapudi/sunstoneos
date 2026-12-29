@@ -548,6 +548,10 @@ static int read_vision(void *context, struct npu_vision_step *s)
         return 1;
     }
     struct nbg_span coeff;
+    if (op.kind == 2 && d[0] == 0x80100046) {
+        s->encoded = 1;
+        return 1;
+    }
     if (op.kind != 2 || !nbg_model_table(m, NBG_COEFF_TABLE, r->bank++, &coeff)) return 0;
     s->encoded = 1;
     s->halo = (x.source == 1 ? VISION_INPUT : 0) | (y.source == 2 ? VISION_OUTPUT : 0);
@@ -566,8 +570,12 @@ static int canonical_vision(struct npu_workspace *w, struct npu_buffer graph, co
     if (!nbg_model_section(m, NBG_NN, &r.desc) || r.desc.bytes != (uint64_t)steps * 192) return 0;
     unsigned kernels = m->sections[NBG_COEFF_TABLE].bytes / 8;
     unsigned patches = m->sections[NBG_PATCH].bytes / 28, base = 1 + 3*steps + kernels;
-    if (patches < base || (patches - base) % 2) return 0;
-    struct npu_vision_layout layout = {steps, kernels, (patches-base)/2, x->scale_bits, y->scale_bits, y->dimensions};
+    /* Each SRAM pair contributes two ends. A terminal Add contributes
+     * one more patch for the skip input. */
+    if (patches < base) return 0;
+    uint32_t residual = (patches - base) % 2 ? (uint32_t)y->zero_point + 1 : 0;
+    struct npu_vision_layout layout = {steps, kernels, (patches-base)/2, x->scale_bits,
+                                       y->scale_bits, y->dimensions, residual};
     size_t bytes = npu_vision(graph, &w->decoded, layout, read_vision, &r);
     return bytes == m->bytes && !memcmp(graph.words, m->data, bytes);
 }
@@ -664,6 +672,21 @@ static int images(struct npu_workspace *work, const struct nbg_model *model,
             if (npu_cancelled(cancel) || !nbg_model_operation(model, i, &op) ||
                 op.index != i-1) return 0;
             memcpy(d, desc.data + (i-1)*sizeof d, sizeof d);
+            if (!sdk && op.kind == 2 && d[0] == 0x80100046) {
+                /* The loader and canonical encoder establish a full, contiguous
+                 * ring. Check the producer populated it before reading a code. */
+                struct nbg_patch p;
+                unsigned n = mem.size[2];
+                if (i + 1 != h->operation_count || n != mem.size[1] || n > mem.size[8] ||
+                    !nbg_model_patch(model, op.first_patch+1, &p) || p.source != 8 ||
+                    p.source_offset > mem.size[8] - n) return 0;
+                uint8_t *primary = mem.region[8] + p.source_offset;
+                if (check) {
+                    if (memchr(primary, 0, n)) return 0;
+                    memset(mem.region[2], 1, n);
+                } else npu_add_image(d, primary, mem.region[1], mem.region[2], n);
+                continue;
+            }
             if (softmax && h->operation_count - i == SOFTMAX_STEPS) {
                 uint32_t *tables = graph.words + (graph.bytes - SOFTMAX_COEFF_BYTES)/4;
                 if (!classifier(model, &mem, i, d, tables, check)) return 0;

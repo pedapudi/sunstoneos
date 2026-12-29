@@ -10,6 +10,8 @@ int16_t npu_output_code(float code);
 
 /* NN UINT8 Add, before restoring the zero point and clamping to a byte. */
 int npu_residual_code(double left, double right, float correction);
+void npu_add_image(const uint32_t d[48], const uint8_t *x, const uint8_t *skip,
+                   uint8_t *y, unsigned count);
 
 /* Add/Sub scale binary16 inputs by 2^output. Mul scales the signed
  * code product by 2^(output-left-right). */

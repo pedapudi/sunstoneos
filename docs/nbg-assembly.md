@@ -12,7 +12,7 @@ Every one-call requirements or assembly call verifies the container checksum fir
 | --- | --- | --- |
 | Feature word | `0x02d00027` | `0x0a` |
 | Initialization layer ID | `0xffff` | `0xffffffff` |
-| Operation state word 1 | `0x0491e040` | `0x0493e040`, `0x04b3e040` (16-bit), or `0x04b3f040` (second input) |
+| Operation state word 1 | `0x0491e040` | `0x0493e040`, `0x04b3e040` (also used by [linked residual producers](hardware/npu-command-formats.md#load-state-stream)), or `0x04b3f040` (second input) |
 | Relocation record bytes | 40 | 28 |
 | Admitted operation kinds | NN (2) | NN (2), NT (8), ACT (7), SP (6), SH (1) |
 

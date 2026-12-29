@@ -23,7 +23,7 @@ Every load-state entry pairs a register header word with an operand word.
 
 | Header and operand | Kinds | Class | Meaning |
 | --- | --- | --- | --- |
-| `0x08010e4c`, operand | 2, 6, 7, 8 | Unknown (bit 12 Inferred) | Observed values `0x0493e040`, `0x04b3e040`, `0x04b3f040` (`0x0491e040` in `0x1001e`). Bit 12 is set whenever the descriptor uses a second input |
+| `0x08010e4c`, operand | 2, 6, 7, 8 | Inferred bits 12 and 21 | A [linked residual group](../vendor-firmware/data/npu-image-schedule.json) uses `0x04b3e040` on its producers and `0x04b3f040` on Add. Bit 21 covers the group's input capacity. Bit 12 selects the second input per operation. Also seen `0x0493e040` and the older `0x0491e040`. Other fields remain unresolved |
 | `0x08010e5a`, `0x00451440` | 2, 6, 7, 8 | Unknown | Constant across every inspected graph |
 | `0x08010428`, operand | 2, 6, 7, 8 | Named | Device address of the 192-byte descriptor (`NN_base + 192 * slot`), preserving low 6 flag bits |
 | `0x08010429`, `0` | 2, 6, 7, 8 | Unknown | Zero across every inspected graph |

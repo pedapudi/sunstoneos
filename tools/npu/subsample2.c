@@ -1,4 +1,5 @@
 #include "subsample2.h"
+#include "nbg_pointwise.h"
 
 uint32_t npu_subsample2_lower(const struct npu_conv c[2], uint32_t descriptors[96],
                               uint8_t *coeff, uint32_t capacity, uint32_t ranges[4], uint32_t *sram)
@@ -53,18 +54,17 @@ uint32_t npu_conv_link(uint32_t descriptors[96], int high, uint32_t *sram)
         }
         start = a[14];
     }
-    a[11] = b[11] = start;
-    a[12] = b[12] = start + cache;
+    a[11] = start;
+    a[12] = start + cache;
+    if (b[12]) { /* A coefficient-free consumer has no filter cache. */
+        b[11] = start;
+        b[12] = start + cache;
+    }
     *sram = input ? 512 * 1024 : a[12];
     if (a[12] + (high ? ring : input) > 512 * 1024) return 0;
 
     a[18] |= ring / 64;
     a[19] &= 1u << 26;
-    b[8] &= ~1u;
-    b[13] = b[14] = 0;
-    b[19] &= ~(1u << 26);
-    b[20] |= ring / 64;
-    b[21] = 0;
-    b[31] |= 15 << 11; /* Keep the pooling stride. */
+    nbg_link_primary(b, ring);
     return ring;
 }

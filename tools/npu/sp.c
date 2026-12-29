@@ -1,6 +1,7 @@
 /* Matrix arithmetic for the A733. Add/sub run on the stream processor.
  * Fixed-point multiplication uses the neural engine's pointwise mode. */
 #include "sp.h"
+#include "nbg_pointwise.h"
 #include <float.h>
 #include <string.h>
 
@@ -390,6 +391,26 @@ int npu_residual_code(double left, double right, float correction)
     if (total.sticky && total.value - n == .5f && n >= 0) ++n;
     if (total.sticky && total.value - n == -.5f && n <= 0) --n;
     return n;
+}
+
+void npu_add_image(const uint32_t d[48], const uint8_t *x, const uint8_t *skip,
+                   uint8_t *y, unsigned count)
+{
+    uint32_t a = nbg_add_left(d), b = nbg_add_right(d);
+    float left, right, high, low;
+    memcpy(&left, &a, 4);
+    memcpy(&right, &b, 4);
+    memcpy(&high, d + 29, 4);
+    memcpy(&low, d + 30, 4);
+    float correction = sp_half((d[36] & 65535) << 1);
+    int iz = d[22] & 255, oz = d[22] >> 8 & 255;
+    for (unsigned i = 0; i < count; ++i) {
+        double term = (x[i] - iz) * (double)left;
+        if (term < low) term = low;
+        if (term > high) term = high;
+        int value = npu_residual_code(term, skip[i] * (double)right, correction) + oz;
+        y[i] = value < 0 ? 0 : value > 255 ? 255 : value;
+    }
 }
 
 int sp_residual_evaluate(int point_fraction, int output_fraction, int16_t point,

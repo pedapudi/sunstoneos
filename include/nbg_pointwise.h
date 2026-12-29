@@ -110,4 +110,39 @@ static inline uint32_t nbg_add_descriptor(uint32_t d[48], const uint32_t size[3]
     return sram;
 }
 
+static inline uint32_t nbg_add_left(const uint32_t d[48])
+{
+    return (d[2] >> 26 & 1) | (d[15] >> 22 & 63) << 1 | (d[17] >> 24) << 7 |
+           (d[22] >> 18 & 255) << 15 | (d[2] >> 27) << 23 |
+           (d[15] & (3u << 28)) | (d[27] & (1u << 30));
+}
+
+static inline uint32_t nbg_add_right(const uint32_t d[48])
+{
+    return (d[23] >> 2) | (d[27] >> 31) << 30;
+}
+
+/* Recover arithmetic only. A private input occupies the complete preceding
+ * image, even when a standalone Add would refill one tile at a time. */
+static inline uint32_t nbg_restore_add(uint32_t d[48], const uint32_t p[48],
+                                      const uint32_t size[3], uint32_t input_zero, uint32_t output_zero)
+{
+    uint32_t zero = p[22] >> 8 & 255;
+    if (output_zero > 255 || zero > output_zero || ((output_zero - zero) & 1)) return 0;
+    return nbg_add_descriptor(d, size, input_zero, zero, nbg_add_left(p), nbg_add_right(p),
+                              p[36] & 65535, p[29], p[30]);
+}
+
+/* The primary SRAM input depends on the previous NN store. Word 21
+ * shares its address field with the high bits of the Add correction. */
+static inline void nbg_link_primary(uint32_t d[48], uint32_t bytes)
+{
+    d[8] &= ~1u;
+    d[13] = d[14] = 0;
+    d[19] &= ~(1u << 26);
+    d[20] |= bytes / 64;
+    d[21] &= 0xfc000000;
+    d[31] |= 15 << 11;
+}
+
 #endif

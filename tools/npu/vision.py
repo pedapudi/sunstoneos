@@ -13,6 +13,7 @@ class Vision:
         self.program = bytearray()
         self.steps = self.kernels = self.links = 0
         self.previous = None
+        self.residual = 0
 
     def conv(self, fields, src, dst, *, consume=True, whole=True, pitch=0):
         """Connect whole adjacent images in a branch with fixed pool offsets."""
@@ -38,7 +39,7 @@ class Vision:
         self.steps += 1
         self.kernels += 1
 
-    def chain(self, layers):
+    def chain(self, layers, add=None):
         """Emit each private band in order. Only its two ends touch DRAM."""
         self.previous = None
         src = 0
@@ -52,6 +53,17 @@ class Vision:
                 dst = align(src + a.image)
             if len(a.fields[7]) != 192:
                 self.channels(a.fields, src, dst)
+            elif (final and add and not height and len(group) > 1 and
+                  not b.pooled and
+                  align(b.image) + align(b.size) + b.cache <= SPACE):
+                # Keep the rounded projection until Add reads it. Its
+                # other operand remains the original graph input.
+                self._bands(group, 0, src, RING, not first, False)
+                self.program.extend(struct.pack('<7I', RING, 0, 0, 0, 0, 0, 0))
+                self.program.extend(add[7])
+                self.residual = 1 + struct.unpack_from('<I', add[2], 44)[0]
+                self.steps += 1
+                self.links += 1
             else:
                 self._bands(group, height, src, dst, not first, final)
             src = dst
@@ -118,8 +130,8 @@ class Vision:
         self.steps += 1
 
     def compile(self, compiler, input_scale, output_scale, output_rank):
-        header = struct.pack('<6I', self.steps, self.kernels, self.links,
-                             input_scale, output_scale, output_rank)
+        header = struct.pack('<7I', self.steps, self.kernels, self.links,
+                             input_scale, output_scale, output_rank, self.residual)
         return subprocess.check_output([compiler, 'compile', 'vision'], input=header + self.program)
 
 
@@ -146,7 +158,8 @@ class Layer:
         self.kernel = d[0] >> 2 & 15
         self.pad = -(d[2] >> 3) & 7
         self.stride = 1 + (d[20] >> 30 & 1)
-        self.band = self.kernel in (1, 3) and self.kernel >= self.stride and not d[31] & 4
+        self.pooled = bool(d[31] & 4)
+        self.band = self.kernel in (1, 3) and self.kernel >= self.stride and not self.pooled
         if height:
             if (height - rows) % self.stride or height < rows or not self.band:
                 raise ValueError('short filter bank changed stride or padding')

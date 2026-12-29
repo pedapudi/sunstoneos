@@ -549,22 +549,8 @@ static int add_u8(const struct run *r)
         q[i].zero = t->zero_point;
     }
     if (!matches(r, npu_encode_add(r->canonical, r->x[0].sizes, q))) return 0;
-    const uint32_t *d = words(r, NBG_NN);
-    unsigned offset = d[36] & 0xffff;
-    float correction = sp_half(offset << 1);
-    float high, low;
-    memcpy(&high, &d[29], 4);
-    memcpy(&low, &d[30], 4);
-    double left = q[0].scale / q[2].scale, right = q[1].scale / q[2].scale;
     unsigned count = r->x[0].logical_bytes;
-    for (unsigned i = 0; i < count; ++i) {
-        double a = ((int)r->input[i] - (int)q[0].zero) * left;
-        if (a < low) a = low;
-        if (a > high) a = high;
-        double b = r->input[count+i] * right;
-        int value = npu_residual_code(a, b, correction) + (int)(d[22] >> 8 & 255);
-        r->output[i] = value < 0 ? 0 : value > 255 ? 255 : value;
-    }
+    npu_add_image(words(r, NBG_NN), r->input, r->input + count, r->output, count);
     return 1;
 }
 
