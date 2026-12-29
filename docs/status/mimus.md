@@ -48,6 +48,7 @@ valid-row calibration and 260.504 s of audio on 3-1.
 | Direct position scores and row factors | 9,330 | 2,798.171 ms | 422.618 ms | 1798542878515646254-1bca8609 |
 | Overlap the last entry transfer with attention | 9,330 | 2,736.210 ms | 430.261 ms | 1798544290415947915-e66b2eaf |
 | Keep the rounded maximum in SRAM | 9,330 | 2,705.925 ms | 429.043 ms | 1798546106909517492-55ca888d |
+| Reuse tile buffers after the last reader | 9,330 | 2,689.963 ms | 421.626 ms | 1798555582739721534-93309b10 |
 
 On a [second development batch](../evidence/npu.jsonl) (`1798547991285485277-5877fa52`),
 32 different speakers supplied 284.655 s of uncut 6–16 s recordings.
@@ -78,9 +79,12 @@ Mimus `b650ab601` can run the first query against the first key while
 the CPU collects the last entry tile. All 22 multi-tile clips ran faster
 and saved 62.040 ms together. The ten single-tile clips took 0.079 ms
 more in total. Sharing the rounded maximum then saved 30.285 ms across
-all 32 clips. All outputs and saturation counts agreed. The combined
-saving over 3,439.490 ms was 21.3%, giving a real-time factor of 0.01039
-excluding model load and preparation. Copy time overlaps device execution.
+all 32 clips. Mimus `d1055cfb0` then shared storage between tensors
+with disjoint lifetimes. At 512 frames the encoder workspace fell from
+1,637,376 to 1,104,256 bytes. The 15.962 ms difference is a single
+comparison. All outputs and saturation counts agreed. Recognition took
+0.01033× audio duration excluding model load and preparation. Copy time
+overlaps device execution.
 The fresh and deployed packs both made 62 word errors on 551 development
 words, despite their different levels of agreement with CPU text.
 

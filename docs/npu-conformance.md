@@ -597,6 +597,13 @@ Two rows of 32,768 elements left one value for a second dispatch.
 
 ## Larger graphs and connected stages
 
+The second operation in a matrix chain reads the rounded intermediate
+at its own scale. On 17×173 matrices the source emulator, SDK simulator
+and independent round-to-even, saturating arithmetic agreed on all
+8,823 codes. The cases used Q1 × Q3 → Q3 followed by addition with
+binary16 in either operand order → Q4, and binary16 addition → Q3
+followed by multiplication with Q4 → Q2.
+
 A private ReLU and a binary16 conversion can share the converter's
 lower clamp. Scaling by a positive power of two and rounding both
 preserve order and zero. A shared input keeps its negative codes for
