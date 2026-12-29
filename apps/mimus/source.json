@@ -1,6 +1,6 @@
 {
   "repository": "https://github.com/pedapudi/mimus.git",
-  "revision": "17545e7ac16e1ed08351e298a6dc5e51e2cfd069",
+  "revision": "20e18ab95a507353b9d2285fba4300816bd8e38d",
   "base_revision": "38a964e0182e87dc77250d1d1a7ce7fcee03c59e",
   "local_worktree": "~/git/mimus-worktrees/sunstoneos",
   "branch": "port/sunstoneos",

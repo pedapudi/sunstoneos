@@ -1,6 +1,6 @@
 # Mimus application acceptance
 
-**Recorded speech works on the board.** Port 3-1 ran the [pinned Mimus application](../../apps/mimus/source.json) (`d68b38932`) on SunstoneOS `2cea4abaa` with eight workers. CPU and NPU runs used the same 32 recordings. The checked GPU path used one 20.46 s clip. Live microphone input and Bluetooth delivery remain unverified.
+**Recorded speech works on the board.** Port 3-1 ran Mimus `d68b38932` on SunstoneOS `2cea4abaa` with eight workers. CPU and NPU runs used the same 32 recordings. The checked GPU path used one 20.46 s clip. Live microphone input and Bluetooth delivery remain unverified.
 
 **Source-built encoder.** [The toolkit](../../tools/npu/README.md) rebuilt
 the current graph pack and layer table byte for byte from the two source
@@ -33,6 +33,25 @@ Clip 23 switched between blank and a token at frame 191 when the NPU
 prefix reached layer 13. Substituting an exact inverse square root in
 the host normalization restored clip 23 alone. That experiment helps
 locate the error. The device still uses a piecewise linear approximation.
+
+**Skipping padded attention.** The [pinned application](../../apps/mimus/source.json)
+(`20e18ab95`) reuses keys across queries and skips blocks with no speech
+rows. The [two schedule runs](../evidence/mimus.jsonl) used the same fresh
+valid-row calibration and 260.504 s of audio on 3-1.
+
+| Mimus | NPU jobs | Recognition | Time copying attention inputs | Run |
+| --- | ---: | ---: | ---: | --- |
+| Key reuse | 9,858 | 3,432.775 ms | 488.118 ms | 1798530097987848851-0c8b155c |
+| Skip empty queries | 9,330 | 3,305.090 ms | 415.062 ms | 1798530773911908584-9e0f54a2 |
+
+Key reuse freed 47,104 static bytes. Its 6.715 ms difference from the
+original schedule is too small to establish a speedup. Skipping 528 jobs
+saved 127.685 ms over key reuse alone. All 13 affected recordings ran
+faster, accounting for 124.759 ms of that difference. All 32 probability
+checksums, saturation counts and formatted results stayed identical.
+The total saving over the original was 134.400 ms (3.9%).
+The fresh and deployed packs both made 62 word errors on 551 development
+words, despite their different levels of agreement with CPU text.
 
 **Why the reciprocal changed.** The initial fresh pack
 (`1798494708382829829-a4e3c4b1`) missed 29 probability checksums.
