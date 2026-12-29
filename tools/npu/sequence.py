@@ -12,7 +12,35 @@ from graph_pack import PAGE, inspect, pack, sections_of
 from vision import Layer, SPACE, Vision, partition
 
 
-def stages(graph, formats, conversions, uses):
+def _matrix_pair(nodes, i, values, conversions):
+    first, second = nodes[i-1], nodes[i]
+    x = first.output[0]
+    # Standalone Add takes two halves. An unconverted product needs
+    # mixed Add, so preserve that pairing even in Add -> Mul -> Add.
+    if first.op_type == 'Mul':
+        return second.op_type == 'Add' and x in second.input
+    if first.op_type != 'Add' or second.op_type != 'Mul' or second.input[1] != x:
+        return False
+    y = second.output[0]
+    if (y not in conversions and i + 1 < len(nodes)
+            and nodes[i+1].op_type == 'Add' and y in nodes[i+1].input):
+        return False
+
+    # Add -> Mul can stay linked for broadcasts or when the ring
+    # and one tile cannot fit. Match the 16-bit tile in sp.c.
+    shape = values[x].type.tensor_type.shape
+    if (len(shape.dim) != 2 or any(a not in values or values[a].type.tensor_type.shape != shape
+                                   for a in (*first.input, second.input[0], y))):
+        return False
+    rows, cols = (d.dim_value for d in shape.dim)
+    if not rows or not cols:
+        return False
+    width = min(cols, 127)
+    height = min(rows, 127, 320 // width)
+    return 2 * rows * cols <= SPACE - ((2 * width * height + 255) & ~255)
+
+
+def stages(graph, formats, conversions, uses, values, fuse):
     # Do not erase an observable value or move an intermediate rounding point.
     constants = {t.name for t in graph.initializer}
     i = 0
@@ -81,11 +109,12 @@ def stages(graph, formats, conversions, uses):
                     i += 1
             yield group
             continue
-        if node.op_type == 'MatMul' and i < len(graph.node) and uses[x] == 1:
-            relu = graph.node[i]
-            if (relu.op_type == 'Relu' and list(relu.input) == [x]
-                    and x not in conversions and formats[x] == formats[relu.output[0]]):
-                yield [node, relu]
+        if i < len(graph.node) and uses[x] == 1 and x not in conversions:
+            after = graph.node[i]
+            if ((node.op_type == 'MatMul' and after.op_type == 'Relu' and list(after.input) == [x]
+                 and formats[x] == formats[after.output[0]])
+                    or (fuse and formats[x].startswith('q') and _matrix_pair(graph.node, i, values, conversions))):
+                yield [node, after]
                 i += 1
                 continue
         yield [node]
@@ -410,8 +439,6 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
     from onnx import helper
     from import_onnx import checked_graph, compile_args
 
-    if fuse and formats is not None:
-        raise ValueError('image fusion needs calibrated or quantized images')
     if directory.exists():
         raise ValueError('choose a new sequence directory')
     graph = checked_graph(model, infer=True)
@@ -468,7 +495,7 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
     relu_inputs = {n.input[0] for n in graph.node if n.op_type == 'Relu'
                    and n.input[0] in converted and readers[n.input[0]] == 1
                    and converted[n.input[0]] == dtype[n.output[0]] != 'f16'}
-    for nodes in stages(graph, dtype, converted, readers):
+    for nodes in stages(graph, dtype, converted, readers, values, fuse):
         local = {x for n in nodes for x in n.output}
         args = [x for n in nodes for x in n.input if x and x not in local]
         operands = [x for x in args if x not in constants]
@@ -499,6 +526,8 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
             cmd, data = _encoded(fragment, values)
         elif dtype is not None:
             stage_formats = [converted.get(x, dtype[x]) for x in operands] + [dtype[y]]
+            if len(nodes) == 2 and nodes[0].op_type in ('Mul', 'Add'):
+                stage_formats.insert(-1, dtype[nodes[0].output[0]])
             if (len(nodes) == 1 and nodes[0].op_type == 'Relu' and len(operands) == 1
                     and stage_formats[0] == stage_formats[-1] != 'f16'):
                 x = operands[0]

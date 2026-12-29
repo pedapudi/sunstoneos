@@ -569,16 +569,46 @@ static int add_u8(const struct run *r)
     return 1;
 }
 
+static int arithmetic_chain(const struct run *r, unsigned op)
+{
+    struct nbg_patch read;
+    struct nbg_span desc;
+    uint32_t d[48];
+    if (!nbg_model_patch(&r->model, 7, &read) ||
+        !nbg_model_section(&r->model, NBG_NN, &desc) || desc.bytes != 2 * sizeof d) return 0;
+    memcpy(d, desc.data, sizeof d);
+    enum npu_op kind = op == 6 ? NPU_ADD_MUL_RHS : read.source == 8 ? NPU_MUL_ADD_RHS : NPU_MUL_ADD;
+    enum sp_op first = kind == NPU_ADD_MUL_RHS ? SP_ADD : SP_MUL;
+    int x = r->x[0].fixed_position, z = r->x[1].fixed_position;
+    int w = r->x[2].fixed_position, y = r->y->fixed_position;
+    /* No port records the SRAM tensor. Invert the producer's scale,
+     * then check both its store and the consumer's read by re-encoding. */
+    int64_t middle = sp_first_shift(d);
+    if (first == SP_MUL) middle += (int64_t)x + z;
+    const uint32_t *sizes = r->x->sizes;
+    if (middle < INT32_MIN || middle > INT32_MAX ||
+        !matches(r, npu_chain(r->canonical, kind, sizes[1], sizes[0], x, z, w, middle, y))) return 0;
+    struct sp_fractions input = {x, z, middle}, product = {w, middle, y};
+    size_t plane = r->y->logical_bytes;
+    for (size_t i = 0; i < plane; i += 2) {
+        const uint8_t *p = r->input + i;
+        int16_t stored, result;
+        if (!sp_scaled_evaluate(first, input, code(p), code(p + plane), &stored)) return 0;
+        uint16_t c = code(p + 2 * plane);
+        if (first == SP_MUL) {
+            if (!sp_residual_evaluate(middle, y, stored, c, &result)) return 0;
+        } else if (!sp_scaled_evaluate(SP_MUL, product, c, stored, &result)) return 0;
+        memcpy(r->output + i, &result, 2);
+    }
+    return 1;
+}
+
 static int elementwise(const struct run *r, unsigned op)
 {
     const struct nbg_model *m = &r->model;
     enum npu_op kind;
-    int chain = m->header.input_count == 3 && m->header.operation_count == 3;
-    if (chain) {
-        struct nbg_patch read;
-        if (!nbg_model_patch(m, 7, &read)) return 0;
-        kind = op == 6 ? NPU_ADD_MUL_RHS : read.source == 8 ? NPU_MUL_ADD_RHS : NPU_MUL_ADD;
-    } else if (op == 7) {
+    if (m->header.input_count == 3 && m->header.operation_count == 3) return arithmetic_chain(r, op);
+    if (op == 7) {
         struct nbg_span coeff;
         if (!nbg_model_section(m, NBG_COEFF, &coeff) || coeff.bytes < ACT_WORDS * 4) return 0;
         kind = activation_kind(coeff.data, r->x[0].format == 1, r->x[0].fixed_position);
@@ -600,7 +630,7 @@ static int elementwise(const struct run *r, unsigned op)
     struct sp_fractions f = {r->x[0].fixed_position, r->x[1].fixed_position, r->y[0].fixed_position};
     unsigned rank = r->x[0].dimensions;
     const uint32_t *sizes = r->x[0].sizes;
-    if (!chain && op != 7) {
+    if (op != 7) {
         if (!matches(r, npu_binary(r->canonical, kind, rank, sizes, r->x[1].dimensions,
                                    r->x[1].sizes, f.left, f.right, f.output))) return 0;
         enum sp_op mode = kind == NPU_MUL ? SP_MUL : kind == NPU_ADD ? SP_ADD : SP_SUB;
@@ -629,12 +659,7 @@ static int elementwise(const struct run *r, unsigned op)
     for (size_t i = 0; i < plane; i += 2) {
         const uint8_t *p = r->input + i;
         int16_t result;
-        if (op == 7) {
-            if (!activation_evaluate(kind, f.output, words(r, NBG_COEFF), code(p), &result)) return 0;
-        } else {
-            enum sp_op first = kind == NPU_ADD_MUL_RHS ? SP_ADD : SP_MUL;
-            if (!sp_chain_evaluate(first, code(p), code(p + plane), code(p + 2 * plane), &result)) return 0;
-        }
+        if (!activation_evaluate(kind, f.output, words(r, NBG_COEFF), code(p), &result)) return 0;
         memcpy(r->output + i, &result, 2);
     }
     return 1;

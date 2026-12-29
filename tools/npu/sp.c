@@ -65,7 +65,7 @@ static float power_of_two(int exponent)
 }
 
 static void packed_plane(uint32_t *d, uint32_t rows, uint32_t cols, uint32_t y, uint32_t x,
-                         int mul, uint32_t first)
+                         int fixed, uint32_t first)
 {
     uint32_t extent = rows << 19 | cols << 6;
     uint32_t row = cols * 2, plane = row * rows;
@@ -76,8 +76,8 @@ static void packed_plane(uint32_t *d, uint32_t rows, uint32_t cols, uint32_t y, 
     uint32_t aligned = plane % 64 == 0;
     memset(d, 0, 48 * sizeof(*d));
     d[0] = 0x80100046; /* 1x1x1 kernel, one kernel per core, flush. */
-    d[1] = extent | (mul ? 0u : 5u);
-    d[3] = extent | (mul ? 0u : 4u);
+    d[1] = extent | (fixed ? 0u : 5u);
+    d[3] = extent | (fixed ? 0u : 4u);
     d[4] = y << 25 | x << 18 | 1u << 14 | 1u;
     d[8] = plane << 16 | 0x1001u;
     d[13] = 96u * 1024;
@@ -96,14 +96,14 @@ static void packed_plane(uint32_t *d, uint32_t rows, uint32_t cols, uint32_t y, 
     /* Only the exponents of the power-of-two multipliers are stored.
      * Word 27 carries bit 7 of each exponent in operand order. */
     d[2] = (first & 31) << 27;
-    d[15] = ((first >> 5) & 3) << 28 | (mul ? 0x380000u : 0x200000u);
-    d[20] = mul ? 1u << 29 : 0;
+    d[15] = ((first >> 5) & 3) << 28 | (fixed ? 0x380000u : 0x200000u);
+    d[20] = fixed ? 1u << 29 : 0;
     d[27] = 0x15000u | (first >> 7) << 30;
-    d[29] = mul ? bits((float)INT16_MAX * power_of_two((int)first - 127)) : 0x7f800000u;
-    d[30] = mul ? bits((float)INT16_MIN * power_of_two((int)first - 127)) : 0xff800000u;
+    d[29] = fixed ? bits((float)INT16_MAX * power_of_two((int)first - 127)) : 0x7f800000u;
+    d[30] = fixed ? bits((float)INT16_MIN * power_of_two((int)first - 127)) : 0xff800000u;
 }
 
-static void tiled_plane(uint32_t *d, uint32_t rows, uint32_t cols, int mul, uint32_t first)
+static void tiled_plane(uint32_t *d, uint32_t rows, uint32_t cols, int fixed, uint32_t first)
 {
     /* Packed single-plane tensors. Each tile dimension has seven bits.
      * The 16-bit engine holds at most 320 elements per tile and reserves
@@ -111,7 +111,7 @@ static void tiled_plane(uint32_t *d, uint32_t rows, uint32_t cols, int mul, uint
     uint32_t x = cols < 127 ? cols : 127;
     uint32_t y = rows < 320 / x ? rows : 320 / x;
     if (y > 127) y = 127;
-    packed_plane(d, rows, cols, y, x, mul, first);
+    packed_plane(d, rows, cols, y, x, fixed, first);
 }
 
 void sp_scale_program(uint32_t p[18], uint32_t slot)
@@ -143,14 +143,14 @@ void sp_convert(uint32_t rows, uint32_t cols, uint32_t channels, int input, int 
     d[35] = 0x07ffffff;
 }
 
-static int descriptor(enum sp_op op, uint32_t rows, uint32_t cols, uint32_t first,
+static int descriptor(enum sp_op op, uint32_t rows, uint32_t cols, int fixed, uint32_t first,
                       uint32_t second, uint32_t d[48], uint32_t prefix[26])
 {
     int mul = op == SP_MUL;
     if (!d || !rows || !cols || rows > 8191 || cols > 8191) return 0;
     if (!mul && (!prefix || (op != SP_ADD && op != SP_SUB))) return 0;
 
-    tiled_plane(d, rows, cols, mul, first);
+    tiled_plane(d, rows, cols, fixed, first);
     d[23] = (second & 127) << 25;
     d[27] |= (second >> 7) << 31 | (op == SP_SUB ? 1u << 29 : 0);
     d[28] = (mul ? 1u : 3u) << 26;
@@ -176,7 +176,7 @@ int sp_scaled_descriptor(enum sp_op op, uint32_t rows, uint32_t cols, struct sp_
                          uint32_t d[48], uint32_t prefix[26])
 {
     int exponent = scale_exponent(op, f);
-    return exponent && descriptor(op, rows, cols, exponent, op == SP_MUL ? 0 : exponent, d, prefix);
+    return exponent && descriptor(op, rows, cols, op == SP_MUL, exponent, op == SP_MUL ? 0 : exponent, d, prefix);
 }
 
 /* Load the repeated operand into V11 once, then stream the other operand.
@@ -285,13 +285,19 @@ static int residual_scales(int point, int output)
     return output >= -126 && output <= 111 && point >= output - 111 && point <= output + 126;
 }
 
+int sp_mixed_add(uint32_t rows, uint32_t cols, int point, int output, int rhs,
+                 uint32_t d[48], uint32_t prefix[26])
+{
+    if (!residual_scales(point, output)) return 0;
+    int half = 127 + output, fixed = half - point;
+    return descriptor(SP_ADD, rows, cols, !rhs, rhs ? half : fixed, rhs ? fixed : half, d, prefix);
+}
+
 int sp_residual_descriptor(uint32_t rows, uint32_t cols, int point_fraction,
                            int output_fraction, uint32_t point_sram,
                            uint32_t d[48], uint32_t prefix[26])
 {
-    if (!residual_scales(point_fraction, output_fraction) ||
-        !descriptor(SP_ADD, rows, cols, 127 + output_fraction, 127 + output_fraction - point_fraction,
-                    d, prefix)) return 0;
+    if (!sp_mixed_add(rows, cols, point_fraction, output_fraction, 1, d, prefix)) return 0;
 
     uint32_t plane = rows * cols * 2;
     if (plane % 64 || point_sram % 256 || point_sram < d[14] ||
@@ -304,13 +310,18 @@ int sp_residual_descriptor(uint32_t rows, uint32_t cols, int point_fraction,
     return 1;
 }
 
+int sp_first_shift(const uint32_t d[48])
+{
+    int exponent = d[2] >> 27 | ((d[15] >> 28) & 3) << 5 | ((d[27] >> 30) & 1) << 7;
+    return exponent - 127;
+}
+
 int sp_residual_fractions(const uint32_t d[48], int *point_fraction, int *output_fraction)
 {
     if (!d || !point_fraction || !output_fraction) return 0;
-    int first = d[2] >> 27 | ((d[15] >> 28) & 3) << 5 | ((d[27] >> 30) & 1) << 7;
     int second = d[23] >> 25 | (d[27] >> 31) << 7;
-    *output_fraction = first - 127;
-    *point_fraction = first - second;
+    *output_fraction = sp_first_shift(d);
+    *point_fraction = *output_fraction + 127 - second;
     return residual_scales(*point_fraction, *output_fraction);
 }
 
@@ -441,16 +452,4 @@ int sp_scaled_evaluate(enum sp_op op, struct sp_fractions f, uint16_t a, uint16_
 int sp_evaluate(enum sp_op op, uint16_t a, uint16_t b, int16_t *out)
 {
     return sp_scaled_evaluate(op, defaults, a, b, out);
-}
-
-int sp_chain_evaluate(enum sp_op first, uint16_t a, uint16_t b, uint16_t c, int16_t *out)
-{
-    /* The first operation stores a rounded, saturated Q12 intermediate. */
-    int16_t intermediate;
-    if (!out || (first != SP_MUL && first != SP_ADD) ||
-        !sp_evaluate(first, a, b, &intermediate)) return 0;
-    if (first == SP_MUL) {
-        return sp_residual_evaluate(OUT_FL, OUT_FL, intermediate, c, out);
-    }
-    return sp_scaled_evaluate(SP_MUL, (struct sp_fractions){MUL_A_FL, OUT_FL, 11}, c, intermediate, out);
 }

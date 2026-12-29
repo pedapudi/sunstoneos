@@ -32,8 +32,8 @@ FORMATS = {
     ('Add',): ('f16,f16,qY',),
     ('Sub',): ('f16,f16,qY',),
     ('Mul',): ('qA,qB,qY',),
-    ('Mul', 'Add'): ('q13,q12,f16,q12',),
-    ('Add', 'Mul'): ('f16,f16,q13,q11',),
+    ('Mul', 'Add'): ('qX,qZ,f16,qM,qY',),
+    ('Add', 'Mul'): ('f16,f16,qW,qM,qY',),
     ('MatMul',): ('qA,qB,qY (0 <= A + B - Y <= 126)',),
     ('MatMul', 'Relu'): ('qA,qB,qY (0 <= A + B - Y <= 126)',),
     ('Softmax',): ('f16,f16',),
@@ -327,6 +327,7 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
              or (ops in (('MatMul',), ('Transpose', 'MatMul')) and len(graph.input) == 1))
     product = not dense and ops in (('MatMul',), ('MatMul', 'Relu'))
     binary = ops in (('Add',), ('Sub',), ('Mul',))
+    arithmetic = ops in (('Mul', 'Add'), ('Add', 'Mul'))
     average = ops in (('AveragePool',), ('GlobalAveragePool',))
     pool = average or ops in (('MaxPool',), ('GlobalMaxPool',))
     image = ops in (('Pad',), ('Resize',))
@@ -361,13 +362,14 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
         a, b, y = (int(q[1:]) for q in parts)
         if not 0 <= a + b - y <= 126:
             raise ValueError('MatMul requires a normal binary32 multiplier no greater than one')
-    elif binary:
+    elif binary or arithmetic:
         parts = (formats or '').split(',')
-        fixed = parts if ops == ('Mul',) else parts[2:]
-        if (len(parts) != 3 or graph.initializer or len(graph.input) != 2
-                or (ops != ('Mul',) and parts[:2] != ['f16', 'f16'])
+        expected = FORMATS[ops][0].split(',')
+        fixed = [q for q, fmt in zip(parts, expected) if fmt != 'f16']
+        if (len(parts) != len(expected) or graph.initializer or len(graph.input) != len(ops) + 1
+                or any(q != 'f16' for q, fmt in zip(parts, expected) if fmt == 'f16')
                 or any(not q.startswith('q') or not -2**31 <= int(q[1:]) < 2**31 for q in fixed)):
-            raise ValueError(f"{ops[0]} requires --formats {FORMATS[ops][0]}")
+            raise ValueError(f"{'-'.join(ops)} requires --formats {FORMATS[ops][0]}")
     elif average and calibration is not None:
         if formats is not None or affine is not None or weight_scales is not None:
             raise ValueError('calibrated AveragePool takes only image samples')
@@ -547,9 +549,7 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
             raise ValueError('expected Relu(w * ((x * z) + w)) in input order x, z, w')
         inputs.pop()
         op = 'deep'
-    elif len(ops) == 2:
-        if len(inputs) != 3:
-            raise ValueError('a chain requires three graph inputs')
+    elif arithmetic:
         extra = inputs.pop()
         intermediate = first.output[0]
         operands = list(graph.node[1].input)
@@ -560,7 +560,7 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
     if list(first.input) != inputs:
         raise ValueError('node operands must match graph inputs in order')
     args = ['compile', op, *map(str, shapes[0])]
-    if ops in SWISH + HALF_ACT or (op == 'relu' and 'f16' in parts):
+    if arithmetic or ops in SWISH + HALF_ACT or (op == 'relu' and 'f16' in parts):
         args.extend(parts)
     elif op in ('relu', 'reciprocal'):
         args.append('f16' if formats == 'f16,f16' else formats.split(',')[0][1:])
@@ -572,9 +572,9 @@ def main():
     parser.add_argument('model', type=Path, nargs='?',
                         help='static ONNX graph (UINT8 QLinearConv needs no quantization flags)')
     quant = parser.add_mutually_exclusive_group()
-    quant.add_argument('--formats', metavar='IN[,IN[,IN]],OUT',
+    quant.add_argument('--formats', metavar='IN[,...],[MID,]OUT',
                        help='Target formats in graph order. f16 is IEEE binary16. '
-                            'qN represents signed int16 times 2^-N. '
+                            'qN represents signed int16 times 2^-N. qM describes the stored intermediate. '
                             + '. '.join(f"{'-'.join(ops)} uses {' or '.join(options)}"
                                         for ops, options in FORMATS.items()) + '.')
     quant.add_argument('--affine', nargs='+', metavar='VALUE',
@@ -593,7 +593,7 @@ def main():
                              'use --calibrate with .npy samples or .npz arrays by input name, or omit flags for a quantized model. '
                              'Quote f16>qN or qN>f16 in --formats to convert a value for all consumers.')
     parser.add_argument('--fuse', action='store_true',
-                        help='Fuse a calibrated or prequantized image chain, keeping the final Softmax linked.')
+                        help='Fuse private matrix arithmetic pairs or calibrated and prequantized image chains.')
     parser.add_argument('--compiler', default=CACHE / 'build/npu-toolkit/npucc',
                         help='path to npucc (default %(default)s)')
     args = parser.parse_args()

@@ -14,9 +14,8 @@ enum npu_op { NPU_RELU, NPU_ADD, NPU_SUB, NPU_MUL, NPU_CONV,
               NPU_MUL_ADD, NPU_MUL_ADD_RHS, NPU_ADD_MUL_RHS,
               NPU_SIGMOID, NPU_TANH, NPU_SWISH };
 
-/* RHS puts the Q12 intermediate on the right of the second operation.
- * Mul-Add takes Q13, Q12, half and emits Q12. Add-Mul takes half, half,
- * Q13 and emits Q11. All planes have the same shape.
+/* npu_pointwise defaults to a Q12 intermediate. Mul-Add takes Q13,
+ * Q12, half. Add-Mul takes half, half, Q13. All planes have the same shape.
  * For sigmoid (half to Q15), tanh (half to half) and Swish (Q13 to Q13),
  * pass the output fraction 15, 0 and 13 respectively.
  * Emit a native graph. Zero means unsupported, otherwise the result
@@ -45,6 +44,11 @@ size_t npu_convert(struct npu_buffer, unsigned rank, const uint32_t *sizes, int 
  * the two input positions. Supply each operand once in its original shape. */
 size_t npu_binary(struct npu_buffer, enum npu_op, unsigned na, const uint32_t *a,
                   unsigned nb, const uint32_t *b, int left, int right, int output);
+/* Positions for the three inputs and both rounded INT16 results.
+ * Mul-Add ignores w's position (binary16). Add-Mul ignores x and z's
+ * positions (both binary16). RHS places the intermediate on the right. */
+size_t npu_chain(struct npu_buffer, enum npu_op, uint32_t rows, uint32_t cols,
+                 int x, int z, int w, int middle, int output);
 /* Ordinary UINT8 convolution may use several launches. Supply all
  * OIHW weights and biases, including when they exceed one decode bank. */
 size_t npu_convolution(struct npu_buffer out, const struct npu_conv *conv);

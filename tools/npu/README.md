@@ -57,7 +57,13 @@ To calibrate a network from float32 samples, run
 python3 tools/npu/import_onnx.py classifier.onnx --sequence classifier --calibrate train.npy
 ```
 
-Add `--fuse` to keep private UINT8 convolution chains in one device graph.
+With explicit formats, `--fuse` keeps the intermediate of a private
+Mul-Add or Add-Mul pair in SRAM when the matrices have the same shape
+and fit. An explicit conversion or another reader keeps the intermediate
+visible. Add after Mul needs a binary16 conversion of the product when
+the two operations run as separate stages.
+
+For UINT8 convolution, `--fuse` keeps private chains in one device graph.
 A filter bank used by several bands occupies one span when the packed
 bytes agree, including bias and kernel order. Each band still reads it.
 A visible result or a second reader ends the chain. If the chain ends
@@ -135,8 +141,8 @@ are dictionaries of raw tensor bytes by name.
 | `relu DIMS... F` or `relu DIMS... IN OUT` | Signed QF or a `convert` input | Same scale or a `convert` output |
 | `add DIMS... [x DIMS...] [qY]`, `sub DIMS... [x DIMS...] [qY]` | Two finite binary16 tensors | Signed QY, default Q12 |
 | `mul DIMS... [x DIMS...] [qA qB qY]` | Signed QA and QB | Signed QY, defaults 13, 12, 12 |
-| `mul-add ROWS COLS`, `mul-add-rhs ROWS COLS` | Q13, Q12, finite binary16 | Signed Q12 |
-| `add-mul-rhs ROWS COLS` | Two finite binary16 matrices, Q13 | Signed Q11 |
+| `mul-add` or `mul-add-rhs` followed by `ROWS COLS [qX qZ f16 qM qY]` | QX, QZ, finite binary16 | QY via QM, defaults X=13, Z=M=Y=12 |
+| `add-mul-rhs ROWS COLS [f16 f16 qW qM qY]` | Two finite binary16 matrices, QW | QY via QM, defaults W=13, M=12, Y=11 |
 | `sigmoid DIMS... [IN OUT]` | Finite binary16 (default) or QI | QO (default Q15) or binary16 for binary16 input |
 | `tanh DIMS... [IN OUT]` | Finite binary16 (default) or QI | QO or binary16 for binary16 input (default) |
 | `swish DIMS... [qI qO]` | QI (default Q13) | QO (default Q13) |
@@ -235,13 +241,17 @@ of 16 columns, 256-byte half planes and a 16-bit input byte stride.
 See [measured coverage](../../docs/npu-conformance.md) for hardware results.
 
 For inputs x, z, w the chains compute (x × z) + w, w + (x × z) and
-w × (x + z), respectively. The intermediate rounds and saturates to Q12
-before the second operation. Its position changes the SRAM address fields.
+w × (x + z), respectively. The first operation rounds ties to even
+and saturates to signed QM before the second operation. Mul uses the
+same scale limits as a standalone Mul. For Add after Mul, both Y and
+Y − M must lie in [−126,111] so the two multipliers stay normal and
+the sum stays finite in binary32.
 The compiler rounds the intermediate allocation up to 256 bytes, keeping
 logical strides unchanged. It rejects chains that cannot fit the intermediate,
 the 96 KiB reserved region and the image cache in 512 KiB of on-chip SRAM.
-For ONNX pass `--formats q13,q12,f16,q12` or `--formats f16,f16,q13,q11`
-according to input and output order.
+For ONNX list x, z, w, the intermediate and the output in that order.
+The CLI defaults correspond to `--formats q13,q12,f16,q12,q12` and
+`--formats f16,f16,q13,q12,q11`.
 
 For ONNX Sigmoid, Tanh and Swish use `--formats f16,q15`, `f16,f16` and
 `q13,q13` respectively. Express Swish as x × Sigmoid(x).

@@ -255,7 +255,7 @@ static void matrix(u32 *p, u32 cols, u32 rows, int fraction, const char *name)
 /* A whole intermediate lives from the producer store to the consumer
  * read. Ring ends use 64-byte units, the second input size uses 32.
  * Place the image cache beyond the ring. Both passes can reuse it. */
-static u32 intermediate(u32 *src, u32 *dst, u32 bytes, int rhs, int mul)
+static u32 intermediate(u32 *src, u32 *dst, u32 bytes, int rhs)
 {
     if (bytes > 512 * 1024 - src[14]) return 0;
     src[13] += bytes;
@@ -268,31 +268,12 @@ static u32 intermediate(u32 *src, u32 *dst, u32 bytes, int rhs, int mul)
         dst[14] += bytes;
         dst[33] = bytes / 32;
         dst[35] = 17u << 26;
-        if (mul) {
-            /* Q13 x Q12 -> Q11. The multiplier and pre-scale clamps
-             * are half those of Q12 output. */
-            dst[2] -= 1u << 27;
-            dst[29] -= 1u << 23;
-            dst[30] -= 1u << 23;
-        } else {
-            dst[23] = 127u << 25; /* Q12 second input already in output units. */
-            dst[27] &= ~(1u << 31);
-        }
     } else {
-        /* First operand comes directly from SRAM as signed Q12. The
-         * second plane is binary16, scaled by 2^12 as in ordinary Add. */
-        dst[1] &= ~5u;
-        dst[2] = 127u << 27;
-        dst[3] &= ~4u;
         dst[8] &= ~1u;
         dst[13] = dst[14] = 0;
-        dst[15] = 0x30380000;
         dst[19] &= ~(1u << 26);
         dst[20] = bytes / 64;
         dst[21] = 0;
-        dst[27] &= ~(1u << 30);
-        dst[29] = 0x46fffe00; /* 32767 */
-        dst[30] = 0xc7000000; /* -32768 */
     }
     return src[14];
 }
@@ -335,7 +316,7 @@ static int conv_ports(struct graph *g, const struct npu_conv *c, u32 xs, u32 ys,
 }
 
 static size_t emit(struct npu_buffer out, enum npu_op op, unsigned na, const u32 *a,
-                   unsigned nb, const u32 *b, struct sp_fractions f,
+                   unsigned nb, const u32 *b, struct sp_fractions f, const struct sp_fractions *next,
                    const struct npu_conv *c, u32 in_scale, u32 out_scale)
 {
     static const char *const layers[] = {"ActivationLayer","TensorAdd_SP","TensorSub_SP",
@@ -343,14 +324,11 @@ static size_t emit(struct npu_buffer out, enum npu_op op, unsigned na, const u32
     struct nbg_pointwise plan;
     if (!c) {
         if ((unsigned)op > NPU_SWISH || op == NPU_CONV || !nbg_pointwise(&plan, na, a, nb, b) ||
-            plan.count > out.bytes / 192 || plan.count > UINT32_MAX / 192 ||
-            (na != 2 && op >= NPU_MUL_ADD && op <= NPU_ADD_MUL_RHS)) return 0;
-        if (op >= NPU_MUL_ADD && op <= NPU_ADD_MUL_RHS &&
-            f.output != (op == NPU_ADD_MUL_RHS ? 11 : 12)) return 0;
+            plan.count > out.bytes / 192 || plan.count > UINT32_MAX / 192) return 0;
     }
     const u32 rows = c ? c->height : plan.rows, cols = c ? c->width : plan.cols;
     const u32 batch = c ? 1 : plan.count;
-    const u32 chain = op >= NPU_MUL_ADD && op <= NPU_ADD_MUL_RHS, steps = batch + chain;
+    const u32 chain = next != NULL, steps = batch + chain;
     const u32 channels = c ? 1 : plan.channels;
     const int rhs = op != NPU_MUL_ADD;
     const enum npu_op second = op == NPU_ADD_MUL_RHS ? NPU_MUL : NPU_ADD;
@@ -376,9 +354,10 @@ static size_t emit(struct npu_buffer out, enum npu_op op, unsigned na, const u32
         else tensor(g.input, cols, rows, 0, 5, 1, f.left, 0, "input/output[0]");
         if (stream) matrix(g.input + 28, cols, rows, -1, "input/output[1]");
         else if (binary) tensor(g.input + 28, cols, rows, 0, 5, 1, f.right, 0, "input/output[1]");
-        if (chain) matrix(g.input + 56, cols, rows, stream ? 13 : -1, "input/output[2]");
+        if (chain && stream) tensor(g.input + 56, cols, rows, 0, 5, 1, next->left, 0, "input/output[2]");
+        else if (chain) matrix(g.input + 56, cols, rows, -1, "input/output[2]");
         if (half_output) matrix(g.output, cols, rows, -1, "uid_1_out_0");
-        else tensor(g.output, cols, rows, 0, 5, 1, f.output, 0, "uid_1_out_0");
+        else tensor(g.output, cols, rows, 0, 5, 1, chain ? next->output : f.output, 0, "uid_1_out_0");
         extents(g.input, na, a);
         if (binary) extents(g.input + 28, nb, b);
         extents(g.output, plan.rank, plan.sizes);
@@ -412,13 +391,14 @@ static size_t emit(struct npu_buffer out, enum npu_op op, unsigned na, const u32
         g.coeff_range[1] = coeff_bytes;
     } else if (binary) {
         enum sp_op sp = op == NPU_MUL ? SP_MUL : op == NPU_ADD ? SP_ADD : SP_SUB;
+        if (!sp_scaled_descriptor(sp, rows, cols, f, d, prefix)) return 0;
         if (chain) {
-            if (!sp_descriptor(sp, rows, cols, d, prefix)) return 0;
-            if (!sp_descriptor(second == NPU_MUL ? SP_MUL : SP_ADD, rows, cols, d + 48, prefix)) return 0;
-            *g.sram = intermediate(d, d + 48, ring, rhs, second == NPU_MUL);
+            if (second == NPU_MUL) {
+                if (!sp_scaled_descriptor(SP_MUL, rows, cols, *next, d + 48, prefix)) return 0;
+            } else if (!sp_mixed_add(rows, cols, f.output, next->output, rhs, d + 48, prefix)) return 0;
+            *g.sram = intermediate(d, d + 48, ring, rhs);
             if (!*g.sram) return 0;
         } else {
-            if (!sp_scaled_descriptor(sp, rows, cols, f, d, prefix)) return 0;
             u32 tile = (d[4] >> 25) * ((d[4] >> 18) & 127);
             d[4] = (d[4] & ~0x3fffu) | channels;
             d[14] = d[13] + ((2 * tile * channels + 255) & ~255u);
@@ -595,7 +575,16 @@ size_t npu_binary(struct npu_buffer out, enum npu_op op, unsigned na, const u32 
                              p.left[i] ? x : z, p.left[i] ? z : x);
         }
     }
-    return emit(out, op, na, a, nb, b, f, NULL, 0, 0);
+    return emit(out, op, na, a, nb, b, f, NULL, NULL, 0, 0);
+}
+
+size_t npu_chain(struct npu_buffer out, enum npu_op op, u32 rows, u32 cols,
+                 int x, int z, int w, int middle, int output)
+{
+    if (op < NPU_MUL_ADD || op > NPU_ADD_MUL_RHS) return 0;
+    const u32 shape[] = {cols, rows};
+    struct sp_fractions first = {x, z, middle}, second = {w, middle, output};
+    return emit(out, op, 2, shape, 2, shape, first, &second, NULL, 0, 0);
 }
 
 static size_t convert(struct npu_buffer out, unsigned rank, const u32 *sizes, int input, int output, int relu)
@@ -640,7 +629,7 @@ size_t npu_activation(struct npu_buffer out, enum npu_op op, unsigned rank, cons
     if (op < NPU_SIGMOID || op > NPU_SWISH || input < -1 || input > 15 ||
         output < -1 || output > 15 || (op == NPU_SWISH && input < 0) ||
         (input >= 0 && output < 0)) return 0;
-    return emit(out, op, rank, sizes, rank, sizes, (struct sp_fractions){input, 0, output}, NULL, 0, 0);
+    return emit(out, op, rank, sizes, rank, sizes, (struct sp_fractions){input, 0, output}, NULL, NULL, 0, 0);
 }
 
 size_t npu_pointwise(struct npu_buffer out, enum npu_op op, unsigned rank, const u32 *sizes, int fraction)
@@ -648,8 +637,10 @@ size_t npu_pointwise(struct npu_buffer out, enum npu_op op, unsigned rank, const
     if (op >= NPU_SIGMOID)
         return npu_activation(out, op, rank, sizes, op == NPU_SWISH ? fraction : -1,
                               op == NPU_TANH && !fraction ? -1 : fraction);
-    int left = op == NPU_MUL || op == NPU_MUL_ADD || op == NPU_MUL_ADD_RHS ? 13 : fraction;
-    return emit(out, op, rank, sizes, rank, sizes, (struct sp_fractions){left, 12, fraction}, NULL, 0, 0);
+    if (op >= NPU_MUL_ADD && op <= NPU_ADD_MUL_RHS)
+        return rank == 2 && sizes ? npu_chain(out, op, sizes[1], sizes[0], 13, 12, 13, 12, fraction) : 0;
+    struct sp_fractions f = {op == NPU_MUL ? 13 : fraction, 12, fraction};
+    return emit(out, op, rank, sizes, rank, sizes, f, NULL, NULL, 0, 0);
 }
 
 /* NCHW outputs are consecutive planes. All banks consume the same
@@ -717,7 +708,7 @@ size_t npu_reencode_conv(struct npu_buffer out, const struct npu_conv *c,
                          u32 in_scale, u32 out_scale, const u32 *shape)
 {
     if (!c) return 0;
-    return emit(out, NPU_CONV, 4, shape, 0, NULL, (struct sp_fractions){0}, c, in_scale, out_scale);
+    return emit(out, NPU_CONV, 4, shape, 0, NULL, (struct sp_fractions){0}, NULL, c, in_scale, out_scale);
 }
 
 static u32 bits(float x)

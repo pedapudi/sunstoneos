@@ -32,6 +32,12 @@ int sp_descriptor(enum sp_op op, uint32_t rows, uint32_t cols,
                   uint32_t descriptor[48], uint32_t prefix[26]);
 int sp_evaluate(enum sp_op op, uint16_t a, uint16_t b, int16_t *out);
 
+/* The fixed input to mixed Add can occupy either slot. The caller
+ * places it in SRAM and sets the ring fields after scaling. */
+int sp_mixed_add(uint32_t rows, uint32_t cols, int point, int output, int rhs,
+                 uint32_t descriptor[48], uint32_t prefix[26]);
+int sp_first_shift(const uint32_t descriptor[48]);
+
 /* Add a finite half residual in external memory to a signed INT16
  * pointwise result in SRAM. The signed binary points describe real values
  * code * 2^-fraction. Place the image cache just below point_sram.
@@ -42,12 +48,6 @@ int sp_residual_descriptor(uint32_t rows, uint32_t cols, int point_fraction,
 int sp_residual_fractions(const uint32_t descriptor[48], int *point_fraction, int *output_fraction);
 int sp_residual_evaluate(int point_fraction, int output_fraction, int16_t point,
                          uint16_t residual, int16_t *out);
-
-/* Apply sp_evaluate to a and b, then combine its Q12 result with c.
- * After SP_MUL, add finite binary16 c in either order and write Q12.
- * After SP_ADD, multiply by signed Q13 c and write Q11.
- * Return 1 on success and 0 for unsupported arguments. */
-int sp_chain_evaluate(enum sp_op first, uint16_t a, uint16_t b, uint16_t c, int16_t *out);
 
 void sp_scale_program(uint32_t prefix[18], uint32_t slot);
 void sp_convert(uint32_t rows, uint32_t cols, uint32_t channels, int input, int output, uint32_t descriptor[48]);

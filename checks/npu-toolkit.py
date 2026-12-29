@@ -726,6 +726,17 @@ run('compile', 'mul-add', 1024, 256, reject=True)  # No room for the intermediat
 # Hash from the pinned compiler for the same topology and fixed-point positions.
 assert hashlib.sha256(run('compile', 'mul-add-rhs', 17, 173)).hexdigest() == (
     '9231814c8103c3937fff1285997872212a98bda005a035ea7efe0b02fcefd2a4')
+# The Q3 product rounds half codes to even and saturates before Add.
+# Its scale doubles for Q4, while the half input scales by sixteen.
+raw = struct.pack('<5h5h5e', 1, 3, -3, 32767, -32768, 1, 1, 1, 4, 4, 0, 1/16, -1/16, -4096, 4096)
+for op in ('mul-add', 'mul-add-rhs'):
+    nb = run('compile', op, 1, 5, 'q1', 'q3', 'f16', 'q3', 'q4')
+    graph.write_bytes(nb)
+    assert run('emulate', graph, data=raw) == struct.pack('<5h', 0, 5, -5, -2, 0)
+# A valid checksum cannot make a mismatched consumer scale canonical.
+graph.write_bytes(nbg_fixture.rewrite(nb, lambda s: struct.pack_into('<I', s[nbg_fixture.NN], (48+23)*4, 1 << 25)))
+run('emulate', graph, data=raw, reject=True)
+run('compile', 'mul-add', 1, 5, 'q1', 'q3', 'f16', 'q3', 'q-124', reject=True)
 run('compile', 'relu', 8192, 1, 12, reject=True)
 run('compile', 'relu', 1, 1, 2147483648, reject=True)
 # A batch is one logical operation with several launches. Compare the
@@ -784,6 +795,30 @@ else:
         compile_sequence(concat, 'f16,f16,f16', work / 'npucc', d / 'concat')
         x, u = bytes(16), np.ones(8, '<f2').tobytes()
         assert emulate(d / 'concat', work / 'npucc', dict(x=x, u=u))['y'] == x + u + x
+
+        # A private Q3 sum fits in SRAM. Exposing it requires a separate
+        # stage. Both paths multiply the same stored codes by a Q-1 input.
+        x, z, w, mid, y = [helper.make_tensor_value_info(name, 1, [1, 5]) for name in ('x', 'z', 'w', 'mid', 'y')]
+        nodes = [helper.make_node('Add', ['x', 'z'], ['mid']), helper.make_node('Mul', ['w', 'mid'], ['y'])]
+        data = dict(x=struct.pack('<5e', 1/16, 3/16, -3/16, 8192, -8192), z=bytes(10), w=struct.pack('<h', 1)*5)
+        for name, outputs in [('private-sum', [y]), ('visible-sum', [y, mid])]:
+            model = helper.make_model(helper.make_graph(nodes, name, [x, z, w], outputs))
+            compile_sequence(model, 'f16,f16,q-1,q3,q1', work / 'npucc', d / name, fuse=True)
+            assert json.loads((d / name / 'npu.json').read_text())['slots'] == len(outputs)
+            result = emulate(d / name, work / 'npucc', data)
+            assert result['y'] == struct.pack('<5h', 0, 1, -1, 16384, -16384)
+            if mid in outputs:
+                assert result['mid'] == struct.pack('<5h', 0, 2, -2, 32767, -32768)
+
+        # Standalone Add needs halves. Keep Mul with the final Add unless
+        # an explicit conversion rounds the Q0 product from -2049 to -2048.
+        nodes = [helper.make_node('Add', ['x', 'z'], ['mid']), helper.make_node('Mul', ['w', 'mid'], ['p']),
+                 helper.make_node('Add', ['p', 'x'], ['y'])]
+        model = helper.make_model(helper.make_graph(nodes, 'rounded', [x, z, w], [y]))
+        data = dict(x=struct.pack('<e', 2048)*5, z=struct.pack('<e', 1)*5, w=struct.pack('<h', -1)*5)
+        for name, product, expected in [('fixed', 'q0', -1), ('rounded', 'q0>f16', 0)]:
+            compile_sequence(model, f'f16,f16,q0,q0,{product},q0', work / 'npucc', d / name, fuse=True)
+            assert emulate(d / name, work / 'npucc', data)['y'] == struct.pack('<h', expected)*5
 
         # Keep the shared signed maxima intact. Absorb ReLU into the
         # outgoing half conversion, or the incoming scale if private.
