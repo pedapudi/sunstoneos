@@ -273,13 +273,26 @@ def checked_graph(model, infer=False):
     return _canonical_graph(graph)
 
 
-def compile_args(model, formats, affine=None, calibration=None, weight_scales=None, *, positions=None, relu=False):
+def softmax_width(shape, axis, version):
+    """Return the contiguous reduction width, preserving logical ranks."""
+    if not -len(shape) <= axis < len(shape):
+        raise ValueError('Softmax axis outside input')
+    axis %= len(shape)
+    # Earlier opsets normalize the flattened suffix. Since opset 13
+    # following dimensions must be singleton for the same contiguous read.
+    if version >= 13 and any(d != 1 for d in shape[axis + 1:]):
+        raise ValueError('Softmax needs contiguous rows')
+    return math.prod(shape[axis:])
+
+
+def compile_args(model, formats, affine=None, calibration=None, weight_scales=None, *, positions=None):
     import onnx
 
     graph = checked_graph(model)
     ops = tuple(node.op_type for node in graph.node)
     chain = ops == ('Conv', 'Relu', 'Conv', 'Relu')
-    conv = chain or ops in (('Conv',), ('Conv', 'Conv'))
+    conv = chain or ops in (('Conv',), ('Conv', 'Conv'), ('Conv', 'Relu'),
+                            ('Conv', 'MaxPool'), ('Conv', 'Relu', 'MaxPool'))
     classifier = isinstance(calibration, dict) and ops in (
         ('Flatten', 'Gemm'), ('Flatten', 'MatMul'), ('Flatten', 'MatMul', 'Add'))
     dense = (classifier or ops in (('MatMul', 'Add'), ('Transpose', 'MatMul', 'Add'), ('Gemm',))
@@ -385,7 +398,7 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
     shapes = [shape(v) for v in (*graph.input, *graph.output)]
     if conv:
         from conv_onnx import convolution
-        return convolution(graph, shapes, affine, shape, chain=chain, calibration=calibration, relu=relu)
+        return convolution(graph, shapes, affine, shape, chain=chain, calibration=calibration)
     if len(graph.output) != 1 or list(graph.node[-1].output) != [graph.output[0].name]:
         raise ValueError('final result must match the graph output')
     if ops == RELATIVE:
@@ -441,8 +454,12 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
                 *(str(d) for shape in shapes[:-1] for d in shape)], None
     if remap:
         return reindex(graph, shapes, attrs, int(parts[0][1:]) if ops == ('Pad',) else None)
-    # Before opset 13 Softmax flattens the suffix starting at axis 1 by default.
-    default_axis = 0 if ops == GLU else 1 if ops == ('Softmax',) and version < 13 else -1
+    if ops == ('Softmax',):
+        if shapes[0] != shapes[1] or list(first.input) != inputs:
+            raise ValueError('Softmax must preserve the input shape')
+        cols = softmax_width(shapes[0], attrs.get('axis', 1 if version < 13 else -1), version)
+        return ['compile', 'softmax', *map(str, shapes[0]), f'cols={cols}'], None
+    default_axis = 0 if ops == GLU else -1
     if attrs.get('axis', default_axis) not in (-1, len(shapes[0]) - 1):
         raise ValueError('expected operation over the final axis')
 
@@ -518,15 +535,16 @@ def main():
                             'S is the scale and Z the zero point for input X, weights W and output Y.')
     quant.add_argument('--calibrate', type=Path, metavar='FILE',
                        help='Float32 .npy samples. Use rows [M,K] for MatMul-Add or Gemm, or images [N,C,H,W] '
-                            'for one UINT8 Conv or two Conv-ReLU stages.')
+                            'for one UINT8 Conv with optional Relu and MaxPool, or two Conv-ReLU stages.')
     parser.add_argument('--weight-scales', type=Path, metavar='FILE',
                         help='Dense float32 scales [N] in a .npy file (default per-channel max/127).')
     parser.add_argument('--sequence', type=Path, metavar='DIR',
                         help='Emit a resident pack, queue edges and NPU declaration. List formats of '
                              'inputs followed by every node output after Identity and Constant removal, '
-                             'or use --calibrate with .npy samples or .npz arrays by input name.')
+                             'or use --calibrate with .npy samples or .npz arrays by input name. '
+                             'Quote f16>qN or qN>f16 in --formats to convert a value for all consumers.')
     parser.add_argument('--fuse', action='store_true',
-                        help='Compile a calibrated image sequence into one NPU graph.')
+                        help='Fuse a calibrated image chain, keeping a final Softmax linked.')
     parser.add_argument('--compiler', default=CACHE / 'build/npu-toolkit/npucc',
                         help='path to npucc (default %(default)s)')
     args = parser.parse_args()

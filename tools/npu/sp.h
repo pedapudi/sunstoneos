@@ -44,6 +44,8 @@ int sp_residual_evaluate(int point_fraction, int output_fraction, int16_t point,
  * Return 1 on success and 0 for unsupported arguments. */
 int sp_chain_evaluate(enum sp_op first, uint16_t a, uint16_t b, uint16_t c, int16_t *out);
 
+void sp_scale_program(uint32_t prefix[18], uint32_t slot);
+void sp_convert(uint32_t rows, uint32_t cols, uint32_t channels, int input, int output, uint32_t descriptor[48]);
 uint32_t sp_unit(uint32_t op, uint32_t dst, uint32_t a, uint32_t b);
 void sp_pair(uint32_t *p, uint32_t lo, uint32_t hi);
 float sp_half(uint16_t h);

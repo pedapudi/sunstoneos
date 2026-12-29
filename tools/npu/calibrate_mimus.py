@@ -32,10 +32,6 @@ def calibrate_layer(model, layer, x, position, *, first=True):
     frames = len(x)
     if not frames or x.shape != (frames, 176) or position.shape != (4, 44, 2 * frames - 1):
         raise ValueError('expected a layer input and its centered position table')
-    padding = -frames % TILE
-
-    def padded(a):
-        return np.pad(a, ((0, padding), (0, 0)))
 
     def tensor(name):
         return model[f'encoder.layers.{layer}.{name}']
@@ -79,9 +75,10 @@ def calibrate_layer(model, layer, x, position, *, first=True):
         out = linear(activated, dense('conv.pointwise_conv2'), steps)
         return window, taps, pre, activated, out, residual + out
 
-    # Full-precision graph boundaries follow npu_encoder_tiles.calibration.
-    # Keys and queries stop at the last real frame. Temporal convolution
-    # still runs across all 128 rows of the final tile with a zero halo.
+    # Only valid rows reach the next block. Padded queries and keys
+    # are discarded, and the convolution reads a zero halo at both ends.
+    # Including tile padding in the maxima would measure projections of
+    # artificial zero rows, whose learned offsets can dominate real speech.
     *_, x1, a = ff(x.astype(np.float64), 'feed_forward1', 'norm_self_att')
 
     def heads(name):
@@ -92,18 +89,18 @@ def calibrate_layer(model, layer, x, position, *, first=True):
     ctx, stats = attention.activate(qu, qv, heads('k'), heads('v'), position.astype(np.float64))
     ctx = ctx.transpose(1, 0, 2).reshape(frames, 176)
     _, _, x2, _, _, gate = context(ctx, x1)
-    window = np.pad(gate, ((15, 15 + padding), (0, 0)))
-    x3 = temporal(window, padded(x2))[-1]
+    window = np.pad(gate, ((15, 15), (0, 0)))
+    x3 = temporal(window, x2)[-1]
 
     # Match the physical order of the dense projections, including Q,V,K.
     steps = {stage: [] for stage in ('entry', 'context', 'temporal', 'feedforward')}
-    start = ff(padded(x).astype('f4'), 'feed_forward1', 'norm_self_att', steps['entry'])
+    start = ff(x.astype('f4'), 'feed_forward1', 'norm_self_att', steps['entry'])
     query, value, key = (linear(start[-1], pair, steps['entry']) for pair in qvk(model, layer))
     activations = {
         'entry': (*start, query, key, value),
         'attention': stats,
-        'context': context(padded(ctx).astype('f4'), padded(x1).astype('f4'), steps['context']),
-        'temporal': temporal(window.astype('f4'), padded(x2).astype('f4'), steps['temporal']),
+        'context': context(ctx.astype('f4'), x1.astype('f4'), steps['context']),
+        'temporal': temporal(window.astype('f4'), x2.astype('f4'), steps['temporal']),
         'feedforward': ff(x3.astype('f4'), 'feed_forward2', 'norm_out', steps['feedforward']),
     }
     return steps if first else {}, activations

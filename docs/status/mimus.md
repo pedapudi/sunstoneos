@@ -8,21 +8,31 @@ models and exported calibration. Replaying the 32 recordings through Mimus
 with the host emulator matched the deployed board run below, including the
 five differences from the CPU.
 
-[Run 1798496320835958096-c8f24d54](../evidence/mimus.jsonl) kept that OS,
-application and audio. Fresh calibration used nine training windows, separate
-from the recordings, and generated a 15,798,272-byte pack. In 3,439.654 ms
-for 260.504 s of audio (0.01320×), the board matched the new emulator on
-all 32 feature and log-probability checksums, saturation counts, text,
-punctuation, capitalization and formatting. All 9,858 NPU jobs completed.
-Clips 10, 14, 23 and 30 differed from the CPU. Human transcripts were
-outside this comparison. The deployed pack remains unchanged.
+**Fresh calibration.** Nine training windows were separate from the 32
+recordings. [Run 1798519744828082808-fbdf4e6c](../evidence/mimus.jsonl)
+measured ranges on real speech rows, excluding the discarded tail of
+each tile. It kept the 15 zero rows on each side of the temporal
+convolution. Using the same OS and application, all 9,858 NPU jobs
+completed. All feature and log-probability checksums, saturation counts
+and formatted text matched the new emulator. Only clips 14, 23 and 30
+differed from CPU text. The deployed pack remains unchanged.
 
-The [deployed run 1798479020149146525-96c59035](../evidence/mimus.jsonl)
-used the identical image, base model, overlay and recordings. It took
-3,432.660 ms, 6.994 ms less than fresh calibration. Both runs reported
-1,794 MHz on the little cores and 2,002 MHz on the big cores during
-recognition. This single pair lacks an NPU clock trace and cannot establish
-a sustained performance difference.
+| Calibration on 3-1 | Recognition for 260.504 s | Exact CPU text | Run |
+| --- | ---: | ---: | --- |
+| Deployed | 3,432.660 ms | 27/32 | 1798479020149146525-96c59035 |
+| Fresh, including unused rows | 3,439.654 ms | 28/32 | 1798496320835958096-c8f24d54 |
+| Fresh, valid rows only | 3,439.490 ms | 29/32 | 1798519744828082808-fbdf4e6c |
+
+The small timing differences lack an NPU clock trace and cannot establish
+a sustained performance change. CPU agreement measures reproducibility.
+It does not establish recognition accuracy against a human transcript.
+
+Host replay isolated the first differing decisions on clips 14 and 30
+to frames 47 and 303. The CPU score margins were only 0.016 and 0.011.
+Clip 23 switched between blank and a token at frame 191 when the NPU
+prefix reached layer 13. Substituting an exact inverse square root in
+the host normalization restored clip 23 alone. That experiment helps
+locate the error. The device still uses a piecewise linear approximation.
 
 **Why the reciprocal changed.** The initial fresh pack
 (`1798494708382829829-a4e3c4b1`) missed 29 probability checksums.

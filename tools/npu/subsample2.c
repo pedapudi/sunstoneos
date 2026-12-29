@@ -12,9 +12,10 @@ uint32_t npu_subsample2_lower(const struct npu_conv c[2], uint32_t descriptors[9
     uint32_t used = 0;
     for (unsigned i = 0; i < 2; i++) {
         struct npu_conv stage = c[i];
-        if ((stage.kernel && stage.kernel != 3) || stage.pad || stage.stride > 1 ||
+        if ((stage.kernel && stage.kernel != 3) || stage.stride > 1 ||
+            stage.pads.top || stage.pads.left || stage.pads.bottom || stage.pads.right ||
             stage.groups > 1 || stage.width < 3 || stage.height < 3) return 0;
-        stage.pad = 1;
+        stage.pads = (struct npu_conv_pads){1,1,1,1};
         stage.stride = 2;
         uint32_t *d = descriptors + i * 48, end;
         uint32_t size = npu_conv_lower(&stage, d, coeff + used, capacity - used, &end);
@@ -25,21 +26,28 @@ uint32_t npu_subsample2_lower(const struct npu_conv c[2], uint32_t descriptors[9
         d[2] |= 1u << 24; /* ReLU */
     }
 
-    return npu_conv_pair(descriptors, sram);
+    return npu_conv_link(descriptors, 0, sram);
 }
 
-uint32_t npu_conv_pair(uint32_t descriptors[96], uint32_t *sram)
+uint32_t npu_conv_link(uint32_t descriptors[96], int high, uint32_t *sram)
 {
-    /* The second input's aligned image allocation becomes the ring.
-     * Follow it with the first image and space for the larger kernel bank. */
+    /* A full image survives until its sole consumer runs. Place the
+     * two live images at opposite ends so the next one can change size.
+     * The first producer instead caches its external input above the ring. */
     uint32_t *a = descriptors, *b = descriptors + 48;
     uint32_t ring = b[14] - b[13], cache = a[12] - a[11];
     if (cache < b[12] - b[11]) cache = b[12] - b[11];
-    a[13] += ring;
-    a[14] += ring;
-    a[11] = b[11] = a[14];
-    a[12] = b[12] = *sram = a[14] + cache;
-    if (*sram > 512 * 1024) return 0;
+    uint32_t base = b[13], input = (a[20] & 0x03ffffff) * 64;
+    uint32_t start = base + (high ? input : ring);
+    if (!input) {
+        a[13] += ring;
+        a[14] += ring;
+        start = a[14];
+    }
+    a[11] = b[11] = start;
+    a[12] = b[12] = start + cache;
+    *sram = input ? 512 * 1024 : a[12];
+    if (a[12] + (high ? ring : input) > 512 * 1024) return 0;
 
     a[18] |= ring / 64;
     a[19] &= 1u << 26;
@@ -48,6 +56,6 @@ uint32_t npu_conv_pair(uint32_t descriptors[96], uint32_t *sram)
     b[19] &= ~(1u << 26);
     b[20] |= ring / 64;
     b[21] = 0;
-    b[31] = 15 << 11;
+    b[31] |= 15 << 11; /* Keep the pooling stride. */
     return ring;
 }

@@ -192,7 +192,10 @@ static enum nbg_decode_result directory_header(struct nbg_model *m)
     return NBG_DECODE_OK;
 }
 
-enum nbg_decode_result nbg_model_open(const void *input, size_t bytes, struct nbg_model *result)
+enum { EXTENDED_HEADER_BYTES = 920 };
+
+static enum nbg_decode_result decode(const void *input, size_t bytes, struct nbg_model *result,
+                                      int offline)
 {
     if (bytes < NBG_MODEL_DIRECTORY_HEADER_BYTES ||
         !a733_span_excl_nonempty(input, bytes) || !a733_span_excl_nonempty(result, sizeof(*result)) ||
@@ -202,21 +205,26 @@ enum nbg_decode_result nbg_model_open(const void *input, size_t bytes, struct nb
     if (data[0] != 'V' || data[1] != 'P' || data[2] != 'M' || data[3] != 'N')
         return NBG_DECODE_INVALID;
     uint32_t version = u32(data + 4);
-    if (version != NBG_MODEL_VERSION && version != NBG_MODEL_DIRECTORY_VERSION)
+    int extended = offline && version == NBG_MODEL_EXTENDED_VERSION;
+    if (!extended && version != NBG_MODEL_VERSION && version != NBG_MODEL_DIRECTORY_VERSION)
         return NBG_DECODE_UNSUPPORTED;
     struct nbg_model m = {0};
     m.data = data; m.bytes = bytes;
     struct nbg_model_header *h = &m.header;
     h->version = version; h->target = u32(data + 8);
-    enum nbg_decode_result status = version == NBG_MODEL_VERSION ? fixed_header(&m) : directory_header(&m);
+    int directory = version == NBG_MODEL_DIRECTORY_VERSION;
+    enum nbg_decode_result status = directory ? directory_header(&m) : fixed_header(&m);
     if (status != NBG_DECODE_OK) return status;
     if (!h->pool_alignment || (h->pool_alignment & (h->pool_alignment - 1)))
         return NBG_DECODE_INVALID;
+    /* The extended fixed header appends records after the common 27 sections. */
+    unsigned header = directory ? NBG_MODEL_DIRECTORY_HEADER_BYTES :
+                      extended ? EXTENDED_HEADER_BYTES : NBG_MODEL_HEADER_BYTES;
+    if (bytes < header) return NBG_DECODE_INVALID;
     for (unsigned i = 0; i < NBG_SECTION_COUNT; ++i) {
         struct nbg_section *s = &m.sections[i];
         if (s->offset > bytes || s->bytes > bytes - s->offset ||
-            (s->bytes && s->offset < (version == NBG_MODEL_VERSION ?
-                                     NBG_MODEL_HEADER_BYTES : NBG_MODEL_DIRECTORY_HEADER_BYTES)) || s->bytes % stride(&m, i))
+            (s->bytes && s->offset < header) || s->bytes % stride(&m, i))
             return NBG_DECODE_INVALID;
         for (unsigned j = 0; j < i; ++j) {
             const struct nbg_section *other = &m.sections[j];
@@ -272,10 +280,25 @@ enum nbg_decode_result nbg_model_open(const void *input, size_t bytes, struct nb
     return NBG_DECODE_OK;
 }
 
+enum nbg_decode_result nbg_model_open(const void *input, size_t bytes, struct nbg_model *result)
+{
+    return decode(input, bytes, result, 0);
+}
+
+#ifdef NBG_MODEL_OFFLINE
+enum nbg_decode_result nbg_model_inspect(const void *input, size_t bytes, struct nbg_model *result)
+{
+    return decode(input, bytes, result, 1);
+}
+#endif
+
 static int output_valid(const struct nbg_model *m, void *out, size_t bytes)
 {
     return a733_span_excl_nonempty(m, sizeof(*m)) && a733_span_excl_nonempty(out, bytes) &&
         ((m->header.version == NBG_MODEL_VERSION && m->bytes >= NBG_MODEL_HEADER_BYTES) ||
+#ifdef NBG_MODEL_OFFLINE
+         (m->header.version == NBG_MODEL_EXTENDED_VERSION && m->bytes >= EXTENDED_HEADER_BYTES) ||
+#endif
          (m->header.version == NBG_MODEL_DIRECTORY_VERSION &&
           m->bytes >= NBG_MODEL_DIRECTORY_HEADER_BYTES)) && a733_span_excl_nonempty(m->data, m->bytes) &&
         a733_extents_disjoint_prechecked((uintptr_t)m, sizeof(*m), (uintptr_t)out, bytes) &&
@@ -326,7 +349,7 @@ int nbg_model_patch(const struct nbg_model *m, uint32_t index, struct nbg_patch 
     if (!p) return 0;
     struct nbg_patch patch = {u32(p), u32(p+4), u32(p+8), i32(p+12), u32(p+16),
                               u32(p+20), u32(p+24), 0, 0, 0};
-    if (m->header.version == NBG_MODEL_VERSION) {
+    if (m->header.version != NBG_MODEL_DIRECTORY_VERSION) {
         patch.high_destination = u32(p+28); patch.high_mask = u32(p+32);
         patch.destination_base = u32(p+36);
     }

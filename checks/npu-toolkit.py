@@ -69,6 +69,8 @@ for case in fixtures['graphs']:
         else:
             op = case.get('op', kind).lower()
             op = {'sm': 'softmax', 'ln': 'layernorm'}.get(op, op)
+        if op in ('exp', 'sin'):
+            op += '-reference'
         command = [op, case['rows'], case['width']]
         if op in ('relu', 'glu'):
             command.append(13 if name in ('relu', 'glu') else 12)
@@ -86,6 +88,16 @@ for case in fixtures['graphs']:
         result = run('emulate', graph, data=struct.pack('<64e', *row)*16)
         assert struct.unpack('<1024H', result)[1::64] == (0x2800,)*16
 
+# Both ports keep their shape. Test ties in both directions, saturation
+# and the SP's signed zero when a small negative result is flushed.
+graph.write_bytes(run('compile', 'convert', 2, 1, 1, 4, 'f16', 'q12'))
+half = struct.pack('<8e', -9, -1.5/4096, -0.0, 0.5/4096, 1.5/4096, 2.5/4096, 1, 9)
+assert run('emulate', graph, data=half) == struct.pack('<8h', -32768, -2, 0, 0, 2, 2, 4096, 32767)
+graph.write_bytes(run('compile', 'convert', 6, 'q16', 'f16'))
+fixed = struct.pack('<6h', -1, 1, 4, 2049, 2051, 32767)
+assert run('emulate', graph, data=fixed) == struct.pack('<6e', -0., 0., 4/65536, 2048/65536, 2052/65536, .5)
+run('compile', 'convert', 1, 'f16', 'q113', reject=True)
+
 # Compare signed activation knots at -1, 0 and +1 across two scales.
 x = np.arange(-1, 2, dtype=np.float64)
 sig = 1 / (1 + np.exp(-x))
@@ -100,20 +112,22 @@ run('compile', 'swish', 3, 'q11', 'q16', reject=True)
 codes = np.arange(65536, dtype='<u2')
 finite = codes[(codes & 0x7c00) != 0x7c00].tobytes()
 for op, digest in (
-    ('sin', '99d1e46db1c21f352729bf1a992a02ca99f6df84173d7e06c37c3449fd877ccf'),
-    ('exp', '3f78a66fcd8352b337b314db2ea4681ad57a8f7265e86050df363b8d7050ac48'),
+    ('sin-reference', '99d1e46db1c21f352729bf1a992a02ca99f6df84173d7e06c37c3449fd877ccf'),
+    ('sin', 'c6bb55f1b500da188eb756d946c741daf59b04ae2c922230e4e7e0b724c32f34'),
+    ('exp-reference', '3f78a66fcd8352b337b314db2ea4681ad57a8f7265e86050df363b8d7050ac48'),
+    ('exp', '19cc3a7a03e3a6f8d901c3719673f6bb97e3b46281bb15c40b1eb152f62fb0f4'),
     ('floor', '4ddd58e3d408c9c1fa3a4e56041992f931a070572e26438310813b35f70231ce'),
 ):
     graph.write_bytes(run('compile', op, 62, 1024))
     assert hashlib.sha256(run('emulate', graph, data=finite)).hexdigest() == digest, op
     # Board 3-1, 62 jobs of 1024 values. Only Sin selects device arithmetic.
-    expected = '55d2ea18fea42da2814d45558a0085084b385c390036a2555fd7fae7683fdd8d' if op == 'sin' else digest
+    expected = '55d2ea18fea42da2814d45558a0085084b385c390036a2555fd7fae7683fdd8d' if op == 'sin-reference' else digest
     assert hashlib.sha256(run('emulate', '--device-sin', graph, data=finite)).hexdigest() == expected, op
 
 # Pinned SDK graphs for two packed rows and for an odd row pitch.
 for command, digest in (
     (('floor', 256, 256), 'c53275943f3b72a988076b6ab81941e54309d52411d59a2eec6f14936e911002'),
-    (('sin', 257, 263), 'a8871b7961943a92f5927d418b13691ebf317f631e3f0543f126571209b20418'),
+    (('sin-reference', 257, 263), 'a8871b7961943a92f5927d418b13691ebf317f631e3f0543f126571209b20418'),
 ):
     assert hashlib.sha256(run('compile', *command)).hexdigest() == digest
 
@@ -168,12 +182,17 @@ graph.write_bytes(run('compile', 'matmul-relu', 2, 5, 7, 11, 13, 13, 12))
 assert run('emulate', graph, data=a.tobytes() + b.tobytes()) == np.maximum(y, 0).tobytes()
 run('compile', 'matmul', 8, 16384, 11, 13, 13, 12, reject=True)
 
-# A singleton on each side must reuse only the matching batch slice.
+# Each operand repeats on a different axis. The pinned compiler advances
+# both matrices. Check semantics independently, then reject even an
+# in-bounds offset when the left operand must be reused.
 a = a[:, None]
 b = b[None, :]
 graph.write_bytes(run('compile', 'matmul', 2, 1, 5, 7, 'x', 1, 2, 7, 11, 13, 13, 12))
 y = np.rint((a.astype('i8') @ b) / 2**14).astype('<i2')
 assert run('emulate', graph, data=a.tobytes() + b.tobytes()) == y.tobytes()
+graph.write_bytes(nbg_fixture.rewrite(graph.read_bytes(), lambda s: struct.pack_into(
+    '<I', s[nbg_fixture.PATCH], 6 * 28 + 16, 5 * 7 * 2)))
+run('inspect', graph, reject=True)
 run('compile', 'matmul', 2, 5, 7, 'x', 3, 7, 11, 13, 13, 12, reject=True)
 
 
@@ -359,6 +378,15 @@ assert run('emulate', graph, data=(image + 101).astype('u1').tobytes()) == expec
 run(*conv_args, 3, 2, data=params, reject=True)
 run(*conv_args, 2, 3, data=params, reject=True)
 
+# Max pooling consumes four results per window and discards the
+# incomplete bottom and right edges.
+graph.write_bytes(run(*conv_args, 2, 1, 1, 'maxpool', data=params))
+sums = np.einsum('ihwrs,oirs->ohw', windows[:, :6, :8], filters)
+peaks = sums.reshape(37, 3, 2, 4, 2).max(axis=(2, 4))
+expected = (np.rint(peaks / 8) + 130).clip(0, 255).astype('u1')
+assert run('emulate', graph, data=(image + 101).astype('u1').tobytes()) == expected.tobytes()
+run(*conv_args, 2, 2, 1, 'maxpool', data=params, reject=True)
+
 # Depthwise scalar gains use the center tap of a spatial filter.
 # The final core stripe is short. Each channel has its own gain and bias.
 image = np.arange(13*6, dtype='u1').reshape(13, 6)
@@ -490,6 +518,13 @@ params = b'\x80' * (2032 * 16) + struct.pack('<i', 2**31 - 1) * 16 + struct.pack
 graph.write_bytes(run('compile', 'linear', 8, 2032, 16, 1, 1, data=params))
 assert run('emulate', graph, data=struct.pack('<h', -32768) * (2032 * 8)) == struct.pack('<h', 1) * 128
 
+# Reuse LeNet's first logit vector with a smaller scale so all ten
+# probabilities are normal and nonzero. Compare each bit with the SDK.
+graph.write_bytes(run('compile', 'softmax-u8', 1, 10, 1/32, 104))
+raw = run('emulate', graph, data=bytes([239, 43, 124, 48, 36, 129, 128, 72, 122, 122]))
+assert hashlib.sha256(raw).hexdigest() == 'f04f81168ed0df83e40df9e23e81c103103ce3166b8634d8ffb666e18e6a50f8'
+run('compile', 'softmax-u8', 10, 0, 104, reject=True)
+
 # Multiple softmax blocks on a non-power-of-two row. SDK simulator output.
 graph.write_bytes(run('compile', 'softmax', 128, 176))
 sample = np.random.default_rng(7).standard_normal((128, 176)).astype('<f4').astype('<f2')
@@ -514,7 +549,7 @@ def center(width, k, pad, src, dst):
     taps[k*k//2] = 1
     sections = sections_of(run('compile', 'conv', width, width, 1, 1, 1, 0, 1, 0, 1, 0,
                                k, pad, 1, data=taps))
-    return struct.pack('<3I', src, dst, len(sections[24])) + sections[7] + sections[24]
+    return struct.pack('<7I', src, dst, len(sections[24]), 0, 0, 0, 0) + sections[7] + sections[24]
 
 
 ring = 0xffffffff
@@ -524,6 +559,11 @@ graph.write_bytes(run('compile', 'vision', data=start + center(5, 5, 2, ring, 0)
 pixels = np.arange(49, dtype='u1').reshape(7, 7)
 assert run('emulate', graph, data=pixels.tobytes()) == pixels[1:-1, 1:-1].tobytes()
 run('compile', 'vision', data=start + center(6, 5, 2, ring, 0), reject=True)
+# Changing placement must never erase a source operation. A ReLU flag
+# on a linked convolution is outside the standalone descriptor contract.
+flagged = bytearray(start)
+flagged[len(pair) + 28 + 2*4 + 3] |= 1
+run('compile', 'vision', data=flagged + center(5, 5, 2, ring, 0), reject=True)
 start = struct.pack('<3IffI', 3, 2, 0, 1, 1, 4) + center(7, 3, 0, 0, 0)
 last = center(5, 5, 2, 256, 0)
 for count, pitch in ((5, 5), (4, 5), (1, 1 << 28)):
@@ -580,7 +620,7 @@ print('Matched native NBG graphs, reference outputs and arithmetic boundaries. I
 
 # ONNX is optional for the native toolkit.
 try:
-    from onnx import helper
+    from onnx import helper, numpy_helper
 except ModuleNotFoundError:
     pass
 else:
@@ -605,6 +645,127 @@ else:
         compile_sequence(concat, 'f16,f16,f16', work / 'npucc', d / 'concat')
         x, u = bytes(16), np.ones(8, '<f2').tobytes()
         assert emulate(d / 'concat', work / 'npucc', dict(x=x, u=u))['y'] == x + u + x
+
+        # Two consumers share the converted maxima. Only the positive
+        # branch converts back to half before leaving the sequence.
+        image = helper.make_tensor_value_info('x', 1, [1, 2, 4, 4])
+        relu = helper.make_tensor_value_info('positive', 1, [1, 2, 2, 2])
+        mean = helper.make_tensor_value_info('mean', 1, [1, 2, 1, 1])
+        nodes = [helper.make_node('MaxPool', ['x'], ['peak'], kernel_shape=[2, 2], strides=[2, 2]),
+                 helper.make_node('Relu', ['peak'], ['positive']),
+                 helper.make_node('GlobalAveragePool', ['peak'], ['mean'])]
+        model = helper.make_model(helper.make_graph(nodes, 'mixed', [image], [relu, mean]))
+        compile_sequence(model, 'f16,f16>q12,q12>f16,q12', work / 'npucc', d / 'mixed')
+        plan = json.loads((d / 'mixed/plan.json').read_text())
+        assert plan['edges'] == [[0, 0, 1, 0], [1, 0, 2, 0], [2, 0, 3, 0], [1, 0, 4, 0]]
+        pixels = (np.arange(-16, 16) / 8192).astype('<f2')
+        peak = np.rint(pixels.reshape(2, 2, 2, 2, 2).max(axis=(2, 4)) * 4096).astype('<i2')
+        result = emulate(d / 'mixed', work / 'npucc', dict(x=pixels.tobytes()))
+        assert result['positive'] == (np.maximum(peak, 0) / 4096).astype('<f2').tobytes()
+        assert result['mean'] == np.rint(peak.mean(axis=(1, 2))).astype('<i2').tobytes()
+
+        # Center taps select the lower-right pixel of each stride square for
+        # SAME_UPPER on even axes and the upper-left for SAME_LOWER. The
+        # explicit first halo leaves an odd column before 2x2 max pooling.
+        image = helper.make_tensor_value_info('x', 1, [1, 2, 13, 18])
+        result = helper.make_tensor_value_info('y', 1, [1, 2, 2, 2])
+        center = [0]*4 + [1] + [0]*4
+        k = helper.make_tensor('k', 1, [2, 2, 3, 3], center + [0]*18 + center)
+        dw = helper.make_tensor('dw', 1, [2, 1, 3, 3], center*2)
+        nodes = [helper.make_node('Conv', ['x', 'k'], ['a'], pads=[0, 1, 1, 0]),
+                 helper.make_node('MaxPool', ['a'], ['b'], kernel_shape=[2, 2], strides=[2, 2]),
+                 helper.make_node('Conv', ['b', 'dw'], ['c'], group=2, strides=[2, 2], auto_pad='SAME_UPPER'),
+                 helper.make_node('Conv', ['c', 'k'], ['y'], strides=[2, 2], auto_pad='SAME_LOWER')]
+        model = helper.make_model(helper.make_graph(nodes, 'pads', [image], [result], [k, dw]))
+        values = np.arange(2*13*18).astype('u1').reshape(1, 2, 13, 18)
+        values[0, 1, 4, 3] = 255  # Keep the same unit scale at every stage.
+        np.save(d / 'input.npy', values.astype('f'))
+        compile_sequence(model, None, work / 'npucc', d / 'pads', d / 'input.npy', fuse=True)
+        peaks = values[:, :, 1:, :16].reshape(2, 6, 2, 8, 2).max(axis=(2, 4))
+        assert emulate(d / 'pads', work / 'npucc', dict(x=values.tobytes()))['y'] == peaks[:, 1::4, 1::4].tobytes()
+
+        # A hidden 64x88x100 exceeds the entire image cache. The top
+        # taps must see their actual preceding row at every strip seam.
+        image = helper.make_tensor_value_info('x', 1, [1, 4, 88, 100])
+        result = helper.make_tensor_value_info('y', 1, [1, 64, 44, 50])
+        eye = np.eye(4, dtype='f')[:, :, None, None]
+        expand = np.tile(eye, (16, 1, 1, 1))
+        shifts = np.eye(9, dtype='f')[np.arange(64) % 9].reshape(64, 1, 3, 3)
+        params = [numpy_helper.from_array(k, name) for k, name in
+                  [(eye, 'k'), (expand, 'pw'), (shifts, 'dw')]]
+        nodes = [helper.make_node('Conv', ['x', 'k'], ['a']),
+                 helper.make_node('Conv', ['a', 'pw'], ['b']),
+                 helper.make_node('Conv', ['b', 'dw'], ['c'], group=64, strides=[2, 2], auto_pad='SAME_LOWER'),
+                 helper.make_node('Conv', ['c', 'dw'], ['y'], group=64, pads=[1]*4)]
+        model = helper.make_model(helper.make_graph(nodes, 'strips', [image], [result], params))
+        values = np.random.default_rng(9).integers(256, size=(1, 4, 88, 100), dtype='u1')
+        np.save(d / 'input.npy', values.astype('f') - 121)
+        compile_sequence(model, None, work / 'npucc', d / 'strips', d / 'input.npy', fuse=True)
+        channels = np.arange(64)
+        expected = values[0, channels % 4]
+        rows, cols = np.divmod(channels % 9, 3)
+        for step in (2, 1):
+            padded = np.pad(expected, ((0, 0), (1, 1), (1, 1)), constant_values=121)
+            windows = np.lib.stride_tricks.sliding_window_view(padded, (3, 3), axis=(1, 2))
+            expected = windows[channels, ::step, ::step, rows, cols]
+        assert emulate(d / 'strips', work / 'npucc', dict(x=values.tobytes()))['y'] == expected.tobytes()
+
+        # Discard the odd right and bottom borders before calibration.
+        # A private ReLU clips the negative first window, then the next
+        # convolution consumes exactly the stored pooled image.
+        image = helper.make_tensor_value_info('x', 1, [1, 1, 5, 5])
+        result = helper.make_tensor_value_info('y', 1, [1, 1, 2, 2])
+        taps = helper.make_tensor('k', 1, [1, 1, 3, 3], [0]*4 + [1] + [0]*4)
+        nodes = [helper.make_node('Conv', ['x', 'k'], ['h'], pads=[1]*4),
+                 helper.make_node('Relu', ['h'], ['r']),
+                 helper.make_node('MaxPool', ['r'], ['p'], kernel_shape=[2, 2], strides=[2, 2]),
+                 helper.make_node('Conv', ['p', 'k'], ['y'], pads=[1]*4)]
+        model = helper.make_model(helper.make_graph(nodes, 'pool', [image], [result], [taps]))
+        values = np.arange(25, dtype='f4').reshape(1, 1, 5, 5) - 8
+        values[:, :, -1, :] = values[:, :, :, -1] = 247
+        np.save(d / 'input.npy', values)
+        compile_sequence(model, None, work / 'npucc', d / 'pool', d / 'input.npy', fuse=True)
+        pixels = dict(x=(values + 8).astype('u1').tobytes())
+        # Maxima [-2, 0, 8, 10] become [0, 0, 8, 10] with a 10/255 step.
+        assert emulate(d / 'pool', work / 'npucc', pixels)['y'] == bytes([0, 0, 204, 255])
+
+        # A private image view and a real projection both feed the same
+        # affine reduction. The latter has logits [0, 1, -2] (zero code 170).
+        shape = helper.make_tensor('shape', 7, [2], [1, -1])
+        view = helper.make_node('Reshape', ['p', 'shape'], ['row'])
+        flat = helper.make_node('Flatten', ['p'], ['row'])
+        weights = helper.make_tensor('w', 1, [4, 3], [0]*6 + [1, 0, 0, 0, 1, 0])
+        bias = helper.make_tensor('b', 1, [3], [-8, -9, -2])
+        dense = helper.make_node('Gemm', ['row', 'w', 'b'], ['logits'])
+        for name, head, params, scores in [('view', [view], [shape], [0, 0, 8, 10]),
+                                           ('dense', [flat, dense], [weights, bias], [0, 1, -2])]:
+            softmax = helper.make_node('Softmax', [head[-1].output[0]], ['prob'])
+            prob = helper.make_tensor_value_info('prob', 1, [1, len(scores)])
+            graph = helper.make_graph(nodes[:-1] + head + [softmax], name, [image], [prob], [taps, *params])
+            compile_sequence(helper.make_model(graph), None, work / 'npucc', d / name, d / 'input.npy', fuse=True)
+            assert json.loads((d / name / 'plan.json').read_text())['edges'] == [[0, 0, 1, 0]]
+            actual = emulate(d / name, work / 'npucc', pixels)['prob']
+            expected = np.exp(scores)
+            np.testing.assert_allclose(np.frombuffer(actual, '<f2'), expected / expected.sum(), atol=np.finfo(np.float16).eps)
+
+        # Before opset 13 axis 1 flattens C,H,W. With H=W=1 both
+        # definitions reduce channels without changing the image shape.
+        image = helper.make_tensor_value_info('x', 1, [1, 1, 1, 1])
+        result = helper.make_tensor_value_info('out', 1, [1, 3, 1, 1])
+        taps = helper.make_tensor('k', 1, [3, 1, 1, 1], [1, 2, 3])
+        nodes = [helper.make_node('Conv', ['x', 'k'], ['c']),
+                 helper.make_node('Softmax', ['c'], ['out'], axis=1)]
+        graph = helper.make_graph(nodes, 'head', [image], [result], [taps])
+        np.save(d / 'input.npy', np.ones((1, 1, 1, 1), 'f'))
+        head = d / 'head'
+        compile_sequence(helper.make_model(graph), None, work / 'npucc', head, d / 'input.npy', fuse=True)
+        assert json.loads((head / 'plan.json').read_text())['output_formats']['out']['sizes'] == '1,1,3,1,1,1'
+        probs = np.exp([1., 2., 3.])
+        assert emulate(head, work / 'npucc', dict(x=b'\xff'))['out'] == (probs / probs.sum()).astype('<f2').tobytes()
+        from import_onnx import softmax_width
+        assert softmax_width((2, 3, 4), 1, 11) == 12
+        with np.testing.assert_raises(ValueError):
+            softmax_width((2, 3, 4), 1, 13)
 
         # Spatial 1x1 still denotes an NCHW image. Only a classifier flattens it.
         image = helper.make_tensor_value_info('x', 1, [1, 1, 5, 5])

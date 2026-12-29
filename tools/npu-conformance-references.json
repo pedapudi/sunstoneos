@@ -4,6 +4,14 @@
   "sha256": "5ef6bb4f1590e0d1b9603506574bee09321d6159e32a6b3aaef66148085b2639",
   "version": "2.0.0.b7fb7b62"
  },
+ "host_only": {
+  "lenet": {
+   "model": "npu-sdk-lenet-model",
+   "input": "npu-sdk-lenet-input",
+   "output_bytes": 20,
+   "corpus_sha256": "abae8eb9458ec63d63a792b91f945e7c72b55e5b322b0ecb611b8c3c5ebaf2d6"
+  }
+ },
  "models": {
   "conv8": {
    "corpus_sha256": "f2c969808d8312a0880171ab7717a53693f2efb793d2715378d84ae000ec0654",

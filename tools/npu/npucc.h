@@ -37,6 +37,9 @@ size_t npu_pointwise(struct npu_buffer, enum npu_op, unsigned rank, const uint32
  * fixed output. Use -1 for binary16. */
 size_t npu_activation(struct npu_buffer, enum npu_op, unsigned rank, const uint32_t *sizes,
                       int input, int output);
+/* Convert between binary16 (-1) and signed 16-bit fixed point.
+ * Fixed inputs use Q0..Q126, fixed outputs Q0..Q112. */
+size_t npu_convert(struct npu_buffer, unsigned rank, const uint32_t *sizes, int input, int output);
 /* Add, Sub and Mul broadcast singleton and missing axes. Only Mul uses
  * the two input positions. Supply each operand once in its original shape. */
 size_t npu_binary(struct npu_buffer, enum npu_op, unsigned na, const uint32_t *a,
@@ -58,6 +61,9 @@ size_t npu_glu(struct npu_buffer, uint32_t rows, uint32_t cols, unsigned input_f
 /* Reductions operate on the innermost axis. Keep every logical dimension
  * on both graph ports so adjacent operators can share the device buffer. */
 size_t npu_softmax(struct npu_buffer, unsigned rank, const uint32_t *sizes);
+/* Affine UINT8 input, binary16 probabilities, same last-axis reduction. */
+size_t npu_softmax_u8(struct npu_buffer, unsigned rank, const uint32_t *sizes,
+                      float scale, unsigned zero);
 size_t npu_layernorm(struct npu_buffer, unsigned rank, const uint32_t *sizes, const float *beta, const float *gamma,
                      unsigned input_fl, unsigned output_fl);
 /* Fraction -1 selects binary16 input and output. Otherwise Q0..Q15 to Q15. */

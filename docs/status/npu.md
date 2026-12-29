@@ -19,7 +19,7 @@ In `1798491221515787897-84aaa63f` all six shader binaries matched. Exp,
 Floor, Gather, Resize and Pad agreed on every output. At Sin element 628
 (input −0.1591796875) the NPU gave `0xb113` and both simulators gave
 `0xb112`. Silicon gives the closer value to sin(x) for this input.
-The emulator models the SDK result. After scaling the input by the stored
+For that binary the default emulator models the SDK result. After scaling the input by the stored
 binary32 reciprocal of π, truncating the sine to binary32 lands at magnitude
 2597/16384, halfway between these half codes. Ties round to `0xb112`.
 The difference is 2⁻¹³ here. A later capture of both factors led to the
@@ -32,10 +32,18 @@ spent 3.340 ms compiling all twelve, including 2.176 ms on the projection.
 The largest binary used 34,248 of 52,104 reserved output bytes. This excludes
 stack and source tensors. All four runs closed and returned normally.
 
-The [finite binary16 comparison](../npu-conformance.md#finite-binary16-inputs)
-covers all 63,488 finite input codes per operation on 3-1. The source emulator
-matched the SDK exactly. The NPU differed from the SDK by at most one code
-for Sin and Exp in this run. Floor matched exactly.
+**Current Sin and Exp.** Both [new shaders](../npu-conformance.md#finite-binary16-inputs)
+matched all 63,488 finite inputs per operation on 3-1 against an independent
+binary128 calculation with A733 rounding, saturation and subnormal handling.
+The original SDK binaries remain available for explicit comparisons.
+The [broadcast matrix check](../npu-conformance.md#broadcast-matrix-offsets)
+also uses independent arithmetic. The SDK export advances singleton batch
+dimensions and can read past both operands. The loader rejects that export.
+
+**LeNet.** A [source rebuild](../npu-conformance.md#lenet) ran all four
+layers and linked UINT8 Softmax on 3-1. Three inputs matched the simulator
+on all 30 logits and 30 half probabilities. The host alone can read the
+original 0x10020 model.
 
 **Handwritten digits.** On 3-1 (`1798497870954915259-292d9547`) two
 source-built 8×8 classifiers each matched 968 simulator bytes for 121
@@ -75,7 +83,9 @@ original floating-point weights and calibration are unavailable. The host
 [rebuilt all quantized filters](../../tools/npu/README.md#rebuilding-the-published-shufflenetv2-filters).
 One graph now runs the filters and shuffles on the NPU. All five scores
 matched. The [paired comparison](../npu-conformance.md#rebuilt-shufflenetv2)
-took 4.49 ms per image versus 2.95 ms for the published model.
+took 2.65 ms per image versus 2.95 ms for the published model.
+The advantage held over 1,000 timed frames with and without concurrent
+CPU preparation. Energy use and thermal equilibrium remain unmeasured.
 
 **Emulation on the board.** In [run 1798499744478386434-87b820b4](../evidence/npu.jsonl)
 a separate application on CPU6 called `npu_emulate` for 97 SDK input/output

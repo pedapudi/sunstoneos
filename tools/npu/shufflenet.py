@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 
 from graph_pack import pack, sections_of
-from vision import Vision
+from vision import Vision, elements
 
 
 def extract(compiler, graph, archive):
@@ -74,15 +74,20 @@ def lower(compiler, folder, params, layout, x):
         block = min(outputs, (416*1024 - 2560) // (height*width))
         if not block:
             raise ValueError(f'input plane exceeds the image cache in bank {i}')
-    for start in range(0, outputs, block):
-        weights = w[start:start+block]
+    parts = [(start, start+block, height, start) for start in range(0, outputs, block)]
+    # Keep all depthwise filters together for spatial strips. A single
+    # kernel window suffices to encode the coefficients for that layout.
+    if block < outputs and (k, pad, step) == (3, 1, 2):
+        parts.append((0, outputs, k, 'rows'))
+    for start, stop, rows, name in parts:
+        weights = w[start:stop]
         n = len(weights)
         count = n if groups > 1 else 1
         # Unit activation steps leave the exact combined multiplier intact.
-        args = [width, height, inputs*count, n, 1, xz, scale, wz, 1, yz, k, pad, step, count]
+        args = [width, rows, inputs*count, n, 1, xz, scale, wz, 1, yz, k, pad, step, count]
         binary = subprocess.check_output([compiler, 'compile', 'conv', *map(str, args)],
                                          input=weights.tobytes() + b[start:start+n].tobytes())
-        (folder / f'{i}-{start}.nb').write_bytes(binary)
+        (folder / f'{i}-{name}.nb').write_bytes(binary)
     shape = (outputs, 1+(height+2*pad-k)//step, 1+(width+2*pad-k)//step)
     layout.append([shape, block, groups])
     return np.zeros(shape, np.uint8)
@@ -104,10 +109,11 @@ def fuse(compiler, folder, layout):
         live[base] = size
         return base
 
-    def conv(src, *, keep=False, final=False):
+    def conv(src, *, keep=False, final=False, dst=None, pitch=0):
         nonlocal bank
         (channels, h, w), block, groups = layout[bank]
-        dst = 0 if final else alloc(channels * h * w)
+        if dst is None:
+            dst = 0 if final else alloc(channels * h * w)
         if block <= 0 or (block < channels and groups != channels):
             raise ValueError('only depthwise planes can split')
         for start in range(0, channels, block):
@@ -119,40 +125,63 @@ def fuse(compiler, folder, layout):
             x = src + start * width * height
             if bank and not any(a <= x and x + width * height * inputs <= a + n for a, n in live.items()):
                 raise ValueError(f'unallocated input to filter bank {bank}')
-            program.conv(fields, x, dst + start*h*w, whole=block == channels,
+            program.conv(fields, x, dst + start*(pitch or h*w), pitch=pitch, whole=block == channels,
                          consume=not keep and bank and live[src] == width * height * inputs)
         if bank and not keep:
             del live[src]
         bank += 1
         return dst
 
-    def join(left, right, channels, plane, *, interleave):
-        out = alloc(2 * channels * plane)
-        pitch = 2 * plane if interleave else plane
-        second = out + (plane if interleave else channels * plane)
-        for src, dst in ((left, out), (right, second)):
-            program.copy(src, dst, channels, plane, pitch)
-        del live[left]
-        # After joint requantization the right branch is a view of the left allocation.
-        live.pop(right, None)
-        return out
+    def downsample(src):
+        nonlocal bank
+        (channels, h, w), block, _ = layout[bank + 1]
+        path = folder / f'{bank+1}-{"rows" if block < channels else "0"}.nb'
+        if path.exists():
+            point = sections_of((folder / f'{bank}-0.nb').read_bytes())
+            depth = sections_of(path.read_bytes())
+            shape = struct.unpack_from('<3I', point[2], 4)
+            if shape != (2*w, 2*h, channels) or live[src] != elements(point[1]):
+                raise ValueError('wrong shape for downsampling')
+            dst = alloc(channels * h * w)
+            if program.strips(point, depth, src, dst):
+                del live[src]
+                bank += 2
+                return dst
+            del live[dst]
+        return conv(conv(src))
 
     x = conv(0)
     for units in (4, 8, 4):
         for unit in range(units):
-            if unit:
-                left, right = x, conv(x + half, keep=True)
-            else:
-                left = conv(conv(x, keep=True))
-                right = conv(x)
-            right = conv(conv(right))
-            (channels, h, w), _, _ = layout[bank-1]
-            half = channels * h * w
+            # Write both branches into the shuffled result. A bypass has
+            # no final filter, so it needs one strided copy.
+            (channels, h, w), _, _ = layout[bank + (2 if unit else 4)]
+            plane = h * w
+            half = channels * plane
+            if not unit:
+                # Reserve the join before short-lived branch temporaries.
+                out = alloc(2 * half)
+                conv(conv(x, keep=True), dst=out, pitch=2*plane)
+                conv(downsample(x), dst=out + plane, pitch=2*plane)
+                x = out
+                continue
+            right = conv(conv(x + half, keep=True))
+            out = alloc(2 * half)
             if units == 8 and unit == 2:
-                # Preserve both quantization boundaries before interleaving.
-                left = conv(join(conv(left), right, channels, h*w, interleave=False))
-                right = left + half
-            x = join(left, right, channels, h*w, interleave=True)
+                # This join requantizes each half and then both together.
+                # Preserve the two rounding boundaries before interleaving.
+                conv(right, dst=out + half)
+                conv(x, dst=out)
+                both = conv(out)
+                x = alloc(2 * half)
+                program.copy(both, x, channels, plane, 2*plane)
+                program.copy(both + half, x + plane, channels, plane, 2*plane)
+                del live[both]
+                continue
+            conv(right, dst=out + plane, pitch=2*plane)
+            program.copy(x, out, channels, plane, 2*plane)
+            del live[x]
+            x = out
     conv(conv(conv(x)), final=True)
     if bank != len(layout) or live:
         raise ValueError('incomplete schedule')

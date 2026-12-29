@@ -15,24 +15,52 @@ enum { CORES = 8, BLOCK = 64, CACHE = 512 * 1024, BASE = 96 * 1024 };
 
 static unsigned kernel(const struct npu_conv *c) { return c->kernel ? c->kernel : 3; }
 static unsigned stride(const struct npu_conv *c) { return c->stride ? c->stride : 1; }
+/* The descriptor counts pixels before either first-pixel or max pooling. */
+static unsigned spacing(const struct npu_conv *c) { return c->max_pool ? 2 : stride(c); }
 static unsigned planes(const struct npu_conv *c) { return c->groups > 1 ? 1 : c->inputs; }
 static unsigned taps(const struct npu_conv *c) { return planes(c) * kernel(c) * kernel(c); }
 
-unsigned npu_conv_extent(const struct npu_conv *c, unsigned input)
+static unsigned extent(const struct npu_conv *c, unsigned total)
 {
-    unsigned total = input + 2 * c->pad;
-    return total < kernel(c) ? 0 : 1 + (total - kernel(c)) / stride(c);
+    unsigned n = total < kernel(c) ? 0 : 1 + (total - kernel(c)) / stride(c);
+    return c->max_pool ? n / 2 : n;
+}
+
+unsigned npu_conv_width(const struct npu_conv *c)
+{
+    return extent(c, c->width + c->pads.left + c->pads.right);
+}
+
+unsigned npu_conv_height(const struct npu_conv *c)
+{
+    return extent(c, c->height + c->pads.top + c->pads.bottom);
+}
+
+/* The NN stores signed starting offsets and the span of complete windows.
+ * Trailing padding beyond the last tap never contributes to a result. */
+void npu_conv_geometry(struct npu_conv *c, const uint32_t d[48])
+{
+    c->kernel = d[0] >> 2 & 15;
+    c->stride = 1 + (d[20] >> 30 & 1);
+    unsigned left = -d[2] & 7, top = -(d[2] >> 3) & 7;
+    unsigned end_x = (d[3] >> 6 & 8191) + c->kernel - c->stride;
+    unsigned end_y = (d[3] >> 19) + c->kernel - c->stride;
+    unsigned x = c->width + left, y = c->height + top;
+    c->pads = (struct npu_conv_pads){top, left, end_y > y ? end_y - y : 0, end_x > x ? end_x - x : 0};
 }
 
 static int valid_tensors(const struct npu_conv *c)
 {
     if (!c || !c->inputs || c->inputs >= 16384 || !c->outputs || c->outputs > NPU_CONV_OUTPUTS ||
         !c->width || c->width >= 8192 || !c->height || c->height >= 8192 ||
-        kernel(c) > 7 || !(kernel(c) & 1) || c->pad > kernel(c)/2 || stride(c) > 2 ||
+        kernel(c) > 7 || !(kernel(c) & 1) || stride(c) > 2 ||
+        c->pads.top > kernel(c)/2 || c->pads.left > kernel(c)/2 ||
+        c->pads.bottom > kernel(c)/2 || c->pads.right > kernel(c)/2 ||
+        (c->max_pool && (c->max_pool != 1 || stride(c) != 1 || c->channel_scale || c->groups > 1)) ||
         (c->groups > 1 && (c->groups != c->inputs || c->outputs != c->inputs || c->channel_scale)) ||
         taps(c) > NPU_CONV_WEIGHTS / c->outputs ||
         c->width * c->height > (CACHE - BASE - 2560) / c->inputs) return 0;
-    unsigned x = npu_conv_extent(c, c->width), y = npu_conv_extent(c, c->height);
+    unsigned x = npu_conv_width(c), y = npu_conv_height(c);
     return x && y && x * stride(c) < 8192 && y * stride(c) < 8192 &&
            x * y <= UINT32_MAX / c->outputs &&
            __builtin_isfinite(c->input_scale) && c->input_scale > 0 &&
@@ -213,32 +241,47 @@ void npu_coeff_map(unsigned count[9], unsigned index[8], int runs, uint8_t *out)
 
 static unsigned aligned(unsigned n) { return (n + BLOCK - 1) & ~(BLOCK - 1); }
 
-/* Pointwise filters have no halo. Use up to 64 adjacent pixels per
- * accumulator row, interleaving two or four short rows as in Etnaviv v8.
- * A budget of 32 rows preserves the proven 2048 accumulators per core.
- * Reserve at least two rows per filter and balance the last two groups. */
-static int pointwise(const struct npu_conv *c)
-{
-    return kernel(c) == 1 && stride(c) == 1 && c->groups <= 1 && !c->channel_scale;
-}
+/* The coefficient stream and the descriptor must use the same group
+ * size. Each core has 32 accumulator rows of 64 lanes. */
+struct tile { unsigned x, y, kernels; };
 
-static unsigned kernels(const struct npu_conv *c)
+static struct tile tiling(const struct npu_conv *c)
 {
-    unsigned n = assigned(c->outputs, 0);
-    if (!pointwise(c)) return n < 4 ? n : 4;
-    unsigned groups = (n + 15) / 16;
-    return (n + groups - 1) / groups;
+    unsigned step = spacing(c), n = assigned(c->outputs, 0);
+    unsigned width = npu_conv_width(c) * step;
+    unsigned height = npu_conv_height(c) * step;
+    unsigned x = width < 32 ? width : 32, y = height < 16 ? height : 16;
+    if (c->groups <= 1 && (kernel(c) != 1 || c->channel_scale || c->max_pool))
+        return (struct tile){x, y, n < 4 ? n : 4};
+
+    /* Keep the spatial tile for depthwise and stride-two filters.
+     * First-pixel pooling retains one position per stride square.
+     * Apply the six-ninths group limit from etnaviv_ml_nn_v8.c. */
+    int point = step == 1 && c->groups <= 1;
+    unsigned positions = x * y / (step * step);
+    unsigned limit = point ? 16 : 32 / ((positions + 63) / 64);
+    if (limit > 32 * 6 / 9) limit = 32 * 6 / 9;
+    unsigned groups = (n + limit - 1) / limit;
+    unsigned kernels = (n + groups - 1) / groups;
+    if (point) {
+        /* Allow at least two rows per filter. Interleave short rows. */
+        unsigned rows = width <= 16 ? 4 : width <= 32 ? 2 : 1;
+        x = width < 64 ? width : 64;
+        y = (32 / kernels) * rows;
+        if (y > 127) y = 127; /* Seven-bit tile height. */
+        if (y > height) y = height;
+    }
+    return (struct tile){x, y, kernels};
 }
 
 static struct kernel_stream kernel_stream(const struct npu_conv *c, unsigned core)
 {
-    return (struct kernel_stream){core, taps(c), c->outputs, kernels(c),
+    return (struct kernel_stream){core, taps(c), c->outputs, tiling(c).kernels,
                                   .src=(const int8_t *)c->weights, .zero=c->weight_zero,
                                   .depthwise=c->groups > 1};
 }
 
-static unsigned coefficients(const struct npu_conv *c, uint32_t *first_scale,
-                             uint8_t *out, unsigned capacity)
+static unsigned coefficients(const struct npu_conv *c, uint8_t *out, unsigned capacity)
 {
     unsigned step = c->channel_scale ? 8 : 4, params = aligned(step * c->outputs);
     unsigned n = taps(c), cores = c->outputs < CORES ? c->outputs : CORES;
@@ -294,53 +337,47 @@ static unsigned coefficients(const struct npu_conv *c, uint32_t *first_scale,
         int32_t bias;
         uint32_t scale;
         if (!parameters(c, o, &bias, &scale)) return 0;
-        if (!o) *first_scale = scale;
         word(p, (uint32_t)bias);
         if (c->channel_scale) word(p + 4, scale);
     }
     return pos + params;
 }
 
-/* The A733 SDK uses 32 by 16 pre-pooling tiles for a 32-wide
- * stride-two 3x3 layer. Keep that footprint for larger images. */
-static uint32_t npu_conv_tile(const struct npu_conv *c, unsigned width, unsigned height)
-{
-    unsigned x = width < 32 ? width : 32, y = height < 16 ? height : 16;
-    if (pointwise(c)) {
-        unsigned rows = width <= 16 ? 4 : width <= 32 ? 2 : 1;
-        x = width < 64 ? width : 64;
-        y = (32 / kernels(c)) * rows;
-        if (y > 127) y = 127; /* Seven-bit tile height. */
-        if (y > height) y = height;
-    }
-    return y << 25 | x << 18;
-}
-
 uint32_t npu_conv_lower(const struct npu_conv *c, uint32_t d[48], uint8_t *coeff,
                         uint32_t capacity, uint32_t *sram)
 {
     if (!d || !coeff || !sram || !valid_parameters(c)) return 0;
-    uint32_t scale = 0;
-    unsigned bytes = coefficients(c, &scale, coeff, capacity);
-    if (!bytes) return 0;
-    unsigned x = c->width, y = c->height, u = npu_conv_extent(c, x), v = npu_conv_extent(c, y);
+    unsigned bytes = coefficients(c, coeff, capacity);
+    if (!bytes || !npu_conv_layout(c, d, bytes, sram)) return 0;
+    return bytes;
+}
+
+int npu_conv_layout(const struct npu_conv *c, uint32_t d[48], uint32_t bytes, uint32_t *sram)
+{
+    if (!valid_parameters(c)) return 0;
+    uint32_t scale = multiplier(c, 0);
+    unsigned x = c->width, y = c->height, u = npu_conv_width(c), v = npu_conv_height(c);
     /* Depthwise mode requires a spatial filter. Put scalar gains at
      * the center of a 3x3 filter and extend the halo by one pixel. */
     unsigned scalar = c->groups > 1 && kernel(c) == 1;
-    unsigned k = scalar ? 3 : kernel(c), pad = c->pad + scalar;
-    unsigned in = x * y * c->inputs, step = stride(c), offset = -pad & 7;
+    unsigned k = scalar ? 3 : kernel(c), left = c->pads.left + scalar, top = c->pads.top + scalar;
+    unsigned in = x * y * c->inputs, step = spacing(c);
+    unsigned signs = (left != 0) | ((top != 0) << 1);
     memset(d, 0, 48 * sizeof *d);
     /* The loader patches words 5 to 7.
      * The descriptor uses the first output multiplier in both modes.
      * INT8 sets three type fields and enables per-channel parameters. */
-    d[0] = (7u << 29) | (kernels(c) << 20) | (planes(c) << 6) | (k << 2) | 2u;
+    struct tile tile = tiling(c);
+    uint32_t mode = c->max_pool ? (6u << 29) | (1u << 27) : 7u << 29;
+    d[0] = mode | (tile.kernels << 20) | (planes(c) << 6) | (k << 2) | 2u;
     d[1] = (y << 19) | (x << 6) | (c->channel_scale ? 0x2a : 0);
-    d[2] = ((scale >> 23) << 27) | ((scale & 1) << 26) | offset << 3 | offset;
-    /* First-pixel pooling picks the top left result of each stride-two pair. */
+    d[2] = ((scale >> 23) << 27) | ((scale & 1) << 26) | (-top & 7) << 3 | (-left & 7);
+    /* The descriptor spans complete windows before pooling. Row and
+     * plane pitches describe the stored image after pooling. */
     d[3] = (v*step << 19) | (u*step << 6) | (1u << 3);
     /* The border fields describe the halo, independently of pooling. */
-    d[4] = npu_conv_tile(c, u*step, v*step) | (1u << 14) | c->outputs;
-    if (pad) d[4] |= 3u << 16;
+    d[4] = (tile.y << 25) | (tile.x << 18) | (1u << 14) | c->outputs;
+    d[4] |= signs << 16;
     d[8] = (u * v << 16) | (k << 12) | 5u; /* Full image and kernel caches */
 
     /* SRAM offsets for this profile. Keep the first 96 KiB reserved,
@@ -358,8 +395,9 @@ uint32_t npu_conv_lower(const struct npu_conv *c, uint32_t d[48], uint8_t *coeff
     d[16] = (x * y << 16) | x;
     d[17] = ((scale >> 7) << 24) | u;
     d[18] = (1u << 28) | (c->channel_scale ? 1u << 26 : 0);
-    if (pad) d[18] |= 3u << 29;
-    if (step == 2) d[20] = 1u << 30;
+    d[18] |= signs << 29;
+    if (c->max_pool) d[31] = 1u << 2;
+    else if (step == 2) d[20] = 1u << 30; /* First pixel only. */
     /* Disabled rings. In the 8-bit fixtures, bits 26 and 27 track complete
      * cache lines per channel. An aligned total can hide short planes. */
     const uint32_t disabled = (1u << 26) - 1;
@@ -375,7 +413,7 @@ uint32_t npu_conv_lower(const struct npu_conv *c, uint32_t d[48], uint8_t *coeff
     d[29] = 0x7f800000; /* Unbounded clamp */
     d[30] = 0xff800000;
     d[35] = disabled | (1u << 26);
-    return bytes;
+    return 1;
 }
 
 /* Multiply by the 24-bit significand and round once, nearest with ties to
@@ -397,28 +435,36 @@ int npu_conv_run(const struct npu_conv *c, const uint8_t *input, uint8_t *output
 {
     if (!input || !output || !valid_parameters(c)) return 0;
     unsigned width = c->width, height = c->height;
-    unsigned step = stride(c), pad = c->pad, k = kernel(c);
+    unsigned step = stride(c), k = kernel(c);
+    unsigned cols = npu_conv_width(c), rows = npu_conv_height(c);
+    unsigned span = spacing(c);
     for (unsigned o = 0; o < c->outputs; o++) {
         int32_t bias;
         uint32_t scale;
         if (!parameters(c, o, &bias, &scale)) return 0;
-        for (unsigned y = 0; y < height + 2*pad + 1 - k; y += step) {
-            for (unsigned x = 0; x < width + 2*pad + 1 - k; x += step) {
+        for (unsigned y = 0; y < rows * span; y += step) {
+            for (unsigned x = 0; x < cols * span; x += step) {
                 int64_t acc = bias;
                 const uint8_t *w = c->weights + o * taps(c);
                 for (unsigned i = 0; i < planes(c); i++) {
                     const uint8_t *p = input + (c->groups > 1 ? o : i) * height * width;
                     for (unsigned r = 0; r < k; r++)
                         for (unsigned s = 0; s < k; s++) {
-                            unsigned u = x + s - pad, v = y + r - pad;
+                            unsigned u = x + s - c->pads.left, v = y + r - c->pads.top;
                             uint8_t a = u < width && v < height ? p[v * width + u] : c->input_zero;
                             acc += (tensor_code(c, a) - 128) * weight(c, *w++);
                         }
                 }
                 int64_t value = npu_rescale(acc, scale) + tensor_code(c, c->output_zero);
-                *output++ = tensor_code(c, value < 0 ? 0 : value > 255 ? 255 : (uint8_t)value);
+                uint8_t code = tensor_code(c, value < 0 ? 0 : value > 255 ? 255 : (uint8_t)value);
+                /* Positive scaling and saturation preserve the maximum. */
+                if (c->max_pool) {
+                    uint8_t *p = output + y/2 * cols + x/2;
+                    if (!((x | y) & 1) || *p < code) *p = code;
+                } else *output++ = code;
             }
         }
+        if (c->max_pool) output += rows * cols;
     }
     return 1;
 }
@@ -495,11 +541,13 @@ int npu_coeff_decode(const uint8_t *p, unsigned bits, const uint8_t header[64],
 int npu_conv_unpack(const uint32_t d[48], const uint8_t *coeff, uint32_t coeff_bytes,
                     struct npu_conv *c, uint8_t *weights, int32_t *bias, float *channel_scale)
 {
-    if (!valid_tensors(c) || !d || !coeff || !weights || !bias || coeff_bytes < BLOCK) return 0;
+    if (!c || !d || !coeff || !weights || !bias || coeff_bytes < BLOCK) return 0;
     struct npu_conv result = *c;
     result.weights = weights;
     result.bias = bias;
     result.channel_scale = channel_scale;
+    result.max_pool = npu_conv_max_pool(d);
+    if (!valid_tensors(&result)) return 0;
     result.weight_zero = (uint8_t)d[22];
     result.input_scale = result.output_scale = 1;
     uint32_t scale = npu_coeff_multiplier(d);
@@ -513,7 +561,7 @@ int npu_conv_unpack(const uint32_t d[48], const uint8_t *coeff, uint32_t coeff_b
         unsigned bits = read_word(coeff + 28 + 4*i);
         if (bits > (length + 1)*13 + 12) return 0;
         unsigned size = aligned((bits + 7) / 8);
-        struct kernel_stream s = {i, n, c->outputs, kernels(&result), .dst=(int8_t *)weights,
+        struct kernel_stream s = {i, n, c->outputs, tiling(&result).kernels, .dst=(int8_t *)weights,
                                   .zero=result.weight_zero, .depthwise=c->groups > 1};
         const struct npu_coeff_groups groups = {interleave, &s};
         if (size > coeff_bytes - pos ||

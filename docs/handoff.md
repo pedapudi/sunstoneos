@@ -7,16 +7,16 @@ work. See [follow-ups](#development-follow-ups) for open tests and blockers.
 The [subsystem index](#subsystem-status) links to current limits and evidence.
 
 [Issue 38](https://github.com/pedapudi/sunstoneos/issues/38) records the published v0.1 source.
-The [graph application](status/npu.md) compiled 29 binaries on 3-1. A host rebuild
-of [ShuffleNetV2](npu-conformance.md#rebuilt-shufflenetv2) ran in one graph
-with all channel shuffles on the NPU. Five scores matched at 4.49 ms per
-image against 2.95 ms for the published model.
-[Device Sin](npu-conformance.md#finite-binary16-inputs) matched all finite
-half inputs. Four Exp results still differ by one code from the SDK. The host rebuilds the complete
-[Mimus pack](status/mimus.md) from source tensors and deployed calibration.
-[Issue 12](https://github.com/pedapudi/sunstoneos/issues/12) tracks remaining compiler
-coverage. With fresh calibration and corrected reciprocal rounding, all
-32 recordings matched the emulator on 3-1. Four still differ from CPU output.
+[Issue 12](https://github.com/pedapudi/sunstoneos/issues/12) tracks the
+source-built NPU toolkit. On 3-1 the [graph application](status/npu.md)
+compiled 29 binaries. [LeNet](npu-conformance.md#lenet) ran with linked
+Softmax. [ShuffleNetV2](npu-conformance.md#rebuilt-shufflenetv2) matched
+five score pairs at 2.65 ms per image against 2.95 ms for the published
+graph. [Sin and Exp](npu-conformance.md#finite-binary16-inputs) matched
+independent math on every finite half input. The host rebuilds the deployed
+[Mimus pack](status/mimus.md) byte for byte. Fresh calibration now ignores
+unused tile rows. All 32 recordings matched the emulator on 3-1, including
+the three that differ from CPU text.
 
 The [v0.1 developer checklist](v0.1.md) is complete. On 3-1 the
 [candidate in slot A](status/storage.md) started after a physical power

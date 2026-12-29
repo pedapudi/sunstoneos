@@ -42,18 +42,26 @@ outputs. Each stage needs one result. A repeated external input gets separate bi
 The loader requires disjoint inputs within a stage, so the same internal
 output cannot feed both of its operands.
 
+Use `before>after` to convert a named tensor once on the device for every
+consumer, including graph outputs. Quote the argument to protect `>` from
+the shell. For example, `--formats 'f16,f16>q12,q12>f16,q12'` takes a
+binary16 image, converts the MaxPool result to Q12 for both ReLU and
+GlobalAveragePool, then returns the ReLU result in binary16 and the mean
+in Q12. On a graph input, `before` specifies the application buffer format.
+
 To calibrate a network from float32 samples, run
 
 ```sh
 python3 tools/npu/import_onnx.py classifier.onnx --sequence classifier --calibrate train.npy
 ```
 
-Add `--fuse` for a linear chain of UINT8 convolutions with optional
-private ReLUs and a final image or classifier output. The compiler keeps
-the same quantization boundaries, pairs stages in SRAM when they fit,
-and issues one NPU graph. This requires one input and one final result.
-Use the linked sequence for branches, intermediate outputs or a graph
-that exceeds the compiler workspace.
+Add `--fuse` for a linear chain of UINT8 convolutions ending in an image
+or classifier output. Each convolution can include a private ReLU and
+2×2 MaxPool. The compiler keeps quantization boundaries, reuses SRAM and
+emits one image graph. An optional terminal Softmax uses a second graph
+linked to the exact logits buffer. A private Flatten or constant Reshape
+to one row can precede it. Use one input and one final result. Omit
+`--fuse` for branches or visible intermediate outputs.
 
 Use rows or NCHW images for one input. For several inputs, supply an
 `.npz` archive keyed by ONNX input name. Stack complete input tensors
@@ -101,6 +109,7 @@ are dictionaries of raw tensor bytes by name.
 
 | Compile arguments | Raw input | Raw output |
 | --- | --- | --- |
+| `convert DIMS... IN OUT` | Finite binary16 (`f16`) or signed `q0`–`q126` | Signed `q0`–`q112` from binary16, or `f16` from signed codes |
 | `relu DIMS... F` | Signed QF | Same scale |
 | `add DIMS... [x DIMS...] [qY]`, `sub DIMS... [x DIMS...] [qY]` | Two finite binary16 tensors | Signed QY, default Q12 |
 | `mul DIMS... [x DIMS...] [qA qB qY]` | Signed QA and QB | Signed QY, defaults 13, 12, 12 |
@@ -110,7 +119,8 @@ are dictionaries of raw tensor bytes by name.
 | `tanh DIMS... [IN OUT]` | Finite binary16 (default) or QI | QO or binary16 for binary16 input (default) |
 | `swish DIMS... [qI qO]` | QI (default Q13) | QO (default Q13) |
 | `deep R C` | Q13, Q12, Q13 | Q10 ReLU of w × (x × z + w) |
-| `softmax DIMS...` | Binary16 rows | Binary16 probabilities |
+| `softmax DIMS... [cols=N\|row]` | Binary16 rows | Binary16 probabilities |
+| `softmax-u8 DIMS... XS XZ [cols=N\|row]` | Affine UINT8 rows | Binary16 probabilities |
 | `layernorm DIMS... IN_FL OUT_FL` | Signed fixed point, beta then gamma as binary32 on compiler stdin | Signed fixed point |
 | `glu R C [I] O` | QI split along columns (default Q13) | QO with half as many columns |
 | `matmul [B ...] R K C AF BF YF` | Two batched signed matrices [B,R,K] and [B,K,C] | Signed [B,R,C] |
@@ -126,7 +136,7 @@ are dictionaries of raw tensor bytes by name.
 | `relative-shift H T` | FP32 [H,T,2T−1] | FP32 [H,T,T] |
 | `reciprocal DIMS... F` or `reciprocal DIMS... f16` | Signed Q0–Q15 or binary16 | Saturated Q15 or binary16 |
 | `linear R K N XS YS` | Signed INT16, scale XS | Signed INT16, scale YS |
-| `conv W H IN OUT XS XZ WS WZ YS YZ [K PAD STRIDE [GROUPS]]` | One NCHW image of affine UINT8 codes | UINT8, OUT channels |
+| `conv W H IN OUT XS XZ WS WZ YS YZ [K PAD STRIDE [GROUPS [maxpool]]]` | One NCHW image of affine UINT8 codes | UINT8, OUT channels |
 
 The CLI reads exact little-endian tensor bytes. Q12 means a signed 16-bit
 integer multiplied by 2⁻¹². Concatenate dense row-major operands in input
@@ -137,6 +147,11 @@ slice. Their tiles hold at most 320 elements, with 7 bits per axis. ReLU
 preserves the signed 32-bit scale position. For Add and Sub, Y must lie in
 [−126,111]. For Mul the corresponding range for Y − A − B is [−126,112].
 These bounds keep scale and clamp calculations representable in binary32.
+
+The stream processor converts between binary16 and signed codes with one
+power-of-two scale. It rounds ties to even, saturates signed results and
+flushes half subnormals to zero. The limits keep the scale normal and the
+largest scaled finite half representable in binary32.
 
 For Sigmoid, Tanh and Swish, fixed-point input and output positions
 are independent from 0 through 15. For example, `sigmoid 16 176 f16 q12`
@@ -158,14 +173,14 @@ width and height. A second dispatch handles a short final row when needed.
 Both ports keep the original shape. The tensor byte count must fit 32 bits,
 and the device must have room for the page-rounded allocations.
 
-By default, `emulate` and `npu_emulate` reproduce SDK rounding. Use
-`npucc emulate --device-sin graph.nb` or pass `NPU_SIN_DEVICE` to
-`npu_emulate_with_sin` to predict Sin on the A733. This rounds the two
-Sin factors separately before multiplication. The [finite binary16
-comparison](../../docs/npu-conformance.md#finite-binary16-inputs) on
-3-1 matched all 63,488 half results in 62 jobs of 16 × 64 values.
-The model targets the final half result. Individual binary32 factors
-can differ. Exp still uses SDK rounding.
+`exp` and `sin` use the same shaders as the ONNX importer. On 3-1 they
+matched an [independent math reference](../../docs/npu-conformance.md#finite-binary16-inputs)
+for every finite binary16 input, with saturation and subnormal flushing.
+Use `exp-reference` and `sin-reference` only to compare against the
+original SDK binaries. For the original Sin, `emulate` predicts the SDK
+simulator by default. Use `npucc emulate --device-sin graph.nb` or
+`NPU_SIN_DEVICE` with `npu_emulate_with_sin` to model the A733 rounding
+of the two Sin factors. That choice has no effect on the new shaders.
 
 Gather uses a separate row for each index and batch. The flattened width,
 the input row count times the batch count and the output row count times
@@ -183,10 +198,13 @@ channels. The CLI takes a signed INT16 fill code. The ONNX importer
 rounds a constant fill to the nearest code at the selected position
 (ties to even) and rejects overflow.
 
-Softmax and LayerNormalization retain all input axes on both ports.
-They reduce along the last axis, treating the preceding dimensions as
-rows in blocks of at most 64. A row has at most 8,191 columns. Softmax
-needs four bytes per element for scratch. LayerNormalization needs two
+Softmax and LayerNormalization reduce the final axis by default. They
+preserve shape and process up to 64 rows per block, with up to 8,191
+columns. For Softmax, `cols=N` reduces each contiguous group of N values.
+ONNX before opset 13 reduces the suffix starting at the requested axis.
+Newer opsets require trailing singleton axes for a contiguous reduction.
+The `row` option flattens the output to [1, elements] and reduces once.
+Softmax uses four bytes per element for scratch. LayerNormalization needs two
 padded binary32 planes and accepts Q1–Q15 inputs and Q1–Q31 outputs.
 The scratch and image cache must fit 416 KiB. GLU uses Q0–Q15, a multiple
 of 16 columns, 256-byte half planes and a 16-bit input byte stride.
@@ -278,12 +296,30 @@ left matrices into one operation when they share a right operand.
 
 For a single convolution, append `K PAD STRIDE` to `conv` or `conv-i8`.
 The defaults are `3 0 1`. Use a square kernel of size 1, 3, 5 or 7,
-equal zero padding on all sides up to half the kernel width, and stride
-1 or 2. Each output extent is ⌊(input + 2 × PAD − K) / STRIDE⌋ + 1.
+stride 1 or 2 and zero padding up to half the kernel width per side.
+Pass one value or `TOP,LEFT,BOTTOM,RIGHT` for `PAD`. The ONNX importer
+resolves `VALID`, `SAME_UPPER` and `SAME_LOWER` independently on each axis.
+Each output extent is ⌊(input + before + after − K) / STRIDE⌋ + 1.
 The input and the output before stride reduction each use 13-bit axes.
 The compiler accepts up to 16,383 input and output channels, subject to
 the weight scratch limit in [conv.h](conv.h). The full input and the
-compressed kernel cache must fit together in 416 KiB.
+compressed kernel cache must fit together in 416 KiB. In a fused chain,
+an interior pointwise expansion feeding a padded 3×3 stride-two depthwise
+filter can exceed this limit. The compiler processes overlapping strips
+when each strip and its filters fit. It recomputes boundary rows from
+real pixels and pads only at image edges.
+
+For UINT8 convolution followed by 2×2 max pooling, append `K PAD 1 1 maxpool`.
+The NN computes every convolution result, then keeps the largest code
+in each non-overlapping 2×2 window. An odd final row or column drops out.
+Convolution stride two alone keeps the upper left result of each window.
+
+For ONNX, follow a stride-one ungrouped UINT8 Conv with optional Relu
+and MaxPool. Use a 2×2 window, stride two, no pooling padding and floor
+output sizing. Calibration derives the output range from complete pooled
+windows. With `--affine`, Relu needs an output zero point of zero so that
+UINT8 saturation clips negative results. Only private intermediates can
+be folded into the same operation.
 
 For depthwise UINT8 append a group count equal to both channel counts,
 or set ONNX Conv `group` to that count. Supply [OUT, 1, K, K] weights.
@@ -345,10 +381,12 @@ python3 tools/npu/mimus.py calibrate --loader "$loader" --models base.mimus over
 Each `--window` supplies two float32 arrays. Save the valid input rows
 before each Mimus encoder layer as [16,T,176]. Save that layer's projected
 relative position table as [16,4,44,2T−1], centered on zero. Repeat the
-option for additional utterances. The first 128-row tile determines the
-weight steps. All windows contribute to activation ranges and attention
-mask constants. Include long speech so the running attention sum sees
-multiple tiles. Subsampling uses the deployed fixed-point formats.
+option for additional utterances. The valid rows of the first 128-row tile
+determine the weight steps. All windows contribute to activation ranges
+and attention mask constants. Calibration excludes unused tile rows but
+keeps the temporal convolution's 15 zero rows at each end.
+Include long speech so the running attention sum sees multiple tiles.
+Subsampling uses the deployed fixed-point formats.
 
 ```sh
 python3 tools/npu/mimus.py build --npucc "$cc" --loader "$loader" \
@@ -420,6 +458,25 @@ emulator executes. For a whole graph pack, run `"$cc" inspect models.region`.
 This checks the OS index and admits each stored graph, counting aliases
 separately from payloads. Admission cannot establish numerical accuracy.
 
+### Rebuilding the published LeNet classifier
+
+With the [two LeNet files](../../docs/npu-conformance.md#lenet)
+installed, run the following from the repository root.
+
+```sh
+python3 tools/npu/lenet.py --compiler "$compiler" "$graph" rebuilt
+"$compiler" emulate rebuilt/logits.nb < "$input" | "$compiler" emulate rebuilt/softmax.nb
+```
+
+Use the path to `npucc` for `compiler`, the published `lenet.nb` for `graph`
+and the sample `lenet.dat` for `input`. The rebuild extracts the four quantized
+banks from the pinned graph. It fuses the first two convolutions with max
+pooling and flattens both dense layers into pointwise convolutions. All
+three intermediate images fit in SRAM. The two native graphs share a
+ten-code UINT8 tensor with the original Softmax scale and zero point.
+The [host replay](../../docs/npu-conformance.md#lenet) describes
+the reference outputs.
+
 ### Rebuilding the published ShuffleNetV2 filters
 
 [ShuffleNetV2](shufflenet.py) can recover the 60 quantized filter banks
@@ -445,10 +502,11 @@ binary32 scale. Many scales give the same ratio. The original training
 weights and calibration samples remain unknown.
 
 The 60 banks produce 61 stages because one depthwise filter needs two
-slices. `fuse` emits one graph. It reuses freed memory, pairs adjacent
-single-use tensors in SRAM when both images and the larger kernel cache
-fit, and uses device copies to interleave the branches. The C compiler
-rebuilds every descriptor and checks reads against earlier writes. See
+slices. `fuse` emits one graph. It reuses external storage after the
+last read, alternates adjacent images between the ends of SRAM and
+writes each branch into its own interleaved channels where possible.
+The C compiler rebuilds each descriptor and checks that an earlier
+operation wrote each input. See the
 [board comparisons](../../docs/npu-conformance.md#rebuilt-shufflenetv2).
 
 For per-stage debugging, pass the directory to `replay --shuffle-stages`
@@ -462,7 +520,8 @@ SHA-256 because some older command flags are still unknown. It reads the
 actual coefficients and descriptors, checks the order of reads and writes
 in the memory pool and circular SRAM, then evaluates the graph using the
 same workspace. It polls for cancellation between operations and output
-channels. Other legacy binaries are rejected. For the container-free
+channels. The host build also emulates the pinned [LeNet classifier](../../docs/npu-conformance.md#lenet).
+Other legacy binaries are rejected. For the container-free
 [84-job comparison](../../docs/npu-conformance.md), run
 `python3 tools/npu-conformance.py replay` from the repository root.
 

@@ -1,4 +1,4 @@
-"""Quantize independent convolutions or two stride-two ReLU stages from checked ONNX."""
+"""Quantize checked ONNX convolutions, including private ReLU and MaxPool stages."""
 
 import numpy as np
 from onnx import helper, numpy_helper
@@ -17,9 +17,24 @@ def _affine(values):
     return scale, min(255, round(-lo / float(scale)))
 
 
-def _forward(images, weights, bias, relu, stride, pad):
-    if pad:
-        images = np.pad(images, ((0, 0), (0, 0), (pad, pad), (pad, pad)))
+def _padding(attrs, shape, k, stride):
+    mode = attrs.pop('auto_pad', b'NOTSET')
+    if mode == b'NOTSET':
+        return attrs.pop('pads', [0]*4)
+    if mode == b'VALID':
+        return [0]*4
+    if mode not in (b'SAME_UPPER', b'SAME_LOWER'):
+        raise ValueError('unknown Conv padding mode')
+    # SAME produces ceil(input / stride) windows. Put an odd extra
+    # pixel at the end for UPPER or at the beginning for LOWER.
+    total = [max(0, ((d-1) // stride)*stride + k - d) for d in shape]
+    before = [(n + (mode == b'SAME_LOWER')) // 2 for n in total]
+    return before + [n - b for n, b in zip(total, before)]
+
+
+def _forward(images, weights, bias, relu, stride, pads):
+    if any(pads):
+        images = np.pad(images, ((0, 0), (0, 0), tuple(pads[::2]), tuple(pads[1::2])))
     patches = np.lib.stride_tricks.sliding_window_view(images, weights.shape[2:], axis=(2, 3))
     patches = patches[:, :, ::stride, ::stride]
     # Fix the float32 reduction order across host BLAS implementations.
@@ -68,14 +83,17 @@ def _parameters(weights, bias, affine, signed):
     return args, data
 
 
-def convolution(graph, shapes, affine, shape, chain=False, calibration=None, relu=False):
+def convolution(graph, shapes, affine, shape, chain=False, calibration=None):
     """Use one input, weight and output affine per UINT8 branch.
     For one input, calibration images can supply all UINT8 ranges.
     INT8 branches need input and output affines. Derive one symmetric
     weight scale from the peak magnitude of each output kernel.
     """
-    nodes = graph.node[::2] if chain else graph.node
+    nodes = [node for node in graph.node if node.op_type == 'Conv']
     count = len(nodes)
+    tail = graph.node[1:] if count == 1 else []
+    relu = any(node.op_type == 'Relu' for node in tail)
+    pool = graph.node[-1].op_type == 'MaxPool'
     signed = not chain and affine is not None and len(affine) == 4 * count
     step = 4 if signed else 6
     if count not in (1, 2) or (affine is not None and len(affine) != count * step):
@@ -85,13 +103,23 @@ def convolution(graph, shapes, affine, shape, chain=False, calibration=None, rel
     if (len(graph.input) != pairs or len(graph.output) != pairs or any(len(n.input) not in (2, 3) for n in nodes)
             or {name for node in nodes for name in node.input[1:] if name} != params.keys()):
         raise ValueError('each Conv requires one image, constant weights, optional bias and one output')
-    defaults = dict(strides=[1, 1], pads=[0, 0, 0, 0],
-                    dilations=[1, 1], group=1, auto_pad=b'NOTSET')
+    defaults = dict(strides=[1, 1], dilations=[1, 1], group=1)
     names = ('conv-i8', 'dual-i8') if signed else ('conv', 'dual-u8')
     command = ['compile', 'subsample2' if chain else names[count - 1]]
     sources = [v.name for v in graph.input]
     targets = [v.name for v in graph.output]
     intermediate = {}
+    if tail:
+        if signed or tail[-1].output[0] != targets[0] or any(
+                list(b.input) != list(a.output) or len(b.output) != 1 for a, b in zip(graph.node, tail)):
+            raise ValueError('expected a single UINT8 Conv feeding optional Relu and MaxPool')
+        if pool:
+            attrs = {a.name: helper.get_attribute_value(a) for a in tail[-1].attribute}
+            if (attrs.get('kernel_shape') != [2, 2] or attrs.get('strides') != [2, 2]
+                    or attrs.get('auto_pad', b'NOTSET') not in (b'NOTSET', b'VALID')
+                    or any(attrs.get('pads', [])) or attrs.get('ceil_mode', 0)
+                    or attrs.get('dilations', [1, 1]) != [1, 1] or attrs.get('storage_order', 0)):
+                raise ValueError('expected valid 2x2 MaxPool with stride two and floor output size')
     if chain:
         hidden_relu, final = graph.node[1::2]
         if final.output[0] != targets[0]:
@@ -105,9 +133,6 @@ def convolution(graph, shapes, affine, shape, chain=False, calibration=None, rel
         sources.append(hidden_relu.output[0])
         targets = [hidden_relu.input[0], final.input[0]]
         shapes = [shapes[0], hidden, hidden, shapes[1]]
-    for value in graph.value_info:
-        if shape(value) != intermediate.pop(value.name, None):
-            raise ValueError('unexpected Conv intermediate')
     if calibration is not None:
         if pairs != 1 or affine is not None:
             raise ValueError('Conv calibration requires one image input and no explicit affines')
@@ -119,7 +144,7 @@ def convolution(graph, shapes, affine, shape, chain=False, calibration=None, rel
     data = b''
     for i, node in enumerate(nodes):
         attrs = defaults | {a.name: helper.get_attribute_value(a) for a in node.attribute}
-        if node.input[0] != sources[i] or list(node.output) != [targets[i]]:
+        if node.input[0] != sources[i] or (not tail and list(node.output) != [targets[i]]):
             raise ValueError('unexpected Conv operand order')
         batch, channels, height, width = shapes[i]
         output = shapes[count + i]
@@ -129,22 +154,27 @@ def convolution(graph, shapes, affine, shape, chain=False, calibration=None, rel
         if len(kernel.dims) != 4:
             raise ValueError('expected OIHW Conv weights')
         k = kernel.dims[2]
-        pad, stride = (1, 2) if chain else (0, 1)
-        if count == 1:
-            if len(attrs['pads']) != 4 or len(attrs['strides']) != 2:
-                raise ValueError('expected two spatial axes for Conv')
-            pad, stride = attrs['pads'][0], attrs['strides'][0]
-            if k not in (1, 3, 5, 7) or not 0 <= pad <= k // 2 or stride not in (1, 2):
-                raise ValueError('unsupported Conv geometry')
-        elif k != 3:
-            raise ValueError('expected 3x3 kernels for paired Conv')
+        stride = attrs['strides'][0] if attrs['strides'] else 0
+        if k not in (1, 3, 5, 7) or stride not in (1, 2):
+            raise ValueError('unsupported Conv geometry')
+        pads = _padding(attrs, (height, width), k, stride)
+        if len(pads) != 4 or any(not 0 <= p <= k // 2 for p in pads):
+            raise ValueError('unsupported Conv padding')
+        if count != 1 and (k, pads, stride) != (3, [int(chain)]*4, 1 + chain):
+            raise ValueError('unexpected paired Conv geometry')
         groups = attrs['group']
         if groups != 1 and (groups != channels or outputs != channels or signed or count != 1):
             raise ValueError('expected a single UINT8 depthwise Conv with one filter per channel')
         if (attrs.pop('kernel_shape', [k]*2) != [k]*2
-                or attrs != dict(defaults, group=groups, pads=[pad]*4, strides=[stride]*2)):
+                or attrs != dict(defaults, group=groups, strides=[stride]*2)):
             raise ValueError('unexpected Conv attributes for this topology')
-        spatial = tuple(1 + (d + 2*pad - k) // stride for d in (height, width))
+        spatial = tuple(1 + (d + a + b - k) // stride for d, a, b in zip((height, width), pads, pads[2:]))
+        for after in tail:
+            intermediate[after.input[0]] = (1, outputs, *spatial)
+        if pool:
+            if stride != 1 or groups != 1:
+                raise ValueError('fused MaxPool requires ungrouped Conv with stride one')
+            spatial = tuple(d // 2 for d in spatial)
         if (batch != 1 or output != (1, outputs, *spatial)
                 or tuple(kernel.dims) != (outputs, channels // groups, k, k) or
                 (offset is not None and tuple(offset.dims) != (outputs,))):
@@ -154,7 +184,12 @@ def convolution(graph, shapes, affine, shape, chain=False, calibration=None, rel
         if not np.isfinite(weights).all() or not np.isfinite(bias).all():
             raise ValueError('Conv weights and bias must be finite')
         if calibration is not None:
-            images = _forward(images, weights, bias, chain or relu, stride, pad)
+            images = _forward(images, weights, bias, chain or relu, stride, pads)
+            if pool:
+                # Max commutes with positive affine quantization and saturation.
+                # Calibrate only complete windows, including for odd extents.
+                windows = np.lib.stride_tricks.sliding_window_view(images, (2, 2), axis=(2, 3))
+                images = windows[:, :, ::2, ::2].max(axis=(-2, -1))
             if isinstance(calibration, dict):
                 calibration[targets[i]] = images
             target = _affine(images)
@@ -162,11 +197,20 @@ def convolution(graph, shapes, affine, shape, chain=False, calibration=None, rel
             source = target
         else:
             layer = affine[i * step:(i + 1) * step]
+        # UINT8 saturation implements ReLU only when code zero means zero.
+        if relu and int(layer[-1]) != 0:
+            raise ValueError('fused Relu requires UINT8 output zero point zero')
         args, payload = _parameters(weights, bias, layer, signed)
         command.extend((str(width), str(height), str(channels), str(outputs), *args))
-        if count == 1 and (groups != 1 or (k, pad, stride) != (3, 0, 1)):
-            command.extend(map(str, (k, pad, stride)))
-        if groups != 1:
+        if count == 1 and (pool or groups != 1 or (k, pads, stride) != (3, [0]*4, 1)):
+            pad = str(pads[0]) if len(set(pads)) == 1 else ','.join(map(str, pads))
+            command.extend((str(k), pad, str(stride)))
+        if pool or groups != 1:
             command.append(str(groups))
+        if pool:
+            command.append('maxpool')
         data += payload
+    for value in graph.value_info:
+        if shape(value) != intermediate.pop(value.name, None):
+            raise ValueError('unexpected Conv intermediate')
     return command, data

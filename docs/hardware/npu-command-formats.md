@@ -135,7 +135,7 @@ Two non-descriptor uniform patches occur in compiled ops (`Reciprocal` at `0xd81
 
 The compiler packs shader descriptor word 2 as `(height << 16) + width` without masking. When a flattened dimension reaches 65,536 or more, bits carry into the upper half or truncate at 32 bits. The SDK simulator computes using 32-bit sizes and hides the bug, whereas the A733 hardware uses 16-bit shape fields and produces corrupted bytes.
 
-A controlled board sweep with `-DNBG_ALLOW_LONG_DIMENSION` separated flat width from byte size and index-table size.
+A historical board sweep temporarily disabled S7 to separate flat width from byte size and index-table size. The loader now enforces S7 in every build.
 
 | Position-score graph | Flat width | Total bytes (all heads) | Indices | Board output vs simulator |
 | --- | ---: | ---: | ---: | --- |

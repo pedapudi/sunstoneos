@@ -11,7 +11,7 @@
                most RUNNER_LANES runner processes at a time, run the
                references, compare, and write WORK/report.json.
 
-The model set is the models of tools/npu-conformance-references.json, which
+The board corpus uses the models of tools/npu-conformance-references.json, which
 pins their references and the files those read; each must be an entry of
 tools/npu-fixtures.json, in whose order the models run. Every
 comparison requires bit-for-bit equality. docs/npu-conformance.md describes
@@ -361,6 +361,35 @@ def pinned(path, digest, what):
     return data
 
 
+def replay_corpus(name, entry, command, jobs, size):
+    digest = hashlib.sha256()
+    for label, data in jobs:
+        result = subprocess.run(command, input=data, stdout=subprocess.PIPE)
+        if result.returncode or len(result.stdout) != size:
+            raise ValueError('%s: emulation failed on %s' % (name, label))
+        digest.update(data)
+        digest.update(result.stdout)
+    if digest.hexdigest() != entry['corpus_sha256']:
+        raise ValueError('%s: corpus differs from the SDK simulator' % name)
+    print('%s: %d jobs, %d output bytes matched' % (name, len(jobs), size * len(jobs)))
+
+
+def replay_host(compiler):
+    """Published UINT8 graphs outside the board catalogue."""
+    sources = {item['name']: item for item in load('docs/vendor-firmware/sources.json')['items']}
+    for name, entry in load(REFERENCES)['host_only'].items():
+        graph, sample = sources[entry['model']], sources[entry['input']]
+        path = CACHE / graph['cache_path']
+        pinned(path, graph['sha256'], name)
+        data = pinned(CACHE / sample['cache_path'], sample['sha256'], name + ' input')
+        jobs = [('sample', data), ('zero', bytes(len(data))),
+                ('ramp', bytes((i * 71) & 255 for i in range(len(data))))]
+        replay_corpus(name, entry, [compiler, 'emulate', path], jobs, entry['output_bytes'])
+        if subprocess.run([compiler, 'inspect', path], capture_output=True).returncode != 1:
+            raise ValueError(name + ': expected loader refusal')
+    return 0
+
+
 def replay(args):
     """Hash the same input and output bytes the application consumes, in job order."""
     refs = load(REFERENCES)['models']
@@ -381,17 +410,8 @@ def replay(args):
                 for file, tensor in zip(entry['inputs'], model['inputs'])]
         jobs = plan_jobs(model, base, entry['reference'] is not None, entry.get('repeat', 'seeded'))
         size = sum(t['logical_bytes'] for t in model['outputs'])
-        digest = hashlib.sha256()
-        for job in jobs:
-            data = b''.join(job['vector'])
-            result = subprocess.run(command, input=data, stdout=subprocess.PIPE)
-            if result.returncode or len(result.stdout) != size:
-                raise ValueError('%s: emulation failed on %s' % (name, job['label']))
-            digest.update(data)
-            digest.update(result.stdout)
-        if digest.hexdigest() != entry['corpus_sha256']:
-            raise ValueError('%s: corpus differs from the SDK simulator' % name)
-        print('%s: %d jobs, %d output bytes matched' % (name, len(jobs), size * len(jobs)))
+        vectors = [(job['label'], b''.join(job['vector'])) for job in jobs]
+        replay_corpus(name, entry, command, vectors, size)
     return 0
 
 
@@ -786,8 +806,10 @@ def main():
     sub = parser.add_subparsers(dest='command')
     sub.required = True
     replay_parser = sub.add_parser('replay')
-    replay_parser.add_argument('--shuffle-stages', type=Path,
-                               help='use a rebuilt ShuffleNetV2 graph or stage directory')
+    variant = replay_parser.add_mutually_exclusive_group()
+    variant.add_argument('--host-only', action='store_true', help='replay graphs outside the board catalogue')
+    variant.add_argument('--shuffle-stages', type=Path,
+                         help='use a rebuilt ShuffleNetV2 graph or stage directory')
     replay_parser.add_argument('--compiler', type=Path, default=CACHE / 'build/npu-toolkit/npucc')
     r = sub.add_parser('run')
     r.add_argument('output', type=Path, help='new output directory')
@@ -795,7 +817,7 @@ def main():
     w.add_argument('work', type=Path)
     args = parser.parse_args()
     if args.command == 'replay':
-        return replay(args)
+        return replay_host(args.compiler) if args.host_only else replay(args)
     return run(args) if args.command == 'run' else worker(args)
 
 

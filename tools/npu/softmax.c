@@ -125,15 +125,17 @@ u32 softmax_blocks(u32 rows, u32 cols)
     return (rows + 63) / 64;
 }
 
-int softmax_lower(u32 rows, u32 cols, u32 *descriptor, u32 *patch, u32 *coeff, u32 *sram)
+int softmax_lower(u32 rows, u32 cols, float scale, unsigned zero, u32 *descriptor,
+                  u32 *patch, u32 *coeff, u32 *sram)
 {
     const u32 blocks = softmax_blocks(rows, cols);
     if (!descriptor || !coeff || !sram || !patch || !blocks) return 0;
+    const u32 cell = scale ? 1 : 2;
     const u32 ring = (rows * cols * 4 + 255) & ~255u;
     const u32 x = cols < TILE ? cols : TILE;
     const u32 max_height = (rows + blocks - 1) / blocks;
     const u32 tile_rows = max_height < 320 / x ? max_height : 320 / x;
-    const u32 cache = (2 * x * tile_rows + 255) & ~255u;
+    const u32 cache = (cell * x * tile_rows + 255) & ~255u;
     /* A single block can reuse the maximum pass's cache for the ring.
      * Later blocks need that cache while the ring is still live. */
     const u32 start = BASE + (blocks > 1 ? cache : 0), end = start + ring;
@@ -147,12 +149,12 @@ int softmax_lower(u32 rows, u32 cols, u32 *descriptor, u32 *patch, u32 *coeff, u
     for (u32 block = 0; block < blocks; ++block) {
         u32 height = rows / blocks + (block < rows % blocks);
         u32 y = height < tile_rows ? height : tile_rows;
-        u32 offset = 2 * row * cols, addr = start + 2 * offset;
+        u32 offset = cell * row * cols, addr = start + 4 * row * cols;
         const u32 patches[SOFTMAX_PATCHES][7] = {
             {0,92,0,0,0,1},{1,24,1,0,offset},{0,92,0,0,0,1},
             {0,124,0,0,0,1},{1,24,1,0,offset},{1,28,8,last,addr},{1,76,8,last,end,1},
             {1,20,5,0,0,1},{0,108,0,0,0,1},{1,20,5,1,0,1},
-            {0,92,0,0,0,1},{1,24,8,last,addr},{1,84,8,last,end,1},{1,28,2,0,offset}
+            {0,92,0,0,0,1},{1,24,8,last,addr},{1,84,8,last,end,1},{1,28,2,0,2 * row * cols}
         };
         memcpy(patch + 7 * (1 + block * SOFTMAX_PATCHES), patches, sizeof patches);
         for (u32 i = 0; i < SOFTMAX_STEPS; ++i) {
@@ -164,7 +166,7 @@ int softmax_lower(u32 rows, u32 cols, u32 *descriptor, u32 *patch, u32 *coeff, u
             u32 external = i == MAXIMUM || i == EXP_SUM;
             u32 width = scalar ? 1 : cols;
             u32 extent = height << 19 | width << 6;
-            u32 input = width * (external ? 2 : 4), output = width * (i == NORMALIZE ? 2 : 4);
+            u32 input = width * (external ? cell : 4), output = width * (i == NORMALIZE ? 2 : 4);
             u32 src = input * (scalar ? 1 : rows);
             u32 dst = output * (scalar || i == MAXIMUM ? height : rows);
             d[0] = 0x80100046;
@@ -200,6 +202,21 @@ int softmax_lower(u32 rows, u32 cols, u32 *descriptor, u32 *patch, u32 *coeff, u
             d[30] = 0xff800000;
             d[31] = i == BROADCAST && !row ? 0xf800 : scalar ? 0xe000 : 0x8000;
             d[35] = 0x07ffffff;
+            if (scale && external) {
+                /* Maximum and Exp both consume the same affine codes.
+                 * SP carries the high exponent bit in word 27. */
+                u32 s = bits(scale);
+                d[1] = d[3] = extent;
+                d[2] = (s >> 23) << 27 | (s & 1) << 26;
+                d[15] = (s & 0x30000000) | (s >> 1 & 63) << 22 | zero << 2;
+                d[17] |= (s >> 7) << 24;
+                d[22] |= (s >> 15 & 255) << 18 | zero;
+                d[27] = (d[27] & ~1u) | (s & (1u << 30));
+                if (i == MAXIMUM) {
+                    d[29] = bits((255 - zero) * scale);
+                    d[30] = bits(-(float)zero * scale);
+                }
+            }
         }
         row += height;
     }
@@ -239,14 +256,20 @@ static uint16_t read_half(const void *input, u32 i)
     return h;
 }
 
-int softmax_evaluate(const u32 *coeff, u32 cols, const void *input, void *output)
+static float logit(const void *input, u32 i, float scale, int zero)
+{
+    if (scale) return (((const uint8_t *)input)[i] - zero) * scale;
+    return sp_half(read_half(input, i));
+}
+
+int softmax_evaluate(const u32 *coeff, u32 cols, const void *input, void *output,
+                     float input_scale, int zero)
 {
     if (!coeff || !input || !output || !cols || cols > MAX_COLS) return 0;
-    float maximum = -65504;
+    float maximum = input_scale ? -255 * input_scale : -65504;
     for (u32 i = 0; i < cols; ++i) {
-        uint16_t h = read_half(input, i);
-        if ((h & 0x7c00) == 0x7c00) return 0;
-        float value = sp_half(h);
+        if (!input_scale && (read_half(input, i) & 0x7c00) == 0x7c00) return 0;
+        float value = logit(input, i, input_scale, zero);
         if (value > maximum) maximum = value;
     }
     /* Restart the reduction tree at tile boundaries. Recompute the
@@ -257,14 +280,14 @@ int softmax_evaluate(const u32 *coeff, u32 cols, const void *input, void *output
         for (u32 start = tile; start < end; start += 16) {
             float lanes[16] = {0};
             for (u32 i = 0; i < 16 && start + i < end; ++i)
-                lanes[i] = exponential(coeff, maximum - sp_half(read_half(input, start + i)));
+                lanes[i] = exponential(coeff, maximum - logit(input, start + i, input_scale, zero));
             sum += sp_sum16(lanes);
         }
     }
     float scale = reciprocal(coeff + TABLE_STRIDE, sum);
     for (u32 i = 0; i < cols; ++i) {
         /* Round to nearest even, flushing binary16 subnormals. */
-        u32 word = bits(exponential(coeff, maximum - sp_half(read_half(input, i))) * scale);
+        u32 word = bits(exponential(coeff, maximum - logit(input, i, input_scale, zero)) * scale);
         u32 rounded = (word + 4095 + ((word >> 13) & 1)) >> 13;
         uint16_t h = rounded < (113u << 10) ? 0 : (uint16_t)(rounded - (112u << 10));
         memcpy((unsigned char *)output + 2 * i, &h, sizeof h);

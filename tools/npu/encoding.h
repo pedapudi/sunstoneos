@@ -3,16 +3,25 @@
 #include "npucc.h"
 
 struct npu_vision_step {
-    uint32_t src, dst, bytes, words[48];
+    uint32_t src, dst, bytes;
+    /* Zero pitches mean packed planes. A strip only overrides the
+     * vertical extent and the leading halo of a convolution. */
+    uint32_t src_pitch, dst_pitch, height, skip_top;
+    int encoded; /* The decoder compares the entire placed graph at the end. */
+    uint32_t words[48];
     const uint8_t *coeff;
 };
 struct npu_vision_layout {
-    uint32_t steps, kernels, pairs, input_scale, output_scale, output_rank;
+    uint32_t steps, kernels, links, input_scale, output_scale, output_rank;
 };
 size_t npu_vision(struct npu_decode_workspace *, struct npu_vision_layout layout,
                   int (*next)(void *, struct npu_vision_step *), void *);
 
 size_t npu_encode_projection(struct npu_buffer, const struct npu_linear *, int fixed);
+
+/* cols selects a contiguous reduction. A row view flattens only the output. */
+size_t npu_encode_softmax(struct npu_buffer, unsigned rank, const uint32_t *sizes,
+                          float scale, unsigned zero, unsigned cols, int row);
 
 /* Only the fused multiplier survives coefficient encoding. The emulator
  * preserves the original external scales when checking the decoded graph. */

@@ -102,13 +102,8 @@ static void packed_plane(uint32_t *d, uint32_t rows, uint32_t cols, uint32_t y, 
     d[30] = mul ? bits((float)INT16_MIN * power_of_two((int)first - 127)) : 0xff800000u;
 }
 
-static int descriptor(enum sp_op op, uint32_t rows, uint32_t cols, uint32_t first,
-                      uint32_t second, uint32_t d[48], uint32_t prefix[26])
+static void tiled_plane(uint32_t *d, uint32_t rows, uint32_t cols, int mul, uint32_t first)
 {
-    int mul = op == SP_MUL;
-    if (!d || !rows || !cols || rows > 8191 || cols > 8191) return 0;
-    if (!mul && (!prefix || (op != SP_ADD && op != SP_SUB))) return 0;
-
     /* Packed single-plane tensors. Each tile dimension has seven bits.
      * The 16-bit engine holds at most 320 elements per tile and reserves
      * image cache in 256-byte units immediately above its 96 KiB workspace. */
@@ -116,6 +111,45 @@ static int descriptor(enum sp_op op, uint32_t rows, uint32_t cols, uint32_t firs
     uint32_t y = rows < 320 / x ? rows : 320 / x;
     if (y > 127) y = 127;
     packed_plane(d, rows, cols, y, x, mul, first);
+}
+
+void sp_scale_program(uint32_t p[18], uint32_t slot)
+{
+    enum { IO, PRODUCT, SCALE = 3, OFFSET, ADD = 1, CLAMP = 2, DELAY = 3 };
+    p[0] = 0x08010e5b;
+    p[1] = slot;
+    sp_pair(p + 2, 1u << 16, 0); /* One loop cycle. */
+    sp_pair(p + 6, DELAY | DELAY << 8, 0);
+    sp_pair(p + 10, 1u << 10, 0);
+    sp_pair(p + 14, sp_unit(CLAMP, PRODUCT, SCALE, IO) << 16 | sp_unit(ADD, IO, OFFSET, PRODUCT), 0);
+}
+
+/* The SP multiplies by 2^output for half input or 2^-input
+ * for signed codes. The output port rounds once on writeback. */
+void sp_convert(uint32_t rows, uint32_t cols, uint32_t channels, int input, int output, uint32_t d[48])
+{
+    tiled_plane(d, rows, cols, input >= 0, 127 + (input < 0 ? output : -input));
+    if (output < 0) {
+        d[1] |= 1u << 4;
+        d[15] &= ~(1u << 21);
+    }
+    d[4] += channels - 1;
+    d[8] &= ~1u;
+    d[13] = d[14] = 0;
+    d[20] = 0x38000000;
+    d[28] = 1u << 26;
+    d[32] = d[33] = d[36] = 0;
+    d[35] = 0x07ffffff;
+}
+
+static int descriptor(enum sp_op op, uint32_t rows, uint32_t cols, uint32_t first,
+                      uint32_t second, uint32_t d[48], uint32_t prefix[26])
+{
+    int mul = op == SP_MUL;
+    if (!d || !rows || !cols || rows > 8191 || cols > 8191) return 0;
+    if (!mul && (!prefix || (op != SP_ADD && op != SP_SUB))) return 0;
+
+    tiled_plane(d, rows, cols, mul, first);
     d[23] = (second & 127) << 25;
     d[27] |= (second >> 7) << 31 | (op == SP_SUB ? 1u << 29 : 0);
     d[28] = (mul ? 1u : 3u) << 26;

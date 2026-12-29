@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #define NBG_MODEL_VERSION 0x1001eu
+#define NBG_MODEL_EXTENDED_VERSION 0x10020u
 #define NBG_MODEL_HEADER_BYTES 592u
 #define NBG_MODEL_FIXED_SECTION_COUNT 27u
 #define NBG_MODEL_DIRECTORY_VERSION 0x20000u
@@ -96,7 +97,13 @@ struct nbg_patch {
 enum nbg_decode_result nbg_model_open(const void *data, size_t bytes,
                                       struct nbg_model *result);
 
-/* Accessors require an unchanged view returned by nbg_model_open. Return 1 on
+#ifdef NBG_MODEL_OFFLINE
+/* Host inspection also reads the common fixed sections of 0x10020.
+ * The extended records remain opaque. Never pass this view to assembly. */
+enum nbg_decode_result nbg_model_inspect(const void *, size_t, struct nbg_model *);
+#endif
+
+/* Accessors require an unchanged view returned by the decoder. Return 1 on
  * success, 0 on refusal; output is unchanged on refusal. Output must not overlap
  * the view or its file. These checks do not establish arbitrary CPU pointer
  * validity or protect against a concurrently modified view. */

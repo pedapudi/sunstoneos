@@ -24,6 +24,37 @@ The [pinned SDK](npu-compiler.md) produced the reference bytes independently.
 
 The full SDK run verifies every pinned input file on the host, then starts one isolated Docker container from the compiler image with no network and no device access. Inside the container it compiles and runs [npu-conformance-runner.c](../tools/npu-conformance-runner.c). [The conformance design](designs/npu-conformance.md) explains the vector selection, isolation choices, and resource budgets. The harness never contacts USB devices or the board.
 
+## LeNet
+
+The SDK simulator and host emulator matched all 60 output bytes on the
+[published LeNet example](vendor-firmware/README.md#npu-runtime-models-and-compiler).
+This separate replay keeps the 84 board jobs unchanged.
+
+```sh
+python3 tools/fetch-vendor-firmware.py --only npu-sdk-lenet-model --only npu-sdk-lenet-input
+make -C tools/npu
+python3 tools/npu-conformance.py replay --host-only
+```
+
+The [runner](../tools/npu-conformance-runner.c) used a 28×28 UINT8 input
+(scale 1, zero point 0) and ten binary16 probabilities. The sample produced
+one at class 0. All-zero input gave ten copies of `0x2e67`. Input byte
+`i` set to `71*i mod 256` gave one at class 8. Both one-hot results have
+zero in every other position. They give limited evidence about rounding.
+
+The host checks the complete 0x10020 graph digest before interpreting four
+convolutions and five Softmax passes. The first two convolutions apply 2×2
+max pooling. The normal loader and `npucc inspect` refuse this version.
+
+[Run 1798520593702666661-980e2a9c](evidence/npu.jsonl) used the
+[rebuilt filters](../tools/npu/README.md#rebuilding-the-published-lenet-classifier)
+on 3-1. A four-layer convolution graph fed its ten UINT8 logits directly
+to a second graph for Softmax. All 30 logit bytes matched the simulator
+and all 60 probability bytes matched the published model. The original
+scale of 20.51116943359375 makes the largest logit dominate. A separate
+1/32-scale Softmax on the same codes also matched all 60 bytes, including
+the spread of probabilities for the sample and ramp.
+
 ## Running the harness
 
 The compiler image pinned in [npu-compiler.lock.json](../tools/npu-compiler.lock.json) must be loaded in Docker, and all pinned files must exist under `~/.cache/sunstoneos` (or `SUNSTONE_CACHE`). Pass a new output directory path to the runner.
@@ -204,11 +235,11 @@ On the seeded input the host compared all 7,020,962 intermediate bytes.
 On 3-1 (`1798513179330852909-9e083471`), 305 graph calls matched the five
 score pairs and all 60 seeded stage checksums.
 
-The compiler now emits one 959,112-byte graph with 61 convolutions and 34
-device copies. It uses a 1,286,912-byte external pool. The application timed
-each resident path from copying the input through reading the scores. After
-one warmup per path it used the five inputs twice, reversing path order
-on the second pass. The [3-1 records](evidence/npu.jsonl) show no throttling.
+The current 970,248-byte graph has 66 convolution commands, 14 device
+copies and a 1,211,648-byte external pool. Each resident path below ran
+the same five inputs twice after warmup. Order reversed for the second
+pass. All score pairs matched. The [3-1 records](evidence/npu.jsonl)
+include copying the input, submission, completion and reading the scores.
 
 | Schedule | Mean per image | Published graph in same run | Run |
 | --- | ---: | ---: | --- |
@@ -217,13 +248,44 @@ on the second pass. The [3-1 records](evidence/npu.jsonl) show no throttling.
 | One graph, external intermediates | 5.638 ms | 2.951 ms | 1798515670664539896-59759839 |
 | 17 adjacent pairs in SRAM | 5.133 ms | 2.952 ms | 1798516312063235982-1e1a2d18 |
 | SRAM pairs and wider 1×1 tiles | 4.492 ms | 2.952 ms | 1798516754997659941-fa212217 |
+| SRAM chains | 4.070 ms | 2.951 ms | 1798520205641148222-486a7620 |
+| Chains and wider tiles | 3.985 ms | 2.951 ms | 1798520205641148222-486a7620 |
+| Direct interleaved channel writes | 3.442 ms | 2.951 ms | 1798520205641148222-486a7620 |
+| Packed pointwise rows | 3.237 ms | 2.951 ms | 1798520917624910704-0aad0a24 |
+| Packed rows and batched rings | 3.202 ms | 2.951 ms | 1798520917624910704-0aad0a24 |
+| Spatial strips | 2.647 ms | 2.951 ms | 1798521361238468080-5df217dc |
 
-The last graph matched all five score pairs in the source emulator and
-on hardware. The pinned simulator also checked the seeded input. The graph
-still took 52% longer than the published model. The SDK uses tiled SRAM
-chains across several filters. The native compiler uses disjoint pairs.
-These measurements cover short runs. Five score pairs cannot establish
-general accuracy. Original floating weights and calibration remain unavailable.
+Alternating ends of SRAM allows chains of private images. Writing branches
+directly into alternating channels removed 20 copies. Pointwise filters
+can treat consecutive pixels as one longer row. A private SRAM producer
+and its consumer can share a command ring when their dependency order
+is fixed. Two early expansions still exceeded the available SRAM.
+Producing 19 + 19 + 18 and 14 + 14 output rows in turn lets the following
+3×3 stride-two filter read one strip at a time. Recomputing a shared row
+at each seam avoids writing and rereading 727,552 and 363,776 bytes.
+The seeded run matched every intermediate, including the repeated rows,
+and the SDK simulator matched the final scores.
+
+#### Repeated use
+
+[Run 1798521558724899095-78d8852f](evidence/npu.jsonl) rotated the same
+five inputs through eight blocks of 125 frames, reversing the order of
+the four cases. One warmup per graph preceded the blocks. All 1,002 score
+pairs matched. CPU packing took 30–32 µs and copying and marking the input
+dirty took 23–24 µs. Overlap prepared the next image in a private CPU
+buffer while a fence was outstanding. Only one NPU job ran at a time.
+
+| Graph | Serial per frame | Overlapped per frame | Overlapped frames/s | Device busy |
+| --- | ---: | ---: | ---: | ---: |
+| Published | 2,976.29 µs | 2,946.32 µs | 339.41 | 2,906 µs |
+| Rebuilt | 2,673.91 µs | 2,644.56 µs | 378.13 | 2,604 µs |
+
+The rebuilt graph cut wall time by about 10% in both modes. Opening
+the two-graph queue used 10,522,624 bytes including private reservations.
+The measured run took 2.816 s. The highest sampled sensor read 33.79 °C
+and the OS reported no throttling. This run lacks energy and NPU frequency
+traces and is too short to establish thermal equilibrium. Accuracy beyond
+these vectors remains open. Original weights and calibration are unavailable.
 
 ## Channel concatenation
 
@@ -241,44 +303,49 @@ older `ConcatLayer` encoding.
 
 ## Finite binary16 inputs
 
-[Run 1798502928504348510-5b52e53a](evidence/npu.jsonl) compared the three
-16 × 64 unary shaders on 3-1. A SunstoneOS application compiled each graph
-byte for byte, submitted all 186 jobs, closed the service and returned.
-Strict output comparison failed on two graphs.
+[Run 1798519863231366859-fc6c766e](evidence/npu.jsonl) matched the
+independent math reference on 3-1 for **all 63,488 finite inputs each**
+to Sin and Exp. The host emulator agreed. Both the CLI and ONNX importer
+use these shaders. This check covers the A733 half-precision contract,
+including its handling of very small values.
 
-| Operation | Bytes differing from SDK out of 126,976 | Maximum absolute difference in signed 16-bit codes | First input | SDK → NPU |
-| --- | ---: | ---: | --- | --- |
-| Sin | 12 | 1 | 0x3118 | 0x3112 → 0x3113 |
-| Exp | 4 | 1 | 0x1f79 | 0x3c08 → 0x3c07 |
-| Floor | 0 | 0 | — | — |
+To reproduce the [check digests](../checks/npu-toolkit.py), enumerate
+finite binary16 encodings in unsigned order. Treat zeros and subnormals
+as +0. Compute `sinq` and `expq` in GCC binary128, saturate at ±65,504,
+round to binary16 with ties to even, and replace zero or subnormal
+results with +0. Store little-endian. The board used 62 jobs of 16 × 64
+values per graph. The result says nothing about nonfinite inputs.
 
-The source emulator matched every SDK byte. To reproduce the references,
-use the [runner](../tools/npu-conformance-runner.c) with unquantized
-FLOAT16 input and output tensors of dimensions [64, 16]. Supply all finite
-binary16 codes in unsigned order, little endian, including signed zeros and
-subnormals. Split into 62 jobs of 1,024 values per graph. Check each input
-readback and the original catalogue case. The [host check](../checks/npu-toolkit.py)
-pins the SHA-256 of the 62 concatenated SDK outputs for each operation.
+The shaders reduce the **original input** by a multiple of π or ln 2
+using split constants. Sin keeps a sticky bit before narrowing. Exp
+rounds the residual exponential near 8,192, where binary32 spacing
+matches binary16 spacing near one, then rescales by a power of two.
+The [shader source](../tools/npu/shader.c) uses 53 instructions and
+six temporaries for Sin and 45 and five for Exp. The original shaders
+use 25 and five and 21 and four respectively.
 
-The receipt counts unequal bytes and records the largest absolute difference
-between signed integer encodings. The measured bound applies to this graph,
-device and lane assignment. It gives no general tolerance for other shapes,
-chained operations or nonfinite inputs. The [earlier Sin experiment](status/npu.md)
-explains why the compiler keeps the original instruction.
+**Reference differences.** The SDK simulator's original Sin differs
+from the independent reference on 6,822 inputs. Its Exp differs at
+`0x1f79` and `0x25cf`. Reproducing that simulator exactly on the device
+(`1798519067856807841-84c7a622` for Exp) would retain these errors.
+Use `sin-reference` and `exp-reference` to reconstruct the SDK binaries
+for comparison only.
 
-A capture before narrowing (`1798511121833261845-1f483b28`) separated
-the two Sin factors. For the binary32 product of the input and 0x3ea2f983,
-let n be its nearest integer and r the remainder. On 126 nonzero samples
-one factor equalled 2|r| and the other was within one binary32 step of
-(−1)ⁿ sin(πr)/(2|r|). The device rounded their product to nearest even.
-`npucc emulate --device-sin` predicts every finite binary16 result on
-3-1 (`1798511305902095089-3de447f9`). The default still models the SDK.
-The four Exp differences occur at 0x1f79, 0x2333, 0x25cf and 0xc13b.
-Truncating the intermediate alone does not explain them.
+A SunstoneOS application previously compiled the original shaders on
+3-1 (`1798502928504348510-5b52e53a`). The device and SDK simulator
+differed by one half code on 12 Sin and four Exp results. Floor matched.
+Capturing the two Sin factors before narrowing led to the separate
+`--device-sin` mode, which matched every original Sin result on 3-1
+(`1798511305902095089-3de447f9`). For Exp, all 128 input products
+matched. Argument truncation alone could not explain the difference
+(`1798518764662268256-b526c94a`).
 
-Floor and Reciprocal also matched all 131,074 output bytes each on
-65,537 elements (`1798512787314464655-1a2ef839`, `1798513770324708394-41957e69`).
-Two rows of 32,768 elements leave one value for a second dispatch.
+**Long axes.** The SDK can overflow a 16-bit [descriptor field](hardware/npu-command-formats.md)
+at 65,536. The loader rejects an oversized field. Native unary graphs
+split the work while preserving the tensor shape. Floor and Reciprocal
+matched all 131,074 output bytes each on 65,537 elements
+(`1798512787314464655-1a2ef839`, `1798513770324708394-41957e69`).
+Two rows of 32,768 elements left one value for a second dispatch.
 
 ## Larger graphs and connected stages
 
@@ -305,6 +372,20 @@ A device run also checks alignment, transfers and synchronization.
   unchanged fused pack reproduced all 3,600 scores on 3-1
   (`1798517821745075197-2d0d433e`). The paged pack shrank from 20 to 16 KiB,
   while the graph and tensor allowances rose from 8 + 4 to 12 + 8 KiB.
+* **Held-out letters.** A 24×24 input fed a convolution, a strided
+  depthwise filter, a pointwise filter and a dense classifier. Training
+  used 312 Noto glyphs, calibration used 52 of those, and testing used
+  52 Liberation glyphs. The SDK, native pairs and native SRAM chain
+  matched all 1,352 logits on 3-1 (`1798519472254197123-f8cac97f`).
+  Each classified 49/52 correctly. The native output scale differed
+  from the SDK by one binary32 step. The chain needed no external
+  pool. Four half/fixed conversions matched all 204 values.
+* **Tiled images and classifier heads.** [Run 1798522509148881966-4d4bf65b](evidence/npu.jsonl)
+  exercised all nine taps of a depthwise filter following a 64×88×100
+  expansion. The 140,800 result bytes matched NumPy indexing and the SDK
+  simulator across strip boundaries. An asymmetric padding case, a
+  [1,3,1,1] channel Softmax, the rebuilt LeNet and the 52 held-out letters
+  brought the total to 142,259 matching bytes.
 * **Connected products.** A fused MatMul/ReLU fed a second MatMul through
   a resident link in one submission. Inputs were [2,8,32], [2,32,16] and
   [2,16,12] at Q13. All 256 intermediate Q10 and 192 final Q9 codes matched

@@ -183,18 +183,12 @@ int activation_swish_fractions(const void *table, unsigned *input_fl, unsigned *
 
 int activation_half_lower(u32 rows, u32 cols, u32 slot, u32 d[48], u32 p[18])
 {
-    enum { IO, PRODUCT, SCALE = 3, OFFSET, ADD = 1, CLAMP = 2, DELAY = 3 };
     if (!p || slot > 255 || !unary(rows, cols, d)) return 0;
     d[20] |= 1u << 29;
     d[27] |= slot << 4;
     d[29] = bits(INT16_MAX);
     d[30] = bits(INT16_MIN);
-    p[0] = 0x08010e5b;
-    p[1] = slot;
-    sp_pair(p + 2, 1u << 16, 0); /* One loop cycle. */
-    sp_pair(p + 6, DELAY | DELAY << 8, 0);
-    sp_pair(p + 10, 1u << 10, 0);
-    sp_pair(p + 14, sp_unit(CLAMP, PRODUCT, SCALE, IO) << 16 | sp_unit(ADD, IO, OFFSET, PRODUCT), 0);
+    sp_scale_program(p, slot);
     return 1;
 }
 

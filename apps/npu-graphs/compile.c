@@ -54,7 +54,7 @@ static size_t convolution(enum conv_kind kind)
         }
         c[i] = (struct npu_conv){size, size, channels, 2, xs, i8 ? 0 : ws, ys,
             chain && i ? 0 : i8 ? 255 : 127, wz, chain ? 0 : (i ? 99 : 108) - 128 * i8,
-            weights[i], bias[i], i8 ? scales[i] : NULL, 0, 0, 0, 0};
+            weights[i], bias[i], i8 ? scales[i] : NULL, 0, {0}, 0, 0, 0};
     }
     if (chain) return npu_subsample2(binary, c);
     return branches == 1 ? npu_convolution(binary, c) : npu_dual(binary, c);
@@ -88,8 +88,8 @@ const void *compile_checked(const struct npu_graph_runtime *g, struct npu_graph_
     else if (!strcmp(name, "graph-sm32")) n = npu_softmax(binary, 2, (uint32_t[]){32,16});
     else if (!strcmp(name, "graph-sm64")) n = npu_softmax(binary, 2, (uint32_t[]){64,16});
     else if (!strcmp(name, "graph-sh-floor")) n = npu_unary(binary, SHADER_FLOOR, 2, (uint32_t[]){64,16});
-    else if (!strcmp(name, "graph-sh-exp")) n = npu_unary(binary, SHADER_EXP, 2, (uint32_t[]){64,16});
-    else if (!strcmp(name, "graph-sh-sin")) n = npu_unary(binary, SHADER_SIN, 2, (uint32_t[]){64,16});
+    else if (!strcmp(name, "graph-sh-exp")) n = npu_unary(binary, SHADER_REFERENCE_EXP, 2, (uint32_t[]){64,16});
+    else if (!strcmp(name, "graph-sh-sin")) n = npu_unary(binary, SHADER_REFERENCE_SIN, 2, (uint32_t[]){64,16});
     else if (!strcmp(name, "graph-sh-resize")) n = npu_resize(binary, 8, 8, 4);
     else if (!strcmp(name, "graph-sh-pad")) n = npu_pad(binary, 8, 8, 4, 13);
     else if (!strcmp(name, "graph-sh-gather")) {

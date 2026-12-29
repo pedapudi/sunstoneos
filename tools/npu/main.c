@@ -47,15 +47,28 @@ static size_t convolution(char **a, int branches, int i8)
     struct npu_buffer b = {scratch.decoded.canonical, sizeof scratch.decoded.canonical};
     int chain = !strcmp(a[0], "subsample2");
     int flat = !strcmp(a[0], "classifier");
+    unsigned pool = 0;
     unsigned shape[4] = {number(a[1]), number(a[2]), number(a[3]), 1};
     int stride = i8 ? 8 : 10;
     struct npu_conv c[2];
-    unsigned k = flat ? 1 : 3, pad = 0, step = 1, groups = 1;
+    unsigned k = flat ? 1 : 3, step = 1, groups = 1;
+    struct npu_conv_pads pads = {0};
     if (branches == 1 && a[stride + 1]) {
         k = number(a[stride + 1]);
-        pad = number(a[stride + 2]);
+        const char *arg = a[stride + 2];
+        unsigned pad = number(arg);
+        pads = (struct npu_conv_pads){pad, pad, pad, pad};
+        char extra;
+        if (pad == UINT32_MAX && sscanf(arg, "%1u,%1u,%1u,%1u%c", &pads.top, &pads.left,
+                                        &pads.bottom, &pads.right, &extra) != 4) return 0;
         step = number(a[stride + 3]);
-        if (a[stride + 4]) groups = number(a[stride + 4]);
+        if (a[stride + 4]) {
+            groups = number(a[stride + 4]);
+            if (a[stride + 5]) {
+                if (strcmp(a[stride + 5], "maxpool")) return 0;
+                pool = 1;
+            }
+        }
         if (!groups || !k || k > 7 || !step) return 0;
     }
     for (int i = 0; i < branches; ++i, a += stride) {
@@ -74,7 +87,7 @@ static size_t convolution(char **a, int branches, int i8)
             (i8 && fread(bank->scales, sizeof *bank->scales, outputs, stdin) != outputs)) return 0;
         c[i] = (struct npu_conv){number(a[1]), number(a[2]), inputs, outputs,
                                  scale(a[5]), i8 ? 0 : scale(a[7]), scale(a[stride - 1]),
-                                 x, w, y, bank->weights, bank->bias, i8 ? bank->scales : NULL, k, pad, step, groups};
+                                 x, w, y, bank->weights, bank->bias, i8 ? bank->scales : NULL, k, pads, step, groups, pool};
     }
     if (fgetc(stdin) != EOF || ferror(stdin)) return 0;
     if (flat) {
@@ -111,12 +124,19 @@ static int fraction(const char *s)
 static int read_vision(void *context, struct npu_vision_step *s)
 {
     FILE *f = context;
-    uint32_t h[3];
+    uint32_t h[7];
     if (fread(h, sizeof h, 1, f) != 1) return 0;
     s->src = h[0];
     s->dst = h[1];
     s->bytes = h[2];
-    if (!s->bytes) return fread(s->words, 16, 1, f) == 1;
+    if (!s->bytes) {
+        memcpy(s->words, h + 3, 16);
+        return 1;
+    }
+    s->src_pitch = h[3];
+    s->dst_pitch = h[4];
+    s->height = h[5];
+    s->skip_top = h[6];
     struct npu_conv_bank *b = scratch.decoded.conv + 1;
     s->coeff = (const uint8_t *)b;
     return s->bytes <= sizeof *b && fread(s->words, sizeof s->words, 1, f) == 1 &&
@@ -219,7 +239,7 @@ static size_t compile(struct npu_buffer b, int n, char **a)
     }
     if ((n == 9 || n == 12) && !strcmp(a[0], "conv-i8")) return convolution(a, 1, 1);
     if (n == 11 && !strcmp(a[0], "classifier")) return convolution(a, 1, 0);
-    if ((n == 11 || n == 14 || n == 15) && !strcmp(a[0], "conv")) return convolution(a, 1, 0);
+    if ((n == 11 || n == 14 || n == 15 || n == 16) && !strcmp(a[0], "conv")) return convolution(a, 1, 0);
     if (n == 21 && (!strcmp(a[0], "dual-u8") || !strcmp(a[0], "subsample2"))) return convolution(a, 2, 0);
     if (n == 17 && !strcmp(a[0], "dual-i8")) return convolution(a, 2, 1);
     static const struct { const char *name; enum npu_op op; int fraction; } matrix[] = {
@@ -228,7 +248,10 @@ static size_t compile(struct npu_buffer b, int n, char **a)
         {"add-mul-rhs", NPU_ADD_MUL_RHS, 11}, {"sigmoid", NPU_SIGMOID, 15},
         {"tanh", NPU_TANH, 0}, {"swish", NPU_SWISH, 13}
     };
-    static const char *const shaders[] = {[SHADER_FLOOR]="floor", [SHADER_EXP]="exp", [SHADER_SIN]="sin"};
+    static const char *const shaders[] = {
+        [SHADER_FLOOR]="floor", [SHADER_EXP]="exp", [SHADER_SIN]="sin",
+        [SHADER_REFERENCE_EXP]="exp-reference", [SHADER_REFERENCE_SIN]="sin-reference"
+    };
     if (n >= 3 && n <= 8 && !strcmp(a[0], "reciprocal")) {
         uint32_t sizes[6];
         for (int i = 0; i < n - 2; ++i) sizes[i] = number(a[n-2-i]);
@@ -254,6 +277,22 @@ static size_t compile(struct npu_buffer b, int n, char **a)
         }
         return npu_binary(b, binary, na, x, nb, z, q[0], q[1], q[2]);
     }
+    if (!strcmp(a[0], "softmax-u8") || !strcmp(a[0], "softmax")) {
+        int affine = !strcmp(a[0], "softmax-u8"), row = !strcmp(a[n-1], "row");
+        uint32_t cols = 0;
+        if (row) --n;
+        else if (!strncmp(a[n-1], "cols=", 5)) {
+            cols = number(a[--n] + 5);
+            if (!cols) return 0;
+        }
+        int rank = n - 1 - 2 * affine;
+        if (rank < 1 || rank > 6) return 0;
+        uint32_t sizes[6];
+        for (int i = 0; i < rank; ++i) sizes[i] = number(a[rank-i]);
+        float step = affine ? scale(a[n-2]) : 0;
+        if (affine && !step) return 0;
+        return npu_encode_softmax(b, rank, sizes, step, affine ? number(a[n-1]) : 0, cols, row);
+    }
     int relu = !strcmp(a[0], "relu");
     int formats = n >= 4 && (*a[n-1] == 'q' || !strcmp(a[n-1], "f16"));
     int rank = n - 1 - relu - 2 * formats;
@@ -268,6 +307,7 @@ static size_t compile(struct npu_buffer b, int n, char **a)
                     return 0;
             }
         }
+        if (formats && !strcmp(a[0], "convert")) return npu_convert(b, rank, sizes, fl[0], fl[1]);
         for (unsigned i = 0; i < sizeof matrix / sizeof *matrix; ++i)
             if (!strcmp(a[0], matrix[i].name)) {
                 if (formats) return npu_activation(b, matrix[i].op, rank, sizes, fl[0], fl[1]);
@@ -276,7 +316,6 @@ static size_t compile(struct npu_buffer b, int n, char **a)
                 return npu_pointwise(b, matrix[i].op, rank, sizes, f);
             }
         if (formats) return 0;
-        if (!strcmp(a[0], "softmax")) return npu_softmax(b, rank, sizes);
         for (unsigned i = 0; i < sizeof shaders / sizeof *shaders; ++i)
             if (!strcmp(a[0], shaders[i])) return npu_unary(b, i, rank, sizes);
     }
@@ -473,7 +512,9 @@ int main(int argc, char **argv)
             int report = !strcmp(argv[1], "inspect");
             if (report && n >= 4 && !memcmp(data, "NMDL", 4))
                 ok = inspect_pack(data, n);
-            else if (standalone(data, n, &model, report)) {
+            else if (standalone(data, n, &model, report) ||
+                     (!report && npu_emulator_open(data, n, &model) == NBG_DECODE_OK &&
+                      npu_extended_model(&model) && npu_published_model(&model))) {
                 if (extract) {
                     size_t bytes = npu_legacy_parameters(&scratch, &model);
                     ok = bytes && write_all(scratch.decoded.canonical, bytes);
@@ -487,9 +528,10 @@ int main(int argc, char **argv)
               "npucc compile relu DIMS... F\n"
               "npucc compile glu ROWS COLS [INPUT_F] OUTPUT_F\n"
               "npucc compile reciprocal DIMS... f16|F\n"
-              "npucc compile softmax DIMS...\n"
+              "npucc compile softmax DIMS... [cols=N|row]\n"
+              "npucc compile softmax-u8 DIMS... XS XZ [cols=N|row]\n"
               "npucc compile deep ROWS COLS\n"
-              "npucc compile floor|exp|sin DIMS...\n"
+              "npucc compile floor|exp|sin|exp-reference|sin-reference DIMS...\n"
               "npucc compile gather ROWS COLS COUNT < int32-indices\n"
               "npucc compile gather-axis AXIS RANK DIMS... [INDEX_DIMS...] < int32-indices\n"
               "npucc compile relative-shift HEADS FRAMES (FP32)\n"
@@ -509,12 +551,14 @@ int main(int argc, char **argv)
               "npucc compile feedforward X_FL NORM_FL UP_FL SWISH_FL DOWN_FL RESIDUAL_FL Y_FL < parameters\n"
               "npucc compile temporal X_FL W_FL PRE_FL SILU_FL PW_FL Y_FL < parameters\n"
               "npucc compile linear|linear-q ROWS K N XS YS < weights-bias-scales\n"
+              "npucc compile convert DIMS... IN_FORMAT OUT_FORMAT\n"
               "npucc compile sigmoid|tanh|swish DIMS... [IN_FORMAT OUT_FORMAT]\n"
               "npucc compile add|sub DIMS... [x DIMS...] [qY]\n"
               "npucc compile mul DIMS... [x DIMS...] [qA qB qY]\n"
               "npucc compile mul-add|mul-add-rhs|add-mul-rhs ROWS COLS\n"
               "npucc compile classifier W H IN OUT XS XZ WS WZ YS YZ < weights-and-bias\n"
-              "npucc compile conv W H IN OUT XS XZ WS WZ YS YZ [K PAD STRIDE [GROUPS]] < weights-and-bias\n"
+              "npucc compile conv W H IN OUT XS XZ WS WZ YS YZ [K PAD STRIDE [GROUPS [maxpool]]] < weights-and-bias\n"
+              "  PAD is one value or TOP,LEFT,BOTTOM,RIGHT\n"
               "npucc compile conv-i8 W H IN OUT XS XZ YS YZ [K PAD STRIDE] < weights-bias-scales\n"
               "npucc compile dual-u8|subsample2 (W H IN OUT XS XZ WS WZ YS YZ) x2 < weights-bias-per-branch\n"
               "npucc compile dual-i8 (W H IN OUT XS XZ YS YZ) x2 < weights-bias-scales-per-branch\n"

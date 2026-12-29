@@ -3,7 +3,9 @@
 
 #include <stdint.h>
 
-enum shader_op { SHADER_FLOOR, SHADER_EXP, SHADER_SIN };
+/* The reference modes reproduce SDK instructions for binary comparisons.
+ * Use SHADER_EXP and SHADER_SIN for accurate finite binary16 arithmetic. */
+enum shader_op { SHADER_FLOOR, SHADER_EXP, SHADER_SIN, SHADER_REFERENCE_EXP, SHADER_REFERENCE_SIN };
 enum npu_sin_mode { NPU_SIN_SDK, NPU_SIN_DEVICE };
 
 /* A program table names only the instructions. The program section

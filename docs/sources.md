@@ -121,7 +121,10 @@ comparison between the two packers.
   loads a firmware blob.
 - **NPU model format and runtime.** The [NPU reference record](npu.md) pins the
   VIPLite driver, AI SDK, and TIM-VX parser and records binary-analysis
-  provenance. Companion records cover [address relocation](nbg-relocation.md),
+  provenance. The [firmware manifest](vendor-firmware/sources.json) pins the
+  LeNet binary and input for [host replay](npu-conformance.md#lenet).
+  The SDK example includes no model source or identified redistribution license.
+  Companion records cover [address relocation](nbg-relocation.md),
   [loader trace](nbg-loader-trace.md), [native container decoding](nbg-model.md),
   [native command assembly](nbg-assembly.md), [checksums](nbg-checksum.md),
   [descriptor compatibility](npu.md#descriptor-field-compatibility-is-a-research-result),

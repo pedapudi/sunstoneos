@@ -133,9 +133,7 @@ static int convolution(const struct run *r)
         memcpy(d, desc.data + i * sizeof d, sizeof d);
         if (!chain) {
             if (d[22] & (1u << 17)) c[i].groups = c[i].inputs;
-            c[i].kernel = d[0] >> 2 & 15;
-            c[i].pad = -d[2] & 7;
-            c[i].stride = 1 + (d[20] >> 30 & 1);
+            npu_conv_geometry(c + i, d);
         }
         struct npu_conv_bank *bank = w->conv + i;
         if (!npu_conv_unpack(d, coeff.data, coeff.bytes, c + i, bank->weights, bank->bias,
@@ -147,7 +145,7 @@ static int convolution(const struct run *r)
         uint8_t *mid = (uint8_t *)w->canonical;
         if (!matches(r, npu_reencode_subsample2(r->canonical, c, xs[0], ys[1]))) return 0;
         c[0].stride = c[1].stride = 2;
-        c[0].pad = c[1].pad = 1;
+        c[0].pads = c[1].pads = (struct npu_conv_pads){1,1,1,1};
         return c[1].width * c[1].height * c[1].inputs <= sizeof w->canonical &&
                npu_conv_run(c, r->input, mid) && npu_conv_run(c + 1, mid, r->output);
     }
@@ -236,16 +234,30 @@ static int normalize(const struct run *r)
 {
     const struct nbg_tensor *x0 = r->x;
     unsigned cols = x0->sizes[0];
-    if (!cols || cols > NPU_LN_MAX_AXIS) return 0;
-    unsigned rows = x0->logical_bytes / (2 * cols);
-    if (r->x[0].format == 1) {
-        if (!matches(r, npu_softmax(r->canonical, x0->dimensions, x0->sizes))) return 0;
-        size_t stride = 2 * cols;
+    if (x0->format == 1 || x0->format == 2) {
+        /* The logical port can have trailing singleton axes or a contiguous
+         * row view. Recover the reduction width, then verify the full graph. */
+        struct nbg_span span;
+        uint32_t word;
+        if (!nbg_model_section(&r->model, NBG_NN, &span) || span.bytes < 192) return 0;
+        memcpy(&word, span.data + 4, sizeof word);
+        cols = word >> 6 & 8191;
+        if (!cols) return 0;
+        int row = r->y->dimensions == 2 && r->y->sizes[1] == 1 && cols == r->y->sizes[0];
+        unsigned stride = (x0->format == 2 ? 1 : 2) * cols;
+        unsigned rows = x0->logical_bytes / stride;
+        float scale = 0;
+        if (x0->format == 2) memcpy(&scale, &x0->scale_bits, 4);
+        size_t bytes = npu_encode_softmax(r->canonical, x0->dimensions, x0->sizes,
+                                         scale, x0->zero_point, cols, row);
+        if (!matches(r, bytes)) return 0;
         for (unsigned i = 0; i < rows; ++i)
             if (!softmax_evaluate(words(r, NBG_COEFF), cols, r->input + i * stride,
-                                  r->output + i * stride)) return 0;
+                                  r->output + i * 2 * cols, scale, x0->zero_point)) return 0;
         return 1;
     }
+    if (!cols || cols > NPU_LN_MAX_AXIS) return 0;
+    unsigned rows = x0->logical_bytes / (2 * cols);
     if (!npu_layernorm_steps(rows, cols)) return 0;
     float *beta = r->work->layernorm, *gamma = beta + cols;
     for (unsigned i = 0; i < 2; ++i) {
@@ -580,6 +592,26 @@ static int gather(struct run *r)
     return 0;
 }
 
+static int convert(const struct run *r)
+{
+    int src = r->x[0].format == 1 ? -1 : r->x[0].fixed_position;
+    int dst = r->y[0].format == 1 ? -1 : r->y[0].fixed_position;
+    if (!matches(r, npu_convert(r->canonical, r->x[0].dimensions, r->x[0].sizes, src, dst))) return 0;
+    uint32_t bits = (127u + (src < 0 ? dst : -src)) << 23;
+    float scale;
+    memcpy(&scale, &bits, sizeof scale);
+    for (size_t i = 0; i < r->x[0].logical_bytes; i += 2) {
+        uint16_t x = code(r->input + i);
+        if (src < 0 && (x & 0x7c00) == 0x7c00) return 0;
+        int16_t result = src < 0 ? npu_output_code(sp_half(x) * scale) :
+                         shader_narrow((int16_t)x * scale);
+        /* SP stores preserve the sign when flushing tiny halves. */
+        if (dst < 0 && !result && (int16_t)x < 0) result = INT16_MIN;
+        memcpy(r->output + i, &result, 2);
+    }
+    return 1;
+}
+
 static int concat(const struct run *r)
 {
     const struct nbg_tensor *y = r->y;
@@ -616,7 +648,7 @@ static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, 
                     .input=input,.output=output};
     const struct nbg_model_header *h = &r.model.header;
     struct nbg_operation op;
-    if (nbg_model_open(graph, bytes, &r.model) != NBG_DECODE_OK ||
+    if (npu_emulator_open(graph, bytes, &r.model) != NBG_DECODE_OK ||
         !h->input_count || h->input_count > 8 || !h->output_count || h->output_count > 4 ||
         !tensors(&r.model, NBG_INPUT, r.x, h->input_count, in_bytes) ||
         !tensors(&r.model, NBG_OUTPUT, r.y, h->output_count, out_bytes) ||
@@ -628,12 +660,19 @@ static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, 
         return concat(&r);
     }
     if (h->input_count > 3 && (h->input_count != 8 || h->output_count != 3)) return 0;
-    if (h->version == NBG_MODEL_VERSION || (r.x->format == 2 && h->pool_bytes))
+    if (h->version != NBG_MODEL_DIRECTORY_VERSION || (r.x->format == 2 && r.model.sections[NBG_MEMORY_POOL].bytes))
         return npu_legacy(work, &r.model, input, output, cancel);
     unsigned rows = r.x[0].sizes[1], cols = r.x[0].sizes[0], fraction = r.y[0].fixed_position;
     if (h->input_count == 8) return attention(&r);
     if (h->output_count > 2)
         return h->output_count == 4 && h->input_count == 1 && feedforward(&r, 1);
+    if (op.kind == 6 && h->input_count == 1 && h->layer_count == 1) {
+        /* Softmax may need multiple blocks. LayerNorm also needs the
+         * coefficient scratch that overlaps the larger standalone span. */
+        if (r.x[0].format != r.y[0].format || r.x[0].format == 1) r.canonical = standalone;
+        if (r.x[0].format != r.y[0].format && r.x[0].format != 2) return convert(&r);
+        return normalize(&r);
+    }
     if (r.x[0].format == 2 || r.x[0].format == 3) return convolution(&r);
     if (h->layer_count == 1 && (op.kind == 7 ||
         (h->input_count == 2 && (op.kind == 1 || op.kind == 2 || op.kind == 6)))) {
@@ -669,7 +708,9 @@ static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, 
         struct nbg_span span;
         if (!nbg_model_table(&r.model, NBG_PPU_INSTR_TABLE, 0, &span)) return 0;
         enum shader_op op = span.bytes == shader_code_bytes(SHADER_FLOOR) ? SHADER_FLOOR :
-                            span.bytes == shader_code_bytes(SHADER_EXP) ? SHADER_EXP : SHADER_SIN;
+                            span.bytes == shader_code_bytes(SHADER_REFERENCE_EXP) ? SHADER_REFERENCE_EXP :
+                            span.bytes == shader_code_bytes(SHADER_EXP) ? SHADER_EXP :
+                            span.bytes == shader_code_bytes(SHADER_SIN) ? SHADER_SIN : SHADER_REFERENCE_SIN;
         if (!matches(&r, npu_unary(r.canonical, op, r.x[0].dimensions, r.x[0].sizes))) return 0;
         for (size_t i = 0; i < out_bytes; i += 2) {
             int16_t result;
@@ -677,10 +718,6 @@ static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, 
             memcpy(r.output + i, &result, 2);
         }
         return 1;
-    }
-    if (op.kind == 6 && h->input_count == 1 && h->layer_count == 1) {
-        if (r.x[0].format == 1) r.canonical = standalone;
-        return normalize(&r);
     }
     if (r.x[0].dimensions == 4) {
         if (h->input_count == 2) return subsample(&r, cancel);

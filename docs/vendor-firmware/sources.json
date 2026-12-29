@@ -444,6 +444,38 @@
       "analysis": "gpu-and-npu-binaries.md"
     },
     {
+      "name": "npu-sdk-lenet-model",
+      "group": "npu",
+      "role": "LeNet UINT8 classifier with binary16 Softmax output (0x10020), for host emulation",
+      "acquisition": "download",
+      "url": "https://raw.githubusercontent.com/ZIFENG278/ai-sdk/fc90006d0f6569da2f6726c2d8395877686f5aca/examples/lenet/model/v3/lenet.nb",
+      "revision": "fc90006d0f6569da2f6726c2d8395877686f5aca",
+      "sha256": "e5ecb51bdbea030e3a2c21af7f03df702b0e89e55b15fb9115a054382077136b",
+      "bytes": 444152,
+      "cache_path": "sources/npu/ai-sdk-fc90006d0f6569da2f6726c2d8395877686f5aca/examples/lenet/model/v3/lenet.nb",
+      "used_by": [
+        "tools/npu-conformance.py",
+        "docs/npu-conformance.md"
+      ],
+      "license": "No license identified in the pinned SDK tree. Keep external."
+    },
+    {
+      "name": "npu-sdk-lenet-input",
+      "group": "npu",
+      "role": "LeNet sample input for host emulation",
+      "acquisition": "download",
+      "url": "https://raw.githubusercontent.com/ZIFENG278/ai-sdk/fc90006d0f6569da2f6726c2d8395877686f5aca/examples/lenet/input_data/lenet.dat",
+      "revision": "fc90006d0f6569da2f6726c2d8395877686f5aca",
+      "sha256": "94914cb610401a7685447ec268c0e14d4c78b156997ab3fc8c44d27bd7221591",
+      "bytes": 784,
+      "cache_path": "sources/npu/ai-sdk-fc90006d0f6569da2f6726c2d8395877686f5aca/examples/lenet/input_data/lenet.dat",
+      "used_by": [
+        "tools/npu-conformance.py",
+        "docs/npu-conformance.md"
+      ],
+      "license": "No license identified in the pinned SDK tree. Keep external."
+    },
+    {
       "name": "npu-sdk-older-model",
       "group": "npu",
       "role": "AI SDK compiled model in the older format 0x10014; the checksum verifier refuses it",
