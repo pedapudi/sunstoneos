@@ -202,3 +202,30 @@ The application reproduced all 2,076 graph bytes. The emulator, simulator
 and NPU matched all 1,280 output bytes. The second transfer starts at
 offset 512 in the output. This separate test does not exercise the
 older `ConcatLayer` encoding.
+
+## Finite binary16 inputs
+
+[Run 1798502928504348510-5b52e53a](evidence/npu.jsonl) compared the three
+16 × 64 unary shaders on 3-1. A SunstoneOS application compiled each graph
+byte for byte, submitted all 186 jobs, closed the service and returned.
+Strict output comparison failed on two graphs.
+
+| Operation | Bytes differing from SDK out of 126,976 | Maximum absolute difference in signed 16-bit codes | First input | SDK → NPU |
+| --- | ---: | ---: | --- | --- |
+| Sin | 12 | 1 | 0x3118 | 0x3112 → 0x3113 |
+| Exp | 4 | 1 | 0x1f79 | 0x3c08 → 0x3c07 |
+| Floor | 0 | 0 | — | — |
+
+The source emulator matched every SDK byte. To reproduce the references,
+use the [runner](../tools/npu-conformance-runner.c) with unquantized
+FLOAT16 input and output tensors of dimensions [64, 16]. Supply all finite
+binary16 codes in unsigned order, little endian, including signed zeros and
+subnormals. Split into 62 jobs of 1,024 values per graph. Check each input
+readback and the original catalogue case. The [host check](../checks/npu-toolkit.py)
+pins the SHA-256 of the 62 concatenated SDK outputs for each operation.
+
+The receipt counts unequal bytes and records the largest absolute difference
+between signed integer encodings. The measured bound applies to this graph,
+device and lane assignment. It gives no general tolerance for other shapes,
+chained operations or nonfinite inputs. The [earlier Sin experiment](status/npu.md)
+explains why the compiler keeps the original instruction.

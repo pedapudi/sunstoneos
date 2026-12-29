@@ -31,6 +31,11 @@ spent 3.340 ms compiling all twelve, including 2.176 ms on the projection.
 The largest binary used 34,248 of 52,104 reserved output bytes. This excludes
 stack and source tensors. All four runs closed and returned normally.
 
+The [finite binary16 comparison](../npu-conformance.md#finite-binary16-inputs)
+covers all 63,488 finite input codes per operation on 3-1. The source emulator
+matched the SDK exactly. The NPU differed from the SDK by at most one code
+for Sin and Exp in this run. Floor matched exactly.
+
 **Handwritten digits.** On 3-1 (`1798497870954915259-292d9547`) two
 source-built 8×8 classifiers each matched 968 simulator bytes for 121
 held-out images. The 2,720-byte graph matched the pinned compiler exactly

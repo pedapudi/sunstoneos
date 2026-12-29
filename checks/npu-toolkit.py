@@ -77,6 +77,18 @@ for case in fixtures['graphs']:
         result = run('emulate', graph, data=struct.pack('<64e', *row)*16)
         assert struct.unpack('<1024H', result)[1::64] == (0x2800,)*16
 
+# All finite half codes in unsigned order, including both zeros. The SDK
+# ran 62 batches of 1024 per op. The emulator can handle them in one call.
+codes = np.arange(65536, dtype='<u2')
+finite = codes[(codes & 0x7c00) != 0x7c00].tobytes()
+for op, digest in (
+    ('sin', '99d1e46db1c21f352729bf1a992a02ca99f6df84173d7e06c37c3449fd877ccf'),
+    ('exp', '3f78a66fcd8352b337b314db2ea4681ad57a8f7265e86050df363b8d7050ac48'),
+    ('floor', '4ddd58e3d408c9c1fa3a4e56041992f931a070572e26438310813b35f70231ce'),
+):
+    graph.write_bytes(run('compile', op, 62, 1024))
+    assert hashlib.sha256(run('emulate', graph, data=finite)).hexdigest() == digest, op
+
 # Pinned compiler, ONNX Concat(axis=1) on [1,2,8,16] and [1,3,8,16].
 # A copy must preserve every payload bit, including non-numeric half codes.
 nb = run('compile', 'concat', 16, 8, 2, 3)
