@@ -503,6 +503,36 @@ graph.write_bytes(run('compile', 'subsample2', 37, 29, 3, 4, 1, 121, .0625, 128,
 raw = run('emulate', graph, data=bytes(i*31%251 for i in range(37*29*3)))
 assert hashlib.sha256(raw).hexdigest() == 'eb70448dc622c4704ea314cb1b5c4c33a2ed4ef927bf7ac16c2734e84534810a'
 
+# A cropped 3x3 center tap followed by a padded 5x5 center tap. Compare a
+# direct SRAM edge with an external plane copy and a gap in the producer.
+sys.path.insert(0, str(ROOT / 'tools/npu'))
+from graph_pack import sections_of
+
+
+def center(width, k, pad, src, dst):
+    taps = bytearray(k*k + 4)
+    taps[k*k//2] = 1
+    sections = sections_of(run('compile', 'conv', width, width, 1, 1, 1, 0, 1, 0, 1, 0,
+                               k, pad, 1, data=taps))
+    return struct.pack('<3I', src, dst, len(sections[24])) + sections[7] + sections[24]
+
+
+ring = 0xffffffff
+pair = struct.pack('<3Iff', 2, 2, 1, 1, 1)
+start = pair + center(7, 3, 0, 0, ring)
+graph.write_bytes(run('compile', 'vision', data=start + center(5, 5, 2, ring, 0)))
+pixels = np.arange(49, dtype='u1').reshape(7, 7)
+assert run('emulate', graph, data=pixels.tobytes()) == pixels[1:-1, 1:-1].tobytes()
+run('compile', 'vision', data=start + center(6, 5, 2, ring, 0), reject=True)
+start = struct.pack('<3Iff', 3, 2, 0, 1, 1) + center(7, 3, 0, 0, 0)
+last = center(5, 5, 2, 256, 0)
+for count, pitch in ((5, 5), (4, 5), (1, 1 << 28)):
+    copy = struct.pack('<7I', 0, 256, 0, count, 5, 5, pitch)
+    result = run('compile', 'vision', data=start + copy + last, reject=count != 5)
+    if result:
+        graph.write_bytes(result)
+        assert run('emulate', graph, data=pixels.tobytes()) == pixels[1:-1, 1:-1].tobytes()
+
 # Distinguish binary32 intermediate rounding, half subnormal flushing and
 # operand order. All are observable on the pinned simulator.
 for op, a, b, expected in [('mul', 16385, 4097, 8194), ('add', 0x4000, 0x0801, 8192),
@@ -555,7 +585,6 @@ except ModuleNotFoundError:
     pass
 else:
     from tempfile import TemporaryDirectory
-    sys.path.insert(0, str(ROOT / 'tools/npu'))
     from sequence import compile_sequence, emulate
 
     def network(node, x, u, y):

@@ -114,13 +114,13 @@ static const uint8_t *filters(int16_t *weights, unsigned capacity, struct nbg_sp
     return h + offset;
 }
 
-/* The last output window must fit and one more step must not. The
- * 3x3 filters allow one trailing border pixel. A split tile can supply
- * its leading row from the preceding tile instead of using padding. */
-static int extent(unsigned input, unsigned output, unsigned kernel, unsigned step, unsigned pad)
+/* The last output window must fit and one more step must not. Native
+ * padding is symmetric. A legacy 3x3 tile can take its leading row from
+ * the preceding tile and still use one trailing border pixel. */
+static int extent(unsigned input, unsigned output, unsigned kernel, unsigned step, unsigned pad, int legacy)
 {
     unsigned end = (output - 1) * step + kernel;
-    unsigned padded = input + pad + (kernel == 3);
+    unsigned padded = input + pad + (legacy ? (kernel == 3) : pad);
     return end <= padded && padded - end < step;
 }
 
@@ -191,12 +191,13 @@ static int operation(struct npu_workspace *work, const struct nbg_model *model, 
     unsigned kw = d[0] >> 2 & 15, kh = d[8] >> 12 & 15;
     if (!kh && depthwise && kw == 3) kw = kh = 1; /* Scalar depthwise rescale. */
     unsigned taps = kw * kh * inputs;
-    unsigned px = (d[2] & 7) == 7, py = (d[2] >> 3 & 7) == 7;
+    unsigned px = -d[2] & 7, py = -(d[2] >> 3) & 7;
+    int legacy = model->header.version == NBG_MODEL_VERSION;
     unsigned iz = d[15] >> 2 & 255, oz = d[22] >> 8 & 255;
     unsigned scale = npu_coeff_multiplier(d);
     if (!kw || kw != kh || (depthwise && inputs != 1) ||
-        (d[2] & 63) != px*7 + py*56 || scale < 0x00800000 || scale >= 0x40000000 ||
-        !extent(x.width, y.width, kw, step, px) || !extent(x.height, y.height, kh, step, py)) return 0;
+        (legacy && (px > 1 || py > 1)) || scale < 0x00800000 || scale >= 0x40000000 ||
+        !extent(x.width, y.width, kw, step, px, legacy) || !extent(x.height, y.height, kh, step, py, legacy)) return 0;
     /* Reserve a contiguous prefix of the existing INT16 scratch for decoded
      * weights. filters() fits the current byte stream into the unused tail. */
     int16_t *weights = work->decoded.subsample.weights;
@@ -339,8 +340,8 @@ static int read_vision(void *context, struct npu_vision_step *s)
     if (!nbg_model_operation(m, ++r->step, &op) ||
         !nbg_model_patch(m, op.first_patch + 1, &x) ||
         !nbg_model_patch(m, op.first_patch + 2, &y)) return 0;
-    s->src = x.source_offset;
-    s->dst = y.source_offset;
+    s->src = x.source == 8 ? UINT32_MAX : x.source_offset;
+    s->dst = y.source == 8 ? UINT32_MAX : y.source_offset;
     if (op.kind == 8) {
         d[0] = d[4];
         d[1] = d[5];
@@ -355,20 +356,23 @@ static int read_vision(void *context, struct npu_vision_step *s)
     return 1;
 }
 
-static int canonical_vision(struct npu_workspace *w, const struct nbg_model *m)
+static int canonical_vision(struct npu_workspace *w, const struct nbg_model *m,
+                            const struct nbg_tensor *x, const struct nbg_tensor *y)
 {
     struct vision_reader r = {.model=m};
     unsigned steps = m->header.operation_count - 1;
     if (!nbg_model_section(m, NBG_NN, &r.desc) || r.desc.bytes != (uint64_t)steps * 192) return 0;
-    size_t bytes = npu_vision(&w->decoded, steps, m->sections[NBG_COEFF_TABLE].bytes / 8,
-                              read_vision, &r);
+    unsigned kernels = m->sections[NBG_COEFF_TABLE].bytes / 8;
+    unsigned patches = m->sections[NBG_PATCH].bytes / 28, base = 1 + 3*steps + kernels;
+    if (patches < base || (patches - base) % 2) return 0;
+    struct npu_vision_layout layout = {steps, kernels, (patches-base)/2, x->scale_bits, y->scale_bits};
+    size_t bytes = npu_vision(&w->decoded, layout, read_vision, &r);
     return bytes == m->bytes && !memcmp(w->decoded.canonical, m->data, bytes);
 }
 
-int npu_legacy(struct npu_workspace *work, const struct nbg_model *model,
-               const uint8_t *input, uint8_t *output, const struct npu_cancel *cancel)
+static int images(struct npu_workspace *work, const struct nbg_model *model, uint8_t *base,
+                  const uint8_t *input, uint8_t *output, const struct npu_cancel *cancel)
 {
-    if (!work || !model || !input || !output) return 0;
     const struct nbg_model_header *h = &model->header;
     struct nbg_span desc;
     struct nbg_tensor x, y;
@@ -379,24 +383,27 @@ int npu_legacy(struct npu_workspace *work, const struct nbg_model *model,
         x.quantization != 2 || y.quantization != 2 ||
         !nbg_model_section(model, NBG_NN, &desc) || desc.bytes / 192 != h->operation_count - 1)
         return 0;
-    if (h->version == NBG_MODEL_VERSION) {
-        if (!published_model(model)) return 0;
-    } else if (h->version != NBG_MODEL_DIRECTORY_VERSION || !canonical_vision(work, model)) return 0;
+    if (work) {
+        if (h->version == NBG_MODEL_VERSION) {
+            if (!published_model(model)) return 0;
+        } else if (h->version != NBG_MODEL_DIRECTORY_VERSION || !canonical_vision(work, model, &x, &y))
+            return 0;
+    }
 
     /* Relocation sources 1/2 are the ports, 3 is the external pool and 8
      * is VIP SRAM. Reuse the canonical-graph buffer for their disjoint spans. */
-    uint8_t *base = (uint8_t *)work->decoded.canonical;
     struct memory mem = {.size={[1]=x.logical_bytes,[2]=y.logical_bytes,
                                 [3]=h->pool_bytes,[8]=h->vip_sram_bytes}};
     size_t bytes = 0;
     for (unsigned i = 0; i < 9; ++i) {
-        if (mem.size[i] > sizeof work->decoded.canonical - bytes) return 0;
+        if (mem.size[i] > NPU_GRAPH_BYTES - bytes) return 0;
         if (mem.size[i]) mem.region[i] = base + bytes;
         bytes += mem.size[i];
     }
     memset(base, 0, bytes);
     memset(mem.region[1], 1, x.logical_bytes);
     for (int check = 1; check >= 0; --check) {
+        if (!work && !check) return 1;
         if (!check) memcpy(mem.region[1], input, x.logical_bytes);
         for (unsigned i = 1; i < h->operation_count; ++i) {
             struct nbg_operation op;
@@ -409,4 +416,16 @@ int npu_legacy(struct npu_workspace *work, const struct nbg_model *model,
     }
     memcpy(output, mem.region[2], y.logical_bytes);
     return 1;
+}
+
+int npu_vision_ready(const struct nbg_model *model, uint8_t *memory)
+{
+    return images(NULL, model, memory, NULL, NULL, NULL);
+}
+
+int npu_legacy(struct npu_workspace *work, const struct nbg_model *model,
+               const uint8_t *input, uint8_t *output, const struct npu_cancel *cancel)
+{
+    return work && model && input && output &&
+           images(work, model, (uint8_t *)work->decoded.canonical, input, output, cancel);
 }

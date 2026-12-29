@@ -6,7 +6,10 @@ struct npu_vision_step {
     uint32_t src, dst, bytes, words[48];
     const uint8_t *coeff;
 };
-size_t npu_vision(struct npu_decode_workspace *, uint32_t steps, uint32_t kernels,
+struct npu_vision_layout {
+    uint32_t steps, kernels, pairs, input_scale, output_scale;
+};
+size_t npu_vision(struct npu_decode_workspace *, struct npu_vision_layout layout,
                   int (*next)(void *, struct npu_vision_step *), void *);
 
 size_t npu_encode_projection(struct npu_buffer, const struct npu_linear *, int fixed);

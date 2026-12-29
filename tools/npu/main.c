@@ -126,9 +126,9 @@ static int read_vision(void *context, struct npu_vision_step *s)
 static size_t compile(struct npu_buffer b, int n, char **a)
 {
     if (n == 1 && !strcmp(a[0], "vision")) {
-        uint32_t counts[2];
-        if (fread(counts, sizeof counts, 1, stdin) != 1) return 0;
-        size_t size = npu_vision(&scratch.decoded, counts[0], counts[1], read_vision, stdin);
+        struct npu_vision_layout layout;
+        if (fread(&layout, sizeof layout, 1, stdin) != 1) return 0;
+        size_t size = npu_vision(&scratch.decoded, layout, read_vision, stdin);
         return fgetc(stdin) == EOF && !ferror(stdin) ? size : 0;
     }
     int attention = !strcmp(a[0], "attention") || !strcmp(a[0], "attention-rounded");
@@ -455,7 +455,14 @@ int main(int argc, char **argv)
     if (argc > 2 && !strcmp(argv[1], "compile")) {
         uint32_t *b = scratch.standalone;
         size_t bytes = compile((struct npu_buffer){b, sizeof scratch.standalone}, argc - 2, argv + 2);
-        ok = bytes && standalone(b, bytes, &model, 0) && write_all(b, bytes);
+        ok = bytes && standalone(b, bytes, &model, 0);
+        if (ok && !strcmp(argv[2], "vision")) {
+            /* Check that every read has a producer before publishing the graph. */
+            void *memory = malloc(NPU_GRAPH_BYTES);
+            ok = memory && npu_vision_ready(&model, memory);
+            free(memory);
+        }
+        if (ok) ok = write_all(b, bytes);
     } else if (extract || device_sin || (argc == 3 && (!strcmp(argv[1], "emulate") || !strcmp(argv[1], "inspect")))) {
         const char *path = argv[argc - 1];
         FILE *f = fopen(path, "rb");
