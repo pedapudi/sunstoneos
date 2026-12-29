@@ -243,8 +243,9 @@ The transpose descriptors allow 1 through 8,191 for each of R, K and N.
 The two packed INT16 matrices each occupy a ring rounded up to 256 bytes.
 Both rings and the larger of the transpose scratch space or compressed
 kernel cache must fit in 416 KiB of SRAM. The compiler checks the encoded
-size including bias, scales and burst padding. The 8 KiB load window
-splits wide rows into column tiles when it cannot double-buffer a full row.
+size including bias, scales and burst padding. The load window starts at 8 KiB and can
+borrow the store scratch space up to the input ring size. A row too
+wide for double buffering splits into column tiles.
 The 8×512 by 512×512 projection uses three load tiles of 3, 3 and 2 rows.
 
 For two runtime operands use `matmul [A ...] R K x [B ...] K C AF BF YF`

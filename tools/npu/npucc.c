@@ -607,7 +607,8 @@ static u32 bits(float x)
 size_t npu_encode_projection(struct npu_buffer out, const struct npu_linear *l, int fixed)
 {
     if (!l) return 0;
-    u32 loads = npu_transpose_tiles(l->rows, l->inputs, NPU_TRANSPOSE_SCRATCH);
+    u32 scratch = npu_projection_window(l->rows, l->inputs, l->outputs);
+    u32 loads = npu_transpose_tiles(l->rows, l->inputs, scratch);
     u32 stores = npu_transpose_stores(l->outputs, l->rows);
     u32 steps = loads + 1 + stores;
     struct layout layout = {1,1,3,3,steps,4 * steps + 3,40 + 32 * steps,1,0,0,0,0};
@@ -636,7 +637,7 @@ size_t npu_encode_projection(struct npu_buffer out, const struct npu_linear *l, 
     for (u32 i = 0; i < loads; i++, patch += 4) {
         u32 src, dst;
         if (!npu_transpose_load_tile(d + 48 * i, l->rows, l->inputs, start,
-                                     NPU_TRANSPOSE_SCRATCH, i, &src, &dst)) return 0;
+                                     scratch, i, &src, &dst)) return 0;
         operation(&g, i, 0, 8, patch, 4, 0);
         const u32 load[][7] = {{0,20,0,0,0,1},{1,24,1,0,src},
                                {1,28,8,last,start + dst},{1,76,8,last,next,1}};

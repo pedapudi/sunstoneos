@@ -53,6 +53,18 @@ uint32_t npu_transpose_scratch(uint32_t rows, uint32_t cols)
     return bytes < NPU_TRANSPOSE_SCRATCH ? NPU_TRANSPOSE_SCRATCH : bytes;
 }
 
+/* Loads finish before the NN and final stores. Reuse the stores' scratch
+ * space for input tiles, up to the packed input ring size. This reduces
+ * launches without increasing peak SRAM or depending on weight compression. */
+uint32_t npu_projection_window(uint32_t rows, uint32_t inputs, uint32_t outputs)
+{
+    uint32_t ring = npu_transpose_ring(rows, inputs);
+    uint32_t scratch = npu_transpose_scratch(outputs, rows);
+    if (!ring || !scratch) return 0;
+    if (ring < NPU_TRANSPOSE_SCRATCH) return NPU_TRANSPOSE_SCRATCH;
+    return ring < scratch ? ring : scratch;
+}
+
 static void transpose(uint32_t *d, uint32_t rows, uint32_t cols,
                       uint32_t tile_rows, uint32_t tile_cols, uint32_t cell)
 {

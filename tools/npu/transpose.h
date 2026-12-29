@@ -8,6 +8,7 @@
 enum { NPU_TRANSPOSE_SCRATCH = 8192 };
 uint32_t npu_transpose_ring(uint32_t rows, uint32_t cols);
 unsigned npu_transpose_stores(uint32_t rows, uint32_t cols);
+uint32_t npu_projection_window(uint32_t rows, uint32_t inputs, uint32_t outputs);
 uint32_t npu_transpose_scratch(uint32_t rows, uint32_t cols);
 int npu_transpose_store_tile(uint32_t descriptor[48], uint32_t rows, uint32_t cols,
                              uint32_t sram_offset, uint32_t tile, uint32_t *first_row);

@@ -13,7 +13,7 @@ enum {
 
 /* Signed INT16 activations and signed INT8 weights [outputs, inputs].
  * Each output has one weight scale and one bias in accumulator units.
- * Standalone projections use packed matrices. The 8 KiB read window
+ * Standalone projections use packed matrices. The shared read window
  * double-buffers pitched tiles. The compressed coefficients, burst
  * padding and two 256-byte aligned rings must fit in 416 KiB. */
 struct npu_linear {

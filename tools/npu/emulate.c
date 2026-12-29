@@ -61,7 +61,8 @@ static int projection(const struct run *r)
     struct npu_decode_workspace *w = r->work;
     const struct nbg_tensor *x = r->x, *y = r->y;
     struct npu_linear l = {.rows=x->sizes[1],.inputs=x->sizes[0],.outputs=y->sizes[0]};
-    unsigned loads = npu_transpose_tiles(l.rows, l.inputs, NPU_TRANSPOSE_SCRATCH);
+    unsigned scratch = npu_projection_window(l.rows, l.inputs, l.outputs);
+    unsigned loads = npu_transpose_tiles(l.rows, l.inputs, scratch);
     unsigned stores = npu_transpose_stores(l.outputs, l.rows);
     struct nbg_span coeff, desc;
     uint32_t d[48];
