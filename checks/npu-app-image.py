@@ -81,7 +81,7 @@ assert (small['graphs'], small['tensor_bytes']) == (2, 16384), small
 (graphs / 'list.json').write_text(json.dumps({'npu_models': names}))
 recipe = (out / 'recipe.txt').read_text().splitlines()
 assert len(recipe) == 3, recipe
-assert '-DSUNSTONE_NPU_DECLARATION=%s' % (out.resolve() / 'npu.json') in recipe[0], recipe[0]
+assert '-DSUNSTONE_APPLICATION_app_NPU_DECLARATION=%s' % (out.resolve() / 'npu.json') in recipe[0], recipe[0]
 assert ('--input models=%s' % (out.resolve() / 'pack/models.region') in recipe[2] and
         '--input vectors=%s' % (out.resolve() / 'pack/vectors.region') in recipe[2]), recipe[2]
 

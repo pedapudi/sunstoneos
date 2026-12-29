@@ -23,7 +23,7 @@ It writes, under --out:
                        tensor_bytes the largest region the OS layout gives a graph's reads (its inputs) or writes (its memory
                        pool and outputs), from the OS's own decoder and layout (tools/npu_graph_layout.py). in_flight
                        defaults to --queue-depth. The image is built with it (cmake/npu-declaration.cmake,
-                       SUNSTONE_NPU_DECLARATION). An application that gives the open the pack sizes its slots from the
+                       SUNSTONE_APPLICATION_<name>_NPU_DECLARATION). An application that gives the open the pack sizes its slots from the
                        graphs and does not read it.
   image/               the OS image (cfg.sh and CMake, as the integration gate builds), unless --no-build
   decoder-frozen.py    with --freeze-decoder: the decoder bound to this image (see below); the submit line uses it
@@ -132,7 +132,7 @@ def main():
     configure = [str(args.cfg), str(ROOT), str(image),
                  '-DSUNSTONE_A733_OS=ON', '-DSUNSTONE_APPLICATION=' + name,
                  '-DSUNSTONE_APPLICATION_%s_ROOT=%s' % (name, args.app),
-                 '-DSUNSTONE_NPU_DECLARATION=%s' % (args.out / 'npu.json'),
+                 '-DSUNSTONE_APPLICATION_%s_NPU_DECLARATION=%s' % (name, args.out / 'npu.json'),
                  '-DSUNSTONE_MIMUS_WORKERS=2',
                  *('-D' + d for d in args.define)]
     build = ['cmake', '--build', str(image), '--target', 'sunstone-a733-os', '-j4']

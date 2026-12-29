@@ -1,13 +1,18 @@
 # An application's NPU declaration (struct ss_npu_config, include/sunstone_app.h) from a JSON file: slots, in_flight,
 # graphs, links, sequences, graph_bytes and tensor_bytes, each a count or a size; an absent field is 0. The file is the
 # application's own (apps/<name>/npu.json), or the one tools/npu-app-image.py derives from the graphs it packs, given
-# with -DSUNSTONE_NPU_DECLARATION=FILE. The application includes the generated npu-declaration.h and passes
+# with -DSUNSTONE_APPLICATION_<name>_NPU_DECLARATION=FILE. The application includes the generated npu-declaration.h and passes
 # NPU_DECLARATION to ss_npu_open; with a graph pack it sets .pack and .pack_bytes itself.
-set(SUNSTONE_NPU_DECLARATION "" CACHE FILEPATH "The NPU declaration (npu.json) that replaces the application's own")
 function(sunstone_npu_declaration target default_json)
+  # The build directory can serve several applications. A graph pack belongs to one.
+  set(key "SUNSTONE_APPLICATION_${target}_NPU_DECLARATION")
+  if(SUNSTONE_NPU_DECLARATION)
+    message(FATAL_ERROR "Clear the global override with -USUNSTONE_NPU_DECLARATION. Use -D${key}=FILE for ${target}.")
+  endif()
+  set(${key} "" CACHE FILEPATH "Override ${target}'s NPU declaration")
   set(json "${default_json}")
-  if(NOT SUNSTONE_NPU_DECLARATION STREQUAL "")
-    set(json "${SUNSTONE_NPU_DECLARATION}")
+  if(NOT "${${key}}" STREQUAL "")
+    set(json "${${key}}")
   endif()
   file(READ "${json}" text)
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${json}")

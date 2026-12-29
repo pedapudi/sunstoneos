@@ -290,7 +290,7 @@ From the repository root, pass `-DSUNSTONE_A733_OS=ON`,
 `"-DSUNSTONE_APPLICATION_npu-graphs_ROOT=$PWD/apps/npu-graphs"` to
 [`tools/configure.py`](../tools/configure.py). Set
 `SUNSTONE_NPU_GRAPHS_ARTIFACTS`, `SUNSTONE_NPU_GRAPHS_MODELS`, and
-`SUNSTONE_NPU_DECLARATION` to `DIR/artifacts.json`, `DIR/list.json`, and
+`SUNSTONE_APPLICATION_npu-graphs_NPU_DECLARATION` to `DIR/artifacts.json`, `DIR/list.json`, and
 `DIR/npu.json`. Enable `SUNSTONE_NPU_GRAPHS_QUEUE`, set
 `SUNSTONE_NPU_GRAPHS_QUEUE_DEFS` to
 `NPU_GRAPHS_JOINED=1;QUEUE_JOBS=1;QUEUE_KMAX=1;JOINED_ROUNDS=2`, verify with
