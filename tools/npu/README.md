@@ -106,6 +106,7 @@ are dictionaries of raw tensor bytes by name.
 | `pad W H C [F [TOP LEFT BOTTOM RIGHT [CODE]]]` | Signed QF NCHW image (default Q13) | Crop or fill a constant border |
 | `maxpool W H C K S` | Finite binary16, NCHW batch one | Binary16 maxima in K × K windows |
 | `avgpool W H C KW KH S I O` | Signed QI, NCHW batch one | Signed QO means in KW × KH windows |
+| `concat-axis AXIS RANK DIMS... [DIMS...]` | One to eight binary16 tensors of equal rank | Join along the selected axis |
 | `concat W H LEFT RIGHT` | Two binary16 NCHW images, batch one, LEFT and RIGHT channels | One image with LEFT + RIGHT channels |
 | `relative-shift H T` | FP32 [H,T,2T−1] | FP32 [H,T,T] |
 | `reciprocal DIMS... F` or `reciprocal DIMS... f16` | Signed Q0–Q15 or binary16 | Saturated Q15 or binary16 |
@@ -195,12 +196,15 @@ and saturates to INT16. For example, a 3×3 average uses 114/1024 per
 tap. Both pooling operations take up to 2,040 channels. Each spatial
 axis must fit 13 bits. The coefficient cache must fit 416 KiB.
 
-For ONNX Concat use `--formats f16,f16,f16` and channel axis 1 or −3.
-The inputs must have equal height and width and follow graph input order.
-The two copy commands put the right channels directly after the left ones.
-Width, height and the combined channel count use 13 bits. Each half of
-the 416 KiB scratch space holds two channel planes, so a plane can occupy
-at most 106,496 bytes in this lowering.
+For Concat, give one shape per input, outermost dimension first. For
+example, `concat-axis 2 3 2 3 5 2 3 7 2 3 2` produces [2,3,14].
+All dimensions outside the selected axis must match. ONNX takes one
+`f16` per input and one for the output, in graph order. The compiler
+copies each contiguous run directly to its output offset and advances by
+the full output stride between runs. The destination pitch must fit 28
+bits. The compiler splits long runs and groups of more than 8,191 planes
+into multiple launches. The short CLI form joins two NCHW images along
+the channel axis.
 
 The [relative shift](../npu-relative-shift-fixture.py) takes `--formats f32,f32`.
 The pad shader uses groups of four columns by two rows. T must be even.

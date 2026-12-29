@@ -982,26 +982,76 @@ size_t npu_gather_axis(struct npu_buffer out, unsigned rank, const u32 *sizes, u
 
 size_t npu_concat(struct npu_buffer out, u32 width, u32 height, u32 left, u32 right)
 {
-    /* One complete channel per tile. Double-buffer it in each half of
-     * the external NT scratch area. */
-    const u32 end = 512 * 1024;
-    if (!width || width > 8191 || !height || height > 8191 ||
-        !left || left > 8191 || !right || right > 8191 - left) return 0;
-    const u32 row = 2 * width, plane = row * height;
+    const u32 shapes[] = {width,height,left,1, width,height,right,1};
+    return npu_concat_axis(out, 4, 2, 2, shapes);
+}
+
+size_t npu_concat_axis(struct npu_buffer out, unsigned rank, unsigned axis, unsigned count,
+                       const u32 *shapes)
+{
+    if (!shapes || !count || count > NPU_CONCAT_INPUTS || rank > 6 || axis >= rank) return 0;
+    if (count == 1) axis = 0; /* Canonical identity copy. */
+    u32 output[6];
+    memcpy(output, shapes, rank * sizeof *output);
+    output[axis] = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        const u32 *s = shapes + i * rank;
+        for (unsigned j = 0; j < rank; ++j)
+            if (j != axis && s[j] != output[j]) return 0;
+        if (!s[axis] || s[axis] > UINT32_MAX - output[axis]) return 0;
+        output[axis] += s[axis];
+    }
+    u32 total = elements(rank, output);
+    if (!total) return 0;
+
+    /* Each input contributes a contiguous run per outer index. Plane
+     * pitches advance by the input and output run lengths respectively.
+     * With no outer repetition, use the axis itself as the plane count. */
+    u32 inner = axis ? 2 * elements(axis, output) : 2;
+    u32 outer = 2 * total / inner / output[axis];
+    u32 dst = outer == 1 ? inner : inner * output[axis];
+    if (dst >= 1u << 28) return 0; /* NT destination row pitch. */
+    /* A full image plane fits if two tiles fit in each SRAM half.
+     * Otherwise use single rows with a 16-bit byte pitch. */
+    u32 row = 2 * shapes[0];
+    int image = outer == 1 && axis >= 2 && row <= UINT16_MAX && inner / row <= 8191 &&
+                inner <= (512 * 1024 - SRAM_BASE) / 4;
+    u32 tile = image ? inner : UINT16_MAX - 1;
+    u32 planes[NPU_CONCAT_INPUTS], strides[NPU_CONCAT_INPUTS], steps = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        u32 extent = shapes[i * rank + axis];
+        planes[i] = outer == 1 ? extent : outer;
+        strides[i] = outer == 1 ? inner : inner * extent;
+        steps += ((planes[i] - 1) / 8191 + 1) * ((strides[i] - 1) / tile + 1);
+    }
     struct graph g = {0};
-    struct layout layout = {2,1,2,2,2,7,40 + 2*32,0,0,0,0,0};
-    if (plane > (end - SRAM_BASE) / 4 || !begin(&g, out, "f_NCHW", layout)) return 0;
-    *g.sram = end;
-    tensor(g.output, width, height, left + right, 1, 0, 0x3f800000, 0, "uid_1_out_0");
+    struct layout layout = {count,1,steps,steps,steps,1 + 3*steps,40 + 32*steps,0,0,0,0,0};
+    if (!begin(&g, out, "f_NCHW", layout)) return 0;
+    *g.sram = 512 * 1024;
+    matrix(g.output, 1, 1, -1, "uid_1_out_0");
+    extents(g.output, rank, output);
     memcpy(g.patch, (u32[7]){1,20,8,UINT32_MAX}, 28);
-    for (u32 i = 0; i < 2; ++i) {
-        u32 channels = i ? right : left, first = 1 + 3*i;
-        tensor(g.input + 28*i, width, height, channels, 1, 0, 0x3f800000, 0,
-               i ? "input/output[1]" : "input/output[0]");
-        pass(&g, i, "TensorCopy", i + 1, 1, 8, first, 3);
-        npu_slice_external(g.descriptor + 48*i, channels, height, row, row, plane, plane);
-        const u32 patches[][7] = {{0,20,0,0,0,1},{1,24,1,i},{1,28,2,0,i * left * plane}};
-        memcpy(g.patch + 7*first, patches, sizeof patches);
+    u32 k = 0, offset = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        const u32 *s = shapes + i * rank;
+        char name[] = "input/output[0]";
+        name[13] = '0' + i;
+        matrix(g.input + 28*i, 1, 1, -1, name);
+        extents(g.input + 28*i, rank, s);
+        u32 src = strides[i];
+        for (u32 p = 0; p < planes[i]; p += 8191) {
+            u32 n = planes[i] - p > 8191 ? 8191 : planes[i] - p;
+            for (u32 b = 0; b < src; b += tile, ++k) {
+                u32 bytes = src - b > tile ? tile : src - b;
+                u32 pitch = image ? row : bytes, first = 1 + 3*k;
+                pass(&g, k, "TensorCopy", k + 1, 1, 8, first, 3);
+                npu_slice_external(g.descriptor + 48*k, n, bytes / pitch, pitch, pitch, src, dst);
+                const u32 patches[][7] = {{0,20,0,0,0,1},{1,24,1,i,p*src + b},
+                                          {1,28,2,0,offset + p*dst + b}};
+                memcpy(g.patch + 7*first, patches, sizeof patches);
+            }
+        }
+        offset += inner * s[axis];
     }
     return finish(&g, 0, EXTERNAL_COPY, NULL, 0);
 }

@@ -24,7 +24,7 @@ FORMATS = {
     ('AveragePool',): ('qI,qO',),
     ('GlobalAveragePool',): ('qI,qO',),
     ('Resize',): ('f16,f16',),
-    ('Concat',): ('f16,f16,f16',),
+    ('Concat',): ('f16 per input and output',),
     ('Pad',): ('qF,qF for equal positions',),
     ('Sigmoid', 'Mul'): ('q13,q13',),
     ('Relu',): ('qF,qF for equal positions',),
@@ -339,19 +339,22 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
         if (len(parts) != 2 or parts[0] not in {f'q{i}' for i in range(lo, 16)}
                 or parts[1] not in {f'q{i}' for i in range(lo, hi + 1)}):
             raise ValueError(f'expected input q{lo}..q15 and output q{lo}..q{hi}')
+    elif ops == ('Concat',):
+        if graph.initializer or len(inputs) > 8 or formats != ','.join(['f16'] * (len(inputs) + 1)):
+            raise ValueError('expected one to eight runtime Concat inputs and one output, all f16')
     elif formats not in FORMATS[ops]:
         raise ValueError(f"{'-'.join(ops)} requires --formats {' or '.join(FORMATS[ops])}")
     elif graph.initializer and not remap and ops not in (GLU, ('LayerNormalization',)):
         raise ValueError('expected graph inputs without constants')
 
-    rank = 4 if conv or pool or image or ops == ('Concat',) else 3 if ops == RELATIVE else 2
+    rank = 4 if conv or pool or image else 3 if ops == RELATIVE else 2
 
     if product:
         if len(inputs) != 2 or graph.initializer:
             raise ValueError('MatMul requires two runtime operands')
         rank = None
 
-    if ops in (('Softmax',), ('LayerNormalization',),
+    if ops in (('Softmax',), ('LayerNormalization',), ('Concat',),
                 ('Relu',), ('Sigmoid',), ('Tanh',), ('Sigmoid', 'Mul'),
                 ('Add',), ('Sub',), ('Mul',), ('Floor',), ('Exp',), ('Sin',), ('Reciprocal',)):
         rank = len(graph.input[0].type.tensor_type.shape.dim)
@@ -417,13 +420,17 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
         params = [kw, kh, sw, *(q[1:] for q in parts)] if average else [kw, sw]
         return ['compile', 'avgpool' if average else 'maxpool', *map(str, (w, h, channels, *params))], None
     if ops == ('Concat',):
-        if len(inputs) != 2 or list(first.input) != inputs or attrs.get('axis') not in (1, -3):
-            raise ValueError('expected two Concat inputs in channel order')
-        (batch, left, height, width), other, output = shapes
-        right = other[1]
-        if batch != 1 or other != (1, right, height, width) or output != (1, left + right, height, width):
-            raise ValueError('expected NCHW Concat with batch one and matching spatial dimensions')
-        return ['compile', 'concat', str(width), str(height), str(left), str(right)], None
+        axis = attrs.get('axis', 1)
+        if list(first.input) != inputs or not (-rank if version >= 11 else 0) <= axis < rank:
+            raise ValueError('expected Concat in graph input order with a valid axis')
+        axis %= rank
+        expected = list(shapes[0])
+        expected[axis] = sum(s[axis] for s in shapes[:-1])
+        if tuple(expected) != shapes[-1] or any(
+                s[j] != expected[j] for s in shapes[:-1] for j in range(rank) if j != axis):
+            raise ValueError('Concat inputs must agree outside the selected axis and sum to the output')
+        return ['compile', 'concat-axis', str(axis), str(rank),
+                *(str(d) for shape in shapes[:-1] for d in shape)], None
     if remap:
         return reindex(graph, shapes, attrs, int(parts[0][1:]) if ops == ('Pad',) else None)
     # Before opset 13 Softmax flattens the suffix starting at axis 1 by default.

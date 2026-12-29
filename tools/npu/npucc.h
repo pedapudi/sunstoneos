@@ -63,6 +63,11 @@ size_t npu_gather(struct npu_buffer, uint32_t rows, uint32_t cols, uint32_t coun
 /* Axis and extents are innermost first. Scalar indices have rank zero. */
 size_t npu_gather_axis(struct npu_buffer, unsigned rank, const uint32_t *sizes, unsigned axis,
                        unsigned index_rank, const uint32_t *shape, uint32_t count, const void *indices);
+/* Packed binary16 shapes, rank extents per input. Axis and extents
+ * are innermost first. The emulator has eight input slots. */
+enum { NPU_CONCAT_INPUTS = 8 };
+size_t npu_concat_axis(struct npu_buffer, unsigned rank, unsigned axis, unsigned count,
+                       const uint32_t *shapes);
 /* Concatenate two batch-one binary16 NCHW tensors along the channel axis. */
 size_t npu_concat(struct npu_buffer out, uint32_t width, uint32_t height, uint32_t left, uint32_t right);
 /* FP32 score alignment using one shader and three transpose commands. */

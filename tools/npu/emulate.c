@@ -579,6 +579,33 @@ static int gather(struct run *r)
     return 0;
 }
 
+static int concat(const struct run *r)
+{
+    const struct nbg_tensor *y = r->y;
+    unsigned rank = y->dimensions, count = r->model.header.input_count, axis = 0;
+    uint32_t shapes[6 * NPU_CONCAT_INPUTS];
+    for (unsigned i = 0; i < count; ++i) {
+        if (r->x[i].dimensions != rank) return 0;
+        memcpy(shapes + i * rank, r->x[i].sizes, rank * sizeof *shapes);
+    }
+    /* Concatenation changes exactly one extent unless it is an identity. */
+    while (axis + 1 < rank && shapes[axis] == y->sizes[axis]) ++axis;
+    if (!matches(r, npu_concat_axis(r->canonical, rank, axis, count, shapes))) return 0;
+    size_t outer = 1;
+    for (unsigned i = axis + 1; i < rank; ++i) outer *= y->sizes[i];
+    size_t written = 0;
+    for (size_t j = 0; j < outer; ++j) {
+        const uint8_t *src = r->input;
+        for (unsigned i = 0; i < count; ++i) {
+            size_t bytes = r->x[i].logical_bytes / outer;
+            memcpy(r->output + written, src + j * bytes, bytes);
+            written += bytes;
+            src += r->x[i].logical_bytes;
+        }
+    }
+    return 1;
+}
+
 static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, const void *input, size_t in_bytes,
                    void *output, size_t out_bytes, const struct npu_cancel *cancel, enum npu_sin_mode mode)
 {
@@ -589,12 +616,17 @@ static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, 
     const struct nbg_model_header *h = &r.model.header;
     struct nbg_operation op;
     if (nbg_model_open(graph, bytes, &r.model) != NBG_DECODE_OK ||
-        !h->input_count || !h->output_count || h->output_count > 4 ||
-        (h->input_count > 3 && (h->input_count != 8 || h->output_count != 3)) ||
+        !h->input_count || h->input_count > 8 || !h->output_count || h->output_count > 4 ||
         !tensors(&r.model, NBG_INPUT, r.x, h->input_count, in_bytes) ||
         !tensors(&r.model, NBG_OUTPUT, r.y, h->output_count, out_bytes) ||
         !nbg_model_operation(&r.model, 1, &op)) return 0;
 
+    if (h->version == NBG_MODEL_DIRECTORY_VERSION && op.kind == 8 &&
+        h->output_count == 1 && r.x[0].format == 1) {
+        r.canonical = standalone;
+        return concat(&r);
+    }
+    if (h->input_count > 3 && (h->input_count != 8 || h->output_count != 3)) return 0;
     if (h->version == NBG_MODEL_VERSION) return npu_legacy(work, &r.model, input, output, cancel);
     unsigned rows = r.x[0].sizes[1], cols = r.x[0].sizes[0], fraction = r.y[0].fixed_position;
     if (h->input_count == 8) return attention(&r);
@@ -639,14 +671,6 @@ static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, 
         return normalize(&r);
     }
     if (r.x[0].dimensions == 4) {
-        if (h->input_count == 2 && r.x[0].format == 1) {
-            /* Batch-one NCHW channels follow one another in the caller's
-             * input. Verify both copy descriptors and offsets before use. */
-            if (in_bytes != out_bytes ||
-                !matches(&r, npu_concat(r.canonical, cols, rows, r.x[0].sizes[2], r.x[1].sizes[2]))) return 0;
-            memcpy(output, input, out_bytes);
-            return 1;
-        }
         if (h->input_count == 2) return subsample(&r, cancel);
         unsigned channels = r.x[0].sizes[2];
         if (op.kind == 1) {

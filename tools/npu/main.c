@@ -141,6 +141,17 @@ static size_t compile(struct npu_buffer b, int n, char **a)
         free(indices);
         return len;
     }
+    if (n >= 4 && !strcmp(a[0], "concat-axis")) {
+        unsigned axis = number(a[1]), rank = number(a[2]);
+        if (rank > 6 || axis >= rank || (n - 3) % rank) return 0;
+        unsigned count = (n - 3) / rank;
+        if (count > NPU_CONCAT_INPUTS) return 0;
+        uint32_t shapes[6 * NPU_CONCAT_INPUTS];
+        for (unsigned i = 0; i < count; ++i)
+            for (unsigned j = 0; j < rank; ++j)
+                shapes[i*rank+j] = number(a[3 + (i+1)*rank - 1 - j]);
+        return npu_concat_axis(b, rank, rank-1-axis, count, shapes);
+    }
     if (n == 5 && !strcmp(a[0], "concat"))
         return npu_concat(b, number(a[1]), number(a[2]), number(a[3]), number(a[4]));
     int matmul_relu = !strcmp(a[0], "matmul-relu");
@@ -433,6 +444,7 @@ int main(int argc, char **argv)
               "npucc compile gather ROWS COLS COUNT < int32-indices\n"
               "npucc compile gather-axis AXIS RANK DIMS... [INDEX_DIMS...] < int32-indices\n"
               "npucc compile relative-shift HEADS FRAMES (FP32)\n"
+              "npucc compile concat-axis AXIS RANK DIMS... [DIMS...]\n"
               "npucc compile concat W H LEFT_CHANNELS RIGHT_CHANNELS\n"
               "npucc compile resize W H CHANNELS [OUT_W OUT_H]\n"
               "npucc compile maxpool W H CHANNELS K STRIDE\n"

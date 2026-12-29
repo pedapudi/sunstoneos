@@ -243,6 +243,14 @@ assert run('emulate', graph, data=planes) == planes
 run('compile', 'concat', 16, 8, 0, 3, reject=True)
 run('compile', 'concat', 16, 8, 1, 4294967295, reject=True)
 
+# The last axis interleaves three inputs at each outer index.
+nb = run('compile', 'concat-axis', 2, 3, 2, 3, 5, 2, 3, 7, 2, 3, 2)
+assert hashlib.sha256(nb).hexdigest() == 'df9b281e7f595f163d6783b2a5d400230fc5863d3656ffbc32d5c40e155b228d'
+graph.write_bytes(nb)
+xs = [np.arange(6 * w, dtype='<u2').reshape(2, 3, w) for w in (5, 7, 2)]
+assert run('emulate', graph, data=b''.join(x.tobytes() for x in xs)) == np.concatenate(xs, 2).tobytes()
+run('compile', 'concat-axis', 2, 3, 2, 3, 5, 2, 4, 7, reject=True)
+
 # A generated UINT8 convolution and tensor. Check both against published hashes
 # without requiring a private session directory or a compiler container.
 fixture = next(m for m in fixtures['models'] if m['name'] == 'conv8')
