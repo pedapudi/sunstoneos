@@ -1,9 +1,10 @@
 # NPU output conformance with the SDK simulator
 
 The physical A733 NPU and source emulator each matched all 84 SDK simulator
-jobs. The SunstoneOS compiler rebuilt the four graphs used for 79 of them.
-These include 20 base cases with independent arithmetic checks, 55 single-line
-changes and four repeats. The other five used a published ShuffleNetV2 binary.
+jobs. Four rebuilt graphs cover 79 jobs (20 base cases, 55 single-line
+changes and four repeats). The five remaining inputs matched through
+both the published ShuffleNetV2 graph and a [rebuild from quantized
+filters](#rebuilt-shufflenetv2). The original floating-point model is unavailable.
 
 ## Replay without Docker
 
@@ -62,7 +63,7 @@ The harness tests five models listed in [npu-conformance-references.json](../too
 
 - **Compiler quantized CPU inference.** For each base vector, the harness converts raw integer codes to floats using the catalogue scale and zero point, runs the compiler's quantized CPU inference, and requires the compiler's quantized input dump to equal the raw vector. The scale, zero point, data type, and shape in the pinned quantize and input-description files must match the catalogue.
 - **INT32 bias.** [The dense reference](../tools/npu-conformance.py) uses an integer dot product and bias in accumulator units. For bias, round the scale product and the quotient separately to binary32 before rounding to an integer. For the channel multiplier, round only the final ratio to binary32. Multiply the biased sum by that multiplier and round to nearest with ties to even. The distinction matters at row 3, column 54 of the seeded input. The unrounded ratio predicts −10,306 and the simulator gives −10,307.
-- **Published ShuffleNetV2.** An external compiler produced this binary and no source model or quantize file exists. The harness runs it through the simulator and records its outputs, supporting repeatability checks without an arithmetic reference.
+- **Published ShuffleNetV2.** The SDK run records outputs from the published binary. The optional staged replay evaluates reconstructed quantized parameters against those same outputs.
 
 For every model's catalogued input vector, the simulator output must also match the output identity stored in [npu-fixtures.json](../tools/npu-fixtures.json). For `linear-i16-per-row`, that vector is the saved input from the linear-layer study.
 
@@ -187,7 +188,23 @@ The runs found no stale data with the tested cache maintenance. They cannot
 distinguish the two output invalidations or certify one interrupt per job.
 [Cache checks](../checks/npu-memory.c) cover the individual operations.
 Per-job interrupt tracing and raw capture remain separate from this
-numerical comparison. ShuffleNetV2 lacks matching source and calibration.
+numerical comparison.
+
+### Rebuilt ShuffleNetV2
+
+The [rebuild recipe](../tools/npu/README.md#rebuilding-the-published-shufflenetv2-filters)
+extracts 60 quantized filter banks, including two requantizations. The
+compiler generates commands and SRAM assignments from those parameters.
+The CPU handles channel splits, joins and shuffles. The first version
+used 67 graphs per image (`1798512229845430083-c879af06`). Supporting
+1,024 output channels reduced this to 61 and the pack from 1,196,032
+to 1,163,264 bytes. One depthwise stage still needs two slices.
+
+On the seeded input the host compared all 7,020,962 intermediate bytes.
+On 3-1 (`1798513179330852909-9e083471`), 305 graph calls matched the five
+score pairs and all 60 seeded stage checksums. This establishes agreement
+on those inputs. We lack the original floating-point weights, calibration
+data and a paired end-to-end timing comparison.
 
 ## Channel concatenation
 
@@ -230,6 +247,20 @@ device and lane assignment. It gives no general tolerance for other shapes,
 chained operations or nonfinite inputs. The [earlier Sin experiment](status/npu.md)
 explains why the compiler keeps the original instruction.
 
+A capture before narrowing (`1798511121833261845-1f483b28`) separated
+the two Sin factors. For the binary32 product of the input and 0x3ea2f983,
+let n be its nearest integer and r the remainder. On 126 nonzero samples
+one factor equalled 2|r| and the other was within one binary32 step of
+(−1)ⁿ sin(πr)/(2|r|). The device rounded their product to nearest even.
+`npucc emulate --device-sin` predicts every finite binary16 result on
+3-1 (`1798511305902095089-3de447f9`). The default still models the SDK.
+The four Exp differences occur at 0x1f79, 0x2333, 0x25cf and 0xc13b.
+Truncating the intermediate alone does not explain them.
+
+Floor and Reciprocal also matched all 131,074 output bytes each on
+65,537 elements (`1798512787314464655-1a2ef839`, `1798513770324708394-41957e69`).
+Two rows of 32,768 elements leave one value for a second dispatch.
+
 ## Larger graphs and connected stages
 
 The [3-1 results](evidence/npu.jsonl) distinguish three comparisons. A matching
@@ -245,6 +276,10 @@ A device run also checks alignment, transfers and synchronization.
   345/360 correctly (`1798505498640950206-f8b7e6c8`). The first trial
   failed at byte 56. Alignment in word 19 depends on the channel stride,
   even when the entire tensor ends on a cache line.
+* **Joined vision.** Keeping UINT8 features allowed a direct link through
+  Flatten to the dense classifier. All 3,600 scores matched the emulator
+  (`1798511636361240026-0cd8b92a`). This version classified 344/360
+  correctly, one fewer than the widened version.
 * **Connected products.** A fused MatMul/ReLU fed a second MatMul through
   a resident link in one submission. Inputs were [2,8,32], [2,32,16] and
   [2,16,12] at Q13. All 256 intermediate Q10 and 192 final Q9 codes matched
@@ -283,9 +318,39 @@ all 1,280 codes (`1798507175050967823-31465c9f`).
 Port 3-1 matched all 3,296 SDK output bytes and returned to FEL
 (`1798510095788011040-e266dffd`). The emulator matched the same bytes.
 Add and Mul combined [2,1,3,16] with [1,4,1,16]. Sub reused [7] across
-[2,8,7]. The native compiler emitted 24, 24 and 16 operations respectively.
-The SDK used two each. The native graphs keep the original input storage
-but have more command overhead. Softmax on [2,3,4,32] took five operations
-versus ten in the SDK. These counts exclude initialization. Each graph
-retains the original port shapes for device links. Operation counts alone
-do not establish performance parity.
+[2,8,7]. Grouping crossed strides reduced Add and Mul
+from 24 launches to two each. Reusing rows in the stream processor cut
+Sub from 16 to two. Softmax on [2,3,4,32] took five operations versus ten
+in the SDK. These counts exclude initialization.
+
+On 3-1, the revised broadcasts, convolutions, dense layer, asymmetric Pad,
+nearest Resize, pooling, three-way Concat and Swish matched 88,356 simulator
+output bytes across 16 graphs (`1798511829642146725-00029c72`). A 2,051-output
+convolution exercised both channel count bytes on all eight cores
+(`1798512898864968351-6915c852`). Two stride-two filters shared a 6,144-byte
+kernel cache at 16 hidden and 32 output channels (`1798513260985993882-a0398c65`).
+
+### Paired performance on 3-1
+
+Each row averages two blocks per implementation at each queue depth.
+After warm-up the order was SDK, native, native, SDK, with 128 submissions
+per block. The 24 MHz timer includes submit, wait and release. CPU copies
+and the output comparison after each block are outside the interval.
+All blocks matched. Times are microseconds per job.
+
+| Graph | SDK depth 1 | Native depth 1 | SDK depth 8 | Native depth 8 |
+| --- | ---: | ---: | ---: | ---: |
+| Crossed Add | 11.66 | 11.67 | 9.09 | 9.07 |
+| Padded 3×3 convolution, 28×28×16 to 32 | 13.62 | 13.45 | 11.05 | 10.76 |
+| Dense 128×176×180, initial | 52.40 | 60.31 | 50.58 | 58.37 |
+| Same dense, shared scratch | 52.18 | 50.42 | 50.58 | 46.71 |
+
+The first pair (`1798512023947465385-5924d7a1`) exposed extra load tiles
+in the 8 KiB dense window. Reusing the transpose scratch for loads kept
+SRAM at 225,280 bytes and reduced the graph from 42,984 to 39,624 bytes
+(`1798512366993851515-6ed766b7`). Over 524,288 depth-eight submissions
+(`1798513365497583447-7dcee1ef`), the revised graph averaged 46.68 µs
+versus 50.57 µs for the SDK. One additional synchronous submission per
+block including input and output copies averaged 77.76 versus 79.69 µs.
+Temperature rose from 30.4 to 38.1 °C over 25.5 seconds without throttling.
+Thermal equilibrium and concurrent accelerator load remain untested here.

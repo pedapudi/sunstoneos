@@ -22,8 +22,9 @@ Floor, Gather, Resize and Pad agreed on every output. At Sin element 628
 The emulator models the SDK result. After scaling the input by the stored
 binary32 reciprocal of π, truncating the sine to binary32 lands at magnitude
 2597/16384, halfway between these half codes. Ties round to `0xb112`.
-The difference is 2⁻¹³ here. The two factors produced by the hardware Sin
-instruction remain unobserved. Changing the paired Sin instruction
+The difference is 2⁻¹³ here. A later capture of both factors led to the
+[device arithmetic model](../npu-conformance.md#finite-binary16-inputs).
+Changing the paired Sin instruction
 to mode 2 matched the simulator but failed on 2,037 of 2,048 bytes on 3-1
 (`1798497594210822864-ed547b96`). We withdrew that mode. In the same
 run the two-stage convolution and ten other graphs matched. The application
@@ -49,8 +50,9 @@ zeros and ones. This does not qualify a general vision network.
 A [ten-class network](../npu-conformance.md#larger-graphs-and-connected-stages)
 ran both convolutions and the classifier on 3-1 with a CPU conversion
 between them. It classified 345 of 360 held-out images correctly, matching
-the floating-point accuracy. A separate matrix chain passed its intermediate
-directly between NPU stages.
+the floating-point accuracy. Keeping the intermediate in UINT8 instead
+allowed a single joined submission and scored 344/360. All 3,600 scores
+matched the emulator.
 
 **Whole encoder on the board.** In [run 1798499054462256626-a9730653](../evidence/npu.jsonl)
 a SunstoneOS application on CPU6 compiled all 81 Mimus graphs using
@@ -69,7 +71,10 @@ only. The NPU and source emulator matched the pinned SDK on
 [84 jobs](../npu-conformance.md#physical-comparison-and-remaining-work).
 The application rebuilt four of the five graphs. The source emulator also
 ran all 125 operations in the published ShuffleNetV2 graph on CPU6. Its
-original floating-point weights and calibration are unavailable.
+original floating-point weights and calibration are unavailable. The host
+[rebuilt all quantized filters](../../tools/npu/README.md#rebuilding-the-published-shufflenetv2-filters).
+The NPU ran the resulting 61 graphs on all five inputs, with CPU channel
+rearrangement. End-to-end speed versus the published graph remains open.
 
 **Emulation on the board.** In [run 1798499744478386434-87b820b4](../evidence/npu.jsonl)
 a separate application on CPU6 called `npu_emulate` for 97 SDK input/output
@@ -224,10 +229,11 @@ A joined job exposes only one fence and cannot switch at this boundary.
    graph exceeds 524,280 command bytes, check an intermediate tensor and the
    final result under one fence.
 2. **Fault recovery and repeated clock switching under load.** Qualify
-   active-job timeouts, missing IRQ 97 delivery, startup refusals, repeated
+   missing IRQ 97 delivery, startup refusals, repeated
    clock switches across local restarts, and thermal interruptions under
    concurrent load. Reopening the resident queue after `CLOSE` would require
-   separate lifecycle changes.
+   separate lifecycle changes. An [active wait timeout](../npu.md)
+   drained successfully when the device delivered its completion IRQ.
 3. **Idle power and shared SRAM.** Measure shared-SRAM access while internal
    clocks are gated, fault recovery from gated idle, and electrical power
    savings plus break-even idle time using an external current meter (the Power
@@ -240,7 +246,8 @@ A joined job exposes only one fence and cannot switch at this boundary.
    readings, sustained inference under load, and card-booted NPU execution
    using an admitted graph pack ([resident NPU](../designs/resident-npu.md)).
 5. **Speech recognition parity and live peripherals.** Investigate the operations
-   behind the five [transcript differences](mimus.md#transcript-differences),
+   behind the [transcript differences](mimus.md#transcript-differences)
+   (five deployed, four with fresh calibration),
    qualify paced NPU replay and live microphone/headset concurrency when
    accessories are attached, and compare native compilation against the
    pinned tools before migrating a workload ([compiler record](../npu-compiler.md)).

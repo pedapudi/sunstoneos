@@ -7,9 +7,10 @@ work. See [follow-ups](#development-follow-ups) for open tests and blockers.
 The [subsystem index](#subsystem-status) links to current limits and evidence.
 
 [Issue 38](https://github.com/pedapudi/sunstoneos/issues/38) records the published v0.1 source.
-The [graph application](status/npu.md) compiled 29 binaries on 3-1. [Broader checks](npu-conformance.md)
-found single-code differences for Sin and Exp. A linked matrix chain
-and a ten-class digit model ran on the NPU. The host rebuilds the complete
+The [graph application](status/npu.md) compiled 29 binaries on 3-1. A host rebuild
+of ShuffleNetV2 ran there in 61 graphs with CPU channel rearrangement.
+[Device Sin](npu-conformance.md#finite-binary16-inputs) matched all finite
+half inputs. Four Exp results still differ by one code from the SDK. The host rebuilds the complete
 [Mimus pack](status/mimus.md) from source tensors and deployed calibration.
 [Issue 12](https://github.com/pedapudi/sunstoneos/issues/12) tracks remaining compiler
 coverage. With fresh calibration and corrected reciprocal rounding, all

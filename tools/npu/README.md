@@ -421,6 +421,8 @@ python3 "$tool" extract "${fixture}_model_0.bin" filters.npz
 python3 "$tool" compile filters.npz stages
 python3 "$tool" emulate stages < "${fixture}_input_0.bin" > result
 cmp result "${fixture}_reference_1.bin"
+python3 "$tool" pack stages models.region
+python3 tools/npu-conformance.py replay --shuffle-stages stages
 ```
 
 Put `npucc` on PATH or pass `--compiler PATH` before each subcommand.
@@ -430,10 +432,12 @@ input, weight and output zero points. `multiplieri` stores the combined
 binary32 scale. Many scales give the same ratio. The original training
 weights and calibration samples remain unknown.
 
-The compiler emits separate graphs for channel slices that exceed one
-bank or the image cache. The host splits, joins and shuffles channels
-between emulator calls. This checks the reconstructed model arithmetic.
-The published graph still supplies the device schedule and SRAM placement.
+The rebuild produces 61 graphs from 60 banks. One depthwise layer
+needs two slices to fit the image cache. The CPU splits, joins and
+shuffles channels between graph calls. On [3-1](../../docs/npu-conformance.md#rebuilt-shufflenetv2)
+the NPU executed the new commands and SRAM layout for all five inputs.
+The last command checks the same vectors on the host. It uses the default
+compiler cache path unless you pass `--compiler PATH` to `replay`.
 
 The [legacy interpreter](legacy.c) also executes the published UINT8
 ShuffleNetV2 graph. It verifies the [catalogue](../npu-fixtures.json)

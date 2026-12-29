@@ -298,7 +298,16 @@ From the repository root, pass `-DSUNSTONE_A733_OS=ON`,
 [`apps/npu-graphs/host.py`](../apps/npu-graphs/host.py), and build
 `sunstone-a733-os`.
 
-The application clears both outputs before the first joined job after a 20 ms
+To exercise a caller timeout, enable `SUNSTONE_NPU_WAKE_TIMING`, change
+`JOINED_ROUNDS` to 1 and append `;NPU_GRAPHS_DRAIN=1` to the definitions.
+Use `queue_expectation([1], 1, joined=1, drain=True)`. On 3-1
+(`1798511252485718501-ac5c740e`), the 2 ms wait expired and the job
+retained its buffers for another 59.64 ms until the IRQ. The queued
+repeat expired, its dependent was cancelled and replay matched after
+draining. This exercises a late completion. A missing IRQ would require
+separate recovery.
+
+In the ordinary replay test the application clears both outputs before the first joined job after a 20 ms
 idle gap and again before a final replay, compares both outputs against the
 reference, and requires one fence per joined submission. Confirm actual gate
 and resume counts in the OS report. Because every repeated operation writes
