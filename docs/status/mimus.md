@@ -49,6 +49,18 @@ valid-row calibration and 260.504 s of audio on 3-1.
 | Overlap the last entry transfer with attention | 9,330 | 2,736.210 ms | 430.261 ms | 1798544290415947915-e66b2eaf |
 | Keep the rounded maximum in SRAM | 9,330 | 2,705.925 ms | 429.043 ms | 1798546106909517492-55ca888d |
 
+On a [second development batch](../evidence/npu.jsonl) (`1798547991285485277-5877fa52`),
+32 different speakers supplied 284.655 s of uncut 6–16 s recordings.
+The selection excluded the earlier speakers, calibration speaker and
+600 replay utterances. Recognition took 2.820 s (0.00991×) after 185 ms
+of loading. The slowest clip took 0.01145×. All 9,561 jobs preserved the
+unoptimized emulator's probability checksums and saturation counts at
+the same calibration. All formatted results matched host CPU inference.
+The native device, host CPU and emulated SDK pack made 22 word errors
+in 470 dev-clean words and 15 in 327 dev-other words. The SDK pack differed
+on one capitalization. This checks new inputs to the port. Neither split
+is independent of model development.
+
 Key reuse freed 47,104 static bytes. Its 6.715 ms difference from the
 original schedule is too small to establish a speedup. Skipping 528 jobs
 saved 127.685 ms over key reuse alone. All 13 affected recordings ran

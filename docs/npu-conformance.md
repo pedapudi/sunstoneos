@@ -350,6 +350,23 @@ raised the number of passes over each on-chip input from two to eight.
 Device time rose from 1,417 to 1,426 µs while the SDK control stayed
 within 1 µs. The compiler retains the banded plan.
 
+With [concurrent GPU work](evidence/npu.jsonl) on 3-1
+(`1798548133527486047-d2aa0de3`), the V1 comparison used two ABBA
+cycles of 5,250 frames per block. The CPU prepared the next image while
+the NPU ran. Every frame matched all 1,001 scores. The GPU completed
+469,024 verified vector sums in 60.10 s. The two packs together added
+19,087,360 bytes at open. Free memory stayed constant across the blocks.
+
+| Graph | Frames/s | Wall µs/frame | NPU busy µs/frame |
+| --- | ---: | ---: | ---: |
+| SDK | 714.07 | 1,400.42 | 1,358.47 |
+| Native | 684.16 | 1,461.65 | 1,419.44 |
+
+The device accounts for 60.96 µs of the 61.23 µs gap. No cooling
+occurred in 482 samples across five sensors. The hottest reading was
+46.44 °C. Temperatures were still rising, so this run establishes
+coexistence for one minute only. It does not establish thermal equilibrium.
+
 ### Rounding and residuals
 
 V1 and the SDK agree with one another but differ from TensorFlow Lite 2.7.3
