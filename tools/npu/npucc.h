@@ -88,9 +88,14 @@ size_t npu_gather_axis(struct npu_buffer, unsigned rank, const uint32_t *sizes, 
 enum { NPU_CONCAT_INPUTS = 8 };
 size_t npu_concat_axis(struct npu_buffer, unsigned rank, unsigned axis, unsigned count,
                        const uint32_t *shapes);
-/* Same layout for UINT8. All operands and the result share one affine. */
+/* The copy preserves codes. All ports share one signed INT16 position
+ * or one byte type, scale and zero point. */
+size_t npu_concat_q(struct npu_buffer, unsigned rank, unsigned axis, unsigned count,
+                    const uint32_t *shapes, int32_t position);
 size_t npu_concat_u8(struct npu_buffer, unsigned rank, unsigned axis, unsigned count,
                      const uint32_t *shapes, float scale, unsigned zero);
+size_t npu_concat_i8(struct npu_buffer, unsigned rank, unsigned axis, unsigned count,
+                     const uint32_t *shapes, float scale, int zero);
 /* Concatenate two batch-one binary16 NCHW tensors along the channel axis. */
 size_t npu_concat(struct npu_buffer out, uint32_t width, uint32_t height, uint32_t left, uint32_t right);
 /* FP32 score alignment using one shader and three transpose commands. */

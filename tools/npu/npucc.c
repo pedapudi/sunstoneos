@@ -1321,7 +1321,7 @@ size_t npu_concat(struct npu_buffer out, u32 width, u32 height, u32 left, u32 ri
 }
 
 static size_t concat_axis(struct npu_buffer out, unsigned rank, unsigned axis, unsigned count,
-                          const u32 *shapes, int u8, u32 scale, unsigned zero)
+                          const u32 *shapes, u32 format, u32 scale, int zero)
 {
     if (!shapes || !count || count > NPU_CONCAT_INPUTS || rank > 6 || axis >= rank) return 0;
     if (count == 1) axis = 0; /* Canonical identity copy. */
@@ -1341,7 +1341,8 @@ static size_t concat_axis(struct npu_buffer out, unsigned rank, unsigned axis, u
     /* Each input contributes a contiguous run per outer index. Plane
      * pitches advance by the input and output run lengths respectively.
      * With no outer repetition, use the axis itself as the plane count. */
-    u32 cell = u8 ? 1 : 2;
+    u32 quant = format == 1 ? 0 : format == 5 ? 1 : 2;
+    u32 cell = quant == 2 ? 1 : 2;
     u32 inner = cell * (axis ? elements(axis, output) : 1);
     u32 outer = cell * total / inner / output[axis];
     u32 dst = outer == 1 ? inner : inner * output[axis];
@@ -1363,7 +1364,6 @@ static size_t concat_axis(struct npu_buffer out, unsigned rank, unsigned axis, u
     struct layout layout = {count,1,steps,steps,steps,1 + 3*steps,40 + 32*steps,0,0,0,0,0};
     if (!begin(&g, out, "f_NCHW", layout)) return 0;
     *g.sram = 512 * 1024;
-    u32 format = u8 ? 2 : 1, quant = u8 ? 2 : 0;
     tensor(g.output, 1, 1, 0, format, quant, scale, zero, "uid_1_out_0");
     extents(g.output, rank, output);
     memcpy(g.patch, (u32[7]){1,20,8,UINT32_MAX}, 28);
@@ -1395,14 +1395,27 @@ static size_t concat_axis(struct npu_buffer out, unsigned rank, unsigned axis, u
 size_t npu_concat_axis(struct npu_buffer out, unsigned rank, unsigned axis, unsigned count,
                        const u32 *shapes)
 {
-    return concat_axis(out, rank, axis, count, shapes, 0, bits(1), 0);
+    return concat_axis(out, rank, axis, count, shapes, 1, bits(1), 0);
+}
+
+size_t npu_concat_q(struct npu_buffer out, unsigned rank, unsigned axis, unsigned count,
+                    const u32 *shapes, int32_t position)
+{
+    return concat_axis(out, rank, axis, count, shapes, 5, position, 0);
 }
 
 size_t npu_concat_u8(struct npu_buffer out, unsigned rank, unsigned axis, unsigned count,
                      const u32 *shapes, float scale, unsigned zero)
 {
     if (zero > 255 || !(scale > 0 && __builtin_isfinite(scale))) return 0;
-    return concat_axis(out, rank, axis, count, shapes, 1, bits(scale), zero);
+    return concat_axis(out, rank, axis, count, shapes, 2, bits(scale), zero);
+}
+
+size_t npu_concat_i8(struct npu_buffer out, unsigned rank, unsigned axis, unsigned count,
+                     const u32 *shapes, float scale, int zero)
+{
+    if (zero < -128 || zero > 127 || !(scale > 0 && __builtin_isfinite(scale))) return 0;
+    return concat_axis(out, rank, axis, count, shapes, 3, bits(scale), zero);
 }
 
 /* Packed NCHW channel padding is a copy of three contiguous ranges.

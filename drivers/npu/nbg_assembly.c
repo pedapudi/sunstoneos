@@ -1023,11 +1023,12 @@ static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
         !nbg_model_table(m, NBG_LOAD_STATES_TABLE, op.state, &span)) return 0;
     int last = number == plan->nn_operations;
     /* Whether the descriptor has a second input: both of its pointer fields are patched. */
-    int second = 0;
+    int second = 0, reads_port = 0;
     for (uint32_t i = 0; i < op.patch_count; ++i) {
         struct nbg_patch q;
         if (!nbg_model_patch(m, first + i, &q)) return 0;
         if (q.kind == 1 && q.destination == 136) second = 1;
+        if (q.kind == 1 && q.destination == 24 && (q.source == 1 || q.source == 2)) reads_port = 1;
         if (q.kind == 1 && q.destination == 28 && q.source == 2) image->writes_output = 1;
     }
     const int row = op.kind == 6 && !second && m->header.layer_count == 1 &&
@@ -1138,7 +1139,10 @@ static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
                 if (op.kind == 8 || row) {
                     struct nbg_tensor t;
                     if (!nbg_model_tensor(m, p.source == 1 ? NBG_INPUT : NBG_OUTPUT, (uint32_t)p.index, &t)) return 0;
-                    if (row || t.format == 0 || t.format == 1 || t.format == 2 || t.format == 3) {
+                    /* An NT copy between graph ports has a linear span
+                     * on both sides, regardless of the stored code type. */
+                    if (row || (reads_port && image->writes_output) ||
+                        t.format == 0 || t.format == 1 || t.format == 2 || t.format == 3) {
                         r.source_bytes = t.logical_bytes;
                         r.referenced_bytes = linear_span(image->nn, field, op.kind == 8);
                         if (!r.referenced_bytes) return 0;

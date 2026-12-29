@@ -26,7 +26,7 @@ FORMATS = {
     ('AveragePool',): ('qI,qO',),
     ('GlobalAveragePool',): ('qI,qO',),
     ('Resize',): ('f16,f16',),
-    ('Concat',): ('f16 per input and output',),
+    ('Concat',): ('the same f16 or qN on every port',),
     ('Pad',): ('qF,qF for equal positions',),
     ('Relu',): ('qF,qF for equal positions', 'f16,qO', 'qI,f16'),
     ('Add',): ('f16,f16,qY',),
@@ -312,6 +312,44 @@ def quantized_add(graph, shapes, dtype):
     return args, b''
 
 
+def concat_args(graph, version, formats, affine=(1, 0)):
+    from onnx import TensorProto
+
+    node = graph.node[0]
+    if (graph.initializer or not 1 <= len(graph.input) <= 8 or len(graph.output) != 1
+            or list(node.input) != [v.name for v in graph.input] or node.output[0] != graph.output[0].name):
+        raise ValueError('expected one to eight runtime Concat inputs in graph order and one output')
+    ports = [v.type.tensor_type for v in (*graph.input, *graph.output)]
+    dtype = ports[0].elem_type
+    if any(v.elem_type != dtype for v in ports):
+        raise ValueError('Concat must preserve the tensor type')
+    if dtype in (TensorProto.INT8, TensorProto.UINT8) and formats is None:
+        # Raw integer tensors have no implicit rescaling.
+        scale, zero = affine
+        cmd = ['concat-i8' if dtype == TensorProto.INT8 else 'concat-u8', format(scale, '.9g'), str(zero)]
+    else:
+        parts = (formats or '').split(',')
+        fmt = parts[0]
+        if (dtype != TensorProto.FLOAT or parts != [fmt] * len(ports)
+                or (fmt != 'f16' and (not fmt.startswith('q') or not -2**31 <= int(fmt[1:]) < 2**31))):
+            raise ValueError('expected the same f16 or qN format on every float Concat port')
+        cmd = ['concat-axis'] if fmt == 'f16' else ['concat-q', fmt[1:]]
+    shapes = [tuple(d.dim_value for d in v.shape.dim) for v in ports]
+    rank = len(shapes[0])
+    axis = next((a.i for a in node.attribute if a.name == 'axis'), 1)
+    if (not 1 <= rank <= 6 or not (-rank if version >= 11 else 0) <= axis < rank
+            or any(len(s) != rank or min(s) <= 0 for s in shapes)):
+        raise ValueError('expected static Concat tensors of equal rank and a valid axis')
+    axis %= rank
+    expected = list(shapes[0])
+    expected[axis] = sum(s[axis] for s in shapes[:-1])
+    if tuple(expected) != shapes[-1] or any(
+            s[j] != expected[j] for s in shapes[:-1] for j in range(rank) if j != axis):
+        raise ValueError('Concat inputs must agree outside the selected axis and sum to the output')
+    return ['compile', *cmd, str(axis), str(rank),
+            *(str(d) for shape in shapes[:-1] for d in shape)], None
+
+
 def compile_args(model, formats, affine=None, calibration=None, weight_scales=None, *, positions=None):
     import onnx
 
@@ -405,8 +443,9 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
                 or parts[1] not in {f'q{i}' for i in range(lo, hi + 1)}):
             raise ValueError(f'expected input q{lo}..q15 and output q{lo}..q{hi}')
     elif ops == ('Concat',):
-        if graph.initializer or len(inputs) > 8 or formats != ','.join(['f16'] * (len(inputs) + 1)):
-            raise ValueError('expected one to eight runtime Concat inputs and one output, all f16')
+        if affine is not None or calibration is not None or weight_scales is not None:
+            raise ValueError('Concat copies codes without recalibration')
+        return concat_args(graph, version, formats)
     elif formats not in FORMATS[ops]:
         raise ValueError(f"{'-'.join(ops)} requires --formats {' or '.join(FORMATS[ops])}")
     elif graph.initializer and not remap and ops not in (GLU, ('LayerNormalization',)):
@@ -420,7 +459,7 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
         rank = None
 
     if binary or arithmetic or ops in (
-            ('Softmax',), ('LayerNormalization',), ('Concat',), ('Relu',), *HALF_ACT, *SWISH,
+            ('Softmax',), ('LayerNormalization',), ('Relu',), *HALF_ACT, *SWISH,
             ('Floor',), ('Exp',), ('Sin',), ('Reciprocal',)):
         rank = len(graph.input[0].type.tensor_type.shape.dim)
         if not 1 <= rank <= 6:
@@ -494,18 +533,6 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
             raise ValueError('MaxPool requires a 2x2 or 3x3 kernel')
         params = [kw, kh, sw, *(q[1:] for q in parts)] if average else [kw, sw]
         return ['compile', 'avgpool' if average else 'maxpool', *map(str, (w, h, channels, *params))], None
-    if ops == ('Concat',):
-        axis = attrs.get('axis', 1)
-        if list(first.input) != inputs or not (-rank if version >= 11 else 0) <= axis < rank:
-            raise ValueError('expected Concat in graph input order with a valid axis')
-        axis %= rank
-        expected = list(shapes[0])
-        expected[axis] = sum(s[axis] for s in shapes[:-1])
-        if tuple(expected) != shapes[-1] or any(
-                s[j] != expected[j] for s in shapes[:-1] for j in range(rank) if j != axis):
-            raise ValueError('Concat inputs must agree outside the selected axis and sum to the output')
-        return ['compile', 'concat-axis', str(axis), str(rank),
-                *(str(d) for shape in shapes[:-1] for d in shape)], None
     if remap:
         return reindex(graph, shapes, attrs, int(parts[0][1:]) if ops == ('Pad',) else None)
     if ops == ('Softmax',):

@@ -805,9 +805,14 @@ static int concat(const struct run *r)
     while (axis + 1 < rank && shapes[axis] == y->sizes[axis]) ++axis;
     float scale;
     memcpy(&scale, &y->scale_bits, 4);
-    size_t encoded = y->format == 2 ?
-        npu_concat_u8(r->canonical, rank, axis, count, shapes, scale, y->zero_point) :
-        npu_concat_axis(r->canonical, rank, axis, count, shapes);
+    size_t encoded;
+    switch (y->format) {
+    case 1: encoded = npu_concat_axis(r->canonical, rank, axis, count, shapes); break;
+    case 2: encoded = npu_concat_u8(r->canonical, rank, axis, count, shapes, scale, y->zero_point); break;
+    case 3: encoded = npu_concat_i8(r->canonical, rank, axis, count, shapes, scale, y->zero_point); break;
+    case 5: encoded = npu_concat_q(r->canonical, rank, axis, count, shapes, y->fixed_position); break;
+    default: return 0;
+    }
     if (!matches(r, encoded)) return 0;
     size_t outer = 1;
     for (unsigned i = axis + 1; i < rank; ++i) outer *= y->sizes[i];
@@ -839,8 +844,10 @@ static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, 
         !tensors(&r.model, NBG_OUTPUT, r.y, h->output_count, out_bytes) ||
         !nbg_model_operation(&r.model, 1, &op)) return 0;
 
+    /* An external NT copy patches the command and two pointers. GLU
+     * and projection loads also patch an SRAM ring end. */
     if (h->version == NBG_MODEL_DIRECTORY_VERSION && op.kind == 8 &&
-        h->output_count == 1 && (r.x[0].format == 1 || r.x[0].format == 2 || r.x[0].format == 3)) {
+        op.patch_count == 3 && h->output_count == 1) {
         r.canonical = standalone;
         if (r.model.sections[NBG_DYNA_IO].bytes) return pad_channels(&r);
         return concat(&r);

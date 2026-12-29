@@ -311,13 +311,15 @@ with up to twelve fractional bits. Powers of two use a unit tap with
 an exact shift. The combined right shift I + tap position − O must
 be between 0 and 126. The device rounds the sum once to nearest even
 and saturates to INT16. For example, a 3×3 average uses 114/1024 per
-tap. Both pooling operations take up to 2,040 channels. Each spatial
+tap. Average pooling takes up to 2,040 channels. A maximum needs no
+filter stream and takes up to 16,383 channels. Each spatial
 axis must fit 13 bits. The coefficient cache must fit 416 KiB.
 
 For Concat, give one shape per input, outermost dimension first. For
 example, `concat-axis 2 3 2 3 5 2 3 7 2 3 2` produces [2,3,14].
-All dimensions outside the selected axis must match. ONNX takes one
-`f16` per input and one for the output, in graph order. The compiler
+All dimensions outside the selected axis must match. Use the same
+`f16` or `qN` format for every floating-point port. Byte tensors must
+agree on signedness, scale and zero point. The compiler
 copies each contiguous run directly to its output offset and advances by
 the full output stride between runs. The destination pitch must fit 28
 bits. The compiler splits long runs and groups of more than 8,191 planes

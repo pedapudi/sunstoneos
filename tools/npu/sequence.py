@@ -219,7 +219,7 @@ def _softmax(fragment, samples):
     return cmd, None
 
 
-def _code_ranges(graph, constants):
+def _code_ranges(graph, constants, values):
     """A code-preserving operation unifies the affines on all its edges."""
     from conv_onnx import scalar_affine
     from onnx import TensorProto
@@ -230,9 +230,10 @@ def _code_ranges(graph, constants):
         if len(params) != 2 or not all(t in constants for t in params):
             raise ValueError(f'expected constant image quantization on {name!r}')
         scale, zero = (constants[t] for t in params)
-        if zero.data_type not in (TensorProto.UINT8, TensorProto.INT8):
-            raise ValueError(f'expected a byte zero point on {name!r}')
-        pair = scalar_affine(scale, zero, zero.data_type)
+        dtype = values[name].type.tensor_type.elem_type if name in values else None
+        if dtype not in (TensorProto.UINT8, TensorProto.INT8):
+            raise ValueError(f'expected a byte tensor on {name!r}')
+        pair = scalar_affine(scale, zero, dtype)
         if scales.setdefault(name, pair) != pair:
             raise ValueError(f'conflicting quantization on {name!r}')
 
@@ -294,7 +295,10 @@ def _encoded(fragment, values, ranges):
         cmd = 'channels-i8' if x.elem_type == TensorProto.INT8 else 'channels-u8'
         return ['compile', cmd, *map(str, dims[:0:-1]), str(pads[1]), str(pads[5]),
                 format(scale, '.9g'), str(zero), str(value)], None
-    if node.op_type in ('MaxPool', 'Concat') and len(graph.node) == 1:
+    if node.op_type == 'Concat' and len(graph.node) == 1:
+        from import_onnx import concat_args
+        return concat_args(graph, fragment.opset_import[0].version, None, ranges.get(node.output[0], (1, 0)))
+    if node.op_type == 'MaxPool' and len(graph.node) == 1:
         dims = [tuple(d.dim_value for d in v.type.tensor_type.shape.dim) for v in graph.input]
         if (graph.initializer or not dims or any(v.type.tensor_type.elem_type != TensorProto.UINT8
                                                for v in [*graph.input, *graph.output])
@@ -304,13 +308,6 @@ def _encoded(fragment, values, ranges):
         scale, zero = ranges.get(node.output[0], (1, 0))
         q = [format(scale, '.9g'), str(zero)]
         attrs = {a.name: helper.get_attribute_value(a) for a in node.attribute}
-        if node.op_type == 'Concat':
-            rank = len(dims[0])
-            axis = attrs.get('axis', 1)
-            if not -rank <= axis < rank:
-                raise ValueError('invalid concat axis')
-            return ['compile', 'concat-u8', *q, str(axis % rank), str(rank),
-                    *(str(d) for shape in dims for d in shape)], None
         kernel = attrs.pop('kernel_shape', [])
         strides = attrs.pop('strides', [1, 1])
         pad = attrs.pop('auto_pad', b'NOTSET')
@@ -705,7 +702,7 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
     relu_inputs = {n.input[0] for n in graph.node if n.op_type == 'Relu'
                    and n.input[0] in converted and readers[n.input[0]] == 1
                    and converted[n.input[0]] == dtype[n.output[0]] != 'f16'}
-    ranges = _code_ranges(graph, constants) if dtype is None and calibration is None else {}
+    ranges = _code_ranges(graph, constants, values) if dtype is None and calibration is None else {}
     rgb = {}
     for nodes in stages(graph, dtype, converted, readers, values, fuse):
         # A private NHWC -> NCHW permutation can be absorbed into the

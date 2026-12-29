@@ -244,9 +244,10 @@ static size_t compile(struct npu_buffer b, int n, char **a)
         struct npu_affine q = {scale(a[6]), sign ? (int8_t)z : (int)z};
         return npu_pad_channels(b, size, number(a[4]), number(a[5]), q, sign, zero_point(a[8], sign));
     }
-    int concat_u8 = !strcmp(a[0], "concat-u8");
-    if (concat_u8 || !strcmp(a[0], "concat-axis")) {
-        int first = concat_u8 ? 5 : 3;
+    int concat_i8 = !strcmp(a[0], "concat-i8"), concat_u8 = !strcmp(a[0], "concat-u8");
+    int concat_q = !strcmp(a[0], "concat-q");
+    if (concat_i8 || concat_u8 || concat_q || !strcmp(a[0], "concat-axis")) {
+        int first = concat_i8 || concat_u8 ? 5 : concat_q ? 4 : 3;
         if (n <= first) return 0;
         unsigned axis = number(a[first-2]), rank = number(a[first-1]);
         if (rank > 6 || axis >= rank || (n - first) % rank) return 0;
@@ -256,6 +257,16 @@ static size_t compile(struct npu_buffer b, int n, char **a)
         for (unsigned i = 0; i < count; ++i)
             for (unsigned j = 0; j < rank; ++j)
                 shapes[i*rank+j] = number(a[first + (i+1)*rank - 1 - j]);
+        if (concat_q) {
+            int pos;
+            if (!position(a[1], &pos)) return 0;
+            return npu_concat_q(b, rank, rank-1-axis, count, shapes, pos);
+        }
+        if (concat_i8) {
+            unsigned z = zero_point(a[2], 1);
+            if (z > 255) return 0;
+            return npu_concat_i8(b, rank, rank-1-axis, count, shapes, scale(a[1]), (int8_t)z);
+        }
         if (concat_u8)
             return npu_concat_u8(b, rank, rank-1-axis, count, shapes, scale(a[1]), number(a[2]));
         return npu_concat_axis(b, rank, rank-1-axis, count, shapes);
@@ -703,7 +714,8 @@ int main(int argc, char **argv)
               "npucc compile gather-axis AXIS RANK DIMS... [INDEX_DIMS...] < int32-indices\n"
               "npucc compile relative-shift HEADS FRAMES (FP32)\n"
               "npucc compile concat-axis AXIS RANK DIMS... [DIMS...]\n"
-              "npucc compile concat-u8 SCALE ZERO AXIS RANK DIMS... [DIMS...]\n"
+              "npucc compile concat-q POSITION AXIS RANK DIMS... [DIMS...]\n"
+              "npucc compile concat-u8|concat-i8 SCALE ZERO AXIS RANK DIMS... [DIMS...]\n"
               "npucc compile channels-u8|channels-i8 W H C BEFORE AFTER SCALE ZERO VALUE\n"
               "npucc compile concat W H LEFT_CHANNELS RIGHT_CHANNELS\n"
               "npucc compile resize W H CHANNELS [OUT_W OUT_H]\n"

@@ -401,6 +401,8 @@ graph.write_bytes(nb)
 xs = [np.arange(6 * w, dtype='<u2').reshape(2, 3, w) for w in (5, 7, 2)]
 assert run('emulate', graph, data=b''.join(x.tobytes() for x in xs)) == np.concatenate(xs, 2).tobytes()
 reject_shifted_output(2)
+graph.write_bytes(run('compile', 'concat-q', -1, 2, 3, 2, 3, 5, 2, 3, 7, 2, 3, 2))
+reject_shifted_output(2)
 run('compile', 'concat-axis', 2, 3, 2, 3, 5, 2, 4, 7, reject=True)
 
 # A generated UINT8 convolution and tensor. Check both against published hashes
@@ -906,6 +908,27 @@ else:
         compile_sequence(concat, 'f16,f16,f16', work / 'npucc', d / 'concat')
         x, u = bytes(16), np.ones(8, '<f2').tobytes()
         assert emulate(d / 'concat', work / 'npucc', dict(x=x, u=u))['y'] == x + u + x
+        with np.testing.assert_raises(ValueError):
+            compile_sequence(concat, 'q-1,q0,q-1', work / 'npucc', d / 'concat-mixed')
+        compile_sequence(concat, 'q-1,q-1,q-1', work / 'npucc', d / 'concat-q')
+        assert emulate(d / 'concat-q', work / 'npucc', dict(x=x, u=u))['y'] == x + u + x
+        plan = json.loads((d / 'concat-q/plan.json').read_text())
+        assert plan['output_formats']['y']['fraction'] == '-1'
+        for v in (*concat.graph.input, *concat.graph.output):
+            v.type.tensor_type.elem_type = 3
+        annotation = concat.graph.quantization_annotation.add(tensor_name='u')
+        for key, value in [('SCALE_TENSOR', np.float32(.25)), ('ZERO_POINT_TENSOR', np.int8(-7))]:
+            concat.graph.initializer.append(numpy_helper.from_array(np.asarray(value), key))
+            annotation.quant_parameter_tensor_names.add(key=key, value=key)
+        compile_sequence(concat, None, work / 'npucc', d / 'concat-i8')
+        x, u = bytes(range(128, 136)), bytes(range(120, 128))
+        assert emulate(d / 'concat-i8', work / 'npucc', dict(x=x, u=u))['y'] == x + u + x
+        plan = json.loads((d / 'concat-i8/plan.json').read_text())
+        for port in (*plan['input_formats'].values(), plan['output_formats']['y']):
+            assert (port['format'], port['scale'], port['zero']) == ('3', '0.25', '-7')
+        concat.graph.initializer[-1].CopyFrom(numpy_helper.from_array(np.asarray(7, 'u1'), 'ZERO_POINT_TENSOR'))
+        with np.testing.assert_raises(ValueError):
+            compile_sequence(concat, None, work / 'npucc', d / 'concat-bad-zero')
 
         # A private Q3 sum fits in SRAM. Exposing it requires a separate
         # stage. Both paths multiply the same stored codes by a Q-1 input.
