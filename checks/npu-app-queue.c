@@ -183,7 +183,6 @@ static void linked_case(void)
 {
     ss_npu_handle a,b;struct ss_npu_tensor t;
     assert(ss_npu_queue_register(&q,0,&a)&&ss_npu_queue_register(&q,1,&b));
-    assert(ss_npu_queue_tensor(&q,b,SS_NPU_INPUT,0,&t)&&t.data==output[0]);
     memset(input[0],71,64);
     struct ss_npu_fence f1,f2,f3,f4;
     assert(ss_npu_queue_partition(&q,0,1));
@@ -199,8 +198,13 @@ static void linked_case(void)
     assert(starts==2&&cache_calls==3&&ss_npu_queue_status(&q,f1)==1);
     assert(ss_npu_queue_acquire(&q,f1)==0&&ss_npu_queue_acquire_handle(&q,a)==0);
     complete();
-    assert(ss_npu_queue_acquire(&q,f1)==1&&cache_calls==5&&output[1][0]==71);
-    assert(ss_npu_queue_acquire_handle(&q,b)==1&&cache_calls==5&&cache_batches==2&&completed_ranges==5);
+    /* Only the final result needs a CPU handoff. The first lookup through
+     * the consumer synchronizes the intermediate before returning it. */
+    assert(ss_npu_queue_acquire(&q,f1)==1&&cache_calls==4&&output[1][0]==71);
+    assert(ss_npu_queue_acquire_handle(&q,b)==1&&cache_batches==2&&completed_ranges==4);
+    assert(!ss_npu_queue_dirty(&q,a,SS_NPU_OUTPUT,0,63,2)&&cache_calls==4);
+    assert(ss_npu_queue_tensor(&q,b,SS_NPU_INPUT,0,&t)&&t.data==output[0]);
+    assert(cache_calls==5&&cache_batches==3&&completed_ranges==5);
     assert(ss_npu_queue_release(&q,f1)&&ss_npu_queue_release(&q,f2));
     /* Writing the aliased input marks the owning producer output. */
     assert(ss_npu_queue_tensor(&q,b,SS_NPU_INPUT,0,&t));((unsigned char *)t.data)[0]=33;
@@ -215,7 +219,7 @@ static void linked_case(void)
     assert(ss_npu_queue_submit(&q,a,(struct ss_npu_fence){0},100,&f4)==1&&cache_calls==6);
     complete();assert(ss_npu_queue_release(&q,f4));
     assert(ss_npu_queue_acquire(&q,f1)==-1);
-    assert(ss_npu_queue_acquire_handle(&q,b)==1&&cache_calls==8&&cache_batches==4&&completed_ranges==8);
+    assert(ss_npu_queue_acquire_handle(&q,b)==1&&cache_calls==8&&cache_batches==5&&completed_ranges==8);
     assert(ss_npu_queue_tensor(&q,a,SS_NPU_OUTPUT,0,&t));
     /* After reacquisition the same connected group may use the low lane. */
     assert(ss_npu_queue_submit_until(&q,b,(struct ss_npu_fence){0},SS_ACCEL_LOW,0,100,&f1)==1);
@@ -411,7 +415,7 @@ int main(int argc,char **argv)
 {
     const int mode=argc>1?atoi(argv[1]):0;
     sparse=mode==11;
-    staged=mode==14;
+    staged=mode==14||mode==16;
     if(mode>=3&&mode<=7)linked=1;
     if(mode>=4&&mode<=7)admission_failure=(unsigned)mode;
     const struct ss_npu_queue_backend b={identity,on_core,request,open_backend,close_backend,
@@ -476,6 +480,10 @@ int main(int argc,char **argv)
         assert(q.at+PACK*sizeof(struct ss_npu_queue_alias)==tables+table_bytes);
         /* Recycle the ring while reacquiring through the intermediate handle. */
         assert(q.handle[31].group==q.handle[0].group&&q.handle[PACK-1].group==q.handle[0].group);
+        /* A pointer obtained even before first submit stays visible on
+         * every acquisition. The other producer is exposed via dirty(). */
+        struct ss_npu_tensor tensor;
+        assert(ss_npu_queue_tensor(&q,PACK,SS_NPU_OUTPUT,0,&tensor)&&!cache_calls);
         struct ss_npu_fence f={0};
         for(unsigned i=0;i<1024;++i){
             assert(ss_npu_queue_dirty(&q,PACK,SS_NPU_INPUT,0,0,1));
@@ -511,10 +519,19 @@ int main(int argc,char **argv)
     int first=ss_npu_queue_submit_until(&q,a,(struct ss_npu_fence){0},SS_ACCEL_NORMAL,43,1000000,&f1);
     expected_timeout=100;
     if(fault==1){assert(first==-1&&f1.value==1&&q.group[q.handle[0].group].device_owned);goto retained;}
-    assert(first==1&&bells==1&&starts==1&&cache_calls==2);
+    assert(first==1&&bells==1&&starts==1&&cache_calls==(staged?3u:2u));
     assert(ss_npu_queue_submit(&q,a,(struct ss_npu_fence){&q,2,SS_ACCEL_NORMAL},100,&unchanged)==SS_NPU_QUEUE_INVALID&&unchanged.value==19);
     assert(ss_npu_queue_submit(&q,bh,f1,100,&f2)==1);
     const unsigned reads=counter_reads;
+    if(mode==16){
+        /* Failure during the first CPU lookup must keep the pointer private. */
+        complete();
+        assert(running==2&&ss_npu_queue_acquire(&q,f1)==1&&cache_calls==6);
+        q.backend.cache_complete=timeout_during_acquire;
+        assert(!ss_npu_queue_tensor(&q,a,SS_NPU_OUTPUT,0,&tensor));
+        assert(tensor.data==input[0]&&q.handle[0].private_output&&native_job.held);
+        goto retained;
+    }
     if(mode==13){
         /* The second job times out while the CPU invalidates the first job's output. */
         complete();

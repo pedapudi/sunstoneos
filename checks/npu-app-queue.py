@@ -38,6 +38,7 @@ def main():
     run('links-at-open', [exe, '9'])
     run('cancel-open', [exe, '12'])
     run('timeout-during-acquire', [exe, '13'])
+    run('timeout-during-lookup', [exe, '16'])
     run('priority', [exe, '14'])
     run('expiry', [exe, '15'])
     env['NPU_QUEUE_DEPTH'] = '2000'

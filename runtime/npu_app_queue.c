@@ -143,6 +143,7 @@ int ss_npu_queue_service_edges(struct ss_npu_queue *q,const struct ss_npu_queue_
         }
         h->group=i;
         h->next=0;
+        h->private_output=0;
         /* EL0 can write the pool before open. A stale device_owned flag
          * would skip cache maintenance on the first submit. */
         q->group[i]=(struct ss_npu_queue_group){.first=i+1};
@@ -155,6 +156,7 @@ int ss_npu_queue_service_edges(struct ss_npu_queue *q,const struct ss_npu_queue_
            c->input[e->input].data!=p->output[e->output].data||
            c->input[e->input].bytes!=p->output[e->output].bytes)return 0;
         c->alias[e->input].handle=e->producer+1;c->alias[e->input].output=e->output;
+        if(p->outputs==1)p->private_output=1;
         /* The output's initial dirty range owns this physical allocation. */
         c->dirty[SS_NPU_INPUT][e->input]=(struct ss_npu_dirty_range){0};
         merge_group(q,p->group,c->group);
@@ -230,29 +232,46 @@ int ss_npu_queue_register_sequence(struct ss_npu_queue *q,const ss_npu_handle *p
     if(r!=2)return -1;
     add_sequence(q);*out=q->handles;return 1;
 }
-int ss_npu_queue_tensor(struct ss_npu_queue *q,ss_npu_handle handle,enum ss_npu_tensor_kind kind,
-    unsigned index,struct ss_npu_tensor *out)
+static void cache_output(struct ss_npu_queue *q,struct ss_npu_tensor t)
+{q->backend.cache(q->context,(uintptr_t)t.data,(t.bytes+63)&~(size_t)63);}
+
+/* Both names of a link designate the producer's output and dirty range.
+ * The caller may retain the pointer across acquisitions after this call. */
+static int access_tensor(struct ss_npu_queue *q,ss_npu_handle handle,
+    enum ss_npu_tensor_kind kind,unsigned index,struct ss_npu_tensor *out,size_t offset,size_t bytes)
 {
-    if(!ready(q)||!out||!handle||handle>q->handles||(unsigned)kind>SS_NPU_OUTPUT)return 0;
-    const struct ss_npu_queue_handle *h=&q->handle[handle-1];
-    if(q->group[h->group].device_owned||index>=(kind==SS_NPU_INPUT?h->inputs:h->outputs))return 0;
-    *out=kind==SS_NPU_INPUT?h->input[index]:h->output[index];return 1;
-}
-int ss_npu_queue_dirty(struct ss_npu_queue *q,ss_npu_handle handle,
-    enum ss_npu_tensor_kind kind,unsigned index,size_t offset,size_t bytes)
-{
-    struct ss_npu_tensor t;
-    if(!ss_npu_queue_tensor(q,handle,kind,index,&t)||!bytes||offset>t.bytes||bytes>t.bytes-offset)return 0;
+    if(!ready(q)||!handle||handle>q->handles||(unsigned)kind>SS_NPU_OUTPUT)return 0;
     struct ss_npu_queue_handle *h=&q->handle[handle-1];
+    struct ss_npu_queue_group *g=&q->group[h->group];
+    if(g->device_owned||index>=(kind==SS_NPU_INPUT?h->inputs:h->outputs))return 0;
     if(kind==SS_NPU_INPUT&&h->alias[index].handle){
-        unsigned output=h->alias[index].output;h=&q->handle[h->alias[index].handle-1];
-        kind=SS_NPU_OUTPUT;index=output;
+        struct ss_npu_queue_alias a=h->alias[index];
+        h=&q->handle[a.handle-1];index=a.output;kind=SS_NPU_OUTPUT;
     }
-    struct ss_npu_dirty_range *d=&h->dirty[kind][index];
-    if(!d->end||offset<d->first)d->first=offset;
-    if(offset+bytes>d->end)d->end=offset+bytes;
+    struct ss_npu_tensor t=kind==SS_NPU_INPUT?h->input[index]:h->output[index];
+    if(!out&&(!bytes||offset>t.bytes||bytes>t.bytes-offset))return 0;
+    if(kind==SS_NPU_OUTPUT&&h->private_output){
+        if(g->last_use){
+            cache_output(q,t);
+            q->backend.cache_complete(q->context);
+            if(atomic_load_explicit(&q->state,memory_order_acquire)!=READY)return 0;
+        }
+        h->private_output=0;
+    }
+    if(out)*out=t;
+    else{
+        struct ss_npu_dirty_range *d=&h->dirty[kind][index];
+        if(!d->end||offset<d->first)d->first=offset;
+        if(offset+bytes>d->end)d->end=offset+bytes;
+    }
     return 1;
 }
+int ss_npu_queue_tensor(struct ss_npu_queue *q,ss_npu_handle handle,enum ss_npu_tensor_kind kind,
+    unsigned index,struct ss_npu_tensor *out)
+{return out&&access_tensor(q,handle,kind,index,out,0,0);}
+int ss_npu_queue_dirty(struct ss_npu_queue *q,ss_npu_handle handle,
+    enum ss_npu_tensor_kind kind,unsigned index,size_t offset,size_t bytes)
+{return access_tensor(q,handle,kind,index,NULL,offset,bytes);}
 static unsigned clean_dirty(struct ss_npu_queue *q,struct ss_npu_queue_handle *h,unsigned kind)
 {
     unsigned pending=0;
@@ -276,11 +295,9 @@ static void cache_group(struct ss_npu_queue *q,struct ss_npu_queue_group *g,unsi
         if(to_device){
             pending|=clean_dirty(q,h,SS_NPU_INPUT);
             pending|=clean_dirty(q,h,SS_NPU_OUTPUT);
-        }else{
+        }else if(!h->private_output){
             pending|=h->outputs;
-            for(unsigned i=0;i<h->outputs;++i)
-                q->backend.cache(q->context,(uintptr_t)h->output[i].data,
-                    (h->output[i].bytes+63)&~(size_t)63);
+            for(unsigned i=0;i<h->outputs;++i)cache_output(q,h->output[i]);
         }
         id=h->next;
     }

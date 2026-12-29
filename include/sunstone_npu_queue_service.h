@@ -44,6 +44,8 @@ struct ss_npu_queue_handle {
     unsigned group, next;
     /* One-based producer handle for an aliased input; zero for own read. */
     struct ss_npu_queue_alias *alias;
+    /* Linked sole output. Cleared for good on first CPU lookup. */
+    unsigned private_output;
 };
 /* Each group shares a DMA lease. first and next are one-based handles in
  * ascending order. Zero ends the list. */

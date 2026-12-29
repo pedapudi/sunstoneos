@@ -84,8 +84,12 @@ const struct ss_npu_queue_edges ss_npu_queue_edges = {edges, 1};
   lines), finished with one `DSB SY`. While device-owned, repeated submissions
   perform no cache work. After completion, `ss_npu_queue_acquire` or
   `ss_npu_queue_acquire_handle` waits for the group's last queued use and
-  cleans and invalidates all output tensors in the group (using `DC CIVAC` and
-  `DSB SY`) before returning ownership to the CPU.
+  cleans and invalidates CPU-visible outputs with `DC CIVAC` and `DSB SY`.
+  When a graph's only output feeds another graph, first submission still
+  cleans the full buffer. Acquisition skips it until the CPU asks for
+  either end of the link. That first lookup synchronizes any prior device
+  writes before returning. Later acquisitions always include the buffer
+  because the application can retain its pointer.
 - **Receipts and close.** `ss_npu_queue_release` reclaims ring capacity in FIFO
   order without granting CPU buffer ownership. `ss_npu_queue_close` requires
   all receipts released and all used buffer groups acquired. Faults retain all
