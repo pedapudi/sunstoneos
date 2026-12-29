@@ -257,7 +257,7 @@ for op, dtype, scales, values in [('mul', '<i2', ('q2', 'q1', 'q2'), a * b / 2),
     assert d[32] == 2 << 16 and d[33] == 0 and d[4] >> 25 < 32
     inputs = a.astype(dtype).tobytes() + b.astype(dtype).tobytes()
     assert run('emulate', graph, data=inputs) == np.rint(values).astype('<i2').tobytes()
-for field, value in ((32, 2 << 16 | 2), (46, 1)):
+for field, value in ((24, 1), (25, 1), (32, 2 << 16 | 2), (46, 1)):
     graph.write_bytes(nbg_fixture.rewrite(nb, lambda s: struct.pack_into(
         '<I', s[nbg_fixture.NN], field * 4, value)))
     run('inspect', graph, reject=True)

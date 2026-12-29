@@ -662,8 +662,8 @@ static int image_add(const struct nbg_model *m, const unsigned char *d,
     return 1;
 }
 
-/* A broadcast walks contiguous slices of both inputs. Verify the packed
- * strides and full span of each patch, even for a sub-cache-line slice. */
+/* A broadcast walks contiguous slices or repeats a scalar within each
+ * plane. Verify the distinct byte spans, including sub-line slices. */
 static int broadcast_pair(const struct nbg_model *m, const unsigned char *d, uint32_t index,
                           const struct nbg_tensor *left, const struct nbg_tensor *right,
                           struct nbg_relocation *a, struct nbg_relocation *b, struct nbg_relocation *y,
@@ -691,12 +691,16 @@ static int broadcast_pair(const struct nbg_model *m, const unsigned char *d, uin
     if (factor) {
         uint32_t height = nbg_factor_height(&p, stream);
         uint32_t cache_end = 96*1024 + ((2 * height * p.channels + 255) & ~255u);
-        if (word(d + 16) >> 18 != (height << 7 | 1) ||
+        /* The span calculation requires an unpacked, unpadded plane.
+         * Only the arithmetic fields may vary with the binary points. */
+        if ((word(d + 8) & 0x07ffffff) || word(d + 16) >> 18 != (height << 7 | 1) ||
             word(d + 52) != 96*1024 || word(d + 56) != cache_end ||
             cache_end + (stream ? 0xa00 : 0) > m->header.vip_sram_bytes ||
             (word(d + 60) & ~0x30000000u) != (stream ? 0x200000u : 0x380000u) ||
             word(d + 72) != 1u << 28 || word(d + 76) != (plane % 64 ? 0x03ffffffu : 0x0fffffffu) ||
             word(d + 80) != (stream ? 0 : 1u << 29) || word(d + 84) != 0x03ffffff ||
+            (word(d + 92) & 0x01ffffff) || word(d + 96) || word(d + 100) ||
+            (word(d + 108) & 0x1fffffff) != 0x15000 ||
             word(d + 112) != (stream ? 3u : 1u) << 26 || word(d + 124) != 1u << 15 ||
             word(d + 132) || word(d + 140) != (stream ? 0x17ffffffu : 0x47ffffffu) || word(d + 184) ||
             a->source_offset || b->source_offset || y->source_offset ||
