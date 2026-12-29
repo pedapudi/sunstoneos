@@ -224,7 +224,7 @@ int shader_elementwise(enum shader_op op, u32 width, u32 rows, u32 *code, u32 *s
     }
     u32 temps = op == SHADER_FLOOR ? 3 : op == SHADER_EXP ? 4 : 5;
     /* The image width masks a partial vector. Issue only complete row groups. */
-    u32 y = rows % 4 == 0 ? 4 : rows % 2 == 0 ? 2 : 1;
+    u32 y = shader_group(rows);
     shader_dispatch_group(p, bytes / 16, temps, 8, y, 1, (width + 31) / 32, rows / y, 1);
     return 1;
 }

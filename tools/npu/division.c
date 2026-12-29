@@ -291,13 +291,14 @@ void shader_binary(enum sp_op op, int shift, u32 width, u32 rows, u32 planes,
 
 static int valid(u32 elements, int fraction)
 {
-    return elements && elements <= UINT16_MAX && fraction >= -1 && fraction <= 15;
+    return elements && elements <= UINT32_MAX / 2 && fraction >= -1 && fraction <= 15;
 }
 
-int shader_division(u32 elements, int fraction, int check_midpoint, u32 *code,
+int shader_division(u32 width, u32 rows, int fraction, int check_midpoint, u32 *code,
                     u32 state[SHADER_DIVISION_STATE_BYTES / 4])
 {
-    if (!code || !state || !valid(elements, fraction)) return 0;
+    if (!code || !state || width > UINT16_MAX || rows > UINT16_MAX ||
+        !valid(width * rows, fraction)) return 0;
     int fp16 = fraction == -1;
     if (check_midpoint && (fp16 || fraction > 8)) return 0;
     u32 words = check_midpoint ? SHADER_MASS_PROGRAM_WORDS : SHADER_DIVISION_PROGRAM_WORDS;
@@ -306,12 +307,13 @@ int shader_division(u32 elements, int fraction, int check_midpoint, u32 *code,
     program(code, check_midpoint, fp16);
     u32 *p = shader_prologue(state);
     p = tensor(p, NUMERATOR, 1, 1, 1, 1);
-    p = tensor(p, DENOMINATOR, elements, 1, 1, fp16);
-    p = tensor(p, RESULT, elements, 1, 1, fp16);
+    p = tensor(p, DENOMINATOR, width, rows, 1, fp16);
+    p = tensor(p, RESULT, width, rows, 1, fp16);
     const u32 scales[] = {0, (127u + (fp16 ? 0 : fraction)) << 23,
                           (127u + (fp16 ? 0 : 15)) << 23, check_midpoint ? 0x3f000000 : 0};
     p = arithmetic(p, scales, fp16);
-    shader_dispatch(shader_setup(p), bytes / 16, 7, 1, (elements + 31) / 32, 1, 1);
+    u32 y = shader_group(rows);
+    shader_dispatch_group(shader_setup(p), bytes / 16, 7, 8, y, 1, (width + 31) / 32, rows / y, 1);
     return 1;
 }
 

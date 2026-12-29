@@ -141,7 +141,7 @@ Y − A − B ≤ 0 on this path. Other shapes and scales use a launch per
 common contiguous slice, down to one element for a broadcast on the
 innermost axis. All paths read packed inputs without expanding them.
 
-Floor, Exp and Sin pack contiguous elements into an image with 16-bit
+Floor, Exp, Sin and Reciprocal pack elements into an image with 16-bit
 width and height. A second dispatch handles a short final row when needed.
 Both ports keep the original shape. The tensor byte count must fit 32 bits,
 and the device must have room for the page-rounded allocations.

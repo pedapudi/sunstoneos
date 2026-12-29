@@ -403,6 +403,15 @@ graph.write_bytes(run('compile', 'reciprocal', 2, 5, 7, 'f16'))
 x = np.arange(1, 71, dtype='<f2')
 assert run('emulate', graph, data=x.tobytes()) == (1 / x).tobytes()
 
+# Two complete rows and one value. Both constants stay at offset zero
+# in the second dispatch. The pinned simulator ran this native graph.
+graph.write_bytes(run('compile', 'reciprocal', 65537, 'f16'))
+assert hashlib.sha256(graph.read_bytes()).hexdigest() == '431691b5b8a48acc092bafebcdc0765bf8bc19e7e47305a6651ca604cf5df38b'
+x = ((np.arange(65537) * 123 % 2047 - 1023) / 8).astype('<f2')
+x[-1] = -4
+with np.errstate(divide='ignore'):
+    assert run('emulate', graph, data=x.tobytes()) == (1 / x).tobytes()
+
 # The reciprocal shader saturates at zero and rounds a binary32 quotient.
 graph.write_bytes(run('compile', 'reciprocal', 1, 32, 10))
 x = (0, 1024, -1024, 2048, 16380, -16380, 8191, -8191)
