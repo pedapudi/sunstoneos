@@ -1,11 +1,15 @@
 #ifndef SUNSTONE_NPU_ATTN_H
 #define SUNSTONE_NPU_ATTN_H
 #include "attention.h"
+#include "transpose.h"
 
 /* One cursor for the score, reduction, history and normalization stages.
  * A shader consumes a step but no neural descriptor. Layers retain their
  * original identities when a view removes a copy or a vector load. */
-enum { ATTN_LAYERS = 24, ATTN_NATIVE_NN = 42, ATTN_REFERENCE_NN = 57 };
+enum { ATTN_LAYERS = 24, ATTN_NATIVE_NN = 36, ATTN_REFERENCE_NN = 57 };
+/* The weights overwrite the low score matrix. Reserve the store's
+ * scratch above it, then keep the maximum until both differences finish. */
+enum { ATTN_MAXIMUM = 96 * 1024 + 4 * 64 * 128 * 2 + NPU_TRANSPOSE_SCRATCH };
 struct attn_sections {
     uint32_t *d, *operations, *patches, *ranges, *states, *coeff, *shader;
     uint32_t layer[ATTN_LAYERS], first[ATTN_LAYERS];
@@ -18,6 +22,7 @@ void attn_emit(struct attn_sections *s, uint32_t layer, uint32_t sub, uint32_t k
 int attn_dot_lower(struct attn_sections *s, const struct npu_attention *f);
 int attn_reduce_lower(struct attn_sections *s, const struct npu_attention *f);
 int attn_rescale_lower(struct attn_sections *s, const struct npu_attention *f);
+void attn_broadcast(uint32_t *d, unsigned cols, unsigned shift);
 int attn_weighted_lower(struct attn_sections *s, const struct npu_attention *f);
 int attn_finish_lower(struct attn_sections *s, const struct npu_attention *f);
 

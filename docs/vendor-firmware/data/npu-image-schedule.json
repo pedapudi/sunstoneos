@@ -32,7 +32,7 @@
       [
         "GetNnInst, DoMultiShift, DoTensorAddRelu",
         "0x158cff-0x158d4f,0x16da01-0x16da76,0x16cf4a-0x16d048",
-        "Bit 29 of w27 selects a negative second multiplier before addition. Software replay alone does not establish the hardware operand delivery path."
+        "Bit 29 of w27 selects a negative second multiplier before addition. On the A733 a signed SRAM vector supplied all four heads of attention with one maximum per row. The external zero-stride case remains excluded."
       ],
       [
         "SetDataTypeInfo",

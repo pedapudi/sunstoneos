@@ -453,6 +453,17 @@ The position view took 226.74 µs and both changes together took 190.89 µs.
 Over 5,040 updates that predicted a 222 ms reduction. The full recorded
 workload saved 228 ms.
 
+Two differences use the same rounded maximum. Keep its 512 bytes above
+the packed weight matrix and the store scratch until both finish. A
+single store exports the result. One signed subtraction covers all heads,
+replacing four vector loads and four passes. The second difference reads
+the same SRAM codes. The graph now takes 37 commands and 34,856 bytes.
+
+With the same history and mask, [run 1798545847347421186-ff301030](evidence/npu.jsonl)
+matched all 23,552 simulator bytes on 3-1. The paired means were 190.61
+and 184.52 µs, 16 calls each. Across 5,040 updates that predicts 30.69 ms.
+The [full application](status/mimus.md) saved 30.29 ms.
+
 ## Row broadcasts
 
 The on-chip scalar trick has a memory constraint. A candidate reading

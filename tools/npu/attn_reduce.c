@@ -75,8 +75,8 @@ static u32 program(enum pass pass, u32 slot, u32 *p)
     return 4;
 }
 
-static void descriptor(enum pass pass, u32 slot, u32 offset, const struct npu_attention *f,
-                       u32 *d, int direct)
+static void descriptor(enum pass pass, const struct transfer *t, u32 slot, u32 offset,
+                       const struct npu_attention *f, u32 *d, int direct)
 {
     int mask = pass == LOAD_MASK, apply = pass == APPLY_MASK, reduce = pass == REDUCE;
     int store = pass == STORE, sub = pass == DIFFERENCE, add = pass == MERGE;
@@ -90,7 +90,6 @@ static void descriptor(enum pass pass, u32 slot, u32 offset, const struct npu_at
      * keeps the full row pitch for both halves of the score matrix. */
     u32 src = store ? 4 : pass >= DIFFERENCE ? 2 : KEYS * 2;
     u32 dst = reduce ? KEYS * 4 : store ? 2 : src;
-    const struct transfer *t = transfers + pass;
     u32 size = pass <= REDUCE ? MATRIX : VECTOR;
     u32 read = t->source ? size : 0, write = t->destination ? size : 0;
     int shift = combine ? f->combined - f->content : apply ? f->mask - f->combined :
@@ -150,12 +149,13 @@ int attn_reduce_lower(struct attn_sections *s, const struct npu_attention *f)
     for (u32 i = 0; i < sizeof schedule / sizeof *schedule; ++i) {
         enum pass pass = schedule[i];
         u32 offset = i == 3 || i == 4 ? KEYS : 0;
-        descriptor(pass, s->slot, offset, f, s->d, s->direct);
         u32 slots = program(pass, s->slot, s->states + s->offset / 4);
         struct transfer t = transfers[pass];
         u32 size = pass <= REDUCE ? MATRIX : VECTOR;
         u32 data[7][7] = {{0,slots ? 28 + slots * 16 : 20,0,0,0,1}}, patch = 1;
         if (s->direct && pass == APPLY_MASK) t.source = BASE;
+        if (s->direct && pass == MERGE) t.destination = ATTN_MAXIMUM;
+        descriptor(pass, &t, s->slot, offset, f, s->d, s->direct);
         if (t.second) {
             u32 end = t.second + (pass == COMBINE ? SHIFTED : VECTOR);
             if (s->direct && pass == COMBINE) {

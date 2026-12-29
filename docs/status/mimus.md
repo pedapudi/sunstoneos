@@ -47,6 +47,7 @@ valid-row calibration and 260.504 s of audio on 3-1.
 | Shared projection input and direct head transfers | 9,330 | 3,026.096 ms | 414.733 ms | 1798540026056471103-558019f5 |
 | Direct position scores and row factors | 9,330 | 2,798.171 ms | 422.618 ms | 1798542878515646254-1bca8609 |
 | Overlap the last entry transfer with attention | 9,330 | 2,736.210 ms | 430.261 ms | 1798544290415947915-e66b2eaf |
+| Keep the rounded maximum in SRAM | 9,330 | 2,705.925 ms | 429.043 ms | 1798546106909517492-55ca888d |
 
 Key reuse freed 47,104 static bytes. Its 6.715 ms difference from the
 original schedule is too small to establish a speedup. Skipping 528 jobs
@@ -64,8 +65,9 @@ counts and formatted text.
 Mimus `b650ab601` can run the first query against the first key while
 the CPU collects the last entry tile. All 22 multi-tile clips ran faster
 and saved 62.040 ms together. The ten single-tile clips took 0.079 ms
-more in total. All outputs and saturation counts agreed. The combined
-saving over 3,439.490 ms was 20.4%, giving a real-time factor of 0.01050
+more in total. Sharing the rounded maximum then saved 30.285 ms across
+all 32 clips. All outputs and saturation counts agreed. The combined
+saving over 3,439.490 ms was 21.3%, giving a real-time factor of 0.01039
 excluding model load and preparation. Copy time overlaps device execution.
 The fresh and deployed packs both made 62 word errors on 551 development
 words, despite their different levels of agreement with CPU text.

@@ -252,14 +252,18 @@ static int attention(const struct run *r)
     int second = (d[23*4+3] >> 1) | (d[27*4+3] & 128);
     f.relative = f.combined - (second - 127);
     f.diff = attention_shift(d, 7);
-    f.delta = f.maximum + attention_shift(d, 10);
-    f.weight = attention_shift(d, 19);
-    f.weighted = f.weight + f.v + attention_shift(d, 20);
-    f.prior_delta = attention_shift(d, 24);
-    f.gain = attention_shift(d, 26);
+    f.delta = direct ? f.mask + attention_shift(d, 11) : f.maximum + attention_shift(d, 10);
+    /* The first weighted product follows one store and subtraction or
+     * four pairs of SP loads and subtractions, then two ELU passes. */
+    unsigned value_index = score_index + (direct ? 14 : 20);
+    d = desc.data + (value_index - 1) * 192;
+    f.weight = attention_shift(d, 0);
+    f.weighted = f.weight + f.v + attention_shift(d, 1);
+    f.prior_delta = attention_shift(d, 5);
+    f.gain = attention_shift(d, 7);
     /* The direct product includes the Q15 reciprocal's scale. */
-    f.numerator = direct ? f.output - 15 - attention_shift(d, 31) : -attention_shift(d, 39);
-    f.history = f.numerator - attention_shift(d, direct ? 29 : 36);
+    f.numerator = direct ? f.output - 15 - attention_shift(d, 12) : -attention_shift(d, 20);
+    f.history = f.numerator - attention_shift(d, direct ? 10 : 17);
     struct nbg_span program;
     if (!nbg_model_table(&r->model, NBG_PPU_INSTR_TABLE, 0, &program)) return 0;
     f.check_midpoint = program.bytes == SHADER_MASS_CODE_BYTES;
@@ -275,7 +279,7 @@ static int attention(const struct run *r)
     return attn_scores_run(nn, input[0], input[1], input[2], score, relative, gain) &&
            attn_reduce_evaluate(&f, score, relative, input[3], input[6], score, maximum) &&
            attn_rescale_evaluate(&f, words(r, NBG_COEFF), score, maximum, input[6], score, gain) &&
-           attn_weighted_run(nn + 48 * (score_index + 20), score, input[4], weighted) &&
+           attn_weighted_run(nn + 48 * value_index, score, input[4], weighted) &&
            attn_finish_run(&f, weighted, gain, input[5], input[7], sum, sum + y[1].logical_bytes);
 }
 

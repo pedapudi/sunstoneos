@@ -493,6 +493,19 @@ reference = run('compile', '--reference-layout', 'attention-rounded', *fmt)
 assert hashlib.sha256(reference).hexdigest() == 'fdea24da2e3a8968ee2e32cab83518af6f7786e0b5a66811799f7a1e70c22f93'
 nb = run('compile', 'attention-rounded', *fmt)
 assert len(nb) < len(reference)
+# Both differences must read the same SRAM vector that supplies output 0.
+# A zero row stride on an external second operand times out on the A733.
+sections = sections_of(nb)
+patches = list(struct.iter_unpack('<7I', sections[10]))
+reads = []
+for kind, _, _, _, start, count, _, _ in struct.iter_unpack('<8I', sections[4]):
+    ports = {p[1]: p[2:5] for p in patches[start:start+count] if p[0] == 1}
+    if ports.get(28) == (2, 0, 0):
+        assert kind == 8 and ports[24][0] == 8
+        maximum = ports[24]
+    if 136 in ports:
+        reads.append(ports[136])
+assert reads.count(maximum) == 2
 graph.write_bytes(nb)
 context = struct.pack('<h', -2000) * (256 * 44)
 mass = struct.pack('<h', 819) * 256

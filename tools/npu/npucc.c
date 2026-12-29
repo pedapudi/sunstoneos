@@ -1762,7 +1762,7 @@ size_t npu_attention(struct npu_buffer out, const struct npu_attention *f)
     struct graph g = {0};
     /* A direct relative-score view replaces one shift. Both row products
      * replace four pairs of vector loads and per-head multiplications. */
-    struct layout l = direct ? (struct layout){8,3,23,26,ATTN_NATIVE_NN+1,217,3624,4,64,1,1,0}
+    struct layout l = direct ? (struct layout){8,3,23,26,ATTN_NATIVE_NN+1,202,2856,4,64,1,1,0}
                              : (struct layout){8,3,24,29,ATTN_REFERENCE_NN+1,266,5256,4,64,1,1,0};
     if (!begin(&g, out, "f_NCHW", l)) return 0;
     u32 *coeff = g.coeff;
@@ -1821,7 +1821,9 @@ size_t npu_attention(struct npu_buffer out, const struct npu_attention *f)
         u32 count = 1 + (i == 6 || i == 7 || i == 11 || (factor && !direct));
         s.layer[i] = layers;
         s.first[i] = ops;
-        layer(&g, layers++, factor && direct ? "TensorMul" : names[i], ids[i], count, nodes[i]);
+        const char *name = direct && i == 11 ? "TensorSub" :
+                           direct && factor ? "TensorMul" : names[i];
+        layer(&g, layers++, name, ids[i], count, nodes[i]);
         ops += count;
     }
     if (layers != l.layers || ops != l.operations || !attn_dot_lower(&s, f) ||

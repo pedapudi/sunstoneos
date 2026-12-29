@@ -76,6 +76,49 @@ static void plane(u32 *d, u32 cols, u32 ring)
     d[35] = 0x07ffffff;
 }
 
+/* One plane per query. Only the SRAM operand may repeat a row at zero
+ * stride. Both signed subtraction and multiplication use this layout. */
+void attn_broadcast(u32 *d, unsigned cols, unsigned shift)
+{
+    sp_scaled_descriptor(SP_MUL, cols, 1, (struct sp_fractions){shift, 0, 0}, d, NULL);
+    /* Height has seven bits. Split the 128-code score into two equal
+     * tiles, and keep a shorter context row together. */
+    u32 tile = cols <= 127 ? cols : (cols + 1) / 2;
+    d[4] = tile << 25 | 1u << 18 | 1u << 14 | VALUES;
+    d[32] = 2u << 16;
+    d[33] = VECTOR / 32;
+    d[35] = 17u << 26;
+}
+
+static int subtract_resident(struct attn_sections *s, const struct npu_attention *f)
+{
+    /* Export the already rounded maximum once. The current scores and
+     * previous maximum both read the same signed codes from SRAM. */
+    u32 first, last = UINT32_MAX;
+    if (!npu_transpose_store_tile(s->d, VALUES, 1, ATTN_MAXIMUM, 0, &first)) return 0;
+    const u32 store[][7] = {{0,20,0,0,0,1},{1,24,8,last,ATTN_MAXIMUM},
+                            {1,84,8,last,ATTN_MAXIMUM+VECTOR,1},{1,28,2}};
+    attn_emit(s, 11, 0, 8, store, 4, 0, 0);
+
+    u32 *d = s->d;
+    attn_broadcast(d, COLS, f->mask - f->delta);
+    d[8] &= ~1u;
+    d[13] = d[14] = 0;
+    d[18] |= MATRIX / 64;
+    d[19] = d[21] = 0;
+    d[20] = 1u << 27 | MATRIX / 64;
+    d[23] = (127u + f->delta - f->maximum) << 25;
+    d[27] |= 1u << 29; /* Negate the scaled second operand. */
+    d[31] = 0xf000;
+    d[40] = bits(-0.0f);
+    const u32 sub[][7] = {{0,20,0,0,0,1},{1,136,8,last,ATTN_MAXIMUM},
+                          {1,140,8,last,ATTN_MAXIMUM+VECTOR,1},
+                          {1,24,8,last,SCORES},{1,84,8,last,END,1},
+                          {1,28,8,last,LOW},{1,76,8,last,LOW+MATRIX,1}};
+    attn_emit(s, 11, 1, 2, sub, 7, 0, 0);
+    return 1;
+}
+
 static void subtract(struct attn_sections *s, const struct npu_attention *f, u32 h)
 {
     u32 *d = s->d;
@@ -157,12 +200,15 @@ static void exponential(struct attn_sections *s, int prior, int input, int outpu
 int attn_rescale_lower(struct attn_sections *s, const struct npu_attention *f)
 {
     if (!valid(f)) return 0;
-    for (u32 h = 0; h < HEADS; ++h) subtract(s, f, h);
+    if (s->direct) {
+        if (!subtract_resident(s, f)) return 0;
+    } else {
+        for (u32 h = 0; h < HEADS; ++h) subtract(s, f, h);
+    }
     exponential(s, 0, f->delta, f->weight);
     if (!attn_weighted_lower(s, f)) return 0;
 
-    /* The previous maximum is a half input. The current maximum is
-     * the signed external output that also fed the V11 broadcasts. */
+    /* The previous maximum is binary16. The current one is signed. */
     u32 *d = s->d, *p = s->states + s->offset/4;
     sp_descriptor(SP_SUB, ROWS, 1, d, p);
     p[1] = s->slot;
@@ -174,10 +220,19 @@ int attn_rescale_lower(struct attn_sections *s, const struct npu_attention *f)
     d[19] = 1u << 26;
     d[23] = (u32)(127 + f->prior_delta - f->maximum) << 25;
     d[27] = 3u << 29 | 0x15000 | p[1] << 4;
-    d[35] = 17u << 26 | 0x03ffffff;
-    const u32 sub[][7] = {{0,124,0,0,0,1},{1,136,2},{1,24,1,6},
-                          {1,28,8,UINT32_MAX,LOW},{1,76,8,UINT32_MAX,LOW+VECTOR,1}};
-    attn_emit(s, 15, 0, 6, sub, 5, 6, 0);
+    if (s->direct) {
+        d[33] = VECTOR / 32;
+        d[35] = 17u << 26;
+        const u32 sub[][7] = {{0,124,0,0,0,1},{1,136,8,UINT32_MAX,ATTN_MAXIMUM},
+                              {1,140,8,UINT32_MAX,ATTN_MAXIMUM+VECTOR,1},{1,24,1,6},
+                              {1,28,8,UINT32_MAX,LOW},{1,76,8,UINT32_MAX,LOW+VECTOR,1}};
+        attn_emit(s, 15, 0, 6, sub, 6, 6, 0);
+    } else {
+        d[35] = 17u << 26 | 0x03ffffff;
+        const u32 sub[][7] = {{0,124,0,0,0,1},{1,136,2},{1,24,1,6},
+                              {1,28,8,UINT32_MAX,LOW},{1,76,8,UINT32_MAX,LOW+VECTOR,1}};
+        attn_emit(s, 15, 0, 6, sub, 5, 6, 0);
+    }
     exponential(s, 1, f->prior_delta, f->gain);
     return 1;
 }

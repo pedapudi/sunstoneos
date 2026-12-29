@@ -10,9 +10,9 @@ def extract(graph):
     *ports, desc, _ = calibration(graph)
     q, k, position, v, context, previous_sum, maximum, total, output = ports
 
-    if len(desc) not in (42, 57):
+    if len(desc) not in (36, 57):
         raise ValueError('unknown attention schedule')
-    direct = len(desc) == 42
+    direct = len(desc) == 36
     # Start at the sum of content and position. The reference graph
     # materializes a shifted copy immediately before this addition.
     score = desc[10 if direct else 11:]
@@ -25,13 +25,15 @@ def extract(graph):
     content = combined - shift(0)
     relative = combined - second_shift(score[0])
     diff = shift(7)
-    delta = maximum + shift(10)
-    weight = shift(19)
-    weighted = weight + v + shift(20)
-    prior_delta = shift(24)
-    gain = shift(26)
-    numerator = output - 15 - shift(31) if direct else -shift(39)
-    history = numerator - shift(29 if direct else 36)
+    delta = mask + shift(11) if direct else maximum + shift(10)
+    # Count from the weight conversion before the four weighted products.
+    start = 13 if direct else 19
+    weight = shift(start)
+    weighted = weight + v + shift(start + 1)
+    prior_delta = shift(start + 5)
+    gain = shift(start + 7)
+    numerator = output - 15 - shift(start + 12) if direct else -shift(start + 20)
+    history = numerator - shift(start + (10 if direct else 17))
     formats = [q, k, position, v, context, previous_sum, maximum, total, output,
                content, relative, combined, mask, diff, weight, weighted,
                delta, prior_delta, gain, numerator, history]
