@@ -163,7 +163,7 @@ static size_t compile(struct npu_buffer b, int n, char **a)
     if (n == 21 && (!strcmp(a[0], "dual-u8") || !strcmp(a[0], "subsample2"))) return convolution(b, a, 2, 0);
     if (n == 17 && !strcmp(a[0], "dual-i8")) return convolution(b, a, 2, 1);
     static const struct { const char *name; enum npu_op op; int fraction; } matrix[] = {
-        {"relu", NPU_RELU, 0}, {"add", NPU_ADD, 12}, {"sub", NPU_SUB, 12}, {"mul", NPU_MUL, 12},
+        {"relu", NPU_RELU, 0},
         {"mul-add", NPU_MUL_ADD, 12}, {"mul-add-rhs", NPU_MUL_ADD_RHS, 12},
         {"add-mul-rhs", NPU_ADD_MUL_RHS, 11}, {"sigmoid", NPU_SIGMOID, 15},
         {"tanh", NPU_TANH, 0}, {"swish", NPU_SWISH, 13}
@@ -176,26 +176,36 @@ static size_t compile(struct npu_buffer b, int n, char **a)
         if (strcmp(a[n-1], "f16") && (!position(a[n-1], &f) || f < 0)) return 0;
         return npu_reciprocal(b, n - 2, sizes, f);
     }
+    enum npu_op binary = !strcmp(a[0], "add") ? NPU_ADD : !strcmp(a[0], "sub") ? NPU_SUB :
+                         !strcmp(a[0], "mul") ? NPU_MUL : 0;
+    if (binary) {
+        int q[] = {13, 12, 12};
+        int scaled = a[n-1][0] == 'q' ? (binary == NPU_MUL ? 3 : 1) : 0;
+        int end = n - scaled, split = 1;
+        while (split < end && strcmp(a[split], "x")) ++split;
+        int na = split - 1, nb = split == end ? na : end - split - 1;
+        if (na < 1 || na > 6 || nb < 1 || nb > 6) return 0;
+        uint32_t x[6], z[6];
+        for (int i = 0; i < na; ++i) x[i] = number(a[split-1-i]);
+        for (int i = 0; i < nb; ++i) z[i] = number(a[end-1-i]);
+        for (int i = 0; i < scaled; ++i) {
+            const char *arg = a[n-1-i];
+            if (*arg != 'q' || !position(arg + 1, q + 2-i)) return 0;
+        }
+        return npu_binary(b, binary, na, x, nb, z, q[0], q[1], q[2]);
+    }
     int relu = !strcmp(a[0], "relu");
-    int scaled = a[n-1][0] == 'q' ? (!strcmp(a[0], "mul") ? 3 :
-                  !strcmp(a[0], "add") || !strcmp(a[0], "sub")) : 0;
-    int rank = n - 1 - relu - scaled;
+    int rank = n - 1 - relu;
     if (rank > 0 && rank <= 6) {
         uint32_t sizes[6];
         for (int i = 0; i < rank; ++i) sizes[i] = number(a[rank-i]);
         for (unsigned i = 0; i < sizeof matrix / sizeof *matrix; ++i)
             if (!strcmp(a[0], matrix[i].name)) {
                 int f = matrix[i].fraction;
-                int q[3];
-                for (int j = 0; j < scaled + relu; ++j) {
-                    const char *arg = a[rank+1+j];
-                    if (scaled && *arg++ != 'q') return 0;
-                    if (!position(arg, q + j)) return 0;
-                }
-                if (scaled == 3) return npu_multiply(b, rank, sizes, q[0], q[1], q[2]);
-                if (scaled || relu) f = q[0];
+                if (relu && !position(a[n-1], &f)) return 0;
                 return npu_pointwise(b, matrix[i].op, rank, sizes, f);
             }
+        if (!strcmp(a[0], "softmax")) return npu_softmax(b, rank, sizes);
         for (unsigned i = 0; i < sizeof shaders / sizeof *shaders; ++i)
             if (!strcmp(a[0], shaders[i])) return npu_unary(b, i, rank, sizes);
     }
@@ -204,26 +214,25 @@ static size_t compile(struct npu_buffer b, int n, char **a)
         if (n == 5 && !position(a[4], &f)) return 0;
         return npu_pad(b, number(a[1]), number(a[2]), number(a[3]), f);
     }
-    if (n != 3 && n != 4 && !(n == 5 && !strcmp(a[0], "layernorm"))) return 0;
-
-    unsigned rows = number(a[1]), cols = number(a[2]);
-    if (n == 4) {
-        if (!strcmp(a[0], "resize")) return npu_resize(b, rows, cols, number(a[3]));
-        return 0;
-    }
-    if (!strcmp(a[0], "relative-shift")) return npu_relative_shift(b, rows, cols);
-    if (!strcmp(a[0], "softmax")) return npu_softmax(b, rows, cols);
-    if (!strcmp(a[0], "deep")) return npu_deep(b, rows, cols);
     if (!strcmp(a[0], "layernorm")) {
-        if (!npu_layernorm_steps(rows, cols)) return 0;
+        int dims = n - 3;
+        if (dims < 1 || dims > 6) return 0;
+        uint32_t sizes[6];
+        for (int i = 0; i < dims; ++i) sizes[i] = number(a[dims-i]);
+        unsigned cols = sizes[0];
+        if (!cols || cols > NPU_LN_MAX_AXIS) return 0;
         size_t bytes = 2 * cols * sizeof(float);
         float *params = malloc(bytes);
         size_t nbytes = params && exact(stdin, params, bytes) ?
-            npu_layernorm(b, rows, cols, params, params + cols,
-                          n == 5 ? number(a[3]) : 13, n == 5 ? number(a[4]) : 13) : 0;
+            npu_layernorm(b, dims, sizes, params, params + cols, number(a[n-2]), number(a[n-1])) : 0;
         free(params);
         return nbytes;
     }
+    if (n == 4 && !strcmp(a[0], "resize")) return npu_resize(b, number(a[1]), number(a[2]), number(a[3]));
+    if (n != 3) return 0;
+    unsigned rows = number(a[1]), cols = number(a[2]);
+    if (!strcmp(a[0], "relative-shift")) return npu_relative_shift(b, rows, cols);
+    if (!strcmp(a[0], "deep")) return npu_deep(b, rows, cols);
     return 0;
 }
 
@@ -371,7 +380,8 @@ int main(int argc, char **argv)
         fputs("npucc compile relu DIMS... F\n"
               "npucc compile glu ROWS COLS [INPUT_F] OUTPUT_F\n"
               "npucc compile reciprocal DIMS... f16|F\n"
-              "npucc compile softmax|deep ROWS COLS\n"
+              "npucc compile softmax DIMS...\n"
+              "npucc compile deep ROWS COLS\n"
               "npucc compile floor|exp|sin DIMS...\n"
               "npucc compile gather ROWS COLS COUNT < int32-indices\n"
               "npucc compile gather-axis AXIS RANK DIMS... [INDEX_DIMS...] < int32-indices\n"
@@ -379,7 +389,7 @@ int main(int argc, char **argv)
               "npucc compile concat W H LEFT_CHANNELS RIGHT_CHANNELS\n"
               "npucc compile resize W H CHANNELS\n"
               "npucc compile pad W H CHANNELS [F]\n"
-              "npucc compile layernorm ROWS COLS [IN_FL OUT_FL] < beta-gamma\n"
+              "npucc compile layernorm DIMS... IN_FL OUT_FL < beta-gamma\n"
               "npucc compile matmul|matmul-relu [B ...] R K C A_FL B_FL Y_FL\n"
               "npucc compile matmul|matmul-relu [A ...] R K x [B ...] K C A_FL B_FL Y_FL\n"
               "npucc compile subsample < parameters\n"
@@ -390,8 +400,8 @@ int main(int argc, char **argv)
               "npucc compile temporal X_FL W_FL PRE_FL SILU_FL PW_FL Y_FL < parameters\n"
               "npucc compile linear ROWS K N XS YS < weights-bias-scales\n"
               "npucc compile sigmoid|tanh|swish DIMS...\n"
-              "npucc compile add|sub DIMS... [qY]\n"
-              "npucc compile mul DIMS... [qA qB qY]\n"
+              "npucc compile add|sub DIMS... [x DIMS...] [qY]\n"
+              "npucc compile mul DIMS... [x DIMS...] [qA qB qY]\n"
               "npucc compile mul-add|mul-add-rhs|add-mul-rhs ROWS COLS\n"
               "npucc compile conv W H IN OUT XS XZ WS WZ YS YZ < weights-and-bias\n"
               "npucc compile conv-i8 W H IN OUT XS XZ YS YZ < weights-bias-scales\n"

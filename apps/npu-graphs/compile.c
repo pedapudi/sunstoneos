@@ -83,10 +83,10 @@ const void *compile_checked(const struct npu_graph_runtime *g, struct npu_graph_
     else if (!strcmp(name, "graph-mm")) n = npu_matmul(binary, 3, (uint32_t[]){44,16,4}, 3, (uint32_t[]){16,44,4}, 13, 12, 10, 0);
     else if (!strcmp(name, "graph-deep")) n = npu_deep(binary, 16, 176);
     else if (!strcmp(name, "graph-glu")) n = npu_glu(binary, 16, 176, 13, 13);
-    else if (!strcmp(name, "graph-ln64")) n = npu_layernorm(binary, 16, 64, npu_graph_ln64, npu_graph_ln64 + 64, 13, 13);
-    else if (!strcmp(name, "graph-ln176")) n = npu_layernorm(binary, 16, 176, npu_graph_ln176, npu_graph_ln176 + 176, 13, 13);
-    else if (!strcmp(name, "graph-sm32")) n = npu_softmax(binary, 16, 32);
-    else if (!strcmp(name, "graph-sm64")) n = npu_softmax(binary, 16, 64);
+    else if (!strcmp(name, "graph-ln64")) n = npu_layernorm(binary, 2, (uint32_t[]){64,16}, npu_graph_ln64, npu_graph_ln64 + 64, 13, 13);
+    else if (!strcmp(name, "graph-ln176")) n = npu_layernorm(binary, 2, (uint32_t[]){176,16}, npu_graph_ln176, npu_graph_ln176 + 176, 13, 13);
+    else if (!strcmp(name, "graph-sm32")) n = npu_softmax(binary, 2, (uint32_t[]){32,16});
+    else if (!strcmp(name, "graph-sm64")) n = npu_softmax(binary, 2, (uint32_t[]){64,16});
     else if (!strcmp(name, "graph-sh-floor")) n = npu_unary(binary, SHADER_FLOOR, 2, (uint32_t[]){64,16});
     else if (!strcmp(name, "graph-sh-exp")) n = npu_unary(binary, SHADER_EXP, 2, (uint32_t[]){64,16});
     else if (!strcmp(name, "graph-sh-sin")) n = npu_unary(binary, SHADER_SIN, 2, (uint32_t[]){64,16});

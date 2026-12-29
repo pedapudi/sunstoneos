@@ -1,5 +1,6 @@
 #include "nbg_assembly.h"
 #include "nbg_matmul.h"
+#include "nbg_pointwise.h"
 #include "nbg_relocation.h"
 #include "nbg_checksum.h"
 #include "a733_npu_controller.h"
@@ -581,8 +582,36 @@ static uint64_t nt_span(const unsigned char *d, unsigned field)
     return (uint64_t)(planes - 1) * plane + tile;
 }
 
-/* Unlike pointwise pairs, a dynamic 1x1 kernel and its image need not
- * have equal sizes. Rebuild the descriptor from the declared [R,K],
+/* A broadcast walks contiguous slices of both inputs. Only a singleton
+ * axis may repeat. Verify the packed descriptor strides and the complete
+ * span of all three patches, even for a slice smaller than one cache line. */
+static int broadcast_pair(const struct nbg_model *m, const unsigned char *d, uint32_t index,
+                          const struct nbg_tensor *left, const struct nbg_tensor *right,
+                          struct nbg_relocation *a, struct nbg_relocation *b, struct nbg_relocation *y,
+                          int stream)
+{
+    struct nbg_tensor out;
+    struct nbg_pointwise p;
+    if (m->header.layer_count != 1 || m->header.input_count != 2 || m->header.output_count != 1 ||
+        !nbg_model_tensor(m, NBG_OUTPUT, 0, &out) || !dynamic_fixed_point(&out) ||
+        (stream ? left->format != 1 || left->quantization : !dynamic_fixed_point(left)) ||
+        !nbg_pointwise(&p, left->dimensions, left->sizes, right->dimensions, right->sizes) ||
+        p.count != m->header.operation_count - 1 || index >= p.count || p.rank != out.dimensions ||
+        memcmp(p.sizes, out.sizes, p.rank * sizeof(uint32_t))) return 0;
+    uint32_t extent = p.rows << 19 | p.cols << 6, row = p.cols * 2, plane = row * p.rows;
+    uint32_t high = plane & 0xffff0000u;
+    if (word(d) != 0x80100046 || word(d + 4) != (extent | (stream ? 5u : 0u)) ||
+        word(d + 12) != (extent | (stream ? 4u : 0u)) || (word(d + 16) & 0x3ffff) != (0x4000 | p.channels) ||
+        word(d + 32) != (plane << 16 | 0x1001) || word(d + 64) != (plane << 16 | row) ||
+        word(d + 68) != row || word(d + 88) != 1u << 17 || word(d + 104) != (high | high >> 16) ||
+        word(d + 128) != (plane << 16 | row) || word(d + 144) != high) return 0;
+    uint32_t x, z;
+    nbg_pointwise_offsets(&p, index, &x, &z);
+    a->referenced_bytes = b->referenced_bytes = y->referenced_bytes = p.bytes;
+    return x == a->source_offset && z == b->source_offset && index * p.bytes == y->source_offset;
+}
+
+/* Rebuild the descriptor from the declared [R,K],
  * [K,C], [R,C] tensors and bind each patch to exactly its batch slice. */
 static int matrix_product(const struct nbg_model *m, const unsigned char *descriptor, uint32_t index,
                           const struct nbg_tensor *left, const struct nbg_tensor *right,
@@ -822,8 +851,8 @@ static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
         end->encoding = NBG_ADDRESS_END_SHIFT6;
     }
     /* An input taken from a graph input names no more bytes than the tensor holds (word 16 for the first
-     * input, word 32 for the second: the byte count in the upper half). Pointwise inputs agree in type
-     * and size. Matrix products use independent plane strides. */
+     * input, word 32 for the second: the byte count in the upper half). Broadcasts and matrix
+     * products also check the starting address of each slice. */
     for (unsigned which = 0; which < 2; ++which) {
         const unsigned field = which ? INPUT2 : INPUT, word_index = which ? 32 : 16;
         if (slot[field] == UINT32_MAX || source[slot[field]] != 1) continue;
@@ -834,9 +863,11 @@ static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
     int matrix = op.kind == 2 && (word(image->nn) & 0xe000003fu) == 0xa0000006u;
     int external_pair = slot[INPUT] != UINT32_MAX && slot[INPUT2] != UINT32_MAX &&
                         source[slot[INPUT]] == 1 && source[slot[INPUT2]] == 1;
-    /* A standalone product needs both graph operands. Internal attention
-     * products in multi-layer graphs can read from a ring or pool. */
-    if (matrix && m->header.layer_count == 1 && !external_pair) return 0;
+    /* A standalone binary descriptor takes both graph inputs. The SDK
+     * can also use two single-input SP passes to broadcast a row. */
+    int pair = second && m->header.layer_count == 1 && m->header.input_count == 2 &&
+               m->header.output_count == 1 && (op.kind == 2 || op.kind == 6);
+    if ((pair || (matrix && m->header.layer_count == 1)) && !external_pair) return 0;
     if (external_pair) {
         struct nbg_tensor a, b;
         if (!nbg_model_tensor(m, NBG_INPUT, (uint32_t)tensor_index[slot[INPUT]], &a) ||
@@ -848,6 +879,12 @@ static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
                 tensor_index[slot[INPUT2]] != 0 || tensor_index[slot[INPUT]] != 1 ||
                 !matrix_product(m, image->nn, number - 1, &b, &a, &nn[slot[INPUT2]],
                                 &nn[slot[INPUT]], &nn[slot[OUTPUT]])) return 0;
+        } else if (pair) {
+            if (nn_count != 3 ||
+                slot[OUTPUT] == UINT32_MAX || source[slot[OUTPUT]] != 2 ||
+                tensor_index[slot[INPUT]] != 0 || tensor_index[slot[INPUT2]] != 1 ||
+                !broadcast_pair(m, image->nn, number - 1, &a, &b, &nn[slot[INPUT]],
+                                &nn[slot[INPUT2]], &nn[slot[OUTPUT]], op.kind == 6)) return 0;
         } else if (a.logical_bytes != b.logical_bytes) return 0;
     }
     if ((slot[WEIGHTS] == UINT32_MAX && word(image->nn + 20) >= NBG_ASSEMBLY_LOW_RESERVED) ||

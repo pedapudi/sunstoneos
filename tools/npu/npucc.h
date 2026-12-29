@@ -30,8 +30,10 @@ struct npu_buffer { uint32_t *words; size_t bytes; };
  * binary16 inputs. Mul defaults to Q13 and Q12 inputs. For all three,
  * fraction is the signed output position. */
 size_t npu_pointwise(struct npu_buffer, enum npu_op, unsigned rank, const uint32_t *sizes, int fraction);
-size_t npu_multiply(struct npu_buffer, unsigned rank, const uint32_t *sizes,
-                    int left, int right, int output);
+/* Add, Sub and Mul broadcast singleton and missing axes. Only Mul uses
+ * the two input positions. Supply each operand once in its original shape. */
+size_t npu_binary(struct npu_buffer, enum npu_op, unsigned na, const uint32_t *a,
+                  unsigned nb, const uint32_t *b, int left, int right, int output);
 size_t npu_convolution(struct npu_buffer out, const struct npu_conv *conv);
 
 /* Two padded 3x3 stride-two ReLU stages, UINT8 NCHW.
@@ -46,8 +48,10 @@ size_t npu_matmul(struct npu_buffer, unsigned na, const uint32_t *a, unsigned nb
 size_t npu_dual(struct npu_buffer, const struct npu_conv branches[2]);
 size_t npu_deep(struct npu_buffer, uint32_t rows, uint32_t cols);
 size_t npu_glu(struct npu_buffer, uint32_t rows, uint32_t cols, unsigned input_fl, unsigned output_fl);
-size_t npu_softmax(struct npu_buffer, uint32_t rows, uint32_t cols);
-size_t npu_layernorm(struct npu_buffer, uint32_t rows, uint32_t cols, const float *beta, const float *gamma,
+/* Reductions operate on the innermost axis. Keep every logical dimension
+ * on both graph ports so adjacent operators can share the device buffer. */
+size_t npu_softmax(struct npu_buffer, unsigned rank, const uint32_t *sizes);
+size_t npu_layernorm(struct npu_buffer, unsigned rank, const uint32_t *sizes, const float *beta, const float *gamma,
                      unsigned input_fl, unsigned output_fl);
 /* Fraction -1 selects binary16 input and output. Otherwise Q0..Q15 to Q15. */
 size_t npu_reciprocal(struct npu_buffer, unsigned rank, const uint32_t *sizes, int fraction);

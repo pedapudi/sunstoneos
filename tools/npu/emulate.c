@@ -205,10 +205,14 @@ static int attention(const struct run *r)
            attn_finish_run(&f, weighted, gain, input[5], input[7], sum, sum + y[1].logical_bytes);
 }
 
-static int normalize(const struct run *r, unsigned rows, unsigned cols)
+static int normalize(const struct run *r)
 {
+    const struct nbg_tensor *x0 = r->x;
+    unsigned cols = x0->sizes[0];
+    if (!cols || cols > NPU_LN_MAX_AXIS) return 0;
+    unsigned rows = x0->logical_bytes / (2 * cols);
     if (r->x[0].format == 1) {
-        if (!matches(r, npu_softmax(r->canonical, rows, cols))) return 0;
+        if (!matches(r, npu_softmax(r->canonical, x0->dimensions, x0->sizes))) return 0;
         size_t stride = 2 * cols;
         for (unsigned i = 0; i < rows; ++i)
             if (!softmax_evaluate(words(r, NBG_COEFF), cols, r->input + i * stride,
@@ -224,7 +228,7 @@ static int normalize(const struct run *r, unsigned rows, unsigned cols)
         memcpy(beta + i * cols, vector.data, vector.bytes);
     }
     unsigned x = r->x[0].fixed_position, y = r->y[0].fixed_position;
-    return matches(r, npu_layernorm(r->canonical, rows, cols, beta, gamma, x, y)) &&
+    return matches(r, npu_layernorm(r->canonical, x0->dimensions, x0->sizes, beta, gamma, x, y)) &&
            npu_layernorm_evaluate(rows, cols, words(r, NBG_COEFF), beta, gamma, r->input, r->output, x, y);
 }
 
@@ -462,21 +466,37 @@ static int elementwise(const struct run *r, unsigned op)
     struct sp_fractions f = {r->x[0].fixed_position, r->x[1].fixed_position, r->y[0].fixed_position};
     unsigned rank = r->x[0].dimensions;
     const uint32_t *sizes = r->x[0].sizes;
-    size_t bytes = kind == NPU_MUL ? npu_multiply(r->canonical, rank, sizes, f.left, f.right, f.output) :
-                                    npu_pointwise(r->canonical, kind, rank, sizes, f.output);
-    if (!matches(r, bytes)) return 0;
+    if (!chain && op != 7) {
+        if (!matches(r, npu_binary(r->canonical, kind, rank, sizes, r->x[1].dimensions,
+                                   r->x[1].sizes, f.left, f.right, f.output))) return 0;
+        enum sp_op mode = kind == NPU_MUL ? SP_MUL : kind == NPU_ADD ? SP_ADD : SP_SUB;
+        /* The canonical graph has one INIT and four patches per launch.
+         * Follow the validated byte offsets into the two packed inputs. */
+        uint32_t count = m->header.operation_count - 1;
+        uint32_t bytes = r->y[0].logical_bytes / count;
+        const uint8_t *right = r->input + r->x[0].logical_bytes;
+        for (uint32_t i = 0; i < count; ++i) {
+            struct nbg_patch a, b;
+            if (!nbg_model_patch(m, 3 + 4*i, &a) || !nbg_model_patch(m, 2 + 4*i, &b)) return 0;
+            for (uint32_t j = 0; j < bytes; j += 2) {
+                int16_t result;
+                if (!sp_scaled_evaluate(mode, f, code(r->input + a.source_offset + j),
+                                        code(right + b.source_offset + j), &result)) return 0;
+                memcpy(r->output + i * bytes + j, &result, 2);
+            }
+        }
+        return 1;
+    }
+    if (!matches(r, npu_pointwise(r->canonical, kind, rank, sizes, f.output))) return 0;
     size_t plane = r->y[0].logical_bytes;
     for (size_t i = 0; i < plane; i += 2) {
         const uint8_t *p = r->input + i;
         int16_t result;
         if (op == 7) {
             if (!activation_evaluate(kind, words(r, NBG_COEFF), code(p), &result)) return 0;
-        } else if (chain) {
+        } else {
             enum sp_op first = kind == NPU_ADD_MUL_RHS ? SP_ADD : SP_MUL;
             if (!sp_chain_evaluate(first, code(p), code(p + plane), code(p + 2 * plane), &result)) return 0;
-        } else {
-            enum sp_op mode = kind == NPU_MUL ? SP_MUL : kind == NPU_ADD ? SP_ADD : SP_SUB;
-            if (!sp_scaled_evaluate(mode, f, code(p), code(p + plane), &result)) return 0;
         }
         memcpy(r->output + i, &result, 2);
     }
@@ -581,6 +601,10 @@ static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, 
         }
         return 1;
     }
+    if (op.kind == 6 && h->input_count == 1 && h->layer_count == 1) {
+        if (r.x[0].format == 1) r.canonical = standalone;
+        return normalize(&r);
+    }
     if (r.x[0].dimensions == 4) {
         if (h->input_count == 2 && r.x[0].format == 1) {
             /* Batch-one NCHW channels follow one another in the caller's
@@ -611,11 +635,8 @@ static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, 
         return matches(&r, npu_glu(r.canonical, rows, cols, r.x[0].fixed_position, fraction)) &&
                npu_glu_evaluate(rows, cols, r.x[0].fixed_position, fraction, input, output);
     }
-    if (op.kind == 6 && h->input_count == 1) {
-        if (h->layer_count > 1) return h->operation_count == 30 && feedforward(&r, 0);
-        if (r.x[0].format == 1) r.canonical = standalone;
-        return normalize(&r, rows, cols);
-    }
+    if (op.kind == 6 && h->input_count == 1)
+        return h->operation_count == 30 && feedforward(&r, 0);
     if (op.kind == 2 && h->input_count == 3 && h->operation_count == 5)
         return matches(&r, npu_deep(r.canonical, rows, cols)) &&
                npu_deep_evaluate(rows, cols, words(&r, NBG_COEFF), input, output);

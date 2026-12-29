@@ -19,7 +19,7 @@ CHECK_INPUTS = ('tools/npu', 'tools/nbg_fixture.py', 'tools/npu-fixtures.json', 
                 'drivers/npu/nbg_model.c', 'drivers/npu/nbg_checksum.c', 'include/nbg_crc.h', 'drivers/npu/nbg_relocation.c',
                 'drivers/storage/storage_digest.c', 'include/a733_storage_digest.h',
                 'drivers/npu/nbg_assembly.c', 'drivers/npu/nbg_command.h', 'include/nbg_model.h',
-                'include/nbg_assembly.h', 'include/nbg_matmul.h', 'include/nbg_checksum.h', 'include/nbg_relocation.h',
+                'include/nbg_assembly.h', 'include/nbg_matmul.h', 'include/nbg_pointwise.h', 'include/nbg_checksum.h', 'include/nbg_relocation.h',
                 'apps/npu-graphs/compile.c', 'apps/npu-graphs/models-compile.json')
 GATE_RUNS = [['--output', '{output}', '--graphs', '{fixture:npu-graphs}']]
 parser = argparse.ArgumentParser(description=__doc__)
@@ -73,6 +73,7 @@ for case in fixtures['graphs']:
         if op in ('relu', 'glu'):
             command.append(13 if name in ('relu', 'glu') else 12)
         if kind == 'ln':
+            command.extend((13, 13))
             params = norm_params(case['width'], case.get('skip', 0))
     nb = run('compile', *command, data=params)
     assert nb == (folder / 'export_nbg_unify/network_binary.nb').read_bytes(), name
@@ -135,6 +136,29 @@ graph.write_bytes(run('compile', 'matmul', 2, 1, 5, 7, 'x', 1, 2, 7, 11, 13, 13,
 y = np.rint((a.astype('i8') @ b) / 2**14).astype('<i2')
 assert run('emulate', graph, data=a.tobytes() + b.tobytes()) == y.tobytes()
 run('compile', 'matmul', 2, 5, 7, 'x', 3, 7, 11, 13, 13, 12, reject=True)
+
+# Crossed singleton dimensions. A repeated port or the wrong slice
+# would read another row even when the address falls inside a buffer.
+a = np.arange(14, dtype='<f2').reshape(2, 1, 7)
+b = np.arange(21, dtype='<f2').reshape(1, 3, 7)
+nb = run('compile', 'sub', *a.shape, 'x', *b.shape, 'q0')
+graph.write_bytes(nb)
+run('inspect', graph)
+assert run('emulate', graph, data=a.tobytes() + b.tobytes()) == (a - b).astype('<i2').tobytes()
+for offset, value in ((2 * 28 + 12, 0), (6 * 28 + 16, 0)):
+    graph.write_bytes(nbg_fixture.rewrite(nb, lambda s: struct.pack_into(
+        '<I', s[nbg_fixture.PATCH], offset, value)))
+    run('inspect', graph, reject=True)
+run('compile', 'mul', 2, 7, 'x', 3, 7, reject=True)
+
+# A rank-four result retains its axes when linked into another stage.
+nb = run('compile', 'softmax', 2, 3, 4, 32)
+def check_ports(sections):
+    for port in (nbg_fixture.INPUT, nbg_fixture.OUTPUT):
+        assert struct.unpack_from('<7I', sections[port]) == (4, 32, 4, 3, 2, 1, 1)
+nbg_fixture.rewrite(nb, check_ports)
+graph.write_bytes(nb)
+assert run('emulate', graph, data=bytes(1536)) == struct.pack('<e', 1/32) * 768
 
 # Both the reduction and the parameter loads end in a partial tile.
 nb = run('compile', 'layernorm', 65, 129, 12, 12, data=norm_params(129))

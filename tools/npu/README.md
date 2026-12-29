@@ -61,16 +61,16 @@ are dictionaries of raw tensor bytes by name.
 | Compile arguments | Raw input | Raw output |
 | --- | --- | --- |
 | `relu DIMS... F` | Signed QF | Same scale |
-| `add DIMS... [qY]`, `sub DIMS... [qY]` | Two finite binary16 tensors | Signed QY, default Q12 |
-| `mul DIMS... [qA qB qY]` | Signed QA and QB | Signed QY, defaults 13, 12, 12 |
+| `add DIMS... [x DIMS...] [qY]`, `sub DIMS... [x DIMS...] [qY]` | Two finite binary16 tensors | Signed QY, default Q12 |
+| `mul DIMS... [x DIMS...] [qA qB qY]` | Signed QA and QB | Signed QY, defaults 13, 12, 12 |
 | `mul-add ROWS COLS`, `mul-add-rhs ROWS COLS` | Q13, Q12, finite binary16 | Signed Q12 |
 | `add-mul-rhs ROWS COLS` | Two finite binary16 matrices, Q13 | Signed Q11 |
 | `sigmoid DIMS...` | Finite binary16 | Signed Q15 |
 | `tanh DIMS...` | Finite binary16 | Binary16 |
 | `swish DIMS...` | Signed Q13 | Signed Q13 |
 | `deep R C` | Q13, Q12, Q13 | Q10 ReLU of w × (x × z + w) |
-| `softmax R C` | Binary16 rows | Binary16 probabilities |
-| `layernorm R C IN_FL OUT_FL` | Signed fixed point, beta then gamma as binary32 on compiler stdin | Signed fixed point |
+| `softmax DIMS...` | Binary16 rows | Binary16 probabilities |
+| `layernorm DIMS... IN_FL OUT_FL` | Signed fixed point, beta then gamma as binary32 on compiler stdin | Signed fixed point |
 | `glu R C [I] O` | QI split along columns (default Q13) | QO with half as many columns |
 | `matmul [B ...] R K C AF BF YF` | Two batched signed matrices [B,R,K] and [B,K,C] | Signed [B,R,C] |
 | `floor DIMS...`, `exp DIMS...`, `sin DIMS...` | Binary16 | Binary16 |
@@ -93,6 +93,12 @@ preserves the signed 32-bit scale position. For Add and Sub, Y must lie in
 [−126,111]. For Mul the corresponding range for Y − A − B is [−126,112].
 These bounds keep scale and clamp calculations representable in binary32.
 
+For Add, Sub and Mul, specify both shapes separated by `x` when they
+differ. Missing and singleton dimensions broadcast from the right. Each
+launch processes the common contiguous inner axes, up to three. If the
+last axis broadcasts, each element needs its own launch. The graph must
+fit the output buffer. Neither operand needs an expanded copy.
+
 The unary image shaders flatten up to 65,535 elements into a 16-bit row.
 Gather uses a separate row for each index and batch. The flattened width,
 the input row count times the batch count and the output row count times
@@ -101,8 +107,9 @@ scalar or shaped indices. Resize doubles each spatial axis using nearest
 neighbors and floor rounding. Pad adds a one-pixel zero border to a single
 image. Its eight cores encode up to 255 kernels each, or 2,040 channels.
 
-Softmax and LayerNormalization operate along the final axis and divide
-rows into blocks of at most 64. A row has at most 8,191 columns. Softmax
+Softmax and LayerNormalization retain all input axes on both ports.
+They reduce along the last axis, treating the preceding dimensions as
+rows in blocks of at most 64. A row has at most 8,191 columns. Softmax
 needs four bytes per element for scratch. LayerNormalization needs two
 padded binary32 planes and accepts Q1–Q15 inputs and Q1–Q31 outputs.
 The scratch and image cache must fit 416 KiB. GLU uses Q0–Q15, a multiple

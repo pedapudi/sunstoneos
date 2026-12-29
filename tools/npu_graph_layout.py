@@ -17,7 +17,7 @@ CACHE = Path(os.environ.get('SUNSTONE_CACHE', Path.home() / '.cache/sunstoneos')
 CLANG = Path(os.environ.get('SUNSTONE_HOST_CLANG', '/usr/bin/clang-21'))
 SOURCES = ('tools/npu_graph_layout.c', 'drivers/npu/nbg_model.c', 'drivers/npu/nbg_assembly.c', 'drivers/npu/nbg_relocation.c',
            'drivers/npu/nbg_checksum.c')
-HEADERS = ('include/nbg_crc.h', 'include/nbg_model.h', 'include/nbg_assembly.h', 'include/nbg_matmul.h')
+HEADERS = ('include/nbg_crc.h', 'include/nbg_model.h', 'include/nbg_assembly.h', 'include/nbg_matmul.h', 'include/nbg_pointwise.h')
 
 
 def tool():

@@ -14,6 +14,7 @@
 #include "attn_finish.h"
 #include "activation.h"
 #include "nbg_matmul.h"
+#include "nbg_pointwise.h"
 #include "layernorm.h"
 #include "softmax.h"
 #include "glu.h"
@@ -284,8 +285,7 @@ static u32 intermediate(u32 *src, u32 *dst, u32 bytes, int rhs, int mul)
     return src[14];
 }
 
-/* Each pointwise tensor is contiguous. The NN walks W, H and C.
- * Higher dimensions select consecutive samples by byte offset. */
+/* A packed 16-bit tensor's byte length must fit the directory. */
 static u32 elements(unsigned rank, const u32 *sizes)
 {
     if (!rank || rank > 6 || !sizes) return 0;
@@ -303,14 +303,25 @@ static void extents(u32 *p, unsigned rank, const u32 *sizes)
     memcpy(p + 1, sizes, rank * sizeof *sizes);
 }
 
-static size_t emit(struct npu_buffer out, enum npu_op op, u32 rows, u32 cols,
-                   unsigned rank, const u32 *sizes, u32 batch, struct sp_fractions f,
+static size_t emit(struct npu_buffer out, enum npu_op op, unsigned na, const u32 *a,
+                   unsigned nb, const u32 *b, struct sp_fractions f,
                    const struct npu_conv *c, u32 in_scale, u32 out_scale)
 {
     static const char *const layers[] = {"ActivationLayer","TensorAdd_SP","TensorSub_SP",
                                          "TensorMul","ConvolutionReluPoolingLayer2"};
+    struct nbg_pointwise plan;
+    if (!c) {
+        if ((unsigned)op > NPU_SWISH || op == NPU_CONV || !nbg_pointwise(&plan, na, a, nb, b) ||
+            plan.count > out.bytes / 192 || plan.count > UINT32_MAX / 192 ||
+            (na != 2 && op >= NPU_MUL_ADD && op <= NPU_ADD_MUL_RHS)) return 0;
+        int expected = op == NPU_ADD_MUL_RHS ? 11 : op == NPU_SIGMOID ? 15 :
+                       op == NPU_TANH ? 0 : op == NPU_SWISH ? 13 : 12;
+        if (op > NPU_MUL && f.output != expected) return 0;
+    }
+    const u32 rows = c ? c->height : plan.rows, cols = c ? c->width : plan.cols;
+    const u32 batch = c ? 1 : plan.count;
     const u32 chain = op >= NPU_MUL_ADD && op <= NPU_ADD_MUL_RHS, steps = batch + chain;
-    const u32 channels = rank > 2 ? sizes[2] : 1;
+    const u32 channels = c ? 1 : plan.channels;
     const int rhs = op != NPU_MUL_ADD;
     const enum npu_op second = op == NPU_ADD_MUL_RHS ? NPU_MUL : NPU_ADD;
     if (chain) op = second == NPU_MUL ? NPU_ADD : NPU_MUL;
@@ -340,8 +351,9 @@ static size_t emit(struct npu_buffer out, enum npu_op op, u32 rows, u32 cols,
         if (chain) matrix(g.input + 56, cols, rows, stream ? 13 : -1, "input/output[2]");
         if (op == NPU_TANH) matrix(g.output, cols, rows, -1, "uid_1_out_0");
         else tensor(g.output, cols, rows, 0, 5, 1, f.output, 0, "uid_1_out_0");
-        for (u32 i = 0; i < inputs; ++i) extents(g.input + 28 * i, rank, sizes);
-        extents(g.output, rank, sizes);
+        extents(g.input, na, a);
+        if (binary) extents(g.input + 28, nb, b);
+        extents(g.output, plan.rank, plan.sizes);
     }
     pass(&g, 0, layers[activation ? NPU_RELU : op], c ? (sign ? 6 : 2) : 1 + chain, 1 + chain,
          activation ? 7 : stream ? 6 : 2, 1, 4 + chain);
@@ -422,39 +434,27 @@ static size_t emit(struct npu_buffer out, enum npu_op op, u32 rows, u32 cols,
         if (stream) d[48*i + 27] |= ((6*i) & 255) << 4;
         u32 *copy = patch + 7 * (1 + 4*i);
         memcpy(copy, patch + 7, 4 * 28);
-        for (unsigned j = 1; j < 4; ++j)
-            if (copy[7*j+2] == 1 || copy[7*j+2] == 2)
-                copy[7*j+4] = i * rows * cols * channels * 2;
+        /* Binary patches name B, A, Y. Unary patches name A, Y, table. */
+        u32 offset = i * plan.bytes;
+        if (binary) nbg_pointwise_offsets(&plan, i, copy + 14 + 4, copy + 7 + 4);
+        else copy[7 + 4] = offset;
+        copy[7 * (2 + binary) + 4] = offset;
     }
     enum dispatch mode = batch == 1 ? STANDARD : stream ? STREAM_BATCH : BATCH;
     return finish(&g, coeff_bytes, mode, stream || next_extra ? prefix : NULL, next_extra != 0);
 }
 
-static size_t pointwise(struct npu_buffer out, enum npu_op op, unsigned rank, const u32 *sizes,
-                        struct sp_fractions f)
+size_t npu_binary(struct npu_buffer out, enum npu_op op, unsigned na, const u32 *a,
+                  unsigned nb, const u32 *b, int left, int right, int output)
 {
-    u32 count = elements(rank, sizes);
-    if (!count || (unsigned)op > NPU_SWISH || op == NPU_CONV) return 0;
-    u32 cols = sizes[0], rows = rank > 1 ? sizes[1] : 1, channels = rank > 2 ? sizes[2] : 1;
-    u32 batch = count / (rows * cols * channels);
-    if (rows >= 8192 || cols >= 8192 || channels >= 16384 ||
-        batch > out.bytes / 192 || batch > UINT32_MAX / 192 ||
-        (rank != 2 && op >= NPU_MUL_ADD && op <= NPU_ADD_MUL_RHS)) return 0;
-    int expected = op == NPU_ADD_MUL_RHS ? 11 : op == NPU_SIGMOID ? 15 :
-                   op == NPU_TANH ? 0 : op == NPU_SWISH ? 13 : 12;
-    if (op > NPU_MUL && f.output != expected) return 0;
-    return emit(out, op, rows, cols, rank, sizes, batch, f, NULL, 0, 0);
+    if (op != NPU_ADD && op != NPU_SUB && op != NPU_MUL) return 0;
+    return emit(out, op, na, a, nb, b, (struct sp_fractions){left, right, output}, NULL, 0, 0);
 }
 
 size_t npu_pointwise(struct npu_buffer out, enum npu_op op, unsigned rank, const u32 *sizes, int fraction)
 {
     int left = op == NPU_MUL || op == NPU_MUL_ADD || op == NPU_MUL_ADD_RHS ? 13 : fraction;
-    return pointwise(out, op, rank, sizes, (struct sp_fractions){left, 12, fraction});
-}
-
-size_t npu_multiply(struct npu_buffer out, unsigned rank, const u32 *sizes, int left, int right, int output)
-{
-    return pointwise(out, NPU_MUL, rank, sizes, (struct sp_fractions){left, right, output});
+    return emit(out, op, rank, sizes, rank, sizes, (struct sp_fractions){left, 12, fraction}, NULL, 0, 0);
 }
 
 size_t npu_convolution(struct npu_buffer out, const struct npu_conv *c)
@@ -463,7 +463,7 @@ size_t npu_convolution(struct npu_buffer out, const struct npu_conv *c)
     u32 input, output;
     memcpy(&input, &c->input_scale, 4);
     memcpy(&output, &c->output_scale, 4);
-    return emit(out, NPU_CONV, c->height, c->width, 0, NULL, 1, (struct sp_fractions){0}, c, input, output);
+    return emit(out, NPU_CONV, 0, NULL, 0, NULL, (struct sp_fractions){0}, c, input, output);
 }
 
 /* Reconstruct the stored scales after decoding the fused multiplier. */
@@ -471,7 +471,7 @@ size_t npu_reencode_conv(struct npu_buffer out, const struct npu_conv *c,
                          u32 in_scale, u32 out_scale)
 {
     if (!c) return 0;
-    return emit(out, NPU_CONV, c->height, c->width, 0, NULL, 1, (struct sp_fractions){0}, c, in_scale, out_scale);
+    return emit(out, NPU_CONV, 0, NULL, 0, NULL, (struct sp_fractions){0}, c, in_scale, out_scale);
 }
 
 static u32 bits(float x)
@@ -672,8 +672,11 @@ size_t npu_glu(struct npu_buffer out, u32 rows, u32 cols, unsigned input_fl, uns
     return states(&g, 0) ? seal(&g) : 0;
 }
 
-size_t npu_softmax(struct npu_buffer out, u32 rows, u32 cols)
+size_t npu_softmax(struct npu_buffer out, unsigned rank, const u32 *sizes)
 {
+    u32 count = elements(rank, sizes);
+    if (!count) return 0;
+    u32 cols = sizes[0], rows = count / cols;
     struct graph g = {0};
     u32 blocks = softmax_blocks(rows, cols), steps = blocks * SOFTMAX_STEPS;
     struct layout layout = {1,1,1,SOFTMAX_STEPS,steps,1 + blocks * SOFTMAX_PATCHES,
@@ -682,6 +685,8 @@ size_t npu_softmax(struct npu_buffer out, u32 rows, u32 cols)
         !softmax_lower(rows, cols, g.descriptor, g.patch, g.coeff, g.sram)) return 0;
     matrix(g.input, cols, rows, -1, "input/output[0]");
     matrix(g.output, cols, rows, -1, "uid_1_sub_uid_1_out_0");
+    extents(g.input, rank, sizes);
+    extents(g.output, rank, sizes);
     layer(&g, 0, "Softmax2Layer_SP", 1, SOFTMAX_STEPS, 1);
     const u32 counts[] = {2,1,5,2,4};
     for (u32 i = 0, first = 1; i < steps; ++i) {
@@ -694,10 +699,13 @@ size_t npu_softmax(struct npu_buffer out, u32 rows, u32 cols)
     return finish(&g, SOFTMAX_COEFF_BYTES, SOFTMAX, NULL, 0);
 }
 
-size_t npu_layernorm(struct npu_buffer out, u32 rows, u32 cols, const float *beta, const float *gamma,
+size_t npu_layernorm(struct npu_buffer out, unsigned rank, const u32 *sizes, const float *beta, const float *gamma,
                      unsigned input_fl, unsigned output_fl)
 {
     struct graph g = {0};
+    u32 count = elements(rank, sizes);
+    if (!count) return 0;
+    u32 cols = sizes[0], rows = count / cols;
     u32 steps = npu_layernorm_steps(rows, cols);
     if (!steps || !npu_layernorm_parameters(cols, beta, gamma, output_fl)) return 0;
     /* The two dynamic inputs start on separate 64-byte boundaries. */
@@ -710,6 +718,8 @@ size_t npu_layernorm(struct npu_buffer out, u32 rows, u32 cols, const float *bet
                                        state, g.coeff, g.sram, input_fl, output_fl)) return 0;
     matrix(g.input, cols, rows, input_fl, "input/output[0]");
     matrix(g.output, cols, rows, output_fl, "uid_1_out_0");
+    extents(g.input, rank, sizes);
+    extents(g.output, rank, sizes);
     layer(&g, 0, "LayerNormalizationLayer_SP", 1, 5, 1);
     g.coeff_range[1] = NPU_LN_TABLE;
     g.constant_range[1] = g.constant_range[3] = cols * 4;

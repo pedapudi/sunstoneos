@@ -37,7 +37,7 @@ FORMATS = {
 }
 
 
-def layernorm(graph, cols, attrs):
+def layernorm(graph, shape, attrs):
     import numpy as np
     from onnx import numpy_helper
 
@@ -45,11 +45,14 @@ def layernorm(graph, cols, attrs):
     epsilon = float(np.float32(1e-5))
     if attrs.get('epsilon', epsilon) != epsilon or attrs.get('stash_type', 1) != 1:
         raise ValueError('LayerNormalization requires epsilon 1e-5 and float32 statistics')
+    cols = shape[-1]
+    # Bound scalar expansion by the hardware's 13-bit column field.
+    if cols > 8191:
+        raise ValueError('LayerNormalization columns must fit 13 bits')
     params = {t.name: t for t in graph.initializer}
     if (len(graph.input) != 1 or node.input[0] != graph.input[0].name
-            or set(filter(None, node.input[1:])) != params.keys()
-            or any(tuple(t.dims) != (cols,) for t in params.values())):
-        raise ValueError('expected LayerNormalization with constant scale and bias vectors of length COLS')
+            or set(filter(None, node.input[1:])) != params.keys()):
+        raise ValueError('expected constant LayerNormalization scale and bias shared across rows')
     # ONNX takes gamma then beta. The compiler reads beta first.
     gamma = numpy_helper.to_array(params[node.input[1]])
     beta = (numpy_helper.to_array(params[node.input[2]]) if len(node.input) > 2 and node.input[2]
@@ -57,7 +60,9 @@ def layernorm(graph, cols, attrs):
     vectors = [beta, gamma]
     if not all(np.isfinite(v).all() for v in vectors):
         raise ValueError('LayerNormalization scale and bias must be finite')
-    return b''.join(v.astype('<f4').tobytes() for v in vectors)
+    # One affine vector applies to every row. Preserve rank to check ONNX broadcasting.
+    row = (1,) * (len(shape) - 1) + (cols,)
+    return b''.join(np.broadcast_to(v, row).astype('<f4').tobytes() for v in vectors)
 
 
 def check_glu(graph, shapes):
@@ -178,7 +183,7 @@ def reindex(graph, shapes, attrs):
 
 def _canonical_graph(graph):
     """Inline tensor constants and propagate aliases without changing the caller's model."""
-    if not any(n.op_type in ('Constant', 'Identity') for n in graph.node):
+    if not any(n.op_type in ('Constant', 'Identity') or '' in n.output for n in graph.node):
         return graph
     from copy import deepcopy
     graph = deepcopy(graph)
@@ -186,6 +191,8 @@ def _canonical_graph(graph):
     removed = set()
     nodes = []
     for node in graph.node:
+        while node.output and not node.output[-1]:
+            node.output.pop()
         for i, name in enumerate(node.input):
             node.input[i] = aliases.get(name, name)
         if node.op_type == 'Identity':
@@ -236,6 +243,7 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
     dense = (ops in (('MatMul', 'Add'), ('Transpose', 'MatMul', 'Add'), ('Gemm',))
              or (ops in (('MatMul',), ('Transpose', 'MatMul')) and len(graph.input) == 1))
     product = not dense and ops in (('MatMul',), ('MatMul', 'Relu'))
+    binary = ops in (('Add',), ('Sub',), ('Mul',))
     image = ops in (('Pad',), ('Resize',))
     remap = image or ops in (('Gather',), RELATIVE)
     if not (conv or dense or ops in FORMATS):
@@ -265,7 +273,7 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
         a, b, y = (int(q[1:]) for q in parts)
         if not 0 <= a + b - y <= 126:
             raise ValueError('MatMul requires a normal binary32 multiplier no greater than one')
-    elif ops in (('Add',), ('Sub',), ('Mul',)):
+    elif binary:
         parts = (formats or '').split(',')
         fixed = parts if ops == ('Mul',) else parts[2:]
         if (len(parts) != 3 or graph.initializer or len(graph.input) != 2
@@ -296,20 +304,21 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
             raise ValueError('MatMul requires two runtime operands')
         rank = None
 
-    if ops in (('Relu',), ('Sigmoid',), ('Tanh',), ('Sigmoid', 'Mul'),
+    if ops in (('Softmax',), ('LayerNormalization',),
+                ('Relu',), ('Sigmoid',), ('Tanh',), ('Sigmoid', 'Mul'),
                 ('Add',), ('Sub',), ('Mul',), ('Floor',), ('Exp',), ('Sin',), ('Reciprocal',)):
         rank = len(graph.input[0].type.tensor_type.shape.dim)
         if not 1 <= rank <= 6:
-            raise ValueError('pointwise tensors must fit the six NBG dimensions')
+            raise ValueError('expected a tensor with one to six NBG dimensions')
 
     def shape(value):
         tensor = value.type.tensor_type
         dims = tuple(d.dim_value for d in tensor.shape.dim)
         valid_rank = 2 <= len(dims) <= 6 if product else len(dims) == rank
-        if ops == ('Gather',):
+        if binary or ops == ('Gather',):
             valid_rank = 1 <= len(dims) <= 6
         if tensor.elem_type != onnx.TensorProto.FLOAT or not valid_rank or min(dims) <= 0:
-            expected = 'rank 2 to 6' if product else 'rank 1 to 6' if ops == ('Gather',) else f'rank {rank}'
+            expected = 'rank 2 to 6' if product else 'rank 1 to 6' if binary or ops == ('Gather',) else f'rank {rank}'
             raise ValueError(f'expected a static {expected} float32 tensor for {value.name!r}')
         return dims
 
@@ -332,6 +341,16 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
         intermediates.remove(value.name)
     first = graph.node[0]
     attrs = {a.name: onnx.helper.get_attribute_value(a) for a in first.attribute}
+    if binary:
+        from numpy import broadcast_shapes
+        left, right, output = shapes
+        if ((list(first.input) != inputs and (ops == ('Sub',) or list(first.input) != inputs[::-1]))
+                or output != broadcast_shapes(left, right)):
+            raise ValueError('expected compatible pointwise operands and broadcast output')
+        args = ['compile', first.op_type.lower(), *map(str, left)]
+        if left != right:
+            args.extend(['x', *map(str, right)])
+        return args + fixed, None
     if ops == ('Concat',):
         if len(inputs) != 2 or list(first.input) != inputs or attrs.get('axis') not in (1, -3):
             raise ValueError('expected two Concat inputs in channel order')
@@ -345,8 +364,9 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
         if ops == ('Pad',):
             args.append(parts[0][1:])
         return args, data
-    # Split defaults to axis 0. Softmax and LayerNormalization default to the last axis.
-    if attrs.get('axis', 0 if ops == GLU else -1) not in (-1, 1):
+    # Before opset 13 Softmax flattens the suffix starting at axis 1 by default.
+    default_axis = 0 if ops == GLU else 1 if ops == ('Softmax',) and version < 13 else -1
+    if attrs.get('axis', default_axis) not in (-1, len(shapes[0]) - 1):
         raise ValueError('expected operation over the final axis')
 
     # Tensor positions refer to graph inputs even for commutative nodes.
@@ -368,8 +388,8 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
     if len(set(shapes)) != 1:
         raise ValueError('all tensor shapes must match without broadcasting')
     if ops == ('LayerNormalization',):
-        rows, cols = shapes[0]
-        return ['compile', 'layernorm', str(rows), str(cols), *(f[1:] for f in formats.split(','))], layernorm(graph, cols, attrs)
+        args = ['compile', 'layernorm', *map(str, shapes[0]), *(f[1:] for f in parts)]
+        return args, layernorm(graph, shapes[0], attrs)
 
     op = '-'.join(ops).lower()
     if ops == ('Sigmoid', 'Mul'):
@@ -393,14 +413,11 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
             op += '-rhs'
         elif ops != ('Mul', 'Add') or operands != [intermediate, extra]:
             raise ValueError('expected (x * z) + w, w + (x * z) or w * (x + z) in input order x, z, w')
-    if (list(first.input) != inputs and
-            (ops not in (('Add',), ('Mul',)) or list(first.input) != inputs[::-1])):
+    if list(first.input) != inputs:
         raise ValueError('node operands must match graph inputs in order')
     args = ['compile', op, *map(str, shapes[0])]
     if op in ('relu', 'reciprocal'):
         args.append('f16' if formats == 'f16,f16' else formats.split(',')[0][1:])
-    elif op in ('add', 'sub', 'mul'):
-        args.extend(fixed)
     return args, None
 
 

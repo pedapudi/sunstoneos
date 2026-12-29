@@ -13,7 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = ('tools/npu-fixtures.json', 'drivers/npu/nbg_assembly.c', 'drivers/npu/nbg_relocation.c', 'drivers/npu/nbg_model.c',
-                'drivers/npu/nbg_checksum.c', 'include/nbg_crc.h', 'include/nbg_assembly.h', 'include/nbg_matmul.h', 'include/nbg_model.h',
+                'drivers/npu/nbg_checksum.c', 'include/nbg_crc.h', 'include/nbg_assembly.h', 'include/nbg_matmul.h', 'include/nbg_pointwise.h', 'include/nbg_model.h',
                 'tools/npu-nbg-mutate.py', 'checks/nbg-graph-admission.py')
 GATE_RUNS = [['--output', '{output}', '--graphs', '{fixture:npu-graphs}']]
 GRAPHS = ('add', 'sub', 'mul', 'relu', 'sig', 'tanh', 'swish', 'ln176', 'ln64', 'sm64', 'sm32', 'chainA', 'chainB',
@@ -234,7 +234,7 @@ def main():
          [('nbg_assembly.c', '(word(image->nn + word_index * 4) >> 16) > t.logical_bytes) return 0;', '0) return 0;')])
     # 3. A mismatched shape or type.
     case('second graph input is larger than the first', 'mul', [(INPUT, 112 + 4, u32(352))],
-         [('nbg_assembly.c', 'a.logical_bytes != b.logical_bytes) return 0;', '0) return 0;')])
+         [('nbg_assembly.c', 'struct nbg_pointwise p;', 'struct nbg_pointwise p; return 1;')])
     case('second graph input has another type than the first', 'add', [(INPUT, 112 + 28, u32(5) + u32(0) + u32(1) + u32(13))],
          [('nbg_assembly.c', 'a.format != b.format || a.quantization != b.quantization ||', '0 ||')])
     # 4. Aliasing with the output: move the third operation's output ring of graph "deep" onto its second input.
