@@ -21,7 +21,6 @@
 #include "deep.h"
 #include "shader.h"
 #include "division.h"
-#include "pad.h"
 #include "resize.h"
 #include "gather.h"
 #include "relative.h"
@@ -722,15 +721,22 @@ size_t npu_layernorm(struct npu_buffer out, unsigned rank, const u32 *sizes, con
 
 size_t npu_pad(struct npu_buffer out, u32 width, u32 height, u32 channels, int32_t position)
 {
+    return npu_pad_edges(out, width, height, channels, position, (struct npu_border){1,1,1,1,0});
+}
+
+size_t npu_pad_edges(struct npu_buffer out, u32 width, u32 height, u32 channels,
+                     int32_t position, struct npu_border b)
+{
     struct graph g = {0};
     struct layout layout = {1,1,1,1,1,5,72,1,0,0,0,0};
     u32 bytes = npu_pad_coeff_bytes(channels);
     if (!bytes || !begin(&g, out, "f_NCHW", layout)) return 0;
     if (g.capacity < bytes ||
-        !npu_pad_lower(width, height, channels, g.descriptor, g.coeff, g.sram)) return 0;
+        !npu_pad_lower(width, height, channels, b, g.descriptor, g.coeff, g.sram)) return 0;
     g.coeff_range[1] = bytes;
     tensor(g.input, width, height, channels, 5, 1, position, 0, "input/output[0]");
-    tensor(g.output, width + 2, height + 2, channels, 5, 1, position, 0, "uid_1_out_0");
+    tensor(g.output, width + b.left + b.right, height + b.top + b.bottom, channels,
+           5, 1, position, 0, "uid_1_out_0");
     pass(&g, 0, "TensorPadOperation2", 1, 1, 2, 1, 4);
     const u32 patch[][7] = {{1,20,8,UINT32_MAX},{0,20,0,0,0,1},{1,24,1},{1,28,2},{1,20,5,0,0,1}};
     memcpy(g.patch, patch, sizeof patch);
@@ -906,12 +912,18 @@ size_t npu_relative_shift(struct npu_buffer out, u32 heads, u32 frames)
 
 size_t npu_resize(struct npu_buffer out, u32 width, u32 height, u32 channels)
 {
+    return npu_resize_to(out, width, height, channels, 2 * width, 2 * height);
+}
+
+size_t npu_resize_to(struct npu_buffer out, u32 width, u32 height, u32 channels, u32 ow, u32 oh)
+{
     struct graph g = {0};
+    u32 bytes = shader_resize_bytes(width, height, ow, oh);
     u32 *state = shader_graph(&g, out, "TensorScale", 1, SHADER_RESIZE_STATE_BYTES,
-                              SHADER_RESIZE_CODE_BYTES, SHADER_RESIZE_PATCH_PROGRAM, NULL, 0, 0);
-    if (!state || !shader_resize(width, height, channels, g.coeff, state)) return 0;
+                              bytes, SHADER_RESIZE_PATCH_PROGRAM, NULL, 0, 0);
+    if (!state || !shader_resize(width, height, channels, ow, oh, g.coeff, state)) return 0;
     tensor(g.input, width, height, channels, 1, 0, 0x3f800000, 0, "input/output[0]");
-    tensor(g.output, width * 2, height * 2, channels, 1, 0, 0x3f800000, 0, "uid_1_out_0");
+    tensor(g.output, ow, oh, channels, 1, 0, 0x3f800000, 0, "uid_1_out_0");
     return seal(&g);
 }
 

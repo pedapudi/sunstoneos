@@ -627,11 +627,24 @@ static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, 
         }
         if (h->input_count == 2) return subsample(&r, cancel);
         unsigned channels = r.x[0].sizes[2];
-        if (op.kind == 1)
-            return matches(&r, npu_resize(r.canonical, cols, rows, channels)) &&
-                   shader_resize_evaluate(cols, rows, channels, input, output);
-        return matches(&r, npu_pad(r.canonical, cols, rows, channels, r.x[0].fixed_position)) &&
-               npu_pad_evaluate(cols, rows, channels, input, output);
+        if (op.kind == 1) {
+            unsigned ow = r.y[0].sizes[0], oh = r.y[0].sizes[1];
+            return matches(&r, npu_resize_to(r.canonical, cols, rows, channels, ow, oh)) &&
+                   shader_resize_evaluate(cols, rows, channels, ow, oh, input, output);
+        }
+        struct nbg_span desc;
+        uint32_t d[48];
+        if (!nbg_model_section(&r.model, NBG_NN, &desc) || desc.bytes != sizeof d) return 0;
+        memcpy(d, desc.data, sizeof d);
+        struct npu_border b = {
+            .left = (int)(d[18] >> 29 & 1) * 16 - (int)(d[4] >> 16 & 1) * 8 - (int)(d[2] & 7),
+            .top = (int)(d[18] >> 30 & 1) * 16 - (int)(d[4] >> 17 & 1) * 8 - (int)(d[2] >> 3 & 7),
+            .code = (int16_t)(d[15] >> 2)
+        };
+        b.right = (int)(d[3] >> 6 & 8191) - (int)(d[1] >> 6 & 8191) - b.left;
+        b.bottom = (int)(d[3] >> 19) - (int)(d[1] >> 19) - b.top;
+        return matches(&r, npu_pad_edges(r.canonical, cols, rows, channels, r.x[0].fixed_position, b)) &&
+               npu_pad_evaluate(cols, rows, channels, b, input, output);
     }
     if (r.x[0].format == 0) {
         unsigned heads = r.x[0].sizes[2];

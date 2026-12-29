@@ -217,10 +217,16 @@ static size_t compile(struct npu_buffer b, int n, char **a)
         for (unsigned i = 0; i < sizeof shaders / sizeof *shaders; ++i)
             if (!strcmp(a[0], shaders[i])) return npu_unary(b, i, rank, sizes);
     }
-    if ((n == 4 || n == 5) && !strcmp(a[0], "pad")) {
+    if ((n == 4 || n == 5 || n == 9 || n == 10) && !strcmp(a[0], "pad")) {
         int f = 13;
-        if (n == 5 && !position(a[4], &f)) return 0;
-        return npu_pad(b, number(a[1]), number(a[2]), number(a[3]), f);
+        struct npu_border border = {1,1,1,1,0};
+        int code = 0;
+        if ((n >= 5 && !position(a[4], &f)) ||
+            (n >= 9 && (!position(a[5], &border.top) || !position(a[6], &border.left) ||
+                        !position(a[7], &border.bottom) || !position(a[8], &border.right))) ||
+            (n == 10 && (!position(a[9], &code) || code < INT16_MIN || code > INT16_MAX))) return 0;
+        border.code = code;
+        return npu_pad_edges(b, number(a[1]), number(a[2]), number(a[3]), f, border);
     }
     if (!strcmp(a[0], "layernorm")) {
         int dims = n - 3;
@@ -236,6 +242,8 @@ static size_t compile(struct npu_buffer b, int n, char **a)
         free(params);
         return nbytes;
     }
+    if (n == 6 && !strcmp(a[0], "resize"))
+        return npu_resize_to(b, number(a[1]), number(a[2]), number(a[3]), number(a[4]), number(a[5]));
     if (n == 4 && !strcmp(a[0], "resize")) return npu_resize(b, number(a[1]), number(a[2]), number(a[3]));
     if (n != 3) return 0;
     unsigned rows = number(a[1]), cols = number(a[2]);
@@ -395,8 +403,8 @@ int main(int argc, char **argv)
               "npucc compile gather-axis AXIS RANK DIMS... [INDEX_DIMS...] < int32-indices\n"
               "npucc compile relative-shift HEADS FRAMES (FP32)\n"
               "npucc compile concat W H LEFT_CHANNELS RIGHT_CHANNELS\n"
-              "npucc compile resize W H CHANNELS\n"
-              "npucc compile pad W H CHANNELS [F]\n"
+              "npucc compile resize W H CHANNELS [OUT_W OUT_H]\n"
+              "npucc compile pad W H CHANNELS [F [TOP LEFT BOTTOM RIGHT [CODE]]]\n"
               "npucc compile layernorm DIMS... IN_FL OUT_FL < beta-gamma\n"
               "npucc compile matmul|matmul-relu [B ...] R K C A_FL B_FL Y_FL\n"
               "npucc compile matmul|matmul-relu [A ...] R K x [B ...] K C A_FL B_FL Y_FL\n"

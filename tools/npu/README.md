@@ -76,7 +76,8 @@ are dictionaries of raw tensor bytes by name.
 | `floor DIMS...`, `exp DIMS...`, `sin DIMS...` | Binary16 | Binary16 |
 | `gather R C N` | Binary16, N constant INT32 row indices on compiler stdin | N rows |
 | `gather-axis AXIS RANK DIMS... [INDEX_DIMS...]` | Binary16, constant INT32 indices on stdin | Replace the selected axis with the index shape |
-| `resize W H C`, `pad W H C [F]` | NCHW image, binary16 or signed QF (default Q13) respectively | Double both dimensions or zero-pad one pixel per side |
+| `resize W H C [OUT_W OUT_H]` | Binary16 NCHW image | Nearest neighbors, default 2× |
+| `pad W H C [F [TOP LEFT BOTTOM RIGHT [CODE]]]` | Signed QF NCHW image (default Q13) | Crop or fill a constant border |
 | `concat W H LEFT RIGHT` | Two binary16 NCHW images, batch one, LEFT and RIGHT channels | One image with LEFT + RIGHT channels |
 | `relative-shift H T` | FP32 [H,T,2T−1] | FP32 [H,T,T] |
 | `reciprocal DIMS... F` or `reciprocal DIMS... f16` | Signed Q0–Q15 or binary16 | Saturated Q15 or binary16 |
@@ -103,9 +104,18 @@ The unary image shaders flatten up to 65,535 elements into a 16-bit row.
 Gather uses a separate row for each index and batch. The flattened width,
 the input row count times the batch count and the output row count times
 the batch count must each fit 16 bits. The CLI accepts zero-based axes and
-scalar or shaped indices. Resize doubles each spatial axis using nearest
-neighbors and floor rounding. Pad adds a one-pixel zero border to a single
-image. Its eight cores encode up to 255 kernels each, or 2,040 channels.
+scalar or shaped indices. Resize maps each output coordinate x
+to floor(x × input extent / output extent). Width and height use 16 bits.
+Each image must fit a 32-bit byte count. ONNX Resize accepts one NCHW
+image with `--formats f16,f16`, asymmetric coordinates and floor rounding.
+Supply constant sizes or scales that select the same pixels as those sizes.
+Pad defaults to a one-pixel zero border on a
+single image. Negative counts crop. Top and left range from −15 to 16
+because the NN reads at signed five-bit offsets. Both input and output
+spatial dimensions must fit 13 bits. Eight cores encode up to 2,040
+channels. The CLI takes a signed INT16 fill code. The ONNX importer
+rounds a constant fill to the nearest code at the selected position
+(ties to even) and rejects overflow.
 
 Softmax and LayerNormalization retain all input axes on both ports.
 They reduce along the last axis, treating the preceding dimensions as

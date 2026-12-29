@@ -22,10 +22,13 @@ u32 npu_pad_coeff_bytes(u32 channels)
     return bytes + ((6 * channels + LINE - 1) & ~(LINE - 1u));
 }
 
-static int supported(u32 w, u32 h, u32 channels)
+static int supported(u32 w, u32 h, u32 channels, struct npu_border b)
 {
-    return w && w <= 8191 - 2 && h && h <= 8191 - 2 && npu_pad_coeff_bytes(channels) &&
-           (uint64_t)2 * (w + 2) * (h + 2) * channels <= UINT32_MAX;
+    int64_t x = (int64_t)w + b.left + b.right, y = (int64_t)h + b.top + b.bottom;
+    return npu_pad_coeff_bytes(channels) &&
+           w && w <= 8191 && h && h <= 8191 && (uint64_t)2 * w * h * channels <= UINT32_MAX &&
+           x > 0 && x <= 8191 && y > 0 && y <= 8191 && 2 * x * y * channels <= UINT32_MAX &&
+           b.left >= -15 && b.left <= 16 && b.top >= -15 && b.top <= 16;
 }
 
 static void put(uint8_t *stream, u32 *at, u32 value, u32 bits)
@@ -69,10 +72,10 @@ static void identity(uint8_t *header, u32 channels)
         stream[6 * c] = 128;
 }
 
-int npu_pad_lower(u32 w, u32 h, u32 channels, u32 d[48], u32 *coeff, u32 *sram)
+int npu_pad_lower(u32 w, u32 h, u32 channels, struct npu_border b, u32 d[48], u32 *coeff, u32 *sram)
 {
-    if (!d || !coeff || !sram || !supported(w, h, channels)) return 0;
-    const u32 x = w + 2, y = h + 2;
+    if (!d || !coeff || !sram || !supported(w, h, channels, b)) return 0;
+    const u32 x = w + b.left + b.right, y = h + b.top + b.bottom;
     const u32 in = 2 * w * h, out = 2 * x * y;
     /* A 3x3 tile needs two extra columns of input. Keep its rows
      * within 320 INT16 slots and its outputs within 512 accumulators
@@ -91,15 +94,16 @@ int npu_pad_lower(u32 w, u32 h, u32 channels, u32 d[48], u32 *coeff, u32 *sram)
     u32 block = (per_core + blocks - 1) / blocks;
     u32 image = 2 * (tx + 2) * ty * channels;
     if (image > in * channels) image = in * channels;
-    /* Depthwise 3x3 with only the top left tap set. The two signed
-     * four-bit input offsets are -1. Words 2 and 4 split each offset
-     * after bit two. Out-of-bounds reads return the constant zero. */
+    /* The unit tap reads (u-left, v-top). Words 2, 4 and 18 split each
+     * signed five-bit offset after bits two and three. The output extents determine
+     * the trailing edges. Out-of-bounds reads use the code in word 15. */
+    u32 dx = -b.left & 31, dy = -b.top & 31;
     memset(d, 0, 48 * sizeof *d);
     d[0] = 7u << 29 | block << 20 | 1u << 6 | KERNEL << 2 | 2;
     d[1] = h << 19 | w << 6;
-    d[2] = (127u & 31) << 27 | 7u << 3 | 7u;
+    d[2] = (127u & 31) << 27 | (dy & 7) << 3 | (dx & 7);
     d[3] = y << 19 | x << 6 | 1u << 3;
-    d[4] = ty << 25 | tx << 18 | 3u << 16 | 1u << 14 | channels;
+    d[4] = ty << 25 | tx << 18 | (dy >> 3 & 1) << 17 | (dx >> 3 & 1) << 16 | 1u << 14 | channels;
     /* The kernel cache takes priority. As in depthwise.c, allow a
      * four-line burst at its end. Stream input if the image won't fit. */
     u32 cache = (npu_pad_coeff_bytes(channels) + 3 * LINE + 255) & ~255u;
@@ -114,10 +118,10 @@ int npu_pad_lower(u32 w, u32 h, u32 channels, u32 d[48], u32 *coeff, u32 *sram)
         d[14] = d[11];
     }
     *sram = d[12] = d[11] + cache;
-    d[15] = 3u << 28 | 7u << 19; /* Unit multiplier, three INT16 formats. */
+    d[15] = 3u << 28 | 7u << 19 | (u32)(uint16_t)b.code << 2; /* Unit multiplier, three INT16 formats. */
     d[16] = in << 16 | (2 * w);
     d[17] = 2 * x;
-    d[18] = 7u << 28;
+    d[18] = 1u << 28 | (dx >> 4) << 29 | (dy >> 4) << 30;
     d[21] = (1u << 26) - 1;
     d[19] = d[21] | ((in % LINE == 0) << 26) |
                     ((out % LINE == 0) << 27);
@@ -132,16 +136,24 @@ int npu_pad_lower(u32 w, u32 h, u32 channels, u32 d[48], u32 *coeff, u32 *sram)
     return 1;
 }
 
-int npu_pad_evaluate(u32 w, u32 h, u32 channels, const void *input, void *output)
+int npu_pad_evaluate(u32 w, u32 h, u32 channels, struct npu_border b, const void *input, void *output)
 {
-    if (!input || !output || !supported(w, h, channels)) return 0;
+    if (!input || !output || !supported(w, h, channels, b)) return 0;
     const uint8_t *src = input;
     uint8_t *dst = output;
-    const u32 pitch = 2 * (w + 2);
-    memset(dst, 0, channels * (h + 2) * pitch);
+    u32 x = w + b.left + b.right, y = h + b.top + b.bottom;
+    u32 bytes = 2 * x * y * channels;
+    if (!b.code) memset(dst, 0, bytes);
+    else for (u32 i = 0; i < bytes; i += 2) memcpy(dst + i, &b.code, 2);
+
+    /* Copy the intersection of the translated input and the output. */
+    int left = b.left > 0 ? b.left : 0, end = b.left + (int)w;
+    if (end > (int)x) end = x;
+    if (end <= left) return 1;
     for (u32 c = 0; c < channels; c++)
-        for (u32 row = 0; row < h; row++)
-            memcpy(dst + (c * (h + 2) + row + 1) * pitch + 2,
-                   src + (c * h + row) * 2 * w, 2 * w);
+        for (u32 row = 0; row < y; row++)
+            if (row - b.top < h)
+                memcpy(dst + 2 * ((c * y + row) * x + left),
+                       src + 2 * ((c * h + row - b.top) * w + left - b.left), 2 * (end - left));
     return 1;
 }

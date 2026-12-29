@@ -1,6 +1,7 @@
 #ifndef SUNSTONE_NPUCC_H
 #define SUNSTONE_NPUCC_H
 #include "conv.h"
+#include "pad.h"
 #include "attention.h"
 #include "shader.h"
 #include "linear.h"
@@ -66,9 +67,18 @@ size_t npu_gather_axis(struct npu_buffer, unsigned rank, const uint32_t *sizes, 
 size_t npu_concat(struct npu_buffer out, uint32_t width, uint32_t height, uint32_t left, uint32_t right);
 /* FP32 score alignment using one shader and three transpose commands. */
 size_t npu_relative_shift(struct npu_buffer, uint32_t heads, uint32_t frames);
-/* NCHW, batch one. Double both spatial dimensions (half) or zero-pad by one (signed QF). */
+/* NCHW, batch one. Nearest binary16 with asymmetric coordinates and floor rounding.
+ * The short form doubles both spatial dimensions. */
 size_t npu_resize(struct npu_buffer, uint32_t width, uint32_t height, uint32_t channels);
+size_t npu_resize_to(struct npu_buffer, uint32_t width, uint32_t height, uint32_t channels,
+                     uint32_t out_width, uint32_t out_height);
+/* Zero-pad by one (signed QF). */
 size_t npu_pad(struct npu_buffer, uint32_t width, uint32_t height, uint32_t channels, int32_t position);
+
+/* The NN reads at signed five-bit offsets (-left, -top). Spatial extents
+ * fit 13 bits. Each of eight cores encodes up to 255 channels. */
+size_t npu_pad_edges(struct npu_buffer, uint32_t width, uint32_t height, uint32_t channels,
+                     int32_t position, struct npu_border border);
 
 /* One temporal window [158,176] and a binary16 residual [128,176].
  * The projection consumes the quantized SiLU result. Pointwise weights

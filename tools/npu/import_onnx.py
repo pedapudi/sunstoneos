@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Compile a float32 ONNX graph to an A733 network binary on stdout."""
 import argparse
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -116,7 +117,7 @@ def relative_shift(graph, shapes):
     return ['compile', 'relative-shift', str(heads), str(frames)], None
 
 
-def reindex(graph, shapes, attrs):
+def reindex(graph, shapes, attrs, position=None):
     from onnx import TensorProto, numpy_helper
 
     node = graph.node[0]
@@ -163,21 +164,55 @@ def reindex(graph, shapes, attrs):
                 raise ValueError('invalid Pad axis')
             axes = [i % 4 for i in axes]
         pads = constant(1, (2 * len(axes),), TensorProto.INT64).tolist()
-        if (attrs.get('mode', b'constant') != b'constant'
-                or len(set(axes)) != len(axes) or not {2, 3}.issubset(axes)
-                or pads != [int(i >= 2) for i in axes] * 2
-                or (len(node.input) >= 3 and node.input[2] and constant(2, (), TensorProto.FLOAT) != 0)
-                or output != (1, channels, height + 2, width + 2)):
-            raise ValueError('expected a one-pixel zero border on all four sides')
+        starts, ends = [0] * 4, [0] * 4
+        for i, axis in enumerate(axes):
+            starts[axis], ends[axis] = pads[i], pads[i + len(axes)]
+        if (attrs.get('mode', b'constant') != b'constant' or len(set(axes)) != len(axes)
+                or any(starts[:2] + ends[:2])
+                or output != tuple(d + a + b for d, a, b in zip(source, starts, ends))):
+            raise ValueError('expected constant spatial Pad with matching output shape')
+        code = 0
+        if len(node.input) >= 3 and node.input[2]:
+            value = constant(2, (), TensorProto.FLOAT).item()
+            try:
+                code = round(math.ldexp(value, position))
+            except OverflowError as exc:
+                raise ValueError('Pad value exceeds fixed-point range') from exc
+            if not -32768 <= code <= 32767:
+                raise ValueError('Pad value exceeds fixed-point range')
+        args = [width, height, channels, position, *starts[2:], *ends[2:], code]
+        return ['compile', 'pad', *map(str, args)], None
     else:
         attrs.setdefault('mode', b'nearest')
+        axes = attrs.pop('axes', [0, 1, 2, 3])
         if (attrs != dict(mode=b'nearest', coordinate_transformation_mode=b'asymmetric', nearest_mode=b'floor')
-                or len(node.input) != 3
-                or constant(2, (4,), TensorProto.FLOAT).tolist() != [1, 1, 2, 2]
-                or output != (1, channels, height * 2, width * 2)):
-            raise ValueError('expected 2x nearest Resize with asymmetric coordinates and floor rounding')
+                or not axes or any(i < -4 or i >= 4 for i in axes)
+                or len({i % 4 for i in axes}) != len(axes) or source[:2] != output[:2]
+                or max(*source[2:], *output[2:]) > 65535):
+            raise ValueError('expected spatial nearest Resize with asymmetric coordinates and floor rounding')
         if node.input[1]:
             constant(1, (0,), TensorProto.FLOAT)
+        expected = list(source)
+        if len(node.input) == 4 and node.input[3]:
+            if node.input[2]:
+                constant(2, (0,), TensorProto.FLOAT)
+            for axis, size in zip(axes, constant(3, (len(axes),), TensorProto.INT64)):
+                expected[axis] = int(size)
+        else:
+            for axis, scale in zip(axes, constant(2, (len(axes),), TensorProto.FLOAT).tolist()):
+                if not 0 < scale < float('inf') or (axis % 4 < 2 and scale != 1):
+                    raise ValueError('expected positive spatial Resize scales')
+                # Rounding the output size down can change which pixels the
+                # scale selects. Only substitute sizes for equivalent scales.
+                num, den = scale.as_integer_ratio()
+                n = source[axis]
+                m = expected[axis] = n * num // den
+                if m != output[axis] or (n * num != m * den and
+                        any(x * den // num != x * n // m for x in range(m))):
+                    raise ValueError('Resize scales must select the same pixels as the output sizes')
+        if tuple(expected) != output:
+            raise ValueError('Resize sizes must match the output tensor')
+        return ['compile', 'resize', *map(str, (width, height, channels, output[3], output[2]))], None
     return ['compile', node.op_type.lower(), str(width), str(height), str(channels)], None
 
 
@@ -360,10 +395,7 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
             raise ValueError('expected NCHW Concat with batch one and matching spatial dimensions')
         return ['compile', 'concat', str(width), str(height), str(left), str(right)], None
     if remap:
-        args, data = reindex(graph, shapes, attrs)
-        if ops == ('Pad',):
-            args.append(parts[0][1:])
-        return args, data
+        return reindex(graph, shapes, attrs, int(parts[0][1:]) if ops == ('Pad',) else None)
     # Before opset 13 Softmax flattens the suffix starting at axis 1 by default.
     default_axis = 0 if ops == GLU else 1 if ops == ('Softmax',) and version < 13 else -1
     if attrs.get('axis', default_axis) not in (-1, len(shapes[0]) - 1):

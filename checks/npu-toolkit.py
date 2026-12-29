@@ -98,6 +98,15 @@ for op, digest in (
     graph.write_bytes(run('compile', op, 62, 1024))
     assert hashlib.sha256(run('emulate', graph, data=finite)).hexdigest() == digest, op
 
+# Resize one axis up and the other down. The last group writes one pixel.
+nb = run('compile', 'resize', 13, 9, 3, 17, 6)
+assert hashlib.sha256(nb).hexdigest() == 'a819d294b6f92e9a56c0ac7f700d5350f296866baec7b4f2e145ccc3ce06e485'
+graph.write_bytes(nb)
+pixels = np.arange(3 * 9 * 13, dtype='<u2').reshape(3, 9, 13)
+expected = pixels[:, np.arange(6) * 9 // 6, :][:, :, np.arange(17) * 13 // 17]
+assert run('emulate', graph, data=pixels.tobytes()) == expected.tobytes()
+run('compile', 'resize', 13, 9, 3, 65536, 6, reject=True)
+
 # Gather a matrix of signed indices from each batch. The final vector is partial.
 indices = np.array([[-7, -1], [1, 1], [3, -7]], dtype='<i4')
 nb = run('compile', 'gather-axis', 1, 3, 2, 7, 13, 3, 2, data=indices.tobytes())
@@ -170,6 +179,15 @@ assert hashlib.sha256(nb).hexdigest() == 'e3f3b67981c64c0f2ae5703475d2edad731c16
 graph.write_bytes(nb)
 image = np.arange(11*24*24, dtype='<i2').reshape(11, 24, 24) - 3000
 assert run('emulate', graph, data=image.tobytes()) == np.pad(image, ((0,0),(1,1),(1,1))).tobytes()
+# Asymmetric border with one zero leading edge and Q13 fill -1.
+nb = run('compile', 'pad', 17, 9, 3, 13, 0, 4, 2, 0, -8192)
+assert hashlib.sha256(nb).hexdigest() == 'e5abab43c37166dfdb6a49d3f7af696769a7252217eb85ab40eedf225a091c7f'
+graph.write_bytes(run('compile', 'pad', 17, 9, 3, 13, -3, 14, 5, -10, -12345))
+image = np.arange(3*9*17, dtype='<i2').reshape(3, 9, 17)
+expected = np.pad(image[:, 3:, :-10], ((0,0),(0,5),(14,0)), constant_values=-12345)
+assert run('emulate', graph, data=image.tobytes()) == expected.tobytes()
+run('compile', 'pad', 17, 9, 3, 13, 17, 0, 0, 0, reject=True)
+run('compile', 'pad', 17, 9, 3, 13, 1, 1, 1, 1, 32768, reject=True)
 run('compile', 'pad', 8190, 1, 1, reject=True)
 # Multi-line core streams with the image too large for the remaining SRAM.
 nb = run('compile', 'pad', 28, 28, 1024, 11)
