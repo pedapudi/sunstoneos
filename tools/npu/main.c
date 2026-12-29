@@ -148,7 +148,9 @@ static int read_vision(void *context, struct npu_vision_step *s)
     s->src_pitch = h[3];
     s->dst_pitch = h[4];
     s->height = h[5];
-    s->halo = h[6];
+    s->halo = h[6] & 31;
+    if (h[6] >> 5 > (512-96)*4) return 0;
+    s->bank_ring = (h[6] >> 5) * 256;
     if (p->bytes < sizeof s->words || s->bytes > p->bytes - sizeof s->words) return 0;
     memcpy(s->words, p->data, sizeof s->words);
     s->coeff = p->data + sizeof s->words;

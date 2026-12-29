@@ -668,6 +668,32 @@ graph.write_bytes(nbg_fixture.rewrite(nb, lambda s: struct.pack_into(
     '<I', s[nbg_fixture.NN], 2*192 + 32*4, 36 << 16 | 9)))
 run('inspect', graph, reject=True)
 
+# Each bank reads both channels but writes just one of them.
+def point(outputs, matrix):
+    return sections_of(run('compile', 'conv', 16, 16, 2, outputs, 1, 0, 1, 0, 1, 0,
+                           1, 0, 1, data=bytes(matrix) + bytes(outputs*4)))
+
+
+outer = Layer(point(2, [1, 0, 0, 1]))
+swap = Layer(point(2, [0, 1, 1, 0]))
+swap.groups = [point(1, [0, 1]), point(1, [1, 0])]
+grouped = Vision()
+grouped._bands([outer, swap, outer], 0, 0, 0, True, True)
+swapped = grouped.compile(work / 'npucc', 0x3f800000, 0x3f800000, 4)
+graph.write_bytes(swapped)
+plane = bytes(range(256))
+assert run('emulate', graph, data=plane + plane[::-1]) == plane[::-1] + plane
+
+
+def overlap_bank(sections):
+    patches = sections[nbg_fixture.PATCH]
+    start = struct.unpack_from('<I', patches, (1+5+2)*28 + 16)[0]
+    struct.pack_into('<I', patches, (1+5+6+2)*28 + 16, start)
+
+
+graph.write_bytes(nbg_fixture.rewrite(swapped, overlap_bank))
+run('emulate', graph, data=plane + plane[::-1], reject=True)
+
 start = struct.pack('<3IffII', 3, 2, 0, 1, 1, 4, 0) + center(7, 3, 0, 0, 0)
 # The CLI must size its external pool independently of the embedded workspace.
 far = (1 << 22) + 32

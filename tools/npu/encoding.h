@@ -9,6 +9,7 @@ struct npu_vision_step {
      * vertical extent. Bits 0/1 retain top/bottom padding, bits 2/3
      * select external ports. Bit 4 preserves the projection shape for Add. */
     uint32_t src_pitch, dst_pitch, height, halo;
+    uint32_t bank_ring; /* Shared output extent for consecutive private channel banks. */
     int encoded; /* The decoder compares the entire placed graph at the end. */
     uint32_t words[48];
     const uint8_t *coeff;

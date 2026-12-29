@@ -566,6 +566,11 @@ static int read_vision(void *context, struct npu_vision_step *s)
     if (vision_add(r, r->step)) s->halo |= VISION_PROJECTION;
     s->src_pitch = (d[16] >> 16) | (d[26] << 16);
     s->dst_pitch = (d[8] >> 16) | (d[26] & 0xffff0000);
+    /* A partial channel bank writes fewer planes than the ring owns.
+     * Reconstruct the start from the preceding banks, never the patch. */
+    uint64_t ring = (uint64_t)(d[18] & NO_RING)*64;
+    if (ring > (((uint64_t)s->dst_pitch * (d[4] & 16383) + 255u) & ~UINT64_C(255)))
+        s->bank_ring = ring;
     s->coeff = coeff.data;
     s->bytes = coeff.bytes;
     return 1;

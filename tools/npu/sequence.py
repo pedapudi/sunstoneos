@@ -318,7 +318,7 @@ def _ports(compiler, payloads, operands, banks=()):
     return tensors
 
 
-def _fuse(compiler, payloads, ports, tensors, x, y, banks, add):
+def _fuse(compiler, payloads, ports, tensors, x, y, banks, add, stages):
     """Keep a single image chain inside the device. No value may escape early."""
     previous = x
     for names in ports:
@@ -333,6 +333,8 @@ def _fuse(compiler, payloads, ports, tensors, x, y, banks, add):
         fields = sections_of(payload)
         height = int(tensors[ports[i][0]]['sizes'].split(',')[1]) if i in banks else None
         layers.append(Layer(fields, height))
+    for i in range(1, len(layers)-1):
+        layers[i].split_filters(compiler, *stages[i])
     program = Vision()
     program.chain(layers, add and add[1])
     if program.residual:
@@ -395,7 +397,8 @@ def _lower(compiler, stages, ports, uses, fuse):
         if (right == end < len(stages) and stages[end][0][1] == 'add-u8'
                 and ports[end][:-1] == [y, x] and uses[y] == 1):
             add = ports[end][-1], sections_of(payloads[end])
-        result, output = _fuse(compiler, payloads[left:right], ports[left:right], tensors, x, y, compact, add)
+        result, output = _fuse(compiler, payloads[left:right], ports[left:right], tensors, x, y,
+                               compact, add, stages[left:right])
         if output != y:
             next(chains)  # Add is now part of the preceding image graph.
         merged.append(result)

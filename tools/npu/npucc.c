@@ -1893,6 +1893,7 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
     if (!begin(&g, out, "vision", l)) return 0;
     memcpy(g.patch, (u32[7]){1,20,8,UINT32_MAX}, 28);
     u32 produced = 0; /* Output bytes produced in each plane, in row order. */
+    u32 bank_offset = 0, bank_ring = 0;
     u32 ci = 0, first = 1, off = 0, peak = 0, pending = 0, address = 0, projected_rows = 0;
     for (u32 i = 0; i < steps; ++i) {
         struct npu_vision_step s = {0};
@@ -1908,6 +1909,9 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
         s.halo &= ~(VISION_INPUT | VISION_OUTPUT | VISION_PROJECTION);
         if (load != !!pending || (load && input) || (store && (!links || output)) ||
             ((load || store) && !s.bytes && !add)) return 0;
+        if (bank_offset && s.bank_ring != bank_ring) return 0;
+        if (s.bank_ring && (!load || !store || !s.bytes || projection || s.height ||
+                s.bank_ring % 256 || s.bank_ring > 512*1024 - SRAM_BASE)) return 0;
         uint64_t read, written;
         if (add) {
             const u32 *shape = g.input + 1;
@@ -1935,6 +1939,8 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
                 .input_zero=p[15] >> 2,.output_zero=p[22] >> 8,.input_scale=1,.output_scale=1,
                 .groups=groups};
             npu_conv_geometry(&c, p);
+            if (s.bank_ring && (c.kernel != 1 || c.stride != 1 || c.max_pool || groups != 1))
+                return 0;
             u32 sram;
             uint8_t *banks = (uint8_t *)g.coeff, *dst = banks + off;
             if (!npu_conv_unpack(p, s.coeff, s.bytes, &c, w->single.weights,
@@ -2055,19 +2061,44 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
         u32 read_end = 0, write_end = 0;
         if (load) {
             u32 used, cache = d[12] - d[11];
-            if (pending != read || !npu_conv_link(d - 48, address != SRAM_BASE, &used)) return 0;
-            if (*g.sram < used) *g.sram = used;
-            if (store) d[12] = d[11] + cache; /* The next edge has its own cache budget. */
+            if (pending != read) return 0;
             s.src = address;
             read_end = address + ((pending + 255) & ~255u);
-            pending = 0;
+            if (bank_offset) {
+                /* All banks read the same image and store consecutive planes. */
+                const u32 *prior = d - 48;
+                if (d[1] != prior[1] || d[2] != prior[2] || d[3] != prior[3] ||
+                    d[15] != prior[15] || d[16] != prior[16] || d[17] != prior[17] ||
+                    d[22] != prior[22] || d[26] != prior[26]) return 0;
+                nbg_link_primary(d, read_end - address);
+            } else {
+                if (!npu_conv_link(d - 48, address != SRAM_BASE, &used)) return 0;
+                if (*g.sram < used) *g.sram = used;
+                if (store) d[12] = d[11] + cache;
+            }
+            if (s.bank_ring) {
+                bank_ring = s.bank_ring;
+                if (written > bank_ring - bank_offset || written + 255 >= bank_ring ||
+                    bank_ring + cache > 512*1024 - SRAM_BASE - (read_end - address)) return 0;
+                d[11] = address == SRAM_BASE ? read_end : SRAM_BASE + bank_ring;
+                d[12] = d[11] + cache;
+                d[18] |= bank_ring / 64;
+                d[19] = 0;
+                *g.sram = 512*1024;
+            } else pending = 0;
         }
         if (store) {
             if (written > 512 * 1024 - SRAM_BASE) return 0;
-            pending = written;
-            u32 size = (pending + 255) & ~255u;
-            s.dst = address = load && s.src == SRAM_BASE ? 512 * 1024 - size : SRAM_BASE;
-            write_end = address + size;
+            u32 size = s.bank_ring ? s.bank_ring : (written + 255) & ~255u;
+            u32 base = load && s.src == SRAM_BASE ? 512 * 1024 - size : SRAM_BASE;
+            s.dst = base + bank_offset;
+            write_end = base + size;
+            bank_offset += written;
+            if (bank_offset + 255 >= size) {
+                pending = bank_offset;
+                address = base;
+                bank_offset = 0;
+            } else if (bank_offset % 256) return 0;
             --links;
         }
         uint64_t x = s.src + read, y = s.dst + written;

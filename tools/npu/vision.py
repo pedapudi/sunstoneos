@@ -2,6 +2,8 @@
 import struct
 import subprocess
 
+from graph_pack import sections_of
+
 
 def elements(port):
     width, height, channels = struct.unpack_from('<3I', port, 4)
@@ -56,7 +58,10 @@ class Vision:
             else:
                 # A residual needs the projection's input and rounded
                 # result together, only for the rows of the current band.
-                merge = final and add and len(group) > 1 and not b.pooled
+                # A linked Add verifies its projection against a single
+                # complete feeder. A banked feeder has several writers.
+                merge = (final and add and len(group) > 1 and not b.pooled and
+                         (height or len(group) == 2 or not group[-2].groups))
                 if merge:
                     rows = height or b.rows
                     span = min(b.height, (rows - 1) * b.stride + b.kernel) if height else b.height
@@ -81,6 +86,12 @@ class Vision:
             tiled = bool(height)
             for j, (layer, (span, halo)) in enumerate(zip(layers, reversed(steps))):
                 first, last = j == 0, j + 1 == len(layers)
+                if layer.groups and not (tiled or first or last):
+                    for fields in layer.groups:
+                        self._emit(RING, RING, fields[7], fields[24],
+                                   halo=align(layer.size) // 256 << 5)
+                        self.links += 1
+                    continue
                 write = last and not add
                 self._emit(src + lo * layer.width if first else RING,
                            dst + begin * tail.cols if write else RING,
@@ -151,6 +162,7 @@ class Layer:
     """Geometry of a convolution before placing it in device memory."""
     def __init__(self, fields, height=None):
         self.fields = fields
+        self.groups = ()
         self.width, rows, inputs = struct.unpack_from('<3I', fields[1], 4)
         self.cols, self.rows, channels = struct.unpack_from('<3I', fields[2], 4)
         if not channels:  # A flattened projection is a vector of channel codes.
@@ -185,10 +197,67 @@ class Layer:
                 area = max(area, 64 * (32 // (d[0] >> 20 & 127)))
             self.refill = min(self.image, 2 * ((area + 15) & ~15) * inputs)
 
+    def split_filters(self, compiler, cmd, data):
+        """Keep both whole planes if each natural input pass fits separately."""
+        space = SPACE - align(self.image) - align(self.size)
+        # Planes up to four accumulator lines may stream all weights
+        # in a single spatial tile after the C encoder reshapes them.
+        if (self.short or self.pooled or self.kernel != 1 or self.stride != 1 or
+                self.width * self.height <= 4 * 64 or cmd[1] != 'conv' or
+                len(self.fields[7]) != 192 or not 2560 <= space < self.cache):
+            return
+        d = struct.unpack('<48I', self.fields[7])
+        inputs, outputs = map(int, cmd[4:6])
+        block = 8 * (d[0] >> 20 & 127)  # one hardware pass over the input
+        if (not block or block >= outputs or d[22] & (1 << 17) or
+                len(data) != outputs * (inputs + 4) or self.width * self.height * block % 256):
+            return
+        groups = []
+        cache = 0
+        for start in range(0, outputs, block):
+            end = min(start + block, outputs)
+            weights = data[start*inputs:end*inputs]
+            biases = data[inputs*outputs+4*start:inputs*outputs+4*end]
+            args = [compiler, *cmd[:5], str(end-start), *cmd[6:]]
+            fields = sections_of(subprocess.check_output(args, input=weights+biases))
+            if len(fields[7]) != 192:
+                return
+            part = Layer(fields)
+            if part.cache > space:
+                return
+            groups.append(fields)
+            cache = max(cache, part.cache)
+        self.groups = groups
+        self.group_cache = cache
+
 
 def fits(incoming, a, b):
     """A live input and output occupy opposite ends of the image cache."""
     return align(incoming) + align(a.size) + max(a.cache, b.cache) <= SPACE
+
+
+def banked(layers, first):
+    """Consider whole-image chains independently of the clipped alternatives.
+
+    Only interior layers can hold both rings. The last consumer must
+    fit with its ordinary cache, even if it could split further on.
+    """
+    extra = 0
+    for j in range(first, len(layers)-1):
+        a, b = layers[j:j+2]
+        if a.short or b.short or len(a.fields[7]) != 192 or len(b.fields[7]) != 192:
+            break
+        free = SPACE - align(a.refill if j == first else a.image) - align(a.size)
+        split = j > first and a.groups
+        if (a.group_cache if split else a.cache) > free:
+            break
+        if split:
+            extra += len(a.groups) - 1
+        if free >= b.cache:
+            if extra:
+                yield j+2, extra
+        elif not b.groups or free < b.group_cache:
+            break
 
 
 # Rank extra arithmetic against off-chip transfers at the architectural
@@ -206,9 +275,20 @@ def partition(layers):
     """
     best = [(0, 0)] + [None] * len(layers)
     previous = [None] * len(best)
+    has_banks = any(a.groups for a in layers)
     for i, layer in enumerate(layers):
         if best[i] is None:
             continue
+        def offer(end, seams, commands, height):
+            spill = 0 if end == len(layers) else 2 * layers[end-1].size
+            cost = best[i][0] + MAC_PER_BYTE * spill + seams, best[i][1] + commands
+            if best[end] is None or cost < best[end]:
+                best[end] = cost
+                previous[end] = i, end, height
+
+        if has_banks:
+            for end, extra in banked(layers, i):
+                offer(end, 0, end - i + extra, 0)
         limit = layer.height
         bandable = True
         clipped = False
@@ -236,12 +316,7 @@ def partition(layers):
             marginal = a.stride * marginal + a.work
             n = (a.rows + rows - 1) // rows
             if not a.short or j > i:
-                spill = 0 if j+1 == len(layers) else 2 * a.size
-                cost = (best[i][0] + MAC_PER_BYTE * spill + (n - 1) * seam,
-                        best[i][1] + n * (j + 1 - i))
-                if best[j+1] is None or cost < best[j+1]:
-                    best[j+1] = cost
-                    previous[j+1] = i, j+1, (a.rows + n - 1) // n if clipped else 0
+                offer(j+1, (n-1)*seam, n*(j+1-i), (a.rows+n-1)//n if clipped else 0)
             if multiple or j+1 == len(layers):
                 break
             b = layers[j+1]
