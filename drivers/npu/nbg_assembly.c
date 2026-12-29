@@ -91,8 +91,7 @@ static void write_link(unsigned char *commands, size_t allocation, uint32_t devi
 #define UNIFORM_FIRST 0xd800u
 #define UNIFORM_END 0xd900u
 /* A 16-bit signed tensor in dynamic fixed point: values are the integers scaled by 2^-fixed_position. The position is
- * host-side metadata of the tensor record: the engine's descriptors carry their own scales and shifts, and nothing in the loader
- * or the runtime computes with it (only the application's dequantization does), so no value is refused. A tensor of large
+ * metadata. A matrix product uses the three positions together to verify its multiplier. A tensor of large
  * values has a negative position (-2 is a step of 4). */
 static int dynamic_fixed_point(const struct nbg_tensor *t)
 {
@@ -449,6 +448,7 @@ static int shader_operation(const struct nbg_model *m, uint32_t number, uint32_t
             if (reg < UNIFORM_FIRST || reg >= UNIFORM_END) return 0;
             if (p.transformed && !(p.transformed == 14 && p.source == 6)) return 0;
             uint64_t region = 0;
+            int fp32 = 0;
             switch (p.source) {
             case 1: case 2: {
                 struct nbg_tensor t;
@@ -457,6 +457,7 @@ static int shader_operation(const struct nbg_model *m, uint32_t number, uint32_t
                     !nbg_model_tensor(m, p.source == 1 ? NBG_INPUT : NBG_OUTPUT, (uint32_t)p.index, &t)) return 0;
                 const unsigned id = NBG_ALLOC_INPUT + (uint32_t)p.index + (p.source == 1 ? 0 : plan->inputs);
                 region = t.logical_bytes;
+                fp32 = t.format == 0;
                 r.source_device = buffers ? buffers[id].device : 0x1000; r.source_bytes = plan->buffers[id].minimum_bytes;
                 break;
             }
@@ -512,13 +513,14 @@ static int shader_operation(const struct nbg_model *m, uint32_t number, uint32_t
                 const uint64_t height = plane / stride;
                 const uint32_t width = hw - (uint32_t)(height << 16);
                 if (!height || width > stride) return 0;
+                if (fp32 && (!width || width > stride / 4)) return 0;
 #ifndef NBG_ALLOW_LONG_DIMENSION   /* -DNBG_ALLOW_LONG_DIMENSION builds a diagnostic that admits long tensors, to vary the dimension on the board */
                 if (height >= 65536 || width >= 65536) { refused(NBG_REFUSED_DIMENSION, number); return 0; }
 #endif
                 const uint64_t extent = (uint64_t)plane * depth;
                 if ((uint64_t)p.source_offset + extent > region) return 0;
                 r.referenced_bytes = extent ? extent : 1;
-            }
+            } else if (fp32) return 0; /* A scalar uniform proves no FP32 image extent. */
             if (data_at < 0 && (p.source == 1 || p.source == 2)) data_at = (int)p.destination;
         }
         unsigned char cell[4] = {0};
@@ -555,6 +557,30 @@ static int shader_operation(const struct nbg_model *m, uint32_t number, uint32_t
     return 1;
 }
 
+/* Linear NT endpoints transpose a rectangle of byte blocks. Words
+ * 11 and 12 extend the row and plane pitches (tools/npu/legacy.c).
+ * A launch may cover only part of each plane. Count intervening gaps,
+ * but no padding after the last block. */
+static uint64_t nt_span(const unsigned char *d, unsigned field)
+{
+    if (field != INPUT && field != OUTPUT) return 0;
+    const uint32_t in = word(d + 4), out = word(d + 12);
+    const uint32_t planes = word(d + 16), cell = word(d + 20);
+    const uint32_t shape = field == INPUT ? in : out;
+    const uint32_t width = (shape >> 6) & 8191, height = shape >> 19;
+    const uint32_t high = word(d + (field == INPUT ? 44 : 48));
+    if (word(d) != (1u << 31) || (word(d + 124) & 3) != 2 || (in & 63) ||
+        out != (((in >> 6 & 8191) << 19) | ((in >> 19) << 6) | 8u) ||
+        !planes || planes > 8191 || !cell || !width || !height || high >> 28) return 0;
+
+    const uint32_t row = ((high & 4095) << 16) | (word(d + (field == INPUT ? 64 : 68)) & 65535);
+    const uint32_t plane = ((high >> 12) << 16) | (word(d + (field == INPUT ? 64 : 32)) >> 16);
+    const uint64_t line = (uint64_t)width * cell;
+    const uint64_t tile = (uint64_t)(height - 1) * row + line;
+    if (line > row || tile > plane) return 0;
+    return (uint64_t)(planes - 1) * plane + tile;
+}
+
 /* Unlike pointwise pairs, a dynamic 1x1 kernel and its image need not
  * have equal sizes. Rebuild the descriptor from the declared [R,K],
  * [K,C], [R,C] tensors and bind each patch to exactly its batch slice. */
@@ -571,14 +597,13 @@ static int matrix_product(const struct nbg_model *m, const unsigned char *descri
     if (!nbg_matmul_batch(&plan, left->dimensions, left->sizes, right->dimensions, right->sizes) ||
         plan.rank != output.dimensions || memcmp(plan.sizes, output.sizes, plan.rank * sizeof(uint32_t)) ||
         plan.count != m->header.operation_count - 1 || index >= plan.count) return 0;
-    int64_t shift = (int64_t)left->fixed_position + right->fixed_position - output.fixed_position;
-    if (shift < 0 || shift > 30) return 0;
+    int64_t shift = nbg_matmul_shift(left->fixed_position, right->fixed_position, output.fixed_position);
     uint32_t r = plan.rows, k = left->sizes[0], c = right->sizes[0], expected[48];
     /* The layer ID after the 64-byte name selects the same activation
      * for every batch member. Check each descriptor against that ID. */
     int relu = m->header.layer_count == 1 &&
                word(m->data + m->sections[NBG_LAYER].offset + 64) == NBG_MATMUL_RELU_ID;
-    uint32_t bytes = nbg_matmul_descriptor(expected, r, k, c, (unsigned)shift, relu);
+    uint32_t bytes = nbg_matmul_descriptor(expected, r, k, c, shift, relu);
     if (!bytes || m->header.vip_sram_bytes < bytes || memcmp(descriptor, expected, sizeof expected)) return 0;
     /* Tensor decoding already checks the complete products for overflow. */
     a->referenced_bytes = 2 * r * k;
@@ -717,6 +742,7 @@ static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
             source[nn_count] = p.source;
             tensor_index[nn_count] = p.index;
             unsigned id;
+            r.referenced_bytes = 1; /* Rings are expanded below. */
             switch (p.source) {
             case 1: case 2:
                 if (p.index < 0 || (uint32_t)p.index >= (p.source == 1 ? plan->inputs : plan->outputs))
@@ -724,6 +750,15 @@ static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
                 id = NBG_ALLOC_INPUT + (uint32_t)p.index + (p.source == 1 ? 0 : plan->inputs);
                 r.source_device = buffers ? buffers[id].device : 0x1000;
                 r.source_bytes = plan->buffers[id].minimum_bytes;
+                if (op.kind == 8) {
+                    struct nbg_tensor t;
+                    if (!nbg_model_tensor(m, p.source == 1 ? NBG_INPUT : NBG_OUTPUT, (uint32_t)p.index, &t)) return 0;
+                    if (t.format == 0) {
+                        r.source_bytes = t.logical_bytes;
+                        r.referenced_bytes = nt_span(image->nn, field);
+                        if (!r.referenced_bytes) return 0;
+                    }
+                }
                 break;
             case 3:
                 if (p.index != -1) return 0;
@@ -758,8 +793,6 @@ static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
                 break;
             default: return 0;
             }
-            /* Rings are expanded below. Linear/weight access extents are unresolved. */
-            r.referenced_bytes = 1;
             r.source_offset = p.source_offset;
             r.destination_offset = p.destination;
             r.encoding = p.transformed ? NBG_ADDRESS_SHIFT6 : NBG_ADDRESS_WORD;
@@ -798,10 +831,14 @@ static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
         if (!nbg_model_tensor(m, NBG_INPUT, (uint32_t)tensor_index[slot[field]], &t) ||
             (word(image->nn + word_index * 4) >> 16) > t.logical_bytes) return 0;
     }
-    if (slot[INPUT] != UINT32_MAX && slot[INPUT2] != UINT32_MAX && source[slot[INPUT]] == 1 &&
-        source[slot[INPUT2]] == 1) {
+    int matrix = op.kind == 2 && (word(image->nn) & 0xe000003fu) == 0xa0000006u;
+    int external_pair = slot[INPUT] != UINT32_MAX && slot[INPUT2] != UINT32_MAX &&
+                        source[slot[INPUT]] == 1 && source[slot[INPUT2]] == 1;
+    /* A standalone product needs both graph operands. Internal attention
+     * products in multi-layer graphs can read from a ring or pool. */
+    if (matrix && m->header.layer_count == 1 && !external_pair) return 0;
+    if (external_pair) {
         struct nbg_tensor a, b;
-        int matrix = op.kind == 2 && (word(image->nn) & 0xe000003fu) == 0xa0000006u;
         if (!nbg_model_tensor(m, NBG_INPUT, (uint32_t)tensor_index[slot[INPUT]], &a) ||
             !nbg_model_tensor(m, NBG_INPUT, (uint32_t)tensor_index[slot[INPUT2]], &b) ||
             a.format != b.format || a.quantization != b.quantization ||

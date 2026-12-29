@@ -538,20 +538,20 @@ size_t npu_projection(struct npu_buffer out, const struct npu_linear *l)
 }
 
 size_t npu_matmul(struct npu_buffer out, unsigned na, const u32 *a, unsigned nb, const u32 *b,
-                  unsigned left, unsigned right, unsigned result, int relu)
+                  int left, int right, int result, int relu)
 {
     struct nbg_matmul_batch plan;
-    if (!nbg_matmul_batch(&plan, na, a, nb, b) || left > 15 || right > 15 || result > 15 ||
+    if (!nbg_matmul_batch(&plan, na, a, nb, b) ||
         plan.count > UINT32_MAX / 192 || plan.count > out.bytes / 192) return 0;
     u32 batch = plan.count, rows = plan.rows, inner = a[0], cols = b[0];
     struct graph g = {0};
     struct layout layout = {2,1,1,1,batch,1 + 4 * batch,48 + 24 * batch,0,0,0,0,0};
     if (!begin(&g, out, "f_NCHW", layout)) return 0;
-    *g.sram = nbg_matmul_descriptor(g.descriptor, rows, inner, cols, left + right - result, relu);
+    *g.sram = nbg_matmul_descriptor(g.descriptor, rows, inner, cols, nbg_matmul_shift(left, right, result), relu);
     if (!*g.sram) return 0;
-    matrix(g.input, inner, a[1], left, "input/output[0]");
-    matrix(g.input + 28, cols, inner, right, "input/output[1]");
-    matrix(g.output, cols, a[1], result, "uid_1_out_0");
+    tensor(g.input, inner, a[1], 0, 5, 1, left, 0, "input/output[0]");
+    tensor(g.input + 28, cols, inner, 0, 5, 1, right, 0, "input/output[1]");
+    tensor(g.output, cols, a[1], 0, 5, 1, result, 0, "uid_1_out_0");
     extents(g.input, na, a);
     extents(g.input + 28, nb, b);
     extents(g.output, plan.rank, plan.sizes);

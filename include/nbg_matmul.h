@@ -59,17 +59,24 @@ static inline void nbg_matmul_offsets(const struct nbg_matmul_batch *p, uint32_t
     *right = b * 2 * inner * p->sizes[0];
 }
 
+/* Fixed-point positions are signed metadata. Only their difference
+ * reaches the device as a normal binary32 multiplier of at most one. */
+static inline int64_t nbg_matmul_shift(int32_t a, int32_t b, int32_t y)
+{
+    return (int64_t)a + b - y;
+}
+
 /* Build the entire unpatched external-memory descriptor from tensor
  * metadata. Return the SRAM reservation in bytes, or zero on failure. */
 static inline uint32_t nbg_matmul_descriptor(uint32_t d[48], uint32_t rows, uint32_t inner,
-                                             uint32_t cols, unsigned shift, int relu)
+                                             uint32_t cols, int64_t shift, int relu)
 {
     /* Channels have 14 bits. The packed column stride has 16 bits.
      * Fold even widths toward the 64-position row of a 1x1 tile
      * (etnaviv_ml_nn_v8). Unfoldable rows use the 112-wide NN tile.
      * The image extent has 13 bits and tile height is at most four. */
     if (!d || !rows || rows >= 16384 || !inner || inner >= 16384 ||
-        !cols || cols >= 32768 || shift > 30) return 0;
+        !cols || cols >= 32768 || shift < 0 || shift > 126) return 0;
     uint32_t height = 1, width = cols;
     while (width > 64 && !(width & 1) && height < 4) {
         width /= 2;

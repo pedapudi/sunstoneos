@@ -28,8 +28,8 @@ FORMATS = {
     ('Mul',): ('qA,qB,qY',),
     ('Mul', 'Add'): ('q13,q12,f16,q12',),
     ('Add', 'Mul'): ('f16,f16,q13,q11',),
-    ('MatMul',): ('qA,qB,qY (0–15, Y <= A + B)',),
-    ('MatMul', 'Relu'): ('qA,qB,qY (0–15, Y <= A + B)',),
+    ('MatMul',): ('qA,qB,qY (0 <= A + B - Y <= 126)',),
+    ('MatMul', 'Relu'): ('qA,qB,qY (0 <= A + B - Y <= 126)',),
     ('Softmax',): ('f16,f16',),
     ('LayerNormalization',): ('qI,qO with I from 1 to 15 and O from 1 to 31',),
     GLU: ('qI,qO from q0 through q15',),
@@ -260,10 +260,11 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
             raise ValueError('a dense projection requires --calibrate FILE')
     elif product:
         parts = (formats or '').split(',')
-        if len(parts) != 3 or not all(q in {f'q{i}' for i in range(16)} for q in parts):
-            raise ValueError('MatMul requires three fixed-point formats between q0 and q15')
-        if int(parts[2][1:]) > int(parts[0][1:]) + int(parts[1][1:]):
-            raise ValueError('MatMul output fraction cannot exceed the sum of input fractions')
+        if len(parts) != 3 or any(not q.startswith('q') or not -2**31 <= int(q[1:]) < 2**31 for q in parts):
+            raise ValueError('MatMul requires three signed fixed-point positions')
+        a, b, y = (int(q[1:]) for q in parts)
+        if not 0 <= a + b - y <= 126:
+            raise ValueError('MatMul requires a normal binary32 multiplier no greater than one')
     elif ops in (('Add',), ('Sub',), ('Mul',)):
         parts = (formats or '').split(',')
         fixed = parts if ops == ('Mul',) else parts[2:]

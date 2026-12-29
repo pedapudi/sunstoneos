@@ -43,7 +43,7 @@ size_t npu_projection(struct npu_buffer out, const struct npu_linear *linear);
 /* Runtime operand shapes include the two matrix axes, innermost first.
  * Broadcast singleton and missing batch axes. Fractions describe INT16 codes. */
 size_t npu_matmul(struct npu_buffer, unsigned na, const uint32_t *a, unsigned nb, const uint32_t *b,
-                  unsigned left, unsigned right, unsigned result, int relu);
+                  int left, int right, int result, int relu);
 size_t npu_dual(struct npu_buffer, const struct npu_conv branches[2]);
 size_t npu_deep(struct npu_buffer, uint32_t rows, uint32_t cols);
 size_t npu_glu(struct npu_buffer, uint32_t rows, uint32_t cols, unsigned input_fl, unsigned output_fl);

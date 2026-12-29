@@ -161,8 +161,9 @@ limiting K × N to 196,608.
 For two runtime operands use `matmul [A ...] R K x [B ...] K C AF BF YF`
 or `matmul-relu` with the same arguments. The compact form in the table
 uses matching batches. Up to four batch axes broadcast from the right.
-ONNX uses `--formats qA,qB,qY` with positions from 0 through 15 and
-Y ≤ A + B. The channel fields allow R and K through 16,383. The 16-bit
+ONNX uses `--formats qA,qB,qY` with signed 32-bit positions.
+The descriptor stores the combined right shift A + B − Y. A normal
+binary32 multiplier no larger than one allows shifts from 0 through 126. The channel fields allow R and K through 16,383. The 16-bit
 byte stride allows C below 32,768 if folding the matrix into up to four
 equal rows brings the width below 8,192. The compiler can fold adjacent
 left matrices into one operation when they share a right operand.

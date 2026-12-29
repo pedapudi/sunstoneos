@@ -141,7 +141,9 @@ static size_t compile(struct npu_buffer b, int n, char **a)
             for (int i = 0; i < na; ++i) x[i] = number(a[split-i-1]);
             for (int i = 0; i < nb; ++i) z[i] = number(a[end-i-1]);
         }
-        return npu_matmul(b, na, x, nb, z, number(a[end]), number(a[end+1]), number(a[end+2]), matmul_relu);
+        int left, right, result;
+        if (!position(a[end], &left) || !position(a[end+1], &right) || !position(a[end+2], &result)) return 0;
+        return npu_matmul(b, na, x, nb, z, left, right, result, matmul_relu);
     }
     if (n == 6 && !strcmp(a[0], "linear")) {
         static int8_t weights[NPU_LINEAR_WEIGHTS];

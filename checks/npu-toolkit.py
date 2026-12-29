@@ -6,11 +6,15 @@ import json
 from pathlib import Path
 import struct
 import subprocess
+import sys
 
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
-CHECK_INPUTS = ('tools/npu', 'tools/npu-fixtures.json', 'tools/npu-models.json',
+sys.path.insert(0, str(ROOT / 'tools'))
+import nbg_fixture
+
+CHECK_INPUTS = ('tools/npu', 'tools/nbg_fixture.py', 'tools/npu-fixtures.json', 'tools/npu-models.json',
                 'apps/os/npu-graph-index.c', 'apps/os/npu-graph-index.h',
                 'drivers/npu/nbg_model.c', 'drivers/npu/nbg_checksum.c', 'include/nbg_crc.h', 'drivers/npu/nbg_relocation.c',
                 'drivers/storage/storage_digest.c', 'include/a733_storage_digest.h',
@@ -110,6 +114,16 @@ a = (np.arange(70, dtype='<i2') - 30).reshape(2, 5, 7) * 71
 b = (np.arange(154, dtype='<i2') - 80).reshape(2, 7, 11) * 39
 y = np.rint((a.astype('i8') @ b) / 2**14).astype('<i2')
 assert run('emulate', graph, data=a.tobytes() + b.tobytes()) == y.tobytes()
+# Different tensor scales can describe the same integer operation.
+graph.write_bytes(run('compile', 'matmul', 2, 5, 7, 11, 21, -3, 4))
+assert run('emulate', graph, data=a.tobytes() + b.tobytes()) == y.tobytes()
+graph.write_bytes(run('compile', 'matmul', 2, 5, 7, 11, 63, 63, 0))
+assert run('emulate', graph, data=a.tobytes() + b.tobytes()) == bytes(y.nbytes)
+run('compile', 'matmul', 2, 5, 7, 11, 2**31 - 1, 2**31 - 1, -2, reject=True)
+# A standalone product must take both operands from its graph inputs.
+graph.write_bytes(nbg_fixture.rewrite(nb, lambda s: struct.pack_into(
+    '<I', s[nbg_fixture.PATCH], 2 * 28 + 8, 2)))
+run('inspect', graph, reject=True)
 graph.write_bytes(run('compile', 'matmul-relu', 2, 5, 7, 11, 13, 13, 12))
 assert run('emulate', graph, data=a.tobytes() + b.tobytes()) == np.maximum(y, 0).tobytes()
 run('compile', 'matmul', 8, 16384, 11, 13, 13, 12, reject=True)
@@ -191,6 +205,11 @@ assert run('inspect', graph).count(b'format=0') == 2
 x = ((np.arange(4*128*255) * 37 % 251 - 125) / 16 + 2**-15).astype('<f4').tobytes()
 assert hashlib.sha256(x).hexdigest() == shift['input']['sha256']
 assert hashlib.sha256(run('emulate', graph, data=x)).hexdigest() == shift['reference']['sha256']
+# The last NT store crosses the logical end even when the rounded allocation has room.
+for delta in (0, 4):
+    graph.write_bytes(nbg_fixture.rewrite(nb, lambda s: struct.pack_into(
+        '<I', s[nbg_fixture.PATCH], -28 + 16, delta)))
+    run('inspect', graph, reject=bool(delta))
 graph.write_bytes(run('compile', 'relative-shift', 3, 64))
 x = np.arange(3*64*127, dtype='<f4').reshape(3, 64, 127)
 y = np.pad(x, ((0,0), (0,0), (1,0))).reshape(3,128,64)[:,1:].reshape(x.shape)[:,:,:64]

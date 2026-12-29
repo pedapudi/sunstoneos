@@ -25,7 +25,7 @@ int npu_matmul_run(const uint32_t d[48], const void *left, const void *right, vo
     uint32_t exponent = ((d[15] >> 28) & 3) << 5 | d[2] >> 27;
     uint32_t height = d[1] >> 19;
     cols *= height;
-    if (!rows || !inner || !cols || cols >= 32768 || 127 - exponent > 30) return 0;
+    if (!rows || !inner || !cols || cols >= 32768 || !exponent) return 0;
 
     const unsigned char *a = left, *b = right;
     unsigned char *y = output;
@@ -43,7 +43,9 @@ int npu_matmul_run(const uint32_t d[48], const void *left, const void *right, vo
             /* Round the power-of-two scaling directly. Multiplying by
              * a binary32 significand first would overflow for large K. */
             uint64_t magnitude = sum < 0 ? -sum : sum;
+            /* |sum| < 2^44. Every shift above 44 rounds to zero. */
             uint32_t shift = 127 - exponent;
+            if (shift > 44) shift = 45;
             uint64_t rounded = magnitude >> shift;
             uint64_t remainder = magnitude - (rounded << shift);
             uint64_t unit = UINT64_C(1) << shift;
