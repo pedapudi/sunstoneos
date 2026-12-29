@@ -27,16 +27,19 @@ uint32_t npu_subsample2_lower(const struct npu_conv c[2], uint32_t descriptors[9
         d[2] |= 1u << 24; /* ReLU */
     }
 
-    return npu_conv_link(descriptors, 0, 512 * 1024, sram);
+    return npu_conv_link(descriptors, c[1].width * c[1].height * c[1].inputs, 0, 512 * 1024, sram);
 }
 
-uint32_t npu_conv_link(uint32_t descriptors[96], int high, uint32_t limit, uint32_t *sram)
+uint32_t npu_conv_link(uint32_t descriptors[96], uint32_t bytes, int high,
+                       uint32_t limit, uint32_t *sram)
 {
     /* A full image survives until its sole consumer runs. Place the
      * two live images at opposite ends so the next one can change size.
      * The first producer instead caches its external input above the ring. */
     uint32_t *a = descriptors, *b = descriptors + 48;
-    uint32_t ring = b[14] - b[13], cache = a[12] - a[11];
+    /* A refilled external cache can be much smaller than the live tensor. */
+    if (!bytes || b[13] > limit || bytes > limit - b[13]) return 0;
+    uint32_t ring = (bytes + 255) & ~255u, cache = a[12] - a[11];
     if (cache < b[12] - b[11]) cache = b[12] - b[11];
     uint32_t base = b[13], input = (a[20] & 0x03ffffff) * 64;
     uint32_t start = base + (high ? input : ring);

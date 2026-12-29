@@ -58,7 +58,7 @@ static int valid_shape(const struct npu_conv *c)
         c->pads.bottom > kernel(c)/2 || c->pads.right > kernel(c)/2 ||
         (c->max_pool && (c->max_pool != 1 || stride(c) != 1 || c->channel_scale || c->groups > 1)) ||
         (c->groups > 1 && (c->groups != c->inputs || c->outputs != c->inputs || c->channel_scale)) ||
-        c->width * c->height > (CACHE - BASE - 2560) / c->inputs) return 0;
+        c->width * c->height > UINT32_MAX / c->inputs) return 0;
     unsigned x = npu_conv_width(c), y = npu_conv_height(c);
     return x && y && x * stride(c) < 8192 && y * stride(c) < 8192 &&
            x * y <= UINT32_MAX / c->outputs &&
@@ -72,22 +72,6 @@ static int valid_tensors(const struct npu_conv *c)
     unsigned capacity = !c->channel_scale && kernel(c) == 1 && c->groups <= 1 ?
                         NPU_CONV_SINGLE : NPU_CONV_WEIGHTS;
     return taps(c) <= capacity / c->outputs;
-}
-
-/* Keep the whole input, then fit independent output filters. Budget
- * one header, three read-ahead lines, bias alignment and per core two
- * count bytes, one odd lane (13 bits each), 12 drain bits and alignment. */
-unsigned npu_conv_block(const struct npu_conv *c)
-{
-    if (!valid_shape(c) || c->groups > 1 || c->channel_scale) return 0;
-    unsigned image = (c->width * c->height * c->inputs + 255) & ~255u;
-    unsigned fixed = 4*BLOCK + (BLOCK - 1) + CORES*((3*13 + 12 + 7)/8 + BLOCK - 1);
-    unsigned each = 4 + (13*padded(taps(c)) + 7)/8;
-    unsigned block = (CACHE - BASE - image - fixed) / each;
-    if (block > NPU_CONV_OUTPUTS) block = NPU_CONV_OUTPUTS;
-    /* Leave incomplete core groups only in the final bank. */
-    if (block >= CORES) block -= block % CORES;
-    return block;
 }
 
 /* Offset signed tensor codes by 128 to share the UINT8 arithmetic. */
@@ -287,6 +271,13 @@ static struct tile tiling(const struct npu_conv *c)
     unsigned width = npu_conv_width(c) * step;
     unsigned height = npu_conv_height(c) * step;
     unsigned x = width < 32 ? width : 32, y = height < 16 ? height : 16;
+    /* Budget the spatial input and its full filter halo against this
+     * profile's 640-byte window. Keep complete strides in each tile. */
+    if (kernel(c) > 1) {
+        unsigned halo = kernel(c) - 1;
+        unsigned rows = 640 / (x + halo) - halo;
+        if (y > rows) y = rows - rows % step;
+    }
     if (c->groups <= 1 && (kernel(c) != 1 || c->channel_scale || c->max_pool))
         return (struct tile){x, y, n < 4 ? n : 4};
 
@@ -313,6 +304,51 @@ static struct tile tiling(const struct npu_conv *c)
         if (y > height) y = height;
     }
     return (struct tile){x, y, kernels};
+}
+
+/* Keep every input plane when it fits. Otherwise the NN can refill a
+ * pair of spatial tiles from external memory. Each plane includes the
+ * filter halo and rounds up to a 16-byte group. Shrinking the tile by
+ * whole strides leaves the coefficient grouping and arithmetic intact. */
+static unsigned input_cache(const struct npu_conv *c, struct tile *tile, unsigned k, unsigned space)
+{
+    unsigned image = c->width * c->height * c->inputs;
+    if (image <= space) return (image + 255u) & ~255u;
+    unsigned pixels = (space / (2 * c->inputs)) & ~15u;
+    unsigned halo = k - 1, step = spacing(c);
+    /* Preserve horizontal locality unless even one row cannot fit. */
+    unsigned cols = pixels / (step + halo);
+    if (cols < step + halo) return 0;
+    cols -= halo;
+    if (tile->x > cols) tile->x = cols - cols % step;
+    unsigned rows = pixels / (tile->x + halo);
+    rows -= halo;
+    if (tile->y > rows) tile->y = rows - rows % step;
+    unsigned area = (tile->x + halo) * (tile->y + halo);
+    return (2 * ((area + 15) & ~15u) * c->inputs + 255) & ~255u;
+}
+
+/* Size independent output banks after reserving their input. Budget
+ * one header, three read-ahead lines, bias alignment and per core two
+ * count bytes, one odd lane (13 bits each), 12 drain bits and alignment. */
+unsigned npu_conv_block(const struct npu_conv *c)
+{
+    if (!valid_shape(c) || c->groups > 1 || c->channel_scale) return 0;
+    unsigned fixed = 4*BLOCK + (BLOCK - 1) + CORES*((3*13 + 12 + 7)/8 + BLOCK - 1);
+    unsigned each = 4 + (13*padded(taps(c)) + 7)/8;
+    unsigned minimum = (fixed + each + 255) & ~255u;
+    if (minimum < 2560) minimum = 2560;
+    if (minimum >= CACHE - BASE) return 0;
+    struct tile tile = tiling(c);
+    tile.y = spacing(c); /* A final partial bank can use a different group size. */
+    unsigned image = input_cache(c, &tile, kernel(c), CACHE - BASE - minimum);
+    if (!image) return 0;
+    unsigned block = (CACHE - BASE - image - fixed) / each;
+    if (block > NPU_CONV_WEIGHTS / taps(c)) block = NPU_CONV_WEIGHTS / taps(c);
+    if (block > NPU_CONV_OUTPUTS) block = NPU_CONV_OUTPUTS;
+    /* Leave incomplete core groups only in the final bank. */
+    if (block >= CORES) block -= block % CORES;
+    return block;
 }
 
 static struct kernel_stream kernel_stream(const struct npu_conv *c, unsigned core)
@@ -450,27 +486,30 @@ int npu_conv_layout(const struct npu_conv *c, uint32_t d[48], uint32_t bytes, ui
      * plane pitches describe the stored image after pooling. */
     d[3] = (v*step << 19) | (u*step << 6) | (1u << 3);
     /* The border fields describe the halo, independently of pooling. */
-    d[4] = (tile.y << 25) | (tile.x << 18) | (1u << 14) | c->outputs;
+    d[4] = (1u << 14) | c->outputs;
     d[4] |= signs << 16;
-    d[8] = (u * v << 16) | (k << 12) | 5u; /* Full image and kernel caches */
+    d[8] = (u * v << 16) | (k << 12) | 5u; /* Image and kernel caches */
 
     /* SRAM offsets for this profile. Keep the first 96 KiB reserved,
      * allocate the image in 256-byte bursts, then the kernel cache.
      * Reserve three trailing cache lines for a four-line burst. */
-    d[13] = BASE;
-    d[14] = d[13] + ((in + 255u) & ~255u);
-    d[11] = d[14];
     unsigned cache = (bytes + 3*BLOCK + 255) & ~255u;
     /* Each coefficient is used just once for a single spatial tile.
      * Stream pointwise filters larger than the staging window. Leave
      * the usual minimum staging space and the image cache intact. */
     if (k == 1 && !c->channel_scale && !c->max_pool && step == 1 &&
-        tile.x == x && tile.y == y && cache > 2560) {
+        tile.x == x && tile.y == y && cache > 2560 && in <= CACHE - BASE - 2560) {
         d[8] &= ~4u;
         cache = 0;
     }
-    d[12] = d[11] + (cache < 2560 ? 2560 : cache);
-    if (d[12] > CACHE) return 0;
+    if (cache < 2560) cache = 2560;
+    if (cache >= CACHE - BASE) return 0;
+    unsigned image = input_cache(c, &tile, k, CACHE - BASE - cache);
+    if (!image) return 0;
+    d[4] |= tile.y << 25 | tile.x << 18;
+    d[13] = BASE;
+    d[11] = d[14] = BASE + image;
+    d[12] = d[11] + cache;
     *sram = d[12];
 
     d[15] = (scale & (3u << 28)) | (((scale >> 1) & 63) << 22) | ((unsigned)c->input_zero << 2);

@@ -10,24 +10,9 @@ enum { NPU_LN_MAX_AXIS = 8191, NPU_LN_TABLE = 4108, NPU_LN_COEFF = 4160 };
 static inline unsigned npu_layernorm_blocks(uint32_t rows) { return (rows + 63) / 64; }
 static inline unsigned npu_layernorm_groups(uint32_t cols) { return (cols + 126) / 127; }
 
-static inline unsigned npu_layernorm_steps(uint32_t rows, uint32_t cols)
-{
-    /* Both axes must fit their 13-bit fields. Check the padded SRAM
-     * allocation, including the shared image cache, during lowering. */
-    if (!rows || !cols || rows > NPU_LN_MAX_AXIS || cols > NPU_LN_MAX_AXIS) return 0;
-    return 3 * npu_layernorm_blocks(rows) + 2 * npu_layernorm_groups(cols);
-}
-
-static inline unsigned npu_layernorm_patches(uint32_t rows, uint32_t cols)
-{
-    return 1 + 11 * npu_layernorm_blocks(rows) + 7 * npu_layernorm_groups(cols);
-}
-
-static inline unsigned npu_layernorm_states(uint32_t rows, uint32_t cols)
-{
-    return 40 + (120 + 168 + 104) * npu_layernorm_blocks(rows) + 2 * 120 * npu_layernorm_groups(cols)
-           + 16 * ((cols <= 16) + (cols <= 32));
-}
+unsigned npu_layernorm_steps(uint32_t rows, uint32_t cols);
+unsigned npu_layernorm_patches(uint32_t rows, uint32_t cols);
+unsigned npu_layernorm_states(uint32_t rows, uint32_t cols);
 
 /* Each beta and gamma must remain finite in output code units. */
 int npu_layernorm_parameters(uint32_t cols, const float *beta, const float *gamma, unsigned output_fl);

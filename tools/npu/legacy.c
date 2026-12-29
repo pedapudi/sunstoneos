@@ -237,12 +237,22 @@ static int operation(struct npu_workspace *work, const struct nbg_model *model, 
         .plane=d[16] >> 16, .ring=(d[20] & NO_RING)*64};
     struct image y = {.width=d[3] >> 6 & 8191, .height=d[3] >> 19,
         .channels=outputs, .row=d[17] & 65535, .plane=d[8] >> 16, .ring=(d[18] & NO_RING)*64};
-    if ((d[1] & 63) || (d[3] & 63) != 8 || (d[19] & NO_RING) != (y.ring ? 0 : NO_RING) ||
+    struct npu_pool2d window;
+    int max = op->kind == 2 && !coeff.data && npu_decode_maxpool_u8(d, &window);
+    if ((d[1] & 63) || (d[3] & 63) != (max ? 0 : 8) || (d[19] & NO_RING) != (y.ring ? 0 : NO_RING) ||
         (d[21] & NO_RING) != (x.ring ? 0 : NO_RING)) return 0;
     /* Max-pooling consumes all four pre-pool results. A stride of two
      * instead selects only the upper left result of each 2x2 window. */
     int pool = npu_conv_max_pool(d);
-    if (transpose) {
+    if (max) {
+        /* The packed pitches describe the stored images. Word 3
+         * excludes the unused trailing edge of a VALID input. */
+        if (mem->sdk || src.source != 3 || dst.source != 3 || x.ring || y.ring || !y.row) return 0;
+        x.plane |= d[26] << 16;
+        y.plane |= d[26] & 0xffff0000;
+        y.width = y.row;
+        y.height = y.plane / y.row;
+    } else if (transpose) {
         if (coeff.data || (d[31] & 3) != 2 || x.width != y.height || x.height != y.width ||
             (d[11] >> 28) || (d[12] >> 28) || d[27] != 0x15000) return 0;
         x.row |= (d[11] & 4095) << 16;
@@ -302,7 +312,10 @@ static int operation(struct npu_workspace *work, const struct nbg_model *model, 
                   !bind_residual(&add, d, mem, &y, &skip, &skip_end) ||
                   (check && !ready(&add.skip, 1, 0)))) return 0;
 #endif
+    if (max && x.base < y.base + (uint64_t)y.plane*outputs &&
+        y.base < x.base + (uint64_t)x.plane*outputs) return 0;
     if (check) return ready(&x, cell, 0) && ready(&y, cell, 1);
+    if (max) return npu_pool_evaluate(window, x.data + x.base, y.data + y.base);
     if (transpose) {
         for (unsigned c = 0; c < outputs; ++c)
             for (unsigned v = 0; v < x.height; ++v)
@@ -545,6 +558,14 @@ static int read_vision(void *context, struct npu_vision_step *s)
         d[1] = d[5];
         d[2] = (d[16] >> 16) | ((d[11] >> 12) << 16);
         d[3] = (d[8] >> 16) | ((d[12] >> 12) << 16);
+        return 1;
+    }
+    struct npu_pool2d p;
+    if (op.kind == 2 && npu_decode_maxpool_u8(d, &p)) {
+        d[0] = 0;
+        d[1] = p.width | p.height << 16;
+        d[2] = p.channels;
+        d[3] = p.kernel_width | p.stride << 8 | (p.kind == NPU_MAX_POOL_U8_SAME) << 16;
         return 1;
     }
     struct nbg_span coeff;

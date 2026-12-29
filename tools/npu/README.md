@@ -95,13 +95,18 @@ python3 tools/npu/import_onnx.py model.onnx --sequence classifier --fuse
 ```
 
 This emits an ONNX input transpose with permutation `[0,3,1,2]`.
-The compiler folds it into a private fused UINT8 input convolution.
+The compiler folds it into a private UINT8 input convolution.
 Feed NHWC bytes when the input dimensions in `plan.json` start with
 `3,width,height` (fastest first). Omit `--keep-rgb` for planar NCHW input.
 See [device measurements](../../docs/npu-conformance.md#interleaved-rgb).
 
 The translator accepts ordinary or depthwise convolution, global average
-pooling, equal-shaped Add, reshaping 1×1 logits to a row and final Softmax.
+pooling, 2×2 and 3×3 MaxPool, channel concatenation, equal-shaped Add,
+reshaping 1×1 logits to a row and final Softmax. MaxPool and Concat preserve
+codes and require matching scales and zero points. When all inputs to a
+channel join are private filter outputs, `--fuse` can place their planes
+directly in the result. Asking for an intermediate keeps it accessible
+through a linked job. See [Inception](../../docs/npu-conformance.md#inception).
 The ONNX path consumes QLinearConv, plus DequantizeLinear → Add or Softmax
 → QuantizeLinear. For probabilities use zero point 0 and scale 1/256.
 The A733 rounds at different points from TFLite. See the
@@ -174,8 +179,10 @@ are dictionaries of raw tensor bytes by name.
 | `resize W H C [OUT_W OUT_H]` | Binary16 NCHW image | Nearest neighbors, default 2× |
 | `pad W H C [F [TOP LEFT BOTTOM RIGHT [CODE]]]` | Signed QF NCHW image (default Q13) | Crop or fill a constant border |
 | `maxpool W H C K S` | Finite binary16, NCHW batch one | Binary16 maxima in K × K windows |
+| `maxpool-u8 W H C K S SAME SCALE ZERO` | UINT8, NCHW batch one | Maxima for valid windows (0) or SAME_UPPER (1), preserving codes |
 | `avgpool W H C KW KH S I O` | Signed QI, NCHW batch one | Signed QO means in KW × KH windows |
 | `concat-axis AXIS RANK DIMS... [DIMS...]` | One to eight binary16 tensors of equal rank | Join along the selected axis |
+| `concat-u8 SCALE ZERO AXIS RANK DIMS... [DIMS...]` | UINT8 tensors with a common scale and zero point | Join along the selected axis, preserving codes |
 | `concat W H LEFT RIGHT` | Two binary16 NCHW images, batch one, LEFT and RIGHT channels | One image with LEFT + RIGHT channels |
 | `relative-shift H T` | FP32 [H,T,2T−1] | FP32 [H,T,T] |
 | `reciprocal DIMS... F` or `reciprocal DIMS... f16` | Signed Q0–Q15 or binary16 | Saturated Q15 or binary16 |
@@ -250,10 +257,11 @@ columns. For Softmax, `cols=N` reduces each contiguous group of N values.
 ONNX before opset 13 reduces the suffix starting at the requested axis.
 Newer opsets require trailing singleton axes for a contiguous reduction.
 The `row` option flattens the output to [1, elements] and reduces once.
-Softmax uses four bytes per element for scratch. LayerNormalization needs two
-padded binary32 planes and accepts Q1–Q15 inputs and Q1–Q31 outputs.
-The scratch and image cache must fit 416 KiB. GLU uses Q0–Q15, a multiple
-of 16 columns, 256-byte half planes and a 16-bit input byte stride.
+Softmax and LayerNormalization reuse scratch across independent row groups.
+LayerNormalization accepts Q1–Q15 inputs and Q1–Q31 outputs. GLU takes
+Q0–Q15, up to 8,191 rows and an even number of columns up to 8,190.
+When its halves cannot use aligned SRAM slices, the stream processor
+reads them directly using the input row pitch.
 See [measured coverage](../../docs/npu-conformance.md) for hardware results.
 
 For inputs x, z, w the chains compute (x × z) + w, w + (x × z) and
@@ -334,11 +342,12 @@ to the same projection with no runtime weight transpose.
 Use `--calibrate rows.npy` with float32 samples shaped [M, K]. Supply
 `--weight-scales scales.npy` to preserve the original channel steps.
 Otherwise [calibration](quantize.py) derives them from per-channel peaks.
-The transpose descriptors allow 1 through 8,191 for each of R, K and N.
-The two packed INT16 matrices each occupy a ring rounded up to 256 bytes.
-Both rings and the larger of the transpose scratch space or compressed
-kernel cache must fit in 416 KiB of SRAM. The compiler checks the encoded
-size including bias, scales and burst padding. The load window starts at 8 KiB and can
+K and N each range from 1 through 8,191. The compiler uses a single
+NN pass when both transposed matrices and the compressed kernel cache
+fit in 416 KiB of SRAM, including scratch space and burst padding.
+For larger projections the compiler splits rows and groups output channels
+into banks. Each strip reuses the same encoded banks. Each dot product
+covers all K features before rounding. The load window starts at 8 KiB and can
 borrow the store scratch space up to the input ring size. A row too
 wide for double buffering splits into column tiles.
 The 8×512 by 512×512 projection uses three load tiles of 3, 3 and 2 rows.
@@ -367,8 +376,11 @@ per-bank storage in [conv.h](conv.h). Ordinary per-tensor UINT8 filters
 can split across output channels. A pointwise filter used on one spatial
 tile can stream coefficients through a small staging area.
 
-The A733 has 416 KiB for live images and filter caches after reserving
-96 KiB for commands. [The planner](vision.py) chooses where a chain writes
+The A733 has 512 KiB of on-chip SRAM. The SDK reserves the first 96 KiB
+for image streaming, leaving 416 KiB for explicit images and filter caches.
+An external image may be larger. The engine can refill two tiles from
+DRAM, including the filter halo on every channel. A private result passed
+through an SRAM ring needs room for every live byte. [The planner](vision.py) chooses where a chain writes
 out an intermediate. It compares the read and write cost with reloading
 filters and recomputing the rows shared by neighboring bands. It keeps
 the cheapest plan up to each cut. For 1×1 and 3×3 filters, each band
@@ -492,8 +504,9 @@ regions together after checking the hashes in `npu.json`. See the
 
 `make -C tools/npu lib` builds a static library. [npucc.h](npucc.h) declares
 the buffer API. Supply word-aligned storage. `NPU_GRAPH_BYTES` (2,389,084)
-covers the subsampler, `NPU_PROJECTION_BYTES` (431,624) covers a dense
-projection and `NPU_SMALL_BYTES` (11,744) covers the small board examples.
+covers the subsampler and limits the CLI's dense graph size.
+`NPU_PROJECTION_BYTES` (431,624) covers a single-pass dense projection.
+`NPU_SMALL_BYTES` (11,744) covers the small board examples.
 A zero return means there is no usable graph. The emulator reuses one
 `npu_workspace` (4,247,292 bytes on the tested host). For fused image graphs the CLI grows host scratch to fit the larger of
 the encoded graph and its live tensor storage. This does not enlarge

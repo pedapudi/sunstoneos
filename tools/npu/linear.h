@@ -14,8 +14,8 @@ enum {
 /* Signed INT16 activations and signed INT8 weights [outputs, inputs].
  * Each output has one weight scale and one bias in accumulator units.
  * Standalone projections use packed matrices. The shared read window
- * double-buffers pitched tiles. The compressed coefficients, burst
- * padding and two 256-byte aligned rings must fit in 416 KiB. */
+ * double-buffers pitched tiles. Each launch keeps both transposed
+ * row strips and one bank of output kernels in 416 KiB. */
 struct npu_linear {
     uint32_t rows, inputs, outputs;
     float input_scale, output_scale;
@@ -23,6 +23,12 @@ struct npu_linear {
     const int32_t *bias;
     const float *weight_scale;
 };
+
+/* Given valid feature counts, return the output channels per bank
+ * and rows per strip. Every bank consumes the entire reduction. */
+unsigned npu_linear_block(const struct npu_linear *, unsigned *rows);
+/* Retain the kernel grouping and update the pitches and full ring sizes. */
+void npu_linear_extent(uint32_t d[48], unsigned rows, unsigned outputs);
 
 /* Caller-owned disjoint buffers. Return one on success, zero on error. */
 int npu_linear_lower(const struct npu_linear *, uint32_t descriptor[48],

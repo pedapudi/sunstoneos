@@ -1,5 +1,6 @@
 #include "encoding.h"
 #include "coeff.h"
+#include "nbg_image.h"
 #include <string.h>
 
 typedef uint32_t u32;
@@ -84,13 +85,25 @@ static u32 coefficients(uint8_t *header, u32 capacity, u32 channels, u32 taps, u
     return bytes;
 }
 
-static int supported(u32 w, u32 h, u32 channels, struct npu_border b)
+static int supported(u32 w, u32 h, u32 channels, struct npu_border b, u32 size, int max)
 {
     int64_t x = (int64_t)w + b.left + b.right, y = (int64_t)h + b.top + b.bottom;
-    return channels && channels <= CORES * UINT8_MAX &&
-           w && w <= 8191 && h && h <= 8191 && (uint64_t)2 * w * h * channels <= UINT32_MAX &&
-           x > 0 && x <= 8191 && y > 0 && y <= 8191 && 2 * x * y * channels <= UINT32_MAX &&
+    /* Word 4 holds a 14-bit channel count. Only coefficient streams
+     * need each core's channel count to fit an eight-bit payload. */
+    return channels && channels <= (max ? NPU_CONV_OUTPUTS : CORES * UINT8_MAX) &&
+           w && w <= 8191 && h && h <= 8191 && (uint64_t)size * w * h * channels <= UINT32_MAX &&
+           x > 0 && x <= 8191 && y > 0 && y <= 8191 && size * x * y * channels <= UINT32_MAX &&
            b.left >= -15 && b.left <= 16 && b.top >= -15 && b.top <= 16;
+}
+
+/* SAME_UPPER starts the last window at the final stride boundary.
+ * Split the missing samples across both edges, trailing edge first. */
+static struct npu_border pool_border(struct npu_pool2d p)
+{
+    if (p.kind != NPU_MAX_POOL_U8_SAME) return (struct npu_border){0};
+    u32 x = p.kernel_width - 1 - (p.width - 1) % p.stride;
+    u32 y = p.kernel_height - 1 - (p.height - 1) % p.stride;
+    return (struct npu_border){y / 2, x / 2, y - y / 2, x - x / 2, 0};
 }
 
 int npu_window_lower(struct npu_pool2d p, const struct npu_border *border,
@@ -98,21 +111,28 @@ int npu_window_lower(struct npu_pool2d p, const struct npu_border *border,
 {
     u32 w = p.width, h = p.height, channels = p.channels;
     u32 kw = p.kernel_width, kh = p.kernel_height, step = p.stride;
-    struct npu_border b = border ? *border : (struct npu_border){0};
-    if (!supported(w, h, channels, b) || !kw || !kh || kw > 15 || kh > 15 ||
-        (step != 1 && step != 2) || (!border && (kw > w || kh > h))) return 0;
-    int max = p.kind == NPU_MAX_POOL;
+    int half = p.kind == NPU_MAX_POOL;
+    int byte = p.kind == NPU_MAX_POOL_U8 || p.kind == NPU_MAX_POOL_U8_SAME;
+    int max = half || byte;
+    if ((step != 1 && step != 2) || !kw || !kh || kw > 15 || kh > 15) return 0;
     if (max) {
-        if (kw != kh || kw < 2 || kw > 3 || p.input_fl || p.output_fl) return 0;
+        if (border || kw != kh || kw < 2 || kw > 3 || p.input_fl || p.output_fl) return 0;
     } else if (p.kind != NPU_AVERAGE_POOL) return 0;
-    u32 x = *width = border ? w + b.left + b.right : 1 + (w - kw) / step;
-    u32 y = *height = border ? h + b.top + b.bottom : 1 + (h - kh) / step;
-    u32 in = 2 * w * h, out = 2 * x * y;
-    /* Max pools the identity stream. Average uses a depthwise sum
-     * followed by first-pixel selection for stride two. */
+    u32 size = byte ? 1 : 2;
+    struct npu_border b = border ? *border : (struct npu_border){0};
+    if (!supported(w, h, channels, b, size, max)) return 0;
+    if (max) b = pool_border(p);
+    u32 px = w + b.left + b.right, py = h + b.top + b.bottom;
+    if (!border && (kw > px || kh > py)) return 0;
+    u32 x = *width = border ? px : 1 + (px - kw) / step;
+    u32 y = *height = border ? py : 1 + (py - kh) / step;
+    u32 in = size * w * h, out = size * x * y;
+    /* Tile complete windows on the identity stream, including any
+     * pooling padding. Average uses a depthwise sum followed by
+     * first-pixel selection for stride two. */
     u32 u = max ? (x - 1) * step + kw : x * step;
     u32 v = max ? (y - 1) * step + kh : y * step;
-    if (u > 8191 || v > 8191) return 0;
+    if (!max && (u > 8191 || v > 8191)) return 0;
     if (max) kw = kh = 1;
     u32 taps = border ? 1 : kw * kh;
     int f;
@@ -121,14 +141,18 @@ int npu_window_lower(struct npu_pool2d p, const struct npu_border *border,
     if (shift < 0 || shift > 126) return 0;
     u32 scale = (127u - (u32)shift) << 23;
 
-    /* Keep the input row within 128 columns and 320 INT16 slots,
+    /* Keep the input row within 128 columns and 640 bytes,
      * and the first two kernels per core within 512 accumulators.
      * Stride-two tiles must end on a complete pair. */
     u32 per_core = (channels + CORES - 1) / CORES;
     u32 tx = u < 128 ? u : 127;
     if (tx + kw > 129) tx = 129 - kw;
+    /* In bypass mode the reduction shares its 64 convolution lanes
+     * with the overlapping pixels needed by the next tile. */
+    u32 overlap = byte ? p.kernel_width - step : 0;
+    if (byte && tx + overlap > 64) tx = 64 - overlap;
     tx -= tx % step;
-    u32 ty = 320 / (tx + kw - 1);
+    u32 ty = 640 / (size * (tx + kw - 1));
     u32 rows = 512 / ((!max && per_core > 1 ? 2 : 1) * tx);
     if (ty > rows) ty = rows;
     if (ty > v) ty = v;
@@ -142,19 +166,29 @@ int npu_window_lower(struct npu_pool2d p, const struct npu_border *border,
     u32 block = max ? 1 : (per_core + blocks - 1) / blocks;
     *bytes = max ? 0 : coefficients((uint8_t *)coeff, *bytes, channels, taps, value);
     if (!max && !*bytes) return 0;
-    u32 image = 2 * (tx + kw - 1) * (ty + (border ? 0 : kh - 1)) * channels;
-    if (max && step == 2 && p.kernel_width == 3) image = 2 * (tx + 1) * (ty + 1) * channels;
-    if (image > in * channels) image = in * channels;
+    u32 extra = byte ? overlap : max && step == 2 && p.kernel_width == 3;
+    u32 image = size * (tx + kw - 1 + extra) * (ty + (border ? 0 : kh - 1) + extra) * channels;
+    /* For binary16 a horizontal seam can revisit earlier input rows.
+     * UINT8 uses the overlapping identity window budget above. */
+    if ((half && tx + extra < u) || image > in * channels) image = in * channels;
     /* Pad translates its unit tap by (-left, -top). Words 2, 4 and
      * 18 split each signed five-bit offset after bits two and three.
      * Out-of-bounds reads use the code in word 15. */
-    u32 dx = -b.left & 31, dy = -b.top & 31;
+    u32 dx = border ? -b.left & 31 : 0, dy = border ? -b.top & 31 : 0;
+    /* Word 3 counts actual pixels before pooling. Word 31 adds the
+     * missing edges after the identity operation. */
+    if (max) {
+        u -= b.left + b.right;
+        v -= b.top + b.bottom;
+    }
     memset(d, 0, 48 * sizeof *d);
     u32 mode = max ? (p.kernel_width + 2) << 29 | 1u << 27 : 7u << 29;
     d[0] = mode | block << 20 | 1u << 6 | kw << 2 | 2;
-    d[1] = h << 19 | w << 6 | (max ? 0x15 : 0);
+    d[1] = h << 19 | w << 6 | (half ? 0x15 : 0);
     d[2] = (scale >> 23) << 27 | (dy & 7) << 3 | (dx & 7);
-    d[3] = v << 19 | u << 6 | (max ? 4 : 8);
+    /* A complete identity reduction must drain at the end. Bit 3
+     * (no_flush) is for nonfinal strips of a continued max pool. */
+    d[3] = v << 19 | u << 6 | (half ? 4 : byte ? 0 : 8);
     d[4] = ty << 25 | tx << 18 | ((dy >> 3) & 1) << 17 | ((dx >> 3) & 1) << 16 | 1u << 14 | channels;
     /* The kernel cache takes priority. Allow a four-line burst at
      * its end. Stream input if the image won't fit. */
@@ -162,13 +196,12 @@ int npu_window_lower(struct npu_pool2d p, const struct npu_border *border,
     if (cache < 2560) cache = 2560;
     if (max) cache = 0;
     if (cache > 416 * 1024) return 0;
-    image = (image + 255) & ~255u;
     d[8] = out << 16 | (border ? 0 : kh << 12) | (max ? 0 : 4);
     *sram = 96 * 1024;
-    if (*sram + image + cache <= 512 * 1024) {
+    if (image <= 512 * 1024 - *sram - cache) {
         d[8] |= 1;
         d[13] = *sram;
-        *sram += image;
+        *sram += (image + 255) & ~255u;
         d[14] = *sram;
     }
     if (!max) {
@@ -177,8 +210,8 @@ int npu_window_lower(struct npu_pool2d p, const struct npu_border *border,
         d[12] = *sram;
     }
     d[15] = (scale & (3u << 28)) | (max ? 0 : 7u << 19) | (u32)(uint16_t)b.code << 2;
-    d[16] = in << 16 | (2 * w);
-    d[17] = 2 * x;
+    d[16] = in << 16 | (size * w);
+    d[17] = size * x;
     d[18] = 1u << 28 | (dx >> 4) << 29 | (dy >> 4) << 30;
     d[21] = (1u << 26) - 1;
     d[19] = d[21] | ((in % LINE == 0) << 26) | ((out % LINE == 0) << 27);
@@ -190,7 +223,19 @@ int npu_window_lower(struct npu_pool2d p, const struct npu_border *border,
     d[29] = 0x7f800000;
     d[30] = 0xff800000;
     d[31] = max ? 1u << 15 | (step - 1) << 2 : !!border;
+    if (max) d[31] |= b.left << 3 | b.top << 5 | b.right << 7 | b.bottom << 9;
     d[35] = 1u << 26 | d[21];
+    return 1;
+}
+
+/* Standalone MaxPool bypasses the filter bank. Its stride and
+ * edge padding belong to the reduction, not the identity filter. */
+int npu_decode_maxpool_u8(const uint32_t d[48], struct npu_pool2d *p)
+{
+    if (!nbg_image_maximum(d[0], d[28], d[31])) return 0;
+    unsigned k = 2 + (d[0] >> 29 & 1);
+    *p = (struct npu_pool2d){d[31] & 0x7f8 ? NPU_MAX_POOL_U8_SAME : NPU_MAX_POOL_U8,
+                             d[1] >> 6 & 8191, d[1] >> 19, d[4] & 16383, k, k, 1 + (d[31] >> 2 & 1), 0, 0};
     return 1;
 }
 
@@ -200,6 +245,22 @@ int npu_pool_evaluate(struct npu_pool2d p, const void *input, void *output)
     u32 kw = p.kernel_width, kh = p.kernel_height, w = p.width, h = p.height;
     const uint8_t *src = input;
     uint8_t *dst = output;
+    if (p.kind == NPU_MAX_POOL_U8 || p.kind == NPU_MAX_POOL_U8_SAME) {
+        struct npu_border b = pool_border(p);
+        for (u32 c = 0; c < p.channels; ++c, src += w * h)
+            for (u32 y = 0; y + kh <= h + b.top + b.bottom; y += p.stride)
+                for (u32 x = 0; x + kw <= w + b.left + b.right; x += p.stride) {
+                    uint8_t best = 0;
+                    for (u32 j = y; j < y + kh; ++j)
+                        for (u32 i = x; i < x + kw; ++i) {
+                            if (j - b.top >= h || i - b.left >= w) continue;
+                            uint8_t sample = src[(j - b.top) * w + i - b.left];
+                            if (sample > best) best = sample;
+                        }
+                    *dst++ = best;
+                }
+        return 1;
+    }
     int f;
     u32 value = reciprocal(kw * kh, &f);
     u32 scale = (127u - ((u32)p.input_fl + f - p.output_fl)) << 23;
@@ -230,7 +291,7 @@ int npu_pool_evaluate(struct npu_pool2d p, const void *input, void *output)
 
 int npu_pad_evaluate(u32 w, u32 h, u32 channels, struct npu_border b, const void *input, void *output)
 {
-    if (!input || !output || !supported(w, h, channels, b)) return 0;
+    if (!input || !output || !supported(w, h, channels, b, 2, 0)) return 0;
     const uint8_t *src = input;
     uint8_t *dst = output;
     u32 x = w + b.left + b.right, y = h + b.top + b.bottom;

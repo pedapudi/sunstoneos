@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 
 from graph_pack import pack, sections_of
-from vision import Vision, elements
+from vision import Vision, allocate, elements
 
 
 def extract(compiler, graph, archive):
@@ -100,20 +100,11 @@ def fuse(compiler, folder, layout):
     program = Vision()
     bank = 0
 
-    def alloc(size):
-        base = 0
-        for start, length in sorted(live.items()):
-            if base + size <= start:
-                break
-            base = (start + length + 255) & ~255
-        live[base] = size
-        return base
-
     def conv(src, *, keep=False, final=False, dst=None, pitch=0):
         nonlocal bank
         (channels, h, w), block, groups = layout[bank]
         if dst is None:
-            dst = 0 if final else alloc(channels * h * w)
+            dst = 0 if final else allocate(live, channels * h * w)
         if block <= 0 or (block < channels and groups != channels):
             raise ValueError('only depthwise planes can split')
         for start in range(0, channels, block):
@@ -142,7 +133,7 @@ def fuse(compiler, folder, layout):
             shape = struct.unpack_from('<3I', point[2], 4)
             if shape != (2*w, 2*h, channels) or live[src] != elements(point[1]):
                 raise ValueError('wrong shape for downsampling')
-            dst = alloc(channels * h * w)
+            dst = allocate(live, channels * h * w)
             if program.strips(point, depth, src, dst):
                 del live[src]
                 bank += 2
@@ -160,20 +151,20 @@ def fuse(compiler, folder, layout):
             half = channels * plane
             if not unit:
                 # Reserve the join before short-lived branch temporaries.
-                out = alloc(2 * half)
+                out = allocate(live, 2 * half)
                 conv(conv(x, keep=True), dst=out, pitch=2*plane)
                 conv(downsample(x), dst=out + plane, pitch=2*plane)
                 x = out
                 continue
             right = conv(conv(x + half, keep=True))
-            out = alloc(2 * half)
+            out = allocate(live, 2 * half)
             if units == 8 and unit == 2:
                 # This join requantizes each half and then both together.
                 # Preserve the two rounding boundaries before interleaving.
                 conv(right, dst=out + half)
                 conv(x, dst=out)
                 both = conv(out)
-                x = alloc(2 * half)
+                x = allocate(live, 2 * half)
                 program.copy(both, x, channels, plane, 2*plane)
                 program.copy(both + half, x + plane, channels, plane, 2*plane)
                 del live[both]

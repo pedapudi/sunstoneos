@@ -13,8 +13,8 @@ enum {
     SOFTMAX_COEFF_BYTES = 2 * SOFTMAX_TABLE_BYTES
 };
 
-/* Split the rows evenly across 64-entry reduction vectors. */
-uint32_t softmax_blocks(uint32_t rows, uint32_t cols);
+/* Split rows evenly within the reduction vector and SRAM limits. */
+uint32_t softmax_blocks(uint32_t rows, uint32_t cols, int affine);
 
 /* Last-axis Softmax on UINT8 or finite binary16 (scale = 0) rows. Supply five 48-word descriptors
  * and 14 patches per block, one setup patch and both padded tables. */

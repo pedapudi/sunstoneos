@@ -11,9 +11,13 @@ _Static_assert(PREFIX_WORDS == 2 + 4 * (3 + INIT + LOOP), "GLU program length");
 
 static int supported(u32 rows, u32 cols, unsigned input_fl, unsigned output_fl)
 {
-    return rows && rows <= 8191 && cols && cols <= 8191 && cols % 16 == 0 &&
-           rows * cols % 256 == 0 && 2 * rows * cols <= (512 - 96) * 1024 &&
+    return rows && rows <= 8191 && cols && cols <= 8191 && cols % 2 == 0 &&
            input_fl <= 15 && output_fl <= 15;
+}
+
+int npu_glu_sliced(u32 rows, u32 cols)
+{
+    return cols % 16 == 0 && rows * cols % 256 == 0 && (uint64_t)rows * cols <= UINT16_MAX / 2;
 }
 
 /* The stream processor interleaves B and A. One multiplier scales and
@@ -51,30 +55,35 @@ static u32 bits(float x)
     return word;
 }
 
-/* Two independent SRAM rings for standalone GLU, or two views into
- * one projected matrix. Only the latter retains the full row pitch. */
-static int descriptor(u32 rows, u32 cols, u32 input_fl, u32 slot, int shared, u32 *d)
+/* Two views into a projection or the external input keep the full
+ * row pitch. Only a pair of packed SRAM slices has half the pitch. */
+enum source { SLICED, PROJECTED, EXTERNAL };
+static int descriptor(u32 rows, u32 cols, u32 input_fl, u32 slot, enum source src, u32 *d)
 {
     if (!sp_descriptor(SP_MUL, rows, cols / 2, d, NULL)) return 0;
-    u32 pitch = shared ? 2 * cols : cols, plane = rows * pitch;
+    u32 pitch = src == SLICED ? cols : 2 * cols, plane = rows * pitch;
     /* Exponents 112..127 share SP_MUL's upper exponent bits. */
     u32 scale = 127 - input_fl;
     d[2] = (scale & 31) << 27;
-    d[8] &= ~1u;
-    d[13] = d[14] = 0;
     d[16] = d[32] = plane << 16 | pitch;
-    d[19] &= ~(1u << 26);
-    d[20] = plane / 64;
-    d[21] = 0;
     d[26] = (d[26] & 0xffff0000) | (plane >> 16);
     d[27] |= slot << 4;
     d[28] = 3u << 26;
     d[29] = bits((float)INT16_MAX / (1u << input_fl));
     d[30] = bits((float)INT16_MIN / (1u << input_fl));
-    d[31] |= (shared ? 15u : 2u) << 11;
-    d[33] = plane / 32;
-    d[35] = 17u << 26;
     d[36] = plane & 0xffff0000;
+    if (src == EXTERNAL) {
+        d[20] = 0;
+    } else {
+        d[8] &= ~1u;
+        d[13] = d[14] = 0;
+        d[19] &= ~(1u << 26);
+        d[20] = plane / 64;
+        d[21] = 0;
+        d[31] |= (src == PROJECTED ? 15u : 2u) << 11;
+        d[33] = plane / 32;
+        d[35] = 17u << 26;
+    }
     return 1;
 }
 
@@ -82,7 +91,8 @@ int npu_glu_projection(u32 rows, u32 cols, unsigned input_fl, unsigned output_fl
                        u32 slot, u32 d[48], u32 prefix[NPU_GLU_PREFIX_WORDS])
 {
     if (!prefix || slot > 255 || !supported(rows, cols, input_fl, output_fl) ||
-        !descriptor(rows, cols, input_fl, slot, 1, d)) return 0;
+        cols % 16 || rows * cols % 256 || 2 * rows * cols > (512 - 96) * 1024 ||
+        !descriptor(rows, cols, input_fl, slot, PROJECTED, d)) return 0;
     program(prefix, slot, input_fl, output_fl);
     return 1;
 }
@@ -93,33 +103,43 @@ int npu_glu_projection_fl(const u32 d[48])
     return 127 - (int)exponent;
 }
 
-int npu_glu_lower(u32 rows, u32 cols, unsigned input_fl, unsigned output_fl, u32 d[144], u32 operations[32],
-                  u32 patches[105], u32 ranges[8], u32 states[72], u32 *sram)
+int npu_glu_lower(u32 rows, u32 cols, unsigned input_fl, unsigned output_fl, u32 *d,
+                  u32 *operations, u32 *patches, u32 *ranges, u32 *states, u32 *sram)
 {
-    if (!supported(rows, cols, input_fl, output_fl) || 2 * rows * cols > UINT16_MAX ||
+    if (!supported(rows, cols, input_fl, output_fl) ||
         !d || !operations || !patches || !ranges || !states || !sram) return 0;
 
-    /* Two bytes per value make the half-row pitch equal to cols. */
-    const u32 plane = rows * cols, a = 96 * 1024, b = a + plane, end = b + plane;
-    *sram = npu_slice_half(d, rows, cols, end);
-    memcpy(d + 48, d, 48 * sizeof(*d));
-
-    if (!descriptor(rows, cols, input_fl, 0, 0, d + 96)) return 0;
-
-    const u32 last = UINT32_MAX;
-    const u32 ops[][8] = {
-        {0xffff,0xffff,last,0,0,1,0,last},
-        {8,0,0,1,1,4,0,0},{8,1,1,2,5,4,0,1},{6,2,2,3,9,6,0,2}
-    };
-    const u32 patch[][7] = {
-        {1,20,8,last},
-        {0,20,0,0,0,1},{1,24,1},{1,28,8,last,a},{1,76,8,last,b,1},
-        {0,20,0,0,0,1},{1,24,1,0,cols},{1,28,8,last,b},{1,76,8,last,end,1},
-        {0,20 + 4 * PREFIX_WORDS,0,0,0,1},{1,136,8,last,a},{1,140,8,last,b,1},
-        {1,24,8,last,b},{1,84,8,last,end,1},{1,28,2}
-    };
-    memcpy(operations, ops, sizeof ops);
-    memcpy(patches, patch, sizeof patch);
+    const u32 last = UINT32_MAX, command = 20 + 4 * PREFIX_WORDS;
+    const u32 steps = npu_glu_sliced(rows, cols) ? 3 : 1;
+    if (steps == 3) {
+        const u32 plane = rows * cols, a = 96 * 1024, b = a + plane, end = b + plane;
+        *sram = npu_slice_half(d, rows, cols, end);
+        memcpy(d + 48, d, 48 * sizeof(*d));
+        if (!descriptor(rows, cols, input_fl, 0, SLICED, d + 96)) return 0;
+        const u32 ops[][8] = {
+            {8,0,0,1,1,4,0,0},{8,1,1,2,5,4,0,1},{6,2,2,3,9,6,0,2}
+        };
+        const u32 patch[][7] = {
+            {1,20,8,last},
+            {0,20,0,0,0,1},{1,24,1},{1,28,8,last,a},{1,76,8,last,b,1},
+            {0,20,0,0,0,1},{1,24,1,0,cols},{1,28,8,last,b},{1,76,8,last,end,1},
+            {0,command,0,0,0,1},{1,136,8,last,a},{1,140,8,last,b,1},
+            {1,24,8,last,b},{1,84,8,last,end,1},{1,28,2}
+        };
+        memcpy(operations + 8, ops, sizeof ops);
+        memcpy(patches, patch, sizeof patch);
+    } else {
+        /* Each half-row of INT16 values spans cols bytes. The gate
+         * reads B first and A second, both from the same input. */
+        if (!descriptor(rows, cols, input_fl, 0, EXTERNAL, d)) return 0;
+        *sram = d[14];
+        const u32 op[] = {6,0,0,1,1,4,0,0};
+        const u32 patch[][7] = {
+            {1,20,8,last},{0,command,0,0,0,1},{1,136,1},{1,24,1,0,cols},{1,28,2}
+        };
+        memcpy(operations + 8, op, sizeof op);
+        memcpy(patches, patch, sizeof patch);
+    }
 
     const u32 init[] = {0x0801028a,0x11,0x08010e13,2,0x08010e4e,0,0x08010e4f,0,0x08010e50,0};
     const u32 execute[] = {0x08010e4c,0x04b3e040,0x08010e5a,0x00451440,0x08010428,0,0x08010429,0};
@@ -127,14 +147,14 @@ int npu_glu_lower(u32 rows, u32 cols, unsigned input_fl, unsigned output_fl, u32
     ranges[0] = 0;
     ranges[1] = sizeof init;
     u32 off = sizeof init;
-    for (u32 i = 1; i <= 3; ++i) {
+    for (u32 i = 1; i <= steps; ++i) {
         ranges[2 * i] = off;
-        if (i == 3) {
+        if (i == steps) {
             program(states + off / 4, 0, input_fl, output_fl);
             off += 4 * PREFIX_WORDS;
         }
         memcpy(states + off / 4, execute, sizeof execute);
-        if (i == 3) states[off / 4 + 1] |= 1u << 12; /* Second input. */
+        if (i == steps) states[off / 4 + 1] |= 1u << 12; /* Second input. */
         off += sizeof execute;
         ranges[2 * i + 1] = off - ranges[2 * i];
     }

@@ -950,6 +950,45 @@ static int image_step(struct residual_group *g, const struct operation_image *op
     return !last || (g->read == g->pool.pitch && (!g->added || g->added == g->pool.pitch));
 }
 
+/* A max reduction has no filter record. Bound each linear transfer
+ * independently. SDK strips can read and write circular images with
+ * larger parent pitches, whose actual windows are checked by ring(). */
+static int max_transfers(const unsigned char *bytes, const struct nbg_assembly_layout *plan,
+                         struct nbg_relocation *nn, const uint32_t *slot,
+                         const uint32_t *source, const int32_t *index)
+{
+    uint32_t d[48];
+    memcpy(d, bytes, sizeof d);
+    uint32_t x = slot[INPUT], y = slot[OUTPUT];
+    if (x == UINT32_MAX || y == UINT32_MAX) return 0;
+    if (slot[INPUT_END] != UINT32_MAX && slot[OUTPUT_END] != UINT32_MAX) return 1;
+    uint32_t w = d[1] >> 6 & 8191, h = d[1] >> 19, c = d[4] & 16383;
+    uint32_t u = d[3] >> 6 & 8191, v = d[3] >> 19;
+    if ((d[3] & 55) || !c || !u || u > w || !v || v > h) return 0;
+    uint32_t k = 2 + (d[0] >> 29 & 1), step = 1 + (d[31] >> 2 & 1);
+    u += (d[31] >> 3 & 3) + (d[31] >> 7 & 3);
+    v += (d[31] >> 5 & 3) + (d[31] >> 9 & 3);
+    if (u < k || v < k) return 0;
+    for (unsigned out = 0; out < 2; ++out) {
+        uint32_t i = out ? y : x;
+        if (slot[out ? OUTPUT_END : INPUT_END] != UINT32_MAX) continue;
+        uint32_t width = out ? 1 + (u-k)/step : w, rows = out ? 1 + (v-k)/step : h;
+        uint32_t row = d[out ? 17 : 16] & 65535;
+        uint32_t pitch = out ? (d[8] >> 16) | (d[26] & 0xffff0000) : (d[16] >> 16) | (d[26] << 16);
+        uint32_t last = (rows - 1)*row + width;
+        if (row < width || pitch < last) return 0;
+        if (source[i] == 1 || source[i] == 2) {
+            unsigned id = NBG_ALLOC_INPUT + index[i] + (source[i] == 2 ? plan->inputs : 0);
+            nn[i].source_bytes = plan->buffers[id].payload_bytes;
+        }
+        nn[i].referenced_bytes = (uint64_t)(c-1)*pitch + last;
+    }
+    if (source[x] != source[y] || index[x] != index[y] ||
+        slot[INPUT_END] != UINT32_MAX || slot[OUTPUT_END] != UINT32_MAX) return 1;
+    return nn[x].source_offset + nn[x].referenced_bytes <= nn[y].source_offset ||
+           nn[y].source_offset + nn[y].referenced_bytes <= nn[x].source_offset;
+}
+
 static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
                      const struct nbg_assembly_buffer *buffers,
                      const struct nbg_assembly_layout *plan, struct operation_image *image,
@@ -1096,7 +1135,7 @@ static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
                 if (op.kind == 8 || row) {
                     struct nbg_tensor t;
                     if (!nbg_model_tensor(m, p.source == 1 ? NBG_INPUT : NBG_OUTPUT, (uint32_t)p.index, &t)) return 0;
-                    if (row || t.format == 0 || t.format == 1) {
+                    if (row || t.format == 0 || t.format == 1 || t.format == 2) {
                         r.source_bytes = t.logical_bytes;
                         r.referenced_bytes = linear_span(image->nn, field, op.kind == 8);
                         if (!r.referenced_bytes) return 0;
@@ -1211,6 +1250,10 @@ static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
      * a depthwise identity stream (bit 27) without a kernel operand. */
     int max_pool = !second && slot[WEIGHTS] == UINT32_MAX && m->header.input_count == 1 &&
                    word(image->nn) == 0xa8100046u && (word(image->nn + 88) & (1u << 17));
+    if (op.kind == 2 && !second && slot[WEIGHTS] == UINT32_MAX && !(word(image->nn + 4) & 63) &&
+        !word(image->nn + 24*4) && !word(image->nn + 25*4) &&
+        nbg_image_maximum(word(image->nn), word(image->nn + 28*4), word(image->nn + 31*4)) &&
+        !max_transfers(image->nn, plan, nn, slot, source, tensor_index)) return 0;
     int matrix = op.kind == 2 && !max_pool && (word(image->nn) & 0xe000003fu) == 0xa0000006u;
     int external_pair = slot[INPUT] != UINT32_MAX && slot[INPUT2] != UINT32_MAX &&
                         source[slot[INPUT]] == 1 && source[slot[INPUT2]] == 1;

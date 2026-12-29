@@ -260,7 +260,8 @@ def checked_graph(model, infer=False):
     import onnx
 
     graph = model.graph
-    if (model.functions or model.training_info or graph.sparse_initializer or graph.quantization_annotation
+    if (model.functions or model.training_info or graph.sparse_initializer
+            or (graph.quantization_annotation and not infer)
             or len(model.opset_import) != 1 or model.opset_import[0].domain or any(n.domain for n in graph.node)
             or not 1 <= model.opset_import[0].version <= onnx.defs.onnx_opset_version()):
         raise ValueError('expected a static graph in a known default ONNX opset')

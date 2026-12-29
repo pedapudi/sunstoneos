@@ -94,14 +94,15 @@ took 2.65 ms per image versus 2.95 ms for the published model.
 The advantage held over 1,000 timed frames with and without concurrent
 CPU preparation. Energy use and thermal equilibrium remain unmeasured.
 
-**Image classifiers.** [MobileNetV1](../npu-conformance.md#mobilenet)
-matched all 1,001 SDK scores per frame in 1.445 ms versus 1.420 ms.
+**Image classifiers.** With [interleaved RGB](../npu-conformance.md#interleaved-rgb)
+MobileNetV1 matched all 1,001 SDK scores per frame in 1.370 ms versus 1.421 ms.
 Keeping ten rounded [MobileNetV2 projections](../npu-conformance.md#rounding-and-residuals)
 in SRAM reduced the sequence from 26 to 16 graphs. In a paired run
-with serial preparation the native sequence took 1.436 ms per frame
-and the SDK graph took 1.535 ms. Each matched its own simulator on all
+with serial preparation the native sequence took 1.371 ms per frame
+and the SDK graph took 1.536 ms. Each matched its own simulator on all
 96 timed frames. The SDK adds before rounding the projection, changing
-the scores by up to six codes.
+the scores by up to six codes. [Inception](../npu-conformance.md#inception)
+matched the SDK on all three inputs. It still spills more data to DRAM.
 
 **Emulation on the board.** In [run 1798499744478386434-87b820b4](../evidence/npu.jsonl)
 a separate application on CPU6 called `npu_emulate` for 97 SDK input/output

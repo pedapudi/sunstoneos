@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from pathlib import Path
 
 from graph_pack import PAGE, inspect, pack, sections_of
-from vision import Layer, SPACE, Vision, partition
+from vision import Layer, SPACE, Vision, branches, partition
 
 
 def _matrix_pair(nodes, i, values, conversions):
@@ -219,10 +219,83 @@ def _softmax(fragment, samples):
     return cmd, None
 
 
-def _encoded(fragment, values):
+def _code_ranges(graph, constants):
+    """A code-preserving operation unifies the affines on all its edges."""
+    from conv_onnx import scalar_affine
+
+    links, scales = {}, {}
+
+    def bind(name, params):
+        if len(params) != 2 or not all(t in constants for t in params):
+            raise ValueError(f'expected constant image quantization on {name!r}')
+        pair = scalar_affine(*(constants[t] for t in params))
+        if scales.setdefault(name, pair) != pair:
+            raise ValueError(f'conflicting UINT8 quantization on {name!r}')
+
+    for n in graph.node:
+        if n.op_type in ('MaxPool', 'Concat', 'Flatten', 'Reshape'):
+            for x in n.input if n.op_type == 'Concat' else n.input[:1]:
+                links.setdefault(x, []).append(n.output[0])
+                links.setdefault(n.output[0], []).append(x)
+    for a in graph.quantization_annotation:
+        params = {e.key: e.value for e in a.quant_parameter_tensor_names}
+        if (a.tensor_name not in links or len(a.quant_parameter_tensor_names) != 2
+                or set(params) != {'SCALE_TENSOR', 'ZERO_POINT_TENSOR'}):
+            raise ValueError('expected scale and zero point annotations')
+        bind(a.tensor_name, [params['SCALE_TENSOR'], params['ZERO_POINT_TENSOR']])
+    if not links:
+        return scales
+    for n in graph.node:
+        if n.op_type in ('QLinearConv', 'DequantizeLinear') and n.input[0] in links:
+            bind(n.input[0], n.input[1:3])
+        if n.op_type in ('QLinearConv', 'QuantizeLinear') and n.output[0] in links:
+            i = 6 if n.op_type == 'QLinearConv' else 1
+            bind(n.output[0], n.input[i:i+2])
+    pending = list(scales)
+    while pending:
+        x = pending.pop()
+        for y in links.get(x, ()):
+            if y not in scales:
+                pending.append(y)
+            if scales.setdefault(y, scales[x]) != scales[x]:
+                raise ValueError(f'incompatible quantization across {x!r} and {y!r}')
+    return scales
+
+
+def _encoded(fragment, values, ranges):
     from import_onnx import compile_args
+    from onnx import TensorProto, helper
 
     graph = fragment.graph
+    node = graph.node[0]
+    if node.op_type in ('MaxPool', 'Concat') and len(graph.node) == 1:
+        dims = [tuple(d.dim_value for d in v.type.tensor_type.shape.dim) for v in graph.input]
+        if (graph.initializer or not dims or any(v.type.tensor_type.elem_type != TensorProto.UINT8
+                                               for v in [*graph.input, *graph.output])
+                or any(not d or min(d) <= 0 for d in dims)):
+            raise ValueError('expected statically shaped UINT8 tensors')
+        # Raw ONNX integer tensors have no implicit rescaling.
+        scale, zero = ranges.get(node.output[0], (1, 0))
+        q = [format(scale, '.9g'), str(zero)]
+        attrs = {a.name: helper.get_attribute_value(a) for a in node.attribute}
+        if node.op_type == 'Concat':
+            rank = len(dims[0])
+            axis = attrs.get('axis', 1)
+            if not -rank <= axis < rank:
+                raise ValueError('invalid concat axis')
+            return ['compile', 'concat-u8', *q, str(axis % rank), str(rank),
+                    *(str(d) for shape in dims for d in shape)], None
+        kernel = attrs.pop('kernel_shape', [])
+        strides = attrs.pop('strides', [1, 1])
+        pad = attrs.pop('auto_pad', b'NOTSET')
+        if (len(dims[0]) != 4 or dims[0][0] != 1 or kernel not in ([2, 2], [3, 3])
+                or strides not in ([1, 1], [2, 2]) or pad not in (b'NOTSET', b'VALID', b'SAME_UPPER')
+                or attrs.pop('pads', [0]*4) != [0]*4 or attrs.pop('ceil_mode', 0)
+                or attrs.pop('dilations', [1, 1]) != [1, 1] or attrs.pop('storage_order', 0) or attrs):
+            raise ValueError('expected a square UINT8 max pool with stride one or two')
+        _, c, h, w = dims[0]
+        return ['compile', 'maxpool-u8', str(w), str(h), str(c), str(kernel[0]), str(strides[0]),
+                str(int(pad == b'SAME_UPPER')), *q], None
     if graph.node[-1].op_type == 'QuantizeLinear':
         if len(graph.node) >= 3 and graph.node[-2].op_type == 'Softmax':
             return _softmax(fragment, None)
@@ -319,12 +392,10 @@ def _images(compiler, stages):
         if cmd[1] != 'conv' or cmd[-1] == 'maxpool':
             payloads.append(subprocess.check_output([compiler, *cmd], input=data))
             continue
-        width, height, channels = map(int, cmd[2:5])
+        height = int(cmd[3])
         kernel = int(cmd[12]) if len(cmd) > 12 else 3
         stride = int(cmd[14]) if len(cmd) > 14 else 1
-        # The minimum staging space only excludes impossible full images.
-        # Actual compressed filter sizes can force splits below that limit.
-        model = encode(cmd, data) if width * height * channels <= SPACE - 2560 else None
+        model = encode(cmd, data)
         if kernel in (1, 3) and kernel >= stride and (not model or len(sections_of(model)[7]) > 192):
             # Remove only whole strides, retaining the real bottom pad.
             rows = kernel + (height - kernel) % stride
@@ -398,14 +469,21 @@ def _fuse(compiler, payloads, ports, tensors, x, y, banks, add, stages, rgb):
     for i in range(1, len(layers)-1):
         layers[i].split_filters(compiler, *stages[i])
     program = Vision()
-    program.chain(layers, add and add[1])
+    if len(layers) == 1:
+        program.conv(layers[0].fields, 0, 0)
+    else:
+        program.chain(layers, add and add[1])
     if program.residual:
         y = add[0]
     input_scale, = struct.unpack_from('<I', layers[0].fields[1], 40)
     output = add[1] if program.residual else layers[-1].fields
     output_scale, = struct.unpack_from('<I', output[2], 40)
     result = program.compile(compiler, input_scale, output_scale, int(tensors[y]['rank']), rgb=rgb)
-    if rgb:
+    return result, y
+
+
+def _external(compiler, result, tensors, x, y, rgb):
+    if x in rgb:
         # The graph exposes NHWC. Inspect reports dimensions fastest first.
         w, h, c, *rest = tensors[x]['sizes'].split(',')
         tensors[x]['sizes'] = ','.join((c, w, h, *rest))
@@ -413,7 +491,11 @@ def _fuse(compiler, payloads, ports, tensors, x, y, banks, add, stages, rgb):
         if not tensors[name].items() <= actual.items():
             raise ValueError('fusion changed the external image format')
         tensors[name] = actual
-    return result, y
+    if x in rgb:
+        original = rgb.pop(x)
+        tensors[original] = tensors.pop(x)
+        x = original
+    return [x, y]
 
 
 def _lower(compiler, stages, ports, uses, fuse, rgb):
@@ -437,8 +519,30 @@ def _lower(compiler, stages, ports, uses, fuse, rgb):
         start = end
     tensors = _ports(compiler, payloads, ports, banks)
     merged, names = [], []
+    # Placement is optional. Try each image region once, after constructing
+    # and validating the unfused graph, so a visible branch remains usable.
+    region_end = covered = 0
     chains = iter(chains)
     for start, end in chains:
+        if start < covered:
+            continue
+        if fuse and start >= region_end:
+            region_end = start
+            while (region_end < len(stages)
+                   and stages[region_end][0][1] in ('conv', 'maxpool-u8', 'concat-u8')):
+                region_end += 1
+            region = slice(start, region_end)
+            if (region_end > end and any(cmd[1] != 'conv' for cmd, _ in stages[region])
+                    and not any(start <= i < region_end for i in banks)
+                    and (region_end == len(stages) or stages[region_end][0][1] != 'classifier')):
+                x, y = ports[start][0], ports[region_end-1][-1]
+                result = branches(compiler, payloads[region], stages[region], ports[region],
+                                  tensors, uses, x in rgb)
+                if result is not None:
+                    names.append(_external(compiler, result, tensors, x, y, rgb))
+                    merged.append(result)
+                    covered = region_end
+                    continue
         # A filter bank can write a pool slice inside a graph. Keep split
         # boundary stages as their own graphs with full external ports.
         left, right = start, end
@@ -449,7 +553,9 @@ def _lower(compiler, stages, ports, uses, fuse, rgb):
         if any(i in banks and not (left <= i < right and left + 1 < right)
                for i in range(start, end)):
             raise ValueError('a short filter bank needs a fused image chain')
-        if left + 1 >= right:
+        single_rgb = (left + 1 == right and ports[left][0] in rgb and stages[left][0][1] == 'conv'
+                      and len(sections_of(payloads[left])[7]) == 192)
+        if left + 1 >= right and not single_rgb:
             merged.extend(payloads[start:end])
             names.extend(ports[start:end])
             continue
@@ -465,14 +571,10 @@ def _lower(compiler, stages, ports, uses, fuse, rgb):
             add = ports[end][-1], sections_of(payloads[end])
         result, output = _fuse(compiler, payloads[left:right], ports[left:right], tensors, x, y,
                                compact, add, stages[left:right], x in rgb)
-        if x in rgb:
-            original = rgb.pop(x)
-            tensors[original] = tensors.pop(x)
-            x = original
         if output != y:
             next(chains)  # Add is now part of the preceding image graph.
         merged.append(result)
-        names.append([x, output])
+        names.append(_external(compiler, result, tensors, x, output, rgb))
         merged.extend(payloads[right:end])
         names.extend(ports[right:end])
     if rgb:
@@ -487,6 +589,8 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
     if directory.exists():
         raise ValueError('choose a new sequence directory')
     graph = checked_graph(model, infer=True)
+    if graph.quantization_annotation and (formats is not None or calibration is not None):
+        raise ValueError('cannot override annotated image formats')
     constants = {t.name: t for t in graph.initializer}
     inputs = {v.name: [] for v in graph.input}
     if constants.keys() & inputs.keys():
@@ -540,12 +644,13 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
     relu_inputs = {n.input[0] for n in graph.node if n.op_type == 'Relu'
                    and n.input[0] in converted and readers[n.input[0]] == 1
                    and converted[n.input[0]] == dtype[n.output[0]] != 'f16'}
+    ranges = _code_ranges(graph, constants) if dtype is None and calibration is None else {}
     rgb = {}
     for nodes in stages(graph, dtype, converted, readers, values, fuse):
         # A private NHWC -> NCHW permutation can be absorbed into the
         # first filter's source strides. Never change a shared tensor.
         n = nodes[0]
-        if (fuse and formats is None and calibration is None and len(nodes) == 1 and n.op_type == 'Transpose'
+        if (formats is None and calibration is None and len(nodes) == 1 and n.op_type == 'Transpose'
                 and n.input[0] in inputs and readers[n.input[0]] == readers[n.output[0]] == 1
                 and any(a.name == 'perm' and list(a.ints) == [0, 3, 1, 2] for a in n.attribute)):
             rgb[n.output[0]] = n.input[0]
@@ -577,7 +682,7 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
         fragment = helper.make_model(part, ir_version=model.ir_version, opset_imports=model.opset_import)
         ports.append([reader(x) for x in operands] + [y])
         if calibration is None and dtype is None:
-            cmd, data = _encoded(fragment, values)
+            cmd, data = _encoded(fragment, values, ranges)
         elif dtype is not None:
             stage_formats = [converted.get(x, dtype[x]) for x in operands] + [dtype[y]]
             if len(nodes) == 2 and nodes[0].op_type in ('Mul', 'Add'):

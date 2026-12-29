@@ -120,26 +120,33 @@ u32 softmax_program(u32 *p, u32 step)
 
 enum { BASE = 96 * 1024, SRAM = 512 * 1024, TILE = 127, MAX_COLS = 8191 };
 
-u32 softmax_blocks(u32 rows, u32 cols)
+u32 softmax_blocks(u32 rows, u32 cols, int affine)
 {
-    if (!cols || cols > MAX_COLS || rows > (SRAM - BASE) / (4 * cols)) return 0;
-    return (rows + 63) / 64;
+    if (!rows || !cols || cols > MAX_COLS || rows > UINT32_MAX / 2 / cols) return 0;
+    /* Only wide rows can exhaust SRAM before the 64-entry vector.
+     * Their 127 by 2 input tile needs one 256-byte burst for UINT8
+     * or two for binary16. Each exponential occupies four bytes. */
+    u32 cache = affine ? 256 : 512;
+    u32 height = (SRAM - BASE - cache) / (4 * cols);
+    if (height > 64) height = 64;
+    u32 blocks = (rows + height - 1) / height;
+    /* Descriptor section lengths are 32-bit byte counts. */
+    return blocks <= UINT32_MAX / (SOFTMAX_STEPS * 192) ? blocks : 0;
 }
 
 int softmax_lower(u32 rows, u32 cols, float scale, unsigned zero, int u8, u32 *descriptor,
                   u32 *patch, u32 *coeff, u32 *sram)
 {
-    const u32 blocks = softmax_blocks(rows, cols);
+    const u32 blocks = softmax_blocks(rows, cols, scale != 0);
     if (!descriptor || !coeff || !sram || !patch || !blocks) return 0;
     const u32 cell = scale ? 1 : 2, out = u8 ? 1 : 2;
-    const u32 ring = (rows * cols * 4 + 255) & ~255u;
     const u32 x = cols < TILE ? cols : TILE;
     const u32 max_height = (rows + blocks - 1) / blocks;
     const u32 tile_rows = max_height < 320 / x ? max_height : 320 / x;
     const u32 cache = (cell * x * tile_rows + 255) & ~255u;
-    /* A single block can reuse the maximum pass's cache for the ring.
-     * Later blocks need that cache while the ring is still live. */
-    const u32 start = BASE + (blocks > 1 ? cache : 0), end = start + ring;
+    /* Normalization consumes every exponential before the next
+     * maximum pass starts. All blocks share one ring and cache. */
+    const u32 ring = (max_height * cols * 4 + 255) & ~255u, end = BASE + ring;
     if (end + cache > SRAM) return 0;
     *sram = end + cache;
     /* Fold the probability code scale into the reciprocal grid. A power
@@ -152,12 +159,12 @@ int softmax_lower(u32 rows, u32 cols, float scale, unsigned zero, int u8, u32 *d
     for (u32 block = 0; block < blocks; ++block) {
         u32 height = rows / blocks + (block < rows % blocks);
         u32 y = height < tile_rows ? height : tile_rows;
-        u32 offset = cell * row * cols, addr = start + 4 * row * cols;
+        u32 offset = cell * row * cols;
         const u32 patches[SOFTMAX_PATCHES][7] = {
             {0,92,0,0,0,1},{1,24,1,0,offset},{0,92,0,0,0,1},
-            {0,124,0,0,0,1},{1,24,1,0,offset},{1,28,8,last,addr},{1,76,8,last,end,1},
+            {0,124,0,0,0,1},{1,24,1,0,offset},{1,28,8,last,BASE},{1,76,8,last,end,1},
             {1,20,5,0,0,1},{0,108,0,0,0,1},{1,20,5,1,0,1},
-            {0,92,0,0,0,1},{1,24,8,last,addr},{1,84,8,last,end,1},{1,28,2,0,out * row * cols}
+            {0,92,0,0,0,1},{1,24,8,last,BASE},{1,84,8,last,end,1},{1,28,2,0,out * row * cols}
         };
         memcpy(patch + 7 * (1 + block * SOFTMAX_PATCHES), patches, sizeof patches);
         for (u32 i = 0; i < SOFTMAX_STEPS; ++i) {
@@ -170,14 +177,13 @@ int softmax_lower(u32 rows, u32 cols, float scale, unsigned zero, int u8, u32 *d
             u32 width = scalar ? 1 : cols;
             u32 extent = height << 19 | width << 6;
             u32 input = width * (external ? cell : 4), output = width * (i == NORMALIZE ? out : 4);
-            u32 src = input * (scalar ? 1 : rows);
-            u32 dst = output * (scalar || i == MAXIMUM ? height : rows);
+            u32 src = input * (external ? rows : scalar ? 1 : height);
+            u32 dst = output * (i == NORMALIZE ? rows : height);
             d[0] = 0x80100046;
             d[1] = extent | (external ? 5 : 3) | (i == NORMALIZE && !u8 ? 16 : 0);
             d[2] = 0xf8000000;
             d[3] = extent | 4;
             d[4] = y << 25 | x << 18 | 0x4001;
-            if (scalar || i == MAXIMUM) d[7] = output * row;
             d[8] = dst << 16 | 0x1000 | external;
             if (external) {
                 d[13] = i == EXP_SUM ? end : BASE;
@@ -186,8 +192,8 @@ int softmax_lower(u32 rows, u32 cols, float scale, unsigned zero, int u8, u32 *d
             d[15] = external ? 0x30000000 : 0x30080000;
             d[16] = src << 16 | input;
             d[17] = output;
-            /* The exponential pass stores a full binary32 plane. The
-             * normalization pass reads that ring in the same tile order. */
+            /* The exponential pass writes one block. Normalization
+             * reads the same ring in the same tile order. */
             d[18] = 1u << 28 | (i == EXP_SUM ? ring / 64 : 0);
             d[19] = i == EXP_SUM ? 0 : 0x03ffffff | ((dst % 64 == 0) << 27);
             if (scalar || (external && src % 64 == 0)) d[19] |= 1u << 26;

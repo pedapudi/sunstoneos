@@ -227,7 +227,7 @@ static u32 program(u32 *p, enum stage stage, u32 slot, u32 cols)
     return 0;
 }
 
-enum { BASE = 96 * 1024, NO_RING = (1 << 26) - 1 };
+enum { BASE = 96 * 1024, NO_RING = (1 << 26) - 1, TILE_ELEMENTS = 320 };
 
 static u32 padded(u32 bytes)
 {
@@ -236,7 +236,56 @@ static u32 padded(u32 bytes)
 
 static u32 tile_rows(u32 x, u32 height)
 {
-    return height < 320 / x ? height : 320 / x;
+    return height < TILE_ELEMENTS / x ? height : TILE_ELEMENTS / x;
+}
+
+/* With one row block both caches borrow an unused ring. Otherwise
+ * the normalized rows stay live while preparing the next block. */
+static u32 shared_cache(u32 rows, u32 cols)
+{
+    if (rows <= 64) return 0;
+    u32 blocks = npu_layernorm_blocks(rows), x = cols < 127 ? cols : 127;
+    /* The input tile has at least two INT16 rows, so it can also
+     * hold one binary32 vector of at most x parameters. */
+    return padded(2 * x * tile_rows(x, (rows + blocks - 1) / blocks));
+}
+
+struct schedule { u32 rows, blocks, groups, chunks; };
+
+static struct schedule schedule(u32 rows, u32 cols)
+{
+    if (!rows || !cols || rows > NPU_LN_MAX_AXIS || cols > NPU_LN_MAX_AXIS)
+        return (struct schedule){0};
+    const u32 space = 512 * 1024 - BASE;
+    u32 chunk = rows;
+    if (2 * padded(rows * cols * 4) + shared_cache(rows, cols) > space) {
+        /* Pack complete 64-row blocks so both float planes are aligned.
+         * Very wide rows fit only one (possibly partial) block. */
+        u32 full = (space - padded(2 * TILE_ELEMENTS)) / (8 * 64 * cols);
+        chunk = full ? 64 * full : space / (8 * cols);
+    }
+    u32 chunks = (rows + chunk - 1) / chunk;
+    u32 blocks = chunk < 64 ? chunks : npu_layernorm_blocks(rows);
+    return (struct schedule){chunk, blocks, chunks * npu_layernorm_groups(cols), chunks};
+}
+
+unsigned npu_layernorm_steps(u32 rows, u32 cols)
+{
+    struct schedule s = schedule(rows, cols);
+    return 3 * s.blocks + 2 * s.groups;
+}
+
+unsigned npu_layernorm_patches(u32 rows, u32 cols)
+{
+    struct schedule s = schedule(rows, cols);
+    return 1 + 11 * s.blocks + 7 * s.groups;
+}
+
+unsigned npu_layernorm_states(u32 rows, u32 cols)
+{
+    struct schedule s = schedule(rows, cols);
+    return 40 + (120 + 168 + 104) * s.blocks + 2 * 120 * s.groups
+           + 16 * ((cols <= 16) + (cols <= 32)) * s.chunks;
 }
 
 struct layout {
@@ -331,12 +380,11 @@ static void descriptor(u32 *d, enum stage stage, u32 slot, const struct layout *
     }
 }
 
-static int lower(const struct layout l, u32 middle, u32 *descriptors, u32 *operations,
+static int lower(struct layout l, u32 middle, u32 *descriptors, u32 *operations,
                  u32 *patches, u32 *ranges, u32 *states, u32 *coeff)
 {
     u32 rows = l.rows, cols = l.cols, group = l.group;
     u32 steps = npu_layernorm_steps(rows, cols), blocks = npu_layernorm_blocks(rows);
-    u32 ring = padded(rows * cols * 4);
     if (!descriptors || !operations || !patches || !ranges || !states || !coeff) return 0;
     variance_table(coeff);
     const u32 last = UINT32_MAX;
@@ -381,50 +429,58 @@ static int lower(const struct layout l, u32 middle, u32 *descriptors, u32 *opera
         ranges[1] = sizeof init;
     }
     u32 source = l.input ? 8 : l.site == NPU_LN_INPUT ? 1 : 2;
-    const u32 first = 3 * blocks; /* Start of column passes. */
-    /* Distribute excess rows over the first blocks. Column passes
-     * retain their group stride and shorten only the final transfer. */
-    u32 row = 0;
-    for (u32 i = 0; i < steps; ++i, ++index) {
-        enum stage stage = i < first ? i % 3 : PARAMETERS + (i - first) % 2;
-        u32 block = rows / blocks + (i / 3 < rows % blocks);
-        u32 offset = i < first ? 0 : (i - first) / 2 * group * 4;
-        u32 plane = row * cols * 4;
-        descriptor(descriptors + index * 48, stage, slot, &l, row, offset, block);
-        u32 *p = states + start / 4;
-        u32 count = program(p, stage, slot, cols);
-        slot = (slot + count) & 255;
-        u32 prefix = 8 + 16 * count;
-        const u32 run[] = {0x08010e4c, stage == PARAMETERS ? 0x04b3f040 : 0x04b3e040,
-                           0x08010e5a,0x00451440,0x08010428,0,0x08010429,0};
-        memcpy(p + prefix / 4, run, sizeof run);
-        ranges[2 * index + 2] = start;
-        ranges[2 * index + 3] = prefix + sizeof run;
-        start += prefix + sizeof run;
+    /* The affine pass releases both rings. Advance only the external
+     * tensor addresses and continue the SP slot sequence. */
+    u32 chunk = schedule(rows, cols).rows;
+    for (u32 start_row = 0; start_row < rows; start_row += chunk) {
+        l.rows = rows - start_row < chunk ? rows - start_row : chunk;
+        blocks = npu_layernorm_blocks(l.rows);
+        u32 external = 2 * start_row * cols, ring = padded(l.rows * cols * 4);
+        u32 first = 3 * blocks, row = 0;
+        for (u32 i = 0; i < first + 2 * npu_layernorm_groups(cols); ++i, ++index) {
+            enum stage stage = i < first ? i % 3 : PARAMETERS + (i - first) % 2;
+            u32 block = l.rows / blocks + (i / 3 < l.rows % blocks);
+            u32 offset = i < first ? 0 : (i - first) / 2 * group * 4;
+            u32 plane = row * cols * 4;
+            u32 *d = descriptors + index * 48;
+            descriptor(d, stage, slot, &l, row, offset, block);
+            if (external % 64 && (stage == MOMENTS || stage == AFFINE))
+                d[19] &= ~(1u << (stage == MOMENTS ? 26 : 27));
+            u32 *p = states + start / 4;
+            u32 count = program(p, stage, slot, cols);
+            slot = (slot + count) & 255;
+            u32 prefix = 8 + 16 * count;
+            const u32 run[] = {0x08010e4c, stage == PARAMETERS ? 0x04b3f040 : 0x04b3e040,
+                               0x08010e5a,0x00451440,0x08010428,0,0x08010429,0};
+            memcpy(p + prefix / 4, run, sizeof run);
+            ranges[2 * index + 2] = start;
+            ranges[2 * index + 3] = prefix + sizeof run;
+            start += prefix + sizeof run;
 
-        /* All descriptors belong to the same layer. Patches refer to
-         * byte offsets within the group's source and destination planes. */
-        const u32 address[7] = {0,prefix + 20,0,0,0,1};
-        memcpy(patches + patch * 7, address, sizeof address);
-        const u32 relocations[][4][7] = {
-            [MOMENTS] = {{1,24,source,l.input ? last : 0,l.input + plane / 2},
-                         {!!l.input,84,8,last,l.input + ring / 2,1},
-                         {1,28,8,last,l.moments + plane},{1,76,8,last,l.moments + ring,1}},
-            [STATS] = {{1,20,5,table,0,1}},
-            [NORMALIZE] = {{1,24,8,last,l.moments + plane},{1,84,8,last,l.moments + ring,1},
-                           {1,28,8,last,l.normalized + plane},{1,76,8,last,l.normalized + ring,1}},
-            [PARAMETERS] = {{1,136,6,param,offset},{1,24,6,param + 1,offset}},
-            [AFFINE] = {{1,24,8,last,l.normalized + offset},{1,84,8,last,l.normalized + ring,1},
-                        {1,28,l.output ? 8 : 2,l.output ? last : 0,l.output + offset / 2},
-                        {!!l.output,76,8,last,l.output + ring / 2,1}}
-        };
-        u32 begin = patch++;
-        for (u32 j = 0; j < 4; ++j)
-            if (relocations[stage][j][0])
-                memcpy(patches + patch++ * 7, relocations[stage][j], 28);
-        const u32 op[] = {6,index,layer,index + 1,begin,patch - begin,0,function + stage};
-        memcpy(operations + 8 * (index + 1), op, sizeof op);
-        if (stage == NORMALIZE) row += block;
+            /* All descriptors belong to the same layer. Patches refer to
+             * byte offsets within the group's source and destination planes. */
+            const u32 address[7] = {0,prefix + 20,0,0,0,1};
+            memcpy(patches + patch * 7, address, sizeof address);
+            const u32 relocations[][4][7] = {
+                [MOMENTS] = {{1,24,source,l.input ? last : 0,l.input + external + plane / 2},
+                             {!!l.input,84,8,last,l.input + ring / 2,1},
+                             {1,28,8,last,l.moments + plane},{1,76,8,last,l.moments + ring,1}},
+                [STATS] = {{1,20,5,table,0,1}},
+                [NORMALIZE] = {{1,24,8,last,l.moments + plane},{1,84,8,last,l.moments + ring,1},
+                               {1,28,8,last,l.normalized + plane},{1,76,8,last,l.normalized + ring,1}},
+                [PARAMETERS] = {{1,136,6,param,offset},{1,24,6,param + 1,offset}},
+                [AFFINE] = {{1,24,8,last,l.normalized + offset},{1,84,8,last,l.normalized + ring,1},
+                            {1,28,l.output ? 8 : 2,l.output ? last : 0,l.output + external + offset / 2},
+                            {!!l.output,76,8,last,l.output + ring / 2,1}}
+            };
+            u32 begin = patch++;
+            for (u32 j = 0; j < 4; ++j)
+                if (relocations[stage][j][0])
+                    memcpy(patches + patch++ * 7, relocations[stage][j], 28);
+            const u32 op[] = {6,index,layer,index + 1,begin,patch - begin,0,function + stage};
+            memcpy(operations + 8 * (index + 1), op, sizeof op);
+            if (stage == NORMALIZE) row += block;
+        }
     }
     return 1;
 }
@@ -433,17 +489,11 @@ int npu_layernorm_lower(u32 rows, u32 cols, u32 *descriptors, u32 *operations,
                         u32 *patches, u32 *ranges, u32 *states, u32 *coeff, u32 *sram,
                         unsigned input_fl, unsigned output_fl)
 {
-    u32 steps = npu_layernorm_steps(rows, cols);
-    if (!steps || !input_fl || input_fl > 15 || !valid_output(output_fl) || !sram) return 0;
-    /* With one row block each cache can borrow space in an unused
-     * ring. A second block needs the first block's normalized data to
-     * stay live, so reserve a shared cache between the two planes. */
-    u32 blocks = npu_layernorm_blocks(rows), groups = npu_layernorm_groups(cols);
-    u32 block = (rows + blocks - 1) / blocks, group = (cols + groups - 1) / groups;
-    u32 x = cols < 127 ? cols : 127;
-    u32 image = padded(x * tile_rows(x, block) * 2), params = padded(group * 4);
-    u32 cache = blocks > 1 ? (image > params ? image : params) : 0;
-    u32 ring = padded(rows * cols * 4), middle = BASE + ring + cache, end = middle + ring;
+    u32 chunk = schedule(rows, cols).rows;
+    if (!chunk || !input_fl || input_fl > 15 || !valid_output(output_fl) || !sram) return 0;
+    u32 groups = npu_layernorm_groups(cols), group = (cols + groups - 1) / groups;
+    u32 cache = shared_cache(chunk, cols), params = padded(group * 4);
+    u32 ring = padded(chunk * cols * 4), middle = BASE + ring + cache, end = middle + ring;
     if (end > 512 * 1024) return 0;
     const struct layout l = {
         rows, cols, group, output_fl, input_step(input_fl), NPU_LN_INPUT,

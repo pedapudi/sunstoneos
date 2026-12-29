@@ -774,23 +774,32 @@ size_t npu_encode_add(struct npu_buffer out, const u32 size[3], const struct npu
     return finish(&g, 0, STANDARD, NULL, 0);
 }
 
-/* NT loads successive frame groups into the same transposed input ring.
- * The NN consumes the whole ring before the final NT stores the result. */
-size_t npu_encode_projection(struct npu_buffer out, const struct npu_linear *l, int fixed)
+static unsigned projection_loads(const struct npu_linear *l, unsigned rows)
 {
-    if (!l) return 0;
-    u32 scratch = npu_projection_window(l->rows, l->inputs, l->outputs);
-    u32 loads = npu_transpose_tiles(l->rows, l->inputs, scratch);
-    u32 stores = npu_transpose_stores(l->outputs, l->rows);
-    u32 steps = loads + 1 + stores;
-    struct layout layout = {1,1,3,3,steps,4 * steps + 3,40 + 32 * steps,1,0,0,0,0};
+    unsigned scratch = npu_projection_window(rows, l->inputs, l->outputs);
+    return npu_transpose_tiles(rows, l->inputs, scratch);
+}
+
+/* Each strip loads the entire reduction and stores all output channels.
+ * Encode each bank once. Later strips reuse the same coefficient table. */
+static size_t projection(struct npu_buffer out, const struct npu_linear *l, int fixed,
+                         int (*decode)(const void *, unsigned, unsigned, struct npu_linear *),
+                         const void *context, int tiled)
+{
+    u32 rows = l->rows;
+    u32 block = tiled ? npu_linear_block(l, &rows) : l->outputs;
+    u32 banks = (l->outputs + block - 1) / block;
+    u32 loads = projection_loads(l, rows);
+    u32 stores = npu_transpose_stores(l->outputs, rows);
+    if (!loads || !stores) return 0;
+    u32 full = l->rows / rows, tail = l->rows % rows;
+    uint64_t total = (uint64_t)full * (loads + banks + stores);
+    if (tail) total += projection_loads(l, tail) + banks + npu_transpose_stores(l->outputs, tail);
+    if (total > UINT32_MAX / 192 || total > out.bytes / 192) return 0;
+    u32 steps = total, passes = banks * (full + !!tail);
+    struct layout layout = {1,1,3,3,steps,1 + 4*steps + 2*passes,40 + 32*steps,banks,0,0,0,0};
     struct graph g = {0};
-    if (!loads || !stores || !begin(&g, out, "linear_NCHW", layout)) return 0;
-    u32 *d = g.descriptor, bytes;
-    if (!npu_linear_lower(l, d + 48 * loads, (uint8_t *)g.coeff, g.capacity, &bytes, g.sram)) return 0;
-    g.coeff_range[1] = bytes;
-    const u32 start = SRAM_BASE, next = start + npu_transpose_ring(l->rows, l->inputs);
-    const u32 end = *g.sram, result = end - npu_transpose_ring(l->outputs, l->rows);
+    if (!begin(&g, out, "linear_NCHW", layout)) return 0;
     u32 x = bits(l->input_scale), y = bits(l->output_scale);
     if (fixed) {
         /* Q ports use the same NN multiplier. Admit only exact normal powers of two. */
@@ -805,34 +814,88 @@ size_t npu_encode_projection(struct npu_buffer out, const struct npu_linear *l, 
     layer(&g, 1, "ConvolutionReluPoolingLayer2", 4, 1, last);
     layer(&g, 2, "TensorTranspose", 3, 1, 1);
     memcpy(g.patch, (u32[7]){1,20,8,last}, 28);
-    u32 patch = 1;
-    for (u32 i = 0; i < loads; i++, patch += 4) {
-        u32 src, dst;
-        if (!npu_transpose_load_tile(d + 48 * i, l->rows, l->inputs, start,
-                                     scratch, i, &src, &dst)) return 0;
-        operation(&g, i, 0, 8, patch, 4, 0);
-        const u32 load[][7] = {{0,20,0,0,0,1},{1,24,1,0,src},
-                               {1,28,8,last,start + dst},{1,76,8,last,next,1}};
-        memcpy(g.patch + patch * 7, load, sizeof load);
+    u32 bytes = 0, cache_end = 0;
+    u32 *first = g.descriptor + 48 * loads;
+    for (u32 i = 0; i < banks; ++i) {
+        struct npu_linear part = *l;
+        u32 at = i * block, size, used;
+        part.rows = rows;
+        part.outputs = l->outputs - at;
+        if (part.outputs > block) part.outputs = block;
+        if (decode) {
+            if (!decode(context, loads + i, i, &part)) return 0;
+        } else {
+            part.weights += at * l->inputs;
+            part.bias += at;
+            part.weight_scale += at;
+        }
+        u32 *d = first + 48*i;
+        if (!npu_linear_lower(&part, d, (uint8_t *)g.coeff + bytes, g.capacity - bytes, &size, &used)) return 0;
+        if (cache_end < d[12]) cache_end = d[12];
+        g.coeff_range[2*i] = bytes;
+        g.coeff_range[2*i + 1] = size;
+        bytes += size;
     }
-    operation(&g, loads, 1, 2, patch, 6, 1);
-    const u32 nn[][7] = {
-        {0,20,0,0,0,1},{1,24,8,last,start},{1,84,8,last,next,1},
-        {1,28,8,last,result},{1,76,8,last,end,1},{1,20,5,0,0,1}
-    };
-    memcpy(g.patch + patch * 7, nn, sizeof nn);
-    patch += 6;
-    for (u32 i = 0; i < stores; i++, patch += 4) {
-        u32 index = loads + 1 + i;
-        u32 row;
-        if (!npu_transpose_store_tile(d + 48 * index, l->outputs, l->rows, result, i, &row)) return 0;
-        operation(&g, index, 2, 8, patch, 4, 2);
-        u32 offset = 2 * row;
-        const u32 store[][7] = {{0,20,0,0,0,1},{1,24,8,last,result + offset * l->rows},
-                                {1,84,8,last,end,1},{1,28,2,0,offset}};
-        memcpy(g.patch + patch * 7, store, sizeof store);
+    u32 index = 0, patch = 1;
+    for (u32 base = 0; base < l->rows; base += rows) {
+        u32 n = l->rows - base < rows ? l->rows - base : rows;
+        u32 scratch = npu_projection_window(n, l->inputs, l->outputs);
+        u32 next = SRAM_BASE + npu_transpose_ring(n, l->inputs);
+        u32 result = next + npu_transpose_scratch(l->outputs, n);
+        if (result < cache_end) result = cache_end;
+        u32 end = result + npu_transpose_ring(l->outputs, n);
+        if (end > 512*1024) return 0;
+        if (*g.sram < end) *g.sram = end;
+        loads = npu_transpose_tiles(n, l->inputs, scratch);
+        stores = npu_transpose_stores(l->outputs, n);
+        for (u32 i = 0; i < loads; ++i, ++index, patch += 4) {
+            u32 src, dst;
+            if (!npu_transpose_load_tile(g.descriptor + 48*index, n, l->inputs, SRAM_BASE,
+                                         scratch, i, &src, &dst)) return 0;
+            operation(&g, index, 0, 8, patch, 4, 0);
+            const u32 load[][7] = {{0,20,0,0,0,1},{1,24,1,0,2*base*l->inputs + src},
+                                   {1,28,8,last,SRAM_BASE + dst},{1,76,8,last,next,1}};
+            memcpy(g.patch + patch * 7, load, sizeof load);
+        }
+        for (u32 i = 0; i < banks; ++i, ++index, patch += 6) {
+            u32 *d = g.descriptor + 48*index;
+            if (base) memcpy(d, first + 48*i, 192);
+            if (banks > 1 || n != rows) npu_linear_extent(d, n, l->outputs);
+            operation(&g, index, 1, 2, patch, 6, 1);
+            const u32 nn[][7] = {
+                {0,20,0,0,0,1},{1,24,8,last,SRAM_BASE},{1,84,8,last,next,1},
+                {1,28,8,last,result + 2*n*i*block},{1,76,8,last,end,1},{1,20,5,i,0,1}
+            };
+            memcpy(g.patch + patch * 7, nn, sizeof nn);
+        }
+        for (u32 i = 0; i < stores; ++i, ++index, patch += 4) {
+            u32 row;
+            if (!npu_transpose_store_tile(g.descriptor + 48*index, l->outputs, n, result, i, &row)) return 0;
+            operation(&g, index, 2, 8, patch, 4, 2);
+            const u32 store[][7] = {{0,20,0,0,0,1},{1,24,8,last,result + 2*row*n},
+                                    {1,84,8,last,end,1},{1,28,2,0,2*(base*l->outputs + row)}};
+            memcpy(g.patch + patch * 7, store, sizeof store);
+        }
     }
     return finish(&g, bytes, STANDARD, NULL, 0);
+}
+
+size_t npu_reencode_projection(struct npu_buffer out, const struct npu_linear *l, int fixed,
+                               int (*decode)(const void *, unsigned, unsigned, struct npu_linear *),
+                               const void *context)
+{
+    if (!l || !l->inputs || l->inputs > NPU_LINEAR_FEATURES || !l->outputs || l->outputs > NPU_LINEAR_FEATURES ||
+        !l->rows || l->rows > UINT32_MAX / 2 / l->inputs || l->rows > UINT32_MAX / 2 / l->outputs ||
+        (!decode && (!l->weights || !l->bias || !l->weight_scale))) return 0;
+    /* Try the original schedule first. Its actual compressed size can
+     * fit even when the worst-case stream would need several banks. */
+    size_t size = projection(out, l, fixed, decode, context, 0);
+    return size ? size : projection(out, l, fixed, decode, context, 1);
+}
+
+size_t npu_encode_projection(struct npu_buffer out, const struct npu_linear *l, int fixed)
+{
+    return npu_reencode_projection(out, l, fixed, NULL, NULL);
 }
 
 size_t npu_projection(struct npu_buffer out, const struct npu_linear *l)
@@ -962,15 +1025,15 @@ size_t npu_deep(struct npu_buffer out, u32 rows, u32 cols)
 size_t npu_glu(struct npu_buffer out, u32 rows, u32 cols, unsigned input_fl, unsigned output_fl)
 {
     struct graph g = {0};
-    struct layout layout = {1,1,3,3,3,15,288,0,0,0,0,0};
+    u32 steps = npu_glu_sliced(rows, cols) ? 3 : 1;
+    struct layout layout = {1,1,steps,steps,steps,5*steps,40+4*NPU_GLU_PREFIX_WORDS+32*steps,0,0,0,0,0};
     if (!begin(&g, out, "f_NCHW", layout) ||
         !npu_glu_lower(rows, cols, input_fl, output_fl, g.descriptor, g.operation, g.patch, g.ranges,
                        g.coeff, g.sram)) return 0;
     matrix(g.input, cols, rows, input_fl, "input/output[0]");
     matrix(g.output, cols/2, rows, output_fl, "uid_1_out_0");
-    layer(&g, 0, "TensorStrideSlice", 4, 1, 3);
-    layer(&g, 1, "TensorStrideSlice", 5, 1, 3);
-    layer(&g, 2, "MultiStreamProcessor_SP", 8, 1, UINT32_MAX);
+    for (u32 i = 0; i + 1 < steps; ++i) layer(&g, i, "TensorStrideSlice", 4 + i, 1, 3);
+    layer(&g, steps - 1, "MultiStreamProcessor_SP", 8, 1, UINT32_MAX);
     return states(&g, 0) ? seal(&g) : 0;
 }
 
@@ -985,7 +1048,7 @@ size_t npu_encode_softmax(struct npu_buffer out, unsigned rank, const u32 *sizes
     if (count % cols) return 0;
     u32 rows = count / cols;
     struct graph g = {0};
-    u32 blocks = softmax_blocks(rows, cols), steps = blocks * SOFTMAX_STEPS;
+    u32 blocks = softmax_blocks(rows, cols, scale != 0), steps = blocks * SOFTMAX_STEPS;
     struct layout layout = {1,1,1,SOFTMAX_STEPS,steps,1 + blocks * SOFTMAX_PATCHES,
                             40 + 32 * steps + blocks * SOFTMAX_PROGRAM_BYTES,2,0,0,0,0};
     if (!blocks || !begin(&g, out, "f_NCHW", layout) || g.capacity < SOFTMAX_COEFF_BYTES ||
@@ -1058,7 +1121,8 @@ size_t npu_pad(struct npu_buffer out, u32 width, u32 height, u32 channels, int32
     return npu_pad_edges(out, width, height, channels, position, (struct npu_border){1,1,1,1,0});
 }
 
-static size_t window(struct npu_buffer out, struct npu_pool2d p, const struct npu_border *border)
+static size_t window(struct npu_buffer out, struct npu_pool2d p, const struct npu_border *border,
+                     u32 scale, unsigned zero)
 {
     struct graph g = {0};
     const u32 fixed = border || p.kind == NPU_AVERAGE_POOL;
@@ -1067,10 +1131,12 @@ static size_t window(struct npu_buffer out, struct npu_pool2d p, const struct np
     u32 bytes = g.capacity, width, height;
     if (!npu_window_lower(p, border, g.descriptor, g.coeff, g.sram, &bytes, &width, &height)) return 0;
     if (fixed) g.coeff_range[1] = bytes;
-    tensor(g.input, p.width, p.height, p.channels, fixed ? 5 : 1, fixed,
-           fixed ? (u32)p.input_fl : 0x3f800000, 0, "input/output[0]");
-    tensor(g.output, width, height, p.channels, fixed ? 5 : 1, fixed,
-           fixed ? (u32)p.output_fl : 0x3f800000, 0, "uid_1_out_0");
+    u32 format = fixed ? 5 : p.kind == NPU_MAX_POOL ? 1 : 2;
+    u32 quant = format == 2 ? 2 : fixed;
+    tensor(g.input, p.width, p.height, p.channels, format, quant,
+           fixed ? (u32)p.input_fl : scale, zero, "input/output[0]");
+    tensor(g.output, width, height, p.channels, format, quant,
+           fixed ? (u32)p.output_fl : scale, zero, "uid_1_out_0");
     const char *name = border ? "TensorPadOperation2" : fixed ? "ConvolutionReluPoolingLayer2" : "Max Pooling";
     pass(&g, 0, name, fixed && !border ? 3 : 1, 1, 2, 1, 3+fixed);
     const u32 patch[][7] = {{1,20,8,UINT32_MAX},{0,20,0,0,0,1},{1,24,1},{1,28,2},{1,20,5,0,0,1}};
@@ -1080,14 +1146,22 @@ static size_t window(struct npu_buffer out, struct npu_pool2d p, const struct np
 
 size_t npu_pool2d(struct npu_buffer out, struct npu_pool2d p)
 {
-    return window(out, p, NULL);
+    if (p.kind != NPU_MAX_POOL && p.kind != NPU_AVERAGE_POOL) return 0;
+    return window(out, p, NULL, bits(1.0f), 0);
+}
+
+size_t npu_maxpool_u8(struct npu_buffer out, struct npu_pool2d p, float scale, unsigned zero)
+{
+    if ((p.kind != NPU_MAX_POOL_U8 && p.kind != NPU_MAX_POOL_U8_SAME) ||
+        !__builtin_isnormal(scale) || scale < 0 || zero > UINT8_MAX) return 0;
+    return window(out, p, NULL, bits(scale), zero);
 }
 
 size_t npu_pad_edges(struct npu_buffer out, u32 width, u32 height, u32 channels,
                      int32_t position, struct npu_border b)
 {
     struct npu_pool2d p = {NPU_AVERAGE_POOL,width,height,channels,3,3,1,position,position};
-    return window(out, p, &b);
+    return window(out, p, &b, 0, 0);
 }
 
 struct packed_image { u32 width, rows, tail, tail_offset; };
@@ -1233,8 +1307,8 @@ size_t npu_concat(struct npu_buffer out, u32 width, u32 height, u32 left, u32 ri
     return npu_concat_axis(out, 4, 2, 2, shapes);
 }
 
-size_t npu_concat_axis(struct npu_buffer out, unsigned rank, unsigned axis, unsigned count,
-                       const u32 *shapes)
+static size_t concat_axis(struct npu_buffer out, unsigned rank, unsigned axis, unsigned count,
+                          const u32 *shapes, int u8, u32 scale, unsigned zero)
 {
     if (!shapes || !count || count > NPU_CONCAT_INPUTS || rank > 6 || axis >= rank) return 0;
     if (count == 1) axis = 0; /* Canonical identity copy. */
@@ -1254,16 +1328,17 @@ size_t npu_concat_axis(struct npu_buffer out, unsigned rank, unsigned axis, unsi
     /* Each input contributes a contiguous run per outer index. Plane
      * pitches advance by the input and output run lengths respectively.
      * With no outer repetition, use the axis itself as the plane count. */
-    u32 inner = axis ? 2 * elements(axis, output) : 2;
-    u32 outer = 2 * total / inner / output[axis];
+    u32 cell = u8 ? 1 : 2;
+    u32 inner = cell * (axis ? elements(axis, output) : 1);
+    u32 outer = cell * total / inner / output[axis];
     u32 dst = outer == 1 ? inner : inner * output[axis];
     if (dst >= 1u << 28) return 0; /* NT destination row pitch. */
     /* A full image plane fits if two tiles fit in each SRAM half.
      * Otherwise use single rows with a 16-bit byte pitch. */
-    u32 row = 2 * shapes[0];
+    u32 row = cell * shapes[0];
     int image = outer == 1 && axis >= 2 && row <= UINT16_MAX && inner / row <= 8191 &&
                 inner <= (512 * 1024 - SRAM_BASE) / 4;
-    u32 tile = image ? inner : UINT16_MAX - 1;
+    u32 tile = image ? inner : UINT16_MAX / cell * cell;
     u32 planes[NPU_CONCAT_INPUTS], strides[NPU_CONCAT_INPUTS], steps = 0;
     for (unsigned i = 0; i < count; ++i) {
         u32 extent = shapes[i * rank + axis];
@@ -1275,7 +1350,8 @@ size_t npu_concat_axis(struct npu_buffer out, unsigned rank, unsigned axis, unsi
     struct layout layout = {count,1,steps,steps,steps,1 + 3*steps,40 + 32*steps,0,0,0,0,0};
     if (!begin(&g, out, "f_NCHW", layout)) return 0;
     *g.sram = 512 * 1024;
-    matrix(g.output, 1, 1, -1, "uid_1_out_0");
+    u32 format = u8 ? 2 : 1, quant = u8 ? 2 : 0;
+    tensor(g.output, 1, 1, 0, format, quant, scale, zero, "uid_1_out_0");
     extents(g.output, rank, output);
     memcpy(g.patch, (u32[7]){1,20,8,UINT32_MAX}, 28);
     u32 k = 0, offset = 0;
@@ -1283,7 +1359,7 @@ size_t npu_concat_axis(struct npu_buffer out, unsigned rank, unsigned axis, unsi
         const u32 *s = shapes + i * rank;
         char name[] = "input/output[0]";
         name[13] = '0' + i;
-        matrix(g.input + 28*i, 1, 1, -1, name);
+        tensor(g.input + 28*i, 1, 1, 0, format, quant, scale, zero, name);
         extents(g.input + 28*i, rank, s);
         u32 src = strides[i];
         for (u32 p = 0; p < planes[i]; p += 8191) {
@@ -1301,6 +1377,19 @@ size_t npu_concat_axis(struct npu_buffer out, unsigned rank, unsigned axis, unsi
         offset += inner * s[axis];
     }
     return finish(&g, 0, EXTERNAL_COPY, NULL, 0);
+}
+
+size_t npu_concat_axis(struct npu_buffer out, unsigned rank, unsigned axis, unsigned count,
+                       const u32 *shapes)
+{
+    return concat_axis(out, rank, axis, count, shapes, 0, bits(1), 0);
+}
+
+size_t npu_concat_u8(struct npu_buffer out, unsigned rank, unsigned axis, unsigned count,
+                     const u32 *shapes, float scale, unsigned zero)
+{
+    if (zero > 255 || !(scale > 0 && __builtin_isfinite(scale))) return 0;
+    return concat_axis(out, rank, axis, count, shapes, 1, bits(scale), zero);
 }
 
 size_t npu_relative_shift(struct npu_buffer out, u32 heads, u32 frames)
@@ -1894,7 +1983,7 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
     if (layout.input_scale < 0x00800000 || layout.input_scale >= 0x7f800000 ||
         layout.output_scale < 0x00800000 || layout.output_scale >= 0x7f800000) return 0;
     u32 residual = layout.residual ? steps - kernels : 0;
-    if (kernels < 2 || kernels > steps || layout.residual > 256 ||
+    if (!kernels || kernels > steps || layout.residual > 256 ||
         layout.rgb > 1 || (layout.rgb && residual) ||
         (layout.residual && !residual) || links >= kernels + residual ||
         layout.pieces > steps || steps > UINT32_MAX / 192 || steps > out.bytes / 192) return 0;
@@ -1916,6 +2005,9 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
         u32 *d = g.descriptor + i*48, *p = s.words;
         int last = i + 1 == steps;
         int add = residual && !s.bytes;
+        /* An interior max pool is an identity stream without coefficients.
+         * Zero is reserved here because a copy always has a positive count. */
+        int pool = !add && !s.bytes && !p[0];
         int projection = s.halo & VISION_PROJECTION;
         int load = s.src == UINT32_MAX, store = s.dst == UINT32_MAX;
         int input = !i || (s.halo & VISION_INPUT), output = last || add || (s.halo & VISION_OUTPUT);
@@ -1952,7 +2044,6 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
             written = (uint64_t)(c-1)*pitch + plane;
             produced += plane;
             projected_rows = 0;
-            d[14] = d[13] + ((pending + 255) & ~255u);
             if (last) tensor(g.output, width, h, c, 2, 2, layout.output_scale, oz, "uid_1_out_0");
         } else if (s.bytes) {
             if (ci >= kernels) return 0;
@@ -1985,8 +2076,9 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
             /* Independent pixels can form 64-lane rows. Interleave two
              * 32-wide or four 16-wide rows for shorter planes. */
             u32 area = c.width * c.height;
-            if (!input && !output && !projection && !(held && s.dst_pitch) && c.kernel == 1 && c.stride == 1 && groups == 1 &&
-                !c.max_pool && (area <= 64 || !(area % 16))) {
+            if (!input && !output && !projection && !(held && s.dst_pitch) &&
+                c.kernel == 1 && c.stride == 1 && groups == 1 && !c.max_pool &&
+                (load || (uint64_t)area*c.inputs <= p[14] - p[13]) && (area <= 64 || !(area % 16))) {
                 u32 width = area <= 64 ? area : area % 32 ? 16 : area % 64 ? 32 : 64;
                 if (area / width < 8192) {
                     c.width = width;
@@ -2091,6 +2183,19 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
                          g.output[3] != c.outputs || g.output[11] != c.output_zero) return 0;
                 produced += plane;
             }
+        } else if (pool) {
+            u32 k = p[3] & 255, width, height, bytes = 0, sram;
+            struct npu_pool2d window = {
+                p[3] >> 16 ? NPU_MAX_POOL_U8_SAME : NPU_MAX_POOL_U8,
+                p[1] & 65535, p[1] >> 16, p[2], k, k, (p[3] >> 8) & 255, 0, 0
+            };
+            if (input || output || p[3] >> 16 > 1 ||
+                !npu_window_lower(window, NULL, d, NULL, &sram, &bytes, &width, &height)) return 0;
+            if (sram > *g.sram) *g.sram = sram;
+            if (s.src % 64) d[19] &= ~(1u << 26);
+            if (s.dst % 64) d[19] &= ~(1u << 27);
+            read = (uint64_t)window.width * window.height * window.channels;
+            written = (uint64_t)width * height * window.channels;
         } else {
             u32 n = p[0], bytes = p[1], src = p[2], dst = p[3];
             if (input || output || !n || n > 8191 || !bytes || bytes > UINT16_MAX ||
@@ -2124,7 +2229,7 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
                     d[22] != prior[22] || d[26] != prior[26]) return 0;
                 nbg_link_primary(d, read_end - address);
             } else {
-                if (!npu_conv_link(d - 48, address != SRAM_BASE, limit, &used)) return 0;
+                if (!npu_conv_link(d - 48, pending, address != SRAM_BASE, limit, &used)) return 0;
                 if (*g.sram < used) *g.sram = used;
                 if (store) d[12] = d[11] + cache;
             }
@@ -2176,8 +2281,8 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
         if (!output && !store && y > peak) peak = y;
         u32 count = 3 + !!s.bytes + load + store + add;
         if (count > l.patches - first) return 0;
-        pass(&g, i, add ? "TensorAdd" : s.bytes ? "Convolution" : "TensorCopy",
-             i+1, s.bytes ? 2 : 1, s.bytes || add ? 2 : 8, first, count);
+        pass(&g, i, add ? "TensorAdd" : s.bytes ? "Convolution" : pool ? "Max Pooling" : "TensorCopy",
+             i+1, s.bytes ? 2 : 1, s.bytes || add || pool ? 2 : 8, first, count);
         const u32 patches[][7] = {{0,20,0,0,0,1},{1,24,load ? 8 : input ? 1 : 3,input ? 0 : UINT32_MAX,s.src},
             {1,28,store ? 8 : output ? 2 : 3,output ? 0 : UINT32_MAX,s.dst},
             {1,84,8,UINT32_MAX,read_end,1},{1,76,8,UINT32_MAX,write_end,1},{1,20,5,ci,0,1}};

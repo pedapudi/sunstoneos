@@ -9,10 +9,11 @@ struct npu_border {
     int16_t code;
 };
 
-/* Valid NCHW pooling, batch one. Maximum uses binary16 (both positions
- * zero). Average uses signed fixed point. Global pooling spans one plane. */
+/* NCHW pooling, batch one. Average uses signed fixed point. Maximum
+ * preserves binary16 or affine UINT8 codes and takes zero positions.
+ * SAME uses SAME_UPPER. Other modes discard incomplete windows. */
 struct npu_pool2d {
-    enum { NPU_MAX_POOL, NPU_AVERAGE_POOL } kind;
+    enum { NPU_MAX_POOL, NPU_AVERAGE_POOL, NPU_MAX_POOL_U8, NPU_MAX_POOL_U8_SAME } kind;
     uint32_t width, height, channels, kernel_width, kernel_height, stride;
     int32_t input_fl, output_fl;
 };

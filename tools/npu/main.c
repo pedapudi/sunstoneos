@@ -179,7 +179,7 @@ static size_t compile_vision(struct npu_buffer *out)
      * step adds at most 516 bytes of records including six patches.
      * Reshaping a pointwise bank can change the final symbol of each
      * of eight streams. Allow one more 64-byte line per stream. */
-    if (layout.kernels < 2 || layout.kernels > layout.steps || layout.links >= layout.steps ||
+    if (!layout.kernels || layout.kernels > layout.steps || layout.links >= layout.steps ||
         28ull * layout.steps + 192ull * layout.kernels > used) goto done;
     uint64_t bound = 2048 + (uint64_t)used + 1024ull * layout.steps;
     out->bytes = bound < UINT32_MAX ? bound : UINT32_MAX;
@@ -235,15 +235,20 @@ static size_t compile(struct npu_buffer b, int n, char **a)
         free(indices);
         return len;
     }
-    if (n >= 4 && !strcmp(a[0], "concat-axis")) {
-        unsigned axis = number(a[1]), rank = number(a[2]);
-        if (rank > 6 || axis >= rank || (n - 3) % rank) return 0;
-        unsigned count = (n - 3) / rank;
+    int concat_u8 = !strcmp(a[0], "concat-u8");
+    if (concat_u8 || !strcmp(a[0], "concat-axis")) {
+        int first = concat_u8 ? 5 : 3;
+        if (n <= first) return 0;
+        unsigned axis = number(a[first-2]), rank = number(a[first-1]);
+        if (rank > 6 || axis >= rank || (n - first) % rank) return 0;
+        unsigned count = (n - first) / rank;
         if (count > NPU_CONCAT_INPUTS) return 0;
         uint32_t shapes[6 * NPU_CONCAT_INPUTS];
         for (unsigned i = 0; i < count; ++i)
             for (unsigned j = 0; j < rank; ++j)
-                shapes[i*rank+j] = number(a[3 + (i+1)*rank - 1 - j]);
+                shapes[i*rank+j] = number(a[first + (i+1)*rank - 1 - j]);
+        if (concat_u8)
+            return npu_concat_u8(b, rank, rank-1-axis, count, shapes, scale(a[1]), number(a[2]));
         return npu_concat_axis(b, rank, rank-1-axis, count, shapes);
     }
     if (n == 5 && !strcmp(a[0], "concat"))
@@ -272,17 +277,22 @@ static size_t compile(struct npu_buffer b, int n, char **a)
         return npu_matmul(b, na, x, nb, z, left, right, result, matmul_relu);
     }
     if (n == 6 && (!strcmp(a[0], "linear") || !strcmp(a[0], "linear-q"))) {
-        static int8_t weights[NPU_LINEAR_WEIGHTS];
-        int32_t bias[NPU_LINEAR_FEATURES];
-        float scales[NPU_LINEAR_FEATURES];
-        struct npu_linear l = {number(a[1]), number(a[2]), number(a[3]), scale(a[4]), scale(a[5]),
-                               weights, bias, scales};
-        if (!l.outputs || l.outputs > NPU_LINEAR_FEATURES ||
-            !l.inputs || l.inputs > NPU_LINEAR_FEATURES || l.inputs > NPU_LINEAR_WEIGHTS / l.outputs ||
-            fread(weights, l.inputs, l.outputs, stdin) != l.outputs ||
-            fread(bias, sizeof *bias, l.outputs, stdin) != l.outputs ||
-            !exact(stdin, scales, l.outputs * sizeof *scales)) return 0;
-        return npu_encode_projection(b, &l, !strcmp(a[0], "linear-q"));
+        /* Decode and verify one bank at a time. Only this host importer
+         * stores all raw weights. The emulator rebuilds the entire graph. */
+        b.bytes = sizeof scratch.decoded.canonical;
+        unsigned k = number(a[2]), n = number(a[3]);
+        if (!k || k > NPU_LINEAR_FEATURES || !n || n > NPU_LINEAR_FEATURES ||
+            3ull*k*n + 80ull*n > 8*b.bytes) return 0;
+        int32_t *bias = malloc(n * (k + sizeof *bias + sizeof(float)));
+        if (!bias) return 0;
+        float *scales = (float *)(bias + n);
+        int8_t *weights = (int8_t *)(scales + n);
+        struct npu_linear l = {number(a[1]), k, n, scale(a[4]), scale(a[5]), weights, bias, scales};
+        size_t size = fread(weights, k, n, stdin) == n && fread(bias, sizeof *bias, n, stdin) == n &&
+                      exact(stdin, scales, n * sizeof *scales) ?
+                      npu_encode_projection(b, &l, !strcmp(a[0], "linear-q")) : 0;
+        free(bias);
+        return size;
     }
     if ((n == 9 || n == 12) && !strcmp(a[0], "conv-i8")) return convolution(a, 1, 1);
     if (n == 11 && !strcmp(a[0], "classifier")) return convolution(a, 1, 0);
@@ -393,11 +403,19 @@ static size_t compile(struct npu_buffer b, int n, char **a)
         for (unsigned i = 0; i < sizeof shaders / sizeof *shaders; ++i)
             if (!strcmp(a[0], shaders[i])) return npu_unary(b, i, rank, sizes);
     }
-    if ((n == 6 && !strcmp(a[0], "maxpool")) || (n == 9 && !strcmp(a[0], "avgpool"))) {
-        struct npu_pool2d p = {n == 6 ? NPU_MAX_POOL : NPU_AVERAGE_POOL,
+    int average = n == 9 && !strcmp(a[0], "avgpool");
+    if (average || (n == 6 && !strcmp(a[0], "maxpool")) || (n == 9 && !strcmp(a[0], "maxpool-u8"))) {
+        struct npu_pool2d p = {average ? NPU_AVERAGE_POOL : NPU_MAX_POOL,
                              number(a[1]),number(a[2]),number(a[3]),number(a[4]),
-                             number(a[n == 6 ? 4 : 5]),number(a[n == 6 ? 5 : 6]),0,0};
-        if (n == 9 && (!position(a[7], &p.input_fl) || !position(a[8], &p.output_fl))) return 0;
+                             number(a[4 + average]),number(a[5 + average]),0,0};
+        if (average) {
+            if (!position(a[7], &p.input_fl) || !position(a[8], &p.output_fl)) return 0;
+        } else if (n == 9) {
+            unsigned same = number(a[6]);
+            if (same > 1) return 0;
+            p.kind = same ? NPU_MAX_POOL_U8_SAME : NPU_MAX_POOL_U8;
+            return npu_maxpool_u8(b, p, scale(a[7]), number(a[8]));
+        }
         return npu_pool2d(b, p);
     }
     if ((n == 4 || n == 5 || n == 9 || n == 10) && !strcmp(a[0], "pad")) {
@@ -670,9 +688,11 @@ int main(int argc, char **argv)
               "npucc compile gather-axis AXIS RANK DIMS... [INDEX_DIMS...] < int32-indices\n"
               "npucc compile relative-shift HEADS FRAMES (FP32)\n"
               "npucc compile concat-axis AXIS RANK DIMS... [DIMS...]\n"
+              "npucc compile concat-u8 SCALE ZERO AXIS RANK DIMS... [DIMS...]\n"
               "npucc compile concat W H LEFT_CHANNELS RIGHT_CHANNELS\n"
               "npucc compile resize W H CHANNELS [OUT_W OUT_H]\n"
               "npucc compile maxpool W H CHANNELS K STRIDE\n"
+              "npucc compile maxpool-u8 W H CHANNELS K STRIDE SAME SCALE ZERO\n"
               "npucc compile avgpool W H CHANNELS KW KH STRIDE IN_FL OUT_FL\n"
               "npucc compile pad W H CHANNELS [F [TOP LEFT BOTTOM RIGHT [CODE]]]\n"
               "npucc compile layernorm DIMS... IN_FL OUT_FL < beta-gamma\n"

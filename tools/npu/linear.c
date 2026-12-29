@@ -49,7 +49,8 @@ static uint32_t scale_bits(double m)
 }
 
 /* The NN uses a single rounding for the per-channel multiplier. The
- * standalone descriptor also records channel zero with the product rounded first. */
+ * descriptor normally rounds the product first. At the range boundary
+ * keep the legal channel multiplier if that extra rounding overflows. */
 static uint32_t multiplier(const struct npu_linear *l, unsigned o)
 {
     double product = (double)l->input_scale * l->weight_scale[o];
@@ -60,11 +61,12 @@ static uint32_t multiplier(const struct npu_linear *l, unsigned o)
  * last group can be short. Count positions per channel before folding. */
 static unsigned kernels_per_block(const struct npu_linear *l)
 {
-    /* For the smaller tile, spread the outputs over the fewest
-     * superblocks that fit six ninths of the accumulator depth
-     * (Mesa etnaviv_ml_nn_v8.c). */
+    /* A 64-position INT8-weight tile needs two accumulator lines per
+     * kernel. At 64 positions and 257 outputs the SDK simulator rejects
+     * 17 kernels per core. Narrow tiles use the six-ninths occupancy
+     * limit (Mesa etnaviv_ml_nn_v8.c). Keep the wide-tile schedule. */
     unsigned per_core = (l->outputs + CORES - 1) / CORES;
-    const unsigned limit = l->rows > 64 ? 6 : 32 * 6 / 9;
+    const unsigned limit = l->rows > 64 ? 6 : l->rows > 32 ? 16 : 32 * 6 / 9;
     unsigned blocks = (per_core + limit - 1) / limit;
     return (per_core + blocks - 1) / blocks;
 }
@@ -90,6 +92,42 @@ static unsigned stream_bits(unsigned n)
     return (n + (n & 1)) * 12 + 12;
 }
 
+unsigned npu_linear_block(const struct npu_linear *l, unsigned *rows)
+{
+    /* Keep half the window available for coefficients on large images.
+     * Round both rings up to bursts. Each strip uses one spatial tile
+     * and reuses the first strip's bank layout even on a short tail. */
+    unsigned limit = (NPU_LINEAR_COEFF_MAX / 2 - 2 * 255) / (2 * (l->inputs + l->outputs));
+    if (limit > 64) limit = 64;
+    *rows = l->rows < limit ? l->rows : limit;
+    unsigned room = NPU_LINEAR_COEFF_MAX - npu_transpose_ring(*rows, l->inputs)
+                                         - npu_transpose_ring(l->outputs, *rows);
+    /* At most twelve bits per padded tap and ten parameter bytes per
+     * output. Each core also needs its count, a possible final zero,
+     * the two drain pairs and line alignment. Reserve the header,
+     * parameter alignment and three trailing lines of a burst. */
+    unsigned overhead = CORES * (6 + LINE - 1) + 5 * LINE;
+    unsigned block = (room - overhead) / (10 + (3 * padded(l->inputs) + 1) / 2);
+    unsigned banks = (l->outputs + block - 1) / block;
+    return (l->outputs + banks - 1) / banks;
+}
+
+/* All banks write the same output ring. The descriptor's kernel count
+ * stays local to the bank. Only the packed pitches change on a short strip. */
+void npu_linear_extent(uint32_t d[48], unsigned rows, unsigned outputs)
+{
+    unsigned height = d[4] >> 25, inputs = (d[0] >> 6) & 0x3fff;
+    unsigned width = rows / height, stride = rows * 2, row = width * 2;
+    d[1] = (height << 19) | (width << 6) | 2;
+    d[3] = (height << 19) | (width << 6) | (1u << 3);
+    d[4] = (height << 25) | ((width < 112 ? width : 112u) << 18) | (1u << 14) | (d[4] & 0x3fff);
+    d[8] = (stride << 16) | (1u << 12) | 4u;
+    d[16] = (stride << 16) | row;
+    d[17] = (d[17] & 0xff000000) | row;
+    d[18] = (1u << 28) | (1u << 26) | (npu_transpose_ring(outputs, rows) / LINE);
+    d[20] = npu_transpose_ring(rows, inputs) / LINE;
+}
+
 static int lower(const struct npu_linear *l, uint32_t d[48], uint8_t *coeff,
                  uint32_t capacity, uint32_t *bytes, uint32_t cache_start,
                  enum npu_encoder_layout layout)
@@ -99,7 +137,7 @@ static int lower(const struct npu_linear *l, uint32_t d[48], uint8_t *coeff,
     if (!cache_start) {
         float product = l->input_scale * l->weight_scale[0];
         scale = scale_bits(product / l->output_scale);
-        if (!scale) return 0;
+        if (!scale) scale = multiplier(l, 0);
     }
     unsigned inputs = l->inputs, outputs = l->outputs, kernels = kernels_per_block(l);
     unsigned cores = outputs < CORES ? outputs : CORES;
@@ -157,15 +195,10 @@ static int lower(const struct npu_linear *l, uint32_t d[48], uint8_t *coeff,
      * 64-wide rows to fit one tile instead of a 112-wide tile and a tail.
      * Only row strides change. A channel is still one contiguous plane. */
     unsigned height = cache_start && layout == NPU_ENCODER_NATIVE ? 2 : 1;
-    unsigned width = l->rows / height;
-    unsigned stride = l->rows * 2, row = width * 2;
     memset(d, 0, 48 * sizeof *d);
     d[0] = (7u << 29) | (kernels << 20) | (inputs << 6) | (1u << 2) | 2;
-    d[1] = (height << 19) | (width << 6) | 2;
     d[2] = ((scale >> 23) << 27) | ((scale & 1) << 26);
-    d[3] = (height << 19) | (width << 6) | (1u << 3);
-    d[4] = (height << 25) | ((width < 112 ? width : 112u) << 18) | (1u << 14) | outputs;
-    d[8] = (stride << 16) | (1u << 12) | 4u;
+    d[4] = (height << 25) | outputs;
     /* Allow up to three extra lines for a four-line burst. The
      * standalone graph shares the cache with the transposes. In a
      * larger graph, place the cache just above the caller's low ring. */
@@ -180,10 +213,8 @@ static int lower(const struct npu_linear *l, uint32_t d[48], uint8_t *coeff,
         d[12] = cache_start + cache;
     }
     d[15] = (scale & (3u << 28)) | (((scale >> 1) & 63) << 22) | (3u << 20);
-    d[16] = (stride << 16) | row;
-    d[17] = ((scale >> 7) << 24) | row;
-    d[18] = (1u << 28) | (1u << 26) | (npu_transpose_ring(outputs, l->rows) / LINE);
-    d[20] = npu_transpose_ring(l->rows, inputs) / LINE;
+    d[17] = (scale >> 7) << 24;
+    npu_linear_extent(d, l->rows, outputs);
     d[22] = ((scale >> 15) & 255) << 18;
     d[27] = 0x15000;
     d[29] = 0x7f800000;
@@ -225,7 +256,8 @@ static float channel_scale(const struct npu_linear *l, float m, float descriptor
     double product = (double)l->input_scale * w;
     float actual = (float)(product / l->output_scale);
     if (actual == m && descriptor) {
-        actual = (product > FLT_MAX ? FLT_MAX : (float)product) / l->output_scale;
+        actual = (product > FLT_MAX ? 0 : (float)product) / l->output_scale;
+        if (!scale_bits(actual)) actual = m;
         m = descriptor;
     }
     uint32_t bits;

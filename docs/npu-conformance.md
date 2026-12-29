@@ -514,6 +514,58 @@ overlapped preparation the wall times were 1.406 and 1.512 ms. Graph
 count alone does not explain the difference. The two compilers also
 choose different layouts, tiling and arithmetic.
 
+## Inception
+
+Use the [Inception v1 input](sources.md#image-classifier-references),
+the three [MobileNet images](#mobilenet), `--keep-rgb` and `--fuse`.
+Nine four-way branches write adjacent channel planes. The native pack
+(`3020b7b82f42667f712aca59f66944563896c63973762dad0b0f33630d73168c`)
+has 74 image operations and a linked five-pass Softmax under one submission.
+The SDK graph (`1d49a0123eea625af2caa0f0bf5d9c66088eb2852dda60b26c9b02511b0506af`)
+has 105 image operations and five Softmax passes. All 58 weight and bias
+arrays matched the TFLite input. The SDK rounded 21 bias scales by one
+binary32 step.
+
+On [3-1](evidence/npu.jsonl) (`1798565787864205374-c014bb37`) each compiler
+ran 96 frames in four blocks, half with concurrent input preparation.
+Both matched all 1,001 SDK probability codes on every frame. Against
+TensorFlow Lite 2.7.3 `BUILTIN_REF`, maximum absolute differences were
+1, 1 and 8 codes. Both compilers preserved each set of top-scoring classes.
+These synthetic images check execution and layout. General accuracy needs real data.
+
+| Per frame | Native | SDK |
+| --- | ---: | ---: |
+| Wall time, µs | 3,868.23 | 2,582.76 |
+| Device busy, µs | 3,812.20 | 2,526.32 |
+| Read counter | 908,237 | 492,496 |
+| Write counter | 622,856 | 66,784 |
+| External pool, bytes | 1,004,544 | 728,576 |
+
+The counters are raw events. The first two native convolution results
+fed to MaxPool occupy 802,816 and 602,112 bytes. The SDK keeps a strip
+of the first in SRAM and fuses the second with pooling. Its simulator
+also warned about `[0x18000,0x18400)` near the final logits. No explicit
+input and output rings overlapped in the decoded pairs. The cause of
+the warning remains unresolved.
+
+Earlier [runs](evidence/npu.jsonl) timed out. A prefix completed the
+first filter and stalled after adding the first pool. The working version
+respects the [spatial and reduction tile limits](vendor-firmware/data/npu-image-schedule.json)
+and drains the final pool. The run did not isolate which change was necessary.
+
+### Host checks for larger working sets
+
+The native emulator and pinned SDK simulator matched independent
+calculations on a 257×257×8 depthwise input (9,984-byte cache), a
+64×64×512 pointwise input (393,216-byte cache) and a 64×4×4,096 input
+that needs a narrower tile. Splitting a 77×512 by 512×513 projection
+into 64 and 13 rows with 257 and 256 outputs also matched. A previous
+64-row schedule tried 17 filters per core when only 16 fit.
+
+The simulators agreed on 513×176 LayerNormalization, 103×2,048 Softmax
+and 513×514 GLU. GLU reads the two halves directly. These checks cover
+new memory layouts on the host. Device timing and traffic remain open.
+
 ## Encoder layout
 
 A 1×1 projection has no spatial dependencies. Viewing a channel of 128

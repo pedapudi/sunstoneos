@@ -301,6 +301,22 @@ assert run('emulate', graph, data=bytes(1536)) == struct.pack('<e', 1/32) * 768
 nb = run('compile', 'layernorm', 65, 129, 12, 12, data=norm_params(129))
 assert hashlib.sha256(nb).hexdigest() == 'c563505803b7ed80e0a89be7a5627261c952e8779703ee617801f7caf0234397'
 
+# Scratch for all rows would exceed SRAM. A final partial strip must
+# reuse the same normalization parameters as the first full strip.
+params = norm_params(176)
+sample = np.random.default_rng(92).integers(-8192, 8192, (513, 176), '<i2')
+sample[-1] = sample[0]
+graph.write_bytes(run('compile', 'layernorm', 513, 176, 13, 14, data=params))
+actual = run('emulate', graph, data=sample.tobytes())
+assert actual[:352] == actual[-352:] and actual[:352] != actual[352:704]
+
+# GLU can read both halves directly. At B=0 sigmoid is 1/2. Converting
+# A from Q13 to Q12 divides the stored codes by another two.
+sample = np.zeros((513, 514), '<i2')
+sample[:, :257] = 4 * np.arange(513)[:, None]
+graph.write_bytes(run('compile', 'glu', 513, 514, 13, 12))
+assert run('emulate', graph, data=sample.tobytes()) == (sample[:, :257] // 4).tobytes()
+
 # Pinned Pad with multiple tiles and unequal kernel counts across the eight cores.
 nb = run('compile', 'pad', 24, 24, 11, 11)
 assert hashlib.sha256(nb).hexdigest() == 'e3f3b67981c64c0f2ae5703475d2edad731c1692d1f1fcde7d3bff16c4a5f776'
@@ -332,6 +348,19 @@ assert run('emulate', graph, data=image.tobytes()) == image[:, 2::2, 2::2].tobyt
 graph.write_bytes(nbg_fixture.rewrite(nb, lambda s: struct.pack_into('<I', s[nbg_fixture.NN], 0, 0xa0100046)))
 run('inspect', graph, reject=True)
 run('compile', 'maxpool', 11, 7, 5, 4, 2, reject=True)
+
+# All windows on the right and bottom edges use SAME_UPPER padding.
+# Neither the logical input nor the output may borrow its allocation tail.
+nb = run('compile', 'maxpool-u8', 129, 9, 5, 2, 1, 1, 1, 0)
+graph.write_bytes(nb)
+image = np.random.default_rng(29).integers(0, 256, (5, 9, 129), 'u1')
+windows = np.lib.stride_tricks.sliding_window_view(np.pad(image, ((0, 0), (0, 1), (0, 1))),
+                                                   (2, 2), axis=(1, 2))
+assert run('emulate', graph, data=image.tobytes()) == windows.max((3, 4)).tobytes()
+for patch in (2, 3):
+    graph.write_bytes(nbg_fixture.rewrite(nb, lambda s: struct.pack_into(
+        '<I', s[nbg_fixture.PATCH], patch*28+16, 1)))
+    run('inspect', graph, reject=True)
 
 # Non-dyadic global average. The pinned depthwise kernel stores 84/4096
 # per tap. Q13 to Q16 therefore rounds the weighted sum after nine bits.
@@ -386,6 +415,18 @@ assert hashlib.sha256(pair).hexdigest() == dual['model']['sha256']
 run('compile', 'conv', 3, 3, 1, 1, '0x1p-126', 0, '0x1.8p-24', 0, '0x1p-126', 0,
     data=bytes(9) + struct.pack('<i', 33554432), reject=True)
 run('compile', 'conv', 3, 3, 1, 1, 1, 0, 1, 0, 1, 0, data=bytes([127])*9 + struct.pack('<i', 2**31-1), reject=True)
+
+# A depthwise input larger than SRAM needs a refill window for every
+# channel. Vary the active tap to distinguish halo and pitch mistakes.
+image = np.random.default_rng(29).integers(0, 256, (8, 257, 257), 'u1')
+params = np.eye(8, 9, dtype='u1').tobytes() + bytes(32)
+graph.write_bytes(run('compile', 'conv', 257, 257, 8, 8, 1, 0, 1, 0, 1, 0, 3, 1, 2, 8, data=params))
+padded = np.pad(image, ((0, 0), (1, 1), (1, 1)))
+expected = np.stack([padded[i, i//3:i//3+257:2, i%3:i%3+257:2] for i in range(8)])
+assert run('emulate', graph, data=image.tobytes()) == expected.tobytes()
+# In contrast the linked subsampler must retain its entire 512×512×2 result.
+run('compile', 'subsample2', 1024, 1024, 1, 2, 1, 0, 1, 0, 1, 0,
+    512, 512, 2, 1, 1, 0, 1, 0, 1, 0, data=bytes(48), reject=True)
 # The encoded weight is (code - zero) modulo 256. Both endpoints
 # are valid offsets even though neither fits in a signed byte.
 for weight, zero, pixel in [(255, 0, 2), (0, 255, 0)]:
@@ -596,9 +637,24 @@ for rows, k, n, binary, result in [
     raw = run('emulate', graph, data=sample.tobytes())
     assert hashlib.sha256(raw).hexdigest() == result
 
-# Doubling the same weights exceeds the space left between the two rings.
-params = weights.tobytes() * 2 + bias.tobytes() * 2 + struct.pack('<f', 1/64) * 1024
-run('compile', 'linear', 8, 512, 1024, 1, 1, data=params, reject=True)
+# The banks share an input and write disjoint channels. A short final
+# strip must reuse the first strip's coefficients and kernel grouping.
+for rows, n in ((8, 1024), (77, 513)):
+    w = rng.integers(-127, 128, (n, 512), dtype=np.int8)
+    b = rng.integers(-1024, 1024, n, dtype='<i4')
+    scales = np.ldexp(np.ones(n, dtype='<f4'), np.arange(n) % 3 - 8)
+    x = rng.integers(-512, 512, (rows, 512), dtype='<i2')
+    params = w.tobytes() + b.tobytes() + scales.tobytes()
+    nb = run('compile', 'linear', rows, 512, n, 1, 1, data=params)
+    graph.write_bytes(nb)
+    expected = np.rint(((x.astype('i8') @ w.T) + b) * scales).clip(-32768, 32767)
+    assert run('emulate', graph, data=x.tobytes()) == expected.astype('<i2').tobytes()
+
+# The first channel of a bank must obey the same rounding rule as any
+# other channel. Rounding the product before division would give 2.0.
+params = b'\x01' + bytes(4) + struct.pack('<f', 2-3/8192)
+graph.write_bytes(run('compile', 'linear', 1, 1, 1, 1+1/4096, 1+1/16384, data=params))
+assert run('emulate', graph, data=struct.pack('<h', 7)) == struct.pack('<h', 14)
 
 # A 2032-term dot product can round up even when the final shift is 58.
 params = b'\x80' * (2032 * 16) + struct.pack('<i', 2**31 - 1) * 16 + struct.pack('<f', 0xF / 2**38) * 16
@@ -617,6 +673,18 @@ graph.write_bytes(run('compile', 'softmax', 128, 176))
 sample = np.random.default_rng(7).standard_normal((128, 176)).astype('<f4').astype('<f2')
 raw = run('emulate', graph, data=sample.tobytes())
 assert hashlib.sha256(raw).hexdigest() == '1588058662bf6f02a24620460d1f59cfa73d70bf716d0efe7617d2122ee4645f'
+
+# Independent rows need only one block of intermediate results on chip.
+# Move the winning codes across both the row and the block boundary.
+graph.write_bytes(run('compile', 'softmax-u8', 103, 2048, .125, 121, 'u8'))
+sample = np.zeros((103, 2048), dtype='u1')
+expected = np.zeros_like(sample)
+for row in range(len(sample)):
+    winners = 1 << (row % 4)
+    columns = (row * 67 + np.arange(winners)) % 2048
+    sample[row, columns] = 255
+    expected[row, columns] = min(255, 256 // winners)
+assert run('emulate', graph, data=sample.tobytes()) == expected.tobytes()
 
 # Odd RGB image. Independent integer convolution, with both strides rounded up.
 params = b''.join(bytes(128 + 7*i%11 - 5 for i in range(9*c*k)) + bytes(k*4) for c,k in [(3,4), (4,7)])
@@ -955,6 +1023,32 @@ else:
             '<I', s[nbg_fixture.PATCH], 2*28+16, 21)))
         run('inspect', graph, reject=True)
 
+        # A private join can use one device graph. When an application
+        # requests a branch as well, keep its output and link normal jobs.
+        def identity(src, dst, weight='w'):
+            return helper.make_node('QLinearConv', [src, 's', 'z', weight, 's', 'z', 's', 'z'], [dst])
+
+        tensors.append(numpy_helper.from_array(np.eye(3, 6, dtype='u1')[:, :, None, None], 'pick'))
+        nodes = [*nodes[:2], helper.make_node('MaxPool', ['middle'], ['pooled'], kernel_shape=[3, 3],
+                                            auto_pad='SAME_UPPER'),
+                 identity('pooled', 'left'), identity('middle', 'right'),
+                 helper.make_node('Concat', ['left', 'right'], ['join'], axis=1),
+                 identity('join', 'out', 'pick')]
+        model = helper.make_model(helper.make_graph(nodes, 'branches', [image], [result], tensors))
+        planes = pixels.transpose(2, 0, 1)
+        padded = np.pad(planes, ((0, 0), (1, 1), (1, 1)))
+        maximum = np.maximum.reduce([padded[:, y:y+5, x:x+7] for y in range(3) for x in range(3)])
+        for visible in (False, True):
+            directory = d / ('branch-visible' if visible else 'branch-private')
+            if visible:
+                model.graph.output.append(helper.make_tensor_value_info('right', 2, [1, 3, 5, 7]))
+            compile_sequence(model, None, work / 'npucc', directory, fuse=True)
+            actual = emulate(directory, work / 'npucc', dict(pixels=pixels.tobytes()))
+            assert actual['out'] == maximum.tobytes()
+            assert (json.loads((directory / 'npu.json').read_text())['graphs'] == 1) == (not visible)
+            if visible:
+                assert actual['right'] == planes.tobytes()
+
         # Each projection doubles the signal, so the residual is 4x + 2x.
         # The second projection also halves its code scale, leaving the skip unchanged.
         image = helper.make_tensor_value_info('x', 2, [1, 4, 1, 1])
@@ -985,7 +1079,7 @@ else:
             mass = np.exp(6 * x / 16)
             assert actual['prob'] == np.rint(256 * mass / mass.sum()).astype('u1').tobytes()
         for index, field, value, error in [(-1, 2, 'z', 'probability codes'),
-                                            (-3, 1, 'half', 'incompatible device tensor')]:
+                                            (-3, 1, 'half', 'incompatible quantization')]:
             bad = helper.make_model(model.graph)
             bad.graph.node[index].input[field] = value
             with np.testing.assert_raises_regex(ValueError, error):

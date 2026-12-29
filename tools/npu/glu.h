@@ -5,14 +5,15 @@
 
 /* Each fixed-point input row holds equal halves A and B. Return A * sigmoid(B)
  * with input and output fractions from 0 through 15. Rows and cols are positive
- * 13-bit dimensions. Each half row spans a multiple of 16 bytes and each
- * half plane a multiple of 256 bytes. Lowering a standalone GLU also
- * requires the input plane to fit a 16-bit byte stride.
- * Both functions return 1 on success and 0 for unsupported arguments. */
+ * 13-bit dimensions. cols must be even. Keep the two-slice encoding when
+ * the input fits its NT stride and SRAM alignment requirements. */
+int npu_glu_sliced(uint32_t rows, uint32_t cols);
+
+/* With slices, provide 144 descriptor, 32 operation, 105 patch, 8 range
+ * and 72 state words. Direct reads need 48, 16, 35, 4 and 56 words. */
 int npu_glu_lower(uint32_t rows, uint32_t cols, unsigned input_fl, unsigned output_fl,
-                  uint32_t descriptors[144], uint32_t operations[32],
-                  uint32_t patches[105], uint32_t ranges[8], uint32_t states[72],
-                  uint32_t *sram);
+                  uint32_t *descriptors, uint32_t *operations, uint32_t *patches,
+                  uint32_t *ranges, uint32_t *states, uint32_t *sram);
 
 /* Disjoint, possibly unaligned buffers of 2 * rows * cols input bytes
  * and rows * cols output bytes. */

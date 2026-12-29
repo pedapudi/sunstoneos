@@ -26,6 +26,9 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *, struct n
 struct npu_affine { float scale; unsigned zero; };
 size_t npu_encode_add(struct npu_buffer, const uint32_t size[3], const struct npu_affine q[3]);
 
+size_t npu_reencode_projection(struct npu_buffer, const struct npu_linear *, int fixed,
+                               int (*decode)(const void *, unsigned, unsigned, struct npu_linear *),
+                               const void *);
 size_t npu_encode_projection(struct npu_buffer, const struct npu_linear *, int fixed);
 
 /* cols selects a contiguous reduction. A row view flattens only the output. */
@@ -46,6 +49,7 @@ size_t npu_reencode_dual(struct npu_buffer, const struct npu_conv branches[2],
 int npu_window_lower(struct npu_pool2d p, const struct npu_border *border,
                      uint32_t descriptor[48], uint32_t *coeff, uint32_t *sram,
                      uint32_t *bytes, uint32_t *width, uint32_t *height);
+int npu_decode_maxpool_u8(const uint32_t descriptor[48], struct npu_pool2d *p);
 int npu_pool_evaluate(struct npu_pool2d p, const void *input, void *output);
 int npu_pad_evaluate(uint32_t width, uint32_t height, uint32_t channels, struct npu_border border,
                      const void *input, void *output);

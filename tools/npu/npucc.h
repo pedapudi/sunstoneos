@@ -21,10 +21,8 @@ enum npu_op { NPU_RELU, NPU_ADD, NPU_SUB, NPU_MUL, NPU_CONV,
  * Emit a native graph. Zero means unsupported, otherwise the result
  * is the byte length of the graph in out->words. Inputs and output must be disjoint.
  * Storage belongs to the caller. Discard partial contents on failure.
- * For a projection the eleven-pass allocation includes 5248 bytes
- * before coefficients and 392 after. Each further transpose pass costs
- * 376 bytes. Splitting requires at least 1 KiB of tensor data per
- * extra tile, already subtracted from the coefficient budget. */
+ * NPU_PROJECTION_BYTES covers one NN pass with its transpose tiles.
+ * Larger graphs need space for all banks and repeated strip commands. */
 enum { NPU_SMALL_BYTES = 11744, NPU_PROJECTION_BYTES = 5248 + NPU_LINEAR_COEFF_MAX + 392 };
 struct npu_buffer { uint32_t *words; size_t bytes; };
 /* Extents are innermost first, like the NBG ports. Add/Sub take two
@@ -90,6 +88,9 @@ size_t npu_gather_axis(struct npu_buffer, unsigned rank, const uint32_t *sizes, 
 enum { NPU_CONCAT_INPUTS = 8 };
 size_t npu_concat_axis(struct npu_buffer, unsigned rank, unsigned axis, unsigned count,
                        const uint32_t *shapes);
+/* Same layout for UINT8. All operands and the result share one affine. */
+size_t npu_concat_u8(struct npu_buffer, unsigned rank, unsigned axis, unsigned count,
+                     const uint32_t *shapes, float scale, unsigned zero);
 /* Concatenate two batch-one binary16 NCHW tensors along the channel axis. */
 size_t npu_concat(struct npu_buffer out, uint32_t width, uint32_t height, uint32_t left, uint32_t right);
 /* FP32 score alignment using one shader and three transpose commands. */
@@ -100,6 +101,9 @@ size_t npu_resize(struct npu_buffer, uint32_t width, uint32_t height, uint32_t c
 size_t npu_resize_to(struct npu_buffer, uint32_t width, uint32_t height, uint32_t channels,
                      uint32_t out_width, uint32_t out_height);
 size_t npu_pool2d(struct npu_buffer, struct npu_pool2d);
+/* Equal affine parameters on both ports. Use NPU_MAX_POOL_U8 for
+ * valid windows or NPU_MAX_POOL_U8_SAME for SAME_UPPER padding. */
+size_t npu_maxpool_u8(struct npu_buffer, struct npu_pool2d, float scale, unsigned zero);
 /* Zero-pad by one (signed QF). */
 size_t npu_pad(struct npu_buffer, uint32_t width, uint32_t height, uint32_t channels, int32_t position);
 
@@ -238,7 +242,9 @@ struct npu_workspace {
 };
 
 /* Matrix inputs are concatenated in operand order. The emulator reads
- * unpatched graphs and raw codes, with exact byte counts. Discard the output
+ * unpatched graphs and raw codes, with exact byte counts. Rebuilding a dense
+ * projection uses at most NPU_GRAPH_BYTES of canonical scratch, even if the
+ * compiler was given a larger output buffer. Discard the output
  * on error. All buffers must be disjoint. */
 int npu_emulate(struct npu_workspace *work, const void *graph, size_t bytes, const void *input, size_t in_bytes,
                 void *output, size_t out_bytes, const struct npu_cancel *cancel);

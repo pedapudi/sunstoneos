@@ -23,6 +23,8 @@ OPTIONS = {
     OP.CONV_2D: (tf.Conv2DOptions, 3),
     OP.DEPTHWISE_CONV_2D: (tf.DepthwiseConv2DOptions, 3),
     OP.AVERAGE_POOL_2D: (tf.Pool2DOptions, 1),
+    OP.MAX_POOL_2D: (tf.Pool2DOptions, 1),
+    OP.CONCATENATION: (tf.ConcatenationOptions, None),
     OP.RESHAPE: (tf.ReshapeOptions, 2),
     OP.SOFTMAX: (tf.SoftmaxOptions, 1),
 }
@@ -119,21 +121,36 @@ def convert(data, *, keep_rgb=False):
             raise ValueError(f'unsupported builtin or version at operator {i}')
         cls, count = OPTIONS[kind]
         tab = op.BuiltinOptions()
-        if (op.InputsLength() != count or op.Inputs(0) not in runtime or op.OutputsLength() != 1
-                or (kind == OP.ADD and op.Inputs(1) not in runtime)
-                or op.Outputs(0) in runtime or not tab or op.CustomOptionsLength() or op.LargeCustomOptionsSize()
-                or op.BuiltinOptionsType() != getattr(tf.BuiltinOptions, cls.__name__)
+        # A two-input Reshape can specify its entire shape in the tensor.
+        explicit_shape = kind == OP.RESHAPE and not tab and not op.BuiltinOptionsType()
+        sources = op.InputsLength() if kind in (OP.ADD, OP.CONCATENATION) else 1
+        if ((count is not None and op.InputsLength() != count) or not sources
+                or any(op.Inputs(j) not in runtime for j in range(sources)) or op.OutputsLength() != 1
+                or op.Outputs(0) in runtime or op.CustomOptionsLength() or op.LargeCustomOptionsSize()
+                or not (explicit_shape or tab and op.BuiltinOptionsType() == getattr(tf.BuiltinOptions, cls.__name__))
                 or op.MutatingVariableInputsLength() or op.BuiltinOptions2Type()):
             raise ValueError(f'expected static dataflow with standard options at operator {i}')
         opts = cls()
-        opts.Init(tab.Bytes, tab.Pos)
+        if tab:
+            opts.Init(tab.Bytes, tab.Pos)
         index = op.Outputs(0)
         x, src, xq = runtime[op.Inputs(0)]
         dst = 'y' if i + 1 == g.OperatorsLength() else f'v{i}'
         y = image(index, dst)
         before, after = shape(x), shape(y)
-        yq = xq if kind == OP.RESHAPE else pair(dst, affine(y))
-        if kind == OP.ADD:
+        unchanged = kind in (OP.RESHAPE, OP.MAX_POOL_2D, OP.CONCATENATION)
+        if unchanged and affine(x) != affine(y):
+            raise ValueError('expected a code-preserving image operation')
+        yq = xq if unchanged else pair(dst, affine(y))
+        if kind == OP.CONCATENATION:
+            parts = [runtime[op.Inputs(j)] for j in range(sources)]
+            if (len(before) != 4 or opts.Axis() not in (-1, 3)
+                    or opts.FusedActivationFunction() != tf.ActivationFunctionType.NONE
+                    or any(shape(t)[:-1] != before[:-1] or affine(t) != affine(y) for t, _, _ in parts)
+                    or after != (*before[:-1], sum(shape(t)[-1] for t, _, _ in parts))):
+                raise ValueError('expected channel concatenation with identical quantization')
+            nodes.append(helper.make_node('Concat', [name for _, name, _ in parts], [dst], axis=1))
+        elif kind == OP.ADD:
             skip, other, oq = runtime[op.Inputs(1)]
             if (len(before) != 4 or before != after or shape(skip) != after
                     or opts.FusedActivationFunction() != tf.ActivationFunctionType.NONE):
@@ -146,7 +163,7 @@ def convert(data, *, keep_rgb=False):
         elif kind == OP.RESHAPE:
             dims = constant(tensor(op.Inputs(1), tf.TensorType.INT32))
             if (before[:3] != (1, 1, 1) or after != (1, before[-1])
-                    or dims.shape != (2,) or tuple(dims) != after or affine(y) != affine(x)):
+                    or dims.shape != (2,) or tuple(dims) != after):
                 raise ValueError('expected a code-preserving reshape of 1x1 logits')
             nodes.append(helper.make_node('Flatten', [src], [dst], axis=1))
         elif kind == OP.SOFTMAX:
@@ -158,11 +175,23 @@ def convert(data, *, keep_rgb=False):
                           helper.make_node('QuantizeLinear', ['scores', *yq], [dst])])
         else:
             stride, pad = opts.StrideH(), opts.Padding()
+            # With zero point 0 the UINT8 output already clamps to real zero.
+            activation = opts.FusedActivationFunction()
             if (len(before) != 4 or len(after) != 4 or stride not in (1, 2) or stride != opts.StrideW()
                     or pad not in (tf.Padding.SAME, tf.Padding.VALID)
-                    or opts.FusedActivationFunction() != tf.ActivationFunctionType.NONE):
-                raise ValueError('expected image filters with unit or double stride and no fused activation')
+                    or (activation != tf.ActivationFunctionType.NONE and
+                        (activation != tf.ActivationFunctionType.RELU or affine(y)[1] != 0))):
+                raise ValueError('expected unit or double stride and activation implied by the output range')
             _, h, w, channels = before
+            auto = 'SAME_UPPER' if pad == tf.Padding.SAME else 'VALID'
+            if kind == OP.MAX_POOL_2D:
+                k = opts.FilterHeight()
+                if k not in (2, 3) or k != opts.FilterWidth():
+                    raise ValueError('expected a square 2 or 3 pixel max pool')
+                nodes.append(helper.make_node('MaxPool', [src], [dst], kernel_shape=[k]*2,
+                                              strides=[stride]*2, auto_pad=auto))
+                runtime[index] = y, dst, yq
+                continue
             group = channels if kind != OP.CONV_2D else 1
             if kind == OP.AVERAGE_POOL_2D:
                 if (h != w or h not in (1, 3, 5, 7) or pad != tf.Padding.VALID or affine(x) != affine(y)
@@ -192,11 +221,20 @@ def convert(data, *, keep_rgb=False):
             args = [src, *xq, store(dst + '_w', weights), *pair(dst + '_w', wparams),
                     *yq, store(dst + '_b', bias)]
             nodes.append(helper.make_node('QLinearConv', args, [dst], group=group, strides=[stride]*2,
-                                          auto_pad='SAME_UPPER' if pad == tf.Padding.SAME else 'VALID'))
+                                          auto_pad=auto))
         runtime[index] = y, dst, yq
     if index != g.Outputs(0):
         raise ValueError('expected the final operator to produce the graph output')
     graph = helper.make_graph(nodes, 'image', values[:inputs], values[-1:], tensors, value_info=values[inputs:-1])
+    # A graph may consist entirely of code-preserving operations. Its
+    # inputs still have physical units even without a neighbouring QLinearConv.
+    preserved = {x for n in nodes if n.op_type in ('MaxPool', 'Concat') for x in n.input}
+    for i in range(inputs):
+        _, name, params = runtime[g.Inputs(i)]
+        if name in preserved:
+            annotation = graph.quantization_annotation.add(tensor_name=name)
+            for key, value in zip(('SCALE_TENSOR', 'ZERO_POINT_TENSOR'), params):
+                annotation.quant_parameter_tensor_names.add(key=key, value=value)
     result = helper.make_model(graph, opset_imports=[helper.make_opsetid('', 19)])
     onnx.checker.check_model(result, full_check=True)
     return result

@@ -3,6 +3,13 @@
 
 #include <stdint.h>
 
+/* A 2x2 or 3x3 maximum over a planar UINT8 identity stream.
+ * The kernel size is encoded in bit 29. No weights are fetched. */
+static inline int nbg_image_maximum(uint32_t mode, uint32_t data, uint32_t options)
+{
+    return (mode & ~(1u << 29)) == 0x88100046 && (data & (1u << 26)) && (options & (1u << 15));
+}
+
 /* Ordinary and depthwise affine UINT8 filter controls shared by the
  * SDK image evaluator and the loader's fused projection profile. */
 static inline int nbg_image_filter(const uint32_t *d, int fused)

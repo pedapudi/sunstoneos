@@ -54,20 +54,23 @@ static const uint32_t *words(const struct run *r, enum nbg_section_id id)
     return r->canonical.words + r->model.sections[id].offset / 4;
 }
 
+static int decode_projection(const void *context, unsigned step, unsigned bank, struct npu_linear *part)
+{
+    const struct run *r = context;
+    struct npu_decode_workspace *w = r->work;
+    struct nbg_span desc, coeff;
+    uint32_t d[48];
+    if (!nbg_model_section(&r->model, NBG_NN, &desc) || step >= desc.bytes / sizeof d ||
+        !nbg_model_table(&r->model, NBG_COEFF_TABLE, bank, &coeff)) return 0;
+    memcpy(d, desc.data + step * sizeof d, sizeof d);
+    return npu_linear_decode(d, coeff.data, coeff.bytes, part, w->weights, w->bias, w->scales);
+}
+
 static int projection(const struct run *r)
 {
     struct npu_decode_workspace *w = r->work;
     const struct nbg_tensor *x = r->x, *y = r->y;
     struct npu_linear l = {.rows=x->sizes[1],.inputs=x->sizes[0],.outputs=y->sizes[0]};
-    unsigned scratch = npu_projection_window(l.rows, l.inputs, l.outputs);
-    unsigned loads = npu_transpose_tiles(l.rows, l.inputs, scratch);
-    unsigned stores = npu_transpose_stores(l.outputs, l.rows);
-    struct nbg_span coeff, desc;
-    uint32_t d[48];
-    if (!loads || !stores || (uint64_t)x->logical_bytes + y->logical_bytes > sizeof w->rings ||
-        !nbg_model_section(&r->model, NBG_COEFF, &coeff) ||
-        !nbg_model_section(&r->model, NBG_NN, &desc) || desc.bytes != (loads + 1 + stores) * sizeof d) return 0;
-    memcpy(d, desc.data + loads * sizeof d, sizeof d);
     int fixed = x->quantization == 1;
     uint32_t xs = x->scale_bits, ys = y->scale_bits;
     if (fixed) {
@@ -78,14 +81,38 @@ static int projection(const struct run *r)
     }
     memcpy(&l.input_scale, &xs, 4);
     memcpy(&l.output_scale, &ys, 4);
-    if (!npu_linear_decode(d, coeff.data, coeff.bytes, &l, w->weights, w->bias, w->scales) ||
-        !matches(r, npu_encode_projection(r->canonical, &l, fixed))) return 0;
-    /* Each tiled transpose describes a contiguous external matrix. */
+    if (!matches(r, npu_reencode_projection(r->canonical, &l, fixed, decode_projection, r))) return 0;
     const uint32_t *nn = words(r, NBG_NN);
-    int16_t *input = w->rings, *output = input + l.rows * l.inputs;
-    return npu_transpose_run(nn, r->input, input) &&
-           npu_linear_run(&l, input, output) &&
-           npu_transpose_run(nn + 48 * (loads + 1), output, r->output);
+    unsigned banks = r->model.sections[NBG_COEFF_TABLE].bytes / 8;
+    unsigned rows = nn[17] / 2, first = 0;
+    for (unsigned base = 0; base < l.rows; ) {
+        /* The destination pitch of the first load gives the strip height. */
+        unsigned n = nn[17] / 2;
+        unsigned scratch = npu_projection_window(n, l.inputs, l.outputs);
+        unsigned loads = npu_transpose_tiles(n, l.inputs, scratch);
+        int16_t *input = w->rings, *output = input + n * l.inputs;
+        if (!npu_transpose_run(nn, r->input + 2*base*l.inputs, input)) return 0;
+        if (!base) first = loads;
+        nn += 48 * loads;
+        for (unsigned i = 0, at = 0; i < banks; ++i, nn += 48) {
+            struct npu_linear part = l;
+            /* The short strip reuses the first strip's kernel grouping.
+             * With one bank the rebuild has already decoded it. */
+            part.rows = rows;
+            part.outputs = nn[4] & 0x3fff;
+            if (banks > 1 && !decode_projection(r, first+i, i, &part)) return 0;
+            part.weights = w->weights;
+            part.bias = w->bias;
+            part.weight_scale = w->scales;
+            part.rows = n;
+            if (!npu_linear_run(&part, input, output + at*n)) return 0;
+            at += part.outputs;
+        }
+        if (!npu_transpose_run(nn, output, r->output + 2*base*l.outputs)) return 0;
+        nn += 48 * npu_transpose_stores(l.outputs, n);
+        base += n;
+    }
+    return 1;
 }
 
 static int decode_bank(const void *context, unsigned i, struct npu_conv *c)
@@ -144,6 +171,15 @@ static int convolution(const struct run *r)
     unsigned count = r->model.header.output_count;
     struct nbg_span desc;
     if (count != r->model.header.input_count || !nbg_model_section(&r->model, NBG_NN, &desc)) return 0;
+    if (count == 1 && desc.bytes == sizeof d && !r->model.sections[NBG_COEFF_TABLE].bytes) {
+        struct npu_pool2d p;
+        float scale;
+        memcpy(&scale, &r->x->scale_bits, sizeof scale);
+        memcpy(d, desc.data, sizeof d);
+        return npu_decode_maxpool_u8(d, &p) &&
+               matches(r, npu_maxpool_u8(r->canonical, p, scale, r->x->zero_point)) &&
+               npu_pool_evaluate(p, r->input, r->output);
+    }
     if (count == 1 && desc.bytes >= 2 * sizeof d && r->model.header.layer_count == 1)
         return banked(r, desc);
     /* With one external pair and two kernels, the intermediate stays in
@@ -746,7 +782,12 @@ static int concat(const struct run *r)
     }
     /* Concatenation changes exactly one extent unless it is an identity. */
     while (axis + 1 < rank && shapes[axis] == y->sizes[axis]) ++axis;
-    if (!matches(r, npu_concat_axis(r->canonical, rank, axis, count, shapes))) return 0;
+    float scale;
+    memcpy(&scale, &y->scale_bits, 4);
+    size_t encoded = y->format == 2 ?
+        npu_concat_u8(r->canonical, rank, axis, count, shapes, scale, y->zero_point) :
+        npu_concat_axis(r->canonical, rank, axis, count, shapes);
+    if (!matches(r, encoded)) return 0;
     size_t outer = 1;
     for (unsigned i = axis + 1; i < rank; ++i) outer *= y->sizes[i];
     size_t written = 0;
@@ -778,7 +819,7 @@ static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, 
         !nbg_model_operation(&r.model, 1, &op)) return 0;
 
     if (h->version == NBG_MODEL_DIRECTORY_VERSION && op.kind == 8 &&
-        h->output_count == 1 && r.x[0].format == 1) {
+        h->output_count == 1 && (r.x[0].format == 1 || r.x[0].format == 2)) {
         r.canonical = standalone;
         return concat(&r);
     }
@@ -789,6 +830,12 @@ static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, 
     if (h->input_count == 8) return attention(&r);
     if (h->output_count > 2)
         return h->output_count == 4 && h->input_count == 1 && feedforward(&r, 1);
+    /* GLU can read the two halves directly or through two NT slices. */
+    if (h->input_count == 1 && r.x[0].dimensions == 2 && r.x[0].format == 5 &&
+        !r.model.sections[NBG_COEFF_TABLE].bytes &&
+        (op.kind == 8 || (op.kind == 6 && h->operation_count == 2 && op.patch_count == 4)))
+        return matches(&r, npu_glu(r.canonical, rows, cols, r.x[0].fixed_position, fraction)) &&
+               npu_glu_evaluate(rows, cols, r.x[0].fixed_position, fraction, input, output);
     if (op.kind == 6 && h->input_count == 1 && h->layer_count == 1) {
         /* Softmax may need multiple blocks. LayerNorm also needs the
          * coefficient scratch that overlaps the larger standalone span. */
@@ -880,9 +927,7 @@ static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, 
     if (r.x[0].dimensions != 2) return 0;
     if (op.kind == 8) {
         if (h->input_count == 2) return temporal(&r);
-        if (r.model.sections[NBG_COEFF_TABLE].bytes) return projection(&r);
-        return matches(&r, npu_glu(r.canonical, rows, cols, r.x[0].fixed_position, fraction)) &&
-               npu_glu_evaluate(rows, cols, r.x[0].fixed_position, fraction, input, output);
+        return r.model.sections[NBG_COEFF_TABLE].bytes && projection(&r);
     }
     if (op.kind == 6 && h->input_count == 1)
         return (h->operation_count == 28 || h->operation_count == 30) && feedforward(&r, 0);

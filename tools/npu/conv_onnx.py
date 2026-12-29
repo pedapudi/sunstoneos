@@ -115,11 +115,10 @@ def average_pool(node, shape, kh, kw, stride, calibration):
     """Embed a valid mean window in the smallest supported depthwise kernel."""
     _, channels, h, w = shape
     k = max(kh, kw) | 1
-    # Screen impossible images before reducing the calibration set. The
-    # encoder checks the actual compressed bank against remaining SRAM.
+    # The encoder chooses a refill window after compressing the filters.
     if (k > 7 or max(h, w) >= 8192 or channels >= 16384
-            or h*w*channels > 416*1024 - 2560):
-        raise ValueError('AveragePool exceeds the UINT8 convolution geometry or image cache')
+            or h*w*channels >= 1 << 32):
+        raise ValueError('AveragePool exceeds the UINT8 convolution geometry')
     x = calibration[node.input[0]] if isinstance(calibration, dict) else _array(calibration)
     if x.dtype != np.float32 or not x.size or x.shape[1:] != shape[1:] or not np.isfinite(x).all():
         raise ValueError('expected finite float32 calibration images [N,C,H,W] matching AveragePool')

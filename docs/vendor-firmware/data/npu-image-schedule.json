@@ -5,6 +5,7 @@
     "libOpenVX.so": {
       "sha256": "0d2ee44aaf78e0f2a7e4470ad5f24ea2094c8c7d772b2b050e2f7f81361bcd12",
       "observations": [
+        ["vxoGraph_InitialSRAM", "0x1158ed-0x115c36", "The live target query gives 0x80000 bytes at 0x400000. Adding ImageStreamSize (0x18000) places the first explicit allocation at 0x418000. The remaining 416 KiB limits the active allocation, not the external tensor."],
         ["vxnneExecutionLayer_GenerateCommands", "0x3f2378-0x3f238e", "The layer computes trigger parameters once before dependency analysis."],
         ["vxnneTriggerCommand_paramter", "0x41720b-0x4172f8,0x4173d0-0x4173e5,0x417420", "The field at +0x110e4 starts at one and takes the maximum input count across NN operations. The dependence walk at 0x416558-0x4165c0 uses +0x3a8 to index the input array at +0x3a0."],
         ["vxnneCommandBuffer_ExecuteCommands", "0x415410-0x415432,0x4b31b0-0x4b31fb", "The group field is argument 11 to gcfVX_Accel."],
@@ -26,6 +27,11 @@
     "sha256": "2d102725286968ffa4b011dfb7f92ca9f4434a71fd19920beaf4045923bbac6a",
     "offset_kind": "ELF virtual addresses, cmoNeuralNetV92, zero-based 32-bit descriptor words",
     "observations": [
+      [
+        "GetNnInst, CacheOneInImageTileToSram, getMyKz",
+        "0x1586f8-0x15870d,0x158b14-0x158b4d,0x1553fc-0x155472,0x155525-0x15557d,0x15576d-0x1557f3,0x155875-0x1558b9,0x1584d3-0x1584eb,0x153f32-0x153f5a",
+        "Tile dimensions include stride. The refill walks valid spatial samples per plane. Depthwise inputs use the channel count from word 4. The native planar path reserves two tiles including halos, rounding each plane to sixteen bytes before aligning the complete cache."
+      ],
       [
         "GetNnInst, GetInputData, InputImageLocalReadBurst",
         "0x158e79-0x158f35,0x159ec6-0x159f71,0x159a51-0x159a6b,0x159cd1-0x159cd4,0x154d43-0x154d77",
@@ -202,6 +208,10 @@
     "file": "libArchModelSw.so",
     "sha256": "7ef4977f850b9ac8d2fccd6310e165ac8cb8ff31321648ddea764301e37d4830",
     "chip_row_file_offset": "0x6c9c0",
+    "spatial_limits": [
+      ["archCalculateArchPerf_V9", "0x15371", "The 8-bit spatial window allows 640 input bytes per plane, including the filter halo. This test does not apply to a pointwise pass."],
+      ["archMaxPoolingEnhancementLimit, external identity path", "0xad80,0x123e0", "A weightless 8-bit maximum shares 64 lanes with the overlap between consecutive windows. Subtract kernel width minus stride, then round the tile down to a complete stride."]
+    ],
     "elf_virtual_addresses": [
       "0x5bc8-0x5cb9",
       "0x60a9",

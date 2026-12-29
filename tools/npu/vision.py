@@ -1,4 +1,5 @@
-"""Build one native image graph from lowered convolutions and plane copies."""
+"""Build a native image graph from convolutions, pools and plane copies."""
+from collections import Counter
 import struct
 import subprocess
 
@@ -164,19 +165,95 @@ class Vision:
         self.program.extend(struct.pack('<7I', src, dst, 0, count, plane, plane, pitch))
         self.steps += 1
 
+    def maximum(self, src, dst, width, height, channels, kernel, stride, same):
+        self.previous = None
+        self.program.extend(struct.pack('<7I', src, dst, 0, 0, width | height << 16, channels,
+                                        kernel | stride << 8 | same << 16))
+        self.steps += 1
+
     def compile(self, compiler, input_scale, output_scale, output_rank, *, rgb=False):
         header = struct.pack('<9I', self.steps, self.kernels, self.links,
                              input_scale, output_scale, output_rank, self.residual, self.pieces, rgb)
         return subprocess.check_output([compiler, 'compile', 'vision'], input=header + self.program)
 
 
-# Native graphs reserve the low 96 KiB for the command processor.
+# The target reserves the first 96 KiB of on-chip SRAM for image streaming.
 SPACE = (512 - 96) * 1024
 RING = 0xffffffff
 
 
 def align(n):
     return (n + 255) & ~255
+
+
+def allocate(live, size):
+    """First free span in the shared external pool."""
+    base = 0
+    for start, length in sorted(live.items()):
+        if base + size <= start:
+            break
+        base = align(start + length)
+    live[base] = size
+    return base
+
+
+def branches(compiler, payloads, stages, ports, tensors, uses, rgb):
+    """Place private writers in their joint output. Keep other DAGs as linked jobs."""
+    first, last = ports[0][0], ports[-1][-1]
+    if (stages[0][0][1] != 'conv' or stages[-1][0][1] != 'conv' or uses[first] != 1
+            or len(stages) < 3):
+        return None
+    # Every edge has already passed the linked-job shape and affine checks.
+    # A single device job can expose just its first input and last result.
+    reads = Counter(x for names in ports for x in names[:-1])
+    filters, slices, written = {}, {}, {first}
+    for (cmd, _), (*args, y), payload in zip(stages, ports, payloads):
+        if (not written.issuperset(args) or (y != last and (not reads[y] or reads[y] != uses[y]))
+                or tensors[y]['rank'] != '4'):
+            return None
+        written.add(y)
+        if cmd[1] == 'conv':
+            filters[y] = sections_of(payload)
+        if cmd[1] == 'concat-u8':
+            if cmd[4:6] != ['1', '4']:
+                return None
+            offset = 0
+            for x in args:
+                if uses[x] != 1 or x not in filters:
+                    return None
+                slices[x] = y, offset
+                offset += int(tensors[x]['bytes'])
+
+    program = Vision()
+    live, address = {}, {first: 0, last: 0}
+    for (cmd, _), (x, *_, y) in zip(stages, ports):
+        if cmd[1] == 'concat-u8':
+            continue
+        parent, offset = slices.get(y, (y, 0))
+        if parent not in address:
+            address[parent] = allocate(live, int(tensors[parent]['bytes']))
+        src, dst = address[x], address[parent] + offset
+        if cmd[1] == 'maxpool-u8':
+            program.maximum(src, dst, *map(int, cmd[2:8]))
+        elif len(filters[y][7]) == 192:
+            program.conv(filters[y], src, dst, consume=uses[x] == 1)
+        elif x != first and y != last:
+            program.channels(filters[y], src, dst)
+        else:
+            return None
+        if y in slices:
+            program.previous = None
+        reads[x] -= 1
+        if not reads[x] and x != first:
+            del live[address.pop(x)]
+    input_scale, = struct.unpack_from('<I', filters[ports[0][-1]][1], 40)
+    output_scale, = struct.unpack_from('<I', filters[last][2], 40)
+    try:
+        return program.compile(compiler, input_scale, output_scale, 4, rgb=rgb)
+    except subprocess.CalledProcessError as error:
+        if error.returncode != 1:
+            raise
+        return None  # The complete set of linked operations is still valid.
 
 
 class Layer:
@@ -210,13 +287,13 @@ class Layer:
             self.cache = max(self.cache, align(len(fields[24]) + 3 * 64))
         self.cost = len(fields[24]) + len(fields[7])
         self.work = self.output_row * self.kernel**2 * (d[0] >> 6 & 16383)
-        self.refill = self.image
+        self.refill = self.image if self.short else min(self.image, d[14] - d[13])
         if not self.short and inputs == (d[0] >> 6 & 16383) and self.width * self.height > 256:
             k = self.kernel - 1
             area = ((d[4] >> 18 & 127) + k) * ((d[4] >> 25) + k)
             if not k:
                 area = max(area, 64 * (32 // (d[0] >> 20 & 127)))
-            self.refill = min(self.image, 2 * ((area + 15) & ~15) * inputs)
+            self.refill = min(self.refill, 2 * ((area + 15) & ~15) * inputs)
 
     def extend_seam(self, seam, marginal):
         """Cost of a new band boundary and of each additional output row."""

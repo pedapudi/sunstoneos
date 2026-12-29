@@ -72,9 +72,9 @@ source available. The tested Python wheels were
 [flatbuffers 26.12.11](https://pypi.org/project/flatbuffers/26.12.11/)
 (`d66fbef33012bcb895eed8254f91ced8c3d5ef4ed6019ae3fe96195edd53e6b3`).
 
-The local Mesa Teflon tests supplied the two 224×224 UINT8 model files
-for [MobileNet conformance](npu-conformance.md#mobilenet). The links below
-identify the upstream archives listed by Mesa. SHA-256 covers the extracted
+The local Mesa Teflon tests supplied the 224×224 UINT8 model files for
+[MobileNet](npu-conformance.md#mobilenet) and [Inception](npu-conformance.md#inception).
+SHA-256 covers the extracted
 TFLite file. We used the distributed weights, with no claim that Mesa's
 source license covers them. Keep the inputs and generated binaries local.
 The host runs the conversions and simulators. Only the compiled graphs
@@ -84,6 +84,9 @@ and test vectors go to the board.
   `1ef5ede54c9b41908ef433930133ef4261b0d87b2f8e07d6b3c98df978e7160b`.
 * [V2, 1.0](https://storage.googleapis.com/mobilenet_v2/checkpoints/quantized_v2_224_100.tgz)
   `f08d447cde49b4e0446428aa921aff0a14ea589fa9c5817b31f83128e9a43c1d`.
+* [Mesa Teflon test data](https://gitlab.freedesktop.org/mesa/mesa/-/tree/86c7176d2dd0065555521bf8c61f208bf53c75d6/src/gallium/targets/teflon/tests)
+  `models/inception/inception_v1_224_quant.tflite`
+  `ab998b9bdb1b28c3c69274c0d590b538f4c8aaf6814c5eb69da55d34f53e3415`.
 
 ## Subsystem source provenance
 

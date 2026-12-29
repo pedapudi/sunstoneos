@@ -97,12 +97,10 @@ def _calibrate(samples, weights, bias, weight_scales, input_fl=None):
         if weight_scales is None and zero.any():
             # Encode constants directly in output units, independent of other kernels.
             ws[zero] = min(float(ys) / float(xs), float(np.finfo(np.float32).max))
-        # linear.c rounds the channel multiplier once. Its descriptor also
-        # stores channel zero with the product rounded before division.
+        # The per-channel multiplier is rounded once, independent of banking.
         m = (ws.astype(np.float64) * xs / ys).astype(np.float32)
         step = xs * ws
-        if (m.min() < np.finfo(np.float32).tiny or m.max() >= 2
-                or not np.finfo(np.float32).tiny <= step[0] / ys < 2):
+        if m.min() < np.finfo(np.float32).tiny or m.max() >= 2:
             raise ValueError('linear requires normal float32 channel multipliers below 2')
         # The simulator rounds both the bias step and quotient to binary32.
         b = np.rint(bias / step)
