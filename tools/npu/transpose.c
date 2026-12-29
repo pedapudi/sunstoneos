@@ -68,9 +68,10 @@ uint32_t npu_projection_window(uint32_t rows, uint32_t inputs, uint32_t outputs)
 static void transpose(uint32_t *d, uint32_t rows, uint32_t cols,
                       uint32_t tile_rows, uint32_t tile_cols, uint32_t cell)
 {
-    /* Split loads retain the full plane and row strides. NT puts
-     * the upper depth-stride bits in words 11 and 12, starting at bit 12. */
+    /* Tiles retain the full tensor strides. Words 11 and 12 store
+     * row pitch bits 16..27 followed by plane pitch bits 16..31. */
     const uint32_t plane = cell * rows * cols;
+    const uint32_t src = cell * cols, dst = cell * rows;
     memset(d, 0, 48 * sizeof(*d));
     d[0] = 1u << 31;
     d[1] = tile_rows << 19 | tile_cols << 6;
@@ -78,9 +79,10 @@ static void transpose(uint32_t *d, uint32_t rows, uint32_t cols,
     d[4] = 1;
     d[5] = cell;
     d[8] = plane << 16;
-    d[11] = d[12] = (plane >> 16) << 12;
-    d[16] = plane << 16 | cell * cols;
-    d[17] = cell * rows;
+    d[11] = (plane >> 16) << 12 | (src >> 16);
+    d[12] = (plane >> 16) << 12 | (dst >> 16);
+    d[16] = plane << 16 | (src & 65535);
+    d[17] = dst & 65535;
     d[27] = 0x15000; /* Shared A733 engine mode. */
     d[31] = 2; /* NT mode. */
 }
@@ -151,6 +153,43 @@ static uint32_t split(uint32_t n, uint32_t tiles, uint32_t tile, uint32_t *first
     uint32_t base = n / tiles, extra = n % tiles;
     *first = tile * base + (tile < extra ? tile : extra);
     return base + (tile < extra);
+}
+
+/* Split free SRAM evenly between read and write windows. Each holds
+ * two packed tiles. Split columns to fit the 13-bit width, then fit
+ * whole rows of the widest tile. */
+enum { WINDOW = (SRAM_END - SRAM_BASE) / 2, TILE_LIMIT = 8191 };
+
+uint32_t npu_transpose_byte_tiles(uint32_t rows, uint32_t cols)
+{
+    if (!rows || !cols || rows >= 1u << 28 || cols >= 1u << 28 ||
+        rows > UINT32_MAX / cols) return 0;
+    uint32_t across = (cols + TILE_LIMIT - 1) / TILE_LIMIT;
+    uint32_t width = (cols + across - 1) / across;
+    uint32_t height = WINDOW / (2 * width);
+    if (height > TILE_LIMIT) height = TILE_LIMIT;
+    return across * ((rows + height - 1) / height);
+}
+
+int npu_transpose_byte_tile(uint32_t d[48], uint32_t rows, uint32_t cols,
+                            uint32_t tile, uint32_t *src_offset, uint32_t *dst_offset)
+{
+    uint32_t tiles = npu_transpose_byte_tiles(rows, cols);
+    if (!d || !src_offset || !dst_offset || tile >= tiles) return 0;
+    uint32_t across = (cols + TILE_LIMIT - 1) / TILE_LIMIT;
+    uint32_t row, col;
+    uint32_t height = split(rows, tiles / across, tile / across, &row);
+    uint32_t width = split(cols, across, tile % across, &col);
+    *src_offset = row * cols + col;
+    *dst_offset = col * rows + row;
+    transpose(d, rows, cols, height, width, 1);
+    d[9] = width;
+    d[10] = height;
+    read_window(d, SRAM_BASE, 0, WINDOW);
+    d[19] = NO_RING;
+    d[24] = SRAM_BASE + WINDOW;
+    d[25] = SRAM_END;
+    return 1;
 }
 
 int npu_transpose_load_tile(uint32_t d[48], uint32_t rows, uint32_t cols, uint32_t sram_offset,

@@ -41,6 +41,13 @@ static unsigned zero_point(const char *s, int i8)
     return (uint8_t)(negative ? -v : v);
 }
 
+static struct npu_affine affine(char **a, int sign)
+{
+    unsigned z = zero_point(a[1], sign);
+    if (z > 255) return (struct npu_affine){0};
+    return (struct npu_affine){scale(a[0]), sign ? (int8_t)z : (int)z};
+}
+
 static struct npu_workspace scratch;
 
 static size_t convolution(char **a, int branches, int i8)
@@ -235,6 +242,38 @@ static size_t compile(struct npu_buffer b, int n, char **a)
             npu_gather_axis(b, rank, sizes, rank-1-axis, index_rank, shape, count, indices) : 0;
         free(indices);
         return len;
+    }
+    if (n >= 4 && n <= 9 && (!strcmp(a[0], "sigmoid-u8") || !strcmp(a[0], "sigmoid-i8"))) {
+        int sign = !strcmp(a[0], "sigmoid-i8");
+        uint32_t shape[6];
+        for (int i = 0; i < n-3; ++i) shape[i] = number(a[n-1-i]);
+        return npu_sigmoid_bytes(b, n-3, shape, affine(a+1, sign), sign);
+    }
+    if (n >= 7 && (!strcmp(a[0], "transpose-u8") || !strcmp(a[0], "transpose-i8"))) {
+        int sign = !strcmp(a[0], "transpose-i8");
+        unsigned rank = number(a[4]);
+        if (!rank || rank > 6 || n <= 5+(int)rank || n > 11+(int)rank) return 0;
+        uint32_t shape[6], output[6];
+        for (unsigned i = 0; i < rank; ++i) shape[i] = number(a[4+rank-i]);
+        for (int i = 0; i < n-5-(int)rank; ++i) output[i] = number(a[n-1-i]);
+        return npu_transpose_bytes(b, rank, shape, number(a[3]), n-5-rank, output, affine(a+1, sign), sign);
+    }
+    if (n >= 8 && (!strcmp(a[0], "join-u8") || !strcmp(a[0], "join-i8"))) {
+        int sign = !strcmp(a[0], "join-i8");
+        unsigned axis = number(a[3]), rank = number(a[4]);
+        if (rank > 6 || axis >= rank || (n-5) % (rank+2)) return 0;
+        unsigned count = (n-5) / (rank+2);
+        if (count > NPU_CONCAT_INPUTS) return 0;
+        uint32_t shapes[6*NPU_CONCAT_INPUTS];
+        struct npu_affine q[NPU_CONCAT_INPUTS+1];
+        q[count] = affine(a+1, sign);
+        for (unsigned i = 0; i < count; ++i) {
+            char **p = a+5+i*(rank+2);
+            q[i] = affine(p, sign);
+            for (unsigned j = 0; j < rank; ++j)
+                shapes[i*rank+j] = number(p[1+rank-j]);
+        }
+        return npu_concat_affine(b, rank, rank-1-axis, count, shapes, q, sign);
     }
     if (n == 9 && (!strcmp(a[0], "channels-u8") || !strcmp(a[0], "channels-i8"))) {
         int sign = !strcmp(a[0], "channels-i8");
@@ -716,6 +755,9 @@ int main(int argc, char **argv)
               "npucc compile concat-axis AXIS RANK DIMS... [DIMS...]\n"
               "npucc compile concat-q POSITION AXIS RANK DIMS... [DIMS...]\n"
               "npucc compile concat-u8|concat-i8 SCALE ZERO AXIS RANK DIMS... [DIMS...]\n"
+              "npucc compile join-u8|join-i8 YS YZ AXIS RANK XS XZ DIMS... [XS XZ DIMS...]\n"
+              "npucc compile transpose-u8|transpose-i8 SCALE ZERO COLS RANK DIMS... OUT_DIMS...\n"
+              "npucc compile sigmoid-u8|sigmoid-i8 SCALE ZERO DIMS...\n"
               "npucc compile channels-u8|channels-i8 W H C BEFORE AFTER SCALE ZERO VALUE\n"
               "npucc compile concat W H LEFT_CHANNELS RIGHT_CHANNELS\n"
               "npucc compile resize W H CHANNELS [OUT_W OUT_H]\n"

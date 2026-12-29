@@ -1,4 +1,5 @@
 #include "encoding.h"
+#include "coeff.h"
 #include "legacy.h"
 #include "attn.h"
 #include "transpose.h"
@@ -792,6 +793,42 @@ static int pad_channels(const struct run *r)
     return 1;
 }
 
+static struct npu_affine affine(const struct nbg_tensor *t)
+{
+    struct npu_affine q = {.zero = t->zero_point};
+    memcpy(&q.scale, &t->scale_bits, 4);
+    return q;
+}
+
+static int transpose_bytes(const struct run *r)
+{
+    struct nbg_span nn;
+    uint32_t d[17];
+    if (!nbg_model_section(&r->model, NBG_NN, &nn) || nn.bytes < sizeof d) return 0;
+    memcpy(d, nn.data, sizeof d);
+    /* The source pitch is the width of the whole matrix, even when the
+     * first descriptor covers only a subset of its rows and columns. */
+    uint32_t cols = (d[16] & 65535) | ((d[11] & 4095) << 16);
+    const struct nbg_tensor *x = r->x, *y = r->y;
+    if (!matches(r, npu_transpose_bytes(r->canonical, x->dimensions, x->sizes, cols,
+                                        y->dimensions, y->sizes, affine(x), x->format == 3))) return 0;
+    uint32_t rows = x->logical_bytes / cols;
+    for (uint32_t i = 0; i < rows; ++i)
+        for (uint32_t j = 0; j < cols; ++j) r->output[j*rows+i] = r->input[i*cols+j];
+    return 1;
+}
+
+static int sigmoid_bytes(const struct run *r)
+{
+    const struct nbg_tensor *x = r->x;
+    if (!matches(r, npu_sigmoid_bytes(r->canonical, x->dimensions, x->sizes, affine(x), x->format == 3)))
+        return 0;
+    const uint32_t *table = words(r, NBG_COEFF);
+    for (uint32_t i = 0; i < x->logical_bytes; ++i)
+        r->output[i] = activation_sigmoid8_evaluate(table, r->input[i]);
+    return 1;
+}
+
 static int concat(const struct run *r)
 {
     const struct nbg_tensor *y = r->y;
@@ -803,17 +840,36 @@ static int concat(const struct run *r)
     }
     /* Concatenation changes exactly one extent unless it is an identity. */
     while (axis + 1 < rank && shapes[axis] == y->sizes[axis]) ++axis;
-    float scale;
-    memcpy(&scale, &y->scale_bits, 4);
+    struct npu_affine q[NPU_CONCAT_INPUTS + 1];
+    int sign = y->format == 3;
     size_t encoded;
     switch (y->format) {
     case 1: encoded = npu_concat_axis(r->canonical, rank, axis, count, shapes); break;
-    case 2: encoded = npu_concat_u8(r->canonical, rank, axis, count, shapes, scale, y->zero_point); break;
-    case 3: encoded = npu_concat_i8(r->canonical, rank, axis, count, shapes, scale, y->zero_point); break;
+    case 2: case 3:
+        for (unsigned i = 0; i < count; ++i) q[i] = affine(r->x + i);
+        q[count] = affine(y);
+        encoded = npu_concat_affine(r->canonical, rank, axis, count, shapes, q, sign);
+        break;
     case 5: encoded = npu_concat_q(r->canonical, rank, axis, count, shapes, y->fixed_position); break;
     default: return 0;
     }
     if (!matches(r, encoded)) return 0;
+    if (r->model.sections[NBG_COEFF].bytes) {
+        /* A changed affine consumes a contiguous run. The hardware
+         * multiplies the centered code and rounds once before adding zy. */
+        unsigned mask = sign ? 128 : 0;
+        size_t pos = 0;
+        for (unsigned i = 0; i < count; ++i) {
+            uint32_t weight, gain;
+            if (!npu_affine_gain(q[i].scale, q[count].scale, sign, &weight, &gain)) return 0;
+            for (uint32_t j = 0; j < r->x[i].logical_bytes; ++j, ++pos) {
+                int x = (int)(r->input[pos] ^ mask) - (int)mask - q[i].zero;
+                int64_t v = npu_rescale(x * (int)weight, gain) + q[count].zero + mask;
+                r->output[pos] = (v < 0 ? 0 : v > 255 ? 255 : v) ^ mask;
+            }
+        }
+        return 1;
+    }
     size_t outer = 1;
     for (unsigned i = axis + 1; i < rank; ++i) outer *= y->sizes[i];
     size_t written = 0;
@@ -844,6 +900,19 @@ static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, 
         !tensors(&r.model, NBG_OUTPUT, r.y, h->output_count, out_bytes) ||
         !nbg_model_operation(&r.model, 1, &op)) return 0;
 
+    /* Network names select a candidate. Each path still checks a full
+     * canonical rebuild before any input or coefficient access. */
+    struct nbg_span network;
+    if (h->version == NBG_MODEL_DIRECTORY_VERSION && h->output_count == 1 &&
+        nbg_model_section(&r.model, NBG_NETWORK_INFO, &network) && network.bytes >= 16) {
+        r.canonical = standalone;
+        if (!memcmp(network.data, "concat_NCHW", sizeof "concat_NCHW")) return concat(&r);
+        if (h->input_count == 1 && !memcmp(network.data, "transpose_NCHW", sizeof "transpose_NCHW"))
+            return transpose_bytes(&r);
+        if (h->input_count == 1 && !memcmp(network.data, "sigmoid_NCHW", sizeof "sigmoid_NCHW"))
+            return sigmoid_bytes(&r);
+        r.canonical = (struct npu_buffer){work->decoded.canonical, sizeof work->decoded.canonical};
+    }
     /* An external NT copy patches the command and two pointers. GLU
      * and projection loads also patch an SRAM ring end. */
     if (h->version == NBG_MODEL_DIRECTORY_VERSION && op.kind == 8 &&

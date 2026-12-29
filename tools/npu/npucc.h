@@ -86,6 +86,19 @@ size_t npu_gather_axis(struct npu_buffer, unsigned rank, const uint32_t *sizes, 
 /* Packed binary16 shapes, rank extents per input. Axis and extents
  * are innermost first. The emulator has eight input slots. */
 enum { NPU_CONCAT_INPUTS = 8 };
+struct npu_affine { float scale; int zero; };
+/* Byte tensors use the same signedness on both sides. For a join, q
+ * holds each input's affine in order and then the output's affine.
+ * Shapes and axis count from the fastest dimension. */
+size_t npu_concat_affine(struct npu_buffer, unsigned rank, unsigned axis, unsigned count,
+                         const uint32_t *shapes, const struct npu_affine *q, int sign);
+/* Transpose a packed matrix of the given row width into the output shape.
+ * A one-row matrix preserves byte order across a reshape. */
+size_t npu_transpose_bytes(struct npu_buffer, unsigned rank, const uint32_t *shape, uint32_t cols,
+                           unsigned out_rank, const uint32_t *result, struct npu_affine q, int sign);
+/* The probability output has scale 1/256 and the lowest code as zero. */
+size_t npu_sigmoid_bytes(struct npu_buffer, unsigned rank, const uint32_t *shape,
+                         struct npu_affine q, int sign);
 size_t npu_concat_axis(struct npu_buffer, unsigned rank, unsigned axis, unsigned count,
                        const uint32_t *shapes);
 /* The copy preserves codes. All ports share one signed INT16 position

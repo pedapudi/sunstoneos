@@ -198,7 +198,10 @@ static size_t finish(struct graph *g, u32 bytes, enum dispatch mode, const u32 *
     for (u32 i = 0; i < g->steps; ++i) {
         g->ranges[2 * i + 2] = off;
         if (mode == CONVERT) {
-            sp_scale_program(state + off / 4, (4*i) & 255);
+            if (bytes) {
+                activation_sigmoid8_program(state + off / 4);
+                state[off / 4 + 1] = (4*i) & 255;
+            } else sp_scale_program(state + off / 4, (4*i) & 255);
             off += 72;
         } else if (mode == SOFTMAX) off += softmax_program(state + off / 4, i);
         else if (prefix && (mode == STREAM_BATCH || i == program_step)) {
@@ -1392,6 +1395,66 @@ static size_t concat_axis(struct npu_buffer out, unsigned rank, unsigned axis, u
     return finish(&g, 0, EXTERNAL_COPY, NULL, 0);
 }
 
+size_t npu_transpose_bytes(struct npu_buffer out, unsigned rank, const u32 *shape, u32 cols,
+                           unsigned out_rank, const u32 *result, struct npu_affine q, int sign)
+{
+    u32 n = elements(rank, shape);
+    if (!n || n != elements(out_rank, result) || !cols || n % cols || (unsigned)sign > 1 ||
+        !(q.scale > 0 && __builtin_isfinite(q.scale)) ||
+        q.zero < -128*sign || q.zero > 255-128*sign) return 0;
+    u32 tiles = npu_transpose_byte_tiles(n/cols, cols);
+    struct graph g = {0};
+    struct layout l = {1,1,tiles,tiles,tiles,1+3*tiles,40+32*tiles,0,0,0,0,0};
+    if (!tiles || !begin(&g, out, "transpose_NCHW", l)) return 0;
+    *g.sram = 512*1024;
+    tensor(g.input, 1, 1, 0, 2+sign, 2, bits(q.scale), q.zero, "input/output[0]");
+    tensor(g.output, 1, 1, 0, 2+sign, 2, bits(q.scale), q.zero, "uid_1_out_0");
+    extents(g.input, rank, shape);
+    extents(g.output, out_rank, result);
+    memcpy(g.patch, (u32[7]){1,20,8,UINT32_MAX}, 28);
+    for (u32 i = 0; i < tiles; ++i) {
+        u32 src, dst, first = 1 + 3*i;
+        if (!npu_transpose_byte_tile(g.descriptor + 48*i, n/cols, cols, i, &src, &dst)) return 0;
+        pass(&g, i, "TensorTranspose", i+1, 1, 8, first, 3);
+        const u32 patches[][7] = {{0,20,0,0,0,1},{1,24,1,0,src},{1,28,2,0,dst}};
+        memcpy(g.patch + 7*first, patches, sizeof patches);
+    }
+    return finish(&g, 0, EXTERNAL_COPY, NULL, 0);
+}
+
+size_t npu_sigmoid_bytes(struct npu_buffer out, unsigned rank, const u32 *shape, struct npu_affine q, int sign)
+{
+    u32 n = elements(rank, shape), bytes = (ACT_BYTES + 63) & ~63u;
+    if (!n || (unsigned)sign > 1) return 0;
+    /* Preserve packed rows when possible. A pointwise operation can
+     * split anywhere else, including before a final short row. */
+    u32 width = shape[0] <= 8191 && n/shape[0] <= 8191 ? shape[0] : 8191;
+    u32 steps = (n/width + 8190)/8191 + (n%width != 0);
+    struct graph g = {0};
+    struct layout l = {1,1,1,1,steps,1+4*steps,40+104*steps,1,0,0,0,0};
+    if (!begin(&g, out, "sigmoid_NCHW", l) || bytes > g.capacity) return 0;
+    *g.sram = SRAM_BASE;
+    tensor(g.input, 1, 1, 0, 2+sign, 2, bits(q.scale), q.zero, "input/output[0]");
+    tensor(g.output, 1, 1, 0, 2+sign, 2, bits(0x1p-8f), -128*sign, "uid_1_out_0");
+    extents(g.input, rank, shape);
+    extents(g.output, rank, shape);
+    layer(&g, 0, "ActivationLayer_SP", 1, 1, 1);
+    g.coeff_range[1] = ACT_BYTES;
+    memset(g.coeff + ACT_WORDS, 0, bytes - ACT_BYTES);
+    memcpy(g.patch, (u32[7]){1,20,8,UINT32_MAX}, 28);
+    for (u32 i = 0, at = 0; i < steps; ++i) {
+        u32 left = n-at, w = left < width ? left : width, h = left/w > 8191 ? 8191 : left/w;
+        u32 first = 1 + 4*i, *d = g.descriptor + 48*i;
+        operation(&g, i, 0, 6, first, 4, 0);
+        const u32 patch[][7] = {{0,92,0,0,0,1},{1,24,1,0,at},{1,28,2,0,at},{1,20,5,0,0,1}};
+        memcpy(g.patch + 7*first, patch, sizeof patch);
+        if (!activation_sigmoid8_lower(h, w, q.scale, q.zero, sign, d, g.coeff)) return 0;
+        d[27] |= ((4*i) & 255) << 4;
+        at += w*h;
+    }
+    return finish(&g, bytes, CONVERT, NULL, 0);
+}
+
 size_t npu_concat_axis(struct npu_buffer out, unsigned rank, unsigned axis, unsigned count,
                        const u32 *shapes)
 {
@@ -1416,6 +1479,120 @@ size_t npu_concat_i8(struct npu_buffer out, unsigned rank, unsigned axis, unsign
 {
     if (zero < -128 || zero > 127 || !(scale > 0 && __builtin_isfinite(scale))) return 0;
     return concat_axis(out, rank, axis, count, shapes, 3, bits(scale), zero);
+}
+
+/* A one-tap filter implements round_even((x - zx) * src / dst) + zy.
+ * Every centered byte has magnitude <= 255, so 255/512 < 1/2 rounds
+ * to zero. At the other end a single step of 255 reaches either rail.
+ * Split off a power of two to keep the NN multiplier below two without
+ * rounding it again. The positive tap must fit the filter's signedness. */
+int npu_affine_gain(float src, float dst, int sign, u32 *weight, u32 *gain)
+{
+    if (!(src > 0 && dst > 0 && __builtin_isfinite(src) && __builtin_isfinite(dst))) return 0;
+    float ratio = src / dst;
+    if (ratio < 1.0f/512) ratio = 1.0f/512;
+    if (ratio > 255) ratio = 255;
+    u32 tap = 1;
+    while (ratio >= 2) {
+        tap *= 2;
+        ratio *= 0.5f;
+    }
+    if (sign && tap > 127) return 0;
+    *weight = tap;
+    *gain = bits(ratio);
+    return 1;
+}
+
+size_t npu_concat_affine(struct npu_buffer out, unsigned rank, unsigned axis, unsigned count,
+                         const u32 *shapes, const struct npu_affine *q, int sign)
+{
+    if (!shapes || !q || !count || count > NPU_CONCAT_INPUTS || rank > 6 || axis >= rank ||
+        (sign != 0 && sign != 1)) return 0;
+    const struct npu_affine y = q[count];
+    u32 banks = 0, length[NPU_CONCAT_INPUTS], width[NPU_CONCAT_INPUTS];
+    for (unsigned i = 0; i <= count; ++i) {
+        if (q[i].zero < -128*sign || q[i].zero > 255-128*sign ||
+            !(q[i].scale > 0 && __builtin_isfinite(q[i].scale))) return 0;
+        banks += q[i].scale != y.scale || q[i].zero != y.zero;
+    }
+    if (!banks) return concat_axis(out, rank, axis, count, shapes, 2+sign, bits(y.scale), y.zero);
+
+    /* Each input occupies one contiguous output range. A single input
+     * changes only its representation, so the axis is immaterial. */
+    u32 output[6], steps = 0, patches = 1;
+    memcpy(output, shapes, rank * sizeof *output);
+    output[axis] = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        const u32 *s = shapes + rank*i;
+        for (unsigned j = 0; j < rank; ++j)
+            if ((j != axis && s[j] != output[j]) || (count > 1 && j > axis && s[j] != 1)) return 0;
+        length[i] = elements(rank, s);
+        if (!length[i] || s[axis] > UINT32_MAX - output[axis]) return 0;
+        output[axis] += s[axis];
+        /* Keep existing rows when both extents fit. Otherwise flatten
+         * into complete rectangles and at most one short final row. */
+        int copy = q[i].scale == y.scale && q[i].zero == y.zero;
+        u32 limit = copy ? UINT16_MAX : 8191;
+        u32 w = s[0] <= limit && length[i]/s[0] <= 8191 ? s[0] : limit;
+        width[i] = w;
+        u32 n = (length[i]/w + 8190)/8191 + (length[i]%w != 0);
+        steps += n;
+        patches += (copy ? 3 : 4) * n;
+    }
+    if (!elements(rank, output)) return 0;
+
+    struct graph g = {0};
+    struct layout l = {count,1,steps,steps,steps,patches,40+32*steps,banks,0,0,0,0};
+    if (!begin(&g, out, "concat_NCHW", l)) return 0;
+    *g.sram = 512 * 1024;
+    tensor(g.output, 1, 1, 0, 2+sign, 2, bits(y.scale), y.zero, "uid_1_out_0");
+    extents(g.output, rank, output);
+    memcpy(g.patch, (u32[7]){1,20,8,UINT32_MAX}, 28);
+    u32 k = 0, first = 1, offset = 0, bank = 0, bytes = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        char name[] = "input/output[0]";
+        name[13] = '0' + i;
+        tensor(g.input + 28*i, 1, 1, 0, 2+sign, 2, bits(q[i].scale), q[i].zero, name);
+        extents(g.input + 28*i, rank, shapes + rank*i);
+        int copy = q[i].scale == y.scale && q[i].zero == y.zero;
+        u32 weight, gain, size = 0;
+        if (!npu_affine_gain(q[i].scale, y.scale, sign, &weight, &gain)) return 0;
+        uint8_t tap = weight;
+        int32_t bias = 0;
+        float scale;
+        memcpy(&scale, &gain, 4);
+        struct npu_conv c = {.kernel=1, .inputs=1, .outputs=1, .weights=&tap, .bias=&bias,
+            .input_zero=q[i].zero, .output_zero=y.zero, .input_scale=1, .output_scale=1,
+            .weight_scale=sign ? 0 : scale, .channel_scale=sign ? &scale : NULL};
+        for (u32 at = 0; at < length[i]; ++k) {
+            u32 left = length[i]-at, w = left < width[i] ? left : width[i];
+            u32 h = left/w > 8191 ? 8191 : left/w;
+            u32 *d = g.descriptor + 48*k;
+            if (copy) {
+                pass(&g, k, "TensorCopy", k+1, 1, 8, first, 3);
+                npu_slice_external(d, h, 1, w, w, w, w);
+            } else {
+                pass(&g, k, "ConvolutionReluPoolingLayer2", k+1, 1, 2, first, 4);
+                c.width = w;
+                c.height = h;
+                u32 sram;
+                if (!at) {
+                    size = npu_conv_lower(&c, d, (uint8_t *)g.coeff + bytes, g.capacity - bytes, &sram);
+                    if (!size) return 0;
+                    g.coeff_range[2*bank] = bytes;
+                    g.coeff_range[2*bank+1] = size;
+                    bytes += size;
+                } else if (!npu_conv_layout(&c, d, size, &sram)) return 0;
+            }
+            const u32 p[][7] = {{0,20,0,0,0,1},{1,24,1,i,at},{1,28,2,0,offset+at},{1,20,5,bank,0,1}};
+            memcpy(g.patch + 7*first, p, (copy ? 3 : 4) * sizeof *p);
+            first += copy ? 3 : 4;
+            at += w*h;
+        }
+        offset += length[i];
+        bank += !copy;
+    }
+    return finish(&g, bytes, STANDARD, NULL, 0);
 }
 
 /* Packed NCHW channel padding is a copy of three contiguous ranges.

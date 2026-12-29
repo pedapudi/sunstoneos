@@ -101,6 +101,69 @@ void activation_table(enum npu_op op, int input_fl, int output_fl, u32 table[ACT
     }
 }
 
+/* Use the byte as an address. (256 + byte) / 256 has biased exponent
+ * 127. The grid uses two exponent bits and eight fraction bits, so
+ * it selects knot (127 & 3) * 256 + byte without interpolation. */
+enum { BYTE_GRID = 3 * 256 };
+
+void activation_sigmoid8_program(u32 p[18])
+{
+    enum { IO, VALUE, SUM, OFFSET = 4, ARG, SCALE };
+    enum { ADD = 1, MUL = 1, MOVE = 1, SETUP = 1u << 16, DELAY = 9 };
+    p[0] = 0x08010e5b;
+    p[1] = 0;
+    sp_pair(p + 2, 1u << 16, 0);
+    sp_pair(p + 6, DELAY | DELAY << 8, 0);
+    sp_pair(p + 10, 1u << 10, 0);
+    sp_pair(p + 14, sp_unit(MUL, ARG, SCALE, SUM) << 16 | sp_unit(ADD, SUM, OFFSET, IO),
+            SETUP | sp_unit(MOVE, IO, VALUE, ARG));
+}
+
+int activation_sigmoid8_lower(u32 rows, u32 cols, float scale, int zero, int sign,
+                              u32 d[48], u32 table[ACT_WORDS])
+{
+    if (!d || !table || !rows || rows > 8191 || !cols || cols > 8191 ||
+        !(scale > 0 && __builtin_isfinite(scale)) || (unsigned)sign > 1 ||
+        zero < -128 * sign || zero > 255 - 128 * sign) return 0;
+    /* Both ports carry raw bytes. Fold signedness and both zero points
+     * into the knots so the stream processor always indexes unsigned. */
+    memset(table, 0, ACT_WORDS * sizeof *table);
+    table[1024] = 0x22u << 24;
+    int offset = sign * 128;
+    for (int i = 0; i < 256; ++i) {
+        int x = (i ^ offset) - offset - zero;
+        double e = activation_decay((double)(x < 0 ? -x : x) * scale);
+        double y = 256 * (x < 0 ? e : 1) / (1 + e);
+        /* Round once to nearest even before packing. Packing the real
+         * value first can turn a near tie into an exact half code. */
+        int q = (int)y;
+        if (y - q > 0.5 || (y - q == 0.5 && (q & 1))) ++q;
+        table[BYTE_GRID + i] = activation_pack((q > 255 ? 255 : q) ^ offset);
+    }
+    u32 plane = rows * cols, shape = rows << 19 | cols << 6;
+    /* The same 640-byte tile as 320 halfwords, with seven bits per axis. */
+    u32 tx = cols < 127 ? cols : 127, ty = rows < 640 / tx ? rows : 640 / tx;
+    if (ty > 127) ty = 127;
+    /* R4 holds 256 (its high exponent bit is in word 27), R6 holds
+     * 1/256. The row and plane strides are bytes for both ports. */
+    const u32 desc[48] = {
+        [0]=0x80100046, [1]=shape, [2]=0xf8000000, [3]=shape,
+        [4]=(ty<<25)|(tx<<18)|0x4001, [8]=(plane<<16)|0x1000,
+        [15]=0x30000000, [16]=(plane<<16)|cols, [17]=cols,
+        [18]=0x10000000, [19]=plane%64 ? 0x03ffffff : 0x0fffffff,
+        [20]=0x38000000, [21]=0x03ffffff, [22]=0x20000, [23]=(bits(256)<<2)|2,
+        [26]=(plane & 0xffff0000u)|(plane>>16), [27]=0x80015000, [28]=0x04000000,
+        [29]=bits(0x1p-8f), [30]=0xff800000, [31]=0x8000, [35]=0x07ffffff
+    };
+    memcpy(d, desc, sizeof desc);
+    return 1;
+}
+
+uint8_t activation_sigmoid8_evaluate(const u32 table[ACT_WORDS], uint8_t input)
+{
+    return (uint8_t)activation_unpack(table[BYTE_GRID + input]);
+}
+
 /* The transpose and unary pass exchange whole, disjoint SRAM planes.
  * Bypass the image cache and let the loader patch both ring ends. */
 static int unary(u32 rows, u32 cols, u32 d[48])

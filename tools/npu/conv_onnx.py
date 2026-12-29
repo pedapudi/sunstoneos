@@ -1,5 +1,7 @@
 """Quantize checked ONNX convolutions, including private ReLU and MaxPool stages."""
 
+from collections import Counter
+
 import numpy as np
 from onnx import TensorProto, helper, numpy_helper
 
@@ -69,6 +71,78 @@ def scalar_affine(scale, zero, dtype=TensorProto.UINT8):
         raise ValueError('expected a scalar scale and zero point')
     step, code = _quantization(scale, zero, dtype)
     return step.item(), code.item()
+
+
+def fold_qdq_convs(graph, constants):
+    """Lower directly quantized Conv to device integer accumulation at the same Q boundary."""
+    if not any(n.op_type == 'Conv' for n in graph.node):
+        return
+    producers = {n.output[0]: n for n in graph.node if n.op_type in ('Conv', 'DequantizeLinear')}
+    readers = Counter(x for n in graph.node for x in n.input)
+    readers.update(v.name for v in graph.output)
+    removed = set()
+
+    def scale(node, axes=()):
+        axis = next((a.i for a in node.attribute if a.name == 'axis'), 1)
+        if (any(a.name != 'axis' for a in node.attribute)
+                or any(name not in constants for name in node.input[1:] if name)):
+            raise ValueError('expected constant Conv quantization with optional axis')
+        step = constants[node.input[1]]
+        if (step.data_type != TensorProto.FLOAT or step.data_location or step.external_data
+                or step.HasField('segment') or (step.dims and (len(step.dims) != 1 or axis not in axes))):
+            raise ValueError('expected scalar or per-output float32 Conv scales')
+        return numpy_helper.to_array(step)
+
+    for q in graph.node:
+        if q.op_type != 'QuantizeLinear':
+            continue
+        conv = producers.get(q.input[0])
+        if conv is None or conv.op_type != 'Conv':
+            continue
+        operands = [producers.get(name) for name in conv.input if name]
+        if (readers[q.input[0]] != 1
+                or any(n is None or n.op_type != 'DequantizeLinear' for n in operands)
+                or any(n.input[0] not in constants for n in operands[1:])):
+            raise ValueError('expected dequantized Conv with private result and constant filters and bias')
+        x, w, *bias = operands
+        if any(len(n.input) != 3 or not n.input[2] for n in (x, w, q)):
+            raise ValueError('expected explicit Conv byte zero points')
+        # Only filters (OIHW) and bias (O) can use a vector along the output axis.
+        xs, ws = scale(x), scale(w, (0, -4))
+        scale(q)
+        args = [*x.input, *w.input, *q.input[1:]]
+        if bias:
+            b = bias[0]
+            bs = scale(b, (0, -1))
+            if len(b.input) == 3 and b.input[2]:
+                zero = constants[b.input[2]]
+                if (zero.data_type != TensorProto.INT32 or tuple(zero.dims) != bs.shape
+                        or zero.data_location or zero.external_data or zero.HasField('segment')
+                        or numpy_helper.to_array(zero).any()):
+                    raise ValueError('expected zero Conv bias offset')
+            # Preserve the INT32 codes. Requantizing the bias would add a rounding step.
+            bias_tensor = constants[b.input[0]]
+            if (bias_tensor.data_type != TensorProto.INT32 or bs.shape not in ((), tuple(bias_tensor.dims))
+                    or not np.isfinite(bs).all() or (bs <= 0).any() or not np.all(bs == xs * ws)):
+                raise ValueError('expected INT32 Conv bias in accumulator units')
+            args.append(b.input[0])
+        removed.add(q.input[0])
+        # Other branches can still read the same dequantized image or filter.
+        for n in operands:
+            readers[n.output[0]] -= 1
+            if not readers[n.output[0]]:
+                removed.add(n.output[0])
+        q.op_type = 'QLinearConv'
+        q.input[:] = args
+        del q.attribute[:]
+        q.attribute.extend(conv.attribute)
+    if removed:
+        nodes = [n for n in graph.node if not n.output or n.output[0] not in removed]
+        values = [v for v in graph.value_info if v.name not in removed]
+        del graph.node[:]
+        graph.node.extend(nodes)
+        del graph.value_info[:]
+        graph.value_info.extend(values)
 
 
 def _qlinear(node, params, dtype, outputs):

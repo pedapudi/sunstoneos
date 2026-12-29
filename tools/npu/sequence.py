@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from pathlib import Path
 
 from graph_pack import PAGE, inspect, pack, sections_of
-from vision import Layer, SPACE, Vision, branches, partition
+from vision import Layer, SPACE, Vision, branches, partition, try_encode
 
 
 def _matrix_pair(nodes, i, values, conversions):
@@ -97,6 +97,13 @@ def stages(graph, formats, conversions, uses, values, fuse):
                     i += len(group) - 1
                     continue
             if node.op_type == 'DequantizeLinear':
+                if uses[x] == 1 and i < len(nodes) and nodes[i].input[0] == x:
+                    q = i + (nodes[i].op_type == 'Sigmoid' and uses[nodes[i].output[0]] == 1)
+                    if (q < len(nodes) and nodes[q].op_type == 'QuantizeLinear'
+                            and nodes[q].input[0] == nodes[q-1].output[0]):
+                        yield nodes[i-1:q+1]
+                        i = q+1
+                        continue
                 group = nodes[i-1:i+3]
                 if ([n.op_type for n in group[1:]] == ['DequantizeLinear', 'Add', 'QuantizeLinear']
                         and all(uses[n.output[0]] == 1 for n in group[:3])
@@ -115,6 +122,11 @@ def stages(graph, formats, conversions, uses, values, fuse):
             group = [node]
             if node.op_type in ('Flatten', 'Reshape', 'Transpose') and uses[x] == 1 and i < len(nodes):
                 product = nodes[i]
+                if (node.op_type == 'Transpose' and product.op_type == 'Reshape'
+                        and product.input[0] == x and node.input[0] not in constants):
+                    yield [node, product]
+                    i += 1
+                    continue
                 if node.op_type != 'Transpose' and product.op_type == 'Softmax' and product.input[0] == x:
                     yield [node, product]
                     i += 1
@@ -238,7 +250,7 @@ def _code_ranges(graph, constants, values):
             raise ValueError(f'conflicting quantization on {name!r}')
 
     for n in graph.node:
-        if n.op_type in ('MaxPool', 'Concat', 'Flatten', 'Reshape', 'Pad'):
+        if n.op_type in ('MaxPool', 'Concat', 'Flatten', 'Reshape', 'Pad', 'Transpose'):
             for x in n.input if n.op_type == 'Concat' else n.input[:1]:
                 links.setdefault(x, []).append(n.output[0])
                 links.setdefault(n.output[0], []).append(x)
@@ -267,12 +279,66 @@ def _code_ranges(graph, constants, values):
     return scales
 
 
+def _byte_transform(graph, ranges):
+    """A packed reshape preserves order. A rotation of contiguous axes
+    transposes one matrix, ignoring unit dimensions on either side."""
+    from onnx import TensorProto
+    from conv_onnx import scalar_affine
+
+    if len(graph.input) != 1:
+        raise ValueError('expected one runtime byte tensor')
+    x, y = graph.input[0].type.tensor_type, graph.output[0].type.tensor_type
+    signed = x.elem_type == TensorProto.INT8
+    src, dst = ([d.dim_value for d in t.shape.dim] for t in (x, y))
+    if (not (signed or x.elem_type == TensorProto.UINT8) or y.elem_type != x.elem_type
+            or not src or not dst or min(*src, *dst) <= 0 or math.prod(src) != math.prod(dst)):
+        raise ValueError('expected static byte tensors of equal size and type')
+    suffix = '-i8' if signed else '-u8'
+    first = graph.node[0]
+    if first.op_type == 'DequantizeLinear':
+        const = {t.name: t for t in graph.initializer}
+
+        def affine(n):
+            if (len(n.input) != 3 or any(a.name != 'axis' for a in n.attribute)
+                    or any(v not in const for v in n.input[1:])):
+                raise ValueError('expected constant scalar quantization')
+            s, z = scalar_affine(*(const[v] for v in n.input[1:]), dtype=x.elem_type)
+            return [format(s, '.9g'), str(z)]
+
+        before, after = affine(first), affine(graph.node[-1])
+        if len(graph.node) == 3:
+            if after != ['0.00390625', '-128' if signed else '0']:
+                raise ValueError('expected probability scale 1/256 and zero at the lowest code')
+            return ['compile', 'sigmoid'+suffix, *before, *map(str, src)], None
+        return ['compile', 'join'+suffix, *after, '0', str(len(src)), *before, *map(str, src)], None
+
+    cols = 1
+    if first.op_type == 'Transpose':
+        perm = next((a.ints for a in first.attribute if a.name == 'perm'), range(len(src)-1, -1, -1))
+        if sorted(perm) != list(range(len(src))):
+            raise ValueError('expected one entry per transpose axis')
+        axes = [i for i, n in enumerate(src) if n != 1]
+        order = [i for i in perm if src[i] != 1]
+        if order != axes:
+            split = axes.index(order[0])
+            if order != axes[split:] + axes[:split]:
+                raise ValueError('expected a transpose of two contiguous groups of axes')
+            cols = math.prod(src[order[0]:])
+    scale, zero = ranges.get(graph.output[0].name, (1, 0))
+    return ['compile', 'transpose'+suffix, format(scale, '.9g'), str(zero),
+            str(cols), str(len(src)), *map(str, src + dst)], None
+
+
 def _encoded(fragment, values, ranges):
     from import_onnx import compile_args
     from onnx import TensorProto, helper
 
     graph = fragment.graph
     node = graph.node[0]
+    if (node.op_type in ('Transpose', 'Reshape', 'Flatten') and graph.node[-1].op_type != 'QuantizeLinear'
+            or node.op_type == 'DequantizeLinear' and graph.node[-1].op_type == 'QuantizeLinear'
+            and (len(graph.node) == 2 or len(graph.node) == 3 and graph.node[1].op_type == 'Sigmoid')):
+        return _byte_transform(graph, ranges)
     if node.op_type == 'Pad' and len(graph.node) == 1:
         from onnx import numpy_helper
         x = graph.input[0].type.tensor_type
@@ -402,21 +468,39 @@ def _calibrated(fragment, operands, samples, positions):
     return compile_args(fragment, ','.join(f'q{positions[x]}' for x in operands + [y]))
 
 
-def _try_encode(compiler, cmd, data):
-    # Exit 1 means an unsupported layout. Propagate process failures.
-    result = subprocess.run([compiler, *cmd], input=data, capture_output=True)
-    if result.returncode == 1:
-        return None
-    result.check_returncode()
-    return result.stdout
-
-
-def _pool(compiler, stages, ports, uses):
-    """A positive affine preserves order through rounding and saturation.
-    Keep separate stages if a larger halo rules out the fused instruction.
-    """
-    result, names, encoded = [], [], {}
-    for (cmd, data), args in zip(stages, ports):
+def _combine(compiler, stages, ports, uses):
+    """Keep the linked operations if the device declines a combined job."""
+    result, names, encoded, conversions = [], [], {}, {}
+    for (cmd, data), args in zip(stages, ports, strict=True):
+        # Write each private conversion directly to its final range.
+        # A shared value must retain its own rounded buffer.
+        if cmd[1] in ('join-u8', 'join-i8') and uses[args[-1]] == 1:
+            conversions[args[-1]] = len(result)
+        if cmd[1] in ('concat-u8', 'concat-i8') and any(x in conversions for x in args[:-1]):
+            axis, rank = map(int, cmd[4:6])
+            candidate = ['compile', 'join'+cmd[1][-3:], *cmd[2:6]]
+            sources = []
+            removed = []
+            for i, x in enumerate(args[:-1]):
+                dims = cmd[6+i*rank:6+(i+1)*rank]
+                before = cmd[2:4]
+                if x in conversions:
+                    j = conversions[x]
+                    source = result[j][0]
+                    if source[2:4] != before or source[8:] != dims:
+                        raise ValueError('incompatible conversion before concatenation')
+                    before, x = source[6:8], names[j][0]
+                    removed.append(j)
+                candidate.extend([*before, *dims])
+                sources.append(x)
+            if all(d == '1' for d in cmd[6:6+axis]):
+                model = try_encode(compiler, candidate, None)
+                if model:
+                    for j in removed:
+                        result[j] = None
+                    cmd, args = candidate, [*sources, args[-1]]
+                    encoded[len(result)] = model
+        # A positive affine preserves order through rounding and saturation.
         if (cmd[1] == 'maxpool-u8' and result and names[-1][-1] == args[0]
                 and uses[args[0]] == 1 and result[-1][0][1] == 'conv'):
             previous, weights = result[-1]
@@ -424,7 +508,7 @@ def _pool(compiler, stages, ports, uses):
             if mode and (len(previous) == 12 or len(previous) == 15 and previous[14] == '1'):
                 geometry = previous[12:] or ['3', '0', '1']
                 candidate = [*previous[:12], *geometry, '1', mode]
-                model = _try_encode(compiler, candidate, weights)
+                model = try_encode(compiler, candidate, weights)
                 if model:
                     result[-1] = (candidate, weights)
                     names[-1] = [names[-1][0], args[-1]]
@@ -432,7 +516,9 @@ def _pool(compiler, stages, ports, uses):
                     continue
         result.append((cmd, data))
         names.append(args)
-    return result, names, encoded
+    kept = [i for i, stage in enumerate(result) if stage is not None]
+    return ([result[i] for i in kept], [names[i] for i in kept],
+            {k: encoded[i] for k, i in enumerate(kept) if i in encoded})
 
 
 def _images(compiler, stages, start, encoded):
@@ -448,11 +534,11 @@ def _images(compiler, stages, start, encoded):
         height = int(cmd[3])
         kernel = int(cmd[12]) if len(cmd) > 12 else 3
         stride = int(cmd[14]) if len(cmd) > 14 else 1
-        model = _try_encode(compiler, cmd, data)
+        model = try_encode(compiler, cmd, data)
         if kernel in (1, 3) and kernel >= stride and (not model or len(sections_of(model)[7]) > 192):
             # Remove only whole strides, retaining the real bottom pad.
             rows = kernel + (height - kernel) % stride
-            short = rows < height and _try_encode(compiler, [*cmd[:3], str(rows), *cmd[4:]], data)
+            short = rows < height and try_encode(compiler, [*cmd[:3], str(rows), *cmd[4:]], data)
             if short and len(sections_of(short)[7]) == 192:
                 if model:
                     splits[i] = model
@@ -531,7 +617,8 @@ def _fuse(compiler, payloads, ports, tensors, x, y, banks, add, stages, rgb):
     input_scale, = struct.unpack_from('<I', layers[0].fields[1], 40)
     output = add[1] if program.residual else layers[-1].fields
     output_scale, = struct.unpack_from('<I', output[2], 40)
-    result = program.compile(compiler, input_scale, output_scale, int(tensors[y]['rank']), rgb=rgb)
+    result = program.compile(compiler, input_scale, output_scale, int(tensors[y]['rank']),
+                             rgb=rgb, optional=not (banks or rgb))
     return result, y
 
 
@@ -555,7 +642,7 @@ def _lower(compiler, stages, ports, uses, fuse, rgb):
     """Join only private image edges. Preserve fan-out and typed queue ports."""
     encoded = {}
     if fuse:
-        stages, ports, encoded = _pool(compiler, stages, ports, uses)
+        stages, ports, encoded = _combine(compiler, stages, ports, uses)
     payloads, banks, chains = [], {}, []
     start = 0
     while start < len(stages):
@@ -629,6 +716,10 @@ def _lower(compiler, stages, ports, uses, fuse, rgb):
             add = ports[end][-1], sections_of(payloads[end])
         result, output = _fuse(compiler, payloads[left:right], ports[left:right], tensors, x, y,
                                compact, add, stages[left:right], x in rgb)
+        if result is None:
+            merged.extend(payloads[left:end])
+            names.extend(ports[left:end])
+            continue
         if output != y:
             next(chains)  # Add is now part of the preceding image graph.
         merged.append(result)
@@ -640,8 +731,40 @@ def _lower(compiler, stages, ports, uses, fuse, rgb):
     return merged, names, tensors
 
 
+def _distinct_inputs(compiler, payloads, ports, tensors, inputs):
+    """The loader requires disjoint buffers within one job. Share a copy
+    across later jobs that need the same producer twice. Application inputs
+    already have distinct storage for every binding.
+    """
+    models, names, copies = [], [], set()
+    for model, (*args, y) in zip(payloads, ports, strict=True):
+        seen = Counter()
+        for i, x in enumerate(args):
+            seen[x] += 1
+            if x in inputs or seen[x] == 1:
+                continue
+            alias = args[i] = (x, seen[x])
+            if alias in copies:
+                continue
+            t = tensors[x]
+            cmd = {'1': 'concat-axis', '2': 'concat-u8', '3': 'concat-i8', '5': 'concat-q'}.get(t['format'])
+            if not cmd:
+                raise ValueError(f'no device copy for repeated input {x!r}')
+            dims = t['sizes'].split(',')[:int(t['rank'])]
+            params = [t[k] for k in ('scale', 'zero', 'fraction') if k in t]
+            copy = subprocess.check_output([compiler, 'compile', cmd, *params, '0', t['rank'], *dims[::-1]])
+            if _ports(compiler, [copy], [[x, alias]]) != {x: t, alias: t}:
+                raise ValueError(f'copy changed device tensor for {x!r}')
+            copies.add(alias)
+            models.append(copy)
+            names.append([x, alias])
+        models.append(model)
+        names.append([*args, y])
+    return models, names
+
+
 def compile_sequence(model, formats, compiler, directory, calibration=None, *, fuse=False):
-    from onnx import helper
+    from onnx import TensorProto, helper
     from import_onnx import checked_graph, compile_args
 
     if directory.exists():
@@ -653,6 +776,9 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
     inputs = {v.name: [] for v in graph.input}
     if constants.keys() & inputs.keys():
         raise ValueError('overridable initializers are unsupported')
+    if formats is None and calibration is None:
+        from conv_onnx import fold_qdq_convs
+        fold_qdq_convs(graph, constants)
     values = {v.name: v for v in (*graph.input, *graph.value_info, *graph.output)}
     names = list(inputs) + [x for n in graph.node for x in n.output]
     if not graph.node or any(x not in values for x in names):
@@ -704,12 +830,15 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
                    and converted[n.input[0]] == dtype[n.output[0]] != 'f16'}
     ranges = _code_ranges(graph, constants, values) if dtype is None and calibration is None else {}
     rgb = {}
+    conv_inputs = {n.input[0] for n in graph.node if n.op_type == 'QLinearConv'}
     for nodes in stages(graph, dtype, converted, readers, values, fuse):
         # A private NHWC -> NCHW permutation can be absorbed into the
         # first filter's source strides. Never change a shared tensor.
         n = nodes[0]
-        if (formats is None and calibration is None and len(nodes) == 1 and n.op_type == 'Transpose'
+        if (fuse and formats is None and calibration is None and len(nodes) == 1 and n.op_type == 'Transpose'
                 and n.input[0] in inputs and readers[n.input[0]] == readers[n.output[0]] == 1
+                and n.output[0] in conv_inputs and values[n.input[0]].type.tensor_type.elem_type == TensorProto.UINT8
+                and values[n.input[0]].type.tensor_type.shape.dim[-1].dim_value == 3
                 and any(a.name == 'perm' and list(a.ints) == [0, 3, 1, 2] for a in n.attribute)):
             rgb[n.output[0]] = n.input[0]
             continue
@@ -721,8 +850,7 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
             if x in converted and x not in produced:
                 convert(x)
         # Runtime operands may repeat, but ONNX graph parameters must be unique.
-        # Give each external port a separate binding. Device buffers within
-        # one graph cannot alias, so one internal edge cannot feed multiple ports.
+        # Resolve physical copies after lowering, when port types are known.
         part = helper.make_graph(nodes, y, [values[x] for x in operands], [values[y]],
                                  [constants[x] for x in dict.fromkeys(args) if x in constants])
         uses = ((n, i) for n in part.node for i, x in enumerate(n.input)
@@ -731,8 +859,6 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
             x = operands[port]
             if x not in operands[:port]:
                 continue
-            if x in produced:
-                raise ValueError('duplicate internal operand needs disjoint device buffers')
             alias = f'{x}_copy{port}'
             while alias in values or alias in constants:
                 alias += '_'
@@ -771,6 +897,7 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
     if any(v.name not in produced for v in graph.output):
         raise ValueError('sequence outputs must come from a compiled stage')
     payloads, ports, tensors = _lower(compiler, commands, ports, readers, fuse, rgb)
+    payloads, ports = _distinct_inputs(compiler, payloads, ports, tensors, inputs)
     # Build links after fusion, preserving order for branches and shared inputs.
     sources, edges = {}, []
     for slot, (*args, y) in enumerate(ports):

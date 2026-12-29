@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Translate a static UINT8 or INT8 TFLite image classifier to ONNX.
+"""Translate a static UINT8 or INT8 TFLite image graph to ONNX.
 
 Requires NumPy, ONNX and the optional tflite schema package (tested with
 tflite 2.18.0 and flatbuffers 26.12.11). Feed the original codes
@@ -25,7 +25,9 @@ OPTIONS = {
     OP.AVERAGE_POOL_2D: (tf.Pool2DOptions, 1),
     OP.MAX_POOL_2D: (tf.Pool2DOptions, 1),
     OP.CONCATENATION: (tf.ConcatenationOptions, None),
+    OP.LOGISTIC: (None, 1),
     OP.PAD: (tf.PadOptions, 2),
+    OP.QUANTIZE: (tf.QuantizeOptions, 1),
     OP.RESHAPE: (tf.ReshapeOptions, 2),
     OP.SOFTMAX: (tf.SoftmaxOptions, 1),
 }
@@ -53,20 +55,40 @@ def affine(t, axis=None):
     return s, z
 
 
-def convert(data, *, keep_rgb=False):
+def convert(data, *, keep_rgb=False, output_tensors=None):
     if not tf.Model.ModelBufferHasIdentifier(data, 0):
         raise ValueError('expected a TFL3 file')
     model = tf.Model.GetRootAs(data)
     if model.Version() != 3 or model.SubgraphsLength() != 1:
         raise ValueError('expected a single TFLite v3 subgraph')
     g = model.Subgraphs(0)
-    if not g.InputsLength() or g.OutputsLength() != 1 or not g.OperatorsLength():
-        raise ValueError('expected image inputs and one output')
+    if not g.InputsLength() or not g.OutputsLength() or not g.OperatorsLength():
+        raise ValueError('expected image inputs and outputs')
+    outputs = list(g.OutputsAsNumpy() if output_tensors is None else output_tensors)
+    if (not outputs or len(set(outputs)) != len(outputs)
+            or any(not 0 <= i < g.TensorsLength() for i in outputs)):
+        raise ValueError('expected distinct output tensor indices')
+    names = {index: f'y{i or ""}' for i, index in enumerate(outputs)}
+    # Only an explicit request may omit part of the model. Work backwards
+    # from the requested tensors, retaining every producer at a branch.
+    operations = range(g.OperatorsLength())
+    inputs = list(g.InputsAsNumpy())
+    if output_tensors is not None:
+        needed, selected = set(outputs), []
+        for i in reversed(operations):
+            op = g.Operators(i)
+            if any(op.Outputs(j) in needed for j in range(op.OutputsLength())):
+                selected.append(i)
+                needed.update(op.Inputs(j) for j in range(op.InputsLength()))
+        operations = reversed(selected)
+        inputs = [i for i in inputs if i in needed]
+    if not inputs or set(outputs).intersection(inputs):
+        raise ValueError('expected outputs computed from image inputs')
     nodes, tensors, values = [], [], []
 
-    if not 0 <= g.Inputs(0) < g.TensorsLength():
+    if not 0 <= inputs[0] < g.TensorsLength():
         raise ValueError('invalid input tensor index')
-    image_type = g.Tensors(g.Inputs(0)).Type()
+    image_type = g.Tensors(inputs[0]).Type()
     if image_type not in (tf.TensorType.UINT8, tf.TensorType.INT8):
         raise ValueError('expected UINT8 or INT8 images')
     signed = image_type == tf.TensorType.INT8
@@ -100,12 +122,20 @@ def convert(data, *, keep_rgb=False):
         s, z = params
         return [store(name + '_s', np.float32(s)), store(name + '_z', code_type(z))]
 
-    def image(i, name, *, rgb=False):
+    def requantize(src, xq, dst, yq):
+        real = dst + '_real'
+        nodes.extend([helper.make_node('DequantizeLinear', [src, *xq], [real]),
+                      helper.make_node('QuantizeLinear', [real, *yq], [dst])])
+        return dst
+
+    def runtime_value(i, name, *, rgb=False):
         t = tensor(i)
         dims = shape(t)
-        if len(dims) not in (2, 4) or dims[0] != 1 or model.Buffers(t.Buffer()).DataLength():
-            raise ValueError('expected a single runtime image or class vector')
-        if len(dims) == 4:
+        if model.Buffers(t.Buffer()).DataLength():
+            raise ValueError('expected a runtime tensor')
+        if i not in rows:
+            if len(dims) != 4 or dims[0] != 1:
+                raise ValueError('expected a single runtime image')
             if dims[3] >= 1 << 14:  # Check the descriptor field before allocating a mean kernel.
                 raise ValueError('too many image channels')
             if not rgb:
@@ -115,11 +145,11 @@ def convert(data, *, keep_rgb=False):
 
     # Every runtime tensor has its own affine, including skip connections.
     runtime = {}
-    for i in range(g.InputsLength()):
-        index = g.Inputs(i)
+    rows = set()  # Reshape results keep TFLite element order, even at rank four.
+    for i, index in enumerate(inputs):
         name = f'x{i}' if i else 'x'
-        t = image(index, name, rgb=keep_rgb)
-        if index in runtime or len(shape(t)) != 4:
+        t = runtime_value(index, name, rgb=keep_rgb)
+        if index in runtime:
             raise ValueError('expected distinct NHWC inputs')
         if keep_rgb:
             if shape(t)[3] != 3:
@@ -129,8 +159,7 @@ def convert(data, *, keep_rgb=False):
             nodes.append(helper.make_node('Transpose', [name], [name + '_planes'], perm=[0, 3, 1, 2]))
             name += '_planes'
         runtime[index] = t, name, pair(name, affine(t))
-    inputs = len(values)
-    for i in range(g.OperatorsLength()):
+    for i in operations:
         op = g.Operators(i)
         if op.OpcodeIndex() >= model.OperatorCodesLength():
             raise ValueError('invalid opcode index')
@@ -139,39 +168,58 @@ def convert(data, *, keep_rgb=False):
         version = 1
         if signed and kind != OP.RESHAPE:
             version = 3 if kind in (OP.CONV_2D, OP.DEPTHWISE_CONV_2D) else 2
-        if kind not in OPTIONS or code.Version() != version:
+        versions = (1, version) if kind == OP.QUANTIZE else (version,)
+        if kind not in OPTIONS or code.Version() not in versions:
             raise ValueError(f'unsupported builtin or version at operator {i}')
         cls, count = OPTIONS[kind]
         tab = op.BuiltinOptions()
-        # A two-input Reshape can specify its entire shape in the tensor.
-        explicit_shape = kind == OP.RESHAPE and not tab and not op.BuiltinOptionsType()
+        if tab:
+            valid_options = cls and op.BuiltinOptionsType() == getattr(tf.BuiltinOptions, cls.__name__)
+        else:
+            valid_options = kind in (OP.RESHAPE, OP.QUANTIZE, OP.LOGISTIC) and not op.BuiltinOptionsType()
         sources = op.InputsLength() if kind in (OP.ADD, OP.CONCATENATION) else 1
         if ((count is not None and op.InputsLength() != count) or not sources
                 or any(op.Inputs(j) not in runtime for j in range(sources)) or op.OutputsLength() != 1
                 or op.Outputs(0) in runtime or op.CustomOptionsLength() or op.LargeCustomOptionsSize()
-                or not (explicit_shape or tab and op.BuiltinOptionsType() == getattr(tf.BuiltinOptions, cls.__name__))
+                or not valid_options
                 or op.MutatingVariableInputsLength() or op.BuiltinOptions2Type()):
             raise ValueError(f'expected static dataflow with standard options at operator {i}')
-        opts = cls()
         if tab:
+            opts = cls()
             opts.Init(tab.Bytes, tab.Pos)
         index = op.Outputs(0)
         x, src, xq = runtime[op.Inputs(0)]
-        dst = 'y' if i + 1 == g.OperatorsLength() else f'v{i}'
-        y = image(index, dst)
+        dst = names.get(index, f'v{i}')
+        logical = op.Inputs(0) in rows
+        if (any((op.Inputs(j) in rows) != logical for j in range(1, sources))
+                or logical and kind not in (OP.RESHAPE, OP.CONCATENATION, OP.QUANTIZE, OP.LOGISTIC, OP.SOFTMAX)):
+            raise ValueError('incompatible image and reshaped tensor layouts')
+        if logical or kind == OP.RESHAPE:
+            rows.add(index)
+        y = runtime_value(index, dst)
         before, after = shape(x), shape(y)
-        unchanged = kind in (OP.PAD, OP.RESHAPE, OP.MAX_POOL_2D, OP.CONCATENATION)
+        unchanged = kind in (OP.PAD, OP.RESHAPE, OP.MAX_POOL_2D)
         if unchanged and affine(x) != affine(y):
             raise ValueError('expected a code-preserving image operation')
-        yq = xq if unchanged else pair(dst, affine(y))
+        reuse = unchanged or kind == OP.CONCATENATION and affine(x) == affine(y)
+        yq = xq if reuse else pair(dst, affine(y))
         if kind == OP.CONCATENATION:
             parts = [runtime[op.Inputs(j)] for j in range(sources)]
-            if (len(before) != 4 or opts.Axis() not in (-1, 3)
+            axis = opts.Axis()
+            if (not -len(before) <= axis < len(before)
                     or opts.FusedActivationFunction() != tf.ActivationFunctionType.NONE
-                    or any(shape(t)[:-1] != before[:-1] or affine(t) != affine(y) for t, _, _ in parts)
-                    or after != (*before[:-1], sum(shape(t)[-1] for t, _, _ in parts))):
-                raise ValueError('expected channel concatenation with identical quantization')
-            nodes.append(helper.make_node('Concat', [name for _, name, _ in parts], [dst], axis=1))
+                    or any(len(shape(t)) != len(before) for t, _, _ in parts)):
+                raise ValueError('expected equal-rank concatenation without activation')
+            if not logical:
+                axis = (0, 2, 3, 1)[axis]
+            # Each input reaches the output scale before its bytes are copied.
+            args = [name if affine(t) == affine(y) else requantize(name, q, f'{dst}_part{j}', yq)
+                    for j, (t, name, q) in enumerate(parts)]
+            nodes.append(helper.make_node('Concat', args, [dst], axis=axis))
+        elif kind == OP.QUANTIZE:
+            if before != after:
+                raise ValueError('expected equal requantization shapes')
+            requantize(src, xq, dst, yq)
         elif kind == OP.PAD:
             pads = constant(tensor(op.Inputs(1), tf.TensorType.INT32))
             if (len(before) != 4 or pads.shape != (4, 2) or (pads < 0).any()
@@ -192,17 +240,30 @@ def convert(data, *, keep_rgb=False):
                           helper.make_node('QuantizeLinear', [total, *yq], [dst])])
         elif kind == OP.RESHAPE:
             dims = constant(tensor(op.Inputs(1), tf.TensorType.INT32))
-            if (before[:3] != (1, 1, 1) or after != (1, before[-1])
-                    or dims.shape != (2,) or tuple(dims) != after):
-                raise ValueError('expected a code-preserving reshape of 1x1 logits')
-            nodes.append(helper.make_node('Flatten', [src], [dst], axis=1))
-        elif kind == OP.SOFTMAX:
-            if (dst != 'y' or opts.Beta() != 1 or after != before or len(before) != 2
-                    or affine(y) != (1/256, lowest)):
-                raise ValueError('expected final unit-temperature Softmax')
-            nodes.extend([helper.make_node('DequantizeLinear', [src, *xq], ['logits']),
-                          helper.make_node('Softmax', ['logits'], ['scores'], axis=1),
-                          helper.make_node('QuantizeLinear', ['scores', *yq], [dst])])
+            if (dims.shape != (len(after),) or math.prod(before) != math.prod(after)
+                    or (dims == -1).sum() > 1 or ((dims != -1) & (dims != after)).any()):
+                raise ValueError('expected a constant reshape matching the output')
+            if not logical and before[1:3] == (1, 1) and after == (1, before[-1]):
+                nodes.append(helper.make_node('Flatten', [src], [dst], axis=1))
+            else:
+                if not logical and before[1:3] != (1, 1):
+                    nodes.append(helper.make_node('Transpose', [src], [dst + '_nhwc'], perm=[0, 2, 3, 1]))
+                    src = dst + '_nhwc'
+                target = store(dst + '_shape', np.asarray(after, dtype='i8'))
+                nodes.append(helper.make_node('Reshape', [src, target], [dst]))
+        elif kind in (OP.SOFTMAX, OP.LOGISTIC):
+            if after != before or affine(y) != (1/256, lowest):
+                raise ValueError('expected probability codes with scale 1/256 and unchanged shape')
+            logits, scores = dst + '_logits', dst + '_scores'
+            if kind == OP.SOFTMAX:
+                if index not in names or opts.Beta() != 1 or len(before) != 2:
+                    raise ValueError('expected final unit-temperature Softmax')
+                activation = helper.make_node('Softmax', [logits], [scores], axis=1)
+            else:
+                activation = helper.make_node('Sigmoid', [logits], [scores])
+            nodes.extend([helper.make_node('DequantizeLinear', [src, *xq], [logits]),
+                          activation,
+                          helper.make_node('QuantizeLinear', [scores, *yq], [dst])])
         else:
             stride, pad = opts.StrideH(), opts.Padding()
             # Saturation implements ReLU6 if zero maps to the lowest code
@@ -266,14 +327,17 @@ def convert(data, *, keep_rgb=False):
             nodes.append(helper.make_node('QLinearConv', args, [dst], group=group, strides=[stride]*2,
                                           **padding))
         runtime[index] = y, dst, yq
-    if index != g.Outputs(0):
-        raise ValueError('expected the final operator to produce the graph output')
-    graph = helper.make_graph(nodes, 'image', values[:inputs], values[-1:], tensors, value_info=values[inputs:-1])
+    if not runtime.keys() >= names.keys():
+        raise ValueError('missing output producer')
+    info = {v.name: v for v in values[len(inputs):]}
+    results = [info.pop(name) for name in names.values()]
+    graph = helper.make_graph(nodes, 'image', values[:len(inputs)], results, tensors, value_info=info.values())
     # A graph may consist entirely of code-preserving operations. Its
     # inputs still have physical units even without a neighbouring QLinearConv.
-    preserved = {x for n in nodes if n.op_type in ('MaxPool', 'Concat', 'Pad') for x in n.input}
-    for i in range(inputs):
-        _, name, params = runtime[g.Inputs(i)]
+    copies = ('MaxPool', 'Concat', 'Pad', 'Reshape', 'Flatten', 'Transpose')
+    preserved = {x for n in nodes if n.op_type in copies for x in n.input}
+    for index in inputs:
+        _, name, params = runtime[index]
         if name in preserved:
             annotation = graph.quantization_annotation.add(tensor_name=name)
             for key, value in zip(('SCALE_TENSOR', 'ZERO_POINT_TENSOR'), params):
@@ -288,9 +352,11 @@ def main():
     parser.add_argument('source', type=Path)
     parser.add_argument('output', type=Path)
     parser.add_argument('--keep-rgb', action='store_true', help='keep NHWC input for fused RGB convolutions')
+    parser.add_argument('--output-tensors', type=int, nargs='+', metavar='INDEX',
+                        help='compile only the producers of these TFLite tensors, in output order')
     args = parser.parse_args()
     try:
-        model = convert(args.source.read_bytes(), keep_rgb=args.keep_rgb)
+        model = convert(args.source.read_bytes(), keep_rgb=args.keep_rgb, output_tensors=args.output_tensors)
         args.output.write_bytes(model.SerializeToString())
     except (OSError, ValueError, IndexError, struct.error, onnx.checker.ValidationError,
             onnx.shape_inference.InferenceError) as error:

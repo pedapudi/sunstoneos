@@ -13,6 +13,13 @@ enum npu_op activation_kind(const void *table, int half, int input_fl);
 int activation_evaluate(enum npu_op op, int output_fl, const uint32_t table[ACT_WORDS],
                         uint16_t input, int16_t *out);
 
+/* Packed UINT8 or INT8 sigmoid. Output scale is 1/256, with zero at the
+ * lowest code. Evaluation uses raw bytes and the canonical table. */
+int activation_sigmoid8_lower(uint32_t rows, uint32_t cols, float scale, int zero, int sign,
+                              uint32_t descriptor[48], uint32_t table[ACT_WORDS]);
+void activation_sigmoid8_program(uint32_t prefix[18]);
+uint8_t activation_sigmoid8_evaluate(const uint32_t table[ACT_WORDS], uint8_t input);
+
 /* Unary passes between two whole SRAM rings after a transpose. Evaluate
  * the generated table with activation_evaluate(NPU_SWISH, ...). */
 int activation_swish_lower(uint32_t rows, uint32_t cols, unsigned input_fl, unsigned output_fl,

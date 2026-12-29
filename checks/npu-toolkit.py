@@ -926,6 +926,13 @@ else:
         plan = json.loads((d / 'concat-i8/plan.json').read_text())
         for port in (*plan['input_formats'].values(), plan['output_formats']['y']):
             assert (port['format'], port['scale'], port['zero']) == ('3', '0.25', '-7')
+        # A visible result may also feed two disjoint ports of a later job.
+        concat.graph.node.append(helper.make_node('Concat', ['y', 'y'], ['twice'], axis=1))
+        concat.graph.output.append(helper.make_tensor_value_info('twice', 3, [3, 16]))
+        compile_sequence(concat, None, work / 'npucc', d / 'repeated', fuse=True)
+        row = x + u + x
+        actual = emulate(d / 'repeated', work / 'npucc', dict(x=x, u=u))
+        assert actual == dict(y=row, twice=x+x+u+u+x+x)
         concat.graph.initializer[-1].CopyFrom(numpy_helper.from_array(np.asarray(7, 'u1'), 'ZERO_POINT_TENSOR'))
         with np.testing.assert_raises(ValueError):
             compile_sequence(concat, None, work / 'npucc', d / 'concat-bad-zero')
@@ -1073,9 +1080,50 @@ else:
             sums = (x[:group].T.astype(int) + 3) * w.ravel() + b
             expected = (np.rint(sums * ws) - 7).clip(-128, 127).astype('i1')
             assert run('emulate', graph, data=x[:group].tobytes()) == expected.T.tobytes()
+            # Bias units may use one entry per output even for a scalar filter scale.
+            bs = np.broadcast_to(params['xs'] * ws, b.shape)
+            tensors.append(numpy_helper.from_array(bs, 'bs'))
+            node = helper.make_node
+            nodes = [node('DequantizeLinear', ['x', 'xs', 'xz'], ['data']),
+                     node('DequantizeLinear', ['w', 'ws', 'wz'], ['weights'], axis=0),
+                     node('DequantizeLinear', ['b', 'bs'], ['bias'], axis=0),
+                     node('Conv', ['data', 'weights', 'bias'], ['scores'], group=group),
+                     node('QuantizeLinear', ['scores', 'ys', 'yz'], ['y'])]
+            qdq = helper.make_model(helper.make_graph(nodes, 'qdq', [image], [result], tensors))
+            path = d / f'qdq{group}'
+            compile_sequence(qdq, None, work / 'npucc', path, fuse=True)
+            assert emulate(path, work / 'npucc', dict(x=x[:group].tobytes()))['y'] == expected.T.tobytes()
         model.graph.initializer[4].raw_data = bytes([0, 1])
         with np.testing.assert_raises(ValueError):
             compile_args(model, None)
+
+        # Convert one private range while joining. The caller observes
+        # both the original joined codes and the resulting probabilities.
+        image = helper.make_tensor_value_info('x', 2, [1, 2, 8, 3])
+        other = helper.make_tensor_value_info('a', 2, [1, 1, 16])
+        outputs = [helper.make_tensor_value_info(k, 2, [1, 4, 16]) for k in ('p', 'j')]
+        params = dict(src=np.float32(.125), dst=np.float32(.0625), prob=np.float32(1/256),
+                      xz=np.uint8(128), yz=np.uint8(0), dims=np.array([1, 3, 16], 'i8'))
+        tensors = [numpy_helper.from_array(np.asarray(v), k) for k, v in params.items()]
+        nodes = [node('Transpose', ['x'], ['planes'], perm=[0, 3, 1, 2]),
+                 node('Reshape', ['planes', 'dims'], ['flat']),
+                 node('DequantizeLinear', ['flat', 'src', 'xz'], ['real']),
+                 node('QuantizeLinear', ['real', 'dst', 'xz'], ['rescaled']),
+                 node('Concat', ['a', 'rescaled'], ['j'], axis=1),
+                 node('DequantizeLinear', ['j', 'dst', 'xz'], ['joined']),
+                 node('Sigmoid', ['joined'], ['score']),
+                 node('QuantizeLinear', ['score', 'prob', 'yz'], ['p'])]
+        mixed = helper.make_model(helper.make_graph(nodes, 'joined', [image, other], outputs, tensors))
+        pixels = (np.arange(48) * 5).reshape(16, 3)
+        codes = np.r_[np.arange(16) + 120, (2*pixels.T-128).clip(0, 255).ravel()]
+        probs = np.rint(256 / (1 + np.exp((128-codes)/16))).clip(0, 255)
+        inputs = dict(x=pixels.astype('u1').tobytes(), a=bytes(range(120, 136)))
+        for fused in (False, True):
+            path = d / f'join-{fused}'
+            compile_sequence(mixed, None, work / 'npucc', path, fuse=fused)
+            assert json.loads((path/'npu.json').read_text())['graphs'] == 4 - fused
+            assert emulate(path, work / 'npucc', inputs) == dict(
+                j=codes.astype('u1').tobytes(), p=probs.astype('u1').tobytes())
 
         # A pair of identity filters sees planar values through the input
         # transpose. No host deinterleaving or extra graph is needed.
@@ -1306,3 +1354,18 @@ else:
         assert not plan['edges'] and plan['output_formats']['out']['rank'] == '4'
         pixels = dict(x=bytes(range(25)))
         assert emulate(d / 'fused', work / 'npucc', pixels) == emulate(d / 'linked', work / 'npucc', pixels)
+
+        # The source needs row bands, but the classifier consumes every
+        # position. Its last coefficient reads the final retained row.
+        pixels = np.arange(640*11*64, dtype='u1').reshape(1, 640, 11, 64)
+        image = helper.make_tensor_value_info('x', 1, pixels.shape)
+        result = helper.make_tensor_value_info('logits', 1, [1, 2])
+        filters = numpy_helper.from_array(np.eye(22, 640, dtype='f')[:, :, None, None], 'k')
+        w = np.zeros((22*11*64, 2), 'f')
+        w[0, 0] = w[-1, 1] = 1
+        params = [filters, numpy_helper.from_array(w, 'w')]
+        nodes = [node('Conv', ['x', 'k'], ['p']), flat, node('Gemm', ['row', 'w'], ['logits'])]
+        graph = helper.make_graph(nodes, 'spatial', [image], [result], params)
+        np.save(d / 'pixels.npy', pixels.astype('f'))
+        compile_sequence(helper.make_model(graph), None, work / 'npucc', d / 'spatial', d / 'pixels.npy', fuse=True)
+        assert emulate(d / 'spatial', work / 'npucc', dict(x=pixels.tobytes()))['logits'] == bytes([0, 255])

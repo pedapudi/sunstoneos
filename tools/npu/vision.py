@@ -6,6 +6,15 @@ import subprocess
 from graph_pack import sections_of
 
 
+def try_encode(compiler, cmd, data):
+    """An unsupported layout returns 1. Propagate process failures."""
+    result = subprocess.run([compiler, *cmd], input=data, capture_output=True)
+    if result.returncode == 1:
+        return None
+    result.check_returncode()
+    return result.stdout
+
+
 def elements(port):
     width, height, channels = struct.unpack_from('<3I', port, 4)
     return width * height * channels
@@ -167,10 +176,13 @@ class Vision:
         self.program.extend(struct.pack('<7I', src, dst, 0xffffffff, count, plane, plane, pitch))
         self.steps += 1
 
-    def compile(self, compiler, input_scale, output_scale, output_rank, *, rgb=False):
+    def compile(self, compiler, input_scale, output_scale, output_rank, *, rgb=False, optional=False):
         header = struct.pack('<9I', self.steps, self.kernels, self.links,
                              input_scale, output_scale, output_rank, self.residual, self.pieces, rgb)
-        return subprocess.check_output([compiler, 'compile', 'vision'], input=header + self.program)
+        data = header + self.program
+        if optional:
+            return try_encode(compiler, ['compile', 'vision'], data)
+        return subprocess.check_output([compiler, 'compile', 'vision'], input=data)
 
 
 # The target reserves the first 96 KiB of on-chip SRAM for image streaming.
@@ -248,12 +260,7 @@ def branches(compiler, payloads, stages, ports, tensors, uses, rgb):
             del live[address.pop(x)]
     input_scale, = struct.unpack_from('<I', filters[ports[0][-1]][1], 40)
     output_scale, = struct.unpack_from('<I', filters[last][2], 40)
-    try:
-        return program.compile(compiler, input_scale, output_scale, 4, rgb=rgb)
-    except subprocess.CalledProcessError as error:
-        if error.returncode != 1:
-            raise
-        return None  # The complete set of linked operations is still valid.
+    return program.compile(compiler, input_scale, output_scale, 4, rgb=rgb, optional=True)
 
 
 class Layer:
@@ -263,7 +270,10 @@ class Layer:
         self.groups = ()
         self.width, rows, inputs = struct.unpack_from('<3I', fields[1], 4)
         self.cols, self.rows, channels = struct.unpack_from('<3I', fields[2], 4)
-        if not channels:  # A flattened projection is a vector of channel codes.
+        # A flattened projection consumes all spatial positions of an
+        # image as channels of one pixel. Cutting its rows loses terms.
+        flattened = struct.unpack_from('<I', fields[2])[0] == 2
+        if flattened:
             self.cols, channels = 1, self.cols
         self.height = height or rows
         self.short = self.height != rows
@@ -273,7 +283,7 @@ class Layer:
         self.pad = (d[31] >> 5 & 3) if self.maximum else -(d[2] >> 3) & 7
         self.stride = 1 + ((d[31] >> 2 if self.maximum else d[20] >> 30) & 1)
         self.pooled = not self.maximum and bool(d[31] & 4)
-        self.band = self.kernel >= self.stride and not self.pooled
+        self.band = self.kernel >= self.stride and not (self.pooled or flattened)
         if height:
             if (height - rows) % self.stride or height < rows or not self.band:
                 raise ValueError('short filter bank changed stride or padding')
@@ -323,8 +333,11 @@ class Layer:
             end = min(start + block, outputs)
             weights = data[start*inputs:end*inputs]
             biases = data[inputs*outputs+4*start:inputs*outputs+4*end]
-            args = [compiler, *cmd[:5], str(end-start), *cmd[6:]]
-            fields = sections_of(subprocess.check_output(args, input=weights+biases))
+            args = [*cmd[:5], str(end-start), *cmd[6:]]
+            payload = try_encode(compiler, args, weights+biases)
+            if not payload:
+                return
+            fields = sections_of(payload)
             if len(fields[7]) != 192:
                 return
             part = Layer(fields)

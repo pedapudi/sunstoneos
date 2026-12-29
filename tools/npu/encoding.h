@@ -22,7 +22,7 @@ struct npu_vision_layout {
 size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *, struct npu_vision_layout layout,
                   int (*next)(void *, struct npu_vision_step *), void *);
 
-struct npu_affine { float scale; int zero; };
+int npu_affine_gain(float src, float dst, int sign, uint32_t *weight, uint32_t *gain);
 size_t npu_pad_channels(struct npu_buffer, const uint32_t size[3], uint32_t before, uint32_t after,
                         struct npu_affine q, int sign, unsigned fill);
 size_t npu_encode_add(struct npu_buffer, const uint32_t size[3], const struct npu_affine q[3], int sign);
