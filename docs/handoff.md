@@ -15,8 +15,8 @@ five score pairs at 2.65 ms per image against 2.95 ms for the published
 graph. [MobileNetV1](npu-conformance.md#mobilenet) dropped from 2.734 to
 1.453 ms by keeping rows in SRAM and splitting filters across existing
 input passes. The 16-graph MobileNetV2 sequence kept ten projections in
-SRAM and matched the native emulator at 1.421 ms.
-Residual rounding differs from the SDK.
+SRAM. It took 1.436 ms versus 1.535 ms for the SDK graph. Each matched
+its own emulator. Residual rounding differs between compilers.
 [Sin and Exp](npu-conformance.md#finite-binary16-inputs) matched
 independent math on every finite half input. The host rebuilds the deployed
 [Mimus pack](status/mimus.md) byte for byte. Fresh calibration now ignores

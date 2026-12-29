@@ -21,7 +21,7 @@ CHECK_INPUTS = ('tools/npu', 'tools/nbg_fixture.py', 'tools/npu-fixtures.json', 
                 'drivers/npu/nbg_model.c', 'drivers/npu/nbg_checksum.c', 'include/nbg_crc.h', 'drivers/npu/nbg_relocation.c',
                 'drivers/storage/storage_digest.c', 'include/a733_storage_digest.h',
                 'drivers/npu/nbg_assembly.c', 'drivers/npu/nbg_command.h', 'include/nbg_model.h',
-                'include/nbg_assembly.h', 'include/nbg_matmul.h', 'include/nbg_pointwise.h', 'include/nbg_checksum.h', 'include/nbg_relocation.h',
+                'include/nbg_assembly.h', 'include/nbg_matmul.h', 'include/nbg_pointwise.h', 'include/nbg_image.h', 'include/nbg_checksum.h', 'include/nbg_relocation.h',
                 'apps/npu-graphs/compile.c', 'apps/npu-graphs/models-compile.json')
 GATE_RUNS = [['--output', '{output}', '--graphs', '{fixture:npu-graphs}']]
 parser = argparse.ArgumentParser(description=__doc__)

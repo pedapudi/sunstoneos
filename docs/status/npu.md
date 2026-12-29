@@ -97,11 +97,11 @@ CPU preparation. Energy use and thermal equilibrium remain unmeasured.
 **Image classifiers.** [MobileNetV1](../npu-conformance.md#mobilenet)
 matched all 1,001 SDK scores per frame in 1.453 ms versus 1.420 ms.
 Keeping ten rounded [MobileNetV2 projections](../npu-conformance.md#rounding-and-residuals)
-in SRAM reduced the sequence from 26 to 16 graphs. Mean wall time
-was 1.421 ms with deferred handoff. All 192 frames matched
-the native emulator. The host also reproduced the SDK's 3,003 logits. The SDK adds
-before rounding the projection, changing the result. Its packed-input
-graph remains outside device admission.
+in SRAM reduced the sequence from 26 to 16 graphs. In a paired run
+with serial preparation the native sequence took 1.436 ms per frame
+and the SDK graph took 1.535 ms. Each matched its own simulator on all
+96 timed frames. The SDK adds before rounding the projection, changing
+the scores by up to six codes.
 
 **Emulation on the board.** In [run 1798499744478386434-87b820b4](../evidence/npu.jsonl)
 a separate application on CPU6 called `npu_emulate` for 97 SDK input/output

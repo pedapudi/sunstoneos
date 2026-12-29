@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = ['drivers/npu',
-                'tools/npu-catalogue.py', 'include/nbg_assembly.h', 'include/nbg_matmul.h', 'include/nbg_pointwise.h', 'drivers/npu/nbg_layout_abi.c',
+                'tools/npu-catalogue.py', 'include/nbg_assembly.h', 'include/nbg_matmul.h', 'include/nbg_pointwise.h', 'include/nbg_image.h', 'drivers/npu/nbg_layout_abi.c',
                 'drivers/npu/nbg_assembly.c', 'checks/npu-catalogue-layout.py']
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--output', type=Path, required=True)

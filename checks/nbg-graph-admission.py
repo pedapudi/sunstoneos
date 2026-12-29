@@ -13,7 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = ('tools/npu-fixtures.json', 'drivers/npu/nbg_assembly.c', 'drivers/npu/nbg_relocation.c', 'drivers/npu/nbg_model.c',
-                'drivers/npu/nbg_checksum.c', 'include/nbg_crc.h', 'include/nbg_assembly.h', 'include/nbg_matmul.h', 'include/nbg_pointwise.h', 'include/nbg_model.h',
+                'drivers/npu/nbg_checksum.c', 'include/nbg_crc.h', 'include/nbg_assembly.h', 'include/nbg_matmul.h', 'include/nbg_pointwise.h', 'include/nbg_image.h', 'include/nbg_model.h',
                 'tools/npu-nbg-mutate.py', 'checks/nbg-graph-admission.py')
 GATE_RUNS = [['--output', '{output}', '--graphs', '{fixture:npu-graphs}']]
 GRAPHS = ('add', 'sub', 'mul', 'relu', 'sig', 'tanh', 'swish', 'ln176', 'ln64', 'sm64', 'sm32', 'chainA', 'chainB',

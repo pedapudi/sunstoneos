@@ -579,7 +579,7 @@ static int run_vision(const struct nbg_model *m, const uint8_t *input, uint8_t *
     return ok;
 }
 
-static int evaluate(const struct nbg_model *m, enum npu_sin_mode mode, int packed)
+static int evaluate(const struct nbg_model *m, enum npu_sin_mode mode)
 {
     if (m->header.input_count > 8 || m->header.output_count > 4) return 0;
     size_t in_bytes = tensor_bytes(m, NBG_INPUT, m->header.input_count);
@@ -593,10 +593,20 @@ static int evaluate(const struct nbg_model *m, enum npu_sin_mode mode, int packe
     int image = m->header.version == NBG_MODEL_DIRECTORY_VERSION &&
                 nbg_model_tensor(m, NBG_INPUT, 0, &x) && x.format == 2;
     int sdk = 0;
-    if (packed) sdk = NPU_SDK_LOGITS;
-    else if (image && nbg_model_operation(m, 1, &first) && first.kind == 2 &&
-             nbg_model_operation(m, m->header.operation_count-1, &last) && last.kind == 6)
-        sdk = NPU_SDK_SOFTMAX;
+    if (image && nbg_model_operation(m, 1, &first) && first.kind == 2 &&
+        nbg_model_operation(m, m->header.operation_count-1, &last)) {
+        struct nbg_span desc;
+        if (last.kind == 6) sdk = NPU_SDK_SOFTMAX;
+        else if (last.kind == 2 && nbg_model_section(m, NBG_NN, &desc) && m->header.nn_bytes == 192) {
+            /* The loader already proved the fused residual chain. Only
+             * its packed secondary inputs need the SDK logits path. */
+            for (size_t i = 0; i + 192 <= desc.bytes; i += 192) {
+                uint32_t lanes;
+                memcpy(&lanes, desc.data + i + 33 * 4, 4);
+                if (lanes & 0x78000000) { sdk = NPU_SDK_LOGITS; break; }
+            }
+        }
+    }
     if (output && (sdk || (image && m->sections[NBG_MEMORY_POOL].bytes)))
         ok = run_vision(m, input, output, sdk);
     else if (output)
@@ -640,10 +650,7 @@ int main(int argc, char **argv)
                 if (extract) {
                     size_t bytes = npu_legacy_parameters(&scratch, &model);
                     ok = bytes && write_all(scratch.decoded.canonical, bytes);
-                } else ok = report || evaluate(&model, device_sin ? NPU_SIN_DEVICE : NPU_SIN_SDK, 0);
-            } else if (!report && !extract && npu_emulator_open(data, n, &model) == NBG_DECODE_OK &&
-                       nbg_inspect_packed(&model)) {
-                ok = evaluate(&model, NPU_SIN_SDK, 1);
+                } else ok = report || evaluate(&model, device_sin ? NPU_SIN_DEVICE : NPU_SIN_SDK);
             }
         }
         free(data);

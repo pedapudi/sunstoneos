@@ -591,8 +591,8 @@ in the memory pool and circular SRAM, then evaluates the graph using the
 same workspace. It polls for cancellation between operations and output
 channels. The host build also emulates the pinned [LeNet classifier](../../docs/npu-conformance.md#lenet).
 The host also emulates the [two current SDK classifiers](../../docs/npu-conformance.md#mobilenet).
-A packed residual can pass numerical replay while failing device admission.
-Use `inspect` to check admission separately. Other legacy binaries are
+For packed residuals, `inspect` and `emulate` share the device loader's
+checks on padded channels, live SRAM and row coverage. Other legacy binaries are
 rejected. For the container-free
 [84-job comparison](../../docs/npu-conformance.md), run
 `python3 tools/npu-conformance.py replay` from the repository root.

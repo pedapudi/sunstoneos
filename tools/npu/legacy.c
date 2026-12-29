@@ -3,6 +3,7 @@
  * programs and by digest for the published legacy models. The SDK
  * classifier path adds semantic checks after host assembly. */
 #include "legacy.h"
+#include "nbg_image.h"
 #include "softmax.h"
 #include "sp.h"
 #include "encoding.h"
@@ -147,31 +148,6 @@ static int extent(unsigned input, unsigned output, unsigned kernel, unsigned ste
 }
 
 #ifdef NBG_MODEL_OFFLINE
-/* The offline SDK path accepts ordinary and depthwise affine UINT8 NN
- * filters only. Keep the cache, tile and dependency fields separate from
- * arithmetic, which also passes the common checks in operation(). */
-static int sdk_filter(const uint32_t *d, int fused)
-{
-    unsigned k = d[0] >> 2 & 15;
-    unsigned border = ((d[2] & 7) != 0) | (((d[2] & 56) != 0) << 1);
-    /* V92 GetNnInst extends the seven low tile-width bits with w28[31]. */
-    unsigned tx = (d[4] >> 18 & 127) | ((d[28] >> 31) << 7), ty = d[4] >> 25;
-    if (!tx || tx > (d[3] >> 6 & 8191) || !ty || ty > d[3] >> 19 ||
-        !k || k > 7 || !(k & 1) || k != (d[8] >> 12 & 15) ||
-        (-d[2] & 7) > k/2 || (-(d[2] >> 3) & 7) > k/2 ||
-        (d[4] >> 16 & 3) != border || (d[17] & 0x00ff0000) || d[18] >> 29 != border ||
-        (d[18] >> 26 & 7) != 4 || d[19] >> 28 || (d[20] & 0xbc000000u) != (unsigned)fused << 27 ||
-        d[22] >> 26 || (d[27] & ~(fused ? 0x0c200000u : 0x00200000u)) != (d[28] ? 0x03815000u : 0x15000u) ||
-        (d[28] && d[28] != 0x1c && d[28] != 0x8000001c) || (d[31] & ~0x7800u) ||
-        d[5] || d[6] || d[7] || d[9] || d[10]) return 0;
-    if (!fused && (d[21] >> 26 || d[23] || d[35] != 0x07ffffff)) return 0;
-    for (unsigned i = 32; i < 48; ++i)
-        if (d[i] && i != 35 && !(fused && (i == 32 || i == 33 || i == 36 || i == 40))) return 0;
-    /* Packed RGB input and grouped channels in the external pool. */
-    return (d[24] == 2 || d[24] == 8 || d[24] == 15 || !(d[24] & 255)) &&
-           (!(d[25] & 255) || (d[25] & 255) == 8 || (d[25] & 255) == 15);
-}
-
 struct residual {
     struct image skip;
     float primary, secondary, low, high, correction;
@@ -287,7 +263,7 @@ static int operation(struct npu_workspace *work, const struct nbg_model *model, 
     x.lanes = y.lanes = 1;
 #ifdef NBG_MODEL_OFFLINE
     if (mem->sdk) {
-        if (transpose || pool || !sdk_filter(d, fused)) return 0;
+        if (transpose || pool || !nbg_image_filter(d, fused)) return 0;
         x.lanes += d[24] & 63;
         y.lanes += d[25] & 63;
         /* A contiguous projection either returns logits directly or

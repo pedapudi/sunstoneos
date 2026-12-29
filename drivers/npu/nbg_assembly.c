@@ -1,5 +1,6 @@
 #include "nbg_assembly.h"
 #include "nbg_matmul.h"
+#include "nbg_image.h"
 #include "nbg_pointwise.h"
 #include "nbg_relocation.h"
 #include "nbg_checksum.h"
@@ -757,11 +758,203 @@ static int matrix_product(const struct nbg_model *m, const unsigned char *descri
     return x == a->source_offset && z == b->source_offset && index * y->referenced_bytes == y->source_offset;
 }
 
+/* A fused projection consumes a private SRAM edge and either a packed
+ * row of the pool or the input of a three-filter residual in SRAM.
+ * Only this profile needs the following proof. Keep three recent writes
+ * and one dense pool producer through the admission walk. LOAD takes the
+ * authenticated copy of that graph (nbg_assembly.h). */
+struct window { uint32_t lo, hi; };
+struct image_write {
+    struct window ring, kernel, refill;
+    uint32_t at, pixels, pitch, channels;
+    int projection, depthwise, linked;
+};
+struct residual_group {
+    struct image_write recent[3], pool;
+    uint32_t lanes, read, added, bank, inputs;
+    struct window saved_kernel, result;
+    int invalid, fused;
+};
+
+static int apart(struct window a, struct window b)
+{
+    return a.hi <= b.lo || b.hi <= a.lo;
+}
+static int untouched(struct window a, const struct image_write *w)
+{
+    return w->ring.hi && apart(a, w->ring) && apart(a, w->kernel) && apart(a, w->refill);
+}
+static int same_edge(struct image_write a, struct image_write b)
+{
+    return a.at == b.at && a.ring.hi == b.ring.hi && a.ring.lo == b.ring.lo && a.pixels == b.pixels &&
+           a.pitch == b.pitch && a.channels == b.channels;
+}
+
+/* ring() has normalized each end relocation to a complete allocation.
+ * The moving pointer need not be aligned and the image can wrap once. */
+static struct window window_of(const struct nbg_relocation *nn, uint32_t end)
+{
+    if (end == UINT32_MAX) return (struct window){0};
+    uint32_t lo = nn[end].source_offset;
+    return (struct window){lo, lo + nn[end].referenced_bytes};
+}
+
+static int image_step(struct residual_group *g, const struct operation_image *op, const struct nbg_relocation *nn,
+                      const uint32_t *slot, const uint32_t *source, int32_t bank, const struct nbg_model *m,
+                      const struct nbg_assembly_layout *plan, int fused, uint32_t number)
+{
+    int last = number == plan->nn_operations;
+    /* All launches in this profile reserve two-input capacity. */
+    if (slot[INPUT] == UINT32_MAX || slot[OUTPUT] == UINT32_MAX || op->command_bytes != (last ? 32u : 24u) ||
+        word(op->command + 4) != (fused ? 0x04b3f040u : 0x04b3e040u))
+        return 0;
+    uint32_t d[48];
+    memcpy(d, op->nn, sizeof d);
+    unsigned w = (d[3] >> 6) & 8191, h = d[3] >> 19, step = 1 + (d[20] >> 30 & 1);
+    unsigned tx = (d[4] >> 18 & 127) | ((d[28] >> 31) << 7), ty = d[4] >> 25;
+    unsigned wi = d[1] >> 6 & 8191, hi = d[1] >> 19;
+    unsigned ci = d[0] >> 6 & 16383, co = d[4] & 16383;
+    int depthwise = d[22] >> 17 & 1, reuse = d[22] >> 16 & 1;
+    if (depthwise && ci != 1) return 0;
+    if (depthwise) ci = co;
+    if (!nbg_image_filter(d, fused) || (d[0] & 0xf8000003) != 0xe0000002 || (d[1] & 63) || (d[3] & 63) != 8 ||
+        !(d[0] >> 20 & 127) || (d[2] & 0x02ffffc0) || (d[4] & 0xc000) != 0x4000 || (d[15] & 0x003ffc03) || !wi || !hi ||
+        !ci || !co || w % step || h % step || (d[16] & 65535) != wi || (d[17] & 65535) != w / step ||
+        (!fused && (d[29] != 0x7f800000 || d[30] != 0xff800000 || slot[INPUT2_END] != UINT32_MAX)))
+        return 0;
+    /* One line-rounded stream per core between header and biases. For
+     * resident banks retain the SDK three-line cache allowance. */
+    const struct nbg_relocation *coeff = &nn[slot[WEIGHTS]];
+    struct nbg_span filters;
+    if (coeff->source_offset || !nbg_model_table(m, NBG_COEFF_TABLE, bank, &filters) || filters.bytes < 64 ||
+        (word(filters.data) & 255) != 16 || ((d[8] & 8) == 0 && (uint64_t)d[11] + filters.bytes + 192 > d[12]))
+        return 0;
+    uint64_t bytes = 64 + ((4 * co + 63) & ~63u);
+    for (unsigned core = 0; core < 8; ++core) {
+        uint64_t bits = word(filters.data + 28 + 4 * core);
+        if (!bits) return 0;
+        bytes += (bits + 511) / 512 * 64;
+    }
+    if (bytes != filters.bytes) return 0;
+    struct image_write x = {
+        .ring = window_of(nn, slot[INPUT_END]), .at = nn[slot[INPUT]].source_offset,
+        .pixels = wi * hi, .pitch = (d[16] >> 16) | (d[26] << 16), .channels = ci};
+    struct image_write y = {
+        .ring = window_of(nn, slot[OUTPUT_END]), .at = nn[slot[OUTPUT]].source_offset,
+        .pixels = w / step * (h / step), .pitch = (d[8] >> 16) | (d[26] & 0xffff0000), .channels = co,
+        .kernel = {d[11], d[12]}, .refill = {d[13], d[14]}};
+    y.depthwise = depthwise && (d[0] & 63) == 14 && step == 1;
+    y.projection = (d[0] & 63) == 6 && !depthwise && (fused || !reuse) && !(d[2] & 0x03ffffff) && word(filters.data) == 16 &&
+                   step == 1 && wi == w && hi == h && !d[13] && !d[14] && !(d[8] & 8);
+    struct window skip = window_of(nn, slot[INPUT2_END]);
+    /* The two packed lane words also delimit the output transpose scratch. */
+    struct window pack = {d[24] & ~15u, d[25] & ~15u};
+    struct window live[] = {x.ring, y.ring, y.kernel, y.refill, skip, pack};
+    for (unsigned i = 0; i < sizeof live / sizeof *live; ++i) {
+        struct window a = live[i];
+        if (!a.lo && !a.hi) continue;
+        if (a.lo < 96 * 1024 || a.lo >= a.hi || a.hi > m->header.vip_sram_bytes || ((a.lo | a.hi) & 255)) return 0;
+        for (unsigned j = 0; j < i; ++j)
+            if (!apart(a, live[j])) return 0;
+    }
+    unsigned in = source[slot[INPUT]], out = source[slot[OUTPUT]];
+    unsigned il = (d[24] & 15) + 1, ol = (d[25] & 15) + 1;
+    y.linked = in == 8 && same_edge(x, g->recent[0]);
+    if (!y.kernel.hi || (in == 1) != (number == 1) || (out == 2) != last || (ol > 1) != !!pack.hi || (il > 1 && ol > 1))
+        return 0;
+    /* Only external inputs refill. Bit 2 loads a resident filter, bit 3
+     * selects a streaming filter. A fused projection always uses a resident bank. */
+    unsigned cache = d[8] & 4095;
+    uint32_t end_word = out == 3 ? 0x0bffffffu : out == 2 ? 0x03ffffffu : (uint32_t)(in != 8) << 26;
+    if ((in != 8) != !!y.refill.hi || d[19] != end_word ||
+        (d[21] & 0x03ffffff) != (in == 8 ? 0u : 0x03ffffffu)) return 0;
+    if (cache & 8) {
+        if (fused || in != 8 || out == 3 || depthwise || reuse || (d[0] & 63) != 6 || cache != (last ? 0xa08u : 0xc8u))
+            return 0;
+    } else if (cache != (unsigned)(in != 8) + (reuse ? 0 : 4)) return 0;
+    /* A packed producer and its two reads can use different spatial
+     * reshapes. Compare strides and track coverage in bytes per group. */
+    if (in == 8) {
+        if (il != 1 || x.pitch < x.pixels || (uint64_t)(ci - 1) * x.pitch + x.pixels > x.ring.hi - x.ring.lo) return 0;
+    } else if (in == 3) {
+        if (x.ring.hi || il != g->lanes || ci != g->pool.channels || x.pitch != g->pool.pitch ||
+            x.at != g->pool.at + g->read || il * x.pixels > x.pitch - g->read)
+            return 0;
+        g->read += il * x.pixels;
+    } else if (in != 1 || x.ring.hi || x.at || il != ci || x.pitch != il * x.pixels ||
+               x.pitch != plan->buffers[NBG_ALLOC_INPUT].payload_bytes)
+        return 0;
+    if (out == 8) {
+        if (ol != 1 || y.pitch < y.pixels || (uint64_t)(co - 1) * y.pitch + y.pixels > y.ring.hi - y.ring.lo) return 0;
+    } else if (out == 3) {
+        /* Double-buffer a whole tile per lane, with the simulator
+         * minimum of three lines per lane. No pooling or stride here. */
+        unsigned lines = 2 * ((tx * ty + 63) / 64);
+        uint64_t end = y.at + (uint64_t)((co + ol - 1) / ol) * y.pitch;
+        if (y.ring.hi || (y.at & 63) || y.pitch != ol * y.pixels ||
+            ((end + 63) & ~UINT64_C(63)) > nn[slot[OUTPUT]].source_bytes || g->read != g->pool.pitch || g->added ||
+            !y.linked || (ol != 9 && ol != 16) || step != 1 || pack.hi - pack.lo < 64 * ol * (lines < 3 ? 3 : lines) || reuse)
+            return 0;
+        g->pool = y;
+        g->lanes = ol;
+        g->read = 0;
+    } else if (out != 2 || !last || y.ring.hi || y.at || ol != 1 || y.pitch != y.pixels ||
+               (uint64_t)co * y.pitch != plan->buffers[NBG_ALLOC_OUTPUT].payload_bytes)
+        return 0;
+
+    /* The first row loads its filters. No intervening output, refill
+     * or filter load may overwrite them or the accumulated rows. */
+    struct image_write *p = g->recent;
+    if (g->added && g->added < g->pool.pitch &&
+        (skip.hi || (!fused && (!untouched(g->saved_kernel, &y) || !untouched(g->result, &y)))))
+        return 0;
+    if (fused) {
+        const struct nbg_relocation *b = &nn[slot[INPUT2]];
+        unsigned pitch = (d[32] >> 16) | (d[36] & 0xffff0000);
+        int packed = source[slot[INPUT2]] == 3;
+        if (in != 8 || out != 8 || !y.projection || x.pitch != x.pixels || d[26] || d[40] != 0x80000000 ||
+            reuse != (packed && g->added) || (d[31] & ~0x1000u) || (d[32] & 65535) != w || (d[23] & 3) ||
+            d[29] >= 0x7f800000 || d[30] < 0x80000000 || d[30] >= 0xff800000 || d[28] != (packed ? 0x1cu : 0u) ||
+            (d[36] & 255) != ((d[21] >> 26) | ((d[27] >> 26 & 3) << 6)) || (d[36] & 65535) >= 31u << 9 ||
+            d[23] < 0x02000000) return 0;
+        /* A packed expansion can be interleaved after the primary. */
+        if (d[31]) {
+            if (!p[0].depthwise || !y.linked) return 0;
+        } else if (!packed || !p[1].depthwise || !same_edge(x, p[1]) || !untouched(x.ring, p)) return 0;
+        if (packed) {
+            unsigned lanes = g->lanes;
+            if (!g->pool.projection || lanes != 9 || d[33] != (1u | ((lanes - 1) << 27)) || d[35] != 0x07ffffff ||
+                skip.hi || h != 1 || co != g->pool.channels || pitch != g->pool.pitch || pitch != lanes * y.pitch ||
+                b->source_offset != g->pool.at + g->added || lanes * w > pitch - g->added ||
+                y.at != y.ring.lo + g->added / lanes || (uint64_t)co * y.pitch > y.ring.hi - y.ring.lo)
+                return 0;
+            if (!g->added) {
+                g->inputs = ci; g->bank = bank;
+                g->saved_kernel = y.kernel; g->result = y.ring;
+            } else if (g->inputs != ci || g->bank != (uint32_t)bank || g->saved_kernel.lo != d[11] ||
+                       g->saved_kernel.hi != d[12] || g->result.lo != y.ring.lo || g->result.hi != y.ring.hi)
+                return 0;
+            g->added += lanes * w;
+        } else {
+            struct image_write z = {
+                .ring = skip, .at = b->source_offset, .pixels = y.pixels, .pitch = pitch, .channels = co};
+            /* The skip was produced before expansion and depthwise.
+             * Neither of those operations may have overwritten it. */
+            if (d[33] >> 26 || (d[33] & 1) || d[35] != 0x04000000 || pitch != y.pixels || y.pitch != pitch ||
+                y.at != y.ring.lo || z.at != skip.lo || !p[2].projection || !same_edge(z, p[2]) ||
+                !p[0].linked || !p[1].linked || !untouched(skip, p) || !untouched(skip, p + 1))
+                return 0;
+        }
+    }
+    p[2] = p[1]; p[1] = p[0]; p[0] = y;
+    return !last || (g->read == g->pool.pitch && (!g->added || g->added == g->pool.pitch));
+}
+
 static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
                      const struct nbg_assembly_buffer *buffers,
                      const struct nbg_assembly_layout *plan, struct operation_image *image,
                      uint32_t *count, unsigned char *command_out, size_t command_room, uint32_t nn_slot,
-                     int *offline_packed)
+                     struct residual_group *group)
 {
     struct nbg_operation op;
     struct nbg_span span;
@@ -771,6 +964,7 @@ static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
      * use the same 192-byte descriptor and pointer fields (kind 8 without coefficients); kind 6, a
      * stream-processor step, precedes the same tail with a program (docs/designs/npu-encoder-loader.md). */
     if (!nbg_model_operation(m, number, &op)) return 0;
+    if (group && op.kind != 2) group->invalid = 1;
     image->band_bytes = 0;
     image->writes_output = op.kind == 1;
     if (op.kind == 1)
@@ -948,24 +1142,30 @@ static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
             nn[nn_count++] = r;
         }
     }
-    /* Second input (descriptor words 32 to 35, all observed in 441 operations of the layer graphs and
-     * single-operation graphs; docs/hardware/npu-command-formats.md). Without one, word 33 is zero. An input
-     * that is not in VIP SRAM has word 33 equal to 1 (0 for a batched matrix product) and a disabled end word. An input in VIP SRAM is a ring
-     * like the first input's: word 33 holds its size in 32-byte units, the end field its limit, and the
-     * start lies inside [limit - size, limit). */
+    /* Word 33 is zero for an absent operand. In VIP SRAM it holds
+     * the ring size in 32-byte units. Elsewhere the ordinary linear
+     * form is 1 (0 for a batched matrix product), with a disabled end.
+     * Fused UINT8 pointwise projections keep both the primary and
+     * result in SRAM. Unlike an ordinary secondary, a packed skip
+     * uses bits 30:27 of word 33 to encode channels per group. */
+    int fused = 0;
     if (second != (slot[INPUT2] != UINT32_MAX)) return 0;
+    if (second && directory && op.kind == 2 && plan->inputs == 1 && plan->outputs == 1 &&
+        slot[WEIGHTS] != UINT32_MAX && slot[OUTPUT] != UINT32_MAX && source[slot[OUTPUT]] == 8 &&
+        (source[slot[INPUT2]] == 3 || source[slot[INPUT2]] == 8)) {
+        struct nbg_tensor x, y;
+        if (!nbg_model_tensor(m, NBG_INPUT, 0, &x) || !nbg_model_tensor(m, NBG_OUTPUT, 0, &y)) return 0;
+        fused = x.format == 2 && y.format == 2 && x.quantization == 2 && y.quantization == 2;
+    }
     if (!second) {
         if (word(image->nn + 132)) return 0;
-#ifdef NBG_MODEL_OFFLINE
-    } else if (offline_packed && !buffers && !command_out && op.kind == 2 &&
-               source[slot[INPUT2]] == 3 && slot[INPUT2_END] == UINT32_MAX &&
-               slot[OUTPUT] != UINT32_MAX && source[slot[OUTPUT]] == 8 &&
-               word(image->nn + 132) > 1 && (word(image->nn + 132) & ~0x78000000u) == 1 &&
-               word(image->nn + 140) == 0x07ffffff) {
-        /* Numerical inspection only. The image evaluator checks each
-         * packed view in scratch before reading any logical channel. */
-        *offline_packed = 1;
-#endif
+    } else if (fused && source[slot[INPUT2]] == 3) {
+        uint32_t lanes = 1 + (word(image->nn + 132) >> 27 & 15);
+        uint32_t channels = word(image->nn + 16) & 16383, width = word(image->nn + 12) >> 6 & 8191;
+        uint32_t pitch = (word(image->nn + 128) >> 16) | (word(image->nn + 144) & 0xffff0000);
+        if (slot[INPUT2_END] != UINT32_MAX || !channels || !width || !pitch ||
+            (word(image->nn + 132) & ~0x78000000u) != 1 || word(image->nn + 140) != 0x07ffffff) return 0;
+        nn[slot[INPUT2]].referenced_bytes = (uint64_t)((channels-1)/lanes)*pitch + width*lanes;
     } else if (source[slot[INPUT2]] != 8) {
         if (slot[INPUT2_END] != UINT32_MAX || word(image->nn + 132) > 1 ||
             (word(image->nn + 140) & 0x03ffffff) != 0x03ffffff) return 0;
@@ -1003,9 +1203,8 @@ static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
                m->header.output_count == 1 && (op.kind == 2 || op.kind == 6);
     if ((pair || (matrix && m->header.layer_count == 1)) && !external_pair) return 0;
     /* A linked UINT8 Add consumes a complete band in SRAM and the
-     * original graph input. The host-only packed SDK reader handles
-     * its own fused projection inside the scratch evaluator. */
-    if (second && !offline_packed && directory && m->header.input_count == 1 && op.kind == 2) {
+     * original graph input. */
+    if (second && !fused && directory && m->header.input_count == 1 && op.kind == 2) {
         struct nbg_tensor x;
         if (!nbg_model_tensor(m, NBG_INPUT, 0, &x)) return 0;
         if (x.format == 2 && (image->command_bytes != 32 || m->header.output_count != 1 || nn_count != 4 ||
@@ -1044,8 +1243,16 @@ static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
         (slot[INPUT2] == UINT32_MAX && word(image->nn + 136) >= NBG_ASSEMBLY_LOW_RESERVED)) return 0;
     if (!ring(image->nn, nn, slot, source, INPUT, INPUT_END, 20) ||
         !ring(image->nn, nn, slot, source, OUTPUT, OUTPUT_END, 18) ||
-        aliased(nn, slot, source, op.kind) ||
-        command_count != 1 || !nbg_relocate(image->command, image->command_bytes, &command, 1) ||
+        aliased(nn, slot, source, op.kind) || command_count != 1) return 0;
+    /* Track the candidate from the first launch. Only a graph that
+     * actually contains a fused projection depends on this check. */
+    if (group) {
+        group->fused |= fused;
+        if (!group->invalid && (slot[WEIGHTS] == UINT32_MAX ||
+            !image_step(group, image, nn, slot, source, tensor_index[slot[WEIGHTS]], m, plan, fused, number)))
+            group->invalid = 1;
+    }
+    if (!nbg_relocate(image->command, image->command_bytes, &command, 1) ||
         (nn_count && !nbg_relocate(image->nn, sizeof(image->nn), nn, nn_count))) return 0;
 #ifdef SUNSTONE_NPU_FAULT_HOOK
     /* NEGATIVE-TEST IMAGES ONLY (docs/reference-backsolve-npu.md, "NPU MMU exceptions"). Point one descriptor
@@ -1089,14 +1296,16 @@ static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
 }
 
 static int inspect(const struct nbg_model *m, const struct nbg_assembly_buffer *b,
-                   struct nbg_assembly_layout *p, int *offline_packed)
+                   struct nbg_assembly_layout *p)
 {
+    struct residual_group group = {0};
     uint32_t first = 1, slot = 0, produced = 0;
     int other_writer = 0;
     for (uint32_t i = 1; i <= p->nn_operations; ++i) {
         struct operation_image scratch;
         uint32_t count;
-        if (!operation(m, i, first, b, p, &scratch, &count, NULL, 0, slot, offline_packed)) return 0;
+        if (!operation(m, i, first, b, p, &scratch, &count, NULL, 0, slot, &group)) return 0;
+        if (group.fused && group.invalid) return 0;
         if (scratch.band_bytes) {
             if (other_writer || scratch.band_start != produced) return 0;
             produced += scratch.band_bytes;
@@ -1113,18 +1322,6 @@ static int inspect(const struct nbg_model *m, const struct nbg_assembly_buffer *
     p->descriptor_patches = first - 1 - p->state_patches;
     return 1;
 }
-
-#ifdef NBG_MODEL_OFFLINE
-int nbg_inspect_packed(const struct nbg_model *m)
-{
-    struct nbg_allocation_requirement buffers[NBG_LAYOUT_ENTRIES(1, 1)];
-    struct nbg_assembly_layout plan = {.buffers=buffers, .capacity=NBG_LAYOUT_ENTRIES(1, 1)};
-    int packed = 0;
-    return m->header.version == NBG_MODEL_DIRECTORY_VERSION &&
-           m->header.input_count == 1 && m->header.output_count == 1 &&
-           profile(m, &plan, 1) && inspect(m, NULL, &plan, &packed) && packed;
-}
-#endif
 
 size_t nbg_assembly_layout_entries(const struct nbg_model *m)
 {
@@ -1147,7 +1344,7 @@ int nbg_assembly_layout(const struct nbg_model *m, struct nbg_assembly_layout *o
     refusal_reason = NBG_REFUSED_NONE; refusal_operation = 0;
     if (!result_space(m, out, sizeof(*out)) || !table_space(m, out)) return 0;
     p.buffers = out->buffers; p.capacity = out->capacity;
-    if (!profile(m, &p, 1) || !inspect(m, NULL, &p, NULL)) return 0;
+    if (!profile(m, &p, 1) || !inspect(m, NULL, &p)) return 0;
     *out = p;
     return 1;
 }
@@ -1188,7 +1385,7 @@ int nbg_assemble_layout(const struct nbg_model *m, const struct nbg_assembly_buf
         !a733_span_excl_nonempty(b, metadata_bytes) || !separate(out, sizeof(*out), b, metadata_bytes) ||
         (p.buffers = out->buffers, p.capacity = out->capacity, 0) ||
         !profile(m, &p, 1) || count != buffer_count(&p) || !placed(m, b, count, &p, out, sizeof(*out)) ||
-        !inspect(m, b, &p, NULL)) return 0;
+        !inspect(m, b, &p)) return 0;
 
     /* All caller-visible failure paths precede mutation. Immutable input and
      * metadata make the repeated operation construction infallible here. */

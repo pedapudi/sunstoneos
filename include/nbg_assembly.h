@@ -117,10 +117,6 @@ int nbg_assemble(const struct nbg_model *,
  * placement rules. The same refusal guarantees and the same lack of
  * submission authorization apply. The six-slot functions remain limited to
  * one UINT8 input and one UINT8 output. */
-#ifdef NBG_MODEL_OFFLINE
-/* Host numerical decoder only. Never produces an assembly layout. */
-int nbg_inspect_packed(const struct nbg_model *);
-#endif
 int nbg_assembly_layout(const struct nbg_model *, struct nbg_assembly_layout *);   /* out->buffers, out->capacity set by the caller */
 int nbg_assemble_layout(const struct nbg_model *, const struct nbg_assembly_buffer *, size_t count,
                         struct nbg_assembly_layout *);

@@ -399,9 +399,11 @@ In [run 1798529170749470670-901bf138](evidence/npu.jsonl) V2 ran as a
 single sequence of 26 graphs with 35 links. All 1,719,963 bytes checked
 across the 78 graph outputs matched the source emulator. The three
 submissions took 1.474, 1.451 and 1.451 ms including input publication
-and output acquisition. The SDK model stays on the host. Its
-[packed residual](vendor-firmware/data/npu-image-schedule.json) addresses
-84,672 bytes for 75,264 logical bytes. Prefetch bounds remain unverified.
+and output acquisition. The SDK [packed residual](vendor-firmware/data/npu-image-schedule.json)
+stores 24 channels in three groups of nine. Its 75,264 logical bytes
+need 84,672 bytes including padding. The last simulated 64-byte read
+ends exactly there. The loader checks the producer, each successive
+row, filter lifetime and disjoint SRAM windows before admitting the graph.
 
 Keeping nine rounded projections in SRAM removes nine graph boundaries
 and 282,240 logical bytes of writes and reads per image. Both schedules
@@ -448,7 +450,15 @@ the branch inputs and offset fixed. Separately, the A733 Add differed from ideal
 dequantize/add/requantize by one code at 403 of 649,152 positions.
 The native, SDK and TensorFlow Lite classifiers shared at least one
 highest scoring class on each input. Native and SDK final scores still
-differed by up to six codes. No device comparison with SDK V2 is claimed.
+differed by up to six codes.
+
+On [3-1](evidence/npu.jsonl) (`1798556164578268933-0598f4e9`), each
+graph matched its own simulation on all 96 timed frames. With serial
+preparation, the 16-graph sequence took 1.361 ms on device and 1.436 ms
+end to end. The SDK graph took 1.468 and 1.535 ms respectively. With
+overlapped preparation the wall times were 1.406 and 1.512 ms. Graph
+count alone does not explain the difference. The two compilers also
+choose different layouts, tiling and arithmetic.
 
 ## Encoder layout
 

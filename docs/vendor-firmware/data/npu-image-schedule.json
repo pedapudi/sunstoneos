@@ -107,6 +107,16 @@
         "Producer byte address B+group*P+y*R*L+packed_x. Validity bound rounds C up to a whole group."
       ],
       [
+        "GetInputData, InputImageLocalReadBurst, getMaskThroughBurst",
+        "0x159cd1-0x159cd4,0x159e0d-0x159e30,0x154cdd-0x154ce0,0x154d43-0x154d77,0x1549f4-0x1549f8,0x154a67-0x154a79,0x154dbf-0x154e08,0x154e7d-0x154e9d",
+        "An uncached secondary byte selects an aligned 64-byte read. NN client 16 reads sixteen words. The fixture's last byte at 84668 lies in [84608,84672)."
+      ],
+      [
+        "SetVipSram, DoPostProcess",
+        "0x1582ca-0x15831c,0x171f6c-0x172026",
+        "For unpooled UINT8 output the region between w24 and w25 with the low nibbles cleared holds transpose scratch. Reserve max(3,2*ceil(tile_pixels/64))*64 bytes per lane."
+      ],
+      [
         "GetNnInst",
         "0x1586dc-0x15877b,0x158b14-0x158b43",
         "w4 encodes the tile dimensions. Account for stride-two sampling before counting outputs."
@@ -186,7 +196,7 @@
     "pool_writers_ops_6_through_174": [
       6
     ],
-    "limit": "Logical reach of producer and secondary inputs only. Physical prefetch remains unverified. Keep the external graph out of device admission."
+    "limit": "The padded allocation covers all simulated bursts. The graph ran on 3-1 in 1798556164578268933-0598f4e9. Physical bus transactions were not traced."
   },
   "cost_model": {
     "file": "libArchModelSw.so",
