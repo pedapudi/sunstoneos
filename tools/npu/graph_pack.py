@@ -11,7 +11,7 @@ def pack(count, payloads):
     struct.pack_into('<4sIQ', region, 0, b'NMDL', 2, count)
     for slot, payload in zip(range(count), payloads, strict=True):
         if isinstance(payload, int):
-            if not 0 <= payload < slot:
+            if not 0 <= payload < slot or not struct.unpack_from('<Q', region, 24 + 16 * payload)[0]:
                 raise ValueError('a graph alias must reference a previous slot')
             struct.pack_into('<QQ', region, 16 + 16 * slot, payload, 0)
         else:

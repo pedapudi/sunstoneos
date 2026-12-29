@@ -205,7 +205,7 @@ def _canonical_graph(graph):
     return graph
 
 
-def checked_graph(model):
+def checked_graph(model, infer=False):
     import onnx
 
     graph = model.graph
@@ -216,7 +216,9 @@ def checked_graph(model):
     if not graph.input or not graph.output:
         raise ValueError('expected runtime inputs and outputs')
     # Validate names and inferred types before eliminating aliases or rewriting constants.
-    onnx.checker.check_model(model, full_check=True)
+    onnx.checker.check_model(model, full_check=not infer)
+    if infer:
+        graph = onnx.shape_inference.infer_shapes(model, check_type=True, strict_mode=True).graph
     return _canonical_graph(graph)
 
 
