@@ -74,8 +74,13 @@ file reads and comparison. [A separate run](mimus.md) executed these graphs.
 [Run 1798500311975092226-49f39abb](../evidence/npu.jsonl) used the same
 application, tensors and reference pack with the [shared CRC](../../include/nbg_crc.h).
 All bytes matched again. Compiler time was 723.220 ms with a 60.878 ms
-maximum, 29.1% less total time in this pair. The result concerns compilation
-only. The NPU and source emulator matched the pinned SDK on
+maximum, 29.1% less total time in this pair.
+[Run 1798532824494400823-574fd57d](../evidence/npu.jsonl) packed coefficients
+through a bit buffer. CPU6 compiled the same 81 graphs in 497.842 ms,
+another 31.2% reduction, with identical bytes. The slowest graph uses
+the separate 16-bit subsampler and still took 61.665 ms.
+
+The NPU and source emulator matched the pinned SDK on
 [84 jobs](../npu-conformance.md#physical-comparison-and-remaining-work).
 The application rebuilt four of the five graphs. The source emulator also
 ran all 125 operations in the published ShuffleNetV2 graph on CPU6. Its
