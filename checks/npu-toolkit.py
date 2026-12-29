@@ -185,6 +185,12 @@ run('compile', 'matmul', 2, 5, 7, 11, 2**31 - 1, 2**31 - 1, -2, reject=True)
 graph.write_bytes(nbg_fixture.rewrite(nb, lambda s: struct.pack_into(
     '<I', s[nbg_fixture.PATCH], 2 * 28 + 8, 2)))
 run('inspect', graph, reject=True)
+# A valid first graph must not hide a truncated or refused second graph.
+prefix = struct.pack('<I', len(nb))
+frame = prefix + nb
+for tail in (prefix[:2], frame[:-1], prefix + graph.read_bytes()):
+    result = subprocess.run([work / 'npucc', 'inspect'], input=frame + tail, capture_output=True)
+    assert result.returncode == 1
 graph.write_bytes(run('compile', 'matmul-relu', 2, 5, 7, 11, 13, 13, 12))
 assert run('emulate', graph, data=a.tobytes() + b.tobytes()) == np.maximum(y, 0).tobytes()
 run('compile', 'matmul', 8, 16384, 11, 13, 13, 12, reject=True)

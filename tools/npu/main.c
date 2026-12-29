@@ -447,6 +447,24 @@ static int standalone(const void *data, size_t bytes, struct nbg_model *m, int r
     return nbg_model_open(data, bytes, m) == NBG_DECODE_OK && admit(m, NULL, report);
 }
 
+/* sequence.py sends one little-endian uint32 length before each graph. */
+static int inspect_stream(struct nbg_model *m)
+{
+    int seen = 0;
+    for (;;) {
+        uint32_t bytes;
+        size_t n = fread(&bytes, 1, sizeof bytes, stdin);
+        if (!n) return seen && feof(stdin) && !ferror(stdin);
+        if (n != sizeof bytes || !bytes) return 0;
+        void *data = malloc(bytes);
+        int ok = data && fread(data, 1, bytes, stdin) == bytes &&
+                 (!seen || putchar('\n') != EOF) && standalone(data, bytes, m, 1);
+        free(data);
+        if (!ok) return 0;
+        seen = 1;
+    }
+}
+
 /* Inspect a complete application pack without unpacking files. Count each
  * stored graph once and report aliases as registrations only. */
 static int inspect_pack(const uint8_t *data, size_t n)
@@ -589,6 +607,8 @@ int main(int argc, char **argv)
             ok = run_vision(&model, NULL, NULL, 0);
         if (ok) ok = write_all(b.words, bytes);
         if (vision) free(b.words);
+    } else if (argc == 2 && !strcmp(argv[1], "inspect")) {
+        ok = inspect_stream(&model);
     } else if (extract || device_sin || (argc == 3 && (!strcmp(argv[1], "emulate") || !strcmp(argv[1], "inspect")))) {
         const char *path = argv[argc - 1];
         FILE *f = fopen(path, "rb");

@@ -292,24 +292,22 @@ def _ports(compiler, payloads, operands, banks=()):
     """Compare every named tensor as the runtime does, ignoring local port names."""
     tensors = {}
     compact = []
-    with TemporaryDirectory() as tmp:
-        path = Path(tmp) / 'stage.nb'
-        for i, (payload, names) in enumerate(zip(payloads, operands, strict=True)):
-            path.write_bytes(payload)
-            report = subprocess.check_output([compiler, 'inspect', path], text=True)
-            for name, line in zip(names, report.splitlines()[1:], strict=True):
-                fields = dict(field.split('=') for field in line.split()[1:])
-                if i in banks:
-                    sizes = fields['sizes'].split(',')
-                    # The source bank removed one stride per output row.
-                    sizes[1] = str(int(sizes[1]) + banks[i][name != names[0]])
-                    fields['sizes'] = ','.join(sizes)
-                    fields['bytes'] = str(math.prod(map(int, sizes)))
-                    del fields['allocation']
-                    compact.append((name, fields))
-                    continue
-                if 'allocation' not in fields or tensors.setdefault(name, fields) != fields:
-                    raise ValueError(f'incompatible device tensor for {name!r}')
+    data = b''.join(part for p in payloads for part in (struct.pack('<I', len(p)), p))
+    reports = subprocess.check_output([compiler, 'inspect'], input=data).decode('ascii').split('\n\n')
+    for i, (names, report) in enumerate(zip(operands, reports, strict=True)):
+        for name, line in zip(names, report.splitlines()[1:], strict=True):
+            fields = dict(field.split('=') for field in line.split()[1:])
+            if i in banks:
+                sizes = fields['sizes'].split(',')
+                # The source bank removed one stride per output row.
+                sizes[1] = str(int(sizes[1]) + banks[i][name != names[0]])
+                fields['sizes'] = ','.join(sizes)
+                fields['bytes'] = str(math.prod(map(int, sizes)))
+                del fields['allocation']
+                compact.append((name, fields))
+                continue
+            if 'allocation' not in fields or tensors.setdefault(name, fields) != fields:
+                raise ValueError(f'incompatible device tensor for {name!r}')
     # A short depthwise bank supplies filters only. The adjacent full
     # tensors must still agree on every dimension and the exact affine.
     for name, fields in compact:
