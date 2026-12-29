@@ -38,7 +38,7 @@ unknown graphs. The caller supplies input codes in the chosen format.
 | `deep R C` | Q13, Q12, Q13 | Q10 ReLU of w × (x × z + w) |
 | `softmax 16 32` or `softmax 16 64` | Binary16 rows | Binary16 probabilities |
 | `layernorm R C IN_FL OUT_FL` | Signed fixed point, beta then gamma as binary32 on compiler stdin | Signed fixed point |
-| `glu R C F` | Q13 split along columns | QF with half as many columns |
+| `glu R C [I] O` | QI split along columns (default Q13) | QO with half as many columns |
 | `matmul [B ...] R K C AF BF YF` | Two batched signed matrices [B,R,K] and [B,K,C] | Signed [B,R,C] |
 | `floor R C`, `exp R C`, `sin R C` | Binary16 | Binary16 |
 | `gather R C N` | Binary16, N constant INT32 row indices on compiler stdin | N rows |

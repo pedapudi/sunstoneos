@@ -22,7 +22,7 @@ FORMATS = {
     ('Concat',): ('f16,f16,f16',),
     ('Pad',): ('q13,q13',),
     ('Sigmoid', 'Mul'): ('q13,q13',),
-    ('Relu',): ('q12,q12', 'q13,q13'),
+    ('Relu',): ('qF,qF for equal positions',),
     ('Add',): ('f16,f16,q12',),
     ('Sub',): ('f16,f16,q12',),
     ('Mul',): ('q13,q12,q12',),
@@ -30,8 +30,8 @@ FORMATS = {
     ('Add', 'Mul'): ('f16,f16,q13,q11',),
     ('MatMul',): ('qA,qB,qY (0–15, Y <= A + B)',),
     ('Softmax',): ('f16,f16',),
-    ('LayerNormalization',): (),
-    GLU: ('q13,q13', 'q13,q14'),
+    ('LayerNormalization',): ('qI,qO from q1 through q15',),
+    GLU: ('qI,qO from q0 through q15',),
     DEEP: ('q13,q12,q13,q10',),
 }
 
@@ -65,6 +65,11 @@ def check_glu(graph, shapes):
             or split.input[0] != graph.input[0].name or list(sigmoid.input) != [split.output[1]]
             or set(mul.input) != {split.output[0], sigmoid.output[0]}):
         raise ValueError('expected GLU a * Sigmoid(b) with two equal column halves a and b')
+    # Before opset 13, Split sizes were attributes, not inputs.
+    for attr in split.attribute:
+        if ((attr.name == 'split' and list(attr.ints) != [cols // 2] * 2) or
+                (attr.name == 'num_outputs' and attr.i != 2)):
+            raise ValueError('expected two equal Split outputs')
     # Split without a sizes input divides the columns equally.
     if len(split.input) == 1 and not graph.initializer:
         return
@@ -79,8 +84,8 @@ def relative_shift(graph, shapes):
     """Check the zero-left-pad and two crops of the FP32 score plane."""
     from onnx import TensorProto, helper, numpy_helper
 
-    if len(graph.input) != 1 or graph.value_info:
-        raise ValueError('expected one relative-shift input and no intermediate annotations')
+    if len(graph.input) != 1:
+        raise ValueError('expected one relative-shift input')
     (heads, frames, width), output = shapes
     if width != 2 * frames - 1 or output != (heads, frames, frames):
         raise ValueError('expected relative shift [H,T,2T-1] to [H,T,T]')
@@ -165,11 +170,12 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
     if (model.functions or model.training_info or graph.sparse_initializer or graph.quantization_annotation
             or not (conv or dense or ops in FORMATS)):
         raise ValueError('unsupported ONNX graph')
-    # Dense projections have the same float32 semantics in both supported exports.
-    ir, opset = (7, 11) if conv or ops == RELATIVE or (dense and model.ir_version == 7) else (8, 17)
-    if (any(node.domain for node in graph.node) or model.ir_version != ir
-            or [(o.domain, o.version) for o in model.opset_import] != [('', opset)]):
-        raise ValueError(f'expected ONNX IR {ir} with the default opset {opset} only')
+    # Validate operator schemas independently of the exporter’s IR version.
+    if (len(model.opset_import) != 1 or model.opset_import[0].domain or any(n.domain for n in graph.node)
+            or not 11 <= model.opset_import[0].version <= onnx.defs.onnx_opset_version()):
+        raise ValueError('expected a known default ONNX opset with input-form Pad and Slice')
+    if not graph.input or not graph.output:
+        raise ValueError('expected runtime inputs and outputs')
     inputs = [v.name for v in graph.input]
     dtype = onnx.TensorProto.INT64 if ops == GLU else onnx.TensorProto.FLOAT
     if any(t.data_location or t.external_data or t.HasField('segment') or t.name in inputs
@@ -189,16 +195,22 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
             raise ValueError('MatMul requires three fixed-point formats between q0 and q15')
         if int(parts[2][1:]) > int(parts[0][1:]) + int(parts[1][1:]):
             raise ValueError('MatMul output fraction cannot exceed the sum of input fractions')
-    elif ops == ('LayerNormalization',):
+    elif ops == ('Relu',):
         parts = (formats or '').split(',')
-        if len(parts) != 2 or not all(q in {f'q{i}' for i in range(1, 16)} for q in parts):
-            raise ValueError('LayerNormalization requires two fixed-point formats between q1 and q15')
+        if (len(parts) != 2 or parts[0] != parts[1] or not parts[0].startswith('q') or graph.initializer
+                or not -2**31 <= int(parts[0][1:]) < 2**31):
+            raise ValueError('ReLU requires matching signed 32-bit fixed-point positions')
+    elif ops in (GLU, ('LayerNormalization',)):
+        parts = (formats or '').split(',')
+        first_fl = 0 if ops == GLU else 1
+        if len(parts) != 2 or not all(q in {f'q{i}' for i in range(first_fl, 16)} for q in parts):
+            raise ValueError(f'expected two fixed-point formats between q{first_fl} and q15')
     elif formats not in FORMATS[ops]:
         raise ValueError(f"{'-'.join(ops)} requires --formats {' or '.join(FORMATS[ops])}")
     elif graph.initializer and not remap and ops not in (GLU, ('LayerNormalization',)):
         raise ValueError('expected graph inputs without constants')
 
-    onnx.checker.check_model(model)
+    onnx.checker.check_model(model, full_check=True)
     rank = 4 if conv or image or ops == ('Concat',) else 3 if ops == RELATIVE else 2
 
     if ops == ('MatMul',):
@@ -207,6 +219,12 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
         rank = len(graph.input[0].type.tensor_type.shape.dim)
         if not 2 <= rank <= 6:
             raise ValueError('MatMul requires matrices with up to four batch axes')
+
+    if ops in (('Relu',), ('Sigmoid',), ('Tanh',), ('Sigmoid', 'Mul'),
+                ('Add',), ('Sub',), ('Mul',), ('Floor',), ('Exp',), ('Sin',)):
+        rank = len(graph.input[0].type.tensor_type.shape.dim)
+        if not 1 <= rank <= 6:
+            raise ValueError('pointwise tensors must fit the six NBG dimensions')
 
     def shape(value):
         tensor = value.type.tensor_type
@@ -257,13 +275,14 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
         return ['compile', 'matmul', *map(str, left), str(right[-1]),
                 *(f[1:] for f in formats.split(','))], None
 
-    rows, cols = shapes[0]
     if ops == GLU:
+        rows, cols = shapes[0]
         check_glu(graph, shapes)
-        return ['compile', 'glu', str(rows), str(cols), formats.split(',')[1][1:]], None
+        return ['compile', 'glu', str(rows), str(cols), *(f[1:] for f in parts)], None
     if len(set(shapes)) != 1:
         raise ValueError('all tensor shapes must match without broadcasting')
     if ops == ('LayerNormalization',):
+        rows, cols = shapes[0]
         return ['compile', 'layernorm', str(rows), str(cols), *(f[1:] for f in formats.split(','))], layernorm(graph, cols, attrs)
 
     op = '-'.join(ops).lower()
@@ -288,9 +307,11 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
             op += '-rhs'
         elif ops != ('Mul', 'Add') or operands != [intermediate, extra]:
             raise ValueError('expected (x * z) + w, w + (x * z) or w * (x + z) in input order x, z, w')
+    if ops == ('Add',) and list(first.input) == inputs[::-1]:
+        inputs.reverse()
     if list(first.input) != inputs:
         raise ValueError('node operands must match graph inputs in order')
-    args = ['compile', op, str(rows), str(cols)]
+    args = ['compile', op, *map(str, shapes[0])]
     if op in ('relu', 'reciprocal'):
         args.append(formats.split(',')[0][1:])
     return args, None
@@ -299,8 +320,7 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('model', type=Path, nargs='?',
-                        help='ONNX float32 tensors (IR 8, opset 17) or Conv and relative shift '
-                             '(IR 7, opset 11). Dense projections accept both.')
+                        help='static float32 ONNX graph in a supported default opset')
     quant = parser.add_mutually_exclusive_group(required=True)
     quant.add_argument('--formats', metavar='IN[,IN[,IN]],OUT',
                        help='Target formats in graph order. f16 is IEEE binary16. '
@@ -335,7 +355,7 @@ def main():
         model = onnx.load_model_from_string(args.model.read_bytes())
         command, data = compile_args(model, args.formats, args.affine, args.calibrate, args.weight_scales)
         return subprocess.run([args.compiler, *command], input=data).returncode
-    except (OSError, ValueError, FloatingPointError, DecodeError, onnx.checker.ValidationError) as error:
+    except (OSError, ValueError, FloatingPointError, DecodeError, onnx.checker.ValidationError, onnx.shape_inference.InferenceError) as error:
         parser.error(str(error))
 
 

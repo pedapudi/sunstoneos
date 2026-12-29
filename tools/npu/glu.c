@@ -2,19 +2,18 @@
 #include "activation.h"
 #include "slice.h"
 #include "sp.h"
-#include "transpose.h"
 #include <string.h>
 
 typedef uint32_t u32;
-enum { INPUT_FL = 13, INIT = 1, LOOP = 5,
+enum { INIT = 1, LOOP = 5,
        PREFIX_WORDS = NPU_GLU_PREFIX_WORDS };
 _Static_assert(PREFIX_WORDS == 2 + 4 * (3 + INIT + LOOP), "GLU program length");
 
-static int supported(u32 rows, u32 cols, u32 fraction)
+static int supported(u32 rows, u32 cols, unsigned input_fl, unsigned output_fl)
 {
     return rows && rows <= 8191 && cols && cols <= 8191 && cols % 16 == 0 &&
-           rows * cols % 256 == 0 && 2 * rows * cols <= UINT16_MAX &&
-           (fraction == 13 || fraction == 14);
+           rows * cols % 256 == 0 && 2 * rows * cols <= (512 - 96) * 1024 &&
+           input_fl <= 15 && output_fl <= 15;
 }
 
 /* The stream processor interleaves B and A. One multiplier scales and
@@ -79,17 +78,10 @@ static int descriptor(u32 rows, u32 cols, u32 input_fl, u32 slot, int shared, u3
     return 1;
 }
 
-static int projection(u32 rows, u32 cols, unsigned input_fl, unsigned output_fl)
-{
-    return rows && rows <= 8191 && cols && cols <= 8191 && !(cols % 16) &&
-           !(rows * cols % 256) && 2 * rows * cols <= (512 - 96) * 1024 &&
-           input_fl <= 15 && output_fl <= 15;
-}
-
 int npu_glu_projection(u32 rows, u32 cols, unsigned input_fl, unsigned output_fl,
                        u32 slot, u32 d[48], u32 prefix[NPU_GLU_PREFIX_WORDS])
 {
-    if (!prefix || slot > 255 || !projection(rows, cols, input_fl, output_fl) ||
+    if (!prefix || slot > 255 || !supported(rows, cols, input_fl, output_fl) ||
         !descriptor(rows, cols, input_fl, slot, 1, d)) return 0;
     program(prefix, slot, input_fl, output_fl);
     return 1;
@@ -101,19 +93,18 @@ int npu_glu_projection_fl(const u32 d[48])
     return 127 - (int)exponent;
 }
 
-int npu_glu_lower(u32 rows, u32 cols, u32 fraction, u32 d[144], u32 operations[32],
+int npu_glu_lower(u32 rows, u32 cols, unsigned input_fl, unsigned output_fl, u32 d[144], u32 operations[32],
                   u32 patches[105], u32 ranges[8], u32 states[72], u32 *sram)
 {
-    if (!supported(rows, cols, fraction) || !d || !operations || !patches ||
-        !ranges || !states || !sram) return 0;
+    if (!supported(rows, cols, input_fl, output_fl) || 2 * rows * cols > UINT16_MAX ||
+        !d || !operations || !patches || !ranges || !states || !sram) return 0;
 
     /* Two bytes per value make the half-row pitch equal to cols. */
     const u32 plane = rows * cols, a = 96 * 1024, b = a + plane, end = b + plane;
-    npu_slice_half(d, rows, cols, end);
+    *sram = npu_slice_half(d, rows, cols, end);
     memcpy(d + 48, d, 48 * sizeof(*d));
-    *sram = end + NPU_TRANSPOSE_SCRATCH;
 
-    if (!descriptor(rows, cols, INPUT_FL, 0, 0, d + 96)) return 0;
+    if (!descriptor(rows, cols, input_fl, 0, 0, d + 96)) return 0;
 
     const u32 last = UINT32_MAX;
     const u32 ops[][8] = {
@@ -139,7 +130,7 @@ int npu_glu_lower(u32 rows, u32 cols, u32 fraction, u32 d[144], u32 operations[3
     for (u32 i = 1; i <= 3; ++i) {
         ranges[2 * i] = off;
         if (i == 3) {
-            program(states + off / 4, 0, INPUT_FL, fraction);
+            program(states + off / 4, 0, input_fl, output_fl);
             off += 4 * PREFIX_WORDS;
         }
         memcpy(states + off / 4, execute, sizeof execute);
@@ -172,10 +163,10 @@ static float sigmoid(int code)
     return a + (b - a) * ((float)rem / step);
 }
 
-static int evaluate(u32 rows, u32 cols, unsigned input_fl, unsigned output_fl,
-                    const void *input, void *output)
+int npu_glu_evaluate(u32 rows, u32 cols, unsigned input_fl, unsigned output_fl,
+                     const void *input, void *output)
 {
-    if (!input || !output) return 0;
+    if (!supported(rows, cols, input_fl, output_fl) || !input || !output) return 0;
     float gain = (float)(1u << output_fl) / (1u << input_fl);
     int grid = 1 << (15 - input_fl);
     const unsigned char *src = input;
@@ -192,17 +183,4 @@ static int evaluate(u32 rows, u32 cols, unsigned input_fl, unsigned output_fl,
         dst += cols;
     }
     return 1;
-}
-
-int npu_glu_evaluate(u32 rows, u32 cols, u32 fraction, const void *input, void *output)
-{
-    return supported(rows, cols, fraction) &&
-           evaluate(rows, cols, INPUT_FL, fraction, input, output);
-}
-
-int npu_glu_projection_run(u32 rows, u32 cols, unsigned input_fl, unsigned output_fl,
-                           const void *input, void *output)
-{
-    return projection(rows, cols, input_fl, output_fl) &&
-           evaluate(rows, cols, input_fl, output_fl, input, output);
 }

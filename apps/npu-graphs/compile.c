@@ -82,14 +82,14 @@ const void *compile_checked(const struct npu_graph_runtime *g, struct npu_graph_
     else if (!strcmp(name, "graph-concat")) n = npu_concat(binary, 16, 8, 2, 3);
     else if (!strcmp(name, "graph-mm")) n = npu_matmul(binary, 1, (uint32_t[]){4}, 16, 44, 16, 13, 12, 10);
     else if (!strcmp(name, "graph-deep")) n = npu_deep(binary, 16, 176);
-    else if (!strcmp(name, "graph-glu")) n = npu_glu(binary, 16, 176, 13);
+    else if (!strcmp(name, "graph-glu")) n = npu_glu(binary, 16, 176, 13, 13);
     else if (!strcmp(name, "graph-ln64")) n = npu_layernorm(binary, 16, 64, npu_graph_ln64, npu_graph_ln64 + 64, 13, 13);
     else if (!strcmp(name, "graph-ln176")) n = npu_layernorm(binary, 16, 176, npu_graph_ln176, npu_graph_ln176 + 176, 13, 13);
     else if (!strcmp(name, "graph-sm32")) n = npu_softmax(binary, 16, 32);
     else if (!strcmp(name, "graph-sm64")) n = npu_softmax(binary, 16, 64);
-    else if (!strcmp(name, "graph-sh-floor")) n = npu_unary(binary, SHADER_FLOOR, 16, 64);
-    else if (!strcmp(name, "graph-sh-exp")) n = npu_unary(binary, SHADER_EXP, 16, 64);
-    else if (!strcmp(name, "graph-sh-sin")) n = npu_unary(binary, SHADER_SIN, 16, 64);
+    else if (!strcmp(name, "graph-sh-floor")) n = npu_unary(binary, SHADER_FLOOR, 2, (uint32_t[]){64,16});
+    else if (!strcmp(name, "graph-sh-exp")) n = npu_unary(binary, SHADER_EXP, 2, (uint32_t[]){64,16});
+    else if (!strcmp(name, "graph-sh-sin")) n = npu_unary(binary, SHADER_SIN, 2, (uint32_t[]){64,16});
     else if (!strcmp(name, "graph-sh-resize")) n = npu_resize(binary, 8, 8, 4);
     else if (!strcmp(name, "graph-sh-pad")) n = npu_pad(binary, 8, 8, 4);
     else if (!strcmp(name, "graph-sh-gather")) {
@@ -98,7 +98,7 @@ const void *compile_checked(const struct npu_graph_runtime *g, struct npu_graph_
     } else if (!strcmp(name, "linear-i16-per-row")) n = npu_projection(binary, &npu_graph_projection);
     else for (unsigned i = 0; i < sizeof cases / sizeof *cases; ++i) {
         if (strcmp(name, cases[i].name)) continue;
-        n = npu_matrix(binary, cases[i].op, 16, 176, cases[i].fraction);
+        n = npu_pointwise(binary, cases[i].op, 2, (uint32_t[]){176,16}, cases[i].fraction);
         break;
     }
     receipt->compile[index].ticks = ss_counter_ticks() - start;

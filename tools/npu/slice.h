@@ -10,8 +10,8 @@ int npu_slice_load(uint32_t descriptor[48], uint32_t heads, uint32_t rows, uint3
                    uint32_t sram_offset);
 
 /* For a validated GLU shape, patch the input at either half row and
- * reserve NPU_TRANSPOSE_SCRATCH bytes at scratch_offset for both loads. */
-void npu_slice_half(uint32_t descriptor[48], uint32_t rows, uint32_t half_bytes,
+ * return the end of the shared NT read window. */
+uint32_t npu_slice_half(uint32_t descriptor[48], uint32_t rows, uint32_t half_bytes,
                    uint32_t scratch_offset);
 
 /* Align relative scores in SRAM. Patch the source at 2 * (rows - 1) bytes

@@ -180,7 +180,7 @@ static void mapping(u32 *m, u32 start, int pack)
 int shader_elementwise(enum shader_op op, u32 elements, u32 *code, u32 *state)
 {
     u32 bytes = shader_code_bytes(op);
-    if (!bytes || !code || !state || !elements || elements >= 65536 || elements % 32) return 0;
+    if (!bytes || !code || !state || !elements || elements >= 65536) return 0;
     /* Exp places log2(e) beside the input scale, so the fourth
      * affine constant travels in a separate scalar packet. */
     u32 extra = op == SHADER_EXP;
@@ -216,7 +216,7 @@ int shader_elementwise(enum shader_op op, u32 elements, u32 *code, u32 *state)
         *p++ = INV_PI;
     }
     u32 temps = op == SHADER_FLOOR ? 3 : op == SHADER_EXP ? 4 : 5;
-    shader_dispatch(p, bytes / 16, temps, 1, elements / 32, 1, 1);
+    shader_dispatch(p, bytes / 16, temps, 1, (elements + 31) / 32, 1, 1);
     return 1;
 }
 

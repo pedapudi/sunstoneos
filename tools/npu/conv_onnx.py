@@ -14,7 +14,7 @@ def _affine(values):
         raise ValueError('Conv calibration requires a finite nonzero range for each tensor')
     # Use the stored binary32 scale, but round the zero point directly
     # to an integer. Rounding the quotient to binary32 can create a tie.
-    return scale, round(-lo / float(scale))
+    return scale, min(255, round(-lo / float(scale)))
 
 
 def _forward(images, weights, bias, chain):

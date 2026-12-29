@@ -26,8 +26,8 @@ enum npu_op { NPU_RELU, NPU_ADD, NPU_SUB, NPU_MUL, NPU_CONV,
  * budget for fewer than 192 inputs, which fit one load. */
 enum { NPU_SMALL_BYTES = 11744, NPU_PROJECTION_BYTES = 4928 + NPU_LINEAR_COEFF_MAX + 360 };
 struct npu_buffer { uint32_t *words; size_t bytes; };
-size_t npu_matrix(struct npu_buffer out, enum npu_op op,
-                  uint32_t rows, uint32_t cols, unsigned fraction);
+/* Extents are innermost first, like the NBG ports. */
+size_t npu_pointwise(struct npu_buffer, enum npu_op, unsigned rank, const uint32_t *sizes, int fraction);
 size_t npu_convolution(struct npu_buffer out, const struct npu_conv *conv);
 
 /* Two padded 3x3 stride-two ReLU stages, UINT8 NCHW.
@@ -42,13 +42,13 @@ size_t npu_matmul(struct npu_buffer, unsigned axes, const uint32_t *sizes,
                   unsigned left, unsigned right, unsigned result);
 size_t npu_dual(struct npu_buffer, const struct npu_conv branches[2]);
 size_t npu_deep(struct npu_buffer, uint32_t rows, uint32_t cols);
-size_t npu_glu(struct npu_buffer, uint32_t rows, uint32_t cols, unsigned fraction);
+size_t npu_glu(struct npu_buffer, uint32_t rows, uint32_t cols, unsigned input_fl, unsigned output_fl);
 size_t npu_softmax(struct npu_buffer, uint32_t rows, uint32_t cols);
 size_t npu_layernorm(struct npu_buffer, uint32_t rows, uint32_t cols, const float *beta, const float *gamma,
                      unsigned input_fl, unsigned output_fl);
 /* Signed Qf denominators, fixed numerator one, saturated Q15 result. */
 size_t npu_reciprocal(struct npu_buffer, uint32_t rows, uint32_t cols, unsigned fraction);
-size_t npu_unary(struct npu_buffer, enum shader_op, uint32_t rows, uint32_t cols);
+size_t npu_unary(struct npu_buffer, enum shader_op, unsigned rank, const uint32_t *sizes);
 /* Binary16 row selection with signed INT32 selectors, packed little endian. */
 size_t npu_gather(struct npu_buffer, uint32_t rows, uint32_t cols, uint32_t count, const void *indices);
 /* Concatenate two batch-one binary16 NCHW tensors along the channel axis. */

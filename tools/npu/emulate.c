@@ -329,7 +329,7 @@ static int context(const struct run *r)
                                    c.residual_fl, c.norm_fl) &&
            npu_transpose_run(nn + 30 * 48, high, low) && npu_linear_run(&c.gate, low, high) &&
            npu_transpose_run(nn + 32 * 48, high, paired) &&
-           npu_glu_projection_run(N, H, c.gate_fl, c.output_fl, paired, r->output + r->y[0].logical_bytes);
+           npu_glu_evaluate(N, H, c.gate_fl, c.output_fl, paired, r->output + r->y[0].logical_bytes);
 }
 
 /* The NN writes [head, channel, frame]. Q and V export each head
@@ -431,9 +431,8 @@ static int feedforward(const struct run *r, int entry)
 static int elementwise(const struct run *r, unsigned op)
 {
     const struct nbg_model *m = &r->model;
-    unsigned rows = r->x[0].sizes[1], cols = r->x[0].sizes[0];
     enum npu_op kind;
-    int chain = m->header.operation_count == 3;
+    int chain = m->header.input_count == 3 && m->header.operation_count == 3;
     if (chain) {
         struct nbg_patch read;
         if (!nbg_model_patch(m, 7, &read)) return 0;
@@ -449,11 +448,12 @@ static int elementwise(const struct run *r, unsigned op)
     } else if (op == 2) kind = NPU_MUL;
     else if (op == 6) {
         struct nbg_span desc;
-        if (!nbg_model_section(m, NBG_NN, &desc) || desc.bytes != 192) return 0;
+        if (!nbg_model_section(m, NBG_NN, &desc) || desc.bytes < 192) return 0;
         /* Bit 29 of word 27 selects the second input's sign. */
         kind = desc.data[27 * 4 + 3] & 0x20 ? NPU_SUB : NPU_ADD;
     } else return 0;
-    if (!matches(r, npu_matrix(r->canonical, kind, rows, cols, r->y[0].fixed_position))) return 0;
+    if (!matches(r, npu_pointwise(r->canonical, kind, r->x[0].dimensions, r->x[0].sizes,
+                                     r->y[0].fixed_position))) return 0;
     size_t plane = r->y[0].logical_bytes;
     for (size_t i = 0; i < plane; i += 2) {
         const uint8_t *p = r->input + i;
@@ -510,11 +510,31 @@ static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, 
     if (h->output_count > 2)
         return h->output_count == 4 && h->input_count == 1 && feedforward(&r, 1);
     if (r.x[0].format == 2 || r.x[0].format == 3) return convolution(&r);
-    /* MatMul uses input 0 as the dynamic kernel. Elementwise Mul uses input 1. */
-    if (op.kind == 2 && h->input_count == 2 && op.patch_count == 4) {
-        struct nbg_patch kernel;
-        if (!nbg_model_patch(&r.model, 2, &kernel)) return 0;
-        if (kernel.index == 0) return matmul(&r);
+    if (h->layer_count == 1 && (op.kind == 7 ||
+        (h->input_count == 2 && (op.kind == 2 || op.kind == 6)))) {
+        r.canonical = standalone;
+        /* MatMul uses input 0 as the dynamic kernel. Mul uses input 1.
+         * Multi-layer networks can begin with the same operation. */
+        if (op.kind == 2 && op.patch_count == 4) {
+            struct nbg_patch kernel;
+            if (!nbg_model_patch(&r.model, 2, &kernel)) return 0;
+            if (kernel.index == 0) return matmul(&r);
+        }
+        return elementwise(&r, op.kind);
+    }
+    if (op.kind == 1 && h->input_count == 1 && in_bytes == out_bytes &&
+        !r.model.sections[NBG_DYNA_IO].bytes && !r.model.sections[NBG_COEFF_TABLE].bytes) {
+        struct nbg_span span;
+        if (!nbg_model_table(&r.model, NBG_PPU_INSTR_TABLE, 0, &span)) return 0;
+        enum shader_op op = span.bytes == shader_code_bytes(SHADER_FLOOR) ? SHADER_FLOOR :
+                            span.bytes == shader_code_bytes(SHADER_EXP) ? SHADER_EXP : SHADER_SIN;
+        if (!matches(&r, npu_unary(r.canonical, op, r.x[0].dimensions, r.x[0].sizes))) return 0;
+        for (size_t i = 0; i < out_bytes; i += 2) {
+            int16_t result;
+            if (!shader_evaluate(op, code(r.input + i), &result)) return 0;
+            memcpy(r.output + i, &result, 2);
+        }
+        return 1;
     }
     if (r.x[0].dimensions == 4) {
         if (h->input_count == 2 && r.x[0].format == 1) {
@@ -543,8 +563,8 @@ static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, 
     if (op.kind == 8) {
         if (h->input_count == 2) return temporal(&r);
         if (r.x[0].quantization == 2) return projection(&r);
-        return matches(&r, npu_glu(r.canonical, rows, cols, fraction)) &&
-               npu_glu_evaluate(rows, cols, fraction, input, output);
+        return matches(&r, npu_glu(r.canonical, rows, cols, r.x[0].fixed_position, fraction)) &&
+               npu_glu_evaluate(rows, cols, r.x[0].fixed_position, fraction, input, output);
     }
     if (op.kind == 6 && h->input_count == 1) {
         if (h->operation_count == 30) return feedforward(&r, 0);
@@ -567,16 +587,6 @@ static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, 
                    matches(&r, npu_gather(r.canonical, rows, cols, count, span.data)) &&
                    shader_gather_run(rows, cols, count, span.data, input, output);
         }
-        if (!nbg_model_table(&r.model, NBG_PPU_INSTR_TABLE, 0, &span)) return 0;
-        enum shader_op op = span.bytes == shader_code_bytes(SHADER_FLOOR) ? SHADER_FLOOR :
-                            span.bytes == shader_code_bytes(SHADER_EXP) ? SHADER_EXP : SHADER_SIN;
-        if (!matches(&r, npu_unary(r.canonical, op, rows, cols))) return 0;
-        for (size_t i = 0; i < out_bytes; i += 2) {
-            int16_t result;
-            if (!shader_evaluate(op, code(r.input + i), &result)) return 0;
-            memcpy(r.output + i, &result, 2);
-        }
-        return 1;
     }
     r.canonical = standalone;
     return elementwise(&r, op.kind);

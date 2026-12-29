@@ -52,9 +52,9 @@ def calibrate(samples, weights, bias, weight_scales=None):
     ws = weight_scales
     if ws is None:
         ws = np.abs(weights).max(axis=1) / np.float32(127)
-        # A zero channel can use any step. Give its bias the widest
-        # channel's range, or a unit step if all weights are zero.
-        ws[~weights.any(axis=1)] = ws.max() or 1
+        # A constant output needs no weight codes. Set its step after calibration.
+        zero = ~weights.any(axis=1)
+        ws[zero] = 1
     if (ws.shape != (outputs,) or ws.dtype != np.float32
             or not np.isfinite(ws).all() or (ws <= 0).any()):
         raise ValueError('expected one finite positive float32 scale per output')
@@ -66,19 +66,32 @@ def calibrate(samples, weights, bias, weight_scales=None):
         w = np.rint(weights / ws[:, None])
         if (np.abs(w) > 127).any():
             raise ValueError('weight codes exceed the symmetric INT8 range')
-        b = np.rint(bias / (xs * ws))
-        if (b < -2**31).any() or (b >= 2**31).any():
-            raise ValueError('quantized bias exceeds int32')
-
         # Follow the Mimus readout order. A static graph shares one input
         # step across rows. The calibration reference uses the original bias.
-        x = np.rint(samples * (np.float32(1) / xs)).clip(-32767, 32767)
+        # A subnormal step can overflow the reciprocal even for bounded codes.
+        x = samples / xs if xs < np.finfo(np.float32).tiny else samples * (np.float32(1) / xs)
+        x = np.rint(x).clip(-32767, 32767)
         sums = x.astype(np.int64) @ w.astype(np.int64).T
         reference = sums.astype(np.float32) * ws * xs + bias
         # Match the output headroom in the Mimus linear simulator study.
         ys = np.float32(float(np.abs(reference).max()) * 1.0001 / 32767)
         if ys == 0:
             raise ValueError('calibration rows must span a nonzero output range')
+
+        if weight_scales is None and zero.any():
+            # Encode constants directly in output units, independent of other kernels.
+            ws[zero] = min(float(ys) / float(xs), float(np.finfo(np.float32).max))
+        # linear.c rounds the channel multiplier once. Its descriptor also
+        # stores channel zero with the product rounded before division.
+        m = (ws.astype(np.float64) * xs / ys).astype(np.float32)
+        step = xs * ws
+        if (m.min() < np.finfo(np.float32).tiny or m.max() >= 2
+                or not np.finfo(np.float32).tiny <= step[0] / ys < 2):
+            raise ValueError('linear requires normal float32 channel multipliers below 2')
+        # The simulator rounds both the bias step and quotient to binary32.
+        b = np.rint(bias / step)
+        if (b < -2**31).any() or (b >= 2**31).any():
+            raise ValueError('quantized bias exceeds int32')
     return xs, ys, w.astype('i1').tobytes() + b.astype('<i4').tobytes() + ws.astype('<f4').tobytes()
 
 
@@ -92,19 +105,21 @@ def linear(graph, shapes, shape, calibration, weight_scales=None):
     from onnx import helper, numpy_helper
 
     params = {t.name: t for t in graph.initializer}
-    if len(graph.input) != 1 or len(params) != 2:
-        raise ValueError('expected one activation matrix and constant weights and bias')
+    if len(graph.input) != 1:
+        raise ValueError('expected one activation matrix')
     (rows, width), (out_rows, outputs) = shapes
     node = graph.node[0]
     attrs = {a.name: helper.get_attribute_value(a) for a in node.attribute}
+    alpha = beta = 1
     transpose = False
     intermediate = {}
     if node.op_type == 'Gemm':
         transpose = attrs.pop('transB', 0)
-        if (len(node.input) != 3 or transpose not in (0, 1) or attrs.get('transA', 0)
-                or attrs.get('alpha', 1) != 1 or attrs.get('beta', 1) != 1):
-            raise ValueError('expected Gemm with bias, transA=0 and unit alpha and beta')
-        x, weights, bias = node.input
+        if transpose not in (0, 1) or attrs.get('transA', 0):
+            raise ValueError('expected Gemm with transA=0 and transB=0 or 1')
+        alpha, beta = attrs.get('alpha', 1), attrs.get('beta', 1)
+        x, weights = node.input[:2]
+        bias = node.input[2] if len(node.input) == 3 else ''
     else:
         product, add = graph.node[-2:]
         x, weights = product.input
@@ -119,18 +134,25 @@ def linear(graph, shapes, shape, calibration, weight_scales=None):
         if result not in add.input:
             raise ValueError('expected the matrix product to feed the bias Add')
         bias = add.input[1] if add.input[0] == result else add.input[0]
-    if x != graph.input[0].name or {weights, bias} != params.keys():
-        raise ValueError('expected input times constant matrix plus constant bias')
+    if x != graph.input[0].name or {weights, bias} - {''} != params.keys():
+        raise ValueError('expected input times constant matrix with optional constant bias')
     for value in graph.value_info:
         if shape(value) != intermediate.pop(value.name, None):
             raise ValueError('unexpected projection intermediate')
-    kernel, offset = params[weights], params[bias]
+    kernel = params[weights]
     dims = (outputs, width) if transpose else (width, outputs)
-    if rows != out_rows or tuple(kernel.dims) != dims or tuple(offset.dims) not in ((outputs,), (1, outputs)):
-        raise ValueError('expected [R,K] times [K,N] and one bias per output')
+    if rows != out_rows or tuple(kernel.dims) != dims:
+        raise ValueError('expected [R,K] times [K,N]')
     w = numpy_helper.to_array(kernel)
+    if alpha != 1:
+        w = w * alpha
+    offset = np.zeros(outputs, dtype=np.float32)
+    if bias:
+        value = numpy_helper.to_array(params[bias])
+        if value.shape not in ((), (1,), (1, 1), (outputs,), (1, outputs)):
+            raise ValueError('expected a scalar or one bias per output')
+        offset[:] = value.reshape(-1) * beta
     scales = _array(weight_scales) if weight_scales is not None else None
-    xs, ys, data = calibrate(_array(calibration), w if transpose else w.T,
-                             numpy_helper.to_array(offset).reshape(-1), scales)
+    xs, ys, data = calibrate(_array(calibration), w if transpose else w.T, offset, scales)
     return ['compile', 'linear', str(rows), str(width), str(outputs),
             format(xs, '.9g'), format(ys, '.9g')], data

@@ -67,7 +67,7 @@ static int descriptor(enum sp_op op, uint32_t rows, uint32_t cols, uint32_t firs
      * image cache in 256-byte units immediately above its 96 KiB workspace. */
     uint32_t x = cols < 127 ? cols : 127;
     uint32_t y = rows < 320 / x ? rows : 320 / x;
-    if (y > 127) return 0;
+    if (y > 127) y = 127;
     uint32_t extent = rows << 19 | cols << 6;
     uint32_t row = cols * 2, plane = row * rows;
     uint32_t high = plane & 0xffff0000u;

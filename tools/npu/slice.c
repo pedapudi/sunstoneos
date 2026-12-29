@@ -39,10 +39,19 @@ static void window(u32 *d, u32 start, u32 scratch)
     d[21] = 0x03ffffff;
 }
 
-void npu_slice_half(u32 d[48], u32 rows, u32 bytes, u32 start)
+/* Read two packed tiles in alternation, with the same minimum
+ * window for a head and a cropped half of a GLU input. */
+static u32 read_window(u32 plane)
+{
+    return 2 * plane < NPU_TRANSPOSE_SCRATCH ? NPU_TRANSPOSE_SCRATCH : 2 * plane;
+}
+
+u32 npu_slice_half(u32 d[48], u32 rows, u32 bytes, u32 start)
 {
     blocks(d, 1, rows, bytes, 2 * bytes);
-    window(d, start, NPU_TRANSPOSE_SCRATCH);
+    u32 scratch = read_window(rows * bytes);
+    window(d, start, scratch);
+    return start + scratch;
 }
 
 int npu_slice_load(u32 d[48], u32 heads, u32 rows, u32 cols, u32 offset)
@@ -52,9 +61,7 @@ int npu_slice_load(u32 d[48], u32 heads, u32 rows, u32 cols, u32 offset)
     u32 plane = 2 * rows * cols;
     if (plane > UINT16_MAX || plane % 256) return 0;
     u32 end = offset + heads * plane;
-    /* Double-buffer one head at a time in the NT read window. */
-    u32 scratch = 2 * plane;
-    if (scratch < NPU_TRANSPOSE_SCRATCH) scratch = NPU_TRANSPOSE_SCRATCH;
+    u32 scratch = read_window(plane);
     if (end + scratch > SRAM_END) return 0;
     blocks(d, heads, rows, 2 * cols, 2 * cols);
     window(d, end, scratch);

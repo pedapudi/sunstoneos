@@ -248,6 +248,27 @@ run('compile', 'mul-add', 1024, 256, reject=True)  # No room for the intermediat
 assert hashlib.sha256(run('compile', 'mul-add-rhs', 17, 173)).hexdigest() == (
     '9231814c8103c3937fff1285997872212a98bda005a035ea7efe0b02fcefd2a4')
 run('compile', 'relu', 8192, 1, 12, reject=True)
-run('compile', 'relu', 1, 1, 14, reject=True)
+run('compile', 'relu', 1, 1, 2147483648, reject=True)
+# A batch is one logical operation with several launches. Compare the
+# relocation and program slot on the second sample against SDK exports.
+for op, extra, digest in (
+    ('relu', [14], '85c22131beec958374ed4aab77079e1f415a044819de56df814e9033244ac079'),
+    ('add', [], '6d5379bfd4c2b537239219f3f59b32e9ec0f27e1fdc9fd6b3569dcea9a6c8cc9'),
+):
+    graph.write_bytes(run('compile', op, 2, 3, 8, 16, *extra))
+    assert hashlib.sha256(graph.read_bytes()).hexdigest() == digest
+    x = np.arange(-384, 384, dtype='<i2')
+    if op == 'relu':
+        assert run('emulate', graph, data=x.tobytes()) == np.maximum(x, 0).tobytes()
+    else:
+        assert run('emulate', graph, data=(x / 4096).astype('<f2').tobytes() + bytes(x.nbytes)) == x.tobytes()
+# An aligned total of 448 bytes hides the 56-byte channel stride.
+# Silicon pads each plane if word 19 incorrectly advertises alignment.
+data = bytes((9+4)*4 + (36+4)*8)
+nb = run('compile', 'subsample2', 32, 28, 1, 4, 1, 0, .25, 0, 1, 0,
+         16, 14, 4, 8, 1, 0, .25, 0, 1, 0, data=data)
+nn = next(offset for section, offset in (struct.unpack_from('<II', nb, i)
+          for i in range(60, 60 + 44 * struct.unpack_from('<I', nb, 56)[0], 44)) if section == 7)
+assert not struct.unpack_from('<I', nb, nn + 192 + 19*4)[0] & (1 << 27)
 run('emulate', args.graphs / 'sm32/export_nbg_unify/network_binary.nb', data=bytes(5632), reject=True)
 print('Matched native NBG graphs, reference outputs and arithmetic boundaries. Invalid inputs refused.')
