@@ -35,9 +35,10 @@ size_t npu_convolution(struct npu_buffer out, const struct npu_conv *conv);
 size_t npu_subsample2(struct npu_buffer, const struct npu_conv stages[2]);
 size_t npu_projection(struct npu_buffer out, const struct npu_linear *linear);
 
-/* The dense batch product has two runtime operands. Fraction counts
+/* The two runtime operands share 0 to 4 batch axes, innermost first. Fraction counts
  * denote signed INT16 fixed-point codes, in left, right and result order. */
-size_t npu_matmul(struct npu_buffer, uint32_t batch, uint32_t rows, uint32_t inner, uint32_t cols,
+size_t npu_matmul(struct npu_buffer, unsigned axes, const uint32_t *sizes,
+                  uint32_t rows, uint32_t inner, uint32_t cols,
                   unsigned left, unsigned right, unsigned result);
 size_t npu_dual(struct npu_buffer, const struct npu_conv branches[2]);
 size_t npu_deep(struct npu_buffer, uint32_t rows, uint32_t cols);
@@ -108,7 +109,7 @@ size_t npu_entry(struct npu_buffer, const struct npu_entry *);
 size_t npu_subsample(struct npu_buffer, const struct npu_subsample_kernel stages[3],
                      const struct npu_cancel *cancel);
 
-/* The subsampler is the largest graph. Each of its three kernels
+/* The subsampler is the largest encoder graph. Each of its three kernels
  * stores groups of nine INT16 taps, at most 21 bits per symbol. Allow
  * 64-byte alignment per core and separate headers and bias planes. */
 enum {
@@ -130,7 +131,7 @@ size_t npu_encoder_block(struct npu_buffer, const char *name, const int *fractio
                          const void *data, size_t bytes, const struct npu_cancel *cancel);
 
 /* Emulator scratch is separate from compilation. Keep it off task stacks. */
-struct npu_workspace {
+struct npu_decode_workspace {
     uint32_t canonical[NPU_GRAPH_BYTES / 4];
     union {
         struct {
@@ -161,6 +162,15 @@ struct npu_workspace {
             int16_t weights[NPU_SUB_WEIGHTS], scratch[NPU_SUBSAMPLE_SCRATCH];
             int32_t bias[3][176];
         } subsample;
+    };
+};
+
+/* Softmax and pointwise graphs can reuse the entire workspace for
+ * reconstruction because they have no separate decoded parameters. */
+struct npu_workspace {
+    union {
+        struct npu_decode_workspace decoded;
+        uint32_t standalone[sizeof(struct npu_decode_workspace) / sizeof(uint32_t)];
     };
 };
 

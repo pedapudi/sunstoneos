@@ -39,7 +39,7 @@ unknown graphs. The caller supplies input codes in the chosen format.
 | `softmax 16 32` or `softmax 16 64` | Binary16 rows | Binary16 probabilities |
 | `layernorm R C IN_FL OUT_FL` | Signed fixed point, beta then gamma as binary32 on compiler stdin | Signed fixed point |
 | `glu R C F` | Q13 split along columns | QF with half as many columns |
-| `matmul B R K C AF BF YF` | Two batched signed matrices [B,R,K] and [B,K,C] | Signed [B,R,C] |
+| `matmul [B ...] R K C AF BF YF` | Two batched signed matrices [B,R,K] and [B,K,C] | Signed [B,R,C] |
 | `floor R C`, `exp R C`, `sin R C` | Binary16 | Binary16 |
 | `gather R C N` | Binary16, N constant INT32 row indices on compiler stdin | N rows |
 | `resize W H C`, `pad W H C` | NCHW image, binary16 or Q13 respectively | Double both dimensions or zero-pad one pixel per side |
@@ -101,7 +101,9 @@ Use `--calibrate rows.npy` with float32 samples shaped [M, K]. Supply
 `--weight-scales scales.npy` to preserve the original channel steps.
 Otherwise [calibration](quantize.py) derives them from per-channel peaks.
 The eight-row profile supports K × N of 176 × 176, 176 × 352, 176 × 704 and 704 × 176.
-The separate batched MatMul accepts square outputs of width 8 or 16,
+Standalone MatMul accepts two runtime matrices with zero to four matching
+batch dimensions, without broadcasting. For ONNX use `--formats qA,qB,qY`
+with fractions 0 through 15 and Y ≤ A + B. Each product has square output of width 8 or 16,
 K up to 64 and whole 64-byte operand planes. Inspect the
 compiled tensor scales before encoding new inputs.
 

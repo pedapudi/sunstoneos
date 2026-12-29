@@ -25,7 +25,7 @@
 struct run {
     struct nbg_model model;
     struct nbg_tensor x[8], y[4];
-    struct npu_workspace *work;
+    struct npu_decode_workspace *work;
     struct npu_buffer canonical;
     const uint8_t *input;
     uint8_t *output;
@@ -56,7 +56,7 @@ static const uint32_t *words(const struct run *r, enum nbg_section_id id)
 
 static int projection(const struct run *r)
 {
-    struct npu_workspace *w = r->work;
+    struct npu_decode_workspace *w = r->work;
     const struct nbg_tensor *x = r->x, *y = r->y;
     struct npu_linear l = {.rows=x->sizes[1],.inputs=x->sizes[0],.outputs=y->sizes[0]};
     unsigned loads = npu_transpose_loads(l.inputs), stores = npu_transpose_stores(l.outputs);
@@ -79,7 +79,7 @@ static int projection(const struct run *r)
 
 static int convolution(const struct run *r)
 {
-    struct npu_workspace *w = r->work;
+    struct npu_decode_workspace *w = r->work;
     struct npu_conv c[2];
     uint32_t xs[2], ys[2], d[48];
     unsigned count = r->model.header.output_count;
@@ -133,10 +133,10 @@ static int convolution(const struct run *r)
 static int matmul(const struct run *r)
 {
     const struct nbg_tensor *a = r->x, *b = a + 1, *y = r->y;
-    unsigned batch = a->sizes[2];
-    if (r->model.header.input_count != 2 ||
-        !matches(r, npu_matmul(r->canonical, batch, a->sizes[1], a->sizes[0], b->sizes[0],
+    if (!matches(r, npu_matmul(r->canonical, a->dimensions - 2, a->sizes + 2,
+                               a->sizes[1], a->sizes[0], b->sizes[0],
                                a->fixed_position, b->fixed_position, y->fixed_position))) return 0;
+    unsigned batch = r->model.header.operation_count - 1;
     size_t left = a->logical_bytes / batch, right = b->logical_bytes / batch, result = y->logical_bytes / batch;
     for (unsigned i = 0; i < batch; ++i)
         if (!npu_matmul_run(words(r, NBG_NN) + i * 48, r->input + i * left,
@@ -256,7 +256,7 @@ static int temporal(const struct run *r)
     memcpy(d, desc.data + 9 * sizeof d, sizeof d);
     if (!sp_residual_fractions(d, &point, &t.output_fl) || point < 0 || point > 30) return 0;
     t.point_fl = point;
-    struct npu_workspace *w = r->work;
+    struct npu_decode_workspace *w = r->work;
     if (!npu_depthwise_decode(dw.data, dw.bytes, &t.depth, w->temporal.kernel, w->temporal.offsets) ||
         t.depth.output_fl > 30) return 0;
     struct npu_linear l = {.rows=N,.inputs=C,.outputs=C,
@@ -280,7 +280,7 @@ static int temporal(const struct run *r)
 /* The first projection produces one channel per input of the second.
  * Pack their biases and gains consecutively. Encoded gains already
  * include both tensor scales. */
-static int fused_linear(struct npu_workspace *w, struct npu_linear *l, unsigned second,
+static int fused_linear(struct npu_decode_workspace *w, struct npu_linear *l, unsigned second,
                         const uint8_t *descriptor, struct nbg_span coeff)
 {
     uint32_t d[48];
@@ -294,7 +294,7 @@ static int fused_linear(struct npu_workspace *w, struct npu_linear *l, unsigned 
 static int context(const struct run *r)
 {
     enum { N = NPU_LINEAR_DFP_ROWS, C = 176, H = 2 * C };
-    struct npu_workspace *w = r->work;
+    struct npu_decode_workspace *w = r->work;
     struct npu_context c = {
         .input_fl=r->x[0].fixed_position,.output_fl=r->y[1].fixed_position,.affine=w->ffn.affine,
         .project={.rows=N,.inputs=C,.outputs=C},.gate={.rows=N,.inputs=C,.outputs=H}
@@ -361,7 +361,7 @@ static int project_qkv(const uint32_t *nn, const struct npu_linear *q, const str
 static int feedforward(const struct run *r, int entry)
 {
     enum { N = NPU_LINEAR_DFP_ROWS, C = 176, H = 4 * C };
-    struct npu_workspace *w = r->work;
+    struct npu_decode_workspace *w = r->work;
     struct npu_feedforward f = {
         .input_fl=r->x[0].fixed_position,.output_fl=r->y[0].fixed_position,.affine=w->ffn.affine,
         .up={.rows=N,.inputs=C,.outputs=H},.down={.rows=N,.inputs=H,.outputs=C}
@@ -474,7 +474,7 @@ static int elementwise(const struct run *r, unsigned op)
 
 static int subsample(const struct run *r, const struct npu_cancel *cancel)
 {
-    struct npu_workspace *w = r->work;
+    struct npu_decode_workspace *w = r->work;
     struct npu_subsample_kernel stages[3];
     int16_t *weights = w->subsample.weights;
     for (unsigned i = 0; i < 3; ++i) {
@@ -491,8 +491,10 @@ static int subsample(const struct run *r, const struct npu_cancel *cancel)
 static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, const void *input, size_t in_bytes,
                 void *output, size_t out_bytes, const struct npu_cancel *cancel)
 {
-    if (!work || !input || !output || bytes > sizeof work->canonical) return 0;
-    struct run r = {.work=work,.canonical={work->canonical, sizeof work->canonical},.input=input,.output=output};
+    if (!work || !input || !output || bytes > sizeof work->standalone) return 0;
+    struct npu_buffer standalone = {work->standalone, sizeof work->standalone};
+    struct run r = {.work=&work->decoded,.canonical={work->decoded.canonical, sizeof work->decoded.canonical},
+                    .input=input,.output=output};
     const struct nbg_model_header *h = &r.model.header;
     struct nbg_operation op;
     if (nbg_model_open(graph, bytes, &r.model) != NBG_DECODE_OK ||
@@ -508,6 +510,12 @@ static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, 
     if (h->output_count > 2)
         return h->output_count == 4 && h->input_count == 1 && feedforward(&r, 1);
     if (r.x[0].format == 2 || r.x[0].format == 3) return convolution(&r);
+    /* MatMul uses input 0 as the dynamic kernel. Elementwise Mul uses input 1. */
+    if (op.kind == 2 && h->input_count == 2 && op.patch_count == 4) {
+        struct nbg_patch kernel;
+        if (!nbg_model_patch(&r.model, 2, &kernel)) return 0;
+        if (kernel.index == 0) return matmul(&r);
+    }
     if (r.x[0].dimensions == 4) {
         if (h->input_count == 2 && r.x[0].format == 1) {
             /* Batch-one NCHW channels follow one another in the caller's
@@ -530,7 +538,7 @@ static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, 
         return matches(&r, npu_relative_shift(r.canonical, heads, rows)) &&
                relative_run(heads, rows, input, output);
     }
-    if (r.x[0].dimensions == 3) return op.kind == 8 ? context(&r) : matmul(&r);
+    if (r.x[0].dimensions == 3) return op.kind == 8 && context(&r);
     if (r.x[0].dimensions != 2) return 0;
     if (op.kind == 8) {
         if (h->input_count == 2) return temporal(&r);
@@ -538,8 +546,11 @@ static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, 
         return matches(&r, npu_glu(r.canonical, rows, cols, fraction)) &&
                npu_glu_evaluate(rows, cols, fraction, input, output);
     }
-    if (op.kind == 6 && h->input_count == 1)
-        return h->operation_count == 30 ? feedforward(&r, 0) : normalize(&r, rows, cols);
+    if (op.kind == 6 && h->input_count == 1) {
+        if (h->operation_count == 30) return feedforward(&r, 0);
+        if (r.x[0].format == 1) r.canonical = standalone;
+        return normalize(&r, rows, cols);
+    }
     if (op.kind == 2 && h->input_count == 3 && h->operation_count == 5)
         return matches(&r, npu_deep(r.canonical, rows, cols)) &&
                npu_deep_evaluate(rows, cols, words(&r, NBG_COEFF), input, output);
@@ -567,6 +578,7 @@ static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, 
         }
         return 1;
     }
+    r.canonical = standalone;
     return elementwise(&r, op.kind);
 }
 

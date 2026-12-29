@@ -72,8 +72,9 @@ static int begin(struct graph *g, struct npu_buffer dst, const char *name, struc
                           48,12,1,0,0,0,60,ENTRY * 4,count};
     u32 *b = dst.words;
     u32 pos = (HEADER + count * ENTRY) * 4;
-    /* The emulator rebuilds into this same maximum span. */
-    if (dst.bytes > NPU_GRAPH_BYTES) dst.bytes = NPU_GRAPH_BYTES;
+    /* Wire offsets and the final graph length are 32-bit byte counts. */
+    if (dst.bytes > UINT32_MAX) dst.bytes = UINT32_MAX;
+    if (steps == UINT32_MAX) return 0;
     if (!b || dst.bytes < pos) return 0;
     memset(b, 0, pos);
     memcpy(b, header, sizeof header);
@@ -96,8 +97,8 @@ static int begin(struct graph *g, struct npu_buffer dst, const char *name, struc
     for (unsigned i = 0; i < sizeof fields / sizeof fields[0]; ++i) {
         const struct field *f = fields + i;
         if (!f->rows) continue;
+        if (f->rows > (dst.bytes - pos) / f->stride) return 0;
         u32 bytes = f->stride * f->rows;
-        if (bytes > dst.bytes - pos) return 0;
         *f->address = section(b, entry, f->id, pos, bytes, f->stride);
         memset(*f->address, 0, bytes);
         entry += ENTRY;
@@ -108,7 +109,7 @@ static int begin(struct graph *g, struct npu_buffer dst, const char *name, struc
     g->shader = l.shader;
     const u32 mask = l.coefficients ? 63 : l.shader ? 255 : 0;
     u32 aligned = (pos + mask) & ~mask;
-    if (aligned + g->state_bytes > dst.bytes) return 0;
+    if (aligned < pos || aligned > dst.bytes || g->state_bytes > dst.bytes - aligned) return 0;
     memset(b + pos / 4, 0, aligned - pos);
     g->base = b;
     g->tail = entry;
@@ -471,12 +472,18 @@ size_t npu_projection(struct npu_buffer out, const struct npu_linear *l)
     return finish(&g, bytes, STANDARD, NULL, 0);
 }
 
-size_t npu_matmul(struct npu_buffer out, u32 batch, u32 rows, u32 inner, u32 cols,
+size_t npu_matmul(struct npu_buffer out, unsigned axes, const uint32_t *sizes,
+                  uint32_t rows, uint32_t inner, uint32_t cols,
                   unsigned left, unsigned right, unsigned result)
 {
     /* Each batch adds a descriptor, four patches, a command and two
      * directory rows. Reject excessive counts before section arithmetic. */
-    if (!batch || batch > 8191 || left > 15 || right > 15 || result > 15) return 0;
+    if (axes > 4 || (axes && !sizes) || left > 15 || right > 15 || result > 15) return 0;
+    u32 batch = 1;
+    for (unsigned i = 0; i < axes; ++i) {
+        if (!sizes[i] || sizes[i] > 8191 / batch) return 0;
+        batch *= sizes[i];
+    }
     struct graph g = {0};
     struct layout layout = {2,1,1,1,batch,1 + 4 * batch,48 + 24 * batch,0,0,0,0,0};
     if (!begin(&g, out, "f_NCHW", layout) ||
@@ -484,8 +491,9 @@ size_t npu_matmul(struct npu_buffer out, u32 batch, u32 rows, u32 inner, u32 col
     matrix(g.input, inner, rows, left, "input/output[0]");
     matrix(g.input + 28, cols, inner, right, "input/output[1]");
     matrix(g.output, cols, rows, result, "uid_1_out_0");
-    g.input[0] = g.input[28] = g.output[0] = 3;
-    g.input[3] = g.input[31] = g.output[3] = batch;
+    g.input[0] = g.input[28] = g.output[0] = 2 + axes;
+    for (unsigned i = 0; i < axes; ++i)
+        g.input[3+i] = g.input[31+i] = g.output[3+i] = sizes[i];
     layer(&g, 0, "BatchGemm", 1, 1, 1);
     *g.sram = SRAM_BASE + 0xb00; /* Batched kernel cache for one tile. */
     memcpy(g.patch, (u32[7]){1,20,8,UINT32_MAX}, 28);

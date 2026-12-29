@@ -198,7 +198,7 @@ static int operation(struct npu_workspace *work, const struct nbg_model *model, 
         !extent(x.width, y.width, kw, step, px) || !extent(x.height, y.height, kh, step, py)) return 0;
     /* Reserve a contiguous prefix of the existing INT16 scratch for decoded
      * weights. filters() fits the current byte stream into the unused tail. */
-    int16_t *weights = work->subsample.weights;
+    int16_t *weights = work->decoded.subsample.weights;
     const uint8_t *bias = filters(weights, NPU_SUB_WEIGHTS, coeff, outputs, taps,
                                   d[0] >> 20 & 127, d[22] & 255, depthwise);
     if (!bias) return 0;
@@ -275,12 +275,12 @@ int npu_legacy(struct npu_workspace *work, const struct nbg_model *model,
 
     /* Relocation sources 1/2 are the ports, 3 is the external pool and 8
      * is VIP SRAM. Reuse the canonical-graph buffer for their disjoint spans. */
-    uint8_t *base = (uint8_t *)work->canonical;
+    uint8_t *base = (uint8_t *)work->decoded.canonical;
     struct memory mem = {.size={[1]=x.logical_bytes,[2]=y.logical_bytes,
                                 [3]=h->pool_bytes,[8]=h->vip_sram_bytes}};
     size_t bytes = 0;
     for (unsigned i = 0; i < 9; ++i) {
-        if (mem.size[i] > sizeof work->canonical - bytes) return 0;
+        if (mem.size[i] > sizeof work->decoded.canonical - bytes) return 0;
         if (mem.size[i]) mem.region[i] = base + bytes;
         bytes += mem.size[i];
     }

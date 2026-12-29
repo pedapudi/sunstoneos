@@ -90,9 +90,14 @@ static size_t compile(struct npu_buffer b, int n, char **a)
     }
     if (n == 5 && !strcmp(a[0], "concat"))
         return npu_concat(b, number(a[1]), number(a[2]), number(a[3]), number(a[4]));
-    if (n == 8 && !strcmp(a[0], "matmul"))
-        return npu_matmul(b, number(a[1]), number(a[2]), number(a[3]), number(a[4]),
-                          number(a[5]), number(a[6]), number(a[7]));
+    if (n >= 7 && n <= 11 && !strcmp(a[0], "matmul")) {
+        uint32_t sizes[4];
+        int axes = n - 7;
+        for (int i = 0; i < axes; ++i) sizes[i] = number(a[axes-i]);
+        a += axes;
+        return npu_matmul(b, axes, sizes, number(a[1]), number(a[2]), number(a[3]),
+                          number(a[4]), number(a[5]), number(a[6]));
+    }
     if (n == 6 && !strcmp(a[0], "linear")) {
         static int8_t weights[NPU_LINEAR_WEIGHTS];
         int32_t bias[NPU_LINEAR_FEATURES];
@@ -264,15 +269,16 @@ static size_t tensor_bytes(const struct nbg_model *m, enum nbg_section_id sectio
     return total;
 }
 
+static struct npu_workspace scratch;
+
 static int evaluate(const struct nbg_model *m)
 {
-    if (m->bytes > NPU_GRAPH_BYTES || m->header.input_count > 8 || m->header.output_count > 4) return 0;
+    if (m->bytes > sizeof scratch.standalone || m->header.input_count > 8 || m->header.output_count > 4) return 0;
     size_t in_bytes = tensor_bytes(m, NBG_INPUT, m->header.input_count);
     size_t out_bytes = tensor_bytes(m, NBG_OUTPUT, m->header.output_count);
     if (!in_bytes || !out_bytes) return 0;
     void *input = malloc(in_bytes);
     void *output = input && exact(stdin, input, in_bytes) ? malloc(out_bytes) : NULL;
-    static struct npu_workspace scratch;
     int ok = output && npu_emulate(&scratch, m->data, m->bytes, input, in_bytes, output, out_bytes, NULL) &&
              write_all(output, out_bytes);
     free(input);
@@ -285,8 +291,8 @@ int main(int argc, char **argv)
     struct nbg_model model;
     int ok = 0;
     if (argc > 2 && !strcmp(argv[1], "compile")) {
-        static uint32_t b[NPU_GRAPH_BYTES / 4];
-        size_t bytes = compile((struct npu_buffer){b, sizeof b}, argc - 2, argv + 2);
+        uint32_t *b = scratch.standalone;
+        size_t bytes = compile((struct npu_buffer){b, sizeof scratch.standalone}, argc - 2, argv + 2);
         ok = bytes && standalone(b, bytes, &model) && write_all(b, bytes);
     } else if (argc == 3 && (!strcmp(argv[1], "emulate") || !strcmp(argv[1], "inspect"))) {
         FILE *f = fopen(argv[2], "rb");
@@ -310,7 +316,7 @@ int main(int argc, char **argv)
               "npucc compile concat W H LEFT_CHANNELS RIGHT_CHANNELS\n"
               "npucc compile resize|pad W H CHANNELS\n"
               "npucc compile layernorm ROWS COLS [IN_FL OUT_FL] < beta-gamma\n"
-              "npucc compile matmul B R K C A_FL B_FL Y_FL\n"
+              "npucc compile matmul [B ...] R K C A_FL B_FL Y_FL\n"
               "npucc compile subsample < parameters\n"
               "npucc compile attention|attention-rounded <21 fractional positions in attention.h order>\n"
               "npucc compile entry X_FL NORM_FL UP_FL SWISH_FL DOWN_FL RESIDUAL_FL ATTN_FL Q_FL K_FL V_FL < parameters\n"

@@ -28,7 +28,7 @@ FORMATS = {
     ('Mul',): ('q13,q12,q12',),
     ('Mul', 'Add'): ('q13,q12,f16,q12',),
     ('Add', 'Mul'): ('f16,f16,q13,q11',),
-    ('MatMul',): ('q13,q12,q10', 'q13,q13,q10'),
+    ('MatMul',): ('qA,qB,qY (0–15, Y <= A + B)',),
     ('Softmax',): ('f16,f16',),
     ('LayerNormalization',): (),
     GLU: ('q13,q13', 'q13,q14'),
@@ -183,6 +183,12 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
     elif dense:
         if calibration is None:
             raise ValueError('a dense projection requires --calibrate FILE')
+    elif ops == ('MatMul',):
+        parts = (formats or '').split(',')
+        if len(parts) != 3 or not all(q in {f'q{i}' for i in range(16)} for q in parts):
+            raise ValueError('MatMul requires three fixed-point formats between q0 and q15')
+        if int(parts[2][1:]) > int(parts[0][1:]) + int(parts[1][1:]):
+            raise ValueError('MatMul output fraction cannot exceed the sum of input fractions')
     elif ops == ('LayerNormalization',):
         parts = (formats or '').split(',')
         if len(parts) != 2 or not all(q in {f'q{i}' for i in range(1, 16)} for q in parts):
@@ -193,7 +199,14 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
         raise ValueError('expected graph inputs without constants')
 
     onnx.checker.check_model(model)
-    rank = 4 if conv or image or ops == ('Concat',) else 3 if ops in (('MatMul',), RELATIVE) else 2
+    rank = 4 if conv or image or ops == ('Concat',) else 3 if ops == RELATIVE else 2
+
+    if ops == ('MatMul',):
+        if len(inputs) != 2 or graph.initializer:
+            raise ValueError('MatMul requires two runtime operands')
+        rank = len(graph.input[0].type.tensor_type.shape.dim)
+        if not 2 <= rank <= 6:
+            raise ValueError('MatMul requires matrices with up to four batch axes')
 
     def shape(value):
         tensor = value.type.tensor_type
@@ -237,11 +250,11 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
 
     # The compiler binds by position. Swapping operands changes Sub and the scales of Mul.
     if ops == ('MatMul',):
-        (batch, rows, inner), right, output = shapes
-        cols = right[2]
-        if list(first.input) != inputs or right != (batch, inner, cols) or output != (batch, rows, cols):
-            raise ValueError('expected MatMul [B,R,K] @ [B,K,C] in graph order with output [B,R,C]')
-        return ['compile', 'matmul', str(batch), str(rows), str(inner), str(cols),
+        left, right, output = shapes
+        if (list(first.input) != inputs or left[:-2] != right[:-2] or left[-1] != right[-2]
+                or output != left[:-1] + right[-1:]):
+            raise ValueError('expected MatMul in graph order with matching batch dimensions')
+        return ['compile', 'matmul', *map(str, left), str(right[-1]),
                 *(f[1:] for f in formats.split(','))], None
 
     rows, cols = shapes[0]
