@@ -146,10 +146,17 @@ y = np.rint((a.astype('i8') @ b) / 2**14).astype('<i2')
 assert run('emulate', graph, data=a.tobytes() + b.tobytes()) == y.tobytes()
 run('compile', 'matmul', 2, 5, 7, 'x', 3, 7, 11, 13, 13, 12, reject=True)
 
-# Crossed singleton dimensions. A repeated port or the wrong slice
-# would read another row even when the address falls inside a buffer.
-a = np.arange(14, dtype='<f2').reshape(2, 1, 7)
-b = np.arange(21, dtype='<f2').reshape(1, 3, 7)
+# Adjacent crossed axes fit one shader dispatch per outer sample.
+a = np.arange(96, dtype='<f2').reshape(2, 1, 3, 16)
+b = np.arange(64, dtype='<f2').reshape(1, 4, 1, 16)
+graph.write_bytes(run('compile', 'sub', *a.shape, 'x', *b.shape, 'q0'))
+assert b' operations=3 ' in run('inspect', graph)  # INIT and two launches
+assert run('emulate', graph, data=a.tobytes() + b.tobytes()) == (a - b).astype('<i2').tobytes()
+
+# Separated broadcast axes use the slice path. A repeated port or the
+# wrong slice would read another row even inside a buffer.
+a = np.arange(14, dtype='<f2').reshape(2, 1, 1, 7)
+b = np.arange(21, dtype='<f2').reshape(1, 1, 3, 7)
 nb = run('compile', 'sub', *a.shape, 'x', *b.shape, 'q0')
 graph.write_bytes(nb)
 run('inspect', graph)

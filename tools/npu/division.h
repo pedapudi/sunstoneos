@@ -2,6 +2,7 @@
 #define SUNSTONE_NPU_DIVISION_H
 
 #include <stdint.h>
+#include "sp.h"
 
 enum {
     SHADER_DIVISION_CODE_BYTES = 42 * 16,
@@ -27,5 +28,11 @@ int shader_division(uint32_t elements, int fraction, int check_midpoint,
 /* Supply disjoint packed tensors of finite binary16 or INT16 codes.
  * Zero gives positive infinity in binary16 or INT16_MAX for Q15. */
 int shader_division_run(uint32_t elements, int fraction, const void *input, void *output);
+
+/* The image arithmetic kernels share reciprocal's register layout.
+ * Each input spans the full width and one of the two outer axes. */
+enum { SHADER_BINARY_CODE_BYTES = 28 * 16, SHADER_BINARY_PROGRAM_BYTES = 512 };
+void shader_binary(enum sp_op op, int shift, uint32_t width, uint32_t rows, uint32_t planes,
+                   int left_rows, uint32_t *code, uint32_t *state);
 
 #endif

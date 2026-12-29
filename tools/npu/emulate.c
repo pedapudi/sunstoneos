@@ -12,6 +12,7 @@
 #include "glu.h"
 #include "layernorm.h"
 #include "nbg_matmul.h"
+#include "nbg_pointwise.h"
 #include "matmul.h"
 #include "shader.h"
 #include "division.h"
@@ -467,6 +468,11 @@ static int elementwise(const struct run *r, unsigned op)
         memcpy(&first, coeff.data, sizeof first);
         kind = r->x[0].format == 1 ? (r->y[0].format == 1 ? NPU_TANH : NPU_SIGMOID) :
                first == (16u << 15) ? NPU_RELU : NPU_SWISH;
+    } else if (op == 1) {
+        struct nbg_span layer;
+        if (!nbg_model_section(m, NBG_LAYER, &layer) || layer.bytes < 10) return 0;
+        kind = r->x[0].format == 5 ? NPU_MUL :
+               !memcmp(layer.data, "TensorSub", 10) ? NPU_SUB : NPU_ADD;
     } else if (op == 2) kind = NPU_MUL;
     else if (op == 6) {
         struct nbg_span desc;
@@ -481,19 +487,18 @@ static int elementwise(const struct run *r, unsigned op)
         if (!matches(r, npu_binary(r->canonical, kind, rank, sizes, r->x[1].dimensions,
                                    r->x[1].sizes, f.left, f.right, f.output))) return 0;
         enum sp_op mode = kind == NPU_MUL ? SP_MUL : kind == NPU_ADD ? SP_ADD : SP_SUB;
-        /* The canonical graph has one INIT and four patches per launch.
-         * Follow the validated byte offsets into the two packed inputs. */
-        uint32_t count = m->header.operation_count - 1;
-        uint32_t bytes = r->y[0].logical_bytes / count;
+        /* Logical slices are independent of the engine's launch grouping. */
+        struct nbg_pointwise p;
+        if (!nbg_pointwise(&p, rank, sizes, r->x[1].dimensions, r->x[1].sizes)) return 0;
         const uint8_t *right = r->input + r->x[0].logical_bytes;
-        for (uint32_t i = 0; i < count; ++i) {
-            struct nbg_patch a, b;
-            if (!nbg_model_patch(m, 3 + 4*i, &a) || !nbg_model_patch(m, 2 + 4*i, &b)) return 0;
-            for (uint32_t j = 0; j < bytes; j += 2) {
+        for (uint32_t i = 0; i < p.count; ++i) {
+            uint32_t a, b;
+            nbg_pointwise_offsets(&p, i, &a, &b);
+            for (uint32_t j = 0; j < p.bytes; j += 2) {
                 int16_t result;
-                if (!sp_scaled_evaluate(mode, f, code(r->input + a.source_offset + j),
-                                        code(right + b.source_offset + j), &result)) return 0;
-                memcpy(r->output + i * bytes + j, &result, 2);
+                if (!sp_scaled_evaluate(mode, f, code(r->input + a + j),
+                                        code(right + b + j), &result)) return 0;
+                memcpy(r->output + i * p.bytes + j, &result, 2);
             }
         }
         return 1;
@@ -580,7 +585,7 @@ static int emulate(struct npu_workspace *work, const void *graph, size_t bytes, 
         return h->output_count == 4 && h->input_count == 1 && feedforward(&r, 1);
     if (r.x[0].format == 2 || r.x[0].format == 3) return convolution(&r);
     if (h->layer_count == 1 && (op.kind == 7 ||
-        (h->input_count == 2 && (op.kind == 2 || op.kind == 6)))) {
+        (h->input_count == 2 && (op.kind == 1 || op.kind == 2 || op.kind == 6)))) {
         r.canonical = standalone;
         /* MatMul uses input 0 as the dynamic kernel. Mul uses input 1.
          * Multi-layer networks can begin with the same operation. */
