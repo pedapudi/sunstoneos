@@ -11,6 +11,7 @@
 #include "deep.h"
 #include "glu.h"
 #include "layernorm.h"
+#include "nbg_matmul.h"
 #include "matmul.h"
 #include "shader.h"
 #include "division.h"
@@ -136,14 +137,14 @@ static int matmul(const struct run *r)
     struct nbg_span nn;
     if (!nbg_model_section(&r->model, NBG_NN, &nn) || nn.bytes < 192) return 0;
     int relu = nn.data[2 * 4 + 3] & 1; /* Word 2, bit 24. */
-    if (!matches(r, npu_matmul(r->canonical, a->dimensions - 2, a->sizes + 2,
-                               a->sizes[1], a->sizes[0], b->sizes[0],
+    if (!matches(r, npu_matmul(r->canonical, a->dimensions, a->sizes, b->dimensions, b->sizes,
                                a->fixed_position, b->fixed_position, y->fixed_position, relu))) return 0;
-    unsigned batch = r->model.header.operation_count - 1;
-    size_t left = a->logical_bytes / batch, right = b->logical_bytes / batch, result = y->logical_bytes / batch;
-    for (unsigned i = 0; i < batch; ++i)
-        if (!npu_matmul_run(words(r, NBG_NN) + i * 48, r->input + i * left,
-                            r->input + a->logical_bytes + i * right, r->output + i * result)) return 0;
+    /* The exact canonical comparison above validates the encoded offsets. */
+    for (unsigned i = 0; i < r->model.header.operation_count - 1; ++i) {
+        const uint32_t *patch = words(r, NBG_PATCH) + 7 * (2 + 4 * i);
+        if (!npu_matmul_run(words(r, NBG_NN) + i * 48, r->input + patch[4],
+                            r->input + a->logical_bytes + patch[11], r->output + patch[18])) return 0;
+    }
     return 1;
 }
 

@@ -289,9 +289,7 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
     if product:
         if len(inputs) != 2 or graph.initializer:
             raise ValueError('MatMul requires two runtime operands')
-        rank = len(graph.input[0].type.tensor_type.shape.dim)
-        if not 2 <= rank <= 6:
-            raise ValueError('MatMul requires matrices with up to four batch axes')
+        rank = None
 
     if ops in (('Relu',), ('Sigmoid',), ('Tanh',), ('Sigmoid', 'Mul'),
                 ('Add',), ('Sub',), ('Mul',), ('Floor',), ('Exp',), ('Sin',)):
@@ -302,8 +300,10 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
     def shape(value):
         tensor = value.type.tensor_type
         dims = tuple(d.dim_value for d in tensor.shape.dim)
-        if tensor.elem_type != onnx.TensorProto.FLOAT or len(dims) != rank or min(dims) <= 0:
-            raise ValueError(f'expected a static rank-{rank} float32 tensor for {value.name!r}')
+        valid_rank = 2 <= len(dims) <= 6 if product else len(dims) == rank
+        if tensor.elem_type != onnx.TensorProto.FLOAT or not valid_rank or min(dims) <= 0:
+            expected = 'rank 2 to 6' if product else f'rank {rank}'
+            raise ValueError(f'expected a static {expected} float32 tensor for {value.name!r}')
         return dims
 
     shapes = [shape(v) for v in (*graph.input, *graph.output)]
@@ -345,12 +345,14 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
     # Tensor positions refer to graph inputs even for commutative nodes.
     if product:
         left, right, output = shapes
+        from numpy import broadcast_shapes
+        batch = broadcast_shapes(left[:-2], right[:-2])
         if ((len(ops) == 2 and list(graph.node[1].input) != [first.output[0]])
-                or list(first.input) != inputs or left[:-2] != right[:-2] or left[-1] != right[-2]
-                or output != left[:-1] + right[-1:]):
-            raise ValueError('expected MatMul in graph order with matching batch dimensions')
-        return ['compile', 'matmul-relu' if len(ops) == 2 else 'matmul', *map(str, left), str(right[-1]),
-                *(f[1:] for f in formats.split(','))], None
+                or list(first.input) != inputs or left[-1] != right[-2]
+                or output != batch + (left[-2], right[-1])):
+            raise ValueError('expected MatMul in graph order with broadcast-compatible batch dimensions')
+        return ['compile', 'matmul-relu' if len(ops) == 2 else 'matmul',
+                *map(str, left), 'x', *map(str, right), *(f[1:] for f in parts)], None
 
     if ops == GLU:
         rows, cols = shapes[0]

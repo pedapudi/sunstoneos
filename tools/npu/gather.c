@@ -96,9 +96,8 @@ static u32 selected(const void *indices, u32 i, u32 rows)
 
 static int valid(u32 rows, u32 cols, u32 count, const void *indices)
 {
-    /* Each 4x4 group moves eight columns per thread. Dimensions are
-     * 16-bit fields and the plane stride counts bytes in 32 bits. */
-    if (!indices || !rows || !cols || !count || cols % 32 || count % 4 ||
+    /* Dimensions are 16-bit fields and plane strides count bytes in 32 bits. */
+    if (!indices || !rows || !cols || !count ||
         rows > UINT16_MAX || cols > UINT16_MAX || count > UINT16_MAX ||
         rows > UINT32_MAX / (2 * cols) || count > UINT32_MAX / (2 * cols)) return 0;
     for (u32 i = 0; i < count; ++i)
@@ -120,8 +119,11 @@ int shader_gather(u32 rows, u32 cols, u32 count, const void *indices,
     *p++ = rows;
     *p++ = 0x0801d800 + 4 * HEIGHTS + 1;
     *p++ = count;
-    shader_dispatch(shader_setup(p), SHADER_GATHER_CODE_BYTES / 16, 4, 2,
-                    cols / 32, count / 4, 1);
+    /* The image width clips the last group of four eight-lane threads.
+     * Each thread reads an index, so dispatch exactly count rows. */
+    u32 y = count % 4 == 0 ? 4 : count % 2 == 0 ? 2 : 1;
+    shader_dispatch_group(shader_setup(p), SHADER_GATHER_CODE_BYTES / 16, 4, 8, y, 1,
+                          (cols + 31) / 32, count / y, 1);
     return 1;
 }
 

@@ -11,8 +11,7 @@ enum {
 };
 
 /* Gather rows of a binary16 matrix. The constant table holds count signed
- * INT32 indices in [-rows, rows). Emit complete groups of 32 columns and
- * four output rows. State excludes the graph initialization commands. */
+ * INT32 indices in [-rows, rows). State excludes the graph initialization commands. */
 int shader_gather(uint32_t rows, uint32_t cols, uint32_t count, const void *indices,
                   uint32_t program[SHADER_GATHER_PROGRAM_WORDS],
                   uint32_t state[SHADER_GATHER_STATE_BYTES / 4]);

@@ -93,6 +93,14 @@ for op, digest in (
     graph.write_bytes(run('compile', op, 62, 1024))
     assert hashlib.sha256(run('emulate', graph, data=finite)).hexdigest() == digest, op
 
+# Gather with a partial final vector and repeated, signed row indices.
+indices = np.array([-7, -1, 1, 1, 3], dtype='<i4')
+nb = run('compile', 'gather', 7, 13, len(indices), data=indices.tobytes())
+assert hashlib.sha256(nb).hexdigest() == '0919596e94d1f8209f03796793d13add66ed63b97306c13017dcfdf977b49ab0'
+graph.write_bytes(nb)
+rows = np.arange(7 * 13, dtype='<u2').reshape(7, 13)
+assert run('emulate', graph, data=rows.tobytes()) == rows[indices].tobytes()
+
 # Unequal, unaligned batch slices require independent input and output offsets.
 nb = run('compile', 'matmul', 2, 5, 7, 11, 13, 13, 12)
 assert hashlib.sha256(nb).hexdigest() == '9f3ce3caeb9bb0c52c560f672b3d0a4ad2f63ba253425d9ccddd59b682292bd5'
@@ -104,6 +112,14 @@ assert run('emulate', graph, data=a.tobytes() + b.tobytes()) == y.tobytes()
 graph.write_bytes(run('compile', 'matmul-relu', 2, 5, 7, 11, 13, 13, 12))
 assert run('emulate', graph, data=a.tobytes() + b.tobytes()) == np.maximum(y, 0).tobytes()
 run('compile', 'matmul', 8, 16384, 11, 13, 13, 12, reject=True)
+
+# A singleton on each side must reuse only the matching batch slice.
+a = a[:, None]
+b = b[None, :]
+graph.write_bytes(run('compile', 'matmul', 2, 1, 5, 7, 'x', 1, 2, 7, 11, 13, 13, 12))
+y = np.rint((a.astype('i8') @ b) / 2**14).astype('<i2')
+assert run('emulate', graph, data=a.tobytes() + b.tobytes()) == y.tobytes()
+run('compile', 'matmul', 2, 5, 7, 'x', 3, 7, 11, 13, 13, 12, reject=True)
 
 # Both the reduction and the parameter loads end in a partial tile.
 nb = run('compile', 'layernorm', 65, 129, 12, 12, data=norm_params(129))

@@ -6,6 +6,59 @@
 
 enum { NBG_MATMUL_RELU_ID = 4, NBG_MATMUL_RELU_BIT = 1u << 24 };
 
+/* Innermost axes come first. A singleton or missing batch axis
+ * reuses the same matrix. The strides are in matrices, not bytes. */
+struct nbg_matmul_batch {
+    uint32_t rank, sizes[6], left[4], right[4], count, rows;
+};
+
+static inline int nbg_matmul_batch(struct nbg_matmul_batch *p, unsigned na, const uint32_t *a,
+                                   unsigned nb, const uint32_t *b)
+{
+    if (!a || !b || na < 2 || nb < 2 || na > 6 || nb > 6 ||
+        a[0] != b[1] || !a[0] || !a[1] || !b[0]) return 0;
+    uint32_t left = 1, right = 1;
+    p->rank = na > nb ? na : nb;
+    p->sizes[0] = b[0];
+    p->sizes[1] = p->rows = a[1];
+    p->count = 1;
+    for (unsigned i = 2; i < p->rank; ++i) {
+        uint32_t x = i < na ? a[i] : 1, y = i < nb ? b[i] : 1;
+        if (!x || !y || (x != y && x != 1 && y != 1)) return 0;
+        uint32_t n = x > y ? x : y;
+        if (n > UINT32_MAX / p->count) return 0;
+        p->sizes[i] = n;
+        p->count *= n;
+        p->left[i - 2] = x == 1 ? 0 : left;
+        p->right[i - 2] = y == 1 ? 0 : right;
+        left *= x;
+        right *= y;
+    }
+    /* Flatten adjacent left matrices against a single reused right
+     * operand when the kernel count still fits its 14-bit field. */
+    if (right == 1 && left <= 16383 / p->rows) {
+        p->rows *= left;
+        p->count = 1;
+    }
+    return a[0] <= (UINT32_MAX / 2) / a[1] / left &&
+           b[0] <= (UINT32_MAX / 2) / b[1] / right &&
+           b[0] <= (UINT32_MAX / 2) / p->rows / p->count;
+}
+
+static inline void nbg_matmul_offsets(const struct nbg_matmul_batch *p, uint32_t i,
+                                      uint32_t inner, uint32_t *left, uint32_t *right)
+{
+    uint32_t a = 0, b = 0;
+    for (unsigned j = 2; j < p->rank && i; ++j) {
+        uint32_t index = i % p->sizes[j];
+        a += index * p->left[j - 2];
+        b += index * p->right[j - 2];
+        i /= p->sizes[j];
+    }
+    *left = a * 2 * p->rows * inner;
+    *right = b * 2 * inner * p->sizes[0];
+}
+
 /* Build the entire unpatched external-memory descriptor from tensor
  * metadata. Return the SRAM reservation in bytes, or zero on failure. */
 static inline uint32_t nbg_matmul_descriptor(uint32_t d[48], uint32_t rows, uint32_t inner,

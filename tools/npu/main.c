@@ -103,13 +103,25 @@ static size_t compile(struct npu_buffer b, int n, char **a)
     if (n == 5 && !strcmp(a[0], "concat"))
         return npu_concat(b, number(a[1]), number(a[2]), number(a[3]), number(a[4]));
     int matmul_relu = !strcmp(a[0], "matmul-relu");
-    if (n >= 7 && n <= 11 && (matmul_relu || !strcmp(a[0], "matmul"))) {
-        uint32_t sizes[4];
-        int axes = n - 7;
-        for (int i = 0; i < axes; ++i) sizes[i] = number(a[axes-i]);
-        a += axes;
-        return npu_matmul(b, axes, sizes, number(a[1]), number(a[2]), number(a[3]),
-                          number(a[4]), number(a[5]), number(a[6]), matmul_relu);
+    if (n >= 7 && n <= 17 && (matmul_relu || !strcmp(a[0], "matmul"))) {
+        uint32_t x[6], z[6];
+        int split = 1, end = n - 3;
+        while (split < end && strcmp(a[split], "x")) ++split;
+        int na = split - 1, nb = end - split - 1;
+        if (split == end) {
+            /* Compact form with matching batch axes and a shared K. */
+            na = nb = n - 5;
+            if (na > 6) return 0;
+            x[0] = z[1] = number(a[end-2]);
+            x[1] = number(a[end-3]);
+            z[0] = number(a[end-1]);
+            for (int i = 2; i < na; ++i) x[i] = z[i] = number(a[end-i-2]);
+        } else {
+            if (na < 2 || nb < 2 || na > 6 || nb > 6) return 0;
+            for (int i = 0; i < na; ++i) x[i] = number(a[split-i-1]);
+            for (int i = 0; i < nb; ++i) z[i] = number(a[end-i-1]);
+        }
+        return npu_matmul(b, na, x, nb, z, number(a[end]), number(a[end+1]), number(a[end+2]), matmul_relu);
     }
     if (n == 6 && !strcmp(a[0], "linear")) {
         static int8_t weights[NPU_LINEAR_WEIGHTS];
@@ -358,6 +370,7 @@ int main(int argc, char **argv)
               "npucc compile pad W H CHANNELS [F]\n"
               "npucc compile layernorm ROWS COLS [IN_FL OUT_FL] < beta-gamma\n"
               "npucc compile matmul|matmul-relu [B ...] R K C A_FL B_FL Y_FL\n"
+              "npucc compile matmul|matmul-relu [A ...] R K x [B ...] K C A_FL B_FL Y_FL\n"
               "npucc compile subsample < parameters\n"
               "npucc compile attention|attention-rounded <21 fractional positions in attention.h order>\n"
               "npucc compile entry X_FL NORM_FL UP_FL SWISH_FL DOWN_FL RESIDUAL_FL ATTN_FL Q_FL K_FL V_FL < parameters\n"

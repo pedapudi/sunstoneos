@@ -537,38 +537,34 @@ size_t npu_projection(struct npu_buffer out, const struct npu_linear *l)
     return finish(&g, bytes, STANDARD, NULL, 0);
 }
 
-size_t npu_matmul(struct npu_buffer out, unsigned axes, const uint32_t *sizes,
-                  uint32_t rows, uint32_t inner, uint32_t cols,
+size_t npu_matmul(struct npu_buffer out, unsigned na, const u32 *a, unsigned nb, const u32 *b,
                   unsigned left, unsigned right, unsigned result, int relu)
 {
-    /* Each batch adds a descriptor, four patches, a command and two
-     * directory rows. Reject excessive counts before section arithmetic. */
-    if (axes > 4 || (axes && !sizes) || left > 15 || right > 15 || result > 15) return 0;
-    u32 batch = 1;
-    for (unsigned i = 0; i < axes; ++i) {
-        if (!sizes[i] || sizes[i] > UINT32_MAX / 192 / batch || sizes[i] > out.bytes / 192 / batch) return 0;
-        batch *= sizes[i];
-    }
+    struct nbg_matmul_batch plan;
+    if (!nbg_matmul_batch(&plan, na, a, nb, b) || left > 15 || right > 15 || result > 15 ||
+        plan.count > UINT32_MAX / 192 || plan.count > out.bytes / 192) return 0;
+    u32 batch = plan.count, rows = plan.rows, inner = a[0], cols = b[0];
     struct graph g = {0};
     struct layout layout = {2,1,1,1,batch,1 + 4 * batch,48 + 24 * batch,0,0,0,0,0};
     if (!begin(&g, out, "f_NCHW", layout)) return 0;
     *g.sram = nbg_matmul_descriptor(g.descriptor, rows, inner, cols, left + right - result, relu);
-    if (!*g.sram || batch > UINT32_MAX / (2 * rows * inner) ||
-        batch > UINT32_MAX / (2 * inner * cols) || batch > UINT32_MAX / (2 * rows * cols)) return 0;
-    matrix(g.input, inner, rows, left, "input/output[0]");
+    if (!*g.sram) return 0;
+    matrix(g.input, inner, a[1], left, "input/output[0]");
     matrix(g.input + 28, cols, inner, right, "input/output[1]");
-    matrix(g.output, cols, rows, result, "uid_1_out_0");
-    g.input[0] = g.input[28] = g.output[0] = 2 + axes;
-    for (unsigned i = 0; i < axes; ++i)
-        g.input[3+i] = g.input[31+i] = g.output[3+i] = sizes[i];
+    matrix(g.output, cols, a[1], result, "uid_1_out_0");
+    extents(g.input, na, a);
+    extents(g.input + 28, nb, b);
+    extents(g.output, plan.rank, plan.sizes);
     if (relu) layer(&g, 0, "BatchGemmReluPooling", NBG_MATMUL_RELU_ID, 1, 1);
     else layer(&g, 0, "BatchGemm", 1, 1, 1);
     memcpy(g.patch, (u32[7]){1,20,8,UINT32_MAX}, 28);
     for (u32 i = 0; i < batch; ++i) {
         if (i) memcpy(g.descriptor + i * 48, g.descriptor, 192);
         operation(&g, i, 0, 2, 1 + 4 * i, 4, 0);
-        const u32 patches[][7] = {{0,20,0,0,0,1},{1,136,1,0,2*i*rows*inner},
-                                  {1,24,1,1,2*i*inner*cols},{1,28,2,0,2*i*rows*cols}};
+        u32 x, z;
+        nbg_matmul_offsets(&plan, i, inner, &x, &z);
+        const u32 patches[][7] = {{0,20,0,0,0,1},{1,136,1,0,x},
+                                  {1,24,1,1,z},{1,28,2,0,2*i*rows*cols}};
         memcpy(g.patch + 7 * (1 + 4 * i), patches, sizeof patches);
     }
     return finish(&g, 0, BATCH, NULL, 0);

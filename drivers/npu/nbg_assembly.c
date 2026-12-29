@@ -560,14 +560,14 @@ static int matrix_product(const struct nbg_model *m, const unsigned char *descri
     if (m->header.input_count != 2 || m->header.output_count != 1 ||
         !nbg_model_tensor(m, NBG_OUTPUT, 0, &output) ||
         !dynamic_fixed_point(left) || !dynamic_fixed_point(right) || !dynamic_fixed_point(&output) ||
-        left->dimensions < 2 || left->dimensions != right->dimensions || left->dimensions != output.dimensions ||
-        left->sizes[0] != right->sizes[1] || left->sizes[1] != output.sizes[1] ||
-        right->sizes[0] != output.sizes[0]) return 0;
-    for (unsigned i = 2; i < left->dimensions; ++i)
-        if (left->sizes[i] != right->sizes[i] || left->sizes[i] != output.sizes[i]) return 0;
+        output.dimensions < 2) return 0;
+    struct nbg_matmul_batch plan;
+    if (!nbg_matmul_batch(&plan, left->dimensions, left->sizes, right->dimensions, right->sizes) ||
+        plan.rank != output.dimensions || memcmp(plan.sizes, output.sizes, plan.rank * sizeof(uint32_t)) ||
+        plan.count != m->header.operation_count - 1 || index >= plan.count) return 0;
     int64_t shift = (int64_t)left->fixed_position + right->fixed_position - output.fixed_position;
     if (shift < 0 || shift > 30) return 0;
-    uint32_t r = left->sizes[1], k = left->sizes[0], c = right->sizes[0], expected[48];
+    uint32_t r = plan.rows, k = left->sizes[0], c = right->sizes[0], expected[48];
     /* The layer ID after the 64-byte name selects the same activation
      * for every batch member. Check each descriptor against that ID. */
     int relu = m->header.layer_count == 1 &&
@@ -578,13 +578,9 @@ static int matrix_product(const struct nbg_model *m, const unsigned char *descri
     a->referenced_bytes = 2 * r * k;
     b->referenced_bytes = 2 * k * c;
     y->referenced_bytes = 2 * r * c;
-    uint32_t batch = m->header.operation_count - 1;
-    return batch * a->referenced_bytes == left->logical_bytes &&
-           batch * b->referenced_bytes == right->logical_bytes &&
-           batch * y->referenced_bytes == output.logical_bytes &&
-           index * a->referenced_bytes == a->source_offset &&
-           index * b->referenced_bytes == b->source_offset &&
-           index * y->referenced_bytes == y->source_offset;
+    uint32_t x, z;
+    nbg_matmul_offsets(&plan, index, k, &x, &z);
+    return x == a->source_offset && z == b->source_offset && index * y->referenced_bytes == y->source_offset;
 }
 
 static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,

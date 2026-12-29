@@ -40,10 +40,9 @@ size_t npu_convolution(struct npu_buffer out, const struct npu_conv *conv);
 size_t npu_subsample2(struct npu_buffer, const struct npu_conv stages[2]);
 size_t npu_projection(struct npu_buffer out, const struct npu_linear *linear);
 
-/* The two runtime operands share 0 to 4 batch axes, innermost first. Fraction counts
- * denote signed INT16 fixed-point codes, in left, right and result order. */
-size_t npu_matmul(struct npu_buffer, unsigned axes, const uint32_t *sizes,
-                  uint32_t rows, uint32_t inner, uint32_t cols,
+/* Runtime operand shapes include the two matrix axes, innermost first.
+ * Broadcast singleton and missing batch axes. Fractions describe INT16 codes. */
+size_t npu_matmul(struct npu_buffer, unsigned na, const uint32_t *a, unsigned nb, const uint32_t *b,
                   unsigned left, unsigned right, unsigned result, int relu);
 size_t npu_dual(struct npu_buffer, const struct npu_conv branches[2]);
 size_t npu_deep(struct npu_buffer, uint32_t rows, uint32_t cols);
