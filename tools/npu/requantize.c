@@ -429,7 +429,7 @@ static u32 *dot_params(u32 *p, int sign, int zero, u32 last)
 }
 
 u32 shader_dot_bytes(u32 points, u32 rows, u32 k, u32 outputs, u32 groups,
-                     int sign, int wz, int zero, u32 *code, u32 *state, int right_only)
+                     int sign, int out_sign, int wz, int zero, u32 *code, u32 *state, int right_only)
 {
     u32 padded = (k+15) & ~15u;
     /* t2..t5 hold four points. Alternate weights in t6 and t7 so
@@ -561,7 +561,7 @@ u32 shader_dot_bytes(u32 points, u32 rows, u32 k, u32 outputs, u32 groups,
         u32 depth = slot == TABLE ? 1 : slot == INPUT ? rows*groups : outputs;
         p = dot_image(p, slot, width, height, depth);
     }
-    p = dot_params(p, sign, zero, tail ? k-tail : padded);
+    p = dot_params(p, out_sign, zero, tail ? k-tail : padded);
     p = shader_uniform(p, 4*STRIDE, (u32[]){groups == 1 ? 0 : points*rows*k, points-(partial ? 1 : 4),
                                             sign ? 0 : 0x80808080u, (uint8_t)wz * 0x01010101u});
     p = shader_uniform(p, 4*LANES, (u32[]){0, 1, 2, 3});
@@ -849,7 +849,7 @@ u32 shader_dw3(struct npu_dw_i8 s, int input_zero, int output_zero, u32 *code, u
     p = dot_image(shader_prologue(state), INPUT, s.w, s.h, s.c);
     p = dot_image(p, TABLE, 32, s.c, 1);
     p = dot_image(p, OUTPUT, s.ow, s.oh, s.c);
-    p = dot_params(p, 1, output_zero, -s.top);
+    p = dot_params(p, !s.unsigned_output, output_zero, -s.top);
     u32 pad = (uint8_t)input_zero * 0x01010101u;
     p = shader_uniform(p, 4*STRIDE, (u32[]){s.w-4, s.h, pad, 2});
     p = shader_uniform(p, 4*LANES, (u32[]){-s.left, s.stride-s.left, 2*s.stride-s.left, 3*s.stride-s.left});
@@ -964,7 +964,8 @@ u32 shader_dw5(struct npu_dw_i8 s, int output_zero, u32 *code, u32 *state, int r
     p = dot_image(shader_prologue(state), INPUT, s.w, s.h, s.c);
     p = dot_image(p, TABLE, 64, s.c, 1);
     p = dot_image(p, OUTPUT, s.ow, s.oh, s.c);
-    p = shader_uniform(p, 4 * LIMIT, (u32[]){(u32)-128, 255, (u32)(output_zero + 128), 0xc840});
+    int low = s.unsigned_output ? 0 : -128;
+    p = shader_uniform(p, 4 * LIMIT, (u32[]){low, 255, output_zero - low, 0xc840});
     p = shader_uniform(p, 4 * STEP, (u32[]){31, 1, 0, 0});
     for (u32 i = 0; i < 4; ++i) {
         u32 m[16] = {0};

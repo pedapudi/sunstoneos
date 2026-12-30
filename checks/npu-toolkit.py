@@ -430,6 +430,8 @@ graph.write_bytes(run(*dw3, data=table))
 window = np.lib.stride_tricks.sliding_window_view(np.pad(pixels + 7, ((0, 1), (0, 1))), (3, 3))[::2, ::2]
 expected = (window*kernel).sum(axis=(-2, -1)) + 3
 assert run('emulate', graph, data=pixels.tobytes()) == expected.astype('i1').tobytes()
+graph.write_bytes(run(*dw3[:-1], 131, 'out-u8', data=table))
+assert run('emulate-binary', 10000, graph, data=pixels.tobytes()) == (expected+128).astype('u1').tobytes()
 run(*dw3, data=table[:3]+b'\1'+table[4:], reject=True)
 
 # Two adjacent rows share one DP16. Distinct taps expose a wrong
@@ -1237,6 +1239,17 @@ graph.write_bytes(nbg_fixture.rewrite(signed, move_secondary))
 run('inspect', graph, reject=True)
 
 from sequence import _combine, _lower, _ports
+
+# Only a private, exact rebias can disappear into the output store.
+flip = bytes(i ^ 128 for i in range(256))
+lookup = ['compile', 'lookup', 'i8', '1', '3', 'u8', '1', '131', '3', '2', '1']
+for readers, lut_bytes in ((1, flip), (2, flip), (1, bytes(range(256)))):
+    stages = [(list(map(str, dw3)), b''), (lookup, lut_bytes)]
+    ops, ports, _ = _combine(None, stages, [['x', 't'], ['t', 'y']], dict(t=readers))
+    if readers == 1 and lut_bytes == flip:
+        assert ports == [['x', 'y']] and ops[0][0][-2:] == ['131', 'out-u8']
+    else:
+        assert ops == stages
 
 # A long flat vector dispatches as planes. No folded dimension may leak
 # into the physical link, including unused size fields.
@@ -2117,10 +2130,24 @@ else:
             assert got == dict(coords=np.array(np.nonzero(live), '<i8').tobytes(),
                                kept=items[live.ravel()].tobytes())
 
+        # Equal live endpoints only prove an empty slice for positive
+        # steps. A reverse start and end can have different lower bounds.
+        from sequence import _empty_outputs
+        g = helper.make_graph([node('Slice', ['x', 'i', 'i', '', 'step'], ['y'])], 'bounds',
+                              [info('x', 1, [4]), info('i', 7, [1]), info('step', 7, [1])],
+                              [info('y', 1, [0])])
+        model = helper.make_model(g, opset_imports=[helper.make_opsetid('', 18)])
+        assert not _empty_outputs(model)[1]
+        positive = bind_inputs(model, dict(step=np.array([1], '<i8')))
+        assert _empty_outputs(positive)[1]['y']['shape'] == [0]
+
         # A static container can carry a tensor with a live selection count.
+        body = helper.make_graph([node('Neg', ['a'], ['b'])], 'negate',
+                                 [info('a', 1, ['n', 2])], [info('b', 1, ['n', 2])])
         nodes = [node('Compress', ['x', 'mask'], ['picked'], axis=0),
                  node('SequenceConstruct', ['picked'], ['seq']),
-                 node('SequenceAt', ['seq', 'pos'], ['v']),
+                 node('SequenceMap', ['seq'], ['mapped'], body=body),
+                 node('SequenceAt', ['mapped', 'pos'], ['v']),
                  node('Optional', ['v'], ['opt']),
                  node('OptionalGetElement', ['opt'], ['values']),
                  node('Transpose', ['values'], ['cols']),
@@ -2133,7 +2160,7 @@ else:
         x = np.array([[3, 7], [-4, 8], [5, 9]], '<f4')
         for live in (x[:, 0] > 0, x[:, 0] > 5):
             got = emulate(path, work / 'npucc', dict(x=x, mask=live), steps=5000000)
-            assert got == dict(codes=x[live].T.astype('<i4').tobytes())
+            assert got == dict(codes=(-x[live].T).astype('<i4').tobytes())
 
         # Unique values and counts share a dynamic length. The inverse
         # maps every original column, including repeats, back to its group.

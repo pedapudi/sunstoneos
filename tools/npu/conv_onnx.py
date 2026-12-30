@@ -6,7 +6,7 @@ import math
 import numpy as np
 from onnx import TensorProto, helper, numpy_helper
 
-from quantize import _array, q31
+from quantize import SIGN_FLIP, _array, q31
 
 
 def _affine(values):
@@ -263,7 +263,7 @@ def wide_conv(graph):
     rebase = None
     if signed:
         rebase = (['compile', 'lookup', 'i8', cmd1[6], str(xz - 128), 'u8', cmd1[6], str(xz),
-                   *map(str, dims)], bytes(range(128, 256)) + bytes(range(128)))
+                   *map(str, dims)], SIGN_FLIP)
     return (cmd1, data1), (cmd2, data2), rebase
 
 

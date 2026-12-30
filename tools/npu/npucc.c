@@ -2915,7 +2915,7 @@ size_t npu_dw_i8(struct npu_buffer out, struct npu_dw_i8 s, struct npu_affine x,
     u32 program_bytes = k == 3 ? DW3_PROGRAM_BYTES : DW5_PROGRAM_BYTES;
     if (!table || !s.c || s.c > UINT16_MAX || s.w < 4 || (s.stride != 1 && s.stride != 2) ||
         !dw_axis(s.w, s.ow, s.stride, s.left, k) || !dw_axis(s.h, s.oh, s.stride, s.top, k) ||
-        s.c > UINT32_MAX/s.w/s.h || !byte_affine(x, 1) || !byte_affine(y, 1)) return 0;
+        s.c > UINT32_MAX/s.w/s.h || !byte_affine(x, 1) || !byte_affine(y, !s.unsigned_output)) return 0;
     for (u32 i = 0; i < s.c; ++i) {
         const int8_t *row = (const int8_t *)table + (size_t)i * pitch;
         for (u32 r = 0; r < k; ++r)
@@ -2935,16 +2935,17 @@ size_t npu_dw_i8(struct npu_buffer out, struct npu_dw_i8 s, struct npu_affine x,
     if (!code || code > program_bytes) return 0;
     g.shader_range[1] = code;
     tensor(g.input, s.w, s.h, s.c, 3, 2, bits(x.scale), x.zero, "input/output[0]");
-    tensor(g.output, s.ow, s.oh, s.c, 3, 2, bits(y.scale), y.zero, "uid_1_out_0");
+    tensor(g.output, s.ow, s.oh, s.c, s.unsigned_output ? 2 : 3, 2, bits(y.scale), y.zero, "uid_1_out_0");
     return seal(&g);
 }
 
 size_t npu_dot_bytes(struct npu_buffer out, u32 w, u32 h, u32 k, u32 outputs, u32 groups,
-                     int sign, struct npu_affine x, struct npu_affine y, const void *table)
+                     int sign, int out_sign, struct npu_affine x, struct npu_affine y, const void *table)
 {
     u32 pitch = dot_pitch(k);
     if (!pitch || !w || !h || !outputs || w > UINT16_MAX || h > UINT16_MAX || outputs > UINT16_MAX ||
-        (groups != 1 && groups != outputs) || !table || !byte_affine(x, sign) || !byte_affine(y, sign) ||
+        (groups != 1 && groups != outputs) || !table || (unsigned)out_sign > (unsigned)sign ||
+        !byte_affine(x, sign) || !byte_affine(y, out_sign) ||
         k > UINT32_MAX / w / h / groups || outputs > UINT32_MAX / w / h) return 0;
     int32_t wz = 0;
     if (!sign) memcpy(&wz, (const uint8_t *)table + pitch-4, 4);
@@ -2957,11 +2958,11 @@ size_t npu_dot_bytes(struct npu_buffer out, u32 w, u32 h, u32 k, u32 outputs, u3
     /* A single long row avoids masked lanes at every spatial row end.
      * Split at the original row boundary if it exceeds the image field. */
     u32 rows = w*h > UINT16_MAX ? h : 1;
-    g.shader_range[1] = shader_dot_bytes(w*h/rows, rows, k, outputs, groups, sign, wz, y.zero,
+    g.shader_range[1] = shader_dot_bytes(w*h/rows, rows, k, outputs, groups, sign, out_sign, wz, y.zero,
                                         g.coeff, state, right_only);
     tensor(g.input, w, h, k*groups, 2+sign, 2, bits(x.scale), x.zero, "input/output[0]");
     if (k > 1 && w*h*groups > 1) extents(g.input, 4, (u32[]){k, w, h, groups});
-    tensor(g.output, w, h, outputs, 2+sign, 2, bits(y.scale), y.zero, "uid_1_out_0");
+    tensor(g.output, w, h, outputs, 2+out_sign, 2, bits(y.scale), y.zero, "uid_1_out_0");
     return seal(&g);
 }
 

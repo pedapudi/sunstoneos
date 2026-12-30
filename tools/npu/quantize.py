@@ -4,6 +4,8 @@ import math
 
 import numpy as np
 
+SIGN_FLIP = bytes(range(128, 256)) + bytes(range(128))
+
 
 def q31(scale):
     """Represent a multiplier as a signed Q31 significand and a binary exponent."""

@@ -2137,7 +2137,7 @@ _CONTAINER_OPS = frozenset({
     'Optional', 'OptionalHasElement', 'OptionalGetElement',
     'SequenceEmpty', 'SequenceConstruct', 'SequenceInsert',
     'SequenceAt', 'SequenceErase', 'SequenceLength',
-    'ConcatFromSequence', 'SplitToSequence',
+    'ConcatFromSequence', 'SplitToSequence', 'SequenceMap',
 })
 
 
@@ -2158,21 +2158,47 @@ class _SplitView:
         start = i * self.chunk
         return (self.src, self.axis, start, min(self.chunk, self.dim - start), self.squeeze, self.dim)
 
-    def to_list(self):
-        _check_unroll(self.count)
-        return [self[i] for i in range(self.count)]
+
+class _MapSpec:
+    """Shared invocation state for a statically known SequenceMap."""
+    __slots__ = ('body', 'inputs', 'count', 'out_types', 'fixed', 'cache')
+
+    def __init__(self, body, inputs, count, out_types):
+        self.body = body
+        self.inputs = inputs
+        self.count = count
+        self.out_types = out_types
+        self.fixed = None
+        self.cache = {}
 
 
-def _subgraph_refs(graph):
+class _MapView:
+    """Compact O(1) lazy view of one output sequence of a SequenceMap."""
+    __slots__ = ('spec', 'out_idx')
+
+    def __init__(self, spec, out_idx):
+        self.spec = spec
+        self.out_idx = out_idx
+
+    def __len__(self):
+        return self.spec.count
+
+    def __getitem__(self, i):
+        if not 0 <= i < self.spec.count:
+            raise IndexError(i)
+        return (self.spec, i, self.out_idx)
+
+
+def _subgraph_refs(graph, *, nested=False):
     """Collect outer value names referenced inside nested control-flow subgraphs."""
     from onnx import AttributeProto
 
     refs = set()
 
-    def walk(g, nested):
-        local = {v.name for v in g.input} | {t.name for t in g.initializer} if nested else set()
+    def walk(g, is_nested):
+        local = {v.name for v in g.input} | {t.name for t in g.initializer} if is_nested else set()
         for n in g.node:
-            if nested:
+            if is_nested:
                 refs.update(x for x in n.input if x and x not in local)
             for a in n.attribute:
                 if a.type == AttributeProto.GRAPH:
@@ -2180,19 +2206,20 @@ def _subgraph_refs(graph):
                 elif a.type == AttributeProto.GRAPHS:
                     for sub in a.graphs:
                         walk(sub, True)
-            if nested:
+            if is_nested:
                 local.update(y for y in n.output if y)
-        if nested:
+        if is_nested:
             refs.update(v.name for v in g.output if v.name and v.name not in local)
 
-    walk(graph, False)
+    walk(graph, nested)
     return refs
 
 
 def _normalize_containers(model):
     """Normalize statically known Optional and Sequence values into tensor edges."""
+    from copy import deepcopy
     import onnx
-    from onnx import TensorProto as T, helper
+    from onnx import AttributeProto, TensorProto as T, helper
 
     graph = model.graph
     if not any(not n.domain and n.op_type in _CONTAINER_OPS for n in graph.node):
@@ -2207,7 +2234,7 @@ def _normalize_containers(model):
     pinned = outputs | _subgraph_refs(graph)
     int_types = (T.INT32, T.INT64)
     nodes, fresh, literal, emit = _new_nodes(graph)
-    # optionals[name] = (present, ref); sequences[name] = list | _SplitView.
+    # optionals[name] = (present, ref); sequences[name] = list | _SplitView | _MapView.
     optionals, sequences, aliases, eliminable, sliced = {}, {}, {}, set(), {}
     changed = False
 
@@ -2230,9 +2257,74 @@ def _normalize_containers(model):
             return None
         return int(arr.item()) if scalar and arr.ndim <= 1 and arr.size == 1 else (None if scalar else arr)
 
+    def rename_subgraph(sub, outer_bound):
+        sub_local = {v.name for v in sub.input} | {t.name for t in sub.initializer}
+        for sn in sub.node:
+            for k, sx in enumerate(sn.input):
+                if sx and sx not in sub_local:
+                    sn.input[k] = outer_bound.get(sx, sx)
+            for sa in sn.attribute:
+                if sa.type in (AttributeProto.GRAPH, AttributeProto.GRAPHS):
+                    inner = {k: v for k, v in outer_bound.items() if k not in sub_local}
+                    for sg in ([sa.g] if sa.type == AttributeProto.GRAPH else sa.graphs):
+                        rename_subgraph(sg, inner)
+            sub_local.update(sy for sy in sn.output if sy)
+        for sv in sub.output:
+            if sv.name and sv.name not in sub_local:
+                sv.name = outer_bound.get(sv.name, sv.name)
+
+    # Charge expanded bodies once, even when several outputs or consumers
+    # reuse an invocation. A lazy selection need not expand the whole map.
+    map_slots = 0
+
     def materialize(item):
+        nonlocal map_slots
         if isinstance(item, str):
             return aliases.get(item, item)
+        if isinstance(item[0], _MapSpec):
+            spec, idx, out_idx = item
+            if idx not in spec.cache:
+                map_slots += max(1, len(spec.body.node))
+                _check_unroll(map_slots)
+                if spec.fixed is None:
+                    spec.fixed = {}
+                    for t in spec.body.initializer:
+                        name = fresh()
+                        spec.fixed[t.name] = name
+                        graph.initializer.append(t)
+                        graph.initializer[-1].name = name
+                        types[name] = helper.make_tensor_type_proto(t.data_type, t.dims)
+                actual = [materialize(src if isinstance(src, str) else src[idx]) for src in spec.inputs]
+                bound = dict(spec.fixed)
+                bound.update(zip((v.name for v in spec.body.input), actual, strict=True))
+                for bn in spec.body.node:
+                    if not bn.domain and bn.op_type == 'Identity' and len(bn.input) == 1 and len(bn.output) == 1:
+                        x0 = bn.input[0]
+                        bound[bn.output[0]] = bound.get(x0, x0)
+                        continue
+                    part = deepcopy(bn)
+                    part.ClearField('name')
+                    part.input[:] = [bound.get(x, x) for x in bn.input]
+                    for sa in part.attribute:
+                        if sa.type == AttributeProto.GRAPH:
+                            rename_subgraph(sa.g, bound)
+                        elif sa.type == AttributeProto.GRAPHS:
+                            for sg in sa.graphs:
+                                rename_subgraph(sg, bound)
+                    for j, by in enumerate(bn.output):
+                        if by:
+                            out_name = fresh()
+                            part.output[j] = bound[by] = out_name
+                            eliminable.add(out_name)
+                    nodes.append(part)
+                res = []
+                for k, v in enumerate(spec.body.output):
+                    name = bound.get(v.name, v.name)
+                    if name not in types and spec.out_types[k] is not None:
+                        types[name] = spec.out_types[k]
+                    res.append(name)
+                spec.cache[idx] = tuple(res)
+            return spec.cache[idx][out_idx]
         if item in sliced:
             return sliced[item]
         src, axis, start, length, squeeze, dim = item
@@ -2342,19 +2434,16 @@ def _normalize_containers(model):
                 nodes.append(n)
                 continue
             n_len = len(seq)
+            _check_unroll(n_len)
+            items = list(seq)
             if op == 'SequenceInsert':
                 if p is not None and not -n_len <= p <= n_len:
                     raise ValueError('SequenceInsert position out of range')
-                items = seq.to_list() if isinstance(seq, _SplitView) else list(seq)
-                if p is None:
-                    items.append(n.input[1])
-                else:
-                    items.insert(p + n_len if p < 0 else p, n.input[1])
+                items.insert(n_len if p is None else p, n.input[1])
             else:
                 if not n_len or (p is not None and not -n_len <= p < n_len):
                     raise ValueError('SequenceErase position out of range' if n_len else 'SequenceErase on empty sequence')
-                items = seq.to_list() if isinstance(seq, _SplitView) else list(seq)
-                del items[-1 if p is None else (p + n_len if p < 0 else p)]
+                del items[-1 if p is None else p]
             sequences[y] = items
             eliminable.add(y)
             nodes.append(n)
@@ -2379,7 +2468,7 @@ def _normalize_containers(model):
             axis, new_axis = int(attrs['axis']), int(attrs.get('new_axis', 0))
             if new_axis not in (0, 1):
                 raise ValueError('invalid ConcatFromSequence new_axis')
-            _check_unroll(len(seq))
+            _check_unroll(len(seq) * (max(1, len(seq.spec.body.node)) if isinstance(seq, _MapView) else 1))
             elems = [materialize(seq[i]) for i in range(len(seq))]
             if (tp := types.get(elems[0])) is not None and tp.HasField('tensor_type') and tp.tensor_type.HasField('shape'):
                 limit = len(tp.tensor_type.shape.dim) + new_axis
@@ -2433,16 +2522,64 @@ def _normalize_containers(model):
             sequences[y] = seq
             eliminable.add(y)
             nodes.append(n)
+        elif op == 'SequenceMap':
+            if not n.input or any(not x for x in n.input) or not n.output:
+                raise ValueError('invalid SequenceMap ports')
+            if len(n.attribute) != 1 or n.attribute[0].name != 'body' or n.attribute[0].type != AttributeProto.GRAPH:
+                raise ValueError('SequenceMap requires a single body graph attribute')
+            body = n.attribute[0].g
+            if len(body.input) != len(n.input) or len(body.output) != len(n.output):
+                raise ValueError('SequenceMap body arity mismatch')
+            if (body.sparse_initializer or body.quantization_annotation
+                    or {v.name for v in body.input} & {t.name for t in body.initializer}
+                    or any(t.data_location or t.external_data or t.HasField('segment') for t in body.initializer)):
+                raise ValueError('SequenceMap requires a dense body with inline non-overridable constants')
+            if any(v.type.HasField('sequence_type') or v.type.HasField('optional_type')
+                   for v in (*body.input, *body.output)):
+                raise ValueError('SequenceMap body inputs and outputs must be tensors')
+            if n.input[0] not in sequences:
+                nodes.append(n)
+                continue
+            count = len(sequences[n.input[0]])
+            if any(x not in sequences and (x in optionals or (x in types and not types[x].HasField('tensor_type')))
+                   for x in n.input[1:]):
+                nodes.append(n)
+                continue
+            map_inputs = [sequences.get(x, x) for x in n.input]
+            if any(len(src) != count for src in map_inputs if not isinstance(src, str)):
+                raise ValueError('SequenceMap input sequence lengths disagree')
+            out_types = []
+            for k, y in enumerate(n.output):
+                bt = body.output[k].type
+                if bt.HasField('tensor_type') and bt.tensor_type.HasField('shape'):
+                    out_types.append(bt)
+                elif y and y in types and types[y].HasField('sequence_type'):
+                    out_types.append(types[y].sequence_type.elem_type)
+                else:
+                    out_types.append(bt if bt.HasField('tensor_type') else None)
+            spec = _MapSpec(body, map_inputs, count, out_types)
+            for k, y in enumerate(n.output):
+                if y:
+                    sequences[y] = _MapView(spec, k)
+                    eliminable.add(y)
+            nodes.append(n)
         else:
             nodes.append(n)
 
     live, kept = set(pinned), []
     for n in reversed(nodes):
-        if len(n.output) == 1 and n.output[0] in eliminable and n.output[0] not in live:
+        outs = [y for y in n.output if y]
+        if outs and all(y in eliminable and y not in live for y in outs):
             changed = True
             continue
         kept.append(n)
         live.update(x for x in n.input if x)
+        for a in n.attribute:
+            if a.type == AttributeProto.GRAPH:
+                live.update(_subgraph_refs(a.g, nested=True))
+            elif a.type == AttributeProto.GRAPHS:
+                for sg in a.graphs:
+                    live.update(_subgraph_refs(sg, nested=True))
     kept.reverse()
     if not changed:
         return False
@@ -2512,11 +2649,13 @@ def expand_standard(model, scale_casts, private_ops, counts):
         if norm is not model:
             model = norm
             continue
-        for n in model.graph.node:
-            if n.op_type not in control and any(a.type in (onnx.AttributeProto.GRAPH, onnx.AttributeProto.GRAPHS)
-                                                for a in n.attribute):
-                raise ValueError(f'unsupported ONNX control flow in {n.op_type}')
         branch = next((i for i, n in enumerate(model.graph.node) if n.op_type in control), None)
+        for n in model.graph.node:
+            if (n.op_type not in control
+                    and not (branch is not None and not n.domain and n.op_type == 'SequenceMap')
+                    and any(a.type in (onnx.AttributeProto.GRAPH, onnx.AttributeProto.GRAPHS)
+                            for a in n.attribute)):
+                raise ValueError(f'unsupported ONNX control flow in {n.op_type}')
         if (branch is None and byte is None and (model.graph.quantization_annotation or
                 any(n.op_type in ('DequantizeLinear', 'QLinearConv') for n in model.graph.node))):
             from sequence import byte_regions

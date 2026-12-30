@@ -122,6 +122,15 @@ results for a 1×4×6×7 input and two 2×2 pooled regions. This checks
 one example per name at minimum. It does not cover every combination
 of types, attributes or shapes.
 
+Seven names among the rejections also occur in those SDK rules. The
+unresolved Dropout and BatchNormalization cases request training.
+Equal uses strings and Identity exposes sequence or optional ports.
+Pad and Slice have live controls. Binding those controls explicitly
+produced the correct empty shapes and preserved a live sibling output.
+The two mixed-type Pow graphs failed SDK export. These gaps give little
+evidence of missing deployable SDK workloads. Prioritize graph inputs,
+operator combinations and actual device placement on exported models.
+
 On 479 binary64 inputs per function, shader replay differed from NumPy
 by at most one ULP for Exp, Log and Log1p and two for Expm1. These are
 observations on the sample. Each required 1,334 to 1,657 dispatch graphs.
@@ -1376,6 +1385,19 @@ convolutions to the NN engine. On image 25 the joined time fell from
 10,084,352 bytes and the maximum tensor reservation from 2,461,696 to
 10,371,072 bytes. Both board passes matched 1,805,364 bytes and all 25
 detections. Host emulation matched the saved outputs on all eight photos.
+
+[Run 1798655234081755839-65d10288](evidence/npu.jsonl) on 3-3 folded 42
+depthwise and six dot-product sign conversions into the final stores.
+The pack fell from 453 to 405 jobs and saved 384 KiB. The tensor reservation
+stayed the same. Joined reads fell to 17,983,924 and writes to 8,059,676.
+Both passes matched all head bytes and 25 detections on image 25. A single
+joined time of 434.208 ms does not establish a speedup.
+
+On five more [sample images](sources.md), native host emulation matched all
+9,026,820 LiteRT reference bytes and all 125 decoded results. The SDK
+simulator differed from LiteRT at 232,431 box and 91,903 class bytes.
+This compares numerical agreement. The five images have no detection
+labels in this test.
 
 For a fresh build on the same host, cut the model at those two tensors
 (`heads.tflite` SHA-256 prefix `41354834713a8e8c`). Use one thread per

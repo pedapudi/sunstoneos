@@ -1267,7 +1267,8 @@ static int subsample(const struct run *r, const struct npu_cancel *cancel)
 static int dot_bytes(struct run *r, uint32_t kernel)
 {
     int sign = r->x->format == 3;
-    int low = sign ? INT8_MIN : 0, high = low + 255;
+    int out_sign = r->y->format == 3;
+    int low = out_sign ? INT8_MIN : 0, high = low + 255;
     struct nbg_span state, table;
     uint32_t w = r->y->sizes[0], h = r->y->sizes[1], c = r->y->sizes[2];
     if (!w || !h || !c || w > UINT16_MAX || h > UINT16_MAX || c > UINT16_MAX ||
@@ -1276,7 +1277,7 @@ static int dot_bytes(struct run *r, uint32_t kernel)
         state.bytes != (kernel == 5 ? DW5_STATE_BYTES : DOT_STATE_BYTES) ||
         !nbg_model_table(&r->model, NBG_COEFF_TABLE, 0, &table)) return 0;
     uint32_t points = w*h, k, groups, pitch;
-    struct npu_dw_i8 s = {r->x->sizes[0], r->x->sizes[1], c, w, h, 0, 0, 0};
+    struct npu_dw_i8 s = {r->x->sizes[0], r->x->sizes[1], c, w, h, 0, 0, 0, !out_sign};
     if (kernel) {
         /* STEP.w is -top. LANES holds the four horizontal offsets. */
         uint32_t y, offsets[2];
@@ -1298,7 +1299,7 @@ static int dot_bytes(struct run *r, uint32_t kernel)
         groups = k ? r->x->logical_bytes / points / k : 0;
         pitch = dot_pitch(k);
         if ((uint64_t)pitch*c != table.bytes ||
-            !matches(r, npu_dot_bytes(r->canonical, w, h, k, c, groups, sign, affine(r->x), affine(r->y), table.data)))
+            !matches(r, npu_dot_bytes(r->canonical, w, h, k, c, groups, sign, out_sign, affine(r->x), affine(r->y), table.data)))
             return 0;
     }
     for (uint32_t filter = 0; filter < c; ++filter) {

@@ -620,8 +620,8 @@ static int operation(struct npu_workspace *work, const struct nbg_model *model, 
                     for (unsigned row = b.first; row <= b.last; ++row)
                         for (unsigned col = a.first; col <= a.last; ++col) {
                             unsigned index = address(&y, channel(&y,o) + (row*y.row + col)*y.lanes);
-                            if ((row == b.start && col == a.start) || code > y.data[index])
-                                y.data[index] = code;
+                            if ((row == b.start && col == a.start) || code > (y.data[index] ^ mask))
+                                y.data[index] = code ^ mask;
                         }
                 }
             }

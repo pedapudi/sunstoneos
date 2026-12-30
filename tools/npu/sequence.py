@@ -809,8 +809,20 @@ def _calibrated(fragment, operands, samples, positions, storage, propagate, half
 
 def _combine(compiler, stages, ports, uses):
     """Keep the linked operations if the device declines a combined job."""
+    from quantize import SIGN_FLIP
     result, names, encoded, conversions = [], [], {}, {}
     for (cmd, data), args in zip(stages, ports, strict=True):
+        # A signed filter followed by an exact sign-bit flip can use the
+        # unsigned store directly. Fan-out and public outputs keep their bytes.
+        if (cmd[1:3] == ['lookup', 'i8'] and cmd[5] == 'u8' and result and result[-1]
+                and names[-1][-1] == args[0] and uses[args[0]] == 1
+                and result[-1][0][1] in ('depthwise-i8', 'depthwise5-i8', 'dot-i8')
+                and result[-1][0][-2:] == cmd[3:5] and cmd[3] == cmd[6]
+                and int(cmd[4]) + 128 == int(cmd[7]) and data == SIGN_FLIP):
+            previous, weights = result[-1]
+            result[-1] = ([*previous[:-2], *cmd[6:8], 'out-u8'], weights)
+            names[-1] = [names[-1][0], args[-1]]
+            continue
         # A shape-only move changes the public extents of the adjacent NT
         # command. Its tile geometry depends only on the packed element count.
         if (cmd[1] == 'transpose' and result and result[-1] and names[-1][-1] == args[0]
@@ -1370,15 +1382,16 @@ def _empty_outputs(model):
                 pads = next((list(a.ints) for a in n.attribute if a.name in ('pads', 'paddings')), None)
                 axes = range(rank)
             else:
-                pads = const_ints(n.input[1])
+                pads = const_ints(n.input[1]) if len(n.input) >= 2 and n.input[1] else None
                 axes = const_ints(n.input[3]) if len(n.input) > 3 and n.input[3] else range(rank)
             axes = norm_axes(axes, rank)
             if pads is None or axes is None or len(pads) != 2 * len(axes):
                 return None
             k, dst = len(axes), list(src)
             for j, a in enumerate(axes):
-                d = src[a] + pads[j] + pads[j + k]
-                if d < 0 or (mode != b'constant' and d > 0 and src[a] + min(0, pads[j]) + min(0, pads[j + k]) <= 0):
+                surviving = src[a] + min(0, pads[j]) + min(0, pads[j + k])
+                d = surviving + max(0, pads[j]) + max(0, pads[j + k])
+                if surviving < 0 or d >= 1 << 63 or (mode != b'constant' and d > 0 and surviving == 0):
                     return None
                 dst[a] = d
             return xt.elem_type, dst
@@ -1417,12 +1430,15 @@ def _empty_outputs(model):
         dst = list(src)
         for j, a in enumerate(axes):
             d = src[a]
-            if d == 0 or same_bounds:
+            # In a reverse slice ONNX clamps the start to 0 and the end
+            # to -1. Equal live bounds below -d can still select element 0.
+            if d == 0 or (same_bounds and steps is not None and steps[j] > 0):
                 dst[a] = 0
                 continue
             if starts is None or ends is None or steps is None:
                 return None
-            dst[a] = len(range(d)[starts[j]:ends[j]:steps[j]])
+            start = max(starts[j], -d) if steps[j] < 0 else starts[j]
+            dst[a] = len(range(d)[start:ends[j]:steps[j]])
         return xt.elem_type, dst
 
     # Propagate facts that ONNX inference misses, including equal live

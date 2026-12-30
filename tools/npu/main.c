@@ -279,10 +279,13 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
         free(table);
         return size;
     }
-    int dw5 = n == 13 && !strcmp(a[0], "depthwise5-i8");
-    int spatial = dw5 || (n == 13 && !strcmp(a[0], "depthwise-i8"));
-    if (spatial || (n == 10 && (!strcmp(a[0], "dot-i8") || !strcmp(a[0], "dot-u8")))) {
+    int rebase = !strcmp(a[n-1], "out-u8");
+    int dw5 = n == 13 + rebase && !strcmp(a[0], "depthwise5-i8");
+    int spatial = dw5 || (n == 13 + rebase && !strcmp(a[0], "depthwise-i8"));
+    if (spatial || (n == 10 + rebase && !strcmp(a[0], "dot-i8")) ||
+        (n == 10 && !strcmp(a[0], "dot-u8"))) {
         int sign = spatial || a[0][4] == 'i';
+        int out_sign = sign && !rebase;
         unsigned k = spatial ? (dw5 ? 40 : 12) : number(a[3]);
         unsigned channels = number(a[spatial ? 3 : 4]), pitch = dot_pitch(k);
         if (!pitch || !channels || channels > UINT16_MAX) return 0;
@@ -308,11 +311,11 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
             }
             if (spatial && out->words) {
                 struct npu_dw_i8 s = {number(a[1]), number(a[2]), channels, number(a[4]), number(a[5]),
-                                    number(a[6]), number(a[7]), number(a[8])};
-                size = npu_dw_i8(*out, s, affine(a+9, 1), affine(a+11, 1), table, dw5 ? 5 : 3);
+                                    number(a[6]), number(a[7]), number(a[8]), rebase};
+                size = npu_dw_i8(*out, s, affine(a+9, 1), affine(a+11, out_sign), table, dw5 ? 5 : 3);
             } else if (out->words)
                 size = npu_dot_bytes(*out, number(a[1]), number(a[2]), k, channels, number(a[5]),
-                                     sign, affine(a+6, sign), affine(a+8, sign), table);
+                                     sign, out_sign, affine(a+6, sign), affine(a+8, out_sign), table);
         }
         free(table);
         return size;
@@ -1542,8 +1545,8 @@ int main(int argc, char **argv)
               "npucc compile convert|relu DIMS... IN_FORMAT OUT_FORMAT\n"
               "npucc compile convert DIMS... u8|i8 SCALE ZERO qF (or qF u8|i8 SCALE ZERO)\n"
               "npucc compile sigmoid|tanh|swish DIMS... [IN_FORMAT OUT_FORMAT]\n"
-              "npucc compile depthwise-i8|depthwise5-i8 W H C OW OH STRIDE LEFT TOP XS XZ YS YZ\n"
-              "npucc compile dot-i8|dot-u8 W H K OUT GROUPS XS XZ YS YZ\n"
+              "npucc compile depthwise-i8|depthwise5-i8 W H C OW OH STRIDE LEFT TOP XS XZ YS YZ [out-u8]\n"
+              "npucc compile dot-i8|dot-u8 W H K OUT GROUPS XS XZ YS YZ [out-u8 for dot-i8]\n"
               "npucc compile requant-u8|requant-i8 W H C YS YZ [B] < int32-rows\n"
               "npucc compile mul-{u8|i8}[-q31] W H C AS AZ BS BZ YS YZ [channel]\n"
               "npucc compile add-{u8|i8}[-q31] W H C AS AZ BS BZ YS YZ\n"

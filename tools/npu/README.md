@@ -142,6 +142,10 @@ or a constant operand that needs a port uses a device copy from embedded
 data. The copy takes no runtime input. Changing a bound value requires
 recompilation. Leave changing data such as row indices unbound.
 
+For integer-base `Pow`, bind fixed nonnegative integral exponents to use
+the integer kernel even if the source stores them as floats. Live floating
+exponents and fractional powers of integer bases remain unsupported.
+
 When declared shapes determine the effect of a private shape parameter,
 the compiler can derive it. For example, reducing `[3,2,2]` to `[3,1,2]`
 while keeping dimensions determines axis 1. If axes are ambiguous,
@@ -157,6 +161,9 @@ FP32 inputs use FP32 states internally. Scheduled work grows with the
 declared step count. Runtime-dependent termination needs another path.
 
 Known ONNX sequence positions and optional presence resolve at compile time.
+For a static `SequenceMap`, the compiler expands the body only at used
+positions. Outputs from the same position share one invocation. Sequence
+inputs must have equal lengths. Tensor arguments are shared across positions.
 Graph inputs and outputs still use tensors. A selection can flow through
 casts and pointwise operations that preserve its shape and live count.
 Transpose can move the selected axis. Explicit squeeze and unsqueeze
@@ -614,6 +621,9 @@ each filter on the right and bottom with zeros. Store 3×3 as four rows
 of four bytes and 5×5 as six rows of eight bytes. For 3×3, OW and OH
 determine trailing padding. For 5×5 the importer adds any missing border
 once with `windows-i8` and a 1×1 window. Both use XZ for input padding.
+Append `out-u8` to either depthwise command or `dot-i8` to store unsigned
+bytes. Supply YZ in unsigned coordinates. To convert signed codes without
+changing the represented values, keep YS and add 128 to the signed YZ.
 
 The stream processor converts between binary16 and signed codes with one
 power-of-two scale. It rounds ties to even, saturates signed results and

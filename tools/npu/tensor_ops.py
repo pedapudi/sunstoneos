@@ -2413,8 +2413,18 @@ def lower_math(model, scale_casts, byte, private_ops, counts):
         if op == 'Pow' and t.elem_type in (T.INT32, T.INT64):
             exponent = n.input[1]
             et = values[exponent].elem_type
-            if TYPES.get(et) not in _INTEGER or et in (T.UINT64, T.BOOL):
-                raise ValueError('integer Pow needs an exponent representable as a signed integer')
+            if et in (T.FLOAT, T.DOUBLE) and exponent in constants:
+                # A fixed integral power can use exponentiation by squaring.
+                # Never truncate a live or fractional exponent to fit the kernel.
+                import numpy as np
+                data = coefficient(exponent)
+                if not ((data >= 0) & (data < 2**63) & (np.trunc(data) == data)).all():
+                    raise ValueError('integer Pow needs nonnegative integral exponents below 2^63')
+                et = T.INT64 if t.elem_type == T.INT64 or (data >= 2**31).any() else T.INT32
+                exponent = fresh()
+                g.initializer.append(numpy_helper.from_array(data.astype(helper.tensor_dtype_to_np_dtype(et)), exponent))
+            elif TYPES.get(et) not in _INTEGER or et in (T.UINT64, T.BOOL):
+                raise ValueError('integer Pow needs an integer exponent or a fixed integral value')
             if exponent in constants and (coefficient(exponent) < 0).any():
                 raise ValueError('integer Pow requires nonnegative exponents')
             # Widen the product when needed to keep all exponent bits.

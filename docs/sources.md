@@ -126,6 +126,12 @@ The [detector comparison](npu-conformance.md#object-detection) used the eight
 labeled training images in [COCO8](https://docs.ultralytics.com/datasets/detect/coco8/)
 ([archive](https://github.com/ultralytics/assets/releases/download/v0.0.0/coco8.zip)
 `54c67fe9ef88313e021ec0e92b73c200167bb0a86633e8df8658d832cca828c9`).
+The additional detector inputs came from the SDK's `skimage/data`.
+Convert to RGB and resize to 320×320 with Pillow bilinear interpolation.
+Alongside the same astronaut and Chelsea files, we used
+`camera.png` (`b0793d2adda0fa6ae899c03989482bff9a42d3d5690fc7e3648f2795d730c23a`),
+`coffee.png` (`cc02f8ca188b167c775a7101b5d767d1e71792cf762c33d6fa15a4599b5a8de7`)
+and `rocket.jpg` (`c2dd0de7c538df8d111e479619b129464d0269d0ae5fd18ca91d33a7fdfea95c`).
 The archive includes GPL-3.0 terms. Image licenses vary by photographer.
 The images and annotations stay outside the repository.
 

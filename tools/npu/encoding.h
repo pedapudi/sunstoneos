@@ -131,7 +131,7 @@ static inline uint32_t dot_pitch(uint32_t k)
 size_t npu_dw_i8(struct npu_buffer, struct npu_dw_i8, struct npu_affine x, struct npu_affine y,
                  const void *table, uint32_t kernel);
 size_t npu_dot_bytes(struct npu_buffer, uint32_t w, uint32_t h, uint32_t k, uint32_t outputs,
-                     uint32_t groups, int sign, struct npu_affine x, struct npu_affine y, const void *table);
+                     uint32_t groups, int sign, int out_sign, struct npu_affine x, struct npu_affine y, const void *table);
 /* Each channel row holds four int32 words: (multiplier, shift, K_const, 0).
  * Multi-window inputs stack B consecutive signed int16 planes per output channel. */
 size_t npu_requant_bytes(struct npu_buffer, uint32_t w, uint32_t h, uint32_t c,
