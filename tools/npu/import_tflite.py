@@ -98,7 +98,7 @@ def read_model(data):
     return model
 
 
-def dense(model, i, dtype, *, scalar=False, batch_one=False):
+def dense(model, i, dtype, *, scalar=False, batch_one=False, variable=False):
     g = model.Subgraphs(0)
     if not 0 <= i < g.TensorsLength():
         raise ValueError('invalid tensor index')
@@ -110,7 +110,7 @@ def dense(model, i, dtype, *, scalar=False, batch_one=False):
         signature = tuple(t.ShapeSignatureAsNumpy())
         if signature != dims and not (batch_one and dims[:1] == (1,) and signature == (-1, *dims[1:])):
             raise ValueError(f'expected fixed tensor dimensions at {i}')
-    if (t.Type() != dtype or t.IsVariable() or t.Sparsity() or not scalar and not t.ShapeLength()
+    if (t.Type() != dtype or t.IsVariable() != variable or t.Sparsity() or not scalar and not t.ShapeLength()
             or any(d <= 0 for d in dims) or t.Buffer() >= model.BuffersLength()
             or model.Buffers(t.Buffer()).Offset() or model.Buffers(t.Buffer()).Size()):
         raise ValueError(f'expected a static dense tensor of the required type at {i}')
@@ -422,14 +422,17 @@ def binary_codes(kind, x, left, k, right, y, limits):
     return np.clip(v + yz, *limits).astype(dtype)
 
 
-def options(op, cls, i, *, optional):
+def options(op, cls, i, *, optional, state_slots=()):
     tab = op.BuiltinOptions()
     if tab:
         valid = cls and op.BuiltinOptionsType() == getattr(tf.BuiltinOptions, cls.__name__)
     else:
         valid = not op.BuiltinOptionsType() and (cls is None or optional)
-    if (not valid or op.CustomOptionsLength() or op.LargeCustomOptionsSize()
-            or op.MutatingVariableInputsLength() or op.BuiltinOptions2Type()):
+    flags = op.MutatingVariableInputsLength()
+    if (flags and (not state_slots or flags != op.InputsLength() or
+                   any(op.MutatingVariableInputs(j) and j not in state_slots for j in range(flags)))):
+        raise ValueError(f'unexpected variable input at operator {i}')
+    if not valid or op.CustomOptionsLength() or op.LargeCustomOptionsSize() or op.BuiltinOptions2Type():
         raise ValueError(f'expected static dataflow with standard options at operator {i}')
     if tab:
         opts = cls()
@@ -736,7 +739,12 @@ def unquantized(t):
     return not (q and (q.DetailsType() or q.ScaleLength() or q.ZeroPointLength()))
 
 
-def typed_ops(model, inputs, outputs, nodes, constants, values, prefix):
+RECURRENT = {OP.SVDF: (tf.SVDFOptions, (4,)),
+             OP.LSTM: (tf.LSTMOptions, (18, 19)),
+             OP.UNIDIRECTIONAL_SEQUENCE_LSTM: (tf.UnidirectionalSequenceLSTMOptions, (18, 19))}
+
+
+def typed_ops(model, inputs, outputs, nodes, constants, values, prefix, states):
     """Emit standard operations in LiteRT order, on either codes or real values."""
     g = model.Subgraphs(0)
     names = {index: f'x{i or ""}' for i, index in enumerate(inputs)}
@@ -773,8 +781,60 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix):
             raise ValueError(f'expected integer axes or dimensions at {j}')
         return data.reshape(-1).astype('i8')
 
+    def recurrent(i, op, code):
+        from recurrent import lite_lstm, lite_svdf
+        kind = code.BuiltinCode()
+        svdf = kind == OP.SVDF
+        seq = kind == OP.UNIDIRECTIONAL_SEQUENCE_LSTM
+        cls, slots = RECURRENT[kind]
+        opts = options(op, cls, i, optional=False, state_slots=slots)
+        args = list(op.InputsAsNumpy())
+        j = op.Outputs(0)
+        if (code.Version() != 1 or op.OutputsLength() != 1 or len(args) not in ((5,) if svdf else (20, 24))
+                or any(k < -1 or k >= g.TensorsLength() for k in args)
+                or args[0] not in values or args[0] in dynamic
+                or len({args[s] for s in slots}) != len(slots)):
+            raise ValueError(f'invalid recurrent operands at operator {i}')
+        define(j)
+        x = g.Tensors(args[0])
+        if x.ShapeLength() != (3 if seq else 2) or g.Tensors(j).Type() != tf.TensorType.FLOAT32:
+            raise ValueError('expected a floating recurrent input and output')
+        batch = shape(x)[int(seq and opts.TimeMajor())]
+        xs = []
+        for slot, k in enumerate(args):
+            if k == -1 and slot not in slots:
+                xs.append(None)
+                continue
+            if k < 0:
+                raise ValueError('missing recurrent state')
+            state = slot in slots
+            t = dense(model, k, tf.TensorType.FLOAT32, batch_one=state or slot == 0, variable=state)
+            if not unquantized(t):
+                raise ValueError('expected unquantized FLOAT32 recurrent tensors')
+            buf = model.Buffers(t.Buffer())
+            if state:
+                if (k in outputs or k in values or buf.DataLength() or t.ShapeLength() != 2
+                        or t.Shape(0) != batch):
+                    raise ValueError('expected a private uninitialized variable [batch, state width]')
+                xs.append(states.get(k, f'state{k}_in'))
+            elif slot == 0:
+                xs.append(name(k))
+            elif buf.DataLength():
+                xs.append(buf.DataAsNumpy().view('<f4').reshape(shape(t)))
+            else:
+                raise ValueError('expected constant recurrent parameters')
+        widths = {g.Tensors(args[s]).Shape(1) for s in slots}
+        if len(widths) != 1:
+            raise ValueError('LSTM hidden and cell widths differ')
+        params = nodes, store, xs, name(j), opts, shape(x)[-1], widths.pop()
+        result = (lite_svdf(*params),) if svdf else lite_lstm(*params, sequence=seq)
+        for slot, result_name in zip(slots, result):
+            states[args[slot]] = result_name
+
     def emit(i, op, code, aliases=None, *, accumulate=False):
         kind = code.BuiltinCode()
+        if kind in RECURRENT:
+            return recurrent(i, op, code)
         if (kind not in FLOAT_OPS or code.Version() not in (1, *EXTRA_VERSIONS.get(kind, ()))
                 and not (aliases and code.Version() == 2 and kind in AFFINE_V2)):
             raise ValueError(f'unsupported typed builtin or version at operator {i}')
@@ -1670,8 +1730,13 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
         needed, selected = set(outputs), []
         for i in reversed(operations):
             op = g.Operators(i)
-            if any(op.Outputs(j) in needed and op.Outputs(j) not in boundary
-                   for j in range(op.OutputsLength())):
+            # A later recurrent operator may read a state updated here,
+            # even if this step's ordinary output has no consumers.
+            kind = model.OperatorCodes(op.OpcodeIndex()).BuiltinCode()
+            writes = RECURRENT[kind][1] if kind in RECURRENT else ()
+            if (any(op.Outputs(j) in needed and op.Outputs(j) not in boundary
+                    for j in range(op.OutputsLength()))
+                    or any(j < op.InputsLength() and op.Inputs(j) in needed for j in writes)):
                 selected.append(i)
                 needed.update(op.Inputs(j) for j in range(op.InputsLength()))
         operations = reversed(selected)
@@ -1691,7 +1756,8 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
 
     # Byte intermediates use operator numbers, plain ones use tensor numbers.
     # Keep the original names at both homogeneous interfaces.
-    define, emit = typed_ops(model, inputs, names, nodes, constants, plain, 't' if byte_ports else 'v')
+    states = {}
+    define, emit = typed_ops(model, inputs, names, nodes, constants, plain, 't' if byte_ports else 'v', states)
 
     def byte_name(index, i):
         return names.get(index, f'v{i}' if byte_ports else f'b{i}')
@@ -2479,7 +2545,15 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
     tensors = [t for t in tensors if t.name not in unused]
     results = [info.pop(name) for name in names.values()]
     tensors.extend(numpy_helper.from_array(v, k) for k, v in constants.items() if k in used)
-    graph = helper.make_graph(nodes, 'image' if runtime else 'tflite', values[:len(inputs)], results, tensors,
+    ports = values[:len(inputs)]
+    for index, value in states.items():
+        dims = shape(g.Tensors(index))
+        if f'state{index}_in' in used:
+            ports.append(helper.make_tensor_value_info(f'state{index}_in', onnx.TensorProto.FLOAT, dims))
+        out = f'state{index}_out'
+        nodes.append(helper.make_node('Identity', [value], [out]))
+        results.append(helper.make_tensor_value_info(out, onnx.TensorProto.FLOAT, dims))
+    graph = helper.make_graph(nodes, 'image' if runtime else 'tflite', ports, results, tensors,
                               value_info=info.values())
     # A graph may consist entirely of code-preserving operations. Its
     # inputs still have physical units even without a neighbouring QLinearConv.

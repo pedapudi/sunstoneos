@@ -82,6 +82,13 @@ LiteRT supports scalar Fill with constant dimensions, batched gather,
 scatter-add with repeated indices and floating Gelu in both approximation modes.
 Floating Conv3D uses NDHWC inputs and DHWIO filters. Supply bias separately
 as one value per output channel.
+LiteRT FP32 SVDF, LSTM and unidirectional sequence LSTM expose their
+state as `stateN_in` and `stateN_out`, where N is the variable tensor
+index. Zero the inputs for a new stream. Feed each output back into its
+matching input for the next window. Keep separate buffers for each stream.
+SVDF with a one-step memory needs no previous state. LSTM accepts both
+sequence layouts and coupled gates. Projection, clipping, layer normalization
+and diagonal recurrent weights are unsupported.
 The same lowering consumes unquantized LiteRT graphs in their original axis
 order. See [conformance](../../docs/npu-conformance.md#typed-graphs) for
 the difference between host and device checks.

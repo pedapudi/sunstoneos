@@ -170,3 +170,118 @@ def lower_recurrent(model, index):
     nodes.extend(graph.node[index + 1:])
     del graph.node[index:]
     graph.node.extend(nodes)
+
+
+def lite_lstm(nodes, store, xs, y, opts, width, hidden, *, sequence):
+    """Use the ONNX recurrent path, with explicit [batch, hidden] state ports."""
+    import numpy as np
+    from tflite import ActivationFunctionType as act
+
+    if (opts.CellClip() or opts.ProjClip() or opts.AsymmetricQuantizeInputs()
+            or (opts.DiagonalRecurrentTensors() if sequence else opts.KernelType())
+            or any(a is not None for a in (*xs[16:18], *xs[20:]))):
+        raise ValueError('expected unclipped full LSTM without projection, diagonal weights or layer norm')
+    layout = int(sequence and not opts.TimeMajor())
+    cifg = xs[1] is None
+
+    def pack(label, first, dims):
+        # Convert LiteRT I,F,C,O (peepholes I,F,O) to ONNX I,O,F,C.
+        size = 3 if label == 'p' else 4
+        gates = xs[first:first + size]
+        if ((gates[0] is None) != cifg or
+                any(a is None or a.shape != dims or not np.isfinite(a).all() for a in gates[int(cifg):])):
+            raise ValueError(f'invalid LSTM gate parameters starting at operand {first}')
+        if cifg:
+            # LiteRT couples I = 1-F, ONNX couples F = 1-I. Negate
+            # the entire forget preactivation since sigmoid(-v) = 1-sigmoid(v).
+            gates[0], gates[1] = -gates[1], np.zeros_like(gates[1])
+        gates.insert(1, gates.pop())
+        if label == 'b':
+            gates.append(np.zeros(4 * hidden, np.float32))  # no second bias
+        return store(y + '_' + label, np.concatenate(gates)[None])
+
+    w = pack('w', 1, (hidden, width))
+    r = pack('r', 5, (hidden, hidden))
+    b = pack('b', 12, (hidden,))
+    peephole = [pack('p', 9, (hidden,))] if any(a is not None for a in xs[9:12]) else []
+    attrs = dict(hidden_size=hidden)
+    if layout:
+        attrs['layout'] = layout
+    if cifg:
+        attrs['input_forget'] = 1
+    if opts.FusedActivationFunction() == act.RELU:
+        attrs['activations'] = ['Sigmoid', 'Relu', 'Relu']
+    elif opts.FusedActivationFunction() != act.TANH:
+        raise ValueError('unsupported LSTM activation')
+
+    axis = store(y + '_state_axis', np.array([layout], 'i8'))
+
+    def expand(x, suffix):
+        nodes.append(helper.make_node('Unsqueeze', [x, axis], [y + suffix]))
+        return y + suffix
+
+    x = xs[0] if sequence else expand(xs[0], '_x')
+    h0, c0 = expand(xs[18], '_h0'), expand(xs[19], '_c0')
+    seq, h, c = y + '_seq' if sequence else '', y + '_yh', y + '_yc'
+    nodes.append(helper.make_node('LSTM', [x, w, r, b, '', h0, c0, *peephole], [seq, h, c], **attrs))
+    if sequence:
+        direction = store(y + '_seq_axis', np.array([layout + 1], 'i8'))
+        nodes.append(helper.make_node('Squeeze', [seq, direction], [y]))
+    state_h = y + '_h' if sequence else y
+    nodes.append(helper.make_node('Squeeze', [h, axis], [state_h]))
+    nodes.append(helper.make_node('Squeeze', [c, axis], [y + '_c']))
+    return state_h, y + '_c'
+
+
+def lite_svdf(nodes, store, xs, y, opts, width, state_width):
+    """Project features, append to each filter's history, then reduce time and rank."""
+    import numpy as np
+    from tflite import ActivationFunctionType as act
+
+    x, feature, time, bias, state = xs
+    rank = opts.Rank()
+    if (feature is None or time is None or feature.ndim != 2 or time.ndim != 2
+            or feature.shape != (time.shape[0], width) or state_width != time.size
+            or rank <= 0 or time.shape[0] % rank):
+        raise ValueError('inconsistent SVDF features, time, state or rank')
+    filters, memory = time.shape
+    units = filters // rank
+    if bias is not None and bias.shape != (units,):
+        raise ValueError('expected one SVDF bias per unit')
+
+    def emit(suffix, op, *args, **attrs):
+        nodes.append(helper.make_node(op, args, [y + suffix], **attrs))
+        return y + suffix
+
+    def vec(key, *dims):
+        return store(y + key, np.array(dims, 'i8'))
+
+    newest = emit('_feat', 'MatMul', x, store(y + '_w_feat', feature.T))
+    axes = vec('_axes2', 2)
+    if memory > 1:
+        history = emit('_state3d', 'Reshape', state, vec('_dims', -1, filters, memory))
+        old = emit('_old', 'Slice', history, vec('_start', 1), vec('_end', memory), axes)
+        window = emit('_new3d', 'Concat', old, emit('_now', 'Unsqueeze', newest, axes), axis=2)
+        state = emit('_state', 'Reshape', window, vec('_flat', -1, state_width))
+        weighted = emit('_weighted', 'Mul', window, store(y + '_w_time', time))
+        cur = emit('_time', 'ReduceSum', weighted, axes, keepdims=0)
+    else:
+        state = newest
+        cur = emit('_time', 'Mul', newest, store(y + '_w_time', time[:, 0]))
+    if rank > 1:
+        grouped = emit('_grouped', 'Reshape', cur, vec('_rank', -1, units, rank))
+        cur = emit('_units', 'ReduceSum', grouped, axes, keepdims=0)
+    if bias is not None:
+        cur = emit('_biased', 'Add', cur, store(y + '_bias', bias))
+    activation = opts.FusedActivationFunction()
+    if activation in (act.RELU6, act.RELU_N1_TO_1):
+        lo, hi = (0., 6.) if activation == act.RELU6 else (-1., 1.)
+        lower = emit('_lower', 'Max', cur, store(y + '_lo', np.array(lo, 'f4')))
+        emit('', 'Min', lower, store(y + '_hi', np.array(hi, 'f4')))
+    elif activation in (act.RELU, act.TANH):
+        emit('', 'Relu' if activation == act.RELU else 'Tanh', cur)
+    elif activation == act.NONE:
+        nodes[-1].output[0] = y
+    else:
+        raise ValueError('unsupported SVDF activation')
+    return state

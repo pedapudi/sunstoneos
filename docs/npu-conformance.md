@@ -190,6 +190,16 @@ the simulator exactly and differed from native by the missing channel
 biases within 0.000004. Keep the bias. A second volume with SAME padding,
 stride two, depth dilation and ReLU passed native instruction replay.
 
+Two calls each to SVDF (memory 1 and 4), single-step LSTM, and sequence
+LSTM (batch first, time first and coupled gates) matched all 432 FP32
+values in instruction replay against LiteRT 2.14 without delegates.
+[Board 3-1](evidence/npu.jsonl) ran the batch-first graph twice on distinct
+2×3×3 inputs, passing both 2×4 states between calls. All 80 outputs and
+states agreed within 4.48 × 10⁻⁸ absolute error. Resetting between windows
+would change an output by 0.102. The pinned export exposed no state
+ports and its simulator matched 9 of 24 first-window outputs at the same
+tolerance. This comparison covers the first window only.
+
 For LiteRT `FLOOR_MOD` the SDK simulator returned +1.5 for +5.5 and −2.
 Floor division gives a quotient of −3 and a remainder of −0.5, as in
 the LiteRT interpreter and native implementation. The simulator's
