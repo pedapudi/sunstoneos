@@ -1287,7 +1287,7 @@ for signed in (False, True):
             (project, border*2 + identity + border*4 + bytes(20) + unit*5)]
     branch = [stages[0], *path, stages[1], (add, None)]
     names = [['x', 'z'], ['z', 'a'], ['a', 'b'], ['z', 'y'], ['y', 'b', 'out']]
-    models, bindings, _ = _lower(work / 'npucc', branch, names, dict(z=2, a=1, b=1, y=1, out=1), True, {})
+    models, bindings, _ = _lower(work / 'npucc', branch, names, dict(z=2, a=1, b=1, y=1, out=1), True, {}, {})
     assert bindings == [['x', 'y'], ['y', 'out']]
     graph.write_bytes(models[1])
     changed = expected.copy()
@@ -1305,7 +1305,7 @@ branch = [unit, exchange, unit, (add, None), unit]
 names = [['x', 'a'], ['a', 'b'], ['b', 'c'], ['a', 'c', 'sum'], ['sum', 'y']]
 for uses in (3, 2):
     models, bindings, _ = _lower(work / 'npucc', branch, names,
-                                 dict(a=uses, b=1, c=1, sum=1, y=1), True, {})
+                                 dict(a=uses, b=1, c=1, sum=1, y=1), True, {}, {})
     if uses == 3:
         assert bindings[0] == ['x', 'a']
     else:
@@ -1338,7 +1338,7 @@ filters = np.eye(5, dtype='i1').tobytes() + bytes(20) + struct.pack('<5f', *([1]
 drain = [*small[:4], '5', '5', *small[6:]], filters
 path = [copy, zeros, (plus, None), (pad, None), drain]
 names = [['x', 'a'], ['a', 'b'], ['a', 'b', 'sum'], ['sum', 'pad'], ['pad', 'y']]
-models, bindings, _ = _lower(work / 'npucc', path, names, dict(a=2, b=1, sum=1, pad=1, y=1), True, {})
+models, bindings, _ = _lower(work / 'npucc', path, names, dict(a=2, b=1, sum=1, pad=1, y=1), True, {}, {})
 assert bindings == [['x', 'y']]
 graph.write_bytes(models[0])
 data = bytes(range(256))
