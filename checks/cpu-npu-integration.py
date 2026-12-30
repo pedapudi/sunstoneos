@@ -52,7 +52,7 @@ class Model(owner.Model):
   # The application's task has its own handle, which xTaskGetCurrentTaskHandle returns while its SDK entries run (call).
   self.put64(layout.address('main_task','apps/os/application.c'),0x5000)
   self.hooks[layout.address('xTaskGetCurrentTaskHandle')]=lambda:0x5000 if self.application else 0x3000
-  # The slot table is carved from the runtime's reservation and the runtime points to it (fail_at reads slot 0).
+  # The slot table is carved from the runtime's private reservation.
   self.put64(self.rt+layout.layouts['npu_runtime']['slot'],0x41f01000)
   for k in ('initialized','irq_bound'):self.put32(self.service+self.sf[k],1)
   self.put64(self.service+self.sf['signals'],self.sig);self.put32(self.sig+self.gf['irq_stopped'],1) # device_take points the service at them
@@ -238,6 +238,26 @@ if not a.late_isr_only:
  assert step()==1 and m.q('npu','result')==1 and not m.failures,(m.q('npu','result'),m.failures)
  assert not m.u32(m.board+layout.layouts['board_application']['fatal'])
  results.append(dict(case='stop-parks-application-with-open-npu-and-npu-closes-it',passed=True,failures=m.failures))
+
+ # The queue client records a fault before the stop and parks without CLOSE.
+ # A partially copied report does not yet belong to the application.
+ for finish in (True,False):
+  m=Model(image,layout);m.register()
+  assert m.call(1,'os_npu_quiesce_fault',(0xa001,0x604,0))==2
+  assert m.call(1,'os_npu_quiesce_fault',(0xa002,0x60d,0))==2
+  assert m.q('npu','value')==0x604 and not m.failures
+  if finish:
+   m.put32(m.report+52,1) # retained, finished still clear
+   m.call(6,'ss_finish',(0x41f00000,16))
+   assert m.stop=='failure' and not m.waits and m.failures[0][0]&0xfff==0x75f
+   assert m.failures[0][1]&0x207==0x201 # failed, not published, no report fields
+  else:
+   m.put32(layout.address('stopped','apps/os/application.c'),1)
+   assert m.call(0,'os_stop_request',(3,))==1
+   assert step()==2 and m.q('npu','result')==2 and m.q('npu','value')==0x604
+   assert m.u64(m.n+m.nf['gate'])&4 and not m.failures
+  assert not m.stop_calls and not m.u32(m.n+m.nf['closed'])
+ results.append(dict(case='retained-client-fails-finish-and-later-stop-without-wait',passed=True))
 
 if not a.late_isr_only:
  # An incomplete retirement fails the finish: at once for a late interrupt or runtime fault (retirement_fault in

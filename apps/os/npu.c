@@ -64,7 +64,9 @@ static struct os_npu_application {
     /* A restart the client asks for (os_npu_reopen) and the bootstrap's answer. */
     atomic_uint restart;
     uint64_t initial_deadline,end;
-    unsigned attempted,started,opened,jobs;
+    unsigned attempted;
+    atomic_uint started,opened;
+    unsigned jobs;
     uint32_t window_ms; /* the reply wait window of the last call */
 } npu;
 SS_LINKED_TASKS(npu_boot_and_client, npu_tasks);
@@ -184,6 +186,9 @@ static enum os_quiesce_result npu_quiesce_step(struct os_quiesce *q)
      * the stop's own QUEUES deadline (end, os_stop_deadline_us). A finished application closed it in ss_finish. */
     uint64_t now;
     if(os_application_stopped&&os_application_stopped()&&!os_application_finished()&&clock_now(&now))os_npu_thermal(0,1,0,now,OS_NPU_STOP_QUEUES);
+    /* A failed client can already be parked with its buffers retained.
+     * Still signal STOP above, but never wait for this owner to close. */
+    if(atomic_load_explicit(&npu.failed,memory_order_acquire))return OS_QUIESCE_FAULT;
     return os_quiesce_result(q);
 }
 /* The longest a transition of the NPU (its start, close or STOP) may take before the NPU refuses it itself (capped). */
@@ -194,6 +199,9 @@ static struct os_quiesce npu_quiesce={.owner=OS_QUIESCE_NPU,.bound_us=NPU_TRANSI
 int os_npu_quiesce_fault(uint32_t site,uint32_t value,const void *caller)
 {
     const int held=os_quiesce_fault_at(&npu_quiesce,npu_startup.fault_order,site,value,caller);
+    /* Both the resident client and synchronous requests publish failure
+     * after recording its cause. Neither path proves DMA has stopped. */
+    atomic_store_explicit(&npu.failed,1,memory_order_release);
     /* A mask the interrupt controller never confirmed ends the boot, even outside a stop, as the GPU's unmaskable
      * interrupt does (os_gpu_queue_irq). Retaining the NPU does not contain it: the GIC is shared by every core and
      * device, so a source it still delivers takes the core it is routed to, and a distributor that does not answer
@@ -259,7 +267,6 @@ static int fail_at(uint32_t line,enum npu_service_operation op,unsigned model,ui
      * it is the NPU's "no device" (2), recorded in fault order, and the board runs on. */
     const int returning_fault=os_npu_quiesce_fault(site,(uint32_t)observed,where);
     if(!returning_fault)board_fail_note(site,(uint32_t)observed,where);
-    atomic_store_explicit(&npu.failed,1,memory_order_release);
     unsigned empty=0;
     if(atomic_compare_exchange_strong_explicit(&os_npu_first_failure.ready,&empty,1,
             memory_order_acq_rel,memory_order_acquire)) {
@@ -268,12 +275,8 @@ static int fail_at(uint32_t line,enum npu_service_operation op,unsigned model,ui
         f->expected=expected;f->observed=observed;f->caller=(uintptr_t)where;
         f->reply_valid=reply!=NULL;if(reply)f->reply=*reply;
         if(watch){f->watch_valid=1;f->now=watch->now;f->end=watch->end;f->gate=watch->gate;}
-        /* These fields have atomic publication. A timeout does not authorize
-         * reading mutable controller fields owned by the NPU worker. The
-         * device state is null before the open and the slot pointer before
-         * prepare. */
-        f->slot_state=npu.device&&RT.slot?
-            atomic_load_explicit(&RT.slot[0].state,memory_order_acquire):0;
+        /* Retirement can report a late failure from EL0. Only the published
+         * signals are mapped there, never the runtime's slot table. */
         f->runtime_failed=atomic_load_explicit(&npu.signals.runtime_failed,memory_order_acquire);
         f->irq_pending=atomic_load_explicit(&npu.signals.irq_pending,memory_order_acquire);
         f->irq_stopped=atomic_load_explicit(&npu.signals.irq_stopped,memory_order_acquire);
@@ -411,13 +414,13 @@ unsigned os_npu_stopped(void)
 }
 static int retirement_fault(void)
 {
+    if(atomic_load_explicit(&npu.failed,memory_order_acquire))return 1;
     if(atomic_load_explicit(&npu.closed,memory_order_acquire)||
        atomic_load_explicit(&npu.stopped,memory_order_acquire)){
         unsigned late=atomic_load_explicit(&npu.signals.irq_pending,memory_order_acquire);
         if(atomic_load_explicit(&npu.signals.runtime_failed,memory_order_acquire))late|=1u<<8;
         if(atomic_load_explicit(&npu.active,memory_order_acquire)&&
            !atomic_load_explicit(&npu.signals.irq_stopped,memory_order_acquire))late|=1u<<9;
-        if(atomic_load_explicit(&npu.failed,memory_order_acquire))late|=1u<<10;
         if(late){(void)FAIL_REQUEST(NPU_SERVICE_CLOSE,UINT32_MAX,0,NULL,0,late);return 1;}
     }
     return 0;
@@ -426,8 +429,10 @@ unsigned os_npu_retirement_state(void)
 {
     unsigned s=OS_NPU_STATE_LINKED;
     if(!atomic_load_explicit(&os_npu_published_report.finished,memory_order_acquire))s|=OS_NPU_STATE_NOT_PUBLISHED;
-    if(!os_npu_published_report.stopped)s|=OS_NPU_STATE_NOT_STOPPED_REPORT;
-    if(os_npu_published_report.retained)s|=OS_NPU_STATE_REPORT_RETAINED;
+    else {
+        if(!os_npu_published_report.stopped)s|=OS_NPU_STATE_NOT_STOPPED_REPORT;
+        if(os_npu_published_report.retained)s|=OS_NPU_STATE_REPORT_RETAINED;
+    }
     if(!os_npu_stopped())s|=OS_NPU_STATE_NOT_STOPPED;
     if(atomic_load_explicit(&npu.closed,memory_order_acquire))s|=OS_NPU_STATE_CLOSED;
     if(atomic_load_explicit(&npu.stopped,memory_order_acquire))s|=OS_NPU_STATE_STOPPED_FLAG;

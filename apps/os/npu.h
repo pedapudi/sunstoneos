@@ -121,8 +121,8 @@ void os_npu_thermal(int allow,int stop,uint64_t until,uint64_t now,enum os_npu_s
  * and output_bytes is the last copy's extent. The application checks numerical
  * results; mismatches, pattern_bytes, pattern and last_digest remain zero.
  * Model is always zero. retained=1 is a runtime, transport or hardware failure
- * that kept every NPU resource; the board has failed and
- * USB0 sends no further frame, so that report is readable only from RAM.
+ * that kept every NPU resource. The NPU is unavailable and a clean
+ * application finish is impossible while the failure is retained.
  * refused=1 means a thermal stop, including one for stale thermal data,
  * ended the work before the selected number of jobs. */
 /* finished is 1 for a report that the client filled. */
@@ -148,7 +148,7 @@ struct os_npu_failure {
     uint64_t ticket,expected,observed;
     uintptr_t caller;
     struct npu_service_reply reply;
-    unsigned slot_state,runtime_failed,irq_pending,irq_stopped,watch_valid;
+    unsigned runtime_failed,irq_pending,irq_stopped,watch_valid;
     uint64_t now,end,gate;
 };
 extern struct os_npu_failure os_npu_first_failure;
