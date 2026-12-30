@@ -101,10 +101,10 @@ static int dynamic_fixed_point(const struct nbg_tensor *t)
 }
 /* Shader and NT graph ports use byte pitches. The assembler checks
  * their extents, not the arithmetic inside a shader program. */
-static int tensor_format(const struct nbg_tensor *t, int shader_nt, int nt_only, int shader_only)
+static int tensor_format(const struct nbg_tensor *t, int f32_ports, int nt_only, int shader_only)
 {
     if (!t->quantization)
-        return (t->format == 1 || (t->format == 0 && shader_nt) ||
+        return (t->format == 1 || (t->format == 0 && f32_ports) ||
                 (nt_only && nbg_format_bits(t->format) >= 8) ||
                 (shader_only && ((t->format >= 2 && t->format <= 5) ||
                                  (t->format >= 7 && t->format <= 12) || t->format == 16))) &&
@@ -116,6 +116,27 @@ static int patch_fields(const struct nbg_patch *p)
 {
     return p->transformed <= 1 && !p->name_word && !p->high_destination &&
            !p->high_mask && !p->destination_base;
+}
+
+/* Slots identify the observed pointer fields, not arbitrary patch destinations.
+ * Circular sizes and ends are in 64-byte units in both the Mesa NN layout and
+ * the pinned HAL transpose encoder. Checking the encoded ring does not prove
+ * that all device accesses (including prefetch) remain within it. */
+enum pointer_slot { WEIGHTS, INPUT, OUTPUT, OUTPUT_END, INPUT_END, INPUT2, INPUT2_END, POINTER_COUNT };
+
+/* Only shader and NT descriptors prove the span of a public FP32 tensor.
+ * Internal stream processing does not change the port layout. Check every
+ * relocation, including secondary inputs and reads of earlier outputs. */
+static int internal_stream(const struct nbg_model *m, const struct nbg_operation *op)
+{
+    if (op->kind != 6 || op->patch_count > POINTER_COUNT + 1 ||
+        op->first_patch > UINT32_MAX - op->patch_count) return 0;
+    for (uint32_t i = 0; i < op->patch_count; ++i) {
+        struct nbg_patch patch;
+        if (!nbg_model_patch(m, op->first_patch + i, &patch) ||
+            patch.source == 1 || patch.source == 2) return 0;
+    }
+    return 1;
 }
 
 /* Profile checks are intentionally narrower than structural container decoding.
@@ -162,12 +183,15 @@ static int profile(const struct nbg_model *m, struct nbg_assembly_layout *p, int
     p->nn_operations = h->operation_count - 1;
     /* Shader operations (kind 1) have no neural-network record: they take their program from the shader table. */
     uint32_t shaders = 0;
-    int shader_nt = directory;
+    int shader_nt = directory, f32_ports = directory;
     for (uint32_t i = 1; i <= p->nn_operations; ++i) {
         struct nbg_operation q;
         if (!nbg_model_operation(m, i, &q)) return 0;
         if (q.kind == 1) ++shaders;
-        else if (q.kind != 8) shader_nt = 0;
+        else if (q.kind != 8) {
+            shader_nt = 0;
+            if (f32_ports && !internal_stream(m, &q)) f32_ports = 0;
+        }
     }
     /* A graph without runtime inputs copies a single embedded tensor.
      * Each NT operation must cover the next contiguous output range. */
@@ -211,10 +235,13 @@ static int profile(const struct nbg_model *m, struct nbg_assembly_layout *p, int
     for (uint32_t i = 0; i < p->inputs + p->outputs; ++i) {
         struct nbg_tensor t;
         int output = i >= p->inputs;
-        if (!nbg_model_tensor(m, output ? NBG_OUTPUT : NBG_INPUT, output ? i - p->inputs : i, &t) ||
-            t.buffer_type != 0 ||
-            !tensor_format(&t, shader_nt, shader_nt && !shaders, shaders == p->nn_operations) ||
-            !requirement(&p->buffers[NBG_ALLOC_INPUT + i], t.logical_bytes,
+        uint32_t index = output ? i - p->inputs : i;
+        if (!nbg_model_tensor(m, output ? NBG_OUTPUT : NBG_INPUT, index, &t) || t.buffer_type != 0) return 0;
+        if (!tensor_format(&t, f32_ports, shader_nt && !shaders, shaders == p->nn_operations)) {
+            refused(output ? NBG_REFUSED_OUTPUT_FORMAT : NBG_REFUSED_INPUT_FORMAT, index);
+            return 0;
+        }
+        if (!requirement(&p->buffers[NBG_ALLOC_INPUT + i], t.logical_bytes,
                          (((uint64_t)t.logical_bytes + 63) & ~UINT64_C(63)) + 64)) return 0;
     }
     if (m->sections[NBG_DYNA_IO].bytes || m->sections[NBG_DYNA_IO_TABLE].bytes || shaders) {
@@ -264,11 +291,6 @@ struct operation_image {
     int writes_output;
 };
 
-/* Slots identify the observed pointer fields, not arbitrary patch destinations.
- * Circular sizes and ends are in 64-byte units in both the Mesa NN layout and
- * the pinned HAL transpose encoder. Checking the encoded ring does not prove
- * that all device accesses (including prefetch) remain within it. */
-enum pointer_slot { WEIGHTS, INPUT, OUTPUT, OUTPUT_END, INPUT_END, INPUT2, INPUT2_END, POINTER_COUNT };
 static int ring(const unsigned char *descriptor, struct nbg_relocation *nn,
                 const uint32_t *slot, const uint32_t *source, unsigned tensor,
                 unsigned end_slot, unsigned size_word)
@@ -537,7 +559,10 @@ static int shader_operation(const struct nbg_model *m, uint32_t number, uint32_t
                     /* Scalar integer stores left stale words on the A733.
                      * Use the scalar raw-word layout even for INT32 results. */
                     uint32_t format = word(state.data + 4 * (packet.first + 3));
-                    if ((format & ~0x1000u) != 0x44404032) return 0;
+                    if ((format & ~0x1000u) != 0x44404032) {
+                        refused(NBG_REFUSED_WORD_STORE, number);
+                        return 0;
+                    }
                 }
                 if (packed_bytes) {
                     /* Packed raw images have no row padding. */
@@ -1357,7 +1382,10 @@ static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
         nn[slot[INPUT2]].referenced_bytes = (uint64_t)((channels-1)/lanes)*pitch + width*lanes;
     } else if (source[slot[INPUT2]] != 8) {
         if (slot[INPUT2_END] != UINT32_MAX || word(image->nn + 132) > 1 ||
-            (word(image->nn + 140) & 0x03ffffff) != 0x03ffffff) return 0;
+            (word(image->nn + 140) & 0x03ffffff) != 0x03ffffff) {
+            refused(NBG_REFUSED_SECOND_INPUT, number);
+            return 0;
+        }
     } else {
         if (slot[INPUT2_END] == UINT32_MAX) return 0;
         struct nbg_relocation *start = &nn[slot[INPUT2]], *end = &nn[slot[INPUT2_END]];
@@ -1393,7 +1421,10 @@ static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
                 t.sizes[3] != 1 || !width || (shape & 63) || word(d + 24*4) != 2 ||
                 (depthwise ? inputs != 1 || (word(d + 4*4) & 16383) != 3 : inputs != 3) ||
                 (stride & 65535) != width || ((stride >> 16) | (word(d + 26*4) << 16)) != t.logical_bytes ||
-                slot[INPUT_END] != UINT32_MAX || x->source_offset % (3 * width)) return 0;
+                slot[INPUT_END] != UINT32_MAX || x->source_offset % (3 * width)) {
+                refused(NBG_REFUSED_RGB_LAYOUT, number);
+                return 0;
+            }
             x->source_bytes = t.logical_bytes;
             x->referenced_bytes = 3 * width * (shape >> 19);
         }

@@ -981,8 +981,17 @@ static int open_graph(const void *data, size_t bytes, struct nbg_model *m,
         else if (ferror(stdout)) perror("inspection output");
         else {
             uint32_t op;
-            if (nbg_assembly_refusal(&op) == NBG_REFUSED_DIMENSION)
-                fprintf(stderr, "OS admission refused dimensions at operation %u.\n", op);
+            static const char *const reasons[] = {
+                [NBG_REFUSED_DIMENSION] = "dimensions at operation",
+                [NBG_REFUSED_INPUT_FORMAT] = "format of input",
+                [NBG_REFUSED_OUTPUT_FORMAT] = "format of output",
+                [NBG_REFUSED_WORD_STORE] = "shader word store at operation",
+                [NBG_REFUSED_SECOND_INPUT] = "second input descriptor at operation",
+                [NBG_REFUSED_RGB_LAYOUT] = "RGB input layout at operation",
+            };
+            uint32_t reason = nbg_assembly_refusal(&op);
+            if (reason < sizeof reasons / sizeof *reasons && reasons[reason])
+                fprintf(stderr, "OS admission refused %s %u.\n", reasons[reason], op);
             else fputs("OS admission failed after decoding.\n", stderr);
         }
     }
