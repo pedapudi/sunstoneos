@@ -89,8 +89,8 @@ int ss_npu_queue_service_handle(struct ss_npu_queue *q,const struct ss_npu_tenso
     const struct ss_npu_tensor *out,unsigned no,struct ss_npu_cache_span read,struct ss_npu_cache_span write)
 {
     if(!q||atomic_load(&q->state)!=OPEN_REQUEST||q->edges_admitted||q->handles==q->handle_capacity||q->tensors_used>q->tensor_capacity||
-       !in||!out||!ni||!no||ni>q->tensor_capacity-q->tensors_used||no>q->tensor_capacity-q->tensors_used-ni||
-       !read.cpu||!write.cpu||!read.bytes||!write.bytes||((read.cpu|read.bytes|write.cpu|write.bytes)&63)||
+       (ni&&!in)||!out||!no||ni>q->tensor_capacity-q->tensors_used||no>q->tensor_capacity-q->tensors_used-ni||
+       (ni&&!read.bytes)||!!read.cpu!=!!read.bytes||!write.cpu||!write.bytes||((read.cpu|read.bytes|write.cpu|write.bytes)&63)||
        read.bytes>UINTPTR_MAX-read.cpu||write.bytes>UINTPTR_MAX-write.cpu)return 0;
     for(unsigned i=0;i<ni;++i)
         if(!in[i].data||!in[i].bytes||((uintptr_t)in[i].data&63)||in[i].bytes>SIZE_MAX-63)return 0;
@@ -100,7 +100,8 @@ int ss_npu_queue_service_handle(struct ss_npu_queue *q,const struct ss_npu_tenso
     h->dirty[SS_NPU_INPUT]=carve(q,ni*sizeof(struct ss_npu_dirty_range));h->dirty[SS_NPU_OUTPUT]=carve(q,no*sizeof(struct ss_npu_dirty_range));
     h->alias=carve(q,ni*sizeof(struct ss_npu_queue_alias));
     q->tensors_used+=ni+no;
-    memcpy(h->input,in,ni*sizeof(*in));memcpy(h->output,out,no*sizeof(*out));
+    if(ni)memcpy(h->input,in,ni*sizeof(*in));
+    memcpy(h->output,out,no*sizeof(*out));
     h->inputs=ni;h->outputs=no;h->read=read;h->write=write;
     /* EL0 can write the pool between reservation and open. */
     memset(h->alias,0,ni*sizeof(*h->alias));

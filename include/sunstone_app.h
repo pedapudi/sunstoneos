@@ -429,7 +429,8 @@ int ss_npu_model_find(const char *name,unsigned *index);
 /* The application's NPU catalogue. Model is the index a registration returned.
  * Call repeatedly with identical arguments until completion: 0 pending,
  * 1 output tensors copied, -2 refused, -1 unavailable or retained failure.
- * Inputs/outputs concatenate logical tensors in model order. The caller must
+ * Inputs/outputs concatenate logical tensors in model order. For a model
+ * with no input tensors pass NULL and zero input bytes. The caller must
  * keep both buffers alive and untouched while pending. Only one request may
  * be outstanding; a mismatched call does not cancel that request. The service
  * task bounds hardware SUBMIT to the caller's positive timeout_us, and to a

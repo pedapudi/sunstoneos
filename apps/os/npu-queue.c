@@ -234,12 +234,12 @@ static int open_queue(void *unused,unsigned depth)
         if((size_t)(s->layout.inputs+s->layout.outputs)*sizeof(*in)>rt->scratch_bytes)return QFAIL(0x707);
         /* The slot's read and write regions must be reachable by the application at EL0, in the application's own tables
          * (the detail carries the slot). */
-        if(!mapped(s->read))return QFAIL(0x70c|(i<<16));
+        if((s->layout.inputs||s->read.bytes)&&!mapped(s->read))return QFAIL(0x70c|(i<<16));
         if(!mapped(s->write))return QFAIL(0x70d|(i<<16));
         for(unsigned j=0;j<s->layout.inputs;++j)in[j]=(struct ss_npu_tensor){s->tensors[j].data,s->tensors[j].bytes};
         for(unsigned j=0;j<s->layout.outputs;++j)out[j]=(struct ss_npu_tensor){s->tensors[s->layout.inputs+j].data,s->tensors[s->layout.inputs+j].bytes};
         if(!ss_npu_queue_service_handle(&ring,in,s->layout.inputs,out,s->layout.outputs,
-            (struct ss_npu_cache_span){s->read.cpu,s->read.bytes},
+            (struct ss_npu_cache_span){s->read.bytes?s->read.cpu:0,s->read.bytes},
             (struct ss_npu_cache_span){s->write.cpu,s->write.bytes}))return QFAIL(0x708);
     }
     if(!ss_npu_queue_service_edges(&ring,edges,edge_count))return QFAIL(0x709);

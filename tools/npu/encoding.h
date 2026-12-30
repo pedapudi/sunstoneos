@@ -44,6 +44,8 @@ int npu_emulate_buffer(struct npu_workspace *, struct npu_buffer canonical, cons
  * EX_I32_SCALE multiplies an INT32 sum by a nonnegative finite FP32
  * gain and returns the ties-even integer clipped to [-255,255] as FP32. */
 struct nbg_span;
+size_t npu_constant(struct npu_buffer, unsigned rank, const uint32_t *shape, unsigned format,
+                    const struct npu_affine *q, struct nbg_span data);
 /* Bit i selects an embedded tensor. Its bytes follow the earlier selected tensors. */
 size_t npu_concat_data(struct npu_buffer, unsigned rank, unsigned axis, unsigned count,
                        const uint32_t *shapes, unsigned format, const struct npu_affine *q,

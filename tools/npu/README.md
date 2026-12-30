@@ -52,8 +52,10 @@ such as reduction axes or split lengths. The archive keys must be input
 names and each array must match its declared type and dimensions. For
 example, `numpy.savez("parameters.npz", axes=numpy.array([-1], dtype="int64"))`
 sets an input named `axes`. Only buffers listed in `plan.json` need data
-at inference. Shape metadata needs no buffer. Changing a bound value
-requires recompilation. Leave changing data such as row indices unbound.
+at inference. Private shape calculations need no buffer. A public constant
+or a constant operand that needs a port uses a device copy from embedded
+data. The copy takes no runtime input. Changing a bound value requires
+recompilation. Leave changing data such as row indices unbound.
 
 Device tensors have one to six positive extents. The plan records
 scalars separately from one-element vectors. A model that needs an
@@ -312,6 +314,7 @@ are dictionaries of raw tensor bytes by name.
 | `lookup X XS XZ Y YS YZ DIMS...` | X and Y each `u8` or `i8` | Read 256 output codes from stdin in raw byte order |
 | `avgpool W H C KW KH S I O` | Signed QI, NCHW batch one | Signed QO means in KW × KH windows |
 | `concat-axis AXIS RANK DIMS... [DIMS...]` | One to eight binary16 tensors of equal rank | Join along the selected axis |
+| `constant TYPE DIMS... [affine SCALE ZERO]` | No runtime input. Supply the packed output bytes on compiler stdin | One typed tensor |
 | `concat-data TYPE SCALE ZERO MASK BYTES AXIS RANK DIMS...` | Bit i selects an embedded tensor. Supply their bytes in input order on stdin. Leave at least one live input | Equal-type join with constants |
 | `concat-u8 SCALE ZERO AXIS RANK DIMS... [DIMS...]` | Byte tensors with a common scale and zero point | Join along the selected axis, preserving codes |
 | `join-u8 YS YZ AXIS RANK XS XZ DIMS... [XS XZ DIMS...]` | One affine per source | Convert and join contiguous ranges |
@@ -427,7 +430,10 @@ selects a safe address before loading and clears that result row. Valid
 ONNX inputs must stay in range.
 
 GatherND and GatherElements take two runtime inputs with the same data and
-index types as Gather. GatherND checks each coordinate before forming the
+index types as Gather. If a batch of input or output rows exceeds the
+16-bit image height, the shader addresses each row as a separate plane.
+Image widths still use 16 bits. Each tensor must fit a 32-bit byte count.
+GatherND checks each coordinate before forming the
 row address. A bad tuple clears its entire slice. GatherElements clears only
 the affected cell. Its INT64 indices need two image columns per data column.
 The ONNX importer crops smaller non-indexed extents before GatherElements.

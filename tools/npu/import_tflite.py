@@ -3,8 +3,9 @@
 
 Requires NumPy, ONNX and the optional tflite schema package (tested with
 tflite 2.18.0 and flatbuffers 26.12.11). A variable batch is fixed at
-one. Unquantized graphs keep LiteRT tensor order. For quantized UINT8
-and INT8 images, transpose to NCHW or use --keep-rgb for interleaved input.
+one. Float images keep LiteRT order across explicit quantization and
+dequantization. For quantized UINT8 and INT8 images, transpose to NCHW
+or use --keep-rgb for interleaved input.
 Target requantization can differ from TFLite's fixed-point rounding.
 Use --cpu-detection to split a supported detector into a byte-output
 graph and a CPU decoder configuration.
@@ -523,14 +524,14 @@ def unquantized(t):
     return not (q and (q.DetailsType() or q.ScaleLength() or q.ZeroPointLength()))
 
 
-def float_graph(model, inputs, outputs, operations):
+def typed_ops(model, inputs, outputs, nodes, constants, values, prefix):
+    """Emit operations whose tensors have no affine, in LiteRT order."""
     g = model.Subgraphs(0)
-    nodes, constants, values = [], {}, {}
     names = {index: f'x{i or ""}' for i, index in enumerate(inputs)}
     names.update(outputs)
 
     def name(j):
-        return names.get(j, f'v{j}')
+        return names.get(j, f'{prefix}{j}')
 
     def tensor(j, runtime=False):
         if not 0 <= j < g.TensorsLength() or g.Tensors(j).Type() not in PLAIN:
@@ -559,13 +560,7 @@ def float_graph(model, inputs, outputs, operations):
             raise ValueError(f'expected integer axes or dimensions at {j}')
         return data.reshape(-1).astype('i8')
 
-    for j in inputs:
-        define(j)
-    for i in operations:
-        op = g.Operators(i)
-        if op.OpcodeIndex() >= model.OperatorCodesLength():
-            raise ValueError('invalid opcode index')
-        code = model.OperatorCodes(op.OpcodeIndex())
+    def emit(i, op, code):
         kind = code.BuiltinCode()
         if kind not in FLOAT_OPS or code.Version() not in (1, *EXTRA_VERSIONS.get(kind, ())):
             raise ValueError(f'unsupported unquantized builtin at operator {i}')
@@ -827,7 +822,7 @@ def float_graph(model, inputs, outputs, operations):
                 nodes.append(helper.make_node('Split', [x], items, axis=axis, num_outputs=len(ys)))
                 for src, dst in zip(items, ys):
                     nodes.append(helper.make_node('Squeeze', [src, axes], [dst]))
-                continue
+                return
         elif typ == 'Split':
             axis, data = (args[0], args[1]) if kind == OP.SPLIT else (args[2], args[0])
             a = attrs['axis'] = integers(axis).item()
@@ -872,7 +867,7 @@ def float_graph(model, inputs, outputs, operations):
                     raise ValueError('expected unchanged shape through DEQUANTIZE')
                 store(y, constants[x].astype('f4'))
                 del values[results[0]]
-                continue
+                return
             if kind == OP.CAST and opts and (opts.InDataType(), opts.OutDataType()) != (a, b):
                 raise ValueError('Cast options disagree with tensor types')
             attrs['to'] = values[results[0]].type.tensor_type.elem_type
@@ -894,12 +889,7 @@ def float_graph(model, inputs, outputs, operations):
             if hi is not None:
                 nodes.append(helper.make_node('Min', [lower, store(y + '_hi', np.array(hi, dtype))], [y]))
 
-    if not values.keys() >= outputs.keys():
-        raise ValueError('missing output producer')
-    used = {x for node in nodes for x in node.input}
-    tensors = [numpy_helper.from_array(v, k) for k, v in constants.items() if k in used]
-    return helper.make_graph(nodes, 'tflite', [values.pop(j) for j in inputs], [values.pop(j) for j in outputs],
-                             tensors, value_info=values.values())
+    return define, emit
 
 
 def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, int8_rounding=False):
@@ -936,13 +926,18 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
         raise ValueError('expected outputs computed from inputs')
     if any(not 0 <= i < g.TensorsLength() for i in inputs):
         raise ValueError('invalid input tensor index')
-    # Check both ends. A raw UINT8 input can feed CAST then QUANTIZE,
-    # whose output scale and zero point require the byte lowering.
-    if all(unquantized(g.Tensors(i)) for i in inputs + outputs):
-        if keep_rgb or int8_rounding:
-            raise ValueError('--keep-rgb and --int8-rounding apply to quantized graphs')
-        return checked_model(float_graph(model, inputs, names, operations))
     nodes, tensors, values = [], [], []
+    plain, constants = {}, {}
+    # Preserve the fused raw UINT8 -> CAST -> QUANTIZE image path.
+    byte_ports = (all(g.Tensors(j).Type() in BYTES for j in inputs)
+                  and all(not unquantized(g.Tensors(j)) for j in outputs))
+
+    # Byte intermediates use operator numbers, plain ones use tensor numbers.
+    # Keep the original names at both homogeneous interfaces.
+    define, emit = typed_ops(model, inputs, names, nodes, constants, plain, 't' if byte_ports else 'v')
+
+    def byte_name(index, i):
+        return names.get(index, f'v{i}' if byte_ports else f'b{i}')
 
     def tensor(i, dtype):
         return dense(model, i, dtype)
@@ -1017,12 +1012,13 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
             raise ValueError(f'expected an INT8 or UINT8 tensor at {i}')
         return dense(model, i, g.Tensors(i).Type(), scalar=scalar, batch_one=batch_one)
 
-    def runtime_value(i, name, *, rgb=False):
-        t = byte_tensor(i, batch_one=True)
+    def runtime_value(i, name, *, rgb=False, boundary=False):
+        t = byte_tensor(i, scalar=boundary, batch_one=True)
         dims = shape(t)
         if model.Buffers(t.Buffer()).DataLength():
             raise ValueError('expected a runtime tensor')
-        if i in inputs and not rgb and len(dims) in (2, 3) and dims[0] == 1:
+        vector = i in inputs and len(dims) in (2, 3) and dims[0] == 1
+        if not rgb and (vector or boundary and len(dims) != 4):
             rows.add(i)
         if i not in rows:
             if len(dims) != 4 or dims[0] != 1:
@@ -1057,7 +1053,13 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
     rows = set()  # Tensors in TFLite order, even at rank four.
     for i, index in enumerate(inputs):
         name = f'x{i}' if i else 'x'
-        t = runtime_value(index, name, rgb=keep_rgb)
+        if not byte_ports and unquantized(g.Tensors(index)):
+            if keep_rgb:
+                raise ValueError('--keep-rgb requires byte inputs')
+            define(index)
+            values.append(plain[index])
+            continue
+        t = runtime_value(index, name, rgb=keep_rgb, boundary=not byte_ports)
         if index in runtime:
             raise ValueError('expected distinct inputs')
         if keep_rgb:
@@ -1076,10 +1078,51 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
             raise ValueError('invalid opcode index')
         code = model.OperatorCodes(op.OpcodeIndex())
         kind = code.BuiltinCode()
+        if not op.InputsLength() or not op.OutputsLength() or not 0 <= op.Outputs(0) < g.TensorsLength():
+            raise ValueError(f'invalid operands at operator {i}')
+        source, index = op.Inputs(0), op.Outputs(0)
+        encode = kind == OP.QUANTIZE and source in plain
+        decode = kind == OP.DEQUANTIZE and source in runtime
+        if encode or decode:
+            cls = tf.QuantizeOptions if encode else tf.DequantizeOptions
+            options(op, cls, i, optional=True)
+            if (code.Version() not in (1, 2) or op.InputsLength() != 1 or op.OutputsLength() != 1
+                    or index in runtime or index in folded or index in casts or source in raw):
+                raise ValueError(f'invalid affine conversion at operator {i}')
+            a, b = g.Tensors(source), g.Tensors(index)
+            if shape(a) != shape(b) or (a if encode else b).Type() != tf.TensorType.FLOAT32:
+                raise ValueError('expected a shape-preserving FLOAT32 conversion')
+            annotated.add(index if encode else source)
+            # Float images stay NHWC. Move bytes on both sides of a planar
+            # region so a transpose never needs a second float image.
+            if encode:
+                dst = byte_name(index, i)
+                y = runtime_value(index, dst, boundary=True)
+                params = pair(dst, affine(y), y.Type())
+                runtime[index] = y, dst, params
+                result = dst if index in rows else dst + '_nhwc'
+                node = helper.make_node('QuantizeLinear', [plain[source].name, *params], [result])
+                # LiteRT divides in float32 and rounds halfway away from zero.
+                node.metadata_props.add(key='sunstone.rounding', value='away')
+                nodes.append(node)
+                if index not in rows:
+                    nodes.append(helper.make_node('Transpose', [result], [dst], perm=[0, 3, 1, 2]))
+            else:
+                define(index)
+                _, src, params = runtime[source]
+                dst = plain[index].name
+                if source not in rows:
+                    nodes.append(helper.make_node('Transpose', [src], [dst + '_nhwc'], perm=[0, 2, 3, 1]))
+                    src = dst + '_nhwc'
+                nodes.append(helper.make_node('DequantizeLinear', [src, *params], [dst]))
+            continue
+        if unquantized(g.Tensors(index)) and not (kind == OP.CAST and source in raw):
+            emit(i, op, code)
+            continue
         if kind not in OPTIONS:
             raise ValueError(f'unsupported builtin or version at operator {i}')
         cls, count = OPTIONS[kind]
-        if not op.InputsLength() or (count is not None and op.InputsLength() != count):
+        if count is not None and op.InputsLength() != count:
             raise ValueError(f'invalid input count at operator {i}')
         binary = kind in BINARY or kind == OP.PRELU
         # Only data operands participate in layout and affine checks.
@@ -1119,7 +1162,6 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
             raise ValueError(f'expected a distinct result at operator {i}')
         opts = options(op, cls, i, optional=kind in (
             OP.CAST, OP.RESHAPE, OP.QUANTIZE, OP.ABS, OP.EXP, OP.HARD_SWISH, OP.TRANSPOSE))
-        index = op.Outputs(0)
         if kind == OP.CAST:
             t = dense(model, index, tf.TensorType.FLOAT32, batch_one=True)
             if (sources[0] not in raw or shape(t) != shape(x) or model.Buffers(t.Buffer()).DataLength()
@@ -1127,7 +1169,7 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
                 raise ValueError('expected raw UINT8 input cast to float32')
             casts[index] = sources[0]
             continue
-        dst = names.get(index, f'v{i}')
+        dst = byte_name(index, i)
         logical = bool(sources) and sources[0] in rows
         if logical and kind in IMAGE:
             if len(shape(x)) != 4 or shape(x)[0] != 1:
@@ -1330,8 +1372,8 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
             except FloatingPointError as exc:
                 raise ValueError('invalid activation scale or range') from exc
         elif kind == OP.SOFTMAX:
-            if before != after or index not in names or opts.Beta() != 1 or affine(y) != (1/256, lowest):
-                raise ValueError('expected final unit-temperature Softmax')
+            if before != after or opts.Beta() != 1 or affine(y) != (1/256, lowest):
+                raise ValueError('expected unit-temperature Softmax with probability codes')
             logits, scores = dst + '_logits', dst + '_scores'
             nodes.extend([helper.make_node('DequantizeLinear', [src, *xq], [logits]),
                           helper.make_node('Softmax', [logits], [scores], axis=-1),
@@ -1430,9 +1472,12 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
             if projection:
                 nodes.append(helper.make_node('Flatten', [result], [dst], axis=1))
         publish()
-    if not runtime.keys() >= names.keys():
+    if not runtime and (keep_rgb or int8_rounding):
+        raise ValueError('--keep-rgb and --int8-rounding apply to quantized graphs')
+    if names.keys() - runtime.keys() - plain.keys():
         raise ValueError('missing output producer')
     info = {v.name: v for v in values[len(inputs):]}
+    info.update((v.name, v) for j, v in plain.items() if j not in inputs)
     # Emit a lookup only for an observed intermediate or a table result
     # consumed outside its scalar chain. Insert backwards to keep positions valid.
     used = set(names.values()) | {v for node in nodes for v in node.input}
@@ -1449,11 +1494,13 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
     # A private pre-clamp value shares the output's affine. Its
     # producer may still need it even when the clamp has no readers.
     unused.difference_update(used)
-    for index in annotated.union(inputs):
+    for index in annotated.union(runtime.keys() & inputs):
         unused.difference_update(runtime[index][2])
     tensors = [t for t in tensors if t.name not in unused]
     results = [info.pop(name) for name in names.values()]
-    graph = helper.make_graph(nodes, 'image', values[:len(inputs)], results, tensors, value_info=info.values())
+    tensors.extend(numpy_helper.from_array(v, k) for k, v in constants.items() if k in used)
+    graph = helper.make_graph(nodes, 'image' if runtime else 'tflite', values[:len(inputs)], results, tensors,
+                              value_info=info.values())
     # A graph may consist entirely of code-preserving operations. Its
     # inputs still have physical units even without a neighbouring QLinearConv.
     copies = ('MaxPool', 'Concat', 'Pad', 'Reshape', 'Flatten', 'Transpose', 'Resize', 'Slice')

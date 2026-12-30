@@ -1440,9 +1440,9 @@ static void *graph_pack(const struct npu_runtime_model *models, unsigned count, 
 static void check_slot_regions(struct npu_runtime *rt, unsigned slots, size_t need, size_t meta_bytes)
 {
     const unsigned n = rt->slots;
-    /* Thirty-one slots: every slot's regions are registered, distinct, ascending and inside the NPU's 32-bit address
-     * space; the per-graph tables lie at the start of the reservation; the page tables hold 1 + 4 * 31 buffers. */
-    assert(rt->slots == slots && rt->native.memory.count == 1 + 4 * n);
+    unsigned regions_mapped = 1 + 3 * n; /* Bootstrap, commands, constants and outputs. */
+    for (unsigned i = 0; i < n; ++i) regions_mapped += !!rt->slot[i].read.bytes;
+    assert(rt->slots == slots && rt->native.memory.count == regions_mapped);
     uint64_t last = 0;
     for (unsigned i = 0; i < n; ++i) {
         const struct npu_runtime_slot *sl = &rt->slot[i];
@@ -1459,7 +1459,9 @@ static void check_slot_regions(struct npu_runtime *rt, unsigned slots, size_t ne
         const struct npu_runtime_slot *sl = &rt->slot[i];
         const struct npu_runtime_region *r[4] = {&sl->command, &sl->constant, &sl->read, &sl->write};
         for (unsigned k = 0; k < 4; ++k) assert(walk_tables((uint32_t)(r[k]->device + r[k]->bytes), 0) == 0);
-        assert(sl->layout.capacity >= NBG_LAYOUT_ENTRIES(1, 1) && sl->tensor_capacity >= sl->layout.inputs + sl->layout.outputs);
+        assert(!!sl->read.bytes == (getenv("UNIFORM") ? !!rt->read_bytes : !!rt->plans[i].inputs));
+        assert(sl->layout.capacity >= NBG_LAYOUT_ENTRIES(rt->plans[i].inputs, rt->plans[i].outputs) &&
+               sl->tensor_capacity >= sl->layout.inputs + sl->layout.outputs);
         if (sl->layout.capacity > widest) widest = sl->layout.capacity;
     }
     if (getenv("EXPECT_WIDE")) assert(widest >= NBG_LAYOUT_ENTRIES(12, 10));

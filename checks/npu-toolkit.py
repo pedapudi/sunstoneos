@@ -339,6 +339,16 @@ rows = np.arange(2 * 7 * 13, dtype='<u2').reshape(2, 7, 13)
 assert run('emulate', graph, data=rows.tobytes()) == rows[:, indices].tobytes()
 run('compile', 'gather-axis', 1, 3, 2, 32768, 13, 3, 2, data=indices.tobytes(), reject=True)
 
+# Both the image and its transposed grid have more rows than a 16-bit
+# image height. A bad first component must clear all three channels.
+pixels = np.arange(240 * 320 * 3, dtype='<f4').reshape(240, 320, 3)
+grid = np.indices((320, 240), dtype='<i8')[::-1].transpose(1, 2, 0)
+grid[-1, -1] = [2**32, -1]
+graph.write_bytes(run('compile', 'gather-nd', 'f32', 'i64', 0, 3, *pixels.shape, *grid.shape))
+expected = pixels.transpose(1, 0, 2).copy()
+expected[-1, -1] = 0
+assert run('emulate', graph, data=pixels.tobytes() + grid.tobytes()) == expected.tobytes()
+
 # Unequal, unaligned batch slices require independent input and output offsets.
 # Independent FP32 accumulation, including a partially filled column group,
 # an embedded table with leading singleton axes and a nontrivial row stride.
@@ -607,6 +617,26 @@ reject_shifted_output(2)
 graph.write_bytes(run('compile', 'concat-q', -1, 2, 3, 2, 3, 5, 2, 3, 7, 2, 3, 2))
 reject_shifted_output(2)
 run('compile', 'concat-axis', 2, 3, 2, 3, 5, 2, 4, 7, reject=True)
+
+# A full NT plane and a trailing byte, with no input section.
+literal = np.arange(65529, dtype='u1').tobytes()
+nb = run('compile', 'constant', 'u8', len(literal), data=literal)
+assert nbg_fixture.INPUT not in sections_of(nb)
+graph.write_bytes(nb)
+assert run('emulate', graph) == literal
+run('emulate', graph, data=b'x', reject=True)
+run('compile', 'constant', 'u8', len(literal), data=literal[:-1], reject=True)
+
+
+def overlap_tail(sections):
+    # Both source and destination remain in bounds. The last byte is unwritten.
+    for patch in (-2, -1):
+        struct.pack_into('<I', sections[nbg_fixture.PATCH], 28*patch+16, len(literal)-2)
+
+
+graph.write_bytes(nbg_fixture.rewrite(nb, overlap_tail))
+run('inspect', graph, reject=True)
+run('emulate', graph, reject=True)
 
 # Plane strides are wider than row strides. Check the two fields
 # without allocating a half-gigabyte activation for one border row.
@@ -1373,6 +1403,26 @@ else:
         assert emulate(path, work / 'npucc', dict(x=x)) == {
             v.name: a.tobytes() for v, a in zip(outputs, expected, strict=True)}
 
+        # A fixed output fixes the reduced middle axis despite the repeated
+        # extent. Dropping the axis makes the two reductions ambiguous.
+        values = np.arange(12, dtype='<f4').reshape(3, 2, 2)
+        inputs = [info('x', 1, values.shape), info('axes', 7, [1])]
+        def reduction(keep, dims):
+            op = node('ReduceSum', ['x', 'axes'], ['y'], keepdims=keep)
+            g = helper.make_graph([op], 'axes', inputs, [info('y', 1, dims)])
+            return helper.make_model(g, opset_imports=[helper.make_opsetid('', 18)])
+
+        path = d / 'known-axis'
+        compile_sequence(reduction(1, [3, 1, 2]), None, work / 'npucc', path, fuse=True)
+        assert emulate(path, work / 'npucc', dict(x=values))['y'] == values.sum(axis=1).tobytes()
+        ambiguous = reduction(0, [3, 2])
+        with np.testing.assert_raises_regex(ValueError, 'static reduction axes'):
+            compile_sequence(ambiguous, None, work / 'npucc', d / 'unknown-axis', fuse=True)
+        fixed = bind_inputs(ambiguous, dict(axes=np.array([-1], '<i8')))
+        path = d / 'bound-axis'
+        compile_sequence(fixed, None, work / 'npucc', path, fuse=True)
+        assert emulate(path, work / 'npucc', dict(x=values))['y'] == values.sum(axis=2).tobytes()
+
         # Only the split lengths are fixed. The mask is both public and a
         # Where input, and Gather must read a new signed index on each run.
         columns = np.array([1, 3], '<i8')
@@ -1518,6 +1568,45 @@ else:
         actual = emulate(path, work / 'npucc', feeds)
         for v, ref in zip(outputs, ReferenceEvaluator(model).run(None, feeds), strict=True):
             np.testing.assert_allclose(np.frombuffer(actual[v.name], '<f4'), ref.ravel(), rtol=1e-5, atol=2e-6)
+
+        fixed = bind_inputs(model, dict(grid=grid))
+        path = d / 'fixed-grid'
+        compile_sequence(fixed, None, work / 'npucc', path, fuse=True)
+        assert emulate(path, work / 'npucc', dict(x=x)) == actual
+
+        # A folded output can still supply a static argument. Directly
+        # returning an input must also produce an ordinary queue output.
+        nodes = [node('Shape', ['x'], ['dims']), node('Constant', [], ['i'], value_int=-1),
+                 node('Gather', ['dims', 'i'], ['width'])]
+        outputs = [info('x', 1, x.shape), info('dims', 7, [4]), info('width', 7, []), info('i', 7, [])]
+        g = helper.make_graph(nodes, 'metadata', [info('x', 1, x.shape)], outputs)
+        path = d / 'metadata'
+        compile_sequence(helper.make_model(g), None, work / 'npucc', path, fuse=True)
+        assert emulate(path, work / 'npucc', dict(x=x)) == dict(
+            x=x.tobytes(), dims=np.array(x.shape, '<i8').tobytes(), width=np.int64(x.shape[-1]).tobytes(),
+            i=np.int64(-1).tobytes())
+        assert len(json.loads((path / 'plan.json').read_text())['inputs']['x']) == 1
+
+        # Shape needs no image binding. A constant Gather table never
+        # consumes an additional binding of the live indices.
+        nodes = [node('Shape', ['x'], ['dims']), node('Gather', ['table', 'idx'], ['y'])]
+        table = x[0, 0]
+        idx = np.array([2, 0], '<i8')
+        inputs = [info('x', 1, x.shape), info('idx', 7, idx.shape)]
+        outputs = [info('dims', 7, [4]), info('y', 1, [2, 4])]
+        g = helper.make_graph(nodes, 'table', inputs, outputs, [numpy_helper.from_array(table, 'table')])
+        path = d / 'fixed-table'
+        compile_sequence(helper.make_model(g), None, work / 'npucc', path, fuse=True)
+        plan = json.loads((path / 'plan.json').read_text())
+        assert list(plan['inputs']) == ['idx'] and len(plan['inputs']['idx']) == 1
+        assert emulate(path, work / 'npucc', dict(idx=idx)) == dict(
+            dims=np.array(x.shape, '<i8').tobytes(), y=table[idx].tobytes())
+
+        g = helper.make_graph([node('Constant', [], ['y'], value_int=17)], 'literal', [], [info('y', 7, [])])
+        path = d / 'literal'
+        compile_sequence(helper.make_model(g), None, work / 'npucc', path)
+        assert not json.loads((path / 'plan.json').read_text())['inputs']
+        assert emulate(path, work / 'npucc', {}) == dict(y=np.int64(17).tobytes())
 
         # The exported shape expression reads only metadata. Keep both byte
         # views visible, including the singleton axis on the first output.
@@ -1926,6 +2015,20 @@ else:
         with np.testing.assert_raises(ValueError):
             compile_sequence(model, None, work / 'npucc', d / 'nonlocal')
 
+        # The transpose and pool preserve codes. Both edges of this byte
+        # region must carry the same nontrivial scale into the linked pack.
+        pixels = np.arange(-12, 12, dtype='f4').reshape(1, 4, 3, 2) / 16
+        nodes = [node('QuantizeLinear', ['x', 'xs', 'xz'], ['q']),
+                 node('Transpose', ['q'], ['planes'], perm=[0, 3, 1, 2]),
+                 node('MaxPool', ['planes'], ['p'], kernel_shape=[2, 2]),
+                 node('DequantizeLinear', ['p', 'xs', 'xz'], ['y'])]
+        model = helper.make_model(helper.make_graph(nodes, 'byte-pool',
+            [info('x', 1, pixels.shape)], [info('y', 1, [1, 2, 3, 2])], tensors[:2]))
+        path = d / 'byte-pool'
+        compile_sequence(model, None, work / 'npucc', path, fuse=True)
+        assert emulate(path, work / 'npucc', dict(x=pixels.tobytes()))['y'] == (
+            pixels[:, 1:, 1:].transpose(0, 3, 1, 2).tobytes())
+
         # The gate DQ occurs before the image DQ. Port order must follow
         # the broadcast, preserving the scales and every intermediate Q.
         shape = (1, 2, 3, 3)
@@ -2115,12 +2218,17 @@ else:
             assert actual['codes'] == (128 + 6 * x).astype('u1').tobytes()
             mass = np.exp(6 * x / 16)
             assert actual['prob'] == np.rint(256 * mass / mass.sum()).astype('u1').tobytes()
-        for index, field, value, error in [(-1, 2, 'z', 'probability codes'),
-                                            (-3, 1, 'half', 'incompatible quantization')]:
-            bad = helper.make_model(model.graph)
-            bad.graph.node[index].input[field] = value
-            with np.testing.assert_raises_regex(ValueError, error):
-                compile_sequence(bad, None, work / 'npucc', d / 'bad', fuse=True)
+        # A nonstandard probability zero point needs the general path
+        # because the byte Softmax kernel can only encode zero at code 0.
+        shifted = helper.make_model(model.graph)
+        shifted.graph.node[-1].input[2] = 'z'
+        compile_sequence(shifted, None, work / 'npucc', d / 'shifted', fuse=True)
+        actual = emulate(d / 'shifted', work / 'npucc', dict(x=(128 + x).astype('u1').tobytes()))
+        assert actual['prob'] == (128 + np.rint(256 * mass / mass.sum())).clip(0, 255).astype('u1').tobytes()
+        bad = helper.make_model(model.graph)
+        bad.graph.node[-3].input[1] = 'half'
+        with np.testing.assert_raises_regex(ValueError, 'incompatible quantization'):
+            compile_sequence(bad, None, work / 'npucc', d / 'bad', fuse=True)
 
         # Move the skip to the graph input. Saturation happens before Add,
         # and the branch's code scale differs from the skip's.

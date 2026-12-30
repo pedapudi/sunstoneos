@@ -824,7 +824,7 @@ void npu_graphs_main(void)
         memset(output, 0xa5, out_size);
         uint64_t started = ss_counter_ticks();
         for (;;) {
-            const int ran = ss_npu_run(model, v->input + sample * in_size, in_size,
+            const int ran = ss_npu_run(model, in_size ? v->input + sample * in_size : NULL, in_size,
                                        output, out_size, 1000000);
             if (ran == 1) {
                 r->ticks += ss_counter_ticks() - started;

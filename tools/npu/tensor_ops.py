@@ -93,7 +93,7 @@ def transform(graph, ranges, fmt):
     order = tuple(range(len(src)))
     if first.op_type == 'Transpose':
         order = next((tuple(a.ints) for a in first.attribute if a.name == 'perm'), order[::-1])
-    affine = ranges.get(y.name, (1, 0)) if fmt in ('u8', 'i8') else None
+    affine = ranges.get(y.name) if fmt in ('u8', 'i8') else None
     return permute(src, dst, order, fmt, affine)
 
 
@@ -159,7 +159,7 @@ def slice_commands(graph, ranges, fmt):
     attrs = {a.name: a.ints for a in graph.node[0].attribute}
     start, step = attrs['starts'], attrs['steps']
     commands = []
-    byte = fmt in ('i8', 'u8')
+    byte = fmt in ('i8', 'u8') and y.name in ranges
     scale, zero = ranges.get(y.name, (1, 0))
     q = [format(scale, '.9g'), str(zero)]
     # The byte image sampler can crop both spatial axes with one transfer.
@@ -733,7 +733,7 @@ _QUANT = {'QuantizeLinear', 'DequantizeLinear'} | _QPRODUCT
 _PROMOTE = _FULL | _COMPOSITES | {'Softmax', 'ReduceMin', 'ReduceMax'}
 
 
-def lower_math(model, scale_casts):
+def lower_math(model, scale_casts, byte):
     """Use ordinary ONNX nodes so these formulas share broadcasting, fusion and reductions."""
     version = model.opset_import[0].version
     g = model.graph
@@ -1197,7 +1197,7 @@ def lower_math(model, scale_casts):
 
     for n in g.node:
         op = n.op_type
-        if (op not in _PROMOTE or op == 'Resize' or narrow.keys().isdisjoint(n.input)
+        if (n.output[0] in byte or op not in _PROMOTE or op == 'Resize' or narrow.keys().isdisjoint(n.input)
                 or (op in _HALF and narrow.get(n.input[0]) == T.FLOAT16
                     and len(n.input) == (2 if op in _BINARY else 1))):
             result.append(n)
@@ -1223,6 +1223,9 @@ def lower_math(model, scale_casts):
     nodes, result = result, []
     for n in nodes:
         op = n.op_type
+        if n.output[0] in byte:
+            result.append(n)
+            continue
         if op in _QPRODUCT:
             quantized_product(n)
             continue

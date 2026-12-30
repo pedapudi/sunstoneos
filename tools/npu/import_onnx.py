@@ -331,11 +331,11 @@ def _fold_shapes(model, graph):
         args = [x for x in node.input if x]
         x = args[0] if args else None
         known = all(k in constants and constants[k].data_type in indices for k in args)
-        expression = op in expressions and known and y not in public
-        coefficient = (op in coefficients and y not in public and all(k in constants for k in args)
+        expression = op in expressions and known
+        coefficient = (op in coefficients and all(k in constants for k in args)
                        and y in types and types[y].tensor_type.elem_type in floats + (TensorProto.BOOL,)
                        and all(constants[k].data_type in floats + indices for k in args))
-        metadata = op in ('Shape', 'Size') and y not in public
+        metadata = op in ('Shape', 'Size')
         if op in views or (op == 'Slice' and (expression or coefficient)):
             if shape(x) is None or any(k not in constants or len(constants[k].dims) != 1 for k in args[1:]):
                 raise ValueError(f'{op} requires static input dimensions and constant vectors')
@@ -352,6 +352,12 @@ def _fold_shapes(model, graph):
         dims = shape(y)
         if op in views and (dims is None or math.prod(dims) != math.prod(shape(x))):
             raise ValueError(f'{op} must preserve the element count')
+        # Keep expanding coefficients on the device if folding them would
+        # exceed the storage supplied by the graph (e.g. interpolation taps).
+        if coefficient and not expression and dims is not None:
+            size = helper.tensor_dtype_to_np_dtype(types[y].tensor_type.elem_type).itemsize
+            if math.prod(dims) > min(capacity, remaining // size):
+                coefficient = False
         if expression and op == 'Range':
             # Use integer arithmetic to derive the allocation before building
             # an index vector. A tiny model can describe a gigantic range.
@@ -396,7 +402,17 @@ def _fold_shapes(model, graph):
             if result.shape != dims or result.dtype != dtype:
                 raise ValueError(f'unexpected {op} constant shape or type')
         else:
-            if (op in views and op != 'Reshape' and dims and min(dims) > 0
+            if op == 'ConstantOfShape' and x in constants and dims and min(dims) > 0:
+                name = y + '_fill'
+                while name in names:
+                    name += '_'
+                names.add(name)
+                value = (numpy_helper.to_array(node.attribute[0].t) if node.attribute
+                         else np.zeros(1, dtype=np.float32))
+                constants[name] = numpy_helper.from_array(value, name)
+                node = helper.make_node('Expand', [name, x], [y], name=node.name)
+                changed = True
+            elif (op in views and op != 'Reshape' and dims and min(dims) > 0
                     and not (op == 'Flatten' and (y in classifiers or x in projections))):
                 name = y + '_shape'
                 while name in names:
@@ -409,7 +425,7 @@ def _fold_shapes(model, graph):
             continue
         for k in args:
             uses[k] -= 1
-            if k in folded and not uses[k]:
+            if k in folded and not uses[k] and k not in public:
                 del constants[k]
                 remaining += folded[k]
         folded[y] = result.nbytes if coefficient and not expression else result.size * slot
@@ -477,8 +493,6 @@ def bind_inputs(model, tensors, *, shapes=None):
             graph.initializer.append(data)
         else:
             prior.CopyFrom(data)
-    if not inputs:
-        raise ValueError('leave at least one runtime input')
     del graph.input[:]
     graph.input.extend(inputs.values())
     for value in (*graph.input, *graph.value_info, *graph.output):
@@ -543,7 +557,7 @@ def _static_scalar(model, i, predicate, dtype):
         if not needed.isdisjoint(n.output):
             producers.append(n)
             needed.update(x for x in n.input if x)
-    # An output stays live but is never folded. Give the predicate a consumer.
+    # Keep a consumer for a predicate that may itself be an initializer.
     target = node.output[0]
     test = helper.make_graph([*reversed(producers), helper.make_node('Identity', [predicate], [target])],
                              'condition', list(graph.input),
@@ -775,44 +789,114 @@ def _unroll(model, i):
     graph.node.extend(nodes)
 
 
+def _shape_parameters(graph):
+    """Choose an equivalent vector when the declared extents fix the operation."""
+    from collections import Counter
+    import numpy as np
+    from onnx import AttributeProto, TensorProto, helper
+    from tensor_ops import shape
+
+    # A subgraph can read an outer input without an edge on the parent node.
+    if any(a.type in (AttributeProto.GRAPH, AttributeProto.GRAPHS) for n in graph.node for a in n.attribute):
+        return {}
+    uses = Counter(x for n in graph.node for x in n.input)
+    uses.update(v.name for v in (*graph.output, *graph.initializer))
+    inputs = {v.name for v in graph.input if uses[v.name] == 1 and v.type.tensor_type.elem_type == TensorProto.INT64}
+    values = {v.name: v for v in (*graph.input, *graph.value_info, *graph.output)}
+
+    def removed(src, dst):
+        # Match retained dimensions from the left.
+        axes, j = [], 0
+        for i, d in enumerate(src):
+            if j < len(dst) and d == dst[j]:
+                j += 1
+            else:
+                axes.append(i)
+        return axes if j == len(dst) else None
+
+    fixed = {}
+    for n in graph.node:
+        op = n.op_type
+        pos = 3 if op == 'Resize' else 1
+        if len(n.input) <= pos or (name := n.input[pos]) not in inputs:
+            continue
+        try:
+            dims = shape(values[name])
+            src = shape(values[n.input[0]])
+            outputs = [shape(values[y]) for y in n.output]
+        except (KeyError, ValueError):
+            continue
+        if len(dims) != 1 or not outputs:
+            continue
+        dst = outputs[0]
+        attrs = {a.name: helper.get_attribute_value(a) for a in n.attribute}
+        if op in ('Reshape', 'Expand'):
+            data = dst
+        elif op == 'Split':
+            axis = attrs.get('axis', 0)
+            if any(not -len(y) <= axis < len(y) for y in outputs):
+                continue
+            data = [y[axis] for y in outputs]
+        elif op == 'Resize' and attrs.get('keep_aspect_ratio_policy', b'stretch') == b'stretch':
+            # Sizes specify the exact result. A rounded extent cannot recover a scale.
+            axes = attrs.get('axes', range(len(dst)))
+            if any(not -len(dst) <= i < len(dst) for i in axes):
+                continue
+            data = [dst[i] for i in axes]
+        elif op.startswith('Reduce') and attrs.get('keepdims', 1):
+            if len(src) != len(dst) or any(a != b and b != 1 for a, b in zip(src, dst)):
+                continue
+            data = [i for i, d in enumerate(src) if d != dst[i]]
+        elif op in ('Squeeze', 'Unsqueeze') or op.startswith('Reduce'):
+            if op == 'Unsqueeze':
+                src, dst = dst, src
+            data = removed(src, dst)
+            if data is None:
+                continue
+            if op.startswith('Reduce'):
+                # Equal dimensions can hide distinct reductions. The retained
+                # subsequence is unique iff its left and right matches coincide.
+                if removed(src[::-1], dst[::-1]) != [len(src) - 1 - i for i in reversed(data)]:
+                    continue
+            elif any(src[i] != 1 for i in data):
+                continue
+        else:
+            continue
+        if len(data) == dims[0]:
+            fixed[name] = np.asarray(data, dtype=np.int64)
+    return fixed
+
+
 def expand_standard(model, scale_casts):
     """Expand standard function bodies at the imported opset, preserving native lowerings."""
     import onnx
     from onnx import defs, inliner
 
     if (len(model.opset_import) != 1 or model.opset_import[0].domain
-            or model.graph.quantization_annotation or model.training_info):
+            or model.training_info or any(n.domain for n in model.graph.node)):
         return model
     version = model.opset_import[0].version
     if not 7 <= version <= defs.onnx_opset_version():
         return model
     from tensor_ops import _PROMOTE, _QUANT, lower_math
-    # Leave explicit DQ -> ... -> Q regions with the byte graph lowerings.
-    dequantized = set()
-    for n in model.graph.node:
-        if n.domain or n.op_type == 'QLinearConv':
-            return model
-        if n.op_type == 'QuantizeLinear' and n.input and n.input[0] in dequantized:
-            return model
-        if n.op_type == 'DequantizeLinear' or not dequantized.isdisjoint(n.input):
-            dequantized.update(n.output)
     # A length-zero index vector has exactly one possible value. Make it
     # available to shape inference before inlining composite reductions.
-    empty = {}
+    fixed = _shape_parameters(model.graph)
     for v in model.graph.input:
         t = v.type.tensor_type
         if (t.elem_type in (onnx.TensorProto.INT32, onnx.TensorProto.INT64) and len(t.shape.dim) == 1
                 and t.shape.dim[0].HasField('dim_value') and t.shape.dim[0].dim_value == 0):
             import numpy as np
-            empty[v.name] = np.empty(0, dtype=onnx.helper.tensor_dtype_to_np_dtype(t.elem_type))
-    if empty:
+            fixed[v.name] = np.empty(0, dtype=onnx.helper.tensor_dtype_to_np_dtype(t.elem_type))
+    if fixed:
         onnx.checker.check_model(model)
-        model = bind_inputs(model, empty)
+        model = bind_inputs(model, fixed)
     lower = _PROMOTE | _QUANT
     preserve = lower | {'Range'}
     functions = {s.name for s in defs.get_all_schemas() if not s.domain
                  and s.name not in preserve and (s.has_function or s.has_context_dependent_function)}
     control = {'If', 'Loop', 'Scan'}
+    byte = None
     while True:
         # Infer types between expansions. The recursive inliner lacks type
         # information for context-dependent calls inside a new function body.
@@ -821,7 +905,19 @@ def expand_standard(model, scale_casts):
                                                 for a in n.attribute):
                 raise ValueError(f'unsupported ONNX control flow in {n.op_type}')
         branch = next((i for i, n in enumerate(model.graph.node) if n.op_type in control), None)
-        op = next((n.op_type for n in model.graph.node if n.op_type in functions), None)
+        if (branch is None and byte is None and (model.graph.quantization_annotation or
+                any(n.op_type in ('DequantizeLinear', 'QLinearConv') for n in model.graph.node))):
+            from sequence import byte_regions
+            from conv_onnx import fold_qdq_convs
+            onnx.checker.check_model(model)
+            model = onnx.shape_inference.infer_shapes(model, check_type=True, strict_mode=True)
+            g = _canonical_graph(model.graph, keep_outputs=True)
+            fold_qdq_convs(g, {t.name: t for t in g.initializer})
+            if g is not model.graph:
+                model.graph.CopyFrom(g)
+            byte = byte_regions(g, version)
+        op = next((n.op_type for n in model.graph.node if n.op_type in functions
+                   and (not byte or n.output[0] not in byte)), None)
         if branch is None and op is None:
             break
         onnx.checker.check_model(model)
@@ -832,12 +928,21 @@ def expand_standard(model, scale_casts):
             else:
                 _unroll(model, branch)
             continue
+        # The ONNX inliner operates on an operator type across the entire
+        # graph. Shield private lookups if the same op is used on a float path.
+        protected = [n for n in model.graph.node if byte and n.output[0] in byte and n.op_type == op]
+        for n in protected:
+            n.domain = 'sunstone.byte'
         try:
             model = inliner.inline_selected_functions(model, [('', op)], inline_schema_functions=True)
         except (RuntimeError, TypeError) as exc:
             raise ValueError('ONNX could not expand functions at the imported opset') from exc
+        if protected:
+            for n in model.graph.node:
+                if n.domain == 'sunstone.byte':
+                    n.ClearField('domain')
         # A schema may lack a compatible function body at this opset.
-        if any(n.op_type == op for n in model.graph.node):
+        if any(n.op_type == op and (not byte or n.output[0] not in byte) for n in model.graph.node):
             functions.remove(op)
     if any(n.op_type in lower for n in model.graph.node) and version >= 9:
         onnx.checker.check_model(model)
@@ -845,7 +950,7 @@ def expand_standard(model, scale_casts):
         g = _fold_shapes(model, _canonical_graph(model.graph, keep_outputs=True))
         if g is not model.graph:
             model.graph.CopyFrom(g)
-        return lower_math(model, scale_casts)
+        return lower_math(model, scale_casts, byte or ())
     return model
 
 
@@ -858,8 +963,8 @@ def checked_graph(model, infer=False):
             or len(model.opset_import) != 1 or model.opset_import[0].domain or any(n.domain for n in graph.node)
             or not 1 <= model.opset_import[0].version <= onnx.defs.onnx_opset_version()):
         raise ValueError('expected a static graph in a known default ONNX opset')
-    if not graph.input or not graph.output:
-        raise ValueError('expected runtime inputs and outputs')
+    if not graph.output or (not infer and not graph.input):
+        raise ValueError('expected outputs and, for a single operator, a runtime input')
     # Validate names and inferred types before eliminating aliases or rewriting constants.
     onnx.checker.check_model(model, full_check=not infer)
     if infer:

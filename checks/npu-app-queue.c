@@ -13,7 +13,7 @@ int ss_npu_service_ready(void){return admitted;}
 static struct ss_npu_queue q;
 enum { PACK = 145 };
 static _Alignas(64) unsigned char input[PACK][64],output[PACK][64];
-static unsigned sparse,staged;
+static unsigned sparse,staged,literal;
 static uint64_t expected_timeout=100;
 static uint64_t now_us=42;
 static unsigned counter_reads;
@@ -47,6 +47,12 @@ static int open_backend(void *c,unsigned depth)
         if((linked&&i==1)||(staged&&i==2)||(sparse&&i==PACK-1))source=output[0];
         if(sparse&&i==31)source=output[PACK-1];
         struct ss_npu_tensor a={source,admission_failure==7&&i==1?32:64},b={output[i],64};
+        if(literal&&!i){
+            const struct ss_npu_cache_span empty={0},write={(uintptr_t)output[i],64};
+            assert(!ss_npu_queue_service_handle(&q,&a,1,&b,1,empty,write));
+            assert(ss_npu_queue_service_handle(&q,NULL,0,&b,1,empty,write));
+            continue;
+        }
         assert(ss_npu_queue_service_handle(&q,&a,1,&b,1,
             (struct ss_npu_cache_span){(uintptr_t)input[i],64},
             (struct ss_npu_cache_span){(uintptr_t)output[i],64}));
@@ -132,7 +138,8 @@ static int complete(void)
 {
     assert(running);unsigned h=running-1;
     /* Device 3 either consumes the first output or runs both parts as one joined job. */
-    if(h==2&&staged)memcpy(output[2],output[0],64);
+    if(literal&&h==0)memset(output[0],71,64);
+    else if(h==2&&staged)memcpy(output[2],output[0],64);
     else if(h==2){memcpy(output[0],input[0],64);memcpy(output[1],linked?output[0]:input[1],64);}
     else memcpy(output[h],linked&&h==1?output[0]:input[h],64);
     running=0;inside=1;++events;
@@ -414,9 +421,10 @@ static void expiry_case(ss_npu_handle a,ss_npu_handle b)
 int main(int argc,char **argv)
 {
     const int mode=argc>1?atoi(argv[1]):0;
+    literal=mode==17;
     sparse=mode==11;
     staged=mode==14||mode==16;
-    if(mode>=3&&mode<=7)linked=1;
+    if(literal||(mode>=3&&mode<=7))linked=1;
     if(mode>=4&&mode<=7)admission_failure=(unsigned)mode;
     const struct ss_npu_queue_backend b={identity,on_core,request,open_backend,close_backend,
         start,finish,cache,cache_complete,doorbell,notify,wait,sequence,wake_producer};
@@ -497,6 +505,17 @@ int main(int argc,char **argv)
         }
         assert(ss_npu_queue_close(&q)==0&&ss_npu_queue_service_step(&q)==1&&closed);
         puts("PASS transitive aliases share one lease across ring wraps");return 0;
+    }
+    if(literal){
+        struct ss_npu_tensor t;
+        struct ss_npu_fence a,b;
+        assert(!ss_npu_queue_tensor(&q,1,SS_NPU_INPUT,0,&t));
+        assert(ss_npu_queue_submit(&q,1,(struct ss_npu_fence){0},100,&a)==1);
+        assert(ss_npu_queue_submit(&q,2,a,100,&b)==1&&cache_calls==2);
+        complete();complete();
+        assert(ss_npu_queue_acquire(&q,b)==1&&cache_calls==3&&output[1][0]==71);
+        assert(ss_npu_queue_release(&q,a)&&ss_npu_queue_release(&q,b));
+        return 0;
     }
     if(linked){linked_case();return 0;}
     if(mode==10)return sequence_case(argc>2?argv[2]:"");

@@ -17,6 +17,7 @@ static int info(unsigned index,struct ss_npu_model *m)
 static void describe(struct ss_npu_fault_info *f){assert(owner);f->mmu_status=2;f->mmu_address=0x20000000;f->canary_crc=7;f->marks=0x71f;f->window_ms=8000;}
 static int run(unsigned model,const void *in,size_t ni,void *out,size_t no,uint64_t timeout)
 {
+    if(!model){assert(owner&&!in&&!ni&&no==1);*(char *)out=42;return 1;}
     ++calls;assert(owner&&(model==1||model>=2)&&ni==4&&no==4&&timeout==100);
     if(model>=2+registered)return 0; /* the owner refuses an index it does not hold */
     if(fail)return -1;
@@ -29,7 +30,7 @@ int main(int argc,char **argv)
 {
     char in[4]="abc",out[4]={0};
     assert(ss_npu_run(1,in,4,out,4,100)==-1);
-    const struct ss_npu_model models[]={{"unused",1,1,1,1},{"copy",1,1,4,4}};
+    const struct ss_npu_model models[]={{"constant",0,1,0,1},{"copy",1,1,4,4}};
     const int described=argc>1&&argv[1][0]=='i';
     const int queued=argc>1&&argv[1][0]=='q';
     const struct ss_npu_backend backend={queued?NULL:run,close_backend,models,2,described?info:NULL};
@@ -48,6 +49,12 @@ int main(int argc,char **argv)
         assert(!ss_npu_model_count()&&ss_npu_run(1,in,4,out,4,100)==-1&&ss_npu_register_graph(in,4,&entry)==-1);
         assert(ss_npu_service_retired()&&entry==99&&!calls&&!registered);
         return 0;
+    }
+    if(argc==1){
+        char value=0;
+        assert(ss_npu_run(0,in,4,&value,1,100)==-2);
+        assert(ss_npu_run(0,NULL,0,&value,1,100)==0&&step()==1);
+        assert(ss_npu_run(0,NULL,0,&value,1,100)==1&&value==42);
     }
     assert(ss_npu_run(1,in,4,out,4,100)==0);
     assert(ss_npu_close()==-1);assert(ss_npu_run(2,in,4,out,4,100)==-1);

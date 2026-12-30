@@ -43,11 +43,13 @@ def _matrix_pair(nodes, i, values, conversions):
     return 2 * rows * cols <= SPACE - ((2 * width * height + 255) & ~255)
 
 
-def _schedule(nodes, uses, formats, conversions):
+def _schedule(nodes, uses, formats, conversions, selecting):
     """Delay private chains until their consumer, keeping shared values in source order."""
     producer = {}
     for i, node in enumerate(nodes):
         if len(node.output) != 1:
+            if selecting:
+                continue  # Multi-output nodes such as Split are lowered later.
             raise ValueError(f'expected a single result from {node.op_type}')
         x = node.output[0]
         # Explicit arithmetic fusion needs the unconverted fixed-point
@@ -75,13 +77,13 @@ def _schedule(nodes, uses, formats, conversions):
     return [nodes[i] for i in sorted(range(len(nodes)), key=end.__getitem__)]
 
 
-def stages(graph, formats, conversions, uses, values, fuse, *, calibrated=False):
+def stages(graph, formats, conversions, uses, values, fuse, *, calibrated=False, selecting=False):
     from conv_onnx import q31_rounding
     from onnx import TensorProto
     # Do not erase an observable value or move an intermediate rounding point.
     constants = {t.name for t in graph.initializer}
     outputs = {v.name for v in graph.output}
-    nodes = _schedule(graph.node, uses, formats, conversions)
+    nodes = _schedule(graph.node, uses, formats, conversions, selecting)
     i = 0
     while i < len(nodes):
         node = nodes[i]
@@ -348,7 +350,7 @@ def _code_ranges(graph, constants, values):
             if n.op_type == 'Cast':
                 links.setdefault(n.input[0], [])
             links.setdefault(n.output[0], [])
-        if n.op_type in ('MaxPool', 'Concat', 'Flatten', 'Reshape', 'Pad', 'Transpose', 'Resize', 'Slice'):
+        if n.op_type in ('MaxPool', 'Concat', 'Identity', 'Flatten', 'Reshape', 'Pad', 'Transpose', 'Resize', 'Slice'):
             for x in n.input if n.op_type == 'Concat' else n.input[:1]:
                 links.setdefault(x, []).append(n.output[0])
                 links.setdefault(n.output[0], []).append(x)
@@ -366,9 +368,14 @@ def _code_ranges(graph, constants, values):
         if n.op_type in ('QLinearConv', 'QuantizeLinear') and n.output[0] in links:
             i = 6 if n.op_type == 'QLinearConv' else 1
             bind(n.output[0], n.input[i:i+2])
-    pending = list(scales)
+    # Image kernels need a scale even for raw bytes. Propagate real units
+    # throughout each connected component before assigning neutral units.
+    pending = [n.output[0] for n in graph.node if n.op_type in ('MaxPool', 'Concat', 'Resize', 'Pad')
+               and values[n.output[0]].type.tensor_type.elem_type in (TensorProto.INT8, TensorProto.UINT8)]
+    pending.extend(scales)
     while pending:
         x = pending.pop()
+        scales.setdefault(x, (1, 0))
         for y in links.get(x, ()):
             if y not in scales:
                 pending.append(y)
@@ -447,6 +454,59 @@ _POINTWISE = {
     'Shrink', 'Sigmoid', 'Sign', 'Sin', 'Sinh', 'Softplus', 'Softsign', 'Sqrt',
     'Sub', 'Sum', 'Swish', 'Tan', 'Tanh', 'ThresholdedRelu',
 }
+
+
+def byte_regions(graph, version):
+    """Keep private byte operations intact while lowering the surrounding math."""
+    from onnx import TensorProto
+
+    constants = {t.name: t for t in graph.initializer}
+    values = {v.name: v for v in (*graph.input, *graph.value_info, *graph.output)}
+    readers = Counter(x for n in graph.node for x in n.input)
+    readers.update(v.name for v in graph.output)
+
+    def scalar_port(n):
+        x = n.input[0] if n.op_type == 'DequantizeLinear' else n.output[0]
+        return (len(n.input) == 3 and x in values
+                and values[x].type.tensor_type.elem_type in (TensorProto.INT8, TensorProto.UINT8)
+                and all(k in constants and not constants[k].dims for k in n.input[1:])
+                and all(a.name == 'axis' for a in n.attribute))
+
+    keep = set()
+    for group in stages(graph, None, {}, readers, values, False, selecting=True):
+        if len(group) <= 1:
+            continue
+        if group[0].op_type == 'Cast':
+            # In particular, preserve the rounding after a byte image resize.
+            keep.update(n.output[0] for n in group)
+            continue
+        if group[-1].op_type != 'QuantizeLinear' or any(p.key == 'sunstone.rounding'
+                                                       for p in group[-1].metadata_props):
+            continue
+        dq = [n for n in group if n.op_type == 'DequantizeLinear']
+        if not dq or not all(map(scalar_port, [*dq, group[-1]])):
+            continue
+        ops = group[group.index(dq[0])+1:-1]
+        if len(dq) == 2 or (len(ops) == 1 and ops[0].op_type in ('Softmax', 'GlobalAveragePool')):
+            # Use the same layout, broadcast and scale checks as emission.
+            # An unsupported shape can still run as individual typed operations.
+            from onnx import helper
+            local = {x for n in group for x in n.output}
+            args = [x for n in group for x in n.input if x and x not in local]
+            part = helper.make_graph(group, 'byte', [values[x] for x in args if x not in constants],
+                                     [values[group[-1].output[0]]],
+                                     [constants[x] for x in dict.fromkeys(args) if x in constants])
+            try:
+                _encoded(helper.make_model(part, opset_imports=[helper.make_opsetid('', version)]), values, {})
+            except ValueError:
+                if any(t.key == 'sunstone.rounding' for n in group for t in n.metadata_props):
+                    raise
+                continue
+        elif any(n.op_type not in _POINTWISE or
+                 any(k in constants and math.prod(constants[k].dims) != 1 for k in n.input) for n in ops):
+            continue
+        keep.update(n.output[0] for n in group)
+    return keep
 
 
 def _byte_unary(graph, version):
@@ -962,7 +1022,7 @@ def _lower(compiler, stages, ports, uses, fuse, rgb):
             banks.update((start+i, size) for i, size in compact.items())
         chains.append((start, end))
         start = end
-    tensors = _ports(compiler, payloads, ports, banks)
+    tensors = _ports(compiler, payloads, ports, banks) if payloads else {}
     merged, names = [], []
     # Placement is optional. Try each image region once, after constructing
     # and validating the unfused graph, so a visible branch remains usable.
@@ -1059,6 +1119,49 @@ def _distinct_inputs(compiler, payloads, ports, tensors, inputs):
     return models, names
 
 
+def _literal_ports(graph, constants, values):
+    """Give a constant a device port only where the consumer needs one.
+    Keep the initializer for readers that embed the same value directly.
+    """
+    from onnx import TensorProto, helper
+
+    aliases = {}
+
+    def alias(x):
+        if x not in aliases:
+            y = x + '_port'
+            while y in constants or y in values:
+                y += '_'
+            aliases[x] = y
+            if x in constants:
+                t = constants[x]
+                values[y] = helper.make_tensor_value_info(y, t.data_type, t.dims)
+            else:
+                values[y] = helper.make_value_info(y, values[x].type)
+                graph.node.append(helper.make_node('Identity', [x], [y]))
+        return aliases[x]
+
+    for n in graph.node:
+        if not n.input:
+            continue
+        # Gather accepts embedded indices. Byte lookups also embed their table.
+        if n.op_type in ('GatherND', 'GatherElements'):
+            for i, x in enumerate(n.input):
+                if x in constants:
+                    n.input[i] = alias(x)
+        elif ((n.op_type == 'Gather' and n.input[0] in constants
+               and constants[n.input[0]].data_type not in (TensorProto.INT8, TensorProto.UINT8))
+              or all(x in constants for x in n.input if x)):
+            i = 1 if n.op_type == 'Where' else 0
+            n.input[i] = alias(n.input[i])
+    inputs = {v.name: v for v in graph.input}
+    for v in graph.output:
+        if v.name in constants or v.name in inputs:
+            v.name = alias(v.name)
+    values.update(inputs)  # A public input and its output can share the original name.
+    return {y: constants[x] for x, y in aliases.items() if x in constants}
+
+
 def compile_sequence(model, formats, compiler, directory, calibration=None, *, fuse=False):
     from onnx import TensorProto, helper
     from import_onnx import checked_graph, compile_args, expand_standard, inline_functions
@@ -1094,11 +1197,11 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
     if constants.keys() & inputs.keys():
         raise ValueError('overridable initializers are unsupported')
     if formats is None and calibration is None:
-        from conv_onnx import fold_qdq_convs, lower_windows
-        fold_qdq_convs(graph, constants)
+        from conv_onnx import lower_windows
     values = {v.name: v for v in (*graph.input, *graph.value_info, *graph.output)}
+    literals = _literal_ports(graph, constants, values) if formats is None and calibration is None else {}
     names = list(inputs) + [x for n in graph.node for x in n.output]
-    if not graph.node or any(x not in values for x in names):
+    if (not graph.node and not literals) or any(x not in values for x in names):
         raise ValueError('expected statically inferred sequence tensors')
     dtype = None
     converted = {}
@@ -1308,9 +1411,29 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
         if y in converted and ports[-1][-1] == y:
             convert(y)
 
-    if any(v.name not in produced for v in graph.output):
+    outputs = [v.name for v in graph.output]
+    if any(x not in produced and x not in literals for x in outputs):
         raise ValueError('sequence outputs must come from a compiled stage')
     payloads, ports, tensors = _lower(compiler, commands, ports, readers, fuse, rgb)
+    if literals:
+        # Each embedded tensor needs one producer. A byte consumer can
+        # require an affine even when the ONNX initializer has none.
+        from onnx import numpy_helper
+        copies, names = [], []
+        for x, t in literals.items():
+            if x not in tensors and x not in outputs:
+                continue
+            cmd = [compiler, 'compile', 'constant', wire_type(values[x]), *map(str, extents(values[x]) or (1,))]
+            spec = tensors.get(x, {})
+            if 'scale' in spec:
+                cmd.extend(['affine', spec['scale'], spec['zero']])
+            copies.append(subprocess.check_output(cmd, input=numpy_helper.to_array(t).tobytes()))
+            names.append([x])
+        if copies:
+            for x, spec in _ports(compiler, copies, names).items():
+                if tensors.setdefault(x, spec) != spec:
+                    raise ValueError(f'incompatible device tensor for {x!r}')
+            payloads, ports = copies + payloads, names + ports
     payloads, ports = _distinct_inputs(compiler, payloads, ports, tensors, inputs)
     # Build links after fusion, preserving order for branches and shared inputs.
     sources, edges = {}, []
@@ -1371,8 +1494,9 @@ def emulate(directory, compiler, inputs):
     for name, destinations in plan['inputs'].items():
         if name not in inputs or memoryview(inputs[name]).nbytes != plan['input_bytes'][name]:
             raise ValueError(f'expected {plan["input_bytes"][name]} bytes for {name!r}')
+        data = memoryview(inputs[name]).tobytes()
         for slot, port in destinations:
-            bind(slot, port, bytes(inputs[name]))
+            bind(slot, port, data)
     for src, output, dst, port in plan['edges']:
         if output or not 0 <= src < dst:
             raise ValueError('expected a forward link from output 0')

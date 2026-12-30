@@ -179,8 +179,12 @@ def grid_sample(n, a, values, emit, vector, lit, reduce, round_even, version):
         raise ValueError('unsupported GridSample filter or padding')
     batch, channels = dims[:2]
     count = math.prod(shape[1:-1])
-    if batch * max(count, math.prod(dims[2:])) > 65535:
-        raise ValueError('GridSample exceeds the GatherND image height')
+    # Reject impossible ports before expanding broadcast coefficients.
+    # GatherND reads FP32 channels with one INT64 index per axis.
+    tap_bytes = batch * count * max(4 * channels, 8 * axes)
+    capacity = (2**32 - 1) // tap_bytes
+    if channels > 65535 or not capacity or math.prod(dims) * 4 >= 2**32:
+        raise ValueError('GridSample exceeds the GatherND width or tensor byte count')
 
     # Tuples list x first. GatherND reads one complete channel vector for
     # each point in a batch, sharing coordinates across all channels.
@@ -206,8 +210,9 @@ def grid_sample(n, a, values, emit, vector, lit, reduce, round_even, version):
     base = round_even(u) if nearest else emit('Floor', u)
     taps = (0,) if nearest else (0, 1) if mode == b'linear' else (-1, 0, 1, 2)
     offsets = list(product(taps, repeat=axes))
-    # Group only as many taps as fit the height field of the index image.
-    step = 65535 // (batch * count)
+    # Keep the tap groups in a single image where possible. Larger
+    # grids gather one tap per pass using explicit plane addresses.
+    step = min(capacity, max(1, 65535 // (batch * count)))
     result = None
     for start in range(0, len(offsets), step):
         group = offsets[start:start+step]

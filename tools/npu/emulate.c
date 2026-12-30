@@ -1687,7 +1687,7 @@ int npu_emulate_buffer(struct npu_workspace *work, struct npu_buffer canonical,
                        const void *graph, size_t bytes, const void *input, size_t in_bytes,
                        void *output, size_t out_bytes, const struct npu_cancel *cancel, enum npu_sin_mode mode)
 {
-    if (!work || !input || !output || !canonical.words) return 0;
+    if (!work || (!input && in_bytes) || !output || !canonical.words) return 0;
     struct npu_buffer standalone = {work->standalone, sizeof work->standalone};
     if (canonical.bytes > standalone.bytes) standalone = canonical;
     if (bytes > standalone.bytes) return 0;
@@ -1695,10 +1695,20 @@ int npu_emulate_buffer(struct npu_workspace *work, struct npu_buffer canonical,
     const struct nbg_model_header *h = &r.model.header;
     struct nbg_operation op;
     if (npu_emulator_open(graph, bytes, &r.model) != NBG_DECODE_OK ||
-        !h->input_count || h->input_count > 8 || !h->output_count || h->output_count > 4 ||
+        h->input_count > 8 || !h->output_count || h->output_count > 4 ||
         !tensors(&r.model, NBG_INPUT, r.x, h->input_count, in_bytes) ||
         !tensors(&r.model, NBG_OUTPUT, r.y, h->output_count, out_bytes) ||
         !nbg_model_operation(&r.model, 1, &op)) return 0;
+
+    /* Only canonical constant transfers can execute without inputs. */
+    if (!h->input_count) {
+        struct nbg_span data;
+        struct npu_affine q = affine(r.y);
+        r.canonical = standalone;
+        return h->output_count == 1 && nbg_model_table(&r.model, NBG_DYNA_IO_TABLE, 0, &data) &&
+               matches(&r, npu_constant(standalone, r.y->dimensions, r.y->sizes, r.y->format,
+                                        r.y->quantization ? &q : NULL, data)) && copy_tiles(&r, data.data);
+    }
 
     /* Network names select a candidate. Each path still checks a full
      * canonical rebuild before evaluating the input. */

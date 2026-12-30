@@ -11,7 +11,7 @@
 
 static int exact(FILE *f, void *data, size_t bytes)
 {
-    return fread(data, 1, bytes, f) == bytes && fgetc(f) == EOF && !ferror(f);
+    return (!bytes || fread(data, 1, bytes, f) == bytes) && fgetc(f) == EOF && !ferror(f);
 }
 
 static int write_all(const void *data, size_t bytes)
@@ -351,10 +351,10 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
         for (int i = 0; i < n-3; ++i) shape[i] = number(a[n-1-i]);
         return npu_sigmoid_bytes(b, n-3, shape, affine(a+1, sign), sign);
     }
-    int cast = !strcmp(a[0], "cast");
-    if ((cast && n >= 4) || (n >= 7 && !strcmp(a[0], "slice"))) {
+    int cast = !strcmp(a[0], "cast"), constant = !strcmp(a[0], "constant");
+    if ((cast && n >= 4) || (constant && n >= 3) || (n >= 7 && !strcmp(a[0], "slice"))) {
         unsigned format = wire_format(a[1]), dst = cast ? wire_format(a[2]) : format;
-        int first = cast ? 3 : 6;
+        int first = constant ? 2 : cast ? 3 : 6;
         struct npu_affine q, *quant = NULL;
         if (n >= first+4 && !strcmp(a[n-3], "affine")) {
             q = affine(a+n-2, format == EX_I8 || dst == EX_I8);
@@ -365,6 +365,18 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
         if (rank > 6) return 0;
         uint32_t shape[6];
         for (unsigned i = 0; i < rank; ++i) shape[i] = number(a[n-1-i]);
+        if (constant) {
+            size_t bytes = nbg_format_bits(format)/8;
+            if (!bytes) return 0;
+            for (unsigned i = 0; i < rank; ++i) {
+                if (!shape[i] || shape[i] > (UINT32_MAX-NPU_SMALL_BYTES)/bytes) return 0;
+                bytes *= shape[i];
+            }
+            void *data = read_weights(out, bytes);
+            size_t size = npu_constant(*out, rank, shape, format, quant, (struct nbg_span){data,bytes});
+            free(data);
+            return size;
+        }
         if (cast) return npu_cast(b, rank, shape, format, dst, quant);
         unsigned axis = number(a[2]);
         if (axis >= rank) return 0;
@@ -981,9 +993,9 @@ static int evaluate(const struct nbg_model *m, enum npu_sin_mode mode)
     if (m->header.input_count > 8 || m->header.output_count > 4) return 0;
     size_t in_bytes = tensor_bytes(m, NBG_INPUT, m->header.input_count);
     size_t out_bytes = tensor_bytes(m, NBG_OUTPUT, m->header.output_count);
-    if (!in_bytes || !out_bytes) return 0;
-    void *input = malloc(in_bytes);
-    void *output = input && exact(stdin, input, in_bytes) ? malloc(out_bytes) : NULL;
+    if ((!in_bytes && m->header.input_count) || !out_bytes) return 0;
+    void *input = in_bytes ? malloc(in_bytes) : NULL;
+    void *output = (!in_bytes || input) && exact(stdin, input, in_bytes) ? malloc(out_bytes) : NULL;
     struct nbg_tensor x;
     int ok = 0;
     struct nbg_operation first, last;
@@ -1077,6 +1089,7 @@ int main(int argc, char **argv)
               "npucc compile gather-axis [f16|f32|i32] AXIS RANK DIMS... [INDEX_DIMS...] < int32-indices\n"
               "npucc compile expand TYPE RANK DIMS... OUT_DIMS...\n"
               "npucc compile relative-shift HEADS FRAMES (FP32)\n"
+              "npucc compile constant TYPE DIMS... [affine SCALE ZERO] < data\n"
               "npucc compile concat-data TYPE SCALE ZERO MASK BYTES AXIS RANK DIMS... [DIMS...]\n"
               "npucc compile concat TYPE AXIS RANK DIMS... [DIMS...]\n"
               "npucc compile concat-axis AXIS RANK DIMS... [DIMS...]\n"

@@ -54,8 +54,8 @@ int ss_npu_service_bind(const struct ss_npu_backend *backend)
     if(!backend->count&&!backend->info&&!box.register_graph)return 0;
     for(unsigned i=0;backend->models&&i<backend->count;++i) {
         const struct ss_npu_model *m=&backend->models[i];
-        if(!m->name[0]||!terminated(m->name,sizeof(m->name))||!m->inputs||!m->outputs||
-           !m->input_bytes||m->input_bytes>SS_NPU_MAX_TENSOR_BYTES||
+        if(!m->name[0]||!terminated(m->name,sizeof(m->name))||!m->outputs||
+           !!m->inputs!=!!m->input_bytes||m->input_bytes>SS_NPU_MAX_TENSOR_BYTES||
            !m->output_bytes||m->output_bytes>SS_NPU_MAX_TENSOR_BYTES)return 0;
         for(unsigned j=0;j<i;++j)if(!strcmp(m->name,backend->models[j].name))return 0;
     }
@@ -115,7 +115,7 @@ int ss_npu_run(unsigned model,const void *input,size_t input_bytes,
 {
     unsigned state=client_state();
     if(state==UNBOUND||state==FAILED||state==RETIRED||!box.backend.run)return -1;
-    if(!input||!output||!input_bytes||!output_bytes||input_bytes>SS_NPU_MAX_TENSOR_BYTES||
+    if(!!input!=!!input_bytes||!output||!output_bytes||input_bytes>SS_NPU_MAX_TENSOR_BYTES||
        output_bytes>SS_NPU_MAX_TENSOR_BYTES||!timeout_us)return -1;
     if(open_state(state)) {
         /* A graph registered at run time has no entry here: the OS compares its tensor sizes with the request. */

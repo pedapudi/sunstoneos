@@ -41,7 +41,7 @@ static int sdk_run(unsigned model,const void *input,size_t input_bytes,
     int r;
     /* After a CLOSE and its local stop the NPU starts again for this run; the slot kept its loaded graph. */
     if(sdk_closed){r=os_npu_reopen();if(r!=1)return r;sdk_closed=0;}
-    if(!sdk_loaded||sdk_model!=model||!os_npu_tensor(NBG_INPUT,0,&t)) {
+    if(!sdk_loaded||sdk_model!=model||!os_npu_tensor(input_bytes?NBG_INPUT:NBG_OUTPUT,0,&t)) {
         sdk_loaded=0;r=os_npu_load(model);if(r!=1)return r;
         sdk_model=model;sdk_loaded=1;
     }

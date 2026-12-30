@@ -163,7 +163,7 @@ static int place(struct placement *p, const struct sizes *z, size_t tables_bytes
                  unsigned sequences, size_t slot_command_bytes)
 {
     memset(p, 0, sizeof(*p));
-    if (!z->command || !z->constant || !z->read || !z->write || z->constant > UINT32_MAX ||
+    if (!z->command || !z->constant || !z->write || z->constant > UINT32_MAX ||
         z->read > UINT32_MAX || z->write > UINT32_MAX) return 0;
     uint64_t device = NPU_RUNTIME_DEVICE_BASE;
     p->bootstrap_device = (uint32_t)device; device += pages(A733_NPU_BOOTSTRAP_BYTES) + PAGE;
@@ -549,8 +549,10 @@ int npu_runtime_prepare(struct npu_runtime *rt, const struct npu_runtime_config 
             s->command.device, A733_NPU_BUFFER_COMMAND, 0};
         all[n++] = (struct a733_npu_buffer){s->constant.cpu, s->constant.physical, s->constant.bytes,
             s->constant.device, A733_NPU_BUFFER_CONSTANT, tensor_page_shift(i)};
-        all[n++] = (struct a733_npu_buffer){s->read.cpu, s->read.physical, s->read.bytes,
-            s->read.device, A733_NPU_BUFFER_READ, tensor_page_shift(i)};
+        /* An input-free slot keeps the guard page but maps no read window. */
+        if (s->read.bytes)
+            all[n++] = (struct a733_npu_buffer){s->read.cpu, s->read.physical, s->read.bytes,
+                s->read.device, A733_NPU_BUFFER_READ, tensor_page_shift(i)};
         all[n++] = (struct a733_npu_buffer){s->write.cpu, s->write.physical, s->write.bytes,
             s->write.device, A733_NPU_BUFFER_WRITE, tensor_page_shift(i)};
         /* Every byte after an empty slot's stream is an END pair; the END
@@ -1253,7 +1255,7 @@ int npu_runtime_load_resident(struct npu_runtime *rt, unsigned slot, unsigned mo
         if (!wait()) return -1;
     if (state(s) != NPU_RUNTIME_READY || !good(rt)) return -1;
     /* Workspace and padding initialize once, before any device can use them. */
-    memset((void *)s->read.cpu, 0, s->read.bytes);
+    if (s->read.bytes) memset((void *)s->read.cpu, 0, s->read.bytes);
     memset((void *)s->write.cpu, 0, s->write.bytes);
     return maintain(rt, AARCH64_CACHE_CLEAN_INVALIDATE, s->read.cpu, s->read.bytes) &&
         maintain(rt, AARCH64_CACHE_CLEAN_INVALIDATE, s->write.cpu, s->write.bytes) ? 1 : -1;

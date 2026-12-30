@@ -129,7 +129,7 @@ static int profile(const struct nbg_model *m, struct nbg_assembly_layout *p, int
     if (checked && nbg_checksum_verify(m->data, m->bytes, &checksum) != NBG_CHECKSUM_MATCH) return 0;
     if ((!directory && h->version != NBG_MODEL_VERSION) || h->target != 0x1000003b ||
         h->flags != (directory ? 0x0aU : 0x02d00027U) || h->core_count != 1 || h->nn_bytes != 192 ||
-        !h->input_count || !h->output_count ||
+        !h->output_count ||
         (uint64_t)NBG_LAYOUT_ENTRIES(h->input_count, h->output_count) > p->capacity ||
         h->operation_count < 2 ||
         h->pool_alignment != 64 || h->pool_base || h->axi_sram_base ||
@@ -169,6 +169,10 @@ static int profile(const struct nbg_model *m, struct nbg_assembly_layout *p, int
         if (q.kind == 1) ++shaders;
         else if (q.kind != 8) shader_nt = 0;
     }
+    /* A graph without runtime inputs copies a single embedded tensor.
+     * Each NT operation must cover the next contiguous output range. */
+    if (!p->inputs && (!shader_nt || shaders || p->outputs != 1 || h->pool_bytes ||
+        m->sections[NBG_COEFF].bytes || m->sections[NBG_DYNA_IO_TABLE].bytes != 8)) return 0;
     if (m->sections[NBG_NN].bytes != (uint64_t)(p->nn_operations - shaders) * 192 ||
         m->sections[NBG_LOAD_STATES_TABLE].bytes != h->operation_count * 8) return 0;
     if (shaders ? (!directory || !m->sections[NBG_SH].bytes || !m->sections[NBG_PPU_INSTR].bytes ||
@@ -255,7 +259,7 @@ static int profile(const struct nbg_model *m, struct nbg_assembly_layout *p, int
 struct operation_image {
     unsigned char nn[192], command[MAX_STATE_BYTES];
     uint32_t command_bytes, nn_slot;
-    /* A linked Add partitions the output plane. Other writers cannot mix with it. */
+    /* A linked Add or a literal copy partitions the output. Other writers cannot mix with it. */
     uint32_t band_start, band_bytes;
     int writes_output;
 };
@@ -1197,7 +1201,7 @@ static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
                     if (!nbg_model_tensor(m, p.source == 1 ? NBG_INPUT : NBG_OUTPUT, (uint32_t)p.index, &t)) return 0;
                     /* An NT copy between graph ports has a linear span
                      * on both sides, regardless of the stored code type. */
-                    if (row || !t.quantization || (reads_port && image->writes_output) ||
+                    if (!plan->inputs || row || !t.quantization || (reads_port && image->writes_output) ||
                         t.format == 0 || t.format == 1 || t.format == 2 || t.format == 3) {
                         r.source_bytes = t.logical_bytes;
                         r.referenced_bytes = linear_span(image->nn, field, op.kind == 8);
@@ -1247,6 +1251,18 @@ static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
             r.encoding = p.transformed ? NBG_ADDRESS_SHIFT6 : NBG_ADDRESS_WORD;
             nn[nn_count++] = r;
         }
+    }
+    if (!plan->inputs) {
+        /* With one block per plane, a packed span excludes gaps.
+         * linear_span checked both pitches. Relocation checks both ends. */
+        uint32_t x = slot[INPUT], y = slot[OUTPUT], cell = word(image->nn + 20);
+        if (nn_count != 2 || x == UINT32_MAX || y == UINT32_MAX || source[x] != 6 || source[y] != 2 ||
+            word(image->nn + 4) != ((1u << 19) | (1u << 6)) || cell > UINT16_MAX ||
+            nn[x].source_bytes != nn[y].source_bytes || nn[x].source_offset != nn[y].source_offset ||
+            nn[x].referenced_bytes != nn[y].referenced_bytes ||
+            nn[x].referenced_bytes != cell * word(image->nn + 16)) return 0;
+        image->band_start = nn[y].source_offset;
+        image->band_bytes = nn[y].referenced_bytes;
     }
     /* Word 33 is zero for an absent operand. In VIP SRAM it holds
      * the ring size in 32-byte units. Elsewhere the ordinary linear
@@ -1459,6 +1475,7 @@ static int inspect(const struct nbg_model *m, const struct nbg_assembly_buffer *
         first += count;
         if (scratch.nn_slot != UINT32_MAX) ++slot;
     }
+    if (!p->inputs && produced != p->buffers[NBG_ALLOC_INPUT].payload_bytes) return 0;
     unsigned patch_bytes = m->header.version == NBG_MODEL_DIRECTORY_VERSION ? 28 : 40;
     if (first != m->sections[NBG_PATCH].bytes / patch_bytes) return 0;
     p->state_patches = p->nn_operations;
@@ -1469,7 +1486,7 @@ static int inspect(const struct nbg_model *m, const struct nbg_assembly_buffer *
 size_t nbg_assembly_layout_entries(const struct nbg_model *m)
 {
     const uint32_t in = m->header.input_count, out = m->header.output_count;
-    if (!in || !out || (uint64_t)in + out > UINT32_MAX / 2) return 0;
+    if (!out || (uint64_t)in + out > UINT32_MAX / 2) return 0;
     return NBG_LAYOUT_ENTRIES(in, out);
 }
 /* The caller's table of a layout: valid, and apart from the model and the result. */

@@ -64,7 +64,7 @@ static int begin(struct graph *g, struct npu_buffer dst, const char *name, struc
 {
     const u32 steps = l.steps;
     const u32 neural = steps - l.shader;
-    const u32 count = 10 + !!neural + !!l.shader + 2 * (!!l.coefficients + !!l.shader)
+    const u32 count = 9 + !!l.inputs + !!neural + !!l.shader + 2 * (!!l.coefficients + !!l.shader)
                       + 2 * !!l.constant_bytes + l.pool;
     const u32 header[] = {0x4e4d5056,NBG_MODEL_DIRECTORY_VERSION,0x1000003b,0,0,0,
                           48,12,1,0,0,0,60,ENTRY * 4,count};
@@ -1998,6 +1998,38 @@ static void copy_patch(struct graph *g, u32 i, const char *name, u32 port, u32 s
     pass(g, i, name, i+1, 1, 8, first, 3);
     const u32 patches[][7] = {{0,20,0,0,0,1},{1,24,port,0,src},{1,28,2,0,dst}};
     memcpy(g->patch + 7*first, patches, sizeof patches);
+}
+
+/* A constant graph has no input port. Every source patch addresses
+ * the embedded tensor, and the NT tiles cover the logical output once. */
+size_t npu_constant(struct npu_buffer out, unsigned rank, const u32 *shape, unsigned format,
+                    const struct npu_affine *q, struct nbg_span data)
+{
+    u32 n = elements(rank, shape), unit = nbg_format_bits(format)/8;
+    if (!data.data || !n || !unit || n > (UINT32_MAX-3)/unit || n*unit != data.bytes) return 0;
+    if (q && ((format != 2 && format != 3) || !byte_affine(*q, format == 3))) return 0;
+    struct graph g = {0};
+    /* Full planes use the largest eight-byte multiple in the NT pitch.
+     * A partial plane gets its own descriptor so no padding is read. */
+    u32 bytes = data.bytes, width = UINT16_MAX & ~7u, planes = bytes / width;
+    u32 steps = (planes + 8190)/8191 + !!(bytes % width);
+    struct layout l = {0,1,steps,steps,steps,1+3*steps,40+32*steps,0,(bytes+3)&~3u,0,1,0};
+    if (!begin(&g, out, "constant_NCHW", l)) return 0;
+    tensor(g.output, 1, 1, 0, format, q ? 2 : 0, bits(q ? q->scale : 1), q ? q->zero : 0, "uid_1_out_0");
+    extents(g.output, rank, shape);
+    *g.sram = 512 * 1024;
+    g.constant_range[1] = bytes;
+    memcpy(g.constants, data.data, bytes);
+    memcpy(g.patch, (u32[7]){1,20,8,UINT32_MAX}, 28);
+    for (u32 at = 0, i = 0; i < steps; ++i) {
+        u32 pitch = bytes-at < width ? bytes-at : width;
+        u32 n = (bytes-at) / pitch;
+        if (n > 8191) n = 8191;
+        copy_patch(&g, i, "TensorCopy", 6, at, at);
+        npu_slice_external(g.descriptor + 48*i, n, 1, pitch, pitch, pitch, pitch);
+        at += n*pitch;
+    }
+    return finish(&g, 0, EXTERNAL_COPY, NULL, 0);
 }
 
 size_t npu_slice_axis(struct npu_buffer out, unsigned rank, const u32 *shape, unsigned axis,

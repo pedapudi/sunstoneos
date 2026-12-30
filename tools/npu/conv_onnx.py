@@ -180,7 +180,7 @@ def fold_qdq_convs(graph, constants):
         if (readers[q.input[0]] != 1
                 or any(n is None or n.op_type != 'DequantizeLinear' for n in operands)
                 or any(n.input[0] not in constants for n in operands[1:])):
-            raise ValueError('expected dequantized Conv with private result and constant filters and bias')
+            continue  # Leave shared results and ordinary float filters to the typed path.
         x, w, *bias = operands
         if any(len(n.input) != 3 or not n.input[2] for n in (x, w, q)):
             raise ValueError('expected explicit Conv byte zero points')
