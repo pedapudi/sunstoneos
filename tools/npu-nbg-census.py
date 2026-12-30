@@ -16,6 +16,9 @@ def census(path):
         sp=m.Span();assert n.lib.nbg_model_table(c.byref(n.view),idx,row,c.byref(sp))==1;return c.string_at(sp.data,sp.bytes)
     out={'file':str(path),'version':hex(n.view.header.version),'pool':n.view.header.pool_bytes,'vip_sram':n.view.header.vip_sram_bytes,'axi_sram':n.view.header.axi_sram_bytes,
          'sections':{i:n.view.sections[i].bytes for i in range(36) if n.view.sections[i].bytes}}
+    # Export metadata may name a wider type than the binary actually reads.
+    out['inputs'] = n.tensors(0, n.view.header.input_count)
+    out['outputs'] = n.tensors(1, n.view.header.output_count)
     kinds=collections.Counter(KIND.get(o[0],o[0]) for o in ops);out['ops']=dict(kinds)
     feat=collections.defaultdict(collections.Counter)
     heads=collections.defaultdict(collections.Counter)
@@ -45,4 +48,4 @@ if __name__=='__main__':
     if not a.native:
         subprocess.run(['/usr/bin/clang-21','-shared','-fPIC','-O1','-I'+str(R/'include'),'-I'+str(R/'drivers/npu'),'-o',str(LIB),*(str(R/'drivers/npu'/f) for f in ('nbg_model.c','nbg_checksum.c','nbg_relocation.c'))],check=True)
     for p in a.graphs:
-        print(json.dumps(census(p),indent=1,default=str)[:6000]); print('=====')
+        print(json.dumps(census(p),indent=1,default=str)); print('=====')

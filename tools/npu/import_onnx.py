@@ -1241,6 +1241,30 @@ def _shape_parameters(graph, version):
     return fixed, controls
 
 
+def _guard_logcumsumexp(graph):
+    """The schema's scan evaluates Min/Max even for a NaN prefix."""
+    from onnx import TensorProto as T, helper
+
+    types = {v.name: v.type.tensor_type.elem_type for v in (*graph.input, *graph.value_info, *graph.output)}
+    types.update((t.name, t.data_type) for t in graph.initializer)
+    nodes, fresh, literal, emit = _new_nodes(graph)
+    for n in graph.node:
+        if n.op_type != 'LogCumSumExp' or types.get(n.input[0]) not in (T.FLOAT, T.FLOAT16, T.BFLOAT16):
+            nodes.append(n)
+            continue
+        x, y = n.input[0], n.output[0]
+        axis = next((a.i for a in n.attribute if a.name == 'axis'), 0)
+        nan = emit('IsNaN', x)
+        n.input[0] = emit('Where', nan, literal(0, types[x]), x)
+        n.output[0] = fresh()
+        nodes.append(n)
+        count = emit('CumSum', emit('Cast', nan, to=T.INT32), literal(axis))
+        mask = emit('Greater', count, literal(0, T.INT32))
+        nodes.append(helper.make_node('Where', [mask, literal(math.nan, types[x]), n.output[0]], [y]))
+    del graph.node[:]
+    graph.node.extend(nodes)
+
+
 def expand_standard(model, scale_casts):
     """Expand standard function bodies at the imported opset, preserving native lowerings."""
     import onnx
@@ -1312,6 +1336,9 @@ def expand_standard(model, scale_casts):
             else:
                 _unroll(model, branch)
             continue
+        if op == 'LogCumSumExp':
+            _guard_logcumsumexp(model.graph)
+            model = onnx.shape_inference.infer_shapes(model, check_type=True, strict_mode=True)
         # The ONNX inliner operates on an operator type across the entire
         # graph. Shield private lookups if the same op is used on a float path.
         protected = [n for n in model.graph.node if byte and n.output[0] in byte and n.op_type == op]

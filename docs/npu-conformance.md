@@ -55,6 +55,13 @@ against both references. Maximum errors against ONNX Runtime were
 0.000015 for features (1/32768). All 200 decisions agreed. This single
 page checks execution and numerical agreement only.
 
+On the same page the host emulator released each intermediate after
+its last reader. Peak resident memory fell from 204,448 to 82,464 KiB
+with identical hashes for all five outputs. Streaming each graph to
+the pack preserved all four compiled files byte for byte. It cut peak
+Python allocations during packing from 5.72 MB to 0.14 MB, with little
+effect on peak memory for the entire compile.
+
 On 3-1 [run 1798608824567376555-7f1b7c7a](evidence/npu.jsonl) timed a
 single 1×1 FP32 projection from 32 to 64 channels over 4×150 pixels.
 The scalar, vector, vector and scalar paths took 25,967, 3,937, 3,922
@@ -70,13 +77,26 @@ NumPy seed 0, excluding generated function expansions. Each case used
 typed sequence compilation with fusion. Check the output shapes and
 scalar flags, compare integers exactly and use each case's tolerance
 for floats. Refreshing affected cases raised the recorded matches from
-1,107 to 1,153. No rerun lost a match. The compiler rejected 416 cases.
-The emulator refused NaN arithmetic in one LogCumSumExp case. Four BF16
+1,107 to 1,154. No rerun lost a match. The compiler rejected 416 cases.
+All four compiled LogCumSumExp cases passed, including NaN prefixes. Four BF16
 attention cases and an inverse DFT exceeded tolerance. Rounding after
 each BF16 partial sum reproduced the attention references. We keep the
 wider accumulator. The inverse DFT returned exact zeros where the fixture
 had residuals up to 1.91 × 10⁻⁷. The corpus includes training and text.
 These counts do not measure parity with the SDK.
+
+Check the decoded tensor descriptors with
+[`npu-nbg-census.py`](../tools/npu-nbg-census.py) before comparing an
+export with its source. With the pinned compiler's float32 export,
+a 2×3 DOUBLE-to-FLOAT Cast reported FP32 input in `nbg_meta.json`.
+The binary consumed 12 bytes of FP16. A UINT64 product used INT32 ports.
+Both graphs decoded, but only the Cast passed the loader. Decoding
+alone does not establish that a graph can run.
+
+For LiteRT `FLOOR_MOD` the SDK simulator returned +1.5 for +5.5 and −2.
+Floor division gives a quotient of −3 and a remainder of −0.5, as in
+the LiteRT interpreter and native implementation. The simulator's
+truncating remainder is unsuitable as a reference for this operation.
 
 The host emulator also matched 2,682,921 raw output bytes across twelve
 [LiteRT models](sources.md#image-classifier-references), one input each.
@@ -122,6 +142,16 @@ products and comparisons, wide sums, nonfinite bit patterns and FP16
 and BF16 Softmax with 512 columns. The failed comparison set the
 activity status. Both thermal cause fields were clear. The board
 returned to ROM.
+
+The [isolated GRU replay and gate trace](evidence/npu.jsonl)
+(`1798614249177974367-b4a6a1cc`, `1798614493464549858-4ec1ce1f`)
+both failed exact comparison. Evaluating tanh by series near zero
+reduced the first-state error to two FP32 steps from emulation and
+7.24 × 10⁻⁹ from binary64. Later states still matched. For the first
+step, the candidate tanh(1/16) agreed. The gate used exp(−1/8), which
+was one step low. The denominator matched. Device division was two
+steps below software division of the same operands. The resulting
+sigmoid and candidate reproduced the board state exactly.
 
 [Run 1798602017080604610-9db510a6](evidence/npu.jsonl) returned 14
 outputs from 27 linked graphs on 3-1. All 524,968 integer bytes matched,
@@ -231,8 +261,9 @@ negative indices and the extension that zeros invalid rows
 The A733 flushes subnormal arithmetic operands to signed zero. Exp and Log
 use base conversion and can differ in low bits. The emulator accepts
 negative infinity in FP32 expressions, min, max and Softmax. Classification,
-selection and bit casts handle nonfinite values separately. General
-arithmetic still rejects NaN, positive infinity and invalid domains.
+selection and bit casts handle nonfinite values separately. General FP32
+expressions still reject NaN arithmetic and invalid domains. FP32 remainder
+implements its own NaN and infinity rules.
 
 ## Replay without Docker
 

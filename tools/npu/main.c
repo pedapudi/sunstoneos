@@ -931,27 +931,48 @@ static int admit(const struct nbg_model *m, uint64_t *tensor_bytes, int report)
     return valid;
 }
 
-static int standalone(const void *data, size_t bytes, struct nbg_model *m, int report)
+static int open_graph(const void *data, size_t bytes, struct nbg_model *m,
+                      uint64_t *tensor_bytes, int report, unsigned slot)
 {
-    return nbg_model_open(data, bytes, m) == NBG_DECODE_OK && admit(m, NULL, report);
+    enum nbg_decode_result rc = nbg_model_open(data, bytes, m);
+    if (rc == NBG_DECODE_OK && admit(m, tensor_bytes, report)) return 1;
+    if (report || tensor_bytes) {
+        fprintf(stderr, "Graph %u: ", slot);
+        if (rc != NBG_DECODE_OK)
+            fprintf(stderr, "NBG decode failed (%s, %d).\n",
+                    rc == NBG_DECODE_INVALID ? "invalid" : "unsupported", (int)rc);
+        else if (ferror(stdout)) perror("inspection output");
+        else {
+            uint32_t op;
+            if (nbg_assembly_refusal(&op) == NBG_REFUSED_DIMENSION)
+                fprintf(stderr, "OS admission refused dimensions at operation %u.\n", op);
+            else fputs("OS admission failed after decoding.\n", stderr);
+        }
+    }
+    return 0;
 }
 
 /* sequence.py sends one little-endian uint32 length before each graph. */
 static int inspect_stream(struct nbg_model *m)
 {
-    int seen = 0;
+    unsigned seen = 0;
     for (;;) {
         uint32_t bytes;
         size_t n = fread(&bytes, 1, sizeof bytes, stdin);
-        if (!n) return seen && feof(stdin) && !ferror(stdin);
-        if (n != sizeof bytes || !bytes) return 0;
+        if (!n && seen && feof(stdin) && !ferror(stdin)) return 1;
+        if (n != sizeof bytes || !bytes) break;
         void *data = malloc(bytes);
-        int ok = data && fread(data, 1, bytes, stdin) == bytes &&
-                 (!seen || putchar('\n') != EOF) && standalone(data, bytes, m, 1);
+        if (!data || fread(data, 1, bytes, stdin) != bytes) {
+            free(data);
+            break;
+        }
+        int ok = (!seen || putchar('\n') != EOF) && open_graph(data, bytes, m, NULL, 1, seen);
         free(data);
         if (!ok) return 0;
-        seen = 1;
+        ++seen;
     }
+    fprintf(stderr, "Cannot read length-prefixed graph %u.\n", seen);
+    return 0;
 }
 
 /* Inspect a complete application pack without unpacking files. Count each
@@ -960,19 +981,17 @@ static int inspect_pack(const uint8_t *data, size_t n)
 {
     uint64_t count, operations = 0, payloads = 0, engines[9] = {0};
     uint64_t graph_bytes = 0, tensor_bytes = 0;
-    if (n < 16) return 0;
-    memcpy(&count, data + 8, sizeof count);
-    if (count > UINT32_MAX || os_npu_index_check(data, n, count, 0) != OS_NPU_INDEX_OK)
+    if (n >= 16) memcpy(&count, data + 8, sizeof count);
+    if (n < 16 || count > UINT32_MAX || os_npu_index_check(data, n, count, 0) != OS_NPU_INDEX_OK) {
+        fputs("Invalid graph pack index.\n", stderr);
         return 0;
+    }
     for (unsigned i = 0; i < count; ++i) {
         uint64_t offset, bytes;
         os_npu_index_entry(data, i, &offset, &bytes);
         if (!bytes) continue;
         struct nbg_model m;
-        if (nbg_model_open(data + offset, bytes, &m) != NBG_DECODE_OK || !admit(&m, &tensor_bytes, 0)) {
-            fprintf(stderr, "Loader refused graph %u.\n", i);
-            return 0;
-        }
+        if (!open_graph(data + offset, bytes, &m, &tensor_bytes, 0, i)) return 0;
         if (bytes > graph_bytes) graph_bytes = bytes;
         ++payloads;
         for (unsigned k = 0; k < m.header.operation_count; ++k) {
@@ -1115,24 +1134,24 @@ int main(int argc, char **argv)
         int vision = argc == 3 && !strcmp(argv[2], "vision");
         struct npu_buffer b = {vision ? NULL : scratch.standalone, sizeof scratch.standalone};
         size_t bytes = vision ? compile_vision(&b) : compile(&b, argc - 2, argv + 2);
-        ok = bytes && standalone(b.words, bytes, &model, 0);
+        ok = bytes && open_graph(b.words, bytes, &model, NULL, 0, 0);
         if (ok && vision)
             ok = run_vision(&model, NULL, NULL, 0);
         if (ok) ok = write_all(b.words, bytes);
         if (b.words != scratch.standalone) free(b.words);
     } else if (argc == 2 && !strcmp(argv[1], "inspect")) {
-        ok = inspect_stream(&model);
+        return !inspect_stream(&model);
     } else if (extract || device_sin || (argc == 3 && (!strcmp(argv[1], "emulate") || !strcmp(argv[1], "inspect")))) {
         const char *path = argv[argc - 1];
         FILE *f = fopen(path, "rb");
         if (!f) { perror(path); return 1; }
         long n = fseek(f, 0, SEEK_END) ? -1 : ftell(f);
+        int report = !strcmp(argv[1], "inspect");
         void *data = n > 0 && (unsigned long)n <= UINT32_MAX ? malloc(n) : NULL;
         if (data && !fseek(f, 0, SEEK_SET) && exact(f, data, n)) {
-            int report = !strcmp(argv[1], "inspect");
             if (report && n >= 4 && !memcmp(data, "NMDL", 4))
                 ok = inspect_pack(data, n);
-            else if (standalone(data, n, &model, report) ||
+            else if (open_graph(data, n, &model, NULL, report, 0) ||
                      (!report && npu_emulator_open(data, n, &model) == NBG_DECODE_OK &&
                       npu_extended_model(&model) && npu_published_model(&model))) {
                 if (extract) {
@@ -1140,9 +1159,10 @@ int main(int argc, char **argv)
                     ok = bytes && write_all(scratch.decoded.canonical, bytes);
                 } else ok = report || evaluate(&model, device_sin ? NPU_SIN_DEVICE : NPU_SIN_SDK);
             }
-        }
+        } else if (report) fprintf(stderr, "Cannot read a nonempty graph from %s.\n", path);
         free(data);
         fclose(f);
+        if (report) return !ok;
     } else {
         fputs("npucc compile vision < PLAN\n"
               "npucc compile relu DIMS... F\n"

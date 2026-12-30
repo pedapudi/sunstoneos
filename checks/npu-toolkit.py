@@ -1579,6 +1579,29 @@ else:
         out = emulate(path, work / 'npucc', dict(x=x))
         assert out['s'] == x.transpose(tr).tobytes()*2 and out['q'] == x.transpose(qt).tobytes()
 
+        # The index exceeds one image row. A tie still selects the first maximum.
+        x = np.arange(65537, dtype='<f4')
+        x[1] = x[-1]
+        g = helper.make_graph([node('Hardmax', ['x'], ['y'])], 'wide-index',
+                              [info('x', T.FLOAT, x.shape)], [info('y', T.FLOAT, x.shape)])
+        model = helper.make_model(g, opset_imports=[helper.make_opsetid('', 13)])
+        path = d / 'wide-index'
+        compile_sequence(model, None, work / 'npucc', path, fuse=True)
+        expected = np.zeros_like(x)
+        expected[1] = 1
+        assert emulate(path, work / 'npucc', dict(x=x))['y'] == expected.tobytes()
+
+        if defs.has('LogCumSumExp'):
+            # NaN affects only its own prefix and takes precedence over positive infinity.
+            x = np.array([[-np.inf, 0, 0], [0, np.inf, np.nan]], '<f4')
+            g = helper.make_graph([node('LogCumSumExp', ['x'], ['y'], axis=-1)], 'log-prefix',
+                                  [info('x', T.FLOAT, x.shape)], [info('y', T.FLOAT, x.shape)])
+            model = helper.make_model(g, opset_imports=[helper.make_opsetid('', 29)])
+            path = d / 'log-prefix'
+            compile_sequence(model, None, work / 'npucc', path, fuse=True)
+            got = np.frombuffer(emulate(path, work / 'npucc', dict(x=x))['y'], '<f4')
+            np.testing.assert_allclose(got, [-np.inf, 0, np.log(2), 0, np.inf, np.nan], rtol=1e-6)
+
         # Contract a nonadjacent triple diagonal against a constant diagonal.
         x = np.arange(108, dtype='<f4').reshape(2, 3, 2, 3, 3)
         w = np.arange(48, dtype='<f4').reshape(3, 4, 4)

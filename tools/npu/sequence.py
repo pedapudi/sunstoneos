@@ -8,7 +8,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 from pathlib import Path
 
-from graph_pack import PAGE, inspect, pack, sections_of
+from graph_pack import PAGE, inspect, sections_of, write_pack
 from vision import (Layer, SPACE, Vision, branches, image_regions, pad_skips, padded_filter,
                     partition, try_encode)
 
@@ -1605,7 +1605,8 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
     with TemporaryDirectory(dir=directory.parent) as tmp:
         root = Path(tmp)
         path = root / 'models.region'
-        path.write_bytes(pack(count, payloads))
+        with path.open('wb') as stream:
+            write_pack(stream, count, payloads)
         sizes = inspect(compiler, path)
         npu = dict(slots=count, graphs=count, links=len(edges), sequences=int(count > 1), in_flight=2)
         for key in ('graph_bytes', 'tensor_bytes'):
@@ -1642,11 +1643,17 @@ def emulate(directory, compiler, inputs):
             raise ValueError(f'expected {plan["input_bytes"][name]} bytes for {name!r}')
         for slot, port in destinations:
             bind(slot, port, data)
+    last = {}
     for src, output, dst, port in plan['edges']:
         if output or not 0 <= src < dst:
             raise ValueError('expected a forward link from output 0')
         bind(dst, port, src)
-    results = []
+        last[src] = max(last.get(src, 0), dst)
+    for slot, port in plan['outputs'].values():
+        if port or not 0 <= slot < count:
+            raise ValueError('expected a stage output at port 0')
+        last[slot] = count
+    results = {}
     with TemporaryDirectory() as tmp:
         graph = Path(tmp) / 'stage.nb'
         for slot, args in enumerate(ports):
@@ -1655,7 +1662,10 @@ def emulate(directory, compiler, inputs):
                 raise ValueError('expected one complete graph with contiguous input ports per stage')
             graph.write_bytes(region[offset:offset + size])
             data = b''.join(results[x] if isinstance(x, int) else x for _, x in sorted(args.items()))
-            results.append(subprocess.check_output([compiler, 'emulate', graph], input=data))
-    if any(port or not 0 <= slot < count for slot, port in plan['outputs'].values()):
-        raise ValueError('expected a stage output at port 0')
+            for x in args.values():
+                if isinstance(x, int) and last[x] == slot:
+                    results.pop(x, None)
+            value = subprocess.check_output([compiler, 'emulate', graph], input=data)
+            if slot in last:
+                results[slot] = value
     return {name: results[slot] for name, (slot, _) in plan['outputs'].items()}

@@ -914,11 +914,12 @@ def lower_math(model, scale_casts, byte):
         taken.add(name)
         return name
 
-    def lit(v):
-        if v not in literals:
-            literals[v] = fresh()
-            g.initializer.append(helper.make_tensor(literals[v], T.FLOAT, [], [v]))
-        return literals[v]
+    def lit(v, dtype=T.FLOAT):
+        key = ('scalar', dtype, v)
+        if key not in literals:
+            literals[key] = fresh()
+            g.initializer.append(helper.make_tensor(literals[key], dtype, [], [v]))
+        return literals[key]
 
     def emit(op, *args, dst=None, **attrs):
         dst = dst or fresh()
@@ -1304,16 +1305,30 @@ def lower_math(model, scale_casts, byte):
                 raise ValueError(f'{op} requires nonempty device tensors')
             return dims
 
+        def ramp(size, dtype, target, axis=0):
+            # Keep vectors up to the 16-bit image row limit as packed
+            # constants. Above that, build 0..size-1 on device with an
+            # exclusive scan of ones so host memory stays O(1) in size.
+            if size <= 65535:
+                row = vector(range(size), dtype)
+                return row if target == [size] else emit('Reshape', row, vector(target))
+            if version < 11:
+                raise ValueError('coordinate ramp above 65535 requires opset 11 or later')
+            ones = emit('Expand', vector([1], dtype), vector(target))
+            return emit('CumSum', ones, lit(axis, T.INT32), exclusive=1)
+
         def coordinates(dims, axis, dtype=T.INT64):
-            # Keep just one image row in the model. Broadcast on the device
-            # so neither folding nor coefficient packing builds a dense grid.
+            # Keep at most one coordinate row in the model and broadcast on
+            # the device so neither folding nor coefficient packing builds a
+            # dense grid.
             size = dims[axis]
             width = helper.tensor_dtype_to_np_dtype(dtype).itemsize
-            if size > 65535 or math.prod(dims) * width >= 2**32:
-                raise ValueError('index grid exceeds the row or address limit')
-            row = vector(range(size), dtype)
-            if axis + 1 < len(dims):
-                row = emit('Reshape', row, vector([size] + [1] * (len(dims)-axis-1)))
+            total = math.prod(dims)
+            if total * width >= 2**32:
+                raise ValueError('index grid exceeds the tensor address limit')
+            if total == size:
+                return ramp(size, dtype, dims, axis)
+            row = ramp(size, dtype, [size] + [1] * (len(dims) - axis - 1))
             return emit('Expand', row, vector(dims))
 
         dims = shape(x)
@@ -1335,13 +1350,18 @@ def lower_math(model, scale_casts, byte):
             work_dims = [math.prod(dims[:axis]), math.prod(dims[axis:])] if flatten else dims
             work_axis = 1 if flatten else axis
             size = work_dims[work_axis]
-            if size > 65535 or math.prod(work_dims) * 4 >= 2**32:
-                raise ValueError('Hardmax exceeds the coordinate or tensor address limit')
+            total = math.prod(work_dims)
+            if total * 4 >= 2**32 or (total // size) * 8 >= 2**32:
+                raise ValueError('Hardmax exceeds the tensor address limit')
             src = emit('Reshape', x, vector(work_dims)) if flatten else x
             index = emit('Cast', emit('ArgMax', src, axis=work_axis, keepdims=1), to=T.INT32)
-            coords = vector(range(size), T.INT32)
-            if work_axis + 1 < len(work_dims):
-                coords = emit('Reshape', coords, vector([size] + [1] * (len(work_dims) - work_axis - 1)))
+            inner = math.prod(work_dims[work_axis + 1:])
+            outer = total // (size * inner)
+            # Compare against one packed row when the expression can broadcast it.
+            if size == 1 or (size <= 65535 and (total == size or (inner == 1 and outer <= 65535))):
+                coords = ramp(size, T.INT32, [size] + [1] * (len(work_dims) - work_axis - 1))
+            else:
+                coords = coordinates(work_dims, work_axis, T.INT32)
             mask = emit('Equal', index, coords)
             if flatten:
                 emit('Reshape', emit('Cast', mask, to=dtype), vector(dims), dst=y)
@@ -1357,7 +1377,7 @@ def lower_math(model, scale_casts, byte):
             step = n.input[2]
             if step in constants and not coefficient(step).item():
                 raise ValueError('zero Range delta')
-            axis = emit('Squeeze', vector([0], T.INT32))
+            axis = lit(0, T.INT32)
             dtype = values[x].elem_type
             if dtype == T.FLOAT and a.get('stash_type', T.FLOAT) == T.FLOAT:
                 # Avoid accumulation error in a floating progression.
@@ -1457,11 +1477,13 @@ def lower_math(model, scale_casts, byte):
         if op == 'OneHot':
             axis, rank = a.get('axis', -1), len(dims)+1
             pair = n.input[2]
+            raw = param.item() if param.shape in ((), (1,)) else None
             if (rank > 6 or not -rank <= axis < rank or shape(pair) != [2]
-                    or param.shape not in ((), (1,)) or not 1 <= param.item() < 65536):
+                    or raw is None or param.dtype.kind not in 'iuf'
+                    or not math.isfinite(raw) or not 1 <= raw < 2**31):
                 raise ValueError('invalid OneHot axis, depth or values')
             axis %= rank
-            depth = int(param.item())
+            depth = int(raw)
             dtype = values[x].elem_type
             # Saturating float-to-INT32 conversion keeps every valid index
             # and leaves both tails outside the class range.
@@ -1474,6 +1496,9 @@ def lower_math(model, scale_casts, byte):
             dims.insert(axis, 1)
             x = emit('Reshape', x, vector(dims))
             dims[axis] = depth
+            out_width = helper.tensor_dtype_to_np_dtype(values[pair].elem_type).itemsize
+            if math.prod(dims) * out_width >= 2**32:
+                raise ValueError('OneHot output exceeds the tensor address limit')
             mask = emit('Equal', emit('Expand', x, vector(dims)), coordinates(dims, axis, dtype))
 
             def entry(i):
