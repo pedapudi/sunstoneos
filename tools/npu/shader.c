@@ -992,6 +992,143 @@ int shader_matmul_f32(u32 rows, u32 k, u32 cols, u32 batch, u32 batches_a, u32 b
     return count * 16 == bytes;
 }
 
+/* Scalar addresses use lane numbers 0..15 in t0..t3. A uniform
+ * operand starts at 16. The sample and accumulator use whole registers. */
+enum { SP_BASE = 16, SP_PARAM = SP_BASE + 24, SP_MAD = 0x4c, SP_HIGH = 0x40, SP_BRANCH = 0x16 };
+
+static u32 *coordinate(u32 *p, u32 op, u32 dst, int a, int b, int c)
+{
+    const int src[] = {a,b,c};
+    shader_instruction(p, op, U32, dst / 4, 1u << (dst % 4));
+    for (unsigned i = 0; i < 3; ++i) {
+        if (src[i] >= SP_BASE) scalar(p, i, src[i] - SP_BASE);
+        else if (src[i] >= 0) shader_source(p, i, TEMP, src[i]/4, (src[i]%4)*0x55);
+    }
+    return p + 4;
+}
+
+static u32 *spatial_branch(u32 *p, u32 cond, u32 a, u32 b, u32 target)
+{
+    coordinate(p, SP_BRANCH, 0, a, b, -1);
+    p[0] = SP_BRANCH | cond << 6;
+    p[3] |= target << 7;
+    return p + 4;
+}
+
+/* z = image * outputs + channel. For d = outputs or outputs/group,
+ * high(z * ceil(2^32/d)) gives floor(z/d). Rounding adds less than
+ * z/2^32 < 1/d, the smallest possible gap to the next integer. */
+static u32 reciprocal(u32 d)
+{
+    return d == 1 ? 0 : UINT32_MAX/d + 1;
+}
+
+static u32 *plane_index(u32 *p, u32 dst, u32 divisor, u32 scale)
+{
+    return divisor == 1 ? coordinate(p, MOV, dst, -1, -1, 2) : coordinate(p, SP_HIGH, dst, 2, scale, -1);
+}
+
+u32 shader_spatial(struct npu_spatial s, u32 *code, u32 *state)
+{
+    /* t0.xy holds the origin. Once z has selected the group and
+     * filter, t0.z holds the bottom edge. t1 and t3 each keep w zero
+     * for explicit-address transfers. t2 tracks the nested loops. */
+    enum { X, Y, Z, PAD, INPUT_BASE, FILTER, RESULT, NIL, COL, ROW, END, BIAS_ADDR,
+           ROW_BASE, SAMPLE, RIGHT, BLANK, BOTTOM = Z };
+    enum { WIDTH = SP_PARAM, HEIGHT, OW, FOUR, SX, SY, DX, DY, X0, Y0, XSPAN, YSPAN,
+           PLANE, GROUP_BYTES, OUT_PLANE, KERNEL, GROUP_RECIP, BATCH_RECIP, NEG_M, BIAS_OFFSET,
+           KH, KW, GROUP, MODE, INITIAL, DENOM, INCREMENT, CLEAR };
+    int conv = s.mode <= SP_FILTER_BIAS;
+    u32 channels = s.c/s.group, outputs = s.m/s.group, taps = s.kh*s.kw;
+    u32 *p = spatial_branch(code, GE, X, OW, 0);
+    p = coordinate(p, MOV, NIL, -1, -1, CLEAR);
+    p = coordinate(p, MOV, BLANK, -1, -1, CLEAR);
+    p = coordinate(p, SP_MAD, RESULT, Z, OUT_PLANE, SP_BASE+16);
+    p = coordinate(p, SP_MAD, RESULT, Y, SP_BASE+17, RESULT);
+    p = coordinate(p, SP_MAD, RESULT, X, FOUR, RESULT);
+    p = plane_index(p, INPUT_BASE, outputs, GROUP_RECIP);
+    p = coordinate(p, SP_MAD, INPUT_BASE, INPUT_BASE, GROUP_BYTES, SP_BASE);
+    if (conv) {
+        if (channels > 1) p = coordinate(p, ADD, END, INPUT_BASE, -1, GROUP_BYTES);
+        p = plane_index(p, FILTER, s.m, BATCH_RECIP);
+        p = coordinate(p, SP_MAD, FILTER, FILTER, NEG_M, Z);
+        if (s.mode == SP_FILTER_BIAS) {
+            p = coordinate(p, SP_MAD, BIAS_ADDR, FILTER, FOUR, SP_BASE+8);
+            p = coordinate(p, ADD, BIAS_ADDR, BIAS_ADDR, -1, BIAS_OFFSET);
+        }
+        p = coordinate(p, SP_MAD, FILTER, FILTER, KERNEL, SP_BASE+8);
+    }
+    p = coordinate(p, SP_MAD, X, X, SX, X0);
+    p = coordinate(p, SP_MAD, Y, Y, SY, Y0);
+    p = coordinate(p, ADD, RIGHT, X, -1, XSPAN);
+    p = coordinate(p, ADD, BOTTOM, Y, -1, YSPAN);
+    p = cast_op(p, MOV, F32, 6, 0, 0, INITIAL-SP_BASE);
+    if (s.mode == SP_AVG || s.mode == SP_AVG_PAD)
+        p = cast_op(p, MOV, F32, 7, 0, 0, DENOM-SP_BASE);
+
+    /* Iterate in OIHW order. Unsigned bounds also reject negative
+     * coordinates. A padded tap advances the filter without a load. */
+    u32 channel = (p-code)/4;
+    p = coordinate(p, MOV, ROW, -1, -1, Y);
+    u32 row = (p-code)/4;
+    p = coordinate(p, MOV, COL, -1, -1, X);
+    p = coordinate(p, SP_MAD, ROW_BASE, ROW, SP_BASE+1, INPUT_BASE);
+    u32 col = (p-code)/4;
+    p = spatial_branch(p, GE, ROW, HEIGHT, 0);
+    p = spatial_branch(p, GE, COL, WIDTH, 0);
+    p = coordinate(p, SP_MAD, SAMPLE, COL, FOUR, ROW_BASE);
+    p = word_io(p, 0, 4, 0, 3, 0x5f); /* wwyy */
+    if (conv) {
+        p = matrix_io(p, 2, 5);
+        p = vector(p, MUL, 4, 4, 5, 0);
+    }
+    alu(p, s.mode == SP_MAX ? EX_MAX : EX_ADD, 6, 6, 4, 0);
+    p += 4;
+    if (s.mode == SP_AVG) p = cast_op(p, ADD, I32, 7, 7, 0, INCREMENT-SP_BASE);
+    code[4*col+3] |= ((p-code)/4) << 7;
+    code[4*col+7] |= ((p-code)/4) << 7;
+    if (conv) p = coordinate(p, ADD, FILTER, FILTER, -1, FOUR);
+    p = coordinate(p, ADD, COL, COL, -1, DX);
+    p = spatial_branch(p, NE, COL, RIGHT, col);
+    p = coordinate(p, ADD, ROW, ROW, -1, DY);
+    p = spatial_branch(p, NE, ROW, BOTTOM, row);
+    if (conv && channels > 1) {
+        p = coordinate(p, ADD, INPUT_BASE, INPUT_BASE, -1, PLANE);
+        p = spatial_branch(p, NE, INPUT_BASE, END, channel);
+    }
+    if (s.mode == SP_FILTER_BIAS) {
+        p = coordinate(p, MOV, FILTER, -1, -1, BIAS_ADDR);
+        p = matrix_io(p, 2, 5);
+        p = vector(p, ADD, 6, 6, 0, 5);
+    }
+    /* The count fits signed 32 bits because each valid tap names a
+     * distinct word in the input. Convert once after the reduction. */
+    if (s.mode == SP_AVG) p = cast_op(p, I2F, I32, 7, 7, 0, 0);
+    if (s.mode == SP_AVG || s.mode == SP_AVG_PAD) p = math_alu(p, EX_DIV, 6, 6, 7, 0);
+    p = matrix_io(p, 4, 6);
+    u32 count = (p-code)/4;
+    code[3] |= count << 7;
+
+    p = shader_prologue(state);
+    u32 plane = 4*s.w*s.h, kernel = 4*taps*channels, planes = s.n*s.m;
+    for (unsigned i = 0; i < 3; ++i) {
+        if (i == 1 && !conv) continue;
+        u32 pitch = i == 0 ? 4*s.w : i == 1 ? 4*s.m : 4*s.ow;
+        u32 rows = i == 0 ? s.n*s.c*s.h : i == 1 ? taps*channels + (s.mode == SP_FILTER_BIAS) : planes*s.oh;
+        p = shader_uniform(p, 8*i, (u32[]){0,pitch,0x10001,0x44405032});
+        p = shader_uniform(p, 8*i+4, (u32[]){pitch,rows,0,0});
+    }
+    float divisor = s.mode == SP_AVG_PAD ? (float)taps : 0;
+    u32 params[] = {s.w,s.h,s.ow,4,s.sw,s.sh,s.dw,s.dh,-s.left,-s.top,s.kw*s.dw,s.kh*s.dh,
+                    plane,plane*channels,4*s.ow*s.oh,kernel,reciprocal(outputs),reciprocal(s.m),-s.m,kernel*s.m,
+                    s.kh,s.kw,s.group,s.mode,s.mode == SP_MAX ? 0xff800000 : 0,0,1,0};
+    memcpy(params+(DENOM-SP_PARAM), &divisor, 4);
+    for (u32 i = 0; i < 28; i += 4) p = shader_uniform(p, 24+i, params+i);
+    u32 y = shader_group(s.oh), z = shader_group(planes);
+    shader_dispatch_group(shader_setup(p), count, 8, 1, y, z, (s.ow+3)/4, s.oh/y, planes/z);
+    return count*16;
+}
+
 /* t1 accumulates the sum. TwoSum splits t1+t2 into its rounded sum s
  * and the error (a-(s-v))+(b-v), where v=s-a. Accumulate errors in t3. */
 static u32 *two_sum(u32 *p)

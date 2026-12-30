@@ -397,6 +397,63 @@ static int score(float x)
     return __builtin_isfinite(x) || x == -__builtin_inff();
 }
 
+static int spatial(const struct run *r)
+{
+    struct nbg_span state, table = {0};
+    if (!nbg_model_table(&r->model, NBG_LOAD_STATES_TABLE, 1, &state) ||
+        (state.bytes != SP_STATE_WORDS(0)*4 && state.bytes != SP_STATE_WORDS(1)*4)) return 0;
+    /* The last seven uniform packets follow the two or three ports. */
+    uint32_t u[28];
+    const uint8_t *params = state.data + state.bytes - (7*6+8+74)*4;
+    for (unsigned i = 0; i < 7; ++i) memcpy(u+4*i, params+(6*i+1)*4, 16);
+    const uint32_t *x = r->x->sizes, *y = r->y->sizes;
+    struct npu_spatial s = {x[3],x[2],x[1],x[0],y[2],y[1],y[0],u[20],u[21],u[5],u[4],u[7],u[6],
+                            -u[9],-u[8],u[22],u[23]};
+    if ((s.mode == SP_FILTER || s.mode == SP_FILTER_BIAS) &&
+        !nbg_model_table(&r->model, NBG_COEFF_TABLE, 0, &table)) return 0;
+    if (!matches(r, npu_spatial(r->canonical, s, table.data, table.bytes))) return 0;
+
+    const uint8_t *weights = table.data ? table.data : r->input + r->x->logical_bytes;
+    uint32_t channels = s.c/s.group, kernel = channels*s.kh*s.kw;
+    for (uint32_t i = 0; i < r->y->logical_bytes/4; ++i) {
+        uint32_t plane = i/s.ow/s.oh, m = plane%s.m, start = plane/(s.m/s.group)*channels;
+        float sum = s.mode == SP_MAX ? -__builtin_inff() : 0;
+        uint32_t count = 0;
+        for (uint32_t c = 0; c < channels; ++c)
+            for (uint32_t h = 0; h < s.kh; ++h) {
+                uint32_t row = i/s.ow%s.oh*s.sh + h*s.dh - s.top;
+                if (row >= s.h) continue;
+                for (uint32_t w = 0; w < s.kw; ++w) {
+                    uint32_t col = i%s.ow*s.sw + w*s.dw - s.left;
+                    if (col >= s.w) continue;
+                    float v;
+                    memcpy(&v, r->input + 4*(((start+c)*s.h+row)*s.w+col), 4);
+                    if (s.mode <= SP_FILTER_BIAS) {
+                        float weight;
+                        memcpy(&weight, weights + 4*(m*kernel+(c*s.kh+h)*s.kw+w), 4);
+                        v = arithmetic_operand(arithmetic_operand(v)*arithmetic_operand(weight));
+                    }
+                    if (s.mode == SP_MAX) {
+                        /* SELECT flushes only the comparison operands. Ties keep the first word. */
+                        if (!score(v)) return 0;
+                        if (arithmetic_operand(sum) < arithmetic_operand(v)) sum = v;
+                    } else sum = arithmetic_operand(sum + arithmetic_operand(v));
+                    count += 1;
+                }
+            }
+        if (s.mode == SP_FILTER_BIAS) {
+            float bias;
+            memcpy(&bias, weights + 4*(s.m*kernel+m), 4);
+            sum = arithmetic_operand(sum + arithmetic_operand(bias));
+        }
+        if (s.mode == SP_AVG || s.mode == SP_AVG_PAD)
+            sum = arithmetic_operand(sum / (s.mode == SP_AVG ? count : (float)(s.kh*s.kw)));
+        if (s.mode != SP_MAX && !__builtin_isfinite(sum)) return 0;
+        memcpy(r->output + 4*i, &sum, 4);
+    }
+    return 1;
+}
+
 static int product(const struct run *r, int bias)
 {
     const struct nbg_tensor *a = r->x, *b = r->x + 1, *y = r->y;
@@ -1527,6 +1584,7 @@ int npu_emulate_buffer(struct npu_workspace *work, struct npu_buffer canonical,
         if (op.kind == 1 && nbg_model_section(&r.model, NBG_LAYER, &layer) &&
             layer.bytes >= sizeof "TensorGather") {
             if (!memcmp(layer.data, "Cast", sizeof "Cast")) return cast(&r);
+            if (!memcmp(layer.data, "Spatial", sizeof "Spatial")) return spatial(&r);
             if (!memcmp(layer.data, "Product", sizeof "Product")) return product(&r, 0);
             if (!memcmp(layer.data, "ProductBias", sizeof "ProductBias")) return product(&r, 1);
             if (!memcmp(layer.data, "SoftmaxF32", sizeof "SoftmaxF32")) return softmax_f32(&r);

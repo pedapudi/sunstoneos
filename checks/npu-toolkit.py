@@ -302,6 +302,19 @@ b = (np.arange(35, dtype='<f4') - 17).reshape(5, 7) / 32
 graph.write_bytes(run('compile', 'linear-f32', 2, 3, 5, 'x', 1, 1, 5, 7, data=b.tobytes()))
 assert run('emulate', graph, data=a.tobytes()) == (a @ b).tobytes()
 run('compile', 'linear-f32', 2, 3, 5, 'x', 5, 7, data=b.tobytes()[:-4], reject=True)
+
+# Grouped image filters share their coefficients across batches. Each
+# output reads only its own channel, including on the padded left edge.
+x = np.arange(24, dtype='<f4').reshape(2, 2, 2, 3)
+w = np.array([[1, 2], [-1, 3]], '<f4')
+bias = np.array([1, -2], '<f4')
+graph.write_bytes(run('compile', 'spatial-f32', 'filter-bias', 2, 2, 2, 3, 2, 2, 3,
+                      1, 2, 1, 1, 1, 1, 0, 1, 2, data=w.tobytes() + bias.tobytes()))
+left = np.pad(x[..., :-1], [(0, 0)] * 3 + [(1, 0)])
+y = left*w[:, 0, None, None] + x*w[:, 1, None, None] + bias[:, None, None]
+assert run('emulate', graph, data=x.tobytes()) == y.tobytes()
+# Two dilated taps straddle the single input without selecting it.
+run('compile', 'spatial-f32', 'avg', 1, 1, 1, 1, 1, 1, 1, 1, 2, 1, 1, 1, 2, 0, 1, 1, reject=True)
 run('compile', 'matmul-f32', 3, 5, 'x', 4, 7, reject=True)
 
 nb = run('compile', 'matmul', 2, 5, 7, 11, 13, 13, 12)
@@ -1098,6 +1111,27 @@ else:
         from onnx.reference import ReferenceEvaluator
         from import_onnx import bind_inputs, checked_graph
         node, info = helper.make_node, helper.make_tensor_value_info
+
+        # Both branches capture x and reuse the same local name. A runtime
+        # condition must remain undecided until the caller binds it.
+        x = np.array([-10, 10], '<f4')
+
+        def branch(op):
+            return helper.make_graph([node(op, ['x'], ['local'])], op, [], [info('local', 1, x.shape)])
+
+        choose = node('If', ['flag'], ['y'], then_branch=branch('HardSigmoid'), else_branch=branch('Neg'))
+        nodes = [node('Size', ['x'], ['n']), node('Equal', ['n', 'count'], ['flag']), choose]
+        inputs = [info('x', 1, x.shape), info('count', 7, [])]
+        g = helper.make_graph(nodes, 'choose', inputs, [info('y', 1, x.shape)])
+        model = helper.make_model(g, opset_imports=[helper.make_opsetid('', 18)])
+        with np.testing.assert_raises_regex(ValueError, 'static boolean'):
+            compile_sequence(model, None, work / 'npucc', d / 'dynamic', fuse=True)
+        for count in (2, 3):
+            path = d / str(count)
+            fixed = bind_inputs(model, {'count': np.array(count, '<i8')})
+            compile_sequence(fixed, None, work / 'npucc', path, fuse=True)
+            expected, = ReferenceEvaluator(fixed).run(None, dict(x=x))
+            assert emulate(path, work / 'npucc', dict(x=x))['y'] == expected.tobytes()
 
         # Pack a non-final axis, keeping the first of two equal minima.
         x = np.array([[0, -1, -2], [-1, -1, -3], [-1, 0, -4]], '<f2')

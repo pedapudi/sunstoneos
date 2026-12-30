@@ -228,6 +228,11 @@ def simplify_layout(graph, values):
 def typed(graph, ranges, formats, conversions, operands, version):
     """Lower a typed operation to a chain of single-input moves and one final command."""
     n = graph.node[0]
+    if (not formats and len(graph.node) == 1 and n.op_type in ('Conv', 'AveragePool', 'MaxPool')
+            and graph.input and graph.input[0].type.tensor_type.elem_type == T.FLOAT
+            and len(shape(graph.input[0])) == 4):
+        from windows import spatial_command
+        return spatial_command(graph, shape(graph.input[0]), shape(graph.output[0]))
     if len(graph.node) == 1 and n.op_type == 'Softmax' and not formats:
         x, = graph.input
         fmt = storage(x)
@@ -616,7 +621,7 @@ _NORMALIZE = {'BatchNormalization', 'InstanceNormalization', 'MeanVarianceNormal
               'LayerNormalization', 'RMSNormalization', 'GroupNormalization', 'LpNormalization'}
 _COMPOSITES = _WINDOWS | _NORMALIZE | {'GlobalAveragePool', 'GlobalMaxPool', 'MatMul', 'Gemm', 'Einsum',
                           'Resize', 'LogSoftmax', 'ReduceLogSumExp',
-                          'Sigmoid', 'Softplus', 'Log1p', 'Tanh', 'Swish', 'Sum', 'Mean', 'Min', 'Max'}
+                          'Sigmoid', 'Softplus', 'Log1p', 'Tanh', 'Swish', 'Sum', 'Mean', 'Min', 'Max', 'Round'}
 
 
 def matrices(dims, attrs):
@@ -893,6 +898,15 @@ def lower_math(model):
         else:
             result[-1].output[0] = n.output[0]
 
+    def round_even(x, dst=None):
+        # Binary32 spacing is one on [2^23, 2^24). The add rounds once,
+        # ties to even, and subtracting the offset is exact.
+        mag = emit('Abs', x)
+        offset = lit(2**23)
+        rounded = emit('Sub', emit('Add', mag, offset), offset)
+        signed = emit('Where', emit('Less', x, lit(0)), emit('Neg', rounded), rounded)
+        return emit('Where', emit('Less', mag, offset), signed, x, dst=dst)
+
     def log1p(x, dst=None):
         # u is the rounded 1+x. Recover the lost low part of x before
         # taking the logarithm. At u == 1 this returns x exactly.
@@ -960,7 +974,7 @@ def lower_math(model):
         axis = a.get('axis', -1)
         if op in _WINDOWS:
             from windows import window
-            window(n, a, values, emit, vector, lit, reduce, g)
+            window(n, a, values, emit, vector, lit, reduce, g, constants)
             continue
         if op in ('GlobalAveragePool', 'GlobalMaxPool'):
             reduce('ReduceMean' if op == 'GlobalAveragePool' else 'ReduceMax', x, list(range(2, rank)), dst=y)
@@ -1005,6 +1019,8 @@ def lower_math(model):
                     emit('Squeeze', arg, literals[tuple(axes)], dst=y)
                 else:
                     emit('Squeeze', arg, axes=axes, dst=y)
+        elif op == 'Round':
+            round_even(x, dst=y)
         elif op == 'Log1p':
             log1p(x, dst=y)
         elif op == 'Tanh':

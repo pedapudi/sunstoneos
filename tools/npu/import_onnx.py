@@ -524,6 +524,51 @@ def inline_functions(model):
     return model
 
 
+def _select_branch(model, i):
+    """Fold just the condition. Branches can capture any preceding tensor by name."""
+    from onnx import TensorProto, compose, helper, numpy_helper
+
+    graph = model.graph
+    node = graph.node[i]
+    predicate, = node.input
+    needed = {predicate}
+    producers = []
+    for n in reversed(graph.node[:i]):
+        if not needed.isdisjoint(n.output):
+            producers.append(n)
+            needed.update(x for x in n.input if x)
+    # An output stays live but is never folded. Give the predicate a consumer.
+    target = node.output[0]
+    test = helper.make_graph([*reversed(producers), helper.make_node('Identity', [predicate], [target])],
+                             'condition', list(graph.input),
+                             [helper.make_tensor_value_info(target, TensorProto.BOOL, None)],
+                             initializer=[t for t in graph.initializer if t.name in needed],
+                             value_info=[v for v in graph.value_info if v.name in needed])
+    test = _fold_shapes(model, _canonical_graph(test, keep_outputs=True))
+    name = test.node[-1].input[0]
+    cond = next((t for t in test.initializer if t.name == name), None)
+    if (cond is None or cond.data_type != TensorProto.BOOL or math.prod(cond.dims) != 1
+            or cond.data_location or cond.external_data or cond.HasField('segment')
+            or any(v.name == name for v in graph.input)):
+        raise ValueError('If requires a static boolean condition')
+    attr = 'then_branch' if numpy_helper.to_array(cond).item() else 'else_branch'
+    branch = next(a.g for a in node.attribute if a.name == attr)
+    if branch.input or branch.sparse_initializer or branch.quantization_annotation:
+        raise ValueError('expected an If branch with captured inputs and dense tensors')
+    # Sibling branches and subsequent nodes may reuse local names.
+    names = {v.name for v in (*graph.input, *graph.initializer)} | {x for n in graph.node for x in n.output}
+    prefix = '_branch_'
+    while any(k.startswith(prefix) for k in names):
+        prefix += '_'
+    branch = compose.add_prefix_graph(branch, prefix)
+    graph.initializer.extend(branch.initializer)
+    outputs = [helper.make_node('Identity', [v.name], [y])
+               for v, y in zip(branch.output, node.output, strict=True)]
+    nodes = [*graph.node[:i], *branch.node, *outputs, *graph.node[i + 1:]]
+    del graph.node[:]
+    graph.node.extend(nodes)
+
+
 def expand_standard(model):
     """Expand standard function bodies at the imported opset, preserving native lowerings."""
     import onnx
@@ -532,22 +577,38 @@ def expand_standard(model):
     if (len(model.opset_import) != 1 or model.opset_import[0].domain
             or model.graph.quantization_annotation or model.training_info
             or any(n.domain or n.op_type in ('DequantizeLinear', 'QuantizeLinear', 'QLinearConv')
-                   or any(a.type in (onnx.AttributeProto.GRAPH, onnx.AttributeProto.GRAPHS)
-                          for a in n.attribute) for n in model.graph.node)):
+                   for n in model.graph.node)):
         return model
     version = model.opset_import[0].version
     if not 7 <= version <= defs.onnx_opset_version():
         return model
     from tensor_ops import _PROMOTE, lower_math
     preserve = _PROMOTE | {'Range'}
-    functions = {('', s.name) for s in defs.get_all_schemas() if not s.domain
+    functions = {s.name for s in defs.get_all_schemas() if not s.domain
                  and s.name not in preserve and (s.has_function or s.has_context_dependent_function)}
-    if any(('', n.op_type) in functions for n in model.graph.node):
+    while True:
+        # Infer types between expansions. The recursive inliner lacks type
+        # information for context-dependent calls inside a new function body.
+        for n in model.graph.node:
+            if n.op_type != 'If' and any(a.type in (onnx.AttributeProto.GRAPH, onnx.AttributeProto.GRAPHS)
+                                         for a in n.attribute):
+                raise ValueError(f'unsupported ONNX control flow in {n.op_type}')
+        branch = next((i for i, n in enumerate(model.graph.node) if n.op_type == 'If'), None)
+        op = next((n.op_type for n in model.graph.node if n.op_type in functions), None)
+        if branch is None and op is None:
+            break
         onnx.checker.check_model(model)
+        model = onnx.shape_inference.infer_shapes(model, check_type=True, strict_mode=True)
+        if branch is not None:
+            _select_branch(model, branch)
+            continue
         try:
-            model = inliner.inline_selected_functions(model, sorted(functions), inline_schema_functions=True)
+            model = inliner.inline_selected_functions(model, [('', op)], inline_schema_functions=True)
         except (RuntimeError, TypeError) as exc:
             raise ValueError('ONNX could not expand functions at the imported opset') from exc
+        # A schema may lack a compatible function body at this opset.
+        if any(n.op_type == op for n in model.graph.node):
+            functions.remove(op)
     if any(n.op_type in _PROMOTE for n in model.graph.node) and version >= 9:
         onnx.checker.check_model(model)
         model = onnx.shape_inference.infer_shapes(model, check_type=True, strict_mode=True)

@@ -1494,6 +1494,58 @@ static u32 *shader_graph(struct graph *g, struct npu_buffer out, const char *nam
     return state + 10;
 }
 
+static int spatial_axis(u32 size, u32 count, u32 kernel, u32 stride, u32 dilation, u32 pad, int needs_sample)
+{
+    if (!size || !count || !kernel || !stride || !dilation || size > UINT16_MAX ||
+        count > UINT16_MAX || kernel > UINT16_MAX || stride > UINT16_MAX ||
+        dilation > UINT16_MAX || pad > UINT16_MAX ||
+        (count-1)*stride > UINT32_MAX - kernel*dilation) return 0;
+    /* First tap on or after the input edge. Dilation can jump over
+     * the entire image even when the intervals overlap. */
+    for (u32 i = 0; needs_sample && i < count; ++i) {
+        u32 pos = i*stride;
+        u32 tap = pos < pad ? (pad-pos+dilation-1)/dilation : 0;
+        if (tap >= kernel || pos+tap*dilation-pad >= size) return 0;
+    }
+    return 1;
+}
+
+size_t npu_spatial(struct npu_buffer out, struct npu_spatial s, const void *weights, size_t bytes)
+{
+    int conv = s.mode <= SP_FILTER_BIAS, bias = s.mode == SP_FILTER_BIAS;
+    int embed = s.mode == SP_FILTER || bias;
+    int valid = s.mode == SP_MAX || s.mode == SP_AVG;
+    if (s.mode > SP_AVG_PAD || !s.group || !s.m || !s.n || !s.c || s.c > UINT16_MAX ||
+        s.n > UINT16_MAX/s.m || s.c%s.group || s.m%s.group ||
+        (!conv && (s.m != s.c || s.group != s.c)) ||
+        !spatial_axis(s.w,s.ow,s.kw,s.sw,s.dw,s.left,valid) ||
+        !spatial_axis(s.h,s.oh,s.kh,s.sh,s.dh,s.top,valid)) return 0;
+    u32 x[] = {s.w,s.h,s.c,s.n}, y[] = {s.ow,s.oh,s.m,s.n}, w[] = {s.kw,s.kh,s.c/s.group,s.m};
+    u32 xn = elements(4,x), yn = elements(4,y), wn = elements(4,w);
+    if (!xn || !yn || xn > UINT32_MAX/4 || yn > UINT32_MAX/4 ||
+        (conv && (!wn || wn > UINT32_MAX/4 - bias*s.m)) ||
+        bytes != (embed ? 4*(wn+bias*s.m) : 0)) return 0;
+
+    struct graph g = {0};
+    struct nbg_span table = {weights,bytes};
+    u32 code[64*4] = {0}, setup[SP_STATE_WORDS(1)];
+    u32 size = shader_spatial(s, code, setup), state_bytes = SP_STATE_WORDS(conv)*4;
+    u32 *state = shader_graph(&g, out, "Spatial", 1, state_bytes, size, state_bytes - (74-5)*4,
+                              &table, embed, 0, 0, 0, 1 + (s.mode == SP_CONV));
+    if (!state) return 0;
+    memcpy(g.coeff, code, (size+255) & ~255u);
+    memcpy(state, setup, state_bytes);
+    tensor(g.input, 1, 1, 0, EX_F32, 0, 0x3f800000, 0, "input/output[0]");
+    extents(g.input, 4, x);
+    if (s.mode == SP_CONV) {
+        tensor(g.input+28, 1, 1, 0, EX_F32, 0, 0x3f800000, 0, "input/output[1]");
+        extents(g.input+28, 4, w);
+    }
+    tensor(g.output, 1, 1, 0, EX_F32, 0, 0x3f800000, 0, "uid_1_out_0");
+    extents(g.output, 4, y);
+    return seal(&g);
+}
+
 /* Dispatch one product per batch plane. The caller expands only batch
  * axes with partial reuse. A fully shared matrix uses a zero stride. */
 size_t npu_product(struct npu_buffer out, unsigned na, const u32 *a, unsigned nb, const u32 *b,

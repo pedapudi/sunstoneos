@@ -1,4 +1,4 @@
-"""Lower static FP32 windows using one index vector per spatial axis."""
+"""Lower FP32 windows directly or by gathering each spatial axis."""
 from math import prod
 
 from onnx import TensorProto as T, numpy_helper
@@ -71,7 +71,27 @@ def _indices(op, a, size, count, k, stride, dilation, lo, hi):
     return [p if ok else 0 for p, ok in zip(indices, valid)], valid, counts
 
 
-def window(n, a, values, emit, vector, lit, reduce, g):
+def spatial_command(graph, src, dst):
+    """Lower a checked two-dimensional window with explicit padding."""
+    n, = graph.node
+    attrs = {a.name: list(a.ints) if a.ints else a.i for a in n.attribute}
+    conv = n.op_type == 'Conv'
+    data = None
+    if conv:
+        if graph.initializer:
+            mode = 'filter-bias' if len(n.input) == 3 else 'filter'
+            data = b''.join(numpy_helper.to_array(t).astype('<f4', copy=False).tobytes()
+                            for t in graph.initializer)
+        else:
+            mode = 'conv'
+    else:
+        mode = 'max' if n.op_type == 'MaxPool' else 'avg-pad' if attrs.get('count_include_pad') else 'avg'
+    args = (*src, *dst[1:], *attrs['kernel_shape'], *attrs['strides'], *attrs.get('dilations', [1, 1]),
+            *attrs['pads'][:2], attrs.get('group', src[1]))
+    return [['compile', 'spatial-f32', mode, *map(str, args)]], data
+
+
+def window(n, a, values, emit, vector, lit, reduce, g, constants):
     def shape(name):
         if name not in values:
             raise ValueError(f'unknown window tensor {name!r}')
@@ -127,6 +147,41 @@ def window(n, a, values, emit, vector, lit, reduce, g):
         if len(extra) != rank or tuple(a.get('output_shape', dst[2:])) != dst[2:]:
             raise ValueError('invalid ConvTranspose output dimensions')
 
+    if not transposed and auto in (b'SAME_LOWER', b'SAME_UPPER'):
+        for i, (k, stride, dilation) in enumerate(zip(kernel, strides, dilations)):
+            count = dst[i + 2]
+            missing = max(0, (count - 1) * stride + (k - 1) * dilation + 1 - src[i + 2])
+            pads[i] = (missing + (auto == b'SAME_LOWER')) // 2
+            pads[i + rank] = missing - pads[i]
+
+    bias = n.input[2] if conv and len(n.input) > 2 else None
+    if bias and shape(bias) != (dst[1],):
+        raise ValueError('Conv needs one bias per output channel')
+    if (not transposed and not pad and rank == 2 and x not in constants
+            and max(*src, *dst, *kernel, *strides, *dilations, *pads) <= 65535
+            and dst[0] * dst[1] <= 65535
+            and all((count-1)*s + k*d < 1 << 32 for count, s, k, d in
+                    zip(dst[2:], strides, kernel, dilations))):
+        # A single NCHW dispatch reads the source at its true strides.
+        # A live bias stays an ordinary broadcast after the convolution.
+        attrs = dict(kernel_shape=kernel, strides=strides, pads=pads)
+        if conv:
+            attrs['group'] = group
+        if a.get('ceil_mode'):
+            attrs['ceil_mode'] = 1
+        if a.get('count_include_pad'):
+            attrs['count_include_pad'] = 1
+        if 'dilations' in a:
+            attrs['dilations'] = dilations
+        args = list(n.input[:2]) if conv else [x]
+        if bias and bias in constants and args[1] in constants:
+            args.append(bias)
+            bias = None
+        z = emit(n.op_type, *args, dst=None if bias else y, **attrs)
+        if bias:
+            emit('Add', z, view(bias, [dst[1], 1, 1]), dst=y)
+        return
+
     # Move each projected axis to the end. The padding mask and divisor
     # then repeat as short rows, independent of channels and other axes.
     dims = list(src)
@@ -146,9 +201,6 @@ def window(n, a, values, emit, vector, lit, reduce, g):
                 lo = (total + (auto != b'SAME_UPPER')) // 2
             elif total != lo + hi:
                 raise ValueError('inconsistent ConvTranspose output extent')
-        elif auto in (b'SAME_LOWER', b'SAME_UPPER'):
-            missing = max(0, (count - 1) * stride + (k - 1) * dilation + 1 - size)
-            lo = (missing + (auto == b'SAME_LOWER')) // 2
         if unit or (pad and not lo and not hi and axis == i):
             axis += 1
             continue
@@ -208,9 +260,7 @@ def window(n, a, values, emit, vector, lit, reduce, g):
     if group > 1:
         x = emit('Transpose', x, perm=[1, 0, 2])
     x = view(x, (batch, positions, outputs))
-    if len(n.input) > 2 and n.input[2]:
-        if shape(n.input[2]) != (outputs,):
-            raise ValueError('Conv needs one bias per output channel')
-        x = emit('Add', x, n.input[2])
+    if bias:
+        x = emit('Add', x, bias)
     x = emit('Transpose', x, perm=[0, 2, 1])
     view(x, dst, dst=y)

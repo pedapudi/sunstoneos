@@ -224,6 +224,22 @@ done:
     return size;
 }
 
+/* Embedded tables and the program share the canonical output. */
+static void *read_weights(struct npu_buffer *out, size_t bytes)
+{
+    void *data = malloc(bytes);
+    if (!data) return NULL;
+    if (exact(stdin, data, bytes)) {
+        if (bytes + NPU_SMALL_BYTES > out->bytes) {
+            out->bytes = bytes + NPU_SMALL_BYTES;
+            out->words = malloc(out->bytes);
+        }
+        if (out->words) return data;
+    }
+    free(data);
+    return NULL;
+}
+
 static size_t compile(struct npu_buffer *out, int n, char **a)
 {
     struct npu_buffer b = *out;
@@ -441,6 +457,25 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
             return npu_concat_u8(b, rank, rank-1-axis, count, shapes, scale(a[1]), number(a[2]));
         return npu_concat_axis(b, rank, rank-1-axis, count, shapes);
     }
+    if (n == 18 && !strcmp(a[0], "spatial-f32")) {
+        const char *modes[] = {"conv","filter","filter-bias","max","avg","avg-pad"};
+        unsigned mode = 0;
+        while (mode <= SP_AVG_PAD && strcmp(a[1], modes[mode])) ++mode;
+        struct npu_spatial s = {number(a[2]),number(a[3]),number(a[4]),number(a[5]),number(a[6]),
+                                number(a[7]),number(a[8]),number(a[9]),number(a[10]),number(a[11]),
+                                number(a[12]),number(a[13]),number(a[14]),number(a[15]),number(a[16]),
+                                number(a[17]),mode};
+        if (mode != SP_FILTER && mode != SP_FILTER_BIAS) return npu_spatial(b, s, NULL, 0);
+        if (!s.group || !s.m || s.m > UINT16_MAX || s.c > UINT16_MAX ||
+            s.kh > UINT16_MAX || s.kw > UINT16_MAX) return 0;
+        uint64_t terms = (uint64_t)s.kh*s.kw*(s.c/s.group) + (mode == SP_FILTER_BIAS);
+        if (!terms || terms > (UINT32_MAX-NPU_SMALL_BYTES)/4/s.m) return 0;
+        size_t bytes = terms*4*s.m;
+        void *data = read_weights(out, bytes);
+        size_t result = data ? npu_spatial(*out, s, data, bytes) : 0;
+        free(data);
+        return result;
+    }
     int bias = !strcmp(a[0], "linear-bias-f32");
     if (n >= 6 && n <= 14 && (bias || !strcmp(a[0], "matmul-f32") || !strcmp(a[0], "linear-f32"))) {
         uint32_t x[6], z[6];
@@ -460,15 +495,8 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
             if (4*z[0] > UINT32_MAX - NPU_SMALL_BYTES - bytes) return 0;
             bytes += 4*z[0];
         }
-        void *data = malloc(bytes);
-        size_t result = 0;
-        if (data && exact(stdin, data, bytes)) {
-            if (bytes + NPU_SMALL_BYTES > out->bytes) {
-                out->bytes = bytes + NPU_SMALL_BYTES;
-                out->words = malloc(out->bytes);
-            }
-            if (out->words) result = npu_product(*out, na, x, nb, z, data, bias);
-        }
+        void *data = read_weights(out, bytes);
+        size_t result = data ? npu_product(*out, na, x, nb, z, data, bias) : 0;
         free(data);
         return result;
     }
@@ -1051,6 +1079,7 @@ int main(int argc, char **argv)
               "npucc compile pad W H CHANNELS [F [TOP LEFT BOTTOM RIGHT [CODE]]]\n"
               "npucc compile layernorm DIMS... IN_FL OUT_FL < beta-gamma\n"
               "npucc compile matmul|matmul-relu [B ...] R K C A_FL B_FL Y_FL\n"
+              "npucc compile spatial-f32 conv|filter|filter-bias|max|avg|avg-pad N C H W M OH OW KH KW SH SW DH DW TOP LEFT GROUP\n"
               "npucc compile matmul-f32 [A ...] R K x [B ...] K C\n"
               "npucc compile linear-f32 [A ...] R K x [B ...] K C < weights-f32\n"
               "npucc compile linear-bias-f32 [A ...] R K x K C < weights-then-bias-f32\n"

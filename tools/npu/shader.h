@@ -68,6 +68,13 @@ unsigned shader_decode_expression(unsigned format, unsigned output, unsigned inp
 int shader_expression(unsigned format, unsigned inputs, unsigned count, const struct shader_node *nodes,
                       const uint32_t *repeat, uint32_t width, uint32_t rows, uint32_t *code, uint32_t *state);
 
+enum { SP_CONV, SP_FILTER, SP_FILTER_BIAS, SP_MAX, SP_AVG, SP_AVG_PAD };
+struct npu_spatial {
+    uint32_t n,c,h,w,m,oh,ow,kh,kw,sh,sw,dh,dw,top,left,group,mode;
+};
+#define SP_STATE_WORDS(conv) (6 + (11 + 2*(conv))*6 + 8 + 74)
+uint32_t shader_spatial(struct npu_spatial, uint32_t *code, uint32_t *state);
+
 enum npu_reduction { REDUCE_SUM, REDUCE_MEAN, REDUCE_MAX, REDUCE_MIN,
                      REDUCE_ARGMAX, REDUCE_ARGMIN, REDUCE_ARGMAX_LAST, REDUCE_ARGMIN_LAST, ROW_SOFTMAX };
 enum { SHADER_REDUCE_STATE_BYTES = (6 + 5*6 + 8 + 74)*4 };
