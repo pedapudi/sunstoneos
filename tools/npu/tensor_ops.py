@@ -778,7 +778,7 @@ def regions(stages, values, constants, formats, conversions, uses, version, fuse
 
 # ONNX function bodies with a dynamic axis loop or a numerically fragile
 # intermediate can use a simpler definition when the rank is already known.
-_WINDOWS = {'Conv', 'ConvTranspose', 'AveragePool', 'MaxPool', 'LpPool', 'GlobalLpPool', 'MaxUnpool',
+_WINDOWS = {'MaxRoiPool', 'Conv', 'ConvTranspose', 'AveragePool', 'MaxPool', 'LpPool', 'GlobalLpPool', 'MaxUnpool',
             'Pad', 'CenterCropPad', 'Col2Im', 'LRN'}
 _NORMALIZE = {'BatchNormalization', 'InstanceNormalization', 'MeanVarianceNormalization',
               'LayerNormalization', 'RMSNormalization', 'GroupNormalization', 'LpNormalization'}

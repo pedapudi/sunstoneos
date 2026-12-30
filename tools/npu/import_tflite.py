@@ -443,28 +443,111 @@ def check_reshape(before, after, dims):
         raise ValueError('expected a constant reshape matching the output')
 
 
-def slice_args(kind, before, layout, controls, opts, store, name):
+def _slice_axis(dim, begin, end, step, begin_mask, end_mask, shrink):
+    if step == 0:
+        raise ValueError('expected nonzero slice strides')
+    if shrink:
+        idx = (0 if step > 0 else dim - 1) if begin_mask else (begin + dim if begin < 0 else begin)
+        if not 0 <= idx < dim:
+            raise ValueError('shrink slice index out of bounds')
+        return idx, idx + 1, 1, 1
+    # Python and LiteRT use the same half-open bounds. A missing stop
+    # on a reverse slice precedes element zero, unlike an explicit -1.
+    lo, hi, step = slice(None if begin_mask else begin, None if end_mask else end, step).indices(dim)
+    count = len(range(lo, hi, step))
+    if count <= 0:
+        raise ValueError('empty slice is unsupported')
+    if count == 1:
+        return lo, lo + 1, 1, 1
+    stop = -dim - 1 if hi < 0 else hi
+    return lo, stop, step, count
+
+
+def slice_plan(kind, before, after, controls, opts):
+    rank = len(before)
     if kind == OP.REVERSE_V2:
         axes, = controls
-        rank = len(before)
         if (axes.ndim != 1 or not axes.size or (axes < -rank).any() or (axes >= rank).any()
-                or len(set(axes % rank)) != axes.size):
+                or len(set(axes % rank)) != axes.size or after != before):
             raise ValueError('expected distinct reverse axes within the input rank')
-        start = step = np.full(axes.shape, -1, dtype='i8')
-        end = -np.asarray(before)[axes] - 1
-    else:
-        start, end, step = controls
-        if (start.ndim != 1 or start.size > len(before) or start.shape != end.shape or start.shape != step.shape
-                or not step.all() or opts.Offset() or opts.ShrinkAxisMask() or opts.NewAxisMask() or opts.EllipsisMask()):
-            raise ValueError('expected a rank-preserving slice with nonzero strides')
-        axes = np.arange(start.size)
-        sizes = np.asarray(before[:start.size])
-        # With negative steps the masked stop precedes element zero.
-        # An explicit -1 instead excludes the last element.
-        start = np.where(opts.BeginMask() >> axes & 1, np.where(step < 0, -1, 0), start)
-        end = np.where(opts.EndMask() >> axes & 1, np.where(step < 0, -sizes-1, sizes), end)
-    return [store(name + key, a.astype('i8')) for key, a in
-            (('_starts', start), ('_ends', end), ('_axes', np.asarray(layout)[axes]), ('_steps', step))]
+        active = []
+        for a in axes:
+            axis = int(a) % rank
+            dim = before[axis]
+            if dim > 1:
+                active.append((axis, dim - 1, -dim - 1, -1))
+        return active, before
+
+    start, end, step = controls
+    if (opts.Offset() or start.ndim != 1 or start.shape != end.shape or start.shape != step.shape):
+        raise ValueError('expected a non-offset strided slice with matching 1-D controls')
+    m = start.size
+    bm, em = int(opts.BeginMask()), int(opts.EndMask())
+    ell, new_ax, shrink = int(opts.EllipsisMask()), int(opts.NewAxisMask()), int(opts.ShrinkAxisMask())
+    if (any(mask < 0 for mask in (bm, em, ell, new_ax, shrink))
+            or (ell & (ell - 1)) or (ell | new_ax | shrink) >= (1 << m)):
+        raise ValueError('invalid strided slice masks')
+    explicit_inputs = m - (ell | new_ax).bit_count()
+    if explicit_inputs > rank:
+        raise ValueError('strided slice specifies more axes than the input rank')
+    fill = rank - explicit_inputs
+    axis = 0
+    active, sliced, out_shape = [], [], []
+    for i in range(m):
+        bit = 1 << i
+        if ell & bit:
+            for _ in range(fill):
+                sliced.append(before[axis])
+                out_shape.append(before[axis])
+                axis += 1
+        elif new_ax & bit:
+            out_shape.append(1)
+        else:
+            dim = before[axis]
+            is_shrink = bool(shrink & bit)
+            lo, stop, stride, count = _slice_axis(
+                dim, int(start[i]), int(end[i]), int(step[i]),
+                bool(bm & bit), bool(em & bit), is_shrink)
+            sliced.append(count)
+            if (lo, stop, stride) != (0, dim, 1):
+                active.append((axis, lo, stop, stride))
+            if not is_shrink:
+                out_shape.append(count)
+            axis += 1
+    if not ell:
+        for _ in range(fill):
+            sliced.append(before[axis])
+            out_shape.append(before[axis])
+            axis += 1
+    if axis != rank or tuple(out_shape) != after:
+        raise ValueError('strided slice output shape disagrees with slice parameters')
+    return active, tuple(sliced)
+
+
+def emit_slice(src, dst, after, layout, plan, nodes, store, *, logical):
+    active, sliced = plan
+    reshape = sliced != after
+    cur = src
+    if active:
+        starts = np.asarray([lo for _, lo, _, _ in active], dtype='i8')
+        ends = np.asarray([stop for _, _, stop, _ in active], dtype='i8')
+        axes = np.asarray([layout[a] for a, _, _, _ in active], dtype='i8')
+        steps = np.asarray([stride for _, _, _, stride in active], dtype='i8')
+        args = [store(dst + key, arr) for key, arr in
+                (('_starts', starts), ('_ends', ends), ('_axes', axes), ('_steps', steps))]
+        cur = dst + '_slice' if reshape else dst
+        nodes.append(helper.make_node('Slice', [src, *args], [cur]))
+    if reshape:
+        # Planar NCHW (1, C', H', W') matches NHWC (1, H', W', C') memory
+        # order iff C' == 1 or H' == W' == 1. Otherwise transpose before view.
+        if not logical and sliced[3] != 1 and sliced[1:3] != (1, 1):
+            nhwc = dst + '_nhwc'
+            nodes.append(helper.make_node('Transpose', [cur], [nhwc], perm=[0, 2, 3, 1]))
+            cur = nhwc
+        target = store(dst + '_shape', np.asarray(after, dtype='i8'))
+        nodes.append(helper.make_node('Reshape', [cur, target], [dst]))
+    elif not active:
+        nodes.append(helper.make_node('Identity', [src], [dst]))
 
 
 def checked_model(graph):
@@ -508,6 +591,9 @@ FLOAT_OPS = {
     OP.AVERAGE_POOL_2D: ('AveragePool', tf.Pool2DOptions, 1),
     OP.MAX_POOL_2D: ('MaxPool', tf.Pool2DOptions, 1),
     OP.LOGISTIC: ('Sigmoid', None, 1), OP.TANH: ('Tanh', None, 1), OP.SOFTMAX: ('Softmax', tf.SoftmaxOptions, 1),
+    OP.LOG_SOFTMAX: ('LogSoftmax', tf.LogSoftmaxOptions, 1),
+    OP.LEAKY_RELU: ('LeakyRelu', tf.LeakyReluOptions, 1),
+    OP.HARD_SWISH: ('HardSwish', tf.HardSwishOptions, 1), OP.ELU: ('Elu', None, 1),
     OP.MINIMUM: ('Min', tf.MaximumMinimumOptions, 2), OP.MAXIMUM: ('Max', tf.MaximumMinimumOptions, 2),
     **dict.fromkeys(RELU_LIMITS, ('Relu', None, 1)),
     OP.GREATER: ('Greater', tf.GreaterOptions, 2), OP.LESS: ('Less', tf.LessOptions, 2),
@@ -523,7 +609,7 @@ FLOAT_OPS = {
     OP.SLICE: ('Slice', tf.SliceOptions, 3), OP.STRIDED_SLICE: ('Slice', tf.StridedSliceOptions, 4),
     OP.CAST: ('Cast', tf.CastOptions, 1), OP.DEQUANTIZE: ('Cast', tf.DequantizeOptions, 1),
 }
-REQUIRED_OPTIONS = (*BINARY, OP.DIV, OP.CONCATENATION, OP.SPLIT, OP.SPLIT_V, OP.SOFTMAX,
+REQUIRED_OPTIONS = (*BINARY, OP.DIV, OP.CONCATENATION, OP.SPLIT, OP.SPLIT_V, OP.SOFTMAX, OP.LEAKY_RELU,
                     OP.STRIDED_SLICE, OP.GATHER, OP.FULLY_CONNECTED, *REDUCE, *IMAGE, OP.TRANSPOSE_CONV,
                     OP.PACK, OP.UNPACK, OP.MIRROR_PAD, OP.SPACE_TO_DEPTH, OP.DEPTH_TO_SPACE)
 
@@ -536,9 +622,9 @@ AFFINE_V2 = {OP.GATHER, OP.PACK, OP.UNPACK, OP.SPLIT, OP.SPLIT_V, OP.SLICE, OP.S
 EXTRA_VERSIONS = {
     OP.RESIZE_BILINEAR: (3,), OP.RESIZE_NEAREST_NEIGHBOR: (3,), OP.BROADCAST_TO: (2, 3),
     OP.TRANSPOSE_CONV: (2, 3, 4), OP.CONV_2D: (6,), OP.DEPTHWISE_CONV_2D: (2,),
-    OP.TRANSPOSE: (3, 4, 6), OP.SLICE: (5,), OP.STRIDED_SLICE: (3, 4), OP.SELECT: (3,),
+    OP.TRANSPOSE: (3, 4, 6), OP.SLICE: (5,), OP.STRIDED_SLICE: (2, 3, 4, 5, 6), OP.SELECT: (3,),
     OP.GATHER: (3,), OP.SUB: (2, 3), OP.MUL: (2,), OP.ADD: (2,), OP.MINIMUM: (3,), OP.MAXIMUM: (3,),
-    OP.DIV: (2,), OP.PACK: (2,), OP.CONCATENATION: (2,),
+    OP.DIV: (2,), OP.FLOOR_DIV: (2, 3), OP.FLOOR_MOD: (2,), OP.PACK: (2,), OP.CONCATENATION: (2,),
     OP.DEQUANTIZE: (3,), OP.CAST: (2, 3, 4, 5), OP.FULLY_CONNECTED: (5, 6, 7, 8, 9),
 }
 
@@ -625,25 +711,54 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix):
         before = shape(g.Tensors(args[0]))
         attrs = {}
         if kind in (OP.FLOOR_DIV, OP.FLOOR_MOD):
-            dtype = np.dtype(PLAIN[g.Tensors(args[0]).Type()])
-            if dtype.kind != 'i' or (kind == OP.FLOOR_DIV and dtype.itemsize == 8):
-                raise ValueError('expected a signed integer floor operation with division up to INT32')
-            if kind == OP.FLOOR_DIV:
-                # Truncation rounds up exactly when the signs differ
-                # and the quotient is inexact. The product fits in the
-                # input type because its magnitude never exceeds |x|.
-                zero = store(y + '_zero', np.array(0, dtype))
-                one = store(y + '_one', np.array(1, dtype))
-                q, prod, exact = y + '_q', y + '_prod', y + '_exact'
-                signs, neg, adjust = y + '_signs', y + '_neg', y + '_adjust'
-                nodes.extend([helper.make_node('Div', xs, [q]),
-                              helper.make_node('Mul', [q, xs[1]], [prod]),
-                              helper.make_node('Equal', [prod, x], [exact]),
-                              helper.make_node('BitwiseXor', xs, [signs]),
-                              helper.make_node('Less', [signs, zero], [neg]),
-                              helper.make_node('Where', [neg, one, zero], [adjust]),
-                              helper.make_node('Where', [exact, zero, adjust], [y + '_delta'])])
-                typ, xs = 'Sub', [q, y + '_delta']
+            if aliases:
+                raise ValueError('expected unquantized floor division or remainder')
+            if g.Tensors(args[0]).Type() == tf.TensorType.FLOAT32:
+                if any(g.Tensors(j).Type() != tf.TensorType.FLOAT32 for j in (*args, *results)):
+                    raise ValueError('expected FLOAT32 floor division or remainder')
+                if kind == OP.FLOOR_DIV:
+                    div = helper.make_node('Div', xs, [y + '_q'])
+                    div.metadata_props.add(key='sunstone.rounding', value='nearest')
+                    nodes.append(div)
+                    typ, xs = 'Floor', [y + '_q']
+                else:
+                    mod = helper.make_node('Mod', xs, ys, fmod=1)
+                    mod.metadata_props.add(key='sunstone.remainder', value='floor')
+                    nodes.append(mod)
+                    return
+            else:
+                dtype = np.dtype(PLAIN[g.Tensors(args[0]).Type()])
+                if dtype.kind != 'i' or (kind == OP.FLOOR_DIV and dtype.itemsize == 8):
+                    raise ValueError('expected a signed integer floor operation with division up to INT32')
+                if kind == OP.FLOOR_DIV:
+                    # Truncation rounds up exactly when the signs differ
+                    # and the quotient is inexact. The product fits in the
+                    # input type because its magnitude never exceeds |x|.
+                    zero = store(y + '_zero', np.array(0, dtype))
+                    one = store(y + '_one', np.array(1, dtype))
+                    q, prod, exact = y + '_q', y + '_prod', y + '_exact'
+                    signs, neg, adjust = y + '_signs', y + '_neg', y + '_adjust'
+                    nodes.extend([helper.make_node('Div', xs, [q]),
+                                  helper.make_node('Mul', [q, xs[1]], [prod]),
+                                  helper.make_node('Equal', [prod, x], [exact]),
+                                  helper.make_node('BitwiseXor', xs, [signs]),
+                                  helper.make_node('Less', [signs, zero], [neg]),
+                                  helper.make_node('Where', [neg, one, zero], [adjust]),
+                                  helper.make_node('Where', [exact, zero, adjust], [y + '_delta'])])
+                    typ, xs = 'Sub', [q, y + '_delta']
+        elif kind in (OP.LEAKY_RELU, OP.HARD_SWISH, OP.ELU, OP.LOG_SOFTMAX):
+            if (aliases or g.Tensors(args[0]).Type() != tf.TensorType.FLOAT32
+                    or g.Tensors(results[0]).Type() != tf.TensorType.FLOAT32):
+                raise ValueError('expected unquantized FLOAT32 activation or LogSoftmax')
+            if kind == OP.LOG_SOFTMAX:
+                if not before:
+                    raise ValueError('expected non-scalar LogSoftmax input')
+                attrs['axis'] = -1
+            elif kind == OP.LEAKY_RELU:
+                alpha = float(opts.Alpha())
+                if not math.isfinite(alpha):
+                    raise ValueError('expected finite LeakyRelu alpha')
+                attrs['alpha'] = alpha
         elif kind in IMAGE or transposed:
             strides = [opts.StrideH(), opts.StrideW()]
             pad = opts.Padding()
@@ -884,7 +999,13 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix):
                 end = np.where(end == -1, before, start + end)
                 xs = [x, store(y + '_start', start), store(y + '_end', end)]
             else:
-                xs = [x, *slice_args(kind, before, range(len(before)), map(integers, args[1:]), opts, store, y)]
+                controls = [integers(j) for j in args[1:]]
+                if any(constants[name(j)].ndim != 1 for j in args[1:]):
+                    raise ValueError('expected 1-D constant slice controls')
+                after = shape(g.Tensors(results[0]))
+                plan = slice_plan(kind, before, after, controls, opts)
+                emit_slice(x, y, after, range(len(before)), plan, nodes, store, logical=True)
+                return
         elif typ == 'Cast':
             a, b = g.Tensors(args[0]).Type(), g.Tensors(results[0]).Type()
             if kind == OP.DEQUANTIZE and (a, b) != (tf.TensorType.FLOAT16, tf.TensorType.FLOAT32):
@@ -1059,6 +1180,18 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
             nodes.extend(table_nodes(part + '_slice', part, table(vals[a])))
             parts.append(part)
         nodes.append(helper.make_node('Concat', parts, [dst], axis=1))
+
+    def control_tensor(j):
+        if not 0 <= j < g.TensorsLength():
+            raise ValueError('invalid tensor index')
+        dtype = g.Tensors(j).Type()
+        if dtype not in (tf.TensorType.INT32, tf.TensorType.INT64):
+            raise ValueError(f'expected an INT32 or INT64 control tensor at {j}')
+        t = dense(model, j, dtype, scalar=True)
+        buf = model.Buffers(t.Buffer())
+        if not buf.DataLength():
+            raise ValueError('expected an inline constant')
+        return buf.DataAsNumpy().view(PLAIN[dtype]).reshape(shape(t)).astype('i8')
 
     def byte_tensor(i, *, scalar=False, batch_one=False):
         if not 0 <= i < g.TensorsLength() or g.Tensors(i).Type() not in BYTES:
@@ -1407,10 +1540,17 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
                     OP.RESHAPE, OP.CONCATENATION, OP.QUANTIZE, OP.SOFTMAX, OP.FULLY_CONNECTED,
                     OP.SCATTER_ND, OP.STRIDED_SLICE, OP.REVERSE_V2, OP.TRANSPOSE)):
             raise ValueError('incompatible image and reshaped tensor layouts')
+        plan = None
+        if kind in (OP.STRIDED_SLICE, OP.REVERSE_V2):
+            controls = [control_tensor(j) for j in op.InputsAsNumpy()[1:]]
+            after_dims = shape(byte_tensor(index, scalar=kind == OP.STRIDED_SLICE, batch_one=True))
+            plan = slice_plan(kind, shape(x), after_dims, controls, opts)
+            if plan[1] != after_dims:
+                rows.add(index)
         if logical or kind in (OP.RESHAPE, OP.TRANSPOSE, OP.FULLY_CONNECTED, OP.SOFTMAX):
             rows.add(index)
         if sources:
-            y = runtime_value(index, dst)
+            y = runtime_value(index, dst, boundary=kind == OP.STRIDED_SLICE)
         else:
             y = dense(model, index, x.Type(), scalar=binary)
             if model.Buffers(y.Buffer()).DataLength():
@@ -1482,9 +1622,7 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
             else:
                 nodes.append(helper.make_node('Transpose', [src], [dst], perm=order))
         elif kind in (OP.STRIDED_SLICE, OP.REVERSE_V2):
-            controls = (constant(tensor(j, tf.TensorType.INT32)) for j in op.InputsAsNumpy()[1:])
-            args = slice_args(kind, before, layout, controls, opts, store, dst)
-            nodes.append(helper.make_node('Slice', [src, *args], [dst]))
+            emit_slice(src, dst, after, layout, plan, nodes, store, logical=logical)
         elif kind in (OP.RESIZE_NEAREST_NEIGHBOR, OP.RESIZE_BILINEAR):
             size = constant(tensor(op.Inputs(1), tf.TensorType.INT32))
             linear = kind == OP.RESIZE_BILINEAR
@@ -1740,7 +1878,7 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
                               value_info=info.values())
     # A graph may consist entirely of code-preserving operations. Its
     # inputs still have physical units even without a neighbouring QLinearConv.
-    copies = ('MaxPool', 'Concat', 'Pad', 'Reshape', 'Flatten', 'Transpose', 'Resize', 'Slice')
+    copies = ('MaxPool', 'Concat', 'Pad', 'Reshape', 'Flatten', 'Transpose', 'Resize', 'Slice', 'Identity')
     preserved = {x for n in nodes if n.op_type in copies for x in n.input}
     for index, (_, name, params) in runtime.items():
         if index in annotated or (index in inputs and name in preserved):

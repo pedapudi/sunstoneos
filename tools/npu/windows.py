@@ -1,5 +1,5 @@
 """Lower fixed-size windows directly or by gathering each axis."""
-from math import prod
+from math import isfinite, prod
 
 from onnx import TensorProto as T, numpy_helper
 
@@ -418,6 +418,104 @@ def _lp_norm(x, axes, p, emit, lit, reduce):
     return emit('Mul', peak, root)
 
 
+def _max_roi_pool(n, a, values, shape, view, emit, vector, lit, reduce):
+    if len(n.input) != 2 or len(n.output) != 1:
+        raise ValueError('MaxRoiPool requires X and rois inputs and one output')
+    unknown = set(a) - {'pooled_shape', 'spatial_scale'}
+    if unknown:
+        raise ValueError('unsupported MaxRoiPool attribute')
+    pooled = a.get('pooled_shape')
+    if (not isinstance(pooled, (list, tuple)) or len(pooled) != 2
+            or any(not isinstance(d, int) or isinstance(d, bool) or d <= 0 for d in pooled)):
+        raise ValueError('MaxRoiPool requires a positive two-element pooled_shape')
+    scale = a.get('spatial_scale', 1.0)
+    if not isinstance(scale, (int, float)) or isinstance(scale, bool) or not isfinite(scale) or scale <= 0:
+        raise ValueError('MaxRoiPool requires a finite positive spatial_scale')
+
+    x, rois, y = n.input[0], n.input[1], n.output[0]
+    src, rshape, dst = shape(x), shape(rois), shape(y)
+    ph, pw = pooled
+    if (values[x].elem_type != T.FLOAT or values[rois].elem_type != T.FLOAT
+            or len(src) != 4 or len(rshape) != 2 or rshape[1] != 5
+            or dst != (rshape[0], src[1], ph, pw)):
+        raise ValueError('invalid MaxRoiPool input, ROI or output shape or type')
+
+    batch_n, channels, height, width = src
+    count = rshape[0]
+    w_first = (height * pw * max(width, ph), height * pw * (width + ph)) <= (
+        ph * width * max(height, pw), ph * width * (height + pw))
+    peak = count * channels * (height * pw * max(width, ph) if w_first else ph * width * max(height, pw))
+    if max(batch_n * channels * height * width, count * channels * height * width, peak, count * 5) >= 2**30:
+        raise ValueError('MaxRoiPool exceeds the addressable FP32 tensor size')
+
+    # Column 0 selects the source image per ROI; columns 1..4 are x1, y1, x2, y2.
+    batch = view(emit('Cast', emit('Gather', rois, vector([0], T.INT32), axis=1), to=T.INT32), [count])
+    if channels * height * width <= 65535:
+        x = emit('Gather', x, batch, axis=0)
+    else:
+        pos = 1 if height * width <= 65535 else 2 if width <= 65535 else 3
+        perm = [*range(1, pos + 1), 0, *range(pos + 1, 4)]
+        inv = [pos, *range(pos), *range(pos + 1, 4)]
+        x = emit('Transpose', x, perm=perm)
+        x = emit('Gather', x, batch, axis=pos)
+        x = emit('Transpose', x, perm=inv)
+
+    # Caffe ROI pooling rounds scaled endpoints to nearest with ties away from zero.
+    coords = emit('Gather', rois, vector([1, 2, 3, 4], T.INT32), axis=1)
+    if scale != 1.0:
+        coords = emit('Mul', coords, lit(scale))
+    mag = emit('Abs', coords)
+    base = emit('Floor', mag)
+    rounded = emit('Where', emit('Less', emit('Sub', mag, base), lit(0.5)), base, emit('Add', base, lit(1)))
+    signed = emit('Where', emit('Less', coords, lit(0)), emit('Neg', rounded), rounded)
+    bounds = emit('Cast', signed, to=T.INT32)
+    x1, y1, x2, y2 = (emit('Gather', bounds, vector([i], T.INT32), axis=1) for i in range(4))
+
+    zero_i, one_i = vector([0], T.INT32), vector([1], T.INT32)
+
+    def imax(u, v):
+        return emit('Where', emit('Less', u, v), v, u)
+
+    def imin(u, v):
+        return emit('Where', emit('Less', u, v), u, v)
+
+    def axis_bins(start, end, dim, pool):
+        extent = imax(emit('Add', emit('Sub', end, start), one_i), one_i)
+        if pool == 1:
+            lo, hi = start, emit('Add', start, extent)
+        else:
+            p = vector([pool], T.INT32)
+            lo = emit('Add', start, emit('Div', emit('Mul', extent, vector(range(pool), T.INT32)), p))
+            hi = emit('Add', start, emit('Div', emit('Add', emit('Mul', extent, vector(range(1, pool + 1), T.INT32)),
+                                                     vector([pool - 1], T.INT32)), p))
+        limit = vector([dim], T.INT32)
+        lo = imin(imax(lo, zero_i), limit)
+        hi = imin(imax(hi, zero_i), limit)
+        valid = emit('Less', lo, hi)
+        # Clamped lo >= 0, so lo <= c < hi is equivalent to lo < c + 1 and c < hi.
+        ge_lo = emit('Less', view(lo, [count, pool, 1]), vector(range(1, dim + 1), T.INT32))
+        lt_hi = emit('Less', vector(range(dim), T.INT32), view(hi, [count, pool, 1]))
+        return emit('And', ge_lo, lt_hi), valid
+
+    w_mask, w_valid = axis_bins(x1, x2, width, pw)
+    h_mask, h_valid = axis_bins(y1, y2, height, ph)
+
+    # Neutral lowest finite FP32 preserves negative maxima; empty windows are zeroed explicitly.
+    lowest = lit(float.fromhex('-0x1.fffffep+127'))
+
+    def pool_w(t, rows):
+        masked = emit('Where', view(w_mask, [count, 1, 1, pw, width]), view(t, [count, channels, rows, 1, width]), lowest)
+        return reduce('ReduceMax', masked, [4], keep=0)
+
+    def pool_h(t, cols):
+        masked = emit('Where', view(h_mask, [count, 1, ph, height, 1]), view(t, [count, channels, 1, height, cols]), lowest)
+        return reduce('ReduceMax', masked, [3], keep=0)
+
+    x = pool_h(pool_w(x, height), pw) if w_first else pool_w(pool_h(x, width), ph)
+    valid = emit('And', view(h_valid, [count, 1, ph, 1]), view(w_valid, [count, 1, 1, pw]))
+    emit('Where', valid, x, lit(0), dst=y)
+
+
 def window(n, a, values, emit, vector, lit, reduce, constants):
     def shape(name):
         if name not in values:
@@ -430,6 +528,8 @@ def window(n, a, values, emit, vector, lit, reduce, constants):
     def view(x, dims, dst=None):
         return emit('Reshape', x, vector(dims), dst=dst)
 
+    if n.op_type == 'MaxRoiPool':
+        return _max_roi_pool(n, a, values, shape, view, emit, vector, lit, reduce)
     x, y = n.input[0], n.output[0]
     src, dst = shape(x), shape(y)
     if n.op_type == 'MaxUnpool':
