@@ -1,9 +1,32 @@
 """Write the paged resident graph index read by apps/os/npu-graph-index.c."""
 from io import BytesIO
+import hashlib
+import os
+from pathlib import Path
 import struct
 import subprocess
+import sys
 
 PAGE = 4096
+
+
+def native_compiler(override=None):
+    """Honor a pinned executable, or incrementally build the source toolkit."""
+    if override is not None:
+        return override
+    import fcntl
+    cache = Path(os.environ.get('SUNSTONE_CACHE', '~/.cache/sunstoneos')).expanduser()
+    # Make compares timestamps. An older checkout must never silently use
+    # newer objects from another source tree. Reuse one slot per checkout.
+    source = Path(__file__).resolve().parent
+    key = hashlib.sha256(os.fsencode(source)).hexdigest()[:16]
+    build = cache.resolve() / 'build' / f'npu-toolkit-{key}'
+    build.mkdir(parents=True, exist_ok=True)
+    with (build / '.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        # A single-graph importer writes its binary to stdout.
+        subprocess.run(['make', '-s', '-C', source, f'BUILD={build}'], stdout=sys.stderr, check=True)
+    return build / 'npucc'
 
 
 def sections_of(graph):

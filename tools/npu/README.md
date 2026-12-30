@@ -15,6 +15,12 @@ cc="${SUNSTONE_CACHE:-$HOME/.cache/sunstoneos}/build/npu-toolkit/npucc"
 "$cc" emulate graph.nb < input.i16 > output.i16
 ```
 
+The ONNX, LiteRT, LeNet, ShuffleNet and Mimus commands build and reuse
+`npucc` automatically in one incremental build per checkout, as does
+`npu-conformance.py replay`. Pass `--compiler PATH` (`--npucc PATH` for Mimus)
+to pin a binary. An unsupported graph fails explicitly. There is no
+automatic fallback to the SDK or the CPU.
+
 The compiler and emulator need no container. For instruction-level checks,
 `npucc emulate-binary STEPS FILE [OFFSET BYTES]` reads native shaders,
 transfers and bindings directly from a graph or a region slice. It also
@@ -265,8 +271,15 @@ The LiteRT importer defaults to integer rescaling for INT8 and UINT8
 filters, Add, Mul, byte Softmax and same-type Quantize. Use `--single-round` to allow
 faster kernels where the application tolerates changed output codes.
 Keep the `sunstone.rounding=q31` metadata when editing the graph.
-The filter shader holds signed 32-bit sums in
-registers until it has applied both rounding steps. The [comparison](../../docs/npu-conformance.md#integer-convolution)
+For UINT8 convolution the compiler computes the accumulator range that
+can change a final byte. The NN engine stores signed 16-bit results. To
+retain a wider interval, `conv-acc` repeats each filter with bias offsets
+spaced 65,535 apart. Each clipped result contributes the part of the sum
+inside its interval. The `requant-u8` shader adds them, restores the origin
+and performs both Q31 rounding steps. Outside the covered interval the
+final byte is already saturated. If this layout cannot fit or would cost
+too much traffic, the dot shader keeps the full sum in registers.
+The [comparison](../../docs/npu-conformance.md#integer-convolution)
 separates the effects of rounding from agreement with the device.
 Broadcast Add and Sub align both byte operands with twenty fractional bits
 before rescaling. Mul scales the centered product. The compiler uses a lookup
@@ -1012,7 +1025,7 @@ cmp result "${fixture}_reference_1.bin"
 python3 tools/npu-conformance.py replay --shuffle-stages classifier.nb
 ```
 
-Put `npucc` on PATH or pass `--compiler PATH` before each subcommand.
+To pin a particular build, pass `--compiler PATH` before the subcommand.
 For bank i, `wi` stores UINT8 OIHW weights and `bi` stores INT32 bias in
 accumulator units. `convi` holds group count, stride, padding and the
 input, weight and output zero points. `multiplieri` stores the combined

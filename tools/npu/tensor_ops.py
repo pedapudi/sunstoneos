@@ -888,7 +888,7 @@ _INDEXING = {'OneHot', 'Trilu', 'ReverseSequence', 'Tile', 'Range', 'Compress', 
 _TAPERS = {'HannWindow', 'HammingWindow', 'BlackmanWindow'}
 _COMPOSITES = _INDEXING | _TAPERS | _WINDOWS | _NORMALIZE | {'GlobalAveragePool', 'GlobalMaxPool', 'MatMul', 'Gemm', 'Einsum',
                           'Resize', 'Upsample', 'GridSample', 'RoiAlign', 'DeformConv', 'AffineGrid', 'Det',
-                          'LogSoftmax', 'ReduceLogSumExp', 'Atan', 'Asin', 'Acos',
+                          'LogSoftmax', 'ReduceLogSumExp', 'ReduceL2', 'Atan', 'Asin', 'Acos',
                           'Acosh', 'Atanh', 'Asinh', 'Sinh', 'Cosh', 'Expm1', 'Log1p', 'Pow', 'Sigmoid', 'Softplus', 'Tanh', 'Swish',
                           'Celu', 'Elu', 'Sum', 'Mean', 'Min', 'Max', 'Round', 'DFT', 'STFT', 'MelWeightMatrix', 'Clip'}
 
@@ -938,9 +938,9 @@ def equation(text, dims):
 
 _QPRODUCT = {'MatMulInteger', 'QLinearMatMul', 'ConvInteger', 'QLinearConv'}
 _QUANT = {'QuantizeLinear', 'DequantizeLinear', 'DequantizePacked'} | _QPRODUCT
-_BF16_ONLY = {'ReduceSum', 'ReduceMean', 'ReduceProd', 'ArgMax', 'ArgMin', 'TopK',
+_BF16_ONLY = {'ReduceProd', 'ArgMax', 'ArgMin', 'TopK',
               'Gather', 'GatherElements', 'GatherND'}
-_PROMOTE = _FULL | _COMPOSITES | _BF16_ONLY | {'Softmax', 'ReduceMin', 'ReduceMax',
+_PROMOTE = _FULL | _COMPOSITES | _BF16_ONLY | {'Softmax', 'ReduceSum', 'ReduceMean', 'ReduceMin', 'ReduceMax',
                                                'Scatter', 'ScatterElements', 'ScatterND'}
 
 
@@ -2122,6 +2122,31 @@ def lower_math(model, scale_casts, byte, private_ops, counts):
         values[name].elem_type = T.FLOAT
         return name
 
+    def reduction_axes(n, a, rank):
+        axes = a.get('axes')
+        if len(n.input) > 1 and n.input[1]:
+            param = next((v for v in g.initializer if v.name == n.input[1]), None)
+            if param is None:
+                raise ValueError('expected static reduction axes')
+            axes = numpy_helper.to_array(param).tolist()
+        if not axes:
+            if a.get('noop_with_empty_axes') or not rank:
+                return []
+            axes = list(range(rank))
+        if any(not -rank <= i < rank for i in axes) or len({i % rank for i in axes}) != len(axes):
+            raise ValueError(f'invalid {n.op_type} axes')
+        return [i % rank for i in axes]
+
+    def noop_reduction(n):
+        if n.op_type not in ('ReduceSum', 'ReduceMean', 'ReduceProd', 'ReduceMax', 'ReduceMin'):
+            return False
+        attrs = {a.name: helper.get_attribute_value(a) for a in n.attribute}
+        if not attrs.get('noop_with_empty_axes'):
+            return False
+        if len(n.input) > 1 and n.input[1]:
+            return n.input[1] in constants and not math.prod(constants[n.input[1]].dims)
+        return not attrs.get('axes')
+
     used = None
     for n in g.node:
         op = n.op_type
@@ -2175,6 +2200,7 @@ def lower_math(model, scale_casts, byte, private_ops, counts):
                 or (op in ('Resize', 'Upsample') and narrow.get(n.input[0]) != T.BFLOAT16
                     and all(x not in narrow for x in n.input[1:]))
                 or (op in (_BF16_ONLY | {'ReverseSequence'}) and narrow.get(n.input[0]) != T.BFLOAT16)
+                or (narrow.get(n.input[0]) == T.FLOAT16 and noop_reduction(n))
                 or narrow.keys().isdisjoint(n.input)
                 or (op in _HALF and all(narrow.get(x) == T.FLOAT16 for x in n.input)
                     and all(narrow.get(y) == T.FLOAT16 for y in n.output)
@@ -2228,6 +2254,18 @@ def lower_math(model, scale_casts, byte, private_ops, counts):
             import fp64
             z = fp64.aggregate(n, values, constants, emit, lit, vector)
             emit('Identity', z, dst=n.output[0])
+            continue
+        if op == 'ReduceL2' and n.input[0] in values and values[n.input[0]].elem_type == T.DOUBLE:
+            import double_reduce
+            x, y = n.input[0], n.output[0]
+            t = values[x]
+            if (values[y].elem_type != T.DOUBLE or not t.HasField('shape')
+                    or any(d.dim_value <= 0 for d in t.shape.dim)):
+                raise ValueError('ReduceL2 requires fixed positive DOUBLE extents')
+            dims = tuple(d.dim_value for d in t.shape.dim)
+            a = {attr.name: helper.get_attribute_value(attr) for attr in n.attribute}
+            z = double_reduce.l2(x, dims, reduction_axes(n, a, len(dims)), a.get('keepdims', 1), emit, lit, vector)
+            emit('Identity', z, dst=y)
             continue
         if (op == 'MeanVarianceNormalization' and n.input[0] in values
                 and values[n.input[0]].elem_type == T.DOUBLE):
@@ -2506,21 +2544,28 @@ def lower_math(model, scale_casts, byte, private_ops, counts):
             axis %= rank
         if op in _NORMALIZE:
             normalize(n, a, tuple(d.dim_value for d in t.shape.dim), axis)
-        elif op in ('LogSoftmax', 'ReduceLogSumExp'):
-            axes = [axis] if op == 'LogSoftmax' else a.get('axes')
-            if len(n.input) > 1 and n.input[1]:
-                param = next((v for v in g.initializer if v.name == n.input[1]), None)
-                if param is None:
-                    raise ValueError('expected static reduction axes')
-                axes = numpy_helper.to_array(param).tolist()
+        elif op in ('LogSoftmax', 'ReduceLogSumExp', 'ReduceL2'):
+            axes = [axis] if op == 'LogSoftmax' else reduction_axes(n, a, rank)
             if not axes:
-                if a.get('noop_with_empty_axes') or not rank:
-                    emit('Identity', x, dst=y)
-                    continue
-                axes = list(range(rank))
-            if any(not -rank <= i < rank for i in axes) or len({i % rank for i in axes}) != len(axes):
-                raise ValueError(f'invalid {op} axes')
-            axes = [i % rank for i in axes]
+                emit('Abs' if op == 'ReduceL2' else 'Identity', x, dst=y)
+                continue
+            keep = a.get('keepdims', 1)
+            if op == 'ReduceL2':
+                scale = reduce('ReduceMax', emit('Abs', x), axes)
+                finite_pos = emit('And', emit('Greater', scale, lit(0)),
+                                  emit('Not', emit('Greater', scale, lit(3.4028234663852886e+38))))
+                safe = emit('Where', finite_pos, scale, lit(1))
+                safe_x = emit('Where', finite_pos, x, lit(0))
+                scaled = emit('Div', safe_x, safe)
+                total = reduce('ReduceSum', emit('Mul', scaled, scaled), axes)
+                norm = emit('Mul', safe, emit('Sqrt', total))
+                arg = emit('Where', finite_pos, norm, scale, dst=y if keep else None)
+                if not keep:
+                    if version >= 13:
+                        emit('Squeeze', arg, vector(axes), dst=y)
+                    else:
+                        emit('Squeeze', arg, axes=axes, dst=y)
+                continue
             maximum = reduce('ReduceMax', x, axes)
             shifted = emit('Sub', x, maximum)
             # Account for one leading 1 separately. Rounding the full sum
@@ -2532,7 +2577,7 @@ def lower_math(model, scale_casts, byte, private_ops, counts):
             norm = log1p(emit('Add', extra, reduce('ReduceSum', rest, axes)))
             if op == 'LogSoftmax':
                 emit('Sub', shifted, norm, dst=y)
-            elif a.get('keepdims', 1):
+            elif keep:
                 emit('Add', maximum, norm, dst=y)
             else:
                 arg = emit('Add', maximum, norm)

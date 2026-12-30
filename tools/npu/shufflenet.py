@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
-from graph_pack import pack, sections_of
+from graph_pack import native_compiler, pack, sections_of
 from vision import Vision, allocate, elements
 
 
@@ -183,7 +183,7 @@ def fuse(compiler, folder, layout):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--compiler', default='npucc')
+    parser.add_argument('--compiler')
     commands = parser.add_subparsers(dest='action', required=True)
     export = commands.add_parser('extract')
     export.add_argument('graph', type=Path)
@@ -200,6 +200,8 @@ def main():
     replay = commands.add_parser('emulate')
     replay.add_argument('folder', type=Path)
     args = parser.parse_args()
+    if args.action != 'pack':
+        args.compiler = native_compiler(args.compiler)
     if args.action == 'extract':
         extract(args.compiler, args.graph, args.archive)
         return

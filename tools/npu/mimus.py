@@ -22,7 +22,7 @@ import entry
 import feedforward
 import subsample
 import temporal
-from graph_pack import PAGE, inspect, pack, sections_of
+from graph_pack import PAGE, inspect, native_compiler, pack, sections_of
 from mimus_calibration import ports
 
 # Each encoder layer registers five computations and a second attention slot.
@@ -220,7 +220,7 @@ def main():
                        help='reproduce the deployed layout for byte comparisons')
     write.add_argument('--calibration', type=Path, required=True)
     for mode in (read, write):
-        mode.add_argument('--npucc', required=True)
+        mode.add_argument('--npucc', help='use this npucc instead of building from source')
     for mode in (train, write):
         mode.add_argument('--loader', type=Path, required=True, help='trusted Mimus npu-mimus-linear.py')
         mode.add_argument('--models', type=Path, required=True, nargs='+')
@@ -233,7 +233,7 @@ def main():
 
     with np.errstate(over='raise', invalid='raise', divide='raise'):
         if args.mode == 'extract':
-            inspect(args.npucc, args.pack)
+            inspect(native_compiler(args.npucc), args.pack)
             graphs = extract(memoryview(args.pack.read_bytes()), args.layers.read_bytes())
         else:
             tensors = runpy.run_path(str(args.loader))['tensors']
@@ -250,7 +250,7 @@ def main():
                 # Publish both regions and their manifest in one rename.
                 out = root / 'package'
                 out.mkdir(mode=0o700)
-                package(out, args.npucc, model, graphs, args.reference_layout)
+                package(out, native_compiler(args.npucc), model, graphs, args.reference_layout)
                 out.rename(args.output)
             else:
                 result = root / 'calibration.json'

@@ -164,13 +164,14 @@ blob, while DDR training still uses the pinned boot firmware
 ([board kernel](https://github.com/orangepi-xunlong/linux-orangepi/tree/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f),
 [source record](sources.md)).
 
-## Model compilation and loading remain separate dependencies
+## Compiling and running models
 
-Model compilation runs on an x86-64 Linux host using the pinned ACUITY 6.30.22
-and Vivante IDE 5.11.0 package targeting hardware `v3` and runtime `v2.0`. The
-model packer bundles precompiled graphs that the application supplies at run
-time. Building FreeRTOS uses the pinned Clang/LLD toolchain, and inference runs
-natively on the A733 NPU ([compiler provenance and licenses](npu-compiler.md)).
+The ONNX and LiteRT importers build the [native compiler](../tools/npu/README.md)
+from source on the host. The application supplies the resulting graphs to
+SunstoneOS and submits work to the A733 NPU. Building the OS uses Clang/LLD.
+The pinned ACUITY 6.30.22 and Vivante IDE 5.11.0 tools remain available for
+comparison and workloads the native compiler cannot yet build
+([compiler provenance and licenses](npu-compiler.md)).
 
 The pinned Vivante SDK's `nbinfo` inspector, `libNBGlinker.so`, `libVIPhal.so`,
 and host simulator serve as offline reference tools and stay outside FreeRTOS.

@@ -5,7 +5,7 @@ from pathlib import Path
 import struct
 import subprocess
 
-from graph_pack import sections_of
+from graph_pack import native_compiler, sections_of
 from vision import Vision
 
 
@@ -44,11 +44,11 @@ def rebuild(compiler, graph):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--compiler', default='npucc')
+    parser.add_argument('--compiler')
     parser.add_argument('graph', type=Path)
     parser.add_argument('folder', type=Path)
     args = parser.parse_args()
-    scores, probabilities = rebuild(args.compiler, args.graph)
+    scores, probabilities = rebuild(native_compiler(args.compiler), args.graph)
     args.folder.mkdir(parents=True, exist_ok=True)
     (args.folder / 'logits.nb').write_bytes(scores)
     (args.folder / 'softmax.nb').write_bytes(probabilities)

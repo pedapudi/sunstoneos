@@ -2812,7 +2812,7 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
 
 
 def main():
-    from import_onnx import CACHE
+    from graph_pack import native_compiler
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('source', type=Path)
@@ -2849,8 +2849,7 @@ def main():
                         int8_rounding=not args.single_round)
         if args.sequence:
             from sequence import compile_sequence
-            compile_sequence(model, None, args.compiler or CACHE / 'build/npu-toolkit/npucc',
-                             args.sequence, fuse=True)
+            compile_sequence(model, None, native_compiler(args.compiler), args.sequence, fuse=True)
         else:
             args.output.write_bytes(model.SerializeToString())
         if args.cpu_detection:

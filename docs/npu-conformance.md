@@ -1107,7 +1107,15 @@ shifts left, the compiler can omit the clamp and left shift. After eight
 warmup frames per pack, two cycles of baseline, revised, revised, baseline
 ran eight images per block. Submission through release fell from 415.241
 to 413.545 ms per frame (0.41%). All 80,080 codes matched LiteRT.
-The single-round schedule below uses the convolution engine directly.
+
+[Run 1798646117576863376-eb63b491](evidence/npu.jsonl) moved 57 of 58
+convolutions onto the NN engine and restored their sums from signed
+16-bit windows before both rounding steps. The last filter kept the
+exact dot shader to avoid three extra copies of the weights. The 140
+graphs matched all 8,008 LiteRT codes on 3-1. Submission through release
+averaged 61.761 ms per frame in one eight-image pass including startup.
+This short run measures the exact path separately from the sustained
+single-round comparison below.
 
 On 3-1, CPU image preparation and 3,219,194 verified GPU jobs overlapped
 419 seconds of inference. After six minutes of warmup, two cycles of

@@ -303,6 +303,19 @@ for section, at, value in ((nbg_fixture.STATES, 40+76+12, 0x444041f0), (nbg_fixt
     graph.write_bytes(nbg_fixture.rewrite(wide, lambda s: struct.pack_into('<I', s[section], at, value)))
     run('inspect', graph, reject=True)
 
+# A signed accumulator needs twice the output width. Both the port and
+# the descriptor must agree on the store, even if both type fields change.
+acc = run('compile', 'conv-acc', 16, 4, 1, 1, 1, 128, 1, 0, 1, 0, 1, 0, 1, data=b'\1' + bytes(4))
+graph.write_bytes(acc)
+assert run('emulate', graph, data=bytes([127])*64) == bytes([255])*128
+for word, bits in ((1, 8), (15, 1 << 20)):
+    def short_store(s):
+        struct.pack_into('<I', s[nbg_fixture.OUTPUT], 28, 2)
+        d = s[nbg_fixture.NN]
+        struct.pack_into('<I', d, word*4, struct.unpack_from('<I', d, word*4)[0] | bits)
+    graph.write_bytes(nbg_fixture.rewrite(acc, short_store))
+    run('inspect', graph, reject=True)
+
 # The SDK simulator allowed an integer descriptor that did not write
 # the result on silicon. Keep the word store when widening narrow data.
 widen = run('compile', 'cast', 'bool', 'i32', 3)
@@ -1478,6 +1491,16 @@ else:
         from onnx.reference import ReferenceEvaluator
         from import_onnx import bind_inputs, checked_graph
         node, info = helper.make_node, helper.make_tensor_value_info
+
+        # LabelEncoder v2 compares IEEE bit patterns. The Python
+        # evaluator's dictionary equates signed zeros and misses NaNs.
+        label = node('LabelEncoder', ['x'], ['y'], domain='ai.onnx.ml',
+                     keys_floats=[-0., 0., float('nan')], values_int64s=[1, 2, 3])
+        g = helper.make_graph([label], 'labels', [info('x', T.FLOAT, [4])], [info('y', T.INT64, [4])])
+        model = helper.make_model(g, opset_imports=[helper.make_opsetid('ai.onnx.ml', 2)])
+        compile_sequence(model, None, work / 'npucc', d / 'labels')
+        bits = struct.pack('<4I', 0x80000000, 0, 0x7fc00000, 0x7fc00001)
+        assert emulate(d / 'labels', work / 'npucc', dict(x=bits))['y'] == struct.pack('<4q', 1, 2, 3, -1)
 
         # A missing optional input has no buffer or graph name.
         has = node('OptionalHasElement', [''], ['y'])
@@ -2830,7 +2853,7 @@ else:
             tensors.append(numpy_helper.from_array(bs, 'bs'))
             node = helper.make_node
             nodes = [node('DequantizeLinear', ['x', 'xs', 'xz'], ['data']),
-                     node('DequantizeLinear', ['w', 'ws', 'wz'], ['weights'], axis=0),
+                     node('DequantizeLinear', ['w', 'ws'], ['weights'], axis=0),
                      node('DequantizeLinear', ['b', 'bs'], ['bias'], axis=0),
                      node('Conv', ['data', 'weights', 'bias'], ['scores'], group=group),
                      node('QuantizeLinear', ['scores', 'ys', 'yz'], ['y'])]

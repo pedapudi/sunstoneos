@@ -118,15 +118,17 @@ def reduction(op, x, shape, axes, keepdims, emit, lit, vector):
 
 
 def _sqrt_unit(v, emit, lit):
-    """Refine a float seed for the square root of a scaled mean square."""
+    """Refine a binary32 seed for sqrt(v) on normal binary32 magnitudes (e.g. [1/N, N])."""
     import numeric
 
     zero = lit(0.0, T.DOUBLE)
     one = lit(1.0, T.DOUBLE)
     half = lit(0.5, T.DOUBLE)
-    pos = numeric.double('Greater', (v, zero), {}, emit, lit)
+    is_inf = numeric.double('IsInf', (v,), {}, emit, lit)
+    gt_zero = numeric.double('Greater', (v, zero), {}, emit, lit)
+    pos = emit('And', gt_zero, emit('Not', is_inf))
     safe = numeric.double('Where', (pos, v, one), {}, emit, lit)
-    # safe lies in [1/N, 1], always normal in FP32; two Newton steps reach 53 bits.
+    # Any addressable tensor keeps [1/N, N] inside normal binary32; two Newton steps reach 53 bits.
     seed = numeric.cast(safe, T.DOUBLE, T.FLOAT, {}, emit, lit)
     y = numeric.cast(emit('Sqrt', seed), T.FLOAT, T.DOUBLE, {}, emit, lit)
     for _ in range(2):
@@ -134,7 +136,35 @@ def _sqrt_unit(v, emit, lit):
                        arithmetic('Add', y, arithmetic('Div', safe, y, emit, lit), emit, lit),
                        emit, lit)
     out = numeric.double('Where', (pos, y, zero), {}, emit, lit)
+    out = numeric.double('Where', (emit('And', is_inf, gt_zero), v, out), {}, emit, lit)
     return numeric.double('Where', (numeric.double('IsNaN', (v,), {}, emit, lit), v, out), {}, emit, lit)
+
+
+def l2(x, shape, axes, keepdims, emit, lit, vector):
+    """Scaled binary64 L2 norm along normalized distinct axes."""
+    import numeric
+
+    dims = tuple(shape)
+    axes = tuple(axes)
+    abs_x = numeric.double('Abs', (x,), {}, emit, lit)
+    if not axes:
+        return abs_x
+    zero = lit(0.0, T.DOUBLE)
+    one = lit(1.0, T.DOUBLE)
+    scale = reduction('ReduceMax', abs_x, dims, axes, 1, emit, lit, vector)
+    finite_pos = emit('And', numeric.double('Greater', (scale, zero), {}, emit, lit),
+                      emit('Not', numeric.double('IsInf', (scale,), {}, emit, lit)))
+    safe = numeric.double('Where', (finite_pos, scale, one), {}, emit, lit)
+    safe_x = numeric.double('Where', (finite_pos, x, zero), {}, emit, lit)
+    scaled = arithmetic('Div', safe_x, safe, emit, lit)
+    total = reduction('ReduceSum', arithmetic('Mul', scaled, scaled, emit, lit),
+                      dims, axes, 1, emit, lit, vector)
+    norm = arithmetic('Mul', safe, _sqrt_unit(total, emit, lit), emit, lit)
+    out = numeric.double('Where', (finite_pos, norm, scale), {}, emit, lit)
+    if not keepdims:
+        out_shape = [d for i, d in enumerate(dims) if i not in axes]
+        return emit('Reshape', out, vector(out_shape))
+    return out
 
 
 def mvn(x, shape, axes, eps, emit, lit, vector):

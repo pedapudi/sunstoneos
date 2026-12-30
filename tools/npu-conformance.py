@@ -810,13 +810,15 @@ def main():
     variant.add_argument('--host-only', action='store_true', help='replay graphs outside the board catalogue')
     variant.add_argument('--shuffle-stages', type=Path,
                          help='use a rebuilt ShuffleNetV2 graph or stage directory')
-    replay_parser.add_argument('--compiler', type=Path, default=CACHE / 'build/npu-toolkit/npucc')
+    replay_parser.add_argument('--compiler', type=Path)
     r = sub.add_parser('run')
     r.add_argument('output', type=Path, help='new output directory')
     w = sub.add_parser('worker')
     w.add_argument('work', type=Path)
     args = parser.parse_args()
     if args.command == 'replay':
+        from npu.graph_pack import native_compiler
+        args.compiler = native_compiler(args.compiler)
         return replay_host(args.compiler) if args.host_only else replay(args)
     return run(args) if args.command == 'run' else worker(args)
 

@@ -2,11 +2,11 @@
 """Compile a static ONNX graph to an A733 network binary on stdout."""
 import argparse
 import math
-import os
 from pathlib import Path
 import subprocess
 
-CACHE = Path(os.environ.get('SUNSTONE_CACHE', '~/.cache/sunstoneos')).expanduser()
+from graph_pack import native_compiler
+
 GLU = ('Split', 'Sigmoid', 'Mul')
 SWISH = (('Sigmoid', 'Mul'), ('Swish',))
 HALF_ACT = (('Sigmoid',), ('Tanh',))
@@ -723,8 +723,9 @@ def _expand_qlinear(model):
 
 def _expand_ml(model):
     """Express dense numeric preprocessing in the graph's core opset."""
+    import numpy as np
     import onnx
-    from onnx import TensorProto as T, helper
+    from onnx import TensorProto as T, helper, numpy_helper
 
     onnx.checker.check_model(model)
     if not any(not o.domain for o in model.opset_import):
@@ -732,19 +733,49 @@ def _expand_ml(model):
         # scalar parameters to be initializers without input ports.
         model.opset_import.append(helper.make_opsetid('', 13))
         model.ir_version = max(model.ir_version, 7)
+    core_version = next(o.version for o in model.opset_import if not o.domain)
+    ml_version = next(o.version for o in model.opset_import if o.domain == 'ai.onnx.ml')
     inferred = onnx.shape_inference.infer_shapes(model, check_type=True, strict_mode=True)
+
+    def inferred_types(graph):
+        out = {v.name: v.type.tensor_type for v in (*graph.input, *graph.value_info, *graph.output)}
+        out.update({v.name: helper.make_tensor_type_proto(v.data_type, v.dims).tensor_type
+                    for v in graph.initializer})
+        return out
+
+    types = inferred_types(inferred.graph)
+    if core_version < 26 and any(
+        n.domain == 'ai.onnx.ml' and n.op_type == 'LabelEncoder' and n.input
+        and (t := types.get(n.input[0])) is not None and t.elem_type in (T.FLOAT, T.DOUBLE)
+        for n in inferred.graph.node
+    ):
+        # Floating-point LabelEncoder compares exact IEEE-754 bits via BitCast
+        # so subnormals do not flush and infinities/NaNs stay ordinary words.
+        try:
+            model.CopyFrom(onnx.version_converter.convert_version(model, 26))
+        except RuntimeError as exc:
+            raise ValueError('cannot promote this graph to the BitCast opset') from exc
+        core_version = 26
+        inferred = onnx.shape_inference.infer_shapes(model, check_type=True, strict_mode=True)
+        types = inferred_types(inferred.graph)
+
     g = inferred.graph
-    types = {v.name: v.type.tensor_type for v in (*g.input, *g.value_info, *g.output)}
-    types.update({v.name: helper.make_tensor_type_proto(v.data_type, v.dims).tensor_type
-                  for v in g.initializer})
-    nodes, _, literal, emit = _new_nodes(g)
+    nodes, fresh, literal, emit = _new_nodes(g)
+    ml_numeric = (T.INT16, T.INT32, T.INT64, T.FLOAT, T.DOUBLE)
+
+    def add_tensor(array):
+        name = fresh()
+        g.initializer.append(numpy_helper.from_array(np.asarray(array), name))
+        return name
+
     for n in g.node:
         if n.domain != 'ai.onnx.ml':
             nodes.append(n)
             continue
         x, y = n.input[0], n.output[0]
         src = types.get(x)
-        if n.overload or src is None or src.elem_type not in (T.FLOAT, T.DOUBLE, T.INT32, T.INT64):
+        allowed = ml_numeric if n.op_type == 'LabelEncoder' else (T.FLOAT, T.DOUBLE, T.INT32, T.INT64)
+        if n.overload or src is None or src.elem_type not in allowed:
             raise ValueError(f'expected a dense numeric input for {n.op_type}')
         dtype = src.elem_type
         attrs = {a.name: helper.get_attribute_value(a) for a in n.attribute}
@@ -781,6 +812,122 @@ def _expand_ml(model):
                 offset, scale = offset[0], scale[0]
             centered = emit('Sub', x, literal(offset, T.FLOAT))
             emit('Mul', centered, literal(scale, T.FLOAT), dst=y)
+        elif n.op_type == 'LabelEncoder':
+            if ml_version < 2 or len(n.input) != 1 or len(n.output) != 1 or not x or not y:
+                raise ValueError('LabelEncoder requires ai.onnx.ml opset 2+ with one input and output')
+            if core_version < 9:
+                raise ValueError('LabelEncoder requires core opset 9 or later')
+
+            def read_list(prefix):
+                present = [k for k in (f'{prefix}_floats', f'{prefix}_int64s',
+                                       f'{prefix}_strings', f'{prefix}_tensor') if k in attrs]
+                if len(present) != 1:
+                    raise ValueError(f'LabelEncoder requires exactly one {prefix}_* attribute')
+                name = present[0]
+                if name.endswith('_strings'):
+                    raise ValueError('LabelEncoder does not support string keys or values')
+                if name.endswith('_tensor'):
+                    tp = attrs[name]
+                    if (tp.data_location or tp.external_data or tp.HasField('segment')
+                            or len(tp.dims) != 1 or tp.data_type not in ml_numeric):
+                        raise ValueError(f'LabelEncoder {name} must be a 1-D inline numeric tensor')
+                    return tp.data_type, numpy_helper.to_array(tp)
+                if name.endswith('_floats'):
+                    return T.FLOAT, np.asarray(attrs[name], dtype=np.float32)
+                return T.INT64, np.asarray(attrs[name], dtype=np.int64)
+
+            key_dtype, keys = read_list('keys')
+            val_dtype, vals = read_list('values')
+            if key_dtype != dtype or len(keys) != len(vals):
+                raise ValueError('LabelEncoder keys must match input type and values length')
+            dst = types.get(y)
+            if dst is not None and dst.elem_type not in (0, val_dtype):
+                raise ValueError('LabelEncoder values type disagrees with output type')
+            if 'default_tensor' in attrs:
+                dt = attrs['default_tensor']
+                if (dt.data_location or dt.external_data or dt.HasField('segment')
+                        or list(dt.dims) != [1] or dt.data_type != val_dtype):
+                    raise ValueError('LabelEncoder default_tensor must be a 1-element 1-D tensor matching values type')
+                default_val = numpy_helper.to_array(dt).reshape(())
+            elif val_dtype in (T.FLOAT, T.DOUBLE):
+                default_val = vals.dtype.type(attrs.get('default_float', -0.0))
+            else:
+                default_val = vals.dtype.type(attrs.get('default_int64', -1))
+
+            x_dims = None
+            if src.HasField('shape') and all(d.HasField('dim_value') for d in src.shape.dim):
+                x_dims = tuple(d.dim_value for d in src.shape.dim)
+                if any(d <= 0 for d in x_dims):
+                    raise ValueError('LabelEncoder requires nonempty static input dimensions')
+
+            # Version 2 compares the bit pattern, including signed zero.
+            # Version 4 equates all NaNs and keeps the last repeated key.
+            floating = key_dtype in (T.FLOAT, T.DOUBLE)
+            has_nan_key = False
+            if floating:
+                if key_dtype == T.FLOAT:
+                    u_type, u_np, mag_mask, inf_bits = T.UINT32, np.uint32, 0x7fffffff, 0x7f800000
+                else:
+                    u_type, u_np, mag_mask, inf_bits = T.UINT64, np.uint64, 0x7fffffffffffffff, 0x7ff0000000000000
+                canon_nan = inf_bits | 1
+                dedup = {}
+                for raw, v in zip(np.ascontiguousarray(keys).view(u_np).tolist(), vals):
+                    mag = raw & mag_mask
+                    if mag == 0 and ml_version >= 4:
+                        raw = 0
+                    elif mag > inf_bits and ml_version >= 4:
+                        raw = canon_nan
+                        has_nan_key = True
+                    dedup[raw] = v
+                cmp_dtype = u_np
+            else:
+                dedup = dict(zip(keys.tolist(), vals))
+                cmp_dtype = np.int32 if (key_dtype == T.INT16 and core_version < 11) else keys.dtype
+
+            k_count = len(dedup)
+            if x_dims is not None and math.prod(x_dims) * max(1, k_count) * max(4, keys.dtype.itemsize) >= 2**32:
+                raise ValueError('LabelEncoder broadcast exceeds 32-bit device address space')
+            if not k_count:
+                default_name = add_tensor(default_val)
+                if x_dims == ():
+                    emit('Identity', default_name, dst=y)
+                else:
+                    target_shape = literal(x_dims) if x_dims is not None else emit('Shape', x)
+                    emit('Expand', default_name, target_shape, dst=y)
+                continue
+
+            table_init = add_tensor(np.concatenate([
+                np.asarray(default_val, dtype=vals.dtype).reshape(1),
+                np.asarray(list(dedup.values()), dtype=vals.dtype),
+            ]))
+            keys_init = add_tensor(np.array(list(dedup.keys()), dtype=cmp_dtype).reshape(1, k_count))
+            slots_init = add_tensor(np.arange(1, k_count + 1, dtype=np.int32).reshape(1, k_count))
+            x_col = emit('Reshape', x, literal((-1, 1)))
+            if floating:
+                x_col = emit('BitCast', x_col, to=u_type)
+                has_zero_key = ml_version >= 4 and 0 in dedup
+                if has_zero_key or has_nan_key:
+                    mag = emit('BitwiseAnd', x_col, literal(mag_mask, u_type))
+                    if has_zero_key:
+                        x_col = emit('Where', emit('Equal', mag, literal(0, u_type)), literal(0, u_type), x_col)
+                    if has_nan_key:
+                        x_col = emit('Where', emit('Greater', mag, literal(inf_bits, u_type)),
+                                     literal(canon_nan, u_type), x_col)
+            elif key_dtype == T.INT16 and core_version < 11:
+                x_col = emit('Cast', x_col, to=T.INT32)
+            hit = emit('Where', emit('Equal', x_col, keys_init), slots_init, literal(0, T.INT32))
+            if k_count == 1:
+                idx = emit('Reshape', hit, literal((-1,)))
+            elif core_version >= 13:
+                idx = emit('ReduceSum', hit, literal((1,)), keepdims=0)
+            else:
+                idx = emit('ReduceSum', hit, axes=[1], keepdims=0)
+            if x_dims is not None and len(x_dims) == 1:
+                emit('Gather', table_init, idx, axis=0, dst=y)
+            else:
+                gathered = emit('Gather', table_init, idx, axis=0)
+                target_shape = literal(x_dims) if x_dims is not None else emit('Shape', x)
+                emit('Reshape', gathered, target_shape, dst=y)
         else:
             raise ValueError(f'unsupported ai.onnx.ml operator {n.op_type}')
     model.ir_version = max(model.ir_version, 4)
@@ -2301,8 +2448,7 @@ def main():
                         help='fix the shape of a live input without binding its values. Repeat for more inputs.')
     parser.add_argument('--fuse', action='store_true',
                         help='Fuse private pointwise arithmetic pairs or calibrated and prequantized image chains.')
-    parser.add_argument('--compiler', default=CACHE / 'build/npu-toolkit/npucc',
-                        help='path to npucc (default %(default)s)')
+    parser.add_argument('--compiler', help='use this npucc instead of building from source')
     args = parser.parse_args()
     # --affine consumes a trailing model path along with its scale/zero pairs.
     if args.model is None:
@@ -2338,10 +2484,10 @@ def main():
             if args.affine or args.weight_scales:
                 parser.error('--sequence takes --formats or --calibrate without --weight-scales')
             from sequence import compile_sequence
-            compile_sequence(model, args.formats, args.compiler, args.sequence, args.calibrate, fuse=args.fuse)
+            compile_sequence(model, args.formats, native_compiler(args.compiler), args.sequence, args.calibrate, fuse=args.fuse)
             return 0
         command, data = compile_args(model, args.formats, args.affine, args.calibrate, args.weight_scales)
-        return subprocess.run([args.compiler, *command], input=data).returncode
+        return subprocess.run([native_compiler(args.compiler), *command], input=data).returncode
     except (OSError, ValueError, subprocess.CalledProcessError, FloatingPointError, DecodeError, onnx.checker.ValidationError, onnx.shape_inference.InferenceError) as error:
         parser.error(str(error))
 
