@@ -1149,6 +1149,25 @@ graph.write_bytes(nbg_fixture.rewrite(models[0], cold_skip))
 run('emulate', graph, data=data, reject=True)
 
 
+# The private sum is x + real zero. Preserve every signed code through
+# an asymmetric channel pad, including both extremes and the zero code.
+small = [*identity[:2], '8', '16', *identity[4:]]
+copy = small, unit[1]
+zeros = small, bytes(12) + struct.pack('<2f', 1, 1)
+plus = [*add[:3], '16', *add[4:]]
+pad = ['compile', 'channels-i8', '8', '16', '2', '1', '2', '1', '-3', '-3']
+filters = np.eye(5, dtype='i1').tobytes() + bytes(20) + struct.pack('<5f', *([1]*5))
+drain = [*small[:4], '5', '5', *small[6:]], filters
+path = [copy, zeros, (plus, None), (pad, None), drain]
+names = [['x', 'a'], ['a', 'b'], ['a', 'b', 'sum'], ['sum', 'pad'], ['pad', 'y']]
+models, bindings, _ = _lower(work / 'npucc', path, names, dict(a=2, b=1, sum=1, pad=1, y=1), True, {})
+assert bindings == [['x', 'y']]
+graph.write_bytes(models[0])
+data = bytes(range(256))
+border = bytes([253])*128
+assert run('emulate', graph, data=data) == border + data + border*2
+
+
 # Each bank reads both channels but writes just one of them.
 def point(outputs, matrix):
     return sections_of(run('compile', 'conv', 16, 16, 2, outputs, 1, 0, 1, 0, 1, 0,

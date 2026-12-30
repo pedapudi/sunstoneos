@@ -310,7 +310,9 @@ def image_regions(stages, ports, chains, uses, banks):
         join = cmd[1] in ('concat-u8', 'concat-i8') and cmd[4:6] == ['1', '4']
         args, y = ports[start][:-1], ports[end-1][-1]
         pool = cmd[1] in ('maxpool-u8', 'maxpool-i8')
-        if (not (conv or join or pool or cmd[1] == 'add-i8') or stages[end-1][0][1] != cmd[1]
+        last = stages[end-1][0][1]
+        if (not (conv or join or pool or cmd[1] in ('add-i8', 'channels-i8'))
+                or (last != cmd[1] and (cmd[1], last) != ('conv-i8', 'classifier-i8'))
                 or any(i in banks for i in range(start, end))):
             readers.clear()
             continue
@@ -418,13 +420,36 @@ def resident_tail(plan, sizes, slices, live, start, stop):
     return cut, tail
 
 
+def resident_pad(compiler, cmd):
+    """Copy signed channels and emit their real zero using one pointwise filter."""
+    w, h, inputs, left, right = map(int, cmd[2:7])
+    outputs = left + inputs + right
+    # The two private images would otherwise be exported and read back.
+    # Charge the full dense MAC count, weights, bias and per-output scale.
+    cost = w*h*inputs*outputs + outputs*(inputs+8)*MAC_PER_BYTE
+    if cmd[8] != cmd[9] or cost >= 2*w*h*(inputs+outputs)*MAC_PER_BYTE:
+        return None
+    weights = bytearray(inputs*outputs)
+    weights[left*inputs:(left+inputs)*inputs:inputs+1] = bytes([1])*inputs
+    weights += bytes(4*outputs) + struct.pack('<f', 1)*outputs
+    candidate = ['compile', 'conv-i8', *cmd[2:5], str(outputs), *cmd[7:9], *cmd[7:9], '1', '0', '1']
+    return try_encode(compiler, candidate, weights)
+
+
 def residuals(compiler, payloads, stages, ports, tensors):
     """Place whole signed planes at the high end. The first filter
     refills once. Each skip stays live through its last reader."""
     start, stop, sizes = {}, {}, {}
     fields = [sections_of(p) for p in payloads]
     for i, ((cmd, _), (*args, y), f) in enumerate(zip(stages, ports, fields, strict=True)):
-        if cmd[1] not in ('conv-i8', 'add-i8') or len(f[7]) != 192 or tensors[y]['rank'] != '4':
+        if cmd[1] == 'channels-i8':
+            model = resident_pad(compiler, cmd)
+            if not model:
+                return None
+            fields[i] = f = sections_of(model)
+        elif cmd[1] not in ('conv-i8', 'add-i8', 'classifier-i8'):
+            return None
+        if len(f[7]) != 192 or (i + 1 < len(ports) and tensors[y]['rank'] != '4'):
             return None
         if i + 1 < len(ports):
             start[y] = i
@@ -454,15 +479,16 @@ def residuals(compiler, payloads, stages, ports, tensors):
         program.links += bool(i)
     ins, = struct.unpack_from('<I', fields[0][1], 40)
     outs, = struct.unpack_from('<I', fields[-1][2], 40)
-    return program.compile(compiler, ins, outs, 4, optional=True)
+    return program.compile(compiler, ins, outs, int(tensors[y]['rank']), optional=True)
 
 
 def branches(compiler, payloads, stages, ports, tensors, uses, rgb):
     """Place private writers in their joint output. Keep other DAGs as linked jobs."""
-    if any(cmd[1] == 'add-i8' for cmd, _ in stages):
-        if rgb:
-            return None
-        return residuals(compiler, payloads, stages, ports, tensors)
+    kinds = {cmd[1] for cmd, _ in stages}
+    if 'add-i8' in kinds:
+        return None if rgb else residuals(compiler, payloads, stages, ports, tensors)
+    if kinds & {'channels-i8', 'classifier-i8'}:
+        return None
     first, last = ports[0][0], ports[-1][-1]
     # image_regions has checked every use at the chain boundaries.
     # The linked jobs already agree on tensor shapes and quantization.
