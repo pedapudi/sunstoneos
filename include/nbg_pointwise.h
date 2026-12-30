@@ -58,6 +58,25 @@ static inline void nbg_pointwise_offsets(const struct nbg_pointwise *p, uint32_t
     *right = b;
 }
 
+/* Only dispatch geometry is three-dimensional. Tensor links retain every
+ * logical axis. Equal contiguous inputs can fold outer axes into planes. */
+static inline int nbg_byte_grid(uint32_t grid[3], unsigned rank, const uint32_t *sizes)
+{
+    if (!rank || rank > 6) return 0;
+    grid[0] = grid[1] = grid[2] = 1;
+    uint32_t count = 1;
+    for (unsigned i = 0; i < rank; ++i) {
+        if (!sizes[i] || sizes[i] > UINT32_MAX / count) return 0;
+        count *= sizes[i];
+        grid[i < 2 ? i : 2] *= sizes[i];
+    }
+    if (grid[0] > UINT16_MAX || grid[1] > UINT16_MAX) {
+        grid[0] = grid[1] = 1;
+        grid[2] = count;
+    }
+    return 1;
+}
+
 /* Rebuild a standalone byte residual descriptor from its declared
  * geometry and arithmetic fields. Return the required SRAM in bytes. */
 static inline uint32_t nbg_add_descriptor(uint32_t d[48], const uint32_t size[3],

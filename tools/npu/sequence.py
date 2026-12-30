@@ -1021,7 +1021,7 @@ def _lower(compiler, stages, ports, uses, fuse, rgb):
             if model is None:
                 # Only port A centers exactly. If B's correction cannot
                 # encode the zero, move both its affine and its binding.
-                cmd[5:9] = cmd[7:9] + cmd[5:7]
+                cmd[-6:-2] = cmd[-4:-2] + cmd[-6:-4]
                 ports[start][:2] = ports[start][1::-1]
                 model = subprocess.check_output([compiler, *cmd], input=data)
             payloads.append(model)

@@ -1018,9 +1018,9 @@ static int binary_image(const struct run *r, int shader)
 {
     struct npu_affine q[] = {affine(r->x), affine(r->x + 1), affine(r->y)};
     int sign = r->x[0].format == 3;
-    unsigned count = r->x[0].logical_bytes;
+    unsigned count = r->x[0].logical_bytes, rank = r->x[0].dimensions;
     if (!shader) {
-        if (!matches(r, npu_encode_add(r->canonical, r->x[0].sizes, q, sign))) return 0;
+        if (!matches(r, npu_encode_add(r->canonical, rank, r->x[0].sizes, q, sign))) return 0;
         npu_add_image(words(r, NBG_NN), r->input, r->input + count, r->output, count);
         return 1;
     }
@@ -1029,10 +1029,10 @@ static int binary_image(const struct run *r, int shader)
     if (!nbg_model_section(&r->model, NBG_LAYER, &layer) || layer.bytes < 7) return 0;
     enum image_arithmetic mode = !memcmp(layer.data, "AddQ31", 7) ? ADD_Q31 :
                                  !memcmp(layer.data, "MulQ31", 7) ? MUL_Q31 : MUL_FLOAT;
-    if (!matches(r, npu_encode_image(r->canonical, r->x[0].sizes, q, sign, channel, mode))) return 0;
+    if (!matches(r, npu_encode_image(r->canonical, rank, r->x[0].sizes, q, sign, channel, mode))) return 0;
     struct binary_q31 s;
     if (mode != MUL_FLOAT && !binary_scales(q, mode == ADD_Q31, &s)) return 0;
-    unsigned plane = r->x[0].sizes[0] * r->x[0].sizes[1];
+    unsigned plane = channel ? r->x[0].sizes[0] * r->x[0].sizes[1] : count;
     float scale = npu_mul_scale(q);
     const uint8_t *rhs = r->input + count;
     int bias = sign ? 128 : 0;

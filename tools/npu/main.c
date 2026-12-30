@@ -693,12 +693,23 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
     int qadd = !strcmp(a[0], "add-i8-q31"), qmul = !strcmp(a[0], "mul-i8-q31");
     int add = qadd || !strcmp(a[0], "add-u8") || !strcmp(a[0], "add-i8");
     int mul = qmul || !strcmp(a[0], "mul-u8") || !strcmp(a[0], "mul-i8");
-    if (((add || mul) && n == 10) || (mul && n == 11 && !strcmp(a[10], "channel"))) {
+    if ((add || mul) && n >= 9 && n <= 14) {
         int sign = a[0][4] == 'i';
-        uint32_t size[] = {number(a[1]), number(a[2]), number(a[3])};
-        struct npu_affine q[] = {affine(a+4, sign), affine(a+6, sign), affine(a+8, sign)};
-        if (add && !qadd) return npu_encode_add(b, size, q, sign);
-        return npu_encode_image(b, size, q, sign, n == 11, qadd ? ADD_Q31 : qmul ? MUL_Q31 : MUL_FLOAT);
+        uint32_t size[6] = {1, 1, 1, 1};
+        int channel = mul && !strcmp(a[n-1], "channel");
+        if (channel) --n;
+        int rank = 4;
+        if (!strcmp(a[1], "shape")) {
+            rank = n - 8;
+            if (rank < 1 || channel) return 0;
+            for (int i = 0; i < rank; ++i) size[i] = number(a[n-7-i]);
+        } else {
+            if (n != 10) return 0;
+            for (int i = 0; i < 3; ++i) size[i] = number(a[1+i]);
+        }
+        struct npu_affine q[] = {affine(a+n-6, sign), affine(a+n-4, sign), affine(a+n-2, sign)};
+        if (add && !qadd) return npu_encode_add(b, rank, size, q, sign);
+        return npu_encode_image(b, rank, size, q, sign, channel, qadd ? ADD_Q31 : qmul ? MUL_Q31 : MUL_FLOAT);
     }
     enum npu_op binary = !strcmp(a[0], "add") ? NPU_ADD : !strcmp(a[0], "sub") ? NPU_SUB :
                          !strcmp(a[0], "mul") ? NPU_MUL : 0;
@@ -1175,6 +1186,7 @@ int main(int argc, char **argv)
               "npucc compile dot-i8 W H K OUT GROUPS XS XZ YS YZ\n"
               "npucc compile mul-u8|mul-i8|mul-i8-q31 W H C AS AZ BS BZ YS YZ [channel]\n"
               "npucc compile add-u8|add-i8|add-i8-q31 W H C AS AZ BS BZ YS YZ\n"
+              "  For equal tensors, replace W H C with shape DIMS... (outermost first).\n"
               "npucc compile add|sub DIMS... [x DIMS...] [qY|f16]\n"
               "npucc compile mul DIMS... [x DIMS...] [qA qB qY]\n"
               "npucc compile mul-add|mul-add-rhs DIMS... [qX qZ f16 qM qY]\n"

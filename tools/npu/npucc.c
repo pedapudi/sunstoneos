@@ -779,12 +779,25 @@ static int image_scales(const struct npu_affine q[3], int sign)
     return 1;
 }
 
-size_t npu_encode_image(struct npu_buffer out, const u32 size[3], const struct npu_affine q[3],
+static void byte_ports(struct graph *g, unsigned rank, const u32 *shape,
+                       const struct npu_affine q[3], int sign, int channel)
+{
+    tensor(g->input, 1, 1, 1, 2 + sign, 2, bits(q[0].scale), q[0].zero, "input/output[0]");
+    tensor(g->input+28, 1, 1, 1, 2 + sign, 2, bits(q[1].scale), q[1].zero, "input/output[1]");
+    tensor(g->output, 1, 1, 1, 2 + sign, 2, bits(q[2].scale), q[2].zero, "uid_1_out_0");
+    extents(g->input, rank, shape);
+    extents(g->input + 28, rank, channel ? (u32[]){1, 1, shape[2], 1} : shape);
+    extents(g->output, rank, shape);
+}
+
+size_t npu_encode_image(struct npu_buffer out, unsigned rank, const u32 *shape, const struct npu_affine q[3],
                         int sign, int channel, enum image_arithmetic mode)
 {
+    u32 size[3];
+    if (!nbg_byte_grid(size, rank, shape) ||
+        (channel && (rank != 4 || shape[3] != 1 || size[2] != shape[2]))) return 0;
     u32 w = size[0], h = size[1], c = size[2], zero[3];
-    if (!image_scales(q, sign) || !w || !h || !c || w > UINT16_MAX || h > UINT16_MAX ||
-        c > UINT32_MAX / w / h) return 0;
+    if (!image_scales(q, sign)) return 0;
     int fixed = mode != MUL_FLOAT, add = mode == ADD_Q31;
     struct binary_q31 scale;
     if (fixed && (!sign || (add && channel) || !binary_scales(q, add, &scale))) return 0;
@@ -796,9 +809,7 @@ size_t npu_encode_image(struct npu_buffer out, const u32 size[3], const struct n
     u32 *state = states(&g, fixed ? BINARY_Q31_PROGRAM_BYTES : SHADER_BINARY_PROGRAM_BYTES);
     if (!state) return 0;
     *g.sram = SRAM_BASE;
-    tensor(g.input, w, h, c, 2 + sign, 2, bits(q[0].scale), q[0].zero, "input/output[0]");
-    tensor(g.input+28, b.width, b.rows, c, 2 + sign, 2, bits(q[1].scale), q[1].zero, "input/output[1]");
-    tensor(g.output, w, h, c, 2 + sign, 2, bits(q[2].scale), q[2].zero, "uid_1_out_0");
+    byte_ports(&g, rank, shape, q, sign, channel);
     pass(&g, 0, add ? "AddQ31" : fixed ? "MulQ31" : "TensorMul", 1, 1, 1, 1, 4);
     g.ranges[2] = 40;
     g.ranges[3] = bytes;
@@ -817,9 +828,10 @@ size_t npu_encode_image(struct npu_buffer out, const u32 size[3], const struct n
 
 /* Two equally shaped, independently quantized images. The NN combines
  * both products in output units before rounding and adding the output zero. */
-size_t npu_encode_add(struct npu_buffer out, const u32 size[3], const struct npu_affine q[3], int sign)
+size_t npu_encode_add(struct npu_buffer out, unsigned rank, const u32 *shape, const struct npu_affine q[3], int sign)
 {
-    const u32 w = size[0], h = size[1], c = size[2];
+    u32 size[3];
+    if (!nbg_byte_grid(size, rank, shape)) return 0;
     const int bias = sign ? 128 : 0;
     if (!image_scales(q, sign)) return 0;
     float left = q[0].scale / q[2].scale, right = q[1].scale / q[2].scale;
@@ -860,9 +872,7 @@ size_t npu_encode_add(struct npu_buffer out, const u32 size[3], const struct npu
 
     struct graph g = {0};
     if (!begin(&g, out, "add_NCHW", (struct layout){2,1,1,1,1,5,72,0,0,0,0,0})) return 0;
-    tensor(g.input, w, h, c, 2 + sign, 2, bits(q[0].scale), q[0].zero, "input/output[0]");
-    tensor(g.input+28, w, h, c, 2 + sign, 2, bits(q[1].scale), q[1].zero, "input/output[1]");
-    tensor(g.output, w, h, c, 2 + sign, 2, bits(q[2].scale), q[2].zero, "uid_1_out_0");
+    byte_ports(&g, rank, shape, q, sign, 0);
     pass(&g, 0, "TensorAdd", 1, 1, 2, 1, 4);
     const u32 patches[][7] = {{1,20,8,UINT32_MAX},{0,20,0,0,0,1},{1,136,1,1},{1,24,1},{1,28,2}};
     memcpy(g.patch, patches, sizeof patches);

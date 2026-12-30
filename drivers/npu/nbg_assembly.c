@@ -712,17 +712,22 @@ static int image_add(const struct nbg_model *m, const unsigned char *d, uint32_t
      * operand order when restoring the two different arithmetic paths. */
     if (!nbg_model_tensor(m, NBG_OUTPUT, 0, &out) || (right->format != 2 && !bias) || right->quantization != 2 ||
         out.format != right->format || out.quantization != 2 || right->zero_point + bias > 255 ||
-        b->source_offset != y->source_offset || right->dimensions != 4 || out.dimensions != 4 ||
-        out.sizes[3] != 1 || memcmp(right->sizes, out.sizes, 16)) return 0;
+        b->source_offset != y->source_offset || right->dimensions != out.dimensions ||
+        memcmp(right->sizes, out.sizes, out.dimensions * sizeof(uint32_t))) return 0;
     uint32_t zero, actual[48], expected[48];
     memcpy(actual, d, sizeof actual);
-    uint32_t width = out.sizes[0], pitch = width*out.sizes[1];
     if (left) {
-        if (m->header.operation_count != 2 || left->dimensions != 4 || a->source_offset || y->source_offset ||
-            memcmp(left->sizes, out.sizes, 16)) return 0;
+        uint32_t grid[3];
+        if (m->header.operation_count != 2 || left->dimensions != out.dimensions ||
+            a->source_offset || y->source_offset ||
+            memcmp(left->sizes, out.sizes, out.dimensions * sizeof(uint32_t)) ||
+            !nbg_byte_grid(grid, out.dimensions, out.sizes)) return 0;
+        memcpy(out.sizes, grid, sizeof grid);
         if (left->zero_point + bias > 255) return 0;
         zero = (uint8_t)left->zero_point;
-    } else {
+    } else if (out.dimensions != 4 || out.sizes[3] != 1) return 0;
+    uint32_t width = out.sizes[0], pitch = width*out.sizes[1];
+    if (!left) {
         uint32_t rows = actual[1] >> 19, start = y->source_offset;
         if (!width || width >= 8192 || !rows || rows > out.sizes[1] || out.sizes[1] >= 8192 ||
             start % width || start > pitch - rows*width ||

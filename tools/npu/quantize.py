@@ -20,7 +20,7 @@ def q31(scale):
     return (-q if scale < 0 else q), shift
 
 
-def requantize_i32(nodes, constants, src, dst, gain, zero, dtype, *, divisor=1):
+def requantize_i32(nodes, constants, src, dst, gain, zero, dtype, *, divisor=1, limits=None):
     """Append LiteRT's two integer rounding steps and a saturating byte cast."""
     from onnx import TensorProto as T, helper
 
@@ -82,9 +82,12 @@ def requantize_i32(nodes, constants, src, dst, gain, zero, dtype, *, divisor=1):
     if shift < 0:
         # Unlike the high product, the right shift rounds ties away from zero.
         mag = right(op('Add', mag, scalar(1 << (-shift-1))), -shift)
+    low, high = limits if limits is not None else (bounds.min, bounds.max)
+    if not bounds.min <= low <= zero <= high <= bounds.max:
+        raise ValueError('invalid activation range')
     z = scalar(zero & 0xffffffff)
-    lower = op('Sub', z, op('Min', mag, scalar(zero - bounds.min)))
-    upper = op('Add', z, op('Min', mag, scalar(bounds.max - zero)))
+    lower = op('Sub', z, op('Min', mag, scalar(zero - low)))
+    upper = op('Add', z, op('Min', mag, scalar(high - zero)))
     result = op('Where', neg, lower, upper)
     nodes.append(helper.make_node('Cast', [result], [dst], to=helper.np_dtype_to_tensor_dtype(dtype)))
 

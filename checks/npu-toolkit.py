@@ -1066,10 +1066,20 @@ def move_secondary(sections):
 graph.write_bytes(nbg_fixture.rewrite(signed, move_secondary))
 run('inspect', graph, reject=True)
 
+from sequence import _combine, _lower, _ports
+
+# A long flat vector dispatches as planes. No folded dimension may leak
+# into the physical link, including unused size fields.
+lut = run('compile', 'lookup', 'i8', 1, 0, 'i8', 1, 0, 65536, data=bytes(range(256)))
+mul = run('compile', 'mul-i8-q31', 'shape', 65536, 1, 0, 1, 0, 1, 0)
+ports = _ports(work / 'npucc', [lut, mul], [['x', 't'], ['t', 'b', 'y']])
+assert ports['y']['rank'] == '1' and ports['y']['sizes'] == '65536,1,1,1,1,1'
+graph.write_bytes(mul)
+assert run('emulate', graph, data=bytes(range(256))*256 + b'\1'*65536) == bytes(range(256))*256
+
 # Appending real-zero channels to a private projection can store them
 # in the same pass. Preserve nonzero UINT8 weight origins and separate
 # signed scales. A live unpadded result or a different fill blocks it.
-from sequence import _combine, _lower
 for signed in (False, True):
     suffix = '-i8' if signed else '-u8'
     zero = -7 if signed else 97

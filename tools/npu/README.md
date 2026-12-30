@@ -154,10 +154,11 @@ python3 tools/npu/import_tflite.py --keep-rgb model.tflite --sequence classifier
 The compiler builds the ONNX graph in memory. Replace `--sequence classifier`
 with `model.onnx` to inspect or edit the intermediate model instead.
 
-This emits an ONNX input transpose with permutation `[0,3,1,2]`.
+For an affine input this emits an ONNX transpose with permutation `[0,3,1,2]`.
 The compiler folds it into a private UINT8 input convolution.
 Feed NHWC bytes when the input dimensions in `plan.json` start with
-`3,width,height` (fastest first). Omit `--keep-rgb` for planar NCHW input.
+`3,width,height` (fastest first). Omit `--keep-rgb` for planar affine input.
+Plain UINT8 pixels that enter a typed graph through Cast keep LiteRT order.
 See [device measurements](../../docs/npu-conformance.md#interleaved-rgb).
 
 For a signed model, pass `--int8-rounding` to `import_tflite.py` to keep
@@ -167,6 +168,12 @@ The filter shader holds signed 32-bit sums in
 registers until it has applied both rounding steps. The default native
 path rounds once and allows more fusion. The [comparison](../../docs/npu-conformance.md#integer-convolution)
 separates the effects of rounding from agreement with the device.
+Broadcast Add and Sub align both byte operands with twenty fractional bits
+before rescaling. Mul scales the centered product. The compiler uses a lookup
+when a scalar or channel constant makes the result a function of one byte.
+For equal byte operands, `npucc` accepts `shape DIMS...` (outermost first)
+in place of `W H C`. The command grid can fold outer axes into planes
+while each tensor link retains its original dimensions.
 
 By default the translator requires all model outputs. To compile a subgraph,
 pass `--output-tensors` followed by the TFLite tensor indices in the desired

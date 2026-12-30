@@ -200,7 +200,7 @@ def pad_skips(compiler, stages, ports, uses):
     """Share a channel-padded skip with a private residual projection."""
     prepared = {}
     for i, (add, _) in enumerate(stages):
-        if i < 3 or add[1] not in ('add-i8', 'add-u8'):
+        if i < 3 or add[1] not in ('add-i8', 'add-u8') or add[2] == 'shape':
             continue
         signed = add[1] == 'add-i8'
         kind = 'conv-i8' if signed else 'conv'
@@ -312,6 +312,7 @@ def image_regions(stages, ports, chains, uses, banks):
         pool = cmd[1] in ('maxpool-u8', 'maxpool-i8')
         last = stages[end-1][0][1]
         if (not (conv or join or pool or cmd[1] in ('add-i8', 'channels-i8'))
+                or cmd[1] == 'add-i8' and cmd[2] == 'shape'
                 or (last != cmd[1] and (cmd[1], last) != ('conv-i8', 'classifier-i8'))
                 or any(i in banks for i in range(start, end))):
             readers.clear()

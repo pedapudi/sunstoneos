@@ -521,7 +521,8 @@ EXTRA_VERSIONS = {
     OP.RESIZE_BILINEAR: (3,), OP.RESIZE_NEAREST_NEIGHBOR: (3,), OP.BROADCAST_TO: (2, 3),
     OP.TRANSPOSE_CONV: (2, 3, 4), OP.CONV_2D: (6,), OP.DEPTHWISE_CONV_2D: (2,),
     OP.TRANSPOSE: (3, 4, 6), OP.SLICE: (5,), OP.STRIDED_SLICE: (3, 4), OP.SELECT: (3,),
-    OP.GATHER: (3,), OP.SUB: (3,), OP.MINIMUM: (3,), OP.MAXIMUM: (3,), OP.DIV: (2,),
+    OP.GATHER: (3,), OP.SUB: (2, 3), OP.MUL: (2,), OP.ADD: (2,), OP.MINIMUM: (3,), OP.MAXIMUM: (3,),
+    OP.DIV: (2,), OP.PACK: (2,), OP.CONCATENATION: (2,),
     OP.DEQUANTIZE: (3,), OP.CAST: (2, 3, 4, 5), OP.FULLY_CONNECTED: (5, 6, 7, 8, 9),
 }
 
@@ -890,6 +891,10 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix):
         activation = opts.FusedActivationFunction() if hasattr(opts, 'FusedActivationFunction') else ACT.NONE
         if activation and activation not in FUSED:
             raise ValueError('unsupported fused activation')
+        if accumulate and kind in BINARY:
+            # Apply the activation in output codes after the integer sum/product.
+            nodes.append(helper.make_node(typ, xs, ys))
+            return activation
         if kind not in RELU_LIMITS:
             nodes.append(helper.make_node(typ, xs, [y + '_raw'] if activation else ys, **attrs))
             x = y + '_raw'
@@ -995,7 +1000,18 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
         return [helper.make_node('Cast', [src], [indices], to=onnx.TensorProto.INT32),
                 helper.make_node('Gather', [store(dst + '_table', table), indices], [dst])]
 
-    def constant_binary(kind, source, k, codes, reverse, index, limits):
+    def channel_values(data, dims, logical):
+        # Folded constants can already be expanded over the image. Look
+        # at the values, not just the extents, before choosing a kernel.
+        if (data == data.flat[0]).all():
+            return data.reshape(-1)[:1]
+        if len(dims) == 4 and dims[0] == 1:
+            planes = np.moveaxis(data.reshape((1,)*(4-data.ndim) + data.shape), 1 if logical else 3, 0)
+            vals = planes[:, 0, 0, 0]
+            if (vals[:, None, None, None] == planes).all():
+                return vals
+
+    def constant_binary(kind, source, k, vals, reverse, index, limits):
         # A scalar map applies to every raw input code. Its arithmetic
         # and rounding must be independent of the preceding producer.
         x, src, _ = runtime[source]
@@ -1007,15 +1023,9 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
                 return binary_codes(kind, k, v, x, domain, y, limits)
             return binary_codes(kind, x, domain, k, v, y, limits)
 
-        if (codes == codes.flat[0]).all():
-            lookup(index, source, table(codes.flat[0]))
+        if len(vals) == 1:
+            lookup(index, source, table(vals[0]))
             return
-        if len(shape(y)) != 4 or shape(y)[0] != 1:
-            raise ValueError('expected channel constants on a single image')
-        planes = np.moveaxis(codes.reshape((1,)*(4-codes.ndim) + codes.shape), layout.index(1), 0)
-        vals = planes[:, 0, 0, 0]
-        if (vals[:, None, None, None] != planes).any():
-            raise ValueError('expected a scalar or one constant per channel')
         annotated.update((source, index))
         ends = [0, *(np.flatnonzero(vals[1:] != vals[:-1]) + 1), len(vals)]
         parts = []
@@ -1096,16 +1106,21 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
         if kind in moves and len(units) != 1:
             raise ValueError('a byte reorder must preserve scale, zero point and type')
         copy = kind in (OP.ARG_MAX, OP.ARG_MIN) or kind in moves
-        accumulate = kind in (OP.BATCH_MATMUL, OP.MEAN, OP.SUM)
+        accumulate = kind in (*BINARY, OP.BATCH_MATMUL, OP.MEAN, OP.SUM)
         if accumulate:
-            data = args if kind == OP.BATCH_MATMUL else args[:1]
+            data = args[:1] if kind in (OP.MEAN, OP.SUM) else args
             if (not all(j in q for j in (*data, *results)) or len(results) != 1
                     or len({q[j].Type() for j in q}) != 1):
                 raise ValueError('expected byte inputs and output of the same type')
         compare = kind in COMPARISONS
         if compare and (not all(j in q for j in args) or len({t.Type() for t in q.values()}) != 1):
             raise ValueError('expected two affine comparison inputs of the same type')
+        align = kind in (OP.ADD, OP.SUB)
+        if align:
+            unit = 2 * max(affine(q[j])[0] for j in args)
         representation = 'cmp' if compare else 'i32' if accumulate else 'wide' if copy else 'real'
+        if align:
+            representation = f'align{i}'  # The input unit depends on both operands.
         aliases = {}
         for j in args:
             if j not in q or j in aliases:
@@ -1114,11 +1129,12 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
             if key not in decoded:
                 scale, zero = affine(q[j])
                 name = f'typed{j}_{representation}'
-                if compare:
-                    # LiteRT compares centered codes in units of 1/256.
-                    # Tabulate that integer rounding before broadcasting.
+                if compare or align:
+                    # Tabulate both integer rounding steps before broadcasting.
+                    # Comparisons have eight fractional bits, sums have twenty.
                     domain = np.arange(256, dtype='u1').view(BYTES[q[j].Type()])
-                    table = fixed_mul((domain.astype('i8') - zero) << 8, scale).astype('i4')
+                    bits, gain = (20, scale / unit) if align else (8, scale)
+                    table = fixed_mul((domain.astype('i8') - zero) << bits, gain).astype('i4')
                     if j in runtime:
                         nodes.extend(table_nodes(row_view(j), name, table))
                         annotated.add(j)
@@ -1154,7 +1170,7 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
                 raise ValueError('expected a distinct result')
             if j in q:
                 aliases[j] = f'typed{j}'
-        emit(i, op, code, aliases, accumulate=accumulate)
+        activation = emit(i, op, code, aliases, accumulate=accumulate)
         for j in results:
             if j not in q:
                 continue
@@ -1166,12 +1182,17 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
             if accumulate:
                 scale, zero = affine(t)
                 x = q[args[0]]
-                gain = affine(x)[0]
-                if kind == OP.BATCH_MATMUL:
-                    gain *= affine(q[args[1]])[0]
+                gain = affine(x)[0] / scale
+                if align:
+                    gain = unit / ((1 << 20) * scale)
+                elif kind in (OP.MUL, OP.BATCH_MATMUL):
+                    a, b = (affine(q[v])[0] for v in args)
+                    gain = (np.float32(a) * np.float32(b) / np.float32(scale)
+                            if kind == OP.MUL else a * b / scale)
                 divisor = math.prod(shape(x)) // math.prod(shape(t)) if kind == OP.MEAN else 1
-                requantize_i32(nodes, constants, aliases[j], row, gain / scale, zero,
-                               BYTES[t.Type()], divisor=divisor)
+                limits = relu_limits(FUSED[activation], t) if activation else None
+                requantize_i32(nodes, constants, aliases[j], row, gain, zero,
+                               BYTES[t.Type()], divisor=divisor, limits=limits)
                 annotated.add(j)
             elif copy:
                 annotated.add(j)
@@ -1188,8 +1209,9 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
     for i, index in enumerate(inputs):
         name = f'x{i}' if i else 'x'
         if not byte_ports and unquantized(g.Tensors(index)):
-            if keep_rgb:
-                raise ValueError('--keep-rgb requires byte inputs')
+            t = g.Tensors(index)
+            if keep_rgb and (t.Type() != tf.TensorType.UINT8 or len(shape(t)) != 4 or shape(t)[3] != 3):
+                raise ValueError('--keep-rgb requires RGB byte inputs')
             define(index)
             values.append(plain[index])
             continue
@@ -1294,6 +1316,8 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
                                      OP.PRELU, OP.RELU_0_TO_1, OP.RELU_N1_TO_1):
             version = {OP.CONV_2D: 3, OP.DEPTHWISE_CONV_2D: 3, OP.FULLY_CONNECTED: 4}.get(kind, 2)
         versions = (1, version) if kind in (OP.QUANTIZE, OP.LEAKY_RELU) else (version,)
+        if kind == OP.SUB:
+            versions += (3,)  # Broadcast across more than four dimensions.
         if code.Version() not in versions:
             raise ValueError(f'unsupported builtin or version at operator {i}')
         if op.OutputsLength() != 1 or op.Outputs(0) in runtime or op.Outputs(0) in folded or op.Outputs(0) in casts:
@@ -1309,6 +1333,28 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
             continue
         dst = byte_name(index, i)
         logical = bool(sources) and sources[0] in rows
+        if binary and sources:
+            # Equal images, channel gates and scalar tables have compact byte
+            # kernels. Use integer tensor arithmetic for all other broadcasts.
+            dims = [shape(byte_tensor(j, scalar=True, batch_one=True)) for j in args]
+            out = shape(g.Tensors(index))
+            if np.broadcast_shapes(*dims) != out:
+                raise ValueError('invalid binary output shape')
+            if len(sources) == 1:
+                j = args[1] if sources[0] == args[0] else args[0]
+                k = dense(model, j, x.Type(), scalar=True)
+                vals = channel_values(codes(j, k), out, logical)
+                general = shape(x) != out or vals is None
+                if general and kind == OP.PRELU:
+                    raise ValueError('expected a scalar or channel slope')
+            else:
+                gate = (kind == OP.MUL and len(out) == 4 and not logical and
+                        out in dims and (1, 1, 1, out[-1]) in dims)
+                general = (kind == OP.SUB and sources[0] != sources[1] or
+                           dims[0] != dims[1] and not gate or (sources[1] in rows) != logical)
+            if general:
+                typed_affine(i, op, code, args, [index])
+                continue
         if logical and kind in IMAGE:
             if len(shape(x)) != 4 or shape(x)[0] != 1:
                 raise ValueError('expected a single image after reshape')
@@ -1474,12 +1520,8 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
                 continue
             if len(sources) == 1:
                 reverse = args[0] != sources[0]
-                j = args[0 if reverse else 1]
-                k = dense(model, j, x.Type(), scalar=True)
-                if before != after or np.broadcast_shapes(shape(k), after) != after:
-                    raise ValueError('expected a constant broadcast over an image')
                 runtime[index] = y, dst, yq
-                constant_binary(kind, sources[0], k, codes(j, k), reverse, index, limits)
+                constant_binary(kind, sources[0], k, vals, reverse, index, limits)
                 continue
             else:
                 if kind == OP.SUB:

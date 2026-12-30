@@ -104,7 +104,7 @@ size_t npu_reduce_sum(struct npu_buffer, unsigned format, unsigned rank, const u
 size_t npu_softmax_f32(struct npu_buffer, enum npu_reduction, unsigned rank, const uint32_t *sizes, uint32_t cols);
 size_t npu_mean_bytes(struct npu_buffer, const uint32_t size[3], struct npu_affine input,
                       struct npu_affine output, int sign, int away);
-size_t npu_encode_add(struct npu_buffer, const uint32_t size[3], const struct npu_affine q[3], int sign);
+size_t npu_encode_add(struct npu_buffer, unsigned rank, const uint32_t *shape, const struct npu_affine q[3], int sign);
 
 enum image_arithmetic { MUL_FLOAT, MUL_Q31, ADD_Q31 };
 /* Each output filter has k bytes, zero padding to a complete DP16
@@ -115,7 +115,7 @@ static inline uint32_t dot_pitch(uint32_t k)
 }
 size_t npu_dot_i8(struct npu_buffer, uint32_t w, uint32_t h, uint32_t k, uint32_t outputs,
                   uint32_t groups, struct npu_affine x, struct npu_affine y, const void *table);
-size_t npu_encode_image(struct npu_buffer, const uint32_t size[3], const struct npu_affine q[3],
+size_t npu_encode_image(struct npu_buffer, unsigned rank, const uint32_t *shape, const struct npu_affine q[3],
                         int sign, int channel, enum image_arithmetic);
 
 /* Beyond 256 every nonzero integer product saturates. Bound the

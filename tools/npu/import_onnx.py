@@ -1231,18 +1231,14 @@ def quantized_binary(graph, shapes, dtype):
             or out.input[0] != binary.output[0] or out.output[0] != graph.output[0].name
             or {name for node in (a, b, out) for name in node.input[1:]} != params.keys()):
         raise ValueError('expected compatible byte images, private dequantizations, Add or Mul and quantization')
-    # Equal-shape elementwise operations care only about storage order.
-    # Keep the last two axes contiguous and fold the rest into planes.
-    if max(dims[-2:]) > 65535:
-        if channel:
-            raise ValueError('channel multiplier exceeds image addressing')
-        c, h, w = math.prod(dims), 1, 1
-    else:
-        c, h, w = math.prod(dims[:-2]), (1, *dims)[-2], dims[-1]
     kind = binary.op_type.lower() + ('-i8' if dtype == TensorProto.INT8 else '-u8')
     if q31_rounding(binary, dtype):
         kind += '-q31'
-    args = ['compile', kind, str(w), str(h), str(c)]
+    args = ['compile', kind]
+    if len(dims) == 4 and dims[0] == 1:
+        args.extend(map(str, dims[:0:-1]))
+    else:
+        args.extend(('shape', *map(str, dims)))
     for node in (a, b, out):
         s, z = scalar_affine(*(params[name] for name in node.input[1:]), dtype=dtype)
         args.extend((format(s, '.9g'), str(z)))
@@ -1445,7 +1441,8 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
         if binary or qbinary or ops == ('Gather',):
             valid_rank = 1 <= len(dims) <= 6
         if tensor.elem_type != element or not valid_rank or min(dims) <= 0:
-            expected = 'rank 2 to 6' if product else 'rank 1 to 6' if binary or ops == ('Gather',) else f'rank {rank}'
+            expected = ('rank 2 to 6' if product else 'rank 1 to 6' if binary or qbinary or ops == ('Gather',)
+                        else f'rank {rank}')
             kind = onnx.TensorProto.DataType.Name(element).lower() if quantized else 'float32'
             raise ValueError(f'expected a static {expected} {kind} tensor for {value.name!r}')
         return dims
