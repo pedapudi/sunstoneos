@@ -667,6 +667,13 @@ static int integer_expression(const struct run *r, const struct operand *source,
                 else if (y >= bits) z = sx < 0 ? mask : 0;
                 else z = y ? ((uint64_t)sx >> y) | (sx < 0 ? UINT64_MAX << (64 - y) : 0) : (uint64_t)sx;
                 break;
+            case EX_CLZ: {
+                if (format != EX_U64) return 0;
+                uint64_t v = x;
+                z = 64;
+                while (v) { v >>= 1; --z; }
+                break;
+            }
             default: return 0;
             }
             value[inputs+i] = z & mask;

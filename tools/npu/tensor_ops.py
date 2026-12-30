@@ -652,7 +652,7 @@ _FULL = _HALF | _BINARY | _PREDICATES | {'Ceil', 'Sign', 'Where', 'Sqrt', 'Recip
                                          'Exp', 'Log', 'Erf', 'Sin', 'Cos', 'Tan', 'Mod'}
 _LOGIC = {'And', 'Or', 'Xor', 'Not', 'Equal', 'Where'}
 _BITS = {'BitwiseAnd', 'BitwiseOr', 'BitwiseXor', 'BitwiseNot', 'BitShift'}
-_INT_OPS = _BINARY | _BITS | {'Pow', 'Mod', 'Neg', 'Abs', 'Relu', 'Sign', 'Where'}
+_INT_OPS = _BINARY | _BITS | {'Pow', 'Mod', 'Neg', 'Abs', 'Relu', 'Sign', 'Where', 'Clz'}
 _TWO = _BINARY | (_BITS - {'BitwiseNot'}) | {'And', 'Or', 'Xor', 'Pow', 'Mod'}
 
 
@@ -961,7 +961,7 @@ def quant_layout(src, params, attrs, version):
     return axis, 0, broadcast
 
 
-def lower_math(model, scale_casts, byte):
+def lower_math(model, scale_casts, byte, clz):
     """Use ordinary ONNX nodes so these formulas share broadcasting, fusion and reductions."""
     import numeric
     version = model.opset_import[0].version
@@ -989,6 +989,10 @@ def lower_math(model, scale_casts, byte):
 
     def emit(op, *args, dst=None, **attrs):
         dst = dst or fresh()
+        if op == 'Clz':
+            # ONNX lacks CLZ. Only borrow Identity's type/shape inference.
+            clz.add(dst)
+            op = 'Identity'
         result.append(helper.make_node(op, args, [dst], **attrs))
         return dst
 
@@ -1086,6 +1090,46 @@ def lower_math(model, scale_casts, byte):
             if legacy:
                 emit('Reshape', x, vector(dims), dst=y)
 
+    def double_sum(x, src, axes, dst):
+        import fp64
+
+        reduced = tuple(axes)
+        if not reduced:
+            return x if src == dst else emit('Reshape', x, vector(dst))
+        if max(reduced) - min(reduced) + 1 == len(reduced):
+            first, last = min(reduced), max(reduced) + 1
+            outer = math.prod(src[:first])
+            k = math.prod(src[first:last])
+            inner = math.prod(src[last:])
+            cur = src
+        else:
+            kept = tuple(i for i in range(len(src)) if i not in reduced)
+            order = kept + reduced
+            x = emit('Transpose', x, perm=list(order))
+            cur = tuple(src[i] for i in order)
+            outer = math.prod(src[i] for i in kept)
+            k = math.prod(src[i] for i in reduced)
+            inner = 1
+        if k == 1:
+            return x if cur == dst else emit('Reshape', x, vector(dst))
+        flat, axis = (outer, k, inner), 1
+        if cur != flat:
+            x = emit('Reshape', x, vector(flat))
+        carry = None
+        length = k
+        while length > 1:
+            if length & 1:
+                tail = emit('Slice', x, vector([length - 1]), vector([length]), vector([axis]))
+                carry = tail if carry is None else fp64.arithmetic('Add', carry, tail, emit, lit)
+            half = length // 2
+            lo = emit('Slice', x, vector([0]), vector([half]), vector([axis]))
+            hi = emit('Slice', x, vector([half]), vector([2 * half]), vector([axis]))
+            x = fp64.arithmetic('Add', lo, hi, emit, lit)
+            length = half
+        if carry is not None:
+            x = fp64.arithmetic('Add', x, carry, emit, lit)
+        return x if (outer, 1, inner) == dst else emit('Reshape', x, vector(dst))
+
     def product(n, attrs):
         from numpy import broadcast_shapes
 
@@ -1095,6 +1139,11 @@ def lower_math(model, scale_casts, byte):
         if not all(x in values and values[x].HasField('shape') for x in args):
             result.append(n)  # Shape folding can resolve these before dispatch.
             return
+        is_double = values[args[0]].elem_type == T.DOUBLE
+        if is_double:
+            if (version < 26 or any(values[x].elem_type != T.DOUBLE for x in (*n.input, n.output[0]) if x)):
+                raise ValueError(f'{n.op_type} DOUBLE lowering requires opset 26 and matching DOUBLE ports')
+            import fp64
         dims = [tuple(d.dim_value for d in values[x].shape.dim) for x in args]
         if any(any(d <= 0 for d in s) for s in dims):
             raise ValueError(f'{n.op_type} needs known, nonempty dimensions')
@@ -1104,7 +1153,7 @@ def lower_math(model, scale_casts, byte):
             add = tuple(d.dim_value for d in bias.shape.dim)
             if not bias.HasField('shape') or broadcast_shapes(add, out) != out:
                 raise ValueError('Gemm bias must broadcast to the product shape')
-        if n.op_type == 'MatMul' and min(map(len, dims)) >= 2 and args[0] not in constants:
+        if not is_double and n.op_type == 'MatMul' and min(map(len, dims)) >= 2 and args[0] not in constants:
             a, b = (s[:-2] for s in dims)
             batch = math.prod(broadcast_shapes(a, b))
             if all(math.prod(s) in (1, batch) for s in (a, b)):
@@ -1173,9 +1222,13 @@ def lower_math(model, scale_casts, byte):
 
             def reduce_unused(x, axes, other):
                 unused = [j for j, i in enumerate(axes) if i not in needed and i not in other]
+                kept = tuple(i for j, i in enumerate(axes) if j not in unused)
                 if unused:
-                    x = reduce('ReduceSum', x, unused, keep=0)
-                return x, tuple(i for j, i in enumerate(axes) if j not in unused)
+                    if is_double:
+                        x = double_sum(x, sizes(axes), unused, sizes(kept))
+                    else:
+                        x = reduce('ReduceSum', x, unused, keep=0)
+                return x, kept
 
             z, left = reduce_unused(z, left, ports[0][1] if ports else ())
             if not ports:
@@ -1190,16 +1243,36 @@ def lower_math(model, scale_casts, byte):
             w = pack(w, right, batch, inner, cols)
             order = batch + rows + cols
             flat = matrix_shape(batch, rows, cols)
-            z = reshape(emit('MatMul', z, w), flat, sizes(order))
+            if is_double:
+                prefix = (math.prod(sizes(batch)),) if batch else ()
+                m_size, k_size, n_size = math.prod(sizes(rows)), math.prod(sizes(inner)), math.prod(sizes(cols))
+                prod_shape = prefix + (m_size, k_size, n_size)
+                if math.prod(prod_shape) * 8 >= 2**32:
+                    raise ValueError('DOUBLE contraction exceeds device addressing')
+                z_exp = reshape(z, prefix + (m_size, k_size), prefix + (m_size, k_size, 1))
+                w_exp = reshape(w, prefix + (k_size, n_size), prefix + (1, k_size, n_size))
+                prod = fp64.arithmetic('Mul', z_exp, w_exp, emit, lit)
+                z = double_sum(prod, prod_shape, [len(prefix) + 1], sizes(order))
+            else:
+                z = reshape(emit('MatMul', z, w), flat, sizes(order))
             ports.insert(0, (z, order))
         z = reorder(z, left, target)
         if attrs.get('alpha', 1) != 1:
-            z = emit('Mul', z, lit(attrs['alpha']))
+            if is_double:
+                z = fp64.arithmetic('Mul', z, lit(float(attrs['alpha']), T.DOUBLE), emit, lit)
+            else:
+                z = emit('Mul', z, lit(attrs['alpha']))
         if n.op_type == 'Gemm' and len(n.input) > 2 and n.input[2] and attrs.get('beta', 1) != 0:
             c = n.input[2]
             if attrs.get('beta', 1) != 1:
-                c = emit('Mul', c, lit(attrs['beta']))
-            z = emit('Add', z, c)
+                if is_double:
+                    c = fp64.arithmetic('Mul', c, lit(float(attrs['beta']), T.DOUBLE), emit, lit)
+                else:
+                    c = emit('Mul', c, lit(attrs['beta']))
+            if is_double:
+                z = fp64.arithmetic('Add', z, c, emit, lit)
+            else:
+                z = emit('Add', z, c)
         if z in args:
             emit('Identity', z, dst=n.output[0])
         else:
@@ -1978,6 +2051,39 @@ def lower_math(model, scale_casts, byte):
                 result.append(n)
                 emit('Cast', n.output[0], to=dtype, dst=y)
                 continue
+        if op in ('CumSum', 'CumProd') and values[n.input[0]].elem_type == T.DOUBLE:
+            import fp64
+            from import_onnx import _check_unroll
+            x, axis = n.input
+            attrs = {a.name: a.i for a in n.attribute}
+            dims = [d.dim_value for d in values[x].shape.dim]
+            if (axis not in constants or coefficient(axis).shape or not dims or min(dims) < 1
+                    or any(v not in (0, 1) for v in attrs.values())):
+                raise ValueError('expected a static binary64 scan with a scalar axis')
+            axis = int(coefficient(axis))
+            if not -len(dims) <= axis < len(dims):
+                raise ValueError('scan axis outside tensor rank')
+            axis %= len(dims)
+            count = dims[axis]
+            _check_unroll(count)
+            reverse, exclusive = attrs.get('reverse', 0), attrs.get('exclusive', 0)
+            combine, identity = ('Add', 0.) if op == 'CumSum' else ('Mul', 1.)
+            order = range(count-1, -1, -1) if reverse else range(count)
+            prefixes = []
+            if exclusive:
+                dims[axis] = 1
+                prefixes.append(emit('Expand', lit(identity, T.DOUBLE), vector(dims)))
+            acc = None
+            for i in order[:count-exclusive]:
+                item = emit('Slice', x, vector([i]), vector([i+1]), vector([axis]))
+                acc = item if acc is None else fp64.arithmetic(combine, acc, item, emit, lit)
+                prefixes.append(acc)
+            if reverse:
+                prefixes.reverse()
+            if len(prefixes) > 1:
+                emit('Concat', *prefixes, axis=axis)
+            result[-1].output[0] = n.output[0]
+            continue
         if op in numeric.DOUBLE_OPS:
             data = n.input[1:] if op == 'Where' else n.input
             expected = 3 if op == 'Where' else 1 if op in ('Abs', 'Neg', 'IsNaN', 'IsInf') else 2
@@ -2052,7 +2158,7 @@ def lower_math(model, scale_casts, byte):
         if op in _INDEXING:
             indexing(n, a)
             continue
-        if ((op in ('MatMul', 'Gemm', 'Einsum') and t.elem_type == T.FLOAT)
+        if ((op in ('MatMul', 'Gemm', 'Einsum') and t.elem_type in (T.FLOAT, T.DOUBLE))
                 or (op in ('MatMul', 'Einsum') and t.elem_type in (T.INT32, T.UINT32))):
             product(n, a)
             continue

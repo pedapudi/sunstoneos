@@ -1355,6 +1355,7 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
     original = model.graph
     model = inline_functions(model)
     scale_casts = {}
+    clz = set()
     empty = {}
     if formats is None and calibration is None:
         model, empty = _empty_outputs(model)
@@ -1366,8 +1367,8 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
                 (root / 'plan.json').write_text(json.dumps(plan, indent=2) + '\n')
                 root.rename(directory)
             return
-        model = expand_standard(model, scale_casts)
-    graph = checked_graph(model, infer=True)
+        model = expand_standard(model, scale_casts, clz)
+    graph = checked_graph(model, infer=True, clz=clz)
     if scale_casts:
         # The inferred float product shapes also describe a single-round
         # integer scale. Only bypass the private casts from QLinearMatMul.

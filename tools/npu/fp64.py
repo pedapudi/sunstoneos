@@ -33,11 +33,8 @@ def arithmetic(op, x, y, emit, lit):
 
     def normalize(sig, exponent):
         # Move the leading one to bit 55. Zero is handled separately.
-        for k in (32, 16, 8, 4, 2, 1):
-            small = emit('Less', sig, u(1 << (56-k)))
-            sig = emit('Where', small, left(sig, k), sig)
-            exponent = emit('Where', small, emit('Sub', exponent, u(k)), exponent)
-        return sig, exponent
+        k = emit('Sub', emit('Clz', sig), u(8))
+        return emit('BitShift', sig, k, direction='LEFT'), emit('Sub', exponent, k)
 
     def unpack(mag, normal):
         e = right(mag, 52)

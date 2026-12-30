@@ -1325,6 +1325,7 @@ static unsigned division_prefix(unsigned format)
 
 static unsigned integer_length(unsigned format, unsigned op)
 {
+    if (op == EX_CLZ) return format == EX_U64 ? 24 : 0;
     if (op == EX_POW) return format == EX_I64 ? 25 : format == EX_I32 ? 10 : 0;
     if (division(op)) {
         unsigned sign = expression_signed(format), wide = expression_wide(format);
@@ -1415,6 +1416,34 @@ static u32 *wide_alu(u32 *p, unsigned format, unsigned op, u32 dst, u32 a, u32 b
 {
     u32 ah = a+PAIR, bh = b+PAIR, high = dst+PAIR;
     if (op == EX_MUL) return word_product(p, 4*PAIR, 4*dst, 4*a, 4*b) - 4;
+    if (op == EX_CLZ) {
+        /* Exact branchless 64-bit count leading zeros (0..64, clz(0) = 64)
+         * using verified unsigned ALU instructions. High word is always zero. */
+        enum { W = 4, T, N, C }; /* t1.xyzw */
+        p = coordinate(p, SELECT, W, 4*ah, 4*ah, 4*a);
+        p[-4] |= 11u << 6; /* NZ: W = ah ? ah : a */
+        p = coordinate(p, CMP, N, 4*ah, DZ, -1);
+        p[-4] |= EQ << 6;
+        literal(p-4, 32); /* N = (ah == 0) ? 32 : 0 */
+        for (u32 step = 16; step >= 2; step >>= 1) {
+            p = word_imm(p, RSHIFT, T, W, step);
+            p = coordinate(p, SELECT, W, T, T, W);
+            p[-4] |= 11u << 6;
+            p = word_imm(p, ADD, C, N, step);
+            p = coordinate(p, SELECT, N, T, N, C);
+            p[-4] |= 11u << 6;
+        }
+        /* W is now in 0..3: add 1 when W < 2 and another 1 when W == 0. */
+        p = word_imm(p, RSHIFT, T, W, 1);
+        p = word_imm(p, ADD, C, N, 1);
+        p = coordinate(p, SELECT, N, T, N, C);
+        p[-4] |= 11u << 6;
+        p = word_imm(p, ADD, C, N, 1);
+        p = coordinate(p, MOV, 4*high, -1, -1, DZ);
+        p = coordinate(p, SELECT, 4*dst, W, N, C);
+        p[-4] |= 11u << 6;
+        return p - 4;
+    }
     if (op == EX_ADD || op == EX_SUB) {
         p = integer_alu(p, EX_U32, op, 1, a, b, 0) + 4;
         p = integer_alu(p, EX_U32, op == EX_ADD ? EX_LT : EX_GT, 2, 1, a, 0) + 4;
@@ -1639,7 +1668,8 @@ u32 shader_expression_bytes(unsigned format, unsigned inputs, unsigned count, co
         if (format != EX_BOOL && n.op == EX_WHERE && n.a >= inputs &&
             !expression_comparison(nodes[n.a-inputs].op) && !expression_classifies(nodes[n.a-inputs].op)) return 0;
         if (expression_integer(format)) {
-            if (!integer_code[n.op] && !expression_comparison(n.op) && !division(n.op) && n.op != EX_POW) return 0;
+            if (!integer_code[n.op] && !expression_comparison(n.op) && !division(n.op) &&
+                n.op != EX_POW && n.op != EX_CLZ) return 0;
             if (format == EX_BOOL && !expression_comparison(n.op) && n.op != EX_WHERE &&
                 n.op != EX_AND && n.op != EX_OR && n.op != EX_XOR && n.op != EX_NOT) return 0;
             unsigned length = integer_length(format, n.op);
@@ -3011,7 +3041,7 @@ unsigned shader_decode_expression(unsigned format, unsigned output, unsigned inp
             break;
         case SELECT:
             if ((a[3] & 7) == UNIFORM) kind = EX_ERF;
-            else if (cond == 11) kind = EX_WHERE;
+            else if (cond == 11) kind = format == EX_U64 && (a[0] >> 16 & 15) == 1 ? EX_CLZ : EX_WHERE;
             else kind = (a[3] & 7) == IMMEDIATE ? EX_RELU : cond == 1 ? EX_MIN : EX_MAX;
             break;
         case CMP: case SET:
