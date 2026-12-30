@@ -637,6 +637,10 @@ if hasattr(tf.TensorType, 'INT4') and hasattr(onnx.TensorProto, 'INT4'):
     PLAIN[tf.TensorType.INT4] = helper.tensor_dtype_to_np_dtype(onnx.TensorProto.INT4)
 REDUCE = {OP.MEAN: 'ReduceMean', OP.SUM: 'ReduceSum', OP.REDUCE_PROD: 'ReduceProd',
           OP.REDUCE_MAX: 'ReduceMax', OP.REDUCE_MIN: 'ReduceMin'}
+UNSORTED = {OP.UNSORTED_SEGMENT_SUM: ('add', tf.UnsortedSegmentSumOptions),
+            OP.UNSORTED_SEGMENT_PROD: ('mul', tf.UnsortedSegmentProdOptions),
+            OP.UNSORTED_SEGMENT_MIN: ('min', tf.UnsortedSegmentMinOptions),
+            OP.UNSORTED_SEGMENT_MAX: ('max', tf.UnsortedSegmentMaxOptions)}
 FLOAT_OPS = {
     OP.ADD: ('Add', tf.AddOptions, 2), OP.MUL: ('Mul', tf.MulOptions, 2), OP.SUB: ('Sub', tf.SubOptions, 2),
     OP.FLOOR_DIV: ('Div', tf.FloorDivOptions, 2), OP.FLOOR_MOD: ('Mod', tf.FloorModOptions, 2),
@@ -703,6 +707,7 @@ FLOAT_OPS = {
     OP.SHAPE: ('Identity', tf.ShapeOptions, 1),
     OP.BROADCAST_ARGS: ('Identity', None, 2),
     OP.SEGMENT_SUM: ('ScatterND', tf.SegmentSumOptions, 2),
+    **{k: ('ScatterND', cls, 3) for k, (_, cls) in UNSORTED.items()},
     OP.RANGE: ('Range', tf.RangeOptions, 3),
     OP.TOPK_V2: ('TopK', tf.TopKV2Options, 2),
     OP.ONE_HOT: ('OneHot', tf.OneHotOptions, 4),
@@ -1713,25 +1718,48 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix, states):
                 xs = [store(y + '_zero', np.zeros((1,), dtype)), store(y + '_shape', np.asarray(before, 'i8'))]
             else:
                 typ, xs = 'Identity', [store(y + '_zero', np.zeros((), dtype))]
-        elif kind == OP.SEGMENT_SUM:
-            # The final sorted id determines the allocation. Each index
-            # selects a full slice, repeated ids accumulate into that slice.
+        elif kind == OP.SEGMENT_SUM or kind in UNSORTED:
             after = shape(g.Tensors(results[0]))
             t = g.Tensors(args[0]).Type()
-            if (aliases or not before or t not in (tf.TensorType.INT32, tf.TensorType.FLOAT32)
-                    or g.Tensors(results[0]).Type() != t or xs[1] not in constants
+            id_shape = shape(g.Tensors(args[1]))
+            if (aliases or not id_shape or before[:len(id_shape)] != id_shape
+                    or t not in (tf.TensorType.INT32, tf.TensorType.FLOAT32) or g.Tensors(results[0]).Type() != t
                     or g.Tensors(args[1]).Type() != tf.TensorType.INT32):
-                raise ValueError('SegmentSum requires fixed INT32 ids and FLOAT32 or INT32 data')
-            ids = constants[xs[1]]
-            if (ids.shape != before[:1] or ids[0] != 0 or (ids < 0).any()
-                    or (np.diff(ids).astype('u4') > 1).any()
-                    or after != (int(ids[-1]) + 1, *before[1:])):
-                raise ValueError('expected sorted, contiguous segment ids starting at zero')
-            zero = store(y + '_zero', np.array(0, dtype=PLAIN[t]))
-            dims = store(y + '_dims', np.asarray(after, 'i8'))
-            nodes.append(helper.make_node('Expand', [zero, dims], [y + '_base']))
-            xs = [y + '_base', store(y + '_ids', ids.astype('i8')[:, None]), x]
-            attrs['reduction'] = 'add'
+                raise ValueError('expected INT32 segment ids indexing a prefix of FLOAT32 or INT32 data')
+            ids = constants.get(xs[1])
+            if kind == OP.SEGMENT_SUM:
+                if (ids is None or ids.ndim != 1 or ids[0] != 0 or (ids < 0).any()
+                        or (np.diff(ids).astype('u4') > 1).any()):
+                    raise ValueError('expected fixed sorted contiguous segment ids starting at zero')
+                count, mode = int(ids[-1]) + 1, 'add'
+            else:
+                size = integers(args[2])
+                if size.size != 1 or g.Tensors(args[2]).Type() != tf.TensorType.INT32:
+                    raise ValueError('expected one fixed INT32 segment count')
+                count, mode = int(size[0]), UNSORTED[kind][0]
+            if count <= 0 or after != (count, *before[len(id_shape):]) or (ids is not None and (ids >= count).any()):
+                raise ValueError('inconsistent segment count, ids or output shape')
+            # LiteRT skips negative ids. ScatterND wraps them, so redirect
+            # those updates into one extra row and discard it after reduction.
+            skip = ids is None or (ids < 0).any()
+            if ids is not None:
+                index = store(y + '_ids', np.where(ids < 0, count, ids).astype('i8')[..., None])
+            else:
+                nodes.append(helper.make_node('Max', [xs[1], store(y + '_minus1', np.int32(-1))], [y + '_index']))
+                nodes.append(helper.make_node('Cast', [y + '_index'], [y + '_wide'], to=onnx.TensorProto.INT64))
+                index = y + '_ids'
+                nodes.append(helper.make_node('Unsqueeze', [y + '_wide', store(y + '_axis', np.array([-1], 'i8'))], [index]))
+            limits = np.finfo('f4') if t == tf.TensorType.FLOAT32 else np.iinfo('i4')
+            initial = {'add': 0, 'mul': 1, 'max': limits.min, 'min': limits.max}[mode]
+            base = store(y + '_initial', np.array(initial, dtype=PLAIN[t]))
+            dims = store(y + '_dims', np.asarray((count + int(skip), *after[1:]), 'i8'))
+            nodes.append(helper.make_node('Expand', [base, dims], [y + '_base']))
+            xs = [y + '_base', index, x]
+            attrs['reduction'] = mode
+            if skip:
+                nodes.append(helper.make_node('ScatterND', xs, [y + '_all'], **attrs))
+                typ, attrs = 'Slice', {}
+                xs = [y + '_all', store(y + '_start', np.array([0], 'i8')), store(y + '_end', np.array([count], 'i8'))]
         elif kind in (OP.RANK, OP.SHAPE, OP.BROADCAST_ARGS):
             out = g.Tensors(results[0])
             if results[0] in aliases or out.Type() not in (tf.TensorType.INT32, tf.TensorType.INT64):

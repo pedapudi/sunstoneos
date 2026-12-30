@@ -1,4 +1,4 @@
-"""Lower terminal ONNX NonMaxSuppression to fixed-shape tensor ops and a final Compress."""
+"""Lower ONNX NonMaxSuppression to fixed-shape tensor ops and a final Compress."""
 import math
 
 from onnx import TensorProto as T, checker, defs, helper, numpy_helper, shape_inference
@@ -67,7 +67,7 @@ def _static_cap(graph, name):
 
 
 def lower(model):
-    """Replace a terminal NonMaxSuppression with fixed-shape selection and a final Compress."""
+    """Expose the selected rows to the same bounded consumers as ordinary Compress."""
     if not any(not n.domain and n.op_type == 'NonMaxSuppression' for n in model.graph.node):
         return model
     if (model.functions or model.training_info or model.graph.sparse_initializer
@@ -94,9 +94,6 @@ def _lower_one(graph, idx):
     if len(node.output) != 1 or not node.output[0] or not 2 <= len(node.input) <= 5:
         raise ValueError('invalid NonMaxSuppression signature')
     y_name = node.output[0]
-    out_value = next((v for v in graph.output if v.name == y_name), None)
-    if out_value is None or any(y_name in n.input for n in graph.node):
-        raise ValueError('NonMaxSuppression must be a terminal graph output')
 
     attrs = {a.name: helper.get_attribute_value(a) for a in node.attribute}
     center = attrs.pop('center_point_box', 0)
@@ -137,7 +134,9 @@ def _lower_one(graph, idx):
     iou_dims = check_param(iou_name, T.FLOAT, 'iou_threshold')
     score_dims = check_param(score_name, T.FLOAT, 'score_threshold')
 
-    out_type = out_value.type.tensor_type
+    if y_name not in values:
+        raise ValueError('missing NonMaxSuppression output type')
+    out_type = values[y_name].type.tensor_type
     if out_type.elem_type and out_type.elem_type != T.INT64:
         raise ValueError('NonMaxSuppression output must be INT64')
     if out_type.HasField('shape'):
@@ -258,15 +257,12 @@ def _lower_one(graph, idx):
         mask = emit('Reshape', masks_gk, literal((total_rows,)))
 
     nodes.append(helper.make_node('Compress', [rows, mask], [y_name], axis=0))
-    kept = list(graph.node[:idx]) + list(graph.node[idx + 1:])
-    del graph.node[:]
-    graph.node.extend(kept)
+    # Keep consumers after the new producer in topological order.
+    tail = graph.node[idx + 1:]
+    del graph.node[idx:]
     graph.node.extend(nodes)
-
-    for i in range(len(graph.value_info) - 1, -1, -1):
-        if graph.value_info[i].name == y_name:
-            del graph.value_info[i]
-    out_value.type.CopyFrom(helper.make_tensor_type_proto(T.INT64, [None, 3]))
+    graph.node.extend(tail)
+    out_type.CopyFrom(helper.make_tensor_type_proto(T.INT64, [None, 3]).tensor_type)
 
 
 def lite_nms(nodes, store, xs, ys, boxes, limit, sigma):

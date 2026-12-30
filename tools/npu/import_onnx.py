@@ -989,39 +989,62 @@ def inline_functions(model):
     return model
 
 
-def _static_scalar(model, i, predicate, dtype):
-    """Evaluate only the dependencies of a control input."""
-    from onnx import TensorProto, helper, numpy_helper
+def _static_tensor(model, prior, name, dtypes, *, value_info=None, target='_static'):
+    """Evaluate a pure tensor expression over prior nodes into a numpy array, or None."""
+    from onnx import AttributeProto, TypeProto, helper, numpy_helper
 
     graph = model.graph
-    node = graph.node[i]
-    if not predicate:
-        raise ValueError('Loop requires a fixed trip count')
-    needed = {predicate}
+    inputs = {v.name for v in graph.input}
+    if not name or name in inputs:
+        return None
+    needed = {name}
     producers = []
-    for n in reversed(graph.node[:i]):
+    for n in reversed(prior):
         if not needed.isdisjoint(n.output):
+            if (n.domain or n.op_type in _CONTAINER_OPS - {'OptionalHasElement'}
+                    or any(a.type in (AttributeProto.GRAPH, AttributeProto.GRAPHS) for a in n.attribute)):
+                return None
             producers.append(n)
             needed.update(x for x in n.input if x)
-    # Keep a consumer for a predicate that may itself be an initializer.
-    target = node.output[0]
-    test = helper.make_graph([*reversed(producers), helper.make_node('Identity', [predicate], [target])],
-                             'condition', list(graph.input),
-                             [helper.make_tensor_value_info(target, dtype, None)],
-                             initializer=[t for t in graph.initializer if t.name in needed],
-                             value_info=[v for v in graph.value_info if v.name in needed])
-    test = _fold_shapes(model, _canonical_graph(test, keep_outputs=True))
-    name = test.node[-1].input[0]
-    cond = next((t for t in test.initializer if t.name == name), None)
-    if (cond is None or cond.data_type != dtype or math.prod(cond.dims) != 1
-            or cond.data_location or cond.external_data or cond.HasField('segment')
-            or any(v.name == name for v in graph.input)):
+    if not producers:
+        t = next((t for t in graph.initializer if t.name == name), None)
+        if (t is not None and t.data_type in dtypes and not t.data_location
+                and not t.external_data and not t.HasField('segment')):
+            return numpy_helper.to_array(t)
+        return None
+    vis = graph.value_info if value_info is None else value_info
+    probe = helper.make_graph(
+        [*reversed(producers), helper.make_node('Identity', [name], [target])],
+        'static',
+        [v for v in graph.input if v.type.HasField('tensor_type')],
+        [helper.make_value_info(target, TypeProto())],
+        initializer=[t for t in graph.initializer if t.name in needed],
+        value_info=[v for v in vis if v.name in needed and v.type.HasField('tensor_type')],
+    )
+    folded = _fold_shapes(model, _canonical_graph(probe, keep_outputs=True))
+    final = folded.node[-1].input[0]
+    t = next((t for t in folded.initializer if t.name == final), None)
+    if (t is None or t.data_type not in dtypes or final in inputs
+            or t.data_location or t.external_data or t.HasField('segment')):
+        return None
+    return numpy_helper.to_array(t)
+
+
+def _static_scalar(model, i, predicate, dtype):
+    """Evaluate only the dependencies of a control input."""
+    from onnx import TensorProto
+
+    node = model.graph.node[i]
+    if not predicate:
+        raise ValueError('Loop requires a fixed trip count')
+    arr = _static_tensor(model, model.graph.node[:i], predicate, (dtype,), target=node.output[0])
+    if arr is None or arr.size != 1:
         if node.op_type == 'If':
             return None
         if dtype == TensorProto.INT64:
             raise ValueError('Loop requires a fixed trip count')
         raise ValueError(f'{node.op_type} requires a static boolean condition')
-    return numpy_helper.to_array(cond).item()
+    return arr.item()
 
 
 def _select_branch(model, i):
@@ -1237,6 +1260,13 @@ def _unroll(model, i):
 
     for j, name in enumerate(inputs):
         value = values[name]
+        if loop and j < states and not value.type.HasField('tensor_type'):
+            kind = value.type.WhichOneof('value')
+            if (kind not in ('sequence_type', 'optional_type')
+                    or body.input[j + 2].type.WhichOneof('value') != kind
+                    or body.output[j + 1].type.WhichOneof('value') != kind):
+                raise ValueError('recurrence body container type mismatch')
+            continue
         dims, dtype = shape(value), value.type.tensor_type.elem_type
         if batched:
             if not dims or dims[0] != batches:
@@ -2094,6 +2124,339 @@ def _lower_tfidf(graph, version):
     graph.node.extend(nodes)
 
 
+_CONTAINER_OPS = frozenset({
+    'Optional', 'OptionalHasElement', 'OptionalGetElement',
+    'SequenceEmpty', 'SequenceConstruct', 'SequenceInsert',
+    'SequenceAt', 'SequenceErase', 'SequenceLength',
+    'ConcatFromSequence', 'SplitToSequence',
+})
+
+
+class _SplitView:
+    """Compact O(1) lazy view of a regular SplitToSequence axis."""
+    __slots__ = ('src', 'axis', 'dim', 'chunk', 'squeeze', 'count')
+
+    def __init__(self, src, axis, dim, chunk, squeeze):
+        self.src, self.axis, self.dim, self.chunk, self.squeeze = src, axis, dim, chunk, squeeze
+        self.count = (dim + chunk - 1) // chunk if dim else 0
+
+    def __len__(self):
+        return self.count
+
+    def __getitem__(self, i):
+        if not 0 <= i < self.count:
+            raise IndexError(i)
+        start = i * self.chunk
+        return (self.src, self.axis, start, min(self.chunk, self.dim - start), self.squeeze, self.dim)
+
+    def to_list(self):
+        _check_unroll(self.count)
+        return [self[i] for i in range(self.count)]
+
+
+def _subgraph_refs(graph):
+    """Collect outer value names referenced inside nested control-flow subgraphs."""
+    from onnx import AttributeProto
+
+    refs = set()
+
+    def walk(g, nested):
+        local = {v.name for v in g.input} | {t.name for t in g.initializer} if nested else set()
+        for n in g.node:
+            if nested:
+                refs.update(x for x in n.input if x and x not in local)
+            for a in n.attribute:
+                if a.type == AttributeProto.GRAPH:
+                    walk(a.g, True)
+                elif a.type == AttributeProto.GRAPHS:
+                    for sub in a.graphs:
+                        walk(sub, True)
+            if nested:
+                local.update(y for y in n.output if y)
+        if nested:
+            refs.update(v.name for v in g.output if v.name and v.name not in local)
+
+    walk(graph, False)
+    return refs
+
+
+def _normalize_containers(model):
+    """Normalize statically known Optional and Sequence values into tensor edges."""
+    import onnx
+    from onnx import TensorProto as T, helper
+
+    graph = model.graph
+    if not any(not n.domain and n.op_type in _CONTAINER_OPS for n in graph.node):
+        return False
+    version = model.opset_import[0].version
+    onnx.checker.check_model(model)
+    inferred = onnx.shape_inference.infer_shapes(model, check_type=True, strict_mode=True)
+    types = {v.name: v.type for v in (*inferred.graph.input, *inferred.graph.value_info, *inferred.graph.output)}
+    types.update({t.name: helper.make_tensor_type_proto(t.data_type, t.dims) for t in graph.initializer})
+
+    outputs = {v.name for v in graph.output}
+    pinned = outputs | _subgraph_refs(graph)
+    int_types = (T.INT32, T.INT64)
+    nodes, fresh, literal, emit = _new_nodes(graph)
+    # optionals[name] = (present, ref); sequences[name] = list | _SplitView.
+    optionals, sequences, aliases, eliminable, sliced = {}, {}, {}, set(), {}
+    changed = False
+
+    def tensor_shape(name):
+        tp = types.get(name)
+        if tp is None or not tp.HasField('tensor_type') or not tp.tensor_type.HasField('shape'):
+            return None
+        dims = tp.tensor_type.shape.dim
+        return tuple(d.dim_value for d in dims) if all(d.HasField('dim_value') and d.dim_value >= 0 for d in dims) else None
+
+    def static_int(name, *, scalar=False):
+        name = aliases.get(name, name)
+        if name in optionals or name in sequences:
+            return None
+        try:
+            arr = _static_tensor(model, nodes, name, int_types, value_info=inferred.graph.value_info, target=fresh())
+        except (ValueError, RuntimeError, TypeError, KeyError):
+            return None
+        if arr is None:
+            return None
+        return int(arr.item()) if scalar and arr.ndim <= 1 and arr.size == 1 else (None if scalar else arr)
+
+    def materialize(item):
+        if isinstance(item, str):
+            return aliases.get(item, item)
+        if item in sliced:
+            return sliced[item]
+        src, axis, start, length, squeeze, dim = item
+        src = aliases.get(src, src)
+        if start == 0 and length == dim and not squeeze:
+            out = src
+        else:
+            out = emit('Slice', src, literal((start,)), literal((start + length,)), literal((axis,)))
+            if squeeze:
+                out = emit('Squeeze', out, literal((axis,))) if version >= 13 else emit('Squeeze', out, axes=[axis])
+            if (dims := tensor_shape(src)) is not None:
+                out_dims = list(dims)
+                if squeeze:
+                    del out_dims[axis]
+                else:
+                    out_dims[axis] = length
+                types[out] = helper.make_tensor_type_proto(types[src].tensor_type.elem_type, out_dims)
+        sliced[item] = out
+        return out
+
+    def bind_tensor(target, dst):
+        target = aliases.get(target, target)
+        if target in types:
+            types[dst] = types[target]
+        if dst in pinned:
+            nodes.append(helper.make_node('Identity', [target], [dst]))
+        else:
+            aliases[dst] = target
+
+    def emit_scalar(val, dtype, dst):
+        nodes.append(helper.make_node('Constant', [], [dst], value=helper.make_tensor('', dtype, [], [val])))
+        types[dst] = helper.make_tensor_type_proto(dtype, [])
+
+    def is_non_optional(name):
+        return name in sequences or (name in types and (types[name].HasField('tensor_type')
+                                                        or types[name].HasField('sequence_type')))
+
+    for n in graph.node:
+        for i, x in enumerate(n.input):
+            if x in aliases:
+                n.input[i] = aliases[x]
+                changed = True
+        op = n.op_type
+        if n.domain:
+            nodes.append(n)
+            continue
+
+        if op == 'Identity' and len(n.input) == 1 and len(n.output) == 1:
+            x, y = n.input[0], n.output[0]
+            if x in optionals:
+                optionals[y] = optionals[x]
+                eliminable.add(y)
+            elif x in sequences:
+                sequences[y] = sequences[x]
+                eliminable.add(y)
+            nodes.append(n)
+        elif op == 'Optional':
+            y = n.output[0]
+            args = [x for x in n.input if x]
+            optionals[y] = (True, args[0]) if args else (False, None)
+            eliminable.add(y)
+            nodes.append(n)
+        elif op == 'OptionalHasElement':
+            y, args = n.output[0], [x for x in n.input if x]
+            if not args:
+                present = False
+            elif args[0] in optionals:
+                present = optionals[args[0]][0]
+            elif is_non_optional(args[0]):
+                present = True
+            else:
+                nodes.append(n)
+                continue
+            emit_scalar(present, T.BOOL, y)
+            changed = True
+        elif op == 'OptionalGetElement':
+            x, y = n.input[0], n.output[0]
+            if x in optionals:
+                if not optionals[x][0]:
+                    raise ValueError('OptionalGetElement on empty optional')
+                target = optionals[x][1]
+            elif is_non_optional(x):
+                target = x
+            else:
+                nodes.append(n)
+                continue
+            if target in sequences:
+                sequences[y] = sequences[target]
+                eliminable.add(y)
+                nodes.append(helper.make_node('Identity', [target], [y]))
+            elif target in types and types[target].HasField('sequence_type'):
+                nodes.append(helper.make_node('Identity', [target], [y]))
+            else:
+                bind_tensor(target, y)
+            changed = True
+        elif op in ('SequenceEmpty', 'SequenceConstruct'):
+            y = n.output[0]
+            sequences[y] = [] if op == 'SequenceEmpty' else list(n.input)
+            eliminable.add(y)
+            nodes.append(n)
+        elif op in ('SequenceInsert', 'SequenceErase') and n.input[0] in sequences:
+            seq, y = sequences[n.input[0]], n.output[0]
+            pos_arg = n.input[2] if op == 'SequenceInsert' and len(n.input) >= 3 else (
+                n.input[1] if op == 'SequenceErase' and len(n.input) >= 2 else '')
+            p = static_int(pos_arg, scalar=True) if pos_arg else None
+            if pos_arg and p is None:
+                nodes.append(n)
+                continue
+            n_len = len(seq)
+            if op == 'SequenceInsert':
+                if p is not None and not -n_len <= p <= n_len:
+                    raise ValueError('SequenceInsert position out of range')
+                items = seq.to_list() if isinstance(seq, _SplitView) else list(seq)
+                if p is None:
+                    items.append(n.input[1])
+                else:
+                    items.insert(p + n_len if p < 0 else p, n.input[1])
+            else:
+                if not n_len or (p is not None and not -n_len <= p < n_len):
+                    raise ValueError('SequenceErase position out of range' if n_len else 'SequenceErase on empty sequence')
+                items = seq.to_list() if isinstance(seq, _SplitView) else list(seq)
+                del items[-1 if p is None else (p + n_len if p < 0 else p)]
+            sequences[y] = items
+            eliminable.add(y)
+            nodes.append(n)
+        elif op == 'SequenceLength' and n.input[0] in sequences:
+            emit_scalar(len(sequences[n.input[0]]), T.INT64, n.output[0])
+            changed = True
+        elif op == 'SequenceAt' and n.input[0] in sequences:
+            seq, y = sequences[n.input[0]], n.output[0]
+            p = static_int(n.input[1], scalar=True)
+            if p is None:
+                nodes.append(n)
+                continue
+            if not -len(seq) <= p < len(seq):
+                raise ValueError('SequenceAt position out of range')
+            bind_tensor(materialize(seq[p + len(seq) if p < 0 else p]), y)
+            changed = True
+        elif op == 'ConcatFromSequence' and n.input[0] in sequences:
+            seq, y = sequences[n.input[0]], n.output[0]
+            if not len(seq):
+                raise ValueError('ConcatFromSequence on empty sequence')
+            attrs = {a.name: helper.get_attribute_value(a) for a in n.attribute}
+            axis, new_axis = int(attrs['axis']), int(attrs.get('new_axis', 0))
+            if new_axis not in (0, 1):
+                raise ValueError('invalid ConcatFromSequence new_axis')
+            _check_unroll(len(seq))
+            elems = [materialize(seq[i]) for i in range(len(seq))]
+            if (tp := types.get(elems[0])) is not None and tp.HasField('tensor_type') and tp.tensor_type.HasField('shape'):
+                limit = len(tp.tensor_type.shape.dim) + new_axis
+                if not -limit <= axis < limit:
+                    raise ValueError('ConcatFromSequence axis out of range')
+                axis %= limit
+            if new_axis:
+                parts = [emit('Unsqueeze', e, literal((axis,)), dst=y if len(elems) == 1 else None) if version >= 13
+                         else emit('Unsqueeze', e, axes=[axis], dst=y if len(elems) == 1 else None) for e in elems]
+                if len(elems) > 1:
+                    emit('Concat', *parts, axis=axis, dst=y)
+            elif len(elems) == 1:
+                bind_tensor(elems[0], y)
+            else:
+                emit('Concat', *elems, axis=axis, dst=y)
+            changed = True
+        elif op == 'SplitToSequence':
+            x, y = n.input[0], n.output[0]
+            dims = tensor_shape(x)
+            if dims is None:
+                nodes.append(n)
+                continue
+            attrs = {a.name: helper.get_attribute_value(a) for a in n.attribute}
+            axis, keepdims = int(attrs.get('axis', 0)), int(attrs.get('keepdims', 1))
+            if not -len(dims) <= axis < len(dims) or keepdims not in (0, 1):
+                raise ValueError('invalid SplitToSequence axis or keepdims')
+            axis %= len(dims)
+            dim = dims[axis]
+            if len(n.input) < 2 or not n.input[1]:
+                seq = _SplitView(x, axis, dim, 1, not keepdims)
+            else:
+                sp = static_int(n.input[1])
+                if sp is None:
+                    nodes.append(n)
+                    continue
+                if sp.ndim == 0:
+                    chunk = int(sp.item())
+                    if chunk <= 0:
+                        raise ValueError('SplitToSequence split must be positive')
+                    seq = _SplitView(x, axis, dim, chunk, False)
+                elif sp.ndim == 1:
+                    lengths = [int(v) for v in sp.tolist()]
+                    if any(v < 0 for v in lengths) or sum(lengths) != dim:
+                        raise ValueError('SplitToSequence split sizes disagree with input axis')
+                    seq, pos = [], 0
+                    for length in lengths:
+                        seq.append((x, axis, pos, length, False, dim))
+                        pos += length
+                else:
+                    raise ValueError('SplitToSequence split must be scalar or 1-D')
+            sequences[y] = seq
+            eliminable.add(y)
+            nodes.append(n)
+        else:
+            nodes.append(n)
+
+    live, kept = set(pinned), []
+    for n in reversed(nodes):
+        if len(n.output) == 1 and n.output[0] in eliminable and n.output[0] not in live:
+            changed = True
+            continue
+        kept.append(n)
+        live.update(x for x in n.input if x)
+    kept.reverse()
+    if not changed:
+        return False
+    model.ir_version = max(model.ir_version, 4)
+    del graph.node[:]
+    graph.node.extend(kept)
+    stale = (set(aliases) | eliminable | {n.output[0] for n in kept if n.op_type == 'Constant' and len(n.output) == 1}) - outputs
+    if stale:
+        fresh_vi = [v for v in graph.value_info if v.name not in stale]
+        del graph.value_info[:]
+        graph.value_info.extend(fresh_vi)
+    return True
+
+
+def normalize_containers(model):
+    """Normalize statically known Optional and Sequence ops without mutating caller input."""
+    if not any(not n.domain and n.op_type in _CONTAINER_OPS for n in model.graph.node):
+        return model
+    from copy import deepcopy
+    result = deepcopy(model)
+    return result if _normalize_containers(result) else model
+
+
 def expand_standard(model, scale_casts, private_ops, counts):
     """Expand standard function bodies at the imported opset, preserving native lowerings."""
     import onnx
@@ -2136,6 +2499,10 @@ def expand_standard(model, scale_casts, private_ops, counts):
     while True:
         # Infer types between expansions. The recursive inliner lacks type
         # information for context-dependent calls inside a new function body.
+        norm = normalize_containers(model)
+        if norm is not model:
+            model = norm
+            continue
         for n in model.graph.node:
             if n.op_type not in control and any(a.type in (onnx.AttributeProto.GRAPH, onnx.AttributeProto.GRAPHS)
                                                 for a in n.attribute):
@@ -2253,6 +2620,9 @@ def checked_graph(model, infer=False, private_ops=None):
         raise ValueError('expected a static graph in a known default ONNX opset')
     if not graph.output or (not infer and not graph.input):
         raise ValueError('expected outputs and, for a single operator, a runtime input')
+    if any(not n.domain and n.op_type in _CONTAINER_OPS for n in graph.node):
+        model = normalize_containers(model)
+        graph = model.graph
     # Validate names and inferred types before eliminating aliases or rewriting constants.
     onnx.checker.check_model(model, full_check=not infer)
     if infer:

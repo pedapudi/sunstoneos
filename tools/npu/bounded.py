@@ -1,9 +1,20 @@
-"""Lower terminal NonZero, Compress and Unique outputs to bounded static tensors."""
+"""Lower bounded NonZero, Compress and Unique outputs and shape-preserving consumers."""
 from copy import deepcopy
 import math
 
 import onnx
 from onnx import TensorProto as T, helper
+
+from sequence import _POINTWISE
+from tensor_ops import TYPES
+
+# Each element's result depends only on the corresponding live inputs.
+# Reductions and shape queries would see the padding or the capacity.
+_ELEMENTWISE = _POINTWISE | {
+    'Identity', 'Cast', 'CastLike', 'BitCast', 'BitwiseNot', 'IsInf', 'IsNaN', 'Not',
+    'And', 'BitShift', 'BitwiseAnd', 'BitwiseOr', 'BitwiseXor', 'Equal', 'Greater',
+    'GreaterOrEqual', 'Less', 'LessOrEqual', 'Or', 'Where', 'Xor', 'Mod',
+}
 
 
 def _static_dims(tensor_type):
@@ -15,6 +26,81 @@ def _static_dims(tensor_type):
             return None
         dims.append(d.dim_value)
     return tuple(dims)
+
+
+def _broadcast_into(dims, rank, dyn_axis, fixed_dims):
+    """True when a static operand broadcasts into the bounded shape without changing its extents."""
+    if dims is None or len(dims) > rank:
+        return False
+    pad = rank - len(dims)
+    for j, size in enumerate(dims):
+        axis = pad + j
+        if axis == dyn_axis:
+            if size != 1:
+                return False
+        elif size not in (1, fixed_dims[axis]):
+            return False
+    return True
+
+
+def _const_array(name, initializers, producers):
+    """Return a numpy array for a constant tensor, or None if not statically known."""
+    from onnx import numpy_helper
+    t = initializers.get(name)
+    if t is None:
+        p = producers.get(name)
+        if p is not None and not p.domain and p.op_type == 'Constant' and len(p.attribute) == 1:
+            a = p.attribute[0]
+            if a.name == 'value':
+                t = a.t
+            elif a.name in ('value_int', 'value_ints'):
+                import numpy as np
+                return np.asarray(helper.get_attribute_value(a), dtype=np.int64)
+            elif a.name in ('value_float', 'value_floats'):
+                import numpy as np
+                return np.asarray(helper.get_attribute_value(a), dtype=np.float32)
+    if t is None or t.data_location or t.external_data or t.HasField('segment'):
+        return None
+    return numpy_helper.to_array(t)
+
+
+def _padded_shape(rank, dyn_axis, fixed_dims, capacity):
+    return [capacity if i == dyn_axis else fixed_dims[i] for i in range(rank)]
+
+
+def _consumer_state(n, states, values, initializers, producers, annotated):
+    """Propagate a single selection count through an elementwise operation."""
+    op = n.op_type
+    if n.domain or op not in _ELEMENTWISE or len(n.output) != 1 or n.output[0] in annotated:
+        return None
+    bound = [states[x] for x in n.input if x in states]
+    sid, rank, axis, fixed, capacity, _ = bound[0]
+    if any(s[:-1] != bound[0][:-1] for s in bound[1:]):
+        return None
+    output = values.get(n.output[0])
+    if output is None or output.elem_type not in TYPES:
+        return None
+    size = helper.tensor_dtype_to_np_dtype(output.elem_type).itemsize
+    if math.prod(fixed.values()) * capacity * size >= 2**32:
+        return None
+    if op == 'CastLike':
+        if n.input[0] not in states:
+            return None
+    elif any(not _broadcast_into(_static_dims(values.get(x)), rank, axis, fixed)
+             for x in n.input if x and x not in states):
+        return None
+    if op in ('Div', 'Mod', 'Pow') and TYPES.get(values[n.input[0]].elem_type, '').startswith(('i', 'u')):
+        # Padding must not introduce a zero divisor, signed overflow or
+        # negative exponent. A live second input offers no such guarantee.
+        rhs = _const_array(n.input[1], initializers, producers)
+        if rhs is None or not rhs.size:
+            return None
+        if op == 'Pow':
+            if (rhs < 0).any():
+                return None
+        elif (rhs == 0).any() or (rhs.dtype.kind == 'i' and (rhs == -1).any()):
+            return None
+    return sid, rank, axis, fixed, capacity, output.elem_type
 
 
 def _output_length(value_info, expected_rank, dyn_axis, fixed_dims, expected_type, capacity):
@@ -50,8 +136,9 @@ def _is_inverse_type(tt, length):
 
 
 def lower(model, private_ops):
-    """Rewrite terminal NonZero, Compress and Unique outputs to upper-bounded
-    static outputs paired with hidden UINT32 scalar counts.
+    """Rewrite bounded NonZero, Compress and Unique outputs (including through
+    shape-preserving, count-invariant consumers) to upper-bounded static
+    outputs paired with hidden UINT32 scalar counts.
 
     Returns (model, bounded_outputs), recording declared static lengths as
     'expected' while preserving symbolic outputs without 'expected'.
@@ -66,24 +153,33 @@ def lower(model, private_ops):
     if not 9 <= version <= onnx.defs.onnx_opset_version():
         return model, {}
 
-    from tensor_ops import TYPES
-
     # Preserve strict ONNX validation before inspecting inferred shapes.
     onnx.checker.check_model(model)
     probe = onnx.shape_inference.infer_shapes(model, check_type=True, strict_mode=True, data_prop=True)
     pg = probe.graph
     outputs = {v.name: v for v in pg.output}
     consumers = {}
+    producers = {}
     for idx, n in enumerate(pg.node):
         for x in n.input:
             if x:
                 consumers.setdefault(x, []).append(idx)
-    annotated = {a.tensor_name for a in pg.quantization_annotation}
+        for y in n.output:
+            if y:
+                producers[y] = n
+    from import_onnx import _subgraph_refs
+    # Captured values have implicit readers outside this topological walk.
+    annotated = _subgraph_refs(pg) | {a.tensor_name for a in pg.quantization_annotation}
+    annotated.update(p.value for a in pg.quantization_annotation for p in a.quant_parameter_tensor_names)
+    initializers = {t.name: t for t in pg.initializer}
     values = {v.name: v.type.tensor_type for v in (*pg.input, *pg.value_info, *pg.output)}
     for t in pg.initializer:
         values[t.name] = helper.make_tensor_type_proto(t.data_type, t.dims).tensor_type
 
-    targets, drop = {}, set()
+    # Record the capacity and variable axis of each selection.
+    candidates = {}
+    cand_drop = {}
+    cand_seeds = {}
     for idx, n in enumerate(pg.node):
         if n.domain or n.op_type not in ('NonZero', 'Compress', 'Unique'):
             continue
@@ -112,7 +208,7 @@ def lower(model, private_ops):
             if math.prod(shape) * 8 >= 2**32:
                 raise ValueError('selection exceeds the 32-bit device address space')
             outs = tuple(n.output) + ('',) * (4 - len(n.output))
-            expected = None
+            seeds = {}
             for slot, name in enumerate(outs):
                 if not name:
                     continue
@@ -124,38 +220,32 @@ def lower(model, private_ops):
                     elif name in values and not _is_inverse_type(values[name], total):
                         break
                     continue
-                if name not in outputs or name in annotated or name in consumers:
+                if name in annotated or (name not in outputs and name not in consumers):
                     break
                 fixed = {} if slot else {i: d for i, d in enumerate(shape) if i != pos}
-                ok, declared = _output_length(outputs[name], len(fixed)+1, 0 if slot else pos,
-                                              fixed, T.INT64 if slot else x_type, total)
-                if not ok:
-                    break
-                if declared is not None:
-                    if expected is not None and expected != declared:
-                        break
-                    expected = declared
+                seeds[name] = (idx, len(fixed) + 1, 0 if slot else pos, fixed, total,
+                               T.INT64 if slot else x_type)
             else:
-                targets[idx] = ('Unique', x, x_type, shape, axis, is_sorted, total, outs, expected)
+                candidates[idx] = ('Unique', x, x_type, shape, axis, is_sorted, total, outs)
+                cand_seeds[idx] = seeds
             continue
-        if len(n.output) != 1:
+        if len(n.output) != 1 or not n.output[0]:
             continue
         target = idx
         y = n.output[0]
         if y in annotated:
             continue
-        # LiteRT Where returns coordinates as rows. Fuse only a private
-        # NonZero followed by a terminal swap of its two axes.
+        # LiteRT Where returns coordinates as rows. Fuse a private NonZero
+        # followed by a single Transpose([1, 0]), allowing downstream consumers.
         if n.op_type == 'NonZero' and y not in outputs and len(consumers.get(y, ())) == 1:
-            target = consumers[y][0]
-            t = pg.node[target]
-            if t.domain or t.op_type != 'Transpose':
-                continue
-            perm = helper.get_attribute_value(t.attribute[0]) if t.attribute else [1, 0]
-            if list(perm) != [1, 0]:
-                continue
-            y = t.output[0]
-        if y not in outputs or y in consumers or y in annotated:
+            t_idx = consumers[y][0]
+            t = pg.node[t_idx]
+            if not t.domain and t.op_type == 'Transpose' and len(t.output) == 1 and t.output[0] and t.output[0] not in annotated:
+                perm = helper.get_attribute_value(t.attribute[0]) if t.attribute else [1, 0]
+                if list(perm) == [1, 0]:
+                    target = t_idx
+                    y = t.output[0]
+        if y in annotated or (y not in outputs and y not in consumers):
             continue
         if n.op_type == 'NonZero':
             if len(n.input) != 1 or not n.input[0] or attrs:
@@ -171,15 +261,12 @@ def lower(model, private_ops):
             if rank * total * 8 >= 2**32:
                 continue
             dyn_axis = int(target == idx)
-            ok, expected = _output_length(outputs[y], 2, dyn_axis, {1-dyn_axis: rank}, T.INT64, total)
-            if not ok:
-                continue
-            if target != idx:
-                drop.add(idx)
-            outer, inner = (rank, 1) if dyn_axis else (1, rank)
+            fixed = {1 - dyn_axis: rank}
             out_shape = [rank, total] if dyn_axis else [total, rank]
-            targets[target] = ('NonZero', x, x_type, dims, None, total, outer, inner,
-                               out_shape, T.INT64, expected)
+            candidates[target] = ('NonZero', x, x_type, dims, None, total, out_shape)
+            cand_seeds[target] = {y: (target, 2, dyn_axis, fixed, total, T.INT64)}
+            if target != idx:
+                cand_drop[target] = idx
         else:
             if len(n.input) != 2 or not n.input[0] or not n.input[1] or set(attrs) - {'axis'}:
                 continue
@@ -211,12 +298,54 @@ def lower(model, private_ops):
             # Compaction stores a 32-bit index per candidate in one image.
             if max(4, outer * inner * itemsize) * capacity >= 2**32:
                 raise ValueError('selection exceeds the 32-bit device address space')
-            ok, expected = _output_length(outputs[y], expected_rank, dyn_axis, fixed, x_type, capacity)
-            if not ok:
-                continue
             out_shape = [capacity] if axis is None else [*dims[:axis], capacity, *dims[axis + 1:]]
-            targets[idx] = ('Compress', x, x_type, dims, axis, capacity, outer, inner,
-                            out_shape, x_type, expected)
+            candidates[idx] = ('Compress', x, x_type, dims, axis, capacity, out_shape)
+            cand_seeds[idx] = {y: (idx, expected_rank, dyn_axis, fixed, capacity, x_type)}
+
+    if not candidates:
+        return model, {}
+
+    # Reject a selection if any branch could observe the padded tail.
+    states = {}
+    sid_tensors = {sid: list(seeds) for sid, seeds in cand_seeds.items()}
+    invalid = set()
+    fused_drops = set(cand_drop.values())
+    for idx, n in enumerate(pg.node):
+        sources = {states[x][0] for x in n.input if x in states}
+        if idx in candidates or idx in fused_drops:
+            invalid.update(sources)
+            states.update(cand_seeds.get(idx, {}))
+        elif sources:
+            state = _consumer_state(n, states, values, initializers, producers, annotated)
+            if state is None:
+                invalid.update(sources)
+            else:
+                states[n.output[0]] = state
+                sid_tensors[state[0]].append(n.output[0])
+
+    # Every public branch shares the same count, including checks on a
+    # declared length. Reject conflicting declarations before rewriting.
+    targets, drop = {}, set()
+    for sid, spec in candidates.items():
+        if sid in invalid:
+            continue
+        obs, expected = [], None
+        for name in sid_tensors[sid]:
+            if name not in outputs:
+                continue
+            _, rank, axis, fixed, capacity, dtype = states[name]
+            ok, declared = _output_length(outputs[name], rank, axis, fixed, dtype, capacity)
+            if not ok or declared is not None and expected not in (None, declared):
+                break
+            if declared is not None:
+                expected = declared
+            shape = _padded_shape(rank, axis, fixed, capacity)
+            obs.append((name, shape, dtype, math.prod(shape[:axis]), capacity, math.prod(shape[axis + 1:])))
+        else:
+            if obs or spec[0] == 'Unique' and spec[7][2]:
+                targets[sid] = spec, obs, expected
+                if sid in cand_drop:
+                    drop.add(cand_drop[sid])
 
     if not targets:
         return model, {}
@@ -266,29 +395,28 @@ def lower(model, private_ops):
         if idx not in targets:
             nodes.append(n)
             continue
-        if targets[idx][0] == 'Unique':
-            _, x, x_type, dims, axis, is_sorted, total, outs, expected = targets[idx]
-            out_y, out_idx, out_inv, out_cnt = outs
-            pos = axis or 0
-            outer, inner = math.prod(dims[:pos]), math.prod(dims[pos+1:])
-            count_name = None
-            for slot, name in enumerate(outs):
-                if not name:
-                    continue
-                rewritten_outputs.add(name)
-                if name in out_map:
-                    out_map[name].CopyFrom(helper.make_tensor_value_info(
-                        name, T.INT64 if slot else x_type, [total] if slot else dims))
-                if slot == 2:
-                    continue
-                if not count_name:
-                    count_name = fresh()
-                    rg.output.append(helper.make_tensor_value_info(count_name, T.UINT32, []))
-                spec = dict(count=count_name, outer=1 if slot else outer,
-                            capacity=total, inner=1 if slot else inner)
+        target, obs, expected = targets[idx]
+        rewritten_outputs.update(sid_tensors[idx])
+        count_name = None
+        if obs:
+            count_name = fresh()
+            rg.output.append(helper.make_tensor_value_info(count_name, T.UINT32, []))
+            for name, out_shape, out_dtype, outer, capacity, inner in obs:
+                out_map[name].CopyFrom(helper.make_tensor_value_info(name, out_dtype, out_shape))
+                spec = dict(count=count_name, outer=outer, capacity=capacity, inner=inner)
                 if expected is not None:
                     spec['expected'] = expected
                 bounded_outputs[name] = spec
+
+        if target[0] == 'Unique':
+            _, x, x_type, dims, axis, is_sorted, total, outs = target
+            out_y, out_idx, out_inv, out_cnt = outs
+            pos = axis or 0
+            outer, inner = math.prod(dims[:pos]), math.prod(dims[pos+1:])
+            if out_inv:
+                rewritten_outputs.add(out_inv)
+                if out_inv in out_map:
+                    out_map[out_inv].CopyFrom(helper.make_tensor_value_info(out_inv, T.INT64, [total]))
 
             x_1d = x if axis is not None else emit('Reshape', x, vector(dims))
             if total == 1:
@@ -398,16 +526,8 @@ def lower(model, private_ops):
                     emit('Gather', group_unsorted, inv_order, axis=0, dst=out_inv)
             continue
 
-        op, x, x_type, dims, axis, capacity, outer, inner, out_shape, out_dtype, expected = targets[idx]
+        op, x, x_type, dims, axis, capacity, out_shape = target
         y = n.output[0]
-        count_name = fresh()
-        rewritten_outputs.add(y)
-        out_map[y].CopyFrom(helper.make_tensor_value_info(y, out_dtype, out_shape))
-        rg.output.append(helper.make_tensor_value_info(count_name, T.UINT32, []))
-        spec = dict(count=count_name, outer=outer, capacity=capacity, inner=inner)
-        if expected is not None:
-            spec['expected'] = expected
-        bounded_outputs[y] = spec
 
         if op == 'NonZero':
             if x_type == T.BOOL:

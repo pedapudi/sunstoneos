@@ -1305,7 +1305,7 @@ def _empty_outputs(model):
     checker.check_model(model, full_check=True)
     # Apply the same shape specialization as the normal importer before
     # proving empty outputs. Only single-use, unambiguous controls bind.
-    from import_onnx import _shape_parameters, bind_inputs
+    from import_onnx import _canonical_graph, _fold_shapes, _shape_parameters, bind_inputs
     version = model.opset_import[0].version
     fixed, _ = _shape_parameters(g, version)
     specialized = bind_inputs(model, fixed) if fixed else model
@@ -1313,18 +1313,144 @@ def _empty_outputs(model):
     del proof.graph.value_info[:]
     for v in proof.graph.output:
         v.ClearField('type')
-    proof = shape_inference.infer_shapes(proof, check_type=True, strict_mode=True, data_prop=True)
-    inferred = {v.name: v.type.tensor_type for v in (*proof.graph.value_info, *proof.graph.output)
-                if v.type.HasField('tensor_type') and v.type.tensor_type.HasField('shape')}
-    graph_inputs = set()
-    for v in proof.graph.input:
-        graph_inputs.add(v.name)
-        if v.type.HasField('tensor_type'):
-            inferred.setdefault(v.name, v.type.tensor_type)
-    initializers = {}
-    for t in proof.graph.initializer:
-        initializers[t.name] = t
-        inferred.setdefault(t.name, helper.make_tensor_type_proto(t.data_type, t.dims).tensor_type)
+    canon = _canonical_graph(proof.graph, keep_outputs=True)
+    if canon is not proof.graph:
+        proof.graph.CopyFrom(canon)
+
+    def infer_proof(proof):
+        proof = shape_inference.infer_shapes(proof, check_type=True, strict_mode=True, data_prop=True)
+        try:
+            folded = _fold_shapes(proof, proof.graph)
+        except ValueError:
+            # A live control on a different branch may prevent constant folding.
+            folded = proof.graph
+        if folded is not proof.graph:
+            proof.graph.CopyFrom(folded)
+        pg = proof.graph
+        info = {v.name: v.type.tensor_type for v in (*pg.input, *pg.value_info, *pg.output)
+                if v.type.HasField('tensor_type')}
+        for t in pg.initializer:
+            info.setdefault(t.name, helper.make_tensor_type_proto(t.data_type, t.dims).tensor_type)
+        return proof, info, {t.name: t for t in pg.initializer}
+
+    graph_inputs = {v.name for v in proof.graph.input}
+    proof, inferred, initializers = infer_proof(proof)
+
+    def const_ints(name):
+        t_info = inferred.get(name)
+        if (t_info is not None and t_info.elem_type in (TensorProto.INT32, TensorProto.INT64)
+                and static_dims(t_info) == [0]):
+            return []
+        t = None if name in graph_inputs else initializers.get(name)
+        if (t is None or t.data_type not in (TensorProto.INT32, TensorProto.INT64) or len(t.dims) != 1
+                or t.data_location or t.external_data or t.HasField('segment')):
+            return None
+        from onnx import numpy_helper
+        return numpy_helper.to_array(t).tolist()
+
+    def norm_axes(axes, rank):
+        if axes is None or any(not -rank <= a < rank for a in axes):
+            return None
+        norm = [a % rank for a in axes]
+        return norm if len(set(norm)) == len(norm) else None
+
+    def window_shape(n):
+        if not n.input or not n.input[0]:
+            return None
+        xt = inferred.get(n.input[0])
+        src = static_dims(xt)
+        if src is None or xt.elem_type not in supported:
+            return None
+        rank = len(src)
+        if n.op_type == 'Pad':
+            mode = next((a.s for a in n.attribute if a.name == 'mode'), b'constant')
+            if mode not in (b'constant', b'edge', b'reflect', b'wrap'):
+                return None
+            if version < 11:
+                pads = next((list(a.ints) for a in n.attribute if a.name in ('pads', 'paddings')), None)
+                axes = range(rank)
+            else:
+                pads = const_ints(n.input[1])
+                axes = const_ints(n.input[3]) if len(n.input) > 3 and n.input[3] else range(rank)
+            axes = norm_axes(axes, rank)
+            if pads is None or axes is None or len(pads) != 2 * len(axes):
+                return None
+            k, dst = len(axes), list(src)
+            for j, a in enumerate(axes):
+                d = src[a] + pads[j] + pads[j + k]
+                if d < 0 or (mode != b'constant' and d > 0 and src[a] + min(0, pads[j]) + min(0, pads[j + k]) <= 0):
+                    return None
+                dst[a] = d
+            return xt.elem_type, dst
+        if version < 10:
+            starts = next((list(a.ints) for a in n.attribute if a.name == 'starts'), None)
+            ends = next((list(a.ints) for a in n.attribute if a.name == 'ends'), None)
+            if starts is None or ends is None or len(starts) != len(ends):
+                return None
+            axes = norm_axes(next((list(a.ints) for a in n.attribute if a.name == 'axes'), list(range(len(starts)))), rank)
+            if axes is None or len(axes) != len(starts):
+                return None
+            steps, same_bounds = [1] * len(starts), False
+        else:
+            if len(n.input) < 3 or not n.input[1] or not n.input[2]:
+                return None
+            sd, ed = static_dims(inferred.get(n.input[1])), static_dims(inferred.get(n.input[2]))
+            if sd is None or len(sd) != 1 or sd != ed or sd[0] > rank:
+                return None
+            k = sd[0]
+            ax_in = n.input[3] if len(n.input) > 3 else ''
+            st_in = n.input[4] if len(n.input) > 4 else ''
+            if (ax_in and static_dims(inferred.get(ax_in)) != [k]) or (st_in and static_dims(inferred.get(st_in)) != [k]):
+                return None
+            if k == 0:
+                return xt.elem_type, list(src)
+            starts, ends, same_bounds = const_ints(n.input[1]), const_ints(n.input[2]), n.input[1] == n.input[2]
+            steps = const_ints(st_in) if st_in else [1] * k
+            if steps is not None and (len(steps) != k or any(s == 0 for s in steps)):
+                return None
+            axes = const_ints(ax_in) if ax_in else list(range(k))
+            if axes is None:
+                return (xt.elem_type, list(src)) if k <= rank and all(d == 0 for d in src) else None
+            axes = norm_axes(axes, rank)
+            if axes is None or len(axes) != k:
+                return None
+        dst = list(src)
+        for j, a in enumerate(axes):
+            d = src[a]
+            if d == 0 or same_bounds:
+                dst[a] = 0
+                continue
+            if starts is None or ends is None or steps is None:
+                return None
+            dst[a] = len(range(d)[starts[j]:ends[j]:steps[j]])
+        return xt.elem_type, dst
+
+    # Propagate facts that ONNX inference misses, including equal live
+    # bounds. Each pass must resolve a previously unknown window.
+    resolved = set()
+    while True:
+        info = {v.name: v for v in (*proof.graph.value_info, *proof.graph.output)}
+        previous = len(resolved)
+        for n in proof.graph.node:
+            if n.op_type not in ('Pad', 'Slice'):
+                continue
+            y = n.output[0]
+            if y in resolved or static_dims(inferred.get(y)) is not None:
+                continue
+            deduced = window_shape(n)
+            if deduced is None:
+                continue
+            t = helper.make_tensor_type_proto(*deduced)
+            v = info.get(y)
+            if v is None:
+                v = proof.graph.value_info.add(name=y)
+            v.type.CopyFrom(t)
+            inferred[y] = v.type.tensor_type
+            resolved.add(y)
+        if len(resolved) == previous:
+            break
+        proof, inferred, initializers = infer_proof(proof)
+
     declared = {v.name: v.type.tensor_type for v in g.output}
     consumed = {x for n in proof.graph.node for x in n.input if x}
     producers = {y: n for n in proof.graph.node for y in n.output if y}
@@ -1488,7 +1614,7 @@ def _empty_outputs(model):
 
 def compile_sequence(model, formats, compiler, directory, calibration=None, *, fuse=False):
     from onnx import TensorProto, helper
-    from import_onnx import checked_graph, compile_args, expand_standard, inline_functions
+    from import_onnx import checked_graph, compile_args, expand_standard, inline_functions, normalize_containers
     from tensor_ops import pack_ranks, regions, shape as extents, simplify_layout, slices, typed, storage as wire_type
 
     if directory.exists():
@@ -1496,7 +1622,7 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
     original = model.graph
     if {t.name for t in original.initializer}.intersection(v.name for v in original.input):
         raise ValueError('overridable initializers are unsupported')
-    model = inline_functions(model)
+    model = normalize_containers(inline_functions(model))
     scale_casts = {}
     private_ops, counts = {}, {}
     empty, bounded = {}, {}

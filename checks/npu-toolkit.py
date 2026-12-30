@@ -368,6 +368,10 @@ run('compile', 'resize', 13, 9, 3, 65536, 6, reject=True)
 graph.write_bytes(run('compile', 'resize', 4, 2, 1, 2, 4))
 pixels = np.arange(8, dtype='<f2').reshape(2, 4)
 assert run('emulate', graph, data=pixels.tobytes()) == pixels.repeat(2, axis=0)[:, ::2].tobytes()
+# A doubled halfword row uses both halves of a swizzle and a clipped final store.
+graph.write_bytes(run('compile', 'resize', 5, 2, 1))
+pixels = np.arange(10, dtype='<u2').reshape(2, 5)
+assert run('emulate-binary', 5000, graph, data=pixels.tobytes()) == pixels.repeat(2, 0).repeat(2, 1).tobytes()
 # The last output group of a 3-to-5 resize samples beyond the input group.
 graph.write_bytes(run('compile', 'resize-i8', 3, 3, 1, 5, 5, 1, 0))
 pixels = np.arange(9, dtype='i1').reshape(3, 3)
@@ -2092,6 +2096,23 @@ else:
             assert got == emulate(variable, work / 'npucc', feeds | dict(mask=live))
             assert got == dict(coords=np.array(np.nonzero(live), '<i8').tobytes(),
                                kept=items[live.ravel()].tobytes())
+
+        # A static container can carry a tensor with a live selection count.
+        nodes = [node('Compress', ['x', 'mask'], ['picked']),
+                 node('SequenceConstruct', ['picked'], ['seq']),
+                 node('SequenceAt', ['seq', 'pos'], ['v']),
+                 node('Optional', ['v'], ['opt']),
+                 node('OptionalGetElement', ['opt'], ['values']),
+                 node('Cast', ['values'], ['codes'], to=6)]
+        g = helper.make_graph(nodes, 'selected', [info('x', 1, [3]), info('mask', 9, [3])],
+                              [info('codes', 6, ['n'])], [helper.make_tensor('pos', 7, [], [-1])])
+        path = d / 'selected'
+        model = helper.make_model(g, opset_imports=[helper.make_opsetid('', 18)])
+        compile_sequence(model, None, work / 'npucc', path, fuse=True)
+        x = np.array([3, -4, 5], '<f4')
+        for live in (x > 0, x > 5):
+            got = emulate(path, work / 'npucc', dict(x=x, mask=live), steps=5000000)
+            assert got == dict(codes=x[live].astype('<i4').tobytes())
 
         # Unique values and counts share a dynamic length. The inverse
         # maps every original column, including repeats, back to its group.

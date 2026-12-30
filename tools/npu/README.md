@@ -91,6 +91,9 @@ more dispatches than FP32. Use `emulate(..., steps=N)` to check a sequence
 against its actual shader and transfer instructions.
 LiteRT supports scalar Fill with constant dimensions, batched gather,
 scatter-add with repeated indices and floating Gelu in both approximation modes.
+Unsorted segment sum, product, minimum and maximum take FP32 or INT32 data
+and a fixed segment count. INT32 IDs may vary between runs. Negative IDs
+skip a slice. All other IDs must be below the count.
 Floating Conv3D uses NDHWC inputs and DHWIO filters. Supply bias separately
 as one value per output channel.
 LiteRT FP32 SVDF, LSTM and unidirectional sequence LSTM expose their
@@ -145,7 +148,12 @@ projects all input steps together and unrolls state updates. FP16 and
 FP32 inputs use FP32 states internally. Scheduled work grows with the
 declared step count. Runtime-dependent termination needs another path.
 
-For terminal `Compress`, `NonZero` and `Unique`, leave the selected dimension
+Known ONNX sequence positions and optional presence resolve at compile time.
+Graph inputs and outputs still use tensors. A selection can flow through
+casts and pointwise operations that preserve its shape and live count.
+Reductions over the selected axis would also read padding.
+
+For `Compress`, `NonZero` and `Unique`, leave the selected dimension
 symbolic if its length can change. If you declare a length, the host emulator
 and generated C accessors reject a different count. The pack reserves space
 for the largest possible result and returns a count. The emulator compacts
@@ -158,7 +166,7 @@ LiteRT `WHERE` and a terminal transpose of ONNX `NonZero` return one row of
 INT64 coordinates per match. In the borrowed view, each item contains all
 coordinates of one match. The count can vary between submissions.
 
-Terminal ONNX `Unique` shares one length across values, first positions
+ONNX `Unique` shares one length across values, first positions
 and counts. Inverse indices keep the
 original length. LiteRT `UNIQUE` preserves first occurrence order.
 LiteRT `NON_MAX_SUPPRESSION_V4` and `NON_MAX_SUPPRESSION_V5` take a
@@ -166,12 +174,12 @@ constant limit and return zero-padded indices and a scalar valid count.
 V5 also returns scores and takes a constant sigma. Positive sigma
 decays scores between selections.
 
-Terminal `NonMaxSuppression` uses the same interface for its selected
+ONNX `NonMaxSuppression` uses the same interface for its selected
 `[batch, class, box]` rows. Keep the maximum boxes per class constant
 when possible. Each winner needs a new suppression pass. A live limit
 reserves passes for every box, even when few survive at runtime.
 
-For an intermediate selection, a fixed output or `Range`, declare the exact
+For other intermediate selections, a fixed output or `Range`, declare the exact
 positive result length. A constant mask can
 also supply the count. Each submission must yield that many elements.
 The emulator and generated input bindings check the nonzero count on

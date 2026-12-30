@@ -305,6 +305,12 @@ live limit and a symbolic output count. Both LiteRT models imported,
 but the generated C referenced an unavailable `VSI_NN_OP_SEGMENT_SUM`.
 Neither failure yielded a device binary for a timing comparison.
 
+Host instruction replay matched LiteRT 2.14 on sorted sum and four unsorted
+segment reductions (sum, product, minimum and maximum). Cases included
+repeated and negative IDs, empty segments and a two-dimensional ID tensor.
+ONNX suppression followed by an INT32 cast matched the ONNX evaluator
+with three selected rows and with none.
+
 [Run 1798625349986988068-dbb033c6](evidence/npu.jsonl) on 3-1 joined 24
 graphs for binary64 comparison, sign, classification and selection. All
 165 bytes matched NumPy in 64 µs, including signed zeros, subnormals and

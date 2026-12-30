@@ -115,10 +115,15 @@ static int transfer(const struct kernel *k, u32 slot, u32 op, u32 type, u32 cell
     /* Explicit 16-bit sampler loads clamp singleton axes and padded tail
      * lanes to the valid row edge, matching division.c broadcasts. */
     if (clamp16) {
-        if (width > 1 && x >= width && x / k->group_width != (width - 1) / k->group_width)
-            return 0;
         uint64_t row_off = (base - v->base) + y * pitch;
         if (row_off + (uint64_t)width * cell > v->bytes) return 0;
+        if (width > 1 && x >= width && x / k->group_width != (width - 1) / k->group_width) {
+            /* Resize launches the output grid. An inactive column can sample
+             * beyond the last input group. Its store must also be clipped. */
+            if (signed16) return 0;
+            *clip = REQUIRE_CLIP;
+            return 1;
+        }
         uint8_t *dst_bytes = (uint8_t *)data;
         for (u32 i = 0; i < cells; ++i) {
             u32 xi = x < width && i < width - x ? x + i : width - 1;
@@ -129,9 +134,14 @@ static int transfer(const struct kernel *k, u32 slot, u32 op, u32 type, u32 cell
     /* Padded threads may clip explicit word accesses only when the
      * complete row fits. A pointer into a wider row is not an image. */
     if (x >= width) {
-        /* GatherElements reads two adjacent index words per INT64
-         * coordinate. Padded threads can read either word of that cell. */
-        u32 group = k->group_width * (raw_format == 0x321000b2 ? 2 : 1);
+        /* 64-bit gather indices/values access two adjacent words per logical
+         * column, and 2x F16 resize doubles each input group width. */
+        int doubled = raw_format == 0x321000b2u ||
+                      (!(width & 1u) &&
+                       ((!explicit_base && raw_format == 0x44404032u) ||
+                        (explicit_base && store && type == S16 &&
+                         raw_format == 0x44404071u && cells == 8)));
+        u32 group = k->group_width * (doubled ? 2u : 1u);
         if ((!explicit_base || cell < 4 ||
              (pitch == width * cell && (base - v->base) + y * pitch + (uint64_t)width * cell <= v->bytes)) &&
             x / group == (width-1) / group) {
@@ -518,18 +528,20 @@ static int thread_run(const struct kernel *k, const u32 *code, u32 count, vec *t
         u32 first = b >> 12 & 511, group = c >> 3 & 7;
         u32 write = op != BRANCH && op != STORE && op != WRITE;
         int compare = op == BRANCH || op == CMP || op == SELECT || op == SET;
+        int imm_store = (op == STORE || op == WRITE) && type == F32 && (d >> 28) == 7;
+        int unif_store = op == STORE && type == F32 && (d >> 28) == 2 && cond == 4;
         /* SDK shaders can set bit 8 just before the start of a basic
          * block. Preserve the predicate on instructions that use it. */
-        if (cond == 4 && !compare && op != MOV && op != DOT && pc < (1u << 15) &&
+        if (cond == 4 && !compare && op != MOV && op != DOT && !unif_store && pc < (1u << 15) &&
             (k->targets[pc / 32] & (1u << (pc % 32))))
             cond = 0;
         unsigned use = sources(op, cond);
-        int imm_store = (op == STORE || op == WRITE) && type == F32 && (d >> 28) == 7;
+        int non_temp_store = imm_store || unif_store;
         if ((!use && op != BRANCH) || dst >= k->temps ||
-            (!imm_store && ((a >> 12 & 1) != write || (!write && dst))) ||
-            (imm_store && !(a & 4096) && dst) ||
+            (!non_temp_store && ((a >> 12 & 1) != write || (!write && dst))) ||
+            (non_temp_store && !(a & 4096) && dst) ||
             (a & (op == DOT ? 0x00400000u : 0x0040e000u)) || (op != BRANCH && (d & 0x81002000))) return 0;
-        if ((compare && !cond && op != BRANCH) || (cond && !compare && op != MOV) ||
+        if ((compare && !cond && op != BRANCH) || (cond && !compare && op != MOV && !unif_store) ||
             (cond > 6 && !((op == BRANCH || op == MOV) && cond >= 10 && cond <= 15) &&
              !(op == SELECT && (cond == 11 || cond == 22)))) return 0;
         /* Snapshot all operands before any masked writeback. The branch
@@ -609,7 +621,7 @@ static int thread_run(const struct kernel *k, const u32 *code, u32 count, vec *t
                     y_off = d >> 9 & 3u;
                     if (y_off && type != S8 && type != U8) return 0;
                 } else if (d != 0x74000008u) return 0;
-            } else if (!imm_store && (d & 0xffc00000u)) return 0;
+            } else if (!imm_store && (d & (unif_store ? 0x0fc00000u : 0xffc00000u))) return 0;
             /* Single-lane F32/S32 loads write X only, preserving other lanes
              * (e.g. wide Gather keeps the column in Z across high-word load). */
             int scalar = (type == F32 || type == S32) && mask == 1;
@@ -659,13 +671,29 @@ static int thread_run(const struct kernel *k, const u32 *code, u32 count, vec *t
         if (op == F2I && (type == S32 || type == U32) && mode == 5) mode = 4;
         if (mode != (op == CLAMP ? 1028u : 4u)) return 0;
         if (op == SWIZZLE) {
-            if (type != U8 || mask != 15 || y[0] != 0xc840 || d != 0x780000fa ||
-                (c >> 17 & 255) != 0xff) return 0;
-            for (unsigned i = 0; i < 4; ++i) {
-                unsigned index = y[0] >> (4*i) & 15;
-                ((uint8_t *)t[dst])[i] = ((uint8_t *)x)[index];
+            if (mask != 15 || sw0 != 0xe4u || sw1 != (sw1 & 3u) * 0x55u ||
+                (d >> 28) != 7u || (sw2 >> 11) != 2u) return 0;
+            if (type == U8) {
+                if (z[0] != 0x000fu || (y[0] >> 16)) return 0;
+                for (unsigned i = 0; i < 4; ++i) {
+                    unsigned index = y[0] >> (4*i) & 15u;
+                    ((uint8_t *)t[dst])[i] = ((const uint8_t *)x)[index];
+                }
+                continue;
             }
-            continue;
+            if (type == S16) {
+                if (z[0] != 0xffffu) return 0;
+                uint16_t in[8], out[8];
+                memcpy(in, x, sizeof in);
+                for (unsigned i = 0; i < 8; ++i) {
+                    unsigned index = y[0] >> (4*i) & 15u;
+                    if (index >= 8u) return 0;
+                    out[i] = in[index];
+                }
+                memcpy(t[dst], out, sizeof out);
+                continue;
+            }
+            return 0;
         }
         if (op == DP4) {
             if (type != F32) return 0;
