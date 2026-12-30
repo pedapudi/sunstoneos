@@ -86,7 +86,7 @@ NumPy seed 0, excluding generated function expansions. Each case used
 typed sequence compilation with fusion. Check the output shapes and
 scalar flags, compare integers exactly and use each case's tolerance
 for floats. Refreshing the affected cases raised matches from 1,173 to
-1,344. The compiler rejected 225 cases.
+1,346. The compiler rejected 223 cases.
 All four compiled LogCumSumExp cases passed, including NaN prefixes. Four BF16
 attention cases and two inverse DFTs exceeded tolerance. Rounding after
 each BF16 partial sum reproduced the attention references. We keep the
@@ -151,6 +151,11 @@ gathered order. The 45% improvement applies to this batch. The largest
 direct average difference from emulation was 5.96 × 10⁻⁸.
 
 ## Typed graphs
+
+[Run 1798623200873554125-d423e179](evidence/npu.jsonl) on 3-1 gathered three
+rows of two binary64 values and reinterpreted them as UINT64. Both outputs
+preserved all six bit patterns in 20 µs, including two distinct NaN payloads.
+This tests data movement. Binary64 arithmetic remains unsupported.
 
 On 3-1, [run 1798622654398442253-dd66cf1a](evidence/npu.jsonl) decoded
 six Q5_1 blocks into a 2×3×32 FP32 tensor and wrote it into a 2×5×32

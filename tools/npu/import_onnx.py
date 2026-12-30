@@ -1397,8 +1397,8 @@ def _shape_parameters(graph, version):
     return fixed, controls
 
 
-def _empty_reductions(model):
-    """A reduction over a known empty set needs an identity and no input buffer."""
+def _empty_inputs(model):
+    """Resolve known empty operands before allocating any device buffers."""
     from onnx import TensorProto as T, checker, helper, numpy_helper, shape_inference
     from math import inf
     import numpy as np
@@ -1406,7 +1406,8 @@ def _empty_reductions(model):
     identities = {'ReduceSum': 0, 'ReduceL1': 0, 'ReduceL2': 0, 'ReduceSumSquare': 0,
                   'ReduceProd': 1, 'ReduceLogSum': -inf, 'ReduceLogSumExp': -inf,
                   'ReduceMin': inf, 'ReduceMax': -inf}
-    if model.graph.quantization_annotation or not any(n.op_type in identities for n in model.graph.node):
+    supported = identities.keys() | {'Gemm', 'MatMul', 'Concat'}
+    if model.graph.quantization_annotation or not any(n.op_type in supported for n in model.graph.node):
         return model
     if not (any(d.HasField('dim_value') and d.dim_value == 0 for v in model.graph.input
                 for d in v.type.tensor_type.shape.dim) or any(0 in t.dims for t in model.graph.initializer)):
@@ -1418,15 +1419,71 @@ def _empty_reductions(model):
     constants = {t.name: t for t in g.initializer}
     for t in constants.values():
         values[t.name] = helper.make_tensor_type_proto(t.data_type, t.dims).tensor_type
-    _, _, literal, _ = _new_nodes(g)
+    shapes = {x: tuple(d.dim_value for d in t.shape.dim) for x, t in values.items()
+              if t.HasField('shape') and all(d.HasField('dim_value') and d.dim_value >= 0 for d in t.shape.dim)}
+    nodes, _, literal, emit = _new_nodes(g)
+
+    def broadcast(n, value, dst):
+        n.CopyFrom(helper.make_node('Expand', [value, literal(dst)], n.output) if dst else
+                   helper.make_node('Identity', [value], n.output))
+
     for n in g.node:
-        if n.domain or n.op_type not in identities or n.input[0] not in values:
-            continue
-        t = values[n.input[0]]
-        src = [d.dim_value for d in t.shape.dim if d.HasField('dim_value')]
-        if 0 not in src or len(src) != len(t.shape.dim):
+        nodes.append(n)
+        if n.domain or n.op_type not in supported or not any(0 in shapes.get(x, ()) for x in n.input):
             continue
         attrs = {a.name: helper.get_attribute_value(a) for a in n.attribute}
+        if n.op_type == 'Concat':
+            if any(x not in shapes for x in n.input):
+                continue
+            rank = len(shapes[n.input[0]])
+            axis = attrs['axis']
+            if not -rank <= axis < rank or any(len(shapes[x]) != rank for x in n.input):
+                raise ValueError('invalid empty Concat axis or rank')
+            keep = [x for x in n.input if shapes[x][axis]]
+            if len(keep) == 1:
+                n.CopyFrom(helper.make_node('Identity', keep, n.output))
+            elif keep:
+                n.input[:] = keep
+            continue
+        if n.op_type in ('MatMul', 'Gemm'):
+            from tensor_ops import matrices
+            if any(x and x not in shapes for x in n.input):
+                continue
+            a, b = (shapes[x] for x in n.input[:2])
+            if n.op_type == 'Gemm':
+                if len(b) != 2 or (model.opset_import[0].version < 29 and len(a) != 2):
+                    raise ValueError('invalid Gemm rank')
+            (left, right), _ = matrices((a, b), attrs)
+            if a[left.index('k')] != 0:
+                continue
+            dst = np.broadcast_shapes(a[:-2], b[:-2])
+            dst += tuple(s[axes.index(i)] for s, axes, i in ((a, left, 'm'), (b, right, 'n')) if i in axes)
+            if 0 in dst:
+                continue
+            dtype = values[n.input[0]].elem_type
+            c = n.input[2] if len(n.input) == 3 else ''
+            beta = attrs.get('beta', 1.)
+            if not math.isfinite(attrs.get('alpha', 1.)) or not math.isfinite(beta):
+                raise ValueError('nonfinite Gemm scale with empty inputs')
+            if c and np.broadcast_shapes(shapes[c], dst) != dst:
+                raise ValueError('Gemm bias must broadcast to the product shape')
+            value = c if c and beta else literal(0, dtype)
+            if c and beta not in (0., 1.):
+                nodes.pop()
+                if dtype in (T.FLOAT16, T.BFLOAT16):
+                    scaled = emit('Mul', emit('Cast', c, to=T.FLOAT), literal(beta, T.FLOAT))
+                    value = emit('Cast', scaled, to=dtype)
+                elif dtype in (T.FLOAT, T.DOUBLE):
+                    value = emit('Mul', c, literal(beta, dtype))
+                else:
+                    raise ValueError('scaled integer Gemm bias needs an explicit conversion')
+                nodes.append(n)
+            broadcast(n, value, dst)
+            continue
+        if n.input[0] not in shapes or 0 not in shapes[n.input[0]]:
+            continue
+        t = values[n.input[0]]
+        src = shapes[n.input[0]]
         axes = attrs.get('axes', ())
         if len(n.input) > 1 and n.input[1]:
             a = constants.get(n.input[1])
@@ -1450,9 +1507,9 @@ def _empty_reductions(model):
                 continue
             lo, hi = (0, 1) if dtype.kind == 'b' else (np.iinfo(dtype).min, np.iinfo(dtype).max)
             identity = lo if identity < 0 else hi
-        value = literal(identity, t.elem_type)
-        n.CopyFrom(helper.make_node('Expand', [value, literal(dst)], n.output) if dst else
-                   helper.make_node('Identity', [value], n.output))
+        broadcast(n, literal(identity, t.elem_type), dst)
+    del g.node[:]
+    g.node.extend(nodes)
     return model
 
 
@@ -1512,7 +1569,7 @@ def expand_standard(model, scale_casts):
         if controls:
             _lower_controls(model.graph, controls)
     if version >= 8:
-        model = _empty_reductions(model)
+        model = _empty_inputs(model)
     lower = _PROMOTE | _QUANT | {'Slice', 'Dropout'}
     functions = {s.name for s in defs.get_all_schemas() if not s.domain
                  and s.name not in lower and (s.has_function or s.has_context_dependent_function)}

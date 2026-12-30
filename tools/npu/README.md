@@ -55,9 +55,10 @@ chooses a chirp convolution when it needs fewer multiply-adds. A live DFT
 axis can select among transforms with the same output shape. TensorScatter
 supports circular updates with signed 64-bit positions. RoiAlign needs
 a fixed positive sampling ratio. DequantizePacked decodes Q4_0, Q4_1,
-Q5_0, Q5_1, Q8_0, Q8_1, IQ4_NL and MXFP4. Reductions over statically
-empty inputs can produce a nonempty result without a device buffer for
-the input. Fusion keeps public and shared values alive.
+Q5_0, Q5_1, Q8_0, Q8_1, IQ4_NL and MXFP4. For statically empty inputs,
+the importer can remove empty Concat operands and supply the result of
+a reduction or matrix product without allocating the empty buffer.
+Device outputs must still have positive extents. Fusion keeps public and shared values alive.
 LiteRT supports batched gather and scatter-add with repeated indices.
 The same lowering consumes unquantized LiteRT graphs in their original axis
 order. See [conformance](../../docs/npu-conformance.md#typed-graphs) for
