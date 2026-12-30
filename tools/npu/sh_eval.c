@@ -9,8 +9,8 @@
 typedef uint32_t u32;
 typedef u32 vec[4];
 enum { F32 = 0, S32 = 1, S8 = 2, F16 = 4, S16 = 5, U32 = 6, U8 = 7 };
-enum { ADD = 1, MAD = 2, MUL = 3, MOV = 9, RCP = 12, RSQ = 13, SELECT = 15,
-       SET = 16, EXP2 = 17, LOG2 = 0x12, BRANCH = 0x16, SQRT = 0x21, SIN = 0x22, FLOOR = 0x25, CEIL = 0x26,
+enum { ADD = 1, MAD = 2, MUL = 3, DP4 = 6, MOV = 9, RCP = 12, RSQ = 13, SELECT = 15,
+       SET = 16, EXP2 = 17, LOG2 = 0x12, BRANCH = 0x16, SQRT = 0x21, SIGN = 0x27, SIN = 0x22, FLOOR = 0x25, CEIL = 0x26,
        SWIZZLE = 0x2b, I2F = 0x2d, F2I = 0x2e, F2IRND = 0x2f, CMP = 0x31,
        MEM_LOAD = 0x32, LOAD = 0x34, STORE = 0x35, CLAMP = 0x36, ADDSAT = 0x3b,
        MULLO = 0x3c, MULHI = 0x40, DOT = 0x45, IMAD = 0x4c, ABS = 0x57,
@@ -22,7 +22,7 @@ enum { REGISTERS = 16, UNIFORMS = 64 };
 struct kernel {
     vec uniform[UNIFORMS];
     uint8_t present[UNIFORMS];
-    unsigned temps, group_width;
+    unsigned temps, group_width, group_height;
     const struct sh_view *image[UNIFORMS];
 };
 
@@ -72,6 +72,30 @@ static int transfer(const struct kernel *k, u32 slot, u32 op, u32 type, u32 cell
     int signed16 = type == S16 && raw_format == 0x444040f1u &&
                    slot + 1 < UNIFORMS && k->present[slot + 1] == 0xf &&
                    k->uniform[slot + 1][2] == 0x10d810b0u;
+    /* A scalar FP32 image has a single word per texel. A packed
+     * RGBA32F image can end with a partial texel (e.g. bias length 2). */
+    if (type == F32 && raw_format == 0x44404002 && explicit_base) format = raw_format;
+    if (type == F32 && raw_format == 0x32100034 && !explicit_base) {
+        if (!width || !height || desc[1] % 4 || desc[1] <= (width-1)*16 ||
+            desc[1] > width*16 || (height != 1 && !(desc[3] & 0x1000)) ||
+            (uint64_t)desc[1]*height > v->bytes) return 0;
+        if (!store) memset(data, 0, sizeof(vec));
+        if (x >= width || y >= height) {
+            /* One thread computes several rows. Its last tile can
+             * read zero-padded filter rows and still store other rows.
+             * Past the last bias column the entire tile is inactive. */
+            if (y / k->group_height > (height-1) / k->group_height) return 0;
+            if (!store && x >= width) *clip = REQUIRE_CLIP;
+            if (store && *clip == REQUIRE_CLIP) *clip = CLIPPED;
+            return 1;
+        }
+        if (store && *clip != ACTIVE) return 0;
+        uint64_t off = y*desc[1] + x*16;
+        size_t bytes = x+1 == width ? desc[1]-x*16 : 16;
+        if (store) memcpy(v->data + off, data, bytes);
+        else memcpy(data, v->data + off, bytes);
+        return 1;
+    }
     if ((raw_format != format && !signed16) || (!(desc[3] & 0x1000) && height != 1)) return 0;
     int clamp16 = !store && explicit_base && type == S16 && !y_off &&
                   slot + 1 < UNIFORMS && k->present[slot + 1] == 0xf &&
@@ -167,6 +191,7 @@ static int predicate(u32 cond, u32 type, u32 x, u32 y)
     case 4: return a <= b;
     case 5: return a == b;
     case 6: return a != b;
+    case 10: return a == 0;
     case 11: return a != 0;
     case 15: return a < 0;
     default: return 0;
@@ -345,10 +370,10 @@ static unsigned sources(u32 op, u32 cond)
 {
     switch (op) {
     case I2F: case F2I: case F2IRND: return X;
-    case BRANCH: case SET: case MUL: case MULLO: case MULHI: case CLAMP: case CONVERT:
+    case BRANCH: case SET: case MUL: case DP4: case MULLO: case MULHI: case CLAMP: case CONVERT:
     case MEM_LOAD: return X | Y;
     case MOV: return cond ? X | Y | Z : Z;
-    case ABS: case NOT: case RCP: case RSQ: case SQRT: case SIN: case EXP2: case LOG2:
+    case SIGN: case ABS: case NOT: case RCP: case RSQ: case SQRT: case SIN: case EXP2: case LOG2:
     case FLOOR: case CEIL: return Z;
     case DIV: return Y | Z;
     case ADD: case ADDSAT: case SHL: case SHR: case AND: case OR: case XOR: return X | Z;
@@ -475,18 +500,19 @@ static int thread_run(const struct kernel *k, const u32 *code, u32 count, vec *t
         u32 dst = a >> 16 & 63, mask = a >> 23 & 15, cond = a >> 6 & 31;
         u32 first = b >> 12 & 511, group = c >> 3 & 7;
         u32 write = op != BRANCH && op != STORE && op != WRITE;
-        unsigned use = sources(op, cond);
+        unsigned use = op == BRANCH && cond == 10 ? X : sources(op, cond);
         if (!use || (a >> 12 & 1) != write || dst >= k->temps || (!write && dst) ||
             (a & (op == DOT ? 0x00400000u : 0x0040e000u)) || (op != BRANCH && (d & 0x81002000))) return 0;
         int compare = op == BRANCH || op == CMP || op == SELECT || op == SET;
         if ((compare && !cond) || (cond && !compare && op != MOV) ||
-            (cond > 6 && !(op == SELECT && cond == 11) &&
+            (cond > 6 && !(op == BRANCH && cond == 10) && !(op == SELECT && cond == 11) &&
              !(op == MOV && type == S32 && cond == 15))) return 0;
         /* Snapshot all operands before any masked writeback. The branch
          * target and the DP16 control map occupy the third source. */
         vec x = {0}, y = {0}, z = {0};
         u32 sw0 = (b >> 22) | ((c & 7) << 10), sw1 = c >> 17 & 8191, sw2 = 0;
         u32 enabled = (b >> 11 & X) | (c >> 5 & Y) | (d >> 1 & Z);
+        if (op == CLAMP && d == 0x74000008) use |= Z;
         if (enabled != use) return 0;
         if (use & X) {
             if (!read_vec(k, t, x, group, first, sw0, type)) return 0;
@@ -590,6 +616,8 @@ static int thread_run(const struct kernel *k, const u32 *code, u32 count, vec *t
                            d & 7, sw1, d >> 28, sw2, y[0], z[0], t)) return 0;
             continue;
         }
+        if (op == MOV && (mode == 0x44 || mode == 6)) mode = 4;
+        if (op == SELECT && mode == 0x444) mode = 1028;
         if (type == F32 && mode == 1028) mode = 4; /* Denormal request. */
         int rtz = type == F32 && op == ADD && mode == 5;
         if (rtz) mode = 4;
@@ -602,6 +630,19 @@ static int thread_run(const struct kernel *k, const u32 *code, u32 count, vec *t
                 unsigned index = y[0] >> (4*i) & 15;
                 ((uint8_t *)t[dst])[i] = ((uint8_t *)x)[index];
             }
+            continue;
+        }
+        if (op == DP4) {
+            if (type != F32) return 0;
+            float p0 = operand(flush(bits(operand(x[0]) * operand(y[0]))));
+            float p1 = operand(flush(bits(operand(x[1]) * operand(y[1]))));
+            float p2 = operand(flush(bits(operand(x[2]) * operand(y[2]))));
+            float p3 = operand(flush(bits(operand(x[3]) * operand(y[3]))));
+            float s0 = operand(flush(bits(p0 + p1)));
+            float s1 = operand(flush(bits(p2 + p3)));
+            u32 value = flush(bits(s0 + s1));
+            for (unsigned i = 0; i < 4; ++i)
+                if (mask & (1u << i)) t[dst][i] = value;
             continue;
         }
         if (type != S32 && type != U32 && type != F32) return 0;
@@ -640,6 +681,7 @@ static int thread_run(const struct kernel *k, const u32 *code, u32 count, vec *t
             case OR: value = l | r; break;
             case NOT: value = ~r; break;
             case XOR: value = l ^ r; break;
+            case SIGN: value = type == S32 && (int32_t)r < 0 ? UINT32_MAX : r != 0; break;
             case ABS: value = (int32_t)r < 0 ? -r : r; break;
             case CLAMP:
                 if (type != S32 || m > INT32_MAX) return 0;
@@ -660,19 +702,28 @@ static int thread_run(const struct kernel *k, const u32 *code, u32 count, vec *t
 }
 
 int sh_run(const u32 *code, size_t instructions, const u32 *state, size_t words,
-           const struct sh_view *views, size_t count, uint64_t budget)
+           const struct sh_view *views, size_t count, uint64_t *budget)
 {
     struct kernel k = {0};
     if (!state || !code || (count && !views) || !instructions || instructions > UINT32_MAX / 4 ||
-        words < 6+8+74 || count > UNIFORMS) return 0;
+        !budget || words < 8+74 || count > UNIFORMS) return 0;
     const u32 *d = state + words - 74;
     k.temps = d[16];
-    k.group_width = 4*d[53];
+    unsigned dim = d[39] & 255;
     if (d[3] != instructions || d[11] != instructions - 1 || !k.temps || k.temps > REGISTERS ||
-        (d[53] != 1 && d[53] != 4 && d[53] != 8) || d[55] != 1 || d[57] != 1 || d[62] != 3) return 0;
+        (d[53] != 1 && d[53] != 4 && d[53] != 8) || (d[55] != 1 && d[55] != 4) ||
+        (dim != 2 && dim != 3) || (dim == 3 ? d[57] != 1 :
+         (d[57] || d[61] != UINT32_MAX || d[64] != 1023))) return 0;
+    k.group_width = (d[62]+1)*d[53];
+    k.group_height = (d[63]+1)*d[55];
     static const u32 setup[8] = {0x080102a4,0, 0x08010420,0, 0x08010416,0, 0x08010409,0};
     int seen_setup = 0;
-    for (const u32 *p = state + 6; p < d;) {
+    const u32 *first = state;
+    if (*state == 0x08015580) {
+        if (words < 6+8+74) return 0;
+        first += 6;
+    }
+    for (const u32 *p = first; p < d;) {
         if (!seen_setup && d - p >= 8 && !memcmp(p, setup, sizeof setup)) {
             seen_setup = 1;
             p += 8;
@@ -710,13 +761,14 @@ int sh_run(const u32 *code, size_t instructions, const u32 *state, size_t words,
     }
     /* Dispatch encodes the last group and the last local thread.
      * Larger grids need the coordinate expansion prefix. */
-    u32 extent[3];
-    for (unsigned i = 0; i < 3; ++i) {
-        if (d[59+i] >= 65536 || d[62+i] > 3) return 0;
+    u32 extent[3] = {1,1,1}, group = 1;
+    for (unsigned i = 0; i < dim; ++i) {
+        if (d[59+i] >= 65536 || d[62+i] > 1023) return 0;
+        group *= d[62+i]+1;
         extent[i] = (d[59+i]+1) * (d[62+i]+1);
         if (extent[i] > 65536) return 0;
     }
-    if (d[45] != (d[63]+1)*(d[64]+1)) return 0;
+    if ((group+3)/4 != d[45]) return 0;
     for (size_t i = 0; i < instructions; ++i) {
         const u32 *p = code + 4*i;
         if (((p[0] & 63) | ((p[2] >> 16 & 1) << 6)) == BRANCH) {
@@ -727,8 +779,8 @@ int sh_run(const u32 *code, size_t instructions, const u32 *state, size_t words,
     for (u32 z = 0; z < extent[2]; ++z)
         for (u32 y = 0; y < extent[1]; ++y)
             for (u32 x = 0; x < extent[0]; ++x) {
-                vec t[REGISTERS] = {{x*d[53], y, z, 0}};
-                if (!thread_run(&k, code, instructions, t, &budget)) return 0;
+                vec t[REGISTERS] = {{x*d[53], y*d[55], z, 0}};
+                if (!thread_run(&k, code, instructions, t, budget)) return 0;
             }
     return 1;
 }

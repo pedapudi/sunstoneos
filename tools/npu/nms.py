@@ -7,6 +7,52 @@ from import_onnx import _canonical_graph, _check_unroll, _new_nodes
 from tensor_ops import shape as static_shape
 
 
+def _box_geometry(emit, literal, boxes_name, axis, coord_shape, flat_count, center=0):
+    """Normalize [y1, x1, y2, x2] or center-point boxes and pack [ymin, ymax, xmin, xmax, area]."""
+    coords = [
+        emit('Reshape',
+             emit('Slice', boxes_name, literal((k,)), literal((k + 1,)), literal((axis,))),
+             literal(coord_shape))
+        for k in range(4)
+    ]
+    if center == 0:
+        y_min = emit('Min', coords[0], coords[2])
+        y_max = emit('Max', coords[0], coords[2])
+        x_min = emit('Min', coords[1], coords[3])
+        x_max = emit('Max', coords[1], coords[3])
+    else:
+        half = literal(0.5, T.FLOAT)
+        half_w = emit('Mul', coords[2], half)
+        half_h = emit('Mul', coords[3], half)
+        x_min = emit('Sub', coords[0], half_w)
+        x_max = emit('Add', coords[0], half_w)
+        y_min = emit('Sub', coords[1], half_h)
+        y_max = emit('Add', coords[1], half_h)
+    area = emit('Mul', emit('Sub', y_max, y_min), emit('Sub', x_max, x_min))
+    packed = emit(
+        'Concat',
+        *(emit('Reshape', t, literal((flat_count, 1))) for t in (y_min, y_max, x_min, x_max, area)),
+        axis=1,
+    )
+    return y_min, y_max, x_min, x_max, area, packed
+
+
+def _iou(nodes, emit, zero_f, one_f, wy_min, wy_max, wx_min, wx_max, w_area,
+         y_min, y_max, x_min, x_max, area):
+    """Return (pos_inter, raw_iou); raw_iou equals inter/union when pos_inter holds."""
+    ih = emit('Max', zero_f, emit('Sub', emit('Min', wy_max, y_max), emit('Max', wy_min, y_min)))
+    iw = emit('Max', zero_f, emit('Sub', emit('Min', wx_max, x_max), emit('Max', wx_min, x_min)))
+    inter = emit('Mul', ih, iw)
+    pos_inter = emit('And',
+                     emit('And', emit('Greater', w_area, zero_f), emit('Greater', area, zero_f)),
+                     emit('Greater', inter, zero_f))
+    union = emit('Sub', emit('Add', w_area, area), inter)
+    iou = emit('Div', inter, emit('Where', pos_inter, union, one_f))
+    # A rounded-down ratio can cross the strict overlap threshold.
+    nodes[-1].metadata_props.add(key='sunstone.rounding', value='nearest')
+    return pos_inter, iou
+
+
 def _static_cap(graph, name):
     """A constant upper bound avoids unrolling every possible winner."""
     if not name:
@@ -134,32 +180,8 @@ def _lower_one(graph, idx):
 
         # Precompute normalized box geometry only when at least one suppression runs.
         if steps > 1:
-            coords = [
-                emit('Reshape',
-                     emit('Slice', boxes_name, literal((k,)), literal((k + 1,)), literal((2,))),
-                     literal((batches, 1, boxes)))
-                for k in range(4)
-            ]
-            if center == 0:
-                y_min = emit('Min', coords[0], coords[2])
-                y_max = emit('Max', coords[0], coords[2])
-                x_min = emit('Min', coords[1], coords[3])
-                x_max = emit('Max', coords[1], coords[3])
-            else:
-                half = literal(0.5, T.FLOAT)
-                half_w = emit('Mul', coords[2], half)
-                half_h = emit('Mul', coords[3], half)
-                x_min = emit('Sub', coords[0], half_w)
-                x_max = emit('Add', coords[0], half_w)
-                y_min = emit('Sub', coords[1], half_h)
-                y_max = emit('Add', coords[1], half_h)
-            area = emit('Mul', emit('Sub', y_max, y_min), emit('Sub', x_max, x_min))
-            packed_boxes = emit(
-                'Concat',
-                *(emit('Reshape', t, literal((batches * boxes, 1)))
-                  for t in (y_min, y_max, x_min, x_max, area)),
-                axis=1,
-            )
+            y_min, y_max, x_min, x_max, area, packed_boxes = _box_geometry(
+                emit, literal, boxes_name, 2, (batches, 1, boxes), batches * boxes, center=center)
             box_ids = const(list(range(boxes)), (1, 1, boxes))
             batch_box_off = const([b * boxes for b in range(batches)], (batches, 1)) if batches > 1 else None
 
@@ -211,16 +233,9 @@ def _lower_one(graph, idx):
                      literal((batches, classes, 1)))
                 for k in range(5)
             )
-            ih = emit('Max', zero_f, emit('Sub', emit('Min', wy_max, y_max), emit('Max', wy_min, y_min)))
-            iw = emit('Max', zero_f, emit('Sub', emit('Min', wx_max, x_max), emit('Max', wx_min, x_min)))
-            inter = emit('Mul', ih, iw)
-            pos_inter = emit('And',
-                             emit('And', emit('Greater', w_area, zero_f), emit('Greater', area, zero_f)),
-                             emit('Greater', inter, zero_f))
-            union = emit('Sub', emit('Add', w_area, area), inter)
-            iou = emit('Div', inter, emit('Where', pos_inter, union, one_f))
-            # A rounded-down ratio can cross the strict overlap threshold.
-            nodes[-1].metadata_props.add(key='sunstone.rounding', value='nearest')
+            pos_inter, iou = _iou(nodes, emit, zero_f, one_f,
+                                  wy_min, wy_max, wx_min, wx_max, w_area,
+                                  y_min, y_max, x_min, x_max, area)
             overlap = emit('And', pos_inter, emit('Greater', iou, iou_thresh))
             is_winner = emit('Equal', box_ids, emit('Reshape', best, literal((batches, classes, 1))))
             keep = emit('Not', emit('Or', is_winner, overlap))
@@ -252,3 +267,107 @@ def _lower_one(graph, idx):
         if graph.value_info[i].name == y_name:
             del graph.value_info[i]
     out_value.type.CopyFrom(helper.make_tensor_type_proto(T.INT64, [None, 3]))
+
+
+def lite_nms(nodes, store, xs, ys, boxes, limit, sigma):
+    """Lower LiteRT NON_MAX_SUPPRESSION_V5 (hard or Gaussian Soft-NMS) to padded static ops."""
+    import numpy as np
+
+    scale_val = np.float32(-0.5 / sigma) if sigma > 0 else None
+    if scale_val is not None and not np.isfinite(scale_val):
+        raise ValueError('Soft-NMS sigma underflows float32 scale')
+
+    boxes_name, scores_name, iou_thresh, score_thresh = xs
+    indices_name, scores_out_name, valid_name = ys
+    steps = min(boxes, limit)
+    _check_unroll(steps)
+
+    prefix = indices_name
+    counter = 0
+    literals = {}
+
+    def fresh():
+        nonlocal counter
+        counter += 1
+        return f'{prefix}_n{counter}'
+
+    def emit(op, *args, dst=None, **attrs):
+        dst = dst or fresh()
+        nodes.append(helper.make_node(op, args, [dst], **attrs))
+        return dst
+
+    def literal(val, dtype=T.INT64):
+        key = (dtype, val)
+        if key not in literals:
+            np_dtype = {T.FLOAT: np.float32, T.INT32: np.int32, T.INT64: np.int64}[dtype]
+            arr = np.asarray(val, dtype=np_dtype)
+            literals[key] = store(f'{prefix}_c{len(literals)}', arr)
+        return literals[key]
+
+    zero_f = literal(0.0, T.FLOAT)
+    one_f = literal(1.0, T.FLOAT)
+    neg_inf = literal(-math.inf, T.FLOAT)
+    zero_i32 = literal(0, T.INT32)
+    scale_f = literal(float(scale_val), T.FLOAT) if scale_val is not None else None
+
+    if steps > 1:
+        y_min, y_max, x_min, x_max, area, packed_boxes = _box_geometry(
+            emit, literal, boxes_name, 1, (boxes,), boxes, center=0)
+        box_ids = store(f'{prefix}_box_ids', np.arange(boxes, dtype=np.int64))
+
+    cur_scores = scores_name
+    # Strict '>' excludes both <= score_threshold and -inf/NaN, so every active
+    # candidate strictly exceeds the -inf sentinel used for ArgMax masking.
+    active = emit('Greater', cur_scores, score_thresh)
+    sel_indices, sel_scores, sel_valid = [], [], []
+    direct_out = steps == 1 and limit == 1
+
+    for step in range(steps):
+        masked = emit('Where', active, cur_scores, neg_inf)
+        best = emit('ArgMax', masked, axis=0, keepdims=1)
+        best_score = emit('Gather', masked, best, axis=0)
+        has_active = emit('Greater', best_score, score_thresh)
+
+        idx_dst = indices_name if direct_out else None
+        score_dst = scores_out_name if direct_out else None
+        sel_indices.append(emit('Where', has_active, emit('Cast', best, to=T.INT32), zero_i32, dst=idx_dst))
+        sel_scores.append(emit('Where', has_active, best_score, zero_f, dst=score_dst))
+        sel_valid.append(emit('Cast', has_active, to=T.INT32))
+
+        if step + 1 == steps:
+            break
+
+        win = emit('Reshape', emit('Gather', packed_boxes, best, axis=0), literal((5,)))
+        wy_min, wy_max, wx_min, wx_max, w_area = (
+            emit('Slice', win, literal((k,)), literal((k + 1,)), literal((0,)))
+            for k in range(5)
+        )
+        pos_inter, raw_iou = _iou(nodes, emit, zero_f, one_f,
+                                  wy_min, wy_max, wx_min, wx_max, w_area,
+                                  y_min, y_max, x_min, x_max, area)
+        iou = emit('Where', pos_inter, raw_iou, zero_f)
+        # LiteRT uses an inclusive cutoff even for Gaussian suppression.
+        overlap = emit('GreaterOrEqual', iou, iou_thresh)
+        is_winner = emit('Equal', box_ids, best)
+        keep = emit('Not', emit('Or', is_winner, overlap))
+        if scale_f is not None:
+            decay = emit('Exp', emit('Mul', emit('Mul', scale_f, iou), iou))
+            weight = emit('Where', pos_inter, decay, one_f)
+            cur_scores = emit('Mul', cur_scores, weight)
+            active = emit('And', emit('And', active, keep), emit('Greater', cur_scores, score_thresh))
+        else:
+            active = emit('And', active, keep)
+
+    if not direct_out:
+        if steps < limit:
+            pad = literal((limit - steps,))
+            sel_indices.append(emit('Expand', zero_i32, pad))
+            sel_scores.append(emit('Expand', zero_f, pad))
+        emit('Concat', *sel_indices, axis=0, dst=indices_name)
+        emit('Concat', *sel_scores, axis=0, dst=scores_out_name)
+
+    if steps == 1:
+        emit('Squeeze', sel_valid[0], literal((0,)), dst=valid_name)
+    else:
+        valid_vec = emit('Concat', *sel_valid, axis=0)
+        emit('ReduceSum', valid_vec, literal((0,)), keepdims=0, dst=valid_name)

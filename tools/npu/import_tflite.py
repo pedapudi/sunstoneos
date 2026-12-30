@@ -689,6 +689,8 @@ FLOAT_OPS = {
     OP.LOGICAL_NOT: ('Not', tf.LogicalNotOptions, 1),
     OP.SELECT: ('Where', tf.SelectOptions, 3), OP.SELECT_V2: ('Where', tf.SelectV2Options, 3),
     OP.WHERE: ('NonZero', tf.WhereOptions, 1),
+    OP.UNIQUE: ('Unique', tf.UniqueOptions, 1),
+    OP.NON_MAX_SUPPRESSION_V5: ('NMS', tf.NonMaxSuppressionV5Options, 6),
     **{k: (name, tf.ReducerOptions, 2) for k, name in REDUCE.items()},
     OP.REDUCE_ANY: ('ReduceMax', tf.ReducerOptions, 2),
     OP.ADD_N: ('Add', tf.AddNOptions, None),
@@ -840,13 +842,14 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix, states):
             raise ValueError(f'unsupported typed builtin or version at operator {i}')
         aliases = aliases or {}
         typ, cls, count = FLOAT_OPS[kind]
+        nout = {'TopK': 2, 'Unique': 2, 'NMS': 3}.get(typ, 1)
         if (not op.InputsLength() or not op.OutputsLength() or count and op.InputsLength() != count
-                or (op.OutputsLength() != 2 if typ == 'TopK' else typ != 'Split' and op.OutputsLength() != 1)):
+                or typ != 'Split' and op.OutputsLength() != nout):
             raise ValueError(f'invalid operands at operator {i}')
         opts = options(op, cls, i, optional=kind not in REQUIRED_OPTIONS)
         args, results = list(op.InputsAsNumpy()), list(op.OutputsAsNumpy())
         if any(j in dynamic for j in args):
-            raise ValueError('Where output must be a terminal graph output')
+            raise ValueError('dynamic output must be a terminal graph output')
         if kind == OP.FULLY_CONNECTED:
             if len(args) == 3 and args[-1] == -1:
                 args.pop()
@@ -869,7 +872,7 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix, states):
                     store(name(j), numpy_helper.to_array(packed))
                 else:
                     store(name(j), data.view(PLAIN[t.Type()]).reshape(shape(t)))
-        if kind != OP.WHERE:
+        if kind not in (OP.WHERE, OP.UNIQUE):
             for j in results:
                 if j not in aliases:
                     define(j)
@@ -1324,6 +1327,61 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix, states):
             dynamic.add(j)
             nodes.append(helper.make_node('NonZero', [x], [y + '_nz']))
             typ, xs, attrs = 'Transpose', [y + '_nz'], dict(perm=[1, 0])
+        elif kind == OP.NON_MAX_SUPPRESSION_V5:
+            from nms import lite_nms
+            f, i32 = tf.TensorType.FLOAT32, tf.TensorType.INT32
+            if (aliases or len(before) != 2 or before[1] != 4 or shape(g.Tensors(args[1])) != before[:1]
+                    or any(shape(g.Tensors(k)) for k in args[2:])
+                    or [g.Tensors(k).Type() for k in (*args, *results)] != [f, f, i32, f, f, f, i32, f, i32]
+                    or xs[2] not in constants or xs[5] not in constants):
+                raise ValueError('expected float boxes and scores with constant NMS limit and sigma')
+            limit, sigma = int(constants[xs[2]]), float(constants[xs[5]])
+            if (limit <= 0 or limit * 4 >= 2**32 or not np.isfinite(sigma) or sigma < 0 or
+                    [shape(g.Tensors(k)) for k in results] != [(limit,), (limit,), ()]):
+                raise ValueError('invalid NMS output shapes or sigma')
+            lite_nms(nodes, store, [*xs[:2], *xs[3:5]], ys, before[0], limit, sigma)
+            return
+        elif kind == OP.UNIQUE:
+            y_idx, inv_idx = results
+            in_t = g.Tensors(args[0]).Type()
+            if y_idx == inv_idx:
+                raise ValueError('Unique requires two distinct outputs')
+            if y_idx not in outputs:
+                raise ValueError('Unique values need a terminal output')
+            out = g.Tensors(y_idx)
+            dims = shape(out)
+            sig = tuple(map(int, out.ShapeSignatureAsNumpy())) if out.ShapeSignatureLength() else ()
+            if (aliases or len(before) != 1 or in_t == getattr(tf.TensorType, 'INT4', -1)
+                    or y_idx in values or ys[0] in constants
+                    or out.Type() != in_t or not unquantized(out)
+                    or out.IsVariable() or out.Sparsity()
+                    or out.Buffer() >= model.BuffersLength()
+                    or model.Buffers(out.Buffer()).Offset()
+                    or model.Buffers(out.Buffer()).Size()
+                    or model.Buffers(out.Buffer()).DataLength()):
+                raise ValueError('expected unquantized 1-D Unique with a terminal matching-type output')
+            # The interpreter resizes the unique-values length at invocation.
+            # A concrete size in the file can be a previous allocation.
+            for declared in (dims, sig):
+                if declared and (len(declared) != 1 or declared[0] < -1):
+                    raise ValueError('expected 1-D Unique values output')
+            if dims and sig and sig[0] != -1 and dims != sig:
+                raise ValueError('Unique values shape disagrees with its signature')
+            y_dtype = helper.np_dtype_to_tensor_dtype(np.dtype(PLAIN[in_t]))
+            values[y_idx] = helper.make_tensor_value_info(ys[0], y_dtype, [f'{ys[0]}_unique'])
+            dynamic.add(y_idx)
+            define(inv_idx)
+            idx_t = g.Tensors(inv_idx).Type()
+            idx_opt = opts.IdxOutType() if opts else tf.TensorType.INT32
+            if (idx_t not in (tf.TensorType.INT32, tf.TensorType.INT64)
+                    or idx_t != idx_opt or shape(g.Tensors(inv_idx)) != before):
+                raise ValueError('invalid Unique inverse output type or shape')
+            inv_out = ys[1] + '_i64' if idx_t == tf.TensorType.INT32 else ys[1]
+            nodes.append(helper.make_node('Unique', [x], [ys[0], '', inv_out], sorted=0))
+            if idx_t == tf.TensorType.INT32:
+                values[inv_out] = helper.make_tensor_value_info(inv_out, onnx.TensorProto.INT64, before)
+                nodes.append(helper.make_node('Cast', [inv_out], [ys[1]], to=onnx.TensorProto.INT32))
+            return
         elif kind in REDUCE or kind == OP.EXPAND_DIMS:
             xs[1] = store(y + '_axes', integers(args[1]))
             if kind in REDUCE:
@@ -2069,7 +2127,9 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
             cls = tf.QuantizeOptions if encode else tf.DequantizeOptions
             options(op, cls, i, optional=True)
             if (code.Version() not in (1, 2) or op.InputsLength() != 1 or op.OutputsLength() != 1
-                    or index in runtime or index in folded or index in casts or source in raw):
+                    or index in runtime or index in folded or index in casts or source in raw
+                    or (encode and any(d.HasField('dim_param')
+                                       for d in plain[source].type.tensor_type.shape.dim))):
                 raise ValueError(f'invalid affine conversion at operator {i}')
             a, b = g.Tensors(source), g.Tensors(index)
             if shape(a) != shape(b) or (a if encode else b).Type() != tf.TensorType.FLOAT32:

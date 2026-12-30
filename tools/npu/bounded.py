@@ -1,4 +1,4 @@
-"""Lower terminal unknown-count NonZero and Compress outputs to bounded static tensors."""
+"""Lower terminal unknown-count NonZero, Compress and Unique outputs to bounded static tensors."""
 from copy import deepcopy
 import math
 
@@ -34,14 +34,26 @@ def _is_dynamic_output(value_info, expected_rank, dyn_axis, fixed_dims, expected
     return True
 
 
+def _is_inverse_output(value_info, length):
+    if not value_info.type.HasField('tensor_type'):
+        return False
+    tt = value_info.type.tensor_type
+    if tt.elem_type not in (0, T.INT64):
+        return False
+    if not tt.HasField('shape'):
+        return True
+    dims = tt.shape.dim
+    return len(dims) == 1 and (not dims[0].HasField('dim_value') or dims[0].dim_value == length)
+
+
 def lower(model, private_ops):
-    """Rewrite terminal dynamic-axis NonZero and Compress outputs to upper-bounded
+    """Rewrite terminal dynamic-axis NonZero, Compress and Unique outputs to upper-bounded
     static outputs paired with hidden UINT32 scalar counts.
 
     Returns (model, bounded_outputs), leaving static exact-count outputs untouched.
     """
     g = model.graph
-    if not any(not n.domain and n.op_type in ('NonZero', 'Compress') for n in g.node):
+    if not any(not n.domain and n.op_type in ('NonZero', 'Compress', 'Unique') for n in g.node):
         return model, {}
     if (len(model.opset_import) != 1 or model.opset_import[0].domain
             or model.functions or model.training_info or g.sparse_initializer):
@@ -69,9 +81,51 @@ def lower(model, private_ops):
 
     targets, drop = {}, set()
     for idx, n in enumerate(pg.node):
-        if n.domain or n.op_type not in ('NonZero', 'Compress') or len(n.output) != 1:
+        if n.domain or n.op_type not in ('NonZero', 'Compress', 'Unique'):
             continue
         attrs = {a.name: helper.get_attribute_value(a) for a in n.attribute}
+        if n.op_type == 'Unique':
+            if version < 11 or len(n.input) != 1 or not n.input[0] or not 1 <= len(n.output) <= 4:
+                continue
+            if not any(n.output) or set(attrs) - {'sorted', 'axis'}:
+                continue
+            is_sorted = attrs.get('sorted', 1)
+            if is_sorted not in (0, 1):
+                continue
+            x = n.input[0]
+            dims = _static_dims(values.get(x))
+            axis = attrs.get('axis')
+            if dims is None or (axis is not None and not -len(dims) <= axis < len(dims)):
+                continue
+            if axis is not None:
+                axis %= len(dims)
+            x_type = values[x].elem_type
+            if x_type not in TYPES or (x_type == T.DOUBLE and version < 26):
+                continue
+            shape = (math.prod(dims),) if axis is None else dims
+            pos = axis or 0
+            total = shape[pos]
+            if math.prod(shape) * 8 >= 2**32:
+                raise ValueError('selection exceeds the 32-bit device address space')
+            outs = tuple(n.output) + ('',) * (4 - len(n.output))
+            for slot, name in enumerate(outs):
+                if not name:
+                    continue
+                if slot == 2:  # The inverse always has the original axis length.
+                    if name in outputs and not _is_inverse_output(outputs[name], total):
+                        break
+                    continue
+                if name not in outputs or name in annotated or name in consumers:
+                    break
+                fixed = {} if slot else {i: d for i, d in enumerate(shape) if i != pos}
+                if not _is_dynamic_output(outputs[name], len(fixed)+1, 0 if slot else pos,
+                                          fixed, T.INT64 if slot else x_type):
+                    break
+            else:
+                targets[idx] = ('Unique', x, x_type, shape, axis, is_sorted, total, outs)
+            continue
+        if len(n.output) != 1:
+            continue
         target = idx
         y = n.output[0]
         if y in annotated:
@@ -181,6 +235,12 @@ def lower(model, private_ops):
         private_ops[selected] = ('Sign', 'Compact')
         return selected
 
+    def topk_asc(data, length, *, keep_values=False):
+        vals, order = fresh(), fresh()
+        nodes.append(helper.make_node('TopK', [data, vector([length])], [vals, order],
+                                      axis=0, largest=0, sorted=1))
+        return (vals, order) if keep_values else order
+
     rewritten_outputs = set()
     for idx, n in enumerate(rg.node):
         if idx in drop:
@@ -189,6 +249,135 @@ def lower(model, private_ops):
         if idx not in targets:
             nodes.append(n)
             continue
+        if targets[idx][0] == 'Unique':
+            _, x, x_type, dims, axis, is_sorted, total, outs = targets[idx]
+            out_y, out_idx, out_inv, out_cnt = outs
+            pos = axis or 0
+            outer, inner = math.prod(dims[:pos]), math.prod(dims[pos+1:])
+            count_name = None
+            for slot, name in enumerate(outs):
+                if not name:
+                    continue
+                rewritten_outputs.add(name)
+                if name in out_map:
+                    out_map[name].CopyFrom(helper.make_tensor_value_info(
+                        name, T.INT64 if slot else x_type, [total] if slot else dims))
+                if slot == 2:
+                    continue
+                if not count_name:
+                    count_name = fresh()
+                    rg.output.append(helper.make_tensor_value_info(count_name, T.UINT32, []))
+                bounded_outputs[name] = dict(count=count_name, outer=1 if slot else outer,
+                                             capacity=total, inner=1 if slot else inner)
+
+            x_1d = x if axis is not None else emit('Reshape', x, vector(dims))
+            if total == 1:
+                if count_name:
+                    emit('Identity', lit(1, T.UINT32), dst=count_name)
+                for name, data in zip(outs, (x_1d, vector([0]), vector([0]), vector([1]))):
+                    if name:
+                        emit('Identity', data, dst=name)
+                continue
+
+            if x_type in (T.INT8, T.UINT8, T.INT16, T.UINT16, T.BOOL):
+                key = emit('Cast', x_1d, to=T.INT32)
+            elif x_type in (T.FLOAT16, T.BFLOAT16):
+                key = emit('Cast', x_1d, to=T.FLOAT)
+            elif x_type == T.DOUBLE:
+                # Monotonic UINT64 key for non-NaN binary64 with -0 and +0 both at 2^63.
+                sign_u64 = lit(1 << 63, T.UINT64)
+                raw = emit('BitCast', x_1d, to=T.UINT64)
+                mag = emit('BitwiseAnd', raw, lit((1 << 63) - 1, T.UINT64))
+                key = emit('Where', emit('Less', raw, sign_u64),
+                           emit('BitwiseOr', raw, sign_u64), emit('Sub', sign_u64, mag))
+            else:
+                key = x_1d
+
+            def gather_x(indices, dst):
+                if x_type in (T.INT8, T.UINT8, T.INT16, T.UINT16, T.BOOL, T.BFLOAT16):
+                    emit('Cast', emit('Gather', key, indices, axis=pos), to=x_type, dst=dst)
+                else:
+                    emit('Gather', x_1d, indices, axis=pos, dst=dst)
+
+            if len(dims) == 1:
+                sorted_key, order = topk_asc(key, total, keep_values=True)
+            else:
+                # Stable sorts from the last component to the first give a
+                # lexicographic order without comparing every pair of rows.
+                from import_onnx import _check_unroll
+                _check_unroll(outer * inner * 2)
+                perm = [pos, *(i for i in range(len(dims)) if i != pos)]
+                rows = emit('Transpose', key, perm=perm) if pos else key
+                rows = emit('Reshape', rows, vector([total, outer * inner]))
+                order = None
+                for j in reversed(range(outer * inner)):
+                    col = emit('Gather', rows, lit(j, T.INT64), axis=1)
+                    if order is None:
+                        order = topk_asc(col, total)
+                    else:
+                        step = topk_asc(emit('Gather', col, order), total)
+                        order = emit('Gather', order, step)
+                sorted_key = emit('Gather', rows, order)
+            prev_vals = slice_axis(sorted_key, 0, total - 1, 0)
+            next_vals = slice_axis(sorted_key, 1, total, 0)
+            diff_i32 = emit('Cast', emit('Not', emit('Equal', prev_vals, next_vals)), to=T.INT32)
+            if len(dims) > 1:
+                if version >= 13:
+                    changes = emit('ReduceSum', diff_i32, vector([1]), keepdims=0)
+                else:
+                    changes = emit('ReduceSum', diff_i32, axes=[1], keepdims=0)
+                diff_i32 = emit('Sign', changes)
+            head_i32 = emit('Concat', vector([1], T.INT32), diff_i32, axis=0)
+
+            if count_name:
+                if version >= 13:
+                    count_i32 = emit('ReduceSum', head_i32, vector([0]), keepdims=0)
+                else:
+                    count_i32 = emit('ReduceSum', head_i32, axes=[0], keepdims=0)
+                emit('Cast', count_i32, to=T.UINT32, dst=count_name)
+
+            need_compact = bool(out_y or out_idx or out_cnt or not is_sorted)
+            if need_compact:
+                head_pos = emit('Sign', head_i32)
+                private_ops[head_pos] = ('Sign', 'Compact')
+            if out_y or out_idx or not is_sorted:
+                sorted_first = emit('Gather', order, head_pos, axis=0,
+                                    dst=out_idx if is_sorted and out_idx else None)
+            if out_cnt or not is_sorted:
+                pos_tail = slice_axis(head_pos, 1, total, 0)
+            if out_cnt:
+                # Strictly increasing head_pos[0..K-1] has zeros only in the unused tail K..N-1.
+                shifted = emit('Concat', pos_tail, vector([total], T.INT32), axis=0)
+                end_pos = emit('Where', emit('Equal', shifted, lit(0, T.INT32)), lit(total, T.INT32), shifted)
+                counts_sorted_i32 = emit('Sub', end_pos, head_pos)
+            if out_inv:
+                group_sorted = emit('Sub', emit('CumSum', head_i32, lit(0, T.INT32)), lit(1, T.INT32))
+                inv_order = topk_asc(emit('Cast', order, to=T.INT32), total)
+
+            if is_sorted:
+                if out_y:
+                    gather_x(sorted_first, out_y)
+                if out_cnt:
+                    emit('Cast', counts_sorted_i32, to=T.INT64, dst=out_cnt)
+                if out_inv:
+                    emit('Cast', emit('Gather', group_sorted, inv_order, axis=0), to=T.INT64, dst=out_inv)
+            else:
+                # Rank active unique groups by first occurrence and mask unused tail slots to total.
+                active = emit('Greater', emit('Concat', vector([1], T.INT32), pos_tail, axis=0), lit(0, T.INT32))
+                rank_key = emit('Where', active, emit('Cast', sorted_first, to=T.INT32), lit(total, T.INT32))
+                perm = topk_asc(rank_key, total)
+                if out_y or out_idx:
+                    unsorted_first = emit('Gather', sorted_first, perm, axis=0, dst=out_idx or None)
+                    if out_y:
+                        gather_x(unsorted_first, out_y)
+                if out_cnt:
+                    emit('Cast', emit('Gather', counts_sorted_i32, perm, axis=0), to=T.INT64, dst=out_cnt)
+                if out_inv:
+                    inv_perm = topk_asc(emit('Cast', perm, to=T.INT32), total)
+                    group_unsorted = emit('Gather', inv_perm, group_sorted, axis=0)
+                    emit('Gather', group_unsorted, inv_order, axis=0, dst=out_inv)
+            continue
+
         op, x, x_type, dims, axis, capacity, outer, inner, out_shape, out_dtype = targets[idx]
         y = n.output[0]
         count_name = fresh()

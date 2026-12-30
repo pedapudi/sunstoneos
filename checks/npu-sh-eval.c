@@ -4,6 +4,12 @@
 #include <math.h>
 #include <string.h>
 
+static int run(const uint32_t *code, size_t instructions, const uint32_t *state, size_t words,
+               const struct sh_view *views, size_t count, uint64_t budget)
+{
+    return sh_run(code, instructions, state, words, views, count, &budget);
+}
+
 /* Fold pairs of six-pixel rows into twelve columns. Each group shares
  * two input channels between two filters, with bias after accumulation. */
 static int projection(void)
@@ -24,7 +30,7 @@ static int projection(void)
         {4, 0xa0000000, (uint8_t *)y, sizeof y, 1}
     };
     uint64_t budget = 4*2*4*2*count;
-    if (!sh_run(code, count, state, SP_STATE_WORDS(1), views, 3, budget)) return 0;
+    if (!run(code, count, state, SP_STATE_WORDS(1), views, 3, budget)) return 0;
     for (int n = 0; n < 2; ++n)
         for (int m = 0; m < 4; ++m)
             for (int i = 0; i < 24; ++i) {
@@ -34,7 +40,7 @@ static int projection(void)
                 if (y[(n*4+m)*24+i] != expected) return 0;
             }
     --views[2].bytes;
-    return !sh_run(code, count, state, SP_STATE_WORDS(1), views, 3, budget);
+    return !run(code, count, state, SP_STATE_WORDS(1), views, 3, budget);
 }
 
 static int expression(void)
@@ -57,13 +63,13 @@ static int expression(void)
         {2, 0x90000000, (uint8_t *)y, sizeof y, 0},
         {4, 0xa0000000, (uint8_t *)output, sizeof output, 1}
     };
-    if (!sh_run(code, count, state, words, views, 3, count*16)) return 0;
+    if (!run(code, count, state, words, views, 3, count*16)) return 0;
     for (int i = 0; i < 10; ++i) {
         float a = x[i%5], b = y[i/5];
         if (output[i] != (a >= b ? a-b : -a/b)) return 0;
     }
     code[0] |= 1u << 13; /* Indexed destination. */
-    return !sh_run(code, count, state, words, views, 3, count*16);
+    return !run(code, count, state, words, views, 3, count*16);
 }
 
 /* Reduce the middle dimension of [2,3,3]. Each row ends with a padded
@@ -79,7 +85,7 @@ static int reduction(void)
     };
     unsigned count = shader_reduce_bytes(REDUCE_SUM, 6, 3, 3)/16;
     return shader_reduce(REDUCE_SUM, 6, 3, 3, code, state) &&
-           sh_run(code, count, state, sizeof state/4, views, 2, 8*3*count) &&
+           run(code, count, state, sizeof state/4, views, 2, 8*3*count) &&
            !memcmp(y, (float[]){1,2,3,4,5,6}, sizeof y);
 }
 
@@ -101,13 +107,13 @@ static int paired_math(void)
         {4, 0xa0000000, (uint8_t *)out, sizeof out, 1}
     };
     unsigned budget = 4*count;
-    if (!sh_run(code, count, state, words, views, 3, budget) ||
+    if (!run(code, count, state, words, views, 3, budget) ||
         memcmp(out, (float[]){-ln2,0,ln2,2*ln2}, sizeof out) ||
-        sh_run(code, count, state, words, views, 3, budget-1)) return 0;
+        run(code, count, state, words, views, 3, budget-1)) return 0;
 
     /* After two loads and DIV, corrupt the multiply to read x twice. */
     code[3*4+2] &= ~(255u << 17);
-    return !sh_run(code, count, state, words, views, 3, budget);
+    return !run(code, count, state, words, views, 3, budget);
 }
 
 /* Independent binary16 reference using binary64 arithmetic (no shader_narrow). */
@@ -173,7 +179,7 @@ static int packed_half_expression(void)
         {6, 0xb0000000, (uint8_t *)out, sizeof out, 1}
     };
     uint64_t budget = 4*2*count;
-    if (!sh_run(code, count, state, words, views, 4, budget)) return 0;
+    if (!run(code, count, state, words, views, 4, budget)) return 0;
     for (unsigned i = 0; i < 22; ++i) {
         double mul = ref_from_half(a[i]) * ref_from_half(b[i % 11]);
         uint16_t mid = ref_to_half(mul);
@@ -194,7 +200,7 @@ static int packed_half_expression(void)
             break;
         }
     }
-    if (!patched || !sh_run(code, count, scaled_state, words, views, 4, budget) ||
+    if (!patched || !run(code, count, scaled_state, words, views, 4, budget) ||
         out[0] != 0x4400u || out[1] != 0x3c02u || out[11] != 0x4600u) return 0;
     /* Out-of-range lane index in the PACK control map must be rejected. */
     uint32_t bad_state[256];
@@ -202,7 +208,7 @@ static int packed_half_expression(void)
     uint32_t map_hdr = 0x0804d800u + 4 * pack_u;
     for (unsigned w = 6; w + 6 <= words - 74; w += 6)
         if (bad_state[w] == map_hdr) bad_state[w + 3] = 8u; /* slot 0 idx = 8 (invalid) */
-    if (sh_run(code, count, bad_state, words, views, 4, budget)) return 0;
+    if (run(code, count, bad_state, words, views, 4, budget)) return 0;
     /* Corrupting a CONVERT instruction's mode must be rejected. */
     uint32_t bad_code[64*4];
     memcpy(bad_code, code, count * 16);
@@ -215,7 +221,7 @@ static int packed_half_expression(void)
             break;
         }
     }
-    if (!found_conv || sh_run(bad_code, count, state, words, views, 4, budget)) return 0;
+    if (!found_conv || run(bad_code, count, state, words, views, 4, budget)) return 0;
     /* Corrupting a LANES pack bit must be rejected. */
     memcpy(bad_code, code, count * 16);
     int found_lanes = 0;
@@ -227,10 +233,10 @@ static int packed_half_expression(void)
             break;
         }
     }
-    if (!found_lanes || sh_run(bad_code, count, state, words, views, 4, budget)) return 0;
+    if (!found_lanes || run(bad_code, count, state, words, views, 4, budget)) return 0;
     /* Non-finite binary16 inputs (infinity/NaN) must be rejected by the lane converter. */
     a[0] = 0x7c00u;
-    return !sh_run(code, count, state, words, views, 4, budget);
+    return !run(code, count, state, words, views, 4, budget);
 }
 
 /* Packed F16 elementwise shaders (Floor, Exp, Sin) with odd 13-element width
@@ -254,7 +260,7 @@ static int packed_half_elementwise(void)
             {0, 0x80000000, (uint8_t *)x, sizeof x, 0},
             {2, 0x90000000, (uint8_t *)y, sizeof y, 1}
         };
-        if (!sh_run(code, count, state, words, views, 2, 4*count)) return 0;
+        if (!run(code, count, state, words, views, 2, 4*count)) return 0;
         for (unsigned i = 0; i < 13; ++i) {
             double v = ref_from_half(x[i]);
             double exact = op == SHADER_FLOOR ? floor(v) : (op == SHADER_EXP || op == SHADER_REFERENCE_EXP) ? exp(v) : sin(v);
@@ -287,7 +293,7 @@ int main(void)
     uint8_t x[60], y[30] = {0};
     for (unsigned i = 0; i < sizeof x; ++i) x[i] = i;
     struct sh_view slice[] = {{0, 0x80000000, x, sizeof x, 0}, {2, 0x90000000, y, sizeof y, 1}};
-    if (!sh_run(slice_code, bytes/16, slice_state, SCAN_STATE_WORDS, slice, 2, 8*3*2*bytes/16)) return 1;
+    if (!run(slice_code, bytes/16, slice_state, SCAN_STATE_WORDS, slice, 2, 8*3*2*bytes/16)) return 1;
     for (unsigned i = 0; i < 6; ++i)
         if (memcmp(y + i*5, x + (i/3*6 + 5 - i%3*2)*5, 5)) return 1;
 
@@ -310,7 +316,7 @@ int main(void)
         {4, 0xa0000000, output, sizeof output, 1}
     };
     uint64_t budget = 4*size[1]*size[2]*count;
-    if (!sh_run(code, count, state, sizeof state/4, views, 3, budget) ||
+    if (!run(code, count, state, sizeof state/4, views, 3, budget) ||
         memcmp(output, expected, sizeof output)) return 1;
 
     /* Replace the computed plane pointer with the column coordinate.
@@ -319,7 +325,7 @@ int main(void)
         uint32_t *p = code + 4*i;
         if ((p[0] & 63) == 0x34 && !(p[2] & (1u << 16))) {
             p[2] &= ~(0xf0u << 17);
-            return sh_run(code, count, state, sizeof state/4, views, 3, budget);
+            return run(code, count, state, sizeof state/4, views, 3, budget);
         }
     }
     return 1;

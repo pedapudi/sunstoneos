@@ -144,6 +144,13 @@ LiteRT `WHERE` and a terminal transpose of ONNX `NonZero` return one row of
 INT64 coordinates per match. In the borrowed view, each item contains all
 coordinates of one match. The count can vary between submissions.
 
+Terminal ONNX `Unique` shares one length across values, first positions
+and counts. Leave that dimension symbolic. Inverse indices keep the
+original length. LiteRT `UNIQUE` preserves first occurrence order.
+LiteRT `NON_MAX_SUPPRESSION_V5` takes a constant limit and sigma. It
+returns zero-padded indices and scores plus a scalar valid count.
+Positive sigma decays scores between selections.
+
 Terminal `NonMaxSuppression` uses the same interface for its selected
 `[batch, class, box]` rows. Keep the maximum boxes per class constant
 when possible. Each winner needs a new suppression pass. A live limit

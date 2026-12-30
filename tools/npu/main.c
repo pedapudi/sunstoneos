@@ -1132,123 +1132,201 @@ static int run_vision(const struct nbg_model *m, const uint8_t *input, uint8_t *
     return ok;
 }
 
+struct binary_arena {
+    struct sh_view ports[NPU_CONCAT_INPUTS + 4], pool, sram;
+};
+
+/* open_graph validated the source index for each address patch. Keep the
+ * same backing region when two stages bind different slices of a pool. */
+static int resolve_region(const struct nbg_model *m, const struct binary_arena *a,
+                          const struct nbg_patch *p, struct sh_view *out)
+{
+    struct nbg_span span;
+    switch (p->source) {
+    case 1: *out = a->ports[p->index]; break;
+    case 2: *out = a->ports[m->header.input_count + p->index]; break;
+    case 3: *out = a->pool; break;
+    case 8: *out = a->sram; break;
+    case 5: case 6:
+        if (!nbg_model_table(m, p->source == 5 ? NBG_COEFF_TABLE : NBG_DYNA_IO_TABLE,
+                             p->index, &span)) return 0;
+        *out = (struct sh_view){.data = (uint8_t *)span.data, .bytes = span.bytes};
+        break;
+    default: return 0;
+    }
+    return out->data && p->source_offset < out->bytes;
+}
+
+static int writable_region(uint32_t source)
+{
+    return source == 2 || source == 3 || source == 8;
+}
+
 /* NT transposes a tile of byte strings. A one-cell row also expresses
  * a copy. Replay actual device strides, including gaps between planes. */
 static int transfer_tile(const struct nbg_model *m, const struct nbg_operation *op,
-                         const struct sh_view *ports, uint32_t steps)
+                         const struct binary_arena *arena, uint64_t *budget)
 {
     struct nbg_span nn;
-    struct nbg_patch src, dst;
-    if (m->header.nn_bytes != 192 || !nbg_model_section(m, NBG_NN, &nn) ||
-        (uint64_t)op->index * 192 + 192 > nn.bytes || op->patch_count != 3 ||
-        !nbg_model_patch(m, op->first_patch + 1, &src) || src.destination != 24 ||
-        !nbg_model_patch(m, op->first_patch + 2, &dst) || dst.destination != 28 ||
-        src.transformed || dst.transformed || dst.source != 2) return 0;
-    const struct sh_view *out = &ports[m->header.input_count];
-    struct nbg_span in;
-    if (src.source == 6) {
-        if (!nbg_model_table(m, NBG_DYNA_IO_TABLE, src.index, &in)) return 0;
-    } else {
-        if (src.source != 1 && src.source != 2) return 0;
-        const struct sh_view *v = src.source == 1 ? &ports[src.index] : out;
-        in = (struct nbg_span){v->data, v->bytes};
+    struct nbg_patch src = {0}, dst = {0};
+    if (!nbg_model_section(m, NBG_NN, &nn) ||
+        (uint64_t)op->index * 192 + 192 > nn.bytes || op->patch_count != 3) return 0;
+    for (uint32_t j = 0; j < op->patch_count; ++j) {
+        struct nbg_patch p;
+        if (!nbg_model_patch(m, op->first_patch + j, &p)) return 0;
+        if (!p.kind) continue; /* command address */
+        if (p.transformed) return 0;
+        if (p.destination == 24) src = p;
+        else if (p.destination == 28) dst = p;
+        else return 0;
     }
+    struct sh_view in, out;
+    if (!writable_region(dst.source) || !resolve_region(m, arena, &src, &in) ||
+        !resolve_region(m, arena, &dst, &out)) return 0;
     uint32_t d[48];
     memcpy(d, nn.data + (size_t)op->index * sizeof d, sizeof d);
     uint32_t w = (d[1] >> 6) & 8191, h = d[1] >> 19, planes = d[4], cell = d[5];
+    uint64_t work = (uint64_t)planes * h * w;
     if (d[0] != (1u << 31) || (d[31] & 3) != 2 || (d[1] & 63) ||
         d[3] != ((w << 19) | (h << 6) | 8) || !w || !h || !planes || !cell ||
-        (uint64_t)planes * h * w > steps) return 0;
+        planes > 8191 || (d[11] >> 28) || (d[12] >> 28) ||
+        (d[18] & 0x03ffffffu) || (d[20] & 0x03ffffffu) || work > *budget) return 0;
     uint32_t sr = (d[16] & 65535) | ((d[11] & 4095) << 16);
     uint32_t sp = (d[16] >> 16) | ((d[11] >> 12) << 16);
     uint32_t dr = (d[17] & 65535) | ((d[12] & 4095) << 16);
     uint32_t dp = (d[8] >> 16) | ((d[12] >> 12) << 16);
+    if ((h > 1 && sr >= (1u << 27)) || (w > 1 && dr >= (1u << 27))) return 0;
     uint64_t a = src.source_offset, b = dst.source_offset;
-    uint64_t end = a + (uint64_t)(planes-1)*sp + (uint64_t)(h-1)*sr + (uint64_t)w*cell;
-    uint64_t limit = b + (uint64_t)(planes-1)*dp + (uint64_t)(w-1)*dr + (uint64_t)h*cell;
-    if (end > in.bytes || limit > out->bytes) return 0;
+    uint64_t src_tile = (uint64_t)(h - 1) * sr + (uint64_t)w * cell;
+    uint64_t dst_tile = (uint64_t)(w - 1) * dr + (uint64_t)h * cell;
+    uint64_t src_span = (uint64_t)(planes - 1) * sp + src_tile;
+    uint64_t dst_span = (uint64_t)(planes - 1) * dp + dst_tile;
+    if (a > in.bytes || src_span > in.bytes - a ||
+        b > out.bytes || dst_span > out.bytes - b) return 0;
     /* A broadcast may double each plane in place. Its two spans interleave
      * across planes, but the bytes within each plane must stay disjoint. */
-    if (src.source == 2 && a < limit && b < end) {
-        uint64_t read = end - (uint64_t)(planes-1)*sp;
-        uint64_t write = limit - (uint64_t)(planes-1)*dp;
-        if (sp != dp || !((read <= b && write <= a+sp) ||
-                          (write <= a && read <= b+sp))) return 0;
+    if (src.source == dst.source && src.index == dst.index &&
+        a < b + dst_span && b < a + src_span) {
+        if (sp != dp || !((a + src_tile <= b && b + dst_tile <= a + sp) ||
+                          (b + dst_tile <= a && a + src_tile <= b + sp))) return 0;
     }
     for (uint64_t p = 0; p < planes; ++p)
         for (uint64_t y = 0; y < h; ++y)
             for (uint64_t x = 0; x < w; ++x)
-                memcpy(out->data + b + p*dp + x*dr + y*cell,
+                memcpy(out.data + b + p*dp + x*dr + y*cell,
                        in.data + a + p*sp + y*sr + x*cell, cell);
+    *budget -= work;
     return 1;
 }
 
-/* open_graph has checked the command packets, program length, patch
- * destinations and tensor indices. Bind the actual shader images to host
- * spans. No operator names or reconstructed shader instructions are used. */
-static int run_binary(const struct nbg_model *m, uint8_t *input, uint8_t *output, uint32_t steps)
+static int replay(const struct nbg_model *m, const struct binary_arena *arena, uint32_t steps)
 {
-    if (!steps || m->header.operation_count < 2 || m->header.output_count != 1 ||
-        m->header.pool_bytes) return 0;
-    struct sh_view ports[NPU_CONCAT_INPUTS + 1];
-    for (unsigned i = 0; i <= m->header.input_count; ++i) {
-        struct nbg_tensor t;
-        int out = i == m->header.input_count;
-        if (!nbg_model_tensor(m, out ? NBG_OUTPUT : NBG_INPUT, out ? 0 : i, &t)) return 0;
-        ports[i] = (struct sh_view){0, 0, out ? output : input, t.logical_bytes, out};
-        if (!out) input += t.logical_bytes;
-    }
+    uint64_t remaining = steps;
     for (uint32_t i = 1; i < m->header.operation_count; ++i) {
         struct nbg_operation op;
         struct nbg_span code, state, shaders;
-        if (!nbg_model_operation(m, i, &op)) return 0;
+        if (!remaining || !nbg_model_operation(m, i, &op)) return 0;
         if (op.kind == 8) {
-            if (!transfer_tile(m, &op, ports, steps)) return 0;
+            if (!transfer_tile(m, &op, arena, &remaining)) return 0;
             continue;
         }
         if (op.kind != 1 || !nbg_model_section(m, NBG_SH, &shaders) ||
             (uint64_t)op.index * 8 + 8 > shaders.bytes) return 0;
-        uint32_t program;
+        uint32_t program, aux;
         memcpy(&program, shaders.data + 8*op.index, 4);
-        if (!nbg_model_table(m, NBG_PPU_INSTR_TABLE, program, &code) ||
+        memcpy(&aux, shaders.data + 8*op.index + 4, 4);
+        if (aux || !nbg_model_table(m, NBG_PPU_INSTR_TABLE, program, &code) ||
             !nbg_model_table(m, NBG_LOAD_STATES_TABLE, op.state, &state) ||
+            !code.bytes || (code.bytes & 15) || state.bytes < 74 * 4 || (state.bytes & 7) ||
             (uintptr_t)state.data % 4 || (uintptr_t)code.data % 4) return 0;
         const uint32_t *words = (const uint32_t *)state.data;
+        uint32_t n = (uint32_t)(state.bytes / 4);
         struct sh_view views[64]; /* 256 uniform words, four per slot. */
-        unsigned count = 0, writes = 0;
         uint64_t base = 4096;
+        unsigned count = 0;
+        int dest = -1;
         for (uint32_t j = 0; j < op.patch_count; ++j) {
             struct nbg_patch p;
             if (!nbg_model_patch(m, op.first_patch + j, &p)) return 0;
             if (!p.source) continue; /* program */
-            /* The address must start a vec4 packet after the six-word prologue. */
-            if (p.transformed || p.destination < 28 || (p.destination - 28) % 24 ||
-                count == 64) return 0;
-            uint32_t reg = words[p.destination/4 - 1] - 0x0804d800;
+            uint32_t w = p.destination / 4;
+            if (p.transformed || !w || w + 3 >= n || count == 64) return 0;
+            uint32_t reg = words[w-1] - 0x0804d800;
             if (reg >= 256 || reg % 4) return 0;
             struct sh_view v;
-            if (p.source == 1 || p.source == 2) {
-                v = ports[p.source == 1 ? (unsigned)p.index : m->header.input_count];
-            } else if (p.source == 5 || p.source == 6) {
-                struct nbg_span coeff;
-                if (!nbg_model_table(m, p.source == 5 ? NBG_COEFF_TABLE : NBG_DYNA_IO_TABLE,
-                                     p.index, &coeff)) return 0;
-                v = (struct sh_view){0, 0, (uint8_t *)coeff.data, coeff.bytes, 0};
-            } else return 0;
-            if (p.source_offset >= v.bytes) return 0;
+            if (!resolve_region(m, arena, &p, &v)) return 0;
             v.data += p.source_offset;
             v.bytes -= p.source_offset;
+            /* Pool images may be packed back to back. Require the second
+             * descriptor packet and limit the view to plane stride × depth. */
+            if (p.source == 3 || p.source == 8) {
+                if (w + 7 >= n || words[w+5] != words[w-1]+4) return 0;
+                uint64_t extent = (uint64_t)words[w+6] * words[w+7];
+                if (!extent || extent > v.bytes) return 0;
+                v.bytes = extent;
+            }
+            if (writable_region(p.source)) dest = (int)count;
             v.slot = reg / 4;
             if (base + v.bytes > UINT32_MAX) return 0;
             v.base = (uint32_t)base;
             base += (v.bytes + UINT64_C(4095)) & ~UINT64_C(4095);
-            writes += v.writable;
             views[count++] = v;
         }
-        if (writes != 1 || !sh_run((const uint32_t *)code.data, code.bytes/16,
-                                    words, state.bytes/4, views, count, steps)) return 0;
+        /* Single-destination kernels bind their result after the sources.
+         * Reject aliases, and let the interpreter check every access direction. */
+        if (dest < 0) return 0;
+        views[dest].writable = 1;
+        uintptr_t begin = (uintptr_t)views[dest].data, end = begin + views[dest].bytes;
+        for (unsigned k = 0; k < count; ++k) {
+            uintptr_t pos = (uintptr_t)views[k].data;
+            if ((int)k != dest && pos < end && begin < pos + views[k].bytes) return 0;
+        }
+        if (!sh_run((const uint32_t *)code.data, code.bytes / 16,
+                    words, n, views, count, &remaining)) return 0;
     }
     return 1;
+}
+
+/* open_graph has checked the command packets, program length, patch
+ * destinations and tensor indices. Bind the actual shader images and
+ * bounded pooled scratch spans. No operator names or reconstructed
+ * shader instructions are used. */
+static int run_binary(const struct nbg_model *m, uint8_t *input, uint8_t *output, uint32_t steps)
+{
+    struct binary_arena arena = {0};
+    /* Only allocate regions referenced by the graph. The loader has already
+     * verified pool sizes, alignment and the VIP SRAM aperture. */
+    for (uint32_t i = 1; i < m->header.operation_count; ++i) {
+        struct nbg_operation op;
+        if (!nbg_model_operation(m, i, &op) || (op.kind != 1 && op.kind != 8)) return 0;
+        for (uint32_t j = 0; j < op.patch_count; ++j) {
+            struct nbg_patch p;
+            if (!nbg_model_patch(m, op.first_patch + j, &p)) return 0;
+            if (p.source == 3) arena.pool.bytes = m->header.pool_bytes;
+            if (p.source == 8) arena.sram.bytes = m->header.vip_sram_bytes;
+        }
+    }
+    for (unsigned i = 0; i < m->header.input_count + m->header.output_count; ++i) {
+        struct nbg_tensor t;
+        int out = i >= m->header.input_count;
+        unsigned idx = out ? i - m->header.input_count : i;
+        if (!nbg_model_tensor(m, out ? NBG_OUTPUT : NBG_INPUT, idx, &t)) return 0;
+        arena.ports[i] = (struct sh_view){0, 0, out ? output : input, t.logical_bytes, 0};
+        if (out) output += t.logical_bytes;
+        else input += t.logical_bytes;
+    }
+    const size_t bytes = arena.pool.bytes + arena.sram.bytes;
+    if (bytes < arena.pool.bytes) return 0;
+    uint8_t *data = (uint8_t *)&scratch;
+    if (bytes > sizeof scratch) {
+        data = calloc(1, bytes);
+        if (!data) return 0;
+    } else memset(data, 0, bytes);
+    arena.pool.data = data;
+    arena.sram.data = data + arena.pool.bytes;
+    int ok = replay(m, &arena, steps);
+    if (data != (uint8_t *)&scratch) free(data);
+    return ok;
 }
 
 static int evaluate(const struct nbg_model *m, enum npu_sin_mode mode, uint32_t steps)

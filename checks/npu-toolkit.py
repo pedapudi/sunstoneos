@@ -2025,6 +2025,19 @@ else:
             assert got == dict(coords=np.array(np.nonzero(live), '<i8').tobytes(),
                                kept=items[live.ravel()].tobytes())
 
+        # Unique values and counts share a dynamic length. The inverse
+        # maps every original column, including repeats, back to its group.
+        g = helper.make_graph([node('Unique', ['x'], ['y', '', 'inv', 'counts'], axis=1, sorted=0)],
+                              'columns', [info('x', 1, [2, 3])],
+                              [info('y', 1, [2, 'n']), info('inv', 7, [3]), info('counts', 7, ['n'])])
+        model = helper.make_model(g, opset_imports=[helper.make_opsetid('', 18)])
+        path = d / 'unique'
+        compile_sequence(model, None, work / 'npucc', path, fuse=True)
+        x = np.array([[3, 1, 3], [4, 2, 4]], '<f4')
+        assert emulate(path, work / 'npucc', dict(x=x), steps=5000000) == dict(
+            y=x[:, :2].tobytes(), inv=np.array([0, 1, 0], '<i8').tobytes(),
+            counts=np.array([2, 1], '<i8').tobytes())
+
         # Crop the trailing dimension for per-cell indexing. Check that
         # each batch reads its own tuples and rejects a bad high word.
         inputs = [info('x', 1, [2, 3, 4]), info('i', 6, [2, 4, 3]), info('j', 7, [2, 2, 2])]

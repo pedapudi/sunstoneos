@@ -1,8 +1,12 @@
 """Lower binary64 arithmetic to unsigned NPU operations with one final rounding."""
+from fractions import Fraction
+import math
+import struct
+
 from onnx import TensorProto as T
 
 
-def arithmetic(op, x, y, emit, lit):
+def _bits(op, a, b, emit, lit):
     sign, one = 1 << 63, 1 << 52
     inf = 2047 * one
     # Exponents stay positive in unsigned arithmetic, even for a squared
@@ -12,24 +16,24 @@ def arithmetic(op, x, y, emit, lit):
     def u(n):
         return lit(n, T.UINT64)
 
-    def mask(a, bits):
-        return emit('BitwiseAnd', a, u(bits))
+    def mask(v, bits):
+        return emit('BitwiseAnd', v, u(bits))
 
-    def left(a, k):
-        return emit('BitShift', a, u(k), direction='LEFT')
+    def left(v, k):
+        return emit('BitShift', v, u(k), direction='LEFT')
 
-    def right(a, k):
-        return emit('BitShift', a, u(k), direction='RIGHT')
+    def right(v, k):
+        return emit('BitShift', v, u(k), direction='RIGHT')
 
     def bit(cond):
         return emit('Where', cond, u(1), u(0))
 
-    def jam(a, count):
+    def jam(v, count):
         # Retain whether any discarded bit was set, including underflow.
         k = emit('Min', count, u(56))
-        high = emit('BitShift', a, k, direction='RIGHT')
+        high = emit('BitShift', v, k, direction='RIGHT')
         restored = emit('BitShift', high, k, direction='LEFT')
-        return emit('BitwiseOr', high, emit('Where', emit('Equal', a, restored), u(0), u(1)))
+        return emit('BitwiseOr', high, emit('Where', emit('Equal', v, restored), u(0), u(1)))
 
     def normalize(sig, exponent):
         # Move the leading one to bit 55. Zero is handled separately.
@@ -60,8 +64,6 @@ def arithmetic(op, x, y, emit, lit):
         result = emit('Add', field, emit('Add', mant, inc))
         return emit('Where', emit('GreaterOrEqual', exp, u(pad+2047)), u(inf), result)
 
-    a = emit('BitCast', x, to=T.UINT64)
-    b = a if x == y else emit('BitCast', y, to=T.UINT64)
     if op == 'Sub':
         b = emit('BitwiseXor', b, u(sign))
     ma, mb = mask(a, sign-1), mask(b, sign-1)
@@ -84,7 +86,7 @@ def arithmetic(op, x, y, emit, lit):
         nan = emit('Or', nan, emit('And', different, emit('Equal', lo, u(inf))))
     else:
         m, e = unpack(ma, True)
-        n, f = (m, e) if x == y else unpack(mb, True)
+        n, f = (m, e) if a == b else unpack(mb, True)
         if op == 'Mul':
             # Exact 53 by 53 product. The two cross products fit in 54 bits.
             low32 = (1 << 32) - 1
@@ -132,8 +134,7 @@ def arithmetic(op, x, y, emit, lit):
                 # Floor uses the divisor's sign. For a nonzero remainder
                 # of the opposite sign, add the divisor with one rounding.
                 adjust = emit('Equal', neg, u(sign))
-                t = emit('BitCast', trunc, to=T.DOUBLE)
-                shifted = emit('BitCast', arithmetic('Add', t, y, emit, lit), to=T.UINT64)
+                shifted = _bits('Add', trunc, b, emit, lit)
                 bits = emit('Where', trunc_zero, mask(b, sign),
                             emit('Where', adjust, shifted, trunc))
         else:
@@ -142,7 +143,13 @@ def arithmetic(op, x, y, emit, lit):
             nan = emit('Or', nan, emit('And', zero, infinite))
             mag = emit('Where', zero, u(0), emit('Where', infinite, u(inf), pack(sig, exp)))
             bits = emit('BitwiseOr', neg, mag)
-    return emit('BitCast', emit('Where', nan, u(inf | (one >> 1)), bits), to=T.DOUBLE)
+    return emit('Where', nan, u(inf | (one >> 1)), bits)
+
+
+def arithmetic(op, x, y, emit, lit):
+    a = emit('BitCast', x, to=T.UINT64)
+    b = a if x == y else emit('BitCast', y, to=T.UINT64)
+    return emit('BitCast', _bits(op, a, b, emit, lit), to=T.DOUBLE)
 
 
 _LN2_HI = float.fromhex('0x1.62e42feep-1')         # 32-bit exact split: k * _LN2_HI exact for |k| < 2^21
@@ -157,9 +164,50 @@ _EXP_Q = (1 / 6, -1 / 360, 1 / 15120, -1 / 604800, 1 / 23950080, -691 / 65383718
 _LOG_P = tuple(2 / (2 * n + 1) for n in range(1, 10))
 
 
+def _f64_bits(v):
+    return struct.unpack('<Q', struct.pack('<d', float(v)))[0]
+
+
+def _convergent(terms):
+    # Numerator and denominator of 1 / (b0 + a1/(b1 + ...)).
+    # Each term describes (b + c*z, a*z**shift) for z = x*x.
+    def polynomial(previous, current):
+        for b, c, a, shift in terms:
+            out = [0] * max(len(current) + bool(c), len(previous) + shift)
+            for i, v in enumerate(current):
+                out[i] += b * v
+                if c:
+                    out[i+1] += c * v
+            for i, v in enumerate(previous):
+                out[i+shift] += a * v
+            while len(out) > 1 and not out[-1]:
+                out.pop()
+            previous, current = current, out
+        return current
+
+    return polynomial([1], [0]), polynomial([0], [1])
+
+
+def _erf_coefficients(degree):
+    # Both ratios multiply 2*|x|*exp(-z)/sqrt(pi). For small |x| use
+    # the diagonal Padé convergent for 1F1(1; 3/2; z) to obtain erf.
+    a, b = _convergent([(1, 0, 1, 0)] + [
+        (2*i + 1, 0, (-1)**i * 2*i, 1) for i in range(1, 2*degree + 1)])
+    # For larger |x| compute erfc via the even Laplace fraction
+    # https://dlmf.nist.gov/7.9.E2. Pad its numerator for shared Horner steps.
+    p, q = _convergent([(1, 2, 1, 0)] + [
+        (4*i + 1, 2, -2*i*(2*i - 1), 0) for i in range(1, degree)])
+    return tuple(tuple(_f64_bits(Fraction(v, scale)) for v in poly)
+                 for poly, scale in ((a, b[0]), (b, b[0]), (p + [0], 2**degree), (q, 2**degree)))
+
+
+_TWO_OVER_SQRT_PI_BITS = _f64_bits(2.0 / math.sqrt(math.pi))
+_ERF_A, _ERF_B, _ERF_P, _ERF_Q = _erf_coefficients(12)
+
+
 def unary(op, x, emit, lit):
-    """Approximate binary64 Exp, Expm1, Log and Log1p via fp64.arithmetic and UINT64 ops."""
-    if op not in ('Exp', 'Expm1', 'Log', 'Log1p'):
+    """Approximate binary64 Exp, Expm1, Log, Log1p and Erf via fp64.arithmetic and UINT64 ops."""
+    if op not in ('Exp', 'Expm1', 'Log', 'Log1p', 'Erf'):
         raise ValueError(f'unsupported DOUBLE unary op {op!r}')
 
     sign = 1 << 63
@@ -215,6 +263,48 @@ def unary(op, x, emit, lit):
     bx = emit('BitCast', x, to=T.UINT64)
     mx = emit('BitwiseAnd', bx, u(mag_mask))
     is_nan = emit('Greater', mx, u(inf))
+
+    if op == 'Erf':
+        erf_tiny = 0x3e30000000000000   # 2^-28: cubic term is negligible
+        erf_split = 0x4002000000000000  # 2.25: Gauss CF [12/12] below, Laplace CF M=11 above
+        erf_hi = 0x4018000000000000     # 6.0: erfc(6) < 2.2e-17 < 0.5 ULP(1)
+
+        def badd(a, b):
+            return _bits('Add', a, b, emit, lit)
+
+        def bsub(a, b):
+            return _bits('Sub', a, b, emit, lit)
+
+        def bmul(a, b):
+            return _bits('Mul', a, b, emit, lit)
+
+        def bdiv(a, b):
+            return _bits('Div', a, b, emit, lit)
+
+        sign_bit = emit('BitwiseAnd', bx, u(sign))
+        ge_hi = emit('GreaterOrEqual', mx, u(erf_hi))
+        safe_mx = emit('Where', ge_hi, u(0), mx)
+        small = emit('Less', safe_mx, u(erf_split))
+        z = bmul(safe_mx, safe_mx)
+        neg_z = emit('BitCast', emit('BitwiseOr', z, u(sign)), to=T.DOUBLE)
+        exp_neg_z = emit('BitCast', unary('Exp', neg_z, emit, lit), to=T.UINT64)
+        ax_scaled = bmul(safe_mx, u(_TWO_OVER_SQRT_PI_BITS))
+        c_scale = bmul(ax_scaled, exp_neg_z)
+
+        # Share one degree-12 Horner pair across both branches via per-lane coefficient selection.
+        num = emit('Where', small, u(_ERF_A[-1]), u(_ERF_P[-1]))
+        den = emit('Where', small, u(_ERF_B[-1]), u(_ERF_Q[-1]))
+        for a_c, p_c, b_c, q_c in zip(_ERF_A[-2::-1], _ERF_P[-2::-1], _ERF_B[-2::-1], _ERF_Q[-2::-1]):
+            num = badd(bmul(z, num), emit('Where', small, u(a_c), u(p_c)))
+            den = badd(bmul(z, den), emit('Where', small, u(b_c), u(q_c)))
+
+        prod = bmul(c_scale, bdiv(num, den))
+        mag = emit('Where', small, prod, bsub(u(one_bits), prod))
+        mag = emit('Where', emit('Less', mx, u(erf_tiny)), ax_scaled, mag)
+        mag = emit('Where', ge_hi, u(one_bits), mag)
+        res = emit('BitwiseOr', sign_bit, mag)
+        return emit('BitCast', emit('Where', is_nan, u(qnan), res), to=T.DOUBLE)
+
     is_neg = emit('GreaterOrEqual', bx, u(sign))
     is_tiny = emit('Less', mx, u(tiny))
 

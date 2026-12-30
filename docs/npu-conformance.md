@@ -189,6 +189,15 @@ within the tolerances above. None of the SDK outputs did. They matched
 the simulator exactly and differed from native by the missing channel
 biases within 0.000004. Keep the bias. A second volume with SAME padding,
 stride two, depth dilation and ReLU passed native instruction replay.
+Replaying the SDK binary through shared scratch memory and packed FP32
+dot products matched its simulator on 48 of 48 within tolerance, 37
+bitwise. The maximum absolute difference was 3.82 × 10⁻⁶.
+
+On [3-1](evidence/npu.jsonl) (`1798637472138982006-ed19ddf6`), two calls
+to LiteRT Soft-NMS and Unique matched all 216 bytes from the 2.14
+interpreter without delegates. At IoU threshold 0.5 and sigma 0.3, the
+first call reordered two scores and kept three boxes. The second kept
+none. The number of distinct integers changed from four to eight.
 
 Two calls each to SVDF (memory 1 and 4), single-step LSTM, and sequence
 LSTM (batch first, time first and coupled gates) matched all 432 FP32

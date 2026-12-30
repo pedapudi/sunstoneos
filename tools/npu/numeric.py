@@ -228,7 +228,7 @@ def cast(x, src, dst, attrs, emit, lit):
 
 
 DOUBLE_ARITHMETIC = frozenset({'Add', 'Sub', 'Mul', 'Div'})
-DOUBLE_MATH = frozenset({'Log', 'Exp', 'Log1p', 'Expm1'})
+DOUBLE_MATH = frozenset({'Log', 'Exp', 'Log1p', 'Expm1', 'Erf'})
 DOUBLE_OPS = DOUBLE_ARITHMETIC | DOUBLE_MATH | {
     'Mod', 'Abs', 'Neg', 'IsNaN', 'IsInf', 'Where',
     'Equal', 'Less', 'LessOrEqual', 'Greater', 'GreaterOrEqual',

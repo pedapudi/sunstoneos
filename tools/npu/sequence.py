@@ -1872,8 +1872,11 @@ def emulate(directory, compiler, inputs, *, steps=None):
         if slot in last:
             results[slot] = value
     outputs = {name: results[slot] for name, (slot, _) in plan['outputs'].items()}
-    for name, spec in plan.get('bounded_outputs', {}).items():
-        count, = struct.unpack('<I', outputs.pop(spec['count']))
+    bounded = plan.get('bounded_outputs', {})
+    hidden = {spec['count'] for spec in bounded.values()}
+    counts = {key: struct.unpack('<I', outputs.pop(key))[0] for key in hidden}
+    for name, spec in bounded.items():
+        count = counts[spec['count']]
         rows, capacity = spec['outer'], spec['capacity']
         data = outputs[name]
         width, rest = divmod(len(data), rows * capacity)
