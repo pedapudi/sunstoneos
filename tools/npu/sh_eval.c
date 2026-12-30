@@ -57,8 +57,9 @@ static int read_vec(const struct kernel *k, vec *t, vec out, u32 group, u32 reg,
     return 1;
 }
 
+enum clipping { ACTIVE, REQUIRE_CLIP, CLIPPED };
 static int transfer(const struct kernel *k, u32 slot, u32 op, u32 type, u32 cells,
-                    u32 y_off, const vec desc, const vec coord, vec data)
+                    u32 y_off, const vec desc, const vec coord, vec data, enum clipping *clip)
 {
     const struct sh_view *v = k->image[slot];
     int store = op == STORE || op == WRITE, explicit_base = op == LOAD || op == STORE;
@@ -105,8 +106,19 @@ static int transfer(const struct kernel *k, u32 slot, u32 op, u32 type, u32 cell
         /* GatherElements reads two adjacent index words per INT64
          * coordinate. Padded threads can read either word of that cell. */
         u32 group = k->group_width * (type == S32 ? 2 : 1);
-        return (!explicit_base || cell < 4) && x / group == (width-1) / group;
+        if ((!explicit_base || cell < 4) && x / group == (width-1) / group) {
+            if (store && *clip == REQUIRE_CLIP) *clip = CLIPPED;
+            return 1;
+        }
+        /* Resize launches the output grid. An inactive column can sample
+         * beyond the last input group. Its store must also be clipped. */
+        if (op != LOAD || cell != 1 || slot + 1 >= UNIFORMS ||
+            k->present[slot + 1] != 15 || k->uniform[slot + 1][2] != 0x10da10b0 ||
+            base - v->base + y * pitch + width > v->bytes) return 0;
+        *clip = REQUIRE_CLIP;
+        return 1;
     }
+    if (store && *clip != ACTIVE) return 0;
     if (cells > width - x) cells = width - x;
     uint64_t offset = (base - v->base) + y * pitch + x * cell;
     u32 bytes = cells * cell;
@@ -453,6 +465,7 @@ static float round_even(float x)
 
 static int thread_run(const struct kernel *k, const u32 *code, u32 count, vec *t, uint64_t *budget)
 {
+    enum clipping clip = ACTIVE;
     for (u32 pc = 0; pc < count;) {
         if (!*budget) return 0;
         --*budget;
@@ -538,7 +551,8 @@ static int thread_run(const struct kernel *k, const u32 *code, u32 count, vec *t
                 } else if (d != 0x74000008u) return 0;
             } else if (d & 0xffc00000u) return 0;
             if (group != 2 || sw0 != 0xe4 || (d & 7) || sw1 > 255 ||
-                !transfer(k, first, op, type, (a >> 27)+1, y_off, x, y, write ? t[dst] : z)) return 0;
+                !transfer(k, first, op, type, (a >> 27)+1, y_off, x, y, write ? t[dst] : z,
+                          &clip)) return 0;
             continue;
         }
         if ((a & 2048) || !mask || a >> 27) return 0;
@@ -637,7 +651,7 @@ static int thread_run(const struct kernel *k, const u32 *code, u32 count, vec *t
             t[dst][i] = value;
         }
     }
-    return 1;
+    return clip != REQUIRE_CLIP;
 }
 
 int sh_run(const u32 *code, size_t instructions, const u32 *state, size_t words,

@@ -25,6 +25,7 @@ struct memory {
     int sdk, i8, resident;
 #ifdef NBG_MODEL_OFFLINE
     uint32_t steps;
+    unsigned ports, offset[NPU_CONCAT_INPUTS + 1];
     struct { unsigned base, end, bytes, zero; } previous;
 #endif
 };
@@ -48,11 +49,18 @@ static int bind_image(struct image *a, const struct memory *mem, const struct nb
                       const struct nbg_patch *end, unsigned cell)
 {
     unsigned region = base->source;
-    if (region > 8 || !mem->region[region] || base->transformed ||
-        base->index != (region <= 2 ? 0 : -1)) return 0;
+    if (region > 8 || !mem->region[region] || base->transformed) return 0;
     a->data = mem->region[region];
     a->base = base->source_offset;
     a->end = mem->size[region];
+#ifdef NBG_MODEL_OFFLINE
+    if (mem->ports && region == 1) {
+        if ((unsigned)base->index >= mem->ports || a->ring) return 0;
+        a->data += mem->offset[base->index];
+        a->end = mem->offset[base->index + 1] - mem->offset[base->index];
+    } else
+#endif
+    if (base->index != (region <= 2 ? 0 : -1)) return 0;
     if (a->ring && region == 1) {
         /* A padded input ring spans the entire packed tensor. No
          * logical pixel crosses its end, so only map the tensor bytes. */
@@ -70,6 +78,14 @@ static int bind_image(struct image *a, const struct memory *mem, const struct nb
     uint64_t span = (uint64_t)((a->channels - 1) / a->lanes) * a->plane +
                     ((uint64_t)(a->height - 1) * a->row + cell * a->width) * a->lanes;
     if (region <= 2) {
+#ifdef NBG_MODEL_OFFLINE
+        /* External tiles can occupy part of a port. The readiness pass
+         * checks that separate output tiles cover the full tensor. */
+        if (mem->steps && !mem->sdk && (mem->ports || region == 2) &&
+            !a->ring && a->lanes == 1 && a->row == (uint64_t)cell*a->width &&
+            a->plane == (uint64_t)a->row*a->height)
+            return span <= a->end - a->base;
+#endif
         if (mem->sdk && (a->base || span != a->end)) return 0;
         return (uint64_t)a->end * a->lanes == (uint64_t)a->plane * a->channels &&
                span <= a->end - a->base;
@@ -80,14 +96,17 @@ static int bind_image(struct image *a, const struct memory *mem, const struct nb
 
 /* Before computing anything, use one byte of readiness state per byte
  * of storage. Check every input before publishing any output of this op. */
-static int ready(const struct image *a, unsigned cell, int write)
+enum access { READ_INPUT, WRITE_TILE, WRITE_ONCE };
+static int ready(const struct image *a, unsigned cell, enum access access)
 {
     for (unsigned c = 0; c < a->channels; ++c)
         for (unsigned y = 0; y < a->height; ++y)
             for (unsigned k = 0; k < a->width * cell; ++k) {
                 uint8_t *p = a->data + address(a, channel(a,c) + (y*a->row + k)*a->lanes);
-                if (write) *p = 1;
-                else if (!*p) return 0;
+                if (access != READ_INPUT) {
+                    if (access == WRITE_ONCE && *p) return 0;
+                    *p = 1;
+                } else if (!*p) return 0;
             }
     return 1;
 }
@@ -280,6 +299,9 @@ static int operation(struct npu_workspace *work, const struct nbg_model *model, 
     if (skip_end.source && !fused) return 0;
 #endif
     int last = op->index + 2 == model->header.operation_count;
+#ifdef NBG_MODEL_OFFLINE
+    if (mem->ports && (src.source != 1 || dst.source != 2)) return 0;
+#endif
     if (src.source == 2 || dst.source == 1 || (!op->index && src.source != 1) ||
         (last && dst.source != 2) ||
         (mem->sdk && ((src.source == 1) != (op->index == 0) || (dst.source == 2) != last))) return 0;
@@ -305,14 +327,23 @@ static int operation(struct npu_workspace *work, const struct nbg_model *model, 
     if (max) {
         /* The packed pitches describe the stored images. Word 3
          * excludes the unused trailing edge of a VALID input. */
-        if (mem->sdk || src.source != (x.ring ? 8u : 3u) ||
-            dst.source != (y.ring ? 8u : 3u) || !y.row) return 0;
+        int direct = !op->index && last && src.source == 1 && dst.source == 2 &&
+                     !x.ring && !y.ring;
+        if (mem->sdk || !y.row || (!direct &&
+            (src.source != (x.ring ? 8u : 3u) || dst.source != (y.ring ? 8u : 3u)))) return 0;
         x.plane |= d[26] << 16;
         y.plane |= d[26] & 0xffff0000;
         y.width = y.row;
         unsigned span = y.height + window.edges.top + window.edges.bottom;
         if (span < window.kernel_height) return 0;
         y.height = 1 + (span - window.kernel_height) / window.stride;
+        /* The evaluator walks packed rows, even when the descriptor omits
+         * an unused trailing edge. Validate the actual write dimensions. */
+        unsigned w = x.width + window.edges.left + window.edges.right;
+        unsigned h = x.height + window.edges.top + window.edges.bottom;
+        if (x.row != x.width || w < window.kernel_width || h < window.kernel_height ||
+            y.width != 1 + (w - window.kernel_width) / window.stride ||
+            y.height != 1 + (h - window.kernel_height) / window.stride) return 0;
     } else if (transpose) {
         if (coeff.data || (d[31] & 3) != 2 || x.width != y.height || x.height != y.width ||
             (d[11] >> 28) || (d[12] >> 28) || d[27] != 0x15000) return 0;
@@ -390,7 +421,7 @@ static int operation(struct npu_workspace *work, const struct nbg_model *model, 
     if (fused && (src.source != 8 || dst.source != 8 || !x.ring || !y.ring ||
                   (x.end > y.end-y.ring && y.end > x.end-x.ring) ||
                   !bind_residual(&add, d, mem, &y, &skip, &skip_end) ||
-                  (check && !ready(&add.skip, 1, 0)))) return 0;
+                  (check && !ready(&add.skip, 1, READ_INPUT)))) return 0;
 #endif
     if (max) {
         /* A clipped band occupies a subrange of each plane, without wrapping. */
@@ -410,7 +441,13 @@ static int operation(struct npu_workspace *work, const struct nbg_model *model, 
             memset(mem->region[8], 0, d[12]);
         }
     }
-    if (check) return ready(&x, cell, 0) && ready(&y, cell, 1);
+    if (check) {
+        enum access write = WRITE_TILE;
+#ifdef NBG_MODEL_OFFLINE
+        if (mem->steps && !mem->sdk && dst.source == 2) write = WRITE_ONCE;
+#endif
+        return ready(&x, cell, READ_INPUT) && ready(&y, cell, write);
+    }
     if (max) {
         window.channels = 1;
         for (unsigned c = 0; c < outputs; ++c)
@@ -821,7 +858,7 @@ static int images(struct npu_workspace *work, const struct nbg_model *model,
     struct nbg_tensor x, y;
     int extended = npu_extended_model(model);
     if (h->target != 0x1000003b || h->nn_bytes != 192 ||
-        h->input_count != 1 || h->output_count != 1 || h->operation_count < 2 ||
+        (!steps && h->input_count != 1) || h->output_count != 1 || h->operation_count < 2 ||
         !nbg_model_tensor(model, NBG_INPUT, 0, &x) || !nbg_model_tensor(model, NBG_OUTPUT, 0, &y) ||
         !x.logical_bytes || !y.logical_bytes || x.quantization != 2 ||
         (x.format != 2 && (x.format != 3 || sdk || h->version != NBG_MODEL_DIRECTORY_VERSION)) ||
@@ -852,6 +889,18 @@ static int images(struct npu_workspace *work, const struct nbg_model *model,
                                 [3]=h->pool_bytes,[8]=h->vip_sram_bytes}};
 #ifdef NBG_MODEL_OFFLINE
     mem.steps = steps;
+    if (h->input_count > 1) {
+        if (sdk || extended || h->input_count > NPU_CONCAT_INPUTS || h->pool_bytes) return 0;
+        mem.ports = h->input_count;
+        for (unsigned i = 0; i < mem.ports; ++i) {
+            struct nbg_tensor t;
+            if (!nbg_model_tensor(model, NBG_INPUT, i, &t) || t.format != x.format ||
+                t.quantization != 2 || !t.logical_bytes || t.logical_bytes > UINT32_MAX - mem.offset[i])
+                return 0;
+            mem.offset[i + 1] = mem.offset[i] + t.logical_bytes;
+        }
+        mem.size[1] = mem.offset[mem.ports];
+    }
 #endif
     size_t bytes = 0;
     for (unsigned i = 0; i < 9; ++i) {
@@ -862,10 +911,10 @@ static int images(struct npu_workspace *work, const struct nbg_model *model,
     int softmax = extended || sdk == NPU_SDK_SOFTMAX;
     if (softmax && (!work || SOFTMAX_COEFF_BYTES > graph.bytes - bytes)) return 0;
     memset(base, 0, bytes);
-    memset(mem.region[1], 1, x.logical_bytes);
+    memset(mem.region[1], 1, mem.size[1]);
     for (int check = 1; check >= 0; --check) {
         if (!work && !check) return 1;
-        if (!check) memcpy(mem.region[1], input, x.logical_bytes);
+        if (!check) memcpy(mem.region[1], input, mem.size[1]);
         for (unsigned i = 1; i < h->operation_count; ++i) {
             struct nbg_operation op;
             uint32_t d[48];
@@ -873,6 +922,7 @@ static int images(struct npu_workspace *work, const struct nbg_model *model,
                 op.index != i-1) return 0;
             memcpy(d, desc.data + (i-1)*sizeof d, sizeof d);
             if (!sdk && op.kind == 2 && d[0] == 0x80100046) {
+                if (h->input_count != 1) return 0;
                 if (steps && x.logical_bytes > steps) return 0;
                 if (d[18] & NO_RING) {
                     /* All three rings hold full contiguous planes. Check

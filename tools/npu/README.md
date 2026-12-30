@@ -18,7 +18,8 @@ cc="${SUNSTONE_CACHE:-$HOME/.cache/sunstoneos}/build/npu-toolkit/npucc"
 The compiler and emulator need no container. For instruction-level checks,
 `npucc emulate-binary STEPS FILE [OFFSET BYTES]` reads native shaders,
 transfers and bindings directly from a graph or a region slice. It also
-decodes image descriptors, byte lookups, mean and average pooling, and checks the
+decodes image descriptors, split output channels, byte addition, mixed
+copy and rescale tiles, byte lookups, mean and pooling. It checks the
 five stream-processor programs for Softmax. Convolution and Softmax share
 arithmetic with the graph emulator. Supply the same input bytes as `emulate`
 and a positive budget per dispatch in instructions, cells or multiply-adds. It fails on an
@@ -77,7 +78,8 @@ a quiet NaN on invalid operations. Exp, Expm1, Log and Log1p use these
 operations for range reduction and polynomial approximation. They require many
 more dispatches than FP32. Use `emulate(..., steps=N)` to check a sequence
 against its actual shader and transfer instructions.
-LiteRT supports batched gather and scatter-add with repeated indices.
+LiteRT supports scalar Fill with constant dimensions, batched gather
+and scatter-add with repeated indices.
 The same lowering consumes unquantized LiteRT graphs in their original axis
 order. See [conformance](../../docs/npu-conformance.md#typed-graphs) for
 the difference between host and device checks.

@@ -658,6 +658,7 @@ FLOAT_OPS = {
     OP.GATHER_ND: ('GatherND', tf.GatherNdOptions, 2),
     OP.SCATTER_ND: ('ScatterND', tf.ScatterNdOptions, 3),
     OP.SPARSE_TO_DENSE: ('ScatterND', tf.SparseToDenseOptions, 4),
+    OP.FILL: ('Expand', tf.FillOptions, 2),
     OP.BROADCAST_TO: ('Expand', tf.BroadcastToOptions, 2),
     OP.BATCH_MATMUL: ('MatMul', tf.BatchMatMulOptions, 2),
     OP.FULLY_CONNECTED: ('MatMul', tf.FullyConnectedOptions, None),
@@ -715,7 +716,7 @@ AFFINE_V2 = {OP.GATHER, OP.PACK, OP.UNPACK, OP.SPLIT, OP.SPLIT_V, OP.SLICE, OP.S
              OP.MAXIMUM, OP.MINIMUM, OP.ARG_MAX, OP.ARG_MIN, OP.BATCH_MATMUL, OP.SELECT,
              OP.SQUARED_DIFFERENCE, OP.TILE, OP.TOPK_V2, *COMPARISONS}
 EXTRA_VERSIONS = {
-    OP.RESIZE_BILINEAR: (3,), OP.RESIZE_NEAREST_NEIGHBOR: (3,), OP.BROADCAST_TO: (2, 3),
+    OP.RESIZE_BILINEAR: (3,), OP.RESIZE_NEAREST_NEIGHBOR: (3,), OP.BROADCAST_TO: (2, 3), OP.FILL: (2, 3),
     OP.TRANSPOSE_CONV: (2, 3, 4), OP.CONV_2D: (6,), OP.DEPTHWISE_CONV_2D: (2,),
     OP.TRANSPOSE: (3, 4, 6), OP.SLICE: (5,), OP.STRIDED_SLICE: (2, 3, 4, 5, 6), OP.SELECT: (3,),
     OP.GATHER: (2, 3, 4), OP.SCATTER_ND: (2, 3), OP.SUB: (2, 3), OP.MUL: (2,), OP.ADD: (2,), OP.MINIMUM: (3,), OP.MAXIMUM: (3,),
@@ -1138,6 +1139,17 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix):
                 typ, xs, attrs = 'Cast', [y + '_scattered'], dict(to=values[results[0]].type.tensor_type.elem_type)
             else:
                 xs = [y + '_default', idx_arg, upd_arg]
+        elif kind == OP.FILL:
+            dims = integers(args[0])
+            after = shape(g.Tensors(results[0]))
+            val_t = g.Tensors(args[1]).Type()
+            if (args[0] in aliases or (args[1] in aliases) != (results[0] in aliases)
+                    or g.Tensors(args[0]).Type() not in (tf.TensorType.INT32, tf.TensorType.INT64)
+                    or constants[name(args[0])].ndim != 1 or tuple(dims) != after
+                    or shape(g.Tensors(args[1])) or val_t == getattr(tf.TensorType, 'INT4', -1)
+                    or g.Tensors(results[0]).Type() != val_t):
+                raise ValueError('expected Fill with constant 1-D integer dims and matching scalar value')
+            xs = [xs[1], store(y + '_shape', dims)]
         elif typ == 'Expand':
             dims = integers(args[1])
             if tuple(dims) != shape(g.Tensors(results[0])):
@@ -1781,7 +1793,7 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
     # reordering needs no arithmetic on quantized data. Widening exactly to FP32
     # gives it the same Gather, Split and broadcast paths as floating data.
     moves = (OP.RESHAPE, OP.GATHER, OP.GATHER_ND, OP.SLICE, OP.SPLIT, OP.SPLIT_V, OP.PACK,
-             OP.UNPACK, OP.SQUEEZE, OP.EXPAND_DIMS, OP.BROADCAST_TO, OP.SPACE_TO_DEPTH,
+             OP.UNPACK, OP.SQUEEZE, OP.EXPAND_DIMS, OP.FILL, OP.BROADCAST_TO, OP.SPACE_TO_DEPTH,
              OP.DEPTH_TO_SPACE, OP.SPACE_TO_BATCH_ND, OP.BATCH_TO_SPACE_ND, OP.MIRROR_PAD, OP.PADV2,
              OP.SELECT, OP.SELECT_V2,
              OP.REDUCE_MAX, OP.REDUCE_MIN, OP.MINIMUM, OP.MAXIMUM, OP.TILE, OP.TOPK_V2,

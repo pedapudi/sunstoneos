@@ -1099,7 +1099,24 @@ static int run_vision(const struct nbg_model *m, const uint8_t *input, uint8_t *
 {
     struct nbg_tensor x, y;
     if (!nbg_model_tensor(m, NBG_INPUT, 0, &x) || !nbg_model_tensor(m, NBG_OUTPUT, 0, &y)) return 0;
-    uint64_t bytes = (uint64_t)x.logical_bytes + y.logical_bytes + m->header.pool_bytes + m->header.vip_sram_bytes;
+    if (steps && m->header.layer_count == 1 && m->header.input_count == 2 && m->header.output_count == 1 &&
+        m->header.operation_count == 2) {
+        /* Assembly validates the descriptor, patch order, and equal port
+         * shapes for a standalone two-input byte add. */
+        struct nbg_span nn;
+        struct nbg_tensor rhs;
+        uint32_t d[48];
+        unsigned count = y.logical_bytes;
+        if (!nbg_model_tensor(m, NBG_INPUT, 1, &rhs) || !count || count > steps ||
+            rhs.logical_bytes != count || x.logical_bytes != count ||
+            !nbg_model_section(m, NBG_NN, &nn) || nn.bytes != sizeof d) return 0;
+        memcpy(d, nn.data, sizeof d);
+        if (d[0] != 0x80100046) return 0;
+        npu_add_image(d, input, input + count, output, count);
+        return 1;
+    }
+    uint64_t bytes = (uint64_t)tensor_bytes(m, NBG_INPUT, m->header.input_count) +
+                     y.logical_bytes + m->header.pool_bytes + m->header.vip_sram_bytes;
     if (sdk == NPU_SDK_SOFTMAX) bytes += SOFTMAX_COEFF_BYTES;
     if (input && !sdk && bytes < m->bytes) bytes = m->bytes;
     if (bytes > SIZE_MAX - 3) return 0;
@@ -1171,7 +1188,7 @@ static int run_binary(const struct nbg_model *m, uint8_t *input, uint8_t *output
 {
     if (!steps || m->header.operation_count < 2 || m->header.output_count != 1 ||
         m->header.pool_bytes) return 0;
-    struct sh_view ports[9];
+    struct sh_view ports[NPU_CONCAT_INPUTS + 1];
     for (unsigned i = 0; i <= m->header.input_count; ++i) {
         struct nbg_tensor t;
         int out = i == m->header.input_count;
@@ -1234,7 +1251,7 @@ static int run_binary(const struct nbg_model *m, uint8_t *input, uint8_t *output
 
 static int evaluate(const struct nbg_model *m, enum npu_sin_mode mode, uint32_t steps)
 {
-    if (m->header.input_count > 8 || m->header.output_count > 4) return 0;
+    if (m->header.input_count > NPU_CONCAT_INPUTS || m->header.output_count > 4) return 0;
     size_t in_bytes = tensor_bytes(m, NBG_INPUT, m->header.input_count);
     size_t out_bytes = tensor_bytes(m, NBG_OUTPUT, m->header.output_count);
     if ((!in_bytes && m->header.input_count) || !out_bytes) return 0;
@@ -1273,7 +1290,8 @@ static int evaluate(const struct nbg_model *m, enum npu_sin_mode mode, uint32_t 
     if (output && steps) {
         memset(output, 0, out_bytes);
         int kind = nbg_model_operation(m, 1, &first) ? (int)first.kind : -1;
-        if (image && kind == 2) ok = run_vision(m, input, output, sdk, steps);
+        if (image && (kind == 2 || (kind == 8 && m->sections[NBG_COEFF_TABLE].bytes)))
+            ok = run_vision(m, input, output, sdk, steps);
         else if (kind == 6 && m->sections[NBG_COEFF_TABLE].bytes)
             ok = lookup_binary(m, input, output, steps) || softmax_binary(m, input, output, steps);
         else if (kind == 6) ok = mean_binary(m, input, output, steps);

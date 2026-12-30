@@ -349,6 +349,11 @@ run('compile', 'resize', 13, 9, 3, 65536, 6, reject=True)
 graph.write_bytes(run('compile', 'resize', 4, 2, 1, 2, 4))
 pixels = np.arange(8, dtype='<f2').reshape(2, 4)
 assert run('emulate', graph, data=pixels.tobytes()) == pixels.repeat(2, axis=0)[:, ::2].tobytes()
+# The last output group of a 3-to-5 resize samples beyond the input group.
+graph.write_bytes(run('compile', 'resize-i8', 3, 3, 1, 5, 5, 1, 0))
+pixels = np.arange(9, dtype='i1').reshape(3, 3)
+index = np.arange(5) * 3 // 5
+assert run('emulate-binary', 1000, graph, data=pixels.tobytes()) == pixels[np.ix_(index, index)].tobytes()
 # Half-pixel samples at -0.5 and 0.5 round away from zero.
 graph.write_bytes(run('compile', 'bilinear-i8', 2, 1, 1, 4, 2, 1, 0))
 assert run('emulate', graph, data=b'\xff\x01') == b'\xff\xff\x01\x01' * 2
@@ -574,7 +579,8 @@ a = np.array([-30, -29, -128, 127, -127], 'i1')
 b = np.array([-33, -33, -128, 127, 35], 'i1')
 graph.write_bytes(run('compile', 'add-i8', 5, 1, 1, .5, -30, 1.5, -33, 1, 117))
 expect = np.rint((a.astype(int) + 30) * .5 + (b.astype(int) + 33) * 1.5) + 117
-assert run('emulate', graph, data=a.tobytes() + b.tobytes()) == expect.clip(-128, 127).astype('i1').tobytes()
+for cmd in [('emulate',), ('emulate-binary', a.size)]:
+    assert run(*cmd, graph, data=a.tobytes() + b.tobytes()) == expect.clip(-128, 127).astype('i1').tobytes()
 reject_shifted_output(1)
 graph.write_bytes(run('compile', 'add-i8', 3, 1, 1, 2**26, 0, 2**26, 0, 1, 0))
 assert run('emulate', graph, data=bytes([127, 127, 126, 130, 129, 129])) == bytes([127, 0, 128])
@@ -700,7 +706,8 @@ for op, dtype, zero in [('maxpool-u8', 'u1', 0), ('maxpool-i8', 'i1', -37)]:
     graph.write_bytes(nb)
     padded = np.pad(image.view(dtype), ((0, 0), (0, 1), (0, 1)), constant_values=np.iinfo(dtype).min)
     windows = np.lib.stride_tricks.sliding_window_view(padded, (2, 2), axis=(1, 2))
-    assert run('emulate', graph, data=image.tobytes()) == windows.max((3, 4)).tobytes()
+    for cmd in [('emulate',), ('emulate-binary', 4 * image.size)]:
+        assert run(*cmd, graph, data=image.tobytes()) == windows.max((3, 4)).tobytes()
     for patch in (2, 3):
         graph.write_bytes(nbg_fixture.rewrite(nb, lambda s: struct.pack_into(
             '<I', s[nbg_fixture.PATCH], patch*28+16, 1)))

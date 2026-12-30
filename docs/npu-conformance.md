@@ -64,7 +64,8 @@ against both references. Maximum errors against ONNX Runtime were
 page checks execution and numerical agreement only.
 
 Instruction replay of the same 298 graphs also matched all 3,456,000
-feature values from graph emulation. Of the 400 head values, 399 differed.
+feature values from graph emulation. Against that emulator, 399 of the
+400 head values differed.
 Maximum absolute differences from ONNX Runtime were 0.003046 for logits
 and 0.000659 for offsets, rounded up. All 200 decisions agreed.
 
@@ -405,6 +406,21 @@ expressions still reject NaN arithmetic and invalid domains. FP32 remainder
 implements its own NaN and infinity rules.
 
 ## Replay without Docker
+
+Instruction replay of five linked native packs matched all 28,059,076
+intermediate and final bytes saved from the SDK simulator. Each run used
+one input. Replay supplied only the initial tensor and checked the graph
+bytes, every port and all seven final tensors. The simulator ran the same
+native binaries. This checks execution, leaving compiler speed and dataset
+accuracy separate. The table gives SHA-256 prefixes for each pack and input.
+
+| Pack | Graphs | Links | models.region | Input |
+|---|---:|---:|---|---|
+| DS-CNN | 9 | 8 | `d9d065073464694c` | `5339cd4ede1dff48` |
+| Wav2Letter | 34 | 33 | `aeac3af55dfd7bc7` | `785a84d5d113cd03` |
+| YOLOX | 91 | 114 | `b52bfce0807fccbf` | `55c7753ddfe057c1` |
+| EfficientDet | 131 | 174 | `fbecf6a1e22e5f9c` | `24832a7c33ef96e5` |
+| SSD MobileNet V3 | 129 | 152 | `a3292bc39958ddae` | `a7952307fa48b9db` |
 
 The source decoder also replayed 64 saved SDK inputs through four
 planar byte graphs. All 1,704 output bytes matched. The two earlier
