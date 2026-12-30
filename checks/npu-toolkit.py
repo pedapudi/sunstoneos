@@ -1832,6 +1832,33 @@ else:
             if visible:
                 assert actual['right'] == planes.tobytes()
 
+        # A second fork can stay in SRAM. The second 192-byte slice
+        # begins partway through a burst. Its writers must share the
+        # 512-byte ring that the consuming filter will read.
+        image = info('x', 2, [1, 3, 8, 8])
+        result = info('out', 2, [1, 3, 8, 8])
+        nodes = [identity('x', 'a')]
+        for src, dst in (('a', 'b'), ('b', 'out')):
+            left, right = src + 'l', src + 'r'
+            nodes += [identity(src, left), identity(src, right),
+                      node('Concat', [left, right], [src + 'j'], axis=1),
+                      identity(src + 'j', dst, 'pick')]
+        model = helper.make_model(helper.make_graph(nodes, 'joined-rings', [image], [result], tensors))
+        path = d / 'joined-rings'
+        compile_sequence(model, None, work / 'npucc', path, fuse=True)
+        samples = np.arange(192, dtype='u1')
+        assert emulate(path, work / 'npucc', dict(x=samples.tobytes()))['out'] == samples.tobytes()
+        pack = (path / 'models.region').read_bytes()
+        off, size = struct.unpack_from('<QQ', pack, 16)
+        sections = sections_of(pack[off:off+size])
+        desc = list(struct.iter_unpack('<48I', sections[7]))
+        # Each ring length counts 64-byte lines. The old plan gave
+        # the two writers disjoint three-line rings and failed on silicon.
+        assert [op[18] & 0x3ffffff for op in desc[-3:-1]] == [8, 8]
+        assert desc[-1][20] & 0x3ffffff == 8
+        ends = [p[4] for p in struct.iter_unpack('<7I', sections[10]) if p[1] == 76]
+        assert ends[-2] == ends[-1] and not ends[-1] % 256
+
         # Concat's first slice stays live after the joined tensor's last
         # read. The final Add reads x again across a queue boundary.
         shape = [1, 1, 3, 5]

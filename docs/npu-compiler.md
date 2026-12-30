@@ -73,8 +73,14 @@ convolution that reads DRAM, two tiles including their filter halos can
 replace a full image cache. A consumer reading a private ring needs the
 full live result, even when its own input cache would be smaller. A
 producer can assemble that result one strip at a time. After the last
-read, another filter can reuse the space. The [Inception comparison](npu-conformance.md#inception)
-shows the effect of these choices on a complete graph.
+read, another filter can reuse the space.
+
+When every live image in the final branches fits, the planner allocates
+images downward from the top of SRAM. It leaves room below for filters and
+refills. A join occupies one 256-byte-aligned ring from the first write
+to the last read. Each writer starts at its own channel offset and uses
+the same ring bounds as the reader. Smaller per-slice rings passed both
+simulators but failed on [physical Inception](npu-conformance.md#inception).
 
 ## Matrix products and windows
 

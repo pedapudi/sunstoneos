@@ -15,6 +15,11 @@ BF16 conversions, dense bias, grouped transposed convolution, mixed joins
 and per-axis conversions. [Direct image windows](npu-conformance.md#direct-image-windows)
 cut time by 45% on a three-example batch. The emulators differ from
 silicon in low bits on inverse trigonometric functions and Erf.
+On [Inception](npu-conformance.md#inception), shared SRAM rings and
+streaming filters beat the reference by 1.8% with identical score codes.
+The [signed classifier](npu-conformance.md#signed-image-classifier)
+still takes 15% longer. Keep the observed rounding differences separate
+from scheduling changes.
 Earlier linked FP32 products,
 attention, convolution and pooling agreed with ONNX and LiteRT within
 9.54 × 10⁻⁷. Attention

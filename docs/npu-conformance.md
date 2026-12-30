@@ -642,6 +642,22 @@ These synthetic images check execution and layout. General accuracy needs real d
 | Write counter | 622,856 | 132,068 | 66,784 |
 | External pool, bytes | 1,004,544 | 728,576 | 728,576 |
 
+The next schedule streams single-tile filters and places the final
+53 operations in SRAM. Giving each writer an individual ring passed
+the simulators but failed at probability 10 during
+[warmup](evidence/npu.jsonl) (`1798597080641920073-9ffa6770`). The application
+stopped before opening the thermal window. Restoring a common aligned
+ring per join kept every writer within the consumer's allocation.
+In `1798597369783842818-6f5d968f`, streaming, retiling and the corrected
+placement each matched all 1,001 pre-Softmax codes. A separate 8 × 16
+convolution matched all 16,384 output bytes.
+
+[Run 1798597453384107058-d14f0b9b](evidence/npu.jsonl) compared the corrected
+79-operation image graph and linked Softmax against the same SDK pack.
+All 192 frames matched. Native averaged 2,536.78 µs per frame (2,480.48 µs
+device busy) against 2,582.62 µs (2,526.35 µs). Native reads and writes
+fell to 503,156 and 74,016 events. The external pool used 578,048 bytes.
+
 The counters are raw events. The [earlier run](evidence/npu.jsonl)
 (`1798565787864205374-c014bb37`) wrote 802,816 and 602,112 bytes to DRAM
 before the first two maxima. The new schedule keeps the first image in
