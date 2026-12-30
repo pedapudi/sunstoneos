@@ -26,9 +26,10 @@ still use their own types. A constant result has one output and no
 input buffer. The loader checks that embedded copies cover the output
 in order and that each source offset matches its destination offset.
 
-For example, reducing the middle axis of a three-dimensional tensor first
-moves that axis to the end. The reduction then reads contiguous rows and
-writes the requested output shape. A comparison consumed within an
+For a reduction over consecutive axes, the product of the following
+dimensions is the stride between samples. FP32 reductions and scans use
+that stride directly. Disjoint axes still need a permutation, which
+multiple reductions can share. A comparison consumed within an
 expression stays in registers. If an application also asks for its mask,
 the compiler stores the mask as bytes and converts it for later arithmetic.
 The [device comparison](npu-conformance.md#typed-graphs) covers both paths.
@@ -145,6 +146,12 @@ adjacent pixels share a weight. Pairs of output filters in a group also
 share the four input values. Combining whole rows can fill a vector
 without crossing a channel boundary. A partial plane keeps the scalar
 loop. Both paths accumulate in input order and add bias last.
+
+With fusion enabled, the planner partitions large projections by output
+channel. At High, 111 million multiply-adds took 368 ms. The target of
+120 million per part leaves room under the one-second job deadline, but
+does not guarantee it. Private pointwise activations and depthwise filters
+can consume each part before the join. See the [complete detector run](npu-conformance.md#document-layout).
 
 For other ranks, larger shapes and Pad, the planner builds an index vector
 for each spatial axis. A convolution group becomes a matrix batch. Pooling reduces one

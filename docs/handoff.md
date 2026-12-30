@@ -10,8 +10,8 @@ The [subsystem index](#subsystem-status) links to current limits and evidence.
 [Issue 12](https://github.com/pedapudi/sunstoneos/issues/12) tracks the
 source-built NPU toolkit. [MoveNet Lightning and Thunder](npu-conformance.md#pose-estimation)
 each ran as one linked job on 3-1 and matched the reference on one image.
-The [table detector](npu-conformance.md#document-layout) runs in host
-emulation. Its FP32 projection and signed-stride slices passed on 3-1.
+The [table detector](npu-conformance.md#document-layout) ran on 3-1 in
+4.734 seconds. All 200 separator decisions agreed on one synthetic page.
 [Typed graph execution](npu-conformance.md#typed-graphs)
 on 3-1 covers integer and boolean expressions, multidimensional indexing,
 compact RGB constants, masked Softmax, 64-bit indices and arithmetic,

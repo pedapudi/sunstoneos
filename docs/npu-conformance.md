@@ -23,7 +23,7 @@ Each row is one observation. Pool sizes come from the runtime planner.
 | Lightning shared reads and fixed links | 305 | 28 MiB | 183.323 ms | `1798607015035949538-c1203c9e` |
 | Thunder with direct broadcast reads | 296 | 52 MiB | 537.251 ms | `1798608200642422195-7191eb99` |
 
-The latest Lightning pack has 296 graphs and a 26 MiB pool. Its host
+The latest Lightning pack has 293 graphs and a 26 MiB pool. Its host
 output matches, but the 183.323 ms measurement belongs to the 305-graph
 pack. The same input on both models checks arithmetic and wiring only.
 
@@ -39,11 +39,21 @@ scores, rounding the FP32 product before addition reproduced native
 arithmetic. Fusing each multiply and add reproduced ONNX Runtime with
 graph optimizations off.
 
-Direct broadcast reads and shared layouts reduced the plan from 322 to
-287 graphs and 545 to 325 device operations. Together with fixed links
-the planned pool fell from 332 to 162 MiB. Vectorizing 1×1 projections
-left all five native output buffers unchanged. The full graph has host
-evidence only.
+The first partitioned run hit the one-second job deadline. The watchdog
+restored ROM access. Four ScatterND grids changed only one coordinate.
+Searching just that axis cut the largest search from 265,420,800 to
+1,474,560 comparisons. The original timeout did not identify the job.
+
+With automatic channel partitioning and axis updates, [run
+1798612937908851186-35c02333](evidence/npu.jsonl) on 3-1 completed
+298 graphs in 4.734 s. The slowest took 373 ms. The planned pool was
+174 MiB, down from the original 332 MiB. All 3,456,000 feature values
+matched host emulation bit for bit. Of 400 head values, 399 differed
+from emulation. All five buffers met the preset absolute tolerances
+against both references. Maximum errors against ONNX Runtime were
+0.003103 for logits (limit 1/256), 0.000602 for offsets (1/1024) and
+0.000015 for features (1/32768). All 200 decisions agreed. This single
+page checks execution and numerical agreement only.
 
 On 3-1 [run 1798608824567376555-7f1b7c7a](evidence/npu.jsonl) timed a
 single 1×1 FP32 projection from 32 to 64 channels over 4×150 pixels.
@@ -59,10 +69,14 @@ The December 29 check used ONNX 1.24.0's 1,575 original node cases with
 NumPy seed 0, excluding generated function expansions. Each case used
 typed sequence compilation with fusion. Check the output shapes and
 scalar flags, compare integers exactly and use each case's tolerance
-for floats. Matches rose from 1,072 to 1,107 with no previous matches
-lost. The compiler rejected 462 cases. Four BF16 attention cases,
-BF16 Celu and an inverse DFT exceeded tolerance. This corpus includes
-training, text and other tasks outside the device compiler.
+for floats. Refreshing affected cases raised the recorded matches from
+1,107 to 1,153. No rerun lost a match. The compiler rejected 416 cases.
+The emulator refused NaN arithmetic in one LogCumSumExp case. Four BF16
+attention cases and an inverse DFT exceeded tolerance. Rounding after
+each BF16 partial sum reproduced the attention references. We keep the
+wider accumulator. The inverse DFT returned exact zeros where the fixture
+had residuals up to 1.91 × 10⁻⁷. The corpus includes training and text.
+These counts do not measure parity with the SDK.
 
 The host emulator also matched 2,682,921 raw output bytes across twelve
 [LiteRT models](sources.md#image-classifier-references), one input each.
@@ -91,6 +105,12 @@ gathered order. The 45% improvement applies to this batch. The largest
 direct average difference from emulation was 5.96 × 10⁻⁸.
 
 ## Typed graphs
+
+On 3-1, [run 1798613733845384888-5469ebdd](evidence/npu.jsonl) matched
+all 840 bytes across three FP32 remainder conventions, wrapped INT64
+multiplication and reverse exclusive cumulative products in INT64 and
+FP32. The six submissions took 85 µs in total. The remainder inputs
+included infinities, NaNs, mixed signs, signed zeros and subnormals.
 
 [Run 1798604590381794520-dc3c7eaf](evidence/npu.jsonl) completed 130
 graphs and returned 19 outputs in 1,745 µs on 3-1. The exact-byte check

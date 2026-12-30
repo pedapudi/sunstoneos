@@ -232,11 +232,12 @@ significand, rounds once to nearest with ties to even, then adds the
 output zero point and clips. For products wider than 53 significant bits
 this can differ from an interpreter that rounds through binary64.
 
-Standalone QuantizeLinear and DequantizeLinear convert FP32 to and from
-signed or unsigned 8- and 16-bit codes. Supply positive normal FP32
-scales and matching zero points per tensor, axis or block. Scales may
-be live inputs. Quantization rounds ties to even before adding the zero
-point, then clips to the destination range.
+Standalone QuantizeLinear and DequantizeLinear convert FP32, FP16 and
+BF16 to and from signed or unsigned 8- and 16-bit codes. Dequantization
+also accepts INT32 with zero offset. Supply positive normal scales and
+matching zero points per tensor, axis or block. Scales may be live inputs.
+Quantization rounds ties to even before adding the zero point, then clips
+to the destination range.
 
 For constant INT4, UINT4 and FP8 weights, the importer evaluates Cast,
 QuantizeLinear and DequantizeLinear at compile time. The device reads
@@ -352,7 +353,7 @@ A failed wait or acquisition leaves ownership with the queue.
 | `expression-TYPE INPUTS RANK DIMS... [const SIZES...] OP A [B [C]] ...` | Signed and unsigned 8-, 16-, 32- or 64-bit integers or `bool` | Same type, or BOOL for a comparison |
 | `bitcast FROM TO DIMS...` | Unquantized types with the same byte width, including `f64` | ONNX `BitCast` preserves shape and every bit, including NaN payloads |
 | `cast FROM TO DIMS...` | Integer and boolean types above, plus `f16`, `f32` and `bf16` except with `i64` or `u64` | Same shape with new element type |
-| `cumsum TYPE AXIS REVERSE EXCLUSIVE DIMS...` | `f32`, `i32`, `u32`, `i64` or `u64`, zero-based axis, two 0/1 flags | Same shape and type |
+| `cumsum` or `cumprod` followed by `TYPE AXIS REVERSE EXCLUSIVE DIMS...` | `f32`, `i32`, `u32`, `i64` or `u64`, zero-based axis, two 0/1 flags | Same shape and type |
 | `reduce-TYPE sum DIMS... to OUT_DIMS...` | Contiguous rows of `i32`, `u32`, `i64` or `u64` | One wrapping sum per row of the same type |
 | `reduce-f32 OP DIMS... to OUT_DIMS...` | Contiguous rows, `sum`, `mean`, `max` or `min` | One binary32 value per row. Use `reduce` for binary16 |
 | `expand TYPE RANK DIMS... OUT_DIMS...` | Packed tensor | Broadcast to the target shape |
@@ -449,7 +450,11 @@ nonzero byte as true.
 Binary32 `isnan`, `isinf`, `isposinf` and `isneginf` inspect the raw
 bits. Use `expression-f32-bool` to store the mask or feed it to `where`
 to replace invalid values before arithmetic. Both alternatives execute.
-The emulator rejects NaN in arithmetic operands.
+The emulator rejects NaN in ordinary arithmetic. FP32 remainder handles
+NaNs, infinite dividends and zero divisors by returning NaN. For finite
+nonzero results, `fmod` follows the dividend while `mod` and `floor-mod`
+follow the divisor. An exact zero takes the dividend sign except for
+`floor-mod`, which takes the divisor sign.
 
 Integer `div` truncates toward zero. For a nonzero remainder, `mod`
 takes the sign of the divisor and `fmod` takes the sign of the dividend.
@@ -461,7 +466,7 @@ integers. `FLOOR_MOD` also accepts signed 64-bit integers.
 
 `expression-i64` and `expression-u64` pair two registers per value,
 allowing five live values. Both support comparisons, `where`, `min`, `max`,
-`add`, `sub`, `and`, `or`, `xor`, `not`, `div`, `mod` and `fmod`.
+`add`, `sub`, `mul`, `and`, `or`, `xor`, `not`, `div`, `mod` and `fmod`.
 Casts between INT64 and UINT64 preserve both words. Widening to either
 type requires a single packed input image.
 Floating-point casts to integers truncate toward zero, map NaN to zero
@@ -552,13 +557,14 @@ channels. The CLI takes a signed INT16 fill code. The ONNX importer
 rounds a constant fill to the nearest code at the selected position
 (ties to even) and rejects overflow.
 
-CumSum scans a fixed axis in order, starting at the far end for reverse
-scans. Exclusive scans store the sum before adding each element. Integer
-sums wrap at the declared width. Floating-point sums use sequential
-binary32 addition with subnormals flushed to zero. ONNX and LiteRT accept
-negative axes. If the ONNX axis is a graph input, bind its scalar value
-before compilation. The importer widens half and bfloat16 inputs to
-binary32 and rounds each output once.
+CumSum and CumProd scan a fixed axis in order, starting at the far end
+for reverse scans. Exclusive scans store the accumulator before each
+operation, starting with zero for sums and one for products. Integers
+wrap at the declared width. Floating-point scans use sequential binary32
+arithmetic with subnormals flushed to zero. Negative axes are valid.
+Bind a runtime ONNX axis before compilation unless the input is a vector
+and the axis is used only here. The importer widens half and bfloat16
+inputs to binary32 and rounds each output once.
 
 Softmax and LayerNormalization reduce the final axis by default. They
 preserve shape and process up to 64 rows per block, with up to 8,191
