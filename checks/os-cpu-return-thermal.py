@@ -115,6 +115,16 @@ call('os_thermal_record_end', 0)
 later = capture()
 assert thermal.decode(layout, later, 11, 12) == result
 cases.append('later-samples-and-recognition-preserve-first-window')
+# Replay the same four samples across a wrap after a long warmup.
+first = 2 * CAPACITY - 2
+put(readings['address'] + readings['members']['count'], '<I', first + 4)
+put(layout['window']['address'] + layout['window']['members']['first'], '<I', first)
+m.mem_write(ROWS + (first % CAPACITY) * thermal.report.ROW_BYTES, copied['thermal-rows'][:2 * thermal.report.ROW_BYTES])
+m.mem_write(ROWS, copied['thermal-rows'][2 * thermal.report.ROW_BYTES:])
+assert thermal.decode(layout, capture(), 11, 12) == result
+put(readings['address'] + readings['members']['count'], '<I', first + CAPACITY + 1)
+refused(lambda: thermal.decode(layout, capture(), 11, 12), 'bounds differ')
+cases.append('wrapped-window-and-overwrite-refusal')
 for field, value, message in [('ready', 0, 'not published'), ('first', 603, 'bounds differ')]:
     bad = dict(copied)
     raw = bytearray(bad['thermal-window'])

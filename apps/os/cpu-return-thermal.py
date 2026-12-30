@@ -128,10 +128,10 @@ def rows_capture(layout, copied):
     """The second read: the published rows, in the ledger DRAM that the OS took at run time below 4 GiB, which FEL
     addresses. The capacity is the reading ring's (apps/os/thermal.c OS_THERMAL_ROWS)."""
     rows, capacity, count = _table(layout, copied)
-    require(capacity == report.RING_ROWS and 0 < count <= capacity and
+    require(capacity == report.RING_ROWS and count > 0 and
             rows % 4096 == 0 and 0x42200000 <= rows and rows + capacity * report.ROW_BYTES <= 1 << 32,
             'Thermal table extent differs.')
-    return 'thermal-rows', rows, count * report.ROW_BYTES
+    return 'thermal-rows', rows, min(count, capacity) * report.ROW_BYTES
 
 
 def decode_owners(layout, copied):
@@ -172,10 +172,14 @@ def decode(layout, copied, epoch, generation):
     first, rows = word(w, 'window', 'first'), copied.get('thermal-rows', b'')
     header_bytes = layout['window']['members']['first']
     h = report.header(w[:header_bytes], epoch, generation)
-    require(len(rows) == count * report.ROW_BYTES, 'Short thermal row capture.')
-    require(first <= count <= capacity <= report.MAX_ROWS and h['rows'] <= count - first and
+    # count and first are absolute since boot. Only slots in the frozen
+    # window need to survive pre-activity overwrites of the ring.
+    require(capacity == report.RING_ROWS and h['rows'] <= count - first <= capacity and
             word(r, 'readings', 'overflow') in (0, 1), 'Thermal snapshot bounds differ.')
-    raw = w[:header_bytes] + rows[first * report.ROW_BYTES:(first + h['rows']) * report.ROW_BYTES]
+    require(len(rows) == min(count, capacity) * report.ROW_BYTES, 'Short thermal row capture.')
+    start = (first % capacity) * report.ROW_BYTES
+    end = start + h['rows'] * report.ROW_BYTES
+    raw = w[:header_bytes] + rows[start:end] + rows[:max(0, end - len(rows))]
     decoded = report.decode(raw, epoch, generation)
     decoded['classification'] = report.classify(decoded)
     if owners:
