@@ -11,7 +11,10 @@ The [subsystem index](#subsystem-status) links to current limits and evidence.
 source-built NPU toolkit. [Typed graph execution](npu-conformance.md#typed-graphs)
 on 3-1 covers integer and boolean expressions, multidimensional indexing,
 compact RGB constants, masked Softmax, 64-bit indices and arithmetic,
-BF16 conversions, dense bias and grouped transposed convolution.
+BF16 conversions, dense bias, grouped transposed convolution, mixed joins
+and per-axis conversions. [Direct image windows](npu-conformance.md#direct-image-windows)
+cut time by 45% on a three-example batch. The emulators differ from
+silicon in low bits on inverse trigonometric functions and Erf.
 Earlier linked FP32 products,
 attention, convolution and pooling agreed with ONNX and LiteRT within
 9.54 × 10⁻⁷. Attention

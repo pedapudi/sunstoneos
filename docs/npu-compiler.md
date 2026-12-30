@@ -95,8 +95,13 @@ operands and rounds once at the result. Explicit quantization and calibration
 retain their existing paths.
 
 For FP32 Conv and pooling, [the window planner](../tools/npu/windows.py)
-builds an index vector for each spatial axis. It uses the same mechanism
-for Pad. A convolution group becomes a matrix batch. Pooling reduces one
+reads 2D NCHW windows directly in one shader when the geometry and
+output plane count fit 16 bits. A filter can arrive at runtime or live
+in the graph with its bias. A runtime bias stays a broadcast. This
+avoids storing the expanded windows in DRAM.
+
+For other ranks, larger shapes and Pad, the planner builds an index vector
+for each spatial axis. A convolution group becomes a matrix batch. Pooling reduces one
 spatial axis at a time. MaxPool repeats a valid sample over padding so
 that a negative maximum stays negative. Indices as a second output remain
 unsupported. Gather dimensions must fit the current 16-bit image fields.

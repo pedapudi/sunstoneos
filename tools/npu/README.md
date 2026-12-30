@@ -181,6 +181,11 @@ Private chains of pointwise operations with scalar constants between
 dequantization and quantization use a single 256-entry lookup. Each
 explicit quantization still rounds. A visible intermediate ends the chain.
 Both byte types support Softmax with the same type on both ports.
+Standalone QuantizeLinear and DequantizeLinear convert FP32 to and from
+signed or unsigned 8- and 16-bit codes. Supply positive normal FP32
+scales and matching zero points per tensor, axis or block. Scales may
+be live inputs. Quantization rounds ties to even before adding the zero
+point, then clips to the destination range.
 The translator rescales differing Concat inputs before the join. A private
 conversion can write directly into a contiguous slice of the result.
 When all inputs to a
@@ -281,6 +286,7 @@ are dictionaries of raw tensor bytes by name.
 | `gather-nd TYPE INDEX_TYPE BATCH_DIMS RANK DIMS... INDEX_DIMS...` | Runtime tuples in the last index dimension, matching batch prefixes | Index shape without tuple length, followed by unindexed dimensions |
 | `resize W H C [OUT_W OUT_H]` | Binary16 NCHW image | Nearest neighbors, default 2× |
 | `pad W H C [F [TOP LEFT BOTTOM RIGHT [CODE]]]` | Signed QF NCHW image (default Q13) | Crop or fill a constant border |
+| `spatial-f32 MODE N C H W M OH OW KH KW SH SW DH DW TOP LEFT GROUP` | NCHW image. Use `conv` for live OIHW filters, `filter` or `filter-bias` for embedded FP32 data, or `max`, `avg`, `avg-pad` for pools | FP32 [N,M,OH,OW]. Only `avg-pad` counts padded samples |
 | `maxpool W H C K S` | Finite binary16, NCHW batch one | Binary16 maxima in K × K windows |
 | `maxpool-u8 W H C K S SAME SCALE ZERO` | UINT8, NCHW batch one | Maxima for valid windows (0) or SAME_UPPER (1), preserving codes |
 | `mean-u8 W H C XS XZ YS YZ` | Byte image | One mean per plane, with exact centered integer sum up to 2²⁴ |
@@ -294,6 +300,7 @@ are dictionaries of raw tensor bytes by name.
 | `lookup X XS XZ Y YS YZ DIMS...` | X and Y each `u8` or `i8` | Read 256 output codes from stdin in raw byte order |
 | `avgpool W H C KW KH S I O` | Signed QI, NCHW batch one | Signed QO means in KW × KH windows |
 | `concat-axis AXIS RANK DIMS... [DIMS...]` | One to eight binary16 tensors of equal rank | Join along the selected axis |
+| `concat-data TYPE SCALE ZERO MASK BYTES AXIS RANK DIMS...` | Bit i selects an embedded tensor. Supply their bytes in input order on stdin. Leave at least one live input | Equal-type join with constants |
 | `concat-u8 SCALE ZERO AXIS RANK DIMS... [DIMS...]` | Byte tensors with a common scale and zero point | Join along the selected axis, preserving codes |
 | `join-u8 YS YZ AXIS RANK XS XZ DIMS... [XS XZ DIMS...]` | One affine per source | Convert and join contiguous ranges |
 | `sigmoid-u8 SCALE ZERO DIMS...` | Byte codes | Probabilities in steps of 1/256 |

@@ -6,7 +6,30 @@ changes and four repeats). The five remaining inputs matched through
 both the published ShuffleNetV2 graph and a [rebuild from quantized
 filters](#rebuilt-shufflenetv2). The original floating-point model is unavailable.
 
+## Direct image windows
+
+The first direct pooling run on 3-1 (`1798593959154469364-38f6c8da`)
+stored the reciprocal of the sample count. The store had overwritten
+the multiply that combines the two division factors. The SDK simulator
+missed this. The corrected encoder advances past the multiply. Maxima
+compare ordered integer keys so subnormal samples survive.
+
+In [run 1798595035227117882-23a3949a](evidence/npu.jsonl) both plans
+matched all 736 LiteRT values within 9.54 × 10⁻⁷. Direct windows reduced
+63 graphs to 19 across a grouped convolution with bias, a depthwise
+convolution with two pools and a live filter. Submission through fence
+release took 300, 159, 152 and 269 µs in gathered, direct, direct,
+gathered order. The 45% improvement applies to this batch. The largest
+direct average difference from emulation was 5.96 × 10⁻⁸.
+
 ## Typed graphs
+
+[Run 1798595367836836367-ee4257fe](evidence/npu.jsonl) matched all 572
+bytes for mixed constant and live joins, blocked INT16 quantization and
+per-axis INT8 conversion with runtime scales and zero points. Across
+4,007 Atan, Asin, Acos and Erf samples the largest device error against
+double precision rounded to FP32 was 4.77 × 10⁻⁷. The two emulators
+agreed with each other and differed from silicon at 1,813 of 16,028 bytes.
 
 On 3-1 [run 1798593304531409000-dab3aa97](evidence/npu.jsonl) matched
 all 593,228 bytes across 34 results. The application first filled each
