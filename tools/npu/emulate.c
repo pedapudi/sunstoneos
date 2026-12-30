@@ -697,6 +697,22 @@ static int scale_code(const struct run *r, unsigned runtime, const struct nbg_sp
     return 1;
 }
 
+/* Double precision covers the full binary32 exponent range, including
+ * subnormals. Each subtraction has operands within a factor of two and
+ * is exact. Floor rounding may need one final rounded addition. */
+static float expression_remainder(float x, float y, int floor_mod)
+{
+    double r = __builtin_fabsf(x), unit = __builtin_fabsf(y), d = unit;
+    while (d <= r) d *= 2;
+    while (d > unit) {
+        d *= 0.5;
+        if (r >= d) r -= d;
+    }
+    float result = __builtin_copysignf((float)r, x);
+    if (floor_mod && result && ((result < 0) != (y < 0))) result += y;
+    return result;
+}
+
 static int expression(const struct run *r)
 {
     struct shader_node nodes[256];
@@ -766,6 +782,10 @@ static int expression(const struct run *r)
             case EX_ADD: z = arithmetic_operand(x + y); break;
             case EX_SUB: z = arithmetic_operand(x - y); break;
             case EX_MUL: z = arithmetic_operand(x * y); break;
+            case EX_MOD: case EX_FMOD:
+                if (!__builtin_isfinite(x) || !__builtin_isfinite(y) || !value[n.b]) return 0;
+                z = expression_remainder(value[n.a], value[n.b], n.op == EX_MOD);
+                break;
             case EX_DIV_RN:
                 if (!value[n.b]) return 0;
                 z = value[n.a] / value[n.b];

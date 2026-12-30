@@ -647,6 +647,9 @@ static unsigned f32_length(unsigned op)
     /* Normalize, align exponents, refine reciprocal, form the
      * odd significand, then round and pack. */
     if (op == EX_DIV_RN) return 18 + 9 + 19 + 11 + 17;
+    /* Two seven-instruction significand extractions, a six-instruction
+     * loop and packing. Floor rounding adds sign and alignment work. */
+    if (op == EX_MOD || op == EX_FMOD) return 5 + 2*7 + 6 + 2 + 14 + (4+4+6)*(op == EX_MOD);
     /* Product, window extraction, phase and polynomial, tiny inputs. */
     if (trig(op)) return 24 + 29 + 21 + 3 + 2*(op == EX_TAN);
     if (op == EX_ERF) return 8 + 2*(ERF_N-1);
@@ -726,10 +729,11 @@ static unsigned class_vectors(unsigned count, const struct shader_node *nodes)
     return 0;
 }
 
-static unsigned division_vectors(unsigned count, const struct shader_node *nodes)
+static unsigned division_vectors(unsigned format, unsigned count, const struct shader_node *nodes)
 {
+    if (expression_integer(format)) return 0;
     for (unsigned i = 0; i < count; ++i)
-        if (nodes[i].op == EX_DIV_RN) return 3;
+        if (nodes[i].op == EX_DIV_RN || nodes[i].op == EX_MOD || nodes[i].op == EX_FMOD) return 3;
     return 0;
 }
 
@@ -738,7 +742,7 @@ u32 shader_expression_state_bytes(unsigned format, unsigned inputs, unsigned cou
     /* Two uniform vectors per port, plus lane maps or math constants. */
     unsigned extra = format == EX_F16 ? 12 : format == EX_I32_SCALE ? 3 :
                      expression_wide(format) ? 1 : expression_scales(count, nodes);
-    extra += division_vectors(count, nodes) + trig_vectors(count, nodes) + class_vectors(count, nodes);
+    extra += division_vectors(format, count, nodes) + trig_vectors(count, nodes) + class_vectors(count, nodes);
     return (6 + 6 * (2*(inputs+1) + extra) + 8 + 74) * 4;
 }
 
@@ -913,30 +917,120 @@ static u32 *trigonometric(u32 *p, unsigned op, int dst, int x, int base)
     return coordinate(p, MOV, dst, -1, -1, M+(op == EX_COS));
 }
 
+/* Magnitude = mantissa * 2^(exponent-299). Converting a subnormal's
+ * fraction to FP32 normalizes it exactly. Offset normal exponents by
+ * 149 so both cases use the same bias. */
+static u32 *significand(u32 *p, int m, int e, int tmp, int base)
+{
+    int hidden = base+3;
+    p = coordinate(p, I2F, tmp, m, -1, -1);
+    p = coordinate(p, CMP, e, m, hidden, -1);
+    p[-4] |= GE << 6;
+    literal(p-4, 149);
+    p = word_if(p, LT, m, m, hidden, tmp);
+    p = word_imm(p, RSHIFT, tmp, m, 23);
+    p = coordinate(p, ADD, e, e, -1, tmp);
+    p = coordinate(p, AND, m, m, -1, base+2);
+    return coordinate(p, OR, m, m, -1, hidden);
+}
+
+/* Reduce |x| by scaled copies of |y| without rounding a quotient.
+ * The divisor is nonzero and both operands are finite. */
+static u32 *remainder_code(u32 *code, u32 *p, int floor_mod, int dst, int x, int y, int base)
+{
+    enum { SIGNBIT = 4, CHANGE, GAP, RESULT, A, B, EX, EY, TMP, SCALE, SUM, LIMIT };
+    int sign = base, mag = base+8, one = base+11;
+    p = coordinate(p, AND, RESULT, x, -1, mag);
+    p = coordinate(p, AND, B, y, -1, mag);
+    u32 *zero = NULL;
+    if (floor_mod) {
+        p = coordinate(p, XOR, CHANGE, x, -1, y);
+        p = coordinate(p, AND, CHANGE, CHANGE, -1, sign);
+    }
+    p = coordinate(p, AND, SIGNBIT, x, -1, sign);
+    /* If |x| < |y|, return x unless floor rounding changes its sign. */
+    if (floor_mod) {
+        zero = p;
+        p = spatial_branch(p, EQ, RESULT, DZ, 0);
+        p = coordinate(p, OR, TMP, CHANGE, -1, RESULT);
+    }
+    u32 *smaller = p;
+    p = spatial_branch(p, LT, floor_mod ? TMP : RESULT, B, 0);
+    p = coordinate(p, MOV, A, -1, -1, RESULT);
+    p = significand(p, A, EX, TMP, base);
+    p = significand(p, B, EY, TMP, base);
+    u32 *fraction = NULL;
+    if (floor_mod) {
+        /* When |x| < |y|, subtract in units of the divisor's last bit.
+         * A gap above 27 makes x less than a quarter of the smallest
+         * interval below B. Capping the gap keeps the ALU operands normal. */
+        p = word_sub(p, GAP, EY, EX);
+        p = word_if(p, GE, GAP, EX, EY, DZ);
+        p = word_if(p, GT, GAP, GAP, base+10, base+10);
+        fraction = p;
+        p = spatial_branch(p, NE, GAP, DZ, 0);
+    }
+    /* A < 2*B on entry. One subtraction reduces it below B before
+     * doubling for the next bit. Stop early on an exact multiple. */
+    u32 loop = (p-code)/4;
+    p = word_sub(p, TMP, A, B);
+    p = word_if(p, GE, A, A, B, TMP);
+    u32 *last = p;
+    p = spatial_branch(p, EQ, EX, EY, 0);
+    p = coordinate(p, ADD, A, A, -1, A);
+    p = word_sub(p, EX, EX, one);
+    p = spatial_branch(p, NE, A, DZ, loop);
+    last[3] |= ((p-code)/4) << 7;
+    if (fraction) fraction[3] |= ((p-code)/4) << 7;
+    p = coordinate(p, I2F, RESULT, A, -1, -1);
+    u32 *exact = p;
+    p = spatial_branch(p, EQ, RESULT, DZ, 0);
+    if (floor_mod) {
+        p = word_imm(p, LSHIFT, GAP, GAP, 23);
+        p = word_sub(p, RESULT, RESULT, GAP);
+        p = coordinate(p, I2F, B, B, -1, -1);
+        p = scalar_op(p, ADD, F32, TMP, B, -1, RESULT);
+        p[-1] |= 1u << 22;
+        p = word_if(p, NE, RESULT, CHANGE, DZ, TMP);
+        p = coordinate(p, XOR, SIGNBIT, SIGNBIT, -1, CHANGE);
+    }
+    /* The biased result exponent is SUM-299. First add EY-150 to
+     * the exponent, expressing the result in units of 2^-149. For
+     * subnormals this count is the raw word. For normals remove the
+     * extra 149 and mask the unused conversion to avoid overflow. */
+    p = word_imm(p, RSHIFT, SUM, RESULT, 23);
+    p = coordinate(p, ADD, SUM, SUM, -1, EY);
+    p = word_imm(p, MOV, LIMIT, -1, 150);
+    p = word_sub(p, SCALE, EY, LIMIT);
+    p = word_imm(p, LSHIFT, SCALE, SCALE, 23);
+    p = coordinate(p, ADD, RESULT, RESULT, -1, SCALE);
+    p = word_sub(p, TMP, LIMIT, one);
+    p = word_imm(p, LSHIFT, TMP, TMP, 23);
+    p = coordinate(p, ADD, LIMIT, LIMIT, -1, LIMIT);
+    p = coordinate(p, CMP, A, SUM, LIMIT, RESULT);
+    p[-4] |= LT << 6;
+    p = coordinate(p, F2I, A, A, -1, -1);
+    p = word_sub(p, RESULT, RESULT, TMP);
+    p = word_if(p, LT, RESULT, SUM, LIMIT, A);
+    if (zero) zero[3] |= ((p-code)/4) << 7;
+    smaller[3] |= ((p-code)/4) << 7;
+    exact[3] |= ((p-code)/4) << 7;
+    return coordinate(p, OR, dst, SIGNBIT, -1, RESULT);
+}
+
 /* Binary32 division for rounding-sensitive consumers. Only t1..3
  * are scratch. Both arguments remain live until the final write. */
 static u32 *division_rn(u32 *p, int dst, int x, int y, int base)
 {
     enum { SIGNBIT = 4, A, B, EX, EY, EXP, SHIFT_N, RECIP, TMP, HI, LO, AUX };
-    int sign = base, minus_one = base+1, frac = base+2, hidden = base+3;
+    int sign = base, minus_one = base+1;
     int seed = base+4, infinity = base+5, special = base+6, overflow = base+7;
     int mag = base+8, bias = base+9, max_shift = base+10, one = base+11;
     p = coordinate(p, XOR, SIGNBIT, x, -1, y);
     p = coordinate(p, AND, SIGNBIT, SIGNBIT, -1, sign);
-    /* Subnormals are integers times 2^-149. Convert the integer
-     * exactly and add 149 to normal exponents to use the same bias. */
     for (int i = 0; i < 2; ++i) {
-        int m = A+i, e = EX+i;
-        p = coordinate(p, AND, m, i ? y : x, -1, mag);
-        p = coordinate(p, I2F, TMP, m, -1, -1);
-        p = coordinate(p, CMP, e, m, hidden, -1);
-        p[-4] |= GE << 6;
-        literal(p-4, 149);
-        p = word_if(p, LT, m, m, hidden, TMP);
-        p = word_imm(p, RSHIFT, TMP, m, 23);
-        p = coordinate(p, ADD, e, e, -1, TMP);
-        p = coordinate(p, AND, m, m, -1, frac);
-        p = coordinate(p, OR, m, m, -1, hidden);
+        p = coordinate(p, AND, A+i, i ? y : x, -1, mag);
+        p = significand(p, A+i, EX+i, TMP, base);
     }
     /* Normalize a/b to [1,2). Offset the biased exponent minus
      * one by 512 so all comparisons are unsigned. */
@@ -1383,7 +1477,8 @@ u32 shader_expression_bytes(unsigned format, unsigned inputs, unsigned count, co
             unsigned length = integer_length(format, n.op);
             if (!length) return 0;
             instructions += length;
-        } else if (n.op >= EX_AND && n.op != EX_DIV_RN && !expression_classifies(n.op)) return 0;
+        } else if (n.op >= EX_AND && n.op != EX_MOD && n.op != EX_FMOD &&
+                   n.op != EX_DIV_RN && !expression_classifies(n.op)) return 0;
         else instructions += format == EX_F16 ? expression_length(n.op <= EX_MAX) : f32_length(n.op);
     }
     return instructions * 16;
@@ -1405,7 +1500,7 @@ int shader_expression(unsigned format, unsigned inputs, unsigned count, const st
     u32 *p = code, used = 0, temps = FIRST_VALUE;
     u32 low = 2 * (inputs + 1);
     int scales = expression_scales(count, nodes);
-    unsigned angles = trig_vectors(count, nodes), divide = division_vectors(count, nodes);
+    unsigned angles = trig_vectors(count, nodes), divide = division_vectors(format, count, nodes);
     int wide = expression_wide(format);
     if (wide) p += WIDE_START_WORDS;
     for (unsigned i = 0; i < inputs + count; ++i) {
@@ -1467,6 +1562,11 @@ int shader_expression(unsigned format, unsigned inputs, unsigned count, const st
             }
             if (trig(n.op)) {
                 p = trigonometric(p, n.op, 4*dst, 4*reg[n.a], SP_BASE+4*(low+scales));
+                continue;
+            }
+            if (n.op == EX_MOD || n.op == EX_FMOD) {
+                p = remainder_code(code, p, n.op == EX_MOD, 4*dst, 4*reg[n.a], 4*reg[n.b],
+                                   SP_BASE+4*(low+scales+angles));
                 continue;
             }
             if (n.op == EX_DIV_RN) {
@@ -2667,6 +2767,13 @@ unsigned shader_decode_expression(unsigned format, unsigned output, unsigned inp
             }
             break;
         case AND:
+            /* Remainders start with both magnitudes. Only floor rounding
+             * needs the sign difference in the third instruction. */
+            if (!integer && (a[0] >> 23 & 15) == 8) {
+                if (bytes < 48) return 0;
+                kind = (program[32] & 63) == (XOR & 63) ? EX_MOD : EX_FMOD;
+                break;
+            }
             kind = integer ? EX_AND : (a[0] >> 23 & 15) == 1 ? EX_SIN :
                    (a[0] >> 23 & 15) == 2 ? EX_COS : EX_TAN;
             break;
@@ -2732,7 +2839,8 @@ unsigned shader_decode_expression(unsigned format, unsigned output, unsigned inp
             if (integer && (division(kind) || kind == EX_POW)) {
                 x = value[program[16+12] >> 4];
                 c = value[program[32+12] >> 4];
-            } else if (kind == EX_DIV) x = b;
+            } else if (kind == EX_MOD || kind == EX_FMOD) c = value[program[16+5] >> 4];
+            else if (kind == EX_DIV) x = b;
             else if (!expression_has_b(kind) && kind != EX_RELU && (integer || kind != EX_SIGN) &&
                      kind != EX_EXP && !trig(kind) && !expression_classifies(kind))
                 x = c;
