@@ -86,7 +86,7 @@ NumPy seed 0, excluding generated function expansions. Each case used
 typed sequence compilation with fusion. Check the output shapes and
 scalar flags, compare integers exactly and use each case's tolerance
 for floats. Refreshing the affected cases raised matches from 1,173 to
-1,452. The compiler rejected 117 cases. For variable outputs compare
+1,458. The compiler rejected 111 cases. For variable outputs compare
 the returned shape and values, allowing spare capacity in the device
 buffer. All 11 NonMaxSuppression cases matched through both emulators.
 All eleven LogCumSumExp cases passed, including NaN prefixes. Four BF16
@@ -207,7 +207,21 @@ in [runs 1798628952566407395-731bc743 and
 1798629588096008074-cea9f3f0](evidence/npu.jsonl). A single scan
 replaced the index permutation, reducing the graph count from 27 to 17
 and links from 32 to 16. The two runs took 86 and 69 µs respectively.
-These are single observations. Neither run exercised box suppression.
+These are single observations.
+
+[Run 1798630352523394533-b95d9283](evidence/npu.jsonl) joined ONNX
+NonMaxSuppression with LiteRT SegmentSum on FP32 and INT32. Four boxes,
+scores 0.5, 0.75, 0.4 and 0.9, an IoU threshold of 0.5 and a live limit
+of three yielded indices 3, 1 and 2. The second box suppressed the first.
+The sums combined rows 0 and 1 and retained rows 2 and 3. All 216 bytes
+matched the ONNX evaluator and exact sums in 294 µs on 3-1. One thermal
+sample was clear. The joined job used 153 graphs and 219 links. The
+unrolled suppression cost grows with the maximum possible winner count.
+
+The pinned SDK failed to import the ONNX graph with either a fixed or
+live limit and a symbolic output count. Both LiteRT models imported,
+but the generated C referenced an unavailable `VSI_NN_OP_SEGMENT_SUM`.
+Neither failure yielded a device binary for a timing comparison.
 
 [Run 1798625349986988068-dbb033c6](evidence/npu.jsonl) on 3-1 joined 24
 graphs for binary64 comparison, sign, classification and selection. All
