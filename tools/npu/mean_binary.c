@@ -43,9 +43,10 @@ static int valid_sram_window(const struct nbg_model *m, const uint32_t d[48])
     return d[13] >= MEAN_SRAM_BASE && d[13] <= d[14] && d[14] <= m->header.vip_sram_bytes;
 }
 
-static int reserved_words_zero(const uint32_t d[48])
+static int reserved_words_zero(const uint32_t d[48], uint32_t word23)
 {
-    static const uint8_t unused[] = {5, 6, 7, 9, 10, 11, 12, 23, 24, 25, 32, 33, 34};
+    static const uint8_t unused[] = {5, 6, 7, 9, 10, 11, 12, 24, 25, 32, 33, 34};
+    if (d[23] != word23) return 0;
     for (size_t i = 0; i < sizeof unused; ++i)
         if (d[unused[i]]) return 0;
     for (unsigned i = 36; i < 48; ++i)
@@ -181,7 +182,7 @@ static int decode_reduce(const struct nbg_model *m, struct nbg_span nn,
     memcpy(d, nn.data + (size_t)op.index * sizeof d, sizeof d);
     if (d[0] != 0x80100046u || d[18] != 0x10000000u || d[20] != 0x3c000000u ||
         d[21] != 0x03ffffffu || d[28] != 0x04000000u || d[31] != 0x8000u ||
-        d[35] != 0x07ffffffu || !reserved_words_zero(d) || !valid_sram_window(m, d)) return 0;
+        d[35] != 0x07ffffffu || !reserved_words_zero(d, 0) || !valid_sram_window(m, d)) return 0;
 
     uint32_t fmt = d[1] & 63u;
     if (fmt != 0u && fmt != 8u) return 0;
@@ -255,7 +256,7 @@ static int decode_store(const struct nbg_model *m, struct nbg_span nn,
     if (d[0] != 0x80100046u || d[3] != 0x80044u || d[16] != 0x40004u ||
         d[18] != 0x10000000u || d[19] != 0x87ffffffu || d[20] != 0x30000000u ||
         d[21] != 0x03ffffffu || d[28] != 0x04000000u || d[31] != 0xf800u ||
-        d[35] != 0x07ffffffu || !reserved_words_zero(d) || !valid_sram_window(m, d)) return 0;
+        d[35] != 0x07ffffffu || !reserved_words_zero(d, 0) || !valid_sram_window(m, d)) return 0;
 
     if (d[1] != 0x80043u && d[1] != 0x80063u) return 0;
     s->out_sign = d[1] == 0x80063u;
@@ -352,19 +353,24 @@ int lookup_binary(const struct nbg_model *m, const void *input, void *output, ui
     struct nbg_tensor x, y;
     struct nbg_span nn, table;
     struct nbg_operation op;
+    if (!m || !input || !output || !steps) return 0;
     if (m->header.input_count != 1 || m->header.output_count != 1 ||
         m->header.pool_bytes || m->header.nn_bytes != 192 ||
+        m->sections[NBG_PPU_INSTR_TABLE].bytes || m->sections[NBG_DYNA_IO_TABLE].bytes ||
+        m->sections[NBG_SH].bytes || m->sections[NBG_TP].bytes ||
         !nbg_model_operation(m, 0, &op) || op.kind != 0xffff ||
         !nbg_model_tensor(m, NBG_INPUT, 0, &x) || !nbg_model_tensor(m, NBG_OUTPUT, 0, &y) ||
         (x.format != 2 && x.format != 3) || (y.format != 2 && y.format != 3) ||
         !x.logical_bytes || y.logical_bytes != x.logical_bytes || steps < x.logical_bytes ||
         !nbg_model_section(m, NBG_NN, &nn) ||
         !nbg_model_table(m, NBG_COEFF_TABLE, 0, &table) || table.bytes != 4 * ACT_WORDS ||
-        load_u32(table.data + 4096) != 0x22000000u) return 0;
+        load_u32(table.data + 4096) != 0x22000000u ||
+        load_u32(table.data + 4100) || load_u32(table.data + 4104)) return 0;
     uint8_t codes[256];
     for (unsigned i = 0; i < 256; ++i) {
-        float v = activation_unpack(load_u32(table.data + 4 * (768 + i)));
-        if (!(v >= 0 && v <= 255) || v != (uint8_t)v) return 0;
+        uint32_t raw = load_u32(table.data + 4 * (768 + i));
+        float v = activation_unpack(raw);
+        if ((raw >> 21) || !(v >= 0 && v <= 255) || v != (uint8_t)v) return 0;
         codes[i] = (uint8_t)v;
     }
     uint32_t at = 0;
@@ -382,10 +388,21 @@ int lookup_binary(const struct nbg_model *m, const void *input, void *output, ui
         uint32_t d[48];
         memcpy(d, nn.data + (size_t)op.index * sizeof d, sizeof d);
         uint32_t w = d[1] >> 6 & 8191, h = d[1] >> 19, n = w * h;
-        if (!n || n > x.logical_bytes - at || d[0] != 0x80100046 || (d[1] & 63) ||
-            d[3] != d[1] || (d[4] & 0x3ffff) != 0x4001 ||
-            d[16] != ((n << 16) | w) || d[17] != w || d[23] != 0x0e000002 ||
-            d[27] != (0x80015000u | st.slot << 4) || d[29] != 0x3b800000) return 0;
+        uint32_t tx = (d[4] >> 18) & 127u, ty = d[4] >> 25;
+        if (!n || n > x.logical_bytes - at || d[0] != 0x80100046u || (d[1] & 63u) ||
+            d[2] != 0xf8000000u || d[3] != d[1] || (d[4] & 0x3ffffu) != 0x4001u ||
+            !tx || tx > w || !ty || ty > h || tx * ty > 640u ||
+            d[8] != ((n << 16) | 0x1000u) || d[15] != 0x30000000u ||
+            d[16] != ((n << 16) | w) || d[17] != w ||
+            d[18] != 0x10000000u || (d[19] & 0xf3ffffffu) != 0x03ffffffu ||
+            ((d[19] & 0x0c000000u) && (n % 64u)) ||
+            d[20] != 0x38000000u || d[21] != 0x03ffffffu ||
+            d[22] != 0x00020000u ||
+            d[26] != ((n & 0xffff0000u) | (n >> 16)) ||
+            d[27] != (0x80015000u | st.slot << 4) || d[28] != 0x04000000u ||
+            d[29] != 0x3b800000u || d[30] != 0xff800000u ||
+            d[31] != 0x8000u || d[35] != 0x07ffffffu ||
+            !reserved_words_zero(d, 0x0e000002u) || !valid_sram_window(m, d)) return 0;
         const uint32_t dest[] = {st.desc_patch_off, 24, 28, 20};
         const uint32_t source[] = {0, 1, 2, 5};
         for (unsigned j = 0; j < 4; ++j) {

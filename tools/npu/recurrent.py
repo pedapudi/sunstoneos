@@ -172,8 +172,7 @@ def lower_recurrent(model, index):
     graph.node.extend(nodes)
 
 
-def lite_lstm(nodes, store, xs, y, opts, width, hidden, *, sequence):
-    """Use the ONNX recurrent path, with explicit [batch, hidden] state ports."""
+def _lstm_parameters(store, xs, y, opts, width, hidden, sequence):
     import numpy as np
     from tflite import ActivationFunctionType as act
 
@@ -181,7 +180,6 @@ def lite_lstm(nodes, store, xs, y, opts, width, hidden, *, sequence):
             or (opts.DiagonalRecurrentTensors() if sequence else opts.KernelType())
             or any(a is not None for a in (*xs[16:18], *xs[20:]))):
         raise ValueError('expected unclipped full LSTM without projection, diagonal weights or layer norm')
-    layout = int(sequence and not opts.TimeMajor())
     cifg = xs[1] is None
 
     def pack(label, first, dims):
@@ -204,9 +202,7 @@ def lite_lstm(nodes, store, xs, y, opts, width, hidden, *, sequence):
     r = pack('r', 5, (hidden, hidden))
     b = pack('b', 12, (hidden,))
     peephole = [pack('p', 9, (hidden,))] if any(a is not None for a in xs[9:12]) else []
-    attrs = dict(hidden_size=hidden)
-    if layout:
-        attrs['layout'] = layout
+    attrs = {}
     if cifg:
         attrs['input_forget'] = 1
     if opts.FusedActivationFunction() == act.RELU:
@@ -214,6 +210,30 @@ def lite_lstm(nodes, store, xs, y, opts, width, hidden, *, sequence):
     elif opts.FusedActivationFunction() != act.TANH:
         raise ValueError('unsupported LSTM activation')
 
+    return [w, r, b], [xs[18], xs[19]], peephole, attrs
+
+
+def lite_recurrent(nodes, store, xs, y, opts, width, hidden, *, sequence):
+    """Use the ONNX recurrent path, with explicit [batch, hidden] state ports."""
+    import numpy as np
+    from tflite import ActivationFunctionType as act
+
+    if len(xs) == 5:
+        kind = 'RNN'
+        activation = {act.RELU: 'Relu', act.TANH: 'Tanh'}.get(opts.FusedActivationFunction())
+        if not activation or opts.AsymmetricQuantizeInputs():
+            raise ValueError('expected a floating RNN with ReLU or tanh activation')
+        _, w, r, b, state = xs
+        if any(a is None or a.shape != dims or not np.isfinite(a).all()
+               for a, dims in ((w, (hidden, width)), (r, (hidden, hidden)), (b, (hidden,)))):
+            raise ValueError('invalid RNN input weights, recurrent weights or bias')
+        params = [store(y + '_w', w[None]), store(y + '_r', r[None]),
+                  store(y + '_b', np.concatenate((b, np.zeros_like(b)))[None])]
+        states, peephole, attrs = [state], [], dict(activations=[activation])
+    else:
+        kind = 'LSTM'
+        params, states, peephole, attrs = _lstm_parameters(store, xs, y, opts, width, hidden, sequence)
+    layout = int(sequence and not opts.TimeMajor())
     axis = store(y + '_state_axis', np.array([layout], 'i8'))
 
     def expand(x, suffix):
@@ -221,16 +241,18 @@ def lite_lstm(nodes, store, xs, y, opts, width, hidden, *, sequence):
         return y + suffix
 
     x = xs[0] if sequence else expand(xs[0], '_x')
-    h0, c0 = expand(xs[18], '_h0'), expand(xs[19], '_c0')
-    seq, h, c = y + '_seq' if sequence else '', y + '_yh', y + '_yc'
-    nodes.append(helper.make_node('LSTM', [x, w, r, b, '', h0, c0, *peephole], [seq, h, c], **attrs))
+    initial = [expand(s, suffix) for s, suffix in zip(states, ('_h0', '_c0'))]
+    seq = y + '_seq' if sequence else ''
+    final = [y + '_yh'] if kind == 'RNN' else [y + '_yh', y + '_yc']
+    nodes.append(helper.make_node(kind, [x, *params, '', *initial, *peephole], [seq, *final],
+                                  hidden_size=hidden, layout=layout, **attrs))
     if sequence:
         direction = store(y + '_seq_axis', np.array([layout + 1], 'i8'))
         nodes.append(helper.make_node('Squeeze', [seq, direction], [y]))
-    state_h = y + '_h' if sequence else y
-    nodes.append(helper.make_node('Squeeze', [h, axis], [state_h]))
-    nodes.append(helper.make_node('Squeeze', [c, axis], [y + '_c']))
-    return state_h, y + '_c'
+    outputs = (y + '_h' if sequence else y, y + '_c')[:len(final)]
+    for src, dst in zip(final, outputs):
+        nodes.append(helper.make_node('Squeeze', [src, axis], [dst]))
+    return outputs
 
 
 def lite_svdf(nodes, store, xs, y, opts, width, state_width):

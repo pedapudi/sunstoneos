@@ -2430,7 +2430,8 @@ def lower_math(model, scale_casts, byte, private_ops, counts):
             continue
         if op in _NORMALIZE and a.get('stash_type', T.FLOAT) != T.FLOAT:
             raise ValueError(f'{op} requires FLOAT stash_type')
-        integer = op in ('Min', 'Max', 'Pad', 'CenterCropPad') and TYPES.get(t.elem_type) in _INTEGER
+        integer = (op in ('Min', 'Max', 'Pad', 'CenterCropPad') and TYPES.get(t.elem_type) in _INTEGER
+                   or (op == 'Col2Im' and t.elem_type in (T.INT32, T.UINT32, T.INT64, T.UINT64)))
         if (op == 'Pad' and t.elem_type in (T.INT8, T.UINT8) and len(t.shape.dim) == 4
                 and t.shape.dim[0].dim_value == 1 and x not in constants):
             from sequence import _image_pad

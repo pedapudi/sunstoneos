@@ -177,6 +177,7 @@ mask = run('compile', 'expression-f32-bool', 2, 1, 65537, 'lt', 0, 1)
 graph.write_bytes(mask)
 x = np.arange(65537, dtype='<f4')
 y = x + np.where(x % 2 == 0, 1, -1).astype('<f4')
+x[0], y[1] = np.nan, np.nan
 assert run('emulate', graph, data=x.tobytes() + y.tobytes()) == (x < y).tobytes()
 # The first dispatch starts at byte 40. Its output image begins at
 # byte 124. A binary32 store would overrun the one-byte output.
@@ -1243,6 +1244,10 @@ lut = run('compile', 'lookup', 'i8', 1, 0, 'i8', 1, 0, 65536, data=bytes(range(2
 graph.write_bytes(lut)
 assert run('emulate-binary', 65536, graph, data=bytes(range(256))*256) == bytes(range(256))*256
 run('emulate-binary', 65535, graph, data=bytes(65536), reject=True)
+# A valid checksum does not make a different lookup instruction equivalent.
+graph.write_bytes(nbg_fixture.rewrite(lut, lambda s: struct.pack_into(
+    '<I', s[nbg_fixture.NN], 22 * 4, 0)))
+run('emulate-binary', 65536, graph, data=bytes(65536), reject=True)
 mul = run('compile', 'mul-i8-q31', 'shape', 65536, 1, 0, 1, 0, 1, 0)
 ports = _ports(work / 'npucc', [lut, mul], [['x', 't'], ['t', 'b', 'y']])
 assert ports['y']['rank'] == '1' and ports['y']['sizes'] == '65536,1,1,1,1,1'
@@ -1505,6 +1510,21 @@ else:
         compile_sequence(model, None, work / 'npucc', d / 'labels')
         bits = struct.pack('<4I', 0x80000000, 0, 0x7fc00000, 0x7fc00001)
         assert emulate(d / 'labels', work / 'npucc', dict(x=bits))['y'] == struct.pack('<4q', 1, 2, 3, -1)
+
+        # Missing values take the configured edge even for !=. Summing two
+        # large FP16 weights must not overflow before averaging.
+        tree = node('TreeEnsemble', ['x'], ['y'], domain='ai.onnx.ml', tree_roots=[0, 1],
+                    nodes_featureids=[0, 0], nodes_modes=helper.make_tensor('', T.UINT8, [2], [5, 5]),
+                    nodes_splits=helper.make_tensor('', T.FLOAT16, [2], [0., 0.]),
+                    nodes_trueleafs=[1, 1], nodes_falseleafs=[1, 1],
+                    nodes_truenodeids=[0, 2], nodes_falsenodeids=[1, 3],
+                    leaf_weights=helper.make_tensor('', T.FLOAT16, [4], [60000., 2., 60000., 4.]),
+                    leaf_targetids=[0] * 4, n_targets=1, aggregate_function=0)
+        g = helper.make_graph([tree], 'trees', [info('x', T.FLOAT16, [2, 1])], [info('y', T.FLOAT16, [2, 1])])
+        model = helper.make_model(g, opset_imports=[helper.make_opsetid('ai.onnx.ml', 5)])
+        compile_sequence(model, None, work / 'npucc', d / 'trees')
+        xs = struct.pack('<2e', float('nan'), 1.)
+        assert emulate(d / 'trees', work / 'npucc', dict(x=xs))['y'] == struct.pack('<2e', 3., 60000.)
 
         # Both adjacent and skipped token pairs contribute. Two different
         # pairs share one bin and weights follow the output indices.
@@ -2098,21 +2118,22 @@ else:
                                kept=items[live.ravel()].tobytes())
 
         # A static container can carry a tensor with a live selection count.
-        nodes = [node('Compress', ['x', 'mask'], ['picked']),
+        nodes = [node('Compress', ['x', 'mask'], ['picked'], axis=0),
                  node('SequenceConstruct', ['picked'], ['seq']),
                  node('SequenceAt', ['seq', 'pos'], ['v']),
                  node('Optional', ['v'], ['opt']),
                  node('OptionalGetElement', ['opt'], ['values']),
-                 node('Cast', ['values'], ['codes'], to=6)]
-        g = helper.make_graph(nodes, 'selected', [info('x', 1, [3]), info('mask', 9, [3])],
-                              [info('codes', 6, ['n'])], [helper.make_tensor('pos', 7, [], [-1])])
+                 node('Transpose', ['values'], ['cols']),
+                 node('Cast', ['cols'], ['codes'], to=6)]
+        g = helper.make_graph(nodes, 'selected', [info('x', 1, [3, 2]), info('mask', 9, [3])],
+                              [info('codes', 6, [2, 'n'])], [helper.make_tensor('pos', 7, [], [-1])])
         path = d / 'selected'
         model = helper.make_model(g, opset_imports=[helper.make_opsetid('', 18)])
         compile_sequence(model, None, work / 'npucc', path, fuse=True)
-        x = np.array([3, -4, 5], '<f4')
-        for live in (x > 0, x > 5):
+        x = np.array([[3, 7], [-4, 8], [5, 9]], '<f4')
+        for live in (x[:, 0] > 0, x[:, 0] > 5):
             got = emulate(path, work / 'npucc', dict(x=x, mask=live), steps=5000000)
-            assert got == dict(codes=x[live].astype('<i4').tobytes())
+            assert got == dict(codes=x[live].T.astype('<i4').tobytes())
 
         # Unique values and counts share a dynamic length. The inverse
         # maps every original column, including repeats, back to its group.

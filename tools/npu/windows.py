@@ -362,82 +362,247 @@ def _geometry(a, rank):
     strides = a.get('strides', [1] * rank)
     dilations = a.get('dilations', [1] * rank)
     pads = a.get('pads', [0] * (2 * rank))
-    if (rank < 2 or len(strides) != rank or len(dilations) != rank or len(pads) != 2 * rank
+    if (rank < 1 or len(strides) != rank or len(dilations) != rank or len(pads) != 2 * rank
             or min(*strides, *dilations) <= 0 or min(pads) < 0):
         raise ValueError('invalid Col2Im geometry')
     return strides, dilations, pads
 
 
-def block_shape(src, dst, a):
-    """Prove a Col2Im block when every axis must attain its upper bound."""
+def _block_candidates(src, dst, a):
+    """Stop at the second valid block. Only a unique solution can be folded."""
     from math import isqrt
 
     rank = len(dst) - 2
     strides, dilations, pads = _geometry(a, rank)
     # Reject inputs larger than the address space before taking divisors.
-    if len(src) != 3 or src[1] % dst[1] or prod(src) >= 2**32:
-        return None
+    if len(src) != 3 or src[0] != dst[0] or src[1] % dst[1] or prod(src) >= 2**32:
+        return []
     volume, count = src[1] // dst[1], src[2]
-    divisors = {k for d in range(1, isqrt(volume)+1) if volume % d == 0 for k in (d, volume//d)}
-    spans = [d + pads[i] + pads[i+rank] - 1 for i, d in enumerate(dst[2:])]
-    limits = [span // s + 1 for span, s in zip(spans, strides)]
-    total = prod(limits)
-    block = []
-    for span, s, dilation, limit in zip(spans, strides, dilations, limits):
-        # Each grid extent divides the number of columns. Even with
-        # unit taps on all other axes it has to supply enough columns.
-        other = total // limit
-        block.append(max((k for k in divisors
-                          if (g := (span - (k-1)*dilation) // s + 1) * other >= count
-                          and count % g == 0), default=0))
-    return block if prod(block) == volume else None
+    divisors = sorted({k for d in range(1, isqrt(volume) + 1) if volume % d == 0
+                       for k in (d, volume // d)})
+    axis_opts = []
+    for i, size in enumerate(dst[2:]):
+        span, s, dil = size + pads[i] + pads[i + rank] - 1, strides[i], dilations[i]
+        opts = [(k, g) for k in divisors
+                if (g := (span - (k - 1) * dil) // s + 1) > 0 and count % g == 0]
+        if not opts:
+            return []
+        axis_opts.append(opts)
+    min_k, max_k = [1] * (rank + 1), [1] * (rank + 1)
+    min_g, max_g = [1] * (rank + 1), [1] * (rank + 1)
+    for i in range(rank - 1, -1, -1):
+        ks = [k for k, _ in axis_opts[i]]
+        gs = [g for _, g in axis_opts[i]]
+        min_k[i], max_k[i] = min(ks) * min_k[i + 1], max(ks) * max_k[i + 1]
+        min_g[i], max_g[i] = min(gs) * min_g[i + 1], max(gs) * max_g[i + 1]
+
+    found, cur = [], []
+
+    def search(i, rem_v, rem_c):
+        if len(found) == 2:
+            return
+        if i == rank:
+            if rem_v == 1 and rem_c == 1:
+                found.append(list(cur))
+            return
+        if rem_v < min_k[i] or rem_v > max_k[i] or rem_c < min_g[i] or rem_c > max_g[i]:
+            return
+        for k, g in axis_opts[i]:
+            if rem_v % k == 0 and rem_c % g == 0:
+                cur.append(k)
+                search(i + 1, rem_v // k, rem_c // g)
+                cur.pop()
+                if len(found) == 2:
+                    return
+
+    search(0, volume, count)
+    return found
 
 
-def _col2im(n, a, src, dst, constants, view, emit, vector, lit, reduce):
-    image = _parameter(n, 1, constants)
-    block = _parameter(n, 2, constants)
-    rank = len(image)
+def block_shape(src, dst, a):
+    """Prove a Col2Im block when input, output and attributes admit one unique solution."""
+    found = _block_candidates(src, dst, a)
+    return found[0] if len(found) == 1 else None
+
+
+def _col2im(n, a, values, src, dst, constants, view, emit, vector, lit, reduce):
+    x_in, y = n.input[0], n.output[0]
+    dtype = values[x_in].elem_type
+    if values[y].elem_type != dtype or len(n.input) != 3 or not n.input[1] or not n.input[2]:
+        raise ValueError('invalid Col2Im ports or types')
+    if dtype not in (T.FLOAT, T.INT32, T.UINT32, T.INT64, T.UINT64):
+        raise ValueError('unsupported Col2Im data type')
+    rank = len(dst) - 2
     strides, dilations, pads = _geometry(a, rank)
-    if len(src) != 3 or tuple(image) != dst[2:] or len(block) != rank or min(block) <= 0:
+    if len(src) != 3 or src[0] != dst[0] or src[1] % dst[1]:
         raise ValueError('invalid Col2Im geometry')
-    grid = [(size + pads[i] + pads[i+rank] - 1 - (block[i]-1)*dilations[i]) // strides[i] + 1
-            for i, size in enumerate(image)]
-    if min(grid) <= 0 or src != (dst[0], dst[1] * prod(block), prod(grid)):
+    for idx in (1, 2):
+        t = values.get(n.input[idx])
+        if (t is None or t.elem_type not in (T.INT32, T.INT64) or not t.HasField('shape')
+                or [d.dim_value for d in t.shape.dim] != [rank]):
+            raise ValueError(f'Col2Im requires an integer vector of length {rank} at input {idx}')
+    if n.input[1] in constants:
+        image = _parameter(n, 1, constants)
+        if tuple(image) != dst[2:]:
+            raise ValueError('invalid Col2Im geometry')
+    else:
+        image = list(dst[2:])
+
+    words = 2 if dtype in (T.INT64, T.UINT64) else 1
+    max_elems = (1 << 30) // words
+    planes = prod(dst[:2])
+
+    def lower_static(block):
+        if len(block) != rank or min(block) <= 0:
+            raise ValueError('invalid Col2Im geometry')
+        grid = [(size + pads[i] + pads[i + rank] - 1 - (block[i] - 1) * dilations[i]) // strides[i] + 1
+                for i, size in enumerate(image)]
+        if min(grid) <= 0 or src != (dst[0], dst[1] * prod(block), prod(grid)):
+            raise ValueError('inconsistent Col2Im input dimensions')
+
+        # Fold one pair of tap and grid axes at a time. Append each completed
+        # image axis after the remaining taps and grid, keeping the rank at five.
+        x = x_in
+        for i, (size, k, g) in enumerate(zip(image, block, grid)):
+            taps, positions = prod(block[i + 1:]), prod(grid[i + 1:]) * prod(image[:i])
+            x = view(x, [planes, k, taps, g, positions])
+            if strides[i] == k and dilations[i] == 1 and not pads[i] and size == g * k:
+                x = emit('Transpose', x, perm=[0, 2, 4, 3, 1])
+                continue
+
+            # Guard addressable sizes before building tap-to-pixel tables or constants.
+            outer = planes * taps * positions
+            if outer * max(g * k, size) >= max_elems or g * k >= max_elems or size >= 2**29:
+                raise ValueError('Col2Im exceeds addressable tensor or index limits')
+            rows = [[] for _ in range(size)]
+            for t in range(k):
+                for j in range(g):
+                    pixel = j * strides[i] + t * dilations[i] - pads[i]
+                    if 0 <= pixel < size:
+                        rows[pixel].append(t * g + j)
+            width = max(1, max(map(len, rows)))
+            if outer * max(g * k, size * width) >= max_elems or size * width >= 2**29:
+                raise ValueError('Col2Im overlaps exceed the addressable result or index size')
+            indices = [p for row in rows for p in row + [-1] * (width - len(row))]
+            safe = [max(0, p) for p in indices]
+            if words == 1 and taps * positions <= 65535 and planes * max(g * k, size * width) <= 65535:
+                if taps > 1 and g > 1:
+                    x = emit('Transpose', x, perm=[0, 1, 3, 2, 4])
+                x = view(x, [planes, g * k, taps * positions])
+                x = emit('Gather', x, vector(safe), axis=1)
+                x = emit('Transpose', x, perm=[0, 2, 1])
+            elif words == 1 and outer <= 65535 and max(g * k, size * width) <= 65535:
+                x = emit('Transpose', x, perm=[1, 3, 0, 2, 4])
+                x = view(x, [g * k, outer])
+                x = emit('Gather', x, vector(safe), axis=0)
+                x = emit('Transpose', x, perm=[1, 0])
+            else:
+                x = emit('Transpose', x, perm=[0, 2, 4, 1, 3])
+                x = view(x, [outer, g * k])
+                idx = emit('Expand', view(vector(safe, T.INT32), [1, size * width]),
+                           vector([outer, size * width]))
+                x = emit('GatherElements', x, idx, axis=1)
+            if -1 in indices:
+                x = emit('Where', vector([p >= 0 for p in indices], T.BOOL), x, lit(0, dtype))
+            if width > 1:
+                x = reduce('ReduceSum', view(x, [-1, size, width]), [-1], keep=0)
+        view(x, dst, dst=y)
+
+    if n.input[2] in constants:
+        return lower_static(_parameter(n, 2, constants))
+    found = _block_candidates(src, dst, a)
+    if not found:
         raise ValueError('inconsistent Col2Im input dimensions')
+    if len(found) == 1:
+        return lower_static(found[0])
 
-    # Fold one pair of tap and grid axes at a time. Append each completed
-    # image axis after the remaining taps and grid, keeping the rank at five.
-    x, planes = n.input[0], prod(dst[:2])
-    for i, (size, k, g) in enumerate(zip(image, block, grid)):
-        taps, positions = prod(block[i+1:]), prod(grid[i+1:]) * prod(image[:i])
-        x = view(x, [planes, k, taps, g, positions])
-        if strides[i] == k and dilations[i] == 1 and not pads[i] and size == g*k:
-            x = emit('Transpose', x, perm=[0, 2, 4, 3, 1])
-            continue
+    # General live mapping for ambiguous block_shape: decompose kernel and grid
+    # coordinates with live radices, mask out-of-image or malformed blocks, and scatter-add.
+    vol, count, img_vol = src[1] // dst[1], src[2], prod(image)
+    spans = [size + pads[i] + pads[i + rank] - 1 for i, size in enumerate(image)]
+    if (planes * max(vol * count, img_vol) >= max_elems or vol * count >= 2**29 or img_vol >= 2**31
+            or max(spans) >= 2**30 or max(vol, count, *strides, *dilations, *pads) >= 2**31):
+        raise ValueError('live Col2Im exceeds addressable tensor or index limits')
+    blk_in, blk_dt = n.input[2], values[n.input[2]].elem_type
+    one_b = lit(1, blk_dt)
+    zero_i, one_i = lit(0, T.INT32), lit(1, T.INT32)
+    rem_v, rem_c = lit(vol, T.INT32), lit(count, T.INT32)
+    ks, gs, valid = [], [], None
+    for i in range(rank):
+        k_max = min(vol, spans[i] // dilations[i] + 1)
+        kr = emit('Slice', blk_in, vector([i]), vector([i + 1]), vector([0]))
+        ok_i = emit('And', emit('Not', emit('Less', kr, one_b)),
+                    emit('Not', emit('Greater', kr, lit(k_max, blk_dt))))
+        valid = ok_i if valid is None else emit('And', valid, ok_i)
+        # Clamp malformed entries to 1 before casting or dividing.
+        ks_b = emit('Where', ok_i, kr, one_b)
+        ki = ks_b if blk_dt == T.INT32 else emit('Cast', ks_b, to=T.INT32)
+        km1 = emit('Sub', ki, one_i)
+        step_span = emit('Mul', km1, lit(dilations[i], T.INT32)) if dilations[i] != 1 else km1
+        num = emit('Sub', lit(spans[i], T.INT32), step_span)
+        q = emit('Div', num, lit(strides[i], T.INT32)) if strides[i] != 1 else num
+        gi = emit('Add', q, one_i)
+        ks.append(ki)
+        gs.append(gi)
+        # Verify prod(ks) == vol and prod(gs) == count by exact division without overflow.
+        valid = emit('And', valid, emit('And', emit('Equal', emit('Mod', rem_v, ki), zero_i),
+                                        emit('Equal', emit('Mod', rem_c, gi), zero_i)))
+        rem_v, rem_c = emit('Div', rem_v, ki), emit('Div', rem_c, gi)
+    valid = emit('And', valid, emit('And', emit('Equal', rem_v, one_i), emit('Equal', rem_c, one_i)))
+    if n.input[1] not in constants:
+        img_in, img_dt = n.input[1], values[n.input[1]].elem_type
+        for i in range(rank):
+            ir = emit('Slice', img_in, vector([i]), vector([i + 1]), vector([0]))
+            valid = emit('And', valid, emit('Equal', ir, lit(image[i], img_dt)))
 
-        # Each row lists the tap and grid pairs reaching one pixel.
-        if taps * positions > 65535 or planes * max(size, g*k) * taps * positions >= 2**30:
-            raise ValueError('Col2Im exceeds the Gather row width or addressable FP32 tensor size')
-        rows = [[] for _ in range(size)]
-        for t in range(k):
-            for j in range(g):
-                pixel = j * strides[i] + t * dilations[i] - pads[i]
-                if 0 <= pixel < size:
-                    rows[pixel].append(t*g + j)
-        width = max(1, max(map(len, rows)))
-        if planes * size * width * taps * positions >= 2**30 or size * width >= 2**29:
-            raise ValueError('Col2Im overlaps exceed the addressable FP32 result or INT64 index size')
-        indices = [p for row in rows for p in row + [-1] * (width - len(row))]
-        if taps > 1 and g > 1:
-            x = emit('Transpose', x, perm=[0, 1, 3, 2, 4])
-        x = view(x, [planes, g*k, taps*positions])
-        x = emit('Gather', x, vector([max(0, p) for p in indices]), axis=1)
-        x = emit('Transpose', x, perm=[0, 2, 1])
-        if -1 in indices:
-            x = emit('Where', vector([p >= 0 for p in indices], T.BOOL), x, lit(0))
-        if width > 1:
-            x = reduce('ReduceSum', view(x, [-1, size, width]), [-1], keep=0)
-    view(x, dst, dst=n.output[0])
+    t_rem = view(vector(range(vol), T.INT32), [vol, 1])
+    j_rem = view(vector(range(count), T.INT32), [1, count])
+    flat_idx, mask = None, None
+    for i in reversed(range(rank)):
+        ki, gi = ks[i], gs[i]
+        ti, ji = emit('Mod', t_rem, ki), emit('Mod', j_rem, gi)
+        if i > 0:
+            t_rem, j_rem = emit('Div', t_rem, ki), emit('Div', j_rem, gi)
+        jt = emit('Mul', ji, lit(strides[i], T.INT32)) if strides[i] != 1 else ji
+        tt = emit('Mul', ti, lit(dilations[i], T.INT32)) if dilations[i] != 1 else ti
+        px = emit('Add', jt, tt)
+        if pads[i]:
+            px = emit('Sub', px, lit(pads[i], T.INT32))
+        in_i = emit('And', emit('Not', emit('Less', px, zero_i)),
+                    emit('Less', px, lit(image[i], T.INT32)))
+        mask = in_i if mask is None else emit('And', mask, in_i)
+        safe_px = emit('Where', in_i, px, zero_i)
+        stride_out = prod(image[i + 1:])
+        term = emit('Mul', safe_px, lit(stride_out, T.INT32)) if stride_out != 1 else safe_px
+        flat_idx = term if flat_idx is None else emit('Add', flat_idx, term)
+
+    mask_flat = view(emit('And', mask, valid), [1, vol * count])
+    idx_flat = view(flat_idx, [1, vol * count])
+    idx = idx_flat if planes == 1 else emit('Expand', idx_flat, vector([planes, vol * count]))
+    updates = emit('Where', mask_flat, view(x_in, [planes, vol * count]), lit(0, dtype))
+    if words == 1:
+        zeros = emit('Expand', lit(0, dtype), vector([planes, img_vol]))
+        out = emit('ScatterElements', zeros, idx, updates, axis=1, reduction='add')
+    else:
+        # For each tap there is at most one grid position per pixel and vice
+        # versa. Choose the widest digit that cannot overflow a UINT32 sum.
+        overlap = min(vol, count)
+        bits = ((2**32 - 1) // overlap + 1).bit_length() - 1
+        u = updates if dtype == T.UINT64 else emit('Cast', updates, to=T.UINT64)
+        zeros = emit('Expand', lit(0, T.UINT32), vector([planes, img_vol]))
+        acc = None
+        for shift in range(0, 64, bits):
+            digit = emit('Div', u, lit(1 << shift, T.UINT64)) if shift else u
+            digit = emit('Cast', digit, to=T.UINT32)
+            if bits < 32 and shift + bits < 64:
+                digit = emit('Mod', digit, lit(1 << bits, T.UINT32))
+            part = emit('ScatterElements', zeros, idx, digit, axis=1, reduction='add')
+            part = emit('Cast', part, to=T.UINT64)
+            if shift:
+                part = emit('Mul', part, lit(1 << shift, T.UINT64))
+            acc = part if acc is None else emit('Add', acc, part)
+        out = acc if dtype == T.UINT64 else emit('Cast', acc, to=T.INT64)
+    view(out, dst, dst=y)
 
 
 def byte_pool(n, dims):
@@ -641,7 +806,7 @@ def window(n, a, values, emit, vector, lit, reduce, constants):
         flat = emit('ScatterElements', zeros, view(n.input[1], [-1]), view(x, [-1]), axis=0)
         return view(flat, dst, dst=y)
     if n.op_type == 'Col2Im':
-        return _col2im(n, a, src, dst, constants, view, emit, vector, lit, reduce)
+        return _col2im(n, a, values, src, dst, constants, view, emit, vector, lit, reduce)
     if n.op_type == 'LRN':
         size = a['size']
         if size <= 0 or len(src) < 2 or src != dst:

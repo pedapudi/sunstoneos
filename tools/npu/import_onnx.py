@@ -774,7 +774,12 @@ def _expand_ml(model):
             continue
         x, y = n.input[0], n.output[0]
         src = types.get(x)
-        allowed = ml_numeric if n.op_type == 'LabelEncoder' else (T.FLOAT, T.DOUBLE, T.INT32, T.INT64)
+        if n.op_type == 'LabelEncoder':
+            allowed = ml_numeric
+        elif n.op_type == 'TreeEnsemble':
+            allowed = (T.FLOAT, T.FLOAT16, T.DOUBLE)
+        else:
+            allowed = (T.FLOAT, T.DOUBLE, T.INT32, T.INT64)
         if n.overload or src is None or src.elem_type not in allowed:
             raise ValueError(f'expected a dense numeric input for {n.op_type}')
         dtype = src.elem_type
@@ -928,6 +933,10 @@ def _expand_ml(model):
                 gathered = emit('Gather', table_init, idx, axis=0)
                 target_shape = literal(x_dims) if x_dims is not None else emit('Shape', x)
                 emit('Reshape', gathered, target_shape, dst=y)
+        elif n.op_type == 'TreeEnsemble':
+            from trees import lower_tree_ensemble
+            lower_tree_ensemble(n, x, y, dtype, src, types.get(y), attrs, ml_version, core_version,
+                                emit, literal, add_tensor)
         else:
             raise ValueError(f'unsupported ai.onnx.ml operator {n.op_type}')
     model.ir_version = max(model.ir_version, 4)

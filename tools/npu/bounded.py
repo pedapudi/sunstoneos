@@ -1,4 +1,4 @@
-"""Lower bounded NonZero, Compress and Unique outputs and shape-preserving consumers."""
+"""Lower bounded NonZero, Compress and Unique outputs through elementwise and layout consumers."""
 from copy import deepcopy
 import math
 
@@ -28,19 +28,11 @@ def _static_dims(tensor_type):
     return tuple(dims)
 
 
-def _broadcast_into(dims, rank, dyn_axis, fixed_dims):
-    """True when a static operand broadcasts into the bounded shape without changing its extents."""
-    if dims is None or len(dims) > rank:
+def _broadcast_into(other, dims):
+    """True when a static operand broadcasts into dims without changing its extents."""
+    if other is None or len(other) > len(dims):
         return False
-    pad = rank - len(dims)
-    for j, size in enumerate(dims):
-        axis = pad + j
-        if axis == dyn_axis:
-            if size != 1:
-                return False
-        elif size not in (1, fixed_dims[axis]):
-            return False
-    return True
+    return all(size == 1 or size == target for size, target in zip(other, dims[len(dims) - len(other):]))
 
 
 def _const_array(name, initializers, producers):
@@ -64,29 +56,116 @@ def _const_array(name, initializers, producers):
     return numpy_helper.to_array(t)
 
 
-def _padded_shape(rank, dyn_axis, fixed_dims, capacity):
-    return [capacity if i == dyn_axis else fixed_dims[i] for i in range(rank)]
+def _const_int64_vector(name, initializers, producers, states, values):
+    """Return a 1-D list of INT64 constants, or None if missing, dynamic or non-INT64."""
+    if not name or name in states or values.get(name) is None or values[name].elem_type != T.INT64:
+        return None
+    arr = _const_array(name, initializers, producers)
+    if arr is None or arr.ndim != 1:
+        return None
+    return [int(v) for v in arr.tolist()]
 
 
-def _consumer_state(n, states, values, initializers, producers, annotated):
-    """Propagate a single selection count through an elementwise operation."""
+def _layout_axes(n, version, initializers, producers, states, values):
+    """Return explicit constant axes for Squeeze/Unsqueeze, or None if missing or live."""
+    attrs = {a.name: helper.get_attribute_value(a) for a in n.attribute}
+    if version < 13:
+        axes = list(attrs['axes']) if len(n.input) == 1 and set(attrs) == {'axes'} else None
+    else:
+        axes = (_const_int64_vector(n.input[1], initializers, producers, states, values)
+                if not attrs and len(n.input) == 2 else None)
+    return axes or None
+
+
+def _reshape_dims(dims, req, allowzero):
+    """Map bounded dims through a static Reshape when prefix/suffix products and live axis match."""
+    out = []
+    dyn = None
+    for i, v in enumerate(req):
+        if v == -1:
+            if dyn is not None:
+                return None
+            dyn = i
+            out.append(None)
+        elif v == 0:
+            if allowzero or i >= len(dims):
+                return None
+            if dims[i] is None:
+                if dyn is not None:
+                    return None
+                dyn = i
+            out.append(dims[i])
+        elif v > 0:
+            out.append(v)
+        else:
+            return None
+    if dyn is None:
+        return None
+    axis = dims.index(None)
+    if (math.prod(out[:dyn]) != math.prod(dims[:axis])
+            or math.prod(out[dyn + 1:]) != math.prod(dims[axis + 1:])):
+        return None
+    return tuple(out)
+
+
+def _consumer_state(n, states, values, initializers, producers, annotated, version):
+    """Propagate a single selection count through elementwise or axis-preserving layout ops."""
     op = n.op_type
-    if n.domain or op not in _ELEMENTWISE or len(n.output) != 1 or n.output[0] in annotated:
+    if n.domain or len(n.output) != 1 or not n.output[0] or n.output[0] in annotated:
         return None
     bound = [states[x] for x in n.input if x in states]
-    sid, rank, axis, fixed, capacity, _ = bound[0]
-    if any(s[:-1] != bound[0][:-1] for s in bound[1:]):
-        return None
+    sid, dims, capacity, dtype = bound[0]
     output = values.get(n.output[0])
     if output is None or output.elem_type not in TYPES:
         return None
+    if op == 'Transpose':
+        attrs = {a.name: helper.get_attribute_value(a) for a in n.attribute}
+        if len(n.input) != 1 or set(attrs) - {'perm'} or output.elem_type != dtype:
+            return None
+        perm = list(attrs.get('perm', range(len(dims) - 1, -1, -1)))
+        if sorted(perm) != list(range(len(dims))):
+            return None
+        return sid, tuple(dims[p] for p in perm), capacity, dtype
+    if op in ('Unsqueeze', 'Squeeze'):
+        if n.input[0] not in states or output.elem_type != dtype:
+            return None
+        axes = _layout_axes(n, version, initializers, producers, states, values)
+        if axes is None:
+            return None
+        limit = len(dims) + len(axes) if op == 'Unsqueeze' else len(dims)
+        lo = -limit if version >= 11 else 0
+        if any(not lo <= a < limit for a in axes):
+            return None
+        changed = {a % limit for a in axes}
+        if len(changed) != len(axes):
+            return None
+        if op == 'Unsqueeze':
+            out = list(dims)
+            for a in sorted(changed):
+                out.insert(a, 1)
+            return sid, tuple(out), capacity, dtype
+        # Implicit Squeeze or squeezing the variable axis makes output rank data-dependent.
+        if any(dims[a] != 1 for a in changed):
+            return None
+        return sid, tuple(d for i, d in enumerate(dims) if i not in changed), capacity, dtype
+    if op == 'Reshape':
+        attrs = {a.name: helper.get_attribute_value(a) for a in n.attribute}
+        allowzero = attrs.get('allowzero', 0)
+        if (len(n.input) != 2 or n.input[0] not in states or output.elem_type != dtype
+                or set(attrs) - ({'allowzero'} if version >= 14 else set()) or allowzero not in (0, 1)):
+            return None
+        req = _const_int64_vector(n.input[1], initializers, producers, states, values)
+        new_dims = None if req is None else _reshape_dims(dims, req, allowzero)
+        return None if new_dims is None else (sid, new_dims, capacity, dtype)
+    if op not in _ELEMENTWISE or any(s[:-1] != bound[0][:-1] for s in bound[1:]):
+        return None
     size = helper.tensor_dtype_to_np_dtype(output.elem_type).itemsize
-    if math.prod(fixed.values()) * capacity * size >= 2**32:
+    if math.prod(capacity if d is None else d for d in dims) * size >= 2**32:
         return None
     if op == 'CastLike':
         if n.input[0] not in states:
             return None
-    elif any(not _broadcast_into(_static_dims(values.get(x)), rank, axis, fixed)
+    elif any(not _broadcast_into(_static_dims(values.get(x)), dims)
              for x in n.input if x and x not in states):
         return None
     if op in ('Div', 'Mod', 'Pow') and TYPES.get(values[n.input[0]].elem_type, '').startswith(('i', 'u')):
@@ -100,10 +179,10 @@ def _consumer_state(n, states, values, initializers, producers, annotated):
                 return None
         elif (rhs == 0).any() or (rhs.dtype.kind == 'i' and (rhs == -1).any()):
             return None
-    return sid, rank, axis, fixed, capacity, output.elem_type
+    return sid, dims, capacity, output.elem_type
 
 
-def _output_length(value_info, expected_rank, dyn_axis, fixed_dims, expected_type, capacity):
+def _output_length(value_info, expected_dims, expected_type, capacity):
     """Validate a bounded output tensor type and return (ok, expected_length_or_None)."""
     if not value_info.type.HasField('tensor_type'):
         return False, None
@@ -113,17 +192,19 @@ def _output_length(value_info, expected_rank, dyn_axis, fixed_dims, expected_typ
     if not tt.HasField('shape'):
         return True, None
     dims = tt.shape.dim
-    if len(dims) != expected_rank:
+    if len(dims) != len(expected_dims):
         return False, None
-    for axis, size in fixed_dims.items():
-        if dims[axis].HasField('dim_value') and dims[axis].dim_value != size:
+    declared = None
+    for d, target in zip(dims, expected_dims):
+        if not d.HasField('dim_value'):
+            continue
+        if target is None:
+            if not 0 <= d.dim_value <= capacity:
+                return False, None
+            declared = d.dim_value
+        elif d.dim_value != target:
             return False, None
-    if dims[dyn_axis].HasField('dim_value'):
-        declared = dims[dyn_axis].dim_value
-        if not 0 <= declared <= capacity:
-            return False, None
-        return True, declared
-    return True, None
+    return True, declared
 
 
 def _is_inverse_type(tt, length):
@@ -222,9 +303,8 @@ def lower(model, private_ops):
                     continue
                 if name in annotated or (name not in outputs and name not in consumers):
                     break
-                fixed = {} if slot else {i: d for i, d in enumerate(shape) if i != pos}
-                seeds[name] = (idx, len(fixed) + 1, 0 if slot else pos, fixed, total,
-                               T.INT64 if slot else x_type)
+                slot_dims = (None,) if slot else (*shape[:pos], None, *shape[pos + 1:])
+                seeds[name] = (idx, slot_dims, total, T.INT64 if slot else x_type)
             else:
                 candidates[idx] = ('Unique', x, x_type, shape, axis, is_sorted, total, outs)
                 cand_seeds[idx] = seeds
@@ -260,11 +340,10 @@ def lower(model, private_ops):
             rank, total = len(dims), math.prod(dims)
             if rank * total * 8 >= 2**32:
                 continue
-            dyn_axis = int(target == idx)
-            fixed = {1 - dyn_axis: rank}
-            out_shape = [rank, total] if dyn_axis else [total, rank]
+            dyn_dims = (rank, None) if target == idx else (None, rank)
+            out_shape = [rank, total] if target == idx else [total, rank]
             candidates[target] = ('NonZero', x, x_type, dims, None, total, out_shape)
-            cand_seeds[target] = {y: (target, 2, dyn_axis, fixed, total, T.INT64)}
+            cand_seeds[target] = {y: (target, dyn_dims, total, T.INT64)}
             if target != idx:
                 cand_drop[target] = idx
         else:
@@ -282,7 +361,7 @@ def lower(model, private_ops):
                 axis = None
                 axis_len = math.prod(dims)
                 outer, inner = 1, 1
-                expected_rank, dyn_axis, fixed = 1, 0, {}
+                dyn_dims = (None,)
             else:
                 axis = attrs['axis']
                 if not (-len(dims) if version >= 11 else 0) <= axis < len(dims):
@@ -291,16 +370,15 @@ def lower(model, private_ops):
                 axis_len = dims[axis]
                 outer = math.prod(dims[:axis])
                 inner = math.prod(dims[axis + 1:])
-                expected_rank, dyn_axis = len(dims), axis
-                fixed = {i: d for i, d in enumerate(dims) if i != axis}
+                dyn_dims = (*dims[:axis], None, *dims[axis + 1:])
             capacity = min(axis_len, cdims[0])
             itemsize = helper.tensor_dtype_to_np_dtype(x_type).itemsize
             # Compaction stores a 32-bit index per candidate in one image.
             if max(4, outer * inner * itemsize) * capacity >= 2**32:
                 raise ValueError('selection exceeds the 32-bit device address space')
-            out_shape = [capacity] if axis is None else [*dims[:axis], capacity, *dims[axis + 1:]]
+            out_shape = [capacity if d is None else d for d in dyn_dims]
             candidates[idx] = ('Compress', x, x_type, dims, axis, capacity, out_shape)
-            cand_seeds[idx] = {y: (idx, expected_rank, dyn_axis, fixed, capacity, x_type)}
+            cand_seeds[idx] = {y: (idx, dyn_dims, capacity, x_type)}
 
     if not candidates:
         return model, {}
@@ -316,7 +394,8 @@ def lower(model, private_ops):
             invalid.update(sources)
             states.update(cand_seeds.get(idx, {}))
         elif sources:
-            state = _consumer_state(n, states, values, initializers, producers, annotated)
+            state = (None if len(sources) > 1 or not sources.isdisjoint(invalid) else
+                     _consumer_state(n, states, values, initializers, producers, annotated, version))
             if state is None:
                 invalid.update(sources)
             else:
@@ -333,13 +412,14 @@ def lower(model, private_ops):
         for name in sid_tensors[sid]:
             if name not in outputs:
                 continue
-            _, rank, axis, fixed, capacity, dtype = states[name]
-            ok, declared = _output_length(outputs[name], rank, axis, fixed, dtype, capacity)
+            _, dims, capacity, dtype = states[name]
+            ok, declared = _output_length(outputs[name], dims, dtype, capacity)
             if not ok or declared is not None and expected not in (None, declared):
                 break
             if declared is not None:
                 expected = declared
-            shape = _padded_shape(rank, axis, fixed, capacity)
+            axis = dims.index(None)
+            shape = [capacity if d is None else d for d in dims]
             obs.append((name, shape, dtype, math.prod(shape[:axis]), capacity, math.prod(shape[axis + 1:])))
         else:
             if obs or spec[0] == 'Unique' and spec[7][2]:

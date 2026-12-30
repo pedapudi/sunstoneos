@@ -211,6 +211,16 @@ interpreter without delegates. At IoU threshold 0.5 and sigma 0.3, the
 first call reordered two scores and kept three boxes. The second kept
 none. The number of distinct integers changed from four to eight.
 
+Instruction replay matched two consecutive LiteRT 2.14 calls to single-step
+RNN and both sequence layouts within 1.79 × 10⁻⁷ absolute error. The pinned
+importer failed shape inference for single-step and batch-first RNN.
+[Run 1798654120116000901-17d932f1](evidence/npu.jsonl) supplied the previous
+reference state to the time-first ReLU sequence on 3-1. All 24 outputs,
+eight next-state values and 16 scores from four ONNX trees matched exactly
+in one 89 µs job. The trees took both missing-value branches on NaN.
+[Run 1798653685342113509-38e582db](evidence/npu.jsonl) matched 48 mask
+bytes across six FP32 comparisons with NaNs on either input.
+
 Two calls each to SVDF (memory 1 and 4), single-step LSTM, and sequence
 LSTM (batch first, time first and coupled gates) matched all 432 FP32
 values in instruction replay against LiteRT 2.14 without delegates.
@@ -305,9 +315,10 @@ live limit and a symbolic output count. Both LiteRT models imported,
 but the generated C referenced an unavailable `VSI_NN_OP_SEGMENT_SUM`.
 Neither failure yielded a device binary for a timing comparison.
 
-Host instruction replay matched LiteRT 2.14 on sorted sum and four unsorted
-segment reductions (sum, product, minimum and maximum). Cases included
-repeated and negative IDs, empty segments and a two-dimensional ID tensor.
+[Run 1798653132903074870-a4911757](evidence/npu.jsonl) matched 152 bytes
+in 67 µs on 3-1. Four LiteRT unsorted segment reductions handled negative
+and repeated IDs and an empty segment. Three selected ONNX rows passed
+through a sequence, an optional value and a cast. In host replay,
 ONNX suppression followed by an INT32 cast matched the ONNX evaluator
 with three selected rows and with none.
 

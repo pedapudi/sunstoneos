@@ -811,10 +811,11 @@ static int expression(const struct run *r)
         for (unsigned i = 0; i < count; ++i) {
             struct shader_node n = nodes[i];
             float x = arithmetic_operand(value[n.a]), y = arithmetic_operand(value[n.b]);
-            /* A NaN may be classified, carried through a selection, or
-             * handled by binary32 remainder modes. Exclude it elsewhere. */
-            if (!expression_classifies(n.op) && !expression_remainder_op(n.op) && (__builtin_isnan(x) ||
-                (n.op != EX_WHERE && __builtin_isnan(y)))) return 0;
+            /* Ordered comparisons with NaN are false. NE is unordered.
+             * Selection may carry a NaN without doing arithmetic on it. */
+            if (!expression_classifies(n.op) && !expression_comparison(n.op) &&
+                !expression_remainder_op(n.op) && (__builtin_isnan(x) ||
+                (expression_has_b(n.op) && n.op != EX_WHERE && __builtin_isnan(y)))) return 0;
             float z;
             switch (n.op) {
             case EX_ISNAN: z = !!__builtin_isnan(x); break;

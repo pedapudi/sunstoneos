@@ -57,7 +57,12 @@ python3 tools/npu/import_tflite.py model.tflite --sequence lite
 Without precision flags the importer keeps the declared storage. It can
 inline local ONNX functions and use standard definitions at the model's
 opset. Dense numeric `ai.onnx.ml` Binarizer, ArrayFeatureExtractor and
-Scaler lower to comparisons, indexing and arithmetic. Quantized average
+Scaler lower to comparisons, indexing and arithmetic. Numeric
+[TreeEnsemble v5](trees.py) walks all trees in parallel, one level at a
+time. Supply finite leaf weights. NaN input features follow each node's
+missing-value flag. Averages divide by the total tree count. For targets
+with no contribution, min and max start at the finite type extremes.
+Quantized average
 and global average pooling accept both channel orders.
 The [typed lowering](tensor_ops.py) handles scalar results, packed
 views, permutations, joins, signed-stride slices, Split, runtime Gather, GatherElements and GatherND,
@@ -66,7 +71,9 @@ image windows](../../docs/npu-compiler.md#matrix-products-and-windows). A split 
 can expose several results. Inference Dropout preserves the input and returns
 an all-true mask when requested (opset 9 onward). Omit `training_mode` or
 bind it to false. TopK preserves index order on ties. Scatter
-reductions retain all updates to a repeated index. The [spectral
+reductions retain all updates to a repeated index. For Col2Im, a known
+block shape uses per-axis gathers. When the shape can vary, the NPU maps
+each column back to pixel coordinates and adds overlapping values. The [spectral
 lowering](spectral.py) factors DFT and STFT into matrix products and
 chooses a chirp convolution when it needs fewer multiply-adds. A live DFT
 axis can select among transforms with the same output shape. For
@@ -96,11 +103,12 @@ and a fixed segment count. INT32 IDs may vary between runs. Negative IDs
 skip a slice. All other IDs must be below the count.
 Floating Conv3D uses NDHWC inputs and DHWIO filters. Supply bias separately
 as one value per output channel.
-LiteRT FP32 SVDF, LSTM and unidirectional sequence LSTM expose their
+LiteRT FP32 SVDF, RNN and LSTM (including unidirectional sequences) expose their
 state as `stateN_in` and `stateN_out`, where N is the variable tensor
 index. Zero the inputs for a new stream. Feed each output back into its
 matching input for the next window. Keep separate buffers for each stream.
-SVDF with a one-step memory needs no previous state. LSTM accepts both
+SVDF with a one-step memory needs no previous state. RNN supports ReLU
+and tanh in either sequence layout. LSTM accepts both
 sequence layouts and coupled gates. Projection, clipping, layer normalization
 and diagonal recurrent weights are unsupported.
 The same lowering consumes unquantized LiteRT graphs in their original axis
@@ -151,6 +159,10 @@ declared step count. Runtime-dependent termination needs another path.
 Known ONNX sequence positions and optional presence resolve at compile time.
 Graph inputs and outputs still use tensors. A selection can flow through
 casts and pointwise operations that preserve its shape and live count.
+Transpose can move the selected axis. Explicit squeeze and unsqueeze
+can change fixed singleton axes. A constant ONNX reshape must preserve
+the products of dimensions on each side of the selected axis. LiteRT
+`WHERE` and `UNIQUE` can feed casts and these axis changes directly.
 Reductions over the selected axis would also read padding.
 
 For `Compress`, `NonZero` and `Unique`, leave the selected dimension
@@ -567,6 +579,7 @@ nonzero byte as true.
 Binary32 `isnan`, `isinf`, `isposinf` and `isneginf` inspect the raw
 bits. Use `expression-f32-bool` to store the mask or feed it to `where`
 to replace invalid values before arithmetic. Both alternatives execute.
+Ordered comparisons with NaN are false. Inequality is true.
 The emulator rejects NaN in ordinary arithmetic. FP32 remainder handles
 NaNs, infinite dividends and zero divisors by returning NaN. For finite
 nonzero results, `fmod` follows the dividend while `mod` and `floor-mod`

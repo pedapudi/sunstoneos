@@ -361,7 +361,8 @@ static int operation(struct npu_workspace *work, const struct nbg_model *model, 
         y.plane |= (d[12] >> 12) << 16;
     } else {
         if (!coeff.data || (!pool && (d[0] & 0xf8000003) != 0xe0000002) || (d[4] & 0xc000) != 0x4000 ||
-            !!(d[18] & (1u << 26)) != i8 || (d[15] & (acc16 ? 0x001ffc03 : 0x003ffc03)) || (d[2] & 0x02ffffc0) ||
+            !!(d[18] & (1u << 26)) != i8 || (i8 && (d[22] & 255)) ||
+            (d[15] & (acc16 ? 0x001ffc03 : 0x003ffc03)) || (d[2] & 0x02ffffc0) ||
             (acc16 && (pool || fused || i8 || x.ring || y.ring || (d[2] & (1u << 24)))) ||
             (!fused && (d[29] != 0x7f800000 || d[30] != 0xff800000)) ||
             y.width % step || y.height % step) return 0;

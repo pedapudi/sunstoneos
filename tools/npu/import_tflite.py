@@ -864,6 +864,8 @@ def densify_tensor(model, source, index):
 
 
 RECURRENT = {OP.SVDF: (tf.SVDFOptions, (4,)),
+             OP.RNN: (tf.RNNOptions, (4,)),
+             OP.UNIDIRECTIONAL_SEQUENCE_RNN: (tf.SequenceRNNOptions, (4,)),
              OP.LSTM: (tf.LSTMOptions, (18, 19)),
              OP.UNIDIRECTIONAL_SEQUENCE_LSTM: (tf.UnidirectionalSequenceLSTMOptions, (18, 19))}
 
@@ -873,7 +875,7 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix, states):
     g = model.Subgraphs(0)
     names = {index: f'x{i or ""}' for i, index in enumerate(inputs)}
     names.update(outputs)
-    dynamic = set()
+    dynamic = {}
 
     def name(j):
         return names.get(j, f'{prefix}{j}')
@@ -893,6 +895,25 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix, states):
         dtype = helper.np_dtype_to_tensor_dtype(np.dtype(PLAIN[t.Type()]))
         values[j] = helper.make_tensor_value_info(name(j), dtype, shape(t))
 
+    def variable_result(j, dims):
+        # LiteRT resizes these tensors on invocation. The serialized extent
+        # at the variable axis may be a stale allocation, even when positive.
+        out = g.Tensors(j)
+        if (j in values or name(j) in constants or out.Type() not in PLAIN or not unquantized(out)
+                or out.IsVariable() or out.Sparsity() or out.Buffer() >= model.BuffersLength()):
+            raise ValueError(f'expected an unquantized variable-length result at {j}')
+        buf = model.Buffers(out.Buffer())
+        if buf.Offset() or buf.Size() or buf.DataLength():
+            raise ValueError('a variable-length result cannot have constant storage')
+        sig = tuple(map(int, out.ShapeSignatureAsNumpy())) if out.ShapeSignatureLength() else ()
+        for declared in (shape(out), sig):
+            if declared and (len(declared) != len(dims) or any(
+                    d < -1 or (isinstance(k, int) and d != k) for d, k in zip(declared, dims))):
+                raise ValueError(f'inconsistent variable-length shape at {j}')
+        dtype = helper.np_dtype_to_tensor_dtype(np.dtype(PLAIN[out.Type()]))
+        values[j] = helper.make_tensor_value_info(name(j), dtype, dims)
+        dynamic[j] = dims
+
     def store(key, array):
         constants[key] = array
         return key
@@ -906,15 +927,15 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix, states):
         return data.reshape(-1).astype('i8')
 
     def recurrent(i, op, code):
-        from recurrent import lite_lstm, lite_svdf
+        from recurrent import lite_recurrent, lite_svdf
         kind = code.BuiltinCode()
         svdf = kind == OP.SVDF
-        seq = kind == OP.UNIDIRECTIONAL_SEQUENCE_LSTM
+        seq = kind in (OP.UNIDIRECTIONAL_SEQUENCE_RNN, OP.UNIDIRECTIONAL_SEQUENCE_LSTM)
         cls, slots = RECURRENT[kind]
         opts = options(op, cls, i, optional=False, state_slots=slots)
         args = list(op.InputsAsNumpy())
         j = op.Outputs(0)
-        if (code.Version() != 1 or op.OutputsLength() != 1 or len(args) not in ((5,) if svdf else (20, 24))
+        if (code.Version() != 1 or op.OutputsLength() != 1 or len(args) not in ((5,) if len(slots) == 1 else (20, 24))
                 or any(k < -1 or k >= g.TensorsLength() for k in args)
                 or args[0] not in values or args[0] in dynamic
                 or len({args[s] for s in slots}) != len(slots)):
@@ -953,8 +974,8 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix, states):
         if len(widths) != 1:
             raise ValueError('LSTM hidden and cell widths differ')
         params = nodes, store, xs, name(j), opts, shape(x)[-1], widths.pop()
-        result = (lite_svdf(*params),) if svdf else lite_lstm(*params, sequence=seq)
-        for slot, result_name in zip(slots, result):
+        result = (lite_svdf(*params),) if svdf else lite_recurrent(*params, sequence=seq)
+        for slot, result_name in zip(slots, result, strict=True):
             states[args[slot]] = result_name
 
     def emit(i, op, code, aliases=None, *, accumulate=False):
@@ -972,8 +993,10 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix, states):
             raise ValueError(f'invalid operands at operator {i}')
         opts = options(op, cls, i, optional=kind not in REQUIRED_OPTIONS)
         args, results = list(op.InputsAsNumpy()), list(op.OutputsAsNumpy())
-        if any(j in dynamic for j in args):
-            raise ValueError('dynamic output must be a terminal graph output')
+        live = dynamic.get(args[0])
+        if (any(j in dynamic for j in args[1:]) or live and (
+                aliases or kind not in (OP.CAST, OP.TRANSPOSE, OP.EXPAND_DIMS, OP.SQUEEZE))):
+            raise ValueError('unsupported consumer of a variable-length tensor')
         if kind == OP.FULLY_CONNECTED:
             if len(args) == 3 and args[-1] == -1:
                 args.pop()
@@ -996,7 +1019,28 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix, states):
                     store(name(j), numpy_helper.to_array(packed))
                 else:
                     store(name(j), data.view(PLAIN[t.Type()]).reshape(shape(t)))
-        if kind not in (OP.WHERE, OP.UNIQUE):
+        if live:
+            dims = list(live)
+            if kind == OP.TRANSPOSE:
+                perm = integers(args[1]).tolist()
+                if sorted(perm) != list(range(len(dims))):
+                    raise ValueError('expected a permutation of all input axes')
+                dims = [dims[a] for a in perm]
+            elif kind == OP.EXPAND_DIMS:
+                axis = integers(args[1])
+                if len(axis) != 1 or not -len(dims)-1 <= axis[0] <= len(dims):
+                    raise ValueError('invalid expand dimension')
+                dims.insert(int(axis[0]) % (len(dims)+1), 1)
+            elif kind == OP.SQUEEZE:
+                if not opts or not opts.SqueezeDimsLength():
+                    raise ValueError('variable-length squeeze needs explicit axes')
+                axes = opts.SqueezeDimsAsNumpy().tolist()
+                if any(not -len(dims) <= a < len(dims) or dims[a] != 1 for a in axes):
+                    raise ValueError('squeeze needs a fixed singleton dimension')
+                removed = {a % len(dims) for a in axes}
+                dims = [d for a, d in enumerate(dims) if a not in removed]
+            variable_result(results[0], dims)
+        elif kind not in (OP.WHERE, OP.UNIQUE):
             for j in results:
                 if j not in aliases:
                     define(j)
@@ -1008,7 +1052,7 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix, states):
         xs = [aliases.get(j, name(j)) for j in args]
         ys = [aliases.get(j, name(j)) for j in results]
         x, y = xs[0], ys[0]
-        before = shape(g.Tensors(args[0]))
+        before = live or shape(g.Tensors(args[0]))
         attrs = {}
         if kind in (OP.FLOOR_DIV, OP.FLOOR_MOD):
             if aliases:
@@ -1427,28 +1471,10 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix, states):
         elif kind == OP.WHERE:
             j = results[0]
             in_t = g.Tensors(args[0]).Type()
-            if j not in outputs:
-                raise ValueError('Where needs a terminal output')
-            out = g.Tensors(j)
-            dims = shape(out)
-            sig = tuple(map(int, out.ShapeSignatureAsNumpy())) if out.ShapeSignatureLength() else ()
-            rank = len(before)
             if (aliases or not before or in_t == getattr(tf.TensorType, 'INT4', -1)
-                    or j in values or y in constants
-                    or out.Type() != tf.TensorType.INT64 or not unquantized(out)
-                    or out.IsVariable() or out.Sparsity()
-                    or out.Buffer() >= model.BuffersLength()
-                    or model.Buffers(out.Buffer()).Offset()
-                    or model.Buffers(out.Buffer()).Size()
-                    or model.Buffers(out.Buffer()).DataLength()):
-                raise ValueError('expected unquantized Where with a terminal INT64 output')
-            # The interpreter resizes the leading dimension at invocation.
-            # A concrete size in the file can be a previous allocation.
-            for declared in (dims, sig):
-                if declared and (len(declared) != 2 or declared[1] != rank or declared[0] < -1):
-                    raise ValueError('expected Where coordinates with one column per input axis')
-            values[j] = helper.make_tensor_value_info(y, onnx.TensorProto.INT64, [f'{y}_nnz', rank])
-            dynamic.add(j)
+                    or g.Tensors(j).Type() != tf.TensorType.INT64):
+                raise ValueError('expected unquantized Where with an INT64 output')
+            variable_result(j, [f'{y}_nnz', len(before)])
             nodes.append(helper.make_node('NonZero', [x], [y + '_nz']))
             typ, xs, attrs = 'Transpose', [y + '_nz'], dict(perm=[1, 0])
         elif kind in (OP.NON_MAX_SUPPRESSION_V4, OP.NON_MAX_SUPPRESSION_V5):
@@ -1478,30 +1504,10 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix, states):
             in_t = g.Tensors(args[0]).Type()
             if y_idx == inv_idx:
                 raise ValueError('Unique requires two distinct outputs')
-            if y_idx not in outputs:
-                raise ValueError('Unique values need a terminal output')
-            out = g.Tensors(y_idx)
-            dims = shape(out)
-            sig = tuple(map(int, out.ShapeSignatureAsNumpy())) if out.ShapeSignatureLength() else ()
             if (aliases or len(before) != 1 or in_t == getattr(tf.TensorType, 'INT4', -1)
-                    or y_idx in values or ys[0] in constants
-                    or out.Type() != in_t or not unquantized(out)
-                    or out.IsVariable() or out.Sparsity()
-                    or out.Buffer() >= model.BuffersLength()
-                    or model.Buffers(out.Buffer()).Offset()
-                    or model.Buffers(out.Buffer()).Size()
-                    or model.Buffers(out.Buffer()).DataLength()):
-                raise ValueError('expected unquantized 1-D Unique with a terminal matching-type output')
-            # The interpreter resizes the unique-values length at invocation.
-            # A concrete size in the file can be a previous allocation.
-            for declared in (dims, sig):
-                if declared and (len(declared) != 1 or declared[0] < -1):
-                    raise ValueError('expected 1-D Unique values output')
-            if dims and sig and sig[0] != -1 and dims != sig:
-                raise ValueError('Unique values shape disagrees with its signature')
-            y_dtype = helper.np_dtype_to_tensor_dtype(np.dtype(PLAIN[in_t]))
-            values[y_idx] = helper.make_tensor_value_info(ys[0], y_dtype, [f'{ys[0]}_unique'])
-            dynamic.add(y_idx)
+                    or g.Tensors(y_idx).Type() != in_t):
+                raise ValueError('expected unquantized 1-D Unique with a matching-type output')
+            variable_result(y_idx, [f'{ys[0]}_unique'])
             define(inv_idx)
             idx_t = g.Tensors(inv_idx).Type()
             idx_opt = opts.IdxOutType() if opts else tf.TensorType.INT32
