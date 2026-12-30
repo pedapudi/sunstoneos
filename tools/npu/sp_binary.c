@@ -1,6 +1,7 @@
 /* Direct packet emulator for stream processor dispatches.
- * Decodes load-state packets, SP program pairs, patches and descriptors
- * directly from the NBG binary without calling the compiler or checking names. */
+ * Decodes load-state packets, SP program pairs, patches, PWL tables and
+ * descriptors directly from the NBG binary without calling the compiler
+ * or checking layer names. */
 #include "nbg_model.h"
 #include "nbg_pointwise.h"
 #include "sp.h"
@@ -10,12 +11,29 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { SP_BIN_SRAM_BASE = 96 * 1024, SP_BIN_V11_LANES = 64 * 16 };
+enum {
+    SP_BIN_SRAM_BASE = 96 * 1024,
+    SP_FMT_NONE = 0,
+    SP_FMT_U8,
+    SP_FMT_I8,
+    SP_FMT_F16,
+    SP_FMT_I16,
+    SP_FMT_F32
+};
 
 struct sp_state {
     uint32_t slot, flags, more, desc_off;
     unsigned pairs;
-    uint32_t lo[8], hi[8];
+    uint32_t lo[16], hi[16];
+};
+
+struct sp_buf {
+    uint8_t *data;
+    uint32_t source;
+    int32_t index;
+    uint64_t base, limit, ring, span;
+    uint32_t row_stride, plane_stride;
+    unsigned fmt, cell;
 };
 
 static uint32_t sp_load_u32(const unsigned char *p)
@@ -23,6 +41,13 @@ static uint32_t sp_load_u32(const unsigned char *p)
     uint32_t v;
     memcpy(&v, p, sizeof v);
     return v;
+}
+
+static uint32_t sp_f32_bits(float f)
+{
+    uint32_t w;
+    memcpy(&w, &f, sizeof w);
+    return w;
 }
 
 static float sp_bits_f32(uint32_t w)
@@ -50,13 +75,49 @@ static int sp_decode_half(uint16_t h, int signed_zero, float *out)
     return 1;
 }
 
-static int read_scalar(const uint8_t *src, uint32_t format, int signed_zero, float *out)
+static unsigned sp_fmt_cell(unsigned fmt)
 {
-    uint16_t bits;
-    memcpy(&bits, src, 2);
-    if (format == 1) return sp_decode_half(bits, signed_zero, out);
-    *out = (int16_t)bits;
-    return format == 5;
+    switch (fmt) {
+    case SP_FMT_U8: case SP_FMT_I8: return 1u;
+    case SP_FMT_F16: case SP_FMT_I16: return 2u;
+    case SP_FMT_F32: return 4u;
+    default: return 0u;
+    }
+}
+
+/* Decode primary input and output scalar formats directly from hardware
+ * descriptor words 1, 3, 15, 19 and 20. */
+static unsigned sp_decode_in_fmt(const uint32_t d[48])
+{
+    uint32_t f1 = d[1] & 15u, f3 = d[3] & 7u, f15 = d[15] & 0x380000u;
+    if (d[19] >> 31)
+        return (f1 == 3u && f3 == 4u && f15 == 0x080000u) ? SP_FMT_F32 : SP_FMT_NONE;
+    if (f1 == 5u) return f3 == 4u ? SP_FMT_F16 : SP_FMT_NONE;
+    if (f1 == 8u) return f3 == 0u ? SP_FMT_I8 : SP_FMT_NONE;
+    if (f1 == 0u && f3 == 0u) {
+        if ((f15 & 0x180000u) == 0x180000u) return SP_FMT_I16;
+        if ((f15 & 0x180000u) == 0u) return SP_FMT_U8;
+    }
+    return SP_FMT_NONE;
+}
+
+static unsigned sp_decode_out_fmt(const uint32_t d[48])
+{
+    uint32_t f1 = d[1] & 48u;
+    if ((d[20] >> 26) & 1u) return f1 == 0u ? SP_FMT_F32 : SP_FMT_NONE;
+    if (f1 == 16u) return (d[15] & 0x200000u) == 0u ? SP_FMT_F16 : SP_FMT_NONE;
+    if (f1 == 32u) return (d[15] & 0x200000u) == 0u ? SP_FMT_I8 : SP_FMT_NONE;
+    if (f1 == 0u) return (d[15] & 0x200000u) ? SP_FMT_I16 : SP_FMT_U8;
+    return SP_FMT_NONE;
+}
+
+static unsigned sp_decode_b_fmt(const uint32_t d[48])
+{
+    uint32_t tag = d[35] >> 26;
+    if (tag == 5u) return SP_FMT_F16;
+    if (tag == 17u) return SP_FMT_I16;
+    if (tag == 33u) return SP_FMT_F32;
+    return SP_FMT_NONE;
 }
 
 static int sp_reserved_zero(const uint32_t d[48], int allow_b_fields, uint32_t word23)
@@ -82,6 +143,184 @@ static int sp_clamp_bounds(const uint32_t d[48], float *lo, float *hi)
     *hi = sp_bits_f32(d[29]);
     *lo = sp_bits_f32(d[30]);
     return !__builtin_isnan(*hi) && !__builtin_isnan(*lo) && *lo <= *hi;
+}
+
+static uint64_t sp_ring_pos(uint64_t base, uint64_t limit, uint64_t ring, uint64_t off)
+{
+    uint64_t pos = base + off;
+    return ring && pos >= limit ? pos - ring : pos;
+}
+
+static int sp_spans_overlap(uint64_t a0, uint64_t a1, uint64_t b0, uint64_t b1)
+{
+    return a0 < a1 && b0 < b1 && a0 < b1 && b0 < a1;
+}
+
+static void sp_buf_extents(const struct sp_buf *b, uint64_t e[4])
+{
+    if (!b->span) { e[0] = e[1] = e[2] = e[3] = 0; return; }
+    int wrap = b->ring && b->base + b->span > b->limit;
+    e[0] = b->base;
+    e[1] = wrap ? b->limit : b->base + b->span;
+    e[2] = wrap ? b->limit - b->ring : 0;
+    e[3] = wrap ? b->base + b->span - b->ring : 0;
+}
+
+static int sp_bufs_overlap(const struct sp_buf *a, const struct sp_buf *b)
+{
+    if (!a->data || !b->data || a->source != b->source || a->index != b->index) return 0;
+    uint64_t ea[4], eb[4];
+    sp_buf_extents(a, ea);
+    sp_buf_extents(b, eb);
+    return sp_spans_overlap(ea[0], ea[1], eb[0], eb[1]) ||
+           sp_spans_overlap(ea[0], ea[1], eb[2], eb[3]) ||
+           sp_spans_overlap(ea[2], ea[3], eb[0], eb[1]) ||
+           sp_spans_overlap(ea[2], ea[3], eb[2], eb[3]);
+}
+
+static int sp_cache_overlaps(const uint32_t d[48], const struct sp_buf *b)
+{
+    if (!d[13] && !d[14]) return 0;
+    if (!b->data || b->source != 8u) return 0;
+    if (!b->ring) return sp_spans_overlap(d[13], d[14], b->base, b->base + b->span);
+    return sp_spans_overlap(d[13], d[14], b->limit - b->ring, b->limit);
+}
+
+static void sp_buf_read(const struct sp_buf *b, uint64_t off, void *dst, unsigned n)
+{
+    uint64_t pos = sp_ring_pos(b->base, b->limit, b->ring, off);
+    if (pos + n <= b->limit) {
+        memcpy(dst, b->data + pos, n);
+        return;
+    }
+    uint8_t *out = dst;
+    for (unsigned k = 0; k < n; ++k)
+        out[k] = b->data[sp_ring_pos(pos, b->limit, b->ring, k)];
+}
+
+static void sp_buf_write(const struct sp_buf *b, uint64_t off, const void *src, unsigned n)
+{
+    uint64_t pos = sp_ring_pos(b->base, b->limit, b->ring, off);
+    if (pos + n <= b->limit) {
+        memcpy(b->data + pos, src, n);
+        return;
+    }
+    const uint8_t *in = src;
+    for (unsigned k = 0; k < n; ++k)
+        b->data[sp_ring_pos(pos, b->limit, b->ring, k)] = in[k];
+}
+
+static int sp_read_elem(const struct sp_buf *b, uint64_t off, int xz, int signed_zero, float *out)
+{
+    uint8_t raw[4];
+    if (off > b->span || b->cell > b->span - off) return 0;
+    sp_buf_read(b, off, raw, b->cell);
+    switch (b->fmt) {
+    case SP_FMT_U8:
+        *out = (float)((int)raw[0] - xz);
+        return 1;
+    case SP_FMT_I8:
+        *out = (float)((int)(int8_t)raw[0] - xz);
+        return 1;
+    case SP_FMT_F16: {
+        uint16_t h;
+        memcpy(&h, raw, 2);
+        return sp_decode_half(h, signed_zero, out);
+    }
+    case SP_FMT_I16: {
+        int16_t q;
+        memcpy(&q, raw, 2);
+        *out = (float)q;
+        return 1;
+    }
+    case SP_FMT_F32: {
+        float f;
+        memcpy(&f, raw, 4);
+        if (__builtin_isnan(f)) return 0;
+        *out = f;
+        return 1;
+    }
+    default:
+        return 0;
+    }
+}
+
+static int sp_write_elem(const struct sp_buf *b, uint64_t off, float v, int yz_biased)
+{
+    if (off > b->span || b->cell > b->span - off || __builtin_isnan(v)) return 0;
+    uint8_t raw[4];
+    switch (b->fmt) {
+    case SP_FMT_U8:
+    case SP_FMT_I8: {
+        if (!__builtin_isfinite(v)) return 0;
+        int out_mask = b->fmt == SP_FMT_I8 ? 128 : 0;
+        int q = npu_output_code(v) + yz_biased;
+        raw[0] = (uint8_t)((q < 0 ? 0 : q > 255 ? 255 : q) ^ out_mask);
+        sp_buf_write(b, off, raw, 1);
+        return 1;
+    }
+    case SP_FMT_F16: {
+        uint16_t h = sp_narrow(v);
+        memcpy(raw, &h, 2);
+        sp_buf_write(b, off, raw, 2);
+        return 1;
+    }
+    case SP_FMT_I16: {
+        int16_t q = npu_output_code(v);
+        memcpy(raw, &q, 2);
+        sp_buf_write(b, off, raw, 2);
+        return 1;
+    }
+    case SP_FMT_F32:
+        memcpy(raw, &v, 4);
+        sp_buf_write(b, off, raw, 4);
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+static int sp_bind_buf(const struct nbg_model *m, const struct binary_arena *a,
+                       const struct nbg_patch *p, const struct nbg_patch *pend,
+                       int writable, unsigned fmt, uint32_t w, uint32_t h, uint32_t c,
+                       uint32_t row_stride, uint32_t plane_stride,
+                       uint64_t ring, uint32_t disabled_word, struct sp_buf *out)
+{
+    memset(out, 0, sizeof *out);
+    unsigned cell = sp_fmt_cell(fmt);
+    if (!cell || !w || !h || !c || row_stride < (uint64_t)w * cell) return 0;
+    uint64_t tile = (uint64_t)(h - 1u) * row_stride + (uint64_t)w * cell;
+    if (c > 1u && plane_stride < tile) return 0;
+    uint64_t span = (uint64_t)(c - 1u) * plane_stride + tile;
+
+    struct sh_view view;
+    if ((writable && p->source != 2 && p->source != 3 && p->source != 8) ||
+        ((p->source == 3 || p->source == 8) && p->index != -1) ||
+        !binary_region(m, a, p, &view)) return 0;
+    size_t bytes = view.bytes;
+    out->data = view.data;
+    out->source = p->source;
+    out->index = p->index;
+    out->base = p->source_offset;
+    out->ring = ring;
+    out->span = span;
+    out->row_stride = row_stride;
+    out->plane_stride = plane_stride;
+    out->fmt = fmt;
+    out->cell = cell;
+
+    if (ring) {
+        if (p->source != 8u || pend->source != 8u || pend->index != -1 ||
+            pend->source_offset > bytes || ring > pend->source_offset ||
+            out->base < pend->source_offset - ring || out->base >= pend->source_offset ||
+            span > ring) return 0;
+        out->limit = pend->source_offset;
+    } else {
+        if (pend->source || (disabled_word & 0x03ffffffu) != 0x03ffffffu ||
+            out->base > bytes || span > bytes - out->base) return 0;
+        out->limit = bytes;
+    }
+    return 1;
 }
 
 /* Parse Vivante LOAD_STATE packets for an SP or pointwise NN dispatch. */
@@ -112,7 +351,7 @@ static int sp_decode_state(struct nbg_span state, int expect_program, int is_las
                 has_slot = 1;
                 break;
             case 0x0e5cu:
-                if (!has_slot || have_lo || out->pairs == 8 || has_desc) return 0;
+                if (!has_slot || have_lo || out->pairs == 16 || has_desc) return 0;
                 cur_lo = val;
                 have_lo = 1;
                 break;
@@ -171,971 +410,1117 @@ static int sp_patch_meta_ok(const struct nbg_patch *p)
     return p->kind == 1 && !p->high_destination && !p->high_mask && !p->destination_base;
 }
 
-struct reduce_pass {
-    uint32_t w, h, n, tx, ty;
-    uint32_t row_stride, plane_stride, in_off;
-    int in_sign, xz, clamp, half, maximum, negate;
-    float lo, hi;
-};
-
-struct store_pass {
-    uint32_t n, out_plane_stride, out_off;
-    int out_sign, yz_biased, clamp;
-    float gain, lo, hi;
-};
-
-static int byte_state(struct nbg_span state, int last, struct sp_state *st)
+/* General Vivante SP 1027-word piecewise-linear table evaluation.
+ * Word 1024 top byte encodes: bit 5 = SE5M15 (1) vs SE8M12 (0),
+ * bit 4 = signed input (1) vs unsigned (0), bits 3:0 = exponent bits. */
+static int sp_pwl_unpack(uint32_t raw, int se5m15, float *out)
 {
-    return sp_decode_state(state, 1, last, st) && st->pairs == 4 && st->flags != 0x04b3f040u;
+    if (raw >> 21) return 0;
+    if (se5m15) {
+        *out = activation_unpack(raw);
+        return 1;
+    }
+    uint32_t w = raw << 11;
+    if ((w & 0x7f800000u) == 0x7f800000u) return 0;
+    *out = sp_bits_f32(w);
+    return 1;
 }
 
-static int decode_patches(const struct nbg_model *m, const struct nbg_operation *op,
-                          uint32_t desc_off, uint32_t io_dest, uint32_t io_source,
-                          uint32_t *io_offset)
+static int sp_pwl_validate(struct nbg_span table, uint32_t words[ACT_WORDS])
 {
-    if (op->patch_count != 2) return 0;
-    int seen_cmd = 0, seen_io = 0;
-    for (uint32_t j = 0; j < 2; ++j) {
+    if (!table.data || table.bytes != 4u * ACT_WORDS) return 0;
+    for (unsigned i = 0; i < ACT_WORDS; ++i)
+        words[i] = sp_load_u32(table.data + 4u * i);
+    uint32_t tag = words[1024] >> 24;
+    uint32_t exp_bits = tag & 15u;
+    int is_signed = (tag >> 4) & 1;
+    int se5m15 = (tag >> 5) & 1;
+    if ((tag >> 6) || exp_bits < 2u || exp_bits > 8u) return 0;
+    unsigned total_bits = is_signed ? 9u : 10u;
+    if (exp_bits >= total_bits) return 0;
+    for (unsigned i = 0; i < 1024u; ++i) {
+        float tmp;
+        if (!sp_pwl_unpack(words[i], se5m15, &tmp)) return 0;
+    }
+    return 1;
+}
+
+static int sp_pwl_eval(const uint32_t table[ACT_WORDS], float x, float *out)
+{
+    if (!__builtin_isfinite(x)) return 0;
+    uint32_t tag = table[1024] >> 24;
+    uint32_t exp_bits = tag & 15u;
+    int is_signed = (tag >> 4) & 1;
+    int se5m15 = (tag >> 5) & 1;
+    uint32_t frac_bits = (is_signed ? 9u : 10u) - exp_bits;
+    uint32_t half_exp = 1u << (exp_bits - 1u);
+    uint32_t min_exp = 128u - half_exp;
+    uint32_t max_exp = 128u + half_exp - 1u;
+
+    /* SP PWL setup drops the low 8 bits before indexing/interpolation. */
+    uint32_t u = sp_f32_bits(x) & ~255u;
+    uint32_t sign = u >> 31;
+    uint32_t exp = (u >> 23) & 255u;
+    if (!is_signed && sign && (u & 0x7fffffffu)) return 0;
+
+    float slope0 = sp_bits_f32((table[1024] & 0x00ffffffu) << 8);
+    float slope1 = sp_bits_f32((table[1025] & 0x00ffffffu) << 8);
+    float slope2 = sp_bits_f32((table[1026] & 0x00ffffffu) << 8);
+    uint32_t mag_mask = is_signed ? 511u : 1023u;
+    uint32_t base = (is_signed && sign) ? 512u : 0u;
+    uint32_t min_idx = half_exp << frac_bits;
+    uint32_t max_idx = min_idx - 1u;
+    float qx = sp_bits_f32(u);
+
+    if (exp < min_exp) {
+        float y0;
+        if (!sp_pwl_unpack(table[base + min_idx], se5m15, &y0)) return 0;
+        float x_edge = sp_bits_f32((is_signed ? (sign << 31) : 0u) | (min_exp << 23));
+        float sl = is_signed ? slope2 : slope1;
+        *out = sl == 0.0f ? y0 : y0 + (qx - x_edge) * sl;
+        return !__builtin_isnan(*out);
+    }
+
+    uint32_t shift = 23u - frac_bits;
+    uint32_t idx = (u >> shift) & mag_mask;
+    uint32_t rem = u & ((1u << shift) - 1u);
+
+    if (exp > max_exp || (idx == max_idx && rem != 0u)) {
+        float y0;
+        if (!sp_pwl_unpack(table[base + max_idx], se5m15, &y0)) return 0;
+        float sl = (is_signed && sign) ? slope1 : slope0;
+        if (sl == 0.0f || !__builtin_isfinite(sl)) {
+            *out = y0;
+            return 1;
+        }
+        uint32_t x_max_bits = (is_signed ? (sign << 31) : 0u) | (max_exp << 23) |
+                              (((1u << frac_bits) - 1u) << shift);
+        *out = y0 + (qx - sp_bits_f32(x_max_bits)) * sl;
+        return !__builtin_isnan(*out);
+    }
+
+    float a, b;
+    if (!sp_pwl_unpack(table[base + idx], se5m15, &a)) return 0;
+    if (!rem) {
+        *out = a;
+        return 1;
+    }
+    if (!sp_pwl_unpack(table[base + ((idx + 1u) & mag_mask)], se5m15, &b)) return 0;
+    float frac = (float)rem / (float)(1u << shift);
+    *out = a + (b - a) * frac;
+    return !__builtin_isnan(*out);
+}
+
+/* Built-in SP hardware Sigmoid (SETUP=2) and Tanh (SETUP=3) PWL units. */
+static int sp_builtin_sigmoid(float x, float *out)
+{
+    if (!__builtin_isfinite(x)) return 0;
+    uint32_t u = sp_f32_bits(x) & ~255u;
+    int neg = (int)(u >> 31);
+    float mag = sp_bits_f32(u & 0x7fffffffu);
+    if (mag < 0x1p-7f) {
+        *out = 0.5f + sp_bits_f32(u) * 0.25f;
+        return 1;
+    }
+    if (mag >= 16.0f) {
+        *out = neg ? 0.0f : 1.0f;
+        return 1;
+    }
+    uint32_t step = 1u << 18;
+    uint32_t lo_bits = (u & 0x7fffffffu) & ~(step - 1u);
+    uint32_t hi_bits = lo_bits + step;
+    double ea = activation_decay((double)sp_bits_f32(lo_bits));
+    double eb = activation_decay((double)sp_bits_f32(hi_bits));
+    float a = activation_unpack(activation_pack((float)((neg ? ea : 1.0) / (1.0 + ea))));
+    float b = activation_unpack(activation_pack((float)((neg ? eb : 1.0) / (1.0 + eb))));
+    float frac = (float)(u & (step - 1u)) * 0x1p-18f;
+    *out = a + (b - a) * frac;
+    return 1;
+}
+
+static int sp_builtin_tanh(float x, float *out)
+{
+    if (!__builtin_isfinite(x)) return 0;
+    uint32_t u = sp_f32_bits(x) & ~255u;
+    int neg = (int)(u >> 31);
+    float mag = sp_bits_f32(u & 0x7fffffffu);
+    if (mag < 0x1p-15f) {
+        *out = sp_bits_f32(u);
+        return 1;
+    }
+    if (mag >= 16.0f) {
+        *out = neg ? -1.0f : 1.0f;
+        return 1;
+    }
+    uint32_t step = 1u << 18;
+    uint32_t lo_bits = (u & 0x7fffffffu) & ~(step - 1u);
+    uint32_t hi_bits = lo_bits + step;
+    double ea = activation_decay(2.0 * (double)sp_bits_f32(lo_bits));
+    double eb = activation_decay(2.0 * (double)sp_bits_f32(hi_bits));
+    float a = activation_unpack(activation_pack((float)((1.0 - ea) / (1.0 + ea))));
+    float b = activation_unpack(activation_pack((float)((1.0 - eb) / (1.0 + eb))));
+    float frac = (float)(u & (step - 1u)) * 0x1p-18f;
+    float y = a + (b - a) * frac;
+    *out = neg ? -y : y;
+    return 1;
+}
+
+/* Classify a decoded SP microcode program into a known hardware kernel. */
+enum sp_kernel {
+    SP_K_UNKNOWN = 0,
+    SP_K_BYTE_LUT,
+    SP_K_CONVERT,
+    SP_K_LEAKY_RELU,
+    SP_K_UNARY_PWL,
+    SP_K_REDUCE,          /* reduce -> V11 (+ optional copy -> Y) */
+    SP_K_MOVE_V11_V12,
+    SP_K_SOFTMAX_EXP_SUM,
+    SP_K_LOGSOFTMAX_EXP_SUM,
+    SP_K_V11_PWL,         /* V11 = pwl(V11) [* scale] */
+    SP_K_V11_STORE,       /* Y = scale * V11 */
+    SP_K_ROW_MUL_V11,     /* Y = A * V11[row] (Softmax normalize) */
+    SP_K_ROW_SUB_V11,     /* Y = scale * (A - V11[row]) (LogSoftmax finalize) */
+    SP_K_LSTM_SIG_V11,    /* V11 = sigmoid(scale*A + B) */
+    SP_K_LSTM_SIG_V12,    /* V12 = sigmoid(scale*A + B) */
+    SP_K_LSTM_MUL_V12,    /* V12 = V12 * (scale*A) */
+    SP_K_LSTM_CELL,       /* c = V12 + tanh(scale*A + B)*V11 -> V12, Y */
+    SP_K_LSTM_HIDDEN,     /* Y = V11 * tanh(V12) */
+    SP_K_ROW_LOAD_V11,    /* sp_row pass 0: V11 = clamp(scale*A) */
+    SP_K_ROW_STREAM_MUL,  /* sp_row pass 1: Mul */
+    SP_K_ROW_STREAM_ADD,  /* sp_row pass 1: Add/Sub */
+    SP_K_BIN_ADD_SUB      /* binary Add/Sub */
+};
+
+static enum sp_kernel sp_classify(const struct sp_state *st, uint32_t w)
+{
+    unsigned n = st->pairs;
+    const uint32_t *lo = st->lo, *hi = st->hi;
+
+    /* 1. Byte LUT */
+    if (n == 4 && lo[0] == 0x10000u && !hi[0] && lo[1] == 0x909u && !hi[1] &&
+        lo[2] == 0x400u && !hi[2] && lo[3] == 0x15621240u && hi[3] == 0x11015u)
+        return SP_K_BYTE_LUT;
+
+    /* 2. Unary Convert / Scale / ReLU */
+    if (n == 4 && lo[0] == 0x10000u && !hi[0] && lo[1] == 0x303u && !hi[1] &&
+        lo[2] == 0x400u && !hi[2] &&
+        lo[3] == ((sp_unit(2, 1, 3, 0) << 16) | sp_unit(1, 0, 4, 1)) && !hi[3])
+        return SP_K_CONVERT;
+
+    /* 3. FP32 LeakyReLU */
+    if (n == 4 && lo[0] == 0x10000u && !hi[0] && lo[1] == 0x303u && !hi[1] &&
+        lo[2] == 0x400u && !hi[2] && lo[3] == 0x10211240u && hi[3] == 0x2160u)
+        return SP_K_LEAKY_RELU;
+
+    /* 4. Unary PWL Activation (FP32 -> PWL -> FP32) */
+    if (n == 5 && lo[0] == 0x20000u && !hi[0] && lo[1] == 0xa05u && !hi[1] &&
+        lo[2] == 0x400u && !hi[2] && lo[3] == 0x16251064u && hi[3] == 0x11310u &&
+        lo[4] == 0x15ff22ffu && hi[4] == 0x1430u)
+        return SP_K_UNARY_PWL;
+
+    /* 5. Reduction -> V11 (Sum/Mean/Max/Min, plus LogSoftmax pass 0 copy+max) */
+    if (n == 4 && lo[0] == 0x10000u && !hi[0] && !lo[1] && !hi[1] && !hi[2] && !hi[3]) {
+        if ((lo[2] == 0x15000410u || lo[2] == 0x35000410u) && (lo[3] & 0xffffu) == 0u) {
+            uint32_t u = lo[3] >> 16;
+            uint32_t uop = u >> 12, udst = (u >> 8) & 15u, ua = (u >> 4) & 15u, ub = u & 15u;
+            if ((uop == 1u || uop == 2u) && udst == 15u &&
+                ((ua == 3u && ub == 0u) || (ua == 0u && ub == 3u)))
+                return SP_K_REDUCE;
+        }
+        if (lo[2] == 0x35000010u && lo[3] == 0x20030000u)
+            return SP_K_REDUCE;
+    }
+
+    /* 6. Vector Move V11 -> V12 */
+    if (n == 4 && lo[0] == 0x10000u && hi[0] == 0x40000u && !lo[1] && !hi[1] &&
+        lo[2] == 0x28u && !hi[2] && !lo[3] && hi[3] == 0x1cb0u)
+        return SP_K_MOVE_V11_V12;
+
+    /* 7. Softmax ExpSum */
+    if (n == 6 && lo[0] == 0x30000u && !hi[0] && lo[1] == 0x1105u && hi[1] == 0x1000100u &&
+        lo[2] == 0x15050090u && !hi[2] && lo[3] == 0x123028c2u && !hi[3] &&
+        lo[4] == 0x15ff24ffu && hi[4] == 0x11618u && lo[5] == 0x194510a9u && hi[5] == 0x1a60u)
+        return SP_K_SOFTMAX_EXP_SUM;
+
+    /* 8. LogSoftmax SubExpSum */
+    if (n == 9 && lo[0] == 0x60000u && !hi[0] && lo[1] == 0xe04u && !hi[1] &&
+        lo[2] == 0x15040490u && !hi[2] &&
+        lo[3] == 0x28c0u && hi[3] == 0x11078u &&
+        lo[4] == 0x15ff23ffu && hi[4] == 0x1210u &&
+        lo[5] == 0x16351f26u && hi[5] == 0x1980u &&
+        lo[6] == 0x28c0u && hi[6] == 0x11098u &&
+        lo[7] == 0x15ff23ffu && hi[7] == 0x1410u &&
+        lo[8] == 0x16351f46u && hi[8] == 0x1780u)
+        return SP_K_LOGSOFTMAX_EXP_SUM;
+
+    /* 9. Vector Unary PWL on V11 (1/x, log(x), or scale * 1/x) */
+    if (n == 5 && lo[0] == 0x20000u && hi[0] == 0x40000u && lo[1] == 0x50a00u && !hi[1] &&
+        lo[2] == 0x402u && hi[2] == 0x50000u && lo[3] == 0x16251b64u &&
+        lo[4] == 0x15ff22ffu &&
+        ((hi[3] == 0x1131bu && hi[4] == 0x1430u) || (hi[3] == 0x1181bu && hi[4] == 0x1480u)))
+        return SP_K_V11_PWL;
+    if (n == 6 && lo[0] == 0x30000u && hi[0] == 0x40000u && lo[1] == 0x40e00u && !hi[1] &&
+        lo[2] == 0x402u && hi[2] == 0x50000u && lo[3] == 0x15ff22ffu && hi[3] == 0x1181bu &&
+        lo[4] == 0x16251764u && hi[4] == 0x1480u && lo[5] == 0x1b370000u && !hi[5])
+        return SP_K_V11_PWL;
+
+    /* 10a. Vector Store (ReduceMean / Reduce writeback) */
+    if (n == 4 && lo[0] == 0x10000u && hi[0] == 0x40000u && !lo[1] && !hi[1] &&
+        lo[2] == 0x400u && !hi[2] && !hi[3] && (lo[3] & 0xffffu) == 0u) {
+        uint32_t u = lo[3] >> 16;
+        uint32_t uop = u >> 12, udst = (u >> 8) & 15u, ua = (u >> 4) & 15u, ub = u & 15u;
+        if ((uop == 1u || uop == 2u) && udst == 0u &&
+            ((ua == 3u && ub == 11u) || (ua == 11u && ub == 3u)))
+            return SP_K_V11_STORE;
+    }
+
+    /* 10b. Row Broadcast Mul (Softmax normalize: Y = A * V11[row]) */
+    if (n == 4 && lo[0] == 0x10000u && !hi[0] && !lo[1] && !hi[1] &&
+        lo[2] == 0x440u && !hi[2] && lo[3] == 0x10b00000u && !hi[3])
+        return SP_K_ROW_MUL_V11;
+
+    /* 10c. Row Broadcast Sub+Scale (LogSoftmax finalize: Y = scale * (A - V11[row])) */
+    if (n == 4 && lo[0] == 0x10000u && !hi[0] && lo[1] == 0x303u && !hi[1] &&
+        lo[2] == 0x440u && !hi[2] && lo[3] == 0x103121b0u && !hi[3])
+        return SP_K_ROW_SUB_V11;
+
+    /* 11. LSTM Gate / Cell / Hidden ops */
+    if (n == 6 && lo[0] == 0x30000u && hi[0] == 0x20000u && !hi[1] &&
+        lo[4] == 0x16251a98u && hi[4] == 0x2190au &&
+        lo[5] == 0x15ff22ffu && hi[5] == 0x1470u && hi[3] == 0x1710u) {
+        if (lo[1] == 0x71400u && lo[2] == 0x410u && hi[2] == 0x70000u && lo[3] == 0x18301b64u)
+            return SP_K_LSTM_SIG_V11;
+        if (lo[1] == 0x7001400u && lo[2] == 0x420u && hi[2] == 0x7000000u && lo[3] == 0x18301c64u)
+            return SP_K_LSTM_SIG_V12;
+    }
+    if (n == 5 && lo[0] == 0x20000u && !hi[0] && lo[1] == 0x1000300u && hi[1] == 0x2000100u &&
+        lo[2] == 0x400u && hi[2] == 0x2000000u &&
+        lo[3] == 0x11300000u && !hi[3] && lo[4] == 0x1cc10000u && !hi[4])
+        return SP_K_LSTM_MUL_V12;
+    if (n == 7 && lo[0] == 0x40000u && hi[0] == 0x20000u &&
+        lo[1] == 0x7001e07u && hi[1] == 0x7060605u && lo[2] == 0x400u && hi[2] == 0x8000000u &&
+        lo[3] == 0x12301442u && hi[3] == 0x1610u &&
+        lo[4] == 0x15411765u && hi[4] == 0x1400u &&
+        lo[5] == 0x11ff24ffu && hi[5] == 0x1c90u &&
+        lo[6] == 0x187b19c8u && hi[6] == 0x31094u)
+        return SP_K_LSTM_CELL;
+    if (n == 6 && lo[0] == 0x30000u && hi[0] == 0x60000u &&
+        lo[1] == 0xe04u && hi[1] == 0x50004u && lo[2] == 0x400u && !hi[2] &&
+        lo[3] == 0x12ff23ffu && hi[3] == 0x3000cu &&
+        lo[4] == 0x15321645u && !hi[4] &&
+        lo[5] == 0x10b60000u && hi[5] == 0x1410u)
+        return SP_K_LSTM_HIDDEN;
+
+    /* 12. sp_row Load V11 + Streaming Mul/Add */
+    if (n == 4 && lo[0] == 0x10000u && !hi[0] && !lo[1] && !hi[1] &&
+        lo[2] == 0x410u && !hi[2] && lo[3] == (sp_unit(2, 11, 3, 0) << 16) && !hi[3])
+        return SP_K_ROW_LOAD_V11;
+
+    if (lo[2] == 0x400u && !hi[2]) {
+        if (w <= 16u && n == 7 && lo[0] == ((1u << 16) | 3u) && !hi[0] &&
+            !lo[1] && !hi[1] && !lo[3] && hi[3] == sp_unit(1, 2, 11, 0) &&
+            !lo[4] && !hi[4] && !lo[5] && !hi[5] &&
+            lo[6] == (sp_unit(1, 0, 2, 0) << 16) && !hi[6])
+            return SP_K_ROW_STREAM_MUL;
+        if (w > 16u && w <= 32u && n == 8 && lo[0] == ((2u << 16) | 3u) && !hi[0] &&
+            !lo[1] && !hi[1] && !lo[3] && hi[3] == sp_unit(1, 1, 11, 0) &&
+            !lo[4] && hi[4] == sp_unit(1, 2, 11, 0) && !lo[5] && !hi[5] &&
+            lo[6] == (sp_unit(1, 0, 1, 0) << 16) && !hi[6] &&
+            lo[7] == (sp_unit(1, 0, 2, 0) << 16) && !hi[7])
+            return SP_K_ROW_STREAM_MUL;
+        if (w > 32u && n == 5 && lo[0] == (2u << 16) && !hi[0] &&
+            !lo[1] && !hi[1] &&
+            lo[3] == (sp_unit(1, 0, 11, 0) << 16) && hi[3] == sp_unit(1, 11, 11, 0) &&
+            !lo[4] && !hi[4])
+            return SP_K_ROW_STREAM_MUL;
+        if (w <= 16u && n == 5 && lo[0] == ((1u << 16) | 1u) && !hi[0] &&
+            lo[1] == (3u | (3u << 8)) && !hi[1] &&
+            !lo[3] && hi[3] == sp_unit(1, 2, 11, 0) &&
+            lo[4] == ((sp_unit(2, 1, 3, 0) << 16) | sp_unit(1, 0, 2, 1)) && !hi[4])
+            return SP_K_ROW_STREAM_ADD;
+        if (w > 16u) {
+            unsigned cyc = w <= 32u ? 3u : 2u;
+            if (n == cyc + 3u && lo[0] == (cyc << 16) && !hi[0] &&
+                lo[1] == (1u | ((cyc + 1u) << 8)) && !hi[1] &&
+                lo[3] == ((sp_unit(2, 1, 3, 0) << 16) | sp_unit(1, 11, 4, 11)) &&
+                hi[3] == sp_unit(1, 2, 11, 0) &&
+                lo[4] == sp_unit(1, 0, 2, 1) && !hi[4] &&
+                (cyc == 2u || (!lo[5] && !hi[5])))
+                return SP_K_ROW_STREAM_ADD;
+        }
+    }
+
+    /* 13. Binary Pointwise Add / Sub */
+    if (n == 6 && lo[0] == 0x00020001u && hi[0] == (1u << 17) &&
+        lo[1] == 0x00000603u && !hi[1] && lo[2] == 0x00000400u && !hi[2] &&
+        !lo[3] && (hi[3] == 0x4500u || hi[3] == 0x4580u) &&
+        lo[4] == 0x21301221u && !hi[4] && lo[5] == 0x12041025u && !hi[5])
+        return SP_K_BIN_ADD_SUB;
+
+    return SP_K_UNKNOWN;
+}
+
+/* Parse standard SP patches into command, input A (+ring), input B (+ring),
+ * output Y (+ring), and PWL coefficient table. */
+struct sp_patches {
+    struct nbg_patch a, a_end, b, b_end, y, y_end, coeff;
+};
+
+static int sp_parse_patches(const struct nbg_model *m, const struct nbg_operation *op,
+                            uint32_t desc_off, struct sp_patches *out)
+{
+    memset(out, 0, sizeof *out);
+    int seen_cmd = 0;
+    for (uint32_t j = 0; j < op->patch_count; ++j) {
         struct nbg_patch p;
         if (!nbg_model_patch(m, op->first_patch + j, &p)) return 0;
-        if (p.high_destination || p.high_mask || p.destination_base) return 0;
         if (p.kind == 0) {
-            if (seen_cmd || p.source || p.index || p.source_offset ||
-                p.destination != desc_off || p.transformed != 1) return 0;
+            if (seen_cmd || !sp_patch_cmd_ok(&p, desc_off)) return 0;
             seen_cmd = 1;
-        } else if (p.kind == 1) {
-            if (seen_io || p.destination != io_dest || p.source != io_source ||
-                p.index != 0 || p.transformed) return 0;
-            *io_offset = p.source_offset;
-            seen_io = 1;
-        } else return 0;
+        } else if (!sp_patch_meta_ok(&p) || !p.source) {
+            return 0;
+        } else if (p.destination == 24u && !p.transformed && !out->a.source) {
+            out->a = p;
+        } else if (p.destination == 84u && p.transformed == 1u && !out->a_end.source) {
+            out->a_end = p;
+        } else if (p.destination == 136u && !p.transformed && !out->b.source) {
+            out->b = p;
+        } else if (p.destination == 140u && p.transformed == 1u && !out->b_end.source) {
+            out->b_end = p;
+        } else if (p.destination == 28u && !p.transformed && !out->y.source) {
+            out->y = p;
+        } else if (p.destination == 76u && p.transformed == 1u && !out->y_end.source) {
+            out->y_end = p;
+        } else if (p.destination == 20u && p.transformed == 1u && p.source == 5u &&
+                   !p.source_offset && !out->coeff.source) {
+            out->coeff = p;
+        } else {
+            return 0;
+        }
     }
-    return seen_cmd && seen_io;
+    return seen_cmd;
 }
 
-static int decode_reduce(const struct nbg_model *m, struct nbg_span nn,
-                         const struct nbg_tensor *x, uint32_t op_index,
-                         uint32_t steps, struct reduce_pass *r)
+static int sp_bind_a(const struct nbg_model *m, const struct binary_arena *arena,
+                     const struct sp_patches *ps, const uint32_t d[48],
+                     uint32_t w, uint32_t h, uint32_t c, struct sp_buf *ba)
 {
-    struct nbg_operation op;
-    struct nbg_span state;
-    struct sp_state st;
-    if (!nbg_model_operation(m, op_index, &op) || op.kind != 6 ||
-        (uint64_t)op.index * 192u + 192u > nn.bytes ||
-        !nbg_model_table(m, NBG_LOAD_STATES_TABLE, op.state, &state) ||
-        !byte_state(state, 0, &st) ||
-        !decode_patches(m, &op, st.desc_off, 24u, 1u, &r->in_off)) return 0;
+    unsigned fmt = sp_decode_in_fmt(d);
+    uint32_t row = d[16] & 0xffffu;
+    uint32_t plane = (d[16] >> 16) | ((d[26] & 0xffffu) << 16);
+    uint64_t ring = ps->a_end.source ? (uint64_t)(d[20] & 0x03ffffffu) * 64u : 0u;
+    if (!ps->a.source || (!ring && (d[20] & 0x03ffffffu))) return 0;
+    if (!sp_bind_buf(m, arena, &ps->a, &ps->a_end, 0, fmt, w, h, c, row, plane,
+                     ring, d[21], ba)) return 0;
+    return !sp_cache_overlaps(d, ba);
+}
 
-    /* Control pair 2 bit 29 selects MAX/MIN; require SUM/MEAN into V11. */
-    if (st.lo[0] != (1u << 16) || st.hi[0] != 0 ||
-        st.lo[1] != 0 || st.hi[1] != 0 ||
-        st.lo[2] != 0x15000410u || st.hi[2] != 0 ||
-        st.hi[3] != 0 || (st.lo[3] & 0xffffu) != 0) return 0;
-    uint32_t u = st.lo[3] >> 16;
-    uint32_t uop = u >> 12, udst = (u >> 8) & 15u, ua = (u >> 4) & 15u, ub = u & 15u;
-    if ((uop != 1u && uop != 2u) || udst != 15u ||
-        !((ua == 3u && ub == 0u) || (ua == 0u && ub == 3u))) return 0;
-    r->clamp = uop == 2u;
+static int sp_bind_b(const struct nbg_model *m, const struct binary_arena *arena,
+                     const struct sp_patches *ps, const uint32_t d[48],
+                     uint32_t w, uint32_t h, uint32_t c, struct sp_buf *bb)
+{
+    unsigned fmt = sp_decode_b_fmt(d);
+    uint32_t row = d[32] & 0xffffu;
+    uint32_t plane = (d[32] >> 16) | (d[36] & 0xffff0000u);
+    uint64_t ring = ps->b_end.source ? (uint64_t)d[33] * 32u : 0u;
+    if (!ps->b.source || (!ring && d[33] > 1u)) return 0;
+    if (!sp_bind_buf(m, arena, &ps->b, &ps->b_end, 0, fmt, w, h, c, row, plane,
+                     ring, d[35], bb)) return 0;
+    return !sp_cache_overlaps(d, bb);
+}
+
+static int sp_bind_y(const struct nbg_model *m, const struct binary_arena *arena,
+                     const struct sp_patches *ps, const uint32_t d[48],
+                     uint32_t w, uint32_t h, uint32_t c, struct sp_buf *by)
+{
+    unsigned fmt = sp_decode_out_fmt(d);
+    uint32_t row = d[17] & 0x00ffffffu;
+    uint32_t plane = (d[8] >> 16) | (d[26] & 0xffff0000u);
+    uint64_t ring = ps->y_end.source ? (uint64_t)(d[18] & 0x03ffffffu) * 64u : 0u;
+    if (!ps->y.source || (!ring && (d[18] & 0x03ffffffu))) return 0;
+    if (!sp_bind_buf(m, arena, &ps->y, &ps->y_end, 1, fmt, w, h, c, row, plane,
+                     ring, d[19], by)) return 0;
+    return !sp_cache_overlaps(d, by);
+}
+
+static int sp_zero_points(const uint32_t d[48], unsigned in_fmt, unsigned out_fmt,
+                          int *xz_out, int *yz_out)
+{
+    uint32_t z15 = (d[15] >> 2) & 255u, z22 = d[22] & 255u, zout = (d[22] >> 8) & 255u;
+    if (z15 != z22) return 0;
+    if (in_fmt != SP_FMT_U8 && in_fmt != SP_FMT_I8 && z22) return 0;
+    if (out_fmt != SP_FMT_U8 && out_fmt != SP_FMT_I8 && zout) return 0;
+    *xz_out = (in_fmt == SP_FMT_I8) ? (int)(int8_t)z22 : (int)z22;
+    *yz_out = (int)zout;
+    return 1;
+}
+
+static int sp_load_pwl(const struct nbg_model *m, const struct sp_patches *ps,
+                       const uint32_t d[48], uint32_t table[ACT_WORDS])
+{
+    struct nbg_span span;
+    if (!ps->coeff.source || (d[23] & 3u) != 2u ||
+        !nbg_model_table(m, NBG_COEFF_TABLE, (uint32_t)ps->coeff.index, &span)) return 0;
+    return sp_pwl_validate(span, table);
+}
+
+/* Single-operation stream processor binary replay against a shared arena. */
+int sp_binary_op(const struct nbg_model *m, const struct nbg_operation *op,
+                 const struct binary_arena *arena, struct sp_context *ctx, uint32_t steps)
+{
+    if (!m || !op || !arena || !ctx || op->kind != 6u || m->header.nn_bytes != 192u)
+        return 0;
+    struct nbg_span nn, state;
+    struct sp_state st;
+    if (!nbg_model_section(m, NBG_NN, &nn) || ((uint64_t)op->index + 1u) * 192u > nn.bytes ||
+        !nbg_model_table(m, NBG_LOAD_STATES_TABLE, op->state, &state) ||
+        !sp_decode_state(state, 1, 1, &st)) return 0;
 
     uint32_t d[48];
-    memcpy(d, nn.data + (size_t)op.index * sizeof d, sizeof d);
-    if (d[0] != 0x80100046u || d[18] != 0x10000000u || d[20] != 0x3c000000u ||
-        d[21] != 0x03ffffffu || d[28] != 0x04000000u || d[31] != 0x8000u ||
-        d[35] != 0x07ffffffu || !sp_reserved_zero(d, 0, 0) || !sp_valid_cache(m, d)) return 0;
+    memcpy(d, nn.data + (size_t)op->index * sizeof d, sizeof d);
+    if (d[0] != 0x80100046u || !sp_valid_cache(m, d) ||
+        (d[31] & ~0x7800u) != 0x8000u ||
+        ((d[27] >> 12) & 255u) != 0x15u || ((d[27] >> 4) & 255u) != st.slot ||
+        ((d[4] >> 14) & 15u) != 1u || ((d[18] >> 26) != 4u)) return 0;
 
-    uint32_t fmt = d[1] & 63u;
-    if (fmt != 0u && fmt != 8u) return 0;
-    r->in_sign = fmt == 8u;
-    if (x->format != (r->in_sign ? 3u : 2u)) return 0;
+    uint32_t w = (d[1] >> 6) & 8191u, h = d[1] >> 19, c = d[4] & 16383u;
+    uint32_t tx = (d[4] >> 18) & 127u, ty = d[4] >> 25;
+    if (!w || !h || !c || (d[3] >> 6) != (d[1] >> 6) || !tx || !ty) return 0;
 
-    r->w = (d[1] >> 6) & 8191u;
-    r->h = d[1] >> 19;
-    r->n = d[4] & 16383u;
-    r->tx = (d[4] >> 18) & 127u;
-    r->ty = (d[4] >> 25) & 127u;
-    if (!r->w || !r->h || d[3] != ((r->h << 19) | (r->w << 6)) ||
-        ((d[4] >> 14) & 15u) != 1u || !r->n || r->n > SP_BIN_V11_LANES ||
-        !r->tx || r->tx > r->w || !r->ty || r->ty > r->h || r->tx * r->ty > 640u) return 0;
+    enum sp_kernel k = sp_classify(&st, w);
+    if (k == SP_K_UNKNOWN) return 0;
 
-    uint32_t area = r->w * r->h;
-    r->row_stride = d[16] & 65535u;
-    r->plane_stride = (d[16] >> 16) | ((d[26] & 65535u) << 16);
-    if (r->row_stride < r->w || (uint64_t)r->plane_stride < (uint64_t)r->row_stride * r->h ||
-        (d[8] & 65535u) != 0x1000u ||
-        (((d[8] >> 16) | (d[26] & 0xffff0000u)) != 4u * area) ||
-        d[17] != 4u * r->w) return 0;
-    if ((d[19] & 0xf3ffffffu) != 0x03ffffffu ||
-        ((d[19] & (1u << 26)) && r->plane_stride % 64u) ||
-        ((d[19] & (1u << 27)) && area % 16u)) return 0;
+    struct sp_patches ps;
+    if (!sp_parse_patches(m, op, st.desc_off, &ps)) return 0;
 
-    /* Reduce scale must be +1.0f with matching input zero in words 15 and 22. */
-    if (d[2] != 0xf8000000u || (d[15] & 0xfffffc03u) != 0x30000000u ||
-        ((d[27] >> 4) & 255u) != st.slot || (d[27] & ~0xff0u) != 0x1500bu ||
-        sp_first_shift(d) != 0) return 0;
-    uint32_t z1 = (d[15] >> 2) & 255u, z2 = d[22] & 255u;
-    if (z1 != z2 || (d[22] >> 8) != 0x200u) return 0;
-    r->xz = r->in_sign ? (int)z1 - (z1 >= 128u ? 256 : 0) : (int)z1;
+    int allow_b = (k == SP_K_BIN_ADD_SUB || k == SP_K_LSTM_SIG_V11 ||
+                   k == SP_K_LSTM_SIG_V12 || k == SP_K_LSTM_CELL);
+    uint32_t expect23 = (k == SP_K_BYTE_LUT) ? d[23] :
+                        (k == SP_K_UNARY_PWL || k == SP_K_SOFTMAX_EXP_SUM ||
+                         k == SP_K_LOGSOFTMAX_EXP_SUM || k == SP_K_V11_PWL) ? 2u : 0u;
+    if (!sp_reserved_zero(d, allow_b, expect23)) return 0;
+    if ((d[22] & 0x00030000u) != 0x00020000u) return 0;
 
-    memcpy(&r->hi, &d[29], sizeof r->hi);
-    memcpy(&r->lo, &d[30], sizeof r->lo);
-    if (__builtin_isnan(r->hi) || __builtin_isnan(r->lo) || r->lo > r->hi) return 0;
+    uint64_t elems = (uint64_t)c * h * w;
+    if (elems > steps) return 0;
 
-    if ((uint64_t)r->n * area > steps) return 0;
-    uint64_t end = (uint64_t)r->in_off + (uint64_t)(r->n - 1u) * r->plane_stride +
-                   (uint64_t)(r->h - 1u) * r->row_stride + r->w;
-    return end <= x->logical_bytes;
-}
+    switch (k) {
+    case SP_K_BYTE_LUT: {
+        /* One lookup may be split into several descriptors for a tall image.
+         * Charge its entire contiguous result against the caller's budget. */
+        if (ps.y.source == 2 && ps.a.source == 1 &&
+            m->header.input_count == 1 && m->header.output_count == 1) {
+            if (ps.y.source_offset != ctx->lookup_cells || ps.a.source_offset != ctx->lookup_cells ||
+                ctx->lookup_cells > steps - elems) return 0;
+            ctx->lookup_cells += elems;
+        }
+        if (ps.b.source || !ps.a.source || !ps.y.source || !ps.coeff.source || (d[27] & 15u))
+            return 0;
+        if (tx * ty > 640u || d[2] != 0xf8000000u ||
+            (d[15] & 0xfffffc03u) != 0x30000000u || d[29] != 0x3b800000u ||
+            d[30] != 0xff800000u) return 0;
+        struct sp_buf ba, by;
+        if (!sp_bind_a(m, arena, &ps, d, w, h, c, &ba) ||
+            !sp_bind_y(m, arena, &ps, d, w, h, c, &by) ||
+            ba.fmt != SP_FMT_U8 || by.fmt != SP_FMT_U8 ||
+            sp_bufs_overlap(&ba, &by)) return 0;
+        int xz = 0, yz = 0;
+        if (!sp_zero_points(d, ba.fmt, by.fmt, &xz, &yz)) return 0;
+        /* R4 = 256 + xz cancels input zero-point subtraction so (byte + 256)/256
+         * indexes table[768 + byte] directly. */
+        float r4 = sp_bits_f32(nbg_add_right(d));
+        if (r4 != 256.0f + (float)xz) return 0;
+        uint32_t table[ACT_WORDS];
+        if (!sp_load_pwl(m, &ps, d, table) || (table[1024] >> 24) != 0x22u ||
+            (table[1024] & 0xffffffu) || table[1025] || table[1026]) return 0;
+        uint8_t lut[256];
+        for (unsigned i = 0; i < 256u; ++i) {
+            float v = activation_unpack(table[768u + i]);
+            if (!__builtin_isfinite(v)) return 0;
+            int q = npu_output_code(v) + yz;
+            lut[i] = (uint8_t)(q < 0 ? 0 : q > 255 ? 255 : q);
+        }
+        for (uint32_t ch = 0; ch < c; ++ch)
+            for (uint32_t r = 0; r < h; ++r) {
+                uint64_t ro = (uint64_t)ch * ba.plane_stride + (uint64_t)r * ba.row_stride;
+                uint64_t wo = (uint64_t)ch * by.plane_stride + (uint64_t)r * by.row_stride;
+                for (uint32_t x = 0; x < w; ++x) {
+                    uint8_t code;
+                    sp_buf_read(&ba, ro + x, &code, 1);
+                    sp_buf_write(&by, wo + x, &lut[code], 1);
+                }
+            }
+        return 1;
+    }
 
-static int decode_store(const struct nbg_model *m, struct nbg_span nn,
-                        const struct nbg_tensor *y, uint32_t op_index,
-                        int is_last, uint32_t expect_n, uint32_t steps,
-                        struct store_pass *s)
-{
-    struct nbg_operation op;
-    struct nbg_span state;
-    struct sp_state st;
-    if (!nbg_model_operation(m, op_index, &op) || op.kind != 6 ||
-        (uint64_t)op.index * 192u + 192u > nn.bytes ||
-        !nbg_model_table(m, NBG_LOAD_STATES_TABLE, op.state, &state) ||
-        !byte_state(state, is_last, &st) ||
-        !decode_patches(m, &op, st.desc_off, 28u, 2u, &s->out_off)) return 0;
+    case SP_K_CONVERT: {
+        if (ps.b.source || ps.coeff.source || !ps.a.source || !ps.y.source ||
+            (d[27] & 15u) || d[28] != (1u << 26)) return 0;
+        if (tx * ty > 640u) return 0;
+        struct sp_buf ba, by;
+        if (!sp_bind_a(m, arena, &ps, d, w, h, c, &ba) ||
+            !sp_bind_y(m, arena, &ps, d, w, h, c, &by) ||
+            sp_bufs_overlap(&ba, &by)) return 0;
+        int xz = 0, yz = 0;
+        if (!sp_zero_points(d, ba.fmt, by.fmt, &xz, &yz)) return 0;
+        float gain = sp_bits_f32(nbg_add_left(d)), lo, hi;
+        if (!__builtin_isnormal(gain) || gain <= 0.0f || !sp_clamp_bounds(d, &lo, &hi)) return 0;
+        if ((d[27] >> 28) & 1u) gain = -gain;
+        for (uint32_t ch = 0; ch < c; ++ch)
+            for (uint32_t r = 0; r < h; ++r) {
+                uint64_t ro = (uint64_t)ch * ba.plane_stride + (uint64_t)r * ba.row_stride;
+                uint64_t wo = (uint64_t)ch * by.plane_stride + (uint64_t)r * by.row_stride;
+                for (uint32_t x = 0; x < w; ++x) {
+                    float v;
+                    if (!sp_read_elem(&ba, ro + (uint64_t)x * ba.cell, xz, 0, &v)) return 0;
+                    float prod = v * gain;
+                    if (prod < lo) prod = lo;
+                    if (prod > hi) prod = hi;
+                    if (!__builtin_isfinite(prod) ||
+                        !sp_write_elem(&by, wo + (uint64_t)x * by.cell, prod, yz)) return 0;
+                }
+            }
+        return 1;
+    }
 
-    if (st.lo[0] != (1u << 16) || st.hi[0] != (2u << 17) ||
-        st.lo[1] != 0 || st.hi[1] != 0 ||
-        st.lo[2] != 0x00000400u || st.hi[2] != 0 ||
-        st.hi[3] != 0 || (st.lo[3] & 0xffffu) != 0) return 0;
-    uint32_t u = st.lo[3] >> 16;
-    uint32_t uop = u >> 12, udst = (u >> 8) & 15u, ua = (u >> 4) & 15u, ub = u & 15u;
-    if ((uop != 1u && uop != 2u) || udst != 0u ||
-        !((ua == 3u && ub == 11u) || (ua == 11u && ub == 3u))) return 0;
-    s->clamp = uop == 2u;
+    case SP_K_LEAKY_RELU: {
+        if (ps.b.source || ps.coeff.source || !ps.a.source || !ps.y.source ||
+            (d[27] & 15u) || d[28] != (1u << 26) || d[2] != 0xf8000000u) return 0;
+        struct sp_buf ba, by;
+        if (!sp_bind_a(m, arena, &ps, d, w, h, c, &ba) ||
+            !sp_bind_y(m, arena, &ps, d, w, h, c, &by) ||
+            ba.fmt != SP_FMT_F32 || by.fmt != SP_FMT_F32 || sp_bufs_overlap(&ba, &by)) return 0;
+        float pos_slope = sp_bits_f32(d[29]), neg_slope = sp_bits_f32(d[30]);
+        if (!__builtin_isfinite(pos_slope) || !__builtin_isfinite(neg_slope)) return 0;
+        for (uint32_t ch = 0; ch < c; ++ch)
+            for (uint32_t r = 0; r < h; ++r) {
+                uint64_t ro = (uint64_t)ch * ba.plane_stride + (uint64_t)r * ba.row_stride;
+                uint64_t wo = (uint64_t)ch * by.plane_stride + (uint64_t)r * by.row_stride;
+                for (uint32_t x = 0; x < w; ++x) {
+                    float v;
+                    if (!sp_read_elem(&ba, ro + (uint64_t)x * 4u, 0, 0, &v)) return 0;
+                    float y = v * (v >= 0.0f ? pos_slope : neg_slope);
+                    if (!sp_write_elem(&by, wo + (uint64_t)x * 4u, y, 0)) return 0;
+                }
+            }
+        return 1;
+    }
 
-    uint32_t d[48];
-    memcpy(d, nn.data + (size_t)op.index * sizeof d, sizeof d);
-    if (d[0] != 0x80100046u || d[3] != 0x80044u || d[16] != 0x40004u ||
-        d[18] != 0x10000000u || d[19] != 0x87ffffffu || d[20] != 0x30000000u ||
-        d[21] != 0x03ffffffu || d[28] != 0x04000000u || d[31] != 0xf800u ||
-        d[35] != 0x07ffffffu || !sp_reserved_zero(d, 0, 0) || !sp_valid_cache(m, d)) return 0;
+    case SP_K_UNARY_PWL: {
+        if (ps.b.source || !ps.a.source || !ps.y.source || !ps.coeff.source ||
+            (d[27] & 15u) || d[28] != (1u << 26)) return 0;
+        struct sp_buf ba, by;
+        if (!sp_bind_a(m, arena, &ps, d, w, h, c, &ba) ||
+            !sp_bind_y(m, arena, &ps, d, w, h, c, &by) ||
+            ba.fmt != SP_FMT_F32 || by.fmt != SP_FMT_F32 || sp_bufs_overlap(&ba, &by)) return 0;
+        uint32_t table[ACT_WORDS];
+        if (!sp_load_pwl(m, &ps, d, table)) return 0;
+        for (uint32_t ch = 0; ch < c; ++ch)
+            for (uint32_t r = 0; r < h; ++r) {
+                uint64_t ro = (uint64_t)ch * ba.plane_stride + (uint64_t)r * ba.row_stride;
+                uint64_t wo = (uint64_t)ch * by.plane_stride + (uint64_t)r * by.row_stride;
+                for (uint32_t x = 0; x < w; ++x) {
+                    float v, y;
+                    if (!sp_read_elem(&ba, ro + (uint64_t)x * 4u, 0, 0, &v) ||
+                        !sp_pwl_eval(table, v, &y) ||
+                        !sp_write_elem(&by, wo + (uint64_t)x * 4u, y, 0)) return 0;
+                }
+            }
+        return 1;
+    }
 
-    if (d[1] != 0x80043u && d[1] != 0x80063u) return 0;
-    s->out_sign = d[1] == 0x80063u;
-    if (y->format != (s->out_sign ? 3u : 2u)) return 0;
+    case SP_K_REDUCE: {
+        if (ps.b.source || ps.coeff.source || !ps.a.source) return 0;
+        int is_max = (st.lo[2] >> 29) & 1;
+        int copy_y = (st.lo[2] == 0x35000010u && st.lo[3] == 0x20030000u);
+        int clamp = copy_y || ((st.lo[3] >> 28) == 2u);
+        int row_mode = copy_y || (d[28] == (5u << 26)) || ((d[27] & 3u) == 1u);
+        if (copy_y ? (!ps.y.source || (d[27] & 15u)) : (ps.y.source || !(d[27] & 8u))) return 0;
+        uint32_t out_n = row_mode ? c * h : c;
+        if (!out_n || out_n > SP_BIN_V11_LANES || tx * ty > 640u) return 0;
 
-    s->n = d[4] & 16383u;
-    if (s->n != expect_n || ((d[4] >> 14) & 15u) != 1u ||
-        !((d[4] >> 18) & 127u) || !((d[4] >> 25) & 127u)) return 0;
+        struct sp_buf ba, by = {0};
+        if (!sp_bind_a(m, arena, &ps, d, w, h, c, &ba)) return 0;
+        if (copy_y && (!sp_bind_y(m, arena, &ps, d, w, h, c, &by) ||
+                       by.fmt != SP_FMT_F32 || sp_bufs_overlap(&ba, &by))) return 0;
+        int xz = 0, yz = 0;
+        if (!sp_zero_points(d, ba.fmt, copy_y ? by.fmt : SP_FMT_NONE, &xz, &yz)) return 0;
+        float gain = sp_bits_f32(nbg_add_left(d)), lo, hi;
+        if (!__builtin_isnormal(gain) || gain <= 0.0f || !sp_clamp_bounds(d, &lo, &hi)) return 0;
+        if ((d[27] >> 28) & 1u) gain = -gain;
 
-    if ((d[8] & 65535u) != 0x1000u || (d[17] & 0x00ffffffu) != 1u ||
-        (d[26] & 65535u) != 0u) return 0;
-    s->out_plane_stride = (d[8] >> 16) | (d[26] & 0xffff0000u);
-    if (!s->out_plane_stride) return 0;
-
-    if ((d[2] & 0x03ffffffu) != 0u || (d[15] & 0xc03fffffu) != 0x80000u ||
-        (d[22] & 0xfc0300ffu) != 0x20000u ||
-        ((d[27] >> 4) & 255u) != st.slot ||
-        (d[27] & ~((1u << 30) | 0xff0u)) != 0x15000u) return 0;
-
-    uint32_t gbits = nbg_add_left(d);
-    memcpy(&s->gain, &gbits, sizeof s->gain);
-    if (!__builtin_isnormal(s->gain) || s->gain <= 0.0f) return 0;
-    s->yz_biased = (int)((d[22] >> 8) & 255u);
-
-    memcpy(&s->hi, &d[29], sizeof s->hi);
-    memcpy(&s->lo, &d[30], sizeof s->lo);
-    if (__builtin_isnan(s->hi) || __builtin_isnan(s->lo) || s->lo > s->hi) return 0;
-
-    if (s->n > steps) return 0;
-    uint64_t end = (uint64_t)s->out_off + (uint64_t)(s->n - 1u) * s->out_plane_stride + 1u;
-    return end <= y->logical_bytes;
-}
-
-static int reduce_tiles(const struct reduce_pass *r, const uint8_t *in, float *v11)
-{
-    int in_mask = r->in_sign ? 128 : 0;
-    for (uint32_t ch = 0; ch < r->n; ++ch) {
-        const uint8_t *plane = in + r->in_off + (uint64_t)ch * r->plane_stride;
-        float acc = r->maximum ? -__builtin_inff() : 0.0f;
-        for (uint32_t y0 = 0; y0 < r->h; y0 += r->ty) {
-            uint32_t y1 = y0 + r->ty < r->h ? y0 + r->ty : r->h;
-            for (uint32_t x0 = 0; x0 < r->w; x0 += r->tx) {
-                uint32_t x1 = x0 + r->tx < r->w ? x0 + r->tx : r->w;
-                float lanes[16];
-                unsigned lane = 0;
-                for (uint32_t py = y0; py < y1; ++py) {
-                    const uint8_t *row = plane + (uint64_t)py * r->row_stride;
-                    for (uint32_t px = x0; px < x1; ++px) {
-                        float v;
-                        if (r->half) {
-                            uint16_t bits;
-                            memcpy(&bits, row + 2u * px, 2);
-                            if (!sp_decode_half(bits, r->maximum, &v)) return 0;
-                            if (r->negate) v = -v;
-                        } else v = (int)(row[px] ^ in_mask) - in_mask - r->xz;
-                        if (r->clamp) {
-                            if (v < r->lo) v = r->lo;
-                            if (v > r->hi) v = r->hi;
+        if (row_mode) {
+            for (uint32_t ch = 0; ch < c; ++ch) {
+                for (uint32_t r = 0; r < h; ++r) {
+                    uint64_t ro = (uint64_t)ch * ba.plane_stride + (uint64_t)r * ba.row_stride;
+                    uint64_t wo = copy_y ? (uint64_t)ch * by.plane_stride + (uint64_t)r * by.row_stride : 0;
+                    float acc = is_max ? -__builtin_inff() : 0.0f;
+                    for (uint32_t x0 = 0; x0 < w; x0 += tx) {
+                        uint32_t x1 = x0 + tx < w ? x0 + tx : w;
+                        float lanes[16];
+                        unsigned lane = 0;
+                        for (uint32_t x = x0; x < x1; ++x) {
+                            float v;
+                            if (!sp_read_elem(&ba, ro + (uint64_t)x * ba.cell, xz, is_max, &v)) return 0;
+                            v *= gain;
+                            if (clamp) {
+                                if (v < lo) v = lo;
+                                if (v > hi) v = hi;
+                            }
+                            if (copy_y && !sp_write_elem(&by, wo + (uint64_t)x * 4u, v, 0)) return 0;
+                            if (is_max) {
+                                if (v > acc || (!v && !acc && !__builtin_signbit(v))) acc = v;
+                            } else {
+                                lanes[lane++] = v;
+                                if (lane == 16u) { acc += sp_sum16(lanes); lane = 0; }
+                            }
                         }
-                        if (r->maximum) {
-                            if (v > acc || (!v && !acc && !__builtin_signbit(v))) acc = v;
-                            continue;
-                        }
-                        lanes[lane++] = v;
-                        if (lane == 16u) {
+                        if (!is_max && lane) {
+                            while (lane < 16u) lanes[lane++] = 0.0f;
                             acc += sp_sum16(lanes);
-                            lane = 0;
+                        }
+                    }
+                    ctx->v11[ch * h + r] = acc;
+                }
+            }
+        } else {
+            for (uint32_t ch = 0; ch < c; ++ch) {
+                uint64_t po = (uint64_t)ch * ba.plane_stride;
+                float acc = is_max ? -__builtin_inff() : 0.0f;
+                for (uint32_t y0 = 0; y0 < h; y0 += ty) {
+                    uint32_t y1 = y0 + ty < h ? y0 + ty : h;
+                    for (uint32_t x0 = 0; x0 < w; x0 += tx) {
+                        uint32_t x1 = x0 + tx < w ? x0 + tx : w;
+                        float lanes[16];
+                        unsigned lane = 0;
+                        for (uint32_t r = y0; r < y1; ++r) {
+                            uint64_t ro = po + (uint64_t)r * ba.row_stride;
+                            for (uint32_t x = x0; x < x1; ++x) {
+                                float v;
+                                if (!sp_read_elem(&ba, ro + (uint64_t)x * ba.cell, xz, is_max, &v)) return 0;
+                                v *= gain;
+                                if (clamp) {
+                                    if (v < lo) v = lo;
+                                    if (v > hi) v = hi;
+                                }
+                                if (is_max) {
+                                    if (v > acc || (!v && !acc && !__builtin_signbit(v))) acc = v;
+                                } else {
+                                    lanes[lane++] = v;
+                                    if (lane == 16u) { acc += sp_sum16(lanes); lane = 0; }
+                                }
+                            }
+                        }
+                        if (!is_max && lane) {
+                            while (lane < 16u) lanes[lane++] = 0.0f;
+                            acc += sp_sum16(lanes);
                         }
                     }
                 }
-                if (lane) {
-                    while (lane < 16u) lanes[lane++] = 0.0f;
-                    acc += sp_sum16(lanes);
-                }
+                ctx->v11[ch] = acc;
             }
         }
-        v11[ch] = acc;
+        ctx->v11_len = out_n;
+        return 1;
     }
 
-    return 1;
-}
+    case SP_K_MOVE_V11_V12: {
+        if (ps.a.source || ps.b.source || ps.y.source || ps.coeff.source ||
+            w != 1u || (d[27] & 15u) != 8u) return 0;
+        uint32_t n = c * h;
+        if (!n || n > SP_BIN_V11_LANES || n > ctx->v11_len) return 0;
+        memcpy(ctx->v12, ctx->v11, (size_t)n * sizeof(float));
+        ctx->v12_len = n;
+        return 1;
+    }
 
-static int execute_pair(const struct reduce_pass *r, const struct store_pass *s,
-                        const uint8_t *in, uint8_t *out)
-{
-    float v11[SP_BIN_V11_LANES];
-    if (!reduce_tiles(r, in, v11)) return 0;
-    int out_mask = s->out_sign ? 128 : 0;
+    case SP_K_SOFTMAX_EXP_SUM:
+    case SP_K_LOGSOFTMAX_EXP_SUM: {
+        if (ps.b.source || !ps.a.source || !ps.y.source || !ps.coeff.source || (d[27] & 15u))
+            return 0;
+        uint32_t rows_n = c * h;
+        if (!rows_n || rows_n > SP_BIN_V11_LANES || rows_n > ctx->v12_len || tx * ty > 640u)
+            return 0;
+        struct sp_buf ba, by;
+        if (!sp_bind_a(m, arena, &ps, d, w, h, c, &ba) ||
+            !sp_bind_y(m, arena, &ps, d, w, h, c, &by) ||
+            by.fmt != SP_FMT_F32 || sp_bufs_overlap(&ba, &by)) return 0;
+        int xz = 0, yz = 0;
+        if (!sp_zero_points(d, ba.fmt, by.fmt, &xz, &yz)) return 0;
+        float scale = sp_bits_f32(nbg_add_left(d));
+        if (!__builtin_isnormal(scale) || scale <= 0.0f) return 0;
+        uint32_t table[ACT_WORDS];
+        if (!sp_load_pwl(m, &ps, d, table)) return 0;
 
-    for (uint32_t ch = 0; ch < s->n; ++ch) {
-        float prod = v11[ch] * s->gain;
-        if (s->clamp) {
-            if (prod < s->lo) prod = s->lo;
-            if (prod > s->hi) prod = s->hi;
+        int log_mode = (k == SP_K_LOGSOFTMAX_EXP_SUM);
+        for (uint32_t ch = 0; ch < c; ++ch) {
+            for (uint32_t r = 0; r < h; ++r) {
+                uint64_t ro = (uint64_t)ch * ba.plane_stride + (uint64_t)r * ba.row_stride;
+                uint64_t wo = (uint64_t)ch * by.plane_stride + (uint64_t)r * by.row_stride;
+                float peak = ctx->v12[ch * h + r];
+                float sum = 0.0f;
+                for (uint32_t x0 = 0; x0 < w; x0 += tx) {
+                    uint32_t x1 = x0 + tx < w ? x0 + tx : w;
+                    float lanes[16];
+                    unsigned lane = 0;
+                    for (uint32_t x = x0; x < x1; ++x) {
+                        float v, ev;
+                        if (!sp_read_elem(&ba, ro + (uint64_t)x * ba.cell, xz, 0, &v)) return 0;
+                        float diff = v * scale - peak;
+                        if (!sp_pwl_eval(table, diff, &ev)) return 0;
+                        float store_v = log_mode ? diff : ev;
+                        if (!sp_write_elem(&by, wo + (uint64_t)x * 4u, store_v, 0)) return 0;
+                        lanes[lane++] = ev;
+                        if (lane == 16u) { sum += sp_sum16(lanes); lane = 0; }
+                    }
+                    if (lane) {
+                        while (lane < 16u) lanes[lane++] = 0.0f;
+                        sum += sp_sum16(lanes);
+                    }
+                }
+                ctx->v11[ch * h + r] = sum;
+            }
         }
-        if (!__builtin_isfinite(prod)) return 0;
-        int value = npu_output_code(prod) + s->yz_biased;
-        uint8_t code = (uint8_t)((value < 0 ? 0 : value > 255 ? 255 : value) ^ out_mask);
-        out[s->out_off + (uint64_t)ch * s->out_plane_stride] = code;
+        ctx->v11_len = rows_n;
+        return 1;
     }
-    return 1;
-}
 
-/* The byte activation stream reads an unsigned code into R5. The
- * descriptor supplies R4=256 and R6=1/256. At these exact knots the
- * interpolation table is an array of output codes, including signed IO. */
-int lookup_binary(const struct nbg_model *m, const void *input, void *output, uint32_t steps)
-{
-    struct nbg_tensor x, y;
-    struct nbg_span nn, table;
-    struct nbg_operation op;
-    if (!m || !input || !output || !steps) return 0;
-    if (m->header.input_count != 1 || m->header.output_count != 1 ||
-        m->header.pool_bytes || m->header.nn_bytes != 192 ||
-        m->sections[NBG_PPU_INSTR_TABLE].bytes || m->sections[NBG_DYNA_IO_TABLE].bytes ||
-        m->sections[NBG_SH].bytes || m->sections[NBG_TP].bytes ||
-        !nbg_model_operation(m, 0, &op) || op.kind != 0xffff ||
-        !nbg_model_tensor(m, NBG_INPUT, 0, &x) || !nbg_model_tensor(m, NBG_OUTPUT, 0, &y) ||
-        (x.format != 2 && x.format != 3) || (y.format != 2 && y.format != 3) ||
-        !x.logical_bytes || y.logical_bytes != x.logical_bytes || steps < x.logical_bytes ||
-        !nbg_model_section(m, NBG_NN, &nn) ||
-        !nbg_model_table(m, NBG_COEFF_TABLE, 0, &table) || table.bytes != 4 * ACT_WORDS ||
-        sp_load_u32(table.data + 4096) != 0x22000000u ||
-        sp_load_u32(table.data + 4100) || sp_load_u32(table.data + 4104)) return 0;
-    uint8_t codes[256];
-    for (unsigned i = 0; i < 256; ++i) {
-        uint32_t raw = sp_load_u32(table.data + 4 * (768 + i));
-        float v = activation_unpack(raw);
-        if ((raw >> 21) || !(v >= 0 && v <= 255) || v != (uint8_t)v) return 0;
-        codes[i] = (uint8_t)v;
-    }
-    uint32_t at = 0;
-    for (uint32_t i = 1; i < m->header.operation_count; ++i) {
-        struct nbg_span state;
-        struct sp_state st;
-        if (!nbg_model_operation(m, i, &op) || op.kind != 6 || op.patch_count != 4 ||
-            ((uint64_t)op.index + 1) * 192 > nn.bytes ||
-            !nbg_model_table(m, NBG_LOAD_STATES_TABLE, op.state, &state) ||
-            !byte_state(state, 1, &st)) return 0;
-        /* One loop, nine delay/flush cycles, lookup, multiply-add and move. */
-        if (st.lo[0] != 0x10000 || st.lo[1] != 0x909 || st.lo[2] != 0x400 ||
-            st.lo[3] != 0x15621240 || st.hi[0] || st.hi[1] || st.hi[2] ||
-            st.hi[3] != 0x11015) return 0;
-        uint32_t d[48];
-        memcpy(d, nn.data + (size_t)op.index * sizeof d, sizeof d);
-        uint32_t w = d[1] >> 6 & 8191, h = d[1] >> 19, n = w * h;
-        uint32_t tx = (d[4] >> 18) & 127u, ty = d[4] >> 25;
-        if (!n || n > x.logical_bytes - at || d[0] != 0x80100046u || (d[1] & 63u) ||
-            d[2] != 0xf8000000u || d[3] != d[1] || (d[4] & 0x3ffffu) != 0x4001u ||
-            !tx || tx > w || !ty || ty > h || tx * ty > 640u ||
-            d[8] != ((n << 16) | 0x1000u) || d[15] != 0x30000000u ||
-            d[16] != ((n << 16) | w) || d[17] != w ||
-            d[18] != 0x10000000u || (d[19] & 0xf3ffffffu) != 0x03ffffffu ||
-            ((d[19] & 0x0c000000u) && (n % 64u)) ||
-            d[20] != 0x38000000u || d[21] != 0x03ffffffu ||
-            d[22] != 0x00020000u ||
-            d[26] != ((n & 0xffff0000u) | (n >> 16)) ||
-            d[27] != (0x80015000u | st.slot << 4) || d[28] != 0x04000000u ||
-            d[29] != 0x3b800000u || d[30] != 0xff800000u ||
-            d[31] != 0x8000u || d[35] != 0x07ffffffu ||
-            !sp_reserved_zero(d, 0, 0x0e000002u) || !sp_valid_cache(m, d)) return 0;
-        const uint32_t dest[] = {st.desc_off, 24, 28, 20};
-        const uint32_t source[] = {0, 1, 2, 5};
-        for (unsigned j = 0; j < 4; ++j) {
-            struct nbg_patch p;
-            int io = j == 1 || j == 2;
-            if (!nbg_model_patch(m, op.first_patch + j, &p) || p.index || p.kind != (j != 0) ||
-                p.destination != dest[j] || p.source != source[j] || p.transformed != !io ||
-                p.source_offset != (io ? at : 0) || p.high_mask || p.high_destination || p.destination_base)
-                return 0;
+    case SP_K_V11_PWL: {
+        if (ps.a.source || ps.b.source || ps.y.source || !ps.coeff.source ||
+            w != 1u || (d[27] & 15u) != 8u) return 0;
+        uint32_t n = c * h;
+        if (!n || n > SP_BIN_V11_LANES || n > ctx->v11_len) return 0;
+        uint32_t table[ACT_WORDS];
+        if (!sp_load_pwl(m, &ps, d, table)) return 0;
+        float scale = 1.0f;
+        if (st.pairs == 6) {
+            scale = sp_bits_f32(nbg_add_left(d));
+            if (!__builtin_isnormal(scale) || scale <= 0.0f) return 0;
         }
-        for (uint32_t end = at + n; at < end; ++at)
-            ((uint8_t *)output)[at] = codes[((const uint8_t *)input)[at]];
-    }
-    return at == x.logical_bytes;
-}
-
-static int run_mean(const struct nbg_model *m, struct nbg_span nn, const struct nbg_tensor *x,
-                    const struct nbg_tensor *y, const void *input, void *output, uint32_t steps)
-{
-    if (m->header.operation_count < 3 || !(m->header.operation_count & 1) ||
-        (x->format != 2 && x->format != 3) || (y->format != 2 && y->format != 3)) return 0;
-    /* Each pair writes the next group of channels. The caller discards
-     * partial data on failure, so decode each packet just once. */
-    uint32_t count = m->header.operation_count, written = 0;
-    for (uint32_t i = 1; i < count; i += 2) {
-        struct reduce_pass r = {0};
-        struct store_pass s;
-        if (!decode_reduce(m, nn, x, i, steps, &r) ||
-            !decode_store(m, nn, y, i + 1, i + 2 == count, r.n, steps, &s) ||
-            s.out_off != written || s.out_plane_stride != 1 ||
-            !execute_pair(&r, &s, input, output)) return 0;
-        written += s.n;
-    }
-    return written == y->logical_bytes;
-}
-
-/* Unary SP conversion / scaling / ReLU (f16 <-> qN, u8/i8 affine <-> qN). */
-static int run_convert(const struct nbg_model *m, struct nbg_span nn,
-                          const struct nbg_tensor *x, const struct nbg_tensor *y,
-                          const uint8_t *in, uint8_t *out, uint32_t steps)
-{
-    int xf = (int)x->format, yf = (int)y->format;
-    unsigned in_cell = (xf == 2 || xf == 3) ? 1u : 2u;
-    unsigned out_cell = (yf == 2 || yf == 3) ? 1u : 2u;
-    int valid_pair = (xf == 1 && yf == 5) || (xf == 5 && yf == 1) ||
-                     ((xf == 2 || xf == 3) && yf == 5) || (xf == 5 && (yf == 2 || yf == 3));
-    if (!valid_pair || x->logical_bytes % in_cell || y->logical_bytes % out_cell ||
-        x->logical_bytes / in_cell != y->logical_bytes / out_cell) return 0;
-
-    uint32_t written = 0, count = m->header.operation_count;
-    const uint32_t want_loop = (sp_unit(2, 1, 3, 0) << 16) | sp_unit(1, 0, 4, 1);
-
-    for (uint32_t i = 1; i < count; ++i) {
-        struct nbg_operation op;
-        struct nbg_span state;
-        struct sp_state st;
-        if (!nbg_model_operation(m, i, &op) || op.kind != 6 || op.patch_count != 3 ||
-            ((uint64_t)op.index + 1) * 192u > nn.bytes ||
-            !nbg_model_table(m, NBG_LOAD_STATES_TABLE, op.state, &state) ||
-            !sp_decode_state(state, 1, i + 1 == count, &st)) return 0;
-        if (st.pairs != 4 || st.flags != 0x04b3e040u || st.more != 0 ||
-            st.lo[0] != (1u << 16) || st.hi[0] || st.lo[1] != (3u | (3u << 8)) || st.hi[1] ||
-            st.lo[2] != (1u << 10) || st.hi[2] || st.lo[3] != want_loop || st.hi[3]) return 0;
-
-        int seen_cmd = 0, seen_in = 0, seen_out = 0;
-        uint32_t in_off = 0, out_off = 0;
-        for (uint32_t j = 0; j < 3; ++j) {
-            struct nbg_patch p;
-            if (!nbg_model_patch(m, op.first_patch + j, &p)) return 0;
-            if (p.kind == 0) {
-                if (seen_cmd || !sp_patch_cmd_ok(&p, st.desc_off)) return 0;
-                seen_cmd = 1;
-            } else if (sp_patch_meta_ok(&p) && !p.transformed && !p.index) {
-                if (p.destination == 24 && p.source == 1 && !seen_in) {
-                    in_off = p.source_offset;
-                    seen_in = 1;
-                } else if (p.destination == 28 && p.source == 2 && !seen_out) {
-                    out_off = p.source_offset;
-                    seen_out = 1;
-                } else return 0;
-            } else return 0;
+        for (uint32_t idx = 0; idx < n; ++idx) {
+            float y;
+            if (!sp_pwl_eval(table, ctx->v11[idx], &y)) return 0;
+            ctx->v11[idx] = y * scale;
         }
-        if (!seen_cmd || !seen_in || !seen_out || out_off != written) return 0;
+        return 1;
+    }
 
-        uint32_t d[48];
-        memcpy(d, nn.data + (size_t)op.index * sizeof d, sizeof d);
-        if (d[0] != 0x80100046u || !sp_reserved_zero(d, 0, 0) || d[13] || d[14] ||
-            d[18] != (1u << 28) || d[20] != 0x38000000u || d[21] != 0x03ffffffu ||
-            d[28] != (1u << 26) || d[31] != 0x8000u || d[35] != 0x07ffffffu) return 0;
-        if ((d[27] & ~((1u << 30) | 0xff0u)) != 0x00015000u || ((d[27] >> 4) & 255u) != st.slot ||
-            (d[2] & 0x03ffffffu) || (d[15] & 0xc007fc03u) ||
-            (d[22] & 0xfc030000u) != 0x00020000u) return 0;
-
-        uint32_t w = (d[1] >> 6) & 8191u, h = d[1] >> 19, c = d[4] & 16383u;
-        uint32_t tx = (d[4] >> 18) & 127u, ty = d[4] >> 25;
-        if (!w || !h || !c || (d[3] >> 6) != (d[1] >> 6) || ((d[4] >> 14) & 15u) != 1u ||
-            !tx || tx > w || !ty || ty > h || tx * ty > 320u) return 0;
-
-        uint32_t fmt1 = d[1] & 63u, fmt3 = d[3] & 63u, fmt15 = d[15] & 0x380000u;
-        uint32_t want1 = (xf == 1) ? 5u : (yf == 1) ? 16u : (xf == 3) ? 8u : (yf == 3) ? 32u : 0u;
-        uint32_t want3 = (xf == 1) ? 4u : 0u;
-        uint32_t want15 = (xf == 5) ? 0x180000u : 0x200000u;
-        if (fmt1 != want1 || fmt3 != want3 || fmt15 != want15) return 0;
-
-        uint32_t z_in_15 = (d[15] >> 2) & 255u, z_in_22 = d[22] & 255u, z_out_22 = (d[22] >> 8) & 255u;
-        if (z_in_15 != z_in_22) return 0;
-        if (xf != 2 && xf != 3 && z_in_22) return 0;
-        if (yf != 2 && yf != 3 && z_out_22) return 0;
-        int xz = (xf == 3) ? (int)(int8_t)z_in_22 : (int)z_in_22;
-        int yz_biased = (int)z_out_22;
-
-        uint32_t in_row = in_cell * w, out_row = out_cell * w;
-        uint32_t in_plane = in_row * h, out_plane = out_row * h;
-        if ((d[16] & 0xffffu) != in_row ||
-            ((d[16] >> 16) | ((d[26] & 0xffffu) << 16)) != in_plane ||
-            (d[17] & 0x00ffffffu) != out_row ||
-            (d[8] & 0xffffu) != 0x1000u ||
-            ((d[8] >> 16) | (d[26] & 0xffff0000u)) != out_plane) return 0;
-        if ((d[19] & 0xf3ffffffu) != 0x03ffffffu ||
-            (((d[19] >> 26) & 1u) != (in_plane % 64u == 0)) ||
-            (((d[19] >> 27) & 1u) != (out_plane % 64u == 0))) return 0;
-
+    case SP_K_V11_STORE: {
+        if (ps.a.source || ps.b.source || ps.coeff.source || !ps.y.source ||
+            w != 1u || h != 1u || (d[27] & 15u) || c > ctx->v11_len) return 0;
+        struct sp_buf by;
+        if (!sp_bind_y(m, arena, &ps, d, 1u, 1u, c, &by)) return 0;
+        int xz = 0, yz = 0;
+        if (!sp_zero_points(d, SP_FMT_NONE, by.fmt, &xz, &yz)) return 0;
         float gain = sp_bits_f32(nbg_add_left(d)), lo, hi;
         if (!__builtin_isnormal(gain) || gain <= 0.0f || !sp_clamp_bounds(d, &lo, &hi)) return 0;
-
-        uint64_t elems = (uint64_t)c * h * w;
-        if (elems > steps || in_off > x->logical_bytes ||
-            elems * in_cell > x->logical_bytes - in_off ||
-            out_off > y->logical_bytes || elems * out_cell > y->logical_bytes - out_off) return 0;
-
-        const uint8_t *src = in + in_off;
-        uint8_t *dst = out + out_off;
-        int in_mask = xf == 3 ? 128 : 0, out_mask = yf == 3 ? 128 : 0;
-        for (uint64_t e = 0; e < elems; ++e) {
-            float v;
-            if (in_cell == 1) v = (int)(src[e] ^ in_mask) - in_mask - xz;
-            else if (!read_scalar(src + 2 * e, xf, 0, &v)) return 0;
-            float prod = v * gain;
-            if (prod < lo) prod = lo;
-            if (prod > hi) prod = hi;
-            if (!__builtin_isfinite(prod)) return 0;
-            if (yf == 1) {
-                uint16_t hbits = sp_narrow(prod);
-                memcpy(dst + 2 * e, &hbits, 2);
-            } else if (yf == 5) {
-                int16_t q = npu_output_code(prod);
-                memcpy(dst + 2 * e, &q, 2);
-            } else {
-                int q = npu_output_code(prod) + yz_biased;
-                dst[e] = (uint8_t)((q < 0 ? 0 : q > 255 ? 255 : q) ^ out_mask);
+        if ((d[27] >> 28) & 1u) gain = -gain;
+        int clamp = (st.lo[3] >> 28) == 2u;
+        for (uint32_t ch = 0; ch < c; ++ch) {
+            float v = ctx->v11[ch] * gain;
+            if (clamp) {
+                if (v < lo) v = lo;
+                if (v > hi) v = hi;
             }
+            if (!sp_write_elem(&by, (uint64_t)ch * by.plane_stride, v, yz)) return 0;
         }
-        written += (uint32_t)(elems * out_cell);
-    }
-    return written == y->logical_bytes;
-}
-
-/* SP Half-precision reductions (ReduceSum/ReduceMean/ReduceMax/ReduceMin on f16). */
-static int run_half_reduce(const struct nbg_model *m, struct nbg_span nn,
-                             const struct nbg_tensor *x, const struct nbg_tensor *y,
-                             const uint8_t *in, uint8_t *out, uint32_t steps)
-{
-    uint32_t count = m->header.operation_count;
-    if (x->format != 1 || y->format != 1 || count < 3 || ((count - 1) & 1u) ||
-        (x->logical_bytes & 1u) || (y->logical_bytes & 1u)) return 0;
-
-    uint32_t written = 0;
-    float v11[SP_BIN_V11_LANES];
-    const uint32_t want_red = sp_unit(2, 15, 3, 0) << 16;
-    const uint32_t want_sto = sp_unit(1, 0, 3, 11) << 16;
-
-    for (uint32_t i = 1; i < count; i += 2) {
-        struct nbg_operation rop, sop;
-        struct nbg_span rstate, sstate;
-        struct sp_state rst, sst;
-        if (!nbg_model_operation(m, i, &rop) || rop.kind != 6 || rop.patch_count != 2 ||
-            !nbg_model_operation(m, i + 1, &sop) || sop.kind != 6 || sop.patch_count != 2 ||
-            ((uint64_t)rop.index + 1) * 192u > nn.bytes ||
-            ((uint64_t)sop.index + 1) * 192u > nn.bytes ||
-            !nbg_model_table(m, NBG_LOAD_STATES_TABLE, rop.state, &rstate) ||
-            !nbg_model_table(m, NBG_LOAD_STATES_TABLE, sop.state, &sstate) ||
-            !sp_decode_state(rstate, 1, 0, &rst) ||
-            !sp_decode_state(sstate, 1, i + 2 == count, &sst)) return 0;
-
-        if (rst.pairs != 4 || rst.flags != 0x0493e040u || rst.more != 0 ||
-            rst.lo[0] != (1u << 16) || rst.hi[0] || rst.lo[1] || rst.hi[1] ||
-            (rst.lo[2] != 0x15000410u && rst.lo[2] != 0x35000410u) || rst.hi[2] ||
-            rst.lo[3] != want_red || rst.hi[3]) return 0;
-        int is_max = (rst.lo[2] >> 29) & 1u;
-
-        if (sst.pairs != 4 || sst.flags != 0x0493e040u || sst.more != 0 ||
-            sst.lo[0] != (1u << 16) || sst.hi[0] != (2u << 17) ||
-            sst.lo[1] || sst.hi[1] || sst.lo[2] != 0x00000400u || sst.hi[2] ||
-            sst.lo[3] != want_sto || sst.hi[3]) return 0;
-
-        uint32_t in_off = 0, out_off = 0;
-        if (!decode_patches(m, &rop, rst.desc_off, 24, 1, &in_off) ||
-            !decode_patches(m, &sop, sst.desc_off, 28, 2, &out_off) || out_off != written) return 0;
-
-        uint32_t dr[48], ds[48];
-        memcpy(dr, nn.data + (size_t)rop.index * sizeof dr, sizeof dr);
-        memcpy(ds, nn.data + (size_t)sop.index * sizeof ds, sizeof ds);
-        if (dr[0] != 0x80100046u || !sp_reserved_zero(dr, 0, 0) || !sp_valid_cache(m, dr) ||
-            dr[18] != 0x10000000u || dr[20] != 0x3c000000u || dr[21] != 0x03ffffffu ||
-            dr[22] != 0x00020000u || dr[28] != 0x04000000u || dr[31] != 0x8000u ||
-            dr[35] != 0x07ffffffu) return 0;
-        if (dr[2] != 0xf8000000u || dr[15] != 0x30000000u ||
-            (dr[27] & ~((1u << 28) | 0xff0u)) != 0x0001500bu || ((dr[27] >> 4) & 255u) != rst.slot) return 0;
-        int neg_r = (dr[27] >> 28) & 1u;
-
-        uint32_t w = (dr[1] >> 6) & 8191u, h = dr[1] >> 19, n = dr[4] & 16383u;
-        uint32_t tx = (dr[4] >> 18) & 127u, ty = dr[4] >> 25;
-        if (!w || !h || !n || n > SP_BIN_V11_LANES || (dr[1] & 63u) != 5u ||
-            dr[3] != ((h << 19) | (w << 6) | 4u) || ((dr[4] >> 14) & 15u) != 1u ||
-            !tx || tx > w || !ty || ty > h || tx * ty > 320u) return 0;
-        uint32_t area = w * h, src_plane = 2u * area;
-        if ((dr[16] & 0xffffu) != 2u * w ||
-            ((dr[16] >> 16) | ((dr[26] & 0xffffu) << 16)) != src_plane ||
-            dr[17] != 4u * w || (dr[8] & 0xffffu) != 0x1000u ||
-            ((dr[8] >> 16) | (dr[26] & 0xffff0000u)) != 4u * area ||
-            (dr[19] & 0xf3ffffffu) != 0x03ffffffu ||
-            (((dr[19] >> 26) & 1u) != (src_plane % 64u == 0)) ||
-            (((dr[19] >> 27) & 1u) != (area % 16u == 0))) return 0;
-
-        if (ds[0] != 0x80100046u || !sp_reserved_zero(ds, 0, 0) || !sp_valid_cache(m, ds) ||
-            ds[1] != 0x80053u || ds[3] != 0x80044u || ds[4] != dr[4] ||
-            ds[8] != 0x21000u || ds[16] != 0x40004u || (ds[17] & 0x00ffffffu) != 2u ||
-            ds[18] != 0x10000000u || ds[19] != 0x87ffffffu || ds[20] != 0x30000000u ||
-            ds[21] != 0x03ffffffu || ds[26] || ds[28] != 0x04000000u ||
-            ds[31] != 0xf800u || ds[35] != 0x07ffffffu) return 0;
-        if ((ds[2] & 0x03ffffffu) || (ds[15] & 0xc03fffffu) != 0x80000u ||
-            (ds[22] & 0xfc03ffffu) != 0x20000u ||
-            (ds[27] & ~((1u << 30) | (1u << 28) | 0xff0u)) != 0x00015000u || ((ds[27] >> 4) & 255u) != sst.slot) return 0;
-        int neg_s = (ds[27] >> 28) & 1u;
-
-        float rlo, rhi, slo, shi, gain = sp_bits_f32(nbg_add_left(ds));
-        if (!__builtin_isnormal(gain) || gain <= 0.0f ||
-            !sp_clamp_bounds(dr, &rlo, &rhi) || !sp_clamp_bounds(ds, &slo, &shi)) return 0;
-        if (neg_s) gain = -gain;
-
-        uint64_t work = (uint64_t)n * area;
-        if (work > steps || in_off > x->logical_bytes ||
-            (uint64_t)n * src_plane > x->logical_bytes - in_off ||
-            out_off > y->logical_bytes || (uint64_t)n * 2u > y->logical_bytes - out_off) return 0;
-
-        const struct reduce_pass pass = {
-            .w = w, .h = h, .n = n, .tx = tx, .ty = ty, .row_stride = 2 * w,
-            .plane_stride = src_plane, .in_off = in_off, .half = 1,
-            .maximum = is_max, .negate = neg_r, .clamp = 1, .lo = rlo, .hi = rhi
-        };
-        if (!reduce_tiles(&pass, in, v11)) return 0;
-        for (uint32_t ch = 0; ch < n; ++ch) {
-            float v = v11[ch] * gain;
-            if (v < slo) v = slo;
-            if (v > shi) v = shi;
-            uint16_t hbits = sp_narrow(v);
-            memcpy(out + out_off + 2u * ch, &hbits, 2);
-        }
-        written += 2u * n;
-    }
-    return written == y->logical_bytes;
-}
-
-/* Two-pass SP row-broadcast binary (sp_row: Add, Sub, Mul). */
-static int run_rows(const struct nbg_model *m, struct nbg_span nn,
-                             const struct nbg_tensor in_t[2], const struct nbg_tensor *y,
-                             const uint8_t *in_base[2], uint8_t *out, uint32_t steps)
-{
-    if (m->header.operation_count != 3 || y->format != 5) return 0;
-
-    struct nbg_operation op0, op1;
-    struct nbg_span s0, s1;
-    struct sp_state st0, st1;
-    if (!nbg_model_operation(m, 1, &op0) || op0.kind != 6 || op0.patch_count != 2 ||
-        !nbg_model_operation(m, 2, &op1) || op1.kind != 6 || op1.patch_count != 3 ||
-        ((uint64_t)op0.index + 1) * 192u > nn.bytes ||
-        ((uint64_t)op1.index + 1) * 192u > nn.bytes ||
-        !nbg_model_table(m, NBG_LOAD_STATES_TABLE, op0.state, &s0) ||
-        !nbg_model_table(m, NBG_LOAD_STATES_TABLE, op1.state, &s1) ||
-        !sp_decode_state(s0, 1, 0, &st0) || !sp_decode_state(s1, 1, 1, &st1)) return 0;
-
-    /* Pass 0 program: load scaled 1-D row into V11. */
-    if (st0.pairs != 4 || st0.flags != 0x0493e040u || st0.more != 0 ||
-        st0.lo[0] != (1u << 16) || st0.hi[0] || st0.lo[1] || st0.hi[1] ||
-        st0.lo[2] != 0x00000410u || st0.hi[2] ||
-        st0.lo[3] != (sp_unit(2, 11, 3, 0) << 16) || st0.hi[3]) return 0;
-
-    struct nbg_patch p0[2], p1[3];
-    for (uint32_t j = 0; j < 2; ++j)
-        if (!nbg_model_patch(m, op0.first_patch + j, &p0[j])) return 0;
-    for (uint32_t j = 0; j < 3; ++j)
-        if (!nbg_model_patch(m, op1.first_patch + j, &p1[j])) return 0;
-    if (!sp_patch_cmd_ok(&p0[0], st0.desc_off) || !sp_patch_meta_ok(&p0[1]) ||
-        p0[1].destination != 24 || p0[1].source != 1 || p0[1].index < 0 || p0[1].index > 1 ||
-        p0[1].source_offset || p0[1].transformed) return 0;
-    unsigned vec_port = (unsigned)p0[1].index, str_port = vec_port ^ 1u;
-    if (!sp_patch_cmd_ok(&p1[0], st1.desc_off) || !sp_patch_meta_ok(&p1[1]) || !sp_patch_meta_ok(&p1[2]) ||
-        p1[1].destination != 24 || p1[1].source != 1 || (unsigned)p1[1].index != str_port ||
-        p1[1].source_offset || p1[1].transformed ||
-        p1[2].destination != 28 || p1[2].source != 2 || p1[2].index ||
-        p1[2].source_offset || p1[2].transformed) return 0;
-
-    uint32_t d0[48], d1[48];
-    memcpy(d0, nn.data + (size_t)op0.index * sizeof d0, sizeof d0);
-    memcpy(d1, nn.data + (size_t)op1.index * sizeof d1, sizeof d1);
-    uint32_t w = (d0[1] >> 6) & 8191u, h0 = d0[1] >> 19, c0 = d0[4] & 16383u;
-    uint32_t w1 = (d1[1] >> 6) & 8191u, rows = d1[1] >> 19, planes = d1[4] & 16383u;
-    if (!w || w > 127u || h0 != 1u || c0 != 1u || w1 != w || !rows || !planes) return 0;
-
-    /* Decode Pass 1 SP program directly: operation (MUL vs ADD) and width tier. */
-    int is_mul = -1;
-    if (st1.flags != 0x0493e040u || st1.more != 0 || st1.lo[2] != 0x00000400u || st1.hi[2]) return 0;
-    if (w <= 16u && st1.pairs == 7 && st1.lo[0] == ((1u << 16) | 3u) && !st1.hi[0] &&
-        !st1.lo[1] && !st1.hi[1] && !st1.lo[3] && st1.hi[3] == sp_unit(1, 2, 11, 0) &&
-        !st1.lo[4] && !st1.hi[4] && !st1.lo[5] && !st1.hi[5] &&
-        st1.lo[6] == (sp_unit(1, 0, 2, 0) << 16) && !st1.hi[6]) is_mul = 1;
-    else if (w > 16u && w <= 32u && st1.pairs == 8 && st1.lo[0] == ((2u << 16) | 3u) && !st1.hi[0] &&
-             !st1.lo[1] && !st1.hi[1] && !st1.lo[3] && st1.hi[3] == sp_unit(1, 1, 11, 0) &&
-             !st1.lo[4] && st1.hi[4] == sp_unit(1, 2, 11, 0) && !st1.lo[5] && !st1.hi[5] &&
-             st1.lo[6] == (sp_unit(1, 0, 1, 0) << 16) && !st1.hi[6] &&
-             st1.lo[7] == (sp_unit(1, 0, 2, 0) << 16) && !st1.hi[7]) is_mul = 1;
-    else if (w > 32u && st1.pairs == 5 && st1.lo[0] == (2u << 16) && !st1.hi[0] &&
-             !st1.lo[1] && !st1.hi[1] &&
-             st1.lo[3] == (sp_unit(1, 0, 11, 0) << 16) && st1.hi[3] == sp_unit(1, 11, 11, 0) &&
-             !st1.lo[4] && !st1.hi[4]) is_mul = 1;
-    else if (w <= 16u && st1.pairs == 5 && st1.lo[0] == ((1u << 16) | 1u) && !st1.hi[0] &&
-             st1.lo[1] == (3u | (3u << 8)) && !st1.hi[1] &&
-             !st1.lo[3] && st1.hi[3] == sp_unit(1, 2, 11, 0) &&
-             st1.lo[4] == ((sp_unit(2, 1, 3, 0) << 16) | sp_unit(1, 0, 2, 1)) && !st1.hi[4]) is_mul = 0;
-    else {
-        unsigned cycles = w <= 32 ? 3 : 2;
-        if (w <= 16 || st1.pairs != cycles + 3 || st1.lo[0] != (cycles << 16) || st1.hi[0] ||
-            st1.lo[1] != (1u | ((cycles + 1) << 8)) || st1.hi[1] ||
-            st1.lo[3] != ((sp_unit(2, 1, 3, 0) << 16) | sp_unit(1, 11, 4, 11)) ||
-            st1.hi[3] != sp_unit(1, 2, 11, 0) ||
-            st1.lo[4] != sp_unit(1, 0, 2, 1) || st1.hi[4] || st1.lo[5] || st1.hi[5]) return 0;
-        is_mul = 0;
+        return 1;
     }
 
-    unsigned want_fmt = is_mul ? 5u : 1u;
-    if (in_t[vec_port].format != want_fmt || in_t[str_port].format != want_fmt) return 0;
-
-    uint32_t row_b = 2u * w, plane_b = row_b * rows;
-    uint64_t total_elems = (uint64_t)planes * rows * w;
-    if (in_t[vec_port].logical_bytes != row_b || in_t[str_port].logical_bytes != total_elems * 2u ||
-        y->logical_bytes != total_elems * 2u || total_elems > steps) return 0;
-
-    /* Validate both descriptors' layout, format, scale and clamp words. */
-    if (d0[0] != 0x80100046u || d1[0] != 0x80100046u ||
-        !sp_reserved_zero(d0, 0, 0) || !sp_reserved_zero(d1, 0, 0) ||
-        !sp_valid_cache(m, d0) || !sp_valid_cache(m, d1)) return 0;
-    if (d0[4] != ((1u << 25) | (w << 18) | 0x4001u) ||
-        d1[4] != ((1u << 25) | (w << 18) | 0x4000u | planes) ||
-        (d0[3] >> 6) != (d0[1] >> 6) || (d1[3] >> 6) != (d1[1] >> 6) ||
-        (d0[1] & 63u) != (is_mul ? 0u : 5u) || (d0[3] & 63u) != (is_mul ? 0u : 4u) ||
-        (d1[1] & 63u) != (is_mul ? 0u : 5u) || (d1[3] & 63u) != (is_mul ? 0u : 4u) ||
-        (d0[15] & 0xcfffffffu) != (is_mul ? 0x180000u : 0u) ||
-        (d1[15] & 0xcfffffffu) != (is_mul ? 0x380000u : 0x200000u)) return 0;
-    if (d0[8] != (((4u * w) << 16) | 0x1001u) || d0[16] != ((row_b << 16) | row_b) || d0[17] != 4u * w ||
-        d0[18] != (1u << 28) || d0[20] != 0x3c000000u || d0[21] != 0x03ffffffu ||
-        d0[22] != 0x20000u || d0[26] || d0[28] != (5u << 26) || d0[31] != 0x8000u ||
-        d0[35] != 0x07ffffffu || (d0[2] & 0x07ffffffu) ||
-        (d0[27] & ~((1u << 30) | (1u << 28) | 0xff0u)) != 0x00015008u || ((d0[27] >> 4) & 255u) != st0.slot) return 0;
-    if (d1[8] != ((plane_b << 16) | 0x1001u) || d1[16] != ((plane_b << 16) | row_b) || d1[17] != row_b ||
-        d1[18] != (1u << 28) || d1[20] != 0x38000000u || d1[21] != 0x03ffffffu ||
-        d1[22] != 0x20000u || d1[26] != ((plane_b & 0xffff0000u) | (plane_b >> 16)) ||
-        d1[28] != (5u << 26) || d1[31] != 0xf800u || d1[35] != 0x07ffffffu || (d1[2] & 0x07ffffffu) ||
-        (d1[27] & ~((1u << 30) | (1u << 28) | 0xff0u)) != 0x00015000u || ((d1[27] >> 4) & 255u) != st1.slot) return 0;
-    if ((d0[19] & 0xf3ffffffu) != 0x03ffffffu || (d1[19] & 0xf3ffffffu) != 0x03ffffffu) return 0;
-
-    int neg0 = (d0[27] >> 28) & 1u, neg1 = (d1[27] >> 28) & 1u;
-    if (is_mul && (neg0 || neg1)) return 0;
-    uint32_t exp0 = nbg_add_left(d0) >> 23;
-    uint32_t exp1 = nbg_add_left(d1) >> 23;
-    float scale0, scale1, lo0, hi0, lo1, hi1;
-    if (!sp_pow2_from_exp(exp0, neg0, &scale0) || !sp_pow2_from_exp(exp1, neg1, &scale1) ||
-        !sp_clamp_bounds(d0, &lo0, &hi0) || !sp_clamp_bounds(d1, &lo1, &hi1)) return 0;
-
-    float v11[127];
-    const uint8_t *vsrc = in_base[vec_port];
-    for (uint32_t c = 0; c < w; ++c) {
-        float x;
-        if (!read_scalar(vsrc + 2u * c, want_fmt, 0, &x)) return 0;
-        float v = x * scale0;
-        if (v < lo0) v = lo0;
-        if (v > hi0) v = hi0;
-        v11[c] = v;
-    }
-
-    const uint8_t *ssrc = in_base[str_port];
-    for (uint64_t i = 0; i < total_elems; ++i) {
-        float x;
-        if (!read_scalar(ssrc + 2 * i, want_fmt, 0, &x)) return 0;
-        float result = v11[i % w];
-        if (is_mul) result *= x;
-        else {
-            float scaled = x * scale1;
-            if (scaled < lo1) scaled = lo1;
-            if (scaled > hi1) scaled = hi1;
-            result += scaled;
-        }
-        if (__builtin_isnan(result)) return 0;
-        int16_t code = npu_output_code(result);
-        memcpy(out + 2 * i, &code, 2);
-    }
-    return 1;
-}
-
-/* Binary SP Add/Sub, pointwise INT16 Mul, and SRAM-linked Mul+Add / Add+Mul chains. */
-static int run_pointwise(const struct nbg_model *m, struct nbg_span nn,
-                                  const struct nbg_tensor in_t[3], const struct nbg_tensor *y,
-                                  const uint8_t *in_base[3], uint8_t *out, uint32_t steps)
-{
-    uint32_t count = m->header.operation_count;
-    if ((y->format != 1 && y->format != 5) || (y->logical_bytes & 1u)) return 0;
-    for (unsigned k = 0; k < m->header.input_count; ++k)
-        if ((in_t[k].format != 1 && in_t[k].format != 5) || (in_t[k].logical_bytes & 1u)) return 0;
-
-    uint8_t *sram = NULL;
-    uint32_t sram_size = m->header.vip_sram_bytes;
-    uint32_t sram_base = 0, sram_end = 0, sram_bytes = 0;
-    uint32_t written = 0;
-
-    for (uint32_t i = 1; i < count; ++i) {
-        struct nbg_operation op;
-        struct nbg_span state;
-        struct sp_state st;
-        if (!nbg_model_operation(m, i, &op) || (op.kind != 6 && op.kind != 2) ||
-            op.patch_count < 4 || op.patch_count > 6 ||
-            ((uint64_t)op.index + 1) * 192u > nn.bytes ||
-            !nbg_model_table(m, NBG_LOAD_STATES_TABLE, op.state, &state) ||
-            !sp_decode_state(state, op.kind == 6, i + 1 == count, &st)) goto fail;
-
-        float offset = 0.0f;
-        if (op.kind == 6) {
-            if (st.pairs != 6 || st.flags != 0x04b3f040u || st.more != 0 ||
-                st.lo[0] != 0x00020001u || st.hi[0] != (1u << 17) ||
-                st.lo[1] != 0x00000603u || st.hi[1] ||
-                st.lo[2] != 0x00000400u || st.hi[2] ||
-                st.lo[3] || (st.hi[3] != 0x4500u && st.hi[3] != 0x4580u) ||
-                st.lo[4] != 0x21301221u || st.hi[4] ||
-                st.lo[5] != 0x12041025u || st.hi[5]) goto fail;
-            offset = st.hi[3] == 0x4580u ? -0.0f : 0.0f;
-        } else {
-            if (st.pairs != 0 || st.flags != 0x04b3f040u) goto fail;
-        }
-
-        int seen_cmd = 0;
-        struct nbg_patch pa = {0}, pa_end = {0}, pb = {0}, pb_end = {0}, py = {0}, py_end = {0};
-        for (uint32_t j = 0; j < op.patch_count; ++j) {
-            struct nbg_patch p;
-            if (!nbg_model_patch(m, op.first_patch + j, &p)) goto fail;
-            if (p.kind == 0) {
-                if (seen_cmd || !sp_patch_cmd_ok(&p, st.desc_off)) goto fail;
-                seen_cmd = 1;
-            } else if (!sp_patch_meta_ok(&p) || !p.source) goto fail;
-            else if (p.destination == 24 && !p.transformed && !pa.source) pa = p;
-            else if (p.destination == 84 && p.transformed == 1 && !pa_end.source) pa_end = p;
-            else if (p.destination == 136 && !p.transformed && !pb.source) pb = p;
-            else if (p.destination == 140 && p.transformed == 1 && !pb_end.source) pb_end = p;
-            else if (p.destination == 28 && !p.transformed && !py.source) py = p;
-            else if (p.destination == 76 && p.transformed == 1 && !py_end.source) py_end = p;
-            else goto fail;
-        }
-        if (!seen_cmd || !pa.source || !pb.source || !py.source) goto fail;
-        if ((pa.source != 1 && pa.source != 8) || (pb.source != 1 && pb.source != 8) ||
-            (py.source != 2 && py.source != 8) ||
-            pa_end.source != (pa.source == 8 ? 8 : 0) ||
-            pb_end.source != (pb.source == 8 ? 8 : 0) ||
-            py_end.source != (py.source == 8 ? 8 : 0) ||
-            (pa.source == 8 && pb.source == 8) ||
-            (py.source == 8 && (pa.source == 8 || pb.source == 8))) goto fail;
-
-        uint32_t d[48];
-        memcpy(d, nn.data + (size_t)op.index * sizeof d, sizeof d);
-        if (d[0] != 0x80100046u || !sp_reserved_zero(d, 1, 0) || !sp_valid_cache(m, d) ||
-            d[22] != (1u << 17) || (d[2] & 0x07ffffffu) || (d[15] & 0xcfc7ffffu) ||
-            d[28] != ((op.kind == 2 ? 1u : 3u) << 26) ||
-            (d[31] != 0x8000u && d[31] != 0xf800u)) goto fail;
-
-        uint32_t w = (d[1] >> 6) & 8191u, h = d[1] >> 19, c = d[4] & 16383u;
-        uint32_t tx = (d[4] >> 18) & 127u, ty = d[4] >> 25;
-        if (!w || !h || !c || (d[3] >> 6) != (d[1] >> 6) || ((d[4] >> 14) & 15u) != 1u ||
-            !tx || tx > w || !ty || ty > h || tx * ty > 320u) goto fail;
-        uint32_t row = 2u * w, plane = row * h;
-        uint64_t elems = (uint64_t)c * h * w, bytes = elems * 2u;
-        if (elems > steps || d[16] != ((plane << 16) | row) || d[32] != d[16] ||
-            d[17] != row || (d[8] >> 16) != (plane & 0xffffu) ||
-            d[26] != ((plane & 0xffff0000u) | (plane >> 16)) ||
-            d[36] != (plane & 0xffff0000u)) goto fail;
-
-        /* Validate SRAM ring and external patch bounds for A, B and Y. */
-        const uint8_t *buf_a = NULL, *buf_b = NULL;
-        uint8_t *buf_y = NULL;
-        uint32_t fmt_a = 0, fmt_b = 0, fmt_y = 0;
-
-        if (pa.source == 1) {
-            if ((unsigned)pa.index >= m->header.input_count ||
-                pa.source_offset > in_t[pa.index].logical_bytes ||
-                bytes > in_t[pa.index].logical_bytes - pa.source_offset ||
-                (d[8] & 0xffffu) != 0x1001u ||
-                d[20] != (op.kind == 2 ? (1u << 29) : 0u) || d[21] != 0x03ffffffu)
-                goto fail;
-            buf_a = in_base[pa.index] + pa.source_offset;
-            fmt_a = in_t[pa.index].format;
-        } else {
-            uint64_t ring = (uint64_t)(d[20] & 0x03ffffffu) * 64u;
-            if (!sram || pa.index != -1 || pa_end.index != -1 ||
-                pa.source_offset != sram_base || pa_end.source_offset != sram_end ||
-                bytes != sram_bytes || ring != (uint64_t)(sram_end - sram_base) ||
-                (d[20] >> 26) || (d[8] & 0xffffu) != 0x1000u || d[13] || d[14] || d[21])
-                goto fail;
-            buf_a = sram;
-            fmt_a = 5;
-        }
-
-        if (pb.source == 1) {
-            uint32_t want35 = 0x03ffffffu | ((op.kind == 2 ? 17u : 5u) << 26);
-            if ((unsigned)pb.index >= m->header.input_count ||
-                pb.source_offset > in_t[pb.index].logical_bytes ||
-                bytes > in_t[pb.index].logical_bytes - pb.source_offset ||
-                d[33] != (plane % 64u == 0) || d[35] != want35) goto fail;
-            buf_b = in_base[pb.index] + pb.source_offset;
-            fmt_b = in_t[pb.index].format;
-        } else {
-            uint64_t ring = (uint64_t)d[33] * 32u;
-            if (!sram || pb.index != -1 || pb_end.index != -1 ||
-                pb.source_offset != sram_base || pb_end.source_offset != sram_end ||
-                bytes != sram_bytes || ring != (uint64_t)(sram_end - sram_base) ||
-                d[35] != (17u << 26) || (d[14] > sram_base && d[13] < sram_end)) goto fail;
-            buf_b = sram;
-            fmt_b = 5;
-        }
-
-        if (py.source == 2) {
-            if (py.index || py.source_offset != written || py.source_offset > y->logical_bytes ||
-                bytes > y->logical_bytes - py.source_offset ||
-                d[18] != (1u << 28) || (d[19] & 0xf3ffffffu) != 0x03ffffffu) goto fail;
-            buf_y = out + py.source_offset;
-            fmt_y = y->format;
-            written += (uint32_t)bytes;
-        } else {
-            uint64_t ring = (uint64_t)(d[18] & 0x03ffffffu) * 64u;
-            if (py.index != -1 || py_end.index != -1 || !sram_size ||
-                py.source_offset >= py_end.source_offset || py_end.source_offset > sram_size ||
-                (py.source_offset & 255u) || (py_end.source_offset & 255u) ||
-                ring != (uint64_t)(py_end.source_offset - py.source_offset) ||
-                bytes > ring || (d[18] >> 26) != 4u || (d[19] & ~(1u << 26)) ||
-                (d[14] > py.source_offset && d[13] < py_end.source_offset)) goto fail;
-            /* A dispatch either produces or consumes the private INT16 image.
-             * Only the last producer is live, so allocate its logical bytes. */
-            if (bytes > sram_bytes) {
-                uint8_t *next = realloc(sram, bytes);
-                if (!next) goto fail;
-                sram = next;
-            }
-            buf_y = sram;
-            fmt_y = 5u; /* SRAM intermediate is signed fixed-point INT16. */
-            sram_base = py.source_offset;
-            sram_end = py_end.source_offset;
-            sram_bytes = (uint32_t)bytes;
-        }
-
-        uint32_t fmt1 = d[1] & 63u, fmt3 = d[3] & 63u, fmt15 = d[15] & 0x380000u;
-        uint32_t exp_a = nbg_add_left(d) >> 23;
-        float scale_a, lo, hi;
-        if (!sp_pow2_from_exp(exp_a, 0, &scale_a) || !sp_clamp_bounds(d, &lo, &hi)) goto fail;
-
-        if (op.kind == 2) {
-            if (fmt_a != 5u || fmt_b != 5u || fmt_y != 5u ||
-                fmt1 != 0u || fmt3 != 0u || fmt15 != 0x380000u ||
-                d[23] || (d[27] & ~(1u << 30)) != 0x00015000u) goto fail;
-            for (uint64_t e = 0; e < elems; ++e) {
-                int16_t a, b;
-                memcpy(&a, buf_a + 2 * e, 2);
-                memcpy(&b, buf_b + 2 * e, 2);
-                float prod = ((float)a * (float)b) * scale_a;
-                int16_t q = npu_output_code(prod);
-                memcpy(buf_y + 2 * e, &q, 2);
-            }
-        } else {
-            if ((d[23] & 0x01ffffffu) || (d[27] & ~((1u << 31) | (1u << 30) | (1u << 29) | 0xff0u)) != 0x00015000u ||
-                ((d[27] >> 4) & 255u) != st.slot) goto fail;
-            int sub = (d[27] >> 29) & 1u;
-            uint32_t exp_b = nbg_add_right(d) >> 23;
-            float scale_b;
-            if (!sp_pow2_from_exp(exp_b, sub, &scale_b)) goto fail;
-            if (fmt_y == 1u) {
-                if (fmt_a != 1u || fmt_b != 1u || fmt1 != 21u || fmt3 != 4u || fmt15 != 0u)
-                    goto fail;
-            } else {
-                uint32_t want1 = fmt_a == 1u ? 5u : 0u;
-                uint32_t want3 = fmt_a == 1u ? 4u : 0u;
-                uint32_t want15 = fmt_a == 1u ? 0x200000u : 0x380000u;
-                if (fmt1 != want1 || fmt3 != want3 || fmt15 != want15) goto fail;
-            }
-            for (uint64_t e = 0; e < elems; ++e) {
-                float va, vb;
-                if (!read_scalar(buf_a + 2 * e, fmt_a, fmt_y == 1, &va) ||
-                    !read_scalar(buf_b + 2 * e, fmt_b, fmt_y == 1, &vb)) goto fail;
-                float ta = va * scale_a;
-                if (ta < lo) ta = lo;
-                if (ta > hi) ta = hi;
-                float sum = (ta + vb * scale_b) + offset;
-                if (__builtin_isnan(sum)) goto fail;
-                if (fmt_y == 1u) {
-                    uint16_t hy = sp_narrow(sum);
-                    memcpy(buf_y + 2 * e, &hy, 2);
-                } else {
-                    int16_t qy = npu_output_code(sum);
-                    memcpy(buf_y + 2 * e, &qy, 2);
+    case SP_K_ROW_MUL_V11:
+    case SP_K_ROW_SUB_V11: {
+        if (ps.b.source || ps.coeff.source || !ps.a.source || !ps.y.source || (d[27] & 15u))
+            return 0;
+        uint32_t rows_n = c * h;
+        if (!rows_n || rows_n > ctx->v11_len) return 0;
+        struct sp_buf ba, by;
+        if (!sp_bind_a(m, arena, &ps, d, w, h, c, &ba) ||
+            !sp_bind_y(m, arena, &ps, d, w, h, c, &by) ||
+            ba.fmt != SP_FMT_F32 || sp_bufs_overlap(&ba, &by)) return 0;
+        int xz = 0, yz = 0;
+        if (!sp_zero_points(d, ba.fmt, by.fmt, &xz, &yz)) return 0;
+        float scale = sp_bits_f32(nbg_add_left(d));
+        if (!__builtin_isnormal(scale) || scale <= 0.0f) return 0;
+        int sub_mode = (k == SP_K_ROW_SUB_V11);
+        for (uint32_t ch = 0; ch < c; ++ch) {
+            for (uint32_t r = 0; r < h; ++r) {
+                uint64_t ro = (uint64_t)ch * ba.plane_stride + (uint64_t)r * ba.row_stride;
+                uint64_t wo = (uint64_t)ch * by.plane_stride + (uint64_t)r * by.row_stride;
+                float rv = ctx->v11[ch * h + r];
+                for (uint32_t x = 0; x < w; ++x) {
+                    float a;
+                    if (!sp_read_elem(&ba, ro + (uint64_t)x * 4u, 0, 0, &a)) return 0;
+                    float res = sub_mode ? (a - rv) * scale : a * rv;
+                    if (!sp_write_elem(&by, wo + (uint64_t)x * by.cell, res, yz)) return 0;
                 }
             }
         }
-    }
-    free(sram);
-    return written == y->logical_bytes;
-fail:
-    free(sram);
-    return 0;
-}
-
-int sp_binary(const struct nbg_model *m, const void *input, void *output, uint32_t steps)
-{
-    if (!m || !input || !output || !steps) return 0;
-    const struct nbg_model_header *h = &m->header;
-    if (!h->input_count || h->input_count > 3 || h->output_count != 1 ||
-        h->pool_bytes || h->nn_bytes != 192u || h->operation_count < 2u ||
-        m->sections[NBG_COEFF_TABLE].bytes || m->sections[NBG_COEFF].bytes ||
-        m->sections[NBG_PPU_INSTR_TABLE].bytes || m->sections[NBG_DYNA_IO_TABLE].bytes ||
-        m->sections[NBG_SH].bytes || m->sections[NBG_TP].bytes) return 0;
-
-    struct nbg_operation init, first;
-    struct nbg_span nn;
-    struct nbg_tensor in_t[3], y;
-    const uint8_t *in_base[3] = {NULL};
-    if (!nbg_model_operation(m, 0, &init) || init.kind != 0xffffu ||
-        !nbg_model_operation(m, 1, &first) || (first.kind != 6 && first.kind != 2) ||
-        !nbg_model_section(m, NBG_NN, &nn) ||
-        !nbg_model_tensor(m, NBG_OUTPUT, 0, &y) || !y.logical_bytes) return 0;
-
-    const uint8_t *cursor = input;
-    for (unsigned k = 0; k < h->input_count; ++k) {
-        if (!nbg_model_tensor(m, NBG_INPUT, k, &in_t[k]) || !in_t[k].logical_bytes) return 0;
-        in_base[k] = cursor;
-        cursor += in_t[k].logical_bytes;
+        return 1;
     }
 
-    if (h->input_count == 1) {
-        if (first.kind != 6) return 0;
-        if (first.patch_count == 3)
-            return run_convert(m, nn, &in_t[0], &y, in_base[0], output, steps);
-        if (first.patch_count == 2 && in_t[0].format != 1)
-            return run_mean(m, nn, &in_t[0], &y, input, output, steps);
-        if (first.patch_count == 2)
-            return run_half_reduce(m, nn, &in_t[0], &y, in_base[0], output, steps);
+    case SP_K_LSTM_SIG_V11:
+    case SP_K_LSTM_SIG_V12: {
+        if (ps.y.source || ps.coeff.source || !ps.a.source || !ps.b.source ||
+            (d[27] & 15u) != 8u || elems > SP_BIN_V11_LANES) return 0;
+        struct sp_buf ba, bb;
+        if (!sp_bind_a(m, arena, &ps, d, w, h, c, &ba) ||
+            !sp_bind_b(m, arena, &ps, d, w, h, c, &bb) ||
+            ba.fmt != SP_FMT_F32 || bb.fmt != SP_FMT_F32) return 0;
+        float scale = sp_bits_f32(nbg_add_left(d));
+        if (!__builtin_isnormal(scale) || scale <= 0.0f) return 0;
+        float *dst_v = (k == SP_K_LSTM_SIG_V11) ? ctx->v11 : ctx->v12;
+        uint32_t idx = 0;
+        for (uint32_t ch = 0; ch < c; ++ch)
+            for (uint32_t r = 0; r < h; ++r) {
+                uint64_t ao = (uint64_t)ch * ba.plane_stride + (uint64_t)r * ba.row_stride;
+                uint64_t bo = (uint64_t)ch * bb.plane_stride + (uint64_t)r * bb.row_stride;
+                for (uint32_t x = 0; x < w; ++x) {
+                    float a, b, s;
+                    if (!sp_read_elem(&ba, ao + (uint64_t)x * 4u, 0, 0, &a) ||
+                        !sp_read_elem(&bb, bo + (uint64_t)x * 4u, 0, 0, &b) ||
+                        !sp_builtin_sigmoid(b + scale * a, &s)) return 0;
+                    dst_v[idx++] = s;
+                }
+            }
+        if (k == SP_K_LSTM_SIG_V11) ctx->v11_len = idx;
+        else ctx->v12_len = idx;
+        return 1;
+    }
+
+    case SP_K_LSTM_MUL_V12: {
+        if (ps.b.source || ps.y.source || ps.coeff.source || !ps.a.source ||
+            (d[27] & 15u) != 8u || elems > ctx->v12_len) return 0;
+        struct sp_buf ba;
+        if (!sp_bind_a(m, arena, &ps, d, w, h, c, &ba) ||
+            (ba.fmt != SP_FMT_F16 && ba.fmt != SP_FMT_F32)) return 0;
+        float scale = sp_bits_f32(nbg_add_left(d));
+        if (!__builtin_isnormal(scale) || scale <= 0.0f) return 0;
+        uint32_t idx = 0;
+        for (uint32_t ch = 0; ch < c; ++ch)
+            for (uint32_t r = 0; r < h; ++r) {
+                uint64_t ao = (uint64_t)ch * ba.plane_stride + (uint64_t)r * ba.row_stride;
+                for (uint32_t x = 0; x < w; ++x) {
+                    float a;
+                    if (!sp_read_elem(&ba, ao + (uint64_t)x * ba.cell, 0, 0, &a)) return 0;
+                    ctx->v12[idx] = ctx->v12[idx] * (scale * a);
+                    ++idx;
+                }
+            }
+        return 1;
+    }
+
+    case SP_K_LSTM_CELL: {
+        if (ps.coeff.source || !ps.a.source || !ps.b.source || !ps.y.source ||
+            (d[27] & 15u) || elems > ctx->v11_len || elems > ctx->v12_len) return 0;
+        struct sp_buf ba, bb, by;
+        if (!sp_bind_a(m, arena, &ps, d, w, h, c, &ba) ||
+            !sp_bind_b(m, arena, &ps, d, w, h, c, &bb) ||
+            !sp_bind_y(m, arena, &ps, d, w, h, c, &by) ||
+            ba.fmt != SP_FMT_F32 || bb.fmt != SP_FMT_F32 ||
+            (by.fmt != SP_FMT_F16 && by.fmt != SP_FMT_F32) ||
+            sp_bufs_overlap(&ba, &by) || sp_bufs_overlap(&bb, &by)) return 0;
+        float scale = sp_bits_f32(nbg_add_left(d));
+        if (!__builtin_isnormal(scale) || scale <= 0.0f) return 0;
+        uint32_t idx = 0;
+        for (uint32_t ch = 0; ch < c; ++ch)
+            for (uint32_t r = 0; r < h; ++r) {
+                uint64_t ao = (uint64_t)ch * ba.plane_stride + (uint64_t)r * ba.row_stride;
+                uint64_t bo = (uint64_t)ch * bb.plane_stride + (uint64_t)r * bb.row_stride;
+                uint64_t yo = (uint64_t)ch * by.plane_stride + (uint64_t)r * by.row_stride;
+                for (uint32_t x = 0; x < w; ++x) {
+                    float a, b, g;
+                    if (!sp_read_elem(&ba, ao + (uint64_t)x * 4u, 0, 0, &a) ||
+                        !sp_read_elem(&bb, bo + (uint64_t)x * 4u, 0, 0, &b) ||
+                        !sp_builtin_tanh(b + scale * a, &g)) return 0;
+                    float c_new = ctx->v12[idx] + g * ctx->v11[idx];
+                    ctx->v12[idx] = c_new;
+                    if (!sp_write_elem(&by, yo + (uint64_t)x * by.cell, c_new, 0)) return 0;
+                    ++idx;
+                }
+            }
+        return 1;
+    }
+
+    case SP_K_LSTM_HIDDEN: {
+        if (ps.a.source || ps.b.source || ps.coeff.source || !ps.y.source ||
+            (d[27] & 15u) || elems > ctx->v11_len || elems > ctx->v12_len) return 0;
+        struct sp_buf by;
+        if (!sp_bind_y(m, arena, &ps, d, w, h, c, &by) ||
+            (by.fmt != SP_FMT_F16 && by.fmt != SP_FMT_F32)) return 0;
+        uint32_t idx = 0;
+        for (uint32_t ch = 0; ch < c; ++ch)
+            for (uint32_t r = 0; r < h; ++r) {
+                uint64_t yo = (uint64_t)ch * by.plane_stride + (uint64_t)r * by.row_stride;
+                for (uint32_t x = 0; x < w; ++x) {
+                    float tc;
+                    if (!sp_builtin_tanh(ctx->v12[idx], &tc)) return 0;
+                    float h_new = ctx->v11[idx] * tc;
+                    if (!sp_write_elem(&by, yo + (uint64_t)x * by.cell, h_new, 0)) return 0;
+                    ++idx;
+                }
+            }
+        return 1;
+    }
+
+    case SP_K_ROW_LOAD_V11: {
+        if (ps.b.source || ps.y.source || ps.coeff.source || !ps.a.source ||
+            h != 1u || c != 1u || w > 127u || (d[27] & 15u) != 8u || d[28] != (5u << 26))
+            return 0;
+        struct sp_buf ba;
+        if (!sp_bind_a(m, arena, &ps, d, w, 1u, 1u, &ba) ||
+            (ba.fmt != SP_FMT_F16 && ba.fmt != SP_FMT_I16)) return 0;
+        int neg = (d[27] >> 28) & 1u;
+        if (ba.fmt == SP_FMT_I16 && neg) return 0;
+        float scale, lo, hi;
+        if (!sp_pow2_from_exp(nbg_add_left(d) >> 23, neg, &scale) ||
+            !sp_clamp_bounds(d, &lo, &hi)) return 0;
+        for (uint32_t x = 0; x < w; ++x) {
+            float v;
+            if (!sp_read_elem(&ba, (uint64_t)x * 2u, 0, 0, &v)) return 0;
+            float s = v * scale;
+            if (s < lo) s = lo;
+            if (s > hi) s = hi;
+            ctx->v11[x] = s;
+        }
+        ctx->v11_len = w;
+        return 1;
+    }
+
+    case SP_K_ROW_STREAM_MUL:
+    case SP_K_ROW_STREAM_ADD: {
+        if (ps.b.source || ps.coeff.source || !ps.a.source || !ps.y.source ||
+            w > 127u || w > ctx->v11_len || (d[27] & 15u) || d[28] != (5u << 26)) return 0;
+        int is_mul = (k == SP_K_ROW_STREAM_MUL);
+        struct sp_buf ba, by;
+        if (!sp_bind_a(m, arena, &ps, d, w, h, c, &ba) ||
+            !sp_bind_y(m, arena, &ps, d, w, h, c, &by) ||
+            ba.fmt != (is_mul ? SP_FMT_I16 : SP_FMT_F16) || by.fmt != SP_FMT_I16 ||
+            sp_bufs_overlap(&ba, &by)) return 0;
+        int neg = (d[27] >> 28) & 1u;
+        if (is_mul && neg) return 0;
+        float scale, lo, hi;
+        if (!sp_pow2_from_exp(nbg_add_left(d) >> 23, neg, &scale) ||
+            !sp_clamp_bounds(d, &lo, &hi)) return 0;
+        for (uint32_t ch = 0; ch < c; ++ch)
+            for (uint32_t r = 0; r < h; ++r) {
+                uint64_t ro = (uint64_t)ch * ba.plane_stride + (uint64_t)r * ba.row_stride;
+                uint64_t wo = (uint64_t)ch * by.plane_stride + (uint64_t)r * by.row_stride;
+                for (uint32_t x = 0; x < w; ++x) {
+                    float a;
+                    if (!sp_read_elem(&ba, ro + (uint64_t)x * 2u, 0, 0, &a)) return 0;
+                    float res = ctx->v11[x];
+                    if (is_mul) res *= a;
+                    else {
+                        float scaled = a * scale;
+                        if (scaled < lo) scaled = lo;
+                        if (scaled > hi) scaled = hi;
+                        res += scaled;
+                    }
+                    if (!sp_write_elem(&by, wo + (uint64_t)x * 2u, res, 0)) return 0;
+                }
+            }
+        return 1;
+    }
+
+    case SP_K_BIN_ADD_SUB: {
+        if (ps.coeff.source || !ps.a.source || !ps.b.source || !ps.y.source ||
+            (d[27] & 15u) || d[28] != (3u << 26) || (d[23] & 0x01ffffffu)) return 0;
+        struct sp_buf ba, bb, by;
+        if (!sp_bind_a(m, arena, &ps, d, w, h, c, &ba) ||
+            !sp_bind_b(m, arena, &ps, d, w, h, c, &bb) ||
+            !sp_bind_y(m, arena, &ps, d, w, h, c, &by) ||
+            (ba.fmt != SP_FMT_F16 && ba.fmt != SP_FMT_I16) ||
+            (bb.fmt != SP_FMT_F16 && bb.fmt != SP_FMT_I16) ||
+            (by.fmt != SP_FMT_F16 && by.fmt != SP_FMT_I16) ||
+            (by.fmt == SP_FMT_F16 && (ba.fmt != SP_FMT_F16 || bb.fmt != SP_FMT_F16)) ||
+            sp_bufs_overlap(&ba, &by) || sp_bufs_overlap(&bb, &by)) return 0;
+        int sub = (d[27] >> 29) & 1u;
+        float scale_a, scale_b, lo, hi;
+        if (!sp_pow2_from_exp(nbg_add_left(d) >> 23, 0, &scale_a) ||
+            !sp_pow2_from_exp(nbg_add_right(d) >> 23, sub, &scale_b) ||
+            !sp_clamp_bounds(d, &lo, &hi)) return 0;
+        float offset = st.hi[3] == 0x4580u ? -0.0f : 0.0f;
+        int sz = by.fmt == SP_FMT_F16;
+        for (uint32_t ch = 0; ch < c; ++ch)
+            for (uint32_t r = 0; r < h; ++r) {
+                uint64_t ao = (uint64_t)ch * ba.plane_stride + (uint64_t)r * ba.row_stride;
+                uint64_t bo = (uint64_t)ch * bb.plane_stride + (uint64_t)r * bb.row_stride;
+                uint64_t yo = (uint64_t)ch * by.plane_stride + (uint64_t)r * by.row_stride;
+                for (uint32_t x = 0; x < w; ++x) {
+                    float a, b;
+                    if (!sp_read_elem(&ba, ao + (uint64_t)x * 2u, 0, sz, &a) ||
+                        !sp_read_elem(&bb, bo + (uint64_t)x * 2u, 0, sz, &b)) return 0;
+                    float ta = a * scale_a;
+                    if (ta < lo) ta = lo;
+                    if (ta > hi) ta = hi;
+                    float sum = (ta + b * scale_b) + offset;
+                    if (!sp_write_elem(&by, yo + (uint64_t)x * 2u, sum, 0)) return 0;
+                }
+            }
+        return 1;
+    }
+
+    default:
         return 0;
     }
-    if (h->input_count == 2 && first.kind == 6 && first.patch_count == 2)
-        return run_rows(m, nn, in_t, &y, in_base, output, steps);
-    return run_pointwise(m, nn, in_t, &y, in_base, output, steps);
+}
+
+/* Pointwise INT16 multiply can feed or consume an SP result in SRAM. */
+int sp_binary_mul(const struct nbg_model *m, const struct nbg_operation *operation,
+                  const struct binary_arena *arena, uint32_t steps, int last)
+{
+    struct nbg_span nn;
+    struct nbg_operation op = *operation;
+    if (m->header.nn_bytes != 192 || !nbg_model_section(m, NBG_NN, &nn)) return 0;
+    if (op.kind != 2u || op.patch_count < 4u || op.patch_count > 6u ||
+        ((uint64_t)op.index + 1u) * 192u > nn.bytes) return 0;
+    struct nbg_span state;
+    struct sp_state st;
+    if (!nbg_model_table(m, NBG_LOAD_STATES_TABLE, op.state, &state) ||
+        !sp_decode_state(state, 0, last, &st) ||
+        st.pairs != 0u || st.flags != 0x04b3f040u) return 0;
+
+    struct sp_patches ps;
+    if (!sp_parse_patches(m, &op, st.desc_off, &ps) ||
+        ps.coeff.source || !ps.a.source || !ps.b.source || !ps.y.source) return 0;
+
+    uint32_t d[48];
+    memcpy(d, nn.data + (size_t)op.index * sizeof d, sizeof d);
+    if (d[0] != 0x80100046u || !sp_reserved_zero(d, 1, 0) || !sp_valid_cache(m, d) ||
+        d[22] != (1u << 17) || (d[2] & 0x07ffffffu) || (d[15] & 0xcfc7ffffu) ||
+        d[23] || d[28] != (1u << 26) || (d[31] != 0x8000u && d[31] != 0xf800u) ||
+        (d[27] & ~(1u << 30)) != 0x00015000u) return 0;
+
+    uint32_t w = (d[1] >> 6) & 8191u, h = d[1] >> 19, c = d[4] & 16383u;
+    uint32_t tx = (d[4] >> 18) & 127u, ty = d[4] >> 25;
+    if (!w || !h || !c || (d[3] >> 6) != (d[1] >> 6) || ((d[4] >> 14) & 15u) != 1u ||
+        !tx || tx > w || !ty || ty > h || tx * ty > 320u) return 0;
+    uint64_t elems = (uint64_t)c * h * w;
+    if (elems > steps) return 0;
+
+    struct sp_buf ba, bb, by;
+    if (!sp_bind_a(m, arena, &ps, d, w, h, c, &ba) ||
+        !sp_bind_b(m, arena, &ps, d, w, h, c, &bb) ||
+        !sp_bind_y(m, arena, &ps, d, w, h, c, &by) ||
+        ba.fmt != SP_FMT_I16 || bb.fmt != SP_FMT_I16 || by.fmt != SP_FMT_I16 ||
+        sp_bufs_overlap(&ba, &by) || sp_bufs_overlap(&bb, &by)) return 0;
+
+    float scale_a, lo, hi;
+    if (!sp_pow2_from_exp(nbg_add_left(d) >> 23, 0, &scale_a) ||
+        !sp_clamp_bounds(d, &lo, &hi)) return 0;
+
+    for (uint32_t ch = 0; ch < c; ++ch)
+        for (uint32_t r = 0; r < h; ++r) {
+            uint64_t ao = (uint64_t)ch * ba.plane_stride + (uint64_t)r * ba.row_stride;
+            uint64_t bo = (uint64_t)ch * bb.plane_stride + (uint64_t)r * bb.row_stride;
+            uint64_t yo = (uint64_t)ch * by.plane_stride + (uint64_t)r * by.row_stride;
+            for (uint32_t x = 0; x < w; ++x) {
+                float a, b;
+                if (!sp_read_elem(&ba, ao + (uint64_t)x * 2u, 0, 0, &a) ||
+                    !sp_read_elem(&bb, bo + (uint64_t)x * 2u, 0, 0, &b)) return 0;
+                float prod = (a * b) * scale_a;
+                if (!sp_write_elem(&by, yo + (uint64_t)x * 2u, prod, 0)) return 0;
+            }
+        }
+    return 1;
 }

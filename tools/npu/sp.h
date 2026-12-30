@@ -76,8 +76,32 @@ static inline float sp_sum16(const float lanes[16])
 }
 
 #ifdef NBG_MODEL_OFFLINE
+#include "sh_eval.h"
 struct nbg_model;
-int sp_binary(const struct nbg_model *, const void *input, void *output, uint32_t steps);
-int lookup_binary(const struct nbg_model *, const void *input, void *output, uint32_t steps);
+struct nbg_operation;
+struct nbg_patch;
+
+/* Host replay uses the same ports and scratch regions for every engine. */
+struct binary_arena {
+    struct sh_view *ports;
+    struct sh_view pool, sram;
+};
+int binary_region(const struct nbg_model *, const struct binary_arena *,
+                  const struct nbg_patch *, struct sh_view *);
+
+/* Persistent SP vector register file carried across consecutive kind-6 ops. */
+enum { SP_BIN_V11_LANES = 64 * 16 };
+struct sp_context {
+    uint64_t lookup_cells;
+    float v11[SP_BIN_V11_LANES];
+    float v12[SP_BIN_V11_LANES];
+    uint32_t v11_len;
+    uint32_t v12_len;
+};
+
+int sp_binary_op(const struct nbg_model *, const struct nbg_operation *,
+                 const struct binary_arena *, struct sp_context *, uint32_t steps);
+int sp_binary_mul(const struct nbg_model *, const struct nbg_operation *,
+                  const struct binary_arena *, uint32_t steps, int last);
 #endif
 #endif

@@ -31,14 +31,18 @@ types and arithmetic. Check them against the original model separately.
 
 The compiler and emulator need no container. For instruction-level checks,
 `npucc emulate-binary STEPS FILE [OFFSET BYTES]` reads native shaders,
-transfers and bindings directly from a graph or a region slice. It
+transfers and bindings directly from a graph or a region slice.
+For a convertible SDK scalar store it tries the same conversion as
+`normalize` in memory. The original file and OS admission rules stay
+unchanged. Host replay
 uses load and store instructions to identify writable images and follows
 circular SRAM transfers. [Issue 41](https://github.com/pedapudi/sunstoneos/issues/41)
 tracks mixed-engine replay and independent arithmetic. The CLI also
 decodes image descriptors, split output channels, byte addition, mixed
 copy and rescale tiles, byte lookups, mean and pooling. The [stream processor
 decoder](sp_binary.c) follows conversions, half reductions, row broadcasts,
-pointwise arithmetic and private INT16 buffers between operations. It
+pointwise arithmetic, activation tables and LSTM gates. Shaders,
+transfers and stream operations share the same port and scratch buffers. It
 accepts known instruction sequences and rejects unknown ones. It checks the
 five stream-processor programs for Softmax. Convolution and Softmax share
 arithmetic with the graph emulator. Supply the same input bytes as `emulate`
@@ -152,6 +156,10 @@ directly from `models.region` without copying each graph to a temporary file.
 Use `--shape image=1,3,224,224` to fix dimensions for a live ONNX input.
 Repeat the flag for other inputs. Dimensions with the same symbolic name
 must agree throughout the graph. Each compiled plan uses one shape.
+Live Slice and Pad controls can vary within fixed output dimensions.
+The caller must supply controls consistent with that shape. LiteRT
+Slice accepts −1 to select the rest of an axis. A computed reduction
+axis can vary when the alternatives share a result shape.
 A zero extent is valid when the compiler can eliminate the empty operand.
 For example, `--shape past=1,0` removes an empty cache from a first-step
 concatenation. No buffer is needed for that input.

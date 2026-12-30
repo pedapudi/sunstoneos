@@ -196,7 +196,7 @@ def pack_ranks(graph, values, constants):
     # A view preserves byte order. Gather and slice must retain each index
     # boundary. Sharing boundaries through elementwise chains avoids repacking.
     cuts = {len(s): {0, len(s)} for s in logical.values()}
-    edits = []
+    edits, permutations = [], []
     for n in graph.node:
         names = [x for x in (*n.input, *n.output) if x in logical]
         if not names or n.op_type in ('Reshape', 'Flatten', 'Squeeze', 'Unsqueeze', 'Identity'):
@@ -219,16 +219,51 @@ def pack_ranks(graph, values, constants):
                 if src[i] != dst[i] or ('steps' in attrs and attrs['steps'][i] != 1):
                     cuts[rank].update((i, i+1))
             edits.append((n, rank, attrs))
+        elif n.op_type == 'Concat':
+            if len(dst) != rank or any(x not in logical or len(logical[x]) != rank for x in n.input):
+                raise ValueError('incompatible concatenated tensor ranks')
+            axis = next((a.i for a in n.attribute if a.name == 'axis'), 1)
+            if not -rank <= axis < rank:
+                raise ValueError('invalid high-rank Concat axis')
+            axis %= rank
+            cuts[rank].update((axis, axis + 1))
+            edits.append((n, rank, {'axis': axis}))
+        elif n.op_type == 'Transpose':
+            if len(dst) != rank or n.input[0] not in logical:
+                raise ValueError('incompatible transposed tensor ranks')
+            perm = next((list(a.ints) for a in n.attribute if a.name == 'perm'),
+                        list(reversed(range(rank))))
+            if sorted(perm) != list(range(rank)):
+                raise ValueError('expected one entry per transpose axis')
+            for i in range(1, rank):
+                if perm[i] != perm[i - 1] + 1:
+                    cuts[rank].add(i)
+            permutations.append((rank, perm))
+            edits.append((n, rank, {'perm': perm}))
         elif n.op_type in _FULL | _LOGIC | _INT_OPS | {'Cast', 'BitCast'}:
-            for x in n.input:
+            for idx_i, x in enumerate(n.input):
                 if x and x not in logical:
                     dims = constants[x].dims if x in constants else shape(values[x])
-                    if math.prod(dims) != 1 or len(dims) > 1:
+                    if math.prod(dims) != 1 or (x not in constants and len(dims) > 1):
                         raise ValueError('unsupported broadcast across packed dimensions')
-            if any(logical[x] != dst for x in names):
+                    if x in constants and len(dims) > 1:
+                        edits.append((n, rank, {'scalar': (idx_i, x)}))
+            if any(logical[x] != dst and math.prod(logical[x]) != 1 for x in names):
                 raise ValueError('incompatible packed elementwise tensors')
         else:
             raise ValueError(f'{n.op_type} needs explicit high-rank layout handling')
+    # A permutation maps each packed block to one contiguous block. Propagate
+    # its boundaries until all consumers can share the same packed shape.
+    changed = True
+    while changed:
+        changed = False
+        for rank, perm in permutations:
+            cuts_for_rank = cuts[rank]
+            before = len(cuts_for_rank)
+            cuts_for_rank.update(perm[i] for i in tuple(cuts_for_rank) if i < rank)
+            if len(cuts_for_rank) > 7:
+                raise ValueError('transposed dimensions do not fit six device axes')
+            changed |= len(cuts_for_rank) != before
     groups = {rank: sorted(indices) for rank, indices in cuts.items()}
     for name, ds in logical.items():
         bounds = groups[len(ds)]
@@ -239,10 +274,25 @@ def pack_ranks(graph, values, constants):
         for a, b in zip(bounds, bounds[1:]):
             dims.add(dim_value=math.prod(ds[a:b]))
     for n, rank, attrs in edits:
+        if 'scalar' in attrs:
+            idx_i, src_name = attrs['scalar']
+            key = src_name + '_scalar'
+            while key in constants or key in values:
+                key += '_'
+            t = graph.initializer.add()
+            t.CopyFrom(constants[src_name])
+            t.name = key
+            del t.dims[:]
+            constants[key] = t
+            n.input[idx_i] = key
+            continue
         bounds = groups[rank]
         del n.attribute[:]
-        if n.op_type == 'GatherElements':
+        if n.op_type in ('GatherElements', 'Concat'):
             n.attribute.append(helper.make_attribute('axis', bounds.index(attrs['axis'])))
+        elif n.op_type == 'Transpose':
+            perm = [bounds.index(attrs['perm'][a]) for a in bounds[:-1]]
+            n.attribute.append(helper.make_attribute('perm', perm))
         else:
             for key in ('starts', 'steps'):
                 n.attribute.append(helper.make_attribute(key, [attrs[key][i] for i in bounds[:-1]]))
@@ -309,7 +359,12 @@ def simplify_layout(graph, values, ranges):
                     mapping = dict(zip(axes, first, strict=True))
                     active = tuple(mapping[i] for i in active)
                     src = shape(values[x])
-                    perm = active + tuple(i for i, d in enumerate(src) if d == 1)
+                    if len(src) == len(dst):
+                        nonunit = iter(active)
+                        unit = (i for i, d in enumerate(src) if d == 1)
+                        perm = tuple(next(unit) if d == 1 else next(nonunit) for d in dst)
+                    else:
+                        perm = active + tuple(i for i, d in enumerate(src) if d == 1)
                     n.input[0] = x
                     del n.attribute[:]
                     if perm:
@@ -321,15 +376,25 @@ def simplify_layout(graph, values, ranges):
                 if existing != y and y not in public:
                     aliases[y] = existing
                     continue
-            elif ((n.op_type in _VIEWS or n.op_type in ('Expand', 'Cast')) and y not in public
+            elif ((n.op_type in _VIEWS or n.op_type in ('Expand', 'Cast'))
                   and not any(name in values for name in n.input[1:])):
                 if values[x].type == values[y].type and shape(values[x]) == shape(values[y]):
-                    aliases[y] = x
-                    continue
-                if n.op_type == 'Reshape' and x in orders:
+                    if y not in public:
+                        aliases[y] = x
+                        continue
+                    if x in orders:
+                        orders[y] = orders[x]
+                elif n.op_type in ('Reshape', 'Squeeze', 'Unsqueeze', 'Flatten') and x in orders:
                     src, dst = shape(values[x]), shape(values[y])
                     if [d for d in src if d != 1] == [d for d in dst if d != 1]:
-                        orders[y] = orders[x]
+                        root, active = orders[x]
+                        orders[y] = root, active
+                        existing = layouts.setdefault((root, active, dst), y)
+                        if shape(values[root]) == dst and active == tuple(sorted(active)):
+                            existing = root
+                        if existing != y and y not in public:
+                            aliases[y] = existing
+                            continue
         nodes.append(n)
     # Folded views may have been the only readers of an earlier transfer.
     needed, keep = set(public), []
@@ -2381,11 +2446,11 @@ def lower_math(model, scale_casts, byte, private_ops, counts):
         if op in _QUANT:
             quantize(n, {a.name: a.i for a in n.attribute})
             continue
-        if (op in ('Slice', 'Pad') and version >= 12
+        if (op in ('Slice', 'Pad') and version >= 11
                 and any(x and x not in constants for i, x in enumerate(n.input[1:], 1)
                         if op == 'Slice' or i != 2)):
             from windows import dynamic_window
-            dynamic_window(n, values, constants, emit, vector)
+            dynamic_window(n, values, constants, emit, vector, version=version)
             result[-1].output[0] = n.output[0]
             continue
         if op not in _COMPOSITES or not n.input or n.input[0] not in values:
@@ -2456,6 +2521,7 @@ def lower_math(model, scale_casts, byte, private_ops, counts):
         if op in _NORMALIZE and a.get('stash_type', T.FLOAT) != T.FLOAT:
             raise ValueError(f'{op} requires FLOAT stash_type')
         integer = (op in ('Min', 'Max', 'Pad', 'CenterCropPad') and TYPES.get(t.elem_type) in _INTEGER
+                   or (op in ('Pad', 'CenterCropPad') and t.elem_type == T.DOUBLE)
                    or (op == 'Col2Im' and t.elem_type in (T.INT32, T.UINT32, T.INT64, T.UINT64)))
         if (op == 'Pad' and t.elem_type in (T.INT8, T.UINT8) and len(t.shape.dim) == 4
                 and t.shape.dim[0].dim_value == 1 and x not in constants):

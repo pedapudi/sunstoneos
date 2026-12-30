@@ -59,18 +59,38 @@ static int read_vec(const struct kernel *k, vec *t, vec out, u32 group, u32 reg,
     return 1;
 }
 
+static u32 bits(float x)
+{
+    u32 word;
+    memcpy(&word, &x, 4);
+    return word;
+}
+
+/* Finite binary16 widening for the EVIS lane converter and R16F image loads:
+ * flush subnormals to signed zero, reject infinities and NaNs. */
+static int half_to_f32(uint16_t h, float *out)
+{
+    if ((h & 0x7c00u) == 0x7c00u) return 0;
+    u32 mag = (h & 0x7c00u) ? (((u32)(h & 0x7fffu) + (112u << 10)) << 13) : 0;
+    u32 word = ((u32)(h & 0x8000u) << 16) | mag;
+    memcpy(out, &word, 4);
+    return 1;
+}
+
 enum clipping { ACTIVE, REQUIRE_CLIP, CLIPPED };
 static int transfer(const struct kernel *k, u32 slot, u32 op, u32 type, u32 cells,
                     u32 y_off, const vec desc, const vec coord, vec data, enum clipping *clip)
 {
     const struct sh_view *v = k->image[slot];
     int store = op == STORE || op == WRITE, explicit_base = op == LOAD || op == STORE;
-    u32 cell = type == F32 || type == S32 ? 4 : type == S16 ? 2 : 1;
-    u32 format = type == S32 ? 0x321000b2 : cell == 4 ? 0x44404032 : cell == 2 ? 0x44404071 : 0x444041f0;
+    u32 raw_format = desc[3] & ~0x1000u;
+    int widen16 = !store && !explicit_base && type == F32 && raw_format == 0x44404071u && !y_off;
+    u32 cell = widen16 ? 2 : type == F32 || type == S32 ? 4 : type == S16 ? 2 : 1;
+    u32 format = widen16 ? 0x44404071u : type == S32 ? 0x321000b2 :
+                 cell == 4 ? 0x44404032 : cell == 2 ? 0x44404071 : 0x444041f0;
     if (!v || store != v->writable || cells * cell > sizeof(vec)) return 0;
     u32 x = coord[0], width = desc[2] & 65535, height = desc[2] >> 16;
     uint64_t y = (uint64_t)coord[1] + y_off;
-    u32 raw_format = desc[3] & ~0x1000u;
     int signed16 = type == S16 && raw_format == 0x444040f1u &&
                    slot + 1 < UNIFORMS && k->present[slot + 1] == 0xf &&
                    k->uniform[slot + 1][2] == 0x10d810b0u;
@@ -78,7 +98,7 @@ static int transfer(const struct kernel *k, u32 slot, u32 op, u32 type, u32 cell
      * RGBA32F image can end with a partial texel (e.g. bias length 2).
      * Scalar S32 images use R32I (0x444040b2) alongside gather's RGBA32I. */
     if (type == F32 && raw_format == 0x44404002 && explicit_base) format = raw_format;
-    if (type == S32 && raw_format == 0x444040b2u && !explicit_base) format = raw_format;
+    if (type == S32 && raw_format == 0x444040b2u) format = raw_format;
     if (type == F32 && raw_format == 0x32100034 && !explicit_base) {
         if (!width || !height || desc[1] % 4 || desc[1] <= (width-1)*16 ||
             desc[1] > width*16 || (height != 1 && !(desc[3] & 0x1000)) ||
@@ -116,11 +136,27 @@ static int transfer(const struct kernel *k, u32 slot, u32 op, u32 type, u32 cell
     if (!width || !height || pitch < width*cell || pitch % cell || base % cell ||
         base < v->base || base - v->base >= v->bytes || (explicit_base && coord[2] != coord[3])) return 0;
     if (pitch != width*cell && !(explicit_base && cell == 4 && desc[2] == 0x10001)) return 0;
+    /* 64-bit gather indices/values access two adjacent words per logical
+     * column, and 2x F16 resize doubles each input group width. */
+    int doubled = raw_format == 0x321000b2u ||
+                  (!(width & 1u) &&
+                   ((!explicit_base && raw_format == 0x44404032u) ||
+                    (explicit_base && store && type == S16 &&
+                     raw_format == 0x44404071u && cells == 8)));
+    u32 group = k->group_width * (doubled ? 2u : 1u);
     if (!store) memset(data, 0, sizeof(vec));
     if (y >= height) {
-        /* Read-only image loads on padded workgroup threads may transpose
-         * an out-of-bounds lane into Y. Return zero and require a clipped store. */
-        if (store || explicit_base || (uint64_t)pitch * height > v->bytes - (base - v->base)) return 0;
+        /* Padded workgroup rows clip image transfers when the full image fits.
+         * Read-only image loads beyond the final row group may come from a
+         * transposed out-of-bounds lane and require a clipped store. */
+        if ((uint64_t)pitch * height > v->bytes - (base - v->base)) return 0;
+        if (pitch == width * cell &&
+            y / k->group_height == (height - 1) / k->group_height &&
+            (x < width || x / group == (width - 1) / group)) {
+            if (store && *clip == REQUIRE_CLIP) *clip = CLIPPED;
+            return 1;
+        }
+        if (store || explicit_base) return 0;
         *clip = REQUIRE_CLIP;
         return 1;
     }
@@ -146,14 +182,6 @@ static int transfer(const struct kernel *k, u32 slot, u32 op, u32 type, u32 cell
     /* Padded threads may clip explicit word accesses only when the
      * complete row fits. A pointer into a wider row is not an image. */
     if (x >= width) {
-        /* 64-bit gather indices/values access two adjacent words per logical
-         * column, and 2x F16 resize doubles each input group width. */
-        int doubled = raw_format == 0x321000b2u ||
-                      (!(width & 1u) &&
-                       ((!explicit_base && raw_format == 0x44404032u) ||
-                        (explicit_base && store && type == S16 &&
-                         raw_format == 0x44404071u && cells == 8)));
-        u32 group = k->group_width * (doubled ? 2u : 1u);
         if ((!explicit_base || cell < 4 ||
              (pitch == width * cell && (base - v->base) + y * pitch + (uint64_t)width * cell <= v->bytes)) &&
             x / group == (width-1) / group) {
@@ -173,16 +201,17 @@ static int transfer(const struct kernel *k, u32 slot, u32 op, u32 type, u32 cell
     uint64_t offset = (base - v->base) + y * pitch + x * cell;
     u32 bytes = cells * cell;
     if (offset + bytes > v->bytes) return 0;
+    if (widen16) {
+        uint16_t h;
+        float f;
+        memcpy(&h, v->data + offset, 2);
+        if (!half_to_f32(h, &f)) return 0;
+        data[0] = bits(f);
+        return 1;
+    }
     if (store) memcpy(v->data + offset, data, bytes);
     else memcpy(data, v->data + offset, bytes);
     return 1;
-}
-
-static u32 bits(float x)
-{
-    u32 word;
-    memcpy(&word, &x, 4);
-    return word;
 }
 
 /* A733 arithmetic and comparisons treat subnormals as signed zero. */
@@ -227,17 +256,6 @@ static int predicate(u32 cond, u32 type, u32 x, u32 y)
     case 15: return a < 0;
     default: return 0;
     }
-}
-
-/* Finite binary16 widening for the EVIS lane converter: flush
- * subnormals to signed zero, reject infinities and NaNs. */
-static int half_to_f32(uint16_t h, float *out)
-{
-    if ((h & 0x7c00u) == 0x7c00u) return 0;
-    u32 mag = (h & 0x7c00u) ? (((u32)(h & 0x7fffu) + (112u << 10)) << 13) : 0;
-    u32 word = ((u32)(h & 0x8000u) << 16) | mag;
-    memcpy(out, &word, 4);
-    return 1;
 }
 
 /* Narrow binary32 to binary16, ties to even, flushing subnormals to +0
@@ -395,6 +413,7 @@ static int floating(u32 op, u32 l, u32 m, u32 r, int test, int rtz, u32 *out)
     case RSQ: value = 1.f/sqrtf(z); break;
     case SQRT: value = sqrtf(z); break;
     case EXP2: value = exp2f(z); break;
+    case SIGN: value = z > 0.f ? 1.f : z < 0.f ? -1.f : 0.f; break;
     case FLOOR: value = floorf(z); break;
     case CEIL: value = ceilf(z); break;
     default: return 0;
@@ -501,10 +520,12 @@ static int fold_pair(const struct kernel *k, const u32 *code, u32 count, u32 *pc
         (a & 0xf840e800u) || (b & 2047) != mode - 1 || ((b >> 11 & X) | (c >> 5 & Y) | (d >> 1 & Z)) != (X | Y) ||
         (c >> 3 & 7) || (b >> 12 & 511) != dst || (d & 7) || (c >> 7 & 511) != dst || (d >> 3)) return 0;
     if (!two_lane) {
-        if (dst2 != dst || mask2 != 1 || !((sw0 == 0 && swy == 0x55) || (sw0 == 0x55 && swy == 0)))
+        if (!mask2 || !((sw0 == 0 && swy == 0x55) || (sw0 == 0x55 && swy == 0)))
             return 0;
-        t[dst][0] = pair_value(op, lhs0, rhs0);
-        t[dst][1] = 0x7fc00000u; /* Clobbered factor lane is unspecified. */
+        u32 v0 = pair_value(op, lhs0, rhs0);
+        t[dst][0] = t[dst][1] = 0x7fc00000u; /* Clobbered factor lanes are unspecified. */
+        for (unsigned i = 0; i < 4; ++i)
+            if (mask2 & (1u << i)) t[dst2][i] = v0;
         return 1;
     }
     unsigned base;
@@ -554,8 +575,8 @@ static int thread_run(const struct kernel *k, const u32 *code, u32 count, vec *t
             (non_temp_store && !(a & 4096) && dst) ||
             (a & (op == DOT ? 0x00400000u : 0x0040e000u)) || (op != BRANCH && (d & 0x81002000))) return 0;
         if ((compare && !cond && op != BRANCH) || (cond && !compare && op != MOV && !unif_store) ||
-            (cond > 6 && !((op == BRANCH || op == MOV) && cond >= 10 && cond <= 15) &&
-             !(op == SELECT && (cond == 11 || cond == 22)))) return 0;
+            (cond > 6 && !((op == BRANCH || op == MOV || op == SELECT) && cond >= 10 && cond <= 15) &&
+             !(op == SELECT && cond == 22))) return 0;
         /* Snapshot all operands before any masked writeback. The branch
          * target and the DP16 control map occupy the third source. */
         vec x = {0}, y = {0}, z = {0};
@@ -620,9 +641,11 @@ static int thread_run(const struct kernel *k, const u32 *code, u32 count, vec *t
                  * scalar S32 images use R32I (0x444040b2) with zero sampler state. */
                 u32 rf = x[3] & ~0x1000u;
                 int ok_s32 = first + 1 < UNIFORMS && k->present[first + 1] == 0xf &&
-                             ((rf == 0x321000b2u && k->uniform[first + 1][2] == 0x10d910b0u) ||
-                              (rf == 0x444040b2u && !k->uniform[first + 1][2]));
-                if (op != TABLE || mode != 1024 || mask != 1 || a >> 27 || (a & 2048) || !ok_s32) return 0;
+                             ((op == TABLE && rf == 0x321000b2u &&
+                               k->uniform[first + 1][2] == 0x10d910b0u && mask == 1) ||
+                              ((op == TABLE || op == LOAD) && rf == 0x444040b2u &&
+                               !k->uniform[first + 1][2] && (mask == 1 || mask == 15)));
+                if (mode != 1024 || a >> 27 || (a & 2048) || !ok_s32) return 0;
             } else if (type == F32) {
                 if (mode != 1024 || (mask != 15 && !(write && mask == 1)) || a >> 27 || (a & 2048)) return 0;
             } else if ((type != U8 && type != S8 && type != S16) || mode != 4 ||

@@ -24,9 +24,9 @@ struct sh_view {
  * Raw word shifts use five count bits in replay. The compiler selects a
  * defined result for oversized counts. Only that result is device-tested.
  * F2I (truncating) and F2IRND (ties-to-even) saturate to integer range and
- * map NaN to zero. Packed F16 lane-converter unpack/pack and CONVERT flush
- * binary16 subnormals to zero, saturate overflow to +-65504 and reject
- * non-finite binary16 inputs. Host roots, reciprocals, exponentials and
+ * map NaN to zero. Packed F16 lane-converter unpack/pack, R16F image loads
+ * and CONVERT flush binary16 subnormals to zero, saturate overflow to
+ * +-65504 and reject non-finite binary16 inputs. Host roots, reciprocals, exponentials and
  * folded two-factor DIV/LOG2/SIN pairs (1-lane or interleaved 2-lane) yield
  * ideal host results that can differ from device instructions in the low
  * bits; folded pairs clobber unspecified factor lanes with quiet NaN. */

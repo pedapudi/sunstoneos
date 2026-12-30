@@ -738,7 +738,7 @@ REQUIRED_OPTIONS = (*BINARY, OP.DIV, OP.CONCATENATION, OP.SPLIT, OP.SPLIT_V, OP.
 # Higher builtin versions include grouped Conv and dilated depthwise Conv.
 COMPARISONS = {OP.GREATER, OP.LESS, OP.GREATER_EQUAL, OP.LESS_EQUAL, OP.EQUAL, OP.NOT_EQUAL}
 AFFINE_V2 = {OP.GATHER, OP.PACK, OP.UNPACK, OP.SPLIT, OP.SPLIT_V, OP.SLICE, OP.SPACE_TO_DEPTH,
-             OP.DEPTH_TO_SPACE, OP.MIRROR_PAD, OP.PADV2, OP.MEAN, OP.SUM, OP.REDUCE_MAX, OP.REDUCE_MIN,
+             OP.DEPTH_TO_SPACE, OP.PAD, OP.MIRROR_PAD, OP.PADV2, OP.MEAN, OP.SUM, OP.REDUCE_MAX, OP.REDUCE_MIN,
              OP.MAXIMUM, OP.MINIMUM, OP.ARG_MAX, OP.ARG_MIN, OP.BATCH_MATMUL, OP.SELECT,
              OP.SQUARED_DIFFERENCE, OP.TILE, OP.TOPK_V2, *COMPARISONS}
 EXTRA_VERSIONS = {
@@ -1193,14 +1193,37 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix, states, 
             raise ValueError('expected FLOAT32 power operands and result')
         elif typ == 'Pad':
             pads = constants.get(xs[1])
-            if (pads is None or pads.dtype.kind != 'i' or pads.shape != (len(before), 2)
-                    or (pads < 0).any()):
-                raise ValueError('expected constant nonnegative pad lengths per axis')
-            xs[1] = store(y + '_pads', pads.T.astype('i8').ravel())
-            if kind == OP.MIRROR_PAD:
-                if opts.Mode() != tf.MirrorPadMode.REFLECT or (pads.T >= before).any():
-                    raise ValueError('expected reflection within the input extent')
-                attrs['mode'] = 'reflect'
+            if pads is not None:
+                if pads.dtype.kind != 'i' or pads.shape != (len(before), 2) or (pads < 0).any():
+                    raise ValueError('expected constant nonnegative pad lengths per axis')
+                xs[1] = store(y + '_pads', pads.T.astype('i8').ravel())
+                if kind == OP.MIRROR_PAD:
+                    if opts.Mode() != tf.MirrorPadMode.REFLECT or (pads.T >= before).any():
+                        raise ValueError('expected reflection within the input extent')
+                    attrs['mode'] = 'reflect'
+            else:
+                p_t = g.Tensors(args[1]).Type()
+                if (args[1] in aliases or p_t not in (tf.TensorType.INT32, tf.TensorType.INT64)
+                        or shape(g.Tensors(args[1])) != (len(before), 2)
+                        or len(shape(g.Tensors(results[0]))) != len(before)):
+                    raise ValueError('expected integer pad lengths of shape [rank, 2]')
+                if kind == OP.MIRROR_PAD:
+                    if opts.Mode() != tf.MirrorPadMode.REFLECT:
+                        raise ValueError('expected reflect mirror padding')
+                    attrs['mode'] = 'reflect'
+                cur = xs[1]
+                if p_t == tf.TensorType.INT32:
+                    nodes.append(helper.make_node('Cast', [cur], [y + '_pads64'], to=onnx.TensorProto.INT64))
+                    cur = y + '_pads64'
+                nodes.append(helper.make_node('Transpose', [cur], [y + '_pads_t'], perm=[1, 0]))
+                nodes.append(helper.make_node(
+                    'Reshape', [y + '_pads_t', store(y + '_pads_shape', np.array([2 * len(before)], 'i8'))],
+                    [y + '_pads']))
+                xs[1] = y + '_pads'
+            if kind == OP.PAD and aliases:
+                _, zero = affine(g.Tensors(args[0]))
+                if zero:
+                    xs.append(store(y + '_zero', np.float32(zero)))
         elif typ == 'Resize':
             size = integers(args[1])
             align, half = opts and opts.AlignCorners(), opts and opts.HalfPixelCenters()
@@ -1665,14 +1688,59 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix, states, 
             xs = [aliases.get(data, name(data)), store(y + '_sizes', sizes)]
         elif typ == 'Slice':
             if kind == OP.SLICE:
-                start, end = map(integers, args[1:3])
-                if (start.shape != (len(before),) or end.shape != start.shape or (start < 0).any()
-                        or (end < -1).any()):
-                    raise ValueError('expected one valid start and length per axis')
-                if (start >= before).any() or (end > before - start).any():
-                    raise ValueError('slice exceeds the input')
-                end = np.where(end == -1, before, start + end)
-                xs = [x, store(y + '_start', start), store(y + '_end', end)]
+                if xs[1] in constants and xs[2] in constants:
+                    start, end = map(integers, args[1:3])
+                    if (start.shape != (len(before),) or end.shape != start.shape or (start < 0).any()
+                            or (end < -1).any()):
+                        raise ValueError('expected one valid start and length per axis')
+                    if (start >= before).any() or (end > before - start).any():
+                        raise ValueError('slice exceeds the input')
+                    end = np.where(end == -1, before, start + end)
+                    xs = [x, store(y + '_start', start), store(y + '_end', end)]
+                else:
+                    after = shape(g.Tensors(results[0]))
+                    b_t, s_t = g.Tensors(args[1]).Type(), g.Tensors(args[2]).Type()
+                    if (args[1] in aliases or args[2] in aliases
+                            or b_t not in (tf.TensorType.INT32, tf.TensorType.INT64)
+                            or s_t not in (tf.TensorType.INT32, tf.TensorType.INT64)
+                            or shape(g.Tensors(args[1])) != (len(before),)
+                            or shape(g.Tensors(args[2])) != (len(before),)
+                            or len(after) != len(before)
+                            or any(m > d for d, m in zip(before, after))):
+                        raise ValueError('expected integer 1-D slice starts and sizes within input rank')
+                    if xs[1] in constants:
+                        start_v = integers(args[1])
+                        if (start_v < 0).any() or (start_v >= before).any():
+                            raise ValueError('slice start out of bounds')
+                        begin = store(y + '_start', start_v)
+                    elif b_t == tf.TensorType.INT32:
+                        nodes.append(helper.make_node('Cast', [xs[1]], [y + '_start'], to=onnx.TensorProto.INT64))
+                        begin = y + '_start'
+                    else:
+                        begin = xs[1]
+                    if xs[2] in constants:
+                        size_v = integers(args[2])
+                        if (size_v < -1).any():
+                            raise ValueError('invalid slice size')
+                        if (size_v >= 0).all():
+                            nodes.append(helper.make_node(
+                                'Add', [begin, store(y + '_size', size_v)], [y + '_end']))
+                        else:
+                            nodes.append(helper.make_node(
+                                'Add', [begin, store(y + '_size', np.where(size_v == -1, 0, size_v))], [y + '_sum']))
+                            nodes.append(helper.make_node(
+                                'Where', [store(y + '_rest', size_v == -1),
+                                          store(y + '_dims', np.asarray(before, 'i8')), y + '_sum'], [y + '_end']))
+                    else:
+                        size = xs[2]
+                        if s_t == tf.TensorType.INT32:
+                            nodes.append(helper.make_node('Cast', [size], [y + '_size64'], to=onnx.TensorProto.INT64))
+                            size = y + '_size64'
+                        nodes.append(helper.make_node('Equal', [size, store(y + '_neg1', np.int64(-1))], [y + '_rest']))
+                        nodes.append(helper.make_node('Add', [begin, size], [y + '_sum']))
+                        nodes.append(helper.make_node(
+                            'Where', [y + '_rest', store(y + '_dims', np.asarray(before, 'i8')), y + '_sum'], [y + '_end']))
+                    xs = [x, begin, y + '_end']
             else:
                 controls = [integers(j) for j in args[1:]]
                 if any(constants[name(j)].ndim != 1 for j in args[1:]):
@@ -2166,7 +2234,7 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
     # gives it the same Gather, Split and broadcast paths as floating data.
     moves = (OP.RESHAPE, OP.GATHER, OP.GATHER_ND, OP.EMBEDDING_LOOKUP, OP.SLICE, OP.SPLIT, OP.SPLIT_V, OP.PACK,
              OP.UNPACK, OP.SQUEEZE, OP.EXPAND_DIMS, OP.FILL, OP.BROADCAST_TO, OP.SPACE_TO_DEPTH,
-             OP.DEPTH_TO_SPACE, OP.SPACE_TO_BATCH_ND, OP.BATCH_TO_SPACE_ND, OP.MIRROR_PAD, OP.PADV2,
+             OP.DEPTH_TO_SPACE, OP.SPACE_TO_BATCH_ND, OP.BATCH_TO_SPACE_ND, OP.PAD, OP.MIRROR_PAD, OP.PADV2,
              OP.SELECT, OP.SELECT_V2,
              OP.REDUCE_MAX, OP.REDUCE_MIN, OP.MINIMUM, OP.MAXIMUM, OP.TILE, OP.TOPK_V2,
              OP.REVERSE_SEQUENCE)
@@ -2279,6 +2347,8 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
                 annotated.add(j)
             elif copy:
                 annotated.add(j)
+                if kind in (OP.PAD, OP.PADV2, OP.MIRROR_PAD, OP.SLICE):
+                    values.append(helper.make_tensor_value_info(aliases[j], onnx.TensorProto.FLOAT, shape(t)))
                 dtype = helper.np_dtype_to_tensor_dtype(np.dtype(BYTES[t.Type()]))
                 nodes.append(helper.make_node('Cast', [aliases[j]], [row], to=dtype))
                 decoded[j, 'wide'] = aliases[j]
@@ -2561,7 +2631,11 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
             continue
         # Use a dedicated image operation where it applies. Other affine
         # operators share their typed translation, including mixed outputs.
-        if kind in FLOAT_OPS and (kind not in OPTIONS or kind == OP.RESHAPE and op.InputsLength() == 1):
+        live_pad = (kind == OP.PAD and op.InputsLength() == 2
+                    and 0 <= op.Inputs(1) < g.TensorsLength()
+                    and op.Inputs(1) not in folded
+                    and not model.Buffers(g.Tensors(op.Inputs(1)).Buffer()).DataLength())
+        if kind in FLOAT_OPS and (kind not in OPTIONS or kind == OP.RESHAPE and op.InputsLength() == 1 or live_pad):
             args, results = list(op.InputsAsNumpy()), list(op.OutputsAsNumpy())
             if any(not -1 <= j < g.TensorsLength() for j in args) or any(
                     not 0 <= j < g.TensorsLength() for j in results):
@@ -2653,7 +2727,15 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
             if general:
                 typed_affine(i, op, code, args, [index])
                 continue
-        if logical and (kind in IMAGE or kind == OP.PAD and index in image_tensors):
+        mixed_concat = kind == OP.CONCATENATION and any((j in rows) != logical for j in sources)
+        if mixed_concat:
+            if (index in image_tensors
+                    and all(len(shape(runtime[j][0])) == 4 and shape(runtime[j][0])[0] == 1 for j in sources)):
+                logical = False
+            else:
+                logical = True
+        elif logical and (kind in IMAGE or kind in (OP.RESIZE_NEAREST_NEIGHBOR, OP.RESIZE_BILINEAR)
+                          or kind == OP.PAD and index in image_tensors):
             if len(shape(x)) != 4 or shape(x)[0] != 1:
                 raise ValueError('expected a single image after reshape')
             nodes.append(helper.make_node('Transpose', [src], [dst + '_planes'], perm=[0, 3, 1, 2]))
@@ -2712,7 +2794,16 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
             nodes.append(helper.make_node('Transpose', [src], [dst + '_nhwc'], perm=[0, 2, 3, 1]))
             src = dst + '_nhwc'
         if kind == OP.CONCATENATION:
-            parts = [runtime[j] for j in sources]
+            parts = []
+            for k, j in enumerate(sources):
+                t, part_name, q = runtime[j]
+                if logical and j not in rows:
+                    part_name = row_view(j)
+                elif not logical and j in rows:
+                    planed = f'{dst}_planes{k}'
+                    nodes.append(helper.make_node('Transpose', [part_name], [planed], perm=[0, 3, 1, 2]))
+                    part_name = planed
+                parts.append((t, part_name, q))
             axis = opts.Axis()
             if (not -len(before) <= axis < len(before)
                     or opts.FusedActivationFunction() != tf.ActivationFunctionType.NONE

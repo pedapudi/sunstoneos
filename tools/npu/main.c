@@ -1294,19 +1294,21 @@ static int run_vision(const struct nbg_model *m, const uint8_t *input, uint8_t *
     return ok;
 }
 
-struct binary_arena {
-    struct sh_view ports[NPU_CONCAT_INPUTS + 4], pool, sram;
-};
-
 /* open_graph validated the source index for each address patch. Keep the
  * same backing region when two stages bind different slices of a pool. */
-static int resolve_region(const struct nbg_model *m, const struct binary_arena *a,
-                          const struct nbg_patch *p, struct sh_view *out)
+int binary_region(const struct nbg_model *m, const struct binary_arena *a,
+                  const struct nbg_patch *p, struct sh_view *out)
 {
     struct nbg_span span;
     switch (p->source) {
-    case 1: *out = a->ports[p->index]; break;
-    case 2: *out = a->ports[m->header.input_count + p->index]; break;
+    case 1:
+        if ((uint32_t)p->index >= m->header.input_count) return 0;
+        *out = a->ports[p->index];
+        break;
+    case 2:
+        if ((uint32_t)p->index >= m->header.output_count) return 0;
+        *out = a->ports[m->header.input_count + p->index];
+        break;
     case 3: *out = a->pool; break;
     case 8: *out = a->sram; break;
     case 5: case 6:
@@ -1367,7 +1369,7 @@ static int transfer_tile(const struct nbg_model *m, const struct nbg_operation *
     }
     struct sh_view in, out;
     if (!src.source || !dst.source || !writable_region(dst.source) ||
-        !resolve_region(m, arena, &src, &in) || !resolve_region(m, arena, &dst, &out)) return 0;
+        !binary_region(m, arena, &src, &in) || !binary_region(m, arena, &dst, &out)) return 0;
     uint32_t d[48];
     memcpy(d, nn.data + (size_t)op->index * sizeof d, sizeof d);
     uint32_t w = (d[1] >> 6) & 8191, h = d[1] >> 19, planes = d[4], cell = d[5];
@@ -1444,15 +1446,23 @@ static int transfer_tile(const struct nbg_model *m, const struct nbg_operation *
 
 static int replay(const struct nbg_model *m, const struct binary_arena *arena, uint32_t steps, int mixed)
 {
+    struct sp_context sp = {0};
     size_t written = 0;
     for (uint32_t i = 1; i < m->header.operation_count; ++i) {
         uint64_t remaining = steps;
         struct nbg_operation op;
         struct nbg_span code, state, shaders;
         if (!nbg_model_operation(m, i, &op)) return 0;
+        if (op.kind == 6) {
+            if (!sp_binary_op(m, &op, arena, &sp, steps)) return 0;
+            continue;
+        }
         if (op.kind == 2) {
-            if (!npu_host_accumulate(&scratch, m, &op, arena->ports[0].data, arena->sram.data,
-                                     steps)) return 0;
+            if (mixed) {
+                if (!npu_host_accumulate(&scratch, m, &op, arena->ports[0].data,
+                                         arena->sram.data, steps)) return 0;
+            } else if (!sp_binary_mul(m, &op, arena, steps, i + 1 == m->header.operation_count))
+                return 0;
             continue;
         }
         if (op.kind == 8) {
@@ -1500,7 +1510,7 @@ static int replay(const struct nbg_model *m, const struct binary_arena *arena, u
             uint32_t reg = words[w-1] - 0x0804d800;
             if (reg >= 256 || reg % 4) return 0;
             struct sh_view v;
-            if (!resolve_region(m, arena, &p, &v)) return 0;
+            if (!binary_region(m, arena, &p, &v)) return 0;
             v.data += p.source_offset;
             v.bytes -= p.source_offset;
             /* Pool images may be packed back to back. Require the second
@@ -1545,6 +1555,7 @@ static int replay(const struct nbg_model *m, const struct binary_arena *arena, u
         if (!sh_run((const uint32_t *)code.data, code.bytes / 16,
                     words, n, views, count, &remaining)) return 0;
     }
+    if (sp.lookup_cells && sp.lookup_cells != arena->ports[m->header.input_count].bytes) return 0;
     return !mixed || written == arena->ports[1].bytes;
 }
 
@@ -1555,6 +1566,7 @@ static int replay(const struct nbg_model *m, const struct binary_arena *arena, u
 static int run_binary(const struct nbg_model *m, uint8_t *input, uint8_t *output, uint32_t steps, int mixed)
 {
     struct binary_arena arena = {0};
+    if (m->header.operation_count < 2) return 0;
     if (mixed && (m->header.layer_count != 1 || m->header.input_count != 1 ||
                   m->header.output_count != 1 || !(m->header.operation_count & 1))) return 0;
     /* Only allocate regions referenced by the graph. The loader has already
@@ -1562,7 +1574,7 @@ static int run_binary(const struct nbg_model *m, uint8_t *input, uint8_t *output
     for (uint32_t i = 1; i < m->header.operation_count; ++i) {
         struct nbg_operation op;
         if (!nbg_model_operation(m, i, &op)) return 0;
-        if (mixed ? op.kind != ((i & 1) ? 2u : 1u) : (op.kind != 1 && op.kind != 8)) return 0;
+        if (mixed && op.kind != ((i & 1) ? 2u : 1u)) return 0;
         for (uint32_t j = 0; j < op.patch_count; ++j) {
             struct nbg_patch p;
             if (!nbg_model_patch(m, op.first_patch + j, &p)) return 0;
@@ -1570,33 +1582,40 @@ static int run_binary(const struct nbg_model *m, uint8_t *input, uint8_t *output
             if (p.source == 8) arena.sram.bytes = m->header.vip_sram_bytes;
         }
     }
-    for (unsigned i = 0; i < m->header.input_count + m->header.output_count; ++i) {
+    /* Imported graphs can have more ports than one native Concat. */
+    size_t count = (size_t)m->header.input_count + m->header.output_count;
+    if (count < m->header.input_count || count > UINT32_MAX) return 0;
+    arena.ports = calloc(count, sizeof *arena.ports);
+    if (!arena.ports) return 0;
+    int ok = 0;
+    for (unsigned i = 0; i < count; ++i) {
         struct nbg_tensor t;
         int out = i >= m->header.input_count;
         unsigned idx = out ? i - m->header.input_count : i;
-        if (!nbg_model_tensor(m, out ? NBG_OUTPUT : NBG_INPUT, idx, &t)) return 0;
+        if (!nbg_model_tensor(m, out ? NBG_OUTPUT : NBG_INPUT, idx, &t)) goto done;
         arena.ports[i] = (struct sh_view){0, 0, out ? output : input, t.logical_bytes, 0};
         if (out) output += t.logical_bytes;
         else input += t.logical_bytes;
     }
     const size_t bytes = arena.pool.bytes + arena.sram.bytes;
-    if (bytes < arena.pool.bytes) return 0;
+    if (bytes < arena.pool.bytes) goto done;
     uint8_t *data = (uint8_t *)&scratch;
     /* The NN decoder uses scratch for unpacked filters during replay. */
     if (mixed || bytes > sizeof scratch) {
         data = calloc(1, bytes);
-        if (!data) return 0;
+        if (!data) goto done;
     } else memset(data, 0, bytes);
     arena.pool.data = data;
     arena.sram.data = data + arena.pool.bytes;
-    int ok = replay(m, &arena, steps, mixed);
+    ok = replay(m, &arena, steps, mixed);
     if (data != (uint8_t *)&scratch) free(data);
+done:
+    free(arena.ports);
     return ok;
 }
 
 static int evaluate(const struct nbg_model *m, enum npu_sin_mode mode, uint32_t steps)
 {
-    if (m->header.input_count > NPU_CONCAT_INPUTS || m->header.output_count > 4) return 0;
     size_t in_bytes = tensor_bytes(m, NBG_INPUT, m->header.input_count);
     size_t out_bytes = tensor_bytes(m, NBG_OUTPUT, m->header.output_count);
     if ((!in_bytes && m->header.input_count) || !out_bytes) return 0;
@@ -1639,10 +1658,8 @@ static int evaluate(const struct nbg_model *m, enum npu_sin_mode mode, uint32_t 
             ok = run_binary(m, input, output, steps, 1);
         else if (image && (kind == 2 || (kind == 8 && m->sections[NBG_COEFF_TABLE].bytes)))
             ok = run_vision(m, input, output, sdk, steps);
-        else if (kind == 6 && m->sections[NBG_COEFF_TABLE].bytes)
-            ok = lookup_binary(m, input, output, steps) || softmax_binary(m, input, output, steps);
-        else if (kind == 6 || (!image && kind == 2 && !m->sections[NBG_COEFF_TABLE].bytes))
-            ok = sp_binary(m, input, output, steps);
+        else if (kind == 6 && m->sections[NBG_COEFF_TABLE].bytes &&
+                 softmax_binary(m, input, output, steps)) ok = 1;
         else ok = run_binary(m, input, output, steps, 0);
     } else if (output && (sdk || (image && m->sections[NBG_MEMORY_POOL].bytes)))
         ok = run_vision(m, input, output, sdk, 0);
@@ -1701,14 +1718,19 @@ int main(int argc, char **argv)
         size_t n = range ? number(argv[file + 2]) : total;
         void *data = n && start < total && n <= total - start &&
                      (!range || n < UINT32_MAX) ? malloc(n) : NULL;
+        unsigned char *norm = NULL;
         if (data && !fseek(f, start, SEEK_SET) &&
             (range ? fread(data, 1, n, f) == n : exact(f, data, n))) {
             if (convert) {
-                unsigned char *out = malloc(n);
-                ok = out && nbg_model_open(data, n, &model) == NBG_DECODE_OK &&
-                     normalize(&model, out) && write_all(out, n);
-                free(out);
+                norm = malloc(n);
+                ok = norm && nbg_model_open(data, n, &model) == NBG_DECODE_OK &&
+                     normalize(&model, norm) && write_all(norm, n);
             } else if (open_graph(data, n, &model, NULL, report, 0) ||
+                /* Host binary replay may normalize convertible SDK word stores
+                 * in memory without relaxing OS admission or device inputs. */
+                (binary && (norm = malloc(n)) != NULL &&
+                 nbg_model_open(data, n, &model) == NBG_DECODE_OK &&
+                 normalize(&model, norm) && open_graph(norm, n, &model, NULL, 0, 0)) ||
                 (!report && !binary && npu_emulator_open(data, n, &model) == NBG_DECODE_OK &&
                  npu_extended_model(&model) && npu_published_model(&model))) {
                 if (extract) {
@@ -1717,6 +1739,7 @@ int main(int argc, char **argv)
                 } else ok = report || evaluate(&model, device_sin ? NPU_SIN_DEVICE : NPU_SIN_SDK, steps);
             }
         } else if (report) fprintf(stderr, "Cannot read a nonempty graph from %s.\n", path);
+        free(norm);
         free(data);
         fclose(f);
         if (report) return !ok;

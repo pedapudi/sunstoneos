@@ -35,6 +35,18 @@ def census(path):
     out['state_bytes']={k:sorted({len(table(26,o[3])) for o in ops if KIND.get(o[0],o[0])==k}) for k in kinds}
     sh=[o for o in ops if o[0]==1]
     out['sh']=[{'op':o[:6],'aux':o[6:],'state_bytes':len(table(26,o[3])),'patches':[p for p in pat[o[4]:o[4]+o[5]]]} for o in sh]
+    # Count issued programs once per shader operation, including shared code.
+    opcodes=collections.Counter()
+    if sh:
+        descriptors=n.section(8)
+        for o in sh:
+            program,aux=struct.unpack_from('<II',descriptors,8*o[1])
+            if aux:
+                raise ValueError(f'unknown shader descriptor at operation {o[1]}')
+            for a,b,cword,d in struct.iter_unpack('<4I',table(24,program)):
+                if a|b|cword|d:  # ignore zero padding
+                    opcodes[hex((a&63) | ((cword>>16&1)<<6))]+=1
+    out['shader_opcodes']=dict(opcodes)
     return out
 if __name__=='__main__':
     import argparse,subprocess,tempfile

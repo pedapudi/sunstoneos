@@ -2726,6 +2726,17 @@ else:
         crop = json.loads((d / 'split/plan.json').read_text())['output_formats']['crop']
         assert (crop['scale'], crop['zero']) == ('0.25', '-7')
 
+        # Pack seven axes without joining a transposed block across the concat axis.
+        x = np.arange(192, dtype='<f4').reshape(2, 2, 2, 3, 2, 2, 2)
+        z = x.transpose(0, 1, 4, 2, 3, 5, 6)
+        nodes = [node('Transpose', ['x'], ['z'], perm=[0, 1, 4, 2, 3, 5, 6]),
+                 node('Concat', ['z', 'z'], ['y'], axis=2)]
+        y = np.concatenate([z, z], axis=2)
+        g = helper.make_graph(nodes, 'packed-axes', [info('x', T.FLOAT, x.shape)],
+                              [info('y', T.FLOAT, y.shape)])
+        compile_sequence(helper.make_model(g), None, work / 'npucc', d / 'packed-axes', fuse=True)
+        assert emulate(d / 'packed-axes', work / 'npucc', dict(x=x))['y'] == y.tobytes()
+
         # Reuse one plan with both stride signs and opposite cropped edges.
         # Preserve both words of every INT64 sample during each gather.
         controls = ['start', 'end', 'axis', 'step']

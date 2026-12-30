@@ -285,10 +285,27 @@ The SDK input readbacks matched. The MobileNet discrepancy remains unexplained.
 The native LSTM also matched within 1.2e−7 when the clip was
 reduced to 0.125 to exercise saturation.
 
-The loader now accepts 36 of 40 distinct nonempty saved SDK binaries
+The 40 distinct nonempty SDK exports include 38 with retained ONNX
+or LiteRT sources. The native compiler built all 38 inference graphs.
+Two detectors leave postprocessing on the CPU. For the two missing
+sources, native mean and resize operations reconstructed from the
+parameters matched 1,532 independently calculated bytes. This checks
+a sample of reference coverage. Compilation alone cannot verify every
+result, device placement or parameter combination.
+
+The loader accepts 36 of these 40 binaries
 directly. The other four require [scalar store conversion](../tools/npu/README.md).
 All 2,184 simulator output bytes survived conversion. This tests compatibility
-with saved binaries. It cannot establish native lowering or numerical parity.
+with saved binaries. The [binary census](../tools/npu-nbg-census.py)
+found 2,278 neural operations, 691 transfers, 284 shaders and 230 stream
+operations. The 38 nonzero shader opcodes include three still missing
+from host replay in pooling and TopK (0x2c, 0x33 and 0x48).
+
+Host instruction replay of the complete SDK digit LSTM (482 operations)
+differed from the simulator by at most 1.70 × 10⁻⁷ on ten output values.
+The mixed shader and stream graph with two heads differed by at most
+9.18 × 10⁻⁶. Both used the same saved input as the SDK. These comparisons
+measure simulator agreement. They do not establish device accuracy.
 
 On 3-3 the SDK batch LSTM with internal stream operations matched 96
 simulator bytes in `1798659338555685066-0fa3c9ae`. Its maximum absolute
@@ -1496,7 +1513,10 @@ matched all 1,805,364 bytes and 25 detections. In separate dispatches the
 124.9 million, and 3×3 depthwise fell from 104.8 to 84.9 million.
 Keep explicit 5×5 padding. Handling the border in each thread saved
 5.0 million copy cycles but added 32.5 million compute cycles in
-`1798667927195652236-6f5bdeec`.
+`1798667927195652236-6f5bdeec`. Keep four outputs per thread for 5×5.
+Wider row reads and skipping idle dot-product threads preserved the
+results but raised joined time to 349.912 ms in `1798669944858222697-c61721a3`.
+The 5×5 stages alone rose from 41.49 to 45.43 million cycles.
 
 On five more [sample images](sources.md), native host emulation matched all
 9,026,820 LiteRT reference bytes and all 125 decoded results. The SDK

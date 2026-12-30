@@ -1455,6 +1455,8 @@ def _shape_parameters(graph, version):
         uses[a.tensor_name] += 1
         uses.update(p.value for p in a.quant_parameter_tensor_names)
     inputs = {v.name: v.type.tensor_type.elem_type for v in graph.input if uses[v.name] == 1}
+    constants = {t.name for t in graph.initializer}
+    constants.update(n.output[0] for n in graph.node if n.op_type == 'Constant' and n.output)
     values = {v.name: v for v in (*graph.input, *graph.value_info, *graph.output)}
 
     def removed(src, dst):
@@ -1477,10 +1479,14 @@ def _shape_parameters(graph, version):
             pos = 3
         if op == 'MaxUnpool':
             pos = 2
-        if len(n.input) <= pos or (name := n.input[pos]) not in inputs:
+        if len(n.input) <= pos or not (name := n.input[pos]):
+            continue
+        live_control = (op in ('CumSum', 'CumProd') or op.startswith('Reduce')) and name not in constants and name in values
+        if name not in inputs and not live_control:
             continue
         try:
             dims = shape(values[name])
+            elem = values[name].type.tensor_type.elem_type
             value = values[n.input[0]]
             can_be_empty = op.startswith('Reduce') or op in ('Split', 'Reshape', 'ConstantOfShape', 'Unpack')
             src = shape(value, allow_empty=can_be_empty)
@@ -1491,17 +1497,17 @@ def _shape_parameters(graph, version):
             continue
         dst = outputs[0]
         attrs = {a.name: helper.get_attribute_value(a) for a in n.attribute}
-        if op == 'Unpack' and inputs[name] == TensorProto.INT64 and not dims:
+        if op == 'Unpack' and name in inputs and inputs[name] == TensorProto.INT64 and not dims:
             axis = attrs.get('axis', -1)
             if len(src) == len(dst) and -len(src) <= axis < len(src):
                 fixed[name] = np.asarray(dst[axis], dtype=np.int64)
             continue
         if (op in ('CumSum', 'CumProd') and src and dst == src and dims in ((), (1,))
-                and inputs[name] in (TensorProto.INT32, TensorProto.INT64)):
-            if len(src) == 1:
-                fixed[name] = np.zeros(dims, dtype=helper.tensor_dtype_to_np_dtype(inputs[name]))
+                and elem in (TensorProto.INT32, TensorProto.INT64)):
+            if len(src) == 1 and name in inputs:
+                fixed[name] = np.zeros(dims, dtype=helper.tensor_dtype_to_np_dtype(elem))
             else:
-                controls[n.output[0]] = (len(src), inputs[name])
+                controls[n.output[0]] = (len(src), elem)
             continue
         if op in _TAPERS or op in ('DFT', 'STFT', 'Col2Im'):
             from spectral import transform_parameters
@@ -1598,7 +1604,7 @@ def _shape_parameters(graph, version):
                 if depth.item() == dst[axis]:
                     fixed[name] = depth.reshape(dims)
             continue
-        if inputs[name] != TensorProto.INT64 or len(dims) != 1:
+        if elem != TensorProto.INT64 or len(dims) != 1:
             continue
         if op in ('Reshape', 'Expand', 'ConstantOfShape', 'MaxUnpool'):
             data = dst
@@ -1648,7 +1654,7 @@ def _shape_parameters(graph, version):
                 if any(d <= 0 or d >= 1 << 63 for d in data):
                     continue
         elif op.startswith('Reduce') and attrs.get('keepdims', 1):
-            if len(src) != len(dst) or any(a != b and b != 1 for a, b in zip(src, dst)):
+            if name not in inputs or len(src) != len(dst) or any(a != b and b != 1 for a, b in zip(src, dst)):
                 continue
             data = [i for i, d in enumerate(src) if d != dst[i]]
             # An extra reduction over a singleton changes no grouping.
@@ -1669,11 +1675,13 @@ def _shape_parameters(graph, version):
                     if dims == (1,) and len(data) == 1 and len(src) <= 6:
                         controls[n.output[0]] = (len(src), other[0], data[0])
                     continue
+                if name not in inputs:
+                    continue
             elif any(src[i] != 1 for i in data):
                 continue
         else:
             continue
-        if len(data) == dims[0]:
+        if name in inputs and len(data) == dims[0]:
             fixed[name] = np.asarray(data, dtype=np.int64)
     return fixed, controls
 
@@ -2617,7 +2625,17 @@ def expand_standard(model, scale_casts, private_ops, counts):
     from tensor_ops import _PROMOTE, _QUANT, lower_math
     # Resolve axis controls before expanding composite reductions. The
     # intermediate reduction can lose the declared result shape.
-    fixed, controls = _shape_parameters(model.graph, version)
+    known_values = {v.name for v in (*model.graph.input, *model.graph.value_info, *model.graph.output)}
+    const_names = {t.name for t in model.graph.initializer}
+    const_names.update(n.output[0] for n in model.graph.node if n.op_type == 'Constant' and n.output)
+    param_graph = model.graph
+    if any((n.op_type in ('CumSum', 'CumProd') or n.op_type.startswith('Reduce'))
+           and len(n.input) > 1 and n.input[1] and n.input[1] not in const_names
+           and (n.input[1] not in known_values or n.input[0] not in known_values or n.output[0] not in known_values)
+           for n in model.graph.node):
+        onnx.checker.check_model(model)
+        param_graph = onnx.shape_inference.infer_shapes(model, check_type=True, strict_mode=True).graph
+    fixed, controls = _shape_parameters(param_graph, version)
     # A length-zero index vector has exactly one possible value.
     for v in model.graph.input:
         t = v.type.tensor_type

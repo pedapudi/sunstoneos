@@ -13,10 +13,13 @@ The loader [decodes](nbg-model.md), [checks](nbg-checksum.md) and
 
 ## Plan for compiler parity
 
-[Issue 12](https://github.com/pedapudi/sunstoneos/issues/12) tracks the
-remaining work. Prioritize gaps that prevent several kinds of inference
-graphs from running. An operator can pass an isolated test while its
-output remains unusable by the next operation.
+[Compiler parity](https://github.com/pedapudi/sunstoneos/issues/12) means
+covering the inference graphs that ACUITY 6.30.22 and IDE 5.11.0 map to
+the A733. Match the input contract, numerical semantics and accelerator
+placement under equivalent settings. Check suspected SDK errors against
+the model specification. Track SDK binary compatibility, instruction
+replay and performance separately. Explore other hardware modes only
+when they solve a demonstrated problem.
 
 1. **Identify missing behavior.** Compare SDK import conditions with the
    instructions it emits and the graphs the native compiler rejects.
@@ -42,8 +45,8 @@ output remains unusable by the next operation.
 
 Once the graph works, move to the next gap unless a correctness risk,
 resource regression, application requirement or shared bottleneck warrants
-deeper work. Confirm placement, numerical behavior and performance on
-the A733 before claiming parity. Host test counts alone cannot show these.
+deeper work. Confirm placement and numerical behavior on the A733.
+Host test counts alone cannot establish either.
 
 ## Graph boundaries and memory
 

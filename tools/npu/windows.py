@@ -4,7 +4,7 @@ from math import isfinite, prod
 from onnx import TensorProto as T, numpy_helper
 
 
-def dynamic_window(n, values, constants, emit, vector):
+def dynamic_window(n, values, constants, emit, vector, *, version=12):
     """A fixed result extent bounds each varying axis independently."""
     x, y = n.input[0], n.output[0]
     pad = n.op_type == 'Pad'
@@ -19,6 +19,9 @@ def dynamic_window(n, values, constants, emit, vector):
         return tuple(d.dim_value for d in t.shape.dim)
 
     src, dst = dims(x), dims(y)
+    dtype = values[x].elem_type
+    if values[y].elem_type != dtype:
+        raise ValueError(f'{n.op_type} must preserve the input type')
     rank = len(src)
     axes = n.input[3] if len(n.input) > 3 else ''
     steps = n.input[4] if len(n.input) > 4 else ''
@@ -26,17 +29,34 @@ def dynamic_window(n, values, constants, emit, vector):
     counts = dims(axes) if axes else (rank,)
     k = counts[0] if len(counts) == 1 else 0
     if (not 1 <= k <= rank <= 6 or len(dst) != rank
-            or (fill and dims(fill) not in ((), (1,)))
+            or (fill and (dims(fill) not in ((), (1,)) or values[fill].elem_type != dtype))
             or dims(n.input[1]) != (2*k if pad else k,)
             or not pad and (dims(n.input[2]) != (k,) or steps and dims(steps) != (k,)
                             or any(m > d for d, m in zip(src, dst)))):
         raise ValueError(f'invalid {n.op_type} controls or output extents')
 
+    bridge = None
+    if dtype in _PAD_NARROW:
+        bridge = ('Cast', T.INT32)
+    elif dtype == T.BFLOAT16 or (dtype == T.FLOAT16 and pad and mode == b'constant'):
+        bridge = ('Cast', T.FLOAT)
+    elif dtype == T.DOUBLE and pad and mode == b'constant':
+        bridge = ('BitCast', T.UINT64)
+    elif dtype not in (*_PAD_DIRECT, T.FLOAT16, T.DOUBLE):
+        raise ValueError(f'unsupported {n.op_type} data type')
+    work_type = bridge[1] if bridge else dtype
+
     def integer(v):
         return vector([v], T.INT32)
 
+    def minimum(a, b):
+        return emit('Min', a, b) if version >= 12 else emit('Where', emit('Less', a, b), a, b)
+
+    def maximum(a, b):
+        return emit('Max', a, b) if version >= 12 else emit('Where', emit('Less', a, b), b, a)
+
     def clip(t, lo, hi):
-        return emit('Min', emit('Max', t, lo), hi)
+        return minimum(maximum(t, lo), hi)
 
     zero, one = integer(0), integer(1)
     # Larger magnitudes are equivalent after clipping to an axis. Retain
@@ -93,12 +113,20 @@ def dynamic_window(n, values, constants, emit, vector):
             # Test membership in the original input, even if the crop
             # removed every sample and only the fill value remains.
             low, high = vector([0] * rank, T.INT32), last
-            fill = fill or vector([0], values[x].elem_type)
+            if bridge and fill:
+                if bridge[0] == 'Cast' and fill in constants and work_type == T.INT32:
+                    fill = vector([int(numpy_helper.to_array(constants[fill]).item())], T.INT32)
+                elif bridge[0] == 'BitCast' and fill in constants:
+                    fill = vector([int(numpy_helper.to_array(constants[fill]).view('u8').item())], T.UINT64)
+                else:
+                    fill = emit(bridge[0], fill, to=work_type)
+            else:
+                fill = fill or vector([0], work_type)
         else:
             # Only the surviving interval participates in an extension.
             after = aligned(emit('Gather', begin, vector(range(k, 2*k)), axis=0))
-            low = emit('Max', emit('Neg', before), zero)
-            high = emit('Add', last, emit('Min', after, zero))
+            low = maximum(emit('Neg', before), zero)
+            high = emit('Add', last, minimum(after, zero))
     else:
         sizes = vector(src, T.INT32)
         start = clip(relative(aligned(begin), sizes), zero, last)
@@ -114,7 +142,9 @@ def dynamic_window(n, values, constants, emit, vector):
         stride = [(d-1) // max(1, m-1) for d, m in zip(src, dst)]
         step = clip(step, vector([-s for s in stride], T.INT32), vector(stride, T.INT32))
 
-    words = 2 if values[x].elem_type in (T.INT64, T.UINT64) else 1
+    if bridge:
+        x = emit(bridge[0], x, to=work_type)
+    words = 2 if work_type in (T.INT64, T.UINT64, T.DOUBLE) else 1
     for i, (d, m) in enumerate(zip(src, dst)):
         if i not in active:
             if d != m:
@@ -132,9 +162,9 @@ def dynamic_window(n, values, constants, emit, vector):
         else:
             span = emit('Sub', right, left)
             period = emit('Mul', span, integer(2)) if mode == b'reflect' else emit('Add', span, one)
-            r = emit('Mod', emit('Sub', p, left), emit('Max', period, one))
+            r = emit('Mod', emit('Sub', p, left), maximum(period, one))
             if mode == b'reflect':
-                r = emit('Min', r, emit('Sub', period, r))
+                r = minimum(r, emit('Sub', period, r))
             index = emit('Add', left, r)
         # Plane addresses cover tall tensors. Only the row width still
         # uses the image extent field.
@@ -153,6 +183,8 @@ def dynamic_window(n, values, constants, emit, vector):
         if pad and mode == b'constant':
             mask = emit('Reshape', emit('Equal', p, index), vector([m] + [1] * (rank-i-1)))
             x = emit('Where', mask, x, fill)
+    if bridge:
+        emit(bridge[0], x, to=dtype, dst=y)
 
 
 def _parameter(n, i, constants, default=None):
@@ -830,7 +862,7 @@ def window(n, a, values, emit, vector, lit, reduce, constants):
     maximum = n.op_type == 'MaxPool'
     dtype = values[x].elem_type
     if pad:
-        if dtype not in _PAD_DIRECT and dtype not in _PAD_NARROW:
+        if dtype not in _PAD_DIRECT and dtype not in _PAD_NARROW and dtype != T.DOUBLE:
             raise ValueError(f'unsupported {n.op_type} data type')
         if values[y].elem_type != dtype:
             raise ValueError(f'{n.op_type} must preserve the input type')
@@ -927,9 +959,12 @@ def window(n, a, values, emit, vector, lit, reduce, constants):
     if transposed:
         unit = unit and not any(extra) and src[2:] == dst[2:]
     bridged = pad and not unit and dtype in _PAD_NARROW
-    work_type = T.INT32 if bridged else dtype
+    bitcast = pad and not unit and dtype == T.DOUBLE
+    work_type = T.INT32 if bridged else T.UINT64 if bitcast else dtype
     if bridged:
         x = emit('Cast', x, to=work_type)
+    elif bitcast:
+        x = emit('BitCast', x, to=work_type)
     pad_fill = None
     for i, (k, stride, dilation) in enumerate(zip(kernel, strides, dilations)):
         size, count = src[base + i], dst[base + i]
@@ -960,6 +995,10 @@ def window(n, a, values, emit, vector, lit, reduce, constants):
                     pad_fill = lit(int(numpy_helper.to_array(constants[fill_name]).item()), work_type)
                 elif bridged and fill_name:
                     pad_fill = emit('Cast', fill_name, to=work_type)
+                elif bitcast and fill_name in constants:
+                    pad_fill = lit(int(numpy_helper.to_array(constants[fill_name]).view('u8').item()), work_type)
+                elif bitcast and fill_name:
+                    pad_fill = emit('BitCast', fill_name, to=work_type)
                 else:
                     # ConvInteger has already subtracted its zero point.
                     pad_fill = fill_name or lit(a.get('value', 0), work_type)
@@ -984,6 +1023,8 @@ def window(n, a, values, emit, vector, lit, reduce, constants):
             x = emit('Abs', x)
         if bridged:
             emit('Cast', x, to=dtype, dst=y)
+        elif bitcast:
+            emit('BitCast', x, to=dtype, dst=y)
         else:
             view(x, dst, dst=y)
         return
