@@ -36,7 +36,10 @@ uses load and store instructions to identify writable images and follows
 circular SRAM transfers. [Issue 41](https://github.com/pedapudi/sunstoneos/issues/41)
 tracks mixed-engine replay and independent arithmetic. The CLI also
 decodes image descriptors, split output channels, byte addition, mixed
-copy and rescale tiles, byte lookups, mean and pooling. It checks the
+copy and rescale tiles, byte lookups, mean and pooling. The [stream processor
+decoder](sp_binary.c) follows conversions, half reductions, row broadcasts,
+pointwise arithmetic and private INT16 buffers between operations. It
+accepts known instruction sequences and rejects unknown ones. It checks the
 five stream-processor programs for Softmax. Convolution and Softmax share
 arithmetic with the graph emulator. Supply the same input bytes as `emulate`
 and a positive budget per dispatch in instructions, cells or multiply-adds. It fails on an

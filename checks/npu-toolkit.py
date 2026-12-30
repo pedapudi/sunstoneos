@@ -94,7 +94,8 @@ for case in fixtures['graphs']:
 # and the SP's signed zero when a small negative result is flushed.
 graph.write_bytes(run('compile', 'convert', 2, 1, 1, 4, 'f16', 'q12'))
 half = struct.pack('<8e', -9, -1.5/4096, -0.0, 0.5/4096, 1.5/4096, 2.5/4096, 1, 9)
-assert run('emulate', graph, data=half) == struct.pack('<8h', -32768, -2, 0, 0, 2, 2, 4096, 32767)
+for cmd in [('emulate',), ('emulate-binary', 8)]:
+    assert run(*cmd, graph, data=half) == struct.pack('<8h', -32768, -2, 0, 0, 2, 2, 4096, 32767)
 graph.write_bytes(run('compile', 'convert', 6, 'q16', 'f16'))
 fixed = struct.pack('<6h', -1, 1, 4, 2049, 2051, 32767)
 assert run('emulate', graph, data=fixed) == struct.pack('<6e', -0., 0., 4/65536, 2048/65536, 2052/65536, .5)
@@ -1496,7 +1497,8 @@ for op, a, b, expected in [('mul', 16385, 4097, 8194), ('add', 0x4000, 0x0801, 8
                            ('add', 0x0800, 0x03ff, 0), ('sub', 0x3800, 0x3c00, -2048)]:
     graph.write_bytes(run('compile', op, 3, 17))
     raw = struct.pack('<H', a)*51 + struct.pack('<H', b)*51
-    assert run('emulate', graph, data=raw) == struct.pack('<h', expected)*51
+    for cmd in [('emulate',), ('emulate-binary', 51)]:
+        assert run(*cmd, graph, data=raw) == struct.pack('<h', expected)*51
 run('emulate', graph, data=raw[:-1], reject=True)
 run('emulate', graph, data=raw + b'x', reject=True)
 run('emulate', graph, data=b'\x00\x7c' + raw[2:], reject=True)
@@ -1511,7 +1513,8 @@ raw = struct.pack('<5h5h5e', 1, 3, -3, 32767, -32768, 1, 1, 1, 4, 4, 0, 1/16, -1
 for op in ('mul-add', 'mul-add-rhs'):
     nb = run('compile', op, 1, 5, 'q1', 'q3', 'f16', 'q3', 'q4')
     graph.write_bytes(nb)
-    assert run('emulate', graph, data=raw) == struct.pack('<5h', 0, 5, -5, -2, 0)
+    for cmd in [('emulate',), ('emulate-binary', 5)]:
+        assert run(*cmd, graph, data=raw) == struct.pack('<5h', 0, 5, -5, -2, 0)
 # A valid checksum cannot make a mismatched consumer scale canonical.
 graph.write_bytes(nbg_fixture.rewrite(nb, lambda s: struct.pack_into('<I', s[nbg_fixture.NN], (48+23)*4, 1 << 25)))
 run('emulate', graph, data=raw, reject=True)

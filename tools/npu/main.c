@@ -1641,7 +1641,8 @@ static int evaluate(const struct nbg_model *m, enum npu_sin_mode mode, uint32_t 
             ok = run_vision(m, input, output, sdk, steps);
         else if (kind == 6 && m->sections[NBG_COEFF_TABLE].bytes)
             ok = lookup_binary(m, input, output, steps) || softmax_binary(m, input, output, steps);
-        else if (kind == 6) ok = mean_binary(m, input, output, steps);
+        else if (kind == 6 || (!image && kind == 2 && !m->sections[NBG_COEFF_TABLE].bytes))
+            ok = sp_binary(m, input, output, steps);
         else ok = run_binary(m, input, output, steps, 0);
     } else if (output && (sdk || (image && m->sections[NBG_MEMORY_POOL].bytes)))
         ok = run_vision(m, input, output, sdk, 0);

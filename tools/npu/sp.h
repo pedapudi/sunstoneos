@@ -77,7 +77,7 @@ static inline float sp_sum16(const float lanes[16])
 
 #ifdef NBG_MODEL_OFFLINE
 struct nbg_model;
-int mean_binary(const struct nbg_model *, const void *input, void *output, uint32_t steps);
+int sp_binary(const struct nbg_model *, const void *input, void *output, uint32_t steps);
 int lookup_binary(const struct nbg_model *, const void *input, void *output, uint32_t steps);
 #endif
 #endif

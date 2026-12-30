@@ -1488,6 +1488,16 @@ bytes and graph storage grew from 425,984 to 434,176 bytes. The write
 counter fell 43.5%. The 5.711 ms difference in joined time does not
 establish a sustained speedup.
 
+With the same 316 jobs and input, sharing channel setup across pixels
+and widening 3×3 row loads cut joined time from 397.855 to 345.166 ms
+in [run 1798668090080752477-ab09e676](evidence/npu.jsonl). Both submissions
+matched all 1,805,364 bytes and 25 detections. In separate dispatches the
+93 convolution and rescale pairs used 100.2 million cycles, down from
+124.9 million, and 3×3 depthwise fell from 104.8 to 84.9 million.
+Keep explicit 5×5 padding. Handling the border in each thread saved
+5.0 million copy cycles but added 32.5 million compute cycles in
+`1798667927195652236-6f5bdeec`.
+
 On five more [sample images](sources.md), native host emulation matched all
 9,026,820 LiteRT reference bytes and all 125 decoded results. The SDK
 simulator differed from LiteRT at 232,431 box and 91,903 class bytes.
