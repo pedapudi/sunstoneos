@@ -21,6 +21,14 @@ The ONNX, LiteRT, LeNet, ShuffleNet and Mimus commands build and reuse
 to pin a binary. An unsupported graph fails explicitly. There is no
 automatic fallback to the SDK or the CPU.
 
+For a trusted directory-format SDK graph refused for a shader word store,
+`npucc normalize sdk.nb > graph.nb` converts full-mask scalar INT32 and
+explicit-address FP32 output stores to the native raw-word layout. It
+requires unquantized, tightly packed outputs and separate program and
+state rows. It verifies the source checksums and runs OS admission on
+the result before emitting any bytes. It preserves the SDK graph's port
+types and arithmetic. Check them against the original model separately.
+
 The compiler and emulator need no container. For instruction-level checks,
 `npucc emulate-binary STEPS FILE [OFFSET BYTES]` reads native shaders,
 transfers and bindings directly from a graph or a region slice. It also
@@ -180,7 +188,6 @@ Transpose can move the selected axis. Explicit squeeze and unsqueeze
 can change fixed singleton axes. A constant ONNX reshape must preserve
 the products of dimensions on each side of the selected axis. LiteRT
 `WHERE` and `UNIQUE` can feed casts and these axis changes directly.
-Reductions over the selected axis would also read padding.
 
 For `Compress`, `NonZero` and `Unique`, leave the selected dimension
 symbolic if its length can change. If you declare a length, the host emulator
@@ -190,8 +197,10 @@ the valid rows. In C, call `npu_model_rows` after acquiring the fence.
 Each row starts `stride_bytes` after the previous one and contains `count`
 items of `item_bytes` each. Zero items is valid. The view borrows output
 storage until the next submission. A reduction along fixed axes keeps the
-live count. Reducing across the selected axis would include padding, so
-that case is rejected.
+live count. Across the selected axis, ONNX sum, product, L1, L2 and sum
+of squares replace padding with the reduction identity. An empty selection
+gives one for a product and zero for the others. Other reductions across
+that axis remain unsupported.
 
 LiteRT `WHERE` and a terminal transpose of ONNX `NonZero` return one row of
 INT64 coordinates per match. In the borrowed view, each item contains all

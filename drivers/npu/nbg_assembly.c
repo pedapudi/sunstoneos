@@ -877,7 +877,7 @@ struct residual_group {
     struct image_write recent[3], pool;
     uint32_t lanes, read, added, bank, inputs;
     struct window saved_kernel, result;
-    int invalid, fused;
+    int invalid, fused, signed_ports;
 };
 
 static int apart(struct window a, struct window b)
@@ -921,7 +921,22 @@ static int image_step(struct residual_group *g, const struct operation_image *op
     int depthwise = d[22] >> 17 & 1, reuse = d[22] >> 16 & 1;
     if (depthwise && ci != 1) return 0;
     if (depthwise) ci = co;
-    if (!nbg_image_filter(d, fused) || (d[0] & 0xf8000003) != 0xe0000002 || (d[1] & 63) || (d[3] & 63) != 8 ||
+    /* The SDK converts signed ports at the boundaries. Internal images
+     * are unsigned. Signed kernels carry a scale with each bias. */
+    if (number == 1) {
+        struct nbg_tensor t;
+        if (!nbg_model_tensor(m, NBG_INPUT, 0, &t)) return 0;
+        g->signed_ports = t.format == 3;
+    }
+    unsigned scaled = g->signed_ports && (d[18] & (1u << 26));
+    unsigned types = scaled << 1;
+    if (g->signed_ports && number == 1) types |= 8;
+    if (g->signed_ports && last) types |= 32;
+    int reduction = g->signed_ports && last && w == 1 && h == 1;
+    if (reduction && (wi != (d[0] >> 2 & 15) || hi != (d[8] >> 12 & 15) ||
+                      (d[2] & 63) || depthwise || step != 1)) return 0;
+    if (!nbg_image_byte_controls(d, fused, 0, scaled, reduction) || (d[0] & 0xf8000003) != 0xe0000002 ||
+        (d[1] & 63) != types || (d[3] & 63) != 8 ||
         !(d[0] >> 20 & 127) || (d[2] & 0x02ffffc0) || (d[4] & 0xc000) != 0x4000 || (d[15] & 0x003ffc03) || !wi || !hi ||
         !ci || !co || w % step || h % step || (d[16] & 65535) != wi || (d[17] & 65535) != w / step ||
         (!fused && (d[29] != 0x7f800000 || d[30] != 0xff800000 || slot[INPUT2_END] != UINT32_MAX)))
@@ -931,7 +946,7 @@ static int image_step(struct residual_group *g, const struct operation_image *op
     const struct nbg_relocation *coeff = &nn[slot[WEIGHTS]];
     struct nbg_span filters;
     if (coeff->source_offset || !nbg_model_table(m, NBG_COEFF_TABLE, bank, &filters) ||
-        co < 8 || !image_bank(filters, co, 0) ||
+        co < 8 || !image_bank(filters, co, scaled) ||
         ((d[8] & 8) == 0 && (uint64_t)d[11] + filters.bytes + 192 > d[12]))
         return 0;
     struct image_write x = {
@@ -966,9 +981,23 @@ static int image_step(struct residual_group *g, const struct operation_image *op
     uint32_t end_word = out == 3 ? 0x0bffffffu : out == 2 ? 0x03ffffffu : (uint32_t)(in != 8) << 26;
     if ((in != 8) != !!y.refill.hi || d[19] != end_word ||
         (d[21] & 0x03ffffff) != (in == 8 ? 0u : 0x03ffffffu)) return 0;
+    if (reduction) {
+        /* A full-image filter can reshape the preceding dense result,
+         * but must consume the same contiguous bytes in the same ring. */
+        const struct image_write *prev = g->recent;
+        if (in != 8 || reuse || x.at != prev->at || x.ring.lo != prev->ring.lo || x.ring.hi != prev->ring.hi ||
+            x.pitch != x.pixels || prev->pitch != prev->pixels ||
+            (uint64_t)ci * x.pitch != (uint64_t)prev->channels * prev->pitch) return 0;
+    }
     if (cache & 8) {
-        if (fused || in != 8 || out == 3 || depthwise || reuse || (d[0] & 63) != 6 || cache != (last ? 0xa08u : 0xc8u))
-            return 0;
+        /* Bits 11:6 are the partial-cache pattern. The mode and unit
+         * are in bits 5:0. The cache window is checked separately. */
+        if (fused || in != 8 || out == 3 || depthwise || reuse || (!reduction && (d[0] & 63) != 6) ||
+            (cache & 63) != 8 || !(cache >> 6)) return 0;
+        if (g->signed_ports) {
+            unsigned size = d[12] - d[11];
+            if (size < 2560 || filters.bytes <= size) return 0;
+        } else if (cache != (last ? 0xa08u : 0xc8u)) return 0;
     } else if (cache != (unsigned)(in != 8) + (reuse ? 0 : 4)) return 0;
     /* A packed producer and its two reads can use different spatial
      * reshapes. Compare strides and track coverage in bytes per group. */
@@ -979,8 +1008,8 @@ static int image_step(struct residual_group *g, const struct operation_image *op
             x.at != g->pool.at + g->read || il * x.pixels > x.pitch - g->read)
             return 0;
         g->read += il * x.pixels;
-    } else if (in != 1 || x.ring.hi || x.at || il != ci || x.pitch != il * x.pixels ||
-               x.pitch != plan->buffers[NBG_ALLOC_INPUT].payload_bytes)
+    } else if (in != 1 || x.ring.hi || x.at || il != (g->signed_ports ? 1 : ci) || x.pitch != il * x.pixels ||
+               (uint64_t)ci * x.pixels != plan->buffers[NBG_ALLOC_INPUT].payload_bytes)
         return 0;
     if (out == 8) {
         if (ol != 1 || y.pitch < y.pixels || (uint64_t)(co - 1) * y.pitch + y.pixels > y.ring.hi - y.ring.lo) return 0;
@@ -1034,6 +1063,7 @@ static int image_step(struct residual_group *g, const struct operation_image *op
                 return 0;
             g->added += lanes * w;
         } else {
+            if (source[slot[INPUT2]] != 8) return 0;
             struct image_write z = {
                 .ring = skip, .at = b->source_offset, .pixels = y.pixels, .pitch = pitch, .channels = co};
             /* The skip was produced before expansion and depthwise.
@@ -1359,7 +1389,7 @@ static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
     /* Word 33 is zero for an absent operand. In VIP SRAM it holds
      * the ring size in 32-byte units. Elsewhere the ordinary linear
      * form is 1 (0 for a batched matrix product), with a disabled end.
-     * Fused UINT8 pointwise projections keep both the primary and
+     * Fused byte pointwise projections keep both the primary and
      * result in SRAM. Unlike an ordinary secondary, a packed skip
      * uses bits 30:27 of word 33 to encode channels per group. */
     int fused = 0;
@@ -1369,7 +1399,11 @@ static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
         (source[slot[INPUT2]] == 3 || source[slot[INPUT2]] == 8)) {
         struct nbg_tensor x, y;
         if (!nbg_model_tensor(m, NBG_INPUT, 0, &x) || !nbg_model_tensor(m, NBG_OUTPUT, 0, &y)) return 0;
-        fused = x.format == 2 && y.format == 2 && x.quantization == 2 && y.quantization == 2;
+        /* Signed SRAM-only skips already have a separate admission path.
+         * A packed pool operand requires the full image proof, including
+         * every SRAM skip before and after it. */
+        fused = (x.format == 2 || (x.format == 3 && source[slot[INPUT2]] == 3)) &&
+                y.format == x.format && x.quantization == 2 && y.quantization == 2;
     }
     if (!second) {
         if (word(image->nn + 132)) return 0;
@@ -1521,7 +1555,7 @@ static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
     if (group) {
         group->fused |= fused;
         if (!group->invalid && (slot[WEIGHTS] == UINT32_MAX ||
-            !image_step(group, image, nn, slot, source, tensor_index[slot[WEIGHTS]], m, plan, fused, number)))
+            !image_step(group, image, nn, slot, source, tensor_index[slot[WEIGHTS]], m, plan, second, number)))
             group->invalid = 1;
     }
     if (!nbg_relocate(image->command, image->command_bytes, &command, 1) ||

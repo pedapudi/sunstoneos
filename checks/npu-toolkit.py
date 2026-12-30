@@ -325,6 +325,19 @@ assert run('emulate', graph, data=b'\0\1\1') == struct.pack('<3i', 0, 1, 1)
 graph.write_bytes(nbg_fixture.rewrite(widen, lambda s: struct.pack_into(
     '<I', s[nbg_fixture.STATES], 40+76+12, 0x444040b2)))
 run('inspect', graph, reject=True)
+run('normalize', graph, reject=True)  # Descriptor and instruction disagree.
+
+
+def signed_store(s):
+    # Set the signed store flag and type on the final instruction.
+    offset, length = struct.unpack_from('<II', s[25])  # Program table
+    code, at = s[19], offset + length - 16
+    a, b, c, d = struct.unpack_from('<4I', code, at)
+    struct.pack_into('<4I', code, at, a | 1 << 11, b, c | 1 << 30, d)
+
+
+graph.write_bytes(nbg_fixture.rewrite(graph.read_bytes(), signed_store))
+assert run('normalize', graph) == widen
 
 # All finite half codes in unsigned order, including both zeros. The SDK
 # ran 62 batches of 1024 per op. The emulator can handle them in one call.
@@ -2160,10 +2173,12 @@ else:
                  node('OptionalGetElement', ['opt'], ['values']),
                  node('Transpose', ['values'], ['cols']),
                  node('Cast', ['cols'], ['codes'], to=6),
-                 node('ReduceMax', ['cols', 'axis'], ['peak'], keepdims=0)]
+                 node('ReduceMax', ['cols', 'axis'], ['peak'], keepdims=0),
+                 node('ReduceSum', ['cols', 'live_axis'], ['total'], keepdims=0)]
         g = helper.make_graph(nodes, 'selected', [info('x', 1, [3, 2]), info('mask', 9, [3])],
-                              [info('codes', 6, [2, 'n']), info('peak', 1, ['n'])],
-                              [helper.make_tensor('pos', 7, [], [-1]), helper.make_tensor('axis', 7, [1], [0])])
+                              [info('codes', 6, [2, 'n']), info('peak', 1, ['n']), info('total', 1, [2])],
+                              [helper.make_tensor('pos', 7, [], [-1]), helper.make_tensor('axis', 7, [1], [0]),
+                               helper.make_tensor('live_axis', 7, [1], [1])])
         path = d / 'selected'
         model = helper.make_model(g, opset_imports=[helper.make_opsetid('', 18)])
         compile_sequence(model, None, work / 'npucc', path, fuse=True)
@@ -2171,6 +2186,7 @@ else:
         for live in (x[:, 0] > 0, x[:, 0] > 5):
             got = emulate(path, work / 'npucc', dict(x=x, mask=live), steps=5000000)
             assert got == dict(codes=(-x[live].T).astype('<i4').tobytes(),
+                               total=(-x[live].T).sum(axis=1).tobytes(),
                                peak=(-x[live]).max(axis=1).tobytes())
 
         # Unique values and counts share a dynamic length. The inverse

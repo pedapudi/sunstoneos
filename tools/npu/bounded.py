@@ -1,4 +1,4 @@
-"""Lower bounded NonZero, Compress and Unique outputs through elementwise, layout and static-axis reduction consumers."""
+"""Lower bounded NonZero, Compress and Unique outputs through elementwise, layout and reduction consumers."""
 from copy import deepcopy
 import math
 
@@ -9,16 +9,20 @@ from sequence import _POINTWISE
 from tensor_ops import TYPES
 
 # Each element's result depends only on the corresponding live inputs.
-# Shape queries and reductions across the live axis would see the padding or capacity.
+# Shape queries and reductions without an exact padding identity would observe padding or capacity.
 _ELEMENTWISE = _POINTWISE | {
     'Identity', 'Cast', 'CastLike', 'BitCast', 'BitwiseNot', 'IsInf', 'IsNaN', 'Not',
     'And', 'BitShift', 'BitwiseAnd', 'BitwiseOr', 'BitwiseXor', 'Equal', 'Greater',
     'GreaterOrEqual', 'Less', 'LessOrEqual', 'Or', 'Where', 'Xor', 'Mod',
 }
-_REDUCE = {
-    'ReduceSum', 'ReduceMean', 'ReduceMax', 'ReduceMin', 'ReduceProd',
-    'ReduceL1', 'ReduceL2', 'ReduceLogSum', 'ReduceLogSumExp', 'ReduceSumSquare',
+_LIVE_REDUCE = {
+    'ReduceSum': 0,
+    'ReduceProd': 1,
+    'ReduceL1': 0,
+    'ReduceL2': 0,
+    'ReduceSumSquare': 0,
 }
+_REDUCE = _LIVE_REDUCE.keys() | {'ReduceMean', 'ReduceMax', 'ReduceMin', 'ReduceLogSum', 'ReduceLogSumExp'}
 _INDEX_REDUCE = {'ArgMax', 'ArgMin'}
 
 
@@ -113,8 +117,13 @@ def _reshape_dims(dims, req, allowzero):
     return tuple(out)
 
 
-def _reduction_state(n, sid, dims, capacity, dtype, output, states, values, initializers, producers, version):
-    """Propagate a bounded live axis through reductions over other static axes only."""
+def _reduction_plan(n, sid, dims, capacity, dtype, output, states, values, initializers, producers, version):
+    """Classify a reduction over a bounded tensor.
+
+    Returns ('bounded', (sid, out_dims, capacity, out_dtype)) when the live axis
+    is preserved, ('close', (sid, dims, capacity, dtype, live_axis, identity, out_shape))
+    when the live axis is reduced with an exact padding/empty identity, or None.
+    """
     op = n.op_type
     if n.input[0] not in states:
         return None
@@ -125,6 +134,7 @@ def _reduction_state(n, sid, dims, capacity, dtype, output, states, values, init
     if keepdims not in (0, 1) or output.elem_type != out_dtype:
         return None
 
+    noop = 0
     if op in _INDEX_REDUCE:
         axes = [attrs.pop('axis', 0)]
         if len(n.input) != 1 or (version >= 12 and attrs.pop('select_last_index', 0) not in (0, 1)):
@@ -136,24 +146,49 @@ def _reduction_state(n, sid, dims, capacity, dtype, output, states, values, init
         axes = []
         if len(n.input) == 2 and n.input[1]:
             axes = _const_int64_vector(n.input[1], initializers, producers, states, values)
-        if axes is None or (not axes and not noop):
+        if axes is None:
             return None
     else:
-        axes = attrs.pop('axes', ())
-        if len(n.input) != 1 or not axes:
+        axes = list(attrs.pop('axes', ()))
+        if len(n.input) != 1:
             return None
 
     lo = -rank if version >= 11 else 0
     if attrs or any(not lo <= axis < rank for axis in axes):
         return None
-    reduced = {axis % rank for axis in axes}
-    if len(reduced) != len(axes) or dims.index(None) in reduced:
-        return None
+    if not axes:
+        reduced = set() if noop else set(range(rank))
+    else:
+        reduced = {axis % rank for axis in axes}
+        if len(reduced) != len(axes):
+            return None
+
+    live_axis = dims.index(None)
     out_dims = tuple(1 if i in reduced else d for i, d in enumerate(dims) if keepdims or i not in reduced)
     size = helper.tensor_dtype_to_np_dtype(out_dtype).itemsize
     if math.prod(capacity if d is None else d for d in out_dims) * size >= 2**32:
         return None
-    return sid, out_dims, capacity, out_dtype
+    if live_axis in reduced:
+        if op not in _LIVE_REDUCE:
+            return None
+        if math.prod(capacity if d is None else d for d in dims) * max(4, size) >= 2**32:
+            return None
+        return 'close', (sid, dims, capacity, dtype, live_axis, _LIVE_REDUCE[op], list(out_dims))
+    return 'bounded', (sid, out_dims, capacity, out_dtype)
+
+
+def _static_output_ok(value_info, expected_shape, expected_type):
+    if not value_info.type.HasField('tensor_type'):
+        return False
+    tt = value_info.type.tensor_type
+    if tt.elem_type not in (0, expected_type):
+        return False
+    if not tt.HasField('shape'):
+        return True
+    dims = tt.shape.dim
+    return len(dims) == len(expected_shape) and all(
+        not d.HasField('dim_value') or d.dim_value == target for d, target in zip(dims, expected_shape)
+    )
 
 
 def _consumer_state(n, states, values, initializers, producers, annotated, version):
@@ -206,8 +241,9 @@ def _consumer_state(n, states, values, initializers, producers, annotated, versi
         new_dims = None if req is None else _reshape_dims(dims, req, allowzero)
         return None if new_dims is None else (sid, new_dims, capacity, dtype)
     if op in _REDUCE or op in _INDEX_REDUCE:
-        return _reduction_state(n, sid, dims, capacity, dtype, output, states, values,
-                                initializers, producers, version)
+        plan = _reduction_plan(n, sid, dims, capacity, dtype, output, states, values,
+                               initializers, producers, version)
+        return plan[1] if plan is not None and plan[0] == 'bounded' else None
     if op not in _ELEMENTWISE or any(s[:-1] != bound[0][:-1] for s in bound[1:]):
         return None
     size = helper.tensor_dtype_to_np_dtype(output.elem_type).itemsize
@@ -437,6 +473,8 @@ def lower(model, private_ops):
     # Reject a selection if any branch could observe the padded tail.
     states = {}
     sid_tensors = {sid: list(seeds) for sid, seeds in cand_seeds.items()}
+    closures = {}
+    closed = set()
     invalid = set()
     fused_drops = set(cand_drop.values())
     for idx, n in enumerate(pg.node):
@@ -445,8 +483,26 @@ def lower(model, private_ops):
             invalid.update(sources)
             states.update(cand_seeds.get(idx, {}))
         elif sources:
-            state = (None if len(sources) > 1 or not sources.isdisjoint(invalid) else
-                     _consumer_state(n, states, values, initializers, producers, annotated, version))
+            if len(sources) > 1 or not sources.isdisjoint(invalid):
+                invalid.update(sources)
+                continue
+            if (not n.domain and n.op_type in _LIVE_REDUCE and len(n.output) == 1
+                    and n.output[0] and n.output[0] not in annotated and n.input[0] in states):
+                sid, dims, capacity, dtype = states[n.input[0]]
+                output = values.get(n.output[0])
+                plan = (None if output is None or output.elem_type not in TYPES else
+                        _reduction_plan(n, sid, dims, capacity, dtype, output, states, values,
+                                        initializers, producers, version))
+                if plan is not None and plan[0] == 'close':
+                    out_name = n.output[0]
+                    out_shape = plan[1][6]
+                    if out_name in outputs and not _static_output_ok(outputs[out_name], out_shape, dtype):
+                        invalid.update(sources)
+                    else:
+                        closures[idx] = plan[1]
+                        closed.add(sid)
+                    continue
+            state = _consumer_state(n, states, values, initializers, producers, annotated, version)
             if state is None:
                 invalid.update(sources)
             else:
@@ -473,7 +529,7 @@ def lower(model, private_ops):
             shape = [capacity if d is None else d for d in dims]
             obs.append((name, shape, dtype, math.prod(shape[:axis]), capacity, math.prod(shape[axis + 1:])))
         else:
-            if obs or spec[0] == 'Unique' and spec[7][2]:
+            if obs or sid in closed or spec[0] == 'Unique' and spec[7][2]:
                 targets[sid] = spec, obs, expected
                 if sid in cand_drop:
                     drop.add(cand_drop[sid])
@@ -519,9 +575,30 @@ def lower(model, private_ops):
         return (vals, order) if keep_values else order
 
     rewritten_outputs = set()
+    count_of = {}
+    valid_masks = {}
+    float_types = (T.FLOAT, T.FLOAT16, T.DOUBLE, T.BFLOAT16)
     for idx, n in enumerate(rg.node):
         if idx in drop:
             rewritten_outputs.add(n.output[0])
+            continue
+        if idx in closures and closures[idx][0] in targets:
+            sid, dims, capacity, dtype, live_axis, identity, out_shape = closures[idx]
+            idx_shape = tuple(capacity if i == live_axis else 1 for i in range(len(dims)))
+            mkey = (sid, idx_shape)
+            if mkey not in valid_masks:
+                import numpy as np
+                pos_name = fresh()
+                positions = np.arange(capacity, dtype=np.uint32).reshape(idx_shape)
+                rg.initializer.append(onnx.numpy_helper.from_array(positions, pos_name))
+                valid_masks[mkey] = emit('Less', pos_name, count_of[sid])
+            fill = float(identity) if dtype in float_types else int(identity)
+            n.input[0] = emit('Where', valid_masks[mkey], n.input[0], lit(fill, dtype))
+            nodes.append(n)
+            out_name = n.output[0]
+            rewritten_outputs.add(out_name)
+            if out_name in out_map:
+                out_map[out_name].CopyFrom(helper.make_tensor_value_info(out_name, dtype, out_shape))
             continue
         if idx not in targets:
             nodes.append(n)
@@ -529,8 +606,10 @@ def lower(model, private_ops):
         target, obs, expected = targets[idx]
         rewritten_outputs.update(sid_tensors[idx])
         count_name = None
-        if obs:
+        if obs or idx in closed:
             count_name = fresh()
+            count_of[idx] = count_name
+        if obs:
             rg.output.append(helper.make_tensor_value_info(count_name, T.UINT32, []))
             for name, out_shape, out_dtype, outer, capacity, inner in obs:
                 out_map[name].CopyFrom(helper.make_tensor_value_info(name, out_dtype, out_shape))

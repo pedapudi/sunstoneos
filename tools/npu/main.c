@@ -5,6 +5,8 @@
 #include "softmax.h"
 #include "sp.h"
 #include "nbg_assembly.h"
+#include "nbg_checksum.h"
+#include "nbg_crc.h"
 #include "npu-graph-index.h"
 #include <inttypes.h>
 #include <stdio.h>
@@ -998,6 +1000,114 @@ static int open_graph(const void *data, size_t bytes, struct nbg_model *m,
     return 0;
 }
 
+/* Rewrite the store, never the value. Both addressing modes read the low
+ * word of a temporary. Re-encode the original instruction first to exclude
+ * predicates, modifiers, packed modes and non-temporary operands. */
+static int raw_stores(uint32_t *code, size_t words, unsigned slot, int integer)
+{
+    int found = 0;
+    for (uint32_t *p = code; p < code + words; p += 4) {
+        uint32_t a = p[0], b = p[1], c = p[2], d = p[3];
+        unsigned op = (a & 63) | ((c >> 16 & 1) << 6);
+        /* A packed control table may span the descriptor uniform. */
+        if ((d >> 28) == 4) return 0;
+        /* Permit direct uniforms only. The only non-image use of the
+         * descriptor is its base address in a plane address calculation. */
+        if (((c >> 3 & 7) == 2 && (c & 7)) ||
+            ((d & 7) == 2 && (c >> 27 & 7)) ||
+            ((d >> 28) == 2 && (d >> 25 & 7))) return 0;
+        if ((d & 7) == 2 && (c >> 7 & 511) == slot) return 0;
+        if ((d >> 28) == 2 && (d >> 4 & 511) == slot &&
+            (op != 0x4c || d != (0x20000008u | slot << 4))) return 0;
+        if ((c >> 3 & 7) != 2) continue;
+        unsigned first = b >> 12 & 511;
+        if (first + 1 == slot && (op == 0x34 || op == 0x35 || op == 0x79 || op == 0x7a)) return 0;
+        if (first != slot) continue;
+        if (op != 0x35 && !(integer && op == 0x7a)) return 0;
+        uint32_t expected[4];
+        shader_instruction(expected, op, integer, UINT32_MAX, 15);
+        expected[0] |= (unsigned)integer << 11;
+        expected[1] = 1u << 10;
+        shader_source(expected, 0, 2, slot, 0xe4);
+        shader_source(expected, 1, 0, c >> 7 & 511, c >> 17 & 255);
+        shader_source(expected, 2, 0, d >> 4 & 511, d >> 14 & 255);
+        if ((d >> 14 & 3) || memcmp(expected, p, sizeof expected)) return 0;
+        p[0] &= ~(1u << 11);
+        p[2] &= ~(1u << 30);
+        found = 1;
+    }
+    return found;
+}
+
+static int normalize(const struct nbg_model *m, unsigned char *out)
+{
+    const struct nbg_section *sh = &m->sections[NBG_SH], *sums = &m->sections[NBG_SECTION_CHECKSUM];
+    struct nbg_checksum checksum;
+    int changed = 0;
+    if (m->header.version != NBG_MODEL_DIRECTORY_VERSION || (sh->offset | sums->offset) % 4 ||
+        nbg_checksum_verify(m->data, m->bytes, &checksum) != NBG_CHECKSUM_MATCH) return 0;
+    memcpy(out, m->data, m->bytes);
+    const unsigned char *state_end = m->data, *code_end = m->data;
+    for (unsigned i = 0; i < m->header.operation_count; ++i) {
+        struct nbg_operation op;
+        struct nbg_span s, p;
+        /* Disjoint rows prevent an edit from changing another dispatch. */
+        if (!nbg_model_operation(m, i, &op) || !nbg_model_table(m, NBG_LOAD_STATES_TABLE, op.state, &s) ||
+            s.data < state_end) return 0;
+        state_end = s.data + s.bytes;
+        if (op.kind != 1) continue;
+        /* One program relocation and at most 256 uniform words. */
+        if (op.patch_count > 257 || op.index >= sh->bytes / 8) return 0;
+        uint32_t row = ((const uint32_t *)(m->data + sh->offset))[2*op.index];
+        if (!nbg_model_table(m, NBG_PPU_INSTR_TABLE, row, &p) || p.data < code_end ||
+            p.bytes % 16 || (p.data - m->data) % 4 || (s.data - m->data) % 4) return 0;
+        code_end = p.data + p.bytes;
+        for (unsigned j = 0; j < op.patch_count; ++j) {
+            struct nbg_patch r;
+            struct nbg_tensor t;
+            if (!nbg_model_patch(m, op.first_patch + j, &r)) return 0;
+            if (r.source != 2) continue;
+            if (!nbg_model_tensor(m, NBG_OUTPUT, r.index, &t) || r.destination < 4 ||
+                r.destination % 4 || (uint64_t)r.destination + 40 > s.bytes) return 0;
+            uint32_t *u = (uint32_t *)(out + (s.data - m->data) + r.destination);
+            uint32_t format = u[3] & ~0x1000u;
+            if (format == 0x44404032) continue;
+            int integer = t.format == EX_I32;
+            if ((!integer && t.format != EX_F32) || t.quantization || r.source_offset ||
+                format != (integer ? 0x444040b2u : 0x44404002u) ||
+                (u[-1] & ~0xf8u) != 0x0804d800 || u[5] != u[-1] + 4 || u[8] || u[9] ||
+                u[1] != (u[2] & 65535)*4 || (uint64_t)u[6]*u[7] != t.logical_bytes ||
+                ((u[2] >> 16) > 1) != !!(u[3] & 0x1000)) return 0;
+            for (unsigned k = 0; k < op.patch_count; ++k) {
+                struct nbg_patch q;
+                if (!nbg_model_patch(m, op.first_patch + k, &q) ||
+                    (k != j && q.destination - r.destination < 40)) return 0;
+            }
+            if (!raw_stores((uint32_t *)(out + (p.data - m->data)), p.bytes / 4,
+                            (u[-1] & 255) / 4, integer)) return 0;
+            changed = 1;
+            u[3] = 0x44404032 | (u[3] & 0x1000);
+        }
+    }
+    if (!changed) return 0;
+    /* Preserve the original directory order and section coverage. The
+     * primary CRC treats each listed section checksum as zero. */
+    uint32_t *checks = (uint32_t *)(out + sums->offset), *b = (uint32_t *)out;
+    for (unsigned j = 0; j < sums->bytes / 4; j += 2) checks[j+1] = 0;
+    uint32_t crc = UINT32_MAX;
+    for (unsigned j = 0; j < b[14]; ++j) {
+        const uint32_t *entry = b + 15 + 11*j;
+        crc = nbg_crc_update(crc, out + entry[1], entry[3]);
+    }
+    b[3] = ~crc;
+    for (unsigned j = 0; j < sums->bytes / 4; j += 2) {
+        const struct nbg_section *s = &m->sections[checks[j]-1];
+        checks[j+1] = ~nbg_crc_update(UINT32_MAX, out + s->offset, s->bytes);
+    }
+    struct nbg_model result;
+    return open_graph(out, m->bytes, &result, NULL, 0, 0);
+}
+
 /* sequence.py sends one little-endian uint32 length before each graph. */
 static int inspect_stream(struct nbg_model *m)
 {
@@ -1432,6 +1542,7 @@ static int evaluate(const struct nbg_model *m, enum npu_sin_mode mode, uint32_t 
 int main(int argc, char **argv)
 {
     struct nbg_model model;
+    int convert = argc == 3 && !strcmp(argv[1], "normalize");
     int extract = argc == 3 && !strcmp(argv[1], "extract-conv");
     int binary = argc >= 4 && !strcmp(argv[1], "emulate-binary");
     uint32_t steps = binary ? number(argv[2]) : 0;
@@ -1453,7 +1564,7 @@ int main(int argc, char **argv)
         if (b.words != scratch.standalone) free(b.words);
     } else if (argc == 2 && !strcmp(argv[1], "inspect")) {
         return !inspect_stream(&model);
-    } else if (extract || report || range || (emulate && argc == file + 1)) {
+    } else if (convert || extract || report || range || (emulate && argc == file + 1)) {
         const char *path = argv[file];
         FILE *f = fopen(path, "rb");
         if (!f) { perror(path); return 1; }
@@ -1473,7 +1584,12 @@ int main(int argc, char **argv)
                      (!range || n < UINT32_MAX) ? malloc(n) : NULL;
         if (data && !fseek(f, start, SEEK_SET) &&
             (range ? fread(data, 1, n, f) == n : exact(f, data, n))) {
-            if (open_graph(data, n, &model, NULL, report, 0) ||
+            if (convert) {
+                unsigned char *out = malloc(n);
+                ok = out && nbg_model_open(data, n, &model) == NBG_DECODE_OK &&
+                     normalize(&model, out) && write_all(out, n);
+                free(out);
+            } else if (open_graph(data, n, &model, NULL, report, 0) ||
                 (!report && !binary && npu_emulator_open(data, n, &model) == NBG_DECODE_OK &&
                  npu_extended_model(&model) && npu_published_model(&model))) {
                 if (extract) {
@@ -1573,6 +1689,7 @@ int main(int argc, char **argv)
               "npucc compile conv-i8 W H IN OUT XS XZ YS YZ [K PAD STRIDE [GROUPS]] < weights-bias-scales\n"
               "npucc compile dual-u8|subsample2 (W H IN OUT XS XZ WS WZ YS YZ) x2 < weights-bias-per-branch\n"
               "npucc compile dual-i8 (W H IN OUT XS XZ YS YZ) x2 < weights-bias-scales-per-branch\n"
+              "npucc normalize sdk.nb > graph.nb\n"
               "npucc extract-conv published.nb > banks\n"
               "npucc inspect graph.nb|models.region\nnpucc emulate-binary STEPS FILE [OFFSET BYTES] < inputs > outputs\n"
               "npucc emulate [--device-sin] FILE [OFFSET BYTES] < inputs > outputs\n", stderr);
