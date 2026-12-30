@@ -1386,7 +1386,7 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
     model = inline_functions(model)
     scale_casts = {}
     clz, counts = set(), {}
-    empty = {}
+    empty, bounded = {}, {}
     if formats is None and calibration is None:
         model, empty = _empty_outputs(model)
         if empty and not model.graph.output:
@@ -1397,6 +1397,8 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
                 (root / 'plan.json').write_text(json.dumps(plan, indent=2) + '\n')
                 root.rename(directory)
             return
+        from bounded import lower
+        model, bounded = lower(model)
         model = expand_standard(model, scale_casts, clz, counts)
     graph = checked_graph(model, infer=True, clz=clz)
     if scale_casts:
@@ -1731,6 +1733,8 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
                 output_formats={v.name: tensors[reader(y.name)] for v, y in zip(model.graph.output, graph.output)})
     if empty:
         plan['empty_outputs'] = empty
+    if bounded:
+        plan['bounded_outputs'] = bounded
     if counts:
         plan['nonzero'] = {x: check for x, check in counts.items() if x in inputs}
     for name in inputs.keys() & logical.keys():
@@ -1838,4 +1842,15 @@ def emulate(directory, compiler, inputs, *, steps=None):
         value = subprocess.check_output([compiler, *mode, path, str(offset), str(size)], input=data)
         if slot in last:
             results[slot] = value
-    return empty | {name: results[slot] for name, (slot, _) in plan['outputs'].items()}
+    outputs = {name: results[slot] for name, (slot, _) in plan['outputs'].items()}
+    for name, spec in plan.get('bounded_outputs', {}).items():
+        count, = struct.unpack('<I', outputs.pop(spec['count']))
+        rows, capacity = spec['outer'], spec['capacity']
+        data = outputs[name]
+        width, rest = divmod(len(data), rows * capacity)
+        if not width or rest or count > capacity:
+            raise ValueError(f'invalid bounded result for {name!r}')
+        stride = capacity * width
+        if count < capacity:
+            outputs[name] = b''.join(data[i:i + count * width] for i in range(0, len(data), stride)) if count else b''
+    return empty | outputs

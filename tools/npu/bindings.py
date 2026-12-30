@@ -18,15 +18,35 @@ def selection(plan, name, check):
     return size, width, mask, infinity, limit, expected
 
 
+_WIRE_BYTES = {
+    '0': 4, '1': 2, '2': 1, '3': 1, '4': 2, '5': 2, '6': 1, '7': 2,
+    '8': 4, '9': 4, '10': 8, '11': 8, '12': 8, '16': 1,
+}
+
+
 def header(directory):
     plan = json.loads((directory / 'plan.json').read_text())
     empty = plan.get('empty_outputs', {})
+    bounded = plan.get('bounded_outputs', {})
+    if not isinstance(bounded, dict):
+        raise ValueError('invalid bounded_outputs table')
     slots = 0 if empty and not plan['outputs'] else int(json.loads((directory / 'npu.json').read_text())['slots'])
 
     def escaped(name):
         # Preserve UTF-8 bytes without treating model names as C identifiers.
         return ''.join(chr(c) if 32 <= c < 127 and c not in b'"\\?' else f'\\{c:03o}'
                        for c in name.encode())
+
+    def positive(value, label):
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise ValueError(f'invalid {label}')
+        return value
+
+    def address_of(address, label):
+        slot, port = map(int, address)
+        if not (0 <= slot < slots and port >= 0):
+            raise ValueError(f'invalid {label}')
+        return slot, port
 
     def binding(name, address, size, kind):
         slot, port = map(int, address)
@@ -35,14 +55,57 @@ def header(directory):
             raise ValueError(f'invalid {kind} binding for {name!r}')
         return f'    {{"{escaped(name)}", {slot}, {port}, {size}, SS_NPU_{kind}}},'
 
+    bounded_rows = []
+    hidden = set()
+    for name, spec in bounded.items():
+        if (not isinstance(name, str) or '\0' in name or not isinstance(spec, dict)
+                or name not in plan['outputs'] or name not in plan['output_formats']
+                or name in plan['inputs'] or name in empty):
+            raise ValueError(f'invalid bounded output {name!r}')
+        count_name = spec.get('count')
+        if (not isinstance(count_name, str) or '\0' in count_name
+                or count_name not in plan['outputs'] or count_name not in plan['output_formats']
+                or count_name in plan['inputs'] or count_name in empty or count_name in bounded):
+            raise ValueError(f'invalid bounded count for {name!r}')
+        slot, port = address_of(plan['outputs'][name], f'bounded output {name!r}')
+        cslot, cport = address_of(plan['outputs'][count_name], f'bounded count {count_name!r}')
+        if (slot, port) == (cslot, cport):
+            raise ValueError(f'bounded output {name!r} shares port with its count')
+        cfmt = plan['output_formats'][count_name]
+        if int(cfmt['bytes']) != 4 or ('format' in cfmt and str(cfmt['format']) != '9'):
+            raise ValueError(f'bounded count {count_name!r} must be a 4-byte UINT32 scalar')
+        outer = positive(spec.get('outer'), f'outer for {name!r}')
+        capacity = positive(spec.get('capacity'), f'capacity for {name!r}')
+        inner = positive(spec.get('inner'), f'inner for {name!r}')
+        if capacity > 0xffffffff:
+            raise ValueError(f'bounded capacity exceeds UINT32 for {name!r}')
+        dfmt = plan['output_formats'][name]
+        size = int(dfmt['bytes'])
+        itemsize, remainder = divmod(size, outer * capacity * inner)
+        if size <= 0 or remainder or itemsize not in (1, 2, 4, 8):
+            raise ValueError(f'incompatible bounded output size for {name!r}')
+        if 'format' in dfmt and _WIRE_BYTES.get(str(dfmt['format'])) != itemsize:
+            raise ValueError(f'bounded output format disagrees with item size for {name!r}')
+        item_bytes = inner * itemsize
+        stride_bytes = capacity * item_bytes
+        hidden.add(count_name)
+        bounded_rows.append(
+            f'    {{"{escaped(name)}", {slot}, {port}, {cslot}, {cport}, '
+            f'{size}, {outer}, {capacity}, {item_bytes}, {stride_bytes}}},')
+
+    excluded = bounded.keys() | hidden
     rows = [binding(k, addr, plan['input_bytes'][k], 'INPUT')
             for k, addrs in plan['inputs'].items() for addr in addrs]
     rows += [binding(k, addr, plan['output_formats'][k]['bytes'], 'OUTPUT')
-             for k, addr in plan['outputs'].items()]
+             for k, addr in plan['outputs'].items() if k not in excluded]
     for k, spec in empty.items():
         if k in plan['inputs'] or k in plan['outputs'] or 0 not in spec['shape']:
             raise ValueError(f'invalid empty output {k!r}')
         rows.append(binding(k, (0, 0), 0, 'OUTPUT'))
+    null_guard = ''
+    if not rows and bounded_rows:
+        rows = ['    {NULL, 0, 0, 0, SS_NPU_OUTPUT},']
+        null_guard = '!b->name || '
     checks = []
     for name, check in plan.get('nonzero', {}).items():
         size, width, mask, infinity, limit, expected = selection(plan, name, check)
@@ -61,6 +124,48 @@ def header(directory):
         if (count != {expected}) return 0;
     }}
 ''')
+    extra = ''
+    if bounded_rows:
+        extra = """
+struct npu_model_rows {
+    const void *data;
+    size_t rows, count, item_bytes, stride_bytes;
+};
+
+static const struct npu_model_bounded {
+    const char *name;
+    unsigned slot, port, count_slot, count_port;
+    size_t bytes, rows, capacity, item_bytes, stride_bytes;
+} npu_model_bounded[] = {
+%s
+};
+
+/* Borrow a bounded output after acquisition; each row holds count valid items. */
+static inline int npu_model_rows(struct ss_npu_queue *q, const ss_npu_handle *parts,
+                                 const char *name, struct npu_model_rows *out)
+{
+    if (!name || !parts || !out) return 0;
+    for (size_t i = 0; i < sizeof npu_model_bounded / sizeof *npu_model_bounded; ++i) {
+        const struct npu_model_bounded *b = &npu_model_bounded[i];
+        if (strcmp(name, b->name)) continue;
+        struct ss_npu_tensor data, count;
+        if (!ss_npu_queue_tensor(q, parts[b->slot], SS_NPU_OUTPUT, b->port, &data)
+            || data.bytes != b->bytes || !data.data
+            || !ss_npu_queue_tensor(q, parts[b->count_slot], SS_NPU_OUTPUT, b->count_port, &count)
+            || count.bytes != 4 || !count.data) return 0;
+        uint32_t valid = 0;
+        memcpy(&valid, count.data, sizeof valid);
+        if (valid > b->capacity) return 0;
+        out->data = data.data;
+        out->rows = b->rows;
+        out->count = valid;
+        out->item_bytes = b->item_bytes;
+        out->stride_bytes = b->stride_bytes;
+        return 1;
+    }
+    return 0;
+}
+""" % '\n'.join(bounded_rows)
     return """/* Generated from plan.json. Link the pack's edges.c once if present. */
 #pragma once
 #include "sunstone_npu_queue.h"
@@ -84,7 +189,7 @@ static inline int npu_model_input(struct ss_npu_queue *q, const ss_npu_handle *p
 %s    int found = 0;
     for (size_t i = 0; i < sizeof npu_model_bindings / sizeof *npu_model_bindings; ++i) {
         const struct npu_model_binding *b = &npu_model_bindings[i];
-        if (b->kind != SS_NPU_INPUT || strcmp(name, b->name)) continue;
+        if (%sb->kind != SS_NPU_INPUT || strcmp(name, b->name)) continue;
         struct ss_npu_tensor t;
         if (bytes != b->bytes || !ss_npu_queue_tensor(q, parts[b->slot], b->kind, b->port, &t)
             || t.bytes != bytes) return 0;
@@ -102,7 +207,7 @@ static inline int npu_model_output(struct ss_npu_queue *q, const ss_npu_handle *
     if (!name || !result) return 0;
     for (size_t i = 0; i < sizeof npu_model_bindings / sizeof *npu_model_bindings; ++i) {
         const struct npu_model_binding *b = &npu_model_bindings[i];
-        if (b->kind != SS_NPU_OUTPUT || strcmp(name, b->name)) continue;
+        if (%sb->kind != SS_NPU_OUTPUT || strcmp(name, b->name)) continue;
         if (!b->bytes) {
             memset(result, 0, sizeof *result);
             return 1;
@@ -112,7 +217,7 @@ static inline int npu_model_output(struct ss_npu_queue *q, const ss_npu_handle *
     }
     return 0;
 }
-""" % (slots, '\n'.join(rows), ''.join(checks))
+%s""" % (slots, '\n'.join(rows), ''.join(checks), null_guard, null_guard, extra)
 
 
 if __name__ == '__main__':

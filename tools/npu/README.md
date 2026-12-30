@@ -120,8 +120,16 @@ projects all input steps together and unrolls state updates. FP16 and
 FP32 inputs use FP32 states internally. Scheduled work grows with the
 declared step count. Runtime-dependent termination needs another path.
 
-For `Compress`, `NonZero` and `Range`, declare the exact positive result
-length in the output or intermediate tensor type. A constant mask can
+For terminal `Compress` and `NonZero` results, leave the selected dimension
+symbolic to let the NPU determine its length. The pack allocates for the
+largest possible result and returns a count. The host emulator compacts
+the valid rows. In C, call `npu_model_rows` after acquiring the fence.
+Each row starts `stride_bytes` after the previous one and contains `count`
+items of `item_bytes` each. Zero items is valid. The view borrows output
+storage until the next submission.
+
+For an intermediate selection, a fixed output or `Range`, declare the exact
+positive result length. A constant mask can
 also supply the count. Each submission must yield that many elements.
 The emulator and generated input bindings check the nonzero count on
 public masks and their reshapes. A selection beyond the axis is an error.

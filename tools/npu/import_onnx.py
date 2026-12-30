@@ -863,8 +863,8 @@ def _new_nodes(graph):
             graph.initializer.append(helper.make_tensor(params[key], dtype, dims, data))
         return params[key]
 
-    def emit(op, *args, **attrs):
-        y = fresh()
+    def emit(op, *args, dst=None, **attrs):
+        y = dst or fresh()
         nodes.append(helper.make_node(op, args, [y], **attrs))
         return y
 

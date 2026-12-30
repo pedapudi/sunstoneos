@@ -86,8 +86,8 @@ NumPy seed 0, excluding generated function expansions. Each case used
 typed sequence compilation with fusion. Check the output shapes and
 scalar flags, compare integers exactly and use each case's tolerance
 for floats. Refreshing the affected cases raised matches from 1,173 to
-1,414. The compiler rejected 155 cases.
-All four compiled LogCumSumExp cases passed, including NaN prefixes. Four BF16
+1,434. The compiler rejected 135 cases.
+All eleven LogCumSumExp cases passed, including NaN prefixes. Four BF16
 attention cases and two inverse DFTs exceeded tolerance. Rounding after
 each BF16 partial sum reproduced the attention references. We keep the
 wider accumulator. The inverse DFTs returned exact zeros where the fixture
@@ -195,7 +195,9 @@ overflow, gradual underflow, signed zero, cancellation and halfway rounding.
 The host graph and binary interpreters also matched 1,241 pairs per operation,
 comparing NaNs by class. With a fused leading-zero count,
 [run 1798626969311541577-84288a6d](evidence/npu.jsonl) matched the same
-640 bytes in 635 µs with 181 graphs and 315 edges. Both are single runs.
+640 bytes in 635 µs with 181 graphs and 315 edges. [Shorter shader
+sequences](evidence/npu.jsonl) in run 1798628640181764524-911595ca
+matched those bytes in 631 µs. These single runs cannot resolve a 4 µs gain.
 
 [Run 1798625349986988068-dbb033c6](evidence/npu.jsonl) on 3-1 joined 24
 graphs for binary64 comparison, sign, classification and selection. All

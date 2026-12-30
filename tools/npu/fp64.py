@@ -301,3 +301,70 @@ def unary(op, x, emit, lit):
     res = emit('Where', emit('Equal', bx, u(neg_one_bits)), u(ninf), res)
     lt_neg_one = emit('And', is_neg, emit('Greater', mx, u(one_bits)))
     return emit('BitCast', emit('Where', emit('Or', is_nan, lt_neg_one), u(qnan), res), to=T.DOUBLE)
+
+
+def aggregate(n, values, constants, emit, lit, vector):
+    """Lower reductions and stable normalizations before binary64 arithmetic."""
+    import numeric
+    from double_reduce import extremum, reduction
+    op, x = n.op_type, n.input[0]
+    if op in ('Min', 'Max', 'Sum', 'Mean'):
+        z = x
+        for v in n.input[1:]:
+            z = (extremum(op, z, v, emit, lit) if op in ('Min', 'Max')
+                 else arithmetic('Add', z, v, emit, lit))
+        if op == 'Mean' and len(n.input) > 1:
+            z = arithmetic('Div', z, lit(len(n.input), T.DOUBLE), emit, lit)
+        return z
+
+    t = values[x]
+    dims = tuple(d.dim_value for d in t.shape.dim)
+    rank = len(dims)
+    if not t.HasField('shape') or any(d <= 0 for d in dims):
+        raise ValueError(f'{op} requires fixed positive extents')
+    attrs = {a.name: a.i for a in n.attribute}
+    keep = attrs.get('keepdims', 1)
+    if op in ('LogSoftmax', 'Softmax'):
+        axes = [attrs.get('axis', -1)]
+    else:
+        axis = n.input[1] if len(n.input) > 1 else ''
+        if axis:
+            from onnx import numpy_helper
+            if axis not in constants or len(constants[axis].dims) != 1:
+                raise ValueError('expected static reduction axes')
+            axes = numpy_helper.to_array(constants[axis]).tolist()
+        else:
+            axes = []
+        if not axes:
+            if attrs.get('noop_with_empty_axes'):
+                return x
+            axes = list(range(rank))
+    if any(not -rank <= a < rank for a in axes) or keep not in (0, 1):
+        raise ValueError(f'invalid {op} axes or output shape')
+    axes = [a % rank for a in axes]
+    if len(set(axes)) != len(axes):
+        raise ValueError(f'duplicate {op} axis')
+
+    def fold(kind, data, keepdims=True):
+        return reduction(kind, data, dims, axes, keepdims, emit, lit, vector)
+
+    def calc(kind, *args):
+        return numeric.double(kind, args, {}, emit, lit)
+
+    if op not in ('LogSoftmax', 'Softmax', 'ReduceLogSumExp'):
+        return fold(op, x, keep)
+    peak = fold('ReduceMax', x)
+    delta = calc('Sub', x, peak)
+    terms = calc('Exp', delta)
+    if op == 'Softmax':
+        return calc('Div', terms, fold('ReduceSum', terms))
+    # Sum the small terms separately so 1 + tiny does not round to 1.
+    zero, one = lit(0., T.DOUBLE), lit(1., T.DOUBLE)
+    top = calc('Equal', delta, zero)
+    small = fold('ReduceSum', calc('Where', top, zero, terms))
+    peaks = fold('ReduceSum', calc('Where', top, one, zero))
+    log_sum = calc('Log1p', calc('Add', small, calc('Sub', peaks, one)))
+    if op == 'LogSoftmax':
+        return calc('Sub', delta, log_sum)
+    total = calc('Where', calc('IsInf', peak), peak, calc('Add', peak, log_sum))
+    return total if keep or not axes else emit('Squeeze', total, vector(axes))

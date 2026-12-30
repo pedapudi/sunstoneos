@@ -1943,8 +1943,14 @@ else:
                 emulate(path, work / 'npucc', feeds | bad)
 
         model.graph.output[0].type.tensor_type.shape.dim[1].dim_param = 'count'
-        with np.testing.assert_raises_regex(ValueError, 'nonempty device tensors'):
-            compile_sequence(model, None, work / 'npucc', d / 'unknown-count', fuse=True)
+        model.graph.output[1].type.tensor_type.shape.dim[0].dim_param = 'count'
+        variable = d / 'unknown-count'
+        compile_sequence(model, None, work / 'npucc', variable, fuse=True)
+        assert 'npu_model_rows' in model_header(variable)
+        for live in (mask, ~mask, np.zeros_like(mask)):
+            got = emulate(variable, work / 'npucc', feeds | dict(mask=live), steps=5000000)
+            assert got == dict(coords=np.array(np.nonzero(live), '<i8').tobytes(),
+                               kept=items[live.ravel()].tobytes())
 
         # Crop the trailing dimension for per-cell indexing. Check that
         # each batch reads its own tuples and rejects a bad high word.

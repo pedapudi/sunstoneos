@@ -2185,6 +2185,13 @@ def lower_math(model, scale_casts, byte, clz, counts):
                 result.append(n)
                 emit('Cast', n.output[0], to=dtype, dst=y)
                 continue
+        if (op in ('Min', 'Max', 'Sum', 'Mean', 'ReduceMax', 'ReduceMin', 'ReduceMean',
+                   'ReduceSum', 'ReduceProd', 'ReduceLogSumExp', 'LogSoftmax', 'Softmax')
+                and n.input[0] in values and values[n.input[0]].elem_type == T.DOUBLE):
+            import fp64
+            z = fp64.aggregate(n, values, constants, emit, lit, vector)
+            emit('Identity', z, dst=n.output[0])
+            continue
         if op in ('CumSum', 'CumProd') and values[n.input[0]].elem_type == T.DOUBLE:
             import fp64
             from import_onnx import _check_unroll
