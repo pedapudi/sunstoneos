@@ -230,8 +230,8 @@ graph.write_bytes(run('compile', 'expression-i64', 2, 1, len(x), 'add', 0, 1,
 assert run('emulate', graph, data=x.tobytes() + y.tobytes()) == np.maximum(x, x+y).tobytes()
 graph.write_bytes(run('compile', 'expression-i64', 2, 1, len(x), 'mul', 0, 1))
 assert run('emulate', graph, data=x.tobytes() + y.tobytes()) == (x*y).tobytes()
-assert run('emulate-sh', 5000, graph, data=x.tobytes() + y.tobytes()) == (x*y).tobytes()
-run('emulate-sh', 1, graph, data=x.tobytes() + y.tobytes(), reject=True)
+assert run('emulate-binary', 5000, graph, data=x.tobytes() + y.tobytes()) == (x*y).tobytes()
+run('emulate-binary', 1, graph, data=x.tobytes() + y.tobytes(), reject=True)
 for fmt, values in (('i64', x), ('u64', x.view('<u8'))):
     counts = np.array([0, 31, 32, 63, 64], dtype=values.dtype)
     graph.write_bytes(run('compile', 'expression-' + fmt, 2, 1, len(x), 'shr', 0, 1))
@@ -733,6 +733,7 @@ nb = run('compile', 'constant', 'u8', len(literal), data=literal)
 assert nbg_fixture.INPUT not in sections_of(nb)
 graph.write_bytes(nb)
 assert run('emulate', graph) == literal
+assert run('emulate-binary', len(literal), graph) == literal
 run('emulate', graph, data=b'x', reject=True)
 run('compile', 'constant', 'u8', len(literal), data=literal[:-1], reject=True)
 

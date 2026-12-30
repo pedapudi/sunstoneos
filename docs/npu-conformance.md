@@ -176,6 +176,11 @@ direct average difference from emulation was 5.96 × 10⁻⁸.
 
 ## Typed graphs
 
+[Run 1798625349986988068-dbb033c6](evidence/npu.jsonl) on 3-1 joined 24
+graphs for binary64 comparison, sign, classification and selection. All
+165 bytes matched NumPy in 64 µs, including signed zeros, subnormals and
+a selected NaN payload. Both thermal reads reported the same clear sample.
+
 [Run 1798623200873554125-d423e179](evidence/npu.jsonl) on 3-1 gathered three
 rows of two binary64 values and reinterpreted them as UINT64. Both outputs
 preserved all six bit patterns in 20 µs, including two distinct NaN payloads.

@@ -1642,7 +1642,7 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
         root.rename(directory)
 
 
-def emulate(directory, compiler, inputs):
+def emulate(directory, compiler, inputs, *, steps=None):
     """Run the emitted pack with raw input bytes by ONNX name, returning named output bytes."""
     plan = json.loads((directory / 'plan.json').read_text())
     path = directory / 'models.region'
@@ -1678,6 +1678,7 @@ def emulate(directory, compiler, inputs):
             raise ValueError('expected a stage output at port 0')
         last[slot] = count
     results = {}
+    mode = ['emulate'] if steps is None else ['emulate-binary', str(steps)]
     for slot, args in enumerate(ports):
         offset, size = struct.unpack_from('<QQ', header, 16 + slot * 16)
         if not size or set(args) != set(range(len(args))):
@@ -1686,7 +1687,7 @@ def emulate(directory, compiler, inputs):
         for x in args.values():
             if isinstance(x, int) and last[x] == slot:
                 results.pop(x, None)
-        value = subprocess.check_output([compiler, 'emulate', path, str(offset), str(size)], input=data)
+        value = subprocess.check_output([compiler, *mode, path, str(offset), str(size)], input=data)
         if slot in last:
             results[slot] = value
     return {name: results[slot] for name, (slot, _) in plan['outputs'].items()}

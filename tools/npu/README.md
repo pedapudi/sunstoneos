@@ -16,9 +16,9 @@ cc="${SUNSTONE_CACHE:-$HOME/.cache/sunstoneos}/build/npu-toolkit/npucc"
 ```
 
 The compiler and emulator need no container. For instruction-level checks,
-`npucc emulate-sh STEPS FILE [OFFSET BYTES]` reads native shader programs and
+`npucc emulate-binary STEPS FILE [OFFSET BYTES]` reads native shaders, transfer descriptors and
 bindings directly from a graph or a region slice. Supply the same input bytes
-as `emulate` and a positive instruction budget per dispatch. It fails on an
+as `emulate` and a positive instruction or transfer-cell budget per dispatch. It fails on an
 unsupported operation or exhausted budget. For a standalone self-test,
 `make -C tools/npu check-sh` executes integer, half conversion and FP32 shader instructions
 on the host. The [interpreter](sh_eval.h) checks branches, addresses and arithmetic

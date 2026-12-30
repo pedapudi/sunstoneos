@@ -1111,14 +1111,64 @@ static int run_vision(const struct nbg_model *m, const uint8_t *input, uint8_t *
     return ok;
 }
 
+/* NT transposes a tile of byte strings. A one-cell row also expresses
+ * a copy. Replay actual device strides, including gaps between planes. */
+static int transfer_tile(const struct nbg_model *m, const struct nbg_operation *op,
+                         const struct sh_view *ports, uint32_t steps)
+{
+    struct nbg_span nn;
+    struct nbg_patch src, dst;
+    if (m->header.nn_bytes != 192 || !nbg_model_section(m, NBG_NN, &nn) ||
+        (uint64_t)op->index * 192 + 192 > nn.bytes || op->patch_count != 3 ||
+        !nbg_model_patch(m, op->first_patch + 1, &src) || src.destination != 24 ||
+        !nbg_model_patch(m, op->first_patch + 2, &dst) || dst.destination != 28 ||
+        src.transformed || dst.transformed || dst.source != 2) return 0;
+    const struct sh_view *out = &ports[m->header.input_count];
+    struct nbg_span in;
+    if (src.source == 6) {
+        if (!nbg_model_table(m, NBG_DYNA_IO_TABLE, src.index, &in)) return 0;
+    } else {
+        if (src.source != 1 && src.source != 2) return 0;
+        const struct sh_view *v = src.source == 1 ? &ports[src.index] : out;
+        in = (struct nbg_span){v->data, v->bytes};
+    }
+    uint32_t d[48];
+    memcpy(d, nn.data + (size_t)op->index * sizeof d, sizeof d);
+    uint32_t w = (d[1] >> 6) & 8191, h = d[1] >> 19, planes = d[4], cell = d[5];
+    if (d[0] != (1u << 31) || (d[31] & 3) != 2 || (d[1] & 63) ||
+        d[3] != ((w << 19) | (h << 6) | 8) || !w || !h || !planes || !cell ||
+        (uint64_t)planes * h * w > steps) return 0;
+    uint32_t sr = (d[16] & 65535) | ((d[11] & 4095) << 16);
+    uint32_t sp = (d[16] >> 16) | ((d[11] >> 12) << 16);
+    uint32_t dr = (d[17] & 65535) | ((d[12] & 4095) << 16);
+    uint32_t dp = (d[8] >> 16) | ((d[12] >> 12) << 16);
+    uint64_t a = src.source_offset, b = dst.source_offset;
+    uint64_t end = a + (uint64_t)(planes-1)*sp + (uint64_t)(h-1)*sr + (uint64_t)w*cell;
+    uint64_t limit = b + (uint64_t)(planes-1)*dp + (uint64_t)(w-1)*dr + (uint64_t)h*cell;
+    if (end > in.bytes || limit > out->bytes) return 0;
+    /* A broadcast may double each plane in place. Its two spans interleave
+     * across planes, but the bytes within each plane must stay disjoint. */
+    if (src.source == 2 && a < limit && b < end) {
+        uint64_t read = end - (uint64_t)(planes-1)*sp;
+        uint64_t write = limit - (uint64_t)(planes-1)*dp;
+        if (sp != dp || !((read <= b && write <= a+sp) ||
+                          (write <= a && read <= b+sp))) return 0;
+    }
+    for (uint64_t p = 0; p < planes; ++p)
+        for (uint64_t y = 0; y < h; ++y)
+            for (uint64_t x = 0; x < w; ++x)
+                memcpy(out->data + b + p*dp + x*dr + y*cell,
+                       in.data + a + p*sp + y*sr + x*cell, cell);
+    return 1;
+}
+
 /* open_graph has checked the command packets, program length, patch
  * destinations and tensor indices. Bind the actual shader images to host
  * spans. No operator names or reconstructed shader instructions are used. */
-static int run_sh(const struct nbg_model *m, uint8_t *input, uint8_t *output, uint32_t steps)
+static int run_binary(const struct nbg_model *m, uint8_t *input, uint8_t *output, uint32_t steps)
 {
-    struct nbg_span shaders;
     if (!steps || m->header.operation_count < 2 || m->header.output_count != 1 ||
-        m->header.pool_bytes || !nbg_model_section(m, NBG_SH, &shaders)) return 0;
+        m->header.pool_bytes) return 0;
     struct sh_view ports[9];
     for (unsigned i = 0; i <= m->header.input_count; ++i) {
         struct nbg_tensor t;
@@ -1129,8 +1179,13 @@ static int run_sh(const struct nbg_model *m, uint8_t *input, uint8_t *output, ui
     }
     for (uint32_t i = 1; i < m->header.operation_count; ++i) {
         struct nbg_operation op;
-        struct nbg_span code, state;
-        if (!nbg_model_operation(m, i, &op) || op.kind != 1 ||
+        struct nbg_span code, state, shaders;
+        if (!nbg_model_operation(m, i, &op)) return 0;
+        if (op.kind == 8) {
+            if (!transfer_tile(m, &op, ports, steps)) return 0;
+            continue;
+        }
+        if (op.kind != 1 || !nbg_model_section(m, NBG_SH, &shaders) ||
             (uint64_t)op.index * 8 + 8 > shaders.bytes) return 0;
         uint32_t program;
         memcpy(&program, shaders.data + 8*op.index, 4);
@@ -1214,7 +1269,7 @@ static int evaluate(const struct nbg_model *m, enum npu_sin_mode mode, uint32_t 
     }
     if (output && steps) {
         memset(output, 0, out_bytes);
-        ok = run_sh(m, input, output, steps);
+        ok = run_binary(m, input, output, steps);
     } else if (output && (sdk || (image && m->sections[NBG_MEMORY_POOL].bytes)))
         ok = run_vision(m, input, output, sdk);
     else if (output) {
@@ -1233,12 +1288,12 @@ int main(int argc, char **argv)
 {
     struct nbg_model model;
     int extract = argc == 3 && !strcmp(argv[1], "extract-conv");
-    int shader = argc >= 4 && !strcmp(argv[1], "emulate-sh");
-    uint32_t steps = shader ? number(argv[2]) : 0;
-    if (shader && (!steps || steps == UINT32_MAX)) return 2;
-    int emulate = shader || (argc >= 3 && !strcmp(argv[1], "emulate"));
+    int binary = argc >= 4 && !strcmp(argv[1], "emulate-binary");
+    uint32_t steps = binary ? number(argv[2]) : 0;
+    if (binary && (!steps || steps == UINT32_MAX)) return 2;
+    int emulate = binary || (argc >= 3 && !strcmp(argv[1], "emulate"));
     int device_sin = emulate && !strcmp(argv[2], "--device-sin");
-    int file = 2 + device_sin + shader;
+    int file = 2 + device_sin + binary;
     int range = emulate && argc == file + 3;
     int report = argc == 3 && !strcmp(argv[1], "inspect");
     int ok = 0;
@@ -1274,7 +1329,7 @@ int main(int argc, char **argv)
         if (data && !fseek(f, start, SEEK_SET) &&
             (range ? fread(data, 1, n, f) == n : exact(f, data, n))) {
             if (open_graph(data, n, &model, NULL, report, 0) ||
-                (!report && !shader && npu_emulator_open(data, n, &model) == NBG_DECODE_OK &&
+                (!report && !binary && npu_emulator_open(data, n, &model) == NBG_DECODE_OK &&
                  npu_extended_model(&model) && npu_published_model(&model))) {
                 if (extract) {
                     size_t bytes = npu_legacy_parameters(&scratch, &model);
@@ -1371,7 +1426,7 @@ int main(int argc, char **argv)
               "npucc compile dual-u8|subsample2 (W H IN OUT XS XZ WS WZ YS YZ) x2 < weights-bias-per-branch\n"
               "npucc compile dual-i8 (W H IN OUT XS XZ YS YZ) x2 < weights-bias-scales-per-branch\n"
               "npucc extract-conv published.nb > banks\n"
-              "npucc inspect graph.nb|models.region\nnpucc emulate-sh STEPS FILE [OFFSET BYTES] < inputs > outputs\n"
+              "npucc inspect graph.nb|models.region\nnpucc emulate-binary STEPS FILE [OFFSET BYTES] < inputs > outputs\n"
               "npucc emulate [--device-sin] FILE [OFFSET BYTES] < inputs > outputs\n", stderr);
         return 2;
     }
