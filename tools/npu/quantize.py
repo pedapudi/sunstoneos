@@ -43,8 +43,10 @@ def requantize_i32(nodes, constants, src, dst, gain, zero, dtype, *, divisor=1, 
         n = min(divisor.bit_length() - 1, 32, 31 + shift)
         q, shift = (q << n) // divisor, shift - n
     low, hi_lim = limits if limits is not None else (bounds.min, bounds.max)
-    if not bounds.min <= low <= zero <= hi_lim <= bounds.max:
+    if not bounds.min <= low <= zero <= hi_lim <= bounds.max or int(low) != low or int(hi_lim) != hi_lim:
         raise ValueError('invalid activation range')
+    # Widen NumPy scalar limits before subtracting and packing their bits.
+    low, hi_lim = int(low), int(hi_lim)
     z_lo, h_z = zero - low, hi_lim - zero
     out_type = helper.np_dtype_to_tensor_dtype(dtype)
 

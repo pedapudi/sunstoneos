@@ -1793,11 +1793,15 @@ def lower_math(model, scale_casts, byte, private_ops, counts):
             # Compare wide unsigned indices at their original width.
             # Narrowing could turn an invalid index into a real class.
             if dtype not in (T.INT64, T.INT32, T.UINT64, T.UINT32):
-                if dtype == T.FLOAT16:
-                    x = emit('Cast', x, to=T.FLOAT)
-                invalid = emit('IsNaN', x) if dtype in (T.FLOAT, T.FLOAT16, T.DOUBLE) else None
+                if dtype == T.DOUBLE:
+                    invalid = numeric.double('IsNaN', [x], {}, emit, lit)
+                    x = numeric.cast(x, dtype, T.INT32, {}, emit, lit)
+                else:
+                    if dtype == T.FLOAT16:
+                        x = emit('Cast', x, to=T.FLOAT)
+                    invalid = emit('IsNaN', x) if dtype in (T.FLOAT, T.FLOAT16) else None
+                    x = emit('Cast', x, to=T.INT32)
                 dtype = T.INT32
-                x = emit('Cast', x, to=dtype)
                 if invalid:
                     x = emit('Where', invalid, vector([depth], dtype), x)
             if version >= 11 and dtype in (T.INT32, T.INT64):
@@ -1809,7 +1813,13 @@ def lower_math(model, scale_casts, byte, private_ops, counts):
             out_width = helper.tensor_dtype_to_np_dtype(values[pair].elem_type).itemsize
             if math.prod(dims) * out_width >= 2**32:
                 raise ValueError('OneHot output exceeds the tensor address limit')
-            mask = emit('Equal', emit('Expand', x, vector(dims)), coordinates(dims, axis, dtype))
+            # A trailing class vector can be read as one repeated row.
+            # Keep other axes on device to avoid a dense constant grid.
+            if axis == rank - 1 and depth <= 65535 and math.prod(dims[:-1]) <= 65535:
+                classes = ramp(depth, dtype, [depth])
+            else:
+                classes = coordinates(dims, axis, dtype)
+            mask = emit('Equal', x, classes)
 
             def entry(i):
                 if version < 10:

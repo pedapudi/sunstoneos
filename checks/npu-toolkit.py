@@ -1839,7 +1839,8 @@ else:
                 (1.6, 1, [-128, -10, -8, -7, -5, -3, -2, 0, 127]),
                 (.5, 3, [-128, -6, -6, -5, -5, -5, -4, -4, 127])]:
             nodes, params = [], {}
-            requantize_i32(nodes, params, 'x', 'y', gain, -5, np.int8, divisor=divisor)
+            limits = (np.int8(-128), np.int8(127)) if gain == .25 else None
+            requantize_i32(nodes, params, 'x', 'y', gain, -5, np.int8, divisor=divisor, limits=limits)
             g = helper.make_graph(nodes, 'scale', [info('x', 6, x.shape)], [info('y', 3, x.shape)],
                                   [numpy_helper.from_array(v, k) for k, v in params.items()])
             path = d / f'scale-{gain}'
