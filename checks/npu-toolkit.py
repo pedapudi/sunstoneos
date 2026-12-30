@@ -2277,6 +2277,17 @@ else:
             assert out['q'] == bytes([255, 255, 0, 129, 254, 255])
             assert out['v'] == bytes([0, 0, 0, 0x42, 0x7b, 0x7b])
 
+        if defs.has('TensorScatter'):
+            # Reduce the full signed position modulo the cache length before indexing.
+            args = [info('x', T.INT32, [1, 5]), info('u', T.INT32, [1, 2]), info('pos', T.INT64, [1])]
+            scatter = node('TensorScatter', ['x', 'u', 'pos'], ['y'], axis=1, mode='circular')
+            g = helper.make_graph([scatter], 'cache', args, [info('y', T.INT32, [1, 5])])
+            compile_sequence(helper.make_model(g), None, work / 'npucc', d / 'circular', fuse=True)
+            feeds = dict(x=np.arange(5, dtype='<i4').reshape(1, 5), u=np.array([[6, 7]], '<i4'),
+                         pos=np.array([2**62], '<i8'))
+            out = emulate(d / 'circular', work / 'npucc', feeds)
+            assert out['y'] == np.array([7, 1, 2, 3, 6], '<i4').tobytes()
+
         if defs.has('Pack') and defs.has('Unpack'):
             # Two complete three-bit codes and two bits of the third
             # occupy the first byte. The output extent fixes count.

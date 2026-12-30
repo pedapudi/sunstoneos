@@ -51,8 +51,14 @@ an all-true mask when requested (opset 9 onward). Omit `training_mode` or
 bind it to false. TopK preserves index order on ties. Scatter
 reductions retain all updates to a repeated index. The [spectral
 lowering](spectral.py) factors DFT and STFT into matrix products and
-chooses a chirp convolution when it needs fewer multiply-adds. Fusion
-keeps public and shared values alive.
+chooses a chirp convolution when it needs fewer multiply-adds. A live DFT
+axis can select among transforms with the same output shape. TensorScatter
+supports circular updates with signed 64-bit positions. RoiAlign needs
+a fixed positive sampling ratio. DequantizePacked decodes Q4_0, Q4_1,
+Q5_0, Q5_1, Q8_0, Q8_1, IQ4_NL and MXFP4. Reductions over statically
+empty inputs can produce a nonempty result without a device buffer for
+the input. Fusion keeps public and shared values alive.
+LiteRT supports batched gather and scatter-add with repeated indices.
 The same lowering consumes unquantized LiteRT graphs in their original axis
 order. See [conformance](../../docs/npu-conformance.md#typed-graphs) for
 the difference between host and device checks.

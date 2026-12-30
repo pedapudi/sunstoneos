@@ -656,6 +656,7 @@ FLOAT_OPS = {
     OP.SPACE_TO_BATCH_ND: ('Reshape', tf.SpaceToBatchNDOptions, 3),
     OP.BATCH_TO_SPACE_ND: ('Reshape', tf.BatchToSpaceNDOptions, 3),
     OP.GATHER_ND: ('GatherND', tf.GatherNdOptions, 2),
+    OP.SCATTER_ND: ('ScatterND', tf.ScatterNdOptions, 3),
     OP.BROADCAST_TO: ('Expand', tf.BroadcastToOptions, 2),
     OP.BATCH_MATMUL: ('MatMul', tf.BatchMatMulOptions, 2),
     OP.FULLY_CONNECTED: ('MatMul', tf.FullyConnectedOptions, None),
@@ -713,7 +714,7 @@ EXTRA_VERSIONS = {
     OP.RESIZE_BILINEAR: (3,), OP.RESIZE_NEAREST_NEIGHBOR: (3,), OP.BROADCAST_TO: (2, 3),
     OP.TRANSPOSE_CONV: (2, 3, 4), OP.CONV_2D: (6,), OP.DEPTHWISE_CONV_2D: (2,),
     OP.TRANSPOSE: (3, 4, 6), OP.SLICE: (5,), OP.STRIDED_SLICE: (2, 3, 4, 5, 6), OP.SELECT: (3,),
-    OP.GATHER: (3,), OP.SUB: (2, 3), OP.MUL: (2,), OP.ADD: (2,), OP.MINIMUM: (3,), OP.MAXIMUM: (3,),
+    OP.GATHER: (2, 3, 4), OP.SCATTER_ND: (2, 3), OP.SUB: (2, 3), OP.MUL: (2,), OP.ADD: (2,), OP.MINIMUM: (3,), OP.MAXIMUM: (3,),
     OP.DIV: (2,), OP.FLOOR_DIV: (2, 3), OP.FLOOR_MOD: (2,), OP.PACK: (2,), OP.CONCATENATION: (2,),
     OP.DEQUANTIZE: (3,), OP.CAST: (2, 3, 4, 5), OP.FULLY_CONNECTED: (5, 6, 7, 8, 9),
     OP.TILE: (2, 3), OP.TOPK_V2: (2, 3),
@@ -1037,6 +1038,36 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix):
         elif kind == OP.GATHER_ND and g.Tensors(args[1]).Type() == tf.TensorType.INT32:
             nodes.append(helper.make_node('Cast', [xs[1]], [y + '_indices'], to=onnx.TensorProto.INT64))
             xs[1] = y + '_indices'
+        elif kind == OP.SCATTER_ND:
+            idx_t, upd_t = g.Tensors(args[0]).Type(), g.Tensors(args[1]).Type()
+            after = shape(g.Tensors(results[0]))
+            rank = len(after)
+            dims = integers(args[2])
+            if (aliases or idx_t not in (tf.TensorType.INT32, tf.TensorType.INT64)
+                    or upd_t not in (tf.TensorType.FLOAT32, tf.TensorType.INT32, tf.TensorType.UINT32)
+                    or g.Tensors(results[0]).Type() != upd_t
+                    or constants[name(args[2])].ndim != 1 or tuple(dims) != after
+                    or not 1 <= rank <= 6 or not before):
+                raise ValueError('expected unquantized ScatterND with integer indices, constant shape and matching updates')
+            depth = before[-1]
+            if not 1 <= depth <= rank or shape(g.Tensors(args[1])) != before[:-1] + after[depth:]:
+                raise ValueError('inconsistent ScatterND index, update or output shape')
+            if xs[0] in constants:
+                idx_arr = constants[xs[0]].astype('i8')
+                if any((idx_arr[..., d] < 0).any() or (idx_arr[..., d] >= after[d]).any() for d in range(depth)):
+                    raise ValueError('ScatterND index out of bounds')
+                idx_arg = store(y + '_indices', idx_arr)
+            elif idx_t == tf.TensorType.INT32:
+                nodes.append(helper.make_node('Cast', [xs[0]], [y + '_indices'], to=onnx.TensorProto.INT64))
+                idx_arg = y + '_indices'
+            else:
+                idx_arg = xs[0]
+            dtype = np.dtype(PLAIN[upd_t])
+            nodes.append(helper.make_node(
+                'Expand', [store(y + '_zero', np.zeros((1,), dtype)), store(y + '_shape', np.asarray(after, 'i8'))],
+                [y + '_zeros']))
+            xs = [y + '_zeros', idx_arg, xs[1]]
+            attrs['reduction'] = 'add'
         elif typ == 'Expand':
             dims = integers(args[1])
             if tuple(dims) != shape(g.Tensors(results[0])):
@@ -1124,10 +1155,62 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix):
             xs, attrs['perm'] = [x], integers(args[1]).tolist()
             if sorted(attrs['perm']) != list(range(len(before))):
                 raise ValueError('expected a permutation of all input axes')
-        elif kind in (OP.GATHER, OP.CONCATENATION):
-            if kind == OP.GATHER and opts.BatchDims():
-                raise ValueError('expected Gather without batch dimensions')
+        elif kind == OP.CONCATENATION:
             attrs['axis'] = opts.Axis()
+        elif kind == OP.GATHER:
+            rank_p = len(before)
+            axis = int(opts.Axis())
+            if not -rank_p <= axis < rank_p:
+                raise ValueError('Gather axis outside input rank')
+            axis %= rank_p
+            idx_shape = shape(g.Tensors(args[1]))
+            rank_i = len(idx_shape)
+            batch_dims = int(opts.BatchDims())
+            if batch_dims < 0:
+                batch_dims += rank_i
+            if not 0 <= batch_dims <= rank_i:
+                raise ValueError('Gather batch_dims outside index rank')
+            if not batch_dims:
+                attrs['axis'] = axis
+            else:
+                idx_t, data_t = g.Tensors(args[1]).Type(), g.Tensors(args[0]).Type()
+                after = shape(g.Tensors(results[0]))
+                expected = before[:axis] + idx_shape[batch_dims:] + before[axis + 1:]
+                if (args[1] in aliases or idx_t not in (tf.TensorType.INT32, tf.TensorType.INT64)
+                        or (not aliases and (g.Tensors(results[0]).Type() != data_t
+                            or data_t not in (tf.TensorType.FLOAT32, tf.TensorType.FLOAT16,
+                                              tf.TensorType.INT32, tf.TensorType.UINT32,
+                                              tf.TensorType.INT64, tf.TensorType.UINT64)))
+                        or batch_dims > axis or before[:batch_dims] != idx_shape[:batch_dims]
+                        or after != expected or max(rank_p, rank_i + 1, len(after)) > 6):
+                    raise ValueError('invalid batched Gather operands, types or output shape')
+                if xs[1] in constants:
+                    idx_arr = constants[xs[1]].astype('i8')
+                    if (idx_arr < 0).any() or (idx_arr >= before[axis]).any():
+                        raise ValueError('Gather index out of bounds')
+                    idx_nd = store(y + '_indices', idx_arr[..., None])
+                else:
+                    idx_cur = xs[1]
+                    if idx_t == tf.TensorType.INT32:
+                        nodes.append(helper.make_node('Cast', [idx_cur], [y + '_idx64'], to=onnx.TensorProto.INT64))
+                        idx_cur = y + '_idx64'
+                    nodes.append(helper.make_node(
+                        'Unsqueeze', [idx_cur, store(y + '_unsq', np.array([-1], 'i8'))], [y + '_indices']))
+                    idx_nd = y + '_indices'
+                if axis == batch_dims:
+                    typ, xs, attrs = 'GatherND', [x, idx_nd], dict(batch_dims=batch_dims)
+                else:
+                    perm_in = [*range(batch_dims), axis, *range(batch_dims, axis), *range(axis + 1, rank_p)]
+                    nodes.append(helper.make_node('Transpose', [x], [y + '_in'], perm=perm_in))
+                    k, m = rank_i - batch_dims, axis - batch_dims
+                    if not k:
+                        typ, xs, attrs = 'GatherND', [y + '_in', idx_nd], dict(batch_dims=batch_dims)
+                    else:
+                        nodes.append(helper.make_node('GatherND', [y + '_in', idx_nd], [y + '_gathered'],
+                                                      batch_dims=batch_dims))
+                        perm_out = [*range(batch_dims), *range(batch_dims + k, batch_dims + k + m),
+                                    *range(batch_dims, batch_dims + k), *range(batch_dims + k + m, len(after))]
+                        typ, xs, attrs = 'Transpose', [y + '_gathered'], dict(perm=perm_out)
         elif kind in (OP.PACK, OP.UNPACK):
             axis = opts.Axis()
             rank = len(before) + (kind == OP.PACK)

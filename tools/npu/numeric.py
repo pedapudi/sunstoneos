@@ -1,4 +1,6 @@
 """Storage conversions lowered to the same typed expressions as the rest of the graph."""
+import math
+
 from onnx import TensorProto as T
 
 # The model format is distinct from its storage in a byte-addressed NPU port.
@@ -67,6 +69,55 @@ def _scale(x, encode, emit, u, saturate, rounding):
     return emit('Cast', emit('Where', special, u(255), code), to=T.UINT8)
 
 
+def _widen(bits, src, dst, emit, lit):
+    """Widen unsigned floating-point codes already in the destination word type."""
+    e, m, bias, kind = FORMATS[src]
+    we, wm, wide_bias, _ = FORMATS[dst]
+    word = _bits(dst)
+    magbits, wbits = e + m, we + wm
+    delta, shift = wide_bias - bias, wm - m
+    inf = ((1 << e) - 1) << m
+    wide_inf = ((1 << we) - 1) << wm
+    maximum = inf - 1 if kind == 'ieee' else (1 << magbits) - 1 - (kind == 'fn')
+
+    def u(v):
+        return lit(v, word)
+
+    def sh(v, k):
+        return emit('BitShift', v, u(k), direction='LEFT')
+
+    def mask(v, b):
+        return emit('BitwiseAnd', v, u(b))
+
+    def select(op, v, limit, yes, no):
+        return emit('Where', emit(op, v, u(limit)), yes, no)
+
+    mag = mask(bits, (1 << magbits) - 1)
+    sign = sh(mask(bits, 1 << magbits), wbits - magbits)
+    # A subnormal's fraction is at most 23 bits. I2F normalizes it
+    # exactly, then the exponent is adjusted by 1 - bias - m.
+    fraction = mask(bits, (1 << m) - 1)
+    if word == T.UINT64:
+        fraction = emit('Cast', fraction, to=T.UINT32)
+    sub = emit('BitCast', emit('Cast', fraction, to=T.FLOAT), to=T.UINT32)
+    if word == T.UINT64:
+        sub = sh(emit('Cast', sub, to=word), wm - 23)
+    adjustment = wide_bias - 127 + 1 - bias - m
+    sub = emit('Add' if adjustment >= 0 else 'Sub', sub, u(abs(adjustment) << wm))
+    normal = emit('Add', sh(mag, shift), u(delta << wm))
+    value = select('Less', mag, 1 << m, sub, normal)
+    value = select('Equal', mag, 0, u(0), value)
+    if kind == 'ieee':
+        value = select('Equal', mag, inf, u(wide_inf), value)
+    if kind in ('ieee', 'fn'):
+        limit = inf if kind == 'ieee' else maximum
+        value = select('Greater', mag, limit, u(wide_inf | (1 << (wm-1))), value)
+    value = emit('BitwiseOr', sign, value)
+    if kind == 'fnuz':
+        value = select('Equal', bits, 1 << magbits, u(wide_inf | (1 << (wm-1))), value)
+    return emit('BitCast', value, to=dst)
+
+
 def floating(x, src, dst, emit, lit, saturate=1, rounding=b'up'):
     """Convert between distinct binary formats with a single nearest-even rounding."""
     if saturate not in (0, 1):
@@ -109,31 +160,7 @@ def floating(x, src, dst, emit, lit, saturate=1, rounding=b'up'):
 
     bits = x if src in SMALL else emit('BitCast', x, to=_bits(src))
     if src == small:
-        bits = emit('Cast', bits, to=word)
-        mag = mask(bits, (1 << magbits) - 1)
-        sign = sh(mask(bits, 1 << magbits), wbits - magbits, 'LEFT')
-        # A subnormal's fraction is at most 23 bits. I2F normalizes it
-        # exactly, then the exponent is adjusted by 1 - bias - m.
-        fraction = mask(bits, (1 << m) - 1)
-        if word == T.UINT64:
-            fraction = emit('Cast', fraction, to=T.UINT32)
-        sub = emit('BitCast', emit('Cast', fraction, to=T.FLOAT), to=T.UINT32)
-        if word == T.UINT64:
-            sub = sh(emit('Cast', sub, to=word), wm - 23, 'LEFT')
-        adjustment = wide_bias - 127 + 1 - bias - m
-        sub = emit('Add' if adjustment >= 0 else 'Sub', sub, u(abs(adjustment) << wm))
-        normal = emit('Add', sh(mag, shift, 'LEFT'), u(delta << wm))
-        value = select('Less', mag, 1 << m, sub, normal)
-        value = select('Equal', mag, 0, u(0), value)
-        if kind == 'ieee':
-            value = select('Equal', mag, inf, u(wide_inf), value)
-        if kind in ('ieee', 'fn'):
-            limit = inf if kind == 'ieee' else maximum
-            value = select('Greater', mag, limit, u(wide_inf | (1 << (wm-1))), value)
-        value = emit('BitwiseOr', sign, value)
-        if kind == 'fnuz':
-            value = select('Equal', bits, 1 << magbits, u(wide_inf | (1 << (wm-1))), value)
-        return emit('BitCast', value, to=dst)
+        return _widen(emit('Cast', bits, to=word), src, dst, emit, lit)
 
     def rounded(v, amount, below_half):
         # Adding half a unit minus one plus the retained low bit resolves
@@ -198,3 +225,114 @@ def cast(x, src, dst, attrs, emit, lit):
     if src in SMALL or dst in SMALL or T.DOUBLE in (src, dst):
         return floating(x, src, dst, emit, lit, attrs.get('saturate', 1), attrs.get('round_mode', b'up'))
     return emit('Cast', x, to=dst)
+
+
+_IQ4_NL = (-127.0, -104.0, -83.0, -65.0, -49.0, -35.0, -22.0, -10.0,
+           1.0, 13.0, 25.0, 38.0, 53.0, 69.0, 89.0, 113.0)
+_MXFP4 = (0.0, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0,
+          0.0, -1.0, -2.0, -3.0, -4.0, -6.0, -8.0, -12.0)
+# Block byte size, mode, affine min half, high-bit offset, payload offset, bias or lookup table.
+_PACKED = {
+    b'gguf:q4_0':   (18, 'nibble', False, None, 2, 8.0),
+    b'gguf:q4_1':   (20, 'nibble', True,  None, 4, None),
+    b'gguf:q5_0':   (22, 'nibble', False, 2,    6, 16.0),
+    b'gguf:q5_1':   (24, 'nibble', True,  4,    8, None),
+    b'gguf:q8_0':   (34, 'byte',   False, None, 2, None),
+    b'gguf:q8_1':   (36, 'byte',   False, None, 4, None),
+    b'gguf:iq4_nl': (18, 'table',  False, None, 2, _IQ4_NL),
+    b'gguf:mxfp4':  (17, 'mxfp4',  False, None, 1, _MXFP4),
+}
+_PACKED_OUTPUTS = {T.FLOAT, T.FLOAT16, T.BFLOAT16, T.DOUBLE}
+
+
+def packed(x, attrs, size, emit, vector, lit):
+    """Lower GGUF 32-element DequantizePacked blocks to typed device expressions."""
+    unknown = set(attrs) - {'format', 'shape', 'output_dtype'}
+    if unknown:
+        raise ValueError(f'unsupported DequantizePacked attribute {sorted(unknown)[0]!r}')
+    fmt = attrs.get('format')
+    if not isinstance(fmt, bytes) or fmt not in _PACKED:
+        raise ValueError('unsupported DequantizePacked format')
+    shape = attrs.get('shape')
+    if (not isinstance(shape, (list, tuple)) or not 1 <= len(shape) <= 6
+            or any(isinstance(d, bool) or not isinstance(d, int) or d <= 0 for d in shape)
+            or shape[-1] % 32):
+        raise ValueError('DequantizePacked requires a positive rank 1..6 shape ending in a multiple of 32')
+    output_dtype = attrs.get('output_dtype', T.FLOAT)
+    if isinstance(output_dtype, bool) or output_dtype not in _PACKED_OUTPUTS:
+        raise ValueError('unsupported DequantizePacked output_dtype')
+    block_bytes, kind, has_min, qh_off, data_off, param = _PACKED[fmt]
+    total = math.prod(shape)
+    blocks = total // 32
+    if isinstance(size, bool) or not isinstance(size, int) or size != blocks * block_bytes:
+        raise ValueError('DequantizePacked input byte length disagrees with shape and format')
+    width = 8 if output_dtype == T.DOUBLE else 4
+    if total * width >= 2**32:
+        raise ValueError('DequantizePacked tensor exceeds the address limit')
+
+    def u(v):
+        return lit(v, T.UINT32)
+
+    raw = emit('Reshape', x, vector([blocks, block_bytes]))
+
+    def take(offset, count):
+        return emit('Slice', raw, vector([offset]), vector([offset + count]), vector([1]))
+
+    def half(offset):
+        lo = emit('Cast', take(offset, 1), to=T.UINT32)
+        hi = emit('Cast', take(offset + 1, 1), to=T.UINT32)
+        bits = emit('BitwiseOr', lo, emit('BitShift', hi, u(8), direction='LEFT'))
+        return _widen(bits, T.FLOAT16, T.FLOAT, emit, lit)
+
+    if kind == 'byte':
+        val = emit('Cast', emit('BitCast', take(data_off, 32), to=T.INT8), to=T.FLOAT)
+    else:
+        qs = emit('Cast', take(data_off, 16), to=T.UINT32)
+        lo = emit('BitwiseAnd', qs, u(0xf))
+        hi = emit('BitShift', qs, u(4), direction='RIGHT')
+        q = emit('Concat', lo, hi, axis=1)
+        if qh_off is not None:
+            qh = emit('Reshape', emit('Cast', take(qh_off, 4), to=T.UINT32), vector([blocks, 4, 1]))
+            shifts = vector(list(range(8)), T.UINT32)
+            if blocks * 4 > 65535:
+                shifts = emit('Expand', shifts, vector([blocks, 4, 8]))
+            bit4 = emit('BitShift', emit('BitwiseAnd', emit('BitShift', qh, shifts, direction='RIGHT'),
+                                         u(1)), u(4), direction='LEFT')
+            q = emit('BitwiseOr', emit('Reshape', q, vector([blocks, 4, 8])), bit4)
+            q = emit('Reshape', q, vector([blocks, 32]))
+        if kind == 'nibble':
+            val = emit('Cast', q, to=T.FLOAT)
+            if param is not None:
+                val = emit('Sub', val, lit(param))
+        else:
+            val = emit('Gather', vector(param, T.FLOAT), emit('Cast', q, to=T.INT32), axis=0)
+
+    if kind == 'mxfp4':
+        # E=0,1 scales (2^-128, 2^-127) are binary32 subnormals that the A733
+        # multiplier would flush to zero. Multiply by 2^4*scale and undo the
+        # factor in integer bits so both normal and subnormal outputs stay exact.
+        exp = emit('Cast', take(0, 1), to=T.UINT32)
+        tiny = emit('Less', exp, u(2))
+        adj = emit('Where', tiny, emit('Add', exp, u(3)), emit('Sub', exp, u(1)))
+        scale = emit('BitCast', emit('BitShift', adj, u(23), direction='LEFT'), to=T.FLOAT)
+        out = emit('Mul', val, scale)
+        bits = emit('BitCast', out, to=T.UINT32)
+        mag = emit('BitwiseAnd', bits, u(0x7fffffff))
+        sign = emit('BitwiseXor', bits, mag)
+        e = emit('BitShift', mag, u(23), direction='RIGHT')
+        sig = emit('BitwiseOr', emit('BitwiseAnd', mag, u(0x7fffff)), u(0x800000))
+        shift = emit('Sub', u(5), emit('Min', e, u(4)))
+        sub = emit('BitwiseOr', sign, emit('BitShift', sig, shift, direction='RIGHT'))
+        sub = emit('Where', emit('Equal', mag, u(0)), bits, sub)
+        scaled = emit('Where', emit('Greater', e, u(4)), emit('Sub', bits, u(4 << 23)), sub)
+        out = emit('BitCast', emit('Where', tiny, scaled, bits), to=T.FLOAT)
+    else:
+        out = emit('Mul', val, half(0))
+        if has_min:
+            out = emit('Add', out, half(2))
+
+    if list(shape) != [blocks, 32]:
+        out = emit('Reshape', out, vector(list(shape)))
+    if output_dtype != T.FLOAT:
+        out = cast(out, T.FLOAT, output_dtype, {}, emit, lit)
+    return out

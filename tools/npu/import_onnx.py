@@ -280,7 +280,7 @@ def _fold_shapes(model, graph):
 
     version = model.opset_import[0].version
     views = {'Squeeze', 'Unsqueeze', 'Flatten', 'Reshape'}
-    arithmetic = {'Add': np.add, 'Sub': np.subtract, 'Mul': np.multiply}
+    arithmetic = {'Add': np.add, 'Sub': np.subtract, 'Mul': np.multiply, 'Abs': np.abs, 'Neg': np.negative}
     expressions = views | arithmetic.keys() | {'Gather', 'Slice', 'Concat', 'Cast', 'Div', 'Mod', 'Range', 'Transpose',
                                                'Equal', 'Less', 'Greater', 'And', 'Or', 'Not', 'Where',
                                                'ConstantOfShape', 'Expand', 'ReduceProd'}
@@ -487,8 +487,7 @@ def _fold_shapes(model, graph):
                                 raise OverflowError()
                         result.flat[j] = product
                 elif not coefficient and (op in arithmetic or op == 'Cast') and dtype.kind in 'iu':
-                    a = feeds[x].astype(object)
-                    wide = a if op == 'Cast' else arithmetic[op](a, feeds[args[1]].astype(object))
+                    wide = feeds[x].astype(object) if op == 'Cast' else arithmetic[op](*(feeds[k].astype(object) for k in args))
                     bounds = np.iinfo(dtype)
                     if np.any(wide < bounds.min) or np.any(wide > bounds.max):
                         raise OverflowError()
@@ -1098,6 +1097,42 @@ def _lower_controls(graph, controls):
     nodes, _, literal, emit = _new_nodes(graph)
     for n in graph.node:
         if n.output[0] in controls:
+            if n.op_type == 'DFT':
+                rank, dtype, groups = controls[n.output[0]]
+                x, length, axis = n.input[:3]
+                attrs = {a.name: a.i for a in n.attribute}
+
+                def match(i):
+                    return emit('Or', emit('Equal', axis, literal(i, dtype)),
+                                emit('Equal', axis, literal(i - rank, dtype)))
+
+                def run(group, need_mask):
+                    # Equal-extent axes share one transform via pairwise involutions
+                    # with target; the axis predicates are mutually exclusive.
+                    target = group[-1]
+                    swaps, mask, z = [], None, x
+                    for i in group[:-1]:
+                        perm = list(range(rank))
+                        perm[i], perm[target] = target, i
+                        cond = match(i)
+                        swaps.append((cond, perm))
+                        if need_mask:
+                            mask = cond if mask is None else emit('Or', mask, cond)
+                        z = emit('Where', cond, emit('Transpose', z, perm=perm), z)
+                    y = emit('DFT', z, length, literal(target, dtype), **attrs)
+                    for cond, perm in swaps:
+                        y = emit('Where', cond, emit('Transpose', y, perm=perm), y)
+                    if need_mask:
+                        hit = match(target)
+                        mask = hit if mask is None else emit('Or', mask, hit)
+                    return y, mask
+
+                out, _ = run(groups[0], False)
+                for group in groups[1:]:
+                    branch, select = run(group, True)
+                    out = emit('Where', select, branch, out)
+                nodes[-1].output[0] = n.output[0]
+                continue
             x, axis = n.input
             if n.op_type in ('CumSum', 'CumProd'):
                 rank, dtype = controls[n.output[0]]
@@ -1168,7 +1203,12 @@ def _shape_parameters(graph, version):
             continue
         try:
             dims = shape(values[name])
-            src = shape(values[n.input[0]])
+            value = values[n.input[0]]
+            if op.startswith('Reduce') and value.type.tensor_type.HasField('shape') and all(
+                    d.HasField('dim_value') for d in value.type.tensor_type.shape.dim):
+                src = tuple(d.dim_value for d in value.type.tensor_type.shape.dim)
+            else:
+                src = shape(value)
             outputs = [shape(values[y]) for y in n.output]
         except (KeyError, ValueError):
             continue
@@ -1199,7 +1239,64 @@ def _shape_parameters(graph, version):
                 try:
                     params = transform_parameters(n, attrs, src, dst, values, graph, version)
                 except (KeyError, ValueError):
+                    params = None
+            if params is None:
+                # Opset 20+ DFT with live scalar axis and unchanged spatial shape.
+                if (op != 'DFT' or version < 20 or len(n.input) < 3 or n.input[2] not in inputs
+                        or len(src) != len(dst) or not 2 < len(src) <= 6
+                        or any(src[i] != dst[i] for i in range(len(src) - 1))):
                     continue
+                axis_name, len_name = n.input[2], n.input[1]
+                axis_type = inputs[axis_name]
+                try:
+                    if axis_type not in (TensorProto.INT32, TensorProto.INT64) or shape(values[axis_name]):
+                        continue
+                except (KeyError, ValueError):
+                    continue
+                inverse, half = attrs.get('inverse', 0), attrs.get('onesided', 0)
+                if (inverse not in (0, 1) or half not in (0, 1) or src[-1] not in (1, 2)
+                        or (half and src[-1] != 1 + inverse) or dst[-1] != (1 if half and inverse else 2)):
+                    continue
+                consts = {t.name: t for t in graph.initializer if t.name == len_name}
+                for v in graph.input:
+                    consts.pop(v.name, None)
+                rank, real_out = len(src), bool(half and inverse)
+                if not len_name:
+                    candidates = [i for i in range(rank - 1)
+                                  for length in (2 * (src[i] - 1) if real_out else src[i],)
+                                  if length >= 1 and (length // 2 + 1 if half and not inverse else length) == dst[i]]
+                elif len_name in consts:
+                    t = consts[len_name]
+                    if (t.dims or t.data_type not in (TensorProto.INT32, TensorProto.INT64)
+                            or t.data_location or t.external_data or t.HasField('segment')):
+                        continue
+                    from onnx import numpy_helper
+                    length = numpy_helper.to_array(t).item()
+                    bins = length // 2 + 1 if half and not inverse else length
+                    candidates = [i for i in range(rank - 1) if length >= 1 and bins == dst[i]]
+                elif (len_name in inputs and not (half and not inverse)
+                        and inputs[len_name] in (TensorProto.INT32, TensorProto.INT64)
+                        and len({dst[i] for i in range(rank - 1)}) == 1):
+                    try:
+                        if shape(values[len_name]):
+                            continue
+                    except (KeyError, ValueError):
+                        continue
+                    len_dtype = helper.tensor_dtype_to_np_dtype(inputs[len_name])
+                    if dst[0] > np.iinfo(len_dtype).max:
+                        continue
+                    fixed[len_name] = np.asarray(dst[0], dtype=len_dtype)
+                    candidates = list(range(rank - 1))
+                else:
+                    continue
+                if len(candidates) == 1:
+                    fixed[axis_name] = np.asarray(candidates[0], dtype=helper.tensor_dtype_to_np_dtype(axis_type))
+                elif len(candidates) > 1:
+                    groups = {}
+                    for i in candidates:
+                        groups.setdefault((src[i], dst[i]), []).append(i)
+                    controls[n.output[0]] = (rank, axis_type, tuple(tuple(g) for g in groups.values()))
+                continue
             for i, data in params.items():
                 if data is None or i >= len(n.input) or (key := n.input[i]) not in inputs:
                     continue
@@ -1300,6 +1397,65 @@ def _shape_parameters(graph, version):
     return fixed, controls
 
 
+def _empty_reductions(model):
+    """A reduction over a known empty set needs an identity and no input buffer."""
+    from onnx import TensorProto as T, checker, helper, numpy_helper, shape_inference
+    from math import inf
+    import numpy as np
+
+    identities = {'ReduceSum': 0, 'ReduceL1': 0, 'ReduceL2': 0, 'ReduceSumSquare': 0,
+                  'ReduceProd': 1, 'ReduceLogSum': -inf, 'ReduceLogSumExp': -inf,
+                  'ReduceMin': inf, 'ReduceMax': -inf}
+    if model.graph.quantization_annotation or not any(n.op_type in identities for n in model.graph.node):
+        return model
+    if not (any(d.HasField('dim_value') and d.dim_value == 0 for v in model.graph.input
+                for d in v.type.tensor_type.shape.dim) or any(0 in t.dims for t in model.graph.initializer)):
+        return model
+    checker.check_model(model)
+    model = shape_inference.infer_shapes(model, check_type=True, strict_mode=True)
+    g = model.graph
+    values = {v.name: v.type.tensor_type for v in (*g.input, *g.value_info)}
+    constants = {t.name: t for t in g.initializer}
+    for t in constants.values():
+        values[t.name] = helper.make_tensor_type_proto(t.data_type, t.dims).tensor_type
+    _, _, literal, _ = _new_nodes(g)
+    for n in g.node:
+        if n.domain or n.op_type not in identities or n.input[0] not in values:
+            continue
+        t = values[n.input[0]]
+        src = [d.dim_value for d in t.shape.dim if d.HasField('dim_value')]
+        if 0 not in src or len(src) != len(t.shape.dim):
+            continue
+        attrs = {a.name: helper.get_attribute_value(a) for a in n.attribute}
+        axes = attrs.get('axes', ())
+        if len(n.input) > 1 and n.input[1]:
+            a = constants.get(n.input[1])
+            if (a is None or a.data_location or a.external_data or a.HasField('segment')
+                    or a.data_type != T.INT64 or len(a.dims) != 1):
+                continue
+            axes = numpy_helper.to_array(a).tolist()
+        if not axes and not attrs.get('noop_with_empty_axes'):
+            axes = range(len(src))
+        if any(not -len(src) <= i < len(src) for i in axes):
+            raise ValueError('invalid reduction axis')
+        reduced = {i % len(src) for i in axes}
+        dst = tuple(1 if i in reduced else d for i, d in enumerate(src)
+                    if i not in reduced or attrs.get('keepdims', 1))
+        if 0 in dst or len(reduced) != len(axes):
+            continue
+        identity = identities[n.op_type]
+        dtype = helper.tensor_dtype_to_np_dtype(t.elem_type)
+        if dtype.kind in 'iub' and abs(identity) == inf:
+            if n.op_type not in ('ReduceMin', 'ReduceMax'):
+                continue
+            lo, hi = (0, 1) if dtype.kind == 'b' else (np.iinfo(dtype).min, np.iinfo(dtype).max)
+            identity = lo if identity < 0 else hi
+        value = literal(identity, t.elem_type)
+        n.CopyFrom(helper.make_node('Expand', [value, literal(dst)], n.output) if dst else
+                   helper.make_node('Identity', [value], n.output))
+    return model
+
+
 def _guard_logcumsumexp(graph):
     """The schema's scan evaluates Min/Max even for a NaN prefix."""
     from onnx import TensorProto as T, helper
@@ -1355,6 +1511,8 @@ def expand_standard(model, scale_casts):
             model = deepcopy(model)
         if controls:
             _lower_controls(model.graph, controls)
+    if version >= 8:
+        model = _empty_reductions(model)
     lower = _PROMOTE | _QUANT | {'Slice', 'Dropout'}
     functions = {s.name for s in defs.get_all_schemas() if not s.domain
                  and s.name not in lower and (s.has_function or s.has_context_dependent_function)}

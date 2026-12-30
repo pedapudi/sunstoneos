@@ -811,12 +811,13 @@ _WINDOWS = {'MaxRoiPool', 'Conv', 'ConvTranspose', 'AveragePool', 'MaxPool', 'Lp
             'Pad', 'CenterCropPad', 'Col2Im', 'LRN'}
 _NORMALIZE = {'BatchNormalization', 'InstanceNormalization', 'MeanVarianceNormalization',
               'LayerNormalization', 'RMSNormalization', 'GroupNormalization', 'LpNormalization'}
-_INDEXING = {'OneHot', 'Trilu', 'ReverseSequence', 'Tile', 'Range', 'Compress', 'NonZero', 'EyeLike', 'Hardmax'}
+_INDEXING = {'OneHot', 'Trilu', 'ReverseSequence', 'Tile', 'Range', 'Compress', 'NonZero', 'EyeLike', 'Hardmax',
+             'TensorScatter'}
 _TAPERS = {'HannWindow', 'HammingWindow', 'BlackmanWindow'}
 _COMPOSITES = _INDEXING | _TAPERS | _WINDOWS | _NORMALIZE | {'GlobalAveragePool', 'GlobalMaxPool', 'MatMul', 'Gemm', 'Einsum',
-                          'Resize', 'Upsample', 'GridSample', 'DeformConv', 'AffineGrid',
+                          'Resize', 'Upsample', 'GridSample', 'RoiAlign', 'DeformConv', 'AffineGrid',
                           'LogSoftmax', 'ReduceLogSumExp', 'Atan', 'Asin', 'Acos',
-                          'Acosh', 'Atanh', 'Expm1', 'Log1p', 'Pow', 'Sigmoid', 'Softplus', 'Tanh', 'Swish',
+                          'Acosh', 'Atanh', 'Asinh', 'Sinh', 'Cosh', 'Expm1', 'Log1p', 'Pow', 'Sigmoid', 'Softplus', 'Tanh', 'Swish',
                           'Celu', 'Elu', 'Sum', 'Mean', 'Min', 'Max', 'Round', 'DFT', 'STFT', 'Clip'}
 
 
@@ -864,7 +865,7 @@ def equation(text, dims):
 
 
 _QPRODUCT = {'MatMulInteger', 'QLinearMatMul', 'ConvInteger', 'QLinearConv'}
-_QUANT = {'QuantizeLinear', 'DequantizeLinear'} | _QPRODUCT
+_QUANT = {'QuantizeLinear', 'DequantizeLinear', 'DequantizePacked'} | _QPRODUCT
 _BF16_ONLY = {'ReduceSum', 'ReduceMean', 'ReduceProd', 'ArgMax', 'ArgMin', 'TopK',
               'Gather', 'GatherElements', 'GatherND'}
 _PROMOTE = _FULL | _COMPOSITES | _BF16_ONLY | {'Softmax', 'ReduceMin', 'ReduceMax',
@@ -1517,6 +1518,76 @@ def lower_math(model, scale_casts, byte):
             return
         if len(dims) < 2:
             raise ValueError(f'{op} requires rank two or higher')
+        if op == 'TensorScatter':
+            if version < 24:
+                raise ValueError('TensorScatter requires opset 24 or later')
+            if len(n.input) not in (2, 3) or not n.input[1] or len(n.output) != 1:
+                raise ValueError('TensorScatter requires past_cache, update and optional write_indices')
+            if set(a) - {'axis', 'mode'}:
+                raise ValueError('unsupported TensorScatter attribute')
+            mode = a.get('mode', b'linear')
+            if mode not in (b'linear', b'circular'):
+                raise ValueError('TensorScatter mode must be linear or circular')
+            rank = len(dims)
+            axis = a.get('axis', -2)
+            if not -rank <= axis < rank:
+                raise ValueError('invalid TensorScatter axis')
+            axis %= rank
+            if axis == 0:
+                raise ValueError('TensorScatter axis cannot be the batch axis')
+            update = n.input[1]
+            u_dims = shape(update)
+            dtype = values[x].elem_type
+            if (dtype not in (T.FLOAT, T.INT32, T.UINT32)
+                    or values[update].elem_type != dtype or values[y].elem_type != dtype):
+                raise ValueError('TensorScatter requires matching FP32, FP16, BF16, INT32 or UINT32 tensors')
+            if (len(u_dims) != rank or shape(y) != dims
+                    or any(d != u for i, (d, u) in enumerate(zip(dims, u_dims)) if i != axis)
+                    or u_dims[axis] > dims[axis]):
+                raise ValueError('incompatible TensorScatter cache, update or output shape')
+            batch, capacity, steps = dims[0], dims[axis], u_dims[axis]
+            if max(math.prod(dims) * 4, batch * steps * (8 if batch == 1 else 16)) >= 2**32:
+                raise ValueError('TensorScatter cache or indices exceed the tensor address limit')
+            offsets = n.input[2] if len(n.input) > 2 else ''
+            grid = [batch, steps]
+            if offsets:
+                if shape(offsets) != [batch] or values[offsets].elem_type != T.INT64:
+                    raise ValueError('TensorScatter write_indices must be INT64 of length batch')
+                if mode == b'circular':
+                    # Reduce before adding the ramp to avoid INT64 overflow.
+                    offsets = emit('Mod', offsets, lit(capacity, T.INT64))
+                pos = emit('Reshape', offsets, vector([batch, 1]))
+                if steps > 1:
+                    pos = emit('Add', pos, ramp(steps, T.INT64, [1, steps], 1))
+                    if mode == b'circular':
+                        cap = lit(capacity, T.INT64)
+                        pos = emit('Where', emit('GreaterOrEqual', pos, cap), emit('Sub', pos, cap), pos)
+            else:
+                pos = coordinates(grid, 1)
+
+            # One index tuple per updated cache row. ScatterND copies the
+            # entire remaining suffix. A single batch needs no batch index.
+            index = emit('Reshape', pos, vector([steps, 1] if batch == 1 else grid + [1]))
+            if batch > 1:
+                batches = emit('Reshape', coordinates(grid, 0), vector(grid + [1]))
+                index = emit('Concat', batches, index, axis=2)
+            perm = [0, axis, *range(1, axis), *range(axis + 1, rank)]
+            if axis != 1:
+                x = emit('Transpose', x, perm=perm)
+                update = emit('Transpose', update, perm=perm)
+            layout = [dims[i] for i in perm]
+            prefix = [batch] if batch > 1 else []
+            tail = [math.prod(layout[2:])] if rank > 2 else []
+            if batch == 1 or rank > 3:
+                x = emit('Reshape', x, vector(prefix + [capacity] + tail))
+                update = emit('Reshape', update, vector(prefix + [steps] + tail))
+            z = emit('ScatterND', x, index, update)
+            if batch == 1 or rank > 3:
+                z = emit('Reshape', z, vector(layout))
+            if axis != 1:
+                emit('Transpose', z, perm=sorted(range(rank), key=perm.__getitem__))
+            result[-1].output[0] = y
+            return
         if op == 'EyeLike':
             if len(dims) != 2:
                 raise ValueError('EyeLike requires a matrix')
@@ -1857,6 +1928,14 @@ def lower_math(model, scale_casts, byte):
         if op in _QPRODUCT:
             quantized_product(n)
             continue
+        if op == 'DequantizePacked':
+            t = values[n.input[0]]
+            if t.elem_type != T.UINT8 or not t.HasField('shape') or len(t.shape.dim) != 1:
+                raise ValueError('DequantizePacked requires a vector of bytes')
+            attrs = {a.name: helper.get_attribute_value(a) for a in n.attribute}
+            numeric.packed(n.input[0], attrs, t.shape.dim[0].dim_value, emit, vector, lit)
+            result[-1].output[0] = n.output[0]
+            continue
         if op in _QUANT:
             quantize(n, {a.name: a.i for a in n.attribute})
             continue
@@ -1952,6 +2031,10 @@ def lower_math(model, scale_casts, byte):
         if op == 'DeformConv':
             from resample import deform_conv
             deform_conv(n, a, values, emit, vector, lit, reduce, round_even, version)
+            continue
+        if op == 'RoiAlign':
+            from resample import roi_align
+            roi_align(n, a, values, emit, vector, lit, reduce, version)
             continue
         if op == 'GridSample':
             from resample import grid_sample
@@ -2092,6 +2175,36 @@ def lower_math(model, scale_casts, byte):
             pole = emit('Where', emit('Equal', x, lit(-1)), lit(-math.inf), lit(math.nan))
             special = emit('Where', emit('Greater', x, lit(-1)), x, pole)
             emit('Where', valid, value, special, dst=y)
+        elif op in ('Sinh', 'Cosh', 'Asinh'):
+            original = x
+            x = emit('Where', emit('IsNaN', x), lit(0), x)
+            a = emit('Abs', x)
+            if op == 'Asinh':
+                # Use log(2a) once the correction is below 2^-26. Keep both
+                # arms in range, even at zero, since both execute eagerly.
+                bound = lit(2**12)
+                m = emit('Min', a, bound)
+                m2 = emit('Mul', m, m)
+                q = emit('Add', m, emit('Div', m2, emit('Add', lit(1), emit('Sqrt', emit('Add', lit(1), m2)))))
+                small = log1p(q)
+                large = emit('Add', emit('Log', emit('Max', a, bound)), lit(math.log(2)))
+            else:
+                # Past 10 the discarded exponential contributes less than
+                # 2^-28. Halve the exponent to avoid premature overflow.
+                bound, one, half = lit(10), lit(1), lit(.5)
+                t = expm1(emit('Min', a, bound))
+                fraction = emit('Div', t, emit('Add', t, one))
+                if op == 'Sinh':
+                    small = emit('Mul', half, emit('Add', t, fraction))
+                else:
+                    small = emit('Add', one, emit('Mul', half, emit('Mul', t, fraction)))
+                e = emit('Exp', emit('Mul', a, half))
+                large = emit('Mul', emit('Mul', e, half), e)
+            mag = emit('Where', emit('Less', a, bound), small, large)
+            if op != 'Cosh':
+                # Below 2^-12 both odd functions round to x, including -0.
+                mag = emit('Where', emit('Less', a, lit(2**-12)), x, emit('Mul', emit('Sign', x), mag))
+            emit('Where', emit('IsNaN', original), original, mag, dst=y)
         elif op == 'Acosh':
             # Factor x²-1 at x=1. For x >= 2^12 the correction to
             # log(2x) is below 2^-25. Bound the eager square as well.

@@ -1496,11 +1496,12 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
             while alias in values or alias in constants:
                 alias += '_'
             part.input[port].name = node.input[i] = alias
-        fragment = helper.make_model(part, ir_version=model.ir_version, opset_imports=model.opset_import)
         if calibration is None:
             ports.append([reader(x) for x in operands] + [y])
         prepares = []
         lower = None if calibration is not None else typed(part, ranges, dtype, converted, operands, version)
+        if not lower:
+            fragment = helper.make_model(part, ir_version=model.ir_version, opset_imports=model.opset_import)
         if lower:
             (*prepares, cmd), data = lower
         elif calibration is None and dtype is None:

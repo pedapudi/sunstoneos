@@ -587,6 +587,149 @@ def deform_conv(n, a, values, emit, vector, lit, reduce, round_even, version):
     emit('Reshape', out, vector(ys), dst=y)
 
 
+def roi_align(n, a, values, emit, vector, lit, reduce, version):
+    """Lower FP32 ONNX RoiAlign for a positive fixed sampling_ratio."""
+    if version < 10:
+        raise ValueError('RoiAlign requires opset 10 or later')
+    if len(n.input) != 3 or any(not v for v in n.input) or len(n.output) != 1 or not n.output[0]:
+        raise ValueError('RoiAlign requires X, rois, batch_indices and one output')
+    allowed = {'mode', 'output_height', 'output_width', 'sampling_ratio', 'spatial_scale'}
+    if version >= 16:
+        allowed.add('coordinate_transformation_mode')
+    if set(a) - allowed:
+        raise ValueError('unsupported RoiAlign attribute')
+
+    mode = a.get('mode', b'avg')
+    oh = a.get('output_height', 1)
+    ow = a.get('output_width', 1)
+    ratio = a.get('sampling_ratio', 0)
+    scale = a.get('spatial_scale', 1.0)
+    coord_mode = a.get('coordinate_transformation_mode', b'half_pixel') if version >= 16 else b'output_half_pixel'
+    if mode not in (b'avg', b'max'):
+        raise ValueError('unsupported RoiAlign mode')
+    if oh <= 0 or ow <= 0:
+        raise ValueError('RoiAlign requires positive output_height and output_width')
+    if ratio <= 0:
+        raise ValueError('RoiAlign requires a positive fixed sampling_ratio')
+    if not math.isfinite(scale) or scale <= 0:
+        raise ValueError('RoiAlign requires a finite positive spatial_scale')
+    if coord_mode not in (b'half_pixel', b'output_half_pixel'):
+        raise ValueError('unsupported RoiAlign coordinate_transformation_mode')
+
+    x, rois, batch_indices = n.input
+    y = n.output[0]
+
+    def dims(name, dtype):
+        t = values.get(name)
+        if t is None or t.elem_type != dtype or not t.HasField('shape'):
+            raise ValueError(f'RoiAlign requires inferred shape and type for {name!r}')
+        extents = [d.dim_value for d in t.shape.dim]
+        if any(d <= 0 for d in extents):
+            raise ValueError(f'RoiAlign requires positive static extents for {name!r}')
+        return extents
+
+    xs = dims(x, T.FLOAT)
+    rs = dims(rois, T.FLOAT)
+    bs = dims(batch_indices, T.INT64)
+    ys = dims(y, T.FLOAT)
+    if len(xs) != 4 or len(rs) != 2 or rs[1] != 4 or bs != [rs[0]]:
+        raise ValueError('RoiAlign expects NCHW X, [R,4] rois and [R] INT64 batch_indices')
+    batch, channels, height, width = xs
+    num_rois = rs[0]
+    if ys != [num_rois, channels, oh, ow]:
+        raise ValueError('inconsistent RoiAlign output dimensions')
+
+    sh, sw = oh * ratio, ow * ratio
+    points = sh * sw
+    if (channels > 65535 or sh > 65535 or sw > 65535
+            or max(batch * height * width * channels,
+                   num_rois * points * channels, num_rois * 4) >= 2**30):
+        raise ValueError('RoiAlign exceeds Gather width or addressable tensor size')
+
+    # Scale ROI bounds once; half_pixel shifts by -0.5 with unclamped extent,
+    # while legacy / output_half_pixel keep unshifted bounds with extent >= 1.
+    scaled = rois if scale == 1.0 else emit('Mul', rois, lit(scale))
+    if coord_mode == b'half_pixel':
+        scaled = emit('Sub', scaled, lit(.5))
+
+    def col(k):
+        return emit('Slice', scaled, vector([k]), vector([k + 1]), vector([1]))
+
+    x1, y1, x2, y2 = (col(k) for k in range(4))
+    roi_w = emit('Sub', x2, x1)
+    roi_h = emit('Sub', y2, y1)
+    if coord_mode != b'half_pixel':
+        roi_w = emit('Max', roi_w, lit(1))
+        roi_h = emit('Max', roi_h, lit(1))
+
+    def axis_terms(start, extent, count, size):
+        # Evaluate r sample centers per bin along one spatial axis.
+        ramp = vector([(j + 0.5) / count for j in range(count)], T.FLOAT)
+        if not _compact(count, num_rois):
+            ramp = emit('Expand', emit('Reshape', ramp, vector([1, count])), vector([num_rois, count]))
+        u = emit('Add', start, emit('Mul', extent, ramp))
+        # Points outside [-1, size] contribute zero; points in [-1, 0] or [size - 1, size] clamp.
+        outside = emit('Or', emit('Less', u, lit(-1)), emit('Less', lit(size), u))
+        clamped = emit('Min', emit('Max', u, lit(0)), lit(size - 1))
+        low_f = emit('Floor', clamped)
+        low_i = emit('Cast', low_f, to=T.INT32)
+        if size > 1:
+            high_i = emit('Min', emit('Add', low_i, lit(1, T.INT32)), lit(size - 1, T.INT32))
+        else:
+            high_i = low_i
+        frac = emit('Sub', clamped, low_f)
+        w_low = emit('Where', outside, lit(0), emit('Sub', lit(1), frac))
+        w_high = emit('Where', outside, lit(0), frac)
+        return (low_i, high_i), (w_low, w_high)
+
+    y_inds, y_weights = axis_terms(y1, roi_h, sh, height)
+    x_inds, x_weights = axis_terms(x1, roi_w, sw, width)
+
+    # Gather directly from one flattened [N * H * W, C] view of X without copying features per ROI.
+    b = emit('Reshape', emit('Cast', batch_indices, to=T.INT32), vector([num_rois, 1]))
+    b_off = emit('Mul', b, lit(height * width, T.INT32)) if height * width > 1 else b
+
+    def row_index(yi):
+        row = emit('Add', b_off, emit('Mul', yi, lit(width, T.INT32)) if width > 1 else yi)
+        return emit('Reshape', row, vector([num_rois, sh, 1]))
+
+    y_idx = [row_index(y_inds[0])]
+    y_idx.append(y_idx[0] if height == 1 else row_index(y_inds[1]))
+    x_idx = [emit('Reshape', x_inds[0], vector([num_rois, 1, sw]))]
+    x_idx.append(x_idx[0] if width == 1 else emit('Reshape', x_inds[1], vector([num_rois, 1, sw])))
+    wy = [emit('Reshape', w, vector([num_rois, sh, 1])) for w in y_weights]
+    wx = [emit('Reshape', w, vector([num_rois, 1, sw])) for w in x_weights]
+
+    x_flat = emit('Reshape', emit('Transpose', x, perm=[0, 2, 3, 1]), vector([batch * height * width, channels]))
+    flat_points = vector([num_rois * points])
+    flat_weights = vector([num_rois * points, 1])
+
+    # Accumulate the four bilinear corners one tap at a time: sum for avg,
+    # and elementwise max of the four weighted terms for ONNX RoiAlign max.
+    acc = None
+    for ty in (0, 1):
+        for tx in (0, 1):
+            idx = emit('Reshape', emit('Add', y_idx[ty], x_idx[tx]), flat_points)
+            samples = emit('Gather', x_flat, idx, axis=0)
+            w = emit('Reshape', emit('Mul', wy[ty], wx[tx]), flat_weights)
+            term = emit('Mul', samples, w)
+            if acc is None:
+                acc = term
+            else:
+                acc = emit('Add' if mode == b'avg' else 'Max', acc, term)
+
+    if ratio > 1:
+        acc = emit('Reshape', acc, vector([num_rois, oh, ratio, ow, ratio, channels]))
+        op = 'ReduceSum' if mode == b'avg' else 'ReduceMax'
+        acc = reduce(op, acc, [2], keep=0)
+        acc = reduce(op, acc, [3], keep=0)
+        if mode == b'avg':
+            acc = emit('Mul', acc, lit(1.0 / (ratio * ratio)))
+    else:
+        acc = emit('Reshape', acc, vector([num_rois, oh, ow, channels]))
+    emit('Transpose', acc, perm=[0, 3, 1, 2], dst=y)
+
+
 def affine_grid(n, a, values, constants, emit, vector, lit):
     """Lower ONNX AffineGrid (2D/3D) separably by broadcasting one 1-D ramp per axis."""
     if len(n.input) != 2 or not n.input[0] or not n.input[1] or len(n.output) != 1 or not n.output[0]:

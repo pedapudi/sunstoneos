@@ -85,14 +85,18 @@ The December 30 results use ONNX 1.24.0's 1,575 original node cases with
 NumPy seed 0, excluding generated function expansions. Each case used
 typed sequence compilation with fusion. Check the output shapes and
 scalar flags, compare integers exactly and use each case's tolerance
-for floats. Refreshing the affected conversion, quantization, attention and packing
-cases raised matches from 1,173 to 1,315. The compiler rejected 255 cases.
+for floats. Refreshing the affected cases raised matches from 1,173 to
+1,344. The compiler rejected 225 cases.
 All four compiled LogCumSumExp cases passed, including NaN prefixes. Four BF16
-attention cases and an inverse DFT exceeded tolerance. Rounding after
+attention cases and two inverse DFTs exceeded tolerance. Rounding after
 each BF16 partial sum reproduced the attention references. We keep the
-wider accumulator. The inverse DFT returned exact zeros where the fixture
+wider accumulator. The inverse DFTs returned exact zeros where the fixture
 had residuals up to 1.91 × 10⁻⁷. The corpus includes training and text.
 These counts do not measure parity with the SDK.
+
+An independent decoder checked six blocks in each of eight packed weight
+formats, including subnormal scales. Separate checks compared live DFT
+axes with NumPy and five batched gather and scatter cases with LiteRT.
 
 All 143 Cast, CastLike, QuantizeLinear and DequantizeLinear cases matched.
 Separate checks covered 14,206 values near rounding and range boundaries,
