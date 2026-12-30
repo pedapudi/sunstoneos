@@ -23,7 +23,7 @@ Every load-state entry pairs a register header word with an operand word.
 
 | Header and operand | Kinds | Class | Meaning |
 | --- | --- | --- | --- |
-| `0x08010e4c`, operand | 2, 6, 7, 8 | Inferred bits 12 and 21 | A [linked residual group](../vendor-firmware/data/npu-image-schedule.json) uses `0x04b3e040` on its producers and `0x04b3f040` on Add. Bit 21 covers the group's input capacity. Bit 12 selects the second input per operation. Also seen `0x0493e040` and the older `0x0491e040`. Other fields remain unresolved |
+| `0x08010e4c`, operand | 2, 6, 7, 8 | Inferred bits 12 and 21 | A [linked residual group](../vendor-firmware/data/npu-image-schedule.json) uses `0x04b3e040` on its producers and `0x04b3f040` on Add. Bit 21 covers the group's input capacity. Bit 12 selects an extended fetch for a second operand or a depth-to-space shuffle. Also seen `0x0493e040` and the older `0x0491e040`. Other fields remain unresolved |
 | `0x08010e5a`, `0x00451440` | 2, 6, 7, 8 | Unknown | Constant across every inspected graph |
 | `0x08010428`, operand | 2, 6, 7, 8 | Named | Device address of the 192-byte descriptor (`NN_base + 192 * slot`), preserving low 6 flag bits |
 | `0x08010429`, `0` | 2, 6, 7, 8 | Unknown | Zero across every inspected graph |
@@ -84,6 +84,15 @@ Mutating word 33 to 88 and moving the ring limit to 2,816 bytes (half a 16×176 
 
 **Status.** Grammar and mutation checks pass on the host (55 graphs, 66 shader ops, 31 programs, 49 simulator mutation checks in [tools/npu-shader-probe.py](../../tools/npu-shader-probe.py) and 33 negative cases in [tools/npu-shader-state.py](../../tools/npu-shader-state.py)). Board execution and MMU containment for both tensor-descriptor data reads and program fetches (`0x040a`) passed on port 3-1 (`1793605718512399089-e43229a0`).
 
+For a 2×2 depth-to-space filter, word 28 bit 29 selects the shuffle.
+The horizontal and vertical factors are one plus word 25 bits 3–0
+and one plus word 36 bits 15–14 respectively, with the high vertical
+bits in word 43 clear. Four channels produce one plane of four times
+the area. The pinned simulator decodes the factors in `GetNnInst`
+(0x158616, 0x1586b2) and computes the address in
+`GetDepth2SpaceOutputAddress` (0x16bb92). The loader checks the
+expanded pitch separately from the pre-shuffle filter count.
+
 ### Operator lowering on target `0x1000003b`
 
 Differential compilation with [tools/npu-shader-variants.py](../../tools/npu-shader-variants.py) maps ONNX operators as follows.
@@ -129,7 +138,7 @@ A kind-1 operation indexes an 8-byte entry in `NBG_SH` (`program_row`, `param_ro
 | Uniform descriptor words 0, 1, 2, 4 | Confirmed | Word 0 plain 32-bit byte address (patched). Word 1 row stride bytes. Word 2 `(height << 16) + width` mod $2^{32}$ (coordinates clamp at bounds). Word 4 channel stride bytes |
 | Uniform descriptor words 3, 5, 6, 7 | Inferred / Unknown | Word 3 element format (bit 12 set when `height > 1`). Word 5 depth (work description controls channels). Word 6 type-dependent constant. Word 7 always 0 |
 
-Two non-descriptor uniform patches occur in compiled ops (`Reciprocal` at `0xd818` word 0 and `TopK` 64 KiB scratch at `0xd81c` word 2 with `transformed = 14`), both using source 6 (dynamic-input row). All shader patches add `region_base + source_offset` unshifted across sources 0 (program), 1 (input), 2 (output), 3 (pool), 5 (constant-data row), 6 (dynamic-input row) and 8 (VIP SRAM at `0x400000`).
+Two non-descriptor uniform patches occur in compiled ops (`Reciprocal` at `0xd818` word 0 and `TopK` 64 KiB scratch at `0xd81c` word 2 with `transformed = 14`), both using source 6 (dynamic-input row). The scratch form writes through that uniform. For a single zeroed dynamic row used only as scratch, with no separate graph pool, bind the row to the writable pool. Ordinary dynamic inputs and programs remain read-only. All shader patches add `region_base + source_offset` unshifted across sources 0 (program), 1 (input), 2 (output), 3 (pool), 5 (constant-data row), 6 (dynamic-input row) and 8 (VIP SRAM at `0x400000`).
 
 ### Long tensors and the 16-bit hardware dimension limit
 

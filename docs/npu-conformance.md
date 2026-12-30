@@ -281,23 +281,45 @@ signed bytes or uniform FP32 in [0, 1) for the first three rows.
 | Scrambled keyword spotter | Three successive steps exact including all seven INT16 histories | Import failed reading a missing name |
 
 The SDK input readbacks matched. The MobileNet discrepancy remains unexplained.
-The SDK exported MobileNet and the LSTM, but both binaries failed SunstoneOS
-admission. The native LSTM also matched within 1.2e−7 when the clip was
+The native LSTM also matched within 1.2e−7 when the clip was
 reduced to 0.125 to exercise saturation.
 
-The loader accepts FP32 ports when only shaders and tensor transfers
-access them. Stream processing may use internal buffers. On 3-3 the SDK
-batch LSTM (24 shaders, 10 transfers, 18 stream operations) matched all
-96 simulator bytes in run `1798659338555685066-0fa3c9ae`. Its maximum
-absolute difference from LiteRT was 2.24e−5. The digit LSTM writes an
-external port from a stream operation and remains unsupported.
+The loader now accepts 36 of 40 distinct nonempty saved SDK binaries
+directly. The other four require [scalar store conversion](../tools/npu/README.md).
+All 2,184 simulator output bytes survived conversion. This tests compatibility
+with saved binaries. It cannot establish native lowering or numerical parity.
+
+On 3-3 the SDK batch LSTM with internal stream operations matched 96
+simulator bytes in `1798659338555685066-0fa3c9ae`. Its maximum absolute
+difference from LiteRT was 2.24e−5. The first grouped shader run
+(`1798660593313335901-9b33c395`) raised MMU event bit 30. The SDK TopK
+shader wrote scratch through a read-only dynamic row. After moving scratch
+to the writable pool, all seven graphs completed in
+`1798661029345579653-122c23fa`. MobileNet, the digit LSTM, four FP32
+activation outputs and three converted graphs matched 3,272 simulator
+bytes. The SDK multiplication graph exposes INT32 ports despite its
+UINT64 input model.
+
+The comparison failed on TopK. For rows [1,2,2,0,−3] and [0,4,−6,3,5],
+the board returned the three largest values with indices [2,1,0] and
+[4,1,3]. The SDK simulator returned [0,1,2] and [4,1,0], omitting 3
+in the second row. Native emulation returned [1,2,0] and [4,1,3],
+preserving the lower index on ties.
+
+Two RGB pipelines with 1,857 operations matched all 1,998,594 simulator
+bytes on 3-3 (`1798661107421202503-8358d06d`). The comparison includes
+packed and striped second operands, scratch reuse and nine 2×2
+depth-to-space shuffles.
 
 Keeping branches together until their arithmetic joins reduced the native
 keyword sequence from 197 jobs and 217 links to 168 jobs and 167 links.
 Tensor workspace fell from 12 to 8 KiB. On 3-3 the two submissions took
 684 and 658 µs respectively, one sample each. With the previous step's
 state supplied, all 10,240 history bytes and eight output bytes matched
-again in run `1798658957255630752-bfc198c7`. The scrambled
+again in run `1798658957255630752-bfc198c7`. Packing Q31 rescaling
+into one shader and folding private casts reduced this to 140 jobs and
+139 links. All 10,248 bytes matched in 597 µs on the same input
+(`1798660804587514937-666a583b`, one sample). The scrambled
 final biases force tied scores. A separate unequal-logit test checks
 INT16 Softmax rounding. These runs establish execution on the tested
 inputs. Recognition accuracy and sustained speed remain open.
@@ -1444,8 +1466,8 @@ and quantized export including simulator setup took 73.213 s and 4,511,568 KiB,
 excluding container startup. These are single build observations using
 Linux `RUSAGE_CHILDREN`, which reports the largest process, not the sum.
 The native pack (`0b6157ffd3ec3d4b`) ran on 3-1. The SDK reproduced its
-simulator binary (`a479f19f63f92c41`), but the OS refused its first RGB
-filter descriptor. There is no paired SDK device time for this model.
+simulator binary (`a479f19f63f92c41`), which initially failed RGB admission.
+The [later grouped run](#streaming-and-layout) does not isolate its device time.
 
 ## Encoder layout
 

@@ -19,7 +19,7 @@ Uninterpreted fields such as stream-processor microcode, shader instructions and
 | Kind | ID | Admitted | Admission rules |
 | --- | ---: | --- | --- |
 | INIT | 65535 | Yes | Must match the exact expected initialization state bytes before the assembler omits it (cold bootstrap runs separately) |
-| NN, NT | 2, 8 | Yes | Observed load-state stream grammar, 192-byte descriptor pointer slots, ring bounds and optional second input (`0x0e4c` bit 12) |
+| NN, NT | 2, 8 | Yes | Observed load-state stream grammar, 192-byte descriptor pointer slots, ring bounds and extended descriptors for a second input or 2×2 depth-to-space (`0x0e4c` bit 12) |
 | ACT | 7 | Yes | Same state and patch rules as kind 2, with the activation lookup table supplied through patch source 5 |
 | SP | 6 | Yes (`0x20000`) | State begins with `0x08010e5b` (program-memory offset at most 255), followed by 1 to 16 pairs of `0x08010e5c` and `0x08010e5d` instruction words and the 32-byte tail. One command patch targets `0x08010428`. Bit 12 of `0x0e4c` matches second-input presence. Instruction words are uninterpreted |
 | SH | 1 | Yes (`0x20000`) | Shader rules S1, S2a and S4 to S9 in [npu-command-formats.md](../hardware/npu-command-formats.md#shader-operations-kind-1). MMU, control, command-fetch and unpinned flush writes are refused. Program bytes are copied into the slot's read-only region at a 256-byte boundary. Streams longer than 524,208 bytes are refused because they cannot share a 524,280-byte fetch segment with a LINK command. Tensor descriptors with width or height at least 65,536 are refused with `NBG_REFUSED_DIMENSION` because hardware shape fields are 16 bits wide. Instruction words and uniform constants are uninterpreted |
