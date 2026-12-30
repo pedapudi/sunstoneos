@@ -243,7 +243,8 @@ u32 shader_index_bytes(const struct gather_layout *g)
     /* Two setup instructions, two per word, five or seven to normalize,
      * two to accumulate each component, and three for the masked copy.
      * Planes add a column guard, a zero and three address calculations. */
-    return 16 * (5 + 5 * tall(g) + g->depth * (g->format == GATHER_I64 ? 13 : 9));
+    return shader_grid_bytes(g->cols, g->count, g->batch) +
+           16 * (5 + 5 * tall(g) + g->depth * (g->format == GATHER_I64 ? 13 : 9));
 }
 
 void shader_index(const struct gather_layout *g, u32 *code, u32 *state)
@@ -253,7 +254,9 @@ void shader_index(const struct gather_layout *g, u32 *code, u32 *state)
     int planes = tall(g);
     u32 bytes = shader_index_bytes(g);
     memset(code, 0, (bytes + 255) & ~255u);
-    u32 *p = code;
+    u32 grid[] = {g->cols,g->count,g->batch};
+    u32 *p = shader_grid(code, grid);
+    shader_grid_end(code, p, bytes/16);
     /* t4.xy holds the output address. Start the flattened input row
      * t4.w at the batch number, then append one coordinate at a time. */
     move(p, 4, X | W, 0, XXXZ);
@@ -314,9 +317,9 @@ void shader_index(const struct gather_layout *g, u32 *code, u32 *state)
     p = tensor(p, OUTPUT, g->cols, g->count * g->batch, g->cell, planes);
     p = shader_uniform(p, 4 * HEIGHTS, (u32[]){g->axis, g->count, g->dims[0], g->dims[1]});
     p = shader_uniform(p, 4 * HEIGHTS + 4, g->dims + 2);
-    u32 y = shader_group(g->count), z = shader_group(g->batch);
+    u32 y = shader_group(grid[1]), z = shader_group(grid[2]);
     shader_dispatch_group(shader_setup(p), bytes / 16, 5, lanes, y, z,
-                          (g->cols - 1) / (4 * lanes) + 1, g->count / y, g->batch / z);
+                          (g->cols - 1) / (4 * lanes) + 1, grid[1] / y, grid[2] / z);
 }
 
 void shader_index_run(const struct gather_layout *g, const void *indices, const void *input, void *output)

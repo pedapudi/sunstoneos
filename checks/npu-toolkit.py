@@ -345,6 +345,12 @@ pixels = np.arange(240 * 320 * 3, dtype='<f4').reshape(240, 320, 3)
 grid = np.indices((320, 240), dtype='<i8')[::-1].transpose(1, 2, 0)
 grid[-1, -1] = [2**32, -1]
 graph.write_bytes(run('compile', 'gather-nd', 'f32', 'i64', 0, 3, *pixels.shape, *grid.shape))
+# A scalar emulator can miss a wrapped coordinate. Check the actual
+# dispatch too. This grid needs all 76,800 rows, split over y and z.
+state = sections_of(graph.read_bytes())[nbg_fixture.STATES]
+gx, gy, gz, lx, ly, lz = struct.unpack_from('<6I', state, state.index(struct.pack('<I', 0x08060250))+4)
+height, depth = (gy+1)*(ly+1), (gz+1)*(lz+1)
+assert max(height, depth) <= 65536 and height*depth == grid.shape[0]*grid.shape[1]
 expected = pixels.transpose(1, 0, 2).copy()
 expected[-1, -1] = 0
 assert run('emulate', graph, data=pixels.tobytes() + grid.tobytes()) == expected.tobytes()

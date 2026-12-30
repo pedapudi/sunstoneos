@@ -1566,7 +1566,7 @@ size_t npu_product(struct npu_buffer out, unsigned na, const u32 *a, unsigned nb
     u32 bytes = SHADER_PRODUCT_STATE_BYTES;
     struct nbg_span w = {weights, 4*(bn + (bias ? cols : 0))};
     int integer = format != EX_F32;
-    u32 code = shader_matmul_bytes(integer, bias);
+    u32 code = shader_matmul_bytes(integer, bias, cols, rows, batch);
     u32 *state = shader_graph(&g, out, bias ? "ProductBias" : "Product", 1, bytes, code, bytes - (74-5)*4,
                               &w, !!weights, 0, 0, 0, weights ? 1 : 2);
     if (!state || !shader_matmul(rows, k, cols, batch, ba, bb, integer, bias, g.coeff, state)) return 0;
@@ -1701,7 +1701,7 @@ static size_t row_f32(struct npu_buffer out, enum npu_reduction op, unsigned ran
     if (index && rows > UINT32_MAX/8) return 0;
     u32 cols = count / rows, bytes = SHADER_REDUCE_STATE_BYTES;
     const char *name = op == ROW_SOFTMAX ? "SoftmaxF32" : npu_reductions[op];
-    u32 *state = shader_graph(&g, out, name, 1, bytes, shader_reduce_bytes(op, cols),
+    u32 *state = shader_graph(&g, out, name, 1, bytes, shader_reduce_bytes(op, cols) + shader_grid_bytes(rows, 1, 1),
                               bytes - (74-5)*4, NULL, 0, 0, 0, 0, 1);
     if (!state || !shader_reduce(op, rows, cols, g.coeff, state)) return 0;
     tensor(g.input, 1, 1, 0, EX_F32, 0, 0x3f800000, 0, "input/output[0]");

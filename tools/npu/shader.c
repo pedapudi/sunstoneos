@@ -737,6 +737,33 @@ static u32 *word_imm(u32 *p, int op, int dst, int x, u32 value)
     return p;
 }
 
+/* Split the long coordinate a between its own axis and the low bits
+ * of another axis b. For s = 2^shift, the launch covers ceil(a/s)
+ * by b*s, where b*s < 2*a*b/65536 <= 32768 for a word tensor.
+ * Recover both coordinates in t0 before calculating any address.
+ * The last branch skips padding. Its target is set once emission ends. */
+u32 *shader_grid(u32 *p, u32 grid[3])
+{
+    if (!shader_grid_bytes(grid[0], grid[1], grid[2])) return p;
+    unsigned a = grid[0] > 65536 ? 0 : grid[1] > 65536 ? 1 : 2;
+    unsigned b = a == 1 ? 2 : 1;
+    u32 n = grid[a], shift = 0;
+    while (grid[a] > 65536) {
+        grid[a] = (grid[a]+1)/2;
+        grid[b] *= 2;
+        ++shift;
+    }
+    p = word_imm(p, AND, 3, b, (1u<<shift)-1);
+    p = word_imm(p, LSHIFT, a, a, shift);
+    p = coordinate(p, ADD, a, a, -1, 3);
+    p = word_imm(p, RSHIFT, b, b, shift);
+    /* Tensor extents can exceed the 20-bit immediate field. */
+    p = word_imm(p, MOV, 3, -1, n>>16);
+    p = word_imm(p, LSHIFT, 3, 3, 16);
+    p = word_imm(p, OR, 3, 3, n & 65535);
+    return spatial_branch(p, GE, a, 3, 0);
+}
+
 static u32 *word_if(u32 *p, int cond, int dst, int x, int y, int value)
 {
     p = coordinate(p, MOV, dst, x, y, value);
@@ -1353,15 +1380,17 @@ int shader_matmul(u32 rows, u32 k, u32 cols, u32 batch, u32 batches_a, u32 batch
                    u32 *code, u32 *state)
 {
     enum { BRANCH = 0x16, YYYY = 0x55, PARAM = 24 };
-    u32 bytes = shader_matmul_bytes(integer, bias);
+    u32 bytes = shader_matmul_bytes(integer, bias, cols, rows, batch);
     memset(code, 0, (bytes + 255) & ~255u);
-    shader_instruction(code, BRANCH, I32, UINT32_MAX, 0);
-    code[0] |= 3u << 6; /* padded column >= cols */
-    shader_source(code, 0, TEMP, 0, 0);
-    scalar(code, 1, PARAM+4);
-    shader_instruction(code+4, MOV, I32, 1, 8);
-    shader_source(code+4, 2, IMMEDIATE, 0, 0);
-    u32 *p = code + 8;
+    u32 grid[] = {cols,rows,batch};
+    u32 *start = shader_grid(code, grid);
+    shader_instruction(start, BRANCH, I32, UINT32_MAX, 0);
+    start[0] |= 3u << 6; /* padded column >= cols */
+    shader_source(start, 0, TEMP, 0, 0);
+    scalar(start, 1, PARAM+4);
+    shader_instruction(start+4, MOV, I32, 1, 8);
+    shader_source(start+4, 2, IMMEDIATE, 0, 0);
+    u32 *p = start + 8;
     for (unsigned n = 0; n < 3; ++n) {
         p = matrix_address(p, n, ZZZZ, PARAM+n);
         p = matrix_address(p, n, n == 1 ? 0 : YYYY, n == 1 ? PARAM+3 : 8*n+1);
@@ -1403,7 +1432,8 @@ int shader_matmul(u32 rows, u32 k, u32 cols, u32 batch, u32 batches_a, u32 batch
     }
     p = matrix_io(p, 4, 4);
     u32 count = (p-code)/4;
-    code[3] |= count << 7;
+    shader_grid_end(code, start, count);
+    start[3] |= count << 7;
 
     p = shader_prologue(state);
     const u32 width[] = {k,cols,cols}, height[] = {rows*batches_a,k*batches_b+bias,rows*batch};
@@ -1415,8 +1445,8 @@ int shader_matmul(u32 rows, u32 k, u32 cols, u32 batch, u32 batches_a, u32 batch
     p = shader_uniform(p, PARAM, (u32[]){batches_a == 1 ? 0 : 4*rows*k,
                                         batches_b == 1 ? 0 : 4*k*cols, 4*rows*cols, 4});
     p = shader_uniform(p, PARAM+4, (u32[]){cols,4*k,4,4*cols});
-    u32 y = shader_group(rows), z = shader_group(batch);
-    shader_dispatch_group(shader_setup(p), count, 5, 1, y, z, (cols+3)/4, rows/y, batch/z);
+    u32 y = shader_group(grid[1]), z = shader_group(grid[2]);
+    shader_dispatch_group(shader_setup(p), count, 5, 1, y, z, (grid[0]+3)/4, grid[1]/y, grid[2]/z);
     return count * 16 == bytes;
 }
 
@@ -1583,7 +1613,9 @@ u32 shader_cumsum(unsigned format, u32 count, const u32 *sizes, unsigned axis,
     for (unsigned i = 0; i < axis; ++i) inner *= sizes[i];
     u32 outer = count / length / inner, stride = inner*cell, pitch = length*stride;
     int wide = cell == 8;
-    u32 *p = spatial_branch(code, GE, 0, INNER, 0);
+    u32 grid[] = {inner,outer,1};
+    u32 *start = shader_grid(code, grid);
+    u32 *p = spatial_branch(start, GE, 0, INNER, 0);
     p = coordinate(p, SP_MAD, 0, 0, CELL, START);
     p = coordinate(p, SP_MAD, 0, 1, PITCH, 0);
     p = coordinate(p, ADD, 1, 0, -1, SP_BASE+4*OUTPUT);
@@ -1603,7 +1635,8 @@ u32 shader_cumsum(unsigned format, u32 count, const u32 *sizes, unsigned axis,
     scalar(p, 2, STEP-SP_BASE);
     p = spatial_branch(p+4, NE, 0, 3, loop);
     u32 instructions = (p-code)/4;
-    code[3] |= instructions << 7;
+    shader_grid_end(code, start, instructions);
+    start[3] |= instructions << 7;
 
     p = shader_prologue(state);
     for (u32 port = INPUT; port <= OUTPUT; port += 2) {
@@ -1614,8 +1647,8 @@ u32 shader_cumsum(unsigned format, u32 count, const u32 *sizes, unsigned axis,
     u32 step = (reverse ? -stride : stride) - (wide ? 4 : 0);
     p = shader_uniform(p, 16, (u32[]){inner,reverse ? pitch-stride : 0,step,reverse ? -pitch : pitch});
     p = shader_uniform(p, 20, (u32[]){axis,reverse,exclusive,pitch});
-    u32 y = shader_group(outer);
-    shader_dispatch_group(shader_setup(p), instructions, wide ? 6+PAIR : 6, 1, y, 1, (inner+3)/4, outer/y, 1);
+    u32 y = shader_group(grid[1]), z = shader_group(grid[2]);
+    shader_dispatch_group(shader_setup(p), instructions, wide ? 6+PAIR : 6, 1, y, z, (grid[0]+3)/4, grid[1]/y, grid[2]/z);
     return instructions*16;
 }
 
@@ -1781,16 +1814,19 @@ int shader_reduce(enum npu_reduction op, u32 rows, u32 cols, u32 *code, u32 *sta
 {
     int softmax = op == ROW_SOFTMAX, index = !softmax && op >= REDUCE_ARGMAX;
 
-    u32 bytes = shader_reduce_bytes(op, cols);
+    u32 bytes = shader_reduce_bytes(op, cols) + shader_grid_bytes(rows, 1, 1);
     memset(code, 0, (bytes + 255) & ~255u);
     /* Skip the unused threads in the last group before forming an address. */
-    shader_instruction(code, ROW_BRANCH, I32, UINT32_MAX, 0);
-    code[0] |= 3u << 6; /* >= rows */
-    shader_source(code, 0, TEMP, 0, 0);
-    shader_source(code, 1, UNIFORM, INPUT+1, 0x55);
-    u32 *p = softmax ? softmax_row(code, code + 4) : reduce_row(code, code + 4, op, cols);
+    u32 grid[] = {rows,1,1};
+    u32 *start = shader_grid(code, grid);
+    shader_instruction(start, ROW_BRANCH, I32, UINT32_MAX, 0);
+    start[0] |= 3u << 6; /* >= rows */
+    shader_source(start, 0, TEMP, 0, 0);
+    shader_source(start, 1, UNIFORM, INPUT+1, 0x55);
+    u32 *p = softmax ? softmax_row(code, start + 4) : reduce_row(code, start + 4, op, cols);
     u32 count = (p - code) / 4;
-    code[3] |= count << 7;
+    shader_grid_end(code, start, count);
+    start[3] |= count << 7;
     p = shader_prologue(state);
     for (u32 port = INPUT; port <= OUTPUT; port += 2) {
         u32 width = port == OUTPUT && index ? 2 : 1;
@@ -1802,7 +1838,7 @@ int shader_reduce(enum npu_reduction op, u32 rows, u32 cols, u32 *code, u32 *sta
     u32 params[] = {4*(cols-1),0,op > REDUCE_MEAN ? 0x80000000 : 0,0};
     memcpy(params + 1, &gain, 4);
     p = shader_uniform(p, SCALE*4, softmax ? (u32[]){LOG2_E,0xff7fffff,0x3f800000,0} : params);
-    shader_dispatch_group(shader_setup(p), count, softmax ? 9 : index ? 6 : op <= REDUCE_MEAN ? 7 : 5, 1, 1, 1, (rows+3)/4, 1, 1);
+    shader_dispatch_group(shader_setup(p), count, softmax ? 9 : index ? 6 : op <= REDUCE_MEAN ? 7 : 5, 1, 1, 1, (grid[0]+3)/4, grid[1], 1);
     return count*16 == bytes;
 }
 

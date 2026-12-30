@@ -82,9 +82,20 @@ enum npu_reduction { REDUCE_SUM, REDUCE_MEAN, REDUCE_MAX, REDUCE_MIN, REDUCE_PRO
                      REDUCE_ARGMAX, REDUCE_ARGMIN, REDUCE_ARGMAX_LAST, REDUCE_ARGMIN_LAST, ROW_SOFTMAX };
 enum { SHADER_REDUCE_STATE_BYTES = (6 + 5*6 + 8 + 74)*4 };
 enum { SHADER_PRODUCT_STATE_BYTES = (6 + 8*6 + 8 + 74)*4 };
-static inline uint32_t shader_matmul_bytes(int integer, int bias)
+/* A global coordinate can repeat past 16 bits. Only explicit-address
+ * kernels need this prefix. Their tensor sizes rule out two long axes. */
+static inline uint32_t shader_grid_bytes(uint32_t x, uint32_t y, uint32_t z)
 {
-    return (18 + 2*bias - integer) * 16;
+    return (x > 65536 || y > 65536 || z > 65536) ? 8*16 : 0;
+}
+uint32_t *shader_grid(uint32_t *code, uint32_t grid[3]);
+static inline void shader_grid_end(uint32_t *code, uint32_t *start, uint32_t instructions)
+{
+    if (start != code) start[-1] |= instructions << 7;
+}
+static inline uint32_t shader_matmul_bytes(int integer, int bias, uint32_t cols, uint32_t rows, uint32_t batch)
+{
+    return (18 + 2*bias - integer) * 16 + shader_grid_bytes(cols, rows, batch);
 }
 int shader_matmul(uint32_t rows, uint32_t k, uint32_t cols, uint32_t batch,
                    uint32_t batches_a, uint32_t batches_b, int integer, int bias, uint32_t *code, uint32_t *state);
