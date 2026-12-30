@@ -9,14 +9,13 @@ struct npu_vision_step {
      * row counts, top then bottom, for clipped kernels up to 7x7. */
     uint32_t src_pitch, dst_pitch, height, halo;
     uint32_t ring_bytes; /* Shared allocation for channel banks or the result of several strips. */
-    uint32_t input_width; /* Original row width on replay of a packed pointwise input. */
     int encoded; /* The decoder compares the entire placed graph at the end. */
     uint32_t words[48];
     const uint8_t *coeff;
 };
 struct npu_vision_layout {
     uint32_t steps, kernels, links, input_scale, output_scale, output_rank;
-    uint32_t residual; /* Add output zero + 1. All nonfilters then add a band. */
+    uint32_t residual; /* Add output zero + 1 for bands, UINT32_MAX for internal signed Adds. */
     uint32_t pieces; /* Partial SRAM stores without an immediate consumer. */
     uint32_t rgb; /* Interleave the three channels of the external input only. */
 };

@@ -706,9 +706,6 @@ static int expression(const struct run *r)
                                table[i-runtime].data + j % table[i-runtime].bytes;
             if (format != EX_F16) {
                 memcpy(&value[i], p, 4);
-                /* A following min/max can clip an overflowing quotient.
-                 * Never pass NaNs into integer exponent conversion. */
-                if (__builtin_isnan(value[i])) return 0;
             } else {
                 uint16_t h = code(p);
                 if ((h & 0x7c00) == 0x7c00) return 0;
@@ -718,8 +715,16 @@ static int expression(const struct run *r)
         for (unsigned i = 0; i < count; ++i) {
             struct shader_node n = nodes[i];
             float x = arithmetic_operand(value[n.a]), y = arithmetic_operand(value[n.b]);
+            /* A NaN may be classified or carried through a selection.
+             * Exclude it before any arithmetic or integer conversion. */
+            if (!expression_classifies(n.op) && (__builtin_isnan(x) ||
+                (n.op != EX_WHERE && __builtin_isnan(y)))) return 0;
             float z;
             switch (n.op) {
+            case EX_ISNAN: z = !!__builtin_isnan(x); break;
+            case EX_ISINF: z = !!__builtin_isinf(x); break;
+            case EX_ISPOSINF: z = x == __builtin_inff(); break;
+            case EX_ISNEGINF: z = x == -__builtin_inff(); break;
             case EX_ADD: z = arithmetic_operand(x + y); break;
             case EX_SUB: z = arithmetic_operand(x - y); break;
             case EX_MUL: z = arithmetic_operand(x * y); break;
@@ -758,7 +763,7 @@ static int expression(const struct run *r)
             case EX_WHERE: z = value[x != 0 ? n.b : n.c]; break;
             default: return 0;
             }
-            if (format == EX_F16 ? !__builtin_isfinite(z) : __builtin_isnan(z)) return 0;
+            if (format == EX_F16 ? !__builtin_isfinite(z) : n.op != EX_WHERE && __builtin_isnan(z)) return 0;
             value[inputs+i] = format == EX_F16 ? sp_half(shader_narrow(z)) : z;
         }
         float result = value[inputs + count - 1];
@@ -1869,6 +1874,9 @@ int npu_emulate_buffer(struct npu_workspace *work, struct npu_buffer canonical,
             return slice_axis(&r);
         if (h->input_count == 1 && !memcmp(network.data, "slice_NCHW", sizeof "slice_NCHW"))
             return slice_channels(&r);
+        if (h->input_count == 1 && !memcmp(network.data, "bitcast_NCHW", sizeof "bitcast_NCHW"))
+            return matches(&r, npu_bitcast(r.canonical, r.x->dimensions, r.x->sizes,
+                                           r.x->format, r.y->format)) && copy_tiles(&r, NULL);
         if (h->input_count == 1 && !memcmp(network.data, "expand_NCHW", sizeof "expand_NCHW"))
             return matches(&r, npu_expand(r.canonical, r.x->dimensions, r.x->sizes,
                                           r.y->dimensions, r.y->sizes, r.x->format)) && copy_tiles(&r, NULL);

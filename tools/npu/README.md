@@ -286,6 +286,7 @@ are dictionaries of raw tensor bytes by name.
 | `expression INPUTS RANK DIMS... OP A [B] ...` | Equal-shaped finite binary16 tensors, operands numbered from zero | Last operation's binary16 result |
 | `expression-f32 INPUTS RANK DIMS... [const SIZES...] OP A [B [C]] ...` | Binary32 operands, then optional constant buffers on compiler stdin | Binary32, or BOOL with `expression-f32-bool` |
 | `expression-TYPE INPUTS RANK DIMS... [const SIZES...] OP A [B [C]] ...` | Signed and unsigned 8-, 16-, 32- or 64-bit integers or `bool` | Same type, or BOOL for a comparison |
+| `bitcast FROM TO DIMS...` | Unquantized types with the same byte width, including `f64` | ONNX `BitCast` preserves shape and every bit, including NaN payloads |
 | `cast FROM TO DIMS...` | Integer and boolean types above, plus `f16`, `f32` and `bf16` except with `i64` or `u64` | Same shape with new element type |
 | `cumsum TYPE AXIS REVERSE EXCLUSIVE DIMS...` | `f32`, `i32`, `u32`, `i64` or `u64`, zero-based axis, two 0/1 flags | Same shape and type |
 | `reduce-f32 OP DIMS... to OUT_DIMS...` | Contiguous rows, `sum`, `mean`, `max` or `min` | One binary32 value per row. Use `reduce` for binary16 |
@@ -371,6 +372,11 @@ For example, `expression-i16 2 1 8 add 0 1 gt 2 0` adds two eight-element
 vectors with INT16 wraparound and compares each sum with the first input.
 Each result byte is zero or one. Boolean expressions and casts treat any
 nonzero byte as true.
+
+Binary32 `isnan`, `isinf`, `isposinf` and `isneginf` inspect the raw
+bits. Use `expression-f32-bool` to store the mask or feed it to `where`
+to replace invalid values before arithmetic. Both alternatives execute.
+The emulator rejects NaN in arithmetic operands.
 
 Integer `div` truncates toward zero. For a nonzero remainder, `mod`
 takes the sign of the divisor and `fmod` takes the sign of the dividend.

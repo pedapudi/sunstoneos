@@ -651,7 +651,7 @@ static unsigned f32_length(unsigned op)
     if (trig(op)) return 24 + 29 + 21 + 3 + 2*(op == EX_TAN);
     if (op == EX_ERF) return 8 + 2*(ERF_N-1);
     if (op == EX_SIGN || op == EX_LOG) return 3;
-    if (op == EX_EXP || op == EX_DIV) return 2;
+    if (op == EX_EXP || op == EX_DIV || expression_classifies(op)) return 2;
     return 1;
 }
 
@@ -719,6 +719,13 @@ static unsigned trig_vectors(unsigned count, const struct shader_node *nodes)
     return 0;
 }
 
+static unsigned class_vectors(unsigned count, const struct shader_node *nodes)
+{
+    for (unsigned i = 0; i < count; ++i)
+        if (expression_classifies(nodes[i].op)) return 1;
+    return 0;
+}
+
 static unsigned division_vectors(unsigned count, const struct shader_node *nodes)
 {
     for (unsigned i = 0; i < count; ++i)
@@ -731,7 +738,7 @@ u32 shader_expression_state_bytes(unsigned format, unsigned inputs, unsigned cou
     /* Two uniform vectors per port, plus lane maps or math constants. */
     unsigned extra = format == EX_F16 ? 12 : format == EX_I32_SCALE ? 3 :
                      expression_wide(format) ? 1 : expression_scales(count, nodes);
-    extra += division_vectors(count, nodes) + trig_vectors(count, nodes);
+    extra += division_vectors(count, nodes) + trig_vectors(count, nodes) + class_vectors(count, nodes);
     return (6 + 6 * (2*(inputs+1) + extra) + 8 + 74) * 4;
 }
 
@@ -1304,7 +1311,8 @@ u32 shader_expression_bytes(unsigned format, unsigned inputs, unsigned count, co
                !nodes->a && nodes->b == 1 && !nodes->c ? SCALE_INSTRUCTIONS*16 : 0;
     if ((format > EX_F16 && format != EX_F32_MASK && !expression_integer(format)) || !inputs || inputs > 8 ||
         !count || count > 256 - inputs || !nodes) return 0;
-    if (format == EX_F32_MASK && !expression_comparison(nodes[count-1].op)) return 0;
+    if (format == EX_F32_MASK && !expression_comparison(nodes[count-1].op) &&
+        !expression_classifies(nodes[count-1].op)) return 0;
     u32 instructions = inputs + 1 + (format == EX_F32_MASK) + extensions(format)*(inputs + count - 1);
     if (format == EX_BOOL) instructions += 2*inputs;
     if (expression_wide(format)) {
@@ -1320,7 +1328,7 @@ u32 shader_expression_bytes(unsigned format, unsigned inputs, unsigned count, co
         /* A materialized mask is a zero/one input. An internal one
          * comes from SET or CMP, with the same representation. */
         if (format != EX_BOOL && n.op == EX_WHERE && n.a >= inputs &&
-            !expression_comparison(nodes[n.a-inputs].op)) return 0;
+            !expression_comparison(nodes[n.a-inputs].op) && !expression_classifies(nodes[n.a-inputs].op)) return 0;
         if (expression_integer(format)) {
             if (!integer_code[n.op] && !expression_comparison(n.op) && !division(n.op)) return 0;
             if (format == EX_BOOL && !expression_comparison(n.op) && n.op != EX_WHERE &&
@@ -1328,7 +1336,7 @@ u32 shader_expression_bytes(unsigned format, unsigned inputs, unsigned count, co
             unsigned length = integer_length(format, n.op);
             if (!length) return 0;
             instructions += length;
-        } else if (n.op >= EX_AND && n.op != EX_DIV_RN) return 0;
+        } else if (n.op >= EX_AND && n.op != EX_DIV_RN && !expression_classifies(n.op)) return 0;
         else instructions += format == EX_F16 ? expression_length(n.op <= EX_MAX) : f32_length(n.op);
     }
     return instructions * 16;
@@ -1350,7 +1358,7 @@ int shader_expression(unsigned format, unsigned inputs, unsigned count, const st
     u32 *p = code, used = 0, temps = FIRST_VALUE;
     u32 low = 2 * (inputs + 1);
     int scales = expression_scales(count, nodes);
-    unsigned angles = trig_vectors(count, nodes);
+    unsigned angles = trig_vectors(count, nodes), divide = division_vectors(count, nodes);
     int wide = expression_wide(format);
     if (wide) p += WIDE_START_WORDS;
     for (unsigned i = 0; i < inputs + count; ++i) {
@@ -1394,6 +1402,17 @@ int shader_expression(unsigned format, unsigned inputs, unsigned count, const st
         }
         else {
             struct shader_node n = nodes[i - inputs];
+            if (expression_classifies(n.op)) {
+                /* Drop the sign for both-sign tests. Unsigned values above
+                 * the shifted infinity code are NaNs. CMP writes FP32 0 or
+                 * 1, so both Where and a final mask use the normal path. */
+                unsigned kind = n.op - EX_ISNAN; /* t1 lane identifies the test. */
+                int base = SP_BASE + 4*(low+scales+angles+divide);
+                p = word_imm(p, LSHIFT, 4+kind, 4*reg[n.a], kind < 2);
+                p = coordinate(p, CMP, 4*dst, 4+kind, base+(kind ? kind-1 : 0), base+3);
+                p[-4] |= (kind ? EQ : GT) << 6;
+                continue;
+            }
             if (trig(n.op)) {
                 p = trigonometric(p, n.op, 4*dst, 4*reg[n.a], SP_BASE+4*(low+scales));
                 continue;
@@ -1472,12 +1491,14 @@ int shader_expression(unsigned format, unsigned inputs, unsigned count, const st
             p = shader_uniform(p, 4*(low+scales+i), coeff+4*i);
         scales += TRIG_VECTORS;
     }
-    if (division_vectors(count, nodes)) {
+    if (divide) {
         u32 slot = 4*(low+scales);
         p = shader_uniform(p, slot, (u32[]){0x80000000,UINT32_MAX,0x7fffff,0x800000});
         p = shader_uniform(p, slot+4, (u32[]){0xc0000000,0x7f800000,255+149,512+254});
         p = shader_uniform(p, slot+8, (u32[]){0x7fffffff,512,27,1});
     }
+    if (class_vectors(count, nodes))
+        p = shader_uniform(p, 4*(low+scales+divide), (u32[]){0xff000000,0x7f800000,0xff800000,0x3f800000});
     u32 y = shader_group(rows);
     shader_dispatch_group(shader_setup(p), instructions, temps, lanes_per_thread, y, 1,
                           (width-1)/(4*lanes_per_thread)+1, rows/y, 1);
@@ -2300,6 +2321,14 @@ unsigned shader_decode_expression(unsigned format, unsigned output, unsigned inp
         case SQRT: kind = EX_SQRT; break;
         case LOG2: kind = EX_LOG; break;
         case DIV: kind = EX_DIV; break;
+        case LSHIFT:
+            if (integer) kind = EX_SHL;
+            else {
+                unsigned mask = a[0] >> 23 & 15;
+                if (!mask || (mask & (mask-1))) return 0;
+                kind = EX_ISNAN + __builtin_ctz(mask);
+            }
+            break;
         case AND:
             kind = integer ? EX_AND : (a[0] >> 23 & 15) == 1 ? EX_SIN :
                    (a[0] >> 23 & 15) == 2 ? EX_COS : EX_TAN;
@@ -2367,7 +2396,7 @@ unsigned shader_decode_expression(unsigned format, unsigned output, unsigned inp
                 c = value[program[32+12] >> 4];
             } else if (kind == EX_DIV) x = b;
             else if (!expression_has_b(kind) && kind != EX_RELU && (integer || kind != EX_SIGN) &&
-                     kind != EX_EXP && !trig(kind))
+                     kind != EX_EXP && !trig(kind) && !expression_classifies(kind))
                 x = c;
             int slot2 = kind <= EX_SUB || division(kind) || kind == EX_DIV_RN ||
                         (kind >= EX_AND && kind <= EX_SHR);

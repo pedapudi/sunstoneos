@@ -310,7 +310,7 @@ def image_regions(stages, ports, chains, uses, banks):
         join = cmd[1] in ('concat-u8', 'concat-i8') and cmd[4:6] == ['1', '4']
         args, y = ports[start][:-1], ports[end-1][-1]
         pool = cmd[1] in ('maxpool-u8', 'maxpool-i8')
-        if (not (conv or join or pool) or stages[end-1][0][1] != cmd[1]
+        if (not (conv or join or pool or cmd[1] == 'add-i8') or stages[end-1][0][1] != cmd[1]
                 or any(i in banks for i in range(start, end))):
             readers.clear()
             continue
@@ -325,6 +325,11 @@ def image_regions(stages, ports, chains, uses, banks):
                 continue
             first, begin, branched = args[0], start, False
             live[first] = 0  # The public input can always be read again.
+        # An internal Add needs two resident inputs. Never trade an
+        # existing terminal skip for an external branch in this region.
+        if stages[start][0][1] == 'add-i8' and first in args:
+            live.clear()
+            continue
         for x in args:
             if x != first:
                 live[x] -= 1
@@ -413,8 +418,51 @@ def resident_tail(plan, sizes, slices, live, start, stop):
     return cut, tail
 
 
+def residuals(compiler, payloads, stages, ports, tensors):
+    """Place whole signed planes at the high end. The first filter
+    refills once. Each skip stays live through its last reader."""
+    start, stop, sizes = {}, {}, {}
+    fields = [sections_of(p) for p in payloads]
+    for i, ((cmd, _), (*args, y), f) in enumerate(zip(stages, ports, fields, strict=True)):
+        if cmd[1] not in ('conv-i8', 'add-i8') or len(f[7]) != 192 or tensors[y]['rank'] != '4':
+            return None
+        if i + 1 < len(ports):
+            start[y] = i
+            sizes[y] = align(int(tensors[y]['bytes']))
+        for x in args:
+            if i and x not in start:
+                return None
+            stop[x] = i
+    at, held = place(sorted(sizes, key=sizes.get, reverse=True), sizes, start, stop, len(ports))
+    address = {x: SRAM_END - at[x] - sizes[x] for x in sizes}
+    address[ports[0][0]] = address[ports[-1][-1]] = 0
+    program = Vision()
+    program.residual = RING
+    for i, ((*args, y), f) in enumerate(zip(ports, fields, strict=True)):
+        dst = address[y]
+        cache = 0
+        if len(args) == 1:
+            layer = Layer(f)
+            cache = layer.cache + (0 if i else layer.refill_cache)
+        if max(base + size for base, size in held[i].items()) + cache > SPACE:
+            return None
+        # A full output starts at its own ring base. On Add the
+        # now redundant base field supplies the second input.
+        program._emit(address[args[0]], dst, f[7], f.get(24, b''), height=RING,
+                      src_pitch=address[args[1]] if len(args) == 2 else dst,
+                      dst_pitch=dst + sizes.get(y, 0))
+        program.links += bool(i)
+    ins, = struct.unpack_from('<I', fields[0][1], 40)
+    outs, = struct.unpack_from('<I', fields[-1][2], 40)
+    return program.compile(compiler, ins, outs, 4, optional=True)
+
+
 def branches(compiler, payloads, stages, ports, tensors, uses, rgb):
     """Place private writers in their joint output. Keep other DAGs as linked jobs."""
+    if any(cmd[1] == 'add-i8' for cmd, _ in stages):
+        if rgb:
+            return None
+        return residuals(compiler, payloads, stages, ports, tensors)
     first, last = ports[0][0], ports[-1][-1]
     # image_regions has checked every use at the chain boundaries.
     # The linked jobs already agree on tensor shapes and quantization.

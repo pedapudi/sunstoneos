@@ -281,7 +281,7 @@ def typed(graph, ranges, formats, conversions, operands, version):
         return [['compile', n.op_type.lower(), *map(str, a), 'x', *map(str, b), 'f16']], None
     if not graph.input or (n.op_type not in _VIEWS and n.op_type not in REDUCTIONS
                            and n.op_type not in ('Gather', 'GatherND', 'GatherElements', 'Slice', 'Expand',
-                                                 'Cast', 'Concat', 'CumSum', 'TopKIndices',
+                                                 'Cast', 'BitCast', 'Concat', 'CumSum', 'TopKIndices',
                                                  'ScatterND', 'ScatterElements')):
         return
     x, y = graph.input[0], graph.output[0]
@@ -293,9 +293,13 @@ def typed(graph, ranges, formats, conversions, operands, version):
     out = kind(y)
     if fmt.startswith('q') or fmt not in TYPES.values():
         return
-    if len(graph.node) == 1 and n.op_type == 'Cast':
+    if len(graph.node) == 1 and n.op_type in ('Cast', 'BitCast'):
         if len(graph.input) != 1 or shape(x) != shape(y):
-            raise ValueError('Cast must preserve tensor extents')
+            raise ValueError(f'{n.op_type} must preserve tensor extents')
+        if n.op_type == 'BitCast':
+            if fmt != storage(x) or out != storage(y) or x.name in ranges or y.name in ranges:
+                raise ValueError('BitCast requires the declared unquantized port formats')
+            return [['compile', 'bitcast', fmt, out, *map(str, shape(x) or (1,))]], None
         if fmt == out:
             return permute(shape(x), shape(y), range(len(shape(x))), fmt), None
         if out == 'bf16' and fmt in ('i32', 'u32'):
@@ -514,14 +518,16 @@ def reduction(graph, fmt):
 _HALF = {'Mul', 'Max', 'Min', 'Floor', 'Neg', 'Abs', 'Relu'}
 _COMPARE = {'Greater': 'gt', 'Less': 'lt', 'GreaterOrEqual': 'ge', 'LessOrEqual': 'le', 'Equal': 'eq'}
 _BINARY = {'Add', 'Sub', 'Mul', 'Div', 'Min', 'Max'} | _COMPARE.keys()
-_FULL = _HALF | _BINARY | {'Ceil', 'Sign', 'Where', 'Sqrt', 'Reciprocal', 'Exp', 'Log', 'Erf', 'Sin', 'Cos', 'Tan'}
+_PREDICATES = _COMPARE.keys() | {'IsNaN', 'IsInf'}
+_FULL = _HALF | _BINARY | _PREDICATES | {'Ceil', 'Sign', 'Where', 'Sqrt', 'Reciprocal',
+                                         'Exp', 'Log', 'Erf', 'Sin', 'Cos', 'Tan'}
 _LOGIC = {'And', 'Or', 'Xor', 'Not', 'Equal', 'Where'}
 _BITS = {'BitwiseAnd', 'BitwiseOr', 'BitwiseXor', 'BitwiseNot', 'BitShift'}
 _INT_OPS = _BINARY | _BITS | {'Mod', 'Neg', 'Abs', 'Relu', 'Sign', 'Where'}
 _TWO = _BINARY | (_BITS - {'BitwiseNot'}) | {'And', 'Or', 'Xor', 'Mod'}
 
 
-def _coefficients(params, constants, dims, fmt):
+def _coefficients(params, constants, dims, fmt, selected=()):
     """Keep scalars and repeated trailing blocks compact. Only materialize
     irregular broadcasts when the shader cannot index them directly."""
     import numpy as np
@@ -532,7 +538,8 @@ def _coefficients(params, constants, dims, fmt):
     sizes, data = [], []
     for x in params:
         v = numpy_helper.to_array(constants[x]).astype(dtype, copy=False)
-        if not np.isfinite(v).all() and (fmt != 'f32' or np.isnan(v).any() or np.isposinf(v).any()):
+        if not np.isfinite(v).all() and (fmt != 'f32' or np.isposinf(v).any()
+                                         or (x not in selected and np.isnan(v).any())):
             raise ValueError(f'nonfinite constant in expression input {x!r}')
         tail = v.shape
         # A row repeats iff the non-leading-singleton suffix is contiguous.
@@ -612,7 +619,13 @@ def _expression(groups, start, values, constants, formats, conversions, uses, ve
         if op == 'Div' and fmt == 'f32' and any(t.key == 'sunstone.rounding' and t.value == 'nearest'
                                                  for t in n.metadata_props):
             code = 'div-rn'
-        if op == 'BitShift':
+        if op == 'IsInf':
+            flags = {a.name: a.i for a in n.attribute}
+            pos, neg = flags.get('detect_positive', 1), flags.get('detect_negative', 1)
+            if pos not in (0, 1) or neg not in (0, 1):
+                raise ValueError('expected binary IsInf flags')
+            code = 'isinf' if pos and neg else 'isposinf' if pos else 'isneginf'
+        elif op == 'BitShift':
             if len(n.attribute) != 1 or n.attribute[0].name != 'direction':
                 break
             code = {b'LEFT': 'shl', b'RIGHT': 'shr'}.get(n.attribute[0].s)
@@ -627,7 +640,7 @@ def _expression(groups, start, values, constants, formats, conversions, uses, ve
         # Opset 7 introduced multidirectional broadcasting for binary ops.
         if (op not in allowed or not code or (version < 7 and op in _TWO)
                 or len(n.input) != (3 if op == 'Where' else 2 if op in _TWO else 1)
-                or shape(values[y]) != dims or output(y) != ('bool' if op in _COMPARE else fmt)
+                or shape(values[y]) != dims or output(y) != ('bool' if op in _PREDICATES else fmt)
                 or any(a not in values and a not in constants for a in n.input)
                 or any(read(a) != ('bool' if op == 'Where' and i == 0 else fmt)
                        for i, a in enumerate(n.input) if a in values)):
@@ -649,7 +662,7 @@ def _expression(groups, start, values, constants, formats, conversions, uses, ve
             break
         ops.append((code, tuple(n.input), y))
         if not remaining:
-            choice = len(ops), list(external), op in _COMPARE
+            choice = len(ops), list(external), op in _PREDICATES
             if not fuse:
                 break
         if y in conversions or not uses[y]:
@@ -677,7 +690,9 @@ def _expression(groups, start, values, constants, formats, conversions, uses, ve
         if live > limit:
             return _expression([groups[start]], 0, values, constants, formats, conversions, uses, version, False)
         index[y] = str(len(index))
-    prefix, data = _coefficients(params, constants, dims, fmt) if params else ([], None)
+    # A NaN literal can be a Where alternative, never an arithmetic operand.
+    selected = set(params) - {x for op, xs, _ in ops[:count] for x in (xs[:1] if op == 'where' else xs)}
+    prefix, data = _coefficients(params, constants, dims, fmt, selected) if params else ([], None)
     kernel = 'expression' if fmt == 'f16' else 'expression-' + fmt
     if mask and fmt == 'f32':
         kernel += '-bool'
@@ -1398,6 +1413,10 @@ def lower_math(model, scale_casts, byte):
         if n.output[0] in byte:
             result.append(n)
             continue
+        if op == 'IsInf' and len(n.attribute) == 2 and all(a.i == 0 for a in n.attribute):
+            inf = emit('IsInf', n.input[0])
+            emit('Xor', inf, inf, dst=n.output[0])
+            continue
         if op in _QPRODUCT:
             quantized_product(n)
             continue
@@ -1499,6 +1518,8 @@ def lower_math(model, scale_casts, byte):
             # Subtracting one loses precision near zero. At |x| < 1/8
             # the relative Taylor remainder is below exp(1/4)/(8^6 * 7!).
             # Restrict the polynomial input since both branches execute.
+            original = x
+            x = emit('Where', emit('IsNaN', x), lit(1), x)
             near = emit('Less', emit('Abs', x), lit(1/8))
             t = emit('Where', near, x, lit(1))
             p = lit(1/720)
@@ -1506,7 +1527,10 @@ def lower_math(model, scale_casts, byte):
                 p = emit('Add', lit(1/k), emit('Mul', t, p))
             # A multiply by one would flush a subnormal t.
             small = emit('Where', emit('Equal', p, lit(1)), t, emit('Mul', t, p))
-            emit('Where', near, small, emit('Sub', emit('Exp', x), lit(1)), dst=y)
+            value = emit('Where', near, small, emit('Sub', emit('Exp', x), lit(1)))
+            # Recompute the mask to fit all seven coefficients and the
+            # polynomial in ten live registers.
+            emit('Where', emit('IsNaN', original), original, value, dst=y)
         elif op == 'Pow':
             if values[n.input[1]].elem_type != T.FLOAT:
                 result.append(n)
@@ -1537,7 +1561,15 @@ def lower_math(model, scale_casts, byte):
             # Avoid a lossy Log/Exp round trip for the identity.
             emit('Where', emit('Equal', exponent, lit(1)), x, value, dst=y)
         elif op == 'Log1p':
-            log1p(x, dst=y)
+            # Both sides of Where execute. Keep invalid operands away from
+            # Log and the correction, including +inf - +inf and 0/0.
+            x = emit('Where', emit('IsNaN', x), lit(-math.inf), x)
+            bounded = emit('Where', emit('IsInf', x), lit(-1), x)
+            valid = emit('Greater', bounded, lit(-1))
+            value = log1p(emit('Where', valid, bounded, lit(0)))
+            pole = emit('Where', emit('Equal', x, lit(-1)), lit(-math.inf), lit(math.nan))
+            special = emit('Where', emit('Greater', x, lit(-1)), x, pole)
+            emit('Where', valid, value, special, dst=y)
         elif op == 'Acosh':
             # Factor x²-1 at x=1. For x >= 2^12 the correction to
             # log(2x) is below 2^-25. Bound the eager square as well.

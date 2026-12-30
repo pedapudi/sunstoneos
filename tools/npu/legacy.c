@@ -237,9 +237,9 @@ static int planar(struct memory *mem, const struct nbg_model *model, const uint3
 
 /* Ordinary pool producers write their initial temporary at the low
  * SRAM base. Higher addresses start a whole-image suffix. */
-static int resident_start(struct nbg_patch x, struct nbg_patch y)
+static int resident_start(struct nbg_patch x, struct nbg_patch y, unsigned op)
 {
-    return x.source == 3 && y.source == 8 && y.source_offset > 96*1024;
+    return (x.source == 3 || (!op && x.source == 1)) && y.source == 8 && y.source_offset > 96*1024;
 }
 
 static int operation(struct npu_workspace *work, const struct nbg_model *model, struct memory *mem,
@@ -386,7 +386,7 @@ static int operation(struct npu_workspace *work, const struct nbg_model *model, 
     if (check && !mem->sdk) {
         /* A resident input must come from this suffix and must survive
          * every intervening kernel cache refill. */
-        if (resident_start(src, dst)) {
+        if (resident_start(src, dst, op->index)) {
             mem->resident = 1;
             memset(mem->region[8], 0, mem->size[8]);
         }
@@ -613,7 +613,7 @@ size_t npu_legacy_parameters(struct npu_workspace *work, const struct nbg_model 
 struct vision_reader {
     const struct nbg_model *model;
     struct nbg_span desc;
-    unsigned step, bank, resident, input_width;
+    unsigned step, bank, resident;
 };
 
 static int vision_add(const struct vision_reader *r, unsigned step)
@@ -660,7 +660,7 @@ static int read_vision(void *context, struct npu_vision_step *s)
         !nbg_model_patch(m, op.first_patch + 2, &y)) return 0;
     s->src = x.source == 8 ? UINT32_MAX : x.source_offset;
     s->dst = y.source == 8 ? UINT32_MAX : y.source_offset;
-    if (resident_start(x, y)) r->resident = 1;
+    if (resident_start(x, y, op.index)) r->resident = 1;
     if (r->resident) {
         s->height = UINT32_MAX;
         s->src = x.source_offset;
@@ -690,6 +690,11 @@ static int read_vision(void *context, struct npu_vision_step *s)
     }
     struct nbg_span coeff;
     if (op.kind == 2 && d[0] == 0x80100046) {
+        if (r->resident) {
+            struct nbg_patch other;
+            if (!nbg_model_patch(m, op.first_patch + 5, &other)) return 0;
+            s->src_pitch = other.source_offset;
+        }
         if (x.source == 1) {
             s->src = UINT32_MAX;
             s->halo = VISION_INPUT;
@@ -699,9 +704,8 @@ static int read_vision(void *context, struct npu_vision_step *s)
     }
     if (op.kind != 2 || !nbg_model_table(m, NBG_COEFF_TABLE, r->bank++, &coeff)) return 0;
     s->encoded = 1;
-    if (x.source == 1) s->input_width = r->input_width;
     s->halo = (x.source == 1 ? VISION_INPUT : 0) | (y.source == 2 ? VISION_OUTPUT : 0);
-    if (vision_add(r, r->step)) s->halo |= VISION_PROJECTION;
+    if (!r->resident && vision_add(r, r->step)) s->halo |= VISION_PROJECTION;
     if (x.source == 1 && d[24] == 2) {
         if (s->src % 3 || s->src_pitch % 3) return 0;
         s->src /= 3;
@@ -721,25 +725,30 @@ static int read_vision(void *context, struct npu_vision_step *s)
 static int canonical_vision(struct npu_workspace *w, struct npu_buffer graph, const struct nbg_model *m,
                             const struct nbg_tensor *x, const struct nbg_tensor *y)
 {
-    struct vision_reader r = {.model=m,.input_width=x->sizes[0]};
+    struct vision_reader r = {.model=m};
     unsigned steps = m->header.operation_count - 1;
     if (!nbg_model_section(m, NBG_NN, &r.desc) || r.desc.bytes != (uint64_t)steps * 192) return 0;
     unsigned kernels = m->sections[NBG_COEFF_TABLE].bytes / 8;
     unsigned patches = m->sections[NBG_PATCH].bytes / 28, base = 1 + 3*steps + kernels;
     /* A partial store has an end patch but no consumer until the final
      * strip. Count consumers independently of the number of stores. */
-    unsigned adds = 0, links = 0;
+    unsigned adds = 0, links = 0, internal = 0;
     for (unsigned i = 0; i < steps; ++i) {
         uint32_t word;
         memcpy(&word, r.desc.data + i*192 + 20*4, 4);
         int add = vision_add(&r, i);
         links += add || (word & NO_RING);
         adds += add;
+        if (add && (word & NO_RING)) {
+            memcpy(&word, r.desc.data + i*192 + 18*4, 4);
+            internal += !!(word & NO_RING);
+        }
     }
     if (adds && adds + kernels != steps) return 0;
-    base += adds;
+    base += adds + internal;
     if (patches < base + 2*links) return 0;
     uint32_t residual = adds ? (uint32_t)y->zero_point + (y->format == 3 ? 128 : 0) + 1 : 0;
+    if (internal) residual = UINT32_MAX;
     uint32_t lanes;
     if (!steps) return 0;
     memcpy(&lanes, r.desc.data + 24*4, 4);
@@ -844,6 +853,25 @@ static int images(struct npu_workspace *work, const struct nbg_model *model,
                 op.index != i-1) return 0;
             memcpy(d, desc.data + (i-1)*sizeof d, sizeof d);
             if (!sdk && op.kind == 2 && d[0] == 0x80100046) {
+                if (d[18] & NO_RING) {
+                    /* All three rings hold full contiguous planes. Check
+                     * both writers, including the retained skip. */
+                    struct nbg_patch a, b, dst;
+                    uint64_t n = (uint64_t)(d[1] >> 6 & 8191)*(d[1] >> 19)*(d[4] & 16383);
+                    if (!mem.resident || !n || n > mem.size[8] ||
+                        !nbg_model_patch(model, op.first_patch+1, &a) || a.source != 8 ||
+                        !nbg_model_patch(model, op.first_patch+2, &dst) || dst.source != 8 ||
+                        !nbg_model_patch(model, op.first_patch+5, &b) || b.source != 8 ||
+                        a.source_offset > mem.size[8]-n || b.source_offset > mem.size[8]-n ||
+                        dst.source_offset > mem.size[8]-n) return 0;
+                    uint8_t *x0 = mem.region[8]+a.source_offset, *x1 = mem.region[8]+b.source_offset;
+                    uint8_t *out = mem.region[8]+dst.source_offset;
+                    if (check) {
+                        if (memchr(x0, 0, n) || memchr(x1, 0, n)) return 0;
+                        memset(out, 1, n);
+                    } else npu_add_image(d, x0, x1, out, n);
+                    continue;
+                }
                 /* Only the projected operand is compact. Advance one full
                  * plane per channel on the two external images. */
                 struct nbg_patch p, dst;

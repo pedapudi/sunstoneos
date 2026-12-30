@@ -39,6 +39,9 @@ size_t npu_activation(struct npu_buffer, enum npu_op, unsigned rank, const uint3
  * Fixed inputs use Q0..Q126, fixed outputs Q0..Q112. */
 size_t npu_convert(struct npu_buffer, unsigned rank, const uint32_t *sizes, int input, int output);
 struct npu_affine { float scale; int zero; };
+/* Copy each complete element bit for bit. Both unquantized formats
+ * must have the same byte width. */
+size_t npu_bitcast(struct npu_buffer, unsigned rank, const uint32_t *shape, unsigned input, unsigned output);
 /* Cast raw values between distinct formats. An optional affine describes
  * every UINT8 or INT8 port and requires at least one such port.
  * Integer casts keep the low bits.

@@ -259,6 +259,7 @@ graph.write_bytes(run('compile', 'cast', 'f32', 'bf16', 4))
 bits = struct.pack('<4I', 0x3f808000, 0x3f818000, 0x80000000, 0x7f800001)
 assert run('emulate', graph, data=bits) == struct.pack('<4H', 0x3f80, 0x3f82, 0x8000, 0x7fc0)
 run('compile', 'cast', 'i32', 'bf16', 1, reject=True)
+run('compile', 'bitcast', 'i32', 'bf16', 1, reject=True)
 
 # Reject a byte image or fixed-point metadata on an unsigned halfword.
 wide = run('compile', 'cast', 'i8', 'u16', 3)
@@ -1010,31 +1011,10 @@ flagged = bytearray(start)
 flagged[len(pair) + 28 + 2*4 + 3] |= 1
 run('compile', 'vision', data=flagged + center(5, 5, 2, ring, 0), reject=True)
 
-from vision import Layer, Vision
-
-# Six rows of eight positions occupy two accumulator lines before
-# packing. With one line the 17 filters per core fit in a single pass.
-def pointwise_view(inputs, outputs):
-    matrix = bytes(int(i == j % inputs) for j in range(outputs) for i in range(inputs))
-    params = matrix + bytes(4 * outputs) + struct.pack('<f', 1.) * outputs
-    nb = run('compile', 'conv-i8', 8, 6, inputs, outputs, 1, 0, 1, 0, 1, 0, 1, data=params)
-    return Layer(sections_of(nb))
-
-
-program = Vision()
-program.chain([pointwise_view(2, 136), pointwise_view(136, 2)])
-model = program.compile(work / 'npucc', 0x3f800000, 0x3f800000, 4)
-fields = sections_of(model)
-assert struct.unpack_from('<3I', fields[1], 4) == (8, 6, 2)
-first, shape = struct.unpack_from('<2I', fields[7])
-assert first >> 20 & 127 == 17 and (shape >> 6 & 8191, shape >> 19) == (48, 1)
-graph.write_bytes(model)
-codes = bytes((11*i) % 256 for i in range(96))
-assert run('emulate', graph, data=codes) == codes
-
 # Two unequal residual bands. The primary input advances by one band
 # per channel, the skip and output by a full plane. Exercise both paths
 # with a small tensor independent of the device cache capacity.
+from vision import Layer, Vision
 identity = sections_of(run('compile', 'conv', 9, 7, 2, 2, 1, 0, 1, 0, 1, 0,
                            1, 0, 1, data=bytes([1, 0, 0, 1]) + bytes(8)))
 skip = sections_of(run('compile', 'add-u8', 9, 7, 2, 1, 0, 1, 0, 1, 0))
@@ -1136,6 +1116,38 @@ for signed in (False, True):
     changed[[0, 3, 4]] += 1
     out = run('emulate', graph, data=changed.astype('u1').tobytes())
     assert out == (changed + expected - zero).astype('u1').tobytes()
+
+# Keep the skip alive across two filters. The first exchanges channels,
+# so a stale skip or reading the projection twice changes the sum.
+identity = ['compile', 'conv-i8', '8', '6', '2', '2', '1', '-3', '1', '-3', '1', '0', '1']
+unit = identity, struct.pack('<4b2i2f', 1, 0, 0, 1, 0, 0, 1, 1)
+add = ['compile', 'add-i8', '8', '6', '2', *(['1', '-3'] * 3)]
+exchange = identity, struct.pack('<4b2i2f', 0, 1, 1, 0, 0, 0, 1, 1)
+branch = [unit, exchange, unit, (add, None), unit]
+names = [['x', 'a'], ['a', 'b'], ['b', 'c'], ['a', 'c', 'sum'], ['sum', 'y']]
+for uses in (3, 2):
+    models, bindings, _ = _lower(work / 'npucc', branch, names,
+                                 dict(a=uses, b=1, c=1, sum=1, y=1), True, {})
+    if uses == 3:
+        assert bindings[0] == ['x', 'a']
+    else:
+        assert bindings == [['x', 'y']]
+graph.write_bytes(models[0])
+data = bytes(range(96))
+assert run('emulate', graph, data=data) == bytes(min(127, 2*x+48+3) for x in range(48)) * 2
+
+
+def cold_skip(sections):
+    # Move the secondary ring and its end together into unwritten SRAM.
+    patches = sections[nbg_fixture.PATCH]
+    for i, patch in enumerate(struct.iter_unpack('<7I', patches)):
+        if patch[1] in (136, 140):
+            struct.pack_into('<I', patches, 28*i + 16, 256*1024 + (patch[1]-136)*64)
+
+
+graph.write_bytes(nbg_fixture.rewrite(models[0], cold_skip))
+run('emulate', graph, data=data, reject=True)
+
 
 # Each bank reads both channels but writes just one of them.
 def point(outputs, matrix):
@@ -1282,6 +1294,22 @@ else:
         from onnx.reference import ReferenceEvaluator
         from import_onnx import bind_inputs, checked_graph
         node, info = helper.make_node, helper.make_tensor_value_info
+
+        # The first NT tile ends inside the tensor. Preserve every bit,
+        # including NaN payloads, through two different 16-bit port types.
+        from onnx import defs
+        if defs.has('BitCast'):
+            x = np.arange(1 << 16, dtype='<u2').view('<f2')
+            nodes = [node('BitCast', ['x'], ['b'], to=T.BFLOAT16),
+                     node('BitCast', ['b'], ['y'], to=T.INT16)]
+            outputs = [info('b', T.BFLOAT16, x.shape), info('y', T.INT16, x.shape)]
+            g = helper.make_graph(nodes, 'bits', [info('x', T.FLOAT16, x.shape)], outputs)
+            model = helper.make_model(g, opset_imports=[helper.make_opsetid('', 26)])
+            path = d / 'bits'
+            compile_sequence(model, None, work / 'npucc', path, fuse=True)
+            ports = json.loads((path / 'plan.json').read_text())['output_formats']
+            assert [ports[y]['format'] for y in ('b', 'y')] == ['7', '5']
+            assert emulate(path, work / 'npucc', dict(x=x)) == dict(b=x.tobytes(), y=x.tobytes())
 
         # Preserve the high word across integer casts. Divisors and
         # comparisons straddle the sign bit, and prefix sums can wrap.
@@ -1697,6 +1725,21 @@ else:
         # signed zero through the inverse pair and broadcast odd and even powers.
         from onnx import defs
         if defs.has('Expm1'):
+            # The pole maps to -inf, while values below it produce a NaN.
+            # Carry both through a second function before classifying them.
+            x = np.array([-np.inf, -2, -1, -0., np.inf, np.nan], '<f4')
+            nodes = [node('Log1p', ['x'], ['l']), node('Expm1', ['l'], ['v']),
+                     node('IsInf', ['l'], ['pole'], detect_positive=0), node('IsNaN', ['v'], ['bad'])]
+            outputs = [info('v', 1, x.shape), info('pole', 9, x.shape), info('bad', 9, x.shape)]
+            model = helper.make_model(helper.make_graph(nodes, 'special', [info('x', 1, x.shape)], outputs),
+                                      opset_imports=[helper.make_opsetid('', 29)])
+            path = d / 'special'
+            compile_sequence(model, None, work / 'npucc', path, fuse=True)
+            out = emulate(path, work / 'npucc', dict(x=x))
+            assert out['pole'] == (x == -1).tobytes()
+            assert out['bad'] == ((x < -1) | np.isnan(x)).tobytes()
+            assert out['v'][8:20] == np.array([-1, -0., np.inf], '<f4').tobytes()
+
             x = np.array([-.875, -.125, -2**-26, -0., 0., 2**-26, .125, 2.], '<f4')[:, None]
             e = np.arange(4, dtype='<f4')
             nodes = [node('Log1p', ['x'], ['l']), node('Expm1', ['l'], ['v']), node('Pow', ['v', 'e'], ['y'])]

@@ -188,7 +188,7 @@ static size_t seal(struct graph *g)
     return b[4];
 }
 
-enum dispatch { STANDARD, VISION, BATCH, STREAM_BATCH, DEEP, SOFTMAX, TEMPORAL, EXTERNAL_COPY, UNARY, REDUCTION };
+enum dispatch { STANDARD, VISION, RESIDENT, BATCH, STREAM_BATCH, DEEP, SOFTMAX, TEMPORAL, EXTERNAL_COPY, UNARY, REDUCTION };
 
 static size_t finish(struct graph *g, u32 bytes, enum dispatch mode, const u32 *prefix, u32 program_step)
 {
@@ -211,6 +211,7 @@ static size_t finish(struct graph *g, u32 bytes, enum dispatch mode, const u32 *
         }
         /* A private ring feeds either input. Word 33 holds a secondary
          * ring in 32-byte units, or at most one on an external input. */
+        if (mode == RESIDENT) group_end = g->steps - 1;
         if (mode == VISION && i >= group_end) {
             group_end = i;
             while (group_end + 1 < g->steps &&
@@ -225,6 +226,7 @@ static size_t finish(struct graph *g, u32 bytes, enum dispatch mode, const u32 *
          * end of each band selects the second input in its own command. */
         if (mode == VISION && g->descriptor[48*group_end] == 0x80100046)
             flags = linked ? 0x04b3e040 : 0x04b3f040;
+        if (mode == RESIDENT) flags = g->descriptor[48*i] == 0x80100046 ? 0x04b3f040 : 0x04b3e040;
         if (mode == UNARY) flags = 0x04b3e040;
         if (mode == TEMPORAL) flags = i + 1 < g->steps ? 0x04b3e040 : 0x04b3f040;
         if (mode == DEEP) flags = more ? 0x04b3f040 : 0x04b3e040;
@@ -2079,36 +2081,58 @@ static void copy_patch(struct graph *g, u32 i, const char *name, u32 port, u32 s
     memcpy(g->patch + 7*first, patches, sizeof patches);
 }
 
-/* A constant graph has no input port. Every source patch addresses
- * the embedded tensor, and the NT tiles cover the logical output once. */
-size_t npu_constant(struct npu_buffer out, unsigned rank, const u32 *shape, unsigned format,
-                    const struct npu_affine *q, struct nbg_span data)
+/* NT copies byte ranges. A constant reads embedded data, while a BitCast
+ * reads an equally sized input with its own declared element format. */
+static size_t packed_copy(struct npu_buffer out, unsigned rank, const u32 *shape,
+                          unsigned input, unsigned output, const struct npu_affine *q,
+                          struct nbg_span data)
 {
-    u32 n = elements(rank, shape), unit = nbg_format_bits(format)/8;
-    if (!data.data || !n || !unit || n > (UINT32_MAX-3)/unit || n*unit != data.bytes) return 0;
-    if (q && ((format != 2 && format != 3) || !byte_affine(*q, format == 3))) return 0;
+    u32 n = elements(rank, shape), unit = nbg_format_bits(output)/8;
+    if (!n || !unit || n > UINT32_MAX/unit || nbg_format_bits(input) != unit*8) return 0;
+    int embedded = data.data != NULL;
+    u32 bytes = n*unit;
+    if (embedded && (data.bytes != bytes || bytes > UINT32_MAX-3)) return 0;
+    if (q && ((output != 2 && output != 3) || !byte_affine(*q, output == 3))) return 0;
     struct graph g = {0};
     /* Full planes use the largest eight-byte multiple in the NT pitch.
      * A partial plane gets its own descriptor so no padding is read. */
-    u32 bytes = data.bytes, width = UINT16_MAX & ~7u, planes = bytes / width;
+    u32 width = UINT16_MAX & ~7u, planes = bytes / width;
     u32 steps = (planes + 8190)/8191 + !!(bytes % width);
-    struct layout l = {0,1,steps,steps,steps,1+3*steps,40+32*steps,0,(bytes+3)&~3u,0,1,0};
-    if (!begin(&g, out, "constant_NCHW", l)) return 0;
-    tensor(g.output, 1, 1, 0, format, q ? 2 : 0, bits(q ? q->scale : 1), q ? q->zero : 0, "uid_1_out_0");
+    struct layout l = {!embedded,1,steps,steps,steps,1+3*steps,40+32*steps,0,
+                       embedded ? (bytes+3)&~3u : 0,0,embedded,0};
+    if (!begin(&g, out, embedded ? "constant_NCHW" : "bitcast_NCHW", l)) return 0;
+    if (embedded) {
+        g.constant_range[1] = bytes;
+        memcpy(g.constants, data.data, bytes);
+    } else {
+        tensor(g.input, 1, 1, 0, input, 0, bits(1), 0, "input/output[0]");
+        extents(g.input, rank, shape);
+    }
+    tensor(g.output, 1, 1, 0, output, q ? 2 : 0, bits(q ? q->scale : 1), q ? q->zero : 0, "uid_1_out_0");
     extents(g.output, rank, shape);
     *g.sram = 512 * 1024;
-    g.constant_range[1] = bytes;
-    memcpy(g.constants, data.data, bytes);
     memcpy(g.patch, (u32[7]){1,20,8,UINT32_MAX}, 28);
     for (u32 at = 0, i = 0; i < steps; ++i) {
         u32 pitch = bytes-at < width ? bytes-at : width;
         u32 n = (bytes-at) / pitch;
         if (n > 8191) n = 8191;
-        copy_patch(&g, i, "TensorCopy", 6, at, at);
+        copy_patch(&g, i, "TensorCopy", embedded ? 6 : 1, at, at);
         npu_slice_external(g.descriptor + 48*i, n, 1, pitch, pitch, pitch, pitch);
         at += n*pitch;
     }
     return finish(&g, 0, EXTERNAL_COPY, NULL, 0);
+}
+
+size_t npu_constant(struct npu_buffer out, unsigned rank, const u32 *shape, unsigned format,
+                    const struct npu_affine *q, struct nbg_span data)
+{
+    if (!data.data) return 0;
+    return packed_copy(out, rank, shape, format, format, q, data);
+}
+
+size_t npu_bitcast(struct npu_buffer out, unsigned rank, const u32 *shape, unsigned input, unsigned output)
+{
+    return packed_copy(out, rank, shape, input, output, NULL, (struct nbg_span){0});
 }
 
 size_t npu_slice_axis(struct npu_buffer out, unsigned rank, const u32 *shape, unsigned axis,
@@ -3263,11 +3287,13 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
     if (layout.input_scale < 0x00800000 || layout.input_scale >= 0x7f800000 ||
         layout.output_scale < 0x00800000 || layout.output_scale >= 0x7f800000) return 0;
     u32 residual = layout.residual ? steps - kernels : 0;
-    if (!kernels || kernels > steps || layout.residual > 256 ||
+    int resident = layout.residual == UINT32_MAX;
+    if (!kernels || kernels > steps || (!resident && layout.residual > 256) ||
+        (resident && (links != steps-1 || layout.pieces)) ||
         layout.rgb > 1 || (layout.rgb && residual) ||
         (layout.residual && !residual) || links >= steps ||
         layout.pieces > steps || steps > UINT32_MAX / 192 || steps > out.bytes / 192) return 0;
-    struct layout l = {1,1,steps,steps,steps,1+3*steps+kernels+2*links+residual+layout.pieces,
+    struct layout l = {1,1,steps,steps,steps,1+3*steps+kernels+2*links+residual*(1+resident)+layout.pieces,
                        40+32*steps-8*links,kernels,0,0,0,1};
     if (!begin(&g, out, "vision", l)) return 0;
     memcpy(g.patch, (u32[7]){1,20,8,UINT32_MAX}, 28);
@@ -3286,33 +3312,37 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
         int last = i + 1 == steps;
         struct npu_pool2d window;
         int pool = !s.bytes && npu_decode_maxpool_bytes(p, &window);
-        int add = !s.bytes && !pool && residual;
+        int internal = resident && !s.bytes;
+        int add = !resident && !s.bytes && !pool && residual;
         int projection = s.halo & VISION_PROJECTION;
         int load = s.src == UINT32_MAX, store = s.dst == UINT32_MAX;
         int input = !i || (s.halo & VISION_INPUT), output = last || add || (s.halo & VISION_OUTPUT);
         /* A whole-image suffix supplies explicit SRAM offsets. Its first
          * step refills from the pool and its last drains to the output. */
         int placed = s.height == UINT32_MAX;
-        u32 parent = 0, end = 0;
+        u32 parent = 0, end = 0, other = 0;
+        if (resident && (!placed || (internal && (!i || last || pool)) || input != !i || output != last)) return 0;
         if (placed) {
-            if ((s.halo & ~VISION_OUTPUT) || s.ring_bytes || input || residual || held || bank_offset ||
-                (pending && pending != UINT32_MAX) || (!s.bytes && !pool)) return 0;
+            if ((s.halo & ~(VISION_OUTPUT | (resident ? VISION_INPUT : 0))) || s.ring_bytes ||
+                (!resident && (input || residual)) || held || bank_offset ||
+                (pending && pending != UINT32_MAX) || (!s.bytes && !pool && !internal)) return 0;
             load = pending != 0;
             store = !last;
             /* Packed images have implicit pitches. The two pitch slots
              * instead describe the complete destination allocation. */
-            parent = s.src_pitch;
+            if (internal) other = s.src_pitch;
+            parent = internal ? s.dst : s.src_pitch;
             end = s.dst_pitch;
             s.src_pitch = s.dst_pitch = s.height = 0;
         } else if (pending == UINT32_MAX) return 0;
         int secondary = add && input;
         if (add != !!projected_rows || (projection && (!residual || add)) ||
-            (residual && output && !add)) return 0;
+            (residual && !resident && output && !add)) return 0;
         s.halo &= ~(VISION_INPUT | VISION_OUTPUT | VISION_PROJECTION);
         if (s.height >= 8192 || s.halo > 15 || (s.halo && !s.height)) return 0;
         unsigned top = s.halo & 3, bottom = s.halo >> 2;
         if (load != !!pending || (load && input && !secondary) || (store && (!links || output)) ||
-            ((load || store) && !s.bytes && !add && !pool)) return 0;
+            ((load || store) && !s.bytes && !add && !internal && !pool)) return 0;
         if (s.ring_bytes % 256 || s.ring_bytes > 512*1024 - SRAM_BASE) return 0;
         if (!load) {
             if (filled && s.ring_bytes != held) return 0;
@@ -3327,7 +3357,18 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
         u32 bank = UINT32_MAX;
         if (!load) image_zero = UINT32_MAX;
         uint64_t read, written;
-        if (add) {
+        if (internal) {
+            /* Keep the two rounded operands in their original order.
+             * The skip ring uses 32-byte units, the others use 64. */
+            u32 shape[] = {p[1] >> 6 & 8191, p[1] >> 19, p[4] & 16383};
+            if (g.input[7] != 3 || !nbg_add_descriptor(d, shape, p[22] & 255, p[22] >> 8 & 255,
+                    nbg_add_left(p), nbg_add_right(p), p[36] & 65535, p[29], p[30], 1, p[40] ? 0 : -1) ||
+                (!s.encoded && memcmp(p, d, sizeof s.words))) return 0;
+            read = written = (uint64_t)shape[0]*shape[1]*shape[2];
+            if ((other & 255) || other < SRAM_BASE || other >= limit || read > limit - other) return 0;
+            d[33] = ((read + 255) & ~255u) / 32;
+            d[35] &= 0xfc000000;
+        } else if (add) {
             const u32 *shape = g.input + 1;
             u32 width = shape[0], h = shape[1], c = shape[2], oz = layout.residual - 1;
             u32 pitch = width*h, plane = width*projected_rows;
@@ -3385,15 +3426,8 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
             /* Independent pixels can form 64-lane rows. Interleave two
              * 32-wide or four 16-wide rows for shorter planes. */
             u32 area = c.width * c.height;
-            /* A complete planar input can use the same view. Keep its
-             * public shape for the skip path and for external links. */
-            u32 input_width = c.width;
-            int point = c.kernel == 1 && c.stride == 1 && groups == 1 && !c.max_pool;
-            int compact = input && point && !output && !layout.rgb && !s.src && !s.height &&
-                          (!s.src_pitch || s.src_pitch == area) && area <= 64;
-            if (compact && s.encoded && c.height == 1) input_width = s.input_width;
-            if ((!input || (compact && !s.encoded)) && !output && !projection && !(held && s.dst_pitch) &&
-                point &&
+            if (!input && !output && !projection && !(held && s.dst_pitch) &&
+                c.kernel == 1 && c.stride == 1 && groups == 1 && !c.max_pool &&
                 (load || (uint64_t)area*c.inputs <= p[14] - p[13]) && (area <= 64 || !(area % 16))) {
                 u32 width = area <= 64 ? area : area % 32 ? 16 : area % 64 ? 32 : 64;
                 if (area / width < 8192) {
@@ -3405,14 +3439,7 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
              * and thus the interleaving of its coefficient stream. */
             if (!s.encoded && (s.height || c.width != (p[1] >> 6 & 8191))) {
                 if (!npu_conv_layout(&c, d, s.bytes, &sram)) return 0;
-                if (compact && d[0] == p[0]) {
-                    /* Keep the original row order if the same number
-                     * of kernels already fits on each core. */
-                    c.width = input_width;
-                    c.height = area / input_width;
-                    memcpy(d, p, sizeof s.words);
-                    sram = p[12];
-                } else if (groups == 1 && d[0] != p[0]) {
+                if (groups == 1 && d[0] != p[0]) {
                     s.bytes = npu_conv_lower(&c, d, dst, g.capacity - off, &sram);
                     if (!s.bytes) return 0;
                 }
@@ -3473,11 +3500,11 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
                 u32 zero = sign ? (int8_t)c.input_zero : c.input_zero;
                 /* Independent branches may reread the whole input into
                  * the pool. A partial read still requires an SRAM edge. */
-                if (!input_width || input_pitch % input_width || s.src % input_width || s.src > input_pitch - area ||
+                if (input_pitch % c.width || s.src % c.width || s.src > input_pitch - area ||
                     (!i && s.src) || (i && output)) return 0;
-                if (!i) tensor(g.input, input_width, input_pitch / input_width, c.inputs, 2 + sign, 2,
+                if (!i) tensor(g.input, c.width, input_pitch / c.width, c.inputs, 2 + sign, 2,
                                layout.input_scale, zero, "input/output[0]");
-                else if (g.input[1] != input_width || g.input[2] != input_pitch / input_width ||
+                else if (g.input[1] != c.width || g.input[2] != input_pitch / c.width ||
                          g.input[3] != c.inputs || g.input[11] != zero) return 0;
                 if (layout.rgb) {
                     /* Plan bands in pixels. A single RGB group has a byte
@@ -3553,6 +3580,7 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
                 if (s.src % 256 || s.src >= limit || read > limit - s.src) return 0;
                 read_end = s.src + ((read + 255) & ~255u);
                 nbg_link_primary(d, read_end - s.src);
+                if (internal && other < end && parent < other + d[33]*32) return 0;
             } else if (d[14]) base = d[14];
             if (cache) {
                 d[11] = base;
@@ -3657,10 +3685,10 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
             (!input && !output && !load && !store && s.src < y && s.dst < x)) return 0;
         if (!input && !load && x > peak) peak = x;
         if (!output && !store && y > peak) peak = y;
-        u32 count = 3 + !!s.bytes + load + store + add;
+        u32 count = 3 + !!s.bytes + load + store + add + 2*internal;
         if (count > l.patches - first) return 0;
-        pass(&g, i, add ? "TensorAdd" : s.bytes ? "Convolution" : pool ? "Max Pooling" : "TensorCopy",
-             i+1, s.bytes ? 2 : 1, s.bytes || add || pool ? 2 : 8, first, count);
+        pass(&g, i, add || internal ? "TensorAdd" : s.bytes ? "Convolution" : pool ? "Max Pooling" : "TensorCopy",
+             i+1, s.bytes ? 2 : 1, s.bytes || add || internal || pool ? 2 : 8, first, count);
         const u32 patches[][7] = {{0,20,0,0,0,1},
             {1,24,input ? 1 : load ? 8 : 3,input ? 0 : UINT32_MAX,secondary ? s.dst : s.src},
             {1,28,store ? 8 : output ? 2 : 3,output ? 0 : UINT32_MAX,s.dst},
@@ -3670,6 +3698,10 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
         if (load) memcpy(patch + 21, patches[3], sizeof patches[3]);
         if (store) memcpy(patch + (3+load)*7, patches[4], sizeof patches[4]);
         if (s.bytes) memcpy(patch + (count-1)*7, patches[5], sizeof patches[5]);
+        if (internal) {
+            memcpy(patch + 5*7, (u32[7]){1,136,8,UINT32_MAX,other}, 28);
+            memcpy(patch + 6*7, (u32[7]){1,140,8,UINT32_MAX,other + d[33]*32,1}, 28);
+        }
         if (add) memcpy(patch + (count-1)*7, (u32[7]){1,136,secondary ? 8 : 1,
                            secondary ? UINT32_MAX : 0,secondary ? s.src : s.dst}, 28);
         first += count;
@@ -3682,5 +3714,5 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
         g.input[1] = 3;
     }
     *g.pool = peak ? peak + 1024 : 0; /* Same external access tail as the subsampler. */
-    return ci == kernels && !links && !pending && !held && !layout.pieces ? finish(&g, off, VISION, NULL, 0) : 0;
+    return ci == kernels && !links && !pending && !held && !layout.pieces ? finish(&g, off, resident ? RESIDENT : VISION, NULL, 0) : 0;
 }

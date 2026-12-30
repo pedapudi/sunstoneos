@@ -365,7 +365,8 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
         for (int i = 0; i < n-3; ++i) shape[i] = number(a[n-1-i]);
         return npu_sigmoid_bytes(b, n-3, shape, affine(a+1, sign), sign);
     }
-    int cast = !strcmp(a[0], "cast"), constant = !strcmp(a[0], "constant");
+    int bitcast = !strcmp(a[0], "bitcast");
+    int cast = bitcast || !strcmp(a[0], "cast"), constant = !strcmp(a[0], "constant");
     if ((cast && n >= 4) || (constant && n >= 3) || (n >= 7 && !strcmp(a[0], "slice"))) {
         unsigned format = wire_format(a[1]), dst = cast ? wire_format(a[2]) : format;
         int first = constant ? 2 : cast ? 3 : 6;
@@ -391,6 +392,7 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
             free(data);
             return size;
         }
+        if (bitcast) return quant ? 0 : npu_bitcast(b, rank, shape, format, dst);
         if (cast) return npu_cast(b, rank, shape, format, dst, quant);
         unsigned axis = number(a[2]);
         if (axis >= rank) return 0;
@@ -626,7 +628,8 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
         static const char *const names[] = {"add","sub","mul","min","max","floor","neg","abs","relu",
                                              "ceil","sign","gt","lt","ge","le","eq","ne","where",
                                              "div","sqrt","rsqrt","reciprocal","exp","log","erf","sin","cos","tan",
-                                             "and","or","xor","shl","shr","not","mod","fmod","div-rn"};
+                                             "and","or","xor","shl","shr","not","mod","fmod","div-rn",
+                                             "isnan","isinf","isposinf","isneginf"};
         unsigned inputs = number(a[1]), rank = number(a[2]), count = 0;
         if (!inputs || inputs > 8 || !rank || rank > 6 || rank + 3 >= (unsigned)n) return 0;
         uint32_t sizes[6];
@@ -1155,6 +1158,7 @@ int main(int argc, char **argv)
               "npucc compile feedforward X_FL NORM_FL UP_FL SWISH_FL DOWN_FL RESIDUAL_FL Y_FL < parameters\n"
               "npucc compile temporal X_FL W_FL PRE_FL SILU_FL PW_FL Y_FL < parameters\n"
               "npucc compile linear|linear-q ROWS K N XS YS < weights-bias-scales\n"
+              "npucc compile bitcast INPUT_FORMAT OUTPUT_FORMAT DIMS...\n"
               "npucc compile cast INPUT_FORMAT OUTPUT_FORMAT DIMS... [affine SCALE ZERO]\n"
               "npucc compile convert|relu DIMS... IN_FORMAT OUT_FORMAT\n"
               "npucc compile convert DIMS... u8|i8 SCALE ZERO qF (or qF u8|i8 SCALE ZERO)\n"
