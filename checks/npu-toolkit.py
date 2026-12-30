@@ -135,6 +135,19 @@ assert run('emulate', graph, data=x.tobytes() + y.tobytes()) == struct.pack('<5f
 run('compile', 'expression-f32', 2, 1, 8, 'add', 0, 1, 'where', 2, 0, 1, reject=True)
 run('compile', 'expression-f32', 1, 1, 2**30, 'neg', 0, reject=True)
 
+# The unused last sum overflows, but both exclusive outputs are finite.
+graph.write_bytes(run('compile', 'cumsum', 'f32', 0, 0, 1, 2))
+x = np.array([3e38, 3e38], '<f4')
+assert run('emulate', graph, data=x.tobytes()) == np.array([0, x[0]], '<f4').tobytes()
+
+# 7/3 differs from a rounded reciprocal times 7. The other lanes
+# cover signed zero, a tiny divisor and ties at the subnormal boundary.
+x = np.array([7, -0., 2**-149, 2**-149, 3*2**-149, 2**-125-2**-149], '<f4')
+y = np.array([3, 1, 2**-149, 2, 2, 2], '<f4')
+graph.write_bytes(run('compile', 'expression-f32', 2, 1, len(x), 'div-rn', 1, 0))
+assert run('emulate', graph, data=y.tobytes()+x.tobytes()) == (x/y).tobytes()
+run('emulate', graph, data=bytes(y.nbytes)+x.tobytes(), reject=True)
+
 # At the predecessor of one, rounding LOG2 to nearest before
 # multiplying by ln(2) would make this result one ulp more negative.
 graph.write_bytes(run('compile', 'expression-f32', 1, 1, 1, 'log', 0))
@@ -175,6 +188,15 @@ graph.write_bytes(run('compile', 'expression-i64', 2, 1, len(x), 'add', 0, 1,
                       'lt', 2, 0, 'where', 3, 0, 2))
 assert run('emulate', graph, data=x.tobytes() + y.tobytes()) == np.maximum(x, x+y).tobytes()
 
+# Exercise both rounding rules across a word boundary and above 2^53.
+x = np.array([-2**63, 2**53+1, -11, 11, -12], '<i8')
+y = np.array([2**32+1, 3, 3, -3, -3], '<i8')
+for op, expected in (('div', np.array([-(2**63 // (2**32+1)), (2**53+1)//3, -3, -3, 4], '<i8')),
+                     ('mod', x % y), ('fmod', np.fmod(x, y))):
+    graph.write_bytes(run('compile', 'expression-i64', 2, 1, len(x), op, 0, 1))
+    assert run('emulate', graph, data=x.tobytes() + y.tobytes()) == expected.tobytes()
+    run('emulate', graph, data=x.tobytes() + bytes(y.nbytes), reject=True)
+
 # The destination reuses the register holding the shift count. Negative
 # or oversized counts sign-fill, and the next node sees a wrapped sum.
 x = np.resize(np.array([-32768, -3, 7, 32767, -1, 0], '<i2'), 65537)
@@ -192,6 +214,24 @@ graph.write_bytes(run('compile', 'cast', 'i16', 'f16', len(x)))
 assert run('emulate', graph, data=x.tobytes()) == x.astype('<f2').tobytes()
 graph.write_bytes(run('compile', 'cast', 'f32', 'u8', 5))
 assert run('emulate', graph, data=struct.pack('<5f', -1.5, -0., 1.75, 257., np.nan)) == bytes([255, 0, 1, 1, 0])
+
+# Affine metadata lets byte ports link to quantized operators. Cast still
+# converts raw codes, so the float side needs no scale or zero point.
+graph.write_bytes(run('compile', 'cast', 'u8', 'f32', 1, 3, 'affine', 0.25, 255))
+assert run('inspect', graph).count(b'scale=0.25 zero=255') == 1
+assert run('emulate', graph, data=b'\0\1\xff') == struct.pack('<3f', 0, 1, 255)
+graph.write_bytes(run('compile', 'cast', 'f32', 'i8', 3, 'affine', 0.5, -128))
+assert run('inspect', graph).count(b'scale=0.5 zero=-128') == 1
+assert run('emulate', graph, data=struct.pack('<3f', -128, 0, 127)) == b'\x80\0\x7f'
+
+both = run('compile', 'cast', 'i8', 'u8', 3, 'affine', 0.5, 7)
+graph.write_bytes(both)
+assert run('inspect', graph).count(b'scale=0.5 zero=7') == 2
+assert run('emulate', graph, data=b'\x80\0\x7f') == b'\x80\0\x7f'
+graph.write_bytes(nbg_fixture.rewrite(both, lambda s: struct.pack_into('<i', s[nbg_fixture.OUTPUT], 44, 8)))
+run('emulate', graph, data=bytes(3), reject=True)
+for src, dst, scale, zero in (('bool', 'f32', 1, 0), ('i8', 'u8', 1, -1), ('u8', 'f32', 0, 0), ('f32', 'i8', 1, 128)):
+    run('compile', 'cast', src, dst, 1, 'affine', scale, zero, reject=True)
 
 # Halfway in both directions, negative zero and a NaN with no high payload.
 graph.write_bytes(run('compile', 'cast', 'f32', 'bf16', 4))
@@ -1168,6 +1208,47 @@ else:
             expected, = ReferenceEvaluator(fixed).run(None, dict(x=x))
             assert emulate(path, work / 'npucc', dict(x=x))['y'] == expected.tobytes()
 
+        # Read one axis backwards, accumulate in body order, then reverse
+        # the output axis. A later node can reuse the body's local name.
+        seq = np.arange(6, dtype='<f4').reshape(2, 3)
+        state = info('state', 1, [2])
+        total, item = info('total', 1, [2]), info('item', 1, [2])
+        body = helper.make_graph([node('Add', ['state', 'item'], ['total']),
+                                  node('Identity', ['total'], ['sample'])],
+                                 'sum', [state, item], [total, info('sample', 1, [2])])
+        scan = node('Scan', ['x', 'seq'], ['last', 'ys'], body=body, num_scan_inputs=1,
+                    scan_input_axes=[-1], scan_input_directions=[1],
+                    scan_output_axes=[1], scan_output_directions=[1])
+        inputs = [info('x', 1, [2]), info('seq', 1, seq.shape)]
+        g = helper.make_graph([scan, node('Neg', ['ys'], ['total'])], 'scan', inputs,
+                              [info('last', 1, [2]), info('total', 1, seq.shape)])
+        model = helper.make_model(g, opset_imports=[helper.make_opsetid('', 18)])
+        path = d / 'scan'
+        compile_sequence(model, None, work / 'npucc', path, fuse=True)
+        sums = x[:, None] + seq[:, ::-1].cumsum(axis=1)
+        assert emulate(path, work / 'npucc', dict(x=x, seq=seq)) == {
+            'last': sums[:, -1].tobytes(), 'total': (-sums[:, ::-1]).tobytes()}
+
+        # Loop captures seq. Refuse a live count or continuation condition.
+        body = helper.make_graph([node('Identity', ['cond'], ['again']),
+                                  node('Gather', ['seq', 'i'], ['item'], axis=1),
+                                  node('Add', ['state', 'item'], ['total'])],
+                                 'fold', [info('i', 7, []), info('cond', 9, []), state],
+                                 [info('again', 9, []), total])
+        loop = node('Loop', ['n', 'start', 'x'], ['last'], body=body)
+        g = helper.make_graph([loop], 'loop', inputs + [info('n', 7, []), info('start', 9, [])],
+                              [info('last', 1, [2])])
+        model = helper.make_model(g, opset_imports=[helper.make_opsetid('', 18)])
+        path = d / 'loop'
+        with np.testing.assert_raises_regex(ValueError, 'fixed trip count'):
+            compile_sequence(model, None, work / 'npucc', path, fuse=True)
+        counted = bind_inputs(model, dict(n=np.array(2, '<i8')))
+        with np.testing.assert_raises_regex(ValueError, 'static boolean'):
+            compile_sequence(counted, None, work / 'npucc', path, fuse=True)
+        fixed = bind_inputs(counted, dict(start=np.array(True)))
+        compile_sequence(fixed, None, work / 'npucc', path, fuse=True)
+        assert emulate(path, work / 'npucc', dict(x=x, seq=seq))['last'] == (x + seq[:, :2].sum(axis=1)).tobytes()
+
         # An empty axes vector carries no runtime information. The same
         # vector selects every axis or none according to the node attribute.
         x = np.array([[2, -3, 4], [5, -2, 1]], '<f4')
@@ -1189,6 +1270,17 @@ else:
         compile_sequence(model, None, work / 'npucc', path, fuse=True)
         assert emulate(path, work / 'npucc', dict(x=x))['y'] == x.argmin(axis=0).astype('<i8').tobytes()
 
+        # Scan a strided axis in reverse, carrying between the two words of each sum.
+        x = np.arange(30, dtype='<i8').reshape(2, 3, 5) * 0x7fffffff
+        op = node('CumSum', ['x', 'axis'], ['y'], reverse=1, exclusive=1)
+        g = helper.make_graph([op], 'prefix', [info('x', 7, x.shape)], [info('y', 7, x.shape)],
+                              [numpy_helper.from_array(np.array(-2, '<i4'), 'axis')])
+        model = helper.make_model(g, opset_imports=[helper.make_opsetid('', 18)])
+        path = d / 'prefix'
+        compile_sequence(model, None, work / 'npucc', path, fuse=True)
+        expected, = ReferenceEvaluator(model).run(None, dict(x=x))
+        assert emulate(path, work / 'npucc', dict(x=x))['y'] == expected.tobytes()
+
         # Contract a nonadjacent triple diagonal against a constant diagonal.
         x = np.arange(108, dtype='<f4').reshape(2, 3, 2, 3, 3)
         w = np.arange(48, dtype='<f4').reshape(3, 4, 4)
@@ -1201,6 +1293,28 @@ else:
         path = d / 'diagonal'
         compile_sequence(model, None, work / 'npucc', path, fuse=True)
         assert emulate(path, work / 'npucc', dict(x=x))['y'] == expected.tobytes()
+
+        # The first dot product is 2^24 + 1. Both it and 3 * float32(1/6)
+        # would round to a false tie if scaled in binary32. The fourth
+        # column has a real tie and the fifth saturates after the offset.
+        a = np.full((2, 4097), [[64], [5]], 'u1')
+        a[:, -1] = [1, 2]
+        b = np.tile(np.array([64, -64, 0, 0, 0], 'i1'), (4097, 1))
+        b[-1] = [1, -1, 1, -1, 127]
+        sa = np.array([2**-25, 1], 'f')
+        params = dict(za=np.array([0, 5], 'u1'), b=b, zb=np.zeros(5, 'i1'), sb=np.array([1, 1, 1/6, .5, 1], 'f'),
+                      sy=np.float32(1), zy=np.int8(3))
+        nodes = [node('MatMulInteger', ['a', 'b', 'za', 'zb'], ['total']),
+                 node('QLinearMatMul', ['a', 'sa', 'za', 'b', 'sb', 'zb', 'sy', 'zy'], ['q'])]
+        g = helper.make_graph(nodes, 'integer', [info('a', 2, a.shape), info('sa', 1, sa.shape)],
+                              [info('total', 6, [2, 5]), info('q', 3, [2, 5])],
+                              [numpy_helper.from_array(np.asarray(v), k) for k, v in params.items()])
+        path = d / 'integer-products'
+        compile_sequence(helper.make_model(g), None, work / 'npucc', path, fuse=True)
+        out = emulate(path, work / 'npucc', dict(a=a, sa=sa))
+        total = (a.astype('i4') - params['za'][:, None]) @ b.astype('i4')
+        assert out['total'] == total.tobytes()
+        assert out['q'] == np.array([[4, 2, 3, 3, 3], [0, 6, 2, 5, -128]], 'i1').tobytes()
 
         # Seeding the sum with the bias would lose it to cancellation.
         # Publishing the product must retain its unbiased value.
@@ -1321,6 +1435,35 @@ else:
         actual = np.frombuffer(emulate(path, work / 'npucc', dict(x=x))['y'], '<f4')
         np.testing.assert_allclose(actual, x - np.log1p(2*np.exp(-18.0)), rtol=1e-5, atol=0)
 
+        # Both 1+x and exp(x) can round to one. Carry tiny values and
+        # signed zero through the inverse pair and broadcast odd and even powers.
+        from onnx import defs
+        if defs.has('Expm1'):
+            x = np.array([-.875, -.125, -2**-26, -0., 0., 2**-26, .125, 2.], '<f4')[:, None]
+            e = np.arange(4, dtype='<f4')
+            nodes = [node('Log1p', ['x'], ['l']), node('Expm1', ['l'], ['v']), node('Pow', ['v', 'e'], ['y'])]
+            inputs = [info('x', 1, x.shape), info('e', 1, e.shape)]
+            y = np.power(x, e)
+            model = helper.make_model(helper.make_graph(nodes, 'power', inputs, [info('y', 1, y.shape)]),
+                                      opset_imports=[helper.make_opsetid('', 29)])
+            path = d / 'power'
+            compile_sequence(model, None, work / 'npucc', path, fuse=True)
+            actual = np.frombuffer(emulate(path, work / 'npucc', dict(x=x, e=e))['y'], '<f4').reshape(y.shape)
+            np.testing.assert_allclose(actual, y, rtol=1e-5, atol=0)
+            np.testing.assert_array_equal(np.signbit(actual), np.signbit(y))
+
+        # A long exponent row shares one promoted coefficient across
+        # the sign, parity and zero tests. Odd powers must preserve -0.
+        x = np.array([-2, -0., 0., 1.5], '<f2')[:, None]
+        e = np.tile(np.arange(4, dtype='<f2'), 128)
+        y = np.power(x, e)
+        model = helper.make_model(helper.make_graph([node('Pow', ['x', 'e'], ['y'])], 'power-row',
+                                  [info('x', 10, x.shape)], [info('y', 10, y.shape)],
+                                  [numpy_helper.from_array(e, 'e')]), opset_imports=[helper.make_opsetid('', 18)])
+        path = d / 'power-row'
+        compile_sequence(model, None, work / 'npucc', path, fuse=True)
+        assert emulate(path, work / 'npucc', dict(x=x))['y'] == y.tobytes()
+
         # Keep channel values independent when reducing one axis and
         # enlarging another. Sizes follow the supplied axis order.
         x = np.arange(42, dtype='<f4').reshape(3, 2, 7)
@@ -1335,6 +1478,24 @@ else:
         compile_sequence(model, None, work / 'npucc', path, fuse=True)
         actual = emulate(path, work / 'npucc', dict(x=x))
         for v, ref in zip(outputs, ReferenceEvaluator(model).run(None, dict(x=x)), strict=True):
+            np.testing.assert_allclose(np.frombuffer(actual[v.name], '<f4'), ref.ravel(), rtol=1e-5, atol=2e-6)
+
+        # Share each live coordinate across channels, retaining the batch
+        # index. Include half-pixel ties and repeated reflections.
+        x = np.arange(48, dtype='<f4').reshape(2, 2, 3, 4)
+        grid = np.array([[[[-1, 1], [0, 0], [5.5, -2.5]]],
+                         [[[1.125, -.75], [.5, 0], [-.5, .25]]]], '<f4')
+        inputs = [info('x', 1, x.shape), info('grid', 1, grid.shape)]
+        nodes = [node('GridSample', ['x', 'grid'], [mode], mode=mode, padding_mode=padding)
+                 for mode, padding in [('nearest', 'zeros'), ('linear', 'reflection'), ('cubic', 'border')]]
+        outputs = [info(n.output[0], 1, [2, 2, 1, 3]) for n in nodes]
+        model = helper.make_model(helper.make_graph(nodes, 'sample', inputs, outputs),
+                                  opset_imports=[helper.make_opsetid('', 20)])
+        path = d / 'sample'
+        compile_sequence(model, None, work / 'npucc', path, fuse=True)
+        feeds = dict(x=x, grid=grid)
+        actual = emulate(path, work / 'npucc', feeds)
+        for v, ref in zip(outputs, ReferenceEvaluator(model).run(None, feeds), strict=True):
             np.testing.assert_allclose(np.frombuffer(actual[v.name], '<f4'), ref.ravel(), rtol=1e-5, atol=2e-6)
 
         # The exported shape expression reads only metadata. Keep both byte
@@ -1426,6 +1587,11 @@ else:
         codes = np.array([[-5, -128], [-1, 1], [127, 3]], 'i1')
         assert out['q'] == codes.tobytes()
         assert out['y'] == ((codes.astype('f') - zeros) * scales).tobytes()
+
+        # Even a quotient that overflows binary32 must clip to the byte range.
+        tiny = np.full(2, np.finfo('f').tiny, 'f')
+        out = emulate(d / 'codes', work / 'npucc', dict(x=x * 8, s=tiny, z=zeros))
+        assert out['q'] == np.where(x < 0, -128, 127).astype('i1').tobytes()
 
         # Signed logits cross zero. The second row saturates the winning probability.
         x = np.array([[-8, -4, 0, 4], [-128, 127, 0, -1]], 'i1')

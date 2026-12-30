@@ -280,13 +280,14 @@ def _fold_shapes(model, graph):
     version = model.opset_import[0].version
     views = {'Squeeze', 'Unsqueeze', 'Flatten', 'Reshape'}
     arithmetic = {'Add': np.add, 'Sub': np.subtract, 'Mul': np.multiply}
-    expressions = views | arithmetic.keys() | {'Gather', 'Slice', 'Concat', 'Cast', 'Div', 'Mod', 'Range',
+    expressions = views | arithmetic.keys() | {'Gather', 'Slice', 'Concat', 'Cast', 'Div', 'Mod', 'Range', 'Transpose',
                                                'Equal', 'Less', 'Greater', 'And', 'Or', 'Not', 'Where'}
     signed = (TensorProto.INT32, TensorProto.INT64)
     indices = signed + (TensorProto.BOOL,)
-    floats = (TensorProto.FLOAT, TensorProto.FLOAT16, TensorProto.DOUBLE)
-    coefficients = views | arithmetic.keys() | {'Cast', 'Neg', 'Abs', 'Sqrt', 'Div', 'Reciprocal', 'Transpose', 'Slice',
-                                              'Min', 'Max', 'ConstantOfShape', 'ReduceMax', 'ReduceMin', 'Where', 'Equal'}
+    floats = (TensorProto.FLOAT, TensorProto.FLOAT16, TensorProto.BFLOAT16, TensorProto.DOUBLE)
+    coefficients = views | arithmetic.keys() | {'Cast', 'Neg', 'Abs', 'Sqrt', 'Div', 'Reciprocal', 'Transpose',
+                                              'Gather', 'Slice', 'Min', 'Max', 'ConstantOfShape', 'ReduceMax',
+                                              'ReduceMin', 'Where', 'Equal', 'Less', 'Floor'}
     constants = {t.name: t for t in graph.initializer}
     integers = {x for x, t in constants.items() if t.data_type in signed}
     if version < 7 or not any(n.op_type in views | {'Shape', 'Size'}
@@ -310,7 +311,10 @@ def _fold_shapes(model, graph):
     capacity = sum(len(t.tensor_type.shape.dim) for t in types.values()) + len(graph.node)
     capacity += sum(min(math.prod(constants[x].dims), constants[x].ByteSize()) for x in integers)
     capacity += sum(min(math.prod(t.dims), t.ByteSize()) for t in constants.values() if t.data_type in floats)
-    remaining = capacity
+    # Each shape element reserves an int64 slot. Charge coefficient
+    # tensors by their storage so several masks can share that space.
+    slot = np.dtype(np.int64).itemsize
+    remaining = capacity * slot
     uses = Counter(k for n in graph.node for k in n.input)
     public = {v.name for v in graph.output}
     for a in graph.quantization_annotation:
@@ -320,7 +324,7 @@ def _fold_shapes(model, graph):
     classifiers = {n.input[0] for n in graph.node if n.op_type in ('Gemm', 'MatMul')}
     projections = {n.output[0] for n in graph.node if n.op_type == 'QLinearConv'}
     names = set(types) | {x for n in graph.node for x in n.output}
-    nodes, folded = [], set()
+    nodes, folded = [], {}
     changed = False
     for node in graph.node:
         op, y = node.op_type, node.output[0]
@@ -406,13 +410,14 @@ def _fold_shapes(model, graph):
         for k in args:
             uses[k] -= 1
             if k in folded and not uses[k]:
-                remaining += math.prod(constants.pop(k).dims)
-        remaining -= result.size
+                del constants[k]
+                remaining += folded[k]
+        folded[y] = result.nbytes if coefficient and not expression else result.size * slot
+        remaining -= folded[y]
         if remaining < 0:
             raise ValueError('live index tensors exceed the supplied shape data')
         constants[y] = numpy_helper.from_array(np.asarray(result), y)
         types[y] = helper.make_tensor_type_proto(constants[y].data_type, constants[y].dims)
-        folded.add(y)
 
     if not folded and not changed:
         return graph
@@ -524,13 +529,14 @@ def inline_functions(model):
     return model
 
 
-def _select_branch(model, i):
-    """Fold just the condition. Branches can capture any preceding tensor by name."""
-    from onnx import TensorProto, compose, helper, numpy_helper
+def _static_scalar(model, i, predicate, dtype):
+    """Evaluate only the dependencies of a control input."""
+    from onnx import TensorProto, helper, numpy_helper
 
     graph = model.graph
     node = graph.node[i]
-    predicate, = node.input
+    if not predicate:
+        raise ValueError('Loop requires a fixed trip count')
     needed = {predicate}
     producers = []
     for n in reversed(graph.node[:i]):
@@ -541,17 +547,27 @@ def _select_branch(model, i):
     target = node.output[0]
     test = helper.make_graph([*reversed(producers), helper.make_node('Identity', [predicate], [target])],
                              'condition', list(graph.input),
-                             [helper.make_tensor_value_info(target, TensorProto.BOOL, None)],
+                             [helper.make_tensor_value_info(target, dtype, None)],
                              initializer=[t for t in graph.initializer if t.name in needed],
                              value_info=[v for v in graph.value_info if v.name in needed])
     test = _fold_shapes(model, _canonical_graph(test, keep_outputs=True))
     name = test.node[-1].input[0]
     cond = next((t for t in test.initializer if t.name == name), None)
-    if (cond is None or cond.data_type != TensorProto.BOOL or math.prod(cond.dims) != 1
+    if (cond is None or cond.data_type != dtype or math.prod(cond.dims) != 1
             or cond.data_location or cond.external_data or cond.HasField('segment')
             or any(v.name == name for v in graph.input)):
-        raise ValueError('If requires a static boolean condition')
-    attr = 'then_branch' if numpy_helper.to_array(cond).item() else 'else_branch'
+        if dtype == TensorProto.INT64:
+            raise ValueError('Loop requires a fixed trip count')
+        raise ValueError(f'{node.op_type} requires a static boolean condition')
+    return numpy_helper.to_array(cond).item()
+
+
+def _select_branch(model, i):
+    from onnx import TensorProto, compose, helper
+
+    graph = model.graph
+    node = graph.node[i]
+    attr = 'then_branch' if _static_scalar(model, i, node.input[0], TensorProto.BOOL) else 'else_branch'
     branch = next(a.g for a in node.attribute if a.name == attr)
     if branch.input or branch.sparse_initializer or branch.quantization_annotation:
         raise ValueError('expected an If branch with captured inputs and dense tensors')
@@ -569,7 +585,197 @@ def _select_branch(model, i):
     graph.node.extend(nodes)
 
 
-def expand_standard(model):
+def _unroll(model, i):
+    """Bind a fixed recurrence by position, keeping captures in the enclosing scope."""
+    from copy import deepcopy
+    from onnx import AttributeProto, TensorProto as T, helper, numpy_helper
+    from graph_pack import PAGE
+    from tensor_ops import shape
+
+    # IR 4 permits generated constants without making them graph inputs.
+    model.ir_version = max(model.ir_version, 4)
+    graph, version = model.graph, model.opset_import[0].version
+    node = graph.node[i]
+    attr = {a.name: helper.get_attribute_value(a) for a in node.attribute}
+    body = attr['body']
+    if (body.sparse_initializer or body.quantization_annotation
+            or {v.name for v in body.input} & {t.name for t in body.initializer}
+            or any(a.type in (AttributeProto.GRAPH, AttributeProto.GRAPHS)
+                   for n in body.node for a in n.attribute)):
+        raise ValueError('expected a flat recurrence with dense, fixed parameters')
+    body = _canonical_graph(body)
+    loop = node.op_type == 'Loop'
+    batched = not loop and version == 8
+    inputs = node.input[2 if loop else int(batched):]
+    streams = 0 if loop else attr['num_scan_inputs']
+    states = len(inputs) - streams
+    outputs = len(node.output) - states
+    if (states < 0 or outputs < 0 or (not loop and streams <= 0) or any(not x for x in inputs)
+            or len(body.input) != len(inputs) + 2 * loop or len(body.output) != len(node.output) + loop):
+        raise ValueError('invalid recurrence body signature')
+
+    values = {v.name: v for v in (*graph.input, *graph.value_info, *graph.output)}
+    values.update({t.name: helper.make_tensor_value_info(t.name, t.data_type, t.dims) for t in graph.initializer})
+    batches = 1
+    if batched:
+        if node.input[0]:
+            raise ValueError('Scan-8 requires full-length sequences')
+        first = shape(values[inputs[0]])
+        if not first:
+            raise ValueError('Scan-8 requires a batch axis')
+        batches = first[0]
+
+    def axes(kind, ranks):
+        axes = attr.get(f'scan_{kind}_axes', [0] * len(ranks))
+        key = 'directions' if batched and kind == 'input' else f'scan_{kind}_directions'
+        reverse = attr.get(key, [0] * len(ranks))
+        if (len(axes) != len(ranks) or len(reverse) != len(ranks) or any(d not in (0, 1) for d in reverse)
+                or any(not -r <= a < r for a, r in zip(axes, ranks))):
+            raise ValueError('invalid Scan axes or directions')
+        return [(a % r, d) for a, d, r in zip(axes, reverse, ranks)]
+
+    reads = axes('input', [len(shape(values[x])) - batched for x in inputs[states:]])
+    elements = [shape(v) for v in body.output[states + loop:]]
+    writes = axes('output', [len(dims) + 1 for dims in elements])
+    if loop:
+        steps = _static_scalar(model, i, node.input[0], T.INT64)
+        if node.input[1] and not _static_scalar(model, i, node.input[1], T.BOOL):
+            steps = 0
+        if (body.input[0].type.tensor_type.elem_type != T.INT64 or shape(body.input[0])
+                or any(v.type.tensor_type.elem_type != T.BOOL or shape(v)
+                       for v in (body.input[1], body.output[0]))):
+            raise ValueError('expected scalar Loop counter and condition')
+    else:
+        steps = shape(values[inputs[states]])[reads[0][0] + batched]
+
+    # The body sees a single element. Loop inference drops carried shapes,
+    # so verify the invariant here before replacing the formal arguments.
+    def check(v, dtype, dims):
+        if v.type.tensor_type.elem_type != dtype or shape(v) != dims:
+            raise ValueError('recurrence body tensor type or shape mismatch')
+
+    for j, name in enumerate(inputs):
+        value = values[name]
+        dims, dtype = shape(value), value.type.tensor_type.elem_type
+        if batched:
+            if not dims or dims[0] != batches:
+                raise ValueError('inconsistent Scan batch size')
+            dims = dims[1:]
+        if j < states:
+            check(body.output[j + loop], dtype, dims)
+        else:
+            axis = reads[j - states][0]
+            if dims[axis] != steps:
+                raise ValueError('inconsistent Scan length')
+            dims = dims[:axis] + dims[axis+1:]
+        check(body.input[j + 2 * loop], dtype, dims)
+
+    # Budget one unfused slot per body operation and element transfer.
+    # The runtime maps commands, constants, reads and writes with a guard
+    # page after each region in the 32-bit window starting at 0x10000000.
+    slots = batches * steps * (max(1, states, len(body.node)) + streams + outputs)
+    if slots * 8 * PAGE > 0xf0000000:
+        raise ValueError('unrolled recurrence exceeds the NPU address budget')
+    if steps <= 0 and outputs:
+        raise ValueError('empty scan outputs are unsupported')
+
+    names = set(values) | {y for n in graph.node for y in n.output}
+    nodes, params = [], {}
+
+    def fresh():
+        k = len(names)
+        while (name := f'_step{k}') in names:
+            k += 1
+        names.add(name)
+        return name
+
+    def literal(x, dtype=T.INT64):
+        key = (x, dtype)
+        if key not in params:
+            params[key] = fresh()
+            dims, data = ([len(x)], x) if isinstance(x, tuple) else ([], [x])
+            graph.initializer.append(helper.make_tensor(params[key], dtype, dims, data))
+        return params[key]
+
+    def emit(op, *args, **attrs):
+        y = fresh()
+        nodes.append(helper.make_node(op, args, [y], **attrs))
+        return y
+
+    def stack(xs, axis=0, dims=()):
+        # Joining along the next axis leaves the same contiguous bytes.
+        # Insert the sequence dimension once instead of moving every element.
+        if axis < len(dims):
+            dst = dims[:axis] + (len(xs),) + dims[axis:]
+            x = emit('Concat', *xs, axis=axis) if len(xs) > 1 else xs[0]
+            return emit('Reshape', x, literal(dst))
+        if version < 13:
+            parts = [emit('Unsqueeze', x, axes=[axis]) for x in xs]
+        else:
+            parts = [emit('Unsqueeze', x, literal((axis,))) for x in xs]
+        return parts[0] if len(parts) == 1 else emit('Concat', *parts, axis=axis)
+
+    # Store each body constant once, even when several iterations read it.
+    fixed = {}
+    for t in body.initializer:
+        if t.data_location or t.external_data or t.HasField('segment'):
+            raise ValueError('expected inline recurrence constants')
+        if t.data_type == T.BOOL and not t.dims:
+            fixed[t.name] = literal(numpy_helper.to_array(t).item(), T.BOOL)
+            continue
+        fixed[t.name] = fresh()
+        graph.initializer.append(t)
+        graph.initializer[-1].name = fixed[t.name]
+    contracts = {v.name: v for v in body.output}
+    results = []
+    for b in range(batches):
+        args = [emit('Gather', x, literal(b), axis=0) for x in inputs] if batched else inputs
+        state = args[:states]
+        scans = [[] for _ in writes]
+        if loop:
+            cond = literal(True, T.BOOL)
+        for step in range(steps):
+            items = [emit('Gather', x, literal(steps - 1 - step if rev else step), axis=a)
+                     for x, (a, rev) in zip(args[states:], reads)]
+            actual = [literal(step), cond, *state] if loop else [*state, *items]
+            bound = {v.name: x for v, x in zip(body.input, actual, strict=True)} | fixed
+            for n in body.node:
+                if n.op_type == 'Identity':
+                    bound[n.output[0]] = bound.get(n.input[0], n.input[0])
+                    continue
+                part = deepcopy(n)
+                part.ClearField('name')
+                part.input[:] = [bound.get(x, x) for x in n.input]
+                for j, y in enumerate(n.output):
+                    if y:
+                        part.output[j] = bound[y] = fresh()
+                        # Check each step, even if a later reshape hides a change.
+                        if y in contracts:
+                            graph.value_info.append(contracts[y])
+                            graph.value_info[-1].name = bound[y]
+                nodes.append(part)
+            out = [bound.get(v.name, v.name) for v in body.output]
+            if loop:
+                cond = out.pop(0)
+            state = out[:states]
+            for series, x in zip(scans, out[states:]):
+                series.append(x)
+            # With no initial condition the trip count alone controls termination.
+            if (loop and node.input[1] and step + 1 < steps
+                    and cond not in (node.input[1], literal(True, T.BOOL))):
+                if cond == literal(False, T.BOOL):
+                    break
+                raise ValueError('Loop requires an invariant continuation condition')
+        results.append(state + [stack(xs[::-1] if rev else xs, a, dims)
+                                for xs, (a, rev), dims in zip(scans, writes, elements)])
+    final = [stack(xs) for xs in zip(*results)] if batched else results[0]
+    nodes.extend(helper.make_node('Identity', [x], [y]) for x, y in zip(final, node.output, strict=True))
+    nodes.extend(graph.node[i + 1:])
+    del graph.node[i:]
+    graph.node.extend(nodes)
+
+
+def expand_standard(model, scale_casts):
     """Expand standard function bodies at the imported opset, preserving native lowerings."""
     import onnx
     from onnx import defs, inliner
@@ -606,21 +812,25 @@ def expand_standard(model):
     preserve = lower | {'Range'}
     functions = {s.name for s in defs.get_all_schemas() if not s.domain
                  and s.name not in preserve and (s.has_function or s.has_context_dependent_function)}
+    control = {'If', 'Loop', 'Scan'}
     while True:
         # Infer types between expansions. The recursive inliner lacks type
         # information for context-dependent calls inside a new function body.
         for n in model.graph.node:
-            if n.op_type != 'If' and any(a.type in (onnx.AttributeProto.GRAPH, onnx.AttributeProto.GRAPHS)
-                                         for a in n.attribute):
+            if n.op_type not in control and any(a.type in (onnx.AttributeProto.GRAPH, onnx.AttributeProto.GRAPHS)
+                                                for a in n.attribute):
                 raise ValueError(f'unsupported ONNX control flow in {n.op_type}')
-        branch = next((i for i, n in enumerate(model.graph.node) if n.op_type == 'If'), None)
+        branch = next((i for i, n in enumerate(model.graph.node) if n.op_type in control), None)
         op = next((n.op_type for n in model.graph.node if n.op_type in functions), None)
         if branch is None and op is None:
             break
         onnx.checker.check_model(model)
         model = onnx.shape_inference.infer_shapes(model, check_type=True, strict_mode=True)
         if branch is not None:
-            _select_branch(model, branch)
+            if model.graph.node[branch].op_type == 'If':
+                _select_branch(model, branch)
+            else:
+                _unroll(model, branch)
             continue
         try:
             model = inliner.inline_selected_functions(model, [('', op)], inline_schema_functions=True)
@@ -635,7 +845,7 @@ def expand_standard(model):
         g = _fold_shapes(model, _canonical_graph(model.graph, keep_outputs=True))
         if g is not model.graph:
             model.graph.CopyFrom(g)
-        return lower_math(model)
+        return lower_math(model, scale_casts)
     return model
 
 

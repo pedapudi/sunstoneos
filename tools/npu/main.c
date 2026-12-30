@@ -321,10 +321,12 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
         free(indices);
         return len;
     }
-    if (n >= 4 && n <= 9 && !strcmp(a[0], "cast")) {
+    if (n >= 6 && n <= 11 && !strcmp(a[0], "cumsum")) {
         uint32_t sizes[6];
-        for (int i = 0; i < n-3; ++i) sizes[i] = number(a[n-1-i]);
-        return npu_cast(b, n-3, sizes, wire_format(a[1]), wire_format(a[2]));
+        unsigned rank = n-5, axis = number(a[2]);
+        if (axis >= rank) return 0;
+        for (unsigned i = 0; i < rank; ++i) sizes[i] = number(a[n-1-i]);
+        return npu_cumsum(b, wire_format(a[1]), rank, sizes, rank-1-axis, number(a[3]), number(a[4]));
     }
     if (n >= 5 && !strcmp(a[0], "expand")) {
         unsigned rank = number(a[2]);
@@ -349,20 +351,25 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
         for (int i = 0; i < n-3; ++i) shape[i] = number(a[n-1-i]);
         return npu_sigmoid_bytes(b, n-3, shape, affine(a+1, sign), sign);
     }
-    if (n >= 7 && !strcmp(a[0], "slice")) {
-        unsigned format = wire_format(a[1]), axis = number(a[2]);
-        struct npu_affine q;
-        int quant = n >= 10 && !strcmp(a[n-3], "affine");
-        if (quant) {
-            q = affine(a+n-2, format == 3);
+    int cast = !strcmp(a[0], "cast");
+    if ((cast && n >= 4) || (n >= 7 && !strcmp(a[0], "slice"))) {
+        unsigned format = wire_format(a[1]), dst = cast ? wire_format(a[2]) : format;
+        int first = cast ? 3 : 6;
+        struct npu_affine q, *quant = NULL;
+        if (n >= first+4 && !strcmp(a[n-3], "affine")) {
+            q = affine(a+n-2, format == EX_I8 || dst == EX_I8);
+            quant = &q;
             n -= 3;
         }
-        unsigned rank = n-6;
-        if (rank > 6 || axis >= rank) return 0;
+        unsigned rank = n-first;
+        if (rank > 6) return 0;
         uint32_t shape[6];
         for (unsigned i = 0; i < rank; ++i) shape[i] = number(a[n-1-i]);
+        if (cast) return npu_cast(b, rank, shape, format, dst, quant);
+        unsigned axis = number(a[2]);
+        if (axis >= rank) return 0;
         return npu_slice_axis(b, rank, shape, rank-1-axis, number(a[3]), number(a[4]), number(a[5]),
-                              format, quant ? &q : NULL);
+                              format, quant);
     }
     int typed = !strcmp(a[0], "transpose");
     if ((typed && n >= 6) || (n >= 7 && (!strcmp(a[0], "transpose-u8") || !strcmp(a[0], "transpose-i8")))) {
@@ -489,7 +496,9 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
         return result;
     }
     int bias = !strcmp(a[0], "linear-bias-f32");
-    if (n >= 6 && n <= 14 && (bias || !strcmp(a[0], "matmul-f32") || !strcmp(a[0], "linear-f32"))) {
+    unsigned product_format = bias ? EX_F32 :
+        (!strncmp(a[0], "matmul-", 7) || !strncmp(a[0], "linear-", 7)) ? wire_format(a[0]+7) : UINT32_MAX;
+    if (n >= 6 && n <= 14 && (product_format == EX_F32 || product_format == EX_I32 || product_format == EX_U32)) {
         uint32_t x[6], z[6];
         int split = 1;
         while (split < n && strcmp(a[split], "x")) ++split;
@@ -502,13 +511,13 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
             if (!z[i] || z[i] > (UINT32_MAX - NPU_SMALL_BYTES) / bytes) return 0;
             bytes *= z[i];
         }
-        if (a[0][0] == 'm') return npu_product(b, na, x, nb, z, NULL, 0);
+        if (a[0][0] == 'm') return npu_product(b, na, x, nb, z, NULL, product_format, 0);
         if (bias) {
             if (4*z[0] > UINT32_MAX - NPU_SMALL_BYTES - bytes) return 0;
             bytes += 4*z[0];
         }
         void *data = read_weights(out, bytes);
-        size_t result = data ? npu_product(*out, na, x, nb, z, data, bias) : 0;
+        size_t result = data ? npu_product(*out, na, x, nb, z, data, product_format, bias) : 0;
         free(data);
         return result;
     }
@@ -591,13 +600,14 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
         static const char *const names[] = {"add","sub","mul","min","max","floor","neg","abs","relu",
                                              "ceil","sign","gt","lt","ge","le","eq","ne","where",
                                              "div","sqrt","rsqrt","reciprocal","exp","log","erf",
-                                             "and","or","xor","shl","shr","not"};
+                                             "and","or","xor","shl","shr","not","mod","fmod","div-rn"};
         unsigned inputs = number(a[1]), rank = number(a[2]), count = 0;
         if (!inputs || inputs > 8 || !rank || rank > 6 || rank + 3 >= (unsigned)n) return 0;
         uint32_t sizes[6];
         for (unsigned i = 0; i < rank; ++i) sizes[i] = number(a[rank+2-i]);
         unsigned format = !strcmp(a[0], "expression") ? EX_F16 :
-                          !strcmp(a[0], "expression-f32-bool") ? EX_F32_MASK : wire_format(a[0]+11);
+                          !strcmp(a[0], "expression-f32-bool") ? EX_F32_MASK :
+                          !strcmp(a[0], "expression-i32-scale") ? EX_I32_SCALE : wire_format(a[0]+11);
         struct nbg_span table[8];
         unsigned constants = 0, cell = expression_cell(format);
         size_t bytes = 0;
@@ -1053,6 +1063,7 @@ int main(int argc, char **argv)
               "npucc compile reciprocal DIMS... f16|F\n"
               "npucc compile reduce[-f32] sum|mean|max|min DIMS... to DIMS...\n"
               "npucc compile reduce-f32 prod|argmax[-last]|argmin[-last] DIMS... to DIMS...\n"
+              "npucc compile cumsum TYPE AXIS REVERSE EXCLUSIVE DIMS...\n"
               "npucc compile softmax DIMS... [cols=N|row]\n"
               "npucc compile softmax-f32 DIMS... [cols=N]\n"
               "npucc compile softmax-u8 DIMS... XS XZ [cols=N|row] [u8]\n"
@@ -1093,8 +1104,8 @@ int main(int argc, char **argv)
               "npucc compile layernorm DIMS... IN_FL OUT_FL < beta-gamma\n"
               "npucc compile matmul|matmul-relu [B ...] R K C A_FL B_FL Y_FL\n"
               "npucc compile spatial-f32 conv|filter|filter-bias|max|avg|avg-pad N C H W M OH OW KH KW SH SW DH DW TOP LEFT GROUP\n"
-              "npucc compile matmul-f32 [A ...] R K x [B ...] K C\n"
-              "npucc compile linear-f32 [A ...] R K x [B ...] K C < weights-f32\n"
+              "npucc compile matmul-f32|matmul-i32|matmul-u32 [A ...] R K x [B ...] K C\n"
+              "npucc compile linear-f32|linear-i32|linear-u32 [A ...] R K x [B ...] K C < weights\n"
               "npucc compile linear-bias-f32 [A ...] R K x K C < weights-then-bias-f32\n"
               "npucc compile matmul|matmul-relu [A ...] R K x [B ...] K C A_FL B_FL Y_FL\n"
               "Use compile --reference-layout for deployed encoder blocks.\n"
@@ -1105,7 +1116,7 @@ int main(int argc, char **argv)
               "npucc compile feedforward X_FL NORM_FL UP_FL SWISH_FL DOWN_FL RESIDUAL_FL Y_FL < parameters\n"
               "npucc compile temporal X_FL W_FL PRE_FL SILU_FL PW_FL Y_FL < parameters\n"
               "npucc compile linear|linear-q ROWS K N XS YS < weights-bias-scales\n"
-              "npucc compile cast INPUT_FORMAT OUTPUT_FORMAT DIMS...\n"
+              "npucc compile cast INPUT_FORMAT OUTPUT_FORMAT DIMS... [affine SCALE ZERO]\n"
               "npucc compile convert|relu DIMS... IN_FORMAT OUT_FORMAT\n"
               "npucc compile convert DIMS... u8|i8 SCALE ZERO qF (or qF u8|i8 SCALE ZERO)\n"
               "npucc compile sigmoid|tanh|swish DIMS... [IN_FORMAT OUT_FORMAT]\n"

@@ -40,16 +40,18 @@ int npu_emulate_buffer(struct npu_workspace *, struct npu_buffer canonical, cons
  * Where takes a comparison followed by the true and false alternatives.
  * EX_F32_MASK takes binary32 inputs and stores a final comparison as BOOL8.
  * Integer operands wrap to their declared width after each operation.
- * Integer comparisons store BOOL8. EX_BOOL takes boolean inputs. */
+ * Integer comparisons store BOOL8. EX_BOOL takes boolean inputs.
+ * EX_I32_SCALE multiplies an INT32 sum by a nonnegative finite FP32
+ * gain and returns the ties-even integer clipped to [-255,255] as FP32. */
 struct nbg_span;
 /* Bit i selects an embedded tensor. Its bytes follow the earlier selected tensors. */
 size_t npu_concat_data(struct npu_buffer, unsigned rank, unsigned axis, unsigned count,
                        const uint32_t *shapes, unsigned format, const struct npu_affine *q,
                        unsigned mask, struct nbg_span data);
 size_t npu_spatial(struct npu_buffer, struct npu_spatial, const void *weights, size_t bytes);
-/* Binary32 MatMul. A shared embedded right matrix can include a final bias row. */
+/* 32-bit MatMul. A shared binary32 right matrix can include a final bias row. */
 size_t npu_product(struct npu_buffer, unsigned na, const uint32_t *a, unsigned nb, const uint32_t *b,
-                   const void *weights, int bias);
+                   const void *weights, unsigned format, int bias);
 size_t npu_expression(struct npu_buffer, unsigned format, unsigned rank, const uint32_t *sizes, unsigned runtime,
                       unsigned constants, const struct nbg_span *data, unsigned count, const struct shader_node *nodes);
 
@@ -83,6 +85,9 @@ size_t npu_reduce(struct npu_buffer, enum npu_reduction, unsigned rank, const ui
  * and infinities) and return one INT64 index per row. Exclude NaNs. */
 size_t npu_reduce_f32(struct npu_buffer, enum npu_reduction, unsigned rank, const uint32_t *sizes,
                       unsigned out_rank, const uint32_t *result);
+/* Axis zero is innermost. Accumulate in order, wrapping integer sums. */
+size_t npu_cumsum(struct npu_buffer, unsigned format, unsigned rank, const uint32_t *sizes,
+                  unsigned axis, unsigned reverse, unsigned exclusive);
 /* Each packed row has cols logits. Negative infinity masks a score.
  * A row consisting entirely of masks returns zeros. */
 size_t npu_softmax_f32(struct npu_buffer, unsigned rank, const uint32_t *sizes, uint32_t cols);

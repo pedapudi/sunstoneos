@@ -38,11 +38,14 @@ size_t npu_activation(struct npu_buffer, enum npu_op, unsigned rank, const uint3
 /* Convert between binary16 (-1) and signed 16-bit fixed point.
  * Fixed inputs use Q0..Q126, fixed outputs Q0..Q112. */
 size_t npu_convert(struct npu_buffer, unsigned rank, const uint32_t *sizes, int input, int output);
-/* Unquantized, distinct EX_F16, EX_F32, EX_I32 and EX_BOOL ports,
- * or two integer/boolean ports through INT64. Integer casts keep the low bits.
+struct npu_affine { float scale; int zero; };
+/* Cast raw values between distinct formats. An optional affine describes
+ * every UINT8 or INT8 port and requires at least one such port.
+ * Integer casts keep the low bits.
  * Float results round to nearest even, with signed canonical quiet NaNs.
  * INT32 truncates and saturates, NaN maps to zero. BOOL tests nonzero. */
-size_t npu_cast(struct npu_buffer, unsigned rank, const uint32_t *sizes, unsigned input, unsigned output);
+size_t npu_cast(struct npu_buffer, unsigned rank, const uint32_t *sizes, unsigned input, unsigned output,
+                const struct npu_affine *q);
 /* Add, Sub and Mul broadcast singleton and missing axes. Only Mul uses
  * the two input positions. Supply each operand once in its original shape. */
 size_t npu_binary(struct npu_buffer, enum npu_op, unsigned na, const uint32_t *a,
@@ -95,7 +98,6 @@ size_t npu_gather_axis(struct npu_buffer, unsigned rank, const uint32_t *sizes, 
 /* Packed tensors, rank extents per input. Axis and extents
  * are innermost first. The emulator has eight input slots. */
 enum { NPU_CONCAT_INPUTS = 8 };
-struct npu_affine { float scale; int zero; };
 /* Last-axis Softmax on UINT8 (sign=0) or INT8 (sign=1). By default
  * probabilities are binary16. With codes=1 they share the input type
  * and have scale 1/256 and the lowest code as zero point. */

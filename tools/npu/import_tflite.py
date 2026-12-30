@@ -464,12 +464,14 @@ REDUCE = {OP.MEAN: 'ReduceMean', OP.SUM: 'ReduceSum', OP.REDUCE_PROD: 'ReducePro
           OP.REDUCE_MAX: 'ReduceMax', OP.REDUCE_MIN: 'ReduceMin'}
 FLOAT_OPS = {
     OP.ADD: ('Add', tf.AddOptions, 2), OP.MUL: ('Mul', tf.MulOptions, 2), OP.SUB: ('Sub', tf.SubOptions, 2),
+    OP.FLOOR_DIV: ('Div', tf.FloorDivOptions, 2), OP.FLOOR_MOD: ('Mod', tf.FloorModOptions, 2),
     OP.DIV: ('Div', tf.DivOptions, 2), OP.SQUARE: ('Mul', tf.SquareOptions, 1),
     OP.SQUARED_DIFFERENCE: ('Sub', tf.SquaredDifferenceOptions, 2),
     OP.ABS: ('Abs', tf.AbsOptions, 1), OP.NEG: ('Neg', tf.NegOptions, 1),
     OP.FLOOR: ('Floor', None, 1), OP.CEIL: ('Ceil', None, 1), OP.SIGN: ('Sign', tf.SignOptions, 1),
     OP.SIN: ('Sin', None, 1), OP.EXP: ('Exp', tf.ExpOptions, 1), OP.SQRT: ('Sqrt', None, 1),
-    OP.LOG: ('Log', None, 1), OP.RSQRT: ('Reciprocal', None, 1),
+    OP.POW: ('Pow', tf.PowOptions, 2), OP.LOG: ('Log', None, 1), OP.RSQRT: ('Reciprocal', None, 1),
+    OP.CUMSUM: ('CumSum', tf.CumsumOptions, 2),
     OP.ARG_MAX: ('ArgMax', tf.ArgMaxOptions, 2), OP.ARG_MIN: ('ArgMin', tf.ArgMinOptions, 2),
     OP.PAD: ('Pad', tf.PadOptions, 2), OP.PADV2: ('Pad', tf.PadV2Options, 3),
     OP.MIRROR_PAD: ('Pad', tf.MirrorPadOptions, 2),
@@ -599,7 +601,27 @@ def float_graph(model, inputs, outputs, operations):
         x, y = xs[0], ys[0]
         before = shape(g.Tensors(args[0]))
         attrs = {}
-        if kind in IMAGE or transposed:
+        if kind in (OP.FLOOR_DIV, OP.FLOOR_MOD):
+            dtype = np.dtype(PLAIN[g.Tensors(args[0]).Type()])
+            if dtype.kind != 'i' or (kind == OP.FLOOR_DIV and dtype.itemsize == 8):
+                raise ValueError('expected a signed integer floor operation with division up to INT32')
+            if kind == OP.FLOOR_DIV:
+                # Truncation rounds up exactly when the signs differ
+                # and the quotient is inexact. The product fits in the
+                # input type because its magnitude never exceeds |x|.
+                zero = store(y + '_zero', np.array(0, dtype))
+                one = store(y + '_one', np.array(1, dtype))
+                q, prod, exact = y + '_q', y + '_prod', y + '_exact'
+                signs, neg, adjust = y + '_signs', y + '_neg', y + '_adjust'
+                nodes.extend([helper.make_node('Div', xs, [q]),
+                              helper.make_node('Mul', [q, xs[1]], [prod]),
+                              helper.make_node('Equal', [prod, x], [exact]),
+                              helper.make_node('BitwiseXor', xs, [signs]),
+                              helper.make_node('Less', [signs, zero], [neg]),
+                              helper.make_node('Where', [neg, one, zero], [adjust]),
+                              helper.make_node('Where', [exact, zero, adjust], [y + '_delta'])])
+                typ, xs = 'Sub', [q, y + '_delta']
+        elif kind in IMAGE or transposed:
             strides = [opts.StrideH(), opts.StrideW()]
             pad = opts.Padding()
             if (len(before) != 4 or min(strides) <= 0 or pad not in (tf.Padding.SAME, tf.Padding.VALID)
@@ -653,6 +675,8 @@ def float_graph(model, inputs, outputs, operations):
             xs[0] = y + '_input'
             nodes.append(helper.make_node(typ, xs, [y + '_planes'], strides=strides, pads=pads, **attrs))
             typ, xs, attrs = 'Transpose', [y + '_planes'], dict(perm=[0, 2, 3, 1])
+        elif kind == OP.POW and any(g.Tensors(j).Type() != tf.TensorType.FLOAT32 for j in args + results):
+            raise ValueError('expected FLOAT32 power operands and result')
         elif typ == 'Pad':
             pads = constants.get(xs[1])
             if (pads is None or pads.dtype.kind != 'i' or pads.shape != (len(before), 2)
@@ -702,6 +726,10 @@ def float_graph(model, inputs, outputs, operations):
             if tuple(dims) != shape(g.Tensors(results[0])):
                 raise ValueError('expected broadcast shape matching the output')
             xs[1] = store(y + '_shape', dims)
+        elif kind == OP.CUMSUM:
+            xs[1] = store(y + '_axis', integers(args[1]).reshape(()))
+            if opts:
+                attrs.update(reverse=int(opts.Reverse()), exclusive=int(opts.Exclusive()))
         elif kind in (OP.ARG_MAX, OP.ARG_MIN):
             out = g.Tensors(results[0]).Type()
             if out not in (tf.TensorType.INT32, tf.TensorType.INT64) or opts and opts.OutputType() != out:

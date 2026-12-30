@@ -1,4 +1,4 @@
-"""Separable ONNX Resize. Only coordinates and filter weights are static."""
+"""ONNX resampling with static Resize filters or runtime GridSample coordinates."""
 import math
 
 import numpy as np
@@ -155,3 +155,101 @@ def resize(n, a, t, emit, vector, lit, reduce, g, version):
     if order != list(range(rank)):
         x = emit('Transpose', x, perm=[order.index(i) for i in range(rank)])
     return emit('Cast', x, to=t.elem_type) if promote else x
+
+
+def grid_sample(n, a, values, emit, vector, lit, reduce, round_even, version):
+    from itertools import product
+
+    x, grid = n.input
+    dims, shape = ([d.dim_value for d in values[v].shape.dim] for v in n.input)
+    rank = len(dims)
+    axes = rank - 2
+    if (not 3 <= rank <= 6 or len(shape) != rank or shape[-1] != axes or shape[0] != dims[0]
+            or min(dims + shape) <= 0 or values[grid].elem_type != T.FLOAT):
+        raise ValueError('GridSample needs fixed matching batches and one coordinate per spatial axis')
+    mode = a.get('mode', b'bilinear' if version < 20 else b'linear')
+    if version < 20:
+        if rank != 4:
+            raise ValueError('GridSample before opset 20 requires two spatial axes')
+        mode = {b'bilinear': b'linear', b'bicubic': b'cubic', b'nearest': b'nearest'}.get(mode)
+    padding = a.get('padding_mode', b'zeros')
+    align = a.get('align_corners', 0)
+    if (mode not in (b'nearest', b'linear', b'cubic') or align not in (0, 1)
+            or padding not in (b'zeros', b'border', b'reflection')):
+        raise ValueError('unsupported GridSample filter or padding')
+    batch, channels = dims[:2]
+    count = math.prod(shape[1:-1])
+    if batch * max(count, math.prod(dims[2:])) > 65535:
+        raise ValueError('GridSample exceeds the GatherND image height')
+
+    # Tuples list x first. GatherND reads one complete channel vector for
+    # each point in a batch, sharing coordinates across all channels.
+    x = emit('Transpose', x, perm=[0, *range(rank - 1, 1, -1), 1])
+    sizes = dims[:1:-1]
+    last = vector([d - 1 for d in sizes], T.FLOAT)
+    grid = emit('Reshape', grid, vector([batch, count, 1, axes]))
+    if padding == b'reflection':
+        # A shift by four normalized units moves by two complete spans.
+        # Remove full periods before scaling to keep integer taps exact.
+        cycles = emit('Floor', emit('Mul', emit('Add', grid, lit(2)), lit(.25)))
+        grid = emit('Sub', grid, emit('Mul', cycles, lit(4)))
+    u = emit('Mul', emit('Add', grid, lit(1)), vector([d - align for d in sizes], T.FLOAT))
+    if not align:
+        u = emit('Sub', u, lit(1))
+    u = emit('Mul', u, lit(.5))
+    if padding == b'border':
+        # Clamp the center outside the image before extending the edge
+        # pixels. Cubic interpolation can see past the nearest border.
+        u = emit('Where', emit('Less', grid, lit(-1)), lit(0), u)
+        u = emit('Where', emit('Less', lit(1), grid), last, u)
+    nearest = mode == b'nearest'
+    base = round_even(u) if nearest else emit('Floor', u)
+    taps = (0,) if nearest else (0, 1) if mode == b'linear' else (-1, 0, 1, 2)
+    offsets = list(product(taps, repeat=axes))
+    # Group only as many taps as fit the height field of the index image.
+    step = 65535 // (batch * count)
+    result = None
+    for start in range(0, len(offsets), step):
+        group = offsets[start:start+step]
+        idx = base
+        if not nearest:
+            shift = vector([v for row in group for v in row], T.FLOAT)
+            idx = emit('Add', base, emit('Reshape', shift, vector([len(group), axes])))
+        if padding == b'reflection':
+            # Fold integer neighbors into a triangle wave. The reflection
+            # planes pass through the end pixels or half a pixel beyond.
+            period = vector([2 * max(d - align, 1) for d in sizes], T.FLOAT)
+            t = idx if align else emit('Add', idx, lit(.5))
+            t = emit('Sub', t, emit('Mul', period, emit('Floor', emit('Div', t, period))))
+            t = emit('Min', t, emit('Sub', period, t))
+            pos = t if align else emit('Sub', t, lit(.5))
+        else:
+            pos = idx
+        pos = emit('Min', emit('Max', pos, lit(0)), last)
+        # GatherND requires INT64. The device converts floats to 32-bit
+        # integers and widens those losslessly after clipping.
+        coord = emit('Cast', emit('Cast', pos, to=T.INT32), to=T.INT64)
+        samples = emit('GatherND', x, coord, batch_dims=1)
+        if nearest:
+            weights = lit(1) if padding == b'zeros' else None
+        else:
+            d = emit('Abs', emit('Sub', u, idx))
+            if mode == b'linear':
+                weights = emit('Sub', lit(1), d)
+            else:
+                # Keys cubic kernel with a = -3/4, factored as in Resize.
+                inner = emit('Sub', emit('Mul', lit(1.25), d), lit(2.25))
+                inner = emit('Add', lit(1), emit('Mul', emit('Mul', d, d), inner))
+                outer = emit('Mul', lit(-.75), emit('Sub', d, lit(1)))
+                tail = emit('Sub', d, lit(2))
+                outer = emit('Mul', outer, emit('Mul', tail, tail))
+                weights = emit('Where', emit('Less', d, lit(1)), inner, outer)
+        if padding == b'zeros':
+            weights = emit('Where', emit('Equal', idx, pos), weights, lit(0))
+        if weights is not None:
+            samples = emit('Mul', samples, reduce('ReduceProd', weights, [-1]))
+        if len(group) > 1:
+            samples = reduce('ReduceSum', samples, [-2])
+        result = samples if result is None else emit('Add', result, samples)
+    result = emit('Reshape', result, vector([batch, *shape[1:-1], channels]))
+    emit('Transpose', result, perm=[0, rank - 1, *range(1, rank - 1)], dst=n.output[0])

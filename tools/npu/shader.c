@@ -318,7 +318,7 @@ void shader_half_mapping(u32 *m, u32 start, int pack)
 /* One scalar per thread. Treat floating inputs as raw words. The EVIS
  * half lane converter flushes subnormals and saturates overflow. */
 enum { I2F = 0x2d, F2I = 0x2e, LSHIFT = 0x59, RSHIFT = 0x5a, AND = 0x5d, U32 = 6 };
-enum { GT = 1, LT = 2, GE = 3, NE = 6 };
+enum { GT = 1, LT = 2, GE = 3, EQ = 5, NE = 6 };
 enum { ZERO = 16, ONE, SHIFT, SIGN_SHIFT, H_SIGN, H_MAG, H_MIN, H_INF,
        F_SIGN, F_MAG, F_MIN, F_INF, BIAS, NEG_BIAS, ROUND_BIAS,
        HALF, H_NAN, F_NAN, OVERFLOW, BYTE_MASK, H_ONE, F_ONE };
@@ -607,6 +607,9 @@ float shader_expression_erf(float x)
 
 static unsigned f32_length(unsigned op)
 {
+    /* Normalize, align exponents, refine reciprocal, form the
+     * odd significand, then round and pack. */
+    if (op == EX_DIV_RN) return 18 + 9 + 19 + 11 + 17;
     if (op == EX_ERF) return 8 + 2*(ERF_N-1);
     if (op == EX_SIGN || op == EX_LOG) return 3;
     if (op == EX_EXP || op == EX_DIV) return 2;
@@ -670,10 +673,19 @@ static int expression_scales(unsigned count, const struct shader_node *nodes)
     return scales;
 }
 
+static unsigned division_vectors(unsigned count, const struct shader_node *nodes)
+{
+    for (unsigned i = 0; i < count; ++i)
+        if (nodes[i].op == EX_DIV_RN) return 3;
+    return 0;
+}
+
 u32 shader_expression_state_bytes(unsigned format, unsigned inputs, unsigned count, const struct shader_node *nodes)
 {
     /* Two uniform vectors per port, plus lane maps or math constants. */
-    unsigned extra = format == EX_F16 ? 12 : format == EX_I64 ? 1 : expression_scales(count, nodes);
+    unsigned extra = format == EX_F16 ? 12 : format == EX_I32_SCALE ? 3 :
+                     format == EX_I64 ? 1 : expression_scales(count, nodes);
+    extra += division_vectors(count, nodes);
     return (6 + 6 * (2*(inputs+1) + extra) + 8 + 74) * 4;
 }
 
@@ -684,8 +696,274 @@ static const uint8_t integer_code[EX_COUNT] = {
     [EX_AND]=AND, [EX_OR]=OR, [EX_XOR]=XOR, [EX_SHL]=LSHIFT, [EX_SHR]=RSHIFT, [EX_NOT]=NOT
 };
 
+/* Scalar addresses use lane numbers in t0..t13. Uniforms follow them. */
+enum { SP_BASE = 4*TEMPS, SP_PARAM = SP_BASE + 24, SP_MAD = 0x4c, SP_HIGH = 0x40, SP_BRANCH = 0x16 };
+
+static u32 *coordinate(u32 *p, u32 op, u32 dst, int a, int b, int c)
+{
+    const int src[] = {a,b,c};
+    shader_instruction(p, op, U32, dst / 4, 1u << (dst % 4));
+    for (unsigned i = 0; i < 3; ++i) {
+        if (src[i] >= SP_BASE) scalar(p, i, src[i] - SP_BASE);
+        else if (src[i] >= 0) shader_source(p, i, TEMP, src[i]/4, (src[i]%4)*0x55);
+    }
+    return p + 4;
+}
+
+static u32 *spatial_branch(u32 *p, u32 cond, u32 a, u32 b, u32 target)
+{
+    coordinate(p, SP_BRANCH, 0, a, b, -1);
+    p[0] = SP_BRANCH | cond << 6;
+    p[3] |= target << 7;
+    return p + 4;
+}
+
+/* Restoring division uses t0.w, t1, t2 and t3.zw. Keep t0.xy and
+ * t3.xy for the store. t0.z is zero in a two-dimensional dispatch.
+ * A pair has its low word first. */
+enum { DZ = 2, COUNT, Q, QH, R, RH, D, DH, TRIAL, TH, BIT = 14, BORROW };
+
+static u32 *word_sub(u32 *p, int dst, int x, int y)
+{
+    p = coordinate(p, ADD, dst, x, -1, y);
+    p[-1] |= 1u << 22;
+    return p;
+}
+
+static u32 *word_imm(u32 *p, int op, int dst, int x, u32 value)
+{
+    p = coordinate(p, op, dst, x, -1, -1);
+    literal(p-4, value);
+    return p;
+}
+
+static u32 *word_if(u32 *p, int cond, int dst, int x, int y, int value)
+{
+    p = coordinate(p, MOV, dst, x, y, value);
+    p[-4] |= cond << 6;
+    return p;
+}
+
+/* Binary32 division for rounding-sensitive consumers. Only t1..3
+ * are scratch. Both arguments remain live until the final write. */
+static u32 *division_rn(u32 *p, int dst, int x, int y, int base)
+{
+    enum { SIGNBIT = 4, A, B, EX, EY, EXP, SHIFT_N, RECIP, TMP, HI, LO, AUX };
+    int sign = base, minus_one = base+1, frac = base+2, hidden = base+3;
+    int seed = base+4, infinity = base+5, special = base+6, overflow = base+7;
+    int mag = base+8, bias = base+9, max_shift = base+10, one = base+11;
+    p = coordinate(p, XOR, SIGNBIT, x, -1, y);
+    p = coordinate(p, AND, SIGNBIT, SIGNBIT, -1, sign);
+    /* Subnormals are integers times 2^-149. Convert the integer
+     * exactly and add 149 to normal exponents to use the same bias. */
+    for (int i = 0; i < 2; ++i) {
+        int m = A+i, e = EX+i;
+        p = coordinate(p, AND, m, i ? y : x, -1, mag);
+        p = coordinate(p, I2F, TMP, m, -1, -1);
+        p = coordinate(p, CMP, e, m, hidden, -1);
+        p[-4] |= GE << 6;
+        literal(p-4, 149);
+        p = word_if(p, LT, m, m, hidden, TMP);
+        p = word_imm(p, RSHIFT, TMP, m, 23);
+        p = coordinate(p, ADD, e, e, -1, TMP);
+        p = coordinate(p, AND, m, m, -1, frac);
+        p = coordinate(p, OR, m, m, -1, hidden);
+    }
+    /* Normalize a/b to [1,2). Offset the biased exponent minus
+     * one by 512 so all comparisons are unsigned. */
+    p = word_imm(p, ADD, EXP, EX, 512+126);
+    p = word_sub(p, EXP, EXP, EY);
+    p = coordinate(p, ADD, TMP, A, -1, A);
+    p = word_sub(p, AUX, EXP, one);
+    p = word_if(p, LT, EXP, A, B, AUX);
+    p = word_if(p, LT, A, A, B, TMP);
+    p = word_if(p, EQ, EXP, EX, DZ, DZ);
+    p = word_if(p, EQ, EXP, EY, special, DZ);
+    p = word_if(p, EQ, EXP, EX, special, overflow);
+
+    /* b=B/2^24. In Q30, r=3-2b has |1-br| <= 1/8. Each
+     * r <- r*(2-br) squares the relative error and adds < 2^-28
+     * from truncation (first product contributes <3 Q30 units,
+     * final product drops <4 in the opposite direction). */
+    p = word_imm(p, LSHIFT, HI, B, 8);
+    p = word_imm(p, LSHIFT, TMP, B, 7);
+    p = word_sub(p, RECIP, seed, TMP);
+    for (int i = 0; i < 4; ++i) {
+        p = coordinate(p, SP_HIGH, TMP, HI, RECIP, -1);
+        p = word_sub(p, TMP, sign, TMP);
+        p = coordinate(p, SP_HIGH, RECIP, RECIP, TMP, -1);
+        p = word_imm(p, LSHIFT, RECIP, RECIP, 2);
+    }
+
+    /* z=A*2^23/B is the unrounded significand. After four steps
+     * |1-br| < 2^-27, so rounding 2z to an integer q via the
+     * reciprocal misses by < 0.75. Its signed residual fits in
+     * 25 bits. 2q + sign(residual) is 4z rounded to odd. */
+    p = word_imm(p, LSHIFT, TMP, A, 3);
+    p = coordinate(p, SP_HIGH, HI, TMP, RECIP, -1);
+    p = word_imm(p, ADD, HI, HI, 1);
+    p = word_imm(p, RSHIFT, HI, HI, 1);
+    p = word_imm(p, LSHIFT, TMP, A, 24);
+    p = coordinate(p, MULLO, LO, HI, B, -1);
+    p = word_sub(p, LO, TMP, LO);
+    p = coordinate(p, CMP, AUX, LO, DZ, -1);
+    p[-4] |= NE << 6;
+    literal(p-4, 1);
+    p = word_if(p, GE, AUX, LO, sign, minus_one);
+    p = coordinate(p, ADD, HI, HI, -1, HI);
+    p = coordinate(p, ADD, HI, HI, -1, AUX);
+
+    /* Drop at least two bits. A midpoint in the retained precision
+     * is even in the odd-rounded precision, so ties stay exact.
+     * A shift beyond 26 always rounds to zero. */
+    p = coordinate(p, MOV, TMP, -1, -1, EXP);
+    p = word_if(p, LT, EXP, EXP, bias, bias);
+    p = word_sub(p, SHIFT_N, EXP, TMP);
+    p = word_imm(p, ADD, SHIFT_N, SHIFT_N, 2);
+    p = word_if(p, GT, SHIFT_N, SHIFT_N, max_shift, max_shift);
+    p = coordinate(p, RSHIFT, LO, HI, -1, SHIFT_N);
+    p = word_imm(p, AND, LO, LO, 1);
+    p = coordinate(p, LSHIFT, TMP, one, -1, SHIFT_N);
+    p = word_imm(p, RSHIFT, TMP, TMP, 1);
+    p = word_sub(p, TMP, TMP, one);
+    p = coordinate(p, ADD, HI, HI, -1, TMP);
+    p = coordinate(p, ADD, HI, HI, -1, LO);
+    p = coordinate(p, RSHIFT, HI, HI, -1, SHIFT_N);
+    p = word_imm(p, LSHIFT, TMP, EXP, 23);
+    p = coordinate(p, ADD, HI, HI, -1, TMP);
+    p = word_if(p, GE, HI, EXP, overflow, infinity);
+    return coordinate(p, OR, dst, SIGNBIT, -1, HI);
+}
+
+static u32 *subtract_words(u32 *p, int wide, u32 x, u32 y)
+{
+    if (wide) {
+        p = coordinate(p, CMP, BORROW, x, y, -1);
+        p[-4] |= LT << 6;
+        literal(p-4, 1);
+        p = word_sub(p, TH, x == DZ ? DZ : x+1, y+1);
+        p = word_sub(p, TH, TH, BORROW);
+    }
+    return word_sub(p, TRIAL, x, y);
+}
+
+/* Apply the trial difference if the sign bit is set. Magnitudes
+ * stay unsigned, including the most negative signed input. */
+static u32 *if_negative(u32 *p, int wide, u32 dst, u32 sign)
+{
+    p = coordinate(p, RSHIFT, BIT, sign, -1, -1);
+    literal(p-4, 31);
+    for (int i = 0; i <= wide; ++i) {
+        p = coordinate(p, MOV, dst+i, BIT, DZ, TRIAL+i);
+        p[-4] |= NE << 6;
+    }
+    return p;
+}
+
+static u32 *apply_sign(u32 *p, int wide, u32 dst, u32 sign)
+{
+    return if_negative(subtract_words(p, wide, DZ, dst), wide, dst, sign);
+}
+
+static u32 *integer_division(u32 *p, u32 start, unsigned format, unsigned op,
+                             u32 dst, u32 a, u32 b)
+{
+    int wide = format == EX_I64, sign = expression_signed(format);
+    unsigned bits = expression_cell(format)*8;
+    u32 *base = p, ah = 4*(a + wide*PAIR), bh = 4*(b + wide*PAIR);
+    p = coordinate(p, MOV, COUNT, -1, -1, -1);
+    literal(p-4, bits);
+    p = coordinate(p, MOV, Q, -1, -1, 4*a);
+    p = coordinate(p, MOV, D, -1, -1, 4*b);
+    /* Count up from -bits so the back edge uses only a positive literal. */
+    p = coordinate(p, ADD, COUNT, DZ, -1, COUNT);
+    p[-1] |= 1u << 22;
+    if (wide) {
+        p = coordinate(p, MOV, QH, -1, -1, ah);
+        p = coordinate(p, MOV, DH, -1, -1, bh);
+    }
+    if (sign) {
+        p = apply_sign(p, wide, Q, ah);
+        p = apply_sign(p, wide, D, bh);
+    }
+    if (bits < 32) {
+        p = coordinate(p, LSHIFT, Q, Q, -1, -1);
+        literal(p-4, 32-bits);
+    }
+    p = coordinate(p, MOV, R, -1, -1, DZ);
+    if (wide) p = coordinate(p, MOV, RH, -1, -1, DZ);
+    u32 loop = start + (p-base)/4;
+    /* Shift the next dividend bit into the remainder. The shifted
+     * remainder fits because it never exceeds the consumed prefix. */
+    for (int i = R+wide; i >= Q; --i) {
+        if (!wide && i == QH) continue;
+        p = coordinate(p, ADD, i, i, -1, i);
+        if (i == Q) break;
+        p = coordinate(p, RSHIFT, BIT, i == R ? Q+wide : i-1, -1, -1);
+        literal(p-4, 31);
+        p = coordinate(p, ADD, i, i, -1, BIT);
+    }
+    p = subtract_words(p, wide, R, D);
+    p = coordinate(p, CMP, BIT, R+wide, D+wide, -1);
+    p[-4] |= LT << 6;
+    literal(p-4, 1);
+    if (wide) {
+        p = coordinate(p, MOV, BIT, RH, DH, BORROW);
+        p[-4] |= EQ << 6; /* Equal high words leave the low borrow decisive. */
+    }
+    for (int i = 0; i <= wide; ++i) {
+        p = coordinate(p, MOV, R+i, BIT, DZ, TRIAL+i);
+        p[-4] |= EQ << 6;
+    }
+    if (op == EX_DIV) {
+        p = coordinate(p, XOR, BIT, BIT, -1, -1);
+        literal(p-4, 1);
+        p = coordinate(p, ADD, Q, Q, -1, BIT);
+    }
+    p = coordinate(p, ADD, COUNT, COUNT, -1, -1);
+    literal(p-4, 1);
+    p = spatial_branch(p, NE, COUNT, DZ, loop);
+    u32 result = op == EX_DIV ? Q : R;
+    if (sign) {
+        if (op == EX_MOD) {
+            /* A nonzero remainder with opposite signs has magnitude
+             * |b| - r and takes the divisor's sign. */
+            p = coordinate(p, OR, BIT, R, -1, R+wide);
+            p = coordinate(p, XOR, COUNT, ah, -1, bh);
+            p = coordinate(p, MOV, COUNT, BIT, DZ, DZ);
+            p[-4] |= EQ << 6;
+            p = if_negative(subtract_words(p, wide, D, R), wide, R, COUNT);
+        }
+        if (op == EX_DIV) p = coordinate(p, XOR, COUNT, ah, -1, bh);
+        p = apply_sign(p, wide, result, op == EX_DIV ? COUNT : op == EX_MOD ? bh : ah);
+    }
+    if (wide) p = coordinate(p, MOV, 4*(dst+PAIR), -1, -1, result+1);
+    return coordinate(p, MOV, 4*dst, -1, -1, result);
+}
+
+static int division(unsigned op)
+{
+    return op == EX_DIV || op == EX_MOD || op == EX_FMOD;
+}
+
+/* Through the last conditional update of the remainder. */
+static unsigned division_prefix(unsigned format)
+{
+    /* Two counter instructions, three words per operand width and
+     * two optional negations, then shift, trial and selection. */
+    if (format == EX_I64) return 2 + 6 + 2*7 + 10 + 4 + 4;
+    return 2 + 3 + 2*3*expression_signed(format) + (expression_cell(format) < 4) + 4 + 1 + 2;
+}
+
 static unsigned integer_length(unsigned format, unsigned op)
 {
+    if (division(op)) {
+        unsigned sign = expression_signed(format), wide = format == EX_I64;
+        unsigned negate = wide ? 7 : 3;
+        unsigned loop = division_prefix(format) + 2*(op == EX_DIV) + 2;
+        unsigned adjust = op == EX_MOD ? 3+negate : op == EX_DIV;
+        return loop + sign*(negate + adjust) + 1 + wide;
+    }
     if (format == EX_I64) {
         if (op == EX_ADD || op == EX_SUB || op == EX_MIN || op == EX_MAX || expression_comparison(op)) return 5;
         if (op == EX_WHERE) return 3;
@@ -790,8 +1068,83 @@ static u32 *wide_alu(u32 *p, unsigned op, u32 dst, u32 a, u32 b, u32 c)
     return integer_alu(p, EX_U32, op, dst, a, b, c);
 }
 
+/* A positive binary32 gain has the form M * 2^(E-150). Form the
+ * complete unsigned 32 by 24 product. Rounding a binary32 product
+ * instead would lose the side of a tie, even for 3 * float32(1/6).
+ * The byte zero point is added later so magnitudes above 255 all
+ * saturate. E <= 94 always rounds to zero and E >= 135 saturates
+ * for every nonzero sum. Clamping E keeps the shifts in range. */
+enum { SCALE_INSTRUCTIONS = 37 };
+static int scale_code(u32 repeat, u32 width, u32 rows, u32 *code, u32 *state)
+{
+    enum { Z = 24, O, MASK, HIDDEN, BITS, LOW, HIGH, OFFSET, WORD, LAST, LIMIT, MAX2 };
+    enum { MULHI = 0x40 };
+    u32 *p = code;
+    image(p, 0, 0, 1, EX_I32, XYYY);
+    image(p+4, 0, 2, 2, EX_F32, repeat == 1 ? ZZZZ : repeat ? XZZZ : XYYY);
+    p = cast_op(p+8, IABS, I32, 3, 0, 0, 1);
+    p = cast_op(p, AND, U32, 4, 2, 0, MASK);
+    p = cast_op(p, OR, U32, 4, 4, 0, HIDDEN);
+    p = cast_op(p, MULLO, U32, 5, 3, 4, 0);
+    p = cast_op(p, MULHI, U32, 6, 3, 4, 0);
+    p = cast_op(p, RSHIFT, U32, 2, 2, 0, BITS);
+    p = cast_when(p, LT, 2, 2, LOW, LOW);
+    p = cast_when(p, GT, 2, 2, HIGH, HIGH);
+    p = cast_op(p, ADD, U32, 2, OFFSET, 0, 2);
+    p[-1] |= 1u << 22;
+
+    /* Extract floor(2*scaled) and the discarded bits. If the half bit
+     * lies in the high word, the whole low word contributes to sticky.
+     * Otherwise cap the high part before shifting it into the quotient. */
+    p = cast_op(p, AND, U32, 3, 2, 0, LAST);
+    p = cast_op(p, MOV, U32, 4, 0, 0, 5);
+    p = cast_when(p, GE, 4, 2, WORD, 6);
+    p = cast_when(p, LT, 5, 2, WORD, Z);
+    p = cast_op(p, LSHIFT, U32, 7, O, 0, 3);
+    p = cast_op(p, ADD, U32, 7, 7, 0, O);
+    p[-1] |= 1u << 22;
+    p = cast_op(p, AND, U32, 7, 7, 0, 4);
+    p = cast_op(p, OR, U32, 5, 5, 0, 7);
+    p = cast_op(p, RSHIFT, U32, 4, 4, 0, 3);
+    p = cast_when(p, GT, 6, 6, MAX2, MAX2);
+    p = cast_when(p, GE, 6, 2, WORD, Z);
+    p = cast_op(p, ADD, U32, 3, WORD, 0, 3);
+    p[-1] |= 1u << 22;
+    p = cast_op(p, LSHIFT, U32, 6, 6, 0, 3);
+    p = cast_op(p, OR, U32, 4, 4, 0, 6);
+
+    /* Half rounds up only with sticky or an odd retained bit. */
+    p = cast_when(p, NE, 5, 5, Z, O);
+    p = cast_op(p, RSHIFT, U32, 3, 4, 0, O);
+    p = cast_op(p, OR, U32, 3, 3, 0, 5);
+    p = cast_op(p, AND, U32, 3, 3, 0, O);
+    p = cast_op(p, ADD, U32, 4, 4, 0, 3);
+    p = cast_op(p, RSHIFT, U32, 4, 4, 0, O);
+    p = cast_when(p, GT, 4, 4, LIMIT, LIMIT);
+    p = cast_op(p, RSHIFT, I32, 1, 1, 0, LAST);
+    p = cast_op(p, XOR, I32, 4, 4, 0, 1);
+    p = cast_op(p, ADD, I32, 4, 4, 0, 1);
+    p[-1] |= 1u << 22;
+    p = cast_op(p, I2F, I32, 4, 4, 0, 0);
+    image(p, 1, 4, 4, EX_F32, XYYY);
+    u32 count = (p-code)/4 + 1;
+    memset(p + 4, 0, (-count & 15) * 16);
+    p = image_state(shader_prologue(state), 0, EX_I32, width, rows);
+    p = image_state(p, 1, EX_F32, repeat == 1 ? 1 : width, repeat ? 1 : rows);
+    p = image_state(p, 2, EX_F32, width, rows);
+    p = shader_uniform(p, Z, (u32[]){0,1,0x7fffff,0x800000});
+    p = shader_uniform(p, BITS, (u32[]){23,94,135,149});
+    p = shader_uniform(p, WORD, (u32[]){32,31,255,511});
+    u32 y = shader_group(rows);
+    shader_dispatch_group(shader_setup(p), count, 8, 1, y, 1, (width+3)/4, rows/y, 1);
+    return count == SCALE_INSTRUCTIONS;
+}
+
 u32 shader_expression_bytes(unsigned format, unsigned inputs, unsigned count, const struct shader_node *nodes)
 {
+    if (format == EX_I32_SCALE)
+        return inputs == 2 && count == 1 && nodes && nodes->op == EX_MUL &&
+               !nodes->a && nodes->b == 1 && !nodes->c ? SCALE_INSTRUCTIONS*16 : 0;
     if ((format > EX_F16 && format != EX_F32_MASK && !expression_integer(format)) || !inputs || inputs > 8 ||
         !count || count > 256 - inputs || !nodes) return 0;
     if (format == EX_F32_MASK && !expression_comparison(nodes[count-1].op)) return 0;
@@ -812,13 +1165,13 @@ u32 shader_expression_bytes(unsigned format, unsigned inputs, unsigned count, co
         if (format != EX_BOOL && n.op == EX_WHERE && n.a >= inputs &&
             !expression_comparison(nodes[n.a-inputs].op)) return 0;
         if (expression_integer(format)) {
-            if (!integer_code[n.op] && !expression_comparison(n.op)) return 0;
+            if (!integer_code[n.op] && !expression_comparison(n.op) && !division(n.op)) return 0;
             if (format == EX_BOOL && !expression_comparison(n.op) && n.op != EX_WHERE &&
                 n.op != EX_AND && n.op != EX_OR && n.op != EX_XOR && n.op != EX_NOT) return 0;
             unsigned length = integer_length(format, n.op);
             if (!length) return 0;
             instructions += length;
-        } else if (n.op >= EX_AND) return 0;
+        } else if (n.op >= EX_AND && n.op != EX_DIV_RN) return 0;
         else instructions += format == EX_F16 ? expression_length(n.op <= EX_MAX) : f32_length(n.op);
     }
     return instructions * 16;
@@ -827,6 +1180,7 @@ u32 shader_expression_bytes(unsigned format, unsigned inputs, unsigned count, co
 int shader_expression(unsigned format, unsigned inputs, unsigned count, const struct shader_node *nodes,
                       const u32 *repeat, u32 width, u32 rows, u32 *code, u32 *state)
 {
+    if (format == EX_I32_SCALE) return scale_code(repeat[1], width, rows, code, state);
     /* Half values need two unpack/compute/convert passes and one pack.
      * Binary32 computes directly on the loaded register. */
     int half = format == EX_F16;
@@ -838,6 +1192,7 @@ int shader_expression(unsigned format, unsigned inputs, unsigned count, const st
     }
     u32 *p = code, used = 0, temps = FIRST_VALUE;
     u32 low = 2 * (inputs + 1);
+    int scales = expression_scales(count, nodes);
     int wide = format == EX_I64;
     if (wide) p = wide_start(p, 4*low);
     for (unsigned i = 0; i < inputs + count; ++i) {
@@ -874,11 +1229,17 @@ int shader_expression(unsigned format, unsigned inputs, unsigned count, const st
         else if (half) lanes(p, dst, low + 8, 1, 2);
         else if (expression_integer(format)) {
             struct shader_node n = nodes[i - inputs];
-            if (wide) p = wide_alu(p, n.op, dst, reg[n.a], reg[n.b], reg[n.c]);
+            if (division(n.op))
+                p = integer_division(p, (p-code)/4, format, n.op, dst, reg[n.a], reg[n.b]) - 4;
+            else if (wide) p = wide_alu(p, n.op, dst, reg[n.a], reg[n.b], reg[n.c]);
             else p = integer_alu(p, format, n.op, dst, reg[n.a], reg[n.b], reg[n.c]);
         }
         else {
             struct shader_node n = nodes[i - inputs];
+            if (n.op == EX_DIV_RN) {
+                p = division_rn(p, 4*dst, 4*reg[n.a], 4*reg[n.b], SP_BASE+4*(low+scales));
+                continue;
+            }
             u32 *first = p;
             /* Compute Sign with the same comparisons as a mask. */
             if (n.op == EX_SIGN) {
@@ -929,7 +1290,6 @@ int shader_expression(unsigned format, unsigned inputs, unsigned count, const st
         shader_half_mapping(m, 4*i, i == 2);
         for (u32 j = 0; j < 16; j += 4) p = shader_uniform(p, 4*low + 16*i + j, m + j);
     }
-    int scales = expression_scales(count, nodes);
     if (wide) p = shader_uniform(p, 4*low, (u32[]){width,0,0,0});
     else if (scales) {
         p = shader_uniform(p, 4*low, (u32[]){LOG2_E,LN_2,0,0});
@@ -939,6 +1299,12 @@ int shader_expression(unsigned format, unsigned inputs, unsigned count, const st
             for (unsigned i = 0; i < ERF_VECTORS; ++i)
                 p = shader_uniform(p, 4*(low+1+i), coeff+4*i);
         }
+    }
+    if (division_vectors(count, nodes)) {
+        u32 slot = 4*(low+scales);
+        p = shader_uniform(p, slot, (u32[]){0x80000000,UINT32_MAX,0x7fffff,0x800000});
+        p = shader_uniform(p, slot+4, (u32[]){0xc0000000,0x7f800000,255+149,512+254});
+        p = shader_uniform(p, slot+8, (u32[]){0x7fffffff,512,27,1});
     }
     u32 y = shader_group(rows);
     shader_dispatch_group(shader_setup(p), instructions, temps, lanes_per_thread, y, 1,
@@ -983,11 +1349,11 @@ static u32 *matrix_io(u32 *p, u32 port, u32 reg)
     return word_io(p, port, reg, port == 4, 1, 0xf | (port/2 * 0x50)); /* wwxx, wwyy, wwzz */
 }
 
-int shader_matmul_f32(u32 rows, u32 k, u32 cols, u32 batch, u32 batches_a, u32 batches_b, int bias,
+int shader_matmul(u32 rows, u32 k, u32 cols, u32 batch, u32 batches_a, u32 batches_b, int integer, int bias,
                    u32 *code, u32 *state)
 {
     enum { BRANCH = 0x16, YYYY = 0x55, PARAM = 24 };
-    u32 bytes = shader_matmul_bytes(bias);
+    u32 bytes = shader_matmul_bytes(integer, bias);
     memset(code, 0, (bytes + 255) & ~255u);
     shader_instruction(code, BRANCH, I32, UINT32_MAX, 0);
     code[0] |= 3u << 6; /* padded column >= cols */
@@ -1012,8 +1378,13 @@ int shader_matmul_f32(u32 rows, u32 k, u32 cols, u32 batch, u32 batches_a, u32 b
     u32 loop = (p-code)/4;
     p = matrix_io(p, 0, 2);
     p = matrix_io(p, 2, 3);
-    p = vector(p, MUL, 2, 2, 3, 0);
-    p = vector(p, ADD, 4, 4, 0, 2);
+    if (integer) {
+        /* IMADLO keeps the same low word for signed and unsigned inputs. */
+        p = cast_op(p, 0x4c, I32, 4, 2, 3, 4);
+    } else {
+        p = vector(p, MUL, 2, 2, 3, 0);
+        p = vector(p, ADD, 4, 4, 0, 2);
+    }
     shader_instruction(p, ADD, I32, 1, 3);
     shader_source(p, 0, TEMP, 1, XYZW);
     shader_source(p, 2, UNIFORM, (PARAM+4)/4, 0xfe); /* zwww: 4, 4*cols */
@@ -1047,29 +1418,6 @@ int shader_matmul_f32(u32 rows, u32 k, u32 cols, u32 batch, u32 batches_a, u32 b
     u32 y = shader_group(rows), z = shader_group(batch);
     shader_dispatch_group(shader_setup(p), count, 5, 1, y, z, (cols+3)/4, rows/y, batch/z);
     return count * 16 == bytes;
-}
-
-/* Scalar addresses use lane numbers 0..15 in t0..t3. A uniform
- * operand starts at 16. The sample and accumulator use whole registers. */
-enum { SP_BASE = 16, SP_PARAM = SP_BASE + 24, SP_MAD = 0x4c, SP_HIGH = 0x40, SP_BRANCH = 0x16 };
-
-static u32 *coordinate(u32 *p, u32 op, u32 dst, int a, int b, int c)
-{
-    const int src[] = {a,b,c};
-    shader_instruction(p, op, U32, dst / 4, 1u << (dst % 4));
-    for (unsigned i = 0; i < 3; ++i) {
-        if (src[i] >= SP_BASE) scalar(p, i, src[i] - SP_BASE);
-        else if (src[i] >= 0) shader_source(p, i, TEMP, src[i]/4, (src[i]%4)*0x55);
-    }
-    return p + 4;
-}
-
-static u32 *spatial_branch(u32 *p, u32 cond, u32 a, u32 b, u32 target)
-{
-    coordinate(p, SP_BRANCH, 0, a, b, -1);
-    p[0] = SP_BRANCH | cond << 6;
-    p[3] |= target << 7;
-    return p + 4;
 }
 
 /* z = image * outputs + channel. For d = outputs or outputs/group,
@@ -1210,6 +1558,65 @@ u32 shader_spatial(struct npu_spatial s, u32 *code, u32 *state)
     u32 y = shader_group(s.oh), z = shader_group(planes);
     shader_dispatch_group(shader_setup(p), count, 8, 1, y, z, (s.ow+3)/4, s.oh/y, planes/z);
     return count*16;
+}
+
+/* One thread per (outer, inner) pair. t0.xy are the input and output
+ * cursors, t0.z stays zero and t0.w is the exclusive input end address.
+ * A reverse scan can wrap the end address but never dereferences it. */
+static u32 *scan_io(u32 *p, u32 port, u32 reg, int wide)
+{
+    int store = port == OUTPUT;
+    u32 coords = store ? 0x5a : 0x0a; /* zzyy or zzxx */
+    p = word_io(p, port, reg, store, 0, coords);
+    if (!wide) return p;
+    p = coordinate(p, ADD, store, store, -1, -1);
+    literal(p-4, 4); /* high word */
+    return word_io(p, port, reg+PAIR, store, 0, coords);
+}
+
+u32 shader_cumsum(unsigned format, u32 count, const u32 *sizes, unsigned axis,
+                  unsigned reverse, unsigned exclusive, u32 *code, u32 *state)
+{
+    enum { CELL = SP_BASE+1, INNER = SP_BASE+16, START, STEP, SPAN, PITCH = SP_BASE+23 };
+    enum { SUM = 4, SAMPLE = 5 };
+    u32 inner = 1, length = sizes[axis], cell = expression_cell(format);
+    for (unsigned i = 0; i < axis; ++i) inner *= sizes[i];
+    u32 outer = count / length / inner, stride = inner*cell, pitch = length*stride;
+    int wide = cell == 8;
+    u32 *p = spatial_branch(code, GE, 0, INNER, 0);
+    p = coordinate(p, SP_MAD, 0, 0, CELL, START);
+    p = coordinate(p, SP_MAD, 0, 1, PITCH, 0);
+    p = coordinate(p, ADD, 1, 0, -1, SP_BASE+4*OUTPUT);
+    p = coordinate(p, ADD, 0, 0, -1, SP_BASE+4*INPUT);
+    p = coordinate(p, ADD, 3, 0, -1, SPAN);
+    p = coordinate(p, MOV, 4*SUM, -1, -1, 2);
+    if (wide) p = coordinate(p, MOV, 4*(SUM+PAIR), -1, -1, 2);
+
+    u32 loop = (p-code)/4;
+    p = scan_io(p, INPUT, SAMPLE, wide);
+    if (exclusive) p = scan_io(p, OUTPUT, SUM, wide);
+    if (wide) p = wide_alu(p, EX_ADD, SUM, SUM, SAMPLE, 0) + 4;
+    else p = cast_op(p, ADD, format == EX_F32 ? F32 : U32, SUM, SUM, 0, SAMPLE);
+    if (!exclusive) p = scan_io(p, OUTPUT, SUM, wide);
+    shader_instruction(p, ADD, I32, 0, 3);
+    shader_source(p, 0, TEMP, 0, XYZW);
+    scalar(p, 2, STEP-SP_BASE);
+    p = spatial_branch(p+4, NE, 0, 3, loop);
+    u32 instructions = (p-code)/4;
+    code[3] |= instructions << 7;
+
+    p = shader_prologue(state);
+    for (u32 port = INPUT; port <= OUTPUT; port += 2) {
+        p = shader_uniform(p, port*4, (u32[]){0,cell,0x10000 | cell/4,0x44405032});
+        p = shader_uniform(p, port*4+4, (u32[]){cell,count,0,0});
+    }
+    /* Both wide cursors have already advanced to the high word. */
+    u32 step = (reverse ? -stride : stride) - (wide ? 4 : 0);
+    p = shader_uniform(p, 16, (u32[]){inner,reverse ? pitch-stride : 0,step,reverse ? -pitch : pitch});
+    p = shader_uniform(p, 20, (u32[]){axis,reverse,exclusive,pitch});
+    u32 y = shader_group(outer);
+    shader_dispatch_group(shader_setup(p), instructions, wide ? 6+PAIR : 6, 1, y, 1, (inner+3)/4, outer/y, 1);
+    return instructions*16;
 }
 
 /* t1 accumulates the sum. TwoSum splits t1+t2 into its rounded sum s
@@ -1445,6 +1852,7 @@ unsigned shader_decode_expression(unsigned format, unsigned output, unsigned inp
         case SQRT: kind = EX_SQRT; break;
         case LOG2: kind = EX_LOG; break;
         case DIV: kind = EX_DIV; break;
+        case XOR: kind = integer ? EX_XOR : EX_DIV_RN; break;
         case ADD:
             kind = (a[2] >> 3 & 7) == IMMEDIATE ? EX_NEG : a[3] >> 22 & 1 ? EX_SUB : EX_ADD;
             break;
@@ -1459,7 +1867,16 @@ unsigned shader_decode_expression(unsigned format, unsigned output, unsigned inp
             break;
         case CEIL: kind = EX_CEIL; break;
         case FLOOR: kind = EX_FLOOR; break;
-        case MOV: kind = a[3] >> 22 & 1 ? EX_NEG : EX_ABS; break;
+        case MOV:
+            if (integer && (p[0] >> 23 & 15) == 8) {
+                /* Only the divider starts with a count in t0.w. Div
+                 * appends a quotient bit. Signed Mod tests r != 0. */
+                unsigned offset = division_prefix(format)*16;
+                if (bytes < offset + 48) return 0;
+                kind = (program[offset] & 63) == (XOR & 63) ? EX_DIV :
+                       (program[offset+32] & 63) == (OR & 63) ? EX_MOD : EX_FMOD;
+            } else kind = a[3] >> 22 & 1 ? EX_NEG : EX_ABS;
+            break;
         default:
             if (!integer || !op) return 0;
             for (kind = 0; kind < EX_COUNT && integer_code[kind] != op; ++kind) {}
@@ -1493,10 +1910,14 @@ unsigned shader_decode_expression(unsigned format, unsigned output, unsigned inp
             /* The first instruction identifies the sources. DIV uses
              * slots 1 and 2. A unary instruction uses slot 2, except
              * Relu, floating Sign and Exp, which start in slot 0. */
-            if (kind == EX_DIV) x = b;
+            if (integer && division(kind)) {
+                x = value[program[16+12] >> 4];
+                c = value[program[32+12] >> 4];
+            } else if (kind == EX_DIV) x = b;
             else if (!expression_has_b(kind) && kind != EX_RELU && (integer || kind != EX_SIGN) && kind != EX_EXP)
                 x = c;
-            int slot2 = kind <= EX_SUB || kind == EX_DIV || (kind >= EX_AND && kind <= EX_SHR);
+            int slot2 = kind <= EX_SUB || division(kind) || kind == EX_DIV_RN ||
+                        (kind >= EX_AND && kind <= EX_SHR);
             y = slot2 ? c : expression_has_b(kind) ? b : x;
             z = kind == EX_WHERE ? c : x;
         }

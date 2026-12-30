@@ -1063,9 +1063,23 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
     if directory.exists():
         raise ValueError('choose a new sequence directory')
     model = inline_functions(model)
+    scale_casts = {}
     if formats is None and calibration is None:
-        model = expand_standard(model)
+        model = expand_standard(model, scale_casts)
     graph = checked_graph(model, infer=True)
+    if scale_casts:
+        # The inferred float product shapes also describe a single-round
+        # integer scale. Only bypass the private casts from QLinearMatMul.
+        keep = []
+        for n in graph.node:
+            if n.output[0] in scale_casts:
+                continue
+            if n.input and n.input[0] in scale_casts:
+                n.input[0] = scale_casts[n.input[0]]
+                n.op_type = 'ScaleInteger'
+            keep.append(n)
+        del graph.node[:]
+        graph.node.extend(keep)
     version = model.opset_import[0].version
     if any(t.data_location or t.external_data or t.HasField('segment') for t in graph.initializer):
         raise ValueError('sequence compilation requires inline constants')

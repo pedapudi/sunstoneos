@@ -1551,9 +1551,10 @@ size_t npu_spatial(struct npu_buffer out, struct npu_spatial s, const void *weig
 /* Dispatch one product per batch plane. The caller expands only batch
  * axes with partial reuse. A fully shared matrix uses a zero stride. */
 size_t npu_product(struct npu_buffer out, unsigned na, const u32 *a, unsigned nb, const u32 *b,
-                   const void *weights, int bias)
+                   const void *weights, unsigned format, int bias)
 {
     struct nbg_matmul_batch plan;
+    if (format != EX_F32 && (bias || (format != EX_I32 && format != EX_U32))) return 0;
     if (!nbg_matmul_batch(&plan, na, a, nb, b)) return 0;
     u32 an = elements(na, a), bn = elements(nb, b), yn = elements(plan.rank, plan.sizes);
     if (!an || !bn || !yn || an > UINT32_MAX/4 || bn > UINT32_MAX/4 || yn > UINT32_MAX/4) return 0;
@@ -1564,17 +1565,18 @@ size_t npu_product(struct npu_buffer out, unsigned na, const u32 *a, unsigned nb
     struct graph g = {0};
     u32 bytes = SHADER_PRODUCT_STATE_BYTES;
     struct nbg_span w = {weights, 4*(bn + (bias ? cols : 0))};
-    u32 code = shader_matmul_bytes(bias);
+    int integer = format != EX_F32;
+    u32 code = shader_matmul_bytes(integer, bias);
     u32 *state = shader_graph(&g, out, bias ? "ProductBias" : "Product", 1, bytes, code, bytes - (74-5)*4,
                               &w, !!weights, 0, 0, 0, weights ? 1 : 2);
-    if (!state || !shader_matmul_f32(rows, k, cols, batch, ba, bb, bias, g.coeff, state)) return 0;
-    tensor(g.input, 1, 1, 0, EX_F32, 0, 0x3f800000, 0, "input/output[0]");
+    if (!state || !shader_matmul(rows, k, cols, batch, ba, bb, integer, bias, g.coeff, state)) return 0;
+    tensor(g.input, 1, 1, 0, format, 0, 0x3f800000, 0, "input/output[0]");
     extents(g.input, na, a);
     if (!weights) {
-        tensor(g.input + 28, 1, 1, 0, EX_F32, 0, 0x3f800000, 0, "input/output[1]");
+        tensor(g.input + 28, 1, 1, 0, format, 0, 0x3f800000, 0, "input/output[1]");
         extents(g.input + 28, nb, b);
     }
-    tensor(g.output, 1, 1, 0, EX_F32, 0, 0x3f800000, 0, "uid_1_out_0");
+    tensor(g.output, 1, 1, 0, format, 0, 0x3f800000, 0, "uid_1_out_0");
     extents(g.output, plan.rank, plan.sizes);
     return seal(&g);
 }
@@ -1585,8 +1587,13 @@ static int cast_format(unsigned format)
            (expression_integer(format) && format != EX_I64);
 }
 
-size_t npu_cast(struct npu_buffer out, unsigned rank, const u32 *sizes, unsigned input, unsigned output)
+size_t npu_cast(struct npu_buffer out, unsigned rank, const u32 *sizes, unsigned input, unsigned output,
+                const struct npu_affine *q)
 {
+    int xq = q && (input == EX_U8 || input == EX_I8);
+    int yq = q && (output == EX_U8 || output == EX_I8);
+    if ((q && !xq && !yq) || (xq && !byte_affine(*q, input == EX_I8)) ||
+        (yq && !byte_affine(*q, output == EX_I8))) return 0;
     /* 32-bit integers can double-round through binary32 to bfloat16. */
     if (output == EX_BF16 && (input == EX_I32 || input == EX_U32)) return 0;
     if (input == output || !((cast_format(input) && cast_format(output)) ||
@@ -1603,8 +1610,10 @@ size_t npu_cast(struct npu_buffer out, unsigned rank, const u32 *sizes, unsigned
     memcpy(g.coeff, code, (bytes + 255) & ~255u);
     shader_cast_state(input, output, im.width, im.rows, bytes, state);
     if (im.tail) shader_cast_state(input, output, im.tail, 1, bytes, state + CAST_STATE_BYTES/4);
-    tensor(g.input, 1, 1, 0, input, 0, 0x3f800000, 0, "input/output[0]");
-    tensor(g.output, 1, 1, 0, output, 0, 0x3f800000, 0, "uid_1_out_0");
+    tensor(g.input, 1, 1, 0, input, xq ? 2 : 0, xq ? bits(q->scale) : 0x3f800000,
+           xq ? q->zero : 0, "input/output[0]");
+    tensor(g.output, 1, 1, 0, output, yq ? 2 : 0, yq ? bits(q->scale) : 0x3f800000,
+           yq ? q->zero : 0, "uid_1_out_0");
     extents(g.input, rank, sizes);
     extents(g.output, rank, sizes);
     return seal(&g);
@@ -1651,10 +1660,33 @@ size_t npu_expression(struct npu_buffer out, unsigned format, unsigned rank, con
     for (unsigned i = 0; i < runtime; ++i) {
         char name[] = "input/output[0]";
         name[13] += i;
-        tensor(g.input + 28*i, 1, 1, 0, format == EX_F32_MASK ? EX_F32 : format, 0, 0x3f800000, 0, name);
+        unsigned type = format == EX_I32_SCALE ? (i ? EX_F32 : EX_I32) :
+                        format == EX_F32_MASK ? EX_F32 : format;
+        tensor(g.input + 28*i, 1, 1, 0, type, 0, 0x3f800000, 0, name);
         extents(g.input + 28*i, rank, sizes);
     }
     tensor(g.output, 1, 1, 0, result, 0, 0x3f800000, 0, "uid_1_out_0");
+    extents(g.output, rank, sizes);
+    return seal(&g);
+}
+
+size_t npu_cumsum(struct npu_buffer out, unsigned format, unsigned rank, const u32 *sizes,
+                  unsigned axis, unsigned reverse, unsigned exclusive)
+{
+    u32 count = elements(rank, sizes);
+    if (!count || count > UINT32_MAX/expression_cell(format) || axis >= rank || reverse > 1 || exclusive > 1 ||
+        (format != EX_F32 && format != EX_I32 && format != EX_U32 && format != EX_I64)) return 0;
+    struct graph g = {0};
+    u32 code[32*4] = {0}, setup[CUMSUM_STATE_WORDS];
+    u32 size = shader_cumsum(format, count, sizes, axis, reverse, exclusive, code, setup);
+    u32 *state = shader_graph(&g, out, "CumSum", 1, sizeof setup, size, sizeof setup - (74-5)*4,
+                              NULL, 0, 0, 0, 0, 1);
+    if (!state) return 0;
+    memcpy(g.coeff, code, (size+255) & ~255u);
+    memcpy(state, setup, sizeof setup);
+    tensor(g.input, 1, 1, 0, format, 0, 0x3f800000, 0, "input/output[0]");
+    tensor(g.output, 1, 1, 0, format, 0, 0x3f800000, 0, "uid_1_out_0");
+    extents(g.input, rank, sizes);
     extents(g.output, rank, sizes);
     return seal(&g);
 }

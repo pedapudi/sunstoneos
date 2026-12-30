@@ -181,6 +181,16 @@ Private chains of pointwise operations with scalar constants between
 dequantization and quantization use a single 256-entry lookup. Each
 explicit quantization still rounds. A visible intermediate ends the chain.
 Both byte types support Softmax with the same type on both ports.
+ONNX MatMulInteger and QLinearMatMul accept signed or unsigned bytes
+with tensor, row or column zero points. The shader centers both inputs
+in INT32 and accumulates modulo 2³². QLinearMatMul computes
+`(a_scale * b_scale) / y_scale` with a rounding step after each operation
+at the declared scale precision. Use positive scales with finite, normal
+intermediates. The shader multiplies the signed sum by the full gain
+significand, rounds once to nearest with ties to even, then adds the
+output zero point and clips. For products wider than 53 significant bits
+this can differ from an interpreter that rounds through binary64.
+
 Standalone QuantizeLinear and DequantizeLinear convert FP32 to and from
 signed or unsigned 8- and 16-bit codes. Supply positive normal FP32
 scales and matching zero points per tensor, axis or block. Scales may
@@ -268,6 +278,7 @@ are dictionaries of raw tensor bytes by name.
 | `expression-f32 INPUTS RANK DIMS... [const SIZES...] OP A [B [C]] ...` | Binary32 operands, then optional constant buffers on compiler stdin | Binary32, or BOOL with `expression-f32-bool` |
 | `expression-TYPE INPUTS RANK DIMS... [const SIZES...] OP A [B [C]] ...` | Signed and unsigned 8-, 16- or 32-bit integers, `i64` or `bool` | Same type, or BOOL for a comparison |
 | `cast FROM TO DIMS...` | Integer and boolean types above, plus `f16`, `f32` and `bf16` except with `i64` | Same shape with new element type |
+| `cumsum TYPE AXIS REVERSE EXCLUSIVE DIMS...` | `f32`, `i32`, `u32` or `i64`, zero-based axis, two 0/1 flags | Same shape and type |
 | `reduce-f32 OP DIMS... to OUT_DIMS...` | Contiguous rows, `sum`, `mean`, `max` or `min` | One binary32 value per row. Use `reduce` for binary16 |
 | `expand TYPE RANK DIMS... OUT_DIMS...` | Packed tensor | Broadcast to the target shape |
 | `slice TYPE AXIS START COUNT STEP DIMS...` | Packed tensor with a positive step | Selected elements of one axis |
@@ -277,6 +288,7 @@ are dictionaries of raw tensor bytes by name.
 | `softmax-i8 DIMS... XS XZ [cols=N\|row] [i8]` | Affine INT8 rows | Binary16 or INT8 probabilities (scale 1/256, zero point −128) |
 | `layernorm DIMS... IN_FL OUT_FL` | Signed fixed point, beta then gamma as binary32 on compiler stdin | Signed fixed point |
 | `glu R C [I] O` | QI split along columns (default Q13) | QO with half as many columns |
+| `matmul-i32` or `matmul-u32` followed by `[A ...] R K x [B ...] K C` | Two 32-bit matrices, or use `linear-i32` or `linear-u32` with the right matrix on stdin | Low 32 bits of each product sum |
 | `matmul [B ...] R K C AF BF YF` | Two batched signed matrices [B,R,K] and [B,K,C] | Signed [B,R,C] |
 | `floor DIMS...`, `exp DIMS...`, `sin DIMS...` | Binary16 | Binary16 |
 | `gather R C N` | Binary16, N constant INT32 row indices on compiler stdin | N rows |
@@ -346,10 +358,19 @@ encoder accepts eight inputs, ten live values and 256 value indices.
 For example, `expression-i16 2 1 8 add 0 1 gt 2 0` adds two eight-element
 vectors with INT16 wraparound and compares each sum with the first input.
 Each result byte is zero or one. Boolean expressions and casts treat any
-nonzero byte as true. Integer division has no lowering yet.
+nonzero byte as true.
+
+Integer `div` truncates toward zero. For a nonzero remainder, `mod`
+takes the sign of the divisor and `fmod` takes the sign of the dividend.
+All three operations require nonzero divisors. The quotient of `div`
+must fit its type. The source emulator rejects violations. The device
+runs a fixed number of steps per element and does not report arithmetic
+errors. LiteRT `FLOOR_DIV` rounds down on signed 8-, 16- and 32-bit
+integers. `FLOOR_MOD` also accepts signed 64-bit integers.
+
 `expression-i64` pairs two registers per value, allowing five live values.
 It supports comparisons, `where`, `min`, `max`, `add`, `sub`, `and`, `or`,
-`xor` and `not`. Casts to INT64 require a single packed input image.
+`xor`, `not`, `div`, `mod` and `fmod`. Casts to INT64 require a single packed input image.
 Floating-point casts to integers truncate toward zero, map NaN to zero
 and saturate at INT32 limits (UINT32 for a UINT32 destination). Narrow
 stores then retain the low 8 or 16 bits. Conversion to bfloat16 rounds
@@ -423,6 +444,14 @@ spatial dimensions must fit 13 bits. Eight cores encode up to 2,040
 channels. The CLI takes a signed INT16 fill code. The ONNX importer
 rounds a constant fill to the nearest code at the selected position
 (ties to even) and rejects overflow.
+
+CumSum scans a fixed axis in order, starting at the far end for reverse
+scans. Exclusive scans store the sum before adding each element. Integer
+sums wrap at the declared width. Floating-point sums use sequential
+binary32 addition with subnormals flushed to zero. ONNX and LiteRT accept
+negative axes. If the ONNX axis is a graph input, bind its scalar value
+before compilation. The importer widens half and bfloat16 inputs to
+binary32 and rounds each output once.
 
 Softmax and LayerNormalization reduce the final axis by default. They
 preserve shape and process up to 64 rows per block, with up to 8,191

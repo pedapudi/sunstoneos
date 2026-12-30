@@ -477,13 +477,24 @@ static int product(const struct run *r, int bias)
         if (size + (bias ? 4*cols : 0) != table.bytes) return 0;
     } else shared_b = b->logical_bytes == (uint64_t)4*k*cols;
     if (!matches(r, npu_product(r->canonical, a->dimensions, a->sizes, nb,
-                                weights ? shape : b->sizes, weights, bias))) return 0;
+                                weights ? shape : b->sizes, weights, a->format, bias))) return 0;
     const uint8_t *right = weights ? weights : r->input + a->logical_bytes;
     uint32_t shared_a = a->logical_bytes == 4*rows*k;
     for (uint32_t i = 0; i < y->logical_bytes / 4; ++i) {
         uint32_t batch = i / cols / rows, row = i / cols % rows, col = i % cols;
         uint32_t pos_a = ((shared_a ? 0 : batch) * rows + row)*k;
         uint32_t pos_b = (shared_b ? 0 : batch) * k * cols + col;
+        if (a->format != EX_F32) {
+            uint32_t sum = 0;
+            for (uint32_t j = 0; j < k; ++j) {
+                uint32_t x, z;
+                memcpy(&x, r->input + 4*(pos_a + j), 4);
+                memcpy(&z, right + 4*(pos_b + j*cols), 4);
+                sum += x * z;
+            }
+            memcpy(r->output + 4*i, &sum, 4);
+            continue;
+        }
         float sum = 0;
         for (uint32_t j = 0; j < k; ++j) {
             float x, z;
@@ -507,7 +518,10 @@ static int product(const struct run *r, int bias)
 static int cast(const struct run *r)
 {
     unsigned src = r->x->format, dst = r->y->format;
-    if (!matches(r, npu_cast(r->canonical, r->x->dimensions, r->x->sizes, src, dst))) return 0;
+    const struct nbg_tensor *byte = r->x->quantization ? r->x : r->y;
+    struct npu_affine q = affine(byte);
+    if (!matches(r, npu_cast(r->canonical, r->x->dimensions, r->x->sizes, src, dst,
+                             byte->quantization ? &q : NULL))) return 0;
     unsigned x = nbg_format_bits(src)/8, y = nbg_format_bits(dst)/8;
     for (size_t i = 0; i < r->x->logical_bytes/x; ++i) {
         const uint8_t *in = r->input + i*x;
@@ -589,6 +603,18 @@ static int integer_expression(const struct run *r, unsigned runtime, const struc
             case EX_ADD: z = x+y; break;
             case EX_SUB: z = x-y; break;
             case EX_MUL: z = x*y; break;
+            case EX_DIV: case EX_MOD: case EX_FMOD: {
+                int64_t sy = (int64_t)(b - sign);
+                if (!sy || (n.op == EX_DIV && sign && x == sign && y == mask)) return 0;
+                if (n.op == EX_DIV) z = sx / sy;
+                else {
+                    /* INT64_MIN % -1 would overflow the host quotient. */
+                    int64_t rem = sy == -1 ? 0 : sx % sy;
+                    if (n.op == EX_MOD && rem && ((rem < 0) != (sy < 0))) rem += sy;
+                    z = rem;
+                }
+                break;
+            }
             case EX_MIN: z = a < b ? x : y; break;
             case EX_MAX: z = a > b ? x : y; break;
             case EX_NEG: z = -x; break;
@@ -617,6 +643,31 @@ static int integer_expression(const struct run *r, unsigned runtime, const struc
     return 1;
 }
 
+/* Scale an INT32 accumulator by a positive binary32 gain, keeping
+ * the full integer significand product until the one ties-even round. */
+static int scale_code(const struct run *r, unsigned runtime, const struct nbg_span *gain)
+{
+    const struct shader_node op = {EX_MUL,0,1,0};
+    if (!matches(r, npu_expression(r->canonical, EX_I32_SCALE, r->x->dimensions, r->x->sizes,
+                                    runtime, 2-runtime, gain, 1, &op))) return 0;
+    for (unsigned j = 0; j < r->x->logical_bytes; j += 4) {
+        int32_t x;
+        uint32_t bits;
+        memcpy(&x, r->input+j, 4);
+        memcpy(&bits, runtime == 2 ? r->input+r->x->logical_bytes+j : gain->data+j%gain->bytes, 4);
+        unsigned e = bits >> 23;
+        if (e >= 255) return 0;
+        uint64_t product = (x < 0 ? -(int64_t)x : x) * ((bits & 0x7fffff) | 0x800000);
+        unsigned shift = e < 94 ? 56 : e > 135 ? 15 : 150-e;
+        uint64_t q = product >> shift, half = UINT64_C(1) << (shift-1);
+        uint64_t remainder = product - (q << shift);
+        q += remainder > half || (remainder == half && (q & 1));
+        float value = (x < 0 ? -1 : 1) * (int)(q > 255 ? 255 : q);
+        memcpy(r->output+j, &value, 4);
+    }
+    return 1;
+}
+
 static int expression(const struct run *r)
 {
     struct shader_node nodes[256];
@@ -624,6 +675,11 @@ static int expression(const struct run *r)
     if (!nbg_model_table(&r->model, NBG_PPU_INSTR_TABLE, 0, &program)) return 0;
     unsigned runtime = r->model.header.input_count, constants = r->model.sections[NBG_COEFF_TABLE].bytes / 8;
     unsigned format = r->x->format, inputs = runtime + constants, scalars;
+    if (format == EX_I32 && r->y->format == EX_F32) {
+        struct nbg_span gain = {0};
+        if (inputs != 2 || (constants && !nbg_model_table(&r->model, NBG_COEFF_TABLE, 0, &gain))) return 0;
+        return scale_code(r, runtime, &gain);
+    }
     if (format == EX_F32 && r->y->format == EX_BOOL) format = EX_F32_MASK;
     unsigned count = shader_decode_expression(format, r->y->format, inputs, program.data, program.bytes, nodes, &scalars);
     if (!count) return 0;
@@ -645,7 +701,9 @@ static int expression(const struct run *r)
                                table[i-runtime].data + j % table[i-runtime].bytes;
             if (format != EX_F16) {
                 memcpy(&value[i], p, 4);
-                if (!score(value[i])) return 0;
+                /* A following min/max can clip an overflowing quotient.
+                 * Never pass NaNs into integer exponent conversion. */
+                if (__builtin_isnan(value[i])) return 0;
             } else {
                 uint16_t h = code(p);
                 if ((h & 0x7c00) == 0x7c00) return 0;
@@ -660,14 +718,18 @@ static int expression(const struct run *r)
             case EX_ADD: z = arithmetic_operand(x + y); break;
             case EX_SUB: z = arithmetic_operand(x - y); break;
             case EX_MUL: z = arithmetic_operand(x * y); break;
+            case EX_DIV_RN:
+                if (!value[n.b]) return 0;
+                z = value[n.a] / value[n.b];
+                break;
             case EX_DIV: if (!y) return 0; z = arithmetic_operand(x / y); break;
             case EX_RECIPROCAL: if (!x) return 0; z = arithmetic_operand(1.f / x); break;
             case EX_SQRT:
                 if (x < 0) return 0;
-                z = x == 0 ? x : x * npu_inverse_root(x);
+                z = x == 0 || __builtin_isinf(x) ? x : x * npu_inverse_root(x);
                 break;
-            case EX_RSQRT: if (x <= 0) return 0; z = npu_inverse_root(x); break;
-            case EX_LOG: if (x <= 0) return 0; z = shader_expression_log(x); break;
+            case EX_RSQRT: if (x <= 0) return 0; z = __builtin_isinf(x) ? 0 : npu_inverse_root(x); break;
+            case EX_LOG: if (x <= 0) return 0; z = __builtin_isinf(x) ? x : shader_expression_log(x); break;
             case EX_EXP: z = shader_expression_exp(x); break;
             case EX_ERF: z = shader_expression_erf(x); break;
             case EX_MIN: z = value[x > y ? n.b : n.a]; break;
@@ -687,7 +749,7 @@ static int expression(const struct run *r)
             case EX_WHERE: z = value[x != 0 ? n.b : n.c]; break;
             default: return 0;
             }
-            if (format == EX_F16 ? !__builtin_isfinite(z) : !score(z)) return 0;
+            if (format == EX_F16 ? !__builtin_isfinite(z) : __builtin_isnan(z)) return 0;
             value[inputs+i] = format == EX_F16 ? sp_half(shader_narrow(z)) : z;
         }
         float result = value[inputs + count - 1];
@@ -1358,6 +1420,43 @@ static int softmax_f32(const struct run *r)
     return 1;
 }
 
+static int cumsum(const struct run *r)
+{
+    const struct nbg_tensor *x = r->x;
+    struct nbg_span state;
+    if (!nbg_model_table(&r->model, NBG_LOAD_STATES_TABLE, 1, &state) ||
+        state.bytes != CUMSUM_STATE_WORDS*4) return 0;
+    /* The final uniform records the axis and both scan flags. */
+    uint32_t params[3];
+    memcpy(params, state.data + (6 + 5*6 + 1)*4, sizeof params);
+    unsigned axis = params[0], reverse = params[1], exclusive = params[2];
+    if (!matches(r, npu_cumsum(r->canonical, x->format, x->dimensions, x->sizes, axis, reverse, exclusive))) return 0;
+    size_t cell = expression_cell(x->format), stride = cell, length = x->sizes[axis];
+    for (unsigned i = 0; i < axis; ++i) stride *= x->sizes[i];
+    for (size_t row = 0; row < x->logical_bytes; row += length*stride) {
+        for (size_t col = 0; col < stride; col += cell) {
+            uint64_t sum = 0;
+            float value = 0;
+            for (size_t i = 0; i < length; ++i) {
+                size_t j = row + col + (reverse ? length-1-i : i)*stride;
+                if (x->format == EX_F32) {
+                    float a, prior = value;
+                    memcpy(&a, r->input+j, 4);
+                    value = arithmetic_operand(value + arithmetic_operand(a));
+                    if (!__builtin_isfinite(exclusive ? prior : value)) return 0;
+                    memcpy(r->output+j, exclusive ? &prior : &value, 4);
+                } else {
+                    uint64_t a = 0, prior = sum;
+                    memcpy(&a, r->input+j, cell);
+                    sum += a;
+                    memcpy(r->output+j, exclusive ? &prior : &sum, cell);
+                }
+            }
+        }
+    }
+    return 1;
+}
+
 static int reduce_f32(const struct run *r, enum npu_reduction op)
 {
     const struct nbg_tensor *x = r->x, *y = r->y;
@@ -1614,6 +1713,7 @@ int npu_emulate_buffer(struct npu_workspace *work, struct npu_buffer canonical,
             if (!memcmp(layer.data, "Spatial", sizeof "Spatial")) return spatial(&r);
             if (!memcmp(layer.data, "Product", sizeof "Product")) return product(&r, 0);
             if (!memcmp(layer.data, "ProductBias", sizeof "ProductBias")) return product(&r, 1);
+            if (!memcmp(layer.data, "CumSum", sizeof "CumSum")) return cumsum(&r);
             if (!memcmp(layer.data, "SoftmaxF32", sizeof "SoftmaxF32")) return softmax_f32(&r);
             if (!memcmp(layer.data, "Expression", sizeof "Expression")) return expression(&r);
             if (!memcmp(layer.data, "GatherCells", sizeof "GatherCells")) return indexed(&r, 1);
