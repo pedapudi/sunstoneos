@@ -1031,7 +1031,7 @@ static int binary_image(const struct run *r, int shader)
                                  !memcmp(layer.data, "MulQ31", 7) ? MUL_Q31 : MUL_FLOAT;
     if (!matches(r, npu_encode_image(r->canonical, rank, r->x[0].sizes, q, sign, channel, mode))) return 0;
     struct binary_q31 s;
-    if (mode != MUL_FLOAT && !binary_scales(q, mode == ADD_Q31, &s)) return 0;
+    if (mode != MUL_FLOAT && !binary_scales(q, mode == ADD_Q31, sign, &s)) return 0;
     unsigned plane = channel ? r->x[0].sizes[0] * r->x[0].sizes[1] : count;
     float scale = npu_mul_scale(q);
     const uint8_t *rhs = r->input + count;
@@ -1167,8 +1167,10 @@ static int subsample(const struct run *r, const struct npu_cancel *cancel)
            npu_subsample_evaluate(stages, r->input, r->output, w->subsample.scratch, cancel);
 }
 
-static int dot_i8(struct run *r, int spatial)
+static int dot_bytes(struct run *r, int spatial)
 {
+    int sign = r->x->format == 3;
+    int low = sign ? INT8_MIN : 0, high = low + 255;
     struct nbg_span state, table;
     uint32_t w = r->y->sizes[0], h = r->y->sizes[1], c = r->y->sizes[2];
     if (!w || !h || !c || w > UINT16_MAX || h > UINT16_MAX || c > UINT16_MAX ||
@@ -1197,7 +1199,7 @@ static int dot_i8(struct run *r, int spatial)
         groups = k ? r->x->logical_bytes / points / k : 0;
         pitch = dot_pitch(k);
         if ((uint64_t)pitch*c != table.bytes ||
-            !matches(r, npu_dot_i8(r->canonical, w, h, k, c, groups, affine(r->x), affine(r->y), table.data)))
+            !matches(r, npu_dot_bytes(r->canonical, w, h, k, c, groups, sign, affine(r->x), affine(r->y), table.data)))
             return 0;
     }
     for (uint32_t filter = 0; filter < c; ++filter) {
@@ -1205,9 +1207,10 @@ static int dot_i8(struct run *r, int spatial)
         const int8_t *x = (const int8_t *)r->input;
         if (groups != 1) x += filter * (spatial ? s.w*s.h : points*k);
         struct q31_factor f;
-        int32_t bias;
+        int32_t bias, wz;
         memcpy(&f, row + pitch-16, 8);
         memcpy(&bias, row + pitch-8, 4);
+        memcpy(&wz, row + pitch-4, 4);
         for (uint32_t i = 0; i < points; ++i) {
             int32_t sum = 0;
             if (spatial) {
@@ -1218,10 +1221,11 @@ static int dot_i8(struct run *r, int spatial)
                     sum += a * row[j/3*4 + j%3];
                 }
             } else {
-                for (uint32_t j = 0; j < k; ++j) sum += x[i*k+j]*row[j];
+                for (uint32_t j = 0; j < k; ++j)
+                    sum += (sign ? x[i*k+j] : (uint8_t)x[i*k+j]-128) * (row[j]-wz);
             }
             int64_t y = scale_i32(sum + bias, f) + r->y->zero_point;
-            r->output[filter*points+i] = y < INT8_MIN ? INT8_MIN : y > INT8_MAX ? INT8_MAX : y;
+            r->output[filter*points+i] = y < low ? low : y > high ? high : y;
         }
     }
     return 1;
@@ -1982,7 +1986,7 @@ int npu_emulate_buffer(struct npu_workspace *work, struct npu_buffer canonical,
         int spatial = !memcmp(layer.data, "Depthwise3", sizeof "Depthwise3");
         if (spatial || !memcmp(layer.data, "DotProduct", sizeof "DotProduct")) {
             r.canonical = standalone;
-            return dot_i8(&r, spatial);
+            return dot_bytes(&r, spatial);
         }
         int bilinear = !memcmp(layer.data, "Bilinear2x", sizeof "Bilinear2x");
         if (bilinear || !memcmp(layer.data, "TensorScale", 12)) {

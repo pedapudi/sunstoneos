@@ -132,9 +132,10 @@ static u32 peak(int zero)
     return zero < 0 ? 127 - zero : 128 + zero;
 }
 
-int binary_scales(const struct npu_affine *q, int add, struct binary_q31 *s)
+int binary_scales(const struct npu_affine *q, int add, int sign, struct binary_q31 *s)
 {
-    u32 a = peak(q[0].zero), b = peak(q[1].zero), bound;
+    int center = sign ? 0 : 128;
+    u32 a = peak(q[0].zero-center), b = peak(q[1].zero-center), bound;
     if (add) {
         /* ADD aligns both centered bytes with 20 fractional bits. The
          * larger input's multiplier is 1/2, so it needs just a shift. */
@@ -157,7 +158,7 @@ int binary_scales(const struct npu_affine *q, int add, struct binary_q31 *s)
 
 enum { RHS = 2, EXTEND = 7, ZERO = 8, ALIGN = 9, RESULT = 10 };
 
-static u32 *load_i8(u32 *p, u32 slot, u32 reg, int channel)
+static u32 *load_byte(u32 *p, u32 slot, u32 reg, int sign, int channel)
 {
     u32 coord = channel ? reg : 0;
     if (channel) {
@@ -171,12 +172,12 @@ static u32 *load_i8(u32 *p, u32 slot, u32 reg, int channel)
     shader_source(p + 4, 0, UNIFORM, slot, XYZW);
     shader_source(p + 4, 1, TEMP, coord, XYWW);
     immediate(p + 4, 0);
-    /* Move each packed byte's sign bit to bit 31, then extend. A
+    /* Move each byte to bits 31:24, then sign- or zero-extend. A
      * channel load uses the first byte in all four components. */
     shader_instruction(p + 8, LSHIFT, U32, reg, 15);
     shader_source(p + 8, 0, TEMP, reg, X);
     shader_source(p + 8, 2, UNIFORM, EXTEND, channel ? X : XYZW);
-    p = vector(p + 12, RSHIFT, S32, reg, reg, IMMEDIATE, 24, 0);
+    p = vector(p + 12, RSHIFT, sign ? S32 : U32, reg, reg, IMMEDIATE, 24, 0);
     return vector(p, ADD, S32, reg, reg, UNIFORM, ZERO, slot == INPUT ? X : Y);
 }
 
@@ -187,12 +188,12 @@ static u32 *fixed_scale(u32 *p, u32 slot, struct q31_factor f, unsigned align)
 }
 
 u32 shader_binary_q31(const u32 size[3], const struct npu_affine *q, const struct binary_q31 *s,
-                      int channel, u32 *code, u32 *state)
+                      int sign, int channel, u32 *code, u32 *state)
 {
     u32 w = size[0], h = size[1], c = size[2];
     memset(code, 0, BINARY_Q31_PROGRAM_BYTES);
-    u32 *p = load_i8(code, INPUT, s->large == 0 ? 1 : 2, 0);
-    p = load_i8(p, RHS, s->large == 0 ? 2 : 1, channel);
+    u32 *p = load_byte(code, INPUT, s->large == 0 ? 1 : 2, sign, 0);
+    p = load_byte(p, RHS, s->large == 0 ? 2 : 1, sign, channel);
     if (s->large >= 0) {
         p = vector(p, LSHIFT, S32, 1, 1, IMMEDIATE, 19, 0);
         p = scale_q31(p, UNIFORM, ALIGN);
@@ -215,7 +216,8 @@ u32 shader_binary_q31(const u32 size[3], const struct npu_affine *q, const struc
         p = shader_uniform(p, slot * 4, d);
         p = shader_uniform(p, slot * 4 + 4, d + 4);
     }
-    p = shader_uniform(p, LIMIT * 4, (u32[]){-128, 255, q[2].zero+128, 0xc840});
+    int low = sign ? -128 : 0;
+    p = shader_uniform(p, LIMIT * 4, (u32[]){low, 255, q[2].zero-low, 0xc840});
     p = shader_uniform(p, EXTEND * 4, (u32[]){24,16,8,0});
     p = shader_uniform(p, ZERO * 4, (u32[]){-q[0].zero, -q[1].zero, 0, 0});
     p = fixed_scale(p, ALIGN, s->input, 20);
@@ -239,18 +241,40 @@ static void dot_mapping(u32 m[16])
     m[7] = 3u << 8;
 }
 
-static void dot_load(u32 *p, u32 dst, u32 row)
+static void dot_load(u32 *p, u32 dst, u32 row, u32 bytes)
 {
     /* t1 = (first point, filter, reduction offset, input plane address). */
     int weight = row >= 4;
     shader_instruction(p, weight ? TABLE_LOAD : LOAD, S8, dst, 0);
-    p[0] |= 15u << 27;
+    p[0] |= (bytes-1) << 27;
     shader_source(p, 0, UNIFORM, weight ? TABLE : INPUT, XYZW);
     shader_source(p, 1, TEMP, 1, weight ? 0x56 : 0xf2); /* zyyy or zxww */
     immediate(p, (row % 4) << 5);
 }
 
 enum { MAP = 8, STRIDE = 12, LANES = 13 };
+
+static u32 *skip_edge(u32 *p, u32 coord, u32 lane, u32 limit)
+{
+    shader_instruction(p, BRANCH, U32, UINT32_MAX, 0);
+    p[0] |= 3u << 6; /* GE */
+    shader_source(p, 0, TEMP, coord, lane);
+    shader_source(p, 1, UNIFORM, limit, Y);
+    return p + 4;
+}
+
+static u32 *dot_inputs(u32 *p, u32 lanes, int partial, u32 bytes)
+{
+    for (u32 i = 0; i < 4; ++i, p += 4) {
+        if (partial) {
+            shader_instruction(p, MOV, S32, 1, 1);
+            shader_source(p, 2, TEMP, lanes, i*Y);
+            p += 4;
+        }
+        dot_load(p, 2+i, partial ? 0 : i, bytes);
+    }
+    return p;
+}
 
 static u32 *dot_products(u32 *p, u32 dst, u32 weight)
 {
@@ -280,9 +304,10 @@ static u32 *dot_image(u32 *p, u32 slot, u32 width, u32 height, u32 depth)
     return shader_uniform(p, slot*4+4, d+4);
 }
 
-static u32 *dot_params(u32 *p, int zero, u32 last)
+static u32 *dot_params(u32 *p, int sign, int zero, u32 last)
 {
-    p = shader_uniform(p, 4*LIMIT, (u32[]){-128, 255, zero+128, 0xc840});
+    int low = sign ? -128 : 0;
+    p = shader_uniform(p, 4*LIMIT, (u32[]){low, 255, zero-low, 0xc840});
     p = shader_uniform(p, 4*STEP, (u32[]){31, 1, 0, last});
     u32 m[16] = {0};
     dot_mapping(m);
@@ -290,17 +315,18 @@ static u32 *dot_params(u32 *p, int zero, u32 last)
     return p;
 }
 
-u32 shader_dot_i8(u32 points, u32 rows, u32 k, u32 outputs, u32 groups,
-                  int zero, u32 *code, u32 *state)
+u32 shader_dot_bytes(u32 points, u32 rows, u32 k, u32 outputs, u32 groups,
+                     int sign, int wz, int zero, u32 *code, u32 *state)
 {
     u32 padded = (k+15) & ~15u;
     /* t2..t5 hold four points. Alternate weights in t6 and t7 so
      * t8..t13 suffice for products, sums and clamped coordinates.
      * A single filter can overwrite its first point with products. */
     u32 filters = dot_filters(outputs, groups);
-    u32 products = filters == 1 ? 2 : 8, sum = filters == 1 ? 7 : 9;
+    int compact = filters == 1 && !wz;
+    u32 products = compact ? 2 : 8, sum = compact ? 7 : 9;
     u32 lanes = sum + filters;
-    memset(code, 0, dot_program_bytes(outputs, groups));
+    memset(code, 0, dot_program_bytes(outputs, groups, sign));
     u32 *p = code;
     if (filters > 1) {
         shader_instruction(p, LSHIFT, S32, 0, 4);
@@ -344,19 +370,27 @@ u32 shader_dot_i8(u32 points, u32 rows, u32 k, u32 outputs, u32 groups,
         p += 4;
     }
     u32 start = (p-code)/4;
-    for (u32 i = 0; i < 4; ++i, p += 4) {
-        if (partial) {
-            shader_instruction(p, MOV, S32, 1, 1);
-            shader_source(p, 2, TEMP, lanes, i*Y);
-            p += 4;
+    u32 tail = sign ? 0 : k % 16;
+    p = dot_inputs(p, lanes, partial, !sign && k < 16 ? k : 16);
+    u32 accumulate = (p-code)/4;
+    if (!sign)
+        for (u32 i = 2; i < 6; ++i) p = vector(p, XOR, U32, i, i, UNIFORM, STRIDE, Z);
+    if (wz) {
+        /* DOT consumes signed bytes. All filters share the subtraction
+         * dot(x-128, wz-128), including the padded taps at that zero. */
+        shader_instruction(p, MOV, S32, 6, 15);
+        shader_source(p, 2, UNIFORM, STRIDE, W);
+        p = dot_products(p + 4, products, 6);
+        for (u32 j = 0; j < filters; ++j) {
+            p = vector(p, ADD, S32, sum+j, sum+j, TEMP, products, XYZW);
+            p[-1] |= 1u << 22;
         }
-        dot_load(p, 2+i, partial ? 0 : i);
     }
-    dot_load(p, 6, 4);
+    dot_load(p, 6, 4, 16);
     p += 4;
     for (u32 j = 0; j < filters; ++j) {
         if (j+1 < filters) {
-            dot_load(p, 6+(j+1)%2, 4+j+1);
+            dot_load(p, 6+(j+1)%2, 4+j+1, 16);
             p += 4;
         }
         p = dot_products(p, products, 6+j%2);
@@ -374,10 +408,25 @@ u32 shader_dot_i8(u32 points, u32 rows, u32 k, u32 outputs, u32 groups,
     /* The trailer follows the final padded weight block. Apply bias and
      * both rounding steps before any narrow store or transfer to DRAM. */
     p += 8;
+    if (tail && k > 16) {
+        /* After the last complete block t1.z is floor(k/16)*16.
+         * Issue a short input read once, then reuse the arithmetic.
+         * Padded weights cancel all unused bytes of those registers. */
+        u32 *done = p;
+        p = skip_edge(p, 1, Z, INPUT);
+        p = dot_inputs(p, lanes, partial, tail);
+        shader_instruction(p, BRANCH, S32, UINT32_MAX, 0);
+        p[0] |= 2u << 6;
+        shader_source(p, 0, TEMP, 1, Z);
+        shader_source(p, 1, UNIFORM, INPUT, Y);
+        p[3] |= accumulate << 7;
+        p += 4;
+        done[3] |= ((p-code)/4) << 7;
+    }
     /* The first trailer can overwrite the coordinates after all
      * other loads have issued. t5..t7 survive the Q31 arithmetic. */
-    for (u32 j = 1; j < filters; ++j, p += 4) dot_load(p, 4+j, 4+j);
-    dot_load(p, 1, 4);
+    for (u32 j = 1; j < filters; ++j, p += 4) dot_load(p, 4+j, 4+j, 16);
+    dot_load(p, 1, 4, 16);
     p += 4;
     for (u32 j = 0; j < filters; ++j) {
         if (j) {
@@ -399,8 +448,9 @@ u32 shader_dot_i8(u32 points, u32 rows, u32 k, u32 outputs, u32 groups,
         u32 depth = slot == TABLE ? 1 : slot == INPUT ? rows*groups : outputs;
         p = dot_image(p, slot, width, height, depth);
     }
-    p = dot_params(p, zero, padded);
-    p = shader_uniform(p, 4*STRIDE, (u32[]){groups == 1 ? 0 : points*rows*k, points-(partial ? 1 : 4), 0, 0});
+    p = dot_params(p, sign, zero, tail ? k-tail : padded);
+    p = shader_uniform(p, 4*STRIDE, (u32[]){groups == 1 ? 0 : points*rows*k, points-(partial ? 1 : 4),
+                                            sign ? 0 : 0x80808080u, (uint8_t)wz * 0x01010101u});
     p = shader_uniform(p, 4*LANES, (u32[]){0, 1, 2, 3});
     u32 y = shader_group(rows), z = shader_group(outputs/filters);
     shader_dispatch_group(shader_setup(p), instructions, lanes+partial, 4, y, z,
@@ -414,15 +464,6 @@ static u32 *clamp_lanes(u32 *p, u32 dst, u32 src, u32 limit)
     p[1] |= 1u << 10;
     shader_source(p, 0, TEMP, src, XYZW);
     shader_source(p, 1, UNIFORM, STRIDE, limit);
-    return p + 4;
-}
-
-static u32 *skip_edge(u32 *p, u32 coord, u32 lane, u32 limit)
-{
-    shader_instruction(p, BRANCH, U32, UINT32_MAX, 0);
-    p[0] |= 3u << 6; /* GE */
-    shader_source(p, 0, TEMP, coord, lane);
-    shader_source(p, 1, UNIFORM, limit, Y);
     return p + 4;
 }
 
@@ -452,34 +493,59 @@ u32 shader_dw3(struct npu_dw3 s, int input_zero, int output_zero, u32 *code, u32
     p = clamp_lanes(p+16, COL, LEFT, X);
     p = vector(p, ADD, S32, RIGHT, LEFT, TEMP, COL, XYZW);
     p[-1] |= 1u << 22;
-    p = vector(p, ADD, S32, LEFT, COL, TEMP, LEFT, XYZW);
-    p[-1] |= 1u << 22;
-    for (u32 reg = RIGHT; reg <= LEFT; ++reg) {
+    if (s.left) {
+        p = vector(p, ADD, S32, LEFT, COL, TEMP, LEFT, XYZW);
+        p[-1] |= 1u << 22;
+    }
+    for (u32 reg = RIGHT; reg <= RIGHT+s.left; ++reg) {
         p = clamp_lanes(p, reg, reg, W);
         p = vector(p, LSHIFT, U32, reg, reg, IMMEDIATE, 3, 0);
     }
 
-    /* Unsigned y >= h includes -1. Leave missing rows at the input
-     * zero point, and never issue an out-of-image load. */
-    for (u32 i = 0; i < 4; ++i, p += 4) {
-        shader_instruction(p, MOV, U32, 2+i, 15);
-        shader_source(p, 2, UNIFORM, STRIDE, Z);
+    /* At stride one, two adjacent windows span four bytes. Hold the
+     * starts for lanes 0 and 2 in ADDR.xz alongside y and the plane.
+     * Stride two needs five bytes per pair, so keep separate reads. */
+    u32 step = s.stride == 1 ? 2 : 1;
+    if (step == 2) {
+        shader_instruction(p, MOV, U32, ADDR, 5);
+        shader_source(p, 2, TEMP, COL, XYZW);
+        p += 4;
     }
     for (u32 row = 0; row < 3; ++row) {
-        u32 *skip = p;
-        p = skip_edge(p, ADDR, Y, STRIDE);
-        for (u32 i = 0; i < 4; ++i, p += 12) {
-            shader_instruction(p, MOV, U32, ADDR, 1);
-            shader_source(p, 2, TEMP, COL, i*Y);
-            shader_instruction(p+4, LOAD, U8, RAW, 0);
-            p[4] |= 3u << 27;
-            shader_source(p+4, 0, UNIFORM, INPUT, XYZW);
-            shader_source(p+4, 1, TEMP, ADDR, XYWW);
-            immediate(p+4, 0);
-            shader_instruction(p+8, MOV, U32, 2+i, 1u << row);
-            shader_source(p+8, 2, TEMP, RAW, X);
+        /* Only the first and last tap rows can see vertical padding. */
+        u32 *skip = NULL;
+        if (row < s.top || (s.oh-1)*s.stride + row >= s.h + s.top) {
+            for (u32 i = 0; i < 4; i += step, p += 4) {
+                shader_instruction(p, MOV, U32, 2+i, 1u << row);
+                shader_source(p, 2, UNIFORM, STRIDE, Z);
+            }
+            skip = p;
+            p = skip_edge(p, ADDR, Y, STRIDE);
         }
-        skip[3] |= ((p-code)/4) << 7;
+        for (u32 i = 0; i < 4; i += 2*step) {
+            /* Load the first word in place. For later rows issue both
+             * independent reads before consuming their results. */
+            if (step == 1) {
+                shader_instruction(p, MOV, U32, ADDR, 5);
+                shader_source(p, 2, TEMP, COL, i ? 0xfe : 0x54); /* zw or xy into xz */
+                p += 4;
+            }
+            for (u32 j = 0; j < 2; ++j, p += 4) {
+                u32 dst = row ? (j ? RAW : 1) : 2+i+j*step;
+                shader_instruction(p, LOAD, U8, dst, 0);
+                p[0] |= 3u << 27;
+                shader_source(p, 0, UNIFORM, INPUT, XYZW);
+                shader_source(p, 1, TEMP, ADDR, j ? 0xf6 : XYWW); /* zyww or xyww */
+                immediate(p, 0);
+            }
+            if (row) {
+                for (u32 j = 0; j < 2; ++j, p += 4) {
+                    shader_instruction(p, MOV, U32, 2+i+j*step, 1u << row);
+                    shader_source(p, 2, TEMP, j ? RAW : 1, X);
+                }
+            }
+        }
+        if (skip) skip[3] |= ((p-code)/4) << 7;
         if (row < 2) {
             shader_instruction(p, ADD, S32, ADDR, 2);
             shader_source(p, 0, TEMP, ADDR, Y);
@@ -488,31 +554,33 @@ u32 shader_dw3(struct npu_dw3 s, int input_zero, int output_zero, u32 *code, u32
         }
     }
 
-    /* XOR maps the raw padding code to zero. Shifts then insert that
-     * code at the left or right edge when the XOR is undone. */
-    for (u32 i = 0; i < 4; ++i) {
-        p = vector(p, XOR, U32, 2+i, 2+i, UNIFORM, STRIDE, Z);
-        p = vector(p, LSHIFT, U32, 2+i, 2+i, TEMP, LEFT, i*Y);
-        p = vector(p, RSHIFT, U32, 2+i, 2+i, TEMP, RIGHT, i*Y);
-        p = vector(p, XOR, U32, 2+i, 2+i, UNIFORM, STRIDE, Z);
-    }
-
     shader_instruction(p, MOV, S32, 1, 2);
     shader_source(p, 2, TEMP, 0, Z);
     shader_instruction(p+4, MOV, S32, 1, 4);
     immediate(p+4, 0);
-    dot_load(p+8, 6, 4);
+    dot_load(p+8, 6, 4, 16);
     shader_instruction(p+12, MOV, S32, 1, 4);
     immediate(p+12, 16);
-    dot_load(p+16, 1, 4);
-    p = dot_products(p+20, RIGHT, 6);
+    dot_load(p+16, 1, 4, 16);
+    p += 20;
+
+    /* XOR maps the raw padding code to zero. Shifts then insert that
+     * code at the left or right edge when the XOR is undone. */
+    for (u32 i = 0; i < 4; i += step) {
+        if (input_zero) p = vector(p, XOR, U32, 2+i, 2+i, UNIFORM, STRIDE, Z);
+        if (!i && s.left) p = vector(p, LSHIFT, U32, 2+i, 2+i, TEMP, LEFT, X);
+        p = vector(p, RSHIFT, U32, 2+i, 2+i, TEMP, RIGHT, i*Y);
+        if (input_zero) p = vector(p, XOR, U32, 2+i, 2+i, UNIFORM, STRIDE, Z);
+        if (step == 2) p = vector(p, RSHIFT, U32, 3+i, 2+i, IMMEDIATE, 8, 0);
+    }
+    p = dot_products(p, RIGHT, 6);
     p = dot_store(p, RIGHT);
     u32 instructions = (p-code)/4;
     code[3] |= instructions << 7;
     p = dot_image(shader_prologue(state), INPUT, s.w, s.h, s.c);
     p = dot_image(p, TABLE, 32, s.c, 1);
     p = dot_image(p, OUTPUT, s.ow, s.oh, s.c);
-    p = dot_params(p, output_zero, -s.top);
+    p = dot_params(p, 1, output_zero, -s.top);
     u32 pad = (uint8_t)input_zero * 0x01010101u;
     p = shader_uniform(p, 4*STRIDE, (u32[]){s.w-4, s.h, pad, 2});
     p = shader_uniform(p, 4*LANES, (u32[]){-s.left, s.stride-s.left, 2*s.stride-s.left, 3*s.stride-s.left});

@@ -1081,11 +1081,12 @@ def lower_math(model, scale_casts, byte):
         if scaled:
             a, sa, za, b, sb, zb, sy, zy = n.input[:8]
             if conv:
-                # Preserve the packed byte scheduler and its Q31 rounding.
+                from conv_onnx import packed_conv
                 shape = values[a].shape.dim
                 if (len(shape) == 4 and shape[0].dim_value == 1 and a not in constants
                         and values[a].elem_type == values[b].elem_type == values[y].elem_type
-                        and all(not x or x in constants for x in n.input[1:])):
+                        and all(not x or x in constants for x in n.input[1:])
+                        and packed_conv(n, constants, values[a])):
                     result.append(n)
                     return
                 if any(p.key == 'sunstone.rounding' for p in n.metadata_props):

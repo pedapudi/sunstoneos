@@ -16,9 +16,10 @@ struct npu_affine;
 struct q31_factor { int32_t multiplier, shift; };
 struct binary_q31 { struct q31_factor input, output; int large; };
 
-int binary_scales(const struct npu_affine *q, int add, struct binary_q31 *s);
+int binary_scales(const struct npu_affine *q, int add, int sign, struct binary_q31 *s);
 uint32_t shader_binary_q31(const uint32_t size[3], const struct npu_affine *q,
-                           const struct binary_q31 *s, int channel, uint32_t *code, uint32_t *state);
+                           const struct binary_q31 *s, int sign, int channel,
+                           uint32_t *code, uint32_t *state);
 enum {
     DOT_DISPATCH = 6 + 14 * 6 + 8,
     DOT_STATE_BYTES = (DOT_DISPATCH + 74) * 4,
@@ -31,16 +32,18 @@ static inline uint32_t dot_filters(uint32_t outputs, uint32_t groups)
     return groups == 1 ? shader_group(outputs) : 1;
 }
 
-static inline uint32_t dot_program_bytes(uint32_t outputs, uint32_t groups)
+static inline uint32_t dot_program_bytes(uint32_t outputs, uint32_t groups, int sign)
 {
     /* One 16-instruction fetch block for shared setup and the loop,
-     * plus at most three blocks per filter including both roundings. */
-    return (1 + 3 * dot_filters(outputs, groups)) * 256;
+     * plus at most three blocks per filter including both roundings.
+     * Unsigned inputs add up to 13 instructions to recenter both operands
+     * and up to 10 for short final loads and their branches. */
+    return (1 + 2 * !sign + 3 * dot_filters(outputs, groups)) * 256;
 }
 
 /* Four three-row windows, a DP16 per point and one shared Q31 store. */
 enum { DW3_PROGRAM_BYTES = 128*16 };
 uint32_t shader_dw3(struct npu_dw3, int input_zero, int output_zero, uint32_t *code, uint32_t *state);
-uint32_t shader_dot_i8(uint32_t points, uint32_t rows, uint32_t k, uint32_t outputs, uint32_t groups,
-                       int zero, uint32_t *code, uint32_t *state);
+uint32_t shader_dot_bytes(uint32_t points, uint32_t rows, uint32_t k, uint32_t outputs, uint32_t groups,
+                          int sign, int wz, int zero, uint32_t *code, uint32_t *state);
 #endif

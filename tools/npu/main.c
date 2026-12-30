@@ -265,7 +265,8 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
     if ((n == 4 || n == 5) && !strcmp(a[0], "glu"))
         return npu_glu(b, number(a[1]), number(a[2]), n == 5 ? number(a[3]) : 13, number(a[n-1]));
     int dw3 = n == 13 && !strcmp(a[0], "depthwise-i8");
-    if (dw3 || (n == 10 && !strcmp(a[0], "dot-i8"))) {
+    if (dw3 || (n == 10 && (!strcmp(a[0], "dot-i8") || !strcmp(a[0], "dot-u8")))) {
+        int sign = a[0][4] == 'i';
         unsigned k = dw3 ? 12 : number(a[3]), channels = number(a[dw3 ? 3 : 4]), pitch = dot_pitch(k);
         if (!pitch || !channels || channels > UINT16_MAX) return 0;
         size_t bytes = pitch * channels;
@@ -281,8 +282,8 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
                                     number(a[6]), number(a[7]), number(a[8])};
                 size = npu_dw3(*out, s, affine(a+9, 1), affine(a+11, 1), table);
             } else if (out->words)
-                size = npu_dot_i8(*out, number(a[1]), number(a[2]), k, channels, number(a[5]),
-                                  affine(a+6, 1), affine(a+8, 1), table);
+                size = npu_dot_bytes(*out, number(a[1]), number(a[2]), k, channels, number(a[5]),
+                                     sign, affine(a+6, sign), affine(a+8, sign), table);
         }
         free(table);
         return size;
@@ -695,7 +696,8 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
         if (strcmp(a[n-1], "f16") && (!position(a[n-1], &f) || f < 0)) return 0;
         return npu_reciprocal(b, n - 2, sizes, f);
     }
-    int qadd = !strcmp(a[0], "add-i8-q31"), qmul = !strcmp(a[0], "mul-i8-q31");
+    int qadd = !strcmp(a[0], "add-i8-q31") || !strcmp(a[0], "add-u8-q31");
+    int qmul = !strcmp(a[0], "mul-i8-q31") || !strcmp(a[0], "mul-u8-q31");
     int add = qadd || !strcmp(a[0], "add-u8") || !strcmp(a[0], "add-i8");
     int mul = qmul || !strcmp(a[0], "mul-u8") || !strcmp(a[0], "mul-i8");
     if ((add || mul) && n >= 9 && n <= 14) {
@@ -1189,9 +1191,9 @@ int main(int argc, char **argv)
               "npucc compile convert DIMS... u8|i8 SCALE ZERO qF (or qF u8|i8 SCALE ZERO)\n"
               "npucc compile sigmoid|tanh|swish DIMS... [IN_FORMAT OUT_FORMAT]\n"
               "npucc compile depthwise-i8 W H C OW OH STRIDE LEFT TOP XS XZ YS YZ\n"
-              "npucc compile dot-i8 W H K OUT GROUPS XS XZ YS YZ\n"
-              "npucc compile mul-u8|mul-i8|mul-i8-q31 W H C AS AZ BS BZ YS YZ [channel]\n"
-              "npucc compile add-u8|add-i8|add-i8-q31 W H C AS AZ BS BZ YS YZ\n"
+              "npucc compile dot-i8|dot-u8 W H K OUT GROUPS XS XZ YS YZ\n"
+              "npucc compile mul-{u8|i8}[-q31] W H C AS AZ BS BZ YS YZ [channel]\n"
+              "npucc compile add-{u8|i8}[-q31] W H C AS AZ BS BZ YS YZ\n"
               "  For equal tensors, replace W H C with shape DIMS... (outermost first).\n"
               "npucc compile add|sub DIMS... [x DIMS...] [qY|f16]\n"
               "npucc compile mul DIMS... [x DIMS...] [qA qB qY]\n"

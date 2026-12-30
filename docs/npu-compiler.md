@@ -48,6 +48,13 @@ Independent groups can share one encoding of the weights. Splitting a
 dot product across its reduction axis would need an exact accumulator
 between passes, so the projection planner splits only rows and outputs.
 
+When an application links the generated `edges.c`, the OS knows the
+input sources before it reserves memory for a sealed pack. If every
+input to a slot comes from an earlier slot, assembly can use the
+producer buffers directly. The OS checks the tensor format, padded
+size and addresses before admitting the queue. Slots with external,
+backward or runtime-selected inputs keep their read buffers.
+
 The image planner verifies the links before trying to merge jobs.
 A private producer may write directly into a slice of a channel join.
 A caller requesting that producer's value still receives a separate

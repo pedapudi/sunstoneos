@@ -281,7 +281,8 @@ def _fold_shapes(model, graph):
     views = {'Squeeze', 'Unsqueeze', 'Flatten', 'Reshape'}
     arithmetic = {'Add': np.add, 'Sub': np.subtract, 'Mul': np.multiply}
     expressions = views | arithmetic.keys() | {'Gather', 'Slice', 'Concat', 'Cast', 'Div', 'Mod', 'Range', 'Transpose',
-                                               'Equal', 'Less', 'Greater', 'And', 'Or', 'Not', 'Where'}
+                                               'Equal', 'Less', 'Greater', 'And', 'Or', 'Not', 'Where',
+                                               'ConstantOfShape', 'Expand'}
     signed = (TensorProto.INT32, TensorProto.INT64)
     indices = signed + (TensorProto.BOOL,)
     floats = (TensorProto.FLOAT, TensorProto.FLOAT16, TensorProto.BFLOAT16, TensorProto.DOUBLE)
@@ -354,6 +355,10 @@ def _fold_shapes(model, graph):
             raise ValueError(f'{op} must preserve the element count')
         # Keep expanding coefficients on the device if folding them would
         # exceed the storage supplied by the graph (e.g. interpolation taps).
+        if expression and op in ('ConstantOfShape', 'Expand'):
+            # A compact fill can represent a tensor much larger than its shape.
+            expression = (dims is not None and types[y].tensor_type.elem_type in indices
+                          and math.prod(dims) <= min(capacity, remaining // slot))
         if coefficient and not expression and dims is not None:
             size = helper.tensor_dtype_to_np_dtype(types[y].tensor_type.elem_type).itemsize
             if math.prod(dims) > min(capacity, remaining // size):

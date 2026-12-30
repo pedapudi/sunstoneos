@@ -161,12 +161,12 @@ Feed NHWC bytes when the input dimensions in `plan.json` start with
 Plain UINT8 pixels that enter a typed graph through Cast keep LiteRT order.
 See [device measurements](../../docs/npu-conformance.md#interleaved-rgb).
 
-For a signed model, pass `--int8-rounding` to `import_tflite.py` to keep
-the integer rounding of filters, Add, Mul, Quantize and global averages.
+The LiteRT importer defaults to integer rescaling for INT8 and UINT8
+filters, Add, Mul and same-type Quantize. Use `--single-round` to allow
+faster kernels where the application tolerates changed output codes.
 Keep the `sunstone.rounding=q31` metadata when editing the graph.
 The filter shader holds signed 32-bit sums in
-registers until it has applied both rounding steps. The default native
-path rounds once and allows more fusion. The [comparison](../../docs/npu-conformance.md#integer-convolution)
+registers until it has applied both rounding steps. The [comparison](../../docs/npu-conformance.md#integer-convolution)
 separates the effects of rounding from agreement with the device.
 Broadcast Add and Sub align both byte operands with twenty fractional bits
 before rescaling. Mul scales the centered product. The compiler uses a lookup
@@ -280,7 +280,8 @@ To override the application default in CMake, pass
 `-DSUNSTONE_APPLICATION_<name>_NPU_DECLARATION=/path/to/npu.json`.
 Clear the override with `-USUNSTONE_APPLICATION_<name>_NPU_DECLARATION`
 when switching back to that application's default.
-Compile the generated `edges.c` when present, or pass the edges from
+For fixed links, compile the generated `edges.c` once when present and call
+`ss_npu_queue_open`. For links selected at runtime, omit `edges.c` and pass the edges from
 `plan.json` to [ss_npu_queue_open_linked](../../include/sunstone_npu_queue.h).
 Register the slots in order. Call `ss_npu_queue_register_sequence` only
 for a job spanning multiple slots. A fused graph opens the queue with zero
@@ -291,6 +292,31 @@ and acquire the handles before reading the outputs. For host execution,
 put `tools/npu` on the Python path and call
 `sequence.emulate(Path('network'), compiler, inputs)`. Inputs and results
 are dictionaries of raw tensor bytes by name.
+
+For C callers, `python3 tools/npu/bindings.py network > model.h` generates
+named accessors for either importer. Register the slots into
+`ss_npu_handle parts[NPU_MODEL_SLOTS]` in pack order. For example, this
+producer runs one table image through an already registered sequence.
+It borrows the horizontal line logits until the next submission.
+
+```c
+#include "model.h"
+
+int table_rows(struct ss_npu_queue *q, const ss_npu_handle *parts, ss_npu_handle job,
+               const float *image, struct ss_npu_tensor *logits)
+{
+    struct ss_npu_fence done;
+    if (!npu_model_input(q, parts, "image", image, 3 * 360 * 300 * sizeof *image)) return 0;
+    if (ss_npu_queue_submit(q, job, (struct ss_npu_fence){0},
+                            SS_NPU_QUEUE_TIMEOUT_MAX_US, &done) != 1) return 0;
+    if (ss_npu_queue_wait(q, done) != 1 || ss_npu_queue_acquire(q, done) != 1) return 0;
+    return ss_npu_queue_release(q, done) && npu_model_output(q, parts, "h_on_logit", logits);
+}
+```
+
+The input helper copies and marks every destination of a shared input.
+On failure stop the example and follow the queue recovery contract.
+A failed wait or acquisition leaves ownership with the queue.
 
 ## Supported inputs
 

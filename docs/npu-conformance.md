@@ -793,8 +793,10 @@ inputs establish neither an error bound nor classification accuracy.
 
 ## Integer convolution
 
-The default NN command rounds once. On signed inputs the TFLite importer
-can request `--int8-rounding`. A shader computes the exact INT32
+The NN command rounds once. The LiteRT importer now uses two rounding
+steps for signed and unsigned filters unless given `--single-round`.
+For legacy unsigned filters it multiplies the two input scales in
+binary32 before dividing in binary64. A shader computes the exact INT32
 sum including bias, multiplies it by a Q31 significand, rounds
 the high product with ties toward positive infinity and rounds division
 by a power of two with ties away from zero. It stores only the final byte.
@@ -806,9 +808,9 @@ For each [speech input](sources.md#image-classifier-references), start
 NumPy's `default_rng(300)` afresh and draw `integers(-128,128,shape,dtype='i1')`
 in the original TFLite layout. The reference is TFLite Runtime 2.14
 with `BUILTIN_REF`. The columns count unequal output codes in emulation.
-The default column records the earlier single-round comparison.
+The single-round column records the earlier comparison.
 
-| Graph | Default | Integer rounding | Largest remaining difference |
+| Graph | Single round | Integer rounding | Largest remaining difference |
 | --- | ---: | ---: | ---: |
 | DS-CNN | 1 / 12 | 0 / 12 | 0 |
 | Wav2Letter | 577 / 4,292 | 0 / 4,292 | 0 |

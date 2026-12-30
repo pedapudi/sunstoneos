@@ -1296,6 +1296,7 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
                 produced.add(alias)
             return alias
     produced, commands, ports = set(), [], []
+    prepared = {}
 
     def convert(x):
         if x in relu_inputs:
@@ -1328,7 +1329,9 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
                    and n.input[0] in converted and readers[n.input[0]] == 1
                    and converted[n.input[0]] == dtype[n.output[0]] != 'f16'}
     rgb = {}
-    conv_inputs = {n.input[0] for n in graph.node if n.op_type == 'QLinearConv'}
+    # Q31 gathers planar windows before the dot and cannot absorb RGB strides.
+    conv_inputs = {n.input[0] for n in graph.node if n.op_type == 'QLinearConv'
+                   and not any(p.key == 'sunstone.rounding' for p in n.metadata_props)}
     parts = stages(graph, dtype, converted, readers, values, fuse, calibrated=calibration is not None)
     runtime = {k: v for k, v in values.items() if k not in constants}
     if calibration is None:
@@ -1437,11 +1440,18 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
             source = ports[-1][0]
             if source in rgb:
                 raise ValueError('gathered filters require planar input')
-            intermediate = (y, len(commands))
-            commands.append((prepare, None))
+            # Branches can require the same packed input. The full
+            # preparation command includes the layout and affine.
+            key = source, tuple(prepare)
+            if fuse and key in prepared:
+                intermediate = prepared[key]
+                readers[source] -= 1
+            else:
+                intermediate = prepared[key] = (y, len(commands))
+                commands.append((prepare, None))
+                ports.insert(-1, [source, intermediate])
             ports[-1][0] = intermediate
-            ports.insert(-1, [source, intermediate])
-            readers[intermediate] = 1
+            readers[intermediate] += 1
         commands.append((cmd, data))
         produced.add(y)
         if y in converted and ports[-1][-1] == y:

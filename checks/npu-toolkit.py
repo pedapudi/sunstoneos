@@ -1617,6 +1617,19 @@ else:
         got = np.frombuffer(emulate(path, work / 'npucc', dict(x=x))['y'], '<f4').reshape(expected.shape)
         np.testing.assert_allclose(got, expected, rtol=1e-5, atol=1e-6)
 
+        # Both reductions read the same packed rows. Only one job
+        # should read the original input and transpose it.
+        x = np.arange(24, dtype='<f4').reshape(2, 3, 4)
+        nodes = [node('Reduce' + op, ['x', 'axes'], [op], keepdims=0) for op in ('Min', 'Max')]
+        outputs = [info(op, 1, [2, 4]) for op in ('Min', 'Max')]
+        g = helper.make_graph(nodes, 'shared', [info('x', 1, x.shape)], outputs,
+                              [helper.make_tensor('axes', 7, [1], [1])])
+        path = d / 'shared-rows'
+        compile_sequence(helper.make_model(g, opset_imports=[helper.make_opsetid('', 18)]),
+                         None, work / 'npucc', path, fuse=True)
+        assert len(json.loads((path / 'plan.json').read_text())['inputs']['x']) == 1
+        assert emulate(path, work / 'npucc', dict(x=x)) == dict(Min=x.min(1).tobytes(), Max=x.max(1).tobytes())
+
         # Pack a nontrailing axis, preserving units beyond FP32 and wrapping at 32 bits.
         x = np.array([[2**24, 2**31-1], [1, 1], [-2**24, 0]], '<i4')
         op = node('ReduceSum', ['x', 'axes'], ['y'], keepdims=0)
@@ -2019,11 +2032,14 @@ else:
                  node('Slice', ['dims', 'zero', 'one'], ['batch']),
                  node('Gather', ['dims', 'last'], ['cols']),
                  node('Div', ['size', 'cols'], ['rows']),
-                 node('Unsqueeze', ['rows', 'zero'], ['r']),
+                 # Exporters build axes with scalar fills and expand them.
+                 node('ConstantOfShape', ['one'], ['seed'], value=helper.make_tensor('', 7, [1], [0])),
+                 node('Expand', ['seed', 'batch'], ['axes']),
+                 node('Unsqueeze', ['rows', 'axes'], ['r']),
                  node('Unsqueeze', ['cols', 'zero'], ['c']),
                  node('Concat', ['batch', 'r', 'c'], ['target'], axis=0),
                  node('Reshape', ['x', 'target'], ['view']),
-                 node('Squeeze', ['view', 'zero'], ['y'])]
+                 node('Squeeze', ['view', 'axes'], ['y'])]
         outputs = [info('view', 3, [1, 6, 4]), info('y', 3, [6, 4])]
         model = helper.make_model(helper.make_graph(nodes, 'shape', [info('x', 3, x.shape)], outputs))
         annotation = model.graph.quantization_annotation.add(tensor_name='x')
@@ -2300,6 +2316,22 @@ else:
         peaks = values[:, :, 1:, :16].reshape(2, 6, 2, 8, 2).max(axis=(2, 4))
         assert emulate(d / 'pads', work / 'npucc', dict(x=values.tobytes()))['y'] == peaks[:, 1::4, 1::4].tobytes()
 
+        # Unsigned filters can exceed the signed range after centering.
+        # At the input zero, Q31 rounds 255/512 up and -256/512 down.
+        # With equal image scales one ulp above 1, the binary32 product
+        # with 3/4 rounds up. A bias of -2 then scales below the -1.5 tie.
+        params = dict(s=np.float32(1+2**-23), z=np.uint8(77), w=np.array([0, 255, 179], 'u1').reshape(3, 1, 1, 1),
+                      ws=np.array([1/512, 1/512, .75], 'f4'), wz=np.full(3, 179, 'u1'), yz=np.uint8(186),
+                      b=np.array([255, -256, -2], 'i4'))
+        conv = node('QLinearConv', ['x', 's', 'z', 'w', 'ws', 'wz', 's', 'yz', 'b'], ['y'])
+        conv.metadata_props.add(key='sunstone.rounding', value='q31')
+        tensors = [numpy_helper.from_array(np.asarray(v), k) for k, v in params.items()]
+        g = helper.make_graph([conv], 'unsigned', [info('x', 2, [1, 1, 1, 3])], [info('y', 2, [1, 3, 1, 3])], tensors)
+        path = d / 'unsigned-dot'
+        compile_sequence(helper.make_model(g), None, work / 'npucc', path, fuse=True)
+        codes = emulate(path, work / 'npucc', dict(x=bytes([77, 0, 255])))
+        assert codes['y'] == bytes([187, 213, 124, 185, 174, 212, 184, 184, 184])
+
         # QLinearConv already stores accumulator bias. The low bit in
         # the first channel would be lost on a float32 round-trip.
         image = helper.make_tensor_value_info('x', 2, [1, 2, 4, 6])
@@ -2328,6 +2360,17 @@ else:
         model.graph.initializer[3].CopyFrom(numpy_helper.from_array(np.array([.125, .25], 'f'), 'ws'))
         with np.testing.assert_raises(ValueError):
             compile_args(model, None)
+
+        # A single UINT8 NN descriptor cannot encode unequal filter
+        # scales. The sequence retains both and accumulates centered taps.
+        x = np.arange(48, dtype='u1').reshape(1, 2, 4, 6) + 96
+        patches = np.lib.stride_tricks.sliding_window_view(
+            np.pad(x.astype('i4') - 119, ((0, 0), (0, 0), (0, 1), (0, 1))), (3, 3), axis=(2, 3))
+        sums = np.einsum('bcyxij,cij->bcyx', patches[:, :, ::2, ::2], w[:, 0].astype('i4') - 13)
+        expected = np.clip(np.rint(sums * np.array([.25, .5])[:, None, None]) + 7, 0, 255)
+        path = d / 'unequal-scales'
+        compile_sequence(model, None, work / 'npucc', path, fuse=True)
+        assert emulate(path, work / 'npucc', dict(x=x))['y'] == expected.astype('u1').tobytes()
 
         # 3/8 rounds ±1 to zero in one step. The TFLite high product
         # rounds 3/4 first, then divides by two with ties away from zero.

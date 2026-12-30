@@ -800,7 +800,7 @@ size_t npu_encode_image(struct npu_buffer out, unsigned rank, const u32 *shape, 
     if (!image_scales(q, sign)) return 0;
     int fixed = mode != MUL_FLOAT, add = mode == ADD_Q31;
     struct binary_q31 scale;
-    if (fixed && (!sign || (add && channel) || !binary_scales(q, add, &scale))) return 0;
+    if (fixed && ((add && channel) || !binary_scales(q, add, sign, &scale))) return 0;
     struct graph g = {0};
     struct shader_operand a = {w,h,c}, b = {channel ? 1 : w, channel ? 1 : h, c};
     const u32 bytes = fixed ? BINARY_Q31_STATE_BYTES : SHADER_DIVISION_STATE_BYTES;
@@ -817,7 +817,7 @@ size_t npu_encode_image(struct npu_buffer out, unsigned rank, const u32 *shape, 
     const u32 patches[][7] = {{1,20,8,UINT32_MAX}, {0,patch,0,UINT32_MAX},
                               {0,28,1},{0,76,1,1},{0,124,2}};
     memcpy(g.patch, patches, sizeof patches);
-    if (fixed) g.shader_range[1] = shader_binary_q31(size, q, &scale, channel && w*h > 1, g.coeff, state + 10);
+    if (fixed) g.shader_range[1] = shader_binary_q31(size, q, &scale, sign, channel && w*h > 1, g.coeff, state + 10);
     else {
         for (unsigned i = 0; i < 3; ++i) zero[i] = q[i].zero + (sign ? 128 : 0);
         g.shader_range[1] = SHADER_PRODUCT_CODE_BYTES;
@@ -2703,22 +2703,23 @@ size_t npu_relative_shift(struct npu_buffer out, u32 heads, u32 frames)
     return seal(&g);
 }
 
-static int valid_dot_rows(const void *table, u32 outputs, u32 k, u32 pitch)
+static int valid_dot_rows(const void *table, u32 outputs, u32 k, u32 pitch, int wz)
 {
     const int8_t *row = table;
     for (u32 i = 0; i < outputs; ++i, row += pitch) {
         int32_t params[4];
         memcpy(params, row + pitch - 16, 16);
-        if (params[0] < 0 || params[1] < -31 || params[1] > 30 || params[3]) return 0;
-        /* A block dot is bounded by 16*128^2 and there are fewer than
-         * 4096 blocks. Check the remaining bias and left shift exactly. */
+        if (params[0] < 0 || params[1] < -31 || params[1] > 30 ||
+            params[3] != wz || wz < INT8_MIN || wz > INT8_MAX) return 0;
+        /* Even before cancellation, fewer than 4096 pairs of DP16
+         * blocks cost at most 2*65504*128^2, within a signed word. */
         int64_t lo = params[2], hi = lo;
         for (u32 j = 0; j < k; ++j) {
-            int a = row[j] * INT8_MIN, b = row[j] * INT8_MAX;
+            int a = (row[j]-wz) * INT8_MIN, b = (row[j]-wz) * INT8_MAX;
             lo += a < b ? a : b;
             hi += a > b ? a : b;
         }
-        for (u32 j = k; j < pitch-16; ++j) if (row[j]) return 0;
+        for (u32 j = k; j < pitch-16; ++j) if (row[j] != wz) return 0;
         int left = params[1] > 0 ? params[1] : 0;
         if (lo < (INT32_MIN >> left) || hi > (INT32_MAX >> left)) return 0;
     }
@@ -2739,7 +2740,7 @@ size_t npu_dw3(struct npu_buffer out, struct npu_dw3 s, struct npu_affine x, str
     if (!table || !s.c || s.c > UINT16_MAX || s.w < 4 || (s.stride != 1 && s.stride != 2) ||
         !dw3_axis(s.w, s.ow, s.stride, s.left) || !dw3_axis(s.h, s.oh, s.stride, s.top) ||
         s.c > UINT32_MAX/s.w/s.h || !byte_affine(x, 1) || !byte_affine(y, 1) ||
-        !valid_dot_rows(table, s.c, 12, 32)) return 0;
+        !valid_dot_rows(table, s.c, 12, 32, 0)) return 0;
     for (u32 i = 0; i < s.c; ++i) {
         const int8_t *row = (const int8_t *)table + i*32;
         if (row[3] || row[7] || row[11]) return 0;
@@ -2754,25 +2755,27 @@ size_t npu_dw3(struct npu_buffer out, struct npu_dw3 s, struct npu_affine x, str
     return seal(&g);
 }
 
-size_t npu_dot_i8(struct npu_buffer out, u32 w, u32 h, u32 k, u32 outputs, u32 groups,
-                  struct npu_affine x, struct npu_affine y, const void *table)
+size_t npu_dot_bytes(struct npu_buffer out, u32 w, u32 h, u32 k, u32 outputs, u32 groups,
+                     int sign, struct npu_affine x, struct npu_affine y, const void *table)
 {
     u32 pitch = dot_pitch(k);
     if (!pitch || !w || !h || !outputs || w > UINT16_MAX || h > UINT16_MAX || outputs > UINT16_MAX ||
-        (groups != 1 && groups != outputs) || !table || !byte_affine(x, 1) || !byte_affine(y, 1) ||
-        k > UINT32_MAX / w / h / groups || outputs > UINT32_MAX / w / h ||
-        !valid_dot_rows(table, outputs, k, pitch)) return 0;
+        (groups != 1 && groups != outputs) || !table || !byte_affine(x, sign) || !byte_affine(y, sign) ||
+        k > UINT32_MAX / w / h / groups || outputs > UINT32_MAX / w / h) return 0;
+    int32_t wz = 0;
+    if (!sign) memcpy(&wz, (const uint8_t *)table + pitch-4, 4);
+    if (!valid_dot_rows(table, outputs, k, pitch, wz)) return 0;
     struct graph g = {0};
-    u32 *state = shader_graph(&g, out, "DotProduct", 1, DOT_STATE_BYTES, dot_program_bytes(outputs, groups),
+    u32 *state = shader_graph(&g, out, "DotProduct", 1, DOT_STATE_BYTES, dot_program_bytes(outputs, groups, sign),
                               DOT_PATCH_PROGRAM, &(struct nbg_span){table, outputs*pitch}, 1, 0, 0, 0, 1);
     if (!state) return 0;
     /* A single long row avoids masked lanes at every spatial row end.
      * Split at the original row boundary if it exceeds the image field. */
     u32 rows = w*h > UINT16_MAX ? h : 1;
-    g.shader_range[1] = shader_dot_i8(w*h/rows, rows, k, outputs, groups, y.zero, g.coeff, state);
-    tensor(g.input, w, h, k*groups, 3, 2, bits(x.scale), x.zero, "input/output[0]");
+    g.shader_range[1] = shader_dot_bytes(w*h/rows, rows, k, outputs, groups, sign, wz, y.zero, g.coeff, state);
+    tensor(g.input, w, h, k*groups, 2+sign, 2, bits(x.scale), x.zero, "input/output[0]");
     if (k > 1 && w*h*groups > 1) extents(g.input, 4, (u32[]){k, w, h, groups});
-    tensor(g.output, w, h, outputs, 3, 2, bits(y.scale), y.zero, "uid_1_out_0");
+    tensor(g.output, w, h, outputs, 2+sign, 2, bits(y.scale), y.zero, "uid_1_out_0");
     return seal(&g);
 }
 

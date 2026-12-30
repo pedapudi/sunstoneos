@@ -6,7 +6,7 @@ tflite 2.18.0 and flatbuffers 26.12.11). A variable batch is fixed at
 one. Float images keep LiteRT order across explicit quantization and
 dequantization. For quantized UINT8 and INT8 images, transpose to NCHW
 or use --keep-rgb for interleaved input.
-Target requantization can differ from TFLite's fixed-point rounding.
+Use --single-round to allow faster filters with different rounding.
 Use --cpu-detection to split a supported detector into a byte-output
 graph and a CPU decoder configuration.
 """
@@ -912,7 +912,7 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix):
     return define, emit
 
 
-def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, int8_rounding=False):
+def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, int8_rounding=True):
     model = read_model(data)
     g = model.Subgraphs(0)
     outputs = list(g.OutputsAsNumpy() if output_tensors is None else output_tensors)
@@ -993,6 +993,15 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
         nodes.extend([helper.make_node('DequantizeLinear', [src, *xq], [real]),
                       helper.make_node('QuantizeLinear', [real, *yq], [dst])])
         return dst
+
+    def quantize_bytes(y):
+        # Raw UINT8 widens exactly. LiteRT rounds positive halfway
+        # values up before adding the zero point and saturating.
+        scale, zero = affine(y)
+        vals = np.arange(256, dtype='f4') / np.float32(scale)
+        low = np.iinfo(BYTES[y.Type()]).min
+        q = np.floor(vals.astype('f8') + .5) + zero
+        return np.clip(q, low, low+255).astype(BYTES[y.Type()])
 
     def table_nodes(src, dst, table):
         # Negative INT8 indices wrap to the same raw bytes at the end.
@@ -1248,7 +1257,6 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
             a, b = g.Tensors(source), g.Tensors(index)
             if shape(a) != shape(b) or (a if encode else b).Type() != tf.TensorType.FLOAT32:
                 raise ValueError('expected a shape-preserving FLOAT32 conversion')
-            annotated.add(index if encode else source)
             # Float images stay NHWC. Move bytes on both sides of a planar
             # region so a transpose never needs a second float image.
             if encode:
@@ -1256,12 +1264,27 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
                 y = runtime_value(index, dst, boundary=True)
                 params = pair(dst, affine(y), y.Type())
                 runtime[index] = y, dst, params
+                if source in casts:
+                    # Mixed graphs expose raw inputs in LiteRT order. Put
+                    # the byte view in the result layout before composing
+                    # lookups. Other readers keep the original float Cast.
+                    j = casts[source]
+                    name = plain[j].name
+                    src = name if index in rows else name + '_planes'
+                    if src not in runtime:
+                        if src != name:
+                            nodes.append(helper.make_node('Transpose', [name], [src], perm=[0, 3, 1, 2]))
+                        runtime[src] = g.Tensors(j), src, pair(src, (1, 0), tf.TensorType.UINT8)
+                    lookup(index, src, quantize_bytes(y))
+                    continue
+                annotated.add(index)
                 result = nhwc[index] = dst if index in rows else dst + '_nhwc'
                 quantize(plain[source].name, params, result)
                 if index not in rows:
                     nodes.append(helper.make_node('Transpose', [result], [dst], perm=[0, 3, 1, 2]))
             else:
                 define(index)
+                annotated.add(source)
                 src, params = row_view(source), runtime[source][2]
                 dst = plain[index].name
                 nodes.append(helper.make_node('DequantizeLinear', [src, *params], [dst]))
@@ -1278,6 +1301,9 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
                 continue
         if unquantized(g.Tensors(index)) and not (kind == OP.CAST and source in raw):
             emit(i, op, code)
+            if (kind == OP.CAST and source in plain and g.Tensors(source).Type() == tf.TensorType.UINT8
+                    and shape(g.Tensors(source)) and shape(g.Tensors(source)) == shape(g.Tensors(index))):
+                casts[index] = source
             continue
         if kind not in OPTIONS:
             raise ValueError(f'unsupported builtin or version at operator {i}')
@@ -1316,6 +1342,8 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
                                      OP.PRELU, OP.RELU_0_TO_1, OP.RELU_N1_TO_1):
             version = {OP.CONV_2D: 3, OP.DEPTHWISE_CONV_2D: 3, OP.FULLY_CONNECTED: 4}.get(kind, 2)
         versions = (1, version) if kind in (OP.QUANTIZE, OP.LEAKY_RELU) else (version,)
+        if kind in (OP.CONV_2D, OP.DEPTHWISE_CONV_2D):
+            versions += EXTRA_VERSIONS[kind]
         if kind == OP.SUB:
             versions += (3,)  # Broadcast across more than four dimensions.
         if code.Version() not in versions:
@@ -1419,18 +1447,12 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
             if before != after:
                 raise ValueError('expected equal requantization shapes')
             if cast:
-                # CAST is exact for all bytes. The reference QUANTIZE rounds
-                # positive halfway values up, unlike ONNX QuantizeLinear.
-                scale, zero = affine(y)
-                vals = np.arange(256, dtype='f4') / np.float32(scale)
-                low = np.iinfo(BYTES[y.Type()]).min
-                q = np.floor(vals.astype('f8') + .5) + zero
-                lookup(index, sources[0], np.clip(q, low, low+255).astype(BYTES[y.Type()]))
-            elif int8_rounding and signed and y.Type() == x.Type():
+                lookup(index, sources[0], quantize_bytes(y))
+            elif int8_rounding and y.Type() == x.Type():
                 # QUANTIZE computes the scale ratio in binary64 before Q31 conversion.
                 (xs, xz), (ys, yz) = affine(x), affine(y)
-                v = np.arange(256, dtype='u1').view('i1').astype('i8') - xz
-                table = np.clip(fixed_mul(v, xs / ys) + yz, -128, 127).astype('i1')
+                v = np.arange(256, dtype='u1').view(code_type).astype('i8') - xz
+                table = np.clip(fixed_mul(v, xs / ys) + yz, lowest, lowest+255).astype(code_type)
                 lookup(index, sources[0], table)
             else:
                 requantize(src, xq, dst, yq)
@@ -1536,7 +1558,7 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
                     raise ValueError('expected equal images or one multiplier per channel')
                 left, right, total = dst + '_left', dst + '_right', dst + '_result'
                 join = helper.make_node('Add' if kind == OP.ADD else 'Mul', [left, right], [total])
-                if int8_rounding and signed:
+                if int8_rounding:
                     join.metadata_props.add(key='sunstone.rounding', value='q31')
                 nodes.extend([helper.make_node('DequantizeLinear', [src, *xq], [left]),
                               helper.make_node('DequantizeLinear', [other, *oq], [right]),
@@ -1624,8 +1646,6 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
                 strides = [1, 1]  # A full valid window has only one origin.
             else:
                 kernel, offset = tensor(op.Inputs(1), x.Type()), tensor(op.Inputs(2), tf.TensorType.INT32)
-                if kind == OP.DEPTHWISE_CONV_2D and opts.DepthMultiplier() != 1:
-                    raise ValueError('expected one depthwise filter per channel')
                 if not projection and (opts.DilationHFactor(), opts.DilationWFactor()) != (1, 1):
                     padding['dilations'] = [opts.DilationHFactor(), opts.DilationWFactor()]
                 weights, bias = constant(kernel).transpose(axes), constant(offset)
@@ -1645,21 +1665,24 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
             # Keep both spatial extents and strides. The ONNX compiler
             # checks which filter geometries the device can execute.
             outputs, planes, _, _ = weights.shape
-            if (planes != channels // group or (kind == OP.DEPTHWISE_CONV_2D and outputs != channels)
+            if kind == OP.CONV_2D:
+                group = channels // planes
+            if (channels != group * planes or outputs % group
+                    or (kind == OP.DEPTHWISE_CONV_2D and outputs != channels * opts.DepthMultiplier())
                     or outputs != after[-1] or bias.shape != (outputs,)):
                 raise ValueError('unsupported image kernel or bias shape')
             args = [src, *xq, store(dst + '_w', weights), *pair(dst + '_w', wparams, x.Type()),
                     *yq, store(dst + '_b', bias)]
             result = dst + '_codes' if projection else dst
             conv = helper.make_node('QLinearConv', args, [result], group=group, strides=strides, **padding)
-            if int8_rounding and signed:
+            if int8_rounding:
                 conv.metadata_props.add(key='sunstone.rounding', value='q31')
             nodes.append(conv)
             if projection:
                 nodes.append(helper.make_node('Flatten', [result], [dst], axis=1))
         publish()
-    if not runtime and (keep_rgb or int8_rounding):
-        raise ValueError('--keep-rgb and --int8-rounding apply to quantized graphs')
+    if not runtime and keep_rgb:
+        raise ValueError('--keep-rgb applies to quantized graphs')
     if names.keys() - runtime.keys() - plain.keys():
         raise ValueError('missing output producer')
     info = {v.name: v for v in values[len(inputs):]}
@@ -1680,8 +1703,10 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
         nodes[pos:pos] = table_nodes(src, dst, table)
     # Consecutive exact moves share widened codes. Store bytes only
     # at an observable result or when a reader needs their affine.
-    if private_casts:
-        drop = set()
+    drop = {plain[j].name for j in casts.keys() & plain.keys() if plain[j].name not in used}
+    if private_casts or drop:
+        for name in drop:
+            del info[name]
         # A planar view is the sole implicit reader of the NHWC bytes.
         readers = Counter(x for n in nodes for x in n.input)
         for j in private_casts:
@@ -1726,8 +1751,8 @@ def main():
     target.add_argument('--sequence', type=Path, metavar='DIR', help='compile directly to a fused device pack')
     parser.add_argument('--compiler', type=Path, help='path to npucc for --sequence')
     parser.add_argument('--keep-rgb', action='store_true', help='keep NHWC input for fused RGB convolutions')
-    parser.add_argument('--int8-rounding', action='store_true',
-                        help='use TFLite integer rounding for INT8 filters, Add, Mul, Quantize and global averages')
+    parser.add_argument('--single-round', action='store_true',
+                        help='allow faster byte kernels that can change integer model results')
     parser.add_argument('--input-tensors', type=int, nargs='+', metavar='INDEX',
                         help='replace the model inputs with these tensors, in input order')
     group = parser.add_mutually_exclusive_group()
@@ -1751,7 +1776,7 @@ def main():
                 parser.error('keep the header outside the generated sequence directory')
             outputs, header = detector(data)
         model = convert(data, keep_rgb=args.keep_rgb, input_tensors=args.input_tensors, output_tensors=outputs,
-                        int8_rounding=args.int8_rounding)
+                        int8_rounding=not args.single_round)
         if args.sequence:
             from sequence import compile_sequence
             compile_sequence(model, None, args.compiler or CACHE / 'build/npu-toolkit/npucc',
