@@ -24,6 +24,17 @@ direct average difference from emulation was 5.96 × 10⁻⁸.
 
 ## Typed graphs
 
+[Run 1798604590381794520-dc3c7eaf](evidence/npu.jsonl) completed 130
+graphs and returned 19 outputs in 1,745 µs on 3-1. The exact-byte check
+failed on one of 6,354 bytes. The first FP32 GRU value differed by six
+representable steps from emulation and 2.59 × 10⁻⁸ from a separate
+binary64 calculation. The final state matched exactly. The other outputs
+matched throughout, including live quantized convolution, LiteRT byte
+products and comparisons, wide sums, nonfinite bit patterns and FP16
+and BF16 Softmax with 512 columns. The failed comparison set the
+activity status. Both thermal cause fields were clear. The board
+returned to ROM.
+
 [Run 1798602017080604610-9db510a6](evidence/npu.jsonl) returned 14
 outputs from 27 linked graphs on 3-1. All 524,968 integer bytes matched,
 including a 65,537-element two-word expression, unsigned division, TopK

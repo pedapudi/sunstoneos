@@ -12,7 +12,10 @@ source-built NPU toolkit. [Typed graph execution](npu-conformance.md#typed-graph
 on 3-1 covers integer and boolean expressions, multidimensional indexing,
 compact RGB constants, masked Softmax, 64-bit indices and arithmetic,
 BF16 conversions, dense bias, grouped transposed convolution, mixed joins
-and per-axis conversions. [Direct image windows](npu-conformance.md#direct-image-windows)
+and per-axis conversions. The latest linked submission also exercised
+integer rescaling, masked narrow Softmax, live filters and GRU state.
+One GRU byte differed from emulation. Both thermal checks were clear.
+[Direct image windows](npu-conformance.md#direct-image-windows)
 cut time by 45% on a three-example batch. The emulators differ from
 silicon in low bits on inverse trigonometric functions and Erf.
 On [Inception](npu-conformance.md#inception), shared SRAM rings and
