@@ -20,6 +20,75 @@ def q31(scale):
     return (-q if scale < 0 else q), shift
 
 
+def requantize_i32(nodes, constants, src, dst, gain, zero, dtype, *, divisor=1):
+    """Append LiteRT's two integer rounding steps and a saturating byte cast."""
+    from onnx import TensorProto as T, helper
+
+    dtype = np.dtype(dtype)
+    if dtype not in (np.dtype('i1'), np.dtype('u1')) or gain < 0:
+        raise ValueError('expected a nonnegative gain and byte output')
+    bounds = np.iinfo(dtype)
+    if not bounds.min <= zero <= bounds.max or int(zero) != zero:
+        raise ValueError('invalid output zero point')
+    zero = int(zero)
+    q, shift = q31(gain)
+    if not isinstance(divisor, (int, np.integer)) or divisor <= 0:
+        raise ValueError('expected a positive integer divisor')
+    if divisor != 1:
+        # LiteRT Mean divides the rounded multiplier, preserving a
+        # signed 64-bit numerator and at most 31 right-shift bits.
+        divisor = int(divisor)
+        n = min(divisor.bit_length() - 1, 32, 31 + shift)
+        q, shift = (q << n) // divisor, shift - n
+
+    def scalar(v, typ=np.uint32):
+        name = f'{dst}_q31_{np.dtype(typ).name}_{v}'
+        constants[name] = np.asarray(v, typ)
+        return name
+
+    def op(kind, *args, **attrs):
+        name = f'{dst}_q31_{len(nodes)}'
+        nodes.append(helper.make_node(kind, args, [name], **attrs))
+        return name
+
+    def right(v, n):
+        return op('BitShift', v, scalar(n), direction='RIGHT')
+
+    if shift > 0:
+        # Inputs outside the safe left shift already saturate a byte.
+        limit = 1 << (31-shift)
+        src = op('Max', src, scalar(-limit, np.int32))
+        src = op('Min', src, scalar(limit-1, np.int32))
+        src = op('Mul', src, scalar(1 << shift, np.int32))
+
+    # Bias the signed input by 2^31. The rounded high product then
+    # carries a bias of exactly q. Accumulate base-2^16 partial products
+    # in unsigned words, carrying before adding the second cross term.
+    x = op('BitwiseXor', op('Cast', src, to=T.UINT32), scalar(1 << 31))
+    mask = scalar(65535)
+    lo, hi = op('BitwiseAnd', x, mask), right(x, 16)
+    b = scalar(q >> 16)
+    top, rest = op('Mul', hi, b), op('Mul', lo, b)
+    if q & 65535:
+        a = scalar(q & 65535)
+        mid = op('Add', op('Mul', hi, a), right(op('Mul', lo, a), 16))
+        top = op('Add', top, right(mid, 16))
+        rest = op('Add', rest, op('BitwiseAnd', mid, mask))
+    # top*2^32 + rest*2^16 now omits only the low 16 bits. Bit 30
+    # rounds the high product up even at a negative midpoint.
+    high = op('Add', op('Add', top, top), right(op('Add', rest, scalar(1 << 14)), 15))
+    neg = op('Less', high, scalar(q))
+    mag = op('Where', neg, op('Sub', scalar(q), high), op('Sub', high, scalar(q)))
+    if shift < 0:
+        # Unlike the high product, the right shift rounds ties away from zero.
+        mag = right(op('Add', mag, scalar(1 << (-shift-1))), -shift)
+    z = scalar(zero & 0xffffffff)
+    lower = op('Sub', z, op('Min', mag, scalar(zero - bounds.min)))
+    upper = op('Add', z, op('Min', mag, scalar(bounds.max - zero)))
+    result = op('Where', neg, lower, upper)
+    nodes.append(helper.make_node('Cast', [result], [dst], to=helper.np_dtype_to_tensor_dtype(dtype)))
+
+
 def _validate(samples, weights, bias):
     if samples.ndim != 2 or weights.ndim != 2 or not samples.size or not weights.size:
         raise ValueError('expected nonempty calibration and weight matrices')

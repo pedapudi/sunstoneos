@@ -728,11 +728,18 @@ def _new_nodes(graph):
     return nodes, fresh, literal, emit
 
 
+def _check_unroll(slots):
+    from graph_pack import PAGE
+    # The runtime maps commands, constants, reads and writes with a guard
+    # page after each region in the 32-bit window starting at 0x10000000.
+    if slots * 8 * PAGE > 0xf0000000:
+        raise ValueError('unrolled recurrence exceeds the NPU address budget')
+
+
 def _unroll(model, i):
     """Bind a fixed recurrence by position, keeping captures in the enclosing scope."""
     from copy import deepcopy
     from onnx import AttributeProto, TensorProto as T, helper, numpy_helper
-    from graph_pack import PAGE
     from tensor_ops import shape
 
     # IR 4 permits generated constants without making them graph inputs.
@@ -814,11 +821,7 @@ def _unroll(model, i):
         check(body.input[j + 2 * loop], dtype, dims)
 
     # Budget one unfused slot per body operation and element transfer.
-    # The runtime maps commands, constants, reads and writes with a guard
-    # page after each region in the 32-bit window starting at 0x10000000.
-    slots = batches * steps * (max(1, states, len(body.node)) + streams + outputs)
-    if slots * 8 * PAGE > 0xf0000000:
-        raise ValueError('unrolled recurrence exceeds the NPU address budget')
+    _check_unroll(batches * steps * (max(1, states, len(body.node)) + streams + outputs))
     if steps <= 0 and outputs:
         raise ValueError('empty scan outputs are unsupported')
 
@@ -901,9 +904,7 @@ def _lower_controls(graph, controls):
     """Reduce shape-dependent choices to fixed device operations."""
     nodes, _, literal, emit = _new_nodes(graph)
     for n in graph.node:
-        if n.output[0] in controls and n.op_type == 'Resize':
-            n.input[2:] = ['', literal(controls[n.output[0]])]
-        elif n.output[0] in controls:
+        if n.output[0] in controls:
             rank, lo, hi = controls[n.output[0]]
             x, axis = n.input
             axis = emit('Where', emit('Less', axis, literal(0)), emit('Add', axis, literal(rank)), axis)
@@ -920,12 +921,12 @@ def _lower_controls(graph, controls):
     graph.node.extend(nodes)
 
 
-def _shape_parameters(graph):
+def _shape_parameters(graph, version):
     """Choose an equivalent parameter when the declared extents fix the operation."""
     from collections import Counter
     import numpy as np
     from onnx import AttributeProto, TensorProto, helper
-    from tensor_ops import shape
+    from tensor_ops import _TAPERS, shape
 
     # A subgraph can read an outer input without an edge on the parent node.
     if any(a.type in (AttributeProto.GRAPH, AttributeProto.GRAPHS) for n in graph.node for a in n.attribute):
@@ -951,9 +952,11 @@ def _shape_parameters(graph):
     fixed, controls = {}, {}
     for n in graph.node:
         op = n.op_type
-        pos = 0 if op == 'ConstantOfShape' else 1
+        pos = 0 if op == 'ConstantOfShape' or op in _TAPERS else 1
+        if op in ('DFT', 'STFT', 'Col2Im'):
+            pos = next((i for i in range(1, len(n.input)) if n.input[i] in inputs), len(n.input))
         if op == 'Resize':
-            pos = 3 if len(n.input) > 3 and n.input[3] else 2
+            pos = 3
         if len(n.input) <= pos or (name := n.input[pos]) not in inputs:
             continue
         try:
@@ -966,6 +969,30 @@ def _shape_parameters(graph):
             continue
         dst = outputs[0]
         attrs = {a.name: helper.get_attribute_value(a) for a in n.attribute}
+        if op in _TAPERS or op in ('DFT', 'STFT', 'Col2Im'):
+            from spectral import transform_parameters
+            from windows import block_shape
+            if op in _TAPERS:
+                params = {0: dst[0]} if len(dst) == 1 else {}
+            elif op == 'Col2Im':
+                params = {1: dst[2:], 2: block_shape(src, dst, attrs)}
+            else:
+                try:
+                    params = transform_parameters(n, attrs, src, dst, values, graph, version)
+                except (KeyError, ValueError):
+                    continue
+            for i, data in params.items():
+                if data is None or i >= len(n.input) or (key := n.input[i]) not in inputs:
+                    continue
+                if inputs[key] not in (TensorProto.INT32, TensorProto.INT64):
+                    continue
+                dtype = helper.tensor_dtype_to_np_dtype(inputs[key])
+                try:
+                    if np.shape(data) == shape(values[key]) and np.max(data) <= np.iinfo(dtype).max:
+                        fixed[key] = np.asarray(data, dtype=dtype)
+                except ValueError:
+                    continue
+            continue
         if op == 'OneHot':
             axis = attrs.get('axis', -1)
             if dims not in ((), (1,)) or not -len(dst) <= axis < len(dst):
@@ -979,16 +1006,6 @@ def _shape_parameters(graph):
                     depth = np.asarray(dst[axis]).astype(dtype)
                 if depth.item() == dst[axis]:
                     fixed[name] = depth.reshape(dims)
-            continue
-        if op == 'Resize' and pos == 2:
-            # Aligned coordinates depend only on the integer output length.
-            # Antialiasing also depends on the original, unrounded scale.
-            axes = attrs.get('axes', range(len(dst)))
-            if (attrs.get('coordinate_transformation_mode') == b'align_corners'
-                    and not attrs.get('antialias') and attrs.get('keep_aspect_ratio_policy', b'stretch') == b'stretch'
-                    and inputs[name] == TensorProto.FLOAT and dims == (len(axes),)
-                    and all(-len(dst) <= i < len(dst) for i in axes)):
-                controls[n.output[0]] = tuple(dst[i] for i in axes)
             continue
         if inputs[name] != TensorProto.INT64 or len(dims) != 1:
             continue
@@ -1010,10 +1027,6 @@ def _shape_parameters(graph):
             if any(not -len(y) <= axis < len(y) for y in outputs):
                 continue
             data = [y[axis] for y in outputs]
-        elif op == 'Col2Im':
-            # Only the image shape is fixed. Different block shapes
-            # with the same volume can produce the same output extents.
-            data = dst[2:]
         elif op in ('Resize', 'CenterCropPad'):
             axes = attrs.get('axes', range(len(dst)))
             if not axes or len(src) != len(dst) or any(not -len(dst) <= i < len(dst) for i in axes):
@@ -1082,7 +1095,7 @@ def expand_standard(model, scale_casts):
     from tensor_ops import _PROMOTE, _QUANT, lower_math
     # Resolve axis controls before expanding composite reductions. The
     # intermediate reduction can lose the declared result shape.
-    fixed, controls = _shape_parameters(model.graph)
+    fixed, controls = _shape_parameters(model.graph, version)
     # A length-zero index vector has exactly one possible value.
     for v in model.graph.input:
         t = v.type.tensor_type
@@ -1102,7 +1115,8 @@ def expand_standard(model, scale_casts):
     lower = _PROMOTE | _QUANT | {'Slice'}
     functions = {s.name for s in defs.get_all_schemas() if not s.domain
                  and s.name not in lower and (s.has_function or s.has_context_dependent_function)}
-    control = {'If', 'Loop', 'Scan'}
+    recurrent = {'RNN', 'GRU', 'LSTM'}
+    control = {'If', 'Loop', 'Scan'} | recurrent
     byte = None
     while True:
         # Infer types between expansions. The recursive inliner lacks type
@@ -1132,6 +1146,9 @@ def expand_standard(model, scale_casts):
         if branch is not None:
             if model.graph.node[branch].op_type == 'If':
                 _select_branch(model, branch)
+            elif model.graph.node[branch].op_type in recurrent:
+                from recurrent import lower_recurrent
+                lower_recurrent(model, branch)
             else:
                 _unroll(model, branch)
             continue
@@ -1151,7 +1168,7 @@ def expand_standard(model, scale_casts):
         # A schema may lack a compatible function body at this opset.
         if any(n.op_type == op and (not byte or n.output[0] not in byte) for n in model.graph.node):
             functions.remove(op)
-    if any(n.op_type in lower for n in model.graph.node) and version >= 9:
+    if any(n.op_type in lower and (version >= 9 or n.op_type == 'Upsample') for n in model.graph.node):
         onnx.checker.check_model(model)
         model = onnx.shape_inference.infer_shapes(model, check_type=True, strict_mode=True)
         g = _fold_shapes(model, _canonical_graph(model.graph, keep_outputs=True))
@@ -1201,8 +1218,10 @@ def quantized_binary(graph, shapes, dtype):
     if len(graph.input) == 2 and a.input and a.input[0] != graph.input[0].name:
         a, b = b, a
     params = {t.name: t for t in graph.initializer}
-    channel = binary.op_type == 'Mul' and shapes[1] == (*shapes[0][:2], 1, 1) and shapes[1] != shapes[0]
-    if (len(graph.input) != 2 or len(graph.output) != 1 or shapes[0] != shapes[-1] or shapes[0][0] != 1
+    dims = shapes[0]
+    channel = (len(dims) == 4 and dims[0] == 1 and binary.op_type == 'Mul'
+               and shapes[1] == (*dims[:2], 1, 1) and shapes[1] != dims)
+    if (len(graph.input) != 2 or len(graph.output) != 1 or dims != shapes[-1]
             or (not channel and shapes[1] != shapes[0])
             or any(n.attribute for n in graph.node)
             or any(p.key == 'sunstone.rounding' and p.value == 'shifted' for p in out.metadata_props)
@@ -1212,7 +1231,14 @@ def quantized_binary(graph, shapes, dtype):
             or out.input[0] != binary.output[0] or out.output[0] != graph.output[0].name
             or {name for node in (a, b, out) for name in node.input[1:]} != params.keys()):
         raise ValueError('expected compatible byte images, private dequantizations, Add or Mul and quantization')
-    _, c, h, w = shapes[0]
+    # Equal-shape elementwise operations care only about storage order.
+    # Keep the last two axes contiguous and fold the rest into planes.
+    if max(dims[-2:]) > 65535:
+        if channel:
+            raise ValueError('channel multiplier exceeds image addressing')
+        c, h, w = math.prod(dims), 1, 1
+    else:
+        c, h, w = math.prod(dims[:-2]), (1, *dims)[-2], dims[-1]
     kind = binary.op_type.lower() + ('-i8' if dtype == TensorProto.INT8 else '-u8')
     if q31_rounding(binary, dtype):
         kind += '-q31'
@@ -1416,7 +1442,7 @@ def compile_args(model, formats, affine=None, calibration=None, weight_scales=No
         valid_rank = 2 <= len(dims) <= 6 if product else len(dims) == rank
         if classifier and value.name == inputs[0]:
             valid_rank = len(dims) == 4
-        if binary or ops == ('Gather',):
+        if binary or qbinary or ops == ('Gather',):
             valid_rank = 1 <= len(dims) <= 6
         if tensor.elem_type != element or not valid_rank or min(dims) <= 0:
             expected = 'rank 2 to 6' if product else 'rank 1 to 6' if binary or ops == ('Gather',) else f'rank {rank}'

@@ -1369,6 +1369,19 @@ else:
             expected, = ReferenceEvaluator(fixed).run(None, dict(x=x))
             assert emulate(path, work / 'npucc', dict(x=x))['y'] == expected.tobytes()
 
+        # A reverse recurrence skips the padded suffix before touching state.
+        step = node('RNN', ['x', 'W', 'R', '', 'n'], ['y', 'end'], hidden_size=1,
+                    activations=['Relu'], direction='reverse')
+        params = [helper.make_tensor(k, 1, [1, 1, 1], [v]) for k, v in (('W', 1.), ('R', .5))]
+        inputs = [info('x', 1, [2, 2, 1]), info('n', 6, [2])]
+        outputs = [info('y', 1, [2, 1, 2, 1]), info('end', 1, [1, 2, 1])]
+        m = helper.make_model(helper.make_graph([step], 'reverse', inputs, outputs, params))
+        path = d / 'reverse-rnn'
+        compile_sequence(m, None, work / 'npucc', path, fuse=True)
+        data = np.array([1, 2, 3, 9], '<f4').reshape(2, 2, 1)
+        got = emulate(path, work / 'npucc', dict(x=data, n=np.array([2, 1], '<i4')))
+        assert got == dict(y=np.array([2.5, 2, 3, 0], '<f4').tobytes(), end=np.array([2.5, 2], '<f4').tobytes())
+
         # Read one axis backwards, accumulate in body order, then reverse
         # the output axis. A later node can reuse the body's local name.
         seq = np.arange(6, dtype='<f4').reshape(2, 3)
@@ -1455,6 +1468,24 @@ else:
         compile_sequence(model, None, work / 'npucc', path, fuse=True)
         assert emulate(path, work / 'npucc', dict(x=x))['y'] == expected.tobytes()
 
+        # Q31 rounds the high product first. With gain 1/4 the products
+        # for -1 and 1 round to 0 and 1 before the final right shift.
+        from quantize import requantize_i32
+        x = np.array([-1024, -3, -2, -1, 0, 1, 2, 3, 1024], '<i4')
+        # For Mean, centered sums of ±2 distinguish division of the
+        # fixed multiplier by three from rounding a gain of 1/6.
+        for gain, divisor, expected in [
+                (.25, 1, [-128, -6, -6, -5, -5, -4, -4, -4, 127]),
+                (1.6, 1, [-128, -10, -8, -7, -5, -3, -2, 0, 127]),
+                (.5, 3, [-128, -6, -6, -5, -5, -5, -4, -4, 127])]:
+            nodes, params = [], {}
+            requantize_i32(nodes, params, 'x', 'y', gain, -5, np.int8, divisor=divisor)
+            g = helper.make_graph(nodes, 'scale', [info('x', 6, x.shape)], [info('y', 3, x.shape)],
+                                  [numpy_helper.from_array(v, k) for k, v in params.items()])
+            path = d / f'scale-{gain}'
+            compile_sequence(helper.make_model(g), None, work / 'npucc', path, fuse=True)
+            assert emulate(path, work / 'npucc', dict(x=x))['y'] == np.array(expected, 'i1').tobytes()
+
         # The first dot product is 2^24 + 1. Both it and 3 * float32(1/6)
         # would round to a false tie if scaled in binary32. The fourth
         # column has a real tie and the fifth saturates after the offset.
@@ -1476,6 +1507,22 @@ else:
         total = (a.astype('i4') - params['za'][:, None]) @ b.astype('i4')
         assert out['total'] == total.tobytes()
         assert out['q'] == np.array([[4, 2, 3, 3, 3], [0, 6, 2, 5, -128]], 'i1').tobytes()
+
+        # Padding contributes centered zero. The first biased sum is
+        # 2^24 + 1, one count above a tie at the first channel's scale.
+        inputs = dict(x=np.array([[[4, 5]]], 'u1'), sx=np.float32(1), zx=np.uint8(3),
+                      w=np.array([[[2, 2]], [[-1, 3]]], 'i1'), sw=np.array([2**-25, .5], 'f'),
+                      zw=np.array([1, 1], 'i1'), sy=np.float32(1), zy=np.int8(3),
+                      b=np.array([2**24, -1], 'i4'))
+        nodes = [node('ConvInteger', ['x', 'w', 'zx', 'zw'], ['total'], pads=[1, 0]),
+                 node('QLinearConv', list(inputs), ['q'], pads=[1, 0])]
+        ports = [info(k, helper.np_dtype_to_tensor_dtype(v.dtype), v.shape) for k, v in inputs.items()]
+        g = helper.make_graph(nodes, 'live filters', ports, [info('total', 6, [1, 2, 2]), info('q', 3, [1, 2, 2])])
+        path = d / 'integer-convolution'
+        compile_sequence(helper.make_model(g), None, work / 'npucc', path, fuse=True)
+        out = emulate(path, work / 'npucc', inputs)
+        assert out['total'] == np.array([1, 3, 2, 2], 'i4').tobytes()
+        assert out['q'] == np.array([4, 4, 3, 3], 'i1').tobytes()
 
         # Odd frames distinguish the inverse length from the even default.
         # Check the intermediate spectrum so opposite sign errors cannot cancel.
@@ -1547,6 +1594,16 @@ else:
         expected, = ReferenceEvaluator(model).run(None, dict(x=x))
         got = np.frombuffer(emulate(path, work / 'npucc', dict(x=x))['y'], '<f4').reshape(expected.shape)
         np.testing.assert_allclose(got, expected, rtol=1e-5, atol=1e-6)
+
+        # Pack a nontrailing axis, preserving units beyond FP32 and wrapping at 32 bits.
+        x = np.array([[2**24, 2**31-1], [1, 1], [-2**24, 0]], '<i4')
+        op = node('ReduceSum', ['x', 'axes'], ['y'], keepdims=0)
+        g = helper.make_graph([op], 'intsum', [info('x', T.INT32, x.shape)], [info('y', T.INT32, [2])],
+                              [helper.make_tensor('axes', T.INT64, [1], [-2])])
+        model = helper.make_model(g, opset_imports=[helper.make_opsetid('', 18)])
+        path = d / 'intsum'
+        compile_sequence(model, None, work / 'npucc', path, fuse=True)
+        assert emulate(path, work / 'npucc', dict(x=x))['y'] == struct.pack('<2i', 1, -2**31)
 
         # A fixed output fixes the reduced middle axis despite the repeated
         # extent. Dropping the axis makes the two reductions ambiguous.
@@ -1735,6 +1792,23 @@ else:
         y, same = ReferenceEvaluator(model).run(None, feeds)
         assert emulate(path, work / 'npucc', feeds) == dict(y=y.tobytes(), same=same.tobytes())
 
+        # Softmax rounds Sub, Exp and ReduceSum independently. Accumulate
+        # before rounding the sum. Sequential BF16 stops adding ones at 256.
+        for kind in (T.FLOAT16, T.BFLOAT16):
+            dtype = helper.tensor_dtype_to_np_dtype(kind)
+            x = np.zeros((3, 512), dtype)
+            x[1:, :] = -np.inf
+            x[1, :5] = [0, -1, -2, -3, -16]
+            x[2, :3] = [.75, .125, -.1]
+            model = helper.make_model(helper.make_graph([node('Softmax', ['x'], ['y'])], 'narrow',
+                                      [info('x', kind, x.shape)], [info('y', kind, x.shape)]),
+                                      opset_imports=[helper.make_opsetid('', 18)])
+            path = d / f'softmax-{kind}'
+            compile_sequence(model, None, work / 'npucc', path, fuse=True)
+            exp = np.exp(x - x.max(-1, keepdims=True))
+            total = exp.sum(-1, dtype='f4', keepdims=True).astype(dtype)
+            assert emulate(path, work / 'npucc', dict(x=x.tobytes()))['y'] == (exp / total).tobytes()
+
         # Probabilities near one expose rounding the denominator too early.
         x = np.array([0, -18, -18], dtype='<f4')
         model = helper.make_model(helper.make_graph([node('LogSoftmax', ['x'], ['y'])], 'logp',
@@ -1822,6 +1896,22 @@ else:
         actual = emulate(path, work / 'npucc', dict(x=x))
         for v, ref in zip(outputs, ReferenceEvaluator(model).run(None, dict(x=x)), strict=True):
             np.testing.assert_allclose(np.frombuffer(actual[v.name], '<f4'), ref.ravel(), rtol=1e-5, atol=2e-6)
+
+        # The two binary32 values around 9/10 yield the same seven
+        # positions, but output 4 falls on opposite sides of a nearest tie.
+        x = np.arange(8, dtype='<f4')
+        nodes = [node('Resize', ['x', '', 'scale'], [mode], mode=mode) for mode in ('nearest', 'linear')]
+        g = helper.make_graph(nodes, 'live-scales', [info('x', 1, x.shape), info('scale', 1, [1])],
+                              [info(n.output[0], 1, [7]) for n in nodes])
+        model = helper.make_model(g, opset_imports=[helper.make_opsetid('', 19)])
+        path = d / 'live-resize'
+        compile_sequence(model, None, work / 'npucc', path, fuse=True)
+        for scale, pixel in ((np.float32(.9), 5), (np.nextafter(np.float32(.9), np.float32(1)), 4)):
+            feeds = dict(x=x, scale=np.array([scale], '<f4'))
+            got = emulate(path, work / 'npucc', feeds)
+            nearest, linear = ReferenceEvaluator(model).run(None, feeds)
+            assert got['nearest'] == nearest.tobytes() and nearest[4] == pixel
+            np.testing.assert_allclose(np.frombuffer(got['linear'], '<f4'), linear, atol=1e-6)
 
         # The same output can admit two different sampling grids. For
         # 4 x 6 -> 3 x 5, both 3/4 and 5/6 round to the declared size.
@@ -2358,6 +2448,20 @@ else:
         model.graph.node[0].domain = 'unknown'
         with np.testing.assert_raises_regex(ValueError, 'domain'):
             compile_sequence(model, None, work / 'npucc', d / 'unknown')
+
+        # 128 * 128.125 = 16400 rounds to 16384 in port B's correction.
+        # Centering that input on port A preserves the zero and the scale.
+        nodes = [node('DequantizeLinear', ['a', 's', 'z'], ['u']),
+                 node('DequantizeLinear', ['b', 't', 'h'], ['v']),
+                 node('Add', ['u', 'v'], ['sum']), node('QuantizeLinear', ['sum', 's', 'z'], ['y'])]
+        params = [helper.make_tensor(k, t, [], [x]) for k, t, x in
+                  [('s', 1, 1), ('t', 1, 128.125), ('z', 2, 0), ('h', 2, 128)]]
+        a, b, y = [info(k, 2, [1, 1, 1, 4]) for k in 'aby']
+        model = helper.make_model(helper.make_graph(nodes, 'add', [a, b], [y], params))
+        path = d / 'centered'
+        compile_sequence(model, None, work / 'npucc', path, fuse=True)
+        data = dict(a=bytes([0, 1, 200, 255]), b=bytes([128, 129, 127, 130]))
+        assert emulate(path, work / 'npucc', data)['y'] == bytes([0, 129, 72, 255])
 
         # The gate DQ occurs before the image DQ. Port order must follow
         # the broadcast, preserving the scales and every intermediate Q.

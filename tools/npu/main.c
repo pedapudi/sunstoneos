@@ -720,7 +720,7 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
         if (half) return npu_half_binary(b, binary, na, x, nb, z);
         return npu_binary(b, binary, na, x, nb, z, q[0], q[1], q[2]);
     }
-    if (n >= 5 && (!strcmp(a[0], "reduce") || !strcmp(a[0], "reduce-f32"))) {
+    if (n >= 5 && (!strcmp(a[0], "reduce") || !strncmp(a[0], "reduce-", 7))) {
         unsigned op = 0;
         while (op <= REDUCE_ARGMIN_LAST && strcmp(a[1], npu_reductions[op])) ++op;
         int split = 2;
@@ -731,13 +731,21 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
         for (int i = 0; i < nx; ++i) x[i] = number(a[split-1-i]);
         for (int i = 0; i < ny; ++i) y[i] = number(a[n-1-i]);
         if (!strcmp(a[0], "reduce-f32")) return npu_reduce_f32(b, op, nx, x, ny, y);
-        return npu_reduce(b, op, nx, x, ny, y);
+        if (!strcmp(a[0], "reduce")) return npu_reduce(b, op, nx, x, ny, y);
+        return op == REDUCE_SUM ? npu_reduce_sum(b, wire_format(a[0]+7), nx, x, ny, y) : 0;
     }
     if (!strcmp(a[0], "softmax-u8") || !strcmp(a[0], "softmax-i8") ||
         !strcmp(a[0], "softmax") || !strcmp(a[0], "softmax-f32")) {
         int sign = !strcmp(a[0], "softmax-i8"), bytes = sign || !strcmp(a[0], "softmax-u8");
         int codes = bytes && !strcmp(a[n-1], sign ? "i8" : "u8");
         if (codes) --n;
+        enum npu_reduction op = ROW_SOFTMAX;
+        if (!strcmp(a[0], "softmax-f32") && !strncmp(a[n-1], "round=", 6)) {
+            const char *to = a[--n] + 6;
+            if (!strcmp(to, "f16")) op = ROW_SOFTMAX_F16;
+            else if (!strcmp(to, "bf16")) op = ROW_SOFTMAX_BF16;
+            else return 0;
+        }
         int row = !strcmp(a[n-1], "row");
         uint32_t cols = 0;
         if (row) --n;
@@ -750,7 +758,7 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
         uint32_t sizes[6];
         for (int i = 0; i < rank; ++i) sizes[i] = number(a[rank-i]);
         if (!strcmp(a[0], "softmax-f32"))
-            return row ? 0 : npu_softmax_f32(b, rank, sizes, cols ? cols : sizes[0]);
+            return row ? 0 : npu_softmax_f32(b, op, rank, sizes, cols ? cols : sizes[0]);
         struct npu_affine q = bytes ? affine(a+n-2, sign) : (struct npu_affine){0};
         return npu_encode_softmax(b, rank, sizes, bytes ? &q : NULL, sign, cols, row, codes);
     }
@@ -1101,11 +1109,12 @@ int main(int argc, char **argv)
               "npucc compile glu ROWS COLS [INPUT_F] OUTPUT_F\n"
               "npucc compile reciprocal DIMS... f16|F\n"
               "npucc compile reduce[-f32] sum|mean|max|min DIMS... to DIMS...\n"
+              "npucc compile reduce-{i32,u32,i64,u64} sum DIMS... to DIMS...\n"
               "npucc compile reduce-f32 prod|argmax[-last]|argmin[-last] DIMS... to DIMS...\n"
               "npucc compile topk TYPE AXIS K LARGEST DIMS...\n"
               "npucc compile cumsum TYPE AXIS REVERSE EXCLUSIVE DIMS...\n"
               "npucc compile softmax DIMS... [cols=N|row]\n"
-              "npucc compile softmax-f32 DIMS... [cols=N]\n"
+              "npucc compile softmax-f32 DIMS... [cols=N] [round=f16|bf16]\n"
               "npucc compile softmax-u8 DIMS... XS XZ [cols=N|row] [u8]\n"
               "npucc compile softmax-i8 DIMS... XS XZ [cols=N|row] [i8]\n"
               "npucc compile deep ROWS COLS\n"

@@ -1,4 +1,4 @@
-"""ONNX resampling with static Resize filters or runtime GridSample coordinates."""
+"""ONNX resampling with static filters and runtime sampling coordinates."""
 import math
 
 import numpy as np
@@ -63,7 +63,120 @@ def _filter(x, size, scale, mode, a):
     return i.clip(0, size - 1).ravel(), w.ravel()
 
 
-def resize(n, a, t, emit, vector, lit, reduce, g, version):
+def _nearest(scale, size, count, coord, rounding, emit, vector, lit):
+    # Every admissible binary32 scale lies in [count/size, (count+1)/size).
+    # Scaling by this power of two makes it integral with at most 25 bits.
+    # Integer division then resolves even points just to either side of a tie.
+    if coord == b'pytorch_half_pixel' and count == 1:
+        return vector([0])
+    shift = 23 + math.ceil(math.log2(size / count))
+    p = emit('Cast', emit('Cast', emit('Mul', scale, lit(1 << shift)), to=T.INT32), to=T.INT64)
+    den = emit('Add', p, p)
+    # x = (2*j + origin) * 2**shift / (2*p) + offset/2.
+    if coord in (b'half_pixel', b'pytorch_half_pixel'):
+        origin, offset = 1, -1
+    elif coord == b'asymmetric':
+        origin, offset = 0, 0
+    elif coord == b'tf_half_pixel_for_nn':
+        origin, offset = 1, 0
+    elif coord == b'half_pixel_symmetric':
+        origin, offset = 1 - count, size - 1
+    else:
+        raise ValueError('unsupported live nearest coordinates')
+    if rounding not in (b'floor', b'ceil', b'round_prefer_ceil', b'round_prefer_floor'):
+        raise ValueError('unsupported nearest rounding')
+    offset += 0 if rounding == b'floor' else 2 if rounding == b'ceil' else 1
+    strict = int(rounding in (b'ceil', b'round_prefer_floor'))
+    num = vector([((2*j + origin) << shift) - strict for j in range(count)])
+    if offset % 2:
+        num = emit('Add', num, p)
+    if origin < 0 or (origin == 0 and rounding == b'ceil'):
+        # ONNX integer Div truncates towards zero. Remove the Euclidean
+        # remainder first so a negative centered coordinate rounds down.
+        num = emit('Sub', num, emit('Mod', num, den))
+    index = emit('Div', num, den)
+    if offset // 2:
+        index = emit('Add', index, vector([offset // 2]))
+    zero, last = vector([0]), vector([size - 1])
+    index = emit('Where', emit('Less', index, zero), zero, index)
+    return emit('Where', emit('Less', last, index), last, index)
+
+
+def _cubic(d, c, emit, lit):
+    # Keys kernel for distances below two pixels.
+    inner = emit('Sub', emit('Mul', lit(c+2), d), lit(c+3))
+    inner = emit('Add', lit(1), emit('Mul', emit('Mul', d, d), inner))
+    outer = emit('Mul', lit(c), emit('Sub', d, lit(1)))
+    tail = emit('Sub', d, lit(2))
+    outer = emit('Mul', outer, emit('Mul', tail, tail))
+    return emit('Where', emit('Less', d, lit(1)), inner, outer)
+
+
+def _live_filter(size, count, coord, mode, a, scale, bounds, emit, vector, lit, reduce, quotient):
+    if mode == b'nearest':
+        indices = _nearest(scale, size, count, coord, a.get('nearest_mode', b'round_prefer_floor'), emit, vector, lit)
+        return indices, None, None, 1
+
+    def row(v):
+        return vector(v.tolist(), T.FLOAT)
+
+    j = np.arange(count, dtype=np.float64)
+    zero, last = lit(0), lit(size - 1)
+
+    def clamp(v):
+        return emit('Min', emit('Max', v, zero), last)
+
+    outside = None
+    if coord == b'tf_crop_and_resize':
+        start, end = bounds
+        span = count - 1 if count > 1 else 2
+        r = j if count > 1 else j + 1
+        center = emit('Add', emit('Mul', start, row(span-r)), emit('Mul', end, row(r)))
+        outside = emit('Or', emit('Less', center, zero), emit('Less', lit(span), center))
+        u = clamp(quotient(emit('Mul', center, last), lit(span))) if size > 1 else row(j * 0)
+        if size == 1:
+            outside = None
+    elif coord == b'align_corners':
+        u = row(j * (size - 1) / max(count - 1, 1))
+    elif coord == b'pytorch_half_pixel' and count == 1:
+        u = row(j)
+    elif coord == b'asymmetric':
+        u = quotient(row(j), scale)
+    elif coord == b'half_pixel_symmetric':
+        u = emit('Add', quotient(row(j - (count-1)/2), scale), lit((size-1)/2))
+    elif coord in (b'half_pixel', b'pytorch_half_pixel', b'tf_half_pixel_for_nn'):
+        u = quotient(row(j + .5), scale)
+        if coord != b'tf_half_pixel_for_nn':
+            u = emit('Sub', u, lit(.5))
+    else:
+        raise ValueError('unsupported Resize coordinate transformation')
+
+    # count <= size * scale bounds the largest antialias footprint. Mask
+    # taps beyond the actual support when a runtime scale needs fewer.
+    width = 1 if mode == b'linear' else 2
+    aa = a.get('antialias') and count < size
+    radius = (width*size + count-1) // count if aa else width
+    taps = 2 * radius
+    if count * taps > 65535:
+        raise ValueError('Resize filter exceeds the Gather image height')
+    u = emit('Reshape', u, vector([count, 1]))
+    idx = emit('Add', emit('Floor', u), vector(range(1-radius, 1+radius), T.FLOAT))
+    pos = clamp(idx)
+    d = emit('Abs', emit('Sub', u, idx))
+    if aa:
+        d = emit('Mul', d, scale)
+    w = emit('Sub', lit(1), d) if mode == b'linear' else _cubic(d, a.get('cubic_coeff_a', -.75), emit, lit)
+    if aa:
+        w = emit('Where', emit('Less', d, lit(width)), w, zero)
+    if a.get('exclude_outside'):
+        w = emit('Where', emit('Equal', idx, pos), w, zero)
+    w = quotient(w, reduce('ReduceSum', w, [-1]))
+    flat = vector([count * taps])
+    return emit('Reshape', emit('Cast', pos, to=T.INT32), flat), emit('Reshape', w, flat), outside, taps
+
+
+def resize(n, a, values, constants, emit, vector, lit, reduce, quotient, version):
+    t = values[n.input[0]]
     x = n.input[0]
     dims = [d.dim_value for d in t.shape.dim]
     rank = len(dims)
@@ -74,7 +187,8 @@ def resize(n, a, t, emit, vector, lit, reduce, g, version):
     axes = [i % rank for i in axes]
     mode = a.get('mode', b'nearest')
     coord = a.get('coordinate_transformation_mode', b'half_pixel')
-    if version == 10:
+    legacy = version == 10 or n.op_type == 'Upsample'
+    if legacy:
         coord, a['nearest_mode'] = b'asymmetric', b'floor'
     if mode not in (b'nearest', b'linear', b'cubic') or (mode == b'nearest' and a.get('antialias')):
         raise ValueError('unsupported Resize filter')
@@ -82,22 +196,47 @@ def resize(n, a, t, emit, vector, lit, reduce, g, version):
     def parameter(pos, length):
         if pos >= len(n.input) or not n.input[pos]:
             return []
-        v = next((v for v in g.initializer if v.name == n.input[pos]), None)
-        if (v is None or v.data_location or v.external_data or v.HasField('segment')
+        name = n.input[pos]
+        v = constants.get(name)
+        if v is None:
+            spec = values.get(name)
+            if (spec is None or len(spec.shape.dim) != 1 or not spec.shape.dim[0].HasField('dim_value')
+                    or spec.shape.dim[0].dim_value not in (0, length)):
+                raise ValueError('Resize needs vectors matching its axes')
+            return name if spec.shape.dim[0].dim_value else []
+        if (v.data_location or v.external_data or v.HasField('segment')
                 or len(v.dims) != 1 or v.dims[0] not in (0, length)):
             raise ValueError('Resize needs constant vectors matching its axes')
         return numpy_helper.to_array(v).tolist()
 
     crop = coord == b'tf_crop_and_resize'
     roi = parameter(1, 2 * len(axes)) if crop else []
-    scales = parameter(1 if version == 10 else 2, len(axes))
+    scales = a.get('scales') or parameter(1 if legacy else 2, len(axes))
     sizes = parameter(3, len(axes))
     policy = a.get('keep_aspect_ratio_policy', b'stretch')
-    if (bool(scales) == bool(sizes) or (crop and not roi) or not np.isfinite(roi + scales).all()
-            or min(scales or sizes) <= 0):
+    if (bool(scales) == bool(sizes) or (crop and not roi)
+            or any(not np.isfinite(v).all() for v in (roi, scales) if not isinstance(v, str))):
         raise ValueError('invalid Resize geometry')
-    ratios = ([s.as_integer_ratio() for s in scales] if scales else
-              [(d, dims[i]) for d, i in zip(sizes, axes)])
+    live_scale = isinstance(scales, str)
+    live_roi = isinstance(roi, str)
+    if live_scale or isinstance(sizes, str):
+        out = values.get(n.output[0])
+        dst = [d.dim_value for d in out.shape.dim] if out else []
+        if policy != b'stretch':
+            raise ValueError('Resize needs constant vectors for ambiguous aspect ratios')
+        if len(dst) != rank or min(dst) <= 0 or any(dst[i] != dims[i] for i in range(rank) if i not in axes):
+            raise ValueError('live Resize needs fixed output dimensions')
+        sizes = [dst[i] for i in axes]
+        # Aligned and crop grids depend on the extents alone, except
+        # that antialiasing uses the unrounded scale to set filter width.
+        if (crop or coord == b'align_corners') and not a.get('antialias'):
+            live_scale = False
+    if live_roi and (mode == b'nearest' or values[roi].elem_type != T.FLOAT):
+        raise ValueError('live Resize crop needs FP32 bounds and a weighted filter')
+    if min(sizes or scales) <= 0 or (n.op_type == 'Upsample' and not live_scale and min(scales) < 1):
+        raise ValueError('invalid Resize geometry')
+    ratios = ([(d, dims[i]) for d, i in zip(sizes, axes)] if sizes else
+              [s.as_integer_ratio() for s in scales])
     if policy != b'stretch':
         if scales or policy not in (b'not_larger', b'not_smaller'):
             raise ValueError('invalid Resize aspect ratio policy')
@@ -119,22 +258,38 @@ def resize(n, a, t, emit, vector, lit, reduce, g, version):
         size = dims[pos]
         p, q = ratios[k]
         count = sizes[k] if sizes else size * p // q
-        bounds = (roi[k], roi[k + len(axes)]) if crop else (0, 1)
-        if p == q and bounds == (0, 1) and coord != b'tf_half_pixel_for_nn':
+        if size == count == 1:
             continue
+        if not (live_scale or live_roi):
+            bounds = (roi[k], roi[k + len(axes)]) if crop else (0, 1)
+            if p == q and bounds == (0, 1) and coord != b'tf_half_pixel_for_nn':
+                continue
         if not 1 <= count <= 65535 or size > 65535:
             raise ValueError('invalid Resize Gather extent')
-        u = _coordinates(coord, size, count, (p, q), bounds)
-        outside = (u < 0) | (u > size - 1) if crop else None
-        indices, weights = _filter(u.clip(0, size - 1) if crop else u, size, p / q, mode, a)
+        if live_scale or live_roi:
+            scale = emit('Gather', scales, vector([k])) if live_scale else lit(p / q)
+            bounds = None
+            if crop:
+                bounds = [emit('Gather', roi, vector([i])) if live_roi else lit(roi[i])
+                          for i in (k, k + len(axes))]
+            indices, weights, outside, taps = _live_filter(
+                size, count, coord, mode, a, scale, bounds, emit, vector, lit, reduce, quotient)
+        else:
+            u = _coordinates(coord, size, count, (p, q), bounds)
+            outside = (u < 0) | (u > size - 1) if crop else None
+            outside = vector(outside.tolist(), T.BOOL) if crop and outside.any() else None
+            indices, weights = _filter(u.clip(0, size - 1) if crop else u, size, p / q, mode, a)
+            taps = len(indices) // count
+            indices = vector(indices.tolist())
+            weights = vector(weights.tolist(), T.FLOAT) if weights is not None else None
         # Gather stacks leading batches into a 16-bit image height. Move
         # them behind the selected axis when they do not fit there.
-        if math.prod(dims[:pos]) * max(size, len(indices)) > 65535:
+        if math.prod(dims[:pos]) * max(size, count * taps) > 65535:
             x = emit('Transpose', x, perm=[pos] + [i for i in range(rank) if i != pos])
             dims.insert(0, dims.pop(pos))
             order.insert(0, order.pop(pos))
             pos = 0
-        x = emit('Gather', x, vector(indices.tolist()), axis=pos)
+        x = emit('Gather', x, indices, axis=pos)
         dims[pos] = count
         if weights is None and not crop:
             continue
@@ -144,14 +299,14 @@ def resize(n, a, t, emit, vector, lit, reduce, g, version):
             dims.append(dims.pop(pos))
             order.append(order.pop(pos))
         if weights is not None:
-            x = emit('Mul', x, vector(weights.tolist(), T.FLOAT))
+            x = emit('Mul', x, weights)
             outer = dims[:-1] if rank < 6 else [math.prod(dims[:-1])]
-            x = emit('Reshape', x, vector([*outer, count, len(weights) // count]))
+            x = emit('Reshape', x, vector([*outer, count, taps]))
             x = reduce('ReduceSum', x, [-1], keep=0)
             if rank == 6:
                 x = emit('Reshape', x, vector(dims))
-        if crop and outside.any():
-            x = emit('Where', vector(outside.tolist(), T.BOOL), lit(a.get('extrapolation_value', 0)), x)
+        if outside is not None:
+            x = emit('Where', outside, lit(a.get('extrapolation_value', 0)), x)
     if order != list(range(rank)):
         x = emit('Transpose', x, perm=[order.index(i) for i in range(rank)])
     return emit('Cast', x, to=t.elem_type) if promote else x
@@ -242,13 +397,7 @@ def grid_sample(n, a, values, emit, vector, lit, reduce, round_even, version):
             if mode == b'linear':
                 weights = emit('Sub', lit(1), d)
             else:
-                # Keys cubic kernel with a = -3/4, factored as in Resize.
-                inner = emit('Sub', emit('Mul', lit(1.25), d), lit(2.25))
-                inner = emit('Add', lit(1), emit('Mul', emit('Mul', d, d), inner))
-                outer = emit('Mul', lit(-.75), emit('Sub', d, lit(1)))
-                tail = emit('Sub', d, lit(2))
-                outer = emit('Mul', outer, emit('Mul', tail, tail))
-                weights = emit('Where', emit('Less', d, lit(1)), inner, outer)
+                weights = _cubic(d, -.75, emit, lit)
         if padding == b'zeros':
             weights = emit('Where', emit('Equal', idx, pos), weights, lit(0))
         if weights is not None:

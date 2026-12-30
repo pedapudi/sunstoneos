@@ -72,10 +72,13 @@ casts, and dense products with bias. The SDK's own dense export also
 matched all 70 results. A linked grouped transposed convolution with live
 weights and bias matched an independent scatter calculation.
 
-FP16 causal attention has a separate host discrepancy. In ONNX 1.24's
-`test_attention_4d_causal_fp16` two of 192 results missed tolerance by
-up to 0.0004883 absolute error. Computing just the reference Softmax in
-FP32 reproduced all 192 native results. Keep the original tolerance.
+Two of 192 FP16 causal attention results originally missed ONNX 1.24's
+tolerance. Rounding the difference, exponential and sum at the Softmax
+operation boundaries fixed both. All four FP16 cases matched in host
+emulation. Four BF16 cases still differ. Rounding each addition in
+BF16, as the reference does, stops counting equal unit weights at 256.
+The compiler accumulates in FP32 and rounds the sum once, so a uniform
+512-element row stays normalized.
 
 On 3-1 the integer, indexing and masked Softmax [run](evidence/npu.jsonl)
 (`1798592362611864120-d63a8034`) matched all 1,295,533 bytes across 16

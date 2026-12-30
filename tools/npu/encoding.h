@@ -94,9 +94,14 @@ size_t npu_scatter(struct npu_buffer out, struct npu_scatter);
 /* Axis zero is innermost. Accumulate in order, wrapping integer sums. */
 size_t npu_cumsum(struct npu_buffer, unsigned format, unsigned rank, const uint32_t *sizes,
                   unsigned axis, unsigned reverse, unsigned exclusive);
+/* One wrapping integer sum per packed row. */
+size_t npu_reduce_sum(struct npu_buffer, unsigned format, unsigned rank, const uint32_t *sizes,
+                      unsigned out_rank, const uint32_t *result);
 /* Each packed row has cols logits. Negative infinity masks a score.
- * A row consisting entirely of masks returns zeros. */
-size_t npu_softmax_f32(struct npu_buffer, unsigned rank, const uint32_t *sizes, uint32_t cols);
+ * A row consisting entirely of masks returns zeros. ROW_SOFTMAX_F16
+ * and ROW_SOFTMAX_BF16 round the differences, exponentials and row sum.
+ * The input and output ports remain binary32. */
+size_t npu_softmax_f32(struct npu_buffer, enum npu_reduction, unsigned rank, const uint32_t *sizes, uint32_t cols);
 size_t npu_mean_bytes(struct npu_buffer, const uint32_t size[3], struct npu_affine input,
                       struct npu_affine output, int sign, int away);
 size_t npu_encode_add(struct npu_buffer, const uint32_t size[3], const struct npu_affine q[3], int sign);

@@ -66,7 +66,11 @@ the compiler can derive it. For example, reducing `[3,2,2]` to `[3,1,2]`
 while keeping dimensions determines axis 1. If axes are ambiguous,
 bind them explicitly. A fixed branch, a loop with a known trip count
 and invariant continuation, or a fixed-length scan can be expanded
-before scheduling. Runtime-dependent termination needs another path.
+before scheduling. RNN, GRU and LSTM can use forward, reverse and
+bidirectional scans with per-example sequence lengths. The compiler
+projects all input steps together and unrolls state updates. FP16 and
+FP32 inputs use FP32 states internally. Scheduled work grows with the
+declared step count. Runtime-dependent termination needs another path.
 
 For `Compress`, `NonZero` and `Range`, declare the exact positive result
 length in the output or intermediate tensor type. A constant mask can
@@ -195,7 +199,10 @@ resize, channel padding and contiguous channel slices. INT8 uses planar input an
 with one scale or a scale per output channel. Saturation can implement
 a fused ReLU, ReLU6 or ReLU_N1_TO_1 when the output range matches the
 clamp. Otherwise a lookup clips the rounded codes.
-Add and Mul accept equal images. Mul can also take one gain per channel.
+Add and Mul accept equal shapes. Image Mul also accepts one gain per
+channel. Quantized LiteRT indexing and reordering preserve the codes.
+Comparisons round each operand in units of 1/256. Batch products, Sum
+and Mean accumulate centered INT32 values before integer rescaling.
 Private chains of pointwise operations with scalar constants between
 dequantization and quantization use a single 256-entry lookup. Each
 explicit quantization still rounds. A visible intermediate ends the chain.
@@ -299,6 +306,7 @@ are dictionaries of raw tensor bytes by name.
 | `bitcast FROM TO DIMS...` | Unquantized types with the same byte width, including `f64` | ONNX `BitCast` preserves shape and every bit, including NaN payloads |
 | `cast FROM TO DIMS...` | Integer and boolean types above, plus `f16`, `f32` and `bf16` except with `i64` or `u64` | Same shape with new element type |
 | `cumsum TYPE AXIS REVERSE EXCLUSIVE DIMS...` | `f32`, `i32`, `u32`, `i64` or `u64`, zero-based axis, two 0/1 flags | Same shape and type |
+| `reduce-TYPE sum DIMS... to OUT_DIMS...` | Contiguous rows of `i32`, `u32`, `i64` or `u64` | One wrapping sum per row of the same type |
 | `reduce-f32 OP DIMS... to OUT_DIMS...` | Contiguous rows, `sum`, `mean`, `max` or `min` | One binary32 value per row. Use `reduce` for binary16 |
 | `expand TYPE RANK DIMS... OUT_DIMS...` | Packed tensor | Broadcast to the target shape |
 | `slice TYPE AXIS START COUNT STEP DIMS...` | Packed tensor with a positive step | Selected elements of one axis |

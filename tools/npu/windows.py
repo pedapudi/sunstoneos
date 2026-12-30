@@ -260,16 +260,47 @@ def spatial_command(graph, src, dst):
     return [['compile', 'spatial-f32', mode, *map(str, args)]], data
 
 
+def _geometry(a, rank):
+    strides = a.get('strides', [1] * rank)
+    dilations = a.get('dilations', [1] * rank)
+    pads = a.get('pads', [0] * (2 * rank))
+    if (rank < 2 or len(strides) != rank or len(dilations) != rank or len(pads) != 2 * rank
+            or min(*strides, *dilations) <= 0 or min(pads) < 0):
+        raise ValueError('invalid Col2Im geometry')
+    return strides, dilations, pads
+
+
+def block_shape(src, dst, a):
+    """Prove a Col2Im block when every axis must attain its upper bound."""
+    from math import isqrt
+
+    rank = len(dst) - 2
+    strides, dilations, pads = _geometry(a, rank)
+    # Reject inputs larger than the address space before taking divisors.
+    if len(src) != 3 or src[1] % dst[1] or prod(src) >= 2**32:
+        return None
+    volume, count = src[1] // dst[1], src[2]
+    divisors = {k for d in range(1, isqrt(volume)+1) if volume % d == 0 for k in (d, volume//d)}
+    spans = [d + pads[i] + pads[i+rank] - 1 for i, d in enumerate(dst[2:])]
+    limits = [span // s + 1 for span, s in zip(spans, strides)]
+    total = prod(limits)
+    block = []
+    for span, s, dilation, limit in zip(spans, strides, dilations, limits):
+        # Each grid extent divides the number of columns. Even with
+        # unit taps on all other axes it has to supply enough columns.
+        other = total // limit
+        block.append(max((k for k in divisors
+                          if (g := (span - (k-1)*dilation) // s + 1) * other >= count
+                          and count % g == 0), default=0))
+    return block if prod(block) == volume else None
+
+
 def _col2im(n, a, src, dst, constants, view, emit, vector, lit, reduce):
     image = _parameter(n, 1, constants)
     block = _parameter(n, 2, constants)
     rank = len(image)
-    strides = a.get('strides', [1] * rank)
-    dilations = a.get('dilations', [1] * rank)
-    pads = a.get('pads', [0] * (2 * rank))
-    if (rank < 2 or len(src) != 3 or tuple(image) != dst[2:] or len(block) != rank
-            or len(strides) != rank or len(dilations) != rank or len(pads) != 2 * rank
-            or min(*block, *strides, *dilations) <= 0 or min(pads) < 0):
+    strides, dilations, pads = _geometry(a, rank)
+    if len(src) != 3 or tuple(image) != dst[2:] or len(block) != rank or min(block) <= 0:
         raise ValueError('invalid Col2Im geometry')
     grid = [(size + pads[i] + pads[i+rank] - 1 - (block[i]-1)*dilations[i]) // strides[i] + 1
             for i, size in enumerate(image)]
@@ -397,7 +428,8 @@ def window(n, a, values, emit, vector, lit, reduce, constants):
     bias = n.input[2] if conv and len(n.input) > 2 else None
     if bias and shape(bias) != (dst[1],):
         raise ValueError('Conv needs one bias per output channel')
-    if (not transposed and not pad and rank == 2 and x not in constants
+    integer = values[x].elem_type == T.INT32
+    if (not integer and not transposed and not pad and rank == 2 and x not in constants
             and max(*src, *dst, *kernel, *strides, *dilations, *pads) <= 65535
             and dst[0] * dst[1] <= 65535
             and all((count-1)*s + k*d < 1 << 32 for count, s, k, d in
@@ -453,7 +485,11 @@ def window(n, a, values, emit, vector, lit, reduce, constants):
             perm.append(perm.pop(axis))
             x = emit('Transpose', x, perm=perm)
         if valid is not None:
-            fill = n.input[2] if pad and len(n.input) > 2 and n.input[2] else lit(a.get('value', 0))
+            if integer:
+                # Centered codes use integer zero for out-of-bounds taps.
+                fill = vector([0], T.INT32)
+            else:
+                fill = n.input[2] if pad and len(n.input) > 2 and n.input[2] else lit(a.get('value', 0))
             x = emit('Where', vector(valid, T.BOOL), x, fill)
         if not (conv or pad) and k > 1:
             # A Cartesian window factors into independent one-axis reductions.
@@ -489,14 +525,21 @@ def window(n, a, values, emit, vector, lit, reduce, constants):
     x = view(x, (batch, group, channels, positions, taps))
     x = emit('Transpose', x, perm=[1, 0, 3, 2, 4])
     x = view(x, (group, batch * positions, inner))
+    swap = n.input[0] in constants and n.input[1] not in constants
     if transposed:
         w = view(n.input[1], (group, channels, outputs // group, taps))
         w = emit('Transpose', w, perm=[0, 1, 3, 2])
         w = view(w, (group, inner, outputs // group))
     else:
         w = view(n.input[1], (group, outputs // group, inner))
+    if transposed == swap:
         w = emit('Transpose', w, perm=[0, 2, 1])
-    x = emit('MatMul', x, w)
+    if swap:
+        # The embedded matrix occupies the right operand.
+        x = emit('MatMul', w, emit('Transpose', x, perm=[0, 2, 1]))
+        x = emit('Transpose', x, perm=[0, 2, 1])
+    else:
+        x = emit('MatMul', x, w)
     if group > 1:
         x = emit('Transpose', x, perm=[1, 0, 2])
     x = view(x, (batch, positions, outputs))

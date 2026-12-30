@@ -18,6 +18,65 @@ def _scalar(n, i, constants, default=None):
     return numpy_helper.to_array(t).item()
 
 
+def transform_parameters(n, a, src, dst, values, graph, version):
+    """Recover only scalar controls forced by the transform dimensions."""
+    from tensor_ops import shape
+
+    def arg(i):
+        return n.input[i] if i < len(n.input) else ''
+
+    constants = {t.name: t for t in graph.initializer if t.name in n.input}
+    for v in graph.input:
+        constants.pop(v.name, None)
+    if n.op_type == 'DFT':
+        if len(src) != len(dst) or len(src) < 2:
+            return {}
+        changed = [i for i in range(len(src)-1) if src[i] != dst[i]]
+        if len(changed) > 1:
+            return {}
+        if changed or len(src) == 2:
+            axis = changed[0] if changed else 0
+        elif arg(2):
+            axis = _scalar(n, 2, constants)
+        else:
+            axis = a.get('axis', 1) if version < 20 else -2
+        if not -len(src) <= axis < len(src) or axis % len(src) == len(src) - 1:
+            return {}
+        # A one-sided forward transform drops the parity of the length.
+        length = None if a.get('onesided') and not a.get('inverse') else dst[axis]
+        return {1: length, 2: axis}
+
+    if len(src) != 3 or len(dst) != 4:
+        return {}
+    frames, bins = dst[1:3]
+    half = a.get('onesided', 1)
+    if arg(2):
+        lengths = constants[arg(2)].dims if arg(2) in constants else shape(values[arg(2)])
+        if len(lengths) != 1:
+            return {}
+    elif not arg(3) or arg(3) in constants:
+        lengths = [_scalar(n, 3, constants, src[1])]
+    else:
+        lengths = [2*bins-2, 2*bins-1] if half else [bins]
+    # frames-1 <= (samples-length)/step < frames. Each possible
+    # length yields an integer interval of steps.
+    step = _scalar(n, 1, constants) if arg(1) in constants else None
+    choices = []
+    for length in lengths:
+        if not 0 < length <= src[1] or (length//2 + 1 if half else length) != bins:
+            continue
+        span = src[1] - length
+        lo = span // frames + 1
+        hi = span // (frames - 1) if frames > 1 else 2**63 - 1
+        if lo <= hi and (step is None or lo <= step <= hi):
+            choices.append((length, lo, hi))
+    if not choices:
+        return {}
+    length, lo, hi = choices[0]
+    return {3: length if len(choices) == 1 else None,
+            1: lo if all(left == right == lo for _, left, right in choices) else None}
+
+
 def window(n, constants, version):
     a = {v.name: helper.get_attribute_value(v) for v in n.attribute}
     size = _scalar(n, 0, constants)

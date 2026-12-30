@@ -11,6 +11,7 @@ Use --cpu-detection to split a supported detector into a byte-output
 graph and a CPU decoder configuration.
 """
 import argparse
+from collections import Counter
 import math
 from pathlib import Path
 import struct
@@ -22,7 +23,7 @@ from onnx import helper, numpy_helper
 import tflite as tf
 
 from conv_onnx import _padding
-from quantize import q31
+from quantize import q31, requantize_i32
 
 
 OP = tf.BuiltinOperator
@@ -511,6 +512,11 @@ REQUIRED_OPTIONS = (*BINARY, OP.DIV, OP.CONCATENATION, OP.SPLIT, OP.SPLIT_V, OP.
                     OP.PACK, OP.UNPACK, OP.MIRROR_PAD, OP.SPACE_TO_DEPTH, OP.DEPTH_TO_SPACE)
 
 # Higher builtin versions include grouped Conv and dilated depthwise Conv.
+COMPARISONS = {OP.GREATER, OP.LESS, OP.GREATER_EQUAL, OP.LESS_EQUAL, OP.EQUAL}
+AFFINE_V2 = {OP.GATHER, OP.PACK, OP.UNPACK, OP.SPLIT, OP.SPLIT_V, OP.SLICE, OP.SPACE_TO_DEPTH,
+             OP.DEPTH_TO_SPACE, OP.MIRROR_PAD, OP.PADV2, OP.MEAN, OP.SUM, OP.REDUCE_MAX, OP.REDUCE_MIN,
+             OP.MAXIMUM, OP.MINIMUM, OP.ARG_MAX, OP.ARG_MIN, OP.BATCH_MATMUL, OP.SELECT,
+             OP.SQUARED_DIFFERENCE, *COMPARISONS}
 EXTRA_VERSIONS = {
     OP.RESIZE_BILINEAR: (3,), OP.RESIZE_NEAREST_NEIGHBOR: (3,), OP.BROADCAST_TO: (2, 3),
     OP.TRANSPOSE_CONV: (2, 3, 4), OP.CONV_2D: (6,), OP.DEPTHWISE_CONV_2D: (2,),
@@ -526,7 +532,7 @@ def unquantized(t):
 
 
 def typed_ops(model, inputs, outputs, nodes, constants, values, prefix):
-    """Emit operations whose tensors have no affine, in LiteRT order."""
+    """Emit standard operations in LiteRT order, on either codes or real values."""
     g = model.Subgraphs(0)
     names = {index: f'x{i or ""}' for i, index in enumerate(inputs)}
     names.update(outputs)
@@ -561,10 +567,12 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix):
             raise ValueError(f'expected integer axes or dimensions at {j}')
         return data.reshape(-1).astype('i8')
 
-    def emit(i, op, code):
+    def emit(i, op, code, aliases=None, *, accumulate=False):
         kind = code.BuiltinCode()
-        if kind not in FLOAT_OPS or code.Version() not in (1, *EXTRA_VERSIONS.get(kind, ())):
-            raise ValueError(f'unsupported unquantized builtin at operator {i}')
+        if (kind not in FLOAT_OPS or code.Version() not in (1, *EXTRA_VERSIONS.get(kind, ()))
+                and not (aliases and code.Version() == 2 and kind in AFFINE_V2)):
+            raise ValueError(f'unsupported typed builtin or version at operator {i}')
+        aliases = aliases or {}
         typ, cls, count = FLOAT_OPS[kind]
         if (not op.InputsLength() or not op.OutputsLength() or count and op.InputsLength() != count
                 or typ != 'Split' and op.OutputsLength() != 1):
@@ -580,20 +588,22 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix):
         if transposed and len(args) == 4 and args[-1] == -1:
             args.pop()
         for j in args:
-            if j not in values and name(j) not in constants:
+            if j not in aliases and j not in values and name(j) not in constants:
                 t = tensor(j)
                 buf = model.Buffers(t.Buffer())
                 if not buf.DataLength():
                     raise ValueError(f'missing producer for tensor {j}')
                 store(name(j), buf.DataAsNumpy().view(PLAIN[t.Type()]).reshape(shape(t)))
         for j in results:
-            define(j)
+            if j not in aliases:
+                define(j)
         if transposed:
             after = shape(g.Tensors(results[0]))
             if len(args) not in (3, 4) or len(after) != 4 or tuple(integers(args[0])) != after:
                 raise ValueError('expected a constant NHWC output shape')
             args = [args[2], args[1], *args[3:]]
-        xs, ys = list(map(name, args)), list(map(name, results))
+        xs = [aliases.get(j, name(j)) for j in args]
+        ys = [aliases.get(j, name(j)) for j in results]
         x, y = xs[0], ys[0]
         before = shape(g.Tensors(args[0]))
         attrs = {}
@@ -621,7 +631,7 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix):
             strides = [opts.StrideH(), opts.StrideW()]
             pad = opts.Padding()
             if (len(before) != 4 or min(strides) <= 0 or pad not in (tf.Padding.SAME, tf.Padding.VALID)
-                    or g.Tensors(args[0]).Type() not in (tf.TensorType.FLOAT32, tf.TensorType.FLOAT16)):
+                    or args[0] not in aliases and g.Tensors(args[0]).Type() not in (tf.TensorType.FLOAT32, tf.TensorType.FLOAT16)):
                 raise ValueError('expected a floating NHWC image and positive strides')
             if typ == 'Conv' or transposed:
                 if len(args) not in (2, 3) or g.Tensors(args[1]).ShapeLength() != 4:
@@ -768,7 +778,7 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix):
             nodes.append(helper.make_node('Sub', xs, [y + '_diff']))
             typ, xs = 'Mul', [y + '_diff'] * 2
         elif kind == OP.SOFTMAX and opts.Beta() != 1:
-            beta = store(y + '_beta', np.array(opts.Beta(), PLAIN[g.Tensors(args[0]).Type()]))
+            beta = store(y + '_beta', np.array(opts.Beta(), np.float32 if aliases else PLAIN[g.Tensors(args[0]).Type()]))
             nodes.append(helper.make_node('Mul', [x, beta], [y + '_logits']))
             xs = [y + '_logits']
         elif kind == OP.SELECT and before and before != shape(g.Tensors(args[1])):
@@ -783,6 +793,8 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix):
             xs[1] = store(y + '_axes', integers(args[1]))
             if kind in REDUCE:
                 attrs['keepdims'] = int(opts.KeepDims())
+                if accumulate:
+                    typ = 'ReduceSum'
         elif kind == OP.RESHAPE:
             if len(args) == 2:
                 dims = integers(args[1])
@@ -827,6 +839,8 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix):
         elif typ == 'Split':
             axis, data = (args[0], args[1]) if kind == OP.SPLIT else (args[2], args[0])
             a = attrs['axis'] = integers(axis).item()
+            if not -g.Tensors(data).ShapeLength() <= a < g.Tensors(data).ShapeLength():
+                raise ValueError('split axis outside input rank')
             extent = shape(g.Tensors(data))[a]
             if opts.NumSplits() != len(ys):
                 raise ValueError('expected one result per split')
@@ -841,7 +855,7 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix):
                 sizes[sizes == -1] = extent - sizes[sizes >= 0].sum()
                 if (sizes <= 0).any() or sizes.sum() != extent:
                     raise ValueError('expected split lengths covering the input')
-            xs = [name(data), store(y + '_sizes', sizes)]
+            xs = [aliases.get(data, name(data)), store(y + '_sizes', sizes)]
         elif typ == 'Slice':
             start, end = map(integers, args[1:3])
             if kind == OP.SLICE:
@@ -881,7 +895,7 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix):
             x = y + '_raw'
         if activation or kind in RELU_LIMITS:
             lo, hi = RELU_LIMITS[FUSED[activation] if activation else kind]
-            dtype = PLAIN[g.Tensors(results[0]).Type()]
+            dtype = np.float32 if aliases else PLAIN[g.Tensors(results[0]).Type()]
             lower = y if hi is None else y + '_lower'
             if lo == 0:
                 nodes.append(helper.make_node('Relu', [x], [lower]))
@@ -963,6 +977,12 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
         s, z = params
         return [store(name + '_s', np.float32(s)), store(name + '_z', BYTES[dtype](z))]
 
+    def quantize(src, params, dst):
+        # LiteRT rounds half away from zero before adding the zero point.
+        node = helper.make_node('QuantizeLinear', [src, *params], [dst])
+        node.metadata_props.add(key='sunstone.rounding', value='away')
+        nodes.append(node)
+
     def requantize(src, xq, dst, yq):
         real = dst + '_real'
         nodes.extend([helper.make_node('DequantizeLinear', [src, *xq], [real]),
@@ -1018,8 +1038,7 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
         dims = shape(t)
         if model.Buffers(t.Buffer()).DataLength():
             raise ValueError('expected a runtime tensor')
-        vector = i in inputs and len(dims) in (2, 3) and dims[0] == 1
-        if not rgb and (vector or boundary and len(dims) != 4):
+        if not rgb and boundary and (len(dims) != 4 or dims[0] != 1):
             rows.add(i)
         if i not in rows:
             if len(dims) != 4 or dims[0] != 1:
@@ -1051,6 +1070,120 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
             domain = np.arange(256, dtype='u1').view(code_type)
             lookup(index, dst, np.clip(domain, *limits).astype(code_type))
 
+    # Keep controls (indices, axes, masks) in their declared types. A
+    # reordering needs no arithmetic on quantized data. Widening exactly to FP32
+    # gives it the same Gather, Split and broadcast paths as floating data.
+    moves = (OP.RESHAPE, OP.GATHER, OP.GATHER_ND, OP.SLICE, OP.SPLIT, OP.SPLIT_V, OP.PACK,
+             OP.UNPACK, OP.SQUEEZE, OP.EXPAND_DIMS, OP.BROADCAST_TO, OP.SPACE_TO_DEPTH,
+             OP.DEPTH_TO_SPACE, OP.MIRROR_PAD, OP.PADV2, OP.SELECT, OP.SELECT_V2,
+             OP.REDUCE_MAX, OP.REDUCE_MIN, OP.MINIMUM, OP.MAXIMUM)
+    decoded, nhwc = {}, {}
+    private_casts = set()
+
+    def row_view(j):
+        if j not in nhwc:
+            src = runtime[j][1]
+            nhwc[j] = src if j in rows else src + '_rows'
+            if j not in rows:
+                nodes.append(helper.make_node('Transpose', [src], [nhwc[j]], perm=[0, 2, 3, 1]))
+        return nhwc[j]
+
+    def typed_affine(i, op, code, args, results):
+        kind = code.BuiltinCode()
+        q = {j: byte_tensor(j, scalar=True, batch_one=True) for j in (*args, *results)
+             if j >= 0 and not unquantized(g.Tensors(j))}
+        units = {(t.Type(), *affine(t)) for t in q.values()}
+        if kind in moves and len(units) != 1:
+            raise ValueError('a byte reorder must preserve scale, zero point and type')
+        copy = kind in (OP.ARG_MAX, OP.ARG_MIN) or kind in moves
+        accumulate = kind in (OP.BATCH_MATMUL, OP.MEAN, OP.SUM)
+        if accumulate:
+            data = args if kind == OP.BATCH_MATMUL else args[:1]
+            if (not all(j in q for j in (*data, *results)) or len(results) != 1
+                    or len({q[j].Type() for j in q}) != 1):
+                raise ValueError('expected byte inputs and output of the same type')
+        compare = kind in COMPARISONS
+        if compare and (not all(j in q for j in args) or len({t.Type() for t in q.values()}) != 1):
+            raise ValueError('expected two affine comparison inputs of the same type')
+        representation = 'cmp' if compare else 'i32' if accumulate else 'wide' if copy else 'real'
+        aliases = {}
+        for j in args:
+            if j not in q or j in aliases:
+                continue
+            key = (j, representation)
+            if key not in decoded:
+                scale, zero = affine(q[j])
+                name = f'typed{j}_{representation}'
+                if compare:
+                    # LiteRT compares centered codes in units of 1/256.
+                    # Tabulate that integer rounding before broadcasting.
+                    domain = np.arange(256, dtype='u1').view(BYTES[q[j].Type()])
+                    table = fixed_mul((domain.astype('i8') - zero) << 8, scale).astype('i4')
+                    if j in runtime:
+                        nodes.extend(table_nodes(row_view(j), name, table))
+                        annotated.add(j)
+                    else:
+                        constants[name] = table[codes(j, q[j]).view('u1')]
+                elif j in runtime:
+                    src = row_view(j)
+                    params = runtime[j][2]
+                    if accumulate:
+                        wide = name + '_raw' if zero else name
+                        nodes.append(helper.make_node('Cast', [src], [wide], to=onnx.TensorProto.INT32))
+                        if zero:
+                            bias = store(name + '_zp', np.int32(zero))
+                            nodes.append(helper.make_node('Sub', [wide, bias], [name]))
+                    elif copy:
+                        nodes.append(helper.make_node('Cast', [src], [name], to=onnx.TensorProto.FLOAT))
+                    else:
+                        nodes.append(helper.make_node('DequantizeLinear', [src, *params], [name]))
+                    if accumulate or copy:
+                        annotated.add(j)
+                else:
+                    data = codes(j, q[j])
+                    if accumulate:
+                        data = data.astype('i4') - zero
+                    else:
+                        data = data.astype('f4') if copy else (data.astype('f4') - zero) * np.float32(scale)
+                    constants[name] = data
+                decoded[key] = name
+            aliases[j] = decoded[key]
+
+        for j in results:
+            if j in runtime or j in folded or j in casts or j in plain:
+                raise ValueError('expected a distinct result')
+            if j in q:
+                aliases[j] = f'typed{j}'
+        emit(i, op, code, aliases, accumulate=accumulate)
+        for j in results:
+            if j not in q:
+                continue
+            dst = names.get(j, f'byte{j}')
+            t = runtime_value(j, dst, boundary=True)
+            params = pair(dst, affine(t), t.Type())
+            runtime[j] = t, dst, params
+            row = nhwc[j] = dst if j in rows else dst + '_nhwc'
+            if accumulate:
+                scale, zero = affine(t)
+                x = q[args[0]]
+                gain = affine(x)[0]
+                if kind == OP.BATCH_MATMUL:
+                    gain *= affine(q[args[1]])[0]
+                divisor = math.prod(shape(x)) // math.prod(shape(t)) if kind == OP.MEAN else 1
+                requantize_i32(nodes, constants, aliases[j], row, gain / scale, zero,
+                               BYTES[t.Type()], divisor=divisor)
+                annotated.add(j)
+            elif copy:
+                annotated.add(j)
+                dtype = helper.np_dtype_to_tensor_dtype(np.dtype(BYTES[t.Type()]))
+                nodes.append(helper.make_node('Cast', [aliases[j]], [row], to=dtype))
+                decoded[j, 'wide'] = aliases[j]
+                private_casts.add(j)
+            else:
+                quantize(aliases[j], params, row)
+            if j not in rows:
+                nodes.append(helper.make_node('Transpose', [row], [dst], perm=[0, 3, 1, 2]))
+
     rows = set()  # Tensors in TFLite order, even at rank four.
     for i, index in enumerate(inputs):
         name = f'x{i}' if i else 'x'
@@ -1060,7 +1193,7 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
             define(index)
             values.append(plain[index])
             continue
-        t = runtime_value(index, name, rgb=keep_rgb, boundary=not byte_ports)
+        t = runtime_value(index, name, rgb=keep_rgb, boundary=True)
         if index in runtime:
             raise ValueError('expected distinct inputs')
         if keep_rgb:
@@ -1101,22 +1234,26 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
                 y = runtime_value(index, dst, boundary=True)
                 params = pair(dst, affine(y), y.Type())
                 runtime[index] = y, dst, params
-                result = dst if index in rows else dst + '_nhwc'
-                node = helper.make_node('QuantizeLinear', [plain[source].name, *params], [result])
-                # LiteRT divides in float32 and rounds halfway away from zero.
-                node.metadata_props.add(key='sunstone.rounding', value='away')
-                nodes.append(node)
+                result = nhwc[index] = dst if index in rows else dst + '_nhwc'
+                quantize(plain[source].name, params, result)
                 if index not in rows:
                     nodes.append(helper.make_node('Transpose', [result], [dst], perm=[0, 3, 1, 2]))
             else:
                 define(index)
-                _, src, params = runtime[source]
+                src, params = row_view(source), runtime[source][2]
                 dst = plain[index].name
-                if source not in rows:
-                    nodes.append(helper.make_node('Transpose', [src], [dst + '_nhwc'], perm=[0, 2, 3, 1]))
-                    src = dst + '_nhwc'
                 nodes.append(helper.make_node('DequantizeLinear', [src, *params], [dst]))
             continue
+        # Use a dedicated image operation where it applies. Other affine
+        # operators share their typed translation, including mixed outputs.
+        if kind in FLOAT_OPS and (kind not in OPTIONS or kind == OP.RESHAPE and op.InputsLength() == 1):
+            args, results = list(op.InputsAsNumpy()), list(op.OutputsAsNumpy())
+            if any(not -1 <= j < g.TensorsLength() for j in args) or any(
+                    not 0 <= j < g.TensorsLength() for j in results):
+                raise ValueError(f'invalid tensor at operator {i}')
+            if any(j >= 0 and not unquantized(g.Tensors(j)) for j in (*args, *results)):
+                typed_affine(i, op, code, args, results)
+                continue
         if unquantized(g.Tensors(index)) and not (kind == OP.CAST and source in raw):
             emit(i, op, code)
             continue
@@ -1330,6 +1467,11 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
                     raise ValueError('expected broadcastable constants')
                 folded[index] = binary_codes(kind, x, codes(args[0], x), other, codes(args[1], other), y, limits)
                 continue
+            if len(sources) == 2 and sources[0] == sources[1]:
+                domain = np.arange(256, dtype='u1').view(code_type)
+                runtime[index] = y, output, yq
+                lookup(index, sources[0], binary_codes(kind, x, domain, x, domain, y, limits))
+                continue
             if len(sources) == 1:
                 reverse = args[0] != sources[0]
                 j = args[0 if reverse else 1]
@@ -1340,14 +1482,15 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
                 constant_binary(kind, sources[0], k, codes(j, k), reverse, index, limits)
                 continue
             else:
-                if kind == OP.SUB or len(after) != 4:
-                    raise ValueError('expected Add or Mul on two byte images')
+                if kind == OP.SUB:
+                    raise ValueError('expected Add or Mul on two byte tensors')
                 if before != after:
                     sources.reverse()
                     x, src, xq = runtime[sources[0]]
                 skip, other, oq = runtime[sources[1]]
                 gate = tuple(d if a == 1 else 1 for d, a in zip(after, layout))
-                if shape(x) != after or (shape(skip) != after and (kind != OP.MUL or shape(skip) != gate)):
+                if shape(x) != after or (shape(skip) != after and
+                        (len(after) != 4 or logical or kind != OP.MUL or shape(skip) != gate)):
                     raise ValueError('expected equal images or one multiplier per channel')
                 left, right, total = dst + '_left', dst + '_right', dst + '_result'
                 join = helper.make_node('Add' if kind == OP.ADD else 'Mul', [left, right], [total])
@@ -1490,8 +1633,25 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
             unused.update(params)
             continue
         src = runtime[source][1]
+        used.add(src)
         annotated.update((source, index))
         nodes[pos:pos] = table_nodes(src, dst, table)
+    # Consecutive exact moves share widened codes. Store bytes only
+    # at an observable result or when a reader needs their affine.
+    if private_casts:
+        drop = set()
+        # A planar view is the sole implicit reader of the NHWC bytes.
+        readers = Counter(x for n in nodes for x in n.input)
+        for j in private_casts:
+            _, name, params = runtime[j]
+            if name not in used:
+                drop.add(name)
+                if j not in rows and readers[nhwc[j]] == 1:
+                    drop.add(nhwc[j])
+                annotated.discard(j)
+                del info[name]
+                unused.update(params)
+        nodes = [n for n in nodes if n.output[0] not in drop]
     # A private pre-clamp value shares the output's affine. Its
     # producer may still need it even when the clamp has no readers.
     unused.difference_update(used)

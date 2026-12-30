@@ -90,8 +90,10 @@ struct npu_spatial {
 uint32_t shader_spatial(struct npu_spatial, uint32_t *code, uint32_t *state);
 
 enum npu_reduction { REDUCE_SUM, REDUCE_MEAN, REDUCE_MAX, REDUCE_MIN, REDUCE_PROD,
-                     REDUCE_ARGMAX, REDUCE_ARGMIN, REDUCE_ARGMAX_LAST, REDUCE_ARGMIN_LAST, ROW_SOFTMAX };
-enum { SHADER_REDUCE_STATE_BYTES = (6 + 5*6 + 8 + 74)*4 };
+                     REDUCE_ARGMAX, REDUCE_ARGMIN, REDUCE_ARGMAX_LAST, REDUCE_ARGMIN_LAST,
+                     ROW_SOFTMAX, ROW_SOFTMAX_F16, ROW_SOFTMAX_BF16 };
+enum { SHADER_REDUCE_STATE_BYTES = (6 + 5*6 + 8 + 74)*4,
+       SHADER_ROUND_STATE_BYTES = SHADER_REDUCE_STATE_BYTES + 2*6*4 };
 enum { SHADER_PRODUCT_STATE_BYTES = (6 + 8*6 + 8 + 74)*4 };
 /* A global coordinate can repeat past 16 bits. Only explicit-address
  * kernels need this prefix. Their tensor sizes rule out two long axes. */
@@ -130,9 +132,9 @@ struct npu_scatter {
 enum { SCATTER_STATE_WORDS = 6 + 16*6 + 8 + 74 };
 uint32_t shader_scatter(struct npu_scatter, uint32_t *code, uint32_t *state);
 
-enum { CUMSUM_STATE_WORDS = 6 + 6*6 + 8 + 74 };
-uint32_t shader_cumsum(unsigned format, uint32_t count, const uint32_t *sizes, unsigned axis,
-                       unsigned reverse, unsigned exclusive, uint32_t *code, uint32_t *state);
+enum { SCAN_STATE_WORDS = 6 + 6*6 + 8 + 74 };
+uint32_t shader_scan(unsigned format, uint32_t count, const uint32_t *sizes, unsigned axis,
+                     unsigned reverse, unsigned exclusive, uint32_t rows, uint32_t *code, uint32_t *state);
 
 enum { CAST_STATE_BYTES = (6 + 6*10 + 8 + 74)*4 };
 /* Unpacking and rounding between half and bfloat16 takes more than 16 instructions. */

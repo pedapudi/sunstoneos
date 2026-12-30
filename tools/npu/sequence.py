@@ -93,6 +93,8 @@ def stages(graph, formats, conversions, uses, values, fuse, *, calibrated=False,
             if node.op_type == 'Cast' and uses[x] == 1 and i < len(nodes):
                 if (nodes[i].op_type == 'Gather' and nodes[i].input[1] == x
                         and nodes[i].input[0] in constants and node.input[0] in values
+                        and values[nodes[i].output[0]].type.tensor_type.elem_type in
+                        (TensorProto.UINT8, TensorProto.INT8)
                         and values[node.input[0]].type.tensor_type.elem_type in
                         (TensorProto.UINT8, TensorProto.INT8)):
                     yield [node, nodes[i]]
@@ -1013,6 +1015,16 @@ def _lower(compiler, stages, ports, uses, fuse, rgb):
                 end += 1
         if end == start + 1 and start in encoded:
             payloads.append(encoded.pop(start))
+        elif kind in ('add-i8', 'add-u8'):
+            cmd, data = stages[start]
+            model = try_encode(compiler, cmd, data)
+            if model is None:
+                # Only port A centers exactly. If B's correction cannot
+                # encode the zero, move both its affine and its binding.
+                cmd[5:9] = cmd[7:9] + cmd[5:7]
+                ports[start][:2] = ports[start][1::-1]
+                model = subprocess.check_output([compiler, *cmd], input=data)
+            payloads.append(model)
         elif end == start + 1:
             cmd, data = stages[start]
             payloads.append(subprocess.check_output([compiler, *cmd], input=data))
@@ -1141,9 +1153,17 @@ def _literal_ports(graph, constants, values):
                 graph.node.append(helper.make_node('Identity', [x], [y]))
         return aliases[x]
 
+    # A constant producer stores both the source and its output. Keep
+    # embedding small matrices and pairs of uses to avoid an extra graph.
+    matrices = Counter(n.input[1] for n in graph.node if n.op_type == 'MatMul'
+                       and n.input[0] not in constants and n.input[1] in constants)
+    shared = {x for x, count in matrices.items() if count > 2 and constants[x].data_type == TensorProto.FLOAT
+              and len(constants[x].dims) == 2 and math.prod(constants[x].dims) * 4 >= PAGE}
     for n in graph.node:
         if not n.input:
             continue
+        if n.op_type == 'MatMul' and n.input[1] in shared and n.input[0] not in constants:
+            n.input[1] = alias(n.input[1])
         # Gather accepts embedded indices. Byte lookups also embed their table.
         if n.op_type in ('GatherND', 'GatherElements', 'ScatterND', 'ScatterElements'):
             for i, x in enumerate(n.input):
@@ -1508,9 +1528,11 @@ def emulate(directory, compiler, inputs):
         ports[slot][port] = value
 
     for name, destinations in plan['inputs'].items():
-        if name not in inputs or memoryview(inputs[name]).nbytes != plan['input_bytes'][name]:
+        # NumPy can serialize BF16, which has no Python buffer format.
+        value = inputs.get(name)
+        data = value.tobytes() if hasattr(value, 'tobytes') else value
+        if data is None or memoryview(data).nbytes != plan['input_bytes'][name]:
             raise ValueError(f'expected {plan["input_bytes"][name]} bytes for {name!r}')
-        data = memoryview(inputs[name]).tobytes()
         for slot, port in destinations:
             bind(slot, port, data)
     for src, output, dst, port in plan['edges']:

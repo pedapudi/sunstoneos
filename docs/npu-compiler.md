@@ -126,9 +126,14 @@ that a negative maximum stays negative. Indices as a second output remain
 unsupported. Gather dimensions must fit the current 16-bit image fields.
 Large windows can still require substantial intermediate storage.
 ConvTranspose inverts each tap's stride and dilation, masking locations
-that do not map to an input. [Resize](../tools/npu/resample.py) computes
-coordinates and interpolation weights at compile time. The image stays
-live. Supply sizes or scales and any crop region as constants.
+that do not map to an input. [Resize and Upsample](../tools/npu/resample.py) use
+precomputed coordinates and filter weights for fixed scales and crop
+regions. With fixed output extents, the NPU can also read a different
+FP32 scale on each submission. Each scale must produce the declared
+length. Nearest sampling uses integer division to preserve ties.
+Linear and cubic interpolation support live FP32 crop bounds.
+Bind the crop region for nearest sampling and the requested sizes
+when the aspect ratio is ambiguous.
 
 ## Pinned host compiler image
 

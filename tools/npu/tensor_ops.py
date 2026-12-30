@@ -237,7 +237,7 @@ def typed(graph, ranges, formats, conversions, operands, version):
     if len(graph.node) == 1 and n.op_type == 'Softmax' and not formats:
         x, = graph.input
         fmt = storage(x)
-        if fmt in ('f16', 'f32'):
+        if fmt in ('f16', 'bf16', 'f32'):
             src = shape(x)
             rank = len(src)
             axis = next((a.i for a in n.attribute if a.name == 'axis'), 1 if version < 13 else -1)
@@ -250,12 +250,19 @@ def typed(graph, ranges, formats, conversions, operands, version):
                 order.append(order.pop(axis))
             dims = tuple(src[i] for i in order)
             cols = math.prod(src[axis:]) if version < 13 else src[axis]
-            op = 'softmax-f32' if fmt == 'f32' else 'softmax'
-            cmd = ['compile', op, *map(str, dims), f'cols={cols}']
-            if axis == rank - 1 or version < 13:
-                return [cmd], None
-            restore = sorted(range(rank), key=order.__getitem__)
-            return [*permute(src, dims, order, fmt), cmd, *permute(dims, src, restore, fmt)], None
+            # The ONNX function rounds Sub, Exp and ReduceSum to the input
+            # type. Keep them in one shader with FP32 ports for masked rows.
+            cmd = ['compile', 'softmax-f32', *map(str, dims), f'cols={cols}']
+            if fmt != 'f32':
+                cmd.append('round=' + fmt)
+            steps = [cmd]
+            if axis != rank - 1 and version >= 13:
+                restore = sorted(range(rank), key=order.__getitem__)
+                steps = [*permute(src, dims, order, 'f32'), cmd, *permute(dims, src, restore, 'f32')]
+            if fmt != 'f32':
+                steps.insert(0, ['compile', 'cast', fmt, 'f32', *map(str, src)])
+                steps.append(['compile', 'cast', 'f32', fmt, *map(str, src)])
+            return steps, None
     fmt = storage(graph.input[0]) if graph.input and n.op_type == 'MatMul' else None
     if (fmt in ('f32', 'i32', 'u32')
             and all((conversions.get(v) or (formats[v] if formats else fmt)) == fmt
@@ -353,7 +360,7 @@ def typed(graph, ranges, formats, conversions, operands, version):
             if not index:
                 commands.append(['compile', 'cast', 'f32', fmt, *map(str, shape(y) or (1,))])
             return commands, None
-        if fmt in ('f16', 'f32'):
+        if fmt in ('f16', 'f32') or (n.op_type == 'ReduceSum' and fmt in ('i32', 'u32', 'i64', 'u64')):
             return reduction(graph, fmt), None
         return
     if fmt != out:
@@ -508,7 +515,7 @@ def reduction(graph, fmt):
     if index and fmt == 'f16':
         commands.append(['compile', 'cast', 'f16', 'f32', *map(str, packed)])
         fmt = 'f32'
-    commands.append(['compile', 'reduce' if fmt == 'f16' else 'reduce-f32', op, *map(str, packed or (1,)),
+    commands.append(['compile', 'reduce' if fmt == 'f16' else 'reduce-' + fmt, op, *map(str, packed or (1,)),
                      'to', *map(str, dst or (1,))])
     return commands
 
@@ -747,7 +754,7 @@ _NORMALIZE = {'BatchNormalization', 'InstanceNormalization', 'MeanVarianceNormal
 _INDEXING = {'OneHot', 'Trilu', 'ReverseSequence', 'Tile', 'Range', 'Compress', 'NonZero', 'EyeLike'}
 _TAPERS = {'HannWindow', 'HammingWindow', 'BlackmanWindow'}
 _COMPOSITES = _INDEXING | _TAPERS | _WINDOWS | _NORMALIZE | {'GlobalAveragePool', 'GlobalMaxPool', 'MatMul', 'Gemm', 'Einsum',
-                          'Resize', 'GridSample', 'LogSoftmax', 'ReduceLogSumExp', 'Atan', 'Asin', 'Acos',
+                          'Resize', 'Upsample', 'GridSample', 'LogSoftmax', 'ReduceLogSumExp', 'Atan', 'Asin', 'Acos',
                           'Acosh', 'Atanh', 'Expm1', 'Log1p', 'Pow', 'Sigmoid', 'Softplus', 'Tanh', 'Swish',
                           'Sum', 'Mean', 'Min', 'Max', 'Round', 'DFT', 'STFT'}
 
@@ -795,7 +802,7 @@ def equation(text, dims):
     return terms, result
 
 
-_QPRODUCT = {'MatMulInteger', 'QLinearMatMul'}
+_QPRODUCT = {'MatMulInteger', 'QLinearMatMul', 'ConvInteger', 'QLinearConv'}
 _QUANT = {'QuantizeLinear', 'DequantizeLinear'} | _QPRODUCT
 _PROMOTE = _FULL | _COMPOSITES | {'Softmax', 'ReduceMin', 'ReduceMax'}
 
@@ -1068,10 +1075,21 @@ def lower_math(model, scale_casts, byte):
     def quantized_product(n):
         import numpy as np
 
-        scaled = n.op_type == 'QLinearMatMul'
+        conv = n.op_type in ('ConvInteger', 'QLinearConv')
+        scaled = n.op_type in ('QLinearMatMul', 'QLinearConv')
         y = n.output[0]
         if scaled:
-            a, sa, za, b, sb, zb, sy, zy = n.input
+            a, sa, za, b, sb, zb, sy, zy = n.input[:8]
+            if conv:
+                # Preserve the packed byte scheduler and its Q31 rounding.
+                shape = values[a].shape.dim
+                if (len(shape) == 4 and shape[0].dim_value == 1 and a not in constants
+                        and values[a].elem_type == values[b].elem_type == values[y].elem_type
+                        and all(not x or x in constants for x in n.input[1:])):
+                    result.append(n)
+                    return
+                if any(p.key == 'sunstone.rounding' for p in n.metadata_props):
+                    raise ValueError('runtime convolution requires standard ONNX rounding')
         else:
             a, b, za, zb = list(n.input) + [''] * (4 - len(n.input))
         if any(values[x].elem_type not in (T.INT8, T.UINT8) for x in ([a, b, y] if scaled else [a, b])):
@@ -1099,6 +1117,10 @@ def lower_math(model, scale_casts, byte):
             if not z or math.prod(dims(z)) == 1:
                 return ()
             shape = dims(x)
+            if conv:
+                if left or dims(z) != shape[:1]:
+                    raise ValueError('expected scalar input and scalar or per-filter weight zero points')
+                return shape[:1] + (1,) * (len(shape) - 1)
             if len(shape) < 2:
                 raise ValueError('a vector product requires a scalar zero point')
             axis = -2 if left else -1
@@ -1123,14 +1145,27 @@ def lower_math(model, scale_casts, byte):
         rows, cols = parameter(a, za, True), parameter(b, zb, False)
         operands = [center(a, za, rows), center(b, zb, cols)]
         total = fresh() if scaled else y
-        product(helper.make_node('MatMul', operands, [total]), {})
+        if conv:
+            from windows import window
+            if len(n.input) == 9 and n.input[8]:
+                operands.append(n.input[8])
+            values[total] = helper.make_tensor_type_proto(T.INT32, dims(y)).tensor_type
+            attrs = {a.name: helper.get_attribute_value(a) for a in n.attribute}
+            node = helper.make_node('Conv', operands, [total])
+            window(node, attrs, values, emit, vector, lit, reduce, constants)
+        else:
+            product(helper.make_node('MatMul', operands, [total]), {})
         if not scaled:
             return
 
-        # The integer accumulation ends here. Remove row/column singletons
-        # when MatMul squeezes a vector operand from the output.
+        # The integer accumulation ends here. Broadcast the gain in output order.
         if any(dims(s) != dims(z) for s, z in ((sa, za), (sb, zb), (sy, zy))):
             raise ValueError('expected matching scale and zero point shapes')
+        if conv:
+            if math.prod(dims(sy)) != 1:
+                raise ValueError('expected scalar convolution output scale')
+            # Filter axis zero becomes output axis one.
+            cols = cols[:-1]
         if rows and len(dims(b)) == 1:
             rows = rows[:-1]
         if cols and len(dims(a)) == 1:
@@ -1454,9 +1489,9 @@ def lower_math(model, scale_casts, byte):
             return emit('Where', emit('Equal', u, lit(1)), x, value, dst=dst)
         return emit('Where', emit('Greater', emit('Abs', inc), lit(0)), value, x, dst=dst)
 
-    # Promote an operator as a unit. Only its declared narrow outputs round,
-    # so comparisons stay boolean and normalization statistics stay FP32.
-    # Half Add, Sub, Softmax and mask reductions reject -inf.
+    # Promote an operator as a unit. Comparisons stay boolean and
+    # normalization statistics stay FP32. The row shader handles its
+    # own Softmax rounding. Half Add, Sub and mask reductions reject -inf.
     wide = {}
     narrow = {x: t.elem_type for x, t in values.items() if t.elem_type in (T.FLOAT16, T.BFLOAT16)}
 
@@ -1474,7 +1509,7 @@ def lower_math(model, scale_casts, byte):
             g.initializer.append(window(n, constants, version))
             constants[n.output[0]] = g.initializer[-1]
             continue
-        if (n.output[0] in byte or op not in _PROMOTE or op in ('Resize', 'Tile')
+        if (n.output[0] in byte or op not in _PROMOTE or op in ('Resize', 'Upsample', 'Tile', 'Softmax')
                 or (op == 'ReverseSequence' and narrow.get(n.input[0]) == T.FLOAT16)
                 or narrow.keys().isdisjoint(n.input)
                 or (op in _HALF and narrow.get(n.input[0]) == T.FLOAT16
@@ -1535,9 +1570,9 @@ def lower_math(model, scale_casts, byte):
                 or (op == 'MatMul' and t.elem_type in (T.INT32, T.UINT32))):
             product(n, a)
             continue
-        if op == 'Resize' and t.elem_type in (T.FLOAT, T.FLOAT16, T.INT32):
+        if op in ('Resize', 'Upsample') and t.elem_type in (T.FLOAT, T.FLOAT16, T.INT32):
             from resample import resize
-            if resize(n, a, t, emit, vector, lit, reduce, g, version) == x:
+            if resize(n, a, values, constants, emit, vector, lit, reduce, quotient, version) == x:
                 emit('Reshape', x, vector([d.dim_value for d in t.shape.dim]), dst=y)
             else:
                 result[-1].output[0] = y

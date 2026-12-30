@@ -515,6 +515,13 @@ static int product(const struct run *r, int bias)
     return 1;
 }
 
+static uint16_t bfloat16(float x)
+{
+    uint32_t bits;
+    memcpy(&bits, &x, 4);
+    return (bits + 0x7fffu + ((bits >> 16) & 1)) >> 16;
+}
+
 static int cast(const struct run *r)
 {
     unsigned src = r->x->format, dst = r->y->format;
@@ -567,9 +574,7 @@ static int cast(const struct run *r)
                 _Float16 h = (_Float16)f;
                 memcpy(out, &h, 2);
             } else if (dst == EX_BF16) {
-                uint32_t bits;
-                memcpy(&bits, &f, 4);
-                uint16_t high = (bits + 0x7fffu + ((bits >> 16) & 1)) >> 16;
+                uint16_t high = bfloat16(f);
                 memcpy(out, &high, 2);
             } else memcpy(out, &f, 4);
         }
@@ -1473,15 +1478,25 @@ static float add_compensated(float a, float b, float *error)
     return sum;
 }
 
-static int softmax_f32(const struct run *r)
+static float row_round(float x, enum npu_reduction op)
+{
+    if (op == ROW_SOFTMAX_F16) return (_Float16)x;
+    if (op == ROW_SOFTMAX_BF16) {
+        uint32_t bits = (uint32_t)bfloat16(x) << 16;
+        memcpy(&x, &bits, 4);
+    }
+    return x;
+}
+
+static int softmax_f32(const struct run *r, enum npu_reduction op)
 {
     const struct nbg_tensor *x = r->x;
     struct nbg_span state;
     if (!nbg_model_table(&r->model, NBG_LOAD_STATES_TABLE, 1, &state) ||
-        state.bytes != SHADER_REDUCE_STATE_BYTES) return 0;
+        state.bytes != (op == ROW_SOFTMAX ? SHADER_REDUCE_STATE_BYTES : SHADER_ROUND_STATE_BYTES)) return 0;
     uint32_t stride;
     memcpy(&stride, state.data + 8*4, 4); /* input row pitch */
-    if (stride % 4 || !matches(r, npu_softmax_f32(r->canonical, x->dimensions, x->sizes, stride/4))) return 0;
+    if (stride % 4 || !matches(r, npu_softmax_f32(r->canonical, op, x->dimensions, x->sizes, stride/4))) return 0;
     for (size_t row = 0; row < x->logical_bytes; row += stride) {
         float peak = -0x1.fffffep127f, sum = 0, error = 0;
         for (size_t j = row; j < row + stride; j += 4) {
@@ -1493,11 +1508,12 @@ static int softmax_f32(const struct run *r)
         for (size_t j = row; j < row + stride; j += 4) {
             float v;
             memcpy(&v, r->input+j, 4);
-            v = shader_expression_exp(arithmetic_operand(arithmetic_operand(v) - peak));
+            v = row_round(arithmetic_operand(arithmetic_operand(v) - peak), op);
+            v = row_round(shader_expression_exp(v), op);
             sum = add_compensated(sum, v, &error);
             memcpy(r->output+j, &v, 4);
         }
-        sum = arithmetic_operand(sum + error);
+        sum = row_round(arithmetic_operand(sum + error), op);
         if (sum < 1) sum = 1;
         for (size_t j = row; j < row + stride; j += 4) {
             float v;
@@ -1552,18 +1568,22 @@ static int topk(const struct run *r)
     return 1;
 }
 
-static int cumsum(const struct run *r)
+static int scan(const struct run *r, int reduce)
 {
     const struct nbg_tensor *x = r->x;
     struct nbg_span state;
     if (!nbg_model_table(&r->model, NBG_LOAD_STATES_TABLE, 1, &state) ||
-        state.bytes != CUMSUM_STATE_WORDS*4) return 0;
+        state.bytes != SCAN_STATE_WORDS*4) return 0;
     /* The final uniform records the axis and both scan flags. */
     uint32_t params[3];
     memcpy(params, state.data + (6 + 5*6 + 1)*4, sizeof params);
     unsigned axis = params[0], reverse = params[1], exclusive = params[2];
-    if (!matches(r, npu_cumsum(r->canonical, x->format, x->dimensions, x->sizes, axis, reverse, exclusive))) return 0;
-    size_t cell = expression_cell(x->format), stride = cell, length = x->sizes[axis];
+    size_t bytes = reduce ? npu_reduce_sum(r->canonical, x->format, x->dimensions, x->sizes,
+                                            r->y->dimensions, r->y->sizes) :
+                            npu_cumsum(r->canonical, x->format, x->dimensions, x->sizes, axis, reverse, exclusive);
+    if (!matches(r, bytes)) return 0;
+    size_t cell = expression_cell(x->format), stride = cell;
+    size_t length = reduce ? x->logical_bytes / r->y->logical_bytes : x->sizes[axis];
     for (unsigned i = 0; i < axis; ++i) stride *= x->sizes[i];
     for (size_t row = 0; row < x->logical_bytes; row += length*stride) {
         for (size_t col = 0; col < stride; col += cell) {
@@ -1581,9 +1601,10 @@ static int cumsum(const struct run *r)
                     uint64_t a = 0, prior = sum;
                     memcpy(&a, r->input+j, cell);
                     sum += a;
-                    memcpy(r->output+j, exclusive ? &prior : &sum, cell);
+                    if (!reduce) memcpy(r->output+j, exclusive ? &prior : &sum, cell);
                 }
             }
+            if (reduce) memcpy(r->output+row/length, &sum, cell);
         }
     }
     return 1;
@@ -1856,16 +1877,17 @@ int npu_emulate_buffer(struct npu_workspace *work, struct npu_buffer canonical,
             if (!memcmp(layer.data, "Product", sizeof "Product")) return product(&r, 0);
             if (!memcmp(layer.data, "ProductBias", sizeof "ProductBias")) return product(&r, 1);
             if (!memcmp(layer.data, "TopK", sizeof "TopK")) return topk(&r);
-            if (!memcmp(layer.data, "CumSum", sizeof "CumSum")) return cumsum(&r);
-            if (!memcmp(layer.data, "SoftmaxF32", sizeof "SoftmaxF32")) return softmax_f32(&r);
+            if (!memcmp(layer.data, "CumSum", sizeof "CumSum")) return scan(&r, 0);
+            if (!memcmp(layer.data, "ReduceSum", sizeof "ReduceSum")) return scan(&r, 1);
             if (!memcmp(layer.data, "Expression", sizeof "Expression")) return expression(&r);
             if (!memcmp(layer.data, "Scatter", sizeof "Scatter")) return scatter(&r);
             if (!memcmp(layer.data, "GatherCells", sizeof "GatherCells")) return indexed(&r, 1);
             if (!memcmp(layer.data, "GatherND", sizeof "GatherND")) return indexed(&r, 0);
             if (!memcmp(layer.data, "TensorGather", sizeof "TensorGather")) return gather(&r);
             if (h->input_count == 1 && r.x->format == EX_F32)
-                for (unsigned i = 0; i <= REDUCE_ARGMIN_LAST; ++i)
-                    if (!memcmp(layer.data, npu_reductions[i], sizeof npu_reductions[i])) return reduce_f32(&r, i);
+                for (unsigned i = 0; i <= ROW_SOFTMAX_BF16; ++i)
+                    if (!memcmp(layer.data, npu_reductions[i], sizeof npu_reductions[i]))
+                        return i >= ROW_SOFTMAX ? softmax_f32(&r, i) : reduce_f32(&r, i);
         }
         if (!memcmp(network.data, "concat_NCHW", sizeof "concat_NCHW")) return concat(&r);
         if (h->input_count == 1 && !memcmp(network.data, "windows_NCHW", sizeof "windows_NCHW"))
