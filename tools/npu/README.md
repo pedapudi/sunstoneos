@@ -128,6 +128,11 @@ Each row starts `stride_bytes` after the previous one and contains `count`
 items of `item_bytes` each. Zero items is valid. The view borrows output
 storage until the next submission.
 
+Terminal `NonMaxSuppression` uses the same interface for its selected
+`[batch, class, box]` rows. Keep the maximum boxes per class constant
+when possible. Each winner needs a new suppression pass. A live limit
+reserves passes for every box, even when few survive at runtime.
+
 For an intermediate selection, a fixed output or `Range`, declare the exact
 positive result length. A constant mask can
 also supply the count. Each submission must yield that many elements.
