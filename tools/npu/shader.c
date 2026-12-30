@@ -1325,7 +1325,7 @@ static unsigned division_prefix(unsigned format)
 
 static unsigned integer_length(unsigned format, unsigned op)
 {
-    if (op == EX_CLZ) return format == EX_U64 ? 24 : 0;
+    if (op == EX_CLZ) return format == EX_U64 ? 12 : 0;
     if (op == EX_POW) return format == EX_I64 ? 25 : format == EX_I32 ? 10 : 0;
     if (division(op)) {
         unsigned sign = expression_signed(format), wide = expression_wide(format);
@@ -1337,14 +1337,13 @@ static unsigned integer_length(unsigned format, unsigned op)
     if (expression_wide(format)) {
         int sign = expression_signed(format);
         if (op == EX_SHL || op == EX_SHR) return 14 + (sign && op == EX_SHR);
-        if (op == EX_ABS) return sign ? 8 : 2;
-        if (op == EX_ADD || op == EX_SUB || op == EX_NEG || op == EX_MIN || op == EX_MAX ||
-            expression_comparison(op)) return 5;
+        if (op == EX_ABS) return sign ? 7 : 2;
+        if (op == EX_MIN || op == EX_MAX) return 5;
+        if (op == EX_ADD || op == EX_SUB || op == EX_NEG || op == EX_MUL ||
+            expression_comparison(op)) return 4;
         if (op == EX_SIGN) return sign ? 5 : 4;
-        if (op == EX_MUL) return 4;
-        if (op == EX_RELU) return sign ? 3 : 2;
         if (op == EX_WHERE) return 3;
-        if (op == EX_AND || op == EX_OR || op == EX_XOR || op == EX_NOT) return 2;
+        if (op == EX_RELU || op == EX_AND || op == EX_OR || op == EX_XOR || op == EX_NOT) return 2;
         return 0;
     }
     if (op == EX_SHL || op == EX_SHR) return op == EX_SHR && expression_signed(format) ? 4 : 2;
@@ -1411,83 +1410,87 @@ static u32 *integer_alu(u32 *p, unsigned format, unsigned op, u32 dst, u32 a, u3
 }
 
 /* Low registers t4..t8 have their high words in t9..t13. Compute
- * carry and predicates before either operand can be overwritten. */
-static u32 *wide_alu(u32 *p, unsigned format, unsigned op, u32 dst, u32 a, u32 b, u32 c)
+ * carry and predicates before either operand can be overwritten.
+ * narrow_cond indicates a Where mask produced by a comparison node,
+ * whose high word is already zero. */
+static u32 *wide_alu(u32 *p, unsigned format, unsigned op, u32 dst, u32 a, u32 b, u32 c, int narrow_cond)
 {
     u32 ah = a+PAIR, bh = b+PAIR, high = dst+PAIR;
     if (op == EX_MUL) return word_product(p, 4*PAIR, 4*dst, 4*a, 4*b) - 4;
     if (op == EX_CLZ) {
-        /* Exact branchless 64-bit count leading zeros (0..64, clz(0) = 64)
-         * using verified unsigned ALU instructions. High word is always zero. */
+        /* Exact branchless 64-bit count leading zeros (0..64, clz(0) = 64).
+         * W & ~(W >> 8) clears bit k-8 for MSB k >= 8 so I2F U32 never
+         * rounds up to 2^(k+1), keeping bits((float)T) >> 23 == 127 + k. */
         enum { W = 4, T, N, C }; /* t1.xyzw */
         p = coordinate(p, SELECT, W, 4*ah, 4*ah, 4*a);
         p[-4] |= 11u << 6; /* NZ: W = ah ? ah : a */
+        p = word_imm(p, RSHIFT, T, W, 8);
+        p = coordinate(p, NOT, T, -1, -1, T);
+        p = coordinate(p, AND, T, W, -1, T);
+        p = coordinate(p, I2F, T, T, -1, -1);
+        p = word_imm(p, RSHIFT, T, T, 23);
         p = coordinate(p, CMP, N, 4*ah, DZ, -1);
         p[-4] |= EQ << 6;
         literal(p-4, 32); /* N = (ah == 0) ? 32 : 0 */
-        for (u32 step = 16; step >= 2; step >>= 1) {
-            p = word_imm(p, RSHIFT, T, W, step);
-            p = coordinate(p, SELECT, W, T, T, W);
-            p[-4] |= 11u << 6;
-            p = word_imm(p, ADD, C, N, step);
-            p = coordinate(p, SELECT, N, T, N, C);
-            p[-4] |= 11u << 6;
-        }
-        /* W is now in 0..3: add 1 when W < 2 and another 1 when W == 0. */
-        p = word_imm(p, RSHIFT, T, W, 1);
-        p = word_imm(p, ADD, C, N, 1);
-        p = coordinate(p, SELECT, N, T, N, C);
-        p[-4] |= 11u << 6;
-        p = word_imm(p, ADD, C, N, 1);
+        p = word_imm(p, ADD, N, N, 158);
+        p = word_sub(p, N, N, T);
+        p = word_imm(p, MOV, C, -1, 64);
         p = coordinate(p, MOV, 4*high, -1, -1, DZ);
         p = coordinate(p, SELECT, 4*dst, W, N, C);
         p[-4] |= 11u << 6;
         return p - 4;
     }
-    if (op == EX_ADD || op == EX_SUB) {
-        p = integer_alu(p, EX_U32, op, 1, a, b, 0) + 4;
-        p = integer_alu(p, EX_U32, op == EX_ADD ? EX_LT : EX_GT, 2, 1, a, 0) + 4;
-        p = integer_alu(p, EX_U32, op, high, ah, bh, 0) + 4;
-        p = integer_alu(p, EX_U32, op, high, high, 2, 0) + 4;
-        return cast_op(p, MOV, U32, dst, 0, 0, 1) - 4;
+    if (op == EX_ADD) {
+        if (dst == a && dst == b) {
+            p = integer_alu(p, EX_U32, EX_ADD, high, ah, bh, 0) + 4;
+            p = cast_op(p, RSHIFT, U32, 2, a, 0, 0);
+            literal(p-4, 31);
+            p = integer_alu(p, EX_U32, EX_ADD, dst, a, b, 0) + 4;
+        } else {
+            p = integer_alu(p, EX_U32, EX_ADD, dst, a, b, 0) + 4;
+            p = integer_alu(p, EX_U32, EX_LT, 2, dst, dst == a ? b : a, 0) + 4;
+            p = integer_alu(p, EX_U32, EX_ADD, high, ah, bh, 0) + 4;
+        }
+        return integer_alu(p, EX_U32, EX_ADD, high, high, 2, 0);
+    }
+    if (op == EX_SUB) {
+        p = integer_alu(p, EX_U32, EX_SUB, high, ah, bh, 0) + 4;
+        p = integer_alu(p, EX_U32, EX_LT, 2, a, b, 0) + 4;
+        p = integer_alu(p, EX_U32, EX_SUB, high, high, 2, 0) + 4;
+        return integer_alu(p, EX_U32, EX_SUB, dst, a, b, 0);
     }
     if (op == EX_NEG) {
-        p = integer_alu(p, EX_U32, EX_NEG, 1, a, 0, 0) + 4;
-        p = cast_op(p, CMP, U32, 2, 1, 0, 0);
+        p = integer_alu(p, EX_U32, EX_NEG, dst, a, 0, 0) + 4;
+        p = cast_op(p, CMP, U32, 2, dst, 0, 0);
         p[-4] |= NE << 6;
         shader_source(p-4, 1, IMMEDIATE, 0, 0);
         literal(p-4, 1);
         p = integer_alu(p, EX_U32, EX_NEG, high, ah, 0, 0) + 4;
-        p = integer_alu(p, EX_U32, EX_SUB, high, high, 2, 0) + 4;
-        return cast_op(p, MOV, U32, dst, 0, 0, 1) - 4;
+        return integer_alu(p, EX_U32, EX_SUB, high, high, 2, 0);
     }
     if (op == EX_ABS) {
         if (!expression_signed(format)) {
             p = cast_op(p, MOV, U32, high, 0, 0, ah);
             return cast_op(p, MOV, U32, dst, 0, 0, a) - 4;
         }
-        p = cast_op(p, MOV, U32, 1, 0, 0, a);
+        p = cast_op(p, MOV, U32, dst, 0, 0, a);
         p = cast_op(p, RSHIFT, I32, 2, ah, 0, 0);
         literal(p-4, 31);
-        p = cast_op(p, XOR, U32, 1, 1, 0, 2);
-        p = word_sub(p, BIT, 4, 8);
-        p = coordinate(p, CMP, 4, BIT, 4, -1);
-        p[-4] |= LT << 6;
-        literal(p-4, 1);
+        p = cast_op(p, XOR, U32, 1, dst, 0, 2);
+        p = integer_alu(p, EX_U32, EX_SUB, dst, 1, 2, 0) + 4;
+        p = integer_alu(p, EX_U32, EX_LT, 1, dst, 1, 0) + 4;
         p = cast_op(p, XOR, U32, high, ah, 0, 2);
-        p = cast_op(p, ADD, U32, high, high, 0, 1);
-        return coordinate(p, MOV, 4*dst, -1, -1, BIT) - 4;
+        return cast_op(p, ADD, U32, high, high, 0, 1) - 4;
     }
     if (op == EX_RELU) {
         if (!expression_signed(format)) {
             p = integer_alu(p, EX_U32, EX_RELU, high, ah, 0, 0) + 4;
             return integer_alu(p, EX_U32, EX_RELU, dst, a, 0, 0);
         }
-        p = cast_op(p, SELECT, I32, 1, ah, 0, a);
+        p = cast_op(p, SELECT, I32, dst, ah, 0, a);
         shader_source(p-4, 1, IMMEDIATE, 0, 0);
         p[-4] |= LT << 6;
-        p = integer_alu(p, EX_I32, EX_RELU, high, ah, 0, 0) + 4;
-        return cast_op(p, MOV, U32, dst, 0, 0, 1) - 4;
+        return integer_alu(p, EX_I32, EX_RELU, high, ah, 0, 0);
     }
     if (op == EX_SIGN) {
         p = cast_op(p, CMP, U32, 1, a, 0, 0);
@@ -1551,18 +1554,17 @@ static u32 *wide_alu(u32 *p, unsigned format, unsigned op, u32 dst, u32 a, u32 b
         /* Only the high words carry the sign. Compare low words
          * as unsigned when the high words tie. */
         unsigned test = op == EX_MIN ? EX_LT : op == EX_MAX ? EX_GT : op;
+        u32 pred = expression_comparison(op) ? dst : 2;
         p = integer_alu(p, EX_U32, test, 1, a, b, 0) + 4;
-        p = integer_alu(p, format, test, 2, ah, bh, 0) + 4;
-        p = cast_when(p, 5, 2, ah, bh, 1);
-        if (expression_comparison(op)) {
-            p = integer_alu(p, EX_U32, EX_XOR, high, ah, ah, 0) + 4;
-            return cast_op(p, MOV, U32, dst, 0, 0, 2) - 4;
-        }
+        p = integer_alu(p, format, test, pred, ah, bh, 0) + 4;
+        p = cast_when(p, 5, pred, ah, bh, 1);
+        if (expression_comparison(op))
+            return integer_alu(p, EX_U32, EX_XOR, high, ah, ah, 0);
         c = b;
         b = a;
         a = 2;
         op = EX_WHERE;
-    } else if (op == EX_WHERE) {
+    } else if (op == EX_WHERE && !narrow_cond) {
         p = integer_alu(p, EX_U32, EX_OR, 2, a, ah, 0) + 4;
         a = 2;
     }
@@ -1674,6 +1676,7 @@ u32 shader_expression_bytes(unsigned format, unsigned inputs, unsigned count, co
                 n.op != EX_AND && n.op != EX_OR && n.op != EX_XOR && n.op != EX_NOT) return 0;
             unsigned length = integer_length(format, n.op);
             if (!length) return 0;
+            if (expression_wide(format) && n.op == EX_WHERE && n.a >= inputs) --length;
             instructions += length;
         } else if (n.op >= EX_AND && !expression_remainder_op(n.op) &&
                    n.op != EX_DIV_RN && !expression_classifies(n.op)) return 0;
@@ -1743,7 +1746,7 @@ int shader_expression(unsigned format, unsigned inputs, unsigned count, const st
                 p = integer_division(p, (p-code)/4, format, n.op, dst, reg[n.a], reg[n.b]) - 4;
             else if (n.op == EX_POW)
                 p = integer_power(p, (p-code)/4, wide, dst, reg[n.a], reg[n.b]) - 4;
-            else if (wide) p = wide_alu(p, format, n.op, dst, reg[n.a], reg[n.b], reg[n.c]);
+            else if (wide) p = wide_alu(p, format, n.op, dst, reg[n.a], reg[n.b], reg[n.c], n.a >= inputs);
             else p = integer_alu(p, format, n.op, dst, reg[n.a], reg[n.b], reg[n.c]);
         }
         else {
@@ -2440,7 +2443,7 @@ u32 shader_scan(unsigned format, u32 count, const u32 *sizes, unsigned axis,
     u32 loop = (p-code)/4;
     p = scan_io(p, INPUT, SAMPLE, wide);
     if (exclusive) p = scan_io(p, OUTPUT, SUM, wide);
-    if (wide) p = wide_alu(p, format, product ? EX_MUL : EX_ADD, SUM, SUM, SAMPLE, 0) + 4;
+    if (wide) p = wide_alu(p, format, product ? EX_MUL : EX_ADD, SUM, SUM, SAMPLE, 0, 0) + 4;
     else if (product) p = cast_op(p, format == EX_F32 ? MUL : MULLO, format == EX_F32 ? F32 : U32, SUM, SUM, SAMPLE, 0);
     else p = cast_op(p, ADD, format == EX_F32 ? F32 : U32, SUM, SUM, 0, SAMPLE);
     if (!exclusive && !rows) p = scan_io(p, OUTPUT, SUM, wide);
@@ -3073,12 +3076,17 @@ unsigned shader_decode_expression(unsigned format, unsigned output, unsigned inp
             z = x;
         } else {
             unsigned b = value[p[2] >> 7 & 15], c = value[p[3] >> 4 & 15];
+            int wide_where_short = 0;
             if (expression_wide(format)) {
                 /* Extrema start with the same comparisons but select
-                 * rather than clear the high word. Where tests both words. */
+                 * rather than clear the high word. Internal Where masks
+                 * start directly at SELECT; input masks OR both words. */
                 if (expression_comparison(kind)) {
-                    if (bytes < 5*16) return 0;
-                    if ((program[3*16] & 63) == SELECT) kind = kind == EX_LT ? EX_MIN : EX_MAX;
+                    if (bytes < 4*16) return 0;
+                    if (bytes >= 5*16 && (program[3*16] & 63) == SELECT)
+                        kind = kind == EX_LT ? EX_MIN : EX_MAX;
+                } else if (kind == EX_WHERE) {
+                    wide_where_short = 1;
                 } else if (kind == EX_OR && (p[0] >> 16 & 15) == 2) {
                     if (bytes < 3*16) return 0;
                     memcpy(p, program + 2*16, 16);
@@ -3096,7 +3104,7 @@ unsigned shader_decode_expression(unsigned format, unsigned output, unsigned inp
                     x = value[q[1] >> 12 & 15];
                 }
             }
-            length = 16*(integer ? integer_length(format, kind) : f32_length(kind));
+            length = 16*(integer ? integer_length(format, kind) - wide_where_short : f32_length(kind));
             if (!length) return 0;
             if (length < bytes) length += 16*extensions(format);
             if (bytes < length) return 0;
@@ -3123,6 +3131,7 @@ unsigned shader_decode_expression(unsigned format, unsigned output, unsigned inp
         memcpy(&dst, program - 16, sizeof dst);
         unsigned reg = dst >> 16 & 15;
         if (expression_wide(format)) {
+            if (reg >= FIRST_VALUE+PAIR && reg < TEMPS) reg -= PAIR;
             if (reg < FIRST_VALUE || reg >= FIRST_VALUE+PAIR) return 0;
             value[reg+PAIR] = inputs + count;
         }
