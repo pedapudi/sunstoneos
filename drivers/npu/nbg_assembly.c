@@ -723,6 +723,8 @@ static int sp_external(const struct nbg_model *m, const struct operation_image *
         nn[slot[WEIGHTS]].referenced_bytes = 4108u;
     } else if (second ? (d[23] & 0x01ffffffu) != 0u : d[23] != 0u) return 0;
 
+    /* Alignment flags describe plane pitches. An SP band can start
+     * at an element boundary within such a plane (e.g. +352 in 704). */
     uint32_t in_cell = 0;
     if (ext_in) {
         const uint32_t s = source[slot[INPUT]];
@@ -739,7 +741,7 @@ static int sp_external(const struct nbg_model *m, const struct operation_image *
         const uint64_t span = linear_span(image->nn, INPUT, 0, in_cell);
         const uint32_t start = nn[slot[INPUT]].source_device + nn[slot[INPUT]].source_offset;
         if (!span || ((start | in_row | in_plane) & (in_cell - 1u)) ||
-            ((d[19] & (1u << 26)) && ((start | in_plane) & 63u))) return 0;
+            ((d[19] & (1u << 26)) && (in_plane & 63u))) return 0;
         nn[slot[INPUT]].referenced_bytes = span;
 
         const uint64_t need = ((uint64_t)in_cell * tx * ty + 255u) & ~UINT64_C(255);
@@ -765,7 +767,7 @@ static int sp_external(const struct nbg_model *m, const struct operation_image *
         const uint64_t span = linear_span(image->nn, OUTPUT, 0, out_cell);
         const uint32_t start = nn[slot[OUTPUT]].source_device + nn[slot[OUTPUT]].source_offset;
         if (!span || ((start | out_row | out_plane) & (out_cell - 1u)) ||
-            ((d[19] & (1u << 27)) && ((start | out_plane) & 63u))) return 0;
+            ((d[19] & (1u << 27)) && (out_plane & 63u))) return 0;
         nn[slot[OUTPUT]].source_bytes = t.logical_bytes;
         nn[slot[OUTPUT]].referenced_bytes = span;
     }
@@ -777,7 +779,7 @@ static int sp_external(const struct nbg_model *m, const struct operation_image *
         const uint64_t span2 = plane_span(wi, hi, c, 4u, row2, plane2);
         const uint32_t start = nn[slot[INPUT2]].source_device + nn[slot[INPUT2]].source_offset;
         if (!span2 || ((start | row2 | plane2) & 3u) ||
-            ((d[33] & 1u) && ((start | plane2) & 63u))) return 0;
+            ((d[33] & 1u) && (plane2 & 63u))) return 0;
         nn[slot[INPUT2]].referenced_bytes = span2;
     } else if (d[32] || d[33] || d[35] != 0x07ffffffu || d[36]) return 0;
     return 1;

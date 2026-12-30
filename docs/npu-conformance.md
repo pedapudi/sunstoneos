@@ -184,7 +184,8 @@ emulation matched 184 elements across 16 outputs. Compare integer values
 exactly and floats with absolute tolerance 10⁻⁶ and relative tolerance
 10⁻⁵ against LiteRT or independent NumPy calculations. The largest absolute
 error was 4.77 × 10⁻⁷ in local response normalization. Three SDK binaries
-(multiple activations, TopK and the narrowed product) failed OS admission.
+(multiple activations, TopK and the narrowed product) initially failed OS
+admission. See the [updated hardware results](#streaming-and-layout).
 
 On 3-1 the same twelve native builds ran together as 128 linked graphs.
 [Run 1798623509231288568-9cd4dd2f](evidence/npu.jsonl) returned
