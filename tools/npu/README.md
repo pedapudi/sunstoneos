@@ -88,7 +88,13 @@ casts, reductions, floating-point and integer expressions and [matrix products a
 image windows](../../docs/npu-compiler.md#matrix-products-and-windows). A split or normalization
 can expose several results. Inference Dropout preserves the input and returns
 an all-true mask when requested (opset 9 onward). Omit `training_mode` or
-bind it to false. TopK preserves index order on ties. Scatter
+bind it to false. The importer translates older ONNX inference schemas
+when the ONNX converter supports them. Pre-13 LogSoftmax normalizes the
+flattened suffix. DepthToSpace supports both DCR and CRD order.
+For recurrent cells, pass alpha and beta in activation order, skipping
+functions that do not consume each parameter. Specify both values for
+Affine and ScaledTanh to avoid runtime-dependent defaults.
+TopK preserves index order on ties. Scatter
 reductions retain all updates to a repeated index. For Col2Im, a known
 block shape uses per-axis gathers. When the shape can vary, the NPU maps
 each column back to pixel coordinates and adds overlapping values. The [spectral

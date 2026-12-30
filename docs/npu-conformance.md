@@ -1536,6 +1536,10 @@ same detector's convolution tiles from 177 to 166. [Run
 bytes and 25 detections in 336.795 and 338.594 ms, compared with 345.166
 and 346.756 ms above. The 93 pairs used 93.4 million cycles. The joined
 read counter fell from 13,384,352 to 13,070,040.
+Removing a redundant input conversion left 315 jobs. [Run
+1798673173573732079-97a47920](evidence/npu.jsonl) matched the same outputs
+in 337.026 and 338.264 ms. Writes fell from 4,203,100 to 4,169,432 while
+reads rose to 13,471,300. Fewer jobs alone did not improve latency.
 
 On five more [sample images](sources.md), native host emulation matched all
 9,026,820 LiteRT reference bytes and all 125 decoded results. The SDK

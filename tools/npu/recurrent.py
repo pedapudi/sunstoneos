@@ -1,4 +1,6 @@
 """Lower fixed-length recurrent layers to shared projections and state updates."""
+import math
+
 from onnx import TensorProto as T, helper
 from import_onnx import _check_unroll, _new_nodes
 from tensor_ops import shape
@@ -19,9 +21,28 @@ def lower_recurrent(model, index, *, cell_clip=0):
     gates, default = {'RNN': (1, [b'Tanh']), 'GRU': (3, [b'Sigmoid', b'Tanh']),
                       'LSTM': (4, [b'Sigmoid', b'Tanh', b'Tanh'])}[kind]
     acts = attr.get('activations', default * directions)
-    if (len(acts) != directions * len(default) or attr.get('activation_alpha') or attr.get('activation_beta')
-            or any(a not in (b'Tanh', b'Sigmoid', b'Relu', b'Softplus') for a in acts)):
+    # Only activations that use a parameter consume an entry. Use ONNX
+    # operator defaults, or the ONNX Runtime fallback for Affine and
+    # ScaledTanh, which have no standalone standard operator.
+    defaults = {
+        b'Relu': (), b'Tanh': (), b'Sigmoid': (), b'Softplus': (), b'Softsign': (),
+        b'LeakyRelu': (0.01,), b'ThresholdedRelu': (1.0,), b'Elu': (1.0,),
+        b'Affine': (0., 0.), b'ScaledTanh': (0., 0.), b'HardSigmoid': (0.2, 0.5),
+    }
+    if len(acts) != directions * len(default) or any(a not in defaults for a in acts):
         raise ValueError('unsupported recurrent activations')
+    alphas = iter(attr.get('activation_alpha', ()))
+    betas = iter(attr.get('activation_beta', ()))
+    act_specs = []
+    for name in acts:
+        params = defaults[name]
+        alpha = next(alphas, params[0]) if params else 0.
+        beta = next(betas, params[1]) if len(params) == 2 else 0.
+        if not math.isfinite(alpha) or not math.isfinite(beta):
+            raise ValueError('recurrent activation parameters must be finite')
+        act_specs.append((name, alpha, beta))
+    if next(alphas, None) is not None or next(betas, None) is not None:
+        raise ValueError('excess recurrent activation parameters')
     values = {v.name: v for v in (*graph.input, *graph.value_info, *graph.output)}
     values.update({t.name: helper.make_tensor_value_info(t.name, t.data_type, t.dims) for t in graph.initializer})
     args = list(node.input) + [''] * (8 - len(node.input))
@@ -70,7 +91,24 @@ def lower_recurrent(model, index, *, cell_clip=0):
         if 'clip' in attr:
             bound = attr['clip']
             a = emit('Max', literal(-bound, T.FLOAT), emit('Min', a, literal(bound, T.FLOAT)))
-        return emit(acts[d * len(default) + i].decode(), a)
+        name, alpha, beta = act_specs[d * len(default) + i]
+        if name in (b'Tanh', b'Sigmoid', b'Relu', b'Softplus'):
+            return emit(name.decode(), a)
+        if name == b'Softsign':
+            return emit('Div', a, emit('Add', literal(1, T.FLOAT), emit('Abs', a)))
+        if name == b'Elu':
+            return emit('Elu', a, alpha=alpha)
+        if name == b'LeakyRelu':
+            return emit('Where', emit('Less', a, zero), mul(literal(alpha, T.FLOAT), a), a)
+        if name == b'ThresholdedRelu':
+            return emit('Where', emit('Greater', a, literal(alpha, T.FLOAT)), a, zero)
+        if name == b'Affine':
+            return add(mul(literal(alpha, T.FLOAT), a), literal(beta, T.FLOAT))
+        if name == b'ScaledTanh':
+            return mul(literal(alpha, T.FLOAT), emit('Tanh', mul(literal(beta, T.FLOAT), a)))
+        # HardSigmoid: min(max(alpha * x + beta, 0), 1)
+        lin = add(mul(literal(alpha, T.FLOAT), a), literal(beta, T.FLOAT))
+        return emit('Max', zero, emit('Min', literal(1, T.FLOAT), lin))
 
     before = attr.get('linear_before_reset', 0)
     if layout:
@@ -178,7 +216,6 @@ def lower_recurrent(model, index, *, cell_clip=0):
 
 
 def _lstm_parameters(store, xs, y, opts, width, hidden, sequence):
-    import math
     import numpy as np
     from tflite import ActivationFunctionType as act
 

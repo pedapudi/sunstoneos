@@ -953,6 +953,7 @@ _INDEXING = {'OneHot', 'Trilu', 'ReverseSequence', 'Tile', 'Range', 'Compress', 
 _TAPERS = {'HannWindow', 'HammingWindow', 'BlackmanWindow'}
 _COMPOSITES = _INDEXING | _TAPERS | _WINDOWS | _NORMALIZE | {'GlobalAveragePool', 'GlobalMaxPool', 'MatMul', 'Gemm', 'Einsum',
                           'Resize', 'Upsample', 'GridSample', 'RoiAlign', 'DeformConv', 'AffineGrid', 'Det',
+                          'DepthToSpace', 'SpaceToDepth',
                           'LogSoftmax', 'ReduceLogSumExp', 'ReduceL2', 'Atan', 'Asin', 'Acos',
                           'Acosh', 'Atanh', 'Asinh', 'Sinh', 'Cosh', 'Expm1', 'Log1p', 'Pow', 'Sigmoid', 'Softplus', 'Tanh', 'Swish',
                           'Celu', 'Elu', 'Sum', 'Mean', 'Min', 'Max', 'Round', 'DFT', 'STFT', 'MelWeightMatrix', 'Clip'}
@@ -2217,6 +2218,71 @@ def lower_math(model, scale_casts, byte, private_ops, counts):
             raise ValueError(f'invalid {n.op_type} axes')
         return [i % rank for i in axes]
 
+    def integer_reduction(n, dims):
+        # Preserve all bits, including ties above the exact FP32 range.
+        op, x, y = n.op_type, n.input[0], n.output[0]
+        rank = len(dims)
+        attrs = {a.name: helper.get_attribute_value(a) for a in n.attribute}
+        keep = attrs.get('keepdims', 1)
+        if keep not in (0, 1):
+            raise ValueError(f'invalid {op} keepdims')
+
+        def extreme(src, axis):
+            val, idx = fresh(), fresh()
+            result.append(helper.make_node('TopK', [src, vector([1])], [val, idx],
+                                           axis=axis, largest=int(op.endswith('Max'))))
+            return val, idx
+
+        if op in ('ArgMax', 'ArgMin'):
+            axis = attrs.get('axis', 0)
+            last = attrs.get('select_last_index', 0)
+            if not -rank <= axis < rank or last not in (0, 1):
+                raise ValueError(f'invalid {op} axis or tie mode')
+            axis %= rank
+            length = dims[axis]
+            if last:
+                x = emit('Slice', x, vector([length - 1]), vector([-length - 1]), vector([axis]), vector([-1]))
+            _, idx = extreme(x, axis)
+            if last:
+                idx = emit('Sub', lit(length - 1, T.INT64), idx)
+            if keep:
+                emit('Identity', idx, dst=y)
+            else:
+                emit('Reshape', idx, vector(dims[:axis] + dims[axis+1:]), dst=y)
+            return
+
+        axes = sorted(reduction_axes(n, attrs, rank))
+        if not axes:
+            emit('Identity', x, dst=y)
+            return
+        dst = [1 if i in axes else d for i, d in enumerate(dims) if keep or i not in axes]
+        if axes[-1] - axes[0] + 1 != len(axes):
+            order = [i for i in range(rank) if i not in axes] + axes
+            x = emit('Transpose', x, perm=order)
+            dims = [dims[i] for i in order]
+            axes = list(range(rank - len(axes), rank))
+        length = math.prod(dims[i] for i in axes)
+        x = emit('Reshape', x, vector([math.prod(dims[:axes[0]]), length, math.prod(dims[axes[-1]+1:])]))
+        if op == 'ReduceProd':
+            def span(src, lo, hi):
+                if version < 10:
+                    return emit('Slice', src, starts=[lo], ends=[hi], axes=[1])
+                return emit('Slice', src, vector([lo]), vector([hi]), vector([1]))
+
+            # Pair halves and retain each unpaired element exactly once.
+            carry = None
+            while length > 1:
+                if length & 1:
+                    tail = span(x, length - 1, length)
+                    carry = tail if carry is None else emit('Mul', carry, tail)
+                length //= 2
+                x = emit('Mul', span(x, 0, length), span(x, length, 2 * length))
+            if carry is not None:
+                x = emit('Mul', x, carry)
+        else:
+            x, _ = extreme(x, 1)
+        emit('Reshape', x, vector(dst), dst=y)
+
     def noop_reduction(n):
         if n.op_type not in ('ReduceSum', 'ReduceMean', 'ReduceProd', 'ReduceMax', 'ReduceMin'):
             return False
@@ -2232,7 +2298,8 @@ def lower_math(model, scale_casts, byte, private_ops, counts):
         op = n.op_type
         # Only a data movement or explicit conversion may consume raw codes.
         if op not in _VIEWS | {'Gather', 'GatherElements', 'GatherND', 'Where', 'Concat',
-                               'Slice', 'Expand', 'Shape', 'Size', 'Cast', 'QuantizeLinear', 'DequantizeLinear'}:
+                               'Slice', 'Expand', 'Shape', 'Size', 'Cast', 'QuantizeLinear', 'DequantizeLinear',
+                               'DepthToSpace', 'SpaceToDepth'}:
             if any(x in values and values[x].elem_type in numeric.CODES for x in (*n.input, *n.output)):
                 raise ValueError(f'unsupported arithmetic on narrow codes in {op}')
         if op == 'Dropout':
@@ -2274,7 +2341,7 @@ def lower_math(model, scale_casts, byte, private_ops, counts):
                 result.append(n)
                 emit('Cast', n.output[0], to=values[y].elem_type, dst=y)
                 continue
-        if (n.output[0] in byte or op not in _PROMOTE or op in ('Tile', 'Softmax', 'EyeLike')
+        if (n.output[0] in byte or op not in _PROMOTE or op in ('Tile', 'Softmax', 'EyeLike', 'DepthToSpace', 'SpaceToDepth')
                 or any(values[x].elem_type == T.DOUBLE for x in (*n.input, *n.output) if x and x in values)
                 or (op in _NORMALIZE and any(a.name == 'stash_type' and a.i != T.FLOAT for a in n.attribute))
                 or (op in ('Resize', 'Upsample') and narrow.get(n.input[0]) != T.BFLOAT16
@@ -2327,6 +2394,33 @@ def lower_math(model, scale_casts, byte, private_ops, counts):
                 y, n.output[0] = n.output[0], fresh()
                 result.append(n)
                 emit('Cast', n.output[0], to=dtype, dst=y)
+                continue
+        if op == 'TopK' and n.input[0] in values and values[n.input[0]].elem_type in (T.INT8, T.UINT8, T.INT16, T.UINT16):
+            dtype = values[n.input[0]].elem_type
+            n.input[0] = emit('Cast', n.input[0], to=T.INT32)
+            y0 = n.output[0]
+            if y0:
+                n.output[0] = fresh()
+            result.append(n)
+            if y0:
+                emit('Cast', n.output[0], to=dtype, dst=y0)
+            continue
+        if op in ('Scatter', 'ScatterElements', 'ScatterND') and n.input[0] in values:
+            dtype = values[n.input[0]].elem_type
+            if dtype in (T.INT8, T.UINT8, T.INT16, T.UINT16, T.BOOL):
+                mode = next((a.s for a in n.attribute if a.name == 'reduction'), b'none')
+                if mode in (b'none', b'min', b'max'):
+                    n.input[0] = emit('Cast', n.input[0], to=T.INT32)
+                    n.input[2] = emit('Cast', n.input[2], to=T.INT32)
+                    y, n.output[0] = n.output[0], fresh()
+                    result.append(n)
+                    emit('Cast', n.output[0], to=dtype, dst=y)
+                    continue
+        if (op in ('ArgMax', 'ArgMin', 'ReduceMax', 'ReduceMin', 'ReduceProd')
+                and n.input[0] in values and values[n.input[0]].elem_type in (T.INT32, T.UINT32, T.INT64, T.UINT64)):
+            t = values[n.input[0]]
+            if t.HasField('shape') and all(d.dim_value > 0 for d in t.shape.dim):
+                integer_reduction(n, [d.dim_value for d in t.shape.dim])
                 continue
         if (op in ('Min', 'Max', 'Sum', 'Mean', 'ReduceMax', 'ReduceMin', 'ReduceMean',
                    'ReduceSum', 'ReduceProd', 'ReduceLogSumExp', 'LogSoftmax', 'Softmax')
@@ -2476,6 +2570,35 @@ def lower_math(model, scale_casts, byte, private_ops, counts):
             elif not lo:
                 emit('Identity', x, dst=y)
             continue
+        if op in ('DepthToSpace', 'SpaceToDepth'):
+            if (len(n.input) != 1 or len(n.output) != 1 or y not in values
+                    or values[y].elem_type != t.elem_type or not t.HasField('shape')
+                    or len(t.shape.dim) != 4 or any(d.dim_value <= 0 for d in t.shape.dim)):
+                raise ValueError(f'{op} requires a static 4D tensor with matching output type')
+            bs = a.get('blocksize', 0)
+            if not isinstance(bs, int) or isinstance(bs, bool) or bs <= 0:
+                raise ValueError(f'{op} requires a positive integer blocksize')
+            n_dim, c_dim, h_dim, w_dim = (d.dim_value for d in t.shape.dim)
+            if op == 'DepthToSpace':
+                mode = a.get('mode', b'DCR')
+                if mode not in (b'DCR', b'CRD') or c_dim % (bs * bs):
+                    raise ValueError('DepthToSpace requires DCR or CRD mode and channels divisible by blocksize^2')
+                out_dims = [n_dim, c_dim // (bs * bs), h_dim * bs, w_dim * bs]
+                if mode == b'DCR':
+                    expanded, order = [n_dim, bs, bs, out_dims[1], h_dim, w_dim], [0, 3, 4, 1, 5, 2]
+                else:
+                    expanded, order = [n_dim, out_dims[1], bs, bs, h_dim, w_dim], [0, 1, 4, 2, 5, 3]
+            else:
+                if h_dim % bs or w_dim % bs:
+                    raise ValueError('SpaceToDepth requires spatial dimensions divisible by blocksize')
+                out_dims = [n_dim, c_dim * bs * bs, h_dim // bs, w_dim // bs]
+                expanded, order = [n_dim, c_dim, out_dims[2], bs, out_dims[3], bs], [0, 3, 5, 1, 2, 4]
+            if bs == 1:
+                emit('Identity', x, dst=y)
+            else:
+                z = emit('Transpose', emit('Reshape', x, vector(expanded)), perm=order)
+                emit('Reshape', z, vector(out_dims), dst=y)
+            continue
         if op in _INDEXING:
             indexing(n, a)
             continue
@@ -2483,9 +2606,38 @@ def lower_math(model, scale_casts, byte, private_ops, counts):
                 or (op in ('MatMul', 'Einsum') and t.elem_type in (T.INT32, T.UINT32))):
             product(n, a)
             continue
-        if op in ('Resize', 'Upsample') and t.elem_type in (T.FLOAT, T.FLOAT16, T.INT32):
+        if op in ('Resize', 'Upsample') and t.elem_type in (
+                T.FLOAT, T.FLOAT16, T.INT32, T.UINT32, T.INT64, T.UINT64, T.DOUBLE,
+                T.INT8, T.UINT8, T.INT16, T.UINT16, T.BOOL):
+            if (op == 'Resize' and t.elem_type in (T.INT8, T.UINT8) and t.HasField('shape')
+                    and len(t.shape.dim) == 4 and t.shape.dim[0].dim_value == 1 and x not in constants
+                    and a.get('mode', b'nearest') == b'nearest'
+                    and a.get('coordinate_transformation_mode') == b'asymmetric'
+                    and a.get('nearest_mode') == b'floor'
+                    and all(not arg or arg in constants for arg in n.input[1:])):
+                from import_onnx import reindex
+                sub = helper.make_graph([n], 'resize', [helper.make_tensor_value_info(x, t.elem_type, [d.dim_value for d in t.shape.dim])],
+                                        [helper.make_tensor_value_info(y, values[y].elem_type, [d.dim_value for d in values[y].shape.dim])],
+                                        [constants[arg] for arg in n.input[1:] if arg])
+                try:
+                    reindex(sub, (tuple(d.dim_value for d in t.shape.dim), tuple(d.dim_value for d in values[y].shape.dim)), dict(a))
+                except ValueError:
+                    pass
+                else:
+                    result.append(n)
+                    continue
             from resample import resize
-            if resize(n, a, values, constants, emit, vector, lit, reduce, quotient, version) == x:
+            narrow_resize = t.elem_type in (T.INT8, T.UINT8, T.INT16, T.UINT16, T.BOOL)
+            if narrow_resize:
+                if a.get('mode', b'nearest') != b'nearest' or a.get('coordinate_transformation_mode', b'half_pixel') == b'tf_crop_and_resize':
+                    raise ValueError('weighted Resize requires floating point data')
+                bridged = emit('Cast', x, to=T.INT32)
+                values[bridged] = helper.make_tensor_type_proto(T.INT32, [d.dim_value for d in t.shape.dim]).tensor_type
+                rn = helper.make_node(op, [bridged, *n.input[1:]], [y])
+                rn.attribute.extend(n.attribute)
+                out = resize(rn, a, values, constants, emit, vector, lit, reduce, quotient, version)
+                emit('Cast', out, to=t.elem_type, dst=y)
+            elif resize(n, a, values, constants, emit, vector, lit, reduce, quotient, version) == x:
                 emit('Reshape', x, vector([d.dim_value for d in t.shape.dim]), dst=y)
             else:
                 result[-1].output[0] = y
@@ -2534,11 +2686,11 @@ def lower_math(model, scale_casts, byte, private_ops, counts):
                 result.append(n)
                 continue
         if ((t.elem_type != T.FLOAT and not integer) or not t.HasField('shape')
-                or a.get('stash_type', T.FLOAT) != T.FLOAT or (op == 'LogSoftmax' and version < 13)):
+                or a.get('stash_type', T.FLOAT) != T.FLOAT):
             result.append(n)
             continue
         rank = len(t.shape.dim)
-        axis = a.get('axis', -1)
+        axis = a.get('axis', -1 if op != 'LogSoftmax' or version >= 13 else 1)
         if op in ('DFT', 'STFT'):
             from spectral import fourier
             fourier(n, a, values, constants, version, emit, vector, g, fresh)
@@ -2631,13 +2783,20 @@ def lower_math(model, scale_casts, byte, private_ops, counts):
             reduce('ReduceMean' if op == 'GlobalAveragePool' else 'ReduceMax', x, list(range(2, rank)), dst=y)
             continue
         if op in ('LayerNormalization', 'RMSNormalization', 'LpNormalization', 'LogSoftmax'):
-            if not -rank <= axis < rank:
+            lo = -rank if op != 'LogSoftmax' or version >= 11 else 0
+            if not lo <= axis < rank:
                 raise ValueError(f'invalid {op} axis')
             axis %= rank
         if op in _NORMALIZE:
             normalize(n, a, tuple(d.dim_value for d in t.shape.dim), axis)
         elif op in ('LogSoftmax', 'ReduceLogSumExp', 'ReduceL2'):
-            axes = [axis] if op == 'LogSoftmax' else reduction_axes(n, a, rank)
+            ls_flatten = op == 'LogSoftmax' and version < 13 and axis + 1 < rank
+            if ls_flatten:
+                ls_dims = [d.dim_value for d in t.shape.dim]
+                x = emit('Reshape', x, vector([math.prod(ls_dims[:axis]), math.prod(ls_dims[axis:])]))
+                axes = [1]
+            else:
+                axes = [axis] if op == 'LogSoftmax' else reduction_axes(n, a, rank)
             if not axes:
                 emit('Abs' if op == 'ReduceL2' else 'Identity', x, dst=y)
                 continue
@@ -2662,13 +2821,17 @@ def lower_math(model, scale_casts, byte, private_ops, counts):
             shifted = emit('Sub', x, maximum)
             # Account for one leading 1 separately. Rounding the full sum
             # to binary32 before Log loses small negative log probabilities.
-            top = emit('Equal', shifted, lit(0))
+            top = (emit('Equal', shifted, lit(0)) if version >= 11 else
+                   emit('And', emit('Not', emit('IsNaN', shifted)), emit('Not', emit('Less', shifted, lit(0)))))
             rest = emit('Where', top, lit(0), emit('Exp', shifted))
             peaks = emit('Where', top, lit(1), lit(0))
             extra = emit('Sub', reduce('ReduceSum', peaks, axes), lit(1))
             norm = log1p(emit('Add', extra, reduce('ReduceSum', rest, axes)))
             if op == 'LogSoftmax':
-                emit('Sub', shifted, norm, dst=y)
+                if ls_flatten:
+                    emit('Reshape', emit('Sub', shifted, norm), vector(ls_dims), dst=y)
+                else:
+                    emit('Sub', shifted, norm, dst=y)
             elif keep:
                 emit('Add', maximum, norm, dst=y)
             else:

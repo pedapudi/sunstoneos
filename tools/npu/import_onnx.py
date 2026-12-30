@@ -2611,6 +2611,84 @@ def normalize_containers(model):
     return result if _normalize_containers(result) else model
 
 
+def _upgrade_legacy(model, target):
+    """Preserve explicit broadcast axes before ONNX updates older schemas."""
+    from copy import deepcopy
+    import onnx
+    from onnx import helper
+
+    version = model.opset_import[0].version
+    if version >= target:
+        return model
+    onnx.checker.check_model(model)
+    result = deepcopy(model)
+    if version < 7:
+        # Reject training-mode Dropout/BatchNormalization and rewrite legacy
+        # broadcast=1/axis attributes that ONNX's version converter drops.
+        bcast_ops = {'Add', 'Sub', 'Mul', 'Div', 'Pow', 'And', 'Or', 'Xor'}
+        need_infer = any(
+            not n.domain and n.op_type in bcast_ops
+            and any(a.name == 'broadcast' and a.i for a in n.attribute)
+            for n in result.graph.node
+        )
+        types = {}
+        if need_infer:
+            inferred = onnx.shape_inference.infer_shapes(result, check_type=True, strict_mode=True)
+            types = {v.name: v.type.tensor_type for v in (*inferred.graph.input, *inferred.graph.value_info, *inferred.graph.output)
+                     if v.type.HasField('tensor_type') and v.type.tensor_type.HasField('shape')}
+            types.update({t.name: helper.make_tensor_type_proto(t.data_type, t.dims).tensor_type
+                          for t in result.graph.initializer})
+        nodes, _, literal, emit = _new_nodes(result.graph)
+        changed = False
+        for n in result.graph.node:
+            if n.domain:
+                nodes.append(n)
+                continue
+            attrs = {a.name: helper.get_attribute_value(a) for a in n.attribute}
+            if n.op_type == 'Dropout':
+                if not attrs.get('is_test', 0):
+                    if attrs.get('ratio', 0.5) != 0.0:
+                        raise ValueError('only inference Dropout is supported')
+                    for a in n.attribute:
+                        if a.name == 'is_test':
+                            a.i = 1
+                            break
+                    else:
+                        n.attribute.append(helper.make_attribute('is_test', 1))
+            if n.op_type == 'BatchNormalization' and not attrs.get('is_test', 0):
+                raise ValueError('only inference BatchNormalization has fixed statistics')
+            if n.op_type in bcast_ops and attrs.get('broadcast', 0):
+                a_t, b_t = types.get(n.input[0]), types.get(n.input[1])
+                if (a_t is None or b_t is None
+                        or any(not d.HasField('dim_value') or d.dim_value <= 0 for d in a_t.shape.dim)
+                        or any(not d.HasField('dim_value') or d.dim_value <= 0 for d in b_t.shape.dim)):
+                    raise ValueError(f'legacy broadcast {n.op_type} requires static shapes')
+                a_dims = [d.dim_value for d in a_t.shape.dim]
+                b_dims = [d.dim_value for d in b_t.shape.dim]
+                axis = attrs.get('axis', len(a_dims) - len(b_dims))
+                if not 0 <= axis <= len(a_dims) - len(b_dims):
+                    raise ValueError(f'invalid legacy broadcast axis for {n.op_type}')
+                padded = [1] * axis + b_dims + [1] * (len(a_dims) - axis - len(b_dims))
+                if padded != b_dims:
+                    if version >= 5:
+                        result.ir_version = max(result.ir_version, 4)
+                        n.input[1] = emit('Reshape', n.input[1], literal(tuple(padded)))
+                    else:
+                        n.input[1] = emit('Reshape', n.input[1], shape=padded)
+                kept_attrs = [a for a in n.attribute if a.name not in ('broadcast', 'axis')]
+                del n.attribute[:]
+                n.attribute.extend(kept_attrs)
+                changed = True
+            nodes.append(n)
+        if changed:
+            del result.graph.node[:]
+            result.graph.node.extend(nodes)
+    try:
+        return onnx.version_converter.convert_version(result, target)
+    except RuntimeError as exc:
+        raise ValueError(f'cannot upgrade opset {version} graph to opset {target}') from exc
+
+
 def expand_standard(model, scale_casts, private_ops, counts):
     """Expand standard function bodies at the imported opset, preserving native lowerings."""
     import onnx
@@ -2620,8 +2698,11 @@ def expand_standard(model, scale_casts, private_ops, counts):
             or model.training_info or any(n.domain for n in model.graph.node)):
         return model
     version = model.opset_import[0].version
-    if not 7 <= version <= defs.onnx_opset_version():
+    if not 1 <= version <= defs.onnx_opset_version():
         return model
+    if version < 7:
+        model = _upgrade_legacy(model, 10)
+        version = model.opset_import[0].version
     from tensor_ops import _PROMOTE, _QUANT, lower_math
     # Resolve axis controls before expanding composite reductions. The
     # intermediate reduction can lose the declared result shape.
@@ -2667,7 +2748,9 @@ def expand_standard(model, scale_casts, private_ops, counts):
         if norm is not model:
             model = norm
             continue
-        branch = next((i for i, n in enumerate(model.graph.node) if n.op_type in control), None)
+        branch = next((i for i, n in enumerate(model.graph.node) if n.op_type in control - recurrent), None)
+        if branch is None:
+            branch = next((i for i, n in enumerate(model.graph.node) if n.op_type in recurrent), None)
         for n in model.graph.node:
             if (n.op_type not in control
                     and not (branch is not None and not n.domain and n.op_type == 'SequenceMap')
@@ -2695,6 +2778,10 @@ def expand_standard(model, scale_casts, private_ops, counts):
             if model.graph.node[branch].op_type == 'If':
                 _select_branch(model, branch)
             elif model.graph.node[branch].op_type in recurrent:
+                if version < 10:
+                    model = _upgrade_legacy(model, 10)
+                    version = model.opset_import[0].version
+                    continue  # Conversion can insert nodes before the cell.
                 from recurrent import lower_recurrent
                 lower_recurrent(model, branch)
             else:
@@ -2764,10 +2851,20 @@ def expand_standard(model, scale_casts, private_ops, counts):
             model.graph.CopyFrom(g)
         model.ir_version = max(model.ir_version, 4)
         _lower_tfidf(model.graph, model.opset_import[0].version)
-    if conversions or any(n.op_type in lower and (version >= 9 or n.op_type in ('Upsample', 'Dropout'))
-                          for n in model.graph.node):
+    if conversions or any(n.op_type in lower for n in model.graph.node):
+        if model.opset_import[0].version < 9:
+            model = _upgrade_legacy(model, 10)
         onnx.checker.check_model(model)
         model = onnx.shape_inference.infer_shapes(model, check_type=True, strict_mode=True)
+        # Integer TopK, used for exact extrema, first appeared in opset 11.
+        if model.opset_import[0].version < 11:
+            wide = {v.name for v in (*model.graph.input, *model.graph.value_info)
+                    if v.type.tensor_type.elem_type in (onnx.TensorProto.INT32, onnx.TensorProto.INT64,
+                                                        onnx.TensorProto.UINT32, onnx.TensorProto.UINT64)}
+            if any(n.op_type in ('ArgMax', 'ArgMin', 'ReduceMax', 'ReduceMin') and n.input[0] in wide
+                   for n in model.graph.node):
+                model = _upgrade_legacy(model, 11)
+                model = onnx.shape_inference.infer_shapes(model, check_type=True, strict_mode=True)
         g = _fold_shapes(model, _canonical_graph(model.graph, keep_outputs=True))
         if g is not model.graph:
             model.graph.CopyFrom(g)

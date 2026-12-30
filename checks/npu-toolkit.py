@@ -2165,6 +2165,19 @@ else:
         assert emulate(path, work / 'npucc', dict(x=x)) == dict(
             values=np.take_along_axis(x, idx, 0).tobytes(), indices=idx.astype('<i8').tobytes())
 
+        # Integer extrema must preserve adjacent values beyond FP32 precision
+        # and select the first tied index, even before TopK accepted integers.
+        x = np.array([[2**40, 2**40+1, 2**40+1], [-4, -5, -6]], dtype='<i8')
+        nodes = [node('ArgMax', ['x'], ['idx'], axis=1, keepdims=0),
+                 node('ReduceMin', ['x'], ['lo'], axes=[1], keepdims=0)]
+        g = helper.make_graph(nodes, 'extrema', [info('x', 7, [2, 3])],
+                              [info(k, 7, [2]) for k in ('idx', 'lo')])
+        model = helper.make_model(g, opset_imports=[helper.make_opsetid('', 10)])
+        path = d / 'extrema'
+        compile_sequence(model, None, work / 'npucc', path, fuse=True)
+        assert emulate(path, work / 'npucc', dict(x=x)) == dict(
+            idx=x.argmax(1).astype('<i8').tobytes(), lo=x.min(1).tobytes())
+
         # The counts stay fixed while both positions and sampled values change.
         nodes = [node('Range', ['start', 'limit', 'step'], ['items']),
                  node('NonZero', ['mask'], ['coords']),
