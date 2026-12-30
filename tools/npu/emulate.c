@@ -434,9 +434,8 @@ static int spatial(const struct run *r)
                         v = arithmetic_operand(arithmetic_operand(v)*arithmetic_operand(weight));
                     }
                     if (s.mode == SP_MAX) {
-                        /* SELECT flushes only the comparison operands. Ties keep the first word. */
                         if (!score(v)) return 0;
-                        if (arithmetic_operand(sum) < arithmetic_operand(v)) sum = v;
+                        if (sum < v) sum = v;
                     } else sum = arithmetic_operand(sum + arithmetic_operand(v));
                     count += 1;
                 }
@@ -1383,7 +1382,7 @@ static int reduce_f32(const struct run *r, enum npu_reduction op)
             float a = arithmetic_operand(value), b = arithmetic_operand(input);
             if (op <= REDUCE_MEAN) {
                 value = add_compensated(a, b, &error);
-            } else if (op == REDUCE_MIN ? a > b : a < b) value = input;
+            } else if (op == REDUCE_MIN ? value > input : value < input) value = input;
         }
         if (cols > 1 && op <= REDUCE_MEAN) {
             value = arithmetic_operand(value + error);

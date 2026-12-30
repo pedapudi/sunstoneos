@@ -615,7 +615,7 @@ static u32 *math_alu(u32 *p, unsigned op, u32 dst, u32 a, u32 b, u32 scale)
             scalar(p, 1, scale + 1);
         }
     }
-    return p;
+    return p + 4;
 }
 
 static int expression_scales(unsigned count, const struct shader_node *nodes)
@@ -843,9 +843,13 @@ int shader_expression(unsigned format, unsigned inputs, unsigned count, const st
                 }
             }
             if (n.op >= EX_DIV) p = math_alu(p, n.op, dst, reg[n.a], reg[n.b], 4*low);
-            else alu(p, n.op, dst, reg[n.a], reg[n.b], reg[n.c]);
+            else {
+                alu(p, n.op, dst, reg[n.a], reg[n.b], reg[n.c]);
+                p += 4;
+            }
             /* SDK requests denormals. A733 ALU still flushes. */
-            for (; first <= p; first += 4) first[1] |= 1u << 10;
+            for (; first < p; first += 4) first[1] |= 1u << 10;
+            continue;
         }
         p += 4;
         if (format == EX_BOOL && i < inputs) p = boolean_load(p, dst);
@@ -1028,6 +1032,23 @@ static u32 *plane_index(u32 *p, u32 dst, u32 divisor, u32 scale)
     return divisor == 1 ? coordinate(p, MOV, dst, -1, -1, 2) : coordinate(p, SP_HIGH, dst, 2, scale, -1);
 }
 
+/* Floating SELECT flushes subnormal results on the A733. Compare signed
+ * integer keys and move the original word, retaining the first tie.
+ * For negative words, sign_bit - bits gives the negated magnitude. */
+static u32 *extreme(u32 *p, u32 cond, u32 win, u32 sample, u32 first, u32 second, u32 sign, u32 zero)
+{
+    for (unsigned i = 0; i < 2; ++i) {
+        u32 x = i ? sample : win, key = i ? second : first;
+        p = cast_op(p, ADD, I32, key, sign, 0, x);
+        p[-1] |= 1u << 22;
+        p = cast_op(p, MOV, I32, key, x, zero, x);
+        p[-4] |= GE << 6;
+    }
+    p = cast_op(p, MOV, I32, win, second, first, sample);
+    p[-4] |= cond << 6;
+    return p;
+}
+
 u32 shader_spatial(struct npu_spatial s, u32 *code, u32 *state)
 {
     /* t0.xy holds the origin. Once z has selected the group and
@@ -1082,8 +1103,9 @@ u32 shader_spatial(struct npu_spatial s, u32 *code, u32 *state)
         p = matrix_io(p, 2, 5);
         p = vector(p, MUL, 4, 4, 5, 0);
     }
-    alu(p, s.mode == SP_MAX ? EX_MAX : EX_ADD, 6, 6, 4, 0);
-    p += 4;
+    if (s.mode == SP_MAX)
+        p = extreme(p, GT, 6, 4, 5, 7, DENOM-SP_BASE, CLEAR-SP_BASE);
+    else p = vector(p, ADD, 6, 6, 0, 4);
     if (s.mode == SP_AVG) p = cast_op(p, ADD, I32, 7, 7, 0, INCREMENT-SP_BASE);
     code[4*col+3] |= ((p-code)/4) << 7;
     code[4*col+7] |= ((p-code)/4) << 7;
@@ -1122,7 +1144,8 @@ u32 shader_spatial(struct npu_spatial s, u32 *code, u32 *state)
     u32 params[] = {s.w,s.h,s.ow,4,s.sw,s.sh,s.dw,s.dh,-s.left,-s.top,s.kw*s.dw,s.kh*s.dh,
                     plane,plane*channels,4*s.ow*s.oh,kernel,reciprocal(outputs),reciprocal(s.m),-s.m,kernel*s.m,
                     s.kh,s.kw,s.group,s.mode,s.mode == SP_MAX ? 0xff800000 : 0,0,1,0};
-    memcpy(params+(DENOM-SP_PARAM), &divisor, 4);
+    if (s.mode == SP_MAX) params[DENOM-SP_PARAM] = 0x80000000;
+    else memcpy(params+(DENOM-SP_PARAM), &divisor, 4);
     for (u32 i = 0; i < 28; i += 4) p = shader_uniform(p, 24+i, params+i);
     u32 y = shader_group(s.oh), z = shader_group(planes);
     shader_dispatch_group(shader_setup(p), count, 8, 1, y, z, (s.ow+3)/4, s.oh/y, planes/z);
@@ -1189,9 +1212,9 @@ static u32 *softmax_row(u32 *code, u32 *p)
         loop = (p-code)/4;
         p = row_io(p, INPUT, 2);
         p = vector(p, ADD, 2, 2, 0, -7);
-        p = math_alu(p, EX_EXP, 2, 2, 0, 4*SCALE) + 4;
+        p = math_alu(p, EX_EXP, 2, 2, 0, 4*SCALE);
         if (output) {
-            p = math_alu(p, EX_DIV, 2, 2, 1, 0) + 4;
+            p = math_alu(p, EX_DIV, 2, 2, 1, 0);
             p = word_io(p, OUTPUT, 2, 1, 8, 0xa5);
             p = advance_word(p, 8);
         } else {
@@ -1255,8 +1278,7 @@ static u32 *reduce_row(u32 *code, u32 *p, enum npu_reduction op, u32 cols)
             p = cast_op(p, MOV, I32, 1, 2, 1, 2);
             p[-4] |= cond << 6;
         } else {
-            alu(p, op == REDUCE_MAX ? EX_MAX : EX_MIN, 1, 1, 2, 0);
-            p += 4;
+            p = extreme(p, op == REDUCE_MAX ? GT : LT, 1, 2, 3, 4, ROW_SIGN, ROW_ZERO);
         }
         p = row_loop(p, loop);
         if (sum) p = vector(p, ADD, 1, 1, 0, 3);
@@ -1281,8 +1303,8 @@ u32 shader_reduce_bytes(enum npu_reduction op, u32 cols)
     if (op == ROW_SOFTMAX) return 40*16; /* guard, maximum, sum and output */
     if (op >= REDUCE_ARGMAX) return (12 + (cols > 1 ? 9 : 0))*16;
     /* Guard and two addressed transfers. The loop adds four control
-     * instructions and either one select or ten compensated sum steps. */
-    u32 fold = op <= REDUCE_MEAN ? 10 + (op == REDUCE_MEAN) : 1;
+     * instructions and five exact selection steps or ten compensated sum steps. */
+    u32 fold = op <= REDUCE_MEAN ? 10 + (op == REDUCE_MEAN) : 5;
     return (5 + (cols > 1 ? 4 + fold : 0))*16;
 }
 
@@ -1308,10 +1330,10 @@ int shader_reduce(enum npu_reduction op, u32 rows, u32 cols, u32 *code, u32 *sta
         p = shader_uniform(p, port*4+4, (u32[]){stride,rows,0,0});
     }
     float gain = 1.f / cols;
-    u32 params[] = {4*(cols-1),0,index ? 0x80000000 : 0,0};
+    u32 params[] = {4*(cols-1),0,op > REDUCE_MEAN ? 0x80000000 : 0,0};
     memcpy(params + 1, &gain, 4);
     p = shader_uniform(p, SCALE*4, softmax ? (u32[]){LOG2_E,0xff7fffff,0x3f800000,0} : params);
-    shader_dispatch_group(shader_setup(p), count, softmax ? 9 : index ? 6 : op <= REDUCE_MEAN ? 7 : 3, 1, 1, 1, (rows+3)/4, 1, 1);
+    shader_dispatch_group(shader_setup(p), count, softmax ? 9 : index ? 6 : op <= REDUCE_MEAN ? 7 : 5, 1, 1, 1, (rows+3)/4, 1, 1);
     return count*16 == bytes;
 }
 
