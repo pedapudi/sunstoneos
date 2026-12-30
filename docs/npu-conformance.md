@@ -176,6 +176,14 @@ direct average difference from emulation was 5.96 × 10⁻⁸.
 
 ## Typed graphs
 
+[Run 1798626128131255405-fcdc4e21](evidence/npu.jsonl) on 3-1 joined
+269 graphs with 443 edges for binary64 add, subtract, multiply and divide.
+All 640 bytes for 20 input pairs matched NumPy with arithmetic NaNs
+canonicalized to a positive quiet NaN. The job took 841 µs. It exercises
+overflow, gradual underflow, signed zero, cancellation and halfway rounding.
+The host graph and binary interpreters also matched 1,241 pairs per operation,
+comparing NaNs by class. This software path has substantial dispatch cost.
+
 [Run 1798625349986988068-dbb033c6](evidence/npu.jsonl) on 3-1 joined 24
 graphs for binary64 comparison, sign, classification and selection. All
 165 bytes matched NumPy in 64 µs, including signed zeros, subnormals and
