@@ -128,7 +128,7 @@ static inline uint32_t dot_pitch(uint32_t k)
 }
 /* Pad a 3x3 depthwise filter to 4x4 and a 5x5 filter to 6x8 with zeros. */
 size_t npu_dw_i8(struct npu_buffer, struct npu_dw_i8, struct npu_affine x, struct npu_affine y,
-                     const void *table, uint32_t kernel);
+                 const void *table, uint32_t kernel);
 size_t npu_dot_bytes(struct npu_buffer, uint32_t w, uint32_t h, uint32_t k, uint32_t outputs,
                      uint32_t groups, int sign, struct npu_affine x, struct npu_affine y, const void *table);
 size_t npu_encode_image(struct npu_buffer, unsigned rank, const uint32_t *shape, const struct npu_affine q[3],

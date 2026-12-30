@@ -444,7 +444,7 @@ A failed wait or acquisition leaves ownership with the queue.
 | `mul-i8-q31 W H C AS AZ BS BZ YS YZ [channel]` | Two signed images or one image and C gains | Integer rescaled products |
 | `avgpool-i8`, `avgpool-u8 W H C SCALE ZERO` | INT8 or UINT8 image | Average raw codes per plane, rounding ties away from zero |
 | `depthwise-i8 W H C OW OH STRIDE LEFT TOP XS XZ YS YZ` | Signed 3×3 filters with stride 1 or 2, W ≥ 4 and at most one cell of padding per side | C signed planes |
-| `depthwise5-i8 W H C OW OH STRIDE LEFT TOP XS XZ YS YZ` | Signed 5×5 filters with stride 1 or 2, W ≥ 4 and at most two cells of padding per side | C signed planes |
+| `depthwise5-i8 W H C OW OH STRIDE 0 0 XS XZ YS YZ` | Signed 5×5 filters with stride 1 or 2 on a padded input | C signed planes |
 | `dot-i8 W H K OUT GROUPS XS XZ YS YZ` | K signed bytes per point, GROUPS is 1 or OUT | OUT signed planes |
 | `lookup X XS XZ Y YS YZ DIMS...` | X and Y each `u8` or `i8` | Read 256 output codes from stdin in raw byte order |
 | `avgpool W H C KW KH S I O` | Signed QI, NCHW batch one | Signed QO means in KW × KH windows |
@@ -539,8 +539,9 @@ XZ times the sum of the weights, and a reserved zero. The compiler
 checks the accumulator range including the shift before emitting code.
 Both depthwise commands use the same trailer. Before appending it, pad
 each filter on the right and bottom with zeros. Store 3×3 as four rows
-of four bytes and 5×5 as six rows of eight bytes. Input padding uses XZ.
-OW and OH determine which trailing cells the filter reads.
+of four bytes and 5×5 as six rows of eight bytes. For 3×3, OW and OH
+determine trailing padding. For 5×5 the importer adds any missing border
+once with `windows-i8` and a 1×1 window. Both use XZ for input padding.
 
 The stream processor converts between binary16 and signed codes with one
 power-of-two scale. It rounds ties to even, saturates signed results and

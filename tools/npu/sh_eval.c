@@ -505,19 +505,24 @@ static int thread_run(const struct kernel *k, const u32 *code, u32 count, vec *t
         if (op == DOT) {
             if (group || first >= k->temps) return 0;
             if (type == S32) {
-                /* Only the signed DP16 identity map. Operand 0 names a
+                /* Signed DP16 with identity weight lanes and per-product
+                 * input-0 byte selector in m[2..3]. Operand 0 names a
                  * whole register even though its swizzle field is zero. */
-                static const u32 map[] = {0x55555555,0,0x76543210,0xfedcba98,
-                                            0x55555555,0x76543210,0xfedcba98,0x300};
                 u32 control = d >> 4 & 511u;
                 if ((a & 0xe800u) || sw0 || sw1 != 0xe4 || mode != 0x90 ||
                     mask >= 4 || a >> 27 != 16 + mask || (d & ~0x1ff0u) != 0x40390008u ||
                     control > UNIFORMS - 2 ||
-                    k->present[control] != 0xf || k->present[control + 1] != 0xf ||
-                    memcmp(k->uniform + control, map, sizeof map)) return 0;
+                    k->present[control] != 0xf || k->present[control + 1] != 0xf) return 0;
+                const u32 *m0 = k->uniform[control], *m1 = k->uniform[control + 1];
+                if (m0[0] != 0x55555555u || m0[1] != 0u ||
+                    m1[0] != 0x55555555u || m1[1] != 0x76543210u ||
+                    m1[2] != 0xfedcba98u || m1[3] != 0x300u) return 0;
                 const int8_t *l = (const int8_t *)t[first], *r = (const int8_t *)y;
                 int sum = 0;
-                for (unsigned i = 0; i < 16; ++i) sum += l[i] * r[i];
+                for (unsigned i = 0; i < 16; ++i) {
+                    unsigned idx = (m0[2 + i / 8] >> (4 * (i % 8))) & 15u;
+                    sum += l[idx] * r[i];
+                }
                 t[dst][mask] = (u32)sum;
                 continue;
             }

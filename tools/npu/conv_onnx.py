@@ -96,11 +96,28 @@ def lower_windows(graph):
     if min(oh, ow) <= 0:
         raise ValueError('empty convolution window')
     scale, zero = scalar_affine(params[node.input[1]], params[node.input[2]], x.elem_type)
-    # Each direct load reads four adjacent bytes, even for a padded edge.
+    # Each direct 3x3 load reads four adjacent bytes, even for a padded edge.
     if (exact and x.elem_type == TensorProto.INT8 and groups == c == out
-            and kh == kw and kh in (3, 5) and dx == dy == 1 and sx == sy <= 2
-            and max(pads) <= kh // 2 and w >= 4 and max(w, h, c) <= 65535):
+            and kh == kw == 3 and dx == dy == 1 and sx == sy <= 2
+            and max(pads) <= 1 and w >= 4 and max(w, h, c) <= 65535):
         return []
+    # Direct 5x5 depthwise reads unpadded images. Pre-pad once when needed.
+    if (exact and x.elem_type == TensorProto.INT8 and groups == c == out
+            and kh == kw == 5 and dx == dy == 1 and sx == sy <= 2):
+        need_h, need_w = (oh - 1) * sy + 5, (ow - 1) * sx + 5
+        reuse = not (pads[0] or pads[1]) and h >= need_h and w >= need_w and max(w, h) <= 65535
+        ph, pw = (h, w) if reuse else (need_h, need_w)
+        if max(pw, ph, c) <= 65535 and max(w * h, pw * ph) * c < 2**32:
+            for i in range(len(node.attribute) - 1, -1, -1):
+                if node.attribute[i].name in ('pads', 'auto_pad'):
+                    del node.attribute[i]
+            if reuse:
+                return []
+            graph.input[0].CopyFrom(helper.make_tensor_value_info(
+                node.input[0], x.elem_type, [1, c, ph, pw]))
+            window = (w, h, c, pw, ph, 1, 1, 1, 1, pads[1], pads[0])
+            return [['compile', 'windows-i8', *map(str, window),
+                     format(scale, '.9g'), str(zero), str(zero)]]
     commands = []
     if kh != 1 or kw != 1 or sx != 1 or sy != 1 or any(pads):
         cmd = 'windows-i8' if x.elem_type == TensorProto.INT8 else 'windows-u8'
@@ -494,9 +511,11 @@ def convolution(graph, shapes, affine, shape, chain=False, calibration=None, pac
         if exact:
             pointwise = groups in (1, outputs) and not channels % groups and (k, pads, stride) == (1, [0]*4, 1)
             direct = (dtype == TensorProto.INT8 and groups == channels == outputs
-                      and k in (3, 5) and width >= 4)
+                      and ((k == 3 and width >= 4)
+                           or (k == 5 and pads == [0]*4 and min(width, height) >= 5
+                               and max(width, height, channels) <= 65535)))
             if not pointwise and not direct:
-                raise ValueError('expected packed Q31 groups or a direct depthwise 3x3 or 5x5')
+                raise ValueError('expected packed Q31 groups or a direct depthwise 3x3 or unpadded 5x5')
         elif groups != 1 and (groups != channels or outputs != channels or count != 1):
             raise ValueError('expected a single depthwise Conv with one filter per channel')
         if (attrs.pop('kernel_shape', [k]*2) != [k]*2

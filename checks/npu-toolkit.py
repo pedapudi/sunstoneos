@@ -399,15 +399,16 @@ expected = (window*kernel).sum(axis=(-2, -1)) + 3
 assert run('emulate', graph, data=pixels.tobytes()) == expected.astype('i1').tobytes()
 run(*dw3, data=table[:3]+b'\1'+table[4:], reject=True)
 
-# Two DP16 groups cover four rows. The last row and the fifth column
-# expose shifts across a word boundary on both sides of the image.
+# Two adjacent rows share one DP16. Distinct taps expose a wrong
+# byte selection and both strides end in a partial output vector.
 pixels = (np.arange(45, dtype='i1').reshape(5, 9) % 13) - 9
 kernel = np.arange(25, dtype='i1').reshape(5, 5) % 4 - 1
 table = dot_row(np.pad(kernel, ((0, 1), (0, 3))).tobytes(), 2**30, 1, 5*int(kernel.sum()))
 window = np.lib.stride_tricks.sliding_window_view(np.pad(pixels + 5, 2), (5, 5))
+pixels = np.pad(pixels, 2, constant_values=-5)
 for stride in (1, 2):
     expected = (window[::stride, ::stride].astype('i4')*kernel).sum(axis=(-2, -1)) - 3
-    dw5 = ('compile', 'depthwise5-i8', 9, 5, 1, *expected.shape[::-1], stride, 2, 2, 1, -5, 1, -3)
+    dw5 = ('compile', 'depthwise5-i8', 13, 9, 1, *expected.shape[::-1], stride, 0, 0, 1, -5, 1, -3)
     graph.write_bytes(run(*dw5, data=table))
     for cmd in [('emulate',), ('emulate-binary', 20000)]:
         assert run(*cmd, graph, data=pixels.tobytes()) == expected.clip(-128, 127).astype('i1').tobytes()

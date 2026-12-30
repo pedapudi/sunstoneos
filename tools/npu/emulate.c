@@ -1267,7 +1267,8 @@ static int dot_bytes(struct run *r, uint32_t kernel)
     uint32_t w = r->y->sizes[0], h = r->y->sizes[1], c = r->y->sizes[2];
     if (!w || !h || !c || w > UINT16_MAX || h > UINT16_MAX || c > UINT16_MAX ||
         (uint64_t)w*h*c != r->y->logical_bytes ||
-        !nbg_model_table(&r->model, NBG_LOAD_STATES_TABLE, 1, &state) || state.bytes != DOT_STATE_BYTES ||
+        !nbg_model_table(&r->model, NBG_LOAD_STATES_TABLE, 1, &state) ||
+        state.bytes != (kernel == 5 ? DW5_STATE_BYTES : DOT_STATE_BYTES) ||
         !nbg_model_table(&r->model, NBG_COEFF_TABLE, 0, &table)) return 0;
     uint32_t points = w*h, k, groups, pitch;
     struct npu_dw_i8 s = {r->x->sizes[0], r->x->sizes[1], c, w, h, 0, 0, 0};
@@ -1275,7 +1276,7 @@ static int dot_bytes(struct run *r, uint32_t kernel)
         /* STEP.w is -top. LANES holds the four horizontal offsets. */
         uint32_t y, offsets[2];
         memcpy(&y, state.data + (6+7*6+4)*4, 4);
-        memcpy(offsets, state.data + (6+13*6+1)*4, 8);
+        memcpy(offsets, state.data + (6+(kernel == 5 ? 25 : 13)*6+1)*4, 8);
         s.top = -y;
         s.left = -offsets[0];
         s.stride = offsets[1] - offsets[0];

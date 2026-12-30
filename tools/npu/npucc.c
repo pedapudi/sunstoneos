@@ -2885,17 +2885,17 @@ static int valid_dot_rows(const void *table, u32 outputs, u32 k, u32 pitch, int 
     return 1;
 }
 
-/* There can be at most k/2 trailing pad cells. The last window must
- * fit with them and the next window must not fit without them. */
+/* The 3x3 shader can insert one pad cell at either end. The 5x5
+ * shader needs complete windows and accepts unused trailing pixels. */
 static int dw_axis(u32 n, u32 count, u32 stride, u32 pad, u32 k)
 {
-    u32 half = k / 2;
-    return n && n <= UINT16_MAX && count && count <= UINT16_MAX && pad <= half &&
-           (count-1)*stride + k <= n + pad + half && count*stride + k > n + pad;
+    u32 halo = k == 3;
+    return n && n <= UINT16_MAX && count && count <= UINT16_MAX && pad <= halo &&
+           (count-1)*stride + k <= n + pad + halo && count*stride + k > n + pad;
 }
 
 size_t npu_dw_i8(struct npu_buffer out, struct npu_dw_i8 s, struct npu_affine x, struct npu_affine y,
-                     const void *table, u32 k)
+                 const void *table, u32 k)
 {
     if (k != 3 && k != 5) return 0;
     u32 row_stride = k == 3 ? 4 : 8, pitch = dot_pitch(k * row_stride);
@@ -2911,12 +2911,13 @@ size_t npu_dw_i8(struct npu_buffer out, struct npu_dw_i8 s, struct npu_affine x,
     }
     if (!valid_dot_rows(table, s.c, k * row_stride, pitch, 0)) return 0;
     struct graph g = {0};
-    u32 *state = shader_graph(&g, out, k == 3 ? "Depthwise3" : "Depthwise5", 1, DOT_STATE_BYTES,
-                              program_bytes, DOT_PATCH_PROGRAM,
+    u32 *state = shader_graph(&g, out, k == 3 ? "Depthwise3" : "Depthwise5", 1,
+                              k == 3 ? DOT_STATE_BYTES : DW5_STATE_BYTES, program_bytes,
+                              k == 3 ? DOT_PATCH_PROGRAM : DW5_PATCH_PROGRAM,
                               &(struct nbg_span){table, (size_t)s.c * pitch}, 1, 0, 0, 0, 1);
     if (!state) return 0;
     u32 code = k == 3 ? shader_dw3(s, x.zero, y.zero, g.coeff, state)
-                      : shader_dw5(s, x.zero, y.zero, g.coeff, state);
+                      : shader_dw5(s, y.zero, g.coeff, state);
     if (!code || code > program_bytes) return 0;
     g.shader_range[1] = code;
     tensor(g.input, s.w, s.h, s.c, 3, 2, bits(x.scale), x.zero, "input/output[0]");
