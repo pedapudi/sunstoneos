@@ -657,6 +657,7 @@ FLOAT_OPS = {
     OP.BATCH_TO_SPACE_ND: ('Reshape', tf.BatchToSpaceNDOptions, 3),
     OP.GATHER_ND: ('GatherND', tf.GatherNdOptions, 2),
     OP.SCATTER_ND: ('ScatterND', tf.ScatterNdOptions, 3),
+    OP.SPARSE_TO_DENSE: ('ScatterND', tf.SparseToDenseOptions, 4),
     OP.BROADCAST_TO: ('Expand', tf.BroadcastToOptions, 2),
     OP.BATCH_MATMUL: ('MatMul', tf.BatchMatMulOptions, 2),
     OP.FULLY_CONNECTED: ('MatMul', tf.FullyConnectedOptions, None),
@@ -686,6 +687,9 @@ FLOAT_OPS = {
     OP.TILE: ('Tile', tf.TileOptions, 2),
     OP.ZEROS_LIKE: ('ConstantOfShape', tf.ZerosLikeOptions, 1),
     OP.RANK: ('Identity', tf.RankOptions, 1),
+    OP.SHAPE: ('Identity', tf.ShapeOptions, 1),
+    OP.BROADCAST_ARGS: ('Identity', None, 2),
+    OP.SEGMENT_SUM: ('ScatterND', tf.SegmentSumOptions, 2),
     OP.RANGE: ('Range', tf.RangeOptions, 3),
     OP.TOPK_V2: ('TopK', tf.TopKV2Options, 2),
     OP.ONE_HOT: ('OneHot', tf.OneHotOptions, 4),
@@ -1068,6 +1072,72 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix):
                 [y + '_zeros']))
             xs = [y + '_zeros', idx_arg, xs[1]]
             attrs['reduction'] = 'add'
+        elif kind == OP.SPARSE_TO_DENSE:
+            idx_t = g.Tensors(args[0]).Type()
+            shape_t = g.Tensors(args[1]).Type()
+            val_t = g.Tensors(args[2]).Type()
+            after = shape(g.Tensors(results[0]))
+            rank = len(after)
+            dims = integers(args[1])
+            narrow = (tf.TensorType.INT8, tf.TensorType.UINT8, tf.TensorType.INT16,
+                      tf.TensorType.UINT16, tf.TensorType.BOOL)
+            direct = (tf.TensorType.FLOAT32, tf.TensorType.FLOAT16, tf.TensorType.INT32, tf.TensorType.UINT32)
+            if (aliases or idx_t not in (tf.TensorType.INT32, tf.TensorType.INT64)
+                    or shape_t not in (tf.TensorType.INT32, tf.TensorType.INT64)
+                    or val_t not in direct + narrow
+                    or g.Tensors(args[3]).Type() != val_t or g.Tensors(results[0]).Type() != val_t
+                    or constants[name(args[1])].ndim != 1 or tuple(dims) != after
+                    or not 1 <= rank <= 6 or shape(g.Tensors(args[3]))):
+                raise ValueError('expected unquantized SparseToDense with integer indices, constant shape and matching scalar default')
+            if not ((len(before) < 2 and rank == 1) or (len(before) == 2 and before[1] == rank)):
+                raise ValueError('inconsistent SparseToDense index and output rank')
+            num_indices = before[0] if before else 1
+            val_shape = shape(g.Tensors(args[2]))
+            if val_shape not in ((), (1,), (num_indices,)):
+                raise ValueError('expected scalar or per-index SparseToDense values')
+            if xs[0] in constants:
+                idx_arr = constants[xs[0]].astype('i8').reshape(num_indices, rank)
+                if any((idx_arr[:, d] < 0).any() or (idx_arr[:, d] >= after[d]).any() for d in range(rank)):
+                    raise ValueError('SparseToDense index out of bounds')
+                if opts and opts.ValidateIndices() and num_indices > 1:
+                    diff = np.diff(idx_arr, axis=0)
+                    first = np.argmax(diff != 0, axis=1)
+                    if ((diff == 0).all(axis=1) | (diff[np.arange(len(diff)), first] < 0)).any():
+                        raise ValueError('SparseToDense indices must be strictly increasing')
+                idx_arg = store(y + '_indices', idx_arr)
+            else:
+                idx_arg = xs[0]
+                if idx_t == tf.TensorType.INT32:
+                    nodes.append(helper.make_node('Cast', [idx_arg], [y + '_idx64'], to=onnx.TensorProto.INT64))
+                    idx_arg = y + '_idx64'
+                if len(before) < 2:
+                    nodes.append(helper.make_node(
+                        'Reshape', [idx_arg, store(y + '_idx_shape', np.array([num_indices, 1], 'i8'))],
+                        [y + '_indices']))
+                    idx_arg = y + '_indices'
+            widen = val_t in narrow
+
+            def prepare(src, tag):
+                if not widen:
+                    return src
+                if src in constants:
+                    return store(tag, constants[src].astype('i4'))
+                nodes.append(helper.make_node('Cast', [src], [tag], to=onnx.TensorProto.INT32))
+                return tag
+
+            default_src = prepare(xs[3], y + '_def32')
+            nodes.append(helper.make_node(
+                'Expand', [default_src, store(y + '_shape', np.asarray(after, 'i8'))], [y + '_default']))
+            upd_arg = prepare(xs[2], y + '_val32')
+            if val_shape != (num_indices,):
+                nodes.append(helper.make_node(
+                    'Expand', [upd_arg, store(y + '_upd_shape', np.array([num_indices], 'i8'))], [y + '_updates']))
+                upd_arg = y + '_updates'
+            if widen:
+                nodes.append(helper.make_node('ScatterND', [y + '_default', idx_arg, upd_arg], [y + '_scattered']))
+                typ, xs, attrs = 'Cast', [y + '_scattered'], dict(to=values[results[0]].type.tensor_type.elem_type)
+            else:
+                xs = [y + '_default', idx_arg, upd_arg]
         elif typ == 'Expand':
             dims = integers(args[1])
             if tuple(dims) != shape(g.Tensors(results[0])):
@@ -1313,14 +1383,50 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix):
                 xs = [store(y + '_zero', np.zeros((1,), dtype)), store(y + '_shape', np.asarray(before, 'i8'))]
             else:
                 typ, xs = 'Identity', [store(y + '_zero', np.zeros((), dtype))]
-        elif kind == OP.RANK:
-            if results[0] in aliases or g.Tensors(results[0]).Type() != tf.TensorType.INT32 or shape(g.Tensors(results[0])):
-                raise ValueError('expected scalar INT32 Rank output')
+        elif kind == OP.SEGMENT_SUM:
+            # The final sorted id determines the allocation. Each index
+            # selects a full slice, repeated ids accumulate into that slice.
+            after = shape(g.Tensors(results[0]))
+            t = g.Tensors(args[0]).Type()
+            if (aliases or not before or t not in (tf.TensorType.INT32, tf.TensorType.FLOAT32)
+                    or g.Tensors(results[0]).Type() != t or xs[1] not in constants
+                    or g.Tensors(args[1]).Type() != tf.TensorType.INT32):
+                raise ValueError('SegmentSum requires fixed INT32 ids and FLOAT32 or INT32 data')
+            ids = constants[xs[1]]
+            if (ids.shape != before[:1] or ids[0] != 0 or (ids < 0).any()
+                    or (np.diff(ids).astype('u4') > 1).any()
+                    or after != (int(ids[-1]) + 1, *before[1:])):
+                raise ValueError('expected sorted, contiguous segment ids starting at zero')
+            zero = store(y + '_zero', np.array(0, dtype=PLAIN[t]))
+            dims = store(y + '_dims', np.asarray(after, 'i8'))
+            nodes.append(helper.make_node('Expand', [zero, dims], [y + '_base']))
+            xs = [y + '_base', store(y + '_ids', ids.astype('i8')[:, None]), x]
+            attrs['reduction'] = 'add'
+        elif kind in (OP.RANK, OP.SHAPE, OP.BROADCAST_ARGS):
+            out = g.Tensors(results[0])
+            if results[0] in aliases or out.Type() not in (tf.TensorType.INT32, tf.TensorType.INT64):
+                raise ValueError('expected integer shape result')
+            if kind == OP.BROADCAST_ARGS:
+                if any(k not in constants or constants[k].ndim != 1 or
+                       constants[k].dtype != PLAIN[out.Type()] or (constants[k] < 0).any() for k in xs):
+                    raise ValueError('BroadcastArgs requires fixed nonnegative shape vectors')
+                data = np.broadcast_shapes(*[tuple(constants[k]) for k in xs])
+            elif kind == OP.SHAPE:
+                if opts and opts.OutType() != out.Type():
+                    raise ValueError('Shape output type disagrees with its options')
+                data = before
+            else:
+                if out.Type() != tf.TensorType.INT32:
+                    raise ValueError('expected INT32 Rank output')
+                data = len(before)
+            result = np.asarray(data, PLAIN[out.Type()])
+            if result.shape != shape(out):
+                raise ValueError('incorrect shape result dimensions')
             if results[0] not in outputs:
-                store(y, np.int32(len(before)))
+                store(y, result)
                 del values[results[0]]
                 return
-            typ, xs = 'Identity', [store(y + '_rank', np.int32(len(before)))]
+            xs = [store(y + '_shape', result)]
         elif kind == OP.RANGE:
             t_code = g.Tensors(args[0]).Type()
             after = shape(g.Tensors(results[0]))

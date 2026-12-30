@@ -12,7 +12,7 @@ enum { F32 = 0, S32 = 1, S8 = 2, F16 = 4, S16 = 5, U32 = 6, U8 = 7 };
 enum { ADD = 1, MAD = 2, MUL = 3, MOV = 9, RCP = 12, RSQ = 13, SELECT = 15,
        SET = 16, EXP2 = 17, LOG2 = 0x12, BRANCH = 0x16, SQRT = 0x21, SIN = 0x22, FLOOR = 0x25, CEIL = 0x26,
        SWIZZLE = 0x2b, I2F = 0x2d, F2I = 0x2e, F2IRND = 0x2f, CMP = 0x31,
-       LOAD = 0x34, STORE = 0x35, CLAMP = 0x36, ADDSAT = 0x3b,
+       MEM_LOAD = 0x32, LOAD = 0x34, STORE = 0x35, CLAMP = 0x36, ADDSAT = 0x3b,
        MULLO = 0x3c, MULHI = 0x40, DOT = 0x45, IMAD = 0x4c, ABS = 0x57,
        SHL = 0x59, SHR = 0x5a, OR = 0x5c, AND = 0x5d, XOR = 0x5e, NOT = 0x5f,
        DIV = 0x64, CONVERT = 0x72, TABLE = 0x79, WRITE = 0x7a };
@@ -67,7 +67,15 @@ static int transfer(const struct kernel *k, u32 slot, u32 op, u32 type, u32 cell
     if (!v || store != v->writable || cells * cell > sizeof(vec)) return 0;
     u32 x = coord[0], width = desc[2] & 65535, height = desc[2] >> 16;
     uint64_t y = (uint64_t)coord[1] + y_off;
-    if ((desc[3] & ~0x1000u) != format || (!(desc[3] & 0x1000) && height != 1)) return 0;
+    u32 raw_format = desc[3] & ~0x1000u;
+    int signed16 = type == S16 && raw_format == 0x444040f1u &&
+                   slot + 1 < UNIFORMS && k->present[slot + 1] == 0xf &&
+                   k->uniform[slot + 1][2] == 0x10d810b0u;
+    if ((raw_format != format && !signed16) || (!(desc[3] & 0x1000) && height != 1)) return 0;
+    int clamp16 = !store && explicit_base && type == S16 && !y_off &&
+                  slot + 1 < UNIFORMS && k->present[slot + 1] == 0xf &&
+                  k->uniform[slot + 1][2] == (signed16 ? 0x10d810b0u : 0x10dd10b0u);
+    if (clamp16 && height == 1) y = 0;
     /* Pitch counts bytes. Explicit pointers can name one word within
      * a wider row, in which case the descriptor has width one. */
     u32 pitch = desc[1], base = explicit_base ? coord[2] : desc[0];
@@ -77,13 +85,27 @@ static int transfer(const struct kernel *k, u32 slot, u32 op, u32 type, u32 cell
     /* A signed index load writes X only. Wide Gather keeps the column
      * in Z of the same register across the high-word load. */
     if (!store) memset(data, 0, type == S32 ? sizeof(u32) : sizeof(vec));
-    /* The byte kernels and implicit images rely on horizontal clipping.
+    /* Explicit 16-bit sampler loads clamp singleton axes and padded tail
+     * lanes to the valid row edge, matching division.c broadcasts. */
+    if (clamp16) {
+        if (width > 1 && x >= width && x / k->group_width != (width - 1) / k->group_width)
+            return 0;
+        uint64_t row_off = (base - v->base) + y * pitch;
+        if (row_off + (uint64_t)width * cell > v->bytes) return 0;
+        uint8_t *dst_bytes = (uint8_t *)data;
+        for (u32 i = 0; i < cells; ++i) {
+            u32 xi = x < width && i < width - x ? x + i : width - 1;
+            memcpy(dst_bytes + i * cell, v->data + row_off + (uint64_t)xi * cell, cell);
+        }
+        return 1;
+    }
+    /* Narrow images and implicit images rely on horizontal clipping.
      * Explicit word kernels branch around padded threads before access. */
     if (x >= width) {
         /* GatherElements reads two adjacent index words per INT64
          * coordinate. Padded threads can read either word of that cell. */
         u32 group = k->group_width * (type == S32 ? 2 : 1);
-        return (!explicit_base || cell == 1) && x / group == (width-1) / group;
+        return (!explicit_base || cell < 4) && x / group == (width-1) / group;
     }
     if (cells > width - x) cells = width - x;
     uint64_t offset = (base - v->base) + y * pitch + x * cell;
@@ -178,26 +200,78 @@ static u32 add_rtz(float a, float b)
     return flush(w);
 }
 
-/* EVIS opcode 0x45 lane converter for packed F16 unpack (type=F32) and
- * pack (type=F16). Decodes the 16-word uniform control table directly:
- * m[0] active slots, m[1] source select (0=low, 1=high), m[2..3] source
- * halfword index, m[4] lane format (2=F16), m[7] control word (0x100),
- * m[8..15] binary16 lane multipliers. */
-static int lanes_op(const struct kernel *k, u32 a, u32 mode, u32 d, u32 group,
-                    u32 sw0, u32 sw1, const vec l, const vec r, vec dst, int pack)
+/* EVIS opcode 0x45 lane converter:
+ * - Packed F16 unpack (type=F32, mode=0x24) and pack (type=F16, mode=0x24/0x224).
+ * - Centered unpack (type=F32, mode=0x164/0x16c/0x1fc) subtracting zero point in r[0].
+ * - Saturating integer pack (type=S16/U8, mode=0x248) from 8 signed 32-bit lanes.
+ * Decodes the 16-word uniform control table directly and rejects unknown encodings. */
+static int lanes_op(const struct kernel *k, u32 a, u32 type, u32 mode, u32 d, u32 group,
+                    u32 sw0, u32 sw1, const vec l, const vec r, vec dst)
 {
+    int pack = type != F32;
     if (((a >> 11) & 1u) != (u32)pack || ((a >> 13) & 7u) != (pack ? 3u : 2u) ||
-        (a >> 23 & 15u) || (a >> 27) != (pack ? 23u : 19u) || mode != 0x24 ||
-        group || sw0 || (d & 7u) || sw1 != 0xe4 ||
+        (a >> 23 & 15u) || (a >> 27) != (pack ? 23u : 19u) ||
+        group || sw0 || (d & 7u) ||
         (d >> 28) != 4u || ((d >> 14) & 0x3fffu) != 0xe4) return 0;
     u32 control = d >> 4 & 511u;
-    if (control > UNIFORMS - 2) return 0;
+    if (control > UNIFORMS - 4) return 0;
     u32 m[16];
     for (unsigned i = 0; i < 4; ++i) {
         if (k->present[control + i] != 0xf) return 0;
         memcpy(m + 4*i, k->uniform[control + i], sizeof(vec));
     }
+    if (type == S16 || type == U8) {
+        if (mode != 0x248u || sw1 != 0xe4 || m[4] || m[5] || m[6] || m[7] != 0x2400u) return 0;
+        for (unsigned i = 8; i < 16; ++i)
+            if (m[i]) return 0;
+        int16_t out16[8] = {0};
+        uint8_t out8[16] = {0};
+        for (unsigned slot = 0; slot < 8; ++slot) {
+            u32 active = m[0] >> (4 * slot) & 15u;
+            u32 sel = m[1] >> (4 * slot) & 15u;
+            u32 idx = m[2 + slot / 4] >> (8 * (slot % 4)) & 255u;
+            if (active != 3u || sel > 1u || idx >= 4u) return 0;
+            int32_t v = (int32_t)(sel ? r[idx] : l[idx]);
+            if (type == S16) out16[slot] = (int16_t)(v < INT16_MIN ? INT16_MIN : v > INT16_MAX ? INT16_MAX : v);
+            else out8[slot] = (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
+        }
+        if (type == S16) memcpy(dst, out16, sizeof out16);
+        else memcpy(dst, out8, sizeof out8);
+        return 1;
+    }
     if (m[5] || m[6] || m[7] != (1u << 8)) return 0;
+    if (type == F32 && mode != 0x24u) {
+        if ((mode != 0x1fcU && mode != 0x16cu && mode != 0x164u) || sw1) return 0;
+        u32 src0_type = mode >> 3 & 7u, src1_type = mode >> 6 & 7u;
+        u32 limit0 = src0_type == U8 ? 16u : 8u;
+        uint8_t b0[16], b1[4];
+        int16_t s0[8], s1[2];
+        uint16_t h0[8];
+        memcpy(b0, l, sizeof b0);
+        memcpy(b1, r, sizeof b1);
+        memcpy(s0, l, sizeof s0);
+        memcpy(s1, r, sizeof s1);
+        memcpy(h0, l, sizeof h0);
+        u32 unpacked[4] = {0};
+        for (unsigned lane = 0; lane < 4; ++lane) {
+            if ((m[0] >> (8 * lane) & 255u) != 9u || (m[1] >> (8 * lane) & 255u) != 4u ||
+                (m[4] >> (8 * lane) & 255u) != 10u || m[8 + 2*lane + 1]) return 0;
+            u32 pair = m[2 + lane / 2] >> (16 * (lane % 2)) & 0xffffu;
+            u32 idx0 = pair & 255u, idx1 = pair >> 8;
+            if (idx0 >= limit0 || idx1) return 0;
+            float av, bv, w0, w1;
+            if (!half_to_f32((uint16_t)(m[8 + 2*lane] & 0xffffu), &w0) ||
+                !half_to_f32((uint16_t)(m[8 + 2*lane] >> 16), &w1)) return 0;
+            if (src0_type == U8) av = (float)b0[idx0];
+            else if (src0_type == S16) av = (float)s0[idx0];
+            else if (!half_to_f32(h0[idx0], &av)) return 0;
+            bv = src1_type == U8 ? (float)b1[0] : (float)s1[0];
+            unpacked[lane] = flush(bits(av * w0 - bv * w1));
+        }
+        memcpy(dst, unpacked, sizeof unpacked);
+        return 1;
+    }
+    if ((type == F32 ? mode != 0x24u : (mode != 0x24u && mode != 0x224u)) || sw1 != 0xe4) return 0;
     uint16_t src0[8], src1[8];
     memcpy(src0, l, sizeof src0);
     memcpy(src1, r, sizeof src1);
@@ -259,7 +333,8 @@ static unsigned sources(u32 op, u32 cond)
 {
     switch (op) {
     case I2F: case F2I: case F2IRND: return X;
-    case BRANCH: case SET: case MUL: case MULLO: case MULHI: case CLAMP: case CONVERT: return X | Y;
+    case BRANCH: case SET: case MUL: case MULLO: case MULHI: case CLAMP: case CONVERT:
+    case MEM_LOAD: return X | Y;
     case MOV: return cond ? X | Y | Z : Z;
     case ABS: case NOT: case RCP: case RSQ: case SQRT: case SIN: case EXP2: case LOG2:
     case FLOOR: case CEIL: return Z;
@@ -433,8 +508,8 @@ static int thread_run(const struct kernel *k, const u32 *code, u32 count, vec *t
                 t[dst][mask] = (u32)sum;
                 continue;
             }
-            if ((type != F32 && type != F16) ||
-                !lanes_op(k, a, mode, d, group, sw0, sw1, t[first], y, t[dst], type == F16))
+            if ((type != F32 && type != F16 && type != S16 && type != U8) ||
+                !lanes_op(k, a, type, mode, d, group, sw0, sw1, t[first], y, t[dst]))
                 return 0;
             continue;
         }
@@ -467,6 +542,19 @@ static int thread_run(const struct kernel *k, const u32 *code, u32 count, vec *t
             continue;
         }
         if ((a & 2048) || !mask || a >> 27) return 0;
+        if (op == MEM_LOAD) {
+            if (type != F32 || mode != 1028 || cond || group != 2 || sw0 ||
+                first >= UNIFORMS || !k->image[first] || k->image[first]->writable) return 0;
+            const struct sh_view *v = k->image[first];
+            uint64_t addr = (uint64_t)x[0] + y[0];
+            if (addr < v->base || addr - v->base > v->bytes || (addr - v->base) % 4 ||
+                v->bytes - (addr - v->base) < 4) return 0;
+            u32 word;
+            memcpy(&word, v->data + (addr - v->base), 4);
+            for (unsigned i = 0; i < 4; ++i)
+                if (mask & (1u << i)) t[dst][i] = word;
+            continue;
+        }
         if (op == CONVERT) {
             if (type != F16 || mode != 2 || sw0 >= 256 ||
                 (d & 7u) != 7u || sw1 != (2u << 11) || (c >> 7 & 511u)) return 0;

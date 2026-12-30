@@ -1210,9 +1210,10 @@ static int run_binary(const struct nbg_model *m, uint8_t *input, uint8_t *output
             struct sh_view v;
             if (p.source == 1 || p.source == 2) {
                 v = ports[p.source == 1 ? (unsigned)p.index : m->header.input_count];
-            } else if (p.source == 5) {
+            } else if (p.source == 5 || p.source == 6) {
                 struct nbg_span coeff;
-                if (!nbg_model_table(m, NBG_COEFF_TABLE, p.index, &coeff)) return 0;
+                if (!nbg_model_table(m, p.source == 5 ? NBG_COEFF_TABLE : NBG_DYNA_IO_TABLE,
+                                     p.index, &coeff)) return 0;
                 v = (struct sh_view){0, 0, (uint8_t *)coeff.data, coeff.bytes, 0};
             } else return 0;
             if (p.source_offset >= v.bytes) return 0;

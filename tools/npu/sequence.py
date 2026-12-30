@@ -1297,6 +1297,14 @@ def _empty_outputs(model):
                    or static_dims(v.type.tensor_type) is None for v in g.input)):
         return model, {}
     checker.check_model(model, full_check=True)
+    # Apply the same shape specialization as the normal importer before
+    # proving empty outputs. Only single-use, unambiguous controls bind.
+    from import_onnx import _shape_parameters, bind_inputs
+    version = model.opset_import[0].version
+    fixed, _ = _shape_parameters(g, version)
+    if fixed:
+        model = bind_inputs(model, fixed)
+        g = model.graph
     proof = deepcopy(model)
     del proof.graph.value_info[:]
     for v in proof.graph.output:
@@ -1331,6 +1339,24 @@ def _empty_outputs(model):
         if live.isdisjoint(n.output):
             del g.node[i]
             continue
+        if n.op_type == 'Split' and any(y in empty for y in n.output):
+            # A zero-length interval consumes no input. Retain all other
+            # intervals, including positive-sized ones without consumers.
+            axis = next((a.i for a in n.attribute if a.name == 'axis'), 0)
+            dims = [static_dims(inferred.get(y)) for y in n.output]
+            if all(d and -len(d) <= axis < len(d) for d in dims):
+                kept = [(y, d[axis]) for y, d in zip(n.output, dims) if d[axis] or y in live]
+                if kept and len(kept) < len(n.output):
+                    x = n.input[0]
+                    names, sizes = zip(*kept)
+                    if len(kept) == 1:
+                        split = helper.make_node('Identity', [x], names)
+                    elif version >= 13:
+                        result.ir_version = max(result.ir_version, 4)
+                        split = helper.make_node('Split', [x, literal(sizes)], names, axis=axis)
+                    else:
+                        split = helper.make_node('Split', [x], names, axis=axis, split=sizes)
+                    n.CopyFrom(split)
         if n.op_type in ('LinearAttention', 'CausalConvWithState') and len(n.output) >= 2:
             # With no time steps the final state is exactly the initial state.
             # With a unit kernel, each channel needs only a scale and bias.

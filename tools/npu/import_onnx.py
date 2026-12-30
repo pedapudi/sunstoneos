@@ -1204,12 +1204,9 @@ def _shape_parameters(graph, version):
         try:
             dims = shape(values[name])
             value = values[n.input[0]]
-            if op.startswith('Reduce') and value.type.tensor_type.HasField('shape') and all(
-                    d.HasField('dim_value') for d in value.type.tensor_type.shape.dim):
-                src = tuple(d.dim_value for d in value.type.tensor_type.shape.dim)
-            else:
-                src = shape(value)
-            outputs = [shape(values[y]) for y in n.output]
+            can_be_empty = op.startswith('Reduce') or op in ('Split', 'Reshape', 'ConstantOfShape')
+            src = shape(value, allow_empty=can_be_empty)
+            outputs = [shape(values[y], allow_empty=can_be_empty) for y in n.output]
         except (KeyError, ValueError):
             continue
         if not outputs:
@@ -1340,7 +1337,13 @@ def _shape_parameters(graph, version):
             data = [dst[axis]]
         elif op == 'Split':
             axis = attrs.get('axis', 0)
-            if any(not -len(y) <= axis < len(y) for y in outputs):
+            first_axis = -len(src) if version >= 11 else 0
+            if ('num_outputs' in attrs or not first_axis <= axis < len(src)
+                    or any(len(y) != len(src) for y in outputs)):
+                continue
+            axis %= len(src)
+            if (sum(y[axis] for y in outputs) != src[axis]
+                    or any(y[:axis] + y[axis+1:] != src[:axis] + src[axis+1:] for y in outputs)):
                 continue
             data = [y[axis] for y in outputs]
         elif op in ('Resize', 'CenterCropPad'):

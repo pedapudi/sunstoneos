@@ -115,3 +115,55 @@ def reduction(op, x, shape, axes, keepdims, emit, lit, vector):
     if actual != out_shape:
         return emit('Reshape', cur, vector(list(out_shape)))
     return emit('Identity', cur) if cur == x else cur
+
+
+def _sqrt_unit(v, emit, lit):
+    """Refine a float seed for the square root of a scaled mean square."""
+    import numeric
+
+    zero = lit(0.0, T.DOUBLE)
+    one = lit(1.0, T.DOUBLE)
+    half = lit(0.5, T.DOUBLE)
+    pos = numeric.double('Greater', (v, zero), {}, emit, lit)
+    safe = numeric.double('Where', (pos, v, one), {}, emit, lit)
+    # safe lies in [1/N, 1], always normal in FP32; two Newton steps reach 53 bits.
+    seed = numeric.cast(safe, T.DOUBLE, T.FLOAT, {}, emit, lit)
+    y = numeric.cast(emit('Sqrt', seed), T.FLOAT, T.DOUBLE, {}, emit, lit)
+    for _ in range(2):
+        y = arithmetic('Mul', half,
+                       arithmetic('Add', y, arithmetic('Div', safe, y, emit, lit), emit, lit),
+                       emit, lit)
+    out = numeric.double('Where', (pos, y, zero), {}, emit, lit)
+    return numeric.double('Where', (numeric.double('IsNaN', (v,), {}, emit, lit), v, out), {}, emit, lit)
+
+
+def mvn(x, shape, axes, eps, emit, lit, vector):
+    """Binary64 MeanVarianceNormalization along normalized distinct axes."""
+    import numeric
+
+    dims = tuple(shape)
+    axes = tuple(axes)
+    zero = lit(0.0, T.DOUBLE)
+    one = lit(1.0, T.DOUBLE)
+    half = lit(0.5, T.DOUBLE)
+    eps_d = lit(float(eps), T.DOUBLE)
+    if not axes:
+        return arithmetic('Div', arithmetic('Sub', x, x, emit, lit), eps_d, emit, lit)
+    lo = reduction('ReduceMin', x, dims, axes, 1, emit, lit, vector)
+    hi = reduction('ReduceMax', x, dims, axes, 1, emit, lit, vector)
+    mid = arithmetic('Add', arithmetic('Mul', lo, half, emit, lit),
+                     arithmetic('Mul', hi, half, emit, lit), emit, lit)
+    anchor = numeric.double('Where', (numeric.double('Greater', (hi, lo), {}, emit, lit), mid, lo),
+                            {}, emit, lit)
+    u = arithmetic('Sub', x, anchor, emit, lit)
+    mean_u = reduction('ReduceMean', u, dims, axes, 1, emit, lit, vector)
+    d = arithmetic('Sub', u, mean_u, emit, lit)
+    scale = reduction('ReduceMax', numeric.double('Abs', (d,), {}, emit, lit),
+                      dims, axes, 1, emit, lit, vector)
+    safe_scale = numeric.double('Where', (numeric.double('Greater', (scale, zero), {}, emit, lit), scale, one),
+                                {}, emit, lit)
+    scaled = arithmetic('Div', d, safe_scale, emit, lit)
+    var_s = reduction('ReduceMean', arithmetic('Mul', scaled, scaled, emit, lit),
+                      dims, axes, 1, emit, lit, vector)
+    std = arithmetic('Mul', scale, _sqrt_unit(var_s, emit, lit), emit, lit)
+    return arithmetic('Div', d, arithmetic('Add', std, eps_d, emit, lit), emit, lit)

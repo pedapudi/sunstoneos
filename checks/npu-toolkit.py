@@ -599,6 +599,7 @@ for op, x, z, dtype, scales, values in [
     assert b' operations=2 ' in run('inspect', graph)
     data = x.astype(dtype).tobytes() + z.astype(dtype).tobytes()
     assert run('emulate', graph, data=data) == values.astype('<i2').tobytes()
+    assert run('emulate-binary', 50000, graph, data=data) == values.astype('<i2').tobytes()
 
 # Adjacent crossed axes fit one shader dispatch per outer sample.
 a = np.arange(96, dtype='<f2').reshape(2, 1, 3, 16)
@@ -906,6 +907,7 @@ assert run('emulate', graph, data=samples[:64]) == bytes([0, 255, 57, 0, 35, 0, 
 graph.write_bytes(run('compile', 'reciprocal', 2, 5, 7, 'f16'))
 x = np.arange(1, 71, dtype='<f2')
 assert run('emulate', graph, data=x.tobytes()) == (1 / x).tobytes()
+assert run('emulate-binary', 50000, graph, data=x.tobytes()) == (1 / x).tobytes()
 
 # Two complete rows and one value. Both constants stay at offset zero
 # in the second dispatch. The pinned simulator ran this native graph.
@@ -1872,6 +1874,15 @@ else:
         model.graph.input[0].type.tensor_type.shape.dim[0].dim_value = 2
         with np.testing.assert_raises(InferenceError):
             compile_sequence(model, None, work / 'npucc', d / 'wrong-empty')
+
+        # Removing an empty interval must leave its neighbours at the same offsets.
+        split = node('Split', ['x', 'sizes'], ['a', 'b', 'c'])
+        g = helper.make_graph([split], 'intervals', [info('x', T.FLOAT, [5]), info('sizes', T.INT64, [3])],
+                              [info(k, T.FLOAT, [n]) for k, n in zip('abc', (2, 0, 3))])
+        path = d / 'empty-split'
+        compile_sequence(helper.make_model(g, opset_imports=[helper.make_opsetid('', 18)]), None, work / 'npucc', path)
+        data = np.arange(5, dtype='<f4').tobytes()
+        assert emulate(path, work / 'npucc', {'x': data}) == dict(a=data[:8], b=b'', c=data[8:])
 
         a = np.arange(48, dtype='<f4').reshape(2, 3, 2, 1, 1, 2, 2)
         i = np.full((2, 1, 2, 1, 1, 2, 2), -1, '<i8')

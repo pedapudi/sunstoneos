@@ -6,11 +6,13 @@ from onnx import TensorProto as T, helper, numpy_helper
 
 
 # A scalar is one element on a device port. Keep its logical rank for axis operations.
-def shape(value):
+def shape(value, *, allow_empty=False):
     t = value.type.tensor_type
     dims = tuple(d.dim_value for d in t.shape.dim)
-    if not t.HasField('shape') or any(d <= 0 for d in dims):
-        raise ValueError(f'expected fixed nonempty extents for {value.name!r}')
+    if not t.HasField('shape') or any(not d.HasField('dim_value') or d.dim_value < (0 if allow_empty else 1)
+                                       for d in t.shape.dim):
+        kind = 'fixed' if allow_empty else 'fixed nonempty'
+        raise ValueError(f'expected {kind} extents for {value.name!r}')
     return dims
 
 
@@ -1032,17 +1034,40 @@ def lower_math(model, scale_casts, byte, private_ops, counts):
             norm = reduce('ReduceSum', emit('Abs', x) if p == 1 else emit('Mul', x, x), [axis])
             emit('Div', x, nonzero(norm if p == 1 else emit('Sqrt', norm)), dst=y)
             return
-        mvn = op == 'MeanVarianceNormalization'
+        if op == 'MeanVarianceNormalization':
+            axes = a.get('axes', [0, 2, 3]) or list(range(rank))
+            if any(not -rank <= i < rank for i in axes) or len({i % rank for i in axes}) != len(axes):
+                raise ValueError('invalid normalization axes')
+            axes = [i % rank for i in axes]
+            eps = lit(a.get('epsilon', 1e-9))
+            if not axes:
+                emit('Div', emit('Sub', x, x), eps, dst=y)
+                return
+            count = math.prod(dims[i] for i in axes)
+            # Shift by the axis midpoint before centering so constant and
+            # near-constant inputs do not amplify mean rounding by 1/epsilon.
+            lo = reduce('ReduceMin', x, axes)
+            hi = reduce('ReduceMax', x, axes)
+            mid = emit('Add', emit('Mul', lo, lit(0.5)), emit('Mul', hi, lit(0.5)))
+            anchor = emit('Where', emit('Greater', hi, lo), mid, lo)
+            u = emit('Sub', x, anchor)
+            mean_u = quotient(reduce('ReduceSum', u, axes), lit(float(count))) if count > 1 else u
+            d = emit('Sub', u, mean_u)
+            scale = reduce('ReduceMax', emit('Abs', d), axes)
+            safe_scale = emit('Where', emit('Greater', scale, lit(0)), scale, lit(1))
+            scaled = quotient(d, safe_scale)
+            var_s = (quotient(reduce('ReduceSum', emit('Mul', scaled, scaled), axes), lit(float(count)))
+                     if count > 1 else emit('Mul', scaled, scaled))
+            std = emit('Mul', scale, emit('Sqrt', var_s))
+            quotient(d, emit('Add', std, eps))
+            result[-1].output[0] = y
+            return
         layer = op == 'LayerNormalization'
         batch = op == 'BatchNormalization'
         group = op == 'GroupNormalization'
         axes = list(range(axis, rank))
         gamma = bias = None
-        if mvn:
-            axes = a.get('axes', [0, 2, 3]) or list(range(rank))
-            if any(not -rank <= i < rank for i in axes) or len({i % rank for i in axes}) != len(axes):
-                raise ValueError('invalid normalization axes')
-        elif layer or op == 'RMSNormalization':
+        if layer or op == 'RMSNormalization':
             gamma = n.input[1]
             bias = n.input[2] if len(n.input) > 2 else None
             if values[gamma].elem_type != T.FLOAT or (bias and values[bias].elem_type != T.FLOAT):
@@ -1080,10 +1105,7 @@ def lower_math(model, scale_casts, byte, private_ops, counts):
                 x = emit('Sub', x, mean)
             # E[x^2] - E[x]^2 loses the variance for large common offsets.
             variance = reduce('ReduceMean', emit('Mul', x, x), axes)
-        eps = lit(a.get('epsilon', 1e-9 if mvn else 1e-5))
-        if mvn:
-            emit('Div', x, emit('Add', emit('Sqrt', variance), eps), dst=y)
-            return
+        eps = lit(a.get('epsilon', 1e-5))
         sigma = emit('Sqrt', emit('Add', variance, eps))
         inv = emit('Reciprocal', sigma, dst=n.output[2] if layer and len(n.output) > 2 else None)
         x = emit('Mul', x, inv)
@@ -2195,6 +2217,23 @@ def lower_math(model, scale_casts, byte, private_ops, counts):
             import fp64
             z = fp64.aggregate(n, values, constants, emit, lit, vector)
             emit('Identity', z, dst=n.output[0])
+            continue
+        if (op == 'MeanVarianceNormalization' and n.input[0] in values
+                and values[n.input[0]].elem_type == T.DOUBLE):
+            import double_reduce
+            x, y = n.input[0], n.output[0]
+            t = values[x]
+            if (values[y].elem_type != T.DOUBLE or not t.HasField('shape')
+                    or any(d.dim_value <= 0 for d in t.shape.dim)):
+                raise ValueError('MeanVarianceNormalization requires fixed positive DOUBLE extents')
+            dims = tuple(d.dim_value for d in t.shape.dim)
+            rank = len(dims)
+            a = {attr.name: helper.get_attribute_value(attr) for attr in n.attribute}
+            axes = a.get('axes', [0, 2, 3]) or list(range(rank))
+            if any(not -rank <= i < rank for i in axes) or len({i % rank for i in axes}) != len(axes):
+                raise ValueError('invalid normalization axes')
+            z = double_reduce.mvn(x, dims, [i % rank for i in axes], a.get('epsilon', 1e-9), emit, lit, vector)
+            emit('Identity', z, dst=y)
             continue
         if op in ('CumSum', 'CumProd') and values[n.input[0]].elem_type == T.DOUBLE:
             import fp64
