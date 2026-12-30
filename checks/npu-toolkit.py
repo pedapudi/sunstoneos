@@ -1502,6 +1502,16 @@ else:
         bits = struct.pack('<4I', 0x80000000, 0, 0x7fc00000, 0x7fc00001)
         assert emulate(d / 'labels', work / 'npucc', dict(x=bits))['y'] == struct.pack('<4q', 1, 2, 3, -1)
 
+        # Both adjacent and skipped token pairs contribute. Two different
+        # pairs share one bin and weights follow the output indices.
+        tf = node('TfIdfVectorizer', ['x'], ['y'], mode='TFIDF', min_gram_length=2,
+                  max_gram_length=2, max_skip_count=1, ngram_counts=[0, 0],
+                  pool_int64s=[1, 1, 1, 2, 2, 1], ngram_indexes=[1, 0, 0], weights=[.5, 3.])
+        g = helper.make_graph([tf], 'pairs', [info('x', T.INT32, [3])], [info('y', T.FLOAT, [2])])
+        compile_sequence(helper.make_model(g), None, work / 'npucc', d / 'pairs')
+        tokens = struct.pack('<3i', 1, 2, 1)
+        assert emulate(d / 'pairs', work / 'npucc', dict(x=tokens))['y'] == struct.pack('<2f', 1., 3.)
+
         # A missing optional input has no buffer or graph name.
         has = node('OptionalHasElement', [''], ['y'])
         g = helper.make_graph([has], 'absent', [], [info('y', T.BOOL, [])])
@@ -2765,17 +2775,21 @@ else:
 
         # 1020*(x-128)+255 crosses both INT16 limits. Two shifted filters
         # cover the unsaturated range. At zero, 255/512 rounds up in Q31.
-        params = dict(s=np.float32(1), z=np.uint8(128), w=np.full((1, 4, 1, 1), 255, 'u1'),
-                      ws=np.float32(1/512), wz=np.uint8(0), yz=np.uint8(128), b=np.array([255], 'i4'))
+        # The second channel shifts left, with the same two signed windows.
+        params = dict(s=np.float32(1), z=np.uint8(128),
+                      w=np.array([[255]*4, [1, 0, 0, 0]], 'u1').reshape(2, 4, 1, 1),
+                      ws=np.array([1/512, 2], 'f4'), wz=np.zeros(2, 'u1'),
+                      yz=np.uint8(128), b=np.array([255, 0], 'i4'))
         tensors = [numpy_helper.from_array(np.asarray(v), k) for k, v in params.items()]
-        g = helper.make_graph([conv], 'wide', [info('x', 2, [1, 4, 1, 9])], [info('y', 2, [1, 1, 1, 9])], tensors)
+        g = helper.make_graph([conv], 'wide', [info('x', 2, [1, 4, 1, 9])], [info('y', 2, [1, 2, 1, 9])], tensors)
         path = d / 'wide'
         compile_sequence(helper.make_model(g), None, work / 'npucc', path, fuse=True)
         assert json.loads((path / 'npu.json').read_text())['graphs'] == 2
         image = dict(x=bytes([0, 64, 96, 127, 128, 129, 160, 192, 255])*4)
         for steps in (None, 100000):
             codes = emulate(path, work / 'npucc', image, steps=steps)
-            assert codes['y'] == bytes([0, 1, 65, 127, 129, 130, 192, 255, 255])
+            assert codes['y'] == bytes([0, 1, 65, 127, 129, 130, 192, 255, 255,
+                                        0, 0, 64, 126, 128, 130, 192, 255, 255])
 
         # QLinearConv already stores accumulator bias. The low bit in
         # the first channel would be lost on a float32 round-trip.
@@ -2861,6 +2875,17 @@ else:
             path = d / f'qdq{group}'
             compile_sequence(qdq, None, work / 'npucc', path, fuse=True)
             assert emulate(path, work / 'npucc', dict(x=x[:group].tobytes()))['y'] == expected.T.tobytes()
+        # Folding a rounded multiplier of 1/6 would send 3 to 1. FP32
+        # division gives exactly 0.5, so the even byte is zero.
+        args = dict(xs=np.float32(1), xz=np.int8(0), w=np.ones((1, 1, 1, 1), 'i1'),
+                    ws=np.float32(1), ys=np.float32(6), yz=np.int8(0))
+        parts = [nodes[0], nodes[1], node('Conv', ['data', 'weights'], ['scores']), nodes[-1]]
+        one = info('x', 3, [1, 1, 1, 1])
+        q = helper.make_graph(parts, 'tie', [one], [info('y', 3, [1, 1, 1, 1])],
+                              [numpy_helper.from_array(np.asarray(v), k) for k, v in args.items()])
+        compile_sequence(helper.make_model(q), None, work / 'npucc', d / 'tie')
+        assert emulate(d / 'tie', work / 'npucc', dict(x=b'\x03'))['y'] == b'\0'
+
         # A signed chain keeps the intermediate zero point and rounding step.
         conv.output[0] = 'middle'
         second = node('QLinearConv', ['middle', 'ys', 'yz', 'w', 'ws', 'wz', 'xs', 'xz', 'b'], ['y'], group=2)

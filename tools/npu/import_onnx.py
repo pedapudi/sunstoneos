@@ -1882,6 +1882,218 @@ def _lower_shrink(graph, version, byte):
     graph.node.extend(nodes)
 
 
+def _lower_tfidf(graph, version):
+    """Lower numeric TfIdfVectorizer to fixed window gathers, comparisons, reductions and weighting."""
+    import numpy as np
+    from onnx import TensorProto as T, helper, numpy_helper
+
+    if version < 9:
+        raise ValueError('TfIdfVectorizer requires opset 9 or later')
+    types = {v.name: v.type.tensor_type for v in (*graph.input, *graph.value_info, *graph.output)
+             if v.type.HasField('tensor_type') and v.type.tensor_type.elem_type}
+    types.update({t.name: helper.make_tensor_type_proto(t.data_type, t.dims).tensor_type
+                  for t in graph.initializer})
+    nodes, fresh, literal, emit = _new_nodes(graph)
+    allowed_attrs = {'mode', 'min_gram_length', 'max_gram_length', 'max_skip_count',
+                     'ngram_counts', 'ngram_indexes', 'pool_int64s', 'pool_strings', 'weights'}
+    required_attrs = {'mode', 'min_gram_length', 'max_gram_length', 'max_skip_count',
+                      'ngram_counts', 'ngram_indexes'}
+    i32_lo, i32_hi = -(1 << 31), (1 << 31) - 1
+
+    def add_tensor(array):
+        name = fresh()
+        graph.initializer.append(numpy_helper.from_array(np.asarray(array), name))
+        return name
+
+    for n in graph.node:
+        if n.op_type != 'TfIdfVectorizer':
+            nodes.append(n)
+            continue
+        if n.domain or n.overload or len(n.input) != 1 or len(n.output) != 1 or not n.input[0] or not n.output[0]:
+            raise ValueError('invalid TfIdfVectorizer ports')
+        attrs = {a.name: helper.get_attribute_value(a) for a in n.attribute}
+        if not required_attrs <= attrs.keys() or attrs.keys() - allowed_attrs:
+            raise ValueError('invalid TfIdfVectorizer attributes')
+        if 'pool_strings' in attrs:
+            raise ValueError('TfIdfVectorizer supports numeric pool_int64s only')
+        if 'pool_int64s' not in attrs:
+            raise ValueError('TfIdfVectorizer requires pool_int64s')
+
+        x, y = n.input[0], n.output[0]
+        src = types.get(x)
+        if src is None or src.elem_type not in (T.INT32, T.INT64):
+            raise ValueError('TfIdfVectorizer requires INT32 or INT64 input')
+        if (not src.HasField('shape') or len(src.shape.dim) not in (1, 2)
+                or any(not d.HasField('dim_value') or d.dim_value < 0 for d in src.shape.dim)):
+            raise ValueError('TfIdfVectorizer requires static 1-D or 2-D input shape')
+        x_dims = tuple(d.dim_value for d in src.shape.dim)
+        if len(x_dims) == 2 and x_dims[0] == 0:
+            raise ValueError('TfIdfVectorizer requires positive batch dimension')
+        rows, cols = (1, x_dims[0]) if len(x_dims) == 1 else x_dims
+        dtype = src.elem_type
+        cmp_np = np.int32 if dtype == T.INT32 else np.int64
+        elem_bytes = 4 if dtype == T.INT32 else 8
+
+        mode = attrs['mode']
+        if mode not in (b'TF', b'IDF', b'TFIDF'):
+            raise ValueError('TfIdfVectorizer mode must be TF, IDF or TFIDF')
+        min_len = int(attrs['min_gram_length'])
+        max_len = int(attrs['max_gram_length'])
+        max_skip = int(attrs['max_skip_count'])
+        if min_len < 1 or max_len < min_len or max_skip < 0:
+            raise ValueError('invalid TfIdfVectorizer gram lengths or max_skip_count')
+        pool = attrs['pool_int64s']
+        ngram_counts = attrs['ngram_counts']
+        ngram_indexes = attrs['ngram_indexes']
+        if (not ngram_counts or ngram_counts[0] != 0 or ngram_counts[-1] > len(pool)
+                or any(ngram_counts[i] > ngram_counts[i + 1] for i in range(len(ngram_counts) - 1))):
+            raise ValueError('invalid TfIdfVectorizer ngram_counts')
+        if not ngram_indexes or any(v < 0 for v in ngram_indexes):
+            raise ValueError('TfIdfVectorizer ngram_indexes must be nonempty and nonnegative')
+        output_size = max(ngram_indexes) + 1
+        out_shape = (output_size,) if len(x_dims) == 1 else (rows, output_size)
+        dst = types.get(y)
+        if dst is not None:
+            if dst.elem_type not in (0, T.FLOAT):
+                raise ValueError('TfIdfVectorizer output must be float32')
+            if (dst.HasField('shape') and all(d.HasField('dim_value') for d in dst.shape.dim)
+                    and tuple(d.dim_value for d in dst.shape.dim) != out_shape):
+                raise ValueError('TfIdfVectorizer output shape disagrees with ngram_indexes')
+        weights = [float(v) for v in attrs.get('weights', ())]
+        if weights and len(weights) != output_size:
+            raise ValueError('TfIdfVectorizer weights length must equal output size')
+        if rows * output_size * 4 >= 2**32:
+            raise ValueError('TfIdfVectorizer output exceeds 32-bit device address space')
+
+        # Parse CSR pool levels; duplicate n-grams keep the last entry (trie semantics).
+        active = {}
+        ngram_id = 0
+        for i, start in enumerate(ngram_counts):
+            gram_len = i + 1
+            end = ngram_counts[i + 1] if i + 1 < len(ngram_counts) else len(pool)
+            items = end - start
+            if items % gram_len:
+                raise ValueError('TfIdfVectorizer pool slice is not divisible by n-gram length')
+            n_grams = items // gram_len
+            if ngram_id + n_grams > len(ngram_indexes):
+                raise ValueError('TfIdfVectorizer ngram_indexes shorter than pool n-grams')
+            if min_len <= gram_len <= min(cols, max_len) and n_grams:
+                table = active.setdefault(gram_len, {})
+                for j in range(n_grams):
+                    gram = tuple(pool[start + j * gram_len : start + (j + 1) * gram_len])
+                    table[gram] = ngram_indexes[ngram_id + j]
+            ngram_id += n_grams
+        if ngram_id != len(ngram_indexes):
+            raise ValueError('TfIdfVectorizer ngram_indexes length disagrees with pool n-grams')
+
+        if dtype == T.INT32:
+            # No input token can match a pool entry outside the INT32 range.
+            for length, table in list(active.items()):
+                active[length] = {g: idx for g, idx in table.items() if all(i32_lo <= v <= i32_hi for v in g)}
+                if not active[length]:
+                    del active[length]
+        if not active:
+            emit('Expand', literal(0.0, T.FLOAT), literal(out_shape), dst=y)
+            continue
+
+        # Check intermediate tensor and INT32 count bounds before building window index tables.
+        windows_by_len = {}
+        total_windows = 0
+        for gram_len, table in active.items():
+            if gram_len == 1:
+                max_step, w_count = 1, cols
+            else:
+                max_step = min(max_skip + 1, (cols - 1) // (gram_len - 1))
+                w_count = max_step * cols - (gram_len - 1) * max_step * (max_step + 1) // 2
+            k_count = len(table)
+            if (w_count <= 0 or rows * k_count * w_count * elem_bytes >= 2**32
+                    or w_count * 8 >= 2**32):
+                raise ValueError('TfIdfVectorizer match tensor exceeds 32-bit device address space')
+            total_windows += w_count
+            windows_by_len[gram_len] = (max_step, w_count)
+        if total_windows >= (1 << 31):
+            raise ValueError('TfIdfVectorizer window count exceeds signed INT32')
+
+        x_2d = x if len(x_dims) == 2 else emit('Reshape', x, literal((1, cols)))
+        count_parts = []
+        out_idxs = []
+        for gram_len, table in sorted(active.items()):
+            max_step, w_count = windows_by_len[gram_len]
+            k_count = len(table)
+            out_idxs.extend(table.values())
+            match = None
+            for t, tokens in enumerate(zip(*table)):
+                if gram_len == 1:
+                    tok_view = emit('Reshape', x_2d, literal((rows, 1, cols)))
+                else:
+                    # Each stride contributes consecutive window starts.
+                    # Build one gather at a time without boxed per-token lists.
+                    indices = np.empty((1, w_count), dtype=np.int64)
+                    start = 0
+                    for step in range(1, max_step + 1):
+                        width = cols - (gram_len - 1) * step
+                        indices[0, start:start + width] = np.arange(t * step, t * step + width)
+                        start += width
+                    tok_view = emit('Gather', x_2d, add_tensor(indices), axis=1)
+                pat = add_tensor(np.asarray(tokens, dtype=cmp_np).reshape(1, k_count, 1))
+                eq = emit('Equal', tok_view, pat)
+                match = eq if match is None else emit('And', match, eq)
+            hit = emit('Cast', match, to=T.INT32)
+            if w_count == 1:
+                part = emit('Reshape', hit, literal((rows, k_count)))
+            elif version >= 13:
+                part = emit('ReduceSum', hit, literal((2,)), keepdims=0)
+            else:
+                part = emit('ReduceSum', hit, axes=[2], keepdims=0)
+            count_parts.append(part)
+
+        counts_all = count_parts[0] if len(count_parts) == 1 else emit('Concat', *count_parts, axis=1)
+        k_total = len(out_idxs)
+        if k_total == output_size and all(j == k for k, j in enumerate(out_idxs)):
+            freq = counts_all
+        elif len(set(out_idxs)) == k_total:
+            src_counts = counts_all
+            if k_total != output_size:
+                zero_col = emit('Expand', literal(0, T.INT32), literal((rows, 1)))
+                src_counts = emit('Concat', counts_all, zero_col, axis=1)
+            gather_idx = np.full(output_size, k_total, dtype=np.int32)
+            gather_idx[out_idxs] = np.arange(k_total, dtype=np.int32)
+            freq = emit('Gather', src_counts, add_tensor(gather_idx), axis=1)
+        elif version >= 16:
+            # Add each matching column to its output bin without materializing
+            # a vocabulary-by-output one-hot matrix.
+            zeros = emit('Expand', literal(0, T.INT32), literal((rows, output_size)))
+            indices = add_tensor(np.asarray(out_idxs, dtype=np.int32).reshape(1, k_total))
+            if rows > 1:
+                indices = emit('Expand', indices, literal((rows, k_total)))
+            freq = emit('ScatterElements', zeros, indices, counts_all, axis=1, reduction='add')
+        else:
+            if k_total * output_size * 4 >= 2**32:
+                raise ValueError('TfIdfVectorizer aggregation matrix exceeds 32-bit device address space')
+            mat = np.zeros((k_total, output_size), dtype=np.int32)
+            for k, idx in enumerate(out_idxs):
+                mat[k, idx] = 1
+            freq = emit('MatMul', counts_all, add_tensor(mat))
+
+        if mode == b'IDF':
+            freq = emit('Greater', freq, literal(0, T.INT32))
+        if weights and mode != b'TF':
+            w = add_tensor(np.asarray(weights, dtype=np.float32).reshape(1, output_size))
+            if mode == b'IDF':
+                out = emit('Where', freq, w, literal(0.0, T.FLOAT))
+            else:
+                out = emit('Mul', emit('Cast', freq, to=T.FLOAT), w)
+        else:
+            out = emit('Cast', freq, to=T.FLOAT)
+
+        if len(x_dims) == 1:
+            emit('Reshape', out, literal((output_size,)), dst=y)
+        else:
+            nodes[-1].output[0] = y
+    del graph.node[:]
+    graph.node.extend(nodes)
+
+
 def expand_standard(model, scale_casts, private_ops, counts):
     """Expand standard function bodies at the imported opset, preserving native lowerings."""
     import onnx
@@ -2011,6 +2223,14 @@ def expand_standard(model, scale_casts, private_ops, counts):
         model = onnx.shape_inference.infer_shapes(model, check_type=True, strict_mode=True)
         model.ir_version = max(model.ir_version, 4)
         _lower_shrink(model.graph, model.opset_import[0].version, byte or ())
+    if any(n.op_type == 'TfIdfVectorizer' and not n.domain for n in model.graph.node):
+        onnx.checker.check_model(model)
+        model = onnx.shape_inference.infer_shapes(model, check_type=True, strict_mode=True)
+        g = _fold_shapes(model, _canonical_graph(model.graph, keep_outputs=True))
+        if g is not model.graph:
+            model.graph.CopyFrom(g)
+        model.ir_version = max(model.ir_version, 4)
+        _lower_tfidf(model.graph, model.opset_import[0].version)
     if conversions or any(n.op_type in lower and (version >= 9 or n.op_type in ('Upsample', 'Dropout'))
                           for n in model.graph.node):
         onnx.checker.check_model(model)

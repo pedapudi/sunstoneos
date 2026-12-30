@@ -448,7 +448,10 @@ static int spatial(const struct run *r)
         }
         if (s.mode == SP_AVG || s.mode == SP_AVG_PAD)
             sum = arithmetic_operand(sum * (1.f / (s.mode == SP_AVG ? count : s.kh*s.kw)));
-        if (s.mode != SP_MAX && !__builtin_isfinite(sum)) return 0;
+        /* A filter can overflow to either infinity before a saturating
+         * quantizer. Preserve it like the emitted multiply/add sequence. */
+        if (s.mode <= SP_FILTER_BIAS ? __builtin_isnan(sum) :
+            s.mode != SP_MAX && !__builtin_isfinite(sum)) return 0;
         memcpy(r->output + 4*i, &sum, 4);
     }
     return 1;

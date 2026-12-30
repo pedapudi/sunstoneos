@@ -102,7 +102,8 @@ NumPy seed 0, excluding generated function expansions. Each case used
 typed sequence compilation with fusion. Check the output shapes and
 scalar flags, compare integers exactly and use each case's tolerance
 for floats. Refreshing the affected cases raised matches from 1,173 to
-1,476. The compiler rejected 93 cases. All ten original `Unique` cases
+1,483. The compiler rejected 86 cases. All seven numeric `TfIdfVectorizer`
+cases matched, including skipped tokens. All ten original `Unique` cases
 passed, including declared output lengths. For variable outputs compare
 the returned shape and values, allowing spare capacity in the device
 buffer. All 11 NonMaxSuppression cases matched through both emulators.
@@ -1117,6 +1118,12 @@ averaged 61.761 ms per frame in one eight-image pass including startup.
 This short run measures the exact path separately from the sustained
 single-round comparison below.
 
+[Run 1798647230765975410-0d971a2a](evidence/npu.jsonl) compared four
+and eight pixels per shader thread on those same 140 graphs. Sharing
+the channel lookup and shift setup reduced mean time from 61.681 to
+52.849 ms per frame over two paired cycles. All 80,080 LiteRT codes
+matched including warmup. Neither version throttled.
+
 On 3-1, CPU image preparation and 3,219,194 verified GPU jobs overlapped
 419 seconds of inference. After six minutes of warmup, two cycles of
 SDK, native, native, SDK ran 2,880 frames per block. Every frame matched
@@ -1207,13 +1214,22 @@ inputs establish neither an error bound nor classification accuracy.
 
 ## Integer convolution
 
+For an explicit ONNX dequantize, float convolution and quantize sequence,
+the compiler checks whether binary32 represents each scaled code, partial
+sum and quotient exactly. If it cannot prove this, it preserves the float
+operations. For example, dividing 3 by 6 gives exactly 0.5 and rounds to
+zero. Multiplying 3 by a pre-rounded binary32 reciprocal in the integer
+engine could instead round to one.
+
 The NN command rounds once. The LiteRT importer now uses two rounding
 steps for signed and unsigned filters unless given `--single-round`.
 For legacy unsigned filters it multiplies the two input scales in
-binary32 before dividing in binary64. A shader computes the exact INT32
-sum including bias, multiplies it by a Q31 significand, rounds
-the high product with ties toward positive infinity and rounds division
-by a power of two with ties away from zero. It stores only the final byte.
+binary32 before dividing in binary64. When the NN engine can preserve
+the relevant accumulator range in signed 16-bit windows, a shader adds
+the planes and restores the offset. Otherwise a dot shader computes the
+sum. Both paths include bias, multiply by a Q31 significand, round
+the high product with ties toward positive infinity and round division
+by a power of two with ties away from zero before storing the final byte.
 The simulator also offered a type 9 convolution output. On hardware it
 clipped the sum and left part of the output unwritten
 (`1798581658120287845-0209fc05`). The loader now rejects this mode.

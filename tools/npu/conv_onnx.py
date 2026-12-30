@@ -100,10 +100,13 @@ def _qlinear_window(node, params, x):
 
 def _q31_bounds(mult, shift, yz, dom_lo, dom_hi):
     """Return active [a_min, a_max] (or None for constant output) and window count for one channel."""
-    if (not 0 <= mult <= _I32_MAX or not -31 <= shift <= 0 or not 0 <= yz <= 255
-            or dom_lo < _I32_MIN or dom_hi > _I32_MAX or dom_lo > dom_hi):
+    left, right = max(0, shift), max(0, -shift)
+    if (not 0 <= mult <= _I32_MAX or not -31 <= shift <= 30 or not 0 <= yz <= 255
+            or not (_I32_MIN >> left) <= dom_lo <= dom_hi <= (_I32_MAX >> left)):
         return None
-    right = -shift
+    # Invert the same high product for either shift direction. Only the
+    # bound calculation widens the multiplier, never the shader table.
+    mult <<= left
 
     def quant(a):
         h = (a * mult + (1 << 30)) >> 31
@@ -129,7 +132,7 @@ def _q31_bounds(mult, shift, yz, dom_lo, dom_hi):
     return (a_min, a_max), (a_max - a_min + _WIN_STEP - 1) // _WIN_STEP
 
 
-def _q31_left(active, dom_lo, dom_hi, windows):
+def _q31_left(active, dom_lo, dom_hi, windows, shift):
     """Choose leftmost preserved accumulator L for `windows` contiguous INT16 windows, or None."""
     width = windows * _WIN_STEP
     if active is None:
@@ -139,9 +142,11 @@ def _q31_left(active, dom_lo, dom_hi, windows):
         a_min, a_max = active
         w_lo, w_hi = a_max - width, a_min
     # Tight domain bounds cover both bias (all-xz image) and hardware-corrected bias (all-128 image).
-    # Keeping [L, L + width] inside signed int32 also bounds K = L + 32768*B and K + sum(s_j).
-    l_lo = max(_I32_MIN, w_lo, dom_hi - _I32_MAX - 32768)
-    l_hi = min(_I32_MAX - width, w_hi, dom_lo - _I32_MIN - width + 32767)
+    # Requantization accepts every possible INT16 input, including values
+    # outside the convolution's range. Leave room for its initial left shift.
+    bits = max(0, shift)
+    l_lo = max(_I32_MIN >> bits, w_lo, dom_hi - _I32_MAX - 32768)
+    l_hi = min((_I32_MAX >> bits) - width, w_hi, dom_lo - _I32_MIN - width + 32767)
     if l_lo > l_hi:
         return None
     return max(l_lo, min(l_hi, -((width + 1) // 2)))
@@ -190,8 +195,6 @@ def wide_conv(graph):
         return None
     (xs, xz, _, wz, ys, yz), scales = _qlinear(node, params, TensorProto.UINT8, out)
     factors = _q31_factors(xs, scales, ys, signed=False)
-    if any(shift > 0 for _, shift in factors):
-        return None
     weights = numpy_helper.to_array(kernel)
     bias = (numpy_helper.to_array(offset) if offset is not None
             else np.zeros(out, dtype=np.int32))
@@ -220,7 +223,7 @@ def wide_conv(graph):
     shifted_bias = np.empty((out, windows), dtype='<i4')
     rows = np.zeros((out, 4), dtype='<i4')
     for o, ((mult, shift), (active, lo, hi)) in enumerate(zip(factors, specs)):
-        left = _q31_left(active, lo, hi, windows)
+        left = _q31_left(active, lo, hi, windows, shift)
         if left is None:
             return None
         b = int(bias[o])
@@ -356,6 +359,25 @@ def scalar_affine(scale, zero, dtype=TensorProto.UINT8):
     return step.item(), code.item()
 
 
+def _exact_conv_scales(xs, ws, ys, x_bound, w_bound, acc_bound):
+    """Can FP32 represent each dequantization, partial sum and output division exactly?"""
+    def fits(scale, bound):
+        # In lowest terms scale = odd * 2**e. Every integer multiple up to
+        # bound fits if its significand fits in 24 bits and its exponent fits.
+        m = (np.frexp(scale)[0] * (1 << 24)).astype(np.int64)
+        odd = m // (m & -m)
+        return np.all((bound <= (1 << 24) // odd) &
+                      (bound * scale <= np.finfo(np.float32).max))
+
+    xs, ws, ys = (np.float64(s) for s in (xs, ws, ys))
+    prod = xs * ws
+    gain = np.float32(prod / ys).astype(np.float64)
+    # Binary64 holds the exact product of two binary32 values. Multiplying
+    # back detects a rounded gain before it can change a half-integer tie.
+    return (np.all(gain * ys == prod) and fits(xs, x_bound) and fits(ws, w_bound)
+            and fits(prod, acc_bound) and fits(gain, acc_bound))
+
+
 def fold_qdq_convs(graph, constants):
     """Lower directly quantized NCHW Conv to packed byte accumulation at the same Q boundary."""
     if not any(n.op_type == 'Conv' for n in graph.node):
@@ -370,160 +392,135 @@ def fold_qdq_convs(graph, constants):
     values = {v.name: v.type.tensor_type
               for v in (*graph.input, *graph.value_info, *graph.output)
               if v.type.HasField('tensor_type')}
-    types = {k: v.elem_type for k, v in values.items() if v.elem_type}
-    types.update({name: t.data_type for name, t in constants.items()})
     taken = set(constants) | set(values) | {y for n in graph.node for y in n.output if y} | set(readers)
-    created = {}
-    removed = set()
+    created, removed = {}, set()
     tiny = np.finfo(np.float32).tiny
 
     def inline(t):
         return not (t.data_location or t.external_data or t.HasField('segment'))
 
-    def make_const(array, prefix):
+    def static_dims(spec):
+        if spec is None or not spec.HasField('shape'):
+            return None
+        dims = [d.dim_value for d in spec.shape.dim if d.HasField('dim_value') and d.dim_value > 0]
+        return dims if len(dims) == len(spec.shape.dim) else None
+
+    def const(name, array):
+        if name is not None:
+            return name
         key = (array.dtype.str, array.shape, array.tobytes())
         if key not in created:
-            name = f'_{prefix}_{len(created)}'
+            name = f'_qdq_{len(created)}'
             while name in taken:
                 name += '_'
             taken.add(name)
-            tensor = numpy_helper.from_array(array, name)
-            graph.initializer.append(tensor)
-            constants[name] = tensor
+            graph.initializer.append(numpy_helper.from_array(array, name))
+            constants[name] = graph.initializer[-1]
             created[key] = name
         return created[key]
 
     def quant_params(node, dtype, rank, *, axes=(), channels=None):
-        if node.domain or len(node.input) not in (2, 3) or not node.input[1] or node.metadata_props:
+        if node.domain or node.metadata_props or len(node.input) not in (2, 3) or not node.input[1]:
             return None
         attrs = {a.name: a.i for a in node.attribute}
-        allowed = {'axis', 'block_size'} | (
-            {'saturate', 'output_dtype', 'precision'} if node.op_type == 'QuantizeLinear' else set())
+        q_node = node.op_type == 'QuantizeLinear'
+        allowed = {'axis', 'block_size'} | ({'saturate', 'output_dtype', 'precision'} if q_node else set())
         if (not attrs.keys() <= allowed or attrs.get('block_size', 0)
                 or attrs.get('saturate', 1) != 1 or attrs.get('precision', 0) not in (0, TensorProto.FLOAT)
-                or attrs.get('output_dtype', 0) not in (0, dtype)):
+                or ('axis' in attrs and not -rank <= attrs['axis'] < rank)):
             return None
-        if 'axis' in attrs and not -rank <= attrs['axis'] < rank:
+        s_name, z_name = node.input[1], (node.input[2] if len(node.input) == 3 else '')
+        if s_name not in constants or (z_name and z_name not in constants):
             return None
-        scale_name = node.input[1]
-        zp_name = node.input[2] if len(node.input) == 3 else ''
-        if scale_name not in constants or (zp_name and zp_name not in constants):
-            return None
-        step_t = constants[scale_name]
-        if step_t.data_type != TensorProto.FLOAT or not inline(step_t) or len(step_t.dims) > 1:
-            return None
-        dims = tuple(step_t.dims)
+        if q_node:
+            out_dt = attrs.get('output_dtype', 0)
+            if out_dt not in (0, dtype) or (not z_name and (out_dt or TensorProto.UINT8) != dtype):
+                return None
+        s_t = constants[s_name]
+        dims = tuple(s_t.dims)
         per_tensor = dims in ((), (1,))
-        if not per_tensor and (attrs.get('axis', 1) not in axes or dims != (channels,)):
+        if (len(dims) > 1 or s_t.data_type != TensorProto.FLOAT or not inline(s_t)
+                or (not per_tensor and (attrs.get('axis', 1) not in axes or dims != (channels,)))):
             return None
-        step = numpy_helper.to_array(step_t)
+        step = numpy_helper.to_array(s_t)
         if not np.isfinite(step).all() or (step < tiny).any():
             return None
-        if zp_name:
-            zp_t = constants[zp_name]
-            if tuple(zp_t.dims) != dims or not inline(zp_t):
-                return None
-            if dtype == TensorProto.INT32:
-                if zp_t.data_type != TensorProto.INT32 or numpy_helper.to_array(zp_t).any():
-                    return None
-            elif not _codes_fit(zp_t, dtype):
-                return None
         shape = () if per_tensor else dims
-        step = step.reshape(shape)
-        scale_val = step if dims != shape else scale_name
-        if dtype == TensorProto.INT32:
-            zp_val = None
-        elif zp_name:
-            zp_val = numpy_helper.to_array(constants[zp_name]).reshape(shape) if dims != shape else zp_name
+        if z_name:
+            z_t = constants[z_name]
+            if (tuple(z_t.dims) != dims or not inline(z_t)
+                    or (z_t.data_type != TensorProto.INT32 if dtype == TensorProto.INT32
+                        else not _codes_fit(z_t, dtype))):
+                return None
+            zero = numpy_helper.to_array(z_t)
+            if dtype == TensorProto.INT32 and zero.any():
+                return None
         else:
-            zp_val = np.zeros(shape, dtype=np.int8 if dtype == TensorProto.INT8 else np.uint8)
-        return scale_val, zp_val, step
+            zero = None if dtype == TensorProto.INT32 else np.zeros(
+                shape, dtype=np.int8 if dtype == TensorProto.INT8 else np.uint8)
+        same = dims == shape
+        return (step.reshape(shape), None if zero is None else zero.reshape(shape),
+                s_name if same else None, z_name if z_name and same else None)
 
     for q in graph.node:
         if q.op_type != 'QuantizeLinear' or len(q.input) not in (2, 3) or len(q.output) != 1 or not q.output[0]:
             continue
         conv = producers.get(q.input[0])
         if (conv is None or conv.op_type != 'Conv' or conv.domain or conv.metadata_props
-                or len(conv.input) not in (2, 3) or not conv.input[0] or not conv.input[1]):
+                or readers[q.input[0]] != 1 or len(conv.input) not in (2, 3)
+                or not conv.input[0] or not conv.input[1]):
             continue
         operands = [producers.get(name) for name in conv.input if name]
-        if (readers[q.input[0]] != 1
-                or any(n is None or n.op_type != 'DequantizeLinear' or not n.input or not n.input[0] for n in operands)
+        if (any(n is None or n.op_type != 'DequantizeLinear' or not n.input or not n.input[0] for n in operands)
                 or operands[0].input[0] in constants
                 or any(n.input[0] not in constants for n in operands[1:])):
             continue  # Leave shared results and ordinary float filters to the typed path.
         x, w, *bias = operands
-        x_spec = values.get(x.input[0])
-        w_tensor = constants[w.input[0]]
-        w_dtype = w_tensor.data_type
-        if (x_spec is None or not x_spec.HasField('shape') or len(x_spec.shape.dim) != 4
-                or any(not d.HasField('dim_value') or d.dim_value <= 0 for d in x_spec.shape.dim)
-                or x_spec.shape.dim[0].dim_value != 1
-                or len(w_tensor.dims) != 4 or min(w_tensor.dims) <= 0
-                or w_dtype not in (TensorProto.INT8, TensorProto.UINT8)
-                or not inline(w_tensor) or not _codes_fit(w_tensor, w_dtype)):
+        x_spec, y_spec = values.get(x.input[0]), values.get(q.output[0])
+        w_t = constants[w.input[0]]
+        dtype, x_dims = w_t.data_type, static_dims(x_spec)
+        if (x_dims is None or x_spec.elem_type != dtype or dtype not in (TensorProto.INT8, TensorProto.UINT8)
+                or not inline(w_t) or not _codes_fit(w_t, dtype)):
             continue
-        q_zp = q.input[2] if len(q.input) == 3 else ''
-        q_dtype = (constants[q_zp].data_type if q_zp and q_zp in constants else
-                   None if q_zp else next((a.i for a in q.attribute if a.name == 'output_dtype'), 0) or TensorProto.UINT8)
-        if (types.get(x.input[0]) != w_dtype or q_dtype != w_dtype
-                or (q.output[0] in types and types[q.output[0]] != q_dtype)):
-            continue
-        y_spec = values.get(q.output[0])
-        if (y_spec is not None and y_spec.HasField('shape')
-                and (len(y_spec.shape.dim) != 4
-                     or any(not d.HasField('dim_value') or d.dim_value <= 0 for d in y_spec.shape.dim)
-                     or y_spec.shape.dim[0].dim_value != 1 or y_spec.shape.dim[1].dim_value != w_tensor.dims[0])):
-            continue
-        outputs = w_tensor.dims[0]
-        x_info = quant_params(x, w_dtype, 4)
-        w_info = quant_params(w, w_dtype, 4, axes=(0, -4), channels=outputs)
-        q_info = quant_params(q, w_dtype, 4)
-        if x_info is None or w_info is None or q_info is None:
-            continue
-        x_s, x_z, xs = x_info
-        w_s, w_z, ws = w_info
-        q_s, q_z, _ = q_info
-        with np.errstate(all='ignore'):
-            prod32 = np.float32(xs) * ws
-        if not np.isfinite(prod32).all() or (prod32 < tiny).any():
-            continue
-        bias_arr = 0
-        if bias:
-            b = bias[0]
-            bias_tensor = constants[b.input[0]]
-            if (bias_tensor.data_type != TensorProto.INT32 or not inline(bias_tensor)
-                    or tuple(bias_tensor.dims) != (outputs,)):
-                continue
-            b_info = quant_params(b, TensorProto.INT32, 1, axes=(0, -1), channels=outputs)
-            if b_info is None or not np.all(b_info[2] == prod32):
-                continue
-            bias_arr = numpy_helper.to_array(bias_tensor).astype(np.int64)
-        # Keep the FP32 chain if any filter accumulator could wrap signed int32.
-        xz = int(x_z.item()) if isinstance(x_z, np.ndarray) else int(numpy_helper.to_array(constants[x_z]).item())
-        wz = w_z if isinstance(w_z, np.ndarray) else numpy_helper.to_array(constants[w_z])
-        lo, hi = (-128 - xz, 127 - xz) if w_dtype == TensorProto.INT8 else (-xz, 255 - xz)
-        dot_min, dot_max = _dot_bounds(numpy_helper.to_array(w_tensor), wz, lo, hi)
-        if ((bias_arr + dot_min) < _I32_MIN).any() or ((bias_arr + dot_max) > _I32_MAX).any():
-            continue
-        # Fold only when packed_conv accepts this filter; probe before adding constants.
-        probe_params = {'_w': w_tensor}
-        for key, val in zip(('_xs', '_xz', '_ws', '_wz', '_ys', '_yz'), (x_s, x_z, w_s, w_z, q_s, q_z)):
-            probe_params[key] = constants[val] if isinstance(val, str) else numpy_helper.from_array(val, key)
-        probe = helper.make_node('QLinearConv', [x.input[0], '_xs', '_xz', '_w', '_ws', '_wz', '_ys', '_yz'],
-                                 [q.output[0]])
-        probe.attribute.extend(conv.attribute)
         try:
-            if not packed_conv(probe, probe_params, x_spec):
+            if not _packed_geometry(conv, x_dims, w_t):
                 continue
         except ValueError:
             continue
-        args = [x.input[0], *(val if isinstance(val, str) else make_const(val, p)
-                              for val, p in ((x_s, 'qscale'), (x_z, 'qzp'))),
-                w.input[0], *(val if isinstance(val, str) else make_const(val, p)
-                              for val, p in ((w_s, 'qscale'), (w_z, 'qzp'), (q_s, 'qscale'), (q_z, 'qzp')))]
+        outputs, y_dims = w_t.dims[0], static_dims(y_spec)
+        if y_spec is not None and ((y_spec.elem_type and y_spec.elem_type != dtype)
+                or (y_spec.HasField('shape') and (y_dims is None or len(y_dims) != 4 or y_dims[:2] != [1, outputs]))):
+            continue
+        qparams = (quant_params(x, dtype, 4),
+                   quant_params(w, dtype, 4, axes=(0, -4), channels=outputs),
+                   quant_params(q, dtype, 4))
+        if any(p is None for p in qparams):
+            continue
+        (xs, xz, xs_name, xz_name), (ws, wz, ws_name, wz_name), (ys, yz, ys_name, yz_name) = qparams
+        with np.errstate(all='ignore'):
+            prod32 = np.float32(xs) * ws
+        if (not np.isfinite(prod32).all() or (prod32 < tiny).any()
+                or not _packed_scales(dtype, xs.item(), ws, wz, ys.item())):
+            continue
+        bias_arr = 0
         if bias:
-            args.append(bias[0].input[0])
+            bt = constants[bias[0].input[0]]
+            if bt.data_type != TensorProto.INT32 or not inline(bt) or tuple(bt.dims) != (outputs,):
+                continue
+            b_p = quant_params(bias[0], TensorProto.INT32, 1, axes=(0, -1), channels=outputs)
+            if b_p is None or not np.all(b_p[0] == prod32):
+                continue
+            bias_arr = numpy_helper.to_array(bt).astype(np.int64)
+        # Every subset sum is attainable by setting omitted taps to xz.
+        # The bound therefore covers every accumulation order, with or without bias.
+        xz_i = int(xz.item())
+        lo, hi = (-128 - xz_i, 127 - xz_i) if dtype == TensorProto.INT8 else (-xz_i, 255 - xz_i)
+        weights = numpy_helper.to_array(w_t)
+        dot_min, dot_max = _dot_bounds(weights, wz, lo, hi)
+        peak = np.maximum(-dot_min - np.minimum(bias_arr, 0), dot_max + np.maximum(bias_arr, 0))
+        w_bound = np.abs(weights.reshape(outputs, -1).astype(np.int16) - wz.reshape(-1, 1)).max(axis=1)
+        if not _exact_conv_scales(xs, ws, ys, max(-lo, hi), w_bound, peak):
+            continue
         removed.add(q.input[0])
         # Other branches can still read the same dequantized image or filter.
         for n in operands:
@@ -531,10 +528,14 @@ def fold_qdq_convs(graph, constants):
             if not readers[n.output[0]]:
                 removed.add(n.output[0])
         q.op_type = 'QLinearConv'
-        q.input[:] = args
+        q.input[:] = [
+            x.input[0], const(xs_name, xs), const(xz_name, xz),
+            w.input[0], const(ws_name, ws), const(wz_name, wz),
+            const(ys_name, ys), const(yz_name, yz),
+            *(bias[0].input[:1] if bias else ()),
+        ]
         del q.attribute[:]
         q.attribute.extend(conv.attribute)
-        types[q.output[0]] = w_dtype
     if removed:
         nodes = [n for n in graph.node if not n.output or n.output[0] not in removed]
         values_info = [v for v in graph.value_info if v.name not in removed]
@@ -544,6 +545,27 @@ def fold_qdq_convs(graph, constants):
         graph.value_info.extend(values_info)
 
 
+def _packed_geometry(node, dims, kernel):
+    attrs, *_, direct = _window(node, dims, kernel)
+    groups = attrs.get('group', 1)
+    return groups == 1 or (direct and groups == dims[1] == kernel.dims[0])
+
+
+def _packed_scales(dtype, sx, step, zero, sy):
+    # The NN multiplier has a seven-bit exponent and no sign. Signed
+    # convolution rounds the gain once, unsigned rounds the product too.
+    tiny = np.finfo('f4').tiny
+    with np.errstate(all='ignore'):
+        product = (np.float64(sx) if dtype == TensorProto.INT8 else np.float32(sx)) * step
+        gain = (product / np.float32(sy)).astype('f4')
+    if not np.all((gain >= tiny) & (gain < 2)):
+        return False
+    if dtype == TensorProto.INT8:
+        return not zero.any()
+    return (np.all(product >= tiny) and np.all(step == step.flat[0])
+            and np.all(zero == zero.flat[0]))
+
+
 def packed_conv(node, params, x):
     """Can the byte path represent this filter, possibly after gathering the taps?"""
     dtype = x.elem_type
@@ -551,9 +573,7 @@ def packed_conv(node, params, x):
         return True  # The integer shader has its own group and scale checks.
     kernel = params[node.input[3]]
     dims = [d.dim_value for d in x.shape.dim]
-    attrs, *_, direct = _window(node, dims, kernel)
-    groups = attrs.get('group', 1)
-    if groups != 1 and not (direct and groups == dims[1] == kernel.dims[0]):
+    if not _packed_geometry(node, dims, kernel):
         return False
     xs, xz, _, ws, wz, ys, yz = (params[k] for k in node.input[1:8])
     if xs.dims or ys.dims:
@@ -563,17 +583,7 @@ def packed_conv(node, params, x):
         raise ValueError('expected scalar or per-output weight quantization')
     sx, _ = scalar_affine(xs, xz, dtype)
     sy, _ = scalar_affine(ys, yz, dtype)
-    # The NN multiplier has a seven-bit exponent and no sign. Signed
-    # convolution rounds the gain once, unsigned rounds the product too.
-    with np.errstate(all='ignore'):
-        product = (np.float64(sx) if dtype == TensorProto.INT8 else np.float32(sx)) * step
-        gain = (product / np.float32(sy)).astype('f4')
-    if not np.all((gain >= np.finfo('f4').tiny) & (gain < 2)):
-        return False
-    if dtype == TensorProto.INT8:
-        return not zero.any()
-    return (np.all(product >= np.finfo('f4').tiny) and np.all(step == step.flat[0])
-            and np.all(zero == zero.flat[0]))
+    return _packed_scales(dtype, sx, step, zero, sy)
 
 
 def _qlinear(node, params, dtype, outputs):
