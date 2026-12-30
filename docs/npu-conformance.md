@@ -21,11 +21,16 @@ Each row is one observation. Pool sizes come from the runtime planner.
 | Lightning baseline | 360 | 116 MiB | 207.157 ms | `1798606003935390462-f4e7d241` |
 | Lightning direct depthwise reads | 312 | 46 MiB | 219.472 ms | `1798606274127533668-e637dc0f` |
 | Lightning shared reads and fixed links | 305 | 28 MiB | 183.323 ms | `1798607015035949538-c1203c9e` |
+| Lightning with shared expressions | 293 | 26 MiB | 183.115 ms | `1798615688041924721-3ffe8010` |
 | Thunder with direct broadcast reads | 296 | 52 MiB | 537.251 ms | `1798608200642422195-7191eb99` |
 
-The latest Lightning pack has 293 graphs and a 26 MiB pool. Its host
-output matches, but the 183.323 ms measurement belongs to the 305-graph
-pack. The same input on both models checks arithmetic and wiring only.
+For the 293-graph run we built the host compiler from source with
+an empty home directory and cache. The LiteRT importer used the
+standard Python dependencies. The emulator and board matched all
+204 reference bytes. The same build reproduced the ONNX detector's
+four files byte for byte. Neither build used a container or the SDK.
+The 2 MiB saving is measurable. These individual timings establish
+no speedup. One photograph checks arithmetic and wiring only.
 
 ## Document layout
 
