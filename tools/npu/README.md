@@ -336,6 +336,14 @@ inside its interval. The requantization shader adds them, restores the origin
 and performs both Q31 rounding steps. Outside the covered interval the
 final byte is already saturated. If this layout cannot fit or would cost
 too much traffic, the dot shader keeps the full sum in registers.
+
+For a private accumulator followed immediately by requantization,
+`conv-requant-i8` and `conv-requant-u8` pass the planes to the shader
+in SRAM. Each tile holds complete filters. The next tile reuses the same
+space after the shader finishes. The planner keeps the separate stages
+if a filter cannot fit beside the caches or if extra input reads would
+cost as much as spilling the planes to external memory.
+
 For INT8 input the planner includes the cost of converting to offset
 binary. It shifts input codes, weights and zero points by 128 so the
 centered values stay unchanged. Signed output keeps the original scale.

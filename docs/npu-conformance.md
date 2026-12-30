@@ -1468,10 +1468,19 @@ another 33 convolutions to NN (`1798662497866048817-4250ad0e`).
 | Uniform | 405 | 9,691,136 | 17,983,924 | 8,059,676 | 434.208, 434.893 |
 | Packed | 405 | 7,913,472 | 16,003,152 | 6,582,464 | 424.896, 426.867 |
 | Packed with updated engine choice | 409 | 9,412,608 | 13,553,872 | 7,434,624 | 403.566, 404.706 |
+| Packed with SRAM handoff | 320 | 9,113,600 | 13,025,072 | 5,100,844 | 400.372, 401.335 |
 
-Each pair repeated image 25, with exact heads and 25 detections. Host
-emulation matched all 14,442,912 saved bytes on eight images. These short
-observations show the trade between time and storage on this graph.
+The times show joined then separate submission on image 25. Both matched
+the two output tensors and 25 detections. Counters refer to the joined run.
+Host emulation of the earlier packed path matched all 14,442,912 saved
+bytes on eight images.
+
+[Run 1798664880745525414-e2274649](evidence/npu.jsonl) kept 89 of 94
+INT16 intermediates in SRAM. Of these, 25 needed multiple channel tiles.
+Compared with the previous row, tensor storage fell from 5,988,352 to
+5,021,696 bytes and graph storage grew from 425,984 to 434,176 bytes.
+Reads fell 3.9% and writes 31.4%. A single 3.194 ms difference in joined
+time cannot establish a sustained speedup.
 
 On five more [sample images](sources.md), native host emulation matched all
 9,026,820 LiteRT reference bytes and all 125 decoded results. The SDK
