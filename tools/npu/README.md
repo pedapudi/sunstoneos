@@ -31,7 +31,10 @@ types and arithmetic. Check them against the original model separately.
 
 The compiler and emulator need no container. For instruction-level checks,
 `npucc emulate-binary STEPS FILE [OFFSET BYTES]` reads native shaders,
-transfers and bindings directly from a graph or a region slice. It also
+transfers and bindings directly from a graph or a region slice. It
+uses load and store instructions to identify writable images and follows
+circular SRAM transfers. [Issue 41](https://github.com/pedapudi/sunstoneos/issues/41)
+tracks mixed-engine replay and independent arithmetic. The CLI also
 decodes image descriptors, split output channels, byte addition, mixed
 copy and rescale tiles, byte lookups, mean and pooling. It checks the
 five stream-processor programs for Softmax. Convolution and Softmax share

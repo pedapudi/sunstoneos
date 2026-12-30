@@ -87,8 +87,13 @@ static int transfer(const struct kernel *k, u32 slot, u32 op, u32 type, u32 cell
         if (x >= width || y >= height) {
             /* One thread computes several rows. Its last tile can
              * read zero-padded filter rows and still store other rows.
-             * Past the last bias column the entire tile is inactive. */
-            if (y / k->group_height > (height-1) / k->group_height) return 0;
+             * Past the last bias column, or when a padded lane reads
+             * past height on a transposed axis, require a clipped store. */
+            if (y / k->group_height > (height-1) / k->group_height) {
+                if (store) return 0;
+                *clip = REQUIRE_CLIP;
+                return 1;
+            }
             if (!store && x >= width) *clip = REQUIRE_CLIP;
             if (store && *clip == REQUIRE_CLIP) *clip = CLIPPED;
             return 1;
@@ -108,10 +113,17 @@ static int transfer(const struct kernel *k, u32 slot, u32 op, u32 type, u32 cell
     /* Pitch counts bytes. Explicit pointers can name one word within
      * a wider row, in which case the descriptor has width one. */
     u32 pitch = desc[1], base = explicit_base ? coord[2] : desc[0];
-    if (!width || y >= height || pitch < width*cell || pitch % cell || base % cell ||
+    if (!width || !height || pitch < width*cell || pitch % cell || base % cell ||
         base < v->base || base - v->base >= v->bytes || (explicit_base && coord[2] != coord[3])) return 0;
     if (pitch != width*cell && !(explicit_base && cell == 4 && desc[2] == 0x10001)) return 0;
     if (!store) memset(data, 0, sizeof(vec));
+    if (y >= height) {
+        /* Read-only image loads on padded workgroup threads may transpose
+         * an out-of-bounds lane into Y. Return zero and require a clipped store. */
+        if (store || explicit_base || (uint64_t)pitch * height > v->bytes - (base - v->base)) return 0;
+        *clip = REQUIRE_CLIP;
+        return 1;
+    }
     /* Explicit 16-bit sampler loads clamp singleton axes and padded tail
      * lanes to the valid row edge, matching division.c broadcasts. */
     if (clamp16) {

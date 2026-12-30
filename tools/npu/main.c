@@ -1311,35 +1311,61 @@ static int writable_region(uint32_t source)
     return source == 2 || source == 3 || source == 8;
 }
 
+static int spans_overlap(uint64_t a0, uint64_t a1, uint64_t b0, uint64_t b1)
+{
+    return a0 < a1 && b0 < b1 && a0 < b1 && b0 < a1;
+}
+
+static uint64_t ring_pos(uint64_t base, uint64_t limit, uint64_t ring, uint64_t off)
+{
+    uint64_t pos = base + off;
+    return ring && pos >= limit ? pos - ring : pos;
+}
+
 /* NT transposes a tile of byte strings. A one-cell row also expresses
- * a copy. Replay actual device strides, including gaps between planes. */
+ * a copy. Replay actual device strides, including gaps between planes
+ * and VIP SRAM circular rings (INPUT_END dest 84, OUTPUT_END dest 76). */
 static int transfer_tile(const struct nbg_model *m, const struct nbg_operation *op,
                          const struct binary_arena *arena, uint64_t *budget)
 {
     struct nbg_span nn;
-    struct nbg_patch src = {0}, dst = {0};
+    struct nbg_patch src = {0}, dst = {0}, src_end = {0}, dst_end = {0};
     if (!nbg_model_section(m, NBG_NN, &nn) ||
-        (uint64_t)op->index * 192 + 192 > nn.bytes || op->patch_count != 3) return 0;
+        (uint64_t)op->index * 192 + 192 > nn.bytes ||
+        op->patch_count < 3 || op->patch_count > 5) return 0;
     for (uint32_t j = 0; j < op->patch_count; ++j) {
         struct nbg_patch p;
         if (!nbg_model_patch(m, op->first_patch + j, &p)) return 0;
         if (!p.kind) continue; /* command address */
-        if (p.transformed) return 0;
-        if (p.destination == 24) src = p;
-        else if (p.destination == 28) dst = p;
-        else return 0;
+        if (p.kind != 1 || !p.source) return 0;
+        if (p.destination == 24) {
+            if (p.transformed || src.source) return 0;
+            src = p;
+        } else if (p.destination == 28) {
+            if (p.transformed || dst.source) return 0;
+            dst = p;
+        } else if (p.destination == 84) {
+            if (p.transformed != 1 || src_end.source) return 0;
+            src_end = p;
+        } else if (p.destination == 76) {
+            if (p.transformed != 1 || dst_end.source) return 0;
+            dst_end = p;
+        } else return 0;
     }
     struct sh_view in, out;
-    if (!writable_region(dst.source) || !resolve_region(m, arena, &src, &in) ||
-        !resolve_region(m, arena, &dst, &out)) return 0;
+    if (!src.source || !dst.source || !writable_region(dst.source) ||
+        !resolve_region(m, arena, &src, &in) || !resolve_region(m, arena, &dst, &out)) return 0;
     uint32_t d[48];
     memcpy(d, nn.data + (size_t)op->index * sizeof d, sizeof d);
     uint32_t w = (d[1] >> 6) & 8191, h = d[1] >> 19, planes = d[4], cell = d[5];
     uint64_t work = (uint64_t)planes * h * w;
+    uint64_t src_ring = (uint64_t)(d[20] & 0x03ffffffu) * 64;
+    uint64_t dst_ring = (uint64_t)(d[18] & 0x03ffffffu) * 64;
     if (d[0] != (1u << 31) || (d[31] & 3) != 2 || (d[1] & 63) ||
         d[3] != ((w << 19) | (h << 6) | 8) || !w || !h || !planes || !cell ||
         planes > 8191 || (d[11] >> 28) || (d[12] >> 28) ||
-        (d[18] & 0x03ffffffu) || (d[20] & 0x03ffffffu) || work > *budget) return 0;
+        (d[19] & 0x03ffffffu) != (dst_ring ? 0u : 0x03ffffffu) ||
+        (d[21] & 0x03ffffffu) != (src_ring ? 0u : 0x03ffffffu) || work > *budget) return 0;
     uint32_t sr = (d[16] & 65535) | ((d[11] & 4095) << 16);
     uint32_t sp = (d[16] >> 16) | ((d[11] >> 12) << 16);
     uint32_t dr = (d[17] & 65535) | ((d[12] & 4095) << 16);
@@ -1350,20 +1376,55 @@ static int transfer_tile(const struct nbg_model *m, const struct nbg_operation *
     uint64_t dst_tile = (uint64_t)(w - 1) * dr + (uint64_t)h * cell;
     uint64_t src_span = (uint64_t)(planes - 1) * sp + src_tile;
     uint64_t dst_span = (uint64_t)(planes - 1) * dp + dst_tile;
-    if (a > in.bytes || src_span > in.bytes - a ||
-        b > out.bytes || dst_span > out.bytes - b) return 0;
-    /* A broadcast may double each plane in place. Its two spans interleave
-     * across planes, but the bytes within each plane must stay disjoint. */
-    if (src.source == dst.source && src.index == dst.index &&
-        a < b + dst_span && b < a + src_span) {
-        if (sp != dp || !((a + src_tile <= b && b + dst_tile <= a + sp) ||
-                          (b + dst_tile <= a && a + src_tile <= b + sp))) return 0;
+    uint64_t src_limit, dst_limit;
+    if (src_ring) {
+        if (src.source != 8 || src_end.source != 8 || src_end.index != src.index ||
+            src_end.source_offset > in.bytes || src_ring > src_end.source_offset ||
+            a < src_end.source_offset - src_ring || a >= src_end.source_offset ||
+            src_span > src_ring) return 0;
+        src_limit = src_end.source_offset;
+    } else {
+        if (src_end.source || a > in.bytes || src_span > in.bytes - a) return 0;
+        src_limit = in.bytes;
+    }
+    if (dst_ring) {
+        if (dst.source != 8 || dst_end.source != 8 || dst_end.index != dst.index ||
+            dst_end.source_offset > out.bytes || dst_ring > dst_end.source_offset ||
+            b < dst_end.source_offset - dst_ring || b >= dst_end.source_offset ||
+            dst_span > dst_ring) return 0;
+        dst_limit = dst_end.source_offset;
+    } else {
+        if (dst_end.source || b > out.bytes || dst_span > out.bytes - b) return 0;
+        dst_limit = out.bytes;
+    }
+    /* A linear broadcast may double each plane in place if bytes within
+     * each plane stay disjoint. Ring-backed transfers must be disjoint. */
+    if (src.source == dst.source && src.index == dst.index) {
+        int s_wrap = src_ring && a + src_span > src_limit;
+        int d_wrap = dst_ring && b + dst_span > dst_limit;
+        uint64_t s0a = a, s0b = s_wrap ? src_limit : a + src_span;
+        uint64_t s1a = s_wrap ? src_limit - src_ring : 0, s1b = s_wrap ? a + src_span - src_ring : 0;
+        uint64_t d0a = b, d0b = d_wrap ? dst_limit : b + dst_span;
+        uint64_t d1a = d_wrap ? dst_limit - dst_ring : 0, d1b = d_wrap ? b + dst_span - dst_ring : 0;
+        if (spans_overlap(s0a, s0b, d0a, d0b) || spans_overlap(s0a, s0b, d1a, d1b) ||
+            spans_overlap(s1a, s1b, d0a, d0b) || spans_overlap(s1a, s1b, d1a, d1b)) {
+            if (src_ring || dst_ring || sp != dp ||
+                !((a + src_tile <= b && b + dst_tile <= a + sp) ||
+                  (b + dst_tile <= a && a + src_tile <= b + sp))) return 0;
+        }
     }
     for (uint64_t p = 0; p < planes; ++p)
         for (uint64_t y = 0; y < h; ++y)
-            for (uint64_t x = 0; x < w; ++x)
-                memcpy(out.data + b + p*dp + x*dr + y*cell,
-                       in.data + a + p*sp + y*sr + x*cell, cell);
+            for (uint64_t x = 0; x < w; ++x) {
+                uint64_t so = ring_pos(a, src_limit, src_ring, p*sp + y*sr + x*cell);
+                uint64_t doff = ring_pos(b, dst_limit, dst_ring, p*dp + x*dr + y*cell);
+                if (so + cell <= src_limit && doff + cell <= dst_limit)
+                    memcpy(out.data + doff, in.data + so, cell);
+                else
+                    for (uint64_t k = 0; k < cell; ++k)
+                        out.data[ring_pos(doff, dst_limit, dst_ring, k)] =
+                            in.data[ring_pos(so, src_limit, src_ring, k)];
+            }
     *budget -= work;
     return 1;
 }
@@ -1388,12 +1449,29 @@ static int replay(const struct nbg_model *m, const struct binary_arena *arena, u
             !nbg_model_table(m, NBG_LOAD_STATES_TABLE, op.state, &state) ||
             !code.bytes || (code.bytes & 15) || state.bytes < 74 * 4 || (state.bytes & 7) ||
             (uintptr_t)state.data % 4 || (uintptr_t)code.data % 4) return 0;
+        /* Derive read/write direction per uniform slot from actual memory
+         * instructions rather than patch order. Reject read/write aliasing. */
+        uint64_t read_slots = 0, write_slots = 0;
+        const uint32_t *ins = (const uint32_t *)code.data;
+        for (size_t k = 0; k < code.bytes / 16; ++k) {
+            const uint32_t *inst = ins + 4 * k;
+            uint32_t oc = (inst[0] & 63) | ((inst[2] >> 16 & 1) << 6);
+            uint32_t group = (inst[2] >> 3) & 7;
+            uint32_t slot = (inst[1] >> 12) & 511;
+            if (oc == 0x35 || oc == 0x7a) {
+                if (group != 2 || slot >= 64) return 0;
+                write_slots |= UINT64_C(1) << slot;
+            } else if (oc == 0x32 || oc == 0x34 || oc == 0x79) {
+                if (group != 2 || slot >= 64) return 0;
+                read_slots |= UINT64_C(1) << slot;
+            }
+        }
+        if (!write_slots || (read_slots & write_slots)) return 0;
         const uint32_t *words = (const uint32_t *)state.data;
         uint32_t n = (uint32_t)(state.bytes / 4);
         struct sh_view views[64]; /* 256 uniform words, four per slot. */
-        uint64_t base = 4096;
+        uint64_t base = 4096, bound_writes = 0;
         unsigned count = 0;
-        int dest = -1;
         for (uint32_t j = 0; j < op.patch_count; ++j) {
             struct nbg_patch p;
             if (!nbg_model_patch(m, op.first_patch + j, &p)) return 0;
@@ -1414,21 +1492,26 @@ static int replay(const struct nbg_model *m, const struct binary_arena *arena, u
                 if (!extent || extent > v.bytes) return 0;
                 v.bytes = extent;
             }
-            if (writable_region(p.source)) dest = (int)count;
             v.slot = reg / 4;
+            if (write_slots & (UINT64_C(1) << v.slot)) {
+                if (!writable_region(p.source)) return 0;
+                v.writable = 1;
+                bound_writes |= UINT64_C(1) << v.slot;
+            }
             if (base + v.bytes > UINT32_MAX) return 0;
             v.base = (uint32_t)base;
             base += (v.bytes + UINT64_C(4095)) & ~UINT64_C(4095);
             views[count++] = v;
         }
-        /* Single-destination kernels bind their result after the sources.
-         * Reject aliases, and let the interpreter check every access direction. */
-        if (dest < 0) return 0;
-        views[dest].writable = 1;
-        uintptr_t begin = (uintptr_t)views[dest].data, end = begin + views[dest].bytes;
-        for (unsigned k = 0; k < count; ++k) {
-            uintptr_t pos = (uintptr_t)views[k].data;
-            if ((int)k != dest && pos < end && begin < pos + views[k].bytes) return 0;
+        if (bound_writes != write_slots) return 0;
+        /* Reject aliases between any written view and any other bound view. */
+        for (unsigned a = 0; a < count; ++a) {
+            if (!views[a].writable) continue;
+            uintptr_t begin = (uintptr_t)views[a].data, end = begin + views[a].bytes;
+            for (unsigned b = 0; b < count; ++b) {
+                uintptr_t pos = (uintptr_t)views[b].data;
+                if (b != a && pos < end && begin < pos + views[b].bytes) return 0;
+            }
         }
         if (!sh_run((const uint32_t *)code.data, code.bytes / 16,
                     words, n, views, count, &remaining)) return 0;

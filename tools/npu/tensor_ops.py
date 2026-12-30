@@ -1790,12 +1790,17 @@ def lower_math(model, scale_casts, byte, private_ops, counts):
             axis %= rank
             depth = int(raw)
             dtype = values[x].elem_type
-            # Saturating float-to-INT32 conversion keeps every valid index
-            # and leaves both tails outside the class range.
-            if dtype not in (T.INT64, T.INT32):
-                dtype = T.INT64 if dtype == T.UINT32 else T.INT32
+            # Compare wide unsigned indices at their original width.
+            # Narrowing could turn an invalid index into a real class.
+            if dtype not in (T.INT64, T.INT32, T.UINT64, T.UINT32):
+                if dtype == T.FLOAT16:
+                    x = emit('Cast', x, to=T.FLOAT)
+                invalid = emit('IsNaN', x) if dtype in (T.FLOAT, T.FLOAT16, T.DOUBLE) else None
+                dtype = T.INT32
                 x = emit('Cast', x, to=dtype)
-            if version >= 11:
+                if invalid:
+                    x = emit('Where', invalid, vector([depth], dtype), x)
+            if version >= 11 and dtype in (T.INT32, T.INT64):
                 negative = emit('Less', x, vector([0], dtype))
                 x = emit('Add', x, emit('Where', negative, vector([depth], dtype), vector([0], dtype)))
             dims.insert(axis, 1)

@@ -320,7 +320,11 @@ state supplied, all 10,240 history bytes and eight output bytes matched
 again in run `1798658957255630752-bfc198c7`. Packing Q31 rescaling
 into one shader and folding private casts reduced this to 140 jobs and
 139 links. All 10,248 bytes matched in 597 µs on the same input
-(`1798660804587514937-666a583b`, one sample). The scrambled
+(`1798660804587514937-666a583b`, one sample). Keeping the low 32 bits
+through private integer products and reductions removed another 14 jobs.
+[Run 1798663129164549086-123680ba](evidence/npu.jsonl) matched the same
+logits and seven recurrent states with 126 jobs and 125 links in 582 µs.
+The scrambled
 final biases force tied scores. A separate unequal-logit test checks
 INT16 Softmax rounding. These runs establish execution on the tested
 inputs. Recognition accuracy and sustained speed remain open.
