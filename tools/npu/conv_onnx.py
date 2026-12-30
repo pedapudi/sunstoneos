@@ -86,6 +86,10 @@ def lower_windows(graph):
     if min(oh, ow) <= 0:
         raise ValueError('empty convolution window')
     scale, zero = scalar_affine(params[node.input[1]], params[node.input[2]], x.elem_type)
+    # One four-byte load per row and point, even at a padded edge.
+    if (exact and x.elem_type == TensorProto.INT8 and groups == c == out and kh == kw == 3
+            and dx == dy == 1 and sx == sy <= 2 and max(pads) <= 1 and w >= 4 and max(w, h, c) <= 65535):
+        return []
     commands = []
     if kh != 1 or kw != 1 or sx != 1 or sy != 1 or any(pads):
         cmd = 'windows-i8' if x.elem_type == TensorProto.INT8 else 'windows-u8'
@@ -308,10 +312,11 @@ def average_pool(node, shape, kh, kw, stride, calibration):
             str(k), ','.join(map(str, pads)), str(stride), str(channels)], payload
 
 
-def _dot(weights, bias, affine, scales, groups, spatial):
+def _dot(weights, bias, affine, scales, groups, spatial, image, stride, pads):
     xs, xz, ys, yz = affine
-    outputs, taps = weights.shape[:2]
-    w = weights.reshape(outputs, taps)
+    outputs = weights.shape[0]
+    w = weights.reshape(outputs, -1)
+    taps = w.shape[1]
     # The shader reads raw codes. Center the input in the bias once,
     # keeping the correction wide until the INT32 table entry is checked.
     corrected = bias - xz*w.sum(axis=1, dtype=np.int64)
@@ -319,13 +324,19 @@ def _dot(weights, bias, affine, scales, groups, spatial):
         raise ValueError('corrected Conv bias exceeds int32')
     padded = (taps + 15) & ~15
     table = np.zeros((outputs, padded + 16), dtype='i1')
-    table[:, :taps] = w
+    if weights.shape[2:] == (3, 3):
+        # Each word in a DP16 holds three horizontal taps and a spare byte.
+        table[:, :16].reshape(outputs, 4, 4)[:, :3, :3] = weights[:, 0]
+        args = ['depthwise-i8', *image[::-1], outputs, *spatial[::-1], stride, pads[1], pads[0]]
+    else:
+        table[:, :taps] = w
+        args = ['dot-i8', *spatial[::-1], taps, outputs, groups]
     params = table[:, padded:].view('<i4')
     # Form the Q31 multiplier directly from the declared scales. An
     # intermediate binary32 gain can change the rounded high product.
     params[:, :2] = [q31(xs*float(scale)/ys) for scale in scales]
     params[:, 2] = corrected
-    return ['compile', 'dot-i8', *map(str, (*spatial[::-1], taps, outputs, groups)),
+    return ['compile', *map(str, args),
             format(xs, '.9g'), str(xz), format(ys, '.9g'), str(yz)], table.tobytes()
 
 
@@ -422,10 +433,10 @@ def convolution(graph, shapes, affine, shape, chain=False, calibration=None, pac
             raise ValueError('unexpected paired Conv geometry')
         groups = attrs['group']
         if exact:
-            # lower_windows has already checked the original group count.
-            if (groups not in (1, outputs) or channels % groups or
-                    (k, pads, stride) != (1, [0]*4, 1)):
-                raise ValueError('expected packed Q31 pointwise groups')
+            pointwise = groups in (1, outputs) and not channels % groups and (k, pads, stride) == (1, [0]*4, 1)
+            direct = dtype == TensorProto.INT8 and k == 3 and groups == channels == outputs and width >= 4
+            if not pointwise and not direct:
+                raise ValueError('expected packed Q31 groups or a direct depthwise 3x3')
         elif groups != 1 and (groups != channels or outputs != channels or count != 1):
             raise ValueError('expected a single depthwise Conv with one filter per channel')
         if (attrs.pop('kernel_shape', [k]*2) != [k]*2
@@ -467,7 +478,8 @@ def convolution(graph, shapes, affine, shape, chain=False, calibration=None, pac
         if relu and int(layer[-1]) != 0:
             raise ValueError('fused Relu requires UINT8 output zero point zero')
         if exact:
-            command, data = _dot(weights, bias, layer, channel_scales, groups, spatial)
+            command, data = _dot(weights, bias, layer, channel_scales, groups, spatial,
+                                 (height, width), stride, pads)
             continue
         args, payload = _parameters(weights, bias, layer, signed, encoded)
         command.extend((str(width), str(height), str(channels), str(outputs), *args))

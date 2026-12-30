@@ -1167,7 +1167,7 @@ static int subsample(const struct run *r, const struct npu_cancel *cancel)
            npu_subsample_evaluate(stages, r->input, r->output, w->subsample.scratch, cancel);
 }
 
-static int dot_i8(struct run *r)
+static int dot_i8(struct run *r, int spatial)
 {
     struct nbg_span state, table;
     uint32_t w = r->y->sizes[0], h = r->y->sizes[1], c = r->y->sizes[2];
@@ -1175,26 +1175,51 @@ static int dot_i8(struct run *r)
         (uint64_t)w*h*c != r->y->logical_bytes ||
         !nbg_model_table(&r->model, NBG_LOAD_STATES_TABLE, 1, &state) || state.bytes != DOT_STATE_BYTES ||
         !nbg_model_table(&r->model, NBG_COEFF_TABLE, 0, &table)) return 0;
-    /* The input image pitch is K. Several group layouts can have the
-     * same external shape, especially when one axis is a singleton. */
-    uint32_t k;
-    memcpy(&k, state.data + 8*4, 4);
-    uint32_t points = w*h;
-    uint32_t groups = k ? r->x->logical_bytes / points / k : 0;
-    uint32_t pitch = dot_pitch(k);
-    if ((uint64_t)pitch*c != table.bytes ||
-        !matches(r, npu_dot_i8(r->canonical, w, h, k, c, groups, affine(r->x), affine(r->y), table.data)))
-        return 0;
+    uint32_t points = w*h, k, groups, pitch;
+    struct npu_dw3 s = {r->x->sizes[0], r->x->sizes[1], c, w, h, 0, 0, 0};
+    if (spatial) {
+        /* STEP.w is -top. LANES holds the four horizontal offsets. */
+        uint32_t y, offsets[2];
+        memcpy(&y, state.data + (6+7*6+4)*4, 4);
+        memcpy(offsets, state.data + (6+13*6+1)*4, 8);
+        s.top = -y;
+        s.left = -offsets[0];
+        s.stride = offsets[1] - offsets[0];
+        k = 1;
+        groups = c;
+        pitch = 32;
+        if (table.bytes != c*pitch ||
+            !matches(r, npu_dw3(r->canonical, s, affine(r->x), affine(r->y), table.data))) return 0;
+    } else {
+        /* The input image pitch is K. Several group layouts can have the
+         * same external shape, especially when one axis is a singleton. */
+        memcpy(&k, state.data + 8*4, 4);
+        groups = k ? r->x->logical_bytes / points / k : 0;
+        pitch = dot_pitch(k);
+        if ((uint64_t)pitch*c != table.bytes ||
+            !matches(r, npu_dot_i8(r->canonical, w, h, k, c, groups, affine(r->x), affine(r->y), table.data)))
+            return 0;
+    }
     for (uint32_t filter = 0; filter < c; ++filter) {
         const int8_t *row = (const int8_t *)table.data + pitch*filter;
-        const int8_t *x = (const int8_t *)r->input + (groups == 1 ? 0 : filter*points*k);
+        const int8_t *x = (const int8_t *)r->input;
+        if (groups != 1) x += filter * (spatial ? s.w*s.h : points*k);
         struct q31_factor f;
         int32_t bias;
         memcpy(&f, row + pitch-16, 8);
         memcpy(&bias, row + pitch-8, 4);
-        for (uint32_t i = 0; i < points; ++i, x += k) {
+        for (uint32_t i = 0; i < points; ++i) {
             int32_t sum = 0;
-            for (uint32_t j = 0; j < k; ++j) sum += x[j]*row[j];
+            if (spatial) {
+                for (uint32_t j = 0; j < 9; ++j) {
+                    uint32_t u = i%w*s.stride + j%3 - s.left;
+                    uint32_t v = i/w*s.stride + j/3 - s.top;
+                    int a = u < s.w && v < s.h ? x[v*s.w+u] : r->x->zero_point;
+                    sum += a * row[j/3*4 + j%3];
+                }
+            } else {
+                for (uint32_t j = 0; j < k; ++j) sum += x[i*k+j]*row[j];
+            }
             int64_t y = scale_i32(sum + bias, f) + r->y->zero_point;
             r->output[filter*points+i] = y < INT8_MIN ? INT8_MIN : y > INT8_MAX ? INT8_MAX : y;
         }
@@ -1954,9 +1979,10 @@ int npu_emulate_buffer(struct npu_workspace *work, struct npu_buffer canonical,
     if (op.kind == 1 && h->input_count == 1 && r.x->dimensions == 4) {
         struct nbg_span layer;
         if (!nbg_model_section(&r.model, NBG_LAYER, &layer) || layer.bytes < 12) return 0;
-        if (!memcmp(layer.data, "DotProduct", sizeof "DotProduct")) {
+        int spatial = !memcmp(layer.data, "Depthwise3", sizeof "Depthwise3");
+        if (spatial || !memcmp(layer.data, "DotProduct", sizeof "DotProduct")) {
             r.canonical = standalone;
-            return dot_i8(&r);
+            return dot_i8(&r, spatial);
         }
         int bilinear = !memcmp(layer.data, "Bilinear2x", sizeof "Bilinear2x");
         if (bilinear || !memcmp(layer.data, "TensorScale", 12)) {

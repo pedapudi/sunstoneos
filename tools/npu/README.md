@@ -345,6 +345,7 @@ are dictionaries of raw tensor bytes by name.
 | `add-i8-q31 W H C AS AZ BS BZ YS YZ` | Two signed images | Integer rescaled sums |
 | `mul-i8-q31 W H C AS AZ BS BZ YS YZ [channel]` | Two signed images or one image and C gains | Integer rescaled products |
 | `avgpool-i8 W H C SCALE ZERO` | Signed image | One rounded mean per plane |
+| `depthwise-i8 W H C OW OH STRIDE LEFT TOP XS XZ YS YZ` | Signed 3×3 filters with stride 1 or 2, W ≥ 4 and at most one cell of padding per side | C signed planes |
 | `dot-i8 W H K OUT GROUPS XS XZ YS YZ` | K signed bytes per point, GROUPS is 1 or OUT | OUT signed planes |
 | `lookup X XS XZ Y YS YZ DIMS...` | X and Y each `u8` or `i8` | Read 256 output codes from stdin in raw byte order |
 | `avgpool W H C KW KH S I O` | Signed QI, NCHW batch one | Signed QO means in KW × KH windows |
@@ -426,6 +427,9 @@ multiple of 16 bytes with zeros. Append four little-endian INT32 words
 to each row, in order, for the Q31 multiplier, signed shift, bias minus
 XZ times the sum of the weights, and a reserved zero. The compiler
 checks the accumulator range including the shift before emitting code.
+`depthwise-i8` uses the same trailer after each 3×3 filter. Pad the right
+and bottom of each filter with zeros to make a 4×4 block. Input padding
+uses XZ. OW and OH determine which trailing cells the filter reads.
 
 The stream processor converts between binary16 and signed codes with one
 power-of-two scale. It rounds ties to even, saturates signed results and

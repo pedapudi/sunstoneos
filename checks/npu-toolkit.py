@@ -344,6 +344,18 @@ pixels = struct.pack('<5b', -9, -1, 1, 5, 17) * 3
 expected = [-5, -3, -2, -1, 2, -6, -4, -2, -1, 2, -12, -4, -2, 2, 14]
 assert run('emulate', graph, data=pixels) == struct.pack('<15b', *expected)
 
+# Three signed rows in four-byte slots. Right and bottom padding use
+# the input zero point even in a partial four-point store.
+pixels = np.arange(24, dtype='i1').reshape(4, 6) - 19
+kernel = np.array([[2, -1, 1], [0, 1, 3], [1, -2, 1]], 'i1')
+table = dot_row(np.pad(kernel, ((0, 1), (0, 1))).tobytes(), 2**30, 1, 7*int(kernel.sum()))
+dw3 = ('compile', 'depthwise-i8', 6, 4, 1, 3, 2, 2, 0, 0, 1, -7, 1, 3)
+graph.write_bytes(run(*dw3, data=table))
+window = np.lib.stride_tricks.sliding_window_view(np.pad(pixels + 7, ((0, 1), (0, 1))), (3, 3))[::2, ::2]
+expected = (window*kernel).sum(axis=(-2, -1)) + 3
+assert run('emulate', graph, data=pixels.tobytes()) == expected.astype('i1').tobytes()
+run(*dw3, data=table[:3]+b'\1'+table[4:], reject=True)
+
 # Cancellation after a sum above the precision of binary32. A clipped
 # intermediate, or a missing partial block, cannot recover the answer.
 pixels = bytes([128])*1025

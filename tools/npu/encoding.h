@@ -113,6 +113,8 @@ static inline uint32_t dot_pitch(uint32_t k)
 {
     return k && k <= (UINT16_MAX & ~15u)-16 ? ((k+15) & ~15u) + 16 : 0;
 }
+/* Pack each 3x3 depthwise filter into the upper-left of a zero 4x4 block. */
+size_t npu_dw3(struct npu_buffer, struct npu_dw3, struct npu_affine x, struct npu_affine y, const void *table);
 size_t npu_dot_i8(struct npu_buffer, uint32_t w, uint32_t h, uint32_t k, uint32_t outputs,
                   uint32_t groups, struct npu_affine x, struct npu_affine y, const void *table);
 size_t npu_encode_image(struct npu_buffer, unsigned rank, const uint32_t *shape, const struct npu_affine q[3],

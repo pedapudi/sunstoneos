@@ -38,6 +38,9 @@ static inline uint32_t dot_program_bytes(uint32_t outputs, uint32_t groups)
     return (1 + 3 * dot_filters(outputs, groups)) * 256;
 }
 
+/* Four three-row windows, a DP16 per point and one shared Q31 store. */
+enum { DW3_PROGRAM_BYTES = 128*16 };
+uint32_t shader_dw3(struct npu_dw3, int input_zero, int output_zero, uint32_t *code, uint32_t *state);
 uint32_t shader_dot_i8(uint32_t points, uint32_t rows, uint32_t k, uint32_t outputs, uint32_t groups,
                        int zero, uint32_t *code, uint32_t *state);
 #endif
