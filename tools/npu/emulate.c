@@ -1331,13 +1331,13 @@ static int dot_bytes(struct run *r, uint32_t kernel)
     return 1;
 }
 
-static int requant_u8(struct run *r)
+static int requant_bytes(struct run *r, int sign)
 {
     struct nbg_span table;
     uint32_t w = r->y->sizes[0], h = r->y->sizes[1], c = r->y->sizes[2];
     if (r->x->format != 5 || r->x->quantization != 2 ||
         r->x->scale_bits != 0x3f800000 || r->x->zero_point ||
-        r->y->format != 2 || r->y->quantization != 2 ||
+        r->y->format != (sign ? 3u : 2u) || r->y->quantization != 2 ||
         r->x->dimensions != 4 || r->y->dimensions != 4 ||
         r->x->sizes[0] != w || r->x->sizes[1] != h || !c ||
         r->x->sizes[2] % c || r->x->sizes[3] != 1 || r->y->sizes[3] != 1)
@@ -1345,7 +1345,7 @@ static int requant_u8(struct run *r)
     uint32_t windows = r->x->sizes[2] / c;
     if (!nbg_model_table(&r->model, NBG_COEFF_TABLE, 0, &table) ||
         table.bytes != (uint64_t)c * 16 ||
-        !matches(r, npu_requant_u8(r->canonical, w, h, c, windows, affine(r->y), table.data)))
+        !matches(r, npu_requant_bytes(r->canonical, w, h, c, windows, sign, affine(r->y), table.data)))
         return 0;
     uint32_t points = w * h;
     size_t plane = (size_t)points * 2;
@@ -1363,7 +1363,8 @@ static int requant_u8(struct run *r)
                 sum += v;
             }
             int64_t y = scale_i32((uint32_t)(sum + row[2]), f) + r->y->zero_point;
-            dst[i] = y < 0 ? 0 : y > 255 ? 255 : y;
+            int low = sign ? -128 : 0;
+            dst[i] = (uint8_t)(y < low ? low : y > low+255 ? low+255 : y);
         }
     }
     return 1;
@@ -2121,7 +2122,8 @@ int npu_emulate_buffer(struct npu_workspace *work, struct npu_buffer canonical,
         if (op.kind == 1 && nbg_model_section(&r.model, NBG_LAYER, &layer) &&
             layer.bytes >= sizeof "TensorGather") {
             if (!memcmp(layer.data, "Cast", sizeof "Cast")) return cast(&r);
-            if (!memcmp(layer.data, "RequantU8", sizeof "RequantU8")) return requant_u8(&r);
+            if (!memcmp(layer.data, "RequantU8", sizeof "RequantU8")) return requant_bytes(&r, 0);
+            if (!memcmp(layer.data, "RequantI8", sizeof "RequantI8")) return requant_bytes(&r, 1);
             if (!memcmp(layer.data, "AveragePool", sizeof "AveragePool")) return mean_bytes(&r, 1);
             if (!memcmp(layer.data, "Spatial", sizeof "Spatial")) return spatial(&r);
             if (!memcmp(layer.data, "Product", sizeof "Product")) return product(&r, 0);

@@ -134,8 +134,8 @@ size_t npu_dot_bytes(struct npu_buffer, uint32_t w, uint32_t h, uint32_t k, uint
                      uint32_t groups, int sign, struct npu_affine x, struct npu_affine y, const void *table);
 /* Each channel row holds four int32 words: (multiplier, shift, K_const, 0).
  * Multi-window inputs stack B consecutive signed int16 planes per output channel. */
-size_t npu_requant_u8(struct npu_buffer, uint32_t w, uint32_t h, uint32_t c,
-                              uint32_t windows, struct npu_affine y, const void *table);
+size_t npu_requant_bytes(struct npu_buffer, uint32_t w, uint32_t h, uint32_t c,
+                         uint32_t windows, int sign, struct npu_affine y, const void *table);
 size_t npu_encode_image(struct npu_buffer, unsigned rank, const uint32_t *shape, const struct npu_affine q[3],
                         int sign, int channel, enum image_arithmetic);
 

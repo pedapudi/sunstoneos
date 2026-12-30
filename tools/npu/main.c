@@ -269,12 +269,13 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
     if (reference) return 0;
     if ((n == 4 || n == 5) && !strcmp(a[0], "glu"))
         return npu_glu(b, number(a[1]), number(a[2]), n == 5 ? number(a[3]) : 13, number(a[n-1]));
-    if ((n == 6 || n == 7) && !strcmp(a[0], "requant-u8")) {
+    int signed_out = !strcmp(a[0], "requant-i8");
+    if ((n == 6 || n == 7) && (signed_out || !strcmp(a[0], "requant-u8"))) {
         unsigned w = number(a[1]), h = number(a[2]), c = number(a[3]);
         unsigned windows = n == 7 ? number(a[6]) : 1;
         if (!c || c > UINT16_MAX || !windows || windows == UINT32_MAX) return 0;
         void *table = read_weights(out, (size_t)c * 16);
-        size_t size = table ? npu_requant_u8(*out, w, h, c, windows, affine(a + 4, 0), table) : 0;
+        size_t size = table ? npu_requant_bytes(*out, w, h, c, windows, signed_out, affine(a + 4, signed_out), table) : 0;
         free(table);
         return size;
     }
@@ -1543,7 +1544,7 @@ int main(int argc, char **argv)
               "npucc compile sigmoid|tanh|swish DIMS... [IN_FORMAT OUT_FORMAT]\n"
               "npucc compile depthwise-i8|depthwise5-i8 W H C OW OH STRIDE LEFT TOP XS XZ YS YZ\n"
               "npucc compile dot-i8|dot-u8 W H K OUT GROUPS XS XZ YS YZ\n"
-              "npucc compile requant-u8 W H C YS YZ [B] < int32-rows\n"
+              "npucc compile requant-u8|requant-i8 W H C YS YZ [B] < int32-rows\n"
               "npucc compile mul-{u8|i8}[-q31] W H C AS AZ BS BZ YS YZ [channel]\n"
               "npucc compile add-{u8|i8}[-q31] W H C AS AZ BS BZ YS YZ\n"
               "  For equal tensors, replace W H C with shape DIMS... (outermost first).\n"

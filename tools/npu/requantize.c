@@ -613,8 +613,8 @@ static u32 *add_plane(u32 *p, int wide, u32 unpack)
 /* Process eight horizontal pixels per thread when width > 4 (one 16-byte
  * LOAD S16 per window, one shared channel TABLE_LOAD and Q31 shift setup),
  * and unroll straight-line plane sums for up to four windows. */
-u32 shader_requant_u8(u32 points, u32 rows, u32 channels, u32 windows,
-                      int zero, u32 *code, u32 *state, int right_only)
+u32 shader_requant_bytes(u32 points, u32 rows, u32 channels, u32 windows,
+                      int sign, int zero, u32 *code, u32 *state, int right_only)
 {
     enum { UNPACK = 8, UNROLL = 4 };
     int wide = points > 4;
@@ -684,10 +684,10 @@ u32 shader_requant_u8(u32 points, u32 rows, u32 channels, u32 windows,
     if (wide) p = vector(p, ADD, S32, 5, 5, TEMP, 1, Z);
     /* Prepare t1.yzw once, then apply scale_q31 and U8 pack to each vec4. */
     p = shader_scale_q31(p, 0, right_only);
-    p = shader_pack_i8(p, 2, 0);
+    p = shader_pack_i8(p, 2, sign);
     if (wide) {
         p = scale_q31_reg(p, 5, TEMP, 1, right_only);
-        p = shader_pack_i8(p, 5, 0);
+        p = shader_pack_i8(p, 5, sign);
     }
     plane(p, OUTPUT, 0);
     p = store_u8_reg(p + 4, 2);
@@ -717,7 +717,8 @@ u32 shader_requant_u8(u32 points, u32 rows, u32 channels, u32 windows,
     p = shader_uniform(p, INPUT * 4 + 4, in_desc + 4);
     p = dot_image(p, TABLE, 16, channels, 1);
     p = dot_image(p, OUTPUT, points, rows, channels);
-    p = shader_uniform(p, LIMIT * 4, (u32[]){0, 255, zero, 0xc840});
+    int low = sign ? -128 : 0;
+    p = shader_uniform(p, LIMIT * 4, (u32[]){low, 255, zero-low, 0xc840});
     p = shader_uniform(p, STEP * 4, (u32[]){31, 1, 0, windows == 1 ? 0 : windows});
     p = shader_uniform(p, UNPACK * 4, (u32[]){16, 0, 16, 0});
     u32 y = shader_group(rows), z = shader_group(channels), step = 4 * cells;

@@ -1,6 +1,7 @@
 """Quantize checked ONNX convolutions, including private ReLU and MaxPool stages."""
 
 from collections import Counter
+import math
 
 import numpy as np
 from onnx import TensorProto, helper, numpy_helper
@@ -153,16 +154,15 @@ def _q31_left(active, dom_lo, dom_hi, windows, shift):
 
 
 def wide_conv(graph):
-    """Lower a directly representable Q31 UINT8 QLinearConv to conv-acc + requant-u8
-    using B contiguous centered signed 16-bit windows per output channel.
-    """
+    """Cover the unsaturated accumulator range with consecutive INT16 planes."""
     if (len(graph.node) != 1 or graph.node[0].op_type != 'QLinearConv'
             or len(graph.input) != 1 or len(graph.output) != 1):
         return None
     node = graph.node[0]
     x = graph.input[0].type.tensor_type
     y = graph.output[0].type.tensor_type
-    if x.elem_type != TensorProto.UINT8 or y.elem_type != TensorProto.UINT8:
+    signed = x.elem_type == TensorProto.INT8
+    if (not signed and x.elem_type != TensorProto.UINT8) or y.elem_type != x.elem_type:
         return None
     if not q31_rounding(node, x.elem_type):
         return None
@@ -193,9 +193,19 @@ def wide_conv(graph):
             or ow * sy >= 8192 or oh * sy >= 8192
             or w * h * c >= 1 << 32 or 2 * ow * oh * out >= 1 << 32):
         return None
-    (xs, xz, _, wz, ys, yz), scales = _qlinear(node, params, TensorProto.UINT8, out)
-    factors = _q31_factors(xs, scales, ys, signed=False)
+    affine, scales = _qlinear(node, params, x.elem_type, out)
+    if signed:
+        xs, xz, ys, yz = affine
+        # The mixed NN store takes offset binary. Adding 128 to each
+        # signed operand and its zero point leaves the product unchanged.
+        xz += 128
+        wz = 128
+    else:
+        xs, xz, _, wz, ys, yz = affine
+    factors = _q31_factors(xs, scales, ys, signed)
     weights = numpy_helper.to_array(kernel)
+    if signed:
+        weights = weights.view(np.uint8) ^ 128
     bias = (numpy_helper.to_array(offset) if offset is not None
             else np.zeros(out, dtype=np.int32))
     dot_min, dot_max = _dot_bounds(weights, wz, -xz, 255 - xz)
@@ -204,7 +214,7 @@ def wide_conv(graph):
     for o, (mult, shift) in enumerate(factors):
         lo = int(bias[o]) + int(dot_min[o])
         hi = int(bias[o]) + int(dot_max[o])
-        spec = _q31_bounds(mult, shift, yz, lo, hi)
+        spec = _q31_bounds(mult, shift, yz + (128 if signed else 0), lo, hi)
         if spec is None:
             return None
         active, need = spec
@@ -213,6 +223,15 @@ def wide_conv(graph):
     taps = c * kh * kw
     if windows * out >= 16384 or 2 * windows * out * oh * ow >= 1 << 32:
         return None
+    if signed:
+        # A dot thread shares each weight across four points and each
+        # input across one, two or four filters. Compare those reads to
+        # rebasing, reading the image, weights, and storing/reloading sums.
+        filters = math.gcd(out, 4)
+        points = oh * ow
+        reads = taps * (points * (out // filters) + ((points + 3) // 4) * out)
+        if 3 * w * h * c + windows * out * (taps + 4 * points) >= reads:
+            return None
     if windows > 1:
         # Prefer the exact dot shader when storing the intermediate costs
         # more bytes than reading the taps. Budget one extra filter copy
@@ -236,11 +255,16 @@ def wide_conv(graph):
     cmd1 = ['compile', 'conv-acc', str(w), str(h), str(c), str(windows * out),
             format(xs, '.9g'), str(xz), '1', str(wz), '1', '0', str(kh), _pad_arg(pads), str(sy)]
     data1 = weights_rep.tobytes() + shifted_bias.tobytes()
-    cmd2 = ['compile', 'requant-u8', str(ow), str(oh), str(out), format(ys, '.9g'), str(yz)]
+    cmd2 = ['compile', 'requant-i8' if signed else 'requant-u8',
+            str(ow), str(oh), str(out), format(ys, '.9g'), str(yz)]
     if windows > 1:
         cmd2.append(str(windows))
     data2 = rows.tobytes()
-    return (cmd1, data1), (cmd2, data2)
+    rebase = None
+    if signed:
+        rebase = (['compile', 'lookup', 'i8', cmd1[6], str(xz - 128), 'u8', cmd1[6], str(xz),
+                   *map(str, dims)], bytes(range(128, 256)) + bytes(range(128)))
+    return (cmd1, data1), (cmd2, data2), rebase
 
 
 def lower_windows(graph):

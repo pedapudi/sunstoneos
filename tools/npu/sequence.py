@@ -1621,6 +1621,23 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
     prepared = {}
     compiled = {}
 
+    def prepare(cmd, payload=None):
+        source = ports[-1][0]
+        if source in rgb:
+            raise ValueError('gathered filters require planar input')
+        # Branches can require the same packed input. The full
+        # preparation command includes the layout and affine.
+        key = source, tuple(cmd), payload
+        if fuse and key in prepared:
+            intermediate = prepared[key]
+            readers[source] -= 1
+        else:
+            intermediate = prepared[key] = (y, len(commands))
+            commands.append((cmd, payload))
+            ports.insert(-1, [source, intermediate])
+        ports[-1][0] = intermediate
+        readers[intermediate] += 1
+
     def convert(x):
         if x in relu_inputs:
             return
@@ -1745,13 +1762,11 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
             # Keep the exact dot product when a lossless window cannot be placed.
             pair = wide_conv(part) if fuse else None
             if pair and (model_bytes := try_encode(compiler, *pair[0])):
-                (conv, weights), (cmd, data) = pair
+                (conv, weights), (cmd, data), rebase = pair
                 compiled[tuple(conv), weights] = model_bytes
-                intermediate = (y, len(commands))
-                commands.append(pair[0])
-                ports.insert(-1, [ports[-1][0], intermediate])
-                ports[-1][0] = intermediate
-                readers[intermediate] += 1
+                if rebase:
+                    prepare(*rebase)
+                prepare(conv, weights)
             else:
                 prepares = lower_windows(fragment.graph)
                 cmd, data = _encoded(fragment, values, ranges)
@@ -1777,22 +1792,8 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
                 remaining[name] -= 1
                 if not remaining[name]:
                     del samples[name]
-        for prepare in prepares:
-            source = ports[-1][0]
-            if source in rgb:
-                raise ValueError('gathered filters require planar input')
-            # Branches can require the same packed input. The full
-            # preparation command includes the layout and affine.
-            key = source, tuple(prepare)
-            if fuse and key in prepared:
-                intermediate = prepared[key]
-                readers[source] -= 1
-            else:
-                intermediate = prepared[key] = (y, len(commands))
-                commands.append((prepare, None))
-                ports.insert(-1, [source, intermediate])
-            ports[-1][0] = intermediate
-            readers[intermediate] += 1
+        for step in prepares:
+            prepare(step)
         commands.append((cmd, data))
         produced.add(y)
         if y in converted and ports[-1][-1] == y:

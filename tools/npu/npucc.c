@@ -2965,12 +2965,12 @@ size_t npu_dot_bytes(struct npu_buffer out, u32 w, u32 h, u32 k, u32 outputs, u3
     return seal(&g);
 }
 
-size_t npu_requant_u8(struct npu_buffer out, u32 w, u32 h, u32 c, u32 windows,
+size_t npu_requant_bytes(struct npu_buffer out, u32 w, u32 h, u32 c, u32 windows, int sign,
                               struct npu_affine y, const void *table)
 {
     if (!w || !h || !c || !windows || w > UINT16_MAX || h > UINT16_MAX || c > UINT16_MAX ||
         (int64_t)windows * INT16_MIN < INT32_MIN || (int64_t)windows * INT16_MAX > INT32_MAX ||
-        windows > UINT32_MAX / c || !table || !byte_affine(y, 0) ||
+        windows > UINT32_MAX / c || !table || (unsigned)sign > 1 || !byte_affine(y, sign) ||
         (uint64_t)w * h > UINT32_MAX / 2 / ((uint64_t)c * windows)) return 0;
     int right_only = 1;
     int64_t sum_lo = (int64_t)windows * INT16_MIN, sum_hi = (int64_t)windows * INT16_MAX;
@@ -2984,14 +2984,14 @@ size_t npu_requant_u8(struct npu_buffer out, u32 w, u32 h, u32 c, u32 windows,
         if (lo < (INT32_MIN >> left) || hi > (INT32_MAX >> left)) return 0;
     }
     struct graph g = {0};
-    u32 *state = shader_graph(&g, out, "RequantU8", 1, REQUANT_STATE_BYTES, REQUANT_PROGRAM_BYTES,
+    u32 *state = shader_graph(&g, out, sign ? "RequantI8" : "RequantU8", 1, REQUANT_STATE_BYTES, REQUANT_PROGRAM_BYTES,
                               REQUANT_PATCH_PROGRAM, &(struct nbg_span){table, (size_t)c * 16},
                               1, 0, 0, 0, 1);
     if (!state) return 0;
     u32 rows = w * h > UINT16_MAX ? h : 1;
-    g.shader_range[1] = shader_requant_u8(w * h / rows, rows, c, windows, y.zero, g.coeff, state, right_only);
+    g.shader_range[1] = shader_requant_bytes(w * h / rows, rows, c, windows, sign, y.zero, g.coeff, state, right_only);
     tensor(g.input, w, h, c * windows, 5, 2, 0x3f800000, 0, "input/output[0]");
-    tensor(g.output, w, h, c, 2, 2, bits(y.scale), y.zero, "uid_1_out_0");
+    tensor(g.output, w, h, c, 2 + sign, 2, bits(y.scale), y.zero, "uid_1_out_0");
     return seal(&g);
 }
 
