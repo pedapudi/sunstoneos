@@ -62,7 +62,17 @@ a fixed positive sampling ratio. DequantizePacked decodes Q4_0, Q4_1,
 Q5_0, Q5_1, Q8_0, Q8_1, IQ4_NL and MXFP4. For statically empty inputs,
 the importer can remove empty Concat operands and supply the result of
 a reduction or matrix product without allocating the empty buffer.
-Device outputs must still have positive extents. Fusion keeps public and shared values alive.
+Device ports have positive extents. The compiler records independently inferred
+empty results in `plan.json` under `empty_outputs`. They return zero bytes
+without a transfer. An all-empty plan has no device pack and needs no submit.
+On layouts above six dimensions the planner can merge contiguous axes that
+readers never distinguish. The port's `onnx_shape` preserves the original shape.
+Fusion keeps public and shared values alive.
+Binary64 add, subtract, multiply and divide use integer arithmetic on the
+NPU, with round-to-nearest-even and gradual underflow. Arithmetic produces
+a quiet NaN on invalid operations. These software operations require many
+more dispatches than FP32. Use `emulate(..., steps=N)` to check a sequence
+against its actual shader and transfer instructions.
 LiteRT supports batched gather and scatter-add with repeated indices.
 The same lowering consumes unquantized LiteRT graphs in their original axis
 order. See [conformance](../../docs/npu-conformance.md#typed-graphs) for

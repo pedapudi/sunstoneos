@@ -1848,6 +1848,31 @@ else:
         live = np.array([[1, -2, 3]], '<f4')
         assert emulate(d / 'empty-cache', work / 'npucc', {'next': live}) == {'y': live.tobytes()}
 
+        # An empty result needs a name and shape but no NPU slot.
+        from onnx.shape_inference import InferenceError
+        from bindings import header as model_header
+        x = info('x', T.FLOAT, [0, 3])
+        y = info('y', T.FLOAT, [0, 3])
+        model = helper.make_model(helper.make_graph([node('Neg', ['x'], ['y'])], 'empty', [x], [y]))
+        path = d / 'no-transfer'
+        compile_sequence(model, None, work / 'npucc', path)
+        assert emulate(path, work / 'npucc', {}) == {'y': b''}
+        assert 'NPU_MODEL_SLOTS = 0' in model_header(path) and not (path / 'models.region').exists()
+        model.graph.input[0].type.tensor_type.shape.dim[0].dim_value = 2
+        with np.testing.assert_raises(InferenceError):
+            compile_sequence(model, None, work / 'npucc', d / 'wrong-empty')
+
+        a = np.arange(48, dtype='<f4').reshape(2, 3, 2, 1, 1, 2, 2)
+        i = np.full((2, 1, 2, 1, 1, 2, 2), -1, '<i8')
+        op = node('GatherElements', ['a', 'i'], ['b'], axis=1)
+        graph = helper.make_graph([op], 'rank', [info('a', 1, a.shape), info('i', 7, i.shape)],
+                                  [info('b', 1, i.shape)])
+        path = d / 'packed-index'
+        compile_sequence(helper.make_model(graph), None, work / 'npucc', path)
+        fmt = json.loads((path / 'plan.json').read_text())['output_formats']['b']
+        assert fmt['onnx_shape'] == list(i.shape)
+        assert emulate(path, work / 'npucc', dict(a=a, i=i))['b'] == a[:, -1:].tobytes()
+
         # Preserve subnormal order, signed zeros and the selected NaN payload.
         a = np.array([-0., -5e-324, np.inf, -np.inf, np.nan], '<f8')
         b = np.array([0., 0., np.inf, 1., -np.nan], '<f8')
@@ -1860,6 +1885,18 @@ else:
         compile_sequence(model, None, work / 'npucc', d / 'wide-select', fuse=True)
         assert emulate(d / 'wide-select', work / 'npucc', dict(a=a, b=b)) == {
             'y': np.where(a < b, -a, b).tobytes()}
+
+        # Round once at the normal/subnormal boundary and on halfway sums.
+        a = np.array([1., 1. + 2**-52, -0., np.finfo('d').tiny, 5e-324], '<f8')
+        b = np.array([2**-53, 2**-53, 1., 2., 1.5], '<f8')
+        expected = dict(Add=a+b, Sub=a-b, Mul=a*b, Div=a/b)
+        ops = [node(k, ['a', 'b'], [k]) for k in expected]
+        graph = helper.make_graph(ops, 'arithmetic', [info(k, T.DOUBLE, a.shape) for k in ('a', 'b')],
+                                  [info(k, T.DOUBLE, a.shape) for k in expected])
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid('', 26)])
+        compile_sequence(model, None, work / 'npucc', d / 'double-ops', fuse=True)
+        assert emulate(d / 'double-ops', work / 'npucc', dict(a=a, b=b), steps=500000) == {
+            k: v.tobytes() for k, v in expected.items()}
 
         # A second register batch must resume after the previous tie.
         # Keep indices public while the gather uses them to read both words.

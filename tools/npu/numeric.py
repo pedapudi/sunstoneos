@@ -227,14 +227,15 @@ def cast(x, src, dst, attrs, emit, lit):
     return emit('Cast', x, to=dst)
 
 
-DOUBLE_OPS = frozenset({
+DOUBLE_ARITHMETIC = frozenset({'Add', 'Sub', 'Mul', 'Div'})
+DOUBLE_OPS = DOUBLE_ARITHMETIC | {
     'Abs', 'Neg', 'IsNaN', 'IsInf', 'Where',
     'Equal', 'Less', 'LessOrEqual', 'Greater', 'GreaterOrEqual',
-})
+}
 
 
 def double(op, args, attrs, emit, lit):
-    """Lower exact IEEE binary64 sign, classification, ordering and selection via UINT64."""
+    """Preserve binary64 semantics via UINT64 operations."""
     sign = 1 << 63
     mag = sign - 1
     inf = 0x7ff0000000000000
@@ -259,6 +260,9 @@ def double(op, args, attrs, emit, lit):
         return emit('Less', b, u(0))
     if attrs:
         raise ValueError(f'unsupported {op} attribute')
+    if op in DOUBLE_ARITHMETIC:
+        from fp64 import arithmetic
+        return arithmetic(op, *args, emit, lit)
     if op == 'Abs':
         return emit('BitCast', emit('BitwiseAnd', bits(args[0]), u(mag)), to=T.DOUBLE)
     if op == 'Neg':

@@ -184,6 +184,68 @@ def slices(graph, constants, values):
     graph.node.extend(nodes)
 
 
+def pack_ranks(graph, values, constants):
+    """Collapse contiguous dimensions only where no reader distinguishes them."""
+    logical = {x: shape(v) for x, v in values.items() if x not in constants
+               and len(v.type.tensor_type.shape.dim) > 6}
+    if not logical:
+        return {}
+    # A view preserves byte order. Gather and slice must retain each index
+    # boundary. Sharing boundaries through elementwise chains avoids repacking.
+    cuts = {len(s): {0, len(s)} for s in logical.values()}
+    edits = []
+    for n in graph.node:
+        names = [x for x in (*n.input, *n.output) if x in logical]
+        if not names or n.op_type in ('Reshape', 'Flatten', 'Squeeze', 'Unsqueeze', 'Identity'):
+            continue
+        src = logical[names[0]]
+        rank = len(src)
+        dst = logical.get(n.output[0], ())
+        if n.op_type in ('Slice', 'GatherElements'):
+            if len(dst) != rank or n.input[0] not in logical:
+                raise ValueError('incompatible indexed tensor ranks')
+            attrs = {a.name: helper.get_attribute_value(a) for a in n.attribute}
+            if n.op_type == 'GatherElements':
+                axis = attrs.get('axis', 0)
+                if not -rank <= axis < rank or logical.get(n.input[1]) != dst:
+                    raise ValueError('invalid high-rank gather indices')
+                axis %= rank
+                cuts[rank].update((axis, axis+1))
+                attrs['axis'] = axis
+            for i in range(rank):
+                if src[i] != dst[i] or ('steps' in attrs and attrs['steps'][i] != 1):
+                    cuts[rank].update((i, i+1))
+            edits.append((n, rank, attrs))
+        elif n.op_type in _FULL | _LOGIC | _INT_OPS | {'Cast', 'BitCast'}:
+            for x in n.input:
+                if x and x not in logical:
+                    dims = constants[x].dims if x in constants else shape(values[x])
+                    if math.prod(dims) != 1 or len(dims) > 1:
+                        raise ValueError('unsupported broadcast across packed dimensions')
+            if any(logical[x] != dst for x in names):
+                raise ValueError('incompatible packed elementwise tensors')
+        else:
+            raise ValueError(f'{n.op_type} needs explicit high-rank layout handling')
+    groups = {rank: sorted(indices) for rank, indices in cuts.items()}
+    for name, ds in logical.items():
+        bounds = groups[len(ds)]
+        if len(bounds) > 7:
+            raise ValueError('indexed dimensions do not fit six device axes')
+        dims = values[name].type.tensor_type.shape.dim
+        del dims[:]
+        for a, b in zip(bounds, bounds[1:]):
+            dims.add(dim_value=math.prod(ds[a:b]))
+    for n, rank, attrs in edits:
+        bounds = groups[rank]
+        del n.attribute[:]
+        if n.op_type == 'GatherElements':
+            n.attribute.append(helper.make_attribute('axis', bounds.index(attrs['axis'])))
+        else:
+            for key in ('starts', 'steps'):
+                n.attribute.append(helper.make_attribute(key, [attrs[key][i] for i in bounds[:-1]]))
+    return logical
+
+
 def slice_commands(graph, ranges, fmt):
     src = list(shape(graph.input[0]))
     y = graph.output[0]
@@ -339,7 +401,7 @@ def typed(graph, ranges, formats, conversions, operands, version):
     if not graph.input or (n.op_type not in _VIEWS and n.op_type not in REDUCTIONS
                            and n.op_type not in ('Gather', 'GatherND', 'GatherElements', 'Slice', 'Expand',
                                                  'Cast', 'BitCast', 'Concat', 'CumSum', 'CumProd', 'TopKIndices',
-                                                 'ScatterND', 'ScatterElements')):
+                                                 'Scatter', 'ScatterND', 'ScatterElements')):
         return
     x, y = graph.input[0], graph.output[0]
 
@@ -448,11 +510,13 @@ def typed(graph, ranges, formats, conversions, operands, version):
             raise ValueError('Concat inputs require the same storage')
         cmd, data = concat_args(graph, version, None, wire=fmt)
         return [cmd], data
-    if n.op_type in ('ScatterND', 'ScatterElements') and fmt in ('f32', 'i32', 'u32'):
+    if n.op_type in ('Scatter', 'ScatterND', 'ScatterElements') and fmt in ('f32', 'i32', 'u32'):
         data, indices, updates = graph.input
         src, idx = shape(data), shape(indices)
         index = storage(indices)
         attrs = {a.name: helper.get_attribute_value(a) for a in n.attribute}
+        if n.op_type == 'Scatter' and (version < 9 or 'reduction' in attrs):
+            raise ValueError('unsupported Scatter attribute or opset')
         mode = attrs.get('reduction', b'none').decode()
         update = conversions.get(operands[2]) or storage(updates, formats[operands[2]] if formats else None)
         if not src or not idx or index not in ('i32', 'i64') or shape(y) != src or update != fmt:
@@ -816,7 +880,7 @@ _INDEXING = {'OneHot', 'Trilu', 'ReverseSequence', 'Tile', 'Range', 'Compress', 
              'TensorScatter'}
 _TAPERS = {'HannWindow', 'HammingWindow', 'BlackmanWindow'}
 _COMPOSITES = _INDEXING | _TAPERS | _WINDOWS | _NORMALIZE | {'GlobalAveragePool', 'GlobalMaxPool', 'MatMul', 'Gemm', 'Einsum',
-                          'Resize', 'Upsample', 'GridSample', 'RoiAlign', 'DeformConv', 'AffineGrid',
+                          'Resize', 'Upsample', 'GridSample', 'RoiAlign', 'DeformConv', 'AffineGrid', 'Det',
                           'LogSoftmax', 'ReduceLogSumExp', 'Atan', 'Asin', 'Acos',
                           'Acosh', 'Atanh', 'Asinh', 'Sinh', 'Cosh', 'Expm1', 'Log1p', 'Pow', 'Sigmoid', 'Softplus', 'Tanh', 'Swish',
                           'Celu', 'Elu', 'Sum', 'Mean', 'Min', 'Max', 'Round', 'DFT', 'STFT', 'Clip'}
@@ -870,7 +934,7 @@ _QUANT = {'QuantizeLinear', 'DequantizeLinear', 'DequantizePacked'} | _QPRODUCT
 _BF16_ONLY = {'ReduceSum', 'ReduceMean', 'ReduceProd', 'ArgMax', 'ArgMin', 'TopK',
               'Gather', 'GatherElements', 'GatherND'}
 _PROMOTE = _FULL | _COMPOSITES | _BF16_ONLY | {'Softmax', 'ReduceMin', 'ReduceMax',
-                                               'ScatterElements', 'ScatterND'}
+                                               'Scatter', 'ScatterElements', 'ScatterND'}
 
 
 def quant_layout(src, params, attrs, version):
@@ -1920,7 +1984,7 @@ def lower_math(model, scale_casts, byte):
             if (len(n.input) == expected and len(n.output) == 1
                     and all(x in values for x in (*n.input, n.output[0]))
                     and values[data[0]].elem_type == T.DOUBLE):
-                out_type = T.DOUBLE if op in ('Abs', 'Neg', 'Where') else T.BOOL
+                out_type = T.BOOL if op in _PREDICATES else T.DOUBLE
                 if ((op == 'Where' and values[n.input[0]].elem_type != T.BOOL)
                         or any(values[x].elem_type != T.DOUBLE for x in data)
                         or values[n.output[0]].elem_type != out_type):
@@ -2043,6 +2107,70 @@ def lower_math(model, scale_casts, byte):
         if op == 'AffineGrid':
             from resample import affine_grid
             affine_grid(n, a, values, constants, emit, vector, lit)
+            continue
+        if op == 'Det':
+            if version < 11 or a or len(n.input) != 1 or len(n.output) != 1:
+                raise ValueError('Det requires opset 11 or later, one input and no attributes')
+            dims = [d.dim_value for d in t.shape.dim]
+            if (len(dims) < 2 or dims[-2] != dims[-1] or any(d <= 0 for d in dims)
+                    or not all(d.HasField('dim_value') for d in t.shape.dim)):
+                raise ValueError('Det requires static nonempty square matrices')
+            batch, size = dims[:-2], dims[-1]
+            if (y in values and values[y].HasField('shape')
+                    and [d.dim_value for d in values[y].shape.dim] != batch):
+                raise ValueError('Det output shape disagrees with input batch')
+            if math.prod(dims) * 4 >= 2**32:
+                raise ValueError('Det matrix exceeds device addressing')
+            if size == 1:
+                emit('Reshape', x, vector(batch), dst=y)
+                continue
+            b = math.prod(batch)
+
+            def det2(u):
+                flat = emit('Reshape', u, vector([b, 4]))
+                a00, a01, a10, a11 = (emit('Slice', flat, vector([i]), vector([i + 1]), vector([1])) for i in range(4))
+                return emit('Sub', emit('Mul', a00, a11), emit('Mul', a01, a10))
+
+            if size == 2:
+                emit('Reshape', det2(x), vector(batch), dst=y)
+                continue
+            if size == 3:
+                flat = emit('Reshape', x, vector([b, 9]))
+                e = [emit('Slice', flat, vector([i]), vector([i + 1]), vector([1])) for i in range(9)]
+                m0 = emit('Sub', emit('Mul', e[4], e[8]), emit('Mul', e[5], e[7]))
+                m1 = emit('Sub', emit('Mul', e[3], e[8]), emit('Mul', e[5], e[6]))
+                m2 = emit('Sub', emit('Mul', e[3], e[7]), emit('Mul', e[4], e[6]))
+                det = emit('Add', emit('Sub', emit('Mul', e[0], m0), emit('Mul', e[1], m1)), emit('Mul', e[2], m2))
+                emit('Reshape', det, vector(batch), dst=y)
+                continue
+            # Partial-pivoted Gaussian elimination on flattened batches [B, m, m].
+            u = x if dims == [b, size, size] else emit('Reshape', x, vector([b, size, size]))
+            det = None
+            zero_i64 = lit(0, T.INT64)
+            for m in range(size, 2, -1):
+                col = emit('Slice', u, vector([0]), vector([1]), vector([2]))
+                p = emit('ArgMax', emit('Abs', col), axis=1, keepdims=1)
+                pivot_row = emit('GatherElements', u, emit('Expand', p, vector([b, 1, m])), axis=1)
+                top_row = emit('Slice', u, vector([0]), vector([1]), vector([1]))
+                rest = emit('Slice', u, vector([1]), vector([m]), vector([1]))
+                key = ('det_rows', m)
+                if key not in literals:
+                    literals[key] = fresh()
+                    g.initializer.append(helper.make_tensor(literals[key], T.INT64, [1, m - 1, 1], list(range(1, m))))
+                is_pivot = emit('Equal', literals[key], p)
+                swapped_rest = emit('Where', is_pivot, top_row, rest)
+                pivot = emit('Slice', pivot_row, vector([0]), vector([1]), vector([2]))
+                pivot_tail = emit('Slice', pivot_row, vector([1]), vector([m]), vector([2]))
+                swapped = emit('Greater', p, zero_i64)
+                signed_pivot = emit('Where', swapped, emit('Neg', pivot), pivot)
+                det = signed_pivot if det is None else emit('Mul', det, signed_pivot)
+                rest_col = emit('Slice', swapped_rest, vector([0]), vector([1]), vector([2]))
+                rest_tail = emit('Slice', swapped_rest, vector([1]), vector([m]), vector([2]))
+                safe_pivot = emit('Where', emit('Equal', pivot, lit(0)), lit(1), pivot)
+                factor = quotient(rest_col, safe_pivot)
+                u = emit('Sub', rest_tail, emit('Mul', factor, pivot_tail))
+            det = emit('Mul', emit('Reshape', det, vector([b, 1])), det2(u))
+            emit('Reshape', det, vector(batch), dst=y)
             continue
         if op == 'DeformConv':
             from resample import deform_conv

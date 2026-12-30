@@ -1267,17 +1267,105 @@ def _expression_views(cmd, dims, sources):
     return True
 
 
+def _empty_outputs(model):
+    """Prove empty results from inputs, independently of the declared outputs."""
+    from copy import deepcopy
+    from onnx import TensorProto, checker, helper, shape_inference
+    from tensor_ops import TYPES
+
+    g = model.graph
+    if not any(d.HasField('dim_value') and not d.dim_value for v in g.output
+               for d in v.type.tensor_type.shape.dim):
+        return model, {}
+    if (model.training_info or model.functions or g.sparse_initializer or g.quantization_annotation
+            or len(model.opset_import) != 1 or model.opset_import[0].domain
+            or any(n.domain or any(a.HasField('g') or a.graphs for a in n.attribute) for n in g.node)
+            or any(t.data_location or t.external_data or t.HasField('segment') for t in g.initializer)):
+        return model, {}
+    checker.check_model(model, full_check=True)
+    proof = deepcopy(model)
+    del proof.graph.value_info[:]
+    for v in proof.graph.output:
+        v.ClearField('type')
+    proof = shape_inference.infer_shapes(proof, check_type=True, strict_mode=True, data_prop=True)
+    inferred = {v.name: v.type.tensor_type for v in
+                (*proof.graph.input, *proof.graph.value_info, *proof.graph.output)}
+    consumed = {x for n in g.node for x in n.input}
+    empty = {}
+    for v in proof.graph.output:
+        t = v.type.tensor_type
+        if v.name in consumed or t.elem_type not in TYPES:
+            continue
+        dims = [d.dim_value for d in t.shape.dim if d.HasField('dim_value')]
+        if len(dims) == len(t.shape.dim) and 0 in dims:
+            empty[v.name] = dict(shape=dims, onnx_type=TensorProto.DataType.Name(t.elem_type))
+    if not empty:
+        return model, {}
+    result = deepcopy(model)
+    g = result.graph
+    from import_onnx import _new_nodes
+    nodes, _, literal, emit = _new_nodes(g)
+    for i in reversed(range(len(g.node))):
+        n = g.node[i]
+        if n.output and all(not x or x in empty for x in n.output):
+            del g.node[i]
+        elif n.op_type in ('LinearAttention', 'CausalConvWithState') and len(n.output) >= 2:
+            # With no time steps the final state is exactly the initial state.
+            # With a unit kernel, each channel needs only a scale and bias.
+            out, state = n.output[:2]
+            length = 1 if n.op_type == 'LinearAttention' else 2
+            t = inferred.get(n.input[0])
+            if (out in empty and state and len(n.input) > 3 and n.input[3]
+                    and all(not v or v in empty for v in n.output[2:])
+                    and t and len(t.shape.dim) == 3 and t.shape.dim[length].HasField('dim_value')
+                    and t.shape.dim[length].dim_value == 0 and inferred.get(state) == inferred.get(n.input[3])):
+                n.CopyFrom(helper.make_node('Identity', [n.input[3]], [state]))
+            elif n.op_type == 'CausalConvWithState' and state in empty:
+                weight = inferred.get(n.input[1])
+                activation = next((a.s for a in n.attribute if a.name == 'activation'), b'none')
+                if (not weight or len(weight.shape.dim) != 3 or weight.shape.dim[2].dim_value != 1
+                        or activation not in (b'none', b'silu', b'swish')):
+                    continue
+                columns = literal((1, -1, 1))
+                z = emit('Mul', n.input[0], emit('Reshape', n.input[1], columns))
+                if len(n.input) > 2 and n.input[2]:
+                    z = emit('Add', z, emit('Reshape', n.input[2], columns))
+                if activation != b'none':
+                    emit('Mul', z, emit('Sigmoid', z))
+                nodes[-1].output[0] = out
+                del g.node[i]
+                for node in reversed(nodes):
+                    g.node.insert(i, node)
+                nodes.clear()
+    for i in reversed(range(len(g.output))):
+        if g.output[i].name in empty:
+            if any(g.output[i].name in n.output for n in g.node):
+                g.value_info.append(g.output[i])
+            del g.output[i]
+    return result, empty
+
+
 def compile_sequence(model, formats, compiler, directory, calibration=None, *, fuse=False):
     from onnx import TensorProto, helper
     from import_onnx import checked_graph, compile_args, expand_standard, inline_functions
-    from tensor_ops import regions, shape as extents, simplify_layout, slices, typed, storage as wire_type
+    from tensor_ops import pack_ranks, regions, shape as extents, simplify_layout, slices, typed, storage as wire_type
 
     if directory.exists():
         raise ValueError('choose a new sequence directory')
     original = model.graph
     model = inline_functions(model)
     scale_casts = {}
+    empty = {}
     if formats is None and calibration is None:
+        model, empty = _empty_outputs(model)
+        if empty and not model.graph.output:
+            plan = dict(inputs={}, input_bytes={}, outputs={}, edges=[], input_formats={},
+                        output_formats={}, empty_outputs=empty)
+            with TemporaryDirectory(dir=directory.parent) as tmp:
+                root = Path(tmp)
+                (root / 'plan.json').write_text(json.dumps(plan, indent=2) + '\n')
+                root.rename(directory)
+            return
         model = expand_standard(model, scale_casts)
     graph = checked_graph(model, infer=True)
     if scale_casts:
@@ -1401,10 +1489,12 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
         return (x,) if x in converted else x
 
     ranges = {}
+    logical = {}
     if calibration is None:
         _split_joins(graph, constants, values, dtype)
         slices(graph, constants, values)
     if dtype is None and calibration is None:
+        logical = pack_ranks(graph, values, constants)
         ranges = _code_ranges(graph, constants, values)
         if ranges:
             _fold_image_padding(graph, constants, values, ranges)
@@ -1608,6 +1698,14 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
     plan = dict(inputs=inputs, input_bytes=sizes, outputs=outputs, edges=edges,
                 input_formats={x: tensors[x] for x in inputs},
                 output_formats={v.name: tensors[reader(y.name)] for v, y in zip(model.graph.output, graph.output)})
+    if empty:
+        plan['empty_outputs'] = empty
+    for name in inputs.keys() & logical.keys():
+        plan['input_formats'][name] = dict(tensors[name], onnx_shape=logical[name])
+    for public, port in zip(model.graph.output, graph.output, strict=True):
+        if port.name in logical:
+            fmt = plan['output_formats'][public.name]
+            plan['output_formats'][public.name] = dict(fmt, onnx_shape=logical[port.name])
     # Narrow codes travel as one byte per element, even for sub-byte types.
     from numeric import CODES
     for direction, ports in (('input_formats', original.input), ('output_formats', original.output)):
@@ -1645,6 +1743,9 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
 def emulate(directory, compiler, inputs, *, steps=None):
     """Run the emitted pack with raw input bytes by ONNX name, returning named output bytes."""
     plan = json.loads((directory / 'plan.json').read_text())
+    empty = dict.fromkeys(plan.get('empty_outputs', {}), b'')
+    if empty and not plan['outputs']:
+        return empty
     path = directory / 'models.region'
     count = inspect(compiler, path)['registrations']
     header_bytes = 16 + 16 * count
@@ -1690,4 +1791,4 @@ def emulate(directory, compiler, inputs, *, steps=None):
         value = subprocess.check_output([compiler, *mode, path, str(offset), str(size)], input=data)
         if slot in last:
             results[slot] = value
-    return {name: results[slot] for name, (slot, _) in plan['outputs'].items()}
+    return empty | {name: results[slot] for name, (slot, _) in plan['outputs'].items()}

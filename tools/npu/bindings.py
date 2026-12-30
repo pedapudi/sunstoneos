@@ -6,12 +6,13 @@ from pathlib import Path
 
 def header(directory):
     plan = json.loads((directory / 'plan.json').read_text())
-    slots = int(json.loads((directory / 'npu.json').read_text())['slots'])
+    empty = plan.get('empty_outputs', {})
+    slots = 0 if empty and not plan['outputs'] else int(json.loads((directory / 'npu.json').read_text())['slots'])
 
     def binding(name, address, size, kind):
         slot, port = map(int, address)
         size = int(size)
-        if not (0 <= slot < slots and port >= 0 and size > 0) or '\0' in name:
+        if '\0' in name or (name not in empty and not (0 <= slot < slots and port >= 0 and size > 0)):
             raise ValueError(f'invalid {kind} binding for {name!r}')
         # Preserve UTF-8 bytes without treating model names as C identifiers.
         text = ''.join(chr(c) if 32 <= c < 127 and c not in b'"\\?' else f'\\{c:03o}'
@@ -22,6 +23,10 @@ def header(directory):
             for k, addrs in plan['inputs'].items() for addr in addrs]
     rows += [binding(k, addr, plan['output_formats'][k]['bytes'], 'OUTPUT')
              for k, addr in plan['outputs'].items()]
+    for k, spec in empty.items():
+        if k in plan['inputs'] or k in plan['outputs'] or 0 not in spec['shape']:
+            raise ValueError(f'invalid empty output {k!r}')
+        rows.append(binding(k, (0, 0), 0, 'OUTPUT'))
     return """/* Generated from plan.json. Link the pack's edges.c once if present. */
 #pragma once
 #include "sunstone_npu_queue.h"
@@ -60,12 +65,16 @@ static inline int npu_model_input(struct ss_npu_queue *q, const ss_npu_handle *p
 static inline int npu_model_output(struct ss_npu_queue *q, const ss_npu_handle *parts,
                                    const char *name, struct ss_npu_tensor *result)
 {
-    if (!name || !result || !parts) return 0;
+    if (!name || !result) return 0;
     for (size_t i = 0; i < sizeof npu_model_bindings / sizeof *npu_model_bindings; ++i) {
         const struct npu_model_binding *b = &npu_model_bindings[i];
-        if (b->kind == SS_NPU_OUTPUT && !strcmp(name, b->name))
-            return ss_npu_queue_tensor(q, parts[b->slot], b->kind, b->port, result)
-                   && result->bytes == b->bytes;
+        if (b->kind != SS_NPU_OUTPUT || strcmp(name, b->name)) continue;
+        if (!b->bytes) {
+            memset(result, 0, sizeof *result);
+            return 1;
+        }
+        return parts && ss_npu_queue_tensor(q, parts[b->slot], b->kind, b->port, result)
+               && result->bytes == b->bytes;
     }
     return 0;
 }
