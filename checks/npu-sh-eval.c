@@ -3,8 +3,88 @@
 #include "sh_eval.h"
 #include <string.h>
 
+/* Fold pairs of six-pixel rows into twelve columns. Each group shares
+ * two input channels between two filters, with bias after accumulation. */
+static int projection(void)
+{
+    struct npu_spatial s = {2,4,4,6,4,4,6,1,1,1,1,1,1,0,0,2,SP_FILTER_BIAS};
+    uint32_t code[64*4], state[SP_STATE_WORDS(1)];
+    unsigned count = shader_spatial(s, code, state)/16;
+    float x[2*4*24], y[2*4*24];
+    float w[] = {1,0x1.000002p0f, 2,-3, -1,4, 0.5f,1, 0,1,2,3};
+    for (int i = 0; i < 2*4*24; ++i) x[i] = i-60;
+    memset(y, 0xff, sizeof y);
+    /* A fused multiply-add would leave a nonzero residual. */
+    x[0] = -1;
+    x[24] = 0x1.fffffcp-1f;
+    struct sh_view views[] = {
+        {0, 0x80000000, (uint8_t *)x, sizeof x, 0},
+        {2, 0x90000000, (uint8_t *)w, sizeof w, 0},
+        {4, 0xa0000000, (uint8_t *)y, sizeof y, 1}
+    };
+    uint64_t budget = 4*2*4*2*count;
+    if (!sh_run(code, count, state, SP_STATE_WORDS(1), views, 3, budget)) return 0;
+    for (int n = 0; n < 2; ++n)
+        for (int m = 0; m < 4; ++m)
+            for (int i = 0; i < 24; ++i) {
+                int a = (n*4 + m/2*2)*24+i;
+                volatile float product = x[a+24] * w[2*m+1];
+                float expected = (x[a]*w[2*m] + product) + w[8+m];
+                if (y[(n*4+m)*24+i] != expected) return 0;
+            }
+    --views[2].bytes;
+    return !sh_run(code, count, state, SP_STATE_WORDS(1), views, 3, budget);
+}
+
+static int expression(void)
+{
+    /* Evaluate x >= y ? |y-x| : -x/y with row and column broadcasts.
+     * Rounded division expands to integer arithmetic and conditional moves. */
+    const struct shader_node nodes[] = {
+        {EX_GE,0,1,0}, {EX_SUB,1,0,1}, {EX_ABS,3,3,3},
+        {EX_DIV_RN,0,1,0}, {EX_NEG,5,5,5}, {EX_WHERE,2,4,6}
+    };
+    uint32_t repeat[] = {READ_ROW, READ_COLUMN};
+    uint32_t code[96*4], state[160];
+    unsigned count = shader_expression_bytes(EX_F32, 2, 6, nodes)/16;
+    unsigned words = shader_expression_state_bytes(EX_F32, 2, 6, nodes)/4;
+    if (!count || count > sizeof code/16 || words > sizeof state/4 ||
+        !shader_expression(EX_F32, 2, 6, nodes, repeat, 5, 2, code, state)) return 0;
+    float x[] = {-4,-1,1,2,8}, y[] = {3,-1}, output[10] = {0};
+    struct sh_view views[] = {
+        {0, 0x80000000, (uint8_t *)x, sizeof x, 0},
+        {2, 0x90000000, (uint8_t *)y, sizeof y, 0},
+        {4, 0xa0000000, (uint8_t *)output, sizeof output, 1}
+    };
+    if (!sh_run(code, count, state, words, views, 3, count*16)) return 0;
+    for (int i = 0; i < 10; ++i) {
+        float a = x[i%5], b = y[i/5];
+        if (output[i] != (a >= b ? a-b : -a/b)) return 0;
+    }
+    code[0] |= 1u << 13; /* Indexed destination. */
+    return !sh_run(code, count, state, words, views, 3, count*16);
+}
+
+/* Signed branches skip padded rows and loop over the input addresses.
+ * A naive sum loses the unit term at the binary32 rounding boundary. */
+static int reduction(void)
+{
+    uint32_t code[32*4], state[SHADER_REDUCE_STATE_BYTES/4];
+    float x[] = {0x1p24f, 1, -0x1p24f}, y = 0;
+    struct sh_view views[] = {
+        {0, 0x80000000, (uint8_t *)x, sizeof x, 0},
+        {2, 0x90000000, (uint8_t *)&y, sizeof y, 1}
+    };
+    unsigned count = shader_reduce_bytes(REDUCE_SUM, 3)/16;
+    return shader_reduce(REDUCE_SUM, 1, 3, code, state) &&
+           sh_run(code, count, state, sizeof state/4, views, 2, 4*count) && y == 1;
+}
+
 int main(void)
 {
+    if (!projection()) return 2;
+    if (!expression()) return 3;
+    if (!reduction()) return 4;
     /* A reverse slice reads rows 5, 3 and 1 in each batch. An odd
      * width leaves padded threads that must exit before loading. */
     uint32_t slice_code[32*4] = {0}, slice_state[SCAN_STATE_WORDS];
