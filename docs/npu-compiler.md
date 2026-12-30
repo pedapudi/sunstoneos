@@ -11,21 +11,16 @@ The board runs the [native loader and driver](status/npu.md) under FreeRTOS.
 The loader [decodes](nbg-model.md), [checks](nbg-checksum.md) and
 [assembles](nbg-assembly.md) each graph.
 
-## Plan for compiler parity
+## Compiler priorities after v0.1
 
-[Compiler parity](https://github.com/pedapudi/sunstoneos/issues/12) means
-covering the inference graphs that ACUITY 6.30.22 and IDE 5.11.0 map to
-the A733. Match the input contract, numerical semantics and accelerator
-placement under equivalent settings. Check suspected SDK errors against
-the model specification. Track SDK binary compatibility, instruction
-replay and performance separately. Explore other hardware modes only
-when they solve a demonstrated problem.
+The native compiler meets the [v0.1 application requirements](https://github.com/pedapudi/sunstoneos/issues/12).
+The [retained graphs](npu-conformance.md#streaming-and-layout) demonstrate
+coverage of those inputs. Exhaustive SDK compatibility is outside the
+release criteria. Keep ACUITY 6.30.22 and IDE 5.11.0 available for comparisons.
 
-1. **Identify missing behavior.** Compare SDK import conditions with the
-   instructions it emits and the graphs the native compiler rejects.
-   Check types, shapes, layout, precision and execution device. A matching
-   rule name alone cannot establish accelerator support. Report CPU work
-   separately.
+1. **Start from a failing application or measured cost.** Capture the input,
+   shape, layout, precision and execution device. Check suspected SDK
+   errors against the model specification. Report CPU work separately.
 2. **Make operations compose.** Keep placement decisions in the shared
    hardware encoder. The importer supplies shapes, precision and live
    consumers. Try a fused plan first when the intermediate is private.
@@ -37,10 +32,11 @@ when they solve a demonstrated problem.
    through a downstream consumer against ONNX or LiteRT. When a compiler
    refactor reproduces the tested package byte for byte, reuse its device
    results if the runtime and operating conditions are unchanged.
-4. **Optimize across operations.** Compare legal plans at the same
-   precision on complete graphs. Time a single operator only when it
-   resolves a specific bottleneck. Account for conversions, transfers, launches and peak live
-   storage before tuning a kernel. The [rounding example](npu-conformance.md#integer-convolution)
+4. **Optimize across operations.** Compare complete graphs at the same
+   precision and rounding. Count copies, transfers, launches and peak
+   storage when choosing an engine or retaining intermediates in SRAM.
+   Time an individual operation only to isolate a measured bottleneck.
+   The [rounding example](npu-conformance.md#integer-convolution)
    shows why a faster command can change the result.
 
 Once the graph works, move to the next gap unless a correctness risk,
