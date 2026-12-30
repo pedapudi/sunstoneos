@@ -98,6 +98,7 @@ enum npu_reduction { REDUCE_SUM, REDUCE_MEAN, REDUCE_MAX, REDUCE_MIN, REDUCE_PRO
                      REDUCE_ARGMAX, REDUCE_ARGMIN, REDUCE_ARGMAX_LAST, REDUCE_ARGMIN_LAST,
                      ROW_SOFTMAX, ROW_SOFTMAX_F16, ROW_SOFTMAX_BF16 };
 enum { SHADER_REDUCE_STATE_BYTES = (6 + 5*6 + 8 + 74)*4,
+       SHADER_REDUCE_INDEX_STATE_BYTES = SHADER_REDUCE_STATE_BYTES + 6*4,
        SHADER_ROUND_STATE_BYTES = SHADER_REDUCE_STATE_BYTES + 2*6*4 };
 enum { SHADER_PRODUCT_STATE_BYTES = (6 + 8*6 + 8 + 74)*4 };
 /* A global coordinate can repeat past 16 bits. Only explicit-address
@@ -120,7 +121,10 @@ int shader_matmul(uint32_t rows, uint32_t k, uint32_t cols, uint32_t batch,
 enum { SOFTMAX_Q31_STATE_BYTES = (6 + 8*6 + 8 + 74)*4, SOFTMAX_Q31_PROGRAM_BYTES = 128*16 };
 uint32_t shader_softmax_q31(uint32_t rows, uint32_t cols, int sign, uint32_t *code, uint32_t *state);
 uint32_t shader_reduce_bytes(enum npu_reduction, uint32_t cols);
+uint32_t shader_reduce_inner_bytes(enum npu_reduction, uint32_t rows, uint32_t cols, uint32_t inner);
 int shader_reduce(enum npu_reduction, uint32_t rows, uint32_t cols, uint32_t *code, uint32_t *state);
+int shader_reduce_inner(enum npu_reduction, uint32_t rows, uint32_t cols, uint32_t inner,
+                        uint32_t *code, uint32_t *state);
 
 enum { TOPK_STATE_WORDS = 6 + 8*6 + 8 + 74 };
 uint32_t shader_topk(unsigned format, uint32_t count, const uint32_t *sizes, unsigned axis,
@@ -144,6 +148,9 @@ uint32_t shader_slice(uint32_t cell, uint32_t inner, uint32_t length, uint32_t o
                       uint32_t first, uint32_t count, int32_t step, uint32_t *code, uint32_t *state);
 uint32_t shader_scan(unsigned format, uint32_t count, const uint32_t *sizes, unsigned axis,
                      unsigned reverse, unsigned exclusive, uint32_t rows, uint32_t *code, uint32_t *state);
+uint32_t shader_scan_inner(unsigned format, uint32_t count, const uint32_t *sizes, unsigned axis,
+                           unsigned reverse, unsigned exclusive, uint32_t rows, uint32_t inner,
+                           uint32_t *code, uint32_t *state);
 
 enum { CAST_STATE_BYTES = (6 + 6*10 + 8 + 74)*4 };
 /* Unpacking and rounding between half and bfloat16 takes more than 16 instructions. */

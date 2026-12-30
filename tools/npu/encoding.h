@@ -86,9 +86,13 @@ size_t npu_reduce(struct npu_buffer, enum npu_reduction, unsigned rank, const ui
 /* Finite binary32. Sum and Mean accumulate rounded addition errors
  * separately. Like expression-f32, arithmetic flushes subnormals.
  * ArgMax and ArgMin compare binary32 values (including subnormals
- * and infinities) and return one INT64 index per row. Exclude NaNs. */
+ * and infinities) and return one INT64 index per row. Exclude NaNs.
+ * With inner > 1, view the input as [outer, length, inner] and reduce
+ * along length into [outer, inner] (input index (o*length+k)*inner+i). */
 size_t npu_reduce_f32(struct npu_buffer, enum npu_reduction, unsigned rank, const uint32_t *sizes,
                       unsigned out_rank, const uint32_t *result);
+size_t npu_reduce_f32_inner(struct npu_buffer, enum npu_reduction, unsigned rank, const uint32_t *sizes,
+                            unsigned out_rank, const uint32_t *result, uint32_t inner);
 /* Stable INT64 indices. Equal keys prefer smaller indices in either direction. */
 size_t npu_topk(struct npu_buffer, unsigned format, unsigned rank, const uint32_t *sizes,
                 unsigned axis, uint32_t k, unsigned largest);
@@ -96,9 +100,11 @@ size_t npu_scatter(struct npu_buffer out, struct npu_scatter);
 /* Axis zero is innermost. Accumulate in order, wrapping integer sums. */
 size_t npu_cumsum(struct npu_buffer, unsigned format, unsigned rank, const uint32_t *sizes,
                   unsigned axis, unsigned reverse, unsigned exclusive);
-/* One wrapping integer sum per packed row. */
+/* One wrapping integer sum per [outer, inner] slice (contiguous when inner=1). */
 size_t npu_reduce_sum(struct npu_buffer, unsigned format, unsigned rank, const uint32_t *sizes,
                       unsigned out_rank, const uint32_t *result);
+size_t npu_reduce_sum_inner(struct npu_buffer, unsigned format, unsigned rank, const uint32_t *sizes,
+                            unsigned out_rank, const uint32_t *result, uint32_t inner);
 /* Each packed row has cols logits. Negative infinity masks a score.
  * A row consisting entirely of masks returns zeros. ROW_SOFTMAX_F16
  * and ROW_SOFTMAX_BF16 round the differences, exponentials and row sum.

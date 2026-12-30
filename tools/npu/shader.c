@@ -2200,21 +2200,32 @@ u32 shader_slice(u32 cell, u32 inner, u32 length, u32 outer, unsigned axis,
     return instructions*16;
 }
 
-u32 shader_scan(unsigned format, u32 count, const u32 *sizes, unsigned axis,
-                unsigned reverse, unsigned exclusive, u32 rows, u32 *code, u32 *state)
+u32 shader_scan_inner(unsigned format, u32 count, const u32 *sizes, unsigned axis,
+                      unsigned reverse, unsigned exclusive, u32 rows, u32 inner,
+                      u32 *code, u32 *state)
 {
     enum { CELL = SP_BASE+1, INNER = SP_BASE+16, START, STEP, SPAN, PITCH = SP_BASE+23 };
     enum { SUM = 4, SAMPLE = 5 };
-    u32 inner = 1, length = rows ? count/rows : sizes[axis], cell = expression_cell(format);
-    for (unsigned i = 0; i < axis; ++i) inner *= sizes[i];
+    u32 cell = expression_cell(format);
+    if (!count || count > UINT32_MAX / cell || (rows && (!inner || count % rows || rows % inner))) return 0;
+    if (!rows) {
+        inner = 1;
+        for (unsigned i = 0; i < axis; ++i) inner *= sizes[i];
+    }
+    u32 length = rows ? count/rows : sizes[axis];
     u32 outer = count / length / inner, stride = inner*cell, pitch = length*stride;
-    int wide = cell == 8;
-    u32 width = rows ? rows : inner, grid[] = {width, rows ? 1 : outer, 1};
+    int wide = cell == 8, strided = rows && inner > 1;
+    u32 width = rows && !strided ? rows : inner, grid[] = {width, rows && !strided ? 1 : outer, 1};
     u32 *start = shader_grid(code, grid);
     u32 *p = spatial_branch(start, GE, 0, INNER, 0);
-    if (rows) {
+    if (rows && !strided) {
         p = coordinate(p, SP_MAD, 1, 0, CELL, SP_BASE+4*OUTPUT);
         p = coordinate(p, SP_MAD, 0, 0, PITCH, SP_BASE+4*INPUT);
+    } else if (strided) {
+        p = coordinate(p, SP_MAD, 3, 0, CELL, SP_BASE+4*OUTPUT);
+        p = coordinate(p, SP_MAD, 0, 0, CELL, SP_BASE+4*INPUT);
+        p = coordinate(p, SP_MAD, 0, 1, PITCH, 0);
+        p = coordinate(p, SP_MAD, 1, 1, START, 3);
     } else {
         p = coordinate(p, SP_MAD, 0, 0, CELL, START);
         p = coordinate(p, SP_MAD, 0, 1, PITCH, 0);
@@ -2248,11 +2259,18 @@ u32 shader_scan(unsigned format, u32 count, const u32 *sizes, unsigned axis,
     }
     /* Each moving wide cursor has already advanced to the high word. */
     u32 step = (reverse ? -stride : stride) - (wide ? 4 : 0);
-    p = shader_uniform(p, 16, (u32[]){width,reverse ? pitch-stride : 0,step,reverse ? -pitch : pitch});
-    p = shader_uniform(p, 20, (u32[]){axis,reverse,exclusive,pitch});
+    p = shader_uniform(p, 16, (u32[]){width,strided ? stride : reverse ? pitch-stride : 0,
+                                      step,reverse ? -pitch : pitch});
+    p = shader_uniform(p, 20, (u32[]){strided ? inner : axis,reverse,exclusive,pitch});
     u32 y = shader_group(grid[1]), z = shader_group(grid[2]);
     shader_dispatch_group(shader_setup(p), instructions, wide ? 6+PAIR : 6, 1, y, z, (grid[0]+3)/4, grid[1]/y, grid[2]/z);
     return instructions*16;
+}
+
+u32 shader_scan(unsigned format, u32 count, const u32 *sizes, unsigned axis,
+                unsigned reverse, unsigned exclusive, u32 rows, u32 *code, u32 *state)
+{
+    return shader_scan_inner(format, count, sizes, axis, reverse, exclusive, rows, 1, code, state);
 }
 
 /* Sort (key, index) pairs so that either direction retains the first tie.
@@ -2505,11 +2523,11 @@ u32 shader_softmax_q31(u32 rows, u32 cols, int sign, u32 *code, u32 *state)
 
 enum { ROW_BRANCH = 0x16, ROW_Z = 0xaa, ROW_W = 0xff };
 
-static u32 *row_loop(u32 *p, u32 loop)
+static u32 *row_loop(u32 *p, u32 loop, int strided)
 {
     shader_instruction(p, ROW_BRANCH, I32, UINT32_MAX, 0);
     p[0] |= 6u << 6; /* current address != end */
-    shader_source(p, 0, TEMP, 0, ROW_Z);
+    shader_source(p, 0, TEMP, 0, strided ? 0 : ROW_Z);
     shader_source(p, 1, TEMP, 0, ROW_W);
     p[3] |= loop << 7;
     return p + 4;
@@ -2553,7 +2571,7 @@ static u32 *softmax_row(u32 *code, u32 *p, enum npu_reduction op)
     u32 loop = (p-code)/4;
     p = row_io(p, INPUT, 2);
     alu(p, EX_MAX, 7, 7, 2, 0);
-    p = row_loop(advance_word(p + 4, 0), loop);
+    p = row_loop(advance_word(p + 4, 0), loop, 0);
     for (int output = 0; output < 2; ++output) {
         if (output) {
             /* Keep a separate output cursor in t8.yz. Both y lanes are zero. */
@@ -2581,7 +2599,7 @@ static u32 *softmax_row(u32 *code, u32 *p, enum npu_reduction op)
         } else {
             p = two_sum(p);
         }
-        p = row_loop(advance_word(p, 0), loop);
+        p = row_loop(advance_word(p, 0), loop, 0);
         if (!output) {
             p = vector(p, ADD, 1, 1, 0, 3);
             p = row_round(p, op, 1, 0);
@@ -2607,10 +2625,20 @@ static u32 *row_key(u32 *p, u32 reg)
     return p + 4;
 }
 
-static u32 *reduce_row(u32 *code, u32 *p, enum npu_reduction op, u32 cols)
+/* For inner > 1, one thread owns (outer, inner): t0.x is the moving input
+ * address, t0.y is the output address, t0.z stays zero and t0.w is the
+ * inclusive final input address. Keep the contiguous inner=1 path unchanged. */
+static u32 *reduce_row(u32 *code, u32 *p, enum npu_reduction op, u32 cols, int strided)
 {
+    enum { R_IN_CELL = SP_BASE+1, R_OUT_CELL = SP_BASE+9, R_STRIDE = SP_BASE+21, R_PITCH, R_OUT_PITCH };
     int sum = op <= REDUCE_MEAN, index = op >= REDUCE_ARGMAX;
-    p = row_io(row_base(p, INPUT), INPUT, 1);
+    if (strided) {
+        p = coordinate(p, SP_MAD, 3, 0, R_OUT_CELL, SP_BASE+4*OUTPUT);
+        p = coordinate(p, SP_MAD, 0, 0, R_IN_CELL, SP_BASE+4*INPUT);
+        p = coordinate(p, SP_MAD, 0, 1, R_PITCH, 0);
+        p = coordinate(p, SP_MAD, 1, 1, R_OUT_PITCH, 3);
+        p = word_io(p, INPUT, 1, 0, 0, 0x0a); /* zzxx */
+    } else p = row_io(row_base(p, INPUT), INPUT, 1);
     if (index) {
         p = row_key(p, 1);
         p = cast_op(p, MOV, I32, 3, 0, 0, ROW_ZERO); /* winning column */
@@ -2618,7 +2646,7 @@ static u32 *reduce_row(u32 *code, u32 *p, enum npu_reduction op, u32 cols)
     }
     if (cols > 1) {
         shader_instruction(p, ADD, I32, 0, 8);
-        shader_source(p, 0, TEMP, 0, ROW_Z);
+        shader_source(p, 0, TEMP, 0, strided ? 0 : ROW_Z);
         shader_source(p, 2, UNIFORM, SCALE, 0);
         p += 4;
         if (sum) {
@@ -2627,7 +2655,8 @@ static u32 *reduce_row(u32 *code, u32 *p, enum npu_reduction op, u32 cols)
             p += 4;
         }
         u32 loop = (p - code) / 4;
-        p = row_io(advance_word(p, 0), INPUT, 2);
+        if (strided) p = word_io(coordinate(p, ADD, 0, 0, -1, R_STRIDE), INPUT, 2, 0, 0, 0x0a);
+        else p = row_io(advance_word(p, 0), INPUT, 2);
         if (sum) {
             p = two_sum(p);
         } else if (op == REDUCE_PROD) {
@@ -2645,7 +2674,7 @@ static u32 *reduce_row(u32 *code, u32 *p, enum npu_reduction op, u32 cols)
         } else {
             p = extreme(p, op == REDUCE_MAX ? GT : LT, 1, 2, 3, 4, ROW_SIGN, ROW_ZERO);
         }
-        p = row_loop(p, loop);
+        p = row_loop(p, loop, strided);
         if (sum) p = vector(p, ADD, 1, 1, 0, 3);
         if (op == REDUCE_MEAN) {
             shader_instruction(p, MUL, F32, 1, 15);
@@ -2653,6 +2682,14 @@ static u32 *reduce_row(u32 *code, u32 *p, enum npu_reduction op, u32 cols)
             shader_source(p, 1, UNIFORM, SCALE, 0x55);
             p += 4;
         }
+    }
+    if (strided) {
+        if (index) {
+            p = word_io(p, OUTPUT, 3, 1, 0, 0x5a); /* zzyy */
+            p = word_imm(p, ADD, 1, 1, 4);
+            p = cast_op(p, MOV, I32, 1, 0, 0, ROW_ZERO); /* high word */
+        }
+        return word_io(p, OUTPUT, 1, 1, 0, 0x5a);
     }
     p = row_base(p, OUTPUT);
     if (index) {
@@ -2675,41 +2712,64 @@ u32 shader_reduce_bytes(enum npu_reduction op, u32 cols)
     return (5 + (cols > 1 ? 4 + fold : 0))*16;
 }
 
-int shader_reduce(enum npu_reduction op, u32 rows, u32 cols, u32 *code, u32 *state)
+u32 shader_reduce_inner_bytes(enum npu_reduction op, u32 rows, u32 cols, u32 inner)
 {
     int softmax = op >= ROW_SOFTMAX, index = !softmax && op >= REDUCE_ARGMAX;
+    if (!rows || !cols || !inner || rows % inner || cols > (UINT32_MAX / 4) / rows ||
+        (index && rows > UINT32_MAX / 8) || (inner > 1 && softmax)) return 0;
+    u32 gx = inner > 1 ? inner : rows, gy = inner > 1 ? rows/inner : 1;
+    return shader_reduce_bytes(op, cols) + (inner > 1 ? 2*16 : 0) + shader_grid_bytes(gx, gy, 1);
+}
 
-    u32 bytes = shader_reduce_bytes(op, cols) + shader_grid_bytes(rows, 1, 1);
+int shader_reduce_inner(enum npu_reduction op, u32 rows, u32 cols, u32 inner, u32 *code, u32 *state)
+{
+    u32 bytes = shader_reduce_inner_bytes(op, rows, cols, inner);
+    if (!bytes) return 0;
+    int softmax = op >= ROW_SOFTMAX, index = !softmax && op >= REDUCE_ARGMAX, strided = inner > 1;
     memset(code, 0, (bytes + 255) & ~255u);
     /* Skip the unused threads in the last group before forming an address. */
-    u32 grid[] = {rows,1,1};
+    u32 grid[] = {strided ? inner : rows, strided ? rows/inner : 1, 1};
     u32 *start = shader_grid(code, grid);
     shader_instruction(start, ROW_BRANCH, I32, UINT32_MAX, 0);
-    start[0] |= 3u << 6; /* >= rows */
+    start[0] |= 3u << 6; /* >= rows or inner */
     shader_source(start, 0, TEMP, 0, 0);
-    shader_source(start, 1, UNIFORM, INPUT+1, 0x55);
-    u32 *p = softmax ? softmax_row(code, start + 4, op) : reduce_row(code, start + 4, op, cols);
+    if (strided) scalar(start, 1, 20);
+    else shader_source(start, 1, UNIFORM, INPUT+1, 0x55);
+    u32 *p = softmax ? softmax_row(code, start + 4, op) : reduce_row(code, start + 4, op, cols, strided);
     u32 count = (p - code) / 4;
     shader_grid_end(code, start, count);
     start[3] |= count << 7;
     p = shader_prologue(state);
+    u32 out_width = index ? 2 : 1;
     for (u32 port = INPUT; port <= OUTPUT; port += 2) {
-        u32 width = port == OUTPUT && index ? 2 : 1;
-        u32 stride = port == INPUT || softmax ? cols*4 : width*4;
+        u32 width = port == OUTPUT ? out_width : 1;
+        u32 stride = strided ? width*4 : (port == INPUT || softmax ? cols*4 : width*4);
+        u32 depth = strided && port == INPUT ? rows*cols : rows;
         p = shader_uniform(p, port*4, (u32[]){0,stride,0x10000 | width,0x44405032});
-        p = shader_uniform(p, port*4+4, (u32[]){stride,rows,0,0});
+        p = shader_uniform(p, port*4+4, (u32[]){stride,depth,0,0});
     }
     float gain = 1.f / cols;
-    u32 params[] = {4*(cols-1),0,op > REDUCE_MEAN ? 0x80000000 : 0,0};
+    u32 params[] = {4*inner*(cols-1),0,op > REDUCE_MEAN ? 0x80000000 : 0,0};
     memcpy(params + 1, &gain, 4);
     p = shader_uniform(p, SCALE*4, softmax ? (u32[]){LOG2_E,0xff7fffff,0x3f800000,0} : params);
-    if (op > ROW_SOFTMAX) {
+    if (strided)
+        p = shader_uniform(p, 20, (u32[]){inner,4*inner,4*cols*inner,out_width*4*inner});
+    else if (op > ROW_SOFTMAX) {
         u32 shift = op == ROW_SOFTMAX_F16 ? 13 : 16;
         p = shader_uniform(p, ROW_SHIFT, (u32[]){shift,1,(1u << (shift-1))-1,UINT32_MAX << shift});
         p = shader_uniform(p, ROW_HALF, (u32[]){0x3f000000,0x38800000,0x47800000,0x7f800000});
     }
-    shader_dispatch_group(shader_setup(p), count, softmax ? 9 : index ? 6 : op <= REDUCE_MEAN ? 7 : 5, 1, 1, 1, (grid[0]+3)/4, grid[1], 1);
+    u32 temps = softmax ? 9 : index ? 6 : op <= REDUCE_MEAN ? 7 : 5;
+    if (strided) {
+        u32 y = shader_group(grid[1]), z = shader_group(grid[2]);
+        shader_dispatch_group(shader_setup(p), count, temps, 1, y, z, (grid[0]+3)/4, grid[1]/y, grid[2]/z);
+    } else shader_dispatch_group(shader_setup(p), count, temps, 1, 1, 1, (grid[0]+3)/4, grid[1], 1);
     return count*16 == bytes;
+}
+
+int shader_reduce(enum npu_reduction op, u32 rows, u32 cols, u32 *code, u32 *state)
+{
+    return shader_reduce_inner(op, rows, cols, 1, code, state);
 }
 
 /* Binary32 names registers directly. In a binary16 program the first

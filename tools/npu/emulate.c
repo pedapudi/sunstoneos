@@ -1698,17 +1698,20 @@ static int scan(const struct run *r, int reduce)
     struct nbg_span state;
     if (!nbg_model_table(&r->model, NBG_LOAD_STATES_TABLE, 1, &state) ||
         state.bytes != SCAN_STATE_WORDS*4) return 0;
-    /* The final uniform records the axis and both scan flags. */
+    /* The final uniform records the axis (or inner > 1 for ReduceSum) and scan flags. */
     uint32_t params[3];
     memcpy(params, state.data + (6 + 5*6 + 1)*4, sizeof params);
     unsigned axis = params[0], reverse = params[1], exclusive = params[2];
-    size_t bytes = reduce ? npu_reduce_sum(r->canonical, x->format, x->dimensions, x->sizes,
-                                            r->y->dimensions, r->y->sizes) :
+    uint32_t inner = axis ? axis : 1;
+    if (reduce && (axis == 1 || reverse || exclusive)) return 0;
+    size_t bytes = reduce ? npu_reduce_sum_inner(r->canonical, x->format, x->dimensions, x->sizes,
+                                                 r->y->dimensions, r->y->sizes, inner) :
                             npu_cumsum(r->canonical, x->format, x->dimensions, x->sizes, axis, reverse, exclusive);
     if (!matches(r, bytes)) return 0;
     size_t cell = expression_cell(x->format), stride = cell;
     size_t length = reduce ? x->logical_bytes / r->y->logical_bytes : x->sizes[axis];
-    for (unsigned i = 0; i < axis; ++i) stride *= x->sizes[i];
+    if (reduce) stride *= inner;
+    else for (unsigned i = 0; i < axis; ++i) stride *= x->sizes[i];
     for (size_t row = 0; row < x->logical_bytes; row += length*stride) {
         for (size_t col = 0; col < stride; col += cell) {
             uint64_t sum = 0;
@@ -1728,7 +1731,7 @@ static int scan(const struct run *r, int reduce)
                     if (!reduce) memcpy(r->output+j, exclusive ? &prior : &sum, cell);
                 }
             }
-            if (reduce) memcpy(r->output+row/length, &sum, cell);
+            if (reduce) memcpy(r->output + row/length + col, &sum, cell);
         }
     }
     return 1;
@@ -1737,42 +1740,53 @@ static int scan(const struct run *r, int reduce)
 static int reduce_f32(const struct run *r, enum npu_reduction op)
 {
     const struct nbg_tensor *x = r->x, *y = r->y;
-    if (!matches(r, npu_reduce_f32(r->canonical, op, x->dimensions, x->sizes, y->dimensions, y->sizes))) return 0;
+    struct nbg_span state;
+    if (!nbg_model_table(&r->model, NBG_LOAD_STATES_TABLE, 1, &state)) return 0;
+    uint32_t inner = 1;
+    if (state.bytes == SHADER_REDUCE_INDEX_STATE_BYTES) {
+        memcpy(&inner, state.data + (6 + 5*6 + 1)*4, 4);
+        if (inner <= 1) return 0;
+    } else if (state.bytes != SHADER_REDUCE_STATE_BYTES) return 0;
+    if (!matches(r, npu_reduce_f32_inner(r->canonical, op, x->dimensions, x->sizes,
+                                         y->dimensions, y->sizes, inner))) return 0;
     int index = op >= REDUCE_ARGMAX;
-    unsigned rows = y->logical_bytes / (index ? 8 : 4), cols = x->logical_bytes / 4 / rows;
-    const uint8_t *src = r->input;
-    for (unsigned row = 0; row < rows; ++row) {
-        uint64_t best = 0;
-        float value = 0, error = 0;
-        for (unsigned i = 0; i < cols; ++i, src += 4) {
-            float input;
-            memcpy(&input, src, 4);
-            if (index) {
-                if (__builtin_isnan(input)) return 0;
-                if (!i || (op == REDUCE_ARGMIN || op == REDUCE_ARGMIN_LAST ? input < value : input > value) ||
-                    (op >= REDUCE_ARGMAX_LAST && input == value)) {
-                    value = input;
-                    best = i;
+    size_t rows = y->logical_bytes / (index ? 8 : 4), cols = x->logical_bytes / 4 / rows;
+    size_t outer = rows / inner;
+    for (size_t o = 0; o < outer; ++o) {
+        for (size_t k = 0; k < inner; ++k) {
+            uint64_t best = 0;
+            float value = 0, error = 0;
+            for (size_t i = 0; i < cols; ++i) {
+                float input;
+                memcpy(&input, r->input + 4*((o*cols + i)*inner + k), 4);
+                if (index) {
+                    if (__builtin_isnan(input)) return 0;
+                    if (!i || (op == REDUCE_ARGMIN || op == REDUCE_ARGMIN_LAST ? input < value : input > value) ||
+                        (op >= REDUCE_ARGMAX_LAST && input == value)) {
+                        value = input;
+                        best = i;
+                    }
+                    continue;
                 }
-                continue;
+                if (op == REDUCE_MIN || op == REDUCE_MAX ? !score(input) : !__builtin_isfinite(input)) return 0;
+                if (!i) { value = input; continue; }
+                float a = arithmetic_operand(value), b = arithmetic_operand(input);
+                if (op <= REDUCE_MEAN) {
+                    value = add_compensated(a, b, &error);
+                } else if (op == REDUCE_PROD) {
+                    value = arithmetic_operand(a * b);
+                    if (!__builtin_isfinite(value)) return 0;
+                } else if (op == REDUCE_MIN ? value > input : value < input) value = input;
             }
-            if (op == REDUCE_MIN || op == REDUCE_MAX ? !score(input) : !__builtin_isfinite(input)) return 0;
-            if (!i) { value = input; continue; }
-            float a = arithmetic_operand(value), b = arithmetic_operand(input);
-            if (op <= REDUCE_MEAN) {
-                value = add_compensated(a, b, &error);
-            } else if (op == REDUCE_PROD) {
-                value = arithmetic_operand(a * b);
+            if (cols > 1 && op <= REDUCE_MEAN) {
+                value = arithmetic_operand(value + error);
+                if (op == REDUCE_MEAN) value = arithmetic_operand(value * (1.f / cols));
                 if (!__builtin_isfinite(value)) return 0;
-            } else if (op == REDUCE_MIN ? value > input : value < input) value = input;
+            }
+            size_t out = o*inner + k;
+            if (index) memcpy(r->output + 8*out, &best, 8);
+            else memcpy(r->output + 4*out, &value, 4);
         }
-        if (cols > 1 && op <= REDUCE_MEAN) {
-            value = arithmetic_operand(value + error);
-            if (op == REDUCE_MEAN) value = arithmetic_operand(value * (1.f / cols));
-            if (!__builtin_isfinite(value)) return 0;
-        }
-        if (index) memcpy(r->output + 8*row, &best, 8);
-        else memcpy(r->output + 4*row, &value, 4);
     }
     return 1;
 }

@@ -751,6 +751,11 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
         return npu_binary(b, binary, na, x, nb, z, q[0], q[1], q[2]);
     }
     if (n >= 5 && (!strcmp(a[0], "reduce") || !strncmp(a[0], "reduce-", 7))) {
+        uint32_t inner = 1;
+        if (!strncmp(a[n-1], "inner=", 6)) {
+            inner = number(a[--n] + 6);
+            if (!inner || inner == UINT32_MAX || n < 5) return 0;
+        }
         unsigned op = 0;
         while (op <= REDUCE_ARGMIN_LAST && strcmp(a[1], npu_reductions[op])) ++op;
         int split = 2;
@@ -760,9 +765,9 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
         uint32_t x[6], y[6];
         for (int i = 0; i < nx; ++i) x[i] = number(a[split-1-i]);
         for (int i = 0; i < ny; ++i) y[i] = number(a[n-1-i]);
-        if (!strcmp(a[0], "reduce-f32")) return npu_reduce_f32(b, op, nx, x, ny, y);
-        if (!strcmp(a[0], "reduce")) return npu_reduce(b, op, nx, x, ny, y);
-        return op == REDUCE_SUM ? npu_reduce_sum(b, wire_format(a[0]+7), nx, x, ny, y) : 0;
+        if (!strcmp(a[0], "reduce-f32")) return npu_reduce_f32_inner(b, op, nx, x, ny, y, inner);
+        if (!strcmp(a[0], "reduce")) return inner == 1 ? npu_reduce(b, op, nx, x, ny, y) : 0;
+        return op == REDUCE_SUM ? npu_reduce_sum_inner(b, wire_format(a[0]+7), nx, x, ny, y, inner) : 0;
     }
     if (!strcmp(a[0], "softmax-u8") || !strcmp(a[0], "softmax-i8") ||
         !strcmp(a[0], "softmax") || !strcmp(a[0], "softmax-f32")) {
@@ -1141,9 +1146,9 @@ int main(int argc, char **argv)
               "npucc compile relu DIMS... F\n"
               "npucc compile glu ROWS COLS [INPUT_F] OUTPUT_F\n"
               "npucc compile reciprocal DIMS... f16|F\n"
-              "npucc compile reduce[-f32] sum|mean|max|min DIMS... to DIMS...\n"
-              "npucc compile reduce-{i32,u32,i64,u64} sum DIMS... to DIMS...\n"
-              "npucc compile reduce-f32 prod|argmax[-last]|argmin[-last] DIMS... to DIMS...\n"
+              "npucc compile reduce sum|mean|max|min DIMS... to DIMS...\n"
+              "npucc compile reduce-f32 sum|mean|max|min|prod|argmax[-last]|argmin[-last] DIMS... to DIMS... [inner=N]\n"
+              "npucc compile reduce-{i32,u32,i64,u64} sum DIMS... to DIMS... [inner=N]\n"
               "npucc compile topk TYPE AXIS K LARGEST DIMS...\n"
               "npucc compile cumsum TYPE AXIS REVERSE EXCLUSIVE DIMS...\n"
               "npucc compile softmax DIMS... [cols=N|row]\n"
