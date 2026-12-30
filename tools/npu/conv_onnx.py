@@ -210,7 +210,6 @@ def wide_conv(graph):
             else np.zeros(out, dtype=np.int32))
     dot_min, dot_max = _dot_bounds(weights, wz, -xz, 255 - xz)
     specs = []
-    windows = 1
     for o, (mult, shift) in enumerate(factors):
         lo = int(bias[o]) + int(dot_min[o])
         hi = int(bias[o]) + int(dot_max[o])
@@ -219,9 +218,11 @@ def wide_conv(graph):
             return None
         active, need = spec
         specs.append((active, lo, hi, max(1, need)))
-        windows = max(need, windows)
+    counts = [spec[3] for spec in specs]
+    windows = max(counts)
+    depth = sum(counts)
     taps = c * kh * kw
-    if windows * out >= 16384 or 2 * windows * out * oh * ow >= 1 << 32:
+    if depth >= 16384 or 2 * depth * oh * ow >= 1 << 32:
         return None
     if signed:
         # A dot thread shares each weight across four points and each
@@ -230,20 +231,18 @@ def wide_conv(graph):
         filters = math.gcd(out, 4)
         points = oh * ow
         reads = taps * (points * (out // filters) + ((points + 3) // 4) * out)
-        if 3 * w * h * c + windows * out * (taps + 4 * points) >= reads:
+        if 3 * w * h * c + depth * (taps + 4 * points) >= reads:
             return None
     if windows > 1:
         # Prefer the exact dot shader when storing the intermediate costs
         # more bytes than reading the taps. Budget one extra filter copy
         # for streamed weights, or one working SRAM for smaller filters.
-        extra = (windows - 1) * out * taps
-        if 2 * windows > taps or extra > max(out * taps, _VIP_SRAM_WORK):
+        extra = (depth - out) * taps
+        if 2 * depth > taps * out or extra > max(out * taps, _VIP_SRAM_WORK):
             return None
     # Stack only the windows that each filter needs. Uniform counts keep
     # the fixed-stride shader and its unrolled loads.
-    counts = [spec[3] for spec in specs]
-    packed = min(counts) != windows
-    depth = sum(counts)
+    packed = depth != windows * out
     shifted_bias = np.empty(depth, dtype='<i4')
     rows = np.zeros((out, 4), dtype='<i4')
     start = 0
