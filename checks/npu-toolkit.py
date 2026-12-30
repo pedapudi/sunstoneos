@@ -2845,6 +2845,22 @@ else:
         codes = struct.pack('<4b', -8, -1, 1, 8)
         assert emulate(path, work / 'npucc', dict(x=codes))['y'] == struct.pack('<4b', -3, -1, 1, 3)
 
+        # Rebase signed input and weights for the NN engine. At half gain
+        # a sum of 1 rounds up and a sum of -1 rounds to zero.
+        params = dict(s=np.float32(1), z=np.int8(-3), w=np.ones((16, 32, 1, 1), 'i1'),
+                      ws=np.float32(.5), wz=np.int8(0), yz=np.int8(-7),
+                      b=np.array([1, -1] * 8, 'i4'))
+        tensors = [numpy_helper.from_array(np.asarray(v), k) for k, v in params.items()]
+        signed = node('QLinearConv', ['x', 's', 'z', 'w', 'ws', 'wz', 's', 'yz', 'b'], ['y'])
+        signed.metadata_props.add(key='sunstone.rounding', value='q31')
+        g = helper.make_graph([signed], 'rebase', [info('x', 3, [1, 32, 1, 9])], [info('y', 3, [1, 16, 1, 9])], tensors)
+        path = d / 'rebase'
+        compile_sequence(helper.make_model(g), None, work / 'npucc', path, fuse=True)
+        assert b'RequantI8' in (path / 'models.region').read_bytes()
+        data = np.array([-128, -11, -4, -3, -2, 0, 4, 5, 127], 'i1')
+        expected = (16 * (data.astype(int) + 3) + np.array([[-6], [-7]])).clip(-128, 127)
+        assert emulate(path, work / 'npucc', dict(x=data.tobytes()*32), steps=100000)['y'] == expected.astype('i1').tobytes()*8
+
         # The same two INT8 filters read one shared plane or one plane each.
         result = helper.make_tensor_value_info('y', 3, [1, 2, 1, 4])
         x = np.array([[-128, -4, 1, 127], [4, -3, 5, -10]], 'i1')

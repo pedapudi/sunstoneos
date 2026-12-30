@@ -271,14 +271,17 @@ The LiteRT importer defaults to integer rescaling for INT8 and UINT8
 filters, Add, Mul, byte Softmax and same-type Quantize. Use `--single-round` to allow
 faster kernels where the application tolerates changed output codes.
 Keep the `sunstone.rounding=q31` metadata when editing the graph.
-For UINT8 convolution the compiler computes the accumulator range that
+For byte convolution the compiler computes the accumulator range that
 can change a final byte. The NN engine stores signed 16-bit results. To
 retain a wider interval, `conv-acc` repeats each filter with bias offsets
 spaced 65,535 apart. Each clipped result contributes the part of the sum
-inside its interval. The `requant-u8` shader adds them, restores the origin
+inside its interval. The requantization shader adds them, restores the origin
 and performs both Q31 rounding steps. Outside the covered interval the
 final byte is already saturated. If this layout cannot fit or would cost
 too much traffic, the dot shader keeps the full sum in registers.
+For INT8 input the planner includes the cost of converting to offset
+binary. It shifts input codes, weights and zero points by 128 so the
+centered values stay unchanged. Signed output keeps the original scale.
 The [comparison](../../docs/npu-conformance.md#integer-convolution)
 separates the effects of rounding from agreement with the device.
 Broadcast Add and Sub align both byte operands with twenty fractional bits

@@ -1345,6 +1345,14 @@ and nine copy programs. All 391 registrations kept their own bindings.
 Storing 370 distinct binaries saved 300 KiB (6,758,400 bytes total).
 Both passes on the same image still matched every byte and detection.
 
+[Run 1798648353959313243-e5084382](evidence/npu.jsonl) mapped 61 signed
+convolutions to the NN engine. On image 25 the joined time fell from
+472.643 to 434.895 ms. The joined read counter fell from 26,874,504 to
+18,053,204 and writes rose from 5,389,964 to 8,271,680. The pack grew to
+10,084,352 bytes and the maximum tensor reservation from 2,461,696 to
+10,371,072 bytes. Both board passes matched 1,805,364 bytes and all 25
+detections. Host emulation matched the saved outputs on all eight photos.
+
 For a fresh build on the same host, cut the model at those two tensors
 (`heads.tflite` SHA-256 prefix `41354834713a8e8c`). Use one thread per
 math library and fresh tmpfs directories. Native `import_tflite.py --sequence`
