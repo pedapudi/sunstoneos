@@ -39,15 +39,21 @@ def _extend(indices, mode, left, right):
 
 def _indices(op, a, size, count, k, stride, dilation, lo, hi):
     # Nonoverlapping, consecutive windows are already packed in memory.
-    if lo == 0 and stride == k and dilation == 1 and size == count * k:
+    if op != 'ConvTranspose' and lo == 0 and stride == k and dilation == 1 and size == count * k:
         return None, None, None
     if count * k > 65535:
         raise ValueError('gather index count exceeds the 16-bit image height')
-    indices = [j * stride + t * dilation - lo for j in range(count) for t in range(k)]
+    if op == 'ConvTranspose':
+        # A tap t contributes at output j only if j + lo - t*dilation
+        # lies on the input stride grid. Keep filter taps in their original order.
+        offsets = (j + lo - t * dilation for j in range(count) for t in range(k))
+        indices = [p // stride if p % stride == 0 else -1 for p in offsets]
+    else:
+        indices = [j * stride + t * dilation - lo for j in range(count) for t in range(k)]
     mode = a.get('mode', b'constant')
     if mode != b'constant':
         return _extend(indices, mode, max(0, -lo), size + min(0, hi) - 1), None, None
-    if indices[0] >= 0 and indices[-1] < size:
+    if min(indices) >= 0 and max(indices) < size:
         return indices, None, None
 
     valid = [0 <= p < size for p in indices]
@@ -79,7 +85,9 @@ def window(n, a, values, emit, vector, lit, reduce, g):
 
     x, y = n.input[0], n.output[0]
     src, dst = shape(x), shape(y)
-    conv, pad = n.op_type == 'Conv', n.op_type == 'Pad'
+    transposed = n.op_type == 'ConvTranspose'
+    conv = transposed or n.op_type == 'Conv'
+    pad = n.op_type == 'Pad'
     maximum = n.op_type == 'MaxPool'
     if pad and len(n.input) > 2 and n.input[2]:
         fill = values[n.input[2]]
@@ -93,7 +101,8 @@ def window(n, a, values, emit, vector, lit, reduce, g):
     if conv:
         weight = shape(n.input[1])
         group = a.get('group', 1)
-        if (group <= 0 or weight[:2] != (dst[1], src[1] // group)
+        first, second = (src[1], dst[1]) if transposed else (dst[1], src[1])
+        if (group <= 0 or weight[:2] != (first, second // group)
                 or src[1] % group or dst[1] % group
                 or tuple(a.get('kernel_shape', weight[2:])) != weight[2:]):
             raise ValueError('Conv filters must cover one complete group')
@@ -113,15 +122,31 @@ def window(n, a, values, emit, vector, lit, reduce, g):
             or (not pad and (min(pads) < 0 or (auto != b'NOTSET' and 'pads' in a)))):
         raise ValueError(f'invalid {n.op_type} window geometry')
 
+    if transposed:
+        extra = a.get('output_padding', [0] * rank)
+        if len(extra) != rank or tuple(a.get('output_shape', dst[2:])) != dst[2:]:
+            raise ValueError('invalid ConvTranspose output dimensions')
+
     # Move each projected axis to the end. The padding mask and divisor
     # then repeat as short rows, independent of channels and other axes.
     dims = list(src)
     axis = base
     unit = prod(kernel) == prod(strides) == 1 and not any(pads)
+    if transposed:
+        unit = unit and not any(extra) and src[2:] == dst[2:]
     for i, (k, stride, dilation) in enumerate(zip(kernel, strides, dilations)):
         size, count = src[base + i], dst[base + i]
         lo, hi = pads[i], pads[i + rank]
-        if auto in (b'SAME_LOWER', b'SAME_UPPER'):
+        if transposed:
+            if not 0 <= extra[i] < max(stride, dilation):
+                raise ValueError('invalid ConvTranspose output padding')
+            total = (size - 1) * stride + (k - 1) * dilation + 1 + extra[i] - count
+            if 'output_shape' in a or auto in (b'SAME_LOWER', b'SAME_UPPER'):
+                # An explicit extent can also add space on both sides.
+                lo = (total + (auto != b'SAME_UPPER')) // 2
+            elif total != lo + hi:
+                raise ValueError('inconsistent ConvTranspose output extent')
+        elif auto in (b'SAME_LOWER', b'SAME_UPPER'):
             missing = max(0, (count - 1) * stride + (k - 1) * dilation + 1 - size)
             lo = (missing + (auto == b'SAME_LOWER')) // 2
         if unit or (pad and not lo and not hi and axis == i):
@@ -167,12 +192,18 @@ def window(n, a, values, emit, vector, lit, reduce, g):
     # Groups are matrix batches. All images and positions in a group
     # share the same filter, with input channel and tap as the inner axis.
     batch, outputs = dst[:2]
-    inner = weight[1] * taps
-    x = view(x, (batch, group, weight[1], positions, taps))
+    channels = src[1] // group
+    inner = channels * taps
+    x = view(x, (batch, group, channels, positions, taps))
     x = emit('Transpose', x, perm=[1, 0, 3, 2, 4])
     x = view(x, (group, batch * positions, inner))
-    w = view(n.input[1], (group, outputs // group, inner))
-    w = emit('Transpose', w, perm=[0, 2, 1])
+    if transposed:
+        w = view(n.input[1], (group, channels, outputs // group, taps))
+        w = emit('Transpose', w, perm=[0, 1, 3, 2])
+        w = view(w, (group, inner, outputs // group))
+    else:
+        w = view(n.input[1], (group, outputs // group, inner))
+        w = emit('Transpose', w, perm=[0, 2, 1])
     x = emit('MatMul', x, w)
     if group > 1:
         x = emit('Transpose', x, perm=[1, 0, 2])

@@ -377,23 +377,83 @@ static u32 *extend(u32 *p, unsigned format, u32 dst)
     return p;
 }
 
-u32 shader_cast_program(unsigned src, unsigned dst, u32 code[64])
+static u32 *word_io(u32 *p, u32 port, u32 reg, int store, u32 addr, u32 swizzle)
 {
-    /* The longest path is INT32 through binary32 to binary16, exactly
-     * 16 instructions. All integers in binary16 range fit binary32. */
+    enum { LOAD = 0x34, STORE = 0x35 };
+    shader_instruction(p, store ? STORE : LOAD, F32, store ? UINT32_MAX : reg, 15);
+    p[1] = 1u << 10;
+    shader_source(p, 0, UNIFORM, port, XYZW);
+    shader_source(p, 1, TEMP, addr, swizzle);
+    if (store) shader_source(p, 2, TEMP, reg, XYZW);
+    else {
+        shader_source(p, 2, IMMEDIATE, 0, 0);
+        p[3] |= 4u << 25;
+    }
+    return p + 4;
+}
+
+static u32 *advance_word(u32 *p, u32 reg)
+{
+    shader_instruction(p, ADD, I32, reg, 4);
+    shader_source(p, 0, TEMP, reg, ZZZZ);
+    shader_source(p, 2, IMMEDIATE, 4, 0);
+    p[3] |= 2u << 25;
+    return p + 4;
+}
+
+/* Each INT64 element is a plane of two raw words. Guard padded
+ * threads before forming byte addresses. t3.xy holds (y*width+x, 0). */
+static u32 *wide_start(u32 *p, u32 width)
+{
+    shader_instruction(p, 0x16, I32, UINT32_MAX, 0);
+    p[0] |= GE << 6;
+    shader_source(p, 0, TEMP, 0, 0);
+    scalar(p, 1, width);
+    shader_instruction(p+4, 0x4c, I32, 3, 1);
+    shader_source(p+4, 0, TEMP, 0, 0x55);
+    scalar(p+4, 1, width);
+    shader_source(p+4, 2, TEMP, 0, 0);
+    shader_instruction(p+8, MOV, I32, 3, 2);
+    literal(p+8, 0);
+    return p + 12;
+}
+
+static u32 *wide_io(u32 *p, u32 port, u32 lo, u32 hi, int store, u32 period)
+{
+    shader_instruction(p, 0x4c, I32, 3, 4);
+    if (period) shader_source(p, 0, TEMP, 0, period == 1 ? ZZZZ : 0);
+    else shader_source(p, 0, TEMP, 3, 0);
+    scalar(p, 1, 4*port+4);
+    scalar(p, 2, 4*port);
+    p = word_io(p+4, port, lo, store, 3, 0xa5); /* yyzz */
+    return word_io(advance_word(p, 3), port, hi, store, 3, 0xa5);
+}
+
+u32 shader_cast_program(unsigned src, unsigned dst, u32 code[CAST_WORDS])
+{
+    /* All integers in binary16 range fit binary32. */
     u32 *p = code;
     int boolean = src == EX_BOOL || dst == EX_BOOL;
-    transfer(p, 0, INPUT, 1, cast_type(src), 1, XYYY);
-    p += 4;
+    int wide = src == EX_I64 || dst == EX_I64;
+    if (wide) p = wide_start(p, F_ONE+1);
+    if (src == EX_I64) {
+        p = wide_io(p, INPUT, 1, 2, 0, 0);
+        if (boolean) p = cast_op(p, OR, U32, 1, 1, 0, 2);
+    } else {
+        transfer(p, 0, INPUT, 1, cast_type(src), 1, XYYY);
+        p += 4;
+    }
     if (extensions(src)) p = extend(p, src, 1);
+    if (src == EX_BF16) p = cast_op(p, LSHIFT, U32, 1, 1, 0, SIGN_SHIFT);
     if (boolean) {
         /* Packed loads define just the low byte. For floats discard
          * the sign bit so both zeros are false and subnormals are true. */
         u32 mask = src == EX_BOOL ? BYTE_MASK : src == EX_F16 ? H_MAG : F_MAG;
-        u32 one = dst == EX_F32 ? F_ONE : dst == EX_F16 ? H_ONE : ONE;
+        u32 one = dst == EX_F32 || dst == EX_BF16 ? F_ONE : dst == EX_F16 ? H_ONE : ONE;
         if (src == EX_BOOL || !expression_integer(src)) p = cast_op(p, AND, U32, 1, 1, 0, mask);
         p = cast_op(p, MOV, U32, 2, 0, 0, ZERO);
         p = cast_when(p, NE, 2, 1, ZERO, one);
+        if (dst == EX_BF16) p = cast_op(p, RSHIFT, U32, 2, 2, 0, SIGN_SHIFT);
     } else if (!expression_integer(src) || !expression_integer(dst)) {
         if (src == EX_F16) {
             /* Align the fraction, then rebase the exponent. For exponent
@@ -410,8 +470,8 @@ u32 shader_cast_program(unsigned src, unsigned dst, u32 code[64])
             p = cast_when(p, GE, 1, 2, H_INF, F_INF);
             p = cast_when(p, GT, 1, 2, H_INF, F_NAN);
             p = cast_op(p, OR, U32, 1, 1, 0, 3);
-        } else if (src == EX_I32)
-            p = cast_op(p, I2F, I32, 1, 1, 0, 0);
+        } else if (expression_integer(src))
+            p = cast_op(p, I2F, src == EX_U32 ? U32 : I32, 1, 1, 0, 0);
         if (dst == EX_F16) {
             /* ROUND_BIAS combines the exponent adjustment -(112<<23)
              * with 4095. Add the retained LSB before dropping 13 bits.
@@ -430,15 +490,41 @@ u32 shader_cast_program(unsigned src, unsigned dst, u32 code[64])
             p = cast_when(p, GE, 1, 2, OVERFLOW, H_INF);
             p = cast_when(p, GT, 1, 2, F_INF, H_NAN);
             p = cast_op(p, OR, U32, 1, 1, 0, 3);
-        } else if (dst == EX_I32)
-            p = cast_op(p, F2I, I32, 1, 1, 0, 0);
+        } else if (dst == EX_BF16) {
+            /* Add 0x7fff plus the retained LSB so halfway rounds to even.
+             * Replace NaNs first so discarding payload bits cannot yield infinity. */
+            p = cast_op(p, AND, U32, 2, 1, 0, F_MAG);
+            p = cast_op(p, AND, U32, 3, 1, 0, F_SIGN);
+            p = cast_op(p, OR, U32, 3, 3, 0, F_NAN);
+            p = cast_when(p, GT, 1, 2, F_INF, 3);
+            p = cast_op(p, RSHIFT, U32, 2, 1, 0, SIGN_SHIFT);
+            p = cast_op(p, AND, U32, 2, 2, 0, ONE);
+            p = cast_op(p, ADD, U32, 2, 2, 0, H_MAG);
+            p = cast_op(p, ADD, U32, 1, 1, 0, 2);
+            p = cast_op(p, RSHIFT, U32, 1, 1, 0, SIGN_SHIFT);
+        } else if (expression_integer(dst))
+            p = cast_op(p, F2I, dst == EX_U32 ? U32 : I32, 1, 1, 0, 0);
     }
-    transfer(p, 1, OUTPUT, boolean ? 2 : 1, cast_type(dst), 1, XYYY);
-    return (p + 4 - code) * 4;
+    if (dst == EX_I64) {
+        if (expression_signed(src)) {
+            p = cast_op(p, RSHIFT, I32, 2, 1, 0, 0);
+            literal(p-4, 31);
+        } else p = cast_op(p, MOV, U32, boolean ? 1 : 2, 0, 0, ZERO);
+        p = wide_io(p, OUTPUT, boolean ? 2 : 1, boolean ? 1 : 2, 1, 0);
+    } else {
+        transfer(p, 1, OUTPUT, boolean ? 2 : 1, cast_type(dst), 1, XYYY);
+        p += 4;
+    }
+    if (wide) code[3] |= ((p-code)/4) << 7;
+    return (p - code) * 4;
 }
 
 static u32 *image_state(u32 *p, unsigned port, unsigned format, u32 width, u32 rows)
 {
+    if (format == EX_I64) {
+        p = shader_uniform(p, 8*port, (u32[]){0,8,0x10002,0x44405032});
+        return shader_uniform(p, 8*port+4, (u32[]){8,width*rows,0,0});
+    }
     unsigned bytes = expression_cell(format);
     u32 pitch = bytes * width;
     const u32 d[] = {0, pitch, rows << 16 | width,
@@ -452,15 +538,18 @@ void shader_cast_state(unsigned src, unsigned dst, u32 width, u32 rows, u32 byte
 {
     u32 *p = image_state(shader_prologue(state), 0, src, width, rows);
     p = image_state(p, 1, dst, width, rows);
-    for (u32 j = 0; j < sizeof cast_constants/sizeof *cast_constants; j += 4)
-        p = shader_uniform(p, ZERO+j, cast_constants+j);
+    u32 constants[24];
+    memcpy(constants, cast_constants, sizeof constants);
+    if (src == EX_I64 || dst == EX_I64) constants[F_ONE+1-ZERO] = width;
+    for (u32 j = 0; j < sizeof constants/sizeof *constants; j += 4)
+        p = shader_uniform(p, ZERO+j, constants+j);
     u32 y = shader_group(rows);
     shader_dispatch_group(shader_setup(p), bytes/16, 5, 1, y, 1, (width+3)/4, rows/y, 1);
 }
 
 /* t0 holds coordinates, t1..t3 hold the operands. The largest
  * temporary count observed in A733 binaries is 14 (state 0x0403). */
-enum { FIRST_VALUE = 4, TEMPS = 14 };
+enum { FIRST_VALUE = 4, TEMPS = 14, PAIR = (TEMPS-FIRST_VALUE)/2 };
 
 static unsigned expression_length(int binary)
 {
@@ -539,7 +628,7 @@ static int expression_scales(unsigned count, const struct shader_node *nodes)
 u32 shader_expression_state_bytes(unsigned format, unsigned inputs, unsigned count, const struct shader_node *nodes)
 {
     /* Two uniform vectors per port, plus three half lane maps or base conversion. */
-    unsigned extra = format == EX_F16 ? 12 : expression_scales(count, nodes);
+    unsigned extra = format == EX_F16 ? 12 : format == EX_I64 || expression_scales(count, nodes);
     return (6 + 6 * (2*(inputs+1) + extra) + 8 + 74) * 4;
 }
 
@@ -552,6 +641,12 @@ static const uint8_t integer_code[EX_COUNT] = {
 
 static unsigned integer_length(unsigned format, unsigned op)
 {
+    if (format == EX_I64) {
+        if (op == EX_ADD || op == EX_SUB || op == EX_MIN || op == EX_MAX || expression_comparison(op)) return 5;
+        if (op == EX_WHERE) return 3;
+        if (op == EX_AND || op == EX_OR || op == EX_XOR || op == EX_NOT) return 2;
+        return 0;
+    }
     if (op == EX_SHL || op == EX_SHR) return op == EX_SHR && expression_signed(format) ? 4 : 2;
     return 1 + (op == EX_NOT && format == EX_BOOL);
 }
@@ -615,6 +710,41 @@ static u32 *integer_alu(u32 *p, unsigned format, unsigned op, u32 dst, u32 a, u3
     return p;
 }
 
+/* Low registers t4..t8 have their high words in t9..t13. Compute
+ * carry and predicates before either operand can be overwritten. */
+static u32 *wide_alu(u32 *p, unsigned op, u32 dst, u32 a, u32 b, u32 c)
+{
+    u32 ah = a+PAIR, bh = b+PAIR, high = dst+PAIR;
+    if (op == EX_ADD || op == EX_SUB) {
+        p = integer_alu(p, EX_U32, op, 1, a, b, 0) + 4;
+        p = integer_alu(p, EX_U32, op == EX_ADD ? EX_LT : EX_GT, 2, 1, a, 0) + 4;
+        p = integer_alu(p, EX_U32, op, high, ah, bh, 0) + 4;
+        p = integer_alu(p, EX_U32, op, high, high, 2, 0) + 4;
+        return cast_op(p, MOV, U32, dst, 0, 0, 1) - 4;
+    }
+    if (expression_comparison(op) || op == EX_MIN || op == EX_MAX) {
+        /* High words decide signed order unless equal. A tie uses
+         * the same relation on the unsigned low words. */
+        unsigned test = op == EX_MIN ? EX_LT : op == EX_MAX ? EX_GT : op;
+        p = integer_alu(p, EX_U32, test, 1, a, b, 0) + 4;
+        p = integer_alu(p, EX_I32, test, 2, ah, bh, 0) + 4;
+        p = cast_when(p, 5, 2, ah, bh, 1);
+        if (expression_comparison(op)) {
+            p = integer_alu(p, EX_U32, EX_XOR, high, ah, ah, 0) + 4;
+            return cast_op(p, MOV, U32, dst, 0, 0, 2) - 4;
+        }
+        c = b;
+        b = a;
+        a = 2;
+        op = EX_WHERE;
+    } else if (op == EX_WHERE) {
+        p = integer_alu(p, EX_U32, EX_OR, 2, a, ah, 0) + 4;
+        a = 2;
+    }
+    p = integer_alu(p, EX_U32, op, high, op == EX_WHERE ? a : ah, b+PAIR, c+PAIR) + 4;
+    return integer_alu(p, EX_U32, op, dst, a, b, c);
+}
+
 u32 shader_expression_bytes(unsigned format, unsigned inputs, unsigned count, const struct shader_node *nodes)
 {
     if ((format > EX_F16 && format != EX_F32_MASK && !expression_integer(format)) || !inputs || inputs > 8 ||
@@ -622,6 +752,10 @@ u32 shader_expression_bytes(unsigned format, unsigned inputs, unsigned count, co
     if (format == EX_F32_MASK && !expression_comparison(nodes[count-1].op)) return 0;
     u32 instructions = inputs + 1 + (format == EX_F32_MASK) + extensions(format)*(inputs + count - 1);
     if (format == EX_BOOL) instructions += 2*inputs;
+    if (format == EX_I64) {
+        if (inputs > PAIR) return 0;
+        instructions = 3 + 4*inputs + (expression_comparison(nodes[count-1].op) ? 1 : 4);
+    }
     for (unsigned i = 0; i < count; ++i) {
         struct shader_node n = nodes[i];
         if (n.op >= EX_COUNT || (format == EX_F16 && n.op > EX_RELU) ||
@@ -636,7 +770,9 @@ u32 shader_expression_bytes(unsigned format, unsigned inputs, unsigned count, co
             if (!integer_code[n.op] && !expression_comparison(n.op)) return 0;
             if (format == EX_BOOL && !expression_comparison(n.op) && n.op != EX_WHERE &&
                 n.op != EX_AND && n.op != EX_OR && n.op != EX_XOR && n.op != EX_NOT) return 0;
-            instructions += integer_length(format, n.op);
+            unsigned length = integer_length(format, n.op);
+            if (!length) return 0;
+            instructions += length;
         } else if (n.op >= EX_AND) return 0;
         else instructions += format == EX_F16 ? expression_length(n.op <= EX_MAX) : f32_length(n.op);
     }
@@ -657,6 +793,8 @@ int shader_expression(unsigned format, unsigned inputs, unsigned count, const st
     }
     u32 *p = code, used = 0, temps = FIRST_VALUE;
     u32 low = 2 * (inputs + 1);
+    int wide = format == EX_I64;
+    if (wide) p = wide_start(p, 4*low);
     for (unsigned i = 0; i < inputs + count; ++i) {
         if (!last[i] && i + 1 != inputs + count) return 0;
         if (i >= inputs) {
@@ -678,16 +816,21 @@ int shader_expression(unsigned format, unsigned inputs, unsigned count, const st
         }
         unsigned dst = FIRST_VALUE;
         while (used & (1u << dst)) ++dst;
-        if (dst == TEMPS) return 0;
+        if (dst == (wide ? FIRST_VALUE + PAIR : TEMPS)) return 0;
         used |= 1u << dst;
         reg[i] = dst;
         if (temps <= dst) temps = dst + 1;
         /* The dispatch is two-dimensional, so z always selects zero. */
+        if (wide && i < inputs) {
+            p = wide_io(p, 2*i, dst, dst+PAIR, 0, repeat[i]);
+            continue;
+        }
         if (i < inputs) image(p, 0, 2*i, dst, format, repeat[i] == 1 ? ZZZZ : repeat[i] ? XZZZ : XYYY);
         else if (half) lanes(p, dst, low + 8, 1, 2);
         else if (expression_integer(format)) {
             struct shader_node n = nodes[i - inputs];
-            p = integer_alu(p, format, n.op, dst, reg[n.a], reg[n.b], reg[n.c]);
+            if (wide) p = wide_alu(p, n.op, dst, reg[n.a], reg[n.b], reg[n.c]);
+            else p = integer_alu(p, format, n.op, dst, reg[n.a], reg[n.b], reg[n.c]);
         }
         else {
             struct shader_node n = nodes[i - inputs];
@@ -716,8 +859,13 @@ int shader_expression(unsigned format, unsigned inputs, unsigned count, const st
         shader_source(p, 0, TEMP, result, XYZW);
         p += 4;
     }
-    image(p, 1, 2*inputs, result, out, XYYY);
+    if (out == EX_I64) p = wide_io(p, 2*inputs, result, result+PAIR, 1, 0) - 4;
+    else image(p, 1, 2*inputs, result, out, XYYY);
     u32 instructions = (p - code) / 4 + 1;
+    if (wide) {
+        code[3] |= instructions << 7;
+        temps += PAIR;
+    }
     memset(p + 4, 0, (-instructions & 15) * 16);
 
     p = shader_prologue(state);
@@ -732,27 +880,13 @@ int shader_expression(unsigned format, unsigned inputs, unsigned count, const st
         shader_half_mapping(m, 4*i, i == 2);
         for (u32 j = 0; j < 16; j += 4) p = shader_uniform(p, 4*low + 16*i + j, m + j);
     }
-    if (expression_scales(count, nodes))
+    if (wide) p = shader_uniform(p, 4*low, (u32[]){width,0,0,0});
+    else if (expression_scales(count, nodes))
         p = shader_uniform(p, 4*low, (u32[]){LOG2_E,LN_2,0,0});
     u32 y = shader_group(rows);
     shader_dispatch_group(shader_setup(p), instructions, temps, lanes_per_thread, y, 1,
                           (width-1)/(4*lanes_per_thread)+1, rows/y, 1);
     return 1;
-}
-
-static u32 *word_io(u32 *p, u32 port, u32 reg, int store, u32 addr, u32 swizzle)
-{
-    enum { LOAD = 0x34, STORE = 0x35 };
-    shader_instruction(p, store ? STORE : LOAD, F32, store ? UINT32_MAX : reg, 15);
-    p[1] = 1u << 10;
-    shader_source(p, 0, UNIFORM, port, XYZW);
-    shader_source(p, 1, TEMP, addr, swizzle);
-    if (store) shader_source(p, 2, TEMP, reg, XYZW);
-    else {
-        shader_source(p, 2, IMMEDIATE, 0, 0);
-        p[3] |= 4u << 25;
-    }
-    return p + 4;
 }
 
 /* Each thread handles one contiguous row. Treat each row as a plane
@@ -792,11 +926,12 @@ static u32 *matrix_io(u32 *p, u32 port, u32 reg)
     return word_io(p, port, reg, port == 4, 1, 0xf | (port/2 * 0x50)); /* wwxx, wwyy, wwzz */
 }
 
-int shader_matmul_f32(u32 rows, u32 k, u32 cols, u32 batch, u32 batches_a, u32 batches_b,
+int shader_matmul_f32(u32 rows, u32 k, u32 cols, u32 batch, u32 batches_a, u32 batches_b, int bias,
                    u32 *code, u32 *state)
 {
     enum { BRANCH = 0x16, YYYY = 0x55, PARAM = 24 };
-    memset(code, 0, (SHADER_PRODUCT_BYTES + 255) & ~255u);
+    u32 bytes = shader_matmul_bytes(bias);
+    memset(code, 0, (bytes + 255) & ~255u);
     shader_instruction(code, BRANCH, I32, UINT32_MAX, 0);
     code[0] |= 3u << 6; /* padded column >= cols */
     shader_source(code, 0, TEMP, 0, 0);
@@ -832,12 +967,18 @@ int shader_matmul_f32(u32 rows, u32 k, u32 cols, u32 batch, u32 batches_a, u32 b
     shader_source(p, 1, TEMP, 0, 0xff);
     p[3] |= loop << 7;
     p += 4;
+    /* The final B increment points at the bias row. Add it only after
+     * the last rounded sum so cancellation cannot erase the bias. */
+    if (bias) {
+        p = matrix_io(p, 2, 3);
+        p = vector(p, ADD, 4, 4, 0, 3);
+    }
     p = matrix_io(p, 4, 4);
     u32 count = (p-code)/4;
     code[3] |= count << 7;
 
     p = shader_prologue(state);
-    const u32 width[] = {k,cols,cols}, height[] = {rows*batches_a,k*batches_b,rows*batch};
+    const u32 width[] = {k,cols,cols}, height[] = {rows*batches_a,k*batches_b+bias,rows*batch};
     for (unsigned n = 0; n < 3; ++n) {
         u32 pitch = 4*width[n];
         p = shader_uniform(p, 8*n, (u32[]){0,pitch,0x10001,0x44405032});
@@ -848,7 +989,7 @@ int shader_matmul_f32(u32 rows, u32 k, u32 cols, u32 batch, u32 batches_a, u32 b
     p = shader_uniform(p, PARAM+4, (u32[]){cols,4*k,4,4*cols});
     u32 y = shader_group(rows), z = shader_group(batch);
     shader_dispatch_group(shader_setup(p), count, 5, 1, y, z, (cols+3)/4, rows/y, batch/z);
-    return count * 16 == SHADER_PRODUCT_BYTES;
+    return count * 16 == bytes;
 }
 
 /* t1 accumulates the sum. TwoSum splits t1+t2 into its rounded sum s
@@ -866,15 +1007,6 @@ static u32 *two_sum(u32 *p)
 }
 
 enum { ROW_BRANCH = 0x16, ROW_Z = 0xaa, ROW_W = 0xff };
-
-static u32 *advance_word(u32 *p, u32 reg)
-{
-    shader_instruction(p, ADD, I32, reg, 4);
-    shader_source(p, 0, TEMP, reg, ROW_Z);
-    shader_source(p, 2, IMMEDIATE, 4, 0);
-    p[3] |= 2u << 25;
-    return p + 4;
-}
 
 static u32 *row_loop(u32 *p, u32 loop)
 {
@@ -940,10 +1072,27 @@ static u32 *softmax_row(u32 *code, u32 *p)
     return p;
 }
 
+/* Ordered signed keys preserve subnormals. For negative binary32
+ * words, sign_bit - bits gives the negated magnitude, including -0 -> 0. */
+enum { ROW_SIGN = 4*SCALE + 2, ROW_ZERO = 4*SCALE + 3 };
+static u32 *row_key(u32 *p, u32 reg)
+{
+    p = cast_op(p, ADD, I32, 5, ROW_SIGN, 0, reg);
+    p[-1] |= 1u << 22;
+    cast_op(p, MOV, I32, reg, reg, ROW_ZERO, 5);
+    p[0] |= LT << 6;
+    return p + 4;
+}
+
 static u32 *reduce_row(u32 *code, u32 *p, enum npu_reduction op, u32 cols)
 {
-    int sum = op <= REDUCE_MEAN;
+    int sum = op <= REDUCE_MEAN, index = op >= REDUCE_ARGMAX;
     p = row_io(row_base(p, INPUT), INPUT, 1);
+    if (index) {
+        p = row_key(p, 1);
+        p = cast_op(p, MOV, I32, 3, 0, 0, ROW_ZERO); /* winning column */
+        p = cast_op(p, MOV, I32, 4, 0, 0, ROW_ZERO); /* current column */
+    }
     if (cols > 1) {
         shader_instruction(p, ADD, I32, 0, 8);
         shader_source(p, 0, TEMP, 0, ROW_Z);
@@ -958,6 +1107,16 @@ static u32 *reduce_row(u32 *code, u32 *p, enum npu_reduction op, u32 cols)
         p = row_io(advance_word(p, 0), INPUT, 2);
         if (sum) {
             p = two_sum(p);
+        } else if (index) {
+            p = row_key(p, 2);
+            p = cast_op(p, ADD, I32, 4, 4, 0, 0);
+            literal(p-4, 1);
+            /* Strict comparison retains the first tie. GE and LE replace it. */
+            u32 cond = 1 + op - REDUCE_ARGMAX;
+            p = cast_op(p, MOV, I32, 3, 2, 1, 4);
+            p[-4] |= cond << 6;
+            p = cast_op(p, MOV, I32, 1, 2, 1, 2);
+            p[-4] |= cond << 6;
         } else {
             alu(p, op == REDUCE_MAX ? EX_MAX : EX_MIN, 1, 1, 2, 0);
             p += 4;
@@ -971,12 +1130,19 @@ static u32 *reduce_row(u32 *code, u32 *p, enum npu_reduction op, u32 cols)
             p += 4;
         }
     }
-    return row_io(row_base(p, OUTPUT), OUTPUT, 1);
+    p = row_base(p, OUTPUT);
+    if (index) {
+        p = row_io(p, OUTPUT, 3);
+        p = advance_word(p, 0);
+        p = cast_op(p, MOV, I32, 1, 0, 0, ROW_ZERO); /* high word */
+    }
+    return row_io(p, OUTPUT, 1);
 }
 
 u32 shader_reduce_bytes(enum npu_reduction op, u32 cols)
 {
     if (op == ROW_SOFTMAX) return 40*16; /* guard, maximum, sum and output */
+    if (op >= REDUCE_ARGMAX) return (12 + (cols > 1 ? 9 : 0))*16;
     /* Guard and two addressed transfers. The loop adds four control
      * instructions and either one select or ten compensated sum steps. */
     u32 fold = op <= REDUCE_MEAN ? 10 + (op == REDUCE_MEAN) : 1;
@@ -985,7 +1151,7 @@ u32 shader_reduce_bytes(enum npu_reduction op, u32 cols)
 
 int shader_reduce(enum npu_reduction op, u32 rows, u32 cols, u32 *code, u32 *state)
 {
-    int softmax = op == ROW_SOFTMAX;
+    int softmax = op == ROW_SOFTMAX, index = !softmax && op >= REDUCE_ARGMAX;
 
     u32 bytes = shader_reduce_bytes(op, cols);
     memset(code, 0, (bytes + 255) & ~255u);
@@ -999,32 +1165,41 @@ int shader_reduce(enum npu_reduction op, u32 rows, u32 cols, u32 *code, u32 *sta
     code[3] |= count << 7;
     p = shader_prologue(state);
     for (u32 port = INPUT; port <= OUTPUT; port += 2) {
-        u32 stride = port == INPUT || softmax ? cols*4 : 4;
-        p = shader_uniform(p, port*4, (u32[]){0,stride,0x10001,0x44405032});
+        u32 width = port == OUTPUT && index ? 2 : 1;
+        u32 stride = port == INPUT || softmax ? cols*4 : width*4;
+        p = shader_uniform(p, port*4, (u32[]){0,stride,0x10000 | width,0x44405032});
         p = shader_uniform(p, port*4+4, (u32[]){stride,rows,0,0});
     }
     float gain = 1.f / cols;
-    u32 params[] = {4*(cols-1),0,0,0};
+    u32 params[] = {4*(cols-1),0,index ? 0x80000000 : 0,0};
     memcpy(params + 1, &gain, 4);
     p = shader_uniform(p, SCALE*4, softmax ? (u32[]){LOG2_E,0xff7fffff,0x3f800000,0} : params);
-    shader_dispatch_group(shader_setup(p), count, softmax ? 9 : op <= REDUCE_MEAN ? 7 : 3, 1, 1, 1, (rows+3)/4, 1, 1);
+    shader_dispatch_group(shader_setup(p), count, softmax ? 9 : index ? 6 : op <= REDUCE_MEAN ? 7 : 3, 1, 1, 1, (rows+3)/4, 1, 1);
     return count*16 == bytes;
 }
 
 /* Binary32 names registers directly. In a binary16 program the first
  * unpacks name the sources and the final pack names the destination.
  * Rebuilding the graph checks all other instruction and state fields. */
-unsigned shader_decode_expression(unsigned format, unsigned inputs, const uint8_t *program, size_t bytes,
+unsigned shader_decode_expression(unsigned format, unsigned output, unsigned inputs, const uint8_t *program, size_t bytes,
                                   struct shader_node nodes[256], unsigned *scalars)
 {
     int half = format == EX_F16, integer = expression_integer(format);
     unsigned stride = format == EX_BOOL ? 3 : 1 + extensions(format);
     unsigned fixed = inputs * stride + 1 + (format == EX_F32_MASK);
+    if (format == EX_I64) {
+        if (inputs > PAIR || bytes < 48) return 0;
+        program += 48;
+        bytes -= 48;
+        stride = 4;
+        fixed = inputs * stride + (output == EX_I64 ? 4 : 1);
+    }
     if ((format > EX_F16 && format != EX_F32_MASK && !expression_integer(format)) || inputs > 8 || bytes < 16*fixed) return 0;
     uint8_t value[16] = {0};
     *scalars = 0;
     for (unsigned i = 0; i < inputs; ++i) {
         value[FIRST_VALUE+i] = i;
+        if (format == EX_I64) value[FIRST_VALUE+i+PAIR] = i;
         u32 coords;
         memcpy(&coords, program + 16*stride*i + 8, sizeof coords);
         if ((coords >> 17 & 255) == ZZZZ) *scalars |= 1u << i;
@@ -1075,7 +1250,22 @@ unsigned shader_decode_expression(unsigned format, unsigned inputs, const uint8_
             z = x;
         } else {
             unsigned b = value[p[2] >> 7 & 15], c = value[p[3] >> 4 & 15];
+            if (format == EX_I64) {
+                /* Extrema start with the same comparisons but select
+                 * rather than clear the high word. Where tests both words. */
+                if (expression_comparison(kind)) {
+                    if (bytes < 5*16) return 0;
+                    if ((program[3*16] & 63) == SELECT) kind = kind == EX_LT ? EX_MIN : EX_MAX;
+                } else if (kind == EX_OR && (p[0] >> 16 & 15) == 2) {
+                    if (bytes < 3*16) return 0;
+                    memcpy(p, program + 2*16, 16);
+                    b = value[p[2] >> 7 & 15];
+                    c = value[p[3] >> 4 & 15];
+                    kind = EX_WHERE;
+                }
+            }
             length = 16*(integer ? integer_length(format, kind) : f32_length(kind));
+            if (!length) return 0;
             if (length < bytes) length += 16*extensions(format);
             if (bytes < length) return 0;
             /* The first instruction identifies the sources. DIV uses
@@ -1092,7 +1282,12 @@ unsigned shader_decode_expression(unsigned format, unsigned inputs, const uint8_
         bytes -= length;
         program += length;
         memcpy(&dst, program - 16, sizeof dst);
-        value[dst >> 16 & 15] = inputs + count++;
+        unsigned reg = dst >> 16 & 15;
+        if (format == EX_I64) {
+            if (reg < FIRST_VALUE || reg >= FIRST_VALUE+PAIR) return 0;
+            value[reg+PAIR] = inputs + count;
+        }
+        value[reg] = inputs + count++;
     }
     return count;
 }

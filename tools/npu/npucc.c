@@ -1134,7 +1134,9 @@ size_t npu_glu(struct npu_buffer out, u32 rows, u32 cols, unsigned input_fl, uns
     return states(&g, 0) ? seal(&g) : 0;
 }
 
-const char npu_reductions[][sizeof "mean"] = {"sum", "mean", "max", "min"};
+const char npu_reductions[][sizeof "argmax-last"] = {
+    "sum", "mean", "max", "min", "argmax", "argmin", "argmax-last", "argmin-last"
+};
 
 /* V11 holds 64 vectors of 16 plane results. A longer reduction pass
  * would wrap the file and mix sums before the store gets to read it. */
@@ -1495,7 +1497,7 @@ static u32 *shader_graph(struct graph *g, struct npu_buffer out, const char *nam
 /* Dispatch one product per batch plane. The caller expands only batch
  * axes with partial reuse. A fully shared matrix uses a zero stride. */
 size_t npu_product(struct npu_buffer out, unsigned na, const u32 *a, unsigned nb, const u32 *b,
-                   const void *weights)
+                   const void *weights, int bias)
 {
     struct nbg_matmul_batch plan;
     if (!nbg_matmul_batch(&plan, na, a, nb, b)) return 0;
@@ -1504,12 +1506,14 @@ size_t npu_product(struct npu_buffer out, unsigned na, const u32 *a, unsigned nb
     u32 rows = a[1], k = a[0], cols = b[0];
     u32 ba = an / rows / k, bb = bn / k / cols, batch = yn / rows / cols;
     if ((ba != 1 && ba != batch) || (bb != 1 && bb != batch)) return 0;
+    if (bias && (bias != 1 || !weights || bb != 1 || cols > UINT32_MAX/4 - bn)) return 0;
     struct graph g = {0};
     u32 bytes = SHADER_PRODUCT_STATE_BYTES;
-    struct nbg_span w = {weights, 4*bn};
-    u32 *state = shader_graph(&g, out, "Product", 1, bytes, SHADER_PRODUCT_BYTES, bytes - (74-5)*4,
+    struct nbg_span w = {weights, 4*(bn + (bias ? cols : 0))};
+    u32 code = shader_matmul_bytes(bias);
+    u32 *state = shader_graph(&g, out, bias ? "ProductBias" : "Product", 1, bytes, code, bytes - (74-5)*4,
                               &w, !!weights, 0, 0, 0, weights ? 1 : 2);
-    if (!state || !shader_matmul_f32(rows, k, cols, batch, ba, bb, g.coeff, state)) return 0;
+    if (!state || !shader_matmul_f32(rows, k, cols, batch, ba, bb, bias, g.coeff, state)) return 0;
     tensor(g.input, 1, 1, 0, EX_F32, 0, 0x3f800000, 0, "input/output[0]");
     extents(g.input, na, a);
     if (!weights) {
@@ -1523,22 +1527,26 @@ size_t npu_product(struct npu_buffer out, unsigned na, const u32 *a, unsigned nb
 
 static int cast_format(unsigned format)
 {
-    return format == EX_F16 || format == EX_F32 || format == EX_I32 || format == EX_BOOL;
+    return format == EX_F16 || format == EX_F32 || format == EX_BF16 ||
+           (expression_integer(format) && format != EX_I64);
 }
 
 size_t npu_cast(struct npu_buffer out, unsigned rank, const u32 *sizes, unsigned input, unsigned output)
 {
+    /* 32-bit integers can double-round through binary32 to bfloat16. */
+    if (output == EX_BF16 && (input == EX_I32 || input == EX_U32)) return 0;
     if (input == output || !((cast_format(input) && cast_format(output)) ||
                              (expression_integer(input) && expression_integer(output)))) return 0;
     u32 n = elements(rank, sizes), x = nbg_format_bits(input)/8, y = nbg_format_bits(output)/8;
     if (!n || n > UINT32_MAX/x || n > UINT32_MAX/y) return 0;
     struct packed_image im = packed_image(n, rank, sizes);
+    if (output == EX_I64 && im.tail) return 0; /* A wide output descriptor must span the whole port. */
     struct graph g = {0};
-    u32 code[64] = {0}, bytes = shader_cast_program(input, output, code);
+    u32 code[CAST_WORDS] = {0}, bytes = shader_cast_program(input, output, code);
     u32 *state = shader_graph(&g, out, "Cast", 1, CAST_STATE_BYTES, bytes,
                               CAST_STATE_BYTES - (74-5)*4, NULL, 0, 0, im.tail_start*x, im.tail_start*y, 1);
     if (!state) return 0;
-    memcpy(g.coeff, code, sizeof code);
+    memcpy(g.coeff, code, (bytes + 255) & ~255u);
     shader_cast_state(input, output, im.width, im.rows, bytes, state);
     if (im.tail) shader_cast_state(input, output, im.tail, 1, bytes, state + CAST_STATE_BYTES/4);
     tensor(g.input, 1, 1, 0, input, 0, 0x3f800000, 0, "input/output[0]");
@@ -1558,6 +1566,7 @@ size_t npu_expression(struct npu_buffer out, unsigned format, unsigned rank, con
     if (!total || !bytes || total > UINT32_MAX / cell) return 0;
     unsigned result = expression_result(format, nodes[count-1].op);
     struct packed_image im = packed_image(total, rank, sizes);
+    if (result == EX_I64) im = (struct packed_image){total, 1, 0, 0};
     struct nbg_span table[8];
     uint16_t lanes[8][8];
     u32 repeat[8] = {0}, row = 0;
@@ -1602,13 +1611,15 @@ static size_t row_f32(struct npu_buffer out, enum npu_reduction op, unsigned ran
     u32 count = elements(rank, sizes);
     if (!count || count > UINT32_MAX/4 || !rows || count % rows) return 0;
     struct graph g = {0};
+    int index = op >= REDUCE_ARGMAX && op <= REDUCE_ARGMIN_LAST;
+    if (index && rows > UINT32_MAX/8) return 0;
     u32 cols = count / rows, bytes = SHADER_REDUCE_STATE_BYTES;
     const char *name = op == ROW_SOFTMAX ? "SoftmaxF32" : npu_reductions[op];
     u32 *state = shader_graph(&g, out, name, 1, bytes, shader_reduce_bytes(op, cols),
                               bytes - (74-5)*4, NULL, 0, 0, 0, 0, 1);
     if (!state || !shader_reduce(op, rows, cols, g.coeff, state)) return 0;
     tensor(g.input, 1, 1, 0, EX_F32, 0, 0x3f800000, 0, "input/output[0]");
-    tensor(g.output, 1, 1, 0, EX_F32, 0, 0x3f800000, 0, "uid_1_out_0");
+    tensor(g.output, 1, 1, 0, index ? EX_I64 : EX_F32, 0, 0x3f800000, 0, "uid_1_out_0");
     extents(g.input, rank, sizes);
     extents(g.output, out_rank, result);
     return seal(&g);
@@ -1617,7 +1628,7 @@ static size_t row_f32(struct npu_buffer out, enum npu_reduction op, unsigned ran
 size_t npu_reduce_f32(struct npu_buffer out, enum npu_reduction op, unsigned rank, const u32 *sizes,
                       unsigned out_rank, const u32 *result)
 {
-    if ((unsigned)op > REDUCE_MIN) return 0;
+    if ((unsigned)op > REDUCE_ARGMIN_LAST) return 0;
     return row_f32(out, op, rank, sizes, out_rank, result, elements(out_rank, result));
 }
 

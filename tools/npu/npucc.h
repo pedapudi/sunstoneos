@@ -39,7 +39,7 @@ size_t npu_activation(struct npu_buffer, enum npu_op, unsigned rank, const uint3
  * Fixed inputs use Q0..Q126, fixed outputs Q0..Q112. */
 size_t npu_convert(struct npu_buffer, unsigned rank, const uint32_t *sizes, int input, int output);
 /* Unquantized, distinct EX_F16, EX_F32, EX_I32 and EX_BOOL ports,
- * or two integer/boolean ports up to 32 bits. Integer casts keep the low bits.
+ * or two integer/boolean ports through INT64. Integer casts keep the low bits.
  * Float results round to nearest even, with signed canonical quiet NaNs.
  * INT32 truncates and saturates, NaN maps to zero. BOOL tests nonzero. */
 size_t npu_cast(struct npu_buffer, unsigned rank, const uint32_t *sizes, unsigned input, unsigned output);

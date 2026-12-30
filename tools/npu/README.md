@@ -44,7 +44,10 @@ The same lowering consumes unquantized LiteRT graphs in their original axis
 order. See [conformance](../../docs/npu-conformance.md#typed-graphs) for
 the difference between host and device checks.
 
-Use `--bind parameters.npz` on an ONNX import to supply fixed values
+Use `--shape image=1,3,224,224` to fix dimensions for a live ONNX input.
+Repeat the flag for other inputs. Dimensions with the same symbolic name
+must agree throughout the graph. Each compiled plan uses one shape.
+Use `--bind parameters.npz` to supply fixed values
 such as reduction axes or split lengths. The archive keys must be input
 names and each array must match its declared type and dimensions. For
 example, `numpy.savez("parameters.npz", axes=numpy.array([-1], dtype="int64"))`
@@ -258,8 +261,8 @@ are dictionaries of raw tensor bytes by name.
 | `deep R C` | Q13, Q12, Q13 | Q10 ReLU of w × (x × z + w) |
 | `expression INPUTS RANK DIMS... OP A [B] ...` | Equal-shaped finite binary16 tensors, operands numbered from zero | Last operation's binary16 result |
 | `expression-f32 INPUTS RANK DIMS... [const SIZES...] OP A [B [C]] ...` | Binary32 operands, then optional constant buffers on compiler stdin | Binary32, or BOOL with `expression-f32-bool` |
-| `expression-TYPE INPUTS RANK DIMS... [const SIZES...] OP A [B [C]] ...` | Signed and unsigned 8-, 16- or 32-bit integers, or `bool` | Same type, or BOOL for a comparison |
-| `cast FROM TO DIMS...` | Two types from `f16`, `f32`, `i32` and `bool`, or two integer/boolean types through 32 bits | Same shape with new element type |
+| `expression-TYPE INPUTS RANK DIMS... [const SIZES...] OP A [B [C]] ...` | Signed and unsigned 8-, 16- or 32-bit integers, `i64` or `bool` | Same type, or BOOL for a comparison |
+| `cast FROM TO DIMS...` | Integer and boolean types above, plus `f16`, `f32` and `bf16` except with `i64` | Same shape with new element type |
 | `reduce-f32 OP DIMS... to OUT_DIMS...` | Contiguous rows, `sum`, `mean`, `max` or `min` | One binary32 value per row. Use `reduce` for binary16 |
 | `expand TYPE RANK DIMS... OUT_DIMS...` | Packed tensor | Broadcast to the target shape |
 | `slice TYPE AXIS START COUNT STEP DIMS...` | Packed tensor with a positive step | Selected elements of one axis |
@@ -337,6 +340,13 @@ For example, `expression-i16 2 1 8 add 0 1 gt 2 0` adds two eight-element
 vectors with INT16 wraparound and compares each sum with the first input.
 Each result byte is zero or one. Boolean expressions and casts treat any
 nonzero byte as true. Integer division has no lowering yet.
+`expression-i64` pairs two registers per value, allowing five live values.
+It supports comparisons, `where`, `min`, `max`, `add`, `sub`, `and`, `or`,
+`xor` and `not`. Casts to INT64 require a single packed input image.
+Floating-point casts to integers truncate toward zero, map NaN to zero
+and saturate at INT32 limits (UINT32 for a UINT32 destination). Narrow
+stores then retain the low 8 or 16 bits. Conversion to bfloat16 rounds
+ties to even and excludes 32-bit integer sources to avoid double rounding.
 
 `dot-i8` reads OUT filter rows from stdin. Pad K signed weights to a
 multiple of 16 bytes with zeros. Append four little-endian INT32 words

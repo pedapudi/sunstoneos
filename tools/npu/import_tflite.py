@@ -3,8 +3,8 @@
 
 Requires NumPy, ONNX and the optional tflite schema package (tested with
 tflite 2.18.0 and flatbuffers 26.12.11). A variable batch is fixed at
-one. FLOAT32 and FLOAT16 graphs keep LiteRT tensor order. For UINT8 and
-INT8 images, transpose to NCHW or use --keep-rgb for interleaved input.
+one. Unquantized graphs keep LiteRT tensor order. For quantized UINT8
+and INT8 images, transpose to NCHW or use --keep-rgb for interleaved input.
 Target requantization can differ from TFLite's fixed-point rounding.
 Use --cpu-detection to split a supported detector into a byte-output
 graph and a CPU decoder configuration.
@@ -458,7 +458,8 @@ def checked_model(graph):
 
 # Preserve LiteRT tensor order. Only ONNX image operators need NCHW.
 PLAIN = {tf.TensorType.FLOAT32: '<f4', tf.TensorType.FLOAT16: '<f2', tf.TensorType.BOOL: '?',
-         tf.TensorType.INT32: '<i4', tf.TensorType.INT64: '<i8'}
+         tf.TensorType.INT8: 'i1', tf.TensorType.INT16: '<i2', tf.TensorType.INT32: '<i4', tf.TensorType.INT64: '<i8',
+         tf.TensorType.UINT8: 'u1', tf.TensorType.UINT16: '<u2', tf.TensorType.UINT32: '<u4'}
 REDUCE = {OP.MEAN: 'ReduceMean', OP.SUM: 'ReduceSum', OP.REDUCE_MAX: 'ReduceMax', OP.REDUCE_MIN: 'ReduceMin'}
 FLOAT_OPS = {
     OP.ADD: ('Add', tf.AddOptions, 2), OP.MUL: ('Mul', tf.MulOptions, 2), OP.SUB: ('Sub', tf.SubOptions, 2),
@@ -468,8 +469,19 @@ FLOAT_OPS = {
     OP.FLOOR: ('Floor', None, 1), OP.CEIL: ('Ceil', None, 1), OP.SIGN: ('Sign', tf.SignOptions, 1),
     OP.SIN: ('Sin', None, 1), OP.EXP: ('Exp', tf.ExpOptions, 1), OP.SQRT: ('Sqrt', None, 1),
     OP.LOG: ('Log', None, 1), OP.RSQRT: ('Reciprocal', None, 1),
+    OP.ARG_MAX: ('ArgMax', tf.ArgMaxOptions, 2), OP.ARG_MIN: ('ArgMin', tf.ArgMinOptions, 2),
+    OP.PAD: ('Pad', tf.PadOptions, 2), OP.PADV2: ('Pad', tf.PadV2Options, 3),
+    OP.MIRROR_PAD: ('Pad', tf.MirrorPadOptions, 2),
+    OP.RESIZE_BILINEAR: ('Resize', tf.ResizeBilinearOptions, 2),
+    OP.RESIZE_NEAREST_NEIGHBOR: ('Resize', tf.ResizeNearestNeighborOptions, 2),
+    OP.PACK: ('Concat', tf.PackOptions, None), OP.UNPACK: ('Split', tf.UnpackOptions, 1),
+    OP.SPACE_TO_DEPTH: ('Reshape', tf.SpaceToDepthOptions, 1),
+    OP.DEPTH_TO_SPACE: ('Reshape', tf.DepthToSpaceOptions, 1),
+    OP.GATHER_ND: ('GatherND', tf.GatherNdOptions, 2),
+    OP.BROADCAST_TO: ('Expand', tf.BroadcastToOptions, 2),
     OP.BATCH_MATMUL: ('MatMul', tf.BatchMatMulOptions, 2),
     OP.FULLY_CONNECTED: ('MatMul', tf.FullyConnectedOptions, None),
+    OP.TRANSPOSE_CONV: ('ConvTranspose', tf.TransposeConvOptions, None),
     OP.CONV_2D: ('Conv', tf.Conv2DOptions, 3),
     OP.DEPTHWISE_CONV_2D: ('Conv', tf.DepthwiseConv2DOptions, None),
     OP.AVERAGE_POOL_2D: ('AveragePool', tf.Pool2DOptions, 1),
@@ -490,15 +502,22 @@ FLOAT_OPS = {
     OP.CAST: ('Cast', tf.CastOptions, 1), OP.DEQUANTIZE: ('Cast', tf.DequantizeOptions, 1),
 }
 REQUIRED_OPTIONS = (*BINARY, OP.DIV, OP.CONCATENATION, OP.SPLIT, OP.SPLIT_V, OP.SOFTMAX,
-                    OP.STRIDED_SLICE, OP.GATHER, OP.FULLY_CONNECTED, *REDUCE, *IMAGE)
+                    OP.STRIDED_SLICE, OP.GATHER, OP.FULLY_CONNECTED, *REDUCE, *IMAGE, OP.TRANSPOSE_CONV,
+                    OP.PACK, OP.UNPACK, OP.MIRROR_PAD, OP.SPACE_TO_DEPTH, OP.DEPTH_TO_SPACE)
 
 # Higher builtin versions include grouped Conv and dilated depthwise Conv.
 EXTRA_VERSIONS = {
-    OP.CONV_2D: (6,), OP.DEPTHWISE_CONV_2D: (2,),
+    OP.RESIZE_BILINEAR: (3,), OP.RESIZE_NEAREST_NEIGHBOR: (3,), OP.BROADCAST_TO: (2, 3),
+    OP.TRANSPOSE_CONV: (2, 3, 4), OP.CONV_2D: (6,), OP.DEPTHWISE_CONV_2D: (2,),
     OP.TRANSPOSE: (3, 4, 6), OP.SLICE: (5,), OP.STRIDED_SLICE: (3, 4), OP.SELECT: (3,),
     OP.GATHER: (3,), OP.SUB: (3,), OP.MINIMUM: (3,), OP.MAXIMUM: (3,), OP.DIV: (2,),
-    OP.DEQUANTIZE: (3,), OP.CAST: (5,), OP.FULLY_CONNECTED: (5, 6, 7, 8, 9),
+    OP.DEQUANTIZE: (3,), OP.CAST: (2, 3, 4, 5), OP.FULLY_CONNECTED: (5, 6, 7, 8, 9),
 }
+
+
+def unquantized(t):
+    q = t.Quantization()
+    return not (q and (q.DetailsType() or q.ScaleLength() or q.ZeroPointLength()))
 
 
 def float_graph(model, inputs, outputs, operations):
@@ -514,8 +533,7 @@ def float_graph(model, inputs, outputs, operations):
         if not 0 <= j < g.TensorsLength() or g.Tensors(j).Type() not in PLAIN:
             raise ValueError(f'expected an unquantized tensor at {j}')
         t = dense(model, j, g.Tensors(j).Type(), scalar=True, batch_one=runtime)
-        q = t.Quantization()
-        if q and (q.DetailsType() or q.ScaleLength() or q.ZeroPointLength()):
+        if not unquantized(t):
             raise ValueError(f'expected an unquantized tensor at {j}')
         return t
 
@@ -547,7 +565,7 @@ def float_graph(model, inputs, outputs, operations):
         code = model.OperatorCodes(op.OpcodeIndex())
         kind = code.BuiltinCode()
         if kind not in FLOAT_OPS or code.Version() not in (1, *EXTRA_VERSIONS.get(kind, ())):
-            raise ValueError(f'unsupported floating-point builtin at operator {i}')
+            raise ValueError(f'unsupported unquantized builtin at operator {i}')
         typ, cls, count = FLOAT_OPS[kind]
         if (not op.InputsLength() or not op.OutputsLength() or count and op.InputsLength() != count
                 or typ != 'Split' and op.OutputsLength() != 1):
@@ -559,6 +577,9 @@ def float_graph(model, inputs, outputs, operations):
                 args.pop()
             if len(args) not in (2, 3) or opts.WeightsFormat():
                 raise ValueError('expected dense weights and optional bias')
+        transposed = kind == OP.TRANSPOSE_CONV
+        if transposed and len(args) == 4 and args[-1] == -1:
+            args.pop()
         for j in args:
             if j not in values and name(j) not in constants:
                 t = tensor(j)
@@ -568,29 +589,36 @@ def float_graph(model, inputs, outputs, operations):
                 store(name(j), buf.DataAsNumpy().view(PLAIN[t.Type()]).reshape(shape(t)))
         for j in results:
             define(j)
+        if transposed:
+            after = shape(g.Tensors(results[0]))
+            if len(args) not in (3, 4) or len(after) != 4 or tuple(integers(args[0])) != after:
+                raise ValueError('expected a constant NHWC output shape')
+            args = [args[2], args[1], *args[3:]]
         xs, ys = list(map(name, args)), list(map(name, results))
         x, y = xs[0], ys[0]
         before = shape(g.Tensors(args[0]))
         attrs = {}
-        if kind in IMAGE:
+        if kind in IMAGE or transposed:
             strides = [opts.StrideH(), opts.StrideW()]
             pad = opts.Padding()
             if (len(before) != 4 or min(strides) <= 0 or pad not in (tf.Padding.SAME, tf.Padding.VALID)
                     or g.Tensors(args[0]).Type() not in (tf.TensorType.FLOAT32, tf.TensorType.FLOAT16)):
                 raise ValueError('expected a floating NHWC image and positive strides')
-            if typ == 'Conv':
+            if typ == 'Conv' or transposed:
                 if len(args) not in (2, 3) or g.Tensors(args[1]).ShapeLength() != 4:
                     raise ValueError('expected a 2D filter bank')
-                # OHWI and depthwise 1HWO both become OIHW. LiteRT infers
-                # the depth multiplier from the number of output channels.
+                # ONNX uses OIHW for Conv and IOHW for ConvTranspose.
                 depthwise = kind == OP.DEPTHWISE_CONV_2D
                 axes = [3, 0, 1, 2] if depthwise else [0, 3, 1, 2]
                 weights = shape(g.Tensors(args[1]))
                 out, planes, kh, kw = (weights[a] for a in axes)
                 channels = before[3]
                 groups = channels if depthwise else channels // planes
-                dilation = [opts.DilationHFactor(), opts.DilationWFactor()]
-                if channels != groups * planes or out % groups or min(dilation) <= 0:
+                if transposed:
+                    axes = [3, 0, 1, 2]
+                dilation = [1, 1] if transposed else [opts.DilationHFactor(), opts.DilationWFactor()]
+                if (channels != groups * planes or out % groups or min(dilation) <= 0
+                        or transposed and groups != 1):
                     raise ValueError('invalid convolution groups or dilation')
                 attrs.update(group=groups, dilations=dilation)
                 extent = [(k-1)*d+1 for k, d in zip((kh, kw), dilation)]
@@ -610,11 +638,78 @@ def float_graph(model, inputs, outputs, operations):
                 if min(extent) <= 0:
                     raise ValueError('expected positive pool dimensions')
             mode = b'SAME_UPPER' if pad == tf.Padding.SAME else b'VALID'
-            pads = _padding(dict(auto_pad=mode), before[1:3], extent, strides)
+            spatial = after[1:3] if transposed else before[1:3]
+            pads = _padding(dict(auto_pad=mode), spatial, extent, strides)
+            if transposed:
+                # Invert the forward windows. A trailing partial stride
+                # selects the extra output elements on each axis.
+                extra = [d + pads[i] + pads[i+2] - (before[i+1]-1)*s - k
+                         for i, (d, k, s) in enumerate(zip(spatial, extent, strides))]
+                if any(not 0 <= e < s for e, s in zip(extra, strides)):
+                    raise ValueError('inconsistent transpose convolution shape')
+                attrs.update(output_padding=extra)
             nodes.append(helper.make_node('Transpose', [x], [y + '_input'], perm=[0, 3, 1, 2]))
             xs[0] = y + '_input'
             nodes.append(helper.make_node(typ, xs, [y + '_planes'], strides=strides, pads=pads, **attrs))
             typ, xs, attrs = 'Transpose', [y + '_planes'], dict(perm=[0, 2, 3, 1])
+        elif typ == 'Pad':
+            pads = constants.get(xs[1])
+            if (pads is None or pads.dtype.kind != 'i' or pads.shape != (len(before), 2)
+                    or (pads < 0).any()):
+                raise ValueError('expected constant nonnegative pad lengths per axis')
+            xs[1] = store(y + '_pads', pads.T.astype('i8').ravel())
+            if kind == OP.MIRROR_PAD:
+                if opts.Mode() != tf.MirrorPadMode.REFLECT or (pads.T >= before).any():
+                    raise ValueError('expected reflection within the input extent')
+                attrs['mode'] = 'reflect'
+        elif typ == 'Resize':
+            size = integers(args[1])
+            align, half = opts and opts.AlignCorners(), opts and opts.HalfPixelCenters()
+            if len(before) != 4 or size.shape != (2,) or min(size) <= 0 or align and half:
+                raise ValueError('expected a valid NHWC resize with constant height and width')
+            xs = [x, '', '', store(y + '_size', size)]
+            coord = 'align_corners' if align else 'half_pixel' if half else 'asymmetric'
+            attrs.update(axes=[1, 2], coordinate_transformation_mode=coord)
+            if kind == OP.RESIZE_BILINEAR:
+                attrs['mode'] = 'linear'
+            else:
+                # floor((j + .5) / scale) rounds half-pixel ties upward.
+                attrs['nearest_mode'] = 'round_prefer_ceil' if align or half else 'floor'
+        elif kind in (OP.SPACE_TO_DEPTH, OP.DEPTH_TO_SPACE):
+            # Isolate block rows and columns, move them together ahead of
+            # channels, then collapse. DepthToSpace uses the inverse order.
+            pack = kind == OP.SPACE_TO_DEPTH
+            after = shape(g.Tensors(results[0]))
+            b = opts.BlockSize()
+            if len(before) != 4 or len(after) != 4 or b <= 0:
+                raise ValueError('expected NHWC tensors and a positive block size')
+            n, h, w, c = before if pack else after
+            if h % b or w % b or (n, h//b, w//b, c*b*b) != (after if pack else before):
+                raise ValueError('inconsistent spatial blocks and channels')
+            spatial = [n, h//b, b, w//b, b, c]
+            perm = [0, 1, 3, 2, 4, 5]
+            dims = spatial if pack else [spatial[a] for a in perm]
+            dims = store(y + '_dims', np.array(dims, 'i8'))
+            nodes.append(helper.make_node('Reshape', [x, dims], [y + '_blocks']))
+            nodes.append(helper.make_node('Transpose', [y + '_blocks'], [y + '_layout'], perm=perm))
+            xs = [y + '_layout', store(y + '_shape', np.array(after, 'i8'))]
+        elif kind == OP.GATHER_ND and g.Tensors(args[1]).Type() == tf.TensorType.INT32:
+            nodes.append(helper.make_node('Cast', [xs[1]], [y + '_indices'], to=onnx.TensorProto.INT64))
+            xs[1] = y + '_indices'
+        elif typ == 'Expand':
+            dims = integers(args[1])
+            if tuple(dims) != shape(g.Tensors(results[0])):
+                raise ValueError('expected broadcast shape matching the output')
+            xs[1] = store(y + '_shape', dims)
+        elif kind in (OP.ARG_MAX, OP.ARG_MIN):
+            out = g.Tensors(results[0]).Type()
+            if out not in (tf.TensorType.INT32, tf.TensorType.INT64) or opts and opts.OutputType() != out:
+                raise ValueError('expected matching integer index type')
+            attrs.update(axis=integers(args[1]).item(), keepdims=0)
+            xs = [x]
+            if out == tf.TensorType.INT32:
+                nodes.append(helper.make_node(typ, xs, [y + '_index'], **attrs))
+                typ, xs, attrs = 'Cast', [y + '_index'], dict(to=onnx.TensorProto.INT32)
         elif kind == OP.BATCH_MATMUL:
             for k in range(2):
                 rank = g.Tensors(args[k]).ShapeLength()
@@ -683,6 +778,27 @@ def float_graph(model, inputs, outputs, operations):
             if kind == OP.GATHER and opts.BatchDims():
                 raise ValueError('expected Gather without batch dimensions')
             attrs['axis'] = opts.Axis()
+        elif kind in (OP.PACK, OP.UNPACK):
+            axis = opts.Axis()
+            rank = len(before) + (kind == OP.PACK)
+            if not -rank <= axis < rank:
+                raise ValueError('invalid packing axis')
+            axes = store(y + '_axes', np.array([axis], 'i8'))
+            if kind == OP.PACK:
+                if opts.ValuesCount() != len(xs):
+                    raise ValueError('expected one input per packed element')
+                for k, src in enumerate(xs):
+                    xs[k] = f'{y}_item{k}'
+                    nodes.append(helper.make_node('Unsqueeze', [src, axes], [xs[k]]))
+                attrs['axis'] = axis
+            else:
+                if opts.Num() != len(ys) or before[axis] != len(ys):
+                    raise ValueError('expected one output per unpacked element')
+                items = [dst + '_item' for dst in ys]
+                nodes.append(helper.make_node('Split', [x], items, axis=axis, num_outputs=len(ys)))
+                for src, dst in zip(items, ys):
+                    nodes.append(helper.make_node('Squeeze', [src, axes], [dst]))
+                continue
         elif typ == 'Split':
             axis, data = (args[0], args[1]) if kind == OP.SPLIT else (args[2], args[0])
             a = attrs['axis'] = integers(axis).item()
@@ -791,9 +907,11 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
         raise ValueError('expected outputs computed from inputs')
     if any(not 0 <= i < g.TensorsLength() for i in inputs):
         raise ValueError('invalid input tensor index')
-    if all(g.Tensors(i).Type() in PLAIN for i in inputs):
+    # Check both ends. A raw UINT8 input can feed CAST then QUANTIZE,
+    # whose output scale and zero point require the byte lowering.
+    if all(unquantized(g.Tensors(i)) for i in inputs + outputs):
         if keep_rgb or int8_rounding:
-            raise ValueError('--keep-rgb and --int8-rounding apply to byte graphs')
+            raise ValueError('--keep-rgb and --int8-rounding apply to quantized graphs')
         return checked_model(float_graph(model, inputs, names, operations))
     nodes, tensors, values = [], [], []
 
@@ -920,8 +1038,7 @@ def convert(data, *, keep_rgb=False, input_tensors=None, output_tensors=None, in
             # compiler folds this transpose into the first convolution.
             nodes.append(helper.make_node('Transpose', [name], [name + '_planes'], perm=[0, 3, 1, 2]))
             name += '_planes'
-        q = t.Quantization()
-        if t.Type() == tf.TensorType.UINT8 and not (q and (q.DetailsType() or q.ScaleLength() or q.ZeroPointLength())):
+        if t.Type() == tf.TensorType.UINT8 and unquantized(t):
             raw.add(index)
         runtime[index] = t, name, pair(name, (1, 0) if index in raw else affine(t), t.Type())
     for i in operations:

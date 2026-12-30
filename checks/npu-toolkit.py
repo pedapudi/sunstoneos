@@ -149,6 +149,27 @@ graph.write_bytes(nbg_fixture.rewrite(mask, lambda s: struct.pack_into(
 run('inspect', graph, reject=True)
 run('compile', 'expression-f32-bool', 2, 1, 8, 'add', 0, 1, reject=True)
 
+# Arg reductions compare subnormals exactly and treat both zeros as equal.
+x = np.array([[0, -0., 0], [0, 2**-149, 0], [-3, -2, -2]], '<f4')
+nb = run('compile', 'reduce-f32', 'argmax-last', *x.shape, 'to', 3)
+graph.write_bytes(nb)
+run('inspect', graph)
+assert run('emulate', graph, data=x.tobytes()) == struct.pack('<3q', 2, 1, 2)
+# The output descriptor must cover both words of every index.
+for at, value in ((8, 0x10001), (28, 2)):
+    graph.write_bytes(nbg_fixture.rewrite(nb, lambda s: struct.pack_into(
+        '<I', s[nbg_fixture.STATES], 40+76+at, value)))
+    run('inspect', graph, reject=True)
+run('compile', 'reduce-f32', 'argmin', 2**29, 'to', 2**29, reject=True)
+
+# The unsigned low sum carries into a signed high word. The mask selects
+# both words even when its register becomes the destination.
+x = np.array([2**32-1, -2**32, -1, 2**63-1, -2**63], '<i8')
+y = np.array([1, -2**32+1, 1, 1, 0], '<i8')
+graph.write_bytes(run('compile', 'expression-i64', 2, 1, len(x), 'add', 0, 1,
+                      'lt', 2, 0, 'where', 3, 0, 2))
+assert run('emulate', graph, data=x.tobytes() + y.tobytes()) == np.maximum(x, x+y).tobytes()
+
 # The destination reuses the register holding the shift count. Negative
 # or oversized counts sign-fill, and the next node sees a wrapped sum.
 x = np.resize(np.array([-32768, -3, 7, 32767, -1, 0], '<i2'), 65537)
@@ -158,6 +179,21 @@ graph.write_bytes(run('compile', 'expression-i16', 2, 1, len(x), 'shr', 1, 0,
 assert run('emulate', graph, data=x.tobytes() + y.tobytes()) == (((y >> x) + y) > y).tobytes()
 graph.write_bytes(run('compile', 'expression-bool', 1, 1, 4, 'not', 0))
 assert run('emulate', graph, data=b'\0\1\2\xff') == b'\1\0\0\0'
+
+# A narrow signed load must extend before floating conversion. A narrow
+# store retains the low bits after truncation toward zero at word width.
+x = np.array([-32768, -2049, -1, 0, 32767], '<i2')
+graph.write_bytes(run('compile', 'cast', 'i16', 'f16', len(x)))
+assert run('emulate', graph, data=x.tobytes()) == x.astype('<f2').tobytes()
+graph.write_bytes(run('compile', 'cast', 'f32', 'u8', 5))
+assert run('emulate', graph, data=struct.pack('<5f', -1.5, -0., 1.75, 257., np.nan)) == bytes([255, 0, 1, 1, 0])
+
+# Halfway in both directions, negative zero and a NaN with no high payload.
+graph.write_bytes(run('compile', 'cast', 'f32', 'bf16', 4))
+bits = struct.pack('<4I', 0x3f808000, 0x3f818000, 0x80000000, 0x7f800001)
+assert run('emulate', graph, data=bits) == struct.pack('<4H', 0x3f80, 0x3f82, 0x8000, 0x7fc0)
+run('compile', 'cast', 'i32', 'bf16', 1, reject=True)
+
 # Reject a byte image or fixed-point metadata on an unsigned halfword.
 wide = run('compile', 'cast', 'i8', 'u16', 3)
 graph.write_bytes(wide)
@@ -1063,6 +1099,32 @@ else:
         from import_onnx import bind_inputs, checked_graph
         node, info = helper.make_node, helper.make_tensor_value_info
 
+        # Pack a non-final axis, keeping the first of two equal minima.
+        x = np.array([[0, -1, -2], [-1, -1, -3], [-1, 0, -4]], '<f2')
+        g = helper.make_graph([node('ArgMin', ['x'], ['y'], axis=-2, keepdims=0)],
+                              'indices', [info('x', 10, x.shape)], [info('y', 7, [3])])
+        model = helper.make_model(g, opset_imports=[helper.make_opsetid('', 18)])
+        path = d / 'indices'
+        compile_sequence(model, None, work / 'npucc', path, fuse=True)
+        assert emulate(path, work / 'npucc', dict(x=x))['y'] == x.argmin(axis=0).astype('<i8').tobytes()
+
+        # Seeding the sum with the bias would lose it to cancellation.
+        # Publishing the product must retain its unbiased value.
+        x = np.array([[[1e10, -1e10]], [[2, 3]]], '<f4')
+        w = np.ones((2, 3), '<f4')
+        b = np.array([1, -2, 3], '<f4')
+        nodes = [node('MatMul', ['x', 'w'], ['m']), node('Add', ['b', 'm'], ['y'])]
+        params = [numpy_helper.from_array(v, name) for v, name in [(w, 'w'), (b, 'b')]]
+        for outputs in (['y'], ['y', 'm']):
+            g = helper.make_graph(nodes, 'bias', [info('x', 1, x.shape)],
+                                  [info(y, 1, [2, 1, 3]) for y in outputs], params)
+            model = helper.make_model(g, opset_imports=[helper.make_opsetid('', 18)])
+            path = d / ''.join(outputs)
+            compile_sequence(model, None, work / 'npucc', path, fuse=True)
+            assert json.loads((path / 'npu.json').read_text())['slots'] == len(outputs)
+            expect = {'y': x @ w + b, 'm': x @ w}
+            assert emulate(path, work / 'npucc', dict(x=x)) == {y: expect[y].tobytes() for y in outputs}
+
         # Both branches must see the unrounded product. One exposes NHWC
         # while pooling reads the same image in NCHW. The matrices reuse
         # different batch axes, so neither input needs a tiled copy.
@@ -1085,8 +1147,8 @@ else:
         # Only the split lengths are fixed. The mask is both public and a
         # Where input, and Gather must read a new signed index on each run.
         columns = np.array([1, 3], '<i8')
-        inputs = [info('x', 1, [2, 4]), info('indices', 7, [2]), info('lengths', 7, [2])]
-        outputs = [info('mask', 9, [2, 1]), info('p', 10, [2, 3]), info('mean', 1, [])]
+        inputs = [info('x', 1, ['rows_in', 4]), info('indices', 7, ['n']), info('lengths', 7, [2])]
+        outputs = [info('mask', 9, ['n', 1]), info('p', 10, ['n', 3]), info('mean', 1, [])]
         nodes = [node('Gather', ['x', 'indices'], ['rows']),
                  node('Split', ['rows', 'lengths'], ['left', 'right'], axis=1),
                  node('Constant', [], ['offset'], value_float=0.5),
@@ -1099,7 +1161,11 @@ else:
         with np.testing.assert_raises(ValueError):
             bind_inputs(model, {'lengths': columns.astype('<i4')})
         path = d / 'typed'
-        compile_sequence(bind_inputs(model, {'lengths': columns}), None, work / 'npucc', path, fuse=True)
+        with np.testing.assert_raises(ValueError):
+            bind_inputs(model, {}, shapes={'x': (2, 3)})
+        fixed = bind_inputs(model, {'lengths': columns}, shapes={'x': (2, 4), 'indices': (2,)})
+        assert fixed.graph.output[0].type.tensor_type.shape.dim[0].dim_value == 2
+        compile_sequence(fixed, None, work / 'npucc', path, fuse=True)
         x = np.arange(8, dtype='<f4').reshape(2, 4)
         for indices in ([-1, 0], [0, 1]):
             feeds = dict(x=x, indices=np.array(indices, '<i8'))
@@ -1135,6 +1201,22 @@ else:
         compile_sequence(model, None, work / 'npucc', path, fuse=True)
         assert emulate(path, work / 'npucc', dict(x=x))['y'] == np.array([[0,.5],[0,.5],[0,0]], 'f4').tobytes()
 
+        # The midpoint 2049 must round to half before Softmax and Equal.
+        # A live additive mask must survive the same boundary as -inf.
+        x = np.full((2, 3), 2048, '<f2')
+        bias = np.array([0, 1, -np.inf], '<f2')
+        nodes = [node('Add', ['x', 'bias'], ['scores']), node('Softmax', ['scores'], ['y']),
+                 node('Equal', ['scores', 'x'], ['same'])]
+        inputs = [info('x', 10, x.shape), info('bias', 10, bias.shape)]
+        outputs = [info('y', 10, x.shape), info('same', 9, x.shape)]
+        model = helper.make_model(helper.make_graph(nodes, 'mask', inputs, outputs),
+                                  opset_imports=[helper.make_opsetid('', 18)])
+        path = d / 'half-mask'
+        compile_sequence(model, None, work / 'npucc', path, fuse=True)
+        feeds = dict(x=x, bias=bias)
+        y, same = ReferenceEvaluator(model).run(None, feeds)
+        assert emulate(path, work / 'npucc', feeds) == dict(y=y.tobytes(), same=same.tobytes())
+
         # Probabilities near one expose rounding the denominator too early.
         x = np.array([0, -18, -18], dtype='<f4')
         model = helper.make_model(helper.make_graph([node('LogSoftmax', ['x'], ['y'])], 'logp',
@@ -1144,6 +1226,22 @@ else:
         compile_sequence(model, None, work / 'npucc', path, fuse=True)
         actual = np.frombuffer(emulate(path, work / 'npucc', dict(x=x))['y'], '<f4')
         np.testing.assert_allclose(actual, x - np.log1p(2*np.exp(-18.0)), rtol=1e-5, atol=0)
+
+        # Keep channel values independent when reducing one axis and
+        # enlarging another. Sizes follow the supplied axis order.
+        x = np.arange(42, dtype='<f4').reshape(3, 2, 7)
+        sizes = np.array([3, 5], dtype='<i8')
+        nodes = [node('Resize', ['x', '', '', 'sizes'], [mode], axes=[-1, 0], mode=mode,
+                      antialias=int(mode != 'nearest')) for mode in ('nearest', 'linear', 'cubic')]
+        outputs = [info(n.output[0], 1, [5, 2, 3]) for n in nodes]
+        model = helper.make_model(helper.make_graph(nodes, 'resize', [info('x', 1, x.shape)], outputs,
+                                  [numpy_helper.from_array(sizes, 'sizes')]),
+                                  opset_imports=[helper.make_opsetid('', 19)])
+        path = d / 'resize-axes'
+        compile_sequence(model, None, work / 'npucc', path, fuse=True)
+        actual = emulate(path, work / 'npucc', dict(x=x))
+        for v, ref in zip(outputs, ReferenceEvaluator(model).run(None, dict(x=x)), strict=True):
+            np.testing.assert_allclose(np.frombuffer(actual[v.name], '<f4'), ref.ravel(), rtol=1e-5, atol=2e-6)
 
         # The exported shape expression reads only metadata. Keep both byte
         # views visible, including the singleton axis on the first output.

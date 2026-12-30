@@ -42,9 +42,9 @@ int npu_emulate_buffer(struct npu_workspace *, struct npu_buffer canonical, cons
  * Integer operands wrap to their declared width after each operation.
  * Integer comparisons store BOOL8. EX_BOOL takes boolean inputs. */
 struct nbg_span;
-/* Binary32 MatMul. A nonnull right matrix becomes an embedded coefficient. */
+/* Binary32 MatMul. A shared embedded right matrix can include a final bias row. */
 size_t npu_product(struct npu_buffer, unsigned na, const uint32_t *a, unsigned nb, const uint32_t *b,
-                   const void *weights);
+                   const void *weights, int bias);
 size_t npu_expression(struct npu_buffer, unsigned format, unsigned rank, const uint32_t *sizes, unsigned runtime,
                       unsigned constants, const struct nbg_span *data, unsigned count, const struct shader_node *nodes);
 
@@ -69,11 +69,13 @@ size_t npu_slice_channels(struct npu_buffer, const uint32_t size[3], uint32_t fi
 /* Finite binary16. Each output consumes 1..8191 adjacent inputs.
  * Sum in binary32, multiply by the binary32 reciprocal for Mean, then
  * round to binary16. The SP flushes subnormals. Shapes are innermost first. */
-extern const char npu_reductions[][sizeof "mean"];
+extern const char npu_reductions[][sizeof "argmax-last"];
 size_t npu_reduce(struct npu_buffer, enum npu_reduction, unsigned rank, const uint32_t *sizes,
                   unsigned out_rank, const uint32_t *result);
 /* Finite binary32. Sum and Mean accumulate rounded addition errors
- * separately. Like expression-f32, arithmetic flushes subnormals. */
+ * separately. Like expression-f32, arithmetic flushes subnormals.
+ * ArgMax and ArgMin compare binary32 values (including subnormals
+ * and infinities) and return one INT64 index per row. Exclude NaNs. */
 size_t npu_reduce_f32(struct npu_buffer, enum npu_reduction, unsigned rank, const uint32_t *sizes,
                       unsigned out_rank, const uint32_t *result);
 /* Each packed row has cols logits. Negative infinity masks a score.

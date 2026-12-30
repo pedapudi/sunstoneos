@@ -285,7 +285,7 @@ def _fold_shapes(model, graph):
     signed = (TensorProto.INT32, TensorProto.INT64)
     indices = signed + (TensorProto.BOOL,)
     floats = (TensorProto.FLOAT, TensorProto.FLOAT16, TensorProto.DOUBLE)
-    coefficients = views | arithmetic.keys() | {'Cast', 'Neg', 'Abs', 'Sqrt', 'Div', 'Transpose', 'Min', 'Max',
+    coefficients = views | arithmetic.keys() | {'Cast', 'Neg', 'Abs', 'Sqrt', 'Div', 'Reciprocal', 'Transpose', 'Min', 'Max',
                                               'ConstantOfShape', 'ReduceMax', 'ReduceMin', 'Where', 'Equal'}
     constants = {t.name: t for t in graph.initializer}
     integers = {x for x, t in constants.items() if t.data_type in signed}
@@ -426,31 +426,45 @@ def _fold_shapes(model, graph):
     return shape_inference.infer_shapes(rewritten, check_type=True, strict_mode=True).graph
 
 
-def bind_inputs(model, tensors):
-    """Specialize only parameters explicitly supplied by the caller."""
+def bind_inputs(model, tensors, *, shapes=None):
+    """Fix selected extents without capturing data. Bind only explicit tensor values."""
     from copy import deepcopy
     from onnx import checker, numpy_helper
 
-    if not tensors:
-        raise ValueError('expected at least one named tensor to bind')
+    shapes = shapes or {}
+    if not tensors and not shapes:
+        raise ValueError('expected at least one named tensor or shape to bind')
     result = deepcopy(model)
     graph = result.graph
     inputs = {x.name: x for x in graph.input}
     symbols = {}
-    for name, array in tensors.items():
+    def specialize(name, dims):
         if name not in inputs:
             raise ValueError(f'{name!r} is not an input')
-        spec = inputs.pop(name).type.tensor_type
-        data = numpy_helper.from_array(array, name)
-        if data.data_type != spec.elem_type:
-            raise ValueError(f'wrong type for {name!r}')
+        spec = inputs[name].type.tensor_type
         if spec.HasField('shape'):
-            if len(spec.shape.dim) != array.ndim:
+            if len(spec.shape.dim) != len(dims):
                 raise ValueError(f'wrong rank for {name!r}')
-            for dim, n in zip(spec.shape.dim, array.shape):
+            for dim, n in zip(spec.shape.dim, dims):
                 if ((dim.HasField('dim_value') and n != dim.dim_value)
                         or (dim.dim_param and symbols.setdefault(dim.dim_param, n) != n)):
                     raise ValueError(f'wrong shape for {name!r}')
+        return spec
+
+    for name, dims in shapes.items():
+        if any(n <= 0 or n >= 1 << 63 for n in dims):
+            raise ValueError(f'expected positive extents for {name!r}')
+        spec = specialize(name, dims)
+        spec.shape.Clear()
+        spec.shape.SetInParent()
+        for n in dims:
+            spec.shape.dim.add(dim_value=n)
+    for name, array in tensors.items():
+        spec = specialize(name, array.shape)
+        data = numpy_helper.from_array(array, name)
+        if data.data_type != spec.elem_type:
+            raise ValueError(f'wrong type for {name!r}')
+        del inputs[name]
         # A graph input can have a default initializer. A supplied value
         # replaces that default rather than defining the same name twice.
         prior = next((t for t in graph.initializer if t.name == name), None)
@@ -524,8 +538,8 @@ def expand_standard(model):
     version = model.opset_import[0].version
     if not 7 <= version <= defs.onnx_opset_version():
         return model
-    from tensor_ops import _FULL, _COMPOSITES, lower_math
-    preserve = _FULL | _COMPOSITES | {'Range', 'Softmax'}
+    from tensor_ops import _PROMOTE, lower_math
+    preserve = _PROMOTE | {'Range'}
     functions = {('', s.name) for s in defs.get_all_schemas() if not s.domain
                  and s.name not in preserve and (s.has_function or s.has_context_dependent_function)}
     if any(('', n.op_type) in functions for n in model.graph.node):
@@ -534,7 +548,7 @@ def expand_standard(model):
             model = inliner.inline_selected_functions(model, sorted(functions), inline_schema_functions=True)
         except (RuntimeError, TypeError) as exc:
             raise ValueError('ONNX could not expand functions at the imported opset') from exc
-    if any(n.op_type in _COMPOSITES for n in model.graph.node) and version >= 9:
+    if any(n.op_type in _PROMOTE for n in model.graph.node) and version >= 9:
         onnx.checker.check_model(model)
         model = onnx.shape_inference.infer_shapes(model, check_type=True, strict_mode=True)
         g = _fold_shapes(model, _canonical_graph(model.graph, keep_outputs=True))
@@ -929,6 +943,8 @@ def main():
                              'Quote f16>qN or qN>f16 in --formats to convert a value for all consumers.')
     parser.add_argument('--bind', type=Path, metavar='FILE.npz',
                         help='specialize named ONNX inputs to these arrays at compile time')
+    parser.add_argument('--shape', action='append', default=[], metavar='NAME=DIM,...',
+                        help='fix the shape of a live input without binding its values. Repeat for more inputs.')
     parser.add_argument('--fuse', action='store_true',
                         help='Fuse private pointwise arithmetic pairs or calibrated and prequantized image chains.')
     parser.add_argument('--compiler', default=CACHE / 'build/npu-toolkit/npucc',
@@ -950,12 +966,20 @@ def main():
         parser.error(f'ONNX import requires the Python onnx package ({error})')
     try:
         model = onnx.load_model_from_string(args.model.read_bytes())
+        shapes = {}
+        for item in args.shape:
+            name, sep, dims = item.rpartition('=')
+            if not sep or not name or name in shapes:
+                parser.error('expected --shape NAME=DIM,... once per input')
+            shapes[name] = tuple(int(n) for n in dims.split(','))
         if args.bind:
             import numpy as np
             if args.bind.suffix != '.npz':
                 parser.error('--bind needs a named .npz archive')
             with np.load(args.bind, allow_pickle=False) as params:
-                model = bind_inputs(model, params)
+                model = bind_inputs(model, params, shapes=shapes)
+        elif shapes:
+            model = bind_inputs(model, {}, shapes=shapes)
         if args.sequence is not None:
             if args.affine or args.weight_scales:
                 parser.error('--sequence takes --formats or --calibrate without --weight-scales')

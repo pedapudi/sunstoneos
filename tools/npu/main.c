@@ -441,7 +441,8 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
             return npu_concat_u8(b, rank, rank-1-axis, count, shapes, scale(a[1]), number(a[2]));
         return npu_concat_axis(b, rank, rank-1-axis, count, shapes);
     }
-    if (n >= 6 && n <= 14 && (!strcmp(a[0], "matmul-f32") || !strcmp(a[0], "linear-f32"))) {
+    int bias = !strcmp(a[0], "linear-bias-f32");
+    if (n >= 6 && n <= 14 && (bias || !strcmp(a[0], "matmul-f32") || !strcmp(a[0], "linear-f32"))) {
         uint32_t x[6], z[6];
         int split = 1;
         while (split < n && strcmp(a[split], "x")) ++split;
@@ -454,7 +455,11 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
             if (!z[i] || z[i] > (UINT32_MAX - NPU_SMALL_BYTES) / bytes) return 0;
             bytes *= z[i];
         }
-        if (a[0][0] == 'm') return npu_product(b, na, x, nb, z, NULL);
+        if (a[0][0] == 'm') return npu_product(b, na, x, nb, z, NULL, 0);
+        if (bias) {
+            if (4*z[0] > UINT32_MAX - NPU_SMALL_BYTES - bytes) return 0;
+            bytes += 4*z[0];
+        }
         void *data = malloc(bytes);
         size_t result = 0;
         if (data && exact(stdin, data, bytes)) {
@@ -462,7 +467,7 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
                 out->bytes = bytes + NPU_SMALL_BYTES;
                 out->words = malloc(out->bytes);
             }
-            if (out->words) result = npu_product(*out, na, x, nb, z, data);
+            if (out->words) result = npu_product(*out, na, x, nb, z, data, bias);
         }
         free(data);
         return result;
@@ -638,11 +643,11 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
     }
     if (n >= 5 && (!strcmp(a[0], "reduce") || !strcmp(a[0], "reduce-f32"))) {
         unsigned op = 0;
-        while (op <= REDUCE_MIN && strcmp(a[1], npu_reductions[op])) ++op;
+        while (op <= REDUCE_ARGMIN_LAST && strcmp(a[1], npu_reductions[op])) ++op;
         int split = 2;
         while (split < n && strcmp(a[split], "to")) ++split;
         int nx = split - 2, ny = n - split - 1;
-        if (op > REDUCE_MIN || nx < 1 || nx > 6 || ny < 1 || ny > 6) return 0;
+        if (op > REDUCE_ARGMIN_LAST || nx < 1 || nx > 6 || ny < 1 || ny > 6) return 0;
         uint32_t x[6], y[6];
         for (int i = 0; i < nx; ++i) x[i] = number(a[split-1-i]);
         for (int i = 0; i < ny; ++i) y[i] = number(a[n-1-i]);
@@ -1007,6 +1012,7 @@ int main(int argc, char **argv)
               "npucc compile glu ROWS COLS [INPUT_F] OUTPUT_F\n"
               "npucc compile reciprocal DIMS... f16|F\n"
               "npucc compile reduce[-f32] sum|mean|max|min DIMS... to DIMS...\n"
+              "npucc compile reduce-f32 argmax[-last]|argmin[-last] DIMS... to DIMS...\n"
               "npucc compile softmax DIMS... [cols=N|row]\n"
               "npucc compile softmax-f32 DIMS... [cols=N]\n"
               "npucc compile softmax-u8 DIMS... XS XZ [cols=N|row] [u8]\n"
@@ -1047,6 +1053,7 @@ int main(int argc, char **argv)
               "npucc compile matmul|matmul-relu [B ...] R K C A_FL B_FL Y_FL\n"
               "npucc compile matmul-f32 [A ...] R K x [B ...] K C\n"
               "npucc compile linear-f32 [A ...] R K x [B ...] K C < weights-f32\n"
+              "npucc compile linear-bias-f32 [A ...] R K x K C < weights-then-bias-f32\n"
               "npucc compile matmul|matmul-relu [A ...] R K x [B ...] K C A_FL B_FL Y_FL\n"
               "Use compile --reference-layout for deployed encoder blocks.\n"
               "npucc compile subsample < parameters\n"

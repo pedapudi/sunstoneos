@@ -21,7 +21,7 @@ TYPES = {
 }
 
 
-_INTEGER = {'i8', 'u8', 'i16', 'u16', 'i32', 'u32', 'bool'}
+_INTEGER = {'i8', 'u8', 'i16', 'u16', 'i32', 'u32', 'i64', 'bool'}
 
 
 # Device wire codes follow nbg_format_bits, independently of ONNX enum values.
@@ -250,7 +250,7 @@ def typed(graph, ranges, formats, conversions, operands, version):
                 return [cmd], None
             restore = sorted(range(rank), key=order.__getitem__)
             return [*permute(src, dims, order, fmt), cmd, *permute(dims, src, restore, fmt)], None
-    if (len(graph.node) == 1 and n.op_type == 'MatMul' and graph.input
+    if (n.op_type == 'MatMul' and graph.input
             and all((conversions.get(v) or (formats[v] if formats else 'f32')) == 'f32'
                     for v in (*operands, n.output[0]))
             and all(v.type.tensor_type.elem_type == T.FLOAT for v in (*graph.input, *graph.output))):
@@ -260,9 +260,12 @@ def typed(graph, ranges, formats, conversions, operands, version):
         if len(graph.input) == 2:
             op, b, data = 'matmul-f32', shape(graph.input[1]), None
         else:
-            w, = graph.initializer
+            w = graph.initializer[0]
             op, b = 'linear-f32', tuple(w.dims)
             data = numpy_helper.to_array(w).astype('<f4', copy=False).tobytes()
+            if len(graph.node) == 2:
+                op = 'linear-bias-f32'
+                data += numpy_helper.to_array(graph.initializer[-1]).astype('<f4', copy=False).tobytes()
         return [['compile', op, *map(str, a), 'x', *map(str, b)]], data
     if (len(graph.node) == 1 and n.op_type in ('Add', 'Sub')
             and len(graph.input) == 2 and graph.input[0].type.tensor_type.elem_type == T.FLOAT16
@@ -286,8 +289,15 @@ def typed(graph, ranges, formats, conversions, operands, version):
             raise ValueError('Cast must preserve tensor extents')
         if fmt == out:
             return permute(shape(x), shape(y), range(len(shape(x))), fmt), None
-        if {fmt, out} <= {'f16', 'f32', 'i32', 'bool'} or {fmt, out} <= _INTEGER:
+        if out == 'bf16' and fmt in ('i32', 'u32'):
+            return
+        types = {fmt, out}
+        if types <= _INTEGER or types <= (_INTEGER - {'i64'}) | {'f16', 'f32', 'bf16'}:
             return [['compile', 'cast', fmt, out, *map(str, shape(x) or (1,))]], None
+        return
+    if len(graph.node) == 1 and n.op_type in REDUCTIONS and fmt in ('f16', 'f32'):
+        if out == ('i64' if n.op_type in ('ArgMin', 'ArgMax') else fmt):
+            return reduction(graph, fmt), None
         return
     if fmt != out:
         return
@@ -308,8 +318,6 @@ def typed(graph, ranges, formats, conversions, operands, version):
             raise ValueError('Concat inputs require the same storage')
         cmd, _ = concat_args(graph, version, None, wire=fmt)
         return [cmd], None
-    if n.op_type in REDUCTIONS and fmt in ('f16', 'f32'):
-        return reduction(graph, fmt), None
     if n.op_type in ('GatherND', 'GatherElements') and fmt in ('f16', 'f32', 'i32') and len(graph.input) == 2:
         src, idx = shape(x), shape(graph.input[1])
         kind = storage(graph.input[1])
@@ -361,7 +369,8 @@ def gather(graph, fmt):
     return ['compile', 'gather-' + kind, fmt, str(axis), str(len(src)), *map(str, src + idx)]
 
 
-REDUCTIONS = {'ReduceSum': 'sum', 'ReduceMean': 'mean', 'ReduceMax': 'max', 'ReduceMin': 'min'}
+REDUCTIONS = {'ReduceSum': 'sum', 'ReduceMean': 'mean', 'ReduceMax': 'max', 'ReduceMin': 'min',
+              'ArgMax': 'argmax', 'ArgMin': 'argmin'}
 
 
 def reduction(graph, fmt):
@@ -372,8 +381,14 @@ def reduction(graph, fmt):
     dims = shape(graph.input[0])
     dst = shape(graph.output[0])
     attrs = {a.name: helper.get_attribute_value(a) for a in n.attribute}
+    op = REDUCTIONS[n.op_type]
+    index = n.op_type in ('ArgMin', 'ArgMax')
     axes = attrs.get('axes', ())
-    if len(n.input) == 2 and n.input[1]:
+    if index:
+        axes = [attrs.get('axis', 0)]
+        if attrs.get('select_last_index'):
+            op += '-last'
+    elif len(n.input) == 2 and n.input[1]:
         arg = next(t for t in graph.initializer if t.name == n.input[1])
         if len(arg.dims) != 1 or arg.data_type != T.INT64:
             raise ValueError('expected an INT64 vector of reduction axes')
@@ -394,7 +409,10 @@ def reduction(graph, fmt):
     order = sorted(range(rank), key=reduced.__contains__)
     packed = tuple(dims[i] for i in order)
     commands = [] if order == list(range(rank)) else permute(dims, packed, order, fmt)
-    commands.append(['compile', 'reduce' if fmt == 'f16' else 'reduce-f32', REDUCTIONS[n.op_type], *map(str, packed or (1,)),
+    if index and fmt == 'f16':
+        commands.append(['compile', 'cast', 'f16', 'f32', *map(str, packed)])
+        fmt = 'f32'
+    commands.append(['compile', 'reduce' if fmt == 'f16' else 'reduce-f32', op, *map(str, packed or (1,)),
                      'to', *map(str, dst or (1,))])
     return commands
 
@@ -470,6 +488,9 @@ def _expression(groups, start, values, constants, formats, conversions, uses, ve
     if fmt not in ('f16', 'f32') and fmt not in _INTEGER:
         return
     allowed = _HALF if fmt == 'f16' else _FULL if fmt == 'f32' else _LOGIC if fmt == 'bool' else _INT_OPS
+    if fmt == 'i64':
+        allowed = allowed - {'Mul', 'BitShift', 'Abs', 'Relu', 'Sign', 'Neg'}
+    limit = 5 if fmt == 'i64' else 10
     if first.op_type not in allowed:
         return
     dims = shape(values[first.output[0]])
@@ -509,7 +530,7 @@ def _expression(groups, start, values, constants, formats, conversions, uses, ve
                     del remaining[a]
             else:
                 external[a] = None
-        if len(external) > 8 or len(external) + len(ops) >= 256:
+        if len(external) > min(8, limit) or len(external) + len(ops) >= 256:
             break
         ops.append((code, tuple(n.input), y))
         if not remaining:
@@ -538,7 +559,7 @@ def _expression(groups, start, values, constants, formats, conversions, uses, ve
             last[x] -= 1
             live -= not last[x]
         live += 1
-        if live > 10:
+        if live > limit:
             return _expression([groups[start]], 0, values, constants, formats, conversions, uses, version, False)
         index[y] = str(len(index))
     prefix, data = _coefficients(params, constants, dims, fmt) if params else ([], None)
@@ -550,11 +571,36 @@ def _expression(groups, start, values, constants, formats, conversions, uses, ve
     return count, args, y, (cmd, data), fmt, physical
 
 
+def _linear_bias(first, second, values, constants, uses):
+    import numpy as np
+
+    # A single shared matrix leaves its bias at the next row for every batch.
+    if len(first) != 1 or len(second) != 1:
+        return False
+    mul, add = first[0], second[0]
+    if mul.op_type != 'MatMul' or add.op_type != 'Add' or add.attribute:
+        return False
+    x = mul.output[0]
+    w = constants.get(mul.input[1])
+    if (uses[x] != 1 or x not in add.input or w is None or w.data_type != T.FLOAT
+            or len(w.dims) < 2 or math.prod(w.dims[:-2]) != 1):
+        return False
+    c = constants.get(add.input[1] if add.input[0] == x else add.input[0])
+    return (c is not None and c.data_type == T.FLOAT and len(c.dims) and c.dims[-1] == w.dims[-1]
+            and math.prod(c.dims[:-1]) == 1 and len(c.dims) <= len(shape(values[x]))
+            and np.isfinite(numpy_helper.to_array(c)).all())
+
+
 def regions(stages, values, constants, formats, conversions, uses, version, fuse):
     """Preserve specialized lowering whenever it already owns a group."""
     groups = list(stages)
     i = 0
     while i < len(groups):
+        if (fuse and formats is None and version >= 7 and i + 1 < len(groups)
+                and _linear_bias(groups[i], groups[i+1], values, constants, uses)):
+            yield groups[i] + groups[i+1], None
+            i += 2
+            continue
         expr = _expression(groups, i, values, constants, formats, conversions, uses, version, fuse)
         if expr is None:
             yield groups[i], None
@@ -565,9 +611,11 @@ def regions(stages, values, constants, formats, conversions, uses, version, fuse
 
 # ONNX function bodies with a dynamic axis loop or a numerically fragile
 # intermediate can use a simpler definition when the rank is already known.
-_WINDOWS = {'Conv', 'AveragePool', 'MaxPool', 'Pad'}
-_COMPOSITES = _WINDOWS | {'GlobalAveragePool', 'GlobalMaxPool', 'MatMul', 'Gemm', 'Einsum',
-                          'LayerNormalization', 'RMSNormalization', 'LogSoftmax', 'ReduceLogSumExp',
+_WINDOWS = {'Conv', 'ConvTranspose', 'AveragePool', 'MaxPool', 'Pad'}
+_NORMALIZE = {'BatchNormalization', 'InstanceNormalization', 'MeanVarianceNormalization',
+              'LayerNormalization', 'RMSNormalization', 'GroupNormalization', 'LpNormalization'}
+_COMPOSITES = _WINDOWS | _NORMALIZE | {'GlobalAveragePool', 'GlobalMaxPool', 'MatMul', 'Gemm', 'Einsum',
+                          'Resize', 'LogSoftmax', 'ReduceLogSumExp',
                           'Sigmoid', 'Softplus', 'Log1p', 'Tanh', 'Swish', 'Sum', 'Mean', 'Min', 'Max'}
 
 
@@ -614,6 +662,9 @@ def equation(text, dims):
     return terms, result
 
 
+_PROMOTE = _FULL | _COMPOSITES | {'Softmax', 'ReduceMin', 'ReduceMax'}
+
+
 def lower_math(model):
     """Use ordinary ONNX nodes so these formulas share broadcasting, fusion and reductions."""
     version = model.opset_import[0].version
@@ -656,6 +707,85 @@ def lower_math(model):
             return emit(op, x, axes=axes, **attrs)
         return emit(op, x, vector(axes), **attrs)
 
+    def normalize(n, a, dims, axis):
+        op, x, y = n.op_type, n.input[0], n.output[0]
+        rank = len(dims)
+        if op == 'LpNormalization':
+            p = a.get('p', 2)
+            if p not in (1, 2):
+                raise ValueError('expected L1 or L2 normalization')
+
+            def nonzero(z):
+                return emit('Where', emit('Equal', z, lit(0)), lit(1), z)
+
+            # Scale before squaring to keep large and tiny finite rows in range.
+            largest = reduce('ReduceMax', emit('Abs', x), [axis])
+            x = emit('Div', x, nonzero(largest))
+            norm = reduce('ReduceSum', emit('Abs', x) if p == 1 else emit('Mul', x, x), [axis])
+            emit('Div', x, nonzero(norm if p == 1 else emit('Sqrt', norm)), dst=y)
+            return
+        mvn = op == 'MeanVarianceNormalization'
+        layer = op == 'LayerNormalization'
+        batch = op == 'BatchNormalization'
+        group = op == 'GroupNormalization'
+        axes = list(range(axis, rank))
+        gamma = bias = None
+        if mvn:
+            axes = a.get('axes', [0, 2, 3]) or list(range(rank))
+            if any(not -rank <= i < rank for i in axes) or len({i % rank for i in axes}) != len(axes):
+                raise ValueError('invalid normalization axes')
+        elif layer or op == 'RMSNormalization':
+            gamma = n.input[1]
+            bias = n.input[2] if len(n.input) > 2 else None
+        else:
+            if batch and (a.get('training_mode') or any(n.output[1:])):
+                raise ValueError('only inference BatchNormalization has fixed statistics')
+            if not rank or (not batch and rank < 3):
+                raise ValueError(f'invalid {op} input rank')
+            channels = dims[1] if rank > 1 else 1
+            size = channels
+            extra = rank - 2
+            if group:
+                groups = a['num_groups']
+                if groups <= 0 or channels % groups or min(dims) <= 0:
+                    raise ValueError('expected a whole number of channels per group')
+                x = emit('Reshape', x, vector([dims[0], groups, math.prod(dims[1:]) // groups]))
+                if version < 21:
+                    size, extra = groups, 1
+
+            def param(name):
+                t = values[name]
+                if not t.HasField('shape') or [d.dim_value for d in t.shape.dim] != [size]:
+                    raise ValueError(f'invalid {op} channel parameter')
+                return emit('Reshape', name, vector([size] + [1] * extra)) if extra > 0 else name
+
+            gamma, bias = map(param, n.input[1:3])
+            axes = [2] if group else list(range(2, rank))
+        if batch:
+            mean, variance = map(param, n.input[3:])
+            x = emit('Sub', x, mean)
+        else:
+            if op != 'RMSNormalization':
+                mean = reduce('ReduceMean', x, axes, dst=n.output[1] if layer and len(n.output) > 1 else None)
+                x = emit('Sub', x, mean)
+            # E[x^2] - E[x]^2 loses the variance for large common offsets.
+            variance = reduce('ReduceMean', emit('Mul', x, x), axes)
+        eps = lit(a.get('epsilon', 1e-9 if mvn else 1e-5))
+        if mvn:
+            emit('Div', x, emit('Add', emit('Sqrt', variance), eps), dst=y)
+            return
+        sigma = emit('Sqrt', emit('Add', variance, eps))
+        inv = emit('Reciprocal', sigma, dst=n.output[2] if layer and len(n.output) > 2 else None)
+        x = emit('Mul', x, inv)
+        if group and version >= 21:
+            x = emit('Reshape', x, vector(dims))
+        x = emit('Mul', x, gamma, dst=None if bias else y)
+        if bias:
+            legacy = group and version < 21
+            x = emit('Add', x, bias, dst=None if legacy else y)
+            if legacy:
+                emit('Reshape', x, vector(dims), dst=y)
+
     def product(n, attrs):
         from numpy import broadcast_shapes
 
@@ -678,11 +808,7 @@ def lower_math(model):
             a, b = (s[:-2] for s in dims)
             batch = math.prod(broadcast_shapes(a, b))
             if all(math.prod(s) in (1, batch) for s in (a, b)):
-                if values[args[0]].elem_type == T.FLOAT:
-                    result.append(n)
-                else:
-                    z = emit('MatMul', *(emit('Cast', x, to=T.FLOAT) for x in args))
-                    emit('Cast', z, to=T.FLOAT16, dst=n.output[0])
+                result.append(n)
                 return
         if n.op_type == 'Einsum':
             labels, target = equation(attrs['equation'].decode('ascii'), dims)
@@ -699,7 +825,6 @@ def lower_math(model):
 
         # Reuse an embedded right table by swapping sides and restoring
         # output order. Constant transposes fold before device dispatch.
-        half = values[args[0]].elem_type == T.FLOAT16
         if len(args) == 2 and args[0] in constants and args[1] not in constants:
             args.reverse()
             labels.reverse()
@@ -724,8 +849,6 @@ def lower_math(model):
 
         ports = []
         for x, axes, shape in zip(args, labels, dims):
-            if half:
-                x = emit('Cast', x, to=T.FLOAT)
             if len(set(axes)) != len(axes):
                 raise ValueError('repeated axes in one operand require a diagonal')
             # Singleton axes contribute no address term. Drop broadcast
@@ -761,12 +884,10 @@ def lower_math(model):
         if attrs.get('alpha', 1) != 1:
             z = emit('Mul', z, lit(attrs['alpha']))
         if n.op_type == 'Gemm' and len(n.input) > 2 and n.input[2] and attrs.get('beta', 1) != 0:
-            c = emit('Cast', n.input[2], to=T.FLOAT) if half else n.input[2]
+            c = n.input[2]
             if attrs.get('beta', 1) != 1:
                 c = emit('Mul', c, lit(attrs['beta']))
             z = emit('Add', z, c)
-        if half:
-            z = emit('Cast', z, to=T.FLOAT16)
         if z in args:
             emit('Identity', z, dst=n.output[0])
         else:
@@ -779,7 +900,40 @@ def lower_math(model):
         correction = emit('Sub', x, emit('Sub', u, lit(1)))
         return emit('Add', emit('Log', u), emit('Div', correction, u), dst=dst)
 
+    # Promote an operator as a unit. Only its declared half outputs round,
+    # so comparisons stay boolean and normalization statistics stay FP32.
+    # Half Add, Sub, Softmax and mask reductions reject -inf.
+    wide = {}
+    half = {x for x, t in values.items() if t.elem_type == T.FLOAT16}
+
+    def widened(x):
+        from copy import copy
+        name = fresh()
+        values[name] = copy(values[x])
+        values[name].elem_type = T.FLOAT
+        return name
+
     for n in g.node:
+        op = n.op_type
+        if (op not in _PROMOTE or op == 'Resize' or half.isdisjoint(n.input)
+                or (op in _HALF and len(n.input) == (2 if op in _BINARY else 1))):
+            result.append(n)
+            continue
+        for i, x in enumerate(n.input):
+            if x in half:
+                if x not in wide:
+                    wide[x] = emit('Cast', x, to=T.FLOAT, dst=widened(x))
+                    if x in constants:
+                        constants.add(wide[x])
+                n.input[i] = wide[x]
+        result.append(n)
+        for i, y in enumerate(n.output):
+            if y in half:
+                n.output[i] = widened(y)
+                emit('Cast', n.output[i], to=T.FLOAT16, dst=y)
+
+    nodes, result = result, []
+    for n in nodes:
         op = n.op_type
         if op not in _COMPOSITES or not n.input or n.input[0] not in values:
             result.append(n)
@@ -787,8 +941,15 @@ def lower_math(model):
         x, y = n.input[0], n.output[0]
         t = values[x]
         a = {a.name: helper.get_attribute_value(a) for a in n.attribute}
-        if op in ('MatMul', 'Gemm', 'Einsum') and t.elem_type in (T.FLOAT, T.FLOAT16):
+        if op in ('MatMul', 'Gemm', 'Einsum') and t.elem_type == T.FLOAT:
             product(n, a)
+            continue
+        if op == 'Resize' and t.elem_type in (T.FLOAT, T.FLOAT16, T.INT32):
+            from resample import resize
+            if resize(n, a, t, emit, vector, lit, reduce, g, version) == x:
+                emit('Reshape', x, vector([d.dim_value for d in t.shape.dim]), dst=y)
+            else:
+                result[-1].output[0] = y
             continue
         integer_extrema = op in ('Min', 'Max') and TYPES.get(t.elem_type) in _INTEGER
         if ((t.elem_type != T.FLOAT and not integer_extrema) or not t.HasField('shape')
@@ -804,24 +965,12 @@ def lower_math(model):
         if op in ('GlobalAveragePool', 'GlobalMaxPool'):
             reduce('ReduceMean' if op == 'GlobalAveragePool' else 'ReduceMax', x, list(range(2, rank)), dst=y)
             continue
-        if op in ('LayerNormalization', 'RMSNormalization', 'LogSoftmax'):
+        if op in ('LayerNormalization', 'RMSNormalization', 'LpNormalization', 'LogSoftmax'):
             if not -rank <= axis < rank:
                 raise ValueError(f'invalid {op} axis')
             axis %= rank
-        if op in ('LayerNormalization', 'RMSNormalization'):
-            axes = list(range(axis, rank))
-            if op == 'LayerNormalization':
-                mean = reduce('ReduceMean', x, axes, dst=n.output[1] if len(n.output) > 1 else None)
-                x = emit('Sub', x, mean)
-            # Center before squaring. E[x^2] - E[x]^2 loses the variance
-            # when an input has a large common offset.
-            variance = reduce('ReduceMean', emit('Mul', x, x), axes)
-            sigma = emit('Sqrt', emit('Add', variance, lit(a.get('epsilon', 1e-5))))
-            inv = emit('Reciprocal', sigma, dst=n.output[2] if len(n.output) > 2 else None)
-            bias = n.input[2] if len(n.input) > 2 else None
-            scaled = emit('Mul', emit('Mul', x, inv), n.input[1], dst=None if bias else y)
-            if bias:
-                emit('Add', scaled, bias, dst=y)
+        if op in _NORMALIZE:
+            normalize(n, a, tuple(d.dim_value for d in t.shape.dim), axis)
         elif op in ('LogSoftmax', 'ReduceLogSumExp'):
             axes = [axis] if op == 'LogSoftmax' else a.get('axes')
             if len(n.input) > 1 and n.input[1]:
