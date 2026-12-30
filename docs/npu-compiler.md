@@ -19,6 +19,13 @@ opset. The compiler evaluates constant subgraphs, then turns live operations
 into transfers, expressions, reductions and specialized kernels. An input
 can determine a shape or a type without becoming a device buffer.
 
+The compiler chooses byte kernels one region at a time. A private
+dequantize, operation and quantize chain can use a fused byte kernel
+when its layout, scales and rounding match. Surrounding operations
+still use their own types. A constant result has one output and no
+input buffer. The loader checks that embedded copies cover the output
+in order and that each source offset matches its destination offset.
+
 For example, reducing the middle axis of a three-dimensional tensor first
 moves that axis to the end. The reduction then reads contiguous rows and
 writes the requested output shape. A comparison consumed within an

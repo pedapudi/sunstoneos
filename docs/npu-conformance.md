@@ -24,6 +24,23 @@ direct average difference from emulation was 5.96 × 10⁻⁸.
 
 ## Typed graphs
 
+In [run 1798600317184854806-c19d4242](evidence/npu.jsonl), the final
+18 bytes of a 65,537-row FP16 GatherND differed on 3-1. The first
+difference was the untouched fill byte. Emulation had passed. Splitting
+a long dispatch axis across two coordinates fixed the same input.
+[Run 1798600889982258800-445aaddf](evidence/npu.jsonl) matched all
+2,228,578 bytes. It exercised all three axes with a reduction, prefix
+sum and batched product, plus embedded INT64 indices, a constant Shape
+result, inferred reduction axes and mixed LiteRT byte and FP32 regions.
+The test does not identify which hardware field limited the coordinate.
+
+[Run 1798598546286511894-52fa2a27](evidence/npu.jsonl) completed 33
+linked graphs in 882 µs. Integer quotients and remainders, prefix sums,
+mixed integer products and ties-to-even quantization matched all 1,573
+bytes. The 32 FP32 results for combined Log1p, Expm1 and Pow preserved
+signed zeros and met 10⁻⁵ relative tolerance. Nine bytes differed from
+emulation. The largest absolute error was 5.96 × 10⁻⁸.
+
 In [run 1798596883900347378-e6d84ac7](evidence/npu.jsonl), diagonal
 contraction, signed extrema, product and average pooling matched all 796
 emulator bytes. Full windows use one constant reciprocal. Clipped windows
@@ -720,6 +737,14 @@ input. Both compilers retained their own logits on every frame. Native
 wall time fell to 185.06 µs versus 160.46 µs for the SDK. Device time
 was 169.63 versus 145.85 µs. Native read and write counts fell to 34,624
 and 7,508 per frame.
+
+[Run 1798598672254094604-3510cfca](evidence/npu.jsonl) shared padded
+inputs across residual branches when doing so saved traffic. The pack
+fell to 19 jobs and 396 KiB. The SDK simulator reproduced all 88,066
+observed native bytes. On 3-1 each compiler matched its own predictions
+over the 48-frame comparison. The native and SDK means were 175.12 and
+162.40 µs per frame, including 159.89 and 147.69 µs of device time.
+The two compilers still differ on the inputs above.
 
 The first filter differed at column 20 on the random input. The
 accumulator was 3,180. A single scale and rounding step took 6.499562

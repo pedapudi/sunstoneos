@@ -18,7 +18,7 @@ silicon in low bits on inverse trigonometric functions and Erf.
 On [Inception](npu-conformance.md#inception), shared SRAM rings and
 streaming filters beat the reference by 1.8% with identical score codes.
 The [signed classifier](npu-conformance.md#signed-image-classifier)
-still takes 15% longer. Keep the observed rounding differences separate
+still takes 7.8% longer. Keep the observed rounding differences separate
 from scheduling changes.
 Earlier linked FP32 products,
 attention, convolution and pooling agreed with ONNX and LiteRT within
@@ -32,9 +32,7 @@ five score pairs at 2.65 ms per image against 2.95 ms for the published
 graph. With [interleaved RGB](npu-conformance.md#interleaved-rgb) MobileNetV1
 took 1.370 ms versus 1.421 ms for the SDK, with identical scores. MobileNetV2
 took 1.371 ms versus 1.536 ms. Each matched its own emulator. Residual
-rounding differs between compilers. [Inception](npu-conformance.md#inception)
-matched all scores in 2.860 ms versus 2.582 ms. The [signed classifier](npu-conformance.md#signed-image-classifier)
-took 226 µs versus 163 µs. Both [MobileDet](npu-conformance.md#object-detection)
+rounding differs between compilers. Both [MobileDet](npu-conformance.md#object-detection)
 outputs matched native emulation on a photo. The final CPU decoder has host evidence.
 [Sin and Exp](npu-conformance.md#finite-binary16-inputs) matched
 independent math on every finite half input. The host rebuilds the deployed

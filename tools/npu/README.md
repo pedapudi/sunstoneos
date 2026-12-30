@@ -57,6 +57,13 @@ or a constant operand that needs a port uses a device copy from embedded
 data. The copy takes no runtime input. Changing a bound value requires
 recompilation. Leave changing data such as row indices unbound.
 
+When declared shapes determine the effect of a private shape parameter,
+the compiler can derive it. For example, reducing `[3,2,2]` to `[3,1,2]`
+while keeping dimensions determines axis 1. If axes are ambiguous,
+bind them explicitly. A fixed branch, a loop with a known trip count
+and invariant continuation, or a fixed-length scan can be expanded
+before scheduling. Runtime-dependent termination needs another path.
+
 Device tensors have one to six positive extents. The plan records
 scalars separately from one-element vectors. A model that needs an
 unimplemented operation, runtime allocation or a custom function with no
