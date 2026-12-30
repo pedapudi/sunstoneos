@@ -6,7 +6,7 @@ typedef uint32_t u32;
 enum { ADD = 1, MOV = 9, BRANCH = 0x16, DOT = 0x45, SWIZZLE = 0x2b, LOAD = 0x34, STORE = 0x35, CLAMP = 0x36,
        ADDSAT = 0x3b, MULLO = 0x3c, MULHI = 0x40, IMAD = 0x4c, ABS = 0x57,
        LSHIFT = 0x59, RSHIFT = 0x5a, XOR = 0x5e, TABLE_LOAD = 0x79 };
-enum { TEMP = 0, UNIFORM = 2, CONTROL = 4, IMMEDIATE = 7, S32 = 1, S8 = 2, U32 = 6, U8 = 7 };
+enum { TEMP = 0, UNIFORM = 2, CONTROL = 4, IMMEDIATE = 7, S32 = 1, S8 = 2, S16 = 5, U32 = 6, U8 = 7 };
 enum { X = 0, Y = 0x55, Z = 0xaa, W = 0xff, XYZW = 0xe4, XYWW = 0xf4 };
 enum { INPUT = 0, TABLE = 2, OUTPUT = 4, LIMIT = 6, STEP = 7 };
 
@@ -560,6 +560,93 @@ u32 shader_dot_bytes(u32 points, u32 rows, u32 k, u32 outputs, u32 groups,
     shader_dispatch_group(shader_setup(p), instructions, lanes+partial, 4, y, z,
                           (points+15)/16, rows/y, outputs/filters/z);
     return instructions*16;
+}
+
+static u32 *load_i16(u32 *p, u32 dst, u32 unpack)
+{
+    shader_instruction(p, LOAD, S16, dst, 0);
+    p[0] |= 3u << 27;
+    shader_source(p, 0, UNIFORM, INPUT, XYZW);
+    shader_source(p, 1, TEMP, 0, XYWW);
+    immediate(p, 0);
+    /* Sign-extend four packed int16 values from two words into four signed lanes. */
+    shader_instruction(p + 4, LSHIFT, U32, dst, 15);
+    shader_source(p + 4, 0, TEMP, dst, 0x50); /* xxyy */
+    shader_source(p + 4, 2, UNIFORM, unpack, XYZW);
+    return vector(p + 8, RSHIFT, S32, dst, dst, IMMEDIATE, 16, 0);
+}
+
+u32 shader_requant_u8(u32 points, u32 rows, u32 channels, u32 windows,
+                      int zero, u32 *code, u32 *state, int right_only)
+{
+    enum { UNPACK = 8 };
+    memset(code, 0, REQUANT_PROGRAM_BYTES);
+    u32 *p = skip_edge(code, 0, X, OUTPUT);
+    if (windows == 1) {
+        plane(p, INPUT, 0);
+        p = load_i16(p + 4, 2, UNPACK);
+    } else {
+        /* Sum B consecutive channel-major int16 planes into t2 before adding K_const. */
+        shader_instruction(p, MULLO, U32, 1, 1);
+        shader_source(p, 0, TEMP, 0, Z);
+        shader_source(p, 1, UNIFORM, STEP, W);
+        shader_instruction(p + 4, IMAD, U32, 0, 8);
+        shader_source(p + 4, 0, TEMP, 1, X);
+        shader_source(p + 4, 1, UNIFORM, INPUT + 1, X);
+        shader_source(p + 4, 2, UNIFORM, INPUT, X);
+        shader_instruction(p + 8, MOV, S32, 2, 15);
+        immediate(p + 8, 0);
+        shader_instruction(p + 12, MOV, U32, 1, 1);
+        immediate(p + 12, 0);
+        p += 16;
+        u32 loop = (p - code) / 4;
+        p = load_i16(p, 3, UNPACK);
+        p = vector(p, ADD, S32, 2, 2, TEMP, 3, XYZW);
+        shader_instruction(p, ADD, U32, 0, 8);
+        shader_source(p, 0, TEMP, 0, W);
+        shader_source(p, 2, UNIFORM, INPUT + 1, X);
+        shader_instruction(p + 4, ADD, U32, 1, 1);
+        shader_source(p + 4, 0, TEMP, 1, X);
+        immediate(p + 4, 1);
+        shader_instruction(p + 8, BRANCH, U32, UINT32_MAX, 0);
+        p[8] |= 2u << 6; /* LT */
+        shader_source(p + 8, 0, TEMP, 1, X);
+        shader_source(p + 8, 1, UNIFORM, STEP, W);
+        p[11] |= loop << 7;
+        p += 12;
+    }
+    /* Load this channel's [multiplier, shift, K_const, 0] row into t1. */
+    shader_instruction(p, MOV, S32, 1, 1);
+    immediate(p, 0);
+    shader_instruction(p + 4, MOV, S32, 1, 2);
+    shader_source(p + 4, 2, TEMP, 0, Z);
+    shader_instruction(p + 8, TABLE_LOAD, S8, 1, 0);
+    p[8] |= 15u << 27;
+    shader_source(p + 8, 0, UNIFORM, TABLE, XYZW);
+    shader_source(p + 8, 1, TEMP, 1, 0x54); /* xyyy */
+    immediate(p + 8, 0);
+    p = vector(p + 12, ADD, S32, 2, 2, TEMP, 1, Z);
+    p = shader_scale_q31(p, 0, right_only);
+    plane(p, OUTPUT, 0);
+    u32 instructions = (store_i8(p + 4) - code) / 4;
+    code[3] |= instructions << 7;
+
+    p = shader_prologue(state);
+    u32 depth = channels * windows;
+    u32 in_desc[] = {0, 2 * points, rows << 16 | points,
+                     0x444040f1u | (rows > 1 || depth > 1 ? 0x1000u : 0u),
+                     2 * points * rows, depth, 0x10d810b0u, 0};
+    p = shader_uniform(p, INPUT * 4, in_desc);
+    p = shader_uniform(p, INPUT * 4 + 4, in_desc + 4);
+    p = dot_image(p, TABLE, 16, channels, 1);
+    p = dot_image(p, OUTPUT, points, rows, channels);
+    p = shader_uniform(p, LIMIT * 4, (u32[]){0, 255, zero, 0xc840});
+    p = shader_uniform(p, STEP * 4, (u32[]){31, 1, 0, windows == 1 ? 0 : windows});
+    p = shader_uniform(p, UNPACK * 4, (u32[]){16, 0, 16, 0});
+    u32 y = shader_group(rows), z = shader_group(channels);
+    shader_dispatch_group(shader_setup(p), instructions, 5, 4, y, z,
+                          (points + 15) / 16, rows / y, channels / z);
+    return instructions * 16;
 }
 
 static u32 *clamp_lanes(u32 *p, u32 dst, u32 src, u32 limit)

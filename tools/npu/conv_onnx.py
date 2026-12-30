@@ -62,6 +62,181 @@ def _window(node, dims, kernel):
     return attrs, strides, dilation, pads, extents, direct
 
 
+_I32_MIN, _I32_MAX = -(1 << 31), (1 << 31) - 1
+_WIN_STEP = 65535
+_VIP_SRAM_WORK = (512 - 96) * 1024
+
+
+def _pad_arg(pads):
+    return str(pads[0]) if len(set(pads)) == 1 else ','.join(map(str, pads))
+
+
+def _q31_factors(xs, scales, ys, signed=False):
+    # LiteRT's legacy UINT8 multiplier rounds the scale product to
+    # binary32. Signed filters multiply in double. Both divide in double.
+    precision = np.float64 if signed else np.float32
+    products = precision(xs) * np.asarray(scales, dtype=precision)
+    return [q31(float(product) / ys) for product in products]
+
+
+def _qlinear_window(node, params, x):
+    kernel = params.get(node.input[3])
+    if kernel is None or not all(name in params for name in node.input[1:3]):
+        raise ValueError('expected constant filters, input scale and zero point')
+    dims = [d.dim_value for d in x.shape.dim]
+    attrs, strides, dilation, pads, extents, direct = _window(node, dims, kernel)
+    oh, ow = (1 + (d + a + b - k) // s
+              for d, a, b, k, s in zip(dims[2:], pads, pads[2:], extents, strides))
+    return kernel, dims, attrs, strides, dilation, pads, direct, oh, ow
+
+
+def _q31_bounds(mult, shift, yz, dom_lo, dom_hi):
+    """Return active [a_min, a_max] (or None for constant output) and window count for one channel."""
+    if (not 0 <= mult <= _I32_MAX or not -31 <= shift <= 0 or not 0 <= yz <= 255
+            or dom_lo < _I32_MIN or dom_hi > _I32_MAX or dom_lo > dom_hi):
+        return None
+    right = -shift
+
+    def quant(a):
+        h = (a * mult + (1 << 30)) >> 31
+        if not right:
+            return h
+        mag = (abs(h) + (1 << (right - 1))) >> right
+        return -mag if h < 0 else mag
+
+    q_lo, q_hi = (0, 0) if not mult else (quant(dom_lo), quant(dom_hi))
+    t_lo, t_hi = -yz, 255 - yz
+    if not mult or q_lo == q_hi or t_lo >= q_hi or t_hi <= q_lo:
+        return None, 1
+    if t_lo < q_lo:
+        a_min = dom_lo
+    else:
+        h_lo = t_lo if not right else (t_lo << right) + (1 << (right - 1)) - (t_lo >= 0)
+        a_min = ((h_lo << 31) + ((1 << 30) - 1)) // mult
+    if t_hi > q_hi:
+        a_max = dom_hi
+    else:
+        h_hi = t_hi if not right else (t_hi << right) - (1 << (right - 1)) + (t_hi <= 0)
+        a_max = -(-((h_hi << 31) - (1 << 30)) // mult)
+    return (a_min, a_max), (a_max - a_min + _WIN_STEP - 1) // _WIN_STEP
+
+
+def _q31_left(active, dom_lo, dom_hi, windows):
+    """Choose leftmost preserved accumulator L for `windows` contiguous INT16 windows, or None."""
+    width = windows * _WIN_STEP
+    if active is None:
+        # Constant output on [dom_lo, dom_hi]: any [L, L + width] overlapping [dom_lo, dom_hi] is exact.
+        w_lo, w_hi = dom_lo - width, dom_hi
+    else:
+        a_min, a_max = active
+        w_lo, w_hi = a_max - width, a_min
+    # Tight domain bounds cover both bias (all-xz image) and hardware-corrected bias (all-128 image).
+    # Keeping [L, L + width] inside signed int32 also bounds K = L + 32768*B and K + sum(s_j).
+    l_lo = max(_I32_MIN, w_lo, dom_hi - _I32_MAX - 32768)
+    l_hi = min(_I32_MAX - width, w_hi, dom_lo - _I32_MIN - width + 32767)
+    if l_lo > l_hi:
+        return None
+    return max(l_lo, min(l_hi, -((width + 1) // 2)))
+
+
+def wide_conv(graph):
+    """Lower a directly representable Q31 UINT8 QLinearConv to conv-acc + requant-u8
+    using B contiguous centered signed 16-bit windows per output channel.
+    """
+    if (len(graph.node) != 1 or graph.node[0].op_type != 'QLinearConv'
+            or len(graph.input) != 1 or len(graph.output) != 1):
+        return None
+    node = graph.node[0]
+    x = graph.input[0].type.tensor_type
+    y = graph.output[0].type.tensor_type
+    if x.elem_type != TensorProto.UINT8 or y.elem_type != TensorProto.UINT8:
+        return None
+    if not q31_rounding(node, x.elem_type):
+        return None
+    params = {t.name: t for t in graph.initializer}
+    if (len(node.input) not in (8, 9) or node.input[0] != graph.input[0].name
+            or list(node.output) != [graph.output[0].name]
+            or any(not name or name not in params for name in node.input[1:8])
+            or {name for name in node.input[1:] if name} != params.keys()):
+        raise ValueError('each Conv requires one image, constant weights, optional bias and one output')
+    offset = params[node.input[8]] if len(node.input) == 9 and node.input[8] else None
+    kernel, dims, attrs, strides, _, pads, direct, oh, ow = _qlinear_window(node, params, x)
+    if any(t.data_location or t.external_data or t.HasField('segment')
+           for t in (kernel, *([offset] if offset is not None else ()))):
+        raise ValueError('expected inline Conv weights and bias')
+    _, c, h, w = dims
+    out, planes, kh, kw = kernel.dims
+    sy, _ = strides
+    groups = attrs.pop('group', 1)
+    if attrs:
+        raise ValueError('unexpected Conv attributes for this topology')
+    if not direct or groups != 1:
+        return None
+    out_dims = [d.dim_value for d in y.shape.dim]
+    if (min(oh, ow) <= 0 or planes != c or out_dims != [1, out, oh, ow]
+            or (offset is not None and tuple(offset.dims) != (out,))):
+        raise ValueError('expected one NCHW image, square OIHW weights and one bias per output channel')
+    if (c >= 16384 or out >= 16384 or w >= 8192 or h >= 8192
+            or ow * sy >= 8192 or oh * sy >= 8192
+            or w * h * c >= 1 << 32 or 2 * ow * oh * out >= 1 << 32):
+        return None
+    (xs, xz, _, wz, ys, yz), scales = _qlinear(node, params, TensorProto.UINT8, out)
+    factors = _q31_factors(xs, scales, ys, signed=False)
+    if any(shift > 0 for _, shift in factors):
+        return None
+    weights = numpy_helper.to_array(kernel)
+    bias = (numpy_helper.to_array(offset) if offset is not None
+            else np.zeros(out, dtype=np.int32))
+    dw = weights.reshape(out, -1).astype(np.int16) - wz
+    w_pos = np.maximum(dw, 0).sum(axis=1, dtype=np.int64)
+    w_neg = dw.sum(axis=1, dtype=np.int64) - w_pos
+    del dw
+    dot_min = (255 - xz) * w_neg - xz * w_pos
+    dot_max = (255 - xz) * w_pos - xz * w_neg
+    specs = []
+    windows = 1
+    for o, (mult, shift) in enumerate(factors):
+        lo = int(bias[o]) + int(dot_min[o])
+        hi = int(bias[o]) + int(dot_max[o])
+        spec = _q31_bounds(mult, shift, yz, lo, hi)
+        if spec is None:
+            return None
+        active, need = spec
+        specs.append((active, lo, hi))
+        windows = max(need, windows)
+    taps = c * kh * kw
+    if windows * out >= 16384 or 2 * windows * out * oh * ow >= 1 << 32:
+        return None
+    if windows > 1:
+        # Prefer the exact dot shader when storing the intermediate costs
+        # more bytes than reading the taps. Budget one extra filter copy
+        # for streamed weights, or one working SRAM for smaller filters.
+        extra = (windows - 1) * out * taps
+        if 2 * windows > taps or extra > max(out * taps, _VIP_SRAM_WORK):
+            return None
+    shifted_bias = np.empty((out, windows), dtype='<i4')
+    rows = np.zeros((out, 4), dtype='<i4')
+    for o, ((mult, shift), (active, lo, hi)) in enumerate(zip(factors, specs)):
+        left = _q31_left(active, lo, hi, windows)
+        if left is None:
+            return None
+        b = int(bias[o])
+        for j in range(windows):
+            shifted_bias[o, j] = b - (left + 32768 + j * _WIN_STEP)
+        rows[o, 0] = mult
+        rows[o, 1] = shift
+        rows[o, 2] = left + 32768 * windows
+    weights_rep = weights if windows == 1 else np.repeat(weights, windows, axis=0)
+    cmd1 = ['compile', 'conv-acc', str(w), str(h), str(c), str(windows * out),
+            format(xs, '.9g'), str(xz), '1', str(wz), '1', '0', str(kh), _pad_arg(pads), str(sy)]
+    data1 = weights_rep.tobytes() + shifted_bias.tobytes()
+    cmd2 = ['compile', 'requant-u8', str(ow), str(oh), str(out), format(ys, '.9g'), str(yz)]
+    if windows > 1:
+        cmd2.append(str(windows))
+    data2 = rows.tobytes()
+    return (cmd1, data1), (cmd2, data2)
+
+
 def lower_windows(graph):
     """Expose one packed input per filter tap before a single dot product.
     Preserve the direct NN path when its spatial fields can express the read.
@@ -72,11 +247,7 @@ def lower_windows(graph):
         return []
     params = {t.name: t for t in graph.initializer}
     x = graph.input[0].type.tensor_type
-    kernel = params.get(node.input[3])
-    if kernel is None or not all(name in params for name in node.input[1:3]):
-        raise ValueError('expected constant filters, input scale and zero point')
-    dims = [d.dim_value for d in x.shape.dim]
-    attrs, strides, dilation, pads, extents, direct = _window(node, dims, kernel)
+    kernel, dims, attrs, strides, dilation, pads, direct, oh, ow = _qlinear_window(node, params, x)
     _, c, h, w = dims
     out, planes, kh, kw = kernel.dims
     sy, sx = strides
@@ -92,7 +263,6 @@ def lower_windows(graph):
             or not _codes_fit(kernel, x.elem_type)
             or x.elem_type not in (TensorProto.INT8, TensorProto.UINT8)):
         raise ValueError('gathered filters need byte weights in OIHW order')
-    oh, ow = (1 + (d+a+b-k)//s for d, a, b, k, s in zip((h,w), pads, pads[2:], extents, strides))
     if min(oh, ow) <= 0:
         raise ValueError('empty convolution window')
     scale, zero = scalar_affine(params[node.input[1]], params[node.input[2]], x.elem_type)
@@ -405,11 +575,7 @@ def _dot(weights, bias, affine, scales, groups, spatial, image, stride, pads):
         table[:, :taps] = w if signed else (w ^ 128).view('i1')
         args = ['dot-i8' if signed else 'dot-u8', *spatial[::-1], taps, outputs, groups]
     params = table[:, padded:].view('<i4')
-    # LiteRT's legacy UINT8 multiplier rounds the scale product to
-    # binary32. Signed filters multiply in double. Both divide in double.
-    precision = np.float64 if signed else np.float32
-    products = precision(xs) * np.asarray(scales, dtype=precision)
-    params[:, :2] = [q31(float(product)/ys) for product in products]
+    params[:, :2] = _q31_factors(xs, scales, ys, signed)
     params[:, 2] = corrected
     params[:, 3] = wz-offset
     return ['compile', *map(str, args),
@@ -563,8 +729,7 @@ def convolution(graph, shapes, affine, shape, chain=False, calibration=None, pac
         args, payload = _parameters(weights, bias, layer, signed, encoded)
         command.extend((str(width), str(height), str(channels), str(outputs), *args))
         if count == 1 and (pool or groups != 1 or (k, pads, stride) != (3, [0]*4, 1)):
-            pad = str(pads[0]) if len(set(pads)) == 1 else ','.join(map(str, pads))
-            command.extend((str(k), pad, str(stride)))
+            command.extend((str(k), _pad_arg(pads), str(stride)))
         if pool or groups != 1:
             command.append(str(groups))
         if pool:

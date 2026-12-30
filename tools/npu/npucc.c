@@ -306,17 +306,18 @@ static void extents(u32 *p, unsigned rank, const u32 *sizes)
  * original image at the input link and expose one vector of logits. */
 static int conv_ports(struct graph *g, const struct npu_conv *c, u32 xs, u32 ys, const u32 *shape)
 {
+    if (c->accumulator && (ys != 0x3f800000u || c->output_zero)) return 0;
     int sign = c->channel_scale != NULL;
     tensor(g->input, c->width, c->height, c->inputs, 2 + sign, 2, xs,
            sign ? (int8_t)c->input_zero : c->input_zero, sign ? "uid_30000_out_0" : "input/output[0]");
     if (shape) {
-        if (c->width != 1 || c->height != 1 || c->kernel != 1 || c->stride != 1 ||
+        if (c->accumulator || c->width != 1 || c->height != 1 || c->kernel != 1 || c->stride != 1 ||
             shape[3] != 1 || elements(4, shape) != c->inputs) return 0;
         extents(g->input, 4, shape);
         tensor(g->output, c->outputs, 1, 0, 2 + sign, 2, ys,
                sign ? (int8_t)c->output_zero : c->output_zero, "uid_1_out_0");
     } else {
-        tensor(g->output, npu_conv_width(c), npu_conv_height(c), c->outputs, 2 + sign, 2, ys,
+        tensor(g->output, npu_conv_width(c), npu_conv_height(c), c->outputs, c->accumulator ? 5 : 2 + sign, 2, ys,
                sign ? (int8_t)c->output_zero : c->output_zero, sign ? "uid_1_out_0ut_0" : "uid_1_out_0");
     }
     return 1;
@@ -732,7 +733,8 @@ size_t npu_conv_banks(struct npu_buffer out, const struct npu_conv *c, u32 xs, u
         g.coeff_range[2*i + 1] = size;
         bytes += size;
         operation(&g, i, 0, 2, 1 + 4*i, 4, 0);
-        const u32 patch[][7] = {{0,20,0,0,0,1},{1,24,1},{1,28,2,0,first*width*height},{1,20,5,i,0,1}};
+        u32 offset = first * width * height * (c->accumulator ? 2 : 1);
+        const u32 patch[][7] = {{0,20,0,0,0,1},{1,24,1},{1,28,2,0,offset},{1,20,5,i,0,1}};
         memcpy(g.patch + 7 * (1 + 4*i), patch, sizeof patch);
     }
     return finish(&g, bytes, STANDARD, NULL, 0);
@@ -1077,7 +1079,8 @@ size_t npu_reencode_dual(struct npu_buffer out, const struct npu_conv c[2],
 {
     struct graph g = {0};
     struct layout layout = {2,2,2,2,2,9,96,2,0,0,0,0};
-    if (!c || !input || !output || !!c[0].channel_scale != !!c[1].channel_scale ||
+    if (!c || !input || !output || c[0].accumulator || c[1].accumulator ||
+        !!c[0].channel_scale != !!c[1].channel_scale ||
         !begin(&g, out, "dual_NCHW", layout)) return 0;
     int sign = c[0].channel_scale != NULL;
     u32 bytes = 0;
@@ -2961,6 +2964,37 @@ size_t npu_dot_bytes(struct npu_buffer out, u32 w, u32 h, u32 k, u32 outputs, u3
     tensor(g.output, w, h, outputs, 2+sign, 2, bits(y.scale), y.zero, "uid_1_out_0");
     return seal(&g);
 }
+
+size_t npu_requant_u8(struct npu_buffer out, u32 w, u32 h, u32 c, u32 windows,
+                              struct npu_affine y, const void *table)
+{
+    if (!w || !h || !c || !windows || w > UINT16_MAX || h > UINT16_MAX || c > UINT16_MAX ||
+        (int64_t)windows * INT16_MIN < INT32_MIN || (int64_t)windows * INT16_MAX > INT32_MAX ||
+        windows > UINT32_MAX / c || !table || !byte_affine(y, 0) ||
+        (uint64_t)w * h > UINT32_MAX / 2 / ((uint64_t)c * windows)) return 0;
+    int right_only = 1;
+    int64_t sum_lo = (int64_t)windows * INT16_MIN, sum_hi = (int64_t)windows * INT16_MAX;
+    for (u32 i = 0; i < c; ++i) {
+        int32_t params[4];
+        memcpy(params, (const uint8_t *)table + (size_t)i * 16, sizeof params);
+        if (params[0] < 0 || params[1] < -31 || params[1] > 30 || params[3]) return 0;
+        int left = params[1] > 0 ? params[1] : 0;
+        if (left) right_only = 0;
+        int64_t lo = (int64_t)params[2] + sum_lo, hi = (int64_t)params[2] + sum_hi;
+        if (lo < (INT32_MIN >> left) || hi > (INT32_MAX >> left)) return 0;
+    }
+    struct graph g = {0};
+    u32 *state = shader_graph(&g, out, "RequantU8", 1, REQUANT_STATE_BYTES, REQUANT_PROGRAM_BYTES,
+                              REQUANT_PATCH_PROGRAM, &(struct nbg_span){table, (size_t)c * 16},
+                              1, 0, 0, 0, 1);
+    if (!state) return 0;
+    u32 rows = w * h > UINT16_MAX ? h : 1;
+    g.shader_range[1] = shader_requant_u8(w * h / rows, rows, c, windows, y.zero, g.coeff, state, right_only);
+    tensor(g.input, w, h, c * windows, 5, 2, 0x3f800000, 0, "input/output[0]");
+    tensor(g.output, w, h, c, 2, 2, bits(y.scale), y.zero, "uid_1_out_0");
+    return seal(&g);
+}
+
 
 size_t npu_resize(struct npu_buffer out, u32 width, u32 height, u32 channels)
 {

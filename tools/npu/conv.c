@@ -63,11 +63,13 @@ static int valid_shape(const struct npu_conv *c)
         c->pads.bottom > kernel(c)/2 || c->pads.right > kernel(c)/2 ||
         (c->max_pool && c->max_pool != 1 && c->max_pool != 3) ||
         (c->max_pool && (stride(c) != 1 || c->channel_scale || c->groups > 1)) ||
+        (c->accumulator && (c->max_pool || c->channel_scale || c->output_zero ||
+                            c->output_scale != 1 || c->weight_scale != 1)) ||
         (c->groups > 1 && (c->groups != c->inputs || c->outputs != c->inputs)) ||
         c->width * c->height > UINT32_MAX / c->inputs) return 0;
     unsigned x = npu_conv_width(c), y = npu_conv_height(c);
     return x && y && x * stride(c) < 8192 && y * stride(c) < 8192 &&
-           x * y <= UINT32_MAX / c->outputs &&
+           x * y <= UINT32_MAX / c->outputs / (c->accumulator ? 2 : 1) &&
            __builtin_isfinite(c->input_scale) && c->input_scale > 0 &&
            __builtin_isfinite(c->output_scale) && c->output_scale > 0;
 }
@@ -93,6 +95,7 @@ static int weight(const struct npu_conv *c, uint8_t byte)
 
 static uint32_t multiplier(const struct npu_conv *c, unsigned o)
 {
+    if (c->accumulator) return 0x3f800000; /* Keep input scale as port metadata only. */
     float scale;
     if (c->channel_scale) {
         /* Per-channel scaling rounds once after the division. */
@@ -510,7 +513,8 @@ int npu_conv_layout(const struct npu_conv *c, uint32_t d[48], uint32_t bytes, ui
     /* The border fields describe the halo, independently of pooling. */
     d[4] = (1u << 14) | c->outputs;
     d[4] |= signs << 16;
-    d[8] = (u * v << 16) | (k << 12) | 5u; /* Image and kernel caches */
+    unsigned row = c->accumulator ? 2 * u : u, plane = row * v;
+    d[8] = (plane << 16) | (k << 12) | 5u; /* Image and kernel caches */
 
     /* SRAM offsets for this profile. Keep the first 96 KiB reserved,
      * allocate the image in 256-byte bursts, then the kernel cache.
@@ -535,8 +539,9 @@ int npu_conv_layout(const struct npu_conv *c, uint32_t d[48], uint32_t bytes, ui
     *sram = d[12];
 
     d[15] = (scale & (3u << 28)) | (((scale >> 1) & 63) << 22) | ((unsigned)c->input_zero << 2);
+    if (c->accumulator) d[15] |= 1u << 21;
     d[16] = (x * y << 16) | x;
-    d[17] = ((scale >> 7) << 24) | u;
+    d[17] = ((scale >> 7) << 24) | row;
     d[18] = (1u << 28) | (c->channel_scale ? 1u << 26 : 0);
     d[18] |= signs << 29;
     if (c->max_pool) {
@@ -547,10 +552,10 @@ int npu_conv_layout(const struct npu_conv *c, uint32_t d[48], uint32_t bytes, ui
     /* Disabled rings. In the 8-bit fixtures, bits 26 and 27 track complete
      * cache lines per channel. An aligned total can hide short planes. */
     const uint32_t disabled = (1u << 26) - 1;
-    d[19] = disabled | ((x * y % 64 == 0) << 26) | ((u * v % 64 == 0) << 27);
+    d[19] = disabled | ((x * y % 64 == 0) << 26) | ((plane % 64 == 0) << 27);
     d[21] = disabled;
     d[22] = (((scale >> 15) & 255) << 18) | (tensor_code(c, c->output_zero) << 8) | c->weight_zero;
-    d[26] = (x * y >> 16) | ((u * v) & 0xffff0000);
+    d[26] = (x * y >> 16) | (plane & 0xffff0000);
     d[27] = 0x15000;
     if (c->groups > 1) {
         d[22] |= 1u << 17; /* One filter and one input plane per output. */
@@ -601,6 +606,12 @@ int npu_conv_run(const struct npu_conv *c, const uint8_t *input, uint8_t *output
                             uint8_t a = u < width && v < height ? p[v * width + u] : c->input_zero;
                             acc += (tensor_code(c, a) - 128) * weight(c, *w++);
                         }
+                }
+                if (c->accumulator) {
+                    int16_t code = acc < INT16_MIN ? INT16_MIN : acc > INT16_MAX ? INT16_MAX : acc;
+                    memcpy(output, &code, sizeof code);
+                    output += sizeof code;
+                    continue;
                 }
                 int64_t value = npu_rescale(acc, scale) + tensor_code(c, c->output_zero);
                 uint8_t code = tensor_code(c, value < 0 ? 0 : value > 255 ? 255 : (uint8_t)value);

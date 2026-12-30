@@ -66,6 +66,7 @@ static size_t convolution(struct npu_buffer *out, char **a, int branches, int i8
 {
     struct npu_buffer b = {scratch.decoded.canonical, sizeof scratch.decoded.canonical};
     int chain = !strcmp(a[0], "subsample2");
+    int accumulator = !strcmp(a[0], "conv-acc");
     int flat = !strcmp(a[0], i8 ? "classifier-i8" : "classifier");
     unsigned pool = 0;
     unsigned shape[4] = {number(a[1]), number(a[2]), number(a[3]), 1};
@@ -104,7 +105,8 @@ static size_t convolution(struct npu_buffer *out, char **a, int branches, int i8
             (groups > 1 && (inputs != groups || outputs != groups))) return 0;
         c[i] = (struct npu_conv){number(a[1]), number(a[2]), inputs, outputs,
                                  scale(a[5]), i8 ? 0 : scale(a[7]), scale(a[stride - 1]),
-                                 x, w, y, bank->weights, bank->bias, i8 ? bank->scales : NULL, k, pads, step, groups, pool};
+                                 x, w, y, bank->weights, bank->bias, i8 ? bank->scales : NULL, k, pads, step, groups, pool,
+                                 accumulator};
         if (flat) c->width = c->height = 1;
         uint64_t count = (uint64_t)(inputs/groups) * outputs * k * k;
         if (count > NPU_CONV_WEIGHTS || outputs > NPU_CONV_OUTPUTS) {
@@ -112,6 +114,8 @@ static size_t convolution(struct npu_buffer *out, char **a, int branches, int i8
              * three bits plus a bias and optional scale per output. */
             uint64_t params = (i8 ? 8ull : 4ull) * outputs;
             if (branches != 1 || count + params > SIZE_MAX || 3*count + 8*params > 8ull*UINT32_MAX) return 0;
+            unsigned block = npu_conv_block(c);
+            if (!block && (count > NPU_CONV_SINGLE || outputs > NPU_CONV_OUTPUTS)) return 0;
             int32_t *bias = malloc(count + params);
             if (!bias) return 0;
             uint8_t *weights = (uint8_t *)bias + params;
@@ -123,7 +127,6 @@ static size_t convolution(struct npu_buffer *out, char **a, int branches, int i8
                 /* Allow 13 bits per tap, up to eight pad taps per kernel
                  * and 2 KiB each for fixed records and each bank's aligned
                  * streams, descriptor, patches and commands. */
-                unsigned block = npu_conv_block(c);
                 unsigned banks = block ? 1 + (outputs-1)/block : 1;
                 uint64_t bound = 2048 + 2048ull*banks + params + 2*(count + 8ull*outputs);
                 if (bound > out->bytes) {
@@ -266,6 +269,15 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
     if (reference) return 0;
     if ((n == 4 || n == 5) && !strcmp(a[0], "glu"))
         return npu_glu(b, number(a[1]), number(a[2]), n == 5 ? number(a[3]) : 13, number(a[n-1]));
+    if ((n == 6 || n == 7) && !strcmp(a[0], "requant-u8")) {
+        unsigned w = number(a[1]), h = number(a[2]), c = number(a[3]);
+        unsigned windows = n == 7 ? number(a[6]) : 1;
+        if (!c || c > UINT16_MAX || !windows || windows == UINT32_MAX) return 0;
+        void *table = read_weights(out, (size_t)c * 16);
+        size_t size = table ? npu_requant_u8(*out, w, h, c, windows, affine(a + 4, 0), table) : 0;
+        free(table);
+        return size;
+    }
     int dw5 = n == 13 && !strcmp(a[0], "depthwise5-i8");
     int spatial = dw5 || (n == 13 && !strcmp(a[0], "depthwise-i8"));
     if (spatial || (n == 10 && (!strcmp(a[0], "dot-i8") || !strcmp(a[0], "dot-u8")))) {
@@ -619,7 +631,8 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
     if ((n == 9 || n == 12 || n == 13) && !strcmp(a[0], "conv-i8")) return convolution(out, a, 1, 1);
     if (n == 11 && !strcmp(a[0], "classifier")) return convolution(out, a, 1, 0);
     if (n == 9 && !strcmp(a[0], "classifier-i8")) return convolution(out, a, 1, 1);
-    if ((n == 11 || n == 14 || n == 15 || n == 16) && !strcmp(a[0], "conv")) return convolution(out, a, 1, 0);
+    if ((n == 11 || n == 14 || n == 15 || n == 16) &&
+        (!strcmp(a[0], "conv") || (n != 16 && !strcmp(a[0], "conv-acc")))) return convolution(out, a, 1, 0);
     if (n == 21 && (!strcmp(a[0], "dual-u8") || !strcmp(a[0], "subsample2"))) return convolution(out, a, 2, 0);
     if (n == 17 && !strcmp(a[0], "dual-i8")) return convolution(out, a, 2, 1);
     enum npu_op chain = !strcmp(a[0], "mul-add") ? NPU_MUL_ADD :
@@ -1530,6 +1543,7 @@ int main(int argc, char **argv)
               "npucc compile sigmoid|tanh|swish DIMS... [IN_FORMAT OUT_FORMAT]\n"
               "npucc compile depthwise-i8|depthwise5-i8 W H C OW OH STRIDE LEFT TOP XS XZ YS YZ\n"
               "npucc compile dot-i8|dot-u8 W H K OUT GROUPS XS XZ YS YZ\n"
+              "npucc compile requant-u8 W H C YS YZ [B] < int32-rows\n"
               "npucc compile mul-{u8|i8}[-q31] W H C AS AZ BS BZ YS YZ [channel]\n"
               "npucc compile add-{u8|i8}[-q31] W H C AS AZ BS BZ YS YZ\n"
               "  For equal tensors, replace W H C with shape DIMS... (outermost first).\n"
@@ -1540,6 +1554,7 @@ int main(int argc, char **argv)
               "npucc compile classifier W H IN OUT XS XZ WS WZ YS YZ < weights-and-bias\n"
               "npucc compile classifier-i8 W H IN OUT XS XZ YS YZ < weights-bias-scales\n"
               "npucc compile conv W H IN OUT XS XZ WS WZ YS YZ [K PAD STRIDE [GROUPS [maxpool|maxpool3]]] < weights-and-bias\n"
+              "npucc compile conv-acc W H IN OUT XS XZ 1 WZ 1 0 [K PAD STRIDE [GROUPS]] < weights-and-bias\n"
               "  PAD is one value or TOP,LEFT,BOTTOM,RIGHT\n"
               "npucc compile conv-i8 W H IN OUT XS XZ YS YZ [K PAD STRIDE [GROUPS]] < weights-bias-scales\n"
               "npucc compile dual-u8|subsample2 (W H IN OUT XS XZ WS WZ YS YZ) x2 < weights-bias-per-branch\n"

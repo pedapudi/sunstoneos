@@ -589,6 +589,16 @@ static int shader_operation(const struct nbg_model *m, uint32_t number, uint32_t
     return 1;
 }
 
+static uint64_t plane_span(uint32_t width, uint32_t height, uint32_t planes,
+                           uint32_t cell, uint32_t row, uint32_t plane)
+{
+    if (!planes || !cell || !width || !height) return 0;
+    const uint64_t line = (uint64_t)width * cell;
+    const uint64_t tile = (uint64_t)(height - 1) * row + line;
+    if (line > row || tile > plane) return 0;
+    return (uint64_t)(planes - 1) * plane + tile;
+}
+
 /* A tiled transfer includes the gaps between rows and planes, but
  * no padding after the last element. NT transposes blocks of bytes.
  * Each pass of an SP row broadcast transfers 16-bit elements. */
@@ -617,11 +627,7 @@ static uint64_t linear_span(const unsigned char *d, unsigned field, int transpos
         const uint32_t high = word(d + 104);
         plane |= field == INPUT ? high << 16 : high & 0xffff0000u;
     }
-    if (!planes || !cell || !width || !height) return 0;
-    const uint64_t line = (uint64_t)width * cell;
-    const uint64_t tile = (uint64_t)(height - 1) * row + line;
-    if (line > row || tile > plane) return 0;
-    return (uint64_t)(planes - 1) * plane + tile;
+    return plane_span(width, height, planes, cell, row, plane);
 }
 
 /* Each active core consumes one line-rounded stream. Signed filters
@@ -1056,6 +1062,63 @@ static int max_transfers(const unsigned char *bytes, const struct nbg_assembly_l
            nn[y].source_offset + nn[y].referenced_bytes <= nn[x].source_offset;
 }
 
+/* An external UINT8 filter writing signed 16-bit output (type 4 with word 15
+ * bit 21) doubles output element width. Bound input/output byte spans, pitches,
+ * alignment, coefficients and SRAM caches via plane_span, image_bank and nbg_image_filter. */
+static int mixed_image(const struct nbg_model *m, const unsigned char *bytes,
+                       struct nbg_relocation *nn, const uint32_t *slot,
+                       const uint32_t *source, const int32_t *index, int second)
+{
+    if (m->header.version != NBG_MODEL_DIRECTORY_VERSION || second ||
+        slot[WEIGHTS] == UINT32_MAX || slot[INPUT] == UINT32_MAX || slot[OUTPUT] == UINT32_MAX ||
+        slot[INPUT_END] != UINT32_MAX || slot[OUTPUT_END] != UINT32_MAX ||
+        source[slot[INPUT]] != 1 || source[slot[OUTPUT]] != 2)
+        return 0;
+    struct nbg_tensor x, y;
+    struct nbg_span bank;
+    if (!nbg_model_tensor(m, NBG_INPUT, (uint32_t)index[slot[INPUT]], &x) ||
+        !nbg_model_tensor(m, NBG_OUTPUT, (uint32_t)index[slot[OUTPUT]], &y) ||
+        x.format != 2 || y.format != 5 || x.quantization != 2 || y.quantization != 2 ||
+        nn[slot[WEIGHTS]].source_offset ||
+        !nbg_model_table(m, NBG_COEFF_TABLE, (uint32_t)index[slot[WEIGHTS]], &bank))
+        return 0;
+    uint32_t d[48];
+    memcpy(d, bytes, sizeof d);
+    uint32_t wi = (d[1] >> 6) & 8191, hi = d[1] >> 19, inputs = (d[0] >> 6) & 16383;
+    uint32_t w_span = (d[3] >> 6) & 8191, h_span = d[3] >> 19, co = d[4] & 16383;
+    uint32_t step = 1 + ((d[20] >> 30) & 1);
+    int depthwise = (d[22] >> 17) & 1;
+    if (!nbg_image_filter(d, 0) || (d[0] & 0xf8000003u) != 0xe0000002u || !(d[0] >> 20 & 127) ||
+        (d[1] & 63) || (d[3] & 63) != 8 || (d[4] & 0xc000u) != 0x4000u ||
+        (d[15] & 0x003ffc03u) != (1u << 21) || d[24] || d[25] ||
+        /* External planes only, without a ring, packed channels or cached weights. */
+        (d[19] & 0x03ffffffu) != 0x03ffffffu || d[21] != 0x03ffffffu ||
+        (d[22] & (1u << 16)) || d[27] != (0x15000u | (uint32_t)depthwise << 21) ||
+        d[28] || d[31] ||
+        (depthwise && inputs != 1) || (w_span % step) || (h_span % step) ||
+        !image_bank(bank, co, 0))
+        return 0;
+    uint32_t in_row = d[16] & 65535u, in_plane = (d[16] >> 16) | (d[26] << 16);
+    uint32_t out_row = d[17] & 65535u, out_plane = (d[8] >> 16) | (d[26] & 0xffff0000u);
+    uint64_t in_span = plane_span(wi, hi, depthwise ? co : inputs, 1, in_row, in_plane);
+    uint64_t out_span = plane_span(w_span / step, h_span / step, co, 2, out_row, out_plane);
+    uint32_t cache = d[8] & 4095u;
+    if (!in_span || !out_span || ((nn[slot[OUTPUT]].source_offset | out_row | out_plane) & 1u) ||
+        ((d[19] & (1u << 26)) && ((in_plane | nn[slot[INPUT]].source_offset) & 63u)) ||
+        ((d[19] & (1u << 27)) && ((out_plane | nn[slot[OUTPUT]].source_offset) & 63u)) ||
+        (cache != 5u && cache != 1u) ||
+        d[13] < 96 * 1024 || d[13] >= d[14] || d[14] > d[11] || d[11] >= d[12] ||
+        d[12] > m->header.vip_sram_bytes || ((d[11] | d[12] | d[13] | d[14]) & 255u) ||
+        d[12] - d[11] < 2560u || ((cache & 4u) && (uint64_t)d[11] + bank.bytes + 192 > d[12]))
+        return 0;
+    nn[slot[WEIGHTS]].referenced_bytes = bank.bytes;
+    nn[slot[INPUT]].source_bytes = x.logical_bytes;
+    nn[slot[INPUT]].referenced_bytes = in_span;
+    nn[slot[OUTPUT]].source_bytes = y.logical_bytes;
+    nn[slot[OUTPUT]].referenced_bytes = out_span;
+    return 1;
+}
+
 static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
                      const struct nbg_assembly_buffer *buffers,
                      const struct nbg_assembly_layout *plan, struct operation_image *image,
@@ -1309,12 +1372,14 @@ static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
     /* An input taken from a graph input names no more bytes than the tensor holds (word 16 for the first
      * input, word 32 for the second: the byte count in the upper half). Broadcasts and matrix
      * products also check the starting address of each slice. */
+    int byte_input = 0;
     for (unsigned which = 0; which < 2; ++which) {
         const unsigned field = which ? INPUT2 : INPUT, word_index = which ? 32 : 16;
         if (slot[field] == UINT32_MAX || source[slot[field]] != 1) continue;
         struct nbg_tensor t;
         if (!nbg_model_tensor(m, NBG_INPUT, (uint32_t)tensor_index[slot[field]], &t) ||
             (word(image->nn + word_index * 4) >> 16) > t.logical_bytes) return 0;
+        if (!which) byte_input = t.format == 2 || t.format == 3;
         if (!which && directory && op.kind == 2 && t.format == 2 && slot[WEIGHTS] != UINT32_MAX &&
             (word(image->nn + 24*4) & 63) == 2) {
             /* RGB filters consume whole pixel rows from one interleaved
@@ -1346,6 +1411,19 @@ static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
      * A733 clips them to 16 bits. Refuse this mode even on a byte port. */
     if (op.kind == 2 && (types & 48) == 16 && !(word(image->nn + 60) & (1u << 21)) &&
         (word(image->nn + 80) & (1u << 26))) return 0;
+    if (op.kind == 2) {
+        /* Check both the store instruction and its port. A disagreement
+         * must not fall through to a byte transfer. Mode 3 also serves DFP. */
+        uint32_t mode = (word(image->nn + 60) >> 20) & 3u;
+        int mixed = mode == 2 || (mode == 3 && byte_input);
+        if (slot[OUTPUT] != UINT32_MAX && source[slot[OUTPUT]] == 2) {
+            struct nbg_tensor y;
+            if (!nbg_model_tensor(m, NBG_OUTPUT, (uint32_t)tensor_index[slot[OUTPUT]], &y)) return 0;
+            if ((y.format == 5 && (byte_input || y.quantization == 2)) ||
+                (mode == 3 && (y.format == 2 || y.format == 3))) mixed = 1;
+        }
+        if (mixed && !mixed_image(m, image->nn, nn, slot, source, tensor_index, second)) return 0;
+    }
     int matrix = op.kind == 2 && !max_pool && (word(image->nn) & 0xe000003fu) == 0xa0000006u;
     int external_pair = slot[INPUT] != UINT32_MAX && slot[INPUT2] != UINT32_MAX &&
                         source[slot[INPUT]] == 1 && source[slot[INPUT2]] == 1;

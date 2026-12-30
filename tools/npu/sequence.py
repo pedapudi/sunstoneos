@@ -1002,7 +1002,7 @@ def _external(compiler, result, tensors, x, y, rgb):
     return [x, y]
 
 
-def _lower(compiler, stages, ports, uses, fuse, rgb):
+def _lower(compiler, stages, ports, uses, fuse, rgb, compiled):
     """Join only private image edges. Preserve fan-out and typed queue ports."""
     encoded = {}
     if fuse:
@@ -1011,7 +1011,6 @@ def _lower(compiler, stages, ports, uses, fuse, rgb):
         stages, ports, encoded = _combine(compiler, stages, ports, uses)
         encoded.update((i, prepared[p[-1]]) for i, p in enumerate(ports) if p[-1] in prepared)
     payloads, banks, chains = [], {}, []
-    compiled = {}
     start = 0
     while start < len(stages):
         end = start + 1
@@ -1047,7 +1046,7 @@ def _lower(compiler, stages, ports, uses, fuse, rgb):
             banks.update((start+i, size) for i, size in compact.items())
         chains.append((start, end))
         start = end
-    del compiled
+    compiled.clear()
     tensors = _ports(compiler, payloads, ports, banks) if payloads else {}
     merged, names = [], []
     # Placement is optional. Try each image region once, after constructing
@@ -1537,7 +1536,7 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
     constants = {t.name: t for t in graph.initializer}
     inputs = {v.name: [] for v in graph.input}
     if formats is None and calibration is None:
-        from conv_onnx import lower_windows
+        from conv_onnx import lower_windows, wide_conv
     values = {v.name: v for v in (*graph.input, *graph.value_info, *graph.output)}
     if formats is None and calibration is None and not graph.quantization_annotation:
         from windows import tile_projections
@@ -1620,6 +1619,7 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
             return alias
     produced, commands, ports = set(), [], []
     prepared = {}
+    compiled = {}
 
     def convert(x):
         if x in relu_inputs:
@@ -1741,8 +1741,20 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
         if lower:
             (*prepares, cmd), data = lower
         elif calibration is None and dtype is None:
-            prepares = lower_windows(fragment.graph)
-            cmd, data = _encoded(fragment, values, ranges)
+            # The NN encoder decides whether the compressed filters fit.
+            # Keep the exact dot product when a lossless window cannot be placed.
+            pair = wide_conv(part) if fuse else None
+            if pair and (model_bytes := try_encode(compiler, *pair[0])):
+                (conv, weights), (cmd, data) = pair
+                compiled[tuple(conv), weights] = model_bytes
+                intermediate = (y, len(commands))
+                commands.append(pair[0])
+                ports.insert(-1, [ports[-1][0], intermediate])
+                ports[-1][0] = intermediate
+                readers[intermediate] += 1
+            else:
+                prepares = lower_windows(fragment.graph)
+                cmd, data = _encoded(fragment, values, ranges)
         elif dtype is not None:
             stage_formats = [converted.get(x, dtype[x]) for x in operands] + [dtype[y]]
             if len(nodes) == 2 and nodes[0].op_type in ('Mul', 'Add'):
@@ -1789,7 +1801,7 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
     outputs = [v.name for v in graph.output]
     if any(x not in produced and x not in literals for x in outputs):
         raise ValueError('sequence outputs must come from a compiled stage')
-    payloads, ports, tensors = _lower(compiler, commands, ports, readers, fuse, rgb)
+    payloads, ports, tensors = _lower(compiler, commands, ports, readers, fuse, rgb, compiled)
     if literals:
         # Each embedded tensor needs one producer. A byte consumer can
         # require an affine even when the ONNX initializer has none.

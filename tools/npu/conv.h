@@ -28,6 +28,9 @@ struct npu_conv {
     uint32_t kernel;
     struct npu_conv_pads pads;
     uint32_t stride, groups, max_pool;
+    /* UINT8 inputs and weights, raw accumulated codes saturated to INT16.
+     * The next stage performs the two separate LiteRT rounding steps. */
+    uint32_t accumulator;
 };
 
 /* Word 0 bit 29 selects the larger max window. Word 31 bit 2

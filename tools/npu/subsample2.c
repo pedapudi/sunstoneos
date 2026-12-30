@@ -7,7 +7,7 @@ uint32_t npu_subsample2_lower(const struct npu_conv c[2], uint32_t descriptors[9
     if (!c || !descriptors || !coeff || !ranges || !sram ||
         c[1].width != (c[0].width + 1) / 2 || c[1].height != (c[0].height + 1) / 2 ||
         c[1].inputs != c[0].outputs || c[0].channel_scale || c[1].channel_scale ||
-        c[0].output_zero || c[1].input_zero || c[1].output_zero ||
+        c[0].accumulator || c[1].accumulator || c[0].output_zero || c[1].input_zero || c[1].output_zero ||
         c[0].output_scale != c[1].input_scale) return 0;
 
     uint32_t used = 0;

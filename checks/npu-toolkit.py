@@ -2740,6 +2740,20 @@ else:
         codes = emulate(path, work / 'npucc', dict(x=bytes([77, 0, 255])))
         assert codes['y'] == bytes([187, 213, 124, 185, 174, 212, 184, 184, 184])
 
+        # 1020*(x-128)+255 crosses both INT16 limits. Two shifted filters
+        # cover the unsaturated range. At zero, 255/512 rounds up in Q31.
+        params = dict(s=np.float32(1), z=np.uint8(128), w=np.full((1, 4, 1, 1), 255, 'u1'),
+                      ws=np.float32(1/512), wz=np.uint8(0), yz=np.uint8(128), b=np.array([255], 'i4'))
+        tensors = [numpy_helper.from_array(np.asarray(v), k) for k, v in params.items()]
+        g = helper.make_graph([conv], 'wide', [info('x', 2, [1, 4, 1, 9])], [info('y', 2, [1, 1, 1, 9])], tensors)
+        path = d / 'wide'
+        compile_sequence(helper.make_model(g), None, work / 'npucc', path, fuse=True)
+        assert json.loads((path / 'npu.json').read_text())['graphs'] == 2
+        image = dict(x=bytes([0, 64, 96, 127, 128, 129, 160, 192, 255])*4)
+        for steps in (None, 100000):
+            codes = emulate(path, work / 'npucc', image, steps=steps)
+            assert codes['y'] == bytes([0, 1, 65, 127, 129, 130, 192, 255, 255])
+
         # QLinearConv already stores accumulator bias. The low bit in
         # the first channel would be lost on a float32 round-trip.
         image = helper.make_tensor_value_info('x', 2, [1, 2, 4, 6])

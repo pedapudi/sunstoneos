@@ -136,7 +136,8 @@ static struct npu_conv conv_shape(const struct nbg_tensor *x, const struct nbg_t
     return (struct npu_conv){.width=flat ? 1 : x->sizes[0], .height=flat ? 1 : x->sizes[1],
                              .inputs=flat ? x->logical_bytes : x->sizes[2],
                              .outputs=flat ? y->sizes[0] : y->sizes[2],
-                             .input_zero=x->zero_point, .output_zero=y->zero_point};
+                             .input_zero=x->zero_point, .output_zero=y->zero_point,
+                             .accumulator=y->format == 5, .weight_scale=1};
 }
 
 static int banked(const struct run *r, struct nbg_span desc)
@@ -152,7 +153,7 @@ static int banked(const struct run *r, struct nbg_span desc)
     npu_conv_geometry(&c, d);
     if (!matches(r, npu_conv_banks(r->canonical, &c, x->scale_bits, y->scale_bits,
                                    flat ? x->sizes : NULL, decode_bank, r))) return 0;
-    unsigned plane = npu_conv_width(&c) * npu_conv_height(&c);
+    unsigned plane = npu_conv_width(&c) * npu_conv_height(&c) * (c.accumulator ? 2 : 1);
     const uint32_t *nn = words(r, NBG_NN);
     const uint32_t *patch = words(r, NBG_PATCH);
     unsigned written = 0;
@@ -1327,6 +1328,44 @@ static int dot_bytes(struct run *r, uint32_t kernel)
     return 1;
 }
 
+static int requant_u8(struct run *r)
+{
+    struct nbg_span table;
+    uint32_t w = r->y->sizes[0], h = r->y->sizes[1], c = r->y->sizes[2];
+    if (r->x->format != 5 || r->x->quantization != 2 ||
+        r->x->scale_bits != 0x3f800000 || r->x->zero_point ||
+        r->y->format != 2 || r->y->quantization != 2 ||
+        r->x->dimensions != 4 || r->y->dimensions != 4 ||
+        r->x->sizes[0] != w || r->x->sizes[1] != h || !c ||
+        r->x->sizes[2] % c || r->x->sizes[3] != 1 || r->y->sizes[3] != 1)
+        return 0;
+    uint32_t windows = r->x->sizes[2] / c;
+    if (!nbg_model_table(&r->model, NBG_COEFF_TABLE, 0, &table) ||
+        table.bytes != (uint64_t)c * 16 ||
+        !matches(r, npu_requant_u8(r->canonical, w, h, c, windows, affine(r->y), table.data)))
+        return 0;
+    uint32_t points = w * h;
+    size_t plane = (size_t)points * 2;
+    for (uint32_t ch = 0; ch < c; ++ch) {
+        int32_t row[4];
+        memcpy(row, table.data + (size_t)ch * 16, sizeof row);
+        struct q31_factor f = {row[0], row[1]};
+        const uint8_t *src = r->input + (size_t)ch * windows * plane;
+        uint8_t *dst = r->output + (size_t)ch * points;
+        for (uint32_t i = 0; i < points; ++i) {
+            int32_t sum = 0;
+            for (uint32_t k = 0; k < windows; ++k) {
+                int16_t v;
+                memcpy(&v, src + (size_t)k * plane + (size_t)i * 2, 2);
+                sum += v;
+            }
+            int64_t y = scale_i32((uint32_t)(sum + row[2]), f) + r->y->zero_point;
+            dst[i] = y < 0 ? 0 : y > 255 ? 255 : y;
+        }
+    }
+    return 1;
+}
+
 /* Apply updates directly to a copy. This traverses the input once and
  * avoids duplicating the device's output-to-update address calculation. */
 static int scatter(const struct run *r)
@@ -2079,6 +2118,7 @@ int npu_emulate_buffer(struct npu_workspace *work, struct npu_buffer canonical,
         if (op.kind == 1 && nbg_model_section(&r.model, NBG_LAYER, &layer) &&
             layer.bytes >= sizeof "TensorGather") {
             if (!memcmp(layer.data, "Cast", sizeof "Cast")) return cast(&r);
+            if (!memcmp(layer.data, "RequantU8", sizeof "RequantU8")) return requant_u8(&r);
             if (!memcmp(layer.data, "AveragePool", sizeof "AveragePool")) return mean_bytes(&r, 1);
             if (!memcmp(layer.data, "Spatial", sizeof "Spatial")) return spatial(&r);
             if (!memcmp(layer.data, "Product", sizeof "Product")) return product(&r, 0);
