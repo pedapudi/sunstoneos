@@ -442,6 +442,72 @@ def _image_pad(node, params, dtype):
     return [int(p) for p in pads], 0 if fill is None else numpy_helper.to_array(fill).item()
 
 
+def _push_unsigned_cast(graph, constants, values):
+    """Move a bit-preserving signed->unsigned Cast past a private ring op with a constant."""
+    import numpy as np
+    from onnx import TensorProto, helper, numpy_helper
+
+    pairs = {TensorProto.INT32: (TensorProto.UINT32, np.uint32),
+             TensorProto.INT64: (TensorProto.UINT64, np.uint64)}
+    readers = Counter(x for n in graph.node for x in n.input)
+    readers.update(v.name for v in graph.output)
+    taken = set(values) | set(constants) | {y for n in graph.node for y in n.output}
+    by_out = {n.output[0]: n for n in graph.node if len(n.output) == 1}
+    rewritten = {}
+
+    # Walk backwards so chains like Sub -> Add -> Cast(u32) fold completely.
+    for n in reversed(graph.node):
+        if n.op_type != 'Cast' or len(n.input) != 1 or len(n.output) != 1:
+            continue
+        dst_type = next((a.i for a in n.attribute if a.name == 'to'), None)
+        mid = n.input[0]
+        p = by_out.get(mid)
+        if (p is None or readers[mid] != 1 or p.op_type not in ('Add', 'Sub', 'Mul')
+                or p.attribute or p.metadata_props or n.metadata_props
+                or len(p.input) != 2 or mid not in values):
+            continue
+        src_type = values[mid].type.tensor_type.elem_type
+        if src_type not in pairs or pairs[src_type][0] != dst_type:
+            continue
+        a, b = p.input
+        if (a in constants) == (b in constants):
+            continue
+        live, const = (b, a) if a in constants else (a, b)
+        t_const = constants[const]
+        if (live not in values or values[live].type.tensor_type.elem_type != src_type
+                or not values[live].type.tensor_type.HasField('shape')
+                or not values[mid].type.tensor_type.HasField('shape')
+                or t_const.data_type != src_type
+                or t_const.data_location or t_const.external_data or t_const.HasField('segment')):
+            continue
+        live_dims = [d.dim_value for d in values[live].type.tensor_type.shape.dim]
+        mid_dims = [d.dim_value for d in values[mid].type.tensor_type.shape.dim]
+        if live_dims != mid_dims:
+            continue
+        key = (const, dst_type)
+        if key not in rewritten:
+            name = f'{const}_u'
+            while name in taken:
+                name += '_'
+            taken.add(name)
+            arr = numpy_helper.to_array(t_const).view(pairs[src_type][1])
+            tensor = numpy_helper.from_array(arr, name)
+            graph.initializer.append(tensor)
+            constants[name] = tensor
+            rewritten[key] = name
+        u_const = rewritten[key]
+        op_type = p.op_type
+        p_inputs = [mid if x == live else u_const for x in p.input]
+        p.op_type = 'Cast'
+        p.input[:] = [live]
+        del p.attribute[:]
+        p.attribute.append(helper.make_attribute('to', dst_type))
+        values[mid].type.tensor_type.elem_type = dst_type
+        n.op_type = op_type
+        n.input[:] = p_inputs
+        del n.attribute[:]
+
+
 def _fold_image_padding(graph, constants, values, ranges):
     """A private border of real zeros can be part of the filter's read window."""
     from conv_onnx import _padding
@@ -872,17 +938,20 @@ def _combine(compiler, stages, ports, uses):
     from quantize import SIGN_FLIP
     result, names, encoded, conversions = [], [], {}, {}
     for (cmd, data), args in zip(stages, ports, strict=True):
-        # A signed filter followed by an exact sign-bit flip can use the
-        # unsigned store directly. Fan-out and public outputs keep their bytes.
+        # A signed filter or requantize followed by an exact sign-bit flip can
+        # use the unsigned store directly. Fan-out and public outputs keep their bytes.
         if (cmd[1:3] == ['lookup', 'i8'] and cmd[5] == 'u8' and result and result[-1]
                 and names[-1][-1] == args[0] and uses[args[0]] == 1
-                and result[-1][0][1] in ('depthwise-i8', 'depthwise5-i8', 'dot-i8')
-                and result[-1][0][-2:] == cmd[3:5] and cmd[3] == cmd[6]
-                and int(cmd[4]) + 128 == int(cmd[7]) and data == SIGN_FLIP):
+                and cmd[3] == cmd[6] and int(cmd[4]) + 128 == int(cmd[7]) and data == SIGN_FLIP):
             previous, weights = result[-1]
-            result[-1] = ([*previous[:-2], *cmd[6:8], 'out-u8'], weights)
-            names[-1] = [names[-1][0], args[-1]]
-            continue
+            if previous[1] in ('depthwise-i8', 'depthwise5-i8', 'dot-i8') and previous[-2:] == cmd[3:5]:
+                result[-1] = ([*previous[:-2], *cmd[6:8], 'out-u8'], weights)
+                names[-1] = [names[-1][0], args[-1]]
+                continue
+            if previous[1] == 'requant-i8' and previous[5:7] == cmd[3:5]:
+                result[-1] = (['compile', 'requant-u8', *previous[2:5], *cmd[6:8], *previous[7:]], weights)
+                names[-1] = [names[-1][0], args[-1]]
+                continue
         # Compose consecutive private 256-entry byte lookups into one table.
         if (cmd[1] == 'lookup' and result and result[-1] and names[-1][-1] == args[0]
                 and uses[args[0]] == 1 and result[-1][0][1] == 'lookup'
@@ -1882,6 +1951,7 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
             _fold_image_padding(graph, constants, values, ranges)
         if fuse:
             simplify_layout(graph, values, ranges)
+            _push_unsigned_cast(graph, constants, values)
     readers = Counter(x for node in graph.node for x in node.input)
     readers.update(v.name for v in graph.output)
     # A private converted input can be clamped before rounding. Keep

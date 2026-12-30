@@ -42,6 +42,11 @@ def requantize_i32(nodes, constants, src, dst, gain, zero, dtype, *, divisor=1, 
         divisor = int(divisor)
         n = min(divisor.bit_length() - 1, 32, 31 + shift)
         q, shift = (q << n) // divisor, shift - n
+    low, hi_lim = limits if limits is not None else (bounds.min, bounds.max)
+    if not bounds.min <= low <= zero <= hi_lim <= bounds.max:
+        raise ValueError('invalid activation range')
+    z_lo, h_z = zero - low, hi_lim - zero
+    out_type = helper.np_dtype_to_tensor_dtype(dtype)
 
     def scalar(v, typ=np.uint32):
         name = f'{dst}_q31_{np.dtype(typ).name}_{v}'
@@ -54,45 +59,118 @@ def requantize_i32(nodes, constants, src, dst, gain, zero, dtype, *, divisor=1, 
         return name
 
     def right(v, n):
-        return op('BitShift', v, scalar(n), direction='RIGHT')
+        return op('BitShift', v, n, direction='RIGHT')
 
+    def left(v, n):
+        return op('BitShift', v, n, direction='LEFT')
+
+    u_src = op('Cast', src, to=T.UINT32)
+    if q == 0:
+        res = op('Add', op('Sub', u_src, u_src), scalar(zero & 0xffffffff))
+        nodes.append(helper.make_node('Cast', [res], [dst], to=out_type))
+        return
+
+    # Pack shift, limits and low zero-point bits into 1-2 uint32 scalars and
+    # derive tensor-shaped powers of two from one so the Q31 multiply, shift
+    # and rounding stays in one expression-u32 shader (<= 5 external operands,
+    # <= 10 live registers). Asymmetric INT32 clamps in INT32 after the cast.
+    one = op('Add', op('Sub', u_src, u_src), scalar(1))
+    q_c = scalar(q)
+    byte_out = dtype in (np.dtype('i1'), np.dtype('u1'))
+    sym_i16 = dtype == np.dtype('i2') and zero == 0 and low == -32768 and hi_lim == 32767
+    i32_out = dtype == np.dtype('i4')
+    sh_abs = abs(shift)
+    if byte_out:
+        pack = scalar(z_lo | (h_z << 8) | ((zero & 0xff) << 16) | (sh_abs << 24))
+    elif sym_i16 or i32_out:
+        sh_c = scalar(sh_abs) if sh_abs else None
+    else:
+        pack_lim = scalar(z_lo | (h_z << 16))
+        pack_z = scalar((zero & 0xffff) | (sh_abs << 16))
+
+    c2 = op('Add', one, one)
+    c4 = op('Add', c2, c2)
+    c8 = op('Add', c4, c4)
+    c16 = op('Add', c8, c8)
+
+    def shift_amount():
+        if byte_out:
+            return right(pack, op('Add', c16, right(c16, one)))
+        if dtype == np.dtype('i2') and not sym_i16:
+            return right(pack_z, c16)
+        return sh_c
+
+    sign = left(one, op('Sub', op('Add', c16, c16), one))
+    # Bias the signed input by 2^31. When shift > 0, clamp and left-shift
+    # in biased unsigned space: (clamp(u, 2^31-lim, 2^31+lim-1) - (2^31-lim)) << s
+    # equals (clamp(src, -lim, lim-1) << s) + 2^31 for every int32 input.
+    x = op('BitwiseXor', u_src, sign)
     if shift > 0:
-        # Inputs outside the safe left shift already saturate a byte or halfword.
-        # INT32 callers check the input range before lowering.
-        limit = 1 << (31-shift)
-        src = op('Max', src, scalar(-limit, np.int32))
-        src = op('Min', src, scalar(limit-1, np.int32))
-        src = op('Mul', src, scalar(1 << shift, np.int32))
+        sh = shift_amount()
+        lim = right(sign, sh)
+        lo_u = op('Sub', sign, lim)
+        hi_u = op('Add', sign, op('Sub', lim, one))
+        x = left(op('Sub', op('Min', op('Max', x, lo_u), hi_u), lo_u), sh)
 
-    # Bias the signed input by 2^31. The rounded high product then
-    # carries a bias of exactly q. Accumulate base-2^16 partial products
-    # in unsigned words, carrying before adding the second cross term.
-    x = op('BitwiseXor', op('Cast', src, to=T.UINT32), scalar(1 << 31))
-    mask = scalar(65535)
-    lo, hi = op('BitwiseAnd', x, mask), right(x, 16)
-    b = scalar(q >> 16)
-    top, rest = op('Mul', hi, b), op('Mul', lo, b)
+    mask = op('Sub', left(one, c16), one)
+    lo, hi = op('BitwiseAnd', x, mask), right(x, c16)
     if q & 65535:
-        a = scalar(q & 65535)
-        mid = op('Add', op('Mul', hi, a), right(op('Mul', lo, a), 16))
-        top = op('Add', top, right(mid, 16))
-        rest = op('Add', rest, op('BitwiseAnd', mid, mask))
-    # top*2^32 + rest*2^16 now omits only the low 16 bits. Bit 30
+        a = op('BitwiseAnd', q_c, mask)
+        mid = op('Add', op('Mul', hi, a), right(op('Mul', lo, a), c16))
+        mid_lo = op('BitwiseAnd', mid, mask)  # Free mask before b to keep live <= 10.
+        mid_hi = right(mid, c16)
+        b = right(q_c, c16)
+        top = op('Add', op('Mul', hi, b), mid_hi)
+        rest = op('Add', op('Mul', lo, b), mid_lo)
+    else:
+        b = right(q_c, c16)
+        top, rest = op('Mul', hi, b), op('Mul', lo, b)
+    c15 = op('Sub', c16, one)
+    # top*2^32 + rest*2^16 omits only the low 16 bits. Bit 30
     # rounds the high product up even at a negative midpoint.
-    high = op('Add', op('Add', top, top), right(op('Add', rest, scalar(1 << 14)), 15))
-    neg = op('Less', high, scalar(q))
-    mag = op('Where', neg, op('Sub', scalar(q), high), op('Sub', high, scalar(q)))
+    high = op('Add', op('Add', top, top), right(op('Add', rest, left(one, op('Sub', c15, one))), c15))
+    neg = op('Less', high, q_c)
+    mag = op('Where', neg, op('Sub', q_c, high), op('Sub', high, q_c))
     if shift < 0:
+        sh = shift_amount()
         # Unlike the high product, the right shift rounds ties away from zero.
-        mag = right(op('Add', mag, scalar(1 << (-shift-1))), -shift)
-    low, high = limits if limits is not None else (bounds.min, bounds.max)
-    if not bounds.min <= low <= zero <= high <= bounds.max:
-        raise ValueError('invalid activation range')
-    z = scalar(zero & 0xffffffff)
-    lower = op('Sub', z, op('Min', mag, scalar(zero - low)))
-    upper = op('Add', z, op('Min', mag, scalar(high - zero)))
+        mag = right(op('Add', mag, left(one, op('Sub', sh, one))), sh)
+    if i32_out:
+        # |h| <= q <= 2^31 - 1 fits in signed int32; apply asymmetric bounds/zero
+        # in int32 after the cast without increasing unsigned register pressure.
+        z0 = op('Sub', one, one)
+        result = op('Where', neg, op('Sub', z0, mag), mag)
+        val = op('Cast', result, to=out_type)
+        lo_diff = max(-(1 << 31) + 1, low - zero)
+        hi_diff = min((1 << 31) - 1, hi_lim - zero)
+        if lo_diff > -(1 << 31) + 1:
+            val = op('Max', val, scalar(lo_diff, np.int32))
+        if hi_diff < (1 << 31) - 1:
+            val = op('Min', val, scalar(hi_diff, np.int32))
+        if zero:
+            nodes.append(helper.make_node('Add', [val, scalar(zero, np.int32)], [dst]))
+        else:
+            nodes[-1].output[0] = dst
+        return
+    if byte_out:
+        s8 = right(c16, one)
+        m8 = op('Sub', left(one, s8), one)
+        z_lo_v = op('BitwiseAnd', pack, m8)
+        h_z_v = op('BitwiseAnd', right(pack, s8), m8)
+        z_v = op('BitwiseAnd', right(pack, c16), m8)
+    elif sym_i16:
+        z_lo_v = left(one, op('Sub', c16, one))
+        h_z_v = op('Sub', z_lo_v, one)
+        z_v = op('Sub', one, one)
+    else:
+        m16 = op('Sub', left(one, c16), one)
+        z_lo_v = op('BitwiseAnd', pack_lim, m16)
+        h_z_v = right(pack_lim, c16)
+        z_v = op('BitwiseAnd', pack_z, m16)
+    lower = op('Sub', z_v, op('Min', mag, z_lo_v))
+    upper = op('Add', z_v, op('Min', mag, h_z_v))
     result = op('Where', neg, lower, upper)
-    nodes.append(helper.make_node('Cast', [result], [dst], to=helper.np_dtype_to_tensor_dtype(dtype)))
+    nodes.append(helper.make_node('Cast', [result], [dst], to=out_type))
 
 
 def _validate(samples, weights, bias):
