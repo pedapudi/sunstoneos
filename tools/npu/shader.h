@@ -121,9 +121,14 @@ static inline void shader_grid_end(uint32_t *code, uint32_t *start, uint32_t ins
 {
     if (start != code) start[-1] |= instructions << 7;
 }
+static inline int shader_matmul_vec4(int integer, int bias, uint32_t cols)
+{
+    return bias && !integer && cols && cols % 4 == 0 && cols <= UINT16_MAX / 4;
+}
 static inline uint32_t shader_matmul_bytes(int integer, int bias, uint32_t cols, uint32_t rows, uint32_t batch)
 {
-    return (18 + 2*bias - integer) * 16 + shader_grid_bytes(cols, rows, batch);
+    int vec4 = shader_matmul_vec4(integer, bias, cols);
+    return (18 + 2*bias - integer + 6*vec4) * 16 + shader_grid_bytes(vec4 ? cols/4 : cols, rows, batch);
 }
 int shader_matmul(uint32_t rows, uint32_t k, uint32_t cols, uint32_t batch,
                    uint32_t batches_a, uint32_t batches_b, int integer, int bias, uint32_t *code, uint32_t *state);

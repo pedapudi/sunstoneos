@@ -485,6 +485,11 @@ graph.write_bytes(run('compile', 'linear-f32', 2, 3, 5, 'x', 1, 1, 5, 7, data=b.
 assert run('emulate', graph, data=a.tobytes()) == (a @ b).tobytes()
 run('compile', 'linear-f32', 2, 3, 5, 'x', 5, 7, data=b.tobytes()[:-4], reject=True)
 
+# Four packed weights per read. Each lane needs its own bias and store.
+w = np.arange(120, dtype='<f4').reshape(6, 20) / 32
+graph.write_bytes(run('compile', 'linear-bias-f32', *a.shape, 'x', 5, 20, data=w.tobytes()))
+assert run('emulate-binary', 10000, graph, data=a.tobytes()) == (a @ w[:-1] + w[-1]).tobytes()
+
 # Grouped image filters share their coefficients across batches. Each
 # output reads only its own channel, including on the padded left edge.
 x = np.arange(24, dtype='<f4').reshape(2, 2, 2, 3)
@@ -505,6 +510,11 @@ w = np.arange(8, dtype='<f4').reshape(2, 2, 2)
 graph.write_bytes(run('compile', 'spatial-f32', 'filter', 2, 4, 2, 6, 4, 2, 6,
                       1, 1, 1, 1, 1, 1, 0, 0, 2, data=w.tobytes()))
 assert run('emulate', graph, data=x.tobytes()) == (w @ x.reshape(2, 2, 2, 12)).tobytes()
+w = np.arange(16, dtype='<f4').reshape(2, 4, 2)
+bias = np.arange(8, dtype='<f4').reshape(2, 4, 1)
+graph.write_bytes(run('compile', 'spatial-f32', 'filter-bias', 2, 4, 2, 6, 8, 2, 6,
+                      1, 1, 1, 1, 1, 1, 0, 0, 2, data=w.tobytes() + bias.tobytes()))
+assert run('emulate-binary', 10000, graph, data=x.tobytes()) == (w @ x.reshape(2, 2, 2, 12) + bias).tobytes()
 graph.write_bytes(run('compile', 'slice', 'f32', 1, 3, 2, -2, *x.shape))
 assert run('emulate', graph, data=x.tobytes()) == x[:, 3::-2].tobytes()
 run('compile', 'slice', 'f32', 1, 3, 3, -2, *x.shape, reject=True)

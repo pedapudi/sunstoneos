@@ -22,9 +22,9 @@ def _affine(values):
 def _padding(attrs, shape, kernel, strides):
     mode = attrs.pop('auto_pad', b'NOTSET')
     if mode == b'NOTSET':
-        return attrs.pop('pads', [0]*4)
+        return attrs.pop('pads', [0]*(2*len(shape)))
     if mode == b'VALID':
-        return [0]*4
+        return [0]*(2*len(shape))
     if mode not in (b'SAME_UPPER', b'SAME_LOWER'):
         raise ValueError('unknown Conv padding mode')
     # SAME produces ceil(input / stride) windows. Put an odd extra

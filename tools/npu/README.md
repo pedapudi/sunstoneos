@@ -80,6 +80,8 @@ more dispatches than FP32. Use `emulate(..., steps=N)` to check a sequence
 against its actual shader and transfer instructions.
 LiteRT supports scalar Fill with constant dimensions, batched gather,
 scatter-add with repeated indices and floating Gelu in both approximation modes.
+Floating Conv3D uses NDHWC inputs and DHWIO filters. Supply bias separately
+as one value per output channel.
 The same lowering consumes unquantized LiteRT graphs in their original axis
 order. See [conformance](../../docs/npu-conformance.md#typed-graphs) for
 the difference between host and device checks.
@@ -130,6 +132,10 @@ the valid rows. In C, call `npu_model_rows` after acquiring the fence.
 Each row starts `stride_bytes` after the previous one and contains `count`
 items of `item_bytes` each. Zero items is valid. The view borrows output
 storage until the next submission.
+
+LiteRT `WHERE` and a terminal transpose of ONNX `NonZero` return one row of
+INT64 coordinates per match. In the borrowed view, each item contains all
+coordinates of one match. The count can vary between submissions.
 
 Terminal `NonMaxSuppression` uses the same interface for its selected
 `[batch, class, box]` rows. Keep the maximum boxes per class constant

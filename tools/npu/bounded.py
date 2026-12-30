@@ -57,20 +57,38 @@ def lower(model, private_ops):
     probe = onnx.shape_inference.infer_shapes(model, check_type=True, strict_mode=True, data_prop=True)
     pg = probe.graph
     outputs = {v.name: v for v in pg.output}
-    consumed = {x for n in pg.node for x in n.input if x}
+    consumers = {}
+    for idx, n in enumerate(pg.node):
+        for x in n.input:
+            if x:
+                consumers.setdefault(x, []).append(idx)
     annotated = {a.tensor_name for a in pg.quantization_annotation}
     values = {v.name: v.type.tensor_type for v in (*pg.input, *pg.value_info, *pg.output)}
     for t in pg.initializer:
         values[t.name] = helper.make_tensor_type_proto(t.data_type, t.dims).tensor_type
 
-    targets = {}
+    targets, drop = {}, set()
     for idx, n in enumerate(pg.node):
         if n.domain or n.op_type not in ('NonZero', 'Compress') or len(n.output) != 1:
             continue
-        y = n.output[0]
-        if y not in outputs or y in consumed or y in annotated:
-            continue
         attrs = {a.name: helper.get_attribute_value(a) for a in n.attribute}
+        target = idx
+        y = n.output[0]
+        if y in annotated:
+            continue
+        # LiteRT Where returns coordinates as rows. Fuse only a private
+        # NonZero followed by a terminal swap of its two axes.
+        if n.op_type == 'NonZero' and y not in outputs and len(consumers.get(y, ())) == 1:
+            target = consumers[y][0]
+            t = pg.node[target]
+            if t.domain or t.op_type != 'Transpose':
+                continue
+            perm = helper.get_attribute_value(t.attribute[0]) if t.attribute else [1, 0]
+            if list(perm) != [1, 0]:
+                continue
+            y = t.output[0]
+        if y not in outputs or y in consumers or y in annotated:
+            continue
         if n.op_type == 'NonZero':
             if len(n.input) != 1 or not n.input[0] or attrs:
                 continue
@@ -84,9 +102,14 @@ def lower(model, private_ops):
             rank, total = len(dims), math.prod(dims)
             if rank * total * 8 >= 2**32:
                 continue
-            if not _is_dynamic_output(outputs[y], 2, 1, {0: rank}, T.INT64):
+            dyn_axis = int(target == idx)
+            if not _is_dynamic_output(outputs[y], 2, dyn_axis, {1-dyn_axis: rank}, T.INT64):
                 continue
-            targets[idx] = ('NonZero', x, x_type, dims, None, total, rank, 1, [rank, total], T.INT64)
+            if target != idx:
+                drop.add(idx)
+            outer, inner = (rank, 1) if dyn_axis else (1, rank)
+            out_shape = [rank, total] if dyn_axis else [total, rank]
+            targets[target] = ('NonZero', x, x_type, dims, None, total, outer, inner, out_shape, T.INT64)
         else:
             if len(n.input) != 2 or not n.input[0] or not n.input[1] or set(attrs) - {'axis'}:
                 continue
@@ -121,7 +144,8 @@ def lower(model, private_ops):
             if not _is_dynamic_output(outputs[y], expected_rank, dyn_axis, fixed, x_type):
                 continue
             out_shape = [capacity] if axis is None else [*dims[:axis], capacity, *dims[axis + 1:]]
-            targets[idx] = ('Compress', x, x_type, dims, axis, capacity, outer, inner, out_shape, x_type)
+            targets[idx] = ('Compress', x, x_type, dims, axis, capacity, outer, inner,
+                            out_shape, x_type)
 
     if not targets:
         return model, {}
@@ -159,6 +183,9 @@ def lower(model, private_ops):
 
     rewritten_outputs = set()
     for idx, n in enumerate(rg.node):
+        if idx in drop:
+            rewritten_outputs.add(n.output[0])
+            continue
         if idx not in targets:
             nodes.append(n)
             continue
@@ -188,22 +215,24 @@ def lower(model, private_ops):
             selected = compact_indices(mask_1d, count_name)
             if len(dims) == 1:
                 selected = emit('Cast', selected, to=T.INT64)
-                emit('Reshape', selected, vector([1, capacity]), dst=y)
+                emit('Reshape', selected, vector(out_shape), dst=y)
                 continue
+            transposed = n.op_type == 'Transpose'
+            part_shape = [capacity, 1] if transposed else [1, capacity]
             cur = selected
-            rows = []
+            parts = []
             for size in reversed(dims[1:]):
                 if size == 1:
-                    rows.append(emit('Expand', lit(0, T.INT32), vector([1, capacity])))
+                    parts.append(emit('Expand', lit(0, T.INT32), vector(part_shape)))
                 else:
                     s = lit(size, T.INT32)
                     q = emit('Div', cur, s)
                     rem = emit('Mod', cur, s) if version >= 10 else emit('Sub', cur, emit('Mul', q, s))
-                    rows.append(emit('Reshape', rem, vector([1, capacity])))
+                    parts.append(emit('Reshape', rem, vector(part_shape)))
                     cur = q
-            rows.append(emit('Reshape', cur, vector([1, capacity])))
-            rows.reverse()
-            coords = emit('Concat', *rows, axis=0)
+            parts.append(emit('Reshape', cur, vector(part_shape)))
+            parts.reverse()
+            coords = emit('Concat', *parts, axis=1 if transposed else 0)
             emit('Cast', coords, to=T.INT64, dst=y)
         else:
             cond = n.input[1]

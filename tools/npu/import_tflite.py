@@ -665,6 +665,7 @@ FLOAT_OPS = {
     OP.FULLY_CONNECTED: ('MatMul', tf.FullyConnectedOptions, None),
     OP.TRANSPOSE_CONV: ('ConvTranspose', tf.TransposeConvOptions, None),
     OP.CONV_2D: ('Conv', tf.Conv2DOptions, 3),
+    OP.CONV_3D: ('Conv', tf.Conv3DOptions, None),
     OP.DEPTHWISE_CONV_2D: ('Conv', tf.DepthwiseConv2DOptions, None),
     OP.AVERAGE_POOL_2D: ('AveragePool', tf.Pool2DOptions, 1),
     OP.MAX_POOL_2D: ('MaxPool', tf.Pool2DOptions, 1),
@@ -684,6 +685,7 @@ FLOAT_OPS = {
     OP.LOGICAL_OR: ('Or', tf.LogicalOrOptions, 2), OP.LOGICAL_AND: ('And', tf.LogicalAndOptions, 2),
     OP.LOGICAL_NOT: ('Not', tf.LogicalNotOptions, 1),
     OP.SELECT: ('Where', tf.SelectOptions, 3), OP.SELECT_V2: ('Where', tf.SelectV2Options, 3),
+    OP.WHERE: ('NonZero', tf.WhereOptions, 1),
     **{k: (name, tf.ReducerOptions, 2) for k, name in REDUCE.items()},
     OP.REDUCE_ANY: ('ReduceMax', tf.ReducerOptions, 2),
     OP.ADD_N: ('Add', tf.AddNOptions, None),
@@ -707,7 +709,7 @@ FLOAT_OPS = {
 }
 REQUIRED_OPTIONS = (*BINARY, OP.DIV, OP.CONCATENATION, OP.SPLIT, OP.SPLIT_V, OP.SOFTMAX, OP.LEAKY_RELU,
                     OP.STRIDED_SLICE, OP.GATHER, OP.FULLY_CONNECTED, *REDUCE, OP.REDUCE_ANY,
-                    OP.REVERSE_SEQUENCE, *IMAGE, OP.TRANSPOSE_CONV,
+                    OP.REVERSE_SEQUENCE, *IMAGE, OP.CONV_3D, OP.TRANSPOSE_CONV,
                     OP.PACK, OP.UNPACK, OP.MIRROR_PAD, OP.SPACE_TO_DEPTH, OP.DEPTH_TO_SPACE,
                     OP.L2_POOL_2D, OP.LOCAL_RESPONSE_NORMALIZATION)
 
@@ -739,6 +741,7 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix):
     g = model.Subgraphs(0)
     names = {index: f'x{i or ""}' for i, index in enumerate(inputs)}
     names.update(outputs)
+    dynamic = set()
 
     def name(j):
         return names.get(j, f'{prefix}{j}')
@@ -782,13 +785,16 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix):
             raise ValueError(f'invalid operands at operator {i}')
         opts = options(op, cls, i, optional=kind not in REQUIRED_OPTIONS)
         args, results = list(op.InputsAsNumpy()), list(op.OutputsAsNumpy())
+        if any(j in dynamic for j in args):
+            raise ValueError('Where output must be a terminal graph output')
         if kind == OP.FULLY_CONNECTED:
             if len(args) == 3 and args[-1] == -1:
                 args.pop()
             if len(args) not in (2, 3) or opts.WeightsFormat():
                 raise ValueError('expected dense weights and optional bias')
         transposed = kind == OP.TRANSPOSE_CONV
-        if transposed and len(args) == 4 and args[-1] == -1:
+        if ((transposed and len(args) == 4 or kind == OP.CONV_3D and len(args) == 3)
+                and args[-1] == -1):
             args.pop()
         for j in args:
             if j not in aliases and j not in values and name(j) not in constants:
@@ -803,9 +809,10 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix):
                     store(name(j), numpy_helper.to_array(packed))
                 else:
                     store(name(j), data.view(PLAIN[t.Type()]).reshape(shape(t)))
-        for j in results:
-            if j not in aliases:
-                define(j)
+        if kind != OP.WHERE:
+            for j in results:
+                if j not in aliases:
+                    define(j)
         if transposed:
             after = shape(g.Tensors(results[0]))
             if len(args) not in (3, 4) or len(after) != 4 or tuple(integers(args[0])) != after:
@@ -883,30 +890,35 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix):
                 raise ValueError('expected unquantized FLOAT32 or FLOAT16 Gelu with matching shape and type')
             if opts and opts.Approximate():
                 attrs['approximate'] = 'tanh'
-        elif kind in IMAGE or transposed:
+        elif kind in IMAGE or transposed or kind == OP.CONV_3D:
+            volume = kind == OP.CONV_3D
             strides = [opts.StrideH(), opts.StrideW()]
+            if volume:
+                strides.insert(0, opts.StrideD())
             pad = opts.Padding()
-            if (len(before) != 4 or min(strides) <= 0 or pad not in (tf.Padding.SAME, tf.Padding.VALID)
+            if (len(before) != len(strides) + 2 or min(strides) <= 0 or pad not in (tf.Padding.SAME, tf.Padding.VALID)
                     or args[0] not in aliases and g.Tensors(args[0]).Type() not in (tf.TensorType.FLOAT32, tf.TensorType.FLOAT16)):
-                raise ValueError('expected a floating NHWC image and positive strides')
+                raise ValueError('expected a floating channels-last tensor and positive strides')
             if typ == 'Conv' or transposed:
-                if len(args) not in (2, 3) or g.Tensors(args[1]).ShapeLength() != 4:
-                    raise ValueError('expected a 2D filter bank')
-                # ONNX uses OIHW for Conv and IOHW for ConvTranspose.
+                if len(args) not in (2, 3) or g.Tensors(args[1]).ShapeLength() != len(before):
+                    raise ValueError('expected filter and input of equal rank')
+                # LiteRT filters use DHWIO for volumes and OHWI for images.
                 depthwise = kind == OP.DEPTHWISE_CONV_2D
-                axes = [3, 0, 1, 2] if depthwise else [0, 3, 1, 2]
+                axes = [4, 3, 0, 1, 2] if volume else [3, 0, 1, 2] if depthwise else [0, 3, 1, 2]
                 weights = shape(g.Tensors(args[1]))
-                out, planes, kh, kw = (weights[a] for a in axes)
-                channels = before[3]
+                out, planes, *kernel = (weights[a] for a in axes)
+                channels = before[-1]
                 groups = channels if depthwise else channels // planes
                 if transposed:
                     axes = [3, 0, 1, 2]
                 dilation = [1, 1] if transposed else [opts.DilationHFactor(), opts.DilationWFactor()]
-                if (channels != groups * planes or out % groups or min(dilation) <= 0
+                if volume:
+                    dilation.insert(0, opts.DilationDFactor())
+                if (not groups or channels != groups * planes or out % groups or min(dilation) <= 0
                         or transposed and groups != 1):
                     raise ValueError('invalid convolution groups or dilation')
                 attrs.update(group=groups, dilations=dilation)
-                extent = [(k-1)*d+1 for k, d in zip((kh, kw), dilation)]
+                extent = [(k-1)*d+1 for k, d in zip(kernel, dilation)]
                 if xs[1] in constants:
                     store(y + '_weights', constants[xs[1]].transpose(axes))
                 else:
@@ -923,7 +935,7 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix):
                 if min(extent) <= 0:
                     raise ValueError('expected positive pool dimensions')
             mode = b'SAME_UPPER' if pad == tf.Padding.SAME else b'VALID'
-            spatial = after[1:3] if transposed else before[1:3]
+            spatial = (after if transposed else before)[1:-1]
             pads = _padding(dict(auto_pad=mode), spatial, extent, strides)
             if transposed:
                 # Invert the forward windows. A trailing partial stride
@@ -933,10 +945,11 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix):
                 if any(not 0 <= e < s for e, s in zip(extra, strides)):
                     raise ValueError('inconsistent transpose convolution shape')
                 attrs.update(output_padding=extra)
-            nodes.append(helper.make_node('Transpose', [x], [y + '_input'], perm=[0, 3, 1, 2]))
+            last = len(before)-1
+            nodes.append(helper.make_node('Transpose', [x], [y + '_input'], perm=[0, last, *range(1, last)]))
             xs[0] = y + '_input'
             nodes.append(helper.make_node(typ, xs, [y + '_planes'], strides=strides, pads=pads, **attrs))
-            typ, xs, attrs = 'Transpose', [y + '_planes'], dict(perm=[0, 2, 3, 1])
+            typ, xs, attrs = 'Transpose', [y + '_planes'], dict(perm=[0, *range(2, last+1), 1])
         elif kind == OP.POW and any(g.Tensors(j).Type() != tf.TensorType.FLOAT32 for j in args + results):
             raise ValueError('expected FLOAT32 power operands and result')
         elif typ == 'Pad':
@@ -1224,6 +1237,33 @@ def typed_ops(model, inputs, outputs, nodes, constants, values, prefix):
             row = before + (1,) * (g.Tensors(args[1]).ShapeLength()-1)
             nodes.append(helper.make_node('Reshape', [x, store(y + '_row', np.array(row, 'i8'))], [y + '_mask']))
             xs[0] = y + '_mask'
+        elif kind == OP.WHERE:
+            j = results[0]
+            in_t = g.Tensors(args[0]).Type()
+            if j not in outputs:
+                raise ValueError('Where needs a terminal output')
+            out = g.Tensors(j)
+            dims = shape(out)
+            sig = tuple(map(int, out.ShapeSignatureAsNumpy())) if out.ShapeSignatureLength() else ()
+            rank = len(before)
+            if (aliases or not before or in_t == getattr(tf.TensorType, 'INT4', -1)
+                    or j in values or y in constants
+                    or out.Type() != tf.TensorType.INT64 or not unquantized(out)
+                    or out.IsVariable() or out.Sparsity()
+                    or out.Buffer() >= model.BuffersLength()
+                    or model.Buffers(out.Buffer()).Offset()
+                    or model.Buffers(out.Buffer()).Size()
+                    or model.Buffers(out.Buffer()).DataLength()):
+                raise ValueError('expected unquantized Where with a terminal INT64 output')
+            # The interpreter resizes the leading dimension at invocation.
+            # A concrete size in the file can be a previous allocation.
+            for declared in (dims, sig):
+                if declared and (len(declared) != 2 or declared[1] != rank or declared[0] < -1):
+                    raise ValueError('expected Where coordinates with one column per input axis')
+            values[j] = helper.make_tensor_value_info(y, onnx.TensorProto.INT64, [f'{y}_nnz', rank])
+            dynamic.add(j)
+            nodes.append(helper.make_node('NonZero', [x], [y + '_nz']))
+            typ, xs, attrs = 'Transpose', [y + '_nz'], dict(perm=[1, 0])
         elif kind in REDUCE or kind == OP.EXPAND_DIMS:
             xs[1] = store(y + '_axes', integers(args[1]))
             if kind in REDUCE:

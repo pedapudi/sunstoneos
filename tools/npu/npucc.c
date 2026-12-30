@@ -1563,8 +1563,10 @@ size_t npu_spatial(struct npu_buffer out, struct npu_spatial s, const void *weig
 
     struct graph g = {0};
     struct nbg_span table = {weights,bytes};
-    u32 code[64*4] = {0}, setup[SP_STATE_WORDS(1)];
+    /* Four biased filters need 94 instructions, padded to a 256-byte boundary. */
+    u32 code[96*4] = {0}, setup[SP_STATE_WORDS(1)];
     u32 size = shader_spatial(s, code, setup), state_bytes = SP_STATE_WORDS(conv)*4;
+    if (!size || ((size+255) & ~255u) > sizeof code) return 0;
     u32 *state = shader_graph(&g, out, "Spatial", 1, state_bytes, size, state_bytes - (74-5)*4,
                               &table, embed, 0, 0, 0, 1 + (s.mode == SP_CONV));
     if (!state) return 0;

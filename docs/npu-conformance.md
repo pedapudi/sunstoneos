@@ -63,6 +63,13 @@ against both references. Maximum errors against ONNX Runtime were
 0.000015 for features (1/32768). All 200 decisions agreed. This single
 page checks execution and numerical agreement only.
 
+On the same page, [run 1798635677872931011-0dec1716](evidence/npu.jsonl)
+took 3.779 s. A single FP32 activation now feeds four product columns,
+and four pointwise filters share each vector of input pixels. The set of
+graphs and links stayed fixed. Only 28 biased products and seven spatial
+shaders changed. All 400 head values matched the original board result
+bit for bit, and all features still matched emulation.
+
 Instruction replay of the same 298 graphs also matched all 3,456,000
 feature values from graph emulation. Against that emulator, 399 of the
 400 head values differed.
@@ -171,6 +178,17 @@ Replaying the same binaries through the host instruction interpreter and
 NumPy views of the 38 transfer descriptors matched all 184 values within
 those tolerances. Of 90 shader stages, 89 matched graph emulation exactly.
 One intermediate FP32 value differed by one rounding step.
+
+For LiteRT Conv3D the pinned export wrote two FP32 zeros to the bias
+offset of its data file. The input model supplied 2.25 and −0.5. To
+reproduce, reshape FP32 integers −32 through 27 to [1,3,5,4,1] and 16
+evenly spaced weights from −0.75 to 0.75 to [2,2,2,1,2]. Use VALID
+padding and unit strides. On [3-1](evidence/npu.jsonl)
+(`1798635615295287680-5de50b5f`), all 48 native outputs matched LiteRT
+within the tolerances above. None of the SDK outputs did. They matched
+the simulator exactly and differed from native by the missing channel
+biases within 0.000004. Keep the bias. A second volume with SAME padding,
+stride two, depth dilation and ReLU passed native instruction replay.
 
 For LiteRT `FLOOR_MOD` the SDK simulator returned +1.5 for +5.5 and −2.
 Floor division gives a quotient of −3 and a remainder of −0.5, as in
