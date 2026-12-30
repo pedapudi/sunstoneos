@@ -610,10 +610,24 @@ static u32 *add_plane(u32 *p, int wide, u32 unpack)
     return p;
 }
 
+static u32 *requant_row(u32 *p)
+{
+    shader_instruction(p, MOV, S32, 1, 1);
+    immediate(p, 0);
+    shader_instruction(p + 4, MOV, S32, 1, 2);
+    shader_source(p + 4, 2, TEMP, 0, Z);
+    shader_instruction(p + 8, TABLE_LOAD, S8, 1, 0);
+    p[8] |= 15u << 27;
+    shader_source(p + 8, 0, UNIFORM, TABLE, XYZW);
+    shader_source(p + 8, 1, TEMP, 1, 0x54); /* xyyy */
+    immediate(p + 8, 0);
+    return p + 12;
+}
+
 /* Process eight horizontal pixels per thread when width > 4 (one 16-byte
  * LOAD S16 per window, one shared channel TABLE_LOAD and Q31 shift setup),
  * and unroll straight-line plane sums for up to four windows. */
-u32 shader_requant_bytes(u32 points, u32 rows, u32 channels, u32 windows,
+u32 shader_requant_bytes(u32 points, u32 rows, u32 channels, u32 depth, u32 windows,
                       int sign, int zero, u32 *code, u32 *state, int right_only)
 {
     enum { UNPACK = 8, UNROLL = 4 };
@@ -621,7 +635,25 @@ u32 shader_requant_bytes(u32 points, u32 rows, u32 channels, u32 windows,
     u32 cells = wide ? 8 : 4;
     memset(code, 0, REQUANT_PROGRAM_BYTES);
     u32 *p = skip_edge(code, 0, X, OUTPUT);
-    if (windows == 1) {
+    if (!windows) {
+        /* Variable plane counts. t1.w packs the first plane and count.
+         * Keep the scales in t1.xyz and count down in t1.w. */
+        p = requant_row(p);
+        shader_instruction(p, RSHIFT, U32, 0, 8);
+        shader_source(p, 0, TEMP, 1, W);
+        immediate(p, 16);
+        shader_instruction(p + 4, IMAD, U32, 0, 8);
+        shader_source(p + 4, 0, TEMP, 0, W);
+        shader_source(p + 4, 1, UNIFORM, INPUT + 1, X);
+        shader_source(p + 4, 2, UNIFORM, INPUT, X);
+        shader_instruction(p + 8, LSHIFT, U32, 1, 8);
+        shader_source(p + 8, 0, TEMP, 1, W);
+        immediate(p + 8, 16);
+        shader_instruction(p + 12, RSHIFT, U32, 1, 8);
+        shader_source(p + 12, 0, TEMP, 1, W);
+        immediate(p + 12, 16);
+        p += 16;
+    } else if (windows == 1) {
         plane(p, INPUT, 0);
         p += 4;
     } else {
@@ -634,7 +666,7 @@ u32 shader_requant_bytes(u32 points, u32 rows, u32 channels, u32 windows,
         shader_source(p + 4, 2, UNIFORM, INPUT, X);
         p += 8;
     }
-    if (windows <= UNROLL) {
+    if (windows && windows <= UNROLL) {
         /* Window 0 initializes t2 (and t5 when wide) directly without zeroing. */
         u32 raw0 = wide ? 5 : 2;
         p = load_i16(p, raw0, cells);
@@ -645,7 +677,7 @@ u32 shader_requant_bytes(u32 points, u32 rows, u32 channels, u32 windows,
             p = add_plane(p, wide, UNPACK);
         }
     } else {
-        /* General B > 4 loop: sum B consecutive channel-major int16 planes. */
+        /* Variable count or B > 4: sum B consecutive channel-major int16 planes. */
         shader_instruction(p, MOV, S32, 2, 15);
         immediate(p, 0);
         p += 4;
@@ -654,33 +686,35 @@ u32 shader_requant_bytes(u32 points, u32 rows, u32 channels, u32 windows,
             immediate(p, 0);
             p += 4;
         }
-        shader_instruction(p, MOV, U32, 1, 1);
-        immediate(p, 0);
-        p += 4;
+        if (windows) {
+            shader_instruction(p, MOV, U32, 1, 1);
+            immediate(p, 0);
+            p += 4;
+        }
         u32 loop = (p - code) / 4;
         p = add_plane(p, wide, UNPACK);
         p = advance_plane(p);
-        shader_instruction(p, ADD, U32, 1, 1);
-        shader_source(p, 0, TEMP, 1, X);
-        immediate(p, 1);
+        shader_instruction(p, ADD, U32, 1, windows ? 1 : 8);
+        shader_source(p, 0, TEMP, 1, windows ? X : W);
+        if (windows) immediate(p, 1);
+        else {
+            shader_source(p, 2, UNIFORM, STEP, Y);
+            p[3] |= 1u << 22;
+        }
         shader_instruction(p + 4, BRANCH, U32, UINT32_MAX, 0);
         p[4] |= 2u << 6; /* LT */
-        shader_source(p + 4, 0, TEMP, 1, X);
-        shader_source(p + 4, 1, UNIFORM, STEP, W);
+        if (windows) {
+            shader_source(p + 4, 0, TEMP, 1, X);
+            shader_source(p + 4, 1, UNIFORM, STEP, W);
+        } else {
+            shader_source(p + 4, 0, UNIFORM, STEP, Z);
+            shader_source(p + 4, 1, TEMP, 1, W);
+        }
         p[7] |= loop << 7;
         p += 8;
     }
-    /* Load this channel's [multiplier, shift, K_const, 0] row once into t1. */
-    shader_instruction(p, MOV, S32, 1, 1);
-    immediate(p, 0);
-    shader_instruction(p + 4, MOV, S32, 1, 2);
-    shader_source(p + 4, 2, TEMP, 0, Z);
-    shader_instruction(p + 8, TABLE_LOAD, S8, 1, 0);
-    p[8] |= 15u << 27;
-    shader_source(p + 8, 0, UNIFORM, TABLE, XYZW);
-    shader_source(p + 8, 1, TEMP, 1, 0x54); /* xyyy */
-    immediate(p + 8, 0);
-    p = vector(p + 12, ADD, S32, 2, 2, TEMP, 1, Z);
+    if (windows) p = requant_row(p);
+    p = vector(p, ADD, S32, 2, 2, TEMP, 1, Z);
     if (wide) p = vector(p, ADD, S32, 5, 5, TEMP, 1, Z);
     /* Prepare t1.yzw once, then apply scale_q31 and U8 pack to each vec4. */
     p = shader_scale_q31(p, 0, right_only);
@@ -709,7 +743,6 @@ u32 shader_requant_bytes(u32 points, u32 rows, u32 channels, u32 windows,
     if (tail) tail[3] |= instructions << 7;
 
     p = shader_prologue(state);
-    u32 depth = channels * windows;
     u32 in_desc[] = {0, 2 * points, rows << 16 | points,
                      0x444040f1u | (rows > 1 || depth > 1 ? 0x1000u : 0u),
                      2 * points * rows, depth, 0x10d810b0u, 0};
@@ -721,7 +754,8 @@ u32 shader_requant_bytes(u32 points, u32 rows, u32 channels, u32 windows,
     p = shader_uniform(p, LIMIT * 4, (u32[]){low, 255, zero-low, 0xc840});
     p = shader_uniform(p, STEP * 4, (u32[]){31, 1, 0, windows == 1 ? 0 : windows});
     p = shader_uniform(p, UNPACK * 4, (u32[]){16, 0, 16, 0});
-    u32 y = shader_group(rows), z = shader_group(channels), step = 4 * cells;
+    /* Keep the loop trip count uniform within a workgroup. */
+    u32 y = shader_group(rows), z = windows ? shader_group(channels) : 1, step = 4 * cells;
     shader_dispatch_group(shader_setup(p), instructions, wide ? 6 : 5, cells, y, z,
                           (points + step - 1) / step, rows / y, channels / z);
     return instructions * 16;

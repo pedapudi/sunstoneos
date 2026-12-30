@@ -218,7 +218,7 @@ def wide_conv(graph):
         if spec is None:
             return None
         active, need = spec
-        specs.append((active, lo, hi))
+        specs.append((active, lo, hi, max(1, need)))
         windows = max(need, windows)
     taps = c * kh * kw
     if windows * out >= 16384 or 2 * windows * out * oh * ow >= 1 << 32:
@@ -239,25 +239,30 @@ def wide_conv(graph):
         extra = (windows - 1) * out * taps
         if 2 * windows > taps or extra > max(out * taps, _VIP_SRAM_WORK):
             return None
-    shifted_bias = np.empty((out, windows), dtype='<i4')
+    # Stack only the windows that each filter needs. Uniform counts keep
+    # the fixed-stride shader and its unrolled loads.
+    counts = [spec[3] for spec in specs]
+    packed = min(counts) != windows
+    depth = sum(counts)
+    shifted_bias = np.empty(depth, dtype='<i4')
     rows = np.zeros((out, 4), dtype='<i4')
-    for o, ((mult, shift), (active, lo, hi)) in enumerate(zip(factors, specs)):
-        left = _q31_left(active, lo, hi, windows, shift)
+    start = 0
+    for o, ((mult, shift), (active, lo, hi, count)) in enumerate(zip(factors, specs)):
+        left = _q31_left(active, lo, hi, count, shift)
         if left is None:
             return None
         b = int(bias[o])
-        for j in range(windows):
-            shifted_bias[o, j] = b - (left + 32768 + j * _WIN_STEP)
-        rows[o, 0] = mult
-        rows[o, 1] = shift
-        rows[o, 2] = left + 32768 * windows
-    weights_rep = weights if windows == 1 else np.repeat(weights, windows, axis=0)
-    cmd1 = ['compile', 'conv-acc', str(w), str(h), str(c), str(windows * out),
+        for j in range(count):
+            shifted_bias[start+j] = b - (left + 32768 + j * _WIN_STEP)
+        rows[o] = mult, shift, left + 32768 * count, (start << 16 | count) if packed else 0
+        start += count
+    weights_rep = weights if windows == 1 else np.repeat(weights, counts, axis=0)
+    cmd1 = ['compile', 'conv-acc', str(w), str(h), str(c), str(depth),
             format(xs, '.9g'), str(xz), '1', str(wz), '1', '0', str(kh), _pad_arg(pads), str(sy)]
     data1 = weights_rep.tobytes() + shifted_bias.tobytes()
     cmd2 = ['compile', 'requant-i8' if signed else 'requant-u8',
             str(ow), str(oh), str(out), format(ys, '.9g'), str(yz)]
-    if windows > 1:
+    if windows > 1 and not packed:
         cmd2.append(str(windows))
     data2 = rows.tobytes()
     rebase = None

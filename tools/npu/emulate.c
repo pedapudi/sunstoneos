@@ -1342,12 +1342,14 @@ static int requant_bytes(struct run *r, int sign)
         r->y->format != (sign ? 3u : 2u) || r->y->quantization != 2 ||
         r->x->dimensions != 4 || r->y->dimensions != 4 ||
         r->x->sizes[0] != w || r->x->sizes[1] != h || !c ||
-        r->x->sizes[2] % c || r->x->sizes[3] != 1 || r->y->sizes[3] != 1)
+        r->x->sizes[3] != 1 || r->y->sizes[3] != 1)
         return 0;
-    uint32_t windows = r->x->sizes[2] / c;
     if (!nbg_model_table(&r->model, NBG_COEFF_TABLE, 0, &table) ||
-        table.bytes != (uint64_t)c * 16 ||
-        !matches(r, npu_requant_bytes(r->canonical, w, h, c, windows, sign, affine(r->y), table.data)))
+        table.bytes != (uint64_t)c * 16) return 0;
+    uint32_t first;
+    memcpy(&first, table.data + 12, sizeof first);
+    uint32_t windows = first ? 1 : r->x->sizes[2] / c;
+    if (!matches(r, npu_requant_bytes(r->canonical, w, h, c, windows, sign, affine(r->y), table.data)))
         return 0;
     uint32_t points = w * h;
     size_t plane = (size_t)points * 2;
@@ -1355,11 +1357,13 @@ static int requant_bytes(struct run *r, int sign)
         int32_t row[4];
         memcpy(row, table.data + (size_t)ch * 16, sizeof row);
         struct q31_factor f = {row[0], row[1]};
-        const uint8_t *src = r->input + (size_t)ch * windows * plane;
+        uint32_t start = first ? (uint32_t)row[3] >> 16 : ch * windows;
+        uint32_t count = first ? (uint16_t)row[3] : windows;
+        const uint8_t *src = r->input + (size_t)start * plane;
         uint8_t *dst = r->output + (size_t)ch * points;
         for (uint32_t i = 0; i < points; ++i) {
             int32_t sum = 0;
-            for (uint32_t k = 0; k < windows; ++k) {
+            for (uint32_t k = 0; k < count; ++k) {
                 int16_t v;
                 memcpy(&v, src + (size_t)k * plane + (size_t)i * 2, 2);
                 sum += v;

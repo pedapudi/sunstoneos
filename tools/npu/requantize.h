@@ -61,6 +61,6 @@ enum {
     REQUANT_STATE_BYTES = (REQUANT_DISPATCH + 74) * 4,
     REQUANT_PATCH_PROGRAM = (REQUANT_DISPATCH + 5) * 4
 };
-uint32_t shader_requant_bytes(uint32_t points, uint32_t rows, uint32_t channels, uint32_t windows,
+uint32_t shader_requant_bytes(uint32_t points, uint32_t rows, uint32_t channels, uint32_t depth, uint32_t windows,
                            int sign, int zero, uint32_t *code, uint32_t *state, int right_only);
 #endif

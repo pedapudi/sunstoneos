@@ -2972,27 +2972,37 @@ size_t npu_requant_bytes(struct npu_buffer out, u32 w, u32 h, u32 c, u32 windows
 {
     if (!w || !h || !c || !windows || w > UINT16_MAX || h > UINT16_MAX || c > UINT16_MAX ||
         (int64_t)windows * INT16_MIN < INT32_MIN || (int64_t)windows * INT16_MAX > INT32_MAX ||
-        windows > UINT32_MAX / c || !table || (unsigned)sign > 1 || !byte_affine(y, sign) ||
-        (uint64_t)w * h > UINT32_MAX / 2 / ((uint64_t)c * windows)) return 0;
+        windows > UINT32_MAX / c || !table || (unsigned)sign > 1 || !byte_affine(y, sign)) return 0;
     int right_only = 1;
-    int64_t sum_lo = (int64_t)windows * INT16_MIN, sum_hi = (int64_t)windows * INT16_MAX;
+    u32 depth = 0;
+    int packed = 0;
     for (u32 i = 0; i < c; ++i) {
         int32_t params[4];
         memcpy(params, (const uint8_t *)table + (size_t)i * 16, sizeof params);
-        if (params[0] < 0 || params[1] < -31 || params[1] > 30 || params[3]) return 0;
+        if (params[0] < 0 || params[1] < -31 || params[1] > 30) return 0;
+        if (!i) packed = params[3] != 0;
+        u32 count = windows;
+        if (packed) {
+            count = (uint16_t)params[3];
+            if (windows != 1 || !count || ((u32)params[3] >> 16) != depth) return 0;
+        } else if (params[3]) return 0;
+        depth += count;
         int left = params[1] > 0 ? params[1] : 0;
         if (left) right_only = 0;
-        int64_t lo = (int64_t)params[2] + sum_lo, hi = (int64_t)params[2] + sum_hi;
+        int64_t lo = params[2] + (int64_t)count * INT16_MIN;
+        int64_t hi = params[2] + (int64_t)count * INT16_MAX;
         if (lo < (INT32_MIN >> left) || hi > (INT32_MAX >> left)) return 0;
     }
+    if ((uint64_t)w * h > UINT32_MAX / 2 / depth) return 0;
     struct graph g = {0};
     u32 *state = shader_graph(&g, out, sign ? "RequantI8" : "RequantU8", 1, REQUANT_STATE_BYTES, REQUANT_PROGRAM_BYTES,
                               REQUANT_PATCH_PROGRAM, &(struct nbg_span){table, (size_t)c * 16},
                               1, 0, 0, 0, 1);
     if (!state) return 0;
     u32 rows = w * h > UINT16_MAX ? h : 1;
-    g.shader_range[1] = shader_requant_bytes(w * h / rows, rows, c, windows, sign, y.zero, g.coeff, state, right_only);
-    tensor(g.input, w, h, c * windows, 5, 2, 0x3f800000, 0, "input/output[0]");
+    g.shader_range[1] = shader_requant_bytes(w * h / rows, rows, c, depth, packed ? 0 : windows,
+                                             sign, y.zero, g.coeff, state, right_only);
+    tensor(g.input, w, h, depth, 5, 2, 0x3f800000, 0, "input/output[0]");
     tensor(g.output, w, h, c, 2 + sign, 2, bits(y.scale), y.zero, "uid_1_out_0");
     return seal(&g);
 }
