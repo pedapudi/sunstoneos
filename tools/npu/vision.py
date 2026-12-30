@@ -195,6 +195,41 @@ def align(n):
     return (n + 255) & ~255
 
 
+def padded_filter(compiler, previous, pad):
+    """Absorb a border of zero-valued channels into a private producer."""
+    cmd, data = previous
+    signed = cmd[1] == 'conv-i8'
+    start = 10 if signed else 12
+    if (cmd[1] != ('conv-i8' if pad[1] == 'channels-i8' else 'conv')
+            or len(cmd) != start + 3 or cmd[start:] != ['1', '0', '1']
+            or cmd[2:4] != pad[2:4] or cmd[5] != pad[4]
+            or cmd[start-2:start] != pad[7:9] or pad[8] != pad[9]):
+        return
+    w, h, inputs, outputs = map(int, cmd[2:6])
+    left, right = map(int, pad[5:7])
+    extra = left + right
+    # Compare the extra MACs and parameter reads with exporting and
+    # reading back the original activation, even before a residual Add.
+    cost = w*h*inputs + (inputs + (8 if signed else 4))*MAC_PER_BYTE
+    # Only a single descriptor can feed the existing SRAM chain.
+    if not extra or outputs + extra >= 1 << 14 or extra*cost >= 2*w*h*outputs*MAC_PER_BYTE:
+        return
+    # A kernel full of its weight zero-point with zero bias produces
+    # exactly the output zero code. Reuse a valid scale for empty rows.
+    split = inputs*outputs
+    if len(data) != split + (8 if signed else 4)*outputs:
+        return
+    row = bytes([0 if signed else int(cmd[9])])*inputs
+    bias = data[split:split+4*outputs]
+    payload = row*left + data[:split] + row*right + bytes(4*left) + bias + bytes(4*right)
+    if signed:
+        scales = data[split+4*outputs:]
+        payload += scales[:4]*left + scales + scales[:4]*right
+    candidate = [*cmd[:5], str(outputs + extra), *cmd[6:]]
+    model = try_encode(compiler, candidate, payload)
+    if model and len(sections_of(model)[7]) == 192:
+        return (candidate, payload), model
+
 def allocate(live, size):
     """First free span in the shared external pool."""
     base = 0

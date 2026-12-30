@@ -288,7 +288,9 @@ static struct tile tiling(const struct npu_conv *c)
         unsigned rows = 640 / (x + halo) - halo;
         if (y > rows) y = rows - rows % step;
     }
-    if (c->groups <= 1 && (kernel(c) != 1 || c->channel_scale || c->max_pool))
+    /* Per-channel multipliers apply after accumulation. They change
+     * parameter storage, not the number of live accumulator lines. */
+    if (c->groups <= 1 && (kernel(c) != 1 || c->max_pool))
         return (struct tile){x, y, n < 4 ? n : 4};
 
     /* Interleaved rows cannot straddle an accumulator line. A stride

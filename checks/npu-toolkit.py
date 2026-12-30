@@ -966,6 +966,36 @@ def move_secondary(sections):
 graph.write_bytes(nbg_fixture.rewrite(signed, move_secondary))
 run('inspect', graph, reject=True)
 
+# Appending real-zero channels to a private projection can store them
+# in the same pass. Preserve nonzero UINT8 weight origins and separate
+# signed scales. A live unpadded result or a different fill blocks it.
+from sequence import _combine
+for signed in (False, True):
+    suffix = '-i8' if signed else '-u8'
+    zero = -7 if signed else 97
+    cmd = ['compile', 'conv-i8' if signed else 'conv', '8', '4', '2', '2', '1', '0']
+    if not signed:
+        cmd.extend(['1', '123'])
+    cmd.extend(['1', str(zero), '1', '0', '1'])
+    weights = bytes([1, 0, 0, 1] if signed else [124, 123, 123, 124]) + struct.pack('<ii', 2, 4)
+    if signed:
+        weights += struct.pack('<ff', 1, .5)
+    pad = ['compile', 'channels' + suffix, '8', '4', '2', '1', '2', '1', str(zero), str(zero)]
+    stages = [(cmd, weights), (pad, None)]
+    ports = [['x', 'z'], ['z', 'y']]
+
+    def folded(uses):
+        return _combine(work / 'npucc', stages, ports, dict(z=uses))[2]
+
+    assert not folded(2)
+    graph.write_bytes(folded(1)[0])
+    expected = np.full((5, 32), zero)
+    expected[1] += np.arange(32) + 2
+    expected[2] += np.rint((np.arange(32, 64) + 4) * (.5 if signed else 1)).astype(int)
+    assert run('emulate', graph, data=bytes(range(64))) == expected.astype('u1').tobytes()
+    pad[-1] = str(zero + 1)
+    assert not folded(1)
+
 # Each bank reads both channels but writes just one of them.
 def point(outputs, matrix):
     return sections_of(run('compile', 'conv', 16, 16, 2, outputs, 1, 0, 1, 0, 1, 0,

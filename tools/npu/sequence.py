@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from pathlib import Path
 
 from graph_pack import PAGE, inspect, pack, sections_of
-from vision import Layer, SPACE, Vision, branches, image_regions, partition, try_encode
+from vision import Layer, SPACE, Vision, branches, image_regions, padded_filter, partition, try_encode
 
 
 def _matrix_pair(nodes, i, values, conversions):
@@ -787,6 +787,13 @@ def _combine(compiler, stages, ports, uses):
                         result[j] = None
                     cmd, args = candidate, [*sources, args[-1]]
                     encoded[len(result)] = model
+        if (cmd[1] in ('channels-i8', 'channels-u8') and result and result[-1]
+                and names[-1][-1] == args[0] and uses[args[0]] == 1):
+            merged = padded_filter(compiler, result[-1], cmd)
+            if merged:
+                result[-1], encoded[len(result)-1] = merged
+                names[-1] = [names[-1][0], args[-1]]
+                continue
         # A positive affine preserves order through rounding and saturation.
         if (cmd[1] == 'maxpool-u8' and result and names[-1][-1] == args[0]
                 and uses[args[0]] == 1 and result[-1][0][1] == 'conv'):
