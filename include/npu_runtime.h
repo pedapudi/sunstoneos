@@ -74,7 +74,9 @@ enum { NPU_REGISTER_NONE, NPU_REGISTER_NOT_ADMISSIBLE, NPU_REGISTER_TOO_LARGE, N
  * each. A joined stream can continue through multiple hardware fetches. */
 struct npu_runtime_bounds { unsigned capacity; size_t graph_bytes, tensor_bytes; unsigned per_graph;
                             void *scratch; size_t scratch_bytes; unsigned queue, queue_links, queue_image_links, queue_depth;
-                            unsigned sequences; size_t command_bytes; };
+                            unsigned sequences; size_t command_bytes;
+                            /* Optional immutable EL1 copy of queue_image_links for the lifetime of a sealed queue. */
+                            const struct ss_npu_queue_edge *image_edges; };
 struct npu_runtime_config {
     const struct npu_runtime_model *models; /* count entries; the caller keeps them alive until prepare returns */
     unsigned count, slots;
@@ -181,6 +183,7 @@ struct npu_runtime {
     void *queue_tables; size_t queue_bytes; size_t queue_tensors; /* the ring's tables (pool) */
     void *queue_meta; size_t queue_meta_bytes;                     /* the adapter's edge tables and command records (metadata) */
      unsigned queue_links, queue_image_links, queue_depth; /* the queue's reservation */
+    const struct ss_npu_queue_edge *image_edges;
     void *memory_tables, *service_tables; /* the memory layer's and the service's tables, carved at prepare */
     size_t later_graph_bytes, later_command_bytes; /* declared limits for graphs registered after prepare */
     unsigned later_entries;          /* table entries of a graph registered after prepare */

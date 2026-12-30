@@ -1012,6 +1012,16 @@ __attribute__((noinline)) static int construct(void)
      * tables (handles, tensors, edges, ring entries) are reserved with the rest, from the declared links and jobs in flight. */
     if(queued){bounds.queue=1;bounds.queue_links=g->links;bounds.queue_image_links=(unsigned)ss_npu_queue_edges.count;
         bounds.queue_depth=g->in_flight;bounds.sequences=g->sequences;}
+    /* Freeze only image links before sizing. Later requests come through
+     * the shared ring and cannot change the physical reservation. */
+    if(bounds.per_graph&&bounds.queue_image_links){
+        size_t bytes=(size_t)bounds.queue_image_links*sizeof(*ss_npu_queue_edges.edges);
+        if(!ss_npu_queue_edges.edges||bounds.queue_image_links!=ss_npu_queue_edges.count)return REFUSE(0x818);
+        struct ss_npu_queue_edge *fixed=npu_meta_allocate(meta,bytes);
+        if(!fixed)return REFUSE(0x81a);
+        memcpy(fixed,ss_npu_queue_edges.edges,bytes);
+        bounds.image_edges=fixed;
+    }
     /* The size of the reservation: what the runtime's own layout of the declaration needs (npu_runtime_requirements_with),
      * a multiple of its 2 MiB groups. With a graph pack the sizing admits each graph once more than prepare does; a
      * layout takes tens of milliseconds on a Cortex-A55, and this task is not the boot path. */

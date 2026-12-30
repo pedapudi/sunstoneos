@@ -949,8 +949,12 @@ static void queue_client(void *unused)
         if (pass) queue_invalid = reply.result == NPU_SERVICE_INVALID; else queue_denied = reply.result == NPU_SERVICE_DENIED;
     }
     struct ss_npu_queue *q = NULL;
-    const struct ss_npu_queue_edge edge = {0, 0, 1, 0};
-    assert(ss_npu_queue_open_linked(os_npu_in_flight(), os_npu_sequences(), &edge, long_pair[0].data != NULL, &q) == 0);
+    /* Three copies of graph-relu. The image links the first two.
+     * The caller chooses the second link after reservation. */
+    const int fixed = ss_npu_queue_edges.count != 0;
+    const struct ss_npu_queue_edge edge = fixed ? (struct ss_npu_queue_edge){7, 0, 12, 0} :
+                                                (struct ss_npu_queue_edge){0, 0, 1, 0};
+    assert(ss_npu_queue_open_linked(os_npu_in_flight(), os_npu_sequences(), &edge, fixed || long_pair[0].data, &q) == 0);
     if (getenv("STALE_QUEUE")) {
         os_npu_thermal(0, 0, host_time_us(), host_time_us(), OS_NPU_STOP_THERMAL_LEVEL);
         assert(os_npu_queue_sdk_step() == 0 && !first_site);
@@ -986,6 +990,14 @@ static void queue_client(void *unused)
     assert(os_npu_queue_sdk_step() == 1);
     assert(ss_npu_queue_open(os_npu_in_flight(), os_npu_sequences(), &q) == 1);
     queue_handles = q->handles;
+    if (fixed) {
+        const struct npu_runtime_slot *slot = npu.device->runtime.slot;
+        assert(slot[2].read.bytes && !slot[7].read.bytes && slot[12].read.bytes);
+        assert(slot[2].tensors[1].data == slot[7].tensors[0].data);
+        assert(slot[7].tensors[1].data == slot[12].tensors[0].data);
+        assert(q->handle[2].group == q->handle[7].group && q->handle[7].group == q->handle[12].group);
+        puts("PASS only fixed links omit the read window");
+    }
     /* The producer's wake-ups and its wait are the OS's, on index 2 through os_wake (include/sunstone_notify.h): the one
      * notification of index 0 that the application is owed stays, whatever the queue gives and the wait takes. */
     {
@@ -1740,7 +1752,7 @@ int main(int argc, char **argv)
             assert(!os_npu_queued());
             /* The synchronous service admits exactly one slot; the ring admits the slots declared. */
             struct ss_npu_config other = config;
-            other.slots = 3; other.graphs = 3; other.links = 0;
+            other.slots = 3; other.graphs = 3; other.links = ss_npu_queue_edges.count;
             assert(os_npu_declaration_admitted(&other) == NPU_DECLARATION_SLOTS);
             other.in_flight = 2;
             assert(os_npu_declaration_admitted(&other) == NPU_DECLARATION_OK);

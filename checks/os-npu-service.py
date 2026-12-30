@@ -140,9 +140,20 @@ print('PASS mutation: metadata placed in the pool is refused by the trust-bounda
 # Case 33: the queue's open path, with the MMIO of the modeled device checked strictly. The CPU instructions of the adapter
 # (apps/os/npu-queue.c) are no-ops on the host, and the worker, the runtime and the service are the production code on the
 # modeled device.
-qexe = host_rtos.build(out / 'qexe', [*UNITS, 'checks/host/strict_mmio.c', generated / 'npu-models.c'], 'os-npu-service-queue',
-                       defines=DEFINES, includes=[ROOT / 'checks/host/mmio', *includes],
-                       flags=['-Wno-error', '-w', '-ffunction-sections', '-fdata-sections'], link=['-Wl,--gc-sections'])
+queue_units = [*UNITS, 'checks/host/strict_mmio.c', generated / 'npu-models.c']
+queue_build = dict(defines=DEFINES, includes=[ROOT / 'checks/host/mmio', *includes],
+                   flags=['-Wno-error', '-w', '-ffunction-sections', '-fdata-sections'], link=['-Wl,--gc-sections'])
+qexe = host_rtos.build(out / 'qexe', queue_units, 'os-npu-service-queue', **queue_build)
+if not args.artifacts and args.count >= 13:
+    # Relink the same service with an immutable edge between ReLU slots 2 and 7.
+    edge = generated / 'edges.c'
+    edge.write_text('#include "sunstone_npu_queue.h"\n'
+                    'static const struct ss_npu_queue_edge edge = {2, 0, 7, 0};\n'
+                    'const struct ss_npu_queue_edges ss_npu_queue_edges = {&edge, 1};\n')
+    fixed = host_rtos.build(out / 'qexe', [edge], 'os-npu-service-linked', **queue_build, deadline=True,
+                            objects=[host_rtos.unit_object(out / 'qexe', unit) for unit in queue_units])
+    done = subprocess.run([str(fixed), '33', str(out)], capture_output=True, text=True, env=environment(), timeout=3000)
+    assert done.returncode == 0 and 'PASS only fixed links' in done.stdout, (done.stdout[-800:], done.stderr[-2500:])
 done = subprocess.run([str(qexe), '33', str(out)], capture_output=True, text=True, env={**environment(), **({'EXPECT_WIDE': '1'} if EXPECT_WIDE else {})}, timeout=3000)
 (out / 'case33.log').write_text(done.stdout + done.stderr)
 assert done.returncode == 0, ('case 33', done.stdout[-800:], done.stderr[-2500:])

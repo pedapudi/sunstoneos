@@ -180,14 +180,14 @@ static int mapped(struct npu_runtime_region r)
     return r.cpu&&r.bytes&&!((r.cpu|r.bytes)&63)&&
         a733_mapping_check_stride(aarch64_device_translate,r.cpu,r.physical,r.bytes,4096,&wb);
 }
-/* Snapshot image and application links in the private metadata allocation.
- * Both arrive after binding. Check the whole table before changing a slot. */
+/* Sealed queues already froze the image links at reservation. Check the
+ * complete table, including later requests, before relinking any slot. */
 static int link_edges(struct npu_runtime *rt)
 {
     const size_t fixed=ss_npu_queue_edges.count,asked=ring.requested_links;
     if(fixed!=rt->queue_image_links||(fixed&&!ss_npu_queue_edges.edges)||
        asked>rt->queue_links||asked>os_npu_links())return 0;
-    if(fixed)memcpy(edges,ss_npu_queue_edges.edges,fixed*sizeof(*edges));
+    if(fixed)memcpy(edges,rt->image_edges?rt->image_edges:ss_npu_queue_edges.edges,fixed*sizeof(*edges));
     if(asked)memcpy(edges+fixed,ring.requested,asked*sizeof(*edges));
     edge_count=fixed+asked;
     for(size_t i=0;i<edge_count;++i){
@@ -234,7 +234,7 @@ static int open_queue(void *unused,unsigned depth)
         if((size_t)(s->layout.inputs+s->layout.outputs)*sizeof(*in)>rt->scratch_bytes)return QFAIL(0x707);
         /* The slot's read and write regions must be reachable by the application at EL0, in the application's own tables
          * (the detail carries the slot). */
-        if((s->layout.inputs||s->read.bytes)&&!mapped(s->read))return QFAIL(0x70c|(i<<16));
+        if(s->read.bytes&&!mapped(s->read))return QFAIL(0x70c|(i<<16));
         if(!mapped(s->write))return QFAIL(0x70d|(i<<16));
         for(unsigned j=0;j<s->layout.inputs;++j)in[j]=(struct ss_npu_tensor){s->tensors[j].data,s->tensors[j].bytes};
         for(unsigned j=0;j<s->layout.outputs;++j)out[j]=(struct ss_npu_tensor){s->tensors[s->layout.inputs+j].data,s->tensors[s->layout.inputs+j].bytes};

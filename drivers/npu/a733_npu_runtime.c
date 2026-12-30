@@ -96,7 +96,7 @@ static void *take_meta(struct bump *b, size_t bytes)
     return p;
 }
 /* What sizing keeps of a graph when no plan table exists: its regions and its layout's entries. */
-struct record { struct sizes size; unsigned entries; size_t coeff; };
+struct record { struct sizes size; unsigned entries, inputs; size_t coeff; };
 
 /* CPU offsets and device addresses. The read-only group holds the tables, the NPU table arena, the bootstrap stream, the
  * each slot's command allocation and read-only region; then come the read windows and the write
@@ -197,13 +197,27 @@ static int place(struct placement *p, const struct sizes *z, size_t tables_bytes
     p->bytes = whole_groups(offset);
     return 1;
 }
+/* Slots load in order. A fixed input from an earlier slot has its final
+ * allocation before assembly. Dynamic and backward edges still relink. */
+static const struct ss_npu_queue_edge *fixed_input(const struct ss_npu_queue_edge *edges, unsigned count,
+                                                   unsigned slot, unsigned input)
+{
+    for (unsigned i = 0; edges && i < count; ++i)
+        if (edges[i].consumer == slot && edges[i].input == input && edges[i].producer < slot) return &edges[i];
+    return NULL;
+}
+
 /* A graph's regions: from its plan when the runtime keeps plans, else from the record sizing kept. */
 static struct sizes graph_sizes(const struct nbg_assembly_layout *plans, const struct record *records,
-                                const struct npu_runtime_model *models, unsigned m)
+                                const struct npu_runtime_model *models, unsigned m, const struct npu_runtime_bounds *bounds)
 {
-    if (records) return records[m].size;
     struct sizes s = {0};
-    need(&plans[m], models[m].bytes, models[m].shares != 0, &s);
+    if (records) s = records[m].size;
+    else need(&plans[m], models[m].bytes, models[m].shares != 0, &s);
+    const unsigned inputs = records ? records[m].inputs : plans[m].inputs;
+    for (unsigned i = 0; i < inputs; ++i)
+        if (!fixed_input(bounds->image_edges, bounds->queue_image_links, m, i)) return s;
+    s.read = 0;
     return s;
 }
 /* The work memory of a sizing call: one layout of the largest graph (entries of 12 bytes) and a record for each graph. */
@@ -240,6 +254,7 @@ static enum npu_declaration_result lay_out(struct npu_runtime *rt, struct bump *
      * must be possible. */
     if ((count && !models) || (!count && !capacity) || !slots) return NPU_DECLARATION_MODEL;
     if (bounds && bounds->per_graph && (capacity || slots > count)) return NPU_DECLARATION_MODEL;
+    if (bounds && bounds->image_edges && (!bounds->queue || !bounds->per_graph)) return NPU_DECLARATION_MODEL;
     if (capacity > UINT32_MAX - count) return NPU_DECLARATION_MODEL;
     const size_t entries_all = (size_t)count + capacity;
     const uint64_t lay_begin = parts_now(rt);
@@ -316,6 +331,7 @@ static enum npu_declaration_result lay_out(struct npu_runtime *rt, struct bump *
         admit_us += parts_now(rt) - a0;
         need(plan, models[m].bytes, 0, z);
         if (records) {
+            records[m].inputs = plan->inputs;
             records[m].entries = entries; need(plan, models[m].bytes, 0, &records[m].size);
             records[m].coeff = plan->buffers[NBG_ALLOC_COEFF].allocation_bytes;
         }
@@ -359,7 +375,7 @@ static enum npu_declaration_result lay_out(struct npu_runtime *rt, struct bump *
         struct sizes s = *z;
         if (bounds && bounds->per_graph) {
             m = i;
-            s = graph_sizes(plans, records, models, m);
+            s = graph_sizes(plans, records, models, m, bounds);
             entries = records ? records[m].entries : plans[m].capacity;
         }
         total->size = s; slot_begin(total, i); slot_advance(total);
@@ -523,6 +539,8 @@ int npu_runtime_prepare(struct npu_runtime *rt, const struct npu_runtime_config 
     rt->later_entries = w.later_entries;
     rt->queue_links = v.bounds.queue_links; rt->queue_image_links = v.bounds.queue_image_links;
     rt->queue_depth = v.bounds.queue_depth;
+    rt->image_edges = v.bounds.image_edges;
+    rt->tensor_links = rt->image_edges != NULL;
     rt->command_bytes = z.command; rt->constant_bytes = z.constant; rt->read_bytes = z.read; rt->write_bytes = z.write;
     rt->meta = v.meta;
     rt->parent_cpu = v.cpu; rt->parent_bytes = v.bytes;
@@ -538,7 +556,7 @@ int npu_runtime_prepare(struct npu_runtime *rt, const struct npu_runtime_config 
     struct slot_dims d = {0};
     for (unsigned i = 0; i < v.slots; ++i) {
         struct npu_runtime_slot *s = &rt->slot[i];
-        d.size = v.bounds.per_graph ? graph_sizes(rt->plans, NULL, v.models, i) : z;
+        d.size = v.bounds.per_graph ? graph_sizes(rt->plans, NULL, v.models, i, &v.bounds) : z;
         slot_begin(&d, i);
         REGION(s->command, p.command0 + d.command_cpu, d.size.command, p.command_device0 + (uint32_t)d.command_dev);
         REGION(s->constant, p.command0 + d.constant_cpu, d.size.constant, p.command_device0 + (uint32_t)d.constant_dev);
@@ -737,9 +755,20 @@ static int walk(struct npu_runtime *rt, struct npu_runtime_slot *s, const struct
 static void next_phase(struct npu_runtime_slot *s, unsigned phase)
 { s->phase = phase; s->span = 0; s->offset = 0; }
 
+/* Match representation and padded allocation, not local tensor names. */
+static const struct nbg_assembly_buffer *linked_output(const struct npu_runtime_slot *p, unsigned output,
+                                                       const struct nbg_tensor *to, uint32_t bytes)
+{
+    if (state(p) != NPU_RUNTIME_READY || output >= p->layout.outputs) return NULL;
+    unsigned index = p->layout.inputs + output;
+    const struct nbg_assembly_buffer *a = &p->targets[NBG_ALLOC_INPUT + index];
+    return a->bytes == bytes && !memcmp(&p->tensors[index].tensor, to, offsetof(struct nbg_tensor, name)) ? a : NULL;
+}
+
 /* Assembly targets inside the slot's fixed regions for an admitted plan. A copy's coefficients are the original's, in the
  * original's slot (from: a READY slot holding the same graph); its dynamic-input allocation follows its descriptors. */
-static void targets(struct npu_runtime_slot *s, const struct nbg_assembly_layout *l, const struct npu_runtime_slot *from)
+static int targets(struct npu_runtime *rt, struct npu_runtime_slot *s,
+                   const struct nbg_assembly_layout *l, const struct npu_runtime_slot *from)
 {
     memset(s->targets, 0, (size_t)s->layout.capacity * sizeof(*s->targets));
     uint32_t nn = l->buffers[NBG_ALLOC_NN].allocation_bytes;
@@ -760,12 +789,22 @@ static void targets(struct npu_runtime_slot *s, const struct nbg_assembly_layout
     if (pool) s->targets[NBG_ALLOC_POOL] = (struct nbg_assembly_buffer){(void *)s->write.cpu, pool, s->write.device};
     for (unsigned i = 0; i < l->inputs + l->outputs; ++i) {
         uint32_t bytes = l->buffers[NBG_ALLOC_INPUT + i].allocation_bytes;
+        if (i < l->inputs && !s->read.bytes) {
+            const struct ss_npu_queue_edge *e = fixed_input(rt->image_edges, rt->queue_image_links, s - rt->slot, i);
+            struct nbg_tensor to;
+            if (!e || !nbg_model_tensor(&rt->view, NBG_INPUT, i, &to)) return 0;
+            const struct nbg_assembly_buffer *a = linked_output(&rt->slot[e->producer], e->output, &to, bytes);
+            if (!a) return 0;
+            s->targets[NBG_ALLOC_INPUT + i] = *a;
+            continue;
+        }
         const struct npu_runtime_region *r = i < l->inputs ? &s->read : &s->write;
         uint32_t *at = i < l->inputs ? &read : &write;
         s->targets[NBG_ALLOC_INPUT + i] = (struct nbg_assembly_buffer){(void *)(r->cpu + *at), bytes,
             r->device + *at};
         *at += bytes;
     }
+    return 1;
 }
 static int same_plan(const struct nbg_assembly_layout *a, const struct nbg_assembly_layout *b)
 {
@@ -848,12 +887,13 @@ static int load_work(struct npu_runtime *rt)
         {   /* The graph must fit this slot's regions (they are sized by one graph when the slots are). */
             struct sizes fit = {0};
             need(plan, model->bytes, from != NULL, &fit);
+            if (rt->image_edges && !s->read.bytes) fit.read = 0; /* targets checks every input separately */
             if (fit.command > s->command.bytes || fit.constant > s->constant.bytes || fit.read > s->read.bytes ||
                 fit.write > s->write.bytes ||
                 NBG_LAYOUT_ENTRIES(plan->inputs, plan->outputs) > s->layout.capacity) { load_end(rt, s, 0); return 1; }
         }
-        targets(s, plan, from);
         if (nbg_model_open(model->data, model->bytes, &rt->view) != NBG_DECODE_OK ||
+            !targets(rt, s, plan, from) ||
             !nbg_assembly_begin(&rt->view, s->targets, nbg_layout_buffers(plan),
                                 &s->layout, &rt->cursor) || !same_plan(&s->layout, plan)) {
             load_end(rt, s, 0); return 1;
@@ -1119,7 +1159,7 @@ static int request(void *cookie, unsigned client, const struct npu_service_reque
     struct npu_runtime_slot *s = &rt->slot[client];
     unsigned now_state = state(s);
     if (r->operation == NPU_SERVICE_LOAD) {
-        if (r->timeout_us || r->command >= rt->count) return 0;
+        if (rt->image_edges || r->timeout_us || r->command >= rt->count) return 0;
         if (now_state != NPU_RUNTIME_EMPTY && now_state != NPU_RUNTIME_READY) {
             *result = NPU_SERVICE_BUSY; return 0;
         }
@@ -1241,6 +1281,7 @@ int npu_runtime_bind_resident(struct npu_runtime *rt, struct a733_npu_startup *s
 int npu_runtime_load_resident(struct npu_runtime *rt, unsigned slot, unsigned model, int (*wait)(void))
 {
     if (!good(rt) || !rt->bound || !rt->resident || !wait || slot >= rt->slots ||
+        (rt->image_edges && slot != model) ||
         model >= atomic_load_explicit(&rt->count, memory_order_acquire) ||
         xTaskGetSchedulerState() != taskSCHEDULER_RUNNING || xTaskGetCurrentTaskHandle() != rt->slot[0].client) return -1;
     /* The NPU start-up is not finished, or a direct queue owns the runtime: not yet. */
@@ -1315,21 +1356,18 @@ static int link_checked(struct npu_runtime *rt, unsigned producer, unsigned outp
 {
     if (producer >= rt->slots || consumer >= rt->slots || producer == consumer) return 0;
     struct npu_runtime_slot *p = &rt->slot[producer], *s = &rt->slot[consumer];
-    if (state(p) != NPU_RUNTIME_READY || state(s) != NPU_RUNTIME_READY ||
-        output >= p->layout.outputs || input >= s->layout.inputs) return 0;
-    const unsigned pi = p->layout.inputs + output;
-    const struct nbg_tensor *from = &p->tensors[pi].tensor, *to = &s->tensors[input].tensor;
-    /* Names are local metadata. The complete tensor representation preceding
-     * them, including dimensions and quantization, must agree at this edge. */
-    if (memcmp(from, to, offsetof(struct nbg_tensor, name)) ||
-        p->targets[NBG_ALLOC_INPUT + pi].bytes != s->targets[NBG_ALLOC_INPUT + input].bytes) return 0;
+    if (state(s) != NPU_RUNTIME_READY || input >= s->layout.inputs) return 0;
+    const struct nbg_assembly_buffer *b = &s->targets[NBG_ALLOC_INPUT + input];
+    const struct nbg_assembly_buffer *a = linked_output(p, output, &s->tensors[input].tensor, b->bytes);
+    if (!a) return 0;
+    if (!s->read.bytes) return a->cpu == b->cpu && a->device == b->device;
     /* The consumer's targets and layout are re-assembled in the runtime's scratch first (one slot's entries of each). */
     const size_t entries = s->layout.capacity;
     struct nbg_assembly_buffer *const targets_copy = rt->scratch;
     struct nbg_assembly_layout layout = {.buffers = (struct nbg_allocation_requirement *)(targets_copy + entries), .capacity = (uint32_t)entries};
     if (entries * (sizeof(*targets_copy) + sizeof(*layout.buffers)) > rt->scratch_bytes) return 0;
     memcpy(targets_copy, s->targets, entries * sizeof(*targets_copy));
-    targets_copy[NBG_ALLOC_INPUT + input] = p->targets[NBG_ALLOC_INPUT + pi];
+    targets_copy[NBG_ALLOC_INPUT + input] = *a;
     const struct npu_runtime_model *model = &rt->catalogue[s->model];
     struct nbg_model view;
     struct nbg_assembly_cursor cursor;

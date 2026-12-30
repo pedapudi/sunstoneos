@@ -88,9 +88,10 @@ int ss_npu_queue_service_tables(struct ss_npu_queue *q,unsigned handles,size_t t
 int ss_npu_queue_service_handle(struct ss_npu_queue *q,const struct ss_npu_tensor *in,unsigned ni,
     const struct ss_npu_tensor *out,unsigned no,struct ss_npu_cache_span read,struct ss_npu_cache_span write)
 {
+    /* Inputs without a read span need an earlier producer. service_edges checks each alias exactly. */
     if(!q||atomic_load(&q->state)!=OPEN_REQUEST||q->edges_admitted||q->handles==q->handle_capacity||q->tensors_used>q->tensor_capacity||
        (ni&&!in)||!out||!no||ni>q->tensor_capacity-q->tensors_used||no>q->tensor_capacity-q->tensors_used-ni||
-       (ni&&!read.bytes)||!!read.cpu!=!!read.bytes||!write.cpu||!write.bytes||((read.cpu|read.bytes|write.cpu|write.bytes)&63)||
+       (ni&&!read.bytes&&!q->handles)||!!read.cpu!=!!read.bytes||!write.cpu||!write.bytes||((read.cpu|read.bytes|write.cpu|write.bytes)&63)||
        read.bytes>UINTPTR_MAX-read.cpu||write.bytes>UINTPTR_MAX-write.cpu)return 0;
     for(unsigned i=0;i<ni;++i)
         if(!in[i].data||!in[i].bytes||((uintptr_t)in[i].data&63)||in[i].bytes>SIZE_MAX-63)return 0;
