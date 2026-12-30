@@ -124,6 +124,12 @@ The [small sweep](../../apps/accel-overlap/README.md) can also keep the lower-pr
 
 After two verified warm-up frames, replay runs 1,800 frame releases and 60,000 fresh ADC conversions over one minute. CPU7 runs the 1 kHz controller and CPU6 checks independent GPU vector sums. The longest gap without a verified GPU sum includes startup and final drain, and staying under 1 s satisfies the sustained-progress criterion. Frame age spans wake delay, decode and conversion, input verification, and NPU inference. Expired releases drop immediately to prevent backlog growth, and late results are counted separately from drops and device errors.
 
+[Native replay](../evidence/npu.jsonl) on 3-3 (`1798662267916301545-93cec921`)
+matched the original RGB and output reference digest. All 1,800 frames and
+60,000 control samples met their deadlines while the GPU completed 534,549
+jobs. The worst frame took 19.255 ms. The pack shrank from 970,752 to
+937,984 bytes. Tensor storage grew from 1,097,728 to 1,216,512 bytes.
+
 [USB mode](../../apps/vision-control/README.md#use-a-usb-webcam) starts GPU and control tasks once a camera frame arrives, reusing the first input buffer for each incoming Joint Photographic Experts Group (JPEG) frame and returning USB transfer ownership before submitting to VE0. Timing starts at USB frame assembly and includes worker wait and copy time, reporting the final two model output bytes without reference comparison.
 
 [CAM1 mode](../../apps/vision-control/README.md#use-cam1) warms inference with two live Camera Serial Interface (CSI) frames. It needs only the model and source marker. The CPU [packs the tensor](../camera.md#applications-acquire-frames-from-the-dma-ring) directly from a centered Bayer crop and releases the camera buffer before submitting to the NPU. The OV5647 1080p mode uses the same 896 × 896 crop dimensions as replay. The [24 MHz profile](../camera.md#csi-d-phy-and-isp-support-remain-separate-implementation-requirements) targets 30 frames/s. At 3,840 bytes per active row, DMA writes about 124 MB/s. VGA uses a 448 × 448 crop. Timing begins at the CSI frame-done interrupt and includes worker handoff wait, excluding sensor exposure. Sequence gaps and driver drops are tracked separately. The [live board results](../status/latency.md) cover queue and handoff time through the RAM command store.

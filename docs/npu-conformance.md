@@ -1453,6 +1453,22 @@ stayed the same. Joined reads fell to 17,983,924 and writes to 8,059,676.
 Both passes matched all head bytes and 25 detections on image 25. A single
 joined time of 434.208 ms does not establish a speedup.
 
+The exact path splits each filter's useful accumulator range across
+INT16 planes. [Packing only the planes each filter needs](evidence/npu.jsonl)
+(`1798662365059183844-af662185`) cut tensor storage from 10,371,072 to
+5,988,352 bytes. Using that depth to compare NN and shader traffic moved
+another 33 convolutions to NN (`1798662497866048817-4250ad0e`).
+
+| Plan on 3-3 | Jobs | Pack bytes | Read counter | Write counter | Submit to release, ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Uniform | 405 | 9,691,136 | 17,983,924 | 8,059,676 | 434.208, 434.893 |
+| Packed | 405 | 7,913,472 | 16,003,152 | 6,582,464 | 424.896, 426.867 |
+| Packed with updated engine choice | 409 | 9,412,608 | 13,553,872 | 7,434,624 | 403.566, 404.706 |
+
+Each pair repeated image 25, with exact heads and 25 detections. Host
+emulation matched all 14,442,912 saved bytes on eight images. These short
+observations show the trade between time and storage on this graph.
+
 On five more [sample images](sources.md), native host emulation matched all
 9,026,820 LiteRT reference bytes and all 125 decoded results. The SDK
 simulator differed from LiteRT at 232,431 box and 91,903 class bytes.

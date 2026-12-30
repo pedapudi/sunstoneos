@@ -341,12 +341,11 @@ static void extent(const struct nbg_relocation *nn, const uint32_t *slot, unsign
         *begin = nn[slot[pointer]].source_offset; *stop = *begin + nn[slot[pointer]].referenced_bytes;
     }
 }
-/* No second input overlaps the output range in the same region (0 of 54 in the examined graphs), and neither
- * does the first input of a stream-processor, activation or transpose operation (0 of 534). A neural-network
- * operation may overlap its first input and output, as the compiler emits for the published graph (7 of
- * 535 operations): the engine consumes a ring as it writes behind it. */
+/* Only a neural-network operation can consume its first input ring as
+ * it writes behind it. Other accesses must touch disjoint bytes, even
+ * when the bounding spans of two strided copies intersect. */
 static int aliased(const struct nbg_relocation *nn, const uint32_t *slot, const uint32_t *source,
-                   const int32_t *index, uint32_t kind)
+                   const int32_t *index, uint32_t kind, const unsigned char *d)
 {
     if (slot[OUTPUT] == UINT32_MAX) return 0;
     uint64_t ob, oe;
@@ -358,7 +357,19 @@ static int aliased(const struct nbg_relocation *nn, const uint32_t *slot, const 
             nn[slot[pointer]].source_device != nn[slot[OUTPUT]].source_device) continue;
         uint64_t ib, ie;
         extent(nn, slot, pointer, end, &ib, &ie);
-        if (ib < oe && ob < ie) return 1;
+        if (ib >= oe || ob >= ie) continue;
+        /* Expand doubles a prefix inside each output plane. For a one-cell
+         * NT copy, equal linear spans imply equal pitch. The gap must fit
+         * one cell on either side, including across plane boundaries. */
+        if (kind == 8 && source[slot[pointer]] == 2 && slot[INPUT2] == UINT32_MAX &&
+            slot[INPUT_END] == UINT32_MAX && slot[OUTPUT_END] == UINT32_MAX &&
+            word(d + 4) == ((1u << 19) | (1u << 6)) && ie - ib == oe - ob) {
+            uint32_t planes = word(d + 16), cell = word(d + 20);
+            uint64_t gap = ib > ob ? ib - ob : ob - ib;
+            if (planes > 1 && gap >= cell && (gap + cell) * (planes - 1) <= ie - ib - cell)
+                continue;
+        }
+        return 1;
     }
     return 0;
 }
@@ -1977,7 +1988,7 @@ static int operation(const struct nbg_model *m, uint32_t number, uint32_t first,
         if ((f32_port || dyna) &&
             !sp_external(m, image, nn, slot, source, tensor_index, second, f32_port)) return 0;
     }
-    if (aliased(nn, slot, source, tensor_index, op.kind) || command_count != 1) return 0;
+    if (aliased(nn, slot, source, tensor_index, op.kind, image->nn) || command_count != 1) return 0;
     if (shuffle && (second || slot[WEIGHTS] == UINT32_MAX ||
         !depth_to_space(m, image->nn, nn, slot, source, tensor_index[slot[WEIGHTS]]))) return 0;
     struct projection_rows *stripe = group ? &group->stripe : NULL;

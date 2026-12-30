@@ -1,5 +1,6 @@
 """Lower bounded NonZero, Compress and Unique outputs through elementwise, layout and reduction consumers."""
 from copy import deepcopy
+from itertools import zip_longest
 import math
 
 import onnx
@@ -17,12 +18,13 @@ _ELEMENTWISE = _POINTWISE | {
 }
 _LIVE_REDUCE = {
     'ReduceSum': 0,
+    'ReduceMean': 0,
     'ReduceProd': 1,
     'ReduceL1': 0,
     'ReduceL2': 0,
     'ReduceSumSquare': 0,
 }
-_REDUCE = _LIVE_REDUCE.keys() | {'ReduceMean', 'ReduceMax', 'ReduceMin', 'ReduceLogSum', 'ReduceLogSumExp'}
+_REDUCE = _LIVE_REDUCE.keys() | {'ReduceMax', 'ReduceMin', 'ReduceLogSum', 'ReduceLogSumExp'}
 _INDEX_REDUCE = {'ArgMax', 'ArgMin'}
 
 
@@ -37,11 +39,16 @@ def _static_dims(tensor_type):
     return tuple(dims)
 
 
-def _broadcast_into(other, dims):
-    """True when a static operand broadcasts into dims without changing its extents."""
-    if other is None or len(other) > len(dims):
-        return False
-    return all(size == 1 or size == target for size, target in zip(other, dims[len(dims) - len(other):]))
+def _broadcast(a, b):
+    """None inside a shape is the shared selection length, never a fixed extent."""
+    if a is None or b is None:
+        return None
+    axes = []
+    for x, y in zip_longest(reversed(a), reversed(b), fillvalue=1):
+        if x != y and x != 1 and y != 1:
+            return None
+        axes.append(y if x == 1 else x)
+    return tuple(reversed(axes))
 
 
 def _const_array(name, initializers, producers):
@@ -121,7 +128,7 @@ def _reduction_plan(n, sid, dims, capacity, dtype, output, states, values, initi
     """Classify a reduction over a bounded tensor.
 
     Returns ('bounded', (sid, out_dims, capacity, out_dtype)) when the live axis
-    is preserved, ('close', (sid, dims, capacity, dtype, live_axis, identity, out_shape))
+    is preserved, ('close', (sid, dims, capacity, dtype, live_axis, identity, out_shape, axes))
     when the live axis is reduced with an exact padding/empty identity, or None.
     """
     op = n.op_type
@@ -169,11 +176,13 @@ def _reduction_plan(n, sid, dims, capacity, dtype, output, states, values, initi
     if math.prod(capacity if d is None else d for d in out_dims) * size >= 2**32:
         return None
     if live_axis in reduced:
+        if op == 'ReduceMean' and (dtype != T.FLOAT or version < 12):
+            return None
         if op not in _LIVE_REDUCE:
             return None
         if math.prod(capacity if d is None else d for d in dims) * max(4, size) >= 2**32:
             return None
-        return 'close', (sid, dims, capacity, dtype, live_axis, _LIVE_REDUCE[op], list(out_dims))
+        return 'close', (sid, dims, capacity, dtype, live_axis, _LIVE_REDUCE[op], list(out_dims), sorted(reduced))
     return 'bounded', (sid, out_dims, capacity, out_dtype)
 
 
@@ -244,16 +253,63 @@ def _consumer_state(n, states, values, initializers, producers, annotated, versi
         plan = _reduction_plan(n, sid, dims, capacity, dtype, output, states, values,
                                initializers, producers, version)
         return plan[1] if plan is not None and plan[0] == 'bounded' else None
-    if op not in _ELEMENTWISE or any(s[:-1] != bound[0][:-1] for s in bound[1:]):
-        return None
-    size = helper.tensor_dtype_to_np_dtype(output.elem_type).itemsize
-    if math.prod(capacity if d is None else d for d in dims) * size >= 2**32:
-        return None
-    if op == 'CastLike':
+
+    def shape(name):
+        return states[name][1] if name in states else _static_dims(values.get(name))
+
+    # A consumer must preserve exactly one selection axis. Normalization
+    # and matrix contractions must see only fixed-size dimensions.
+    attrs = {a.name: helper.get_attribute_value(a) for a in n.attribute}
+    if op in ('Softmax', 'LogSoftmax', 'Hardmax', 'LayerNormalization', 'RMSNormalization'):
+        if n.input[0] not in states or len(bound) != 1:
+            return None
+        rank = len(dims)
+        axis = attrs.get('axis', 1 if version < 13 else -1)
+        if not -rank <= axis < rank:
+            return None
+        axis %= rank
+        suffix = version < 13 or op.endswith('Normalization')
+        if dims[axis] is None or (suffix and None in dims[axis:]):
+            return None
+        if any(_broadcast(shape(x), dims[axis:]) != dims[axis:] for x in n.input[1:] if x):
+            return None
+    elif op == 'Gather' and len(bound) == 1:
+        data, indices = map(shape, n.input)
+        axis = attrs.get('axis', 0)
+        if not data or indices is None or not -len(data) <= axis < len(data):
+            return None
+        axis %= len(data)
+        if data[axis] is None:
+            return None
+        dims = data[:axis] + indices + data[axis+1:]
+    elif op in ('MatMul', 'Gemm'):
+        a, b = map(shape, n.input[:2])
+        if not a or not b:
+            return None
+        if op == 'Gemm':
+            if len(a) != 2 or len(b) != 2:
+                return None
+            if attrs.get('transA'):
+                a = a[::-1]
+            if attrs.get('transB'):
+                b = b[::-1]
+        batch = _broadcast(a[:-2], b[:-2])
+        if batch is None or a[-1] is None or a[-1] != b[-2:][0]:
+            return None
+        dims = batch + a[-2:-1] + (b[-1:] if len(b) > 1 else ())
+        if len(n.input) == 3 and n.input[2] and _broadcast(shape(n.input[2]), dims) != dims:
+            return None
+    elif op == 'CastLike':
         if n.input[0] not in states:
             return None
-    elif any(not _broadcast_into(_static_dims(values.get(x)), dims)
-             for x in n.input if x and x not in states):
+    elif op in _ELEMENTWISE:
+        for x in n.input:
+            if x:
+                dims = _broadcast(dims, shape(x))
+    else:
+        return None
+    size = helper.tensor_dtype_to_np_dtype(output.elem_type).itemsize
+    if dims is None or dims.count(None) != 1 or math.prod(capacity if d is None else d for d in dims) * size >= 2**32:
         return None
     if op in ('Div', 'Mod', 'Pow') and TYPES.get(values[n.input[0]].elem_type, '').startswith(('i', 'u')):
         # Padding must not introduce a zero divisor, signed overflow or
@@ -578,24 +634,51 @@ def lower(model, private_ops):
     count_of = {}
     valid_masks = {}
     float_types = (T.FLOAT, T.FLOAT16, T.DOUBLE, T.BFLOAT16)
+
+    def valid_mask(sid, dims, capacity, live_axis):
+        idx_shape = tuple(capacity if i == live_axis else 1 for i in range(len(dims)))
+        key = (sid, idx_shape)
+        if key not in valid_masks:
+            import numpy as np
+            pos = fresh()
+            positions = np.arange(capacity, dtype=np.uint32).reshape(idx_shape)
+            rg.initializer.append(onnx.numpy_helper.from_array(positions, pos))
+            valid_masks[key] = emit('Less', pos, count_of[sid])
+        return valid_masks[key]
+
     for idx, n in enumerate(rg.node):
+        if not n.domain and n.op_type == 'Gather' and n.input[1] in states:
+            sid, dims, capacity, dtype = states[n.input[1]]
+            if sid in targets:
+                # An unselected index can be out of range even for a valid graph.
+                mask = valid_mask(sid, dims, capacity, dims.index(None))
+                n.input[1] = emit('Where', mask, n.input[1], lit(0, dtype))
         if idx in drop:
             rewritten_outputs.add(n.output[0])
             continue
         if idx in closures and closures[idx][0] in targets:
-            sid, dims, capacity, dtype, live_axis, identity, out_shape = closures[idx]
-            idx_shape = tuple(capacity if i == live_axis else 1 for i in range(len(dims)))
-            mkey = (sid, idx_shape)
-            if mkey not in valid_masks:
-                import numpy as np
-                pos_name = fresh()
-                positions = np.arange(capacity, dtype=np.uint32).reshape(idx_shape)
-                rg.initializer.append(onnx.numpy_helper.from_array(positions, pos_name))
-                valid_masks[mkey] = emit('Less', pos_name, count_of[sid])
+            sid, dims, capacity, dtype, live_axis, identity, out_shape, axes = closures[idx]
+            mask = valid_mask(sid, dims, capacity, live_axis)
             fill = float(identity) if dtype in float_types else int(identity)
-            n.input[0] = emit('Where', valid_masks[mkey], n.input[0], lit(fill, dtype))
-            nodes.append(n)
+            n.input[0] = emit('Where', mask, n.input[0], lit(fill, dtype))
             out_name = n.output[0]
+            if n.op_type == 'ReduceMean':
+                keep = next((a.i for a in n.attribute if a.name == 'keepdims'), 1)
+                if version >= 13:
+                    total = emit('ReduceSum', n.input[0], vector(axes), keepdims=keep)
+                else:
+                    total = emit('ReduceSum', n.input[0], axes=axes, keepdims=keep)
+                count = count_of[sid]
+                divisor = emit('Cast', count, to=dtype)
+                fixed = math.prod(dims[i] for i in axes if i != live_axis)
+                if fixed != 1:
+                    divisor = emit('Mul', divisor, lit(float(fixed), dtype))
+                # Never issue a division by zero, even for an empty selection.
+                empty = emit('Equal', count, lit(0, T.UINT32))
+                quotient = emit('Div', total, emit('Where', empty, lit(1., dtype), divisor))
+                emit('Where', empty, lit(math.nan, dtype), quotient, dst=out_name)
+            else:
+                nodes.append(n)
             rewritten_outputs.add(out_name)
             if out_name in out_map:
                 out_map[out_name].CopyFrom(helper.make_tensor_value_info(out_name, dtype, out_shape))
@@ -606,7 +689,7 @@ def lower(model, private_ops):
         target, obs, expected = targets[idx]
         rewritten_outputs.update(sid_tensors[idx])
         count_name = None
-        if obs or idx in closed:
+        if obs or idx in closed or (target[0] == 'Unique' and cand_seeds[idx]):
             count_name = fresh()
             count_of[idx] = count_name
         if obs:

@@ -443,7 +443,7 @@ def _image_pad(node, params, dtype):
 
 
 def _push_unsigned_cast(graph, constants, values):
-    """Move a bit-preserving signed->unsigned Cast past a private ring op with a constant."""
+    """Preserve low bits through private integer arithmetic and remove redundant casts."""
     import numpy as np
     from onnx import TensorProto, helper, numpy_helper
 
@@ -455,35 +455,8 @@ def _push_unsigned_cast(graph, constants, values):
     by_out = {n.output[0]: n for n in graph.node if len(n.output) == 1}
     rewritten = {}
 
-    # Walk backwards so chains like Sub -> Add -> Cast(u32) fold completely.
-    for n in reversed(graph.node):
-        if n.op_type != 'Cast' or len(n.input) != 1 or len(n.output) != 1:
-            continue
-        dst_type = next((a.i for a in n.attribute if a.name == 'to'), None)
-        mid = n.input[0]
-        p = by_out.get(mid)
-        if (p is None or readers[mid] != 1 or p.op_type not in ('Add', 'Sub', 'Mul')
-                or p.attribute or p.metadata_props or n.metadata_props
-                or len(p.input) != 2 or mid not in values):
-            continue
-        src_type = values[mid].type.tensor_type.elem_type
-        if src_type not in pairs or pairs[src_type][0] != dst_type:
-            continue
-        a, b = p.input
-        if (a in constants) == (b in constants):
-            continue
-        live, const = (b, a) if a in constants else (a, b)
+    def unsigned(const, src_type, dst_type):
         t_const = constants[const]
-        if (live not in values or values[live].type.tensor_type.elem_type != src_type
-                or not values[live].type.tensor_type.HasField('shape')
-                or not values[mid].type.tensor_type.HasField('shape')
-                or t_const.data_type != src_type
-                or t_const.data_location or t_const.external_data or t_const.HasField('segment')):
-            continue
-        live_dims = [d.dim_value for d in values[live].type.tensor_type.shape.dim]
-        mid_dims = [d.dim_value for d in values[mid].type.tensor_type.shape.dim]
-        if live_dims != mid_dims:
-            continue
         key = (const, dst_type)
         if key not in rewritten:
             name = f'{const}_u'
@@ -495,17 +468,99 @@ def _push_unsigned_cast(graph, constants, values):
             graph.initializer.append(tensor)
             constants[name] = tensor
             rewritten[key] = name
-        u_const = rewritten[key]
+        return rewritten[key]
+
+    def move_past_constant(n, mid, src, dst):
+        p = by_out.get(mid)
+        if (p is None or p.domain or readers[mid] != 1 or p.op_type not in ('Add', 'Sub', 'Mul')
+                or p.attribute or p.metadata_props
+                or len(p.input) != 2):
+            return False
+        a, b = p.input
+        if (a in constants) == (b in constants):
+            return False
+        live, const = (b, a) if a in constants else (a, b)
+        t_const = constants[const]
+        if (live not in values or values[live].type.tensor_type.elem_type != src
+                or not values[live].type.tensor_type.HasField('shape')
+                or not values[mid].type.tensor_type.HasField('shape')
+                or t_const.data_type != src
+                or t_const.data_location or t_const.external_data or t_const.HasField('segment')):
+            return False
+        live_dims = [d.dim_value for d in values[live].type.tensor_type.shape.dim]
+        mid_dims = [d.dim_value for d in values[mid].type.tensor_type.shape.dim]
+        if live_dims != mid_dims:
+            return False
+        u_const = unsigned(const, src, dst)
         op_type = p.op_type
         p_inputs = [mid if x == live else u_const for x in p.input]
         p.op_type = 'Cast'
         p.input[:] = [live]
         del p.attribute[:]
-        p.attribute.append(helper.make_attribute('to', dst_type))
-        values[mid].type.tensor_type.elem_type = dst_type
+        p.attribute.append(helper.make_attribute('to', dst))
+        values[mid].type.tensor_type.elem_type = dst
         n.op_type = op_type
         n.input[:] = p_inputs
         del n.attribute[:]
+        return True
+
+    # Integer addition, subtraction and multiplication preserve the low
+    # bits. Follow private operands back to a cast that can supply those
+    # bits directly. Never move a producer ahead of one of its inputs.
+    removed = set()
+    for root in reversed(graph.node):
+        if root.op_type != 'Cast' or root.domain or root.metadata_props or root.output[0] in removed:
+            continue
+        mid = root.input[0]
+        if mid not in values:
+            continue
+        src = values[mid].type.tensor_type.elem_type
+        dst = next((a.i for a in root.attribute if a.name == 'to'), None)
+        if src not in pairs or pairs[src][0] != dst:
+            continue
+        if move_past_constant(root, mid, src, dst):
+            continue
+        pending, chain = [mid], []
+        while pending:
+            name = pending.pop()
+            p = by_out.get(name)
+            if (readers[name] != 1 or p is None or p.domain or p.metadata_props or
+                    name not in values or values[name].type.tensor_type.elem_type != src):
+                break
+            if p.op_type == 'Cast':
+                x = p.input[0]
+                if x not in values or values[x].type.tensor_type.elem_type not in (
+                        TensorProto.INT8, TensorProto.INT16, TensorProto.INT32, TensorProto.INT64,
+                        TensorProto.UINT8, TensorProto.UINT16, TensorProto.UINT32, TensorProto.UINT64):
+                    break
+                chain.append((p, []))
+                continue
+            if p.op_type == 'ReduceSum':
+                args = p.input[:1]
+            elif p.op_type in ('Add', 'Sub', 'Mul') or p.op_type == 'MatMul' and src == TensorProto.INT32:
+                args = p.input
+            else:
+                break
+            if any(x in constants and (constants[x].data_type != src or constants[x].data_location or
+                   constants[x].external_data or constants[x].HasField('segment')) for x in args):
+                break
+            chain.append((p, args))
+            pending.extend(x for x in args if x not in constants)
+        else:
+            for p, args in chain:
+                if p.op_type == 'Cast':
+                    del p.attribute[:]
+                    p.attribute.append(helper.make_attribute('to', dst))
+                for i, x in enumerate(args):
+                    if x in constants:
+                        p.input[i] = unsigned(x, src, dst)
+                values[p.output[0]].type.tensor_type.elem_type = dst
+            chain[0][0].output[0] = root.output[0]
+            removed.add(mid)
+    if removed:
+        kept = [n for n in graph.node if not (n.op_type == 'Cast' and n.input[0] in removed)]
+        del graph.node[:]
+        graph.node.extend(kept)
 
 
 def _fold_image_padding(graph, constants, values, ranges):

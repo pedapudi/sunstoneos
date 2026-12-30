@@ -1370,11 +1370,11 @@ static int transfer_tile(const struct nbg_model *m, const struct nbg_operation *
 
 static int replay(const struct nbg_model *m, const struct binary_arena *arena, uint32_t steps)
 {
-    uint64_t remaining = steps;
     for (uint32_t i = 1; i < m->header.operation_count; ++i) {
+        uint64_t remaining = steps;
         struct nbg_operation op;
         struct nbg_span code, state, shaders;
-        if (!remaining || !nbg_model_operation(m, i, &op)) return 0;
+        if (!nbg_model_operation(m, i, &op)) return 0;
         if (op.kind == 8) {
             if (!transfer_tile(m, &op, arena, &remaining)) return 0;
             continue;

@@ -3,8 +3,9 @@
 The [source-built toolkit](../tools/npu/README.md) compiles and emulates
 individual operations, connected graphs and the Mimus encoder. A SunstoneOS
 application can call the C library on the board. The host handles ONNX import,
-model calibration and package construction. Keep the pinned x86-64 tools as
-an independent reference and for models outside the supported profiles.
+model calibration and package construction. Application builds use the native compiler by default, including
+[vision and control](../apps/vision-control/README.md). The pinned x86-64
+tools are an explicit comparison path. Unsupported inputs fail at build time.
 
 The board runs the [native loader and driver](status/npu.md) under FreeRTOS.
 The loader [decodes](nbg-model.md), [checks](nbg-checksum.md) and
@@ -28,12 +29,13 @@ output remains unusable by the next operation.
    its storage capacity. For example, an operation after `Compress` must
    see only the selected values, even when the selection is empty.
 3. **Verify the emitted program.** In parallel with lowering, compare
-   instruction and descriptor coverage against independent binary replay.
+   instruction and descriptor coverage against [independent binary replay](https://github.com/pedapudi/sunstoneos/issues/41).
    Check an affected graph through a downstream consumer against ONNX or
    LiteRT semantics. Investigate disagreements before adopting SDK behavior.
    Reuse existing results for unchanged paths.
 4. **Optimize across operations.** Compare legal plans at the same
-   precision. Account for conversions, transfers, launches and peak live
+   precision on complete graphs. Time a single operator only when it
+   resolves a specific bottleneck. Account for conversions, transfers, launches and peak live
    storage before tuning a kernel. The [rounding example](npu-conformance.md#integer-convolution)
    shows why a faster command can change the result.
 

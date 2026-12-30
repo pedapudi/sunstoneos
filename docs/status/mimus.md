@@ -49,7 +49,7 @@ valid-row calibration and 260.504 s of audio on 3-1.
 | Overlap the last entry transfer with attention | 9,330 | 2,736.210 ms | 430.261 ms | 1798544290415947915-e66b2eaf |
 | Keep the rounded maximum in SRAM | 9,330 | 2,705.925 ms | 429.043 ms | 1798546106909517492-55ca888d |
 | Reuse tile buffers after the last reader | 9,330 | 2,689.963 ms | 421.626 ms | 1798555582739721534-93309b10 |
-| [Keep all query kernels resident and remove unit-scale copies](../npu-conformance.md#matching-matrix-tiles-to-the-accumulator) | 9,330 | 2,601.253 ms | 420.517 ms | 1798560671093345419-693f6a5b |
+| [Keep all query kernels resident and remove unit-scale copies](../npu-conformance.md#matching-matrix-tiles-to-the-accumulator) | 9,330 | 2,601.253 ms | 420.517 ms | [1798560671093345419-693f6a5b](../evidence/npu.jsonl) |
 
 The last change saved 88.710 ms across 32 recordings. Every recording
 was faster with identical feature and probability checksums, saturation

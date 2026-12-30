@@ -199,8 +199,14 @@ items of `item_bytes` each. Zero items is valid. The view borrows output
 storage until the next submission. A reduction along fixed axes keeps the
 live count. Across the selected axis, ONNX sum, product, L1, L2 and sum
 of squares replace padding with the reduction identity. An empty selection
-gives one for a product and zero for the others. Other reductions across
-that axis remain unsupported.
+gives one for a product and zero for the sums and norms. FP32
+`ReduceMean` divides by the live count times the remaining reduced
+extents and returns NaN for an empty selection (opset 12 or later).
+
+A selection can supply Gather indices or rows of a matrix product.
+The compiler masks unused indices before lookup. Matrix contractions
+and normalization must use fixed axes. Elementwise broadcasts can
+expand other axes while retaining one shared count.
 
 LiteRT `WHERE` and a terminal transpose of ONNX `NonZero` return one row of
 INT64 coordinates per match. In the borrowed view, each item contains all

@@ -817,13 +817,23 @@ graph.write_bytes(run('compile', 'concat-q', -1, 2, 3, 2, 3, 5, 2, 3, 7, 2, 3, 2
 reject_shifted_output(2)
 run('compile', 'concat-axis', 2, 3, 2, 3, 5, 2, 4, 7, reject=True)
 
+# Expand doubles two cells into the rest of each row. Moving the last
+# destination back one cell would overwrite part of the source.
+nb = run('compile', 'expand', 'i32', 2, 8, 1, 8, 4)
+graph.write_bytes(nb)
+column = np.arange(8, dtype='<i4')
+assert run('emulate-binary', 8, graph, data=column.tobytes()) == column.repeat(4).tobytes()
+run('emulate-binary', 7, graph, data=column.tobytes(), reject=True)
+reject_shifted_output(-4)
+
 # A full NT plane and a trailing byte, with no input section.
 literal = np.arange(65529, dtype='u1').tobytes()
 nb = run('compile', 'constant', 'u8', len(literal), data=literal)
 assert nbg_fixture.INPUT not in sections_of(nb)
 graph.write_bytes(nb)
 assert run('emulate', graph) == literal
-assert run('emulate-binary', len(literal), graph) == literal
+# Each transfer is a separate dispatch with one cell.
+assert run('emulate-binary', 1, graph) == literal
 run('emulate', graph, data=b'x', reject=True)
 run('compile', 'constant', 'u8', len(literal), data=literal[:-1], reject=True)
 
@@ -861,6 +871,17 @@ output = run('emulate', graph, data=samples)
 assert hashlib.sha256(output).hexdigest() == fixture['outputs'][0]['reference']['sha256']
 assert run('emulate-binary', 1944, graph, data=samples) == output
 run('emulate-binary', 1943, graph, data=samples, reject=True)
+
+# Two filters use two and one consecutive INT16 planes respectively.
+# Exercise the odd tail, exact unit scale and rejection of overlapping spans.
+args_q = ('compile', 'requant-i8', 9, 1, 2, 1, 0)
+def qrow(span):
+    return struct.pack('<4i', 1 << 30, 1, 0, span)
+graph.write_bytes(run(*args_q, data=qrow(2) + qrow((2 << 16) | 1)))
+samples_q = struct.pack('<27h', *range(-14, 13))
+assert run('emulate-binary', 100000, graph, data=samples_q) == struct.pack(
+    '<18b', *range(-19, -2, 2), *range(4, 13))
+run(*args_q, data=qrow(2) + qrow((1 << 16) | 1), reject=True)
 
 # The second branch ends in a zero weight. Count that literal at the
 # end of its core's stream before allocating prefix codes.
