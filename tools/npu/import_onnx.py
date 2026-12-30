@@ -221,7 +221,7 @@ def reindex(graph, shapes, attrs, position=None):
     return ['compile', node.op_type.lower(), str(width), str(height), str(channels)], None
 
 
-def _canonical_graph(graph):
+def _canonical_graph(graph, *, keep_outputs=False):
     """Inline tensor constants and propagate aliases without changing the caller's model."""
     if not any(n.op_type in ('Constant', 'Identity') or '' in n.output for n in graph.node):
         return graph
@@ -237,7 +237,7 @@ def _canonical_graph(graph):
             node.output.pop()
         for i, name in enumerate(node.input):
             node.input[i] = aliases.get(name, name)
-        if node.op_type == 'Identity' and not (node.output[0] in outputs and node.input[0] in inputs):
+        if node.op_type == 'Identity' and not (node.output[0] in outputs and (keep_outputs or node.input[0] in inputs)):
             aliases[node.output[0]] = node.input[0]
         elif (node.op_type == 'Constant' and len(node.attribute) == 1
               and node.attribute[0].name in ('value_int', 'value_ints', 'value_float', 'value_floats')):
@@ -280,10 +280,13 @@ def _fold_shapes(model, graph):
     version = model.opset_import[0].version
     views = {'Squeeze', 'Unsqueeze', 'Flatten', 'Reshape'}
     arithmetic = {'Add': np.add, 'Sub': np.subtract, 'Mul': np.multiply}
-    expressions = views | arithmetic.keys() | {'Gather', 'Slice', 'Concat', 'Cast', 'Div'}
+    expressions = views | arithmetic.keys() | {'Gather', 'Slice', 'Concat', 'Cast', 'Div', 'Mod', 'Range',
+                                               'Equal', 'Less', 'Greater', 'And', 'Or', 'Not', 'Where'}
     signed = (TensorProto.INT32, TensorProto.INT64)
+    indices = signed + (TensorProto.BOOL,)
     floats = (TensorProto.FLOAT, TensorProto.FLOAT16, TensorProto.DOUBLE)
-    coefficients = views | arithmetic.keys() | {'Cast', 'Neg', 'Abs', 'Sqrt', 'Div', 'Transpose', 'Min', 'Max'}
+    coefficients = views | arithmetic.keys() | {'Cast', 'Neg', 'Abs', 'Sqrt', 'Div', 'Transpose', 'Min', 'Max',
+                                              'ConstantOfShape', 'ReduceMax', 'ReduceMin', 'Where', 'Equal'}
     constants = {t.name: t for t in graph.initializer}
     integers = {x for x, t in constants.items() if t.data_type in signed}
     if version < 7 or not any(n.op_type in views | {'Shape', 'Size'}
@@ -323,11 +326,11 @@ def _fold_shapes(model, graph):
         op, y = node.op_type, node.output[0]
         args = [x for x in node.input if x]
         x = args[0] if args else None
-        known = all(k in constants and constants[k].data_type in signed for k in args)
+        known = all(k in constants and constants[k].data_type in indices for k in args)
         expression = op in expressions and known and y not in public
         coefficient = (op in coefficients and y not in public and all(k in constants for k in args)
-                       and y in types and types[y].tensor_type.elem_type in floats
-                       and all(constants[k].data_type in floats + signed for k in args))
+                       and y in types and types[y].tensor_type.elem_type in floats + (TensorProto.BOOL,)
+                       and all(constants[k].data_type in floats + indices for k in args))
         metadata = op in ('Shape', 'Size') and y not in public
         if op in views or (expression and op == 'Slice'):
             if shape(x) is None or any(k not in constants or len(constants[k].dims) != 1 for k in args[1:]):
@@ -345,7 +348,18 @@ def _fold_shapes(model, graph):
         dims = shape(y)
         if op in views and (dims is None or math.prod(dims) != math.prod(shape(x))):
             raise ValueError(f'{op} must preserve the element count')
-        if metadata:
+        if expression and op == 'Range':
+            # Use integer arithmetic to derive the allocation before building
+            # an index vector. A tiny model can describe a gigantic range.
+            begin, end, step = (int(numpy_helper.to_array(constants[k]).item()) for k in args)
+            if not step:
+                raise ValueError('zero Range delta')
+            count = max(0, -((begin - end) // step))
+            if count > capacity:
+                raise ValueError('index expression exceeds the supplied shape data')
+            dtype = helper.tensor_dtype_to_np_dtype(constants[x].data_type)
+            result = np.fromiter(range(begin, end, step), dtype, count=count)
+        elif metadata:
             source = shape(x)
             if source is None:
                 raise ValueError(f'{op} requires static input dimensions')
@@ -354,14 +368,14 @@ def _fold_shapes(model, graph):
             if op == 'Size' and data > np.iinfo(np.int64).max:
                 raise ValueError('Size exceeds signed int64')
             result = np.asarray(data, dtype=np.int64)
-        elif dims is not None and (coefficient or (expression and types[y].tensor_type.elem_type in signed)):
+        elif dims is not None and (coefficient or (expression and types[y].tensor_type.elem_type in indices)):
             if math.prod(dims) > capacity:
                 raise ValueError('index expression exceeds the supplied shape data')
             feeds = {k: numpy_helper.to_array(constants[k]) for k in args}
             dtype = helper.tensor_dtype_to_np_dtype(types[y].tensor_type.elem_type)
             try:
                 # NumPy integer arithmetic and narrowing casts silently wrap.
-                if not coefficient and (op in arithmetic or op == 'Cast'):
+                if not coefficient and (op in arithmetic or op == 'Cast') and dtype.kind in 'iu':
                     a = feeds[x].astype(object)
                     wide = a if op == 'Cast' else arithmetic[op](a, feeds[args[1]].astype(object))
                     bounds = np.iinfo(dtype)
@@ -511,7 +525,7 @@ def expand_standard(model):
     if not 7 <= version <= defs.onnx_opset_version():
         return model
     from tensor_ops import _FULL, _COMPOSITES, lower_math
-    preserve = _FULL | _COMPOSITES | {'Gemm'}
+    preserve = _FULL | _COMPOSITES | {'Range'}
     functions = {('', s.name) for s in defs.get_all_schemas() if not s.domain
                  and s.name not in preserve and (s.has_function or s.has_context_dependent_function)}
     if any(('', n.op_type) in functions for n in model.graph.node):
@@ -520,7 +534,14 @@ def expand_standard(model):
             model = inliner.inline_selected_functions(model, sorted(functions), inline_schema_functions=True)
         except (RuntimeError, TypeError) as exc:
             raise ValueError('ONNX could not expand functions at the imported opset') from exc
-    return lower_math(model)
+    if any(n.op_type in _COMPOSITES for n in model.graph.node) and version >= 9:
+        onnx.checker.check_model(model)
+        model = onnx.shape_inference.infer_shapes(model, check_type=True, strict_mode=True)
+        g = _fold_shapes(model, _canonical_graph(model.graph, keep_outputs=True))
+        if g is not model.graph:
+            model.graph.CopyFrom(g)
+        return lower_math(model)
+    return model
 
 
 def checked_graph(model, infer=False):

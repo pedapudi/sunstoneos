@@ -1,0 +1,184 @@
+"""Lower static FP32 windows using one index vector per spatial axis."""
+from math import prod
+
+from onnx import TensorProto as T, numpy_helper
+
+
+def _pads(n, a, g, rank):
+    def parameter(i, default):
+        if len(n.input) <= i or not n.input[i]:
+            return default
+        t = next((t for t in g.initializer if t.name == n.input[i]), None)
+        if t is None or len(t.dims) != 1 or t.data_location or t.external_data:
+            raise ValueError('Pad requires constant pads and axes')
+        return numpy_helper.to_array(t).tolist()
+
+    axes = parameter(3, range(rank))
+    pads = parameter(1, a.get('pads'))
+    if (len(pads) != 2 * len(axes) or any(not -rank <= i < rank for i in axes)
+            or len(set(i % rank for i in axes)) != len(axes)):
+        raise ValueError('expected two pad lengths per distinct axis')
+    begin, end = [0] * rank, [0] * rank
+    for i, axis in enumerate(axes):
+        begin[axis], end[axis] = pads[i], pads[i + len(axes)]
+    return begin + end
+
+
+def _extend(indices, mode, left, right):
+    # Nonconstant padding extends the surviving interval after cropping.
+    if right < left:
+        raise ValueError('cannot extend an empty axis')
+    if mode == b'edge':
+        return [min(right, max(left, p)) for p in indices]
+    if mode == b'wrap':
+        return [left + (p - left) % (right - left + 1) for p in indices]
+    if mode == b'reflect' and min(indices) >= 2 * left - right and max(indices) <= 2 * right - left:
+        return [max(2 * left - p, min(p, 2 * right - p)) for p in indices]
+    raise ValueError('unsupported Pad mode or reflection extent')
+
+
+def _indices(op, a, size, count, k, stride, dilation, lo, hi):
+    # Nonoverlapping, consecutive windows are already packed in memory.
+    if lo == 0 and stride == k and dilation == 1 and size == count * k:
+        return None, None, None
+    if count * k > 65535:
+        raise ValueError('gather index count exceeds the 16-bit image height')
+    indices = [j * stride + t * dilation - lo for j in range(count) for t in range(k)]
+    mode = a.get('mode', b'constant')
+    if mode != b'constant':
+        return _extend(indices, mode, max(0, -lo), size + min(0, hi) - 1), None, None
+    if indices[0] >= 0 and indices[-1] < size:
+        return indices, None, None
+
+    valid = [0 <= p < size for p in indices]
+    counts = None
+    if op == 'MaxPool' or (op == 'AveragePool' and not a.get('count_include_pad')):
+        counts = [sum(valid[j:j+k]) for j in range(0, len(indices), k)]
+        if not min(counts):
+            raise ValueError('pooling window has no input samples')
+    if op == 'MaxPool':
+        # Repeating a valid tap preserves even an all-negative maximum.
+        for j in range(0, len(indices), k):
+            sample = indices[valid.index(True, j, j+k)]
+            indices[j:j+k] = [p if ok else sample for p, ok in zip(indices[j:j+k], valid[j:j+k])]
+        return indices, None, None
+    return [p if ok else 0 for p, ok in zip(indices, valid)], valid, counts
+
+
+def window(n, a, values, emit, vector, lit, reduce, g):
+    def shape(name):
+        if name not in values:
+            raise ValueError(f'unknown window tensor {name!r}')
+        dims = tuple(d.dim_value for d in values[name].shape.dim)
+        if not dims or min(dims) <= 0 or len(dims) > 6:
+            raise ValueError(f'expected static nonempty extents for {name!r}')
+        return dims
+
+    def view(x, dims, dst=None):
+        return emit('Reshape', x, vector(dims), dst=dst)
+
+    x, y = n.input[0], n.output[0]
+    src, dst = shape(x), shape(y)
+    conv, pad = n.op_type == 'Conv', n.op_type == 'Pad'
+    maximum = n.op_type == 'MaxPool'
+    if pad and len(n.input) > 2 and n.input[2]:
+        fill = values[n.input[2]]
+        if not fill.HasField('shape') or fill.shape.dim:
+            raise ValueError('Pad fill must be scalar')
+    if any(n.output[1:]):
+        raise ValueError('MaxPool indices are unsupported')
+    if not pad and (len(src) < 3 or len(src) != len(dst) or src[0] != dst[0]):
+        raise ValueError(f'{n.op_type} requires a batch, channels and spatial axes')
+    if conv:
+        weight = shape(n.input[1])
+        group = a.get('group', 1)
+        if (group <= 0 or weight[:2] != (dst[1], src[1] // group)
+                or src[1] % group or dst[1] % group
+                or tuple(a.get('kernel_shape', weight[2:])) != weight[2:]):
+            raise ValueError('Conv filters must cover one complete group')
+        kernel = weight[2:]
+    else:
+        kernel = (1,) * len(src) if pad else a['kernel_shape']
+    rank = len(kernel)
+    base = 0 if pad else 2
+    strides = a.get('strides', [1] * rank)
+    dilations = a.get('dilations', [1] * rank)
+    pads = _pads(n, a, g, rank) if pad else a.get('pads', [0] * (2 * rank))
+    auto = a.get('auto_pad', b'NOTSET')
+    if (not rank or len(src) != rank + base or len(dst) != len(src)
+            or len(strides) != rank or len(dilations) != rank or len(pads) != 2 * rank
+            or min(*kernel, *strides, *dilations) <= 0
+            or auto not in (b'NOTSET', b'VALID', b'SAME_LOWER', b'SAME_UPPER')
+            or (not pad and (min(pads) < 0 or (auto != b'NOTSET' and 'pads' in a)))):
+        raise ValueError(f'invalid {n.op_type} window geometry')
+
+    # Move each projected axis to the end. The padding mask and divisor
+    # then repeat as short rows, independent of channels and other axes.
+    dims = list(src)
+    axis = base
+    unit = prod(kernel) == prod(strides) == 1 and not any(pads)
+    for i, (k, stride, dilation) in enumerate(zip(kernel, strides, dilations)):
+        size, count = src[base + i], dst[base + i]
+        lo, hi = pads[i], pads[i + rank]
+        if auto in (b'SAME_LOWER', b'SAME_UPPER'):
+            missing = max(0, (count - 1) * stride + (k - 1) * dilation + 1 - size)
+            lo = (missing + (auto == b'SAME_LOWER')) // 2
+        if unit or (pad and not lo and not hi and axis == i):
+            axis += 1
+            continue
+        indices, valid, counts = _indices(n.op_type, a, size, count, k, stride, dilation, lo, hi)
+        if indices is not None:
+            x = emit('Gather', x, vector(indices), axis=axis)
+        dims.pop(axis)
+        if axis != len(dims):
+            perm = list(range(len(src)))
+            perm.append(perm.pop(axis))
+            x = emit('Transpose', x, perm=perm)
+        if valid is not None:
+            fill = n.input[2] if pad and len(n.input) > 2 and n.input[2] else lit(a.get('value', 0))
+            x = emit('Where', vector(valid, T.BOOL), x, fill)
+        if not (conv or pad) and k > 1:
+            # A Cartesian window factors into independent one-axis reductions.
+            # Keep the original axes so the next pass consumes this output
+            # directly. Only flatten when adding the tap axis exceeds rank six.
+            outer = dims if len(dims) < 5 else [prod(dims)]
+            x = view(x, (*outer, count, k))
+            if counts is None:
+                x = reduce('ReduceMax' if maximum else 'ReduceMean', x, [-1], keep=0)
+            else:
+                x = emit('Div', reduce('ReduceSum', x, [-1], keep=0), vector(counts, T.FLOAT))
+            if outer != dims and i + 1 < rank:
+                x = view(x, (*dims, count))
+        dims.append(count * k if conv else count)
+    if not conv:
+        view(x, dst, dst=y)
+        return
+
+    # Separate output coordinates from taps while keeping rank at most five.
+    positions, taps = 1, 1
+    for length, k in reversed(list(zip(dst[2:], kernel))):
+        if positions > 1 and k > 1:
+            x = view(x, (-1, length, k, positions, taps))
+            x = emit('Transpose', x, perm=[0, 1, 3, 2, 4])
+        positions *= length
+        taps *= k
+
+    # Groups are matrix batches. All images and positions in a group
+    # share the same filter, with input channel and tap as the inner axis.
+    batch, outputs = dst[:2]
+    inner = weight[1] * taps
+    x = view(x, (batch, group, weight[1], positions, taps))
+    x = emit('Transpose', x, perm=[1, 0, 3, 2, 4])
+    x = view(x, (group, batch * positions, inner))
+    w = view(n.input[1], (group, outputs // group, inner))
+    w = emit('Transpose', w, perm=[0, 2, 1])
+    x = emit('MatMul', x, w)
+    if group > 1:
+        x = emit('Transpose', x, perm=[1, 0, 2])
+    x = view(x, (batch, positions, outputs))
+    if len(n.input) > 2 and n.input[2]:
+        if shape(n.input[2]) != (outputs,):
+            raise ValueError('Conv needs one bias per output channel')
+        x = emit('Add', x, n.input[2])
+    x = emit('Transpose', x, perm=[0, 2, 1])
+    view(x, dst, dst=y)

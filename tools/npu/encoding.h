@@ -40,6 +40,9 @@ int npu_emulate_buffer(struct npu_workspace *, struct npu_buffer canonical, cons
  * Where takes a comparison followed by the true and false alternatives.
  * EX_BOOL takes binary32 inputs and stores a final comparison as BOOL8. */
 struct nbg_span;
+/* Binary32 MatMul. A nonnull right matrix becomes an embedded coefficient. */
+size_t npu_product(struct npu_buffer, unsigned na, const uint32_t *a, unsigned nb, const uint32_t *b,
+                   const void *weights);
 size_t npu_expression(struct npu_buffer, unsigned format, unsigned rank, const uint32_t *sizes, unsigned runtime,
                       unsigned constants, const struct nbg_span *data, unsigned count, const struct shader_node *nodes);
 

@@ -183,9 +183,62 @@ def slice_commands(graph, ranges, fmt):
 _VIEWS = {'Identity', 'Transpose', 'Reshape', 'Flatten', 'Squeeze', 'Unsqueeze'}
 
 
+def simplify_layout(graph, values):
+    """Reuse existing tensor layouts, including on branches with public outputs."""
+    public = {v.name for v in graph.output}
+    aliases, orders, nodes = {}, {}, []
+    for n in graph.node:
+        for i, name in enumerate(n.input):
+            if name in aliases:
+                n.input[i] = aliases[name]
+        if len(n.output) == 1 and n.input and n.input[0] in values:
+            x, y = n.input[0], n.output[0]
+            if n.op_type == 'Transpose':
+                perm = next((tuple(a.ints) for a in n.attribute if a.name == 'perm'),
+                            tuple(reversed(range(len(shape(values[x]))))))
+                if x in orders:
+                    x, first = orders[x]
+                    perm = tuple(first[i] for i in perm)
+                    n.input[0] = x
+                    del n.attribute[:]
+                    n.attribute.append(helper.make_attribute('perm', perm))
+                orders[y] = x, perm
+                if perm == tuple(range(len(perm))) and y not in public:
+                    aliases[y] = x
+                    continue
+            elif (n.op_type in _VIEWS or n.op_type in ('Expand', 'Cast')) and y not in public:
+                if (values[x].type == values[y].type and shape(values[x]) == shape(values[y])
+                        and (n.op_type != 'Expand' or n.input[1] not in values)):
+                    aliases[y] = x
+                    continue
+        nodes.append(n)
+    # Folded views may have been the only readers of an earlier transfer.
+    needed, keep = set(public), []
+    for n in reversed(nodes):
+        if needed.intersection(n.output):
+            keep.append(n)
+            needed.update(n.input)
+    del graph.node[:]
+    graph.node.extend(reversed(keep))
+
+
 def typed(graph, ranges, formats, conversions, operands, version):
     """Lower a typed operation to a chain of single-input moves and one final command."""
     n = graph.node[0]
+    if (len(graph.node) == 1 and n.op_type == 'MatMul' and graph.input
+            and all((conversions.get(v) or (formats[v] if formats else 'f32')) == 'f32'
+                    for v in (*operands, n.output[0]))
+            and all(v.type.tensor_type.elem_type == T.FLOAT for v in (*graph.input, *graph.output))):
+        if n.input[0] != graph.input[0].name:
+            raise ValueError('normalize a constant left matrix before dispatch')
+        a = shape(graph.input[0])
+        if len(graph.input) == 2:
+            op, b, data = 'matmul-f32', shape(graph.input[1]), None
+        else:
+            w, = graph.initializer
+            op, b = 'linear-f32', tuple(w.dims)
+            data = numpy_helper.to_array(w).astype('<f4', copy=False).tobytes()
+        return [['compile', op, *map(str, a), 'x', *map(str, b)]], data
     if (len(graph.node) == 1 and n.op_type in ('Add', 'Sub')
             and len(graph.input) == 2 and graph.input[0].type.tensor_type.elem_type == T.FLOAT16
             and version >= 7 and not n.attribute):
@@ -436,23 +489,64 @@ def regions(stages, values, constants, formats, conversions, uses, version, fuse
 
 # ONNX function bodies with a dynamic axis loop or a numerically fragile
 # intermediate can use a simpler definition when the rank is already known.
-_COMPOSITES = {'LayerNormalization', 'RMSNormalization', 'LogSoftmax', 'ReduceLogSumExp',
-               'Sigmoid', 'Softplus', 'Log1p', 'Swish', 'Sum', 'Mean', 'Min', 'Max'}
+_WINDOWS = {'Conv', 'AveragePool', 'MaxPool', 'Pad'}
+_COMPOSITES = _WINDOWS | {'GlobalAveragePool', 'GlobalMaxPool', 'MatMul', 'Gemm', 'Einsum',
+                          'LayerNormalization', 'RMSNormalization', 'LogSoftmax', 'ReduceLogSumExp',
+                          'Sigmoid', 'Softplus', 'Log1p', 'Tanh', 'Swish', 'Sum', 'Mean', 'Min', 'Max'}
+
+
+def matrices(dims, attrs):
+    a, b = dims
+
+    def indices(shape, axes, transpose):
+        if len(shape) == 1:
+            return ('k',)
+        return tuple(range(2 - len(shape), 0)) + (axes[::-1] if transpose else axes)
+
+    x = indices(a, ('m', 'k'), attrs.get('transA'))
+    y = indices(b, ('k', 'n'), attrs.get('transB'))
+    if not a or not b or a[x.index('k')] != b[y.index('k')]:
+        raise ValueError('incompatible matrix product')
+    batch = tuple(range(2 - max(len(a), len(b)), 0))
+    return [x, y], batch + tuple(i for i in ('m', 'n') if i in x or i in y)
+
+
+def equation(text, dims):
+    import re
+    expr, sep, output = text.replace(' ', '').partition('->')
+    operands = expr.split(',')
+    if len(operands) != len(dims):
+        raise ValueError('Einsum needs one term for each tensor')
+
+    def axes(s, width):
+        if not re.fullmatch(r'[a-zA-Z]*(?:\.\.\.[a-zA-Z]*)?', s) or width < 0:
+            raise ValueError('invalid Einsum equation')
+        before, dots, after = s.partition('...')
+        if not dots and width:
+            raise ValueError('Einsum term does not match tensor rank')
+        return tuple(before) + tuple(range(-width, 0)) + tuple(after)
+
+    terms = [axes(s, len(d) - len(s.replace('...', ''))) for s, d in zip(operands, dims)]
+    counts = Counter(i for term in terms for i in term)
+    ellipsis = sorted(i for i in counts if isinstance(i, int))
+    if sep:
+        result = axes(output, len(ellipsis) if '...' in output else 0)
+        if len(set(result)) != len(result) or not set(result) <= counts.keys():
+            raise ValueError('invalid Einsum result indices')
+    else:
+        result = tuple(ellipsis + sorted(i for i, n in counts.items() if n == 1 and isinstance(i, str)))
+    return terms, result
 
 
 def lower_math(model):
     """Use ordinary ONNX nodes so these formulas share broadcasting, fusion and reductions."""
-    from onnx import shape_inference
-
     version = model.opset_import[0].version
-    if version < 9 or not any(n.op_type in _COMPOSITES for n in model.graph.node):
-        return model
-    from onnx import checker
-    checker.check_model(model)
-    model = shape_inference.infer_shapes(model, check_type=True, strict_mode=True)
     g = model.graph
     values = {v.name: v.type.tensor_type for v in (*g.input, *g.value_info, *g.output)}
-    taken = set(values) | {v.name for v in g.initializer} | {x for n in g.node for x in n.output}
+    constants = {t.name for t in g.initializer}
+    values.update({t.name: helper.make_tensor_type_proto(t.data_type, t.dims).tensor_type
+                   for t in g.initializer})
+    taken = set(values) | {x for n in g.node for x in n.output}
     result, literals = [], {}
 
     def fresh():
@@ -473,15 +567,134 @@ def lower_math(model):
         result.append(helper.make_node(op, args, [dst], **attrs))
         return dst
 
+    def vector(axes, dtype=T.INT64):
+        key = tuple(axes) if dtype == T.INT64 else (dtype, tuple(axes))
+        if key not in literals:
+            literals[key] = fresh()
+            g.initializer.append(helper.make_tensor(literals[key], dtype, [len(axes)], axes))
+        return literals[key]
+
     def reduce(op, x, axes, *, keep=1, dst=None):
         attrs = dict(keepdims=keep, dst=dst)
         if version < (13 if op == 'ReduceSum' else 18):
             return emit(op, x, axes=axes, **attrs)
-        key = tuple(axes)
-        if key not in literals:
-            literals[key] = fresh()
-            g.initializer.append(helper.make_tensor(literals[key], T.INT64, [len(axes)], axes))
-        return emit(op, x, literals[key], **attrs)
+        return emit(op, x, vector(axes), **attrs)
+
+    def product(n, attrs):
+        from numpy import broadcast_shapes
+
+        # Use the same contraction for dot products, matrix products, batched
+        # GEMM and Einstein notation. Axis names are local to this equation.
+        args = list(n.input[:2] if n.op_type == 'Gemm' else n.input)
+        if not all(x in values and values[x].HasField('shape') for x in args):
+            result.append(n)  # Shape folding can resolve these before dispatch.
+            return
+        dims = [tuple(d.dim_value for d in values[x].shape.dim) for x in args]
+        if any(any(d <= 0 for d in s) for s in dims):
+            raise ValueError(f'{n.op_type} needs known, nonempty dimensions')
+        if n.op_type == 'Gemm' and len(n.input) > 2 and n.input[2]:
+            bias = values[n.input[2]]
+            out = tuple(d.dim_value for d in values[n.output[0]].shape.dim)
+            add = tuple(d.dim_value for d in bias.shape.dim)
+            if not bias.HasField('shape') or broadcast_shapes(add, out) != out:
+                raise ValueError('Gemm bias must broadcast to the product shape')
+        if n.op_type == 'MatMul' and min(map(len, dims)) >= 2 and args[0] not in constants:
+            a, b = (s[:-2] for s in dims)
+            batch = math.prod(broadcast_shapes(a, b))
+            if all(math.prod(s) in (1, batch) for s in (a, b)):
+                if values[args[0]].elem_type == T.FLOAT:
+                    result.append(n)
+                else:
+                    z = emit('MatMul', *(emit('Cast', x, to=T.FLOAT) for x in args))
+                    emit('Cast', z, to=T.FLOAT16, dst=n.output[0])
+                return
+        if n.op_type == 'Einsum':
+            labels, target = equation(attrs['equation'].decode('ascii'), dims)
+        else:
+            labels, target = matrices(dims, attrs)
+
+        def reshape(x, old, new):
+            return x if old == new else emit('Reshape', x, vector(new))
+
+        def reorder(x, axes, order):
+            if axes != order:
+                return emit('Transpose', x, perm=[axes.index(i) for i in order])
+            return x
+
+        # Reuse an embedded right table by swapping sides and restoring
+        # output order. Constant transposes fold before device dispatch.
+        half = values[args[0]].elem_type == T.FLOAT16
+        if len(args) == 2 and args[0] in constants and args[1] not in constants:
+            args.reverse()
+            labels.reverse()
+            dims.reverse()
+        extents = {}
+        for axes, sizes in zip(labels, dims):
+            for i, d in zip(axes, sizes, strict=True):
+                if i in extents and d != extents[i] and min(d, extents[i]) != 1:
+                    raise ValueError('incompatible contraction dimensions')
+                extents[i] = max(extents.get(i, 1), d)
+
+        def sizes(axes):
+            return tuple(extents[i] for i in axes)
+
+        def matrix_shape(batches, rows, cols):
+            leading = (math.prod(sizes(batches)),) if batches else ()
+            return leading + (math.prod(sizes(rows)), math.prod(sizes(cols)))
+
+        def pack(x, axes, batches, rows, cols):
+            order = batches + rows + cols
+            return reshape(reorder(x, axes, order), sizes(order), matrix_shape(batches, rows, cols))
+
+        ports = []
+        for x, axes, shape in zip(args, labels, dims):
+            if half:
+                x = emit('Cast', x, to=T.FLOAT)
+            if len(set(axes)) != len(axes):
+                raise ValueError('repeated axes in one operand require a diagonal')
+            # Singleton axes contribute no address term. Drop broadcast
+            # singletons so one-sided batch axes become rows or columns.
+            axes = tuple(i for i, d in zip(axes, shape) if d == extents[i])
+            ports.append((reshape(x, shape, sizes(axes)), axes))
+        while ports:
+            z, left = ports.pop(0)
+            needed = set(target).union(*(a for _, a in ports[1:]))
+
+            def reduce_unused(x, axes, other):
+                unused = [j for j, i in enumerate(axes) if i not in needed and i not in other]
+                if unused:
+                    x = reduce('ReduceSum', x, unused, keep=0)
+                return x, tuple(i for j, i in enumerate(axes) if j not in unused)
+
+            z, left = reduce_unused(z, left, ports[0][1] if ports else ())
+            if not ports:
+                break
+            w, right = reduce_unused(*ports.pop(0), left)
+            common = tuple(i for i in left if i in right)
+            batch = tuple(i for i in common if i in needed)
+            inner = tuple(i for i in common if i not in needed)
+            rows = tuple(i for i in left if i not in right)
+            cols = tuple(i for i in right if i not in left)
+            z = pack(z, left, batch, rows, inner)
+            w = pack(w, right, batch, inner, cols)
+            order = batch + rows + cols
+            flat = matrix_shape(batch, rows, cols)
+            z = reshape(emit('MatMul', z, w), flat, sizes(order))
+            ports.insert(0, (z, order))
+        z = reorder(z, left, target)
+        if attrs.get('alpha', 1) != 1:
+            z = emit('Mul', z, lit(attrs['alpha']))
+        if n.op_type == 'Gemm' and len(n.input) > 2 and n.input[2] and attrs.get('beta', 1) != 0:
+            c = emit('Cast', n.input[2], to=T.FLOAT) if half else n.input[2]
+            if attrs.get('beta', 1) != 1:
+                c = emit('Mul', c, lit(attrs['beta']))
+            z = emit('Add', z, c)
+        if half:
+            z = emit('Cast', z, to=T.FLOAT16)
+        if z in args:
+            emit('Identity', z, dst=n.output[0])
+        else:
+            result[-1].output[0] = n.output[0]
 
     def log1p(x, dst=None):
         # u is the rounded 1+x. Recover the lost low part of x before
@@ -498,12 +711,22 @@ def lower_math(model):
         x, y = n.input[0], n.output[0]
         t = values[x]
         a = {a.name: helper.get_attribute_value(a) for a in n.attribute}
+        if op in ('MatMul', 'Gemm', 'Einsum') and t.elem_type in (T.FLOAT, T.FLOAT16):
+            product(n, a)
+            continue
         if (t.elem_type != T.FLOAT or not t.HasField('shape') or a.get('stash_type', T.FLOAT) != T.FLOAT
                 or (op == 'LogSoftmax' and version < 13)):
             result.append(n)
             continue
         rank = len(t.shape.dim)
         axis = a.get('axis', -1)
+        if op in _WINDOWS:
+            from windows import window
+            window(n, a, values, emit, vector, lit, reduce, g)
+            continue
+        if op in ('GlobalAveragePool', 'GlobalMaxPool'):
+            reduce('ReduceMean' if op == 'GlobalAveragePool' else 'ReduceMax', x, list(range(2, rank)), dst=y)
+            continue
         if op in ('LayerNormalization', 'RMSNormalization', 'LogSoftmax'):
             if not -rank <= axis < rank:
                 raise ValueError(f'invalid {op} axis')
@@ -558,6 +781,13 @@ def lower_math(model):
                     emit('Squeeze', arg, axes=axes, dst=y)
         elif op == 'Log1p':
             log1p(x, dst=y)
+        elif op == 'Tanh':
+            # Avoid exp overflow. Near zero 1-exp(-2|x|) loses the leading
+            # digits. The omitted cubic term is below half an ulp for |x| < 2^-12.
+            mag = emit('Abs', x)
+            tail = emit('Exp', emit('Mul', mag, lit(-2)))
+            ratio = emit('Div', emit('Sub', lit(1), tail), emit('Add', lit(1), tail))
+            emit('Where', emit('Less', mag, lit(2**-12)), x, emit('Mul', emit('Sign', x), ratio), dst=y)
         elif op in ('Sigmoid', 'Softplus', 'Swish'):
             z = emit('Mul', x, lit(a['alpha'])) if 'alpha' in a else x
             tail = emit('Exp', emit('Neg', emit('Abs', z)))

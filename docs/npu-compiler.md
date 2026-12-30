@@ -68,6 +68,30 @@ producer can assemble that result one strip at a time. After the last
 read, another filter can reuse the space. The [Inception comparison](npu-conformance.md#inception)
 shows the effect of these choices on a complete graph.
 
+## Matrix products and windows
+
+The A733 shader multiplies binary32 matrices with either two runtime
+operands or an embedded right matrix. It traverses the inner dimension in
+order, rounding each product and sum separately. A shared matrix uses a
+zero batch stride. For partial broadcasts the compiler groups the axes
+unique to each input into rows and columns. For example, multiplying
+[2, 1, 5, 7] by [3, 7, 11] takes a 10 × 7 by 7 × 33 product and a reorder
+to [2, 3, 5, 11]. Neither input is replicated six times.
+
+ONNX MatMul, Gemm and Einsum share this operation with LiteRT BatchMatMul
+and FullyConnected. Einsum handles distinct indices within each input.
+It currently rejects diagonals. A binary16 matrix product widens the
+operands and rounds once at the result. Explicit quantization and calibration
+retain their existing paths.
+
+For FP32 Conv and pooling, [the window planner](../tools/npu/windows.py)
+builds an index vector for each spatial axis. It uses the same mechanism
+for Pad. A convolution group becomes a matrix batch. Pooling reduces one
+spatial axis at a time. MaxPool repeats a valid sample over padding so
+that a negative maximum stays negative. Indices as a second output remain
+unsupported. Gather dimensions must fit the current 16-bit image fields.
+Large windows can still require substantial intermediate storage.
+
 ## Pinned host compiler image
 
 The [compiler lock](../tools/npu-compiler.lock.json) pins ACUITY 6.30.22,

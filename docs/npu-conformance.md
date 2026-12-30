@@ -8,6 +8,22 @@ filters](#rebuilt-shufflenetv2). The original floating-point model is unavailabl
 
 ## Typed graphs
 
+On 3-1 five FP32 matrix products matched all 1,012 bytes from both
+emulators (`1798589764385261800-fb312921`). A second [board run](evidence/npu.jsonl)
+(`1798590753820655767-a0874b94`) linked 71 stages across five graphs.
+All 1,094 floats agreed with the ONNX 1.24 or TFLite 2.14 reference
+within 9.54 × 10⁻⁷ absolute error. It covered dense and partially shared
+products, attention, grouped and depthwise convolution and two pool types.
+
+The second run **failed byte equality** on 56 attention bytes and nine
+average pooling bytes. Replaying the same stages in the SDK simulator
+matched the source emulator throughout. Both differed from silicon by
+at most 1.20 × 10⁻⁷ on those outputs. The SDK's own FP32 export matched
+the board on dense and partially shared products. On the attention graph
+(two heads, nine queries, seven keys), its maximum error against ONNX
+was 0.002245 versus 4.77 × 10⁻⁷ on our board run. These results apply
+to the tested inputs. The subsequent layout optimization has host evidence.
+
 On 3-1 a SunstoneOS application ran two LiteRT graphs and one ONNX graph
 as a [single submission](evidence/npu.jsonl) with 29 stages and 30 links
 (`1798588736302497089-56fbea64`). The two LiteRT graphs exercised a runtime

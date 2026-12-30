@@ -1492,6 +1492,35 @@ static u32 *shader_graph(struct graph *g, struct npu_buffer out, const char *nam
     return state + 10;
 }
 
+/* Dispatch one product per batch plane. The caller expands only batch
+ * axes with partial reuse. A fully shared matrix uses a zero stride. */
+size_t npu_product(struct npu_buffer out, unsigned na, const u32 *a, unsigned nb, const u32 *b,
+                   const void *weights)
+{
+    struct nbg_matmul_batch plan;
+    if (!nbg_matmul_batch(&plan, na, a, nb, b)) return 0;
+    u32 an = elements(na, a), bn = elements(nb, b), yn = elements(plan.rank, plan.sizes);
+    if (!an || !bn || !yn || an > UINT32_MAX/4 || bn > UINT32_MAX/4 || yn > UINT32_MAX/4) return 0;
+    u32 rows = a[1], k = a[0], cols = b[0];
+    u32 ba = an / rows / k, bb = bn / k / cols, batch = yn / rows / cols;
+    if ((ba != 1 && ba != batch) || (bb != 1 && bb != batch)) return 0;
+    struct graph g = {0};
+    u32 bytes = SHADER_PRODUCT_STATE_BYTES;
+    struct nbg_span w = {weights, 4*bn};
+    u32 *state = shader_graph(&g, out, "Product", 1, bytes, SHADER_PRODUCT_BYTES, bytes - (74-5)*4,
+                              &w, !!weights, 0, 0, 0, weights ? 1 : 2);
+    if (!state || !shader_matmul_f32(rows, k, cols, batch, ba, bb, g.coeff, state)) return 0;
+    tensor(g.input, 1, 1, 0, EX_F32, 0, 0x3f800000, 0, "input/output[0]");
+    extents(g.input, na, a);
+    if (!weights) {
+        tensor(g.input + 28, 1, 1, 0, EX_F32, 0, 0x3f800000, 0, "input/output[1]");
+        extents(g.input + 28, nb, b);
+    }
+    tensor(g.output, 1, 1, 0, EX_F32, 0, 0x3f800000, 0, "uid_1_out_0");
+    extents(g.output, plan.rank, plan.sizes);
+    return seal(&g);
+}
+
 static int cast_format(unsigned format)
 {
     return format == EX_F16 || format == EX_F32 || format == EX_I32 || format == EX_BOOL;

@@ -20,6 +20,7 @@ import onnx
 from onnx import helper, numpy_helper
 import tflite as tf
 
+from conv_onnx import _padding
 from quantize import q31
 
 
@@ -455,8 +456,7 @@ def checked_model(graph):
     return result
 
 
-# These operators use the same axis order in LiteRT and ONNX. Preserve all
-# dimensions, including NHWC images, until the ONNX compiler plans the moves.
+# Preserve LiteRT tensor order. Only ONNX image operators need NCHW.
 PLAIN = {tf.TensorType.FLOAT32: '<f4', tf.TensorType.FLOAT16: '<f2', tf.TensorType.BOOL: '?',
          tf.TensorType.INT32: '<i4', tf.TensorType.INT64: '<i8'}
 REDUCE = {OP.MEAN: 'ReduceMean', OP.SUM: 'ReduceSum', OP.REDUCE_MAX: 'ReduceMax', OP.REDUCE_MIN: 'ReduceMin'}
@@ -467,6 +467,13 @@ FLOAT_OPS = {
     OP.ABS: ('Abs', tf.AbsOptions, 1), OP.NEG: ('Neg', tf.NegOptions, 1),
     OP.FLOOR: ('Floor', None, 1), OP.CEIL: ('Ceil', None, 1), OP.SIGN: ('Sign', tf.SignOptions, 1),
     OP.SIN: ('Sin', None, 1), OP.EXP: ('Exp', tf.ExpOptions, 1), OP.SQRT: ('Sqrt', None, 1),
+    OP.LOG: ('Log', None, 1), OP.RSQRT: ('Reciprocal', None, 1),
+    OP.BATCH_MATMUL: ('MatMul', tf.BatchMatMulOptions, 2),
+    OP.FULLY_CONNECTED: ('MatMul', tf.FullyConnectedOptions, None),
+    OP.CONV_2D: ('Conv', tf.Conv2DOptions, 3),
+    OP.DEPTHWISE_CONV_2D: ('Conv', tf.DepthwiseConv2DOptions, None),
+    OP.AVERAGE_POOL_2D: ('AveragePool', tf.Pool2DOptions, 1),
+    OP.MAX_POOL_2D: ('MaxPool', tf.Pool2DOptions, 1),
     OP.LOGISTIC: ('Sigmoid', None, 1), OP.TANH: ('Tanh', None, 1), OP.SOFTMAX: ('Softmax', tf.SoftmaxOptions, 1),
     OP.MINIMUM: ('Min', tf.MaximumMinimumOptions, 2), OP.MAXIMUM: ('Max', tf.MaximumMinimumOptions, 2),
     **dict.fromkeys(RELU_LIMITS, ('Relu', None, 1)),
@@ -483,13 +490,14 @@ FLOAT_OPS = {
     OP.CAST: ('Cast', tf.CastOptions, 1), OP.DEQUANTIZE: ('Cast', tf.DequantizeOptions, 1),
 }
 REQUIRED_OPTIONS = (*BINARY, OP.DIV, OP.CONCATENATION, OP.SPLIT, OP.SPLIT_V, OP.SOFTMAX,
-                    OP.STRIDED_SLICE, OP.GATHER, *REDUCE)
+                    OP.STRIDED_SLICE, OP.GATHER, OP.FULLY_CONNECTED, *REDUCE, *IMAGE)
 
-# Higher builtin versions used for wider ranks, boolean tensors and half conversion.
+# Higher builtin versions include grouped Conv and dilated depthwise Conv.
 EXTRA_VERSIONS = {
+    OP.CONV_2D: (6,), OP.DEPTHWISE_CONV_2D: (2,),
     OP.TRANSPOSE: (3, 4, 6), OP.SLICE: (5,), OP.STRIDED_SLICE: (3, 4), OP.SELECT: (3,),
     OP.GATHER: (3,), OP.SUB: (3,), OP.MINIMUM: (3,), OP.MAXIMUM: (3,), OP.DIV: (2,),
-    OP.DEQUANTIZE: (3,), OP.CAST: (5,),
+    OP.DEQUANTIZE: (3,), OP.CAST: (5,), OP.FULLY_CONNECTED: (5, 6, 7, 8, 9),
 }
 
 
@@ -546,6 +554,11 @@ def float_graph(model, inputs, outputs, operations):
             raise ValueError(f'invalid operands at operator {i}')
         opts = options(op, cls, i, optional=kind not in REQUIRED_OPTIONS)
         args, results = list(op.InputsAsNumpy()), list(op.OutputsAsNumpy())
+        if kind == OP.FULLY_CONNECTED:
+            if len(args) == 3 and args[-1] == -1:
+                args.pop()
+            if len(args) not in (2, 3) or opts.WeightsFormat():
+                raise ValueError('expected dense weights and optional bias')
         for j in args:
             if j not in values and name(j) not in constants:
                 t = tensor(j)
@@ -559,13 +572,85 @@ def float_graph(model, inputs, outputs, operations):
         x, y = xs[0], ys[0]
         before = shape(g.Tensors(args[0]))
         attrs = {}
-        if kind == OP.SQUARE:
+        if kind in IMAGE:
+            strides = [opts.StrideH(), opts.StrideW()]
+            pad = opts.Padding()
+            if (len(before) != 4 or min(strides) <= 0 or pad not in (tf.Padding.SAME, tf.Padding.VALID)
+                    or g.Tensors(args[0]).Type() not in (tf.TensorType.FLOAT32, tf.TensorType.FLOAT16)):
+                raise ValueError('expected a floating NHWC image and positive strides')
+            if typ == 'Conv':
+                if len(args) not in (2, 3) or g.Tensors(args[1]).ShapeLength() != 4:
+                    raise ValueError('expected a 2D filter bank')
+                # OHWI and depthwise 1HWO both become OIHW. LiteRT infers
+                # the depth multiplier from the number of output channels.
+                depthwise = kind == OP.DEPTHWISE_CONV_2D
+                axes = [3, 0, 1, 2] if depthwise else [0, 3, 1, 2]
+                weights = shape(g.Tensors(args[1]))
+                out, planes, kh, kw = (weights[a] for a in axes)
+                channels = before[3]
+                groups = channels if depthwise else channels // planes
+                dilation = [opts.DilationHFactor(), opts.DilationWFactor()]
+                if channels != groups * planes or out % groups or min(dilation) <= 0:
+                    raise ValueError('invalid convolution groups or dilation')
+                attrs.update(group=groups, dilations=dilation)
+                extent = [(k-1)*d+1 for k, d in zip((kh, kw), dilation)]
+                if xs[1] in constants:
+                    store(y + '_weights', constants[xs[1]].transpose(axes))
+                else:
+                    nodes.append(helper.make_node('Transpose', [xs[1]], [y + '_weights'], perm=axes))
+                xs[1] = y + '_weights'
+                if len(args) == 3 and shape(g.Tensors(args[2])) != (out,):
+                    if depthwise or math.prod(shape(g.Tensors(args[2]))) != out:
+                        raise ValueError('expected one bias per output channel')
+                    dims = store(y + '_shape', np.array([out], 'i8'))
+                    nodes.append(helper.make_node('Reshape', [xs[2], dims], [y + '_bias']))
+                    xs[2] = y + '_bias'
+            else:
+                extent = attrs['kernel_shape'] = [opts.FilterHeight(), opts.FilterWidth()]
+                if min(extent) <= 0:
+                    raise ValueError('expected positive pool dimensions')
+            mode = b'SAME_UPPER' if pad == tf.Padding.SAME else b'VALID'
+            pads = _padding(dict(auto_pad=mode), before[1:3], extent, strides)
+            nodes.append(helper.make_node('Transpose', [x], [y + '_input'], perm=[0, 3, 1, 2]))
+            xs[0] = y + '_input'
+            nodes.append(helper.make_node(typ, xs, [y + '_planes'], strides=strides, pads=pads, **attrs))
+            typ, xs, attrs = 'Transpose', [y + '_planes'], dict(perm=[0, 2, 3, 1])
+        elif kind == OP.BATCH_MATMUL:
+            for k in range(2):
+                rank = g.Tensors(args[k]).ShapeLength()
+                if rank < 2:
+                    raise ValueError('expected matrices for BATCH_MATMUL')
+                if opts and (opts.AdjY() if k else opts.AdjX()):
+                    dst = f'{y}_transpose{k}'
+                    nodes.append(helper.make_node('Transpose', [xs[k]], [dst],
+                                                  perm=[*range(rank-2), rank-1, rank-2]))
+                    xs[k] = dst
+        elif kind == OP.FULLY_CONNECTED:
+            weights = shape(g.Tensors(args[1]))
+            if (len(weights) != 2 or not before or (opts.KeepNumDims() and before[-1] != weights[1])
+                    or len(args) == 3 and shape(g.Tensors(args[2])) != weights[:1]):
+                raise ValueError('inconsistent FULLY_CONNECTED dimensions')
+            if not opts.KeepNumDims() and before != (math.prod(before)//weights[1], weights[1]):
+                dims = store(y + '_shape', np.array([-1, weights[1]], 'i8'))
+                nodes.append(helper.make_node('Reshape', [x, dims], [y + '_rows']))
+                xs[0] = y + '_rows'
+            nodes.append(helper.make_node('Transpose', [xs[1]], [y + '_weights'], perm=[1, 0]))
+            xs[1] = y + '_weights'
+            if len(xs) == 3:
+                nodes.append(helper.make_node('MatMul', xs[:2], [y + '_product']))
+                typ, xs = 'Add', [y + '_product', xs[2]]
+        elif kind == OP.RSQRT:
+            nodes.append(helper.make_node('Sqrt', xs, [y + '_sqrt']))
+            xs = [y + '_sqrt']
+        elif kind == OP.SQUARE:
             xs = [x, x]
         elif kind == OP.SQUARED_DIFFERENCE:
             nodes.append(helper.make_node('Sub', xs, [y + '_diff']))
             typ, xs = 'Mul', [y + '_diff'] * 2
         elif kind == OP.SOFTMAX and opts.Beta() != 1:
-            raise ValueError('expected unit-temperature Softmax')
+            beta = store(y + '_beta', np.array(opts.Beta(), PLAIN[g.Tensors(args[0]).Type()]))
+            nodes.append(helper.make_node('Mul', [x, beta], [y + '_logits']))
+            xs = [y + '_logits']
         elif kind == OP.SELECT and before and before != shape(g.Tensors(args[1])):
             # Legacy SELECT applies a vector mask to leading rows. SELECT_V2
             # instead uses trailing-axis broadcasting, like ONNX Where.

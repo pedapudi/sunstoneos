@@ -428,6 +428,33 @@ static size_t compile(struct npu_buffer *out, int n, char **a)
             return npu_concat_u8(b, rank, rank-1-axis, count, shapes, scale(a[1]), number(a[2]));
         return npu_concat_axis(b, rank, rank-1-axis, count, shapes);
     }
+    if (n >= 6 && n <= 14 && (!strcmp(a[0], "matmul-f32") || !strcmp(a[0], "linear-f32"))) {
+        uint32_t x[6], z[6];
+        int split = 1;
+        while (split < n && strcmp(a[split], "x")) ++split;
+        int na = split - 1, nb = n - split - 1;
+        if (na < 2 || na > 6 || nb < 2 || nb > 6) return 0;
+        for (int i = 0; i < na; ++i) x[i] = number(a[split-i-1]);
+        size_t bytes = 4;
+        for (int i = 0; i < nb; ++i) {
+            z[i] = number(a[n-1-i]);
+            if (!z[i] || z[i] > (UINT32_MAX - NPU_SMALL_BYTES) / bytes) return 0;
+            bytes *= z[i];
+        }
+        if (a[0][0] == 'm') return npu_product(b, na, x, nb, z, NULL);
+        void *data = malloc(bytes);
+        size_t result = 0;
+        if (data && exact(stdin, data, bytes)) {
+            if (bytes + NPU_SMALL_BYTES > out->bytes) {
+                out->bytes = bytes + NPU_SMALL_BYTES;
+                out->words = malloc(out->bytes);
+            }
+            if (out->words) result = npu_product(*out, na, x, nb, z, data);
+        }
+        free(data);
+        return result;
+    }
+
     int matmul_relu = !strcmp(a[0], "matmul-relu");
     if (n >= 7 && n <= 17 && (matmul_relu || !strcmp(a[0], "matmul"))) {
         uint32_t x[6], z[6];
@@ -1000,6 +1027,8 @@ int main(int argc, char **argv)
               "npucc compile pad W H CHANNELS [F [TOP LEFT BOTTOM RIGHT [CODE]]]\n"
               "npucc compile layernorm DIMS... IN_FL OUT_FL < beta-gamma\n"
               "npucc compile matmul|matmul-relu [B ...] R K C A_FL B_FL Y_FL\n"
+              "npucc compile matmul-f32 [A ...] R K x [B ...] K C\n"
+              "npucc compile linear-f32 [A ...] R K x [B ...] K C < weights-f32\n"
               "npucc compile matmul|matmul-relu [A ...] R K x [B ...] K C A_FL B_FL Y_FL\n"
               "Use compile --reference-layout for deployed encoder blocks.\n"
               "npucc compile subsample < parameters\n"

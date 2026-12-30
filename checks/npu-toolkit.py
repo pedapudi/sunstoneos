@@ -242,6 +242,15 @@ assert run('emulate', graph, data=rows.tobytes()) == rows[:, indices].tobytes()
 run('compile', 'gather-axis', 1, 3, 2, 32768, 13, 3, 2, data=indices.tobytes(), reject=True)
 
 # Unequal, unaligned batch slices require independent input and output offsets.
+# Independent FP32 accumulation, including a partially filled column group,
+# an embedded table with leading singleton axes and a nontrivial row stride.
+a = (np.arange(30, dtype='<f4') - 13).reshape(2, 3, 5) / 16
+b = (np.arange(35, dtype='<f4') - 17).reshape(5, 7) / 32
+graph.write_bytes(run('compile', 'linear-f32', 2, 3, 5, 'x', 1, 1, 5, 7, data=b.tobytes()))
+assert run('emulate', graph, data=a.tobytes()) == (a @ b).tobytes()
+run('compile', 'linear-f32', 2, 3, 5, 'x', 5, 7, data=b.tobytes()[:-4], reject=True)
+run('compile', 'matmul-f32', 3, 5, 'x', 4, 7, reject=True)
+
 nb = run('compile', 'matmul', 2, 5, 7, 11, 13, 13, 12)
 assert hashlib.sha256(nb).hexdigest() == '9f3ce3caeb9bb0c52c560f672b3d0a4ad2f63ba253425d9ccddd59b682292bd5'
 graph.write_bytes(nb)
@@ -1036,6 +1045,25 @@ else:
         from onnx.reference import ReferenceEvaluator
         from import_onnx import bind_inputs, checked_graph
         node, info = helper.make_node, helper.make_tensor_value_info
+
+        # Both branches must see the unrounded product. One exposes NHWC
+        # while pooling reads the same image in NCHW. The matrices reuse
+        # different batch axes, so neither input needs a tiled copy.
+        x = np.arange(-15, 15, dtype='<f4').reshape(2, 1, 3, 5)
+        w = np.arange(-30, 30, dtype='<f4').reshape(3, 5, 4) / 8
+        nodes = [node('MatMul', ['x', 'w'], ['m']),
+                 node('Transpose', ['m'], ['image'], perm=[0, 2, 3, 1]),
+                 node('Transpose', ['image'], ['planes'], perm=[0, 3, 1, 2]),
+                 node('MaxPool', ['planes'], ['pooled'], kernel_shape=[2, 2], pads=[1, 0, 0, 1])]
+        outputs = [info('image', 1, [2, 3, 4, 3]), info('pooled', 1, [2, 3, 3, 4])]
+        layout = helper.make_graph(nodes, 'layouts', [info('x', 1, x.shape)], outputs,
+                                   [numpy_helper.from_array(w, 'w')])
+        model = helper.make_model(layout, opset_imports=[helper.make_opsetid('', 18)])
+        path = d / 'layouts'
+        compile_sequence(model, None, work / 'npucc', path, fuse=True)
+        expected = ReferenceEvaluator(model).run(None, dict(x=x))
+        assert emulate(path, work / 'npucc', dict(x=x)) == {
+            v.name: a.tobytes() for v, a in zip(outputs, expected, strict=True)}
 
         # Only the split lengths are fixed. The mask is both public and a
         # Where input, and Gather must read a new signed index on each run.

@@ -37,7 +37,8 @@ Without precision flags the importer keeps the declared storage. It can
 inline local ONNX functions and use standard definitions at the model's
 opset. The [typed lowering](tensor_ops.py) handles scalar results, packed
 views, permutations, joins, positive-stride slices, Split, runtime Gather,
-casts, reductions and floating-point expressions. A split or normalization
+casts, reductions, floating-point expressions and [matrix products and
+image windows](../../docs/npu-compiler.md#matrix-products-and-windows). A split or normalization
 can expose several results. Fusion keeps public and shared values alive.
 The same lowering consumes unquantized LiteRT graphs in their original axis
 order. See [conformance](../../docs/npu-conformance.md#typed-graphs) for

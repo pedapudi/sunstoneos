@@ -47,6 +47,9 @@ int shader_expression(unsigned format, unsigned inputs, unsigned count, const st
 
 enum npu_reduction { REDUCE_SUM, REDUCE_MEAN, REDUCE_MAX, REDUCE_MIN };
 enum { SHADER_REDUCE_STATE_BYTES = (6 + 5*6 + 8 + 74)*4 };
+enum { SHADER_PRODUCT_STATE_BYTES = (6 + 8*6 + 8 + 74)*4, SHADER_PRODUCT_BYTES = 18*16 };
+int shader_matmul_f32(uint32_t rows, uint32_t k, uint32_t cols, uint32_t batch,
+                   uint32_t batches_a, uint32_t batches_b, uint32_t *code, uint32_t *state);
 uint32_t shader_reduce_bytes(enum npu_reduction, uint32_t cols);
 int shader_reduce(enum npu_reduction, uint32_t rows, uint32_t cols, uint32_t *code, uint32_t *state);
 

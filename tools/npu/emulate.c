@@ -390,6 +390,51 @@ static float arithmetic_operand(float x)
     return __builtin_fabsf(x) < 0x1p-126f ? __builtin_copysignf(0.f, x) : x;
 }
 
+static int product(const struct run *r)
+{
+    const struct nbg_tensor *a = r->x, *b = r->x + 1, *y = r->y;
+    if (a->dimensions < 2 || y->dimensions < 2 || r->model.header.input_count > 2) return 0;
+    const uint32_t k = a->sizes[0], rows = a->sizes[1], cols = y->sizes[0];
+    const uint8_t *weights = NULL;
+    uint32_t shape[6] = {cols,k};
+    unsigned nb = b->dimensions;
+    int shared_b;
+    if (r->model.header.input_count == 1) {
+        struct nbg_span table;
+        if (!nbg_model_table(&r->model, NBG_COEFF_TABLE, 0, &table)) return 0;
+        weights = table.data;
+        shared_b = (uint64_t)4*k*cols == table.bytes;
+        nb = y->dimensions;
+        for (unsigned i = 2; i < nb; ++i) shape[i] = shared_b ? 1 : y->sizes[i];
+        uint64_t size = 4;
+        for (unsigned i = 0; i < nb; ++i) {
+            if (!shape[i] || shape[i] > table.bytes / size) return 0;
+            size *= shape[i];
+        }
+        if (size != table.bytes) return 0;
+    } else shared_b = b->logical_bytes == (uint64_t)4*k*cols;
+    if (!matches(r, npu_product(r->canonical, a->dimensions, a->sizes, nb,
+                                weights ? shape : b->sizes, weights))) return 0;
+    const uint8_t *right = weights ? weights : r->input + a->logical_bytes;
+    uint32_t shared_a = a->logical_bytes == 4*rows*k;
+    for (uint32_t i = 0; i < y->logical_bytes / 4; ++i) {
+        uint32_t batch = i / cols / rows, row = i / cols % rows, col = i % cols;
+        uint32_t pos_a = ((shared_a ? 0 : batch) * rows + row)*k;
+        uint32_t pos_b = (shared_b ? 0 : batch) * k * cols + col;
+        float sum = 0;
+        for (uint32_t j = 0; j < k; ++j) {
+            float x, z;
+            memcpy(&x, r->input + 4*(pos_a + j), 4);
+            memcpy(&z, right + 4*(pos_b + j*cols), 4);
+            float term = arithmetic_operand(arithmetic_operand(x) * arithmetic_operand(z));
+            sum = arithmetic_operand(sum + term);
+        }
+        if (!__builtin_isfinite(sum)) return 0;
+        memcpy(r->output + 4*i, &sum, 4);
+    }
+    return 1;
+}
+
 static int cast(const struct run *r)
 {
     unsigned src = r->x->format, dst = r->y->format;
@@ -1320,6 +1365,7 @@ int npu_emulate_buffer(struct npu_workspace *work, struct npu_buffer canonical,
         if (op.kind == 1 && nbg_model_section(&r.model, NBG_LAYER, &layer) &&
             layer.bytes >= sizeof "TensorGather") {
             if (!memcmp(layer.data, "Cast", sizeof "Cast")) return cast(&r);
+            if (!memcmp(layer.data, "Product", sizeof "Product")) return product(&r);
             if (!memcmp(layer.data, "Expression", sizeof "Expression")) return expression(&r);
             if (!memcmp(layer.data, "TensorGather", sizeof "TensorGather")) return gather(&r);
             if (h->input_count == 1 && r.x->format == EX_F32)

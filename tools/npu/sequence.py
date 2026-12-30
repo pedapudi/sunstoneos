@@ -74,7 +74,7 @@ def _schedule(nodes, uses, formats, conversions):
     return [nodes[i] for i in sorted(range(len(nodes)), key=end.__getitem__)]
 
 
-def stages(graph, formats, conversions, uses, values, fuse):
+def stages(graph, formats, conversions, uses, values, fuse, *, calibrated=False):
     from conv_onnx import q31_rounding
     from onnx import TensorProto
     # Do not erase an observable value or move an intermediate rounding point.
@@ -167,14 +167,14 @@ def stages(graph, formats, conversions, uses, values, fuse):
                     yield [node, product]
                     i += 1
                     continue
-                if ((node.op_type == 'Flatten' and product.op_type in ('Gemm', 'MatMul')
+                if calibrated and ((node.op_type == 'Flatten' and product.op_type in ('Gemm', 'MatMul')
                      and product.input[0] == x and product.input[1] in constants)
                     or (node.op_type == 'Transpose' and node.input[0] in constants
                         and product.op_type == 'MatMul' and product.input[1] == x)):
                     group.append(product)
                     i += 1
                     node, x = product, product.output[0]
-            if node.op_type == 'Conv':
+            if calibrated and node.op_type == 'Conv':
                 for op in ('Relu', 'MaxPool'):
                     if i == len(nodes) or uses[x] != 1:
                         break
@@ -183,7 +183,7 @@ def stages(graph, formats, conversions, uses, values, fuse):
                         group.append(after)
                         x = after.output[0]
                         i += 1
-            elif node.op_type == 'MatMul' and i < len(nodes) and uses[x] == 1:
+            elif calibrated and node.op_type == 'MatMul' and i < len(nodes) and uses[x] == 1:
                 after = nodes[i]
                 if ((node.input[1] in constants or len(group) == 2)
                         and after.op_type == 'Add' and x in after.input
@@ -194,7 +194,8 @@ def stages(graph, formats, conversions, uses, values, fuse):
             continue
         if i < len(nodes) and uses[x] == 1 and x not in conversions:
             after = nodes[i]
-            if ((node.op_type == 'MatMul' and after.op_type == 'Relu' and list(after.input) == [x]
+            if ((node.op_type == 'MatMul' and formats[x].startswith('q')
+                 and after.op_type == 'Relu' and list(after.input) == [x]
                  and formats[x] == formats[after.output[0]])
                     or (fuse and formats[x].startswith('q') and formats[after.output[0]].startswith('q')
                         and _matrix_pair(nodes, i, values, conversions))):
@@ -743,6 +744,20 @@ def _combine(compiler, stages, ports, uses):
     """Keep the linked operations if the device declines a combined job."""
     result, names, encoded, conversions = [], [], {}, {}
     for (cmd, data), args in zip(stages, ports, strict=True):
+        # A shape-only move changes the public extents of the adjacent NT
+        # command. Its tile geometry depends only on the packed element count.
+        if (cmd[1] == 'transpose' and result and result[-1] and names[-1][-1] == args[0]
+                and uses[args[0]] == 1 and result[-1][0][1:3] == cmd[1:3]):
+            prev = result[-1][0]
+            before, after = 5 + int(prev[4]), 5 + int(cmd[4])
+            stop = prev.index('blocks') if 'blocks' in prev else len(prev)
+            if prev[before:stop] == cmd[5:after] and '1' in (prev[3], cmd[3]):
+                if prev[3] == '1':
+                    cmd = [*cmd[:4], *prev[4:before], *cmd[after:]]
+                else:
+                    cmd = [*prev[:before], *cmd[after:], *prev[stop:]]
+                args = [names.pop()[0], args[-1]]
+                result.pop()
         # Write each private conversion directly to its final range.
         # A shared value must retain its own rounded buffer.
         if cmd[1] in ('join-u8', 'join-i8') and uses[args[-1]] == 1:
@@ -1035,7 +1050,7 @@ def _distinct_inputs(compiler, payloads, ports, tensors, inputs):
 def compile_sequence(model, formats, compiler, directory, calibration=None, *, fuse=False):
     from onnx import TensorProto, helper
     from import_onnx import checked_graph, compile_args, expand_standard, inline_functions
-    from tensor_ops import regions, shape as extents, slices, typed, storage as wire_type
+    from tensor_ops import regions, shape as extents, simplify_layout, slices, typed, storage as wire_type
 
     if directory.exists():
         raise ValueError('choose a new sequence directory')
@@ -1138,6 +1153,8 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
         ranges = _code_ranges(graph, constants, values)
         if ranges:
             _fold_image_padding(graph, constants, values, ranges)
+        elif fuse:
+            simplify_layout(graph, values)
     readers = Counter(x for node in graph.node for x in node.input)
     readers.update(v.name for v in graph.output)
     # A private converted input can be clamped before rounding. Keep
@@ -1147,7 +1164,7 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
                    and converted[n.input[0]] == dtype[n.output[0]] != 'f16'}
     rgb = {}
     conv_inputs = {n.input[0] for n in graph.node if n.op_type == 'QLinearConv'}
-    parts = stages(graph, dtype, converted, readers, values, fuse)
+    parts = stages(graph, dtype, converted, readers, values, fuse, calibrated=calibration is not None)
     runtime = {k: v for k, v in values.items() if k not in constants}
     if calibration is None:
         parts = regions(parts, runtime, constants, dtype, converted, readers, version, fuse)
