@@ -1469,6 +1469,7 @@ another 33 convolutions to NN (`1798662497866048817-4250ad0e`).
 | Packed | 405 | 7,913,472 | 16,003,152 | 6,582,464 | 424.896, 426.867 |
 | Packed with updated engine choice | 409 | 9,412,608 | 13,553,872 | 7,434,624 | 403.566, 404.706 |
 | Packed with SRAM handoff | 320 | 9,113,600 | 13,025,072 | 5,100,844 | 400.372, 401.335 |
+| SRAM with shorter input tiles | 316 | 9,134,080 | 13,486,736 | 4,204,044 | 397.855, 399.366 |
 
 The times show joined then separate submission on image 25. Both matched
 the two output tensors and 25 detections. Counters refer to the joined run.
@@ -1476,11 +1477,16 @@ Host emulation of the earlier packed path matched all 14,442,912 saved
 bytes on eight images.
 
 [Run 1798664880745525414-e2274649](evidence/npu.jsonl) kept 89 of 94
-INT16 intermediates in SRAM. Of these, 25 needed multiple channel tiles.
-Compared with the previous row, tensor storage fell from 5,988,352 to
-5,021,696 bytes and graph storage grew from 425,984 to 434,176 bytes.
-Reads fell 3.9% and writes 31.4%. A single 3.194 ms difference in joined
-time cannot establish a sustained speedup.
+INT16 intermediates in SRAM. Allowing the input cache to shorten spatial
+tiles without changing the encoded kernel groups raised this to 93 in
+`1798665141447276763-0dd441df`. Of those, 29 used multiple channel tiles.
+The remaining pair would reload 8,294,400 input bytes to save 5,632,000
+bytes of intermediate writes and reads.
+
+Against the 409-job plan, tensor storage fell from 5,988,352 to 2,818,048
+bytes and graph storage grew from 425,984 to 434,176 bytes. The write
+counter fell 43.5%. The 5.711 ms difference in joined time does not
+establish a sustained speedup.
 
 On five more [sample images](sources.md), native host emulation matched all
 9,026,820 LiteRT reference bytes and all 125 decoded results. The SDK

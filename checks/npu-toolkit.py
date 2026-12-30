@@ -883,13 +883,15 @@ assert run('emulate-binary', 100000, graph, data=samples_q) == struct.pack(
     '<18b', *range(-19, -2, 2), *range(4, 13))
 run(*args_q, data=qrow(2) + qrow((1 << 16) | 1), reject=True)
 
-# Four INT16 planes exceed SRAM. Reuse it after each two-plane filter.
-nb = run('compile', 'conv-requant-u8', 240, 240, 1, 4, 1, 128, 1, 128, 1, 0, 1, 0, 1, 2, 1, 128,
-         data=bytes([129, 130, 127, 127]) + struct.pack('<4i', 0, 0, 1, 0) + qrow(2) + qrow(2 << 16 | 2))
+# Two banks of eight INT16 planes. Each bank needs a shorter input tile
+# to fit its refills alongside the result. Never split a two-plane filter.
+nb = run('compile', 'conv-requant-u8', 162, 162, 1, 16, 1, 128, 1, 128, 1, 0, 1, 0, 1, 8, 1, 128,
+         data=bytes([129, 130, 127, 127] * 4) + struct.pack('<4i', 0, 0, 1, 0) * 4
+         + b''.join(qrow(i << 16 | 2) for i in range(0, 16, 2)))
 assert len(sections_of(nb)[7]) == 2 * 192
 graph.write_bytes(nb)
-x_tile = bytes(range(120, 136)) * (240 * 240 // 16)
-y_tile = bytes(128 + 3*(v-128) for v in x_tile) + bytes(129 - 2*(v-128) for v in x_tile)
+x_tile = bytes(range(120, 132)) * (162 * 162 // 12)
+y_tile = (bytes(128 + 3*(v-128) for v in x_tile) + bytes(129 - 2*(v-128) for v in x_tile)) * 4
 assert run('emulate-binary', 10000000, graph, data=x_tile) == y_tile
 assert run('emulate', graph, data=x_tile) == y_tile
 
