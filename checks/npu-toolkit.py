@@ -1306,6 +1306,16 @@ for readers, lut_bytes in ((1, flip), (2, flip), (1, bytes(range(256)))):
     else:
         assert ops == stages
 
+# A cancelling lookup pair may feed several consumers, including a
+# public output that must still have its own producer.
+reverse = [*lookup[:2], *lookup[5:8], *lookup[2:5], *lookup[8:]]
+pair = [(lookup, flip), (reverse, flip)]
+names = [['x', 'a'], ['a', 'b']]
+for public in (set(), {'b'}):
+    ops, ports, _ = _combine(None, pair + [(lookup, flip)], names + [['b', 'y']],
+                             dict(x=1, a=1, b=1 + len(public)), public)
+    assert ports == ([['x', 'b'], ['b', 'y']] if public else [['x', 'y']])
+
 # A long flat vector dispatches as planes. No folded dimension may leak
 # into the physical link, including unused size fields.
 lut = run('compile', 'lookup', 'i8', 1, 0, 'i8', 1, 0, 65536, data=bytes(range(256)))

@@ -988,11 +988,14 @@ def _direct_cast(first, last):
     return ['compile', 'cast', a, c, *first[4:], *last[j:]]
 
 
-def _combine(compiler, stages, ports, uses):
+def _combine(compiler, stages, ports, uses, public=()):
     """Keep the linked operations if the device declines a combined job."""
     from quantize import SIGN_FLIP
-    result, names, encoded, conversions = [], [], {}, {}
+    identity = bytes(range(256))
+    result, names, encoded, conversions, aliases = [], [], {}, {}, {}
     for (cmd, data), args in zip(stages, ports, strict=True):
+        if aliases:
+            args = [aliases.get(x, x) for x in args[:-1]] + [args[-1]]
         # A signed filter or requantize followed by an exact sign-bit flip can
         # use the unsigned store directly. Fan-out and public outputs keep their bytes.
         if (cmd[1:3] == ['lookup', 'i8'] and cmd[5] == 'u8' and result and result[-1]
@@ -1004,7 +1007,7 @@ def _combine(compiler, stages, ports, uses):
                 names[-1] = [names[-1][0], args[-1]]
                 continue
             if previous[1] in ('requant-i8', 'conv-requant-i8'):
-                scale = 5 if previous[1] == 'requant-i8' else 15
+                scale = 5 if previous[1] == 'requant-i8' else 16
                 if previous[scale:scale+2] == cmd[3:5]:
                     store = previous.copy()
                     store[1] = store[1].replace('-i8', '-u8')
@@ -1012,15 +1015,20 @@ def _combine(compiler, stages, ports, uses):
                     result[-1] = (store, weights)
                     names[-1] = [names[-1][0], args[-1]]
                     continue
-        # Compose consecutive private 256-entry byte lookups into one table.
+        # Compose consecutive private 256-entry byte lookups into one table,
+        # eliding private identity lookups when opposite sign flips cancel.
         if (cmd[1] == 'lookup' and result and result[-1] and names[-1][-1] == args[0]
                 and uses[args[0]] == 1 and result[-1][0][1] == 'lookup'
                 and result[-1][0][5:8] == cmd[2:5] and result[-1][0][8:] == cmd[8:]
                 and result[-1][1] is not None and data is not None
                 and len(result[-1][1]) == 256 and len(data) == 256):
-            prev_cmd, prev_table = result[-1]
-            result[-1] = ([*prev_cmd[:5], *cmd[5:]], prev_table.translate(data))
-            names[-1] = [names[-1][0], args[-1]]
+            prev_cmd, prev_table = result.pop()
+            cmd, data = [*prev_cmd[:5], *cmd[5:]], prev_table.translate(data)
+            args = [names.pop()[0], args[-1]]
+        if (cmd[1] == 'lookup' and cmd[2:5] == cmd[5:8] and data == identity
+                and args[-1] not in public):
+            aliases[args[-1]] = args[0]
+            uses[args[0]] += uses[args[-1]] - 1
             continue
         if (cmd[1] == 'cast' and result and result[-1] and names[-1][-1] == args[0]
                 and uses[args[0]] == 1 and result[-1][0][1] == 'cast'):
@@ -1220,13 +1228,13 @@ def _external(compiler, result, tensors, x, y, rgb):
     return [x, y]
 
 
-def _lower(compiler, stages, ports, uses, fuse, rgb, compiled):
+def _lower(compiler, stages, ports, uses, fuse, rgb, compiled, public=()):
     """Join only private image edges. Preserve fan-out and typed queue ports."""
     encoded = {}
     if fuse:
         stages, ports, uses = stages.copy(), ports.copy(), uses.copy()
         prepared = pad_skips(compiler, stages, ports, uses)
-        stages, ports, encoded = _combine(compiler, stages, ports, uses)
+        stages, ports, encoded = _combine(compiler, stages, ports, uses, public)
         encoded.update((i, prepared[p[-1]]) for i, p in enumerate(ports) if p[-1] in prepared)
     payloads, banks, chains = [], {}, []
     start = 0
@@ -1971,17 +1979,21 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
 
     def plan_conv(pair):
         # The accumulator is still private here. Try the final program
-        # first. Only encode a standalone producer when the tiles spill.
+        # first. Only encode a standalone producer when the tiles spill
+        # or when depthwise conv-acc uses a separate requantize stage.
         (conv, weights), (requant, table), rebase = pair
-        fused = ['compile', 'conv-' + requant[1], *conv[2:], *requant[4:]]
-        for cmd, data in ((fused, weights + table), (conv, weights)):
+        candidates = [(conv, weights)]
+        if len(conv) == 15:
+            fused = ['compile', 'conv-' + requant[1], *conv[2:], *requant[4:]]
+            candidates.insert(0, (fused, weights + table))
+        for cmd, data in candidates:
             key = tuple(cmd), data
             if key not in compiled:
                 compiled[key] = try_encode(compiler, cmd, data)
             if compiled[key]:
                 if rebase:
                     prepare(*rebase)
-                if cmd is fused:
+                if cmd is not conv:
                     return cmd, data
                 prepare(conv, weights)
                 return requant, table
@@ -2165,7 +2177,8 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
     outputs = [v.name for v in graph.output]
     if any(x not in produced and x not in literals for x in outputs):
         raise ValueError('sequence outputs must come from a compiled stage')
-    payloads, ports, tensors = _lower(compiler, commands, ports, readers, fuse, rgb, compiled)
+    payloads, ports, tensors = _lower(compiler, commands, ports, readers, fuse, rgb, compiled,
+                                      {reader(x) for x in outputs})
     if literals:
         # Each embedded tensor needs one producer. A byte consumer can
         # require an affine even when the ONNX initializer has none.

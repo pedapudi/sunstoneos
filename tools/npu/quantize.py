@@ -345,7 +345,7 @@ def linear(graph, shapes, shape, calibration, weight_scales=None, positions=None
         raise ValueError('expected [R,K] times [K,N]')
     w = numpy_helper.to_array(kernel)
     if alpha != 1:
-        w = w * alpha
+        w = w * np.float32(alpha)
     offset = np.zeros(outputs, dtype=np.float32)
     if bias:
         value = numpy_helper.to_array(params[bias])

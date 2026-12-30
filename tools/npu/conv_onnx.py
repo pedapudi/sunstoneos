@@ -183,10 +183,13 @@ def wide_conv(graph):
     groups = attrs.pop('group', 1)
     if attrs:
         raise ValueError('unexpected Conv attributes for this topology')
-    if not direct or groups != 1:
+    depthwise = groups > 1
+    if not direct or (depthwise and (groups != c or groups != out)):
+        return None
+    if depthwise and signed and max(w, h, c) <= 65535 and ((kh == 3 and w >= 4) or kh == 5):
         return None
     out_dims = [d.dim_value for d in y.shape.dim]
-    if (min(oh, ow) <= 0 or planes != c or out_dims != [1, out, oh, ow]
+    if (min(oh, ow) <= 0 or c != planes * groups or out_dims != [1, out, oh, ow]
             or (offset is not None and tuple(offset.dims) != (out,))):
         raise ValueError('expected one NCHW image, square OIHW weights and one bias per output channel')
     if (c >= 16384 or out >= 16384 or w >= 8192 or h >= 8192
@@ -220,11 +223,13 @@ def wide_conv(graph):
         specs.append((active, lo, hi, max(1, need)))
     counts = [spec[3] for spec in specs]
     windows = max(counts)
+    if depthwise and windows > 1:
+        return None
     depth = sum(counts)
-    taps = c * kh * kw
+    taps = planes * kh * kw
     if depth >= 16384 or 2 * depth * oh * ow >= 1 << 32:
         return None
-    if signed:
+    if signed and not depthwise:
         # A dot thread shares each weight across four points and each
         # input across one, two or four filters. Compare those reads to
         # rebasing, reading the image, weights, and storing/reloading sums.
@@ -258,6 +263,8 @@ def wide_conv(graph):
     weights_rep = weights if windows == 1 else np.repeat(weights, counts, axis=0)
     cmd1 = ['compile', 'conv-acc', str(w), str(h), str(c), str(depth),
             format(xs, '.9g'), str(xz), '1', str(wz), '1', '0', str(kh), _pad_arg(pads), str(sy)]
+    if depthwise:
+        cmd1.append(str(groups))
     data1 = weights_rep.tobytes() + shifted_bias.tobytes()
     cmd2 = ['compile', 'requant-i8' if signed else 'requant-u8',
             str(ow), str(oh), str(out), format(ys, '.9g'), str(yz)]
@@ -607,7 +614,7 @@ def packed_conv(node, params, x):
     if xs.dims or ys.dims:
         return False
     step, zero = _quantization(ws, wz, dtype)
-    if step.shape not in ((), (kernel.dims[0],)):
+    if step.shape not in ((), (1,), (kernel.dims[0],)):
         raise ValueError('expected scalar or per-output weight quantization')
     sx, _ = scalar_affine(xs, xz, dtype)
     sy, _ = scalar_affine(ys, yz, dtype)
@@ -625,13 +632,13 @@ def _qlinear(node, params, dtype, outputs):
     if dtype == TensorProto.UINT8:
         # The Q31 table has a multiplier per filter but the dot products
         # share one weight-zero correction across an output group.
-        if not step.size or step.shape not in ((), (outputs,)) or np.any(code != code.flat[0]):
+        if not step.size or step.shape not in ((), (1,), (outputs,)) or np.any(code != code.flat[0]):
             raise ValueError('UINT8 filters need a common zero point')
         scales = np.broadcast_to(step, (outputs,)) if q31_rounding(node, dtype) else None
         if scales is None and np.any(step != step.flat[0]):
             raise ValueError('UINT8 NN filters need one common scale')
         return x + (step.flat[0].item(), code.flat[0].item()) + y, scales
-    if step.shape not in ((), (outputs,)) or code.any():
+    if step.shape not in ((), (1,), (outputs,)) or code.any():
         raise ValueError('INT8 weights require symmetric per-tensor or per-output quantization')
     return x + y, np.broadcast_to(step, (outputs,))
 
