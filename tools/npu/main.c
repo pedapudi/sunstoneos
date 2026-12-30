@@ -1130,7 +1130,11 @@ int main(int argc, char **argv)
 {
     struct nbg_model model;
     int extract = argc == 3 && !strcmp(argv[1], "extract-conv");
-    int device_sin = argc == 4 && !strcmp(argv[1], "emulate") && !strcmp(argv[2], "--device-sin");
+    int emulate = argc >= 3 && !strcmp(argv[1], "emulate");
+    int device_sin = emulate && !strcmp(argv[2], "--device-sin");
+    int file = 2 + device_sin;
+    int range = emulate && argc == file + 3;
+    int report = argc == 3 && !strcmp(argv[1], "inspect");
     int ok = 0;
     if (argc > 2 && !strcmp(argv[1], "compile")) {
         int vision = argc == 3 && !strcmp(argv[2], "vision");
@@ -1143,14 +1147,18 @@ int main(int argc, char **argv)
         if (b.words != scratch.standalone) free(b.words);
     } else if (argc == 2 && !strcmp(argv[1], "inspect")) {
         return !inspect_stream(&model);
-    } else if (extract || device_sin || (argc == 3 && (!strcmp(argv[1], "emulate") || !strcmp(argv[1], "inspect")))) {
-        const char *path = argv[argc - 1];
+    } else if (extract || report || range || (emulate && argc == file + 1)) {
+        const char *path = argv[file];
         FILE *f = fopen(path, "rb");
         if (!f) { perror(path); return 1; }
-        long n = fseek(f, 0, SEEK_END) ? -1 : ftell(f);
-        int report = !strcmp(argv[1], "inspect");
-        void *data = n > 0 && (unsigned long)n <= UINT32_MAX ? malloc(n) : NULL;
-        if (data && !fseek(f, 0, SEEK_SET) && exact(f, data, n)) {
+        long end = fseek(f, 0, SEEK_END) ? -1 : ftell(f);
+        size_t total = end > 0 && (unsigned long)end <= UINT32_MAX ? (size_t)end : 0;
+        size_t start = range ? number(argv[file + 1]) : 0;
+        size_t n = range ? number(argv[file + 2]) : total;
+        void *data = n && start < total && n <= total - start &&
+                     (!range || n < UINT32_MAX) ? malloc(n) : NULL;
+        if (data && !fseek(f, start, SEEK_SET) &&
+            (range ? fread(data, 1, n, f) == n : exact(f, data, n))) {
             if (report && n >= 4 && !memcmp(data, "NMDL", 4))
                 ok = inspect_pack(data, n);
             else if (open_graph(data, n, &model, NULL, report, 0) ||
@@ -1251,7 +1259,7 @@ int main(int argc, char **argv)
               "npucc compile dual-u8|subsample2 (W H IN OUT XS XZ WS WZ YS YZ) x2 < weights-bias-per-branch\n"
               "npucc compile dual-i8 (W H IN OUT XS XZ YS YZ) x2 < weights-bias-scales-per-branch\n"
               "npucc extract-conv published.nb > banks\n"
-              "npucc inspect graph.nb|models.region\nnpucc emulate [--device-sin] graph.nb < inputs > outputs\n", stderr);
+              "npucc inspect graph.nb|models.region\nnpucc emulate [--device-sin] FILE [OFFSET BYTES] < inputs > outputs\n", stderr);
         return 2;
     }
     if (!ok) fputs("Unsupported graph, invalid parameters or tensor I/O error.\n", stderr);

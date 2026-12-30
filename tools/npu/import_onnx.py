@@ -338,21 +338,6 @@ def _fold_shapes(model, graph):
     classifiers = {n.input[0] for n in graph.node if n.op_type in ('Gemm', 'MatMul')}
     projections = {n.output[0] for n in graph.node if n.op_type == 'QLinearConv'}
     names = set(types) | {x for n in graph.node for x in n.output}
-    unpacked = {}
-    def widen(name):
-        # ONNX stores several codes per byte. Reuse the unpacked copy only
-        # for consumers that preserve their numeric values.
-        if name not in unpacked:
-            key = name + '_codes'
-            while key in names:
-                key += '_'
-            names.add(key)
-            data = numpy_helper.to_array(constants[name])
-            dtype = np.uint8 if data.dtype.name.startswith('uint') else np.int8
-            constants[key] = numpy_helper.from_array(data.astype(dtype), key)
-            unpacked[name] = key
-        return unpacked[name]
-
     nodes, folded = [], {}
     changed = False
     for node in graph.node:
@@ -539,16 +524,6 @@ def _fold_shapes(model, graph):
                 names.add(name)
                 constants[name] = numpy_helper.from_array(np.asarray(dims, dtype=np.int64), name)
                 node = helper.make_node('Reshape', [x, name], [y], name=node.name)
-                changed = True
-            elif (op in ('Cast', 'DequantizeLinear') and x in constants and
-                  TensorProto.DataType.Name(constants[x].data_type) in ('INT2', 'UINT2', 'INT4', 'UINT4')):
-                from copy import copy
-                node = copy(node)
-                if op == 'DequantizeLinear' and len(args) == 3:
-                    if args[2] not in constants or constants[args[2]].data_type != constants[x].data_type:
-                        raise ValueError('packed zero point must be a matching initializer')
-                    node.input[2] = widen(args[2])
-                node.input[0] = widen(x)
                 changed = True
             nodes.append(node)
             continue
@@ -1428,7 +1403,21 @@ def expand_standard(model, scale_casts):
         # A schema may lack a compatible function body at this opset.
         if any(n.op_type == op and (not byte or n.output[0] not in byte) for n in model.graph.node):
             functions.remove(op)
-    if any(n.op_type in lower and (version >= 9 or n.op_type in ('Upsample', 'Dropout')) for n in model.graph.node):
+    from numeric import CODES, SMALL
+    # Only conversions involving non-native formats need bitwise arithmetic.
+    # An earlier opset may declare the source type but lack BitCast.
+    kinds = {v.type.tensor_type.elem_type for v in (*model.graph.input, *model.graph.output, *model.graph.value_info)}
+    kinds.update(t.data_type for t in model.graph.initializer)
+    kinds.update(a.i for n in model.graph.node for a in n.attribute if a.name in ('to', 'output_dtype'))
+    conversions = bool(kinds & (CODES | {onnx.TensorProto.DOUBLE}))
+    if conversions and version < 26 and kinds & (SMALL | {onnx.TensorProto.DOUBLE}):
+        onnx.checker.check_model(model)
+        try:
+            model = onnx.version_converter.convert_version(model, 26)
+        except RuntimeError as exc:
+            raise ValueError('cannot promote this graph to the BitCast opset') from exc
+    if conversions or any(n.op_type in lower and (version >= 9 or n.op_type in ('Upsample', 'Dropout'))
+                          for n in model.graph.node):
         onnx.checker.check_model(model)
         model = onnx.shape_inference.infer_shapes(model, check_type=True, strict_mode=True)
         g = _fold_shapes(model, _canonical_graph(model.graph, keep_outputs=True))

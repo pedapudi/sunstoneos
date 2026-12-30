@@ -897,6 +897,7 @@ def quant_layout(src, params, attrs, version):
 
 def lower_math(model, scale_casts, byte):
     """Use ordinary ONNX nodes so these formulas share broadcasting, fusion and reductions."""
+    import numeric
     version = model.opset_import[0].version
     g = model.graph
     values = {v.name: v.type.tensor_type for v in (*g.input, *g.value_info, *g.output)}
@@ -1153,6 +1154,13 @@ def lower_math(model, scale_casts, byte):
         # Both callers round first. Odd zero points change the parity at ties.
         if zero:
             q = emit('Add', q, zero)
+        if code in numeric.INTEGER:
+            bits, signed = numeric.INTEGER[code]
+            bound = 1 << (bits - signed)
+            q = emit('Min', emit('Max', q, lit(-bound if signed else 0)), lit(bound - 1))
+            numeric.integer(emit('Cast', q, to=T.INT32), code, True, emit, lit)
+            result[-1].output[0] = y
+            return
         limits = np.iinfo(helper.tensor_dtype_to_np_dtype(code))
         q = emit('Min', emit('Max', q, lit(limits.min)), lit(limits.max))
         emit('Cast', q, to=code, dst=y)
@@ -1561,7 +1569,7 @@ def lower_math(model, scale_casts, byte):
         if encoding:
             x_type = values[x].elem_type
             prec = a.get('precision', 0)
-            if (code not in (T.UINT8, T.INT8, T.UINT16, T.INT16)
+            if (code not in (*numeric.CODES, T.UINT8, T.INT8, T.UINT16, T.INT16)
                     or x_type not in floats or scale_type not in floats
                     or prec not in (0, *floats)
                     or a.get('output_dtype', 0) not in (0, code)
@@ -1573,7 +1581,7 @@ def lower_math(model, scale_casts, byte):
             calc = prec or scale_type
         else:
             y_type = values[y].elem_type
-            if (code not in (T.UINT8, T.INT8, T.UINT16, T.INT16, T.INT32)
+            if (code not in (*numeric.CODES, T.UINT8, T.INT8, T.UINT16, T.INT16, T.INT32)
                     or scale_type not in floats or y_type != scale_type
                     or a.get('precision', 0) != 0
                     or (zero and values[zero].elem_type != code)):
@@ -1587,7 +1595,8 @@ def lower_math(model, scale_casts, byte):
             return [d.dim_value for d in t.shape.dim]
 
         src, orig_params = dims(x), dims(scale)
-        if zero and dims(zero) != orig_params:
+        if zero and dims(zero) != orig_params and not (
+                dims(zero) in ([], [1]) and orig_params in ([], [1]) and code in numeric.CODES):
             raise ValueError('quantization scale and zero point shapes must agree')
         if code == T.INT32 and zero:
             if zero not in constants or coefficient(zero).any():
@@ -1597,6 +1606,17 @@ def lower_math(model, scale_casts, byte):
         expand_blocks = bool(block and 1 < params[axis] < src[axis])
         if expand_blocks and math.prod(src) >= 2**30:
             raise ValueError('expanded FP32 quantization tensor exceeds address limit')
+
+        def decode(v):
+            if v in constants and code in numeric.CODES:
+                name = fresh()
+                g.initializer.append(numpy_helper.from_array(coefficient(v).astype('f4'), name))
+                return name
+            if code in numeric.SMALL:
+                return numeric.floating(v, code, T.FLOAT, emit, lit)
+            if code in numeric.INTEGER:
+                v = numeric.integer(v, code, False, emit, lit)
+            return emit('Cast', v, to=T.FLOAT)
 
         def parameter(v):
             if v in constants:
@@ -1623,7 +1643,7 @@ def lower_math(model, scale_casts, byte):
                 g.initializer.append(numpy_helper.from_array(data, name))
                 return name
             if v == zero:
-                v = emit('Cast', v, to=T.FLOAT)
+                v = decode(v)
             else:
                 if encoding and values[v].elem_type != calc:
                     v = emit('Cast', v, to=calc)
@@ -1646,7 +1666,7 @@ def lower_math(model, scale_casts, byte):
                 return emit('Reshape', v, vector(src))
             if not block:
                 if not params:
-                    return emit('Reshape', v, vector([])) if orig_params and not src else v
+                    return emit('Reshape', v, vector([])) if not src and (orig_params or code in numeric.CODES) else v
                 if orig_params != params:
                     return emit('Reshape', v, vector(params))
             return v
@@ -1664,6 +1684,12 @@ def lower_math(model, scale_casts, byte):
             # for both binary16 (2*11+1 <= 24) and bfloat16 (2*8+1 <= 24).
             if calc != T.FLOAT:
                 q = emit('Cast', emit('Cast', q, to=calc), to=T.FLOAT)
+            if code in numeric.SMALL:
+                if zero:
+                    q = emit('Add', q, zero)
+                numeric.floating(q, T.FLOAT, code, emit, lit, a.get('saturate', 1))
+                result[-1].output[0] = y
+                return
             if zero and any(t.key == 'sunstone.rounding' and t.value == 'shifted' for t in n.metadata_props):
                 q, zero = round_even(emit('Add', q, zero)), None
             elif any(t.key == 'sunstone.rounding' and t.value == 'away' for t in n.metadata_props):
@@ -1678,7 +1704,7 @@ def lower_math(model, scale_casts, byte):
                 q = round_even(q)
             encode(q, zero, code, y)
         else:
-            q = emit('Cast', x, to=T.FLOAT)
+            q = decode(x)
             out = emit('Mul', emit('Sub', q, zero) if zero else q, scale,
                        dst=y if y_type == T.FLOAT else None)
             if y_type != T.FLOAT:
@@ -1731,6 +1757,11 @@ def lower_math(model, scale_casts, byte):
     used = None
     for n in g.node:
         op = n.op_type
+        # Only a data movement or explicit conversion may consume raw codes.
+        if op not in _VIEWS | {'Gather', 'GatherElements', 'GatherND', 'Where', 'Concat',
+                               'Slice', 'Expand', 'Shape', 'Size', 'Cast', 'QuantizeLinear', 'DequantizeLinear'}:
+            if any(x in values and values[x].elem_type in numeric.CODES for x in (*n.input, *n.output)):
+                raise ValueError(f'unsupported arithmetic on narrow codes in {op}')
         if op == 'Dropout':
             # At inference the ratio has no effect. Preserve every input bit,
             # even for a narrow type, and materialize only an observed mask.
@@ -1805,6 +1836,14 @@ def lower_math(model, scale_casts, byte):
             inf = emit('IsInf', n.input[0])
             emit('Xor', inf, inf, dst=n.output[0])
             continue
+        if op == 'Cast' and n.input[0] in values:
+            src = values[n.input[0]].elem_type
+            attrs = {a.name: helper.get_attribute_value(a) for a in n.attribute}
+            dst = attrs['to']
+            if src in numeric.CODES or dst in numeric.CODES or T.DOUBLE in (src, dst):
+                numeric.cast(n.input[0], src, dst, attrs, emit, lit)
+                result[-1].output[0] = n.output[0]
+                continue
         if op in _QPRODUCT:
             quantized_product(n)
             continue
@@ -2113,6 +2152,12 @@ def lower_math(model, scale_casts, byte):
                          dst=y if i == len(n.input) and op != 'Mean' else None)
             if op == 'Mean':
                 emit('Div', x, lit(len(n.input)), dst=y)
+    for v in (*g.input, *g.output, *g.value_info):
+        if v.type.tensor_type.elem_type in numeric.CODES:
+            v.type.tensor_type.elem_type = T.UINT8
+    for t in g.initializer:
+        if t.data_type in numeric.CODES:
+            t.CopyFrom(numpy_helper.from_array(coefficient(t.name).view('u1'), t.name))
     del g.node[:]
     g.node.extend(result)
     return model

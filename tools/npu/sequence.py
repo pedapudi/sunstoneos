@@ -1274,6 +1274,7 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
 
     if directory.exists():
         raise ValueError('choose a new sequence directory')
+    original = model.graph
     model = inline_functions(model)
     scale_casts = {}
     if formats is None and calibration is None:
@@ -1606,6 +1607,13 @@ def compile_sequence(model, formats, compiler, directory, calibration=None, *, f
     plan = dict(inputs=inputs, input_bytes=sizes, outputs=outputs, edges=edges,
                 input_formats={x: tensors[x] for x in inputs},
                 output_formats={v.name: tensors[reader(y.name)] for v, y in zip(model.graph.output, graph.output)})
+    # Narrow codes travel as one byte per element, even for sub-byte types.
+    from numeric import CODES
+    for direction, ports in (('input_formats', original.input), ('output_formats', original.output)):
+        for v in ports:
+            dtype = v.type.tensor_type.elem_type
+            if dtype in CODES and v.name in plan[direction]:
+                plan[direction][v.name] = dict(plan[direction][v.name], onnx_type=TensorProto.DataType.Name(dtype))
     # A physical [1] port can also carry one logical scalar.
     for direction, ports in (('inputs', model.graph.input), ('outputs', model.graph.output)):
         scalars = [v.name for v in ports if v.name in plan[direction] and v.type.tensor_type.HasField('shape')
@@ -1638,7 +1646,11 @@ def emulate(directory, compiler, inputs):
     plan = json.loads((directory / 'plan.json').read_text())
     path = directory / 'models.region'
     count = inspect(compiler, path)['registrations']
-    region = path.read_bytes()
+    header_bytes = 16 + 16 * count
+    with path.open('rb') as stream:
+        header = stream.read(header_bytes)
+    if len(header) != header_bytes or struct.unpack_from('<4sIQ', header, 0) != (b'NMDL', 2, count):
+        raise ValueError('expected a valid graph index header')
     ports = [{} for _ in range(count)]
 
     def bind(slot, port, value):
@@ -1665,18 +1677,15 @@ def emulate(directory, compiler, inputs):
             raise ValueError('expected a stage output at port 0')
         last[slot] = count
     results = {}
-    with TemporaryDirectory() as tmp:
-        graph = Path(tmp) / 'stage.nb'
-        for slot, args in enumerate(ports):
-            offset, size = struct.unpack_from('<QQ', region, 16 + slot * 16)
-            if not size or set(args) != set(range(len(args))):
-                raise ValueError('expected one complete graph with contiguous input ports per stage')
-            graph.write_bytes(region[offset:offset + size])
-            data = b''.join(results[x] if isinstance(x, int) else x for _, x in sorted(args.items()))
-            for x in args.values():
-                if isinstance(x, int) and last[x] == slot:
-                    results.pop(x, None)
-            value = subprocess.check_output([compiler, 'emulate', graph], input=data)
-            if slot in last:
-                results[slot] = value
+    for slot, args in enumerate(ports):
+        offset, size = struct.unpack_from('<QQ', header, 16 + slot * 16)
+        if not size or set(args) != set(range(len(args))):
+            raise ValueError('expected one complete graph with contiguous input ports per stage')
+        data = b''.join(results[x] if isinstance(x, int) else x for _, x in sorted(args.items()))
+        for x in args.values():
+            if isinstance(x, int) and last[x] == slot:
+                results.pop(x, None)
+        value = subprocess.check_output([compiler, 'emulate', path, str(offset), str(size)], input=data)
+        if slot in last:
+            results[slot] = value
     return {name: results[slot] for name, (slot, _) in plan['outputs'].items()}
