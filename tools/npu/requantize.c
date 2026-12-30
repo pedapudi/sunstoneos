@@ -440,8 +440,7 @@ u32 shader_dot_bytes(u32 points, u32 rows, u32 k, u32 outputs, u32 groups,
     u32 products = compact ? 2 : 8, sum = compact ? 7 : 9;
     u32 lanes = sum + filters;
     memset(code, 0, dot_program_bytes(outputs, groups, sign));
-    /* Surplus threads have no output and can skip the entire reduction. */
-    u32 *p = points % 16 ? skip_edge(code, 0, X, OUTPUT) : code;
+    u32 *p = code;
     if (filters > 1) {
         shader_instruction(p, LSHIFT, S32, 0, 4);
         shader_source(p, 0, TEMP, 0, Z);
@@ -465,17 +464,23 @@ u32 shader_dot_bytes(u32 points, u32 rows, u32 k, u32 outputs, u32 groups,
         shader_instruction(p, MOV, S32, sum+j, 15);
         immediate(p, 0);
     }
-    /* A partial thread still needs valid row coordinates in every lane. */
+    /* A dispatch covers a multiple of sixteen points. Output masking
+     * applies horizontally. The same coordinate addresses input rows,
+     * so keep every speculative read within the last valid row. */
     int partial = points % 4 != 0;
-    if (partial) {
-        shader_instruction(p, ADD, S32, lanes, 15);
-        shader_source(p, 0, TEMP, 0, X);
-        shader_source(p, 2, UNIFORM, LANES, XYZW);
-        shader_instruction(p + 4, CLAMP, S32, lanes, 15);
-        p[5] |= 1u << 10;
-        shader_source(p + 4, 0, TEMP, lanes, XYZW);
-        shader_source(p + 4, 1, UNIFORM, STRIDE, Y);
-        p += 8;
+    if (points % 16) {
+        if (partial) {
+            shader_instruction(p, ADD, S32, lanes, 15);
+            shader_source(p, 0, TEMP, 0, X);
+            shader_source(p, 2, UNIFORM, LANES, XYZW);
+            p += 4;
+        }
+        u32 addr = partial ? lanes : 1;
+        shader_instruction(p, CLAMP, S32, addr, partial ? 15 : 1);
+        p[1] |= 1u << 10;
+        shader_source(p, 0, TEMP, addr, XYZW);
+        shader_source(p, 1, UNIFORM, STRIDE, Y);
+        p += 4;
     }
     u32 start = (p-code)/4;
     u32 tail = sign ? 0 : k % 16;
@@ -548,7 +553,6 @@ u32 shader_dot_bytes(u32 points, u32 rows, u32 k, u32 outputs, u32 groups,
         p = dot_store(p, sum+j, sign, right_only);
     }
     u32 instructions = (p-code)/4;
-    if (points % 16) code[3] |= instructions << 7;
 
     p = shader_prologue(state);
     for (u32 slot = INPUT; slot <= OUTPUT; slot += 2) {
@@ -884,43 +888,6 @@ static u32 *dw3_splice(u32 *p, u32 dst, u32 lo, u32 hi, u32 tmp)
     return vector(p, OR, U32, dst, dst, TEMP, tmp, XYZW);
 }
 
-/* Shared output for four or eight depthwise results per thread. */
-static u32 dw_finish(u32 *code, u32 *p, u32 capacity, struct npu_dw_i8 s,
-                     u32 first, u32 second, int right_only)
-{
-    int wide = second != 0;
-    /* Add channel bias before shader_scale_q31 overwrites t1.y (left shift). */
-    p = vector(p, ADD, S32, 2, first, TEMP, 1, Y);
-    if (wide) p = vector(p, ADD, S32, 5, second, TEMP, 1, Y);
-    p = shader_scale_q31(p, 1, right_only);
-    p = shader_pack_i8(p, 2, !s.unsigned_output);
-    if (wide) {
-        p = scale_q31_reg(p, 5, TEMP, 1, right_only);
-        p = shader_pack_i8(p, 5, !s.unsigned_output);
-    }
-    plane(p, OUTPUT, 0);
-    p = store_u8_reg(p + 4, 2);
-    u32 *tail = NULL;
-    if (wide) {
-        shader_instruction(p, ADD, S32, 0, 1);
-        shader_source(p, 0, TEMP, 0, X);
-        immediate(p, 4);
-        p += 4;
-        /* A partial 8-pixel group may have no second vector to store. */
-        if (s.ow % 8 && s.ow % 8 <= 4) {
-            tail = p;
-            p = skip_edge(p, 0, X, OUTPUT);
-        }
-        p = store_u8_reg(p, 5);
-    }
-
-    u32 instructions = (p - code) / 4;
-    if (instructions > capacity / 16) return 0;
-    code[3] |= instructions << 7;
-    if (tail) tail[3] |= instructions << 7;
-    return instructions;
-}
-
 /* One thread fetches a single contiguous span per tap row (6 or 10 bytes at
  * stride 1 for 4 or 8 outputs, 9 bytes at stride 2 for 4 outputs) with all
  * five loads issued before transposing into row-parallel vectors A, B[, C].
@@ -1074,8 +1041,36 @@ u32 shader_dw3(struct npu_dw_i8 s, int input_zero, int output_zero, u32 *code, u
         p += 4;
     }
 
-    u32 instructions = dw_finish(code, p, DW3_PROGRAM_BYTES, s, 2, wide ? 5 : 0, right_only);
-    if (!instructions) return 0;
+    /* Add channel bias before shader_scale_q31 overwrites t1.y (left shift). */
+    p = vector(p, ADD, S32, 2, 2, TEMP, 1, Y);
+    if (wide) p = vector(p, ADD, S32, 5, 5, TEMP, 1, Y);
+    p = shader_scale_q31(p, 1, right_only);
+    p = shader_pack_i8(p, 2, !s.unsigned_output);
+    if (wide) {
+        p = scale_q31_reg(p, 5, TEMP, 1, right_only);
+        p = shader_pack_i8(p, 5, !s.unsigned_output);
+    }
+    plane(p, OUTPUT, 0);
+    p = store_u8_reg(p + 4, 2);
+    u32 *tail = NULL;
+    if (wide) {
+        shader_instruction(p, ADD, S32, 0, 1);
+        shader_source(p, 0, TEMP, 0, X);
+        immediate(p, 4);
+        p += 4;
+        /* A partial 8-pixel group may have no second vector to store. */
+        if (s.ow % 8 && s.ow % 8 <= 4) {
+            tail = p;
+            p = skip_edge(p, 0, X, OUTPUT);
+        }
+        p = store_u8_reg(p, 5);
+    }
+
+    u32 instructions = (p - code) / 4;
+    if (instructions > DW3_PROGRAM_BYTES / 16) return 0;
+    code[3] |= instructions << 7;
+    if (tail) tail[3] |= instructions << 7;
+
     p = dot_image(shader_prologue(state), INPUT, s.w, s.h, s.c);
     p = dot_image(p, TABLE, 32, s.c, 1);
     p = dot_image(p, OUTPUT, s.ow, s.oh, s.c);
@@ -1091,20 +1086,15 @@ u32 shader_dw3(struct npu_dw_i8 s, int input_zero, int output_zero, u32 *code, u
 }
 
 /* Pre-padded 5x5 signed depthwise convolution in three DP16 groups:
- * rows (0,1), (2,3) and (4,zeros). Stride 1 with ow > 4 fetches one 12-byte
- * row span per tap row for eight outputs (packed as .xy in t2 and .yz in t3).
- * Stride 2 fetches one 11-byte row span per tap row for four outputs using the
- * same .xy / .yz split, halving input loads and preserving explicit padding. */
+ * rows (0,1), (2,3) and (4,zeros). Stride 1 fetches one 8-byte row span
+ * per tap row shared by all four lanes via per-lane DP16 control maps.
+ * Stride 2 splits the four lanes into two 7-byte pairs at x and
+ * clamp(x+4, 0, w-1), duplicating the two control maps across the pairs. */
 u32 shader_dw5(struct npu_dw_i8 s, int output_zero, u32 *code, u32 *state, int right_only)
 {
     enum { DW5_STRIDE = 24, DW5_LANES = 25 };
-    int wide = s.stride == 1 && s.ow > 4;
-    int split = wide || s.stride == 2;
-    u32 lanes = wide ? 8 : 4;
-    u32 bytes = wide ? 12 : s.stride == 2 ? 11 : 8;
-    u32 prod = split ? 4 : 3, weight = prod + 1, addr = prod + 2, acc = prod + 3;
-    u32 acc1 = wide ? acc + 1 : 0;
-    u32 temps = wide ? acc1 + 1 : acc + 1;
+    u32 prod = s.stride == 1 ? 3 : 4, weight = prod + 1, addr = prod + 2, acc = prod + 3;
+    u32 bytes = s.stride == 1 ? 8 : 7;
     memset(code, 0, DW5_PROGRAM_BYTES);
     /* Skip whole surplus threads before issuing any input loads. */
     u32 *p = skip_edge(code, 0, X, OUTPUT);
@@ -1113,45 +1103,64 @@ u32 shader_dw5(struct npu_dw_i8 s, int output_zero, u32 *code, u32 *state, int r
     if (s.stride == 1) {
         shader_instruction(p, MOV, S32, addr, 3);
         shader_source(p, 2, TEMP, 0, XYZW);
+        shader_instruction(p + 4, MOV, S32, 1, 2);
+        shader_source(p + 4, 2, TEMP, 0, Z);
+        p += 8;
     } else {
         shader_instruction(p, LSHIFT, S32, addr, 3);
         shader_source(p, 0, TEMP, 0, XYZW);
         immediate(p, 1);
+        shader_instruction(p + 4, ADD, S32, addr, 4);
+        shader_source(p + 4, 0, TEMP, addr, X);
+        immediate(p + 4, 4);
+        shader_instruction(p + 8, CLAMP, S32, addr, 4);
+        p[9] |= 1u << 10;
+        shader_source(p + 8, 0, TEMP, addr, Z);
+        shader_source(p + 8, 1, UNIFORM, DW5_STRIDE, X);
+        p += 12;
     }
-    shader_instruction(p + 4, MOV, S32, 1, 2);
-    shader_source(p + 4, 2, TEMP, 0, Z);
-    p += 8;
 
     for (u32 g = 0; g < 3; ++g) {
-        /* Even row of the group (rows 0, 2, 4) into t2.xy (and t3.xy = t2.yz). */
+        /* Even row of the group (rows 0, 2, 4) into .xy. */
         dw_load(p, 2, addr, XYWW, bytes);
-        /* Issue the 16-byte weight fetch early to overlap with input loads. */
-        shader_instruction(p + 4, MOV, S32, 1, 4);
-        immediate(p + 4, 16 * g);
-        dot_load(p + 8, weight, 4, 16);
-        p += 12;
-        if (split) {
-            shader_instruction(p, MOV, U32, 3, 3);
-            shader_source(p, 2, TEMP, 2, 0x99); /* yzyz */
-            p += 4;
+        p += 4;
+        if (s.stride == 2) {
+            dw_load(p, 3, addr, 0xf6, bytes);
+            shader_instruction(p + 4, MOV, S32, 1, 2);
+            shader_source(p + 4, 2, TEMP, 0, Z);
+            p += 8;
         }
+        /* Issue the 16-byte weight fetch early to overlap with input loads. */
+        shader_instruction(p, MOV, S32, 1, 4);
+        immediate(p, 16 * g);
+        dot_load(p + 4, weight, 4, 16);
+        p += 8;
 
         if (g < 2) {
             shader_instruction(p, ADD, S32, addr, 2);
             shader_source(p, 0, TEMP, addr, Y);
             immediate(p, 1);
+            p += 4;
             /* Odd row of the group (rows 1, 3), packed into .zw. */
-            dw_load(p + 4, prod, addr, XYWW, bytes);
-            shader_instruction(p + 8, ADD, S32, addr, 2);
-            shader_source(p + 8, 0, TEMP, addr, Y);
-            immediate(p + 8, 1);
-            shader_instruction(p + 12, MOV, U32, 2, 12);
-            shader_source(p + 12, 2, TEMP, prod, 0x44); /* xyxy */
-            p += 16;
-            if (split) {
-                shader_instruction(p, MOV, U32, 3, 12);
-                shader_source(p, 2, TEMP, prod, 0x99); /* yzyz */
-                p += 4;
+            if (s.stride == 1) {
+                dw_load(p, 3, addr, XYWW, bytes);
+                shader_instruction(p + 4, ADD, S32, addr, 2);
+                shader_source(p + 4, 0, TEMP, addr, Y);
+                immediate(p + 4, 1);
+                shader_instruction(p + 8, MOV, U32, 2, 12);
+                shader_source(p + 8, 2, TEMP, 3, 0x44); /* xyxy */
+                p += 12;
+            } else {
+                dw_load(p, 4, addr, XYWW, bytes);
+                dw_load(p + 4, 1, addr, 0xf6, bytes);
+                shader_instruction(p + 8, ADD, S32, addr, 2);
+                shader_source(p + 8, 0, TEMP, addr, Y);
+                immediate(p + 8, 1);
+                shader_instruction(p + 12, MOV, U32, 2, 12);
+                shader_source(p + 12, 2, TEMP, 4, 0x44);
+                shader_instruction(p + 16, MOV, U32, 3, 12);
+                shader_source(p + 16, 2, TEMP, 1, 0x44);
+                p += 20;
             }
         }
 
@@ -1159,20 +1168,17 @@ u32 shader_dw5(struct npu_dw_i8 s, int output_zero, u32 *code, u32 *state, int r
         for (u32 i = 0; i < 4; ++i, p += 4)
             dot_lane(p, dst, weight, i, s.stride == 2 && i >= 2 ? 3 : 2, MAP + 4*i);
         if (g) p = vector(p, ADD, S32, acc, acc, TEMP, prod, XYZW);
-        if (wide) {
-            u32 dst1 = g ? prod : acc1;
-            for (u32 i = 0; i < 4; ++i, p += 4)
-                dot_lane(p, dst1, weight, i, 3, MAP + 4*i);
-            if (g) p = vector(p, ADD, S32, acc1, acc1, TEMP, prod, XYZW);
-        }
     }
 
     shader_instruction(p, MOV, S32, 1, 4);
     immediate(p, 48);
     dot_load(p + 4, 1, 4, 16);
-    p += 8;
-    u32 instructions = dw_finish(code, p, DW5_PROGRAM_BYTES, s, acc, acc1, right_only);
-    if (!instructions) return 0;
+    p = dot_store(p + 8, acc, 1, right_only);
+
+    u32 instructions = (p - code) / 4;
+    if (instructions > DW5_PROGRAM_BYTES / 16) return 0;
+    code[3] |= instructions << 7;
+
     p = dot_image(shader_prologue(state), INPUT, s.w, s.h, s.c);
     p = dot_image(p, TABLE, 64, s.c, 1);
     p = dot_image(p, OUTPUT, s.ow, s.oh, s.c);
@@ -1187,8 +1193,8 @@ u32 shader_dw5(struct npu_dw_i8 s, int output_zero, u32 *code, u32 *state, int r
     }
     p = shader_uniform(p, 4 * DW5_STRIDE, (u32[]){s.w - 1, s.h, 0, 0});
     p = shader_uniform(p, 4 * DW5_LANES, (u32[]){0, s.stride, 2 * s.stride, 3 * s.stride});
-    u32 y = shader_group(s.oh), z = shader_group(s.c), step = 4 * lanes;
-    shader_dispatch_group(shader_setup(p), instructions, temps, lanes, y, z,
-                          (s.ow + step - 1) / step, s.oh / y, s.c / z);
+    u32 y = shader_group(s.oh), z = shader_group(s.c);
+    shader_dispatch_group(shader_setup(p), instructions, acc + 1, 4, y, z,
+                          (s.ow + 15) / 16, s.oh / y, s.c / z);
     return instructions * 16;
 }

@@ -48,8 +48,8 @@ static inline uint32_t dot_program_bytes(uint32_t outputs, uint32_t groups, int 
 enum { AVG_PROGRAM_BYTES = 32*16, AVG_STATE_BYTES = (6 + 11*6 + 8 + 74)*4 };
 uint32_t shader_average(uint32_t area, uint32_t channels, int sign, uint32_t *code, uint32_t *state);
 
-/* Stride one shares row loads across up to eight pixels for both kernels. */
-enum { DW3_PROGRAM_BYTES = 128*16, DW5_PROGRAM_BYTES = 128*16 };
+/* 3×3 shares three row loads across up to eight pixels. 5×5 works on four pixels. */
+enum { DW3_PROGRAM_BYTES = 128*16, DW5_PROGRAM_BYTES = 80*16 };
 uint32_t shader_dw3(struct npu_dw_i8, int input_zero, int output_zero, uint32_t *code, uint32_t *state,
                     int right_only);
 uint32_t shader_dw5(struct npu_dw_i8, int output_zero, uint32_t *code, uint32_t *state, int right_only);
