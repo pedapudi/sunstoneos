@@ -308,13 +308,12 @@ def resident_tail(plan, sizes, slices, live, start, stop):
             joined = True
             continue
         x, = args
-        source, begin = slices[x]
         root, offset = slices[y]
-        if (source not in sizes or (begin | offset) % 64 or source == root or
+        if (x not in sizes or offset % 64 or x == root or
                 any(len(a.fields[7]) != 192 for a in layers)):
             break
         # The first operation can refill from the external pool.
-        if joined and y == root and len(live[i]) == 2 and stop[source] == i:
+        if joined and y == root and len(live[i]) == 2 and stop[x] == i:
             cut = i
         if sum(map(align, live[i].values())) > SPACE:
             break
@@ -331,21 +330,26 @@ def resident_tail(plan, sizes, slices, live, start, stop):
         args, y, layers = plan[i]
         if not layers:
             continue
-        source, begin = slices[args[0]]
+        source, = args
         root, offset = slices[y]
         busy = held[i]
-        src = 0 if i == cut else at[source] + align(sizes[source]) - begin
+        src = 0 if i == cut else at[source] + align(sizes[source])
         for j, a in enumerate(layers):
             if j + 1 < len(layers):
-                dst = allocate(busy, align(a.size)) + align(a.size)
+                end = allocate(busy, align(a.size))
+                base = dst = end + align(a.size)
+            elif root in sizes:
+                end = at[root]
+                base = end + align(sizes[root])
+                dst = base - offset
             else:
-                dst = at[root] + align(sizes[root]) - offset if root in sizes else 0
+                base = end = dst = 0
             cache = a.cache
             if i == cut and not j:
                 cache += a.refill_cache
             if max(base + align(n) for base, n in busy.items()) + cache > SPACE:
                 return len(plan), {}
-            tail[i, j] = src, dst
+            tail[i, j] = src, dst, base, end
             if j:
                 del busy[src - align(a.image)]
             src = dst
@@ -427,11 +431,13 @@ def branches(compiler, payloads, stages, ports, tensors, uses, rgb):
         if i >= cut and layers:
             # UINT32_MAX in the height field marks whole, explicitly placed images.
             for j, a in enumerate(layers):
-                src, dst = tail[i, j]
+                src, dst, base, end = tail[i, j]
                 entry = i == cut and not j
                 program._emit(source(args[0]) if entry else SRAM_END - src,
                               SRAM_END - dst if dst else 0,
-                              a.fields[7], a.fields.get(24, b''), height=RING)
+                              a.fields[7], a.fields.get(24, b''), height=RING,
+                              src_pitch=SRAM_END - base if dst else 0,
+                              dst_pitch=SRAM_END - end if dst else 0)
                 program.links += not entry
         elif layers:
             x, = args

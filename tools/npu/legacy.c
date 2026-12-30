@@ -612,6 +612,15 @@ static int read_vision(void *context, struct npu_vision_step *s)
         s->height = UINT32_MAX;
         s->src = x.source_offset;
         s->dst = y.source_offset;
+        if (y.source == 8) {
+            struct nbg_patch end;
+            if (!nbg_model_patch(m, op.first_patch + 3 + (x.source == 8), &end)) return 0;
+            s->dst_pitch = end.source_offset;
+            s->src_pitch = end.source_offset - (d[18] & NO_RING)*64;
+        }
+    } else if (op.kind == 2 && d[0] != 0x80100046) {
+        s->src_pitch = (d[16] >> 16) | (d[26] << 16);
+        s->dst_pitch = (d[8] >> 16) | (d[26] & 0xffff0000);
     }
     if (op.kind == 8) {
         d[0] = d[4];
@@ -624,8 +633,6 @@ static int read_vision(void *context, struct npu_vision_step *s)
     if (op.kind == 2 && npu_decode_maxpool_bytes(d, &p)) {
         s->encoded = 1;
         if (!r->resident && x.source != 8) s->ring_bytes = retained(r);
-        s->src_pitch = (d[16] >> 16) | (d[26] << 16);
-        s->dst_pitch = (d[8] >> 16) | (d[26] & 0xffff0000);
         return 1;
     }
     struct nbg_span coeff;
@@ -641,13 +648,11 @@ static int read_vision(void *context, struct npu_vision_step *s)
     s->encoded = 1;
     s->halo = (x.source == 1 ? VISION_INPUT : 0) | (y.source == 2 ? VISION_OUTPUT : 0);
     if (vision_add(r, r->step)) s->halo |= VISION_PROJECTION;
-    s->src_pitch = (d[16] >> 16) | (d[26] << 16);
     if (x.source == 1 && d[24] == 2) {
         if (s->src % 3 || s->src_pitch % 3) return 0;
         s->src /= 3;
         s->src_pitch /= 3;
     }
-    s->dst_pitch = (d[8] >> 16) | (d[26] & 0xffff0000);
     /* A partial channel bank writes fewer planes than the ring owns.
      * Reconstruct the start from the preceding banks, never the patch. */
     uint64_t ring = (uint64_t)(d[18] & NO_RING)*64;

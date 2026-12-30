@@ -3150,12 +3150,17 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
         /* A whole-image suffix supplies explicit SRAM offsets. Its first
          * step refills from the pool and its last drains to the output. */
         int placed = s.height == UINT32_MAX;
+        u32 parent = 0, end = 0;
         if (placed) {
             if ((s.halo & ~VISION_OUTPUT) || s.ring_bytes || input || residual || held || bank_offset ||
                 (pending && pending != UINT32_MAX) || (!s.bytes && !pool)) return 0;
             load = pending != 0;
             store = !last;
-            s.height = 0;
+            /* Packed images have implicit pitches. The two pitch slots
+             * instead describe the complete destination allocation. */
+            parent = s.src_pitch;
+            end = s.dst_pitch;
+            s.src_pitch = s.dst_pitch = s.height = 0;
         } else if (pending == UINT32_MAX) return 0;
         int secondary = add && input;
         if (add != !!projected_rows || (projection && (!residual || add)) ||
@@ -3388,8 +3393,8 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
              * before either image starts. Slices own whole cache lines. */
             u32 cache = d[12] - d[11], base = SRAM_BASE;
             if (load) {
-                if (s.src % 64 || s.src >= limit || read > limit - s.src) return 0;
-                read_end = s.src + ((read + 63) & ~63u);
+                if (s.src % 256 || s.src >= limit || read > limit - s.src) return 0;
+                read_end = s.src + ((read + 255) & ~255u);
                 nbg_link_primary(d, read_end - s.src);
             } else if (d[14]) base = d[14];
             if (cache) {
@@ -3398,10 +3403,13 @@ size_t npu_vision(struct npu_buffer out, struct npu_decode_workspace *w, struct 
             }
             if (load && s.src < base + cache) return 0;
             if (store) {
-                if (s.dst % 64 || s.dst < base + cache || s.dst >= limit || written > limit - s.dst) return 0;
-                write_end = s.dst + ((written + 63) & ~63u);
-                if (load && s.src < write_end && s.dst < read_end) return 0;
-                d[18] |= (write_end - s.dst) / 64;
+                /* A slice can begin on a cache line. All writers share
+                 * the burst-aligned ring read by the joined consumer. */
+                if ((parent | end) % 256 || parent < base + cache || end > limit ||
+                    s.dst % 64 || s.dst < parent || s.dst >= end || written > end - s.dst ||
+                    (load && s.src < end && parent < read_end)) return 0;
+                write_end = end;
+                d[18] |= (end - parent) / 64;
                 d[19] &= 1u << 26;
                 --links;
             }
