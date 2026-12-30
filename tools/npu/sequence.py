@@ -988,9 +988,91 @@ def _direct_cast(first, last):
     return ['compile', 'cast', a, c, *first[4:], *last[j:]]
 
 
-def _combine(compiler, stages, ports, uses, public=()):
+def _promote_unsigned(stages, ports, uses, public, protected=()):
+    """Move a sign flip through a private region when every edge permits it."""
+    from quantize import SIGN_FLIP
+
+    # Each operation below can change all of its byte ports together.
+    # The indices name zero points in the compiler command.
+    offsets = {'channels-i8': (8, 9), 'maxpool-i8': (9,), 'resize-i8': (8,),
+               'transpose-i8': (3,), 'concat-i8': (3,)}
+    stores = {'depthwise-i8', 'depthwise5-i8', 'dot-i8'}
+    requant = {'requant-i8': 6, 'conv-requant-i8': 17}
+    blocked = set(public).union(protected)
+    saving, links, outputs = set(), {}, set()
+    for (cmd, data), args in zip(stages, ports, strict=True):
+        op, y = cmd[1], args[-1]
+        outputs.add(y)
+        if op in offsets or op in ('add-i8-q31', 'mul-i8-q31'):
+            # A star connects all operands in linear space, even for Concat.
+            for x in args[:-1]:
+                links.setdefault(x, []).append(y)
+                links.setdefault(y, []).append(x)
+        elif op == 'lookup' and data is not None and len(data) == 256:
+            x = args[0]
+            if cmd[2] != 'i8':
+                blocked.add(x)
+            if cmd[5] != 'i8':
+                blocked.add(y)
+            if (cmd[2] == 'i8' and cmd[5] == 'u8' and data == SIGN_FLIP
+                    and cmd[3] == cmd[6] and int(cmd[4]) + 128 == int(cmd[7])
+                    and y not in public and uses.get(y, 0)):
+                saving.add(x)
+        else:
+            blocked.update(args[:-1])
+            if op not in requant and (op not in stores or cmd[-1] == 'out-u8'):
+                blocked.add(y)
+
+    keep, seen = set(), set()
+    for root in saving:
+        if root in seen:
+            continue
+        group, stack = set(), [root]
+        while stack:
+            x = stack.pop()
+            if x not in group:
+                group.add(x)
+                stack.extend(links.get(x, ()))
+        seen.update(group)
+        if group <= outputs and group.isdisjoint(blocked):
+            keep.update(group)
+
+    if not keep:
+        return stages
+    updated = list(stages)
+    for i, ((cmd, data), args) in enumerate(zip(stages, ports, strict=True)):
+        if not any(x in keep for x in args):
+            continue
+        cmd = list(cmd)
+        op = cmd[1]
+        if op == 'lookup':
+            if args[0] in keep:
+                cmd[2], cmd[4] = 'u8', str(int(cmd[4]) + 128)
+                data = data[128:] + data[:128]
+            if args[-1] in keep:
+                cmd[5], cmd[7] = 'u8', str(int(cmd[7]) + 128)
+                data = data.translate(SIGN_FLIP)
+        elif op in stores:
+            cmd[-1:] = [str(int(cmd[-1]) + 128), 'out-u8']
+        else:
+            cmd[1] = op.replace('-i8', '-u8')
+            if op in requant:
+                positions = (requant[op],)
+            elif op in offsets:
+                positions = offsets[op]
+            else:
+                end = len(cmd) - (cmd[-1] == 'channel')
+                positions = (end - 5, end - 3, end - 1)
+            for j in positions:
+                cmd[j] = str(int(cmd[j]) + 128)
+        updated[i] = cmd, data
+    return updated
+
+
+def _combine(compiler, stages, ports, uses, public=(), protected=()):
     """Keep the linked operations if the device declines a combined job."""
     from quantize import SIGN_FLIP
+    stages = _promote_unsigned(stages, ports, uses, public, protected)
     identity = bytes(range(256))
     result, names, encoded, conversions, aliases = [], [], {}, {}, {}
     for (cmd, data), args in zip(stages, ports, strict=True):
@@ -1039,18 +1121,26 @@ def _combine(compiler, stages, ports, uses, public=()):
                 continue
         # A shape-only move changes the public extents of the adjacent NT
         # command. Its tile geometry depends only on the packed element count.
-        if (cmd[1] == 'transpose' and result and result[-1] and names[-1][-1] == args[0]
-                and uses[args[0]] == 1 and result[-1][0][1:3] == cmd[1:3]):
-            prev = result[-1][0]
-            before, after = 5 + int(prev[4]), 5 + int(cmd[4])
-            stop = prev.index('blocks') if 'blocks' in prev else len(prev)
-            if prev[before:stop] == cmd[5:after] and '1' in (prev[3], cmd[3]):
-                if prev[3] == '1':
-                    cmd = [*cmd[:4], *prev[4:before], *cmd[after:]]
-                else:
-                    cmd = [*prev[:before], *cmd[after:], *prev[stop:]]
-                args = [names.pop()[0], args[-1]]
-                result.pop()
+        if cmd[1] in ('transpose', 'transpose-i8', 'transpose-u8'):
+            p = 3 if cmd[1] == 'transpose' else 4
+            if (result and result[-1] and names[-1][-1] == args[0]
+                    and uses[args[0]] == 1 and result[-1][0][1:p] == cmd[1:p]):
+                prev = result[-1][0]
+                before, after = p + 2 + int(prev[p + 1]), p + 2 + int(cmd[p + 1])
+                stop = prev.index('blocks') if 'blocks' in prev else len(prev)
+                if prev[before:stop] == cmd[p + 2:after] and '1' in (prev[p], cmd[p]):
+                    if prev[p] == '1':
+                        cmd = [*cmd[:p + 1], *prev[p + 1:before], *cmd[after:]]
+                    else:
+                        cmd = [*prev[:before], *cmd[after:], *prev[stop:]]
+                    args = [names.pop()[0], args[-1]]
+                    result.pop()
+            after = p + 2 + int(cmd[p + 1])
+            if (cmd[p] == '1' and 'blocks' not in cmd and cmd[p + 2:after] == cmd[after:]
+                    and args[-1] not in public):
+                aliases[args[-1]] = args[0]
+                uses[args[0]] += uses[args[-1]] - 1
+                continue
         # Write each private conversion directly to its final range.
         # A shared value must retain its own rounded buffer.
         if cmd[1] in ('join-u8', 'join-i8') and uses[args[-1]] == 1:
@@ -1234,7 +1324,7 @@ def _lower(compiler, stages, ports, uses, fuse, rgb, compiled, public=()):
     if fuse:
         stages, ports, uses = stages.copy(), ports.copy(), uses.copy()
         prepared = pad_skips(compiler, stages, ports, uses)
-        stages, ports, encoded = _combine(compiler, stages, ports, uses, public)
+        stages, ports, encoded = _combine(compiler, stages, ports, uses, public, prepared)
         encoded.update((i, prepared[p[-1]]) for i, p in enumerate(ports) if p[-1] in prepared)
     payloads, banks, chains = [], {}, []
     start = 0

@@ -1316,6 +1316,16 @@ for public in (set(), {'b'}):
                              dict(x=1, a=1, b=1 + len(public)), public)
     assert ports == ([['x', 'b'], ['b', 'y']] if public else [['x', 'y']])
 
+# Both inputs of a residual add must switch representation together.
+add = 'compile add-i8-q31 3 2 1 1 3 1 3 1 3'.split()
+pool = 'compile maxpool-u8 3 2 1 2 1 0 1 131'.split()
+chain = [(list(map(str, dw3)), b''), (add, None), (lookup, flip), (pool, None)]
+edges = [['x', 'a'], ['a', 'a', 'b'], ['b', 'c'], ['c', 'y']]
+for public in ({'y'}, {'a', 'y'}):
+    ops, ports, _ = _combine(None, chain, edges, dict(a=2 + ('a' in public), b=1, c=1, y=1), public)
+    assert ops[1][0][1] == ('add-i8-q31' if 'a' in public else 'add-u8-q31')
+    assert ports[-1] == ['c' if 'a' in public else 'b', 'y']
+
 # A long flat vector dispatches as planes. No folded dimension may leak
 # into the physical link, including unused size fields.
 lut = run('compile', 'lookup', 'i8', 1, 0, 'i8', 1, 0, 65536, data=bytes(range(256)))
